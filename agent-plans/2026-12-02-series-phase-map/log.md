@@ -28,6 +28,7 @@
 [2026-12-01 22:38] mc-plan: task-review 03-test-writer: needs_fix (attempt 3, blockers 0, highs 1) — лимит попыток исчерпан (3/3): fix cycle или human decision
 [2026-12-01 22:42] mc-plan: fix cycle C1 created (source: task_review; tasks: C1-01-test-writer; gates invalidated: none)
 [2026-12-01 22:43] mc-plan: task-start C1-01-test-writer
+[2026-12-01 22:47] mc-plan: task-evidence C1-01-test-writer: completed
 
 ## Deviations
 
