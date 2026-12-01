@@ -42,6 +42,7 @@
 [2026-12-01 21:18] mc-plan: review gate fail
 [2026-12-01 21:22] mc-plan: fix cycle C2 created (source: review; tasks: C2-01-dev-app, C2-02-test-writer, C2-03-docs; gates invalidated: verification=incomplete)
 [2026-12-01 21:24] mc-plan: task-start C2-01-dev-app
+[2026-12-01 21:26] mc-plan: task-evidence C2-01-dev-app: completed
 
 ## Deviations
 

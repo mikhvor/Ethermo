@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-01-hp-mass-input",
   "base_branch": "master",
   "created": "2026-12-01T20:22:57Z",
-  "updated": "2026-12-01T21:24:11Z",
+  "updated": "2026-12-01T21:26:51Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -392,8 +392,8 @@
         "mode": "subagent",
         "role": "dev-app",
         "readonly": false,
-        "status": "pending",
-        "summary": null
+        "status": "completed",
+        "summary": "dev-app ef14e40: mass provenance schema and separate-flow mixing warning, named-mixture opt-in; CTest 3/3, GUI CLI match; independent review pending."
       },
       "task_review": {
         "required": true,
@@ -417,7 +417,7 @@
         "status": "pending",
         "date": null
       },
-      "updated": "2026-12-01T21:24:11Z",
+      "updated": "2026-12-01T21:26:51Z",
       "base_commit": "a1ce8a1ee6998fe1d50c366b05b284f6385f748c"
     },
     {
