@@ -108,6 +108,41 @@ void edit(HWND parent, int id, const wchar_t* value, int x, int y, int width, in
     SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), TRUE);
 }
 
+// Dimensions are logical pixels: Windows scales the window on DPI-virtualized displays.
+constexpr int content_width = 760, content_height = 840;
+int scroll_x = 0, scroll_y = 0;
+void update_scrollbars(HWND window) {
+    RECT client{}; GetClientRect(window, &client);
+    const int width = std::max(0L, client.right-client.left);
+    const int height = std::max(0L, client.bottom-client.top);
+    const int next_x = std::min(scroll_x, std::max(0, content_width-width));
+    const int next_y = std::min(scroll_y, std::max(0, content_height-height));
+    SCROLLINFO horizontal{sizeof(SCROLLINFO), SIF_RANGE|SIF_PAGE|SIF_POS, 0, content_width-1, static_cast<UINT>(width), next_x, 0};
+    SCROLLINFO vertical{sizeof(SCROLLINFO), SIF_RANGE|SIF_PAGE|SIF_POS, 0, content_height-1, static_cast<UINT>(height), next_y, 0};
+    SetScrollInfo(window, SB_HORZ, &horizontal, TRUE);
+    SetScrollInfo(window, SB_VERT, &vertical, TRUE);
+    if (scroll_x != next_x || scroll_y != next_y)
+        ScrollWindowEx(window, scroll_x-next_x, scroll_y-next_y, nullptr, nullptr, nullptr, nullptr, SW_SCROLLCHILDREN|SW_INVALIDATE);
+    scroll_x=next_x; scroll_y=next_y;
+}
+void scroll(HWND window, int bar, int action, int thumb) {
+    SCROLLINFO info{sizeof(SCROLLINFO), SIF_ALL};
+    if (!GetScrollInfo(window, bar, &info)) return;
+    int& current = bar == SB_HORZ ? scroll_x : scroll_y;
+    int next=current;
+    switch(action) {
+    case SB_LINEUP: next-=25; break; case SB_LINEDOWN: next+=25; break;
+    case SB_PAGEUP: next-=static_cast<int>(info.nPage); break;
+    case SB_PAGEDOWN: next+=static_cast<int>(info.nPage); break;
+    case SB_THUMBTRACK: case SB_THUMBPOSITION: next=thumb; break;
+    case SB_TOP: next=info.nMin; break; case SB_BOTTOM: next=info.nMax; break;
+    default: return;
+    }
+    next=std::max(info.nMin,std::min(next,std::max(info.nMin,info.nMax-static_cast<int>(info.nPage)+1)));
+    const int delta=current-next; current=next; SetScrollPos(window,bar,next,TRUE);
+    ScrollWindowEx(window,bar==SB_HORZ?delta:0,bar==SB_VERT?delta:0,nullptr,nullptr,nullptr,nullptr,SW_SCROLLCHILDREN|SW_INVALIDATE);
+}
+
 LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
     switch (message) {
     case WM_CREATE: {
@@ -142,12 +177,13 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lpar
         label(window,L"Карта A и B: C,H,O,N",15,745,190);edit(window,map_a_id,L"0,0,2,0",210,740,200,25,ES_AUTOHSCROLL);edit(window,map_b_id,L"1,4,0,0",420,740,200,25,ES_AUTOHSCROLL);
         label(window,L"Порог фаз, mol",15,780,150);edit(window,threshold_id,L"0",170,775,120,25,ES_AUTOHSCROLL);
         label(window,L"Карта — дискретный срез при фиксированных T и p, не полная диаграмма.",15,810,700);
-        SetScrollRange(window,SB_VERT,0,300,FALSE);SetScrollPos(window,SB_VERT,0,TRUE);
+        update_scrollbars(window);
         return 0; }
-    case WM_VSCROLL: {
-        int old=GetScrollPos(window,SB_VERT), next=old;
-        switch(LOWORD(wparam)){case SB_LINEUP:next-=25;break;case SB_LINEDOWN:next+=25;break;case SB_PAGEUP:next-=150;break;case SB_PAGEDOWN:next+=150;break;case SB_THUMBTRACK:next=HIWORD(wparam);break;}
-        next=std::max(0,std::min(300,next));SetScrollPos(window,SB_VERT,next,TRUE);ScrollWindowEx(window,0,old-next,nullptr,nullptr,nullptr,nullptr,SW_SCROLLCHILDREN|SW_INVALIDATE);return 0; }
+    case WM_SIZE: update_scrollbars(window); return 0;
+    case WM_VSCROLL: scroll(window,SB_VERT,LOWORD(wparam),HIWORD(wparam)); return 0;
+    case WM_HSCROLL: scroll(window,SB_HORZ,LOWORD(wparam),HIWORD(wparam)); return 0;
+    case WM_MOUSEWHEEL:
+        scroll(window,SB_VERT,GET_WHEEL_DELTA_WPARAM(wparam)>0 ? SB_LINEUP : SB_LINEDOWN,0); return 0;
     case WM_COMMAND:
         if (LOWORD(wparam) == calculate_id && HIWORD(wparam) == BN_CLICKED) { calculate(window); return 0; }
         break;
@@ -166,7 +202,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     cls.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW+1);
     if (!RegisterClassW(&cls)) return 1;
     HWND window = CreateWindowW(cls.lpszClassName, L"Ethermo — равновесие при T,p",
-                                WS_OVERLAPPEDWINDOW|WS_VSCROLL, CW_USEDEFAULT, CW_USEDEFAULT, 775, 720,
+                                WS_OVERLAPPEDWINDOW|WS_VSCROLL|WS_HSCROLL, CW_USEDEFAULT, CW_USEDEFAULT, 775, 720,
                                 nullptr, nullptr, instance, nullptr);
     if (!window) return 1;
     ShowWindow(window, show);
