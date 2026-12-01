@@ -2,11 +2,11 @@
   "version": "v3",
   "schema_rev": 2,
   "plan": "2026-12-01-equilibrium-foundation",
-  "status": "draft",
+  "status": "in_progress",
   "branch": "codex/2026-12-01-equilibrium-foundation",
   "base_branch": "master",
   "created": "2026-12-01T18:17:27Z",
-  "updated": "2026-12-01T18:25:24Z",
+  "updated": "2026-12-01T18:26:37Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -332,7 +332,7 @@
     }
   },
   "metrics": {
-    "started_at": null,
+    "started_at": "2026-12-01T18:26:37Z",
     "completed_at": null,
     "fix_cycle_count": 0,
     "total_commits": 0,
