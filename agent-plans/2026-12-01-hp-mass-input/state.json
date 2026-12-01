@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-01-hp-mass-input",
   "base_branch": "master",
   "created": "2026-12-01T20:22:57Z",
-  "updated": "2026-12-01T21:31:10Z",
+  "updated": "2026-12-01T21:32:51Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -450,7 +450,7 @@
         "role": "test-writer",
         "readonly": false,
         "status": "completed",
-        "summary": "test-writer 53bd025: CTest 3/3, mass provenance, balances/phase, separate acid warning, named opt-in and CLI/GUI tests; warning negative control failed as expected."
+        "summary": "test-writer 53bd025 and 94f9bb9: CTest 3/3, numerical serialized balances, separate warning arrays, composition source/null and no-mass HP; negative control failed as expected."
       },
       "task_review": {
         "required": true,
@@ -474,7 +474,7 @@
         "status": "pending",
         "date": null
       },
-      "updated": "2026-12-01T21:31:10Z",
+      "updated": "2026-12-01T21:32:51Z",
       "base_commit": "b6d99ef0efc99a65a3c8ebd1f535ff12ae902e80"
     },
     {
