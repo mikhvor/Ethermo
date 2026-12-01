@@ -1,6 +1,6 @@
 # План: HP равновесие и массовый ввод
 
-**Статус:** DRAFT
+**Статус:** IN_PROGRESS
 **Plan ID:** 2026-12-01-hp-mass-input
 **Ветка:** `codex/2026-12-01-hp-mass-input`
 **База:** master
