@@ -57,6 +57,7 @@
 [2026-12-01 21:37] mc-plan: task-complete C2-02-test-writer (53bd0255, 94f9bb9b, 19b4ec9a)
 [2026-12-01 21:38] mc-plan: task-start C2-03-docs
 [2026-12-01 21:41] mc-plan: task-evidence C2-03-docs: completed
+[2026-12-01 21:42] mc-plan: task-review C2-03-docs: pass (attempt 1, blockers 0, highs 0)
 
 ## Deviations
 
