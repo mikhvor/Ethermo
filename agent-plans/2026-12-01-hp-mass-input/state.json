@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-01-hp-mass-input",
   "base_branch": "master",
   "created": "2026-12-01T20:22:57Z",
-  "updated": "2026-12-01T21:37:57Z",
+  "updated": "2026-12-01T21:38:00Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -496,7 +496,7 @@
       "id": "C2-03-docs",
       "file": "C2-03-docs.md",
       "assignee": "docs",
-      "status": "pending",
+      "status": "in_progress",
       "priority": 3,
       "depends_on": [
         "C2-02-test-writer"
@@ -533,7 +533,8 @@
         "status": "pending",
         "date": null
       },
-      "updated": null
+      "updated": "2026-12-01T21:38:00Z",
+      "base_commit": "5f62809af5508e5ac042186a942cdbc430002f6b"
     }
   ],
   "gates": {
