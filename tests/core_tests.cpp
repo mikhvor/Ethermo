@@ -111,7 +111,7 @@ int main() { try {
       check(got.amounts.size()==count,"grid candidate count");
       for(size_t i=0;i<count;i++) {
         double actual=amount(got,names_grid[i]); check(std::isfinite(actual)&&actual>=0,"grid amount invalid");
-        if(item.was_success) near(actual,item.expected[i],1e-10+1e-6*std::abs(item.expected[i]),"pre-fix baseline regression");
+        if(item.was_success) near(actual,item.expected[i],std::max(1e-10,1e-6*std::abs(item.expected[i])),"pre-fix baseline regression");
       }
       if(item.was_success) ++verified_baselines;
     } catch(const std::exception& e) { std::cerr<<"grid case "<<case_num<<": "<<e.what()<<"\n"; throw; }
