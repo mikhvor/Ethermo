@@ -1,6 +1,6 @@
 # Чеклист: HP равновесие и массовый ввод
 
-**Статус:** in_progress
+**Статус:** closed
 
 ## 0. Requirements (Delta)
 ### ADDED
