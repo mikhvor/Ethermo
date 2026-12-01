@@ -53,3 +53,8 @@
 
 - [ ] GUI TP → HP → TP при заполненных неактивных полях; совпадение с CLI.
 - [ ] CMake project version совпадает с VERSION 0.2.0.
+
+## Fix Cycle C1: HP endpoint
+
+- [ ] C1-01: оба конца bracket с масштабированным допуском, действительная скобка/plateau, полный Task Review и verification.
+- [ ] 03-test-writer: регрессии обоих endpoint и масштабов, H≈0, отсутствующего bracket и plateau; полная проверка исходного red test, C1 source и финальных tests с раздельным авторством.
