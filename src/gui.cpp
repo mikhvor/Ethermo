@@ -11,7 +11,7 @@ namespace {
 constexpr int temperature_id = 1001, pressure_id = 1002, composition_id = 1003;
 constexpr int calculate_id = 1004, result_id = 1005, candidates_id = 1006;
 constexpr int hp_id=1007, enthalpy_id=1008, min_id=1009, max_id=1010, table_id=1011, acid_id=1012;
-constexpr int mode_id=1013, axis_id=1014, start_id=1015, end_id=1016, count_id=1017, map_a_id=1018, map_b_id=1019, threshold_id=1020;
+constexpr int mode_id=1013, axis_id=1014, start_id=1015, end_id=1016, count_id=1017, map_a_id=1018, map_b_id=1019, threshold_id=1020, transport_id=1021;
 
 std::wstring control_text(HWND parent, int id) {
     HWND control = GetDlgItem(parent, id);
@@ -88,6 +88,9 @@ void calculate(HWND window) {
             if (end == std::string::npos) break;
             start = end+1;
         }
+        const auto transport=SendDlgItemMessageW(window,transport_id,CB_GETCURSEL,0,0);
+        if(transport==1 || transport==2) args.insert(args.end(),{"--transport",transport==1?"strict":"estimate"});
+        else if(transport!=0) throw std::runtime_error("Choose transport policy");
         const auto& data = ethermo::nasa_species();
         const auto output = wide(ethermo::execute_command(args, data).text);
         SetDlgItemTextW(window, result_id, output.c_str());
@@ -157,6 +160,9 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lpar
         edit(window, candidates_id, L"H2,O2,H2O", 15, 213, 650, 25, ES_AUTOHSCROLL);
         CreateWindowW(L"BUTTON", L"Рассчитать", WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_PUSHBUTTON,
                       15, 253, 140, 32, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(calculate_id)), nullptr, nullptr);
+        label(window,L"Транспорт газа",180,260,125);
+        HWND trans=CreateWindowW(L"COMBOBOX",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP|CBS_DROPDOWNLIST,310,253,180,120,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(transport_id)),nullptr,nullptr);
+        SendMessageW(trans,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"Выключен")); SendMessageW(trans,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"Строгий")); SendMessageW(trans,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"Оценка Wilke")); SendMessageW(trans,CB_SETCURSEL,0,0);
         label(window, L"NASA CEA NASA9, TP-2002-211556; p° = 1 bar. Идеальный газ, чистые фазы без объёма.", 15, 294, 735);
         label(window, L"Результат зависит от набора продуктов; диапазоны данных ограничены.", 15, 314, 735);
         label(window, L"H и G: J; S и замороженная Cp: J/K; объём газа: m³. Без экстраполяции.", 15, 334, 735);

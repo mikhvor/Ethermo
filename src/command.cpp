@@ -28,7 +28,8 @@ std::pair<std::string, double> assignment(const std::string& s) {
 }
 
 std::string usage() {
-    return "Series: --series-axis tp-temperature|tp-pressure|hp-pressure --series-start VALUE --series-end VALUE --series-count N.\n"
+    return "Transport for single TP/HP: --transport strict|estimate (dilute gas).\n"
+           "Series: --series-axis tp-temperature|tp-pressure|hp-pressure --series-start VALUE --series-end VALUE --series-count N.\n"
            "Map: --binary-map --map-a C,H,O,N --map-b C,H,O,N --map-x-start X --map-x-end X --map-count N --phase-threshold-mol N.\n"
            "Map is a discrete fixed T,p section, not a complete phase diagram. Partial or failed points return exit 3.\n"
            "HP: --pressure-pa PA --enthalpy-j J|--use-user-enthalpies --t-min K --t-max K [--mass NAME=KG] --candidates NAMES.\n"
@@ -95,6 +96,7 @@ ParsedCommand parse_command(const std::vector<std::string>& args, const std::vec
     std::vector<std::string> tp_args; std::vector<MassInput> masses;
     bool direct=false, table=false, acid=false, min_set=false, max_set=false, temperature=false, other_input=false;
     double enthalpy=0, tmin=0, tmax=0;
+    std::optional<TransportPairPolicy> transport;
     for(size_t i=0;i<args.size();++i) {
         const auto key=args[i];
         if(key=="--use-user-enthalpies" || key=="--assume-additive-acid") {
@@ -103,7 +105,8 @@ ParsedCommand parse_command(const std::vector<std::string>& args, const std::vec
         }
         if(i+1==args.size()) throw std::runtime_error("Missing value for "+key);
         const auto value=args[++i];
-        if(key=="--enthalpy-j") { if(direct) throw std::runtime_error("Duplicate enthalpy"); direct=true; enthalpy=number(value); }
+        if(key=="--transport") { if(transport) throw std::runtime_error("Duplicate transport policy"); if(value=="strict") transport=TransportPairPolicy::strict; else if(value=="estimate") transport=TransportPairPolicy::estimate; else throw std::runtime_error("Unknown transport policy: "+value); }
+        else if(key=="--enthalpy-j") { if(direct) throw std::runtime_error("Duplicate enthalpy"); direct=true; enthalpy=number(value); }
         else if(key=="--t-min") { if(min_set) throw std::runtime_error("Duplicate t-min"); min_set=true; tmin=number(value); }
         else if(key=="--t-max") { if(max_set) throw std::runtime_error("Duplicate t-max"); max_set=true; tmax=number(value); }
         else if(key=="--mass") { auto [name,kg]=assignment(value); masses.push_back({name,kg}); }
@@ -121,7 +124,7 @@ ParsedCommand parse_command(const std::vector<std::string>& args, const std::vec
         }
     } else if(acid) throw std::runtime_error("Additive acid requires acid mixture");
     if(hp) { tp_args.push_back("--temperature"); tp_args.push_back("1"); }
-    auto req=parse_tp(tp_args,data); ParsedCommand out{}; out.hp=hp; out.tp=req; out.has_mass=!masses.empty(); out.mass=mass;
+    auto req=parse_tp(tp_args,data); ParsedCommand out{}; out.hp=hp; out.tp=req; out.has_mass=!masses.empty(); out.mass=mass; out.transport=transport;
     if(hp) out.hp_request={req.pressure_Pa,table?mass.enthalpy_J:enthalpy,tmin,tmax,req.element_moles,req.candidates,table?mass.enthalpy_provenance:"user_direct",mass.warnings};
     return out;
 }
@@ -167,8 +170,22 @@ static std::string append_mass(const ParsedCommand& request, const std::string& 
     for(size_t i=0;i<request.mass.warnings.size();++i) { if(i) out << ','; out << quoted(request.mass.warnings[i]); }
     out << "]}}"; return out.str();
 }
+static std::string transport_json(const TransportResult& t) {
+    std::ostringstream o; o << std::setprecision(17);
+    auto strings=[&](const auto& values) { o << '['; for(size_t i=0;i<values.size();++i) { if(i) o << ','; o << quoted(values[i]); } o << ']'; };
+    auto property=[&](const TransportProperty& p, const char* unit) { o << "{\"status\":" << quoted(p.status) << ",\"" << unit << "\":"; if(p.value) o << *p.value; else o << "null"; o << ",\"reason\":"; if(p.reason.empty()) o << "null"; else o << quoted(p.reason); o << '}'; };
+    o << "{\"model\":" << quoted(t.model) << ",\"temperature_K\":" << t.temperature_K << ",\"gas_total_mol\":" << t.gas_total_mol << ",\"pair_policy\":" << quoted(t.pair_policy==TransportPairPolicy::strict?"strict":"estimate") << ",\"viscosity\":";
+    property(t.viscosity,"value_Pa_s"); o << ",\"frozen_thermal_conductivity\":"; property(t.frozen_thermal_conductivity,"value_W_m_K"); o << ",\"sources\":[";
+    for(size_t i=0;i<t.sources.size();++i) { if(i) o << ','; const auto& s=t.sources[i]; o << "{\"species\":"; strings(s.species); o << ",\"property\":" << quoted(s.property) << ",\"reference\":" << quoted(s.reference) << ",\"source_url\":" << quoted(s.source_url) << ",\"license\":" << quoted(s.license) << ",\"revision\":" << quoted(s.revision) << ",\"sha256\":" << quoted(s.sha256) << ",\"temperature_range_K\":[" << s.temperature_range_K[0] << ',' << s.temperature_range_K[1] << "],\"input_unit\":" << quoted(s.input_unit) << '}'; }
+    o << "],\"estimated_pairs\":["; for(size_t i=0;i<t.estimated_pairs.size();++i) { if(i) o << ','; const auto& e=t.estimated_pairs[i]; o << "{\"species\":"; strings(e.species); o << ",\"method\":" << quoted(e.method) << ",\"reason\":" << quoted(e.reason) << '}'; } o << "],\"warnings\":"; strings(t.warnings); o << '}'; return o.str();
+}
 std::string command_result(const ParsedCommand& request, const std::vector<Species>& data) {
-    return append_mass(request,request.hp ? json(solve_hp(request.hp_request,data)) : json(solve(request.tp,data)));
+    std::string output; Result tp;
+    if(request.hp) { auto hp=solve_hp(request.hp_request,data); tp=hp.tp_result; output=json(hp); }
+    else { tp=solve(request.tp,data); output=json(tp); }
+    output=append_mass(request,output);
+    if(request.transport) { const auto t=calculate_transport(tp.temperature_K,tp.amounts,*request.transport,nasa_transport_data(),data); output.pop_back(); output+=",\"transport\":"+transport_json(t)+"}"; }
+    return output;
 }
 CommandOutput execute_command(const std::vector<std::string>& args, const std::vector<Species>& data) {
     bool map=false, has_series=false, series_flag=false, map_flag=false; std::string axis, start, end, count, a, b, threshold;
@@ -192,6 +209,7 @@ CommandOutput execute_command(const std::vector<std::string>& args, const std::v
         else {if(key=="--temperature")ht=true;if(key=="--pressure-pa")hp=true;common.push_back(key);common.push_back(val);if(key=="--species"||key=="--element"||key=="--mass") {entries.push_back(key);entries.push_back(val);}}
     }
     if(!map&&!has_series) {auto q=parse_command(args,data);return {command_result(q,data),0};}
+    if(std::find(common.begin(),common.end(),"--transport")!=common.end()) throw std::runtime_error("Transport is not supported for series or maps");
     if(map==has_series || (map&&series_flag) || (has_series&&map_flag) || start.empty() || end.empty() || count.empty()) throw std::runtime_error("Invalid analysis mode");
     size_t pos=0; unsigned long n; try { n=std::stoul(count,&pos); } catch(...) { throw std::runtime_error("Invalid count"); }
     if(pos!=count.size() || n==0 || n>256) throw std::runtime_error("Invalid count");
