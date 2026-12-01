@@ -14,6 +14,7 @@
 [2026-12-01 22:09] mc-plan: task-complete 01-dev-app (bb01f747)
 [2026-12-01 22:09] mc-plan: task-start 02-dev-app
 [2026-12-01 22:15] mc-plan: task-evidence 02-dev-app: completed
+[2026-12-01 22:17] mc-plan: task-review 02-dev-app: needs_fix (attempt 1, blockers 0, highs 1)
 
 ## Deviations
 
