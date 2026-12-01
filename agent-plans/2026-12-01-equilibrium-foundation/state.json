@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-01-equilibrium-foundation",
   "base_branch": "master",
   "created": "2026-12-01T18:17:27Z",
-  "updated": "2026-12-01T20:02:11Z",
+  "updated": "2026-12-01T20:05:16Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -452,8 +452,8 @@
         "mode": "subagent",
         "role": "docs",
         "readonly": false,
-        "status": "pending",
-        "summary": null
+        "status": "completed",
+        "summary": "docs 06c59bf: diagnostics, 48-grid and Cantera limitations; independently checked Dorofeev OCR with bibliographic sources, rights unknown; examples and CTest 2/2 exit 0."
       },
       "task_review": {
         "required": true,
@@ -477,7 +477,7 @@
         "status": "pending",
         "date": null
       },
-      "updated": "2026-12-01T20:02:11Z",
+      "updated": "2026-12-01T20:05:16Z",
       "base_commit": "7c317bf5c5b7d626a1dd109f5e9d2e998bfc73e5"
     }
   ],
