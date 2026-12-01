@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-01-hp-mass-input",
   "base_branch": "master",
   "created": "2026-12-01T20:22:57Z",
-  "updated": "2026-12-01T21:48:19Z",
+  "updated": "2026-12-01T21:52:09Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -591,8 +591,10 @@
       }
     },
     "spec_merge": {
-      "status": "pending",
-      "date": null
+      "status": "pass",
+      "date": "2026-12-01T21:52:09Z",
+      "confidence": 9,
+      "notes": "docs/specs/tp-equilibrium/spec.md updated to HP and mass as-built, Delta and interfaces match; CTest 3/3; gas-only HP, provenance and limitations explicit."
     },
     "proposal_archive": {
       "status": "not_applicable",

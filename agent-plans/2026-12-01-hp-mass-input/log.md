@@ -63,6 +63,7 @@
 [2026-12-01 21:43] mc-plan: verification gate pass (b3f9dadc)
 [2026-12-01 21:46] mc-plan: review gate pass
 [2026-12-01 21:48] mc-plan: close 2026-12-01-hp-mass-input
+[2026-12-01 21:52] mc-plan: spec_merge gate pass
 
 ## Deviations
 
