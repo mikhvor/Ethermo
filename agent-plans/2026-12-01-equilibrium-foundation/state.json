@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-01-equilibrium-foundation",
   "base_branch": "master",
   "created": "2026-12-01T18:17:27Z",
-  "updated": "2026-12-01T19:20:59Z",
+  "updated": "2026-12-01T19:22:06Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -211,7 +211,7 @@
         "subagent_type": "docs",
         "readonly": false,
         "status": "completed",
-        "summary": "docs 8b80079: README, CHANGELOG, user docs and source inventory updated; configure/build and full CTest 2/2 exit 0; CLI examples exit 0; other Windows installations not tested.",
+        "summary": "docs 8b80079 and fcfde36: examples, build and CTest 2/2; retained 12 user-provided unverified enthalpies outside computational data; removed unsupported syntin numerical assertions.",
         "fallback_approved_by_user": false,
         "approval_quote": null
       },
@@ -240,7 +240,7 @@
         "status": "pending",
         "date": null
       },
-      "updated": "2026-12-01T19:20:59Z",
+      "updated": "2026-12-01T19:22:06Z",
       "base_commit": "3bd5d1f8d71abd8cd0d37fe58006d0c978c04feb"
     },
     {
