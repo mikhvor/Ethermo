@@ -41,7 +41,7 @@
 ## Verification Gate
 **Вердикт:** PASS после C1 — build и полный CTest 2/2, независимые 48 балансов/KKT, QA 9/10; lint/typecheck N/A.
 ## Review Gate
-**Вердикт:** FAIL — RG-001 HIGH: некорректная диагностика при численной сингулярности, требуется fix cycle; уверенность 9/10.
+**Вердикт:** PASS после C1 — RG-001 исправлен, Phase 1/2 PASS, независимый review 8/10.
 ## Proposal Archive Gate
 **Вердикт:** NOT_APPLICABLE
 ## Spec Merge Gate
@@ -65,4 +65,4 @@
 - [x] C1-01: ограничение шага, корректная диагностика, seam и GUI-ошибка; per-task review и verification.
 - [x] C1-02: 48-case grid, сравнение 38 baseline, Cantera reference, лимит итераций, KKT и баланс; per-task review и verification.
 - [x] C1-03: документация численных ограничений и проверенных источников; per-task review и verification.
-- [ ] Повторить Verification Gate и Review Gate после изменения продукта.
+- [x] Повторить Verification Gate и Review Gate после изменения продукта.
