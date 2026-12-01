@@ -33,6 +33,7 @@
 [2026-12-01 19:16] mc-plan: task-complete 04-dev-ops (519d35e8, e2cc58ce)
 [2026-12-01 19:16] mc-plan: task-start 03-docs
 [2026-12-01 19:18] mc-plan: task-evidence 03-docs: completed
+[2026-12-01 19:20] mc-plan: task-review 03-docs: needs_fix (attempt 1, blockers 0, highs 1)
 
 ## Deviations
 
