@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-01-hp-mass-input",
   "base_branch": "master",
   "created": "2026-12-01T20:22:57Z",
-  "updated": "2026-12-01T21:27:44Z",
+  "updated": "2026-12-01T21:27:52Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -382,11 +382,13 @@
       "id": "C2-01-dev-app",
       "file": "C2-01-dev-app.md",
       "assignee": "dev-app",
-      "status": "in_progress",
+      "status": "done",
       "priority": 1,
       "depends_on": [],
       "cycle": "C2",
-      "commits": [],
+      "commits": [
+        "ef14e409119ef367d0cfb6716be9fd26c481c562"
+      ],
       "execution_evidence": {
         "required": true,
         "mode": "subagent",
@@ -414,10 +416,21 @@
         }
       },
       "verification": {
-        "status": "pending",
-        "date": null
+        "status": "pass",
+        "date": "2026-12-01T21:27:47Z",
+        "commit_range": "a1ce8a1ee6998fe1d50c366b05b284f6385f748c..240b67ac08d688692fdb6a1b885b89cbb9adddb9",
+        "profile": "package-local",
+        "checks": [
+          "test_unit: exit 0",
+          "build: exit 0",
+          "typecheck: N/A (not configured)",
+          "lint: N/A (not configured)"
+        ],
+        "deferred": [],
+        "failed_check": null,
+        "error": null
       },
-      "updated": "2026-12-01T21:27:44Z",
+      "updated": "2026-12-01T21:27:52Z",
       "base_commit": "a1ce8a1ee6998fe1d50c366b05b284f6385f748c"
     },
     {
