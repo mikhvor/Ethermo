@@ -10,23 +10,7 @@
 #include <cctype>
 #include <cstdlib>
 #include <algorithm>
-struct Json { char type{}; double number{}; std::string text; std::vector<Json> array; std::map<std::string,Json> object; };
-struct Reader {
- const std::string& s; size_t p{};
- void space(){while(p<s.size() && std::isspace(static_cast<unsigned char>(s[p]))) ++p;}
- char take(){if(p>=s.size())throw std::runtime_error("incomplete JSON");return s[p++];}
- std::string string(){if(take()!='\"')throw std::runtime_error("JSON string expected");std::string r;while(true){char c=take();if(c=='\"')return r;if(c=='\\'){char e=take();if(e=='\"'||e=='\\'||e=='/')r+=e;else if(e=='n')r+='\n';else if(e=='r')r+='\r';else if(e=='t')r+='\t';else throw std::runtime_error("unsupported JSON escape");}else r+=c;}}
- Json value(){space();Json v;char c=s.at(p);if(c=='{'){v.type='o';take();space();if(s.at(p)=='}'){take();return v;}do{space();auto k=string();space();if(take()!=':')throw std::runtime_error("JSON colon expected");if(!v.object.emplace(k,value()).second)throw std::runtime_error("duplicate JSON key");space();c=take();}while(c==',');if(c!='}')throw std::runtime_error("JSON object end expected");return v;}
- if(c=='['){v.type='a';take();space();if(s.at(p)==']'){take();return v;}do{v.array.push_back(value());space();c=take();}while(c==',');if(c!=']')throw std::runtime_error("JSON array end expected");return v;}
- if(c=='\"'){v.type='s';v.text=string();return v;}if(c=='n' && s.compare(p,4,"null")==0){p+=4;v.type='n';return v;}if(c=='t' && s.compare(p,4,"true")==0){p+=4;v.type='t';return v;}if(c=='f' && s.compare(p,5,"false")==0){p+=5;v.type='f';return v;}
- char* end=nullptr;v.number=std::strtod(s.c_str()+p,&end);if(end==s.c_str()+p || !std::isfinite(v.number))throw std::runtime_error("JSON number expected");p=static_cast<size_t>(end-s.c_str());v.type='d';return v;}
-};
-Json parse(const std::string& s){Reader r{s};auto v=r.value();r.space();if(r.p!=s.size())throw std::runtime_error("trailing JSON");return v;}
-bool comparable(const Json& a,const Json& b,const std::string& key=""){
- if(a.type!=b.type)return false;if(a.type=='d'){if(key=="iterations")return a.number>=1 && a.number<=1000 && std::floor(a.number)==a.number;return std::abs(a.number-b.number)<=1e-10+1e-8*std::max(std::abs(a.number),std::abs(b.number));}
- if(a.type=='s')return a.text==b.text;if(a.type=='a'){if(a.array.size()!=b.array.size())return false;for(size_t i=0;i<a.array.size();++i)if(!comparable(a.array[i],b.array[i]))return false;}
- if(a.type=='o'){if(a.object.size()!=b.object.size())return false;for(const auto& item:a.object){auto it=b.object.find(item.first);if(it==b.object.end()||!comparable(item.second,it->second,item.first))return false;}}return true;
-}
+#include "json_test.hpp"
 struct WindowSearch { DWORD pid; HWND window; };
 BOOL CALLBACK enumerate(HWND w,LPARAM p) { auto& s=*reinterpret_cast<WindowSearch*>(p); DWORD pid=0; GetWindowThreadProcessId(w,&pid); wchar_t cls[64]{}; GetClassNameW(w,cls,64); if(pid==s.pid && std::wstring(cls)==L"EthermoWindow") { s.window=w; return FALSE; } return TRUE; }
 BOOL CALLBACK collect_labels(HWND w,LPARAM p) { wchar_t cls[32]{}; GetClassNameW(w,cls,32); if(std::wstring(cls)==L"Static") { LRESULT n=SendMessageW(w,WM_GETTEXTLENGTH,0,0); std::wstring text(static_cast<size_t>(n)+1,L'\0'); SendMessageW(w,WM_GETTEXT,n+1,reinterpret_cast<LPARAM>(text.data())); text.resize(static_cast<size_t>(n)); *reinterpret_cast<std::wstring*>(p)+=text+L"\n"; } return TRUE; }
@@ -70,6 +54,11 @@ int wmain(int argc,wchar_t** argv) {
   SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);auto partial=read_control(win,1005);require(partial.find(L"\"status\":\"partial\"")!=std::wstring::npos,"partial series not shown");
   auto scmd=L"\""+std::wstring(argv[2])+L"\" --pressure-pa 100000 --species H2=1 --candidates H2 --series-axis tp-temperature --series-start 199 --series-end 201 --series-count 3";
   FILE* sf=_wpopen(scmd.c_str(),L"r");require(sf!=nullptr,"series CLI launch failed");std::string sout;while(fgets(buf,sizeof buf,sf))sout+=buf;require(_pclose(sf)==3,"partial series exit code");while(!sout.empty()&&(sout.back()=='\n'||sout.back()=='\r'))sout.pop_back();require(partial==std::wstring(sout.begin(),sout.end()),"series GUI/CLI differ");
+  SendMessageW(GetDlgItem(win,1014),CB_SETCURSEL,1,0);set_control(win,1001,L"2500");set_control(win,1015,L"10000");set_control(win,1016,L"100000");set_control(win,1017,L"2");SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);auto tpp=read_control(win,1005);
+  auto tppcmd=L"\""+std::wstring(argv[2])+L"\" --temperature 2500 --species H2=1 --candidates H2 --series-axis tp-pressure --series-start 10000 --series-end 100000 --series-count 2";FILE* tpf=_wpopen(tppcmd.c_str(),L"r");require(tpf!=nullptr,"TP-p CLI launch");std::string tppout;while(fgets(buf,sizeof buf,tpf))tppout+=buf;require(_pclose(tpf)==0,"TP-p CLI failed");while(!tppout.empty()&&(tppout.back()=='\n'||tppout.back()=='\r'))tppout.pop_back();require(tpp==std::wstring(tppout.begin(),tppout.end()),"TP-p GUI/CLI differ");
+  SendMessageW(GetDlgItem(win,1014),CB_SETCURSEL,2,0);set_control(win,1003,L"species:H2=2\r\nspecies:O2=1");set_control(win,1006,L"H2,O2,H,O,OH,H2O");set_control(win,1008,L"-1.824075255979369e-5");set_control(win,1009,L"2500");set_control(win,1010,L"3500");set_control(win,1015,L"101325");set_control(win,1016,L"110000");SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);auto hpp=read_control(win,1005);
+  auto hppcmd=L"\""+std::wstring(argv[2])+L"\" --enthalpy-j -1.824075255979369e-5 --t-min 2500 --t-max 3500 --species H2=2 --species O2=1 --candidates H2,O2,H,O,OH,H2O --series-axis hp-pressure --series-start 101325 --series-end 110000 --series-count 2";FILE* hsf=_wpopen(hppcmd.c_str(),L"r");require(hsf!=nullptr,"HP-p CLI launch");std::string hppout;while(fgets(buf,sizeof buf,hsf))hppout+=buf;require(_pclose(hsf)==0,"HP-p CLI failed");while(!hppout.empty()&&(hppout.back()=='\n'||hppout.back()=='\r'))hppout.pop_back();require(hpp==std::wstring(hppout.begin(),hppout.end()),"HP-p GUI/CLI differ");
+  SendMessageW(GetDlgItem(win,1014),CB_SETCURSEL,0,0);set_control(win,1003,L"species:H2=1");set_control(win,1006,L"H2");set_control(win,1015,L"199");set_control(win,1016,L"201");
   set_control(win,1017,L"0");SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);auto analysis_error=read_control(win,1005);require(analysis_error.find(L"Error:")==0 && analysis_error.find(L"\"points\"")==std::wstring::npos,"global series error retained result");
   // Discrete map with both endpoints and a user-defined threshold.
   SendMessageW(GetDlgItem(win,1013),CB_SETCURSEL,2,0);set_control(win,1001,L"1800");set_control(win,1006,L"CH4,O2,H2,H,O,OH,H2O,CO,CO2,C(gr)");
