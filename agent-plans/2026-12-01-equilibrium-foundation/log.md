@@ -8,6 +8,7 @@
 [2026-12-01 18:23] mc-plan: round CD completed
 [2026-12-01 18:25] mc-plan: round CD completed
 [2026-12-01 18:26] mc-plan: start execution 2026-12-01-equilibrium-foundation
+[2026-12-01 18:26] mc-plan: task-start 01-dev-app
 
 ## Deviations
 

@@ -71,7 +71,7 @@
       "id": "01-dev-app",
       "file": "01-dev-app.md",
       "assignee": "dev-app",
-      "status": "pending",
+      "status": "in_progress",
       "priority": 1,
       "depends_on": [],
       "commits": [],
@@ -111,7 +111,8 @@
         "status": "pending",
         "date": null
       },
-      "updated": null
+      "updated": "2026-12-01T18:26:37Z",
+      "base_commit": "1d75abccee3c883643320090f920141ffaf25154"
     },
     {
       "id": "02-test-writer",
