@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-01-hp-mass-input",
   "base_branch": "master",
   "created": "2026-12-01T20:22:57Z",
-  "updated": "2026-12-01T21:42:18Z",
+  "updated": "2026-12-01T21:43:40Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -554,9 +554,9 @@
   ],
   "gates": {
     "verification": {
-      "status": "incomplete",
-      "commit": "413a0326f1502e2039bb3f4baf4811c545cbe4ff",
-      "date": "2026-12-01T21:15:10Z",
+      "status": "pass",
+      "commit": "b3f9dadcf36a3f865d9f892f6e776684531c161f",
+      "date": "2026-12-01T21:43:40Z",
       "passed_scenarios": 0,
       "failed_scenarios": 0,
       "confidence": 8,
@@ -567,7 +567,7 @@
         "role": "qa-engineer",
         "subagent_type": "generalPurpose",
         "status": "completed",
-        "summary": "QA PASS 8/10: build and full CTest 3/3, HP example and mass warnings independently checked; exact TP golden MSVC-specific, uniqueness not globally proven, lint/typecheck N/A.",
+        "summary": "QA PASS 8/10 after C2: build full CTest 3/3, mass JSON balances/provenance, separate streams warning, named-mixture opt-in and GUI checked; lint/typecheck N/A, global HP uniqueness unproven.",
         "fallback_approved_by_user": false,
         "approval_quote": null
       }
@@ -627,7 +627,7 @@
     "completed_at": null,
     "fix_cycle_count": 2,
     "total_commits": 0,
-    "verification_attempts": 1,
+    "verification_attempts": 2,
     "review_attempts": 1
   }
 }
