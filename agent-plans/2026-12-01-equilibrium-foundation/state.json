@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-01-equilibrium-foundation",
   "base_branch": "master",
   "created": "2026-12-01T18:17:27Z",
-  "updated": "2026-12-01T19:45:48Z",
+  "updated": "2026-12-01T19:49:22Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -327,7 +327,7 @@
       "id": "C1-01-dev-app",
       "file": "C1-01-dev-app.md",
       "assignee": "dev-app",
-      "status": "pending",
+      "status": "in_progress",
       "priority": 1,
       "depends_on": [],
       "cycle": "C1",
@@ -362,7 +362,8 @@
         "status": "pending",
         "date": null
       },
-      "updated": null
+      "updated": "2026-12-01T19:49:22Z",
+      "base_commit": "73ed69a850d25b612735ae68c35dcd1318385acc"
     },
     {
       "id": "C1-02-test-writer",

@@ -41,6 +41,7 @@
 [2026-12-01 19:24] mc-plan: verification gate pass (ff49aabc)
 [2026-12-01 19:31] mc-plan: review gate fail
 [2026-12-01 19:45] mc-plan: fix cycle C1 created (source: review; tasks: C1-01-dev-app, C1-02-test-writer, C1-03-docs; gates invalidated: verification=incomplete)
+[2026-12-01 19:49] mc-plan: task-start C1-01-dev-app
 
 ## Deviations
 
