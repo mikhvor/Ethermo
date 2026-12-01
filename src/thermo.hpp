@@ -5,6 +5,7 @@
 #include <string>
 #include <vector>
 #include <functional>
+#include <optional>
 
 namespace ethermo {
 
@@ -123,5 +124,46 @@ HPResult solve_hp(const HPRequest& request, const std::vector<Species>& data);
 HPResult solve_hp_with_evaluator(const HPRequest& request, const std::vector<Species>& data,
                                  const std::function<Result(double)>& evaluator, unsigned max_iterations);
 std::string json(const HPResult& result);
+
+enum class SeriesAxis { tp_temperature, tp_pressure, hp_pressure };
+struct SeriesRequest {
+    SeriesAxis axis;
+    double start{}, end{};
+    unsigned count{};
+    Request tp;
+    HPRequest hp;
+};
+struct PhaseAmount {
+    std::string name;
+    double amount_mol{};
+    std::string presence;
+};
+struct AnalysisPoint {
+    unsigned index{};
+    double axis_value{};
+    std::array<double, 4> element_moles{};
+    std::optional<Result> tp_result;
+    std::optional<HPResult> hp_result;
+    std::string error;
+    double gas_total_mol{};
+    std::vector<Amount> gas_species;
+    std::vector<PhaseAmount> phases;
+};
+struct AnalysisResult {
+    std::string status;
+    std::vector<AnalysisPoint> points;
+};
+struct BinaryMapRequest {
+    std::array<double, 4> component_a_atom_mol{};
+    std::array<double, 4> component_b_atom_mol{};
+    double temperature_K{}, pressure_Pa{};
+    std::vector<std::string> candidates;
+    double start{}, end{};
+    unsigned count{};
+    double phase_threshold_mol{};
+};
+// Invalid global inputs throw; numerical/thermodynamic failures are per-point.
+AnalysisResult calculate_series(const SeriesRequest& request, const std::vector<Species>& data);
+AnalysisResult calculate_binary_map(const BinaryMapRequest& request, const std::vector<Species>& data);
 
 } // namespace ethermo
