@@ -38,3 +38,5 @@ Ownership: data/transport*, data/PROVENANCE.md, src/transport_data.*. Прове
 Изменения только в зоне ownership, проверки exit 0 или явно обоснованный blocker, независимый Task Review и отдельный коммит исполнителя.
 
 Хранить исходный закреплённый файл `data/transport-trans.inp` для офлайновых тестов; проверка SHA перед каждым reproducible extraction. Не зависеть от сети при обычной сборке или тестировании.
+
+Round A/B: данные и офлайновый экстрактор проверяются до 02; предоставить injectable immutable набор с тестовыми записями без изменения production. Standalone compile: вызвать `VsDevCmd.bat -arch=x64` из VS Build Tools и `cl /nologo /std:c++17 /EHsc /W4 /c src\transport_data.cpp /Fo:build\transport_data_review.obj`, проверить exit; отдельно запустить проверку хэша и экстракции закреплённого файла.

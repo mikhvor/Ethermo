@@ -3,6 +3,8 @@
 ## Entries
 
 [YYYY-MM-DD HH:MM] <Agent>: <action>
+[2026-12-01 23:23] mc-plan: round A completed
+[2026-12-01 23:23] mc-plan: round B completed
 
 ## Deviations
 

@@ -36,3 +36,5 @@ Ownership: src/transport.hpp, src/transport.cpp, CMakeLists.txt. Реализо�
 ## Deliverables and Definition of Done
 
 Изменения только в зоне ownership, проверки exit 0 или явно обоснованный blocker, независимый Task Review и отдельный коммит исполнителя.
+
+Round A/B: реализовать вычислимую Wilke φ и NASA ψ из overview; различать pair absent/out-of-range/data error и отдельно V/C зависимости. Поддержать injected data fixture и test-only φ/ψ access, не допуская production подмену. Все входы конечны, положительные доли не отбрасывать; обработать дубликаты/фазы и переполнение. Верхний интервал на границе, кроме последней верхней границы.

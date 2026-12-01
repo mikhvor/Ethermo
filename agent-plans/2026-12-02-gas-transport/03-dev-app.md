@@ -36,3 +36,5 @@ Ownership: src/command.hpp, src/command.cpp, src/cli.cpp, src/gui.cpp. Доба�
 ## Deliverables and Definition of Done
 
 Изменения только в зоне ownership, проверки exit 0 или явно обоснованный blocker, независимый Task Review и отдельный коммит исполнителя.
+
+Round A/B: JSON со строго заданными ключами, null и отдельными статусами по overview; расчёт равновесия ровно один раз, transport вызывается по тому же Result/HPResult.tp_result и не теряет mass/user warnings. Ожидаемые отсутствия данных — доступные статусы, ошибки данных и неучтённые исключения не подменять тихим fallback.
