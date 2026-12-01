@@ -11,6 +11,15 @@ using namespace ethermo;
 void ck(bool b,const char* m){if(!b)throw std::runtime_error(m);}
 void near(double a,double b,double t,const char* m){if(!std::isfinite(a)||std::abs(a-b)>t) {std::cerr<<m<<" expected "<<b<<" got "<<a<<'\n';throw std::runtime_error(m);}}
 template<class F> void reject(F f,const char* m){try{f();}catch(const std::exception&){return;}throw std::runtime_error(m);}
+double json_atom(const std::string& text,const std::string& object,char element){
+ const auto mass=text.find("\"mass_input\":{");ck(mass!=std::string::npos,"mass object missing");
+ auto pos=text.find("\""+object+"\":{",mass);ck(pos!=std::string::npos,"atom object missing");auto end=text.find('}',pos);ck(end!=std::string::npos,"atom object malformed");
+ auto key=text.find(std::string("\"")+element+"\":",pos);ck(key!=std::string::npos && key<end,"atom missing");key+=4;
+ size_t used=0;double value=std::stod(text.substr(key,end-key),&used);ck(used>0 && std::isfinite(value),"invalid atom number");return value;
+}
+std::string json_warnings(const std::string& text,size_t start,size_t limit){
+ auto pos=text.find("\"warnings\":[",start);ck(pos!=std::string::npos && pos<limit,"warnings missing");auto end=text.find(']',pos);ck(end!=std::string::npos && end<limit,"warnings malformed");return text.substr(pos,end-pos+1);
+}
 int main(){try{
  const auto& d=nasa_species();
  Interval one{500,1200,{}}; one.coefficients[2]=3.5;
@@ -79,12 +88,16 @@ int main(){try{
  ck(mj.find("\"component\":\"H2\",\"mass_kg\":1,\"phase\":\"unknown\",\"user_enthalpy_phase\":null")!=std::string::npos,"input phase metadata wrong");
  ck(mj.find("\"elemental_formula\":{\"C\":0,\"H\":2,\"O\":0,\"N\":0}")!=std::string::npos,"H2 formula metadata missing");
  ck(mj.find("\"mass_element_moles\":")!=std::string::npos && mj.find("\"input_element_moles\":")!=std::string::npos && mj.find("NASA CEA thermo-subset.inp")!=std::string::npos,"balance provenance missing");
+ near(json_atom(mj,"mass_element_moles",'H'),3*1000/2.01588*2,1e-9,"TP JSON mass H");near(json_atom(mj,"input_element_moles",'H'),3*1000/2.01588*2+1,1e-9,"TP JSON input H");near(json_atom(mj,"input_element_moles",'O'),2,1e-12,"TP JSON input O");
  auto named=parse_command({"--pressure-pa","1000000","--use-user-enthalpies","--assume-additive-acid","--t-min","1000","--t-max","3500","--mass","RG-1=1","--mass","HNO3_70_N2O4_30=2.5","--candidates","H2,O2,H,O,OH,H2O,CO,CO2,CH4,N2,N,NO,NO2,NH3,N2O,HNO3,N2O4"},d);
  auto nj=command_result(named,d);ck(nj.find("\"component\":\"HNO3\",\"mass_fraction\":0.7")!=std::string::npos && nj.find("\"component\":\"N2O4\",\"mass_fraction\":0.3")!=std::string::npos,"acid mixture fractions missing");ck(nj.find("heat of mixing is unknown")!=std::string::npos,"acid mixing warning missing");
+ auto acidpos=nj.find("\"component\":\"HNO3_70_N2O4_30\"");ck(acidpos!=std::string::npos,"named acid missing");auto acidend=nj.find("\"mixture_mass_fractions\":",acidpos);auto acidmeta=nj.substr(acidpos,acidend-acidpos);ck(acidmeta.find("\"composition_source\":\"User-supplied")!=std::string::npos && acidmeta.find("\"elemental_formula\":null")!=std::string::npos,"acid composition provenance wrong");
  auto streams=parse_command({"--pressure-pa","1000000","--use-user-enthalpies","--t-min","1000","--t-max","3500","--mass","RG-1=1","--mass","HNO3=1.75","--mass","N2O4=0.75","--candidates","H2,O2,H,O,OH,H2O,CO,CO2,CH4,N2,N,NO,NO2,NH3,N2O,HNO3,N2O4"},d);
- auto sj=command_result(streams,d);ck(sj.find("heat of premixing is not included")!=std::string::npos,"separate stream warning missing");ck(sj.find("\"component\":\"HNO3\",\"mass_kg\":1.75")!=std::string::npos && sj.find("\"component\":\"N2O4\",\"mass_kg\":0.75")!=std::string::npos,"separate stream metadata missing");
+ auto sj=command_result(streams,d);auto smass=sj.find("\"mass_input\":{");ck(smass!=std::string::npos,"separate stream mass missing");auto hpwarnings=json_warnings(sj,0,smass), masswarnings=json_warnings(sj,smass,sj.size());ck(hpwarnings.find("heat of premixing is not included")!=std::string::npos,"HP premix warning missing");ck(masswarnings.find("heat of premixing is not included")!=std::string::npos,"mass premix warning missing");ck(sj.find("\"component\":\"HNO3\",\"mass_kg\":1.75")!=std::string::npos && sj.find("\"component\":\"N2O4\",\"mass_kg\":0.75")!=std::string::npos,"separate stream metadata missing");
  auto direct_mix=parse_command({"--pressure-pa","101325","--enthalpy-j","0","--t-min","2500","--t-max","3500","--mass","H2=0.00403176","--species","O2=1","--element","H=0.1","--candidates","H2,O2,H,O,OH,H2O"},d);auto dmj=command_result(direct_mix,d);
  near(direct_mix.mass.element_moles[1],4,1e-12,"HP mass balance");near(direct_mix.tp.element_moles[1],4.1,1e-12,"HP total H");near(direct_mix.tp.element_moles[2],2,1e-12,"HP total O");ck(dmj.find("\"mass_element_moles\":")!=std::string::npos && dmj.find("\"input_element_moles\":")!=std::string::npos,"HP mass balance JSON missing");
+ near(json_atom(dmj,"mass_element_moles",'H'),4,1e-12,"HP JSON mass H");near(json_atom(dmj,"input_element_moles",'H'),4.1,1e-12,"HP JSON total H");near(json_atom(dmj,"mass_element_moles",'O'),0,0,"HP JSON mass O");near(json_atom(dmj,"input_element_moles",'O'),2,1e-12,"HP JSON total O");
+ auto no_mass=parse_command({"--pressure-pa","101325","--enthalpy-j","-1.824075255979369e-5","--t-min","2500","--t-max","3500","--species","H2=2","--species","O2=1","--candidates","H2,O2,H,O,OH,H2O"},d);auto no_mass_json=command_result(no_mass,d);ck(no_mass_json.find("\"mass_input\"")==std::string::npos,"HP without mass contains mass input");for(const char* key:{"\"tp_result\"","\"target_enthalpy_J\"","\"enthalpy_residual_J\"","\"energy_scale_J\"","\"temperature_bracket_K\"","\"hp_iterations\"","\"enthalpy_provenance\"","\"warnings\""})ck(no_mass_json.find(key)!=std::string::npos,"HP legacy key missing");
  for(const std::string name:{"O2","H2","CH4"}) {
    auto tp=parse_command({"--temperature","2500","--pressure-pa","100000","--mass",name+"=0.01","--candidates",name},d);auto tj=command_result(tp,d);
    ck(tj.find("\"component\":\""+name+"\",\"mass_kg\":0.01,\"phase\":\"unknown\",\"user_enthalpy_phase\":null")!=std::string::npos,"TP input phase falsely assigned");
