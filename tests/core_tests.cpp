@@ -14,6 +14,14 @@ void near(double a,double b,double tol,const char* m) { if(!std::isfinite(a)||st
 template<class F> void rejects(F f,const char* m) { try { f(); } catch(const std::exception&) { return; } throw std::runtime_error(m); }
 std::string value(double x) { std::ostringstream out; out << std::setprecision(17) << x; return out.str(); }
 double amount(const Result& r,const char* name) { for(const auto& a:r.amounts) if(a.name==name) return a.moles; throw std::runtime_error("species missing"); }
+// CH4 <=> C(gr) + 2 H2, so the graphite reduced potential is
+// g_C/(RT) + 2 mu_H2/(RT) - mu_CH4/(RT).
+double graphite_residual(const Result& r, const std::vector<Species>& d) {
+  const double n_ch4=amount(r,"CH4"), n_h2=amount(r,"H2"), n_gas=n_ch4+n_h2;
+  const double mu_ch4=nasa_properties(find_species(d,"CH4"),r.temperature_K).g_rt + std::log((n_ch4/n_gas)*(r.pressure_Pa/standard_pressure));
+  const double mu_h2=nasa_properties(find_species(d,"H2"),r.temperature_K).g_rt + std::log((n_h2/n_gas)*(r.pressure_Pa/standard_pressure));
+  return nasa_properties(find_species(d,"C(gr)"),r.temperature_K).g_rt + 2*mu_h2-mu_ch4;
+}
 int main() { try {
   const auto& d=nasa_species();
   check(d.size()>=19,"NASA data incomplete");
@@ -46,8 +54,12 @@ int main() { try {
   near(amount(c,"CH4"),.001563839575053014,1e-9,"graphite CH4");
   near(amount(c,"H2"),1.996872320849894,1e-9,"graphite H2");
   near(amount(c,"C(gr)"),.9984361604249471,1e-9,"graphite phase");
+  check(c.max_kkt_residual<=1e-8,"active graphite KKT");
+  near(graphite_residual(c,d),0,1e-8,"active graphite reduced potential");
   Request methane_rich_hydrogen{1000,1000000,{1,24,0,0},{"CH4","H2","C(gr)"}}; auto inactive=solve(methane_rich_hydrogen,d);
   near(amount(inactive,"C(gr)"),0,1e-14,"inactive graphite");
+  check(inactive.max_kkt_residual<=1e-8,"inactive graphite KKT");
+  check(graphite_residual(inactive,d)>=-1e-8,"inactive graphite instability");
   Request trace{2500,100000,{0,2,1e-10,0},{"H2","O2","H2O"}}; auto tr=solve(trace,d);
   check(std::abs(tr.element_residuals_mol[2])<=1e-19,"trace oxygen relative balance");
   Request no_carbon{1800,100000,{0,2,0,0},{"H2","C(gr)"}}; auto nc=solve(no_carbon,d); check(amount(nc,"H2")>0,"zero C balance");
