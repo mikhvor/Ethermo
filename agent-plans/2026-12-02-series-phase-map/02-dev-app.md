@@ -22,7 +22,7 @@ Ownership: src/command.hpp, src/command.cpp, src/cli.cpp, src/gui.cpp. Доба�
 | tests/** | 03-test-writer | read-only |
 | README.md, docs/user/** | 04-docs | read-only |
 
-01 фиксирует типизированные запросы/результаты и интерфейс serialization для 02; если нужен пересмотр чужих файлов, Plan Executor назначает fix cycle. 03 проверяет продуктовый API и сквозные интерфейсы, не меняет src.
+01 фиксирует типизированные запросы/результаты; 02 владеет serialization и метаданными; если нужен пересмотр чужих файлов, Plan Executor назначает fix cycle. 03 проверяет продуктовый API и сквозные интерфейсы, не меняет src.
 
 ## Verification
 
@@ -37,3 +37,5 @@ Ownership: src/command.hpp, src/command.cpp, src/cli.cpp, src/gui.cpp. Доба�
 Изменения только в зоне ownership, проверки exit 0 или явно обоснованный blocker, независимый Task Review и отдельный коммит исполнителя.
 
 Round A/B: реализовать root request с условиями, provenance и warnings даже при failed; сериализовать типизированный результат 01 и mass metadata без повторного solve. Соблюдать матрицу флагов, строго различать global exit 2 и point error exit 3, включая unknown candidate и HP графит по 00-overview. GUI передаёт только активные поля и не теряет состав и фиксированную H.
+
+Round C+D: до любого solve формировать предупреждение HP об условиях и совместимости NASA для user_direct/user_table_unverified и включать в root request независимо от исхода, добавляя mass warnings; одиночный JSON не менять. У карты element_moles не общий: bA/bB в root, element_moles каждого x в соответствующей точке, в том числе ошибочной.

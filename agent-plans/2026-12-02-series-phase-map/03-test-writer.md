@@ -22,7 +22,7 @@ Ownership: tests/**. Автотесты всех осей TP-T/TP-p/HP-p: каж
 | tests/** | 03-test-writer | read-only |
 | README.md, docs/user/** | 04-docs | read-only |
 
-01 фиксирует типизированные запросы/результаты и интерфейс serialization для 02; если нужен пересмотр чужих файлов, Plan Executor назначает fix cycle. 03 проверяет продуктовый API и сквозные интерфейсы, не меняет src.
+01 фиксирует типизированные запросы/результаты; 02 владеет serialization и метаданными; если нужен пересмотр чужих файлов, Plan Executor назначает fix cycle. 03 проверяет продуктовый API и сквозные интерфейсы, не меняет src.
 
 ## Verification
 
@@ -37,3 +37,5 @@ Ownership: tests/**. Автотесты всех осей TP-T/TP-p/HP-p: каж
 Изменения только в зоне ownership, проверки exit 0 или явно обоснованный blocker, независимый Task Review и отдельный коммит исполнителя.
 
 Round A/B: выполнить полные воспроизводимые примеры и допуски из раздела уточнений overview: 199/200/201 K H2, 250/300/350 K CH4/H2/C(gr), полный отказ 190–199 K, HP 101325–110000 Pa, карту Cantera, x=0/1 и threshold 0.1. Проверять gas_total_mol как сумму газовых видов, root request/provenance при failed, Unicode JSON escape, N=1/256, overflow и несовместимые флаги. GUI — оба новых режима, переключение на единичный и очистка после глобальной ошибки; HP графит — все point error, exit 3. RG-003 структурно с формулой численного допуска и отдельной проверкой баланса/KKT из overview.
+
+Round C+D: проверить element_moles каждой точки карты, включая error, и отсутствие общего element_moles у переменной смеси; failed HP для user_direct и user_table_unverified содержит root warning о совместимости с NASA даже без единого успешного solve, а массовая смесь сохраняет дополнительные warnings.

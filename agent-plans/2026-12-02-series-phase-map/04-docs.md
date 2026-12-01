@@ -22,7 +22,7 @@ Ownership: README.md, docs/user/**. Документировать CLI/GUI но�
 | tests/** | 03-test-writer | read-only |
 | README.md, docs/user/** | 04-docs | read-only |
 
-01 фиксирует типизированные запросы/результаты и интерфейс serialization для 02; если нужен пересмотр чужих файлов, Plan Executor назначает fix cycle. 03 проверяет продуктовый API и сквозные интерфейсы, не меняет src.
+01 фиксирует типизированные запросы/результаты; 02 владеет serialization и метаданными; если нужен пересмотр чужих файлов, Plan Executor назначает fix cycle. 03 проверяет продуктовый API и сквозные интерфейсы, не меняет src.
 
 ## Verification
 
