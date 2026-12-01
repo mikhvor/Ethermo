@@ -1,5 +1,6 @@
 #include "command.hpp"
 
+#define NOMINMAX
 #include <windows.h>
 #include <algorithm>
 #include <stdexcept>
@@ -10,6 +11,7 @@ namespace {
 constexpr int temperature_id = 1001, pressure_id = 1002, composition_id = 1003;
 constexpr int calculate_id = 1004, result_id = 1005, candidates_id = 1006;
 constexpr int hp_id=1007, enthalpy_id=1008, min_id=1009, max_id=1010, table_id=1011, acid_id=1012;
+constexpr int mode_id=1013, axis_id=1014, start_id=1015, end_id=1016, count_id=1017, map_a_id=1018, map_b_id=1019, threshold_id=1020;
 
 std::wstring control_text(HWND parent, int id) {
     HWND control = GetDlgItem(parent, id);
@@ -51,19 +53,27 @@ std::string trim(std::string text) {
 void calculate(HWND window) {
     SetDlgItemTextW(window, result_id, L"");
     try {
-        const bool hp=IsDlgButtonChecked(window,hp_id)==BST_CHECKED;
-        std::vector<std::string> args{
-            "--pressure-pa", trim(utf8(control_text(window, pressure_id))),
-            "--candidates", trim(utf8(control_text(window, candidates_id)))};
+        const auto mode=SendDlgItemMessageW(window,mode_id,CB_GETCURSEL,0,0);
+        const auto axis=SendDlgItemMessageW(window,axis_id,CB_GETCURSEL,0,0);
+        const bool hp=mode==1 ? axis==2 : mode==2 ? false : IsDlgButtonChecked(window,hp_id)==BST_CHECKED;
+        std::vector<std::string> args{"--candidates", trim(utf8(control_text(window, candidates_id)))};
+        if(mode!=1 || axis==0) { args.push_back("--pressure-pa"); args.push_back(trim(utf8(control_text(window, pressure_id)))); }
         if(hp) {
             args.insert(args.end(), {"--t-min",trim(utf8(control_text(window,min_id))),"--t-max",trim(utf8(control_text(window,max_id)))});
             if(IsDlgButtonChecked(window,table_id)==BST_CHECKED) args.push_back("--use-user-enthalpies");
             else { args.push_back("--enthalpy-j"); args.push_back(trim(utf8(control_text(window,enthalpy_id)))); }
             if(IsDlgButtonChecked(window,acid_id)==BST_CHECKED) args.push_back("--assume-additive-acid");
-        } else { args.push_back("--temperature"); args.push_back(trim(utf8(control_text(window,temperature_id)))); }
+        } else if(mode!=1 || axis==1) { args.push_back("--temperature"); args.push_back(trim(utf8(control_text(window,temperature_id)))); }
+        if(mode==1) {
+            static const char* axes[]={"tp-temperature","tp-pressure","hp-pressure"};
+            if(axis<0 || axis>2) throw std::runtime_error("Choose series axis");
+            args.insert(args.end(),{"--series-axis",axes[axis],"--series-start",trim(utf8(control_text(window,start_id))),"--series-end",trim(utf8(control_text(window,end_id))),"--series-count",trim(utf8(control_text(window,count_id)))});
+        } else if(mode==2) {
+            args.insert(args.end(),{"--binary-map","--map-a",trim(utf8(control_text(window,map_a_id))),"--map-b",trim(utf8(control_text(window,map_b_id))),"--map-x-start",trim(utf8(control_text(window,start_id))),"--map-x-end",trim(utf8(control_text(window,end_id))),"--map-count",trim(utf8(control_text(window,count_id))),"--phase-threshold-mol",trim(utf8(control_text(window,threshold_id)))});
+        }
         const auto text = utf8(control_text(window, composition_id));
         size_t start = 0;
-        while (start <= text.size()) {
+        while (mode!=2 && start <= text.size()) {
             const auto end = text.find('\n', start);
             const auto line = trim(text.substr(start, end == std::string::npos ? end : end-start));
             if (!line.empty()) {
@@ -79,8 +89,7 @@ void calculate(HWND window) {
             start = end+1;
         }
         const auto& data = ethermo::nasa_species();
-        const auto request = ethermo::parse_command(args, data);
-        const auto output = wide(ethermo::command_result(request, data));
+        const auto output = wide(ethermo::execute_command(args, data).text);
         SetDlgItemTextW(window, result_id, output.c_str());
     } catch (const std::exception& e) {
         const auto message = wide(std::string("Error: ")+e.what());
@@ -101,7 +110,7 @@ void edit(HWND parent, int id, const wchar_t* value, int x, int y, int width, in
 
 LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
     switch (message) {
-    case WM_CREATE:
+    case WM_CREATE: {
         label(window, L"Температура, K", 15, 15, 150);
         edit(window, temperature_id, L"2500", 170, 12, 150, 25, ES_AUTOHSCROLL);
         label(window, L"Давление, Pa", 350, 15, 125);
@@ -124,7 +133,21 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lpar
         CreateWindowW(L"BUTTON", L"Пользовательские энтальпии (не проверены)", WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_AUTOCHECKBOX, 15, 600, 330, 25, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(table_id)), nullptr, nullptr);
         CreateWindowW(L"BUTTON", L"Предположить аддитивность кислоты", WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_AUTOCHECKBOX, 355, 600, 350, 25, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(acid_id)), nullptr, nullptr);
         label(window, L"Масса: mass:RG-1=1 (кг). Табличные H и их отсчёт относительно NASA не проверены.", 15, 635, 735);
-        return 0;
+        label(window,L"Анализ / ось",15,675,120);
+        HWND mode=CreateWindowW(L"COMBOBOX",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP|CBS_DROPDOWNLIST,140,670,160,120,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(mode_id)),nullptr,nullptr);
+        SendMessageW(mode,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"Одиночный"));SendMessageW(mode,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"Серия"));SendMessageW(mode,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"Карта фаз"));SendMessageW(mode,CB_SETCURSEL,0,0);
+        HWND ax=CreateWindowW(L"COMBOBOX",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP|CBS_DROPDOWNLIST,310,670,165,120,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(axis_id)),nullptr,nullptr);
+        SendMessageW(ax,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"TP температура"));SendMessageW(ax,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"TP давление"));SendMessageW(ax,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"HP давление"));SendMessageW(ax,CB_SETCURSEL,0,0);
+        label(window,L"Начало / конец / N",15,710,150);edit(window,start_id,L"200",170,705,120,25,ES_AUTOHSCROLL);edit(window,end_id,L"400",300,705,120,25,ES_AUTOHSCROLL);edit(window,count_id,L"3",430,705,55,25,ES_AUTOHSCROLL);
+        label(window,L"Карта A и B: C,H,O,N",15,745,190);edit(window,map_a_id,L"0,0,2,0",210,740,200,25,ES_AUTOHSCROLL);edit(window,map_b_id,L"1,4,0,0",420,740,200,25,ES_AUTOHSCROLL);
+        label(window,L"Порог фаз, mol",15,780,150);edit(window,threshold_id,L"0",170,775,120,25,ES_AUTOHSCROLL);
+        label(window,L"Карта — дискретный срез при фиксированных T и p, не полная диаграмма.",15,810,700);
+        SetScrollRange(window,SB_VERT,0,300,FALSE);SetScrollPos(window,SB_VERT,0,TRUE);
+        return 0; }
+    case WM_VSCROLL: {
+        int old=GetScrollPos(window,SB_VERT), next=old;
+        switch(LOWORD(wparam)){case SB_LINEUP:next-=25;break;case SB_LINEDOWN:next+=25;break;case SB_PAGEUP:next-=150;break;case SB_PAGEDOWN:next+=150;break;case SB_THUMBTRACK:next=HIWORD(wparam);break;}
+        next=std::max(0,std::min(300,next));SetScrollPos(window,SB_VERT,next,TRUE);ScrollWindowEx(window,0,old-next,nullptr,nullptr,nullptr,nullptr,SW_SCROLLCHILDREN|SW_INVALIDATE);return 0; }
     case WM_COMMAND:
         if (LOWORD(wparam) == calculate_id && HIWORD(wparam) == BN_CLICKED) { calculate(window); return 0; }
         break;
@@ -143,7 +166,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     cls.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW+1);
     if (!RegisterClassW(&cls)) return 1;
     HWND window = CreateWindowW(cls.lpszClassName, L"Ethermo — равновесие при T,p",
-                                WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, 775, 720,
+                                WS_OVERLAPPEDWINDOW|WS_VSCROLL, CW_USEDEFAULT, CW_USEDEFAULT, 775, 720,
                                 nullptr, nullptr, instance, nullptr);
     if (!window) return 1;
     ShowWindow(window, show);

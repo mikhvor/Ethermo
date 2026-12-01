@@ -10,9 +10,9 @@ int main(int argc, char** argv) {
             return 0;
         }
         const auto& data = ethermo::nasa_species();
-        const auto request = ethermo::parse_command(args, data);
-        std::cout << ethermo::command_result(request, data) << '\n';
-        return 0;
+        const auto output = ethermo::execute_command(args, data);
+        std::cout << output.text << '\n';
+        return output.exit_code;
     } catch (const std::exception& e) {
         std::cerr << "Error: " << e.what() << '\n';
         return 2;
