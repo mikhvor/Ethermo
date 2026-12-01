@@ -31,6 +31,7 @@
 [2026-12-01 19:15] mc-plan: task-review 04-dev-ops: pass (attempt 2, blockers 0, highs 0)
 [2026-12-01 19:15] mc-plan: verify-task 04-dev-ops: pass (package-local; test_unit 0, build 0)
 [2026-12-01 19:16] mc-plan: task-complete 04-dev-ops (519d35e8, e2cc58ce)
+[2026-12-01 19:16] mc-plan: task-start 03-docs
 
 ## Deviations
 

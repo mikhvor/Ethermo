@@ -196,7 +196,7 @@
       "id": "03-docs",
       "file": "03-docs.md",
       "assignee": "docs",
-      "status": "pending",
+      "status": "in_progress",
       "priority": 3,
       "depends_on": [
         "01-dev-app",
@@ -240,7 +240,8 @@
         "status": "pending",
         "date": null
       },
-      "updated": null
+      "updated": "2026-12-01T19:16:02Z",
+      "base_commit": "3bd5d1f8d71abd8cd0d37fe58006d0c978c04feb"
     },
     {
       "id": "04-dev-ops",
