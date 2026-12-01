@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-01-hp-mass-input",
   "base_branch": "master",
   "created": "2026-12-01T20:22:57Z",
-  "updated": "2026-12-01T21:06:17Z",
+  "updated": "2026-12-01T21:08:57Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -275,8 +275,8 @@
         "role": "docs",
         "subagent_type": "docs",
         "readonly": false,
-        "status": "pending",
-        "summary": null,
+        "status": "completed",
+        "summary": "docs 23fe3f1: HP/mass examples, warnings and limitations, USAF source checked via OCR (direct PDF inaccessible); build/CTest 3/3 and examples exit 0.",
         "fallback_approved_by_user": false,
         "approval_quote": null
       },
@@ -305,7 +305,7 @@
         "status": "pending",
         "date": null
       },
-      "updated": "2026-12-01T21:06:17Z",
+      "updated": "2026-12-01T21:08:57Z",
       "base_commit": "4e5feb1c16bdbfc44e229fd6d5c0bf0d9e16c0d8"
     },
     {
