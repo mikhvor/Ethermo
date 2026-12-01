@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-01-equilibrium-foundation",
   "base_branch": "master",
   "created": "2026-12-01T18:17:27Z",
-  "updated": "2026-12-01T18:58:05Z",
+  "updated": "2026-12-01T18:59:13Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -151,13 +151,13 @@
       },
       "task_review": {
         "required": true,
-        "attempts": 1,
+        "attempts": 2,
         "max_attempts": 3,
         "verdict": "needs_fix",
         "open_blocker_count": 0,
         "open_high_count": 2,
-        "summary": "NEEDS_FIX 9/10: add reproducible Newton nonconvergence diagnostic and end-to-end equivalence of element/species inputs including calculation of 70/30 HNO3/N2O4 from masses.",
-        "date": "2026-12-01T18:57:03Z",
+        "summary": "NEEDS_FIX 8/10: add GUI nonconvergence scenario and active/inactive graphite KKT stability checks; prior two HIGH fixed.",
+        "date": "2026-12-01T18:59:13Z",
         "subagent_evidence": {
           "required": true,
           "mode": "subagent",
@@ -165,7 +165,7 @@
           "readonly": true,
           "subagent_type": "task-reviewer",
           "status": "completed",
-          "summary": "NEEDS_FIX 9/10: add reproducible Newton nonconvergence diagnostic and end-to-end equivalence of element/species inputs including calculation of 70/30 HNO3/N2O4 from masses.",
+          "summary": "NEEDS_FIX 8/10: add GUI nonconvergence scenario and active/inactive graphite KKT stability checks; prior two HIGH fixed.",
           "fallback_approved_by_user": false,
           "approval_quote": null
         }
@@ -174,7 +174,7 @@
         "status": "pending",
         "date": null
       },
-      "updated": "2026-12-01T18:58:05Z",
+      "updated": "2026-12-01T18:59:13Z",
       "base_commit": "5d8beae0d86bc2577e18ed3284163ef613b419b2"
     },
     {
