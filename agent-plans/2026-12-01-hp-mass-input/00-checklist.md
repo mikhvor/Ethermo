@@ -41,7 +41,7 @@
 ## Proposal Archive Gate
 **Вердикт:** NOT_APPLICABLE
 ## Spec Merge Gate
-**Вердикт:** PENDING
+**Вердикт:** PASS — HP и массовый ввод сверены с кодом; полный CTest 3/3; уверенность 9/10.
 
 ## Round A: количественные сценарии
 
