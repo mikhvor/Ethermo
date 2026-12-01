@@ -21,7 +21,7 @@ Vector linear_solve(Matrix a, Vector b) {
         for (size_t i = j + 1; i < n; ++i)
             if (std::abs(a[i][j]) > std::abs(a[pivot][j])) pivot = i;
         if (!std::isfinite(a[pivot][j]) || std::abs(a[pivot][j]) < 1e-15)
-            throw std::runtime_error("Singular equilibrium system; candidates cannot resolve element balances");
+            throw std::runtime_error("Numerically singular equilibrium system; solution was not established");
         std::swap(a[pivot], a[j]);
         std::swap(b[pivot], b[j]);
         for (size_t i = j + 1; i < n; ++i) {
@@ -104,7 +104,7 @@ Evaluation evaluate(const Model& model, const std::vector<size_t>& phases, const
             out.jacobian[i][j] = ng*(moment-mean[i]*mean[j])/b;
         }
     }
-    out.residual[m] = logz - std::log(model.req.pressure_Pa/standard_pressure);
+    out.residual[m] = logz - (std::log(model.req.pressure_Pa) - std::log(standard_pressure));
     for (size_t i = 0; i < m; ++i) out.jacobian[m][i] = mean[i];
     for (size_t k = 0; k < phases.size(); ++k) {
         const Species& solid = *model.solids[phases[k]];
@@ -128,6 +128,11 @@ double solid_residual(const Model& model, size_t index, const Vector& x) {
 } // namespace
 
 Result solve(const Request& req, const std::vector<Species>& data) {
+    return solve_with_iteration_limit(req, data, 1000);
+}
+
+Result solve_with_iteration_limit(const Request& req, const std::vector<Species>& data,
+                                  unsigned max_iterations) {
     if (!std::isfinite(req.temperature_K) || req.temperature_K <= 0 ||
         !std::isfinite(req.pressure_Pa) || req.pressure_Pa <= 0)
         throw std::runtime_error("Temperature and pressure must be finite and positive");
@@ -184,13 +189,14 @@ Result solve(const Request& req, const std::vector<Species>& data) {
             independent.push_back(element);
         }
     }
-    if (independent.empty()) throw std::runtime_error("Candidates cannot represent the element balance");
+    if (independent.empty()) throw std::runtime_error("Numerically rank-deficient candidate composition; solution was not established");
     model.active_elements = std::move(independent);
     const size_t m = model.active_elements.size();
     // Fit initial element potentials to comparable gas weights (least squares).
     Matrix normal(m, Vector(m, 0));
     Vector right(m, 0);
-    const double goal = std::log(req.pressure_Pa/standard_pressure) - std::log(static_cast<double>(model.gases.size()));
+    const double goal = std::log(req.pressure_Pa) - std::log(standard_pressure)
+                        - std::log(static_cast<double>(model.gases.size()));
     for (size_t s = 0; s < model.gases.size(); ++s) {
         for (size_t i = 0; i < m; ++i) {
             double ai = model.gases[s]->atoms[model.active_elements[i]];
@@ -219,7 +225,8 @@ Result solve(const Request& req, const std::vector<Species>& data) {
     Evaluation state;
     for (;;) {
         bool converged = false;
-        while (iterations++ < 1000) {
+        while (iterations < max_iterations) {
+            ++iterations;
             state = evaluate(model, phases, x);
             const double norm = max_abs(state.residual);
             if (norm < 1e-11) { converged = true; break; }
@@ -227,7 +234,17 @@ Result solve(const Request& req, const std::vector<Species>& data) {
             for (double& value : rhs) value = -value;
             Vector step = linear_solve(state.jacobian, rhs);
             bool accepted = false;
-            for (double alpha = 1.0; alpha >= 1.0/1048576; alpha *= 0.5) {
+            // Element potentials and log(gas moles) are dimensionless.  Each
+            // condensed variable is n_phase/max(element_moles), so it too is
+            // dimensionless: cap its scaled step, not the physical amount.
+            // This prevents a large Newton step collapsing trace species even
+            // when the residual norm happens to decrease at that trial point.
+            const double max_step = max_abs(step);
+            const double start_alpha = max_step > 2.0 ? 2.0/max_step : 1.0;
+            if (!std::isfinite(start_alpha) || start_alpha <= 0)
+                throw std::runtime_error("Numerical Newton step outside representable range");
+            double alpha = start_alpha;
+            for (unsigned backtrack = 0; backtrack <= 20 && alpha > 0; ++backtrack, alpha *= 0.5) {
                 Vector candidate = x;
                 for (size_t i = 0; i < x.size(); ++i) candidate[i] += alpha*step[i];
                 try {
@@ -241,7 +258,8 @@ Result solve(const Request& req, const std::vector<Species>& data) {
             }
             if (!accepted) throw std::runtime_error("Equilibrium Newton iteration failed to decrease residual");
         }
-        if (!converged) throw std::runtime_error("Equilibrium did not converge within 1000 iterations");
+        if (!converged) throw std::runtime_error("Equilibrium did not converge within " +
+                                                std::to_string(max_iterations) + " iterations");
         bool removed = false;
         for (size_t k = 0; k < phases.size(); ++k) {
             // Strictly positive condensed amounts are active; zero is inactive.

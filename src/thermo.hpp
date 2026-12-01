@@ -73,6 +73,9 @@ struct Result {
 
 // Throws std::runtime_error for invalid input, missing data or failed convergence.
 Result solve(const Request& request, const std::vector<Species>& data);
+// Test seam for deterministic iteration-limit checks; normal solve uses 1000.
+Result solve_with_iteration_limit(const Request& request, const std::vector<Species>& data,
+                                  unsigned max_iterations);
 std::string json(const Result& result);
 
 } // namespace ethermo
