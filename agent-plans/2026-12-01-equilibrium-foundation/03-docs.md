@@ -2,7 +2,7 @@
 
 **Assignee:** docs
 **Status:** TODO
-**Depends on:** 01-dev-app
+**Depends on:** 01-dev-app, 02-test-writer, 04-dev-ops
 **Plan:** `agent-plans/2026-12-01-equilibrium-foundation/`
 
 ## Goal and Scope
@@ -19,7 +19,7 @@ Ownership: `README.md, docs/user/**`. Документировать сборк�
 
 ## Verification
 
-Windows PowerShell: CMake из Visual Studio Build Tools, `cmake -S . -B build -G "Visual Studio 18 2026" -A x64`, `cmake --build build --config Release`, `ctest --test-dir build -C Release --output-on-failure`; проверить `$LASTEXITCODE` после каждой команды; до доступности приложения указать конкретный N/A. Не подменять настроенные реальные проверки заглушками.
+Команды с абсолютными путями и `--no-tests=error` — в `00-overview.md`; проверить каждый exit code. До наличия нужной задачи указывать конкретный N/A.
 
 ## ⛔ SELF-CHECK
 

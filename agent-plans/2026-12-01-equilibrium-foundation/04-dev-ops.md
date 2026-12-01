@@ -19,7 +19,7 @@ Ownership: `.install-config.yml, сгенерированные файлы Missi
 
 ## Verification
 
-Windows PowerShell: CMake из Visual Studio Build Tools, `cmake -S . -B build -G "Visual Studio 18 2026" -A x64`, `cmake --build build --config Release`, `ctest --test-dir build -C Release --output-on-failure`; проверить `$LASTEXITCODE` после каждой команды; до доступности приложения указать конкретный N/A. Не подменять настроенные реальные проверки заглушками.
+Команды с абсолютными путями и `--no-tests=error` — в `00-overview.md`; проверить каждый exit code. До наличия нужной задачи указывать конкретный N/A.
 
 ## ⛔ SELF-CHECK
 
@@ -32,3 +32,5 @@ Windows PowerShell: CMake из Visual Studio Build Tools, `cmake -S . -B build -
 GUI-тест запускать в доступной интерактивной Windows-сессии; при её недоступности отмечать INCOMPLETE с причиной, не PASS. Полная команда: `ctest --test-dir build -C Release --output-on-failure`; Windows GUI E2E тест не исключать из полного набора.
 
 До upgrade сверить происхождение, версии и совместимость установленных framework и одного из обнаруженных внешних установщиков из 00-overview.md; проверить проектные изменения и используемые зависимости. Если совпадение не доказано — не выполнять upgrade и вернуть blocker с доказательствами, не считать N/A за PASS. Потребители config перечислены в Blast-Radius Evidence.
+
+Факт поиска: install-manifest.json фиксирует frameworkVersion 1.20.0; CHANGELOG Mission control/mission-control-ai-main содержит 1.20.0 и Unreleased, а вариант АСТРА — 1.13.0 и не подходит. Сверка hashes ещё нужна.
