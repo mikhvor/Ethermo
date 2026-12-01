@@ -47,6 +47,7 @@
 [2026-12-01 21:27] mc-plan: verify-task C2-01-dev-app: pass (package-local; test_unit 0, build 0)
 [2026-12-01 21:27] mc-plan: task-complete C2-01-dev-app (ef14e409)
 [2026-12-01 21:27] mc-plan: task-start C2-02-test-writer
+[2026-12-01 21:30] mc-plan: task-evidence C2-02-test-writer: completed
 
 ## Deviations
 
