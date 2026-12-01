@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 using namespace ethermo;
+#include "c1_baseline.inc"
 void check(bool b, const char* m) { if (!b) throw std::runtime_error(m); }
 void near(double a,double b,double tol,const char* m) { if(!std::isfinite(a)||std::abs(a-b)>tol) { std::cerr<<m<<" expected "<<b<<" got "<<a<<'\n'; throw std::runtime_error(m); } }
 template<class F> void rejects(F f,const char* m) { try { f(); } catch(const std::exception&) { return; } throw std::runtime_error(m); }
@@ -88,5 +89,41 @@ int main() { try {
   rejects([&]{solve(Request{1000,100000,{0,2,0,0},{"unknown"}},d);},"unknown candidate accepted");
   rejects([&]{parse_arguments({"--temperature","1000","--pressure-pa","1","--element","X=1","--candidates","H2"},d);},"unknown element accepted");
   rejects([&]{parse_arguments({"--temperature","1000","--pressure-pa","1","--element","H=-1","--candidates","H2"},d);},"negative amount accepted");
+  // RG-001: Cantera 3.2.0 with the same NASA9 input; not an experimental result.
+  const std::string grid_names="H2,O2,H,O,OH,H2O,CO,CO2,CH4,N2,N,NO,NO2,NH3,N2O";
+  auto regression=parse_arguments({"--temperature","1100","--pressure-pa","100000","--species","H2=1","--species","O2=0.1","--species","CH4=5","--species","N2=1","--candidates",grid_names},d);
+  const auto rg=solve(regression,d); double rg_total=0; for(const auto& item:rg.amounts) rg_total+=item.moles;
+  const char* rg_names[]={"H2","CH4","N2","CO"};
+  const double rg_ref[]={0.189173937148,0.648657293137,0.135131895565,0.027026174929};
+  for(int i=0;i<4;i++) near(amount(rg,rg_names[i])/rg_total,rg_ref[i],1e-8,"RG-001 reference fraction");
+  check(rg.max_kkt_residual<=1e-8,"RG-001 KKT");
+  for(size_t e=0;e<4;e++) check(std::abs(rg.element_residuals_mol[e])<=1e-9*regression.element_moles[e],"RG-001 element balance");
+  const char* names_grid[]={"H2","O2","H","O","OH","H2O","CO","CO2","CH4","N2","N","NO","NO2","NH3","N2O","C(gr)"};
+  unsigned verified_baselines=0; unsigned case_num=0;
+  for(const auto& item:baseline_cases) {
+    ++case_num;
+    try {
+      auto req=parse_arguments({"--temperature",value(item.temperature),"--pressure-pa",value(item.pressure),"--species","H2="+value(item.reactants[0]),"--species","O2="+value(item.reactants[1]),"--species","CH4="+value(item.reactants[2]),"--species","N2="+value(item.reactants[3]),"--candidates",grid_names+(item.graphite?",C(gr)":"")},d);
+      auto got=solve(req,d);
+      check(std::isfinite(got.max_kkt_residual) && got.max_kkt_residual<=1e-8,"grid KKT");
+      for(size_t e=0;e<4;e++) check(std::isfinite(got.element_residuals_mol[e]) && std::abs(got.element_residuals_mol[e])<=1e-9*req.element_moles[e],"grid element balance");
+      const size_t count=item.graphite?16:15;
+      check(got.amounts.size()==count,"grid candidate count");
+      for(size_t i=0;i<count;i++) {
+        double actual=amount(got,names_grid[i]); check(std::isfinite(actual)&&actual>=0,"grid amount invalid");
+        if(item.was_success) near(actual,item.expected[i],1e-10+1e-6*std::abs(item.expected[i]),"pre-fix baseline regression");
+      }
+      if(item.was_success) ++verified_baselines;
+    } catch(const std::exception& e) { std::cerr<<"grid case "<<case_num<<": "<<e.what()<<"\n"; throw; }
+  }
+  check(case_num==48 && verified_baselines==38,"grid fixture count");
+  bool limit_failed=false; try { (void)solve_with_iteration_limit(regression,d,0); } catch(const std::runtime_error& e) { limit_failed=std::string(e.what()).find("Equilibrium did not converge within 0 iterations")!=std::string::npos; }
+  check(limit_failed,"iteration-limit diagnostic");
+  bool impossible_failed=false; try { (void)solve(Request{1000,100000,{0,2,1,0},{"H2"}},d); } catch(const std::runtime_error& e) { impossible_failed=std::string(e.what()).find("Element balance failed verification")!=std::string::npos; }
+  check(impossible_failed,"impossible balance diagnostic");
+  auto extreme=gas; extreme.pressure_Pa=1e-300; bool numeric_failed=false;
+  try { (void)solve(extreme,d); } catch(const std::runtime_error& e) { const std::string msg=e.what(); numeric_failed=msg.find("Numerically singular equilibrium system")!=std::string::npos && msg.find("cannot resolve element balances")==std::string::npos; }
+  check(numeric_failed,"numerical failure diagnostic");
+  std::cout<<"48 grid cases and 38 pre-fix baselines: PASS\n";
   std::cout<<"NASA9, balance, phase, references, validation: PASS\n"; return 0;
  } catch(const std::exception& e){ std::cerr<<e.what()<<'\n'; return 1; } }
