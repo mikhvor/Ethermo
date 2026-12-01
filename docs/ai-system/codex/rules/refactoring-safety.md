@@ -10,7 +10,7 @@
 
 - `echo "N/A — commands.lint не задан в .install-config.yml"` exit 0
 - `echo "N/A — commands.typecheck не задан в .install-config.yml"` exit 0
-- `echo "N/A — commands.test_unit не задан в .install-config.yml"` exit 0
+- `"C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe" --test-dir build -C Release --output-on-failure --no-tests=error` exit 0
 
 Если рефакторинг легаси с неясным поведением или отсутствующими тестами — сначала создай behavior-safety coverage (characterization tests) ПЕРЕД более глубокими изменениями. См. `$refactoring-legacy-safety`.
 

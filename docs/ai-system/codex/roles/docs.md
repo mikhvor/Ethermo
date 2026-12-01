@@ -44,8 +44,8 @@ ls <new-package>/
 ```bash
 echo "N/A — commands.install не задан в .install-config.yml"
 echo "N/A — commands.typecheck не задан в .install-config.yml"
-echo "N/A — commands.build не задан в .install-config.yml"
-echo "N/A — commands.test_unit не задан в .install-config.yml"
+"C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" -S . -B build -G "Visual Studio 18 2026" -A x64 && "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" --build build --config Release
+"C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe" --test-dir build -C Release --output-on-failure --no-tests=error
 ```
 
 Зафиксируй, что работает (exit 0) и что требует дополнительной настройки.
@@ -94,7 +94,7 @@ echo "N/A — commands.install не задан в .install-config.yml"
 ## Тестирование
 
 \`\`\`bash
-echo "N/A — commands.test_unit не задан в .install-config.yml"
+"C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe" --test-dir build -C Release --output-on-failure --no-tests=error
 \`\`\`
 
 ## Связанные документы

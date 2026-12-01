@@ -82,7 +82,7 @@ Dev-работа идёт по контракту **`$dev-rounds-loop`**: Pre-Br
 ## E2E тесты (если применимо)
 
 - Новые E2E тесты — только в `e2e/scenarios/`.
-- Перед запуском E2E (И4): пересобери затронутые модули (`echo "N/A — commands.build не задан в .install-config.yml"`).
+- Перед запуском E2E (И4): пересобери затронутые модули (`"C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" -S . -B build -G "Visual Studio 18 2026" -A x64 && "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" --build build --config Release`).
 - На VG (И2): прогон ПОЛНОГО domain suite, не subset (никакого `--grep smoke`).
 
 ## Git safety (КРИТИЧНО, hook-enforced)

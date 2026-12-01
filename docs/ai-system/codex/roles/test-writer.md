@@ -66,7 +66,7 @@ ls e2e/scenarios/
 
 ```bash
 # Запуск новых тестов
-echo "N/A — commands.e2e_test не задан в .install-config.yml" --grep "<FeatureName>"
+"C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe" --test-dir build -C Release --output-on-failure --no-tests=error --grep "<FeatureName>"
 ```
 
 **Expected:** все non-skip тесты pass, exit 0.
@@ -98,7 +98,7 @@ Focused run валиден для dev feedback, но НЕ является Verif
 - Использовать CSS-классы / id как селекторы (только `data-testid` / `role`)
 - Использовать `.skip` / `.only` / `xit` / `xdescribe` в коммитнутом коде
 - Использовать `test.fixme` для маскировки product bug; skip/fixme допустимы только для out-of-scope future work с reason + unblock condition
-- Заявлять «тесты готовы» без зелёного прогона `echo "N/A — commands.e2e_test не задан в .install-config.yml"` exit 0
+- Заявлять «тесты готовы» без зелёного прогона `"C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe" --test-dir build -C Release --output-on-failure --no-tests=error` exit 0
 - Заявлять completion при уверенности <7/10
 - Скрывать обнаруженные баги (FOUND_BUG обязателен)
 
@@ -110,7 +110,7 @@ Focused run валиден для dev feedback, но НЕ является Verif
 - Pre-Brief: <какие сценарии покрываются / что в продуктовом коде не меняется / план проверки — 3–5 строк>
 - HIGH сценарии из 00-checklist: <N total>, покрыто тестами: <M>
 - MEDIUM сценарии: <N total>, покрыто: <M>
-- echo "N/A — commands.e2e_test не задан в .install-config.yml": exit 0 | exit 1 (<failing>) | SKIP — env not ready: <причина>
+- "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe" --test-dir build -C Release --output-on-failure --no-tests=error: exit 0 | exit 1 (<failing>) | SKIP — env not ready: <причина>
 - Flakiness check: clean | found at <file:line>
 - .skip/.only present: no | yes at <file:line>
 - test.fixme present: no | yes at <file:line> (reason + unblock condition)

@@ -101,7 +101,7 @@ Failure payload: <verdict; confidence; findings; suspected owner task(s); affect
 
 ### Шаг 2. Verification Gate
 
-Когда все задачи `done`. И4: при `flags.has_e2e = true` и затронутых сборочных пакетах — `echo "N/A — commands.build не задан в .install-config.yml"` перед E2E.
+Когда все задачи `done`. И4: при `flags.has_e2e = true` и затронутых сборочных пакетах — `"C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" -S . -B build -G "Visual Studio 18 2026" -A x64 && "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" --build build --config Release` перед E2E.
 
 Readonly QA Subagent (шаблон «QA / Verification Gate») → structured result. Затем: результаты — в `00-checklist.md`; вердикт — `node scripts/mc-plan.mjs gate <plan> verification --status <pass|fail|incomplete> --confidence <N> --summary-file <f> --git-commit` (при `pass` команда записывает `commit` = `HEAD` — он нужен для И13).
 

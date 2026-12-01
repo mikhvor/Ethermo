@@ -23,7 +23,7 @@ description: Use when you need refactoring Definition of Done and verification g
 ```bash
 echo "N/A — commands.lint не задан в .install-config.yml"
 echo "N/A — commands.typecheck не задан в .install-config.yml"
-echo "N/A — commands.test_unit не задан в .install-config.yml"
+"C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe" --test-dir build -C Release --output-on-failure --no-tests=error
 ```
 
 Если менялся формат/стиль:
@@ -51,7 +51,7 @@ echo "N/A — commands.format_check не задан в .install-config.yml"  # �
 
 - [x] lint (echo "N/A — commands.lint не задан в .install-config.yml"): exit 0
 - [x] typecheck (echo "N/A — commands.typecheck не задан в .install-config.yml"): exit 0
-- [x] unit tests (echo "N/A — commands.test_unit не задан в .install-config.yml"): exit 0
+- [x] unit tests ("C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe" --test-dir build -C Release --output-on-failure --no-tests=error): exit 0
 - [x] runtime (если применимо): <что именно проверено>
 - Уверенность behavior preservation: (Уверенность: X/10, <2-8 слов>)
 ```

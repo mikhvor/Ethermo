@@ -71,7 +71,7 @@ curl -sf
  # например: PLAYWRIGHT_BROWSERS_PATH в .env
 
 # Затронутые модули пересобраны (И4)
-echo "N/A — commands.build не задан в .install-config.yml"
+"C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" -S . -B build -G "Visual Studio 18 2026" -A x64 && "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" --build build --config Release
 ```
 
 Платформо-специфичные patches (например, DNS для `*.localhost` на macOS) — задокументируй в `docs/ai-system/project-profile.md`.
