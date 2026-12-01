@@ -11,4 +11,10 @@
 
 ## Round C+D — Task Executability and Cross-Task Coherence
 
-Ожидается независимый отчёт.
+- [x] HIGH: Для чистого C-only газа λ доступна без V, ψii=1. Fix: `00-overview.md:75`, `02-dev-app.md`, `04-test-writer.md` — отдельные проверки чистого газа и смеси. Commit: 04e109f. (Уверенность: 9/10, следует из формулы смеси).
+- [x] HIGH: Неполная схема sources. Fix: `00-overview.md:83`, `02-dev-app.md`, `03-dev-app.md`, `04-test-writer.md` — имена, источники, условия, единицы, диапазоны, ревизия и SHA. Commit: 04e109f. (Уверенность: 9/10, поля заданы).
+- [x] HIGH: estimate μ может работать без индивидуальной C. Fix: `00-overview.md:75`, `02-dev-app.md`, `04-test-writer.md`. Commit: 04e109f. (Уверенность: 9/10, зависимости и synthetic test определены).
+- [x] HIGH: Git autocrlf может изменить исходный хэш. Fix: `00-overview.md:84`, `01-dev-app.md`, `04-test-writer.md` — точечный .gitattributes -text и проверка байтов. Commit: 04e109f. (Уверенность: 9/10, установленный config учтён).
+- [x] HIGH: docs roadmap противоречил существующим сериям, docs-check предшествовал 05. Fix: `04-test-writer.md`, `05-docs.md` — документацию проверяет VG, отложен transport на сериях/картах. Commit: 04e109f. (Уверенность: 9/10, порядок задач проверен).
+- 01-dev-app: данные и офлайн reproducibility; 02-dev-app: физика и test seam; 03-dev-app: опциональные CLI/GUI и provenance; 04-test-writer: тесты; 05-docs: ограничения и roadmap.
+- Между задачами конфликтов после исправления не найдено. Два независимых C+D: PASS. (Уверенность: 8–9/10, аудированные отчёты).
