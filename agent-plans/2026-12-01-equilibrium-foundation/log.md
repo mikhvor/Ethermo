@@ -48,6 +48,7 @@
 [2026-12-01 19:54] mc-plan: task-complete C1-01-dev-app (bdbfaf77)
 [2026-12-01 19:54] mc-plan: task-start C1-02-test-writer
 [2026-12-01 19:57] mc-plan: task-evidence C1-02-test-writer: completed
+[2026-12-01 19:59] mc-plan: task-review C1-02-test-writer: needs_fix (attempt 1, blockers 0, highs 0)
 
 ## Deviations
 
