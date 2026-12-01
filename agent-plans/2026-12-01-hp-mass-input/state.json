@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-01-hp-mass-input",
   "base_branch": "master",
   "created": "2026-12-01T20:22:57Z",
-  "updated": "2026-12-01T20:26:02Z",
+  "updated": "2026-12-01T20:26:23Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -60,7 +60,7 @@
         "readonly": true,
         "subagent_type": "task-executability-and-coherence",
         "status": "completed",
-        "summary": "FAIL 9/10: устранены GUI TP/HP переключение с игнорированием неактивных полей и согласование версии CMake/VERSION, добавлены автоматические проверки.",
+        "summary": "PASS 8/10 на 4c5c5e2: исправлены GUI TP/HP переключение и синхронизация версии CMake/VERSION; HP, массовый ввод и границы данных исполнимы.",
         "fallback_approved_by_user": false,
         "approval_quote": null
       }
