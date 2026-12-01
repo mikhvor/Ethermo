@@ -17,6 +17,15 @@ Ownership: `src/**, CMakeLists.txt, data/**`. Реализовать ядро TP
 
 Единственный owner публичного контракта, CMake и src — 01. Остальные читают контракт после коммита 01; собственные зоны ниже не пересекаются. Изменения чужих файлов согласуются с Plan Executor.
 
+**Shared files / owners:**
+
+| Path | Owner | Non-owner allowed |
+|---|---|---|
+| `src/**`, `CMakeLists.txt`, `data/**` | 01-dev-app | read-only |
+| `tests/**` | 02-test-writer | read-only |
+| `README.md`, `docs/user/**` | 03-docs | read-only |
+| `.install-config.yml`, установленные рендером файлы | 04-dev-ops | read-only |
+
 ## Verification
 
 Команды с абсолютными путями и `--no-tests=error` — в `00-overview.md`; проверить каждый exit code. До наличия нужной задачи указывать конкретный N/A.
