@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-01-equilibrium-foundation",
   "base_branch": "master",
   "created": "2026-12-01T18:17:27Z",
-  "updated": "2026-12-01T19:54:21Z",
+  "updated": "2026-12-01T19:54:28Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -327,11 +327,13 @@
       "id": "C1-01-dev-app",
       "file": "C1-01-dev-app.md",
       "assignee": "dev-app",
-      "status": "in_progress",
+      "status": "done",
       "priority": 1,
       "depends_on": [],
       "cycle": "C1",
-      "commits": [],
+      "commits": [
+        "bdbfaf7746338e5ca51050362940a2d66ee20951"
+      ],
       "execution_evidence": {
         "required": true,
         "mode": "subagent",
@@ -359,10 +361,21 @@
         }
       },
       "verification": {
-        "status": "pending",
-        "date": null
+        "status": "pass",
+        "date": "2026-12-01T19:54:24Z",
+        "commit_range": "73ed69a850d25b612735ae68c35dcd1318385acc..8ffdc78d9ef4bb66375f413dd3b111797cf98230",
+        "profile": "package-local",
+        "checks": [
+          "test_unit: exit 0",
+          "build: exit 0",
+          "typecheck: N/A (not configured)",
+          "lint: N/A (not configured)"
+        ],
+        "deferred": [],
+        "failed_check": null,
+        "error": null
       },
-      "updated": "2026-12-01T19:54:21Z",
+      "updated": "2026-12-01T19:54:28Z",
       "base_commit": "73ed69a850d25b612735ae68c35dcd1318385acc"
     },
     {
