@@ -30,6 +30,8 @@
 [2026-12-01 22:43] mc-plan: task-start C1-01-test-writer
 [2026-12-01 22:47] mc-plan: task-evidence C1-01-test-writer: completed
 [2026-12-01 22:48] mc-plan: task-review C1-01-test-writer: pass (attempt 1, blockers 0, highs 0)
+[2026-12-01 22:48] mc-plan: verify-task C1-01-test-writer: pass (package-local; test_unit 0, build 0)
+[2026-12-01 22:48] mc-plan: task-complete C1-01-test-writer (9700ac6a)
 
 ## Deviations
 
