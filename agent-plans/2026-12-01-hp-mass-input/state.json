@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-01-hp-mass-input",
   "base_branch": "master",
   "created": "2026-12-01T20:22:57Z",
-  "updated": "2026-12-01T21:04:14Z",
+  "updated": "2026-12-01T21:05:29Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -209,7 +209,7 @@
         "subagent_type": "test-writer",
         "readonly": false,
         "status": "completed",
-        "summary": "test-writer 5a05265 and 278a39a: full CTest 3/3, HP endpoints/scale/plateau/joins, mass warnings/acid, GUI TP-HP; source fix 848c273 in range authored separately by C1-01.",
+        "summary": "test-writer 5a05265,278a39a,00d48f5: full CTest 3/3, HP endpoints scaled and zero/near-zero, internal plateau, reverse bracket and pre-HP TP JSON golden; C1 source commit 848c273 separate owner.",
         "fallback_approved_by_user": false,
         "approval_quote": null
       },
@@ -238,7 +238,7 @@
         "status": "pending",
         "date": null
       },
-      "updated": "2026-12-01T21:04:14Z",
+      "updated": "2026-12-01T21:05:29Z",
       "base_commit": "c0efeaa6d3feb4caea922a6e090b4df45488830c"
     },
     {
