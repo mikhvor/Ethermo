@@ -25,6 +25,9 @@ int wmain(int argc,wchar_t** argv) {
   SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0); auto gui=read_control(win,1005); require(gui.find(L"\"species\"")!=std::wstring::npos,"GUI missing JSON");
   std::wstring cli=L"\""+std::wstring(argv[2])+L"\" --temperature 2500 --pressure-pa 100000 --species H2=2 --species O2=1 --candidates H2,O2,H,O,OH,H2O";
   FILE* f=_wpopen(cli.c_str(),L"r"); require(f!=nullptr,"CLI launch failed"); std::string out; char buf[1024]; while(fgets(buf,sizeof buf,f)) out+=buf; int rc=_pclose(f); require(rc==0,"CLI failed"); while(!out.empty()&&(out.back()=='\n'||out.back()=='\r'))out.pop_back();
+  // Golden output from pre-HP master 7734e2a91404, built independently with MSVC Release.
+  const std::string tp_golden=R"json({"temperature_K":2500,"pressure_Pa":100000,"amount_unit":"mol","species":[{"name":"H2","phase":"gas","amount_mol":0.089154494855466448},{"name":"O2","phase":"gas","amount_mol":0.032401130563649204},{"name":"H","phase":"gas","amount_mol":0.010812907539968521},{"name":"O","phase":"gas","amount_mol":0.0037482774021731016},{"name":"OH","phase":"gas","amount_mol":0.05202082019195832},{"name":"H2O","phase":"gas","amount_mol":1.8794286412785699}],"element_residuals_mol":{"C":0,"H":-4.4408920985006262e-16,"O":-2.2204460492503131e-16,"N":0},"properties":{"enthalpy_J":-248622.79785244277,"entropy_J_per_K":569.44155749435026,"gibbs_energy_J":-1672226.6915883184,"frozen_heat_capacity_J_per_K":109.58343580579364,"ideal_gas_volume_m3":0.42976756194249593},"max_kkt_residual":1.6792123247455493e-15,"phase_activity_threshold_mol":0,"model":"ideal-gas-pure-condensed","iterations":7})json";
+  require(out==tp_golden,"TP JSON differs from pre-HP master golden");
   std::wstring from_cli(out.begin(),out.end()); require(gui==from_cli,"GUI and CLI differ");
   // Filled inactive controls must not leak between TP and HP modes.
   set_control(win,1001,L"-1"); set_control(win,1002,L"101325");

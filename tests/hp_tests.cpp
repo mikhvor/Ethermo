@@ -27,7 +27,15 @@ int main(){try{
  auto endpoint=HPRequest{100000,3.5*gas_constant*500,500,1200,{0,2,0,0},{"H2"},"user_direct",{}};
  near(solve_hp(endpoint,{h2}).tp_result.temperature_K,500,1e-8,"endpoint");
  endpoint.enthalpy_J=3.5*gas_constant*1200; near(solve_hp(endpoint,{h2}).tp_result.temperature_K,1200,1e-8,"upper endpoint");
+ for(double scale:{1e-10,1.0,1e6}) for(double t:{500.,1200.}) {
+   auto edge=endpoint;edge.element_moles[1]=2*scale;edge.enthalpy_J=3.5*gas_constant*t*scale;
+   near(solve_hp(edge,{h2}).tp_result.temperature_K,t,1e-8,"scaled endpoint");
+   auto zero_edge=h2;zero_edge.intervals[0].coefficients[7]=-3.5*t;edge.enthalpy_J=0;
+   near(solve_hp(edge,{zero_edge}).tp_result.temperature_K,t,1e-8,"zero-H scaled endpoint");
+   edge.enthalpy_J=scale*1e-12;near(solve_hp(edge,{zero_edge}).tp_result.temperature_K,t,1e-8,"near-zero H endpoint");
+ }
  auto invalid=water; invalid.minimum_K=-1; reject([&]{solve_hp(invalid,d);},"negative bracket accepted"); invalid=water;invalid.maximum_K=invalid.minimum_K; reject([&]{solve_hp(invalid,d);},"empty bracket accepted");
+ invalid=water;invalid.minimum_K=3500;invalid.maximum_K=2500;reject([&]{solve_hp(invalid,d);},"reverse bracket accepted");
  invalid=water;invalid.candidates.push_back("C(gr)");reject([&]{solve_hp(invalid,d);},"condensate accepted");
  invalid=water;invalid.enthalpy_J=1e15;reject([&]{solve_hp(invalid,d);},"unbracketed target accepted");
  invalid=water;invalid.minimum_K=100;reject([&]{solve_hp(invalid,d);},"outside NASA accepted");
@@ -38,6 +46,10 @@ int main(){try{
  reject([&]{solve_hp(synth,{jump});},"NASA jump accepted");
  auto plateau=h2; Interval first{500,800,{}}; Interval second{800,1200,{}}; second.coefficients[2]=1;second.coefficients[7]=-800;second.coefficients[8]=-std::log(800.0);plateau.intervals={first,second};
  auto amb=synth;amb.enthalpy_J=0; reject([&]{solve_hp(amb,{plateau});},"endpoint plateau accepted");
+ auto interior=h2; Interval left{500,700,{}}, flat{700,1000,{}}, right{1000,1200,{}};
+ left.coefficients[2]=1;left.coefficients[7]=-700;left.coefficients[8]=-std::log(700.0);
+ right.coefficients[2]=1;right.coefficients[7]=-1000;right.coefficients[8]=-std::log(1000.0);
+ interior.intervals={left,flat,right};reject([&]{solve_hp(amb,{interior});},"interior plateau accepted");
  reject([&]{solve_hp_with_evaluator(synth,{h2},[](double){throw std::runtime_error("injected TP failure");return Result{};},20);},"TP failure swallowed");
  reject([&]{solve_hp_with_evaluator(synth,{h2},[&](double t){return solve(Request{t,100000,{0,2,0,0},{"H2"}},{h2});},1);},"iteration limit ignored");
  reject([&]{solve_hp_with_evaluator(synth,{h2},[&](double t){ auto v=solve(Request{t,100000,{0,2,0,0},{"H2"}},{h2});v.properties.enthalpy_J=26190.557247182704;return v;},200);},"constant enthalpy accepted");
