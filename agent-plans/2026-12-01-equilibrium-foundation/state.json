@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-01-equilibrium-foundation",
   "base_branch": "master",
   "created": "2026-12-01T18:17:27Z",
-  "updated": "2026-12-01T20:09:39Z",
+  "updated": "2026-12-01T20:09:45Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -440,13 +440,16 @@
       "id": "C1-03-docs",
       "file": "C1-03-docs.md",
       "assignee": "docs",
-      "status": "in_progress",
+      "status": "done",
       "priority": 3,
       "depends_on": [
         "C1-02-test-writer"
       ],
       "cycle": "C1",
-      "commits": [],
+      "commits": [
+        "06c59bfabe2fc979452a9eba6e0e259d9a05366f",
+        "0feecd9c63055f8e5f159d6433a535e0e6ea15ea"
+      ],
       "execution_evidence": {
         "required": true,
         "mode": "subagent",
@@ -474,10 +477,23 @@
         }
       },
       "verification": {
-        "status": "pending",
-        "date": null
+        "status": "pass",
+        "date": "2026-12-01T20:09:42Z",
+        "commit_range": "7c317bf5c5b7d626a1dd109f5e9d2e998bfc73e5..0a26ef8a005cc73b3f663464cec129841bda7a3b",
+        "profile": "docs-only",
+        "checks": [
+          "plan-artifacts: exit 0",
+          "test_unit: exit 0",
+          "lint: N/A (not configured)",
+          "typecheck: N/A (not configured)"
+        ],
+        "deferred": [
+          "build"
+        ],
+        "failed_check": null,
+        "error": null
       },
-      "updated": "2026-12-01T20:09:39Z",
+      "updated": "2026-12-01T20:09:45Z",
       "base_commit": "7c317bf5c5b7d626a1dd109f5e9d2e998bfc73e5"
     }
   ],
