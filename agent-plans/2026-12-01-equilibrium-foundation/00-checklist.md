@@ -41,7 +41,7 @@
 ## Verification Gate
 **Вердикт:** PASS — 2/2 CTest, build exit 0, QA 8/10; lint/typecheck N/A; предел 1000 итераций не воспроизведён.
 ## Review Gate
-**Вердикт:** PENDING
+**Вердикт:** FAIL — RG-001 HIGH: некорректная диагностика при численной сингулярности, требуется fix cycle; уверенность 9/10.
 ## Proposal Archive Gate
 **Вердикт:** NOT_APPLICABLE
 ## Spec Merge Gate
