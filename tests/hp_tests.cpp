@@ -69,5 +69,30 @@ int main(){try{
  auto t1=mass_input({{"T-1",1}},false,false);near(t1.element_moles[0]/t1.element_moles[1],7.21/13.29,1e-14,"T-1 formula");
  auto rp=mass_input({{"RP-1",1}},false,false);near(rp.element_moles[0]/rp.element_moles[1],11.7/22.8,1e-14,"RP-1 formula");
  reject([&]{parse_command({"--pressure-pa","100000","--use-user-enthalpies","--assume-additive-acid","--t-min","1000","--t-max","3500","--mass","O2=1","--candidates","O2"},d);},"acid option without mixture accepted");
+ for(const auto& streams:std::vector<std::vector<MassInput>>{{{"HNO3",1.75},{"N2O4",.75}},{{"N2O4",.75},{"HNO3",1.75}},{{"HNO3",1},{"N2O4",.75},{"HNO3",.75}}}) {
+   auto m=mass_input(streams,true,false);near(m.enthalpy_J,-4982375,1e-6,"separate acid H");bool premix=false;for(const auto& w:m.warnings)if(w.find("premixing")!=std::string::npos)premix=true;ck(premix,"separate acid premix warning missing");ck(m.components.size()==streams.size(),"stream count lost");
+ }
+ auto mixed=parse_command({"--temperature","2500","--pressure-pa","100000","--mass","H2=1","--mass","H2=2","--element","H=1","--species","O2=1","--candidates","H2,O2,H2O"},d);
+ ck(mixed.has_mass && mixed.mass.components.size()==2,"repeated mass lost");near(mixed.mass.components[0].mass_kg,1,0,"first mass");near(mixed.mass.components[1].mass_kg,2,0,"second mass");
+ near(mixed.tp.element_moles[1],mixed.mass.element_moles[1]+1,1e-10,"mass versus input H");near(mixed.tp.element_moles[2],mixed.mass.element_moles[2]+2,1e-10,"mass versus input O");
+ auto mj=command_result(mixed,d);ck(mj.find("\"mass_unit\":\"kg\"")!=std::string::npos,"mass unit missing");ck(mj.find("\"element_amount_unit\":\"mol_atoms\"")!=std::string::npos,"atom unit missing");
+ ck(mj.find("\"component\":\"H2\",\"mass_kg\":1,\"phase\":\"unknown\",\"user_enthalpy_phase\":null")!=std::string::npos,"input phase metadata wrong");
+ ck(mj.find("\"elemental_formula\":{\"C\":0,\"H\":2,\"O\":0,\"N\":0}")!=std::string::npos,"H2 formula metadata missing");
+ ck(mj.find("\"mass_element_moles\":")!=std::string::npos && mj.find("\"input_element_moles\":")!=std::string::npos && mj.find("NASA CEA thermo-subset.inp")!=std::string::npos,"balance provenance missing");
+ auto named=parse_command({"--pressure-pa","1000000","--use-user-enthalpies","--assume-additive-acid","--t-min","1000","--t-max","3500","--mass","RG-1=1","--mass","HNO3_70_N2O4_30=2.5","--candidates","H2,O2,H,O,OH,H2O,CO,CO2,CH4,N2,N,NO,NO2,NH3,N2O,HNO3,N2O4"},d);
+ auto nj=command_result(named,d);ck(nj.find("\"component\":\"HNO3\",\"mass_fraction\":0.7")!=std::string::npos && nj.find("\"component\":\"N2O4\",\"mass_fraction\":0.3")!=std::string::npos,"acid mixture fractions missing");ck(nj.find("heat of mixing is unknown")!=std::string::npos,"acid mixing warning missing");
+ auto streams=parse_command({"--pressure-pa","1000000","--use-user-enthalpies","--t-min","1000","--t-max","3500","--mass","RG-1=1","--mass","HNO3=1.75","--mass","N2O4=0.75","--candidates","H2,O2,H,O,OH,H2O,CO,CO2,CH4,N2,N,NO,NO2,NH3,N2O,HNO3,N2O4"},d);
+ auto sj=command_result(streams,d);ck(sj.find("heat of premixing is not included")!=std::string::npos,"separate stream warning missing");ck(sj.find("\"component\":\"HNO3\",\"mass_kg\":1.75")!=std::string::npos && sj.find("\"component\":\"N2O4\",\"mass_kg\":0.75")!=std::string::npos,"separate stream metadata missing");
+ auto direct_mix=parse_command({"--pressure-pa","101325","--enthalpy-j","0","--t-min","2500","--t-max","3500","--mass","H2=0.00403176","--species","O2=1","--element","H=0.1","--candidates","H2,O2,H,O,OH,H2O"},d);auto dmj=command_result(direct_mix,d);
+ near(direct_mix.mass.element_moles[1],4,1e-12,"HP mass balance");near(direct_mix.tp.element_moles[1],4.1,1e-12,"HP total H");near(direct_mix.tp.element_moles[2],2,1e-12,"HP total O");ck(dmj.find("\"mass_element_moles\":")!=std::string::npos && dmj.find("\"input_element_moles\":")!=std::string::npos,"HP mass balance JSON missing");
+ for(const std::string name:{"O2","H2","CH4"}) {
+   auto tp=parse_command({"--temperature","2500","--pressure-pa","100000","--mass",name+"=0.01","--candidates",name},d);auto tj=command_result(tp,d);
+   ck(tj.find("\"component\":\""+name+"\",\"mass_kg\":0.01,\"phase\":\"unknown\",\"user_enthalpy_phase\":null")!=std::string::npos,"TP input phase falsely assigned");
+   auto direct=parse_command({"--pressure-pa","100000","--enthalpy-j","0","--t-min","2000","--t-max","3000","--mass",name+"=0.01","--candidates",name},d);
+   direct.hp_request.enthalpy_J=solve(tp.tp,d).properties.enthalpy_J;auto dj=command_result(direct,d);
+   ck(dj.find("\"component\":\""+name+"\",\"mass_kg\":0.01,\"phase\":\"unknown\",\"user_enthalpy_phase\":null")!=std::string::npos,"direct HP input phase falsely assigned");
+   auto table=parse_command({"--pressure-pa","1000000","--use-user-enthalpies","--assume-additive-acid","--t-min","1000","--t-max","3500","--mass","RG-1=1","--mass","HNO3_70_N2O4_30=2.5","--mass",name+"=0.01","--candidates","H2,O2,H,O,OH,H2O,CO,CO2,CH4,N2,N,NO,NO2,NH3,N2O,HNO3,N2O4"},d);
+   auto uj=command_result(table,d);ck(uj.find("\"component\":\""+name+"\",\"mass_kg\":0.01,\"phase\":\"unknown\",\"user_enthalpy_phase\":\"liquid\"")!=std::string::npos,"table enthalpy phase missing");
+ }
  std::cout<<"HP, NASA9, mass, warnings and errors: PASS\n";return 0;
  }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
