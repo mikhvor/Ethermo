@@ -11,4 +11,8 @@
 
 ## Round C+D — Task Executability and Cross-Task Coherence
 
-Ожидается независимый отчёт.
+- [x] HIGH: Cross-Agent Context противоречиво назначал сериализацию 01. Fix: `01-dev-app.md:25`, `02-dev-app.md:25`, `03-test-writer.md:25`, `04-docs.md:25` — 01 typed API, 02 serialization. Commit: 1f9037a. (Уверенность: 9/10, владение единообразно).
+- [x] HIGH: root element_moles карты ошибочно постоянны. Fix: `00-overview.md:65`, `02-dev-app.md:41`, `03-test-writer.md:41` — bA/bB в root, element_moles каждого узла включая ошибки. Commit: 1f9037a. (Уверенность: 9/10, меняющийся баланс явен).
+- [x] HIGH: предупреждение HP терялось при полном отказе. Fix: `00-overview.md`, `02-dev-app.md:41`, `03-test-writer.md:41`: формирование до solve и тест failed HP. Commit: 1f9037a. (Уверенность: 8/10, предупреждение доступно при любой серии).
+- 01-dev-app: typed API отделён от ParsedCommand. 02-dev-app: сериализация и metadata у одного владельца. 03-test-writer: проверяет ошибки, карты, KKT, интерфейсы и RG-003. 04-docs: зависимости согласованы.
+- Между задачами конфликтов после исправления не найдено. Итоговый PASS. (Уверенность: 8/10, независимый аудированный отчёт).
