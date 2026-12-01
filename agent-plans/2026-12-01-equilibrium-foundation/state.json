@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-01-equilibrium-foundation",
   "base_branch": "master",
   "created": "2026-12-01T18:17:27Z",
-  "updated": "2026-12-01T18:57:03Z",
+  "updated": "2026-12-01T18:58:05Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -145,7 +145,7 @@
         "subagent_type": "test-writer",
         "readonly": false,
         "status": "completed",
-        "summary": "test-writer e0d805b: configure/build exit 0, CTest 2/2 exit 0 including GUI; negative control exit 1; iteration-limit exhaustion not reproduced or tested.",
+        "summary": "test-writer e0d805b and 1d0450e: full CTest 2/2 exit 0, nonconvergence and 70/30 input-equivalence tests added; iteration-limit exhaustion remains untested.",
         "fallback_approved_by_user": false,
         "approval_quote": null
       },
@@ -174,7 +174,7 @@
         "status": "pending",
         "date": null
       },
-      "updated": "2026-12-01T18:57:03Z",
+      "updated": "2026-12-01T18:58:05Z",
       "base_commit": "5d8beae0d86bc2577e18ed3284163ef613b419b2"
     },
     {
