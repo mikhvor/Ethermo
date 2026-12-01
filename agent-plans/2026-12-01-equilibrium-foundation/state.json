@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-01-equilibrium-foundation",
   "base_branch": "master",
   "created": "2026-12-01T18:17:27Z",
-  "updated": "2026-12-01T20:09:45Z",
+  "updated": "2026-12-01T20:13:00Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -499,12 +499,12 @@
   ],
   "gates": {
     "verification": {
-      "status": "incomplete",
-      "commit": "ff49aabcbf781ec1e6158b6df28a2f40c9a961cc",
-      "date": "2026-12-01T19:24:49Z",
+      "status": "pass",
+      "commit": "4b7ea51d1b3e3f1ec28e174bd48bd647375ab5d4",
+      "date": "2026-12-01T20:13:00Z",
       "passed_scenarios": 0,
       "failed_scenarios": 0,
-      "confidence": 8,
+      "confidence": 9,
       "subagent_evidence": {
         "required": true,
         "mode": "subagent",
@@ -512,7 +512,7 @@
         "role": "qa-engineer",
         "subagent_type": "generalPurpose",
         "status": "completed",
-        "summary": "QA PASS 8/10: build and full CTest 2/2; independent executable and example checks; 19 NASA species and 49 intervals matched; lint/typecheck N/A; iteration limit not directly reproduced; Cantera uses shared NASA data.",
+        "summary": "QA PASS 9/10 after C1: build and full CTest 2/2; 48 cases independently recomputed with balances/KKT, 38 baseline outputs and 19 NASA species matched; 1000 cap untested, lint/typecheck N/A.",
         "fallback_approved_by_user": false,
         "approval_quote": null
       }
@@ -572,7 +572,7 @@
     "completed_at": null,
     "fix_cycle_count": 1,
     "total_commits": 0,
-    "verification_attempts": 1,
+    "verification_attempts": 2,
     "review_attempts": 1
   }
 }
