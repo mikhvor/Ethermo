@@ -16,6 +16,7 @@
 [2026-12-01 18:49] mc-plan: verify-task 01-dev-app: pass (package-local; no checks)
 [2026-12-01 18:50] mc-plan: task-complete 01-dev-app (e0210743, fbfb27b9)
 [2026-12-01 18:50] mc-plan: task-start 02-test-writer
+[2026-12-01 18:55] mc-plan: task-evidence 02-test-writer: completed
 
 ## Deviations
 
