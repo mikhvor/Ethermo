@@ -1,0 +1,31 @@
+#include <windows.h>
+#include <cstdio>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+struct WindowSearch { DWORD pid; HWND window; };
+BOOL CALLBACK enumerate(HWND w,LPARAM p) { auto& s=*reinterpret_cast<WindowSearch*>(p); DWORD pid=0; GetWindowThreadProcessId(w,&pid); wchar_t cls[64]{}; GetClassNameW(w,cls,64); if(pid==s.pid && std::wstring(cls)==L"EthermoWindow") { s.window=w; return FALSE; } return TRUE; }
+void require(bool b,const char* m){if(!b)throw std::runtime_error(m);}
+std::wstring read_control(HWND w,int id) { HWND c=GetDlgItem(w,id); require(c!=nullptr,"control missing"); LRESULT n=SendMessageW(c,WM_GETTEXTLENGTH,0,0); std::wstring s(static_cast<size_t>(n)+1,L'\0'); SendMessageW(c,WM_GETTEXT,n+1,reinterpret_cast<LPARAM>(s.data())); s.resize(static_cast<size_t>(n)); return s; }
+void set_control(HWND w,int id,const wchar_t* text){HWND c=GetDlgItem(w,id); require(c!=nullptr,"control missing"); require(SendMessageW(c,WM_SETTEXT,0,reinterpret_cast<LPARAM>(text))!=0,"set text failed");}
+int wmain(int argc,wchar_t** argv) {
+ if(argc!=3) return 1;
+ PROCESS_INFORMATION pi{}; STARTUPINFOW si{}; si.cb=sizeof(si); std::wstring cmd=L"\""+std::wstring(argv[1])+L"\"";
+ if(!CreateProcessW(nullptr,cmd.data(),nullptr,nullptr,FALSE,0,nullptr,nullptr,&si,&pi)) return 1;
+ HWND win=nullptr; int result=1;
+ try {
+  require(WaitForInputIdle(pi.hProcess,10000)==0,"GUI did not initialize");
+  WindowSearch s{pi.dwProcessId,nullptr}; EnumWindows(enumerate,reinterpret_cast<LPARAM>(&s)); win=s.window; require(win!=nullptr,"GUI window not found");
+  set_control(win,1001,L"2500"); set_control(win,1002,L"100000"); set_control(win,1003,L"species:H2=2\r\nspecies:O2=1"); set_control(win,1006,L"H2,O2,H,O,OH,H2O");
+  SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0); auto gui=read_control(win,1005); require(gui.find(L"\"species\"")!=std::wstring::npos,"GUI missing JSON");
+  std::wstring cli=L"\""+std::wstring(argv[2])+L"\" --temperature 2500 --pressure-pa 100000 --species H2=2 --species O2=1 --candidates H2,O2,H,O,OH,H2O";
+  FILE* f=_wpopen(cli.c_str(),L"r"); require(f!=nullptr,"CLI launch failed"); std::string out; char buf[1024]; while(fgets(buf,sizeof buf,f)) out+=buf; int rc=_pclose(f); require(rc==0,"CLI failed"); while(!out.empty()&&(out.back()=='\n'||out.back()=='\r'))out.pop_back();
+  std::wstring from_cli(out.begin(),out.end()); require(gui==from_cli,"GUI and CLI differ");
+  set_control(win,1002,L"-1"); SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0); auto error=read_control(win,1005); require(error.find(L"Error:")==0,"GUI did not report error"); require(error.find(L"\"species\"")==std::wstring::npos,"old result retained");
+  const wchar_t* bad[]={L"--temperature 0 --pressure-pa 100000 --species H2=1 --candidates H2", L"--temperature 1000 --pressure-pa -1 --species H2=1 --candidates H2", L"--temperature 1000 --pressure-pa 100000 --species H2=1 --candidates unknown", L"--temperature 100 --pressure-pa 100000 --species H2=1 --candidates H2", L"--temperature 1000 --pressure-pa 100000 --species RP-1=1 --candidates H2"};
+  for(const wchar_t* args:bad) { auto badcmd=L"\""+std::wstring(argv[2])+L"\" "+args+L" 2>&1"; FILE* bf=_wpopen(badcmd.c_str(),L"r"); require(bf!=nullptr,"invalid CLI launch failed"); std::string diagnostic; while(fgets(buf,sizeof buf,bf)) diagnostic+=buf; require(_pclose(bf)==2,"invalid CLI did not return 2"); require(!diagnostic.empty(),"invalid CLI lacks diagnostic"); require(diagnostic.find("\"species\"")==std::string::npos,"invalid CLI returned result"); }
+
+  std::cout<<"GUI and CLI JSON match; stale result cleared: PASS\n"; result=0;
+ } catch(const std::exception& e){std::cerr<<e.what()<<'\n';}
+ if(win) PostMessageW(win,WM_CLOSE,0,0); if(WaitForSingleObject(pi.hProcess,5000)!=WAIT_OBJECT_0) TerminateProcess(pi.hProcess,1); CloseHandle(pi.hThread); CloseHandle(pi.hProcess); return result;
+}

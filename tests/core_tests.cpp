@@ -1,0 +1,66 @@
+#include "thermo.hpp"
+#include "command.hpp"
+#include <algorithm>
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+using namespace ethermo;
+void check(bool b, const char* m) { if (!b) throw std::runtime_error(m); }
+void near(double a,double b,double tol,const char* m) { if(!std::isfinite(a)||std::abs(a-b)>tol) { std::cerr<<m<<" expected "<<b<<" got "<<a<<'\n'; throw std::runtime_error(m); } }
+template<class F> void rejects(F f,const char* m) { try { f(); } catch(const std::exception&) { return; } throw std::runtime_error(m); }
+double amount(const Result& r,const char* name) { for(const auto& a:r.amounts) if(a.name==name) return a.moles; throw std::runtime_error("species missing"); }
+int main() { try {
+  const auto& d=nasa_species();
+  check(d.size()>=19,"NASA data incomplete");
+  const auto& water=find_species(d,"H2O");
+  auto w=nasa_properties(water,1000); auto w0=nasa_properties(water,298.15);
+  near(w.cp_J_mol_K,41.2908010324,1e-8,"NASA H2O Cp");
+  near(w.cp_J_mol_K,41.27,0.03,"NIST H2O Cp (distinct published fits)");
+  near(w.s_J_mol_K,232.7,0.1,"NIST entropy");
+  near((w.h_J_mol-w0.h_J_mol)/1000,26.00,0.02,"NIST enthalpy");
+  near(nasa_properties(water,999.999).cp_J_mol_K,nasa_properties(water,1000.001).cp_J_mol_K,0.0001,"NASA interval continuity");
+  rejects([&]{nasa_properties(water,199.0);},"T below NASA range accepted");
+  Species a{"H",{0,1,0,0},false,{},true,0,"synthetic"};
+  Species a2{"H2",{0,2,0,0},false,{},true,0,"synthetic"};
+  Request ar{1000,100000,{0,2,0,0},{"H2","H"}}; auto analytic=solve(ar,{a2,a});
+  double fraction=amount(analytic,"H")/(amount(analytic,"H")+amount(analytic,"H2"));
+  near(fraction,(std::sqrt(5.)-1)/2,1e-8,"analytical dissociation");
+  Request gas{2500,100000,{0,4,2,0},{"H2","O2","H","O","OH","H2O"}}; auto g=solve(gas,d);
+  double total=0; for(auto x:g.amounts) { check(std::isfinite(x.moles)&&x.moles>=0,"invalid amount"); total+=x.moles; }
+  const char* names[]={"H2","O2","H","O","OH","H2O"};
+  const double ref[]={.0431205016603,.0156711448642,.00522977555177,.0018128934744,.0251604124618,.909005271987};
+  for(int i=0;i<6;i++) near(amount(g,names[i])/total,ref[i],1e-9,"Cantera same NASA9 fraction");
+  near(g.properties.enthalpy_J,-248622.79785226,0.01,"gas enthalpy");
+  near(g.properties.entropy_J_per_K,569.441557493701,1e-6,"gas entropy");
+  near(g.properties.gibbs_energy_J,-1672226.69158651,0.01,"gas Gibbs");
+  near(g.properties.frozen_heat_capacity_J_per_K,109.583435805695,1e-6,"frozen Cp");
+  near(g.properties.ideal_gas_volume_m3,.429767561942129,1e-9,"gas volume");
+  check(g.max_kkt_residual<=1e-8,"KKT");
+  for(auto b:g.element_residuals_mol) check(std::abs(b)<1e-9,"balance");
+  Request carbon{1800,100000,{1,4,0,0},{"CH4","H2","C(gr)"}}; auto c=solve(carbon,d);
+  near(amount(c,"CH4"),.001563839575053014,1e-9,"graphite CH4");
+  near(amount(c,"H2"),1.996872320849894,1e-9,"graphite H2");
+  near(amount(c,"C(gr)"),.9984361604249471,1e-9,"graphite phase");
+  Request methane_rich_hydrogen{1000,1000000,{1,24,0,0},{"CH4","H2","C(gr)"}}; auto inactive=solve(methane_rich_hydrogen,d);
+  near(amount(inactive,"C(gr)"),0,1e-14,"inactive graphite");
+  Request trace{2500,100000,{0,2,1e-10,0},{"H2","O2","H2O"}}; auto tr=solve(trace,d);
+  check(std::abs(tr.element_residuals_mol[2])<=1e-19,"trace oxygen relative balance");
+  Request no_carbon{1800,100000,{0,2,0,0},{"H2","C(gr)"}}; auto nc=solve(no_carbon,d); check(amount(nc,"H2")>0,"zero C balance");
+  auto parsed=parse_arguments({"--temperature","2500","--pressure-pa","100000","--species","H2=1","--element","H=2","--species","O2=1","--candidates","H2,O2,H2O"},d);
+  near(parsed.element_moles[1],4,1e-12,"add input H"); near(parsed.element_moles[2],2,1e-12,"input O");
+  auto acid=parse_arguments({"--temperature","2500","--pressure-pa","100000","--species","HNO3=11.108847022289426","--species","N2O4=3.260479725250242","--candidates","H2O,N2,O2"},d);
+  near(acid.element_moles[1],11.108847022289426,1e-10,"acid H"); near(acid.element_moles[3],17.62980647278991,1e-10,"acid N"); near(acid.element_moles[2],46.36845996786925,1e-10,"acid O");
+  rejects([&]{solve(Request{0,100000,{0,2,0,0},{"H2"}},d);},"zero T accepted");
+  rejects([&]{solve(Request{1000,-1,{0,2,0,0},{"H2"}},d);},"negative p accepted");
+  rejects([&]{solve(Request{-1,100000,{0,2,0,0},{"H2"}},d);},"negative T accepted");
+  rejects([&]{solve(Request{1000,0,{0,2,0,0},{"H2"}},d);},"zero p accepted");
+  rejects([&]{solve(Request{1000,100000,{0,0,0,0},{"H2"}},d);},"empty accepted");
+  rejects([&]{solve(Request{1000,100000,{0,1e-13,0,0},{"H2"}},d);},"tiny balance accepted");
+  rejects([&]{solve(Request{1000,100000,{0,2,1,0},{"H2"}},d);},"impossible balance accepted");
+  rejects([&]{solve(Request{1000,100000,{0,2,0,0},{"unknown"}},d);},"unknown candidate accepted");
+  rejects([&]{parse_arguments({"--temperature","1000","--pressure-pa","1","--element","X=1","--candidates","H2"},d);},"unknown element accepted");
+  rejects([&]{parse_arguments({"--temperature","1000","--pressure-pa","1","--element","H=-1","--candidates","H2"},d);},"negative amount accepted");
+  std::cout<<"NASA9, balance, phase, references, validation: PASS\n"; return 0;
+ } catch(const std::exception& e){ std::cerr<<e.what()<<'\n'; return 1; } }
