@@ -1,6 +1,6 @@
 # План: серии TP/HP и дискретная карта фаз
 
-**Статус:** IN_PROGRESS
+**Статус:** CLOSED
 **Plan ID:** 2026-12-02-series-phase-map
 **Ветка:** `codex/2026-12-02-series-phase-map`
 **База:** master

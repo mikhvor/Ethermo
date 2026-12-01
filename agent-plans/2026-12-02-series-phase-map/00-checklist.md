@@ -1,6 +1,6 @@
 # Чеклист: серии и дискретная карта фаз
 
-**Статус:** in_progress
+**Статус:** closed
 
 ## 0. Requirements (Delta)
 ### ADDED
