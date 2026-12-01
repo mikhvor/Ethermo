@@ -35,3 +35,6 @@ Ownership: `src/thermo.hpp, src/thermo.cpp, src/equilibrium.cpp, src/hp*, src/ma
 ## Deliverables and Definition of Done
 
 Изменения только в зоне ownership, проверки exit 0 или явно обоснованный blocker, независимый Task Review и отдельный коммит исполнителя.
+
+
+Обеспечить полный контроль непрерывности bracket по всем участкам данных, явный отказ от конденсированных кандидатов HP и test-only evaluator/iteration seam по 00-overview.md. Нормировать невязку на E масштаба системы. Физических гарантий уникальности не заявлять. Вывести поля/метаданные источника H и структуру HP JSON, совместимую с GUI.

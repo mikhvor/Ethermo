@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-01-hp-mass-input",
   "base_branch": "master",
   "created": "2026-12-01T20:22:57Z",
-  "updated": "2026-12-01T20:22:57Z",
+  "updated": "2026-12-01T20:24:45Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -31,10 +31,10 @@
         "required": true,
         "mode": "subagent",
         "role": "test-strategist",
-        "subagent_type": "test-strategist",
         "readonly": true,
-        "status": "pending",
-        "summary": null,
+        "subagent_type": "test-strategist",
+        "status": "completed",
+        "summary": "FAIL 9/10: добавлены фиксированные синтетические и Cantera входы, seam скачка и ошибок, GUI/CLI IDs, масса, предупреждения и граничные сценарии.",
         "fallback_approved_by_user": false,
         "approval_quote": null
       }
@@ -44,10 +44,10 @@
         "required": true,
         "mode": "subagent",
         "role": "strict-plan-reviewer",
-        "subagent_type": "strict-plan-reviewer",
         "readonly": true,
-        "status": "pending",
-        "summary": null,
+        "subagent_type": "strict-plan-reviewer",
+        "status": "completed",
+        "summary": "FAIL 9/10: исправлены масштабирование энергетической невязки, неустойчивые переходы, полные интервалы данных, имена CLI/GUI, provenance и тестовый seam.",
         "fallback_approved_by_user": false,
         "approval_quote": null
       }

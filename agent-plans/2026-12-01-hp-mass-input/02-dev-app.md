@@ -35,3 +35,6 @@ Ownership: `src/command.hpp, src/command.cpp, src/cli.cpp, src/gui.cpp`. На о
 ## Deliverables and Definition of Done
 
 Изменения только в зоне ownership, проверки exit 0 или явно обоснованный blocker, независимый Task Review и отдельный коммит исполнителя.
+
+
+Соблюдать фиксированные ASCII names, HP JSON, флаги, взаимные исключения и IDs 1007–1012 из 00-overview.md. Поле состава принимает `mass:NAME=KG`. Прямое H и табличное H показывают предупреждение о неподтверждённом согласовании с NASA.
