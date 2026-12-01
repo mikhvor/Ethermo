@@ -52,6 +52,15 @@ struct Amount {
     double moles;
 };
 
+// Extensive properties for the requested amounts; volume excludes condensed phases.
+struct MixtureProperties {
+    double enthalpy_J{};
+    double entropy_J_per_K{};
+    double gibbs_energy_J{};
+    double frozen_heat_capacity_J_per_K{};
+    double ideal_gas_volume_m3{};
+};
+
 struct Result {
     double temperature_K;
     double pressure_Pa;
@@ -59,6 +68,7 @@ struct Result {
     std::array<double, 4> element_residuals_mol;
     double max_kkt_residual;
     unsigned iterations;
+    MixtureProperties properties;
 };
 
 // Throws std::runtime_error for invalid input, missing data or failed convergence.

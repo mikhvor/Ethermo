@@ -104,8 +104,10 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lpar
         edit(window, candidates_id, L"H2,O2,H2O", 15, 213, 650, 25, ES_AUTOHSCROLL);
         CreateWindowW(L"BUTTON", L"Рассчитать", WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_PUSHBUTTON,
                       15, 253, 140, 32, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(calculate_id)), nullptr, nullptr);
-        label(window, L"Результат зависит от указанного набора продуктов; идеальный газ, чистые фазы.", 15, 297, 720);
-        edit(window, result_id, L"", 15, 322, 720, 230,
+        label(window, L"NASA CEA NASA9, TP-2002-211556; p° = 1 bar. Идеальный газ, чистые фазы без объёма.", 15, 294, 735);
+        label(window, L"Результат зависит от набора продуктов; диапазоны данных ограничены.", 15, 314, 735);
+        label(window, L"H и G: J; S и замороженная Cp: J/K; объём газа: m³. Без экстраполяции.", 15, 334, 735);
+        edit(window, result_id, L"", 15, 357, 720, 195,
              ES_MULTILINE|ES_AUTOVSCROLL|ES_AUTOHSCROLL|ES_READONLY|WS_VSCROLL|WS_HSCROLL);
         return 0;
     case WM_COMMAND:

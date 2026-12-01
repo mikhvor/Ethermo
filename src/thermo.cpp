@@ -24,7 +24,10 @@ Properties nasa_properties(const Species& species, double t) {
     if (!std::isfinite(t) || t <= 0) throw std::runtime_error("Temperature must be finite and positive");
     if (species.synthetic) {
         if (!std::isfinite(species.synthetic_g_rt)) throw std::runtime_error("Non-finite synthetic potential");
-        return {0.0, 0.0, 0.0, species.synthetic_g_rt};
+        // A temperature-independent g/(RT) has h=0, s=-R*g/(RT), cp=0.
+        const double entropy = -gas_constant*species.synthetic_g_rt;
+        if (!std::isfinite(entropy)) throw std::runtime_error("Non-finite synthetic properties");
+        return {0.0, 0.0, entropy, species.synthetic_g_rt};
     }
     const Interval* selected = nullptr;
     // Prefer the upper interval at a shared boundary, except at the final upper endpoint.

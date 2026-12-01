@@ -31,7 +31,12 @@ std::string usage() {
            "--candidates NAME,NAME,...\n"
            "Repeat --species/--element to sum elemental amounts. "
            "The equilibrium is conditional on the explicit candidate set.\n"
-           "Model: ideal gas and pure condensed phases; no extrapolation.\n";
+           "Thermodynamic data: NASA CEA NASA9; standard pressure 1 bar (100000 Pa).\n"
+           "Model: ideal gas, pure condensed phases with negligible volume; "
+           "species temperature ranges apply, no extrapolation.\n"
+           "Results are conditional on candidates and do not guarantee physical accuracy.\n"
+           "Extensive H and G: J; S and frozen-composition Cp: J/K; ideal gas volume: m^3.\n"
+           "NASA source: https://ntrs.nasa.gov/citations/20020085330\n";
 }
 
 Request parse_arguments(const std::vector<std::string>& args, const std::vector<Species>& data) {

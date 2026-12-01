@@ -262,7 +262,7 @@ Result solve(const Request& req, const std::vector<Species>& data) {
         if (add == model.solids.size()) break;
         phases.push_back(add); x.push_back(0.0);
     }
-    Result result{req.temperature_K, req.pressure_Pa, {}, {}, 0.0, iterations};
+    Result result{req.temperature_K, req.pressure_Pa, {}, {}, 0.0, iterations, {}};
     for (size_t s = 0; s < model.gases.size(); ++s)
         result.amounts.push_back({model.gases[s]->name, false, state.gas_moles*state.fractions[s]});
     for (size_t i = 0; i < model.solids.size(); ++i) {
@@ -285,6 +285,35 @@ Result solve(const Request& req, const std::vector<Species>& data) {
         if (std::abs(result.element_residuals_mol[e]) > tol) throw std::runtime_error("Element balance failed verification");
     }
     if (result.max_kkt_residual > 1e-8) throw std::runtime_error("Phase stability failed verification");
+
+    // Frozen composition: all properties are extensive for the input amounts.
+    // Gas entropy includes mixing and the pressure correction to p° = 1 bar;
+    // pure condensed phases use their standard-state data with negligible volume.
+    const double log_pressure = std::log(req.pressure_Pa) - std::log(standard_pressure);
+    for (size_t s = 0; s < model.gases.size(); ++s) {
+        const double n = result.amounts[s].moles;
+        if (n == 0) continue; // lim n*log(n) = 0
+        const auto p = nasa_properties(*model.gases[s], req.temperature_K);
+        result.properties.enthalpy_J += n*p.h_J_mol;
+        result.properties.entropy_J_per_K += n*(p.s_J_mol_K - gas_constant*
+                                                (std::log(state.fractions[s])+log_pressure));
+        result.properties.frozen_heat_capacity_J_per_K += n*p.cp_J_mol_K;
+    }
+    for (size_t s = 0; s < model.solids.size(); ++s) {
+        const double n = result.amounts[model.gases.size()+s].moles;
+        if (n == 0) continue;
+        const auto p = nasa_properties(*model.solids[s], req.temperature_K);
+        result.properties.enthalpy_J += n*p.h_J_mol;
+        result.properties.entropy_J_per_K += n*p.s_J_mol_K;
+        result.properties.frozen_heat_capacity_J_per_K += n*p.cp_J_mol_K;
+    }
+    result.properties.gibbs_energy_J = result.properties.enthalpy_J - req.temperature_K*result.properties.entropy_J_per_K;
+    result.properties.ideal_gas_volume_m3 = (state.gas_moles/req.pressure_Pa)*gas_constant*req.temperature_K;
+    const auto& p = result.properties;
+    if (!std::isfinite(p.enthalpy_J) || !std::isfinite(p.entropy_J_per_K) ||
+        !std::isfinite(p.gibbs_energy_J) || !std::isfinite(p.frozen_heat_capacity_J_per_K) ||
+        !std::isfinite(p.ideal_gas_volume_m3) || p.ideal_gas_volume_m3 <= 0)
+        throw std::runtime_error("Non-finite or invalid mixture properties");
     return result;
 }
 
@@ -303,7 +332,13 @@ std::string json(const Result& result) {
         if (i) out << ',';
         out << '"' << elements[i] << "\":" << result.element_residuals_mol[i];
     }
-    out << "},\"max_kkt_residual\":" << result.max_kkt_residual
+    const auto& p = result.properties;
+    out << "},\"properties\":{\"enthalpy_J\":" << p.enthalpy_J
+        << ",\"entropy_J_per_K\":" << p.entropy_J_per_K
+        << ",\"gibbs_energy_J\":" << p.gibbs_energy_J
+        << ",\"frozen_heat_capacity_J_per_K\":" << p.frozen_heat_capacity_J_per_K
+        << ",\"ideal_gas_volume_m3\":" << p.ideal_gas_volume_m3 << "}"
+        << ",\"max_kkt_residual\":" << result.max_kkt_residual
         << ",\"phase_activity_threshold_mol\":0,\"model\":\"ideal-gas-pure-condensed\",\"iterations\":" << result.iterations << '}';
     return out.str();
 }
