@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-01-equilibrium-foundation",
   "base_branch": "master",
   "created": "2026-12-01T18:17:27Z",
-  "updated": "2026-12-01T20:01:50Z",
+  "updated": "2026-12-01T20:02:11Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -440,7 +440,7 @@
       "id": "C1-03-docs",
       "file": "C1-03-docs.md",
       "assignee": "docs",
-      "status": "pending",
+      "status": "in_progress",
       "priority": 3,
       "depends_on": [
         "C1-02-test-writer"
@@ -477,7 +477,8 @@
         "status": "pending",
         "date": null
       },
-      "updated": null
+      "updated": "2026-12-01T20:02:11Z",
+      "base_commit": "7c317bf5c5b7d626a1dd109f5e9d2e998bfc73e5"
     }
   ],
   "gates": {

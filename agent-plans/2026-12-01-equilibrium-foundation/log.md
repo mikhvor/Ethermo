@@ -53,6 +53,7 @@
 [2026-12-01 20:01] mc-plan: task-review C1-02-test-writer: pass (attempt 2, blockers 0, highs 0)
 [2026-12-01 20:01] mc-plan: verify-task C1-02-test-writer: pass (package-local; test_unit 0, build 0)
 [2026-12-01 20:01] mc-plan: task-complete C1-02-test-writer (ddd01200, 2905eafd)
+[2026-12-01 20:02] mc-plan: task-start C1-03-docs
 
 ## Deviations
 
