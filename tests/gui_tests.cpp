@@ -26,6 +26,26 @@ int wmain(int argc,wchar_t** argv) {
   std::wstring cli=L"\""+std::wstring(argv[2])+L"\" --temperature 2500 --pressure-pa 100000 --species H2=2 --species O2=1 --candidates H2,O2,H,O,OH,H2O";
   FILE* f=_wpopen(cli.c_str(),L"r"); require(f!=nullptr,"CLI launch failed"); std::string out; char buf[1024]; while(fgets(buf,sizeof buf,f)) out+=buf; int rc=_pclose(f); require(rc==0,"CLI failed"); while(!out.empty()&&(out.back()=='\n'||out.back()=='\r'))out.pop_back();
   std::wstring from_cli(out.begin(),out.end()); require(gui==from_cli,"GUI and CLI differ");
+  // Filled inactive controls must not leak between TP and HP modes.
+  set_control(win,1001,L"-1"); set_control(win,1002,L"101325");
+  set_control(win,1003,L"species:H2=2\r\nspecies:O2=1"); set_control(win,1006,L"H2,O2,H,O,OH,H2O");
+  set_control(win,1008,L"-1.824075255979369e-5"); set_control(win,1009,L"2500"); set_control(win,1010,L"3500");
+  SendMessageW(GetDlgItem(win,1007),BM_CLICK,0,0); SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);
+  auto hp=read_control(win,1005); require(hp.find(L"\"tp_result\"")!=std::wstring::npos,"GUI HP failed");
+  std::wstring hpcmd=L"\""+std::wstring(argv[2])+L"\" --pressure-pa 101325 --enthalpy-j -1.824075255979369e-5 --t-min 2500 --t-max 3500 --species H2=2 --species O2=1 --candidates H2,O2,H,O,OH,H2O";
+  FILE* hpf=_wpopen(hpcmd.c_str(),L"r");require(hpf!=nullptr,"HP CLI launch failed");std::string hpout;while(fgets(buf,sizeof buf,hpf))hpout+=buf;require(_pclose(hpf)==0,"HP CLI failed");while(!hpout.empty()&&(hpout.back()=='\n'||hpout.back()=='\r'))hpout.pop_back();
+  require(hp==std::wstring(hpout.begin(),hpout.end()),"HP GUI and CLI differ"); require(hp.find(L"unverified")!=std::wstring::npos,"HP warning missing");
+  set_control(win,1002,L"1000000");set_control(win,1003,L"mass:RG-1=1\r\nmass:HNO3_70_N2O4_30=2.5");
+  set_control(win,1006,L"H2,O2,H,O,OH,H2O,CO,CO2,CH4,N2,N,NO,NO2,NH3,N2O,HNO3,N2O4");set_control(win,1009,L"1000");
+  SendMessageW(GetDlgItem(win,1011),BM_CLICK,0,0);SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);
+  auto acid_error=read_control(win,1005);require(acid_error.find(L"Error:")==0,"acid assumption not enforced");require(acid_error.find(L"\"tp_result\"")==std::wstring::npos,"stale result after acid error");
+  SendMessageW(GetDlgItem(win,1012),BM_CLICK,0,0);SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);auto acid_hp=read_control(win,1005);
+  require(acid_hp.find(L"\"tp_result\"")!=std::wstring::npos,"GUI acid HP failed");require(acid_hp.find(L"mixing")!=std::wstring::npos,"acid mixture warning missing");
+  SendMessageW(GetDlgItem(win,1011),BM_CLICK,0,0);SendMessageW(GetDlgItem(win,1012),BM_CLICK,0,0);
+  set_control(win,1002,L"101325");set_control(win,1003,L"species:H2=2\r\nspecies:O2=1");set_control(win,1006,L"H2,O2,H,O,OH,H2O");
+  set_control(win,1009,L"-1"); SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0); auto hp_error=read_control(win,1005);require(hp_error.find(L"Error:")==0,"HP error missing");require(hp_error.find(L"\"tp_result\"")==std::wstring::npos,"stale HP result");
+  SendMessageW(GetDlgItem(win,1007),BM_CLICK,0,0);set_control(win,1001,L"2500");set_control(win,1002,L"100000");SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);
+  require(read_control(win,1005)==from_cli,"TP after HP differs");
   set_control(win,1003,L"element:H=2\r\nelement:O=2"); set_control(win,1006,L"H2O");
   SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0); auto failed=read_control(win,1005);
   require(failed.find(L"Element balance failed verification")!=std::wstring::npos,"GUI lacks incompatible-balance diagnostic");
