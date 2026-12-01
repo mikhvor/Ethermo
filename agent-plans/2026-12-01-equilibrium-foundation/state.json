@@ -132,7 +132,7 @@
       "id": "02-test-writer",
       "file": "02-test-writer.md",
       "assignee": "test-writer",
-      "status": "pending",
+      "status": "in_progress",
       "priority": 2,
       "depends_on": [
         "01-dev-app"
@@ -174,7 +174,8 @@
         "status": "pending",
         "date": null
       },
-      "updated": null
+      "updated": "2026-12-01T18:50:09Z",
+      "base_commit": "5d8beae0d86bc2577e18ed3284163ef613b419b2"
     },
     {
       "id": "03-docs",
