@@ -41,7 +41,7 @@
 ## Proposal Archive Gate
 **Вердикт:** NOT_APPLICABLE
 ## Spec Merge Gate
-**Вердикт:** PENDING
+**Вердикт:** PASS — серии и дискретное фазовое сечение сверены с кодом; CTest 4/4; уверенность 9/10.
 
 - [x] 199/200/201 K H2 и 250/300/350 K CH4/H2/графит: error/ok/ok; failed 190–199 K сохраняет request.
 - [x] Газовая фаза — сумма газовых видов; x=0 excluded_zero_balance; threshold 0.1 при x=.7/.8 даёт below_threshold/present.
