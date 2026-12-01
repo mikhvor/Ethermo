@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-gas-transport",
   "base_branch": "master",
   "created": "2026-12-01T23:16:44Z",
-  "updated": "2026-12-01T23:46:15Z",
+  "updated": "2026-12-01T23:46:23Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -131,12 +131,14 @@
       "id": "02-dev-app",
       "file": "02-dev-app.md",
       "assignee": "dev-app",
-      "status": "in_progress",
+      "status": "done",
       "priority": 2,
       "depends_on": [
         "01-dev-app"
       ],
-      "commits": [],
+      "commits": [
+        "de76a848aeb2bfbcc59d84cd96ef19c421bbf729"
+      ],
       "execution_evidence": {
         "required": true,
         "mode": "subagent",
@@ -170,10 +172,21 @@
         }
       },
       "verification": {
-        "status": "pending",
-        "date": null
+        "status": "pass",
+        "date": "2026-12-01T23:46:18Z",
+        "commit_range": "f0088f7a7352f658acac07c0a8bb2b13803696ee..45333cefbef1be02447097c392dd2b3d51d718c5",
+        "profile": "package-local",
+        "checks": [
+          "test_unit: exit 0",
+          "build: exit 0",
+          "typecheck: N/A (not configured)",
+          "lint: N/A (not configured)"
+        ],
+        "deferred": [],
+        "failed_check": null,
+        "error": null
       },
-      "updated": "2026-12-01T23:46:15Z",
+      "updated": "2026-12-01T23:46:23Z",
       "base_commit": "f0088f7a7352f658acac07c0a8bb2b13803696ee"
     },
     {
