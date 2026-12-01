@@ -118,9 +118,52 @@ ParsedCommand parse_command(const std::vector<std::string>& args, const std::vec
         }
     } else if(acid) throw std::runtime_error("Additive acid requires acid mixture");
     if(hp) { tp_args.push_back("--temperature"); tp_args.push_back("1"); }
-    auto req=parse_tp(tp_args,data); ParsedCommand out{}; out.hp=hp; out.tp=req;
+    auto req=parse_tp(tp_args,data); ParsedCommand out{}; out.hp=hp; out.tp=req; out.has_mass=!masses.empty(); out.mass=mass;
     if(hp) out.hp_request={req.pressure_Pa,table?mass.enthalpy_J:enthalpy,tmin,tmax,req.element_moles,req.candidates,table?mass.enthalpy_provenance:"user_direct",mass.warnings};
     return out;
+}
+namespace {
+std::string quoted(const std::string& value) {
+    std::ostringstream o; o << '"';
+    for (unsigned char c : value) {
+        switch (c) {
+        case '"': o << "\\\""; break;
+        case '\\': o << "\\\\"; break;
+        case '\n': o << "\\n"; break;
+        case '\r': o << "\\r"; break;
+        case '\t': o << "\\t"; break;
+        default: if(c<0x20) o << "\\u00" << std::hex << std::setw(2) << std::setfill('0') << int(c) << std::dec; else o << char(c);
+        }
+    }
+    o << '"'; return o.str();
+}
+void atom_json(std::ostringstream& out, const std::array<double,4>& atoms) {
+    out << '{'; for(size_t i=0;i<elements.size();++i) { if(i) out << ','; out << '"' << elements[i] << "\":" << atoms[i]; } out << '}';
+}
+}
+std::string command_result(const ParsedCommand& request, const std::vector<Species>& data) {
+    std::string output=request.hp ? json(solve_hp(request.hp_request,data)) : json(solve(request.tp,data));
+    if(!request.has_mass) return output;
+    std::ostringstream out; out << std::setprecision(17) << output.substr(0,output.size()-1) << ",\"mass_input\":{\"components\":[";
+    for(size_t i=0;i<request.mass.components.size();++i) {
+        if(i) out << ','; const auto& c=request.mass.components[i];
+        out << "{\"component\":" << quoted(c.component) << ",\"mass_kg\":" << c.mass_kg
+            << ",\"phase\":\"unknown\",\"user_enthalpy_phase\":";
+        if(!c.user_enthalpy_used) out << "null";
+        else if(c.component=="O2" || c.component=="H2" || c.component=="CH4") out << "\"liquid\"";
+        else out << "\"unknown\"";
+        out << ",\"composition_source\":" << quoted(c.source) << ",\"elemental_formula\":";
+        if(c.mixture) out << "null"; else atom_json(out,c.elemental_formula);
+        out << ",\"mixture_mass_fractions\":";
+        if(c.mixture) out << "[{\"component\":\"HNO3\",\"mass_fraction\":0.7},{\"component\":\"N2O4\",\"mass_fraction\":0.3}]";
+        else out << "[]";
+        out << '}';
+    }
+    out << "],\"mass_element_moles\":"; atom_json(out,request.mass.element_moles);
+    out << ",\"input_element_moles\":"; atom_json(out,request.tp.element_moles);
+    out << ",\"element_amount_unit\":\"mol_atoms\",\"mass_unit\":\"kg\",\"atomic_mass_source\":\"NASA CEA thermo-subset.inp\",\"warnings\":[";
+    for(size_t i=0;i<request.mass.warnings.size();++i) { if(i) out << ','; out << quoted(request.mass.warnings[i]); }
+    out << "]}}"; return out.str();
 }
 Request parse_arguments(const std::vector<std::string>& args, const std::vector<Species>& data) {
     auto parsed=parse_command(args,data); if(parsed.hp) throw std::runtime_error("HP input requires parse_command"); return parsed.tp;

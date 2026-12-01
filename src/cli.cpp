@@ -11,7 +11,7 @@ int main(int argc, char** argv) {
         }
         const auto& data = ethermo::nasa_species();
         const auto request = ethermo::parse_command(args, data);
-        std::cout << (request.hp ? ethermo::json(ethermo::solve_hp(request.hp_request, data)) : ethermo::json(ethermo::solve(request.tp, data))) << '\n';
+        std::cout << ethermo::command_result(request, data) << '\n';
         return 0;
     } catch (const std::exception& e) {
         std::cerr << "Error: " << e.what() << '\n';

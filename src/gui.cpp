@@ -80,7 +80,7 @@ void calculate(HWND window) {
         }
         const auto& data = ethermo::nasa_species();
         const auto request = ethermo::parse_command(args, data);
-        const auto output = wide(request.hp ? ethermo::json(ethermo::solve_hp(request.hp_request, data)) : ethermo::json(ethermo::solve(request.tp, data)));
+        const auto output = wide(ethermo::command_result(request, data));
         SetDlgItemTextW(window, result_id, output.c_str());
     } catch (const std::exception& e) {
         const auto message = wide(std::string("Error: ")+e.what());

@@ -80,7 +80,13 @@ Result solve_with_iteration_limit(const Request& request, const std::vector<Spec
 std::string json(const Result& result);
 
 struct MassInput { std::string component; double kg; };
-struct MassComponentInfo { std::string component; std::string phase; std::string source; };
+struct MassComponentInfo {
+    std::string component; std::string phase; std::string source;
+    double mass_kg{};
+    std::array<double, 4> elemental_formula{};
+    bool mixture{};
+    bool user_enthalpy_used{};
+};
 struct MassResult {
     std::array<double, 4> element_moles{};
     double enthalpy_J{};
