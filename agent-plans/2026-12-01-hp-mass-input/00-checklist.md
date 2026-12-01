@@ -35,7 +35,7 @@
 - [x] TP существующие примеры и GUI CLI сравнение.
 
 ## Verification Gate
-**Вердикт:** PENDING
+**Вердикт:** PASS — build exit 0, CTest 3/3, QA 8/10; lint/typecheck N/A; глобальная уникальность не доказана.
 ## Review Gate
 **Вердикт:** PENDING
 ## Proposal Archive Gate
