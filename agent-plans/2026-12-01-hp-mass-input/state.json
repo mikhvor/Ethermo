@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-01-hp-mass-input",
   "base_branch": "master",
   "created": "2026-12-01T20:22:57Z",
-  "updated": "2026-12-01T21:18:27Z",
+  "updated": "2026-12-01T21:22:40Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -377,11 +377,138 @@
       },
       "updated": "2026-12-01T21:01:05Z",
       "base_commit": "a09d9027490b61542d1041e25f557317d107926e"
+    },
+    {
+      "id": "C2-01-dev-app",
+      "file": "C2-01-dev-app.md",
+      "assignee": "dev-app",
+      "status": "pending",
+      "priority": 1,
+      "depends_on": [],
+      "cycle": "C2",
+      "commits": [],
+      "execution_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "dev-app",
+        "readonly": false,
+        "status": "pending",
+        "summary": null
+      },
+      "task_review": {
+        "required": true,
+        "attempts": 0,
+        "max_attempts": 3,
+        "verdict": "pending",
+        "open_blocker_count": 0,
+        "open_high_count": 0,
+        "summary": null,
+        "date": null,
+        "subagent_evidence": {
+          "required": true,
+          "mode": "subagent",
+          "role": "task-reviewer",
+          "readonly": true,
+          "status": "pending",
+          "summary": null
+        }
+      },
+      "verification": {
+        "status": "pending",
+        "date": null
+      },
+      "updated": null
+    },
+    {
+      "id": "C2-02-test-writer",
+      "file": "C2-02-test-writer.md",
+      "assignee": "test-writer",
+      "status": "pending",
+      "priority": 2,
+      "depends_on": [
+        "C2-01-dev-app"
+      ],
+      "cycle": "C2",
+      "commits": [],
+      "execution_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "test-writer",
+        "readonly": false,
+        "status": "pending",
+        "summary": null
+      },
+      "task_review": {
+        "required": true,
+        "attempts": 0,
+        "max_attempts": 3,
+        "verdict": "pending",
+        "open_blocker_count": 0,
+        "open_high_count": 0,
+        "summary": null,
+        "date": null,
+        "subagent_evidence": {
+          "required": true,
+          "mode": "subagent",
+          "role": "task-reviewer",
+          "readonly": true,
+          "status": "pending",
+          "summary": null
+        }
+      },
+      "verification": {
+        "status": "pending",
+        "date": null
+      },
+      "updated": null
+    },
+    {
+      "id": "C2-03-docs",
+      "file": "C2-03-docs.md",
+      "assignee": "docs",
+      "status": "pending",
+      "priority": 3,
+      "depends_on": [
+        "C2-02-test-writer"
+      ],
+      "cycle": "C2",
+      "commits": [],
+      "execution_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "docs",
+        "readonly": false,
+        "status": "pending",
+        "summary": null
+      },
+      "task_review": {
+        "required": true,
+        "attempts": 0,
+        "max_attempts": 3,
+        "verdict": "pending",
+        "open_blocker_count": 0,
+        "open_high_count": 0,
+        "summary": null,
+        "date": null,
+        "subagent_evidence": {
+          "required": true,
+          "mode": "subagent",
+          "role": "task-reviewer",
+          "readonly": true,
+          "status": "pending",
+          "summary": null
+        }
+      },
+      "verification": {
+        "status": "pending",
+        "date": null
+      },
+      "updated": null
     }
   ],
   "gates": {
     "verification": {
-      "status": "pass",
+      "status": "incomplete",
       "commit": "413a0326f1502e2039bb3f4baf4811c545cbe4ff",
       "date": "2026-12-01T21:15:10Z",
       "passed_scenarios": 0,
@@ -452,7 +579,7 @@
   "metrics": {
     "started_at": "2026-12-01T20:27:28Z",
     "completed_at": null,
-    "fix_cycle_count": 1,
+    "fix_cycle_count": 2,
     "total_commits": 0,
     "verification_attempts": 1,
     "review_attempts": 1
