@@ -37,7 +37,7 @@
 ## Verification Gate
 **Вердикт:** PASS после C2 — полный CTest 3/3, QA 8/10; lint/typecheck N/A, физическая точность и глобальная уникальность не доказаны.
 ## Review Gate
-**Вердикт:** FAIL — RG-001/002 HIGH: неявная трактовка раздельных потоков и потеря происхождения массового ввода.
+**Вердикт:** PASS после C2 — RG-001/002 исправлены; Phase 1/2 PASS, review 8/10; TP golden может зависеть от компилятора.
 ## Proposal Archive Gate
 **Вердикт:** NOT_APPLICABLE
 ## Spec Merge Gate
@@ -66,4 +66,4 @@
 - [x] C2-01: сохранение provenance и предупреждение о раздельных потоках; совместимость TP без масс.
 - [x] C2-02: численные и GUI/CLI регрессии, named mixture, фаза и суммарный баланс.
 - [x] C2-03: документация ограничений, источника и новых JSON-данных.
-- [ ] Повторить Verification Gate и Review Gate после C2.
+- [x] Повторить Verification Gate и Review Gate после C2.
