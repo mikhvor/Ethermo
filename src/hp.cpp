@@ -69,8 +69,6 @@ HPResult solve_hp_with_evaluator(const HPRequest& r,const std::vector<Species>& 
     auto calc=[&](double t) { auto v=eval(t); if(!std::isfinite(v.properties.enthalpy_J) || !std::isfinite(v.temperature_K) || v.temperature_K!=t) throw std::runtime_error("Invalid inner TP result"); return v; };
     auto a=calc(lo), b=calc(hi); double fa=a.properties.enthalpy_J-r.enthalpy_J, fb=b.properties.enthalpy_J-r.enthalpy_J;
     if(!std::isfinite(fa)||!std::isfinite(fb)) throw std::runtime_error("Non-finite HP residual");
-    if(fa==0 && fb==0) throw std::runtime_error("Ambiguous HP bracket: both endpoints match");
-    if((fa>0 && fb>0)||(fa<0 && fb<0)) throw std::runtime_error("HP enthalpy root is not bracketed");
     auto finish=[&](Result result,unsigned steps) {
         HPResult out; out.tp_result=std::move(result); out.target_enthalpy_J=r.enthalpy_J;
         out.enthalpy_residual_J=out.tp_result.properties.enthalpy_J-r.enthalpy_J; out.energy_scale_J=energy_scale(r,out.tp_result,data);
@@ -91,7 +89,12 @@ HPResult solve_hp_with_evaluator(const HPRequest& r,const std::vector<Species>& 
         else out.warnings.push_back("User table enthalpy conditions and reference compatibility with NASA are unknown; physical applicability is unverified.");
         return out;
     };
-    if(fa==0) return finish(a,0); if(fb==0) return finish(b,0);
+    const bool a_matches=std::abs(fa)<=tolerance*energy_scale(r,a,data);
+    const bool b_matches=std::abs(fb)<=tolerance*energy_scale(r,b,data);
+    if(a_matches && b_matches) throw std::runtime_error("Ambiguous HP bracket: both endpoints match within tolerance");
+    if(a_matches) return finish(a,0);
+    if(b_matches) return finish(b,0);
+    if((fa>0 && fb>0)||(fa<0 && fb<0)) throw std::runtime_error("HP enthalpy root is not bracketed");
     for(unsigned i=1;i<=limit;i++) {
         double mid=lo+(hi-lo)/2; if(mid==lo||mid==hi) throw std::runtime_error("HP bracket exhausted without convergence");
         auto v=calc(mid); double f=v.properties.enthalpy_J-r.enthalpy_J;
