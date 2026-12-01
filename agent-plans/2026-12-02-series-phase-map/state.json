@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-series-phase-map",
   "base_branch": "master",
   "created": "2026-12-01T21:56:55Z",
-  "updated": "2026-12-01T22:20:39Z",
+  "updated": "2026-12-01T22:20:43Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -194,7 +194,7 @@
       "id": "03-test-writer",
       "file": "03-test-writer.md",
       "assignee": "test-writer",
-      "status": "pending",
+      "status": "in_progress",
       "priority": 3,
       "depends_on": [
         "01-dev-app",
@@ -237,7 +237,8 @@
         "status": "pending",
         "date": null
       },
-      "updated": null
+      "updated": "2026-12-01T22:20:43Z",
+      "base_commit": "3326effa4b47426b47cbc77ea80c0d3afb1b324e"
     },
     {
       "id": "04-docs",
