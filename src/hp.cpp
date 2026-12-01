@@ -87,7 +87,7 @@ HPResult solve_hp_with_evaluator(const HPRequest& r,const std::vector<Species>& 
                 throw std::runtime_error("Ambiguous HP temperature: locally flat enthalpy");
         }
         out.temperature_bracket_K={lo,hi}; out.hp_iterations=steps; out.enthalpy_provenance=r.enthalpy_provenance; out.warnings=r.warnings;
-        if(out.enthalpy_provenance=="user_direct") out.warnings.push_back("Direct enthalpy reference compatibility with NASA and physical applicability are unverified.");
+        if(out.enthalpy_provenance=="user_direct") out.warnings.push_back("Direct enthalpy conditions and reference compatibility with NASA are unverified; physical applicability is unverified.");
         else out.warnings.push_back("User table enthalpy conditions and reference compatibility with NASA are unknown; physical applicability is unverified.");
         return out;
     };
