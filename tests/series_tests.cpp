@@ -11,6 +11,18 @@ using namespace ethermo;
 void check(bool v,const char* m){if(!v)throw std::runtime_error(m);}
 void near(double a,double b,double tol,const char* m){if(!std::isfinite(a)||std::abs(a-b)>tol)throw std::runtime_error(m);}
 template<class F> void reject(F f,const char* m){try{f();}catch(const std::exception&){return;}throw std::runtime_error(m);}
+template<class F> std::string exception_text(F f){try{f();}catch(const std::exception& e){return e.what();}throw std::runtime_error("standalone unexpectedly succeeded");}
+void compare_series_errors(const AnalysisResult& typed,const Json& tree,const SeriesRequest& request,const std::vector<Species>& d){
+ const auto& points=tree.object.at("points").array;check(points.size()==request.count && typed.points.size()==request.count,"series point count");size_t errors=0;
+ for(size_t i=0;i<points.size();++i){const auto& t=typed.points[i];const auto& p=points[i].object;double axis=request.count==1?request.start:request.start+(request.end-request.start)*double(i)/double(request.count-1);
+  check(t.index==i && p.at("index").number==double(i),"series point index");near(t.axis_value,axis,1e-10,"typed axis value");near(p.at("axis_value").number,axis,1e-10,"serialized axis value");
+  if(!t.tp_result && !t.hp_result){++errors;check(p.at("status").text=="error" && !p.count("result"),"failed series point structure");std::string expected;
+   if(request.axis==SeriesAxis::hp_pressure){auto q=request.hp;q.pressure_Pa=axis;expected=exception_text([&]{solve_hp(q,d);});}
+   else{auto q=request.tp;if(request.axis==SeriesAxis::tp_temperature)q.temperature_K=axis;else q.pressure_Pa=axis;expected=exception_text([&]{solve(q,d);});}
+   check(!expected.empty() && t.error==expected,"typed diagnostic differs from standalone");check(p.at("error").type=='s' && p.at("error").text==expected,"serialized diagnostic differs from standalone");
+  }else check(p.at("status").text=="ok" && p.count("result") && !p.count("error"),"successful series point structure");
+ }check(errors>0,"scenario has no failed points");
+}
 void same(const Result& a,const Result& b){check(a.amounts.size()==b.amounts.size(),"species count differs");for(size_t i=0;i<a.amounts.size();++i){check(a.amounts[i].name==b.amounts[i].name && a.amounts[i].condensed==b.amounts[i].condensed,"species differs");near(a.amounts[i].moles,b.amounts[i].moles,1e-10+1e-8*std::abs(b.amounts[i].moles),"amount differs");}check(a.max_kkt_residual<=1e-8,"KKT");for(auto x:a.element_residuals_mol)check(std::abs(x)<1e-9,"balance");}
 int main(){try{
  const auto& d=nasa_species();
@@ -38,6 +50,15 @@ int main(){try{
  auto failed_json=parse(all_failed.text);for(const auto& point:failed_json.object.at("points").array){check(point.object.at("status").text=="error" && point.object.count("error") && !point.object.count("result"),"failed series point structure");}near(failed_json.object.at("request").object.at("element_moles").object.at("H").number,2,0,"failed request balance");
  auto failed=execute_command({"--series-axis","hp-pressure","--series-start","101325","--series-end","110000","--series-count","2","--enthalpy-j","0","--t-min","2500","--t-max","3500","--species","H2=2","--species","O2=1","--candidates","H2,O2,H2O,C(gr)"},d);check(failed.exit_code==3&&failed.text.find("\"status\":\"failed\"")!=std::string::npos&&failed.text.find("NASA")!=std::string::npos,"failed HP warning");
  auto direct_failed=parse(failed.text);const auto& direct_req=direct_failed.object.at("request").object;check(direct_req.at("enthalpy_provenance").text=="user_direct","direct failed provenance");bool direct_warning=false;for(const auto& w:direct_req.at("warnings").array)direct_warning|=w.text.find("NASA")!=std::string::npos;check(direct_warning,"direct failed NASA warning");
+ // Compare each failed point to an independently invoked standalone solve, including JSON.
+ SeriesRequest diag{};diag.axis=SeriesAxis::tp_temperature;diag.start=199;diag.end=201;diag.count=3;diag.tp={0,100000,{0,2,0,0},{"H2"}};
+ compare_series_errors(part,partial_json,diag,d);
+ diag.start=190;diag.end=199;compare_series_errors(fail,failed_json,diag,d);
+ diag.start=250;diag.end=350;diag.tp={0,100000,{1,24,0,0},{"CH4","H2","C(gr)"}};
+ auto graphite_json=execute_command({"--series-axis","tp-temperature","--series-start","250","--series-end","350","--series-count","3","--pressure-pa","100000","--species","CH4=1","--species","H2=10","--candidates","CH4,H2,C(gr)"},d);
+ check(graphite_json.exit_code==3,"graphite series exit");compare_series_errors(graphite,parse(graphite_json.text),diag,d);
+ diag={};diag.axis=SeriesAxis::hp_pressure;diag.start=101325;diag.end=110000;diag.count=2;diag.hp={0,0,2500,3500,{0,4,2,0},{"H2","O2","H2O","C(gr)"},"user_direct",{}};
+ auto hp_diagnostic=calculate_series(diag,d);compare_series_errors(hp_diagnostic,direct_failed,diag,d);
  auto hp_serial=execute_command({"--series-axis","hp-pressure","--series-start","101325","--series-end","110000","--series-count","2","--enthalpy-j","-1.824075255979369e-5","--t-min","2500","--t-max","3500","--species","H2=2","--species","O2=1","--candidates","H2,O2,H,O,OH,H2O"},d);auto hp_tree=parse(hp_serial.text);check(hp_serial.exit_code==0 && hp_tree.object.at("status").text=="complete","HP serialized status");for(const auto& item:hp_tree.object.at("points").array){const auto& point=item.object;HPRequest q{point.at("axis_value").number,-1.824075255979369e-5,2500,3500,{0,4,2,0},{"H2","O2","H","O","OH","H2O"},"user_direct",{}};check(comparable(point.at("result"),parse(json(solve_hp(q,d)))),"serialized HP differs from standalone");}
  auto failed_user=execute_command({"--series-axis","hp-pressure","--series-start","100000","--series-end","200000","--series-count","2","--use-user-enthalpies","--assume-additive-acid","--t-min","1000","--t-max","3500","--mass","RG-1=1","--mass","HNO3_70_N2O4_30=2.5","--candidates","H2,O2,H2O,CO2,N2,C(gr)"},d);
  check(failed_user.exit_code==3,"failed table HP code");auto request_end=failed_user.text.find("\"points\":");check(request_end!=std::string::npos,"failed HP points missing");auto root=failed_user.text.substr(0,request_end);check(root.find("user_table_unverified")!=std::string::npos && root.find("NASA")!=std::string::npos && root.find("heat of mixing is unknown")!=std::string::npos && root.find("mass_input")!=std::string::npos,"failed HP lost provenance or warning");
