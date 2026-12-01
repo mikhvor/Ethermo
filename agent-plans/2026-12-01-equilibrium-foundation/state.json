@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-01-equilibrium-foundation",
   "base_branch": "master",
   "created": "2026-12-01T18:17:27Z",
-  "updated": "2026-12-01T18:23:42Z",
+  "updated": "2026-12-01T18:25:24Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -60,7 +60,7 @@
         "readonly": true,
         "subagent_type": "task-executability-and-coherence",
         "status": "completed",
-        "summary": "FAIL 9/10: добавлены тестовый API термоданных, явный список кандидатов, относительные балансы, JSON и GUI automation, реальные пути CMake/CTest, no-tests=error и зависимости docs.",
+        "summary": "PASS 8/10 на b044c1f: исполнимый первый срез, введён элементный баланс, учтены формулы топлив и массовая смесь HNO3/N2O4; пример перерасчёта внесён в тесты и документацию.",
         "fallback_approved_by_user": false,
         "approval_quote": null
       }
