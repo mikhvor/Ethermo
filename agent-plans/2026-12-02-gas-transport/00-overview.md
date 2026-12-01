@@ -1,6 +1,6 @@
 # План: транспортные свойства газовой фазы
 
-**Статус:** DRAFT
+**Статус:** IN_PROGRESS
 **Plan ID:** 2026-12-02-gas-transport
 **Ветка:** `codex/2026-12-02-gas-transport`
 **База:** master
