@@ -46,3 +46,9 @@
 - [ ] 199/200/201 K H2 и 250/300/350 K CH4/H2/графит: error/ok/ok; failed 190–199 K сохраняет request.
 - [ ] Газовая фаза — сумма газовых видов; x=0 excluded_zero_balance; threshold 0.1 при x=.7/.8 даёт below_threshold/present.
 - [ ] Ошибка unknown candidate — global exit 2; HP C(gr) — failed point errors и exit 3; GUI хранит provenance.
+
+## Fix Cycle C1: диагностика серий
+
+- [ ] Сверить диагностику каждой ошибочной точки H2, graphite и HP с одиночным расчётом и сериализацией.
+- [ ] Проверить неизвестного кандидата отдельным процессом CLI (exit 2, stderr, пустой stdout).
+- [ ] Провести Task Review и verification C1, затем повторную проверку незавершённой задачи 03 по всему диапазону.
