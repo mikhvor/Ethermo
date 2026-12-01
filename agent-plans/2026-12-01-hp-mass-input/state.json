@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-01-hp-mass-input",
   "base_branch": "master",
   "created": "2026-12-01T20:22:57Z",
-  "updated": "2026-12-01T20:58:06Z",
+  "updated": "2026-12-01T20:58:47Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -295,7 +295,7 @@
       "id": "C1-01-dev-app",
       "file": "C1-01-dev-app.md",
       "assignee": "dev-app",
-      "status": "pending",
+      "status": "in_progress",
       "priority": 1,
       "depends_on": [],
       "cycle": "C1",
@@ -330,7 +330,8 @@
         "status": "pending",
         "date": null
       },
-      "updated": null
+      "updated": "2026-12-01T20:58:47Z",
+      "base_commit": "a09d9027490b61542d1041e25f557317d107926e"
     }
   ],
   "gates": {
