@@ -37,6 +37,7 @@
 [2026-12-01 22:49] mc-plan: task-complete 03-test-writer (14c3e8c9, cc23fa72, 1af33362, 9700ac6a)
 [2026-12-01 22:49] mc-plan: task-start 04-docs
 [2026-12-01 22:51] mc-plan: task-evidence 04-docs: completed
+[2026-12-01 22:53] mc-plan: task-review 04-docs: needs_fix (attempt 1, blockers 0, highs 0)
 
 ## Deviations
 
