@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-01-hp-mass-input",
   "base_branch": "master",
   "created": "2026-12-01T20:22:57Z",
-  "updated": "2026-12-01T21:38:00Z",
+  "updated": "2026-12-01T21:41:17Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -508,8 +508,8 @@
         "mode": "subagent",
         "role": "docs",
         "readonly": false,
-        "status": "pending",
-        "summary": null
+        "status": "completed",
+        "summary": "docs ef53175: mass schema, unknown input phase versus table phase, separate-flow premix warning and named-mixture opt-in; CTest 3/3 and examples exit 0."
       },
       "task_review": {
         "required": true,
@@ -533,7 +533,7 @@
         "status": "pending",
         "date": null
       },
-      "updated": "2026-12-01T21:38:00Z",
+      "updated": "2026-12-01T21:41:17Z",
       "base_commit": "5f62809af5508e5ac042186a942cdbc430002f6b"
     }
   ],
