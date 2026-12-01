@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-series-phase-map",
   "base_branch": "master",
   "created": "2026-12-01T21:56:55Z",
-  "updated": "2026-12-01T22:37:22Z",
+  "updated": "2026-12-01T22:38:44Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -214,13 +214,13 @@
       },
       "task_review": {
         "required": true,
-        "attempts": 2,
+        "attempts": 3,
         "max_attempts": 3,
         "verdict": "needs_fix",
         "open_blocker_count": 0,
         "open_high_count": 1,
-        "summary": "NEEDS_FIX 9/10: mass_input must be checked in every successful point against standalone; MEDIUM map gas_species contents vs result.",
-        "date": "2026-12-01T22:35:41Z",
+        "summary": "NEEDS_FIX 9/10 attempt 3: compare every failing series point diagnostic with standalone; MEDIUM unknown candidate CLI exit2/stdout not tested.",
+        "date": "2026-12-01T22:38:44Z",
         "subagent_evidence": {
           "required": true,
           "mode": "subagent",
@@ -228,7 +228,7 @@
           "readonly": true,
           "subagent_type": "task-reviewer",
           "status": "completed",
-          "summary": "NEEDS_FIX 9/10: mass_input must be checked in every successful point against standalone; MEDIUM map gas_species contents vs result.",
+          "summary": "NEEDS_FIX 9/10 attempt 3: compare every failing series point diagnostic with standalone; MEDIUM unknown candidate CLI exit2/stdout not tested.",
           "fallback_approved_by_user": false,
           "approval_quote": null
         }
@@ -237,7 +237,7 @@
         "status": "pending",
         "date": null
       },
-      "updated": "2026-12-01T22:37:22Z",
+      "updated": "2026-12-01T22:38:44Z",
       "base_commit": "3326effa4b47426b47cbc77ea80c0d3afb1b324e"
     },
     {
