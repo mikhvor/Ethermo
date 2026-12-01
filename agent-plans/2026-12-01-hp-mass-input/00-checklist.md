@@ -37,7 +37,7 @@
 ## Verification Gate
 **Вердикт:** PASS — build exit 0, CTest 3/3, QA 8/10; lint/typecheck N/A; глобальная уникальность не доказана.
 ## Review Gate
-**Вердикт:** PENDING
+**Вердикт:** FAIL — RG-001/002 HIGH: неявная трактовка раздельных потоков и потеря происхождения массового ввода.
 ## Proposal Archive Gate
 **Вердикт:** NOT_APPLICABLE
 ## Spec Merge Gate

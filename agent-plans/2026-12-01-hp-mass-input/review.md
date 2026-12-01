@@ -1,59 +1,16 @@
 # Review Gate
 
-**Reviewer:** Critic/Reviewer
-**Дата:** YYYY-MM-DD
-**Plan:** <YYYY-MM-DD-short-description>
+## Phase 1
 
-> Запускается только после Verification Gate = PASS, через readonly `critique-reviewer` Subagent или explicit clean-chat fallback.
-> Двухфазный формат: Phase 1 (Spec Compliance) — blocking; Phase 2 (Code Quality) — после Phase 1 PASS.
+**Verdict:** FAIL. (Уверенность: 9/10, требования и воспроизводимые CLI-сценарии.)
 
----
+- **RG-001 HIGH:** HNO3=1.75 kg и N2O4=0.75 kg через отдельные `--mass` с `--use-user-enthalpies` возвращают H без предупреждения о раздельных потоках и неучтённой теплоте смешения. Это может означать отдельные потоки, а не смесь; нельзя запрещать их автоматически, но необходимо явно показать трактовку. Владелец 01/02.
+- **RG-002 HIGH:** `MassResult.components` с происхождением и массой отбрасываются `src/command.cpp`; для TP и HP с прямой H результат не показывает исходные массовые данные и баланс. Нарушена Delta о видимом происхождении и единицах. Старый TP JSON без mass должен остаться неизменным. Владелец 01/02.
 
-## Phase 1: Spec Compliance (blocking)
+## Phase 2
 
-Сверка реализации с task-файлами агентов (`NN-<agent>.md`).
+Не проводилась: Phase 1 FAIL.
 
-| Agent Task | Compliant | Заметки |
-|---|---|---|
-| 01-<agent>.md | [ ] | - |
-| 02-<agent>.md | [ ] | - |
+## Итог
 
-**Phase 1 Verdict:** PASS | FAIL
-**Уверенность:** (Уверенность: X/10, <обоснование>)
-
-> Если Phase 1 = FAIL — Phase 2 не запускается. Финальный вердикт = FAIL. Возврат в Fix Cycle.
-
----
-
-## Phase 2: Code Quality (только если Phase 1 = PASS)
-
-### BLOCKER
-- **RG-001** `<описание проблемы; ссылка на файл:строку; риск; предлагаемое исправление; owner task; уверенность>`
-
-### HIGH
-- <описание>
-
-### MEDIUM
-- <описание>
-
-### LOW
-- <описание>
-
-**Phase 2 Verdict:** PASS | FAIL
-**Уверенность:** (Уверенность: X/10, <обоснование>)
-
-> BLOCKER в Phase 2 = FAIL. HIGH без обоснованного откладывания = FAIL. MEDIUM/LOW допустимы как техдолг.
-
----
-
-## Финальный Review Verdict
-
-**Verdict:** PASS | FAIL | INCOMPLETE
-**Уверенность:** (Уверенность: X/10, <обоснование>)
-**Subagent evidence:** `state.json.gates.review.subagent_evidence`
-**Open BLOCKER/HIGH:** `<N>/<N>`
-**Fix-cycle recommendation:** required | not_required | needs_investigation
-
-**Действия для исполнителей:**
-- См. `.agents/skills/receiving-code-review/SKILL.md` для обработки замечаний.
-- Если verdict `FAIL|INCOMPLETE`, Plan Executor передаёт structured findings в `governor-orchestrator` для fix-cycle creation.
+**Verdict:** FAIL (Уверенность: 9/10); открыто BLOCKER/HIGH: 0/2. Нужен scoped fix cycle, затем повторные Verification и Review Gate.
