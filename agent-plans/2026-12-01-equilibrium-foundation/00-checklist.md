@@ -1,6 +1,6 @@
 # Чеклист: 2026-12-01-equilibrium-foundation
 
-**Статус:** in_progress
+**Статус:** closed
 
 ## 0. Requirements (Delta)
 

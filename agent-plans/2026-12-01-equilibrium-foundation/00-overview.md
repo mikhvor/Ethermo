@@ -1,6 +1,6 @@
 # План: равновесие при T,p и интерфейсы Windows
 
-**Статус:** IN_PROGRESS
+**Статус:** CLOSED
 **Plan ID:** 2026-12-01-equilibrium-foundation
 **Ветка:** `codex/2026-12-01-equilibrium-foundation`
 **Базовая ветка:** master

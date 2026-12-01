@@ -62,6 +62,7 @@
 [2026-12-01 20:09] mc-plan: task-complete C1-03-docs (06c59bfa, 0feecd9c)
 [2026-12-01 20:13] mc-plan: verification gate pass (4b7ea51d)
 [2026-12-01 20:15] mc-plan: review gate pass
+[2026-12-01 20:16] mc-plan: close 2026-12-01-equilibrium-foundation
 
 ## Deviations
 
