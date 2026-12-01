@@ -28,3 +28,7 @@ Windows PowerShell: CMake из Visual Studio Build Tools, `cmake -S . -B build -
 ## Deliverables and Definition of Done
 
 Изменения только в зоне ownership, проверки exit 0 или явно обоснованный blocker, независимый Task Review и отдельный коммит исполнителя.
+
+GUI-тест запускать в доступной интерактивной Windows-сессии; при её недоступности отмечать INCOMPLETE с причиной, не PASS. Полная команда: `ctest --test-dir build -C Release --output-on-failure`; Windows GUI E2E тест не исключать из полного набора.
+
+До upgrade сверить происхождение, версии и совместимость установленных framework и одного из обнаруженных внешних установщиков из 00-overview.md; проверить проектные изменения и используемые зависимости. Если совпадение не доказано — не выполнять upgrade и вернуть blocker с доказательствами, не считать N/A за PASS. Потребители config перечислены в Blast-Radius Evidence.

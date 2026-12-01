@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-01-equilibrium-foundation",
   "base_branch": "master",
   "created": "2026-12-01T18:17:27Z",
-  "updated": "2026-12-01T18:17:27Z",
+  "updated": "2026-12-01T18:20:45Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -31,10 +31,10 @@
         "required": true,
         "mode": "subagent",
         "role": "test-strategist",
-        "subagent_type": "test-strategist",
         "readonly": true,
-        "status": "pending",
-        "summary": null,
+        "subagent_type": "test-strategist",
+        "status": "completed",
+        "summary": "FAIL 9/10: добавлены аналитический и NIST тесты, критерии баланса и KKT, интерфейс, GUI E2E и подключение tests/CMakeLists.",
         "fallback_approved_by_user": false,
         "approval_quote": null
       }
@@ -44,10 +44,10 @@
         "required": true,
         "mode": "subagent",
         "role": "strict-plan-reviewer",
-        "subagent_type": "strict-plan-reviewer",
         "readonly": true,
-        "status": "pending",
-        "summary": null,
+        "subagent_type": "strict-plan-reviewer",
+        "status": "completed",
+        "summary": "FAIL 9/10: добавлены обязательные виды NASA и графит, точный интерфейс, условия остановки, Blast Radius и проверка установщика.",
         "fallback_approved_by_user": false,
         "approval_quote": null
       }
