@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-gas-transport",
   "base_branch": "master",
   "created": "2026-12-01T23:16:44Z",
-  "updated": "2026-12-01T23:55:45Z",
+  "updated": "2026-12-01T23:59:32Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -362,8 +362,8 @@
         "mode": "subagent",
         "role": "dev-app",
         "readonly": false,
-        "status": "pending",
-        "summary": null
+        "status": "completed",
+        "summary": "transport_core completed 12d496e; regression previously failed, now test 4/4 and build exit 0; nine targeted provenance cases pass; other agent uncommitted test preserved."
       },
       "task_review": {
         "required": true,
@@ -387,7 +387,7 @@
         "status": "pending",
         "date": null
       },
-      "updated": "2026-12-01T23:55:45Z",
+      "updated": "2026-12-01T23:59:32Z",
       "base_commit": "dc35744472aab8867455e866fd86f21bcc70753f"
     }
   ],
