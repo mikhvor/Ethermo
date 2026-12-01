@@ -45,7 +45,7 @@
 ## Proposal Archive Gate
 **Вердикт:** NOT_APPLICABLE
 ## Spec Merge Gate
-**Вердикт:** PENDING
+**Вердикт:** PASS — as-built TP-спецификация проверена против кода; CTest 2/2; уверенность 9/10.
 
 ## Round A: E2E / numerical evidence
 
