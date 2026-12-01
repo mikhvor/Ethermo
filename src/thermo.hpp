@@ -4,6 +4,7 @@
 #include <map>
 #include <string>
 #include <vector>
+#include <functional>
 
 namespace ethermo {
 
@@ -77,5 +78,44 @@ Result solve(const Request& request, const std::vector<Species>& data);
 Result solve_with_iteration_limit(const Request& request, const std::vector<Species>& data,
                                   unsigned max_iterations);
 std::string json(const Result& result);
+
+struct MassInput { std::string component; double kg; };
+struct MassComponentInfo { std::string component; std::string phase; std::string source; };
+struct MassResult {
+    std::array<double, 4> element_moles{};
+    double enthalpy_J{};
+    std::string enthalpy_provenance;
+    std::vector<std::string> warnings;
+    std::vector<MassComponentInfo> components;
+};
+// User-provided compositions and enthalpies: no verified liquid-phase model.
+MassResult mass_input(const std::vector<MassInput>& masses, bool use_enthalpies,
+                      bool assume_additive_acid);
+
+struct HPRequest {
+    double pressure_Pa{};
+    double enthalpy_J{};
+    double minimum_K{};
+    double maximum_K{};
+    std::array<double, 4> element_moles{};
+    std::vector<std::string> candidates;
+    std::string enthalpy_provenance{"user_direct"};
+    std::vector<std::string> warnings;
+};
+struct HPResult {
+    Result tp_result;
+    double target_enthalpy_J{};
+    double enthalpy_residual_J{};
+    double energy_scale_J{};
+    std::array<double, 2> temperature_bracket_K{};
+    unsigned hp_iterations{};
+    std::string enthalpy_provenance;
+    std::vector<std::string> warnings;
+};
+HPResult solve_hp(const HPRequest& request, const std::vector<Species>& data);
+// Test-only seam: callback returns a TP result, exceptions propagate; cap is explicit.
+HPResult solve_hp_with_evaluator(const HPRequest& request, const std::vector<Species>& data,
+                                 const std::function<Result(double)>& evaluator, unsigned max_iterations);
+std::string json(const HPResult& result);
 
 } // namespace ethermo
