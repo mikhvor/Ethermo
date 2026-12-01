@@ -35,3 +35,5 @@ Ownership: src/thermo.hpp, src/series.*, CMakeLists.txt. Реализовать 
 ## Deliverables and Definition of Done
 
 Изменения только в зоне ownership, проверки exit 0 или явно обоснованный blocker, независимый Task Review и отдельный коммит исполнителя.
+
+Round A/B: typed API узлов не зависит от ParsedCommand; Result/HPResult или конкретная ошибка, один solve на точку, 02 сериализует и дополняет metadata без повторного solve. Возвратить газовые виды и количество единой газовой фазы как сумму; обеспечить excluded_zero_balance для выбранных конденсированных кандидатов.

@@ -35,3 +35,5 @@ Ownership: tests/**. Автотесты всех осей TP-T/TP-p/HP-p: каж
 ## Deliverables and Definition of Done
 
 Изменения только в зоне ownership, проверки exit 0 или явно обоснованный blocker, независимый Task Review и отдельный коммит исполнителя.
+
+Round A/B: выполнить полные воспроизводимые примеры и допуски из раздела уточнений overview: 199/200/201 K H2, 250/300/350 K CH4/H2/C(gr), полный отказ 190–199 K, HP 101325–110000 Pa, карту Cantera, x=0/1 и threshold 0.1. Проверять gas_total_mol как сумму газовых видов, root request/provenance при failed, Unicode JSON escape, N=1/256, overflow и несовместимые флаги. GUI — оба новых режима, переключение на единичный и очистка после глобальной ошибки; HP графит — все point error, exit 3. RG-003 структурно с формулой численного допуска и отдельной проверкой баланса/KKT из overview.

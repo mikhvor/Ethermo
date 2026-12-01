@@ -35,3 +35,5 @@ Ownership: src/command.hpp, src/command.cpp, src/cli.cpp, src/gui.cpp. Доба�
 ## Deliverables and Definition of Done
 
 Изменения только в зоне ownership, проверки exit 0 или явно обоснованный blocker, независимый Task Review и отдельный коммит исполнителя.
+
+Round A/B: реализовать root request с условиями, provenance и warnings даже при failed; сериализовать типизированный результат 01 и mass metadata без повторного solve. Соблюдать матрицу флагов, строго различать global exit 2 и point error exit 3, включая unknown candidate и HP графит по 00-overview. GUI передаёт только активные поля и не теряет состав и фиксированную H.
