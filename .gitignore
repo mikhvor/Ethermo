@@ -1,0 +1,18 @@
+# Локальные справочные материалы и программы
+/ASTRA.exe
+/E1-DOS/
+/trusov/
+
+# Результаты сборки CMake и настройки IDE
+/build/
+/out/
+/.vs/
+CMakeUserPresets.json
+CMakeCache.txt
+CMakeFiles/
+*.user
+
+# Локальные секреты и окружение
+.env
+.env.*
+!.env.example

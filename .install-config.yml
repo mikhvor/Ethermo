@@ -1,0 +1,37 @@
+origin: scope-first
+archetype: generic
+runtimes:
+  - codex
+project:
+  name: Ethermo 2
+  base_branch: master
+  base_branch_prefix: codex
+  stack: C++ (CMake)
+commands:
+  package_manager: other
+  install: ''
+  dev_start: ''
+  typecheck: ''
+  lint: ''
+  build: ''
+  test_unit: ''
+  e2e_test: ''
+verification:
+  mode: plan-local
+hooks:
+  debug_output_allowlist:
+    - .agents/skills/agent-workflow-checklist/SKILL.md
+    - .agents/skills/local-history-management/SKILL.md
+versioning:
+  mode: semver-per-plan
+  file: VERSION
+  format: text
+  changelog: CHANGELOG.md
+agents:
+  dev:
+    - name: dev-app
+      file: dev-app.md
+      responsibilities: Разработка нового приложения на C++ и настройка сборки CMake
+      ownership: src/**, CMakeLists.txt
+      ownership_status: intended
+install_path: C:\Users\Involid\Documents\ChatGPT\Ethermo 2

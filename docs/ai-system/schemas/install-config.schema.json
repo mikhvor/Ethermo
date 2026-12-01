@@ -1,0 +1,187 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "mission-control/install-config.schema.json",
+  "title": "Mission Control .install-config.yml",
+  "description": "Каноническая спецификация .install-config.yml. Машинная проверка — validateInstallConfig() в установщике (hard-fail до рендера). Полный контракт: docs/ai-system/install-config-schema.md (в source-репо: install-config-schema.md в framework docs).",
+  "type": "object",
+  "required": ["project", "commands"],
+  "properties": {
+    "origin": {
+      "description": "repo (brownfield, по умолчанию) | scope-first (greenfield). Отсутствие поля трактуется как repo.",
+      "enum": ["repo", "scope-first"]
+    },
+    "archetype": {
+      "description": "Обязателен при origin: scope-first.",
+      "type": "string"
+    },
+    "install_path": { "type": "string" },
+    "project": {
+      "type": "object",
+      "required": ["name", "base_branch", "base_branch_prefix", "stack"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "base_branch": { "type": "string", "minLength": 1 },
+        "base_branch_prefix": { "type": "string", "minLength": 1 },
+        "stack": { "type": "string", "minLength": 1 }
+      }
+    },
+    "paths": {
+      "type": "object",
+      "properties": {
+        "agents": { "type": "string" },
+        "skills": { "type": "string" },
+        "rules": { "type": "string" },
+        "plans": { "type": "string" },
+        "lessons_learned": { "type": "string" },
+        "architecture_docs": { "type": "string" },
+        "proposals": { "type": "string" },
+        "proposals_implemented": { "type": "string" },
+        "design_logs": { "type": "string" },
+        "design_specs": { "type": "string" },
+        "e2e_scenarios": { "type": "string" }
+      }
+    },
+    "commands": {
+      "type": "object",
+      "description": "Пустая строка в любой команде = «не настроено»: рендерится как безопасная N/A-команда (exit 0), не блокер. Заполняется первым планом проекта, затем install.mjs --upgrade.",
+      "required": ["package_manager"],
+      "properties": {
+        "package_manager": { "type": "string", "minLength": 1 },
+        "install": { "type": "string" },
+        "dev_start": { "type": "string" },
+        "typecheck": { "type": "string" },
+        "lint": { "type": "string" },
+        "build": { "type": "string" },
+        "test_unit": { "type": "string" },
+        "e2e_test": { "type": "string" },
+        "infra_start": { "type": "string" },
+        "infra_stop": { "type": "string" }
+      }
+    },
+    "urls": {
+      "type": "object",
+      "properties": {
+        "health": { "type": "string" },
+        "web": { "type": "string" },
+        "admin": { "type": "string" },
+        "server": { "type": "string" }
+      }
+    },
+    "tools": { "type": "object" },
+    "verification": {
+      "type": "object",
+      "properties": {
+        "mode": { "enum": ["central-e2e", "plan-local"] },
+        "e2e_package_filter": { "type": "string" }
+      }
+    },
+    "versioning": {
+      "type": "object",
+      "description": "Plan-driven версионирование приложения (1.7.0) или release-train для монорепо (1.11.0). semver-per-plan и release-train взаимоисключающи (один mode).",
+      "properties": {
+        "mode": { "enum": ["none", "semver-per-plan", "release-train"] },
+        "file": { "type": "string", "description": "Version-файл (package.json | Cargo.toml | pyproject.toml | VERSION). Для semver-per-plan — версия приложения; для release-train — root-версия репозитория (источник git-тега). Обязателен при обоих режимах." },
+        "field": { "type": "string", "description": "Поле версии внутри файла для json/toml (default: version)." },
+        "format": { "enum": ["json", "toml", "text"], "description": "Формат version-файла. Пусто = авто по расширению (.json→json, .toml→toml, иначе text)." },
+        "changelog": { "type": "string", "description": "Changelog приложения (semver-per-plan) или root-changelog/индекс релизов (release-train). Обязателен при обоих режимах." },
+        "release": {
+          "type": "object",
+          "description": "Настройки release-train (1.11.0). Актуальны только при versioning.mode = release-train.",
+          "properties": {
+            "targets_file": { "type": "string", "description": "Реестр independent-версионируемых targets (apps/libs/e2e). Default: docs/releases/release-targets.json." },
+            "train_file": { "type": "string", "description": "Soft-очередь release train (зарезервированные root-minor слоты по приоритету). Default: docs/releases/release-train.json." },
+            "cli_path": { "type": "string", "description": "Каталог установленного универсального release CLI в target-репо. Default: scripts/release." }
+          }
+        }
+      }
+    },
+    "verification": {
+      "type": "object",
+      "description": "Профили верификации задачи (1.19.0) для scripts/mc-plan.mjs verify-task. Отсутствие секции = значения по умолчанию.",
+      "properties": {
+        "profiles": {
+          "type": "object",
+          "properties": {
+            "docs_only": {
+              "type": "object",
+              "description": "Коммит задачи меняет только эти пути → гоняются lint и проверка plan-артефактов, typecheck/test_unit/build откладываются до Verification Gate.",
+              "properties": {
+                "paths": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Glob-пути документации. Default: docs/**, **/*.md." },
+                "exclude": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Исключения: документы, которые читает рантайм (промты, шаблоны)." }
+              }
+            }
+          }
+        },
+        "test_globs": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Где искать тесты, читающие изменённый документ." },
+        "reader_test_command": { "type": "string", "description": "Команда запуска найденных тестов, {files} — их пути. Пусто — запускается весь commands.test_unit." }
+      }
+    },
+    "runtimes": {
+      "description": "Рантаймы агентов. Codex можно установить отдельно или вместе с Cursor. Claude Code требует Cursor. Отсутствие ключа означает [\"cursor\"].",
+      "type": "array",
+      "items": { "enum": ["cursor", "claude-code", "codex"] },
+      "minItems": 1,
+      "if": { "contains": { "const": "claude-code" } },
+      "then": { "contains": { "const": "cursor" } },
+      "uniqueItems": true
+    },
+    "hooks": {
+      "type": "object",
+      "description": "Настройки проверок Mission Control.",
+      "properties": {
+        "debug_output_allowlist": {
+          "description": "Пути (префиксы/glob-подобные), где console.*/debugger легитимны и И1 их не блокирует. Например: e2e/helpers/, scripts/.",
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "limits": {
+      "type": "object",
+      "description": "Лимиты процесса. Исполняются кодом (validate-plan-artifacts, git-хук pre-commit, mc-plan) через hooks-config.json; в тексты попадают плейсхолдерами.",
+      "additionalProperties": false,
+      "properties": {
+        "max_tasks_per_plan": { "type": "integer", "minimum": 1, "default": 8, "description": "И7: базовых задач в плане." },
+        "max_task_budget": { "type": "integer", "minimum": 1, "default": 16, "description": "Потолок бюджета задач, который proposal может выделить срезу (state.json.task_budget.max_tasks). Не меньше max_tasks_per_plan." },
+        "max_fix_cycles": { "type": "integer", "minimum": 1, "default": 3, "description": "Fix-циклов на план; следующий создаётся только с подтверждением пользователя." }
+      }
+    },
+    "agents": {
+      "type": "object",
+      "properties": {
+        "dev": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/definitions/agentEntry" }
+        },
+        "designer": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/agentEntry" }
+        }
+      }
+    }
+  },
+  "definitions": {
+    "agentEntry": {
+      "type": "object",
+      "required": ["name", "file", "responsibilities", "ownership"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "file": { "type": "string", "minLength": 1 },
+        "profile": { "type": "string" },
+        "responsibilities": { "type": "string", "minLength": 1 },
+        "ownership": { "type": "string", "minLength": 1 },
+        "ownership_status": { "enum": ["detected", "intended"] },
+        "dependencies": { "type": "string" },
+        "typical_priority": { "type": "string" }
+      }
+    }
+  },
+  "x-invariants": [
+    "origin = scope-first требует непустого archetype.",
+    "Verification-команды (typecheck|lint|build|test_unit|e2e_test) могут быть пустыми в любом origin (1.12.0): пустая команда рендерится как N/A, гейтов по флагу bootstrap_required больше нет — поле удалено; installer снимает его из старых конфигов.",
+    "Отсутствие ownership_status у brownfield-агентов трактуется как detected.",
+    "versioning.mode = semver-per-plan требует непустых versioning.file и versioning.changelog.",
+    "versioning.mode = release-train требует непустых versioning.file и versioning.changelog (root version-файл и root-changelog/индекс релизов); semver-per-plan и release-train взаимоисключающи."
+  ]
+}

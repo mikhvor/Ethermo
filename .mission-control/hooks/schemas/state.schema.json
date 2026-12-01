@@ -1,0 +1,350 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "mission-control/state.schema.json",
+  "title": "Mission Control plan state (Workflow v3)",
+  "description": "Каноническая спецификация state.json v3. Схема исполняется: форму state.json проверяет по ней lib/json-schema.mjs (вызывается из lib/state-checks.mjs — hook validate-plan-artifacts, git-хук pre-commit, mc-plan, scripts/validate-state.mjs), словари статусов валидатор берёт из неё же. Для планов schema_rev 2 нарушение схемы — ошибка, для планов без schema_rev (до 1.18.0) — предупреждение. Поддержанные ключевые слова: $ref, type, enum, const, required, properties, items, minimum, minLength, pattern; другое ключевое слово — исключение валидатора. Инварианты, не выразимые в JSON Schema, перечислены в x-invariants и реализованы кодом в state-checks.mjs.",
+  "type": "object",
+  "required": [
+    "version",
+    "plan",
+    "status",
+    "branch",
+    "base_branch",
+    "execution_mode",
+    "flags",
+    "agents",
+    "gates",
+    "metrics"
+  ],
+  "properties": {
+    "version": { "const": "v3" },
+    "schema_rev": {
+      "description": "Ревизия правил плана (1.18.0). 2 — раунды round_a / round_b / round_cd, версия не меняется на fix cycle; задаётся шаблоном _template_v3/state.json. Отсутствует или 1 — план создан до 1.18.0: раунды round_c + round_d, patch мог бампаться на fix cycle.",
+      "enum": [1, 2]
+    },
+    "plan": { "type": "string", "minLength": 1 },
+    "status": {
+      "description": "Единственный допустимый словарь статусов плана. Legacy-значения done|merged|completed вне enum и считаются ошибкой для v3-планов.",
+      "enum": ["draft", "in_progress", "blocked", "paused", "closed"]
+    },
+    "branch": { "type": "string", "minLength": 1 },
+    "base_branch": { "type": "string", "minLength": 1 },
+    "created": { "type": "string" },
+    "pause_reason": { "type": "string", "description": "mc-plan pause (1.19.1): причина паузы; вместе с paused_at и paused_from снимается командой resume." },
+    "paused_at": { "type": "string" },
+    "paused_from": { "enum": ["draft", "in_progress", "blocked"], "description": "Статус плана до паузы — его возвращает resume." },
+    "resumed_at": { "type": "string" },
+    "aborted_at": { "type": "string", "description": "mc-plan abort (1.19.1): отменённый план получает status = blocked и поля abort_*." },
+    "abort_reason": { "type": "string" },
+    "abort_approval_quote": { "type": "string", "description": "Дословное подтверждение пользователя на отмену плана." },
+    "updated": { "type": "string" },
+    "proposal_path": { "type": ["string", "null"] },
+    "proposal_implementation_scope": {
+      "enum": ["full", "partial", "not_applicable", "already_archived"]
+    },
+    "execution_mode": {
+      "enum": ["subagent_required", "legacy_exempt", "user_approved_same_context"]
+    },
+    "execution_mode_reason": { "type": ["string", "null"] },
+    "execution_mode_approval_quote": { "type": ["string", "null"] },
+    "execution_mode_set_by": { "type": ["string", "null"] },
+    "execution_mode_set_at": { "type": ["string", "null"] },
+    "flags": {
+      "type": "object",
+      "required": ["has_e2e", "is_behavioral"],
+      "properties": {
+        "has_e2e": { "type": "boolean" },
+        "is_behavioral": { "type": "boolean" },
+        "has_docker_runtime_gate": { "type": "boolean" },
+        "bumps_version": {
+          "type": "boolean",
+          "description": "true — план меняет код и поднимает minor-версию приложения; определяется при разработке proposal и создании плана (аналогично is_behavioral → Spec Merge Gate)."
+        }
+      }
+    },
+    "task_budget": {
+      "description": "Бюджет задач среза (1.20.0): proposal может выделить плану больше базовых задач, чем limits.max_tasks_per_plan, но не больше limits.max_task_budget. Записывается командой mc-plan task-budget; null или отсутствует — действует лимит по умолчанию.",
+      "type": ["object", "null"],
+      "required": ["max_tasks", "reason", "source"],
+      "properties": {
+        "max_tasks": { "type": "integer", "minimum": 1 },
+        "reason": { "type": "string", "minLength": 1, "description": "Почему срезу нужно больше задач (например: много несложных правок в разных зонах)." },
+        "source": { "type": "string", "minLength": 1, "description": "Путь к proposal с Task budget в handoff либо дословное решение пользователя." },
+        "set_at": { "type": ["string", "null"] }
+      }
+    },
+    "app_version": {
+      "type": "object",
+      "description": "Semver приложения в рамках плана (1.7.0). base — версия base branch на момент создания плана; current — версия ветки плана (minor bump при создании; с schema_rev 2 fix cycle версию не меняет).",
+      "properties": {
+        "base": { "type": ["string", "null"], "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
+        "current": { "type": ["string", "null"], "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" }
+      }
+    },
+    "rounds": {
+      "type": "object",
+      "properties": {
+        "round_a": { "$ref": "#/definitions/round" },
+        "round_b": { "$ref": "#/definitions/round" },
+        "round_c": { "$ref": "#/definitions/round" },
+        "round_d": { "$ref": "#/definitions/round" },
+        "round_cd": { "$ref": "#/definitions/round" }
+      }
+    },
+    "release": {
+      "type": "object",
+      "description": "Release-train slice (1.11.0). Заполняется Orchestrator-ом только при versioning.mode = release-train; для semver-per-plan и none этого блока в state.json нет.",
+      "properties": {
+        "schemaVersion": { "type": "integer" },
+        "sliceId": { "type": ["string", "null"] },
+        "summary": { "type": ["string", "null"] },
+        "rootBumpIntent": { "enum": ["patch", "minor", "major"] },
+        "majorApproval": {
+          "type": "object",
+          "properties": {
+            "approved": { "type": "boolean" },
+            "approvedBy": { "type": ["string", "null"] },
+            "roadmapMilestone": { "type": ["string", "null"] },
+            "quote": { "type": ["string", "null"] }
+          }
+        },
+        "versionTargets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "target": { "type": "string" },
+              "bump": { "enum": ["patch", "minor", "major"] },
+              "reason": { "type": ["string", "null"] }
+            }
+          }
+        },
+        "deployTargets": { "type": "array", "items": { "type": "string" } },
+        "changelogFragments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "target": { "type": ["string", "null"] },
+              "summary": { "type": "string" }
+            }
+          }
+        },
+        "preparedAt": { "type": ["string", "null"] },
+        "finalizedAt": { "type": ["string", "null"] },
+        "baseCommit": { "type": ["string", "null"] },
+        "plannedRootVersion": { "type": ["string", "null"], "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$" },
+        "plannedTag": { "type": ["string", "null"] },
+        "manifestPath": { "type": ["string", "null"] },
+        "squashCommit": { "type": ["string", "null"] }
+      }
+    },
+    "agents": {
+      "type": "array",
+      "items": { "$ref": "#/definitions/agentTask" }
+    },
+    "gates": {
+      "type": "object",
+      "required": ["verification", "review"],
+      "properties": {
+        "verification": { "$ref": "#/definitions/verificationGate" },
+        "review": { "$ref": "#/definitions/reviewGate" },
+        "spec_merge": { "$ref": "#/definitions/simpleGate" },
+        "proposal_archive": { "$ref": "#/definitions/proposalArchiveGate" },
+        "docker_runtime": { "$ref": "#/definitions/simpleGate" },
+        "closure": { "$ref": "#/definitions/closureGate" },
+        "release_finalization": { "$ref": "#/definitions/releaseFinalizationGate" }
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "properties": {
+        "started_at": { "type": ["string", "null"] },
+        "completed_at": { "type": ["string", "null"] },
+        "fix_cycle_count": { "type": "integer", "minimum": 0 },
+        "fix_cycle_overrides": {
+          "description": "Циклы сверх limits.max_fix_cycles (1.20.0): каждый создан с подтверждением пользователя (mc-plan fix-cycle --user-quote).",
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["cycle", "quote"],
+            "properties": {
+              "cycle": { "type": "string" },
+              "quote": { "type": "string", "minLength": 1 },
+              "date": { "type": ["string", "null"] }
+            }
+          }
+        },
+        "total_commits": { "type": "integer", "minimum": 0 },
+        "verification_attempts": { "type": "integer", "minimum": 0 },
+        "review_attempts": { "type": "integer", "minimum": 0 }
+      }
+    }
+  },
+  "definitions": {
+    "subagentEvidence": {
+      "type": "object",
+      "required": ["required", "status"],
+      "properties": {
+        "required": { "type": "boolean" },
+        "mode": { "enum": ["subagent", "clean-chat-fallback", null] },
+        "role": { "type": ["string", "null"] },
+        "subagent_type": { "type": ["string", "null"] },
+        "readonly": { "type": "boolean" },
+        "status": { "enum": ["pending", "in_progress", "completed", "failed"] },
+        "summary": { "type": ["string", "null"] },
+        "fallback_approved_by_user": { "type": "boolean" },
+        "approval_quote": { "type": ["string", "null"] }
+      }
+    },
+    "round": {
+      "type": "object",
+      "required": ["subagent_evidence"],
+      "properties": {
+        "subagent_evidence": { "$ref": "#/definitions/subagentEvidence" }
+      }
+    },
+    "agentTask": {
+      "type": "object",
+      "required": ["id", "file", "assignee", "status", "priority"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^(C[0-9]+-)?[0-9]{2}-[a-z0-9-]+$" },
+        "file": { "type": "string" },
+        "assignee": { "type": "string" },
+        "status": { "enum": ["pending", "in_progress", "done", "blocked", "skipped"] },
+        "priority": { "type": "integer", "minimum": 0 },
+        "depends_on": { "type": "array", "items": { "type": "string" } },
+        "commits": { "type": "array", "items": { "type": "string" } },
+        "base_commit": { "type": ["string", "null"], "description": "HEAD на момент mc-plan task-start (1.20.0): начало диапазона коммитов задачи для verify-task и task-complete." },
+        "cycle": { "type": ["string", "null"] },
+        "execution_evidence": { "$ref": "#/definitions/subagentEvidence" },
+        "task_review": {
+          "type": "object",
+          "properties": {
+            "required": { "type": "boolean" },
+            "attempts": { "type": "integer", "minimum": 0 },
+            "max_attempts": { "type": "integer", "minimum": 1 },
+            "verdict": { "enum": ["pending", "pass", "needs_fix", "blocked"] },
+            "open_blocker_count": { "type": "integer", "minimum": 0 },
+            "open_high_count": { "type": "integer", "minimum": 0 },
+            "summary": { "type": ["string", "null"] },
+            "date": { "type": ["string", "null"] },
+            "subagent_evidence": { "$ref": "#/definitions/subagentEvidence" }
+          }
+        },
+        "verification": {
+          "type": "object",
+          "properties": {
+            "status": { "enum": ["pending", "pass", "fail"] },
+            "date": { "type": ["string", "null"] },
+            "checks": { "type": "array", "items": { "type": "string" } },
+            "commit_range": { "type": ["string", "null"], "description": "Проверенный диапазон <base_commit>..<HEAD> (1.20.0); null — проверен один коммит (--commit)." },
+            "profile": { "enum": ["docs-only", "package-local"], "description": "Профиль mc-plan verify-task (1.19.0)." },
+            "deferred": { "type": "array", "items": { "type": "string" }, "description": "Проверки, отложенные до Verification Gate (docs-only)." },
+            "failed_check": { "type": ["string", "null"] },
+            "error": { "type": ["string", "null"] },
+            "round_log": { "type": ["string", "null"] }
+          }
+        },
+        "updated": { "type": ["string", "null"] }
+      }
+    },
+    "gateStatus": {
+      "enum": ["pending", "pass", "fail", "incomplete", "not_applicable", "deferred", "blocked"]
+    },
+    "verificationGate": {
+      "type": "object",
+      "required": ["status"],
+      "properties": {
+        "status": { "$ref": "#/definitions/gateStatus" },
+        "commit": { "type": ["string", "null"] },
+        "date": { "type": ["string", "null"] },
+        "passed_scenarios": { "type": "integer", "minimum": 0 },
+        "failed_scenarios": { "type": "integer", "minimum": 0 },
+        "confidence": { "type": ["integer", "string", "null"] },
+        "subagent_evidence": { "$ref": "#/definitions/subagentEvidence" }
+      }
+    },
+    "reviewGate": {
+      "type": "object",
+      "required": ["status"],
+      "properties": {
+        "status": { "$ref": "#/definitions/gateStatus" },
+        "date": { "type": ["string", "null"] },
+        "reviewer": { "type": ["string", "null"] },
+        "issues_found": { "type": "integer", "minimum": 0 },
+        "confidence": { "type": ["integer", "string", "null"] },
+        "subagent_evidence": { "$ref": "#/definitions/subagentEvidence" }
+      }
+    },
+    "simpleGate": {
+      "type": "object",
+      "required": ["status"],
+      "properties": {
+        "status": { "$ref": "#/definitions/gateStatus" },
+        "date": { "type": ["string", "null"] },
+        "confidence": { "type": ["integer", "null"], "minimum": 1 },
+        "notes": { "type": ["string", "null"], "description": "Summary вердикта: пишет mc-plan gate (--summary)." }
+      }
+    },
+    "proposalArchiveGate": {
+      "type": "object",
+      "required": ["status"],
+      "properties": {
+        "status": { "$ref": "#/definitions/gateStatus" },
+        "date": { "type": ["string", "null"] },
+        "proposal_path": { "type": ["string", "null"] },
+        "new_proposal_path": { "type": ["string", "null"] },
+        "implementation_scope": {
+          "enum": ["full", "partial", "not_applicable", "already_archived"]
+        },
+        "link_update_status": { "$ref": "#/definitions/gateStatus" },
+        "notes": { "type": ["string", "null"] }
+      }
+    },
+    "closureGate": {
+      "type": "object",
+      "required": ["status"],
+      "properties": {
+        "status": { "enum": ["not_applicable", "pending", "done"] },
+        "date": { "type": ["string", "null"] },
+        "squash_commit": { "type": ["string", "null"] },
+        "tag": { "type": ["string", "null"] },
+        "notes": { "type": ["string", "null"] }
+      }
+    },
+    "releaseFinalizationGate": {
+      "type": "object",
+      "description": "release-train (1.11.0): статус финализации релизного слайса (root prepare → verify → finalize). not_applicable для versioning.mode != release-train.",
+      "required": ["status"],
+      "properties": {
+        "status": { "enum": ["pending", "pass", "not_applicable", "blocked"] },
+        "date": { "type": ["string", "null"] },
+        "tag": { "type": ["string", "null"] },
+        "manifest": { "type": ["string", "null"] },
+        "notes": { "type": ["string", "null"] }
+      }
+    }
+  },
+  "x-invariants": [
+    "И7: количество базовых задач (agents[].id без префикса C<N>-) не превышает 8.",
+    "execution_mode=subagent_required требует непустых execution_mode_set_by и execution_mode_set_at.",
+    "execution_mode=legacy_exempt дополнительно требует непустого execution_mode_reason.",
+    "execution_mode=user_approved_same_context требует execution_mode_approval_quote, дословно равного одной из approved-фраз @subagent-gate.",
+    "agents[].depends_on ссылается только на существующие agents[].id.",
+    "Если subagent_evidence.status = completed, summary обязан быть непустым.",
+    "agents[].status = done (кроме execution_mode=legacy_exempt) требует task_review.verdict = pass без открытых BLOCKER/HIGH при task_review.required = true и verification.status = pass; отсутствующие блоки task_review/verification не проверяются.",
+    "status = in_progress|closed при execution_mode=subagent_required требует subagent_evidence.status = completed (или fallback_approved_by_user = true) у каждого раунда из rounds с required != false.",
+    "status=closed требует: все agents[].status = done|skipped, gates.verification.status = pass с непустым commit, gates.review.status = pass, metrics.completed_at не null.",
+    "flags.bumps_version=true требует app_version.base и app_version.current (semver): major(current)=major(base), minor(current)=minor(base)+1; при schema_rev 2 patch(current)=0 (fix cycle не меняет версию), при schema_rev 1 patch(current) <= metrics.fix_cycle_count.",
+    "rounds по schema_rev: 2 — только round_a, round_b, round_cd (round_c/round_d запрещены; при status = in_progress|closed и subagent_required все три обязательны); 1 или отсутствует — round_cd запрещён.",
+    "flags.bumps_version=false (или отсутствует) требует app_version.current = null — версия не бампается планами без изменения кода.",
+    "И13-close (hook git-guard, при versioning.mode=semver-per-plan): version-файл проекта содержит app_version.current, staged changelog приложения содержит секцию [current].",
+    "И11 (кросс-файловый): статус в 00-checklist.md совпадает со state.json.status (underscore-форма).",
+    "Кросс-проверка evidence: completed subagent_evidence должен подтверждаться записями в <plan>/.subagent-audit.jsonl (файл ведёт hook subagent-audit; отсутствие файла у планов, созданных до 1.6.0, — warning).",
+    "release-train (1.11.0): блок release присутствует ⇒ flags.bumps_version = false (root версия бампается на finalize, а не при создании/fix-cycle плана).",
+    "release.rootBumpIntent = major требует majorApproval.approved = true с непустым majorApproval.quote.",
+    "release.preparedAt не null ⇒ release.plannedTag == \"v\" + release.plannedRootVersion.",
+    "gates.release_finalization.status = pass требует непустых release.finalizedAt, release.plannedTag, release.manifestPath; gates.release_finalization.tag == release.plannedTag; release.manifestPath заканчивается на \"v\" + release.plannedRootVersion + \".json\"."
+  ]
+}

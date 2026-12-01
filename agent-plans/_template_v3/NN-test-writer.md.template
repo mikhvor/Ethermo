@@ -1,0 +1,169 @@
+# Task: NN-test-writer
+
+**Assignee:** test-writer
+**Status:** TODO
+**Depends on:** <список dev-задач, поведение которых тестируется>
+**Plan:** `agent-plans/<plan-id>/`
+
+> Используется когда `state.json.flags.has_e2e == true`. Создаётся Orchestrator-ом
+> на Round A (Test Strategist), если требуется E2E-покрытие.
+> Скопируй этот шаблон, переименуй в `NN-test-writer.md` (NN — порядок исполнения).
+
+---
+
+## Goal
+
+Написать E2E / integration тест-сценарии, перечисленные в `00-checklist.md` § E2E Scenarios для этого плана. Обеспечить прохождение `echo "N/A — commands.e2e_test не задан в .install-config.yml" --grep "<FeatureName>"`.
+
+## Scope
+
+- **Included:**
+  - Все сценарии HIGH и MEDIUM из `00-checklist.md` § E2E Scenarios
+  - Создание/обновление тест-файлов в `e2e/scenarios/<domain>/`
+  - Хелперы / page objects / fixtures, требуемые для сценариев
+- **Excluded:**
+  - Изменение продуктового кода (см. правило FOUND_BUG ниже)
+  - LOW-priority сценарии (в backlog)
+
+## Context
+
+- Test plan: `agent-plans/<plan-id>/00-checklist.md` § E2E Scenarios
+- Существующие E2E паттерны: `e2e/scenarios/` (прочитай минимум 2 теста в схожем домене)
+- Test command: `echo "N/A — commands.e2e_test не задан в .install-config.yml"`
+
+## Cross-Agent Context
+
+**Depends on:**
+- `<NN-prev-agent>` — реализует продуктовый код, `data-testid`, API shapes
+
+**Provides to:** _Verification Gate (QA Engineer) потребляет тесты, которые пишет эта задача._
+
+**Shared files:**
+
+| Path | Owner | Non-owner allowed |
+|---|---|---|
+| `e2e/scenarios/<new-spec>.spec.<ext>` | NN-test-writer | none |
+| `e2e/scenarios/helpers/`, fixtures | NN-test-writer | read-only by dev agents |
+
+Если dev-агенту нужны новые `data-testid` атрибуты в продуктовом коде — это
+**зависимость dev-задачи от этой** (или наоборот) — зафиксируй в `depends_on` и в этой Cross-Agent Context.
+
+## Requirements
+
+- [ ] Каждый сценарий HIGH и MEDIUM из `00-checklist.md` § E2E Scenarios имеет соответствующий тест-файл или test case
+- [ ] Имена тестов совпадают с описаниями сценариев (чтобы QA Engineer мог отображать результаты)
+- [ ] Smoke / health check — ПЕРВЫЙ тест в любой новой spec-файле (по `$runtime-verification` Phase 2)
+- [ ] Нет `.skip` / `.only` / `xit` / `xdescribe` в коммитнутом коде
+- [ ] `test.fixme` не используется для маскировки product bug
+- [ ] Сверить `data-testid`, action types, API response shapes с реализацией предыдущих задач
+- [ ] Исправить расхождения план/реализация (только в тест-файлах)
+
+## FOUND_BUG Rule
+
+**Если Test Writer обнаружил баг в продуктовом коде:**
+
+1. Написать failing test, воспроизводящий баг
+2. Вернуть в Self-Check Report строку `FOUND_BUG`: `**Bug found:** <описание> **Impact on:** <план/задача>` (в `log.md` § Deviations её перенесёт Plan Executor)
+3. НЕ исправлять продуктовый код самостоятельно
+4. Указать ответственного агента (`<NN-agent>`) для исправления
+5. Остановить написание остальных сценариев после первого подтверждённого product bug
+6. Завершить ответ: по строке `FOUND_BUG` Plan Executor оставит задачу незавершённой и вызовет Orchestrator для fix cycle
+
+## Deliverables
+
+- Новые / обновлённые тест-файлы в `e2e/scenarios/<domain>/`
+- Обновлённые fixtures или page objects при необходимости
+- README / комментарий в начале новой spec-файла, описывающий сценарий
+- Обновлённый `00-checklist.md` секция «Test Writer Results»
+
+## Verification
+
+```bash
+# Pre-flight: среда готова?
+curl -sf  || echo "ENVIRONMENT_NOT_READY"
+node --version  # или 
+
+# Запуск новых тестов
+echo "N/A — commands.e2e_test не задан в .install-config.yml" --grep "<FeatureName>"
+# Expected: все non-skip тесты pass, exit 0
+
+# Важно: focused run валиден для dev feedback, но НЕ является Verification Gate PASS evidence.
+```
+
+**Environment readiness check (mandatory перед написанием тестов):**
+
+Если `ENVIRONMENT_NOT_READY` → зафиксируй `SKIP — env not ready: <причина>` в `log.md` и НЕ пиши тесты вслепую. Сначала разреши проблему среды.
+
+**DoD:**
+
+- [ ] Все сценарии HIGH и MEDIUM имеют проходящие тесты (`echo "N/A — commands.e2e_test не задан в .install-config.yml"` exit 0)
+- [ ] Нет `.skip` / `.only` / `xit` / `xdescribe` в коммитнутом коде
+- [ ] Нет `test.fixme` для product bugs; SKIP допустим только с reason + unblock condition
+- [ ] Smoke test первый в любом новом spec-файле
+- [ ] Все селекторы через стабильные атрибуты (`data-testid` / `role`), не CSS-классы
+- [ ] Не используется `waitForTimeout()` / `sleep()` (только explicit waits)
+- [ ] Fixtures/page objects переиспользуемые (не copy-paste из старых тестов)
+- [ ] `git commit` сделан тобой: только файлы задачи, без файлов плана; hash коммитов — в Self-Check Report (в `state.json` их записывает Plan Executor)
+- [ ] Финальный ответ содержит `## ✅ Self-Check Report` (см. SELF-CHECK ниже)
+
+---
+
+## ⛔ SELF-CHECK — выполни ПЕРЕД тем как написать «задача выполнена»
+
+### Шаг 1. Проверка тест-кода на флаки-паттерны
+
+Пройди по написанным тестам (`test-writer.md` Шаг 3) и исправь найденное сразу:
+
+- Тесты независимы (нет order dependency)?
+- Утверждают поведение, не детали реализации?
+- Избегают flaky-паттернов (нет `sleep(N)`, нет global state)?
+- Failure message полезен, когда тест падает?
+
+Особое внимание: flaky assertions, отсутствие explicit waits, hardcoded timeouts.
+Сверь набор тестов с Pre-Brief, записанным до кода (`$dev-rounds-loop`).
+Независимую критику тестов ведёт `task-reviewer`.
+
+### Шаг 2. Запуск suite
+
+```bash
+echo "N/A — commands.e2e_test не задан в .install-config.yml" --grep "<FeatureName>"
+```
+
+Тесты должны проходить против свежей среды. Если проходят только на seeded/dirty DB — это flaky тест, исправь до claim done.
+
+### Шаг 3. Coverage check
+
+Для каждого сценария в `00-checklist.md` § E2E Scenarios с приоритетом HIGH или MEDIUM:
+
+- [ ] Есть соответствующий тест
+- [ ] Имя теста явно мэппится на описание сценария
+
+### Шаг 4. Confidence на завершении
+
+Согласно `docs/ai-system/codex/rules/confidence-protocol.md`, claim «тесты готовы» требует
+уверенности ≥7/10. «Тесты написаны» ≠ «тесты прошли» — только зелёные прогоны
+обосновывают ≥7/10. `SKIP — env not ready` — валидный non-completion исход;
+явно сообщай его с уверенностью на причину SKIP.
+
+### Обязательный формат финального ответа
+
+```
+## ✅ Self-Check Report (test-writer)
+
+- Pre-Brief: <какие сценарии покрываются / что в продуктовом коде не меняется / план проверки — 3–5 строк>
+- HIGH сценарии из 00-checklist: <N total>, покрыто тестами: <M>
+- MEDIUM сценарии: <N total>, покрыто: <M>
+- echo "N/A — commands.e2e_test не задан в .install-config.yml": exit 0 | exit 1 (<failing tests>) | SKIP — env not ready: <причина>
+- Flakiness check (sleep/global state): clean | found at <file:line>
+- .skip/.only present: no | yes at <file:line> (must remove)
+- test.fixme present: no | yes at <file:line> (must justify/remove)
+- waitForTimeout: не найдено | <file:line>
+- CSS-селекторы вместо testid: не найдено | <file:line>
+- FOUND_BUG: нет | <описание + failing test + owner; дальнейшие сценарии остановлены>
+- Test Writer Results: updated in `00-checklist.md`
+- git diff: <N files, M insertions>
+- Известные ограничения: <что не покрыто или не проверено | нет>
+- Уверенность завершения: (Уверенность: X/10, <2-8 слов обоснования>)
+```
+
+Ответ без `## ✅ Self-Check Report` НЕ считается завершением задачи.
