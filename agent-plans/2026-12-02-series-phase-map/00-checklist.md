@@ -35,7 +35,7 @@
 - [x] RG-003 структурное/численное сравнение и второй компилятор при наличии.
 
 ## Verification Gate
-**Вердикт:** PENDING
+**Вердикт:** PASS — build exit 0, CTest 4/4, независимый QA 8/10; другой компилятор и DPI не проверены.
 ## Review Gate
 **Вердикт:** PENDING
 ## Proposal Archive Gate
