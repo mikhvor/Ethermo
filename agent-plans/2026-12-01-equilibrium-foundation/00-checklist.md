@@ -39,7 +39,7 @@
 - [x] Test Coverage Notes: Round A должен уточнить и дополнить.
 
 ## Verification Gate
-**Вердикт:** INCOMPLETE — прежняя проверка инвалидирована после открытия C1; потребуется повторная полная проверка.
+**Вердикт:** PASS после C1 — build и полный CTest 2/2, независимые 48 балансов/KKT, QA 9/10; lint/typecheck N/A.
 ## Review Gate
 **Вердикт:** FAIL — RG-001 HIGH: некорректная диагностика при численной сингулярности, требуется fix cycle; уверенность 9/10.
 ## Proposal Archive Gate
