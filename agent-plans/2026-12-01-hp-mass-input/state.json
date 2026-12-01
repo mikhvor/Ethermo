@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-01-hp-mass-input",
   "base_branch": "master",
   "created": "2026-12-01T20:22:57Z",
-  "updated": "2026-12-01T21:26:51Z",
+  "updated": "2026-12-01T21:27:44Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -397,27 +397,27 @@
       },
       "task_review": {
         "required": true,
-        "attempts": 0,
+        "attempts": 1,
         "max_attempts": 3,
-        "verdict": "pending",
+        "verdict": "pass",
         "open_blocker_count": 0,
         "open_high_count": 0,
-        "summary": null,
-        "date": null,
+        "summary": "PASS 8/10: mass provenance and balances retained, separate-flow warning and named-mixture opt-in verified; old no-mass TP serializer unchanged.",
+        "date": "2026-12-01T21:27:44Z",
         "subagent_evidence": {
           "required": true,
           "mode": "subagent",
           "role": "task-reviewer",
           "readonly": true,
-          "status": "pending",
-          "summary": null
+          "status": "completed",
+          "summary": "PASS 8/10: mass provenance and balances retained, separate-flow warning and named-mixture opt-in verified; old no-mass TP serializer unchanged."
         }
       },
       "verification": {
         "status": "pending",
         "date": null
       },
-      "updated": "2026-12-01T21:26:51Z",
+      "updated": "2026-12-01T21:27:44Z",
       "base_commit": "a1ce8a1ee6998fe1d50c366b05b284f6385f748c"
     },
     {
