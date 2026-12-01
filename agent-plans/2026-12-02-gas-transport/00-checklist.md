@@ -48,3 +48,7 @@
 - [ ] O2 300 K successful; H2O 300 K TP success и transport unavailable; HNO3 положительный след 1000 K — нет скрытого исключения.
 - [ ] H2/O2 250 K существующая пара вне диапазона: оба режима не экстраполируют. Отсутствующая пара в synthetic fixture — строгий отказ или явно маркированный Wilke.
 - [ ] Отсутствие V/C, JSON поля/null/reasons, повреждённые записи, фазы, дубликаты и переполнение; равновесие вычисляется единожды.
+
+- [ ] Synthetic чистый C-only газ: μ unavailable, λ=C; смесь двух положительных газов с тем же видом — μ и λ unavailable.
+- [ ] Synthetic смесь без пары/C, с полными V и массами: estimate μ с Wilke, λ unavailable.
+- [ ] Сырые байты NASA совпадают с SHA после checkout/архива; `git check-attr text` подтверждает -text.

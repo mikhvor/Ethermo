@@ -17,7 +17,7 @@ Ownership: src/transport.hpp, src/transport.cpp, CMakeLists.txt. Реализо�
 
 | Path | Owner | Non-owner allowed |
 |---|---|---|
-| data/transport*, data/PROVENANCE.md, src/transport_data.* | 01-dev-app | read-only после коммита |
+| data/transport*, data/PROVENANCE.md, .gitattributes, src/transport_data.* | 01-dev-app | read-only после коммита |
 | src/transport.hpp, src/transport.cpp, CMakeLists.txt | 02-dev-app | read-only после коммита |
 | src/command.*, src/cli.cpp, src/gui.cpp | 03-dev-app | read-only после коммита |
 | tests/** | 04-test-writer | read-only |
@@ -38,3 +38,9 @@ Ownership: src/transport.hpp, src/transport.cpp, CMakeLists.txt. Реализо�
 Изменения только в зоне ownership, проверки exit 0 или явно обоснованный blocker, независимый Task Review и отдельный коммит исполнителя.
 
 Round A/B: реализовать вычислимую Wilke φ и NASA ψ из overview; различать pair absent/out-of-range/data error и отдельно V/C зависимости. Поддержать injected data fixture и test-only φ/ψ access, не допуская production подмену. Все входы конечны, положительные доли не отбрасывать; обработать дубликаты/фазы и переполнение. Верхний интервал на границе, кроме последней верхней границы.
+
+Round C+D: для единственного положительного газа с C-only и отсутствующей V μ unavailable, но λ=C поскольку ψii=1; для смеси двух или более положительных газов отсутствие V любого вида делает μ и λ unavailable. Не вызывать парную формулу для i=j.
+
+Round C+D: объект sources описан в overview: виды, свойство V/C/V_pair, точный reference, URL/revision/SHA, единица источника и диапазон выбранной записи; пара представлена лексикографически упорядоченными именами, оценки отдельно.
+
+Round C+D: при отсутствующей паре estimate требует V всех видов и молярные массы; C не требуется для μ. Если C отсутствует, V и массы полные, μ доступна с маркировкой Wilke, λ unavailable. Synthetic тест обязателен.

@@ -7,7 +7,7 @@
 
 ## Goal and Scope
 
-Ownership: data/transport*, data/PROVENANCE.md, src/transport_data.*. Проверить NASA trans.inp указанной ревизии и SHA-256 из overview, права/NOTICE, корректно разобрать фиксированные поля включая E 00 и соседние отрицательные значения; выделить достоверные записи каждого из перечисленных 17 видов и все необходимые присутствующие пары, при отсутствии записи честно отметить. Сохранять отдельные V/C интервалы, единицы и исходные references по каждой записи и паре, источник и лицензию, молекулярные массы; source subset и воспроизводимый экстрактор с проверкой SHA. Не менять thermo NASA данные. Предоставить типизированный read-only API данных для 02, данные диапазона/отсутствия различимы.
+Ownership: data/transport*, data/PROVENANCE.md, .gitattributes, src/transport_data.*. Проверить NASA trans.inp указанной ревизии и SHA-256 из overview, права/NOTICE, корректно разобрать фиксированные поля включая E 00 и соседние отрицательные значения; выделить достоверные записи каждого из перечисленных 17 видов и все необходимые присутствующие пары, при отсутствии записи честно отметить. Сохранять отдельные V/C интервалы, единицы и исходные references по каждой записи и паре, источник и лицензию, молекулярные массы; source subset и воспроизводимый экстрактор с проверкой SHA. Не менять thermo NASA данные. Предоставить типизированный read-only API данных для 02, данные диапазона/отсутствия различимы.
 
 ## Context
 
@@ -17,7 +17,7 @@ Ownership: data/transport*, data/PROVENANCE.md, src/transport_data.*. Прове
 
 | Path | Owner | Non-owner allowed |
 |---|---|---|
-| data/transport*, data/PROVENANCE.md, src/transport_data.* | 01-dev-app | read-only после коммита |
+| data/transport*, data/PROVENANCE.md, .gitattributes, src/transport_data.* | 01-dev-app | read-only после коммита |
 | src/transport.hpp, src/transport.cpp, CMakeLists.txt | 02-dev-app | read-only после коммита |
 | src/command.*, src/cli.cpp, src/gui.cpp | 03-dev-app | read-only после коммита |
 | tests/** | 04-test-writer | read-only |
@@ -39,4 +39,6 @@ Ownership: data/transport*, data/PROVENANCE.md, src/transport_data.*. Прове
 
 Хранить исходный закреплённый файл `data/transport-trans.inp` для офлайновых тестов; проверка SHA перед каждым reproducible extraction. Не зависеть от сети при обычной сборке или тестировании.
 
-Round A/B: данные и офлайновый экстрактор проверяются до 02; предоставить injectable immutable набор с тестовыми записями без изменения production. Standalone compile: вызвать `VsDevCmd.bat -arch=x64` из VS Build Tools и `cl /nologo /std:c++17 /EHsc /W4 /c src\transport_data.cpp /Fo:build\transport_data_review.obj`, проверить exit; отдельно запустить проверку хэша и экстракции закреплённого файла.
+Round A/B: данные и офлайновый экстрактор проверяются до 02; предоставить injectable immutable набор с тестовыми записями без изменения production. Standalone compile: вызвать `VsDevCmd.bat -arch=x64` из VS Build Tools и `cl /nologo /std:c++17 /EHsc /W4 /c src\transport_data.cpp /Fobuild\transport_data_review.obj`, проверить exit; отдельно запустить проверку хэша и экстракции закреплённого файла.
+
+Round C+D: добавить или расширить .gitattributes правилом `/data/transport-trans.inp -text`, не меняя существующие правила. Проверить `git check-attr text -- data/transport-trans.inp`, SHA сырых байтов и воспроизведение файла после checkout/архива; использовать закреплённый upstream SHA без нормализации строк.

@@ -17,7 +17,7 @@ Ownership: src/command.hpp, src/command.cpp, src/cli.cpp, src/gui.cpp. Доба�
 
 | Path | Owner | Non-owner allowed |
 |---|---|---|
-| data/transport*, data/PROVENANCE.md, src/transport_data.* | 01-dev-app | read-only после коммита |
+| data/transport*, data/PROVENANCE.md, .gitattributes, src/transport_data.* | 01-dev-app | read-only после коммита |
 | src/transport.hpp, src/transport.cpp, CMakeLists.txt | 02-dev-app | read-only после коммита |
 | src/command.*, src/cli.cpp, src/gui.cpp | 03-dev-app | read-only после коммита |
 | tests/** | 04-test-writer | read-only |
@@ -38,3 +38,5 @@ Ownership: src/command.hpp, src/command.cpp, src/cli.cpp, src/gui.cpp. Доба�
 Изменения только в зоне ownership, проверки exit 0 или явно обоснованный blocker, независимый Task Review и отдельный коммит исполнителя.
 
 Round A/B: JSON со строго заданными ключами, null и отдельными статусами по overview; расчёт равновесия ровно один раз, transport вызывается по тому же Result/HPResult.tp_result и не теряет mass/user warnings. Ожидаемые отсутствия данных — доступные статусы, ошибки данных и неучтённые исключения не подменять тихим fallback.
+
+Round C+D: сериализовать и структурно проверять источники по обязательной схеме `sources` из overview, сохраняя user warnings и элементы estimated_pairs.
