@@ -23,6 +23,7 @@
 [2026-12-01 23:51] mc-plan: verify-task 03-dev-app: pass (package-local; test_unit 0, build 0)
 [2026-12-01 23:51] mc-plan: task-complete 03-dev-app (41617cc3)
 [2026-12-01 23:51] mc-plan: task-start 04-test-writer
+[2026-12-01 23:55] mc-plan: fix cycle C1 created (source: per_agent; tasks: C1-01-dev-app; gates invalidated: none)
 
 ## Deviations
 
