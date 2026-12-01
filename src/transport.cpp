@@ -196,6 +196,23 @@ TransportResult calculate_transport(double temperature, const std::vector<Amount
         }
         success(result.frozen_thermal_conductivity, sum);
     }
+    // Evaluation also visits data for properties that may ultimately be unavailable.
+    // Report only the union required by successfully returned properties.
+    const bool viscosity_ok = result.viscosity.value.has_value();
+    const bool conductivity_ok = result.frozen_thermal_conductivity.value.has_value();
+    std::vector<TransportSource> used_sources;
+    for (const auto& source : result.sources) {
+        const bool needed = source.property == "C" ? conductivity_ok :
+            (viscosity_ok || (conductivity_ok && n > 1));
+        if (!needed) continue;
+        const auto duplicate = std::find_if(used_sources.begin(), used_sources.end(),
+            [&](const TransportSource& existing) {
+                return existing.species == source.species && existing.property == source.property &&
+                       existing.temperature_range_K == source.temperature_range_K;
+            });
+        if (duplicate == used_sources.end()) used_sources.push_back(source);
+    }
+    result.sources = std::move(used_sources);
     return result;
 }
 } // namespace ethermo
