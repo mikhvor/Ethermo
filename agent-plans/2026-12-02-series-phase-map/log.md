@@ -40,6 +40,8 @@
 [2026-12-01 22:53] mc-plan: task-review 04-docs: needs_fix (attempt 1, blockers 0, highs 0)
 [2026-12-01 22:53] mc-plan: task-evidence 04-docs: completed
 [2026-12-01 22:54] mc-plan: task-review 04-docs: pass (attempt 2, blockers 0, highs 0)
+[2026-12-01 22:54] mc-plan: verify-task 04-docs: pass (docs-only; plan-artifacts 0, test_unit 0; deferred: build)
+[2026-12-01 22:54] mc-plan: task-complete 04-docs (7c5238d2, 0dba65f6)
 
 ## Deviations
 
