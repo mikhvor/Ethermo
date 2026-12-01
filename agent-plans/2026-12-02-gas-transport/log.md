@@ -8,6 +8,7 @@
 [2026-12-01 23:29] mc-plan: round CD completed
 [2026-12-01 23:30] mc-plan: start execution 2026-12-02-gas-transport
 [2026-12-01 23:30] mc-plan: task-start 01-dev-app
+[2026-12-01 23:36] mc-plan: task-evidence 01-dev-app: completed
 
 ## Deviations
 
