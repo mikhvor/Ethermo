@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-series-phase-map",
   "base_branch": "master",
   "created": "2026-12-01T21:56:55Z",
-  "updated": "2026-12-01T22:04:33Z",
+  "updated": "2026-12-01T22:04:37Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -71,7 +71,7 @@
       "id": "01-dev-app",
       "file": "01-dev-app.md",
       "assignee": "dev-app",
-      "status": "pending",
+      "status": "in_progress",
       "priority": 1,
       "depends_on": [],
       "commits": [],
@@ -111,7 +111,8 @@
         "status": "pending",
         "date": null
       },
-      "updated": null
+      "updated": "2026-12-01T22:04:37Z",
+      "base_commit": "0c7ec742766e50ec04816d75b7b59e77a2bd6b71"
     },
     {
       "id": "02-dev-app",
