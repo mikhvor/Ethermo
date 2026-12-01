@@ -158,7 +158,7 @@ curl -sf
 ```bash
 # После code changes
 echo "N/A — commands.typecheck не задан в .install-config.yml"
-"C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" -S . -B build -G "Visual Studio 18 2026" -A x64 && "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" --build build --config Release
+cmd.exe /c tools\build.cmd
 
 # После API changes — runtime check
 curl -sf /<endpoint>
@@ -174,11 +174,11 @@ curl -sf /<endpoint>
 ```bash
 echo "N/A — commands.typecheck не задан в .install-config.yml"
 echo "N/A — commands.lint не задан в .install-config.yml"
-"C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe" --test-dir build -C Release --output-on-failure --no-tests=error
-"C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" -S . -B build -G "Visual Studio 18 2026" -A x64 && "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" --build build --config Release
+cmd.exe /c tools\test.cmd
+cmd.exe /c tools\build.cmd
 
 # Если задача пишет E2E — свои сценарии
-"C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe" --test-dir build -C Release --output-on-failure --no-tests=error --grep "<FeatureName>"
+cmd.exe /c tools\test.cmd --grep "<FeatureName>"
 ```
 
 ## Troubleshooting

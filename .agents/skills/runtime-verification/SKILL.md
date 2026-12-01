@@ -119,7 +119,7 @@ tail -100 <log_file> | grep -E "ERROR|FATAL"
 <command in B>
 ```
 
-Часто заменяется integration test (`"C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe" --test-dir build -C Release --output-on-failure --no-tests=error` с тегом `--integration` или подобным).
+Часто заменяется integration test (`cmd.exe /c tools\test.cmd` с тегом `--integration` или подобным).
 
 ## End-User Observable Check
 

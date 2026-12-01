@@ -63,7 +63,7 @@ Push back только с техническим обоснованием:
 - **Action:** Fixed
 - **Commit:** <hash>
 - **Evidence:**
-  - "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe" --test-dir build -C Release --output-on-failure --no-tests=error: exit 0
+  - cmd.exe /c tools\test.cmd: exit 0
   - <runtime check если применимо>
 - **Уверенность:** (Уверенность: 9/10, прошёл свежий test suite)
 

@@ -41,7 +41,7 @@ Changes:
 
 Verified:
 - [x] typecheck (echo "N/A — commands.typecheck не задан в .install-config.yml": exit 0)
-- [x] build ("C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" -S . -B build -G "Visual Studio 18 2026" -A x64 && "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" --build build --config Release: exit 0)
+- [x] build (cmd.exe /c tools\build.cmd: exit 0)
 - [x] runtime (curl  → 200)
 - Уверенность: (Уверенность: 9/10, full validation passed)
 ```

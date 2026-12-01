@@ -26,7 +26,7 @@
 
 - **Нет feature work.** Не добавляй новый функционал. Не меняй externally observable behavior.
 - **Малые шаги.** Одна refactoring-операция = один commit.
-- **Доказательство.** После каждого шага — `echo "N/A — commands.lint не задан в .install-config.yml"`, `echo "N/A — commands.typecheck не задан в .install-config.yml"`, `"C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe" --test-dir build -C Release --output-on-failure --no-tests=error` exit 0 в пределах затронутого пакета или модуля (`$dev-rounds-loop` § Validation); полный прогон по репозиторию делает Plan Executor (`mc-plan verify-task`).
+- **Доказательство.** После каждого шага — `echo "N/A — commands.lint не задан в .install-config.yml"`, `echo "N/A — commands.typecheck не задан в .install-config.yml"`, `cmd.exe /c tools\test.cmd` exit 0 в пределах затронутого пакета или модуля (`$dev-rounds-loop` § Validation); полный прогон по репозиторию делает Plan Executor (`mc-plan verify-task`).
 - **Behavior preservation.** Если поведение неясно или нет тестов — сначала пиши characterization tests (см. `$refactoring-legacy-safety`), потом рефакторинг.
 - **No speculative generality.** Не создавай framework/abstraction без подтверждённой потребности.
 
@@ -68,7 +68,7 @@
 
 - одна refactoring-операция (одна функция, один файл);
 - проверка: не изменилось ли поведение, не расширился ли scope (characterization-тесты зелёные);
-- валидация — `echo "N/A — commands.lint не задан в .install-config.yml"`, `echo "N/A — commands.typecheck не задан в .install-config.yml"`, `"C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe" --test-dir build -C Release --output-on-failure --no-tests=error` exit 0 (таргетно, см. Правила)
+- валидация — `echo "N/A — commands.lint не задан в .install-config.yml"`, `echo "N/A — commands.typecheck не задан в .install-config.yml"`, `cmd.exe /c tools\test.cmd` exit 0 (таргетно, см. Правила)
 
 После каждого шага — commit.
 
@@ -93,7 +93,7 @@
 - Каждый step — отдельный commit: yes | no (нарушение дисциплины)
 - echo "N/A — commands.lint не задан в .install-config.yml": exit 0
 - echo "N/A — commands.typecheck не задан в .install-config.yml": exit 0
-- "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe" --test-dir build -C Release --output-on-failure --no-tests=error: exit 0 (все ранее зелёные тесты остались зелёными)
+- cmd.exe /c tools\test.cmd: exit 0 (все ранее зелёные тесты остались зелёными)
 - Characterization tests добавлены до рефакторинга: yes | n/a (была существующая coverage)
 - Behavior preserved: yes (доказано тестами) | no (эскалирован)
 - Scope: в рамках задачи | расширение: <описание>
@@ -110,5 +110,5 @@
 - Вводить абстракцию «на будущее» без Rule of Three или approved architecture proposal
 - Удалять «мёртвый» код без подтверждения, что он действительно мёртв (grep по всему репо!)
 - Рефакторить легаси без characterization tests, если поведение неясно
-- Объявлять completion при `"C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe" --test-dir build -C Release --output-on-failure --no-tests=error` exit 1
+- Объявлять completion при `cmd.exe /c tools\test.cmd` exit 1
 - Объявлять completion при уверенности <7/10

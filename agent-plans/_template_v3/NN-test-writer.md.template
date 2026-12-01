@@ -13,7 +13,7 @@
 
 ## Goal
 
-Написать E2E / integration тест-сценарии, перечисленные в `00-checklist.md` § E2E Scenarios для этого плана. Обеспечить прохождение `"C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe" --test-dir build -C Release --output-on-failure --no-tests=error --grep "<FeatureName>"`.
+Написать E2E / integration тест-сценарии, перечисленные в `00-checklist.md` § E2E Scenarios для этого плана. Обеспечить прохождение `cmd.exe /c tools\test.cmd --grep "<FeatureName>"`.
 
 ## Scope
 
@@ -29,7 +29,7 @@
 
 - Test plan: `agent-plans/<plan-id>/00-checklist.md` § E2E Scenarios
 - Существующие E2E паттерны: `e2e/scenarios/` (прочитай минимум 2 теста в схожем домене)
-- Test command: `"C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe" --test-dir build -C Release --output-on-failure --no-tests=error`
+- Test command: `cmd.exe /c tools\test.cmd`
 
 ## Cross-Agent Context
 
@@ -84,7 +84,7 @@ curl -sf  || echo "ENVIRONMENT_NOT_READY"
 node --version  # или 
 
 # Запуск новых тестов
-"C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe" --test-dir build -C Release --output-on-failure --no-tests=error --grep "<FeatureName>"
+cmd.exe /c tools\test.cmd --grep "<FeatureName>"
 # Expected: все non-skip тесты pass, exit 0
 
 # Важно: focused run валиден для dev feedback, но НЕ является Verification Gate PASS evidence.
@@ -96,7 +96,7 @@ node --version  # или
 
 **DoD:**
 
-- [ ] Все сценарии HIGH и MEDIUM имеют проходящие тесты (`"C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe" --test-dir build -C Release --output-on-failure --no-tests=error` exit 0)
+- [ ] Все сценарии HIGH и MEDIUM имеют проходящие тесты (`cmd.exe /c tools\test.cmd` exit 0)
 - [ ] Нет `.skip` / `.only` / `xit` / `xdescribe` в коммитнутом коде
 - [ ] Нет `test.fixme` для product bugs; SKIP допустим только с reason + unblock condition
 - [ ] Smoke test первый в любом новом spec-файле
@@ -126,7 +126,7 @@ node --version  # или
 ### Шаг 2. Запуск suite
 
 ```bash
-"C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe" --test-dir build -C Release --output-on-failure --no-tests=error --grep "<FeatureName>"
+cmd.exe /c tools\test.cmd --grep "<FeatureName>"
 ```
 
 Тесты должны проходить против свежей среды. Если проходят только на seeded/dirty DB — это flaky тест, исправь до claim done.
@@ -153,7 +153,7 @@ node --version  # или
 - Pre-Brief: <какие сценарии покрываются / что в продуктовом коде не меняется / план проверки — 3–5 строк>
 - HIGH сценарии из 00-checklist: <N total>, покрыто тестами: <M>
 - MEDIUM сценарии: <N total>, покрыто: <M>
-- "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe" --test-dir build -C Release --output-on-failure --no-tests=error: exit 0 | exit 1 (<failing tests>) | SKIP — env not ready: <причина>
+- cmd.exe /c tools\test.cmd: exit 0 | exit 1 (<failing tests>) | SKIP — env not ready: <причина>
 - Flakiness check (sleep/global state): clean | found at <file:line>
 - .skip/.only present: no | yes at <file:line> (must remove)
 - test.fixme present: no | yes at <file:line> (must justify/remove)

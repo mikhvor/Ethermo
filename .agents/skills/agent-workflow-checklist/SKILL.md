@@ -53,7 +53,7 @@ curl -sf  || echo "ENVIRONMENT_NOT_READY"
 
 Если `ENVIRONMENT_NOT_READY` — зафиксируй `SKIP — env not ready: <причина>` в `log.md` и НЕ пиши тесты вслепую.
 
-**Test exit requirement:** задачи с тестами требуют `"C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe" --test-dir build -C Release --output-on-failure --no-tests=error` exit 0 (или `"C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe" --test-dir build -C Release --output-on-failure --no-tests=error` exit 0) или явного `SKIP — env not ready, <причина>`. «Тесты написаны» ≠ «тесты прошли».
+**Test exit requirement:** задачи с тестами требуют `cmd.exe /c tools\test.cmd` exit 0 (или `cmd.exe /c tools\test.cmd` exit 0) или явного `SKIP — env not ready, <причина>`. «Тесты написаны» ≠ «тесты прошли».
 
 ---
 
@@ -89,7 +89,7 @@ Git-хук `pre-commit` блокирует `git commit`, если staged diff д
 **На Verification Gate прогоняй ПОЛНЫЙ domain E2E suite — никогда не subset.**
 
 ```bash
-"C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe" --test-dir build -C Release --output-on-failure --no-tests=error
+cmd.exe /c tools\test.cmd
 ```
 
 **Классификация падений:**
@@ -108,8 +108,8 @@ Focused smoke / `--grep @smoke` допустимы только как **Integra
 ```bash
 echo "N/A — commands.typecheck не задан в .install-config.yml"
 echo "N/A — commands.lint не задан в .install-config.yml"
-"C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe" --test-dir build -C Release --output-on-failure --no-tests=error
-"C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" -S . -B build -G "Visual Studio 18 2026" -A x64 && "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" --build build --config Release
+cmd.exe /c tools\test.cmd
+cmd.exe /c tools\build.cmd
 ```
 
 Все команды должны завершиться exit 0 или VG получает `FAIL|INCOMPLETE`.
@@ -160,7 +160,7 @@ rg -n '^\s*(typecheck|lint|build|test_unit):\s*("")?\s*$' .install-config.yml ||
 **Перед запуском E2E тестов пересобери все пакеты, затронутые этим планом:**
 
 ```bash
-"C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" -S . -B build -G "Visual Studio 18 2026" -A x64 && "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" --build build --config Release
+cmd.exe /c tools\build.cmd
 ```
 
 **Правило:** E2E против stale `dist/` (или эквивалента сборки) даёт false results. Rebuild обязателен, когда изменены сборочные модули.

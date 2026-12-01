@@ -3,7 +3,7 @@
 Когда dev-agent task помечается как выполненная (в `00-checklist.md`, в чате или в `state.json`), финальный ответ агента содержит `## ✅ Self-Check Report` по `$dev-rounds-loop` (Pre-Brief → Implement → Validation → Self-Check):
 
 - Pre-Brief (что меняется, инварианты, impact, проверка на паттерны сокрытия);
-- команды валидации, **фактически запущенные** в этой сессии, с кодами выхода (`echo "N/A — commands.typecheck не задан в .install-config.yml"`, `echo "N/A — commands.lint не задан в .install-config.yml"`, `"C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe" --test-dir build -C Release --output-on-failure --no-tests=error`, `"C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" -S . -B build -G "Visual Studio 18 2026" -A x64 && "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" --build build --config Release`);
+- команды валидации, **фактически запущенные** в этой сессии, с кодами выхода (`echo "N/A — commands.typecheck не задан в .install-config.yml"`, `echo "N/A — commands.lint не задан в .install-config.yml"`, `cmd.exe /c tools\test.cmd`, `cmd.exe /c tools\build.cmd`);
 - End-User Observable Check или `N/A — no externally observable behavior`;
 - известные ограничения (что не сделано или не проверено);
 - уверенность завершения `(Уверенность: X/10, <обоснование>)`.

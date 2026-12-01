@@ -40,7 +40,7 @@ node .mission-control/hooks/validate-plan-artifacts.mjs --check agent-plans/<pla
 Если `flags.has_e2e=true`:
 
 ```bash
-"C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" -S . -B build -G "Visual Studio 18 2026" -A x64 && "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" --build build --config Release
+cmd.exe /c tools\build.cmd
 ```
 
 ### Шаг 2: General Verification
@@ -50,8 +50,8 @@ node .mission-control/hooks/validate-plan-artifacts.mjs --check agent-plans/<pla
 ```bash
 echo "N/A — commands.typecheck не задан в .install-config.yml"
 echo "N/A — commands.lint не задан в .install-config.yml"
-"C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" -S . -B build -G "Visual Studio 18 2026" -A x64 && "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" --build build --config Release
-"C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe" --test-dir build -C Release --output-on-failure --no-tests=error
+cmd.exe /c tools\build.cmd
+cmd.exe /c tools\test.cmd
 ```
 
 Результат каждой команды (✅ exit 0 / ❌ exit 1 + сообщение) — в секцию General Verification ответа.
@@ -70,13 +70,13 @@ echo "N/A — commands.lint не задан в .install-config.yml"
 Для каждого сценария в `00-checklist.md` § E2E Scenarios:
 
 ```bash
-"C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe" --test-dir build -C Release --output-on-failure --no-tests=error --grep "<scenario name>"
+cmd.exe /c tools\test.cmd --grep "<scenario name>"
 ```
 
 **И2: Full Domain E2E Suite Rule** — на VG прогонять ПОЛНЫЙ domain E2E suite, а не subset:
 
 ```bash
-"C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe" --test-dir build -C Release --output-on-failure --no-tests=error
+cmd.exe /c tools\test.cmd
 ```
 
 **Классификация падений:**
@@ -149,8 +149,8 @@ Failure handoff должен содержать:
 ### General Verification
 - echo "N/A — commands.typecheck не задан в .install-config.yml": exit 0 | exit 1 (<error>)
 - echo "N/A — commands.lint не задан в .install-config.yml": exit 0
-- "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" -S . -B build -G "Visual Studio 18 2026" -A x64 && "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\cmake.exe" --build build --config Release: exit 0
-- "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools\Common7\IDE\CommonExtensions\Microsoft\CMake\CMake\bin\ctest.exe" --test-dir build -C Release --output-on-failure --no-tests=error: exit 0
+- cmd.exe /c tools\build.cmd: exit 0
+- cmd.exe /c tools\test.cmd: exit 0
 
 ### Functional Checks
 - 01-<agent>: <N pass / M fail>
