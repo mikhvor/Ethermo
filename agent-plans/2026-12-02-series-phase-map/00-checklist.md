@@ -37,7 +37,7 @@
 ## Verification Gate
 **Вердикт:** PASS — build exit 0, CTest 4/4, независимый QA 8/10; другой компилятор и DPI не проверены.
 ## Review Gate
-**Вердикт:** PASS — Phase 1/2, независимое ревью 8/10; 256-точечное отображение GUI отдельно не проверено.
+**Вердикт:** PASS — Phase 1/2, независимое ревью 8/10; GUI 256 точек: JSON 155271 символ, разобран и совпадает с CLI.
 ## Proposal Archive Gate
 **Вердикт:** NOT_APPLICABLE
 ## Spec Merge Gate
