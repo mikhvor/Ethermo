@@ -25,6 +25,12 @@ int wmain(int argc,wchar_t** argv) {
   const wchar_t* bad[]={L"--temperature 0 --pressure-pa 100000 --species H2=1 --candidates H2", L"--temperature 1000 --pressure-pa -1 --species H2=1 --candidates H2", L"--temperature 1000 --pressure-pa 100000 --species H2=1 --candidates unknown", L"--temperature 100 --pressure-pa 100000 --species H2=1 --candidates H2", L"--temperature 1000 --pressure-pa 100000 --species RP-1=1 --candidates H2"};
   for(const wchar_t* args:bad) { auto badcmd=L"\""+std::wstring(argv[2])+L"\" "+args+L" 2>&1"; FILE* bf=_wpopen(badcmd.c_str(),L"r"); require(bf!=nullptr,"invalid CLI launch failed"); std::string diagnostic; while(fgets(buf,sizeof buf,bf)) diagnostic+=buf; require(_pclose(bf)==2,"invalid CLI did not return 2"); require(!diagnostic.empty(),"invalid CLI lacks diagnostic"); require(diagnostic.find("\"species\"")==std::string::npos,"invalid CLI returned result"); }
 
+  auto failcmd=L"\""+std::wstring(argv[2])+L"\" --temperature 2500 --pressure-pa 1e-100 --species H2=2 --species O2=1 --candidates H2,O2,H,O,OH,H2O";
+  FILE* stdout_only=_wpopen(failcmd.c_str(),L"r"); require(stdout_only!=nullptr,"nonconvergence launch failed"); std::string unexpected_stdout; while(fgets(buf,sizeof buf,stdout_only)) unexpected_stdout+=buf;
+  require(_pclose(stdout_only)==2,"nonconvergence must return exit 2"); require(unexpected_stdout.empty(),"nonconvergence wrote numeric result to stdout");
+  auto capture_diagnostic=failcmd+L" 2>&1"; FILE* nf=_wpopen(capture_diagnostic.c_str(),L"r"); require(nf!=nullptr,"nonconvergence diagnostic launch failed"); std::string nonconvergence; while(fgets(buf,sizeof buf,nf)) nonconvergence+=buf;
+  require(_pclose(nf)==2,"nonconvergence diagnostic must return exit 2"); require(nonconvergence.find("Equilibrium Newton iteration failed to decrease residual")!=std::string::npos,"missing nonconvergence diagnostic");
+  require(nonconvergence.find("\"species\"")==std::string::npos,"nonconvergence returned numeric result");
   std::cout<<"GUI and CLI JSON match; stale result cleared: PASS\n"; result=0;
  } catch(const std::exception& e){std::cerr<<e.what()<<'\n';}
  if(win) PostMessageW(win,WM_CLOSE,0,0); if(WaitForSingleObject(pi.hProcess,5000)!=WAIT_OBJECT_0) TerminateProcess(pi.hProcess,1); CloseHandle(pi.hThread); CloseHandle(pi.hProcess); return result;

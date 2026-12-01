@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <sstream>
+#include <iomanip>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -10,6 +12,7 @@ using namespace ethermo;
 void check(bool b, const char* m) { if (!b) throw std::runtime_error(m); }
 void near(double a,double b,double tol,const char* m) { if(!std::isfinite(a)||std::abs(a-b)>tol) { std::cerr<<m<<" expected "<<b<<" got "<<a<<'\n'; throw std::runtime_error(m); } }
 template<class F> void rejects(F f,const char* m) { try { f(); } catch(const std::exception&) { return; } throw std::runtime_error(m); }
+std::string value(double x) { std::ostringstream out; out << std::setprecision(17) << x; return out.str(); }
 double amount(const Result& r,const char* name) { for(const auto& a:r.amounts) if(a.name==name) return a.moles; throw std::runtime_error("species missing"); }
 int main() { try {
   const auto& d=nasa_species();
@@ -50,8 +53,19 @@ int main() { try {
   Request no_carbon{1800,100000,{0,2,0,0},{"H2","C(gr)"}}; auto nc=solve(no_carbon,d); check(amount(nc,"H2")>0,"zero C balance");
   auto parsed=parse_arguments({"--temperature","2500","--pressure-pa","100000","--species","H2=1","--element","H=2","--species","O2=1","--candidates","H2,O2,H2O"},d);
   near(parsed.element_moles[1],4,1e-12,"add input H"); near(parsed.element_moles[2],2,1e-12,"input O");
-  auto acid=parse_arguments({"--temperature","2500","--pressure-pa","100000","--species","HNO3=11.108847022289426","--species","N2O4=3.260479725250242","--candidates","H2O,N2,O2"},d);
-  near(acid.element_moles[1],11.108847022289426,1e-10,"acid H"); near(acid.element_moles[3],17.62980647278991,1e-10,"acid N"); near(acid.element_moles[2],46.36845996786925,1e-10,"acid O");
+  // 1 kg of oxidizer: 700 g HNO3, 300 g N2O4; molecular weights in g/mol, NASA CEA.
+  const double n_hno3=700.0/63.01284, n_n2o4=300.0/92.01100;
+  const double h=n_hno3, n=n_hno3+2*n_n2o4, o=3*n_hno3+4*n_n2o4;
+  near(h,11.108847022289426,1e-11,"mass conversion H"); near(n,17.62980647278991,1e-11,"mass conversion N"); near(o,46.36845996786925,1e-11,"mass conversion O");
+  const std::string candidates="H2,O2,H,O,OH,H2O,N2,N,NO,NO2,NH3,N2O,HNO3,N2O4";
+  const std::vector<std::string> common={"--temperature","2500","--pressure-pa","100000"};
+  auto species_args=common; species_args.insert(species_args.end(),{"--species","HNO3="+value(n_hno3),"--species","N2O4="+value(n_n2o4),"--candidates",candidates});
+  auto element_args=common; element_args.insert(element_args.end(),{"--element","H="+value(h),"--element","N="+value(n),"--element","O="+value(o),"--candidates",candidates});
+  const auto acid_species=parse_arguments(species_args,d), acid_elements=parse_arguments(element_args,d);
+  for(size_t i=0;i<4;i++) near(acid_species.element_moles[i],acid_elements.element_moles[i],1e-12,"acid input balance");
+  auto species_result=solve(acid_species,d), element_result=solve(acid_elements,d);
+  for(const auto& item:species_result.amounts) near(item.moles,amount(element_result,item.name.c_str()),1e-9,"acid equilibrium equivalence");
+  near(species_result.properties.enthalpy_J,element_result.properties.enthalpy_J,1e-6,"acid property equivalence");
   rejects([&]{solve(Request{0,100000,{0,2,0,0},{"H2"}},d);},"zero T accepted");
   rejects([&]{solve(Request{1000,-1,{0,2,0,0},{"H2"}},d);},"negative p accepted");
   rejects([&]{solve(Request{-1,100000,{0,2,0,0},{"H2"}},d);},"negative T accepted");
