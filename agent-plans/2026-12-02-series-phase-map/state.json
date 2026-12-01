@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-series-phase-map",
   "base_branch": "master",
   "created": "2026-12-01T21:56:55Z",
-  "updated": "2026-12-01T22:17:49Z",
+  "updated": "2026-12-01T22:19:51Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -144,7 +144,7 @@
         "subagent_type": "dev-app",
         "readonly": false,
         "status": "completed",
-        "summary": "dev-app bd5e311: CLI/GUI series/map, CTest 3/3, partial/failed/full cases and HP failed provenance smoke; independent review and dedicated tests pending.",
+        "summary": "dev-app bd5e311,b2bd48e: CLI/GUI series/map, responsive two-axis scrolling, resize smoke 327x208; CTest 3/3; other DPI not checked.",
         "fallback_approved_by_user": false,
         "approval_quote": null
       },
@@ -173,7 +173,7 @@
         "status": "pending",
         "date": null
       },
-      "updated": "2026-12-01T22:17:49Z",
+      "updated": "2026-12-01T22:19:51Z",
       "base_commit": "ae84ba803b1eff82d5d9f95a6121a401a9ba7c76"
     },
     {
