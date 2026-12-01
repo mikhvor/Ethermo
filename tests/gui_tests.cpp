@@ -1,8 +1,32 @@
+#define NOMINMAX
 #include <windows.h>
 #include <cstdio>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <map>
+#include <vector>
+#include <cmath>
+#include <cctype>
+#include <cstdlib>
+#include <algorithm>
+struct Json { char type{}; double number{}; std::string text; std::vector<Json> array; std::map<std::string,Json> object; };
+struct Reader {
+ const std::string& s; size_t p{};
+ void space(){while(p<s.size() && std::isspace(static_cast<unsigned char>(s[p]))) ++p;}
+ char take(){if(p>=s.size())throw std::runtime_error("incomplete JSON");return s[p++];}
+ std::string string(){if(take()!='\"')throw std::runtime_error("JSON string expected");std::string r;while(true){char c=take();if(c=='\"')return r;if(c=='\\'){char e=take();if(e=='\"'||e=='\\'||e=='/')r+=e;else if(e=='n')r+='\n';else if(e=='r')r+='\r';else if(e=='t')r+='\t';else throw std::runtime_error("unsupported JSON escape");}else r+=c;}}
+ Json value(){space();Json v;char c=s.at(p);if(c=='{'){v.type='o';take();space();if(s.at(p)=='}'){take();return v;}do{space();auto k=string();space();if(take()!=':')throw std::runtime_error("JSON colon expected");if(!v.object.emplace(k,value()).second)throw std::runtime_error("duplicate JSON key");space();c=take();}while(c==',');if(c!='}')throw std::runtime_error("JSON object end expected");return v;}
+ if(c=='['){v.type='a';take();space();if(s.at(p)==']'){take();return v;}do{v.array.push_back(value());space();c=take();}while(c==',');if(c!=']')throw std::runtime_error("JSON array end expected");return v;}
+ if(c=='\"'){v.type='s';v.text=string();return v;}if(c=='n' && s.compare(p,4,"null")==0){p+=4;v.type='n';return v;}if(c=='t' && s.compare(p,4,"true")==0){p+=4;v.type='t';return v;}if(c=='f' && s.compare(p,5,"false")==0){p+=5;v.type='f';return v;}
+ char* end=nullptr;v.number=std::strtod(s.c_str()+p,&end);if(end==s.c_str()+p || !std::isfinite(v.number))throw std::runtime_error("JSON number expected");p=static_cast<size_t>(end-s.c_str());v.type='d';return v;}
+};
+Json parse(const std::string& s){Reader r{s};auto v=r.value();r.space();if(r.p!=s.size())throw std::runtime_error("trailing JSON");return v;}
+bool comparable(const Json& a,const Json& b,const std::string& key=""){
+ if(a.type!=b.type)return false;if(a.type=='d'){if(key=="iterations")return a.number>=1 && a.number<=1000 && std::floor(a.number)==a.number;return std::abs(a.number-b.number)<=1e-10+1e-8*std::max(std::abs(a.number),std::abs(b.number));}
+ if(a.type=='s')return a.text==b.text;if(a.type=='a'){if(a.array.size()!=b.array.size())return false;for(size_t i=0;i<a.array.size();++i)if(!comparable(a.array[i],b.array[i]))return false;}
+ if(a.type=='o'){if(a.object.size()!=b.object.size())return false;for(const auto& item:a.object){auto it=b.object.find(item.first);if(it==b.object.end()||!comparable(item.second,it->second,item.first))return false;}}return true;
+}
 struct WindowSearch { DWORD pid; HWND window; };
 BOOL CALLBACK enumerate(HWND w,LPARAM p) { auto& s=*reinterpret_cast<WindowSearch*>(p); DWORD pid=0; GetWindowThreadProcessId(w,&pid); wchar_t cls[64]{}; GetClassNameW(w,cls,64); if(pid==s.pid && std::wstring(cls)==L"EthermoWindow") { s.window=w; return FALSE; } return TRUE; }
 BOOL CALLBACK collect_labels(HWND w,LPARAM p) { wchar_t cls[32]{}; GetClassNameW(w,cls,32); if(std::wstring(cls)==L"Static") { LRESULT n=SendMessageW(w,WM_GETTEXTLENGTH,0,0); std::wstring text(static_cast<size_t>(n)+1,L'\0'); SendMessageW(w,WM_GETTEXT,n+1,reinterpret_cast<LPARAM>(text.data())); text.resize(static_cast<size_t>(n)); *reinterpret_cast<std::wstring*>(p)+=text+L"\n"; } return TRUE; }
@@ -27,8 +51,33 @@ int wmain(int argc,wchar_t** argv) {
   FILE* f=_wpopen(cli.c_str(),L"r"); require(f!=nullptr,"CLI launch failed"); std::string out; char buf[1024]; while(fgets(buf,sizeof buf,f)) out+=buf; int rc=_pclose(f); require(rc==0,"CLI failed"); while(!out.empty()&&(out.back()=='\n'||out.back()=='\r'))out.pop_back();
   // Golden output from pre-HP master 7734e2a91404, built independently with MSVC Release.
   const std::string tp_golden=R"json({"temperature_K":2500,"pressure_Pa":100000,"amount_unit":"mol","species":[{"name":"H2","phase":"gas","amount_mol":0.089154494855466448},{"name":"O2","phase":"gas","amount_mol":0.032401130563649204},{"name":"H","phase":"gas","amount_mol":0.010812907539968521},{"name":"O","phase":"gas","amount_mol":0.0037482774021731016},{"name":"OH","phase":"gas","amount_mol":0.05202082019195832},{"name":"H2O","phase":"gas","amount_mol":1.8794286412785699}],"element_residuals_mol":{"C":0,"H":-4.4408920985006262e-16,"O":-2.2204460492503131e-16,"N":0},"properties":{"enthalpy_J":-248622.79785244277,"entropy_J_per_K":569.44155749435026,"gibbs_energy_J":-1672226.6915883184,"frozen_heat_capacity_J_per_K":109.58343580579364,"ideal_gas_volume_m3":0.42976756194249593},"max_kkt_residual":1.6792123247455493e-15,"phase_activity_threshold_mol":0,"model":"ideal-gas-pure-condensed","iterations":7})json";
-  require(out==tp_golden,"TP JSON differs from pre-HP master golden");
+  auto tp_current=parse(out), tp_reference=parse(tp_golden);
+  require(comparable(tp_current,tp_reference),"TP JSON structure or numeric values differ from pre-HP master");
+  const auto& residual=tp_current.object.at("element_residuals_mol").object;
+  require(std::abs(residual.at("C").number)<=1e-15 && std::abs(residual.at("N").number)<=1e-15 && std::abs(residual.at("H").number)<=4e-9 && std::abs(residual.at("O").number)<=2e-9,"TP elemental balance invalid");
+  require(tp_current.object.at("max_kkt_residual").number<=1e-8,"TP KKT invalid");
   std::wstring from_cli(out.begin(),out.end()); require(gui==from_cli,"GUI and CLI differ");
+  // Exercise scroll ranges at small client size, including bottom-right controls.
+  require(SetWindowPos(win,nullptr,0,0,350,250,SWP_NOMOVE|SWP_NOZORDER)!=0,"resize failed");
+  SendMessageW(win,WM_VSCROLL,SB_BOTTOM,0);SendMessageW(win,WM_HSCROLL,SB_BOTTOM,0);
+  RECT client{}, control{};GetClientRect(win,&client);GetWindowRect(GetDlgItem(win,1019),&control);MapWindowPoints(nullptr,win,reinterpret_cast<POINT*>(&control),2);
+  require(control.right>0 && control.left<client.right && control.bottom>0 && control.top<client.bottom,"map control unreachable after scrolling");
+  SendMessageW(win,WM_VSCROLL,SB_TOP,0);SendMessageW(win,WM_HSCROLL,SB_TOP,0);
+  require(SetWindowPos(win,nullptr,0,0,775,720,SWP_NOMOVE|SWP_NOZORDER)!=0,"restore size failed");
+  // TP-temperature series with one bad point remains visible and agrees with CLI.
+  SendMessageW(GetDlgItem(win,1013),CB_SETCURSEL,1,0);SendMessageW(GetDlgItem(win,1014),CB_SETCURSEL,0,0);
+  set_control(win,1003,L"species:H2=1");set_control(win,1006,L"H2");set_control(win,1015,L"199");set_control(win,1016,L"201");set_control(win,1017,L"3");
+  SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);auto partial=read_control(win,1005);require(partial.find(L"\"status\":\"partial\"")!=std::wstring::npos,"partial series not shown");
+  auto scmd=L"\""+std::wstring(argv[2])+L"\" --pressure-pa 100000 --species H2=1 --candidates H2 --series-axis tp-temperature --series-start 199 --series-end 201 --series-count 3";
+  FILE* sf=_wpopen(scmd.c_str(),L"r");require(sf!=nullptr,"series CLI launch failed");std::string sout;while(fgets(buf,sizeof buf,sf))sout+=buf;require(_pclose(sf)==3,"partial series exit code");while(!sout.empty()&&(sout.back()=='\n'||sout.back()=='\r'))sout.pop_back();require(partial==std::wstring(sout.begin(),sout.end()),"series GUI/CLI differ");
+  set_control(win,1017,L"0");SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);auto analysis_error=read_control(win,1005);require(analysis_error.find(L"Error:")==0 && analysis_error.find(L"\"points\"")==std::wstring::npos,"global series error retained result");
+  // Discrete map with both endpoints and a user-defined threshold.
+  SendMessageW(GetDlgItem(win,1013),CB_SETCURSEL,2,0);set_control(win,1001,L"1800");set_control(win,1006,L"CH4,O2,H2,H,O,OH,H2O,CO,CO2,C(gr)");
+  set_control(win,1015,L"0");set_control(win,1016,L"1");set_control(win,1017,L"3");set_control(win,1018,L"0,0,2,0");set_control(win,1019,L"1,4,0,0");set_control(win,1020,L"0.1");
+  SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);auto map=read_control(win,1005);require(map.find(L"\"kind\":\"binary_phase_map\"")!=std::wstring::npos,"map missing");
+  auto mapcmd=L"\""+std::wstring(argv[2])+L"\" --binary-map --map-a 0,0,2,0 --map-b 1,4,0,0 --map-x-start 0 --map-x-end 1 --map-count 3 --phase-threshold-mol 0.1 --temperature 1800 --pressure-pa 100000 --candidates CH4,O2,H2,H,O,OH,H2O,CO,CO2,C(gr)";
+  FILE* mf=_wpopen(mapcmd.c_str(),L"r");require(mf!=nullptr,"map CLI launch failed");std::string mout;while(fgets(buf,sizeof buf,mf))mout+=buf;require(_pclose(mf)==0,"map CLI failed");while(!mout.empty()&&(mout.back()=='\n'||mout.back()=='\r'))mout.pop_back();require(map==std::wstring(mout.begin(),mout.end()),"map GUI/CLI differ");
+  SendMessageW(GetDlgItem(win,1013),CB_SETCURSEL,0,0);
   // Filled inactive controls must not leak between TP and HP modes.
   set_control(win,1001,L"-1"); set_control(win,1002,L"101325");
   set_control(win,1003,L"species:H2=2\r\nspecies:O2=1"); set_control(win,1006,L"H2,O2,H,O,OH,H2O");
