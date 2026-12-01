@@ -45,6 +45,7 @@
 [2026-12-01 22:57] mc-plan: verification gate pass (9433bf43)
 [2026-12-01 23:01] mc-plan: review gate pass
 [2026-12-01 23:04] mc-plan: close 2026-12-02-series-phase-map
+[2026-12-01 23:08] mc-plan: spec_merge gate pass
 
 ## Deviations
 
