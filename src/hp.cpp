@@ -74,9 +74,21 @@ HPResult solve_hp_with_evaluator(const HPRequest& r,const std::vector<Species>& 
     auto finish=[&](Result result,unsigned steps) {
         HPResult out; out.tp_result=std::move(result); out.target_enthalpy_J=r.enthalpy_J;
         out.enthalpy_residual_J=out.tp_result.properties.enthalpy_J-r.enthalpy_J; out.energy_scale_J=energy_scale(r,out.tp_result,data);
+        // A plateau around a candidate root makes temperature locally ambiguous.
+        // This finite probe is conservative and does not prove global uniqueness.
+        const double t=out.tp_result.temperature_K;
+        const double delta=std::max((r.maximum_K-r.minimum_K)*1e-4,std::abs(t)*1e-7);
+        for(double neighbor:{std::max(r.minimum_K,t-delta),std::min(r.maximum_K,t+delta)}) {
+            if(neighbor==t) continue;
+            auto probe=calc(neighbor);
+            const double scale=std::max(out.energy_scale_J,energy_scale(r,probe,data));
+            if(std::abs(probe.properties.enthalpy_J-out.tp_result.properties.enthalpy_J)<=64*std::numeric_limits<double>::epsilon()*scale &&
+               std::abs(probe.properties.enthalpy_J-r.enthalpy_J)<=tolerance*scale)
+                throw std::runtime_error("Ambiguous HP temperature: locally flat enthalpy");
+        }
         out.temperature_bracket_K={lo,hi}; out.hp_iterations=steps; out.enthalpy_provenance=r.enthalpy_provenance; out.warnings=r.warnings;
         if(out.enthalpy_provenance=="user_direct") out.warnings.push_back("Direct enthalpy reference compatibility with NASA and physical applicability are unverified.");
-        if(out.warnings.empty()) throw std::runtime_error("HP provenance warning is required");
+        else out.warnings.push_back("User table enthalpy conditions and reference compatibility with NASA are unknown; physical applicability is unverified.");
         return out;
     };
     if(fa==0) return finish(a,0); if(fb==0) return finish(b,0);
