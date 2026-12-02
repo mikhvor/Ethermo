@@ -190,3 +190,5 @@
 {"event":"subagentStop","ts":"2026-12-02T15:27:17.087Z","subagent_type":"dev-app","subagent_id":"01a23757-11f2-7c91-b541-bb910eaebda2","model":"gpt-6.1-terra","status":"completed","prompt_head":null}
 {"event":"subagentStart","ts":"2026-12-02T15:30:10.139Z","subagent_type":"task-reviewer","subagent_id":"01a23760-8b30-7420-9d08-7f52b98d05cb","model":"gpt-6.1-terra","status":null,"prompt_head":null}
 {"event":"subagentStop","ts":"2026-12-02T15:31:24.428Z","subagent_type":"task-reviewer","subagent_id":"01a23760-8b30-7420-9d08-7f52b98d05cb","model":"gpt-6.1-terra","status":"completed","prompt_head":null}
+{"event":"subagentStart","ts":"2026-12-02T15:33:09.913Z","subagent_type":"critique-reviewer","subagent_id":"01a23763-5b82-7c81-9d8d-e835aeee66fe","model":"gpt-6.1-terra","status":null,"prompt_head":null}
+{"event":"subagentStop","ts":"2026-12-02T15:35:03.248Z","subagent_type":"critique-reviewer","subagent_id":"01a23763-5b82-7c81-9d8d-e835aeee66fe","model":"gpt-6.1-terra","status":"completed","prompt_head":null}
