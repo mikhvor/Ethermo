@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-astra-interface",
   "base_branch": "codex/release-0.1.0",
   "created": "2026-12-02T05:12:51Z",
-  "updated": "2026-12-02T10:36:32Z",
+  "updated": "2026-12-02T10:50:56Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -549,6 +549,90 @@
       },
       "updated": "2026-12-02T10:36:32Z",
       "base_commit": "2edb8a55af6e5f45d31114cbe869207a213e7ab4"
+    },
+    {
+      "id": "C4-01-test-writer",
+      "file": "C4-01-test-writer.md",
+      "assignee": "test-writer",
+      "status": "pending",
+      "priority": 1,
+      "depends_on": [],
+      "cycle": "C4",
+      "commits": [],
+      "execution_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "test-writer",
+        "readonly": false,
+        "status": "pending",
+        "summary": null
+      },
+      "task_review": {
+        "required": true,
+        "attempts": 0,
+        "max_attempts": 3,
+        "verdict": "pending",
+        "open_blocker_count": 0,
+        "open_high_count": 0,
+        "summary": null,
+        "date": null,
+        "subagent_evidence": {
+          "required": true,
+          "mode": "subagent",
+          "role": "task-reviewer",
+          "readonly": true,
+          "status": "pending",
+          "summary": null
+        }
+      },
+      "verification": {
+        "status": "pending",
+        "date": null
+      },
+      "updated": null
+    },
+    {
+      "id": "C4-02-dev-app",
+      "file": "C4-02-dev-app.md",
+      "assignee": "dev-app",
+      "status": "pending",
+      "priority": 2,
+      "depends_on": [
+        "C4-01-test-writer"
+      ],
+      "cycle": "C4",
+      "commits": [],
+      "execution_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "dev-app",
+        "readonly": false,
+        "status": "pending",
+        "summary": null
+      },
+      "task_review": {
+        "required": true,
+        "attempts": 0,
+        "max_attempts": 3,
+        "verdict": "pending",
+        "open_blocker_count": 0,
+        "open_high_count": 0,
+        "summary": null,
+        "date": null,
+        "subagent_evidence": {
+          "required": true,
+          "mode": "subagent",
+          "role": "task-reviewer",
+          "readonly": true,
+          "status": "pending",
+          "summary": null
+        }
+      },
+      "verification": {
+        "status": "pending",
+        "date": null
+      },
+      "updated": null
     }
   ],
   "gates": {
@@ -624,9 +708,16 @@
   "metrics": {
     "started_at": "2026-12-02T05:25:07Z",
     "completed_at": null,
-    "fix_cycle_count": 3,
+    "fix_cycle_count": 4,
     "total_commits": 0,
     "verification_attempts": 1,
-    "review_attempts": 0
+    "review_attempts": 0,
+    "fix_cycle_overrides": [
+      {
+        "cycle": "C4",
+        "quote": "Разрешаю C4",
+        "date": "2026-12-02T10:50:56Z"
+      }
+    ]
   }
 }
