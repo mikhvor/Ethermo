@@ -9,6 +9,7 @@
 [2026-12-02 00:47] mc-plan: start execution 2026-12-02-conditional-relaxation
 [2026-12-02 00:47] mc-plan: task-start 01-dev-app
 [2026-12-02 00:53] mc-plan: task-evidence 01-dev-app: completed
+[2026-12-02 00:56] mc-plan: task-review 01-dev-app: needs_fix (attempt 1, blockers 0, highs 1)
 
 ## Deviations
 
