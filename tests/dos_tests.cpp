@@ -81,9 +81,31 @@ int main() {
         near(report_number(report, "P, МПа = "), 0.01, 1e-12, "report pressure units");
         near(report_number(report, "T, K = "), 4000, 1e-9, "report T");
         const auto& first = std::get<SingleSnapshot>(result.points[0].output->snapshot->result).tp_result.value();
-        near(report_number(report, "H, кДж/кг = "), first.properties.enthalpy_J / 1000, 1e-6, "report enthalpy units");
+        const auto& first_json = json_result.object.at("points").array[0].object.at("result").object;
+        const auto& properties_json = first_json.at("properties").object;
+        auto compare_specific = [&](const std::string& prefix, const char* json_key, double extensive) {
+            const double printed = report_number(report, prefix);
+            near(properties_json.at(json_key).number, extensive, std::abs(extensive) * 1e-12 + 1e-9, "typed versus JSON " + prefix);
+            // Every job above uses 1 kg; J→kJ still requires the 1000 factor.
+            const double expected = extensive / 1000;
+            near(printed, expected, std::abs(expected) * 1e-10 + 1e-9, "report versus typed " + prefix);
+            check(std::abs(printed - extensive) > std::abs(expected) * 0.1, "unit-error negative control " + prefix);
+        };
+        compare_specific("H, кДж/кг = ", "enthalpy_J", first.properties.enthalpy_J);
+        compare_specific("S, кДж/(кг K) = ", "entropy_J_per_K", first.properties.entropy_J_per_K);
+        compare_specific("G, кДж/кг = ", "gibbs_energy_J", first.properties.gibbs_energy_J);
+        compare_specific("Cp замороженная, кДж/(кг K) = ", "frozen_heat_capacity_J_per_K", first.properties.frozen_heat_capacity_J_per_K);
         near(report_number(report, "Объём идеального газа без объёма конденсированных фаз, м3/кг = "),
              first.properties.ideal_gas_volume_m3, 1e-9, "report gas volume");
+        bool compared_co2 = false;
+        for (const auto& species : first.amounts) if (species.name == "CO2") {
+            near(report_number(report, "CO2 [газ] = "), species.moles, std::abs(species.moles) * 1e-10 + 1e-12, "report CO2 mol/kg");
+            for (const auto& entry : first_json.at("species").array) if (entry.object.at("name").text == "CO2") {
+                near(entry.object.at("amount_mol").number, species.moles, std::abs(species.moles) * 1e-12 + 1e-12, "typed versus JSON CO2");
+                compared_co2 = true;
+            }
+        }
+        check(compared_co2, "CO2 missing from typed or JSON composition");
         check(report.find("Cp замороженная") != std::string::npos && report.find("недоступно") != std::string::npos &&
               report.find("Невязки элементов") != std::string::npos && report.find("не доказывает отсутствия сажи") != std::string::npos,
               "report omissions/limitations");
