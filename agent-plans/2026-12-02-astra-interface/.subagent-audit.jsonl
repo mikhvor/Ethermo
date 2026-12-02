@@ -183,3 +183,10 @@
 {"event":"subagentStart","ts":"2026-12-02T15:11:33.085Z","subagent_type":"governor-orchestrator","subagent_id":"01a2374f-48ab-7cd0-af8d-7f6574b0dc6d","model":"gpt-6.1-terra","status":null,"prompt_head":null}
 {"event":"subagentStart","ts":"2026-12-02T15:14:25.811Z","subagent_type":"strict-plan-reviewer","subagent_id":"01a23751-eb73-7fc0-a812-7fd79a536569","model":"gpt-6.1-terra","status":null,"prompt_head":null}
 {"event":"subagentStop","ts":"2026-12-02T15:15:30.124Z","subagent_type":"strict-plan-reviewer","subagent_id":"01a23751-eb73-7fc0-a812-7fd79a536569","model":"gpt-6.1-terra","status":"completed","prompt_head":null}
+{"event":"subagentStop","ts":"2026-12-02T15:19:29.666Z","subagent_type":"governor-orchestrator","subagent_id":"01a2374f-48ab-7cd0-af8d-7f6574b0dc6d","model":"gpt-6.1-terra","status":"completed","prompt_head":null}
+{"event":"subagentStart","ts":"2026-12-02T15:19:58.848Z","subagent_type":"dev-app","subagent_id":"01a23757-11f2-7c91-b541-bb910eaebda2","model":"gpt-6.1-terra","status":null,"prompt_head":null}
+{"event":"subagentStart","ts":"2026-12-02T15:20:44.987Z","subagent_type":"worker","subagent_id":"01a23757-eb5c-7460-a3da-b0156df82442","model":"gpt-6.1-terra","status":null,"prompt_head":null}
+{"event":"subagentStop","ts":"2026-12-02T15:22:17.833Z","subagent_type":"worker","subagent_id":"01a23757-eb5c-7460-a3da-b0156df82442","model":"gpt-6.1-terra","status":"completed","prompt_head":null}
+{"event":"subagentStop","ts":"2026-12-02T15:27:17.087Z","subagent_type":"dev-app","subagent_id":"01a23757-11f2-7c91-b541-bb910eaebda2","model":"gpt-6.1-terra","status":"completed","prompt_head":null}
+{"event":"subagentStart","ts":"2026-12-02T15:30:10.139Z","subagent_type":"task-reviewer","subagent_id":"01a23760-8b30-7420-9d08-7f52b98d05cb","model":"gpt-6.1-terra","status":null,"prompt_head":null}
+{"event":"subagentStop","ts":"2026-12-02T15:31:24.428Z","subagent_type":"task-reviewer","subagent_id":"01a23760-8b30-7420-9d08-7f52b98d05cb","model":"gpt-6.1-terra","status":"completed","prompt_head":null}

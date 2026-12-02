@@ -86,8 +86,14 @@ Task 03 verification range includes C2 commit `f5af916` because the fix was inte
 [2026-12-02 14:56] mc-plan: verification gate pass (84171c31)
 [2026-12-02 15:10] mc-plan: review gate fail
 [2026-12-02 15:18] mc-plan: fix cycle C6 created (source: review; tasks: C6-01-dev-app; gates invalidated: verification=incomplete; сверх лимита 3 — подтверждение пользователя: «С6»)
+[2026-12-02 15:19] mc-plan: task-start C6-01-dev-app
+[2026-12-02 15:29] mc-plan: task-evidence C6-01-dev-app: completed
+[2026-12-02 15:31] mc-plan: task-review C6-01-dev-app: pass (attempt 1, blockers 0, highs 0)
+[2026-12-02 15:31] mc-plan: verify-task C6-01-dev-app: fail (package-local; test_unit 8)
 
 ## Незакрытый риск проверки GUI
+
+C6 Task Review PASS 8/10; перед ним полный прогон исполнителя 12/12. Штатный verify-task C6 завершился 11/12: Windows отклонила передачу foreground (`SetForegroundWindow=0`, активное окно «Герои III», PID 3852); остальные тесты прошли. Это зафиксированное состояние среды; не заявлять PASS для этого прогона и не перезаписывать его запись.
 
 Пользователь прямо указал: «причиной сбоя была работающая игра, забудь о нем» и потребовал прекратить расследование старого flaky-диалога и не использовать это событие для дальнейшей остановки. Эта атрибуция записана как позиция пользователя, не как независимо установленная причина. В рамках пользовательского приоритета над локальным Flaky Test Protocol QA оценивает оставшиеся требования по свежим проверкам; предыдущие журналы не удаляются, новые ошибки не скрываются.
 
