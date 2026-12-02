@@ -182,8 +182,21 @@ DosJob parse_dos(const std::string& text) {return Parser(text).parse();}
 ParsedCommand fuel_request(const std::string& fuel,double fm,double fh,const std::string& oxidizer,double om,double oh,double p,double tmin,double tmax,const std::vector<std::string>& candidates) {
     if(!std::isfinite(fm)||fm<=0||!std::isfinite(om)||om<=0||!std::isfinite(fh)||!std::isfinite(oh)||!std::isfinite(p)||p<=0||!std::isfinite(tmin)||!std::isfinite(tmax)||tmin<=0||tmin>=tmax||candidates.empty())throw std::runtime_error("Invalid fuel pair, pressure, bracket or candidates");
     auto a=formula_atoms(fuel),b=formula_atoms(oxidizer);double ma=molar_mass(a),mb=molar_mass(b);std::array<double,4> atoms{};
-    for(size_t i=0;i<4;i++){atoms[i]=fm*1000/ma*a[i]+om*1000/mb*b[i];if(!std::isfinite(atoms[i]))throw std::runtime_error("Fuel composition overflow");}
-    double h=(fm*fh+om*oh)*1000, pressure=p*1e6;if(!std::isfinite(h)||!std::isfinite(pressure))throw std::runtime_error("Fuel enthalpy or pressure overflow");
+    auto fail=[](){throw std::runtime_error("Fuel composition or enthalpy contribution cannot be represented");};
+    double fuel_moles=(fm/ma)*1000, oxidizer_moles=(om/mb)*1000;
+    if(!std::isfinite(fuel_moles)||!std::isfinite(oxidizer_moles)||fuel_moles<=0||oxidizer_moles<=0)fail();
+    for(size_t i=0;i<4;i++) {
+        double x=fuel_moles*a[i], y=oxidizer_moles*b[i];
+        if((a[i]>0&&(x==0||!std::isfinite(x)))||(b[i]>0&&(y==0||!std::isfinite(y))))fail();
+        atoms[i]=x+y;
+        if(!std::isfinite(atoms[i])||(x>0&&y>0&&(atoms[i]==x||atoms[i]==y)))fail();
+    }
+    double hf=fm*fh, ho=om*oh;
+    if((fh!=0&&(hf==0||!std::isfinite(hf)))||(oh!=0&&(ho==0||!std::isfinite(ho))))fail();
+    double hs=hf+ho;
+    if(!std::isfinite(hs)||(hf!=0&&ho!=0&&(hs==hf||hs==ho)))fail();
+    double h=hs*1000, pressure=p*1e6;
+    if(!std::isfinite(h)||(hs!=0&&h==0)||!std::isfinite(pressure)||pressure<=0)fail();
     ParsedCommand q{};q.hp=true;q.tp.pressure_Pa=pressure;q.tp.element_moles=atoms;q.tp.candidates=candidates;
     q.hp_request={pressure,h,tmin,tmax,atoms,candidates,"user_formula_enthalpy_unverified",{"User-supplied enthalpies: source, conditions and reference state are unverified."}};return q;
 }
