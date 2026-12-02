@@ -35,3 +35,9 @@ Ownership: src/species_catalog.*, src/material.cpp, CMakeLists.txt. Создат
 ## Deliverables and Definition of Done
 
 Изменения только в зоне ownership, проверки exit 0 или явно обоснованный blocker, независимый Task Review и отдельный коммит исполнителя.
+
+Round A/B: точная грамматика UTF-8/BOM/порядка/чисел и формула H/S стыка в overview; проверять полную pinned O2 копию, не считать её заведомо непрерывностным отказом. Неподтверждённые source/license/reference и charge остаются утверждениями пользователя.
+
+Round A/B: SHA test-only seam over arbitrary bytes для empty/abc vectors. Отвергать overflow и ненулевой decimal, округлившийся в ноль; задать `line=null` если ошибка открытия/размера до номера строки. Размер/грамматика/atomic mutation согласно overview.
+
+Round A/B: Windows importer принимает локальные обычные disk files, отклоняет UNC/сетевой диск, устройство/pipe, каталог и reparse point согласно overview; проверить до bounded read и type открытого handle. Никаких обещаний отсутствия гонок привилегированного локального процесса.

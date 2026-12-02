@@ -35,3 +35,11 @@ Ownership: src/command.hpp, src/command.cpp, src/cli.cpp, src/gui.cpp. Доба�
 ## Deliverables and Definition of Done
 
 Изменения только в зоне ownership, проверки exit 0 или явно обоснованный blocker, независимый Task Review и отдельный коммит исполнителя.
+
+Round A/B: запрещено открывать UTF-8 через `std::filesystem::path(std::string)` на Windows; сохранять wide path либо использовать `std::filesystem::u8path`, проверить CreateProcessW с путём вне BMP.
+
+Round B: schema catalog/materials/preview и режимы строго по overview; импорт+несовместимый режим и повтор пути отвергать до чтения. Для imported HP явно предупреждать, что единственность корня и физическая корректность не доказаны; JSON включать provenance/предупреждения, не изменяя old output.
+
+Round A/B: preview >64 KiB отображать полностью или явно диагностировать невозможность отображения; в UI проверять реальный OpenFileNameW/wide path и не использовать ACP. Сетевые пути в этом срезе отклоняются до чтения; никаких внешних API и записи оригинала не производить.
+
+Сетевые/UNC и device/pipe пути являются неподдерживаемыми в этом срезе; не пытаться читать и явно диагностировать пользователю.

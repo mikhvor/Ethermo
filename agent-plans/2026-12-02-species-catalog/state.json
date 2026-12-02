@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-species-catalog",
   "base_branch": "master",
   "created": "2026-12-02T03:06:41Z",
-  "updated": "2026-12-02T03:06:41Z",
+  "updated": "2026-12-02T03:14:30Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -31,10 +31,10 @@
         "required": true,
         "mode": "subagent",
         "role": "test-strategist",
-        "subagent_type": "test-strategist",
         "readonly": true,
-        "status": "pending",
-        "summary": null,
+        "subagent_type": "test-strategist",
+        "status": "completed",
+        "summary": "FAIL 9/10: добавлены SHA test seam, byte-границы, O2/gap тесты, UTF-16 реальные пути, атомарность, недопустимые режимы и большой preview.",
         "fallback_approved_by_user": false,
         "approval_quote": null
       }
@@ -44,10 +44,10 @@
         "required": true,
         "mode": "subagent",
         "role": "strict-plan-reviewer",
-        "subagent_type": "strict-plan-reviewer",
         "readonly": true,
-        "status": "pending",
-        "summary": null,
+        "subagent_type": "strict-plan-reviewer",
+        "status": "completed",
+        "summary": "FAIL 9/10: уточнены формулы HP стыков, точная грамматика, UTF-16 path, немонотонный HP, schemas и матрица режимов, ограничения типов файлов.",
         "fallback_approved_by_user": false,
         "approval_quote": null
       }

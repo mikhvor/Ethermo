@@ -35,3 +35,11 @@ Ownership: tests/**. Независимые фикстуры O2 NASA копия 
 ## Deliverables and Definition of Done
 
 Изменения только в зоне ownership, проверки exit 0 или явно обоснованный blocker, независимый Task Review и отдельный коммит исполнителя.
+
+Round A/B: точные тесты грамматики whitespace, строк, разделения по первому =, окончания файла, BOM/CRLF, -0/exponent в атомах; H/S сравнение на стыках с большими ненулевыми значениями и шкалой HP. Полная копия O2 положительный пример (стык 1000 K), а ошибочный стык проверяется отдельным намеренно повреждённым synthetic fixture.
+
+Round B: проверить точные JSON schemas catalog/materials/preview, отсутствие лишних флагов и отказ до открытия пути, повтор --thermo-file. Synthetic nonmonotone H/R=T−0.001T² с двумя корнями и brackets [350,650]/[300,550] — по overview; не требовать ложную уникальность. Стыки NASA O2 1000/6000 K проверять с полной точностью, без округления перед сравнением.
+
+Round A/B: fixtures O2 и TEST_O2 проверять в отдельных TP/HP вызовах; пределы и +1, SHA empty/abc/BOM/CRLF, snapshot mutation A→B и invalid multi-record rollback, real GUI file-open и CreateProcessW с U+1F9EA, preview >64 KiB; underflow числа и locale. Справку о сетевом пути не подменять ложным утверждением об отсутствии любого сетевого чтения ОС.
+
+Проверить отказ UNC/сетевого диска, каталога, reparse и device/pipe до чтения, реальные Unicode локальные файлы принимаются; ошибка открытия/типа/размера имеет line=null, syntax — 1-based. Metadata лимит 1024/+1 bytes и другие точные границы.
