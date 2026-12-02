@@ -11,4 +11,8 @@
 
 ## Round C+D — Task Executability and Cross-Task Coherence
 
-Ожидается независимый отчёт.
+- [x] HIGH: parent junction/reparse мог обходить проверку конечного файла. Fix: `00-overview.md` § «Уточнения независимого Round C+D», `01-dev-app.md`, `03-test-writer.md`: проверка всех компонентов и handle до чтения, тест parent junction. Commit: 4b9740c. (Уверенность: 8/10, локальный threat model указан).
+- [x] HIGH: IDs GUI не сопоставлены действиям и опции импорта. Fix: `00-overview.md`, `02-dev-app.md`, `03-test-writer.md`: IDs 1035–1039 и режимы off/on. Commit: 4b9740c. (Уверенность: 9/10, действия и тесты определены).
+- [x] HIGH: структура materials и units не определяла фазы/h. Fix: `00-overview.md`, `02-dev-app.md`, `03-test-writer.md`: formula/mixture, отдельные phase/enthalpy_phase, null h, units/intervals. Commit: 4b9740c. (Уверенность: 9/10, поля заданы).
+- [x] MEDIUM: условный wmain и кроссплатформенная сборка. Fix: `00-overview.md`, `02-dev-app.md`, `03-test-writer.md`. Commit: 4b9740c. (Уверенность: 8/10, поведение определено).
+- 01-dev-app: строгий формат, snapshot/SHA и локальные файлы. 02-dev-app: режимы, Unicode и GUI. 03-test-writer: provenance, атомарность, HP и границы. 04-docs: ограничения и неподдержанные режимы. Между задачами конфликтов после исправления не найдено. Итоговый PASS. (Уверенность: 8/10, независимый аудированный отчёт).
