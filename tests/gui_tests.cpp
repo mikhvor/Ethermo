@@ -207,6 +207,43 @@ int wmain(int argc,wchar_t** argv) {
   auto capture_diagnostic=failcmd+L" 2>&1"; FILE* nf=_wpopen(capture_diagnostic.c_str(),L"r"); require(nf!=nullptr,"incompatible balance diagnostic launch failed"); std::string diagnostic; while(fgets(buf,sizeof buf,nf)) diagnostic+=buf;
   require(_pclose(nf)==2,"incompatible balance diagnostic must return exit 2"); require(diagnostic.find("Element balance failed verification")!=std::string::npos,"missing incompatible-balance diagnostic");
   require(diagnostic.find("\"species\"")==std::string::npos,"incompatible balance returned numeric result");
+
+  // Conditional coordinate: exact GUI/CLI agreement, diagnostic schema and >64 KiB.
+  auto relax_cli=[&](const std::wstring& args,int expected){
+    const auto command=L"\""+std::wstring(argv[2])+L"\" "+args;
+    FILE* proc=_wpopen(command.c_str(),L"r");require(proc!=nullptr,"relax CLI launch");
+    std::string raw;while(fgets(buf,sizeof buf,proc))raw+=buf;require(_pclose(proc)==expected,"relax CLI exit");
+    while(!raw.empty()&&(raw.back()=='\n'||raw.back()=='\r'))raw.pop_back();return raw;
+  };
+  SendMessageW(GetDlgItem(win,1022),CB_SETCURSEL,1,0);
+  set_control(win,1001,L"2500");set_control(win,1002,L"100000");set_control(win,1023,L"0.1");
+  set_control(win,1024,L"H2=0.9\r\nH=0.2");set_control(win,1025,L"H2=1\r\nH=1");set_control(win,1026,L"2");set_control(win,1027,L"1e-8");
+  SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);
+  auto rraw=relax_cli(L"--relax --temperature 2500 --pressure-pa 100000 --relax-tau 0.1 --relax-species H2=0.9 --relax-species H=0.2 --mobility H2=1 --mobility H=1 --relax-points 2 --relax-rtol 1e-8",0);
+  require(read_control(win,1005)==std::wstring(rraw.begin(),rraw.end()),"relax GUI/CLI differ");
+  auto robj=parse(rraw).object;require(robj.at("kind").text=="conditional_relaxation"&&robj.at("status").text=="complete"&&robj.at("warnings").array.size()>0,"relax root schema");
+  require(std::abs(robj.at("species").array[0].object.at("amount_mol").number-.917188222922610)<2e-6,"NASA SciPy reference");
+  auto& rd=robj.at("diagnostics").object;require(rd.at("accepted_steps").type=='d'&&rd.at("rejected_steps").type=='d'&&rd.at("reason").type=='n'&&rd.at("linear_residual").type=='d',"relax diagnostics schema");
+  const auto& points=robj.at("trajectory").array;require(points.size()==2,"relax points size");
+  for(size_t j=0;j<points.size();++j){const auto& pt=points[j].object;require(pt.size()==6&&pt.at("index").number==j&&pt.at("tau").type=='d'&&pt.at("status").text=="ok"&&pt.at("G_J").type=='d'&&pt.at("species").array.size()==2&&pt.at("element_residuals_mol").object.size()==4,"reached point schema");require(pt.at("species").array[0].object.at("name").text=="H2"&&pt.at("species").array[1].object.at("name").text=="H","species order");}
+  set_control(win,1025,L"H2=0\r\nH=0");SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);
+  auto iraw=relax_cli(L"--relax --temperature 2500 --pressure-pa 100000 --relax-tau 0.1 --relax-species H2=0.9 --relax-species H=0.2 --mobility H2=0 --mobility H=0 --relax-points 2 --relax-rtol 1e-8",3);
+  require(read_control(win,1005)==std::wstring(iraw.begin(),iraw.end()),"incomplete GUI/CLI differ");auto incomplete=parse(iraw).object;
+  require(incomplete.at("status").text=="incomplete"&&incomplete.at("diagnostics").object.at("reason").type=='s'&&incomplete.at("diagnostics").object.at("linear_residual").type=='n',"incomplete diagnostics");
+  require(incomplete.at("trajectory").array[0].object.at("status").text=="ok"&&incomplete.at("trajectory").array[1].object.size()==3&&incomplete.at("trajectory").array[1].object.at("status").text=="unreached","unreached schema");
+  const std::vector<std::string> big_names={"H2","O2","H2O","H","O","OH","CO","CO2","CH4","N2","N","NO","NO2","NH3","N2O","HNO3","N2O4","C2H5OH"};
+  std::wstring list,large_args=L"--relax --temperature 2500 --pressure-pa 100000 --relax-tau 0 --relax-points 101";
+  for(const auto& n:big_names){std::wstring w(n.begin(),n.end());if(!list.empty())list+=L"\r\n";list+=w+L"=1";large_args+=L" --relax-species "+w+L"=1 --mobility "+w+L"=1";}
+  set_control(win,1023,L"0");set_control(win,1024,list.c_str());set_control(win,1025,list.c_str());set_control(win,1026,L"101");set_control(win,1027,L"");
+  SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);auto large=relax_cli(large_args,0);auto shown=read_control(win,1005);
+  require(large.size()>65536&&shown==std::wstring(large.begin(),large.end()),"large GUI result truncated");auto large_json=parse(large);require(large_json.object.at("trajectory").array.size()==101&&large_json.object.at("diagnostics").object.at("linear_residual").type=='n',"large trajectory or zero tau");
+  set_control(win,1023,L"-1");SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);require(read_control(win,1005).find(L"Error:")==0,"relax bad input retains result");
+  SendMessageW(GetDlgItem(win,1022),CB_SETCURSEL,0,0);
+  set_control(win,1001,L"2500");set_control(win,1002,L"100000");set_control(win,1003,L"species:H2=2\r\nspecies:O2=1");set_control(win,1006,L"H2,O2,H,O,OH,H2O");
+  SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);require(read_control(win,1005)==from_cli,"TP after relaxation differs");
+  const wchar_t* relax_bad[]={L"--relax --temperature 2500 --pressure-pa 100000 --relax-tau .1 --relax-points 2 --relax-species H2=1 --mobility H2=1 --species H2=1",L"--relax --temperature 2500 --pressure-pa 100000 --relax-tau .1 --relax-points 2 --relax-species H2=1 --mobility H2=1 --transport strict",L"--relax --temperature 2500 --pressure-pa 100000 --relax-tau .1 --relax-points 2 --relax-species H2=1 --mobility H2=1 --mass H2=1",L"--relax --temperature 2500 --pressure-pa 100000 --relax-tau .1 --relax-points 2 --relax-species H2=1 --mobility H2=1 --element H=1",L"--relax --temperature 2500 --pressure-pa 100000 --relax-tau .1 --relax-points 2 --relax-species H2=1 --mobility H2=1 --enthalpy-j 1",L"--relax --temperature 2500 --pressure-pa 100000 --relax-tau .1 --relax-points 2 --relax-species H2=1 --mobility H2=1 --series-axis tp-temperature",L"--relax --temperature 2500 --pressure-pa 100000 --relax-tau .1 --relax-points 2 --relax-species H2=1 --mobility H2=1 --binary-map",L"--relax --temperature 2500 --pressure-pa 100000 --relax-tau .1 --relax-points 2 --relax-species C(gr)=1 --mobility C(gr)=1",L"--relax --temperature 2500 --pressure-pa 100000 --relax-tau .1 --relax-points 2 --relax-species H2=1 --mobility H2=-1",L"--relax --temperature 100 --pressure-pa 100000 --relax-tau .1 --relax-points 2 --relax-species H2=1 --mobility H2=1"};
+  for(auto a:relax_bad)require(relax_cli(a,2).empty(),"invalid relax emitted JSON");
+
   std::cout<<"GUI and CLI JSON match; stale result cleared: PASS\n"; result=0;
  } catch(const std::exception& e){std::cerr<<e.what()<<'\n';}
  if(win) PostMessageW(win,WM_CLOSE,0,0); if(WaitForSingleObject(pi.hProcess,5000)!=WAIT_OBJECT_0) TerminateProcess(pi.hProcess,1); CloseHandle(pi.hThread); CloseHandle(pi.hProcess); return result;
