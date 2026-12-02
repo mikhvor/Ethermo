@@ -12,7 +12,7 @@ struct Node { unsigned index, t_index, x_index; double temperature_K, x, amount_
 struct View { std::vector<Node> nodes; std::string error; unsigned t_count{}, x_count{}; };
 struct Position { int x, y; };
 inline Position position(unsigned ti, unsigned xi, unsigned nt, unsigned nx, int width, int height) {
-    const int left=75, right=std::max(left,width-25), top=55, bottom=std::max(top,height-50);
+    const int left=85, right=std::max(left,width-25), top=80, bottom=std::max(top,height-50);
     const int x=nx<=1 ? (left+right)/2 : left+static_cast<int>((right-left)*static_cast<double>(xi)/(nx-1));
     const int y=nt<=1 ? (top+bottom)/2 : bottom-static_cast<int>((bottom-top)*static_cast<double>(ti)/(nt-1));
     return {x,y};
