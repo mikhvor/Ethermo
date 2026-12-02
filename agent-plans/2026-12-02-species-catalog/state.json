@@ -1,0 +1,339 @@
+{
+  "version": "v3",
+  "schema_rev": 2,
+  "plan": "2026-12-02-species-catalog",
+  "status": "draft",
+  "branch": "codex/2026-12-02-species-catalog",
+  "base_branch": "master",
+  "created": "2026-12-02T03:06:41Z",
+  "updated": "2026-12-02T03:06:41Z",
+  "proposal_path": null,
+  "proposal_implementation_scope": "not_applicable",
+  "execution_mode": "subagent_required",
+  "execution_mode_reason": null,
+  "execution_mode_approval_quote": null,
+  "execution_mode_set_by": "governor-orchestrator",
+  "execution_mode_set_at": "2026-12-02T03:06:41Z",
+  "flags": {
+    "has_e2e": true,
+    "is_behavioral": true,
+    "has_docker_runtime_gate": false,
+    "bumps_version": true
+  },
+  "task_budget": null,
+  "app_version": {
+    "base": "0.6.0",
+    "current": "0.7.0"
+  },
+  "rounds": {
+    "round_a": {
+      "subagent_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "test-strategist",
+        "subagent_type": "test-strategist",
+        "readonly": true,
+        "status": "pending",
+        "summary": null,
+        "fallback_approved_by_user": false,
+        "approval_quote": null
+      }
+    },
+    "round_b": {
+      "subagent_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "strict-plan-reviewer",
+        "subagent_type": "strict-plan-reviewer",
+        "readonly": true,
+        "status": "pending",
+        "summary": null,
+        "fallback_approved_by_user": false,
+        "approval_quote": null
+      }
+    },
+    "round_cd": {
+      "subagent_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "task-executability-and-coherence",
+        "subagent_type": "task-executability-and-coherence",
+        "readonly": true,
+        "status": "pending",
+        "summary": null,
+        "fallback_approved_by_user": false,
+        "approval_quote": null
+      }
+    }
+  },
+  "agents": [
+    {
+      "id": "01-dev-app",
+      "file": "01-dev-app.md",
+      "assignee": "dev-app",
+      "status": "pending",
+      "priority": 1,
+      "depends_on": [],
+      "commits": [],
+      "execution_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "dev-app",
+        "subagent_type": "dev-app",
+        "readonly": false,
+        "status": "pending",
+        "summary": null,
+        "fallback_approved_by_user": false,
+        "approval_quote": null
+      },
+      "task_review": {
+        "required": true,
+        "attempts": 0,
+        "max_attempts": 3,
+        "verdict": "pending",
+        "open_blocker_count": 0,
+        "open_high_count": 0,
+        "summary": null,
+        "date": null,
+        "subagent_evidence": {
+          "required": true,
+          "mode": "subagent",
+          "role": "task-reviewer",
+          "subagent_type": "task-reviewer",
+          "readonly": true,
+          "status": "pending",
+          "summary": null,
+          "fallback_approved_by_user": false,
+          "approval_quote": null
+        }
+      },
+      "verification": {
+        "status": "pending",
+        "date": null
+      },
+      "updated": null
+    },
+    {
+      "id": "02-dev-app",
+      "file": "02-dev-app.md",
+      "assignee": "dev-app",
+      "status": "pending",
+      "priority": 2,
+      "depends_on": [
+        "01-dev-app"
+      ],
+      "commits": [],
+      "execution_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "dev-app",
+        "subagent_type": "dev-app",
+        "readonly": false,
+        "status": "pending",
+        "summary": null,
+        "fallback_approved_by_user": false,
+        "approval_quote": null
+      },
+      "task_review": {
+        "required": true,
+        "attempts": 0,
+        "max_attempts": 3,
+        "verdict": "pending",
+        "open_blocker_count": 0,
+        "open_high_count": 0,
+        "summary": null,
+        "date": null,
+        "subagent_evidence": {
+          "required": true,
+          "mode": "subagent",
+          "role": "task-reviewer",
+          "subagent_type": "task-reviewer",
+          "readonly": true,
+          "status": "pending",
+          "summary": null,
+          "fallback_approved_by_user": false,
+          "approval_quote": null
+        }
+      },
+      "verification": {
+        "status": "pending",
+        "date": null
+      },
+      "updated": null
+    },
+    {
+      "id": "03-test-writer",
+      "file": "03-test-writer.md",
+      "assignee": "test-writer",
+      "status": "pending",
+      "priority": 3,
+      "depends_on": [
+        "02-dev-app"
+      ],
+      "commits": [],
+      "execution_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "test-writer",
+        "subagent_type": "test-writer",
+        "readonly": false,
+        "status": "pending",
+        "summary": null,
+        "fallback_approved_by_user": false,
+        "approval_quote": null
+      },
+      "task_review": {
+        "required": true,
+        "attempts": 0,
+        "max_attempts": 3,
+        "verdict": "pending",
+        "open_blocker_count": 0,
+        "open_high_count": 0,
+        "summary": null,
+        "date": null,
+        "subagent_evidence": {
+          "required": true,
+          "mode": "subagent",
+          "role": "task-reviewer",
+          "subagent_type": "task-reviewer",
+          "readonly": true,
+          "status": "pending",
+          "summary": null,
+          "fallback_approved_by_user": false,
+          "approval_quote": null
+        }
+      },
+      "verification": {
+        "status": "pending",
+        "date": null
+      },
+      "updated": null
+    },
+    {
+      "id": "04-docs",
+      "file": "04-docs.md",
+      "assignee": "docs",
+      "status": "pending",
+      "priority": 4,
+      "depends_on": [
+        "03-test-writer"
+      ],
+      "commits": [],
+      "execution_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "docs",
+        "subagent_type": "docs",
+        "readonly": false,
+        "status": "pending",
+        "summary": null,
+        "fallback_approved_by_user": false,
+        "approval_quote": null
+      },
+      "task_review": {
+        "required": true,
+        "attempts": 0,
+        "max_attempts": 3,
+        "verdict": "pending",
+        "open_blocker_count": 0,
+        "open_high_count": 0,
+        "summary": null,
+        "date": null,
+        "subagent_evidence": {
+          "required": true,
+          "mode": "subagent",
+          "role": "task-reviewer",
+          "subagent_type": "task-reviewer",
+          "readonly": true,
+          "status": "pending",
+          "summary": null,
+          "fallback_approved_by_user": false,
+          "approval_quote": null
+        }
+      },
+      "verification": {
+        "status": "pending",
+        "date": null
+      },
+      "updated": null
+    }
+  ],
+  "gates": {
+    "verification": {
+      "status": "pending",
+      "commit": null,
+      "date": null,
+      "passed_scenarios": 0,
+      "failed_scenarios": 0,
+      "confidence": null,
+      "subagent_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "qa-engineer",
+        "subagent_type": "generalPurpose",
+        "readonly": true,
+        "status": "pending",
+        "summary": null,
+        "fallback_approved_by_user": false,
+        "approval_quote": null
+      }
+    },
+    "review": {
+      "status": "pending",
+      "date": null,
+      "reviewer": null,
+      "issues_found": 0,
+      "confidence": null,
+      "subagent_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "critique-reviewer",
+        "subagent_type": "generalPurpose",
+        "readonly": true,
+        "status": "pending",
+        "summary": null,
+        "fallback_approved_by_user": false,
+        "approval_quote": null
+      }
+    },
+    "spec_merge": {
+      "status": "pending",
+      "date": null
+    },
+    "proposal_archive": {
+      "status": "not_applicable",
+      "date": null,
+      "proposal_path": null,
+      "new_proposal_path": null,
+      "implementation_scope": "not_applicable",
+      "link_update_status": "not_applicable",
+      "notes": null
+    },
+    "docker_runtime": {
+      "status": "not_applicable",
+      "date": null
+    },
+    "closure": {
+      "status": "not_applicable",
+      "date": null,
+      "squash_commit": null,
+      "tag": null,
+      "notes": null
+    },
+    "release_finalization": {
+      "status": "not_applicable",
+      "date": null,
+      "tag": null,
+      "manifest": null,
+      "notes": null
+    }
+  },
+  "metrics": {
+    "started_at": null,
+    "completed_at": null,
+    "fix_cycle_count": 0,
+    "total_commits": 0,
+    "verification_attempts": 0,
+    "review_attempts": 0
+  }
+}
