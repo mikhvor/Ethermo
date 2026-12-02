@@ -15,6 +15,7 @@
 [2026-12-02 03:32] mc-plan: task-complete 01-dev-app (4c088d6f, 372a2590, 9fe40f43)
 [2026-12-02 03:32] mc-plan: task-start 02-dev-app
 [2026-12-02 03:38] mc-plan: task-evidence 02-dev-app: completed
+[2026-12-02 03:40] mc-plan: task-review 02-dev-app: pass (attempt 1, blockers 0, highs 0)
 
 ## Deviations
 
