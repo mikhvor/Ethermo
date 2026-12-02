@@ -43,7 +43,7 @@
 ## Proposal Archive Gate
 **Вердикт:** NOT_APPLICABLE
 ## Spec Merge Gate
-**Вердикт:** PENDING
+**Вердикт:** PASS — architect 9/10; canonical spec обновлена и сверена с кодом, ограничения и provenance описаны.
 
 - [x] O2 300 K successful; H2O 300 K TP success и transport unavailable; HNO3 положительный след 1000 K — нет скрытого исключения.
 - [x] H2/O2 250 K существующая пара вне диапазона: оба режима не экстраполируют. Отсутствующая пара в synthetic fixture — строгий отказ или явно маркированный Wilke.
