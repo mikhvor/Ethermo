@@ -37,7 +37,7 @@
 ## Proposal Archive Gate
 **Вердикт:** NOT_APPLICABLE
 ## Spec Merge Gate
-**Вердикт:** PENDING
+**Вердикт:** PASS — architect и независимый delta audit 9/10; спецификация соответствует реализации, другие DPI и компилятор не проверены.
 
 - [x] Partial 250/300/350 K, x=0/.5/1: ok/error/error и две строки ok; all failed показывает кресты для C(gr).
 - [x] Непредставимые дублированные координаты, overflow и максимальный размер; каждую точку сверить с TP/1D.
