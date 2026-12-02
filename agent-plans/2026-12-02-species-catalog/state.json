@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-species-catalog",
   "base_branch": "master",
   "created": "2026-12-02T03:06:41Z",
-  "updated": "2026-12-02T04:10:16Z",
+  "updated": "2026-12-02T04:13:34Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -277,8 +277,8 @@
         "role": "docs",
         "subagent_type": "docs",
         "readonly": false,
-        "status": "pending",
-        "summary": null,
+        "status": "completed",
+        "summary": "catalog_docs completed 0d85b05; build 0, CTest 8/8, 18 CLI examples and links pass; inventory clarified relaxation and unverified opt-in enthalpies.",
         "fallback_approved_by_user": false,
         "approval_quote": null
       },
@@ -307,7 +307,7 @@
         "status": "pending",
         "date": null
       },
-      "updated": "2026-12-02T04:10:16Z",
+      "updated": "2026-12-02T04:13:34Z",
       "base_commit": "937c1a955e181bfade611aa03dd095f58756537d"
     }
   ],
