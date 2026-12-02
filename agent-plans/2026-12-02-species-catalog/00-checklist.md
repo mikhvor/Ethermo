@@ -1,6 +1,6 @@
 # Чеклист: каталог и пользовательские NASA9
 
-**Статус:** draft
+**Статус:** in_progress
 
 ## 0. Requirements (Delta)
 ### ADDED

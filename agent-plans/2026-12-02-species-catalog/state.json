@@ -2,11 +2,11 @@
   "version": "v3",
   "schema_rev": 2,
   "plan": "2026-12-02-species-catalog",
-  "status": "draft",
+  "status": "in_progress",
   "branch": "codex/2026-12-02-species-catalog",
   "base_branch": "master",
   "created": "2026-12-02T03:06:41Z",
-  "updated": "2026-12-02T03:17:10Z",
+  "updated": "2026-12-02T03:19:10Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -329,7 +329,7 @@
     }
   },
   "metrics": {
-    "started_at": null,
+    "started_at": "2026-12-02T03:19:10Z",
     "completed_at": null,
     "fix_cycle_count": 0,
     "total_commits": 0,

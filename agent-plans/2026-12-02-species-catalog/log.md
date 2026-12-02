@@ -6,6 +6,7 @@
 [2026-12-02 03:14] mc-plan: round A completed
 [2026-12-02 03:14] mc-plan: round B completed
 [2026-12-02 03:17] mc-plan: round CD completed
+[2026-12-02 03:19] mc-plan: start execution 2026-12-02-species-catalog
 
 ## Deviations
 
