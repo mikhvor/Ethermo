@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-astra-interface",
   "base_branch": "codex/release-0.1.0",
   "created": "2026-12-02T05:12:51Z",
-  "updated": "2026-12-02T14:47:38Z",
+  "updated": "2026-12-02T14:56:23Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -721,9 +721,9 @@
   ],
   "gates": {
     "verification": {
-      "status": "incomplete",
-      "commit": null,
-      "date": "2026-12-02T14:47:38Z",
+      "status": "pass",
+      "commit": "84171c31c6d49701f8099b09063bb2d1798d5998",
+      "date": "2026-12-02T14:56:23Z",
       "passed_scenarios": 0,
       "failed_scenarios": 0,
       "confidence": 8,
@@ -734,7 +734,7 @@
         "role": "qa-engineer",
         "subagent_type": "qa-engineer",
         "status": "completed",
-        "summary": "INCOMPLETE confidence 8/10. HEAD e6ca328; all plan tasks done and validator 0/0. User-run full verification 12/12 incl GUI and build exit 0. C5 diagnostics and three negative controls inspected. Historical native dialog did not close not reproduced, root cause unknown; simulated loss of VK_RETURN proves possible mechanism only. Earlier foreground refusal is separate and documented. Flaky Test Protocol requires known cause or proven pre-existing classification before VG PASS; no user exception for QA. Need direct historical evidence or observed diagnostic failure and root-cause analysis; 96 DPI only and disk-full not verified.",
+        "summary": "PASS confidence 8/10, product HEAD 84171c31c6d49701f8099b09063bb2d1798d5998. Fresh build exit 0 and full CTest 12/12 incl GUI, plan validator 0/0; all tasks/reviews/verification pass; DOS, units, series, reports, encoding and visual 96 DPI evidence inspected. User explicitly instructed to disregard historical dialog event, taking precedence over local flaky protocol; their attribution to running game is user-reported, not independently established. Other DPI, real disk-full and physical validity of user enthalpies unverified; no scientific ASTRA equivalence claimed.",
         "fallback_approved_by_user": false,
         "approval_quote": null
       }
@@ -794,7 +794,7 @@
     "completed_at": null,
     "fix_cycle_count": 5,
     "total_commits": 0,
-    "verification_attempts": 3,
+    "verification_attempts": 4,
     "review_attempts": 0,
     "fix_cycle_overrides": [
       {
