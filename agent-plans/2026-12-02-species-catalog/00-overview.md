@@ -1,6 +1,6 @@
 # План: просмотр каталога и пользовательские NASA9
 
-**Статус:** IN_PROGRESS
+**Статус:** CLOSED
 **Plan ID:** 2026-12-02-species-catalog
 **Ветка:** `codex/2026-12-02-species-catalog`
 **База:** master 8c2a4a9
