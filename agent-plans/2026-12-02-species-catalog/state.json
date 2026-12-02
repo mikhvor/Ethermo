@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-species-catalog",
   "base_branch": "master",
   "created": "2026-12-02T03:06:41Z",
-  "updated": "2026-12-02T04:27:24Z",
+  "updated": "2026-12-02T04:28:56Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -396,8 +396,8 @@
         "mode": "subagent",
         "role": "test-writer",
         "readonly": false,
-        "status": "pending",
-        "summary": null
+        "status": "completed",
+        "summary": "catalog_tests completed 3124e63; 144 guarded reserved device variants denied before open, normal Unicode guard positive control and successful import; build 0, CTest 8/8."
       },
       "task_review": {
         "required": true,
@@ -421,7 +421,7 @@
         "status": "pending",
         "date": null
       },
-      "updated": "2026-12-02T04:27:24Z",
+      "updated": "2026-12-02T04:28:56Z",
       "base_commit": "0c37ed491ec157bf2739cf68a0f1bc7454d76655"
     }
   ],
