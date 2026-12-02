@@ -76,8 +76,14 @@ Task 03 verification range includes C2 commit `f5af916` because the fix was inte
 [2026-12-02 11:35] mc-plan: task-complete C4-02-dev-app (3b650054)
 [2026-12-02 11:38] mc-plan: verification gate incomplete
 [2026-12-02 14:14] mc-plan: fix cycle C5 created (source: task_review; tasks: C5-01-test-writer; gates invalidated: none; сверх лимита 3 — подтверждение пользователя: «разрешаю»)
+[2026-12-02 14:23] mc-plan: task-start C5-01-test-writer
+[2026-12-02 14:28] mc-plan: task-evidence C5-01-test-writer: completed
+[2026-12-02 14:30] mc-plan: task-review C5-01-test-writer: pass (attempt 1, blockers 0, highs 0)
+[2026-12-02 14:30] mc-plan: verify-task C5-01-test-writer: fail (package-local; test_unit 8)
 
 ## Незакрытый риск проверки GUI
+
+C5: независимый Task Review PASS 8/10 и полный прогон исполнителя 12/12. Штатный `verify-task C5-01-test-writer` затем завершился FAIL: 11/12, `gui_cli_e2e` получил `SetForegroundWindow=0`, foreground MozillaWindowClass PID 9516; другие проверки прошли. Это явно зафиксированный отказ среды, а не доказанный дефект продукта и не причина исторического `native dialog did not close`. Повтор или новый цикл не объявлены успешными; Orchestrator вернул needs_investigation, C6 не создан. Для продолжения сохранить это evidence и решить штатный переход по § 1.5–1.7 plan-executor; за пределом лимита циклов требуется отдельное дословное решение пользователя.
 
 Verification Gate ранее получил INCOMPLETE: GUI E2E сообщал `native dialog did not close` после сценария 1024-узловой сетки. Одно сообщение соответствует нескольким диалогам; точный этап и причина неизвестны. В отдельной инструментированной копии `build/gui-diagnosis/dialog-v2` первый прогон прошёл, второй остановился ранее из-за отказа Windows передать фокус при активной игре. Это не доказывает причину исходного сбоя. Последующие успешные прогоны, включая C3 (10/10), не устанавливают причину; formal Verification Gate и Review Gate остаются открытыми.
 
