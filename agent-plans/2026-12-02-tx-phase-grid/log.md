@@ -40,6 +40,7 @@
 [2026-12-02 02:55] mc-plan: verification gate pass (34f0d812)
 [2026-12-02 02:57] mc-plan: review gate pass
 [2026-12-02 02:57] mc-plan: close 2026-12-02-tx-phase-grid
+[2026-12-02 03:02] mc-plan: spec_merge gate pass
 
 ## Deviations
 
