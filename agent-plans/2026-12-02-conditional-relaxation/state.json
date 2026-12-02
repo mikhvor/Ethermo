@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-conditional-relaxation",
   "base_branch": "master",
   "created": "2026-12-02T00:35:40Z",
-  "updated": "2026-12-02T00:47:31Z",
+  "updated": "2026-12-02T00:53:10Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -81,8 +81,8 @@
         "role": "dev-app",
         "subagent_type": "dev-app",
         "readonly": false,
-        "status": "pending",
-        "summary": null,
+        "status": "completed",
+        "summary": "relax_core completed 48e9bf9; build 0, CTest 5/5, numerical temporary harness SciPy synthetic, NASA H2/H, scales, 101 points and incomplete passed. CLI/GUI and permanent tests pending.",
         "fallback_approved_by_user": false,
         "approval_quote": null
       },
@@ -111,7 +111,7 @@
         "status": "pending",
         "date": null
       },
-      "updated": "2026-12-02T00:47:31Z",
+      "updated": "2026-12-02T00:53:10Z",
       "base_commit": "93ccb29abb84733bade170a1c002db3434caa02f"
     },
     {
