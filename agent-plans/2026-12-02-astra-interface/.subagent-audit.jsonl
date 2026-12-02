@@ -169,3 +169,6 @@
 {"event":"subagentStart","ts":"2026-12-02T14:31:27.224Z","subagent_type":"governor-orchestrator","subagent_id":"01a2372a-92f0-7923-9b88-e40c3296ab45","model":"gpt-6.1-terra","status":null,"prompt_head":null}
 {"event":"subagentStop","ts":"2026-12-02T14:32:48.439Z","subagent_type":"governor-orchestrator","subagent_id":"01a2372a-92f0-7923-9b88-e40c3296ab45","model":"gpt-6.1-terra","status":"completed","prompt_head":null}
 {"event":"subagentStop","ts":"2026-12-02T14:34:28.827Z","subagent_type":"governor-orchestrator","subagent_id":"01a2372a-92f0-7923-9b88-e40c3296ab45","model":"gpt-6.1-terra","status":"completed","prompt_head":null}
+{"event":"subagentStop","ts":"2026-12-02T14:34:57.473Z","subagent_type":"plan-executor","subagent_id":"01a23534-cc31-7d30-979a-d1d634b0c4db","model":"gpt-6.1-terra","status":"completed","prompt_head":null}
+{"event":"subagentStart","ts":"2026-12-02T14:42:54.060Z","subagent_type":"explorer","subagent_id":"01a23735-5436-7593-8183-4fe148f22875","model":"gpt-6.1-terra","status":null,"prompt_head":null}
+{"event":"subagentStop","ts":"2026-12-02T14:44:14.685Z","subagent_type":"explorer","subagent_id":"01a23735-5436-7593-8183-4fe148f22875","model":"gpt-6.1-terra","status":"completed","prompt_head":null}
