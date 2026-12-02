@@ -8,6 +8,25 @@
 
 namespace ethermo::grid_view {
 enum class Marker { present, below_threshold, excluded_zero_balance, error };
+enum class Shape { circle, diamond, cross };
+struct Color { unsigned char red, green, blue; };
+struct Style { Color color; Shape shape; bool filled; };
+inline constexpr Style style(Marker marker) {
+    switch (marker) {
+    case Marker::present: return {{0,90,160},Shape::circle,true};
+    case Marker::below_threshold: return {{0,110,40},Shape::circle,false};
+    case Marker::excluded_zero_balance: return {{100,50,120},Shape::diamond,false};
+    case Marker::error: return {{180,0,0},Shape::cross,false};
+    }
+    return {{180,0,0},Shape::cross,false};
+}
+struct LegendEntry { Marker marker; const wchar_t* text; Style marker_style; };
+inline constexpr std::array<LegendEntry,4> legend() {
+    return {{{Marker::present,L"присутствует",style(Marker::present)},
+             {Marker::below_threshold,L"ниже порога",style(Marker::below_threshold)},
+             {Marker::excluded_zero_balance,L"исключена",style(Marker::excluded_zero_balance)},
+             {Marker::error,L"ошибка",style(Marker::error)}}};
+}
 struct Node { unsigned index, t_index, x_index; double temperature_K, x, amount_mol; Marker marker; std::string detail; };
 struct View { std::vector<Node> nodes; std::string error; unsigned t_count{}, x_count{}; };
 struct Position { int x, y; };

@@ -225,6 +225,16 @@ void save_grid(HWND window) {
     const auto status=ethermo::grid_view::save_utf8(std::filesystem::path(path),current_payload);
     SetDlgItemTextW(window,grid_detail_id,status==ethermo::grid_view::SaveStatus::saved?L"JSON сохранён (UTF-8)":L"Ошибка записи JSON; результат сохранён в памяти");
 }
+void draw_grid_marker(HDC dc,int x,int y,const ethermo::grid_view::Style& style) {
+    const COLORREF color=RGB(style.color.red,style.color.green,style.color.blue);
+    HPEN pen=CreatePen(PS_SOLID,2,color); auto oldpen=SelectObject(dc,pen);
+    HBRUSH fill=style.filled?CreateSolidBrush(color):nullptr;
+    auto oldbrush=SelectObject(dc,fill?static_cast<HGDIOBJ>(fill):GetStockObject(HOLLOW_BRUSH));
+    if(style.shape==ethermo::grid_view::Shape::cross){MoveToEx(dc,x-4,y-4,nullptr);LineTo(dc,x+5,y+5);MoveToEx(dc,x-4,y+4,nullptr);LineTo(dc,x+5,y-5);}
+    else if(style.shape==ethermo::grid_view::Shape::diamond){POINT poly[]={{x,y-5},{x+5,y},{x,y+5},{x-5,y}};Polygon(dc,poly,4);}
+    else Ellipse(dc,x-4,y-4,x+5,y+5);
+    SelectObject(dc,oldbrush);SelectObject(dc,oldpen);if(fill)DeleteObject(fill);DeleteObject(pen);
+}
 LRESULT CALLBACK plot_procedure(HWND plot,UINT message,WPARAM wp,LPARAM lp) {
     HWND parent=GetParent(plot);
     if(message==WM_GETDLGCODE) return DLGC_WANTARROWS;
@@ -235,7 +245,7 @@ LRESULT CALLBACK plot_procedure(HWND plot,UINT message,WPARAM wp,LPARAM lp) {
         auto view=ethermo::grid_view::make_view(*current_grid,trim(utf8(control_text(parent,grid_phase_id))));
         if(!view.error.empty()) {auto text=wide(view.error);TextOutW(dc,15,15,text.c_str(),static_cast<int>(text.size()));EndPaint(plot,&ps);return 0;}
         std::wostringstream title;title<<L"Дискретные узлы: "<<control_text(parent,grid_phase_id)<<L"; p="<<current_grid->request.pressure_Pa<<L" Pa; порог="<<current_grid->request.phase_threshold_mol<<L" mol";auto text=title.str();TextOutW(dc,8,4,text.c_str(),static_cast<int>(text.size()));
-        {const wchar_t* legend=L"● присутствует   ○ ниже порога   ◇ исключена   × ошибка";TextOutW(dc,8,25,legend,lstrlenW(legend));}
+        {int legend_x=13;for(const auto& entry:ethermo::grid_view::legend()) {draw_grid_marker(dc,legend_x,33,entry.marker_style);const int len=lstrlenW(entry.text);TextOutW(dc,legend_x+9,25,entry.text,len);SIZE size{};GetTextExtentPoint32W(dc,entry.text,len,&size);legend_x+=size.cx+27;}}
         TextOutW(dc,8,48,L"T, K ↑",6);auto w=r.right-r.left,h=r.bottom-r.top;
         const int axis_left=85, axis_top=80, axis_right=std::max(axis_left,static_cast<int>(w)-25), axis_bottom=std::max(axis_top,static_cast<int>(h)-50);
         MoveToEx(dc,axis_left,axis_bottom,nullptr);LineTo(dc,axis_right,axis_bottom);MoveToEx(dc,axis_left,axis_bottom,nullptr);LineTo(dc,axis_left,axis_top);
@@ -246,9 +256,10 @@ LRESULT CALLBACK plot_procedure(HWND plot,UINT message,WPARAM wp,LPARAM lp) {
         if(!current_grid->x_axis.empty()) {auto first=ethermo::grid_view::position(0,0,view.t_count,view.x_count,w,h);x_label(current_grid->x_axis.front(),first.x);if(view.x_count>1){auto last=ethermo::grid_view::position(0,view.x_count-1,view.t_count,view.x_count,w,h);x_label(current_grid->x_axis.back(),last.x);}}
         if(!current_grid->temperature_axis_K.empty()) {auto first=ethermo::grid_view::position(0,0,view.t_count,view.x_count,w,h);t_label(current_grid->temperature_axis_K.front(),first.y);if(view.t_count>1){auto last=ethermo::grid_view::position(view.t_count-1,0,view.t_count,view.x_count,w,h);t_label(current_grid->temperature_axis_K.back(),last.y);}}
         if((view.x_count>1 && (axis_right-axis_left)/static_cast<int>(view.x_count-1)<10) || (view.t_count>1 && (axis_bottom-axis_top)/static_cast<int>(view.t_count-1)<10)) {const wchar_t* warning=L"Маркеры могут пересекаться: выбирайте стрелками, полный JSON доступен";TextOutW(dc,200,h-43,warning,lstrlenW(warning));}
-        for(const auto& n:view.nodes) {auto pt=ethermo::grid_view::position(n.t_index,n.x_index,view.t_count,view.x_count,w,h);COLORREF color=n.marker==ethermo::grid_view::Marker::present?RGB(0,90,160):n.marker==ethermo::grid_view::Marker::below_threshold?RGB(0,110,40):n.marker==ethermo::grid_view::Marker::error?RGB(180,0,0):RGB(100,50,120);HPEN pen=CreatePen(PS_SOLID,2,color);auto oldpen=SelectObject(dc,pen);HBRUSH fill=n.marker==ethermo::grid_view::Marker::present?CreateSolidBrush(color):nullptr;auto oldbrush=SelectObject(dc,fill?static_cast<HGDIOBJ>(fill):GetStockObject(HOLLOW_BRUSH));
-            if(n.marker==ethermo::grid_view::Marker::error){MoveToEx(dc,pt.x-4,pt.y-4,nullptr);LineTo(dc,pt.x+5,pt.y+5);MoveToEx(dc,pt.x-4,pt.y+4,nullptr);LineTo(dc,pt.x+5,pt.y-5);}else if(n.marker==ethermo::grid_view::Marker::excluded_zero_balance){POINT poly[]={{pt.x,pt.y-5},{pt.x+5,pt.y},{pt.x,pt.y+5},{pt.x-5,pt.y}};Polygon(dc,poly,4);}else Ellipse(dc,pt.x-4,pt.y-4,pt.x+5,pt.y+5);
-            if(n.index==selected_node) Rectangle(dc,pt.x-7,pt.y-7,pt.x+8,pt.y+8);SelectObject(dc,oldbrush);SelectObject(dc,oldpen);if(fill)DeleteObject(fill);DeleteObject(pen);
+        for(const auto& n:view.nodes) {
+            auto pt=ethermo::grid_view::position(n.t_index,n.x_index,view.t_count,view.x_count,w,h);
+            draw_grid_marker(dc,pt.x,pt.y,ethermo::grid_view::style(n.marker));
+            if(n.index==selected_node) {auto oldbrush=SelectObject(dc,GetStockObject(HOLLOW_BRUSH));Rectangle(dc,pt.x-7,pt.y-7,pt.x+8,pt.y+8);SelectObject(dc,oldbrush);}
         } EndPaint(plot,&ps);return 0;
     }
     if((message==WM_LBUTTONDOWN || message==WM_KEYDOWN) && current_grid) {
