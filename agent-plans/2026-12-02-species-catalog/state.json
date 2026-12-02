@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-species-catalog",
   "base_branch": "master",
   "created": "2026-12-02T03:06:41Z",
-  "updated": "2026-12-02T03:19:15Z",
+  "updated": "2026-12-02T03:28:28Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -81,8 +81,8 @@
         "role": "dev-app",
         "subagent_type": "dev-app",
         "readonly": false,
-        "status": "pending",
-        "summary": null,
+        "status": "completed",
+        "summary": "catalog_core completed 4c088d6,372a259; build 0, CTest 7/7; SHA, Unicode path, O2, gaps, snapshot mutation and parent junction smoke passed; HP/limits permanent tests pending.",
         "fallback_approved_by_user": false,
         "approval_quote": null
       },
@@ -111,7 +111,7 @@
         "status": "pending",
         "date": null
       },
-      "updated": "2026-12-02T03:19:15Z",
+      "updated": "2026-12-02T03:28:28Z",
       "base_commit": "6228799facc0351a42fbe6ab050773c52f19f124"
     },
     {
