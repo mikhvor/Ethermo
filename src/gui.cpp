@@ -451,6 +451,28 @@ void calculate_state(HWND window) {
         SetDlgItemTextW(window,state_status_id,result.status=="complete"?L"Расчёт завершён; ограничения указаны в отчёте.":L"Расчёт неполный: проверьте ошибки точек в отчёте.");
     } catch(const std::exception& e) {state_text=std::string("Ошибка: ")+e.what();render_simple(window,false);SetDlgItemTextW(window,state_status_id,L"Ошибка задания");}
 }
+DWORD save_report_safely(const std::filesystem::path& target,const std::string& content) {
+    auto directory=target.parent_path(); if(directory.empty()) directory=L".";
+    std::filesystem::path temporary; HANDLE file=INVALID_HANDLE_VALUE; DWORD error=ERROR_FILE_EXISTS;
+    for(unsigned attempt=0;attempt<128 && file==INVALID_HANDLE_VALUE;++attempt) {
+        temporary=directory/(L".ethermo-"+std::to_wstring(GetCurrentProcessId())+L"-"+
+                             std::to_wstring(GetTickCount64())+L"-"+std::to_wstring(attempt)+L".tmp");
+        file=CreateFileW(temporary.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
+        if(file==INVALID_HANDLE_VALUE) {error=GetLastError();if(error!=ERROR_FILE_EXISTS && error!=ERROR_ALREADY_EXISTS)return error;}
+    }
+    if(file==INVALID_HANDLE_VALUE)return error;
+    error=ERROR_SUCCESS; size_t offset=0;
+    while(offset<content.size()) {
+        const DWORD count=static_cast<DWORD>(std::min<size_t>(content.size()-offset,1024*1024));DWORD written=0;
+        if(!WriteFile(file,content.data()+offset,count,&written,nullptr)) {error=GetLastError();break;}
+        if(written!=count) {error=ERROR_WRITE_FAULT;break;} offset+=written;
+    }
+    if(error==ERROR_SUCCESS && !FlushFileBuffers(file))error=GetLastError();
+    if(!CloseHandle(file) && error==ERROR_SUCCESS)error=GetLastError();
+    if(error==ERROR_SUCCESS && !MoveFileExW(temporary.c_str(),target.c_str(),MOVEFILE_REPLACE_EXISTING|MOVEFILE_WRITE_THROUGH))error=GetLastError();
+    if(error!=ERROR_SUCCESS)DeleteFileW(temporary.c_str());
+    return error;
+}
 void save_simple(HWND window,bool fuel) {
     const bool as_json=IsDlgButtonChecked(window,fuel?fuel_json_id:state_json_id)==BST_CHECKED;
     const auto& content=fuel?(as_json?fuel_json:fuel_text):(as_json?state_json:state_text);
@@ -461,17 +483,7 @@ void save_simple(HWND window,bool fuel) {
     dialog.lpstrDefExt=as_json?L"json":L"txt";dialog.lpstrFile=path;dialog.nMaxFile=32768;
     dialog.Flags=OFN_OVERWRITEPROMPT|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR;
     if(!GetSaveFileNameW(&dialog)) {SetDlgItemTextW(window,status,CommDlgExtendedError()?L"Ошибка выбора файла":L"Сохранение отменено");return;}
-    HANDLE file=CreateFileW(path,GENERIC_WRITE,FILE_SHARE_READ,nullptr,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);
-    DWORD error=file==INVALID_HANDLE_VALUE?GetLastError():ERROR_SUCCESS;
-    if(file!=INVALID_HANDLE_VALUE) {
-        size_t offset=0;
-        while(offset<content.size()) {
-            const DWORD count=static_cast<DWORD>(std::min<size_t>(content.size()-offset,1024*1024));DWORD written=0;
-            if(!WriteFile(file,content.data()+offset,count,&written,nullptr)) {error=GetLastError();break;}
-            if(written!=count) {error=ERROR_WRITE_FAULT;break;} offset+=written;
-        }
-        if(!CloseHandle(file) && error==ERROR_SUCCESS)error=GetLastError();
-    }
+    const DWORD error=save_report_safely(std::filesystem::path(path),content);
     if(error==ERROR_SUCCESS) SetDlgItemTextW(window,status,L"Результат сохранён (UTF-8)");
     else {
         wchar_t* system_text=nullptr;

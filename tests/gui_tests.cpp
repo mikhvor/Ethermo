@@ -72,6 +72,56 @@ int wmain(int argc,wchar_t** argv) {
   std::cerr << "GUI E2E: DOS calculation returned\n";
   const auto p4000=state_json.find(L"\"temperature_K\":4000"), p3500=state_json.find(L"\"temperature_K\":3500"), p3000=state_json.find(L"\"temperature_K\":3000");
   require(p4000!=std::wstring::npos && p3500>p4000 && p3500!=std::wstring::npos && p3000>p3500 && p3000!=std::wstring::npos,"descending DOS series order missing");
+  // Exercise actual file dialogs, Unicode paths, and explicit input encodings.
+  const auto dir=std::filesystem::temp_directory_path();
+  const auto stem=L"ethermo-dos-\u0442\u0435\u0441\u0442-"+std::to_wstring(GetCurrentProcessId());
+  const auto utf8_path=dir/(stem+L"-utf8.dat"), cp866_path=dir/(stem+L"-cp866.dat");
+  const auto text_path=dir/(stem+L"-report.txt"), json_path=dir/(stem+L"-report.json"), locked_path=dir/(stem+L"-locked.txt");
+  auto write_file=[](const std::filesystem::path& path,const std::string& value){std::ofstream f(path,std::ios::binary);f.write(value.data(),static_cast<std::streamsize>(value.size()));require(bool(f),"fixture write failed");};
+  auto read_file=[](const std::filesystem::path& path){std::ifstream f(path,std::ios::binary);return std::string(std::istreambuf_iterator<char>(f),{});};
+  write_file(utf8_path,"<Noion> VAR=\xD0\xA2\xD0\xB5\xD1\x81\xD1\x82, P=.1,T=3000,[H]=2,[O]=1;");
+  write_file(cp866_path,"<Noion> VAR=\x92\xA5\xE1\xE2, P=.1,T=3000,[H]=2,[O]=1;");
+  auto load_fixture=[&](const std::filesystem::path& path,int encoding,bool valid=true) {
+    SendMessageW(GetDlgItem(win,2211),CB_SETCURSEL,encoding,0);
+    set_control(win,2217,L"pending DOS load");
+    PostMessageW(GetDlgItem(win,2212),BM_CLICK,0,0);HWND dlg=await_dialog(pi.dwProcessId);
+    HWND edit=nullptr;const auto open_until=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+    while(!edit&&std::chrono::steady_clock::now()<open_until){EnumChildWindows(dlg,find_open_filename,reinterpret_cast<LPARAM>(&edit));SwitchToThread();}
+    require(edit && SendMessageW(edit,WM_SETTEXT,0,reinterpret_cast<LPARAM>(path.c_str())),"DOS open filename missing");
+    PostMessageW(dlg,WM_COMMAND,IDOK,0);await_dialog_closed(dlg);
+    if(valid) {
+      await_control_text(win,2217,L"\u0417\u0430\u0434\u0430\u043d\u0438\u0435 \u0437\u0430\u0433\u0440\u0443\u0436\u0435\u043d\u043e");
+      require(read_control(win,2210).find(L"\u0422\u0435\u0441\u0442")!=std::wstring::npos,"DOS input decoding failed");
+    } else {
+      await_control_text(win,2217,L"\u041e\u0448\u0438\u0431\u043a\u0430: Invalid UTF-8 input");
+      require(!IsWindowEnabled(GetDlgItem(win,2214)),"invalid DOS encoding retained savable result");
+    }
+  };
+  load_fixture(utf8_path,0);load_fixture(cp866_path,0,false);load_fixture(cp866_path,1);
+  SendMessageW(GetDlgItem(win,2213),BM_CLICK,0,0);
+  require(read_control(win,2216).find(L"\"encoding\":\"cp866\"")!=std::wstring::npos,"loaded CP866 provenance missing");
+  auto save_fixture=[&](const std::filesystem::path& path,bool overwrite) {
+    set_control(win,2217,L"pending report save");
+    PostMessageW(GetDlgItem(win,2214),BM_CLICK,0,0);HWND dlg=await_dialog(pi.dwProcessId);
+    set_dialog_filename(dlg,path.wstring());PostMessageW(dlg,WM_COMMAND,IDOK,0);
+    if(overwrite) {HWND confirm=await_dialog(pi.dwProcessId,dlg);DWORD thread=GetWindowThreadProcessId(confirm,nullptr);
+      GUITHREADINFO gi{sizeof(GUITHREADINFO)};require(GetGUIThreadInfo(thread,&gi)&&gi.hwndFocus,"overwrite focus missing");
+      PostMessageW(gi.hwndFocus,WM_KEYDOWN,VK_LEFT,0);PostMessageW(gi.hwndFocus,WM_KEYUP,VK_LEFT,0);
+      PostMessageW(gi.hwndFocus,WM_KEYDOWN,VK_RETURN,0);PostMessageW(gi.hwndFocus,WM_KEYUP,VK_RETURN,0);await_dialog_closed(confirm);}
+    await_dialog_closed(dlg);
+  };
+  save_fixture(json_path,false);await_control_text(win,2217,L"\u0420\u0435\u0437\u0443\u043b\u044c\u0442\u0430\u0442 \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d (UTF-8)");
+  require(read_file(json_path).find("\"kind\":\"dos_job\"")!=std::string::npos,"JSON save mismatch");
+  SendMessageW(GetDlgItem(win,2215),BM_CLICK,0,0);const auto readable_report=read_control(win,2216);
+  save_fixture(text_path,false);await_control_text(win,2217,L"\u0420\u0435\u0437\u0443\u043b\u044c\u0442\u0430\u0442 \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d (UTF-8)");
+  require(read_file(text_path).find("\xD0\xA1\xD0\x9E\xD0\xA1\xD0\xA2\xD0\x90\xD0\x92")!=std::string::npos,"UTF-8 text report missing");
+  write_file(locked_path,"original report");HANDLE lock=CreateFileW(locked_path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
+  require(lock!=INVALID_HANDLE_VALUE,"lock existing report failed");save_fixture(locked_path,true);
+  const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+  while(std::chrono::steady_clock::now()<deadline && read_control(win,2217).find(L"\u041e\u0448\u0438\u0431\u043a\u0430 \u0437\u0430\u043f\u0438\u0441\u0438")==std::wstring::npos)SwitchToThread();
+  require(read_control(win,2217).find(L"\u041e\u0448\u0438\u0431\u043a\u0430 \u0437\u0430\u043f\u0438\u0441\u0438")!=std::wstring::npos,"locked save did not report error");
+  require(read_file(locked_path)=="original report" && read_control(win,2216)==readable_report && IsWindowEnabled(GetDlgItem(win,2214)),"failed save lost existing file or report");
+  CloseHandle(lock);for(const auto& path:{utf8_path,cp866_path,text_path,json_path,locked_path})std::filesystem::remove(path);
   set_control(win,2210,L"<Ion> P=0.1,T=3000,[H]=2,[O]=1;");
   SendMessageW(GetDlgItem(win,2213),BM_CLICK,0,0);
   require(read_control(win,2216).find(L"\u041e\u0448\u0438\u0431\u043a\u0430:")==0 && !IsWindowEnabled(GetDlgItem(win,2214)),"invalid DOS did not clear previous result");
