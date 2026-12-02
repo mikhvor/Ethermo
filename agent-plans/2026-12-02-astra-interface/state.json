@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-astra-interface",
   "base_branch": "codex/release-0.1.0",
   "created": "2026-12-02T05:12:51Z",
-  "updated": "2026-12-02T05:25:07Z",
+  "updated": "2026-12-02T05:39:17Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -71,47 +71,62 @@
       "id": "01-dev-app",
       "file": "01-dev-app.md",
       "assignee": "dev-app",
-      "status": "pending",
+      "status": "done",
       "priority": 1,
       "depends_on": [],
-      "commits": [],
+      "commits": [
+        "f5707cbacb8b3cb778bfc7c045d8000ea94d37d6",
+        "69b7d41f15e9779854ed087ad2f9d3143efd9772"
+      ],
       "execution_evidence": {
         "required": true,
         "mode": "subagent",
         "role": "dev-app",
         "subagent_type": "dev-app",
         "readonly": false,
-        "status": "pending",
-        "summary": null,
+        "status": "completed",
+        "summary": "Self-Check Report dev-app: commit f5707cb; owned snapshot for TP/HP, series, grid, catalog, transport and imports. build exit 0; test exit 0, CTest 8/8; targeted standalone harness checks single solver call, mass, partial results and imported lifetime; 12 baseline CLI cases byte-identical stdout/stderr/exit. diff --check exit 0. Confidence 8/10. DOS renderer is next task.",
         "fallback_approved_by_user": false,
         "approval_quote": null
       },
       "task_review": {
         "required": true,
-        "attempts": 0,
+        "attempts": 2,
         "max_attempts": 3,
-        "verdict": "pending",
+        "verdict": "pass",
         "open_blocker_count": 0,
         "open_high_count": 0,
-        "summary": null,
-        "date": null,
+        "summary": "PASS confidence 8/10, blockers 0 highs 0. Review c70c808..69b7d41: HP warnings persist even when all points fail; NASA and imported catalog provenance/units now derive JSON and typed snapshot from one source. Minor duplicate mass warnings possible. Permanent regression tests planned in 04.",
+        "date": "2026-12-02T05:39:02Z",
         "subagent_evidence": {
           "required": true,
           "mode": "subagent",
           "role": "task-reviewer",
-          "subagent_type": "task-reviewer",
           "readonly": true,
-          "status": "pending",
-          "summary": null,
+          "subagent_type": "task-reviewer",
+          "status": "completed",
+          "summary": "PASS confidence 8/10, blockers 0 highs 0. Review c70c808..69b7d41: HP warnings persist even when all points fail; NASA and imported catalog provenance/units now derive JSON and typed snapshot from one source. Minor duplicate mass warnings possible. Permanent regression tests planned in 04.",
           "fallback_approved_by_user": false,
           "approval_quote": null
         }
       },
       "verification": {
-        "status": "pending",
-        "date": null
+        "status": "pass",
+        "date": "2026-12-02T05:39:06Z",
+        "commit_range": "c70c808a605d14eef6e663de91b312a53901605b..69b7d41f15e9779854ed087ad2f9d3143efd9772",
+        "profile": "package-local",
+        "checks": [
+          "test_unit: exit 0",
+          "build: exit 0",
+          "typecheck: N/A (not configured)",
+          "lint: N/A (not configured)"
+        ],
+        "deferred": [],
+        "failed_check": null,
+        "error": null
       },
-      "updated": null
+      "updated": "2026-12-02T05:39:17Z",
+      "base_commit": "c70c808a605d14eef6e663de91b312a53901605b"
     },
     {
       "id": "02-dev-app",
