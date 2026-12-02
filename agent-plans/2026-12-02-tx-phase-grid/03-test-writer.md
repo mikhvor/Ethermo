@@ -37,3 +37,13 @@ Ownership: tests/**. Автотесты из overview: 1D каждой стро�
 Изменения только в зоне ownership, проверки exit 0 или явно обоснованный blocker, независимый Task Review и отдельный коммит исполнителя.
 
 03 сохраняет runtime screenshots success, partial/failed, узкое окно и проверенный DPI в `build/visual-evidence/tx-grid/`, проверяет клавиатуру/focus/подписи/контраст, и передаёт пути/среду Plan Executor для просмотра и сохранения plan evidence. Непроверенные DPI — NOT VERIFIED. См. Design Decisions в overview.
+
+Измерить максимальную сетку 1024 узла на текущей машине с кодом выхода и временем, проверить восстановление управления GUI; JSON >64 KiB проверить на отсутствие скрытого усечения и экспорт полного исходного payload byte-for-byte. Неподтверждённое время worst case не превращать в гарантию.
+
+Round A/B: выполнить примеры partial/failed по overview, 1×N/N×1, 32×32, 17×61, разбираемое overflow и nextafter(1,+∞) N=3, полное сохранение JSON. В all-failed C(gr) map показывать кресты без успешных phases; тестировать seam Save success/cancel/write failure и сырые UTF-8 байты; scroll вниз, resize при ненулевом offset и grid↔HP/relax/transport. Для каждой точки численные/структурные допуски и отдельные баланс/KKT по overview.
+
+Round A/B: выполнить основную 3×9 T=1700/1800/1900 и x=.1… .9 со сравнением всех узлов, строгими балансами/KKT и эталонной строкой 1800 K; сетка 64×16 H2 для лимита и экспорта, 64×17/65×1/нулевой count — до выделения памяти, несимметричная 2×3 для порядка, nextafter отдельно для T/x.
+
+Проверить ориентацию T снизу вверх/x слева направо, текст ID 1034 при выборе узлов клавиатурой и мышью, включая overlapping и ошибки; цвета дополняются формой и текстом.
+
+Проверить thermodynamic_data у встроенного NASA и synthetic caller_supplied, exact revision/SHA/p°, отсутствие ложного NASA для injected данных; сохранение UTF-8 без BOM, overwrite/cancel/write failure и нет изменений старых тестов.

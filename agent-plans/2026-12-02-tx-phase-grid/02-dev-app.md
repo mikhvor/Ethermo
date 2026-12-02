@@ -35,3 +35,11 @@ Ownership: src/command.hpp, src/command.cpp, src/cli.cpp, src/gui.cpp, src/grid_
 ## Deliverables and Definition of Done
 
 Изменения только в зоне ownership, проверки exit 0 или явно обоснованный blocker, независимый Task Review и отдельный коммит исполнителя.
+
+GUI расчёт синхронный: предупреждать пользователя до запуска о возможной временной неотзывчивости и невозможности отмены; хранить полный UTF-8 JSON независимо от EDIT, проверять предел и длину после установки, при усечении — явная ошибка отображения с сохранением доступа к экспорту полного результата.
+
+Round A/B: `grid_view.hpp` только inline/header-only без WinMain; выбор фазы по candidate и типу, чтобы all-failed карта рисовала кресты. Save seam для отмены/ошибки/проверки сырых байтов. На grid явно уведомлять об отключённых HP/relax/transport и не отправлять их флаги; при выходе восстанавливать доступность. Scroll bounds — нижняя граница controls плюс margin, синхронизация child HWND при ненулевом offset, WM_SIZE/WM_DPICHANGED и repaint.
+
+Ось x слева направо, T снизу вверх; текстовый доступный статус выбранного мышью/клавиатурой узла — ID 1034 с индексом, T, x, фазовым количеством либо ошибкой. При плотной сетке выбор по индексам и JSON остаются доступны.
+
+Root grid JSON содержит thermodynamic_data с kind/revision/SHA/p° по overview; injected набор не объявлять NASA по именам. Save seam: UTF-8 без BOM, тестируемые cancel/write error/overwrite и нативное подтверждение перезаписи.

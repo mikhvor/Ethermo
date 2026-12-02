@@ -38,3 +38,7 @@
 **Вердикт:** NOT_APPLICABLE
 ## Spec Merge Gate
 **Вердикт:** PENDING
+
+- [ ] Partial 250/300/350 K, x=0/.5/1: ok/error/error и две строки ok; all failed показывает кресты для C(gr).
+- [ ] Непредставимые дублированные координаты, overflow и максимальный размер; каждую точку сверить с TP/1D.
+- [ ] Scroll вниз/resize, grid↔HP/relax/transport, сохранение/отмена/ошибка и UTF-8 payload.

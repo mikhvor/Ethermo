@@ -37,3 +37,5 @@ Ownership: src/phase_grid.*, CMakeLists.txt. Реализовать отдель
 Изменения только в зоне ownership, проверки exit 0 или явно обоснованный blocker, независимый Task Review и отдельный коммит исполнителя.
 
 01 заранее связывает GUI target с `comdlg32` на Windows для Save dialog задачи 02, не добавляя product UI code; CMake остаётся единым владельцем 01.
+
+Round A/B: соблюсти строго возрастающие представимые координаты при N>1, проверить end-start и умножение count до выполнения; границы и отказы по дополнению overview.
