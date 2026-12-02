@@ -1,5 +1,7 @@
 #include "thermo.hpp"
 #include "command.hpp"
+#include "dos_parser.hpp"
+#include "dos_report.hpp"
 #include <algorithm>
 #include <cmath>
 #include <iostream>
@@ -65,6 +67,34 @@ int main(){try{
  reject([&]{solve_hp_with_evaluator(synth,{h2},[&](double t){auto v=solve(Request{t,100000,{0,2,0,0},{"H2"}},{h2});v.properties.enthalpy_J=26190.557247182704+(t<850?-1000:1000);return v;},200);},"jump without root accepted");
  auto req=water;req.enthalpy_provenance="user_table_unverified";req.warnings={"x"};auto warn=solve_hp(req,d); ck(warn.warnings.size()>1,"required warning missing");
  bool disclosed=false;for(const auto& w:warn.warnings)if(w.find("conditions")!=std::string::npos && w.find("NASA")!=std::string::npos && w.find("unverified")!=std::string::npos)disclosed=true;ck(disclosed,"warning lacks conditions and NASA");
+ {
+  // User-entered enthalpies are illustrative inputs, not validated physical data.
+  const double fm=0.00403176, om=0.0319988, fh=-100.0, oh=25.0;
+  auto fuel=fuel_request("H2",fm,fh,"O2",om,oh,0.101325,2500,3500,{"H2","O2","H","O","OH","H2O"});
+  near(fuel.hp_request.element_moles[0],0,0,"fuel carbon");
+  near(fuel.hp_request.element_moles[1],4,1e-12,"fuel hydrogen balance");
+  near(fuel.hp_request.element_moles[2],2,1e-12,"fuel oxygen balance");
+  near(fuel.hp_request.enthalpy_J,(fm*fh+om*oh)*1000,1e-12,"fuel input enthalpy");
+  ck(fuel.hp_request.enthalpy_provenance=="user_direct","fuel provenance not accepted direct input");
+  ck(!fuel.hp_request.warnings.empty(),"fuel input warning missing");
+  auto result=execute_single(fuel,d);
+  ck(result.exit_code==0 && result.snapshot.has_value(),"fuel execution failed");
+  const auto& single=std::get<SingleSnapshot>(result.snapshot->result);
+  ck(single.hp_result.has_value(),"fuel HP result missing");
+  const auto& hp=*single.hp_result;
+  near(hp.target_enthalpy_J,(fm*fh+om*oh)*1000,1e-12,"fuel result enthalpy");
+  ck(hp.enthalpy_provenance=="user_direct","fuel output provenance changed");
+  ck(std::abs(hp.enthalpy_residual_J)<=1.00001e-8*hp.energy_scale_J,"fuel energy residual");
+  for(double residual:hp.tp_result.element_residuals_mol)ck(std::abs(residual)<1e-7,"fuel element residual");
+  const auto& input_warning=fuel.hp_request.warnings.front();
+  ck(input_warning.find("source")!=std::string::npos && input_warning.find("temperature")!=std::string::npos && input_warning.find("phase")!=std::string::npos && input_warning.find("reference")!=std::string::npos && input_warning.find("unverified")!=std::string::npos,"fuel warning incomplete");
+  ck(std::find(hp.warnings.begin(),hp.warnings.end(),input_warning)!=hp.warnings.end(),"fuel HP warning lost");
+  ck(std::find(result.snapshot->warnings.begin(),result.snapshot->warnings.end(),input_warning)!=result.snapshot->warnings.end(),"fuel snapshot warning lost");
+  ck(command_report(result).find(input_warning)!=std::string::npos,"fuel report warning lost");
+  auto bad=fuel;bad.hp_request.enthalpy_provenance="user_formula_enthalpy_unverified";
+  reject([&]{execute_single(bad,d);},"unsupported fuel provenance accepted");
+  ck(bad.hp_request.warnings.front()==input_warning,"failed fuel request warning lost");
+ }
  const std::pair<const char*,double> entries[]={{"O2",-398300},{"HNO3",-2756000},{"N2O4",-212500},{"RG-1",-1810000},{"T-1",-1958100},{"RP-1",-1750000},{"SINTIN",980000},{"ETHANOL",-6496000},{"UDMH",842000},{"H2",-4353900},{"CH4",-5439000},{"NH3",-4185000}};
  for(auto e:entries)near(mass_input({{e.first,1}},true,false).enthalpy_J,e.second,1e-6,"user table enthalpy");
  auto acid=mass_input({{"HNO3_70_N2O4_30",1}},true,true);near(acid.enthalpy_J,-1992950,1e-6,"acid enthalpy");near(acid.element_moles[1],11.1088470222894,1e-10,"acid hydrogen");near(acid.element_moles[2],46.3684599678693,1e-10,"acid oxygen");near(acid.element_moles[3],17.6298064727899,1e-10,"acid nitrogen");ck(acid.warnings.size()>=2,"acid warning missing");

@@ -2,6 +2,7 @@
 #include "grid_view.hpp"
 #include "command.hpp"
 #include "json_test.hpp"
+#include "test_sandbox.hpp"
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -88,7 +89,9 @@ int main() { try {
     auto xy0=gv::position(0,0,3,3,500,300), xy1=gv::position(2,2,3,3,500,300); check(xy0.x<xy1.x && xy0.y>xy1.y,"x/T orientation");
     check(gv::position(0,0,1,1,500,300).x==(85+475)/2 && gv::position(0,0,1,1,500,300).y==(80+250)/2,"singleton center");
     check(gv::position(0,0,1,3,500,300).y==gv::position(0,2,1,3,500,300).y && gv::position(0,0,3,1,500,300).x==gv::position(2,0,3,1,500,300).x,"singleton axis positions");
-    auto tmp=std::filesystem::temp_directory_path()/std::filesystem::path(L"ethermo-grid-\u0442\u0435\u0441\u0442-"+std::to_wstring(std::chrono::steady_clock::now().time_since_epoch().count())+L".json");
+    TestSandbox sandbox;
+    auto tmp=sandbox.path()/std::filesystem::path(L"ethermo-grid-\u0442\u0435\u0441\u0442.json");
+    sandbox.reserve_file(tmp);
     const std::string bytes="{\"text\":\"\xD1\x82\xD0\xB5\xD1\x81\xD1\x82\"}";
     check(gv::save_utf8(tmp,bytes)==gv::SaveStatus::saved,"save UTF8");
     auto read=[&]{ std::ifstream in(tmp,std::ios::binary);return std::string(std::istreambuf_iterator<char>(in),{}); };

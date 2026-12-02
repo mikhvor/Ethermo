@@ -1,0 +1,752 @@
+{
+  "version": "v3",
+  "schema_rev": 2,
+  "plan": "2026-12-02-astra-interface",
+  "status": "in_progress",
+  "branch": "codex/2026-12-02-astra-interface",
+  "base_branch": "codex/release-0.1.0",
+  "created": "2026-12-02T05:12:51Z",
+  "updated": "2026-12-02T11:38:29Z",
+  "proposal_path": null,
+  "proposal_implementation_scope": "not_applicable",
+  "execution_mode": "subagent_required",
+  "execution_mode_reason": null,
+  "execution_mode_approval_quote": null,
+  "execution_mode_set_by": "governor-orchestrator",
+  "execution_mode_set_at": "2026-12-02T05:12:51Z",
+  "flags": {
+    "has_e2e": true,
+    "is_behavioral": true,
+    "has_docker_runtime_gate": false,
+    "bumps_version": true
+  },
+  "task_budget": null,
+  "app_version": {
+    "base": "0.1.0",
+    "current": "0.2.0"
+  },
+  "rounds": {
+    "round_a": {
+      "subagent_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "test-strategist",
+        "readonly": true,
+        "subagent_type": "test-strategist",
+        "status": "completed",
+        "summary": "Round A FAIL 9/10: устранены ownership миграции GUI E2E, вычислимые топливные формулы и h, строгая грамматика, mass/units, проверки вызовов и конверсий; исправления e8afdc1.",
+        "fallback_approved_by_user": false,
+        "approval_quote": null
+      }
+    },
+    "round_b": {
+      "subagent_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "strict-plan-reviewer",
+        "readonly": true,
+        "subagent_type": "strict-plan-reviewer",
+        "status": "completed",
+        "summary": "Round B FAIL 9/10: уточнены расчёт топливной пары, typed bridge, формальная грамматика и CLI, состояние отчёта, seam и визуальный baseline; исправления e8afdc1.",
+        "fallback_approved_by_user": false,
+        "approval_quote": null
+      }
+    },
+    "round_cd": {
+      "subagent_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "task-executability-and-coherence",
+        "readonly": true,
+        "subagent_type": "task-executability-and-coherence",
+        "status": "completed",
+        "summary": "Round C+D PASS 8/10 after fixes a5c1577: sequential GUI-test ownership, precise fuel/condition and DOS JSON contracts, source matrix, endpoint/HP semantics, actual baseline screenshots, units and typed snapshot lifetime.",
+        "fallback_approved_by_user": false,
+        "approval_quote": null
+      }
+    }
+  },
+  "agents": [
+    {
+      "id": "01-dev-app",
+      "file": "01-dev-app.md",
+      "assignee": "dev-app",
+      "status": "done",
+      "priority": 1,
+      "depends_on": [],
+      "commits": [
+        "f5707cbacb8b3cb778bfc7c045d8000ea94d37d6",
+        "69b7d41f15e9779854ed087ad2f9d3143efd9772"
+      ],
+      "execution_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "dev-app",
+        "subagent_type": "dev-app",
+        "readonly": false,
+        "status": "completed",
+        "summary": "Self-Check Report dev-app: commit f5707cb; owned snapshot for TP/HP, series, grid, catalog, transport and imports. build exit 0; test exit 0, CTest 8/8; targeted standalone harness checks single solver call, mass, partial results and imported lifetime; 12 baseline CLI cases byte-identical stdout/stderr/exit. diff --check exit 0. Confidence 8/10. DOS renderer is next task.",
+        "fallback_approved_by_user": false,
+        "approval_quote": null
+      },
+      "task_review": {
+        "required": true,
+        "attempts": 2,
+        "max_attempts": 3,
+        "verdict": "pass",
+        "open_blocker_count": 0,
+        "open_high_count": 0,
+        "summary": "PASS confidence 8/10, blockers 0 highs 0. Review c70c808..69b7d41: HP warnings persist even when all points fail; NASA and imported catalog provenance/units now derive JSON and typed snapshot from one source. Minor duplicate mass warnings possible. Permanent regression tests planned in 04.",
+        "date": "2026-12-02T05:39:02Z",
+        "subagent_evidence": {
+          "required": true,
+          "mode": "subagent",
+          "role": "task-reviewer",
+          "readonly": true,
+          "subagent_type": "task-reviewer",
+          "status": "completed",
+          "summary": "PASS confidence 8/10, blockers 0 highs 0. Review c70c808..69b7d41: HP warnings persist even when all points fail; NASA and imported catalog provenance/units now derive JSON and typed snapshot from one source. Minor duplicate mass warnings possible. Permanent regression tests planned in 04.",
+          "fallback_approved_by_user": false,
+          "approval_quote": null
+        }
+      },
+      "verification": {
+        "status": "pass",
+        "date": "2026-12-02T05:39:06Z",
+        "commit_range": "c70c808a605d14eef6e663de91b312a53901605b..69b7d41f15e9779854ed087ad2f9d3143efd9772",
+        "profile": "package-local",
+        "checks": [
+          "test_unit: exit 0",
+          "build: exit 0",
+          "typecheck: N/A (not configured)",
+          "lint: N/A (not configured)"
+        ],
+        "deferred": [],
+        "failed_check": null,
+        "error": null
+      },
+      "updated": "2026-12-02T05:39:17Z",
+      "base_commit": "c70c808a605d14eef6e663de91b312a53901605b"
+    },
+    {
+      "id": "02-dev-app",
+      "file": "02-dev-app.md",
+      "assignee": "dev-app",
+      "status": "done",
+      "priority": 2,
+      "depends_on": [
+        "01-dev-app"
+      ],
+      "commits": [
+        "356bd511d698dcc55354e0dd85f59df28c5f1231",
+        "2a6bad94f93d334e1bc48d6b6492e35d74c65c67",
+        "9012eb816f5d402a8ce2737b0353e167c486a716",
+        "cf8abae9477281ba182e65741549122f406f8c5c"
+      ],
+      "execution_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "dev-app",
+        "subagent_type": "dev-app",
+        "readonly": false,
+        "status": "completed",
+        "summary": "Self-Check Report dev-app: commit 356bd51. DOS parser, TP/HP point execution, report, fuel formula input and opt-in CLI implemented. build exit 0; test exit 0, CTest 8/8. End-user tests cover 1 kg, P/T and P/I, real descending 4000/3500/3000, CP866 on Windows, errors, normalized fractions and partial series. Harness verifies one solver call per point. CP866 outside Windows unavailable; GUI integration pending. Confidence 8/10.",
+        "fallback_approved_by_user": false,
+        "approval_quote": null
+      },
+      "task_review": {
+        "required": true,
+        "attempts": 3,
+        "max_attempts": 3,
+        "verdict": "pass",
+        "open_blocker_count": 0,
+        "open_high_count": 0,
+        "summary": "PASS confidence 8/10, blockers 0 highs 0. Review 194bd5e..9012eb8: underflow detection, typed catalog provenance, node residuals and fuel representability fixed. Target harness covers both orderings and normal pair; repeat build and tests 8/8. One earlier gui_cli_e2e focus failure without known cause must be tracked and retested at verification.",
+        "date": "2026-12-02T06:04:19Z",
+        "subagent_evidence": {
+          "required": true,
+          "mode": "subagent",
+          "role": "task-reviewer",
+          "readonly": true,
+          "subagent_type": "task-reviewer",
+          "status": "completed",
+          "summary": "PASS confidence 8/10, blockers 0 highs 0. Review 194bd5e..9012eb8: underflow detection, typed catalog provenance, node residuals and fuel representability fixed. Target harness covers both orderings and normal pair; repeat build and tests 8/8. One earlier gui_cli_e2e focus failure without known cause must be tracked and retested at verification.",
+          "fallback_approved_by_user": false,
+          "approval_quote": null
+        }
+      },
+      "verification": {
+        "status": "pass",
+        "date": "2026-12-02T06:29:49Z",
+        "commit_range": "194bd5ec8c20d2160c11c43051a3ee4e32d3daba..00146bc5a7a5f8554a8ae566bb54b965cf1079b7",
+        "profile": "package-local",
+        "checks": [
+          "test_unit: exit 0",
+          "build: exit 0",
+          "typecheck: N/A (not configured)",
+          "lint: N/A (not configured)"
+        ],
+        "deferred": [],
+        "failed_check": null,
+        "error": null
+      },
+      "updated": "2026-12-02T06:30:12Z",
+      "base_commit": "194bd5ec8c20d2160c11c43051a3ee4e32d3daba"
+    },
+    {
+      "id": "03-dev-app",
+      "file": "03-dev-app.md",
+      "assignee": "dev-app",
+      "status": "done",
+      "priority": 3,
+      "depends_on": [
+        "02-dev-app"
+      ],
+      "commits": [
+        "f5af9166867076ad4d498f825debae3d43348481",
+        "4a0114a2f3a3872702d8473dce23a7246137b042",
+        "13dadfd6ba8e1284d53172007be2dfe6e0f425c7"
+      ],
+      "execution_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "dev-app",
+        "subagent_type": "dev-app",
+        "readonly": false,
+        "status": "completed",
+        "summary": "Self-Check Report task03 dev-app: GUI commit 4a0114a, two ASTRA-inspired tabs, DOS/formula/fuel, report and advanced legacy modes, disabled unsupported features. Initial build exit 0; after last error path change Plan Executor ran integration build exit 0 and CTest 8/8 on HEAD 4a0114a. git diff --check exit 0. Visual inspection not yet done and remains required. Confidence in implemented portion 8/10.",
+        "fallback_approved_by_user": false,
+        "approval_quote": null
+      },
+      "task_review": {
+        "required": true,
+        "attempts": 2,
+        "max_attempts": 3,
+        "verdict": "pass",
+        "open_blocker_count": 0,
+        "open_high_count": 0,
+        "summary": "PASS confidence 8/10 blockers 0 highs 0. Review 4a0114a plus 13dadfd: temporary adjacent write and flush before replacement; GUI E2E UTF-8/CP866 Unicode load, text/JSON save, locked target. MEDIUM successful file tests check substrings, not full bytes; partial-write failure not simulated. Visual evidence remains required separately.",
+        "date": "2026-12-02T08:30:05Z",
+        "subagent_evidence": {
+          "required": true,
+          "mode": "subagent",
+          "role": "task-reviewer",
+          "readonly": true,
+          "subagent_type": "task-reviewer",
+          "status": "completed",
+          "summary": "PASS confidence 8/10 blockers 0 highs 0. Review 4a0114a plus 13dadfd: temporary adjacent write and flush before replacement; GUI E2E UTF-8/CP866 Unicode load, text/JSON save, locked target. MEDIUM successful file tests check substrings, not full bytes; partial-write failure not simulated. Visual evidence remains required separately.",
+          "fallback_approved_by_user": false,
+          "approval_quote": null
+        }
+      },
+      "verification": {
+        "status": "pass",
+        "date": "2026-12-02T08:31:54Z",
+        "commit_range": "8b93aee45cd071b7583a8bf5440e5f6c012ffce3..13dadfd6ba8e1284d53172007be2dfe6e0f425c7",
+        "profile": "package-local",
+        "checks": [
+          "test_unit: exit 0",
+          "build: exit 0",
+          "typecheck: N/A (not configured)",
+          "lint: N/A (not configured)"
+        ],
+        "deferred": [],
+        "failed_check": null,
+        "error": null
+      },
+      "updated": "2026-12-02T08:33:02Z",
+      "base_commit": "8b93aee45cd071b7583a8bf5440e5f6c012ffce3"
+    },
+    {
+      "id": "04-test-writer",
+      "file": "04-test-writer.md",
+      "assignee": "test-writer",
+      "status": "done",
+      "priority": 4,
+      "depends_on": [
+        "03-dev-app"
+      ],
+      "commits": [
+        "398f1120cc57a9f99661a4993b9742050408b6fb",
+        "600cc5880af7825ed254880a9f6d82a60bf53ec0"
+      ],
+      "execution_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "test-writer",
+        "subagent_type": "test-writer",
+        "readonly": false,
+        "status": "completed",
+        "summary": "Self-Check Report 04 test-writer: commit 398f112. Persistent tests DOS parser and CLI, numerical units and 1kg, real descending nodes, HP, partial and provenance, GUI including full file contents and saved screenshots. `tools\\test.cmd build\\astra-review` exit 0, CTest 10/10; git diff --check exit 0. Evidence in plan at 96 DPI, minimum 760x600 inspected. Other DPI and actual disk-full not verified. Confidence 8/10.",
+        "fallback_approved_by_user": false,
+        "approval_quote": null
+      },
+      "task_review": {
+        "required": true,
+        "attempts": 2,
+        "max_attempts": 3,
+        "verdict": "pass",
+        "open_blocker_count": 0,
+        "open_high_count": 0,
+        "summary": "PASS confidence 8/10 blockers 0 highs 0. Review 600cc58: numerical entropy, Gibbs, frozen Cp and CO2 comparisons between report/typed/JSON with unit scaling and negative control; DOS/CLI tests registered, 10/10 observed. Other DPI and real disk-full unverified.",
+        "date": "2026-12-02T09:29:02Z",
+        "subagent_evidence": {
+          "required": true,
+          "mode": "subagent",
+          "role": "task-reviewer",
+          "readonly": true,
+          "subagent_type": "task-reviewer",
+          "status": "completed",
+          "summary": "PASS confidence 8/10 blockers 0 highs 0. Review 600cc58: numerical entropy, Gibbs, frozen Cp and CO2 comparisons between report/typed/JSON with unit scaling and negative control; DOS/CLI tests registered, 10/10 observed. Other DPI and real disk-full unverified.",
+          "fallback_approved_by_user": false,
+          "approval_quote": null
+        }
+      },
+      "verification": {
+        "status": "pass",
+        "date": "2026-12-02T09:29:37Z",
+        "commit_range": "285ec599913df90271fcbf343cef022c37908cef..600cc5880af7825ed254880a9f6d82a60bf53ec0",
+        "profile": "package-local",
+        "checks": [
+          "test_unit: exit 0",
+          "build: exit 0",
+          "typecheck: N/A (not configured)",
+          "lint: N/A (not configured)"
+        ],
+        "deferred": [],
+        "failed_check": null,
+        "error": null
+      },
+      "updated": "2026-12-02T09:30:15Z",
+      "base_commit": "285ec599913df90271fcbf343cef022c37908cef"
+    },
+    {
+      "id": "05-docs",
+      "file": "05-docs.md",
+      "assignee": "docs",
+      "status": "done",
+      "priority": 5,
+      "depends_on": [
+        "04-test-writer"
+      ],
+      "commits": [
+        "fcd4ca298677c7ae9fd391e311bc8e46034bf984"
+      ],
+      "execution_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "docs",
+        "subagent_type": "docs",
+        "readonly": false,
+        "status": "completed",
+        "summary": "Self-Check docs commit fcd4ca2. README, CHANGELOG, guide, species-catalog and DOS-input updated; build and 18 CLI examples and local links exit 0. Two full tests 9/10 due to GUI foreground/focus failures; later executor run focus acquired but 9/10 native dialog did not close. Not claiming full test pass; investigate. Confidence documentation 8/10.",
+        "fallback_approved_by_user": false,
+        "approval_quote": null
+      },
+      "task_review": {
+        "required": true,
+        "attempts": 2,
+        "max_attempts": 3,
+        "verdict": "pass",
+        "open_blocker_count": 0,
+        "open_high_count": 0,
+        "summary": "PASS confidence 8/10 blockers 0 highs 0. Documentation conforms to GUI/DOS and scientific limitations; fresh full tools\\test.cmd exit 0, CTest 10/10. Prior focus and dialog close failures remain recorded; successful repeat does not prove root cause fixed.",
+        "date": "2026-12-02T09:48:50Z",
+        "subagent_evidence": {
+          "required": true,
+          "mode": "subagent",
+          "role": "task-reviewer",
+          "readonly": true,
+          "subagent_type": "task-reviewer",
+          "status": "completed",
+          "summary": "PASS confidence 8/10 blockers 0 highs 0. Documentation conforms to GUI/DOS and scientific limitations; fresh full tools\\test.cmd exit 0, CTest 10/10. Prior focus and dialog close failures remain recorded; successful repeat does not prove root cause fixed.",
+          "fallback_approved_by_user": false,
+          "approval_quote": null
+        }
+      },
+      "verification": {
+        "status": "pass",
+        "date": "2026-12-02T09:48:55Z",
+        "commit_range": "3364af9c1c2752a84a66292e6923b662f0a2528d..7363de768958a145e89d62c38dbef15136e21f75",
+        "profile": "docs-only",
+        "checks": [
+          "plan-artifacts: exit 0",
+          "test_unit: exit 0",
+          "lint: N/A (not configured)",
+          "typecheck: N/A (not configured)"
+        ],
+        "deferred": [
+          "build"
+        ],
+        "failed_check": null,
+        "error": null
+      },
+      "updated": "2026-12-02T09:49:34Z",
+      "base_commit": "3364af9c1c2752a84a66292e6923b662f0a2528d"
+    },
+    {
+      "id": "C1-01-test-writer",
+      "file": "C1-01-test-writer.md",
+      "assignee": "test-writer",
+      "status": "done",
+      "priority": 1,
+      "depends_on": [],
+      "cycle": "C1",
+      "commits": [
+        "cf8abae9477281ba182e65741549122f406f8c5c"
+      ],
+      "execution_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "test-writer",
+        "readonly": false,
+        "status": "completed",
+        "summary": "Self-Check Report C1 test-writer: commit cf8abae. Checked Windows foreground and focus with bounded wait and actionable diagnostics; distinct save-stage expected/actual. Build exit 0; tools\\test.cmd 8/8 exit 0; detailed GUI E2E exit 0 confirms foreground and control 1030 focus and native save dialogs; separate diagnostic harness positive/negative exit 0; git diff --check exit 0. Prior targeted run had foreground denial; cause of separate native-save failure remains unknown. Confidence 8/10."
+      },
+      "task_review": {
+        "required": true,
+        "attempts": 1,
+        "max_attempts": 3,
+        "verdict": "pass",
+        "open_blocker_count": 0,
+        "open_high_count": 0,
+        "summary": "PASS confidence 8/10, blockers 0 highs 0. Review 140ffec..cf8abae: bounded foreground check reports refusal, keyboard and native dialog coverage retained, save stages have expected/actual. Detailed GUI E2E confirms foreground and control 1030 focus. Full test 8/8. Earlier unrelated save failure cause remains unknown; rerun task 02 verify.",
+        "date": "2026-12-02T06:28:30Z",
+        "subagent_evidence": {
+          "required": true,
+          "mode": "subagent",
+          "role": "task-reviewer",
+          "readonly": true,
+          "status": "completed",
+          "summary": "PASS confidence 8/10, blockers 0 highs 0. Review 140ffec..cf8abae: bounded foreground check reports refusal, keyboard and native dialog coverage retained, save stages have expected/actual. Detailed GUI E2E confirms foreground and control 1030 focus. Full test 8/8. Earlier unrelated save failure cause remains unknown; rerun task 02 verify."
+        }
+      },
+      "verification": {
+        "status": "pass",
+        "date": "2026-12-02T06:28:51Z",
+        "commit_range": "140ffec386db1e6c79208c6092bf345119588909..cf8abae9477281ba182e65741549122f406f8c5c",
+        "profile": "package-local",
+        "checks": [
+          "test_unit: exit 0",
+          "build: exit 0",
+          "typecheck: N/A (not configured)",
+          "lint: N/A (not configured)"
+        ],
+        "deferred": [],
+        "failed_check": null,
+        "error": null
+      },
+      "updated": "2026-12-02T06:29:08Z",
+      "base_commit": "140ffec386db1e6c79208c6092bf345119588909"
+    },
+    {
+      "id": "C2-01-dev-app",
+      "file": "C2-01-dev-app.md",
+      "assignee": "dev-app",
+      "status": "done",
+      "priority": 1,
+      "depends_on": [],
+      "cycle": "C2",
+      "commits": [
+        "f5af9166867076ad4d498f825debae3d43348481"
+      ],
+      "execution_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "dev-app",
+        "readonly": false,
+        "status": "completed",
+        "summary": "Self-Check Report C2 dev-app: commit f5af916, unsupported fuel enthalpy provenance replaced by user_direct with explicit unknown source/temperature/phase/reference warnings. Real fuel_request→execute_single→solve_hp regression checks balance, enthalpy, provenance and warnings; old tag reproduced failure before fix. Build and targeted HP exit 0; full CTest 8/8 exit 0 including GUI. At 300 K initial case still explicitly fails convergence; 2500–3500 K fixture passes, not physical validation. Confidence 8/10."
+      },
+      "task_review": {
+        "required": true,
+        "attempts": 1,
+        "max_attempts": 3,
+        "verdict": "pass",
+        "open_blocker_count": 0,
+        "open_high_count": 0,
+        "summary": "PASS confidence 8/10 blockers 0 highs 0. Review bf447b1..f5af916: user_direct accepted and accurately reflects entered enthalpy, unknown-reference warning survives successful snapshot and report, actual fuel→HP regression checks conservation. MEDIUM: failing UI warning must be checked by task03 GUI E2E; existing new case provides coverage.",
+        "date": "2026-12-02T07:24:40Z",
+        "subagent_evidence": {
+          "required": true,
+          "mode": "subagent",
+          "role": "task-reviewer",
+          "readonly": true,
+          "status": "completed",
+          "summary": "PASS confidence 8/10 blockers 0 highs 0. Review bf447b1..f5af916: user_direct accepted and accurately reflects entered enthalpy, unknown-reference warning survives successful snapshot and report, actual fuel→HP regression checks conservation. MEDIUM: failing UI warning must be checked by task03 GUI E2E; existing new case provides coverage."
+        }
+      },
+      "verification": {
+        "status": "pass",
+        "date": "2026-12-02T07:59:18Z",
+        "commit_range": null,
+        "profile": "package-local",
+        "checks": [
+          "test_unit: exit 0",
+          "build: exit 0",
+          "typecheck: N/A (not configured)",
+          "lint: N/A (not configured)"
+        ],
+        "deferred": [],
+        "failed_check": null,
+        "error": null
+      },
+      "updated": "2026-12-02T08:00:05Z",
+      "base_commit": "bf447b1c09a6b8fd34187e12d9da6a6cfe13f27c"
+    },
+    {
+      "id": "C3-01-dev-app",
+      "file": "C3-01-dev-app.md",
+      "assignee": "dev-app",
+      "status": "done",
+      "priority": 1,
+      "depends_on": [],
+      "cycle": "C3",
+      "commits": [
+        "3630ffcd4038b012208075b48acf68de45dc33ce",
+        "1bac90b2628453de5cb2f54652a0c7681d23a966"
+      ],
+      "execution_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "dev-app",
+        "readonly": false,
+        "status": "completed",
+        "summary": "Self-Check C3 dev-app commit 3630ffc: readable report preserves imported NASA and material provenance and HP series warnings/residuals; fuel GUI JSON records original formula/mass/enthalpy/conditions/candidates. Build/test exit 0, CTest 10/10; prior failing provenance harness passes, field/interval comparisons pass; old CLI JSON byte-identical in two cases, diff --check exit 0. Previous intermittent native dialog failure cause unknown, other DPI and real disk-full unverified. Confidence 8/10."
+      },
+      "task_review": {
+        "required": true,
+        "attempts": 2,
+        "max_attempts": 3,
+        "verdict": "pass",
+        "open_blocker_count": 0,
+        "open_high_count": 0,
+        "summary": "PASS confidence 8/10 blockers 0 highs 0. Review 1bac90b: GUI fuel JSON result compared to actual CLI HP output for same inputs, including computed fields and species; entropy mutation detected by negative control. Other C3 criteria preserved; intermittent prior native dialog failure cause unknown.",
+        "date": "2026-12-02T10:36:00Z",
+        "subagent_evidence": {
+          "required": true,
+          "mode": "subagent",
+          "role": "task-reviewer",
+          "readonly": true,
+          "status": "completed",
+          "summary": "PASS confidence 8/10 blockers 0 highs 0. Review 1bac90b: GUI fuel JSON result compared to actual CLI HP output for same inputs, including computed fields and species; entropy mutation detected by negative control. Other C3 criteria preserved; intermittent prior native dialog failure cause unknown."
+        }
+      },
+      "verification": {
+        "status": "pass",
+        "date": "2026-12-02T10:36:12Z",
+        "commit_range": "2edb8a55af6e5f45d31114cbe869207a213e7ab4..1bac90b2628453de5cb2f54652a0c7681d23a966",
+        "profile": "package-local",
+        "checks": [
+          "test_unit: exit 0",
+          "build: exit 0",
+          "typecheck: N/A (not configured)",
+          "lint: N/A (not configured)"
+        ],
+        "deferred": [],
+        "failed_check": null,
+        "error": null
+      },
+      "updated": "2026-12-02T10:36:32Z",
+      "base_commit": "2edb8a55af6e5f45d31114cbe869207a213e7ab4"
+    },
+    {
+      "id": "C4-01-test-writer",
+      "file": "C4-01-test-writer.md",
+      "assignee": "test-writer",
+      "status": "done",
+      "priority": 1,
+      "depends_on": [],
+      "cycle": "C4",
+      "commits": [
+        "33b01adfec2403c711d76efabd3e1ecbdfccfd83",
+        "82871a764499c1e45c7ee3e19faf76ae209bb264"
+      ],
+      "execution_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "test-writer",
+        "readonly": false,
+        "status": "completed",
+        "summary": "Self-Check C4-01 test-writer commit 33b01ad: exclusive per-run test sandboxes, confirmed ownership, unregistered unexpected objects retained, GUI subprocess handles and all audited temp paths isolated. Build exit 0; full CTest 11/11; two concurrent actual DOS tests exit 0/0; sandbox unit tests collision, sentinel, exception before/after ownership, parallelism and retention diagnostics; diff --check exit 0. Old fixed TEMP files not accessed. Prior native dialog root cause unknown; malicious same-rights replacement not tested. Confidence 8/10."
+      },
+      "task_review": {
+        "required": true,
+        "attempts": 2,
+        "max_attempts": 3,
+        "verdict": "pass",
+        "open_blocker_count": 0,
+        "open_high_count": 0,
+        "summary": "PASS confidence 8/10 blockers 0 highs 0. Review 33b01ad and 82871a7: non-destructive first-save absence checks, exclusive test sandbox and owned cleanup, collisions and concurrency. Executor full test 11/11 exit 0. Real old system TEMP files not accessed. Prior dialog close root cause remains unknown.",
+        "date": "2026-12-02T11:15:35Z",
+        "subagent_evidence": {
+          "required": true,
+          "mode": "subagent",
+          "role": "task-reviewer",
+          "readonly": true,
+          "status": "completed",
+          "summary": "PASS confidence 8/10 blockers 0 highs 0. Review 33b01ad and 82871a7: non-destructive first-save absence checks, exclusive test sandbox and owned cleanup, collisions and concurrency. Executor full test 11/11 exit 0. Real old system TEMP files not accessed. Prior dialog close root cause remains unknown."
+        }
+      },
+      "verification": {
+        "status": "pass",
+        "date": "2026-12-02T11:15:45Z",
+        "commit_range": "9b9075920e3b1473093e5670ed956e8eba3894bc..82871a764499c1e45c7ee3e19faf76ae209bb264",
+        "profile": "package-local",
+        "checks": [
+          "test_unit: exit 0",
+          "build: exit 0",
+          "typecheck: N/A (not configured)",
+          "lint: N/A (not configured)"
+        ],
+        "deferred": [],
+        "failed_check": null,
+        "error": null
+      },
+      "updated": "2026-12-02T11:16:02Z",
+      "base_commit": "9b9075920e3b1473093e5670ed956e8eba3894bc"
+    },
+    {
+      "id": "C4-02-dev-app",
+      "file": "C4-02-dev-app.md",
+      "assignee": "dev-app",
+      "status": "done",
+      "priority": 2,
+      "depends_on": [
+        "C4-01-test-writer"
+      ],
+      "cycle": "C4",
+      "commits": [
+        "3b6500544f0d533b5fbdd33e870290d2c4a2b988"
+      ],
+      "execution_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "dev-app",
+        "readonly": false,
+        "status": "completed",
+        "summary": "Self-Check C4-02 dev-app commit 3b65005. DOS error column counts Unicode scalar values after decoding. Build exit 0; non-GUI CTest 10/10; ASCII/Cyrillic/supplementary/CRLF/tab/EOF/CP866 fixtures pass; original UTF8/CP866 case line 1 column 17 and negative old GUI/CLI controls reproduce defect. Valid JSON byte-identical in two cases. Full GUI E2E after fix not passed: Windows denied foreground while game active; prior native dialog failure cause remains unknown. Confidence 8/10."
+      },
+      "task_review": {
+        "required": true,
+        "attempts": 2,
+        "max_attempts": 3,
+        "verdict": "pass",
+        "open_blocker_count": 0,
+        "open_high_count": 0,
+        "summary": "PASS confidence 8/10 blockers 0 highs 0. Review commit 3b65005: Unicode codepoint columns after decoding, UTF-8/CP866, CRLF/tab/supplementary/EOF; fresh full test on HEAD 5a72a43 exit 0 CTest 11/11. Prior foreground refusal and unrelated native dialog close failure remain recorded; root cause of latter unknown, overall VG remains incomplete.",
+        "date": "2026-12-02T11:34:39Z",
+        "subagent_evidence": {
+          "required": true,
+          "mode": "subagent",
+          "role": "task-reviewer",
+          "readonly": true,
+          "status": "completed",
+          "summary": "PASS confidence 8/10 blockers 0 highs 0. Review commit 3b65005: Unicode codepoint columns after decoding, UTF-8/CP866, CRLF/tab/supplementary/EOF; fresh full test on HEAD 5a72a43 exit 0 CTest 11/11. Prior foreground refusal and unrelated native dialog close failure remain recorded; root cause of latter unknown, overall VG remains incomplete."
+        }
+      },
+      "verification": {
+        "status": "pass",
+        "date": "2026-12-02T11:34:47Z",
+        "commit_range": "1fa32ebcc0aa86fe86e7c6f5fb270165bfd55249..5a72a43dd75e763b340651bad026d2cef6cd61da",
+        "profile": "package-local",
+        "checks": [
+          "test_unit: exit 0",
+          "build: exit 0",
+          "typecheck: N/A (not configured)",
+          "lint: N/A (not configured)"
+        ],
+        "deferred": [],
+        "failed_check": null,
+        "error": null
+      },
+      "updated": "2026-12-02T11:35:08Z",
+      "base_commit": "1fa32ebcc0aa86fe86e7c6f5fb270165bfd55249"
+    }
+  ],
+  "gates": {
+    "verification": {
+      "status": "incomplete",
+      "commit": null,
+      "date": "2026-12-02T11:38:29Z",
+      "passed_scenarios": 0,
+      "failed_scenarios": 0,
+      "confidence": 8,
+      "subagent_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "readonly": true,
+        "role": "qa-engineer",
+        "subagent_type": "qa-engineer",
+        "status": "completed",
+        "summary": "INCOMPLETE confidence 8/10. Current product HEAD 3d0a225: C4-01/C4-02 completed; full CTest 11/11 including GUI, safety tests and Unicode regression pass; 3/3 instrumented GUI diagnostic runs passed without reproducing historic native dialog did not close. Root cause remains unknown; foreground denial separate. Flaky Test Protocol does not permit PASS from successful repeats without a known cause. Need identify dialog stage/state and root cause, fix if necessary, then repeat Verification Gate. Other DPI and actual disk-full remain unverified.",
+        "fallback_approved_by_user": false,
+        "approval_quote": null
+      }
+    },
+    "review": {
+      "status": "pending",
+      "date": null,
+      "reviewer": null,
+      "issues_found": 0,
+      "confidence": null,
+      "subagent_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "critique-reviewer",
+        "subagent_type": "critique-reviewer",
+        "readonly": true,
+        "status": "pending",
+        "summary": null,
+        "fallback_approved_by_user": false,
+        "approval_quote": null
+      }
+    },
+    "spec_merge": {
+      "status": "pending",
+      "date": null
+    },
+    "proposal_archive": {
+      "status": "not_applicable",
+      "date": null,
+      "proposal_path": null,
+      "new_proposal_path": null,
+      "implementation_scope": "not_applicable",
+      "link_update_status": "not_applicable",
+      "notes": null
+    },
+    "docker_runtime": {
+      "status": "not_applicable",
+      "date": null
+    },
+    "closure": {
+      "status": "not_applicable",
+      "date": null,
+      "squash_commit": null,
+      "tag": null,
+      "notes": null
+    },
+    "release_finalization": {
+      "status": "not_applicable",
+      "date": null,
+      "tag": null,
+      "manifest": null,
+      "notes": null
+    }
+  },
+  "metrics": {
+    "started_at": "2026-12-02T05:25:07Z",
+    "completed_at": null,
+    "fix_cycle_count": 4,
+    "total_commits": 0,
+    "verification_attempts": 2,
+    "review_attempts": 0,
+    "fix_cycle_overrides": [
+      {
+        "cycle": "C4",
+        "quote": "Разрешаю C4",
+        "date": "2026-12-02T10:50:56Z"
+      }
+    ]
+  }
+}
