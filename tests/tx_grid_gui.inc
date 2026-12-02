@@ -54,7 +54,8 @@
   // Use queued keyboard messages through IsDialogMessage: Tab, type phase, Tab,
   // activate Save with Space, cancel by Escape, then Tab to the plot.
   HWND start_key=GetDlgItem(win,1030),phase_key=GetDlgItem(win,1031),save_key=GetDlgItem(win,1033),plot_key=GetDlgItem(win,1032);
-  SetForegroundWindow(win);PostMessageW(start_key,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(5,5));PostMessageW(start_key,WM_LBUTTONUP,0,MAKELPARAM(5,5));await_focus(start_key);
+  activate_for_keyboard(win);PostMessageW(start_key,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(5,5));PostMessageW(start_key,WM_LBUTTONUP,0,MAKELPARAM(5,5));await_focus(start_key);
+  std::cout<<"GUI keyboard activation verified; foreground="<<GetForegroundWindow()<<" focused_control="<<GetDlgCtrlID(start_key)<<"\n";
   queue_key(start_key,VK_TAB);await_focus(phase_key);queue_key(phase_key,VK_END);
   for(int n=0;n<5;++n)PostMessageW(phase_key,WM_CHAR,VK_BACK,0);PostMessageW(phase_key,WM_CHAR,L'H',0);PostMessageW(phase_key,WM_CHAR,L'2',0);
   await_control_text(win,1031,L"H2");await_detail_contains(win,L"not a condensed phase");
@@ -62,7 +63,7 @@
   await_control_text(win,1031,L"C(gr)");await_detail_contains(win,L"index=0");grid_screenshot(win,L"keyboard-phase.bmp");
   queue_key(phase_key,VK_TAB);await_focus(save_key);grid_screenshot(win,L"keyboard-save.bmp");queue_key(save_key,VK_SPACE);HWND keyboard_dialog=await_dialog(pi.dwProcessId);
   DWORD dialog_thread=GetWindowThreadProcessId(keyboard_dialog,nullptr);GUITHREADINFO key_focus{sizeof(GUITHREADINFO)};require(GetGUIThreadInfo(dialog_thread,&key_focus)&&key_focus.hwndFocus,"Save dialog focus missing");
-  queue_key(key_focus.hwndFocus,VK_ESCAPE);await_dialog_closed(keyboard_dialog);await_detail_contains(win,L"\u0421\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u0438\u0435 \u043e\u0442\u043c\u0435\u043d\u0435\u043d\u043e");
+  queue_key(key_focus.hwndFocus,VK_ESCAPE);await_dialog_closed(keyboard_dialog);await_detail_contains(win,L"\u0421\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u0438\u0435 \u043e\u0442\u043c\u0435\u043d\u0435\u043d\u043e","keyboard cancel");
   await_focus(save_key);queue_key(save_key,VK_TAB);await_focus(plot_key);queue_key(plot_key,VK_RIGHT);await_detail_contains(win,L"index=1");grid_screenshot(win,L"keyboard-plot.bmp");
   HWND plot=GetDlgItem(win,1032);require(plot!=nullptr,"grid plot missing"); RECT plotrect{};GetClientRect(plot,&plotrect);
   const int mx=85+(plotrect.right-25-85)/2,my=plotrect.bottom-50;
@@ -104,22 +105,22 @@
   std::filesystem::remove(native_path);
   auto read_saved=[&]{std::ifstream in(native_path,std::ios::binary);return std::string(std::istreambuf_iterator<char>(in),{});};
   PostMessageW(GetDlgItem(win,1033),BM_CLICK,0,0);HWND dlg=await_dialog(pi.dwProcessId);set_dialog_filename(dlg,native_path.wstring());
-  PostMessageW(dlg,WM_COMMAND,IDOK,0);await_dialog_closed(dlg);await_detail_contains(win,L"JSON \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d");
+  PostMessageW(dlg,WM_COMMAND,IDOK,0);await_dialog_closed(dlg);await_detail_contains(win,L"JSON \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d","initial save");
   require(read_saved()==max_cli,"native UTF8 save differs from command payload");
   {std::ofstream stale(native_path,std::ios::binary|std::ios::trunc);stale<<"stale";}
   set_control(win,1034,L"pending overwrite");
   PostMessageW(GetDlgItem(win,1033),BM_CLICK,0,0);dlg=await_dialog(pi.dwProcessId);set_dialog_filename(dlg,native_path.wstring());
   PostMessageW(dlg,WM_COMMAND,IDOK,0);HWND confirm=await_dialog(pi.dwProcessId,dlg);
-  grid_screenshot(confirm,L"overwrite-confirm.bmp");DWORD thread=GetWindowThreadProcessId(confirm,nullptr);GUITHREADINFO gi{sizeof(GUITHREADINFO)};require(GetGUIThreadInfo(thread,&gi)!=0 && gi.hwndFocus,"overwrite focus missing");PostMessageW(gi.hwndFocus,WM_KEYDOWN,VK_LEFT,0);PostMessageW(gi.hwndFocus,WM_KEYUP,VK_LEFT,0);PostMessageW(gi.hwndFocus,WM_KEYDOWN,VK_RETURN,0);PostMessageW(gi.hwndFocus,WM_KEYUP,VK_RETURN,0);await_dialog_closed(confirm);await_dialog_closed(dlg);await_detail_contains(win,L"JSON \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d");
+  grid_screenshot(confirm,L"overwrite-confirm.bmp");DWORD thread=GetWindowThreadProcessId(confirm,nullptr);GUITHREADINFO gi{sizeof(GUITHREADINFO)};require(GetGUIThreadInfo(thread,&gi)!=0 && gi.hwndFocus,"overwrite focus missing");PostMessageW(gi.hwndFocus,WM_KEYDOWN,VK_LEFT,0);PostMessageW(gi.hwndFocus,WM_KEYUP,VK_LEFT,0);PostMessageW(gi.hwndFocus,WM_KEYDOWN,VK_RETURN,0);PostMessageW(gi.hwndFocus,WM_KEYUP,VK_RETURN,0);await_dialog_closed(confirm);await_dialog_closed(dlg);await_detail_contains(win,L"JSON \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d","overwrite");
   require(read_saved()==max_cli,"native overwrite did not preserve payload bytes");
   HANDLE locked=CreateFileW(native_path.c_str(),GENERIC_READ,0,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);require(locked!=INVALID_HANDLE_VALUE,"lock export target");
   set_control(win,1034,L"pending locked target");PostMessageW(GetDlgItem(win,1033),BM_CLICK,0,0);dlg=await_dialog(pi.dwProcessId);set_dialog_filename(dlg,native_path.wstring());
   PostMessageW(dlg,WM_COMMAND,IDOK,0);confirm=await_dialog(pi.dwProcessId,dlg);
   thread=GetWindowThreadProcessId(confirm,nullptr);gi={sizeof(GUITHREADINFO)};require(GetGUIThreadInfo(thread,&gi)!=0 && gi.hwndFocus,"overwrite focus missing");
   PostMessageW(gi.hwndFocus,WM_KEYDOWN,VK_LEFT,0);PostMessageW(gi.hwndFocus,WM_KEYUP,VK_LEFT,0);PostMessageW(gi.hwndFocus,WM_KEYDOWN,VK_RETURN,0);PostMessageW(gi.hwndFocus,WM_KEYUP,VK_RETURN,0);
-  await_dialog_closed(confirm);await_dialog_closed(dlg);await_detail_contains(win,L"\u041e\u0448\u0438\u0431\u043a\u0430 \u0437\u0430\u043f\u0438\u0441\u0438 JSON");
+  await_dialog_closed(confirm);await_dialog_closed(dlg);await_detail_contains(win,L"\u041e\u0448\u0438\u0431\u043a\u0430 \u0437\u0430\u043f\u0438\u0441\u0438 JSON","locked target");
   require(read_control(win,1005)==max_gui,"export failure destroyed result");CloseHandle(locked);grid_screenshot(win,L"save-error.bmp");
-  PostMessageW(GetDlgItem(win,1033),BM_CLICK,0,0);dlg=await_dialog(pi.dwProcessId);PostMessageW(dlg,WM_CLOSE,0,0);await_dialog_closed(dlg);await_detail_contains(win,L"\u0421\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u0438\u0435 \u043e\u0442\u043c\u0435\u043d\u0435\u043d\u043e");
+  PostMessageW(GetDlgItem(win,1033),BM_CLICK,0,0);dlg=await_dialog(pi.dwProcessId);PostMessageW(dlg,WM_CLOSE,0,0);await_dialog_closed(dlg);await_detail_contains(win,L"\u0421\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u0438\u0435 \u043e\u0442\u043c\u0435\u043d\u0435\u043d\u043e","native cancel");
   require(read_saved()==max_cli,"cancel changed exported JSON");grid_screenshot(win,L"save-cancel.bmp");std::filesystem::remove(native_path);
   // Dense map still exposes individual overlapping nodes via keyboard and an on-plot warning.
   set_control(win,1006,L"H2,C(gr)");set_control(win,1031,L"C(gr)");SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);
