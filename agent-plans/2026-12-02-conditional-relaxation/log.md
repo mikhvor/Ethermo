@@ -25,6 +25,7 @@
 [2026-12-02 01:24] mc-plan: task-review 03-test-writer: pass (attempt 3, blockers 0, highs 0)
 [2026-12-02 01:24] mc-plan: verify-task 03-test-writer: pass (package-local; test_unit 0, build 0)
 [2026-12-02 01:24] mc-plan: task-complete 03-test-writer (1d136033, b29c623d, 21f6de8a)
+[2026-12-02 01:24] mc-plan: task-start 04-docs
 
 ## Deviations
 
