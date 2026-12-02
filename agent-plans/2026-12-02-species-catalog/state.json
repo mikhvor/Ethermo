@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-species-catalog",
   "base_branch": "master",
   "created": "2026-12-02T03:06:41Z",
-  "updated": "2026-12-02T04:20:24Z",
+  "updated": "2026-12-02T04:23:00Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -324,11 +324,95 @@
       },
       "updated": "2026-12-02T04:14:41Z",
       "base_commit": "937c1a955e181bfade611aa03dd095f58756537d"
+    },
+    {
+      "id": "C1-01-dev-app",
+      "file": "C1-01-dev-app.md",
+      "assignee": "dev-app",
+      "status": "pending",
+      "priority": 1,
+      "depends_on": [],
+      "cycle": "C1",
+      "commits": [],
+      "execution_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "dev-app",
+        "readonly": false,
+        "status": "pending",
+        "summary": null
+      },
+      "task_review": {
+        "required": true,
+        "attempts": 0,
+        "max_attempts": 3,
+        "verdict": "pending",
+        "open_blocker_count": 0,
+        "open_high_count": 0,
+        "summary": null,
+        "date": null,
+        "subagent_evidence": {
+          "required": true,
+          "mode": "subagent",
+          "role": "task-reviewer",
+          "readonly": true,
+          "status": "pending",
+          "summary": null
+        }
+      },
+      "verification": {
+        "status": "pending",
+        "date": null
+      },
+      "updated": null
+    },
+    {
+      "id": "C1-02-test-writer",
+      "file": "C1-02-test-writer.md",
+      "assignee": "test-writer",
+      "status": "pending",
+      "priority": 2,
+      "depends_on": [
+        "C1-01-dev-app"
+      ],
+      "cycle": "C1",
+      "commits": [],
+      "execution_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "test-writer",
+        "readonly": false,
+        "status": "pending",
+        "summary": null
+      },
+      "task_review": {
+        "required": true,
+        "attempts": 0,
+        "max_attempts": 3,
+        "verdict": "pending",
+        "open_blocker_count": 0,
+        "open_high_count": 0,
+        "summary": null,
+        "date": null,
+        "subagent_evidence": {
+          "required": true,
+          "mode": "subagent",
+          "role": "task-reviewer",
+          "readonly": true,
+          "status": "pending",
+          "summary": null
+        }
+      },
+      "verification": {
+        "status": "pending",
+        "date": null
+      },
+      "updated": null
     }
   ],
   "gates": {
     "verification": {
-      "status": "pass",
+      "status": "incomplete",
       "commit": "c93f8d8b0b53e344dc71134d605201c025b4ea5a",
       "date": "2026-12-02T04:16:45Z",
       "passed_scenarios": 0,
@@ -399,7 +483,7 @@
   "metrics": {
     "started_at": "2026-12-02T03:19:10Z",
     "completed_at": null,
-    "fix_cycle_count": 0,
+    "fix_cycle_count": 1,
     "total_commits": 0,
     "verification_attempts": 1,
     "review_attempts": 1
