@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-species-catalog",
   "base_branch": "master",
   "created": "2026-12-02T03:06:41Z",
-  "updated": "2026-12-02T03:40:36Z",
+  "updated": "2026-12-02T03:54:59Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -209,8 +209,8 @@
         "role": "test-writer",
         "subagent_type": "test-writer",
         "readonly": false,
-        "status": "pending",
-        "summary": null,
+        "status": "completed",
+        "summary": "catalog_tests completed 34ec9ab,23e1e28,46a7453; build 0, CTest 8/8; real Unicode CreateProcessW/native open, 64-record preview, parser boundaries, junction, TP/HP. Review keyboard and JSON coverage pending.",
         "fallback_approved_by_user": false,
         "approval_quote": null
       },
@@ -239,7 +239,7 @@
         "status": "pending",
         "date": null
       },
-      "updated": "2026-12-02T03:40:36Z",
+      "updated": "2026-12-02T03:54:59Z",
       "base_commit": "9554657754ba256f6e31cc8d90db1943925fc72e"
     },
     {
