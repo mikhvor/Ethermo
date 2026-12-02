@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-conditional-relaxation",
   "base_branch": "master",
   "created": "2026-12-02T00:35:40Z",
-  "updated": "2026-12-02T01:33:59Z",
+  "updated": "2026-12-02T01:36:21Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -358,8 +358,10 @@
       }
     },
     "spec_merge": {
-      "status": "pending",
-      "date": null
+      "status": "pass",
+      "date": "2026-12-02T01:36:21Z",
+      "confidence": 9,
+      "notes": "Spec merged in docs/specs/tp-equilibrium/spec.md; independent delta audit PASS 9/10; conditional coordinate and local accuracy limitations explicit."
     },
     "proposal_archive": {
       "status": "not_applicable",

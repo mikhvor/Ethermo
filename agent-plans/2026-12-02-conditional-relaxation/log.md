@@ -33,6 +33,7 @@
 [2026-12-02 01:31] mc-plan: verification gate pass (176c48b7)
 [2026-12-02 01:33] mc-plan: review gate pass
 [2026-12-02 01:33] mc-plan: close 2026-12-02-conditional-relaxation
+[2026-12-02 01:36] mc-plan: spec_merge gate pass
 
 ## Deviations
 
