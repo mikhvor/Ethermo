@@ -54,3 +54,14 @@ void await_detail_contains(HWND win,const wchar_t* expected) {
  while(std::chrono::steady_clock::now()<until){if(read_control(win,1034).find(expected)!=std::wstring::npos)return;SwitchToThread();}
  throw std::runtime_error("native save status missing");
 }
+void await_focus(HWND target) {
+ const DWORD thread=GetWindowThreadProcessId(target,nullptr);const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+ while(std::chrono::steady_clock::now()<until){GUITHREADINFO info{sizeof(info)};if(GetGUIThreadInfo(thread,&info)&&info.hwndFocus==target)return;SwitchToThread();}
+ throw std::runtime_error("keyboard focus did not reach expected control");
+}
+void queue_key(HWND target,WPARAM key) {PostMessageW(target,WM_KEYDOWN,key,0);PostMessageW(target,WM_KEYUP,key,0);}
+void await_control_text(HWND win,int id,const wchar_t* expected) {
+ const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+ while(std::chrono::steady_clock::now()<until){if(read_control(win,id)==expected)return;SwitchToThread();}
+ throw std::runtime_error("keyboard input did not reach expected text");
+}

@@ -29,8 +29,35 @@
   const auto& prov=g.at("thermodynamic_data").object;
   require(prov.size()==4&&prov.at("kind").text=="NASA9_pinned"&&prov.at("revision").text=="2f79a647e85737742fb08a127da00d1ea1d069da"&&prov.at("upstream_sha256").text=="fa7746572952d74e249e818a82a35c113829742fb421a308e167185528884363"&&prov.at("standard_pressure_Pa").number==100000,"grid provenance");
   require(g.at("temperature_axis_K").array.size()==3&&g.at("x_axis").array.size()==3&&g.at("points").array.size()==9,"grid axes/points");
-  for(size_t i=0;i<9;++i){const auto& p=g.at("points").array[i].object;bool ok=(i==0||i>=3);require(p.at("index").number==i&&p.at("t_index").number==i/3&&p.at("x_index").number==i%3&&p.at("temperature_K").number==250+50*(i/3)&&p.at("x").number==0.5*(i%3),"grid index or coordinates");require(p.at("status").text==(ok?"ok":"error"),"grid point status");require(p.at("element_moles").object.size()==4,"grid CHON schema");if(ok) require(p.size()==11&&p.at("result").type=='o'&&p.at("gas_species").type=='a'&&p.at("phases").type=='a',"ok node schema");else require(p.size()==8&&p.at("error").type=='s'&&p.count("result")==0&&p.count("phases")==0,"error node schema");}
+  for(size_t i=0;i<9;++i) {
+    const auto& node=g.at("points").array[i];require(node.type=='o',"point object type");const auto& p=node.object;bool ok=(i==0||i>=3);
+    for(auto key:{"index","t_index","x_index","temperature_K","x"})require(p.at(key).type=='d',"point coordinate numeric type");
+    require(p.at("index").number==i&&p.at("t_index").number==i/3&&p.at("x_index").number==i%3&&p.at("temperature_K").number==250+50*(i/3)&&p.at("x").number==0.5*(i%3),"grid index or coordinates");
+    require(p.at("status").type=='s'&&p.at("status").text==(ok?"ok":"error"),"grid point status");
+    require(p.at("element_moles").type=='o',"grid CHON object");const auto& atoms=p.at("element_moles").object;require(atoms.size()==4,"grid CHON key count");
+    const double x=0.5*(i%3);for(const auto& expected:std::vector<std::pair<std::string,double>>{{"C",x},{"H",4*x},{"O",2*(1-x)},{"N",0}}){require(atoms.at(expected.first).type=='d'&&atoms.at(expected.first).number==expected.second,"grid CHON named numeric value");}
+    if(ok) {
+      require(p.size()==11&&p.at("result").type=='o'&&p.at("gas_total_mol").type=='d'&&p.at("gas_total_mol").number>=0&&p.at("gas_species").type=='a'&&p.at("phases").type=='a',"ok node schema");
+      require(p.at("result").object.size()==tp_current.object.size(),"TP result exact key count");for(const auto& entry:tp_current.object){require(p.at("result").object.count(entry.first)==1&&p.at("result").object.at(entry.first).type==entry.second.type,"TP result key/type");}
+      require(!p.at("gas_species").array.empty()&&p.at("phases").array.size()==1,"gas and phase entries missing");
+      for(const auto& gas:p.at("gas_species").array){require(gas.type=='o'&&gas.object.size()==3&&gas.object.at("name").type=='s'&&!gas.object.at("name").text.empty()&&gas.object.at("phase").type=='s'&&gas.object.at("phase").text=="gas"&&gas.object.at("amount_mol").type=='d'&&gas.object.at("amount_mol").number>=0,"gas species schema/value");}
+      for(const auto& phase:p.at("phases").array){require(phase.type=='o'&&phase.object.size()==4&&phase.object.at("name").type=='s'&&phase.object.at("name").text=="C(gr)"&&phase.object.at("phase").type=='s'&&phase.object.at("phase").text=="condensed"&&phase.object.at("amount_mol").type=='d'&&phase.object.at("amount_mol").number>=0&&phase.object.at("presence").type=='s',"condensed phase schema/value");const auto& status=phase.object.at("presence").text;require(status=="present"||status=="below_threshold"||status=="excluded_zero_balance","phase presence value");}
+    } else require(p.size()==8&&p.at("error").type=='s'&&!p.at("error").text.empty()&&p.count("result")==0&&p.count("phases")==0&&p.count("gas_total_mol")==0,"error node schema");
+  }
   grid_screenshot(win,L"partial.bmp");
+  // Use queued keyboard messages through IsDialogMessage: Tab, type phase, Tab,
+  // activate Save with Space, cancel by Escape, then Tab to the plot.
+  HWND start_key=GetDlgItem(win,1030),phase_key=GetDlgItem(win,1031),save_key=GetDlgItem(win,1033),plot_key=GetDlgItem(win,1032);
+  SetForegroundWindow(win);PostMessageW(start_key,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(5,5));PostMessageW(start_key,WM_LBUTTONUP,0,MAKELPARAM(5,5));await_focus(start_key);
+  queue_key(start_key,VK_TAB);await_focus(phase_key);queue_key(phase_key,VK_END);
+  for(int n=0;n<5;++n)PostMessageW(phase_key,WM_CHAR,VK_BACK,0);PostMessageW(phase_key,WM_CHAR,L'H',0);PostMessageW(phase_key,WM_CHAR,L'2',0);
+  await_control_text(win,1031,L"H2");await_detail_contains(win,L"not a condensed phase");
+  for(int n=0;n<2;++n)PostMessageW(phase_key,WM_CHAR,VK_BACK,0);for(wchar_t c:std::wstring(L"C(gr)"))PostMessageW(phase_key,WM_CHAR,c,0);
+  await_control_text(win,1031,L"C(gr)");await_detail_contains(win,L"index=0");grid_screenshot(win,L"keyboard-phase.bmp");
+  queue_key(phase_key,VK_TAB);await_focus(save_key);grid_screenshot(win,L"keyboard-save.bmp");queue_key(save_key,VK_SPACE);HWND keyboard_dialog=await_dialog(pi.dwProcessId);
+  DWORD dialog_thread=GetWindowThreadProcessId(keyboard_dialog,nullptr);GUITHREADINFO key_focus{sizeof(GUITHREADINFO)};require(GetGUIThreadInfo(dialog_thread,&key_focus)&&key_focus.hwndFocus,"Save dialog focus missing");
+  queue_key(key_focus.hwndFocus,VK_ESCAPE);await_dialog_closed(keyboard_dialog);await_detail_contains(win,L"\u0421\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u0438\u0435 \u043e\u0442\u043c\u0435\u043d\u0435\u043d\u043e");
+  await_focus(save_key);queue_key(save_key,VK_TAB);await_focus(plot_key);queue_key(plot_key,VK_RIGHT);await_detail_contains(win,L"index=1");grid_screenshot(win,L"keyboard-plot.bmp");
   HWND plot=GetDlgItem(win,1032);require(plot!=nullptr,"grid plot missing"); RECT plotrect{};GetClientRect(plot,&plotrect);
   const int mx=85+(plotrect.right-25-85)/2,my=plotrect.bottom-50;
   SendMessageW(plot,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(mx,my));
@@ -107,5 +134,14 @@
   SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);require(read_control(win,1005).find(L"\"tp_result\"")!=std::wstring::npos,"HP not restored after grid");
   SendMessageW(GetDlgItem(win,1007),BM_SETCHECK,BST_UNCHECKED,0);set_control(win,1001,L"2500");set_control(win,1002,L"100000");set_control(win,1023,L"0.1");set_control(win,1024,L"H2=0.9\r\nH=0.2");set_control(win,1025,L"H2=1\r\nH=1");set_control(win,1026,L"2");set_control(win,1027,L"");SendMessageW(GetDlgItem(win,1022),CB_SETCURSEL,1,0);
   SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);require(read_control(win,1005).find(L"\"trajectory\"")!=std::wstring::npos,"relaxation not restored after grid");SendMessageW(GetDlgItem(win,1022),CB_SETCURSEL,0,0);
+  const auto error_path=std::filesystem::temp_directory_path()/(L"ethermo-grid-stderr-"+std::to_wstring(GetCurrentProcessId())+L".txt");
+  for(const wchar_t* overflowing:{L"--map-count 18446744073709551616",L"--grid-t-count 18446744073709551616"}) {
+    std::wstring args=L"--binary-grid --map-a 0,2,0,0 --map-b 0,2,0,0 --map-x-start 0 --map-x-end 1 --grid-t-start 300 --grid-t-end 350 --pressure-pa 100000 --phase-threshold-mol 0 --candidates H2 ";
+    args+=std::wstring(overflowing).find(L"--map-count")==0?L"--grid-t-count 2 ":L"--map-count 2 ";args+=overflowing;
+    auto command=L"\"\""+std::wstring(argv[2])+L"\" "+args+L" 2>\""+error_path.wstring()+L"\"\"";
+    FILE* process=_wpopen(command.c_str(),L"r");require(process!=nullptr,"overflow CLI launch");std::string stdout_text;while(fgets(buf,sizeof buf,process))stdout_text+=buf;const int code=_pclose(process);
+    std::ifstream err(error_path,std::ios::binary);const std::string stderr_text(std::istreambuf_iterator<char>(err),{});
+    require(code==2&&stdout_text.empty()&&stderr_text.find("Error: Invalid grid count")!=std::string::npos,"overflow CLI must fail with specific stderr and no JSON");err.close();std::filesystem::remove(error_path);
+  }
   const wchar_t* bad_grid[]={L" --temperature 300",L" --binary-map",L" --transport strict",L" --relax",L" --species H2=1",L" --element H=1",L" --mass H2=1",L" --enthalpy-j 0",L" --series-axis tp-temperature",L" --grid-t-count 3"};
   for(auto extra:bad_grid)require(grid_cli(grid_base+L" --grid-t-start 300 --grid-t-end 350 --grid-t-count 2"+extra,2).empty(),"invalid grid produced JSON");
