@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-astra-interface",
   "base_branch": "codex/release-0.1.0",
   "created": "2026-12-02T05:12:51Z",
-  "updated": "2026-12-02T09:44:34Z",
+  "updated": "2026-12-02T09:49:34Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -324,12 +324,14 @@
       "id": "05-docs",
       "file": "05-docs.md",
       "assignee": "docs",
-      "status": "in_progress",
+      "status": "done",
       "priority": 5,
       "depends_on": [
         "04-test-writer"
       ],
-      "commits": [],
+      "commits": [
+        "fcd4ca298677c7ae9fd391e311bc8e46034bf984"
+      ],
       "execution_evidence": {
         "required": true,
         "mode": "subagent",
@@ -343,13 +345,13 @@
       },
       "task_review": {
         "required": true,
-        "attempts": 1,
+        "attempts": 2,
         "max_attempts": 3,
-        "verdict": "blocked",
+        "verdict": "pass",
         "open_blocker_count": 0,
         "open_high_count": 0,
-        "summary": "BLOCKED confidence 9/10 blockers 0 highs 0. Documentation semantics, DOS grammar, units, encodings, GUI and provenance/limitations consistent with code; required full suite not yet passed during 05 (three 9/10 GUI failures). GUI focus and native dialog reasons tracked separately. Evidence screenshot files currently untracked and must be explicitly committed with plan.",
-        "date": "2026-12-02T09:44:34Z",
+        "summary": "PASS confidence 8/10 blockers 0 highs 0. Documentation conforms to GUI/DOS and scientific limitations; fresh full tools\\test.cmd exit 0, CTest 10/10. Prior focus and dialog close failures remain recorded; successful repeat does not prove root cause fixed.",
+        "date": "2026-12-02T09:48:50Z",
         "subagent_evidence": {
           "required": true,
           "mode": "subagent",
@@ -357,16 +359,29 @@
           "readonly": true,
           "subagent_type": "task-reviewer",
           "status": "completed",
-          "summary": "BLOCKED confidence 9/10 blockers 0 highs 0. Documentation semantics, DOS grammar, units, encodings, GUI and provenance/limitations consistent with code; required full suite not yet passed during 05 (three 9/10 GUI failures). GUI focus and native dialog reasons tracked separately. Evidence screenshot files currently untracked and must be explicitly committed with plan.",
+          "summary": "PASS confidence 8/10 blockers 0 highs 0. Documentation conforms to GUI/DOS and scientific limitations; fresh full tools\\test.cmd exit 0, CTest 10/10. Prior focus and dialog close failures remain recorded; successful repeat does not prove root cause fixed.",
           "fallback_approved_by_user": false,
           "approval_quote": null
         }
       },
       "verification": {
-        "status": "pending",
-        "date": null
+        "status": "pass",
+        "date": "2026-12-02T09:48:55Z",
+        "commit_range": "3364af9c1c2752a84a66292e6923b662f0a2528d..7363de768958a145e89d62c38dbef15136e21f75",
+        "profile": "docs-only",
+        "checks": [
+          "plan-artifacts: exit 0",
+          "test_unit: exit 0",
+          "lint: N/A (not configured)",
+          "typecheck: N/A (not configured)"
+        ],
+        "deferred": [
+          "build"
+        ],
+        "failed_check": null,
+        "error": null
       },
-      "updated": "2026-12-02T09:44:34Z",
+      "updated": "2026-12-02T09:49:34Z",
       "base_commit": "3364af9c1c2752a84a66292e6923b662f0a2528d"
     },
     {
