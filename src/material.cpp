@@ -1,7 +1,9 @@
 #include "thermo.hpp"
+#include "material.hpp"
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <utility>
 
 namespace ethermo {
 namespace {
@@ -27,6 +29,37 @@ void add(MassResult& out,const Material& m,double kg,bool use) {
     for (int i=0;i<4;i++) { out.element_moles[i]+=mol*m.atoms[i]; if(!std::isfinite(out.element_moles[i])) throw std::runtime_error("Mass balance overflow"); }
     if(use) { if(!m.has_h) throw std::runtime_error("User enthalpy unavailable for " + std::string(m.name)); out.enthalpy_J+=kg*m.h*1000; if(!std::isfinite(out.enthalpy_J)) throw std::runtime_error("Enthalpy overflow"); }
 }
+}
+const std::vector<MaterialCatalogEntry>& material_catalog() {
+    static const std::vector<MaterialCatalogEntry> catalog = [] {
+        std::vector<MaterialCatalogEntry> out;
+        for (const auto& m : materials) {
+            MaterialCatalogEntry entry{};
+            entry.id = m.name;
+            entry.mixture = false;
+            entry.atoms = m.atoms;
+            if (m.has_h) {
+                entry.enthalpy_kJ_kg = m.h;
+                const std::string id(m.name);
+                entry.enthalpy_phase = (id == "O2" || id == "H2" || id == "CH4")
+                    ? "liquid" : "unknown";
+            }
+            entry.phase = "unknown";
+            entry.source = "User-supplied or stoichiometric composition; user-supplied enthalpy where present; unverified";
+            entry.license = "unknown";
+            out.push_back(std::move(entry));
+        }
+        MaterialCatalogEntry mix{};
+        mix.id = "HNO3_70_N2O4_30";
+        mix.mixture = true;
+        mix.components = {{"HNO3", 0.7}, {"N2O4", 0.3}};
+        mix.phase = "unknown";
+        mix.source = "User-supplied mass mixture; unverified";
+        mix.license = "unknown";
+        out.push_back(std::move(mix));
+        return out;
+    }();
+    return catalog;
 }
 MassResult mass_input(const std::vector<MassInput>& masses,bool use,bool acid) {
     if (masses.empty()) throw std::runtime_error("Mass input is empty");
