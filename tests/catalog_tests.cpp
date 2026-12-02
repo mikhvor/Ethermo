@@ -50,6 +50,23 @@ int main(){try{
  auto later_invalid=file(block("FIRST")+replace_once(block("SECOND"),"charge=0","charge=1"));try{(void)catalog_test::parse_snapshot(later_invalid);throw std::runtime_error("late block accepted");}catch(const CatalogError& e){check(e.id=="SECOND"&&e.line.has_value(),"late invalid block id");}auto recovered=catalog_test::parse_snapshot(file(block("THIRD")));check(recovered.imports().size()==1&&recovered.imports()[0].id=="THIRD","no stale partial record");
  auto junction_root=std::filesystem::temp_directory_path()/std::filesystem::path(L"ethermo_junction_"+std::to_wstring(GetCurrentProcessId()));auto target=junction_root/L"target";auto link=junction_root/L"link";std::filesystem::create_directories(target);std::wstring mk=L"cmd.exe /c mklink /J \""+link.wstring()+L"\" \""+target.wstring()+L"\" >nul";int junction_result=_wsystem(mk.c_str());if(junction_result==0){catalog_test::reset_open_count();reject([&]{(void)catalog_test::capture(link/L".."/L"file.txt");},"junction parent rejected");check(catalog_test::open_count()==0,"junction opened");check(RemoveDirectoryW(link.c_str())!=0,"remove junction");}else std::cout<<"NOT VERIFIED: parent junction creation unavailable\n";std::filesystem::remove(target);std::filesystem::remove(junction_root);
  auto path=std::filesystem::temp_directory_path()/std::filesystem::path(L"ethermo_catalog_\x0422\x0435\x0441\x0442_\U0001f9ea.txt");{std::ofstream out(path,std::ios::binary);out<<bytes;}auto captured=catalog_test::capture(path);{std::ofstream out(path,std::ios::binary|std::ios::trunc);out<<b2;}check(catalog_test::parse_snapshot(captured).imports().size()==1&&import_catalog(path).imports().size()==2,"snapshot mutation");std::filesystem::remove(path);
+ // Test-only guard prevents CreateFileW even if reserved-name rejection regresses.
+ const auto control_path=std::filesystem::temp_directory_path()/(L"COM¹_like_Тест_\U0001f9ea_"+std::to_wstring(GetCurrentProcessId())+L".txt");
+ {std::ofstream out(control_path,std::ios::binary);out<<bytes;check(bool(out),"guard control fixture");}
+ catalog_test::set_pre_open_guard(true);catalog_test::reset_open_count();bool guard_rejected=false;
+ try{(void)catalog_test::capture(control_path);}catch(const CatalogError& e){guard_rejected=true;check(!e.line&&std::string(e.what())=="Test pre-open guard","positive guard diagnostic");}
+ check(guard_rejected&&catalog_test::open_count()==1,"guard did not intercept valid file");
+ const std::vector<std::wstring> prefixes={L"COM",L"cOm",L"LPT",L"lPt"};
+ const std::vector<wchar_t> superscripts={L'\u00b9',L'\u00b2',L'\u00b3'};
+ const std::vector<std::wstring> tails={L"",L".txt",L".",L" ",L"  .txt",L"..."};
+ for(const auto& prefix:prefixes)for(wchar_t number:superscripts)for(const auto& tail:tails)for(bool parent:{false,true}){
+     const auto reserved=std::filesystem::temp_directory_path()/(prefix+number+tail);
+     const auto candidate=parent?reserved/L"child.txt":reserved;catalog_test::reset_open_count();bool device_rejected=false;
+     try{(void)catalog_test::capture(candidate);}catch(const CatalogError& e){device_rejected=true;check(!e.line&&std::string(e.what())=="Device names are unsupported","reserved name wrong error or reached guard");}
+     check(device_rejected&&catalog_test::open_count()==0,"reserved device attempted open or was accepted");
+ }
+ catalog_test::set_pre_open_guard(false);catalog_test::reset_open_count();const auto guarded_snapshot=import_catalog(control_path);
+ check(catalog_test::open_count()==1&&guarded_snapshot.imports().size()==1&&guarded_snapshot.imports()[0].id=="TEST_H2","ordinary similar Unicode filename did not import");std::filesystem::remove(control_path);
  catalog_test::reset_open_count();try{(void)catalog_test::capture(std::filesystem::temp_directory_path());throw std::runtime_error("directory accepted");}catch(const CatalogError& e){check(!e.line,"directory diagnostic line null");}check(catalog_test::open_count()<=1,"directory opens at most once");
  catalog_test::reset_open_count();reject([&]{(void)catalog_test::capture(std::filesystem::current_path()/L"NUL");},"reserved device");check(catalog_test::open_count()==0,"reserved device opened");
  wchar_t drives[512]{}; DWORD drive_chars=GetLogicalDriveStringsW(512,drives);bool remote=false; if(drive_chars>0&&drive_chars<512){for(const wchar_t* d=drives;*d;d+=wcslen(d)+1){if(GetDriveTypeW(d)==DRIVE_REMOTE){remote=true;catalog_test::reset_open_count();reject([&]{(void)catalog_test::capture(std::filesystem::path(d)/L"catalog.inp");},"remote volume");check(catalog_test::open_count()==0,"remote volume opened");}}}if(!remote)std::cout<<"NOT VERIFIED: mapped network volume unavailable\n";
