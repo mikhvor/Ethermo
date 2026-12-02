@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-species-catalog",
   "base_branch": "master",
   "created": "2026-12-02T03:06:41Z",
-  "updated": "2026-12-02T04:23:40Z",
+  "updated": "2026-12-02T04:26:17Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -339,8 +339,8 @@
         "mode": "subagent",
         "role": "dev-app",
         "readonly": false,
-        "status": "pending",
-        "summary": null
+        "status": "completed",
+        "summary": "catalog_core completed dbdd531; build 0, CTest 8/8; guarded device variants denied before opening; ordinary Unicode file reached guard then imported after disabling. No device opened."
       },
       "task_review": {
         "required": true,
@@ -364,7 +364,7 @@
         "status": "pending",
         "date": null
       },
-      "updated": "2026-12-02T04:23:40Z",
+      "updated": "2026-12-02T04:26:17Z",
       "base_commit": "1d24d043fc180ff18a0da77acd9868305d8e1cf1"
     },
     {
