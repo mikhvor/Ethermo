@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-astra-interface",
   "base_branch": "codex/release-0.1.0",
   "created": "2026-12-02T05:12:51Z",
-  "updated": "2026-12-02T11:23:19Z",
+  "updated": "2026-12-02T11:35:08Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -610,13 +610,15 @@
       "id": "C4-02-dev-app",
       "file": "C4-02-dev-app.md",
       "assignee": "dev-app",
-      "status": "in_progress",
+      "status": "done",
       "priority": 2,
       "depends_on": [
         "C4-01-test-writer"
       ],
       "cycle": "C4",
-      "commits": [],
+      "commits": [
+        "3b6500544f0d533b5fbdd33e870290d2c4a2b988"
+      ],
       "execution_evidence": {
         "required": true,
         "mode": "subagent",
@@ -627,27 +629,38 @@
       },
       "task_review": {
         "required": true,
-        "attempts": 1,
+        "attempts": 2,
         "max_attempts": 3,
-        "verdict": "blocked",
+        "verdict": "pass",
         "open_blocker_count": 0,
         "open_high_count": 0,
-        "summary": "BLOCKED confidence 8/10 blockers 0 highs 0. Read-only review 3b65005 found no significant defect: scalar columns after validated UTF8 and CP866, supplementary, CRLF/tab/EOF covered; successful CLI JSON unchanged in two cases. Required full GUI E2E did not pass because Windows refused foreground with active game. Prior native dialog failure cause remains unknown; rerun only on available desktop.",
-        "date": "2026-12-02T11:23:19Z",
+        "summary": "PASS confidence 8/10 blockers 0 highs 0. Review commit 3b65005: Unicode codepoint columns after decoding, UTF-8/CP866, CRLF/tab/supplementary/EOF; fresh full test on HEAD 5a72a43 exit 0 CTest 11/11. Prior foreground refusal and unrelated native dialog close failure remain recorded; root cause of latter unknown, overall VG remains incomplete.",
+        "date": "2026-12-02T11:34:39Z",
         "subagent_evidence": {
           "required": true,
           "mode": "subagent",
           "role": "task-reviewer",
           "readonly": true,
           "status": "completed",
-          "summary": "BLOCKED confidence 8/10 blockers 0 highs 0. Read-only review 3b65005 found no significant defect: scalar columns after validated UTF8 and CP866, supplementary, CRLF/tab/EOF covered; successful CLI JSON unchanged in two cases. Required full GUI E2E did not pass because Windows refused foreground with active game. Prior native dialog failure cause remains unknown; rerun only on available desktop."
+          "summary": "PASS confidence 8/10 blockers 0 highs 0. Review commit 3b65005: Unicode codepoint columns after decoding, UTF-8/CP866, CRLF/tab/supplementary/EOF; fresh full test on HEAD 5a72a43 exit 0 CTest 11/11. Prior foreground refusal and unrelated native dialog close failure remain recorded; root cause of latter unknown, overall VG remains incomplete."
         }
       },
       "verification": {
-        "status": "pending",
-        "date": null
+        "status": "pass",
+        "date": "2026-12-02T11:34:47Z",
+        "commit_range": "1fa32ebcc0aa86fe86e7c6f5fb270165bfd55249..5a72a43dd75e763b340651bad026d2cef6cd61da",
+        "profile": "package-local",
+        "checks": [
+          "test_unit: exit 0",
+          "build: exit 0",
+          "typecheck: N/A (not configured)",
+          "lint: N/A (not configured)"
+        ],
+        "deferred": [],
+        "failed_check": null,
+        "error": null
       },
-      "updated": "2026-12-02T11:23:19Z",
+      "updated": "2026-12-02T11:35:08Z",
       "base_commit": "1fa32ebcc0aa86fe86e7c6f5fb270165bfd55249"
     }
   ],
