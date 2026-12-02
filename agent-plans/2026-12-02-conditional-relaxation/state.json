@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-conditional-relaxation",
   "base_branch": "master",
   "created": "2026-12-02T00:35:40Z",
-  "updated": "2026-12-02T01:29:11Z",
+  "updated": "2026-12-02T01:31:33Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -321,20 +321,20 @@
   ],
   "gates": {
     "verification": {
-      "status": "pending",
-      "commit": null,
-      "date": null,
+      "status": "pass",
+      "commit": "176c48b771c5dab315b090f8a6c12acf6f6de80b",
+      "date": "2026-12-02T01:31:33Z",
       "passed_scenarios": 0,
       "failed_scenarios": 0,
-      "confidence": null,
+      "confidence": 9,
       "subagent_evidence": {
         "required": true,
         "mode": "subagent",
+        "readonly": true,
         "role": "qa-engineer",
         "subagent_type": "generalPurpose",
-        "readonly": true,
-        "status": "pending",
-        "summary": null,
+        "status": "completed",
+        "summary": "Independent QA PASS 9/10 for 176c48b; build 0 and CTest 6/6 at unchanged product HEAD 8e08de9; NASA H2/H against SciPy, tau=0, incomplete and conflicts checked. Other compiler/DPI unverified.",
         "fallback_approved_by_user": false,
         "approval_quote": null
       }
@@ -394,7 +394,7 @@
     "completed_at": null,
     "fix_cycle_count": 0,
     "total_commits": 0,
-    "verification_attempts": 0,
+    "verification_attempts": 1,
     "review_attempts": 0
   }
 }
