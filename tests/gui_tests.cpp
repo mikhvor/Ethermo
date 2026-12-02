@@ -234,6 +234,13 @@ int wmain(int argc,wchar_t** argv) {
   require(read_control(win,1005)==std::wstring(iraw.begin(),iraw.end()),"incomplete GUI/CLI differ");auto incomplete=parse(iraw).object;
   require(incomplete.at("status").text=="incomplete"&&incomplete.at("diagnostics").object.at("reason").type=='s'&&incomplete.at("diagnostics").object.at("linear_residual").type=='n',"incomplete diagnostics");
   require(incomplete.at("trajectory").array[0].object.at("status").text=="ok"&&incomplete.at("trajectory").array[1].object.size()==3&&incomplete.at("trajectory").array[1].object.at("status").text=="unreached","unreached schema");
+  // Zero conditional coordinate succeeds without solving singular D.
+  set_control(win,1023,L"0");set_control(win,1026,L"3");SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);
+  auto zero_raw=relax_cli(L"--relax --temperature 2500 --pressure-pa 100000 --relax-tau 0 --relax-species H2=0.9 --relax-species H=0.2 --mobility H2=0 --mobility H=0 --relax-points 3 --relax-rtol 1e-8",0);
+  require(read_control(win,1005)==std::wstring(zero_raw.begin(),zero_raw.end()),"zero tau GUI/CLI differ");auto zero_json=parse(zero_raw).object;
+  require(zero_json.at("status").text=="complete"&&zero_json.at("tau").number==0&&zero_json.at("diagnostics").object.at("reason").type=='n'&&zero_json.at("diagnostics").object.at("linear_residual").type=='n',"zero tau singular diagnostics");
+  check_species(zero_json.at("species"),true);check_chon(zero_json.at("element_residuals_mol"));const auto& zero_points=zero_json.at("trajectory").array;require(zero_points.size()==3,"zero tau point count");
+  for(size_t j=0;j<zero_points.size();++j){auto pt=zero_points[j].object;require(pt.size()==6&&pt.at("index").type=='d'&&pt.at("index").number==j&&pt.at("tau").type=='d'&&pt.at("tau").number==0&&pt.at("status").text=="ok"&&pt.at("G_J").type=='d',"zero tau point schema");check_species(pt.at("species"),false);check_chon(pt.at("element_residuals_mol"));auto first=zero_points[0].object;first.erase("index");pt.erase("index");Json a,b;a.type='o';a.object=std::move(pt);b.type='o';b.object=std::move(first);require(comparable(a,b),"zero tau points differ");}
   // Long stiff run reaches checkpoints then exhausts the iteration budget; JSON preserves last internal state.
   auto longraw=relax_cli(L"--relax --temperature 2500 --pressure-pa 100000 --relax-tau 1000000 --relax-species H2=0.9 --relax-species H=0.2 --mobility H2=1 --mobility H=1 --relax-points 101 --relax-rtol 1e-8",3);auto longobj=parse(longraw).object;
   require(longobj.at("status").text=="incomplete"&&longobj.at("diagnostics").object.at("reason").type=='s',"long incomplete diagnostics");check_species(longobj.at("species"),true);check_chon(longobj.at("element_residuals_mol"));
