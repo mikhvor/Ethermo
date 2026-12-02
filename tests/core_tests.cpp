@@ -1,6 +1,7 @@
 #include "thermo.hpp"
 #include "command.hpp"
 #include "transport.hpp"
+#include "json_test.hpp"
 #include <algorithm>
 #include <cmath>
 #include <iostream>
@@ -16,6 +17,7 @@ void near(double a,double b,double tol,const char* m) { if(!std::isfinite(a)||st
 template<class F> void rejects(F f,const char* m) { try { f(); } catch(const std::exception&) { return; } throw std::runtime_error(m); }
 std::string value(double x) { std::ostringstream out; out << std::setprecision(17) << x; return out.str(); }
 double amount(const Result& r,const char* name) { for(const auto& a:r.amounts) if(a.name==name) return a.moles; throw std::runtime_error("species missing"); }
+#include "transport_tests.inc"
 // CH4 <=> C(gr) + 2 H2, so the graphite reduced potential is
 // g_C/(RT) + 2 mu_H2/(RT) - mu_CH4/(RT).
 double graphite_residual(const Result& r, const std::vector<Species>& d) {
@@ -25,6 +27,14 @@ double graphite_residual(const Result& r, const std::vector<Species>& d) {
   return nasa_properties(find_species(d,"C(gr)"),r.temperature_K).g_rt + 2*mu_h2-mu_ch4;
 }
 int main() { try {
+  transport_tests();
+  // append_mass and transport_json use the same production JSON quoting helper.
+  auto escape_request=parse_command({"--temperature","300","--pressure-pa","100000","--species","O2=1","--candidates","O2","--transport","strict"},nasa_species());
+  escape_request.has_mass=true;
+  const std::string escape_value="quote\" slash\\ newline\n tab\t control\x01";
+  escape_request.mass.warnings.push_back(escape_value);
+  const auto escape_json=parse(command_result(escape_request,nasa_species()));
+  check(escape_json.object.at("mass_input").object.at("warnings").array.at(0).text==escape_value && escape_json.object.count("transport"),"shared JSON escaping");
   // Neither property can be computed without a 300 K H2O record. The
   // provenance contract lists records used in successful properties only.
   const auto unavailable_transport = calculate_transport(300.0,
