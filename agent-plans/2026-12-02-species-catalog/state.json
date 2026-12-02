@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-species-catalog",
   "base_branch": "master",
   "created": "2026-12-02T03:06:41Z",
-  "updated": "2026-12-02T03:32:50Z",
+  "updated": "2026-12-02T03:38:04Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -145,8 +145,8 @@
         "role": "dev-app",
         "subagent_type": "dev-app",
         "readonly": false,
-        "status": "pending",
-        "summary": null,
+        "status": "completed",
+        "summary": "catalog_interface completed 9c94cdf,7f7b3f8; build 0, CTest 7/7; Unicode CLI preview/TP/HP provenance, incompatible modes before read and GUI recovery smoke. Native dialog and boundaries pending 03.",
         "fallback_approved_by_user": false,
         "approval_quote": null
       },
@@ -175,7 +175,7 @@
         "status": "pending",
         "date": null
       },
-      "updated": "2026-12-02T03:32:50Z",
+      "updated": "2026-12-02T03:38:04Z",
       "base_commit": "fc19c68dd8f3008642da0cdcf395b5fde5a98615"
     },
     {
