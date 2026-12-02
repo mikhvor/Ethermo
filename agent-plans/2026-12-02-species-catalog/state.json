@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-species-catalog",
   "base_branch": "master",
   "created": "2026-12-02T03:06:41Z",
-  "updated": "2026-12-02T04:33:57Z",
+  "updated": "2026-12-02T04:38:01Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -477,8 +477,10 @@
       }
     },
     "spec_merge": {
-      "status": "pending",
-      "date": null
+      "status": "pass",
+      "date": "2026-12-02T04:38:01Z",
+      "confidence": 9,
+      "notes": "Spec merged docs/specs/tp-equilibrium/spec.md; independent delta audit PASS 9/10. Device name fix and bounded snapshot, Unicode/provenance and limitations recorded."
     },
     "proposal_archive": {
       "status": "not_applicable",
