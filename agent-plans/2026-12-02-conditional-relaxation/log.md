@@ -20,6 +20,7 @@
 [2026-12-02 01:12] mc-plan: task-complete 02-dev-app (6399237e)
 [2026-12-02 01:12] mc-plan: task-start 03-test-writer
 [2026-12-02 01:18] mc-plan: task-evidence 03-test-writer: completed
+[2026-12-02 01:20] mc-plan: task-review 03-test-writer: needs_fix (attempt 1, blockers 0, highs 3)
 
 ## Deviations
 
