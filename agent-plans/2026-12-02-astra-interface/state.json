@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-astra-interface",
   "base_branch": "codex/release-0.1.0",
   "created": "2026-12-02T05:12:51Z",
-  "updated": "2026-12-02T05:12:51Z",
+  "updated": "2026-12-02T05:23:46Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -31,10 +31,10 @@
         "required": true,
         "mode": "subagent",
         "role": "test-strategist",
-        "subagent_type": "test-strategist",
         "readonly": true,
-        "status": "pending",
-        "summary": null,
+        "subagent_type": "test-strategist",
+        "status": "completed",
+        "summary": "Round A FAIL 9/10: устранены ownership миграции GUI E2E, вычислимые топливные формулы и h, строгая грамматика, mass/units, проверки вызовов и конверсий; исправления e8afdc1.",
         "fallback_approved_by_user": false,
         "approval_quote": null
       }
@@ -44,10 +44,10 @@
         "required": true,
         "mode": "subagent",
         "role": "strict-plan-reviewer",
-        "subagent_type": "strict-plan-reviewer",
         "readonly": true,
-        "status": "pending",
-        "summary": null,
+        "subagent_type": "strict-plan-reviewer",
+        "status": "completed",
+        "summary": "Round B FAIL 9/10: уточнены расчёт топливной пары, typed bridge, формальная грамматика и CLI, состояние отчёта, seam и визуальный baseline; исправления e8afdc1.",
         "fallback_approved_by_user": false,
         "approval_quote": null
       }
@@ -57,10 +57,10 @@
         "required": true,
         "mode": "subagent",
         "role": "task-executability-and-coherence",
-        "subagent_type": "task-executability-and-coherence",
         "readonly": true,
-        "status": "pending",
-        "summary": null,
+        "subagent_type": "task-executability-and-coherence",
+        "status": "completed",
+        "summary": "Round C+D PASS 8/10 after fixes a5c1577: sequential GUI-test ownership, precise fuel/condition and DOS JSON contracts, source matrix, endpoint/HP semantics, actual baseline screenshots, units and typed snapshot lifetime.",
         "fallback_approved_by_user": false,
         "approval_quote": null
       }

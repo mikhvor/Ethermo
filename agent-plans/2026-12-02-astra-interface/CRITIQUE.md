@@ -8,3 +8,5 @@ FAIL, уверенность 9/10. 1. Топливная пара формали
 
 ## Round C+D
 Pending.
+
+Round C+D: PASS, 8/10. Проверены все пять задач и связи после исправлений ownership, EBNF, reference evidence, HP outer solve и JSON; исправления a5c1577. Дополнительных блокеров нет.

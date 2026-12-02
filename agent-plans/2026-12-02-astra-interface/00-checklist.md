@@ -23,7 +23,7 @@
 
 ## 2. Functional Checks by Agent
 
-- [ ] 01 typed bridge, прежний JSON, однократное вычисление.
+- [ ] 01 typed bridge, прежний JSON, однократный верхнеуровневый расчёт точки.
 - [ ] 02 parser/renderer, 1kg и единицы, valid/invalid/series.
 - [ ] 03 вкладки, отчёты, сохранить и прежние режимы.
 - [ ] 04 E2E/численные/визуальные тесты.
