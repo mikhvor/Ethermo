@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-conditional-relaxation",
   "base_branch": "master",
   "created": "2026-12-02T00:35:40Z",
-  "updated": "2026-12-02T01:12:06Z",
+  "updated": "2026-12-02T01:12:19Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -194,7 +194,7 @@
       "id": "03-test-writer",
       "file": "03-test-writer.md",
       "assignee": "test-writer",
-      "status": "pending",
+      "status": "in_progress",
       "priority": 3,
       "depends_on": [
         "02-dev-app"
@@ -236,7 +236,8 @@
         "status": "pending",
         "date": null
       },
-      "updated": null
+      "updated": "2026-12-02T01:12:19Z",
+      "base_commit": "efcf0d911f642dc7709c7901e44b03fb224604bf"
     },
     {
       "id": "04-docs",
