@@ -28,7 +28,7 @@
 | Установка зависимостей: `echo "N/A — commands.install не задан в .install-config.yml"` | [ ] | - |
 | Проверка типов: `echo "N/A — commands.typecheck не задан в .install-config.yml"` | [ ] | - |
 | Линт: `echo "N/A — commands.lint не задан в .install-config.yml"` | [ ] | - |
-| Сборка: `echo "N/A — commands.build не задан в .install-config.yml"` | [ ] | - |
+| Сборка: `cmd.exe /c tools\build.cmd` | [ ] | - |
 | Запуск dev-окружения: `echo "N/A — commands.dev_start не задан в .install-config.yml"` | [ ] | - |
 | Smoke-проверки (curl/browser): `` | [ ] | - |
 
@@ -89,7 +89,7 @@
 | Item | Status | Evidence |
 |---|---|---|
 | HIGH scenarios covered | [ ] | <test files> |
-| `echo "N/A — commands.e2e_test не задан в .install-config.yml"` focused run | [ ] | exit <0|1> |
+| `cmd.exe /c tools\test.cmd` focused run | [ ] | exit <0|1> |
 | Product bug found | [ ] | none | `<failing test + owner>` |
 
 ---
@@ -98,7 +98,7 @@
 
 **Pre-VG проверки (И-gates):**
 - [ ] И1: Debug-инструментация удалена (`git diff --cached` grep-проверка пуста)
-- [ ] И4: Затронутые пакеты пересобраны перед E2E (`echo "N/A — commands.build не задан в .install-config.yml"` для изменённых модулей)
+- [ ] И4: Затронутые пакеты пересобраны перед E2E (`cmd.exe /c tools\build.cmd` для изменённых модулей)
 - [ ] И11: Статус в `00-checklist.md` совпадает с `state.json.status` (sync check exit 0)
 - [ ] И13: VG commit hash зафиксирован в `state.json.gates.verification.commit`
 

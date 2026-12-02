@@ -1,0 +1,271 @@
+#define NOMINMAX
+#include <windows.h>
+#include <cstdio>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <map>
+#include <vector>
+#include <cmath>
+#include <cctype>
+#include <cstdlib>
+#include <algorithm>
+#include "json_test.hpp"
+struct WindowSearch { DWORD pid; HWND window; };
+BOOL CALLBACK enumerate(HWND w,LPARAM p) { auto& s=*reinterpret_cast<WindowSearch*>(p); DWORD pid=0; GetWindowThreadProcessId(w,&pid); wchar_t cls[64]{}; GetClassNameW(w,cls,64); if(pid==s.pid && std::wstring(cls)==L"EthermoWindow") { s.window=w; return FALSE; } return TRUE; }
+BOOL CALLBACK collect_labels(HWND w,LPARAM p) { wchar_t cls[32]{}; GetClassNameW(w,cls,32); if(std::wstring(cls)==L"Static") { LRESULT n=SendMessageW(w,WM_GETTEXTLENGTH,0,0); std::wstring text(static_cast<size_t>(n)+1,L'\0'); SendMessageW(w,WM_GETTEXT,n+1,reinterpret_cast<LPARAM>(text.data())); text.resize(static_cast<size_t>(n)); *reinterpret_cast<std::wstring*>(p)+=text+L"\n"; } return TRUE; }
+void require(bool b,const char* m){if(!b)throw std::runtime_error(m);}
+std::wstring read_control(HWND w,int id) { HWND c=GetDlgItem(w,id); require(c!=nullptr,"control missing"); LRESULT n=SendMessageW(c,WM_GETTEXTLENGTH,0,0); std::wstring s(static_cast<size_t>(n)+1,L'\0'); SendMessageW(c,WM_GETTEXT,n+1,reinterpret_cast<LPARAM>(s.data())); s.resize(static_cast<size_t>(n)); return s; }
+void set_control(HWND w,int id,const wchar_t* text){HWND c=GetDlgItem(w,id); require(c!=nullptr,"control missing"); require(SendMessageW(c,WM_SETTEXT,0,reinterpret_cast<LPARAM>(text))!=0,"set text failed");}
+#include "tx_grid_capture.hpp"
+int wmain(int argc,wchar_t** argv) {
+ if(argc!=3) return 1;
+ PROCESS_INFORMATION pi{}; STARTUPINFOW si{}; si.cb=sizeof(si); std::wstring cmd=L"\""+std::wstring(argv[1])+L"\"";
+ if(!CreateProcessW(nullptr,cmd.data(),nullptr,nullptr,FALSE,0,nullptr,nullptr,&si,&pi)) return 1;
+ HWND win=nullptr; int result=1;
+ try {
+  require(WaitForInputIdle(pi.hProcess,10000)==0,"GUI did not initialize");
+  WindowSearch s{pi.dwProcessId,nullptr}; EnumWindows(enumerate,reinterpret_cast<LPARAM>(&s)); win=s.window; require(win!=nullptr,"GUI window not found");
+  std::wstring labels; EnumChildWindows(win,collect_labels,reinterpret_cast<LPARAM>(&labels));
+  require(labels.find(L"NASA CEA NASA9")!=std::wstring::npos,"GUI lacks NASA source"); require(labels.find(L"1 bar")!=std::wstring::npos,"GUI lacks standard pressure"); require(labels.find(L"J/K")!=std::wstring::npos,"GUI lacks result units");
+  auto helpcmd=L"\""+std::wstring(argv[2])+L"\" --help"; FILE* hf=_wpopen(helpcmd.c_str(),L"r"); require(hf!=nullptr,"help launch failed"); std::string help; char helpbuf[512]; while(fgets(helpbuf,sizeof helpbuf,hf)) help+=helpbuf; require(_pclose(hf)==0,"help failed");
+  require(help.find("NASA")!=std::string::npos && help.find("1 bar")!=std::string::npos && help.find("no extrapolation")!=std::string::npos && help.find("J/K")!=std::string::npos,"CLI help missing sources, units or limitations");
+  set_control(win,1001,L"2500"); set_control(win,1002,L"100000"); set_control(win,1003,L"species:H2=2\r\nspecies:O2=1"); set_control(win,1006,L"H2,O2,H,O,OH,H2O");
+  SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0); auto gui=read_control(win,1005); require(gui.find(L"\"species\"")!=std::wstring::npos,"GUI missing JSON");
+  std::wstring cli=L"\""+std::wstring(argv[2])+L"\" --temperature 2500 --pressure-pa 100000 --species H2=2 --species O2=1 --candidates H2,O2,H,O,OH,H2O";
+  FILE* f=_wpopen(cli.c_str(),L"r"); require(f!=nullptr,"CLI launch failed"); std::string out; char buf[1024]; while(fgets(buf,sizeof buf,f)) out+=buf; int rc=_pclose(f); require(rc==0,"CLI failed"); while(!out.empty()&&(out.back()=='\n'||out.back()=='\r'))out.pop_back();
+  // Golden output from pre-HP master 7734e2a91404, built independently with MSVC Release.
+  const std::string tp_golden=R"json({"temperature_K":2500,"pressure_Pa":100000,"amount_unit":"mol","species":[{"name":"H2","phase":"gas","amount_mol":0.089154494855466448},{"name":"O2","phase":"gas","amount_mol":0.032401130563649204},{"name":"H","phase":"gas","amount_mol":0.010812907539968521},{"name":"O","phase":"gas","amount_mol":0.0037482774021731016},{"name":"OH","phase":"gas","amount_mol":0.05202082019195832},{"name":"H2O","phase":"gas","amount_mol":1.8794286412785699}],"element_residuals_mol":{"C":0,"H":-4.4408920985006262e-16,"O":-2.2204460492503131e-16,"N":0},"properties":{"enthalpy_J":-248622.79785244277,"entropy_J_per_K":569.44155749435026,"gibbs_energy_J":-1672226.6915883184,"frozen_heat_capacity_J_per_K":109.58343580579364,"ideal_gas_volume_m3":0.42976756194249593},"max_kkt_residual":1.6792123247455493e-15,"phase_activity_threshold_mol":0,"model":"ideal-gas-pure-condensed","iterations":7})json";
+  auto tp_current=parse(out), tp_reference=parse(tp_golden);
+  require(comparable(tp_current,tp_reference),"TP JSON structure or numeric values differ from pre-HP master");
+  const auto& residual=tp_current.object.at("element_residuals_mol").object;
+  require(std::abs(residual.at("C").number)<=1e-15 && std::abs(residual.at("N").number)<=1e-15 && std::abs(residual.at("H").number)<=4e-9 && std::abs(residual.at("O").number)<=2e-9,"TP elemental balance invalid");
+  require(tp_current.object.at("max_kkt_residual").number<=1e-8,"TP KKT invalid");
+  std::wstring from_cli(out.begin(),out.end()); require(gui==from_cli,"GUI and CLI differ");
+  require(tp_current.object.count("transport")==0,"off transport changed old JSON");
+  auto compare_transport=[&](const std::wstring& args) {
+    SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);
+    auto shown=read_control(win,1005);
+    auto command=L"\""+std::wstring(argv[2])+L"\" "+args;
+    FILE* process=_wpopen(command.c_str(),L"r"); require(process!=nullptr,"transport CLI launch failed");
+    std::string raw; while(fgets(buf,sizeof buf,process))raw+=buf; require(_pclose(process)==0,"transport CLI failed");
+    while(!raw.empty()&&(raw.back()=='\n'||raw.back()=='\r'))raw.pop_back();
+    require(shown==std::wstring(raw.begin(),raw.end()),"transport GUI/CLI differ");
+    return parse(raw);
+  };
+  require(GetDlgItem(win,1021)!=nullptr,"transport selector missing");
+  set_control(win,1001,L"300");set_control(win,1003,L"species:O2=1");set_control(win,1006,L"O2");
+  SendMessageW(GetDlgItem(win,1021),CB_SETCURSEL,1,0);
+  auto oxygen=compare_transport(L"--temperature 300 --pressure-pa 100000 --species O2=1 --candidates O2 --transport strict");
+  const auto& t=oxygen.object.at("transport").object;
+  require(t.at("model").text=="NASA-RP-1311-dilute-gas" && t.at("pair_policy").text=="strict", "transport model/policy");
+  require(t.at("temperature_K").type=='d' && t.at("gas_total_mol").type=='d',"transport numeric fields");
+  require(t.at("viscosity").object.at("status").text=="ok" && t.at("viscosity").object.at("value_Pa_s").type=='d' && t.at("viscosity").object.at("reason").type=='n',"transport viscosity JSON");
+  require(t.at("frozen_thermal_conductivity").object.at("value_W_m_K").type=='d' && t.at("sources").type=='a' && t.at("sources").array.size()==2 && t.at("estimated_pairs").type=='a' && t.at("warnings").type=='a',"transport sources/properties JSON");
+  for(const auto& src:t.at("sources").array) { const auto& s=src.object; require(s.at("species").type=='a' && s.at("property").type=='s' && s.at("reference").type=='s' && s.at("source_url").type=='s' && s.at("license").type=='s' && s.at("revision").type=='s' && s.at("sha256").type=='s' && s.at("temperature_range_K").array.size()==2 && s.at("input_unit").type=='s',"transport source schema"); }
+  set_control(win,1003,L"species:H2=1\r\nspecies:O2=1");set_control(win,1006,L"H2,O2");
+  auto pair=compare_transport(L"--temperature 300 --pressure-pa 100000 --species H2=1 --species O2=1 --candidates H2,O2 --transport strict");
+  const auto& sources=pair.object.at("transport").object.at("sources").array;
+  require(sources.size()==5,"binary JSON source count");
+  auto source_expected=[&](const std::vector<std::string>& names,const char* prop,const char* reference,const char* unit,double lo,double hi) {
+    int matches=0;
+    for(const auto& src:sources) {
+      const auto& entry=src.object; std::vector<std::string> actual;
+      for(const auto& n:entry.at("species").array) actual.push_back(n.text);
+      if(actual!=names || entry.at("property").text!=prop) continue;
+      ++matches;
+      require(entry.size()==9 && entry.at("reference").text==reference && entry.at("input_unit").text==unit,"JSON NASA reference or units");
+      require(entry.at("source_url").text=="https://raw.githubusercontent.com/nasa/cea/2f79a647e85737742fb08a127da00d1ea1d069da/data/trans.inp" && entry.at("revision").text=="2f79a647e85737742fb08a127da00d1ea1d069da" && entry.at("sha256").text=="379c514a7f7638371d8d9254a1d653cd078084a9371061aa0b45c5a5c3334d41","JSON NASA source identity");
+      require(entry.at("license").text=="NASA CEA Apache-2.0; see data/LICENSE-NASA.txt and data/NOTICE-NASA.txt","JSON NASA license");
+      const auto& interval=entry.at("temperature_range_K").array; require(interval.size()==2 && interval[0].number==lo && interval[1].number==hi,"JSON NASA source interval");
+    }
+    require(matches==1,"JSON NASA source missing or duplicate");
+  };
+  source_expected({"H2"},"V","ASSAEL ET AL (1986)  SVEHLA (1994)","microP",200,1000);
+  source_expected({"H2"},"C","ASSAEL ET AL (1986)  SVEHLA (1994)","microW/(cm K)",200,1000);
+  source_expected({"O2"},"V","BOUSHEHRI ET AL (1987)  SVEHLA (1994)","microP",200,1000);
+  source_expected({"O2"},"C","BOUSHEHRI ET AL (1987)  SVEHLA (1994)","microW/(cm K)",200,1000);
+  source_expected({"H2","O2"},"V_pair","SVEHLA (1994)","microP",300,1000);
+  set_control(win,1001,L"250");
+  for(int mode=1;mode<=2;++mode) {
+    SendMessageW(GetDlgItem(win,1021),CB_SETCURSEL,mode,0);
+    const wchar_t* args=mode==1?L"--temperature 250 --pressure-pa 100000 --species H2=1 --species O2=1 --candidates H2,O2 --transport strict":L"--temperature 250 --pressure-pa 100000 --species H2=1 --species O2=1 --candidates H2,O2 --transport estimate";
+    auto cold=compare_transport(args); const auto& result=cold.object.at("transport").object;
+    require(result.at("viscosity").object.at("status").text=="unavailable" && result.at("viscosity").object.at("reason").text.find("out_of_range")!=std::string::npos && result.at("frozen_thermal_conductivity").object.at("status").text=="unavailable" && result.at("estimated_pairs").array.empty(),"250 K out-of-range pair silently estimated");
+  }
+  set_control(win,1001,L"300");
+  set_control(win,1003,L"species:H2O=1");set_control(win,1006,L"H2O");
+  SendMessageW(GetDlgItem(win,1021),CB_SETCURSEL,2,0);
+  auto water=compare_transport(L"--temperature 300 --pressure-pa 100000 --species H2O=1 --candidates H2O --transport estimate");
+  const auto& wt=water.object.at("transport").object;
+  require(wt.at("pair_policy").text=="estimate" && wt.at("viscosity").object.at("status").text=="unavailable" && wt.at("viscosity").object.at("value_Pa_s").type=='n' && wt.at("viscosity").object.at("reason").type=='s',"transport unavailable JSON");
+  set_control(win,1001,L"1000");set_control(win,1003,L"species:HNO3=1");set_control(win,1006,L"HNO3,H2O,N2,O2,NO,NO2");
+  auto trace=compare_transport(L"--temperature 1000 --pressure-pa 100000 --species HNO3=1 --candidates HNO3,H2O,N2,O2,NO,NO2 --transport estimate");
+  require(trace.object.at("transport").object.at("viscosity").object.at("reason").text.find("HNO3")!=std::string::npos,"HNO3 trace not reported");
+  SendMessageW(GetDlgItem(win,1021),CB_SETCURSEL,0,0);
+  set_control(win,1001,L"2500");set_control(win,1003,L"species:H2=2\r\nspecies:O2=1");set_control(win,1006,L"H2,O2,H,O,OH,H2O");
+  // Exercise scroll ranges at small client size, including bottom-right controls.
+  require(SetWindowPos(win,nullptr,0,0,350,250,SWP_NOMOVE|SWP_NOZORDER)!=0,"resize failed");
+  SendMessageW(win,WM_VSCROLL,SB_BOTTOM,0);SendMessageW(win,WM_HSCROLL,SB_BOTTOM,0);
+  RECT client{}, control{};GetClientRect(win,&client);GetWindowRect(GetDlgItem(win,1019),&control);MapWindowPoints(nullptr,win,reinterpret_cast<POINT*>(&control),2);
+  require(control.right>0 && control.left<client.right && control.bottom>0 && control.top<client.bottom,"map control unreachable after scrolling");
+  SendMessageW(win,WM_HSCROLL,SB_TOP,0);SendMessageW(win,WM_VSCROLL,SB_TOP,0);
+  bool selector_visible=false;
+  for(int x=0;x<40&&!selector_visible;++x) {
+    SendMessageW(win,WM_VSCROLL,SB_TOP,0);
+    for(int y=0;y<40&&!selector_visible;++y) {
+      GetWindowRect(GetDlgItem(win,1021),&control);MapWindowPoints(nullptr,win,reinterpret_cast<POINT*>(&control),2);
+      selector_visible=control.left>=0 && control.right<=client.right && control.top>=0 && control.bottom<=client.bottom;
+      SendMessageW(win,WM_VSCROLL,SB_LINEDOWN,0);
+    }
+    SendMessageW(win,WM_HSCROLL,SB_LINEDOWN,0);
+  }
+  require(selector_visible,"transport selector unreachable after scrolling");
+  SendMessageW(win,WM_VSCROLL,SB_TOP,0);SendMessageW(win,WM_HSCROLL,SB_TOP,0);
+  require(SetWindowPos(win,nullptr,0,0,775,720,SWP_NOMOVE|SWP_NOZORDER)!=0,"restore size failed");
+  // TP-temperature series with one bad point remains visible and agrees with CLI.
+  SendMessageW(GetDlgItem(win,1013),CB_SETCURSEL,1,0);SendMessageW(GetDlgItem(win,1014),CB_SETCURSEL,0,0);
+  set_control(win,1003,L"species:H2=1");set_control(win,1006,L"H2");set_control(win,1015,L"199");set_control(win,1016,L"201");set_control(win,1017,L"3");
+  SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);auto partial=read_control(win,1005);require(partial.find(L"\"status\":\"partial\"")!=std::wstring::npos,"partial series not shown");
+  SendMessageW(GetDlgItem(win,1021),CB_SETCURSEL,1,0);SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);
+  require(read_control(win,1005).find(L"Transport is not supported for series or maps")!=std::wstring::npos,"GUI series transport not rejected");
+  SendMessageW(GetDlgItem(win,1021),CB_SETCURSEL,0,0);
+  auto scmd=L"\""+std::wstring(argv[2])+L"\" --pressure-pa 100000 --species H2=1 --candidates H2 --series-axis tp-temperature --series-start 199 --series-end 201 --series-count 3";
+  FILE* sf=_wpopen(scmd.c_str(),L"r");require(sf!=nullptr,"series CLI launch failed");std::string sout;while(fgets(buf,sizeof buf,sf))sout+=buf;require(_pclose(sf)==3,"partial series exit code");while(!sout.empty()&&(sout.back()=='\n'||sout.back()=='\r'))sout.pop_back();require(partial==std::wstring(sout.begin(),sout.end()),"series GUI/CLI differ");
+  SendMessageW(GetDlgItem(win,1014),CB_SETCURSEL,1,0);set_control(win,1001,L"2500");set_control(win,1015,L"10000");set_control(win,1016,L"100000");set_control(win,1017,L"2");SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);auto tpp=read_control(win,1005);
+  auto tppcmd=L"\""+std::wstring(argv[2])+L"\" --temperature 2500 --species H2=1 --candidates H2 --series-axis tp-pressure --series-start 10000 --series-end 100000 --series-count 2";FILE* tpf=_wpopen(tppcmd.c_str(),L"r");require(tpf!=nullptr,"TP-p CLI launch");std::string tppout;while(fgets(buf,sizeof buf,tpf))tppout+=buf;require(_pclose(tpf)==0,"TP-p CLI failed");while(!tppout.empty()&&(tppout.back()=='\n'||tppout.back()=='\r'))tppout.pop_back();require(tpp==std::wstring(tppout.begin(),tppout.end()),"TP-p GUI/CLI differ");
+  SendMessageW(GetDlgItem(win,1014),CB_SETCURSEL,2,0);set_control(win,1003,L"species:H2=2\r\nspecies:O2=1");set_control(win,1006,L"H2,O2,H,O,OH,H2O");set_control(win,1008,L"-1.824075255979369e-5");set_control(win,1009,L"2500");set_control(win,1010,L"3500");set_control(win,1015,L"101325");set_control(win,1016,L"110000");SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);auto hpp=read_control(win,1005);
+  auto hppcmd=L"\""+std::wstring(argv[2])+L"\" --enthalpy-j -1.824075255979369e-5 --t-min 2500 --t-max 3500 --species H2=2 --species O2=1 --candidates H2,O2,H,O,OH,H2O --series-axis hp-pressure --series-start 101325 --series-end 110000 --series-count 2";FILE* hsf=_wpopen(hppcmd.c_str(),L"r");require(hsf!=nullptr,"HP-p CLI launch");std::string hppout;while(fgets(buf,sizeof buf,hsf))hppout+=buf;require(_pclose(hsf)==0,"HP-p CLI failed");while(!hppout.empty()&&(hppout.back()=='\n'||hppout.back()=='\r'))hppout.pop_back();require(hpp==std::wstring(hppout.begin(),hppout.end()),"HP-p GUI/CLI differ");
+  SendMessageW(GetDlgItem(win,1014),CB_SETCURSEL,0,0);set_control(win,1003,L"species:H2=1");set_control(win,1006,L"H2");set_control(win,1015,L"199");set_control(win,1016,L"201");
+  set_control(win,1017,L"0");SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);auto analysis_error=read_control(win,1005);require(analysis_error.find(L"Error:")==0 && analysis_error.find(L"\"points\"")==std::wstring::npos,"global series error retained result");
+  // Discrete map with both endpoints and a user-defined threshold.
+  SendMessageW(GetDlgItem(win,1013),CB_SETCURSEL,2,0);set_control(win,1001,L"1800");set_control(win,1006,L"CH4,O2,H2,H,O,OH,H2O,CO,CO2,C(gr)");
+  set_control(win,1015,L"0");set_control(win,1016,L"1");set_control(win,1017,L"3");set_control(win,1018,L"0,0,2,0");set_control(win,1019,L"1,4,0,0");set_control(win,1020,L"0.1");
+  SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);auto map=read_control(win,1005);require(map.find(L"\"kind\":\"binary_phase_map\"")!=std::wstring::npos,"map missing");
+  SendMessageW(GetDlgItem(win,1021),CB_SETCURSEL,2,0);SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);
+  require(read_control(win,1005).find(L"Transport is not supported for series or maps")!=std::wstring::npos,"GUI map transport not rejected");
+  SendMessageW(GetDlgItem(win,1021),CB_SETCURSEL,0,0);
+  auto mapcmd=L"\""+std::wstring(argv[2])+L"\" --binary-map --map-a 0,0,2,0 --map-b 1,4,0,0 --map-x-start 0 --map-x-end 1 --map-count 3 --phase-threshold-mol 0.1 --temperature 1800 --pressure-pa 100000 --candidates CH4,O2,H2,H,O,OH,H2O,CO,CO2,C(gr)";
+  FILE* mf=_wpopen(mapcmd.c_str(),L"r");require(mf!=nullptr,"map CLI launch failed");std::string mout;while(fgets(buf,sizeof buf,mf))mout+=buf;require(_pclose(mf)==0,"map CLI failed");while(!mout.empty()&&(mout.back()=='\n'||mout.back()=='\r'))mout.pop_back();require(map==std::wstring(mout.begin(),mout.end()),"map GUI/CLI differ");
+  SendMessageW(GetDlgItem(win,1013),CB_SETCURSEL,0,0);
+  // Filled inactive controls must not leak between TP and HP modes.
+  set_control(win,1001,L"-1"); set_control(win,1002,L"101325");
+  set_control(win,1003,L"species:H2=2\r\nspecies:O2=1"); set_control(win,1006,L"H2,O2,H,O,OH,H2O");
+  set_control(win,1008,L"-1.824075255979369e-5"); set_control(win,1009,L"2500"); set_control(win,1010,L"3500");
+  SendMessageW(GetDlgItem(win,1007),BM_CLICK,0,0); SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);
+  auto hp=read_control(win,1005); require(hp.find(L"\"tp_result\"")!=std::wstring::npos,"GUI HP failed");
+  std::wstring hpcmd=L"\""+std::wstring(argv[2])+L"\" --pressure-pa 101325 --enthalpy-j -1.824075255979369e-5 --t-min 2500 --t-max 3500 --species H2=2 --species O2=1 --candidates H2,O2,H,O,OH,H2O";
+  FILE* hpf=_wpopen(hpcmd.c_str(),L"r");require(hpf!=nullptr,"HP CLI launch failed");std::string hpout;while(fgets(buf,sizeof buf,hpf))hpout+=buf;require(_pclose(hpf)==0,"HP CLI failed");while(!hpout.empty()&&(hpout.back()=='\n'||hpout.back()=='\r'))hpout.pop_back();
+  require(hp==std::wstring(hpout.begin(),hpout.end()),"HP GUI and CLI differ"); require(hp.find(L"unverified")!=std::wstring::npos,"HP warning missing");
+  SendMessageW(GetDlgItem(win,1021),CB_SETCURSEL,1,0);
+  auto hp_transport=compare_transport(L"--pressure-pa 101325 --enthalpy-j -1.824075255979369e-5 --t-min 2500 --t-max 3500 --species H2=2 --species O2=1 --candidates H2,O2,H,O,OH,H2O --transport strict");
+  require(hp_transport.object.count("tp_result") && hp_transport.object.count("transport") && hp_transport.object.at("warnings").type=='a',"HP transport or warning missing");
+  hp_transport.object.erase("transport"); require(comparable(hp_transport,parse(hpout)),"transport changed HP result or warnings");
+  SendMessageW(GetDlgItem(win,1021),CB_SETCURSEL,0,0);
+  set_control(win,1003,L"mass:H2=0.00403176\r\nspecies:O2=1\r\nelement:H=0.1");set_control(win,1008,L"0");SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);
+  auto direct_mass=read_control(win,1005);auto dcmd=L"\""+std::wstring(argv[2])+L"\" --pressure-pa 101325 --enthalpy-j 0 --t-min 2500 --t-max 3500 --mass H2=0.00403176 --species O2=1 --element H=0.1 --candidates H2,O2,H,O,OH,H2O";
+  FILE* df=_wpopen(dcmd.c_str(),L"r");require(df!=nullptr,"direct mass CLI launch failed");std::string dout;while(fgets(buf,sizeof buf,df))dout+=buf;require(_pclose(df)==0,"direct mass CLI failed");while(!dout.empty()&&(dout.back()=='\n'||dout.back()=='\r'))dout.pop_back();require(direct_mass==std::wstring(dout.begin(),dout.end()),"direct mass GUI and CLI differ");require(direct_mass.find(L"\"user_enthalpy_phase\":null")!=std::wstring::npos,"direct mass phase metadata missing");
+  set_control(win,1002,L"1000000");set_control(win,1003,L"mass:RG-1=1\r\nmass:HNO3_70_N2O4_30=2.5");
+  set_control(win,1006,L"H2,O2,H,O,OH,H2O,CO,CO2,CH4,N2,N,NO,NO2,NH3,N2O,HNO3,N2O4");set_control(win,1009,L"1000");
+  SendMessageW(GetDlgItem(win,1011),BM_CLICK,0,0);SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);
+  auto acid_error=read_control(win,1005);require(acid_error.find(L"Error:")==0,"acid assumption not enforced");require(acid_error.find(L"\"tp_result\"")==std::wstring::npos,"stale result after acid error");
+  SendMessageW(GetDlgItem(win,1012),BM_CLICK,0,0);SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);auto acid_hp=read_control(win,1005);
+  require(acid_hp.find(L"\"tp_result\"")!=std::wstring::npos,"GUI acid HP failed");require(acid_hp.find(L"mixing")!=std::wstring::npos,"acid mixture warning missing");
+  require(acid_hp.find(L"\"mass_input\"")!=std::wstring::npos && acid_hp.find(L"\"mass_kg\":2.5")!=std::wstring::npos,"GUI acid mass metadata missing");
+  auto acidcmd=L"\""+std::wstring(argv[2])+L"\" --pressure-pa 1000000 --use-user-enthalpies --assume-additive-acid --t-min 1000 --t-max 3500 --mass RG-1=1 --mass HNO3_70_N2O4_30=2.5 --candidates H2,O2,H,O,OH,H2O,CO,CO2,CH4,N2,N,NO,NO2,NH3,N2O,HNO3,N2O4";
+  FILE* af=_wpopen(acidcmd.c_str(),L"r");require(af!=nullptr,"acid CLI launch failed");std::string acidout;while(fgets(buf,sizeof buf,af))acidout+=buf;require(_pclose(af)==0,"acid CLI failed");while(!acidout.empty()&&(acidout.back()=='\n'||acidout.back()=='\r'))acidout.pop_back();require(acid_hp==std::wstring(acidout.begin(),acidout.end()),"acid GUI and CLI differ");
+  SendMessageW(GetDlgItem(win,1021),CB_SETCURSEL,1,0);
+  auto acid_transport=compare_transport(L"--pressure-pa 1000000 --use-user-enthalpies --assume-additive-acid --t-min 1000 --t-max 3500 --mass RG-1=1 --mass HNO3_70_N2O4_30=2.5 --candidates H2,O2,H,O,OH,H2O,CO,CO2,CH4,N2,N,NO,NO2,NH3,N2O,HNO3,N2O4 --transport strict");
+  require(acid_transport.object.count("mass_input") && acid_transport.object.count("transport") && acid_transport.object.at("warnings").type=='a',"transport lost mass metadata/warnings");
+  acid_transport.object.erase("transport"); require(comparable(acid_transport,parse(acidout)),"transport changed acid HP metadata or warnings");
+  SendMessageW(GetDlgItem(win,1021),CB_SETCURSEL,0,0);
+  SendMessageW(GetDlgItem(win,1011),BM_CLICK,0,0);SendMessageW(GetDlgItem(win,1012),BM_CLICK,0,0);
+  set_control(win,1002,L"101325");set_control(win,1003,L"species:H2=2\r\nspecies:O2=1");set_control(win,1006,L"H2,O2,H,O,OH,H2O");
+  set_control(win,1009,L"-1"); SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0); auto hp_error=read_control(win,1005);require(hp_error.find(L"Error:")==0,"HP error missing");require(hp_error.find(L"\"tp_result\"")==std::wstring::npos,"stale HP result");
+  SendMessageW(GetDlgItem(win,1007),BM_CLICK,0,0);set_control(win,1001,L"2500");set_control(win,1002,L"100000");SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);
+  require(read_control(win,1005)==from_cli,"TP after HP differs");
+  set_control(win,1003,L"mass:H2=0.00403176\r\nspecies:O2=1\r\nelement:H=0.1");SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);auto tp_mass=read_control(win,1005);
+  auto tcmd=L"\""+std::wstring(argv[2])+L"\" --temperature 2500 --pressure-pa 100000 --mass H2=0.00403176 --species O2=1 --element H=0.1 --candidates H2,O2,H,O,OH,H2O";
+  FILE* tf=_wpopen(tcmd.c_str(),L"r");require(tf!=nullptr,"TP mass CLI launch failed");std::string tout;while(fgets(buf,sizeof buf,tf))tout+=buf;require(_pclose(tf)==0,"TP mass CLI failed");while(!tout.empty()&&(tout.back()=='\n'||tout.back()=='\r'))tout.pop_back();require(tp_mass==std::wstring(tout.begin(),tout.end()),"TP mass GUI and CLI differ");
+  set_control(win,1003,L"element:H=2\r\nelement:O=2"); set_control(win,1006,L"H2O");
+  SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0); auto failed=read_control(win,1005);
+  require(failed.find(L"Element balance failed verification")!=std::wstring::npos,"GUI lacks incompatible-balance diagnostic");
+  require(failed.find(L"\"species\"")==std::wstring::npos,"GUI retained successful result after incompatible balance");
+  set_control(win,1002,L"-1"); SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0); auto error=read_control(win,1005); require(error.find(L"Error:")==0,"GUI did not report error"); require(error.find(L"\"species\"")==std::wstring::npos,"old result retained");
+  const wchar_t* bad[]={L"--temperature 0 --pressure-pa 100000 --species H2=1 --candidates H2", L"--temperature 1000 --pressure-pa -1 --species H2=1 --candidates H2", L"--temperature 1000 --pressure-pa 100000 --species H2=1 --candidates unknown", L"--temperature 100 --pressure-pa 100000 --species H2=1 --candidates H2", L"--temperature 1000 --pressure-pa 100000 --species RP-1=1 --candidates H2"};
+  for(const wchar_t* args:bad) { auto badcmd=L"\""+std::wstring(argv[2])+L"\" "+args+L" 2>&1"; FILE* bf=_wpopen(badcmd.c_str(),L"r"); require(bf!=nullptr,"invalid CLI launch failed"); std::string diagnostic; while(fgets(buf,sizeof buf,bf)) diagnostic+=buf; require(_pclose(bf)==2,"invalid CLI did not return 2"); require(!diagnostic.empty(),"invalid CLI lacks diagnostic"); require(diagnostic.find("\"species\"")==std::string::npos,"invalid CLI returned result"); }
+  const wchar_t* transport_bad[]={L"--pressure-pa 100000 --species H2=1 --candidates H2 --series-axis tp-temperature --series-start 300 --series-end 400 --series-count 2 --transport strict",L"--binary-map --map-a 0,0,2,0 --map-b 1,4,0,0 --map-x-start 0 --map-x-end 1 --map-count 2 --temperature 1800 --pressure-pa 100000 --candidates CH4,O2,H2 --transport estimate",L"--temperature 300 --pressure-pa 100000 --species O2=1 --candidates O2 --transport invalid"};
+  for(const wchar_t* args:transport_bad) { auto cmd=L"\""+std::wstring(argv[2])+L"\" "+args+L" 2>&1"; FILE* process=_wpopen(cmd.c_str(),L"r");require(process!=nullptr,"transport negative CLI launch");std::string text;while(fgets(buf,sizeof buf,process))text+=buf;require(_pclose(process)==2 && !text.empty() && text.find("\"transport\"")==std::string::npos,"transport negative CLI accepted"); }
+
+  auto unknowncmd=L"\""+std::wstring(argv[2])+L"\" --series-axis tp-temperature --series-start 199 --series-end 201 --series-count 3 --pressure-pa 100000 --species H2=1 --candidates unknown";
+  FILE* unknownout=_wpopen(unknowncmd.c_str(),L"r");require(unknownout!=nullptr,"unknown candidate CLI launch failed");std::string unknown_stdout;while(fgets(buf,sizeof buf,unknownout))unknown_stdout+=buf;
+  require(_pclose(unknownout)==2,"unknown candidate CLI must return exit 2");require(unknown_stdout.empty(),"unknown candidate wrote to stdout");
+  auto unknown_diagnostic=unknowncmd+L" 2>&1";FILE* unknowndiag=_wpopen(unknown_diagnostic.c_str(),L"r");require(unknowndiag!=nullptr,"unknown diagnostic launch failed");std::string unknown_stderr;while(fgets(buf,sizeof buf,unknowndiag))unknown_stderr+=buf;
+  require(_pclose(unknowndiag)==2,"unknown diagnostic exit");require(unknown_stderr.find("Unknown or unavailable species: unknown")!=std::string::npos,"unknown candidate stderr missing");
+  auto failcmd=L"\""+std::wstring(argv[2])+L"\" --temperature 2500 --pressure-pa 100000 --element H=2 --element O=2 --candidates H2O";
+  FILE* stdout_only=_wpopen(failcmd.c_str(),L"r"); require(stdout_only!=nullptr,"incompatible balance launch failed"); std::string unexpected_stdout; while(fgets(buf,sizeof buf,stdout_only)) unexpected_stdout+=buf;
+  require(_pclose(stdout_only)==2,"incompatible balance must return exit 2"); require(unexpected_stdout.empty(),"incompatible balance wrote numeric result to stdout");
+  auto capture_diagnostic=failcmd+L" 2>&1"; FILE* nf=_wpopen(capture_diagnostic.c_str(),L"r"); require(nf!=nullptr,"incompatible balance diagnostic launch failed"); std::string diagnostic; while(fgets(buf,sizeof buf,nf)) diagnostic+=buf;
+  require(_pclose(nf)==2,"incompatible balance diagnostic must return exit 2"); require(diagnostic.find("Element balance failed verification")!=std::string::npos,"missing incompatible-balance diagnostic");
+  require(diagnostic.find("\"species\"")==std::string::npos,"incompatible balance returned numeric result");
+
+  // Conditional coordinate: exact GUI/CLI agreement, diagnostic schema and >64 KiB.
+  auto relax_cli=[&](const std::wstring& args,int expected){
+    const auto command=L"\""+std::wstring(argv[2])+L"\" "+args;
+    FILE* proc=_wpopen(command.c_str(),L"r");require(proc!=nullptr,"relax CLI launch");
+    std::string raw;while(fgets(buf,sizeof buf,proc))raw+=buf;require(_pclose(proc)==expected,"relax CLI exit");
+    while(!raw.empty()&&(raw.back()=='\n'||raw.back()=='\r'))raw.pop_back();return raw;
+  };
+  SendMessageW(GetDlgItem(win,1022),CB_SETCURSEL,1,0);
+  set_control(win,1001,L"2500");set_control(win,1002,L"100000");set_control(win,1023,L"0.1");
+  set_control(win,1024,L"H2=0.9\r\nH=0.2");set_control(win,1025,L"H2=1\r\nH=1");set_control(win,1026,L"2");set_control(win,1027,L"1e-8");
+  SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);
+  auto rraw=relax_cli(L"--relax --temperature 2500 --pressure-pa 100000 --relax-tau 0.1 --relax-species H2=0.9 --relax-species H=0.2 --mobility H2=1 --mobility H=1 --relax-points 2 --relax-rtol 1e-8",0);
+  require(read_control(win,1005)==std::wstring(rraw.begin(),rraw.end()),"relax GUI/CLI differ");
+  auto robj=parse(rraw).object;require(robj.at("kind").text=="conditional_relaxation"&&robj.at("status").text=="complete"&&robj.at("warnings").array.size()>0,"relax root schema");
+  auto check_chon=[&](const Json& value){require(value.type=='o'&&value.object.size()==4,"CHON object schema");for(const char* key:{"C","H","O","N"})require(value.object.at(key).type=='d',"CHON numeric type");};
+  auto check_species=[&](const Json& value,bool mobility){require(value.type=='a'&&value.array.size()==2,"species array schema");for(size_t i=0;i<2;++i){const auto& species=value.array[i];require(species.type=='o'&&species.object.size()==(mobility?3:2),"species object keys");const auto& sp=species.object;require(sp.at("name").type=='s'&&sp.at("name").text==(i==0?"H2":"H")&&sp.at("amount_mol").type=='d',"species fields/types/order");if(mobility)require(sp.at("mobility").type=='d',"mobility type");}};
+  check_species(robj.at("species"),true);check_chon(robj.at("element_residuals_mol"));
+  require(std::abs(robj.at("species").array[0].object.at("amount_mol").number-.917188222922610)<2e-6,"NASA SciPy reference");
+  auto& rd=robj.at("diagnostics").object;require(rd.at("accepted_steps").type=='d'&&rd.at("rejected_steps").type=='d'&&rd.at("reason").type=='n'&&rd.at("linear_residual").type=='d',"relax diagnostics schema");
+  const auto& points=robj.at("trajectory").array;require(points.size()==2,"relax points size");
+  for(size_t j=0;j<points.size();++j){const auto& pt=points[j].object;require(pt.size()==6&&pt.at("index").number==j&&pt.at("tau").type=='d'&&pt.at("status").text=="ok"&&pt.at("G_J").type=='d'&&pt.at("species").array.size()==2&&pt.at("element_residuals_mol").object.size()==4,"reached point schema");check_species(pt.at("species"),false);check_chon(pt.at("element_residuals_mol"));}
+  set_control(win,1025,L"H2=0\r\nH=0");SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);
+  auto iraw=relax_cli(L"--relax --temperature 2500 --pressure-pa 100000 --relax-tau 0.1 --relax-species H2=0.9 --relax-species H=0.2 --mobility H2=0 --mobility H=0 --relax-points 2 --relax-rtol 1e-8",3);
+  require(read_control(win,1005)==std::wstring(iraw.begin(),iraw.end()),"incomplete GUI/CLI differ");auto incomplete=parse(iraw).object;
+  require(incomplete.at("status").text=="incomplete"&&incomplete.at("diagnostics").object.at("reason").type=='s'&&incomplete.at("diagnostics").object.at("linear_residual").type=='n',"incomplete diagnostics");
+  require(incomplete.at("trajectory").array[0].object.at("status").text=="ok"&&incomplete.at("trajectory").array[1].object.size()==3&&incomplete.at("trajectory").array[1].object.at("status").text=="unreached","unreached schema");
+  // Zero conditional coordinate succeeds without solving singular D.
+  set_control(win,1023,L"0");set_control(win,1026,L"3");SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);
+  auto zero_raw=relax_cli(L"--relax --temperature 2500 --pressure-pa 100000 --relax-tau 0 --relax-species H2=0.9 --relax-species H=0.2 --mobility H2=0 --mobility H=0 --relax-points 3 --relax-rtol 1e-8",0);
+  require(read_control(win,1005)==std::wstring(zero_raw.begin(),zero_raw.end()),"zero tau GUI/CLI differ");auto zero_json=parse(zero_raw).object;
+  require(zero_json.at("status").text=="complete"&&zero_json.at("tau").number==0&&zero_json.at("diagnostics").object.at("reason").type=='n'&&zero_json.at("diagnostics").object.at("linear_residual").type=='n',"zero tau singular diagnostics");
+  check_species(zero_json.at("species"),true);check_chon(zero_json.at("element_residuals_mol"));const auto& zero_points=zero_json.at("trajectory").array;require(zero_points.size()==3,"zero tau point count");
+  for(size_t j=0;j<zero_points.size();++j){auto pt=zero_points[j].object;require(pt.size()==6&&pt.at("index").type=='d'&&pt.at("index").number==j&&pt.at("tau").type=='d'&&pt.at("tau").number==0&&pt.at("status").text=="ok"&&pt.at("G_J").type=='d',"zero tau point schema");check_species(pt.at("species"),false);check_chon(pt.at("element_residuals_mol"));auto first=zero_points[0].object;first.erase("index");pt.erase("index");Json a,b;a.type='o';a.object=std::move(pt);b.type='o';b.object=std::move(first);require(comparable(a,b),"zero tau points differ");}
+  // Long stiff run reaches checkpoints then exhausts the iteration budget; JSON preserves last internal state.
+  auto longraw=relax_cli(L"--relax --temperature 2500 --pressure-pa 100000 --relax-tau 1000000 --relax-species H2=0.9 --relax-species H=0.2 --mobility H2=1 --mobility H=1 --relax-points 101 --relax-rtol 1e-8",3);auto longobj=parse(longraw).object;
+  require(longobj.at("status").text=="incomplete"&&longobj.at("diagnostics").object.at("reason").type=='s',"long incomplete diagnostics");check_species(longobj.at("species"),true);check_chon(longobj.at("element_residuals_mol"));
+  bool unreached=false;double last_reached=-1;unsigned ok_count=0;const auto& longpoints=longobj.at("trajectory").array;require(longpoints.size()==101,"long trajectory count");
+  for(size_t j=0;j<longpoints.size();++j){const auto& pt=longpoints[j].object;require(pt.at("index").type=='d'&&pt.at("index").number==j&&pt.at("tau").type=='d'&&pt.at("status").type=='s',"long point keys");if(pt.at("status").text=="ok"){require(!unreached&&pt.size()==6&&pt.at("G_J").type=='d',"long reached schema");check_species(pt.at("species"),false);check_chon(pt.at("element_residuals_mol"));last_reached=pt.at("tau").number;++ok_count;}else{unreached=true;require(pt.at("status").text=="unreached"&&pt.size()==3,"long unreached schema");}}
+  require(ok_count>1&&unreached&&longobj.at("tau").type=='d'&&longobj.at("tau").number>last_reached,"last internal state after checkpoint");
+  const std::vector<std::string> big_names={"H2","O2","H2O","H","O","OH","CO","CO2","CH4","N2","N","NO","NO2","NH3","N2O","HNO3","N2O4","C2H5OH"};
+  std::wstring list,large_args=L"--relax --temperature 2500 --pressure-pa 100000 --relax-tau 0.1 --relax-points 101";
+  for(const auto& n:big_names){std::wstring w(n.begin(),n.end());if(!list.empty())list+=L"\r\n";list+=w+L"=1";large_args+=L" --relax-species "+w+L"=1 --mobility "+w+L"=1e-12";}
+  std::wstring mobility_list;for(const auto& n:big_names){std::wstring w(n.begin(),n.end());if(!mobility_list.empty())mobility_list+=L"\r\n";mobility_list+=w+L"=1e-12";}
+  set_control(win,1023,L"0.1");set_control(win,1024,list.c_str());set_control(win,1025,mobility_list.c_str());set_control(win,1026,L"101");set_control(win,1027,L"");
+  SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);auto large=relax_cli(large_args,0);auto shown=read_control(win,1005);
+  require(large.size()>65536&&shown==std::wstring(large.begin(),large.end()),"large GUI result truncated");auto large_json=parse(large);require(large_json.object.at("trajectory").array.size()==101&&large_json.object.at("diagnostics").object.at("linear_residual").type=='d',"large trajectory diagnostics");
+  for(size_t j=0;j<101;++j){const auto& pt=large_json.object.at("trajectory").array[j].object;double expected=j==100?.1:.1*(double(j)/100);require(pt.at("status").text=="ok"&&pt.at("index").number==j&&pt.at("tau").number==expected,"large exact checkpoints");}
+  set_control(win,1023,L"-1");SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);require(read_control(win,1005).find(L"Error:")==0,"relax bad input retains result");
+  SendMessageW(GetDlgItem(win,1022),CB_SETCURSEL,0,0);
+  set_control(win,1001,L"2500");set_control(win,1002,L"100000");set_control(win,1003,L"species:H2=2\r\nspecies:O2=1");set_control(win,1006,L"H2,O2,H,O,OH,H2O");
+  SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);require(read_control(win,1005)==from_cli,"TP after relaxation differs");
+  const wchar_t* relax_bad[]={L"--relax --temperature 2500 --pressure-pa 100000 --relax-tau .1 --relax-points 2 --relax-species H2=1 --mobility H2=1 --species H2=1",L"--relax --temperature 2500 --pressure-pa 100000 --relax-tau .1 --relax-points 2 --relax-species H2=1 --mobility H2=1 --transport strict",L"--relax --temperature 2500 --pressure-pa 100000 --relax-tau .1 --relax-points 2 --relax-species H2=1 --mobility H2=1 --mass H2=1",L"--relax --temperature 2500 --pressure-pa 100000 --relax-tau .1 --relax-points 2 --relax-species H2=1 --mobility H2=1 --element H=1",L"--relax --temperature 2500 --pressure-pa 100000 --relax-tau .1 --relax-points 2 --relax-species H2=1 --mobility H2=1 --enthalpy-j 1",L"--relax --temperature 2500 --pressure-pa 100000 --relax-tau .1 --relax-points 2 --relax-species H2=1 --mobility H2=1 --series-axis tp-temperature",L"--relax --temperature 2500 --pressure-pa 100000 --relax-tau .1 --relax-points 2 --relax-species H2=1 --mobility H2=1 --binary-map",L"--relax --temperature 2500 --pressure-pa 100000 --relax-tau .1 --relax-points 2 --relax-species C(gr)=1 --mobility C(gr)=1",L"--relax --temperature 2500 --pressure-pa 100000 --relax-tau .1 --relax-points 2 --relax-species H2=1 --mobility H2=-1",L"--relax --temperature 100 --pressure-pa 100000 --relax-tau .1 --relax-points 2 --relax-species H2=1 --mobility H2=1"};
+  for(auto a:relax_bad)require(relax_cli(a,2).empty(),"invalid relax emitted JSON");
+
+#include "tx_grid_gui.inc"
+#include "catalog_gui.inc"
+  std::cout<<"GUI and CLI JSON match; stale result cleared: PASS\n"; result=0;
+ } catch(const std::exception& e){std::cerr<<e.what()<<'\n';}
+ if(win) PostMessageW(win,WM_CLOSE,0,0); if(WaitForSingleObject(pi.hProcess,5000)!=WAIT_OBJECT_0) TerminateProcess(pi.hProcess,1); CloseHandle(pi.hThread); CloseHandle(pi.hProcess); return result;
+}

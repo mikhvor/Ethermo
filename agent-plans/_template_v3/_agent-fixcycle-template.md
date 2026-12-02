@@ -46,8 +46,8 @@
 ```bash
 echo "N/A — commands.typecheck не задан в .install-config.yml"
 echo "N/A — commands.lint не задан в .install-config.yml"
-echo "N/A — commands.test_unit не задан в .install-config.yml"
-echo "N/A — commands.build не задан в .install-config.yml"
+cmd.exe /c tools\test.cmd
+cmd.exe /c tools\build.cmd
 # Дополнительно — команда, которая воспроизводила баг (должна теперь пройти)
 <commande>
 ```
@@ -70,7 +70,7 @@ diff не требуется — критику ведёт независимы�
 ```bash
 git diff --stat
 # Замени <changed-files> на пути из git diff --stat
-echo "N/A — commands.typecheck не задан в .install-config.yml" && echo "N/A — commands.lint не задан в .install-config.yml" && echo "N/A — commands.test_unit не задан в .install-config.yml" && echo "N/A — commands.build не задан в .install-config.yml"
+echo "N/A — commands.typecheck не задан в .install-config.yml" && echo "N/A — commands.lint не задан в .install-config.yml" && cmd.exe /c tools\test.cmd && cmd.exe /c tools\build.cmd
 ```
 
 Проверь escape-hatches в diff (язык-специфично):

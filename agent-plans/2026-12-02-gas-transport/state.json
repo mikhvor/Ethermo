@@ -1,0 +1,519 @@
+{
+  "version": "v3",
+  "schema_rev": 2,
+  "plan": "2026-12-02-gas-transport",
+  "status": "closed",
+  "branch": "codex/2026-12-02-gas-transport",
+  "base_branch": "master",
+  "created": "2026-12-01T23:16:44Z",
+  "updated": "2026-12-02T00:33:13Z",
+  "proposal_path": null,
+  "proposal_implementation_scope": "not_applicable",
+  "execution_mode": "subagent_required",
+  "execution_mode_reason": null,
+  "execution_mode_approval_quote": null,
+  "execution_mode_set_by": "governor-orchestrator",
+  "execution_mode_set_at": "2026-12-01T23:16:44Z",
+  "flags": {
+    "has_e2e": true,
+    "is_behavioral": true,
+    "has_docker_runtime_gate": false,
+    "bumps_version": true
+  },
+  "task_budget": null,
+  "app_version": {
+    "base": "0.3.0",
+    "current": "0.4.0"
+  },
+  "rounds": {
+    "round_a": {
+      "subagent_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "test-strategist",
+        "readonly": true,
+        "subagent_type": "test-strategist",
+        "status": "completed",
+        "summary": "FAIL 9/10: добавлены фиксированный transport JSON, тестовые injectable V/C/пары, чистый O2 и недоступный H2O/HNO3, отдельная компиляция 01 и docs-check после 05.",
+        "fallback_approved_by_user": false,
+        "approval_quote": null
+      }
+    },
+    "round_b": {
+      "subagent_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "strict-plan-reviewer",
+        "readonly": true,
+        "subagent_type": "strict-plan-reviewer",
+        "status": "completed",
+        "summary": "FAIL 9/10: определены Wilke и численный эталон, JSON и зависимости V/C/пар, однократный solve, фазы/дубли/переполнение и ошибки данных.",
+        "fallback_approved_by_user": false,
+        "approval_quote": null
+      }
+    },
+    "round_cd": {
+      "subagent_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "task-executability-and-coherence",
+        "readonly": true,
+        "subagent_type": "task-executability-and-coherence",
+        "status": "completed",
+        "summary": "PASS 8–9/10 после исправлений: C-only чистый газ, свойства при отсутствии C, schema sources/license, сохранение байтов NASA и порядок docs; два независимых отчёта C+D завершены.",
+        "fallback_approved_by_user": false,
+        "approval_quote": null
+      }
+    }
+  },
+  "agents": [
+    {
+      "id": "01-dev-app",
+      "file": "01-dev-app.md",
+      "assignee": "dev-app",
+      "status": "done",
+      "priority": 1,
+      "depends_on": [],
+      "commits": [
+        "7f572df1d6fa2c297a77e0c5327cdddd14adf882"
+      ],
+      "execution_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "dev-app",
+        "subagent_type": "dev-app",
+        "readonly": false,
+        "status": "completed",
+        "summary": "dev-app 7f572df: NASA source hash preserved across archive/checkout, 17 V/C and 25 pairs, offline extractor, MSVC compile and CTest 4/4; model/interface pending.",
+        "fallback_approved_by_user": false,
+        "approval_quote": null
+      },
+      "task_review": {
+        "required": true,
+        "attempts": 1,
+        "max_attempts": 3,
+        "verdict": "pass",
+        "open_blocker_count": 0,
+        "open_high_count": 0,
+        "summary": "PASS 9/10: source SHA, 145 coefficient lines, 17 V/C and 25 pairs, units/masses and archive verified; model and tests later.",
+        "date": "2026-12-01T23:39:54Z",
+        "subagent_evidence": {
+          "required": true,
+          "mode": "subagent",
+          "role": "task-reviewer",
+          "readonly": true,
+          "subagent_type": "task-reviewer",
+          "status": "completed",
+          "summary": "PASS 9/10: source SHA, 145 coefficient lines, 17 V/C and 25 pairs, units/masses and archive verified; model and tests later.",
+          "fallback_approved_by_user": false,
+          "approval_quote": null
+        }
+      },
+      "verification": {
+        "status": "pass",
+        "date": "2026-12-01T23:39:59Z",
+        "commit_range": "77bac21872a449e42c28dc89467749fd98f70d5b..441c1efeb51e579d2ed1e348b08fa2e89cc3d70f",
+        "profile": "package-local",
+        "checks": [
+          "test_unit: exit 0",
+          "build: exit 0",
+          "typecheck: N/A (not configured)",
+          "lint: N/A (not configured)"
+        ],
+        "deferred": [],
+        "failed_check": null,
+        "error": null
+      },
+      "updated": "2026-12-01T23:40:06Z",
+      "base_commit": "77bac21872a449e42c28dc89467749fd98f70d5b"
+    },
+    {
+      "id": "02-dev-app",
+      "file": "02-dev-app.md",
+      "assignee": "dev-app",
+      "status": "done",
+      "priority": 2,
+      "depends_on": [
+        "01-dev-app"
+      ],
+      "commits": [
+        "de76a848aeb2bfbcc59d84cd96ef19c421bbf729"
+      ],
+      "execution_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "dev-app",
+        "subagent_type": "dev-app",
+        "readonly": false,
+        "status": "completed",
+        "summary": "transport_core completed de76a84; build and tests exit 0 (4/4); targeted NASA references, synthetic missing/range/Wilke, condensate and underflow checks passed; permanent tests and UI follow.",
+        "fallback_approved_by_user": false,
+        "approval_quote": null
+      },
+      "task_review": {
+        "required": true,
+        "attempts": 1,
+        "max_attempts": 3,
+        "verdict": "pass",
+        "open_blocker_count": 0,
+        "open_high_count": 0,
+        "summary": "Independent review PASS confidence 8/10. NASA formulas, ranges, modes and numeric handling conform. MEDIUM: document sources as records read even when property unavailable.",
+        "date": "2026-12-01T23:46:15Z",
+        "subagent_evidence": {
+          "required": true,
+          "mode": "subagent",
+          "role": "task-reviewer",
+          "readonly": true,
+          "subagent_type": "task-reviewer",
+          "status": "completed",
+          "summary": "Independent review PASS confidence 8/10. NASA formulas, ranges, modes and numeric handling conform. MEDIUM: document sources as records read even when property unavailable.",
+          "fallback_approved_by_user": false,
+          "approval_quote": null
+        }
+      },
+      "verification": {
+        "status": "pass",
+        "date": "2026-12-01T23:46:18Z",
+        "commit_range": "f0088f7a7352f658acac07c0a8bb2b13803696ee..45333cefbef1be02447097c392dd2b3d51d718c5",
+        "profile": "package-local",
+        "checks": [
+          "test_unit: exit 0",
+          "build: exit 0",
+          "typecheck: N/A (not configured)",
+          "lint: N/A (not configured)"
+        ],
+        "deferred": [],
+        "failed_check": null,
+        "error": null
+      },
+      "updated": "2026-12-01T23:46:23Z",
+      "base_commit": "f0088f7a7352f658acac07c0a8bb2b13803696ee"
+    },
+    {
+      "id": "03-dev-app",
+      "file": "03-dev-app.md",
+      "assignee": "dev-app",
+      "status": "done",
+      "priority": 3,
+      "depends_on": [
+        "02-dev-app"
+      ],
+      "commits": [
+        "41617cc30a39dc75092fd1097015ea06eb9feb1c"
+      ],
+      "execution_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "dev-app",
+        "subagent_type": "dev-app",
+        "readonly": false,
+        "status": "completed",
+        "summary": "transport_interface completed 41617cc; build and old CTest 4/4 exit 0; CLI TP/HP, unavailable data, invalid mode and series rejection checked; GUI E2E and sources clarification remain.",
+        "fallback_approved_by_user": false,
+        "approval_quote": null
+      },
+      "task_review": {
+        "required": true,
+        "attempts": 1,
+        "max_attempts": 3,
+        "verdict": "pass",
+        "open_blocker_count": 0,
+        "open_high_count": 0,
+        "summary": "Independent Task Review PASS confidence 8/10; O2 CLI numerical check passed; GUI E2E pending task 04; provenance kernel separately scoped.",
+        "date": "2026-12-01T23:51:25Z",
+        "subagent_evidence": {
+          "required": true,
+          "mode": "subagent",
+          "role": "task-reviewer",
+          "readonly": true,
+          "subagent_type": "task-reviewer",
+          "status": "completed",
+          "summary": "Independent Task Review PASS confidence 8/10; O2 CLI numerical check passed; GUI E2E pending task 04; provenance kernel separately scoped.",
+          "fallback_approved_by_user": false,
+          "approval_quote": null
+        }
+      },
+      "verification": {
+        "status": "pass",
+        "date": "2026-12-01T23:51:29Z",
+        "commit_range": "acab6adc1659885435f3bb4653ac4f2675c69908..990861f1a92deff85ccff4b9ee75e6fceee3b34e",
+        "profile": "package-local",
+        "checks": [
+          "test_unit: exit 0",
+          "build: exit 0",
+          "typecheck: N/A (not configured)",
+          "lint: N/A (not configured)"
+        ],
+        "deferred": [],
+        "failed_check": null,
+        "error": null
+      },
+      "updated": "2026-12-01T23:51:34Z",
+      "base_commit": "acab6adc1659885435f3bb4653ac4f2675c69908"
+    },
+    {
+      "id": "04-test-writer",
+      "file": "04-test-writer.md",
+      "assignee": "test-writer",
+      "status": "done",
+      "priority": 4,
+      "depends_on": [
+        "03-dev-app"
+      ],
+      "commits": [
+        "12d496e7c17d27c68035b54f2c1a13c4996e3b61",
+        "6e8af81896bd6abc127c61b68d68eacaaed6dfb4",
+        "bcfbb68f474f706ce18e2db373ce65db92f324f6",
+        "30157093842cb104b76462d18dd6356445963fd3"
+      ],
+      "execution_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "test-writer",
+        "subagent_type": "test-writer",
+        "readonly": false,
+        "status": "completed",
+        "summary": "transport_tests completed 6e8af81 and bcfbb68; build 0, CTest 5/5 including GUI; reference, bounds, synthetic, source integrity, warnings and JSON escaping. Single solve verified by code review, no automated counter; second compiler unavailable.",
+        "fallback_approved_by_user": false,
+        "approval_quote": null
+      },
+      "task_review": {
+        "required": true,
+        "attempts": 2,
+        "max_attempts": 3,
+        "verdict": "pass",
+        "open_blocker_count": 0,
+        "open_high_count": 0,
+        "summary": "Repeat independent Task Review PASS 9/10: 3015709 closes exact NASA provenance fields, 250 K GUI/CLI and C/C(gr) coverage. No second compiler or solve counter; single-call code review evidence.",
+        "date": "2026-12-02T00:13:58Z",
+        "subagent_evidence": {
+          "required": true,
+          "mode": "subagent",
+          "role": "task-reviewer",
+          "readonly": true,
+          "subagent_type": "task-reviewer",
+          "status": "completed",
+          "summary": "Repeat independent Task Review PASS 9/10: 3015709 closes exact NASA provenance fields, 250 K GUI/CLI and C/C(gr) coverage. No second compiler or solve counter; single-call code review evidence.",
+          "fallback_approved_by_user": false,
+          "approval_quote": null
+        }
+      },
+      "verification": {
+        "status": "pass",
+        "date": "2026-12-02T00:14:28Z",
+        "commit_range": "21a79fe847081a66664c5f9f54dcda723f260e0e..5797c3186715b597116243dec389bc9fac23106a",
+        "profile": "package-local",
+        "checks": [
+          "test_unit: exit 0",
+          "build: exit 0",
+          "typecheck: N/A (not configured)",
+          "lint: N/A (not configured)"
+        ],
+        "deferred": [],
+        "failed_check": null,
+        "error": null
+      },
+      "updated": "2026-12-02T00:14:36Z",
+      "base_commit": "21a79fe847081a66664c5f9f54dcda723f260e0e"
+    },
+    {
+      "id": "05-docs",
+      "file": "05-docs.md",
+      "assignee": "docs",
+      "status": "done",
+      "priority": 5,
+      "depends_on": [
+        "04-test-writer"
+      ],
+      "commits": [
+        "77031043ee7d81dbdc9650e64b90f2e37ec80a01"
+      ],
+      "execution_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "docs",
+        "subagent_type": "docs",
+        "readonly": false,
+        "status": "completed",
+        "summary": "transport_docs completed 7703104; build 0, CTest 5/5, twelve CLI examples and local links pass; NASA/NIST provenance and applicability documented; other compiler and DPI not verified.",
+        "fallback_approved_by_user": false,
+        "approval_quote": null
+      },
+      "task_review": {
+        "required": true,
+        "attempts": 1,
+        "max_attempts": 3,
+        "verdict": "pass",
+        "open_blocker_count": 0,
+        "open_high_count": 0,
+        "summary": "Independent Task Review PASS 9/10; O2/H2O CLI and NIST primary table independently checked; sources/estimated_pairs semantics and limitations explicit.",
+        "date": "2026-12-02T00:22:33Z",
+        "subagent_evidence": {
+          "required": true,
+          "mode": "subagent",
+          "role": "task-reviewer",
+          "readonly": true,
+          "subagent_type": "task-reviewer",
+          "status": "completed",
+          "summary": "Independent Task Review PASS 9/10; O2/H2O CLI and NIST primary table independently checked; sources/estimated_pairs semantics and limitations explicit.",
+          "fallback_approved_by_user": false,
+          "approval_quote": null
+        }
+      },
+      "verification": {
+        "status": "pass",
+        "date": "2026-12-02T00:22:42Z",
+        "commit_range": "958a574b547e9780d953b5ac319558cbdd94b064..e97dfd33c1c0f1929259180f2ae3eaef2f6ab53d",
+        "profile": "docs-only",
+        "checks": [
+          "plan-artifacts: exit 0",
+          "test_unit: exit 0",
+          "lint: N/A (not configured)",
+          "typecheck: N/A (not configured)"
+        ],
+        "deferred": [
+          "build"
+        ],
+        "failed_check": null,
+        "error": null
+      },
+      "updated": "2026-12-02T00:23:06Z",
+      "base_commit": "958a574b547e9780d953b5ac319558cbdd94b064"
+    },
+    {
+      "id": "C1-01-dev-app",
+      "file": "C1-01-dev-app.md",
+      "assignee": "dev-app",
+      "status": "done",
+      "priority": 1,
+      "depends_on": [],
+      "cycle": "C1",
+      "commits": [
+        "12d496e7c17d27c68035b54f2c1a13c4996e3b61"
+      ],
+      "execution_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "dev-app",
+        "readonly": false,
+        "status": "completed",
+        "summary": "transport_core completed 12d496e; regression previously failed, now test 4/4 and build exit 0; nine targeted provenance cases pass; other agent uncommitted test preserved."
+      },
+      "task_review": {
+        "required": true,
+        "attempts": 1,
+        "max_attempts": 3,
+        "verdict": "pass",
+        "open_blocker_count": 0,
+        "open_high_count": 0,
+        "summary": "Independent Task Review PASS 9/10; sources match successful property dependencies; numeric results unchanged. LOW directed attempted estimates may remain on unavailable results; document and review.",
+        "date": "2026-12-02T00:00:20Z",
+        "subagent_evidence": {
+          "required": true,
+          "mode": "subagent",
+          "role": "task-reviewer",
+          "readonly": true,
+          "status": "completed",
+          "summary": "Independent Task Review PASS 9/10; sources match successful property dependencies; numeric results unchanged. LOW directed attempted estimates may remain on unavailable results; document and review."
+        }
+      },
+      "verification": {
+        "status": "pass",
+        "date": "2026-12-02T00:01:43Z",
+        "commit_range": null,
+        "profile": "package-local",
+        "checks": [
+          "test_unit: exit 0",
+          "build: exit 0",
+          "typecheck: N/A (not configured)",
+          "lint: N/A (not configured)"
+        ],
+        "deferred": [],
+        "failed_check": null,
+        "error": null
+      },
+      "updated": "2026-12-02T00:01:48Z",
+      "base_commit": "dc35744472aab8867455e866fd86f21bcc70753f"
+    }
+  ],
+  "gates": {
+    "verification": {
+      "status": "pass",
+      "commit": "788d2acbb1a400cc4ead70629a02648613508455",
+      "date": "2026-12-02T00:30:47Z",
+      "passed_scenarios": 0,
+      "failed_scenarios": 0,
+      "confidence": 9,
+      "subagent_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "readonly": true,
+        "role": "qa-engineer",
+        "subagent_type": "generalPurpose",
+        "status": "completed",
+        "summary": "QA reconfirmed PASS for 788d2ac, only plan and lessons changed; executor repeated build exit 0 and CTest 5/5. Other compiler/DPI unverified, solve call static only.",
+        "fallback_approved_by_user": false,
+        "approval_quote": null
+      }
+    },
+    "review": {
+      "status": "pass",
+      "date": "2026-12-02T00:30:51Z",
+      "reviewer": null,
+      "issues_found": 0,
+      "confidence": 9,
+      "subagent_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "readonly": true,
+        "role": "critique-reviewer",
+        "subagent_type": "generalPurpose",
+        "status": "completed",
+        "summary": "Independent critique-reviewer PASS 9/10, no BLOCKER/HIGH; one LOW noncontiguous synthetic interval upper endpoint tracked for future importer; built-in records contiguous.",
+        "fallback_approved_by_user": false,
+        "approval_quote": null
+      }
+    },
+    "spec_merge": {
+      "status": "pass",
+      "date": "2026-12-02T00:33:13Z",
+      "confidence": 9,
+      "notes": "Canonical docs/specs/tp-equilibrium/spec.md updated as built at fdf46ef; independent delta audit 9/10; sources, directed estimated attempts, range gap limitation and scientific scope documented; no affected design specs."
+    },
+    "proposal_archive": {
+      "status": "not_applicable",
+      "date": null,
+      "proposal_path": null,
+      "new_proposal_path": null,
+      "implementation_scope": "not_applicable",
+      "link_update_status": "not_applicable",
+      "notes": null
+    },
+    "docker_runtime": {
+      "status": "not_applicable",
+      "date": null
+    },
+    "closure": {
+      "status": "not_applicable",
+      "date": null,
+      "squash_commit": null,
+      "tag": null,
+      "notes": null
+    },
+    "release_finalization": {
+      "status": "not_applicable",
+      "date": null,
+      "tag": null,
+      "manifest": null,
+      "notes": null
+    }
+  },
+  "metrics": {
+    "started_at": "2026-12-01T23:30:37Z",
+    "completed_at": "2026-12-02T00:31:17Z",
+    "fix_cycle_count": 1,
+    "total_commits": 0,
+    "verification_attempts": 2,
+    "review_attempts": 1
+  }
+}

@@ -53,7 +53,7 @@ git checkout -b hotfix/<critical-bug-description>
 
 # 3. Test локально
 echo "N/A — commands.typecheck не задан в .install-config.yml"
-echo "N/A — commands.build не задан в .install-config.yml"
+cmd.exe /c tools\build.cmd
 curl -sf /<broken-endpoint>
 
 # 4. Commit с HOTFIX prefix
@@ -70,7 +70,7 @@ Changes:
 
 Verified:
 - [x] echo "N/A — commands.typecheck не задан в .install-config.yml": exit 0
-- [x] echo "N/A — commands.build не задан в .install-config.yml": exit 0
+- [x] cmd.exe /c tools\build.cmd: exit 0
 - [x] runtime (curl test)
 - [x] NO regression в других endpoints
 

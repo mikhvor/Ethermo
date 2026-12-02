@@ -158,7 +158,7 @@ curl -sf
 ```bash
 # После code changes
 echo "N/A — commands.typecheck не задан в .install-config.yml"
-echo "N/A — commands.build не задан в .install-config.yml"
+cmd.exe /c tools\build.cmd
 
 # После API changes — runtime check
 curl -sf /<endpoint>
@@ -174,11 +174,11 @@ curl -sf /<endpoint>
 ```bash
 echo "N/A — commands.typecheck не задан в .install-config.yml"
 echo "N/A — commands.lint не задан в .install-config.yml"
-echo "N/A — commands.test_unit не задан в .install-config.yml"
-echo "N/A — commands.build не задан в .install-config.yml"
+cmd.exe /c tools\test.cmd
+cmd.exe /c tools\build.cmd
 
 # Если задача пишет E2E — свои сценарии
-echo "N/A — commands.e2e_test не задан в .install-config.yml" --grep "<FeatureName>"
+cmd.exe /c tools\test.cmd --grep "<FeatureName>"
 ```
 
 ## Troubleshooting

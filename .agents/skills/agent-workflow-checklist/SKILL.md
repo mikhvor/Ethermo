@@ -53,7 +53,7 @@ curl -sf  || echo "ENVIRONMENT_NOT_READY"
 
 Если `ENVIRONMENT_NOT_READY` — зафиксируй `SKIP — env not ready: <причина>` в `log.md` и НЕ пиши тесты вслепую.
 
-**Test exit requirement:** задачи с тестами требуют `echo "N/A — commands.test_unit не задан в .install-config.yml"` exit 0 (или `echo "N/A — commands.e2e_test не задан в .install-config.yml"` exit 0) или явного `SKIP — env not ready, <причина>`. «Тесты написаны» ≠ «тесты прошли».
+**Test exit requirement:** задачи с тестами требуют `cmd.exe /c tools\test.cmd` exit 0 (или `cmd.exe /c tools\test.cmd` exit 0) или явного `SKIP — env not ready, <причина>`. «Тесты написаны» ≠ «тесты прошли».
 
 ---
 
@@ -89,7 +89,7 @@ Git-хук `pre-commit` блокирует `git commit`, если staged diff д
 **На Verification Gate прогоняй ПОЛНЫЙ domain E2E suite — никогда не subset.**
 
 ```bash
-echo "N/A — commands.e2e_test не задан в .install-config.yml"
+cmd.exe /c tools\test.cmd
 ```
 
 **Классификация падений:**
@@ -108,8 +108,8 @@ Focused smoke / `--grep @smoke` допустимы только как **Integra
 ```bash
 echo "N/A — commands.typecheck не задан в .install-config.yml"
 echo "N/A — commands.lint не задан в .install-config.yml"
-echo "N/A — commands.test_unit не задан в .install-config.yml"
-echo "N/A — commands.build не задан в .install-config.yml"
+cmd.exe /c tools\test.cmd
+cmd.exe /c tools\build.cmd
 ```
 
 Все команды должны завершиться exit 0 или VG получает `FAIL|INCOMPLETE`.
@@ -160,7 +160,7 @@ rg -n '^\s*(typecheck|lint|build|test_unit):\s*("")?\s*$' .install-config.yml ||
 **Перед запуском E2E тестов пересобери все пакеты, затронутые этим планом:**
 
 ```bash
-echo "N/A — commands.build не задан в .install-config.yml"
+cmd.exe /c tools\build.cmd
 ```
 
 **Правило:** E2E против stale `dist/` (или эквивалента сборки) даёт false results. Rebuild обязателен, когда изменены сборочные модули.

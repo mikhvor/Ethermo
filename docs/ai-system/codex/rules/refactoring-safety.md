@@ -10,7 +10,7 @@
 
 - `echo "N/A — commands.lint не задан в .install-config.yml"` exit 0
 - `echo "N/A — commands.typecheck не задан в .install-config.yml"` exit 0
-- `echo "N/A — commands.test_unit не задан в .install-config.yml"` exit 0
+- `cmd.exe /c tools\test.cmd` exit 0
 
 Если рефакторинг легаси с неясным поведением или отсутствующими тестами — сначала создай behavior-safety coverage (characterization tests) ПЕРЕД более глубокими изменениями. См. `$refactoring-legacy-safety`.
 

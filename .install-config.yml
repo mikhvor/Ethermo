@@ -13,9 +13,9 @@ commands:
   dev_start: ''
   typecheck: ''
   lint: ''
-  build: ''
-  test_unit: ''
-  e2e_test: ''
+  build: 'cmd.exe /c tools\build.cmd'
+  test_unit: 'cmd.exe /c tools\test.cmd'
+  e2e_test: 'cmd.exe /c tools\test.cmd'
 verification:
   mode: plan-local
 hooks:

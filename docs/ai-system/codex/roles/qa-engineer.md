@@ -40,7 +40,7 @@ node .mission-control/hooks/validate-plan-artifacts.mjs --check agent-plans/<pla
 Если `flags.has_e2e=true`:
 
 ```bash
-echo "N/A — commands.build не задан в .install-config.yml"
+cmd.exe /c tools\build.cmd
 ```
 
 ### Шаг 2: General Verification
@@ -50,8 +50,8 @@ echo "N/A — commands.build не задан в .install-config.yml"
 ```bash
 echo "N/A — commands.typecheck не задан в .install-config.yml"
 echo "N/A — commands.lint не задан в .install-config.yml"
-echo "N/A — commands.build не задан в .install-config.yml"
-echo "N/A — commands.test_unit не задан в .install-config.yml"
+cmd.exe /c tools\build.cmd
+cmd.exe /c tools\test.cmd
 ```
 
 Результат каждой команды (✅ exit 0 / ❌ exit 1 + сообщение) — в секцию General Verification ответа.
@@ -70,13 +70,13 @@ echo "N/A — commands.test_unit не задан в .install-config.yml"
 Для каждого сценария в `00-checklist.md` § E2E Scenarios:
 
 ```bash
-echo "N/A — commands.e2e_test не задан в .install-config.yml" --grep "<scenario name>"
+cmd.exe /c tools\test.cmd --grep "<scenario name>"
 ```
 
 **И2: Full Domain E2E Suite Rule** — на VG прогонять ПОЛНЫЙ domain E2E suite, а не subset:
 
 ```bash
-echo "N/A — commands.e2e_test не задан в .install-config.yml"
+cmd.exe /c tools\test.cmd
 ```
 
 **Классификация падений:**
@@ -149,8 +149,8 @@ Failure handoff должен содержать:
 ### General Verification
 - echo "N/A — commands.typecheck не задан в .install-config.yml": exit 0 | exit 1 (<error>)
 - echo "N/A — commands.lint не задан в .install-config.yml": exit 0
-- echo "N/A — commands.build не задан в .install-config.yml": exit 0
-- echo "N/A — commands.test_unit не задан в .install-config.yml": exit 0
+- cmd.exe /c tools\build.cmd: exit 0
+- cmd.exe /c tools\test.cmd: exit 0
 
 ### Functional Checks
 - 01-<agent>: <N pass / M fail>

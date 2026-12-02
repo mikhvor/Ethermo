@@ -5,5 +5,5 @@
   "debugOutputAllowlist": [".agents/skills/agent-workflow-checklist/SKILL.md",".agents/skills/local-history-management/SKILL.md"],
   "limits": {"maxTasksPerPlan":8,"maxTaskBudget":16,"maxFixCycles":3},
   "versioning": {"mode":"semver-per-plan","versionFile":"VERSION","versionField":"version","versionFormat":"text","changelogPath":"CHANGELOG.md","release":{"targetsFile":"docs/releases/release-targets.json","trainFile":"docs/releases/release-train.json","cliPath":"scripts/release"}},
-  "verification": {"commands":{"typecheck":null,"lint":null,"test_unit":null,"build":null},"profiles":{"docs_only":{"paths":["docs/**","**/*.md"],"exclude":[]}},"test_globs":["**/*.test.*","**/*.spec.*","**/__tests__/**","e2e/**","tests/**","test/**"],"reader_test_command":null}
+  "verification": {"commands":{"typecheck":null,"lint":null,"test_unit":"cmd.exe /c tools\\test.cmd","build":"cmd.exe /c tools\\build.cmd"},"profiles":{"docs_only":{"paths":["docs/**","**/*.md"],"exclude":[]}},"test_globs":["**/*.test.*","**/*.spec.*","**/__tests__/**","e2e/**","tests/**","test/**"],"reader_test_command":null}
 }

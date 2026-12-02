@@ -63,7 +63,7 @@ Push back только с техническим обоснованием:
 - **Action:** Fixed
 - **Commit:** <hash>
 - **Evidence:**
-  - echo "N/A — commands.test_unit не задан в .install-config.yml": exit 0
+  - cmd.exe /c tools\test.cmd: exit 0
   - <runtime check если применимо>
 - **Уверенность:** (Уверенность: 9/10, прошёл свежий test suite)
 

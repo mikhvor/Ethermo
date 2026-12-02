@@ -57,10 +57,10 @@ echo "N/A — commands.typecheck не задан в .install-config.yml"
 echo "N/A — commands.lint не задан в .install-config.yml"
 
 # Unit tests
-echo "N/A — commands.test_unit не задан в .install-config.yml"
+cmd.exe /c tools\test.cmd
 
 # Build
-echo "N/A — commands.build не задан в .install-config.yml"
+cmd.exe /c tools\build.cmd
 
 # Dev start
 echo "N/A — commands.dev_start не задан в .install-config.yml"
@@ -121,8 +121,8 @@ $environment-prep-checker
   ```bash
   echo "N/A — commands.lint не задан в .install-config.yml"
   echo "N/A — commands.typecheck не задан в .install-config.yml"
-  echo "N/A — commands.test_unit не задан в .install-config.yml"
-  echo "N/A — commands.build не задан в .install-config.yml"
+  cmd.exe /c tools\test.cmd
+  cmd.exe /c tools\build.cmd
   ```
   Для runtime-задач: `$runtime-verification` (curl, smoke, логи).
   Для UI/E2E-задач: стабильные selectors/test ids должны быть добавлены в source как часть реализации, не через test-only DOM manipulation.

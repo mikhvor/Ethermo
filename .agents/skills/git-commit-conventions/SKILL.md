@@ -41,7 +41,7 @@ Changes:
 
 Verified:
 - [x] typecheck (echo "N/A — commands.typecheck не задан в .install-config.yml": exit 0)
-- [x] build (echo "N/A — commands.build не задан в .install-config.yml": exit 0)
+- [x] build (cmd.exe /c tools\build.cmd: exit 0)
 - [x] runtime (curl  → 200)
 - Уверенность: (Уверенность: 9/10, full validation passed)
 ```

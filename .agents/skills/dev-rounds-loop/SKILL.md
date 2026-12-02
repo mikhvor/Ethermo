@@ -43,8 +43,8 @@ Brief не заполняется без догадок — СТОП: прочи
 
 - `echo "N/A — commands.lint не задан в .install-config.yml"`
 - `echo "N/A — commands.typecheck не задан в .install-config.yml"`
-- `echo "N/A — commands.test_unit не задан в .install-config.yml"`
-- `echo "N/A — commands.build не задан в .install-config.yml"`
+- `cmd.exe /c tools\test.cmd`
+- `cmd.exe /c tools\build.cmd`
 - runtime evidence по `$runtime-verification` (curl, smoke, логи) — для задач с API/UI/integration.
 
 Гоняй их в пределах своего модуля или пакета (фильтр пакета, путь, `--grep`): полный прогон по репозиторию один раз выполняет Plan Executor — `node scripts/mc-plan.mjs verify-task` после Task Review, — и дублировать его не нужно. Команда не умеет сужаться — запусти целиком.

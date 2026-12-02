@@ -29,7 +29,7 @@
 - **Cache strategy.** Слои Docker и dependencies кешируются эффективно.
 - **Fast feedback.** CI должен давать первый ответ (typecheck/lint) за <5 минут.
 - **No flaky pipelines.** Если pipeline падает интермиттентно — это bug, не фича.
-- **Public command contract.** Root commands (`echo "N/A — commands.install не задан в .install-config.yml"`, `echo "N/A — commands.typecheck не задан в .install-config.yml"`, `echo "N/A — commands.lint не задан в .install-config.yml"`, `echo "N/A — commands.test_unit не задан в .install-config.yml"`, `echo "N/A — commands.build не задан в .install-config.yml"`, `echo "N/A — commands.dev_start не задан в .install-config.yml"`) не ломаются при добавлении package/tooling.
+- **Public command contract.** Root commands (`echo "N/A — commands.install не задан в .install-config.yml"`, `echo "N/A — commands.typecheck не задан в .install-config.yml"`, `echo "N/A — commands.lint не задан в .install-config.yml"`, `cmd.exe /c tools\test.cmd`, `cmd.exe /c tools\build.cmd`, `echo "N/A — commands.dev_start не задан в .install-config.yml"`) не ломаются при добавлении package/tooling.
 - **Runtime parity.** Если меняются workspace packages, runtime folders, Dockerfile/compose или deploy assumptions, выполняется Docker Runtime Consistency Gate.
 
 ## Политика секретов

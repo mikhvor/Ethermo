@@ -69,7 +69,7 @@ Outcome-oriented, не steps. Например: «API возвращает X в 
 ```bash
 echo "N/A — commands.typecheck не задан в .install-config.yml"
 echo "N/A — commands.lint не задан в .install-config.yml"
-echo "N/A — commands.build не задан в .install-config.yml"
+cmd.exe /c tools\build.cmd
 ```
 
 **Definition of Done (DoD):**
@@ -104,8 +104,8 @@ git diff --stat
 # Для файлов в твоей зоне:
 echo "N/A — commands.typecheck не задан в .install-config.yml"
 echo "N/A — commands.lint не задан в .install-config.yml"
-echo "N/A — commands.build не задан в .install-config.yml"
-echo "N/A — commands.test_unit не задан в .install-config.yml"
+cmd.exe /c tools\build.cmd
+cmd.exe /c tools\test.cmd
 ```
 
 Проверь escape-hatches в diff (язык-специфично):

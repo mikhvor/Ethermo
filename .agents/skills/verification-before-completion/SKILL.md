@@ -45,7 +45,7 @@ description: No completion claims without fresh verification evidence. Use when 
 
 **Required:**
 
-- **Terminal output** — от команды, запущенной в этой сессии (`echo "N/A — commands.typecheck не задан в .install-config.yml"`, `echo "N/A — commands.test_unit не задан в .install-config.yml"`, `curl ...`, и т.д.). Вставь релевантную часть или чёткое summary.
+- **Terminal output** — от команды, запущенной в этой сессии (`echo "N/A — commands.typecheck не задан в .install-config.yml"`, `cmd.exe /c tools\test.cmd`, `curl ...`, и т.д.). Вставь релевантную часть или чёткое summary.
 - **Runtime check** — для фич, которые работают в runtime: curl response, browser check, test run. Только static checks недостаточно для «done».
 - **Timestamp/context** — evidence должен быть явно из текущей сессии («Just ran:», «Output below:»).
 
@@ -75,7 +75,7 @@ description: No completion claims without fresh verification evidence. Use when 
 Для каждой мутации:
 
 1. Diff мутации не пуст.
-2. Мутированный код проходит typecheck и сборку (`echo "N/A — commands.typecheck не задан в .install-config.yml"`, `echo "N/A — commands.build не задан в .install-config.yml"`) — иначе контроль недействителен. Мутацию, ломающую сборку, переписывают условием, ложным только во время выполнения.
+2. Мутированный код проходит typecheck и сборку (`echo "N/A — commands.typecheck не задан в .install-config.yml"`, `cmd.exe /c tools\build.cmd`) — иначе контроль недействителен. Мутацию, ломающую сборку, переписывают условием, ложным только во время выполнения.
 3. Падение ищется в логе по тексту ассерта / имени теста / номеру строки и сверяется с целевой проверкой — не по exit code.
 4. Мутация меняет одно поведение: если падает соседняя проверка, мутация переписывается.
 5. Откат — копией файла и `git diff --exit-code` (не `git stash`). Сводка контролей пишется в файл; каталог создаётся до `tee`.
@@ -102,7 +102,7 @@ description: No completion claims without fresh verification evidence. Use when 
   - `echo "N/A — commands.typecheck не задан в .install-config.yml"` exit 0
   - `curl -s ` → `{"status":"ok"}`
   - E2E: 12 passed, 0 failed.»
-- «Task done. Just ran: `echo "N/A — commands.test_unit не задан в .install-config.yml"` — 45 passed, 0 failed.
+- «Task done. Just ran: `cmd.exe /c tools\test.cmd` — 45 passed, 0 failed.
   Output: [paste last 10 lines].
   Уверенность: 9/10 (свежий зелёный прогон).»
 
@@ -143,7 +143,7 @@ fi
 
 Verification Gate PASS требует совокупность свежих evidence:
 
-- root static gate: `echo "N/A — commands.typecheck не задан в .install-config.yml"`, `echo "N/A — commands.lint не задан в .install-config.yml"`, `echo "N/A — commands.test_unit не задан в .install-config.yml"`, `echo "N/A — commands.build не задан в .install-config.yml"`;
+- root static gate: `echo "N/A — commands.typecheck не задан в .install-config.yml"`, `echo "N/A — commands.lint не задан в .install-config.yml"`, `cmd.exe /c tools\test.cmd`, `cmd.exe /c tools\build.cmd`;
 - runtime/service evidence для затронутых flows (`curl`, browser, logs, integration test);
 - full domain E2E suite, если `state.json.flags.has_e2e = true`;
 - `state.json.gates.verification.commit` на текущий HEAD;

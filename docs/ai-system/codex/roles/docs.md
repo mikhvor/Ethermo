@@ -44,8 +44,8 @@ ls <new-package>/
 ```bash
 echo "N/A — commands.install не задан в .install-config.yml"
 echo "N/A — commands.typecheck не задан в .install-config.yml"
-echo "N/A — commands.build не задан в .install-config.yml"
-echo "N/A — commands.test_unit не задан в .install-config.yml"
+cmd.exe /c tools\build.cmd
+cmd.exe /c tools\test.cmd
 ```
 
 Зафиксируй, что работает (exit 0) и что требует дополнительной настройки.
@@ -94,7 +94,7 @@ echo "N/A — commands.install не задан в .install-config.yml"
 ## Тестирование
 
 \`\`\`bash
-echo "N/A — commands.test_unit не задан в .install-config.yml"
+cmd.exe /c tools\test.cmd
 \`\`\`
 
 ## Связанные документы

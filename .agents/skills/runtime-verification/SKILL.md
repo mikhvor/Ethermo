@@ -119,7 +119,7 @@ tail -100 <log_file> | grep -E "ERROR|FATAL"
 <command in B>
 ```
 
-Часто заменяется integration test (`echo "N/A — commands.test_unit не задан в .install-config.yml"` с тегом `--integration` или подобным).
+Часто заменяется integration test (`cmd.exe /c tools\test.cmd` с тегом `--integration` или подобным).
 
 ## End-User Observable Check
 
