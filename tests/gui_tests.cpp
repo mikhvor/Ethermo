@@ -211,7 +211,16 @@ int wmain(int argc,wchar_t** argv) {
   while(std::chrono::steady_clock::now()<deadline && read_control(win,2217).find(L"\u041e\u0448\u0438\u0431\u043a\u0430 \u0437\u0430\u043f\u0438\u0441\u0438")==std::wstring::npos)SwitchToThread();
   require(read_control(win,2217).find(L"\u041e\u0448\u0438\u0431\u043a\u0430 \u0437\u0430\u043f\u0438\u0441\u0438")!=std::wstring::npos,"locked save did not report error");
   require(read_file(locked_path)=="original report" && read_control(win,2216)==readable_report && IsWindowEnabled(GetDlgItem(win,2214)),"failed save lost existing file or report");
-  CloseHandle(lock);for(const auto& path:{utf8_path,cp866_path,text_path,json_path,locked_path})std::filesystem::remove(path);
+  CloseHandle(lock);
+  // Four CP866 Cyrillic code points precede the invalid decimal value. The
+  // opening 'b' in "bad" is column 20 after decoding, not UTF-8 byte column 24.
+  write_file(cp866_path,"<Noion> VAR=\x92\xA5\xE1\xE2,P=bad,T=300,[H]=2;");
+  load_fixture(cp866_path,1);
+  SendMessageW(GetDlgItem(win,2213),BM_CLICK,0,0);
+  const auto decoded_error=read_control(win,2216);
+  require(decoded_error.find(L"line 1, column 20: expected decimal number")!=std::wstring::npos &&
+          !IsWindowEnabled(GetDlgItem(win,2214)),"CP866 Unicode diagnostic location incorrect");
+  for(const auto& path:{utf8_path,cp866_path,text_path,json_path,locked_path})std::filesystem::remove(path);
   set_control(win,2210,L"<Ion> P=0.1,T=3000,[H]=2,[O]=1;");
   SendMessageW(GetDlgItem(win,2213),BM_CLICK,0,0);
   require(read_control(win,2216).find(L"\u041e\u0448\u0438\u0431\u043a\u0430:")==0 && !IsWindowEnabled(GetDlgItem(win,2214)),"invalid DOS did not clear previous result");

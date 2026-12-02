@@ -30,7 +30,13 @@ public:
     explicit Parser(const std::string& input):s(input) {}
     [[noreturn]] void fail(const std::string& msg) const {
         size_t line=1,col=1;
-        for(size_t i=0;i<pos&&i<s.size();++i) if(s[i]=='\n'){++line;col=1;} else ++col;
+        // Input has been decoded to UTF-8 before parsing. Count each Unicode
+        // code point once, not once per continuation byte (tabs count once).
+        for(size_t i=0;i<pos&&i<s.size();++i) {
+            const auto byte=static_cast<unsigned char>(s[i]);
+            if(byte=='\n') {++line;col=1;}
+            else if((byte&0xC0)!=0x80) ++col;
+        }
         throw std::runtime_error("line "+std::to_string(line)+", column "+std::to_string(col)+": "+msg);
     }
     void ws() { while(pos<s.size()&&(s[pos]==' '||s[pos]=='\t'||s[pos]=='\r'||s[pos]=='\n')) ++pos; }

@@ -58,6 +58,26 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         assert result.returncode == 2 and not result.stdout, (text, result.returncode, result.stdout)
         assert b"line " in result.stderr and b"column " in result.stderr, result.stderr
 
+    # Python indexes Unicode code points independently of the parser's byte
+    # offsets. Tabs count as one code point; CRLF starts a new line at LF.
+    def expect_bad_number_at(text, marker="bad", *args):
+        result = job(text, *args)
+        prefix = text[:text.index(marker)]
+        line = prefix.count("\n") + 1
+        column = len(prefix.rsplit("\n", 1)[-1]) + 1
+        expected = f"line {line}, column {column}: expected decimal number".encode("ascii")
+        assert result.returncode == 2 and not result.stdout, (result.returncode, result.stdout)
+        assert expected in result.stderr, (text, expected, result.stderr)
+
+    expect_bad_number_at("<Noion> P=bad,T=300,[H]=2;")
+    expect_bad_number_at("<Noion> VAR=Я,P=bad,T=300,[H]=2;")
+    expect_bad_number_at("<Noion> VAR=Я😀é,P=bad,T=300,[H]=2;")
+    expect_bad_number_at("<Noion>\r\n\tVAR=Я😀,P=bad,T=300,[H]=2;")
+    eof = "<Noion> VAR=Я😀,P=.1,T=300,[H]=2"
+    result = job(eof)
+    expected = f"line 1, column {len(eof) + 1}: expected ','".encode("ascii")
+    assert result.returncode == 2 and not result.stdout and expected in result.stderr, result.stderr
+
     result = job("<Noion>P=.1,T=3000,(20%CO2),(20%O2);", "--dos-output")
     assert result.returncode == 0, result.stderr
     report = result.stdout.decode("utf-8")
@@ -78,5 +98,10 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     if os.name == "nt":
         decoded = parsed(invoke(path, "--dos-encoding", "cp866"), 0)
         assert decoded["input"]["encoding"] == "cp866" and "Привет" in decoded["input"]["source_text"]
+        cp866_error = "<Noion> VAR=Я,P=bad,T=300,[H]=2;"
+        path.write_bytes(cp866_error.encode("cp866"))
+        result = invoke(path, "--dos-encoding", "cp866")
+        expected = f"line 1, column {cp866_error.index('bad') + 1}: expected decimal number".encode("ascii")
+        assert result.returncode == 2 and not result.stdout and expected in result.stderr, result.stderr
 
 print("DOS CLI contract: PASS")
