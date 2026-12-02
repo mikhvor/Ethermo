@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-astra-interface",
   "base_branch": "codex/release-0.1.0",
   "created": "2026-12-02T05:12:51Z",
-  "updated": "2026-12-02T11:16:02Z",
+  "updated": "2026-12-02T11:23:19Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -610,7 +610,7 @@
       "id": "C4-02-dev-app",
       "file": "C4-02-dev-app.md",
       "assignee": "dev-app",
-      "status": "pending",
+      "status": "in_progress",
       "priority": 2,
       "depends_on": [
         "C4-01-test-writer"
@@ -622,32 +622,33 @@
         "mode": "subagent",
         "role": "dev-app",
         "readonly": false,
-        "status": "pending",
-        "summary": null
+        "status": "completed",
+        "summary": "Self-Check C4-02 dev-app commit 3b65005. DOS error column counts Unicode scalar values after decoding. Build exit 0; non-GUI CTest 10/10; ASCII/Cyrillic/supplementary/CRLF/tab/EOF/CP866 fixtures pass; original UTF8/CP866 case line 1 column 17 and negative old GUI/CLI controls reproduce defect. Valid JSON byte-identical in two cases. Full GUI E2E after fix not passed: Windows denied foreground while game active; prior native dialog failure cause remains unknown. Confidence 8/10."
       },
       "task_review": {
         "required": true,
-        "attempts": 0,
+        "attempts": 1,
         "max_attempts": 3,
-        "verdict": "pending",
+        "verdict": "blocked",
         "open_blocker_count": 0,
         "open_high_count": 0,
-        "summary": null,
-        "date": null,
+        "summary": "BLOCKED confidence 8/10 blockers 0 highs 0. Read-only review 3b65005 found no significant defect: scalar columns after validated UTF8 and CP866, supplementary, CRLF/tab/EOF covered; successful CLI JSON unchanged in two cases. Required full GUI E2E did not pass because Windows refused foreground with active game. Prior native dialog failure cause remains unknown; rerun only on available desktop.",
+        "date": "2026-12-02T11:23:19Z",
         "subagent_evidence": {
           "required": true,
           "mode": "subagent",
           "role": "task-reviewer",
           "readonly": true,
-          "status": "pending",
-          "summary": null
+          "status": "completed",
+          "summary": "BLOCKED confidence 8/10 blockers 0 highs 0. Read-only review 3b65005 found no significant defect: scalar columns after validated UTF8 and CP866, supplementary, CRLF/tab/EOF covered; successful CLI JSON unchanged in two cases. Required full GUI E2E did not pass because Windows refused foreground with active game. Prior native dialog failure cause remains unknown; rerun only on available desktop."
         }
       },
       "verification": {
         "status": "pending",
         "date": null
       },
-      "updated": null
+      "updated": "2026-12-02T11:23:19Z",
+      "base_commit": "1fa32ebcc0aa86fe86e7c6f5fb270165bfd55249"
     }
   ],
   "gates": {
