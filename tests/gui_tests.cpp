@@ -11,6 +11,9 @@
 #include <cctype>
 #include <cstdlib>
 #include <algorithm>
+#include <sstream>
+#include <iomanip>
+#include <locale>
 #include "json_test.hpp"
 struct WindowSearch { DWORD pid; HWND window; };
 BOOL CALLBACK enumerate(HWND w,LPARAM p) { auto& s=*reinterpret_cast<WindowSearch*>(p); DWORD pid=0; GetWindowThreadProcessId(w,&pid); wchar_t cls[64]{}; GetClassNameW(w,cls,64); if(pid==s.pid && std::wstring(cls)==L"EthermoWindow") { s.window=w; return FALSE; } return TRUE; }
@@ -65,6 +68,19 @@ int wmain(int argc,wchar_t** argv) {
   for(size_t i=0;i<products.size();++i)require(products[i].type=='s' && products[i].text==expected_products[i],"fuel JSON candidate mismatch");
   const auto& fw=fi.at("warnings");require(fw.type=='a' && !fw.array.empty() && fw.array[0].text.find("reference")!=std::string::npos && fw.array[0].text.find("unverified")!=std::string::npos,"fuel JSON provenance warning missing");
   require(fuel_json.object.at("target_enthalpy_J").number==0 && fuel_json.object.at("tp_result").object.at("pressure_Pa").number==100000 && fuel_json.object.at("tp_result").object.at("temperature_K").number>2500,"fuel JSON HP result changed");
+  // Compare computed results against the ordinary CLI solver for the same
+  // elemental inventory; GUI-only user-input warnings are intentionally extra.
+  std::wostringstream fuel_cli_args; fuel_cli_args.imbue(std::locale::classic());fuel_cli_args<<std::setprecision(17)
+    <<L"\""<<argv[2]<<L"\" --pressure-pa 100000 --enthalpy-j 0 --t-min 2500 --t-max 3500 --element H="
+    <<(0.00201588/2.01588*1000*2)<<L" --element O="<<(0.015999/31.9988*1000*2)
+    <<L" --candidates H2,O2,H,O,OH,H2O";
+  FILE* fuel_cli=_wpopen(fuel_cli_args.str().c_str(),L"r");require(fuel_cli!=nullptr,"fuel CLI launch failed");
+  std::string fuel_cli_text;char fuel_buffer[1024];while(fgets(fuel_buffer,sizeof fuel_buffer,fuel_cli))fuel_cli_text+=fuel_buffer;
+  require(_pclose(fuel_cli)==0,"fuel CLI failed");const auto fuel_reference=parse(fuel_cli_text);
+  for(const char* key:{"tp_result","target_enthalpy_J","enthalpy_residual_J","energy_scale_J","temperature_bracket_K","hp_iterations","enthalpy_provenance"})
+    require(comparable(fuel_json.object.at(key),fuel_reference.object.at(key)),"fuel GUI/CLI calculated result differs");
+  auto altered=fuel_json.object.at("tp_result");altered.object.at("properties").object.at("entropy_J_per_K").number+=1;
+  require(!comparable(altered,fuel_reference.object.at("tp_result")),"fuel JSON comparison negative control failed");
   const auto fuel_path=std::filesystem::temp_directory_path()/(L"ethermo-fuel-\u0442\u0435\u0441\u0442-"+std::to_wstring(GetCurrentProcessId())+L".json");
   PostMessageW(GetDlgItem(win,2112),BM_CLICK,0,0);HWND fuel_dialog=await_dialog(pi.dwProcessId);set_dialog_filename(fuel_dialog,fuel_path.wstring());
   PostMessageW(fuel_dialog,WM_COMMAND,IDOK,0);await_dialog_closed(fuel_dialog);
