@@ -80,10 +80,12 @@ Task 03 verification range includes C2 commit `f5af916` because the fix was inte
 [2026-12-02 14:28] mc-plan: task-evidence C5-01-test-writer: completed
 [2026-12-02 14:30] mc-plan: task-review C5-01-test-writer: pass (attempt 1, blockers 0, highs 0)
 [2026-12-02 14:30] mc-plan: verify-task C5-01-test-writer: fail (package-local; test_unit 8)
+[2026-12-02 14:45] mc-plan: verify-task C5-01-test-writer: pass (package-local; test_unit 0, build 0)
+[2026-12-02 14:46] mc-plan: task-complete C5-01-test-writer (4df01724)
 
 ## Незакрытый риск проверки GUI
 
-C5: независимый Task Review PASS 8/10 и полный прогон исполнителя 12/12. Штатный `verify-task C5-01-test-writer` затем завершился FAIL: 11/12, `gui_cli_e2e` получил `SetForegroundWindow=0`, foreground MozillaWindowClass PID 9516; другие проверки прошли. Это явно зафиксированный отказ среды, а не доказанный дефект продукта и не причина исторического `native dialog did not close`. Повтор или новый цикл не объявлены успешными; Orchestrator вернул needs_investigation, C6 не создан. Для продолжения сохранить это evidence и решить штатный переход по § 1.5–1.7 plan-executor; за пределом лимита циклов требуется отдельное дословное решение пользователя.
+C5: независимый Task Review PASS 8/10 и полный прогон исполнителя 12/12. Штатный `verify-task C5-01-test-writer` затем завершился FAIL: 11/12, `gui_cli_e2e` получил `SetForegroundWindow=0`, foreground MozillaWindowClass PID 9516; другие проверки прошли. Это явно зафиксированный отказ среды, а не доказанный дефект продукта и не причина исторического `native dialog did not close`. Orchestrator вернул needs_investigation, C6 не создан. Пользователю предложен точечный одноразовый повтор C5 вместо C6 как исключение из § 1.5; пользователь сам выполнил предложенную команду из активного PowerShell и передал её вывод. Этот повтор завершился PASS: test_unit 12/12 exit 0, build exit 0; соответствующие FAIL и PASS сохранены выше отдельными записями mc-plan. Пользовательское действие относится только к повтору C5 и не означает исключения для QA или установления причины исторического сбоя.
 
 Verification Gate ранее получил INCOMPLETE: GUI E2E сообщал `native dialog did not close` после сценария 1024-узловой сетки. Одно сообщение соответствует нескольким диалогам; точный этап и причина неизвестны. В отдельной инструментированной копии `build/gui-diagnosis/dialog-v2` первый прогон прошёл, второй остановился ранее из-за отказа Windows передать фокус при активной игре. Это не доказывает причину исходного сбоя. Последующие успешные прогоны, включая C3 (10/10), не устанавливают причину; formal Verification Gate и Review Gate остаются открытыми.
 
