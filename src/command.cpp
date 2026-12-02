@@ -190,13 +190,50 @@ static std::string transport_json(const TransportResult& t) {
     for(size_t i=0;i<t.sources.size();++i) { if(i) o << ','; const auto& s=t.sources[i]; o << "{\"species\":"; strings(s.species); o << ",\"property\":" << quoted(s.property) << ",\"reference\":" << quoted(s.reference) << ",\"source_url\":" << quoted(s.source_url) << ",\"license\":" << quoted(s.license) << ",\"revision\":" << quoted(s.revision) << ",\"sha256\":" << quoted(s.sha256) << ",\"temperature_range_K\":[" << s.temperature_range_K[0] << ',' << s.temperature_range_K[1] << "],\"input_unit\":" << quoted(s.input_unit) << '}'; }
     o << "],\"estimated_pairs\":["; for(size_t i=0;i<t.estimated_pairs.size();++i) { if(i) o << ','; const auto& e=t.estimated_pairs[i]; o << "{\"species\":"; strings(e.species); o << ",\"method\":" << quoted(e.method) << ",\"reason\":" << quoted(e.reason) << '}'; } o << "],\"warnings\":"; strings(t.warnings); o << '}'; return o.str();
 }
+std::optional<double> element_basis_kg(const std::array<double, 4>& atoms) {
+    constexpr std::array<double, 4> atomic_mass_g_mol{12.0107, 1.00794, 15.9994, 14.0067};
+    double mass = 0;
+    for (size_t i = 0; i < atoms.size(); ++i) {
+        if (!std::isfinite(atoms[i]) || atoms[i] < 0) return std::nullopt;
+        mass += atoms[i] * atomic_mass_g_mol[i] / 1000.0;
+    }
+    if (!std::isfinite(mass) || mass <= 0) return std::nullopt;
+    return mass;
+}
+CommandOutput execute_single_with_solvers(const ParsedCommand& request, const std::vector<Species>& data,
+                                          const CommandSolvers& solvers) {
+    SingleSnapshot single{}; single.request = request;
+    std::string output;
+    if (request.hp) {
+        if (!solvers.hp) throw std::invalid_argument("Missing HP solver");
+        single.hp_result = solvers.hp(request.hp_request, data);
+        output = json(*single.hp_result);
+    } else {
+        if (!solvers.tp) throw std::invalid_argument("Missing TP solver");
+        single.tp_result = solvers.tp(request.tp, data);
+        output = json(*single.tp_result);
+    }
+    output = append_mass(request, output);
+    const Result& tp = request.hp ? single.hp_result->tp_result : *single.tp_result;
+    if (request.transport) {
+        single.transport = calculate_transport(tp.temperature_K, tp.amounts, *request.transport, nasa_transport_data(), data);
+        output.pop_back(); output += ",\"transport\":" + transport_json(*single.transport) + "}";
+    }
+    CommandSnapshot snapshot{};
+    snapshot.kind = request.hp ? "hp" : "tp"; snapshot.status = "complete";
+    snapshot.basis_kg = element_basis_kg(request.hp ? request.hp_request.element_moles : request.tp.element_moles);
+    snapshot.thermodynamic_data = data;
+    if (request.has_mass) snapshot.warnings = request.mass.warnings;
+    if (single.hp_result) snapshot.warnings.insert(snapshot.warnings.end(), single.hp_result->warnings.begin(), single.hp_result->warnings.end());
+    if (single.transport) snapshot.warnings.insert(snapshot.warnings.end(), single.transport->warnings.begin(), single.transport->warnings.end());
+    snapshot.result = std::move(single);
+    CommandOutput result{std::move(output), 0}; result.snapshot = std::move(snapshot); return result;
+}
+CommandOutput execute_single(const ParsedCommand& request, const std::vector<Species>& data) {
+    return execute_single_with_solvers(request, data, {solve, solve_hp});
+}
 std::string command_result(const ParsedCommand& request, const std::vector<Species>& data) {
-    std::string output; Result tp;
-    if(request.hp) { auto hp=solve_hp(request.hp_request,data); tp=hp.tp_result; output=json(hp); }
-    else { tp=solve(request.tp,data); output=json(tp); }
-    output=append_mass(request,output);
-    if(request.transport) { const auto t=calculate_transport(tp.temperature_K,tp.amounts,*request.transport,nasa_transport_data(),data); output.pop_back(); output+=",\"transport\":"+transport_json(t)+"}"; }
-    return output;
+    return execute_single(request, data).text;
 }
 namespace {
 // This mode has its own strict option set so flags belonging to other modes cannot
@@ -368,7 +405,7 @@ std::string materials_json() {
 }
 }
 
-CommandOutput execute_command(const std::vector<std::string>& args, const std::vector<Species>& data) {
+static CommandOutput execute_command_impl(const std::vector<std::string>& args, const std::vector<Species>& data) {
     bool catalog=false, materials=false, has_file=false; std::string path; std::vector<std::string> rest;
     for(size_t i=0;i<args.size();++i) {
         const auto& key=args[i];
@@ -379,7 +416,7 @@ CommandOutput execute_command(const std::vector<std::string>& args, const std::v
     }
     if(catalog || materials || has_file) {
         if(catalog && materials) throw std::runtime_error("Catalog and materials modes conflict");
-        if(materials) {if(has_file||!rest.empty())throw std::runtime_error("Materials mode excludes all other options"); return {materials_json(),0};}
+        if(materials) {if(has_file||!rest.empty())throw std::runtime_error("Materials mode excludes all other options"); CommandOutput out{materials_json(),0}; CommandSnapshot snap{}; snap.kind="materials_catalog"; snap.status="complete"; snap.result=MaterialsCatalogResult{material_catalog()}; out.snapshot=std::move(snap); return out;}
         if(catalog && !rest.empty())throw std::runtime_error("Catalog mode excludes calculation options");
         if(has_file) {
             const std::set<std::string> values={"--temperature","--pressure-pa","--species","--element","--candidates","--enthalpy-j","--t-min","--t-max","--mass"};
@@ -391,7 +428,7 @@ CommandOutput execute_command(const std::vector<std::string>& args, const std::v
                 ++i;
             }
         }
-        if(!has_file) return {catalog_json(nasa_species(),nullptr),0};
+        if(!has_file) { CommandOutput out{catalog_json(nasa_species(),nullptr),0}; CommandSnapshot result{}; result.kind="species_catalog"; result.status="complete"; result.thermodynamic_data=nasa_species(); result.result=SpeciesCatalogResult{nasa_species()}; out.snapshot=std::move(result); return out; }
         const auto snap=[&]() {
             try { return import_catalog(std::filesystem::u8path(path)); }
             catch(const CatalogError& e) {
@@ -400,15 +437,17 @@ CommandOutput execute_command(const std::vector<std::string>& args, const std::v
                 throw std::runtime_error(message+")");
             }
         }();
-        if(catalog) return {catalog_json(snap.species(),&snap),0};
+        if(catalog) { CommandOutput out{catalog_json(snap.species(),&snap),0}; CommandSnapshot result{}; result.kind="species_catalog"; result.status="complete"; result.thermodynamic_data=snap.species(); result.imported_catalog=snap; result.warnings.push_back("User-supplied data and NASA standard-state compatibility are unverified; physical validity and rights are not established."); result.result=SpeciesCatalogResult{snap.species()}; out.snapshot=std::move(result); return out; }
         auto parsed=parse_command(rest,snap.species());
         if(parsed.hp) parsed.hp_request.warnings.push_back("Imported HP root is locally checked only; global uniqueness and physical validity are not established.");
-        auto result=command_result(parsed,snap.species()); result.pop_back();
-        result+=",\"thermo_import\":"+import_json(snap)+",\"thermo_import_warnings\":[\"User-supplied data and NASA standard-state compatibility are unverified; physical validity and rights are not established.\"]}";
-        return {std::move(result),0};
+        auto result=execute_single(parsed,snap.species()); result.text.pop_back();
+        result.text+=",\"thermo_import\":"+import_json(snap)+",\"thermo_import_warnings\":[\"User-supplied data and NASA standard-state compatibility are unverified; physical validity and rights are not established.\"]}";
+        result.snapshot->imported_catalog=snap;
+        result.snapshot->warnings.push_back("User-supplied data and NASA standard-state compatibility are unverified; physical validity and rights are not established.");
+        return result;
     }
 
-    if(std::find(args.begin(),args.end(),"--binary-grid")!=args.end()) { auto result=calculate_binary_grid(parse_grid(args),data); auto text=grid_json(result); const int code=result.status=="complete"?0:3; return {std::move(text),code,std::move(result)}; }
+    if(std::find(args.begin(),args.end(),"--binary-grid")!=args.end()) { auto result=calculate_binary_grid(parse_grid(args),data); auto text=grid_json(result); const int code=result.status=="complete"?0:3; CommandOutput out{std::move(text),code,result}; CommandSnapshot snapshot{}; snapshot.kind="binary_phase_grid"; snapshot.status=result.status; snapshot.thermodynamic_data=data; snapshot.result=std::move(result); out.snapshot=std::move(snapshot); return out; }
     // Recognize no-value flags before scanning value-bearing options.
     bool relax=false;
     for(size_t i=0;i<args.size();++i) {
@@ -417,7 +456,7 @@ CommandOutput execute_command(const std::vector<std::string>& args, const std::v
         if(key=="--binary-map" || key=="--use-user-enthalpies" || key=="--assume-additive-acid") continue;
         if(i+1<args.size()) ++i;
     }
-    if(relax) { const auto result=conditional_relaxation(parse_relaxation(args)); return {relaxation_json(result),result.complete?0:3}; }
+    if(relax) { auto result=conditional_relaxation(parse_relaxation(args)); CommandOutput out{relaxation_json(result),result.complete?0:3}; CommandSnapshot snapshot{}; snapshot.kind="conditional_relaxation"; snapshot.status=result.complete?"complete":"partial"; snapshot.warnings=result.warnings; snapshot.thermodynamic_data=data; snapshot.result=std::move(result); out.snapshot=std::move(snapshot); return out; }
     bool map=false, has_series=false, series_flag=false, map_flag=false; std::string axis, start, end, count, a, b, threshold;
     bool ht=false,hp=false; std::vector<std::string> common, entries;
     auto once=[](std::string& field,const std::string& value){ if(!field.empty() || value.empty()) throw std::runtime_error("Duplicate or empty analysis parameter"); field=value; };
@@ -438,7 +477,7 @@ CommandOutput execute_command(const std::vector<std::string>& args, const std::v
         else if(key=="--phase-threshold-mol") once(threshold,val);
         else {if(key=="--temperature")ht=true;if(key=="--pressure-pa")hp=true;common.push_back(key);common.push_back(val);if(key=="--species"||key=="--element"||key=="--mass") {entries.push_back(key);entries.push_back(val);}}
     }
-    if(!map&&!has_series) {auto q=parse_command(args,data);return {command_result(q,data),0};}
+    if(!map&&!has_series) {auto q=parse_command(args,data);return execute_single(q,data);}
     if(std::find(common.begin(),common.end(),"--transport")!=common.end()) throw std::runtime_error("Transport is not supported for series or maps");
     if(map==has_series || (map&&series_flag) || (has_series&&map_flag) || start.empty() || end.empty() || count.empty()) throw std::runtime_error("Invalid analysis mode");
     size_t pos=0; unsigned long n; try { n=std::stoul(count,&pos); } catch(...) { throw std::runtime_error("Invalid count"); }
@@ -473,7 +512,12 @@ CommandOutput execute_command(const std::vector<std::string>& args, const std::v
         if(base.hp){o<<",\"target_enthalpy_J\":"<<base.hp_request.enthalpy_J<<",\"temperature_bracket_K\":["<<base.hp_request.minimum_K<<','<<base.hp_request.maximum_K<<"],\"enthalpy_provenance\":"<<quoted(base.hp_request.enthalpy_provenance)<<",\"warnings\":[";auto warnings=base.hp_request.warnings;warnings.push_back(base.hp_request.enthalpy_provenance=="user_direct"?"Direct enthalpy conditions and reference compatibility with NASA are unverified; physical applicability is unverified.":"User table enthalpy conditions and reference compatibility with NASA are unknown; physical applicability is unverified.");for(size_t i=0;i<warnings.size();i++){if(i)o<<',';o<<quoted(warnings[i]);}o<<']';}
         if(base.has_mass){auto mass=append_mass(base,"{\"dummy\":0}");const auto at=mass.find(",\"mass_input\":");o<<mass.substr(at,mass.size()-at-1);}
     }
-    o<<"},\"points\":[";for(size_t i=0;i<ar.points.size();++i){if(i)o<<',';const auto& p=ar.points[i];const bool ok=p.tp_result.has_value()||p.hp_result.has_value();o<<"{\"index\":"<<p.index<<",\"axis_value\":"<<p.axis_value<<",\"status\":"<<quoted(ok?"ok":"error");if(map){o<<",\"element_moles\":";atom_json(o,p.element_moles);}if(ok){std::string result=p.hp_result?json(*p.hp_result):json(*p.tp_result);if(!map)result=append_mass(base,result);o<<",\"result\":"<<result;if(map){o<<",\"gas_total_mol\":"<<p.gas_total_mol<<",\"gas_species\":[";for(size_t j=0;j<p.gas_species.size();j++){if(j)o<<',';const auto& g=p.gas_species[j];o<<"{\"name\":"<<quoted(g.name)<<",\"phase\":\"gas\",\"amount_mol\":"<<g.moles<<'}';}o<<"],\"phases\":[";for(size_t j=0;j<p.phases.size();j++){if(j)o<<',';const auto& f=p.phases[j];o<<"{\"name\":"<<quoted(f.name)<<",\"phase\":\"condensed\",\"amount_mol\":"<<f.amount_mol<<",\"presence\":"<<quoted(f.presence)<<'}';}o<<']';}}else o<<",\"error\":"<<quoted(p.error);o<<'}';}o<<"]}";return {o.str(),ar.status=="complete"?0:3};
+    o<<"},\"points\":[";for(size_t i=0;i<ar.points.size();++i){if(i)o<<',';const auto& p=ar.points[i];const bool ok=p.tp_result.has_value()||p.hp_result.has_value();o<<"{\"index\":"<<p.index<<",\"axis_value\":"<<p.axis_value<<",\"status\":"<<quoted(ok?"ok":"error");if(map){o<<",\"element_moles\":";atom_json(o,p.element_moles);}if(ok){std::string result=p.hp_result?json(*p.hp_result):json(*p.tp_result);if(!map)result=append_mass(base,result);o<<",\"result\":"<<result;if(map){o<<",\"gas_total_mol\":"<<p.gas_total_mol<<",\"gas_species\":[";for(size_t j=0;j<p.gas_species.size();j++){if(j)o<<',';const auto& g=p.gas_species[j];o<<"{\"name\":"<<quoted(g.name)<<",\"phase\":\"gas\",\"amount_mol\":"<<g.moles<<'}';}o<<"],\"phases\":[";for(size_t j=0;j<p.phases.size();j++){if(j)o<<',';const auto& f=p.phases[j];o<<"{\"name\":"<<quoted(f.name)<<",\"phase\":\"condensed\",\"amount_mol\":"<<f.amount_mol<<",\"presence\":"<<quoted(f.presence)<<'}';}o<<']';}}else o<<",\"error\":"<<quoted(p.error);o<<'}';}o<<"]}"; CommandOutput out{o.str(),ar.status=="complete"?0:3}; CommandSnapshot snapshot{}; snapshot.kind=map?"binary_phase_map":"series"; snapshot.status=ar.status; snapshot.thermodynamic_data=data; if(!map) snapshot.basis_kg=element_basis_kg(base.tp.element_moles); if(base.has_mass) snapshot.warnings=base.mass.warnings; AnalysisSnapshot analysis{}; analysis.request=base; if(map) analysis.map_request=m; else analysis.series_request=sr; analysis.result=std::move(ar); snapshot.result=std::move(analysis); out.snapshot=std::move(snapshot); return out;
+}
+CommandOutput execute_command(const std::vector<std::string>& args, const std::vector<Species>& data) {
+    auto out = execute_command_impl(args, data);
+    if (out.snapshot) out.snapshot->input_args = args;
+    return out;
 }
 Request parse_arguments(const std::vector<std::string>& args, const std::vector<Species>& data) {
     auto parsed=parse_command(args,data); if(parsed.hp) throw std::runtime_error("HP input requires parse_command"); return parsed.tp;
