@@ -7,14 +7,16 @@
 
 ## Scope и ownership
 
-src/gui.cpp, src/grid_view.hpp, CMakeLists.txt. Не откатывать чужие изменения; shared файлы редактировать последовательно после указанной зависимости. Продуктовые коммиты делает исполнитель, плановые артефакты — Plan Executor.
+src/gui.cpp, src/grid_view.hpp, CMakeLists.txt, tests/gui_tests.cpp, tests/catalog_gui.inc, tests/tx_grid_gui.inc. Не откатывать чужие изменения; shared файлы редактировать последовательно после указанной зависимости. Продуктовые коммиты делает исполнитель, плановые артефакты — Plan Executor.
 
 ## Cross-Agent Context
 
 | shared_files | owner | non-owner whitelist |
 |---|---|---|
-| src/command.*, CMakeLists.txt | 01 then 02 then 03 sequentially | read-only until owner completes |
-| tests/** | 04-test-writer | read-only |
+| src/command.* | 01 then 02 sequentially | read-only until owner completes |
+| CMakeLists.txt | 01 then 02 then 03 sequentially | read-only until owner completes |
+| tests/gui_tests.cpp, tests/catalog_gui.inc, tests/tx_grid_gui.inc | 03 then 04 sequentially | read-only until owner completes |
+| remaining tests/** | 04-test-writer | read-only |
 | README.md, docs/user/**, CHANGELOG.md | 05-docs | read-only |
 
 ## Requirements
