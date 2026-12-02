@@ -35,3 +35,5 @@ Ownership: src/relaxation.*, CMakeLists.txt. Реализовать отдель
 ## Deliverables and Definition of Done
 
 Изменения только в зоне ownership, проверки exit 0 или явно обоснованный blocker, независимый Task Review и отдельный коммит исполнителя.
+
+Round A/B: индивидуальный atol_i и безразмерные scale-invariant остатки/G — из overview. Solve λ с D/maxD, derivative с исходным D. Контрольные точки 2–101 достигаются точным укорочением шага без интерполяции; test-only observer каждого принятого шага, derivative seam, injected отказ стадии и ограничение max_attempts. τ=0 и все ошибки — как в overview.

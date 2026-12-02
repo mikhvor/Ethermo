@@ -35,3 +35,5 @@ Ownership: src/command.hpp, src/command.cpp, src/cli.cpp, src/gui.cpp. Изол�
 ## Deliverables and Definition of Done
 
 Изменения только в зоне ownership, проверки exit 0 или явно обоснованный blocker, независимый Task Review и отдельный коммит исполнителя.
+
+Round A/B: GUI IDs 1026 (количество 2–101), 1027 (rtol), обеспечить точный полный JSON на >64 KiB либо явную ошибку отображения; статусы ok/unreached и incomplete сохраняются. Режимы не смешиваются; GUI и CLI показывают одинаковые контрольные точки.
