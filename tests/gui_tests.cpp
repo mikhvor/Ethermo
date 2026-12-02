@@ -62,6 +62,37 @@ int wmain(int argc,wchar_t** argv) {
   require(t.at("viscosity").object.at("status").text=="ok" && t.at("viscosity").object.at("value_Pa_s").type=='d' && t.at("viscosity").object.at("reason").type=='n',"transport viscosity JSON");
   require(t.at("frozen_thermal_conductivity").object.at("value_W_m_K").type=='d' && t.at("sources").type=='a' && t.at("sources").array.size()==2 && t.at("estimated_pairs").type=='a' && t.at("warnings").type=='a',"transport sources/properties JSON");
   for(const auto& src:t.at("sources").array) { const auto& s=src.object; require(s.at("species").type=='a' && s.at("property").type=='s' && s.at("reference").type=='s' && s.at("source_url").type=='s' && s.at("license").type=='s' && s.at("revision").type=='s' && s.at("sha256").type=='s' && s.at("temperature_range_K").array.size()==2 && s.at("input_unit").type=='s',"transport source schema"); }
+  set_control(win,1003,L"species:H2=1\r\nspecies:O2=1");set_control(win,1006,L"H2,O2");
+  auto pair=compare_transport(L"--temperature 300 --pressure-pa 100000 --species H2=1 --species O2=1 --candidates H2,O2 --transport strict");
+  const auto& sources=pair.object.at("transport").object.at("sources").array;
+  require(sources.size()==5,"binary JSON source count");
+  auto source_expected=[&](const std::vector<std::string>& names,const char* prop,const char* reference,const char* unit,double lo,double hi) {
+    int matches=0;
+    for(const auto& src:sources) {
+      const auto& entry=src.object; std::vector<std::string> actual;
+      for(const auto& n:entry.at("species").array) actual.push_back(n.text);
+      if(actual!=names || entry.at("property").text!=prop) continue;
+      ++matches;
+      require(entry.size()==9 && entry.at("reference").text==reference && entry.at("input_unit").text==unit,"JSON NASA reference or units");
+      require(entry.at("source_url").text=="https://raw.githubusercontent.com/nasa/cea/2f79a647e85737742fb08a127da00d1ea1d069da/data/trans.inp" && entry.at("revision").text=="2f79a647e85737742fb08a127da00d1ea1d069da" && entry.at("sha256").text=="379c514a7f7638371d8d9254a1d653cd078084a9371061aa0b45c5a5c3334d41","JSON NASA source identity");
+      require(entry.at("license").text=="NASA CEA Apache-2.0; see data/LICENSE-NASA.txt and data/NOTICE-NASA.txt","JSON NASA license");
+      const auto& interval=entry.at("temperature_range_K").array; require(interval.size()==2 && interval[0].number==lo && interval[1].number==hi,"JSON NASA source interval");
+    }
+    require(matches==1,"JSON NASA source missing or duplicate");
+  };
+  source_expected({"H2"},"V","ASSAEL ET AL (1986)  SVEHLA (1994)","microP",200,1000);
+  source_expected({"H2"},"C","ASSAEL ET AL (1986)  SVEHLA (1994)","microW/(cm K)",200,1000);
+  source_expected({"O2"},"V","BOUSHEHRI ET AL (1987)  SVEHLA (1994)","microP",200,1000);
+  source_expected({"O2"},"C","BOUSHEHRI ET AL (1987)  SVEHLA (1994)","microW/(cm K)",200,1000);
+  source_expected({"H2","O2"},"V_pair","SVEHLA (1994)","microP",300,1000);
+  set_control(win,1001,L"250");
+  for(int mode=1;mode<=2;++mode) {
+    SendMessageW(GetDlgItem(win,1021),CB_SETCURSEL,mode,0);
+    const wchar_t* args=mode==1?L"--temperature 250 --pressure-pa 100000 --species H2=1 --species O2=1 --candidates H2,O2 --transport strict":L"--temperature 250 --pressure-pa 100000 --species H2=1 --species O2=1 --candidates H2,O2 --transport estimate";
+    auto cold=compare_transport(args); const auto& result=cold.object.at("transport").object;
+    require(result.at("viscosity").object.at("status").text=="unavailable" && result.at("viscosity").object.at("reason").text.find("out_of_range")!=std::string::npos && result.at("frozen_thermal_conductivity").object.at("status").text=="unavailable" && result.at("estimated_pairs").array.empty(),"250 K out-of-range pair silently estimated");
+  }
+  set_control(win,1001,L"300");
   set_control(win,1003,L"species:H2O=1");set_control(win,1006,L"H2O");
   SendMessageW(GetDlgItem(win,1021),CB_SETCURSEL,2,0);
   auto water=compare_transport(L"--temperature 300 --pressure-pa 100000 --species H2O=1 --candidates H2O --transport estimate");

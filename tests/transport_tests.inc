@@ -9,6 +9,21 @@ void transport_tests() {
   near(*binary.viscosity.value,1.969155800699374e-5,2e-13,"NASA H2/O2 viscosity");
   near(*binary.frozen_thermal_conductivity.value,0.07627579202151027,8e-10,"NASA H2/O2 conductivity");
   check(binary.sources.size()==5 && binary.estimated_pairs.empty(),"tabulated pair provenance");
+  // Expected metadata transcribed independently from the pinned NASA trans.inp.
+  auto verify_source=[&](const std::vector<std::string>& names,const std::string& prop,const std::string& ref,const std::string& unit,double low,double high) {
+    auto it=std::find_if(binary.sources.begin(),binary.sources.end(),[&](const TransportSource& item){return item.species==names && item.property==prop;});
+    check(it!=binary.sources.end(),"expected NASA source missing");
+    check(it->reference==ref && it->input_unit==unit,"NASA reference or unit differs");
+    check(it->source_url=="https://raw.githubusercontent.com/nasa/cea/2f79a647e85737742fb08a127da00d1ea1d069da/data/trans.inp", "NASA source URL differs");
+    check(it->revision=="2f79a647e85737742fb08a127da00d1ea1d069da" && it->sha256=="379c514a7f7638371d8d9254a1d653cd078084a9371061aa0b45c5a5c3334d41", "NASA source revision/hash differs");
+    check(it->license=="NASA CEA Apache-2.0; see data/LICENSE-NASA.txt and data/NOTICE-NASA.txt", "NASA source license differs");
+    check(it->temperature_range_K==std::array<double,2>{low,high},"NASA source interval differs");
+  };
+  verify_source({"H2"},"V","ASSAEL ET AL (1986)  SVEHLA (1994)","microP",200,1000);
+  verify_source({"H2"},"C","ASSAEL ET AL (1986)  SVEHLA (1994)","microW/(cm K)",200,1000);
+  verify_source({"O2"},"V","BOUSHEHRI ET AL (1987)  SVEHLA (1994)","microP",200,1000);
+  verify_source({"O2"},"C","BOUSHEHRI ET AL (1987)  SVEHLA (1994)","microW/(cm K)",200,1000);
+  verify_source({"H2","O2"},"V_pair","SVEHLA (1994)","microP",300,1000);
   for(const auto& source:binary.sources) {
     check(source.revision==transport_revision && source.sha256==transport_sha256 && source.source_url==transport_source_url,"source identity");
     check(!source.reference.empty() && !source.license.empty(),"source reference and license");
@@ -70,4 +85,17 @@ void transport_tests() {
   rejects([&]{calculate_transport(300,mix,P::strict,malformed);},"malformed data hidden");
   TransportRecord ranges{{"O2"},"V","synthetic","microP",{{200,300,{0,0,0,0}},{300,400,{0,0,0,1}}}};
   check(find_transport_interval(ranges,199)==nullptr && find_transport_interval(ranges,200)==&ranges.intervals[0] && find_transport_interval(ranges,300)==&ranges.intervals[1] && find_transport_interval(ranges,400)==&ranges.intervals[1] && find_transport_interval(ranges,401)==nullptr,"record boundaries");
+  auto separate=s; separate.records[0].intervals[0].maximum_K=700; separate.records[2].intervals[0].minimum_K=250;
+  auto separate_result=calculate_transport(300,{{"H2",false,1}},P::strict,separate);
+  check(separate_result.sources.size()==2,"separate V/C sources");
+  for(const auto& item:separate_result.sources) {
+    if(item.property=="V") check(item.temperature_range_K==std::array<double,2>{200,700},"separate V range");
+    if(item.property=="C") check(item.temperature_range_K==std::array<double,2>{250,1000},"separate C range");
+  }
+  auto carbon_catalog=nasa_species(); carbon_catalog.push_back({"C",{1,0,0,0},false,{},true,0,"synthetic"});
+  auto carbon_data=s; carbon_data.species.push_back({"C",12.0107});
+  carbon_data.records.push_back(rec("C","V",100)); carbon_data.records.push_back(rec("C","C",200));
+  auto carbon=calculate_transport(300,{{"C",false,1},{"C(gr)",true,1}},P::strict,carbon_data,carbon_catalog);
+  check(carbon.viscosity.status=="ok" && carbon.frozen_thermal_conductivity.status=="ok" && carbon.gas_total_mol==1 && !carbon.warnings.empty(),"gas C and solid C(gr) not distinguished");
+  for(const auto& item:carbon.sources) check(item.species==std::vector<std::string>{"C"},"solid C(gr) leaked into gas provenance");
 }
