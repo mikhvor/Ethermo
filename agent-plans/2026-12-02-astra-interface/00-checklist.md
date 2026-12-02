@@ -36,7 +36,7 @@
 ## 4. Integration Gates
 
 - [x] 01→02 typed result и snapshot JSON: `build\bridge-check\out\Release\bridge_check.exe`, exit 0 (`bridge check passed`).
-- [ ] 02→03 working parser/report и diagnostics.
+- [x] 02→03 working parser/report и diagnostics: `python build/dos-check.py`, `python build/dos-fix-check.py`, `build/dos-harness/out/Release/dos_harness.exe` — exit 0.
 - [ ] 03→04 GUI все пути и визуальные состояния.
 
 ## 5. E2E Scenarios
