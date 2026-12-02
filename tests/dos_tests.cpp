@@ -215,6 +215,81 @@ int main() {
         check(failed_offset!=std::string::npos&&partial_text.substr(failed_offset).find("synthetic point failure")!=std::string::npos&&partial_text.substr(failed_offset).find("Невязка энтальпии")==std::string::npos,"partial point fabricated HP values");
         const auto failed_report=command_report(failed_hp);check(failed_report.find("Статус: error")!=std::string::npos&&failed_report.find("Невязка энтальпии, Дж")==std::string::npos,"failed point fabricated HP values");
 
+        // A series report must retain the typed and JSON input provenance rather
+        // than reconstructing the original input from the element balance.
+        const auto mixed = execute_command({"--series-axis","tp-temperature","--series-start","2000","--series-end","2500",
+            "--series-count","2","--pressure-pa","100000","--mass","H2=0.00403176","--mass","O2=0.032",
+            "--species","H2=1","--element","O=1","--candidates","H2,O2,H2O"},data);
+        check(mixed.exit_code == 0 && mixed.snapshot, "mixed series execution");
+        const auto& mixed_typed=std::get<AnalysisSnapshot>(mixed.snapshot->result);
+        const auto mixed_json=parse(mixed.text);
+        const auto& input_entries=mixed_json.object.at("request").object.at("input_entries").array;
+        const auto mixed_report=command_report(mixed);
+        check(mixed_typed.request.mass.components.size()==2 && input_entries.size()==4, "mixed input sizes");
+        const auto& json_components=mixed_json.object.at("request").object.at("mass_input").object.at("components").array;
+        for(size_t i=0;i<json_components.size();++i) {
+            const auto& c=mixed_typed.request.mass.components[i]; const auto& j=json_components[i].object;
+            check(j.at("component").text==c.component && j.at("phase").text==c.phase && j.at("composition_source").text==c.source,
+                  "typed/JSON mass metadata mismatch");
+            near(j.at("mass_kg").number,c.mass_kg,1e-14,"typed/JSON component mass");
+            const auto pos=mixed_report.find("Исходный материал: "+c.component+";");
+            check(pos!=std::string::npos,"series material missing");
+            const auto end=mixed_report.find('\n',pos); const auto line=mixed_report.substr(pos,end-pos);
+            check(line.find(c.phase)!=std::string::npos && line.find(c.source)!=std::string::npos &&
+                  line.find("пользовательская энтальпия: нет")!=std::string::npos,"series material metadata missing");
+            near(report_number(line,"масса, кг = "),c.mass_kg,1e-12,"report component mass");
+        }
+        size_t last=0;
+        for(const auto& item:input_entries) {
+            const auto& e=item.object; const auto prefix="Исходный ввод: "+e.at("kind").text+"; "+e.at("name").text+" = ";
+            const auto pos=mixed_report.find(prefix,last); check(pos!=std::string::npos,"series input missing or out of order");
+            const auto end=mixed_report.find('\n',pos);const auto line=mixed_report.substr(pos,end-pos);
+            near(report_number(line,prefix),e.at("amount").number,1e-12,"input amount");
+            check(line.find(e.at("unit").text=="kg"?"кг":"моль")!=std::string::npos,"input unit missing");
+            check(line.find("не проверено")!=std::string::npos,"input provenance missing"); last=end;
+        }
+        check(mixed_report.find("Выбранные вещества и фазы: H2 O2 H2O")!=std::string::npos,"series candidates missing");
+        check(mixed_report.find("Исходный ввод неполон")==std::string::npos,"complete input incorrectly marked incomplete");
+        check(mixed_json.object.at("axis_unit").text=="K", "JSON T unit");
+        near(report_number(mixed_report,"Точка 1  T, K = "),mixed_typed.result.points[0].axis_value,1e-12,"series T point");
+        // An argument value resembling a flag must never be treated as an option;
+        // standalone options must not shift subsequent input entries.
+        auto flagged=mixed;
+        flagged.snapshot->input_args={"--use-user-enthalpies","--species","H2=1","--assume-additive-acid","--element","O=1"};
+        const auto flagged_report=command_report(flagged);
+        check(flagged_report.find("Исходный ввод: species; H2 = 1 моль")!=std::string::npos &&
+              flagged_report.find("Исходный ввод: element; O = 1 моль")!=std::string::npos,"standalone flag shifted inputs");
+        auto hidden_metadata=mixed;
+        auto& hidden_components=std::get<AnalysisSnapshot>(hidden_metadata.snapshot->result).request.mass.components;
+        hidden_components[0].phase.clear();hidden_components[0].source.clear();
+        const auto hidden_report=command_report(hidden_metadata);
+        const auto hidden_pos=hidden_report.find("Исходный материал: H2;");
+        check(hidden_pos!=std::string::npos && hidden_report.substr(hidden_pos,hidden_report.find('\n',hidden_pos)-hidden_pos).find("фаза: неизвестно; источник: неизвестно")!=std::string::npos,
+              "missing component metadata not marked unknown");
+        auto missing_args=mixed;missing_args.snapshot->input_args.clear();
+        check(command_report(missing_args).find("Исходный ввод недоступен")!=std::string::npos,"unavailable input not marked");
+        auto incomplete_args=mixed;incomplete_args.snapshot->input_args={"--species"};
+        check(command_report(incomplete_args).find("Исходный ввод неполон")!=std::string::npos,"incomplete input not marked");
+        incomplete_args.snapshot->input_args={"--candidates","--species","--element","O=1"};
+        const auto incomplete_report=command_report(incomplete_args);
+        check(incomplete_report.find("Исходный ввод неполон")!=std::string::npos &&
+              incomplete_report.find("Исходный ввод: element; O = 1 моль")!=std::string::npos &&
+              incomplete_report.find("Исходный ввод: species;")==std::string::npos,
+              "option value was reinterpreted as a flag or truncated input was not marked");
+        auto pressure_series=execute_command({"--series-axis","tp-pressure","--series-start","100000","--series-end","200000",
+            "--series-count","2","--temperature","2500","--species","H2=2","--species","O2=1","--candidates","H2,O2,H2O"},data);
+        check(pressure_series.snapshot.has_value(),"pressure snapshot");
+        check(parse(pressure_series.text).object.at("axis_unit").text=="Pa","JSON P unit");
+        near(report_number(command_report(pressure_series),"Точка 1  P, Па = "),
+            std::get<AnalysisSnapshot>(pressure_series.snapshot->result).result.points[0].axis_value,1e-8,"series TP pressure");
+        near(report_number(hp_series_text,"Точка 1  P, Па = "),hp_points[0].axis_value,1e-8,"series HP pressure");
+        auto map_test=execute_command({"--binary-map","--map-a","0,0,2,0","--map-b","1,4,0,0","--map-x-start","0.1",
+            "--map-x-end","0.9","--map-count","2","--phase-threshold-mol","0","--temperature","1800","--pressure-pa","100000",
+            "--candidates","CH4,O2,H2,H,O,OH,H2O,CO,CO2,C(gr)"},data);
+        check(map_test.snapshot.has_value(),"map snapshot");
+        near(report_number(command_report(map_test),"Точка 1  x (безразмерная доля) = "),
+            std::get<AnalysisSnapshot>(map_test.snapshot->result).result.points[0].axis_value,1e-12,"dimensionless map axis");
+
         // Repeated element coefficients must never lose a nonzero addend.
         for (const auto& formula : {"C1e300C1", "C1C1e300", "C1e308C1e308"}) {
             try { (void)formula_atoms(formula); throw std::runtime_error(std::string("accepted repeated formula ") + formula); }
