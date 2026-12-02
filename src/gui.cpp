@@ -1,7 +1,13 @@
 #include "command.hpp"
+#include "grid_view.hpp"
 
 #define NOMINMAX
 #include <windows.h>
+#include <commdlg.h>
+#include <optional>
+#include <sstream>
+#include <climits>
+#include <iomanip>
 #include <algorithm>
 #include <stdexcept>
 #include <string>
@@ -13,6 +19,13 @@ constexpr int calculate_id = 1004, result_id = 1005, candidates_id = 1006;
 constexpr int hp_id=1007, enthalpy_id=1008, min_id=1009, max_id=1010, table_id=1011, acid_id=1012;
 constexpr int mode_id=1013, axis_id=1014, start_id=1015, end_id=1016, count_id=1017, map_a_id=1018, map_b_id=1019, threshold_id=1020, transport_id=1021;
 constexpr int relax_id=1022, relax_tau_id=1023, relax_species_id=1024, relax_mobility_id=1025, relax_points_id=1026, relax_rtol_id=1027;
+constexpr int grid_t_start_id=1028, grid_t_end_id=1029, grid_t_count_id=1030, grid_phase_id=1031, grid_plot_id=1032, grid_save_id=1033, grid_detail_id=1034;
+std::optional<ethermo::GridResult> current_grid;
+std::string current_payload;
+size_t selected_node=0;
+void refresh_grid(HWND window);
+void update_mode(HWND window);
+
 
 std::wstring control_text(HWND parent, int id) {
     HWND control = GetDlgItem(parent, id);
@@ -69,8 +82,21 @@ void add_lines(std::vector<std::string>& args, const std::string& value, const c
     }
 }
 void calculate(HWND window) {
+    current_grid.reset(); current_payload.clear(); selected_node=0;
+    SetDlgItemTextW(window,grid_detail_id,L""); InvalidateRect(GetDlgItem(window,grid_plot_id),nullptr,TRUE);
     SetDlgItemTextW(window, result_id, L"");
     try {
+        const auto selected_mode=SendDlgItemMessageW(window,mode_id,CB_GETCURSEL,0,0);
+        if(selected_mode==3) {
+            update_mode(window);
+            std::vector<std::string> args{"--binary-grid","--map-a",trim(utf8(control_text(window,map_a_id))),"--map-b",trim(utf8(control_text(window,map_b_id))),
+                "--map-x-start",trim(utf8(control_text(window,start_id))),"--map-x-end",trim(utf8(control_text(window,end_id))),"--map-count",trim(utf8(control_text(window,count_id))),
+                "--grid-t-start",trim(utf8(control_text(window,grid_t_start_id))),"--grid-t-end",trim(utf8(control_text(window,grid_t_end_id))),"--grid-t-count",trim(utf8(control_text(window,grid_t_count_id))),
+                "--pressure-pa",trim(utf8(control_text(window,pressure_id))),"--candidates",trim(utf8(control_text(window,candidates_id))),"--phase-threshold-mol",trim(utf8(control_text(window,threshold_id)))};
+            const auto output=ethermo::execute_command(args,ethermo::nasa_species());
+            current_payload=output.text; current_grid=output.grid;
+            show_result(window,wide(current_payload)); refresh_grid(window); return;
+        }
         const auto relax=SendDlgItemMessageW(window,relax_id,CB_GETCURSEL,0,0);
         if(relax==1) {
             std::vector<std::string> args{"--relax","--temperature",trim(utf8(control_text(window,temperature_id))),
@@ -143,7 +169,7 @@ void edit(HWND parent, int id, const wchar_t* value, int x, int y, int width, in
 }
 
 // Dimensions are logical pixels: Windows scales the window on DPI-virtualized displays.
-constexpr int content_width = 760, content_height = 1080;
+constexpr int content_width = 760, content_height = 1560;
 int scroll_x = 0, scroll_y = 0;
 void update_scrollbars(HWND window) {
     RECT client{}; GetClientRect(window, &client);
@@ -158,6 +184,7 @@ void update_scrollbars(HWND window) {
     if (scroll_x != next_x || scroll_y != next_y)
         ScrollWindowEx(window, scroll_x-next_x, scroll_y-next_y, nullptr, nullptr, nullptr, nullptr, SW_SCROLLCHILDREN|SW_INVALIDATE);
     scroll_x=next_x; scroll_y=next_y;
+    RedrawWindow(window,nullptr,nullptr,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN|RDW_UPDATENOW);
 }
 void scroll(HWND window, int bar, int action, int thumb) {
     SCROLLINFO info{sizeof(SCROLLINFO), SIF_ALL};
@@ -175,7 +202,61 @@ void scroll(HWND window, int bar, int action, int thumb) {
     next=std::max(info.nMin,std::min(next,std::max(info.nMin,info.nMax-static_cast<int>(info.nPage)+1)));
     const int delta=current-next; current=next; SetScrollPos(window,bar,next,TRUE);
     ScrollWindowEx(window,bar==SB_HORZ?delta:0,bar==SB_VERT?delta:0,nullptr,nullptr,nullptr,nullptr,SW_SCROLLCHILDREN|SW_INVALIDATE);
+    RedrawWindow(window,nullptr,nullptr,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN|RDW_UPDATENOW);
 }
+
+
+void update_mode(HWND window) {
+    const bool grid=SendDlgItemMessageW(window,mode_id,CB_GETCURSEL,0,0)==3;
+    for(int id : {hp_id,enthalpy_id,min_id,max_id,table_id,acid_id,relax_id,relax_tau_id,relax_species_id,relax_mobility_id,relax_points_id,relax_rtol_id,transport_id}) EnableWindow(GetDlgItem(window,id),!grid);
+    for(int id : {grid_t_start_id,grid_t_end_id,grid_t_count_id,grid_phase_id,grid_save_id}) EnableWindow(GetDlgItem(window,id),grid);
+}
+void refresh_grid(HWND window) {
+    if(!current_grid) { SetDlgItemTextW(window,grid_detail_id,L"Нет рассчитанной карты"); InvalidateRect(GetDlgItem(window,grid_plot_id),nullptr,TRUE); return; }
+    auto view=ethermo::grid_view::make_view(*current_grid,trim(utf8(control_text(window,grid_phase_id))));
+    if(!view.error.empty()) SetDlgItemTextW(window,grid_detail_id,wide(view.error).c_str());
+    else if(!view.nodes.empty()) {selected_node=std::min(selected_node,view.nodes.size()-1);SetDlgItemTextW(window,grid_detail_id,wide(ethermo::grid_view::node_detail(view.nodes[selected_node])).c_str());}
+    InvalidateRect(GetDlgItem(window,grid_plot_id),nullptr,TRUE);
+}
+void save_grid(HWND window) {
+    if(current_payload.empty()) {SetDlgItemTextW(window,grid_detail_id,L"Нет результата для сохранения");return;}
+    wchar_t path[32768]{}; OPENFILENAMEW dialog{};dialog.lStructSize=sizeof(dialog);dialog.hwndOwner=window;dialog.lpstrFilter=L"JSON (*.json)\0*.json\0Все файлы\0*.*\0\0";dialog.lpstrFile=path;dialog.nMaxFile=32768;dialog.lpstrDefExt=L"json";dialog.Flags=OFN_OVERWRITEPROMPT|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR;
+    if(!GetSaveFileNameW(&dialog)) {SetDlgItemTextW(window,grid_detail_id,CommDlgExtendedError()?L"Ошибка диалога сохранения":L"Сохранение отменено");return;}
+    const auto status=ethermo::grid_view::save_utf8(std::filesystem::path(path),current_payload);
+    SetDlgItemTextW(window,grid_detail_id,status==ethermo::grid_view::SaveStatus::saved?L"JSON сохранён (UTF-8)":L"Ошибка записи JSON; результат сохранён в памяти");
+}
+LRESULT CALLBACK plot_procedure(HWND plot,UINT message,WPARAM wp,LPARAM lp) {
+    HWND parent=GetParent(plot);
+    if(message==WM_GETDLGCODE) return DLGC_WANTARROWS;
+    if(message==WM_PAINT) {
+        PAINTSTRUCT ps{};HDC dc=BeginPaint(plot,&ps);RECT r{};GetClientRect(plot,&r);FillRect(dc,&r,reinterpret_cast<HBRUSH>(COLOR_WINDOW+1));
+        SetBkMode(dc,TRANSPARENT); SelectObject(dc,GetStockObject(DEFAULT_GUI_FONT));
+        if(!current_grid) {TextOutW(dc,15,15,L"Нет рассчитанной карты",21);EndPaint(plot,&ps);return 0;}
+        auto view=ethermo::grid_view::make_view(*current_grid,trim(utf8(control_text(parent,grid_phase_id))));
+        if(!view.error.empty()) {auto text=wide(view.error);TextOutW(dc,15,15,text.c_str(),static_cast<int>(text.size()));EndPaint(plot,&ps);return 0;}
+        std::wostringstream title;title<<L"Дискретные узлы: "<<control_text(parent,grid_phase_id)<<L"; p="<<current_grid->request.pressure_Pa<<L" Pa; порог="<<current_grid->request.phase_threshold_mol<<L" mol";auto text=title.str();TextOutW(dc,8,4,text.c_str(),static_cast<int>(text.size()));
+        {const wchar_t* legend=L"● присутствует   ○ ниже порога   ◇ исключена   × ошибка";TextOutW(dc,8,25,legend,lstrlenW(legend));}
+        TextOutW(dc,8,46,L"T, K ↑",6);auto w=r.right-r.left,h=r.bottom-r.top;
+        MoveToEx(dc,75,h-50,nullptr);LineTo(dc,w-25,h-50);MoveToEx(dc,75,h-50,nullptr);LineTo(dc,75,55);
+        {const wchar_t* label=L"x компонента B →";TextOutW(dc,std::max(80L,w/2-50),h-22,label,lstrlenW(label));}
+        auto axis_label=[&](double value,int x,int y){std::wostringstream o;o<<std::setprecision(5)<<value;auto label=o.str();TextOutW(dc,x,y,label.c_str(),static_cast<int>(label.size()));};
+        if(!current_grid->x_axis.empty()){axis_label(current_grid->x_axis.front(),75,h-45);if(view.x_count>1)axis_label(current_grid->x_axis.back(),w-70,h-45);}
+        if(!current_grid->temperature_axis_K.empty()){axis_label(current_grid->temperature_axis_K.front(),5,h-65);if(view.t_count>1)axis_label(current_grid->temperature_axis_K.back(),5,55);}
+        if((view.x_count>1 && (w-100)/static_cast<int>(view.x_count-1)<10) || (view.t_count>1 && (h-105)/static_cast<int>(view.t_count-1)<10)) {const wchar_t* warning=L"Маркеры могут пересекаться: выбирайте стрелками, полный JSON доступен";TextOutW(dc,200,h-43,warning,lstrlenW(warning));}
+        for(const auto& n:view.nodes) {auto pt=ethermo::grid_view::position(n.t_index,n.x_index,view.t_count,view.x_count,w,h);COLORREF color=n.marker==ethermo::grid_view::Marker::present?RGB(0,90,160):n.marker==ethermo::grid_view::Marker::below_threshold?RGB(0,110,40):n.marker==ethermo::grid_view::Marker::error?RGB(180,0,0):RGB(100,50,120);HPEN pen=CreatePen(PS_SOLID,2,color);auto oldpen=SelectObject(dc,pen);HBRUSH fill=n.marker==ethermo::grid_view::Marker::present?CreateSolidBrush(color):nullptr;auto oldbrush=SelectObject(dc,fill?static_cast<HGDIOBJ>(fill):GetStockObject(HOLLOW_BRUSH));
+            if(n.marker==ethermo::grid_view::Marker::error){MoveToEx(dc,pt.x-4,pt.y-4,nullptr);LineTo(dc,pt.x+5,pt.y+5);MoveToEx(dc,pt.x-4,pt.y+4,nullptr);LineTo(dc,pt.x+5,pt.y-5);}else if(n.marker==ethermo::grid_view::Marker::excluded_zero_balance){POINT poly[]={{pt.x,pt.y-5},{pt.x+5,pt.y},{pt.x,pt.y+5},{pt.x-5,pt.y}};Polygon(dc,poly,4);}else Ellipse(dc,pt.x-4,pt.y-4,pt.x+5,pt.y+5);
+            if(n.index==selected_node) Rectangle(dc,pt.x-7,pt.y-7,pt.x+8,pt.y+8);SelectObject(dc,oldbrush);SelectObject(dc,oldpen);if(fill)DeleteObject(fill);DeleteObject(pen);
+        } EndPaint(plot,&ps);return 0;
+    }
+    if((message==WM_LBUTTONDOWN || message==WM_KEYDOWN) && current_grid) {
+        auto view=ethermo::grid_view::make_view(*current_grid,trim(utf8(control_text(parent,grid_phase_id)))); if(view.nodes.empty())return 0;
+        if(message==WM_LBUTTONDOWN) {SetFocus(plot);RECT r{};GetClientRect(plot,&r);int x=static_cast<short>(LOWORD(lp)),y=static_cast<short>(HIWORD(lp));long long best=LLONG_MAX;for(const auto& n:view.nodes){auto pt=ethermo::grid_view::position(n.t_index,n.x_index,view.t_count,view.x_count,r.right,r.bottom);long long dx=x-pt.x,dy=y-pt.y,d=dx*dx+dy*dy;if(d<best){best=d;selected_node=n.index;}}}
+        else {auto& n=view.nodes[std::min(selected_node,view.nodes.size()-1)];unsigned ti=n.t_index,xi=n.x_index;if(wp==VK_LEFT&&xi) --xi;else if(wp==VK_RIGHT&&xi+1<view.x_count) ++xi;else if(wp==VK_UP&&ti+1<view.t_count) ++ti;else if(wp==VK_DOWN&&ti) --ti;else return DefWindowProcW(plot,message,wp,lp);selected_node=ti*view.x_count+xi;}
+        refresh_grid(parent);return 0;
+    }
+    return DefWindowProcW(plot,message,wp,lp);
+}
+BOOL CALLBACK shift_existing(HWND child,LPARAM param) { HWND parent=reinterpret_cast<HWND>(param);RECT r{};GetWindowRect(child,&r);MapWindowPoints(nullptr,parent,reinterpret_cast<POINT*>(&r),2);if(r.top>=565)SetWindowPos(child,nullptr,r.left,r.top+480,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);return TRUE; }
 
 LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
     switch (message) {
@@ -220,21 +301,33 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lpar
         label(window, L"Масса: mass:RG-1=1 (кг). Табличные H и их отсчёт относительно NASA не проверены.", 15, 875, 735);
         label(window,L"Анализ / ось",15,915,120);
         HWND mode=CreateWindowW(L"COMBOBOX",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP|CBS_DROPDOWNLIST,140,910,160,120,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(mode_id)),nullptr,nullptr);
-        SendMessageW(mode,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"Одиночный"));SendMessageW(mode,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"Серия"));SendMessageW(mode,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"Карта фаз"));SendMessageW(mode,CB_SETCURSEL,0,0);
+        SendMessageW(mode,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"Одиночный"));SendMessageW(mode,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"Серия"));SendMessageW(mode,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"Карта фаз"));SendMessageW(mode,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"T–x сетка"));SendMessageW(mode,CB_SETCURSEL,0,0);
         HWND ax=CreateWindowW(L"COMBOBOX",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP|CBS_DROPDOWNLIST,310,910,165,120,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(axis_id)),nullptr,nullptr);
         SendMessageW(ax,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"TP температура"));SendMessageW(ax,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"TP давление"));SendMessageW(ax,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"HP давление"));SendMessageW(ax,CB_SETCURSEL,0,0);
         label(window,L"Начало / конец / N",15,950,150);edit(window,start_id,L"200",170,945,120,25,ES_AUTOHSCROLL);edit(window,end_id,L"400",300,945,120,25,ES_AUTOHSCROLL);edit(window,count_id,L"3",430,945,55,25,ES_AUTOHSCROLL);
         label(window,L"Карта A и B: C,H,O,N",15,985,190);edit(window,map_a_id,L"0,0,2,0",210,980,200,25,ES_AUTOHSCROLL);edit(window,map_b_id,L"1,4,0,0",420,980,200,25,ES_AUTOHSCROLL);
         label(window,L"Порог фаз, mol",15,1020,150);edit(window,threshold_id,L"0",170,1015,120,25,ES_AUTOHSCROLL);
         label(window,L"Карта — дискретный срез при фиксированных T и p, не полная диаграмма.",15,1050,700);
-        update_scrollbars(window);
+        EnumChildWindows(window,shift_existing,reinterpret_cast<LPARAM>(window));
+        label(window,L"T–x сетка: синхронный расчёт может временно заблокировать окно; отмена недоступна.",15,565,735);
+        label(window,L"HP, релаксация и транспорт в сетке недоступны. Растворы и границы не моделируются.",15,585,735);
+        label(window,L"T start / end / N",15,610,140);edit(window,grid_t_start_id,L"1700",160,605,90,25,ES_AUTOHSCROLL);edit(window,grid_t_end_id,L"1900",260,605,90,25,ES_AUTOHSCROLL);edit(window,grid_t_count_id,L"3",360,605,50,25,ES_AUTOHSCROLL);
+        label(window,L"Фаза",425,610,55);edit(window,grid_phase_id,L"C(gr)",480,605,90,25,ES_AUTOHSCROLL);
+        CreateWindowW(L"BUTTON",L"Сохранить JSON",WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_PUSHBUTTON,580,605,145,27,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(grid_save_id)),nullptr,nullptr);
+        CreateWindowExW(WS_EX_CLIENTEDGE,L"EthermoGridPlot",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP,15,640,710,310,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(grid_plot_id)),nullptr,nullptr);
+        edit(window,grid_detail_id,L"Нет рассчитанной карты",15,955,710,55,ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL|WS_VSCROLL);
+        update_mode(window);update_scrollbars(window);
         return 0; }
-    case WM_SIZE: update_scrollbars(window); return 0;
+    case WM_SIZE: update_scrollbars(window); InvalidateRect(GetDlgItem(window,grid_plot_id),nullptr,TRUE); return 0;
+    case WM_DPICHANGED: update_scrollbars(window); InvalidateRect(GetDlgItem(window,grid_plot_id),nullptr,TRUE); return 0;
     case WM_VSCROLL: scroll(window,SB_VERT,LOWORD(wparam),HIWORD(wparam)); return 0;
     case WM_HSCROLL: scroll(window,SB_HORZ,LOWORD(wparam),HIWORD(wparam)); return 0;
     case WM_MOUSEWHEEL:
         scroll(window,SB_VERT,GET_WHEEL_DELTA_WPARAM(wparam)>0 ? SB_LINEUP : SB_LINEDOWN,0); return 0;
     case WM_COMMAND:
+        if(LOWORD(wparam)==mode_id && HIWORD(wparam)==CBN_SELCHANGE) {update_mode(window);return 0;}
+        if(LOWORD(wparam)==grid_phase_id && HIWORD(wparam)==EN_CHANGE) {refresh_grid(window);return 0;}
+        if(LOWORD(wparam)==grid_save_id && HIWORD(wparam)==BN_CLICKED) {save_grid(window);return 0;}
         if (LOWORD(wparam) == calculate_id && HIWORD(wparam) == BN_CLICKED) { calculate(window); return 0; }
         break;
     case WM_DESTROY: PostQuitMessage(0); return 0;
@@ -244,6 +337,7 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lpar
 }
 
 int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
+    WNDCLASSW plot{};plot.lpfnWndProc=plot_procedure;plot.hInstance=instance;plot.lpszClassName=L"EthermoGridPlot";plot.hCursor=LoadCursorW(nullptr,IDC_CROSS);plot.hbrBackground=reinterpret_cast<HBRUSH>(COLOR_WINDOW+1);if(!RegisterClassW(&plot))return 1;
     WNDCLASSW cls{};
     cls.lpfnWndProc = procedure;
     cls.hInstance = instance;
@@ -258,8 +352,10 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
     ShowWindow(window, show);
     MSG message{};
     while (GetMessageW(&message, nullptr, 0, 0) > 0) {
-        TranslateMessage(&message);
-        DispatchMessageW(&message);
+        if (!IsDialogMessageW(window, &message)) {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
     }
     return static_cast<int>(message.wParam);
 }
