@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-astra-interface",
   "base_branch": "codex/release-0.1.0",
   "created": "2026-12-02T05:12:51Z",
-  "updated": "2026-12-02T09:49:34Z",
+  "updated": "2026-12-02T09:58:13Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -497,20 +497,20 @@
   ],
   "gates": {
     "verification": {
-      "status": "pending",
+      "status": "incomplete",
       "commit": null,
-      "date": null,
+      "date": "2026-12-02T09:58:13Z",
       "passed_scenarios": 0,
       "failed_scenarios": 0,
-      "confidence": null,
+      "confidence": 8,
       "subagent_evidence": {
         "required": true,
         "mode": "subagent",
+        "readonly": true,
         "role": "qa-engineer",
         "subagent_type": "qa-engineer",
-        "readonly": true,
-        "status": "pending",
-        "summary": null,
+        "status": "completed",
+        "summary": "INCOMPLETE confidence 8/10 VG commit 90417a3. Build exit 0, CTest 10/10, validator 0/0, 96 DPI visual and numerical/CLI checks inspected. Prior GUI focus and native dialog close failures: root cause of native dialog did not close remains unknown; three later successes do not satisfy Flaky Test Protocol without explained root cause. Missing evidence: exact dialog stage/state and root cause. Other DPI and actual disk-full unverified. Suspected owner unknown; investigate instrumented test in isolated copy.",
         "fallback_approved_by_user": false,
         "approval_quote": null
       }
@@ -570,7 +570,7 @@
     "completed_at": null,
     "fix_cycle_count": 2,
     "total_commits": 0,
-    "verification_attempts": 0,
+    "verification_attempts": 1,
     "review_attempts": 0
   }
 }
