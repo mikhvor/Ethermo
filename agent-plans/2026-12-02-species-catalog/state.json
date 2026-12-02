@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-species-catalog",
   "base_branch": "master",
   "created": "2026-12-02T03:06:41Z",
-  "updated": "2026-12-02T04:14:27Z",
+  "updated": "2026-12-02T04:14:41Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -265,12 +265,14 @@
       "id": "04-docs",
       "file": "04-docs.md",
       "assignee": "docs",
-      "status": "in_progress",
+      "status": "done",
       "priority": 4,
       "depends_on": [
         "03-test-writer"
       ],
-      "commits": [],
+      "commits": [
+        "0d85b05f0b594404e4eb016893bda30ca4867e67"
+      ],
       "execution_evidence": {
         "required": true,
         "mode": "subagent",
@@ -304,10 +306,23 @@
         }
       },
       "verification": {
-        "status": "pending",
-        "date": null
+        "status": "pass",
+        "date": "2026-12-02T04:14:30Z",
+        "commit_range": "937c1a955e181bfade611aa03dd095f58756537d..55bb4e2e5455f04c453687c4be75b6bdca9e791a",
+        "profile": "docs-only",
+        "checks": [
+          "plan-artifacts: exit 0",
+          "test_unit: exit 0",
+          "lint: N/A (not configured)",
+          "typecheck: N/A (not configured)"
+        ],
+        "deferred": [
+          "build"
+        ],
+        "failed_check": null,
+        "error": null
       },
-      "updated": "2026-12-02T04:14:27Z",
+      "updated": "2026-12-02T04:14:41Z",
       "base_commit": "937c1a955e181bfade611aa03dd095f58756537d"
     }
   ],
