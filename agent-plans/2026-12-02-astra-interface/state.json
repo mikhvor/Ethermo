@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-astra-interface",
   "base_branch": "codex/release-0.1.0",
   "created": "2026-12-02T05:12:51Z",
-  "updated": "2026-12-02T10:18:43Z",
+  "updated": "2026-12-02T10:36:32Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -498,42 +498,57 @@
       "id": "C3-01-dev-app",
       "file": "C3-01-dev-app.md",
       "assignee": "dev-app",
-      "status": "pending",
+      "status": "done",
       "priority": 1,
       "depends_on": [],
       "cycle": "C3",
-      "commits": [],
+      "commits": [
+        "3630ffcd4038b012208075b48acf68de45dc33ce",
+        "1bac90b2628453de5cb2f54652a0c7681d23a966"
+      ],
       "execution_evidence": {
         "required": true,
         "mode": "subagent",
         "role": "dev-app",
         "readonly": false,
-        "status": "pending",
-        "summary": null
+        "status": "completed",
+        "summary": "Self-Check C3 dev-app commit 3630ffc: readable report preserves imported NASA and material provenance and HP series warnings/residuals; fuel GUI JSON records original formula/mass/enthalpy/conditions/candidates. Build/test exit 0, CTest 10/10; prior failing provenance harness passes, field/interval comparisons pass; old CLI JSON byte-identical in two cases, diff --check exit 0. Previous intermittent native dialog failure cause unknown, other DPI and real disk-full unverified. Confidence 8/10."
       },
       "task_review": {
         "required": true,
-        "attempts": 0,
+        "attempts": 2,
         "max_attempts": 3,
-        "verdict": "pending",
+        "verdict": "pass",
         "open_blocker_count": 0,
         "open_high_count": 0,
-        "summary": null,
-        "date": null,
+        "summary": "PASS confidence 8/10 blockers 0 highs 0. Review 1bac90b: GUI fuel JSON result compared to actual CLI HP output for same inputs, including computed fields and species; entropy mutation detected by negative control. Other C3 criteria preserved; intermittent prior native dialog failure cause unknown.",
+        "date": "2026-12-02T10:36:00Z",
         "subagent_evidence": {
           "required": true,
           "mode": "subagent",
           "role": "task-reviewer",
           "readonly": true,
-          "status": "pending",
-          "summary": null
+          "status": "completed",
+          "summary": "PASS confidence 8/10 blockers 0 highs 0. Review 1bac90b: GUI fuel JSON result compared to actual CLI HP output for same inputs, including computed fields and species; entropy mutation detected by negative control. Other C3 criteria preserved; intermittent prior native dialog failure cause unknown."
         }
       },
       "verification": {
-        "status": "pending",
-        "date": null
+        "status": "pass",
+        "date": "2026-12-02T10:36:12Z",
+        "commit_range": "2edb8a55af6e5f45d31114cbe869207a213e7ab4..1bac90b2628453de5cb2f54652a0c7681d23a966",
+        "profile": "package-local",
+        "checks": [
+          "test_unit: exit 0",
+          "build: exit 0",
+          "typecheck: N/A (not configured)",
+          "lint: N/A (not configured)"
+        ],
+        "deferred": [],
+        "failed_check": null,
+        "error": null
       },
-      "updated": null
+      "updated": "2026-12-02T10:36:32Z",
+      "base_commit": "2edb8a55af6e5f45d31114cbe869207a213e7ab4"
     }
   ],
   "gates": {
