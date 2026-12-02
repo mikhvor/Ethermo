@@ -83,7 +83,10 @@ std::string dos_report(const DosResult& r) {
         const Result& v=single.hp_result?single.hp_result->tp_result:*single.tp_result; const auto& a=v.properties;
         o<<"P, МПа = "<<v.pressure_Pa/1e6<<"\nT, K = "<<v.temperature_K<<"\nH, кДж/кг = "<<a.enthalpy_J/1000<<"\nS, кДж/(кг K) = "<<a.entropy_J_per_K/1000<<"\nG, кДж/кг = "<<a.gibbs_energy_J/1000<<"\nCp замороженная, кДж/(кг K) = "<<a.frozen_heat_capacity_J_per_K/1000<<"\nОбъём идеального газа без объёма конденсированных фаз, м3/кг = "<<a.ideal_gas_volume_m3<<"\nCp равновесная, k, скорость звука: недоступно\nСОСТАВ, моль/кг\n";
         for(const auto& x:v.amounts)o<<x.name<<(x.condensed?" [конденсированная]":" [газ]")<<" = "<<x.moles<<'\n';
-        o<<"Невязка KKT = "<<v.max_kkt_residual<<"\n"; for(const auto& w:snap.warnings)o<<"ПРЕДУПРЕЖДЕНИЕ: "<<w<<'\n';
+        o<<"Невязка KKT = "<<v.max_kkt_residual<<"\nНевязки элементов, моль на базис 1 кг: ";
+        for(size_t i=0;i<4;i++)o<<elements[i]<<'='<<v.element_residuals_mol[i]<<' ';o<<'\n';
+        if(single.hp_result)o<<"Невязка энтальпии, Дж на базис 1 кг = "<<single.hp_result->enthalpy_residual_J<<'\n';
+        for(const auto& w:snap.warnings)o<<"ПРЕДУПРЕЖДЕНИЕ: "<<w<<'\n';
     }
     o<<"\nСтатус: "<<r.status<<'\n';return o.str();
 }
@@ -116,8 +119,25 @@ std::string command_report(const CommandOutput& out) {
     } else if(const auto* a=std::get_if<AnalysisSnapshot>(&snap.result)) points(a->result.points);
     else if(const auto* g=std::get_if<GridResult>(&snap.result)) { for(const auto& p:g->points){o<<"x = "<<p.x<<" T = "<<p.temperature_K<<'\n';points({p.analysis});} }
     else if(const auto* r=std::get_if<RelaxResult>(&snap.result)) {o<<"Условная координата, не физическое время: "<<r->tau<<"\nG, Дж = "<<r->G_J<<'\n';for(const auto& s:r->species)o<<s.name<<" = "<<s.amount_mol<<" моль\n";if(r->diagnostics.reason)o<<"Причина: "<<*r->diagnostics.reason<<'\n';}
-    else if(const auto* c=std::get_if<SpeciesCatalogResult>(&snap.result)) {for(const auto& e:c->entries)o<<e.id<<" ["<<e.phase<<"] "<<e.source<<" "<<e.license<<'\n';}
-    else if(const auto* c=std::get_if<MaterialsCatalogResult>(&snap.result)) o<<"Каталог материалов: "<<c->materials.size()<<" записей; полные данные доступны в JSON.\n";
+    else if(const auto* catalog=std::get_if<SpeciesCatalogResult>(&snap.result)) {
+        for(const auto& e:catalog->entries) {
+            o<<"\n"<<e.id<<" ["<<e.phase<<"]\nАтомы: "; for(size_t i=0;i<4;i++)o<<elements[i]<<'='<<e.atoms[i]<<' ';
+            o<<"\nДиапазоны, K: ";for(const auto& range:e.intervals_K)o<<'['<<range[0]<<", "<<range[1]<<"] ";
+            o<<"\nИсточник: "<<e.source<<"\nURL: "<<(e.source_url?*e.source_url:"недоступно")<<"\nРедакция: "<<(e.revision?*e.revision:"недоступно")
+             <<"\nЛицензия: "<<e.license<<"\nСтандартное состояние: "<<e.reference_state<<"\nПроисхождение: "<<e.origin<<"\np0, Па: "<<e.p0_Pa
+             <<"\nЕдиницы: T="<<e.units.temperature<<", P="<<e.units.pressure<<", Cp="<<e.units.heat_capacity<<", H="<<e.units.enthalpy<<", S="<<e.units.entropy<<", G="<<e.units.gibbs_energy<<", NASA9="<<e.units.nasa9_basis<<'\n';
+        }
+        if(snap.imported_catalog)o<<"Импорт SHA-256: "<<snap.imported_catalog->sha256()<<"\nИмпортированные данные предоставлены пользователем; совместимость стандартных состояний не проверена.\n";
+    }
+    else if(const auto* materials=std::get_if<MaterialsCatalogResult>(&snap.result)) {
+        for(const auto& e:materials->materials) {
+            o<<"\n"<<e.id<<" ["<<e.phase<<"]\n";
+            if(e.mixture) {o<<"Массовые доли: ";for(const auto& part:e.components)o<<part.id<<'='<<part.mass_fraction<<' ';}
+            else {o<<"Атомы: ";for(size_t i=0;i<4;i++)o<<elements[i]<<'='<<e.atoms[i]<<' ';}
+            o<<"\nЭнтальпия, кДж/кг: ";if(e.enthalpy_kJ_kg)o<<*e.enthalpy_kJ_kg;else o<<"не задана";
+            o<<"\nСостояние энтальпии: "<<(e.enthalpy_phase?*e.enthalpy_phase:"не задано")<<"\nИсточник: "<<e.source<<"\nЛицензия: "<<e.license<<'\n';
+        }
+    }
     return o.str();
 }
 }

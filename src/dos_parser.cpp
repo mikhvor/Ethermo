@@ -153,8 +153,26 @@ DosJob Parser::parse() {
     if(components_used) {
         if(j.percentage_sum<=0)fail("zero percentage sum");
         if(std::abs(j.percentage_sum-100)>1e-10)j.warnings.push_back("Mass percentages normalized by their sum; input does not total 100%.");
-        for(size_t c=0;c<formulas.size();c++) {auto& x=j.components[c];x.normalized_percent=x.original_percent/j.percentage_sum*100;double mol=x.original_percent/j.percentage_sum*1000/molar_mass(formulas[c]);for(size_t i=0;i<4;i++)j.elements[i]+=mol*formulas[c][i];}
-    } else {double m=0;for(size_t i=0;i<4;i++)m+=raw[i]*weights[i];if(!std::isfinite(m)||m<=0)fail("invalid elemental composition");for(size_t i=0;i<4;i++)j.elements[i]=raw[i]*1000/m;}
+        for(size_t c=0;c<formulas.size();c++) {
+            auto& x=j.components[c]; const double fraction=x.original_percent/j.percentage_sum;
+            if(fraction==0 || !std::isfinite(fraction))fail("mass fraction cannot be represented");
+            x.normalized_percent=fraction*100; const double mol=(fraction*1000)/molar_mass(formulas[c]);
+            if(x.normalized_percent==0 || mol==0 || !std::isfinite(mol))fail("component amount cannot be represented");
+            for(size_t i=0;i<4;i++) if(formulas[c][i]>0) {
+                double contribution=mol*formulas[c][i]; double sum=j.elements[i]+contribution;
+                if(contribution==0 || !std::isfinite(contribution) || !std::isfinite(sum) || sum==j.elements[i] || (j.elements[i]>0 && sum==contribution))fail("component elemental contribution cannot be represented");
+                j.elements[i]=sum;
+            }
+        }
+    } else {
+        double m=0; for(size_t i=0;i<4;i++) {
+            double contribution=raw[i]*weights[i];
+            if(raw[i]>0 && (contribution==0 || !std::isfinite(contribution)))fail("elemental mass cannot be represented");
+            double sum=m+contribution; if(contribution>0 && (sum==m || (m>0 && sum==contribution)))fail("elemental mass contribution cannot be represented"); m=sum;
+        }
+        if(!std::isfinite(m)||m<=0)fail("invalid elemental composition");
+        for(size_t i=0;i<4;i++) { double scaled=raw[i]/m; j.elements[i]=scaled*1000; if(raw[i]>0 && (scaled==0||j.elements[i]==0||!std::isfinite(j.elements[i])))fail("normalized element amount cannot be represented"); }
+    }
     for(double n:j.elements)if(!std::isfinite(n))fail("composition overflow");
     return j;
 }
