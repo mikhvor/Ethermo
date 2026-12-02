@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-astra-interface",
   "base_branch": "codex/release-0.1.0",
   "created": "2026-12-02T05:12:51Z",
-  "updated": "2026-12-02T07:02:07Z",
+  "updated": "2026-12-02T08:00:05Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -397,42 +397,56 @@
       "id": "C2-01-dev-app",
       "file": "C2-01-dev-app.md",
       "assignee": "dev-app",
-      "status": "pending",
+      "status": "done",
       "priority": 1,
       "depends_on": [],
       "cycle": "C2",
-      "commits": [],
+      "commits": [
+        "f5af9166867076ad4d498f825debae3d43348481"
+      ],
       "execution_evidence": {
         "required": true,
         "mode": "subagent",
         "role": "dev-app",
         "readonly": false,
-        "status": "pending",
-        "summary": null
+        "status": "completed",
+        "summary": "Self-Check Report C2 dev-app: commit f5af916, unsupported fuel enthalpy provenance replaced by user_direct with explicit unknown source/temperature/phase/reference warnings. Real fuel_request→execute_single→solve_hp regression checks balance, enthalpy, provenance and warnings; old tag reproduced failure before fix. Build and targeted HP exit 0; full CTest 8/8 exit 0 including GUI. At 300 K initial case still explicitly fails convergence; 2500–3500 K fixture passes, not physical validation. Confidence 8/10."
       },
       "task_review": {
         "required": true,
-        "attempts": 0,
+        "attempts": 1,
         "max_attempts": 3,
-        "verdict": "pending",
+        "verdict": "pass",
         "open_blocker_count": 0,
         "open_high_count": 0,
-        "summary": null,
-        "date": null,
+        "summary": "PASS confidence 8/10 blockers 0 highs 0. Review bf447b1..f5af916: user_direct accepted and accurately reflects entered enthalpy, unknown-reference warning survives successful snapshot and report, actual fuel→HP regression checks conservation. MEDIUM: failing UI warning must be checked by task03 GUI E2E; existing new case provides coverage.",
+        "date": "2026-12-02T07:24:40Z",
         "subagent_evidence": {
           "required": true,
           "mode": "subagent",
           "role": "task-reviewer",
           "readonly": true,
-          "status": "pending",
-          "summary": null
+          "status": "completed",
+          "summary": "PASS confidence 8/10 blockers 0 highs 0. Review bf447b1..f5af916: user_direct accepted and accurately reflects entered enthalpy, unknown-reference warning survives successful snapshot and report, actual fuel→HP regression checks conservation. MEDIUM: failing UI warning must be checked by task03 GUI E2E; existing new case provides coverage."
         }
       },
       "verification": {
-        "status": "pending",
-        "date": null
+        "status": "pass",
+        "date": "2026-12-02T07:59:18Z",
+        "commit_range": null,
+        "profile": "package-local",
+        "checks": [
+          "test_unit: exit 0",
+          "build: exit 0",
+          "typecheck: N/A (not configured)",
+          "lint: N/A (not configured)"
+        ],
+        "deferred": [],
+        "failed_check": null,
+        "error": null
       },
-      "updated": null
+      "updated": "2026-12-02T08:00:05Z",
+      "base_commit": "bf447b1c09a6b8fd34187e12d9da6a6cfe13f27c"
     }
   ],
   "gates": {
