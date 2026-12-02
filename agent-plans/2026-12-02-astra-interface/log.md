@@ -2,6 +2,8 @@
 
 ## Entries
 
+Task 03 verification range includes C2 commit `f5af916` because the fix was integrated during task 03; C2 ownership and independent review remain recorded under `C2-01-dev-app`. Task 03 GUI commits are `4a0114a` and `13dadfd`.
+
 План создан по прямому запросу пользователя. База: codex/release-0.1.0, dcc92f2. GUI ASTRA и DOS-примеры исследованы; целевой объём и ограничения в overview. Версия 0.1.0 → 0.2.0. Раунды A/B/C+D ожидаются.
 [2026-12-02 05:18] mc-plan: round A completed
 [2026-12-02 05:18] mc-plan: round B completed
@@ -34,6 +36,11 @@
 [2026-12-02 07:24] mc-plan: task-review C2-01-dev-app: pass (attempt 1, blockers 0, highs 0)
 [2026-12-02 07:59] mc-plan: verify-task C2-01-dev-app: pass (package-local; test_unit 0, build 0)
 [2026-12-02 08:00] mc-plan: task-complete C2-01-dev-app (f5af9166)
+[2026-12-02 08:01] mc-plan: task-evidence 03-dev-app: completed
+[2026-12-02 08:06] mc-plan: task-review 03-dev-app: needs_fix (attempt 1, blockers 0, highs 2)
+[2026-12-02 08:30] mc-plan: task-review 03-dev-app: pass (attempt 2, blockers 0, highs 0)
+[2026-12-02 08:31] mc-plan: verify-task 03-dev-app: pass (package-local; test_unit 0, build 0)
+[2026-12-02 08:33] mc-plan: task-complete 03-dev-app (f5af9166, 4a0114a2, 13dadfd6)
 
 ## Lessons Learned
 
