@@ -198,6 +198,6 @@ ParsedCommand fuel_request(const std::string& fuel,double fm,double fh,const std
     double h=hs*1000, pressure=p*1e6;
     if(!std::isfinite(h)||(hs!=0&&h==0)||!std::isfinite(pressure)||pressure<=0)fail();
     ParsedCommand q{};q.hp=true;q.tp.pressure_Pa=pressure;q.tp.element_moles=atoms;q.tp.candidates=candidates;
-    q.hp_request={pressure,h,tmin,tmax,atoms,candidates,"user_formula_enthalpy_unverified",{"User-supplied enthalpies: source, conditions and reference state are unverified."}};return q;
+    q.hp_request={pressure,h,tmin,tmax,atoms,candidates,"user_direct",{"User-supplied enthalpies: source, temperature, phase and reference state are unverified."}};return q;
 }
 }
