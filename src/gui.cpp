@@ -20,6 +20,7 @@ constexpr int hp_id=1007, enthalpy_id=1008, min_id=1009, max_id=1010, table_id=1
 constexpr int mode_id=1013, axis_id=1014, start_id=1015, end_id=1016, count_id=1017, map_a_id=1018, map_b_id=1019, threshold_id=1020, transport_id=1021;
 constexpr int relax_id=1022, relax_tau_id=1023, relax_species_id=1024, relax_mobility_id=1025, relax_points_id=1026, relax_rtol_id=1027;
 constexpr int grid_t_start_id=1028, grid_t_end_id=1029, grid_t_count_id=1030, grid_phase_id=1031, grid_plot_id=1032, grid_save_id=1033, grid_detail_id=1034;
+constexpr int catalog_id=1035, materials_id=1036, thermo_path_id=1037, thermo_browse_id=1038, thermo_opt_in_id=1039;
 std::optional<ethermo::GridResult> current_grid;
 std::string current_payload;
 size_t selected_node=0;
@@ -81,12 +82,39 @@ void add_lines(std::vector<std::string>& args, const std::string& value, const c
         start=end+1;
     }
 }
+bool import_enabled(HWND window) { return IsDlgButtonChecked(window,thermo_opt_in_id)==BST_CHECKED; }
+void append_import(HWND window, std::vector<std::string>& args) {
+    if (import_enabled(window)) { args.push_back("--thermo-file"); args.push_back(utf8(control_text(window,thermo_path_id))); }
+}
+void catalog_action(HWND window, bool materials) {
+    current_grid.reset(); current_payload.clear(); selected_node=0;
+    SetDlgItemTextW(window,grid_detail_id,L""); InvalidateRect(GetDlgItem(window,grid_plot_id),nullptr,TRUE);
+    SetDlgItemTextW(window,result_id,L"");
+    try {
+        std::vector<std::string> args{materials ? "--materials" : "--catalog"};
+        if (!materials) append_import(window,args);
+        show_result(window,wide(ethermo::execute_command(args,ethermo::nasa_species()).text));
+    } catch (const std::exception& e) { show_result(window,wide(std::string("Error: ")+e.what())); }
+}
+void browse_thermo(HWND window) {
+    std::wstring path(32768,L'\0');
+    OPENFILENAMEW dialog{}; dialog.lStructSize=sizeof(dialog); dialog.hwndOwner=window;
+    dialog.lpstrFilter=L"NASA9 (*.txt)\0*.txt\0All files (*.*)\0*.*\0\0";
+    dialog.lpstrFile=path.data(); dialog.nMaxFile=static_cast<DWORD>(path.size());
+    dialog.Flags=OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR;
+    if (GetOpenFileNameW(&dialog)) SetDlgItemTextW(window,thermo_path_id,path.c_str());
+    else if (CommDlgExtendedError()!=0) show_result(window,L"Error: file selection failed");
+}
 void calculate(HWND window) {
     current_grid.reset(); current_payload.clear(); selected_node=0;
     SetDlgItemTextW(window,grid_detail_id,L""); InvalidateRect(GetDlgItem(window,grid_plot_id),nullptr,TRUE);
     SetDlgItemTextW(window, result_id, L"");
     try {
         const auto selected_mode=SendDlgItemMessageW(window,mode_id,CB_GETCURSEL,0,0);
+        const auto selected_relax=SendDlgItemMessageW(window,relax_id,CB_GETCURSEL,0,0);
+        const auto selected_transport=SendDlgItemMessageW(window,transport_id,CB_GETCURSEL,0,0);
+        if (import_enabled(window) && (selected_mode!=0 || selected_relax!=0 || selected_transport!=0))
+            throw std::runtime_error("User NASA9 import is available only for single TP/HP without transport or relaxation");
         if(selected_mode==3) {
             update_mode(window);
             std::vector<std::string> args{"--binary-grid","--map-a",trim(utf8(control_text(window,map_a_id))),"--map-b",trim(utf8(control_text(window,map_b_id))),
@@ -148,6 +176,7 @@ void calculate(HWND window) {
         const auto transport=SendDlgItemMessageW(window,transport_id,CB_GETCURSEL,0,0);
         if(transport==1 || transport==2) args.insert(args.end(),{"--transport",transport==1?"strict":"estimate"});
         else if(transport!=0) throw std::runtime_error("Choose transport policy");
+        append_import(window,args);
         const auto& data = ethermo::nasa_species();
         const auto output = wide(ethermo::execute_command(args, data).text);
         show_result(window, output);
@@ -169,7 +198,7 @@ void edit(HWND parent, int id, const wchar_t* value, int x, int y, int width, in
 }
 
 // Dimensions are logical pixels: Windows scales the window on DPI-virtualized displays.
-constexpr int content_width = 760, content_height = 1560;
+constexpr int content_width = 760, content_height = 1680;
 int scroll_x = 0, scroll_y = 0;
 void update_scrollbars(HWND window) {
     RECT client{}; GetClientRect(window, &client);
@@ -270,7 +299,7 @@ LRESULT CALLBACK plot_procedure(HWND plot,UINT message,WPARAM wp,LPARAM lp) {
     }
     return DefWindowProcW(plot,message,wp,lp);
 }
-BOOL CALLBACK shift_existing(HWND child,LPARAM param) { HWND parent=reinterpret_cast<HWND>(param);RECT r{};GetWindowRect(child,&r);MapWindowPoints(nullptr,parent,reinterpret_cast<POINT*>(&r),2);if(r.top>=565)SetWindowPos(child,nullptr,r.left,r.top+480,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);return TRUE; }
+BOOL CALLBACK shift_existing(HWND child,LPARAM param) { HWND parent=reinterpret_cast<HWND>(param);RECT r{};GetWindowRect(child,&r);MapWindowPoints(nullptr,parent,reinterpret_cast<POINT*>(&r),2);if(r.top>=565)SetWindowPos(child,nullptr,r.left,r.top+600,0,0,SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE);return TRUE; }
 
 LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
     switch (message) {
@@ -323,13 +352,20 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lpar
         label(window,L"Порог фаз, mol",15,1020,150);edit(window,threshold_id,L"0",170,1015,120,25,ES_AUTOHSCROLL);
         label(window,L"Карта — дискретный срез при фиксированных T и p, не полная диаграмма.",15,1050,700);
         EnumChildWindows(window,shift_existing,reinterpret_cast<LPARAM>(window));
-        label(window,L"T–x сетка: синхронный расчёт может временно заблокировать окно; отмена недоступна.",15,565,735);
-        label(window,L"HP, релаксация и транспорт в сетке недоступны. Растворы и границы не моделируются.",15,585,735);
-        label(window,L"T start / end / N",15,610,140);edit(window,grid_t_start_id,L"1700",160,605,90,25,ES_AUTOHSCROLL);edit(window,grid_t_end_id,L"1900",260,605,90,25,ES_AUTOHSCROLL);edit(window,grid_t_count_id,L"3",360,605,50,25,ES_AUTOHSCROLL);
-        label(window,L"Фаза",425,610,55);edit(window,grid_phase_id,L"C(gr)",480,605,90,25,ES_AUTOHSCROLL);
-        CreateWindowW(L"BUTTON",L"Сохранить JSON",WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_PUSHBUTTON,580,605,145,27,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(grid_save_id)),nullptr,nullptr);
-        CreateWindowExW(WS_EX_CLIENTEDGE,L"EthermoGridPlot",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP,15,640,710,310,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(grid_plot_id)),nullptr,nullptr);
-        edit(window,grid_detail_id,L"Нет рассчитанной карты",15,955,710,55,ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL|WS_VSCROLL);
+        label(window,L"Каталог и пользовательские данные NASA9 (не проверены)",15,565,720);
+        CreateWindowW(L"BUTTON",L"Каталог веществ",WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_PUSHBUTTON,15,590,150,28,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(catalog_id)),nullptr,nullptr);
+        CreateWindowW(L"BUTTON",L"Материалы",WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_PUSHBUTTON,175,590,130,28,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(materials_id)),nullptr,nullptr);
+        CreateWindowW(L"BUTTON",L"Использовать файл NASA9 (явный выбор)",WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_AUTOCHECKBOX,320,590,360,28,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(thermo_opt_in_id)),nullptr,nullptr);
+        label(window,L"Файл NASA9",15,630,120); edit(window,thermo_path_id,L"",135,625,450,27,ES_AUTOHSCROLL);
+        CreateWindowW(L"BUTTON",L"Выбрать файл…",WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_PUSHBUTTON,595,625,140,28,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(thermo_browse_id)),nullptr,nullptr);
+        label(window,L"Выбор пути не включает импорт; данные и права не проверены.",15,660,720);
+        label(window,L"T–x сетка: синхронный расчёт может временно заблокировать окно; отмена недоступна.",15,685,735);
+        label(window,L"HP, релаксация и транспорт в сетке недоступны. Растворы и границы не моделируются.",15,705,735);
+        label(window,L"T start / end / N",15,730,140);edit(window,grid_t_start_id,L"1700",160,725,90,25,ES_AUTOHSCROLL);edit(window,grid_t_end_id,L"1900",260,725,90,25,ES_AUTOHSCROLL);edit(window,grid_t_count_id,L"3",360,725,50,25,ES_AUTOHSCROLL);
+        label(window,L"Фаза",425,730,55);edit(window,grid_phase_id,L"C(gr)",480,725,90,25,ES_AUTOHSCROLL);
+        CreateWindowW(L"BUTTON",L"Сохранить JSON",WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_PUSHBUTTON,580,725,145,27,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(grid_save_id)),nullptr,nullptr);
+        CreateWindowExW(WS_EX_CLIENTEDGE,L"EthermoGridPlot",L"",WS_CHILD|WS_VISIBLE|WS_TABSTOP,15,760,710,310,window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(grid_plot_id)),nullptr,nullptr);
+        edit(window,grid_detail_id,L"Нет рассчитанной карты",15,1075,710,55,ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL|WS_VSCROLL);
         update_mode(window);update_scrollbars(window);
         return 0; }
     case WM_SIZE: update_scrollbars(window); InvalidateRect(GetDlgItem(window,grid_plot_id),nullptr,TRUE); return 0;
@@ -339,6 +375,9 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lpar
     case WM_MOUSEWHEEL:
         scroll(window,SB_VERT,GET_WHEEL_DELTA_WPARAM(wparam)>0 ? SB_LINEUP : SB_LINEDOWN,0); return 0;
     case WM_COMMAND:
+        if(LOWORD(wparam)==catalog_id && HIWORD(wparam)==BN_CLICKED) {catalog_action(window,false);return 0;}
+        if(LOWORD(wparam)==materials_id && HIWORD(wparam)==BN_CLICKED) {catalog_action(window,true);return 0;}
+        if(LOWORD(wparam)==thermo_browse_id && HIWORD(wparam)==BN_CLICKED) {browse_thermo(window);return 0;}
         if(LOWORD(wparam)==mode_id && HIWORD(wparam)==CBN_SELCHANGE) {update_mode(window);return 0;}
         if(LOWORD(wparam)==grid_phase_id && HIWORD(wparam)==EN_CHANGE) {refresh_grid(window);return 0;}
         if(LOWORD(wparam)==grid_save_id && HIWORD(wparam)==BN_CLICKED) {save_grid(window);return 0;}
