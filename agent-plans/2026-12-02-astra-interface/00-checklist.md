@@ -35,7 +35,7 @@
 
 ## 4. Integration Gates
 
-- [ ] 01→02 typed result и snapshot JSON.
+- [x] 01→02 typed result и snapshot JSON: `build\bridge-check\out\Release\bridge_check.exe`, exit 0 (`bridge check passed`).
 - [ ] 02→03 working parser/report и diagnostics.
 - [ ] 03→04 GUI все пути и визуальные состояния.
 

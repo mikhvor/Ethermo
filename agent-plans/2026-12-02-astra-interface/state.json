@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-astra-interface",
   "base_branch": "codex/release-0.1.0",
   "created": "2026-12-02T05:12:51Z",
-  "updated": "2026-12-02T05:39:17Z",
+  "updated": "2026-12-02T06:15:39Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -132,7 +132,7 @@
       "id": "02-dev-app",
       "file": "02-dev-app.md",
       "assignee": "dev-app",
-      "status": "pending",
+      "status": "in_progress",
       "priority": 2,
       "depends_on": [
         "01-dev-app"
@@ -144,37 +144,48 @@
         "role": "dev-app",
         "subagent_type": "dev-app",
         "readonly": false,
-        "status": "pending",
-        "summary": null,
+        "status": "completed",
+        "summary": "Self-Check Report dev-app: commit 356bd51. DOS parser, TP/HP point execution, report, fuel formula input and opt-in CLI implemented. build exit 0; test exit 0, CTest 8/8. End-user tests cover 1 kg, P/T and P/I, real descending 4000/3500/3000, CP866 on Windows, errors, normalized fractions and partial series. Harness verifies one solver call per point. CP866 outside Windows unavailable; GUI integration pending. Confidence 8/10.",
         "fallback_approved_by_user": false,
         "approval_quote": null
       },
       "task_review": {
         "required": true,
-        "attempts": 0,
+        "attempts": 3,
         "max_attempts": 3,
-        "verdict": "pending",
+        "verdict": "pass",
         "open_blocker_count": 0,
         "open_high_count": 0,
-        "summary": null,
-        "date": null,
+        "summary": "PASS confidence 8/10, blockers 0 highs 0. Review 194bd5e..9012eb8: underflow detection, typed catalog provenance, node residuals and fuel representability fixed. Target harness covers both orderings and normal pair; repeat build and tests 8/8. One earlier gui_cli_e2e focus failure without known cause must be tracked and retested at verification.",
+        "date": "2026-12-02T06:04:19Z",
         "subagent_evidence": {
           "required": true,
           "mode": "subagent",
           "role": "task-reviewer",
-          "subagent_type": "task-reviewer",
           "readonly": true,
-          "status": "pending",
-          "summary": null,
+          "subagent_type": "task-reviewer",
+          "status": "completed",
+          "summary": "PASS confidence 8/10, blockers 0 highs 0. Review 194bd5e..9012eb8: underflow detection, typed catalog provenance, node residuals and fuel representability fixed. Target harness covers both orderings and normal pair; repeat build and tests 8/8. One earlier gui_cli_e2e focus failure without known cause must be tracked and retested at verification.",
           "fallback_approved_by_user": false,
           "approval_quote": null
         }
       },
       "verification": {
-        "status": "pending",
-        "date": null
+        "status": "fail",
+        "date": "2026-12-02T06:04:36Z",
+        "commit_range": "194bd5ec8c20d2160c11c43051a3ee4e32d3daba..9012eb816f5d402a8ce2737b0353e167c486a716",
+        "profile": "package-local",
+        "checks": [
+          "test_unit: exit 8",
+          "typecheck: N/A (not configured)",
+          "lint: N/A (not configured)"
+        ],
+        "deferred": [],
+        "failed_check": "test_unit",
+        "error": "test_unit exit 8"
       },
-      "updated": null
+      "updated": "2026-12-02T06:04:19Z",
+      "base_commit": "194bd5ec8c20d2160c11c43051a3ee4e32d3daba"
     },
     {
       "id": "03-dev-app",
@@ -319,6 +330,47 @@
         "date": null
       },
       "updated": null
+    },
+    {
+      "id": "C1-01-test-writer",
+      "file": "C1-01-test-writer.md",
+      "assignee": "test-writer",
+      "status": "pending",
+      "priority": 1,
+      "depends_on": [],
+      "cycle": "C1",
+      "commits": [],
+      "execution_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "test-writer",
+        "readonly": false,
+        "status": "pending",
+        "summary": null
+      },
+      "task_review": {
+        "required": true,
+        "attempts": 0,
+        "max_attempts": 3,
+        "verdict": "pending",
+        "open_blocker_count": 0,
+        "open_high_count": 0,
+        "summary": null,
+        "date": null,
+        "subagent_evidence": {
+          "required": true,
+          "mode": "subagent",
+          "role": "task-reviewer",
+          "readonly": true,
+          "status": "pending",
+          "summary": null
+        }
+      },
+      "verification": {
+        "status": "pending",
+        "date": null
+      },
+      "updated": null
     }
   ],
   "gates": {
@@ -394,7 +446,7 @@
   "metrics": {
     "started_at": "2026-12-02T05:25:07Z",
     "completed_at": null,
-    "fix_cycle_count": 0,
+    "fix_cycle_count": 1,
     "total_commits": 0,
     "verification_attempts": 0,
     "review_attempts": 0
