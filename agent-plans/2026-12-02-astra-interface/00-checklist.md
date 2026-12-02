@@ -1,6 +1,6 @@
 # Чеклист: 2026-12-02-astra-interface
 
-**Статус:** draft
+**Статус:** in_progress
 
 ## 0. Requirements (Delta)
 

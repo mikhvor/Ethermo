@@ -1,7 +1,7 @@
 # План: интерфейс ASTRA и DOS-подобный ввод-вывод
 
 **Plan ID:** 2026-12-02-astra-interface  
-**Статус:** DRAFT  
+**Статус:** IN_PROGRESS
 **Ветка:** codex/2026-12-02-astra-interface  
 **База:** codex/release-0.1.0, dcc92f2  
 **Версия:** 0.1.0 → 0.2.0  
