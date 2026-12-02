@@ -1,5 +1,6 @@
 #define NOMINMAX
 #include <windows.h>
+#include <commctrl.h>
 #include <cstdio>
 #include <iostream>
 #include <stdexcept>
@@ -10,22 +11,229 @@
 #include <cctype>
 #include <cstdlib>
 #include <algorithm>
+#include <sstream>
+#include <iomanip>
+#include <locale>
 #include "json_test.hpp"
+#include "test_sandbox.hpp"
+TestSandbox* gui_sandbox=nullptr;
 struct WindowSearch { DWORD pid; HWND window; };
 BOOL CALLBACK enumerate(HWND w,LPARAM p) { auto& s=*reinterpret_cast<WindowSearch*>(p); DWORD pid=0; GetWindowThreadProcessId(w,&pid); wchar_t cls[64]{}; GetClassNameW(w,cls,64); if(pid==s.pid && std::wstring(cls)==L"EthermoWindow") { s.window=w; return FALSE; } return TRUE; }
 BOOL CALLBACK collect_labels(HWND w,LPARAM p) { wchar_t cls[32]{}; GetClassNameW(w,cls,32); if(std::wstring(cls)==L"Static") { LRESULT n=SendMessageW(w,WM_GETTEXTLENGTH,0,0); std::wstring text(static_cast<size_t>(n)+1,L'\0'); SendMessageW(w,WM_GETTEXT,n+1,reinterpret_cast<LPARAM>(text.data())); text.resize(static_cast<size_t>(n)); *reinterpret_cast<std::wstring*>(p)+=text+L"\n"; } return TRUE; }
 void require(bool b,const char* m){if(!b)throw std::runtime_error(m);}
+void require_absent(const std::filesystem::path& path) {
+ std::error_code ec;
+ const auto status=std::filesystem::symlink_status(path,ec);
+ require((!ec || ec==std::errc::no_such_file_or_directory) && status.type()==std::filesystem::file_type::not_found,
+         "new save target is not absent or cannot be inspected");
+}
 std::wstring read_control(HWND w,int id) { HWND c=GetDlgItem(w,id); require(c!=nullptr,"control missing"); LRESULT n=SendMessageW(c,WM_GETTEXTLENGTH,0,0); std::wstring s(static_cast<size_t>(n)+1,L'\0'); SendMessageW(c,WM_GETTEXT,n+1,reinterpret_cast<LPARAM>(s.data())); s.resize(static_cast<size_t>(n)); return s; }
 void set_control(HWND w,int id,const wchar_t* text){HWND c=GetDlgItem(w,id); require(c!=nullptr,"control missing"); require(SendMessageW(c,WM_SETTEXT,0,reinterpret_cast<LPARAM>(text))!=0,"set text failed");}
 #include "tx_grid_capture.hpp"
 int wmain(int argc,wchar_t** argv) {
  if(argc!=3) return 1;
+ TestSandbox sandbox;
+ gui_sandbox=&sandbox;
+ if (std::getenv("ETHERMO_KEEP_TEST_EVIDENCE")) sandbox.keep_evidence();
  PROCESS_INFORMATION pi{}; STARTUPINFOW si{}; si.cb=sizeof(si); std::wstring cmd=L"\""+std::wstring(argv[1])+L"\"";
  if(!CreateProcessW(nullptr,cmd.data(),nullptr,nullptr,FALSE,0,nullptr,nullptr,&si,&pi)) return 1;
  HWND win=nullptr; int result=1;
  try {
   require(WaitForInputIdle(pi.hProcess,10000)==0,"GUI did not initialize");
   WindowSearch s{pi.dwProcessId,nullptr}; EnumWindows(enumerate,reinterpret_cast<LPARAM>(&s)); win=s.window; require(win!=nullptr,"GUI window not found");
+  std::cerr << "GUI E2E: fuel input\n";
+  // The new pages start with explicit inputs and expose DOS-style reports.
+  HWND tabs=GetDlgItem(win,2000); require(tabs!=nullptr,"GUI tabs missing");
+  require(!IsWindowEnabled(GetDlgItem(win,2112)),"empty fuel result can be saved");
+  grid_screenshot(win,L"astra-fuel-empty.bmp");
+  SendMessageW(GetDlgItem(win,2111),BM_CLICK,0,0);
+  require(read_control(win,2114).find(L"\u041e\u0448\u0438\u0431\u043a\u0430:")==0,"blank fuel input accepted");
+  set_control(win,2102,L"0.00201588");set_control(win,2103,L"0");
+  set_control(win,2105,L"0.015999");set_control(win,2106,L"0");
+  set_control(win,2108,L"300");set_control(win,2109,L"4000");
+  set_control(win,2110,L"H2,O2,H,O,OH,H2O");
+  SendMessageW(GetDlgItem(win,2111),BM_CLICK,0,0);
+  const auto failed_fuel_report=read_control(win,2114);
+  require(failed_fuel_report.find(L"\u041e\u0448\u0438\u0431\u043a\u0430:")!=std::wstring::npos &&
+          failed_fuel_report.find(L"\u042d\u043d\u0442\u0430\u043b\u044c\u043f\u0438\u0438")!=std::wstring::npos &&
+          !IsWindowEnabled(GetDlgItem(win,2112)), "failed fuel pair lost error or enthalpy provenance warning");
+  set_control(win,2108,L"2500");set_control(win,2109,L"3500");
+  SendMessageW(GetDlgItem(win,2111),BM_CLICK,0,0);
+  const auto fuel_report=read_control(win,2114);
+  if(fuel_report.find(L"\u041e\u0448\u0438\u0431\u043a\u0430:")==0) std::cerr<<"GUI E2E: fuel error: "<<diagnostic_utf8(fuel_report)<<'\n';
+  require(fuel_report.find(L"\u0422\u041e\u041f\u041b\u0418\u0412\u041d\u0410\u042f \u041f\u0410\u0420\u0410")!=std::wstring::npos &&
+          fuel_report.find(L"\u0421\u043e\u0441\u0442\u0430\u0432")!=std::wstring::npos && IsWindowEnabled(GetDlgItem(win,2112)),
+          "fuel pair result or save availability missing");
+  grid_screenshot(win,L"astra-fuel-success.bmp");
+  SendMessageW(GetDlgItem(win,2113),BM_CLICK,0,0);
+  const auto fuel_json_w=read_control(win,2114);
+  const auto fuel_json=parse(diagnostic_utf8(fuel_json_w));
+  const auto& fi=fuel_json.object.at("fuel_input").object;
+  const auto& ff=fi.at("fuel").object; const auto& fo=fi.at("oxidizer").object;
+  require(fi.size()==7 && ff.size()==3 && fo.size()==3,"fuel input schema mismatch");
+  require(ff.at("formula").type=='s' && ff.at("formula").text=="H2" && ff.at("mass_kg").type=='d' && ff.at("mass_kg").number==0.00201588 && ff.at("enthalpy_kJ_kg").type=='d' && ff.at("enthalpy_kJ_kg").number==0,"fuel JSON inputs wrong");
+  require(fo.at("formula").type=='s' && fo.at("formula").text=="O2" && fo.at("mass_kg").type=='d' && fo.at("mass_kg").number==0.015999 && fo.at("enthalpy_kJ_kg").type=='d' && fo.at("enthalpy_kJ_kg").number==0,"oxidizer JSON inputs wrong");
+  require(fi.at("pressure_MPa").type=='d' && fi.at("pressure_MPa").number==.1 && fi.at("Tmin_K").type=='d' && fi.at("Tmin_K").number==2500 && fi.at("Tmax_K").type=='d' && fi.at("Tmax_K").number==3500,"fuel JSON conditions wrong");
+  const auto& products=fi.at("candidates").array; const std::vector<std::string> expected_products={"H2","O2","H","O","OH","H2O"};
+  require(fi.at("candidates").type=='a' && products.size()==expected_products.size(),"fuel JSON candidates wrong");
+  for(size_t i=0;i<products.size();++i)require(products[i].type=='s' && products[i].text==expected_products[i],"fuel JSON candidate mismatch");
+  const auto& fw=fi.at("warnings");require(fw.type=='a' && !fw.array.empty() && fw.array[0].text.find("reference")!=std::string::npos && fw.array[0].text.find("unverified")!=std::string::npos,"fuel JSON provenance warning missing");
+  require(fuel_json.object.at("target_enthalpy_J").number==0 && fuel_json.object.at("tp_result").object.at("pressure_Pa").number==100000 && fuel_json.object.at("tp_result").object.at("temperature_K").number>2500,"fuel JSON HP result changed");
+  // Compare computed results against the ordinary CLI solver for the same
+  // elemental inventory; GUI-only user-input warnings are intentionally extra.
+  std::wostringstream fuel_cli_args; fuel_cli_args.imbue(std::locale::classic());fuel_cli_args<<std::setprecision(17)
+    <<L"\""<<argv[2]<<L"\" --pressure-pa 100000 --enthalpy-j 0 --t-min 2500 --t-max 3500 --element H="
+    <<(0.00201588/2.01588*1000*2)<<L" --element O="<<(0.015999/31.9988*1000*2)
+    <<L" --candidates H2,O2,H,O,OH,H2O";
+  FILE* fuel_cli=_wpopen(fuel_cli_args.str().c_str(),L"r");require(fuel_cli!=nullptr,"fuel CLI launch failed");
+  std::string fuel_cli_text;char fuel_buffer[1024];while(fgets(fuel_buffer,sizeof fuel_buffer,fuel_cli))fuel_cli_text+=fuel_buffer;
+  require(_pclose(fuel_cli)==0,"fuel CLI failed");const auto fuel_reference=parse(fuel_cli_text);
+  for(const char* key:{"tp_result","target_enthalpy_J","enthalpy_residual_J","energy_scale_J","temperature_bracket_K","hp_iterations","enthalpy_provenance"})
+    require(comparable(fuel_json.object.at(key),fuel_reference.object.at(key)),"fuel GUI/CLI calculated result differs");
+  auto altered=fuel_json.object.at("tp_result");altered.object.at("properties").object.at("entropy_J_per_K").number+=1;
+  require(!comparable(altered,fuel_reference.object.at("tp_result")),"fuel JSON comparison negative control failed");
+  const auto fuel_dir=gui_sandbox->path()/L"fuel-save";gui_sandbox->create_directory(fuel_dir);
+  const auto fuel_path=fuel_dir/(L"ethermo-fuel-\u0442\u0435\u0441\u0442-"+std::to_wstring(GetCurrentProcessId())+L".json");
+  require_absent(fuel_path);
+  PostMessageW(GetDlgItem(win,2112),BM_CLICK,0,0);HWND fuel_dialog=await_dialog(pi.dwProcessId);set_dialog_filename(fuel_dialog,fuel_path.wstring());
+  PostMessageW(fuel_dialog,WM_COMMAND,IDOK,0);await_dialog_closed(fuel_dialog);
+  await_control_text(win,2115,L"\u0420\u0435\u0437\u0443\u043b\u044c\u0442\u0430\u0442 \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d (UTF-8)");
+  gui_sandbox->track_created_file(fuel_path);
+  std::ifstream saved_fuel(fuel_path,std::ios::binary); const std::string fuel_bytes((std::istreambuf_iterator<char>(saved_fuel)),{}); require(comparable(parse(fuel_bytes),fuel_json),"saved fuel JSON differs"); saved_fuel.close();std::filesystem::remove(fuel_path);
+  SendMessageW(GetDlgItem(win,2113),BM_CLICK,0,0);require(read_control(win,2114)==fuel_report,"fuel text/JSON switching changed report");
+  std::cerr << "GUI E2E: formula state\n";
+  SendMessageW(tabs,WM_KEYDOWN,VK_RIGHT,0);
+  require(TabCtrl_GetCurSel(tabs)==1 && IsWindowVisible(GetDlgItem(win,2203)),"state page did not activate");
+  HWND ions=FindWindowExW(win,nullptr,L"BUTTON",L"\u0418\u043e\u043d\u044b \u043d\u0435\u0434\u043e\u0441\u0442\u0443\u043f\u043d\u044b");
+  HWND solutions=FindWindowExW(win,nullptr,L"BUTTON",L"\u0420\u0430\u0441\u0442\u0432\u043e\u0440\u044b \u043d\u0435\u0434\u043e\u0441\u0442\u0443\u043f\u043d\u044b");
+  require(ions && solutions && !IsWindowEnabled(ions) && !IsWindowEnabled(solutions),"unsupported state features enabled");
+  set_control(win,2209,L"H2,O2,H,O,OH,H2O");
+  SendMessageW(GetDlgItem(win,2213),BM_CLICK,0,0);
+  auto state_report=read_control(win,2216);
+  require(state_report.find(L"\u0421\u041e\u0421\u0422\u0410\u0412")!=std::wstring::npos,"formula state report missing composition");
+  require(IsWindowEnabled(GetDlgItem(win,2214)),"formula state result cannot be saved");
+  SendMessageW(GetDlgItem(win,2215),BM_CLICK,0,0);
+  auto state_json=read_control(win,2216);
+  require(state_json.find(L"\"kind\":\"dos_job\"")!=std::wstring::npos && state_json.find(L"\"status\":\"complete\"")!=std::wstring::npos,"formula state JSON missing");
+  set_control(win,2206,L"2800");
+  require(!IsWindowEnabled(GetDlgItem(win,2214)) && read_control(win,2216).empty(),"changed input retains a saveable result");
+  set_control(win,2206,L"3000");
+  // Formula H2O with fixed P and specific enthalpy: the result is not a TP calculation.
+  SendMessageW(GetDlgItem(win,2204),CB_SETCURSEL,1,0);
+  SendMessageW(win,WM_COMMAND,MAKEWPARAM(2204,CBN_SELCHANGE),reinterpret_cast<LPARAM>(GetDlgItem(win,2204)));
+  set_control(win,2206,L"-13400");set_control(win,2207,L"300");set_control(win,2208,L"1000");set_control(win,2209,L"H2O");
+  SendMessageW(GetDlgItem(win,2213),BM_CLICK,0,0);
+  const auto hp_json=read_control(win,2216);
+  require(hp_json.find(L"\"target_enthalpy_J\":-13400000")!=std::wstring::npos &&
+          hp_json.find(L"310.6400")!=std::wstring::npos,"formula HP input or units wrong");
+  SendMessageW(GetDlgItem(win,2204),CB_SETCURSEL,0,0);
+  SendMessageW(win,WM_COMMAND,MAKEWPARAM(2204,CBN_SELCHANGE),reinterpret_cast<LPARAM>(GetDlgItem(win,2204)));
+  set_control(win,2206,L"3000");set_control(win,2207,L"1000");set_control(win,2208,L"4000");
+  set_control(win,2209,L"H2,O2,H,O,OH,H2O");
+  std::cerr << "GUI E2E: DOS series\n";
+  SendMessageW(GetDlgItem(win,2202),BM_CLICK,0,0);
+  std::cerr << "GUI E2E: DOS radio selected\n";
+  set_control(win,2210,L"<Noion><Step> P=0.1,T=4000,-500,3000,[H]=2,[O]=1;");
+  std::cerr << "GUI E2E: DOS input set\n";
+  SendMessageW(GetDlgItem(win,2213),BM_CLICK,0,0);state_json=read_control(win,2216);
+  std::cerr << "GUI E2E: DOS calculation returned\n";
+  const auto p4000=state_json.find(L"\"temperature_K\":4000"), p3500=state_json.find(L"\"temperature_K\":3500"), p3000=state_json.find(L"\"temperature_K\":3000");
+  require(p4000!=std::wstring::npos && p3500>p4000 && p3500!=std::wstring::npos && p3000>p3500 && p3000!=std::wstring::npos,"descending DOS series order missing");
+  SendMessageW(GetDlgItem(win,2215),BM_CLICK,0,0);
+  require(read_control(win,2216).find(L"\u0421\u041e\u0421\u0422\u0410\u0412")!=std::wstring::npos,"DOS readable report missing");
+  grid_screenshot(win,L"astra-state-success.bmp");
+  SendMessageW(GetDlgItem(win,2215),BM_CLICK,0,0);
+  set_control(win,2209,L"H2O");
+  set_control(win,2210,L"<Noion<List>P=.1,T=180,200,220,[H]=2,[O]=1;");
+  SendMessageW(GetDlgItem(win,2213),BM_CLICK,0,0);
+  const auto dos_partial=read_control(win,2216);
+  require(dos_partial.find(L"\"status\":\"partial\"")!=std::wstring::npos && dos_partial.find(L"\"status\":\"error\"")!=std::wstring::npos &&
+          dos_partial.find(L"\"status\":\"ok\"")!=std::wstring::npos,"partial DOS nodes not shown");
+  SendMessageW(GetDlgItem(win,2215),BM_CLICK,0,0);
+  require(read_control(win,2216).find(L"\u041e\u0428\u0418\u0411\u041a\u0410")!=std::wstring::npos,"partial report hides failed node");
+  grid_screenshot(win,L"astra-state-partial.bmp");
+  SendMessageW(GetDlgItem(win,2215),BM_CLICK,0,0);
+  set_control(win,2209,L"H2,O2,H,O,OH,H2O");
+  // Exercise actual file dialogs, Unicode paths, and explicit input encodings.
+  const auto dir=gui_sandbox->path();
+  const auto stem=L"ethermo-dos-\u0442\u0435\u0441\u0442-"+std::to_wstring(GetCurrentProcessId());
+  const auto utf8_path=dir/(stem+L"-utf8.dat"), cp866_path=dir/(stem+L"-cp866.dat");
+  const auto text_dir=dir/L"text-save",json_dir=dir/L"json-save";
+  gui_sandbox->create_directory(text_dir);gui_sandbox->create_directory(json_dir);
+  const auto text_path=text_dir/(stem+L"-report.txt"), json_path=json_dir/(stem+L"-report.json"), locked_path=dir/(stem+L"-locked.txt");
+  for(const auto& path:{utf8_path,cp866_path,locked_path}) gui_sandbox->reserve_file(path);
+  auto write_file=[](const std::filesystem::path& path,const std::string& value){std::ofstream f(path,std::ios::binary);f.write(value.data(),static_cast<std::streamsize>(value.size()));require(bool(f),"fixture write failed");};
+  auto read_file=[](const std::filesystem::path& path){std::ifstream f(path,std::ios::binary);return std::string(std::istreambuf_iterator<char>(f),{});};
+  write_file(utf8_path,"<Noion> VAR=\xD0\xA2\xD0\xB5\xD1\x81\xD1\x82, P=.1,T=3000,[H]=2,[O]=1;");
+  write_file(cp866_path,"<Noion> VAR=\x92\xA5\xE1\xE2, P=.1,T=3000,[H]=2,[O]=1;");
+  auto load_fixture=[&](const std::filesystem::path& path,int encoding,bool valid=true) {
+    SendMessageW(GetDlgItem(win,2211),CB_SETCURSEL,encoding,0);
+    set_control(win,2217,L"pending DOS load");
+    PostMessageW(GetDlgItem(win,2212),BM_CLICK,0,0);HWND dlg=await_dialog(pi.dwProcessId);
+    HWND edit=nullptr;const auto open_until=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+    while(!edit&&std::chrono::steady_clock::now()<open_until){EnumChildWindows(dlg,find_open_filename,reinterpret_cast<LPARAM>(&edit));SwitchToThread();}
+    require(edit && SendMessageW(edit,WM_SETTEXT,0,reinterpret_cast<LPARAM>(path.c_str())),"DOS open filename missing");
+    PostMessageW(dlg,WM_COMMAND,IDOK,0);await_dialog_closed(dlg);
+    if(valid) {
+      await_control_text(win,2217,L"\u0417\u0430\u0434\u0430\u043d\u0438\u0435 \u0437\u0430\u0433\u0440\u0443\u0436\u0435\u043d\u043e");
+      require(read_control(win,2210).find(L"\u0422\u0435\u0441\u0442")!=std::wstring::npos,"DOS input decoding failed");
+    } else {
+      await_control_text(win,2217,L"\u041e\u0448\u0438\u0431\u043a\u0430: Invalid UTF-8 input");
+      require(!IsWindowEnabled(GetDlgItem(win,2214)),"invalid DOS encoding retained savable result");
+    }
+  };
+  load_fixture(utf8_path,0);load_fixture(cp866_path,0,false);load_fixture(cp866_path,1);
+  SendMessageW(GetDlgItem(win,2213),BM_CLICK,0,0);
+  const auto exact_json=read_control(win,2216);
+  require(exact_json.find(L"\"encoding\":\"cp866\"")!=std::wstring::npos,"loaded CP866 provenance missing");
+  auto save_fixture=[&](const std::filesystem::path& path,bool overwrite) {
+    set_control(win,2217,L"pending report save");
+    if(!overwrite) require_absent(path);
+    PostMessageW(GetDlgItem(win,2214),BM_CLICK,0,0);HWND dlg=await_dialog(pi.dwProcessId);
+    set_dialog_filename(dlg,path.wstring());PostMessageW(dlg,WM_COMMAND,IDOK,0);
+    if(overwrite) {HWND confirm=await_dialog(pi.dwProcessId,dlg);DWORD thread=GetWindowThreadProcessId(confirm,nullptr);
+      GUITHREADINFO gi{sizeof(GUITHREADINFO)};require(GetGUIThreadInfo(thread,&gi)&&gi.hwndFocus,"overwrite focus missing");
+      PostMessageW(gi.hwndFocus,WM_KEYDOWN,VK_LEFT,0);PostMessageW(gi.hwndFocus,WM_KEYUP,VK_LEFT,0);
+      PostMessageW(gi.hwndFocus,WM_KEYDOWN,VK_RETURN,0);PostMessageW(gi.hwndFocus,WM_KEYUP,VK_RETURN,0);await_dialog_closed(confirm);}
+    await_dialog_closed(dlg);
+  };
+  save_fixture(json_path,false);await_control_text(win,2217,L"\u0420\u0435\u0437\u0443\u043b\u044c\u0442\u0430\u0442 \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d (UTF-8)");
+  gui_sandbox->track_created_file(json_path);
+  require(read_file(json_path)==diagnostic_utf8(exact_json),"JSON saved bytes differ from displayed output");
+  SendMessageW(GetDlgItem(win,2215),BM_CLICK,0,0);const auto readable_report=read_control(win,2216);
+  save_fixture(text_path,false);await_control_text(win,2217,L"\u0420\u0435\u0437\u0443\u043b\u044c\u0442\u0430\u0442 \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d (UTF-8)");
+  gui_sandbox->track_created_file(text_path);
+  std::wstring report_lf;for(size_t i=0;i<readable_report.size();++i){if(readable_report[i]==L'\r' && i+1<readable_report.size() && readable_report[i+1]==L'\n')continue;report_lf+=readable_report[i];}
+  require(read_file(text_path)==diagnostic_utf8(report_lf),"UTF-8 saved bytes differ from complete displayed report");
+  write_file(locked_path,"original report");HANDLE lock=CreateFileW(locked_path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);
+  require(lock!=INVALID_HANDLE_VALUE,"lock existing report failed");save_fixture(locked_path,true);
+  const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+  while(std::chrono::steady_clock::now()<deadline && read_control(win,2217).find(L"\u041e\u0448\u0438\u0431\u043a\u0430 \u0437\u0430\u043f\u0438\u0441\u0438")==std::wstring::npos)SwitchToThread();
+  require(read_control(win,2217).find(L"\u041e\u0448\u0438\u0431\u043a\u0430 \u0437\u0430\u043f\u0438\u0441\u0438")!=std::wstring::npos,"locked save did not report error");
+  require(read_file(locked_path)=="original report" && read_control(win,2216)==readable_report && IsWindowEnabled(GetDlgItem(win,2214)),"failed save lost existing file or report");
+  CloseHandle(lock);
+  // Four CP866 Cyrillic code points precede the invalid decimal value. The
+  // opening 'b' in "bad" is column 20 after decoding, not UTF-8 byte column 24.
+  write_file(cp866_path,"<Noion> VAR=\x92\xA5\xE1\xE2,P=bad,T=300,[H]=2;");
+  load_fixture(cp866_path,1);
+  SendMessageW(GetDlgItem(win,2213),BM_CLICK,0,0);
+  const auto decoded_error=read_control(win,2216);
+  require(decoded_error.find(L"line 1, column 20: expected decimal number")!=std::wstring::npos &&
+          !IsWindowEnabled(GetDlgItem(win,2214)),"CP866 Unicode diagnostic location incorrect");
+  for(const auto& path:{utf8_path,cp866_path,text_path,json_path,locked_path})std::filesystem::remove(path);
+  set_control(win,2210,L"<Ion> P=0.1,T=3000,[H]=2,[O]=1;");
+  SendMessageW(GetDlgItem(win,2213),BM_CLICK,0,0);
+  require(read_control(win,2216).find(L"\u041e\u0448\u0438\u0431\u043a\u0430:")==0 && !IsWindowEnabled(GetDlgItem(win,2214)),"invalid DOS did not clear previous result");
+  grid_screenshot(win,L"astra-state-error.bmp");
+  SetWindowPos(win,nullptr,0,0,760,600,SWP_NOMOVE|SWP_NOZORDER);
+  grid_screenshot(win,L"astra-state-minimum.bmp");
+  SetWindowPos(win,nullptr,0,0,1280,900,SWP_NOMOVE|SWP_NOZORDER);
+  grid_screenshot(win,L"astra-state-wide.bmp");
+  std::cerr << "GUI E2E: advanced modes\n";
+  // Keep the existing JSON regression suite on its dedicated advanced page.
+  SendMessageW(tabs,WM_KEYDOWN,VK_RIGHT,0);
+  require(TabCtrl_GetCurSel(tabs)==2 && IsWindowVisible(GetDlgItem(win,1001)),"advanced page did not activate");
+  SendMessageW(GetDlgItem(win,2001),BM_CLICK,0,0);
   std::wstring labels; EnumChildWindows(win,collect_labels,reinterpret_cast<LPARAM>(&labels));
   require(labels.find(L"NASA CEA NASA9")!=std::wstring::npos,"GUI lacks NASA source"); require(labels.find(L"1 bar")!=std::wstring::npos,"GUI lacks standard pressure"); require(labels.find(L"J/K")!=std::wstring::npos,"GUI lacks result units");
   auto helpcmd=L"\""+std::wstring(argv[2])+L"\" --help"; FILE* hf=_wpopen(helpcmd.c_str(),L"r"); require(hf!=nullptr,"help launch failed"); std::string help; char helpbuf[512]; while(fgets(helpbuf,sizeof helpbuf,hf)) help+=helpbuf; require(_pclose(hf)==0,"help failed");
@@ -108,6 +316,8 @@ int wmain(int argc,wchar_t** argv) {
   require(SetWindowPos(win,nullptr,0,0,350,250,SWP_NOMOVE|SWP_NOZORDER)!=0,"resize failed");
   SendMessageW(win,WM_VSCROLL,SB_BOTTOM,0);SendMessageW(win,WM_HSCROLL,SB_BOTTOM,0);
   RECT client{}, control{};GetClientRect(win,&client);GetWindowRect(GetDlgItem(win,1019),&control);MapWindowPoints(nullptr,win,reinterpret_cast<POINT*>(&control),2);
+  if(!(control.right>0 && control.left<client.right && control.bottom>0 && control.top<client.bottom))
+    std::cerr<<"GUI E2E: map rect="<<control.left<<','<<control.top<<','<<control.right<<','<<control.bottom<<" client="<<client.right<<','<<client.bottom<<" scroll="<<GetScrollPos(win,SB_HORZ)<<','<<GetScrollPos(win,SB_VERT)<<'\n';
   require(control.right>0 && control.left<client.right && control.bottom>0 && control.top<client.bottom,"map control unreachable after scrolling");
   SendMessageW(win,WM_HSCROLL,SB_TOP,0);SendMessageW(win,WM_VSCROLL,SB_TOP,0);
   bool selector_visible=false;
