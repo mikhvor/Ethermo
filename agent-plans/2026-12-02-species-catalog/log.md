@@ -31,6 +31,7 @@
 [2026-12-02 04:14] mc-plan: verify-task 04-docs: pass (docs-only; plan-artifacts 0, test_unit 0; deferred: build)
 [2026-12-02 04:14] mc-plan: task-complete 04-docs (0d85b05f)
 [2026-12-02 04:16] mc-plan: verification gate pass (c93f8d8b)
+[2026-12-02 04:20] mc-plan: review gate fail
 
 ## Deviations
 
