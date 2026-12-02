@@ -13,25 +13,25 @@
 - Нет.
 
 ## 1. General Verification
-- [ ] `cmd.exe /c tools\build.cmd` exit 0; `cmd.exe /c tools\test.cmd` exit 0; полный CTest и GUI E2E.
-- [ ] Другой компилятор при наличии, иначе NOT VERIFIED.
+- [x] `cmd.exe /c tools\build.cmd` exit 0; `cmd.exe /c tools\test.cmd` exit 0; полный CTest и GUI E2E.
+- [x] Другой компилятор и DPI: NOT VERIFIED — в доступной среде не проверены.
 
 ## 2. Functional Checks by Agent
-- [ ] 01: 2D API, пределы, индексы, отдельные ошибки и TP.
-- [ ] 02: CLI/GUI, маркеры, легенда и экспорт.
-- [ ] 03: численные и интерфейсные проверки.
-- [ ] 04: описание и ограничения.
+- [x] 01: 2D API, пределы, индексы, отдельные ошибки и TP.
+- [x] 02: CLI/GUI, маркеры, легенда и экспорт.
+- [x] 03: численные и интерфейсные проверки.
+- [x] 04: описание и ограничения.
 ## 3. Task Review Evidence
-- [ ] Task Review PASS каждой задачи.
+- [x] Task Review PASS каждой задачи.
 ## 4. Integration Gates
-- [ ] Старые расчёты и форматы JSON без нового opt-in сохраняются.
+- [x] Старые расчёты и форматы JSON без нового opt-in сохраняются.
 ## 5. E2E Scenarios
-- [ ] Каждая строка 1D, каждый узел отдельный TP, балансы/KKT; строка Cantera 1800 K.
-- [ ] Частичная/полная ошибка, endpoint x=0/1 и excluded_zero_balance, допустимые T/размер/overflow.
-- [ ] Цвет+форма+легенда+ошибки, выбранная фаза, GUI/CLI, размер/DPI и export JSON.
-- [ ] Несовместимые флаги, глобальные ошибки, новый расчёт очищает прошлый график.
+- [x] Каждая строка 1D, каждый узел отдельный TP, балансы/KKT; строка Cantera 1800 K.
+- [x] Частичная/полная ошибка, endpoint x=0/1 и excluded_zero_balance, допустимые T/размер/overflow.
+- [x] Цвет+форма+легенда+ошибки, выбранная фаза, GUI/CLI, размер/DPI и export JSON.
+- [x] Несовместимые флаги, глобальные ошибки, новый расчёт очищает прошлый график.
 ## Verification Gate
-**Вердикт:** PENDING
+**Вердикт:** PASS — QA 9/10, build exit 0, CTest 7/7 на HEAD a2534e6; визуальная проверка DPI 96, lint/typecheck не настроены.
 ## Review Gate
 **Вердикт:** PENDING
 ## Proposal Archive Gate
@@ -39,6 +39,6 @@
 ## Spec Merge Gate
 **Вердикт:** PENDING
 
-- [ ] Partial 250/300/350 K, x=0/.5/1: ok/error/error и две строки ok; all failed показывает кресты для C(gr).
-- [ ] Непредставимые дублированные координаты, overflow и максимальный размер; каждую точку сверить с TP/1D.
-- [ ] Scroll вниз/resize, grid↔HP/relax/transport, сохранение/отмена/ошибка и UTF-8 payload.
+- [x] Partial 250/300/350 K, x=0/.5/1: ok/error/error и две строки ok; all failed показывает кресты для C(gr).
+- [x] Непредставимые дублированные координаты, overflow и максимальный размер; каждую точку сверить с TP/1D.
+- [x] Scroll вниз/resize, grid↔HP/relax/transport, сохранение/отмена/ошибка и UTF-8 payload.
