@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-tx-phase-grid",
   "base_branch": "master",
   "created": "2026-12-02T01:39:50Z",
-  "updated": "2026-12-02T01:55:08Z",
+  "updated": "2026-12-02T01:55:18Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -71,10 +71,12 @@
       "id": "01-dev-app",
       "file": "01-dev-app.md",
       "assignee": "dev-app",
-      "status": "in_progress",
+      "status": "done",
       "priority": 1,
       "depends_on": [],
-      "commits": [],
+      "commits": [
+        "b367e87921dd7accbda35cf62e19bb360556aba7"
+      ],
       "execution_evidence": {
         "required": true,
         "mode": "subagent",
@@ -108,10 +110,21 @@
         }
       },
       "verification": {
-        "status": "pending",
-        "date": null
+        "status": "pass",
+        "date": "2026-12-02T01:55:11Z",
+        "commit_range": "c46dd059b05eedcba9187569813aa95f59afde52..ab346a3fc3ae4c31a63e970289bd9fdb38a815e9",
+        "profile": "package-local",
+        "checks": [
+          "test_unit: exit 0",
+          "build: exit 0",
+          "typecheck: N/A (not configured)",
+          "lint: N/A (not configured)"
+        ],
+        "deferred": [],
+        "failed_check": null,
+        "error": null
       },
-      "updated": "2026-12-02T01:55:08Z",
+      "updated": "2026-12-02T01:55:18Z",
       "base_commit": "c46dd059b05eedcba9187569813aa95f59afde52"
     },
     {
