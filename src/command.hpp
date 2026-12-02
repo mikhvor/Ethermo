@@ -29,7 +29,25 @@ struct AnalysisSnapshot {
     std::optional<BinaryMapRequest> map_request;
     AnalysisResult result;
 };
-struct SpeciesCatalogResult { std::vector<Species> species; };
+struct CatalogUnits {
+    std::string temperature{"K"}, pressure{"Pa"}, heat_capacity{"J/(mol K)"};
+    std::string enthalpy{"J/mol"}, entropy{"J/(mol K)"}, gibbs_energy{"J/mol"};
+    std::string nasa9_basis{"Cp/R,H/(RT),S/R"};
+};
+struct SpeciesCatalogEntry {
+    std::string id, phase;
+    std::array<double, 4> atoms{};
+    std::vector<std::array<double, 2>> intervals_K;
+    std::string source;
+    std::optional<std::string> source_url, revision;
+    double p0_Pa{standard_pressure};
+    CatalogUnits units;
+    std::string license, reference_state, origin;
+};
+struct SpeciesCatalogResult {
+    std::vector<Species> species;
+    std::vector<SpeciesCatalogEntry> entries;
+};
 struct MaterialsCatalogResult { std::vector<MaterialCatalogEntry> materials; };
 using CommandResult = std::variant<SingleSnapshot, AnalysisSnapshot, GridResult,
                                    RelaxResult, SpeciesCatalogResult, MaterialsCatalogResult>;

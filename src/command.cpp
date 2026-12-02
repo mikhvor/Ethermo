@@ -370,28 +370,53 @@ std::string grid_json(const GridResult& r) {
 namespace {
 constexpr const char* catalog_revision = "2f79a647e85737742fb08a127da00d1ea1d069da";
 constexpr const char* catalog_url = "https://github.com/nasa/cea/blob/2f79a647e85737742fb08a127da00d1ea1d069da/data/thermo.inp";
-const char* units_json = R"units({"temperature":"K","pressure":"Pa","heat_capacity":"J/(mol K)","enthalpy":"J/mol","entropy":"J/(mol K)","gibbs_energy":"J/mol","nasa9_basis":"Cp/R,H/(RT),S/R"})units";
+const CatalogUnits catalog_units{};
+std::string units_json(const CatalogUnits& u) {
+    return "{\"temperature\":"+quoted(u.temperature)+",\"pressure\":"+quoted(u.pressure)+
+           ",\"heat_capacity\":"+quoted(u.heat_capacity)+",\"enthalpy\":"+quoted(u.enthalpy)+
+           ",\"entropy\":"+quoted(u.entropy)+",\"gibbs_energy\":"+quoted(u.gibbs_energy)+
+           ",\"nasa9_basis\":"+quoted(u.nasa9_basis)+"}";
+}
 void intervals_json(std::ostringstream& o, const std::vector<std::array<double,2>>& ranges) {
     o << '['; for(size_t i=0;i<ranges.size();++i) { if(i)o << ','; o << '[' << ranges[i][0] << ',' << ranges[i][1] << ']'; } o << ']';
 }
 std::string import_json(const CatalogSnapshot& snap) {
     std::ostringstream o; o.imbue(std::locale::classic()); o << std::setprecision(17);
-    o << "{\"kind\":\"user_supplied_unverified\",\"sha256\":" << quoted(snap.sha256()) << ",\"format\":\"ETHERMO_NASA9 1\",\"p0_Pa\":100000,\"units\":" << units_json << ",\"records\":[";
+    o << "{\"kind\":\"user_supplied_unverified\",\"sha256\":" << quoted(snap.sha256()) << ",\"format\":\"ETHERMO_NASA9 1\",\"p0_Pa\":100000,\"units\":" << units_json(catalog_units) << ",\"records\":[";
     for(size_t i=0;i<snap.imports().size();++i) { if(i)o << ','; const auto& p=snap.imports()[i];
         o << "{\"id\":" << quoted(p.id) << ",\"phase\":\"gas\",\"neutral_assertion\":true,\"charge_assertion\":0,\"atoms\":"; atom_json(o,p.atoms);
         o << ",\"source\":" << quoted(p.source) << ",\"license\":" << quoted(p.license) << ",\"reference_state\":" << quoted(p.reference_state) << ",\"intervals_K\":"; intervals_json(o,p.intervals_K); o << '}';
     } o << "]}"; return o.str();
 }
-std::string catalog_json(const std::vector<Species>& data, const CatalogSnapshot* snap) {
+SpeciesCatalogResult make_species_catalog(const std::vector<Species>& data, const CatalogSnapshot* snap) {
+    SpeciesCatalogResult result; result.species=data;
+    for (const auto& species : data) {
+        const ImportedProvenance* imported=nullptr;
+        if (snap) for (const auto& p : snap->imports()) if (p.id==species.name) { imported=&p; break; }
+        SpeciesCatalogEntry entry{};
+        entry.id=species.name; entry.phase=species.condensed?"condensed":"gas"; entry.atoms=species.atoms;
+        for (const auto& interval : species.intervals) entry.intervals_K.push_back({interval.minimum_K,interval.maximum_K});
+        entry.source=imported?imported->source:species.reference;
+        if (!imported) { entry.source_url=catalog_url; entry.revision=catalog_revision; }
+        entry.p0_Pa=standard_pressure; entry.units=catalog_units;
+        entry.license=imported?imported->license:"NASA CEA Apache-2.0; see NOTICE-NASA.txt and original sources";
+        entry.reference_state=imported?imported->reference_state:"unknown";
+        entry.origin=imported?"user_supplied_unverified":"NASA9_pinned";
+        result.entries.push_back(std::move(entry));
+    }
+    return result;
+}
+std::string catalog_json(const SpeciesCatalogResult& data, const CatalogSnapshot* snap) {
     std::ostringstream o; o.imbue(std::locale::classic()); o << std::setprecision(17) << "{\"kind\":\"species_catalog\",\"species\":[";
-    for(size_t i=0;i<data.size();++i) { if(i)o<<','; const auto& s=data[i]; const ImportedProvenance* p=nullptr;
-        if(snap) for(const auto& q:snap->imports()) if(q.id==s.name) {p=&q;break;}
-        o << "{\"id\":"<<quoted(s.name)<<",\"phase\":"<<quoted(s.condensed?"condensed":"gas")<<",\"atoms\":"; atom_json(o,s.atoms);
-        std::vector<std::array<double,2>> ranges; for(const auto& in:s.intervals) ranges.push_back({in.minimum_K,in.maximum_K});
-        o<<",\"intervals_K\":"; intervals_json(o,ranges); o<<",\"source\":"<<quoted(p?p->source:s.reference)<<",\"source_url\":";
-        if(p)o<<"null";else o<<quoted(catalog_url); o<<",\"revision\":"; if(p)o<<"null";else o<<quoted(catalog_revision);
-        o<<",\"p0_Pa\":100000,\"units\":"<<units_json<<",\"license\":"<<quoted(p?p->license:"NASA CEA Apache-2.0; see NOTICE-NASA.txt and original sources")<<",\"reference_state\":"<<quoted(p?p->reference_state:"unknown")<<",\"origin\":"<<quoted(p?"user_supplied_unverified":"NASA9_pinned")<<'}';
-    } o << ']'; if(snap)o<<",\"thermo_import\":"<<import_json(*snap)<<",\"warnings\":[\"User-supplied data and NASA standard-state compatibility are unverified; physical validity and rights are not established.\"]"; o << '}'; return o.str();
+    for(size_t i=0;i<data.entries.size();++i) {
+        if(i)o<<','; const auto& e=data.entries[i];
+        o<<"{\"id\":"<<quoted(e.id)<<",\"phase\":"<<quoted(e.phase)<<",\"atoms\":"; atom_json(o,e.atoms);
+        o<<",\"intervals_K\":"; intervals_json(o,e.intervals_K); o<<",\"source\":"<<quoted(e.source)<<",\"source_url\":";
+        if(e.source_url)o<<quoted(*e.source_url);else o<<"null";
+        o<<",\"revision\":"; if(e.revision)o<<quoted(*e.revision);else o<<"null";
+        o<<",\"p0_Pa\":"<<e.p0_Pa<<",\"units\":"<<units_json(e.units)<<",\"license\":"<<quoted(e.license)<<",\"reference_state\":"<<quoted(e.reference_state)<<",\"origin\":"<<quoted(e.origin)<<'}';
+    }
+    o << ']'; if(snap)o<<",\"thermo_import\":"<<import_json(*snap)<<",\"warnings\":[\"User-supplied data and NASA standard-state compatibility are unverified; physical validity and rights are not established.\"]"; o << '}'; return o.str();
 }
 std::string materials_json() {
     std::ostringstream o; o.imbue(std::locale::classic()); o<<std::setprecision(17)<<"{\"kind\":\"materials_catalog\",\"materials\":[";
@@ -405,6 +430,13 @@ std::string materials_json() {
 }
 }
 
+static std::vector<std::string> hp_input_warnings(const HPRequest& request) {
+    auto warnings=request.warnings;
+    warnings.push_back(request.enthalpy_provenance=="user_direct"?
+        "Direct enthalpy conditions and reference compatibility with NASA are unverified; physical applicability is unverified.":
+        "User table enthalpy conditions and reference compatibility with NASA are unknown; physical applicability is unverified.");
+    return warnings;
+}
 static CommandOutput execute_command_impl(const std::vector<std::string>& args, const std::vector<Species>& data) {
     bool catalog=false, materials=false, has_file=false; std::string path; std::vector<std::string> rest;
     for(size_t i=0;i<args.size();++i) {
@@ -428,7 +460,7 @@ static CommandOutput execute_command_impl(const std::vector<std::string>& args, 
                 ++i;
             }
         }
-        if(!has_file) { CommandOutput out{catalog_json(nasa_species(),nullptr),0}; CommandSnapshot result{}; result.kind="species_catalog"; result.status="complete"; result.thermodynamic_data=nasa_species(); result.result=SpeciesCatalogResult{nasa_species()}; out.snapshot=std::move(result); return out; }
+        if(!has_file) { auto entries=make_species_catalog(nasa_species(),nullptr); CommandOutput out{catalog_json(entries,nullptr),0}; CommandSnapshot result{}; result.kind="species_catalog"; result.status="complete"; result.thermodynamic_data=nasa_species(); result.result=std::move(entries); out.snapshot=std::move(result); return out; }
         const auto snap=[&]() {
             try { return import_catalog(std::filesystem::u8path(path)); }
             catch(const CatalogError& e) {
@@ -437,7 +469,7 @@ static CommandOutput execute_command_impl(const std::vector<std::string>& args, 
                 throw std::runtime_error(message+")");
             }
         }();
-        if(catalog) { CommandOutput out{catalog_json(snap.species(),&snap),0}; CommandSnapshot result{}; result.kind="species_catalog"; result.status="complete"; result.thermodynamic_data=snap.species(); result.imported_catalog=snap; result.warnings.push_back("User-supplied data and NASA standard-state compatibility are unverified; physical validity and rights are not established."); result.result=SpeciesCatalogResult{snap.species()}; out.snapshot=std::move(result); return out; }
+        if(catalog) { auto entries=make_species_catalog(snap.species(),&snap); CommandOutput out{catalog_json(entries,&snap),0}; CommandSnapshot result{}; result.kind="species_catalog"; result.status="complete"; result.thermodynamic_data=snap.species(); result.imported_catalog=snap; result.warnings.push_back("User-supplied data and NASA standard-state compatibility are unverified; physical validity and rights are not established."); result.result=std::move(entries); out.snapshot=std::move(result); return out; }
         auto parsed=parse_command(rest,snap.species());
         if(parsed.hp) parsed.hp_request.warnings.push_back("Imported HP root is locally checked only; global uniqueness and physical validity are not established.");
         auto result=execute_single(parsed,snap.species()); result.text.pop_back();
@@ -509,10 +541,10 @@ static CommandOutput execute_command_impl(const std::vector<std::string>& args, 
         o<<",\"element_moles\":";atom_json(o,base.tp.element_moles);o<<",\"input_entries\":[";for(size_t i=0;i<entries.size();i+=2){if(i)o<<',';auto x=assignment(entries[i+1]);o<<"{\"kind\":"<<quoted(entries[i].substr(2))<<",\"name\":"<<quoted(x.first)<<",\"amount\":"<<x.second<<",\"unit\":"<<quoted(entries[i]=="--mass"?"kg":"mol")<<",\"source\":"<<quoted(entries[i]=="--mass"?"user supplied, unverified":"user input")<<'}';}o<<']';
         if(sr.axis==SeriesAxis::tp_pressure)o<<",\"temperature_K\":"<<base.tp.temperature_K;
         if(sr.axis==SeriesAxis::tp_temperature)o<<",\"pressure_Pa\":"<<base.tp.pressure_Pa;
-        if(base.hp){o<<",\"target_enthalpy_J\":"<<base.hp_request.enthalpy_J<<",\"temperature_bracket_K\":["<<base.hp_request.minimum_K<<','<<base.hp_request.maximum_K<<"],\"enthalpy_provenance\":"<<quoted(base.hp_request.enthalpy_provenance)<<",\"warnings\":[";auto warnings=base.hp_request.warnings;warnings.push_back(base.hp_request.enthalpy_provenance=="user_direct"?"Direct enthalpy conditions and reference compatibility with NASA are unverified; physical applicability is unverified.":"User table enthalpy conditions and reference compatibility with NASA are unknown; physical applicability is unverified.");for(size_t i=0;i<warnings.size();i++){if(i)o<<',';o<<quoted(warnings[i]);}o<<']';}
+        if(base.hp){o<<",\"target_enthalpy_J\":"<<base.hp_request.enthalpy_J<<",\"temperature_bracket_K\":["<<base.hp_request.minimum_K<<','<<base.hp_request.maximum_K<<"],\"enthalpy_provenance\":"<<quoted(base.hp_request.enthalpy_provenance)<<",\"warnings\":[";auto warnings=hp_input_warnings(base.hp_request);for(size_t i=0;i<warnings.size();i++){if(i)o<<',';o<<quoted(warnings[i]);}o<<']';}
         if(base.has_mass){auto mass=append_mass(base,"{\"dummy\":0}");const auto at=mass.find(",\"mass_input\":");o<<mass.substr(at,mass.size()-at-1);}
     }
-    o<<"},\"points\":[";for(size_t i=0;i<ar.points.size();++i){if(i)o<<',';const auto& p=ar.points[i];const bool ok=p.tp_result.has_value()||p.hp_result.has_value();o<<"{\"index\":"<<p.index<<",\"axis_value\":"<<p.axis_value<<",\"status\":"<<quoted(ok?"ok":"error");if(map){o<<",\"element_moles\":";atom_json(o,p.element_moles);}if(ok){std::string result=p.hp_result?json(*p.hp_result):json(*p.tp_result);if(!map)result=append_mass(base,result);o<<",\"result\":"<<result;if(map){o<<",\"gas_total_mol\":"<<p.gas_total_mol<<",\"gas_species\":[";for(size_t j=0;j<p.gas_species.size();j++){if(j)o<<',';const auto& g=p.gas_species[j];o<<"{\"name\":"<<quoted(g.name)<<",\"phase\":\"gas\",\"amount_mol\":"<<g.moles<<'}';}o<<"],\"phases\":[";for(size_t j=0;j<p.phases.size();j++){if(j)o<<',';const auto& f=p.phases[j];o<<"{\"name\":"<<quoted(f.name)<<",\"phase\":\"condensed\",\"amount_mol\":"<<f.amount_mol<<",\"presence\":"<<quoted(f.presence)<<'}';}o<<']';}}else o<<",\"error\":"<<quoted(p.error);o<<'}';}o<<"]}"; CommandOutput out{o.str(),ar.status=="complete"?0:3}; CommandSnapshot snapshot{}; snapshot.kind=map?"binary_phase_map":"series"; snapshot.status=ar.status; snapshot.thermodynamic_data=data; if(!map) snapshot.basis_kg=element_basis_kg(base.tp.element_moles); if(base.has_mass) snapshot.warnings=base.mass.warnings; AnalysisSnapshot analysis{}; analysis.request=base; if(map) analysis.map_request=m; else analysis.series_request=sr; analysis.result=std::move(ar); snapshot.result=std::move(analysis); out.snapshot=std::move(snapshot); return out;
+    o<<"},\"points\":[";for(size_t i=0;i<ar.points.size();++i){if(i)o<<',';const auto& p=ar.points[i];const bool ok=p.tp_result.has_value()||p.hp_result.has_value();o<<"{\"index\":"<<p.index<<",\"axis_value\":"<<p.axis_value<<",\"status\":"<<quoted(ok?"ok":"error");if(map){o<<",\"element_moles\":";atom_json(o,p.element_moles);}if(ok){std::string result=p.hp_result?json(*p.hp_result):json(*p.tp_result);if(!map)result=append_mass(base,result);o<<",\"result\":"<<result;if(map){o<<",\"gas_total_mol\":"<<p.gas_total_mol<<",\"gas_species\":[";for(size_t j=0;j<p.gas_species.size();j++){if(j)o<<',';const auto& g=p.gas_species[j];o<<"{\"name\":"<<quoted(g.name)<<",\"phase\":\"gas\",\"amount_mol\":"<<g.moles<<'}';}o<<"],\"phases\":[";for(size_t j=0;j<p.phases.size();j++){if(j)o<<',';const auto& f=p.phases[j];o<<"{\"name\":"<<quoted(f.name)<<",\"phase\":\"condensed\",\"amount_mol\":"<<f.amount_mol<<",\"presence\":"<<quoted(f.presence)<<'}';}o<<']';}}else o<<",\"error\":"<<quoted(p.error);o<<'}';}o<<"]}"; CommandOutput out{o.str(),ar.status=="complete"?0:3}; CommandSnapshot snapshot{}; snapshot.kind=map?"binary_phase_map":"series"; snapshot.status=ar.status; snapshot.thermodynamic_data=data; if(!map) snapshot.basis_kg=element_basis_kg(base.tp.element_moles); if(base.has_mass) snapshot.warnings=base.mass.warnings; if(base.hp) { auto warnings=hp_input_warnings(base.hp_request); snapshot.warnings.insert(snapshot.warnings.end(),warnings.begin(),warnings.end()); } AnalysisSnapshot analysis{}; analysis.request=base; if(map) analysis.map_request=m; else analysis.series_request=sr; analysis.result=std::move(ar); snapshot.result=std::move(analysis); out.snapshot=std::move(snapshot); return out;
 }
 CommandOutput execute_command(const std::vector<std::string>& args, const std::vector<Species>& data) {
     auto out = execute_command_impl(args, data);
