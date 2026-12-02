@@ -14,7 +14,33 @@
   auto builtin=read_control(win,1005);require(builtin.find(L"\"species_catalog\"")!=std::wstring::npos&&builtin.find(L"NASA9_pinned")!=std::wstring::npos,"built-in catalog missing");cap_catalog(L"builtin.bmp");
   SendMessageW(GetDlgItem(win,1036),BM_CLICK,0,0);auto materials=read_control(win,1005);require(materials.find(L"materials_catalog")!=std::wstring::npos,"materials view missing");cap_catalog(L"materials.bmp");
   auto materials_obj=parse(std::string(materials.begin(),materials.end()));require(materials_obj.object.at("kind").text=="materials_catalog","materials kind");
-  bool saw_n2o=false,saw_mix=false;for(const auto& item:materials_obj.object.at("materials").array){const auto& m=item.object;require(m.at("id").type=='s'&&m.at("phase").text=="unknown"&&m.at("license").text=="unknown"&&m.at("source").type=='s'&&m.at("atoms_or_mixture").type=='o',"materials field schema");const auto id=m.at("id").text;if(id=="O2"||id=="H2"||id=="CH4")require(m.at("enthalpy_phase").text=="liquid","liquid enthalpy phase");if(id=="N2O"){saw_n2o=true;require(m.at("enthalpy_kJ_kg").type=='n'&&m.at("enthalpy_phase").type=='n',"N2O missing data fabricated");}if(id=="HNO3_70_N2O4_30"){saw_mix=true;require(m.at("enthalpy_kJ_kg").type=='n'&&m.at("atoms_or_mixture").object.at("kind").text=="mass_mixture","mixture enthalpy fabricated");}}require(saw_n2o&&saw_mix,"materials missing expected entries");
+  struct ExpectedMaterial {const char* id; double c,h,o,n,enthalpy; bool has_h; const char* enthalpy_phase;};
+  const std::vector<ExpectedMaterial> expected_materials={
+    {"RG-1",12.3,23.9,0,0,-1810,true,"unknown"},{"T-1",7.21,13.29,0,0,-1958.1,true,"unknown"},
+    {"RP-1",11.7,22.8,0,0,-1750,true,"unknown"},{"SINTIN",10,16,0,0,980,true,"unknown"},
+    {"O2",0,0,2,0,-398.3,true,"liquid"},{"HNO3",0,1,3,1,-2756,true,"unknown"},
+    {"N2O4",0,0,4,2,-212.5,true,"unknown"},{"ETHANOL",2,6,1,0,-6496,true,"unknown"},
+    {"UDMH",2,8,0,2,842,true,"unknown"},{"H2",0,2,0,0,-4353.9,true,"liquid"},
+    {"CH4",1,4,0,0,-5439,true,"liquid"},{"NH3",0,3,0,1,-4185,true,"unknown"},
+    {"N2O",0,0,1,2,0,false,nullptr}};
+  require(materials_obj.type=='o'&&materials_obj.object.size()==2&&materials_obj.object.at("kind").type=='s'&&materials_obj.object.at("materials").type=='a',"materials root schema");
+  const auto& all_materials=materials_obj.object.at("materials").array;require(all_materials.size()==expected_materials.size()+1,"materials count");
+  for(const auto& item:all_materials){require(item.type=='o'&&item.object.size()==7,"material exact keys");const auto& m=item.object;
+    for(auto key:{"id","atoms_or_mixture","enthalpy_kJ_kg","phase","enthalpy_phase","source","license"})require(m.count(key)==1,"material key missing");
+    require(m.at("id").type=='s'&&m.at("phase").type=='s'&&m.at("phase").text=="unknown"&&m.at("license").type=='s'&&m.at("license").text=="unknown"&&m.at("source").type=='s',"material strings");
+    const auto& composition=m.at("atoms_or_mixture");require(composition.type=='o'&&composition.object.size()==2&&composition.object.at("kind").type=='s',"material composition schema");
+    if(m.at("id").text=="HNO3_70_N2O4_30"){
+      require(m.at("source").text=="User-supplied mass mixture; unverified"&&m.at("enthalpy_kJ_kg").type=='n'&&m.at("enthalpy_phase").type=='n'&&composition.object.at("kind").text=="mass_mixture","mixture provenance");
+      const auto& cs=composition.object.at("components");require(cs.type=='a'&&cs.array.size()==2,"mixture components");
+      for(size_t j=0;j<2;++j){const auto& c=cs.array[j];require(c.type=='o'&&c.object.size()==2&&c.object.at("id").type=='s'&&c.object.at("id").text==(j==0?"HNO3":"N2O4")&&c.object.at("mass_fraction").type=='d'&&c.object.at("mass_fraction").number==(j==0?.7:.3),"mixture component value");}continue;}
+    auto found=std::find_if(expected_materials.begin(),expected_materials.end(),[&](const ExpectedMaterial& x){return m.at("id").text==x.id;});require(found!=expected_materials.end(),"unexpected material ID");
+    require(m.at("source").text=="User-supplied or stoichiometric composition; user-supplied enthalpy where present; unverified"&&composition.object.at("kind").text=="formula","formula provenance");
+    const auto& atoms=composition.object.at("atoms");require(atoms.type=='o'&&atoms.object.size()==4,"material atoms schema");
+    for(const auto& a:std::vector<std::pair<std::string,double>>{{"C",found->c},{"H",found->h},{"O",found->o},{"N",found->n}})require(atoms.object.at(a.first).type=='d'&&std::abs(atoms.object.at(a.first).number-a.second)<1e-12,"material atom value");
+    if(found->has_h)require(m.at("enthalpy_kJ_kg").type=='d'&&std::abs(m.at("enthalpy_kJ_kg").number-found->enthalpy)<1e-9&&m.at("enthalpy_phase").type=='s'&&m.at("enthalpy_phase").text==found->enthalpy_phase,"material enthalpy value");
+    else require(m.at("enthalpy_kJ_kg").type=='n'&&m.at("enthalpy_phase").type=='n',"missing enthalpy fabricated");
+  }
+
   const auto catpath=std::filesystem::temp_directory_path()/(L"ethermo-\u0442\u0435\u0441\u0442-\U0001F9EA-"+std::to_wstring(GetCurrentProcessId())+L".nasa");
   const std::string fixture="ETHERMO_NASA9 1\nspecies=TEST_H2\nphase=gas\nneutral=true\ncharge=0\natoms=C:0,H:2,O:0,N:0\np0_pa=100000\nsource=\xD0\x9F\xD1\x80\xD0\xB8\xD0\xBC\xD0\xB5\xD1\x80 \"\xD1\x81\xD0\xBB\xD0\xBE\xD0\xB2\xD0\xBE\" \\ \xD0\xBA\xD0\xB0\xD1\x82\xD0\xB0\xD0\xBB\xD0\xBE\xD0\xB3\nlicense=unknown\nreference_state=unknown\ninterval=200,6000,0,0,3.5,0,0,0,0,0,0\nend\n";
   {std::ofstream file(catpath,std::ios::binary);file<<fixture;require(bool(file),"write Unicode fixture");}
