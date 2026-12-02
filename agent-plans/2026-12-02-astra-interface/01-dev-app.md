@@ -9,6 +9,14 @@
 
 src/command.hpp, src/command.cpp и CMakeLists.txt. Не откатывать чужие изменения; shared файлы редактировать последовательно после указанной зависимости. Продуктовые коммиты делает исполнитель, плановые артефакты — Plan Executor.
 
+## Cross-Agent Context
+
+| shared_files | owner | non-owner whitelist |
+|---|---|---|
+| src/command.*, CMakeLists.txt | 01 then 02 then 03 sequentially | read-only until owner completes |
+| tests/** | 04-test-writer | read-only |
+| README.md, docs/user/**, CHANGELOG.md | 05-docs | read-only |
+
 ## Requirements
 
 Реализовать typed bridge для каждого вида результата execute_command: TP/HP, серии, карта, транспорт, релаксация, каталог; сохранить metadata, provenance, баланс, warnings, коды. Одно вычисление на запрос/узел; JSON до байта неизменён без opt-in. Объявить контракт с входным базисом и возможностью рендеринга в 02; никакого parse JSON и повторного solve. Владение shared command/CMake передать 02 после коммита. Проверить старый CLI и все режимы.

@@ -9,6 +9,14 @@
 
 tests/**. Не откатывать чужие изменения; shared файлы редактировать последовательно после указанной зависимости. Продуктовые коммиты делает исполнитель, плановые артефакты — Plan Executor.
 
+## Cross-Agent Context
+
+| shared_files | owner | non-owner whitelist |
+|---|---|---|
+| src/command.*, CMakeLists.txt | 01 then 02 then 03 sequentially | read-only until owner completes |
+| tests/** | 04-test-writer | read-only |
+| README.md, docs/user/**, CHANGELOG.md | 05-docs | read-only |
+
 ## Requirements
 
 Добавить численные тесты конверсии kg и единиц, parser full consume, негативные директивы и выходы, серии и partial ошибки, старый JSON, отчёт против единственного typed результата; GUI E2E новый вид и все прежние режимы, Unicode файлы, сохранение, кнопки, отсутствие неподдерживаемых расчётов, клавиатура и large output. Сохранить meaningful существующее покрытие; собрать visual evidence success/error/empty/disabled/narrow/typical/wide и сопоставить с ASTRA, другой DPI явно обозначить.

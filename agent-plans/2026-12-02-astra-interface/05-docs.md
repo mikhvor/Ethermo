@@ -9,6 +9,14 @@
 
 README.md, CHANGELOG.md, docs/user/**. Не откатывать чужие изменения; shared файлы редактировать последовательно после указанной зависимости. Продуктовые коммиты делает исполнитель, плановые артефакты — Plan Executor.
 
+## Cross-Agent Context
+
+| shared_files | owner | non-owner whitelist |
+|---|---|---|
+| src/command.*, CMakeLists.txt | 01 then 02 then 03 sequentially | read-only until owner completes |
+| tests/** | 04-test-writer | read-only |
+| README.md, docs/user/**, CHANGELOG.md | 05-docs | read-only |
+
 ## Requirements
 
 Документировать реальный GUI, DOS поднабор, синтаксис/примеры/кодировки/базисы, экспорт и все ограничения, сохранённый JSON, диагностику и недоступное; не обещать совместимости и физической кинетики. Обновить CHANGELOG [0.2.0], проверить примеры и ссылки. Свидетельства визуальных решений и источники включить в план.
