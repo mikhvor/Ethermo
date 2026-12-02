@@ -42,3 +42,8 @@
 {"event":"subagentStop","ts":"2026-12-02T02:52:36.785Z","subagent_type":"task-reviewer","subagent_id":"01a234a9-3fc4-7310-a43a-3bec597dc67b","model":"gpt-6.1-terra","status":"completed","prompt_head":null}
 {"event":"subagentStart","ts":"2026-12-02T02:53:06.027Z","subagent_type":"qa-engineer","subagent_id":"01a234ab-803a-7992-9f7a-b2dd326ed1f8","model":"gpt-6.1-terra","status":null,"prompt_head":null}
 {"event":"subagentStop","ts":"2026-12-02T02:54:25.138Z","subagent_type":"qa-engineer","subagent_id":"01a234ab-803a-7992-9f7a-b2dd326ed1f8","model":"gpt-6.1-terra","status":"completed","prompt_head":null}
+{"event":"subagentStop","ts":"2026-12-02T02:55:06.801Z","subagent_type":"qa-engineer","subagent_id":"01a234ab-803a-7992-9f7a-b2dd326ed1f8","model":"gpt-6.1-terra","status":"completed","prompt_head":null}
+{"event":"subagentStart","ts":"2026-12-02T02:55:37.932Z","subagent_type":"critique-reviewer","subagent_id":"01a234ad-87de-7503-b179-b63360868979","model":"gpt-6.1-terra","status":null,"prompt_head":null}
+{"event":"subagentStart","ts":"2026-12-02T02:55:49.262Z","subagent_type":"default","subagent_id":"01a234ad-fdda-7dc2-bdce-9fea13cf69cb","model":"gpt-6.1-terra","status":null,"prompt_head":null}
+{"event":"subagentStop","ts":"2026-12-02T02:56:32.197Z","subagent_type":"default","subagent_id":"01a234ad-fdda-7dc2-bdce-9fea13cf69cb","model":"gpt-6.1-terra","status":"completed","prompt_head":null}
+{"event":"subagentStop","ts":"2026-12-02T02:56:48.397Z","subagent_type":"critique-reviewer","subagent_id":"01a234ad-87de-7503-b179-b63360868979","model":"gpt-6.1-terra","status":"completed","prompt_head":null}

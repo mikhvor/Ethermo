@@ -33,7 +33,7 @@
 ## Verification Gate
 **Вердикт:** PASS — QA 9/10, build exit 0, CTest 7/7 на HEAD a2534e6; визуальная проверка DPI 96, lint/typecheck не настроены.
 ## Review Gate
-**Вердикт:** PENDING
+**Вердикт:** PASS — независимое ревью 9/10; BLOCKER/HIGH 0, findings 0.
 ## Proposal Archive Gate
 **Вердикт:** NOT_APPLICABLE
 ## Spec Merge Gate
