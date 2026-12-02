@@ -25,10 +25,16 @@
   const auto partial_grid=grid_cli(grid_base+L" --grid-t-start 250 --grid-t-end 350 --grid-t-count 3",3);
   require(read_control(win,1005)==std::wstring(partial_grid.begin(),partial_grid.end()),"partial grid GUI/CLI mismatch");
   auto grid_json=parse(partial_grid);const auto& g=grid_json.object;
-  require(g.size()==12&&g.at("kind").text=="binary_phase_grid"&&g.at("status").text=="partial"&&g.at("basis_mol").number==1,"grid root schema");
-  const auto& prov=g.at("thermodynamic_data").object;
-  require(prov.size()==4&&prov.at("kind").text=="NASA9_pinned"&&prov.at("revision").text=="2f79a647e85737742fb08a127da00d1ea1d069da"&&prov.at("upstream_sha256").text=="fa7746572952d74e249e818a82a35c113829742fb421a308e167185528884363"&&prov.at("standard_pressure_Pa").number==100000,"grid provenance");
-  require(g.at("temperature_axis_K").array.size()==3&&g.at("x_axis").array.size()==3&&g.at("points").array.size()==9,"grid axes/points");
+  require(grid_json.type=='o'&&g.size()==12,"grid root object or key count");
+  require(g.at("kind").type=='s'&&g.at("kind").text=="binary_phase_grid"&&g.at("status").type=='s'&&g.at("status").text=="partial"&&g.at("basis_mol").type=='d'&&g.at("basis_mol").number==1,"grid root kind/status/basis");
+  require(g.at("pressure_Pa").type=='d'&&g.at("pressure_Pa").number==100000&&g.at("phase_threshold_mol").type=='d'&&g.at("phase_threshold_mol").number==0,"grid pressure/threshold");
+  auto numeric_array=[&](const char* key,const std::vector<double>& expected){const auto& a=g.at(key);require(a.type=='a'&&a.array.size()==expected.size(),"grid numeric array type/length");for(size_t n=0;n<expected.size();++n)require(a.array[n].type=='d'&&a.array[n].number==expected[n],"grid numeric array element type/value");};
+  numeric_array("component_a_atom_mol",{0,0,2,0});numeric_array("component_b_atom_mol",{1,4,0,0});numeric_array("temperature_axis_K",{250,300,350});numeric_array("x_axis",{0,.5,1});
+  const auto& candidates=g.at("candidates");const std::vector<std::string> expected_candidates={"CH4","O2","H2","H","O","OH","H2O","CO","CO2","C(gr)"};
+  require(candidates.type=='a'&&candidates.array.size()==expected_candidates.size(),"grid candidates type/length");for(size_t n=0;n<expected_candidates.size();++n)require(candidates.array[n].type=='s'&&candidates.array[n].text==expected_candidates[n],"grid candidate type/value/order");
+  require(g.at("thermodynamic_data").type=='o',"grid provenance object type");const auto& prov=g.at("thermodynamic_data").object;
+  require(prov.size()==4&&prov.at("kind").type=='s'&&prov.at("kind").text=="NASA9_pinned"&&prov.at("revision").type=='s'&&prov.at("revision").text=="2f79a647e85737742fb08a127da00d1ea1d069da"&&prov.at("upstream_sha256").type=='s'&&prov.at("upstream_sha256").text=="fa7746572952d74e249e818a82a35c113829742fb421a308e167185528884363"&&prov.at("standard_pressure_Pa").type=='d'&&prov.at("standard_pressure_Pa").number==100000,"grid provenance");
+  require(g.at("points").type=='a'&&g.at("points").array.size()==9,"grid points type/length");
   for(size_t i=0;i<9;++i) {
     const auto& node=g.at("points").array[i];require(node.type=='o',"point object type");const auto& p=node.object;bool ok=(i==0||i>=3);
     for(auto key:{"index","t_index","x_index","temperature_K","x"})require(p.at(key).type=='d',"point coordinate numeric type");
