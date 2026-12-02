@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-species-catalog",
   "base_branch": "master",
   "created": "2026-12-02T03:06:41Z",
-  "updated": "2026-12-02T04:27:20Z",
+  "updated": "2026-12-02T04:27:24Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -384,7 +384,7 @@
       "id": "C1-02-test-writer",
       "file": "C1-02-test-writer.md",
       "assignee": "test-writer",
-      "status": "pending",
+      "status": "in_progress",
       "priority": 2,
       "depends_on": [
         "C1-01-dev-app"
@@ -421,7 +421,8 @@
         "status": "pending",
         "date": null
       },
-      "updated": null
+      "updated": "2026-12-02T04:27:24Z",
+      "base_commit": "0c37ed491ec157bf2739cf68a0f1bc7454d76655"
     }
   ],
   "gates": {
