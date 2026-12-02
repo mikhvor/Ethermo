@@ -15,9 +15,9 @@ struct WindowSearch { DWORD pid; HWND window; };
 BOOL CALLBACK enumerate(HWND w,LPARAM p) { auto& s=*reinterpret_cast<WindowSearch*>(p); DWORD pid=0; GetWindowThreadProcessId(w,&pid); wchar_t cls[64]{}; GetClassNameW(w,cls,64); if(pid==s.pid && std::wstring(cls)==L"EthermoWindow") { s.window=w; return FALSE; } return TRUE; }
 BOOL CALLBACK collect_labels(HWND w,LPARAM p) { wchar_t cls[32]{}; GetClassNameW(w,cls,32); if(std::wstring(cls)==L"Static") { LRESULT n=SendMessageW(w,WM_GETTEXTLENGTH,0,0); std::wstring text(static_cast<size_t>(n)+1,L'\0'); SendMessageW(w,WM_GETTEXT,n+1,reinterpret_cast<LPARAM>(text.data())); text.resize(static_cast<size_t>(n)); *reinterpret_cast<std::wstring*>(p)+=text+L"\n"; } return TRUE; }
 void require(bool b,const char* m){if(!b)throw std::runtime_error(m);}
-#include "tx_grid_capture.hpp"
 std::wstring read_control(HWND w,int id) { HWND c=GetDlgItem(w,id); require(c!=nullptr,"control missing"); LRESULT n=SendMessageW(c,WM_GETTEXTLENGTH,0,0); std::wstring s(static_cast<size_t>(n)+1,L'\0'); SendMessageW(c,WM_GETTEXT,n+1,reinterpret_cast<LPARAM>(s.data())); s.resize(static_cast<size_t>(n)); return s; }
 void set_control(HWND w,int id,const wchar_t* text){HWND c=GetDlgItem(w,id); require(c!=nullptr,"control missing"); require(SendMessageW(c,WM_SETTEXT,0,reinterpret_cast<LPARAM>(text))!=0,"set text failed");}
+#include "tx_grid_capture.hpp"
 int wmain(int argc,wchar_t** argv) {
  if(argc!=3) return 1;
  PROCESS_INFORMATION pi{}; STARTUPINFOW si{}; si.cb=sizeof(si); std::wstring cmd=L"\""+std::wstring(argv[1])+L"\"";

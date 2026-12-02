@@ -66,6 +66,19 @@ int main() { try {
     for(unsigned i=0;i<9;++i) { bool ok=i==0 || i>=3; check(bool(pg.points[i].analysis.tp_result)==ok,"partial status row"); if(!ok) check(!pg.points[i].analysis.error.empty() && pg.points[i].analysis.phases.empty(),"error node payload"); }
     auto failed=partial; failed.t_start_K=failed.t_end_K=250; failed.t_count=1; failed.x_start=.5; failed.x_end=1; failed.x_count=2;
     auto fg=calculate_binary_grid(failed,data); check(fg.status=="failed","all failed"); for(auto& p:fg.points) check(!p.analysis.tp_result && !p.analysis.error.empty(),"failed node diagnostics");
+    // The exported mapping is shared by real plot markers and legend.
+    const auto legends=gv::legend();
+    const gv::Marker marker_values[]={gv::Marker::present,gv::Marker::below_threshold,gv::Marker::excluded_zero_balance,gv::Marker::error};
+    const gv::Shape shapes[]={gv::Shape::circle,gv::Shape::circle,gv::Shape::diamond,gv::Shape::cross};
+    const gv::Color colors[]={{0,90,160},{0,110,40},{100,50,120},{180,0,0}};
+    const wchar_t* labels[]={L"\u043f\u0440\u0438\u0441\u0443\u0442\u0441\u0442\u0432\u0443\u0435\u0442",L"\u043d\u0438\u0436\u0435 \u043f\u043e\u0440\u043e\u0433\u0430",L"\u0438\u0441\u043a\u043b\u044e\u0447\u0435\u043d\u0430",L"\u043e\u0448\u0438\u0431\u043a\u0430"};
+    for(size_t i=0;i<4;++i) {
+        const auto st=gv::style(marker_values[i]); const auto& le=legends[i];
+        check(st.shape==shapes[i] && st.filled==(i==0),"style shape or fill");
+        check(st.color.red==colors[i].red && st.color.green==colors[i].green && st.color.blue==colors[i].blue,"style color");
+        check(le.marker==marker_values[i] && std::wstring(le.text)==labels[i],"legend text or marker");
+        check(le.marker_style.shape==st.shape && le.marker_style.filled==st.filled && le.marker_style.color.red==st.color.red && le.marker_style.color.green==st.color.green && le.marker_style.color.blue==st.color.blue,"legend differs from node style");
+    }
     auto view=gv::make_view(pg,"C(gr)"); check(view.error.empty() && view.nodes.size()==9,"phase view");
     check(view.nodes[0].marker==gv::Marker::excluded_zero_balance && view.nodes[1].marker==gv::Marker::error && view.nodes[4].marker==gv::Marker::present,"phase view markers");
     auto low=gv::make_view(tg,"C(gr)"); check(low.nodes[15].marker==gv::Marker::below_threshold,"below threshold marker");

@@ -6,6 +6,8 @@
     require(_pclose(process)==expected,"grid CLI exit code");
     while(!raw.empty()&&(raw.back()=='\r'||raw.back()=='\n'))raw.pop_back();return raw;
   };
+  HDC dpi_dc=GetDC(win);const int logical_dpi=GetDeviceCaps(dpi_dc,LOGPIXELSX);ReleaseDC(win,dpi_dc);
+  std::cout<<"GUI test logical DPI="<<logical_dpi<<" desktop="<<GetSystemMetrics(SM_CXSCREEN)<<"x"<<GetSystemMetrics(SM_CYSCREEN)<<"; other DPI not verified\n";
   SendMessageW(GetDlgItem(win,1013),CB_SETCURSEL,3,0);
   SendMessageW(win,WM_COMMAND,MAKEWPARAM(1013,CBN_SELCHANGE),reinterpret_cast<LPARAM>(GetDlgItem(win,1013)));
   require(!IsWindowEnabled(GetDlgItem(win,1007))&&!IsWindowEnabled(GetDlgItem(win,1021))&&!IsWindowEnabled(GetDlgItem(win,1022)),"grid did not disable incompatible controls");
@@ -32,12 +34,16 @@
   HWND plot=GetDlgItem(win,1032);require(plot!=nullptr,"grid plot missing"); RECT plotrect{};GetClientRect(plot,&plotrect);
   const int mx=85+(plotrect.right-25-85)/2,my=plotrect.bottom-50;
   SendMessageW(plot,WM_LBUTTONDOWN,MK_LBUTTON,MAKELPARAM(mx,my));
+  GUITHREADINFO plot_focus{sizeof(GUITHREADINFO)};require(GetGUIThreadInfo(GetWindowThreadProcessId(plot,nullptr),&plot_focus)!=0 && plot_focus.hwndFocus==plot,"grid plot did not receive keyboard focus");
   require(read_control(win,1034).find(L"index=1")!=std::wstring::npos&&read_control(win,1034).find(L"error")!=std::wstring::npos,"mouse did not select error node");
   SendMessageW(plot,WM_KEYDOWN,VK_UP,0);require(read_control(win,1034).find(L"index=4")!=std::wstring::npos,"up arrow did not select next T");
   SendMessageW(plot,WM_KEYDOWN,VK_RIGHT,0);require(read_control(win,1034).find(L"index=5")!=std::wstring::npos,"right arrow did not select next x");
   set_control(win,1028,L"300");set_control(win,1029,L"350");set_control(win,1030,L"2");SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);
   auto success_grid=grid_cli(grid_base+L" --grid-t-start 300 --grid-t-end 350 --grid-t-count 2",0);
   require(read_control(win,1005)==std::wstring(success_grid.begin(),success_grid.end()),"success grid GUI/CLI mismatch");grid_screenshot(win,L"success.bmp");
+  set_control(win,1015,L"0.5");set_control(win,1016,L"0.5");set_control(win,1017,L"1");SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);
+  require(read_control(win,1005).find(L"\"status\":\"complete\"")!=std::wstring::npos,"single x grid failed");grid_screenshot(win,L"single-x.bmp");
+  set_control(win,1017,L"3");
   set_control(win,1015,L"0.5");set_control(win,1016,L"1");set_control(win,1028,L"250");set_control(win,1029,L"250");set_control(win,1030,L"1");
   SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);require(read_control(win,1005).find(L"\"status\":\"failed\"")!=std::wstring::npos,"all failed grid missing");
   SendMessageW(plot,WM_KEYDOWN,VK_RIGHT,0);require(read_control(win,1034).find(L"error")!=std::wstring::npos,"all failed grid error node not selectable");grid_screenshot(win,L"failed.bmp");
@@ -60,8 +66,46 @@
   auto max_cli=grid_cli(L"--binary-grid --map-a 0,2,0,0 --map-b 0,2,0,0 --map-x-start 0 --map-x-end 1 --map-count 16 --grid-t-start 300 --grid-t-end 363 --grid-t-count 64 --pressure-pa 100000 --phase-threshold-mol 0 --candidates H2",0);
   require(max_gui==std::wstring(max_cli.begin(),max_cli.end()),"1024-node grid GUI/CLI mismatch or truncation");require(parse(max_cli).object.at("points").array.size()==1024,"max grid count");
   std::cout<<"1024-node GUI wall ms="<<std::chrono::duration_cast<std::chrono::milliseconds>(after-before).count()<<" bytes="<<max_cli.size()<<"\n";
+  // Drive the real Unicode Windows Save dialog; verify full bytes and overwrite confirmation.
+  const auto native_path=std::filesystem::temp_directory_path()/(L"ethermo-grid-\u0442\u0435\u0441\u0442-"+std::to_wstring(GetCurrentProcessId())+L".json");
+  std::filesystem::remove(native_path);
+  auto read_saved=[&]{std::ifstream in(native_path,std::ios::binary);return std::string(std::istreambuf_iterator<char>(in),{});};
+  PostMessageW(GetDlgItem(win,1033),BM_CLICK,0,0);HWND dlg=await_dialog(pi.dwProcessId);set_dialog_filename(dlg,native_path.wstring());
+  PostMessageW(dlg,WM_COMMAND,IDOK,0);await_dialog_closed(dlg);await_detail_contains(win,L"JSON \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d");
+  require(read_saved()==max_cli,"native UTF8 save differs from command payload");
+  {std::ofstream stale(native_path,std::ios::binary|std::ios::trunc);stale<<"stale";}
+  set_control(win,1034,L"pending overwrite");
+  PostMessageW(GetDlgItem(win,1033),BM_CLICK,0,0);dlg=await_dialog(pi.dwProcessId);set_dialog_filename(dlg,native_path.wstring());
+  PostMessageW(dlg,WM_COMMAND,IDOK,0);HWND confirm=await_dialog(pi.dwProcessId,dlg);
+  grid_screenshot(confirm,L"overwrite-confirm.bmp");DWORD thread=GetWindowThreadProcessId(confirm,nullptr);GUITHREADINFO gi{sizeof(GUITHREADINFO)};require(GetGUIThreadInfo(thread,&gi)!=0 && gi.hwndFocus,"overwrite focus missing");PostMessageW(gi.hwndFocus,WM_KEYDOWN,VK_LEFT,0);PostMessageW(gi.hwndFocus,WM_KEYUP,VK_LEFT,0);PostMessageW(gi.hwndFocus,WM_KEYDOWN,VK_RETURN,0);PostMessageW(gi.hwndFocus,WM_KEYUP,VK_RETURN,0);await_dialog_closed(confirm);await_dialog_closed(dlg);await_detail_contains(win,L"JSON \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d");
+  require(read_saved()==max_cli,"native overwrite did not preserve payload bytes");
+  HANDLE locked=CreateFileW(native_path.c_str(),GENERIC_READ,0,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);require(locked!=INVALID_HANDLE_VALUE,"lock export target");
+  set_control(win,1034,L"pending locked target");PostMessageW(GetDlgItem(win,1033),BM_CLICK,0,0);dlg=await_dialog(pi.dwProcessId);set_dialog_filename(dlg,native_path.wstring());
+  PostMessageW(dlg,WM_COMMAND,IDOK,0);confirm=await_dialog(pi.dwProcessId,dlg);
+  thread=GetWindowThreadProcessId(confirm,nullptr);gi={sizeof(GUITHREADINFO)};require(GetGUIThreadInfo(thread,&gi)!=0 && gi.hwndFocus,"overwrite focus missing");
+  PostMessageW(gi.hwndFocus,WM_KEYDOWN,VK_LEFT,0);PostMessageW(gi.hwndFocus,WM_KEYUP,VK_LEFT,0);PostMessageW(gi.hwndFocus,WM_KEYDOWN,VK_RETURN,0);PostMessageW(gi.hwndFocus,WM_KEYUP,VK_RETURN,0);
+  await_dialog_closed(confirm);await_dialog_closed(dlg);await_detail_contains(win,L"\u041e\u0448\u0438\u0431\u043a\u0430 \u0437\u0430\u043f\u0438\u0441\u0438 JSON");
+  require(read_control(win,1005)==max_gui,"export failure destroyed result");CloseHandle(locked);grid_screenshot(win,L"save-error.bmp");
+  PostMessageW(GetDlgItem(win,1033),BM_CLICK,0,0);dlg=await_dialog(pi.dwProcessId);PostMessageW(dlg,WM_CLOSE,0,0);await_dialog_closed(dlg);await_detail_contains(win,L"\u0421\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u0438\u0435 \u043e\u0442\u043c\u0435\u043d\u0435\u043d\u043e");
+  require(read_saved()==max_cli,"cancel changed exported JSON");grid_screenshot(win,L"save-cancel.bmp");std::filesystem::remove(native_path);
+  // Dense map still exposes individual overlapping nodes via keyboard and an on-plot warning.
+  set_control(win,1006,L"H2,C(gr)");set_control(win,1031,L"C(gr)");SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);
+  require(read_control(win,1005).find(L"\"status\":\"complete\"")!=std::wstring::npos,"dense grid failed");
+  SendMessageW(plot,WM_KEYDOWN,VK_UP,0);require(read_control(win,1034).find(L"index=16")!=std::wstring::npos,"dense overlapping node keyboard selection");
+  SendMessageW(plot,WM_KEYDOWN,VK_RIGHT,0);require(read_control(win,1034).find(L"index=17")!=std::wstring::npos,"dense overlapping node x selection");grid_screenshot(win,L"dense.bmp");
   set_control(win,1030,L"65");SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);require(read_control(win,1005).find(L"Error:")==0&&read_control(win,1034).empty(),"global grid failure retained stale map");
   SendMessageW(GetDlgItem(win,1013),CB_SETCURSEL,0,0);SendMessageW(win,WM_COMMAND,MAKEWPARAM(1013,CBN_SELCHANGE),reinterpret_cast<LPARAM>(GetDlgItem(win,1013)));
   require(IsWindowEnabled(GetDlgItem(win,1007))&&IsWindowEnabled(GetDlgItem(win,1021))&&IsWindowEnabled(GetDlgItem(win,1022)),"grid mode did not restore incompatible controls");
+  // Previously selected HP/transport/relax values are isolated in grid mode and restored afterwards.
+  set_control(win,1001,L"300");set_control(win,1003,L"species:O2=1");set_control(win,1006,L"O2");SendMessageW(GetDlgItem(win,1021),CB_SETCURSEL,1,0);
+  SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);require(read_control(win,1005).find(L"\"transport\"")!=std::wstring::npos,"transport not restored after grid");
+  SendMessageW(GetDlgItem(win,1013),CB_SETCURSEL,3,0);SendMessageW(win,WM_COMMAND,MAKEWPARAM(1013,CBN_SELCHANGE),reinterpret_cast<LPARAM>(GetDlgItem(win,1013)));
+  set_control(win,1006,L"H2");set_control(win,1018,L"0,2,0,0");set_control(win,1019,L"0,2,0,0");set_control(win,1015,L"0");set_control(win,1016,L"0");set_control(win,1017,L"1");set_control(win,1028,L"300");set_control(win,1029,L"300");set_control(win,1030,L"1");
+  SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);require(read_control(win,1005).find(L"\"kind\":\"binary_phase_grid\"")!=std::wstring::npos,"grid passed selected transport flag");
+  SendMessageW(GetDlgItem(win,1013),CB_SETCURSEL,0,0);SendMessageW(win,WM_COMMAND,MAKEWPARAM(1013,CBN_SELCHANGE),reinterpret_cast<LPARAM>(GetDlgItem(win,1013)));SendMessageW(GetDlgItem(win,1021),CB_SETCURSEL,0,0);
+  set_control(win,1002,L"101325");set_control(win,1003,L"species:H2=2\r\nspecies:O2=1");set_control(win,1006,L"H2,O2,H,O,OH,H2O");set_control(win,1008,L"-1.824075255979369e-5");set_control(win,1009,L"2500");set_control(win,1010,L"3500");SendMessageW(GetDlgItem(win,1007),BM_SETCHECK,BST_CHECKED,0);
+  SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);require(read_control(win,1005).find(L"\"tp_result\"")!=std::wstring::npos,"HP not restored after grid");
+  SendMessageW(GetDlgItem(win,1007),BM_SETCHECK,BST_UNCHECKED,0);set_control(win,1001,L"2500");set_control(win,1002,L"100000");set_control(win,1023,L"0.1");set_control(win,1024,L"H2=0.9\r\nH=0.2");set_control(win,1025,L"H2=1\r\nH=1");set_control(win,1026,L"2");set_control(win,1027,L"");SendMessageW(GetDlgItem(win,1022),CB_SETCURSEL,1,0);
+  SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);require(read_control(win,1005).find(L"\"trajectory\"")!=std::wstring::npos,"relaxation not restored after grid");SendMessageW(GetDlgItem(win,1022),CB_SETCURSEL,0,0);
   const wchar_t* bad_grid[]={L" --temperature 300",L" --binary-map",L" --transport strict",L" --relax",L" --species H2=1",L" --element H=1",L" --mass H2=1",L" --enthalpy-j 0",L" --series-axis tp-temperature",L" --grid-t-count 3"};
   for(auto extra:bad_grid)require(grid_cli(grid_base+L" --grid-t-start 300 --grid-t-end 350 --grid-t-count 2"+extra,2).empty(),"invalid grid produced JSON");

@@ -26,3 +26,31 @@ void grid_screenshot(HWND window,const wchar_t* name) {
   require(bool(out),"screenshot write failed");
   DeleteObject(bitmap);DeleteDC(mem);ReleaseDC(nullptr,desktop);
 }
+// Native common-dialog automation, scoped to the launched GUI process.
+struct DialogSearch { DWORD pid; HWND exclude; HWND found; };
+BOOL CALLBACK find_dialog(HWND w,LPARAM p) {
+ auto& s=*reinterpret_cast<DialogSearch*>(p);DWORD pid=0;GetWindowThreadProcessId(w,&pid);wchar_t cls[64]{};GetClassNameW(w,cls,64);
+ if(pid==s.pid&&w!=s.exclude&&IsWindowVisible(w)&&std::wstring(cls)==L"#32770"){s.found=w;return FALSE;}return TRUE;
+}
+HWND await_dialog(DWORD pid,HWND exclude=nullptr) {
+ const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+ while(std::chrono::steady_clock::now()<until){DialogSearch s{pid,exclude,nullptr};EnumWindows(find_dialog,reinterpret_cast<LPARAM>(&s));if(s.found)return s.found;SwitchToThread();}
+ throw std::runtime_error("native dialog not opened");
+}
+BOOL CALLBACK find_name_edit(HWND w,LPARAM p) {
+ wchar_t cls[32]{};GetClassNameW(w,cls,32);if(std::wstring(cls)==L"Edit"&&GetDlgCtrlID(w)==1001){*reinterpret_cast<HWND*>(p)=w;return FALSE;}return TRUE;
+}
+void set_dialog_filename(HWND dialog,const std::wstring& path) {
+ HWND edit=nullptr;EnumChildWindows(dialog,find_name_edit,reinterpret_cast<LPARAM>(&edit));require(edit!=nullptr,"native save filename edit missing");
+ require(SendMessageW(edit,WM_SETTEXT,0,reinterpret_cast<LPARAM>(path.c_str()))!=0,"native save filename");
+}
+void await_dialog_closed(HWND dialog) {
+ const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+ while(std::chrono::steady_clock::now()<until){if(!IsWindow(dialog)||!IsWindowVisible(dialog))return;SwitchToThread();}
+ throw std::runtime_error("native dialog did not close");
+}
+void await_detail_contains(HWND win,const wchar_t* expected) {
+ const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+ while(std::chrono::steady_clock::now()<until){if(read_control(win,1034).find(expected)!=std::wstring::npos)return;SwitchToThread();}
+ throw std::runtime_error("native save status missing");
+}
