@@ -39,7 +39,7 @@
 ## Verification Gate
 **Вердикт:** PASS — QA 9/10; build exit 0, CTest 5/5, HEAD 6d4ff03. Второй компилятор и другой DPI не проверены; автоматического счётчика solve нет, вызов проверен по коду. Lint/typecheck не настроены.
 ## Review Gate
-**Вердикт:** PENDING
+**Вердикт:** PASS — независимое ревью 9/10; BLOCKER/HIGH 0; LOW: верхняя граница разрыва синтетических интервалов, встроенные интервалы смежны.
 ## Proposal Archive Gate
 **Вердикт:** NOT_APPLICABLE
 ## Spec Merge Gate

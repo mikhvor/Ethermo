@@ -1,59 +1,18 @@
 # Review Gate
 
-**Reviewer:** Critic/Reviewer
-**Дата:** YYYY-MM-DD
-**Plan:** <YYYY-MM-DD-short-description>
+**Reviewer:** critique-reviewer (independent)
+**Plan:** 2026-12-02-gas-transport
 
-> Запускается только после Verification Gate = PASS, через readonly `critique-reviewer` Subagent или explicit clean-chat fallback.
-> Двухфазный формат: Phase 1 (Spec Compliance) — blocking; Phase 2 (Code Quality) — после Phase 1 PASS.
+## Phase 1: Spec Compliance
 
----
+**Verdict:** PASS, 9/10. NASA data, gas transport, provenance, CLI/GUI opt-in, errors, prior contracts, tests and documentation conform to plan. Verification PASS: build exit 0 and CTest 5/5.
 
-## Phase 1: Spec Compliance (blocking)
+## Phase 2: Code Quality
 
-Сверка реализации с task-файлами агентов (`NN-<agent>.md`).
+**Verdict:** PASS, 9/10. BLOCKER 0, HIGH 0, MEDIUM 0, LOW 1.
 
-| Agent Task | Compliant | Заметки |
-|---|---|---|
-| 01-<agent>.md | [ ] | - |
-| 02-<agent>.md | [ ] | - |
+- **LOW:** `src/transport_data.cpp:22` excludes the upper endpoint of each non-final interval even when there is a gap before the next. Synthetic intervals [200,300] and [400,500] therefore reject 300 K. All 59 built-in NASA records have contiguous intervals, so this does not affect the current dataset. Define semantics and test gaps when the injectable dataset is extended.
 
-**Phase 1 Verdict:** PASS | FAIL
-**Уверенность:** (Уверенность: X/10, <обоснование>)
+## Final Review Verdict
 
-> Если Phase 1 = FAIL — Phase 2 не запускается. Финальный вердикт = FAIL. Возврат в Fix Cycle.
-
----
-
-## Phase 2: Code Quality (только если Phase 1 = PASS)
-
-### BLOCKER
-- **RG-001** `<описание проблемы; ссылка на файл:строку; риск; предлагаемое исправление; owner task; уверенность>`
-
-### HIGH
-- <описание>
-
-### MEDIUM
-- <описание>
-
-### LOW
-- <описание>
-
-**Phase 2 Verdict:** PASS | FAIL
-**Уверенность:** (Уверенность: X/10, <обоснование>)
-
-> BLOCKER в Phase 2 = FAIL. HIGH без обоснованного откладывания = FAIL. MEDIUM/LOW допустимы как техдолг.
-
----
-
-## Финальный Review Verdict
-
-**Verdict:** PASS | FAIL | INCOMPLETE
-**Уверенность:** (Уверенность: X/10, <обоснование>)
-**Subagent evidence:** `state.json.gates.review.subagent_evidence`
-**Open BLOCKER/HIGH:** `<N>/<N>`
-**Fix-cycle recommendation:** required | not_required | needs_investigation
-
-**Действия для исполнителей:**
-- См. `.agents/skills/receiving-code-review/SKILL.md` для обработки замечаний.
-- Если verdict `FAIL|INCOMPLETE`, Plan Executor передаёт structured findings в `governor-orchestrator` для fix-cycle creation.
+**Verdict:** PASS. **Confidence:** 9/10. **Open BLOCKER/HIGH:** 0/0. **Fix cycle required:** no. Directed estimated pairs are computed attempts and can remain when another pair makes a property unavailable; docs and tests explain this. Different compiler and DPI are unverified, and a solve invocation counter is absent. Shared-data and correlation comparisons are not experimental validation.

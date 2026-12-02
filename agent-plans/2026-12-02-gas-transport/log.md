@@ -69,3 +69,10 @@
 
 ### Follow-up Questions
 - <открытый вопрос>
+
+### Evidence and lessons — gas transport
+- C1: regression reproduced extra `sources` when both properties unavailable; filter by successful property dependencies and keep the regression.
+- Task Review 04: independent fixed expectations for every provenance field and explicit interface/phase cases caught coverage gaps; corrected and reviewed again.
+- Directed Wilke estimates are attempted calculations, not proof of available final properties.
+- Review LOW: synthetic noncontiguous intervals reject an earlier upper endpoint; built-in NASA intervals are contiguous. Track semantics and regression when extending the dataset.
+- One fix cycle; build exit 0; full CTest 5/5; another compiler and DPI unverified.
