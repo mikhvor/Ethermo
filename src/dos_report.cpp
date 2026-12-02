@@ -4,6 +4,7 @@
 #include <locale>
 #include <sstream>
 #include <stdexcept>
+#include <algorithm>
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -105,9 +106,22 @@ std::string command_report(const CommandOutput& out) {
         for(const auto& x:v.amounts)o<<x.name<<(x.condensed?" [конденсированная]":" [газ]")<<" = "<<x.moles/k<<'\n';
         o<<"Невязка KKT = "<<v.max_kkt_residual<<"\nНевязки элементов, моль: ";for(double x:v.element_residuals_mol)o<<x<<' ';o<<'\n';
     };
-    const auto points=[&](const std::vector<AnalysisPoint>& ps){for(const auto& p:ps){o<<"\nТочка "<<p.index+1<<" = "<<p.axis_value<<'\n';if(p.hp_result)show(p.hp_result->tp_result,element_basis_kg(p.element_moles));else if(p.tp_result)show(*p.tp_result,element_basis_kg(p.element_moles));else o<<"ОШИБКА: "<<p.error<<'\n';}};
+    const auto points=[&](const std::vector<AnalysisPoint>& ps){for(const auto& p:ps){o<<"\nТочка "<<p.index+1<<" = "<<p.axis_value<<'\n';if(p.hp_result){o<<"Статус: ok\nЦелевая энтальпия, Дж = "<<p.hp_result->target_enthalpy_J<<"\nНевязка энтальпии, Дж = "<<p.hp_result->enthalpy_residual_J<<'\n';for(const auto& w:p.hp_result->warnings)o<<"ПРЕДУПРЕЖДЕНИЕ: "<<w<<'\n';show(p.hp_result->tp_result,element_basis_kg(p.element_moles));}else if(p.tp_result){o<<"Статус: ok\n";show(*p.tp_result,element_basis_kg(p.element_moles));}else o<<"Статус: error\nОШИБКА: "<<p.error<<'\n';}};
     if(const auto* s=std::get_if<SingleSnapshot>(&snap.result)) {
         o<<"Выбранные вещества и фазы: "; for(const auto& name:(s->request.hp?s->request.hp_request.candidates:s->request.tp.candidates))o<<name<<' '; o<<"\nРавновесие ограничено выбранными веществами; отсутствие графита не доказывает отсутствия сажи.\n";
+        const auto& candidates=s->request.hp?s->request.hp_request.candidates:s->request.tp.candidates;
+        if(snap.imported_catalog) {
+            o<<"Импортированные записи пользователя; совместимость стандартных состояний не проверена.\nSHA-256: "<<snap.imported_catalog->sha256()<<'\n';
+            for(const auto& item:snap.imported_catalog->imports()) {
+                o<<"Импорт: "<<item.id<<"; выбран кандидат: "<<(std::find(candidates.begin(),candidates.end(),item.id)!=candidates.end()?"да":"нет")<<"\nИсточник: "<<(item.source.empty()?"неизвестно":item.source)<<"\nЛицензия: "<<(item.license.empty()?"неизвестно":item.license)<<"\nСтандартное состояние: "<<(item.reference_state.empty()?"неизвестно":item.reference_state)<<"\nДиапазоны, K: ";
+                if(item.intervals_K.empty()) o<<"неизвестно";
+                for(const auto& interval:item.intervals_K)o<<'['<<interval[0]<<", "<<interval[1]<<"] ";o<<'\n';
+            }
+        }
+        if(s->request.has_mass) for(const auto& c:s->request.mass.components) {
+            o<<"Исходный материал: "<<c.component<<"; масса, кг = "<<c.mass_kg<<"; фаза: "<<(c.phase.empty()?"неизвестно":c.phase)<<"; источник: "<<(c.source.empty()?"неизвестно":c.source)<<"; смесь: "<<(c.mixture?"да":"нет")<<"; пользовательская энтальпия: "<<(c.user_enthalpy_used?"да":"нет")<<'\n';
+            if(!c.mixture){o<<"Атомная формула: ";for(size_t i=0;i<4;i++)o<<elements[i]<<'='<<c.elemental_formula[i]<<' ';o<<'\n';}
+        }
         if(s->hp_result) {show(s->hp_result->tp_result,snap.basis_kg);o<<"Невязка энтальпии, Дж = "<<s->hp_result->enthalpy_residual_J<<'\n';}
         else if(s->tp_result)show(*s->tp_result,snap.basis_kg);
         if(s->transport) {
@@ -118,7 +132,7 @@ std::string command_report(const CommandOutput& out) {
         }
     } else if(const auto* a=std::get_if<AnalysisSnapshot>(&snap.result)) points(a->result.points);
     else if(const auto* g=std::get_if<GridResult>(&snap.result)) { for(const auto& p:g->points){o<<"x = "<<p.x<<" T = "<<p.temperature_K<<'\n';points({p.analysis});} }
-    else if(const auto* r=std::get_if<RelaxResult>(&snap.result)) {o<<"Условная координата, не физическое время: "<<r->tau<<"\nG, Дж = "<<r->G_J<<'\n';for(const auto& s:r->species)o<<s.name<<" = "<<s.amount_mol<<" моль\n";if(r->diagnostics.reason)o<<"Причина: "<<*r->diagnostics.reason<<'\n';}
+    else if(const auto* r=std::get_if<RelaxResult>(&snap.result)) {o<<"Условная координата, не физическое время: "<<r->tau<<"\nG, Дж = "<<r->G_J<<'\n';for(const auto& species:r->species)o<<species.name<<" = "<<species.amount_mol<<" моль\n";if(r->diagnostics.reason)o<<"Причина: "<<*r->diagnostics.reason<<'\n';}
     else if(const auto* catalog=std::get_if<SpeciesCatalogResult>(&snap.result)) {
         for(const auto& e:catalog->entries) {
             o<<"\n"<<e.id<<" ["<<e.phase<<"]\nАтомы: "; for(size_t i=0;i<4;i++)o<<elements[i]<<'='<<e.atoms[i]<<' ';

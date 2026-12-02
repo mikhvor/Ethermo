@@ -8,6 +8,8 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
+#include <filesystem>
+#include <fstream>
 
 using namespace ethermo;
 
@@ -172,6 +174,43 @@ int main() {
         check(!hp_warnings.empty() && hp_warnings.size() == failed_hp.snapshot->warnings.size(), "failed HP warnings lost");
         for (size_t i = 0; i < hp_warnings.size(); ++i)
             check(hp_warnings[i].text == failed_hp.snapshot->warnings[i], "HP warning mismatch");
+
+        // Synthetic user records: compare the report with the actual captured
+        // provenance rather than a duplicated hash or inferred source.
+        const auto path=std::filesystem::temp_directory_path()/"ethermo_c3_import_fixture.txt";
+        { std::ofstream f(path,std::ios::binary); f<<"ETHERMO_NASA9 1\n";
+          for(const auto& id:{"TEST_H2","UNUSED_H2"}) f<<"species="<<id<<"\nphase=gas\nneutral=true\ncharge=0\natoms=C:0,H:2,O:0,N:0\np0_pa=100000\nsource=synthetic fixture only\nlicense=unknown\nreference_state=unknown\ninterval=200,1000,0,0,3.5,0,0,0,0,0,0\nend\n"; }
+        const auto imported=import_catalog(path);
+        const auto target=solve(Request{500,100000,{0,2,0,0},{"TEST_H2"}},imported.species()).properties.enthalpy_J;
+        auto verify_import=[&](std::vector<std::string> args) {
+            args.insert(args.begin(),{"--thermo-file",path.string()});
+            const auto v=execute_command(args,data); const auto txt=command_report(v);
+            check(v.text.find(imported.sha256())!=std::string::npos && txt.find(imported.sha256())!=std::string::npos,"import SHA lost");
+            const auto imported_json=parse(v.text).object.at("thermo_import").object;
+            check(imported_json.at("sha256").text==imported.sha256() && imported_json.at("records").array.size()==imported.imports().size(),"import JSON snapshot mismatch");
+            size_t record_index=0; for(const auto& entry:imported.imports()) {
+                const auto& j=imported_json.at("records").array[record_index++].object;
+                check(j.at("id").text==entry.id && j.at("source").text==entry.source && j.at("license").text==entry.license && j.at("reference_state").text==entry.reference_state && j.at("intervals_K").array.size()==entry.intervals_K.size(),"import JSON metadata mismatch");
+                check(txt.find(entry.id)!=std::string::npos && txt.find(entry.source)!=std::string::npos && txt.find(entry.license)!=std::string::npos && txt.find(entry.reference_state)!=std::string::npos,"import metadata lost");
+                size_t interval_index=0; for(const auto& interval:entry.intervals_K) {const auto& range=j.at("intervals_K").array[interval_index++].array;check(range[0].number==interval[0]&&range[1].number==interval[1],"import JSON interval mismatch");check(txt.find("["+std::to_string(int(interval[0]))+", "+std::to_string(int(interval[1]))+"]")!=std::string::npos,"import interval lost");}
+            }
+            check(txt.find("TEST_H2; выбран кандидат: да")!=std::string::npos && txt.find("UNUSED_H2; выбран кандидат: нет")!=std::string::npos,"selected import labels");
+        };
+        verify_import({"--temperature","500","--pressure-pa","100000","--species","TEST_H2=1","--candidates","TEST_H2"});
+        verify_import({"--pressure-pa","100000","--enthalpy-j",std::to_string(target),"--t-min","300","--t-max","700","--species","TEST_H2=1","--candidates","TEST_H2"});
+        std::filesystem::remove(path);
+        auto mass_cmd=execute_command({"--temperature","2500","--pressure-pa","100000","--mass","H2=0.00403176","--mass","O2=0.032","--candidates","H2,O2,H,O,OH,H2O"},data);
+        const auto mass_txt=command_report(mass_cmd); const auto& mass_snapshot=std::get<SingleSnapshot>(mass_cmd.snapshot->result);
+        for(const auto& c:mass_snapshot.request.mass.components) check(mass_txt.find(c.component)!=std::string::npos&&mass_txt.find(c.phase)!=std::string::npos&&mass_txt.find(c.source)!=std::string::npos&&mass_txt.find("пользовательская энтальпия: нет")!=std::string::npos,"mass provenance lost");
+        auto hp_series=execute_command({"--series-axis","hp-pressure","--series-start","101325","--series-end","110000","--series-count","2","--enthalpy-j","0","--t-min","2500","--t-max","3500","--species","H2=2","--species","O2=1","--candidates","H2,O2,H,O,OH,H2O"},data);
+        const auto hp_series_text=command_report(hp_series); const auto& hp_points=std::get<AnalysisSnapshot>(hp_series.snapshot->result).result.points;
+        check(hp_series_text.find("Целевая энтальпия, Дж")!=std::string::npos&&hp_series_text.find("Невязка энтальпии, Дж")!=std::string::npos,"HP series diagnostics missing");
+        for(const auto& p:hp_points) if(p.hp_result) for(const auto& w:p.hp_result->warnings) check(hp_series_text.find(w)!=std::string::npos,"HP series warning missing");
+        auto simulated_partial=hp_series; auto& partial_points=std::get<AnalysisSnapshot>(simulated_partial.snapshot->result).result.points;
+        partial_points[1].hp_result.reset();partial_points[1].tp_result.reset();partial_points[1].error="synthetic point failure";
+        const auto partial_text=command_report(simulated_partial);const auto failed_offset=partial_text.find("Точка 2");
+        check(failed_offset!=std::string::npos&&partial_text.substr(failed_offset).find("synthetic point failure")!=std::string::npos&&partial_text.substr(failed_offset).find("Невязка энтальпии")==std::string::npos,"partial point fabricated HP values");
+        const auto failed_report=command_report(failed_hp);check(failed_report.find("Статус: error")!=std::string::npos&&failed_report.find("Невязка энтальпии, Дж")==std::string::npos,"failed point fabricated HP values");
 
         for (const auto& bad : std::vector<std::string>{
             "<Ion>P=.1,T=3000,[H]=2,[O]=1;", "P=.1,T=3000,[H]=2,[O]=1;",

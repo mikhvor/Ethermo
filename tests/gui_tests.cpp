@@ -51,6 +51,26 @@ int wmain(int argc,wchar_t** argv) {
           fuel_report.find(L"\u0421\u043e\u0441\u0442\u0430\u0432")!=std::wstring::npos && IsWindowEnabled(GetDlgItem(win,2112)),
           "fuel pair result or save availability missing");
   grid_screenshot(win,L"astra-fuel-success.bmp");
+  SendMessageW(GetDlgItem(win,2113),BM_CLICK,0,0);
+  const auto fuel_json_w=read_control(win,2114);
+  const auto fuel_json=parse(diagnostic_utf8(fuel_json_w));
+  const auto& fi=fuel_json.object.at("fuel_input").object;
+  const auto& ff=fi.at("fuel").object; const auto& fo=fi.at("oxidizer").object;
+  require(fi.size()==7 && ff.size()==3 && fo.size()==3,"fuel input schema mismatch");
+  require(ff.at("formula").type=='s' && ff.at("formula").text=="H2" && ff.at("mass_kg").type=='d' && ff.at("mass_kg").number==0.00201588 && ff.at("enthalpy_kJ_kg").type=='d' && ff.at("enthalpy_kJ_kg").number==0,"fuel JSON inputs wrong");
+  require(fo.at("formula").type=='s' && fo.at("formula").text=="O2" && fo.at("mass_kg").type=='d' && fo.at("mass_kg").number==0.015999 && fo.at("enthalpy_kJ_kg").type=='d' && fo.at("enthalpy_kJ_kg").number==0,"oxidizer JSON inputs wrong");
+  require(fi.at("pressure_MPa").type=='d' && fi.at("pressure_MPa").number==.1 && fi.at("Tmin_K").type=='d' && fi.at("Tmin_K").number==2500 && fi.at("Tmax_K").type=='d' && fi.at("Tmax_K").number==3500,"fuel JSON conditions wrong");
+  const auto& products=fi.at("candidates").array; const std::vector<std::string> expected_products={"H2","O2","H","O","OH","H2O"};
+  require(fi.at("candidates").type=='a' && products.size()==expected_products.size(),"fuel JSON candidates wrong");
+  for(size_t i=0;i<products.size();++i)require(products[i].type=='s' && products[i].text==expected_products[i],"fuel JSON candidate mismatch");
+  const auto& fw=fi.at("warnings");require(fw.type=='a' && !fw.array.empty() && fw.array[0].text.find("reference")!=std::string::npos && fw.array[0].text.find("unverified")!=std::string::npos,"fuel JSON provenance warning missing");
+  require(fuel_json.object.at("target_enthalpy_J").number==0 && fuel_json.object.at("tp_result").object.at("pressure_Pa").number==100000 && fuel_json.object.at("tp_result").object.at("temperature_K").number>2500,"fuel JSON HP result changed");
+  const auto fuel_path=std::filesystem::temp_directory_path()/(L"ethermo-fuel-\u0442\u0435\u0441\u0442-"+std::to_wstring(GetCurrentProcessId())+L".json");
+  PostMessageW(GetDlgItem(win,2112),BM_CLICK,0,0);HWND fuel_dialog=await_dialog(pi.dwProcessId);set_dialog_filename(fuel_dialog,fuel_path.wstring());
+  PostMessageW(fuel_dialog,WM_COMMAND,IDOK,0);await_dialog_closed(fuel_dialog);
+  await_control_text(win,2115,L"\u0420\u0435\u0437\u0443\u043b\u044c\u0442\u0430\u0442 \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d (UTF-8)");
+  std::ifstream saved_fuel(fuel_path,std::ios::binary); const std::string fuel_bytes((std::istreambuf_iterator<char>(saved_fuel)),{}); require(comparable(parse(fuel_bytes),fuel_json),"saved fuel JSON differs"); saved_fuel.close();std::filesystem::remove(fuel_path);
+  SendMessageW(GetDlgItem(win,2113),BM_CLICK,0,0);require(read_control(win,2114)==fuel_report,"fuel text/JSON switching changed report");
   std::cerr << "GUI E2E: formula state\n";
   SendMessageW(tabs,WM_KEYDOWN,VK_RIGHT,0);
   require(TabCtrl_GetCurSel(tabs)==1 && IsWindowVisible(GetDlgItem(win,2203)),"state page did not activate");

@@ -13,6 +13,7 @@
 #include <sstream>
 #include <climits>
 #include <iomanip>
+#include <limits>
 #include <algorithm>
 #include <stdexcept>
 #include <string>
@@ -404,6 +405,31 @@ double field_number(HWND window,int id) {
         throw std::runtime_error("Введите конечное число с точкой в каждом числовом поле");
     return value;
 }
+std::string json_string(const std::string& value) {
+    static constexpr char hex[]="0123456789abcdef";
+    std::string out="\"";
+    for (unsigned char c : value) {
+        if (c=='"' || c=='\\') { out+='\\'; out+=static_cast<char>(c); }
+        else if (c<0x20) { out+="\\u00"; out+=hex[c>>4]; out+=hex[c&15]; }
+        else out+=static_cast<char>(c);
+    }
+    return out+'"';
+}
+std::string fuel_result_json(const std::string& result,const std::string& f,double fm,double fh,
+                             const std::string& o,double om,double oh,double p,double lo,double hi,
+                             const std::vector<std::string>& names) {
+    for (double x : {fm,fh,om,oh,p,lo,hi}) if (!std::isfinite(x)) throw std::runtime_error("Non-finite fuel JSON input");
+    const auto end=result.find_last_not_of(" \t\r\n");
+    if (end==std::string::npos || result.front()!='{' || result[end]!='}') throw std::runtime_error("Invalid HP result for fuel JSON");
+    std::ostringstream s; s.imbue(std::locale::classic()); s<<std::setprecision(std::numeric_limits<double>::max_digits10);
+    s<<result.substr(0,end)<<",\"fuel_input\":{\"fuel\":{\"formula\":"<<json_string(f)<<",\"mass_kg\":"<<fm
+     <<",\"enthalpy_kJ_kg\":"<<fh<<"},\"oxidizer\":{\"formula\":"<<json_string(o)<<",\"mass_kg\":"<<om
+     <<",\"enthalpy_kJ_kg\":"<<oh<<"},\"pressure_MPa\":"<<p<<",\"Tmin_K\":"<<lo<<",\"Tmax_K\":"<<hi<<",\"candidates\":[";
+    for (size_t i=0;i<names.size();++i) { if(i) s<<','; s<<json_string(names[i]); }
+    s<<"],\"warnings\":[\"Source, phase, temperature and reference of the entered enthalpies are unknown and unverified.\"]}}";
+    if(!s) throw std::runtime_error("Unable to serialize fuel JSON");
+    return s.str();
+}
 void calculate_fuel(HWND window) {
     fuel_text.clear(); fuel_json.clear(); render_simple(window,true);
     EnableWindow(GetDlgItem(window,fuel_save_id),FALSE); SetDlgItemTextW(window,fuel_status_id,L"Выполняется расчёт…"); UpdateWindow(window);
@@ -412,14 +438,15 @@ void calculate_fuel(HWND window) {
         const double fm=field_number(window,fuel_mass_id), fh=field_number(window,fuel_enthalpy_id);
         const double om=field_number(window,oxidizer_mass_id), oh=field_number(window,oxidizer_enthalpy_id);
         const double p=field_number(window,fuel_pressure_id), lo=field_number(window,fuel_min_id), hi=field_number(window,fuel_max_id);
-        auto request=ethermo::fuel_request(f,fm,fh,o,om,oh,p,lo,hi,candidates(window,fuel_candidates_id));
+        const auto names=candidates(window,fuel_candidates_id);
+        auto request=ethermo::fuel_request(f,fm,fh,o,om,oh,p,lo,hi,names);
         auto out=ethermo::execute_single(request,ethermo::nasa_species());
         std::ostringstream input; input.imbue(std::locale::classic()); input<<std::setprecision(17)
             <<"ТОПЛИВНАЯ ПАРА\nГорючее: "<<f<<", масса "<<fm<<" кг, h="<<fh<<" кДж/кг\n"
             <<"Окислитель: "<<o<<", масса "<<om<<" кг, h="<<oh<<" кДж/кг\n"
             <<"ПРЕДУПРЕЖДЕНИЕ: происхождение, состояние и уровень отсчёта введённых энтальпий не проверены.\n"
             <<"Равновесие ограничено выбранными веществами и фазами; отсутствие графита не доказывает отсутствия сажи.\n";
-        fuel_text=input.str()+ethermo::command_report(out); fuel_json=out.text; render_simple(window,true);
+        fuel_text=input.str()+ethermo::command_report(out); fuel_json=fuel_result_json(out.text,f,fm,fh,o,om,oh,p,lo,hi,names); render_simple(window,true);
         EnableWindow(GetDlgItem(window,fuel_save_id),TRUE); SetDlgItemTextW(window,fuel_status_id,L"Расчёт завершён; ограничения приведены в отчёте.");
     } catch(const std::exception& e) {
         fuel_text=std::string("Ошибка: ")+e.what()+
