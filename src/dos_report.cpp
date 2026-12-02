@@ -131,7 +131,14 @@ std::string command_report(const CommandOutput& out) {
             for(const auto& source:t.sources)o<<"Источник: "<<source.reference<<" "<<source.source_url<<" "<<source.revision<<" "<<source.license<<'\n';
         }
     } else if(const auto* a=std::get_if<AnalysisSnapshot>(&snap.result)) points(a->result.points);
-    else if(const auto* g=std::get_if<GridResult>(&snap.result)) { for(const auto& p:g->points){o<<"x = "<<p.x<<" T = "<<p.temperature_K<<'\n';points({p.analysis});} }
+    else if(const auto* g=std::get_if<GridResult>(&snap.result)) {
+        const auto& provenance=g->thermodynamic_data;
+        o<<"Термодинамические данные: "<<provenance.kind
+         <<"\nСтандартное давление, Па = "<<provenance.standard_pressure_Pa
+         <<"\nРедакция: "<<(provenance.revision?*provenance.revision:"неизвестно")
+         <<"\nSHA-256 исходных данных: "<<(provenance.upstream_sha256?*provenance.upstream_sha256:"неизвестно")<<'\n';
+        for(const auto& p:g->points){o<<"x = "<<p.x<<" T = "<<p.temperature_K<<'\n';points({p.analysis});}
+    }
     else if(const auto* r=std::get_if<RelaxResult>(&snap.result)) {o<<"Условная координата, не физическое время: "<<r->tau<<"\nG, Дж = "<<r->G_J<<'\n';for(const auto& species:r->species)o<<species.name<<" = "<<species.amount_mol<<" моль\n";if(r->diagnostics.reason)o<<"Причина: "<<*r->diagnostics.reason<<'\n';}
     else if(const auto* catalog=std::get_if<SpeciesCatalogResult>(&snap.result)) {
         for(const auto& e:catalog->entries) {

@@ -52,6 +52,8 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         "<Noion>P=.1,T=3000,[H]=2,[O]=1;extra",
         "<Noion<List>P=.1,T=1000,1100,1250,[H]=2,[O]=1;",
         "<Noion>P=.1,T=3000,(1e-300%H2),(1e300%O2);",
+        "<Noion>P=.1,T=300,(100%C1e300C1);",
+        "<Noion>P=.1,T=300,(100%C1C1e300);",
     ]
     for text in invalid:
         result = job(text)

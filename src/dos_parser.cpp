@@ -87,7 +87,10 @@ std::array<double,4> formula_atoms(const std::string& f) {
         if(p>start&&p<f.size()&&(f[p]=='e'||f[p]=='E')) {++p;if(p<f.size()&&(f[p]=='+'||f[p]=='-'))++p;size_t e=p;while(p<f.size()&&digit(f[p]))++p;if(e==p)throw std::runtime_error("Invalid formula exponent");}
         double n=1;
         if(start<p) { const char* b=f.data()+start; const char* e=f.data()+p; auto r=std::from_chars(b,e,n,std::chars_format::general); if(r.ec!=std::errc{}||r.ptr!=e||!std::isfinite(n)||n<=0)throw std::runtime_error("Invalid formula coefficient"); }
-        a[k]+=n; if(!std::isfinite(a[k]))throw std::runtime_error("Formula overflow");
+        const double previous=a[k], sum=previous+n;
+        if(!std::isfinite(sum))throw std::runtime_error("Formula overflow");
+        if(previous>0 && (sum==previous || sum==n))throw std::runtime_error("Formula elemental contribution cannot be represented");
+        a[k]=sum;
     }
     molar_mass(a); return a;
 }

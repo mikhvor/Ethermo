@@ -215,6 +215,18 @@ int main() {
         check(failed_offset!=std::string::npos&&partial_text.substr(failed_offset).find("synthetic point failure")!=std::string::npos&&partial_text.substr(failed_offset).find("Невязка энтальпии")==std::string::npos,"partial point fabricated HP values");
         const auto failed_report=command_report(failed_hp);check(failed_report.find("Статус: error")!=std::string::npos&&failed_report.find("Невязка энтальпии, Дж")==std::string::npos,"failed point fabricated HP values");
 
+        // Repeated element coefficients must never lose a nonzero addend.
+        for (const auto& formula : {"C1e300C1", "C1C1e300", "C1e308C1e308"}) {
+            try { (void)formula_atoms(formula); throw std::runtime_error(std::string("accepted repeated formula ") + formula); }
+            catch (const std::exception& e) { check(std::string(e.what()).find("accepted repeated") == std::string::npos, e.what()); }
+            rejected(std::string("<Noion>P=.1,T=300,(100%") + formula + ");", "repeated formula input");
+            try { (void)fuel_request(formula, 1, 0, "O2", 1, 0, .1, 1000, 4000, {"CO2"}); throw std::runtime_error("fuel accepted unrepresentable formula"); }
+            catch (const std::exception& e) { check(std::string(e.what()) != "fuel accepted unrepresentable formula", e.what()); }
+        }
+        check(formula_atoms("C1C1")[0] == 2, "representable repeated carbon");
+        check(formula_atoms("CH3CH3")[0] == 2 && formula_atoms("CH3CH3")[1] == 6, "representable repeated ethane");
+        check(formula_atoms("C1e-300")[0] == 1e-300, "single small representable coefficient");
+
         for (const auto& bad : std::vector<std::string>{
             "<Ion>P=.1,T=3000,[H]=2,[O]=1;", "P=.1,T=3000,[H]=2,[O]=1;",
             "<Noion>P=.1,T=3000,[H]=2,[O]=1", "<Noion>P=.1,T=3000,[H]=2,[O]=1; garbage",
