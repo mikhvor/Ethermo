@@ -1,5 +1,6 @@
 #define NOMINMAX
 #include <windows.h>
+#include <commctrl.h>
 #include <cstdio>
 #include <iostream>
 #include <stdexcept>
@@ -26,6 +27,59 @@ int wmain(int argc,wchar_t** argv) {
  try {
   require(WaitForInputIdle(pi.hProcess,10000)==0,"GUI did not initialize");
   WindowSearch s{pi.dwProcessId,nullptr}; EnumWindows(enumerate,reinterpret_cast<LPARAM>(&s)); win=s.window; require(win!=nullptr,"GUI window not found");
+  std::cerr << "GUI E2E: fuel input\n";
+  // The new pages start with explicit inputs and expose DOS-style reports.
+  HWND tabs=GetDlgItem(win,2000); require(tabs!=nullptr,"GUI tabs missing");
+  require(!IsWindowEnabled(GetDlgItem(win,2112)),"empty fuel result can be saved");
+  SendMessageW(GetDlgItem(win,2111),BM_CLICK,0,0);
+  require(read_control(win,2114).find(L"\u041e\u0448\u0438\u0431\u043a\u0430:")==0,"blank fuel input accepted");
+  set_control(win,2102,L"0.00201588");set_control(win,2103,L"0");
+  set_control(win,2105,L"0.015999");set_control(win,2106,L"0");
+  set_control(win,2108,L"300");set_control(win,2109,L"4000");
+  set_control(win,2110,L"H2,O2,H,O,OH,H2O");
+  SendMessageW(GetDlgItem(win,2111),BM_CLICK,0,0);
+  const auto failed_fuel_report=read_control(win,2114);
+  require(failed_fuel_report.find(L"\u041e\u0448\u0438\u0431\u043a\u0430:")!=std::wstring::npos &&
+          failed_fuel_report.find(L"\u042d\u043d\u0442\u0430\u043b\u044c\u043f\u0438\u0438")!=std::wstring::npos &&
+          !IsWindowEnabled(GetDlgItem(win,2112)), "failed fuel pair lost error or enthalpy provenance warning");
+  set_control(win,2108,L"2500");set_control(win,2109,L"3500");
+  SendMessageW(GetDlgItem(win,2111),BM_CLICK,0,0);
+  const auto fuel_report=read_control(win,2114);
+  if(fuel_report.find(L"\u041e\u0448\u0438\u0431\u043a\u0430:")==0) std::cerr<<"GUI E2E: fuel error: "<<diagnostic_utf8(fuel_report)<<'\n';
+  require(fuel_report.find(L"\u0422\u041e\u041f\u041b\u0418\u0412\u041d\u0410\u042f \u041f\u0410\u0420\u0410")!=std::wstring::npos &&
+          fuel_report.find(L"\u0421\u043e\u0441\u0442\u0430\u0432")!=std::wstring::npos && IsWindowEnabled(GetDlgItem(win,2112)),
+          "fuel pair result or save availability missing");
+  std::cerr << "GUI E2E: formula state\n";
+  SendMessageW(tabs,WM_KEYDOWN,VK_RIGHT,0);
+  require(TabCtrl_GetCurSel(tabs)==1 && IsWindowVisible(GetDlgItem(win,2203)),"state page did not activate");
+  set_control(win,2209,L"H2,O2,H,O,OH,H2O");
+  SendMessageW(GetDlgItem(win,2213),BM_CLICK,0,0);
+  auto state_report=read_control(win,2216);
+  require(state_report.find(L"\u0421\u041e\u0421\u0422\u0410\u0412")!=std::wstring::npos,"formula state report missing composition");
+  require(IsWindowEnabled(GetDlgItem(win,2214)),"formula state result cannot be saved");
+  SendMessageW(GetDlgItem(win,2215),BM_CLICK,0,0);
+  auto state_json=read_control(win,2216);
+  require(state_json.find(L"\"kind\":\"dos_job\"")!=std::wstring::npos && state_json.find(L"\"status\":\"complete\"")!=std::wstring::npos,"formula state JSON missing");
+  set_control(win,2206,L"2800");
+  require(!IsWindowEnabled(GetDlgItem(win,2214)) && read_control(win,2216).empty(),"changed input retains a saveable result");
+  set_control(win,2206,L"3000");
+  std::cerr << "GUI E2E: DOS series\n";
+  SendMessageW(GetDlgItem(win,2202),BM_CLICK,0,0);
+  std::cerr << "GUI E2E: DOS radio selected\n";
+  set_control(win,2210,L"<Noion><Step> P=0.1,T=4000,-500,3000,[H]=2,[O]=1;");
+  std::cerr << "GUI E2E: DOS input set\n";
+  SendMessageW(GetDlgItem(win,2213),BM_CLICK,0,0);state_json=read_control(win,2216);
+  std::cerr << "GUI E2E: DOS calculation returned\n";
+  const auto p4000=state_json.find(L"\"temperature_K\":4000"), p3500=state_json.find(L"\"temperature_K\":3500"), p3000=state_json.find(L"\"temperature_K\":3000");
+  require(p4000!=std::wstring::npos && p3500>p4000 && p3500!=std::wstring::npos && p3000>p3500 && p3000!=std::wstring::npos,"descending DOS series order missing");
+  set_control(win,2210,L"<Ion> P=0.1,T=3000,[H]=2,[O]=1;");
+  SendMessageW(GetDlgItem(win,2213),BM_CLICK,0,0);
+  require(read_control(win,2216).find(L"\u041e\u0448\u0438\u0431\u043a\u0430:")==0 && !IsWindowEnabled(GetDlgItem(win,2214)),"invalid DOS did not clear previous result");
+  std::cerr << "GUI E2E: advanced modes\n";
+  // Keep the existing JSON regression suite on its dedicated advanced page.
+  SendMessageW(tabs,WM_KEYDOWN,VK_RIGHT,0);
+  require(TabCtrl_GetCurSel(tabs)==2 && IsWindowVisible(GetDlgItem(win,1001)),"advanced page did not activate");
+  SendMessageW(GetDlgItem(win,2001),BM_CLICK,0,0);
   std::wstring labels; EnumChildWindows(win,collect_labels,reinterpret_cast<LPARAM>(&labels));
   require(labels.find(L"NASA CEA NASA9")!=std::wstring::npos,"GUI lacks NASA source"); require(labels.find(L"1 bar")!=std::wstring::npos,"GUI lacks standard pressure"); require(labels.find(L"J/K")!=std::wstring::npos,"GUI lacks result units");
   auto helpcmd=L"\""+std::wstring(argv[2])+L"\" --help"; FILE* hf=_wpopen(helpcmd.c_str(),L"r"); require(hf!=nullptr,"help launch failed"); std::string help; char helpbuf[512]; while(fgets(helpbuf,sizeof helpbuf,hf)) help+=helpbuf; require(_pclose(hf)==0,"help failed");
@@ -108,6 +162,8 @@ int wmain(int argc,wchar_t** argv) {
   require(SetWindowPos(win,nullptr,0,0,350,250,SWP_NOMOVE|SWP_NOZORDER)!=0,"resize failed");
   SendMessageW(win,WM_VSCROLL,SB_BOTTOM,0);SendMessageW(win,WM_HSCROLL,SB_BOTTOM,0);
   RECT client{}, control{};GetClientRect(win,&client);GetWindowRect(GetDlgItem(win,1019),&control);MapWindowPoints(nullptr,win,reinterpret_cast<POINT*>(&control),2);
+  if(!(control.right>0 && control.left<client.right && control.bottom>0 && control.top<client.bottom))
+    std::cerr<<"GUI E2E: map rect="<<control.left<<','<<control.top<<','<<control.right<<','<<control.bottom<<" client="<<client.right<<','<<client.bottom<<" scroll="<<GetScrollPos(win,SB_HORZ)<<','<<GetScrollPos(win,SB_VERT)<<'\n';
   require(control.right>0 && control.left<client.right && control.bottom>0 && control.top<client.bottom,"map control unreachable after scrolling");
   SendMessageW(win,WM_HSCROLL,SB_TOP,0);SendMessageW(win,WM_VSCROLL,SB_TOP,0);
   bool selector_visible=false;
