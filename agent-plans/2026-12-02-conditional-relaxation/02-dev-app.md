@@ -37,3 +37,5 @@ Ownership: src/command.hpp, src/command.cpp, src/cli.cpp, src/gui.cpp. Изол�
 Изменения только в зоне ownership, проверки exit 0 или явно обоснованный blocker, независимый Task Review и отдельный коммит исполнителя.
 
 Round A/B: GUI IDs 1026 (количество 2–101), 1027 (rtol), обеспечить точный полный JSON на >64 KiB либо явную ошибку отображения; статусы ok/unreached и incomplete сохраняются. Режимы не смешиваются; GUI и CLI показывают одинаковые контрольные точки.
+
+Round C+D: сериализация точки trajectory и diagnostics строго по схеме в overview; порядок species и статус `unreached` сохраняется, при incomplete на τ=0 точка j=0 уже ok.
