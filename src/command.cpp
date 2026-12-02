@@ -1,4 +1,5 @@
 #include "command.hpp"
+#include "relaxation.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -28,7 +29,8 @@ std::pair<std::string, double> assignment(const std::string& s) {
 }
 
 std::string usage() {
-    return "Transport for single TP/HP: --transport strict|estimate (dilute gas).\n"
+    return "Conditional relaxation (not physical time): --relax --temperature K --pressure-pa PA --relax-tau TAU --relax-points N --relax-species NAME=MOLES --mobility NAME=K [--relax-rtol R].\n"
+           "Transport for single TP/HP: --transport strict|estimate (dilute gas).\n"
            "Series: --series-axis tp-temperature|tp-pressure|hp-pressure --series-start VALUE --series-end VALUE --series-count N.\n"
            "Map: --binary-map --map-a C,H,O,N --map-b C,H,O,N --map-x-start X --map-x-end X --map-count N --phase-threshold-mol N.\n"
            "Map is a discrete fixed T,p section, not a complete phase diagram. Partial or failed points return exit 3.\n"
@@ -187,7 +189,89 @@ std::string command_result(const ParsedCommand& request, const std::vector<Speci
     if(request.transport) { const auto t=calculate_transport(tp.temperature_K,tp.amounts,*request.transport,nasa_transport_data(),data); output.pop_back(); output+=",\"transport\":"+transport_json(t)+"}"; }
     return output;
 }
+namespace {
+// This mode has its own strict option set so flags belonging to other modes cannot
+// be consumed as values or silently ignored.
+RelaxRequest parse_relaxation(const std::vector<std::string>& args) {
+    RelaxRequest req{};
+    bool mode=false, temperature=false, pressure=false, tau=false, points=false, rtol=false;
+    std::vector<std::pair<std::string,double>> mobilities;
+    for (size_t i=0; i<args.size(); ++i) {
+        const auto& key=args[i];
+        if (key=="--relax") {
+            if (mode) throw std::runtime_error("Duplicate --relax");
+            mode=true; continue;
+        }
+        if (key!="--temperature" && key!="--pressure-pa" && key!="--relax-tau" &&
+            key!="--relax-points" && key!="--relax-rtol" && key!="--relax-species" && key!="--mobility")
+            throw std::runtime_error("Option not allowed in conditional relaxation: " + key);
+        if (i+1==args.size() || args[i+1].rfind("--",0)==0)
+            throw std::runtime_error("Missing value for " + key);
+        const auto& value=args[++i];
+        if (key=="--temperature") { if(temperature) throw std::runtime_error("Duplicate temperature"); temperature=true; req.temperature_K=number(value); }
+        else if (key=="--pressure-pa") { if(pressure) throw std::runtime_error("Duplicate pressure"); pressure=true; req.pressure_Pa=number(value); }
+        else if (key=="--relax-tau") { if(tau) throw std::runtime_error("Duplicate relaxation coordinate"); tau=true; req.target_tau=number(value); }
+        else if (key=="--relax-rtol") { if(rtol) throw std::runtime_error("Duplicate relaxation tolerance"); rtol=true; req.rtol=number(value); }
+        else if (key=="--relax-points") {
+            if(points) throw std::runtime_error("Duplicate relaxation points"); points=true;
+            if(value.empty() || value.find_first_not_of("0123456789")!=std::string::npos)
+                throw std::runtime_error("Invalid relaxation points");
+            size_t pos=0; unsigned long n;
+            try { n=std::stoul(value,&pos); } catch(const std::exception&) { throw std::runtime_error("Invalid relaxation points"); }
+            if(pos!=value.size() || n<2 || n>101) throw std::runtime_error("Relaxation points must be 2..101");
+            req.points=static_cast<unsigned>(n);
+        } else if (key=="--relax-species") {
+            const auto v=assignment(value);
+            if(v.second<=0) throw std::runtime_error("Relaxation amounts must be positive");
+            if(std::any_of(req.species.begin(),req.species.end(),[&](const auto& x){ return x.name==v.first; }))
+                throw std::runtime_error("Duplicate relaxation species: " + v.first);
+            req.species.push_back({v.first,v.second,0});
+        } else {
+            const auto v=assignment(value);
+            if(std::any_of(mobilities.begin(),mobilities.end(),[&](const auto& x){ return x.first==v.first; }))
+                throw std::runtime_error("Duplicate mobility: " + v.first);
+            mobilities.push_back(v);
+        }
+    }
+    if(!mode || !temperature || !pressure || !tau || !points || req.species.empty())
+        throw std::runtime_error("Relaxation requires T, p, tau, points and species");
+    if(mobilities.size()!=req.species.size()) throw std::runtime_error("Each relaxation species needs exactly one mobility");
+    for(auto& species:req.species) {
+        const auto it=std::find_if(mobilities.begin(),mobilities.end(),[&](const auto& x){return x.first==species.name;});
+        if(it==mobilities.end()) throw std::runtime_error("Missing mobility for " + species.name);
+        species.mobility=it->second;
+    }
+    return req;
+}
+std::string relaxation_json(const RelaxResult& r) {
+    std::ostringstream o; o<<std::setprecision(17);
+    o<<"{\"kind\":\"conditional_relaxation\",\"status\":"<<quoted(r.complete?"complete":"incomplete")
+     <<",\"tau\":"<<r.tau<<",\"target_tau\":"<<r.target_tau<<",\"temperature_K\":"<<r.temperature_K
+     <<",\"pressure_Pa\":"<<r.pressure_Pa<<",\"G_J\":"<<r.G_J<<",\"species\":[";
+    for(size_t i=0;i<r.species.size();++i) { if(i)o<<','; const auto& s=r.species[i]; o<<"{\"name\":"<<quoted(s.name)<<",\"amount_mol\":"<<s.amount_mol<<",\"mobility\":"<<s.mobility<<'}'; }
+    o<<"],\"element_residuals_mol\":"; atom_json(o,r.element_residuals_mol);
+    o<<",\"diagnostics\":{\"accepted_steps\":"<<r.diagnostics.accepted_steps<<",\"rejected_steps\":"<<r.diagnostics.rejected_steps<<",\"reason\":";
+    if(r.diagnostics.reason)o<<quoted(*r.diagnostics.reason);else o<<"null";
+    o<<",\"linear_residual\":";if(r.diagnostics.linear_residual)o<<*r.diagnostics.linear_residual;else o<<"null";
+    o<<"},\"warnings\":[";for(size_t i=0;i<r.warnings.size();++i){if(i)o<<',';o<<quoted(r.warnings[i]);}o<<"],\"trajectory\":[";
+    for(size_t i=0;i<r.trajectory.size();++i){if(i)o<<',';const auto& p=r.trajectory[i];
+        o<<"{\"index\":"<<p.index<<",\"tau\":"<<p.tau<<",\"status\":"<<quoted(p.reached?"ok":"unreached");
+        if(p.reached){o<<",\"G_J\":"<<p.G_J<<",\"species\":[";for(size_t j=0;j<p.amounts.size();++j){if(j)o<<',';o<<"{\"name\":"<<quoted(r.species.at(j).name)<<",\"amount_mol\":"<<p.amounts[j]<<'}';}o<<"],\"element_residuals_mol\":";atom_json(o,p.element_residuals_mol);}
+        o<<'}';
+    }
+    o<<"]}";return o.str();
+}
+}
 CommandOutput execute_command(const std::vector<std::string>& args, const std::vector<Species>& data) {
+    // Recognize no-value flags before scanning value-bearing options.
+    bool relax=false;
+    for(size_t i=0;i<args.size();++i) {
+        const auto& key=args[i];
+        if(key=="--relax") { relax=true; continue; }
+        if(key=="--binary-map" || key=="--use-user-enthalpies" || key=="--assume-additive-acid") continue;
+        if(i+1<args.size()) ++i;
+    }
+    if(relax) { const auto result=conditional_relaxation(parse_relaxation(args)); return {relaxation_json(result),result.complete?0:3}; }
     bool map=false, has_series=false, series_flag=false, map_flag=false; std::string axis, start, end, count, a, b, threshold;
     bool ht=false,hp=false; std::vector<std::string> common, entries;
     auto once=[](std::string& field,const std::string& value){ if(!field.empty() || value.empty()) throw std::runtime_error("Duplicate or empty analysis parameter"); field=value; };
