@@ -32,6 +32,7 @@
 [2026-12-02 01:29] mc-plan: task-complete 04-docs (44b3f123)
 [2026-12-02 01:31] mc-plan: verification gate pass (176c48b7)
 [2026-12-02 01:33] mc-plan: review gate pass
+[2026-12-02 01:33] mc-plan: close 2026-12-02-conditional-relaxation
 
 ## Deviations
 

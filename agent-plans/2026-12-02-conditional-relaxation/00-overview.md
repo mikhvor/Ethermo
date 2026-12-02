@@ -1,6 +1,6 @@
 # План: исследовательская условная релаксация
 
-**Статус:** IN_PROGRESS
+**Статус:** CLOSED
 **Plan ID:** 2026-12-02-conditional-relaxation
 **Ветка:** `codex/2026-12-02-conditional-relaxation`
 **База:** master 1239740
