@@ -1,0 +1,3 @@
+# C6 independent scope critique
+
+Independent `strict-plan-reviewer` reviewed `C6-01-dev-app.md`, original source and evidence read-only: **PASS**, confidence 9/10, BLOCKER 0 / HIGH 0. Both root causes, owners, reproductions, nullable provenance semantics, both orders of addition, normal formulas, old JSON and C4 sandbox are covered. LOW clarification accepted: test tiny representable coefficient at `formula_atoms` boundary; a later independently unrepresentable molar conversion can properly fail. No GUI or tests were run by reviewer. Historical GUI incident is outside this cycle per user instruction.

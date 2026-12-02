@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-astra-interface",
   "base_branch": "codex/release-0.1.0",
   "created": "2026-12-02T05:12:51Z",
-  "updated": "2026-12-02T14:56:23Z",
+  "updated": "2026-12-02T15:18:33Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -717,11 +717,52 @@
       },
       "updated": "2026-12-02T14:46:35Z",
       "base_commit": "f8b4c3b146486a958b5e9a56c8071a3f88757bb6"
+    },
+    {
+      "id": "C6-01-dev-app",
+      "file": "C6-01-dev-app.md",
+      "assignee": "dev-app",
+      "status": "pending",
+      "priority": 1,
+      "depends_on": [],
+      "cycle": "C6",
+      "commits": [],
+      "execution_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "dev-app",
+        "readonly": false,
+        "status": "pending",
+        "summary": null
+      },
+      "task_review": {
+        "required": true,
+        "attempts": 0,
+        "max_attempts": 3,
+        "verdict": "pending",
+        "open_blocker_count": 0,
+        "open_high_count": 0,
+        "summary": null,
+        "date": null,
+        "subagent_evidence": {
+          "required": true,
+          "mode": "subagent",
+          "role": "task-reviewer",
+          "readonly": true,
+          "status": "pending",
+          "summary": null
+        }
+      },
+      "verification": {
+        "status": "pending",
+        "date": null
+      },
+      "updated": null
     }
   ],
   "gates": {
     "verification": {
-      "status": "pass",
+      "status": "incomplete",
       "commit": "84171c31c6d49701f8099b09063bb2d1798d5998",
       "date": "2026-12-02T14:56:23Z",
       "passed_scenarios": 0,
@@ -740,19 +781,19 @@
       }
     },
     "review": {
-      "status": "pending",
-      "date": null,
+      "status": "fail",
+      "date": "2026-12-02T15:10:39Z",
       "reviewer": null,
       "issues_found": 0,
-      "confidence": null,
+      "confidence": 8,
       "subagent_evidence": {
         "required": true,
         "mode": "subagent",
+        "readonly": true,
         "role": "critique-reviewer",
         "subagent_type": "critique-reviewer",
-        "readonly": true,
-        "status": "pending",
-        "summary": null,
+        "status": "completed",
+        "summary": "FAIL confidence 8/10, Phase 1 FAIL, Phase 2 not run, blocker 0 high 1. RG-001: default GridResult report omits thermodynamic_data kind, revision, upstream SHA and standard pressure available in JSON, violating overview provenance requirement; fix renderer and regression compare JSON. Independent critique-reviewer read-only; user-directed exception applies only to historical GUI event.",
         "fallback_approved_by_user": false,
         "approval_quote": null
       }
@@ -792,10 +833,10 @@
   "metrics": {
     "started_at": "2026-12-02T05:25:07Z",
     "completed_at": null,
-    "fix_cycle_count": 5,
+    "fix_cycle_count": 6,
     "total_commits": 0,
     "verification_attempts": 4,
-    "review_attempts": 0,
+    "review_attempts": 1,
     "fix_cycle_overrides": [
       {
         "cycle": "C4",
@@ -806,6 +847,11 @@
         "cycle": "C5",
         "quote": "разрешаю",
         "date": "2026-12-02T14:14:48Z"
+      },
+      {
+        "cycle": "C6",
+        "quote": "С6",
+        "date": "2026-12-02T15:18:33Z"
       }
     ]
   }

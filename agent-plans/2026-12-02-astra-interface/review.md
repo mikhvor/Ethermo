@@ -1,59 +1,17 @@
-# Review Gate
+# Review Gate — 2026-12-02-astra-interface
 
-**Reviewer:** Critic/Reviewer
-**Дата:** YYYY-MM-DD
-**Plan:** <YYYY-MM-DD-short-description>
+## Phase 1: Spec Compliance
 
-> Запускается только после Verification Gate = PASS, через readonly `critique-reviewer` Subagent или explicit clean-chat fallback.
-> Двухфазный формат: Phase 1 (Spec Compliance) — blocking; Phase 2 (Code Quality) — после Phase 1 PASS.
+**FAIL**, уверенность 8/10. Independent `critique-reviewer` reviewed the entire branch versus `codex/release-0.1.0`, plan and current verification evidence. DOS input, units, GUI and file scenarios were inspected; Phase 2 was not performed because Phase 1 failed.
 
----
+### RG-001 — HIGH: 2D grid report loses thermodynamic provenance
 
-## Phase 1: Spec Compliance (blocking)
+`src/dos_report.cpp:134` renders grid points but omits `GridResult.thermodynamic_data` (source kind, revision, upstream SHA and standard pressure), which `src/command.cpp:351` serializes to JSON. Plan `00-overview.md:12,24` requires preserving provenance in the main report. Fix: render available provenance accurately and compare to JSON with a meaningful regression test. Owner: report layer, task 02. Confidence 9/10.
 
-Сверка реализации с task-файлами агентов (`NN-<agent>.md`).
+## Phase 2: Code Quality
 
-| Agent Task | Compliant | Заметки |
-|---|---|---|
-| 01-<agent>.md | [ ] | - |
-| 02-<agent>.md | [ ] | - |
+Not performed: Phase 1 failed.
 
-**Phase 1 Verdict:** PASS | FAIL
-**Уверенность:** (Уверенность: X/10, <обоснование>)
+## Final Review Verdict
 
-> Если Phase 1 = FAIL — Phase 2 не запускается. Финальный вердикт = FAIL. Возврат в Fix Cycle.
-
----
-
-## Phase 2: Code Quality (только если Phase 1 = PASS)
-
-### BLOCKER
-- **RG-001** `<описание проблемы; ссылка на файл:строку; риск; предлагаемое исправление; owner task; уверенность>`
-
-### HIGH
-- <описание>
-
-### MEDIUM
-- <описание>
-
-### LOW
-- <описание>
-
-**Phase 2 Verdict:** PASS | FAIL
-**Уверенность:** (Уверенность: X/10, <обоснование>)
-
-> BLOCKER в Phase 2 = FAIL. HIGH без обоснованного откладывания = FAIL. MEDIUM/LOW допустимы как техдолг.
-
----
-
-## Финальный Review Verdict
-
-**Verdict:** PASS | FAIL | INCOMPLETE
-**Уверенность:** (Уверенность: X/10, <обоснование>)
-**Subagent evidence:** `state.json.gates.review.subagent_evidence`
-**Open BLOCKER/HIGH:** `<N>/<N>`
-**Fix-cycle recommendation:** required | not_required | needs_investigation
-
-**Действия для исполнителей:**
-- См. `.agents/skills/receiving-code-review/SKILL.md` для обработки замечаний.
-- Если verdict `FAIL|INCOMPLETE`, Plan Executor передаёт structured findings в `governor-orchestrator` для fix-cycle creation.
+**FAIL**, confidence 8/10, open BLOCKER 0 / HIGH 1. Fix cycle required. Historical GUI event handled under the user's direct instruction; its cause was not independently established.
