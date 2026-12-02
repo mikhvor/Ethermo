@@ -35,7 +35,9 @@ std::pair<std::string, double> assignment(const std::string& s) {
 }
 
 std::string usage() {
-    return "T-x grid: --binary-grid --map-a C,H,O,N --map-b C,H,O,N --map-x-start X --map-x-end X --map-count N --grid-t-start K --grid-t-end K --grid-t-count N --pressure-pa PA --candidates NAMES --phase-threshold-mol N.\n"
+    return "Catalog: --catalog [--thermo-file PATH]; materials: --materials.\n"
+           "--thermo-file PATH is an explicit unverified NASA9 import for single TP/HP only; transport, relaxation, series and maps are unsupported.\n"
+           "T-x grid: --binary-grid --map-a C,H,O,N --map-b C,H,O,N --map-x-start X --map-x-end X --map-count N --grid-t-start K --grid-t-end K --grid-t-count N --pressure-pa PA --candidates NAMES --phase-threshold-mol N.\n"
            "Conditional relaxation (not physical time): --relax --temperature K --pressure-pa PA --relax-tau TAU --relax-points N --relax-species NAME=MOLES --mobility NAME=K [--relax-rtol R].\n"
            "Transport for single TP/HP: --transport strict|estimate (dilute gas).\n"
            "Series: --series-axis tp-temperature|tp-pressure|hp-pressure --series-start VALUE --series-end VALUE --series-count N.\n"
