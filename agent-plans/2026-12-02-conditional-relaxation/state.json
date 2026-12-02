@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-conditional-relaxation",
   "base_branch": "master",
   "created": "2026-12-02T00:35:40Z",
-  "updated": "2026-12-02T01:24:45Z",
+  "updated": "2026-12-02T01:28:03Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -270,8 +270,8 @@
         "role": "docs",
         "subagent_type": "docs",
         "readonly": false,
-        "status": "pending",
-        "summary": null,
+        "status": "completed",
+        "summary": "relax_docs completed 44b3f12; build 0, CTest 6/6, all 13 CLI examples and links pass; conditional coordinate and local tolerance limitations documented; compiler/DPI unverified.",
         "fallback_approved_by_user": false,
         "approval_quote": null
       },
@@ -300,7 +300,7 @@
         "status": "pending",
         "date": null
       },
-      "updated": "2026-12-02T01:24:45Z",
+      "updated": "2026-12-02T01:28:03Z",
       "base_commit": "009df56fdc8750fa9c1ac1a57fba2163a5809594"
     }
   ],
