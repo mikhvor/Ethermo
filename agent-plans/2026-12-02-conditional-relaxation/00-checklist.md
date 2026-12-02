@@ -34,7 +34,7 @@
 ## Verification Gate
 **Вердикт:** PASS — QA 9/10, build exit 0, CTest 6/6 на HEAD 8e08de9; lint/typecheck не настроены.
 ## Review Gate
-**Вердикт:** PENDING
+**Вердикт:** PASS — независимое ревью 9/10; BLOCKER/HIGH 0, findings 0.
 ## Proposal Archive Gate
 **Вердикт:** NOT_APPLICABLE
 ## Spec Merge Gate
