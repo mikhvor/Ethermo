@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-species-catalog",
   "base_branch": "master",
   "created": "2026-12-02T03:06:41Z",
-  "updated": "2026-12-02T04:30:52Z",
+  "updated": "2026-12-02T04:32:50Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -441,8 +441,8 @@
   "gates": {
     "verification": {
       "status": "pass",
-      "commit": "faa2747a2ed30a8516b1d1384cb6dfa0b653d305",
-      "date": "2026-12-02T04:30:52Z",
+      "commit": "940cfad57ac7246636db6dcf7ea287280182d181",
+      "date": "2026-12-02T04:32:50Z",
       "passed_scenarios": 0,
       "failed_scenarios": 0,
       "confidence": 9,
@@ -453,7 +453,7 @@
         "role": "qa-engineer",
         "subagent_type": "generalPurpose",
         "status": "completed",
-        "summary": "Repeat independent QA PASS 9/10 after C1 on faa2747: build0 CTest8/8, 144 reserved-name variants guarded before opening and positive control; mapped volume/other DPI/compiler NOT VERIFIED.",
+        "summary": "QA reconfirmed PASS for 940cfad; only plan/lessons since product HEAD faa2747 build 0 CTest 8/8; RG-001 guarded tests passed.",
         "fallback_approved_by_user": false,
         "approval_quote": null
       }
@@ -513,7 +513,7 @@
     "completed_at": null,
     "fix_cycle_count": 1,
     "total_commits": 0,
-    "verification_attempts": 2,
+    "verification_attempts": 3,
     "review_attempts": 1
   }
 }
