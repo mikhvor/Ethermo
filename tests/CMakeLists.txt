@@ -7,6 +7,10 @@ endif()
 target_link_libraries(ethermo_tests PRIVATE ethermo_core)
 target_compile_features(ethermo_tests PRIVATE cxx_std_17)
 add_test(NAME core_numerical COMMAND ethermo_tests)
+add_executable(ethermo_phase_grid_tests phase_grid_tests.cpp)
+target_link_libraries(ethermo_phase_grid_tests PRIVATE ethermo_core)
+target_compile_features(ethermo_phase_grid_tests PRIVATE cxx_std_17)
+add_test(NAME phase_grid_numerical COMMAND ethermo_phase_grid_tests)
 # This source-tree integrity check is optional when development tools are absent;
 # installed application calculations do not require Python or Git.
 find_package(Python3 COMPONENTS Interpreter QUIET)
