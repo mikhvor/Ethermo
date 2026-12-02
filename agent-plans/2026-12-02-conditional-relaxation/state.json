@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-conditional-relaxation",
   "base_branch": "master",
   "created": "2026-12-02T00:35:40Z",
-  "updated": "2026-12-02T01:11:42Z",
+  "updated": "2026-12-02T01:12:06Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -132,12 +132,14 @@
       "id": "02-dev-app",
       "file": "02-dev-app.md",
       "assignee": "dev-app",
-      "status": "in_progress",
+      "status": "done",
       "priority": 2,
       "depends_on": [
         "01-dev-app"
       ],
-      "commits": [],
+      "commits": [
+        "6399237ec5babe427d1bcf06ed5e80ce9d6b0431"
+      ],
       "execution_evidence": {
         "required": true,
         "mode": "subagent",
@@ -171,10 +173,21 @@
         }
       },
       "verification": {
-        "status": "pending",
-        "date": null
+        "status": "pass",
+        "date": "2026-12-02T01:12:00Z",
+        "commit_range": "116af4279a0ffd91e5739c8fb3bf08c6bd995b8e..3e1bb54798caf5ceb0746148e598f8f32345d3fa",
+        "profile": "package-local",
+        "checks": [
+          "test_unit: exit 0",
+          "build: exit 0",
+          "typecheck: N/A (not configured)",
+          "lint: N/A (not configured)"
+        ],
+        "deferred": [],
+        "failed_check": null,
+        "error": null
       },
-      "updated": "2026-12-02T01:11:42Z",
+      "updated": "2026-12-02T01:12:06Z",
       "base_commit": "116af4279a0ffd91e5739c8fb3bf08c6bd995b8e"
     },
     {
