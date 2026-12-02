@@ -6,6 +6,8 @@
 #include <stdexcept>
 #include <sstream>
 #include <iomanip>
+#include <map>
+#include <set>
 
 namespace ethermo {
 namespace {
@@ -29,7 +31,8 @@ std::pair<std::string, double> assignment(const std::string& s) {
 }
 
 std::string usage() {
-    return "Conditional relaxation (not physical time): --relax --temperature K --pressure-pa PA --relax-tau TAU --relax-points N --relax-species NAME=MOLES --mobility NAME=K [--relax-rtol R].\n"
+    return "T-x grid: --binary-grid --map-a C,H,O,N --map-b C,H,O,N --map-x-start X --map-x-end X --map-count N --grid-t-start K --grid-t-end K --grid-t-count N --pressure-pa PA --candidates NAMES --phase-threshold-mol N.\n"
+           "Conditional relaxation (not physical time): --relax --temperature K --pressure-pa PA --relax-tau TAU --relax-points N --relax-species NAME=MOLES --mobility NAME=K [--relax-rtol R].\n"
            "Transport for single TP/HP: --transport strict|estimate (dilute gas).\n"
            "Series: --series-axis tp-temperature|tp-pressure|hp-pressure --series-start VALUE --series-end VALUE --series-count N.\n"
            "Map: --binary-map --map-a C,H,O,N --map-b C,H,O,N --map-x-start X --map-x-end X --map-count N --phase-threshold-mol N.\n"
@@ -262,7 +265,66 @@ std::string relaxation_json(const RelaxResult& r) {
     o<<"]}";return o.str();
 }
 }
+namespace {
+GridRequest parse_grid(const std::vector<std::string>& args) {
+    const std::set<std::string> valid = {"--map-a", "--map-b", "--map-x-start", "--map-x-end", "--map-count", "--grid-t-start", "--grid-t-end", "--grid-t-count", "--pressure-pa", "--candidates", "--phase-threshold-mol"};
+    std::map<std::string,std::string> values; bool mode=false;
+    for(size_t i=0;i<args.size();++i) {
+        const auto& key=args[i];
+        if(key=="--binary-grid") { if(mode) throw std::runtime_error("Duplicate grid mode"); mode=true; continue; }
+        if(!valid.count(key)) throw std::runtime_error("Option not allowed in binary grid: " + key);
+        if(i+1==args.size() || args[i+1].rfind("--",0)==0) throw std::runtime_error("Missing value for " + key);
+        const auto& value=args[++i];
+        if(value.empty() || !values.emplace(key,value).second) throw std::runtime_error("Duplicate or empty grid parameter: " + key);
+    }
+    if(!mode || values.size()!=valid.size()) throw std::runtime_error("Binary grid requires all map, grid, pressure, candidate and threshold parameters");
+    auto count=[](const std::string& value) {
+        if(value.empty() || value.find_first_not_of("0123456789")!=std::string::npos) throw std::runtime_error("Invalid grid count");
+        unsigned long parsed; size_t pos=0;
+        try { parsed=std::stoul(value,&pos); } catch(const std::exception&) { throw std::runtime_error("Invalid grid count"); }
+        if(pos!=value.size() || parsed==0 || parsed>64) throw std::runtime_error("Grid count must be 1..64");
+        return static_cast<unsigned>(parsed);
+    };
+    auto vector4=[](const std::string& v) {
+        std::array<double,4> out{}; size_t p=0;
+        for(size_t i=0;i<4;i++) { const size_t q=v.find(',',p); if((i<3&&q==std::string::npos)||(i==3&&q!=std::string::npos)) throw std::runtime_error("Map vector needs four elements"); out[i]=number(v.substr(p,q==std::string::npos?q:q-p)); if(q!=std::string::npos)p=q+1; }
+        return out;
+    };
+    GridRequest r{}; r.component_a_atom_mol=vector4(values.at("--map-a")); r.component_b_atom_mol=vector4(values.at("--map-b"));
+    r.x_start=number(values.at("--map-x-start")); r.x_end=number(values.at("--map-x-end")); r.x_count=count(values.at("--map-count"));
+    r.t_start_K=number(values.at("--grid-t-start")); r.t_end_K=number(values.at("--grid-t-end")); r.t_count=count(values.at("--grid-t-count"));
+    r.pressure_Pa=number(values.at("--pressure-pa")); r.phase_threshold_mol=number(values.at("--phase-threshold-mol"));
+    const auto& names=values.at("--candidates"); size_t start=0;
+    for(;;) { const auto end=names.find(',',start); auto name=names.substr(start,end==std::string::npos?end:end-start); if(name.empty()) throw std::runtime_error("Empty candidate name"); r.candidates.push_back(name); if(end==std::string::npos)break; start=end+1; }
+    return r;
+}
+std::string grid_json(const GridResult& r) {
+    std::ostringstream o; o<<std::setprecision(17);
+    auto array=[&](const auto& items) { o<<'['; for(size_t i=0;i<items.size();++i){if(i)o<<',';o<<items[i];} o<<']'; };
+    o<<"{\"kind\":\"binary_phase_grid\",\"status\":"<<quoted(r.status)<<",\"basis_mol\":1,\"component_a_atom_mol\":"; array(r.request.component_a_atom_mol);
+    o<<",\"component_b_atom_mol\":"; array(r.request.component_b_atom_mol);
+    o<<",\"pressure_Pa\":"<<r.request.pressure_Pa<<",\"phase_threshold_mol\":"<<r.request.phase_threshold_mol<<",\"candidates\":[";
+    for(size_t i=0;i<r.request.candidates.size();++i){if(i)o<<',';o<<quoted(r.request.candidates[i]);}
+    o<<"],\"thermodynamic_data\":{\"kind\":"<<quoted(r.thermodynamic_data.kind)<<",\"revision\":";
+    if(r.thermodynamic_data.revision)o<<quoted(*r.thermodynamic_data.revision);else o<<"null";
+    o<<",\"upstream_sha256\":";if(r.thermodynamic_data.upstream_sha256)o<<quoted(*r.thermodynamic_data.upstream_sha256);else o<<"null";
+    o<<",\"standard_pressure_Pa\":"<<r.thermodynamic_data.standard_pressure_Pa<<"},\"temperature_axis_K\":";array(r.temperature_axis_K);
+    o<<",\"x_axis\":";array(r.x_axis);o<<",\"points\":[";
+    for(size_t i=0;i<r.points.size();++i) {
+        if(i)o<<',';const auto& point=r.points[i];const auto& p=point.analysis;
+        o<<"{\"index\":"<<point.index<<",\"t_index\":"<<point.t_index<<",\"x_index\":"<<point.x_index<<",\"temperature_K\":"<<point.temperature_K<<",\"x\":"<<point.x<<",\"element_moles\":";atom_json(o,p.element_moles);
+        if(p.tp_result) {
+            o<<",\"status\":\"ok\",\"result\":"<<json(*p.tp_result)<<",\"gas_total_mol\":"<<p.gas_total_mol<<",\"gas_species\":[";
+            for(size_t j=0;j<p.gas_species.size();++j){if(j)o<<',';const auto& g=p.gas_species[j];o<<"{\"name\":"<<quoted(g.name)<<",\"phase\":\"gas\",\"amount_mol\":"<<g.moles<<'}';}
+            o<<"],\"phases\":[";for(size_t j=0;j<p.phases.size();++j){if(j)o<<',';const auto& f=p.phases[j];o<<"{\"name\":"<<quoted(f.name)<<",\"phase\":\"condensed\",\"amount_mol\":"<<f.amount_mol<<",\"presence\":"<<quoted(f.presence)<<'}';}o<<']';
+        } else o<<",\"status\":\"error\",\"error\":"<<quoted(p.error);
+        o<<'}';
+    }
+    o<<"]}";return o.str();
+}
+}
 CommandOutput execute_command(const std::vector<std::string>& args, const std::vector<Species>& data) {
+    if(std::find(args.begin(),args.end(),"--binary-grid")!=args.end()) { auto result=calculate_binary_grid(parse_grid(args),data); auto text=grid_json(result); const int code=result.status=="complete"?0:3; return {std::move(text),code,std::move(result)}; }
     // Recognize no-value flags before scanning value-bearing options.
     bool relax=false;
     for(size_t i=0;i<args.size();++i) {
