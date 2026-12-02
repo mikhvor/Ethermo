@@ -93,6 +93,7 @@ Task 03 verification range includes C2 commit `f5af916` because the fix was inte
 [2026-12-02 15:40] mc-plan: verify-task C6-01-dev-app: fail (package-local; test_unit 8)
 [2026-12-02 15:49] mc-plan: fix cycle C7 created (source: review; tasks: C7-01-dev-app; gates invalidated: verification=incomplete; сверх лимита 3 — подтверждение пользователя: «разрешаю»)
 [2026-12-02 20:05] mc-plan: fix cycle C8 created (source: review; tasks: C8-01-dev-app; gates invalidated: verification=incomplete; сверх лимита 3 — подтверждение пользователя: «делай все это»)
+[2026-12-02 20:05] mc-plan: task-start C8-01-dev-app
 
 ## Незакрытый риск проверки GUI
 
