@@ -43,6 +43,7 @@ struct RelaxResult {
 RelaxResult conditional_relaxation(const RelaxRequest& request);
 
 // Internal testing seams; synthetic species must explicitly be marked neutral.
+#ifdef ETHERMO_RELAXATION_TESTING
 namespace relaxation_test {
 struct SyntheticSpecies { Species species; bool neutral{}; };
 struct Options {
@@ -60,4 +61,5 @@ struct Derivative {
 RelaxResult run(const RelaxRequest&, const std::vector<SyntheticSpecies>&, const Options& = {});
 Derivative derivative(const RelaxRequest&, const std::vector<SyntheticSpecies>&);
 }
+#endif // ETHERMO_RELAXATION_TESTING
 } // namespace ethermo

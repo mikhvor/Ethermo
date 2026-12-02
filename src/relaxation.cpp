@@ -29,6 +29,17 @@ double checked_mul(double a, double b, const char* message) {
     if (a != 0 && b != 0 && x == 0) throw std::runtime_error(message);
     return x;
 }
+struct Controls {
+    unsigned max_attempts{100000};
+    std::function<void(const RelaxPoint&)> accepted_observer;
+    std::function<bool()> reject_stage;
+};
+struct DerivativeEvaluation {
+    std::vector<double> values;
+    std::vector<unsigned> independent_rows;
+    double linear_residual{};
+    double rcond{};
+};
 struct Context {
     const RelaxRequest& request;
     std::vector<std::array<double,4>> atoms;
@@ -133,7 +144,7 @@ Vec solve_matrix(Mat m,Vec b) {
     }
     return x;
 }
-relaxation_test::Derivative derive(const Context& c,const Vec& n) {
+DerivativeEvaluation derive(const Context& c,const Vec& n) {
     Vec mu=potentials(c,n), d(n.size()); double maxd=0;
     for(std::size_t i=0;i<n.size();++i) {
         d[i]=checked_mul(c.k[i],n[i],"Mobility times amount is unrepresentable");
@@ -222,7 +233,7 @@ RelaxPoint make_point(const Context& c,unsigned index,double tau,const Vec& n) {
     double gj=checked_mul(checked_mul(grt,gas_constant,"Gibbs energy unrepresentable"),c.request.temperature_K,"Gibbs energy unrepresentable");
     return {index,tau,true,gj,n,residuals(c,n)};
 }
-Vec midpoint(const Context& c,const Vec& n,double h,const relaxation_test::Options& options,
+Vec midpoint(const Context& c,const Vec& n,double h,const Controls& options,
              std::optional<double>& last_residual) {
     if(!(h>0) || h/2==0) throw std::runtime_error("Midpoint step is unrepresentable");
     if(options.reject_stage && options.reject_stage()) throw std::runtime_error("Test-injected stage rejection");
@@ -235,21 +246,30 @@ Vec midpoint(const Context& c,const Vec& n,double h,const relaxation_test::Optio
     for(std::size_t i=0;i<n.size();++i) out[i]=n[i]+checked_mul(h,d2.values[i],"Step increment unrepresentable");
     validate_state(out); return out;
 }
+double gibbs_tolerance(const Context& c,double old_g,double new_g) {
+    const double scale=std::max({c.initial_total,std::abs(old_g),std::abs(new_g)});
+    const double tolerance=64*eps*scale;
+    if(!std::isnormal(tolerance)) throw std::runtime_error("Gibbs tolerance cannot be reliably represented");
+    return tolerance;
+}
 void check_invariants(const Context& c,const Vec& n,double old_g,double new_g) {
     const auto res=residuals(c,n);
     for(unsigned j=0;j<4;++j) {
         const double b=c.initial_balance[j];
         if(b==0) { if(res[j]!=0) throw std::runtime_error("Zero element balance violated"); }
-        else if(std::abs(res[j])/b>1e-9+128*eps) throw std::runtime_error("Element balance tolerance exceeded");
+        else {
+            constexpr double balance_tolerance=1e-9+128*eps;
+            if(std::numeric_limits<double>::denorm_min()/b>balance_tolerance)
+                throw std::runtime_error("Element balance precision is insufficient");
+            if(std::abs(res[j])/b>balance_tolerance) throw std::runtime_error("Element balance tolerance exceeded");
+        }
     }
-    double scale=std::max({c.initial_total,std::abs(old_g),std::abs(new_g)});
-    const double tolerance=64*eps*scale;
-    finite(tolerance,"Gibbs tolerance unrepresentable");
+    const double tolerance=gibbs_tolerance(c,old_g,new_g);
     if(new_g>old_g && new_g-old_g>tolerance) throw std::runtime_error("Gibbs energy increased beyond numerical tolerance");
 }
 RelaxResult run_impl(const RelaxRequest& request,const std::vector<Species>& table,
                      const std::set<std::string>& neutral,bool synthetic_only,
-                     const relaxation_test::Options& options) {
+                     const Controls& options) {
     Context c=make_context(request,table,neutral,synthetic_only);
     const auto checkpoints=coordinates(request);
     RelaxResult result;
@@ -278,7 +298,11 @@ RelaxResult run_impl(const RelaxRequest& request,const std::vector<Species>& tab
         atol[i]=1e-12*n[i];
         if(!(atol[i]>0) || !std::isfinite(atol[i])) return incomplete("Individual absolute tolerance is unrepresentable");
     }
-    try { result.diagnostics.linear_residual=derive(c,n).linear_residual; }
+    try {
+        double initial_g=gibbs_rt(c,n);
+        (void)gibbs_tolerance(c,initial_g,initial_g);
+        result.diagnostics.linear_residual=derive(c,n).linear_residual;
+    }
     catch(const std::exception& e) { return incomplete(e.what()); }
     double h=request.target_tau/100;
     if(!(h>0) || !std::isfinite(h)) return incomplete("Initial step is unrepresentable");
@@ -339,20 +363,25 @@ RelaxResult run_impl(const RelaxRequest& request,const std::vector<Species>& tab
 }
 } // namespace
 
+#ifndef ETHERMO_RELAXATION_TESTING
 RelaxResult conditional_relaxation(const RelaxRequest& request) {
     return run_impl(request,nasa_species(),neutral_nasa,false,{});
 }
+#else
 namespace relaxation_test {
 RelaxResult run(const RelaxRequest& request,const std::vector<SyntheticSpecies>& data,const Options& options) {
     std::vector<Species> table; std::set<std::string> neutral;
     for(const auto& x:data) { table.push_back(x.species); if(x.neutral) neutral.insert(x.species.name); }
-    return run_impl(request,table,neutral,true,options);
+    Controls controls{options.max_attempts,options.accepted_observer,options.reject_stage};
+    return run_impl(request,table,neutral,true,controls);
 }
 Derivative derivative(const RelaxRequest& request,const std::vector<SyntheticSpecies>& data) {
     std::vector<Species> table; std::set<std::string> neutral;
     for(const auto& x:data) { table.push_back(x.species); if(x.neutral) neutral.insert(x.species.name); }
     Context c=make_context(request,table,neutral,true);
-    return derive(c,c.initial);
+    const auto value=derive(c,c.initial);
+    return {value.values,value.independent_rows,value.linear_residual,value.rcond};
 }
 } // namespace relaxation_test
+#endif // ETHERMO_RELAXATION_TESTING
 } // namespace ethermo
