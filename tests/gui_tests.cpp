@@ -21,6 +21,12 @@ struct WindowSearch { DWORD pid; HWND window; };
 BOOL CALLBACK enumerate(HWND w,LPARAM p) { auto& s=*reinterpret_cast<WindowSearch*>(p); DWORD pid=0; GetWindowThreadProcessId(w,&pid); wchar_t cls[64]{}; GetClassNameW(w,cls,64); if(pid==s.pid && std::wstring(cls)==L"EthermoWindow") { s.window=w; return FALSE; } return TRUE; }
 BOOL CALLBACK collect_labels(HWND w,LPARAM p) { wchar_t cls[32]{}; GetClassNameW(w,cls,32); if(std::wstring(cls)==L"Static") { LRESULT n=SendMessageW(w,WM_GETTEXTLENGTH,0,0); std::wstring text(static_cast<size_t>(n)+1,L'\0'); SendMessageW(w,WM_GETTEXT,n+1,reinterpret_cast<LPARAM>(text.data())); text.resize(static_cast<size_t>(n)); *reinterpret_cast<std::wstring*>(p)+=text+L"\n"; } return TRUE; }
 void require(bool b,const char* m){if(!b)throw std::runtime_error(m);}
+void require_absent(const std::filesystem::path& path) {
+ std::error_code ec;
+ const auto status=std::filesystem::symlink_status(path,ec);
+ require((!ec || ec==std::errc::no_such_file_or_directory) && status.type()==std::filesystem::file_type::not_found,
+         "new save target is not absent or cannot be inspected");
+}
 std::wstring read_control(HWND w,int id) { HWND c=GetDlgItem(w,id); require(c!=nullptr,"control missing"); LRESULT n=SendMessageW(c,WM_GETTEXTLENGTH,0,0); std::wstring s(static_cast<size_t>(n)+1,L'\0'); SendMessageW(c,WM_GETTEXT,n+1,reinterpret_cast<LPARAM>(s.data())); s.resize(static_cast<size_t>(n)); return s; }
 void set_control(HWND w,int id,const wchar_t* text){HWND c=GetDlgItem(w,id); require(c!=nullptr,"control missing"); require(SendMessageW(c,WM_SETTEXT,0,reinterpret_cast<LPARAM>(text))!=0,"set text failed");}
 #include "tx_grid_capture.hpp"
@@ -88,6 +94,7 @@ int wmain(int argc,wchar_t** argv) {
   require(!comparable(altered,fuel_reference.object.at("tp_result")),"fuel JSON comparison negative control failed");
   const auto fuel_dir=gui_sandbox->path()/L"fuel-save";gui_sandbox->create_directory(fuel_dir);
   const auto fuel_path=fuel_dir/(L"ethermo-fuel-\u0442\u0435\u0441\u0442-"+std::to_wstring(GetCurrentProcessId())+L".json");
+  require_absent(fuel_path);
   PostMessageW(GetDlgItem(win,2112),BM_CLICK,0,0);HWND fuel_dialog=await_dialog(pi.dwProcessId);set_dialog_filename(fuel_dialog,fuel_path.wstring());
   PostMessageW(fuel_dialog,WM_COMMAND,IDOK,0);await_dialog_closed(fuel_dialog);
   await_control_text(win,2115,L"\u0420\u0435\u0437\u0443\u043b\u044c\u0442\u0430\u0442 \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d (UTF-8)");
@@ -181,6 +188,7 @@ int wmain(int argc,wchar_t** argv) {
   require(exact_json.find(L"\"encoding\":\"cp866\"")!=std::wstring::npos,"loaded CP866 provenance missing");
   auto save_fixture=[&](const std::filesystem::path& path,bool overwrite) {
     set_control(win,2217,L"pending report save");
+    if(!overwrite) require_absent(path);
     PostMessageW(GetDlgItem(win,2214),BM_CLICK,0,0);HWND dlg=await_dialog(pi.dwProcessId);
     set_dialog_filename(dlg,path.wstring());PostMessageW(dlg,WM_COMMAND,IDOK,0);
     if(overwrite) {HWND confirm=await_dialog(pi.dwProcessId,dlg);DWORD thread=GetWindowThreadProcessId(confirm,nullptr);

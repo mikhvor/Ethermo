@@ -104,6 +104,7 @@
   const auto grid_save_dir=gui_sandbox->path()/L"grid-save";gui_sandbox->create_directory(grid_save_dir);
   const auto native_path=grid_save_dir/(L"ethermo-grid-\u0442\u0435\u0441\u0442-"+std::to_wstring(GetCurrentProcessId())+L".json");
   auto read_saved=[&]{std::ifstream in(native_path,std::ios::binary);return std::string(std::istreambuf_iterator<char>(in),{});};
+  require_absent(native_path);
   PostMessageW(GetDlgItem(win,1033),BM_CLICK,0,0);HWND dlg=await_dialog(pi.dwProcessId);set_dialog_filename(dlg,native_path.wstring());
   PostMessageW(dlg,WM_COMMAND,IDOK,0);await_dialog_closed(dlg);await_detail_contains(win,L"JSON \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d","initial save");
   gui_sandbox->track_created_file(native_path);
