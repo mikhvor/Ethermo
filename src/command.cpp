@@ -1,5 +1,9 @@
 #include "command.hpp"
 #include "relaxation.hpp"
+#include "species_catalog.hpp"
+#include "material.hpp"
+#include <filesystem>
+#include <locale>
 
 #include <algorithm>
 #include <cmath>
@@ -323,7 +327,85 @@ std::string grid_json(const GridResult& r) {
     o<<"]}";return o.str();
 }
 }
+
+namespace {
+constexpr const char* catalog_revision = "2f79a647e85737742fb08a127da00d1ea1d069da";
+constexpr const char* catalog_url = "https://github.com/nasa/cea/blob/2f79a647e85737742fb08a127da00d1ea1d069da/data/thermo.inp";
+const char* units_json = R"units({"temperature":"K","pressure":"Pa","heat_capacity":"J/(mol K)","enthalpy":"J/mol","entropy":"J/(mol K)","gibbs_energy":"J/mol","nasa9_basis":"Cp/R,H/(RT),S/R"})units";
+void intervals_json(std::ostringstream& o, const std::vector<std::array<double,2>>& ranges) {
+    o << '['; for(size_t i=0;i<ranges.size();++i) { if(i)o << ','; o << '[' << ranges[i][0] << ',' << ranges[i][1] << ']'; } o << ']';
+}
+std::string import_json(const CatalogSnapshot& snap) {
+    std::ostringstream o; o.imbue(std::locale::classic()); o << std::setprecision(17);
+    o << "{\"kind\":\"user_supplied_unverified\",\"sha256\":" << quoted(snap.sha256()) << ",\"format\":\"ETHERMO_NASA9 1\",\"p0_Pa\":100000,\"units\":" << units_json << ",\"records\":[";
+    for(size_t i=0;i<snap.imports().size();++i) { if(i)o << ','; const auto& p=snap.imports()[i];
+        o << "{\"id\":" << quoted(p.id) << ",\"phase\":\"gas\",\"neutral_assertion\":true,\"charge_assertion\":0,\"atoms\":"; atom_json(o,p.atoms);
+        o << ",\"source\":" << quoted(p.source) << ",\"license\":" << quoted(p.license) << ",\"reference_state\":" << quoted(p.reference_state) << ",\"intervals_K\":"; intervals_json(o,p.intervals_K); o << '}';
+    } o << "]}"; return o.str();
+}
+std::string catalog_json(const std::vector<Species>& data, const CatalogSnapshot* snap) {
+    std::ostringstream o; o.imbue(std::locale::classic()); o << std::setprecision(17) << "{\"kind\":\"species_catalog\",\"species\":[";
+    for(size_t i=0;i<data.size();++i) { if(i)o<<','; const auto& s=data[i]; const ImportedProvenance* p=nullptr;
+        if(snap) for(const auto& q:snap->imports()) if(q.id==s.name) {p=&q;break;}
+        o << "{\"id\":"<<quoted(s.name)<<",\"phase\":"<<quoted(s.condensed?"condensed":"gas")<<",\"atoms\":"; atom_json(o,s.atoms);
+        std::vector<std::array<double,2>> ranges; for(const auto& in:s.intervals) ranges.push_back({in.minimum_K,in.maximum_K});
+        o<<",\"intervals_K\":"; intervals_json(o,ranges); o<<",\"source\":"<<quoted(p?p->source:s.reference)<<",\"source_url\":";
+        if(p)o<<"null";else o<<quoted(catalog_url); o<<",\"revision\":"; if(p)o<<"null";else o<<quoted(catalog_revision);
+        o<<",\"p0_Pa\":100000,\"units\":"<<units_json<<",\"license\":"<<quoted(p?p->license:"NASA CEA Apache-2.0; see NOTICE-NASA.txt and original sources")<<",\"reference_state\":"<<quoted(p?p->reference_state:"unknown")<<",\"origin\":"<<quoted(p?"user_supplied_unverified":"NASA9_pinned")<<'}';
+    } o << ']'; if(snap)o<<",\"thermo_import\":"<<import_json(*snap)<<",\"warnings\":[\"User-supplied data and NASA standard-state compatibility are unverified; physical validity and rights are not established.\"]"; o << '}'; return o.str();
+}
+std::string materials_json() {
+    std::ostringstream o; o.imbue(std::locale::classic()); o<<std::setprecision(17)<<"{\"kind\":\"materials_catalog\",\"materials\":[";
+    const auto& data=material_catalog(); for(size_t i=0;i<data.size();++i) { if(i)o<<','; const auto& m=data[i]; o<<"{\"id\":"<<quoted(m.id)<<",\"atoms_or_mixture\":";
+        if(m.mixture) {o<<"{\"kind\":\"mass_mixture\",\"components\":[";for(size_t j=0;j<m.components.size();++j){if(j)o<<',';o<<"{\"id\":"<<quoted(m.components[j].id)<<",\"mass_fraction\":"<<m.components[j].mass_fraction<<'}';}o<<"]}";}
+        else {o<<"{\"kind\":\"formula\",\"atoms\":";atom_json(o,m.atoms);o<<'}';}
+        o<<",\"enthalpy_kJ_kg\":";if(m.enthalpy_kJ_kg)o<<*m.enthalpy_kJ_kg;else o<<"null";
+        o<<",\"phase\":"<<quoted(m.phase)<<",\"enthalpy_phase\":";if(m.enthalpy_phase)o<<quoted(*m.enthalpy_phase);else o<<"null";
+        o<<",\"source\":"<<quoted(m.source)<<",\"license\":"<<quoted(m.license)<<'}';
+    } o<<"]}";return o.str();
+}
+}
+
 CommandOutput execute_command(const std::vector<std::string>& args, const std::vector<Species>& data) {
+    bool catalog=false, materials=false, has_file=false; std::string path; std::vector<std::string> rest;
+    for(size_t i=0;i<args.size();++i) {
+        const auto& key=args[i];
+        if(key=="--catalog") {if(catalog) throw std::runtime_error("Duplicate --catalog");catalog=true;}
+        else if(key=="--materials") {if(materials) throw std::runtime_error("Duplicate --materials");materials=true;}
+        else if(key=="--thermo-file") {if(has_file)throw std::runtime_error("Duplicate --thermo-file");has_file=true;if(i+1==args.size()||args[i+1].empty()||args[i+1].rfind("--",0)==0)throw std::runtime_error("Missing --thermo-file path");path=args[++i];}
+        else rest.push_back(key);
+    }
+    if(catalog || materials || has_file) {
+        if(catalog && materials) throw std::runtime_error("Catalog and materials modes conflict");
+        if(materials) {if(has_file||!rest.empty())throw std::runtime_error("Materials mode excludes all other options"); return {materials_json(),0};}
+        if(catalog && !rest.empty())throw std::runtime_error("Catalog mode excludes calculation options");
+        if(has_file) {
+            const std::set<std::string> values={"--temperature","--pressure-pa","--species","--element","--candidates","--enthalpy-j","--t-min","--t-max","--mass"};
+            for(size_t i=0;i<rest.size();++i) {
+                const auto& a=rest[i];
+                if(a=="--use-user-enthalpies" || a=="--assume-additive-acid") continue;
+                if(!values.count(a)) throw std::runtime_error("Thermo import is supported only for single TP/HP: "+a);
+                if(i+1==rest.size() || rest[i+1].rfind("--",0)==0) throw std::runtime_error("Missing value for "+a);
+                ++i;
+            }
+        }
+        if(!has_file) return {catalog_json(nasa_species(),nullptr),0};
+        const auto snap=[&]() {
+            try { return import_catalog(std::filesystem::u8path(path)); }
+            catch(const CatalogError& e) {
+                std::string message=std::string(e.what())+" (line="+(e.line?std::to_string(*e.line):"null");
+                if(!e.id.empty()) message+=", id="+e.id;
+                throw std::runtime_error(message+")");
+            }
+        }();
+        if(catalog) return {catalog_json(snap.species(),&snap),0};
+        auto parsed=parse_command(rest,snap.species());
+        if(parsed.hp) parsed.hp_request.warnings.push_back("Imported HP root is locally checked only; global uniqueness and physical validity are not established.");
+        auto result=command_result(parsed,snap.species()); result.pop_back();
+        result+=",\"thermo_import\":"+import_json(snap)+",\"thermo_import_warnings\":[\"User-supplied data and NASA standard-state compatibility are unverified; physical validity and rights are not established.\"]}";
+        return {std::move(result),0};
+    }
+
     if(std::find(args.begin(),args.end(),"--binary-grid")!=args.end()) { auto result=calculate_binary_grid(parse_grid(args),data); auto text=grid_json(result); const int code=result.status=="complete"?0:3; return {std::move(text),code,std::move(result)}; }
     // Recognize no-value flags before scanning value-bearing options.
     bool relax=false;
