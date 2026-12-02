@@ -1,5 +1,6 @@
 #include "phase_grid.hpp"
 #include "grid_view.hpp"
+#include "command.hpp"
 #include "json_test.hpp"
 #include <array>
 #include <chrono>
@@ -84,6 +85,18 @@ int main() { try {
     auto h=r; h.component_a_atom_mol=h.component_b_atom_mol={0,2,0,0}; h.candidates={"H2"}; h.x_start=0; h.x_end=1; h.x_count=16; h.t_start_K=300; h.t_end_K=363; h.t_count=64;
     auto start=std::chrono::steady_clock::now(); auto max=calculate_binary_grid(h,data); auto elapsed=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();
     check(max.status=="complete" && max.points.size()==1024 && max.points.back().index==1023,"1024 grid"); std::cout<<"1024 API elapsed_seconds="<<elapsed<<'\n';
+    auto output=execute_command({"--binary-grid","--map-a","0,2,0,0","--map-b","0,2,0,0","--map-x-start","0","--map-x-end","1","--map-count","16","--grid-t-start","300","--grid-t-end","363","--grid-t-count","64","--pressure-pa","100000","--candidates","H2","--phase-threshold-mol","0"},data);
+    check(output.exit_code==0 && output.grid && output.text.size()>65536,"1024 command result/view");
+    auto tree=parse(output.text); const auto& serialized=tree.object.at("points").array;
+    check(serialized.size()==output.grid->points.size() && serialized.size()==1024,"view JSON point count");
+    for(size_t i=0;i<serialized.size();++i) {
+        const auto& jp=serialized[i].object; const auto& vp=output.grid->points[i];
+        check(jp.at("index").number==vp.index && jp.at("t_index").number==vp.t_index && jp.at("x_index").number==vp.x_index,"view JSON index");
+        near(jp.at("temperature_K").number,vp.temperature_K,0,"view JSON temperature"); near(jp.at("x").number,vp.x,0,"view JSON fraction");
+        check(jp.at("status").text=="ok" && vp.analysis.tp_result && comparable(jp.at("result"),parse(json(*vp.analysis.tp_result))),"view JSON TP result");
+    }
+    check(gv::save_utf8(tmp,output.text)==gv::SaveStatus::saved && read()==output.text,"full command UTF8 exact export");
+    check(output.text.size()<3 || output.text.compare(0,3,"\xEF\xBB\xBF")!=0,"unexpected UTF8 BOM"); std::filesystem::remove(tmp);
     h.t_count=32; h.t_end_K=331; h.x_count=32; check(calculate_binary_grid(h,data).points.size()==1024,"32x32");
     h.t_count=2; h.t_end_K=301; h.x_count=3; auto asym=calculate_binary_grid(h,data); check(asym.points.size()==6 && asym.points[4].t_index==1 && asym.points[4].x_index==1,"asymmetric index");
     h.x_count=1; h.x_end=h.x_start; auto vertical=calculate_binary_grid(h,data); check(vertical.status=="complete" && vertical.points.size()==2 && vertical.points[1].t_index==1 && vertical.points[1].x_index==0,"Nx1 grid");
