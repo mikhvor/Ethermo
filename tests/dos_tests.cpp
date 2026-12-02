@@ -1,0 +1,175 @@
+#include "dos_parser.hpp"
+#include "dos_report.hpp"
+#include "json_test.hpp"
+
+#include <cmath>
+#include <functional>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+using namespace ethermo;
+
+namespace {
+void check(bool value, const std::string& message) {
+    if (!value) throw std::runtime_error(message);
+}
+void near(double value, double expected, double tolerance, const std::string& message) {
+    if (!std::isfinite(value) || std::abs(value - expected) > tolerance)
+        throw std::runtime_error(message + ": expected " + std::to_string(expected) + ", got " + std::to_string(value));
+}
+void rejected(const std::string& input, const std::string& message) {
+    try { (void)parse_dos(input); }
+    catch (const std::exception& e) {
+        const std::string diagnostic = e.what();
+        check(diagnostic.find("line ") != std::string::npos && diagnostic.find("column ") != std::string::npos,
+              message + ": no position in " + diagnostic);
+        return;
+    }
+    throw std::runtime_error(message + ": accepted");
+}
+double report_number(const std::string& report, const std::string& prefix) {
+    const auto offset = report.find(prefix);
+    check(offset != std::string::npos, "report field missing: " + prefix);
+    size_t read = 0;
+    const auto value = std::stod(report.substr(offset + prefix.size()), &read);
+    check(read != 0 && std::isfinite(value), "invalid report value: " + prefix);
+    return value;
+}
+}
+
+int main() {
+    try {
+        const auto& data = nasa_species();
+
+        // Mass-normalisation reference calculated independently from atomic weights
+        // 1.00794 and 15.9994 g/mol, for one kilogram of H2O elements.
+        const auto water = parse_dos("<Noion> P=.1,T=3000,[H]=2,[O]=1;");
+        near(water.elements[1], 111.01687012358397, 1e-8, "water H atoms per kg");
+        near(water.elements[2], 55.508435061791985, 1e-8, "water O atoms per kg");
+        near(water.pressure_MPa, 0.1, 0, "input pressure MPa");
+
+        // Percentages are by mass, not moles. Source-style EXAMPLE1 has a
+        // descending temperature axis and explicitly opts out of ions here.
+        const auto series = parse_dos("<Noion<Step> VAR=Gas properties, P=.01,T=4000,-500,3000,(20%CO2),(80%O2);");
+        near(series.elements[0], 4.54447335234438, 1e-8, "CO2/O2 C per kg");
+        near(series.elements[2], 59.090821775003896, 1e-8, "CO2/O2 O per kg");
+        check(series.axis == "T" && series.values == std::vector<double>({4000, 3500, 3000}), "descending input order");
+        int calls = 0;
+        CommandSolvers solvers{[&](const Request& request, const std::vector<Species>& species) {
+            ++calls;
+            return solve(request, species);
+        }, solve_hp};
+        const auto result = execute_dos(series, DosOptions{}, data, solvers);
+        check(calls == 3 && result.status == "complete" && result.points.size() == 3, "series calculation and count");
+        for (size_t i = 0; i < result.points.size(); ++i) {
+            const auto& point = result.points[i];
+            check(point.output && point.error.empty(), "expected successful node");
+            const auto& single = std::get<SingleSnapshot>(point.output->snapshot->result);
+            const auto& tp = *single.tp_result;
+            near(tp.temperature_K, series.values[i], 1e-9, "series T order");
+            near(tp.pressure_Pa, 10000, 1e-6, "MPa converted to Pa");
+            const Request direct{series.values[i], 10000, series.elements, result.options.candidates};
+            check(comparable(parse(point.output->text), parse(json(solve(direct, data)))), "DOS point differs from direct API");
+        }
+        const auto report = dos_report(result);
+        const auto json_result = parse(dos_json(result));
+        check(calls == 3, "rendering performed another solve");
+        check(json_result.object.at("points").array.size() == 3, "JSON point count");
+        check(json_result.object.at("points").array[1].object.at("status").text == "ok", "JSON node status");
+        near(report_number(report, "P, МПа = "), 0.01, 1e-12, "report pressure units");
+        near(report_number(report, "T, K = "), 4000, 1e-9, "report T");
+        const auto& first = std::get<SingleSnapshot>(result.points[0].output->snapshot->result).tp_result.value();
+        near(report_number(report, "H, кДж/кг = "), first.properties.enthalpy_J / 1000, 1e-6, "report enthalpy units");
+        near(report_number(report, "Объём идеального газа без объёма конденсированных фаз, м3/кг = "),
+             first.properties.ideal_gas_volume_m3, 1e-9, "report gas volume");
+        check(report.find("Cp замороженная") != std::string::npos && report.find("недоступно") != std::string::npos &&
+              report.find("Невязки элементов") != std::string::npos && report.find("не доказывает отсутствия сажи") != std::string::npos,
+              "report omissions/limitations");
+
+        // Controlled failure is injected once; other requested nodes still run.
+        calls = 0;
+        solvers.tp = [&](const Request& request, const std::vector<Species>& species) {
+            ++calls;
+            if (request.temperature_K == 3500) throw std::runtime_error("controlled middle failure");
+            return solve(request, species);
+        };
+        const auto partial = execute_dos(series, DosOptions{}, data, solvers);
+        const auto partial_json = parse(dos_json(partial));
+        check(calls == 3 && partial.status == "partial" && partial.points[1].error == "controlled middle failure", "partial result");
+        check(partial_json.object.at("points").array[1].object.at("status").text == "error" &&
+              partial_json.object.at("points").array[1].object.count("result") == 0 &&
+              dos_report(partial).find("controlled middle failure") != std::string::npos, "partial JSON/report");
+
+        const auto hp_job = parse_dos("<Noion> P=.1,I=-13400,[H]=2,[O]=1;");
+        DosOptions hp_options; hp_options.candidates = {"H2O"}; hp_options.t_min = 300; hp_options.t_max = 1000;
+        const auto hp = execute_dos(hp_job, hp_options, data);
+        check(hp.status == "complete" && hp.points[0].output, "HP job failed");
+        const auto& hp_single = std::get<SingleSnapshot>(hp.points[0].output->snapshot->result);
+        near(hp_single.hp_result->tp_result.temperature_K, 310.640096664, 1e-5, "HP unit conversion example");
+        near(hp_single.hp_result->target_enthalpy_J, -13400000, 1e-8, "kJ/kg to J on 1kg basis");
+        check(std::abs(hp_single.hp_result->enthalpy_residual_J) <= 0.1 &&
+              dos_report(hp).find("Невязка энтальпии") != std::string::npos, "HP residual and report");
+
+        const auto acid = parse_dos("<Noion>P=.1,T=3000,(70%HNO3),(30%N2O4);");
+        const double acid_mol = 700.0 / (1.00794 + 14.0067 + 3 * 15.9994);
+        const double n2o4_mol = 300.0 / (2 * 14.0067 + 4 * 15.9994);
+        near(acid.elements[1], acid_mol, 1e-8, "70/30 H by mass");
+        near(acid.elements[3], acid_mol + 2 * n2o4_mol, 1e-8, "70/30 N by mass");
+        const auto normalized = parse_dos("<Noion>P=.1,T=3000,(20%CO2),(20%O2);");
+        check(!normalized.warnings.empty() && normalized.percentage_sum == 40 &&
+              normalized.components[0].normalized_percent == 50 && normalized.components[1].normalized_percent == 50,
+              "normalization warning and fractions");
+
+        // All catalog provenance fields must survive the typed bridge and agree
+        // with the public JSON, including every individual temperature range.
+        const auto catalog = execute_command({"--catalog"}, data);
+        check(catalog.exit_code == 0 && catalog.snapshot.has_value(), "catalog snapshot unavailable");
+        const auto& entries = std::get<SpeciesCatalogResult>(catalog.snapshot->result).entries;
+        const auto catalog_json = parse(catalog.text).object.at("species").array;
+        check(entries.size() == catalog_json.size() && !entries.empty(), "catalog entry count");
+        for (size_t i = 0; i < entries.size(); ++i) {
+            const auto& e = entries[i]; const auto& j = catalog_json[i].object;
+            check(j.at("id").text == e.id && j.at("source").text == e.source &&
+                  e.source_url && j.at("source_url").text == *e.source_url &&
+                  e.revision && j.at("revision").text == *e.revision &&
+                  j.at("license").text == e.license && j.at("reference_state").text == e.reference_state &&
+                  j.at("units").object.at("enthalpy").text == e.units.enthalpy &&
+                  j.at("p0_Pa").number == e.p0_Pa, "catalog provenance mismatch");
+            const auto& ranges = j.at("intervals_K").array;
+            check(ranges.size() == e.intervals_K.size(), "catalog range count");
+            for (size_t k = 0; k < ranges.size(); ++k)
+                check(ranges[k].array[0].number == e.intervals_K[k][0] && ranges[k].array[1].number == e.intervals_K[k][1], "catalog range mismatch");
+        }
+        const auto failed_hp = execute_command({"--series-axis","hp-pressure","--series-start","101325","--series-end","110000",
+            "--series-count","2","--enthalpy-j","0","--t-min","2500","--t-max","3500",
+            "--species","H2=2","--species","O2=1","--candidates","H2,O2,H2O,C(gr)"}, data);
+        check(failed_hp.snapshot.has_value() && failed_hp.snapshot->status == "failed", "failed HP series missing snapshot");
+        const auto hp_warnings = parse(failed_hp.text).object.at("request").object.at("warnings").array;
+        check(!hp_warnings.empty() && hp_warnings.size() == failed_hp.snapshot->warnings.size(), "failed HP warnings lost");
+        for (size_t i = 0; i < hp_warnings.size(); ++i)
+            check(hp_warnings[i].text == failed_hp.snapshot->warnings[i], "HP warning mismatch");
+
+        for (const auto& bad : std::vector<std::string>{
+            "<Ion>P=.1,T=3000,[H]=2,[O]=1;", "P=.1,T=3000,[H]=2,[O]=1;",
+            "<Noion>P=.1,T=3000,[H]=2,[O]=1", "<Noion>P=.1,T=3000,[H]=2,[O]=1; garbage",
+            "<Noion><Noion>P=.1,T=3000,[H]=2,[O]=1;", "<Noion><PrP>P=.1,T=3000,[H]=2,[O]=1;",
+            "<Noion<List>P=.1,T=1000,1100,1250,[H]=2,[O]=1;",
+            "<Noion<Step>P=.1,T=1000,0,1200,[H]=2,[O]=1;",
+            "<Noion<Step>P=.1,T=1000,1,1256,[H]=2,[O]=1;",
+            "<Noion>P=.1,T=3000,(1e-300%H2),(1e300%O2);",
+            "<Noion>P=.1,T=3000,[H]=1e-300,[O]=1e300;",
+            "<Noion>P=.1,T=3000,[H]=2,(20%O2);",
+            "<Noion>P=.1,T=nan,[H]=2,[O]=1;"}) rejected(bad, "invalid DOS input");
+
+        check(decode_dos("ASCII", "utf8") == "ASCII", "UTF-8 decode");
+        try { (void)decode_dos(std::string("\xc0\x80", 2), "utf8"); throw std::runtime_error("overlong UTF-8 accepted"); }
+        catch (const std::runtime_error& e) { check(std::string(e.what()) != "overlong UTF-8 accepted", "invalid UTF-8 accepted"); }
+#ifdef _WIN32
+        check(decode_dos(std::string("\x8f\xe0\xa8\xa2\xa5\xe2", 6), "cp866") == "Привет", "CP866 decode");
+#endif
+        std::cout << "DOS parser, units, series, HP and reports: PASS\n";
+        return 0;
+    } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
+}
