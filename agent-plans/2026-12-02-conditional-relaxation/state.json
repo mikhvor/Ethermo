@@ -2,11 +2,11 @@
   "version": "v3",
   "schema_rev": 2,
   "plan": "2026-12-02-conditional-relaxation",
-  "status": "draft",
+  "status": "in_progress",
   "branch": "codex/2026-12-02-conditional-relaxation",
   "base_branch": "master",
   "created": "2026-12-02T00:35:40Z",
-  "updated": "2026-12-02T00:46:17Z",
+  "updated": "2026-12-02T00:47:28Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -329,7 +329,7 @@
     }
   },
   "metrics": {
-    "started_at": null,
+    "started_at": "2026-12-02T00:47:28Z",
     "completed_at": null,
     "fix_cycle_count": 0,
     "total_commits": 0,

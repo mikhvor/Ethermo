@@ -1,6 +1,6 @@
 # Чеклист: условная релаксация
 
-**Статус:** draft
+**Статус:** in_progress
 
 ## 0. Requirements (Delta)
 ### ADDED
