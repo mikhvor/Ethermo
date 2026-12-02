@@ -47,6 +47,9 @@ Task 03 verification range includes C2 commit `f5af916` because the fix was inte
 [2026-12-02 09:29] mc-plan: task-review 04-test-writer: pass (attempt 2, blockers 0, highs 0)
 [2026-12-02 09:29] mc-plan: verify-task 04-test-writer: pass (package-local; test_unit 0, build 0)
 [2026-12-02 09:30] mc-plan: task-complete 04-test-writer (398f1120, 600cc588)
+[2026-12-02 09:30] mc-plan: task-start 05-docs
+[2026-12-02 09:42] mc-plan: task-evidence 05-docs: completed
+[2026-12-02 09:44] mc-plan: task-review 05-docs: blocked (attempt 1, blockers 0, highs 0)
 
 ## Lessons Learned
 

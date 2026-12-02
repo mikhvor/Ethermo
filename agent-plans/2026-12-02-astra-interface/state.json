@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-astra-interface",
   "base_branch": "codex/release-0.1.0",
   "created": "2026-12-02T05:12:51Z",
-  "updated": "2026-12-02T09:30:15Z",
+  "updated": "2026-12-02T09:44:34Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -324,7 +324,7 @@
       "id": "05-docs",
       "file": "05-docs.md",
       "assignee": "docs",
-      "status": "pending",
+      "status": "in_progress",
       "priority": 5,
       "depends_on": [
         "04-test-writer"
@@ -336,28 +336,28 @@
         "role": "docs",
         "subagent_type": "docs",
         "readonly": false,
-        "status": "pending",
-        "summary": null,
+        "status": "completed",
+        "summary": "Self-Check docs commit fcd4ca2. README, CHANGELOG, guide, species-catalog and DOS-input updated; build and 18 CLI examples and local links exit 0. Two full tests 9/10 due to GUI foreground/focus failures; later executor run focus acquired but 9/10 native dialog did not close. Not claiming full test pass; investigate. Confidence documentation 8/10.",
         "fallback_approved_by_user": false,
         "approval_quote": null
       },
       "task_review": {
         "required": true,
-        "attempts": 0,
+        "attempts": 1,
         "max_attempts": 3,
-        "verdict": "pending",
+        "verdict": "blocked",
         "open_blocker_count": 0,
         "open_high_count": 0,
-        "summary": null,
-        "date": null,
+        "summary": "BLOCKED confidence 9/10 blockers 0 highs 0. Documentation semantics, DOS grammar, units, encodings, GUI and provenance/limitations consistent with code; required full suite not yet passed during 05 (three 9/10 GUI failures). GUI focus and native dialog reasons tracked separately. Evidence screenshot files currently untracked and must be explicitly committed with plan.",
+        "date": "2026-12-02T09:44:34Z",
         "subagent_evidence": {
           "required": true,
           "mode": "subagent",
           "role": "task-reviewer",
-          "subagent_type": "task-reviewer",
           "readonly": true,
-          "status": "pending",
-          "summary": null,
+          "subagent_type": "task-reviewer",
+          "status": "completed",
+          "summary": "BLOCKED confidence 9/10 blockers 0 highs 0. Documentation semantics, DOS grammar, units, encodings, GUI and provenance/limitations consistent with code; required full suite not yet passed during 05 (three 9/10 GUI failures). GUI focus and native dialog reasons tracked separately. Evidence screenshot files currently untracked and must be explicitly committed with plan.",
           "fallback_approved_by_user": false,
           "approval_quote": null
         }
@@ -366,7 +366,8 @@
         "status": "pending",
         "date": null
       },
-      "updated": null
+      "updated": "2026-12-02T09:44:34Z",
+      "base_commit": "3364af9c1c2752a84a66292e6923b662f0a2528d"
     },
     {
       "id": "C1-01-test-writer",

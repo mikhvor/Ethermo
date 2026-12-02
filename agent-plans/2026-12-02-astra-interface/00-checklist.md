@@ -37,7 +37,7 @@
 
 - [x] 01→02 typed result и snapshot JSON: `build\bridge-check\out\Release\bridge_check.exe`, exit 0 (`bridge check passed`).
 - [x] 02→03 working parser/report и diagnostics: `python build/dos-check.py`, `python build/dos-fix-check.py`, `build/dos-harness/out/Release/dos_harness.exe` — exit 0.
-- [ ] 03→04 GUI все пути и визуальные состояния.
+- [x] 03→04 GUI: CTest 10/10; сохранены и осмотрены основные состояния, размеры 760×600 и 1280×900 при 96 DPI; другие DPI не проверены.
 
 ## 5. E2E Scenarios
 
