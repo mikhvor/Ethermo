@@ -25,8 +25,10 @@
     {"N2O",0,0,1,2,0,false,nullptr}};
   require(materials_obj.type=='o'&&materials_obj.object.size()==2&&materials_obj.object.at("kind").type=='s'&&materials_obj.object.at("materials").type=='a',"materials root schema");
   const auto& all_materials=materials_obj.object.at("materials").array;require(all_materials.size()==expected_materials.size()+1,"materials count");
+  std::vector<std::string> seen_material_ids;
   for(const auto& item:all_materials){require(item.type=='o'&&item.object.size()==7,"material exact keys");const auto& m=item.object;
     for(auto key:{"id","atoms_or_mixture","enthalpy_kJ_kg","phase","enthalpy_phase","source","license"})require(m.count(key)==1,"material key missing");
+    require(m.at("id").type=='s'&&std::find(seen_material_ids.begin(),seen_material_ids.end(),m.at("id").text)==seen_material_ids.end(),"duplicate material ID");seen_material_ids.push_back(m.at("id").text);
     require(m.at("id").type=='s'&&m.at("phase").type=='s'&&m.at("phase").text=="unknown"&&m.at("license").type=='s'&&m.at("license").text=="unknown"&&m.at("source").type=='s',"material strings");
     const auto& composition=m.at("atoms_or_mixture");require(composition.type=='o'&&composition.object.size()==2&&composition.object.at("kind").type=='s',"material composition schema");
     if(m.at("id").text=="HNO3_70_N2O4_30"){
@@ -41,6 +43,8 @@
     else require(m.at("enthalpy_kJ_kg").type=='n'&&m.at("enthalpy_phase").type=='n',"missing enthalpy fabricated");
   }
 
+  for(const auto& expected:expected_materials)require(std::find(seen_material_ids.begin(),seen_material_ids.end(),expected.id)!=seen_material_ids.end(),"missing material ID");
+  require(std::find(seen_material_ids.begin(),seen_material_ids.end(),"HNO3_70_N2O4_30")!=seen_material_ids.end(),"missing mixture ID");
   const auto catpath=std::filesystem::temp_directory_path()/(L"ethermo-\u0442\u0435\u0441\u0442-\U0001F9EA-"+std::to_wstring(GetCurrentProcessId())+L".nasa");
   const std::string fixture="ETHERMO_NASA9 1\nspecies=TEST_H2\nphase=gas\nneutral=true\ncharge=0\natoms=C:0,H:2,O:0,N:0\np0_pa=100000\nsource=\xD0\x9F\xD1\x80\xD0\xB8\xD0\xBC\xD0\xB5\xD1\x80 \"\xD1\x81\xD0\xBB\xD0\xBE\xD0\xB2\xD0\xBE\" \\ \xD0\xBA\xD0\xB0\xD1\x82\xD0\xB0\xD0\xBB\xD0\xBE\xD0\xB3\nlicense=unknown\nreference_state=unknown\ninterval=200,6000,0,0,3.5,0,0,0,0,0,0\nend\n";
   {std::ofstream file(catpath,std::ios::binary);file<<fixture;require(bool(file),"write Unicode fixture");}
