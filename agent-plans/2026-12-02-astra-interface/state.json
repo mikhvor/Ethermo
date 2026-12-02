@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-astra-interface",
   "base_branch": "codex/release-0.1.0",
   "created": "2026-12-02T05:12:51Z",
-  "updated": "2026-12-02T14:46:35Z",
+  "updated": "2026-12-02T14:47:38Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -723,7 +723,7 @@
     "verification": {
       "status": "incomplete",
       "commit": null,
-      "date": "2026-12-02T11:38:29Z",
+      "date": "2026-12-02T14:47:38Z",
       "passed_scenarios": 0,
       "failed_scenarios": 0,
       "confidence": 8,
@@ -734,7 +734,7 @@
         "role": "qa-engineer",
         "subagent_type": "qa-engineer",
         "status": "completed",
-        "summary": "INCOMPLETE confidence 8/10. Current product HEAD 3d0a225: C4-01/C4-02 completed; full CTest 11/11 including GUI, safety tests and Unicode regression pass; 3/3 instrumented GUI diagnostic runs passed without reproducing historic native dialog did not close. Root cause remains unknown; foreground denial separate. Flaky Test Protocol does not permit PASS from successful repeats without a known cause. Need identify dialog stage/state and root cause, fix if necessary, then repeat Verification Gate. Other DPI and actual disk-full remain unverified.",
+        "summary": "INCOMPLETE confidence 8/10. HEAD e6ca328; all plan tasks done and validator 0/0. User-run full verification 12/12 incl GUI and build exit 0. C5 diagnostics and three negative controls inspected. Historical native dialog did not close not reproduced, root cause unknown; simulated loss of VK_RETURN proves possible mechanism only. Earlier foreground refusal is separate and documented. Flaky Test Protocol requires known cause or proven pre-existing classification before VG PASS; no user exception for QA. Need direct historical evidence or observed diagnostic failure and root-cause analysis; 96 DPI only and disk-full not verified.",
         "fallback_approved_by_user": false,
         "approval_quote": null
       }
@@ -794,7 +794,7 @@
     "completed_at": null,
     "fix_cycle_count": 5,
     "total_commits": 0,
-    "verification_attempts": 2,
+    "verification_attempts": 3,
     "review_attempts": 0,
     "fix_cycle_overrides": [
       {

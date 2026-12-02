@@ -82,6 +82,7 @@ Task 03 verification range includes C2 commit `f5af916` because the fix was inte
 [2026-12-02 14:30] mc-plan: verify-task C5-01-test-writer: fail (package-local; test_unit 8)
 [2026-12-02 14:45] mc-plan: verify-task C5-01-test-writer: pass (package-local; test_unit 0, build 0)
 [2026-12-02 14:46] mc-plan: task-complete C5-01-test-writer (4df01724)
+[2026-12-02 14:47] mc-plan: verification gate incomplete
 
 ## Незакрытый риск проверки GUI
 
