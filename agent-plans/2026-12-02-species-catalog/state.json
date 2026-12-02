@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-species-catalog",
   "base_branch": "master",
   "created": "2026-12-02T03:06:41Z",
-  "updated": "2026-12-02T03:32:29Z",
+  "updated": "2026-12-02T03:32:46Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -71,10 +71,14 @@
       "id": "01-dev-app",
       "file": "01-dev-app.md",
       "assignee": "dev-app",
-      "status": "in_progress",
+      "status": "done",
       "priority": 1,
       "depends_on": [],
-      "commits": [],
+      "commits": [
+        "4c088d6fb8d5a5fdbbef10b94abaf50e1f016d35",
+        "372a259087a56ef3ae3e80855419945e544aa2e3",
+        "9fe40f43ec07ccb0c687bbdee7302bc4ecf6743a"
+      ],
       "execution_evidence": {
         "required": true,
         "mode": "subagent",
@@ -108,10 +112,21 @@
         }
       },
       "verification": {
-        "status": "pending",
-        "date": null
+        "status": "pass",
+        "date": "2026-12-02T03:32:35Z",
+        "commit_range": "6228799facc0351a42fbe6ab050773c52f19f124..3f39a4a5aade9431d2c9703194e5717d235470e4",
+        "profile": "package-local",
+        "checks": [
+          "test_unit: exit 0",
+          "build: exit 0",
+          "typecheck: N/A (not configured)",
+          "lint: N/A (not configured)"
+        ],
+        "deferred": [],
+        "failed_check": null,
+        "error": null
       },
-      "updated": "2026-12-02T03:32:29Z",
+      "updated": "2026-12-02T03:32:46Z",
       "base_commit": "6228799facc0351a42fbe6ab050773c52f19f124"
     },
     {
