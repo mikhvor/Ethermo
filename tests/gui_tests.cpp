@@ -15,6 +15,8 @@
 #include <iomanip>
 #include <locale>
 #include "json_test.hpp"
+#include "test_sandbox.hpp"
+TestSandbox* gui_sandbox=nullptr;
 struct WindowSearch { DWORD pid; HWND window; };
 BOOL CALLBACK enumerate(HWND w,LPARAM p) { auto& s=*reinterpret_cast<WindowSearch*>(p); DWORD pid=0; GetWindowThreadProcessId(w,&pid); wchar_t cls[64]{}; GetClassNameW(w,cls,64); if(pid==s.pid && std::wstring(cls)==L"EthermoWindow") { s.window=w; return FALSE; } return TRUE; }
 BOOL CALLBACK collect_labels(HWND w,LPARAM p) { wchar_t cls[32]{}; GetClassNameW(w,cls,32); if(std::wstring(cls)==L"Static") { LRESULT n=SendMessageW(w,WM_GETTEXTLENGTH,0,0); std::wstring text(static_cast<size_t>(n)+1,L'\0'); SendMessageW(w,WM_GETTEXT,n+1,reinterpret_cast<LPARAM>(text.data())); text.resize(static_cast<size_t>(n)); *reinterpret_cast<std::wstring*>(p)+=text+L"\n"; } return TRUE; }
@@ -24,6 +26,9 @@ void set_control(HWND w,int id,const wchar_t* text){HWND c=GetDlgItem(w,id); req
 #include "tx_grid_capture.hpp"
 int wmain(int argc,wchar_t** argv) {
  if(argc!=3) return 1;
+ TestSandbox sandbox;
+ gui_sandbox=&sandbox;
+ if (std::getenv("ETHERMO_KEEP_TEST_EVIDENCE")) sandbox.keep_evidence();
  PROCESS_INFORMATION pi{}; STARTUPINFOW si{}; si.cb=sizeof(si); std::wstring cmd=L"\""+std::wstring(argv[1])+L"\"";
  if(!CreateProcessW(nullptr,cmd.data(),nullptr,nullptr,FALSE,0,nullptr,nullptr,&si,&pi)) return 1;
  HWND win=nullptr; int result=1;
@@ -81,10 +86,12 @@ int wmain(int argc,wchar_t** argv) {
     require(comparable(fuel_json.object.at(key),fuel_reference.object.at(key)),"fuel GUI/CLI calculated result differs");
   auto altered=fuel_json.object.at("tp_result");altered.object.at("properties").object.at("entropy_J_per_K").number+=1;
   require(!comparable(altered,fuel_reference.object.at("tp_result")),"fuel JSON comparison negative control failed");
-  const auto fuel_path=std::filesystem::temp_directory_path()/(L"ethermo-fuel-\u0442\u0435\u0441\u0442-"+std::to_wstring(GetCurrentProcessId())+L".json");
+  const auto fuel_dir=gui_sandbox->path()/L"fuel-save";gui_sandbox->create_directory(fuel_dir);
+  const auto fuel_path=fuel_dir/(L"ethermo-fuel-\u0442\u0435\u0441\u0442-"+std::to_wstring(GetCurrentProcessId())+L".json");
   PostMessageW(GetDlgItem(win,2112),BM_CLICK,0,0);HWND fuel_dialog=await_dialog(pi.dwProcessId);set_dialog_filename(fuel_dialog,fuel_path.wstring());
   PostMessageW(fuel_dialog,WM_COMMAND,IDOK,0);await_dialog_closed(fuel_dialog);
   await_control_text(win,2115,L"\u0420\u0435\u0437\u0443\u043b\u044c\u0442\u0430\u0442 \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d (UTF-8)");
+  gui_sandbox->track_created_file(fuel_path);
   std::ifstream saved_fuel(fuel_path,std::ios::binary); const std::string fuel_bytes((std::istreambuf_iterator<char>(saved_fuel)),{}); require(comparable(parse(fuel_bytes),fuel_json),"saved fuel JSON differs"); saved_fuel.close();std::filesystem::remove(fuel_path);
   SendMessageW(GetDlgItem(win,2113),BM_CLICK,0,0);require(read_control(win,2114)==fuel_report,"fuel text/JSON switching changed report");
   std::cerr << "GUI E2E: formula state\n";
@@ -141,10 +148,13 @@ int wmain(int argc,wchar_t** argv) {
   SendMessageW(GetDlgItem(win,2215),BM_CLICK,0,0);
   set_control(win,2209,L"H2,O2,H,O,OH,H2O");
   // Exercise actual file dialogs, Unicode paths, and explicit input encodings.
-  const auto dir=std::filesystem::temp_directory_path();
+  const auto dir=gui_sandbox->path();
   const auto stem=L"ethermo-dos-\u0442\u0435\u0441\u0442-"+std::to_wstring(GetCurrentProcessId());
   const auto utf8_path=dir/(stem+L"-utf8.dat"), cp866_path=dir/(stem+L"-cp866.dat");
-  const auto text_path=dir/(stem+L"-report.txt"), json_path=dir/(stem+L"-report.json"), locked_path=dir/(stem+L"-locked.txt");
+  const auto text_dir=dir/L"text-save",json_dir=dir/L"json-save";
+  gui_sandbox->create_directory(text_dir);gui_sandbox->create_directory(json_dir);
+  const auto text_path=text_dir/(stem+L"-report.txt"), json_path=json_dir/(stem+L"-report.json"), locked_path=dir/(stem+L"-locked.txt");
+  for(const auto& path:{utf8_path,cp866_path,locked_path}) gui_sandbox->reserve_file(path);
   auto write_file=[](const std::filesystem::path& path,const std::string& value){std::ofstream f(path,std::ios::binary);f.write(value.data(),static_cast<std::streamsize>(value.size()));require(bool(f),"fixture write failed");};
   auto read_file=[](const std::filesystem::path& path){std::ifstream f(path,std::ios::binary);return std::string(std::istreambuf_iterator<char>(f),{});};
   write_file(utf8_path,"<Noion> VAR=\xD0\xA2\xD0\xB5\xD1\x81\xD1\x82, P=.1,T=3000,[H]=2,[O]=1;");
@@ -180,9 +190,11 @@ int wmain(int argc,wchar_t** argv) {
     await_dialog_closed(dlg);
   };
   save_fixture(json_path,false);await_control_text(win,2217,L"\u0420\u0435\u0437\u0443\u043b\u044c\u0442\u0430\u0442 \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d (UTF-8)");
+  gui_sandbox->track_created_file(json_path);
   require(read_file(json_path)==diagnostic_utf8(exact_json),"JSON saved bytes differ from displayed output");
   SendMessageW(GetDlgItem(win,2215),BM_CLICK,0,0);const auto readable_report=read_control(win,2216);
   save_fixture(text_path,false);await_control_text(win,2217,L"\u0420\u0435\u0437\u0443\u043b\u044c\u0442\u0430\u0442 \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d (UTF-8)");
+  gui_sandbox->track_created_file(text_path);
   std::wstring report_lf;for(size_t i=0;i<readable_report.size();++i){if(readable_report[i]==L'\r' && i+1<readable_report.size() && readable_report[i+1]==L'\n')continue;report_lf+=readable_report[i];}
   require(read_file(text_path)==diagnostic_utf8(report_lf),"UTF-8 saved bytes differ from complete displayed report");
   write_file(locked_path,"original report");HANDLE lock=CreateFileW(locked_path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,0,nullptr);

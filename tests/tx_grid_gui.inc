@@ -101,11 +101,12 @@
   require(max_gui==std::wstring(max_cli.begin(),max_cli.end()),"1024-node grid GUI/CLI mismatch or truncation");require(parse(max_cli).object.at("points").array.size()==1024,"max grid count");
   std::cout<<"1024-node GUI wall ms="<<std::chrono::duration_cast<std::chrono::milliseconds>(after-before).count()<<" bytes="<<max_cli.size()<<"\n";
   // Drive the real Unicode Windows Save dialog; verify full bytes and overwrite confirmation.
-  const auto native_path=std::filesystem::temp_directory_path()/(L"ethermo-grid-\u0442\u0435\u0441\u0442-"+std::to_wstring(GetCurrentProcessId())+L".json");
-  std::filesystem::remove(native_path);
+  const auto grid_save_dir=gui_sandbox->path()/L"grid-save";gui_sandbox->create_directory(grid_save_dir);
+  const auto native_path=grid_save_dir/(L"ethermo-grid-\u0442\u0435\u0441\u0442-"+std::to_wstring(GetCurrentProcessId())+L".json");
   auto read_saved=[&]{std::ifstream in(native_path,std::ios::binary);return std::string(std::istreambuf_iterator<char>(in),{});};
   PostMessageW(GetDlgItem(win,1033),BM_CLICK,0,0);HWND dlg=await_dialog(pi.dwProcessId);set_dialog_filename(dlg,native_path.wstring());
   PostMessageW(dlg,WM_COMMAND,IDOK,0);await_dialog_closed(dlg);await_detail_contains(win,L"JSON \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d","initial save");
+  gui_sandbox->track_created_file(native_path);
   require(read_saved()==max_cli,"native UTF8 save differs from command payload");
   {std::ofstream stale(native_path,std::ios::binary|std::ios::trunc);stale<<"stale";}
   set_control(win,1034,L"pending overwrite");
@@ -141,14 +142,27 @@
   SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);require(read_control(win,1005).find(L"\"tp_result\"")!=std::wstring::npos,"HP not restored after grid");
   SendMessageW(GetDlgItem(win,1007),BM_SETCHECK,BST_UNCHECKED,0);set_control(win,1001,L"2500");set_control(win,1002,L"100000");set_control(win,1023,L"0.1");set_control(win,1024,L"H2=0.9\r\nH=0.2");set_control(win,1025,L"H2=1\r\nH=1");set_control(win,1026,L"2");set_control(win,1027,L"");SendMessageW(GetDlgItem(win,1022),CB_SETCURSEL,1,0);
   SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);require(read_control(win,1005).find(L"\"trajectory\"")!=std::wstring::npos,"relaxation not restored after grid");SendMessageW(GetDlgItem(win,1022),CB_SETCURSEL,0,0);
-  const auto error_path=std::filesystem::temp_directory_path()/(L"ethermo-grid-stderr-"+std::to_wstring(GetCurrentProcessId())+L".txt");
+  const auto error_path=gui_sandbox->path()/(L"ethermo-grid-stderr-"+std::to_wstring(GetCurrentProcessId())+L".txt");
+  gui_sandbox->reserve_file(error_path);
   for(const wchar_t* overflowing:{L"--map-count 18446744073709551616",L"--grid-t-count 18446744073709551616"}) {
     std::wstring args=L"--binary-grid --map-a 0,2,0,0 --map-b 0,2,0,0 --map-x-start 0 --map-x-end 1 --grid-t-start 300 --grid-t-end 350 --pressure-pa 100000 --phase-threshold-mol 0 --candidates H2 ";
     args+=std::wstring(overflowing).find(L"--map-count")==0?L"--grid-t-count 2 ":L"--map-count 2 ";args+=overflowing;
-    auto command=L"\"\""+std::wstring(argv[2])+L"\" "+args+L" 2>\""+error_path.wstring()+L"\"\"";
-    FILE* process=_wpopen(command.c_str(),L"r");require(process!=nullptr,"overflow CLI launch");std::string stdout_text;while(fgets(buf,sizeof buf,process))stdout_text+=buf;const int code=_pclose(process);
+    SECURITY_ATTRIBUTES security{sizeof(SECURITY_ATTRIBUTES),nullptr,TRUE};
+    HANDLE read_pipe=nullptr,write_pipe=nullptr;
+    require(CreatePipe(&read_pipe,&write_pipe,&security,0)!=0,"overflow stdout pipe");
+    require(SetHandleInformation(read_pipe,HANDLE_FLAG_INHERIT,0)!=0,"overflow stdout inherit");
+    HANDLE error_file=CreateFileW(error_path.c_str(),GENERIC_WRITE,FILE_SHARE_READ,&security,TRUNCATE_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+    require(error_file!=INVALID_HANDLE_VALUE,"overflow stderr file");
+    STARTUPINFOW cli_si{};cli_si.cb=sizeof(cli_si);cli_si.dwFlags=STARTF_USESTDHANDLES;cli_si.hStdOutput=write_pipe;cli_si.hStdError=error_file;cli_si.hStdInput=GetStdHandle(STD_INPUT_HANDLE);
+    PROCESS_INFORMATION cli_pi{};std::wstring command=L"\""+std::wstring(argv[2])+L"\" "+args;
+    const BOOL started=CreateProcessW(nullptr,command.data(),nullptr,nullptr,TRUE,CREATE_NO_WINDOW,nullptr,nullptr,&cli_si,&cli_pi);
+    CloseHandle(write_pipe);CloseHandle(error_file);require(started!=0,"overflow CLI launch");
+    std::string stdout_text;DWORD received=0;char read_buffer[1024];
+    while(ReadFile(read_pipe,read_buffer,sizeof(read_buffer),&received,nullptr)&&received) stdout_text.append(read_buffer,received);
+    CloseHandle(read_pipe);require(WaitForSingleObject(cli_pi.hProcess,10000)==WAIT_OBJECT_0,"overflow CLI timeout");
+    DWORD code=99;GetExitCodeProcess(cli_pi.hProcess,&code);CloseHandle(cli_pi.hThread);CloseHandle(cli_pi.hProcess);
     std::ifstream err(error_path,std::ios::binary);const std::string stderr_text(std::istreambuf_iterator<char>(err),{});
-    require(code==2&&stdout_text.empty()&&stderr_text.find("Error: Invalid grid count")!=std::string::npos,"overflow CLI must fail with specific stderr and no JSON");err.close();std::filesystem::remove(error_path);
+    require(code==2&&stdout_text.empty()&&stderr_text.find("Error: Invalid grid count")!=std::string::npos,"overflow CLI must fail with specific stderr and no JSON");err.close();
   }
   const wchar_t* bad_grid[]={L" --temperature 300",L" --binary-map",L" --transport strict",L" --relax",L" --species H2=1",L" --element H=1",L" --mass H2=1",L" --enthalpy-j 0",L" --series-axis tp-temperature",L" --grid-t-count 3"};
   for(auto extra:bad_grid)require(grid_cli(grid_base+L" --grid-t-start 300 --grid-t-end 350 --grid-t-count 2"+extra,2).empty(),"invalid grid produced JSON");

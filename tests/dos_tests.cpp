@@ -1,6 +1,7 @@
 #include "dos_parser.hpp"
 #include "dos_report.hpp"
 #include "json_test.hpp"
+#include "test_sandbox.hpp"
 
 #include <cmath>
 #include <functional>
@@ -177,7 +178,9 @@ int main() {
 
         // Synthetic user records: compare the report with the actual captured
         // provenance rather than a duplicated hash or inferred source.
-        const auto path=std::filesystem::temp_directory_path()/"ethermo_c3_import_fixture.txt";
+        TestSandbox sandbox;
+        const auto path=sandbox.path()/"ethermo_c3_import_fixture.txt";
+        sandbox.reserve_file(path);
         { std::ofstream f(path,std::ios::binary); f<<"ETHERMO_NASA9 1\n";
           for(const auto& id:{"TEST_H2","UNUSED_H2"}) f<<"species="<<id<<"\nphase=gas\nneutral=true\ncharge=0\natoms=C:0,H:2,O:0,N:0\np0_pa=100000\nsource=synthetic fixture only\nlicense=unknown\nreference_state=unknown\ninterval=200,1000,0,0,3.5,0,0,0,0,0,0\nend\n"; }
         const auto imported=import_catalog(path);

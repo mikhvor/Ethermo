@@ -2,8 +2,14 @@
   for(int id=1035;id<=1039;++id) require(GetDlgItem(win,id)!=nullptr,"catalog GUI control missing");
   auto cap_catalog=[&](const wchar_t* name, HWND target=nullptr) {
     grid_screenshot(target?target:win,name);
-    std::filesystem::create_directories(L"../visual-evidence/species-catalog");
-    std::filesystem::copy_file(std::filesystem::path(L"../visual-evidence/tx-grid")/name,std::filesystem::path(L"../visual-evidence/species-catalog")/name,std::filesystem::copy_options::overwrite_existing);
+    const auto evidence=gui_sandbox->path()/L"visual-evidence";
+    const auto catalog_dir=evidence/L"species-catalog";
+    static bool catalog_dir_created=false;
+    if(!catalog_dir_created) { gui_sandbox->create_directory(catalog_dir); catalog_dir_created=true; }
+    const auto image_path=catalog_dir/name;
+    static std::set<std::filesystem::path> owned_catalog_images;
+    if(owned_catalog_images.insert(image_path).second) gui_sandbox->reserve_file(image_path);
+    std::filesystem::copy_file(evidence/L"tx-grid"/name,image_path,std::filesystem::copy_options::overwrite_existing);
   };
   SendMessageW(GetDlgItem(win,1013),CB_SETCURSEL,0,0);
   SendMessageW(win,WM_COMMAND,MAKEWPARAM(1013,CBN_SELCHANGE),reinterpret_cast<LPARAM>(GetDlgItem(win,1013)));
@@ -45,7 +51,8 @@
 
   for(const auto& expected:expected_materials)require(std::find(seen_material_ids.begin(),seen_material_ids.end(),expected.id)!=seen_material_ids.end(),"missing material ID");
   require(std::find(seen_material_ids.begin(),seen_material_ids.end(),"HNO3_70_N2O4_30")!=seen_material_ids.end(),"missing mixture ID");
-  const auto catpath=std::filesystem::temp_directory_path()/(L"ethermo-\u0442\u0435\u0441\u0442-\U0001F9EA-"+std::to_wstring(GetCurrentProcessId())+L".nasa");
+  const auto catpath=gui_sandbox->path()/(L"ethermo-\u0442\u0435\u0441\u0442-\U0001F9EA-"+std::to_wstring(GetCurrentProcessId())+L".nasa");
+  gui_sandbox->reserve_file(catpath);
   const std::string fixture="ETHERMO_NASA9 1\nspecies=TEST_H2\nphase=gas\nneutral=true\ncharge=0\natoms=C:0,H:2,O:0,N:0\np0_pa=100000\nsource=\xD0\x9F\xD1\x80\xD0\xB8\xD0\xBC\xD0\xB5\xD1\x80 \"\xD1\x81\xD0\xBB\xD0\xBE\xD0\xB2\xD0\xBE\" \\ \xD0\xBA\xD0\xB0\xD1\x82\xD0\xB0\xD0\xBB\xD0\xBE\xD0\xB3\nlicense=unknown\nreference_state=unknown\ninterval=200,6000,0,0,3.5,0,0,0,0,0,0\nend\n";
   {std::ofstream file(catpath,std::ios::binary);file<<fixture;require(bool(file),"write Unicode fixture");}
   // Navigate the catalog controls via the real dialog keyboard route.
@@ -60,8 +67,9 @@
   SendMessageW(GetDlgItem(win,1039),BM_SETCHECK,BST_CHECKED,0);SendMessageW(GetDlgItem(win,1035),BM_CLICK,0,0);
   auto preview=read_control(win,1005);require(preview.find(L"TEST_H2")!=std::wstring::npos&&preview.find(L"user_supplied_unverified")!=std::wstring::npos&&preview.find(L"unknown")!=std::wstring::npos,"Unicode preview missing provenance");cap_catalog(L"unicode-preview.bmp");
   // Actual CreateProcessW with redirected UTF-8 output, not ACP conversion.
-  const auto outputpath=std::filesystem::temp_directory_path()/(L"ethermo-cat-out-"+std::to_wstring(GetCurrentProcessId())+L".json");
-  SECURITY_ATTRIBUTES inherit{sizeof(SECURITY_ATTRIBUTES),nullptr,TRUE};HANDLE output=CreateFileW(outputpath.c_str(),GENERIC_WRITE,FILE_SHARE_READ,&inherit,CREATE_ALWAYS,FILE_ATTRIBUTE_NORMAL,nullptr);require(output!=INVALID_HANDLE_VALUE,"create CLI capture");
+  const auto outputpath=gui_sandbox->path()/(L"ethermo-cat-out-"+std::to_wstring(GetCurrentProcessId())+L".json");
+  gui_sandbox->reserve_file(outputpath);
+  SECURITY_ATTRIBUTES inherit{sizeof(SECURITY_ATTRIBUTES),nullptr,TRUE};HANDLE output=CreateFileW(outputpath.c_str(),GENERIC_WRITE,FILE_SHARE_READ,&inherit,TRUNCATE_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);require(output!=INVALID_HANDLE_VALUE,"create CLI capture");
   STARTUPINFOW cli_si{};cli_si.cb=sizeof(cli_si);cli_si.dwFlags=STARTF_USESTDHANDLES;cli_si.hStdOutput=output;cli_si.hStdError=output;cli_si.hStdInput=GetStdHandle(STD_INPUT_HANDLE);PROCESS_INFORMATION cli_pi{};
   std::wstring widecmd=L"\""+std::wstring(argv[2])+L"\" --catalog --thermo-file \""+catpath.wstring()+L"\"";
   BOOL started=CreateProcessW(nullptr,widecmd.data(),nullptr,nullptr,TRUE,CREATE_NO_WINDOW,nullptr,nullptr,&cli_si,&cli_pi);CloseHandle(output);require(started!=0,"Unicode CreateProcessW failed");require(WaitForSingleObject(cli_pi.hProcess,10000)==WAIT_OBJECT_0,"Unicode CLI timeout");DWORD cli_code=99;GetExitCodeProcess(cli_pi.hProcess,&cli_code);CloseHandle(cli_pi.hThread);CloseHandle(cli_pi.hProcess);require(cli_code==0,"Unicode CLI preview failed");

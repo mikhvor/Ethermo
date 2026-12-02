@@ -3,10 +3,18 @@
 #include <fstream>
 #include <chrono>
 #include <sstream>
+#include <set>
 
 // Capture the actual application window, including its child plot and controls.
 void grid_screenshot(HWND window,const wchar_t* name) {
-  std::filesystem::create_directories(L"../visual-evidence/tx-grid");
+  const auto evidence=gui_sandbox->path()/L"visual-evidence";
+  const auto folder=evidence/L"tx-grid";
+  static bool directories_created=false;
+  if (!directories_created) {
+    gui_sandbox->create_directory(evidence);
+    gui_sandbox->create_directory(folder);
+    directories_created=true;
+  }
   RECT r{}; require(GetWindowRect(window,&r)!=0,"screenshot window rectangle");
   const int width=r.right-r.left,height=r.bottom-r.top;
   require(width>0&&height>0,"screenshot dimensions");
@@ -22,7 +30,10 @@ void grid_screenshot(HWND window,const wchar_t* name) {
   std::vector<unsigned char> bits(static_cast<size_t>(width)*height*4);
   require(GetDIBits(mem,bitmap,0,height,bits.data(),&info,DIB_RGB_COLORS)==height,"GetDIBits failed");
   BITMAPFILEHEADER head{}; head.bfType=0x4d42;head.bfOffBits=sizeof(head)+sizeof(info.bmiHeader);head.bfSize=head.bfOffBits+static_cast<DWORD>(bits.size());
-  std::ofstream out(std::filesystem::path(L"../visual-evidence/tx-grid")/name,std::ios::binary);
+  const auto image_path=folder/name;
+  static std::set<std::filesystem::path> owned_images;
+  if (owned_images.insert(image_path).second) gui_sandbox->reserve_file(image_path);
+  std::ofstream out(image_path,std::ios::binary);
   out.write(reinterpret_cast<const char*>(&head),sizeof(head));out.write(reinterpret_cast<const char*>(&info.bmiHeader),sizeof(info.bmiHeader));out.write(reinterpret_cast<const char*>(bits.data()),static_cast<std::streamsize>(bits.size()));
   require(bool(out),"screenshot write failed");
   DeleteObject(bitmap);DeleteDC(mem);ReleaseDC(nullptr,desktop);
