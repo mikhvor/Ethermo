@@ -44,6 +44,7 @@
 [2026-12-02 00:30] mc-plan: verification gate pass (788d2acb)
 [2026-12-02 00:30] mc-plan: review gate pass
 [2026-12-02 00:31] mc-plan: close 2026-12-02-gas-transport
+[2026-12-02 00:33] mc-plan: spec_merge gate pass
 
 ## Deviations
 

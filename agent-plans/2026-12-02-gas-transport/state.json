@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-gas-transport",
   "base_branch": "master",
   "created": "2026-12-01T23:16:44Z",
-  "updated": "2026-12-02T00:31:17Z",
+  "updated": "2026-12-02T00:33:13Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -475,8 +475,10 @@
       }
     },
     "spec_merge": {
-      "status": "pending",
-      "date": null
+      "status": "pass",
+      "date": "2026-12-02T00:33:13Z",
+      "confidence": 9,
+      "notes": "Canonical docs/specs/tp-equilibrium/spec.md updated as built at fdf46ef; independent delta audit 9/10; sources, directed estimated attempts, range gap limitation and scientific scope documented; no affected design specs."
     },
     "proposal_archive": {
       "status": "not_applicable",
