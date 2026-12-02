@@ -54,3 +54,10 @@
 {"event":"subagentStart","ts":"2026-12-02T04:21:34.084Z","subagent_type":"strict-plan-reviewer","subagent_id":"01a234fc-7ea7-7733-b51d-366ff9b18512","model":"gpt-6.1-terra","status":null,"prompt_head":null}
 {"event":"subagentStop","ts":"2026-12-02T04:22:33.603Z","subagent_type":"strict-plan-reviewer","subagent_id":"01a234fc-7ea7-7733-b51d-366ff9b18512","model":"gpt-6.1-terra","status":"completed","prompt_head":null}
 {"event":"subagentStop","ts":"2026-12-02T04:22:49.367Z","subagent_type":"strict-plan-reviewer","subagent_id":"01a234fc-7ea7-7733-b51d-366ff9b18512","model":"gpt-6.1-terra","status":"completed","prompt_head":null}
+{"event":"subagentStop","ts":"2026-12-02T04:23:36.697Z","subagent_type":"governor-orchestrator","subagent_id":"01a234fb-9261-7ac0-bb91-742443ddf717","model":"gpt-6.1-terra","status":"completed","prompt_head":null}
+{"event":"subagentStop","ts":"2026-12-02T04:26:10.036Z","subagent_type":"dev-app","subagent_id":"01a234c3-8f65-7730-898b-26b8114dd3aa","model":"gpt-6.1-terra","status":"completed","prompt_head":null}
+{"event":"subagentStop","ts":"2026-12-02T04:26:58.267Z","subagent_type":"task-reviewer","subagent_id":"01a234cb-ff49-75b0-a857-e7580c3b9ca3","model":"gpt-6.1-terra","status":"completed","prompt_head":null}
+{"event":"subagentStop","ts":"2026-12-02T04:28:50.078Z","subagent_type":"test-writer","subagent_id":"01a234d7-2d0d-78f2-992c-b5509b742337","model":"gpt-6.1-terra","status":"completed","prompt_head":null}
+{"event":"subagentStop","ts":"2026-12-02T04:29:32.102Z","subagent_type":"task-reviewer","subagent_id":"01a234e4-4833-75d1-b55d-65c9b40963d9","model":"gpt-6.1-terra","status":"completed","prompt_head":null}
+{"event":"subagentStop","ts":"2026-12-02T04:30:47.257Z","subagent_type":"qa-engineer","subagent_id":"01a234f6-53a5-7a30-8b7a-7058735251ad","model":"gpt-6.1-terra","status":"completed","prompt_head":null}
+{"event":"subagentStop","ts":"2026-12-02T04:31:49.691Z","subagent_type":"critique-reviewer","subagent_id":"01a234f8-34c7-7cf3-bdda-86d1a66d5fe1","model":"gpt-6.1-terra","status":"completed","prompt_head":null}

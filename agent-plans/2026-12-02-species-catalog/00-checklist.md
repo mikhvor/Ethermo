@@ -33,7 +33,7 @@
 ## Verification Gate
 **Вердикт:** PASS — QA 9/10, build exit 0, CTest 8/8 на 3d58fae; DPI 96, другой DPI/compiler и mapped network volume NOT VERIFIED.
 ## Review Gate
-**Вердикт:** PENDING
+**Вердикт:** PASS после C1 — независимое ревью 9/10, RG-001 закрыт; BLOCKER/HIGH 0.
 ## Proposal Archive Gate
 **Вердикт:** NOT_APPLICABLE
 ## Spec Merge Gate
