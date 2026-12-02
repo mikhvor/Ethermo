@@ -117,21 +117,29 @@ CatalogSnapshot catalog_parse_snapshot(const std::string& raw) {
     std::vector<std::string> lines; std::size_t start=0;
     while(start<data.size()) { auto e=data.find('\n',start); auto line=data.substr(start,e==std::string::npos?std::string::npos:e-start);
         if(e!=std::string::npos && !line.empty()&&line.back()=='\r')line.pop_back();
-        if(line.size()>4096 || !utf8_text(line) || line.empty()) throw CatalogError("Invalid UTF-8, control character, empty or oversized line",lines.size()+1);
         lines.push_back(std::move(line)); if(e==std::string::npos)break; start=e+1;
     }
-    if(lines.empty()||lines[0]!="ETHERMO_NASA9 1") throw CatalogError("Invalid header",1);
+    if(lines.empty()) throw CatalogError("Invalid header",1);
+    if(lines[0].size()>4096 || !utf8_text(lines[0]) || lines[0].empty())
+        throw CatalogError("Invalid UTF-8, control character, empty or oversized line",1);
+    if(lines[0]!="ETHERMO_NASA9 1") throw CatalogError("Invalid header",1);
     std::set<std::string> ids; result.species_=nasa_species(); for(const auto& s:result.species_) ids.insert(lower(s.name));
     std::size_t i=1; std::string id;
     auto fail=[&](const std::string& reason,std::size_t line)->void {throw CatalogError(reason,line,id);};
+    auto check_line=[&]() {
+        if(i<lines.size() && (lines[i].size()>4096 || !utf8_text(lines[i]) || lines[i].empty()))
+            fail("Invalid UTF-8, control character, empty or oversized line",i+1);
+    };
     auto field=[&](const char* key)->std::string {
         if(i>=lines.size()) fail(std::string("Missing field ")+key,i+1);
+        check_line();
         const std::string prefix=std::string(key)+"="; if(lines[i].compare(0,prefix.size(),prefix)!=0) fail(std::string("Expected ")+key,i+1);
         return lines[i++].substr(prefix.size());
     };
     while(i<lines.size()) {
+        id.clear();
         if(result.imports_.size()>=64) fail("Too many species",i+1);
-        id.clear(); id=field("species");
+        id=field("species");
         static const std::regex idre(R"([A-Za-z][A-Za-z0-9_]{0,31})");
         if(!std::regex_match(id,idre)) fail("Invalid species ID",i);
         if(!ids.insert(lower(id)).second) fail("Species ID collision",i);
@@ -148,7 +156,9 @@ CatalogSnapshot catalog_parse_snapshot(const std::string& raw) {
         auto metadata=[&](const char* key){ auto v=field(key); if(v.empty()||v.size()>1024) fail("Invalid metadata length",i); return v; };
         ImportedProvenance provenance; provenance.id=id; provenance.atoms=composition; provenance.source=metadata("source"); provenance.license=metadata("license"); provenance.reference_state=metadata("reference_state");
         Species species{id,composition,false,{},false,0,provenance.source};
-        while(i<lines.size() && lines[i].compare(0,9,"interval=")==0) {
+        while(i<lines.size()) {
+            check_line();
+            if(lines[i].compare(0,9,"interval=")!=0) break;
             if(species.intervals.size()>=16) fail("Too many intervals",i+1);
             auto fields=split(field("interval"),','); if(fields.size()!=11) fail("Interval requires 11 numbers",i);
             Interval interval{}; try { interval.minimum_K=number(fields[0]); interval.maximum_K=number(fields[1]); for(int j=0;j<9;++j) interval.coefficients[j]=number(fields[j+2]); }
@@ -165,6 +175,7 @@ CatalogSnapshot catalog_parse_snapshot(const std::string& raw) {
             provenance.intervals_K.push_back({interval.minimum_K,interval.maximum_K}); species.intervals.push_back(interval);
         }
         if(species.intervals.empty()) fail("At least one interval required",i+1);
+        check_line();
         if(i>=lines.size()||lines[i]!="end") fail("Expected end",i+1); ++i;
         result.imports_.push_back(std::move(provenance)); result.species_.push_back(std::move(species));
     }
