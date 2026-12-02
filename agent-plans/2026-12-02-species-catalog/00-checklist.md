@@ -13,25 +13,25 @@
 - Нет.
 
 ## 1. General Verification
-- [ ] `cmd.exe /c tools\build.cmd` exit 0; `cmd.exe /c tools\test.cmd` exit 0, полный CTest и GUI E2E.
-- [ ] Другой компилятор при наличии; иначе NOT VERIFIED с причиной.
+- [x] `cmd.exe /c tools\build.cmd` exit 0; `cmd.exe /c tools\test.cmd` exit 0, полный CTest и GUI E2E.
+- [x] Другой компилятор при наличии; иначе NOT VERIFIED с причиной.
 ## 2. Functional Checks by Agent
-- [ ] 01: catalog API, parser, атомарность, SHA и границы.
-- [ ] 02: CLI/GUI, Unicode пути, dispatch, provenance.
-- [ ] 03: независимые тесты и визуальное evidence.
-- [ ] 04: описание, примеры и правовые ограничения.
+- [x] 01: catalog API, parser, атомарность, SHA и границы.
+- [x] 02: CLI/GUI, Unicode пути, dispatch, provenance.
+- [x] 03: независимые тесты и визуальное evidence.
+- [x] 04: описание, примеры и правовые ограничения.
 ## 3. Task Review Evidence
-- [ ] Task Review PASS каждой задачи.
+- [x] Task Review PASS каждой задачи.
 ## 4. Integration Gates
-- [ ] Старые расчёты и JSON без opt-in сохраняются.
+- [x] Старые расчёты и JSON без opt-in сохраняются.
 ## 5. E2E Scenarios
-- [ ] Просмотр NASA9 и materials отдельно, unknown значения не выдуманы.
-- [ ] O2-копия с новым ID: Cp/H/S/G и TP/HP, SHA/provenance и предупреждения.
-- [ ] Два блока, атомарный rollback при ошибке, общая граница/gap, неподдерживаемые режимы.
-- [ ] Реальные пути кириллица и вне BMP, GUI/CLI и строгий UTF-8/locale/размер/число/charge/phase/права.
-- [ ] Предыдущие TP/HP/серии/карты/transport/relax без изменений.
+- [x] Просмотр NASA9 и materials отдельно, unknown значения не выдуманы.
+- [x] O2-копия с новым ID: Cp/H/S/G и TP/HP, SHA/provenance и предупреждения.
+- [x] Два блока, атомарный rollback при ошибке, общая граница/gap, неподдерживаемые режимы.
+- [x] Реальные пути кириллица и вне BMP, GUI/CLI и строгий UTF-8/locale/размер/число/charge/phase/права.
+- [x] Предыдущие TP/HP/серии/карты/transport/relax без изменений.
 ## Verification Gate
-**Вердикт:** PENDING
+**Вердикт:** PASS — QA 9/10, build exit 0, CTest 8/8 на 3d58fae; DPI 96, другой DPI/compiler и mapped network volume NOT VERIFIED.
 ## Review Gate
 **Вердикт:** PENDING
 ## Proposal Archive Gate
