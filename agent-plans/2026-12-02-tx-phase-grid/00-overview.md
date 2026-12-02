@@ -1,6 +1,6 @@
 # План: дискретная T–x карта фаз
 
-**Статус:** IN_PROGRESS
+**Статус:** CLOSED
 **Plan ID:** 2026-12-02-tx-phase-grid
 **Ветка:** `codex/2026-12-02-tx-phase-grid`
 **База:** master 902e5e3

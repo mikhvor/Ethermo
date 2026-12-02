@@ -39,6 +39,7 @@
 [2026-12-02 02:52] mc-plan: task-complete 04-docs (c699658c, c7cd3654)
 [2026-12-02 02:55] mc-plan: verification gate pass (34f0d812)
 [2026-12-02 02:57] mc-plan: review gate pass
+[2026-12-02 02:57] mc-plan: close 2026-12-02-tx-phase-grid
 
 ## Deviations
 

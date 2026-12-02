@@ -1,6 +1,6 @@
 # Чеклист: двумерная дискретная T–x карта
 
-**Статус:** in_progress
+**Статус:** closed
 
 ## 0. Requirements (Delta)
 ### ADDED
