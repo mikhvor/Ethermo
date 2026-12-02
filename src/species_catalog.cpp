@@ -21,6 +21,7 @@ namespace {
 constexpr std::size_t limit = 1024*1024;
 #ifdef ETHERMO_CATALOG_TESTING
 std::atomic<std::size_t> catalog_open_count{0};
+std::atomic<bool> catalog_pre_open_guard{false};
 #endif
 std::string hash_bytes(const std::string& data) {
 #ifdef _WIN32
@@ -56,9 +57,11 @@ std::string read_snapshot(const std::filesystem::path& input) {
             if(name.find(L':')!=std::wstring::npos) throw CatalogError("Alternate streams are unsupported");
             while(!name.empty() && (name.back()==L'.' || name.back()==L' ')) name.pop_back();
             auto dot=name.find(L'.'); auto stem=name.substr(0,dot);
+            while(!stem.empty() && stem.back()==L' ') stem.pop_back();
             for(auto& c:stem) if(c>=L'a'&&c<=L'z') c=static_cast<wchar_t>(c-L'a'+L'A');
             if(stem==L"CON" || stem==L"PRN" || stem==L"AUX" || stem==L"NUL" ||
-               (stem.size()==4 && (stem.substr(0,3)==L"COM" || stem.substr(0,3)==L"LPT") && stem[3]>=L'1' && stem[3]<=L'9'))
+               (stem.size()==4 && (stem.substr(0,3)==L"COM" || stem.substr(0,3)==L"LPT") &&
+                ((stem[3]>=L'1' && stem[3]<=L'9') || stem[3]==L'\u00b9' || stem[3]==L'\u00b2' || stem[3]==L'\u00b3')))
                 throw CatalogError("Device names are unsupported");
         }
         part/=item; const DWORD attr=GetFileAttributesW(part.c_str());
@@ -67,6 +70,7 @@ std::string read_snapshot(const std::filesystem::path& input) {
     }
 #ifdef ETHERMO_CATALOG_TESTING
     ++catalog_open_count;
+    if(catalog_pre_open_guard.load()) throw CatalogError("Test pre-open guard");
 #endif
     HANDLE h=CreateFileW(full.c_str(),GENERIC_READ,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
     if(h==INVALID_HANDLE_VALUE) throw CatalogError("Cannot open catalog file");
@@ -184,6 +188,6 @@ CatalogSnapshot catalog_parse_snapshot(const std::string& raw) {
 }
 CatalogSnapshot import_catalog(const std::filesystem::path& path) { return catalog_parse_snapshot(read_snapshot(path)); }
 #ifdef ETHERMO_CATALOG_TESTING
-namespace catalog_test { std::string sha256(const std::string& b){return hash_bytes(b);} CatalogSnapshot parse_snapshot(const std::string& b){return catalog_parse_snapshot(b);} std::string capture(const std::filesystem::path& p){return read_snapshot(p);} void reset_open_count(){catalog_open_count=0;} std::size_t open_count(){return catalog_open_count.load();} }
+namespace catalog_test { std::string sha256(const std::string& b){return hash_bytes(b);} CatalogSnapshot parse_snapshot(const std::string& b){return catalog_parse_snapshot(b);} std::string capture(const std::filesystem::path& p){return read_snapshot(p);} void set_pre_open_guard(bool enabled){catalog_pre_open_guard=enabled;} void reset_open_count(){catalog_open_count=0;} std::size_t open_count(){return catalog_open_count.load();} }
 #endif
 }

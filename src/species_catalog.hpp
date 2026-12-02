@@ -35,6 +35,7 @@ namespace catalog_test {
 std::string sha256(const std::string& bytes);
 CatalogSnapshot parse_snapshot(const std::string& bytes);
 std::string capture(const std::filesystem::path& path);
+void set_pre_open_guard(bool enabled);
 void reset_open_count();
 std::size_t open_count();
 }
