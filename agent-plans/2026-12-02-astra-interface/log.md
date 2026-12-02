@@ -90,6 +90,7 @@ Task 03 verification range includes C2 commit `f5af916` because the fix was inte
 [2026-12-02 15:29] mc-plan: task-evidence C6-01-dev-app: completed
 [2026-12-02 15:31] mc-plan: task-review C6-01-dev-app: pass (attempt 1, blockers 0, highs 0)
 [2026-12-02 15:31] mc-plan: verify-task C6-01-dev-app: fail (package-local; test_unit 8)
+[2026-12-02 15:40] mc-plan: verify-task C6-01-dev-app: fail (package-local; test_unit 8)
 
 ## Незакрытый риск проверки GUI
 
