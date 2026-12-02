@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-gas-transport",
   "base_branch": "master",
   "created": "2026-12-01T23:16:44Z",
-  "updated": "2026-12-02T00:14:36Z",
+  "updated": "2026-12-02T00:14:42Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -320,7 +320,7 @@
       "id": "05-docs",
       "file": "05-docs.md",
       "assignee": "docs",
-      "status": "pending",
+      "status": "in_progress",
       "priority": 5,
       "depends_on": [
         "04-test-writer"
@@ -362,7 +362,8 @@
         "status": "pending",
         "date": null
       },
-      "updated": null
+      "updated": "2026-12-02T00:14:42Z",
+      "base_commit": "958a574b547e9780d953b5ac319558cbdd94b064"
     },
     {
       "id": "C1-01-dev-app",
