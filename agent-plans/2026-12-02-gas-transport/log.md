@@ -42,6 +42,7 @@
 [2026-12-02 00:23] mc-plan: task-complete 05-docs (77031043)
 [2026-12-02 00:25] mc-plan: verification gate pass (f6a9346e)
 [2026-12-02 00:30] mc-plan: verification gate pass (788d2acb)
+[2026-12-02 00:30] mc-plan: review gate pass
 
 ## Deviations
 
