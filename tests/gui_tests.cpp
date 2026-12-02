@@ -222,21 +222,32 @@ int wmain(int argc,wchar_t** argv) {
   auto rraw=relax_cli(L"--relax --temperature 2500 --pressure-pa 100000 --relax-tau 0.1 --relax-species H2=0.9 --relax-species H=0.2 --mobility H2=1 --mobility H=1 --relax-points 2 --relax-rtol 1e-8",0);
   require(read_control(win,1005)==std::wstring(rraw.begin(),rraw.end()),"relax GUI/CLI differ");
   auto robj=parse(rraw).object;require(robj.at("kind").text=="conditional_relaxation"&&robj.at("status").text=="complete"&&robj.at("warnings").array.size()>0,"relax root schema");
+  auto check_chon=[&](const Json& value){require(value.type=='o'&&value.object.size()==4,"CHON object schema");for(const char* key:{"C","H","O","N"})require(value.object.at(key).type=='d',"CHON numeric type");};
+  auto check_species=[&](const Json& value,bool mobility){require(value.type=='a'&&value.array.size()==2,"species array schema");for(size_t i=0;i<2;++i){const auto& species=value.array[i];require(species.type=='o'&&species.object.size()==(mobility?3:2),"species object keys");const auto& sp=species.object;require(sp.at("name").type=='s'&&sp.at("name").text==(i==0?"H2":"H")&&sp.at("amount_mol").type=='d',"species fields/types/order");if(mobility)require(sp.at("mobility").type=='d',"mobility type");}};
+  check_species(robj.at("species"),true);check_chon(robj.at("element_residuals_mol"));
   require(std::abs(robj.at("species").array[0].object.at("amount_mol").number-.917188222922610)<2e-6,"NASA SciPy reference");
   auto& rd=robj.at("diagnostics").object;require(rd.at("accepted_steps").type=='d'&&rd.at("rejected_steps").type=='d'&&rd.at("reason").type=='n'&&rd.at("linear_residual").type=='d',"relax diagnostics schema");
   const auto& points=robj.at("trajectory").array;require(points.size()==2,"relax points size");
-  for(size_t j=0;j<points.size();++j){const auto& pt=points[j].object;require(pt.size()==6&&pt.at("index").number==j&&pt.at("tau").type=='d'&&pt.at("status").text=="ok"&&pt.at("G_J").type=='d'&&pt.at("species").array.size()==2&&pt.at("element_residuals_mol").object.size()==4,"reached point schema");require(pt.at("species").array[0].object.at("name").text=="H2"&&pt.at("species").array[1].object.at("name").text=="H","species order");}
+  for(size_t j=0;j<points.size();++j){const auto& pt=points[j].object;require(pt.size()==6&&pt.at("index").number==j&&pt.at("tau").type=='d'&&pt.at("status").text=="ok"&&pt.at("G_J").type=='d'&&pt.at("species").array.size()==2&&pt.at("element_residuals_mol").object.size()==4,"reached point schema");check_species(pt.at("species"),false);check_chon(pt.at("element_residuals_mol"));}
   set_control(win,1025,L"H2=0\r\nH=0");SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);
   auto iraw=relax_cli(L"--relax --temperature 2500 --pressure-pa 100000 --relax-tau 0.1 --relax-species H2=0.9 --relax-species H=0.2 --mobility H2=0 --mobility H=0 --relax-points 2 --relax-rtol 1e-8",3);
   require(read_control(win,1005)==std::wstring(iraw.begin(),iraw.end()),"incomplete GUI/CLI differ");auto incomplete=parse(iraw).object;
   require(incomplete.at("status").text=="incomplete"&&incomplete.at("diagnostics").object.at("reason").type=='s'&&incomplete.at("diagnostics").object.at("linear_residual").type=='n',"incomplete diagnostics");
   require(incomplete.at("trajectory").array[0].object.at("status").text=="ok"&&incomplete.at("trajectory").array[1].object.size()==3&&incomplete.at("trajectory").array[1].object.at("status").text=="unreached","unreached schema");
+  // Long stiff run reaches checkpoints then exhausts the iteration budget; JSON preserves last internal state.
+  auto longraw=relax_cli(L"--relax --temperature 2500 --pressure-pa 100000 --relax-tau 1000000 --relax-species H2=0.9 --relax-species H=0.2 --mobility H2=1 --mobility H=1 --relax-points 101 --relax-rtol 1e-8",3);auto longobj=parse(longraw).object;
+  require(longobj.at("status").text=="incomplete"&&longobj.at("diagnostics").object.at("reason").type=='s',"long incomplete diagnostics");check_species(longobj.at("species"),true);check_chon(longobj.at("element_residuals_mol"));
+  bool unreached=false;double last_reached=-1;unsigned ok_count=0;const auto& longpoints=longobj.at("trajectory").array;require(longpoints.size()==101,"long trajectory count");
+  for(size_t j=0;j<longpoints.size();++j){const auto& pt=longpoints[j].object;require(pt.at("index").type=='d'&&pt.at("index").number==j&&pt.at("tau").type=='d'&&pt.at("status").type=='s',"long point keys");if(pt.at("status").text=="ok"){require(!unreached&&pt.size()==6&&pt.at("G_J").type=='d',"long reached schema");check_species(pt.at("species"),false);check_chon(pt.at("element_residuals_mol"));last_reached=pt.at("tau").number;++ok_count;}else{unreached=true;require(pt.at("status").text=="unreached"&&pt.size()==3,"long unreached schema");}}
+  require(ok_count>1&&unreached&&longobj.at("tau").type=='d'&&longobj.at("tau").number>last_reached,"last internal state after checkpoint");
   const std::vector<std::string> big_names={"H2","O2","H2O","H","O","OH","CO","CO2","CH4","N2","N","NO","NO2","NH3","N2O","HNO3","N2O4","C2H5OH"};
-  std::wstring list,large_args=L"--relax --temperature 2500 --pressure-pa 100000 --relax-tau 0 --relax-points 101";
-  for(const auto& n:big_names){std::wstring w(n.begin(),n.end());if(!list.empty())list+=L"\r\n";list+=w+L"=1";large_args+=L" --relax-species "+w+L"=1 --mobility "+w+L"=1";}
-  set_control(win,1023,L"0");set_control(win,1024,list.c_str());set_control(win,1025,list.c_str());set_control(win,1026,L"101");set_control(win,1027,L"");
+  std::wstring list,large_args=L"--relax --temperature 2500 --pressure-pa 100000 --relax-tau 0.1 --relax-points 101";
+  for(const auto& n:big_names){std::wstring w(n.begin(),n.end());if(!list.empty())list+=L"\r\n";list+=w+L"=1";large_args+=L" --relax-species "+w+L"=1 --mobility "+w+L"=1e-12";}
+  std::wstring mobility_list;for(const auto& n:big_names){std::wstring w(n.begin(),n.end());if(!mobility_list.empty())mobility_list+=L"\r\n";mobility_list+=w+L"=1e-12";}
+  set_control(win,1023,L"0.1");set_control(win,1024,list.c_str());set_control(win,1025,mobility_list.c_str());set_control(win,1026,L"101");set_control(win,1027,L"");
   SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);auto large=relax_cli(large_args,0);auto shown=read_control(win,1005);
-  require(large.size()>65536&&shown==std::wstring(large.begin(),large.end()),"large GUI result truncated");auto large_json=parse(large);require(large_json.object.at("trajectory").array.size()==101&&large_json.object.at("diagnostics").object.at("linear_residual").type=='n',"large trajectory or zero tau");
+  require(large.size()>65536&&shown==std::wstring(large.begin(),large.end()),"large GUI result truncated");auto large_json=parse(large);require(large_json.object.at("trajectory").array.size()==101&&large_json.object.at("diagnostics").object.at("linear_residual").type=='d',"large trajectory diagnostics");
+  for(size_t j=0;j<101;++j){const auto& pt=large_json.object.at("trajectory").array[j].object;double expected=j==100?.1:.1*(double(j)/100);require(pt.at("status").text=="ok"&&pt.at("index").number==j&&pt.at("tau").number==expected,"large exact checkpoints");}
   set_control(win,1023,L"-1");SendMessageW(GetDlgItem(win,1004),BM_CLICK,0,0);require(read_control(win,1005).find(L"Error:")==0,"relax bad input retains result");
   SendMessageW(GetDlgItem(win,1022),CB_SETCURSEL,0,0);
   set_control(win,1001,L"2500");set_control(win,1002,L"100000");set_control(win,1003,L"species:H2=2\r\nspecies:O2=1");set_control(win,1006,L"H2,O2,H,O,OH,H2O");
