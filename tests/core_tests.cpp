@@ -1,5 +1,6 @@
 #include "thermo.hpp"
 #include "command.hpp"
+#include "transport.hpp"
 #include <algorithm>
 #include <cmath>
 #include <iostream>
@@ -24,6 +25,14 @@ double graphite_residual(const Result& r, const std::vector<Species>& d) {
   return nasa_properties(find_species(d,"C(gr)"),r.temperature_K).g_rt + 2*mu_h2-mu_ch4;
 }
 int main() { try {
+  // Neither property can be computed without a 300 K H2O record. The
+  // provenance contract lists records used in successful properties only.
+  const auto unavailable_transport = calculate_transport(300.0,
+      {{"H2O", false, 1.0}, {"O2", false, 1.0}}, TransportPairPolicy::strict);
+  check(unavailable_transport.viscosity.status == "unavailable" &&
+        unavailable_transport.frozen_thermal_conductivity.status == "unavailable",
+        "H2O/O2 300 K should lack both transport properties");
+  check(unavailable_transport.sources.empty(), "unavailable properties have unused source records");
   const auto& d=nasa_species();
   check(d.size()>=19,"NASA data incomplete");
   const auto& water=find_species(d,"H2O");
