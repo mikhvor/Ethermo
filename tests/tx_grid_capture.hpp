@@ -65,3 +65,5 @@ void await_control_text(HWND win,int id,const wchar_t* expected) {
  while(std::chrono::steady_clock::now()<until){if(read_control(win,id)==expected)return;SwitchToThread();}
  throw std::runtime_error("keyboard input did not reach expected text");
 }
+
+BOOL CALLBACK find_open_filename(HWND w,LPARAM p) { wchar_t cls[32]{}; GetClassNameW(w,cls,32); if(std::wstring(cls)==L"Edit"&&GetDlgCtrlID(w)==1148){*reinterpret_cast<HWND*>(p)=w;return FALSE;}return TRUE; }

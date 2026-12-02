@@ -264,6 +264,7 @@ int wmain(int argc,wchar_t** argv) {
   for(auto a:relax_bad)require(relax_cli(a,2).empty(),"invalid relax emitted JSON");
 
 #include "tx_grid_gui.inc"
+#include "catalog_gui.inc"
   std::cout<<"GUI and CLI JSON match; stale result cleared: PASS\n"; result=0;
  } catch(const std::exception& e){std::cerr<<e.what()<<'\n';}
  if(win) PostMessageW(win,WM_CLOSE,0,0); if(WaitForSingleObject(pi.hProcess,5000)!=WAIT_OBJECT_0) TerminateProcess(pi.hProcess,1); CloseHandle(pi.hThread); CloseHandle(pi.hProcess); return result;
