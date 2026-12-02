@@ -38,7 +38,7 @@
 ## Proposal Archive Gate
 **Вердикт:** NOT_APPLICABLE
 ## Spec Merge Gate
-**Вердикт:** PENDING
+**Вердикт:** PASS — Architect 9/10; Delta audit 9/10; актуализирована docs/specs/tp-equilibrium/spec.md.
 
 - [x] N=2–101 контрольных точек достигаются без интерполяции; incomplete сохраняет последнюю внутреннюю и маркирует unreached.
 - [x] Масштаб системы 1e−20/1/1e20, атолерансы каждого вида, исходный масштаб D, rank(A)=N, k=1e−200.
