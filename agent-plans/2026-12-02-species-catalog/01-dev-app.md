@@ -41,3 +41,5 @@ Round A/B: точная грамматика UTF-8/BOM/порядка/чисел
 Round A/B: SHA test-only seam over arbitrary bytes для empty/abc vectors. Отвергать overflow и ненулевой decimal, округлившийся в ноль; задать `line=null` если ошибка открытия/размера до номера строки. Размер/грамматика/atomic mutation согласно overview.
 
 Round A/B: Windows importer принимает локальные обычные disk files, отклоняет UNC/сетевой диск, устройство/pipe, каталог и reparse point согласно overview; проверить до bounded read и type открытого handle. Никаких обещаний отсутствия гонок привилегированного локального процесса.
+
+Round C+D: до открытия данных проверять все существующие компоненты абсолютного пути (включая родительские директории) на reparse, отклонять UNC/device/pipe и сетевые volume aliases; после единственного открытия handle проверить тип disk и отсутствие directory. При привилегированных гонках не обещать полную защиту.

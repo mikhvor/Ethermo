@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-species-catalog",
   "base_branch": "master",
   "created": "2026-12-02T03:06:41Z",
-  "updated": "2026-12-02T03:14:30Z",
+  "updated": "2026-12-02T03:17:10Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -57,10 +57,10 @@
         "required": true,
         "mode": "subagent",
         "role": "task-executability-and-coherence",
-        "subagent_type": "task-executability-and-coherence",
         "readonly": true,
-        "status": "pending",
-        "summary": null,
+        "subagent_type": "task-executability-and-coherence",
+        "status": "completed",
+        "summary": "PASS 8/10 после уточнений: проверка parent reparse/handle, IDs GUI и явный opt-in, schema материалов/units, conditional wmain и независимые тесты.",
         "fallback_approved_by_user": false,
         "approval_quote": null
       }

@@ -43,3 +43,9 @@ Round B: проверить точные JSON schemas catalog/materials/preview,
 Round A/B: fixtures O2 и TEST_O2 проверять в отдельных TP/HP вызовах; пределы и +1, SHA empty/abc/BOM/CRLF, snapshot mutation A→B и invalid multi-record rollback, real GUI file-open и CreateProcessW с U+1F9EA, preview >64 KiB; underflow числа и locale. Справку о сетевом пути не подменять ложным утверждением об отсутствии любого сетевого чтения ОС.
 
 Проверить отказ UNC/сетевого диска, каталога, reparse и device/pipe до чтения, реальные Unicode локальные файлы принимаются; ошибка открытия/типа/размера имеет line=null, syntax — 1-based. Metadata лимит 1024/+1 bytes и другие точные границы.
+
+Round C+D: parent junction/reparse, UNC/device/pipe/network volume отклоняются до чтения и тестируются счётчиком; реальный parent junction при доступности ОС, иначе NOT VERIFIED. Проверить каждую кнопку/поле 1035–1039, opt-in off/on, preview, материалы и TP/HP с кириллицей/U+1F9EA.
+
+Round C+D: строго сравнить типы `units`, intervals_K, atoms_or_mixture, phase и enthalpy_phase, null h N2O/смеси; O2/H2/CH4 входная phase unknown при enthalpy_phase liquid.
+
+Проверить сборку второго доступного toolchain/платформы, если доступен; иначе NOT VERIFIED, не PASS.
