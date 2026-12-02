@@ -21,6 +21,7 @@
 [2026-12-02 03:40] mc-plan: task-start 03-test-writer
 [2026-12-02 03:54] mc-plan: task-evidence 03-test-writer: completed
 [2026-12-02 03:56] mc-plan: task-review 03-test-writer: needs_fix (attempt 1, blockers 0, highs 4)
+[2026-12-02 04:01] mc-plan: task-review 03-test-writer: needs_fix (attempt 2, blockers 0, highs 1)
 
 ## Deviations
 
