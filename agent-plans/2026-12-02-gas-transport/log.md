@@ -26,6 +26,7 @@
 [2026-12-01 23:55] mc-plan: fix cycle C1 created (source: per_agent; tasks: C1-01-dev-app; gates invalidated: none)
 [2026-12-01 23:55] mc-plan: task-start C1-01-dev-app
 [2026-12-01 23:59] mc-plan: task-evidence C1-01-dev-app: completed
+[2026-12-02 00:00] mc-plan: task-review C1-01-dev-app: pass (attempt 1, blockers 0, highs 0)
 
 ## Deviations
 
