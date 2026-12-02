@@ -40,6 +40,7 @@
 [2026-12-02 00:22] mc-plan: task-review 05-docs: pass (attempt 1, blockers 0, highs 0)
 [2026-12-02 00:22] mc-plan: verify-task 05-docs: pass (docs-only; plan-artifacts 0, test_unit 0; deferred: build)
 [2026-12-02 00:23] mc-plan: task-complete 05-docs (77031043)
+[2026-12-02 00:25] mc-plan: verification gate pass (f6a9346e)
 
 ## Deviations
 
