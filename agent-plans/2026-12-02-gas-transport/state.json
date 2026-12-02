@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-gas-transport",
   "base_branch": "master",
   "created": "2026-12-01T23:16:44Z",
-  "updated": "2026-12-02T00:22:33Z",
+  "updated": "2026-12-02T00:23:06Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -320,12 +320,14 @@
       "id": "05-docs",
       "file": "05-docs.md",
       "assignee": "docs",
-      "status": "in_progress",
+      "status": "done",
       "priority": 5,
       "depends_on": [
         "04-test-writer"
       ],
-      "commits": [],
+      "commits": [
+        "77031043ee7d81dbdc9650e64b90f2e37ec80a01"
+      ],
       "execution_evidence": {
         "required": true,
         "mode": "subagent",
@@ -359,10 +361,23 @@
         }
       },
       "verification": {
-        "status": "pending",
-        "date": null
+        "status": "pass",
+        "date": "2026-12-02T00:22:42Z",
+        "commit_range": "958a574b547e9780d953b5ac319558cbdd94b064..e97dfd33c1c0f1929259180f2ae3eaef2f6ab53d",
+        "profile": "docs-only",
+        "checks": [
+          "plan-artifacts: exit 0",
+          "test_unit: exit 0",
+          "lint: N/A (not configured)",
+          "typecheck: N/A (not configured)"
+        ],
+        "deferred": [
+          "build"
+        ],
+        "failed_check": null,
+        "error": null
       },
-      "updated": "2026-12-02T00:22:33Z",
+      "updated": "2026-12-02T00:23:06Z",
       "base_commit": "958a574b547e9780d953b5ac319558cbdd94b064"
     },
     {
