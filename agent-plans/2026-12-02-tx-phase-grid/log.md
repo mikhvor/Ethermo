@@ -20,6 +20,7 @@
 [2026-12-02 02:12] mc-plan: task-complete 02-dev-app (e194455d, 7160140d, 8a134985)
 [2026-12-02 02:12] mc-plan: task-start 03-test-writer
 [2026-12-02 02:20] mc-plan: fix cycle C1 created (source: per_agent; tasks: C1-01-dev-app; gates invalidated: none)
+[2026-12-02 02:21] mc-plan: task-start C1-01-dev-app
 
 ## Deviations
 
