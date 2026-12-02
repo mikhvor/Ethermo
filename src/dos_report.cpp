@@ -43,6 +43,7 @@ std::string decode_dos(const std::string& b,const std::string& encoding) {
 }
 DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector<Species>& data,const CommandSolvers& solvers) {
     DosResult result; result.job=job; result.options=opts; result.warnings=job.warnings;
+    result.thermodynamic_data=thermodynamic_data_provenance(data);
     result.warnings.push_back("Равновесие ограничено выбранными веществами и фазами; отсутствие графита в списке не доказывает отсутствия сажи.");
     if(job.hp) result.warnings.push_back("Условия и стандартное состояние заданной энтальпии не проверены.");
     const auto values=job.values.empty()?std::vector<double>{0}:job.values;
@@ -63,7 +64,12 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
 }
 std::string dos_json(const DosResult& r) {
     std::ostringstream o; o.imbue(std::locale::classic()); o<<std::setprecision(17);
-    o<<"{\"kind\":\"dos_job\",\"status\":"<<q(r.status)<<",\"input\":{\"encoding\":"<<q(r.encoding)<<",\"source_text\":"<<q(r.job.source)<<",\"element_moles\":{";
+    const auto& provenance=r.thermodynamic_data;
+    o<<"{\"kind\":\"dos_job\",\"status\":"<<q(r.status)
+     <<",\"thermodynamic_data\":{\"kind\":"<<q(provenance.kind)
+     <<",\"revision\":"<<(provenance.revision?q(*provenance.revision):"null")
+     <<",\"upstream_sha256\":"<<(provenance.upstream_sha256?q(*provenance.upstream_sha256):"null")
+     <<",\"standard_pressure_Pa\":"<<provenance.standard_pressure_Pa<<"},\"input\":{\"encoding\":"<<q(r.encoding)<<",\"source_text\":"<<q(r.job.source)<<",\"element_moles\":{";
     for(size_t i=0;i<4;i++){if(i)o<<',';o<<q(std::string(1,elements[i]))<<':'<<r.job.elements[i];}
     o<<"},\"basis_kg\":1,\"pressure_unit\":\"MPa\",\"enthalpy_unit\":\"kJ/kg\"},\"candidates\":[";
     for(size_t i=0;i<r.options.candidates.size();i++){if(i)o<<',';o<<q(r.options.candidates[i]);}
@@ -72,7 +78,13 @@ std::string dos_json(const DosResult& r) {
 }
 std::string dos_report(const DosResult& r) {
     std::ostringstream o; o.imbue(std::locale::classic()); o<<std::setprecision(12);
-    o<<"ИСХОДНЫЕ ДАННЫЕ\n"<<r.job.source<<"\nБазис: 1 кг\nЭлементы, моль/кг: ";
+    const auto& provenance=r.thermodynamic_data;
+    o<<"ИСХОДНЫЕ ДАННЫЕ\n"<<r.job.source<<"\nБазис: 1 кг\n"
+     <<"Термодинамические данные: "<<provenance.kind
+     <<"\nСтандартное давление модели, Па = "<<provenance.standard_pressure_Pa
+     <<"\nРедакция: "<<(provenance.revision?*provenance.revision:"неизвестно")
+     <<"\nSHA-256 исходных данных: "<<(provenance.upstream_sha256?*provenance.upstream_sha256:"неизвестно")
+     <<"\nЭлементы, моль/кг: ";
     for(size_t i=0;i<4;i++) o<<elements[i]<<'='<<r.job.elements[i]<<' ';
     o<<"\nВыбранные вещества и фазы: ";for(const auto& c:r.options.candidates)o<<c<<' ';
     o<<"\n"; if(!r.job.components.empty()) o<<"Сумма исходных долей: "<<r.job.percentage_sum<<"%\n"; for(const auto& c:r.job.components)o<<c.formula<<": исходно "<<c.original_percent<<"%, нормировано "<<c.normalized_percent<<"%\n";

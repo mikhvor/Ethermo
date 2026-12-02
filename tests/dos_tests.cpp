@@ -127,6 +127,75 @@ int main() {
               partial_json.object.at("points").array[1].object.count("result") == 0 &&
               dos_report(partial).find("controlled middle failure") != std::string::npos, "partial JSON/report");
 
+        // Provenance is associated with the caller's original data vector, not
+        // a per-point copy; even all-failed series must keep that provenance.
+        const auto copied_data = data;
+        auto synthetic_data = data;
+        synthetic_data[0].synthetic = true;
+        synthetic_data[0].synthetic_g_rt = 0;
+        const std::string nasa_revision = "2f79a647e85737742fb08a127da00d1ea1d069da";
+        const std::string nasa_sha = "fa7746572952d74e249e818a82a35c113829742fb421a308e167185528884363";
+        auto check_provenance = [&](const std::vector<Species>& input_data, bool pinned, int failure_mode) {
+            int point_calls = 0;
+            CommandSolvers provenance_solvers{[&](const Request& request, const std::vector<Species>&) {
+                ++point_calls;
+                if (failure_mode == 2 || (failure_mode == 1 && request.temperature_K == 3500))
+                    throw std::runtime_error("provenance controlled failure");
+                // This seam exercises DOS result handling independently of the
+                // fixture's numerical model, not synthetic-data physics.
+                return solve(request, data);
+            }, solve_hp};
+            const auto checked = execute_dos(series, DosOptions{}, input_data, provenance_solvers);
+            const std::string expected_status = failure_mode == 0 ? "complete" : failure_mode == 1 ? "partial" : "failed";
+            check(checked.status == expected_status && checked.points.size() == 3 && point_calls == 3,
+                  "provenance case status or solver count");
+            const auto& provenance = checked.thermodynamic_data;
+            check(provenance.kind == (pinned ? "NASA9_pinned" : "caller_supplied"), "typed provenance kind");
+            check(pinned ? provenance.revision == nasa_revision : !provenance.revision, "typed provenance revision");
+            check(pinned ? provenance.upstream_sha256 == nasa_sha : !provenance.upstream_sha256, "typed provenance SHA");
+            near(provenance.standard_pressure_Pa, 100000, 0, "typed model standard pressure");
+
+            const auto rendered_json = parse(dos_json(checked));
+            const auto text = dos_report(checked);
+            check(point_calls == 3, "provenance renderer re-solved");
+            const auto& source = rendered_json.object.at("thermodynamic_data").object;
+            check(source.at("kind").text == provenance.kind, "JSON provenance kind");
+            near(source.at("standard_pressure_Pa").number, provenance.standard_pressure_Pa, 0, "JSON model standard pressure");
+            for (const auto& entry : {std::make_pair("revision", provenance.revision),
+                                      std::make_pair("upstream_sha256", provenance.upstream_sha256)}) {
+                const auto& value = source.at(entry.first);
+                check(entry.second ? value.type == 's' && value.text == *entry.second : value.type == 'n',
+                      std::string("JSON provenance optional ") + entry.first);
+            }
+            check(text.find("Термодинамические данные: " + provenance.kind) != std::string::npos,
+                  "report provenance kind");
+            check(text.find("Редакция: " + (provenance.revision ? *provenance.revision : "неизвестно")) != std::string::npos,
+                  "report provenance revision");
+            check(text.find("SHA-256 исходных данных: " + (provenance.upstream_sha256 ? *provenance.upstream_sha256 : "неизвестно")) != std::string::npos,
+                  "report provenance SHA");
+            near(report_number(text, "Стандартное давление модели, Па = "), 100000, 0, "report model standard pressure");
+            near(checked.job.pressure_MPa * 1e6, 10000, 0, "working pressure differs from model standard");
+            if (failure_mode != 2)
+                near(report_number(text, "P, МПа = "), 0.01, 1e-12, "report working pressure differs from model standard");
+            const auto& points = rendered_json.object.at("points").array;
+            check(points.size() == 3, "provenance case JSON points");
+            for (size_t i = 0; i < points.size(); ++i) {
+                const bool should_fail = failure_mode == 2 || (failure_mode == 1 && i == 1);
+                check(points[i].object.at("status").text == (should_fail ? "error" : "ok"), "point status retained");
+                if (should_fail) {
+                    check(points[i].object.at("error").text == "provenance controlled failure" &&
+                          !points[i].object.count("result") &&
+                          text.find("provenance controlled failure") != std::string::npos,
+                          "point failure retained in JSON and report");
+                }
+            }
+        };
+        for (int failure_mode = 0; failure_mode < 3; ++failure_mode) {
+            check_provenance(data, true, failure_mode);
+            check_provenance(copied_data, false, failure_mode);
+            check_provenance(synthetic_data, false, failure_mode);
+        }
+
         const auto hp_job = parse_dos("<Noion> P=.1,I=-13400,[H]=2,[O]=1;");
         DosOptions hp_options; hp_options.candidates = {"H2O"}; hp_options.t_min = 300; hp_options.t_max = 1000;
         const auto hp = execute_dos(hp_job, hp_options, data);

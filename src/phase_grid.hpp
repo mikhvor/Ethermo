@@ -21,6 +21,9 @@ struct ThermodynamicDataProvenance {
     std::optional<std::string> revision, upstream_sha256;
     double standard_pressure_Pa{standard_pressure};
 };
+// Identify only the pinned singleton by identity; copies and other inputs have
+// no verified source metadata. Pressure describes the model's standard state.
+ThermodynamicDataProvenance thermodynamic_data_provenance(const std::vector<Species>& data);
 struct GridResult {
     std::string status;
     GridRequest request;

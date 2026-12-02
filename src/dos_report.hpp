@@ -1,5 +1,6 @@
 #pragma once
 #include "dos_parser.hpp"
+#include "phase_grid.hpp"
 #include <optional>
 namespace ethermo {
 struct DosPoint {
@@ -13,6 +14,7 @@ struct DosResult {
     DosOptions options;
     std::string encoding{"utf8"};
     std::string status;
+    ThermodynamicDataProvenance thermodynamic_data;
     std::vector<std::string> warnings;
     std::vector<DosPoint> points;
 };

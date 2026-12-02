@@ -29,6 +29,13 @@ void component(const std::array<double,4>& b) {
     if (!positive) throw std::runtime_error("Empty grid component");
 }
 }
+ThermodynamicDataProvenance thermodynamic_data_provenance(const std::vector<Species>& data) {
+    if (&data == &nasa_species()) {
+        return {"NASA9_pinned", "2f79a647e85737742fb08a127da00d1ea1d069da",
+            "fa7746572952d74e249e818a82a35c113829742fb421a308e167185528884363", standard_pressure};
+    }
+    return {"caller_supplied", std::nullopt, std::nullopt, standard_pressure};
+}
 GridResult calculate_binary_grid(const GridRequest& r, const std::vector<Species>& data) {
     if (r.x_count == 0 || r.t_count == 0 || r.x_count > 64 || r.t_count > 64 ||
         r.t_count > 1024 / r.x_count) throw std::runtime_error("Invalid grid dimensions");
@@ -45,10 +52,7 @@ GridResult calculate_binary_grid(const GridRequest& r, const std::vector<Species
         (void)find_species(data, name);
     }
     GridResult out; out.request = r; out.temperature_axis_K = std::move(t); out.x_axis = std::move(x);
-    if (&data == &nasa_species()) {
-        out.thermodynamic_data = {"NASA9_pinned", "2f79a647e85737742fb08a127da00d1ea1d069da",
-            "fa7746572952d74e249e818a82a35c113829742fb421a308e167185528884363", standard_pressure};
-    } else out.thermodynamic_data = {"caller_supplied", std::nullopt, std::nullopt, standard_pressure};
+    out.thermodynamic_data = thermodynamic_data_provenance(data);
     out.points.reserve(static_cast<size_t>(r.t_count) * r.x_count);
     unsigned successes = 0;
     for (unsigned ti = 0; ti < r.t_count; ++ti) {

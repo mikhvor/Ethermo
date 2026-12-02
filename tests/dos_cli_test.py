@@ -28,6 +28,10 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     result = job("<Noion<Step>P=.01,T=4000,-500,3000,(20%CO2),(80%O2);")
     obj = parsed(result, 0)
     assert obj["kind"] == "dos_job" and obj["status"] == "complete"
+    provenance = obj["thermodynamic_data"]
+    assert provenance["kind"] == "NASA9_pinned" and provenance["standard_pressure_Pa"] == 100000
+    assert provenance["revision"] == "2f79a647e85737742fb08a127da00d1ea1d069da"
+    assert provenance["upstream_sha256"] == "fa7746572952d74e249e818a82a35c113829742fb421a308e167185528884363"
     assert obj["input"]["basis_kg"] == 1 and obj["input"]["pressure_unit"] == "MPa"
     assert abs(obj["input"]["element_moles"]["C"] - 4.54447335234438) < 1e-8
     assert [point["value"] for point in obj["points"]] == [4000, 3500, 3000]
@@ -43,6 +47,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     result = job("<Noion<List>P=.1,T=180,200,220,[H]=2,[O]=1;", "--candidates", "H2O")
     obj = parsed(result, 3)
     assert obj["status"] == "partial"
+    assert obj["thermodynamic_data"] == provenance
     assert [point["status"] for point in obj["points"]] == ["error", "ok", "ok"]
     assert "result" not in obj["points"][0] and obj["points"][0]["error"]
 
@@ -83,6 +88,8 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     result = job("<Noion>P=.1,T=3000,(20%CO2),(20%O2);", "--dos-output")
     assert result.returncode == 0, result.stderr
     report = result.stdout.decode("utf-8")
+    assert provenance["kind"] in report and provenance["revision"] in report and provenance["upstream_sha256"] in report
+    assert "Стандартное давление модели, Па = 100000" in report
     assert "40%" in report and "50%" in report and "normalized" in report
     assert "недоступно" in report and "не доказывает отсутствия сажи" in report
 
