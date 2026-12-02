@@ -276,6 +276,38 @@ int main() {
               incomplete_report.find("Исходный ввод: element; O = 1 моль")!=std::string::npos &&
               incomplete_report.find("Исходный ввод: species;")==std::string::npos,
               "option value was reinterpreted as a flag or truncated input was not marked");
+        // Exercise the real HP parser, including both standalone switches and
+        // the user's acid mixture, rather than only modifying a saved snapshot.
+        const auto hp_mass=execute_command({"--series-axis","hp-pressure","--series-start","100000","--series-end","120000",
+            "--series-count","2","--mass","HNO3_70_N2O4_30=1","--mass","H2=0.1","--use-user-enthalpies",
+            "--assume-additive-acid","--t-min","1000","--t-max","3500",
+            "--candidates","H2,O2,N2,NO,NO2,H2O,H,O,OH,N,NH3"},data);
+        check(hp_mass.exit_code==0 && hp_mass.snapshot && hp_mass.snapshot->status=="complete","HP mixture series execution");
+        const auto& hp_mass_typed=std::get<AnalysisSnapshot>(hp_mass.snapshot->result);
+        const auto hp_mass_json=parse(hp_mass.text); const auto hp_mass_report=command_report(hp_mass);
+        const auto& hp_request=hp_mass_json.object.at("request").object;
+        const auto& hp_components=hp_request.at("mass_input").object.at("components").array;
+        check(hp_request.at("enthalpy_provenance").text==hp_mass_typed.request.hp_request.enthalpy_provenance &&
+              hp_mass_typed.request.mass.components.size()==2 && hp_components.size()==2,"HP mass provenance");
+        for(size_t i=0;i<hp_components.size();++i) {
+            const auto& c=hp_mass_typed.request.mass.components[i];const auto& j=hp_components[i].object;
+            check(c.user_enthalpy_used && j.at("component").text==c.component && j.at("phase").text==c.phase &&
+                  j.at("composition_source").text==c.source,"HP typed/JSON component metadata");
+            near(j.at("mass_kg").number,c.mass_kg,1e-14,"HP typed/JSON component mass");
+            const auto pos=hp_mass_report.find("Исходный материал: "+c.component+";");
+            check(pos!=std::string::npos,"HP material missing");const auto end=hp_mass_report.find('\n',pos);
+            const auto line=hp_mass_report.substr(pos,end-pos);
+            near(report_number(line,"масса, кг = "),c.mass_kg,1e-12,"HP report component mass");
+            check(line.find(c.phase)!=std::string::npos && line.find(c.source)!=std::string::npos &&
+                  line.find(c.mixture?"смесь: да":"смесь: нет")!=std::string::npos &&
+                  line.find("пользовательская энтальпия: да")!=std::string::npos,"HP report metadata");
+            check((j.at("mixture_mass_fractions").array.empty())!=c.mixture,"HP JSON mixture state");
+        }
+        for(const auto& warning:hp_mass.snapshot->warnings)
+            check(hp_mass_report.find(warning)!=std::string::npos,"HP mass warning lost");
+        check(hp_mass_report.find("Исходный ввод неполон")==std::string::npos &&
+              hp_mass_report.find("Исходный ввод: mass; HNO3_70_N2O4_30 = 1 кг")!=std::string::npos &&
+              hp_mass_report.find("Исходный ввод: mass; H2 = 0.1 кг")!=std::string::npos,"HP real inputs lost");
         auto pressure_series=execute_command({"--series-axis","tp-pressure","--series-start","100000","--series-end","200000",
             "--series-count","2","--temperature","2500","--species","H2=2","--species","O2=1","--candidates","H2,O2,H2O"},data);
         check(pressure_series.snapshot.has_value(),"pressure snapshot");
