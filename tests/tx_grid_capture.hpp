@@ -44,10 +44,12 @@ BOOL CALLBACK find_dialog(HWND w,LPARAM p) {
  auto& s=*reinterpret_cast<DialogSearch*>(p);DWORD pid=0;GetWindowThreadProcessId(w,&pid);wchar_t cls[64]{};GetClassNameW(w,cls,64);
  if(pid==s.pid&&w!=s.exclude&&IsWindowVisible(w)&&std::wstring(cls)==L"#32770"){s.found=w;return FALSE;}return TRUE;
 }
-HWND await_dialog(DWORD pid,HWND exclude=nullptr) {
+HWND await_dialog(DWORD pid,const char* stage,HWND exclude=nullptr) {
  const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(10);
  while(std::chrono::steady_clock::now()<until){DialogSearch s{pid,exclude,nullptr};EnumWindows(find_dialog,reinterpret_cast<LPARAM>(&s));if(s.found)return s.found;SwitchToThread();}
- throw std::runtime_error("native dialog not opened");
+ std::ostringstream out;out<<"native dialog not opened, stage="<<stage
+   <<", expected=visible dialog for pid "<<pid<<", actual=none, excluded="<<exclude
+   <<", foreground="<<GetForegroundWindow();throw std::runtime_error(out.str());
 }
 BOOL CALLBACK find_name_edit(HWND w,LPARAM p) {
  wchar_t cls[32]{};GetClassNameW(w,cls,32);if(std::wstring(cls)==L"Edit"&&GetDlgCtrlID(w)==1001){*reinterpret_cast<HWND*>(p)=w;return FALSE;}return TRUE;
@@ -56,19 +58,7 @@ void set_dialog_filename(HWND dialog,const std::wstring& path) {
  HWND edit=nullptr;EnumChildWindows(dialog,find_name_edit,reinterpret_cast<LPARAM>(&edit));require(edit!=nullptr,"native save filename edit missing");
  require(SendMessageW(edit,WM_SETTEXT,0,reinterpret_cast<LPARAM>(path.c_str()))!=0,"native save filename");
 }
-void await_dialog_closed(HWND dialog) {
- const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(10);
- while(std::chrono::steady_clock::now()<until){if(!IsWindow(dialog)||!IsWindowVisible(dialog))return;SwitchToThread();}
- throw std::runtime_error("native dialog did not close");
-}
-std::string diagnostic_utf8(const std::wstring& text) {
- if(text.empty()) return {};
- const int size=WideCharToMultiByte(CP_UTF8,0,text.data(),static_cast<int>(text.size()),nullptr,0,nullptr,nullptr);
- if(size<=0) return "<UTF-8 conversion failed>";
- std::string result(static_cast<size_t>(size),'\0');
- if(!WideCharToMultiByte(CP_UTF8,0,text.data(),static_cast<int>(text.size()),result.data(),size,nullptr,nullptr)) return "<UTF-8 conversion failed>";
- return result;
-}
+#include "gui_diagnostics.hpp"
 void await_detail_contains(HWND win,const wchar_t* expected,const char* stage="grid detail") {
  const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(10);
  std::wstring actual;
@@ -93,7 +83,11 @@ void await_focus(HWND target) {
  while(std::chrono::steady_clock::now()<until){info={sizeof(info)};if(GetGUIThreadInfo(thread,&info)&&info.hwndFocus==target)return;SwitchToThread();}
  std::ostringstream out;out<<"keyboard focus did not reach expected control; target="<<target<<" id="<<GetDlgCtrlID(target)<<" actual="<<info.hwndFocus<<" active="<<info.hwndActive<<" foreground="<<GetForegroundWindow();throw std::runtime_error(out.str());
 }
-void queue_key(HWND target,WPARAM key) {PostMessageW(target,WM_KEYDOWN,key,0);PostMessageW(target,WM_KEYUP,key,0);}
+void queue_key_impl(HWND target,WPARAM key,const char* file,int line) {
+ checked_gui_post(target,WM_KEYDOWN,key,0,file,line);
+ checked_gui_post(target,WM_KEYUP,key,0,file,line);
+}
+#define queue_key(target,key) queue_key_impl((target),(key),__FILE__,__LINE__)
 void await_control_text(HWND win,int id,const wchar_t* expected) {
  const auto until=std::chrono::steady_clock::now()+std::chrono::seconds(10);
  while(std::chrono::steady_clock::now()<until){if(read_control(win,id)==expected)return;SwitchToThread();}

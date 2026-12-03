@@ -1,6 +1,7 @@
 #include "phase_grid.hpp"
 #include "grid_view.hpp"
 #include "command.hpp"
+#include "dos_report.hpp"
 #include "json_test.hpp"
 #include "test_sandbox.hpp"
 #include <array>
@@ -32,6 +33,24 @@ int main() { try {
     check(grid.status=="complete" && grid.points.size()==27,"3x9 grid");
     check(grid.thermodynamic_data.kind=="NASA9_pinned" && grid.thermodynamic_data.revision=="2f79a647e85737742fb08a127da00d1ea1d069da" && grid.thermodynamic_data.upstream_sha256=="fa7746572952d74e249e818a82a35c113829742fb421a308e167185528884363" && grid.thermodynamic_data.standard_pressure_Pa==100000,"NASA provenance");
     auto copy=data; auto copied=calculate_binary_grid(r,copy); check(copied.thermodynamic_data.kind=="caller_supplied" && !copied.thermodynamic_data.revision && !copied.thermodynamic_data.upstream_sha256,"copied database must not claim NASA identity");
+    const std::vector<std::string> provenance_args={"--binary-grid","--map-a","0,2,0,0","--map-b","0,2,0,0","--map-x-start","0","--map-x-end","0","--map-count","1","--grid-t-start","300","--grid-t-end","300","--grid-t-count","1","--pressure-pa","100000","--phase-threshold-mol","0","--candidates","H2"};
+    auto verify_provenance=[&](const std::vector<Species>& input) {
+        const auto out=execute_command(provenance_args,input); check(out.snapshot && out.grid,"grid provenance snapshot missing");
+        const auto& typed=std::get<GridResult>(out.snapshot->result).thermodynamic_data;
+        const auto j=parse(out.text).object.at("thermodynamic_data").object; const auto report=command_report(out);
+        check(j.at("kind").text==typed.kind && report.find("Термодинамические данные: "+typed.kind)!=std::string::npos,"grid kind report/JSON mismatch");
+        check(j.at("standard_pressure_Pa").number==typed.standard_pressure_Pa,"grid p0 JSON mismatch");
+        const auto marker=report.find("Стандартное давление, Па = "); check(marker!=std::string::npos,"grid p0 report missing");
+        near(std::stod(report.substr(marker+std::string("Стандартное давление, Па = ").size())),typed.standard_pressure_Pa,0,"grid p0 report mismatch");
+        for(const auto& item : {std::make_pair("revision",typed.revision),std::make_pair("upstream_sha256",typed.upstream_sha256)}) {
+            if(item.second) check(j.at(item.first).text==*item.second && report.find(*item.second)!=std::string::npos,"grid provenance value lost");
+            else check(j.at(item.first).type=='n',"grid absent provenance JSON not null");
+        }
+        if(!typed.revision) check(report.find("Редакция: неизвестно")!=std::string::npos,"grid absent revision not labelled unknown");
+        if(!typed.upstream_sha256) check(report.find("SHA-256 исходных данных: неизвестно")!=std::string::npos,"grid absent SHA not labelled unknown");
+        check(report.find("Статус: ok")!=std::string::npos,"grid points lost");
+    };
+    verify_provenance(data); verify_provenance(copy);
     auto synthetic=data; synthetic[0].synthetic=true; synthetic[0].synthetic_g_rt=0; auto supplied=calculate_binary_grid(r,synthetic); check(supplied.thermodynamic_data.kind=="caller_supplied" && !supplied.thermodynamic_data.revision && !supplied.thermodynamic_data.upstream_sha256,"synthetic provenance");
     const double references[]={0,0,0,0,0,0,.0993670943881,.399096684070,.698786650737};
     for(unsigned ti=0;ti<3;++ti) {
@@ -65,6 +84,9 @@ int main() { try {
     auto partial=r; partial.t_start_K=250; partial.t_end_K=350; partial.t_count=3; partial.x_start=0; partial.x_end=1; partial.x_count=3;
     auto pg=calculate_binary_grid(partial,data); check(pg.status=="partial","partial status");
     for(unsigned i=0;i<9;++i) { bool ok=i==0 || i>=3; check(bool(pg.points[i].analysis.tp_result)==ok,"partial status row"); if(!ok) check(!pg.points[i].analysis.error.empty() && pg.points[i].analysis.phases.empty(),"error node payload"); }
+    CommandOutput partial_output{}; CommandSnapshot partial_snapshot{}; partial_snapshot.kind="binary_phase_grid"; partial_snapshot.status=pg.status; partial_snapshot.warnings={"grid warning fixture"}; partial_snapshot.result=pg; partial_output.snapshot=std::move(partial_snapshot);
+    const auto partial_report=command_report(partial_output);
+    check(partial_report.find("Статус: error")!=std::string::npos && partial_report.find(pg.points[1].analysis.error)!=std::string::npos && partial_report.find("grid warning fixture")!=std::string::npos,"grid report lost partial error or warning");
     auto failed=partial; failed.t_start_K=failed.t_end_K=250; failed.t_count=1; failed.x_start=.5; failed.x_end=1; failed.x_count=2;
     auto fg=calculate_binary_grid(failed,data); check(fg.status=="failed","all failed"); for(auto& p:fg.points) check(!p.analysis.tp_result && !p.analysis.error.empty(),"failed node diagnostics");
     // The exported mapping is shared by real plot markers and legend.

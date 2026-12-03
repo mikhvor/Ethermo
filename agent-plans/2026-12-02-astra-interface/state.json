@@ -6,7 +6,7 @@
   "branch": "codex/2026-12-02-astra-interface",
   "base_branch": "codex/release-0.1.0",
   "created": "2026-12-02T05:12:51Z",
-  "updated": "2026-12-02T11:38:29Z",
+  "updated": "2026-12-02T20:13:32Z",
   "proposal_path": null,
   "proposal_implementation_scope": "not_applicable",
   "execution_mode": "subagent_required",
@@ -662,13 +662,217 @@
       },
       "updated": "2026-12-02T11:35:08Z",
       "base_commit": "1fa32ebcc0aa86fe86e7c6f5fb270165bfd55249"
+    },
+    {
+      "id": "C5-01-test-writer",
+      "file": "C5-01-test-writer.md",
+      "assignee": "test-writer",
+      "status": "done",
+      "priority": 1,
+      "depends_on": [],
+      "cycle": "C5",
+      "commits": [
+        "4df017243dd1f5c7d929f5adf38ddbe793d577da"
+      ],
+      "execution_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "test-writer",
+        "readonly": false,
+        "status": "completed",
+        "summary": "Self-Check C5 test-writer commit 4df0172: stage/expected/actual diagnostics, bounded focus and PostMessage errors, unchanged product/sandbox; build 0, full CTest 12/12, gui_diagnostics and gui_cli_e2e pass; c5-repro old exit1 new exit0, three individually built negative mutations fail intended assertions, targeted actual GUI injected PostMessage VK_RETURN Win32 5 at locked-target line. Historical failure cause remains unknown; injection proves only possible mechanism. Confidence 8/10."
+      },
+      "task_review": {
+        "required": true,
+        "attempts": 1,
+        "max_attempts": 3,
+        "verdict": "pass",
+        "open_blocker_count": 0,
+        "open_high_count": 0,
+        "summary": "PASS confidence 8/10 blockers 0 highs 0. Review 4df0172 verifies unique stages on native waits, null HWND rejection, immediate GetLastError, timeout expected/actual, C4 sandbox and GUI assertions retained; permanent diagnostics CTest, three mutation logs and actual GUI locked-target fault injection inspected. Executor build 0, CTest 12/12, repro post-fix 0; historical timeout cause unknown.",
+        "date": "2026-12-02T14:30:18Z",
+        "subagent_evidence": {
+          "required": true,
+          "mode": "subagent",
+          "role": "task-reviewer",
+          "readonly": true,
+          "status": "completed",
+          "summary": "PASS confidence 8/10 blockers 0 highs 0. Review 4df0172 verifies unique stages on native waits, null HWND rejection, immediate GetLastError, timeout expected/actual, C4 sandbox and GUI assertions retained; permanent diagnostics CTest, three mutation logs and actual GUI locked-target fault injection inspected. Executor build 0, CTest 12/12, repro post-fix 0; historical timeout cause unknown."
+        }
+      },
+      "verification": {
+        "status": "pass",
+        "date": "2026-12-02T14:45:15Z",
+        "commit_range": "f8b4c3b146486a958b5e9a56c8071a3f88757bb6..60cd37f7428579a0b6b73c74e1d6648f34e6511f",
+        "profile": "package-local",
+        "checks": [
+          "test_unit: exit 0",
+          "build: exit 0",
+          "typecheck: N/A (not configured)",
+          "lint: N/A (not configured)"
+        ],
+        "deferred": [],
+        "failed_check": null,
+        "error": null
+      },
+      "updated": "2026-12-02T14:46:35Z",
+      "base_commit": "f8b4c3b146486a958b5e9a56c8071a3f88757bb6"
+    },
+    {
+      "id": "C6-01-dev-app",
+      "file": "C6-01-dev-app.md",
+      "assignee": "dev-app",
+      "status": "done",
+      "priority": 1,
+      "depends_on": [],
+      "cycle": "C6",
+      "commits": [
+        "d97920013f5f51882362d044d688516d4ca5940f"
+      ],
+      "execution_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "dev-app",
+        "readonly": false,
+        "status": "completed",
+        "summary": "Self-Check C6 dev-app commit d979200: grid readable report outputs actual thermodynamic_data and unknown where metadata absent; repeated formula element loses unrepresentable nonzero contributions rejected before solve. Build exit 0, final CTest 12/12, focused DOS/CLI/grid exit 0, grid pre-fix harness fail/post-fix pass, formula old test fail/new pass and CLI rejects C1e300C1 exit 2, control grid JSON byte-identical; diff --check exit 0. No scientific validation or historical GUI investigation. Confidence 8/10."
+      },
+      "task_review": {
+        "required": true,
+        "attempts": 1,
+        "max_attempts": 3,
+        "verdict": "pass",
+        "open_blocker_count": 0,
+        "open_high_count": 0,
+        "summary": "PASS confidence 8/10 blockers 0 highs 0. Review d979200: grid typed/JSON provenance NASA and caller-supplied, unavailable fields, partial errors and warnings; both formula addition orders, overflow and ordinary/tiny coefficients, parser/fuel/CLI pre-solve rejection; C4 sandbox preserved. Executor build and test 12/12; no GUI executed by reviewer.",
+        "date": "2026-12-02T15:31:31Z",
+        "subagent_evidence": {
+          "required": true,
+          "mode": "subagent",
+          "role": "task-reviewer",
+          "readonly": true,
+          "status": "completed",
+          "summary": "PASS confidence 8/10 blockers 0 highs 0. Review d979200: grid typed/JSON provenance NASA and caller-supplied, unavailable fields, partial errors and warnings; both formula addition orders, overflow and ordinary/tiny coefficients, parser/fuel/CLI pre-solve rejection; C4 sandbox preserved. Executor build and test 12/12; no GUI executed by reviewer."
+        }
+      },
+      "verification": {
+        "status": "pass",
+        "date": "2026-12-02T20:13:13Z",
+        "commit_range": null,
+        "profile": "package-local",
+        "checks": [
+          "test_unit: exit 0",
+          "build: exit 0",
+          "typecheck: N/A (not configured)",
+          "lint: N/A (not configured)"
+        ],
+        "deferred": [],
+        "failed_check": null,
+        "error": null
+      },
+      "updated": "2026-12-02T20:13:32Z",
+      "base_commit": "baa09c72e03fde30b73d42486f286369a2ad9756"
+    },
+    {
+      "id": "C7-01-dev-app",
+      "file": "C7-01-dev-app.md",
+      "assignee": "dev-app",
+      "status": "pending",
+      "priority": 1,
+      "depends_on": [],
+      "cycle": "C7",
+      "commits": [],
+      "execution_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "dev-app",
+        "readonly": false,
+        "status": "pending",
+        "summary": null
+      },
+      "task_review": {
+        "required": true,
+        "attempts": 0,
+        "max_attempts": 3,
+        "verdict": "pending",
+        "open_blocker_count": 0,
+        "open_high_count": 0,
+        "summary": null,
+        "date": null,
+        "subagent_evidence": {
+          "required": true,
+          "mode": "subagent",
+          "role": "task-reviewer",
+          "readonly": true,
+          "status": "pending",
+          "summary": null
+        }
+      },
+      "verification": {
+        "status": "pending",
+        "date": null
+      },
+      "updated": null
+    },
+    {
+      "id": "C8-01-dev-app",
+      "file": "C8-01-dev-app.md",
+      "assignee": "dev-app",
+      "status": "in_progress",
+      "priority": 1,
+      "depends_on": [],
+      "cycle": "C8",
+      "commits": [],
+      "execution_evidence": {
+        "required": true,
+        "mode": "subagent",
+        "role": "dev-app",
+        "readonly": false,
+        "status": "pending",
+        "summary": null
+      },
+      "task_review": {
+        "required": true,
+        "attempts": 0,
+        "max_attempts": 3,
+        "verdict": "pending",
+        "open_blocker_count": 0,
+        "open_high_count": 0,
+        "summary": null,
+        "date": null,
+        "subagent_evidence": {
+          "required": true,
+          "mode": "subagent",
+          "role": "task-reviewer",
+          "readonly": true,
+          "status": "pending",
+          "summary": null
+        }
+      },
+      "verification": {
+        "status": "pass",
+        "date": "2026-12-02T20:12:05Z",
+        "commit_range": "1f0fac7dd1c168d36e3d5c71a69970e8610ffd8a..a8039c04f0d0ff33d35febd9b77b6d0663dc0619",
+        "profile": "package-local",
+        "checks": [
+          "test_unit: exit 0",
+          "build: exit 0",
+          "typecheck: N/A (not configured)",
+          "lint: N/A (not configured)"
+        ],
+        "deferred": [],
+        "failed_check": null,
+        "error": null
+      },
+      "updated": "2026-12-02T20:05:59Z",
+      "base_commit": "1f0fac7dd1c168d36e3d5c71a69970e8610ffd8a"
     }
   ],
   "gates": {
     "verification": {
       "status": "incomplete",
-      "commit": null,
-      "date": "2026-12-02T11:38:29Z",
+      "commit": "84171c31c6d49701f8099b09063bb2d1798d5998",
+      "date": "2026-12-02T14:56:23Z",
       "passed_scenarios": 0,
       "failed_scenarios": 0,
       "confidence": 8,
@@ -679,25 +883,25 @@
         "role": "qa-engineer",
         "subagent_type": "qa-engineer",
         "status": "completed",
-        "summary": "INCOMPLETE confidence 8/10. Current product HEAD 3d0a225: C4-01/C4-02 completed; full CTest 11/11 including GUI, safety tests and Unicode regression pass; 3/3 instrumented GUI diagnostic runs passed without reproducing historic native dialog did not close. Root cause remains unknown; foreground denial separate. Flaky Test Protocol does not permit PASS from successful repeats without a known cause. Need identify dialog stage/state and root cause, fix if necessary, then repeat Verification Gate. Other DPI and actual disk-full remain unverified.",
+        "summary": "PASS confidence 8/10, product HEAD 84171c31c6d49701f8099b09063bb2d1798d5998. Fresh build exit 0 and full CTest 12/12 incl GUI, plan validator 0/0; all tasks/reviews/verification pass; DOS, units, series, reports, encoding and visual 96 DPI evidence inspected. User explicitly instructed to disregard historical dialog event, taking precedence over local flaky protocol; their attribution to running game is user-reported, not independently established. Other DPI, real disk-full and physical validity of user enthalpies unverified; no scientific ASTRA equivalence claimed.",
         "fallback_approved_by_user": false,
         "approval_quote": null
       }
     },
     "review": {
-      "status": "pending",
-      "date": null,
+      "status": "fail",
+      "date": "2026-12-02T15:10:39Z",
       "reviewer": null,
       "issues_found": 0,
-      "confidence": null,
+      "confidence": 8,
       "subagent_evidence": {
         "required": true,
         "mode": "subagent",
+        "readonly": true,
         "role": "critique-reviewer",
         "subagent_type": "critique-reviewer",
-        "readonly": true,
-        "status": "pending",
-        "summary": null,
+        "status": "completed",
+        "summary": "FAIL confidence 8/10, Phase 1 FAIL, Phase 2 not run, blocker 0 high 1. RG-001: default GridResult report omits thermodynamic_data kind, revision, upstream SHA and standard pressure available in JSON, violating overview provenance requirement; fix renderer and regression compare JSON. Independent critique-reviewer read-only; user-directed exception applies only to historical GUI event.",
         "fallback_approved_by_user": false,
         "approval_quote": null
       }
@@ -737,15 +941,35 @@
   "metrics": {
     "started_at": "2026-12-02T05:25:07Z",
     "completed_at": null,
-    "fix_cycle_count": 4,
+    "fix_cycle_count": 8,
     "total_commits": 0,
-    "verification_attempts": 2,
-    "review_attempts": 0,
+    "verification_attempts": 4,
+    "review_attempts": 1,
     "fix_cycle_overrides": [
       {
         "cycle": "C4",
         "quote": "Разрешаю C4",
         "date": "2026-12-02T10:50:56Z"
+      },
+      {
+        "cycle": "C5",
+        "quote": "разрешаю",
+        "date": "2026-12-02T14:14:48Z"
+      },
+      {
+        "cycle": "C6",
+        "quote": "С6",
+        "date": "2026-12-02T15:18:33Z"
+      },
+      {
+        "cycle": "C7",
+        "quote": "разрешаю",
+        "date": "2026-12-02T15:49:28Z"
+      },
+      {
+        "cycle": "C8",
+        "quote": "делай все это",
+        "date": "2026-12-02T20:05:25Z"
       }
     ]
   }

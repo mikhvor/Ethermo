@@ -95,8 +95,8 @@ int wmain(int argc,wchar_t** argv) {
   const auto fuel_dir=gui_sandbox->path()/L"fuel-save";gui_sandbox->create_directory(fuel_dir);
   const auto fuel_path=fuel_dir/(L"ethermo-fuel-\u0442\u0435\u0441\u0442-"+std::to_wstring(GetCurrentProcessId())+L".json");
   require_absent(fuel_path);
-  PostMessageW(GetDlgItem(win,2112),BM_CLICK,0,0);HWND fuel_dialog=await_dialog(pi.dwProcessId);set_dialog_filename(fuel_dialog,fuel_path.wstring());
-  PostMessageW(fuel_dialog,WM_COMMAND,IDOK,0);await_dialog_closed(fuel_dialog);
+  GUI_POST(GetDlgItem(win,2112),BM_CLICK,0,0);HWND fuel_dialog=await_dialog(pi.dwProcessId,"fuel save open");set_dialog_filename(fuel_dialog,fuel_path.wstring());
+  GUI_POST(fuel_dialog,WM_COMMAND,IDOK,0);await_dialog_closed(fuel_dialog,"fuel result save dialog");
   await_control_text(win,2115,L"\u0420\u0435\u0437\u0443\u043b\u044c\u0442\u0430\u0442 \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d (UTF-8)");
   gui_sandbox->track_created_file(fuel_path);
   std::ifstream saved_fuel(fuel_path,std::ios::binary); const std::string fuel_bytes((std::istreambuf_iterator<char>(saved_fuel)),{}); require(comparable(parse(fuel_bytes),fuel_json),"saved fuel JSON differs"); saved_fuel.close();std::filesystem::remove(fuel_path);
@@ -169,11 +169,11 @@ int wmain(int argc,wchar_t** argv) {
   auto load_fixture=[&](const std::filesystem::path& path,int encoding,bool valid=true) {
     SendMessageW(GetDlgItem(win,2211),CB_SETCURSEL,encoding,0);
     set_control(win,2217,L"pending DOS load");
-    PostMessageW(GetDlgItem(win,2212),BM_CLICK,0,0);HWND dlg=await_dialog(pi.dwProcessId);
+    GUI_POST(GetDlgItem(win,2212),BM_CLICK,0,0);HWND dlg=await_dialog(pi.dwProcessId,!valid ? "DOS invalid-encoding open" : encoding==0 ? "DOS UTF-8 open" : "DOS CP866 open");
     HWND edit=nullptr;const auto open_until=std::chrono::steady_clock::now()+std::chrono::seconds(10);
     while(!edit&&std::chrono::steady_clock::now()<open_until){EnumChildWindows(dlg,find_open_filename,reinterpret_cast<LPARAM>(&edit));SwitchToThread();}
     require(edit && SendMessageW(edit,WM_SETTEXT,0,reinterpret_cast<LPARAM>(path.c_str())),"DOS open filename missing");
-    PostMessageW(dlg,WM_COMMAND,IDOK,0);await_dialog_closed(dlg);
+    GUI_POST(dlg,WM_COMMAND,IDOK,0);await_dialog_closed(dlg,!valid ? "DOS invalid-encoding input open dialog" : encoding==0 ? "DOS UTF-8 input open dialog" : "DOS CP866 input open dialog");
     if(valid) {
       await_control_text(win,2217,L"\u0417\u0430\u0434\u0430\u043d\u0438\u0435 \u0437\u0430\u0433\u0440\u0443\u0436\u0435\u043d\u043e");
       require(read_control(win,2210).find(L"\u0422\u0435\u0441\u0442")!=std::wstring::npos,"DOS input decoding failed");
@@ -189,13 +189,13 @@ int wmain(int argc,wchar_t** argv) {
   auto save_fixture=[&](const std::filesystem::path& path,bool overwrite) {
     set_control(win,2217,L"pending report save");
     if(!overwrite) require_absent(path);
-    PostMessageW(GetDlgItem(win,2214),BM_CLICK,0,0);HWND dlg=await_dialog(pi.dwProcessId);
-    set_dialog_filename(dlg,path.wstring());PostMessageW(dlg,WM_COMMAND,IDOK,0);
-    if(overwrite) {HWND confirm=await_dialog(pi.dwProcessId,dlg);DWORD thread=GetWindowThreadProcessId(confirm,nullptr);
+    GUI_POST(GetDlgItem(win,2214),BM_CLICK,0,0);HWND dlg=await_dialog(pi.dwProcessId,overwrite ? "DOS locked-target save open" : path.extension()==L".json" ? "DOS JSON save open" : "DOS text save open");
+    set_dialog_filename(dlg,path.wstring());GUI_POST(dlg,WM_COMMAND,IDOK,0);
+    if(overwrite) {HWND confirm=await_dialog(pi.dwProcessId,"DOS locked-target confirmation open",dlg);DWORD thread=GetWindowThreadProcessId(confirm,nullptr);
       GUITHREADINFO gi{sizeof(GUITHREADINFO)};require(GetGUIThreadInfo(thread,&gi)&&gi.hwndFocus,"overwrite focus missing");
-      PostMessageW(gi.hwndFocus,WM_KEYDOWN,VK_LEFT,0);PostMessageW(gi.hwndFocus,WM_KEYUP,VK_LEFT,0);
-      PostMessageW(gi.hwndFocus,WM_KEYDOWN,VK_RETURN,0);PostMessageW(gi.hwndFocus,WM_KEYUP,VK_RETURN,0);await_dialog_closed(confirm);}
-    await_dialog_closed(dlg);
+      GUI_POST(gi.hwndFocus,WM_KEYDOWN,VK_LEFT,0);GUI_POST(gi.hwndFocus,WM_KEYUP,VK_LEFT,0);
+      GUI_POST(gi.hwndFocus,WM_KEYDOWN,VK_RETURN,0);GUI_POST(gi.hwndFocus,WM_KEYUP,VK_RETURN,0);await_dialog_closed(confirm,"DOS locked-target overwrite confirmation");}
+    await_dialog_closed(dlg,overwrite ? "DOS locked-target save dialog" : path.extension()==L".json" ? "DOS JSON save dialog" : "DOS text save dialog");
   };
   save_fixture(json_path,false);await_control_text(win,2217,L"\u0420\u0435\u0437\u0443\u043b\u044c\u0442\u0430\u0442 \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d (UTF-8)");
   gui_sandbox->track_created_file(json_path);
@@ -477,5 +477,5 @@ int wmain(int argc,wchar_t** argv) {
 #include "catalog_gui.inc"
   std::cout<<"GUI and CLI JSON match; stale result cleared: PASS\n"; result=0;
  } catch(const std::exception& e){std::cerr<<e.what()<<'\n';}
- if(win) PostMessageW(win,WM_CLOSE,0,0); if(WaitForSingleObject(pi.hProcess,5000)!=WAIT_OBJECT_0) TerminateProcess(pi.hProcess,1); CloseHandle(pi.hThread); CloseHandle(pi.hProcess); return result;
+ try { if(win) GUI_POST(win,WM_CLOSE,0,0); } catch(const std::exception& e) { std::cerr<<"GUI cleanup: "<<e.what()<<"\n"; result=1; } if(WaitForSingleObject(pi.hProcess,5000)!=WAIT_OBJECT_0) TerminateProcess(pi.hProcess,1); CloseHandle(pi.hThread); CloseHandle(pi.hProcess); return result;
 }

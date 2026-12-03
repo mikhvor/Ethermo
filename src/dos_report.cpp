@@ -43,6 +43,7 @@ std::string decode_dos(const std::string& b,const std::string& encoding) {
 }
 DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector<Species>& data,const CommandSolvers& solvers) {
     DosResult result; result.job=job; result.options=opts; result.warnings=job.warnings;
+    result.thermodynamic_data=thermodynamic_data_provenance(data);
     result.warnings.push_back("Равновесие ограничено выбранными веществами и фазами; отсутствие графита в списке не доказывает отсутствия сажи.");
     if(job.hp) result.warnings.push_back("Условия и стандартное состояние заданной энтальпии не проверены.");
     const auto values=job.values.empty()?std::vector<double>{0}:job.values;
@@ -63,7 +64,12 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
 }
 std::string dos_json(const DosResult& r) {
     std::ostringstream o; o.imbue(std::locale::classic()); o<<std::setprecision(17);
-    o<<"{\"kind\":\"dos_job\",\"status\":"<<q(r.status)<<",\"input\":{\"encoding\":"<<q(r.encoding)<<",\"source_text\":"<<q(r.job.source)<<",\"element_moles\":{";
+    const auto& provenance=r.thermodynamic_data;
+    o<<"{\"kind\":\"dos_job\",\"status\":"<<q(r.status)
+     <<",\"thermodynamic_data\":{\"kind\":"<<q(provenance.kind)
+     <<",\"revision\":"<<(provenance.revision?q(*provenance.revision):"null")
+     <<",\"upstream_sha256\":"<<(provenance.upstream_sha256?q(*provenance.upstream_sha256):"null")
+     <<",\"standard_pressure_Pa\":"<<provenance.standard_pressure_Pa<<"},\"input\":{\"encoding\":"<<q(r.encoding)<<",\"source_text\":"<<q(r.job.source)<<",\"element_moles\":{";
     for(size_t i=0;i<4;i++){if(i)o<<',';o<<q(std::string(1,elements[i]))<<':'<<r.job.elements[i];}
     o<<"},\"basis_kg\":1,\"pressure_unit\":\"MPa\",\"enthalpy_unit\":\"kJ/kg\"},\"candidates\":[";
     for(size_t i=0;i<r.options.candidates.size();i++){if(i)o<<',';o<<q(r.options.candidates[i]);}
@@ -72,7 +78,13 @@ std::string dos_json(const DosResult& r) {
 }
 std::string dos_report(const DosResult& r) {
     std::ostringstream o; o.imbue(std::locale::classic()); o<<std::setprecision(12);
-    o<<"ИСХОДНЫЕ ДАННЫЕ\n"<<r.job.source<<"\nБазис: 1 кг\nЭлементы, моль/кг: ";
+    const auto& provenance=r.thermodynamic_data;
+    o<<"ИСХОДНЫЕ ДАННЫЕ\n"<<r.job.source<<"\nБазис: 1 кг\n"
+     <<"Термодинамические данные: "<<provenance.kind
+     <<"\nСтандартное давление модели, Па = "<<provenance.standard_pressure_Pa
+     <<"\nРедакция: "<<(provenance.revision?*provenance.revision:"неизвестно")
+     <<"\nSHA-256 исходных данных: "<<(provenance.upstream_sha256?*provenance.upstream_sha256:"неизвестно")
+     <<"\nЭлементы, моль/кг: ";
     for(size_t i=0;i<4;i++) o<<elements[i]<<'='<<r.job.elements[i]<<' ';
     o<<"\nВыбранные вещества и фазы: ";for(const auto& c:r.options.candidates)o<<c<<' ';
     o<<"\n"; if(!r.job.components.empty()) o<<"Сумма исходных долей: "<<r.job.percentage_sum<<"%\n"; for(const auto& c:r.job.components)o<<c.formula<<": исходно "<<c.original_percent<<"%, нормировано "<<c.normalized_percent<<"%\n";
@@ -106,7 +118,13 @@ std::string command_report(const CommandOutput& out) {
         for(const auto& x:v.amounts)o<<x.name<<(x.condensed?" [конденсированная]":" [газ]")<<" = "<<x.moles/k<<'\n';
         o<<"Невязка KKT = "<<v.max_kkt_residual<<"\nНевязки элементов, моль: ";for(double x:v.element_residuals_mol)o<<x<<' ';o<<'\n';
     };
-    const auto points=[&](const std::vector<AnalysisPoint>& ps){for(const auto& p:ps){o<<"\nТочка "<<p.index+1<<" = "<<p.axis_value<<'\n';if(p.hp_result){o<<"Статус: ok\nЦелевая энтальпия, Дж = "<<p.hp_result->target_enthalpy_J<<"\nНевязка энтальпии, Дж = "<<p.hp_result->enthalpy_residual_J<<'\n';for(const auto& w:p.hp_result->warnings)o<<"ПРЕДУПРЕЖДЕНИЕ: "<<w<<'\n';show(p.hp_result->tp_result,element_basis_kg(p.element_moles));}else if(p.tp_result){o<<"Статус: ok\n";show(*p.tp_result,element_basis_kg(p.element_moles));}else o<<"Статус: error\nОШИБКА: "<<p.error<<'\n';}};
+    const auto points=[&](const std::vector<AnalysisPoint>& ps,const char* axis){for(const auto& p:ps){o<<"\nТочка "<<p.index+1; if(axis)o<<"  "<<axis; o<<" = "<<p.axis_value<<'\n';if(p.hp_result){o<<"Статус: ok\nЦелевая энтальпия, Дж = "<<p.hp_result->target_enthalpy_J<<"\nНевязка энтальпии, Дж = "<<p.hp_result->enthalpy_residual_J<<'\n';for(const auto& w:p.hp_result->warnings)o<<"ПРЕДУПРЕЖДЕНИЕ: "<<w<<'\n';show(p.hp_result->tp_result,element_basis_kg(p.element_moles));}else if(p.tp_result){o<<"Статус: ok\n";show(*p.tp_result,element_basis_kg(p.element_moles));}else o<<"Статус: error\nОШИБКА: "<<p.error<<'\n';}};
+    const auto mass_inputs=[&](const ParsedCommand& request) {
+        if(request.has_mass) for(const auto& c:request.mass.components) {
+            o<<"Исходный материал: "<<c.component<<"; масса, кг = "<<c.mass_kg<<"; фаза: "<<(c.phase.empty()?"неизвестно":c.phase)<<"; источник: "<<(c.source.empty()?"неизвестно":c.source)<<"; смесь: "<<(c.mixture?"да":"нет")<<"; пользовательская энтальпия: "<<(c.user_enthalpy_used?"да":"нет")<<'\n';
+            if(!c.mixture){o<<"Атомная формула: ";for(size_t i=0;i<4;i++)o<<elements[i]<<'='<<c.elemental_formula[i]<<' ';o<<'\n';}
+        }
+    };
     if(const auto* s=std::get_if<SingleSnapshot>(&snap.result)) {
         o<<"Выбранные вещества и фазы: "; for(const auto& name:(s->request.hp?s->request.hp_request.candidates:s->request.tp.candidates))o<<name<<' '; o<<"\nРавновесие ограничено выбранными веществами; отсутствие графита не доказывает отсутствия сажи.\n";
         const auto& candidates=s->request.hp?s->request.hp_request.candidates:s->request.tp.candidates;
@@ -118,10 +136,7 @@ std::string command_report(const CommandOutput& out) {
                 for(const auto& interval:item.intervals_K)o<<'['<<interval[0]<<", "<<interval[1]<<"] ";o<<'\n';
             }
         }
-        if(s->request.has_mass) for(const auto& c:s->request.mass.components) {
-            o<<"Исходный материал: "<<c.component<<"; масса, кг = "<<c.mass_kg<<"; фаза: "<<(c.phase.empty()?"неизвестно":c.phase)<<"; источник: "<<(c.source.empty()?"неизвестно":c.source)<<"; смесь: "<<(c.mixture?"да":"нет")<<"; пользовательская энтальпия: "<<(c.user_enthalpy_used?"да":"нет")<<'\n';
-            if(!c.mixture){o<<"Атомная формула: ";for(size_t i=0;i<4;i++)o<<elements[i]<<'='<<c.elemental_formula[i]<<' ';o<<'\n';}
-        }
+        mass_inputs(s->request);
         if(s->hp_result) {show(s->hp_result->tp_result,snap.basis_kg);o<<"Невязка энтальпии, Дж = "<<s->hp_result->enthalpy_residual_J<<'\n';}
         else if(s->tp_result)show(*s->tp_result,snap.basis_kg);
         if(s->transport) {
@@ -130,8 +145,51 @@ std::string command_report(const CommandOutput& out) {
             property("Вязкость, Па с",t.viscosity); property("Замороженная теплопроводность, Вт/(м K)",t.frozen_thermal_conductivity);
             for(const auto& source:t.sources)o<<"Источник: "<<source.reference<<" "<<source.source_url<<" "<<source.revision<<" "<<source.license<<'\n';
         }
-    } else if(const auto* a=std::get_if<AnalysisSnapshot>(&snap.result)) points(a->result.points);
-    else if(const auto* g=std::get_if<GridResult>(&snap.result)) { for(const auto& p:g->points){o<<"x = "<<p.x<<" T = "<<p.temperature_K<<'\n';points({p.analysis});} }
+    } else if(const auto* a=std::get_if<AnalysisSnapshot>(&snap.result)) {
+        const auto& candidates=a->map_request?a->map_request->candidates:a->request.tp.candidates;
+        o<<"Выбранные вещества и фазы: "; for(const auto& name:candidates)o<<name<<' '; o<<'\n';
+        mass_inputs(a->request);
+        if(a->series_request) {
+            if(snap.input_args.empty()) o<<"Исходный ввод недоступен\n";
+            else {
+                const std::vector<std::string> valued={"--series-axis","--series-start","--series-end","--series-count","--temperature","--pressure-pa","--enthalpy-j","--t-min","--t-max","--mass","--species","--element","--candidates"};
+                bool incomplete=false, found=false, user_enthalpies=false;
+                size_t mass_count=0; std::vector<std::string> seen;
+                for(size_t i=0;i<snap.input_args.size();) {
+                    const auto& key=snap.input_args[i++];
+                    if(key=="--use-user-enthalpies" || key=="--assume-additive-acid") {if(key=="--use-user-enthalpies")user_enthalpies=true;continue;}
+                    if(std::find(valued.begin(),valued.end(),key)==valued.end() || i==snap.input_args.size()) {incomplete=true;break;}
+                    seen.push_back(key);
+                    const auto& value=snap.input_args[i++];
+                    if(key=="--species" || key=="--element" || key=="--mass") {
+                        const auto eq=value.find('=');
+                        if(eq==std::string::npos || eq==0 || eq+1==value.size()) {incomplete=true;break;}
+                        found=true;
+                        if(key=="--mass") ++mass_count;
+                        o<<"Исходный ввод: "<<key.substr(2)<<"; "<<value.substr(0,eq)<<" = "<<value.substr(eq+1)<<(key=="--mass"?" кг":" моль")<<"; ввод пользователя, не проверено\n";
+                    }
+                }
+                const auto has=[&](const char* key){return std::find(seen.begin(),seen.end(),key)!=seen.end();};
+                for(const char* key:{"--series-axis","--series-start","--series-end","--series-count","--candidates"}) if(!has(key)) incomplete=true;
+                if(a->series_request->axis==SeriesAxis::tp_temperature && !has("--pressure-pa")) incomplete=true;
+                if(a->series_request->axis==SeriesAxis::tp_pressure && !has("--temperature")) incomplete=true;
+                if(a->series_request->axis==SeriesAxis::hp_pressure && ((!has("--enthalpy-j") && !user_enthalpies) || !has("--t-min") || !has("--t-max"))) incomplete=true;
+                if(a->request.has_mass && mass_count!=a->request.mass.components.size()) incomplete=true;
+                if(incomplete || !found) o<<"Исходный ввод неполон\n";
+            }
+            const char* axis=a->series_request->axis==SeriesAxis::tp_temperature?"T, K":"P, Па";
+            points(a->result.points,axis);
+        } else if(a->map_request) points(a->result.points,"x (безразмерная доля)");
+        else {o<<"Ось анализа недоступна\n";points(a->result.points,nullptr);}
+    }
+    else if(const auto* g=std::get_if<GridResult>(&snap.result)) {
+        const auto& provenance=g->thermodynamic_data;
+        o<<"Термодинамические данные: "<<provenance.kind
+         <<"\nСтандартное давление, Па = "<<provenance.standard_pressure_Pa
+         <<"\nРедакция: "<<(provenance.revision?*provenance.revision:"неизвестно")
+         <<"\nSHA-256 исходных данных: "<<(provenance.upstream_sha256?*provenance.upstream_sha256:"неизвестно")<<'\n';
+        for(const auto& p:g->points){o<<"x = "<<p.x<<" T = "<<p.temperature_K<<'\n';points({p.analysis},nullptr);}
+    }
     else if(const auto* r=std::get_if<RelaxResult>(&snap.result)) {o<<"Условная координата, не физическое время: "<<r->tau<<"\nG, Дж = "<<r->G_J<<'\n';for(const auto& species:r->species)o<<species.name<<" = "<<species.amount_mol<<" моль\n";if(r->diagnostics.reason)o<<"Причина: "<<*r->diagnostics.reason<<'\n';}
     else if(const auto* catalog=std::get_if<SpeciesCatalogResult>(&snap.result)) {
         for(const auto& e:catalog->entries) {
