@@ -1,0 +1,117 @@
+#include "shock_segment_search.hpp"
+#include "command.hpp"
+#include <algorithm>
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+using namespace ethermo;
+void check(bool v,const char* m){if(!v)throw std::runtime_error(m);}
+bool contains(const std::vector<std::string>& v,const char* s){return std::find(v.begin(),v.end(),s)!=v.end();}
+int main(){try{
+ Interval fit{200,2000,{}};fit.coefficients[2]=2.5;
+ Species h{"H",{0,1,0,0},false,{fit},false,0,"analytic"};
+ ElementVector e{};e[1]=1;const double mol=1/(*element_basis_kg(e));e[1]=mol;
+ const double p=100000,T=300,v=mol*gas_constant*T/p,I=2.5*mol*gas_constant*T,du=std::sqrt(100000*v/3);
+ ShockRequest q{p,I,v,0,300,600,e,{},false};CalculationBudget budget;
+ auto manual=q;manual.candidates={"H"};bool rejected=false;
+ try{(void)search_shock_segments(manual,du,{},std::vector<Species>{h},budget);}catch(const std::runtime_error&){rejected=true;}
+ check(rejected,"manual candidates silently replaced");
+ CalculationBudget other;auto conflicting=q;conflicting.budget=&other;rejected=false;
+ try{(void)search_shock_segments(conflicting,du,{},std::vector<Species>{h},budget);}catch(const std::runtime_error&){rejected=true;}
+ check(rejected,"conflicting budget silently replaced");
+ auto matching=q;matching.budget=&budget;
+ check(search_shock_segments(matching,du,{},std::vector<Species>{h},budget).attempts[0].status==ShockSegmentStatus::found,"matching budget rejected");
+ auto one=search_shock_segments(q,du,{},std::vector<Species>{h},budget);
+ check(one.plan && one.attempts.size()==1 && one.plan->boundaries.size()==2,"plan");
+ check(one.attempts[0].status==ShockSegmentStatus::found,"local root absent");
+ check(one.attempts[0].pressure_trace && one.attempts[0].pressure_trace->status==ShockPressureStatus::ok && one.attempts[0].pressure_trace->count>0,"strict pressure trace absent");
+ check(std::abs(one.attempts[0].result->state.tp_result.temperature_K-400)<.001,"wrong temperature");
+ check(std::abs(one.attempts[0].result->state.hugoniot_residual_J_kg)<1e-8*one.attempts[0].result->state.energy_scale_J_kg,"bad energy");
+ const auto instant=CalculationBudget::Clock::now();std::size_t checkpoints=0;
+ CalculationBudget observe(instant+std::chrono::hours(1),[&]{++checkpoints;return instant;});
+ check(search_shock_segments(q,du,{},std::vector<Species>{h},observe).attempts[0].status==ShockSegmentStatus::found,"counted search failed");
+ const auto final_checkpoint=checkpoints;checkpoints=0;
+ CalculationBudget at_end(instant+std::chrono::hours(1),[&]{return ++checkpoints>=final_checkpoint ? instant+std::chrono::hours(2) : instant;});
+ auto final_stop=search_shock_segments(q,du,{},std::vector<Species>{h},at_end);
+ check(final_stop.interrupted && final_stop.attempts[0].status==ShockSegmentStatus::unsearched && !final_stop.attempts[0].result,"cancelled result published");
+ q.minimum_K=800;q.maximum_K=900;
+ auto missed=search_shock_segments(q,du,{},std::vector<Species>{h},budget);
+ check(missed.plan && missed.attempts[0].status==ShockSegmentStatus::sampled_unbracketed,"explicit range was not classified");
+ check(!missed.interrupted && missed.attempts[0].pressure_trace && missed.attempts[0].pressure_trace->count==33,"sampled diagnostic missing");
+ q.minimum_K=300;q.maximum_K=600;
+ // The temperature split comes from a condensed species; H remains the only gas.
+ auto marker=h;marker.name="H(marker)";marker.condensed=true;marker.intervals[0].minimum_K=450;
+ std::vector<Species> split{h,marker};
+ struct ResetHooks {~ResetHooks(){testing::set_shock_pressure_hook({});testing::set_shock_pressure_request_hook({});}} reset_hooks;
+ testing::set_shock_pressure_request_hook([](ShockPressureStage stage,ShockRequest& request){if(stage==ShockPressureStage::scan && request.minimum_K>450){request.minimum_K=200;request.maximum_K=201;}});
+ auto continuation=search_shock_segments(q,du,{},split,budget);
+ check(continuation.attempts.size()==2 && continuation.attempted_order==std::vector<std::size_t>({1,0}) && continuation.attempts[1].status==ShockSegmentStatus::sampled_unbracketed && continuation.attempts[0].status==ShockSegmentStatus::found,"confirmed all-unbracketed did not continue");
+ check(continuation.attempts[1].pressure_trace && continuation.attempts[1].pressure_trace->count==33 && continuation.attempts[1].error=="All 33 sampled shock pressures have unbracketed energy roots; between samples is unsearched","sampled trace or warning lost");
+ unsigned scans=0;
+ testing::set_shock_pressure_hook([&](ShockPressureStage stage,double){if(stage==ShockPressureStage::scan && ++scans==33)throw std::runtime_error("forced 33rd structural error");});
+ auto fatal33=search_shock_segments(q,du,{},split,budget);
+ check(fatal33.interrupted && fatal33.attempted_order==std::vector<std::size_t>({1}) && fatal33.attempts[1].status==ShockSegmentStatus::failed && fatal33.stop_reason=="forced 33rd structural error","32 unbracketed plus fatal continued");
+ testing::set_shock_pressure_hook([](ShockPressureStage stage,double){if(stage==ShockPressureStage::scan)throw 7;});
+ auto unknown=search_shock_segments(q,du,{},split,budget);
+ check(unknown.interrupted && unknown.attempts[1].status==ShockSegmentStatus::failed && unknown.stop_reason=="Unknown shock search failure" && unknown.attempted_order.size()==1,"unknown error continued");
+ testing::set_shock_pressure_hook({});
+ std::vector<Species> many{h};
+ for(int n=1;n<=9;++n){auto m=marker;m.name="H(marker"+std::to_string(n)+")";m.intervals[0].minimum_K=300+30*n;many.push_back(m);}
+ testing::set_shock_pressure_request_hook([](ShockPressureStage stage,ShockRequest& request){if(stage==ShockPressureStage::scan){request.minimum_K=200;request.maximum_K=201;}});
+ auto bounded=search_shock_segments(q,du,{},many,budget);std::size_t retained=0,omitted=0;
+ for(const auto& attempt:bounded.attempts){if(attempt.pressure_trace)++retained;if(attempt.pressure_trace_omitted)++omitted;check(attempt.status==ShockSegmentStatus::sampled_unbracketed,"bounded scan classification");}
+ check(!bounded.interrupted && retained==8 && omitted==2,"bounded trace retention");
+ marker.intervals[0].minimum_K=350;split={h,marker};
+ testing::set_shock_pressure_request_hook([](ShockPressureStage stage,ShockRequest& request){if(stage==ShockPressureStage::scan && request.minimum_K<350)throw std::runtime_error("later structural error");});
+ auto prior=search_shock_segments(q,du,{},split,budget);
+ check(prior.interrupted && prior.attempts[1].status==ShockSegmentStatus::found && prior.attempts[1].result && prior.attempts[0].status==ShockSegmentStatus::failed && prior.stop_reason=="later structural error","earlier result lost after fatal error");
+ testing::set_shock_pressure_hook({});testing::set_shock_pressure_request_hook({});
+ auto partial=h;partial.name="H2";partial.atoms[1]=2;partial.intervals[0].minimum_K=450;
+ auto solid=h;solid.name="H(cr)";solid.condensed=true;
+ std::vector<Species> data{h,partial,solid};
+ auto s=search_shock_segments(q,du,{},data,budget);
+ check(s.plan && s.attempts.size()==2 && !s.attempted_order.empty() && s.attempted_order[0]==1,"segment order");
+ if(s.attempts[1].status==ShockSegmentStatus::failed)
+     check(s.interrupted && s.attempted_order.size()==1 && s.attempts[0].status==ShockSegmentStatus::unsearched && !s.attempts[1].error.empty() && s.stop_reason==s.attempts[1].error && s.attempts[1].pressure_trace && s.attempts[1].pressure_trace->status==ShockPressureStatus::fatal,"fatal segment error or reason was skipped");
+ else check(s.attempted_order==std::vector<std::size_t>({1,0}),"search did not continue after success");
+ check(contains(s.attempts[0].unavailable,"H2") && contains(s.attempts[0].omitted_condensed,"H(cr)"),"incomplete coverage hidden");
+ check(!contains(s.attempts[0].candidates,"H(cr)") && contains(s.attempts[1].candidates,"H2"),"gas candidate selection");
+ CalculationBudget cancelled;cancelled.cancel();auto stopped=search_shock_segments(q,du,{},data,cancelled);
+ check(stopped.interrupted && !stopped.plan && !stopped.stop_reason.empty(),"planning cancellation hidden");
+ const auto start=CalculationBudget::Clock::now();std::size_t calls=0;
+ CalculationBudget count(start+std::chrono::hours(1),[&]{++calls;return start;});
+ (void)plan_shock_temperature_segments(e,false,{},300,600,data,{},&count);
+ const auto plan_calls=calls;calls=0;
+ CalculationBudget interrupt(start+std::chrono::hours(1),[&]{return ++calls>plan_calls ? start+std::chrono::hours(2) : start;});
+ stopped=search_shock_segments(q,du,{},data,interrupt);
+ check(stopped.interrupted && stopped.plan && stopped.attempts.size()==2 && stopped.attempted_order.empty(),"post-planning cancellation hidden");
+ check(stopped.attempts[0].status==ShockSegmentStatus::unsearched && contains(stopped.attempts[0].unavailable,"H2"),"unsearched metadata lost");
+ calls=0;
+ CalculationBudget during(start+std::chrono::hours(1),[&]{return ++calls>plan_calls+3 ? start+std::chrono::hours(2) : start;});
+ stopped=search_shock_segments(q,du,{},data,during);
+ check(stopped.interrupted && stopped.attempted_order==std::vector<std::size_t>{1},"in-solver cancellation hidden");
+ check(stopped.attempts[1].status==ShockSegmentStatus::unsearched && stopped.attempts[0].status==ShockSegmentStatus::unsearched,"interrupted segment reported failure");
+ // Covered ions must not manufacture a fully ionized gas merely because the
+ // neutral gas starts later. A condensed carrier cannot replace a gas here.
+ ElementVector he_atoms{};he_atoms[*element_index("He")]=1;
+ const double he_moles=1/(*element_basis_kg(he_atoms));he_atoms[*element_index("He")]=he_moles;
+ Interval neutral_fit{300,301,{}};neutral_fit.coefficients[2]=2.5;
+ Interval ion_fit{298.15,301,{}};ion_fit.coefficients[2]=2.5;
+ Species he{"He",{},false,{neutral_fit},false,0,"fixture"};he.atoms[*element_index("He")]=1;
+ Species hep{"He+",{},false,{ion_fit},false,0,"fixture",1};hep.atoms[*element_index("He")]=1;
+ Species el{"e-",{},false,{ion_fit},false,0,"fixture",-1};
+ Species solid_he{"He(cr)",{},true,{ion_fit},false,0,"fixture"};solid_he.atoms[*element_index("He")]=1;
+ ShockRequest noble{100000,2.5*he_moles*gas_constant*300,he_moles*gas_constant*300/100000,0,298.15,301,he_atoms,{},true};
+ auto nob=search_shock_segments(noble,1,{},std::vector<Species>{he,hep,el,solid_he},budget);
+ check(nob.attempts.size()==2,"noble segment count");
+ auto low=noble;low.maximum_K=300;
+ auto low_result=search_shock_segments(low,1,{},std::vector<Species>{he,hep,el,solid_he},budget);
+ check(low_result.attempts[0].status==ShockSegmentStatus::failed && low_result.attempts[0].error.find("no covered neutral carrier")!=std::string::npos,"WS accepted ion-only gas segment");
+ auto high=noble;high.minimum_K=300;
+ auto high_result=search_shock_segments(high,1,{},std::vector<Species>{he,hep,el,solid_he},budget);
+ check(high_result.attempts[0].status!=ShockSegmentStatus::unsearched && high_result.attempts[0].error.find("no covered neutral carrier")==std::string::npos,"WS rejected covered neutral gas segment");
+ auto deliberately_ionized=search_shock_segments(noble,1,{"He"},std::vector<Species>{he,hep,el,solid_he},budget);
+ check(deliberately_ionized.attempts.size()==1 && deliberately_ionized.attempts[0].status!=ShockSegmentStatus::unsearched &&
+       deliberately_ionized.attempts[0].error.find("no covered neutral carrier")==std::string::npos,"WS ignored intentional DEL of every gas carrier");
+ std::cout<<"shock segment search passed\n";return 0;
+ }catch(const std::exception& e){std::cerr<<e.what()<<"\n";return 1;}}

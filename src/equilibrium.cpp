@@ -1,9 +1,11 @@
 #include "thermo.hpp"
+#include "ideal_equilibrium.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <iomanip>
 #include <limits>
+#include <memory>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -13,18 +15,37 @@ namespace {
 
 using Vector = std::vector<double>;
 using Matrix = std::vector<Vector>;
+struct SingularMatrix final : std::runtime_error { using std::runtime_error::runtime_error; };
+struct SingularNewton final : TPNumericalError { using TPNumericalError::TPNumericalError; };
 
-Vector linear_solve(Matrix a, Vector b) {
+inline void checkpoint(const CalculationBudget* budget) {
+    if (budget) budget->checkpoint();
+}
+
+const Species& find_species_with_budget(const std::vector<Species>& data, const std::string& name,
+                                       const CalculationBudget* budget) {
+    if (!budget) return find_species(data,name);
+    for (const auto& species:data) {
+        checkpoint(budget);
+        if (species.name==name) return species;
+    }
+    throw std::runtime_error("Unknown or unavailable species: "+name);
+}
+
+Vector linear_solve(Matrix a, Vector b, const CalculationBudget* budget) {
+    checkpoint(budget);
     const size_t n = b.size();
     for (size_t j = 0; j < n; ++j) {
+        checkpoint(budget);
         size_t pivot = j;
         for (size_t i = j + 1; i < n; ++i)
             if (std::abs(a[i][j]) > std::abs(a[pivot][j])) pivot = i;
         if (!std::isfinite(a[pivot][j]) || std::abs(a[pivot][j]) < 1e-15)
-            throw std::runtime_error("Numerically singular equilibrium system; solution was not established");
+            throw SingularMatrix("Numerically singular equilibrium system; solution was not established");
         std::swap(a[pivot], a[j]);
         std::swap(b[pivot], b[j]);
         for (size_t i = j + 1; i < n; ++i) {
+            checkpoint(budget);
             const double factor = a[i][j]/a[j][j];
             for (size_t k = j; k < n; ++k) a[i][k] -= factor*a[j][k];
             b[i] -= factor*b[j];
@@ -32,6 +53,7 @@ Vector linear_solve(Matrix a, Vector b) {
     }
     Vector x(n);
     for (size_t i = n; i-- > 0;) {
+        checkpoint(budget);
         double value = b[i];
         for (size_t j = i + 1; j < n; ++j) value -= a[i][j]*x[j];
         x[i] = value/a[i][i];
@@ -48,6 +70,8 @@ struct Model {
     Vector gas_g;
     Vector solid_g;
     double scale;
+    double fixed_gas_moles{};
+    double fixed_positive_charge{}, fixed_negative_charge{};
 };
 
 struct Evaluation {
@@ -63,57 +87,137 @@ double max_abs(const Vector& v) {
     return result;
 }
 
+// For fixed charges, an unreported rounding error can mask the entire free
+// plasma. Refuse an inexact binary64 sum or a nonzero subnormal remainder.
+double exact_fixed_charge_sum(double a,double b) {
+    const double sum=a+b;
+    if(!std::isfinite(sum) || (sum!=0 && std::abs(sum)<std::numeric_limits<double>::min()))
+        throw std::runtime_error("Fixed charge sum cannot be represented exactly");
+    const double bvirtual=sum-a;
+    const double error=(a-(sum-bvirtual))+(b-bvirtual);
+    if(!std::isfinite(error) || error!=0)
+        throw std::runtime_error("Fixed charge sum cannot be represented exactly");
+    return sum;
+}
+
 Evaluation evaluate(const Model& model, const std::vector<size_t>& phases, const Vector& x) {
-    const size_t m = model.active_elements.size(), size = m + 1 + phases.size();
+    checkpoint(model.req.budget);
+    const size_t m = model.active_elements.size(), charge_index=m+1;
+    const size_t phase_start=m+1+(model.req.ionized?1:0), size=phase_start+phases.size();
     const double ng = std::exp(x[m]);
     if (!std::isfinite(ng) || ng <= 0) throw std::runtime_error("Gas amount outside numerical range");
     Vector logweights(model.gases.size());
     double max_log = -std::numeric_limits<double>::infinity();
     for (size_t s = 0; s < model.gases.size(); ++s) {
+        checkpoint(model.req.budget);
         double value = -model.gas_g[s];
         for (size_t i = 0; i < m; ++i) value += model.gases[s]->atoms[model.active_elements[i]]*x[i];
+        if(model.req.ionized)value+=model.gases[s]->charge*x[charge_index];
         logweights[s] = value;
         max_log = std::max(max_log, value);
     }
     double sum = 0;
-    for (double value : logweights) sum += std::exp(value - max_log);
+    for (double value : logweights) {checkpoint(model.req.budget);sum += std::exp(value - max_log);}
     if (!std::isfinite(sum) || sum <= 0) throw std::runtime_error("Gas composition outside numerical range");
     const double logz = max_log + std::log(sum);
-    Vector fractions(logweights.size()), mean(m, 0.0);
+    Vector fractions(logweights.size()), mean(m, 0.0); double mean_charge=0;
     for (size_t s = 0; s < fractions.size(); ++s) {
+        checkpoint(model.req.budget);
+        // Trial element/charge potentials may temporarily put a species below
+        // double's exponential range. Its contribution to these moments is
+        // then negligible, while the independent log-sum-exp charge equation
+        // can still recover it. The converged state is checked strictly below.
         fractions[s] = std::exp(logweights[s] - logz);
-        if (fractions[s] == 0) throw std::runtime_error("Gas species fraction underflow; no validated result");
         for (size_t i = 0; i < m; ++i)
             mean[i] += fractions[s]*model.gases[s]->atoms[model.active_elements[i]];
+        if(model.req.ionized)mean_charge+=fractions[s]*model.gases[s]->charge;
     }
     Evaluation out{Vector(size, 0), Matrix(size, Vector(size, 0)), fractions, ng};
     for (size_t i = 0; i < m; ++i) {
+        checkpoint(model.req.budget);
         const int e = model.active_elements[i];
         const double b = model.req.element_moles[e];
         double amount = ng*mean[i];
         for (size_t k = 0; k < phases.size(); ++k)
-            amount += x[m+1+k]*model.scale*model.solids[phases[k]]->atoms[e];
+            amount += x[phase_start+k]*model.scale*model.solids[phases[k]]->atoms[e];
         out.residual[i] = (amount-b)/b;
         out.jacobian[i][m] = ng*mean[i]/b;
         for (size_t k = 0; k < phases.size(); ++k)
-            out.jacobian[i][m+1+k] = model.scale*model.solids[phases[k]]->atoms[e]/b;
+            out.jacobian[i][phase_start+k] = model.scale*model.solids[phases[k]]->atoms[e]/b;
         for (size_t j = 0; j < m; ++j) {
+            checkpoint(model.req.budget);
             double moment = 0;
-            for (size_t s = 0; s < fractions.size(); ++s)
+            for (size_t s = 0; s < fractions.size(); ++s) {
+                if ((s & 31u)==0) checkpoint(model.req.budget);
                 moment += fractions[s]*model.gases[s]->atoms[e]*model.gases[s]->atoms[model.active_elements[j]];
+            }
             out.jacobian[i][j] = ng*(moment-mean[i]*mean[j])/b;
         }
+        if(model.req.ionized) {
+            double moment=0;
+            for(size_t s=0;s<fractions.size();++s) {
+                if ((s & 31u)==0) checkpoint(model.req.budget);
+                moment+=fractions[s]*model.gases[s]->atoms[e]*model.gases[s]->charge;
+            }
+            out.jacobian[i][charge_index]=ng*(moment-mean[i]*mean_charge)/b;
+        }
     }
-    out.residual[m] = logz - (std::log(model.req.pressure_Pa) - std::log(standard_pressure));
-    for (size_t i = 0; i < m; ++i) out.jacobian[m][i] = mean[i];
+    if(model.req.volume_m3) {
+        // n_g = V*p0/(R*T) * sum(exp(A*lambda-g0/RT)).
+        // Work in logarithms to avoid overflowing the dimensional product.
+        out.residual[m]=x[m]-logz-(std::log(*model.req.volume_m3)+std::log(standard_pressure)-std::log(gas_constant)-std::log(model.req.temperature_K));
+        for(size_t i=0;i<m;++i)out.jacobian[m][i]=-mean[i];
+        out.jacobian[m][m]=1;
+    } else {
+        out.residual[m] = logz - (std::log(model.req.pressure_Pa) - std::log(standard_pressure));
+        if(model.fixed_gas_moles>0) {
+            const double total=ng+model.fixed_gas_moles;
+            if(!std::isfinite(total))throw std::runtime_error("Gas amount outside numerical range");
+            out.residual[m]-=std::log(ng)-std::log(total);
+            out.jacobian[m][m]=-model.fixed_gas_moles/total;
+        }
+        for (size_t i = 0; i < m; ++i) out.jacobian[m][i] = mean[i];
+    }
+    if(model.req.ionized) {
+        out.jacobian[m][charge_index]=model.req.volume_m3?-mean_charge:mean_charge;
+        // Absolute charge groups include fixed particles. Work in logarithms
+        // so tiny plasma concentrations do not disappear behind neutral gas.
+        double posmax=model.fixed_positive_charge>0?std::log(model.fixed_positive_charge):-std::numeric_limits<double>::infinity();
+        double negmax=model.fixed_negative_charge>0?std::log(model.fixed_negative_charge):-std::numeric_limits<double>::infinity();
+        for(size_t s=0;s<logweights.size();++s) {
+            checkpoint(model.req.budget);
+            const int z=model.gases[s]->charge;
+            if(z>0)posmax=std::max(posmax,x[m]+logweights[s]-logz+std::log(static_cast<double>(z)));
+            if(z<0)negmax=std::max(negmax,x[m]+logweights[s]-logz+std::log(-static_cast<double>(z)));
+        }
+        if(!std::isfinite(posmax)||!std::isfinite(negmax))throw std::runtime_error("Ionized model needs both positive and negative charge carriers");
+        double positive=model.fixed_positive_charge>0?std::exp(std::log(model.fixed_positive_charge)-posmax):0;
+        double negative=model.fixed_negative_charge>0?std::exp(std::log(model.fixed_negative_charge)-negmax):0;
+        double pos_free=0,neg_free=0; Vector pos_atoms(m,0),neg_atoms(m,0); double pos_charge=0,neg_charge=0;
+        for(size_t s=0;s<logweights.size();++s) {
+            checkpoint(model.req.budget);
+            const int z=model.gases[s]->charge;if(!z)continue;
+            const bool pos=z>0;
+            const double w=std::exp(x[m]+logweights[s]-logz+std::log(std::abs(static_cast<double>(z)))-(pos?posmax:negmax));
+            double& total=pos?positive:negative; auto& atoms=pos?pos_atoms:neg_atoms; double& charge=pos?pos_charge:neg_charge;
+            total+=w; (pos?pos_free:neg_free)+=w;charge+=w*(z-mean_charge);
+            for(size_t i=0;i<m;++i)atoms[i]+=w*(model.gases[s]->atoms[model.active_elements[i]]-mean[i]);
+        }
+        if(!(positive>0&&negative>0))throw std::runtime_error("Charge balance outside numerical range");
+        out.residual[charge_index]=posmax+std::log(positive)-negmax-std::log(negative);
+        for(size_t i=0;i<m;++i)out.jacobian[charge_index][i]=pos_atoms[i]/positive-neg_atoms[i]/negative;
+        out.jacobian[charge_index][m]=pos_free/positive-neg_free/negative;
+        out.jacobian[charge_index][charge_index]=pos_charge/positive-neg_charge/negative;
+    }
     for (size_t k = 0; k < phases.size(); ++k) {
+        checkpoint(model.req.budget);
         const Species& solid = *model.solids[phases[k]];
         double r = model.solid_g[phases[k]];
         for (size_t i = 0; i < m; ++i) {
             r -= solid.atoms[model.active_elements[i]]*x[i];
-            out.jacobian[m+1+k][i] = -solid.atoms[model.active_elements[i]];
+            out.jacobian[phase_start+k][i] = -solid.atoms[model.active_elements[i]];
         }
-        out.residual[m+1+k] = r;
+        out.residual[phase_start+k] = r;
     }
     return out;
 }
@@ -125,20 +229,398 @@ double solid_residual(const Model& model, size_t index, const Vector& x) {
     return r;
 }
 
+// For a two-element gas, subtract the dominant stoichiometric carrier
+// symbolically before summing trace species. This avoids evaluating a tiny
+// covariance as the difference of two nearly equal O(1) numbers.
+struct LogGroup { double logsum; Vector mean; };
+LogGroup log_group(const Model& model,const Vector& logweights,const Vector& coefficients,int sign) {
+    checkpoint(model.req.budget);
+    const size_t count=model.active_elements.size(), dim=count+(model.req.ionized?1:0);
+    double maximum=-std::numeric_limits<double>::infinity();
+    for(size_t i=0;i<logweights.size();++i) {
+        checkpoint(model.req.budget);
+        if(sign*coefficients[i]>0)maximum=std::max(maximum,logweights[i]+std::log(std::abs(coefficients[i])));
+    }
+    if(!std::isfinite(maximum))throw TPNumericalError("Centered balance lacks a finite sign group");
+    double sum=0;Vector mean(dim,0);
+    for(size_t i=0;i<logweights.size();++i) if(sign*coefficients[i]>0) {
+        checkpoint(model.req.budget);
+        const double w=std::exp(logweights[i]+std::log(std::abs(coefficients[i]))-maximum);
+        sum+=w;
+        for(size_t j=0;j<count;++j)mean[j]+=w*model.gases[i]->atoms[model.active_elements[j]];
+        if(model.req.ionized)mean[count]+=w*model.gases[i]->charge;
+    }
+    if(!std::isfinite(sum)||sum<=0)throw TPNumericalError("Centered balance is outside numerical range");
+    for(double& v:mean)v/=sum;
+    return {maximum+std::log(sum),std::move(mean)};
+}
+struct CenteredEvaluation { Vector residual; Matrix jacobian; Vector logweights; double logz; };
+CenteredEvaluation evaluate_centered(const Model& model,const Vector& x,const Vector& difference) {
+    const size_t dim=2+(model.req.ionized?1:0), charge_index=3;
+    Vector logweights(model.gases.size()),ones(model.gases.size(),1),charges(model.gases.size());
+    for(size_t i=0;i<model.gases.size();++i) {
+        checkpoint(model.req.budget);
+        logweights[i]=-model.gas_g[i];
+        for(size_t j=0;j<2;++j)logweights[i]+=model.gases[i]->atoms[model.active_elements[j]]*x[j];
+        if(model.req.ionized)logweights[i]+=model.gases[i]->charge*x[charge_index];
+        if(!std::isfinite(logweights[i]))throw TPNumericalError("Centered gas potential is non-finite");
+        charges[i]=model.gases[i]->charge;
+    }
+    const auto all=log_group(model,logweights,ones,1);
+    const auto pos=log_group(model,logweights,difference,1),neg=log_group(model,logweights,difference,-1);
+    CenteredEvaluation out{Vector(dim),Matrix(dim,Vector(dim)),std::move(logweights),all.logsum};
+    out.residual[0]=all.logsum-(std::log(model.req.pressure_Pa)-std::log(standard_pressure));
+    out.residual[1]=pos.logsum-neg.logsum;
+    for(size_t j=0;j<dim;++j) {out.jacobian[0][j]=all.mean[j];out.jacobian[1][j]=pos.mean[j]-neg.mean[j];}
+    if(model.req.ionized) {
+        const auto p=log_group(model,out.logweights,charges,1),n=log_group(model,out.logweights,charges,-1);
+        out.residual[2]=p.logsum-n.logsum;
+        for(size_t j=0;j<dim;++j)out.jacobian[2][j]=p.mean[j]-n.mean[j];
+    }
+    return out;
+}
+double centered_difference(const Species& s,size_t first,size_t second,double bfirst,double bsecond) {
+    const double a=s.atoms[first],b=s.atoms[second];
+    const double p=a*bsecond,q=b*bfirst;
+    if(!std::isfinite(p)||!std::isfinite(q))throw TPNumericalError("Centered composition overflow");
+    // At very small scales the error-free FMA product remainder itself may
+    // underflow. Refuse rather than infer a sign from an incomplete product.
+    const double safe_product=std::numeric_limits<double>::min()/std::numeric_limits<double>::epsilon();
+    if((a>0 && bsecond>0 && p<safe_product) || (b>0 && bfirst>0 && q<safe_product))
+        throw TPNumericalError("Centered composition product is too small for reliable sign");
+    const double pe=std::fma(a,bsecond,-p),qe=std::fma(b,bfirst,-q);
+    if(p==q && pe==qe)return 0; // Exact equality of the two product expansions.
+    const double first_difference=std::fma(a,bsecond,-q);
+    const double d=first_difference-qe;
+    const auto ulp=[](double v) {
+        return std::abs(std::nextafter(v,std::numeric_limits<double>::infinity())-v);
+    };
+    const double uncertainty=ulp(first_difference)+ulp(qe);
+    if(!std::isfinite(d) || d==0 || std::abs(d)<std::numeric_limits<double>::min() || std::abs(d)<=uncertainty)
+        throw TPNumericalError("Centered composition sign is not representable reliably");
+    return d;
+}
+Vector centered_pair_difference(const Model& model) {
+    const auto first=static_cast<size_t>(model.active_elements[0]),second=static_cast<size_t>(model.active_elements[1]);
+    const double bfirst=model.req.element_moles[first],bsecond=model.req.element_moles[second];
+    Vector difference;difference.reserve(model.gases.size());
+    for(const auto* s:model.gases) {
+        checkpoint(model.req.budget);
+        difference.push_back(centered_difference(*s,first,second,bfirst,bsecond));
+    }
+    return difference;
+}
+void verify_centered_balances(const Model& model,const Result& result) {
+    const auto add=[](double old,double value) {
+        if(!std::isfinite(old))return value;
+        const double high=std::max(old,value),low=std::min(old,value);
+        return high+std::log1p(std::exp(low-high));
+    };
+    const size_t count=model.gases.size()+model.solids.size();
+    if(result.amounts.size()<count)throw std::runtime_error("Missing free species in centered balance");
+    for(size_t e=0;e<element_count;++e) if(model.req.element_moles[e]>0)
+    for(size_t f=e+1;f<element_count;++f) if(model.req.element_moles[f]>0) {
+        double pos=-std::numeric_limits<double>::infinity(),neg=pos;
+        for(size_t i=0;i<count;++i) {
+            checkpoint(model.req.budget);
+            const auto& amount=result.amounts[i];
+            if(amount.moles==0)continue; // Inactive pure phases are constrained to zero.
+            if(!std::isfinite(amount.moles) || amount.moles<std::numeric_limits<double>::min())
+                throw std::runtime_error("Centered balance has unrepresentable species amount");
+            const Species& s=i<model.gases.size()?*model.gases[i]:*model.solids[i-model.gases.size()];
+            const double d=centered_difference(s,e,f,model.req.element_moles[e],model.req.element_moles[f]);
+            if(d==0)continue;
+            const double term=std::log(amount.moles)+std::log(std::abs(d));
+            if(!std::isfinite(term))throw std::runtime_error("Centered balance term is unrepresentable");
+            if(d>0)pos=add(pos,term);else neg=add(neg,term);
+        }
+        if(!std::isfinite(pos) && !std::isfinite(neg))continue; // Exact identity.
+        if(!std::isfinite(pos) || !std::isfinite(neg) || std::abs(pos-neg)>1e-8) {
+            std::ostringstream error;error<<"Centered element balance failed verification for "<<element_symbols[e]<<"/"<<element_symbols[f]<<" (log residual "<<(pos-neg)<<")";
+            throw std::runtime_error(error.str());
+        }
+    }
+}
+double solve_centered_pair(const Model& model,Vector& x,unsigned& iterations,unsigned limit) {
+    const auto first=static_cast<size_t>(model.active_elements[0]);
+    const double bfirst=model.req.element_moles[first];
+    const auto difference=centered_pair_difference(model);
+    const size_t dim=2+(model.req.ionized?1:0);
+    while(iterations<limit) {
+        checkpoint(model.req.budget);
+        ++iterations;
+        const auto state=evaluate_centered(model,x,difference);
+        const double norm=max_abs(state.residual);
+        if(norm<1e-11) {
+            double mean_first=0;
+            for(size_t i=0;i<model.gases.size();++i)
+                mean_first+=std::exp(state.logweights[i]-state.logz)*model.gases[i]->atoms[first];
+            if(!std::isfinite(mean_first)||mean_first<=0)throw TPNumericalError("Centered gas amount is unrepresentable");
+            x[2]=std::log(bfirst)-std::log(mean_first);
+            if(!std::isfinite(x[2]))throw TPNumericalError("Centered gas amount is unrepresentable");
+            return norm;
+        }
+        Vector rhs=state.residual;for(double& v:rhs)v=-v;
+        Vector step;
+        try {step=linear_solve(state.jacobian,rhs,model.req.budget);}
+        catch(const std::runtime_error& e) {throw TPNumericalError(std::string("Centered gas: ")+e.what());}
+        const double max_step=max_abs(step);
+        double alpha=max_step>2?2/max_step:1;
+        if(!std::isfinite(alpha)||alpha<=0)throw TPNumericalError("Centered gas step is unrepresentable");
+        bool accepted=false;
+        for(unsigned backtrack=0;backtrack<=20 && alpha>0;++backtrack,alpha*=.5) {
+            checkpoint(model.req.budget);
+            Vector trial=x;
+            for(size_t j=0;j<dim;++j)trial[j<2?j:3]+=alpha*step[j];
+            try {
+                if(max_abs(evaluate_centered(model,trial,difference).residual)<norm*(1-1e-4*alpha)) {
+                    x=std::move(trial);accepted=true;break;
+                }
+            } catch(const TPNumericalError&) {}
+        }
+        if(!accepted)throw TPNumericalError("Centered gas iteration failed to decrease residual");
+    }
+    throw TPNumericalError("Centered gas iteration limit reached");
+}
+
+// Exact expansion of the determinant b.(anchor x species). TwoProduct/FMA
+// retains each low part, and TwoSum keeps cancellations instead of inventing
+// a rounded sign, including for non-integral user stoichiometries.
+double exact_centered_determinant(const Vector& b,const Vector& anchor,const Vector& species) {
+    Vector expansion;
+    const auto add=[&](double value) {
+        Vector next;
+        for(double term:expansion) {
+            const double sum=value+term;
+            if(!std::isfinite(sum))throw TPNumericalError("Centered determinant overflow");
+            const double virtual_term=sum-value;
+            const double error=(value-(sum-virtual_term))+(term-virtual_term);
+            if(error!=0 && std::abs(error)<std::numeric_limits<double>::min())throw TPNumericalError("Centered determinant underflow");
+            if(error!=0)next.push_back(error);
+            value=sum;
+        }
+        if(value!=0)next.push_back(value);
+        expansion=std::move(next);
+    };
+    const double safe_product=std::numeric_limits<double>::min()/std::numeric_limits<double>::epsilon()/std::numeric_limits<double>::epsilon();
+    const auto product=[&](double x,double y) {
+        const double p=x*y;
+        if(!std::isfinite(p) || (x!=0 && y!=0 && std::abs(p)<safe_product))
+            throw TPNumericalError("Centered determinant product is unrepresentable");
+        const double error=std::fma(x,y,-p);
+        if(error!=0 && std::abs(error)<std::numeric_limits<double>::min())throw TPNumericalError("Centered determinant underflow");
+        return std::pair<double,double>{p,error};
+    };
+    const auto triple=[&](double x,double y,double z,double sign) {
+        if(x==0 || y==0 || z==0)return;
+        const auto first=product(x,y),high=product(first.first,z),low=product(first.second,z);
+        add(sign*high.first);if(high.second!=0)add(sign*high.second);
+        if(low.first!=0)add(sign*low.first);if(low.second!=0)add(sign*low.second);
+    };
+    for(size_t i=0;i<3;++i) {
+        const size_t j=(i+1)%3,k=(i+2)%3;
+        triple(anchor[j],species[k],b[i],1);triple(anchor[k],species[j],b[i],-1);
+    }
+    if(expansion.empty())return 0;
+    double result=0;for(double value:expansion)result+=value;
+    if(!std::isfinite(result) || std::abs(result)<std::numeric_limits<double>::min() || std::signbit(result)!=std::signbit(expansion.back()))
+        throw TPNumericalError("Centered determinant is unrepresentable");
+    return result;
+}
+struct ThreeBalances {Vector first,second;};
+ThreeBalances centered_three_balances(const Model& model,const Species& anchor) {
+    Vector b(3),a(3);for(size_t i=0;i<3;++i){b[i]=model.req.element_moles[model.active_elements[i]];a[i]=anchor.atoms[model.active_elements[i]];}
+    size_t pi=0,pj=0;double largest=0;
+    for(size_t i=0;i<3;++i)for(size_t j=i+1;j<3;++j) {
+        const double d=centered_difference(anchor,model.active_elements[i],model.active_elements[j],b[i],b[j]);
+        if(std::abs(d)>largest){largest=std::abs(d);pi=i;pj=j;}
+    }
+    if(largest==0)throw TPNumericalError("Centered anchor is proportional to inventory");
+    ThreeBalances out;
+    const auto append=[&](const Species* s) {
+        checkpoint(model.req.budget);
+        out.first.push_back(centered_difference(*s,model.active_elements[pi],model.active_elements[pj],b[pi],b[pj]));
+        Vector v(3);for(size_t i=0;i<3;++i)v[i]=s->atoms[model.active_elements[i]];
+        out.second.push_back(exact_centered_determinant(b,a,v));
+    };
+    for(const auto* s:model.gases)append(s);for(const auto* s:model.solids)append(s);
+    return out;
+}
+CenteredEvaluation evaluate_centered_three(const Model& model,const Vector& x,const ThreeBalances& balances) {
+    Vector weights(model.gases.size()),ones(model.gases.size(),1);
+    for(size_t i=0;i<weights.size();++i) {
+        checkpoint(model.req.budget);
+        weights[i]=-model.gas_g[i];for(size_t j=0;j<3;++j)weights[i]+=model.gases[i]->atoms[model.active_elements[j]]*x[j];
+        if(!std::isfinite(weights[i]))throw TPNumericalError("Centered gas potential is non-finite");
+    }
+    const auto all=log_group(model,weights,ones,1);
+    const auto p1=log_group(model,weights,balances.first,1),n1=log_group(model,weights,balances.first,-1);
+    const auto p2=log_group(model,weights,balances.second,1),n2=log_group(model,weights,balances.second,-1);
+    CenteredEvaluation out{Vector(3),Matrix(3,Vector(3)),std::move(weights),all.logsum};
+    out.residual={all.logsum-(std::log(model.req.pressure_Pa)-std::log(standard_pressure)),p1.logsum-n1.logsum,p2.logsum-n2.logsum};
+    for(size_t j=0;j<3;++j){out.jacobian[0][j]=all.mean[j];out.jacobian[1][j]=p1.mean[j]-n1.mean[j];out.jacobian[2][j]=p2.mean[j]-n2.mean[j];}
+    return out;
+}
+double solve_centered_three(const Model& model,Vector& x,const ThreeBalances& balances,unsigned& iterations,unsigned limit) {
+    const auto first=static_cast<size_t>(model.active_elements[0]);
+    while(iterations<limit) {
+        checkpoint(model.req.budget);
+        ++iterations;const auto state=evaluate_centered_three(model,x,balances);const double norm=max_abs(state.residual);
+        if(norm<1e-11) {
+            double mean=0;for(size_t i=0;i<model.gases.size();++i)mean+=std::exp(state.logweights[i]-state.logz)*model.gases[i]->atoms[first];
+            if(!std::isfinite(mean)||mean<=0)throw TPNumericalError("Centered gas amount is unrepresentable");
+            x[3]=std::log(model.req.element_moles[first])-std::log(mean);
+            if(!std::isfinite(x[3]))throw TPNumericalError("Centered gas amount is unrepresentable");
+            return norm;
+        }
+        Vector rhs=state.residual;for(double& v:rhs)v=-v;
+        Vector step;try{step=linear_solve(state.jacobian,rhs,model.req.budget);}catch(const std::runtime_error& e){throw TPNumericalError(std::string("Centered gas: ")+e.what());}
+        const double largest=max_abs(step);double alpha=largest>2?2/largest:1;bool accepted=false;
+        if(!std::isfinite(alpha)||alpha<=0)throw TPNumericalError("Centered gas step is unrepresentable");
+        for(unsigned backtrack=0;backtrack<=20 && alpha>0;++backtrack,alpha*=.5) {
+            checkpoint(model.req.budget);
+            Vector trial=x;for(size_t j=0;j<3;++j)trial[j]+=alpha*step[j];
+            try{if(max_abs(evaluate_centered_three(model,trial,balances).residual)<norm*(1-1e-4*alpha)){x=std::move(trial);accepted=true;break;}}
+            catch(const TPNumericalError&){}
+        }
+        if(!accepted)throw TPNumericalError("Centered gas iteration failed to decrease residual");
+    }
+    throw TPNumericalError("Centered gas iteration limit reached");
+}
+
 } // namespace
 
 Result solve(const Request& req, const std::vector<Species>& data) {
-    return solve_with_iteration_limit(req, data, 1000);
+    try { return solve_with_iteration_limit(req, data, 1000); }
+    catch(const SingularNewton&) {
+        const auto original=std::current_exception();
+        if(req.ionized || req.volume_m3 || !req.fixed_species.empty())std::rethrow_exception(original);
+        // Even callers without a deadline must not leave the fallback's nested
+        // phase search unbounded. An explicit caller deadline remains authoritative.
+        const auto local_budget=req.budget ? nullptr : std::make_unique<CalculationBudget>(CalculationBudget::Clock::now()+std::chrono::seconds(5));
+        const auto budget=req.budget ? req.budget : local_budget.get();
+        try {
+            IdealTPRequest trial;trial.temperature_K=req.temperature_K;trial.pressure_Pa=req.pressure_Pa;
+            trial.element_moles=req.element_moles;trial.budget=budget;
+            for(const auto& name:req.candidates) {
+                checkpoint(budget);
+                const auto& species=find_species_with_budget(data,name,budget);
+                bool compatible=true;
+                for(size_t e=0;e<element_count;++e)if(species.atoms[e]>0 && req.element_moles[e]==0)compatible=false;
+                if(!compatible)continue;
+                if(species.synthetic || species.charge)std::rethrow_exception(original);
+                if(species.condensed)trial.condensed_groups.push_back({name});else trial.gas_species.push_back(name);
+            }
+            if(trial.gas_species.empty() || trial.condensed_groups.empty())std::rethrow_exception(original);
+            auto alternative=solve_ideal_tp(trial,data);
+            auto& result=alternative.result;
+            if(result.amounts.size()!=trial.gas_species.size()+trial.condensed_groups.size() ||
+               alternative.phase_indices.size()!=result.amounts.size() || result.ionized || result.ideal_solution_model ||
+               !std::isfinite(result.max_kkt_residual) || result.max_kkt_residual<0 || result.max_kkt_residual>1e-8)
+                std::rethrow_exception(original);
+            double gas=0;
+            for(size_t i=0;i<result.amounts.size();++i) {
+                checkpoint(budget);
+                const bool condensed=i>=trial.gas_species.size();
+                const size_t phase=condensed?i-trial.gas_species.size()+1:0;
+                const auto& expected=condensed?trial.condensed_groups[phase-1][0]:trial.gas_species[i];
+                const auto& amount=result.amounts[i];
+                if(amount.name!=expected || amount.condensed!=condensed || amount.charge!=0 || amount.solution_group!=0 ||
+                   alternative.phase_indices[i]!=phase || !std::isfinite(amount.moles) || amount.moles<0)
+                    std::rethrow_exception(original);
+                if(!condensed)gas+=amount.moles;
+            }
+            const double volume=gas*gas_constant*req.temperature_K/req.pressure_Pa;
+            if(!std::isfinite(gas) || gas<=0 || !std::isfinite(volume) || volume<=0 ||
+               !std::isfinite(result.properties.ideal_gas_volume_m3) ||
+               std::abs(result.properties.ideal_gas_volume_m3/volume-1)>1e-9)
+                std::rethrow_exception(original);
+            return std::move(result);
+        } catch(const CalculationCancelled&) { throw; }
+          catch(const std::exception&) { std::rethrow_exception(original); }
+    }
 }
 
-Result solve_with_iteration_limit(const Request& req, const std::vector<Species>& data,
+Result solve_with_iteration_limit(const Request& full_req, const std::vector<Species>& data,
                                   unsigned max_iterations) {
-    if (!std::isfinite(req.temperature_K) || req.temperature_K <= 0 ||
-        !std::isfinite(req.pressure_Pa) || req.pressure_Pa <= 0)
-        throw std::runtime_error("Temperature and pressure must be finite and positive");
+    checkpoint(full_req.budget);
+    Request req=full_req;
+    if (!std::isfinite(req.temperature_K) || req.temperature_K <= 0)
+        throw std::runtime_error("Temperature must be finite and positive");
+    if(req.volume_m3) {
+        if(!std::isfinite(*req.volume_m3) || *req.volume_m3<=0 || req.pressure_Pa!=0)
+            throw std::runtime_error("TV requires finite positive volume and zero input pressure");
+    } else if(!std::isfinite(req.pressure_Pa) || req.pressure_Pa<=0)
+        throw std::runtime_error("Pressure must be finite and positive");
     if (req.candidates.empty()) throw std::runtime_error("Provide at least one candidate species");
-    Model model{req, {}, {}, {}, {}, {}, 0};
-    for (size_t e = 0; e < 4; ++e) {
+    std::vector<std::pair<const Species*,double>> fixed;
+    double fixed_gas_moles=0,fixed_positive_charge=0,fixed_negative_charge=0;
+    bool fixed_electron=false;
+    if(!req.fixed_species.empty()) {
+        std::set<std::string> candidates;
+        for(const auto& name:req.candidates) {
+            checkpoint(req.budget);
+            if(!candidates.insert(name).second)throw std::runtime_error("Duplicate candidate: "+name);
+        }
+        std::set<std::string> names;
+        ElementVector used{};
+        for(const auto& entry:req.fixed_species) {
+            checkpoint(req.budget);
+            if(!names.insert(entry.first).second)throw std::runtime_error("Duplicate fixed species: "+entry.first);
+            if(!std::isfinite(entry.second) || entry.second<0 || (entry.second>0 && entry.second<std::numeric_limits<double>::min()))
+                throw std::runtime_error("Invalid fixed species amount: "+entry.first);
+            const auto& s=find_species_with_budget(data,entry.first,req.budget);
+            if(s.charge && !req.ionized)throw std::runtime_error("Charged FIX requires ionized model: "+entry.first);
+            if(s.charge && s.condensed)throw std::runtime_error("Charged condensed FIX is unsupported: "+entry.first);
+            if(req.volume_m3 && s.condensed)throw std::runtime_error("TV FIX supports gas species only: "+entry.first);
+            bool has_atoms=false;
+            for(size_t e=0;e<element_count;++e) {
+                if(!std::isfinite(s.atoms[e]) || s.atoms[e]<0)throw std::runtime_error("Invalid fixed species composition: "+entry.first);
+                has_atoms|=s.atoms[e]>0;
+                const double contribution=s.atoms[e]*entry.second, sum=used[e]+contribution;
+                if(!std::isfinite(contribution)||!std::isfinite(sum) ||
+                   (s.atoms[e]>0 && entry.second>0 && contribution==0) ||
+                   (used[e]>0 && contribution>0 && (sum==used[e]||sum==contribution)))
+                    throw std::runtime_error("Fixed species element amount cannot be represented");
+                used[e]=sum;
+            }
+            const bool electron=entry.first=="e-" && s.charge==-1 && !s.condensed && !has_atoms;
+            if(!has_atoms && !electron)throw std::runtime_error("Fixed species has no element composition: "+entry.first);
+            if(entry.first=="e-" && !electron)throw std::runtime_error("Invalid fixed electron record");
+            fixed_electron|=electron && entry.second>0;
+            (void)nasa_properties(s,req.temperature_K);
+            if(s.charge && entry.second>0) {
+                double& group=s.charge>0?fixed_positive_charge:fixed_negative_charge;
+                const double magnitude=std::abs(static_cast<double>(s.charge));
+                const double amount=entry.second*magnitude;
+                if(!std::isfinite(amount) || amount<std::numeric_limits<double>::min() ||
+                   std::fma(entry.second,magnitude,-amount)!=0)
+                    throw std::runtime_error("Fixed charge amount cannot be represented exactly");
+                group=exact_fixed_charge_sum(group,amount);
+            }
+            if(!s.condensed) {
+                const double total=fixed_gas_moles+entry.second;
+                if(!std::isfinite(total) || (fixed_gas_moles>0 && entry.second>0 && (total==fixed_gas_moles || total==entry.second)))
+                    throw std::runtime_error("Fixed gas amount cannot be represented");
+                fixed_gas_moles=total;
+            }
+            fixed.push_back({&s,entry.second});
+        }
+        for(size_t e=0;e<element_count;++e) {
+            const double b=req.element_moles[e];
+            if(!std::isfinite(b)||b<0 || used[e]>b)throw std::runtime_error("Fixed species exceed input element balance");
+            const double remainder=b-used[e];
+            if(used[e]>0 && remainder==b)throw std::runtime_error("Fixed species element remainder cannot be represented");
+            req.element_moles[e]=remainder;
+        }
+        req.candidates.erase(std::remove_if(req.candidates.begin(),req.candidates.end(),[&](const std::string& n){return names.count(n)!=0;}),req.candidates.end());
+    }
+    // Cancel only an exactly representable fixed charge. Keeping two large
+    // opposite fixed groups would hide an arbitrarily unbalanced trace plasma.
+    const double fixed_net_charge=exact_fixed_charge_sum(fixed_positive_charge,-fixed_negative_charge);
+    Model model{req, {}, {}, {}, {}, {}, 0, fixed_gas_moles,
+                std::max(0.0,fixed_net_charge),std::max(0.0,-fixed_net_charge)};
+    for (size_t e = 0; e < element_count; ++e) {
         const double b = req.element_moles[e];
         if (!std::isfinite(b) || b < 0 || (b > 0 && b < 1e-12))
             throw std::runtime_error("Element amounts must be finite and nonnegative; positive amounts must be >= 1e-12 mol");
@@ -148,31 +630,114 @@ Result solve_with_iteration_limit(const Request& req, const std::vector<Species>
     if (model.active_elements.empty()) throw std::runtime_error("Element balance is empty");
     std::set<std::string> seen;
     for (const auto& name : req.candidates) {
+        checkpoint(req.budget);
         if (!seen.insert(name).second) throw std::runtime_error("Duplicate candidate: " + name);
-        const Species& s = find_species(data, name);
+        const Species& s = find_species_with_budget(data, name,req.budget);
+        if(s.charge && !req.ionized)throw std::runtime_error("Charged candidate requires ionized model: "+name);
+        if(s.charge && s.condensed)throw std::runtime_error("Charged condensed phases are unsupported: "+name);
         bool incompatible = false;
         bool has_atoms = false;
-        for (size_t e = 0; e < 4; ++e) {
+        for (size_t e = 0; e < element_count; ++e) {
             if (!std::isfinite(s.atoms[e]) || s.atoms[e] < 0) throw std::runtime_error("Invalid species composition: " + name);
             if (s.atoms[e] > 0) has_atoms = true;
             if (req.element_moles[e] == 0 && s.atoms[e] > 0) incompatible = true;
         }
-        if (!has_atoms) throw std::runtime_error("Species has no element composition: " + name);
+        if (!has_atoms && !(req.ionized && name=="e-" && s.charge==-1 && !s.condensed)) throw std::runtime_error("Species has no element composition: " + name);
+        if(name=="e-" && (has_atoms || s.charge!=-1 || s.condensed))throw std::runtime_error("Invalid electron record");
         if (incompatible) continue;
         const double g = nasa_properties(s, req.temperature_K).g_rt;
         if (s.condensed) { model.solids.push_back(&s); model.solid_g.push_back(g); }
         else { model.gases.push_back(&s); model.gas_g.push_back(g); }
     }
-    if (model.gases.empty()) throw std::runtime_error("No compatible gas phase; fully condensed systems are not supported");
+    // At fixed T,P a one-element neutral system can have no gas at all.
+    // For each pure phase g_i/a_i is its potential per mole of element.
+    // The full absent-gas stability condition uses the gas log-sum-exp, not
+    // independent partial pressures. Keep FIX, ions and V-based requests on
+    // their existing paths: their constraints and volume require more data.
+    if(!req.volume_m3 && !req.ionized && req.fixed_species.empty() &&
+       model.active_elements.size()==1 && !model.solids.empty()) {
+        const auto element=static_cast<size_t>(model.active_elements[0]);
+        size_t best=0;double lambda=std::numeric_limits<double>::infinity();
+        for(size_t i=0;i<model.solids.size();++i) {
+            checkpoint(req.budget);
+            const double atoms=model.solids[i]->atoms[element];
+            const double potential=model.solid_g[i]/atoms;
+            if(!(atoms>0) || !std::isfinite(potential))throw TPNumericalError("Condensed phase potential is not representable");
+            if(potential<lambda){lambda=potential;best=i;}
+        }
+        constexpr double margin=1e-10;
+        const double eps=64*std::numeric_limits<double>::epsilon();
+        double gas_logz=-std::numeric_limits<double>::infinity();
+        double gas_margin=margin;
+        if(!model.gases.empty()) {
+            Vector weights;double maximum=-std::numeric_limits<double>::infinity();
+            for(size_t i=0;i<model.gases.size();++i) {
+                checkpoint(req.budget);
+                const double term=model.gases[i]->atoms[element]*lambda;
+                const double w=term-model.gas_g[i];
+                const double uncertainty=eps*(1+std::abs(term)+std::abs(model.gas_g[i]));
+                if(!std::isfinite(w) || !std::isfinite(uncertainty))throw TPNumericalError("Absent gas potential is not representable");
+                gas_margin=std::max(gas_margin,uncertainty);
+                weights.push_back(w);maximum=std::max(maximum,w);
+            }
+            double sum=0;for(double w:weights){checkpoint(req.budget);sum+=std::exp(w-maximum);}
+            gas_logz=maximum+std::log(sum);
+            if(!std::isfinite(gas_logz))throw TPNumericalError("Absent gas stability is not representable");
+        }
+        const double gas_affinity=gas_logz-(std::log(req.pressure_Pa)-std::log(standard_pressure));
+        gas_margin=std::max(gas_margin,eps*(1+std::abs(std::log(req.pressure_Pa))+std::abs(std::log(standard_pressure))));
+        if(gas_affinity<=gas_margin) {
+            if(gas_affinity>=-gas_margin)throw TPNumericalError("Gas phase stability is numerically indeterminate");
+            const double active_residual=model.solid_g[best]-model.solids[best]->atoms[element]*lambda;
+            if(!std::isfinite(active_residual) || std::abs(active_residual)>margin)
+                throw TPNumericalError("Condensed phase potential is numerically indeterminate");
+            for(size_t i=0;i<model.solids.size();++i)if(i!=best) {
+                checkpoint(req.budget);
+                const double term=model.solids[i]->atoms[element]*lambda;
+                const double affinity=model.solid_g[i]-term;
+                const double uncertainty=eps*(1+std::abs(model.solid_g[i])+std::abs(term));
+                if(!std::isfinite(affinity) || !std::isfinite(uncertainty) || affinity<=std::max(margin,uncertainty))
+                    throw TPNumericalError("Condensed phase stability is numerically indeterminate");
+            }
+            if(max_iterations==0)throw TPNumericalError("Equilibrium did not converge within 0 iterations");
+            const double n=req.element_moles[element]/model.solids[best]->atoms[element];
+            if(!std::isfinite(n) || n<std::numeric_limits<double>::min())throw TPNumericalError("Condensed phase amount is not representable");
+            const double total=n*model.solids[best]->atoms[element];
+            if(!std::isfinite(total) || std::abs(total-req.element_moles[element])>1e-9*req.element_moles[element])
+                throw TPNumericalError("Condensed phase element balance failed verification");
+            Result result{req.temperature_K,req.pressure_Pa,{}, {},std::abs(active_residual),0,{}};
+            result.input_element_moles=full_req.element_moles;
+            for(const auto* gas:model.gases)result.amounts.push_back({gas->name,false,0,gas->charge});
+            for(size_t i=0;i<model.solids.size();++i)result.amounts.push_back({model.solids[i]->name,true,i==best?n:0});
+            result.element_residuals_mol[element]=total-full_req.element_moles[element];
+            const auto prop=nasa_properties(*model.solids[best],req.temperature_K);
+            result.properties.enthalpy_J=n*prop.h_J_mol;
+            result.properties.entropy_J_per_K=n*prop.s_J_mol_K;
+            result.properties.frozen_heat_capacity_J_per_K=n*prop.cp_J_mol_K;
+            result.properties.gibbs_energy_J=result.properties.enthalpy_J-req.temperature_K*result.properties.entropy_J_per_K;
+            result.properties.ideal_gas_volume_m3=0; // Actual condensed volume is unavailable.
+            if(!std::isfinite(result.properties.enthalpy_J) || !std::isfinite(result.properties.entropy_J_per_K) ||
+               !std::isfinite(result.properties.frozen_heat_capacity_J_per_K) || !std::isfinite(result.properties.gibbs_energy_J))
+                throw TPNumericalError("Condensed phase properties are not representable");
+            checkpoint(req.budget);return result;
+        }
+    }
+    if (model.gases.empty()) throw std::runtime_error("No compatible gas phase; fully condensed systems are not supported for these inputs");
+    if(req.ionized) {
+        bool positive=fixed_positive_charge>0,negative=fixed_negative_charge>0,electron=fixed_electron;
+        for(const auto* gas:model.gases) {positive|=gas->charge>0;negative|=gas->charge<0;electron|=gas->name=="e-" && gas->charge==-1;}
+        if(!positive||!negative||!electron)throw std::runtime_error("Ionized model requires electron and both signs of charge");
+    }
     // Drop linearly dependent element equations from the Newton system.  All
     // original balances are still checked after solving, so inconsistent
     // dependent balances cannot be accepted as a solution.
     std::vector<Vector> basis;
     std::vector<int> independent;
     for (int element : model.active_elements) {
+        checkpoint(req.budget);
         Vector row;
-        for (const auto* gas : model.gases) row.push_back(gas->atoms[element]);
-        for (const auto* solid : model.solids) row.push_back(solid->atoms[element]);
+        for (const auto* gas : model.gases) {checkpoint(req.budget);row.push_back(gas->atoms[element]);}
+        for (const auto* solid : model.solids) {checkpoint(req.budget);row.push_back(solid->atoms[element]);}
         double original = 0;
         for (double v : row) original += v*v;
         for (const auto& b : basis) {
@@ -190,14 +755,25 @@ Result solve_with_iteration_limit(const Request& req, const std::vector<Species>
         }
     }
     if (independent.empty()) throw std::runtime_error("Numerically rank-deficient candidate composition; solution was not established");
+    if(req.ionized) {
+        Vector row;for(const auto* gas:model.gases)row.push_back(gas->charge);for(const auto* solid:model.solids)row.push_back(solid->charge);
+        double original=0;for(double v:row)original+=v*v;
+        for(const auto& b:basis) {double projection=0;for(size_t i=0;i<row.size();++i)projection+=row[i]*b[i];for(size_t i=0;i<row.size();++i)row[i]-=projection*b[i];}
+        double length=0;for(double v:row)length+=v*v;
+        if(length<=std::max(1.0,original)*1e-24)throw std::runtime_error("Charge balance is linearly dependent on element balances");
+    }
     model.active_elements = std::move(independent);
     const size_t m = model.active_elements.size();
     // Fit initial element potentials to comparable gas weights (least squares).
     Matrix normal(m, Vector(m, 0));
     Vector right(m, 0);
-    const double goal = std::log(req.pressure_Pa) - std::log(standard_pressure)
+    const double estimated_log_pressure=req.volume_m3
+        ? std::log(model.scale)+std::log(gas_constant)+std::log(req.temperature_K)-std::log(*req.volume_m3)
+        : std::log(req.pressure_Pa);
+    const double goal = estimated_log_pressure - std::log(standard_pressure)
                         - std::log(static_cast<double>(model.gases.size()));
     for (size_t s = 0; s < model.gases.size(); ++s) {
+        checkpoint(req.budget);
         for (size_t i = 0; i < m; ++i) {
             double ai = model.gases[s]->atoms[model.active_elements[i]];
             right[i] += ai*(model.gas_g[s] + goal);
@@ -206,6 +782,7 @@ Result solve_with_iteration_limit(const Request& req, const std::vector<Species>
         }
     }
     for (size_t s = 0; s < model.solids.size(); ++s) {
+        checkpoint(req.budget);
         for (size_t i = 0; i < m; ++i) {
             const double ai = model.solids[s]->atoms[model.active_elements[i]];
             right[i] += ai*model.solid_g[s];
@@ -213,26 +790,117 @@ Result solve_with_iteration_limit(const Request& req, const std::vector<Species>
                 normal[i][j] += ai*model.solids[s]->atoms[model.active_elements[j]];
         }
     }
-    Vector x = linear_solve(normal, right);
+    Vector x = linear_solve(normal, right,req.budget);
     x.push_back(std::log(model.scale));
+    if(req.ionized)x.push_back(0);
+    const Vector initial_gas_guess = x;
     std::vector<size_t> phases;
+    const size_t phase_start=m+1+(req.ionized?1:0);
     // The gas-only balances may be infeasible even when a condensed phase makes
     // the complete problem feasible (for example carbon-rich CO + graphite).
     // Start the sole supported condensed phase active, then remove it if the
     // computed phase amount is negative and resolve the complete KKT system.
     if (model.solids.size() == 1) { phases.push_back(0); x.push_back(0.1); }
+    // A pure gas carrier for every active element proves that a gas-only
+    // composition can satisfy the balance (with trace amounts of the other
+    // gases). Without this guarantee the condensed phase may be essential.
+    bool can_try_gas_only = phases.size() == 1;
+    for (size_t e=0; e<element_count; ++e) {
+        if (req.element_moles[e] == 0) continue;
+        bool carrier = false;
+        for (const auto* gas : model.gases) {
+            checkpoint(req.budget);
+            if(gas->charge)continue;
+            if (gas->atoms[e] <= 0) continue;
+            bool pure = true;
+            for (size_t j=0; j<element_count; ++j)
+                if (j!=e && gas->atoms[j]>0) { pure=false; break; }
+            if (pure) { carrier=true; break; }
+        }
+        if (!carrier) { can_try_gas_only=false; break; }
+    }
     unsigned iterations = 0;
     Evaluation state;
+    std::optional<double> centered_residual;
+    const bool centered_eligible=!req.volume_m3 && full_req.fixed_species.empty() && model.solids.empty() &&
+        model.active_elements.size()==2;
+    bool three_eligible=!req.volume_m3 && !req.ionized && full_req.fixed_species.empty() && model.active_elements.size()==3;
+    const std::string phase_hint = model.solids.empty() ? "" :
+        "; possible fully condensed state or numerical failure: this model requires a finite gas phase";
+    const auto try_three=[&]() {
+        if(!three_eligible)return false;
+        std::vector<size_t> order(model.gases.size());for(size_t i=0;i<order.size();++i)order[i]=i;
+        std::sort(order.begin(),order.end(),[&](size_t a,size_t b){checkpoint(req.budget);return state.fractions[a]>state.fractions[b];});
+        const auto limit=std::min<size_t>(order.size(),3);
+        for(size_t k=0;k<limit;++k)try {
+            const auto balances=centered_three_balances(model,*model.gases[order[k]]);
+            Vector trial=x;trial.resize(4);unsigned used=iterations;
+            const double residual=solve_centered_three(model,trial,balances,used,max_iterations);
+            for(size_t i=0;i<model.solids.size();++i)
+                if(solid_residual(model,i,trial)<-1e-8)throw TPNumericalError("Centered gas is unstable to a condensed phase");
+            const auto checked=evaluate(model,{},trial);
+            if(max_abs(checked.residual)>1e-8)throw TPNumericalError("Centered gas full balance failed verification");
+            x=std::move(trial);phases.clear();state=checked;iterations=used;
+            centered_residual=residual;return true;
+        } catch(const TPNumericalError&) {}
+        return false;
+    };
     for (;;) {
+        checkpoint(req.budget);
         bool converged = false;
         while (iterations < max_iterations) {
+            checkpoint(req.budget);
+            // A forced phase may run away to negative amounts before Newton
+            // reaches a stationary point. Try the demonstrably feasible
+            // gas-only active set once; KKT below still re-adds an unstable
+            // condensed phase and checks the full original element balance.
+            if (can_try_gas_only && !phases.empty() && x[phase_start] < 0) {
+                phases.clear(); x=initial_gas_guess; can_try_gas_only=false;
+            }
             ++iterations;
             state = evaluate(model, phases, x);
             const double norm = max_abs(state.residual);
-            if (norm < 1e-11) { converged = true; break; }
+            if (norm < 1e-11) {
+                if(three_eligible && phases.empty()) {
+                    std::vector<size_t> order(model.gases.size());for(size_t i=0;i<order.size();++i)order[i]=i;
+                    std::sort(order.begin(),order.end(),[&](size_t a,size_t b){checkpoint(req.budget);return state.fractions[a]>state.fractions[b];});
+                    bool checked=false;
+                    for(size_t k=0;k<std::min<size_t>(order.size(),3);++k)try {
+                        const auto balances=centered_three_balances(model,*model.gases[order[k]]);
+                        const double residual=max_abs(evaluate_centered_three(model,x,balances).residual);
+                        if(residual>=1e-11) {
+                            if(!try_three())throw TPNumericalError("Centered gas trace balance failed verification");
+                        } else centered_residual=residual;
+                        checked=true;break;
+                    } catch(const TPNumericalError&) {}
+                    if(!checked && !try_three())throw TPNumericalError("Centered three-element trace balance could not be verified");
+                }
+                if(centered_eligible) {
+                    const auto centered=evaluate_centered(model,x,centered_pair_difference(model));
+                    centered_residual=max_abs(centered.residual);
+                    if(*centered_residual>=1e-11) {
+                        centered_residual=solve_centered_pair(model,x,iterations,max_iterations);
+                        state=evaluate(model,phases,x);
+                        if(max_abs(state.residual)>1e-8)throw TPNumericalError("Centered gas full balance failed verification");
+                    }
+                }
+                converged = true; break;
+            }
             Vector rhs = state.residual;
             for (double& value : rhs) value = -value;
-            Vector step = linear_solve(state.jacobian, rhs);
+            Vector step;
+            try { step = linear_solve(state.jacobian, rhs,req.budget); }
+            catch(const std::runtime_error& e) {
+                if(try_three()){converged=true;break;}
+                if(!centered_eligible) {
+                    if(dynamic_cast<const SingularMatrix*>(&e))throw SingularNewton(std::string(e.what())+phase_hint);
+                    throw TPNumericalError(std::string(e.what())+phase_hint);
+                }
+                centered_residual=solve_centered_pair(model,x,iterations,max_iterations);
+                state=evaluate(model,phases,x);
+                if(max_abs(state.residual)>1e-8)throw TPNumericalError("Centered gas full balance failed verification");
+                converged=true;break;
+            }
             bool accepted = false;
             // Element potentials and log(gas moles) are dimensionless.  Each
             // condensed variable is n_phase/max(element_moles), so it too is
@@ -245,6 +913,7 @@ Result solve_with_iteration_limit(const Request& req, const std::vector<Species>
                 throw std::runtime_error("Numerical Newton step outside representable range");
             double alpha = start_alpha;
             for (unsigned backtrack = 0; backtrack <= 20 && alpha > 0; ++backtrack, alpha *= 0.5) {
+                checkpoint(req.budget);
                 Vector candidate = x;
                 for (size_t i = 0; i < x.size(); ++i) candidate[i] += alpha*step[i];
                 try {
@@ -256,68 +925,181 @@ Result solve_with_iteration_limit(const Request& req, const std::vector<Species>
                     // Out-of-range trial step is rejected; it is never returned as a result.
                 }
             }
-            if (!accepted) throw std::runtime_error("Equilibrium Newton iteration failed to decrease residual");
+            if (!accepted) {
+                // A forced phase can also make the initial Jacobian so ill
+                // conditioned that the capped Newton step cannot lower the
+                // residual. Retry the proven-feasible gas-only active set;
+                // the KKT phase-stability check below still examines every solid.
+                if (can_try_gas_only && !phases.empty()) {
+                    phases.clear(); x=initial_gas_guess; can_try_gas_only=false;
+                    continue;
+                }
+                if(try_three()){converged=true;break;}
+                if(centered_eligible) {
+                    x=initial_gas_guess;
+                    centered_residual=solve_centered_pair(model,x,iterations,max_iterations);
+                    state=evaluate(model,phases,x);
+                    if(max_abs(state.residual)>1e-8)throw TPNumericalError("Centered gas full balance failed verification");
+                    converged=true;break;
+                }
+                throw TPNumericalError("Equilibrium Newton iteration failed to decrease residual"+phase_hint);
+            }
         }
-        if (!converged) throw std::runtime_error("Equilibrium did not converge within " +
-                                                std::to_string(max_iterations) + " iterations");
+        if (!converged) throw TPNumericalError("Equilibrium did not converge within " +
+                                                std::to_string(max_iterations) + " iterations"+phase_hint);
         bool removed = false;
         for (size_t k = 0; k < phases.size(); ++k) {
+            checkpoint(req.budget);
             // Strictly positive condensed amounts are active; zero is inactive.
-            if (x[m+1+k] <= 0) {
+            if (x[phase_start+k] <= 0) {
                 phases.erase(phases.begin()+static_cast<std::ptrdiff_t>(k));
-                x.erase(x.begin()+static_cast<std::ptrdiff_t>(m+1+k));
+                x.erase(x.begin()+static_cast<std::ptrdiff_t>(phase_start+k));
                 removed = true; break;
             }
         }
         if (removed) continue;
+        // A small affinity violation can change phase amounts materially,
+        // especially when a trace gas controls saturation. Keep the phase
+        // decision tighter than the overall reporting tolerance, and do not
+        // claim a unique state inside the numerical uncertainty band.
+        constexpr double phase_affinity_margin = 1e-10;
         size_t add = model.solids.size();
-        double most_negative = -1e-8;
+        double most_negative = -phase_affinity_margin;
+        bool phase_indeterminate = false;
         for (size_t i = 0; i < model.solids.size(); ++i) {
+            checkpoint(req.budget);
             if (std::find(phases.begin(), phases.end(), i) != phases.end()) continue;
             const double r = solid_residual(model, i, x);
             if (r < most_negative) { most_negative = r; add = i; }
+            if (std::abs(r) <= phase_affinity_margin) phase_indeterminate = true;
         }
-        if (add == model.solids.size()) break;
+        if (add == model.solids.size()) {
+            if (phase_indeterminate)
+                throw TPNumericalError("Condensed phase stability is numerically indeterminate");
+            break;
+        }
         phases.push_back(add); x.push_back(0.0);
     }
-    Result result{req.temperature_K, req.pressure_Pa, {}, {}, 0.0, iterations, {}};
-    for (size_t s = 0; s < model.gases.size(); ++s)
-        result.amounts.push_back({model.gases[s]->name, false, state.gas_moles*state.fractions[s]});
+    const double total_gas=state.gas_moles+fixed_gas_moles;
+    if(!std::isfinite(total_gas) || total_gas<=0 ||
+       (fixed_gas_moles>0 && (total_gas==fixed_gas_moles || total_gas==state.gas_moles)))
+        throw std::runtime_error("Total gas amount cannot be represented");
+    double solved_pressure=req.pressure_Pa;
+    if(req.volume_m3) {
+        solved_pressure=std::exp(std::log(total_gas)+std::log(gas_constant)+std::log(req.temperature_K)-std::log(*req.volume_m3));
+        if(!std::isfinite(solved_pressure)||solved_pressure<=0)throw std::runtime_error("TV pressure outside numerical range");
+    }
+    Result result{req.temperature_K, solved_pressure, {}, {}, 0.0, iterations, {}};
+    result.input_element_moles = full_req.element_moles;
+    result.ionized=req.ionized;
+    for (size_t s = 0; s < model.gases.size(); ++s) {
+        const double amount=state.gas_moles*state.fractions[s];
+        // Subnormal rounding can make log(n_i/n_g) inaccurate by O(1), so a
+        // merely positive value is not enough to validate gas stationarity.
+        if(state.fractions[s]<std::numeric_limits<double>::min() ||
+           amount<std::numeric_limits<double>::min() || !std::isfinite(amount))
+            throw std::runtime_error("Gas species fraction underflow in converged state; no validated result");
+        result.amounts.push_back({model.gases[s]->name, false, amount, model.gases[s]->charge});
+    }
     for (size_t i = 0; i < model.solids.size(); ++i) {
         const auto it = std::find(phases.begin(), phases.end(), i);
-        const double n = it == phases.end() ? 0.0 : model.scale*x[m+1+static_cast<size_t>(it-phases.begin())];
+        const double n = it == phases.end() ? 0.0 : model.scale*x[phase_start+static_cast<size_t>(it-phases.begin())];
         result.amounts.push_back({model.solids[i]->name, true, n});
         const double r = solid_residual(model, i, x);
         result.max_kkt_residual = std::max(result.max_kkt_residual,
             it == phases.end() ? std::max(0.0, -r) : std::abs(r));
     }
+    for(const auto& item:fixed)
+        result.amounts.push_back({item.first->name,item.first->condensed,item.second,item.first->charge});
     result.max_kkt_residual = std::max(result.max_kkt_residual, std::abs(state.residual[m]));
-    for (size_t e = 0; e < 4; ++e) {
+    if(centered_residual)result.max_kkt_residual=std::max(result.max_kkt_residual,*centered_residual);
+    if(centered_residual) {
+        const double lp=std::log(req.pressure_Pa)-std::log(standard_pressure);
+        for(size_t i=0;i<model.gases.size();++i) {
+            double residual=model.gas_g[i]+std::log(state.fractions[i])+lp;
+            for(size_t j=0;j<m;++j)residual-=model.gases[i]->atoms[model.active_elements[j]]*x[j];
+            if(req.ionized)residual-=model.gases[i]->charge*x[m+1];
+            if(!std::isfinite(residual))throw TPNumericalError("Centered gas stationarity is unrepresentable");
+            result.max_kkt_residual=std::max(result.max_kkt_residual,std::abs(residual));
+        }
+    }
+    if(req.ionized) {
+        double positive=0,negative=0;
+        for(const auto& amount:result.amounts) {const double q=amount.moles*amount.charge;if(q>0)positive+=q;else negative-=q;}
+        if(!std::isfinite(positive)||!std::isfinite(negative)||positive<=0||negative<=0)throw std::runtime_error("Charge balance outside numerical range");
+        result.charge_residual_mol=positive-negative;
+        if(std::abs(result.charge_residual_mol)>1e-9*std::max(positive,negative))throw std::runtime_error("Charge balance failed verification");
+        result.max_kkt_residual=std::max(result.max_kkt_residual,std::abs(state.residual[phase_start-1]));
+    }
+    for (size_t e = 0; e < element_count; ++e) {
+        checkpoint(req.budget);
         double total = 0;
         for (const auto& amount : result.amounts) {
+            checkpoint(req.budget);
             if (!std::isfinite(amount.moles) || amount.moles < 0) throw std::runtime_error("Invalid equilibrium amount");
-            total += amount.moles*find_species(data, amount.name).atoms[e];
+            total += amount.moles*find_species_with_budget(data, amount.name,req.budget).atoms[e];
         }
-        result.element_residuals_mol[e] = total - req.element_moles[e];
-        const double tol = req.element_moles[e] > 0 ? req.element_moles[e]*1e-9 : 1e-15;
+        result.element_residuals_mol[e] = total - full_req.element_moles[e];
+        const double tol = full_req.element_moles[e] > 0 ? full_req.element_moles[e]*1e-9 : 1e-15;
         if (std::abs(result.element_residuals_mol[e]) > tol) throw std::runtime_error("Element balance failed verification");
+    }
+    // Independent relative checks expose small missing elemental contributions
+    // even when a dominant species makes each absolute residual look tiny.
+    // Fixed amounts were already subtracted from model.req.element_moles;
+    // result's fixed entries are deliberately excluded from this free balance.
+    verify_centered_balances(model,result);
+    if(three_eligible) {
+        // Check a third independent relative balance even when ordinary
+        // Newton converged. Pairwise balances can all be dominated by two
+        // abundant carriers while the remaining trace direction is wrong.
+        const size_t count=model.gases.size()+model.solids.size();
+        std::vector<size_t> order(count);for(size_t i=0;i<count;++i)order[i]=i;
+        std::sort(order.begin(),order.end(),[&](size_t a,size_t b){checkpoint(req.budget);return result.amounts[a].moles>result.amounts[b].moles;});
+        const auto add=[](double old,double value){if(!std::isfinite(old))return value;const double hi=std::max(old,value),lo=std::min(old,value);return hi+std::log1p(std::exp(lo-hi));};
+        bool verified=false;
+        for(size_t anchor:order) {
+            checkpoint(req.budget);
+            if(result.amounts[anchor].moles==0)continue;
+            ThreeBalances balances;
+            try {balances=centered_three_balances(model,anchor<model.gases.size()?*model.gases[anchor]:*model.solids[anchor-model.gases.size()]);}
+            catch(const TPNumericalError&){continue;}
+            bool nontrivial=false;
+            for(const auto* coefficients:{&balances.first,&balances.second}) {
+                double positive=-std::numeric_limits<double>::infinity(),negative=positive;
+                for(size_t i=0;i<count;++i)if(result.amounts[i].moles>0 && (*coefficients)[i]!=0) {
+                    checkpoint(req.budget);
+                    const double term=std::log(result.amounts[i].moles)+std::log(std::abs((*coefficients)[i]));
+                    if(!std::isfinite(term))throw TPNumericalError("Centered gas trace balance is unrepresentable");
+                    if((*coefficients)[i]>0)positive=add(positive,term);else negative=add(negative,term);
+                }
+                if(!std::isfinite(positive) && !std::isfinite(negative))continue;
+                if(!std::isfinite(positive) || !std::isfinite(negative) || std::abs(positive-negative)>1e-8)
+                    throw TPNumericalError("Centered gas trace balance failed verification");
+                if(coefficients==&balances.second)nontrivial=true;
+            }
+            if(nontrivial){verified=true;break;}
+        }
+        if(!verified)throw TPNumericalError("Centered three-element trace balance could not be verified");
     }
     if (result.max_kkt_residual > 1e-8) throw std::runtime_error("Phase stability failed verification");
 
     // Frozen composition: all properties are extensive for the input amounts.
     // Gas entropy includes mixing and the pressure correction to p° = 1 bar;
     // pure condensed phases use their standard-state data with negligible volume.
-    const double log_pressure = std::log(req.pressure_Pa) - std::log(standard_pressure);
+    const double log_pressure = std::log(result.pressure_Pa) - std::log(standard_pressure);
+    const double free_gas_log_fraction=std::log(state.gas_moles)-std::log(total_gas);
     for (size_t s = 0; s < model.gases.size(); ++s) {
+        checkpoint(req.budget);
         const double n = result.amounts[s].moles;
         if (n == 0) continue; // lim n*log(n) = 0
         const auto p = nasa_properties(*model.gases[s], req.temperature_K);
         result.properties.enthalpy_J += n*p.h_J_mol;
         result.properties.entropy_J_per_K += n*(p.s_J_mol_K - gas_constant*
-                                                (std::log(state.fractions[s])+log_pressure));
+                                                (std::log(state.fractions[s])+free_gas_log_fraction+log_pressure));
         result.properties.frozen_heat_capacity_J_per_K += n*p.cp_J_mol_K;
     }
     for (size_t s = 0; s < model.solids.size(); ++s) {
+        checkpoint(req.budget);
         const double n = result.amounts[model.gases.size()+s].moles;
         if (n == 0) continue;
         const auto p = nasa_properties(*model.solids[s], req.temperature_K);
@@ -325,13 +1107,26 @@ Result solve_with_iteration_limit(const Request& req, const std::vector<Species>
         result.properties.entropy_J_per_K += n*p.s_J_mol_K;
         result.properties.frozen_heat_capacity_J_per_K += n*p.cp_J_mol_K;
     }
+    for(const auto& item:fixed) {
+        const double n=item.second;
+        if(n==0)continue;
+        const auto p=nasa_properties(*item.first,req.temperature_K);
+        result.properties.enthalpy_J+=n*p.h_J_mol;
+        result.properties.entropy_J_per_K+=n*(p.s_J_mol_K-(item.first->condensed?0.0:gas_constant*(std::log(n)-std::log(total_gas)+log_pressure)));
+        result.properties.frozen_heat_capacity_J_per_K+=n*p.cp_J_mol_K;
+    }
     result.properties.gibbs_energy_J = result.properties.enthalpy_J - req.temperature_K*result.properties.entropy_J_per_K;
-    result.properties.ideal_gas_volume_m3 = (state.gas_moles/req.pressure_Pa)*gas_constant*req.temperature_K;
+    result.properties.ideal_gas_volume_m3 = req.volume_m3
+        ? std::exp(std::log(total_gas)+std::log(gas_constant)+std::log(req.temperature_K)-std::log(result.pressure_Pa))
+        : (total_gas/req.pressure_Pa)*gas_constant*req.temperature_K;
     const auto& p = result.properties;
     if (!std::isfinite(p.enthalpy_J) || !std::isfinite(p.entropy_J_per_K) ||
         !std::isfinite(p.gibbs_energy_J) || !std::isfinite(p.frozen_heat_capacity_J_per_K) ||
         !std::isfinite(p.ideal_gas_volume_m3) || p.ideal_gas_volume_m3 <= 0)
         throw std::runtime_error("Non-finite or invalid mixture properties");
+    if(req.volume_m3 && std::abs(result.properties.ideal_gas_volume_m3-*req.volume_m3)>1e-9*(*req.volume_m3))
+        throw std::runtime_error("TV volume balance failed verification");
+    checkpoint(req.budget);
     return result;
 }
 
@@ -343,21 +1138,38 @@ std::string json(const Result& result) {
         if (i) out << ',';
         const auto& a = result.amounts[i];
         out << "{\"name\":\"" << a.name << "\",\"phase\":\"" << (a.condensed ? "condensed" : "gas")
-            << "\",\"amount_mol\":" << a.moles << '}';
+            << "\",\"amount_mol\":" << a.moles;
+        if(result.ionized)out<<",\"charge\":"<<a.charge;
+        if(a.solution_group)out<<",\"solution_group\":\"MX"<<a.solution_group<<'"';
+        out << '}';
     }
     out << "],\"element_residuals_mol\":{";
     for (size_t i = 0; i < 4; ++i) {
         if (i) out << ',';
         out << '"' << elements[i] << "\":" << result.element_residuals_mol[i];
     }
+    for (size_t i = 4; i < element_count; ++i) {
+        if (result.input_element_moles[i] != 0 || result.element_residuals_mol[i] != 0)
+            out << ",\"" << element_symbols[i] << "\":" << result.element_residuals_mol[i];
+    }
     const auto& p = result.properties;
     out << "},\"properties\":{\"enthalpy_J\":" << p.enthalpy_J
         << ",\"entropy_J_per_K\":" << p.entropy_J_per_K
         << ",\"gibbs_energy_J\":" << p.gibbs_energy_J
         << ",\"frozen_heat_capacity_J_per_K\":" << p.frozen_heat_capacity_J_per_K
-        << ",\"ideal_gas_volume_m3\":" << p.ideal_gas_volume_m3 << "}"
+        << ",\"ideal_gas_volume_m3\":" << p.ideal_gas_volume_m3;
+    if(result.gas_only_condensed_volume_ignored) {
+        const double pv=result.pressure_Pa*p.ideal_gas_volume_m3;
+        const double u=p.enthalpy_J-pv;
+        if(!std::isfinite(pv) || !std::isfinite(u))throw std::runtime_error("Internal energy is not representable");
+        out << ",\"internal_energy_J\":" << u;
+    }
+    out << "}"
         << ",\"max_kkt_residual\":" << result.max_kkt_residual
-        << ",\"phase_activity_threshold_mol\":0,\"model\":\"ideal-gas-pure-condensed\",\"iterations\":" << result.iterations << '}';
+        << ",\"phase_activity_threshold_mol\":0,\"model\":\""<<(result.ideal_solution_model?"ideal-gas-ideal-solution":"ideal-gas-pure-condensed")<<"\",\"iterations\":" << result.iterations;
+    if(result.gas_only_condensed_volume_ignored)out<<",\"volume_model\":\"gas_only_condensed_volume_ignored\"";
+    if(result.ionized)out<<",\"ionized\":true,\"charge_residual_mol\":"<<result.charge_residual_mol;
+    out << '}';
     return out.str();
 }
 

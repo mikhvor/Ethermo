@@ -2,6 +2,7 @@
 #include "relaxation.hpp"
 #include "species_catalog.hpp"
 #include "material.hpp"
+#include "dos_parser.hpp"
 #include <filesystem>
 #include <locale>
 
@@ -32,25 +33,50 @@ std::pair<std::string, double> assignment(const std::string& s) {
     if (n < 0) throw std::runtime_error("Input amount cannot be negative: " + s);
     return {s.substr(0, at), n};
 }
+
+ElementVector map_component(const std::string& value) {
+    ElementVector out{};
+    size_t pos=0, count=0;
+    const bool named=value.find('=')!=std::string::npos;
+    std::set<size_t> seen;
+    for (;;) {
+        const auto end=value.find(',',pos);
+        const auto field=value.substr(pos,end==std::string::npos?end:end-pos);
+        if (named) {
+            const auto [symbol, amount]=assignment(field);
+            const auto index=element_index(symbol);
+            if (!index || !seen.insert(*index).second) throw std::runtime_error("Unknown or duplicate map element: "+symbol);
+            out[*index]=amount;
+        } else {
+            if (count>=4) throw std::runtime_error("Map vector needs four elements");
+            out[count]=number(field);
+        }
+        ++count;
+        if(end==std::string::npos) break;
+        pos=end+1;
+    }
+    if(!named && count!=4) throw std::runtime_error("Map vector needs four elements");
+    return out;
+}
 }
 
 std::string usage() {
     return "Catalog: --catalog [--thermo-file PATH]; materials: --materials.\n"
            "--thermo-file PATH is an explicit unverified NASA9 import for single TP/HP only; transport, relaxation, series and maps are unsupported.\n"
-           "T-x grid: --binary-grid --map-a C,H,O,N --map-b C,H,O,N --map-x-start X --map-x-end X --map-count N --grid-t-start K --grid-t-end K --grid-t-count N --pressure-pa PA --candidates NAMES --phase-threshold-mol N.\n"
+           "T-x grid: --binary-grid --map-a C,H,O,N|C=1,Ar=1 --map-b C,H,O,N|O=1 --map-x-start X --map-x-end X --map-count N --grid-t-start K --grid-t-end K --grid-t-count N --pressure-pa PA [--candidates NAMES] --phase-threshold-mol N.\n"
            "Conditional relaxation (not physical time): --relax --temperature K --pressure-pa PA --relax-tau TAU --relax-points N --relax-species NAME=MOLES --mobility NAME=K [--relax-rtol R].\n"
            "Transport for single TP/HP: --transport strict|estimate (dilute gas).\n"
            "Series: --series-axis tp-temperature|tp-pressure|hp-pressure --series-start VALUE --series-end VALUE --series-count N.\n"
            "Map: --binary-map --map-a C,H,O,N --map-b C,H,O,N --map-x-start X --map-x-end X --map-count N --phase-threshold-mol N.\n"
            "Map is a discrete fixed T,p section, not a complete phase diagram. Partial or failed points return exit 3.\n"
-           "HP: --pressure-pa PA --enthalpy-j J|--use-user-enthalpies --t-min K --t-max K [--mass NAME=KG] --candidates NAMES.\n"
+           "HP: --pressure-pa PA --enthalpy-j J|--use-user-enthalpies --t-min K --t-max K [--mass NAME=KG] [--candidates NAMES].\n"
            "Mass components RG-1,T-1,RP-1,SINTIN,O2,HNO3,N2O4,HNO3_70_N2O4_30,ETHANOL,UDMH,H2,CH4,NH3,N2O.\n"
            "User enthalpies and reference compatibility with NASA are unverified; acid mixture requires --assume-additive-acid.\n"
            "Usage: ethermo --temperature K --pressure-pa PA "
-           "[--species NAME=MOLES] [--element C|H|O|N=MOLES] "
-           "--candidates NAME,NAME,...\n"
+           "[--species NAME=MOLES] [--element SYMBOL=MOLES] "
+           "[--candidates NAME,NAME,...]\n"
            "Repeat --species/--element to sum elemental amounts. "
-           "The equilibrium is conditional on the explicit candidate set.\n"
+           "Candidates are selected from available data when omitted; results depend on that set.\n"
            "Thermodynamic data: NASA CEA NASA9; standard pressure 1 bar (100000 Pa).\n"
            "Model: ideal gas, pure condensed phases with negligible volume; "
            "species temperature ranges apply, no extrapolation.\n"
@@ -77,14 +103,14 @@ static Request parse_tp(const std::vector<std::string>& args, const std::vector<
             has_input = true;
             const auto [name, amount] = assignment(value);
             const auto& species = find_species(data, name);
-            for (size_t e = 0; e < 4; ++e) req.element_moles[e] += amount*species.atoms[e];
+            if (species.charge != 0) throw std::runtime_error("Charged input species require an ionized calculation: " + name);
+            for (size_t e = 0; e < element_count; ++e) req.element_moles[e] += amount*species.atoms[e];
         } else if (key == "--element") {
             has_input = true;
             const auto [name, amount] = assignment(value);
-            if (name.size() != 1) throw std::runtime_error("Unknown element: " + name);
-            const auto it = std::find(elements.begin(), elements.end(), name[0]);
-            if (it == elements.end()) throw std::runtime_error("Unknown element: " + name);
-            req.element_moles[static_cast<size_t>(it-elements.begin())] += amount;
+            const auto index = element_index(name);
+            if (!index) throw std::runtime_error("Unknown element: " + name);
+            req.element_moles[*index] += amount;
         } else if (key == "--candidates") {
             if (has_candidates) throw std::runtime_error("Duplicate candidate list");
             has_candidates = true;
@@ -99,11 +125,11 @@ static Request parse_tp(const std::vector<std::string>& args, const std::vector<
             }
         } else throw std::runtime_error("Unknown option: " + key);
     }
-    if (!has_t || !has_p || !has_candidates || !has_input)
-        throw std::runtime_error("Temperature, pressure, input amounts and candidates are required");
+    if (!has_t || !has_p || !has_input)
+        throw std::runtime_error("Temperature, pressure and input amounts are required");
     return req;
 }
-ParsedCommand parse_command(const std::vector<std::string>& args, const std::vector<Species>& data) {
+static ParsedCommand parse_command_impl(const std::vector<std::string>& args, const std::vector<Species>& data, bool defer_candidates) {
     std::vector<std::string> tp_args; std::vector<MassInput> masses;
     bool direct=false, table=false, acid=false, min_set=false, max_set=false, temperature=false, other_input=false;
     double enthalpy=0, tmin=0, tmax=0;
@@ -135,9 +161,19 @@ ParsedCommand parse_command(const std::vector<std::string>& args, const std::vec
         }
     } else if(acid) throw std::runtime_error("Additive acid requires acid mixture");
     if(hp) { tp_args.push_back("--temperature"); tp_args.push_back("1"); }
-    auto req=parse_tp(tp_args,data); ParsedCommand out{}; out.hp=hp; out.tp=req; out.has_mass=!masses.empty(); out.mass=mass; out.transport=transport;
-    if(hp) out.hp_request={req.pressure_Pa,table?mass.enthalpy_J:enthalpy,tmin,tmax,req.element_moles,req.candidates,table?mass.enthalpy_provenance:"user_direct",mass.warnings};
+    auto req=parse_tp(tp_args,data);
+    const bool automatic_hp=hp && req.candidates.empty();
+    if(req.candidates.empty() && !defer_candidates) req.candidates=automatic_candidates(req.element_moles,hp?tmin:req.temperature_K,hp?tmax:req.temperature_K,false,data);
+    ParsedCommand out{}; out.hp=hp; out.tp=req; out.has_mass=!masses.empty(); out.mass=mass; out.transport=transport;
+    if(hp) {
+        out.hp_request={req.pressure_Pa,table?mass.enthalpy_J:enthalpy,tmin,tmax,req.element_moles,req.candidates,table?mass.enthalpy_provenance:"user_direct",mass.warnings};
+        out.hp_request.search_bracket=automatic_hp;
+        if(automatic_hp) out.hp_request.warnings.push_back(automatic_hp_warning);
+    }
     return out;
+}
+ParsedCommand parse_command(const std::vector<std::string>& args, const std::vector<Species>& data) {
+    return parse_command_impl(args,data,false);
 }
 namespace {
 std::string quoted(const std::string& value) {
@@ -154,8 +190,8 @@ std::string quoted(const std::string& value) {
     }
     o << '"'; return o.str();
 }
-void atom_json(std::ostringstream& out, const std::array<double,4>& atoms) {
-    out << '{'; for(size_t i=0;i<elements.size();++i) { if(i) out << ','; out << '"' << elements[i] << "\":" << atoms[i]; } out << '}';
+void atom_json(std::ostringstream& out, const ElementVector& atoms) {
+    out << '{'; bool first=true; for(size_t i=0;i<element_count;++i) { if(i>=4 && atoms[i]==0) continue; if(!first) out << ','; first=false; out << quoted(std::string(element_symbols[i])) << ':' << atoms[i]; } out << '}';
 }
 }
 static std::string append_mass(const ParsedCommand& request, const std::string& output) {
@@ -190,12 +226,14 @@ static std::string transport_json(const TransportResult& t) {
     for(size_t i=0;i<t.sources.size();++i) { if(i) o << ','; const auto& s=t.sources[i]; o << "{\"species\":"; strings(s.species); o << ",\"property\":" << quoted(s.property) << ",\"reference\":" << quoted(s.reference) << ",\"source_url\":" << quoted(s.source_url) << ",\"license\":" << quoted(s.license) << ",\"revision\":" << quoted(s.revision) << ",\"sha256\":" << quoted(s.sha256) << ",\"temperature_range_K\":[" << s.temperature_range_K[0] << ',' << s.temperature_range_K[1] << "],\"input_unit\":" << quoted(s.input_unit) << '}'; }
     o << "],\"estimated_pairs\":["; for(size_t i=0;i<t.estimated_pairs.size();++i) { if(i) o << ','; const auto& e=t.estimated_pairs[i]; o << "{\"species\":"; strings(e.species); o << ",\"method\":" << quoted(e.method) << ",\"reason\":" << quoted(e.reason) << '}'; } o << "],\"warnings\":"; strings(t.warnings); o << '}'; return o.str();
 }
-std::optional<double> element_basis_kg(const std::array<double, 4>& atoms) {
-    constexpr std::array<double, 4> atomic_mass_g_mol{12.0107, 1.00794, 15.9994, 14.0067};
+std::optional<double> element_basis_kg(const ElementVector& atoms) {
     double mass = 0;
     for (size_t i = 0; i < atoms.size(); ++i) {
         if (!std::isfinite(atoms[i]) || atoms[i] < 0) return std::nullopt;
-        mass += atoms[i] * atomic_mass_g_mol[i] / 1000.0;
+        if (atoms[i] == 0) continue;
+        const auto weight = atomic_mass_g_mol(i);
+        if (!weight) return std::nullopt;
+        mass += atoms[i] * *weight / 1000.0;
     }
     if (!std::isfinite(mass) || mass <= 0) return std::nullopt;
     return mass;
@@ -215,6 +253,12 @@ CommandOutput execute_single_with_solvers(const ParsedCommand& request, const st
     }
     output = append_mass(request, output);
     const Result& tp = request.hp ? single.hp_result->tp_result : *single.tp_result;
+    const bool condensed_present=std::any_of(tp.amounts.begin(),tp.amounts.end(),[](const Amount& a){return a.condensed && a.moles>0;});
+    const bool gas_present=std::any_of(tp.amounts.begin(),tp.amounts.end(),[](const Amount& a){return !a.condensed && a.moles>0;});
+    const bool volume_unknown=condensed_present && !gas_present && tp.properties.ideal_gas_volume_m3==0;
+    if(volume_unknown) {
+        output.pop_back(); output += ",\"volume_warning\":" + quoted(condensed_volume_warning) + "}";
+    }
     if (request.transport) {
         single.transport = calculate_transport(tp.temperature_K, tp.amounts, *request.transport, nasa_transport_data(), data);
         output.pop_back(); output += ",\"transport\":" + transport_json(*single.transport) + "}";
@@ -226,6 +270,8 @@ CommandOutput execute_single_with_solvers(const ParsedCommand& request, const st
     if (request.has_mass) snapshot.warnings = request.mass.warnings;
     if (single.hp_result) snapshot.warnings.insert(snapshot.warnings.end(), single.hp_result->warnings.begin(), single.hp_result->warnings.end());
     if (single.transport) snapshot.warnings.insert(snapshot.warnings.end(), single.transport->warnings.begin(), single.transport->warnings.end());
+    if(volume_unknown)
+        snapshot.warnings.push_back(condensed_volume_warning);
     snapshot.result = std::move(single);
     CommandOutput result{std::move(output), 0}; result.snapshot = std::move(snapshot); return result;
 }
@@ -320,7 +366,7 @@ GridRequest parse_grid(const std::vector<std::string>& args) {
         const auto& value=args[++i];
         if(value.empty() || !values.emplace(key,value).second) throw std::runtime_error("Duplicate or empty grid parameter: " + key);
     }
-    if(!mode || values.size()!=valid.size()) throw std::runtime_error("Binary grid requires all map, grid, pressure, candidate and threshold parameters");
+    if(!mode || (values.size()!=valid.size() && !(values.size()+1==valid.size() && !values.count("--candidates")))) throw std::runtime_error("Binary grid requires all map, grid, pressure and threshold parameters");
     auto count=[](const std::string& value) {
         if(value.empty() || value.find_first_not_of("0123456789")!=std::string::npos) throw std::runtime_error("Invalid grid count");
         unsigned long parsed; size_t pos=0;
@@ -328,24 +374,21 @@ GridRequest parse_grid(const std::vector<std::string>& args) {
         if(pos!=value.size() || parsed==0 || parsed>64) throw std::runtime_error("Grid count must be 1..64");
         return static_cast<unsigned>(parsed);
     };
-    auto vector4=[](const std::string& v) {
-        std::array<double,4> out{}; size_t p=0;
-        for(size_t i=0;i<4;i++) { const size_t q=v.find(',',p); if((i<3&&q==std::string::npos)||(i==3&&q!=std::string::npos)) throw std::runtime_error("Map vector needs four elements"); out[i]=number(v.substr(p,q==std::string::npos?q:q-p)); if(q!=std::string::npos)p=q+1; }
-        return out;
-    };
-    GridRequest r{}; r.component_a_atom_mol=vector4(values.at("--map-a")); r.component_b_atom_mol=vector4(values.at("--map-b"));
+    GridRequest r{}; r.component_a_atom_mol=map_component(values.at("--map-a")); r.component_b_atom_mol=map_component(values.at("--map-b"));
     r.x_start=number(values.at("--map-x-start")); r.x_end=number(values.at("--map-x-end")); r.x_count=count(values.at("--map-count"));
     r.t_start_K=number(values.at("--grid-t-start")); r.t_end_K=number(values.at("--grid-t-end")); r.t_count=count(values.at("--grid-t-count"));
     r.pressure_Pa=number(values.at("--pressure-pa")); r.phase_threshold_mol=number(values.at("--phase-threshold-mol"));
-    const auto& names=values.at("--candidates"); size_t start=0;
-    for(;;) { const auto end=names.find(',',start); auto name=names.substr(start,end==std::string::npos?end:end-start); if(name.empty()) throw std::runtime_error("Empty candidate name"); r.candidates.push_back(name); if(end==std::string::npos)break; start=end+1; }
+    if(values.count("--candidates")) { const auto& names=values.at("--candidates"); size_t start=0;
+    for(;;) { const auto end=names.find(',',start); auto name=names.substr(start,end==std::string::npos?end:end-start); if(name.empty()) throw std::runtime_error("Empty candidate name"); r.candidates.push_back(name); if(end==std::string::npos)break; start=end+1; } }
     return r;
 }
 std::string grid_json(const GridResult& r) {
     std::ostringstream o; o<<std::setprecision(17);
     auto array=[&](const auto& items) { o<<'['; for(size_t i=0;i<items.size();++i){if(i)o<<',';o<<items[i];} o<<']'; };
-    o<<"{\"kind\":\"binary_phase_grid\",\"status\":"<<quoted(r.status)<<",\"basis_mol\":1,\"component_a_atom_mol\":"; array(r.request.component_a_atom_mol);
-    o<<",\"component_b_atom_mol\":"; array(r.request.component_b_atom_mol);
+    o<<"{\"kind\":\"binary_phase_grid\",\"status\":"<<quoted(r.status)<<",\"basis_mol\":1,\"component_a_atom_mol\":[";
+    for(size_t i=0;i<4;i++){if(i)o<<',';o<<r.request.component_a_atom_mol[i];} o<<']';
+    o<<",\"component_b_atom_mol\":["; for(size_t i=0;i<4;i++){if(i)o<<',';o<<r.request.component_b_atom_mol[i];} o<<']';
+    o<<",\"component_a_elements\":"; atom_json(o,r.request.component_a_atom_mol); o<<",\"component_b_elements\":"; atom_json(o,r.request.component_b_atom_mol);
     o<<",\"pressure_Pa\":"<<r.request.pressure_Pa<<",\"phase_threshold_mol\":"<<r.request.phase_threshold_mol<<",\"candidates\":[";
     for(size_t i=0;i<r.request.candidates.size();++i){if(i)o<<',';o<<quoted(r.request.candidates[i]);}
     o<<"],\"thermodynamic_data\":{\"kind\":"<<quoted(r.thermodynamic_data.kind)<<",\"revision\":";
@@ -355,7 +398,7 @@ std::string grid_json(const GridResult& r) {
     o<<",\"x_axis\":";array(r.x_axis);o<<",\"points\":[";
     for(size_t i=0;i<r.points.size();++i) {
         if(i)o<<',';const auto& point=r.points[i];const auto& p=point.analysis;
-        o<<"{\"index\":"<<point.index<<",\"t_index\":"<<point.t_index<<",\"x_index\":"<<point.x_index<<",\"temperature_K\":"<<point.temperature_K<<",\"x\":"<<point.x<<",\"element_moles\":";atom_json(o,p.element_moles);
+        o<<"{\"index\":"<<point.index<<",\"t_index\":"<<point.t_index<<",\"x_index\":"<<point.x_index<<",\"temperature_K\":"<<point.temperature_K<<",\"x\":"<<point.x<<",\"element_moles\":";atom_json(o,p.element_moles); o<<",\"candidates\":["; for(size_t j=0;j<p.candidates.size();++j){if(j)o<<',';o<<quoted(p.candidates[j]);} o<<']';
         if(p.tp_result) {
             o<<",\"status\":\"ok\",\"result\":"<<json(*p.tp_result)<<",\"gas_total_mol\":"<<p.gas_total_mol<<",\"gas_species\":[";
             for(size_t j=0;j<p.gas_species.size();++j){if(j)o<<',';const auto& g=p.gas_species[j];o<<"{\"name\":"<<quoted(g.name)<<",\"phase\":\"gas\",\"amount_mol\":"<<g.moles<<'}';}
@@ -394,7 +437,7 @@ SpeciesCatalogResult make_species_catalog(const std::vector<Species>& data, cons
         const ImportedProvenance* imported=nullptr;
         if (snap) for (const auto& p : snap->imports()) if (p.id==species.name) { imported=&p; break; }
         SpeciesCatalogEntry entry{};
-        entry.id=species.name; entry.phase=species.condensed?"condensed":"gas"; entry.atoms=species.atoms;
+        entry.id=species.name; entry.phase=species.condensed?"condensed":"gas"; entry.atoms=species.atoms; entry.charge=species.charge;
         for (const auto& interval : species.intervals) entry.intervals_K.push_back({interval.minimum_K,interval.maximum_K});
         entry.source=imported?imported->source:species.reference;
         if (!imported) { entry.source_url=catalog_url; entry.revision=catalog_revision; }
@@ -410,7 +453,7 @@ std::string catalog_json(const SpeciesCatalogResult& data, const CatalogSnapshot
     std::ostringstream o; o.imbue(std::locale::classic()); o << std::setprecision(17) << "{\"kind\":\"species_catalog\",\"species\":[";
     for(size_t i=0;i<data.entries.size();++i) {
         if(i)o<<','; const auto& e=data.entries[i];
-        o<<"{\"id\":"<<quoted(e.id)<<",\"phase\":"<<quoted(e.phase)<<",\"atoms\":"; atom_json(o,e.atoms);
+        o<<"{\"id\":"<<quoted(e.id)<<",\"phase\":"<<quoted(e.phase)<<",\"charge\":"<<e.charge<<",\"atoms\":"; atom_json(o,e.atoms);
         o<<",\"intervals_K\":"; intervals_json(o,e.intervals_K); o<<",\"source\":"<<quoted(e.source)<<",\"source_url\":";
         if(e.source_url)o<<quoted(*e.source_url);else o<<"null";
         o<<",\"revision\":"; if(e.revision)o<<quoted(*e.revision);else o<<"null";
@@ -515,12 +558,11 @@ static CommandOutput execute_command_impl(const std::vector<std::string>& args, 
     size_t pos=0; unsigned long n; try { n=std::stoul(count,&pos); } catch(...) { throw std::runtime_error("Invalid count"); }
     if(pos!=count.size() || n==0 || n>256) throw std::runtime_error("Invalid count");
     const double lo=number(start),hi=number(end); ParsedCommand base{}; BinaryMapRequest m{}; SeriesRequest sr{}; AnalysisResult ar;
-    auto vector4=[](const std::string& v) {std::array<double,4> out{};size_t p=0;for(size_t i=0;i<4;i++){size_t q=v.find(',',p);if((i<3&&q==std::string::npos)||(i==3&&q!=std::string::npos))throw std::runtime_error("Map vector needs four elements");out[i]=number(v.substr(p,q==std::string::npos?q:q-p));p=q+1;}return out;};
     if(map) {
         if(a.empty()||b.empty()||threshold.empty()||!ht||!hp||!entries.empty()) throw std::runtime_error("Invalid map inputs");
         for(const auto& v:common) if(v=="--enthalpy-j"||v=="--use-user-enthalpies"||v=="--assume-additive-acid"||v=="--t-min"||v=="--t-max") throw std::runtime_error("Map excludes HP");
-        m.component_a_atom_mol=vector4(a);m.component_b_atom_mol=vector4(b);m.start=lo;m.end=hi;m.count=unsigned(n);m.phase_threshold_mol=number(threshold);
-        common.insert(common.end(),{"--element","C=1"});base=parse_command(common,data);m.temperature_K=base.tp.temperature_K;m.pressure_Pa=base.tp.pressure_Pa;m.candidates=base.tp.candidates;
+        m.component_a_atom_mol=map_component(a);m.component_b_atom_mol=map_component(b);m.start=lo;m.end=hi;m.count=unsigned(n);m.phase_threshold_mol=number(threshold);
+        common.insert(common.end(),{"--element","C=1"});base=parse_command_impl(common,data,true);m.temperature_K=base.tp.temperature_K;m.pressure_Pa=base.tp.pressure_Pa;m.candidates=base.tp.candidates;
         ar=calculate_binary_map(m,data);
     } else {
         if(!a.empty()||!b.empty()||!threshold.empty()) throw std::runtime_error("Map flags in series");
@@ -528,12 +570,12 @@ static CommandOutput execute_command_impl(const std::vector<std::string>& args, 
         else if(axis=="tp-pressure") {if(!ht||hp) throw std::runtime_error("Invalid pressure series flags");common.insert(common.end(),{"--pressure-pa","1"});sr.axis=SeriesAxis::tp_pressure;}
         else if(axis=="hp-pressure") {if(ht||hp) throw std::runtime_error("Invalid HP series flags");common.insert(common.end(),{"--pressure-pa","1"});sr.axis=SeriesAxis::hp_pressure;}
         else throw std::runtime_error("Unknown series axis");
-        base=parse_command(common,data);
+        base=parse_command_impl(common,data,true);
         if((sr.axis==SeriesAxis::hp_pressure)!=base.hp) throw std::runtime_error("Series mode conflicts with TP/HP flags");
         sr.start=lo;sr.end=hi;sr.count=unsigned(n);sr.tp=base.tp;sr.hp=base.hp_request;ar=calculate_series(sr,data);
     }
     std::ostringstream o;o<<std::setprecision(17)<<"{\"kind\":"<<quoted(map?"binary_phase_map":"series")<<",\"status\":"<<quoted(ar.status);
-    if(map) {o<<",\"basis_mol\":1,\"component_a_atom_mol\":[";for(int i=0;i<4;i++){if(i)o<<',';o<<m.component_a_atom_mol[i];}o<<"],\"component_b_atom_mol\":[";for(int i=0;i<4;i++){if(i)o<<',';o<<m.component_b_atom_mol[i];}o<<"],\"phase_threshold_mol\":"<<m.phase_threshold_mol;}
+    if(map) {o<<",\"basis_mol\":1,\"component_a_atom_mol\":[";for(int i=0;i<4;i++){if(i)o<<',';o<<m.component_a_atom_mol[i];}o<<"],\"component_b_atom_mol\":[";for(int i=0;i<4;i++){if(i)o<<',';o<<m.component_b_atom_mol[i];}o<<"],\"component_a_elements\":";atom_json(o,m.component_a_atom_mol);o<<",\"component_b_elements\":";atom_json(o,m.component_b_atom_mol);o<<",\"phase_threshold_mol\":"<<m.phase_threshold_mol;}
     else o<<",\"axis\":"<<quoted(axis)<<",\"axis_unit\":"<<quoted(sr.axis==SeriesAxis::tp_temperature?"K":"Pa");
     o<<",\"request\":{\"start\":"<<lo<<",\"end\":"<<hi<<",\"count\":"<<n<<",\"candidates\":[";const auto& names=map?m.candidates:base.tp.candidates;for(size_t i=0;i<names.size();i++){if(i)o<<',';o<<quoted(names[i]);}o<<']';
     if(map) {o<<",\"component_a_atom_mol\":[";for(int i=0;i<4;i++){if(i)o<<',';o<<m.component_a_atom_mol[i];}o<<"],\"component_b_atom_mol\":[";for(int i=0;i<4;i++){if(i)o<<',';o<<m.component_b_atom_mol[i];}o<<"],\"temperature_K\":"<<m.temperature_K<<",\"pressure_Pa\":"<<m.pressure_Pa;}
@@ -544,7 +586,7 @@ static CommandOutput execute_command_impl(const std::vector<std::string>& args, 
         if(base.hp){o<<",\"target_enthalpy_J\":"<<base.hp_request.enthalpy_J<<",\"temperature_bracket_K\":["<<base.hp_request.minimum_K<<','<<base.hp_request.maximum_K<<"],\"enthalpy_provenance\":"<<quoted(base.hp_request.enthalpy_provenance)<<",\"warnings\":[";auto warnings=hp_input_warnings(base.hp_request);for(size_t i=0;i<warnings.size();i++){if(i)o<<',';o<<quoted(warnings[i]);}o<<']';}
         if(base.has_mass){auto mass=append_mass(base,"{\"dummy\":0}");const auto at=mass.find(",\"mass_input\":");o<<mass.substr(at,mass.size()-at-1);}
     }
-    o<<"},\"points\":[";for(size_t i=0;i<ar.points.size();++i){if(i)o<<',';const auto& p=ar.points[i];const bool ok=p.tp_result.has_value()||p.hp_result.has_value();o<<"{\"index\":"<<p.index<<",\"axis_value\":"<<p.axis_value<<",\"status\":"<<quoted(ok?"ok":"error");if(map){o<<",\"element_moles\":";atom_json(o,p.element_moles);}if(ok){std::string result=p.hp_result?json(*p.hp_result):json(*p.tp_result);if(!map)result=append_mass(base,result);o<<",\"result\":"<<result;if(map){o<<",\"gas_total_mol\":"<<p.gas_total_mol<<",\"gas_species\":[";for(size_t j=0;j<p.gas_species.size();j++){if(j)o<<',';const auto& g=p.gas_species[j];o<<"{\"name\":"<<quoted(g.name)<<",\"phase\":\"gas\",\"amount_mol\":"<<g.moles<<'}';}o<<"],\"phases\":[";for(size_t j=0;j<p.phases.size();j++){if(j)o<<',';const auto& f=p.phases[j];o<<"{\"name\":"<<quoted(f.name)<<",\"phase\":\"condensed\",\"amount_mol\":"<<f.amount_mol<<",\"presence\":"<<quoted(f.presence)<<'}';}o<<']';}}else o<<",\"error\":"<<quoted(p.error);o<<'}';}o<<"]}"; CommandOutput out{o.str(),ar.status=="complete"?0:3}; CommandSnapshot snapshot{}; snapshot.kind=map?"binary_phase_map":"series"; snapshot.status=ar.status; snapshot.thermodynamic_data=data; if(!map) snapshot.basis_kg=element_basis_kg(base.tp.element_moles); if(base.has_mass) snapshot.warnings=base.mass.warnings; if(base.hp) { auto warnings=hp_input_warnings(base.hp_request); snapshot.warnings.insert(snapshot.warnings.end(),warnings.begin(),warnings.end()); } AnalysisSnapshot analysis{}; analysis.request=base; if(map) analysis.map_request=m; else analysis.series_request=sr; analysis.result=std::move(ar); snapshot.result=std::move(analysis); out.snapshot=std::move(snapshot); return out;
+    o<<"},\"points\":[";for(size_t i=0;i<ar.points.size();++i){if(i)o<<',';const auto& p=ar.points[i];const bool ok=p.tp_result.has_value()||p.hp_result.has_value();o<<"{\"index\":"<<p.index<<",\"axis_value\":"<<p.axis_value<<",\"status\":"<<quoted(ok?"ok":"error");o<<",\"candidates\":[";for(size_t j=0;j<p.candidates.size();++j){if(j)o<<',';o<<quoted(p.candidates[j]);}o<<']';if(map){o<<",\"element_moles\":";atom_json(o,p.element_moles);}if(ok){std::string result=p.hp_result?json(*p.hp_result):json(*p.tp_result);if(!map)result=append_mass(base,result);o<<",\"result\":"<<result;if(map){o<<",\"gas_total_mol\":"<<p.gas_total_mol<<",\"gas_species\":[";for(size_t j=0;j<p.gas_species.size();j++){if(j)o<<',';const auto& g=p.gas_species[j];o<<"{\"name\":"<<quoted(g.name)<<",\"phase\":\"gas\",\"amount_mol\":"<<g.moles<<'}';}o<<"],\"phases\":[";for(size_t j=0;j<p.phases.size();j++){if(j)o<<',';const auto& f=p.phases[j];o<<"{\"name\":"<<quoted(f.name)<<",\"phase\":\"condensed\",\"amount_mol\":"<<f.amount_mol<<",\"presence\":"<<quoted(f.presence)<<'}';}o<<']';}}else o<<",\"error\":"<<quoted(p.error);o<<'}';}o<<"]}"; CommandOutput out{o.str(),ar.status=="complete"?0:3}; CommandSnapshot snapshot{}; snapshot.kind=map?"binary_phase_map":"series"; snapshot.status=ar.status; snapshot.thermodynamic_data=data; if(!map) snapshot.basis_kg=element_basis_kg(base.tp.element_moles); if(base.has_mass) snapshot.warnings=base.mass.warnings; if(base.hp) { auto warnings=hp_input_warnings(base.hp_request); snapshot.warnings.insert(snapshot.warnings.end(),warnings.begin(),warnings.end()); } AnalysisSnapshot analysis{}; analysis.request=base; if(map) analysis.map_request=m; else analysis.series_request=sr; analysis.result=std::move(ar); snapshot.result=std::move(analysis); out.snapshot=std::move(snapshot); return out;
 }
 CommandOutput execute_command(const std::vector<std::string>& args, const std::vector<Species>& data) {
     auto out = execute_command_impl(args, data);

@@ -14,7 +14,7 @@ struct CatalogError : std::runtime_error {
 };
 struct ImportedProvenance {
     std::string id, source, license, reference_state;
-    std::array<double, 4> atoms{};
+    ElementVector atoms{};
     std::vector<std::array<double, 2>> intervals_K;
 };
 class CatalogSnapshot {

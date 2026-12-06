@@ -78,6 +78,31 @@ int main() { try {
     check(grid.temperature_axis_K.front()==1700 && grid.temperature_axis_K.back()==1900 && grid.x_axis.front()==.1 && grid.x_axis.back()==.9,"exact endpoints");
     auto ends=r; ends.t_start_K=ends.t_end_K=1800; ends.t_count=1; ends.x_start=0; ends.x_end=1; ends.x_count=2;
     auto eg=calculate_binary_grid(ends,data); check(eg.points[0].analysis.phases.at(0).presence=="excluded_zero_balance" && eg.points[1].analysis.phases.at(0).presence=="present","endpoints phase semantics");
+    auto automatic=r; automatic.candidates.clear(); automatic.component_a_atom_mol={0,0,2,0}; automatic.component_b_atom_mol={1,24,0,0};
+    automatic.x_start=0; automatic.x_end=1; automatic.x_count=2; automatic.t_start_K=298; automatic.t_end_K=300; automatic.t_count=2;
+    auto ag=calculate_binary_grid(automatic,data); auto av=gv::make_view(ag,"C(gr)");
+    check(av.error.empty() && av.nodes.size()==4,"automatic phase view");
+    check(av.nodes[0].marker==gv::Marker::excluded_zero_balance && av.nodes[0].detail=="excluded_zero_balance","missing carbon classification");
+    check(av.nodes[1].marker==gv::Marker::not_selected && av.nodes[1].detail=="thermodynamic_data_unavailable_at_temperature", "unavailable graphite temperature classification");
+    check(gv::node_detail(av.nodes[1]).find("amount=")==std::string::npos,"unselected phase must not claim amount");
+    check(av.nodes[2].marker==gv::Marker::excluded_zero_balance && av.nodes[3].marker!=gv::Marker::not_selected && av.nodes[3].marker!=gv::Marker::error,"graphite available at 300 K");
+    for(const auto& p:ag.points) { check(p.analysis.tp_result.has_value(),"automatic boundary node failed"); same(*p.analysis.tp_result,solve(Request{p.temperature_K,automatic.pressure_Pa,p.analysis.element_moles,p.analysis.candidates},data)); }
+    // The full C/H catalogue makes the initial forced graphite Jacobian ill
+    // conditioned. Retrying gas-only must still test graphite stability.
+    const auto& hydrogen_rich=*ag.points[3].analysis.tp_result;
+    auto amount=[](const Result& result,const std::string& name) {
+        for(const auto& item:result.amounts) if(item.name==name) return item.moles;
+        throw std::runtime_error("species missing from equilibrium result");
+    };
+    near(amount(hydrogen_rich,"H2"),10,1e-8,"Cantera hydrogen-rich H2");
+    near(amount(hydrogen_rich,"CH4"),1,1e-8,"Cantera hydrogen-rich CH4");
+    near(amount(hydrogen_rich,"C(gr)"),0,1e-12,"Cantera hydrogen-rich graphite");
+    Request stable{450,1,{1,12,0,0},ag.points[3].analysis.candidates};
+    auto stable_result=solve(stable,data);
+    near(amount(stable_result,"C(gr)"),0.2083339786537832,1e-8,"Cantera stable graphite after retry");
+    near(amount(stable_result,"CH4"),0.7916660195968885,1e-8,"Cantera methane after graphite retry");
+    check(stable_result.max_kkt_residual<=1e-8 && stable_result.iterations<=1000,"graphite retry validation");
+    reject([&]{solve_with_iteration_limit(stable,data,1);},"retry must respect original iteration limit");
     auto threshold=r; threshold.phase_threshold_mol=.1; auto tg=calculate_binary_grid(threshold,data);
     for(size_t i=0;i<tg.points.size();++i) { same(*tg.points[i].analysis.tp_result,*grid.points[i].analysis.tp_result); near(tg.points[i].analysis.phases[0].amount_mol,grid.points[i].analysis.phases[0].amount_mol,0,"threshold changed amount"); }
     check(tg.points[15].analysis.phases[0].presence=="below_threshold" && tg.points[16].analysis.phases[0].presence=="present","threshold status");
@@ -91,13 +116,13 @@ int main() { try {
     auto fg=calculate_binary_grid(failed,data); check(fg.status=="failed","all failed"); for(auto& p:fg.points) check(!p.analysis.tp_result && !p.analysis.error.empty(),"failed node diagnostics");
     // The exported mapping is shared by real plot markers and legend.
     const auto legends=gv::legend();
-    const gv::Marker marker_values[]={gv::Marker::present,gv::Marker::below_threshold,gv::Marker::excluded_zero_balance,gv::Marker::error};
-    const gv::Shape shapes[]={gv::Shape::circle,gv::Shape::circle,gv::Shape::diamond,gv::Shape::cross};
-    const gv::Color colors[]={{0,90,160},{0,110,40},{100,50,120},{180,0,0}};
-    const wchar_t* labels[]={L"\u043f\u0440\u0438\u0441\u0443\u0442\u0441\u0442\u0432\u0443\u0435\u0442",L"\u043d\u0438\u0436\u0435 \u043f\u043e\u0440\u043e\u0433\u0430",L"\u0438\u0441\u043a\u043b\u044e\u0447\u0435\u043d\u0430",L"\u043e\u0448\u0438\u0431\u043a\u0430"};
-    for(size_t i=0;i<4;++i) {
+    const gv::Marker marker_values[]={gv::Marker::present,gv::Marker::below_threshold,gv::Marker::excluded_zero_balance,gv::Marker::not_selected,gv::Marker::error};
+    const gv::Shape shapes[]={gv::Shape::circle,gv::Shape::circle,gv::Shape::diamond,gv::Shape::diamond,gv::Shape::cross};
+    const gv::Color colors[]={{0,90,160},{0,110,40},{100,50,120},{175,90,0},{180,0,0}};
+    const wchar_t* labels[]={L"\u043f\u0440\u0438\u0441\u0443\u0442\u0441\u0442\u0432\u0443\u0435\u0442",L"\u043d\u0438\u0436\u0435 \u043f\u043e\u0440\u043e\u0433\u0430",L"\u0438\u0441\u043a\u043b\u044e\u0447\u0435\u043d\u0430",L"\u043d\u0435 \u0432\u044b\u0431\u0440\u0430\u043d\u0430",L"\u043e\u0448\u0438\u0431\u043a\u0430"};
+    for(size_t i=0;i<5;++i) {
         const auto st=gv::style(marker_values[i]); const auto& le=legends[i];
-        check(st.shape==shapes[i] && st.filled==(i==0),"style shape or fill");
+        check(st.shape==shapes[i] && st.filled==(i==0 || i==3),"style shape or fill");
         check(st.color.red==colors[i].red && st.color.green==colors[i].green && st.color.blue==colors[i].blue,"style color");
         check(le.marker==marker_values[i] && std::wstring(le.text)==labels[i],"legend text or marker");
         check(le.marker_style.shape==st.shape && le.marker_style.filled==st.filled && le.marker_style.color.red==st.color.red && le.marker_style.color.green==st.color.green && le.marker_style.color.blue==st.color.blue,"legend differs from node style");

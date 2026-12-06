@@ -11,12 +11,13 @@
 #endif
 
 static int run_dos(const std::vector<std::string>& args) {
-    std::string path, encoding="utf8", names; bool output=false, tmin=false, tmax=false;
-    ethermo::DosOptions options; options.candidates=ethermo::dos_default_candidates();
+    std::string path, encoding="utf8", names; bool output=false, report_input=false, tmin=false, tmax=false;
+    ethermo::DosOptions options;
     std::set<std::string> seen;
     for(size_t i=0;i<args.size();++i) {
         const auto key=args[i]; if(!seen.insert(key).second) throw std::runtime_error("Duplicate DOS option: "+key);
         if(key=="--dos-output") {output=true; continue;}
+        if(key=="--dos-report-input") {report_input=true; continue;}
         if(key!="--dos-file" && key!="--dos-encoding" && key!="--candidates" && key!="--t-min" && key!="--t-max") throw std::runtime_error("DOS mode excludes option: "+key);
         if(++i==args.size()) throw std::runtime_error("Missing value for "+key);
         const auto& value=args[i];
@@ -26,16 +27,22 @@ static int run_dos(const std::vector<std::string>& args) {
     if(path.empty()) throw std::runtime_error("--dos-file is required");
     if(tmin!=tmax||options.t_min<=0||options.t_max<=options.t_min) throw std::runtime_error("--t-min and --t-max must be a valid pair");
     if(seen.count("--candidates")) {options.candidates.clear(); std::istringstream ss(names); std::string s; while(std::getline(ss,s,',')){if(s.empty())throw std::runtime_error("Empty candidate");options.candidates.push_back(s);} if(names.empty()||names.back()==',')throw std::runtime_error("Empty candidate");}
-    for(const auto& name:options.candidates) (void)ethermo::find_species(ethermo::nasa_species(),name);
     std::ifstream input(std::filesystem::u8path(path),std::ios::binary); if(!input) throw std::runtime_error("Cannot open DOS input file");
     std::string bytes; char c; while(input.get(c)){if(bytes.size()>=1024*1024)throw std::runtime_error("DOS input exceeds 1 MiB");bytes.push_back(c);} if(input.bad())throw std::runtime_error("DOS input read failed");
-    auto job=ethermo::parse_dos(ethermo::decode_dos(bytes,encoding)); auto result=ethermo::execute_dos(job,options,ethermo::nasa_species()); result.encoding=encoding;
+    auto decoded=ethermo::decode_dos(bytes,encoding);
+    auto job=ethermo::parse_dos(report_input?ethermo::extract_dos_report_input(decoded):decoded);
+    const auto& catalog=job.astra_user_database ? *job.astra_user_species : ethermo::nasa_species();
+    for(const auto& name:options.candidates) (void)ethermo::find_species(catalog,name);
+    options.shock_temperature_auto=job.shock && job.shock_velocity_m_s && !tmin && options.candidates.empty();
+    options.uv_temperature_auto=job.uv && !job.shock && !tmin && options.candidates.empty();
+    if(report_input) job.warnings.push_back("Input extracted from ASTRA report; its previous calculated results were not imported.");
+    auto result=ethermo::execute_dos(job,options,ethermo::nasa_species()); result.encoding=encoding;
     std::cout << (output?ethermo::dos_report(result):ethermo::dos_json(result)) << '\n'; return result.status=="complete"?0:3;
 }
 static int run(const std::vector<std::string>& args) {
     try {
-        if(args.size()==1 && args[0]=="--help") { std::cout << ethermo::usage(); return 0; }
-        for(const auto& arg:args) if(arg=="--dos-file"||arg=="--dos-output"||arg=="--dos-encoding") return run_dos(args);
+        if(args.size()==1 && args[0]=="--help") { std::cout << ethermo::usage() << "DOS: --dos-file PATH [--dos-encoding utf8|cp866] [--dos-report-input] [--dos-output].\n"; return 0; }
+        for(const auto& arg:args) if(arg=="--dos-file"||arg=="--dos-output"||arg=="--dos-encoding"||arg=="--dos-report-input") return run_dos(args);
         const auto output=ethermo::execute_command(args,ethermo::nasa_species());
         std::cout << output.text << '\n'; return output.exit_code;
     } catch(const std::exception& e) { std::cerr << "Error: " << e.what() << '\n'; return 2; }

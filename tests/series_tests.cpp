@@ -1,7 +1,9 @@
 #include "thermo.hpp"
 #include "command.hpp"
+#include "dos_report.hpp"
 #include "json_test.hpp"
 #include <cmath>
+#include <algorithm>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -26,6 +28,31 @@ void compare_series_errors(const AnalysisResult& typed,const Json& tree,const Se
 void same(const Result& a,const Result& b){check(a.amounts.size()==b.amounts.size(),"species count differs");for(size_t i=0;i<a.amounts.size();++i){check(a.amounts[i].name==b.amounts[i].name && a.amounts[i].condensed==b.amounts[i].condensed,"species differs");near(a.amounts[i].moles,b.amounts[i].moles,1e-10+1e-8*std::abs(b.amounts[i].moles),"amount differs");}check(a.max_kkt_residual<=1e-8,"KKT");for(auto x:a.element_residuals_mol)check(std::abs(x)<1e-9,"balance");}
 int main(){try{
  const auto& d=nasa_species();
+ auto automatic=execute_command({"--series-axis","tp-temperature","--series-start","298","--series-end","300","--series-count","2","--pressure-pa","100000","--element","C=1","--element","H=24"},d);
+ auto automatic_tree=parse(automatic.text);const auto& ap=automatic_tree.object.at("points").array;
+ auto contains=[](const Json& list,const std::string& value){for(const auto& item:list.array)if(item.text==value)return true;return false;};
+ check(!contains(ap[0].object.at("candidates"),"C(gr)") && contains(ap[1].object.at("candidates"),"C(gr)"),"series automatic phases must depend on temperature");
+ auto automatic_map=execute_command({"--binary-map","--map-a","0,0,2,0","--map-b","1,4,0,0","--map-x-start","0","--map-x-end","1","--map-count","2","--phase-threshold-mol","0","--temperature","1800","--pressure-pa","100000"},d);
+ auto named_map=execute_command({"--binary-map","--map-a","Ar=1","--map-b","Cl=2","--map-x-start","0.25","--map-x-end","0.75","--map-count","2","--phase-threshold-mol","0","--temperature","1000","--pressure-pa","100000","--candidates","Ar,Cl2"},d);
+ auto named_json=parse(named_map.text);check(named_map.exit_code==0,"named multi-element map");
+ near(named_json.object.at("component_a_elements").object.at("Ar").number,1,0,"map component argon");
+ near(named_json.object.at("points").array[0].object.at("element_moles").object.at("Cl").number,.5,1e-14,"map chlorine balance");
+ reject([&]{execute_command({"--binary-map","--map-a","Ar=1,Ar=2","--map-b","Cl=2","--map-x-start","0","--map-x-end","1","--map-count","2","--phase-threshold-mol","0","--temperature","1000","--pressure-pa","100000"},d);},"duplicate named map element accepted");
+ auto auto_map_points=parse(automatic_map.text).object.at("points").array;
+ check(!contains(auto_map_points[0].object.at("candidates"),"C(gr)") && contains(auto_map_points[1].object.at("candidates"),"C(gr)"),"map automatic phases must depend on composition");
+ auto automatic_grid=execute_command({"--binary-grid","--map-a","1,4,0,0","--map-b","1,4,0,0","--map-x-start","0","--map-x-end","0","--map-count","1","--grid-t-start","298","--grid-t-end","300","--grid-t-count","2","--pressure-pa","100000","--phase-threshold-mol","0"},d);
+ auto gp=parse(automatic_grid.text).object.at("points").array;
+ check(!contains(gp[0].object.at("candidates"),"C(gr)") && contains(gp[1].object.at("candidates"),"C(gr)"),"grid automatic phases must depend on temperature");
+ const std::string selection_warning="Automatic HP selection excludes gas species";
+ auto has_warning=[&](const Json& list){for(const auto& item:list.array)if(item.text.find(selection_warning)!=std::string::npos)return true;return false;};
+ auto auto_hp=execute_command({"--pressure-pa","100000","--enthalpy-j","-1.824075255979369e-5","--t-min","2500","--t-max","3500","--element","H=4","--element","O=2"},d);
+ check(auto_hp.exit_code==0 && has_warning(parse(auto_hp.text).object.at("warnings")),"single automatic HP JSON warning");
+ check(command_report(auto_hp).find(selection_warning)!=std::string::npos,"single automatic HP report warning");
+ auto auto_hp_series=execute_command({"--series-axis","hp-pressure","--series-start","101325","--series-end","110000","--series-count","2","--enthalpy-j","-1.824075255979369e-5","--t-min","2500","--t-max","3500","--element","H=4","--element","O=2"},d);
+ const auto auto_hp_json=parse(auto_hp_series.text); check(auto_hp_series.exit_code==0 && has_warning(auto_hp_json.object.at("request").object.at("warnings")),"series automatic HP JSON warning");
+ check(command_report(auto_hp_series).find(selection_warning)!=std::string::npos,"series automatic HP report warning");
+ auto explicit_hp=execute_command({"--pressure-pa","100000","--enthalpy-j","-1.824075255979369e-5","--t-min","2500","--t-max","3500","--element","H=4","--element","O=2","--candidates","H2,O2,H,O,OH,H2O"},d);
+ check(!has_warning(parse(explicit_hp.text).object.at("warnings")),"explicit HP must not claim automatic selection");
  SeriesRequest s{};s.axis=SeriesAxis::tp_temperature;s.start=199;s.end=201;s.count=3;s.tp={0,100000,{0,2,0,0},{"H2"}};
  auto part=calculate_series(s,d);check(part.status=="partial" && !part.points[0].tp_result && !part.points[0].error.empty(),"temperature partial");
  for(size_t i=1;i<3;i++){check(part.points[i].tp_result.has_value(),"missing TP point");same(*part.points[i].tp_result,solve(Request{part.points[i].axis_value,100000,{0,2,0,0},{"H2"}},d));}
@@ -36,7 +63,7 @@ int main(){try{
  s.count=2;s.start=1e308;s.end=std::numeric_limits<double>::max();s.tp.pressure_Pa=0;reject([&]{auto t=s;t.start=-1e308;calculate_series(t,d);},"overflow accepted");
  s={};s.axis=SeriesAxis::hp_pressure;s.start=101325;s.end=110000;s.count=3;s.hp={0,-1.824075255979369e-5,2500,3500,{0,4,2,0},{"H2","O2","H","O","OH","H2O"},"user_direct",{}};
  auto hs=calculate_series(s,d);check(hs.status=="complete","HP series");for(auto& p:hs.points){auto q=s.hp;q.pressure_Pa=p.axis_value;auto standalone=solve_hp(q,d);check(comparable(parse(json(*p.hp_result)),parse(json(standalone))),"HP complete result differs");same(p.hp_result->tp_result,standalone.tp_result);check(std::abs(p.hp_result->enthalpy_residual_J)<=1.00001e-8*p.hp_result->energy_scale_J,"HP energy");}
- s.hp.candidates.push_back("C(gr)");auto hf=calculate_series(s,d);check(hf.status=="failed","HP graphite failure");for(auto& p:hf.points)check(!p.hp_result&&!p.error.empty(),"HP graphite point");
+ s.hp.candidates.push_back("C(gr)");auto hf=calculate_series(s,d);check(hf.status=="complete","HP incompatible graphite");for(auto& p:hf.points)check(p.hp_result.has_value(),"HP graphite point");
  BinaryMapRequest map{{0,0,2,0},{1,4,0,0},1800,100000,{"CH4","O2","H2","H","O","OH","H2O","CO","CO2","C(gr)"},.1,.9,9,0};
  auto mr=calculate_binary_map(map,d);check(mr.status=="complete","map complete");const double refs[]={0,0,0,0,0,0,.0993670943881,.399096684070,.698786650737};
  for(size_t i=0;i<mr.points.size();++i){auto& p=mr.points[i];check(p.tp_result.has_value(),"map point failed");near(p.element_moles[0],p.axis_value,1e-14,"map carbon");near(p.element_moles[1],4*p.axis_value,1e-14,"map H");near(p.element_moles[2],2*(1-p.axis_value),1e-14,"map O");same(*p.tp_result,solve(Request{1800,100000,p.element_moles,map.candidates},d));check(p.phases.size()==1,"map phase count");near(p.phases[0].amount_mol,refs[i],refs[i]?2e-5:1e-8,"Cantera graphite");double sum=0;for(auto a:p.tp_result->amounts)if(!a.condensed)sum+=a.moles;near(p.gas_total_mol,sum,1e-12,"gas total from result");}
@@ -48,7 +75,7 @@ int main(){try{
  auto partial_json=parse(cmd.text);check(partial_json.object.at("status").text=="partial","partial JSON status");const auto& partial_points=partial_json.object.at("points").array;check(partial_points.size()==3,"partial JSON count");for(size_t i=0;i<3;i++){const auto& point=partial_points[i].object;check(point.at("status").text==(i?"ok":"error"),"partial point status");check(point.count("result")==size_t(i!=0),"partial result on failure");if(!i)check(point.at("error").type=='s' && !point.at("error").text.empty(),"partial diagnostic");else check(comparable(point.at("result"),parse(json(*part.points[i].tp_result))),"partial JSON differs from standalone");}
  auto all_failed=execute_command({"--series-axis","tp-temperature","--series-start","190","--series-end","199","--series-count","3","--pressure-pa","100000","--species","H2=1","--candidates","H2"},d);check(all_failed.exit_code==3 && all_failed.text.find("\"status\":\"failed\"")!=std::string::npos && all_failed.text.find("\"pressure_Pa\":100000")!=std::string::npos && all_failed.text.find("\"input_entries\"")!=std::string::npos,"failed series request missing");
  auto failed_json=parse(all_failed.text);for(const auto& point:failed_json.object.at("points").array){check(point.object.at("status").text=="error" && point.object.count("error") && !point.object.count("result"),"failed series point structure");}near(failed_json.object.at("request").object.at("element_moles").object.at("H").number,2,0,"failed request balance");
- auto failed=execute_command({"--series-axis","hp-pressure","--series-start","101325","--series-end","110000","--series-count","2","--enthalpy-j","0","--t-min","2500","--t-max","3500","--species","H2=2","--species","O2=1","--candidates","H2,O2,H2O,C(gr)"},d);check(failed.exit_code==3&&failed.text.find("\"status\":\"failed\"")!=std::string::npos&&failed.text.find("NASA")!=std::string::npos,"failed HP warning");
+ auto failed=execute_command({"--series-axis","hp-pressure","--series-start","101325","--series-end","110000","--series-count","2","--enthalpy-j","1e15","--t-min","2500","--t-max","3500","--species","H2=2","--species","O2=1","--candidates","H2,O2,H2O,C(gr)"},d);check(failed.exit_code==3&&failed.text.find("\"status\":\"failed\"")!=std::string::npos&&failed.text.find("NASA")!=std::string::npos,"failed HP warning");
  auto direct_failed=parse(failed.text);const auto& direct_req=direct_failed.object.at("request").object;check(direct_req.at("enthalpy_provenance").text=="user_direct","direct failed provenance");bool direct_warning=false;for(const auto& w:direct_req.at("warnings").array)direct_warning|=w.text.find("NASA")!=std::string::npos;check(direct_warning,"direct failed NASA warning");
  // Compare each failed point to an independently invoked standalone solve, including JSON.
  SeriesRequest diag{};diag.axis=SeriesAxis::tp_temperature;diag.start=199;diag.end=201;diag.count=3;diag.tp={0,100000,{0,2,0,0},{"H2"}};
@@ -57,10 +84,10 @@ int main(){try{
  diag.start=250;diag.end=350;diag.tp={0,100000,{1,24,0,0},{"CH4","H2","C(gr)"}};
  auto graphite_json=execute_command({"--series-axis","tp-temperature","--series-start","250","--series-end","350","--series-count","3","--pressure-pa","100000","--species","CH4=1","--species","H2=10","--candidates","CH4,H2,C(gr)"},d);
  check(graphite_json.exit_code==3,"graphite series exit");compare_series_errors(graphite,parse(graphite_json.text),diag,d);
- diag={};diag.axis=SeriesAxis::hp_pressure;diag.start=101325;diag.end=110000;diag.count=2;diag.hp={0,0,2500,3500,{0,4,2,0},{"H2","O2","H2O","C(gr)"},"user_direct",{}};
+ diag={};diag.axis=SeriesAxis::hp_pressure;diag.start=101325;diag.end=110000;diag.count=2;diag.hp={0,1e15,2500,3500,{0,4,2,0},{"H2","O2","H2O","C(gr)"},"user_direct",{}};
  auto hp_diagnostic=calculate_series(diag,d);compare_series_errors(hp_diagnostic,direct_failed,diag,d);
  auto hp_serial=execute_command({"--series-axis","hp-pressure","--series-start","101325","--series-end","110000","--series-count","2","--enthalpy-j","-1.824075255979369e-5","--t-min","2500","--t-max","3500","--species","H2=2","--species","O2=1","--candidates","H2,O2,H,O,OH,H2O"},d);auto hp_tree=parse(hp_serial.text);check(hp_serial.exit_code==0 && hp_tree.object.at("status").text=="complete","HP serialized status");for(const auto& item:hp_tree.object.at("points").array){const auto& point=item.object;HPRequest q{point.at("axis_value").number,-1.824075255979369e-5,2500,3500,{0,4,2,0},{"H2","O2","H","O","OH","H2O"},"user_direct",{}};check(comparable(point.at("result"),parse(json(solve_hp(q,d)))),"serialized HP differs from standalone");}
- auto failed_user=execute_command({"--series-axis","hp-pressure","--series-start","100000","--series-end","200000","--series-count","2","--use-user-enthalpies","--assume-additive-acid","--t-min","1000","--t-max","3500","--mass","RG-1=1","--mass","HNO3_70_N2O4_30=2.5","--candidates","H2,O2,H2O,CO2,N2,C(gr)"},d);
+ auto failed_user=execute_command({"--series-axis","hp-pressure","--series-start","100000","--series-end","200000","--series-count","2","--use-user-enthalpies","--assume-additive-acid","--t-min","1000","--t-max","1100","--mass","RG-1=1","--mass","HNO3_70_N2O4_30=2.5","--candidates","H2,O2,H2O,CO2,N2,C(gr)"},d);
  check(failed_user.exit_code==3,"failed table HP code");auto request_end=failed_user.text.find("\"points\":");check(request_end!=std::string::npos,"failed HP points missing");auto root=failed_user.text.substr(0,request_end);check(root.find("user_table_unverified")!=std::string::npos && root.find("NASA")!=std::string::npos && root.find("heat of mixing is unknown")!=std::string::npos && root.find("mass_input")!=std::string::npos,"failed HP lost provenance or warning");
  auto hp_fail_json=parse(failed_user.text);const auto& hp_request=hp_fail_json.object.at("request").object;check(hp_request.at("enthalpy_provenance").text=="user_table_unverified","HP failed provenance");bool nasa_warning=false,mixing_warning=false;for(const auto& w:hp_request.at("warnings").array){nasa_warning|=w.text.find("NASA")!=std::string::npos;mixing_warning|=w.text.find("mixing")!=std::string::npos;}check(nasa_warning&&mixing_warning,"HP failed warnings");for(const auto& point:hp_fail_json.object.at("points").array)check(point.object.at("status").text=="error" && point.object.count("error") && !point.object.count("result"),"HP error structure");
  auto mass_series=execute_command({"--series-axis","tp-temperature","--series-start","2000","--series-end","2500","--series-count","2","--pressure-pa","100000","--mass","H2=0.00403176","--species","O2=1","--candidates","H2,O2,H2O"},d);check(mass_series.exit_code==0 && mass_series.text.find("mass_input")!=std::string::npos && mass_series.text.find("input_entries")!=std::string::npos,"series mass provenance");

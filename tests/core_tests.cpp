@@ -1,5 +1,7 @@
 #include "thermo.hpp"
 #include "command.hpp"
+#include "dos_report.hpp"
+#include "dos_parser.hpp"
 #include "transport.hpp"
 #include "json_test.hpp"
 #include <algorithm>
@@ -26,6 +28,108 @@ double graphite_residual(const Result& r, const std::vector<Species>& d) {
   const double mu_h2=nasa_properties(find_species(d,"H2"),r.temperature_K).g_rt + std::log((n_h2/n_gas)*(r.pressure_Pa/standard_pressure));
   return nasa_properties(find_species(d,"C(gr)"),r.temperature_K).g_rt + 2*mu_h2-mu_ch4;
 }
+// Deterministic clock exercises cancellation at entry and inside TP/TV;
+// it does not claim to interrupt arbitrary callbacks or Windows I/O.
+static void budget_tests(const std::vector<Species>& all) {
+  std::vector<Species> data;
+  for(const char* name:{"H2","O2","H2O","H","O","OH"}) data.push_back(find_species(all,name));
+  Request tp{3000,100000,{0,4,2,0},{"H2","O2","H2O","H","O","OH"}};
+  const auto baseline=solve(tp,data);
+  Request tv=tp;tv.pressure_Pa=0;tv.volume_m3=baseline.properties.ideal_gas_volume_m3;
+  const auto baseline_tv=solve(tv,data);
+  const auto check_cancel=[&](Request request, CalculationCancelled::Reason reason, CalculationBudget& budget) {
+    request.budget=&budget;bool caught=false;
+    try { (void)solve(request,data); }
+    catch(const CalculationCancelled& e) { caught=e.reason()==reason; }
+    catch(const std::runtime_error&) { throw std::runtime_error("cooperative stop became numerical failure"); }
+    check(caught,"cooperative stop was swallowed");
+  };
+  auto shared=std::make_shared<CancellationState>();
+  CalculationBudget shared_budget((CalculationBudget::TimePoint::max)(), {}, shared);
+  auto second_owner=shared;shared.reset();
+  second_owner->cancel();
+  check_cancel(tp,CalculationCancelled::Reason::cancelled,shared_budget);
+  CalculationBudget cancelled;cancelled.cancel();
+  check_cancel(tp,CalculationCancelled::Reason::cancelled,cancelled);
+  using Clock=CalculationBudget::Clock;const auto start=Clock::time_point{},deadline=start+std::chrono::seconds(1);
+  CalculationBudget expired(deadline,[&]{return deadline;});
+  check_cancel(tp,CalculationCancelled::Reason::deadline,expired);
+  for(const auto& entry:std::vector<std::pair<Request,Result>>{{tp,baseline},{tv,baseline_tv}}) {
+    size_t calls=0;
+    CalculationBudget counted(deadline,[&]{++calls;return start;});
+    auto with_budget=entry.first;with_budget.budget=&counted;
+    check(json(solve(with_budget,data))==json(entry.second),"budget changed successful equilibrium");
+    check(calls>20,"budget checkpoints missing from inner work");
+    size_t before_iterations=0;
+    CalculationBudget preflight(deadline,[&]{++before_iterations;return start;});
+    auto limited=entry.first;limited.budget=&preflight;bool limit_seen=false;
+    try {(void)solve_with_iteration_limit(limited,data,0);}catch(const TPNumericalError&){limit_seen=true;}
+    check(limit_seen && before_iterations+5<calls,"iteration checkpoints not reached");
+    for(size_t threshold:{size_t(2),before_iterations+5,calls/3,2*calls/3,calls-1}) {
+      size_t visited=0;
+      CalculationBudget timed(deadline,[&]{return ++visited>=threshold?deadline:start;});
+      check_cancel(entry.first,CalculationCancelled::Reason::deadline,timed);
+      check(visited>=threshold,"deadline was not checked inside calculation");
+    }
+    size_t visited=0;CalculationBudget* self=nullptr;
+    CalculationBudget interrupted(deadline,[&]{if(++visited==20)self->cancel();return start;});self=&interrupted;
+    check_cancel(entry.first,CalculationCancelled::Reason::cancelled,interrupted);
+  }
+}
+static void no_gas_tp_tests(const std::vector<Species>& data) {
+  Species gas1{"Xg",{1,0,0,0},false,{},true,0,"synthetic"};
+  Species gas2{"X2g",{2,0,0,0},false,{},true,0,"synthetic"};
+  Species solid{"Xs",{1,0,0,0},true,{},true,-5,"synthetic"};
+  Species solid2{"X2s",{2,0,0,0},true,{},true,-8,"synthetic"};
+  std::vector<Species> species{gas1,gas2,solid,solid2};
+  Request req{1000,100000,{2,0,0,0},{"Xg","X2g","Xs","X2s"}};
+  auto r=solve(req,species);
+  check(amount(r,"Xg")==0 && amount(r,"X2g")==0 && amount(r,"Xs")==2 && amount(r,"X2s")==0,"no-gas pure phase selection");
+  near(r.properties.enthalpy_J,0,0,"no-gas enthalpy");
+  near(r.properties.entropy_J_per_K,10*gas_constant,1e-12,"no-gas entropy");
+  near(r.properties.gibbs_energy_J,-10000*gas_constant,1e-8,"no-gas Gibbs");
+  near(r.properties.ideal_gas_volume_m3,0,0,"no-gas volume");
+  near(r.element_residuals_mol[0],0,1e-12,"no-gas balance");
+  std::reverse(req.candidates.begin(),req.candidates.end());
+  const auto reverse=solve(req,species);
+  check(amount(reverse,"Xs")==2 && amount(reverse,"Xg")==0,"no-gas order dependence");
+  Request only=req;only.candidates={"Xs"};check(amount(solve(only,species),"Xs")==2,"pure-only request");
+  auto unsupported=only;unsupported.pressure_Pa=0;unsupported.volume_m3=1;
+  rejects([&]{(void)solve(unsupported,species);},"no-gas TV accepted without condensed volume");
+  unsupported=only;unsupported.ionized=true;
+  rejects([&]{(void)solve(unsupported,species);},"no-gas ionized request accepted");
+  unsupported=only;unsupported.fixed_species={{"Xs",.1}};
+  rejects([&]{(void)solve(unsupported,species);},"no-gas FIX without free phase accepted");
+  rejects([&]{(void)solve_with_iteration_limit(req,species,0);},"zero iteration limit ignored in no-gas case");
+  auto tie=species;tie[3].synthetic_g_rt=-10;
+  rejects([&]{(void)solve(req,tie);},"equal condensed minima accepted");
+  tie[3].synthetic_g_rt=-10+5e-11;
+  rejects([&]{(void)solve(req,tie);},"near-equal condensed minima accepted");
+  auto boundary=species;boundary[2].synthetic_g_rt=0;
+  Request one_gas=req;one_gas.candidates={"Xg","Xs"};
+  rejects([&]{(void)solve(one_gas,boundary);},"gas phase boundary accepted");
+  boundary[2].synthetic_g_rt=-5e-11;
+  rejects([&]{(void)solve(one_gas,boundary);},"near gas phase boundary accepted");
+  // Neither gas weight alone exceeds 1, but their sum does: no-gas is unstable.
+  boundary[2].synthetic_g_rt=-.4;boundary[3].synthetic_g_rt=20;
+  auto gas_result=solve(req,boundary);
+  check(amount(gas_result,"Xg")>0 && amount(gas_result,"X2g")>0,"gas logsum stability ignored");
+  Request sodium{600,100000,{}, {"Na","Na2","Na(L)"}};
+  const auto na=*element_index("Na");sodium.element_moles[na]=1;
+  const auto actual=solve(sodium,data);const auto p=nasa_properties(find_species(data,"Na(L)"),600);
+  check(amount(actual,"Na(L)")==1 && amount(actual,"Na")==0 && amount(actual,"Na2")==0,"Na liquid equilibrium");
+  near(actual.properties.enthalpy_J,p.h_J_mol,1e-8,"Na liquid enthalpy");
+  near(actual.properties.entropy_J_per_K,p.s_J_mol_K,1e-10,"Na liquid entropy");
+  near(actual.properties.gibbs_energy_J,p.g_rt*gas_constant*600,1e-7,"Na liquid Gibbs");
+  near(actual.properties.ideal_gas_volume_m3,0,0,"Na liquid gas volume");
+  const auto serialized=parse(json(actual));
+  check(serialized.object.at("properties").object.at("ideal_gas_volume_m3").number==0,"no-gas JSON volume");
+  ParsedCommand command{};command.tp=sodium;
+  const auto output=execute_single(command,data);
+  check(output.snapshot && std::find(output.snapshot->warnings.begin(),output.snapshot->warnings.end(),condensed_volume_warning)!=output.snapshot->warnings.end(),"no-gas user warning missing");
+  check(parse(output.text).object.at("volume_warning").text==condensed_volume_warning,"no-gas JSON warning missing");
+  check(command_report(output).find(condensed_volume_warning)!=std::string::npos,"no-gas advanced report warning missing");
+}
 int main() { try {
   transport_tests();
   // append_mass and transport_json use the same production JSON quoting helper.
@@ -44,6 +148,33 @@ int main() { try {
         "H2O/O2 300 K should lack both transport properties");
   check(unavailable_transport.sources.empty(), "unavailable properties have unused source records");
   const auto& d=nasa_species();
+  no_gas_tp_tests(d);
+  budget_tests(d);
+  // ASTRA EXAMPLE1 neutral approximation: 20% CO2 / 80% O2 at 0.01 MPa.
+  // Full eligible NASA set includes carbon clusters and graphite; graphite is
+  // unstable at 4000 K and the forced-active solve must not stall there.
+  ElementVector example_atoms{};
+  example_atoms[0]=200.0/(12.0107+2*15.9994);
+  example_atoms[2]=2*example_atoms[0]+2*800.0/(2*15.9994);
+  for(double t:{3000.0,3500.0,4000.0}) {
+    auto names=automatic_candidates(example_atoms,t,t,false,d);
+    Request q{t,10000,example_atoms,names}; auto result=solve(q,d);
+    check(result.max_kkt_residual<=1e-8,"DOS example KKT");
+    for(size_t e=0;e<element_count;++e) check(std::abs(result.element_residuals_mol[e])<=1e-7,"DOS example balance");
+    if(t==4000.0) near(amount(result,"C(gr)"),0,1e-12,"DOS example graphite must be inactive");
+    if(t==4000.0) rejects([&]{solve_with_iteration_limit(q,d,1);},"DOS example short iteration cap ignored");
+  }
+  const auto auto_tp=parse_command({"--temperature","2500","--pressure-pa","100000","--element","H=4","--element","O=2"},d);
+  check(std::find(auto_tp.tp.candidates.begin(),auto_tp.tp.candidates.end(),"H2O")!=auto_tp.tp.candidates.end(),"automatic TP missing water");
+  check(std::find(auto_tp.tp.candidates.begin(),auto_tp.tp.candidates.end(),"CO2")==auto_tp.tp.candidates.end(),"automatic TP included absent element");
+  check(execute_command({"--temperature","2500","--pressure-pa","100000","--species","H2=2","--species","O2=1"},d).exit_code==0,"automatic TP calculation");
+  const auto auto_hp=parse_command({"--pressure-pa","101325","--enthalpy-j","0","--t-min","2500","--t-max","3500","--species","H2=2","--species","O2=1"},d);
+  check(!auto_hp.hp_request.candidates.empty(),"automatic HP missing candidates");
+  for(const auto& name:auto_hp.hp_request.candidates) check(!find_species(d,name).condensed,"automatic HP included condensed phase");
+  const auto explicit_tp=parse_command({"--temperature","2500","--pressure-pa","100000","--species","H2=1","--candidates","H2"},d);
+  check(explicit_tp.tp.candidates==std::vector<std::string>{"H2"},"explicit candidates replaced");
+  rejects([&]{parse_command({"--temperature","1","--pressure-pa","100000","--species","H2=1"},d);},"automatic candidates outside range accepted");
+  check(execute_command({"--series-axis","tp-temperature","--series-start","2500","--series-end","2600","--series-count","2","--pressure-pa","100000","--species","H2=1"},d).exit_code==0,"automatic series failed");
   check(d.size()>=19,"NASA data incomplete");
   const auto& water=find_species(d,"H2O");
   auto w=nasa_properties(water,1000); auto w0=nasa_properties(water,298.15);
@@ -55,10 +186,166 @@ int main() { try {
   rejects([&]{nasa_properties(water,199.0);},"T below NASA range accepted");
   Species a{"H",{0,1,0,0},false,{},true,0,"synthetic"};
   Species a2{"H2",{0,2,0,0},false,{},true,0,"synthetic"};
+  {
+  // H <=> H2 with g0/RT=0 and 1 mol fixed Ar at p=p0.
+  // Analytic solution: a=(sqrt(41)-1)/10, n(H)=2a, n(H2)=1-a.
+  const auto& argon=find_species(d,"Ar");
+  Request fixed_gas{1000,100000,{0,2,0,0},{"H","H2","Ar"}};
+  fixed_gas.element_moles[*element_index("Ar")]=1;
+  fixed_gas.fixed_species={{"Ar",1}};
+  const std::vector<Species> fixed_data{a,a2,argon};
+  const auto fixed_result=solve(fixed_gas,fixed_data);
+  const double fa=(std::sqrt(41.0)-1)/10, h=2*fa, h2=1-fa, ng=1+h+h2;
+  near(amount(fixed_result,"H"),h,1e-10,"fixed gas analytic H");
+  near(amount(fixed_result,"H2"),h2,1e-10,"fixed gas analytic H2");
+  near(amount(fixed_result,"Ar"),1,0,"fixed gas amount");
+  near(h*h/(h2*ng),1,1e-12,"fixed gas law of mass action");
+  near(fixed_result.element_residuals_mol[*element_index("Ar")],0,1e-10,"fixed-only element balance");
+  check(fixed_result.max_kkt_residual<1e-8,"fixed gas KKT");
+  const auto ar_prop=nasa_properties(argon,1000);
+  const double expected_s=ar_prop.s_J_mol_K-gas_constant*(std::log(1/ng)+h*std::log(h/ng)+h2*std::log(h2/ng));
+  near(fixed_result.properties.enthalpy_J,ar_prop.h_J_mol,1e-7,"fixed gas enthalpy");
+  near(fixed_result.properties.entropy_J_per_K,expected_s,1e-8,"fixed gas entropy with dilution");
+  near(fixed_result.properties.frozen_heat_capacity_J_per_K,ar_prop.cp_J_mol_K,1e-10,"fixed gas Cp");
+  near(fixed_result.properties.gibbs_energy_J,ar_prop.h_J_mol-1000*expected_s,1e-5,"fixed gas Gibbs energy");
+  near(fixed_result.properties.ideal_gas_volume_m3,ng*gas_constant*1000/100000,1e-12,"fixed gas volume");
+  // The fixed gas may share elements with free reactive gases. Its prescribed
+  // chemical potential must not be used as a stationarity condition.
+  Species h3{"H3",{0,3,0,0},false,{},true,-100,"synthetic"};
+  Request shared{1000,100000,{0,3,0,0},{"H","H2","H3"}};
+  shared.fixed_species={{"H3",1.0/3}};
+  const auto shared_result=solve(shared,{a,a2,h3});
+  const double shared_h=amount(shared_result,"H"),shared_h2=amount(shared_result,"H2"),shared_ng=shared_h+shared_h2+1.0/3;
+  near(shared_h+2*shared_h2,2,1e-10,"fixed shared element remainder");
+  near(shared_h*shared_h/(shared_h2*shared_ng),1,1e-10,"fixed shared gas mass action");
+  near(amount(shared_result,"H3"),1.0/3,0,"fixed shared gas amount");
+  check(shared_result.max_kkt_residual<1e-8,"fixed shared gas KKT");
+  // The fixed phase is not required to satisfy the free-phase stability KKT.
+  const auto& graphite=find_species(d,"C(gr)");
+  Request fixed_solid{1000,100000,{1,2,0,0},{"H","H2","C(gr)"}};
+  fixed_solid.fixed_species={{"C(gr)",1}};
+  const auto solid_result=solve(fixed_solid,{a,a2,graphite});
+  const auto solid_prop=nasa_properties(graphite,1000);
+  const double sh=2/std::sqrt(5.0), sh2=(2-sh)/2, sn=sh+sh2;
+  near(amount(solid_result,"C(gr)"),1,0,"fixed solid amount");
+  near(amount(solid_result,"H"),sh,1e-10,"fixed solid free gas amount");
+  near(solid_result.properties.enthalpy_J,solid_prop.h_J_mol,1e-7,"fixed solid enthalpy");
+  near(solid_result.properties.frozen_heat_capacity_J_per_K,solid_prop.cp_J_mol_K,1e-10,"fixed solid Cp");
+  const double solid_s=solid_prop.s_J_mol_K-gas_constant*(sh*std::log(sh/sn)+sh2*std::log(sh2/sn));
+  near(solid_result.properties.entropy_J_per_K,solid_s,1e-8,"fixed solid entropy");
+  near(solid_result.properties.gibbs_energy_J,solid_prop.h_J_mol-1000*solid_s,1e-5,"fixed solid Gibbs energy");
+  check(solid_result.max_kkt_residual<1e-8,"fixed solid must not enter free-phase KKT");
+  Species cgas{"C",{1,0,0,0},false,{},true,0,"synthetic"};
+  Species c2gas{"C2",{2,0,0,0},false,{},true,0,"synthetic"};
+  Species forced_solid{"C(s)",{1,0,0,0},true,{},true,-100,"synthetic"};
+  Request constrained_solid{1000,100000,{2.1,0,0,0},{"C","C2","C(s)"}};
+  constrained_solid.fixed_species={{"C(s)",.1}};
+  const auto cs=solve(constrained_solid,{cgas,c2gas,forced_solid});
+  near(amount(cs,"C(s)"),.1,0,"fixed unstable solid amount");
+  near(amount(cs,"C"),2/std::sqrt(5.0),1e-10,"fixed solid sharing free element");
+  check(cs.max_kkt_residual<1e-8,"fixed solid is excluded from free-phase KKT");
+  auto absent_fixed=fixed_gas;absent_fixed.candidates={"H","H2"};
+  near(amount(solve(absent_fixed,fixed_data),"Ar"),1,0,"fixed species outside candidate list");
+  auto forbidden=fixed_gas;forbidden.fixed_species={{"Ar",0}};
+  rejects([&]{(void)solve(forbidden,fixed_data);},"zero fixed amount with unsatisfied Ar balance accepted");
+  Request no_h2{1000,100000,{0,2,0,0},{"H","H2"}};no_h2.fixed_species={{"H2",0}};
+  const auto no_h2_result=solve(no_h2,{a,a2});
+  near(amount(no_h2_result,"H2"),0,0,"zero FIX suppresses species");
+  near(amount(no_h2_result,"H"),2,1e-10,"zero FIX conserves elements");
+  auto invalid_fix=fixed_gas;invalid_fix.fixed_species={{"Ar",2}};
+  rejects([&]{(void)solve(invalid_fix,fixed_data);},"fixed amount exceeding element inventory accepted");
+  invalid_fix=fixed_gas;invalid_fix.fixed_species={{"Ar",1},{"Ar",0}};
+  rejects([&]{(void)solve(invalid_fix,fixed_data);},"duplicate fixed species accepted");
+  invalid_fix=fixed_gas;invalid_fix.fixed_species={{"Ar",-1}};
+  rejects([&]{(void)solve(invalid_fix,fixed_data);},"negative fixed amount accepted");
+  invalid_fix=fixed_gas;invalid_fix.fixed_species={{"Ar",std::numeric_limits<double>::quiet_NaN()}};
+  rejects([&]{(void)solve(invalid_fix,fixed_data);},"NaN fixed amount accepted");
+  invalid_fix=fixed_gas;invalid_fix.fixed_species={{"unknown",1}};
+  rejects([&]{(void)solve(invalid_fix,fixed_data);},"unknown fixed species accepted");
+  invalid_fix=fixed_gas;invalid_fix.candidates={"H","H2","Ar","Ar"};
+  rejects([&]{(void)solve(invalid_fix,fixed_data);},"duplicate fixed candidate accepted");
+  invalid_fix=fixed_gas;invalid_fix.ionized=true;
+  rejects([&]{(void)solve(invalid_fix,fixed_data);},"ionized FIX without charge carriers accepted");
+  invalid_fix=fixed_gas;invalid_fix.pressure_Pa=0;invalid_fix.volume_m3=.1;
+  const auto fixed_tv=solve(invalid_fix,fixed_data);
+  near(amount(fixed_tv,"Ar"),1,0,"TV FIX Ar amount");
+  near(fixed_tv.properties.ideal_gas_volume_m3,.1,1e-10,"TV FIX gas volume");
+  invalid_fix=fixed_gas;invalid_fix.fixed_species={{"H2",1},{"Ar",1}};
+  rejects([&]{(void)solve(invalid_fix,fixed_data);},"zero free element inventory accepted");
+  Request no_free_gas{1000,100000,{1,2,0,0},{"H2","C(gr)"}};
+  no_free_gas.fixed_species={{"H2",1}};
+  rejects([&]{(void)solve(no_free_gas,{a2,graphite});},"no free gas accepted");
+  }
+  // A genuinely unrepresentable *converged* gas fraction must still fail;
+  // allowing underflow in trial iterates must never fabricate a final zero.
+  Species unavailable_trace{"Hstar",{0,1,0,0},false,{},true,1000,"synthetic"};
+  bool final_underflow=false;
+  try { (void)solve(Request{1000,100000,{0,1,0,0},{"H","Hstar"}},{a,unavailable_trace}); }
+  catch(const std::runtime_error& e) { final_underflow=std::string(e.what()).find("underflow in converged state")!=std::string::npos; }
+  check(final_underflow,"unrepresentable converged species must be rejected");
+  // exp(-744) may round to a positive subnormal, but its log differs from
+  // -744 by about 0.25: accepting it would violate gas stationarity.
+  Species rounded_trace{"Hnear",{0,1,0,0},false,{},true,744,"synthetic"};
+  bool final_subnormal=false;
+  try { (void)solve(Request{1000,100000,{0,1,0,0},{"H","Hnear"}},{a,rounded_trace}); }
+  catch(const std::runtime_error& e) { final_subnormal=std::string(e.what()).find("underflow in converged state")!=std::string::npos; }
+  check(final_subnormal,"subnormal converged species must be rejected");
+  // Analytic A <=> A+ + e- at p=p0 and all standard g/(RT)=0:
+  // alpha^2/(1-alpha^2)=1, where alpha is the ionized atom fraction.
+  Species ion{"H+",{0,1,0,0},false,{},true,0,"synthetic",1};
+  Species electron{"e-",{},false,{},true,0,"synthetic",-1};
+  const std::vector<Species> plasma{a,ion,electron};
+  Request plasma_request{1000,100000,{0,1,0,0},{"H","H+","e-"},true};
+  const auto plasma_result=solve(plasma_request,plasma);
+  const double alpha=1/std::sqrt(2.0);
+  near(amount(plasma_result,"H+"),alpha,1e-9,"synthetic ion amount");
+  near(amount(plasma_result,"e-"),alpha,1e-9,"synthetic electron amount");
+  near(amount(plasma_result,"H"),1-alpha,1e-9,"synthetic neutral amount");
+  near(plasma_result.charge_residual_mol,0,1e-10,"synthetic charge balance");
+  check(plasma_result.ionized && parse(json(plasma_result)).object.at("ionized").type=='t',"ionized result metadata");
+  rejects([&]{auto q=plasma_request;q.ionized=false;solve(q,plasma);},"ion accepted in neutral TP");
+  rejects([&]{auto q=plasma_request;q.candidates={"H","e-"};solve(q,plasma);},"ionized model without positive charges accepted");
+  rejects([&]{auto q=plasma_request;q.candidates={"H","H+"};solve(q,plasma);},"ionized model without electron accepted");
+  rejects([&]{auto q=plasma_request;auto bad=plasma;bad[1].condensed=true;solve(q,bad);},"charged condensed phase accepted");
+  rejects([&]{auto bad=plasma;bad[2].name="bad";auto q=plasma_request;q.candidates[2]="bad";solve(q,bad);},"arbitrary atomless gas accepted");
+  rejects([&]{parse_command({"--temperature","1000","--pressure-pa","100000","--species","H+=1","--candidates","H"},plasma);},"neutral CLI accepted charged starting species");
+  // TV ideal gas: one mole with Cp=2.5R has U=1.5RT.
+  Interval monatomic_interval{200,5000,{}};monatomic_interval.coefficients[2]=2.5;
+  Species monatomic{"H",{0,1,0,0},false,{monatomic_interval},false,0,"controlled NASA9 fixture"};
+  Request ideal_tv{1000,0,{0,1,0,0},{"H"},false,0.1};
+  const auto ideal_tv_result=solve(ideal_tv,{monatomic});
+  near(ideal_tv_result.pressure_Pa,gas_constant*1000/0.1,1e-6,"TV ideal-gas pressure");
+  near(ideal_tv_result.properties.ideal_gas_volume_m3,0.1,1e-12,"TV requested volume");
+  near(ideal_tv_result.properties.enthalpy_J-ideal_tv_result.pressure_Pa*0.1,1.5*gas_constant*1000,1e-7,"TV ideal-gas internal energy");
+  Request plasma_tv=plasma_request;plasma_tv.volume_m3=plasma_result.properties.ideal_gas_volume_m3;plasma_tv.pressure_Pa=0;
+  const auto plasma_tv_result=solve(plasma_tv,plasma);
+  near(plasma_tv_result.pressure_Pa,plasma_request.pressure_Pa,1e-4,"ionized TP-to-TV pressure");
+  near(amount(plasma_tv_result,"e-"),amount(plasma_result,"e-"),1e-9,"ionized TP-to-TV electron amount");
+  check(plasma_tv_result.ionized && std::abs(plasma_tv_result.charge_residual_mol)<1e-10,"TV ionized charge balance");
+  for(double invalid_volume:{0.0,-1.0,std::numeric_limits<double>::infinity(),std::numeric_limits<double>::quiet_NaN(),std::numeric_limits<double>::denorm_min()})
+    rejects([&]{auto q=ideal_tv;q.volume_m3=invalid_volume;solve(q,{monatomic});},"invalid or unrepresentable TV volume accepted");
+  rejects([&]{auto q=ideal_tv;q.pressure_Pa=100000;solve(q,{monatomic});},"TV accepted simultaneous nonzero input pressure");
+  rejects([&]{auto q=ideal_tv;q.temperature_K=std::numeric_limits<double>::infinity();solve(q,{monatomic});},"TV accepted invalid temperature");
+  const auto argon_index=element_index("Ar");
+  check(argon_index.has_value() && *argon_index>=4,"missing argon registry entry");
+  check(!element_index("AR") && !atomic_mass_g_mol(*element_index("Og")),"unknown symbol or mass accepted");
+  Species inert{"Ar",{},false,{},true,0,"synthetic"}; inert.atoms[*argon_index]=1;
+  Request argon_mix{1000,100000,{0,2,0,0},{"Ar","H2"}}; argon_mix.element_moles[*argon_index]=2;
+  auto ar_result=solve(argon_mix,{inert,a2});
+  near(amount(ar_result,"Ar"),2,1e-8,"argon balance");
+  near(amount(ar_result,"H2"),1,1e-8,"hydrogen balance with argon");
+  near(ar_result.element_residuals_mol[*argon_index],0,1e-8,"argon residual");
+  check(parse(json(ar_result)).object.at("element_residuals_mol").object.count("Ar")==1,"argon residual omitted from JSON");
+  auto missing_argon=argon_mix; missing_argon.candidates={"H2"};
+  rejects([&]{solve(missing_argon,{inert,a2});},"argon balance without carrier accepted");
   Request ar{1000,100000,{0,2,0,0},{"H2","H"}}; auto analytic=solve(ar,{a2,a});
   double fraction=amount(analytic,"H")/(amount(analytic,"H")+amount(analytic,"H2"));
   near(fraction,(std::sqrt(5.)-1)/2,1e-8,"analytical dissociation");
   Request gas{2500,100000,{0,4,2,0},{"H2","O2","H","O","OH","H2O"}}; auto g=solve(gas,d);
+  Request gas_tv=gas;gas_tv.pressure_Pa=0;gas_tv.volume_m3=g.properties.ideal_gas_volume_m3;
+  const auto gt=solve(gas_tv,d);
+  near(gt.pressure_Pa,gas.pressure_Pa,1e-4,"neutral TP-to-TV pressure");
+  near(amount(gt,"H2O"),amount(g,"H2O"),1e-8,"neutral TP-to-TV water");
   double total=0; for(auto x:g.amounts) { check(std::isfinite(x.moles)&&x.moles>=0,"invalid amount"); total+=x.moles; }
   const char* names[]={"H2","O2","H","O","OH","H2O"};
   const double ref[]={.0431205016603,.0156711448642,.00522977555177,.0018128934744,.0251604124618,.909005271987};
@@ -71,9 +358,51 @@ int main() { try {
   check(g.max_kkt_residual<=1e-8,"KKT");
   for(auto b:g.element_residuals_mol) check(std::abs(b)<1e-9,"balance");
   Request carbon{1800,100000,{1,4,0,0},{"CH4","H2","C(gr)"}}; auto c=solve(carbon,d);
+  Request carbon_tv=carbon;carbon_tv.pressure_Pa=0;carbon_tv.volume_m3=c.properties.ideal_gas_volume_m3;
+  const auto c_tv=solve(carbon_tv,d);
+  near(c_tv.pressure_Pa,carbon.pressure_Pa,1e-4,"gas-volume approximation: TP-to-TV pressure with graphite");
+  near(amount(c_tv,"C(gr)"),amount(c,"C(gr)"),1e-8,"gas-volume approximation: graphite amount");
+  check(c_tv.max_kkt_residual<=1e-8,"TV graphite KKT");
   near(amount(c,"CH4"),.001563839575053014,1e-9,"graphite CH4");
   near(amount(c,"H2"),1.996872320849894,1e-9,"graphite H2");
   near(amount(c,"C(gr)"),.9984361604249471,1e-9,"graphite phase");
+  // A small affinity violation can represent a material phase amount when a
+  // trace gas controls the saturation pressure. It must not be rounded away.
+  {
+    const double gs=-1.0089994999391884e-6;
+    const std::vector<Species> phases{
+      {"Cgas",{1,0,0,0},false,{},true,0,"synthetic"},
+      {"Ngas",{0,0,0,1},false,{},true,0,"synthetic"},
+      {"Csolid1",{1,0,0,0},true,{},true,gs+5e-9,"synthetic"},
+      {"Csolid2",{1,0,0,0},true,{},true,gs,"synthetic"}};
+    for (const auto& names : std::vector<std::vector<std::string>>{
+           {"Cgas","Ngas","Csolid1","Csolid2"},
+           {"Cgas","Ngas","Csolid2","Csolid1"}}) {
+      try {
+        const auto phase_result=solve(Request{1000,100000,{1,0,0,1e-6},names},phases);
+        const double expected_gas=1e-6/std::expm1(-gs);
+        near(amount(phase_result,"Csolid2"),1-expected_gas,2e-6,"near-boundary stable phase");
+        near(amount(phase_result,"Csolid1"),0,1e-14,"near-boundary unstable phase");
+      } catch(const TPNumericalError&) {
+        // A numerical refusal is acceptable until this boundary is solvable;
+        // returning the gas-only composition as a validated result is not.
+      }
+    }
+    auto boundary_phases=phases;
+    boundary_phases[2].synthetic_g_rt=-std::log1p(1e-6);
+    boundary_phases[3].synthetic_g_rt=boundary_phases[2].synthetic_g_rt+5e-11;
+    bool indeterminate=false;
+    try {
+      (void)solve(Request{1000,100000,{1,0,0,1e-6},{"Cgas","Ngas","Csolid1","Csolid2"}},boundary_phases);
+    } catch(const TPNumericalError& e) {
+      indeterminate=std::string(e.what()).find("indeterminate")!=std::string::npos;
+    }
+    check(indeterminate,"near-boundary phase uncertainty was not reported");
+  }
+  Request carbon_with_carrier{1800,100000,{1,4,0,0},{"CH4","H2","C","C(gr)"}};
+  auto c_with_carrier=solve(carbon_with_carrier,d);
+  near(amount(c_with_carrier,"C(gr)"),.9984361604249471,1e-9,"graphite stable with pure carbon gas carrier");
+  check(c_with_carrier.max_kkt_residual<=1e-8,"graphite KKT with pure carbon gas carrier");
   check(c.max_kkt_residual<=1e-8,"active graphite KKT");
   near(graphite_residual(c,d),0,1e-8,"active graphite reduced potential");
   Request methane_rich_hydrogen{1000,1000000,{1,24,0,0},{"CH4","H2","C(gr)"}}; auto inactive=solve(methane_rich_hydrogen,d);
@@ -141,7 +470,7 @@ int main() { try {
   bool impossible_failed=false; try { (void)solve(Request{1000,100000,{0,2,1,0},{"H2"}},d); } catch(const std::runtime_error& e) { impossible_failed=std::string(e.what()).find("Element balance failed verification")!=std::string::npos; }
   check(impossible_failed,"impossible balance diagnostic");
   auto extreme=gas; extreme.pressure_Pa=1e-300; bool numeric_failed=false;
-  try { (void)solve(extreme,d); } catch(const std::runtime_error& e) { const std::string msg=e.what(); numeric_failed=msg.find("Numerically singular equilibrium system")!=std::string::npos && msg.find("cannot resolve element balances")==std::string::npos; }
+  try { (void)solve(extreme,d); } catch(const std::runtime_error& e) { const std::string msg=e.what(); numeric_failed=(msg.find("Numerically singular equilibrium system")!=std::string::npos || msg.find("underflow in converged state")!=std::string::npos) && msg.find("cannot resolve element balances")==std::string::npos; }
   check(numeric_failed,"numerical failure diagnostic");
   std::cout<<"48 grid cases and 38 pre-fix baselines: PASS\n";
   std::cout<<"NASA9, balance, phase, references, validation: PASS\n"; return 0;

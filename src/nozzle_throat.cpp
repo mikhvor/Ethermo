@@ -1,0 +1,120 @@
+#include "nozzle_throat.hpp"
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <limits>
+#include <optional>
+#include <stdexcept>
+namespace ethermo {
+namespace {
+NozzleThroatResult calculate(const NozzleRequest& original,const std::function<NozzleResult(double)>& callback,ThroatTrace* trace=nullptr) {
+ CalculationBudget local(CalculationBudget::Clock::now()+std::chrono::seconds(5));
+ if(original.budget && original.chamber.budget && original.budget!=original.chamber.budget)throw std::runtime_error("Conflicting throat budgets");
+ const auto* budget=original.budget?original.budget:(original.chamber.budget?original.chamber.budget:&local);
+ budget->checkpoint();
+ if(!std::isfinite(original.chamber.pressure_Pa)||original.chamber.pressure_Pa<=0)throw std::runtime_error("Invalid throat chamber pressure");
+ const double p0=original.chamber.pressure_Pa;
+ if(!callback)throw std::runtime_error("Missing throat evaluator");
+ auto evaluate=[&](double x,ThroatProbeStage stage){
+  const double pressure=p0*std::exp(x);
+  ThroatProbe* entry=nullptr;
+  if(trace){
+   if(trace->count<trace->probes.size()){
+    entry=&trace->probes[trace->count++];*entry=ThroatProbe{};
+    entry->pressure_Pa=pressure;entry->stage=stage;
+   }else ++trace->dropped;
+  }
+  auto save=[&](const char* text) noexcept {
+   if(!entry || !text)return;
+   std::size_t i=0;
+   for(;i+1<entry->error.size() && text[i];++i){
+    const unsigned char c=static_cast<unsigned char>(text[i]);
+    entry->error[i]=(c>=32 && c<127)?static_cast<char>(c):'?';
+   }
+   entry->error[i]='\0';entry->error_truncated=text[i]!='\0';
+  };
+  auto stopped=[&](const CalculationCancelled& e) noexcept {
+   if(entry)entry->status=e.reason()==CalculationCancelled::Reason::deadline?ThroatProbeStatus::deadline:ThroatProbeStatus::cancelled;
+  };
+  try{
+   budget->checkpoint();auto r=callback(pressure);budget->checkpoint();
+   if(entry)entry->status=ThroatProbeStatus::ok;
+   return r;
+  }catch(const CalculationCancelled& e){
+   stopped(e);
+   throw;
+  }catch(const std::exception& e){
+   if(!trace)throw;
+   save(e.what());
+   try{budget->checkpoint();}catch(const CalculationCancelled& e){stopped(e);throw;}
+   if(entry)entry->status=dynamic_cast<const ThroatRecoverableError*>(&e)?ThroatProbeStatus::recoverable:ThroatProbeStatus::fatal;
+   throw;
+  }catch(...){
+   if(!trace)throw;
+   save("Non-standard exception");
+   try{budget->checkpoint();}catch(const CalculationCancelled& e){stopped(e);throw;}
+   if(entry)entry->status=ThroatProbeStatus::fatal;
+   throw;
+  }
+ };
+ struct Trial{double x;std::optional<NozzleResult> state;};
+ std::vector<Trial> points;
+ // Finite scan is evidence of a local maximum only. Failed points split the
+ // domain; they are never interpreted as the physical boundary.
+ constexpr int n=24;const double lower=std::log(.01),upper=std::log(.98);
+ for(int i=0;i<=n;++i){double x=lower+(upper-lower)*i/n;try{points.push_back({x,evaluate(x,ThroatProbeStage::scan)});}catch(const CalculationCancelled&){throw;}catch(const ThroatRecoverableError&){points.push_back({x,std::nullopt});}catch(const std::runtime_error&){if(trace)throw;points.push_back({x,std::nullopt});}}
+ auto first=std::find_if(points.begin(),points.end(),[](const Trial& p){return bool(p.state);});
+ auto last=std::find_if(points.rbegin(),points.rend(),[](const Trial& p){return bool(p.state);});
+ if(first==points.end())throw std::runtime_error("Throat scan has no successful probes");
+ for(auto it=first;it!=last.base();++it)if(!it->state)throw std::runtime_error("Throat scan has an internal failed probe");
+ std::vector<size_t> maxima;
+ for(size_t i=1;i+1<points.size();++i)if(points[i-1].state&&points[i].state&&points[i+1].state){
+  const double a=points[i-1].state->mass_flux_kg_m2_s,b=points[i].state->mass_flux_kg_m2_s,c=points[i+1].state->mass_flux_kg_m2_s;
+  if(b>a && b>c)maxima.push_back(i);
+ }
+ if(maxima.size()!=1)throw std::runtime_error("Throat scan does not identify one interior local maximum");
+ const auto k=maxima.front();double lo=points[k-1].x,hi=points[k+1].x;
+ const double initial_lo=lo,initial_hi=hi;
+ constexpr double phi=.6180339887498948482;
+ double x1=hi-phi*(hi-lo),x2=lo+phi*(hi-lo);auto a=evaluate(x1,ThroatProbeStage::refine),b=evaluate(x2,ThroatProbeStage::refine);
+ for(unsigned i=0;i<20;++i){budget->checkpoint();if(a.mass_flux_kg_m2_s<b.mass_flux_kg_m2_s){lo=x1;x1=x2;a=std::move(b);x2=lo+phi*(hi-lo);b=evaluate(x2,ThroatProbeStage::refine);}else{hi=x2;x2=x1;b=std::move(a);x1=hi-phi*(hi-lo);a=evaluate(x1,ThroatProbeStage::refine);}}
+ const double x=(lo+hi)/2;auto center=evaluate(x,ThroatProbeStage::center);
+ if(!(x-.01>initial_lo && x+.01<initial_hi))throw std::runtime_error("Throat derivative probes exceed the verified local bracket");
+ const double v=center.exit.tp_result.properties.ideal_gas_volume_m3/original.basis_kg;
+ auto derivative=[&](double delta){
+  auto l=evaluate(x-delta,ThroatProbeStage::derivative),r=evaluate(x+delta,ThroatProbeStage::derivative);
+  const double vl=l.exit.tp_result.properties.ideal_gas_volume_m3/original.basis_kg,vr=r.exit.tp_result.properties.ideal_gas_volume_m3/original.basis_kg;
+  const double dp=r.exit.tp_result.pressure_Pa-l.exit.tp_result.pressure_Pa,dv=vr-vl;
+  if(!std::isfinite(dv)||!(dv<0)||std::abs(dv)<=1e-8*v || !std::isfinite(dp)||dp<=0)throw std::runtime_error("Throat sound derivative is not resolved");
+  const double a2=-v*v*dp/dv;if(!std::isfinite(a2)||a2<=0)throw std::runtime_error("Invalid throat sound derivative");
+  return std::array<double,3>{std::sqrt(a2),l.mass_flux_kg_m2_s,r.mass_flux_kg_m2_s};
+ };
+ const auto coarse=derivative(.01),fine=derivative(.005);
+ if(std::abs(coarse[0]/fine[0]-1)>2e-3 || std::abs(center.velocity_m_s/fine[0]-1)>2e-3 ||
+    !(center.mass_flux_kg_m2_s>fine[1] && center.mass_flux_kg_m2_s>fine[2]))
+  throw std::runtime_error("Throat maximum or sound speed is numerically indeterminate");
+ NozzleThroatResult out{std::move(center),fine[0],{p0*std::exp(initial_lo),p0*std::exp(initial_hi)},
+  {"Observed local gas-flow maximum only. Scan covers 0.01–0.98 of chamber pressure; failed probes split the scan and are not physical boundaries. Stability, existence and uniqueness between probes and outside the reported local bracket are not established."}};
+ for(auto& warning:out.state.warnings) {
+  const std::string text="throat, condensed volume and freezing are not modeled";
+  const auto pos=warning.find(text);
+  if(pos!=std::string::npos)warning.replace(pos,text.size(),"condensed volume and freezing are not modeled");
+ }
+ return out;
+}
+}
+NozzleThroatResult solve_nozzle_throat_strict(const NozzleRequest& request,const std::function<NozzleResult(double)>& evaluator,ThroatTrace& trace) {
+ trace.reset();
+ try{return calculate(request,evaluator,&trace);}
+ catch(const CalculationCancelled& e){trace.interrupted=true;trace.interruption_reason=e.reason();throw;}
+}
+NozzleThroatResult solve_nozzle_throat_with_evaluator(const NozzleRequest& request,const std::function<NozzleResult(double)>& evaluator) {
+ return calculate(request,evaluator);
+}
+NozzleThroatResult solve_nozzle_throat(const NozzleRequest& original,const std::vector<Species>& data) {
+ CalculationBudget local(CalculationBudget::Clock::now()+std::chrono::seconds(5));
+ if(original.budget && original.chamber.budget && original.budget!=original.chamber.budget)throw std::runtime_error("Conflicting throat budgets");
+ auto request=original;request.budget=original.budget?original.budget:(original.chamber.budget?original.chamber.budget:&local);request.chamber.budget=request.budget;
+ return calculate(request,[&](double pressure){request.exit_pressure_Pa=pressure;return solve_nozzle(request,data);});
+}
+}

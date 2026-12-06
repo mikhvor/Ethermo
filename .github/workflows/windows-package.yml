@@ -1,0 +1,41 @@
+name: Windows package
+
+on:
+  workflow_dispatch:
+  push:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Build portable package
+        shell: pwsh
+        run: |
+          ./tools/package.ps1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      # Hosted runners do not provide the interactive desktop required by GUI tests.
+      - name: Run non-interactive tests
+        shell: pwsh
+        run: |
+          ctest --test-dir build/portable -C Release --output-on-failure --no-tests=error -E '^gui_'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Check packaged executable
+        shell: pwsh
+        run: |
+          $dest = Join-Path $env:RUNNER_TEMP 'ethermo-smoke'
+          Expand-Archive -LiteralPath 'build/Ethermo-Windows-x64.zip' -DestinationPath $dest
+          $output = & (Join-Path $dest 'ethermo.exe') --temperature 2500 --pressure-pa 100000 --species H2=2 --species O2=1
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $result = $output | ConvertFrom-Json
+          if (-not ($result.species | Where-Object { $_.name -eq 'H2O' -and $_.amount_mol -gt 1.8 })) { throw 'H2O result missing' }
+      - uses: actions/upload-artifact@v6
+        with:
+          name: Ethermo-Windows-x64
+          path: build/Ethermo-Windows-x64.zip
+          if-no-files-found: error

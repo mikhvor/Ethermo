@@ -1,4 +1,5 @@
 #include "thermo.hpp"
+#include "dos_parser.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -15,7 +16,7 @@ void coordinates(double start, double end, unsigned count, bool fraction) {
     if (fraction ? (start < 0 || end > 1) : (start <= 0 || end <= 0))
         throw std::runtime_error("Analysis coordinates outside permitted range");
 }
-void balance(const std::array<double, 4>& values) {
+void balance(const ElementVector& values) {
     bool nonzero = false;
     for (double v : values) {
         if (!std::isfinite(v) || v < 0) throw std::runtime_error("Invalid element balance");
@@ -23,13 +24,12 @@ void balance(const std::array<double, 4>& values) {
     }
     if (!nonzero) throw std::runtime_error("Empty element balance");
 }
-void fixed_balance(const std::array<double, 4>& values) {
+void fixed_balance(const ElementVector& values) {
     balance(values);
     for (double v : values)
         if (v > 0 && v < 1e-12) throw std::runtime_error("Positive element amounts must be >= 1e-12 mol");
 }
 void candidates(const std::vector<std::string>& names, const std::vector<Species>& data) {
-    if (names.empty()) throw std::runtime_error("Provide candidate species");
     std::set<std::string> seen;
     for (const auto& name : names) {
         if (!seen.insert(name).second) throw std::runtime_error("Duplicate candidate: " + name);
@@ -43,7 +43,7 @@ double coordinate(double start, double end, unsigned count, unsigned i) {
 void finish(AnalysisResult& output, unsigned successes) {
     output.status = successes == output.points.size() ? "complete" : successes ? "partial" : "failed";
 }
-bool excluded(const Species& s, const std::array<double, 4>& b) {
+bool excluded(const Species& s, const ElementVector& b) {
     for (size_t i = 0; i < b.size(); ++i) if (s.atoms[i] > 0 && b[i] == 0) return true;
     return false;
 }
@@ -72,9 +72,9 @@ AnalysisResult calculate_series(const SeriesRequest& r, const std::vector<Specie
         AnalysisPoint point; point.index = i; point.axis_value = coordinate(r.start, r.end, r.count, i);
         point.element_moles = hp ? r.hp.element_moles : r.tp.element_moles;
         try {
-            if (hp) { auto q = r.hp; q.pressure_Pa = point.axis_value; point.hp_result = solve_hp(q, data); }
+            if (hp) { auto q = r.hp; q.pressure_Pa = point.axis_value; if(q.candidates.empty()) q.candidates=automatic_candidates(q.element_moles,q.minimum_K,q.maximum_K,false,data); point.candidates=q.candidates; point.hp_result = solve_hp(q, data); }
             else { auto q = r.tp; if (r.axis == SeriesAxis::tp_temperature) q.temperature_K = point.axis_value;
-                   else q.pressure_Pa = point.axis_value; point.tp_result = solve(q, data); }
+                   else q.pressure_Pa = point.axis_value; if(q.candidates.empty()) q.candidates=automatic_candidates(q.element_moles,q.temperature_K,q.temperature_K,false,data); point.candidates=q.candidates; point.tp_result = solve(q, data); }
             ++successes;
         } catch (const std::runtime_error& e) { point.error = e.what(); }
         output.points.push_back(std::move(point));
@@ -91,19 +91,21 @@ AnalysisResult calculate_binary_map(const BinaryMapRequest& r, const std::vector
     AnalysisResult output; output.points.reserve(r.count); unsigned successes = 0;
     for (unsigned i = 0; i < r.count; ++i) {
         AnalysisPoint point; point.index = i; point.axis_value = coordinate(r.start, r.end, r.count, i);
-        for (size_t e = 0; e < 4; ++e) {
+        for (size_t e = 0; e < element_count; ++e) {
             point.element_moles[e] = (1 - point.axis_value) * r.component_a_atom_mol[e] +
                                       point.axis_value * r.component_b_atom_mol[e];
             if (!std::isfinite(point.element_moles[e])) throw std::runtime_error("Phase map balance overflow");
         }
         try {
             Request q{r.temperature_K, r.pressure_Pa, point.element_moles, r.candidates};
+            if(q.candidates.empty()) q.candidates=automatic_candidates(q.element_moles,q.temperature_K,q.temperature_K,false,data);
+            point.candidates=q.candidates;
             point.tp_result = solve(q, data);
             for (const auto& a : point.tp_result->amounts) if (!a.condensed) {
                 point.gas_total_mol += a.moles; point.gas_species.push_back(a);
             }
             if (!std::isfinite(point.gas_total_mol)) throw std::runtime_error("Gas amount overflow");
-            for (const auto& name : r.candidates) {
+            for (const auto& name : q.candidates) {
                 const auto& s = find_species(data, name);
                 if (!s.condensed) continue;
                 if (excluded(s, point.element_moles)) { point.phases.push_back({name, 0, "excluded_zero_balance"}); continue; }

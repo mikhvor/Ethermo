@@ -1,0 +1,164 @@
+#include "ideal_equilibrium.hpp"
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <set>
+#include <stdexcept>
+#include <utility>
+namespace {
+using V=std::vector<double>; using M=std::vector<V>;
+struct Species { V a; double g; };
+struct Phase { std::vector<Species> members; double target=0; };
+struct Eval { double logz; V x, mean; M cov; };
+class Kernel {
+ const ethermo::CalculationBudget* budget_;
+ void checkpoint() const { if(budget_) budget_->checkpoint(); }
+ public:
+ explicit Kernel(const ethermo::CalculationBudget* b): budget_(b) {}
+Eval eval(const Phase& p,const V& lambda) {
+ checkpoint();
+ const auto m=lambda.size(); V w; double max=-INFINITY;
+ for(const auto& s:p.members){ checkpoint(); double v=-s.g;for(size_t i=0;i<m;++i)v+=s.a[i]*lambda[i];w.push_back(v);max=std::max(max,v); }
+ double sum=0;for(double v:w)sum+=std::exp(v-max);if(!(sum>0) || !std::isfinite(sum))throw std::runtime_error("invalid normalization");
+ Eval r{max+std::log(sum),{},V(m,0),M(m,V(m,0))};
+ for(size_t j=0;j<w.size();++j){checkpoint();double x=std::exp(w[j]-max)/sum;if(!std::isfinite(x)||x<std::numeric_limits<double>::min())throw std::runtime_error("unrepresentable fraction");r.x.push_back(x);for(size_t i=0;i<m;++i)r.mean[i]+=x*p.members[j].a[i];}
+ for(size_t j=0;j<w.size();++j){checkpoint();for(size_t i=0;i<m;++i)for(size_t k=0;k<m;++k)r.cov[i][k]+=r.x[j]*(p.members[j].a[i]-r.mean[i])*(p.members[j].a[k]-r.mean[k]);}
+ return r;
+}
+double norm(const V& v){double n=0;for(double a:v){if(!std::isfinite(a))return INFINITY;n=std::max(n,std::abs(a));}return n;}
+V linear(M a,V b){size_t n=b.size();for(size_t j=0;j<n;++j){checkpoint();size_t k=j;for(size_t i=j+1;i<n;++i)if(std::abs(a[i][j])>std::abs(a[k][j]))k=i;if(std::abs(a[k][j])<1e-14)throw ethermo::TPSingularError("singular");std::swap(a[k],a[j]);std::swap(b[k],b[j]);for(size_t i=j+1;i<n;++i){double f=a[i][j]/a[j][j];for(size_t z=j;z<n;++z)a[i][z]-=f*a[j][z];b[i]-=f*b[j];}} V x(n);for(size_t i=n;i-->0;){double v=b[i];for(size_t j=i+1;j<n;++j)v-=a[i][j]*x[j];x[i]=v/a[i][i];}return x;}
+struct Trial{V residual; M jac; std::vector<Eval> phases;};
+Trial trial(const std::vector<Phase>& phases,const V& balance,const std::vector<size_t>& active,const V& x){
+ size_t m=balance.size(),n=x.size();V lambda(x.begin(),x.begin()+m);Trial r{V(n,0),M(n,V(n,0)),{}};for(auto& p:phases){checkpoint();r.phases.push_back(eval(p,lambda));}
+ for(size_t i=0;i<m;++i){r.residual[i]=-1;for(size_t k=0;k<active.size();++k){const auto& e=r.phases[active[k]];double amt=x[m+k];r.residual[i]+=amt*e.mean[i]/balance[i];r.jac[i][m+k]=e.mean[i]/balance[i];for(size_t j=0;j<m;++j)r.jac[i][j]+=amt*e.cov[i][j]/balance[i];}}
+ for(size_t k=0;k<active.size();++k){const auto& e=r.phases[active[k]];r.residual[m+k]=e.logz-phases[active[k]].target;for(size_t j=0;j<m;++j)r.jac[m+k][j]=e.mean[j];}return r;
+}
+struct KernelResult{V amounts; double kkt; unsigned iterations;};
+KernelResult solve(const std::vector<Phase>& p,V b){
+ // Phase I: nonnegative coordinate descent on individually scaled balances.
+ // Failure is always numerical/unknown, never a proof of infeasibility.
+ double scale=*std::max_element(b.begin(),b.end());
+ if(!std::isfinite(scale)||!(scale>0)||p.empty())throw std::runtime_error("invalid inventory");
+ for(double& x:b){x/=scale;if(!(x>1e-12))throw std::runtime_error("inventory outside numerical range");}
+ const size_t m=b.size(); struct Col {size_t phase; V v;}; std::vector<Col> cols;
+ for(size_t k=0;k<p.size();++k)for(const auto& sp:p[k].members){checkpoint();if(sp.a.size()!=m)throw std::runtime_error("composition dimensions");V v(m);for(size_t i=0;i<m;++i){if(!std::isfinite(sp.a[i])||sp.a[i]<0)throw std::runtime_error("invalid composition");v[i]=sp.a[i]/b[i];}cols.push_back({k,v});}
+ V z(cols.size(),0), residual(m,-1);
+ for(size_t sweep=0;sweep<50000 && norm(residual)>1e-10;++sweep){checkpoint();bool changed=false;
+  for(size_t c=0;c<cols.size();++c){checkpoint();double den=0,dot=0;for(size_t i=0;i<m;++i){den+=cols[c].v[i]*cols[c].v[i];dot+=cols[c].v[i]*residual[i];}if(!(den>0))continue;
+   double next=std::max(0.0,z[c]-dot/den), d=next-z[c];if(d!=0){for(size_t i=0;i<m;++i)residual[i]+=d*cols[c].v[i];z[c]=next;changed=true;}}
+  if(!changed)break;
+ }
+ if(norm(residual)>1e-9)throw std::runtime_error("Phase I did not establish feasible balance");
+ V phase_n(p.size(),0);for(size_t c=0;c<cols.size();++c)phase_n[cols[c].phase]+=z[c];
+ std::vector<size_t> active;for(size_t k=0;k<p.size();++k)if(phase_n[k]>1e-12)active.push_back(k);
+ if(active.empty()||active.size()>m)throw std::runtime_error("Phase I active rank unresolved");
+ V lambda(m,0);std::vector<std::vector<size_t>> history;unsigned iterations=0;
+ for(int outer=0;outer<500;++outer){checkpoint();
+  std::sort(active.begin(),active.end());if(std::find(history.begin(),history.end(),active)!=history.end())throw std::runtime_error("active-set cycle or unresolved progress");history.push_back(active);
+  V x(m+active.size(),0);for(size_t i=0;i<m;++i)x[i]=lambda[i];for(size_t k=0;k<active.size();++k)x[m+k]=std::max(phase_n[active[k]],1e-6);
+  bool success=false, remove=false;size_t remove_k=0;
+  for(int iter=0;iter<200;++iter){checkpoint();++iterations;auto y=trial(p,b,active,x);double old=norm(y.residual);if(old<1e-12){success=true;break;}
+   V rhs=y.residual;for(double& v:rhs)v=-v;V dx=linear(y.jac,rhs);double cap=norm(dx), step=cap>5?5/cap:1;
+   double boundary=INFINITY;size_t at=0;for(size_t k=0;k<active.size();++k)if(dx[m+k]<0 && -x[m+k]/dx[m+k]<boundary){boundary=-x[m+k]/dx[m+k];at=k;}
+   if(boundary<1e-8){remove=true;remove_k=at;break;}
+   if(boundary<INFINITY)step=std::min(step,.995*boundary);bool accept=false;
+   for(int ls=0;ls<40;++ls){checkpoint();V xx=x;for(size_t i=0;i<x.size();++i)xx[i]+=step*dx[i];try{if(norm(trial(p,b,active,xx).residual)<old*(1-1e-4*step)){x=xx;accept=true;break;}}catch(const std::runtime_error&){}step*=.5;}
+   if(!accept)throw std::runtime_error("active Newton line search failed");
+  }
+  for(size_t i=0;i<m;++i)lambda[i]=x[i];for(size_t k=0;k<active.size();++k)phase_n[active[k]]=x[m+k];
+  if(remove){phase_n[active[remove_k]]=0;active.erase(active.begin()+remove_k);if(active.empty())throw std::runtime_error("empty active set");continue;}
+  if(!success)throw std::runtime_error("active Newton iteration limit");
+  auto y=trial(p,b,active,x);(void)linear(y.jac,V(x.size(),1));size_t worst=p.size();double violation=1e-9;bool ambiguous=false;
+  for(size_t k=0;k<p.size();++k)if(std::find(active.begin(),active.end(),k)==active.end()){checkpoint();double f=y.phases[k].logz-p[k].target;if(f>violation){violation=f;worst=k;}else if(f>=-1e-8 && f<=1e-9)ambiguous=true;}
+  if(worst!=p.size()){
+   // Try every single replacement; retain independent phase gradients and
+   // prefer one whose present mean compositions admit nonnegative balances.
+   // The means of solutions may change later, so this is a pivot heuristic,
+   // not a feasibility proof. Full KKT validation remains mandatory.
+   if(active.size()>=m){
+    size_t chosen=active.size();double best=INFINITY;V best_n;std::vector<size_t> best_candidate;
+    for(size_t victim=0;victim<active.size();++victim){checkpoint();
+     std::vector<size_t> candidate=active;candidate[victim]=worst;size_t n=candidate.size();
+     M gram(n,V(n));V rhs(n),amounts;
+     for(size_t j=0;j<n;++j)for(size_t i=0;i<m;++i){
+      double col=y.phases[candidate[j]].mean[i]/b[i];rhs[j]+=col;
+      for(size_t k=0;k<n;++k)gram[j][k]+=col*y.phases[candidate[k]].mean[i]/b[i];
+     }
+     try {amounts=linear(gram,rhs);}catch(const std::runtime_error&){continue;}
+     double err=0,neg=0;for(double amount:amounts){if(!std::isfinite(amount)){neg=INFINITY;break;}neg+=std::max(0.0,-amount);}
+     for(size_t i=0;i<m;++i){double value=-1;for(size_t k=0;k<n;++k)value+=amounts[k]*y.phases[candidate[k]].mean[i]/b[i];err=std::max(err,std::abs(value));}
+     double score=neg+err;if(std::isfinite(score)&&score<best){best=score;chosen=victim;best_n=amounts;best_candidate=candidate;}
+    }
+    if(chosen==active.size())throw std::runtime_error("no independent phase pivot");
+    phase_n[active[chosen]]=0;active=best_candidate;
+    for(size_t k=0;k<active.size();++k)phase_n[active[k]]=std::max(best_n[k],1e-6);
+    continue;
+   }
+   phase_n[worst]=1e-5;active.push_back(worst);continue;
+  }
+  if(ambiguous)throw std::runtime_error("phase stability indeterminate");
+  V amounts,recomputed(m,0);double primal=0,dual=0,kkt=norm(y.residual);for(size_t j=0;j<m;++j)dual+=b[j]*lambda[j];
+  for(size_t k=0;k<p.size();++k){checkpoint();auto it=std::find(active.begin(),active.end(),k);if(it==active.end())kkt=std::max(kkt,std::max(0.0,y.phases[k].logz-p[k].target));double normalized=it==active.end()?0:x[m+(it-active.begin())];double n=normalized*scale;if(!std::isfinite(n))throw std::runtime_error("phase overflow");
+   for(size_t j=0;j<p[k].members.size();++j){double frac=y.phases[k].x[j], amount=n*frac;if(n>0&&(!std::isfinite(amount)||amount<std::numeric_limits<double>::min()))throw std::runtime_error("species amount unrepresentable");amounts.push_back(amount);
+    if(normalized>0){const auto& sp=p[k].members[j];double station=sp.g+std::log(frac)+p[k].target;for(size_t i=0;i<m;++i){recomputed[i]+=(amount/scale)*sp.a[i];station-=sp.a[i]*lambda[i];}if(!std::isfinite(station)||std::abs(station)>1e-9)throw std::runtime_error("component KKT failed");kkt=std::max(kkt,std::abs(station));primal+=normalized*frac*(sp.g+std::log(frac)+p[k].target);}}
+  }
+  for(size_t i=0;i<m;++i)if(!std::isfinite(recomputed[i])||std::abs(recomputed[i]-b[i])>1e-9*b[i])throw std::runtime_error("returned balance failed");
+  if(!std::isfinite(primal)||!std::isfinite(dual)||std::abs(primal-dual)>1e-9*(1+std::abs(primal)+std::abs(dual)))throw std::runtime_error("dual gap failed");
+  return {amounts,kkt,iterations};
+ }
+ throw std::runtime_error("active-set iteration limit");
+}
+
+};
+
+} // namespace
+namespace ethermo {
+IdealTPResult solve_ideal_tp(const IdealTPRequest& request,const std::vector<Species>& data) {
+ const auto checkpoint=[&](){if(request.budget)request.budget->checkpoint();}; checkpoint();
+ if(!std::isfinite(request.temperature_K)||request.temperature_K<=0 || !std::isfinite(request.pressure_Pa)||request.pressure_Pa<=0) throw std::invalid_argument("Invalid ideal TP temperature or pressure");
+ std::vector<size_t> active_elements; V inventory;
+ for(size_t e=0;e<element_count;++e){double b=request.element_moles[e];if(!std::isfinite(b)||b<0)throw std::invalid_argument("Invalid element balance");if(b>0){active_elements.push_back(e);inventory.push_back(b);}}
+ if(active_elements.empty() || request.condensed_groups.size()>(request.gas_species.empty()?200u:199u))throw std::invalid_argument("Invalid ideal TP phase count or inventory");
+ std::vector<Phase> phases;std::vector<const Species*> ordered;std::vector<size_t> group_indices;std::set<std::string> seen;
+ auto add_group=[&](const std::vector<std::string>& names,size_t index,bool gas){
+  checkpoint();if(names.empty()||names.size()>(gas?512u:100u))throw std::invalid_argument("Invalid ideal phase size");Phase phase;phase.target=gas?std::log(request.pressure_Pa)-std::log(standard_pressure):0;
+  for(const auto& name:names){checkpoint();if(!seen.insert(name).second)throw std::invalid_argument("Duplicate ideal phase species: "+name);
+   const auto& s=find_species(data,name);if(s.charge || s.condensed==gas)throw std::invalid_argument("Invalid ideal phase species: "+name);
+   V a;bool has=false;for(size_t e=0;e<element_count;++e){double v=s.atoms[e];if(!std::isfinite(v)||v<0 || (v>0&&request.element_moles[e]==0))throw std::invalid_argument("Invalid or incompatible species composition: "+name);has|=v>0;}
+   if(!has)throw std::invalid_argument("Species has no element composition: "+name);
+   for(size_t e:active_elements)a.push_back(s.atoms[e]);phase.members.push_back({std::move(a),nasa_properties(s,request.temperature_K).g_rt});ordered.push_back(&s);group_indices.push_back(index);
+  }phases.push_back(std::move(phase));
+ };
+ if(!request.gas_species.empty())add_group(request.gas_species,0,true);
+ for(size_t i=0;i<request.condensed_groups.size();++i)add_group(request.condensed_groups[i],i+1,false);
+ if(phases.empty())throw std::invalid_argument("No ideal phases");
+ auto solved=Kernel(request.budget).solve(phases,inventory);
+ IdealTPResult out;out.phase_indices=std::move(group_indices);
+ out.result.temperature_K=request.temperature_K;out.result.pressure_Pa=request.pressure_Pa;out.result.input_element_moles=request.element_moles;out.result.max_kkt_residual=solved.kkt;out.result.iterations=solved.iterations;
+ double gas_n=0;std::vector<double> group_n(request.condensed_groups.size()+1,0);
+ for(size_t i=0;i<ordered.size();++i){checkpoint();double n=solved.amounts[i];if(!std::isfinite(n)||n<0)throw TPNumericalError("Invalid ideal species amount");out.result.amounts.push_back({ordered[i]->name,ordered[i]->condensed,n,0});group_n[out.phase_indices[i]]+=n;if(!std::isfinite(group_n[out.phase_indices[i]]))throw TPNumericalError("Ideal phase amount overflow");}
+ gas_n=group_n[0];auto& prop=out.result.properties;
+ for(size_t i=0;i<ordered.size();++i){checkpoint();double n=solved.amounts[i];if(n==0)continue;double total=group_n[out.phase_indices[i]];double fraction=n/total;
+  if(!std::isfinite(fraction)||fraction<std::numeric_limits<double>::min())throw TPNumericalError("Ideal mixture fraction is unrepresentable");
+  const auto q=nasa_properties(*ordered[i],request.temperature_K);double correction=std::log(fraction);
+  if(out.phase_indices[i]==0)correction+=std::log(request.pressure_Pa)-std::log(standard_pressure);
+  prop.enthalpy_J+=n*q.h_J_mol;prop.entropy_J_per_K+=n*(q.s_J_mol_K-gas_constant*correction);prop.frozen_heat_capacity_J_per_K+=n*q.cp_J_mol_K;
+ }
+ prop.gibbs_energy_J=prop.enthalpy_J-request.temperature_K*prop.entropy_J_per_K;
+ if(gas_n==0) prop.ideal_gas_volume_m3=0;
+ else {
+  // Computing n/P first can underflow even if multiplication by R*T would
+  // yield an ordinary representable volume. Check the final scale instead.
+  const double log_volume=std::log(gas_n)+std::log(gas_constant)+std::log(request.temperature_K)-std::log(request.pressure_Pa);
+  if(!std::isfinite(log_volume) || log_volume<std::log(std::numeric_limits<double>::min()) ||
+     log_volume>std::log(std::numeric_limits<double>::max()))
+   throw TPNumericalError("Ideal gas volume is not representable");
+  prop.ideal_gas_volume_m3=std::exp(log_volume);
+  if(!std::isfinite(prop.ideal_gas_volume_m3) || prop.ideal_gas_volume_m3<std::numeric_limits<double>::min())
+   throw TPNumericalError("Ideal gas volume is not representable");
+ }
+ for(size_t e=0;e<element_count;++e){double sum=0;for(size_t i=0;i<ordered.size();++i){checkpoint();sum+=solved.amounts[i]*ordered[i]->atoms[e];}out.result.element_residuals_mol[e]=sum-request.element_moles[e];double tolerance=request.element_moles[e]>0?1e-9*request.element_moles[e]:0;if(!std::isfinite(sum)||std::abs(out.result.element_residuals_mol[e])>tolerance)throw TPNumericalError("Ideal TP balance verification failed");}
+ if(!std::isfinite(prop.enthalpy_J)||!std::isfinite(prop.entropy_J_per_K)||!std::isfinite(prop.gibbs_energy_J)||!std::isfinite(prop.frozen_heat_capacity_J_per_K)||!std::isfinite(prop.ideal_gas_volume_m3))throw TPNumericalError("Ideal TP properties not representable");
+ checkpoint();return out;
+}
+} // namespace ethermo

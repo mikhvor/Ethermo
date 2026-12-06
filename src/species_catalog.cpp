@@ -151,7 +151,7 @@ CatalogSnapshot catalog_parse_snapshot(const std::string& raw) {
         if(field("neutral")!="true") fail("Neutral assertion required",i);
         if(field("charge")!="0") fail("Zero charge assertion required",i);
         auto atoms=split(field("atoms"),','); if(atoms.size()!=4) fail("Invalid CHON atoms",i);
-        std::array<double,4> composition{}; const char* names[]={"C:","H:","O:","N:"}; bool any=false;
+        ElementVector composition{}; const char* names[]={"C:","H:","O:","N:"}; bool any=false;
         for(int j=0;j<4;++j) { if(atoms[j].compare(0,2,names[j])!=0) fail("Invalid CHON order",i);
             auto v=atoms[j].substr(2); static const std::regex integer(R"(0|[1-9][0-9]*)"); if(!std::regex_match(v,integer)||v.size()>4) fail("Invalid atom count",i);
             unsigned n=0; auto r=std::from_chars(v.data(),v.data()+v.size(),n); if(r.ec!=std::errc{}||n>1000) fail("Atom count out of range",i); composition[j]=n; any|=n>0;

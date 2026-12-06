@@ -1,0 +1,50 @@
+#pragma once
+
+#include "thermo.hpp"
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace ethermo::detail {
+// Match the TP solver's exact fixed-charge reduction before comparing free
+// charge groups: large cancelling FIX values must not mask trace imbalance.
+inline double exact_charge_sum(double a,double b) {
+    const double sum=a+b;
+    if(!std::isfinite(sum) || (sum!=0 && std::abs(sum)<std::numeric_limits<double>::min()))
+        throw std::runtime_error("Fixed charge sum cannot be represented exactly");
+    const double bv=sum-a;
+    const double error=(a-(sum-bv))+(b-bv);
+    if(!std::isfinite(error) || error!=0)throw std::runtime_error("Fixed charge sum cannot be represented exactly");
+    return sum;
+}
+inline void verify_remaining_charge(const std::vector<Amount>& amounts,
+                                    const std::vector<std::pair<std::string,double>>& fixed) {
+    const auto is_fixed=[&](const std::string& n){return std::any_of(fixed.begin(),fixed.end(),[&](const auto& f){return f.first==n;});};
+    double fixed_positive=0,fixed_negative=0;
+    for(const auto& a:amounts) if(a.charge && a.moles>0 && is_fixed(a.name)) {
+        const double magnitude=std::abs(static_cast<double>(a.charge)),q=a.moles*magnitude;
+        if(!std::isfinite(q) || q<std::numeric_limits<double>::min() || std::fma(a.moles,magnitude,-q)!=0)
+            throw std::runtime_error("Fixed charge amount cannot be represented exactly");
+        double& group=a.charge>0?fixed_positive:fixed_negative;
+        group=exact_charge_sum(group,q);
+    }
+    const double net=exact_charge_sum(fixed_positive,-fixed_negative);
+    double pos=net>0?std::log(net):-std::numeric_limits<double>::infinity();
+    double neg=net<0?std::log(-net):-std::numeric_limits<double>::infinity();
+    const auto add=[](double current,double value) {
+        if(!std::isfinite(current))return value;
+        const double hi=std::max(current,value),lo=std::min(current,value);
+        return hi+std::log1p(std::exp(lo-hi));
+    };
+    for(const auto& a:amounts) if(a.charge && a.moles>0 && !is_fixed(a.name)) {
+        const double logq=std::log(a.moles)+std::log(std::abs(static_cast<double>(a.charge)));
+        double& group=a.charge>0?pos:neg;group=add(group,logq);
+    }
+    if(!std::isfinite(pos) || !std::isfinite(neg) || std::abs(pos-neg)>1e-9)
+        throw std::runtime_error("Inner state residual charge failed relative verification");
+}
+}

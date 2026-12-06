@@ -1,0 +1,31 @@
+#include "mx_ps.hpp"
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+using namespace ethermo;
+void check(bool x,const char* m){if(!x)throw std::runtime_error(m);}
+int main(int argc,char** argv){try{
+ const auto& data=nasa_species();
+ const std::vector<std::string> gas{"K","Na","K2","Na2","KNa"};
+ const std::vector<std::vector<std::string>> groups{{"K(L)","Na(L)"}};
+ const std::vector<unsigned> ids{1};
+ PSRequest r{};r.pressure_Pa=450000;r.minimum_K=1299.9;r.maximum_K=1300.1;r.candidates=gas;r.candidates.insert(r.candidates.end(),groups[0].begin(),groups[0].end());r.element_moles[*element_index("K")]=1;r.element_moles[*element_index("Na")]=1;
+ auto evaluate=[&](double t){IdealTPRequest q{t,r.pressure_Pa,r.element_moles,gas,groups,r.budget};auto out=solve_ideal_tp(q,data);out.result.ideal_solution_model=true;for(size_t i=0;i<out.phase_indices.size();++i)if(out.phase_indices[i])out.result.amounts[i].solution_group=1;return out;};
+ auto target=evaluate(1300);r.entropy_J_per_K=argc>1?std::stod(argv[1]):target.result.properties.entropy_J_per_K;
+ auto solved=solve_mx_ps_with_evaluator(r,data,gas,groups,ids,evaluate,100);
+ check(std::abs(solved.tp_result.temperature_K-1300)<1e-3,"MX P,S temperature");
+ check(std::abs(solved.entropy_residual_J_per_K)<1e-6,"MX P,S residual");
+ if(argc>1)std::cout<<"RESULT "<<json(solved.tp_result)<<'\n';
+ r.pressure_Pa=1000000;target=evaluate(1300);r.entropy_J_per_K=argc>2?std::stod(argv[2]):target.result.properties.entropy_J_per_K;
+ const auto liquid=solve_mx_ps_with_evaluator(r,data,gas,groups,ids,evaluate,100);
+ check(liquid.tp_result.properties.ideal_gas_volume_m3==0,"MX P,S fully condensed");
+ if(argc>2)std::cout<<"RESULT "<<json(liquid.tp_result)<<'\n';
+ bool rejected=false;try{auto bad=[&](double t){auto v=evaluate(t);v.result.properties.entropy_J_per_K+=100;return v;};(void)solve_mx_ps_with_evaluator(r,data,gas,groups,ids,bad,100);}catch(const std::runtime_error&){rejected=true;}check(rejected,"forged entropy accepted");
+ rejected=false;try{auto bad=r;bad.entropy_J_per_K+=1e6;(void)solve_mx_ps_with_evaluator(bad,data,gas,groups,ids,evaluate,100);}catch(const std::runtime_error&){rejected=true;}check(rejected,"unbracketed entropy accepted");
+ rejected=false;try{auto bad=r;bad.minimum_K=300;bad.maximum_K=500;(void)solve_mx_ps_with_evaluator(bad,data,gas,groups,ids,evaluate,100);}catch(const std::runtime_error&){rejected=true;}check(rejected,"phase data boundary accepted");
+ rejected=false;try{auto bad=r;bad.element_moles[*element_index("K")]=0;(void)solve_mx_ps_with_evaluator(bad,data,gas,groups,ids,evaluate,100);}catch(const std::runtime_error&){rejected=true;}check(rejected,"incompatible composition accepted");
+ rejected=false;try{auto bad=[&](double t){auto v=evaluate(t);if(t>1300)v.result.properties.entropy_J_per_K+=1000;return v;};(void)solve_mx_ps_with_evaluator(r,data,gas,groups,ids,bad,100);}catch(const std::runtime_error&){rejected=true;}check(rejected,"entropy discontinuity accepted");
+ CalculationBudget budget;budget.cancel();r.budget=&budget;bool cancelled=false;try{(void)solve_mx_ps_with_evaluator(r,data,gas,groups,ids,evaluate,100);}catch(const CalculationCancelled&){cancelled=true;}check(cancelled,"cancellation ignored");
+ CalculationBudget deadline(CalculationBudget::Clock::now()-std::chrono::seconds(1));r.budget=&deadline;bool timed_out=false;try{(void)solve_mx_ps_with_evaluator(r,data,gas,groups,ids,evaluate,100);}catch(const CalculationCancelled& e){timed_out=e.reason()==CalculationCancelled::Reason::deadline;}check(timed_out,"deadline ignored");
+ std::cout<<"MX P,S checks passed\n";return 0;
+ }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

@@ -1,0 +1,107 @@
+#include "nozzle_condensed.hpp"
+#include "command.hpp"
+#include "pure_ps_local_test_hook.hpp"
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+#ifndef ETHERMO_NOZZLE_CONDENSED_TESTING
+#error Condensed nozzle hooks require the test-only library.
+#endif
+namespace ethermo::testing { void set_before_condensed_inverse(std::function<void()>); void set_after_condensed_local(std::function<void()>); }
+struct ScopedInverseHook {
+ explicit ScopedInverseHook(std::function<void()> f){ethermo::testing::set_before_condensed_inverse(std::move(f));}
+ ~ScopedInverseHook(){ethermo::testing::set_before_condensed_inverse({});}
+};
+struct ScopedPostLocalHook {
+ explicit ScopedPostLocalHook(std::function<void()> f){ethermo::testing::set_after_condensed_local(std::move(f));}
+ ~ScopedPostLocalHook(){ethermo::testing::set_after_condensed_local({});}
+};
+using namespace ethermo;
+void check(bool v,const char* m){if(!v)throw std::runtime_error(m);}
+template<class F> void reject(F f){bool ok=false;try{f();}catch(const std::runtime_error&){ok=true;}check(ok,"invalid nozzle request accepted");}
+double mu_rt(const Result& state,const std::string& name){
+ double gas=0,amount=-1;bool condensed=false;
+ for(const auto& a:state.amounts){if(!a.condensed)gas+=a.moles;if(a.name==name){amount=a.moles;condensed=a.condensed;}}
+ check(amount>0 && gas>0,"chemical potential unavailable");
+ const double g=nasa_properties(find_species(nasa_species(),name),state.temperature_K).g_rt;
+ return g+(condensed?0.0:std::log(amount/gas*state.pressure_Pa/standard_pressure));
+}
+int main(){try{
+ NozzleRequest req;req.chamber.temperature_K=1010;req.chamber.pressure_Pa=100000;
+ req.chamber.element_moles[*element_index("K")]=1;req.chamber.element_moles[*element_index("Na")]=1;
+ req.chamber.candidates={"K","Na","K2","Na2","KNa","K(L)","Na(L)"};
+ req.exit_pressure_Pa=99000;req.minimum_K=1008.9;req.maximum_K=1010.1;
+ req.basis_kg=*element_basis_kg(req.chamber.element_moles);
+ const auto result=solve_nozzle_pure_condensed(req,nasa_species());
+ check(std::abs(result.exit.tp_result.temperature_K-1009.0152659)<.001,"temperature");
+ check(std::abs((result.chamber.properties.enthalpy_J-result.exit.tp_result.properties.enthalpy_J)-103.5)<.2,"enthalpy drop");
+ check(std::abs(result.exit.entropy_residual_J_per_K)<.00001,"entropy");
+ check(std::abs(result.velocity_m_s*result.velocity_m_s*req.basis_kg/2-(result.chamber.properties.enthalpy_J-result.exit.tp_result.properties.enthalpy_J))<1e-8,"energy");
+ check(std::abs(result.mass_flux_kg_m2_s*result.specific_area_m2_s_kg-1)<1e-12,"flux");
+ bool liquid=false;for(const auto& a:result.exit.tp_result.amounts)if(a.name=="Na(L)"&&a.moles>.6)liquid=true;check(liquid,"liquid phase missing");
+ check(result.chamber.gas_only_condensed_volume_ignored && result.exit.tp_result.gas_only_condensed_volume_ignored,"missing condensed-volume marker");
+ {
+  ScopedInverseHook hook([]{throw TPSingularError("test singular");});
+  bool strict=false;try{(void)solve_nozzle_pure_condensed(req,nasa_species());}catch(const TPSingularError&){strict=true;}
+  check(strict,"strict pressure scan used local fallback");
+  auto enabled=req;enabled.allow_local_ps_fallback=true;
+  const auto local=solve_nozzle_pure_condensed(enabled,nasa_species());
+  check(local.pure_ps_local && local.pure_ps_local->probes.size()==17,"local trace missing");
+  check(std::abs(local.exit.tp_result.temperature_K-result.exit.tp_result.temperature_K)<.001,"local result differs");
+ }
+ {
+  ScopedInverseHook hook([]{throw std::runtime_error("test structural error");});
+  auto enabled=req;enabled.allow_local_ps_fallback=true;bool propagated=false;
+  try{(void)solve_nozzle_pure_condensed(enabled,nasa_species());}catch(const std::runtime_error& e){propagated=std::string(e.what())=="test structural error";}
+  check(propagated,"non-singular error was masked");
+ }
+ {
+  ScopedInverseHook hook([]{throw TPSingularError("test singular");});
+  testing::ScopedPurePSLocalProbe local_hook([](double,Result*){throw TPSingularError("probe singular");});
+  auto enabled=req;enabled.allow_local_ps_fallback=true;bool retained=false;
+  try{(void)solve_nozzle_pure_condensed(enabled,nasa_species());}
+  catch(const PurePSLocalFailure& e){retained=e.probes.size()==17 && !e.probes.front().successful && e.probes.front().error=="probe singular";}
+  check(retained,"failed local trace was lost");
+ }
+ {
+  ScopedInverseHook hook([]{throw CalculationCancelled(CalculationCancelled::Reason::cancelled);});
+  auto enabled=req;enabled.allow_local_ps_fallback=true;bool cancelled=false;
+  try{(void)solve_nozzle_pure_condensed(enabled,nasa_species());}catch(const CalculationCancelled&){cancelled=true;}
+  check(cancelled,"cancellation was masked");
+ }
+ {
+  ScopedInverseHook hook([]{throw TPSingularError("test singular");});
+  ScopedPostLocalHook post([]{throw std::runtime_error("post-local verification failure");});
+  auto enabled=req;enabled.allow_local_ps_fallback=true;bool retained=false;
+  try{(void)solve_nozzle_pure_condensed(enabled,nasa_species());}
+  catch(const NozzlePostLocalFailure& e){
+   bool nested=false;try{std::rethrow_if_nested(e);}catch(const std::runtime_error& x){nested=std::string(x.what())=="post-local verification failure";}
+   retained=nested && e.trace.probes.size()==17;
+  }
+  check(retained,"post-local failure or nested cause was lost");
+ }
+ check(!result.warnings.empty()&&result.warnings[0].find("condensed volume")!=std::string::npos,"missing volume warning");
+ auto ionic=req;ionic.chamber.ionized=true;ionic.chamber.pressure_Pa=1000000;ionic.chamber.temperature_K=1300;
+ ionic.exit_pressure_Pa=999000;ionic.minimum_K=1298.9;ionic.maximum_K=1300.1;
+ for(const auto* name:{"K+","Na+","K-","Na-","K2+","e-"})ionic.chamber.candidates.push_back(name);
+ const auto plasma=solve_nozzle_pure_condensed(ionic,nasa_species());
+ // Independent Cantera/VCS equilibrium and entropy root, same NASA9 data.
+ check(std::abs(plasma.exit.tp_result.temperature_K-1299.8406336155)<.001,"Cantera ionized temperature");
+ check(std::abs((plasma.chamber.properties.enthalpy_J-plasma.exit.tp_result.properties.enthalpy_J)-14.6747478)<.03,"Cantera ionized enthalpy drop");
+ double positive=0,negative=0;bool plasma_condensed=false;
+ for(const auto& a:plasma.exit.tp_result.amounts){if(a.charge>0)positive+=a.moles*a.charge;if(a.charge<0)negative-=a.moles*a.charge;if(a.condensed&&a.moles>0)plasma_condensed=true;if(a.name=="Na(L)")check(std::abs(a.moles-.3640952477)<.0001,"Cantera ionized condensed amount");if(a.name=="K+")check(std::abs(a.moles-5.944563e-9)<1e-9,"Cantera ionized potassium amount");}
+ check(plasma_condensed&&positive>0&&negative>0&&std::abs(positive-negative)<1e-9*std::max(positive,negative),"ionized condensed charge");
+ for(const auto* state:{&plasma.chamber,&plasma.exit.tp_result}){
+  check(std::abs(mu_rt(*state,"Na")-mu_rt(*state,"Na(L)"))<1e-7,"active liquid/gas chemical potential");
+  check(std::abs(mu_rt(*state,"K")-mu_rt(*state,"K+")-mu_rt(*state,"e-"))<1e-7,"ionization chemical potential");
+ }
+ auto bad=req;bad.exit_pressure_Pa=100000;reject([&]{solve_nozzle_pure_condensed(bad,nasa_species());});
+ bad=req;bad.basis_kg*=2;reject([&]{solve_nozzle_pure_condensed(bad,nasa_species());});
+ bad=req;bad.chamber.fixed_species={{"Na",.1}};reject([&]{solve_nozzle_pure_condensed(bad,nasa_species());});
+ bad=req;bad.minimum_K=1009.9;reject([&]{solve_nozzle_pure_condensed(bad,nasa_species());});
+ bad=req;bad.chamber.candidates={"Na(L)"};bad.chamber.element_moles={};bad.chamber.element_moles[*element_index("Na")]=1;bad.basis_kg=*element_basis_kg(bad.chamber.element_moles);reject([&]{solve_nozzle_pure_condensed(bad,nasa_species());});
+ auto invalid_data=nasa_species();for(auto& species:invalid_data)if(species.name=="Na(L)")species.charge=1;
+ reject([&]{solve_nozzle_pure_condensed(req,invalid_data);});
+ CalculationBudget budget;budget.cancel();bad=req;bad.budget=&budget;bool cancelled=false;try{solve_nozzle_pure_condensed(bad,nasa_species());}catch(const CalculationCancelled&){cancelled=true;}check(cancelled,"cancellation");
+ std::cout<<"Pure condensed nozzle tests passed\n";return 0;
+ }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

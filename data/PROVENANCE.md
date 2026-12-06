@@ -9,9 +9,92 @@ SHA-256 of the full upstream file: `fa7746572952d74e249e818a82a35c113829742fb421
 The associated NASA CEA NOTICE and Apache 2.0 license are included here. Each
 record names its original source. Temperature intervals are in kelvin; the
 polynomials yield Cp/R, H/(RT), S/R; R is in J/(mol K). Standard pressure is
-100000 Pa. Only the listed NASA gas records and graphite are used; a molecular
+100000 Pa. The listed NASA gas records and pure condensed phases are used; a molecular
 formula supplied by a user does not imply thermodynamic properties of a fuel.
 `extract_nasa.py` regenerates the embedded table from the pinned upstream file.
+NASA's uppercase two-letter element identifiers in names are mapped to standard
+chemical case (for example `HCL` to `HCl`); original records remain unchanged
+in the subset. The extractor checks each selected element and phase and rejects
+unsupported elements, unsupported charged records and names with commas. The
+explicitly selected C/H/O/N/Ar/Cl/Al/Zr/Mg/F/S ion records and electron retain original
+NASA coefficients; NASA's `E` field maps to the opposite signed physical integer
+charge. The electron is not a chemical element. The ion subset is not exhaustive.
+
+Neutral `He`, `Ne` and singly charged `He+`, `Ne+` are unmodified records from
+the same pinned NASA source. Neutral intervals cover 300–20000 K and ionic
+intervals 298.15–20000 K; no extrapolation or additional charge states are
+implied. These records expand automatic candidate selection.
+
+Selected sulfur and fluorine gases, condensed phases, and singly charged atomic
+ions also come from the same pinned source, including compounds with Na, K, Mg,
+Al and Si. The ambiguous duplicate `Na2S(cr)` and `K2S(cr)` records, `FO2`
+isomer names containing commas, and the invalid interval for `NH4F(cr)` are
+excluded. Individual records keep their NASA temperature intervals; several
+polynomial boundaries are not sufficiently continuous for inverse calculations.
+Inclusion does not establish physical accuracy or equivalence to ASTRA.
+
+Neutral gas `C2O` is selected from the same pinned source; its NASA record
+covers 300–1000 and 1000–6000 K. It appears in a local ASTRA example, but its
+inclusion does not establish model equivalence. `C3O2` and `N3` also appear in
+ASTRA examples but are not included: with their NASA records, existing CHO and
+wide-temperature N/H/O calculations encountered numerical failures.
+
+Twelve neutral Na/K/H/O gases and 29 distinct pure condensed phase records are
+included from this same pinned source. The extractor checks their composition
+and NASA phase codes, and preserves their individual temperature intervals and
+coefficients. The upper endpoint of a fit is not a claim that the corresponding
+condensed state is physically stable across the entire range. No condensed-phase
+volumes, solutions or additional Na/K ionic compounds are implied.
+
+The neutral gas `C2H5` is the unmodified NASA CEA record named `C2H5`,
+with source `Chen,1990` and intervals 300–1000 and 1000–6000 K. Its inclusion
+changes the automatic C/H candidate set and may change calculated equilibrium.
+It does not establish a kinetic model or validate the NASA fit experimentally.
+`C3H8` is not included: its two NASA polynomials fail this solver's existing
+strict HP/UV continuity check at 1000 K, so adding it would reject some previously
+supported search intervals. The NASA coefficients were not altered.
+The optional `py -3.12 tests/nasa_c2h5_cantera.py <ethermo.exe>` comparison
+checks TP, HP and UV against Cantera VCS using these same coefficients.
+
+Neutral gases `HNO`, `HNO2`, `N2H2`, `NO3`, `N2O3` and `N2O5` are unmodified
+NASA records, each with 300–1000 and 1000–6000 K polynomial intervals.
+NASA describes `N2H2` as trans, cis and 1,1 isomers in equilibrium; it is not
+an independently resolved individual isomer. `NO3` is the neutral gas, not
+the distinct ion `NO3-`. `HNO2` is identified by the source as cis-trans.
+The optional `py -3.12 tests/nasa_nho_cantera.py <ethermo.exe>` compares neutral
+TP, HP and UV and ionized TP against Cantera VCS using these same records.
+
+Neutral gases `C2H`, `CH3O`, `HCCO`, `HNCO`, `HNC`, `NCO`, and `CH3CN`
+are unmodified records from the same pinned source, each with NASA9 intervals
+300–1000 and 1000–6000 K. NASA identifies `CH3O` as methoxy and `HCCO` as
+ketenyl; `HNC` is a distinct isomer of `HCN`, and both are retained under
+their original different identifiers. These entries alter automatic candidate
+selection. The optional `py -3.12 tests/nasa_chon_cantera.py <ethermo.exe>`
+compares TP, HP, UV and ionized TP with Cantera VCS using the same coefficients;
+this comparison is not experimental validation.
+
+Eighteen additional neutral gases are selected from the same pinned NASA source
+for Al/Cl/H/O/N/C mixtures: AL2, ALH, ALH2, ALH3, HALO, HALO2, AL(OH)2,
+AL(OH)3, ALOCL, ALOCL2, ALHCL, ALH2CL, ALHCL2, ALOHCL, AL(OH)2CL,
+ALOHCL2, ALN and ALC. Each record has intervals 300–1000 and 1000–6000 K.
+For compatibility with formula inputs the identifiers AL(OH)2, AL(OH)3 and
+AL(OH)2CL are displayed as AlO2H2, AlO3H3 and AlO2H2Cl respectively; the
+original NASA records are preserved in `thermo-subset.inp`. HAlO (NASA HALO)
+and AlOH (NASA ALOH) are distinct records, not interchangeable isomers. Adding
+these candidates can change equilibrium; matching ASTRA's species and its
+nozzle calculations is not established.
+
+`atomic-mass-subset.inp` preserves the header and metadata of neutral gaseous
+single-atom records from the same pinned file. `extract_atomic_masses.py` checks
+the full upstream SHA-256, the element composition, charge, phase, duplicate
+records and the legacy C/H/O/N values before generating the subset and
+`src/atomic_masses.inc`. Values are source atomic molar masses in g/mol, used
+only for composition normalization; an available mass does not supply a
+species thermodynamic model. Hydrogen isotope D is not treated as an element.
+For radioactive elements, e.g. Rn and U, these are the source's reference values,
+not a claim about a sample's isotope composition or a universal standard weight.
+Elements without an appropriate record remain unavailable. To reproduce the
+outputs, run `python data/extract_atomic_masses.py <pinned-thermo.inp> <output-root>`.
 
 # Gas-phase transport data
 
