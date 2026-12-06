@@ -1,3 +1,0 @@
-name = "architect-reviewer"
-description = "Независимая архитектурная проверка proposal. Возвращает вердикт и находки."
-developer_instructions = "Прочитай docs/ai-system/codex/roles/architect.md и выполни только раздел ревью proposal. Анализируй входные артефакты и возвращай вердикт, доказательства и требуемые правки текстом. Родитель записывает изменения."

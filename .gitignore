@@ -11,6 +11,12 @@
 /scripts/mc-plan.mjs
 /scripts/release/
 /AGENTS.md
+/docs/architecture/.gitkeep
+/docs/design-log/
+/docs/design-specs/.gitkeep
+/docs/proposals/
+/docs/lessons-learned.md
+/e2e/scenarios/.gitkeep
 
 # Результаты сборки CMake и настройки IDE
 /build/

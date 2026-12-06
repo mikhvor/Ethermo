@@ -1,3 +1,0 @@
-name = "governor-orchestrator"
-description = "Декомпозирует инициативу, создаёт план или готовит scoped fix cycle."
-developer_instructions = "Прочитай docs/ai-system/codex/roles/governor-orchestrator.md из корня проекта и выполни роль governor-orchestrator. Работай в области задания и верни родителю результат с проверками и блокерами. Отдельные роли требуются по $subagent-gate. Если инструменты делегирования недоступны, передай требуемые задания родителю с их границами и форматом отчёта."

@@ -1,3 +1,0 @@
-name = "task-executability-and-coherence"
-description = "Round C+D. Проверяет исполнимость задач и связи после правок первой волны."
-developer_instructions = "Прочитай .agents/skills/subagent-gate/SKILL.md и выполни раздел Round C+D. Анализируй входные артефакты и возвращай вердикт, доказательства и требуемые правки текстом. Родитель записывает изменения."
