@@ -1,7 +1,16 @@
 # Локальные справочные материалы и программы
-/ASTRA.exe
-/E1-DOS/
-/trusov/
+/local-reference/
+
+# Локальная инфраструктура разработки и планы Mission Control
+/.agents/
+/.codex/
+/.mission-control/
+/agent-plans/
+/.install-config.yml
+/docs/ai-system/
+/scripts/mc-plan.mjs
+/scripts/release/
+/AGENTS.md
 
 # Результаты сборки CMake и настройки IDE
 /build/
@@ -11,6 +20,8 @@ CMakeUserPresets.json
 CMakeCache.txt
 CMakeFiles/
 *.user
+__pycache__/
+*.py[cod]
 
 # Локальные секреты и окружение
 .env

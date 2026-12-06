@@ -1,6 +1,10 @@
 #include "command.hpp"
 #include "grid_view.hpp"
 #include "dos_report.hpp"
+#include "calculation_budget.hpp"
+#include <atomic>
+#include <memory>
+#include <thread>
 
 #define NOMINMAX
 #include <windows.h>
@@ -37,11 +41,26 @@ constexpr int state_pair_id=2204, state_pressure_id=2205, state_value_id=2206;
 constexpr int state_min_id=2207, state_max_id=2208, state_candidates_id=2209, state_job_id=2210;
 constexpr int state_encoding_id=2211, state_load_id=2212, state_calculate_id=2213;
 constexpr int state_save_id=2214, state_json_id=2215, state_report_id=2216, state_status_id=2217;
+constexpr int state_import_report_id=2218, state_ions_id=2219, state_pressure_label_id=2220, state_value_label_id=2221;
+constexpr int state_shock_auto_id=2222, state_cancel_id=2223;
+constexpr UINT_PTR state_timer_id=31;
+struct StateWork {
+    std::shared_ptr<ethermo::CancellationState> cancel=std::make_shared<ethermo::CancellationState>();
+    std::atomic<bool> done{false};
+    std::string text, json;
+    bool complete=false, error=false;
+    size_t generation=0;
+};
+std::shared_ptr<StateWork> state_work;
+std::thread state_thread;
+size_t state_generation=0, fuel_generation=0;
+bool closing=false;
 std::optional<ethermo::GridResult> current_grid;
 std::string current_payload;
 std::optional<ethermo::CommandOutput> advanced_output;
 std::string fuel_text, fuel_json, state_text, state_json;
 std::string loaded_dos_encoding="utf8";
+bool loaded_dos_report=false;
 HFONT dos_font=nullptr;
 std::vector<HWND> advanced_controls, fuel_controls, state_controls;
 int active_page=0;
@@ -155,7 +174,9 @@ void calculate(HWND window) {
             std::vector<std::string> args{"--binary-grid","--map-a",trim(utf8(control_text(window,map_a_id))),"--map-b",trim(utf8(control_text(window,map_b_id))),
                 "--map-x-start",trim(utf8(control_text(window,start_id))),"--map-x-end",trim(utf8(control_text(window,end_id))),"--map-count",trim(utf8(control_text(window,count_id))),
                 "--grid-t-start",trim(utf8(control_text(window,grid_t_start_id))),"--grid-t-end",trim(utf8(control_text(window,grid_t_end_id))),"--grid-t-count",trim(utf8(control_text(window,grid_t_count_id))),
-                "--pressure-pa",trim(utf8(control_text(window,pressure_id))),"--candidates",trim(utf8(control_text(window,candidates_id))),"--phase-threshold-mol",trim(utf8(control_text(window,threshold_id)))};
+                "--pressure-pa",trim(utf8(control_text(window,pressure_id))),"--phase-threshold-mol",trim(utf8(control_text(window,threshold_id)))};
+            const auto candidate_text=trim(utf8(control_text(window,candidates_id)));
+            if(!candidate_text.empty()) args.insert(args.end(),{"--candidates",candidate_text});
             const auto output=ethermo::execute_command(args,ethermo::nasa_species());
             current_payload=output.text; current_grid=output.grid;
             show_advanced_output(window,output); refresh_grid(window); return;
@@ -176,7 +197,9 @@ void calculate(HWND window) {
         const auto mode=SendDlgItemMessageW(window,mode_id,CB_GETCURSEL,0,0);
         const auto axis=SendDlgItemMessageW(window,axis_id,CB_GETCURSEL,0,0);
         const bool hp=mode==1 ? axis==2 : mode==2 ? false : IsDlgButtonChecked(window,hp_id)==BST_CHECKED;
-        std::vector<std::string> args{"--candidates", trim(utf8(control_text(window, candidates_id)))};
+        std::vector<std::string> args;
+        const auto candidate_text=trim(utf8(control_text(window, candidates_id)));
+        if(!candidate_text.empty()) args.insert(args.end(),{"--candidates",candidate_text});
         if(mode!=1 || axis==0) { args.push_back("--pressure-pa"); args.push_back(trim(utf8(control_text(window, pressure_id)))); }
         if(hp) {
             args.insert(args.end(), {"--t-min",trim(utf8(control_text(window,min_id))),"--t-max",trim(utf8(control_text(window,max_id)))});
@@ -381,17 +404,20 @@ void render_simple(HWND window, bool fuel) {
 void invalidate_simple(HWND window, bool fuel) {
     const int report=fuel?fuel_report_id:state_report_id, save=fuel?fuel_save_id:state_save_id;
     if(!GetDlgItem(window,report)) return;
-    if(fuel) {fuel_text.clear();fuel_json.clear();} else {state_text.clear();state_json.clear();}
+    if(fuel) {++fuel_generation; fuel_text.clear();fuel_json.clear();} else {++state_generation; if(state_work) state_work->cancel->cancel(); state_text.clear();state_json.clear();}
     render_simple(window,fuel);EnableWindow(GetDlgItem(window,save),FALSE);
     SetDlgItemTextW(window,fuel?fuel_status_id:state_status_id,L"Данные изменены — выполните расчёт заново.");
 }
 void update_state_mode(HWND window) {
     const bool dos=IsDlgButtonChecked(window,state_dos_radio_id)==BST_CHECKED;
-    for(int id:{state_formula_id,state_pair_id,state_pressure_id,state_value_id}) EnableWindow(GetDlgItem(window,id),!dos);
-    for(int id:{state_job_id,state_encoding_id,state_load_id}) EnableWindow(GetDlgItem(window,id),dos);
+    for(int id:{state_formula_id,state_pair_id,state_pressure_id,state_value_id,state_ions_id}) EnableWindow(GetDlgItem(window,id),!dos);
+    for(int id:{state_job_id,state_encoding_id,state_load_id,state_import_report_id,state_shock_auto_id}) EnableWindow(GetDlgItem(window,id),dos);
+    const bool auto_ws=dos && IsDlgButtonChecked(window,state_shock_auto_id)==BST_CHECKED;
+    for(int id:{state_min_id,state_max_id}) EnableWindow(GetDlgItem(window,id),!auto_ws);
 }
 std::vector<std::string> candidates(HWND window,int id) {
     const auto list=utf8(control_text(window,id)); std::vector<std::string> result;
+    if(trim(list).empty()) return result;
     size_t start=0;
     do {const auto end=list.find(',',start); auto name=trim(list.substr(start,end==std::string::npos?end:end-start));
         if(name.empty()) throw std::runtime_error("Список возможных продуктов содержит пустое имя");
@@ -431,6 +457,7 @@ std::string fuel_result_json(const std::string& result,const std::string& f,doub
     return s.str();
 }
 void calculate_fuel(HWND window) {
+    ++fuel_generation;
     fuel_text.clear(); fuel_json.clear(); render_simple(window,true);
     EnableWindow(GetDlgItem(window,fuel_save_id),FALSE); SetDlgItemTextW(window,fuel_status_id,L"Выполняется расчёт…"); UpdateWindow(window);
     try {
@@ -438,8 +465,16 @@ void calculate_fuel(HWND window) {
         const double fm=field_number(window,fuel_mass_id), fh=field_number(window,fuel_enthalpy_id);
         const double om=field_number(window,oxidizer_mass_id), oh=field_number(window,oxidizer_enthalpy_id);
         const double p=field_number(window,fuel_pressure_id), lo=field_number(window,fuel_min_id), hi=field_number(window,fuel_max_id);
-        const auto names=candidates(window,fuel_candidates_id);
+        auto names=candidates(window,fuel_candidates_id);
+        const bool automatic=names.empty();
+        if(names.empty()) {
+            auto atoms=ethermo::formula_atoms(f), oxidizer_atoms=ethermo::formula_atoms(o);
+            for(size_t i=0;i<atoms.size();++i) atoms[i]+=oxidizer_atoms[i];
+            names=ethermo::automatic_candidates(atoms,lo,hi,false,ethermo::nasa_species());
+        }
         auto request=ethermo::fuel_request(f,fm,fh,o,om,oh,p,lo,hi,names);
+        request.hp_request.search_bracket=automatic;
+        if(automatic) request.hp_request.warnings.push_back(ethermo::automatic_hp_warning);
         auto out=ethermo::execute_single(request,ethermo::nasa_species());
         std::ostringstream input; input.imbue(std::locale::classic()); input<<std::setprecision(17)
             <<"ТОПЛИВНАЯ ПАРА\nГорючее: "<<f<<", масса "<<fm<<" кг, h="<<fh<<" кДж/кг\n"
@@ -455,6 +490,8 @@ void calculate_fuel(HWND window) {
     }
 }
 void calculate_state(HWND window) {
+    if(state_work) return;
+    ++state_generation;
     state_text.clear(); state_json.clear(); render_simple(window,false);
     EnableWindow(GetDlgItem(window,state_save_id),FALSE); SetDlgItemTextW(window,state_status_id,L"Выполняется расчёт…"); UpdateWindow(window);
     try {
@@ -464,18 +501,42 @@ void calculate_state(HWND window) {
             const auto formula=trim(utf8(control_text(window,state_formula_id)));
             ethermo::formula_atoms(formula);
             const auto p=field_number(window,state_pressure_id), value=field_number(window,state_value_id);
-            std::ostringstream s; s.imbue(std::locale::classic()); s<<std::setprecision(17)<<"<Noion> P="<<p<<',';
-            s<<(SendDlgItemMessageW(window,state_pair_id,CB_GETCURSEL,0,0)==1?"I=":"T=")<<value<<",(100%"<<formula<<");";
+            const auto pair=SendDlgItemMessageW(window,state_pair_id,CB_GETCURSEL,0,0);
+            std::ostringstream s; s.imbue(std::locale::classic()); s<<std::setprecision(17)<<(IsDlgButtonChecked(window,state_ions_id)==BST_CHECKED?"<Ion> ":"<Noion> ")<<((pair==2||pair==3||pair==5)?"V=":"P=")<<p<<',';
+            s<<(pair==1?"I=":pair==3?"U=":(pair==4||pair==5)?"S=":"T=")<<value<<",(100%"<<formula<<");";
             source=s.str();
         }
         ethermo::DosOptions opts; opts.candidates=candidates(window,state_candidates_id);
-        opts.t_min=field_number(window,state_min_id); opts.t_max=field_number(window,state_max_id);
-        if(opts.t_min<=0 || opts.t_min>=opts.t_max) throw std::runtime_error("Неверные границы температуры HP");
-        auto result=ethermo::execute_dos(ethermo::parse_dos(source),opts,ethermo::nasa_species());
-        if(IsDlgButtonChecked(window,state_dos_radio_id)==BST_CHECKED) result.encoding=loaded_dos_encoding;
-        state_text=ethermo::dos_report(result); state_json=ethermo::dos_json(result); render_simple(window,false);
-        EnableWindow(GetDlgItem(window,state_save_id),TRUE);
-        SetDlgItemTextW(window,state_status_id,result.status=="complete"?L"Расчёт завершён; ограничения указаны в отчёте.":L"Расчёт неполный: проверьте ошибки точек в отчёте.");
+        const bool auto_range=IsDlgButtonChecked(window,state_dos_radio_id)==BST_CHECKED && IsDlgButtonChecked(window,state_shock_auto_id)==BST_CHECKED;
+        if(!auto_range) {opts.t_min=field_number(window,state_min_id); opts.t_max=field_number(window,state_max_id);
+            if(opts.t_min<=0 || opts.t_min>=opts.t_max) throw std::runtime_error("Неверные границы температуры");}
+        auto job=ethermo::parse_dos(source,IsDlgButtonChecked(window,state_dos_radio_id)==BST_CHECKED ? ethermo::DosFormulaSyntax::astra : ethermo::DosFormulaSyntax::conventional);
+        opts.shock_temperature_auto=auto_range && job.shock && bool(job.shock_velocity_m_s);
+        opts.uv_temperature_auto=auto_range && job.uv && !job.shock;
+        if(auto_range && ((!opts.shock_temperature_auto && !opts.uv_temperature_auto) || !opts.candidates.empty()))
+            throw std::runtime_error("Автодиапазон требует задания Shock с WS либо V,U и пустого списка продуктов");
+        if(IsDlgButtonChecked(window,state_dos_radio_id)==BST_CHECKED && loaded_dos_report) job.warnings.push_back("Input extracted from ASTRA report; its previous calculated results were not imported.");
+        const bool dos=IsDlgButtonChecked(window,state_dos_radio_id)==BST_CHECKED;
+        const std::string encoding=loaded_dos_encoding;
+        auto work=std::make_shared<StateWork>(); work->generation=state_generation;
+        if(!SetTimer(window,state_timer_id,50,nullptr)) throw std::runtime_error("Не удалось запустить таймер расчёта");
+        try {
+            state_thread=std::thread([work,job=std::move(job),opts=std::move(opts),dos,encoding]() mutable {
+                try {
+                    auto result=ethermo::execute_dos(job,opts,ethermo::nasa_species(),{ethermo::solve,ethermo::solve_hp},work->cancel);
+                    if(dos) result.encoding=encoding;
+                    work->text=ethermo::dos_report(result); work->json=ethermo::dos_json(result);
+                    work->complete=result.status=="complete";
+                } catch(const std::exception& e) {work->error=true;work->text=std::string("Ошибка: ")+e.what();}
+                  catch(...) {work->error=true;work->text="Ошибка расчёта";}
+                work->done.store(true,std::memory_order_release);
+            });
+        } catch(...) {KillTimer(window,state_timer_id);throw;}
+        state_work=work;
+        EnableWindow(GetDlgItem(window,state_calculate_id),FALSE);
+        EnableWindow(GetDlgItem(window,fuel_calculate_id),FALSE);
+        EnableWindow(GetDlgItem(window,calculate_id),FALSE);
+        EnableWindow(GetDlgItem(window,state_cancel_id),TRUE);
     } catch(const std::exception& e) {state_text=std::string("Ошибка: ")+e.what();render_simple(window,false);SetDlgItemTextW(window,state_status_id,L"Ошибка задания");}
 }
 DWORD save_report_safely(const std::filesystem::path& target,const std::string& content) {
@@ -502,7 +563,8 @@ DWORD save_report_safely(const std::filesystem::path& target,const std::string& 
 }
 void save_simple(HWND window,bool fuel) {
     const bool as_json=IsDlgButtonChecked(window,fuel?fuel_json_id:state_json_id)==BST_CHECKED;
-    const auto& content=fuel?(as_json?fuel_json:fuel_text):(as_json?state_json:state_text);
+    const auto content=fuel?(as_json?fuel_json:fuel_text):(as_json?state_json:state_text);
+    const auto generation=fuel?fuel_generation:state_generation;
     const int status=fuel?fuel_status_id:state_status_id;
     if(content.empty()) {SetDlgItemTextW(window,status,L"Нет результата для сохранения");return;}
     wchar_t path[32768]{}; OPENFILENAMEW dialog{};dialog.lStructSize=sizeof(dialog);dialog.hwndOwner=window;
@@ -510,6 +572,7 @@ void save_simple(HWND window,bool fuel) {
     dialog.lpstrDefExt=as_json?L"json":L"txt";dialog.lpstrFile=path;dialog.nMaxFile=32768;
     dialog.Flags=OFN_OVERWRITEPROMPT|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR;
     if(!GetSaveFileNameW(&dialog)) {SetDlgItemTextW(window,status,CommDlgExtendedError()?L"Ошибка выбора файла":L"Сохранение отменено");return;}
+    if(generation!=(fuel?fuel_generation:state_generation)) {SetDlgItemTextW(window,status,L"Данные изменились; сохранение отменено.");return;}
     const DWORD error=save_report_safely(std::filesystem::path(path),content);
     if(error==ERROR_SUCCESS) SetDlgItemTextW(window,status,L"Результат сохранён (UTF-8)");
     else {
@@ -534,8 +597,11 @@ void load_dos(HWND window) {
             bytes.append(buf,static_cast<size_t>(input.gcount()));
         } if(input.bad())throw std::runtime_error("Ошибка чтения файла");
         const char* encoding=SendDlgItemMessageW(window,state_encoding_id,CB_GETCURSEL,0,0)==1?"cp866":"utf8";
-        const auto decoded=ethermo::decode_dos(bytes,encoding);const auto text=display_lines(decoded);
-        SetDlgItemTextW(window,state_job_id,text.c_str());loaded_dos_encoding=encoding;SetDlgItemTextW(window,state_status_id,L"Задание загружено");
+        const auto decoded=ethermo::decode_dos(bytes,encoding);
+        const bool report=IsDlgButtonChecked(window,state_import_report_id)==BST_CHECKED;
+        const auto text=display_lines(report?ethermo::extract_dos_report_input(decoded):decoded);
+        SetDlgItemTextW(window,state_job_id,text.c_str());loaded_dos_encoding=encoding;loaded_dos_report=report;
+        SetDlgItemTextW(window,state_status_id,report?L"Исходные данные извлечены из отчёта ASTRA; проверьте директивы.":L"Задание загружено");
     }catch(const std::exception& e){invalidate_simple(window,false);SetDlgItemTextW(window,state_status_id,wide(std::string("Ошибка: ")+e.what()).c_str());}
 }
 void switch_page(HWND window,int page) {
@@ -584,9 +650,9 @@ void create_astra_pages(HWND window) {
     EnableWindow(box(true,0,L"Недоступно",150,166,115),FALSE);
     txt(true,L"P выхода, МПа",285,172,130);
     EnableWindow(box(true,0,L"Недоступно",420,166,115),FALSE);
-    txt(true,L"Сопло и растворы не моделируются.",555,172,385);
-    txt(true,L"Продукты и фазы",15,207,150);
-    box(true,fuel_candidates_id,L"O2,H2,H2O,H,O,OH,CO,CO2,CH4,N2,N,NO,NO2,NH3",165,203,775);
+    txt(true,L"Идеальный MX: P,T/I/S; V,T/U/S (Noion).",555,172,385);
+    txt(true,L"Продукты (пусто: авто)",15,207,150);
+    box(true,fuel_candidates_id,L"",165,203,775);
     txt(true,L"Энтальпии вводятся пользователем; их источник и условия не проверены.",15,237,900);
     btn(true,fuel_calculate_id,L"Рассчитать",BS_PUSHBUTTON,15,265,125);
     btn(true,fuel_save_id,L"Сохранить…",BS_PUSHBUTTON,150,265,125);EnableWindow(GetDlgItem(window,fuel_save_id),FALSE);
@@ -596,21 +662,24 @@ void create_astra_pages(HWND window) {
     txt(false,L"Равновесное состояние",15,45,850);
     auto radio=btn(false,state_formula_radio_id,L"Формула и два условия",BS_AUTORADIOBUTTON|WS_GROUP,15,72,200);
     btn(false,state_dos_radio_id,L"DOS-задание",BS_AUTORADIOBUTTON,220,72,150);SendMessageW(radio,BM_SETCHECK,BST_CHECKED,0);
-    add(false,L"STATIC",L"Формула CHON",0,WS_GROUP,15,110,150,21);box(false,state_formula_id,L"H2O",165,106,220);
-    txt(false,L"Пара условий",405,110,120);auto pair=add(false,L"COMBOBOX",L"",state_pair_id,WS_TABSTOP|CBS_DROPDOWNLIST,525,106,120,100);
-    SendMessageW(pair,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"P, T"));SendMessageW(pair,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"P, I"));SendMessageW(pair,CB_SETCURSEL,0,0);
-    txt(false,L"P, МПа",15,140,100);box(false,state_pressure_id,L"0.1",165,136,220);
-    txt(false,L"T, K / I, кДж/кг",405,140,160);box(false,state_value_id,L"3000",570,136,160);
-    txt(false,L"HP Tmin / Tmax, K",15,170,150);box(false,state_min_id,L"1000",165,166,100);box(false,state_max_id,L"4000",275,166,110);
-    auto ions=btn(false,0,L"Ионы недоступны",BS_AUTOCHECKBOX,405,165,180);EnableWindow(ions,FALSE);
+    btn(false,state_shock_auto_id,L"Автодиапазон WS / V,U",BS_AUTOCHECKBOX,600,72,260);
+    add(false,L"STATIC",L"Формула вещества",0,WS_GROUP,15,110,150,21);box(false,state_formula_id,L"H2O",165,106,220);
+    txt(false,L"Пара условий",405,110,120);auto pair=add(false,L"COMBOBOX",L"",state_pair_id,WS_TABSTOP|CBS_DROPDOWNLIST,525,106,120,160);
+    SendMessageW(pair,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"P, T"));SendMessageW(pair,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"P, I"));SendMessageW(pair,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"V, T"));SendMessageW(pair,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"V, U"));SendMessageW(pair,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"P, S"));SendMessageW(pair,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"V, S"));SendMessageW(pair,CB_SETCURSEL,0,0);
+    add(false,L"STATIC",L"P, МПа",state_pressure_label_id,0,15,140,140,21);box(false,state_pressure_id,L"0.1",165,136,220);
+    add(false,L"STATIC",L"T, K",state_value_label_id,0,405,140,160,21);box(false,state_value_id,L"3000",570,136,160);
+    txt(false,L"Tmin / Tmax, K",15,170,150);box(false,state_min_id,L"1000",165,166,100);box(false,state_max_id,L"4000",275,166,110);
+    btn(false,state_ions_id,L"Учитывать ионы",BS_AUTOCHECKBOX,405,165,180);
     auto solutions=btn(false,0,L"Растворы недоступны",BS_AUTOCHECKBOX,600,165,220);EnableWindow(solutions,FALSE);
-    txt(false,L"Продукты и фазы",15,200,150);box(false,state_candidates_id,L"O2,H2,H2O,H,O,OH,CO,CO2,CH4,N2,N,NO,NO2,NH3",165,196,775);
+    txt(false,L"Продукты (пусто: авто)",15,200,150);box(false,state_candidates_id,L"",165,196,775);
     add(false,L"EDIT",L"<Noion>\r\nP=0.1,T=3000,[H]=2,[O]=1;",state_job_id,WS_TABSTOP|ES_MULTILINE|ES_AUTOVSCROLL|ES_AUTOHSCROLL|WS_VSCROLL|WS_HSCROLL,15,230,925,75);
     auto encoding=add(false,L"COMBOBOX",L"",state_encoding_id,WS_TABSTOP|CBS_DROPDOWNLIST,15,315,110,100);
     SendMessageW(encoding,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"UTF-8"));SendMessageW(encoding,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"CP866"));SendMessageW(encoding,CB_SETCURSEL,0,0);
     btn(false,state_load_id,L"Загрузить…",BS_PUSHBUTTON,135,315,120);btn(false,state_calculate_id,L"Рассчитать",BS_PUSHBUTTON,265,315,120);
     btn(false,state_save_id,L"Сохранить…",BS_PUSHBUTTON,395,315,120);EnableWindow(GetDlgItem(window,state_save_id),FALSE);
     btn(false,state_json_id,L"JSON",BS_AUTOCHECKBOX,525,315,75);
+    btn(false,state_import_report_id,L"Импорт отчёта ASTRA",BS_AUTOCHECKBOX,610,315,240);
+    btn(false,state_cancel_id,L"Отмена",BS_PUSHBUTTON,850,315,90);EnableWindow(GetDlgItem(window,state_cancel_id),FALSE);
     add(false,L"STATIC",L"Введите формулу или DOS-задание.",state_status_id,0,15,348,925,21);
     add(false,L"EDIT",L"",state_report_id,WS_TABSTOP|ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL|ES_AUTOHSCROLL|WS_VSCROLL|WS_HSCROLL,15,375,925,280,true);
     switch_page(window,0);
@@ -626,8 +695,8 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lpar
         label(window, L"Исходный состав, моль (species:H2=2 или element:H=4)", 15, 55, 650);
         edit(window, composition_id, L"species:H2=2\r\nspecies:O2=1", 15, 78, 650, 100,
              ES_MULTILINE|ES_AUTOVSCROLL|WS_VSCROLL);
-        label(window, L"Возможные продукты и фазы, через запятую", 15, 190, 450);
-        edit(window, candidates_id, L"H2,O2,H2O", 15, 213, 650, 25, ES_AUTOHSCROLL);
+        label(window, L"Продукты через запятую (пусто: авто для TP/HP)", 15, 190, 500);
+        edit(window, candidates_id, L"", 15, 213, 650, 25, ES_AUTOHSCROLL);
         CreateWindowW(L"BUTTON", L"Рассчитать", WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_PUSHBUTTON,
                       15, 253, 140, 32, window, reinterpret_cast<HMENU>(static_cast<INT_PTR>(calculate_id)), nullptr, nullptr);
         CreateWindowW(L"BUTTON", L"JSON", WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_AUTOCHECKBOX,
@@ -706,12 +775,40 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lpar
             switch_page(window,TabCtrl_GetCurSel(GetDlgItem(window,tabs_id)));return 0;
         }
         break;
+    case WM_TIMER:
+        if(wparam==state_timer_id && state_work && state_work->done.load(std::memory_order_acquire)) {
+            KillTimer(window,state_timer_id);
+            if(state_thread.joinable()) state_thread.join();
+            auto work=std::move(state_work);
+            EnableWindow(GetDlgItem(window,state_cancel_id),FALSE);
+            EnableWindow(GetDlgItem(window,state_calculate_id),TRUE);
+            EnableWindow(GetDlgItem(window,fuel_calculate_id),TRUE);
+            EnableWindow(GetDlgItem(window,calculate_id),TRUE);
+            if(closing) {DestroyWindow(window);return 0;}
+            if(work->generation==state_generation) {
+                state_text=std::move(work->text);state_json=std::move(work->json);render_simple(window,false);
+                EnableWindow(GetDlgItem(window,state_save_id),!state_json.empty());
+                SetDlgItemTextW(window,state_status_id,work->cancel->cancelled() && !work->complete?
+                    (work->error?L"Расчёт отменён":L"Расчёт отменён; частичные результаты доступны в отчёте."):
+                    work->error?L"Ошибка задания":work->complete?L"Расчёт завершён; ограничения указаны в отчёте.":
+                    L"Расчёт неполный: проверьте ошибки точек в отчёте.");
+            }
+            return 0;
+        }
+        break;
+    case WM_CLOSE:
+        if(state_work) {closing=true;state_work->cancel->cancel();SetDlgItemTextW(window,state_status_id,L"Отмена расчёта…");return 0;}
+        DestroyWindow(window);return 0;
     case WM_COMMAND:
+        if(LOWORD(wparam)==state_cancel_id && HIWORD(wparam)==BN_CLICKED) {if(state_work) {state_work->cancel->cancel();SetDlgItemTextW(window,state_status_id,L"Отмена расчёта…");}return 0;}
+        if(state_work && HIWORD(wparam)==BN_CLICKED && (LOWORD(wparam)==state_calculate_id || LOWORD(wparam)==fuel_calculate_id || LOWORD(wparam)==calculate_id || LOWORD(wparam)==catalog_id || LOWORD(wparam)==materials_id)) return 0;
         if(HIWORD(wparam)==EN_CHANGE && LOWORD(wparam)>=fuel_formula_id && LOWORD(wparam)<=fuel_candidates_id) {invalidate_simple(window,true);return 0;}
         if(HIWORD(wparam)==EN_CHANGE && LOWORD(wparam)>=state_formula_id && LOWORD(wparam)<=state_job_id) {
-            if(LOWORD(wparam)==state_job_id)loaded_dos_encoding="utf8";invalidate_simple(window,false);return 0;
+            if(LOWORD(wparam)==state_job_id){loaded_dos_encoding="utf8";loaded_dos_report=false;}invalidate_simple(window,false);return 0;
         }
-        if(LOWORD(wparam)==state_pair_id && HIWORD(wparam)==CBN_SELCHANGE) {invalidate_simple(window,false);return 0;}
+        if(LOWORD(wparam)==state_pair_id && HIWORD(wparam)==CBN_SELCHANGE) {const auto pair=SendDlgItemMessageW(window,state_pair_id,CB_GETCURSEL,0,0);SetDlgItemTextW(window,state_pressure_label_id,(pair==2||pair==3||pair==5)?L"V, м³/кг":L"P, МПа");SetDlgItemTextW(window,state_value_label_id,pair==1?L"I, кДж/кг":pair==3?L"U, кДж/кг":(pair==4||pair==5)?L"S, кДж/(кг K)":L"T, K");invalidate_simple(window,false);return 0;}
+        if(LOWORD(wparam)==state_ions_id && HIWORD(wparam)==BN_CLICKED) {invalidate_simple(window,false);return 0;}
+        if(LOWORD(wparam)==state_shock_auto_id && HIWORD(wparam)==BN_CLICKED) {update_state_mode(window);invalidate_simple(window,false);return 0;}
         if((LOWORD(wparam)==state_formula_radio_id || LOWORD(wparam)==state_dos_radio_id) && HIWORD(wparam)==BN_CLICKED) {update_state_mode(window);invalidate_simple(window,false);return 0;}
         if(LOWORD(wparam)==fuel_calculate_id && HIWORD(wparam)==BN_CLICKED) {calculate_fuel(window);return 0;}
         if(LOWORD(wparam)==state_calculate_id && HIWORD(wparam)==BN_CLICKED) {calculate_state(window);return 0;}
@@ -729,7 +826,7 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lpar
         if(LOWORD(wparam)==grid_save_id && HIWORD(wparam)==BN_CLICKED) {save_grid(window);return 0;}
         if (LOWORD(wparam) == calculate_id && HIWORD(wparam) == BN_CLICKED) { calculate(window); return 0; }
         break;
-    case WM_DESTROY: if(dos_font){DeleteObject(dos_font);dos_font=nullptr;} PostQuitMessage(0); return 0;
+    case WM_DESTROY: if(state_work) state_work->cancel->cancel(); if(state_thread.joinable()) state_thread.join(); state_work.reset(); if(dos_font){DeleteObject(dos_font);dos_font=nullptr;} PostQuitMessage(0); return 0;
     }
     return DefWindowProcW(window, message, wparam, lparam);
 }
@@ -757,5 +854,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
             DispatchMessageW(&message);
         }
     }
+    if(state_work) state_work->cancel->cancel();
+    if(state_thread.joinable()) state_thread.join();
     return static_cast<int>(message.wParam);
 }

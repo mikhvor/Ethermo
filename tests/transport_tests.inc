@@ -45,6 +45,10 @@ void transport_tests() {
   near(*with_solid.viscosity.value,*pure.viscosity.value,1e-18,"condensate exclusion");
   check(!with_solid.warnings.empty(),"condensate warning");
   rejects([&]{calculate_transport(300,{{"O2",true,1}},P::strict);},"phase mismatch accepted");
+  auto charged_catalog=nasa_species();
+  Species charged=find_species(charged_catalog,"O2"); charged.name="O2_test_plus"; charged.charge=1;
+  charged_catalog.push_back(charged);
+  rejects([&]{calculate_transport(300,{{"O2_test_plus",false,1}},P::strict,nasa_transport_data(),charged_catalog);},"charged transport accepted");
   rejects([&]{calculate_transport(300,{{"O2",false,1e308},{"O2",false,1e308}},P::strict);},"duplicate overflow accepted");
   rejects([&]{calculate_transport(300,{{"H2",false,1e-300},{"O2",false,1e300}},P::strict);},"trace underflow ignored");
   auto trace=calculate_transport(1000,{{"O2",false,1},{"HNO3",false,1e-20}},P::strict);

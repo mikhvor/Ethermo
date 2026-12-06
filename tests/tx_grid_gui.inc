@@ -25,11 +25,15 @@
   const auto partial_grid=grid_cli(grid_base+L" --grid-t-start 250 --grid-t-end 350 --grid-t-count 3",3);
   require(read_control(win,1005)==std::wstring(partial_grid.begin(),partial_grid.end()),"partial grid GUI/CLI mismatch");
   auto grid_json=parse(partial_grid);const auto& g=grid_json.object;
-  require(grid_json.type=='o'&&g.size()==12,"grid root object or key count");
+  require(grid_json.type=='o'&&g.size()==14,"grid root object or key count");
   require(g.at("kind").type=='s'&&g.at("kind").text=="binary_phase_grid"&&g.at("status").type=='s'&&g.at("status").text=="partial"&&g.at("basis_mol").type=='d'&&g.at("basis_mol").number==1,"grid root kind/status/basis");
   require(g.at("pressure_Pa").type=='d'&&g.at("pressure_Pa").number==100000&&g.at("phase_threshold_mol").type=='d'&&g.at("phase_threshold_mol").number==0,"grid pressure/threshold");
   auto numeric_array=[&](const char* key,const std::vector<double>& expected){const auto& a=g.at(key);require(a.type=='a'&&a.array.size()==expected.size(),"grid numeric array type/length");for(size_t n=0;n<expected.size();++n)require(a.array[n].type=='d'&&a.array[n].number==expected[n],"grid numeric array element type/value");};
   numeric_array("component_a_atom_mol",{0,0,2,0});numeric_array("component_b_atom_mol",{1,4,0,0});numeric_array("temperature_axis_K",{250,300,350});numeric_array("x_axis",{0,.5,1});
+  for(const auto& item:std::vector<std::pair<std::string,std::array<double,4>>>{{"component_a_elements",{0,0,2,0}},{"component_b_elements",{1,4,0,0}}}) {
+    const auto& named=g.at(item.first); require(named.type=='o' && named.object.size()==4,"grid named component schema");
+    const char* names[]={"C","H","O","N"};for(size_t n=0;n<4;++n) require(named.object.at(names[n]).type=='d' && named.object.at(names[n]).number==item.second[n],"grid named component values");
+  }
   const auto& candidates=g.at("candidates");const std::vector<std::string> expected_candidates={"CH4","O2","H2","H","O","OH","H2O","CO","CO2","C(gr)"};
   require(candidates.type=='a'&&candidates.array.size()==expected_candidates.size(),"grid candidates type/length");for(size_t n=0;n<expected_candidates.size();++n)require(candidates.array[n].type=='s'&&candidates.array[n].text==expected_candidates[n],"grid candidate type/value/order");
   require(g.at("thermodynamic_data").type=='o',"grid provenance object type");const auto& prov=g.at("thermodynamic_data").object;
@@ -43,12 +47,12 @@
     require(p.at("element_moles").type=='o',"grid CHON object");const auto& atoms=p.at("element_moles").object;require(atoms.size()==4,"grid CHON key count");
     const double x=0.5*(i%3);for(const auto& expected:std::vector<std::pair<std::string,double>>{{"C",x},{"H",4*x},{"O",2*(1-x)},{"N",0}}){require(atoms.at(expected.first).type=='d'&&atoms.at(expected.first).number==expected.second,"grid CHON named numeric value");}
     if(ok) {
-      require(p.size()==11&&p.at("result").type=='o'&&p.at("gas_total_mol").type=='d'&&p.at("gas_total_mol").number>=0&&p.at("gas_species").type=='a'&&p.at("phases").type=='a',"ok node schema");
+      require(p.size()==12&&p.at("candidates").type=='a'&&p.at("result").type=='o'&&p.at("gas_total_mol").type=='d'&&p.at("gas_total_mol").number>=0&&p.at("gas_species").type=='a'&&p.at("phases").type=='a',"ok node schema");
       require(p.at("result").object.size()==tp_current.object.size(),"TP result exact key count");for(const auto& entry:tp_current.object){require(p.at("result").object.count(entry.first)==1&&p.at("result").object.at(entry.first).type==entry.second.type,"TP result key/type");}
       require(!p.at("gas_species").array.empty()&&p.at("phases").array.size()==1,"gas and phase entries missing");
       for(const auto& gas:p.at("gas_species").array){require(gas.type=='o'&&gas.object.size()==3&&gas.object.at("name").type=='s'&&!gas.object.at("name").text.empty()&&gas.object.at("phase").type=='s'&&gas.object.at("phase").text=="gas"&&gas.object.at("amount_mol").type=='d'&&gas.object.at("amount_mol").number>=0,"gas species schema/value");}
       for(const auto& phase:p.at("phases").array){require(phase.type=='o'&&phase.object.size()==4&&phase.object.at("name").type=='s'&&phase.object.at("name").text=="C(gr)"&&phase.object.at("phase").type=='s'&&phase.object.at("phase").text=="condensed"&&phase.object.at("amount_mol").type=='d'&&phase.object.at("amount_mol").number>=0&&phase.object.at("presence").type=='s',"condensed phase schema/value");const auto& status=phase.object.at("presence").text;require(status=="present"||status=="below_threshold"||status=="excluded_zero_balance","phase presence value");}
-    } else require(p.size()==8&&p.at("error").type=='s'&&!p.at("error").text.empty()&&p.count("result")==0&&p.count("phases")==0&&p.count("gas_total_mol")==0,"error node schema");
+    } else require(p.size()==9&&p.at("candidates").type=='a'&&p.at("error").type=='s'&&!p.at("error").text.empty()&&p.count("result")==0&&p.count("phases")==0&&p.count("gas_total_mol")==0,"error node schema");
   }
   grid_screenshot(win,L"partial.bmp");
   // Use queued keyboard messages through IsDialogMessage: Tab, type phase, Tab,

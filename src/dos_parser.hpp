@@ -1,29 +1,111 @@
 #pragma once
 #include "command.hpp"
 #include <array>
+#include <memory>
+#include <optional>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 namespace ethermo {
-struct DosComponent { std::string formula; double original_percent{}, normalized_percent{}; };
-struct DosJob {
-    std::string source;
-    std::array<double, 4> elements{};
-    bool hp{};
-    double pressure_MPa{}, temperature_K{}, enthalpy_kJ_kg{};
-    std::string axis;
-    std::vector<double> values;
-    std::vector<std::string> warnings;
+// Only the auto-selection case where a compatible species has data for
+// part, but not all, of a requested temperature range.
+struct PartialCoverageError : std::runtime_error { using std::runtime_error::runtime_error; };
+inline constexpr const char* automatic_hp_warning = "Automatic HP selection excludes gas species and condensed phases with no thermodynamic data in the temperature bracket; results depend on the available data.";
+struct DosComponent {
+    std::string formula;
+    double original_percent{}, normalized_percent{};
+    std::optional<double> enthalpy_kJ_kg;
+    std::optional<double> density;
+    std::optional<unsigned> variable;
+};
+struct DosExclusion { std::string source_name; ElementVector atoms{}; bool condensed{}; int charge{}; bool electron{}; };
+struct DosFixed { std::string source_name; ElementVector atoms{}; bool condensed{}; double moles_per_kg{}; int charge{}; bool electron{}; };
+struct DosMixtureComponent {
+    std::string source_name;
+    ElementVector atoms{};
+    // Values are in the selected input system; no interpretation is implied.
+    std::optional<std::array<double,4>> coefficients;
+};
+struct DosMixture { unsigned id{}; bool technical_units{}; std::vector<DosMixtureComponent> components; };
+struct DosFuelComponent { std::string formula; ElementVector atoms{}; std::optional<double> energy_kJ_kg; };
+struct DosFuelPoint { double alpha{}, oxidizer_fuel_ratio{}; ElementVector elements{}; std::optional<double> enthalpy_kJ_kg; };
+DosFuelPoint calculate_dos_fuel_point(const DosFuelComponent&,const DosFuelComponent&,double alpha);
+struct DosCompositionPoint {
+    std::array<std::optional<double>,10> variables{};
     std::vector<DosComponent> components;
     double percentage_sum{};
+    bool percentage_sum_available{};
+    std::optional<ElementVector> elements;
+    std::optional<double> energy_kJ_kg;
+    std::string error;
+};
+struct DosEnergySeriesOverride {
+    std::string axis;
+    std::vector<double> requested_values_kJ_kg;
+    double effective_value_kJ_kg{};
+};
+enum class DosPrintMode { molar, volume_fraction, partial_pressure, number_density };
+enum class DosNozzleRatioKind { area, diameter };
+struct DosJob {
+    std::string source;
+    // Immutable snapshot from a bounded ASTRA Inbibl document. Never NASA data.
+    std::shared_ptr<const std::vector<Species>> astra_user_species;
+    bool astra_user_database{};
+    bool astra_overlay_database{};
+    ElementVector elements{};
+    bool hp{};
+    bool shock{};
+    bool no_sol{}; // Experimental liquid continuation for ASTRA NoSol.
+    bool frozen_nozzle{}; // Frex: chamber for numeric PA; throat for KP/FOTH/DOTH.
+    std::optional<double> freeze_temperature_K; // Tfr; 0 follows the default Frex behavior.
+    std::optional<double> shock_final_pressure_MPa;
+    std::optional<double> shock_velocity_m_s;
+    std::vector<double> nozzle_exit_pressures_MPa;
+    std::vector<std::optional<double>> nozzle_conditions_MPa; // nullopt = KP, preserves input order.
+    std::optional<DosNozzleRatioKind> nozzle_ratio_kind;
+    std::vector<std::optional<double>> nozzle_ratio_conditions; // Dimensionless; nullopt = KP.
+    bool ionized{true};
+    bool tv{}, uv{}, ps{}, vs{};
+    DosPrintMode print_mode{DosPrintMode::molar};
+    bool print_full_composition{}; // ASTRA defaults to dominant species only.
+    bool print_technical_units{};
+    double pressure_MPa{}, temperature_K{}, enthalpy_kJ_kg{};
+    double volume_m3_kg{}, internal_energy_kJ_kg{}, entropy_kJ_kg_K{};
+    std::string axis;
+    std::vector<double> values;
+    std::string axis2; // Second axis exists when both parameters vary.
+    std::vector<double> values2;
+    // Optional thermodynamic axis nested inside each FUEL/OX ALPHA point.
+    std::string fuel_thermal_axis;
+    std::vector<double> fuel_thermal_values;
+    std::vector<std::string> warnings;
+    std::vector<DosComponent> components;
+    std::vector<DosCompositionPoint> composition_points;
+    std::optional<DosEnergySeriesOverride> energy_series_override;
+    std::vector<DosExclusion> exclusions;
+    std::vector<DosFixed> fixed_species;
+    std::vector<DosMixture> mixtures;
+    double percentage_sum{};
+    std::shared_ptr<DosFuelComponent> fuel, oxidizer;
+    std::vector<DosFuelPoint> fuel_points;
 };
 std::vector<std::string> dos_default_candidates();
 struct DosOptions {
-    std::vector<std::string> candidates{dos_default_candidates()};
+    std::vector<std::string> candidates{}; // Empty selects candidates automatically.
     double t_min{1000}, t_max{4000};
+    bool shock_temperature_auto{}; // WS diagnostics only; explicit range otherwise.
+    bool uv_temperature_auto{}; // V,U diagnostics only; explicit range otherwise.
 };
-std::array<double,4> formula_atoms(const std::string& formula);
-DosJob parse_dos(const std::string& text);
+std::vector<std::string> automatic_candidates(const ElementVector& atoms, double min_K, double max_K, bool gas_only, const std::vector<Species>& data, const CalculationBudget* budget=nullptr);
+std::vector<std::string> automatic_ws_gas_candidates(const ElementVector&,double,double,bool,const std::vector<Species>&,const std::vector<std::string>&,const CalculationBudget*,const std::vector<Species>&);
+std::vector<std::string> automatic_ion_candidates(const ElementVector& atoms, double min_K, double max_K, const std::vector<Species>& data, const std::vector<std::string>& explicitly_excluded={}, const CalculationBudget* budget=nullptr, const std::vector<Species>* complete_catalog=nullptr, const std::vector<std::pair<std::string,double>>& fixed_species={});
+void validate_automatic_neutral_coverage(const ElementVector&,const std::vector<std::string>&,const std::vector<Species>&,const std::vector<std::string>&,const std::vector<std::pair<std::string,double>>&,const CalculationBudget* = nullptr,bool gas_only = false);
+void validate_ion_candidates(const ElementVector& atoms, double temperature_K, const std::vector<std::string>& names, const std::vector<Species>& data, bool require_atomic_ions=true, const std::vector<std::string>& explicitly_excluded={}, const CalculationBudget* budget=nullptr);
+ElementVector formula_atoms(const std::string& formula);
+ElementVector astra_formula_atoms(const std::string& formula);
+enum class DosFormulaSyntax { astra, conventional };
+DosJob parse_dos(const std::string& text, DosFormulaSyntax syntax=DosFormulaSyntax::astra);
 ParsedCommand fuel_request(const std::string& fuel, double fuel_kg, double fuel_h_kJ_kg,
                            const std::string& oxidizer, double oxidizer_kg, double oxidizer_h_kJ_kg,
                            double pressure_MPa, double t_min, double t_max,

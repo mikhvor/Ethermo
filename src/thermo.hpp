@@ -1,33 +1,48 @@
 #pragma once
 
+#include "elements.hpp"
+#include "calculation_budget.hpp"
+
 #include <array>
 #include <map>
 #include <string>
 #include <vector>
 #include <functional>
 #include <optional>
+#include <stdexcept>
+#include <utility>
 
 namespace ethermo {
+
+// Numerical failure of a validated inner equilibrium iteration; distinct
+// from invalid input, malformed data, and failed physical verification.
+struct TPNumericalError : std::runtime_error { using std::runtime_error::runtime_error; };
+// Singular linear system during an ideal equilibrium iteration. This is a
+// numerical failure, not a proof that the physical state cannot exist.
+struct TPSingularError : std::runtime_error { using std::runtime_error::runtime_error; };
 
 inline constexpr double gas_constant = 8.31446261815324; // J/(mol K)
 inline constexpr double standard_pressure = 100000.0; // Pa
 inline constexpr std::array<char, 4> elements{'C', 'H', 'O', 'N'};
 
+enum class IntervalOrigin { source, nosol_constant_cp_extension };
 struct Interval {
     double minimum_K;
     double maximum_K;
     std::array<double, 9> coefficients;
+    IntervalOrigin origin{IntervalOrigin::source};
 };
 
 struct Species {
     std::string name;
-    std::array<double, 4> atoms;
+    ElementVector atoms;
     bool condensed;
     std::vector<Interval> intervals;
     // Controlled synthetic data for analytical testing only.
     bool synthetic;
     double synthetic_g_rt;
     std::string reference;
+    int charge{};
 };
 
 struct Properties {
@@ -44,14 +59,20 @@ Properties nasa_properties(const Species& species, double temperature_K);
 struct Request {
     double temperature_K{};
     double pressure_Pa{};
-    std::array<double, 4> element_moles{};
+    ElementVector element_moles{};
     std::vector<std::string> candidates;
+    bool ionized{};
+    std::optional<double> volume_m3{}; // TV: pressure_Pa must be zero.
+    std::vector<std::pair<std::string,double>> fixed_species{}; // Neutral TP: fixed mol on input basis.
+    const CalculationBudget* budget{}; // Optional, caller-owned cooperative stop context.
 };
 
 struct Amount {
     std::string name;
     bool condensed;
     double moles;
+    int charge{};
+    unsigned solution_group{}; // 0 for gases or pure phases; 1/2 for DOS MX1/MX2.
 };
 
 // Extensive properties for the requested amounts; volume excludes condensed phases.
@@ -67,10 +88,15 @@ struct Result {
     double temperature_K;
     double pressure_Pa;
     std::vector<Amount> amounts;
-    std::array<double, 4> element_residuals_mol;
+    ElementVector element_residuals_mol;
     double max_kkt_residual;
     unsigned iterations;
     MixtureProperties properties;
+    ElementVector input_element_moles{};
+    bool ionized{};
+    double charge_residual_mol{};
+    bool ideal_solution_model{};
+    bool gas_only_condensed_volume_ignored{};
 };
 
 // Throws std::runtime_error for invalid input, missing data or failed convergence.
@@ -84,12 +110,12 @@ struct MassInput { std::string component; double kg; };
 struct MassComponentInfo {
     std::string component; std::string phase; std::string source;
     double mass_kg{};
-    std::array<double, 4> elemental_formula{};
+    ElementVector elemental_formula{};
     bool mixture{};
     bool user_enthalpy_used{};
 };
 struct MassResult {
-    std::array<double, 4> element_moles{};
+    ElementVector element_moles{};
     double enthalpy_J{};
     std::string enthalpy_provenance;
     std::vector<std::string> warnings;
@@ -104,10 +130,14 @@ struct HPRequest {
     double enthalpy_J{};
     double minimum_K{};
     double maximum_K{};
-    std::array<double, 4> element_moles{};
+    ElementVector element_moles{};
     std::vector<std::string> candidates;
     std::string enthalpy_provenance{"user_direct"};
     std::vector<std::string> warnings;
+    bool ionized{};
+    bool search_bracket{}; // Explicit opt-in; strict endpoint behavior by default.
+    std::vector<std::pair<std::string,double>> fixed_species{}; // Neutral species, mol on input basis.
+    const CalculationBudget* budget{}; // Optional, caller-owned cooperative stop context.
 };
 struct HPResult {
     Result tp_result;
@@ -118,12 +148,35 @@ struct HPResult {
     unsigned hp_iterations{};
     std::string enthalpy_provenance;
     std::vector<std::string> warnings;
+    std::optional<std::array<double,2>> requested_temperature_bracket_K{};
+    std::optional<std::array<double,2>> searched_temperature_bracket_K{};
 };
 HPResult solve_hp(const HPRequest& request, const std::vector<Species>& data);
 // Test-only seam: callback returns a TP result, exceptions propagate; cap is explicit.
 HPResult solve_hp_with_evaluator(const HPRequest& request, const std::vector<Species>& data,
                                  const std::function<Result(double)>& evaluator, unsigned max_iterations);
 std::string json(const HPResult& result);
+
+struct UVRequest {
+    double volume_m3{}, internal_energy_J{}, minimum_K{}, maximum_K{};
+    ElementVector element_moles{};
+    std::vector<std::string> candidates;
+    bool ionized{};
+    std::vector<std::pair<std::string,double>> fixed_species{}; // Neutral fixed species, mol on input basis.
+    const CalculationBudget* budget{}; // Optional, caller-owned cooperative stop context.
+};
+struct UVResult {
+    Result tv_result;
+    double target_internal_energy_J{}, internal_energy_residual_J{}, energy_scale_J{};
+    std::array<double,2> temperature_bracket_K{};
+    unsigned uv_iterations{};
+    std::vector<std::string> warnings;
+};
+UVResult solve_uv(const UVRequest& request,const std::vector<Species>& data);
+// Test seam for independently controlled TV results and iteration caps.
+UVResult solve_uv_with_evaluator(const UVRequest& request,const std::vector<Species>& data,
+                                 const std::function<Result(double)>& evaluator,unsigned max_iterations);
+std::string json(const UVResult& result);
 
 enum class SeriesAxis { tp_temperature, tp_pressure, hp_pressure };
 struct SeriesRequest {
@@ -141,7 +194,8 @@ struct PhaseAmount {
 struct AnalysisPoint {
     unsigned index{};
     double axis_value{};
-    std::array<double, 4> element_moles{};
+    ElementVector element_moles{};
+    std::vector<std::string> candidates;
     std::optional<Result> tp_result;
     std::optional<HPResult> hp_result;
     std::string error;
@@ -154,8 +208,8 @@ struct AnalysisResult {
     std::vector<AnalysisPoint> points;
 };
 struct BinaryMapRequest {
-    std::array<double, 4> component_a_atom_mol{};
-    std::array<double, 4> component_b_atom_mol{};
+    ElementVector component_a_atom_mol{};
+    ElementVector component_b_atom_mol{};
     double temperature_K{}, pressure_Pa{};
     std::vector<std::string> candidates;
     double start{}, end{};

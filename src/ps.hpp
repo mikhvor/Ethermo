@@ -1,0 +1,30 @@
+#pragma once
+#include "thermo.hpp"
+namespace ethermo {
+struct PSRequest {
+    double pressure_Pa{}, entropy_J_per_K{}, minimum_K{}, maximum_K{};
+    ElementVector element_moles{};
+    std::vector<std::string> candidates;
+    bool ionized{};
+    std::vector<std::pair<std::string,double>> fixed_species;
+    const CalculationBudget* budget{};
+};
+struct PSResult {
+    Result tp_result;
+    double target_entropy_J_per_K{}, entropy_residual_J_per_K{}, entropy_scale_J_per_K{};
+    std::array<double,2> temperature_bracket_K{};
+    unsigned iterations{};
+    std::vector<std::string> warnings;
+};
+// Uses the same NASA coverage and continuity checks as P,S, including
+// candidate phases whose amounts happen to be zero at sampled endpoints.
+void validate_ps_species_intervals(const Species&,double minimum_K,double maximum_K);
+// Every evaluated equilibrium must be gas-only; positive condensed amounts
+// and phase coexistence are unsupported. Input entropy reference must match.
+PSResult solve_ps(const PSRequest&, const std::vector<Species>&);
+// Test/internal seam for a trusted built-in solver. Every probe uses evaluator.
+// An untrusted evaluator can forge KKT residuals; it is not independently
+// authenticated and must not be used to certify equilibrium.
+PSResult solve_ps_with_evaluator(const PSRequest&, const std::vector<Species>&,
+                                 const std::function<Result(double)>& evaluator, unsigned max_iterations);
+}

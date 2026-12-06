@@ -42,35 +42,37 @@ struct DerivativeEvaluation {
 };
 struct Context {
     const RelaxRequest& request;
-    std::vector<std::array<double,4>> atoms;
+    std::vector<ElementVector> atoms;
     Vec g, k, initial;
     std::vector<unsigned> basis;
-    std::array<double,4> initial_balance{};
+    ElementVector initial_balance{};
     double initial_total{};
 };
 
 // Pivoted modified Gram-Schmidt on the rows of A; pivoting and reorthogonalization
 // reveal row rank independently of D. The threshold is defined by the plan.
-std::vector<unsigned> independent_rows(const std::vector<std::array<double,4>>& atoms) {
+std::vector<unsigned> independent_rows(const std::vector<ElementVector>& atoms) {
     const std::size_t n=atoms.size();
-    std::array<Vec,4> rows{Vec(n),Vec(n),Vec(n),Vec(n)};
+    std::vector<Vec> rows(element_count,Vec(n));
     double infnorm=0;
-    for (unsigned r=0;r<4;++r) {
+    std::size_t active_rows=0;
+    for (unsigned r=0;r<element_count;++r) {
         double sum=0;
         for (std::size_t i=0;i<n;++i) {
             rows[r][i]=atoms[i][r];
             sum=checked_add(sum,std::abs(rows[r][i]),"Non-finite composition matrix norm");
         }
         infnorm=std::max(infnorm,sum);
+        if(sum>0) ++active_rows;
     }
     if (!(infnorm>0)) throw std::runtime_error("Species have no elemental composition");
-    const double threshold=64*eps*static_cast<double>(std::max<std::size_t>(4,n))*infnorm;
-    std::array<bool,4> used{};
+    const double threshold=64*eps*static_cast<double>(std::max<std::size_t>(4,std::max(active_rows,n)))*infnorm;
+    std::array<bool,element_count> used{};
     std::vector<unsigned> basis;
     std::vector<Vec> q;
-    for (unsigned pass=0;pass<4;++pass) {
-        unsigned best=4; double bestnorm=0; Vec bestrow;
-        for (unsigned r=0;r<4;++r) if (!used[r]) {
+    for (unsigned pass=0;pass<element_count;++pass) {
+        unsigned best=static_cast<unsigned>(element_count); double bestnorm=0; Vec bestrow;
+        for (unsigned r=0;r<element_count;++r) if (!used[r]) {
             Vec v=rows[r];
             for (int repeat=0;repeat<2;++repeat) for (const auto& u:q) {
                 double d=std::inner_product(v.begin(),v.end(),u.begin(),0.0);
@@ -80,7 +82,7 @@ std::vector<unsigned> independent_rows(const std::vector<std::array<double,4>>& 
             finite(norm,"Non-finite rank calculation");
             if(norm>bestnorm) { best=r; bestnorm=norm; bestrow=std::move(v); }
         }
-        if(best==4 || bestnorm<=threshold) break;
+        if(best==element_count || bestnorm<=threshold) break;
         used[best]=true; basis.push_back(best);
         for(double& x:bestrow) x/=bestnorm;
         q.push_back(std::move(bestrow));
@@ -89,15 +91,15 @@ std::vector<unsigned> independent_rows(const std::vector<std::array<double,4>>& 
     return basis;
 }
 
-std::array<double,4> balances(const Context& c, const Vec& n) {
-    std::array<double,4> b{};
-    for(std::size_t i=0;i<n.size();++i) for(unsigned j=0;j<4;++j)
+ElementVector balances(const Context& c, const Vec& n) {
+    ElementVector b{};
+    for(std::size_t i=0;i<n.size();++i) for(unsigned j=0;j<element_count;++j)
         b[j]=checked_add(b[j],checked_mul(c.atoms[i][j],n[i],"Element amount is unrepresentable"),"Element balance overflow");
     return b;
 }
-std::array<double,4> residuals(const Context& c, const Vec& n) {
+ElementVector residuals(const Context& c, const Vec& n) {
     auto b=balances(c,n);
-    for(unsigned j=0;j<4;++j) { b[j]-=c.initial_balance[j]; finite(b[j],"Element residual overflow"); }
+    for(unsigned j=0;j<element_count;++j) { b[j]-=c.initial_balance[j]; finite(b[j],"Element residual overflow"); }
     return b;
 }
 void validate_state(const Vec& n) {
@@ -208,7 +210,7 @@ Context make_context(const RelaxRequest& request,const std::vector<Species>& tab
         if(!std::isfinite(item.amount_mol) || !(item.amount_mol>0) || !std::isfinite(item.mobility) || item.mobility<0)
             throw std::runtime_error("Species amounts must be positive and mobilities nonnegative and finite");
         const Species& s=find_species(table,item.name);
-        if(s.condensed || !neutral.count(item.name) || (synthetic_only && !s.synthetic))
+        if(s.condensed || s.charge != 0 || !neutral.count(item.name) || (synthetic_only && !s.synthetic))
             throw std::runtime_error("Species is not an allowed neutral gas: "+item.name);
         for(double a:s.atoms) if(!std::isfinite(a) || a<0) throw std::runtime_error("Invalid elemental composition");
         c.atoms.push_back(s.atoms); c.g.push_back(nasa_properties(s,request.temperature_K).g_rt);
@@ -254,7 +256,7 @@ double gibbs_tolerance(const Context& c,double old_g,double new_g) {
 }
 void check_invariants(const Context& c,const Vec& n,double old_g,double new_g) {
     const auto res=residuals(c,n);
-    for(unsigned j=0;j<4;++j) {
+    for(unsigned j=0;j<element_count;++j) {
         const double b=c.initial_balance[j];
         if(b==0) { if(res[j]!=0) throw std::runtime_error("Zero element balance violated"); }
         else {

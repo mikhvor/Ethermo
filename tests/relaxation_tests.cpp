@@ -26,6 +26,7 @@ Options rejected;rejected.reject_stage=[](){return true;};auto zr=run(req(),data
 std::vector<SyntheticSpecies> rankdata={{{"CH4",{1,4,0,0},false,{},true,0,"synthetic"},true},{{"CO2",{1,0,2,0},false,{},true,0,"synthetic"},true}};
 RelaxRequest badrank{1000,100000,.1,2,1e-8,{{"CH4",1,1e-20},{"CO2",1,1}}};auto zb=run(badrank,rankdata);check(!zb.complete&&zb.diagnostics.reason,"ill-conditioned rank incomplete");
 auto invalidneutral=data;invalidneutral[0].neutral=false;reject([&]{run(req(),invalidneutral);},"ion/unknown neutral accepted");auto invalidphase=data;invalidphase[0].species.condensed=true;reject([&]{run(req(),invalidphase);},"condensate accepted");
+auto mislabeled_charge=data;mislabeled_charge[0].species.charge=1;reject([&]{run(req(),mislabeled_charge);},"charged species marked neutral accepted");
 auto fixed=req();fixed.species[1].mobility=0;auto zf=run(fixed,data);check(zf.complete,"zero mobility partial");near(zf.species[0].amount_mol,.9,1e-14,"fixed H2");near(zf.species[1].amount_mol,.2,1e-14,"fixed H");
 auto rev=req();std::reverse(rev.species.begin(),rev.species.end());auto zv=run(rev,data);check(zv.complete,"reversed");near(zv.species[1].amount_mol,refs[0][0],2e-6,"permutation");
 auto ex=req();ex.species[0].amount_mol=1e-300;ex.species[1].amount_mol=1e100;ex.species[0].mobility=1e300;ex.species[1].mobility=1e-100;auto de=derivative(ex,data);for(double v:de.values)check(std::isfinite(v),"finite extreme derivative");

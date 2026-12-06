@@ -1,0 +1,161 @@
+#include "shock_velocity.hpp"
+#include "command.hpp"
+#include <cmath>
+#include <iostream>
+#include <memory>
+#include <stdexcept>
+using namespace ethermo;
+void check(bool v,const char* m){if(!v)throw std::runtime_error(m);}
+template<class F> void reject(F f){bool ok=false;try{f();}catch(const std::runtime_error&){ok=true;}check(ok,"invalid case accepted");}
+int main(){try{
+ Interval i{200,2000,{}};i.coefficients[2]=2.5;Species h{"H",{0,1,0,0},false,{i},false,0,"analytic"};std::vector<Species>d{h};ElementVector e{};e[1]=1;const double mol=1/(*element_basis_kg(e));e[1]=mol;
+ const double p=100000,T=300,v=mol*gas_constant*T/p,I=2.5*mol*gas_constant*T,du=std::sqrt(100000*v/3);
+ ShockRequest q{p,I,v,0,300,600,e,{"H"},false};ShockVelocityRequest r{q,du,150000,260000};auto x=solve_shock_velocity(r,d);
+ check(std::abs(x.state.tp_result.pressure_Pa/200000-1)<1e-6,"pressure");check(std::abs(x.state.tp_result.temperature_K-400)<1e-3,"temperature");
+ check(x.requested_pressure_bracket_Pa[0]==150000 && x.requested_pressure_bracket_Pa[1]==260000 &&
+       x.final_pressure_bracket_Pa[0]>=150000 && x.final_pressure_bracket_Pa[1]<=260000 &&
+       (x.final_pressure_bracket_Pa[0]>150000 || x.final_pressure_bracket_Pa[1]<260000) &&
+       x.final_pressure_bracket_Pa[0]<=x.state.tp_result.pressure_Pa && x.final_pressure_bracket_Pa[1]>=x.state.tp_result.pressure_Pa,
+       "requested and final pressure brackets");
+ check(std::abs(x.state.particle_velocity_jump_m_s/du-1)<1e-7,"velocity");check(std::abs(x.state.hugoniot_residual_J_kg)<1e-8*x.state.energy_scale_J_kg,"energy");
+ check(!x.scanned_pressure_range_Pa,"manual search falsely reported an automatic scan");
+ const auto automatic=solve_shock_velocity_auto(q,du,d);
+ check(std::abs(automatic.state.tp_result.pressure_Pa/200000-1)<1e-6,"automatic pressure");
+ check(std::abs(automatic.state.particle_velocity_jump_m_s/du-1)<1e-7,"automatic velocity");
+ check(automatic.scanned_pressure_range_Pa && (*automatic.scanned_pressure_range_Pa)[0]>p+du*du/v &&
+       (*automatic.scanned_pressure_range_Pa)[0]<=automatic.requested_pressure_bracket_Pa[0] &&
+       (*automatic.scanned_pressure_range_Pa)[1]>=automatic.requested_pressure_bracket_Pa[1] &&
+       (*automatic.scanned_pressure_range_Pa)[1]>automatic.final_pressure_bracket_Pa[1],"automatic scan metadata");
+ {
+  auto trace=std::make_unique<ShockPressureTrace>();
+  const auto strict=solve_shock_velocity_auto_strict(q,du,d,*trace);
+  check(std::abs(strict.state.tp_result.pressure_Pa/200000-1)<1e-6,"strict automatic pressure");
+  check(trace->count>=35 && trace->count<=trace->probes.size() && trace->dropped==0 && trace->status==ShockPressureStatus::ok,"strict trace size and success");
+  auto outside=q;outside.final_pressure_Pa=200000;outside.minimum_K=500;
+  bool real_unbracketed=false;try{(void)solve_shock_ps(outside,d);}catch(const ShockEnergyUnbracketed& ex){real_unbracketed=std::string(ex.what())=="Shock energy root is not bracketed";}
+  check(real_unbracketed,"unbracketed must originate in the real energy solver");
+  double inner=0;for(size_t k=1;k+1<33;++k)if(trace->probes[k-1].status==ShockPressureStatus::ok && trace->probes[k].status==ShockPressureStatus::ok && trace->probes[k+1].status==ShockPressureStatus::ok){inner=trace->probes[k].pressure_Pa;break;}
+  check(inner>0,"strict scan needs three adjacent successful probes");
+  struct HookReset{~HookReset(){testing::set_shock_pressure_hook({});testing::set_shock_pressure_request_hook({});}} reset;
+  unsigned scans=0;
+  testing::set_shock_pressure_request_hook([&](ShockPressureStage stage,ShockRequest& request){if(stage==ShockPressureStage::scan && scans++==0)request.minimum_K=590;});
+  (void)solve_shock_velocity_auto_strict(q,du,d,*trace);
+  check(trace->probes[0].status==ShockPressureStatus::unbracketed && trace->status==ShockPressureStatus::ok,"strict edge trace");
+  testing::set_shock_pressure_request_hook([&](ShockPressureStage stage,ShockRequest& request){if(stage==ShockPressureStage::scan && request.final_pressure_Pa==inner)request.minimum_K=590;});
+  bool rejected=false;try{(void)solve_shock_velocity_auto_strict(q,du,d,*trace);}catch(const std::runtime_error& ex){rejected=std::string(ex.what()).find("internal failed probe")!=std::string::npos;}
+  check(rejected && trace->status==ShockPressureStatus::fatal && std::string(trace->error.data()).find("internal failed probe")!=std::string::npos,"strict internal unbracketed must reject");
+  unsigned hole_index=0;
+  testing::set_shock_pressure_request_hook([&](ShockPressureStage stage,ShockRequest& request){if(stage==ShockPressureStage::scan){++hole_index;if(hole_index==1 || hole_index==3){request.minimum_K=200;request.maximum_K=201;}}});
+  rejected=false;try{(void)solve_shock_velocity_auto_strict(q,du,d,*trace);}catch(const std::runtime_error& ex){rejected=std::string(ex.what())=="Automatic shock scan has an internal failed probe";}
+  check(rejected && trace->probes[0].status==ShockPressureStatus::unbracketed && trace->probes[1].status==ShockPressureStatus::ok && trace->probes[2].status==ShockPressureStatus::unbracketed,"interior unbracketed after successful probe was skipped");
+  // All classifications come from real validated temperature probes.
+  testing::set_shock_pressure_request_hook([](ShockPressureStage stage,ShockRequest& request){if(stage==ShockPressureStage::scan){request.minimum_K=200;request.maximum_K=201;}});
+  bool all_sampled=false;try{(void)solve_shock_velocity_auto_strict(q,du,d,*trace);}catch(const ShockAllSampledEnergyUnbracketed& ex){all_sampled=std::string(ex.what())=="All 33 sampled shock pressures have unbracketed energy roots; between samples is unsearched";}
+  check(all_sampled && trace->count==33,"all-sampled typed outcome missing");
+  unsigned last_scan=0;
+  testing::set_shock_pressure_hook([&](ShockPressureStage stage,double){if(stage==ShockPressureStage::scan && ++last_scan==33)throw CalculationCancelled(CalculationCancelled::Reason::deadline);});
+  bool expired33=false;try{(void)solve_shock_velocity_auto_strict(q,du,d,*trace);}catch(const CalculationCancelled& ex){expired33=ex.reason()==CalculationCancelled::Reason::deadline;}
+  check(expired33 && trace->status==ShockPressureStatus::deadline && trace->count==33,"deadline at final sample was swallowed");
+  last_scan=0;
+  testing::set_shock_pressure_hook([&](ShockPressureStage stage,double){if(stage==ShockPressureStage::scan && ++last_scan==33)throw CalculationCancelled(CalculationCancelled::Reason::cancelled);});
+  bool cancelled33=false;try{(void)solve_shock_velocity_auto_strict(q,du,d,*trace);}catch(const CalculationCancelled& ex){cancelled33=ex.reason()==CalculationCancelled::Reason::cancelled;}
+  check(cancelled33 && trace->status==ShockPressureStatus::cancelled && trace->count==33,"cancellation at final sample was swallowed");
+  testing::set_shock_pressure_hook({});
+  const auto clock_start=CalculationBudget::Clock::now();std::size_t ticks=0;
+  CalculationBudget counting(clock_start+std::chrono::hours(1),[&]{++ticks;return clock_start;});
+  auto timed=q;timed.budget=&counting;
+  try{(void)solve_shock_velocity_auto_strict(timed,du,d,*trace);}catch(const ShockAllSampledEnergyUnbracketed&){}
+  const auto final_tick=ticks;ticks=0;
+  CalculationBudget expire_after(clock_start+std::chrono::hours(1),[&]{return ++ticks>=final_tick?clock_start+std::chrono::hours(2):clock_start;});
+  timed.budget=&expire_after;bool expired_after=false;
+  try{(void)solve_shock_velocity_auto_strict(timed,du,d,*trace);}catch(const CalculationCancelled& ex){expired_after=ex.reason()==CalculationCancelled::Reason::deadline;}
+  check(expired_after && trace->status==ShockPressureStatus::deadline && trace->count==33,"deadline after final sample was swallowed");
+  ticks=0;auto token=std::make_shared<CancellationState>();
+  CalculationBudget cancel_after(clock_start+std::chrono::hours(1),[&]{if(++ticks+1>=final_tick)token->cancel();return clock_start;},token);
+  timed.budget=&cancel_after;bool cancelled_after=false;
+  try{(void)solve_shock_velocity_auto_strict(timed,du,d,*trace);}catch(const CalculationCancelled& ex){cancelled_after=ex.reason()==CalculationCancelled::Reason::cancelled;}
+  check(cancelled_after && trace->status==ShockPressureStatus::cancelled && trace->count==33,"cancellation after final sample was swallowed");
+  testing::set_shock_pressure_request_hook({});
+  testing::set_shock_pressure_hook([](ShockPressureStage,double){throw ShockEnergyUnbracketed("spoofed");});
+  rejected=false;try{(void)solve_shock_velocity_auto_strict(q,du,d,*trace);}catch(const ShockEnergyUnbracketed&){throw std::runtime_error("hook exception escaped as physical failure");}catch(const std::runtime_error& ex){rejected=std::string(ex.what()).find("test hook failed")!=std::string::npos;}
+  check(rejected && trace->status==ShockPressureStatus::fatal && trace->probes[0].status==ShockPressureStatus::fatal,"hook failure cannot impersonate a physical result");
+  testing::set_shock_pressure_hook({});
+  testing::set_shock_pressure_hook([](ShockPressureStage,double){throw ShockAllSampledEnergyUnbracketed("spoofed aggregate");});
+  rejected=false;try{(void)solve_shock_velocity_auto_strict(q,du,d,*trace);}catch(const ShockAllSampledEnergyUnbracketed&){throw std::runtime_error("hook impersonated all-sampled outcome");}catch(const std::runtime_error& ex){rejected=std::string(ex.what()).find("test hook failed")!=std::string::npos;}
+  check(rejected && trace->status==ShockPressureStatus::fatal,"hook aggregate failure must be fatal");
+  testing::set_shock_pressure_hook({});
+  for(auto stage:{ShockPressureStage::endpoint,ShockPressureStage::refinement}){
+   testing::set_shock_pressure_request_hook([&](ShockPressureStage s,ShockRequest& request){if(s==stage)request.minimum_K=590;});
+   bool real_failure=false;try{(void)solve_shock_velocity_auto_strict(q,du,d,*trace);}catch(const ShockEnergyUnbracketed& ex){real_failure=std::string(ex.what())=="Shock energy root is not bracketed";}
+   check(real_failure && trace->status==ShockPressureStatus::fatal && trace->probes[trace->count-1].stage==stage && trace->probes[trace->count-1].status==ShockPressureStatus::fatal,"physical unbracketed outside scan must fail");
+  }
+  testing::set_shock_pressure_request_hook({});
+  for(auto stage:{ShockPressureStage::scan,ShockPressureStage::endpoint,ShockPressureStage::refinement}){
+   testing::set_shock_pressure_hook([&](ShockPressureStage s,double){if(s==stage)throw std::runtime_error("forced structural");});
+   rejected=false;try{(void)solve_shock_velocity_auto_strict(q,du,d,*trace);}catch(const std::runtime_error& ex){rejected=std::string(ex.what())=="forced structural";}
+   check(rejected && trace->count && trace->status==ShockPressureStatus::fatal && trace->probes[trace->count-1].status==ShockPressureStatus::fatal && std::string(trace->error.data())=="forced structural","strict structural failure");
+   testing::set_shock_pressure_hook([&](ShockPressureStage s,double){if(s==stage)throw 7;});
+   bool unknown=false;try{(void)solve_shock_velocity_auto_strict(q,du,d,*trace);}catch(int value){unknown=value==7;}
+   check(unknown && trace->status==ShockPressureStatus::fatal && trace->probes[trace->count-1].status==ShockPressureStatus::fatal && std::string(trace->error.data())=="Non-standard exception","strict unknown failure");
+   testing::set_shock_pressure_hook([&](ShockPressureStage s,double){if(s==stage)throw CalculationCancelled(CalculationCancelled::Reason::cancelled);});
+   bool stopped=false;try{(void)solve_shock_velocity_auto_strict(q,du,d,*trace);}catch(const CalculationCancelled& ex){stopped=ex.reason()==CalculationCancelled::Reason::cancelled;}
+   check(stopped && trace->interrupted && trace->status==ShockPressureStatus::cancelled && trace->probes[trace->count-1].status==ShockPressureStatus::cancelled,"strict cancellation");
+   testing::set_shock_pressure_hook([&](ShockPressureStage s,double){if(s==stage)throw CalculationCancelled(CalculationCancelled::Reason::deadline);});
+   bool expired=false;try{(void)solve_shock_velocity_auto_strict(q,du,d,*trace);}catch(const CalculationCancelled& ex){expired=ex.reason()==CalculationCancelled::Reason::deadline;}
+   check(expired && trace->interrupted && trace->status==ShockPressureStatus::deadline && trace->probes[trace->count-1].status==ShockPressureStatus::deadline,"strict deadline");
+  }
+
+ }
+ auto bad=r;bad.minimum_pressure_Pa=p;reject([&]{solve_shock_velocity(bad,d);});bad=r;bad.particle_velocity_jump_m_s=0;reject([&]{solve_shock_velocity(bad,d);});bad=r;bad.particle_velocity_jump_m_s=1e300;reject([&]{solve_shock_velocity(bad,d);});bad=r;bad.initial.candidates.push_back("H");reject([&]{solve_shock_velocity(bad,d);});
+ CalculationBudget stop;stop.cancel();bad=r;bad.initial.budget=&stop;bool cancelled=false;try{solve_shock_velocity(bad,d);}catch(const CalculationCancelled&){cancelled=true;}check(cancelled,"cancellation");
+ q.budget=&stop;cancelled=false;try{solve_shock_velocity_auto(q,du,d);}catch(const CalculationCancelled&){cancelled=true;}check(cancelled,"automatic cancellation");q.budget=nullptr;
+ auto ion=h;ion.name="H+";ion.charge=1;Species electron{"e-",{},false,{i},false,0,"analytic",-1};auto plasma=std::vector<Species>{h,ion,electron};
+ auto tp=solve(Request{400,200000,e,{"H","H+","e-"},true},plasma);const double vi=tp.properties.ideal_gas_volume_m3*1.5;
+ const double hi=tp.properties.enthalpy_J-200000*tp.properties.ideal_gas_volume_m3-.5*(p+200000)*(vi-tp.properties.ideal_gas_volume_m3)+p*vi;
+ ShockRequest ion_start{p,hi,vi,0,300,600,e,{"H","H+","e-"},true};
+ ShockVelocityRequest charged{ion_start,std::sqrt((200000-p)*(vi-tp.properties.ideal_gas_volume_m3)),150000,250000};auto charged_result=solve_shock_velocity(charged,plasma);
+ double pos=0,neg=0;for(const auto& item:charged_result.state.tp_result.amounts){if(item.charge>0)pos+=item.moles*item.charge;else neg-=item.moles*item.charge;}
+ check(pos>0 && neg>0 && std::abs(pos-neg)<1e-9*std::max(pos,neg),"ion charge");
+ const auto auto_ion=solve_shock_velocity_auto(ion_start,charged.particle_velocity_jump_m_s,plasma);
+ check(std::abs(auto_ion.state.tp_result.pressure_Pa/200000-1)<1e-6,"automatic ion pressure");
+ // Independent bound check: fractional atom count raises the heavy-particle
+ // limit and a doubly charged ion allows two electrons per heavy particle.
+ auto half=h;half.name="Hhalf";half.atoms[1]=.5;
+ auto doubly=h;doubly.name="H++";doubly.charge=2;
+ auto negative=h;negative.name="H-";negative.charge=-1;
+ std::vector<Species> fractional{h,half,doubly,negative,electron};
+ const std::vector<std::string> fractional_names{"H","Hhalf","H++","H-","e-"};
+ auto fractional_tp=solve(Request{400,200000,e,fractional_names,true},fractional);
+ const double fractional_v=fractional_tp.properties.ideal_gas_volume_m3*1.5;
+ const double fractional_h=fractional_tp.properties.enthalpy_J-200000*fractional_tp.properties.ideal_gas_volume_m3-.5*(p+200000)*(fractional_v-fractional_tp.properties.ideal_gas_volume_m3)+p*fractional_v;
+ ShockRequest fractional_start{p,fractional_h,fractional_v,0,300,600,e,fractional_names,true};
+ const double fractional_jump=std::sqrt((200000-p)*(fractional_v-fractional_tp.properties.ideal_gas_volume_m3));
+ const auto fractional_result=solve_shock_velocity_auto(fractional_start,fractional_jump,fractional);
+ check(std::abs(fractional_result.state.tp_result.pressure_Pa/200000-1)<1e-6,"fractional ion pressure");
+ double plus=0,minus=0,negative_heavy=0;
+ for(const auto& item:fractional_result.state.tp_result.amounts){if(item.charge>0)plus+=item.moles*item.charge;else minus-=item.moles*item.charge;if(item.name=="H-")negative_heavy=item.moles;}
+ check(negative_heavy>0 && plus>0 && minus>0 && std::abs(plus-minus)<1e-9*std::max(plus,minus),"fractional heavy-ion charge");
+ const double max_moles=6*mol, qb=max_moles*gas_constant*600/fractional_v, db=fractional_jump*fractional_jump/fractional_v;
+ const double upper_bound=(p+qb+db+std::sqrt((p-qb)*(p-qb)+2*db*(p+qb)+db*db))/2;
+ check(fractional_result.scanned_pressure_range_Pa && (*fractional_result.scanned_pressure_range_Pa)[1]>=upper_bound,"fractional ion conservative bound");
+ for(int charge:{0,1,-1}) {
+  auto atomless=electron;atomless.name="atomless";atomless.charge=charge;
+  auto invalid_data=fractional;invalid_data.push_back(atomless);
+  auto invalid=fractional_start;invalid.candidates.push_back("atomless");
+  bool specific=false;try{(void)solve_shock_velocity_auto(invalid,fractional_jump,invalid_data);}catch(const std::runtime_error& ex){specific=std::string(ex.what()).find("Invalid atomless shock species")!=std::string::npos;}
+  check(specific,"invalid atomless species did not trigger specific rejection");
+ }
+ bad=r;bad.particle_velocity_jump_m_s=1e-6;bad.minimum_pressure_Pa=p*(1+1e-10);bad.maximum_pressure_Pa=p*(1+2e-10);reject([&]{solve_shock_velocity(bad,d);});
+ // Negative Cv is permitted by generic NASA9 data and creates two distinct
+ // compression roots: an enclosing interval cannot silently select one.
+ i.coefficients[2]=.3;i.minimum_K=50;i.maximum_K=3000;h.intervals={i};d={h};const double vref=mol*gas_constant*2000/p,E=p*vref;
+ ShockRequest two{p,-.05*E,vref,0,50,3000,e,{"H"},false};ShockVelocityRequest ambiguous{two,std::sqrt(.14949494949494951*E),115000,140000};
+ two.final_pressure_Pa=115000;const auto left=solve_shock_ps(two,d);
+ two.final_pressure_Pa=140000;const auto right=solve_shock_ps(two,d);
+ check(left.particle_velocity_jump_m_s<ambiguous.particle_velocity_jump_m_s && right.particle_velocity_jump_m_s<ambiguous.particle_velocity_jump_m_s,"double-root endpoints");
+ two.final_pressure_Pa=125000;const auto middle=solve_shock_ps(two,d);
+ check(middle.particle_velocity_jump_m_s>ambiguous.particle_velocity_jump_m_s,"double-root intermediate state");
+ bool not_bracketed=false;try{(void)solve_shock_velocity(ambiguous,d);}catch(const std::runtime_error& ex){not_bracketed=std::string(ex.what()).find("not bracketed")!=std::string::npos;}
+ check(not_bracketed,"double-root interval was not rejected by branch check");
+ std::cout<<"shock velocity checks passed\n";return 0;
+ }catch(const std::exception&ex){std::cerr<<ex.what()<<"\n";return 1;}}

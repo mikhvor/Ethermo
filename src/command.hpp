@@ -12,6 +12,7 @@
 #include <functional>
 
 namespace ethermo {
+inline constexpr const char* condensed_volume_warning = "Газовая фаза отсутствует; собственный объём конденсата неизвестен. Нулевой объём относится только к газу, а U без объёма конденсата является приближением.";
 struct ParsedCommand { bool hp{}; Request tp; HPRequest hp_request; bool has_mass{}; MassResult mass; std::optional<TransportPairPolicy> transport; };
 ParsedCommand parse_command(const std::vector<std::string>& args, const std::vector<Species>& data);
 Request parse_arguments(const std::vector<std::string>& args, const std::vector<Species>& data);
@@ -36,7 +37,8 @@ struct CatalogUnits {
 };
 struct SpeciesCatalogEntry {
     std::string id, phase;
-    std::array<double, 4> atoms{};
+    ElementVector atoms{};
+    int charge{};
     std::vector<std::array<double, 2>> intervals_K;
     std::string source;
     std::optional<std::string> source_url, revision;
@@ -69,7 +71,7 @@ struct CommandOutput {
 };
 // Mass of an elemental CHON balance, using the same atomic weights as mass_input.
 // A non-finite, negative or zero mass has no representable mass basis.
-std::optional<double> element_basis_kg(const std::array<double, 4>& element_moles);
+std::optional<double> element_basis_kg(const ElementVector& element_moles);
 struct CommandSolvers {
     std::function<Result(const Request&, const std::vector<Species>&)> tp;
     std::function<HPResult(const HPRequest&, const std::vector<Species>&)> hp;

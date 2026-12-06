@@ -1,0 +1,227 @@
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace {
+void require(bool ok, const char* message) { if (!ok) throw std::runtime_error(message); }
+struct Search { DWORD pid; HWND window{}; };
+BOOL CALLBACK find_window(HWND window, LPARAM parameter) {
+    auto& search = *reinterpret_cast<Search*>(parameter);
+    DWORD pid = 0; GetWindowThreadProcessId(window, &pid);
+    wchar_t name[64]{}; GetClassNameW(window, name, 64);
+    if (pid == search.pid && std::wstring(name) == L"EthermoWindow") { search.window = window; return FALSE; }
+    return TRUE;
+}
+DWORD_PTR send(HWND window, UINT message, WPARAM wparam, LPARAM lparam, UINT timeout = 10000) {
+    DWORD_PTR result{};
+    require(SendMessageTimeoutW(window, message, wparam, lparam, SMTO_ABORTIFHUNG | SMTO_BLOCK,
+                                timeout, &result) != 0, "message timed out or failed");
+    return result;
+}
+HWND control(HWND window, int id) { HWND c = GetDlgItem(window, id); require(c != nullptr, "control missing"); return c; }
+void click(HWND window, int id) {
+    send(window, WM_COMMAND, MAKEWPARAM(id, BN_CLICKED), reinterpret_cast<LPARAM>(control(window, id)), 65000);
+}
+void wait_calculation(HWND window) {
+    for (int i=0;i<2400 && !IsWindowEnabled(control(window,2213));++i) {
+        send(window,WM_NULL,0,0,1000); Sleep(50);
+    }
+    require(IsWindowEnabled(control(window,2213)),"calculation did not finish");
+}
+void calculate(HWND window) { click(window,2213); wait_calculation(window); }
+std::wstring read_text(HWND window, int id);
+void require_running(HWND window) {
+    // Let the GUI process its timer: a completed worker must have been joined
+    // before this assertion, so merely queued completion cannot pass the test.
+    Sleep(200);
+    send(window,WM_NULL,0,0,1000);
+    if(IsWindowEnabled(control(window,2213))) {
+        auto status=read_text(window,2217), report=read_text(window,2216);
+        std::cerr << "completed early; status codepoints:";
+        for (auto c:status) std::cerr << " " << std::hex << static_cast<unsigned>(c);
+        std::cerr << std::dec << "\nreport ASCII: ";
+        for (auto c:report.substr(0,1000)) std::cerr << (c<128 ? static_cast<char>(c) : '?');
+        std::cerr << "\n";
+        throw std::runtime_error("long calculation already finished");
+    }
+    require(IsWindowEnabled(control(window,2223)),"cancel unavailable during calculation");
+    const auto running_status=read_text(window,2217);
+    if(running_status.find(L"\u0412\u044b\u043f\u043e\u043b\u043d\u044f\u0435\u0442\u0441\u044f")==std::wstring::npos) {
+        std::cerr << "running status codepoints:";
+        for (auto c:running_status) std::cerr << " " << std::hex << static_cast<unsigned>(c);
+        std::cerr << std::dec << "\n";
+        throw std::runtime_error("running status missing");
+    }
+}
+void check(HWND window, int id, bool checked) {
+    send(control(window, id), BM_SETCHECK, checked ? BST_CHECKED : BST_UNCHECKED, 0);
+    click(window, id);
+}
+void set_text(HWND window, int id, const wchar_t* text) {
+    require(send(control(window, id), WM_SETTEXT, 0, reinterpret_cast<LPARAM>(text)) != 0, "text setting failed");
+}
+std::wstring read_text(HWND window, int id) {
+    const HWND c = control(window, id);
+    const auto length = send(c, WM_GETTEXTLENGTH, 0, 0);
+    require(length < 4 * 1024 * 1024, "report too large");
+    std::wstring result(static_cast<std::size_t>(length) + 1, L'\0');
+    const auto count = send(c, WM_GETTEXT, result.size(), reinterpret_cast<LPARAM>(result.data()));
+    result.resize(static_cast<std::size_t>(count)); return result;
+}
+struct Cleanup {
+    HDESK desktop{}; PROCESS_INFORMATION process{}; HWND window{};
+    ~Cleanup() {
+        if (process.hProcess) {
+            // The process handle identifies only the child created by this
+            // test; an HWND could have been reused after the child exited.
+            if (WaitForSingleObject(process.hProcess, 0) == WAIT_TIMEOUT) {
+                TerminateProcess(process.hProcess, 1);
+                WaitForSingleObject(process.hProcess, 5000);
+            }
+            CloseHandle(process.hProcess);
+        }
+        if (process.hThread) CloseHandle(process.hThread);
+        if (desktop) CloseDesktop(desktop);
+    }
+};
+}
+int wmain(int argc, wchar_t** argv) {
+    if (argc != 2) { std::cerr << "expected path to GUI executable\n"; return 2; }
+    const HWND foreground = GetForegroundWindow(); DWORD foreground_pid = 0;
+    if (foreground) GetWindowThreadProcessId(foreground, &foreground_pid);
+    Cleanup cleanup;
+    try {
+        std::wstring name = L"EthermoSmoke-" + std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(GetTickCount64());
+        cleanup.desktop = CreateDesktopW(name.c_str(), nullptr, nullptr, 0, GENERIC_ALL, nullptr);
+        require(cleanup.desktop != nullptr, "CreateDesktop failed");
+        STARTUPINFOW startup{}; startup.cb = sizeof(startup); startup.lpDesktop = name.data();
+        std::wstring command = L"\"" + std::wstring(argv[1]) + L"\"";
+        require(CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr,
+                               &startup, &cleanup.process) != FALSE, "CreateProcess failed");
+        require(WaitForInputIdle(cleanup.process.hProcess, 15000) == 0, "GUI initialization failed");
+        Search search{cleanup.process.dwProcessId};
+        for (int i = 0; i < 100 && !search.window; ++i) {
+            EnumDesktopWindows(cleanup.desktop, find_window, reinterpret_cast<LPARAM>(&search));
+            if (!search.window) Sleep(50);
+        }
+        require(search.window != nullptr, "GUI window missing on isolated desktop"); cleanup.window = search.window;
+        check(search.window, 2201, false); check(search.window, 2202, true);
+        set_text(search.window, 2209, L"");
+        check(search.window, 2222, true);
+        require(!IsWindowEnabled(control(search.window, 2207)) && !IsWindowEnabled(control(search.window, 2208)), "automatic range did not disable fields");
+        set_text(search.window, 2210, L"<Noion<Shock>P=.1,I=537.0950172214237,V=2.374424416358811,WS=507.264420738562,(100%N2);");
+        calculate(search.window);
+        check(search.window, 2215, true);
+        auto report = read_text(search.window, 2216);
+        require(report.find(L"\"status\":\"complete\"") != std::wstring::npos, "ordinary WS not complete");
+        set_text(search.window, 2210, L"<Shock>P=.01,I=.1,V=.085,WS=8000,(80%N2),(20%O2);");
+        calculate(search.window);
+        report = read_text(search.window, 2216);
+        require(report.find(L"\"status\":\"partial\"") != std::wstring::npos &&
+                report.find(L"\"shock_segment_search\"") != std::wstring::npos, "EXAMPLE8 diagnostics missing");
+        require(read_text(search.window, 2217).find(L"\u043d\u0435\u043f\u043e\u043b\u043d\u044b\u0439") != std::wstring::npos, "partial status missing");
+        set_text(search.window, 2210, L"<Ion>V=.0583,U=0,[Zr]=1,[O]=2;");
+        calculate(search.window);
+        report = read_text(search.window, 2216);
+        require(report.find(L"\"status\":\"partial\"") != std::wstring::npos &&
+                report.find(L"\"segment_analysis\"") != std::wstring::npos &&
+                report.find(L"gas_only_condensed_volume_ignored") != std::wstring::npos,
+                "EXAMPLE5 V,U diagnostics missing");
+        check(search.window, 2222, false);
+        require(IsWindowEnabled(control(search.window, 2207)) && IsWindowEnabled(control(search.window, 2208)), "manual range fields not restored");
+        set_text(search.window,2209,L"");
+        set_text(search.window,2210,L"<Noion<Inbibl>P=.101325,T=1000,[H]=2;\r\nH,300,6000,40,5,0,0,0,0,0,0;\r\nH2,300,6000,60,7,0,0,0,0,0,0;\r\nENDEND");
+        calculate(search.window);
+        report=read_text(search.window,2216);
+        require(report.find(L"\"status\":\"partial\"")!=std::wstring::npos &&
+                report.find(L"user_supplied_astra_unverified")!=std::wstring::npos &&
+                report.find(L"\"candidates\":[\"H\",\"H2\"]")!=std::wstring::npos,
+                "Inbibl GUI snapshot or provenance missing");
+        // Verify a temporary Incomp replacement does not alter the NASA catalog
+        // used by a later request in this same GUI process.
+        set_text(search.window,2209,L"H2");
+        const wchar_t* nasa_input=L"<Noion>P=.1,T=1500,[H]=2;";
+        set_text(search.window,2210,nasa_input);
+        calculate(search.window);
+        const auto nasa_baseline=read_text(search.window,2216);
+        require(nasa_baseline.find(L"\"status\":\"complete\"")!=std::wstring::npos &&
+                nasa_baseline.find(L"NASA9_pinned")!=std::wstring::npos &&
+                nasa_baseline.find(L"\"candidates\":[\"H2\"]")!=std::wstring::npos,
+                "Incomp GUI NASA baseline missing");
+        set_text(search.window,2210,L"<Noion<Incomp>P=.1,T=1500,[H]=2;\r\nH2,1000,2000,60,7,0,0,0,0,0,0;\r\nEND");
+        calculate(search.window);
+        report=read_text(search.window,2216);
+        require(report.find(L"\"status\":\"partial\"")!=std::wstring::npos &&
+                report.find(L"mixed_pinned_nasa_astra_unverified")!=std::wstring::npos &&
+                report.find(L"\"species\":\"H2\",\"minimum_K\":1000,\"maximum_K\":2000,\"active\":true")!=std::wstring::npos,
+                "Incomp GUI active replacement missing");
+        set_text(search.window,2210,L"<Noion<Incomp>P=.1,T=999,[H]=2;\r\nH2,1000,2000,60,7,0,0,0,0,0,0;\r\nEND");
+        calculate(search.window);
+        report=read_text(search.window,2216);
+        require(report.find(L"\"status\":\"partial\"")!=std::wstring::npos &&
+                report.find(L"mixed_pinned_nasa_astra_unverified")!=std::wstring::npos &&
+                report.find(L"\"species\":\"H2\",\"minimum_K\":1000,\"maximum_K\":2000,\"active\":false")!=std::wstring::npos,
+                "Incomp GUI NASA fallback missing");
+        set_text(search.window,2210,nasa_input);
+        calculate(search.window);
+        require(read_text(search.window,2216)==nasa_baseline,"Incomp changed later GUI NASA result");
+        // A genuine failed second PA must preserve the first section and be
+        // displayed as partial by the GUI, without changing the active desktop.
+        set_text(search.window, 2207, L"1000");
+        set_text(search.window, 2208, L"2200");
+        set_text(search.window, 2209, L"N2");
+        set_text(search.window, 2210, L"<Noion>P=.2,T=2000,PA=.1,.19999999998,.05,(100%N2);");
+        calculate(search.window);
+        report = read_text(search.window, 2216);
+        require(report.find(L"\"status\":\"partial\"") != std::wstring::npos &&
+                report.find(L"\"nozzle_condition_results\"") != std::wstring::npos &&
+                report.find(L"\"status\":\"unattempted\"") != std::wstring::npos &&
+                report.find(L"\"section_index\":0") != std::wstring::npos,
+                "partial PA GUI JSON missing");
+        require(read_text(search.window, 2217).find(L"\u043d\u0435\u043f\u043e\u043b\u043d\u044b\u0439") != std::wstring::npos,
+                "partial PA GUI status missing");
+        // Long request: verify the message loop stays responsive, cancellation,
+        // repeated starts and edits do not publish stale output.
+        set_text(search.window,2209,L"");
+        set_text(search.window,2207,L"1000"); set_text(search.window,2208,L"4000");
+        set_text(search.window,2210,L"<Ion><NoSol>P=4.5,I=-798.27,PA=.03,(100%H23.874N14.925O24.48Cl1.277Al7.412C10.821);");
+        click(search.window,2213);
+        require_running(search.window);
+        click(search.window,2213); // ignored while worker is running
+        require(!IsWindowEnabled(control(search.window,2213)),"repeat start changed running state");
+        click(search.window,2223);
+        wait_calculation(search.window);
+        require(read_text(search.window,2217).find(L"\u0420\u0430\u0441\u0447\u0451\u0442 \u043e\u0442\u043c\u0435\u043d\u0451\u043d")!=std::wstring::npos,"cancellation status missing");
+        report=read_text(search.window,2216);
+        require(!report.empty(),"cancellation report missing");
+        if(IsWindowEnabled(control(search.window,2214))) {
+            require(report.find(L"\"status\":\"partial\"")!=std::wstring::npos ||
+                    report.find(L"\"status\":\"failed\"")!=std::wstring::npos,
+                    "saved cancellation result must be incomplete");
+            require(report.find(L"cancel")!=std::wstring::npos,"saved cancellation reason missing");
+        }
+        click(search.window,2213);
+        require_running(search.window);
+        set_text(search.window,2210,L"<Noion>P=.1,T=3000,[H]=2,[O]=1;");
+        // WM_SETTEXT on a multiline edit does not generate EN_CHANGE;
+        // reproduce the notification generated by a user edit.
+        send(search.window,WM_COMMAND,MAKEWPARAM(2210,EN_CHANGE),reinterpret_cast<LPARAM>(control(search.window,2210)));
+        wait_calculation(search.window);
+        require(read_text(search.window,2216).empty(),"edited input displayed stale result");
+        calculate(search.window);
+        require(read_text(search.window,2216).find(L"\"status\":\"complete\"")!=std::wstring::npos,"restart after edit failed");
+        set_text(search.window,2210,L"<Ion><NoSol>P=4.5,I=-798.27,PA=.03,(100%H23.874N14.925O24.48Cl1.277Al7.412C10.821);");
+        click(search.window,2213);
+        require_running(search.window);
+        send(search.window,WM_CLOSE,0,0,1000);
+        require(WaitForSingleObject(cleanup.process.hProcess,15000)==WAIT_OBJECT_0,"close did not cancel and join worker");
+        DWORD after_pid = 0; HWND after = GetForegroundWindow(); if (after) GetWindowThreadProcessId(after, &after_pid);
+        std::cout << "isolated WS GUI passed; foreground before=" << foreground << " pid=" << foreground_pid
+                  << ", after=" << after << " pid=" << after_pid << '\n';
+        require(after == foreground && after_pid == foreground_pid, "foreground changed during test");
+        return 0;
+    } catch (const std::exception& e) { std::cerr << "isolated WS GUI failed: " << e.what() << '\n'; return 1; }
+}

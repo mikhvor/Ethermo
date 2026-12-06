@@ -20,7 +20,7 @@ std::vector<double> axis(double start, double end, unsigned count, bool fraction
     }
     return out;
 }
-void component(const std::array<double,4>& b) {
+void component(const ElementVector& b) {
     bool positive = false;
     for (double v : b) {
         if (!std::isfinite(v) || v < 0) throw std::runtime_error("Invalid grid component");
@@ -45,7 +45,6 @@ GridResult calculate_binary_grid(const GridRequest& r, const std::vector<Species
     if (!std::isfinite(r.pressure_Pa) || r.pressure_Pa <= 0 ||
         !std::isfinite(r.phase_threshold_mol) || r.phase_threshold_mol < 0)
         throw std::runtime_error("Invalid grid pressure or threshold");
-    if (r.candidates.empty()) throw std::runtime_error("Provide candidate species");
     std::set<std::string> names;
     for (const auto& name : r.candidates) {
         if (!names.insert(name).second) throw std::runtime_error("Duplicate candidate: " + name);

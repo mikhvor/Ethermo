@@ -1,5 +1,6 @@
 #pragma once
 
+#include "elements.hpp"
 #include <array>
 #include <optional>
 #include <string>
@@ -16,7 +17,7 @@ struct MaterialMixtureComponent {
 struct MaterialCatalogEntry {
     std::string id;
     bool mixture;
-    std::array<double, 4> atoms; // C, H, O, N, only for formula entries
+    ElementVector atoms; // only for formula entries
     std::vector<MaterialMixtureComponent> components;
     std::optional<double> enthalpy_kJ_kg;
     std::string phase;

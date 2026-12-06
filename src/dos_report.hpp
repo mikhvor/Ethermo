@@ -1,12 +1,70 @@
 #pragma once
 #include "dos_parser.hpp"
 #include "phase_grid.hpp"
+#include "segment_search.hpp"
+#include "segment_execute.hpp"
+#include "ps.hpp"
+#include "vs.hpp"
+#include "nozzle.hpp"
+#include "nozzle_throat.hpp"
+#include "nozzle_area.hpp"
+#include "nozzle_frozen.hpp"
+#include "shock.hpp"
+#include "shock_velocity.hpp"
+#include "shock_segment_search.hpp"
+#include "nosol_data.hpp"
+#include "empirical_mx.hpp"
+#include "empirical_mx_inverse.hpp"
 #include <optional>
+#include <map>
 namespace ethermo {
+struct DosNozzleSection {
+    NozzleResult state;
+    std::optional<double> sound_speed_m_s;
+    std::optional<std::array<double,2>> throat_pressure_bracket_Pa;
+    std::vector<std::string> warnings;
+    std::optional<NozzleAreaResult> area_result;
+    std::optional<FrozenNozzleResult> frozen_result;
+    std::optional<FrozenThroatSection> frozen_throat_detail;
+    bool frozen_at_temperature{};
+    bool tfr_critical{};
+    std::optional<double> reference_enthalpy_J;
+    std::optional<FrozenTfrCriticalSection> tfr_critical_detail;
+};
+struct DosFreezeTemperatureInfo {
+    std::optional<double> pressure_Pa, temperature_K, entropy_residual_J_per_K;
+    std::optional<std::array<double,2>> pressure_bracket_Pa;
+    std::vector<std::string> warnings;
+};
 struct DosPoint {
     std::size_t index{};
+    std::size_t composition_index{};
+    std::size_t fuel_index{};
     std::optional<double> value;
+    std::optional<double> value2;
+    std::optional<ElementVector> input_elements;
+    std::optional<double> oxidizer_fuel_ratio;
     std::optional<CommandOutput> output;
+    std::optional<UVResult> uv_result;
+    std::optional<PSResult> ps_result;
+    std::optional<VSResult> vs_result;
+    std::optional<ShockResult> shock_result;
+    std::optional<ShockVelocityResult> shock_velocity_result;
+    std::shared_ptr<ShockPressureTrace> shock_pressure_trace;
+    std::optional<EmpiricalMXResult> empirical_mx_result;
+    std::optional<EmpiricalMXInverseResult> empirical_mx_inverse;
+    std::shared_ptr<EmpiricalMXInverseTrace> empirical_mx_inverse_trace;
+    std::optional<ShockSegmentSearch> shock_segment_search;
+    std::optional<DosFreezeTemperatureInfo> freeze_temperature_info;
+    std::vector<DosNozzleSection> nozzle_sections;
+    // Retains the original exception, including any nested inverse failure.
+    std::exception_ptr nozzle_local_ps_failure;
+    std::shared_ptr<ThroatTrace> nozzle_throat_trace;
+    std::optional<std::size_t> nozzle_throat_trace_condition;
+    bool nozzle_throat_trace_omitted{};
+    // Sequential equilibrium PA only; each entry preserves the input order.
+    std::vector<std::optional<double>> nozzle_condition_requests;
+    std::vector<std::string> candidates;
     std::string error;
 };
 struct DosResult {
@@ -15,13 +73,37 @@ struct DosResult {
     std::string encoding{"utf8"};
     std::string status;
     ThermodynamicDataProvenance thermodynamic_data;
+    struct AstraOverlayInfo { std::string species; double minimum_K{},maximum_K{}; bool active{}; };
+    std::optional<AstraOverlayInfo> astra_overlay;
     std::vector<std::string> warnings;
+    std::vector<std::string> excluded_species;
+    std::vector<std::pair<std::string,double>> fixed_species;
     std::vector<DosPoint> points;
+    std::shared_ptr<const SegmentExecution> segment_analysis;
+    std::string segment_analysis_json;
+    bool segment_analysis_automatic_range{};
+    struct NoSolInfo {
+        std::string model;
+        double minimum_K{};
+        std::vector<NoSolPhaseMapping> mappings;
+        std::vector<NoSolExtrapolation> extrapolations;
+        std::optional<NoSolCarbonModel> carbon_model;
+    };
+    std::optional<NoSolInfo> no_sol;
+    // Molar masses for condensed products, captured from the actual catalog.
+    std::map<std::string, std::optional<double>> condensed_molar_mass_kg;
 };
 DosResult execute_dos(const DosJob&, const DosOptions&, const std::vector<Species>&,
-                      const CommandSolvers& = {solve, solve_hp});
+                      const CommandSolvers& = {solve, solve_hp},
+                      std::shared_ptr<CancellationState> cancellation = {});
+// Builds one resolved input per DOS point. Coordinate units match normalized
+// DOS values: P MPa, V m3/kg, I/U kJ/kg, T K, N percentages, ALPHA dimensionless.
+// TP/TV and invalid points are retained with input_error; this does not solve.
+std::vector<SegmentPointInput> prepare_dos_segment_inputs(const DosJob&,const std::vector<Species>&, const CalculationBudget* budget = nullptr);
 std::string dos_json(const DosResult&);
 std::string dos_report(const DosResult&);
 std::string command_report(const CommandOutput&);
 std::string decode_dos(const std::string& bytes, const std::string& encoding);
+// Explicit report mode only: extracts one initial ASTRA input block.
+std::string extract_dos_report_input(const std::string& decoded);
 }

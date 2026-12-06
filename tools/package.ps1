@@ -1,0 +1,89 @@
+﻿$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+$build = Join-Path $root 'build'
+$stage = Join-Path $build ('.package-' + [guid]::NewGuid().ToString('N'))
+$archive = Join-Path $build 'Ethermo-Windows-x64.zip'
+
+& (Join-Path $PSScriptRoot 'build.cmd') (Join-Path $build 'portable') Release
+if ($LASTEXITCODE -ne 0) { throw "Build failed with exit code $LASTEXITCODE" }
+
+New-Item -ItemType Directory -Path $stage | Out-Null
+try {
+Copy-Item -LiteralPath (Join-Path $build 'portable/Release/ethermo.exe'), (Join-Path $build 'portable/Release/ethermo_gui.exe') -Destination $stage
+New-Item -ItemType Directory -Path (Join-Path $stage 'docs') | Out-Null
+Copy-Item -LiteralPath (Join-Path $root 'docs/user') -Destination (Join-Path $stage 'docs') -Recurse
+Copy-Item -LiteralPath (Join-Path $root 'docs/research') -Destination (Join-Path $stage 'docs') -Recurse
+New-Item -ItemType Directory -Path (Join-Path $stage 'data') | Out-Null
+# Keep data, source attribution and licenses available to readers of the
+# bundled documentation, without shipping developer-only extraction scripts.
+foreach ($name in @('atomic-mass-subset.inp', 'LICENSE-NASA.txt', 'NOTICE-NASA.txt',
+                    'PROVENANCE.md', 'thermo-subset.inp', 'transport-subset.inp',
+                    'transport-trans.inp')) {
+    Copy-Item -LiteralPath (Join-Path $root "data/$name") -Destination (Join-Path $stage 'data')
+}
+Copy-Item -LiteralPath (Join-Path $root 'data/LICENSE-NASA.txt'), (Join-Path $root 'data/NOTICE-NASA.txt') -Destination $stage
+# Adapt copied instructions to the archive layout; the developer guides remain unchanged.
+$userDocs = Join-Path $stage 'docs/user'
+foreach ($name in @('guide.md', 'dos-input.md', 'species-catalog.md')) {
+    $text = [IO.File]::ReadAllText((Join-Path $userDocs $name), [Text.Encoding]::UTF8)
+    if (-not $text.Contains('.\build\Release\ethermo.exe')) {
+        throw "Expected executable path not found in $name"
+    }
+}
+$dosPath = Join-Path $userDocs 'dos-input.md'
+$dos = [IO.File]::ReadAllText($dosPath, [Text.Encoding]::UTF8)
+$buildNote = 'Нужна предварительная [сборка](../../README.md#сборка); папка `build` создаётся при сборке.'
+$dosIntro = 'В PowerShell из корня проекта создайте ASCII-файл (он одновременно является корректным UTF-8) и выполните расчёт:'
+$catalogIntro = 'В PowerShell из корня проекта после сборки:'
+$developerCheck = 'Необязательная воспроизводимая проверка: `py -3.12 tests/nasa_expanded_cantera.py <путь к ethermo.exe>` при установленной Cantera 3.2.'
+$modelsText = [IO.File]::ReadAllText((Join-Path $userDocs 'data-and-models.md'), [Text.Encoding]::UTF8)
+if (-not $modelsText.Contains($developerCheck)) { throw 'Expected developer-only verification text not found' }
+$catalogText = [IO.File]::ReadAllText((Join-Path $userDocs 'species-catalog.md'), [Text.Encoding]::UTF8)
+if (-not $dos.Contains($dosIntro) -or -not $catalogText.Contains($catalogIntro)) {
+    throw 'Expected introductory text not found in packaged guides'
+}
+if (-not $dos.Contains($buildNote) -or -not $dos.Contains('build/dos-example.txt') -or
+    -not $dos.Contains('build\dos-example.txt')) {
+    throw 'Expected DOS example paths or build note not found'
+}
+foreach ($file in Get-ChildItem -LiteralPath $userDocs -Filter '*.md' -File) {
+    $text = [IO.File]::ReadAllText($file.FullName, [Text.Encoding]::UTF8)
+    $text = $text.Replace('.\build\Release\ethermo.exe', '.\ethermo.exe')
+    $text = $text.Replace('build/dos-', 'dos-').Replace('build\dos-', 'dos-')
+    $text = $text.Replace($buildNote, 'Для готового архива запустите команды из папки с `ethermo.exe`.')
+    $text = $text.Replace($dosIntro, 'В PowerShell из распакованной папки создайте ASCII-файл (он одновременно является корректным UTF-8) и выполните расчёт:')
+    $text = $text.Replace($catalogIntro, 'В PowerShell из распакованной папки:')
+    $text = $text.Replace($developerCheck, 'Сценарий воспроизводимой проверки находится в исходниках проекта; для работы программы он не требуется.')
+    if ($text.Contains('.\build\Release\ethermo.exe') -or $text.Contains('build/dos-') -or $text.Contains('build\dos-')) {
+        throw "Unadapted build path remains in $($file.Name)"
+    }
+    [IO.File]::WriteAllText($file.FullName, $text, [Text.UTF8Encoding]::new($false))
+}
+$version = (Get-Content -LiteralPath (Join-Path $root 'VERSION') -Raw).Trim()
+$startText = @"
+Ethermo $version — Windows x64
+
+1. Распакуйте весь архив в отдельную папку.
+2. Откройте эту папку и дважды нажмите ethermo_gui.exe.
+   Visual Studio, Python и другие средства разработки не нужны.
+3. Выберите вкладку «Равновесное состояние». В режиме «Формула и два условия»
+   оставьте H2O, P = 0.1 МПа, T = 3000 K и пустое поле «Продукты (пусто: авто)».
+   Нажмите «Рассчитать». Программа сама выберет доступные вещества и покажет отчёт.
+4. Руководство: docs\user\guide.md; описание DOS-ввода: docs\user\dos-input.md.
+   Эти файлы можно открыть в Блокноте. Состав и точность ограничены встроенной базой;
+   прочтите предупреждения в отчёте. Лицензия NASA: LICENSE-NASA.txt и NOTICE-NASA.txt.
+
+Для командной строки файл ethermo.exe находится рядом с ethermo_gui.exe.
+"@
+[IO.File]::WriteAllText((Join-Path $stage 'README.txt'), $startText, [Text.UTF8Encoding]::new($true))
+Compress-Archive -Path (Join-Path $stage '*') -DestinationPath $archive -Force
+Write-Host "Archive: $archive"
+} finally {
+  $resolvedBuild = (Resolve-Path -LiteralPath $build).Path
+  $resolvedStage = (Resolve-Path -LiteralPath $stage).Path
+  if ([IO.Path]::GetDirectoryName($resolvedStage) -ne $resolvedBuild -or
+      [IO.Path]::GetFileName($resolvedStage) -notmatch '^\.package-[0-9a-f]{32}$') {
+    throw "Unexpected temporary package path: $resolvedStage"
+  }
+  Remove-Item -LiteralPath $resolvedStage -Recurse -Force
+}

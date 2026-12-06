@@ -1,0 +1,15 @@
+#pragma once
+#include "ideal_equilibrium.hpp"
+
+namespace ethermo {
+// V is approximated by the ideal-gas volume; condensed volumes are unknown.
+// Finds P from Vgas(P)=V, with the same phase groups as solve_ideal_tp.
+struct IdealTVRequest {
+    double temperature_K{}, volume_m3{};
+    ElementVector element_moles{};
+    std::vector<std::string> gas_species;
+    std::vector<std::vector<std::string>> condensed_groups;
+    const CalculationBudget* budget{};
+};
+IdealTPResult solve_ideal_tv(const IdealTVRequest&, const std::vector<Species>&);
+}

@@ -22,7 +22,7 @@ struct RelaxPoint {
     bool reached{};
     double G_J{};
     std::vector<double> amounts;
-    std::array<double, 4> element_residuals_mol{};
+    ElementVector element_residuals_mol{};
 };
 struct RelaxDiagnostics {
     unsigned accepted_steps{}, rejected_steps{};
@@ -33,7 +33,7 @@ struct RelaxResult {
     bool complete{};
     double tau{}, target_tau{}, temperature_K{}, pressure_Pa{}, G_J{};
     std::vector<RelaxSpecies> species;
-    std::array<double, 4> element_residuals_mol{};
+    ElementVector element_residuals_mol{};
     RelaxDiagnostics diagnostics;
     std::vector<RelaxPoint> trajectory;
     std::vector<std::string> warnings;

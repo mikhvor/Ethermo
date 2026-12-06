@@ -4,7 +4,7 @@
 
 namespace ethermo {
 struct GridRequest {
-    std::array<double, 4> component_a_atom_mol{}, component_b_atom_mol{};
+    ElementVector component_a_atom_mol{}, component_b_atom_mol{};
     double pressure_Pa{};
     std::vector<std::string> candidates;
     double x_start{}, x_end{}, t_start_K{}, t_end_K{};

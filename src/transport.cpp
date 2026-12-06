@@ -103,6 +103,7 @@ TransportResult calculate_transport(double temperature, const std::vector<Amount
         const auto& info = find_species(species, amount.name);
         if (info.condensed != amount.condensed) throw std::runtime_error("Transport species phase mismatch: " + amount.name);
         if (amount.moles == 0) continue;
+        if (info.charge != 0) throw std::runtime_error("Transport for charged species is not supported: " + amount.name);
         if (amount.condensed) { condensed = true; continue; }
         double& sum = gas[amount.name];
         sum += amount.moles;

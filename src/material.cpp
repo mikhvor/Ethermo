@@ -1,5 +1,6 @@
 #include "thermo.hpp"
 #include "material.hpp"
+#include <algorithm>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -7,8 +8,7 @@
 
 namespace ethermo {
 namespace {
-struct Material { const char* name; std::array<double,4> atoms; double h; bool has_h; };
-constexpr double C=12.0107, H=1.00794, O=15.9994, N=14.0067;
+struct Material { const char* name; ElementVector atoms; double h; bool has_h; };
 const Material materials[] = {
     {"RG-1",{12.3,23.9,0,0},-1810,true}, {"T-1",{7.21,13.29,0,0},-1958.1,true},
     {"RP-1",{11.7,22.8,0,0},-1750,true}, {"SINTIN",{10,16,0,0},980,true},
@@ -23,10 +23,13 @@ const Material& lookup(const std::string& n) {
     throw std::runtime_error("Unknown mass component: " + n);
 }
 void add(MassResult& out,const Material& m,double kg,bool use) {
-    constexpr double mass[4]={C,H,O,N};
-    double molar=0; for (int i=0;i<4;i++) molar+=m.atoms[i]*mass[i];
+    double molar=0; for (size_t i=0;i<element_count;i++) if(m.atoms[i]!=0) {
+        const auto mass=atomic_mass_g_mol(i);
+        if(!mass) throw std::runtime_error("Atomic mass unavailable for " + std::string(element_symbols[i]));
+        molar+=m.atoms[i]*(*mass);
+    }
     double mol=kg*1000/molar;
-    for (int i=0;i<4;i++) { out.element_moles[i]+=mol*m.atoms[i]; if(!std::isfinite(out.element_moles[i])) throw std::runtime_error("Mass balance overflow"); }
+    for (size_t i=0;i<element_count;i++) { out.element_moles[i]+=mol*m.atoms[i]; if(!std::isfinite(out.element_moles[i])) throw std::runtime_error("Mass balance overflow"); }
     if(use) { if(!m.has_h) throw std::runtime_error("User enthalpy unavailable for " + std::string(m.name)); out.enthalpy_J+=kg*m.h*1000; if(!std::isfinite(out.enthalpy_J)) throw std::runtime_error("Enthalpy overflow"); }
 }
 }
@@ -71,7 +74,10 @@ MassResult mass_input(const std::vector<MassInput>& masses,bool use,bool acid) {
         info.component=item.component; info.phase="unknown";
         info.source="User-supplied effective composition or stoichiometric formula; unverified";
         info.mass_kg=item.kg; info.mixture=mixture; info.user_enthalpy_used=use;
-        if(!mixture) info.elemental_formula=lookup(item.component).atoms;
+        if(!mixture) {
+            const auto& formula=lookup(item.component).atoms;
+            std::copy(formula.begin(),formula.end(),info.elemental_formula.begin());
+        }
         out.components.push_back(info);
         if(item.component=="HNO3") has_hno3=true;
         if(item.component=="N2O4") has_n2o4=true;

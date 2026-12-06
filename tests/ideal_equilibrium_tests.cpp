@@ -1,0 +1,62 @@
+#include "ideal_equilibrium.hpp"
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+using namespace ethermo;
+void check(bool v,const char* m){if(!v)throw std::runtime_error(m);}
+void gas_phase_size_tests(){
+ std::vector<Species> catalog;IdealTPRequest req;req.temperature_K=1000;req.pressure_Pa=100000;req.element_moles={1,0,0,0};
+ for(int i=0;i<513;++i){const auto name="many_gas_"+std::to_string(i);catalog.push_back({name,{1,0,0,0},false,{},true,0,""});req.gas_species.push_back(name);}
+ for(size_t count:{100u,101u,141u,512u}) {auto q=req;q.gas_species.resize(count);const auto r=solve_ideal_tp(q,catalog).result;
+  check(r.amounts.size()==count && r.max_kkt_residual<1e-8 && std::abs(r.element_residuals_mol[0])<1e-9,"many gas balance/KKT");
+  for(const auto& a:r.amounts)check(a.moles>0 && std::abs(a.moles-1.0/count)<1e-9,"many gas species amount");}
+ bool rejected=false;try{(void)solve_ideal_tp(req,catalog);}catch(const std::invalid_argument&){rejected=true;}check(rejected,"513 gas species accepted");
+ auto condensed=req;condensed.gas_species.resize(1);condensed.condensed_groups={std::vector<std::string>(101,"ignored")};rejected=false;
+ try{(void)solve_ideal_tp(condensed,catalog);}catch(const std::invalid_argument&){rejected=true;}check(rejected,"101 condensed species accepted");
+ auto phases=condensed;phases.condensed_groups=std::vector<std::vector<std::string>>(200,{"ignored"});rejected=false;
+ try{(void)solve_ideal_tp(phases,catalog);}catch(const std::invalid_argument&){rejected=true;}check(rejected,"201 total phases accepted");
+ auto large=req;large.gas_species.resize(512);size_t calls=0;const auto start=CalculationBudget::Clock::now();
+ CalculationBudget deadline(start+std::chrono::seconds(1),[&]{return ++calls>100?start+std::chrono::seconds(2):start;});large.budget=&deadline;rejected=false;
+ try{(void)solve_ideal_tp(large,catalog);}catch(const CalculationCancelled& e){rejected=e.reason()==CalculationCancelled::Reason::deadline;}check(rejected && calls>100,"large gas deadline ignored");
+}
+int main(){try{
+ gas_phase_size_tests();
+ std::vector<Species> d{{"Cgas",{1,0,0,0},false,{},true,5,""},{"Ngas",{0,0,0,1},false,{},true,0,""},{"Csolid",{1,0,0,0},true,{},true,0,""},{"Nsolid",{0,0,0,1},true,{},true,2,""}};
+ IdealTPRequest q;q.temperature_K=1000;q.pressure_Pa=100000;q.element_moles={1,0,0,1};q.gas_species={"Cgas","Ngas"};q.condensed_groups={{"Csolid","Nsolid"}};
+ auto r=solve_ideal_tp(q,d);check(r.result.amounts.size()==4 && r.phase_indices==std::vector<size_t>({0,0,1,1}),"phase identities");
+ for(auto x:r.result.element_residuals_mol)check(std::abs(x)<1e-8,"balance");
+ check(r.result.amounts[2].moles>0 && r.result.amounts[3].moles>0,"solution missing");
+ check(r.result.max_kkt_residual<1e-8,"KKT");
+ auto gas_only=q;gas_only.condensed_groups.clear();const auto pure_gas=solve_ideal_tp(gas_only,d);
+ check(std::abs(pure_gas.result.properties.entropy_J_per_K-(-5+2*std::log(2.0))*gas_constant)<1e-8,"gas mixing entropy");
+ // Avoid premature underflow in n/P when the final volume is representable.
+ IdealTPRequest extreme;extreme.temperature_K=1e200;extreme.pressure_Pa=1e308;extreme.element_moles={1e-100,0,0,0};extreme.gas_species={"Cgas"};
+ const auto scaled=solve_ideal_tp(extreme,d);
+ check(std::abs(scaled.result.properties.ideal_gas_volume_m3/(gas_constant*1e-208)-1)<1e-12,"gas volume intermediate underflow");
+ extreme.temperature_K=1e-300;bool volume_rejected=false;try{(void)solve_ideal_tp(extreme,d);}catch(const TPNumericalError&){volume_rejected=true;}
+ check(volume_rejected,"unrepresentable positive gas volume accepted");
+ auto liquid_only=q;liquid_only.gas_species.clear();const auto pure_liquid=solve_ideal_tp(liquid_only,d);
+ check(std::abs(pure_liquid.result.properties.entropy_J_per_K-(-2+2*std::log(2.0))*gas_constant)<1e-8,"solution mixing entropy");
+ // Two independent solutions compete with an additional pure phase.
+ auto multiple=d;multiple.push_back({"CsolidB",{1,0,0,0},true,{},true,1,""});
+ multiple.push_back({"NsolidB",{0,0,0,1},true,{},true,-.2,""});
+ multiple.push_back({"Cpure",{1,0,0,0},true,{},true,-.4,""});
+ auto two=q;two.condensed_groups={{"Csolid","Nsolid"},{"CsolidB","NsolidB"},{"Cpure"}};
+ const auto mix=solve_ideal_tp(two,multiple);
+ check(mix.phase_indices==std::vector<size_t>({0,0,1,1,2,2,3}),"multiple solution identities");
+ check(std::abs(mix.result.amounts[4].moles-.32731082)<1e-7 && std::abs(mix.result.amounts[5].moles-1)<1e-8 && std::abs(mix.result.amounts[6].moles-.67268918)<1e-7,"two-solution comparison");
+ auto p=nasa_properties(d[2],1000);(void)p;
+ auto duplicate=q;duplicate.condensed_groups.push_back({"Csolid"});bool rejected=false;try{(void)solve_ideal_tp(duplicate,d);}catch(const std::invalid_argument&){rejected=true;}check(rejected,"duplicate identity");
+ // One hundred competing phases must not require enumeration of all subsets.
+ std::vector<Species> many;IdealTPRequest large;large.temperature_K=1000;large.pressure_Pa=100000;large.element_moles={1,0,0,0};
+ for(int i=0;i<100;++i){auto name="P"+std::to_string(i);many.push_back({name,{1,0,0,0},true,{},true,100.0-i,""});large.condensed_groups.push_back({name});}
+ auto best=solve_ideal_tp(large,many);check(best.result.amounts.size()==100 && best.result.amounts.back().moles>0.999999,"100 phase search");
+ check(best.result.properties.ideal_gas_volume_m3==0,"fully condensed volume");
+ // Equal phases do not have a unique amount distribution.
+ many[98].synthetic_g_rt=many[99].synthetic_g_rt;
+ rejected=false;try{(void)solve_ideal_tp(large,many);}catch(const std::runtime_error&){rejected=true;}check(rejected,"degenerate phase accepted");
+ CalculationBudget stop;stop.cancel();q.budget=&stop;rejected=false;try{(void)solve_ideal_tp(q,d);}catch(const CalculationCancelled&){rejected=true;}check(rejected,"cancel");
+ size_t calls=0;const auto start=CalculationBudget::Clock::now();CalculationBudget deadline(start+std::chrono::seconds(1),[&]{return ++calls>20?start+std::chrono::seconds(2):start;});q.budget=&deadline;
+ rejected=false;try{(void)solve_ideal_tp(q,d);}catch(const CalculationCancelled& e){rejected=e.reason()==CalculationCancelled::Reason::deadline;}check(rejected && calls>20,"deadline checkpoint");
+ std::cout<<"ideal equilibrium tests passed\n";return 0;
+ }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

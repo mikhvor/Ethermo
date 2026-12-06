@@ -1,0 +1,162 @@
+#include "dos_parser.hpp"
+#include "dos_report.hpp"
+#include <cmath>
+#include <iostream>
+#include <limits>
+#include <stdexcept>
+#include <string>
+using namespace ethermo;
+void check(bool x,const char* msg){if(!x)throw std::runtime_error(msg);}
+void reject(const std::string& s){try{(void)parse_dos(s);}catch(const std::runtime_error& e){check(std::string(e.what()).find("line ")!=std::string::npos,"error position missing");return;}throw std::runtime_error("invalid mode accepted: "+s);}
+int main(){try{
+ const std::string spaced="<No ion>P=. 2,T=2000,P A=.1,(100%N 2);";
+ const auto spaced_job=parse_dos(spaced);
+ check(spaced_job.source==spaced && !spaced_job.ionized && spaced_job.pressure_MPa==.2 && spaced_job.nozzle_exit_pressures_MPa[0]==.1 && spaced_job.components[0].formula=="N2","spaced DOS tokens");
+ const auto numeric_spaces=parse_dos("<Noion>P=+ . 2,T=2 0 0 0,PA=1 e - 1,(100%N2);");
+ check(numeric_spaces.pressure_MPa==.2 && numeric_spaces.temperature_K==2000 && numeric_spaces.nozzle_exit_pressures_MPa[0]==.1,"spaced numbers");
+ auto metadata_spaces=parse_dos("<Noion>VAR=hello world,DATA=2020 10 01,P=.2,T=2000,(100%N2);");
+ check(metadata_spaces.source.find("hello world")!=std::string::npos,"metadata source changed");
+ bool spaced_error=false;try{(void)parse_dos("<No ion>\nP=.  X,T=2000,(100%N2);");}catch(const std::runtime_error& e){spaced_error=std::string(e.what()).find("line 2, column 6:")!=std::string::npos;}
+ check(spaced_error,"spaced input error location");
+ auto spaced_directives=parse_dos("<Pr 0<10-20<Noion>P=.2,T=2000,(100%N2);");
+ bool pr0_warning=false, diagnostic_warning=false;
+ for(const auto& warning:spaced_directives.warnings){pr0_warning|=warning.find("Pr0")!=std::string::npos;diagnostic_warning|=warning.find("итерац")!=std::string::npos;}
+ check(pr0_warning && diagnostic_warning && !spaced_directives.ionized,"spaced PR0 and iteration range");
+ reject("<1 0-20>P=.2,T=2000,(100%N2);");
+ auto n=parse_dos("<Noion>PA=.08,.05,P=.1,T=1000,[N]=2;");
+ auto frozen=parse_dos("<Noion<Frex>P=.2,T=2000,PA=.1,.05,(100%N2);");
+ check(frozen.frozen_nozzle && frozen.nozzle_conditions_MPa.size()==2 && *frozen.nozzle_conditions_MPa[1]==.05,"Frex PA parse");
+ auto frozen_technical=parse_dos("<Noion<InTE<Frex>P=10,T=2000,PA=2,1,(100%N2);");
+ check(frozen_technical.frozen_nozzle && std::abs(*frozen_technical.nozzle_conditions_MPa[0]-.196133)<1e-12,"Frex technical pressure");
+ const std::string tfr_source="<Noion<Frex>P=.2,T=3500,PA=.05,.15,Tfr=3300,(50%H2),(50%O2);";
+ const auto tfr=parse_dos(tfr_source);
+ check(tfr.source==tfr_source && tfr.freeze_temperature_K && *tfr.freeze_temperature_K==3300 && tfr.nozzle_conditions_MPa.size()==2,"Frex Tfr and source");
+ const auto tfr_te=parse_dos("<InTE<Frex>P=10,T=3500,Tfr=3300,PA=1,(100%N2);");
+ check(tfr_te.freeze_temperature_K && *tfr_te.freeze_temperature_K==3300,"Tfr remains Kelvin in technical units");
+ const auto tfr_above=parse_dos("<Frex>P=1,T=1000,PA=.1,Tfr=2000,[N]=2;");
+ check(tfr_above.freeze_temperature_K && *tfr_above.freeze_temperature_K==2000,"Tfr above chamber reaches solver");
+ const auto tfr_repeat=parse_dos("<Frex>P=1,T=1000,PA=.1,Tfr=600,Tfr=700,[N]=2;");
+ bool repeat_warning=false;for(const auto& warning:tfr_repeat.warnings)repeat_warning|=warning.find("Tfr")!=std::string::npos;
+ check(tfr_repeat.freeze_temperature_K && *tfr_repeat.freeze_temperature_K==700 && repeat_warning,"last Tfr wins with warning");
+ const auto ignored_tfr=parse_dos("P=1,T=1000,Tfr=800,[N]=2;");
+ bool ignored_warning=false;for(const auto& warning:ignored_tfr.warnings)ignored_warning|=warning.find("Tfr")!=std::string::npos;
+ check(!ignored_tfr.frozen_nozzle && ignored_tfr.freeze_temperature_K && *ignored_tfr.freeze_temperature_K==800 && ignored_warning,"Tfr without Frex retained with warning");
+ for(const auto* source:{"<Frex>P=1,T=1000,PA=KP,.1,Tfr=0,[N]=2;","<Frex>P=1,T=1000,FOTH=2,Tfr=0,[N]=2;","<Frex>P=1,T=1000,DOTH=2,Tfr=0,[N]=2;"}) {
+  const auto zero=parse_dos(source);check(zero.freeze_temperature_K && *zero.freeze_temperature_K==0,"zero Tfr preserves Frex mode");
+ }
+ for(const auto* source:{"<Frex>P=1,T=1000,PA=.1,Tfr=-1,[N]=2;","P=1,T=1000,Tfr=1e999,[N]=2;",
+  "<Frex<Shock>P=1,I=1,V=1,WS=2,Tfr=800,[N]=2;","<Frex>P=1,T=1000,PA=KP,Tfr=800,FIX=N2-.1,[N]=2;",
+  "<Frex>P=1,T=1000,FOTH=2,Tfr=800,MX1=k*Na,[Na]=1;","<Frex>P=1,T=1000,PA=KP,Tfr=800,FOTH=2,[N]=2;"})reject(source);
+ const auto tfr_kp=parse_dos("<Noion<Frex>P=.2,T=3500,Tfr=3400,PA=.05,KP,.15,KP,(50%H2),(50%O2);");
+ check(tfr_kp.freeze_temperature_K && *tfr_kp.freeze_temperature_K==3400 && tfr_kp.nozzle_conditions_MPa.size()==4 &&
+       *tfr_kp.nozzle_conditions_MPa[0]==.05 && !tfr_kp.nozzle_conditions_MPa[1] && *tfr_kp.nozzle_conditions_MPa[2]==.15 &&
+       !tfr_kp.nozzle_conditions_MPa[3],"Tfr KP input order");
+ const auto tfr_kp_above=parse_dos("<Noion<Frex>P=.2,T=3500,Tfr=3500.1,PA=KP,.05,(50%H2),(50%O2);");
+ check(tfr_kp_above.freeze_temperature_K && *tfr_kp_above.freeze_temperature_K==3500.1 &&
+       !tfr_kp_above.nozzle_conditions_MPa[0],"Tfr above chamber with KP reaches solver");
+ const auto tfr_area=parse_dos("<Frex>P=1,T=1000,Tfr=800,FOTH=2,KP,4,[N]=2;");
+ check(tfr_area.freeze_temperature_K && *tfr_area.freeze_temperature_K==800 && tfr_area.nozzle_ratio_kind==DosNozzleRatioKind::area &&
+       tfr_area.nozzle_ratio_conditions.size()==3 && *tfr_area.nozzle_ratio_conditions[0]==2 && !tfr_area.nozzle_ratio_conditions[1] &&
+       *tfr_area.nozzle_ratio_conditions[2]==4,"Tfr FOTH input order");
+ const auto tfr_diameter=parse_dos("<InTE<Frex>P=10,T=3500,DOTH=KP,2,Tfr=3400,(100%N2);");
+ check(tfr_diameter.freeze_temperature_K && *tfr_diameter.freeze_temperature_K==3400 && tfr_diameter.nozzle_ratio_kind==DosNozzleRatioKind::diameter &&
+       tfr_diameter.nozzle_ratio_conditions.size()==2 && !tfr_diameter.nozzle_ratio_conditions[0] && *tfr_diameter.nozzle_ratio_conditions[1]==2,
+       "Tfr DOTH technical units");
+ const auto tfr_fuel=parse_dos("<Noion<Frex>P=.2,T=3500,Tfr=3400,PA=KP,.05,FUEL=(H2),OX=(O2),ALPHA=1,2;");
+ check(tfr_fuel.axis=="ALPHA" && tfr_fuel.fuel_points.size()==2 && tfr_fuel.freeze_temperature_K && *tfr_fuel.freeze_temperature_K==3400,
+       "Tfr critical fuel series");
+ auto frozen_kp=parse_dos("<Frex>P=1,T=1000,PA=.1,KP,.2,[N]=2;");
+ check(frozen_kp.frozen_nozzle && frozen_kp.nozzle_conditions_MPa.size()==3 && *frozen_kp.nozzle_conditions_MPa[0]==.1 && !frozen_kp.nozzle_conditions_MPa[1] && *frozen_kp.nozzle_conditions_MPa[2]==.2,"Frex PA KP mixed order");
+ auto frozen_kp_first=parse_dos("<Frex>P=1,T=1000,PA=KP,.1,[N]=2;");
+ check(frozen_kp_first.frozen_nozzle && !frozen_kp_first.nozzle_conditions_MPa[0] && *frozen_kp_first.nozzle_conditions_MPa[1]==.1,"Frex KP first");
+ auto frozen_area=parse_dos("<Frex>P=1,T=1000,FOTH=2,KP,4,[N]=2;");
+ check(frozen_area.frozen_nozzle && frozen_area.nozzle_ratio_kind==DosNozzleRatioKind::area && *frozen_area.nozzle_ratio_conditions[0]==2 && !frozen_area.nozzle_ratio_conditions[1] && *frozen_area.nozzle_ratio_conditions[2]==4,"Frex FOTH order");
+ auto frozen_diameter=parse_dos("<InTE<Frex>P=10,T=1000,DOTH=KP,2,[N]=2;");
+ check(frozen_diameter.frozen_nozzle && frozen_diameter.nozzle_ratio_kind==DosNozzleRatioKind::diameter && !frozen_diameter.nozzle_ratio_conditions[0] && *frozen_diameter.nozzle_ratio_conditions[1]==2,"Frex DOTH technical units");
+ auto frozen_fuel=parse_dos("<Noion<Frex>P=.2,T=2000,PA=KP,.1,FUEL=(H2),OX=(O2),ALPHA=1,2;");
+ check(frozen_fuel.frozen_nozzle && frozen_fuel.axis=="ALPHA" && frozen_fuel.fuel_points.size()==2 && !frozen_fuel.nozzle_conditions_MPa[0],"Frex fuel ALPHA series");
+ for(const auto* x:{"<Frex>P=1,T=1000,[N]=2;","<Frex<Shock>P=1,I=1,V=1,PS=2,[N]=2;","<Frex>P=1,T=1000,PA=KP,.1,FOTH=2,[N]=2;","<Frex>P=1,T=1000,FOTH=.9,[N]=2;","<Frex>P=1,T=1000,DOTH=1,2,3,4,5,6,7,[N]=2;","<Frex>P=1,T=1000,PA=KP,FIX=N2-.1,[N]=2;"})reject(x);
+ auto fuel_nozzle=parse_dos("<Noion>P=.2,T=2000,PA=KP,.1,FUEL=(H2),OX=(O2),ALPHA=1,2;");
+ check(fuel_nozzle.axis=="ALPHA" && fuel_nozzle.fuel_points.size()==2 && fuel_nozzle.nozzle_conditions_MPa.size()==2,"fuel nozzle parse");
+ reject("<Noion<Shock>P=.1,I=0,V=1,WS=1,FUEL=(H2),OX=(O2),ALPHA=1;");
+ reject("<Noion<Step>P=.2,T=2000,10,2100,PA=.1,FUEL=(H2),OX=(O2),ALPHA=1,2;");
+ check(!n.shock && n.nozzle_exit_pressures_MPa.size()==2 && n.nozzle_exit_pressures_MPa[1]==.05 && n.axis.empty(),"PA parse");
+ check(n.nozzle_conditions_MPa.size()==2 && *n.nozzle_conditions_MPa[0]==.08 && *n.nozzle_conditions_MPa[1]==.05,"numeric PA order");
+ auto kp=parse_dos("<Noion>PA=kP,.03,KP,P=.1,T=1000,[N]=2;");
+ check(kp.nozzle_conditions_MPa.size()==3 && !kp.nozzle_conditions_MPa[0] && *kp.nozzle_conditions_MPa[1]==.03 && !kp.nozzle_conditions_MPa[2] && kp.nozzle_exit_pressures_MPa.size()==1,"KP and numeric order");
+ auto kp_exact=parse_dos("P=1,T=1000,PA=KP,.1,KP,[N]=2;");
+ check(kp_exact.nozzle_conditions_MPa.size()==3 && !kp_exact.nozzle_conditions_MPa[0] && *kp_exact.nozzle_conditions_MPa[1]==.1 && !kp_exact.nozzle_conditions_MPa[2],"KP .1 KP order");
+ auto reversed=parse_dos("P=.1,T=1000,PA=.03,KP,[N]=2;");
+ check(reversed.nozzle_conditions_MPa.size()==2 && *reversed.nozzle_conditions_MPa[0]==.03 && !reversed.nozzle_conditions_MPa[1],"KP reverse order");
+ auto single=parse_dos("P=.1,T=1000,PA=KP,[N]=2;");
+ check(single.nozzle_conditions_MPa.size()==1 && !single.nozzle_conditions_MPa[0] && single.nozzle_exit_pressures_MPa.empty(),"KP only");
+ auto nt=parse_dos("<InTE<Noion>I=10,[N]=2,PA=1,2,P=10;");
+ check(nt.hp && std::abs(nt.enthalpy_kJ_kg-41.84)<1e-10 && std::abs(nt.nozzle_exit_pressures_MPa[1]-.196133)<1e-12,"PA technical units");
+ auto kte=parse_dos("<InTE<Noion>P=10,T=1000,PA=KP,2,[N]=2;");
+ check(kte.nozzle_conditions_MPa.size()==2 && !kte.nozzle_conditions_MPa[0] && std::abs(*kte.nozzle_conditions_MPa[1]-.196133)<1e-12,"KP technical units");
+ auto area=parse_dos("P=1,T=1000,FOTH=KP,2,1,KP,[N]=2;");
+ check(area.nozzle_ratio_kind==DosNozzleRatioKind::area && area.nozzle_ratio_conditions.size()==4 && !area.nozzle_ratio_conditions[0] && *area.nozzle_ratio_conditions[1]==2 && *area.nozzle_ratio_conditions[2]==1 && !area.nozzle_ratio_conditions[3] && area.nozzle_conditions_MPa.empty(),"FOTH order and kind");
+ auto diameter=parse_dos("<InTE>P=10,T=1000,DOTH=1.5,KP,[N]=2;");
+ check(diameter.nozzle_ratio_kind==DosNozzleRatioKind::diameter && diameter.nozzle_ratio_conditions.size()==2 && *diameter.nozzle_ratio_conditions[0]==1.5 && !diameter.nozzle_ratio_conditions[1],"DOTH dimensionless in technical units");
+ for(const auto* x:{"P=1,T=1000,FOTH=.99,[N]=2;","P=1,T=1000,DOTH=0,[N]=2;","P=1,T=1000,FOTH=1e999,[N]=2;","P=1,T=1000,FOTH=2,PA=.1,[N]=2;","P=1,T=1000,PA=.1,DOTH=2,[N]=2;","P=1,T=1000,FOTH=2,DOTH=2,[N]=2;","P=1,T=1000,FOTH=2,FOTH=3,[N]=2;","P=1,T=1000,FOTH=1,2,3,4,5,6,7,[N]=2;","<Shock>P=1,I=1,V=1,WS=2,DOTH=2,[N]=2;","<Step>P=1,T=1000,1,1000,FOTH=2,[N]=2;","P=1,T=1000,FOTH=2,FIX=N2-.1,[N]=2;","V=1,T=1000,DOTH=2,[N]=2;"})reject(x);
+ auto s=parse_dos("<Shock<Noion>V=.085,PS=50,[N]=2,I=.1,P=.01;");
+ check(s.shock && s.shock_final_pressure_MPa && *s.shock_final_pressure_MPa==50 && s.hp && s.volume_m3_kg==.085 && s.axis.empty(),"shock parse");
+ auto st=parse_dos("<InTE<Shock>I=1,P=2,V=.1,PS=4,(100%N2);");
+ check(st.shock && std::abs(st.pressure_MPa-.196133)<1e-12 && std::abs(*st.shock_final_pressure_MPa-.392266)<1e-12 && std::abs(st.enthalpy_kJ_kg-4.184)<1e-12,"shock technical units");
+ auto sw=parse_dos("<Shock<Noion>WS=1500,V=.085,[N]=2,I=.1,P=.01;");
+ check(sw.shock && sw.shock_velocity_m_s && *sw.shock_velocity_m_s==1500 && !sw.shock_final_pressure_MPa && sw.hp && sw.axis.empty(),"shock WS parse");
+ auto swt=parse_dos("<InTE<Shock>I=1,P=2,V=.1,WS=1500,(100%N2);");
+ check(swt.shock && swt.shock_velocity_m_s && *swt.shock_velocity_m_s==1500 && std::abs(swt.enthalpy_kJ_kg-4.184)<1e-12 && std::abs(swt.pressure_MPa-.196133)<1e-12,"shock WS technical units");
+ for(const auto* x:{"<Shock>P=1,I=0,V=1,WS=0,[N]=2;","<Shock>P=1,I=0,V=1,WS=-1,[N]=2;","<Shock>P=1,I=0,V=1,WS=1e999,[N]=2;","<Shock>P=1,I=0,V=1,WS=2,WS=3,[N]=2;","<Shock>P=1,I=0,V=0,WS=2,[N]=2;","P=1,T=1000,WS=2,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,WS=3,[N]=2;","<Shock>P=1,I=0,V=1,WS=3,PA=.1,[N]=2;","<Shock>P=1,2,I=0,V=1,WS=3,[N]=2;"})reject(x);
+ for(const auto* x:{"<Shock>P=1,I=0,V=1,[N]=2;","<Shock>P=1,I=0,V=1,PS=.9,[N]=2;","<Shock>P=1,I=0,V=0,PS=2,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,WS=3,[N]=2;","P=1,T=1000,PS=2,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,PA=.1,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,PS=3,[N]=2;","<Shock>P=1,2,I=0,V=1,PS=3,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,(100%N2[1]);","P=1,T=1000,PA=KPjunk,[N]=2;","P=1,T=1000,PA=KP,,[N]=2;","P=1,T=1000,PA=KP,.1,KP,.2,KP,.3,KP,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,PA=KP,[N]=2;","P=1,T=1000,PA=KP,FIX=N2-.1,[N]=2;","<Step>P=1,T=1000,1,1000,PA=KP,[N]=2;","P=1,T=1000,PA=1,[N]=2;","P=1,T=1000,PA=0,[N]=2;","P=1,T=1000,PA=.1,.2,.3,.4,.5,.6,.7,[N]=2;","P=1,T=1000,PA=.1,PA=.2,[N]=2;","<Step>P=1,T=1000,1,1000,PA=.1,[N]=2;","P=1,T=1000,PA=.1,MX1=k*Na,[Na]=1;","P=1,T=1000,PA=.1,FIX=N2-.1,[N]=2;","P=1,T=900,1000,PA=.1,(N1%N2),N1=100,90;","<Shock>P=1,I=0,V=1,WS=2,(N1%N2),N1=100;"})reject(x);
+ const auto n_nozzle=parse_dos("P=1,T=1000,PA=.1,(N1%N2),N1=100;");
+ check(n_nozzle.composition_points.size()==1 && n_nozzle.nozzle_conditions_MPa.size()==1,"single N nozzle parse");
+ const auto n_nozzle_series=parse_dos("P=1,T=1000,PA=.1,(N1%N2),N1=100,90;");
+ check(n_nozzle_series.composition_points.size()==2 && n_nozzle_series.nozzle_conditions_MPa.size()==1,"N nozzle series parse");
+ check(parse_dos("<NoSol>P=1,T=1000,PA=.1,[N]=2;").no_sol,"NoSol nozzle parse");
+ reject("<NoSol<Shock>P=1,I=0,V=1,WS=2,[N]=2;");
+ auto old=parse_dos("<Noion>P=.1,T=1000,[N]=2;");check(!old.shock && old.nozzle_exit_pressures_MPa.empty() && !old.shock_final_pressure_MPa && !old.shock_velocity_m_s,"ordinary changed");
+ auto conflict=parse_dos("<Noion>P=.2,T=2000,PA=KP,[N]=2;");
+ conflict.nozzle_exit_pressures_MPa.push_back(.1);bool conflict_rejected=false;
+ try{(void)execute_dos(conflict,{},nasa_species());}catch(const std::runtime_error& e){conflict_rejected=std::string(e.what()).find("несогласованные условия")!=std::string::npos;}
+ check(conflict_rejected,"conflicting direct nozzle representations accepted");
+ for(const auto& source:{"<Noion>P=.2,T=2000,[N]=2;","<Noion<Shock>P=.1,I=1,V=.1,WS=100,[N]=2;"}) {
+  auto invalid=parse_dos(source);invalid.frozen_nozzle=true;bool rejected=false;
+  try{(void)execute_dos(invalid,{},nasa_species());}catch(const std::runtime_error&){rejected=true;}
+  check(rejected,"direct API accepted invalid Frex combination");
+ }
+ auto malformed_fuel=fuel_nozzle;malformed_fuel.values[0]=42;bool malformed_fuel_rejected=false;
+ try{(void)execute_dos(malformed_fuel,{},nasa_species());}catch(const std::runtime_error&){malformed_fuel_rejected=true;}
+ check(malformed_fuel_rejected,"mismatched direct nozzle fuel points accepted");
+ auto crossed_fuel=fuel_nozzle;crossed_fuel.fuel_points[0].elements=crossed_fuel.fuel_points[1].elements;
+ bool crossed_rejected=false;try{(void)execute_dos(crossed_fuel,{},nasa_species());}catch(const std::runtime_error&){crossed_rejected=true;}
+ check(crossed_rejected,"direct nozzle accepted composition from another ALPHA");
+ auto bad_energy=parse_dos("<Noion>P=.2,I=0,PA=.1,FUEL=(H2[-2000]),OX=(O2[1000]),ALPHA=1,2;");
+ bad_energy.fuel_points[0].enthalpy_kJ_kg=bad_energy.fuel_points[1].enthalpy_kJ_kg;
+ bool bad_energy_rejected=false;try{(void)execute_dos(bad_energy,{},nasa_species());}catch(const std::runtime_error&){bad_energy_rejected=true;}
+ check(bad_energy_rejected,"direct nozzle accepted enthalpy from another ALPHA");
+ auto invalid_kind=parse_dos("<Noion>P=.2,T=2000,FOTH=2,[N]=2;");
+ invalid_kind.nozzle_ratio_kind=static_cast<DosNozzleRatioKind>(999);bool invalid_kind_rejected=false;
+ try{(void)execute_dos(invalid_kind,{},nasa_species());}catch(const std::runtime_error&){invalid_kind_rejected=true;}
+ check(invalid_kind_rejected,"invalid direct nozzle ratio kind accepted");
+ for(const double invalid:{-1.,std::numeric_limits<double>::quiet_NaN(),std::numeric_limits<double>::infinity()}) {
+  auto job=parse_dos("<Noion<Frex>P=.2,T=2000,PA=.1,[N]=2;");job.freeze_temperature_K=invalid;bool rejected=false;
+  try{(void)execute_dos(job,{},nasa_species());}catch(const std::runtime_error&){rejected=true;}
+  check(rejected,"invalid direct Tfr accepted");
+ }
+ auto unsupported_tfr=parse_dos("<Noion>P=.2,T=2000,[N]=2;");
+ unsupported_tfr.frozen_nozzle=true;unsupported_tfr.freeze_temperature_K=1500;bool unsupported_tfr_rejected=false;
+ try{(void)execute_dos(unsupported_tfr,{},nasa_species());}catch(const std::runtime_error&){unsupported_tfr_rejected=true;}
+ check(unsupported_tfr_rejected,"direct API accepted Frex Tfr without nozzle");
+ auto stray=parse_dos("<Noion>P=.2,T=2000,[N]=2;");stray.shock_final_pressure_MPa=.3;
+ bool stray_rejected=false;try{(void)execute_dos(stray,{},nasa_species());}catch(const std::runtime_error& e){stray_rejected=std::string(e.what()).find("PS требует")!=std::string::npos;}
+ check(stray_rejected,"direct nozzle API ignored shock pressure without Shock");
+ auto invalid_ws=parse_dos("<Noion<Shock>P=.1,I=1,V=.1,WS=100,[N]=2;");
+ invalid_ws.shock_velocity_m_s=std::numeric_limits<double>::quiet_NaN();bool nan_rejected=false;
+ try{(void)execute_dos(invalid_ws,{},nasa_species());}catch(const std::runtime_error&){nan_rejected=true;}
+ check(nan_rejected,"direct shock API accepted NaN WS");
+ auto legacy=parse_dos("<Noion>P=.2,T=2000,PA=.1,[N]=2;");legacy.nozzle_conditions_MPa.clear();
+ DosOptions options;options.candidates={"N2"};options.t_min=1000;options.t_max=2200;
+ check(execute_dos(legacy,options,nasa_species()).status=="complete","legacy numeric nozzle API changed");
+ std::cout<<"DOS nozzle and shock parser checks passed\n";return 0;
+ }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
