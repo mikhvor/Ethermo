@@ -111,4 +111,28 @@ with tempfile.TemporaryDirectory(prefix='ethermo-inbibl-inte-') as tmp:
         near(state['properties']['enthalpy_J'], h_j)
         near(state['properties']['entropy_J_per_K'], s_j)
 
-print('Inbibl H/H2 agrees with independent analytic equilibrium and rounded ASTRA reports')
+# Two simultaneously active Incomp replacements; the reference is calculated
+# directly from the user coefficients, not from either NASA or the converter.
+with tempfile.TemporaryDirectory(prefix='ethermo-incomp-multi-oracle-') as tmp:
+    path = Path(tmp) / 'input.txt'
+    source = ('<Noion<Incomp>P=.101325,T=1000,[H]=2;\n'
+              'H,300,1000,40,5,0,0,0,0,0,0;\n'
+              'H2,800,1200,60,7,0,0,0,0,0,2000;\nEND\n')
+    path.write_text(source, encoding='utf-8')
+    for args in ([], ['--candidates', 'H,H2']):
+        proc = subprocess.run([str(EXE), '--dos-file', str(path), *args], capture_output=True, encoding='utf-8', timeout=60)
+        assert proc.returncode == 3, (proc.returncode, proc.stderr, proc.stdout)
+        doc = json.loads(proc.stdout)
+        assert doc['status'] == 'partial' and doc['points'][0]['status'] == 'ok'
+        entries = doc['thermodynamic_data']['astra_overlays']
+        assert [(a['canonical_species'], a['active']) for a in entries] == [('H', True), ('H2', True)]
+        state = doc['points'][0]['result']
+        amounts = {item['name']: item['amount_mol'] for item in state['species']}
+        assert set(amounts) == {'H', 'H2'}
+        n_h, n_h2, h_j, s_j = reference(1000, 101325, 7, 2000)
+        near(amounts['H'], n_h, atol=0)
+        near(amounts['H2'], n_h2)
+        near(state['properties']['enthalpy_J'], h_j)
+        near(state['properties']['entropy_J_per_K'], s_j)
+
+print('Inbibl and multi-Incomp H/H2 agree with independent analytic equilibrium')

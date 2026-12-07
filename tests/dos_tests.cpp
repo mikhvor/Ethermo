@@ -850,6 +850,19 @@ int main() {
             check(before.status=="complete" && before.points.size()==1 && before.points[0].output,"NASA baseline missing");
             const auto result=execute_dos(overlay,DosOptions{{"H2"}},data);
             check(result.status=="partial" && result.astra_overlay && result.astra_overlay->active && result.astra_overlay->species=="H2","Incomp direct result");
+            for(const auto& temperature:std::vector<std::pair<std::string,std::pair<bool,bool>>>{{"800",{true,true}},{"1001",{false,true}},{"1201",{false,false}}}) {
+                const std::string source="<Noion<Incomp>P=.101325,T="+temperature.first+",[H]=2;H,300,1000,40,6,0,0,0,0,0,1000;h2,800,1200,60,7,0,0,0,0,0,2000;END";
+                const auto input=parse_dos(source);
+                for(const auto& candidates:std::vector<std::vector<std::string>>{{"H","H2"},{}}) {
+                    const auto output=execute_dos(input,DosOptions{candidates},data);
+                    check(output.status=="partial" && output.points[0].output && !output.astra_overlay && output.astra_overlays.size()==2 &&
+                          output.astra_overlays[0].species=="H" && output.astra_overlays[0].canonical_species=="H" &&
+                          output.astra_overlays[1].species=="h2" && output.astra_overlays[1].canonical_species=="H2" &&
+                          output.astra_overlays[0].active==temperature.second.first && output.astra_overlays[1].active==temperature.second.second &&
+                          output.job.source==source && output.job.astra_user_species->at(1).name=="h2","Incomp multiple direct metadata");
+                    check(dos_json(output).find("\"astra_overlays\"")!=std::string::npos && dos_report(output).find("h2 (H2)")!=std::string::npos,"Incomp multiple report");
+                }
+            }
             for(const auto* temperature:{"1000","2000","2001"}) {
                 const std::string prefix=std::string("<Noion<Incomp>P=.1,T=")+temperature+",[H]=2;";
                 const std::string suffix=",1000,2000,60,7,0,0,0,0,0,0;END";

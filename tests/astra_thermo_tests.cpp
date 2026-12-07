@@ -15,6 +15,9 @@ void rejects(const std::function<void()>& f,const std::string& reason){try{f();}
 bool close(double a,double b){return std::abs(a-b)<=1e-10*std::max(1.,std::abs(b));}
 }
 int main(){try{
+ const auto original_validator=&validate_astra_overlay;
+ const auto original_resolver=&resolve_astra_overlay_species;
+ check(original_validator && original_resolver,"Incomp existing API addressability");
  const std::string source="<Noion<Inbibl>P=.101325,T=1000,[H]=2;\nH,300,6000,40,5,0,0,0,0,0,0;\nH2,300,6000,60,7,0,0,0,0,0,2000;\nENDEND";
  auto job=parse_dos(source);check(job.astra_user_database && job.astra_user_species && job.source==source,"snapshot/source missing");
  check(job.astra_user_species->size()==2,"wrong snapshot size");
@@ -82,6 +85,30 @@ int main(){try{
   check(resolve_astra_overlay_species(x.astra_user_species->front()).name==item.second,"Incomp normalized ordered identifier");
  }
  rejects([]{parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2;H3,300,1200,60,7,0,0,0,0,0,2000;END");},"Unknown");
+ const auto multi=parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2;H,300,1000,40,6,0,0,0,0,0,1000;H2,800,1200,60,7,0,0,0,0,0,2000;END");
+ check(multi.astra_user_species && multi.astra_user_species->size()==2,"Incomp multiple records");
+ validate_astra_overlay(*multi.astra_user_species);
+ rejects([]{parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2;H2,300,1000,60,7,0,0,0,0,0,0;H02,1000,1200,60,7,0,0,0,0,0,0;END");},"duplicate");
+ auto oversized=*multi.astra_user_species;
+ while(oversized.size()<129)oversized.push_back(oversized.front());
+ rejects([&]{validate_astra_overlay(oversized);},"count");
+ std::vector<Species> valid128;
+ for(const auto& original:nasa_species()) {
+  if(original.condensed || original.charge!=0 || original.synthetic)continue;
+  try {
+   auto parsed=parse_astra_thermo_records(original.name+",300,1200,60,7,0,0,0,0,0,0;END",AstraRecordTerminator::end);
+   validate_astra_overlay(parsed);
+   if(resolve_astra_overlay_species(parsed.front()).name!=original.name)continue;
+   valid128.push_back(parsed.front());
+   if(valid128.size()==128)break;
+  } catch(const std::exception&) {}
+ }
+ check(valid128.size()==128,"Incomp 128 distinct records fixture");
+ validate_astra_overlay(valid128);
+ size_t checkpoints=0;bool interrupted=false;
+ try {validate_astra_overlay_with_checkpoint(valid128,[&]{if(++checkpoints==500)throw std::runtime_error("stop validation");});}
+ catch(const std::runtime_error& e){interrupted=std::string(e.what())=="stop validation";}
+ check(interrupted && checkpoints==500,"Incomp validation cancellation");
  rejects([&]{parse_dos("<Incomp>P=.1,T=1000,[H]=2;"+record+"END");},"Noion");
  rejects([&]{parse_dos("<Noion<Incomp>P=.1,T=1000,1200,[H]=2;"+record+"END");},"single");
  rejects([&]{parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2,DEL=H2;"+record+"END");},"single");

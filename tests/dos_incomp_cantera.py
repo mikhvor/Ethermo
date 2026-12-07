@@ -30,10 +30,14 @@ def near(actual, expected, *, rtol=3e-6, atol=1e-8):
     assert math.isfinite(actual) and abs(actual - expected) <= atol + rtol * abs(expected), (actual, expected)
 
 
-def reference(t, use_custom):
+def reference(t, use_custom, custom_h=False):
     # Cantera's NASA9 h,s are J/kmol and J/(kmol K), at one bar.
     h_h = species['H'].thermo.h(t) / 1000.0
     s_h = species['H'].thermo.s(t) / 1000.0
+    if custom_h:
+        phi_h = 40.0 + 6.0 * math.log(t / 10000.0)
+        h_h = 4.184 * (1000.0 + 6.0 * t)
+        s_h = 4.184 * (phi_h + 6.0) + R * math.log(101325.0 / P_BAR)
     if use_custom:
         # Original ASTRA Phi is cal/(mol K), Hf is cal/mol, at one atm.
         phi = 60.0 + 7.0 * math.log(t / 10000.0)
@@ -57,9 +61,12 @@ def reference(t, use_custom):
     return n_h, n_h2, h, s
 
 
-def run(path, source, expected_exit):
+def run(path, source, expected_exit, manual=True):
     path.write_bytes(source.encode('utf-8'))
-    proc = subprocess.run([str(EXE), '--dos-file', str(path), '--candidates', 'H,H2'],
+    cmd = [str(EXE), '--dos-file', str(path)]
+    if manual:
+        cmd += ['--candidates', 'H,H2']
+    proc = subprocess.run(cmd,
                           capture_output=True, encoding='utf-8', timeout=60)
     assert proc.returncode == expected_exit, (proc.returncode, proc.stderr, proc.stdout)
     return json.loads(proc.stdout)
@@ -101,5 +108,33 @@ with tempfile.TemporaryDirectory(prefix='ethermo-incomp-oracle-') as tmp:
         assert pinned['thermodynamic_data']['kind'] == 'NASA9_pinned'
         if not active:
             assert pinned['points'][0]['result'] == state
+
+    # Independent mass-action check for two simultaneous distinct replacements,
+    # including boundaries, each active alone, and both inactive.
+    for t in (299, 300, 799, 800, 1000, 1001, 1200, 1201):
+        h_active = 300 <= t <= 1000
+        h2_active = 800 <= t <= 1200
+        source = (f'<Noion<Incomp>P=.101325,T={t},[H]=2;\n'
+                  'H,300,1000,40,6,0,0,0,0,0,1000;\n'
+                  'H2,800,1200,60,7,0,0,0,0,0,2000;\nEND\n')
+        doc = run(path, source, 3)
+        overlays = doc['thermodynamic_data']['astra_overlays']
+        assert [(a['species'], a['canonical_species'], a['active']) for a in overlays] == [
+            ('H', 'H', h_active), ('H2', 'H2', h2_active)]
+        result = doc['points'][0]['result']
+        actual = {item['name']: item['amount_mol'] for item in result['species']}
+        n_h, n_h2, h, s = reference(t, h2_active, h_active)
+        near(actual['H'], n_h, atol=0)
+        near(actual['H2'], n_h2)
+        near(result['properties']['enthalpy_J'], h)
+        near(result['properties']['entropy_J_per_K'], s)
+        near(actual['H'] + 2 * actual['H2'], ATOMS, rtol=2e-8)
+        automatic = run(path, source, 3, manual=False)
+        auto_result = automatic['points'][0]['result']
+        auto_amounts = {item['name']: item['amount_mol'] for item in auto_result['species']}
+        near(auto_amounts['H'], n_h, atol=0)
+        near(auto_amounts['H2'], n_h2)
+        near(auto_result['properties']['enthalpy_J'], h)
+        near(auto_result['properties']['entropy_J_per_K'], s)
 
 print('Incomp interval selection and analytic H/H2 equilibrium agree with NASA9 data')
