@@ -1,5 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
 #include <windows.h>
+#include "json_test.hpp"
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -70,6 +72,44 @@ std::wstring read_text(HWND window, int id) {
     std::wstring result(static_cast<std::size_t>(length) + 1, L'\0');
     const auto count = send(c, WM_GETTEXT, result.size(), reinterpret_cast<LPARAM>(result.data()));
     result.resize(static_cast<std::size_t>(count)); return result;
+}
+// Parse the report structurally so fields from different overlay records can
+// never satisfy the same assertion, and object member order is irrelevant.
+void check_added_h3(const std::wstring& report, bool active) {
+    const int size=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,report.data(),
+                                       static_cast<int>(report.size()),nullptr,0,nullptr,nullptr);
+    require(size>0,"GUI report UTF-8 conversion failed");
+    std::string bytes(static_cast<size_t>(size),'\0');
+    require(WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,report.data(),
+                               static_cast<int>(report.size()),bytes.data(),size,nullptr,nullptr)==size,
+            "GUI report UTF-8 conversion failed");
+    const auto doc=parse(bytes);
+    require(doc.object.at("status").text=="partial","Incomp GUI status missing");
+    const auto& data=doc.object.at("thermodynamic_data");
+    require(data.object.at("kind").text=="mixed_pinned_nasa_astra_unverified",
+            "Incomp GUI provenance missing");
+    const auto& entries=data.object.at("astra_overlays");
+    require(entries.type=='a',"Incomp GUI overlays missing");
+    unsigned matches=0;
+    for(const auto& item:entries.array) {
+        if(item.object.at("species").text!="H3")continue;
+        ++matches;
+        require(item.object.at("canonical_species").text=="H3" &&
+                item.object.at("kind").text==(active?"added":"omitted") &&
+                item.object.at("active").type==(active?'t':'f'),
+                "Incomp GUI H3 overlay metadata mismatch");
+    }
+    require(matches==1,"Incomp GUI H3 overlay missing or duplicated");
+    const auto& points=doc.object.at("points");
+    require(points.type=='a' && points.array.size()==1 &&
+            points.array[0].object.at("status").text=="ok","Incomp GUI point not successful");
+    const auto& candidates=points.array[0].object.at("candidates");
+    require(candidates.type=='a',"Incomp GUI candidates missing");
+    bool h=false,h2=false,h3=false;
+    for(const auto& item:candidates.array) {
+        h|=item.text=="H";h2|=item.text=="H2";h3|=item.text=="H3";
+    }
+    require(h && h2 && h3==active,"Incomp GUI H3 candidates incorrect");
 }
 struct Cleanup {
     HDESK desktop{}; PROCESS_INFORMATION process{}; HWND window{};
@@ -165,6 +205,18 @@ int wmain(int argc, wchar_t** argv) {
                 report.find(L"mixed_pinned_nasa_astra_unverified")!=std::wstring::npos &&
                 report.find(L"\"species\":\"H2\",\"minimum_K\":1000,\"maximum_K\":2000,\"active\":false")!=std::wstring::npos,
                 "Incomp GUI NASA fallback missing");
+        // A newly supplied gas must appear in the automatic candidate set only
+        // within its interval. These synthetic coefficients are test data.
+        set_text(search.window,2209,L"");
+        set_text(search.window,2210,L"<Noion<Incomp>P=.101325,T=1000,[H]=2;\r\nH,200,6000,40,5,0,0,0,0,0,0;\r\nH2,200,6000,60,7,0,0,0,0,0,2000;\r\nH3,800,1200,75,9,0,0,0,0,0,500;\r\nEND");
+        calculate(search.window);
+        report=read_text(search.window,2216);
+        check_added_h3(report,true);
+        set_text(search.window,2210,L"<Noion<Incomp>P=.101325,T=1201,[H]=2;\r\nH,200,6000,40,5,0,0,0,0,0,0;\r\nH2,200,6000,60,7,0,0,0,0,0,2000;\r\nH3,800,1200,75,9,0,0,0,0,0,500;\r\nEND");
+        calculate(search.window);
+        report=read_text(search.window,2216);
+        check_added_h3(report,false);
+        set_text(search.window,2209,L"H2");
         set_text(search.window,2210,nasa_input);
         calculate(search.window);
         require(read_text(search.window,2216)==nasa_baseline,"Incomp changed later GUI NASA result");

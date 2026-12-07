@@ -15,6 +15,9 @@ void rejects(const std::function<void()>& f,const std::string& reason){try{f();}
 bool close(double a,double b){return std::abs(a-b)<=1e-10*std::max(1.,std::abs(b));}
 }
 int main(){try{
+ const auto original_validator=&validate_astra_overlay;
+ const auto original_resolver=&resolve_astra_overlay_species;
+ check(original_validator && original_resolver,"Incomp existing API addressability");
  const std::string source="<Noion<Inbibl>P=.101325,T=1000,[H]=2;\nH,300,6000,40,5,0,0,0,0,0,0;\nH2,300,6000,60,7,0,0,0,0,0,2000;\nENDEND";
  auto job=parse_dos(source);check(job.astra_user_database && job.astra_user_species && job.source==source,"snapshot/source missing");
  check(job.astra_user_species->size()==2,"wrong snapshot size");
@@ -48,6 +51,20 @@ int main(){try{
  auto bad=*job.astra_user_species;bad[0].charge=1;rejects([&]{validate_astra_user_species(bad);},"unsupported");
  bad=*job.astra_user_species;bad[0].atoms[0]=1;rejects([&]{validate_astra_user_species(bad);},"disagree");
  const std::string record="H2,300,1200,60,7,0,0,0,0,0,2000;";
+ for(const auto& mode:std::vector<std::pair<std::string,std::string>>{{"Inbibl","ENDEND"},{"Incomp","END"}}) {
+  const auto prefix="<Noion<"+mode.first;
+  const auto body=",T=1000,[H]=2;"+record+mode.second;
+  const auto si=parse_dos(prefix+"<InSI>P=.0980665"+body);
+  const auto te=parse_dos(prefix+"<InTE>P=1"+body);
+  const auto last_si=parse_dos(prefix+"<InTE<InSI>P=.0980665"+body);
+  const auto last_te=parse_dos(prefix+"<InSI<InTE>P=1"+body);
+  check(close(si.pressure_MPa,.0980665) && close(si.pressure_MPa,te.pressure_MPa) &&
+        close(si.pressure_MPa,last_si.pressure_MPa) && close(si.pressure_MPa,last_te.pressure_MPa),"InTE pressure and switch order");
+  rejects([&]{parse_dos(prefix+"<InTE>P=1e308"+body);},"invalid or unrepresentable state value");
+  try { (void)parse_dos(prefix+"<InTE>P=1e-323"+body); throw std::logic_error("underflow accepted"); }
+  catch(const std::runtime_error&) {}
+ }
+
  for(const char* temperature:{"300","1200","1201"}) {
   const auto text=std::string("<Noion<Incomp>P=.101325,T=")+temperature+",[H]=2;"+record+"END";
   const auto overlay=parse_dos(text);
@@ -61,9 +78,45 @@ int main(){try{
  const auto lowercase=parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2;h2,300,1200,60,7,0,0,0,0,0,2000;END");
  check(lowercase.astra_user_species->front().name=="h2" && resolve_astra_overlay_species(lowercase.astra_user_species->front()).name=="H2","Incomp lowercase resolution");
  rejects([]{parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2;H2,300,1200,60,7,0,0,0,0,0,2000;h2,300,1200,60,7,0,0,0,0,0,2000;END");},"duplicate");
- rejects([]{parse_dos("<Noion<Incomp>P=.1,T=1000,[C]=1,[O]=1;CO,300,1200,60,7,0,0,0,0,0,2000;END");},"Unknown");
+ rejects([]{parse_dos("<Noion<Incomp>P=.1,T=1000,[C]=1,[O]=1;CO,300,1200,60,7,0,0,0,0,0,2000;END");},"ambiguous");
  rejects([]{parse_dos("<Noion<Incomp>P=.1,T=1000,[N]=1,[O]=1;NO,300,1200,60,7,0,0,0,0,0,2000;END");},"Atomic mass unavailable for No");
- rejects([]{parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2;H3,300,1200,60,7,0,0,0,0,0,2000;END");},"Unknown");
+ for(const auto& item:std::vector<std::pair<std::string,std::string>>{{"C1O","CO"},{"N1O","NO"},{"H1C1N","HCN"},{"H1N1C","HNC"}}) {
+  const auto x=parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2;"+item.first+",300,1200,60,7,0,0,0,0,0,2000;END");
+  check(resolve_astra_overlay_species(x.astra_user_species->front()).name==item.second,"Incomp normalized ordered identifier");
+ }
+ const auto added=parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2;H3,300,1200,60,7,0,0,0,0,0,2000;END");
+ check(!find_astra_overlay_species_with_checkpoint(added.astra_user_species->front(),{}),"new Incomp species identified");
+ const auto multi=parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2;H,300,1000,40,6,0,0,0,0,0,1000;H2,800,1200,60,7,0,0,0,0,0,2000;END");
+ check(multi.astra_user_species && multi.astra_user_species->size()==2,"Incomp multiple records");
+ validate_astra_overlay(*multi.astra_user_species);
+ rejects([]{parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2;H2,300,1000,60,7,0,0,0,0,0,0;H02,1000,1200,60,7,0,0,0,0,0,0;END");},"duplicate");
+ auto oversized=*multi.astra_user_species;
+ while(oversized.size()<129)oversized.push_back(oversized.front());
+ rejects([&]{validate_astra_overlay(oversized);},"count");
+ std::vector<Species> valid128;
+ for(const auto& original:nasa_species()) {
+  if(original.condensed || original.charge!=0 || original.synthetic)continue;
+  try {
+   auto parsed=parse_astra_thermo_records(original.name+",300,1200,60,7,0,0,0,0,0,0;END",AstraRecordTerminator::end);
+   validate_astra_overlay(parsed);
+   if(resolve_astra_overlay_species(parsed.front()).name!=original.name)continue;
+   valid128.push_back(parsed.front());
+   if(valid128.size()==128)break;
+  } catch(const std::exception&) {}
+ }
+ check(valid128.size()==128,"Incomp 128 distinct records fixture");
+ validate_astra_overlay(valid128);
+ std::vector<Species> new128;
+ for(int i=1000;i<1128;++i) {
+  auto parsed=parse_astra_thermo_records("H"+std::to_string(i)+",300,1200,60,7,0,0,0,0,0,0;END",AstraRecordTerminator::end);
+  check(!find_astra_overlay_species_with_checkpoint(parsed.front(),{}),"Incomp new synthetic fixture must be absent");
+  new128.push_back(parsed.front());
+ }
+ validate_astra_overlay(new128);
+ size_t checkpoints=0;bool interrupted=false;
+ try {validate_astra_overlay_with_checkpoint(valid128,[&]{if(++checkpoints==500)throw std::runtime_error("stop validation");});}
+ catch(const std::runtime_error& e){interrupted=std::string(e.what())=="stop validation";}
+ check(interrupted && checkpoints==500,"Incomp validation cancellation");
  rejects([&]{parse_dos("<Incomp>P=.1,T=1000,[H]=2;"+record+"END");},"Noion");
  rejects([&]{parse_dos("<Noion<Incomp>P=.1,T=1000,1200,[H]=2;"+record+"END");},"single");
  rejects([&]{parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2,DEL=H2;"+record+"END");},"single");

@@ -850,6 +850,44 @@ int main() {
             check(before.status=="complete" && before.points.size()==1 && before.points[0].output,"NASA baseline missing");
             const auto result=execute_dos(overlay,DosOptions{{"H2"}},data);
             check(result.status=="partial" && result.astra_overlay && result.astra_overlay->active && result.astra_overlay->species=="H2","Incomp direct result");
+            for(const auto* temperature:{"800","1200","1201"}) {
+                const std::string source=std::string("<Noion<Incomp>P=.101325,T=")+temperature+
+                    ",[H]=2;H3,800,1200,75,9,0,0,0,0,0,500;END";
+                const auto input=parse_dos(source);
+                const auto output=execute_dos(input,DosOptions{},data);
+                const bool active=std::string(temperature)!="1201";
+                check(output.status=="partial" && output.points[0].output && output.astra_overlays.size()==1 &&
+                      output.astra_overlays[0].species=="H3" && output.astra_overlays[0].active==active &&
+                      output.astra_overlays[0].kind==(active?"added":"omitted") && input.astra_user_species->front().name=="H3",
+                      "Incomp new species snapshot and interval");
+                check(std::any_of(output.warnings.begin(),output.warnings.end(),[](const auto& w){return w.find("новые вещества доступны только внутри")!=std::string::npos && w.find("вне них исключаются")!=std::string::npos;}),"Incomp new species warning");
+                bool missing=false;try {(void)find_species(data,"H3");}catch(const std::exception&){missing=true;}
+                check(missing,"Incomp new species changed pinned NASA");
+                if(!active) {
+                    bool unavailable=false;
+                    try {(void)execute_dos(input,DosOptions{{"H3"}},data);}catch(const std::exception& e){unavailable=std::string(e.what()).find("H3 unavailable")!=std::string::npos;}
+                    check(unavailable,"Incomp omitted explicit candidate must fail");
+                }
+            }
+            {
+                const auto mixed=parse_dos("<Noion<Incomp>P=.101325,T=1201,[H]=2;H2,300,1200,60,7,0,0,0,0,0,2000;H3,800,1200,75,9,0,0,0,0,0,500;END");
+                const auto output=execute_dos(mixed,DosOptions{},data);
+                check(output.astra_overlays.size()==2 && output.astra_overlays[0].kind=="replace" && !output.astra_overlays[0].active && output.astra_overlays[1].kind=="omitted", "Incomp mixed omitted metadata");
+                check(std::any_of(output.warnings.begin(),output.warnings.end(),[](const auto& w){return w.find("новые вещества доступны только внутри")!=std::string::npos && w.find("вне них исключаются")!=std::string::npos && w.find("Для существующих веществ вне интервалов")!=std::string::npos;}),"Incomp mixed warning");
+            }
+            for(const auto& temperature:std::vector<std::pair<std::string,std::pair<bool,bool>>>{{"800",{true,true}},{"1001",{false,true}},{"1201",{false,false}}}) {
+                const std::string source="<Noion<Incomp>P=.101325,T="+temperature.first+",[H]=2;H,300,1000,40,6,0,0,0,0,0,1000;h2,800,1200,60,7,0,0,0,0,0,2000;END";
+                const auto input=parse_dos(source);
+                for(const auto& candidates:std::vector<std::vector<std::string>>{{"H","H2"},{}}) {
+                    const auto output=execute_dos(input,DosOptions{candidates},data);
+                    check(output.status=="partial" && output.points[0].output && !output.astra_overlay && output.astra_overlays.size()==2 &&
+                          output.astra_overlays[0].species=="H" && output.astra_overlays[0].canonical_species=="H" &&
+                          output.astra_overlays[1].species=="h2" && output.astra_overlays[1].canonical_species=="H2" &&
+                          output.astra_overlays[0].active==temperature.second.first && output.astra_overlays[1].active==temperature.second.second &&
+                          output.job.source==source && output.job.astra_user_species->at(1).name=="h2","Incomp multiple direct metadata");
+                    check(dos_json(output).find("\"astra_overlays\"")!=std::string::npos && dos_report(output).find("h2 (H2)")!=std::string::npos,"Incomp multiple report");
+                }
+            }
             for(const auto* temperature:{"1000","2000","2001"}) {
                 const std::string prefix=std::string("<Noion<Incomp>P=.1,T=")+temperature+",[H]=2;";
                 const std::string suffix=",1000,2000,60,7,0,0,0,0,0,0;END";
@@ -866,6 +904,54 @@ int main() {
                 check(auto_upper.status=="partial" && auto_lower.status=="partial" && auto_upper.points[0].output &&
                       auto_lower.points[0].output && auto_upper.points[0].output->text==auto_lower.points[0].output->text,
                       "Incomp lowercase automatic equivalence");
+            }
+            for(const auto& item:std::vector<std::pair<std::string,std::string>>{{"C1O","CO"},{"N1O","NO"}}) {
+                const auto original_gas=find_species(data,item.second);
+                for(const auto* temperature:{"1000","2000","2001"}) {
+                    const std::string source=std::string("<Noion<Incomp>P=.1,T=")+temperature+
+                        (item.second=="CO"?",[C]=1,[O]=1;":",[N]=1,[O]=1;")+item.first+",1000,2000,60,7,0,0,0,0,0,0;END";
+                    const auto input=parse_dos(source);
+                    for(const auto& candidates:std::vector<std::vector<std::string>>{{item.second},{}}) {
+                        const auto output=execute_dos(input,DosOptions{candidates},data);
+                        check(output.status=="partial" && output.points[0].output && output.astra_overlay &&
+                              output.astra_overlay->species==item.first &&
+                              output.astra_overlay->active==(std::string(temperature)!="2001") &&
+                              output.job.source==source && output.job.astra_user_species->front().name==item.first,
+                              "Incomp normalized formula result");
+                        if(!candidates.empty()) {
+                            const auto& gas=*std::get<SingleSnapshot>(output.points[0].output->snapshot->result).tp_result;
+                            check(gas.amounts.size()==1 && gas.amounts[0].name==item.second && gas.amounts[0].moles>0,"Incomp normalized pure gas");
+                            const double T=std::stod(temperature);
+                            const double baseline=nasa_properties(original_gas,T).h_J_mol;
+                            // f2=7 with all other enthalpy coefficients zero: H=7*4.184*T J/mol.
+                            const double expected=std::string(temperature)=="2001"?baseline:7.0*4.184*T;
+                            near(gas.properties.enthalpy_J/gas.amounts[0].moles,expected,1e-5,"Incomp normalized pure gas enthalpy");
+                            if(std::string(temperature)!="2001")check(std::abs(expected-baseline)>1.0,"Incomp negative control indistinguishable");
+                        }
+                    }
+                }
+                const auto& unchanged=find_species(data,item.second);
+                check(unchanged.atoms==original_gas.atoms && unchanged.intervals.size()==original_gas.intervals.size() &&
+                      unchanged.intervals[0].coefficients==original_gas.intervals[0].coefficients,"Incomp normalized NASA changed");
+            }
+            for(const auto& mode:std::vector<std::pair<std::string,std::string>>{{"Inbibl","ENDEND"},{"Incomp","END"}}) {
+                const std::string prefix="<Noion<"+mode.first;
+                const std::string tail=",T=1000,[H]=2;H2,300,1200,60,7,0,0,0,0,0,2000;"+mode.second;
+                const auto si=parse_dos(prefix+"<InSI>P=.0980665"+tail);
+                for(const auto& input:std::vector<DosJob>{parse_dos(prefix+"<InTE>P=1"+tail),
+                      parse_dos(prefix+"<InTE<InSI>P=.0980665"+tail),parse_dos(prefix+"<InSI<InTE>P=1"+tail)}) {
+                    const auto a=execute_dos(si,DosOptions{{"H2"}},data);
+                    const auto b=execute_dos(input,DosOptions{{"H2"}},data);
+                    check(a.status=="partial" && b.status=="partial" && a.points[0].output && b.points[0].output,"InTE custom results");
+                    const auto& x=*std::get<SingleSnapshot>(a.points[0].output->snapshot->result).tp_result;
+                    const auto& y=*std::get<SingleSnapshot>(b.points[0].output->snapshot->result).tp_result;
+                    near(x.pressure_Pa,98066.5,1e-7,"InTE custom pressure");
+                    near(y.pressure_Pa,x.pressure_Pa,1e-7,"InTE pressure equivalence");
+                    near(y.properties.enthalpy_J,x.properties.enthalpy_J,1e-7,"InTE enthalpy equivalence");
+                    near(y.properties.entropy_J_per_K,x.properties.entropy_J_per_K,1e-7,"InTE entropy equivalence");
+                    check(x.amounts.size()==y.amounts.size(),"InTE composition size");
+                    for(size_t k=0;k<x.amounts.size();++k)near(y.amounts[k].moles,x.amounts[k].moles,1e-9,"InTE composition equivalence");
+                }
             }
             const auto& after_record=find_species(data,"H2");
             check(after_record.name==original.name && after_record.atoms==original.atoms && after_record.condensed==original.condensed &&
