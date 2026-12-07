@@ -14,4 +14,5 @@ void validate_astra_overlay_with_checkpoint(const std::vector<Species>& species,
 // Resolves only an normalized ordered formula spelling with matching atoms.
 const Species& resolve_astra_overlay_species(const Species& species);
 const Species& resolve_astra_overlay_species_with_checkpoint(const Species& species,const std::function<void()>& checkpoint);
+const Species* find_astra_overlay_species_with_checkpoint(const Species& species,const std::function<void()>& checkpoint);
 }

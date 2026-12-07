@@ -22,6 +22,7 @@ $files = @(
   'tests/exact_trace_multiply_diagnostic.cpp', 'tests/exact_trace_multiply_oracle.py',
   'tests/fixtures/exact_trace_balance_n3.json',
   'tests/dos_incomp_cantera.py',
+  'tests/dos_incomp_add_oracle.py',
   'src/ion_mx_inverse.cpp', 'src/ion_mx_inverse.hpp', 'src/mx_volume_inverse.cpp', 'src/mx_volume_inverse.hpp',
   'tests/ion_mx_inverse_tests.cpp', 'tests/mx_volume_inverse_tests.cpp', 'tests/dos_mx_inverse_cantera.py',
   'src/pure_ps.cpp', 'src/pure_ps.hpp', 'tests/pure_ps_tests.cpp', 'tests/dos_pure_ps_cantera.py', 'tests/pure_ps_local_tests.cpp', 'tests/pure_ps_local_test_hook.hpp',

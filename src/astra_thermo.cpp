@@ -74,10 +74,13 @@ void validate_astra_overlay(const std::vector<Species>& species) {
 void validate_astra_overlay_with_checkpoint(const std::vector<Species>& species,const std::function<void()>& checkpoint) {
     validate_astra_user_species(species);
     std::set<std::string> canonical;
+    std::set<std::string> spellings;
     for (const auto& item : species) {
         if(checkpoint)checkpoint();
-        const auto& original=resolve_astra_overlay_species_with_checkpoint(item,checkpoint);
-        if(!canonical.insert(original.name).second)
+        if(!spellings.insert(formula_spelling(item.name)).second)
+            throw std::runtime_error("Incomp: duplicate species or multiple intervals");
+        const auto* original=find_astra_overlay_species_with_checkpoint(item,checkpoint);
+        if(original && !canonical.insert(original->name).second)
             throw std::runtime_error("Incomp: duplicate species or multiple intervals");
     }
 }
@@ -85,16 +88,21 @@ const Species& resolve_astra_overlay_species(const Species& replacement) {
     return resolve_astra_overlay_species_with_checkpoint(replacement,{});
 }
 const Species& resolve_astra_overlay_species_with_checkpoint(const Species& replacement,const std::function<void()>& checkpoint) {
+    const auto* found=find_astra_overlay_species_with_checkpoint(replacement,checkpoint);
+    if(!found)throw std::runtime_error("Incomp: Unknown existing neutral gas with matching atoms");
+    return *found;
+}
+const Species* find_astra_overlay_species_with_checkpoint(const Species& replacement,const std::function<void()>& checkpoint) {
     const Species* match=nullptr;
     for(const auto& candidate:nasa_species()) {
         if(checkpoint)checkpoint();
-        if(candidate.condensed || candidate.charge!=0 || candidate.synthetic || candidate.atoms!=replacement.atoms)continue;
+        if(candidate.condensed || candidate.charge!=0 || candidate.synthetic)continue;
         if(formula_spelling(candidate.name)!=formula_spelling(replacement.name))continue;
+        if(candidate.atoms!=replacement.atoms)throw std::runtime_error("Incomp: ambiguous formula spelling and atoms");
         if(match)throw std::runtime_error("Incomp: ambiguous neutral gas identifier");
         match=&candidate;
     }
-    if(!match)throw std::runtime_error("Incomp: Unknown existing neutral gas with matching atoms");
-    return *match;
+    return match;
 }
 std::vector<Species> parse_astra_thermo_records(const std::string& records,AstraRecordTerminator terminator) {
     if(records.size()>1024*1024)throw std::runtime_error("Inbibl: data exceeds 1 MiB");

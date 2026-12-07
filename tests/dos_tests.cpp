@@ -850,6 +850,31 @@ int main() {
             check(before.status=="complete" && before.points.size()==1 && before.points[0].output,"NASA baseline missing");
             const auto result=execute_dos(overlay,DosOptions{{"H2"}},data);
             check(result.status=="partial" && result.astra_overlay && result.astra_overlay->active && result.astra_overlay->species=="H2","Incomp direct result");
+            for(const auto* temperature:{"800","1200","1201"}) {
+                const std::string source=std::string("<Noion<Incomp>P=.101325,T=")+temperature+
+                    ",[H]=2;H3,800,1200,75,9,0,0,0,0,0,500;END";
+                const auto input=parse_dos(source);
+                const auto output=execute_dos(input,DosOptions{},data);
+                const bool active=std::string(temperature)!="1201";
+                check(output.status=="partial" && output.points[0].output && output.astra_overlays.size()==1 &&
+                      output.astra_overlays[0].species=="H3" && output.astra_overlays[0].active==active &&
+                      output.astra_overlays[0].kind==(active?"added":"omitted") && input.astra_user_species->front().name=="H3",
+                      "Incomp new species snapshot and interval");
+                check(std::any_of(output.warnings.begin(),output.warnings.end(),[](const auto& w){return w.find("новые вещества доступны только внутри")!=std::string::npos && w.find("вне них исключаются")!=std::string::npos;}),"Incomp new species warning");
+                bool missing=false;try {(void)find_species(data,"H3");}catch(const std::exception&){missing=true;}
+                check(missing,"Incomp new species changed pinned NASA");
+                if(!active) {
+                    bool unavailable=false;
+                    try {(void)execute_dos(input,DosOptions{{"H3"}},data);}catch(const std::exception& e){unavailable=std::string(e.what()).find("H3 unavailable")!=std::string::npos;}
+                    check(unavailable,"Incomp omitted explicit candidate must fail");
+                }
+            }
+            {
+                const auto mixed=parse_dos("<Noion<Incomp>P=.101325,T=1201,[H]=2;H2,300,1200,60,7,0,0,0,0,0,2000;H3,800,1200,75,9,0,0,0,0,0,500;END");
+                const auto output=execute_dos(mixed,DosOptions{},data);
+                check(output.astra_overlays.size()==2 && output.astra_overlays[0].kind=="replace" && !output.astra_overlays[0].active && output.astra_overlays[1].kind=="omitted", "Incomp mixed omitted metadata");
+                check(std::any_of(output.warnings.begin(),output.warnings.end(),[](const auto& w){return w.find("новые вещества доступны только внутри")!=std::string::npos && w.find("вне них исключаются")!=std::string::npos && w.find("Для существующих веществ вне интервалов")!=std::string::npos;}),"Incomp mixed warning");
+            }
             for(const auto& temperature:std::vector<std::pair<std::string,std::pair<bool,bool>>>{{"800",{true,true}},{"1001",{false,true}},{"1201",{false,false}}}) {
                 const std::string source="<Noion<Incomp>P=.101325,T="+temperature.first+",[H]=2;H,300,1000,40,6,0,0,0,0,0,1000;h2,800,1200,60,7,0,0,0,0,0,2000;END";
                 const auto input=parse_dos(source);

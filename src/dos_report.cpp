@@ -516,11 +516,12 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
                 external_budget.checkpoint();
                 const auto& range=replacement.intervals.front();
                 const bool active=job.temperature_K>=range.minimum_K && job.temperature_K<=range.maximum_K;
-                const auto& original=resolve_astra_overlay_species_with_checkpoint(replacement,[&]{external_budget.checkpoint();});
-                if(!active)(void)nasa_properties(original,job.temperature_K);
-                overlay_entries.push_back({replacement.name,original.name,range.minimum_K,range.maximum_K,active});
+                const auto* original=find_astra_overlay_species_with_checkpoint(replacement,[&]{external_budget.checkpoint();});
+                if(original && !active)(void)nasa_properties(*original,job.temperature_K);
+                overlay_entries.push_back({replacement.name,original?original->name:replacement.name,range.minimum_K,range.maximum_K,active,
+                                           original?"replace":active?"added":"omitted"});
             }
-            if(overlay_entries.size()==1) {
+            if(overlay_entries.size()==1 && overlay_entries.front().kind=="replace") {
                 const auto& e=overlay_entries.front();
                 overlay_info=DosResult::AstraOverlayInfo{e.species,e.minimum_K,e.maximum_K,e.active};
             }
@@ -532,6 +533,14 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
                     else {auto replacement=user_copy[static_cast<size_t>(match-overlay_entries.begin())];replacement.name=species.name;overlay_data.push_back(std::move(replacement));}
                 }
             }
+            for(size_t i=0;i<overlay_entries.size();++i) {
+                external_budget.checkpoint();
+                if(overlay_entries[i].kind=="added")overlay_data.push_back(user_copy[i]);
+            }
+            for(const auto& name:opts.candidates)
+                for(const auto& e:overlay_entries)
+                    if(e.kind=="omitted" && name==e.canonical_species)
+                        throw std::runtime_error("Incomp: species "+name+" unavailable outside its temperature interval");
             for(const auto& name:opts.candidates)(void)find_species(overlay_data,name);
         }
     }
@@ -696,7 +705,7 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
     DosResult result; result.job=job; result.options=opts; result.warnings=job.warnings;
     if(user_astra)result.job.astra_user_species=std::make_shared<const std::vector<Species>>(user_copy);
     result.astra_overlay=overlay_info;
-    if(overlay_entries.size()>1)result.astra_overlays=overlay_entries;
+    if(!overlay_info)result.astra_overlays=overlay_entries;
     if(opts.uv_temperature_auto && has_mx)
         result.warnings.push_back("Автоматическое расширение диапазона V,U для MX не поддерживается; используются заданные границы.");
     if(job.freeze_temperature_K && !job.frozen_nozzle && std::find(result.warnings.begin(),result.warnings.end(),"Tfr без Frex игнорируется.")==result.warnings.end())
@@ -758,7 +767,9 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
     if(job.astra_overlay_database) {
         result.thermodynamic_data=thermodynamic_data_provenance(nasa_species());
         result.thermodynamic_data.kind="mixed_pinned_nasa_astra_unverified";
-        result.warnings.push_back(user_copy.size()==1 ?
+        const bool has_new_overlay=std::any_of(overlay_entries.begin(),overlay_entries.end(),[](const auto& e){return e.kind=="added" || e.kind=="omitted";});
+        result.warnings.push_back(has_new_overlay ?
+            "Incomp: пользовательские записи не проверены; новые вещества доступны только внутри указанных интервалов, вне них исключаются. Для существующих веществ вне интервалов используется закреплённая NASA, не ASTRA.BAS. Состав каталога ограничен нейтральными газами; исходное стандартное давление пользовательских данных 101325 Па. Результат частичный." : user_copy.size()==1 ?
             "Incomp: пользовательская запись не проверена; вне заданного интервала используется закреплённая NASA, не ASTRA.BAS. Состав каталога ограничен нейтральными газами; исходное стандартное давление пользовательских данных 101325 Па. Результат частичный." :
             "Incomp: пользовательские записи не проверены; вне их интервалов используется закреплённая NASA, не ASTRA.BAS. Состав каталога ограничен нейтральными газами; исходное стандартное давление пользовательских данных 101325 Па. Результат частичный.");
     }
@@ -1633,6 +1644,7 @@ std::string dos_json(const DosResult& r) {
             o<<"{\"species\":"<<q(a.species)<<",\"canonical_species\":"<<q(a.canonical_species)
              <<",\"minimum_K\":"<<a.minimum_K<<",\"maximum_K\":"<<a.maximum_K
              <<",\"active\":"<<(a.active?"true":"false")
+             <<",\"kind\":"<<q(a.kind)
              <<",\"source_standard_pressure_Pa\":101325,\"user_data_verified\":false}";
         }
         o<<']';
@@ -1720,7 +1732,7 @@ std::string dos_report(const DosResult& r) {
     }
     for(const auto& a:r.astra_overlays)
         o<<"Incomp: "<<a.species<<" ("<<a.canonical_species<<"), "<<a.minimum_K<<"–"<<a.maximum_K<<" K; "
-         <<(a.active?"пользовательская запись применяется":"используется исходная запись NASA")<<".\n";
+         <<(a.kind=="added"?"вещество добавлено":a.kind=="omitted"?"вещество недоступно вне интервала":a.active?"пользовательская запись применяется":"используется исходная запись NASA")<<".\n";
     o
      <<"Термодинамические данные: "<<provenance.kind
      <<"\nИонизация: "<<(r.job.ionized?"включена":"отключена")

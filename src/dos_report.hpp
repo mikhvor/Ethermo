@@ -75,7 +75,7 @@ struct DosResult {
     ThermodynamicDataProvenance thermodynamic_data;
     struct AstraOverlayInfo { std::string species; double minimum_K{},maximum_K{}; bool active{}; };
     std::optional<AstraOverlayInfo> astra_overlay;
-    struct AstraOverlayEntry { std::string species, canonical_species; double minimum_K{},maximum_K{}; bool active{}; };
+    struct AstraOverlayEntry { std::string species, canonical_species; double minimum_K{},maximum_K{}; bool active{}; std::string kind; };
     std::vector<AstraOverlayEntry> astra_overlays;
     std::vector<std::string> warnings;
     std::vector<std::string> excluded_species;

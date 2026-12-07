@@ -78,13 +78,14 @@ int main(){try{
  const auto lowercase=parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2;h2,300,1200,60,7,0,0,0,0,0,2000;END");
  check(lowercase.astra_user_species->front().name=="h2" && resolve_astra_overlay_species(lowercase.astra_user_species->front()).name=="H2","Incomp lowercase resolution");
  rejects([]{parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2;H2,300,1200,60,7,0,0,0,0,0,2000;h2,300,1200,60,7,0,0,0,0,0,2000;END");},"duplicate");
- rejects([]{parse_dos("<Noion<Incomp>P=.1,T=1000,[C]=1,[O]=1;CO,300,1200,60,7,0,0,0,0,0,2000;END");},"Unknown");
+ rejects([]{parse_dos("<Noion<Incomp>P=.1,T=1000,[C]=1,[O]=1;CO,300,1200,60,7,0,0,0,0,0,2000;END");},"ambiguous");
  rejects([]{parse_dos("<Noion<Incomp>P=.1,T=1000,[N]=1,[O]=1;NO,300,1200,60,7,0,0,0,0,0,2000;END");},"Atomic mass unavailable for No");
  for(const auto& item:std::vector<std::pair<std::string,std::string>>{{"C1O","CO"},{"N1O","NO"},{"H1C1N","HCN"},{"H1N1C","HNC"}}) {
   const auto x=parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2;"+item.first+",300,1200,60,7,0,0,0,0,0,2000;END");
   check(resolve_astra_overlay_species(x.astra_user_species->front()).name==item.second,"Incomp normalized ordered identifier");
  }
- rejects([]{parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2;H3,300,1200,60,7,0,0,0,0,0,2000;END");},"Unknown");
+ const auto added=parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2;H3,300,1200,60,7,0,0,0,0,0,2000;END");
+ check(!find_astra_overlay_species_with_checkpoint(added.astra_user_species->front(),{}),"new Incomp species identified");
  const auto multi=parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2;H,300,1000,40,6,0,0,0,0,0,1000;H2,800,1200,60,7,0,0,0,0,0,2000;END");
  check(multi.astra_user_species && multi.astra_user_species->size()==2,"Incomp multiple records");
  validate_astra_overlay(*multi.astra_user_species);
@@ -105,6 +106,13 @@ int main(){try{
  }
  check(valid128.size()==128,"Incomp 128 distinct records fixture");
  validate_astra_overlay(valid128);
+ std::vector<Species> new128;
+ for(int i=1000;i<1128;++i) {
+  auto parsed=parse_astra_thermo_records("H"+std::to_string(i)+",300,1200,60,7,0,0,0,0,0,0;END",AstraRecordTerminator::end);
+  check(!find_astra_overlay_species_with_checkpoint(parsed.front(),{}),"Incomp new synthetic fixture must be absent");
+  new128.push_back(parsed.front());
+ }
+ validate_astra_overlay(new128);
  size_t checkpoints=0;bool interrupted=false;
  try {validate_astra_overlay_with_checkpoint(valid128,[&]{if(++checkpoints==500)throw std::runtime_error("stop validation");});}
  catch(const std::runtime_error& e){interrupted=std::string(e.what())=="stop validation";}
