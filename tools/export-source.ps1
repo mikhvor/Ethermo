@@ -15,7 +15,7 @@ $files = @(
   'src/transport_data.cpp', 'src/transport_data.hpp', 'src/transport_data.inc',
   'src/empirical_mx.hpp', 'src/empirical_mx.cpp', 'tests/empirical_mx_tests.cpp', 'tests/empirical_mx_test_hook.hpp', 'tests/empirical_mx_cantera.py',
   'src/empirical_mx_inverse.hpp', 'src/empirical_mx_inverse.cpp', 'tests/empirical_mx_inverse_tests.cpp', 'tests/empirical_mx_inverse_test_hook.hpp', 'tests/empirical_mx_inverse_cantera.py',
-  'src/astra_thermo.cpp', 'src/astra_thermo.hpp', 'tests/astra_thermo_tests.cpp', 'tests/dos_inbibl_oracle.py',
+  'src/formula_spelling.hpp', 'src/astra_thermo.cpp', 'src/astra_thermo.hpp', 'tests/astra_thermo_tests.cpp', 'tests/dos_inbibl_oracle.py',
   'src/exact_trace_balance.cpp', 'src/exact_trace_balance.hpp',
   'tests/exact_trace_balance_tests.cpp', 'tests/exact_trace_balance_diagnostic.cpp',
   'tests/exact_trace_balance_oracle.py', 'tests/exact_trace_balance_deep_oracle.py',

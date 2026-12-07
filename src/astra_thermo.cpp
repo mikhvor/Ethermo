@@ -1,3 +1,4 @@
+#include "formula_spelling.hpp"
 #include "astra_thermo.hpp"
 #include "dos_parser.hpp"
 #include <algorithm>
@@ -75,8 +76,8 @@ void validate_astra_overlay(const std::vector<Species>& species) {
 const Species& resolve_astra_overlay_species(const Species& replacement) {
     const Species* match=nullptr;
     for(const auto& candidate:nasa_species()) {
-        if(upper(candidate.name)!=upper(replacement.name) || candidate.condensed || candidate.charge!=0 ||
-           candidate.synthetic || candidate.atoms!=replacement.atoms)continue;
+        if(candidate.condensed || candidate.charge!=0 || candidate.synthetic || candidate.atoms!=replacement.atoms)continue;
+        if(formula_spelling(candidate.name)!=formula_spelling(replacement.name))continue;
         if(match)throw std::runtime_error("Incomp: ambiguous neutral gas identifier");
         match=&candidate;
     }

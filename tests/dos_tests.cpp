@@ -867,6 +867,54 @@ int main() {
                       auto_lower.points[0].output && auto_upper.points[0].output->text==auto_lower.points[0].output->text,
                       "Incomp lowercase automatic equivalence");
             }
+            for(const auto& item:std::vector<std::pair<std::string,std::string>>{{"C1O","CO"},{"N1O","NO"}}) {
+                const auto original_gas=find_species(data,item.second);
+                for(const auto* temperature:{"1000","2000","2001"}) {
+                    const std::string source=std::string("<Noion<Incomp>P=.1,T=")+temperature+
+                        (item.second=="CO"?",[C]=1,[O]=1;":",[N]=1,[O]=1;")+item.first+",1000,2000,60,7,0,0,0,0,0,0;END";
+                    const auto input=parse_dos(source);
+                    for(const auto& candidates:std::vector<std::vector<std::string>>{{item.second},{}}) {
+                        const auto output=execute_dos(input,DosOptions{candidates},data);
+                        check(output.status=="partial" && output.points[0].output && output.astra_overlay &&
+                              output.astra_overlay->species==item.first &&
+                              output.astra_overlay->active==(std::string(temperature)!="2001") &&
+                              output.job.source==source && output.job.astra_user_species->front().name==item.first,
+                              "Incomp normalized formula result");
+                        if(!candidates.empty()) {
+                            const auto& gas=*std::get<SingleSnapshot>(output.points[0].output->snapshot->result).tp_result;
+                            check(gas.amounts.size()==1 && gas.amounts[0].name==item.second && gas.amounts[0].moles>0,"Incomp normalized pure gas");
+                            const double T=std::stod(temperature);
+                            const double baseline=nasa_properties(original_gas,T).h_J_mol;
+                            // f2=7 with all other enthalpy coefficients zero: H=7*4.184*T J/mol.
+                            const double expected=std::string(temperature)=="2001"?baseline:7.0*4.184*T;
+                            near(gas.properties.enthalpy_J/gas.amounts[0].moles,expected,1e-5,"Incomp normalized pure gas enthalpy");
+                            if(std::string(temperature)!="2001")check(std::abs(expected-baseline)>1.0,"Incomp negative control indistinguishable");
+                        }
+                    }
+                }
+                const auto& unchanged=find_species(data,item.second);
+                check(unchanged.atoms==original_gas.atoms && unchanged.intervals.size()==original_gas.intervals.size() &&
+                      unchanged.intervals[0].coefficients==original_gas.intervals[0].coefficients,"Incomp normalized NASA changed");
+            }
+            for(const auto& mode:std::vector<std::pair<std::string,std::string>>{{"Inbibl","ENDEND"},{"Incomp","END"}}) {
+                const std::string prefix="<Noion<"+mode.first;
+                const std::string tail=",T=1000,[H]=2;H2,300,1200,60,7,0,0,0,0,0,2000;"+mode.second;
+                const auto si=parse_dos(prefix+"<InSI>P=.0980665"+tail);
+                for(const auto& input:std::vector<DosJob>{parse_dos(prefix+"<InTE>P=1"+tail),
+                      parse_dos(prefix+"<InTE<InSI>P=.0980665"+tail),parse_dos(prefix+"<InSI<InTE>P=1"+tail)}) {
+                    const auto a=execute_dos(si,DosOptions{{"H2"}},data);
+                    const auto b=execute_dos(input,DosOptions{{"H2"}},data);
+                    check(a.status=="partial" && b.status=="partial" && a.points[0].output && b.points[0].output,"InTE custom results");
+                    const auto& x=*std::get<SingleSnapshot>(a.points[0].output->snapshot->result).tp_result;
+                    const auto& y=*std::get<SingleSnapshot>(b.points[0].output->snapshot->result).tp_result;
+                    near(x.pressure_Pa,98066.5,1e-7,"InTE custom pressure");
+                    near(y.pressure_Pa,x.pressure_Pa,1e-7,"InTE pressure equivalence");
+                    near(y.properties.enthalpy_J,x.properties.enthalpy_J,1e-7,"InTE enthalpy equivalence");
+                    near(y.properties.entropy_J_per_K,x.properties.entropy_J_per_K,1e-7,"InTE entropy equivalence");
+                    check(x.amounts.size()==y.amounts.size(),"InTE composition size");
+                    for(size_t k=0;k<x.amounts.size();++k)near(y.amounts[k].moles,x.amounts[k].moles,1e-9,"InTE composition equivalence");
+                }
+            }
             const auto& after_record=find_species(data,"H2");
             check(after_record.name==original.name && after_record.atoms==original.atoms && after_record.condensed==original.condensed &&
                   after_record.synthetic==original.synthetic && after_record.synthetic_g_rt==original.synthetic_g_rt &&

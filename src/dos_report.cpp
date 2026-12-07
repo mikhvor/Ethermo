@@ -1,3 +1,4 @@
+#include "formula_spelling.hpp"
 #include "dos_report.hpp"
 #include "astra_thermo.hpp"
 #include "segment_report.hpp"
@@ -107,26 +108,6 @@ void verify_condensed_tv(Result& state,const Request& request,const std::vector<
         detail::verify_remaining_charge(state.amounts,request.fixed_species);
     }
     check();state.gas_only_condensed_volume_ignored=true;
-}
-// Formula atoms alone cannot distinguish isomers.  Preserve atom order and
-// numeric stoichiometry when matching an ASTRA name to a catalog label.
-std::string formula_spelling(const std::string& value) {
-    std::ostringstream out; out.imbue(std::locale::classic()); out<<std::setprecision(17);
-    for(size_t i=0;i<value.size();) {
-        const char c=value[i];
-        if((c>='0'&&c<='9')||c=='.') {
-            const size_t start=i;
-            while(i<value.size()&&((value[i]>='0'&&value[i]<='9')||value[i]=='.'))++i;
-            if(i<value.size()&&(value[i]=='e'||value[i]=='E')) {
-                size_t exponent=i+1;if(exponent<value.size()&&(value[exponent]=='+'||value[exponent]=='-'))++exponent;
-                if(exponent<value.size()&&value[exponent]>='0'&&value[exponent]<='9') {i=exponent+1;while(i<value.size()&&value[i]>='0'&&value[i]<='9')++i;}
-            }
-            double n{};const auto parsed=std::from_chars(value.data()+start,value.data()+i,n,std::chars_format::general);
-            if(parsed.ec!=std::errc{}||parsed.ptr!=value.data()+i)throw std::runtime_error("Invalid species formula spelling");
-            if(n!=1)out<<n;
-        } else {out<<static_cast<char>(c>='a'&&c<='z'?c-'a'+'A':c);++i;}
-    }
-    return out.str();
 }
 void print_elements(std::ostream& out,const ElementVector& atoms,const ElementVector* input=nullptr) {
     for(size_t i=0;i<atoms.size();++i) if(i<4 || atoms[i]!=0 || (input && (*input)[i]!=0)) out<<element_symbols[i]<<'='<<atoms[i]<<' ';

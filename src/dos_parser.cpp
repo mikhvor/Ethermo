@@ -914,7 +914,7 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax) {
     if(!count)return Parser(text,syntax).parse();
     if(count!=1||semi==std::string::npos||syntax!=DosFormulaSyntax::astra)throw std::runtime_error("Inbibl/Incomp: invalid document or formula syntax");
     bool noion=false;Directive target{};
-    const std::set<std::string> allowed={"NOION","INSI","PRSI","PRTE","PRM","PRR","PRP","PRC","PRFULL","PRDOM","CONTR"};
+    const std::set<std::string> allowed={"NOION","INSI","INTE","PRSI","PRTE","PRM","PRR","PRP","PRC","PRFULL","PRDOM","CONTR"};
     for(const auto& d:directives) {
         if(abbreviation_of(d.token,"INBIBL")||abbreviation_of(d.token,"INCOMP")){target=d;continue;}
         const auto n=directive_name(d.token);

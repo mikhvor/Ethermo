@@ -92,4 +92,23 @@ with tempfile.TemporaryDirectory(prefix='ethermo-inbibl-oracle-') as tmp:
             near(n_h, h_atoms_ref, rtol=6e-4)
             near(n_h2, h2_ref, rtol=6e-4)
 
+# 1 ata is 98066.5 Pa. Check both unit-switch orders against the
+# independent equilibrium model, not just against another parser mode.
+with tempfile.TemporaryDirectory(prefix='ethermo-inbibl-inte-') as tmp:
+    path = Path(tmp) / 'input.txt'
+    for switches, pressure in [('InTE', '1'), ('InTE<InSI', '.0980665'), ('InSI<InTE', '1')]:
+        path.write_text(f'<Noion<Inbibl<{switches}>P={pressure},T=1000,[H]=2;\n'
+                        'H,300,6000,40,5,0,0,0,0,0,0;\n'
+                        'H2,300,6000,60,7,0,0,0,0,0,0;\nENDEND\n', encoding='utf-8')
+        proc = subprocess.run([str(EXE), '--dos-file', str(path)], capture_output=True, encoding='utf-8', timeout=60)
+        assert proc.returncode == 3, (switches, proc.returncode, proc.stderr, proc.stdout)
+        document = json.loads(proc.stdout)
+        state = document['points'][0]['result']
+        amounts = {item['name']: item['amount_mol'] for item in state['species']}
+        n_h, n_h2, h_j, s_j = reference(1000, 98066.5, 7, 0)
+        near(amounts['H'], n_h)
+        near(amounts['H2'], n_h2)
+        near(state['properties']['enthalpy_J'], h_j)
+        near(state['properties']['entropy_J_per_K'], s_j)
+
 print('Inbibl H/H2 agrees with independent analytic equilibrium and rounded ASTRA reports')

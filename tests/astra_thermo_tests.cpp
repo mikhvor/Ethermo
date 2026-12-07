@@ -48,6 +48,20 @@ int main(){try{
  auto bad=*job.astra_user_species;bad[0].charge=1;rejects([&]{validate_astra_user_species(bad);},"unsupported");
  bad=*job.astra_user_species;bad[0].atoms[0]=1;rejects([&]{validate_astra_user_species(bad);},"disagree");
  const std::string record="H2,300,1200,60,7,0,0,0,0,0,2000;";
+ for(const auto& mode:std::vector<std::pair<std::string,std::string>>{{"Inbibl","ENDEND"},{"Incomp","END"}}) {
+  const auto prefix="<Noion<"+mode.first;
+  const auto body=",T=1000,[H]=2;"+record+mode.second;
+  const auto si=parse_dos(prefix+"<InSI>P=.0980665"+body);
+  const auto te=parse_dos(prefix+"<InTE>P=1"+body);
+  const auto last_si=parse_dos(prefix+"<InTE<InSI>P=.0980665"+body);
+  const auto last_te=parse_dos(prefix+"<InSI<InTE>P=1"+body);
+  check(close(si.pressure_MPa,.0980665) && close(si.pressure_MPa,te.pressure_MPa) &&
+        close(si.pressure_MPa,last_si.pressure_MPa) && close(si.pressure_MPa,last_te.pressure_MPa),"InTE pressure and switch order");
+  rejects([&]{parse_dos(prefix+"<InTE>P=1e308"+body);},"invalid or unrepresentable state value");
+  try { (void)parse_dos(prefix+"<InTE>P=1e-323"+body); throw std::logic_error("underflow accepted"); }
+  catch(const std::runtime_error&) {}
+ }
+
  for(const char* temperature:{"300","1200","1201"}) {
   const auto text=std::string("<Noion<Incomp>P=.101325,T=")+temperature+",[H]=2;"+record+"END";
   const auto overlay=parse_dos(text);
@@ -63,6 +77,10 @@ int main(){try{
  rejects([]{parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2;H2,300,1200,60,7,0,0,0,0,0,2000;h2,300,1200,60,7,0,0,0,0,0,2000;END");},"duplicate");
  rejects([]{parse_dos("<Noion<Incomp>P=.1,T=1000,[C]=1,[O]=1;CO,300,1200,60,7,0,0,0,0,0,2000;END");},"Unknown");
  rejects([]{parse_dos("<Noion<Incomp>P=.1,T=1000,[N]=1,[O]=1;NO,300,1200,60,7,0,0,0,0,0,2000;END");},"Atomic mass unavailable for No");
+ for(const auto& item:std::vector<std::pair<std::string,std::string>>{{"C1O","CO"},{"N1O","NO"},{"H1C1N","HCN"},{"H1N1C","HNC"}}) {
+  const auto x=parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2;"+item.first+",300,1200,60,7,0,0,0,0,0,2000;END");
+  check(resolve_astra_overlay_species(x.astra_user_species->front()).name==item.second,"Incomp normalized ordered identifier");
+ }
  rejects([]{parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2;H3,300,1200,60,7,0,0,0,0,0,2000;END");},"Unknown");
  rejects([&]{parse_dos("<Incomp>P=.1,T=1000,[H]=2;"+record+"END");},"Noion");
  rejects([&]{parse_dos("<Noion<Incomp>P=.1,T=1000,1200,[H]=2;"+record+"END");},"single");
