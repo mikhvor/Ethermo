@@ -544,12 +544,19 @@ public:
 
     void select(double temperature, const std::vector<std::string>& candidates, bool series,
                 std::vector<Species>& data, std::vector<AstraIntervalInfo>& intervals,
-                std::vector<AstraOverlayEntry>& overlays) {
+                std::vector<AstraOverlayEntry>& overlays, std::vector<std::string>& warnings) {
         locate_astra_intervals(rows_, temperature, groups_, [&]{ budget_.checkpoint(); });
         if (overlay_) overlays.resize(rows_.size());
         else if (series || groups_.size() < rows_.size()) intervals.resize(rows_.size());
-        for (const auto& group : groups_) {
+        for (auto& group : groups_) {
             const auto& name = group.original ? group.original->name : rows_[group.rows.front()].name;
+            bool extrapolated = false;
+            if (overlay_ && !group.original && !group.active_row) {
+                group.active_row = exterior_row(group, temperature);
+                extrapolated = group.active_row.has_value();
+                if (extrapolated) warnings.push_back("Incomp: " + name +
+                    " — экстраполяция за пределами пользовательского интервала; свойства в этой точке не проверены.");
+            }
             for (auto index : group.rows) {
                 const auto& row = rows_[index];
                 const auto& range = row.intervals.front();
@@ -558,6 +565,7 @@ public:
                     std::string kind;
                     if (group.active_row && !active) kind = "inactive";
                     else if (group.original) kind = "replace";
+                    else if (extrapolated) kind = "extrapolated";
                     else kind = active ? "added" : "omitted";
                     overlays[index] = {row.name,name,range.minimum_K,range.maximum_K,active,kind};
                 } else if (!intervals.empty()) {
@@ -571,6 +579,12 @@ public:
             const auto& name = group.original ? group.original->name : rows_[group.rows.front()].name;
             if (group.active_row) {
                 auto selected = rows_[*group.active_row];
+                if (overlay_ && !group.original && overlays[*group.active_row].kind == "extrapolated") {
+                    // This local polynomial may be evaluated only at the requested point.
+                    auto& range = selected.intervals.front();
+                    range.minimum_K = range.maximum_K = temperature;
+                    selected.reference = "user_supplied_astra_extrapolated_unverified";
+                }
                 validate_astra_properties(selected, temperature);
                 selected.name = name;
                 if (group.original) data[slots_.at(group.original)] = std::move(selected);
@@ -586,6 +600,20 @@ public:
         for (const auto& name : candidates) (void)find_species(data, name);
     }
 private:
+    std::optional<std::size_t> exterior_row(const AstraSpeciesRows& group, double temperature) const {
+        auto lowest = group.rows.front();
+        auto highest = lowest;
+        // Strict comparisons retain the first source row at a tied outer bound.
+        for (auto index : group.rows) {
+            const auto& range = rows_[index].intervals.front();
+            if (range.minimum_K < rows_[lowest].intervals.front().minimum_K) lowest = index;
+            if (range.maximum_K > rows_[highest].intervals.front().maximum_K) highest = index;
+        }
+        if (temperature < rows_[lowest].intervals.front().minimum_K) return lowest;
+        if (temperature > rows_[highest].intervals.front().maximum_K) return highest;
+        return std::nullopt;
+    }
+
     const std::vector<Species>& rows_;
     bool overlay_;
     const CalculationBudget& budget_;
@@ -609,6 +637,7 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
     std::optional<DosResult::AstraOverlayInfo> overlay_info;
     std::vector<DosResult::AstraOverlayEntry> overlay_entries;
     std::vector<DosResult::AstraIntervalInfo> user_intervals;
+    std::vector<std::string> single_point_warnings;
     if(user_astra) {
         using TPFunction=Result(*)(const Request&,const std::vector<Species>&);
         using HPFunction=HPResult(*)(const HPRequest&,const std::vector<Species>&);
@@ -635,7 +664,8 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
         astra_catalog.emplace(*user_snapshot, overlay, external_budget);
         if (astra_series) astra_catalog->validate_candidate_names(opts.candidates);
         if (!astra_series) {
-            astra_catalog->select(job.temperature_K, opts.candidates, false, user_point_data, user_intervals, overlay_entries);
+            astra_catalog->select(job.temperature_K, opts.candidates, false, user_point_data, user_intervals,
+                                  overlay_entries, single_point_warnings);
             if (overlay_entries.size() == 1 && overlay_entries.front().kind == "replace") {
                 const auto& e = overlay_entries.front();
                 overlay_info = DosResult::AstraOverlayInfo{e.species, e.minimum_K, e.maximum_K, e.active};
@@ -868,7 +898,7 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
         result.thermodynamic_data.kind="mixed_pinned_nasa_astra_unverified";
         const bool has_new_overlay=astra_catalog->has_new_species();
         result.warnings.push_back(has_new_overlay ?
-            "Incomp: пользовательские записи не проверены; новые вещества доступны только внутри указанных интервалов, вне них исключаются. Для существующих веществ вне интервалов используется закреплённая NASA, не ASTRA.BAS. Состав каталога ограничен нейтральными газами; исходное стандартное давление пользовательских данных 101325 Па. Результат частичный." : overlay_entries.size()==1 ?
+            "Incomp: для новых веществ за внешними температурными границами применяется крайний пользовательский полином. Во внутренних разрывах новое вещество исключается. Для существующих веществ вне пользовательских интервалов используются данные NASA. Расчёт охватывает нейтральные газы; свойства пользователя не проверены. Исходное стандартное давление пользовательских данных 101325 Па. Результат частичный." : overlay_entries.size()==1 ?
             "Incomp: пользовательская запись не проверена; вне заданного интервала используется закреплённая NASA, не ASTRA.BAS. Состав каталога ограничен нейтральными газами; исходное стандартное давление пользовательских данных 101325 Па. Результат частичный." :
             "Incomp: пользовательские записи не проверены; вне их интервалов используется закреплённая NASA, не ASTRA.BAS. Состав каталога ограничен нейтральными газами; исходное стандартное давление пользовательских данных 101325 Па. Результат частичный.");
     }
@@ -897,6 +927,7 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
         if(layout.two_axes || layout.fuel_thermal)point.value2=prepared.second;
         point.input_elements=prepared.fuel_elements;point.oxidizer_fuel_ratio=prepared.oxidizer_fuel_ratio;
         if (astra_series) point.input_elements = job.elements;
+        else point.warnings = std::move(single_point_warnings);
         bool calculation_cancelled=false,ws_coverage_failure=false;
         std::optional<CalculationCancelled::Reason> stop_reason;
         try {
@@ -904,7 +935,7 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
             if(!prepared.error.empty())throw std::runtime_error(prepared.error);
             const double p=prepared.p,t=prepared.t,h=prepared.h,v=prepared.v,u=prepared.u,s=prepared.s;
             if (astra_series) astra_catalog->select(t, opts.candidates, true, user_point_data,
-                                                 point.astra_intervals, point.astra_overlays);
+                                                 point.astra_intervals, point.astra_overlays, point.warnings);
             const auto& point_elements=*prepared.elements;
             const auto free_elements=remaining_elements(point_elements);
             if(ws_auto) {
@@ -1778,7 +1809,7 @@ void write_astra_report(std::ostream& o, const std::vector<AstraIntervalInfo>& i
     }
     for(const auto& a:overlays)
         o<<"Incomp: "<<a.species<<" ("<<a.canonical_species<<"), "<<a.minimum_K<<"–"<<a.maximum_K<<" K; "
-         <<(a.kind=="inactive"?"выбрана другая запись вещества":a.kind=="added"?"вещество добавлено":a.kind=="omitted"?"вещество недоступно вне интервала":a.active?"пользовательская запись применяется":"используется исходная запись NASA")<<".\n";
+         <<(a.kind=="inactive"?"выбрана другая запись вещества":a.kind=="added"?"вещество добавлено":a.kind=="extrapolated"?"экстраполяция пользовательского полинома":a.kind=="omitted"?"вещество недоступно вне интервала":a.active?"пользовательская запись применяется":"используется исходная запись NASA")<<".\n";
 }
 }
 std::string dos_json(const DosResult& r) {
@@ -1854,6 +1885,14 @@ std::string dos_json(const DosResult& r) {
     o<<",\"points\":[";
     for(size_t i=0;i<r.points.size();i++){const auto& p=r.points[i];if(i)o<<',';o<<"{\"index\":"<<p.index<<",\"parameter\":"<<(p.value && !p.value2?q(r.job.axis):"null")<<",\"value\":"; if(p.value && !p.value2)o<<*p.value;else o<<"null"; if(p.value && p.value2)o<<",\"parameters\":{"<<q(r.job.axis)<<':'<<*p.value<<','<<q(r.job.fuel_thermal_axis.empty()?r.job.axis2:r.job.fuel_thermal_axis)<<':'<<*p.value2<<'}';
         write_astra_json(o, p.astra_intervals, std::nullopt, p.astra_overlays);
+        if (!p.warnings.empty()) {
+            o << ",\"warnings\":[";
+            for (std::size_t j=0; j<p.warnings.size(); ++j) {
+                if (j) o << ',';
+                o << q(p.warnings[j]);
+            }
+            o << ']';
+        }
         if(!r.job.composition_points.empty()) {
         const auto& cp=r.job.composition_points[p.composition_index];
         o<<",\"composition\":{\"variables\":{"; bool first=true;
@@ -1925,6 +1964,7 @@ std::string dos_report(const DosResult& r) {
         if(p.value2)report_axis(r.job.fuel_thermal_axis.empty()?r.job.axis2:r.job.fuel_thermal_axis,*p.value2);
         o<<'\n';
         write_astra_report(o, p.astra_intervals, std::nullopt, p.astra_overlays, true);
+        for (const auto& warning : p.warnings) o << "ПРЕДУПРЕЖДЕНИЕ: " << warning << '\n';
         if (p.skipped) { o << "Точка пропущена: " << p.error << '\n'; continue; }
         if(!r.job.composition_points.empty()) {
             const auto& cp=r.job.composition_points[p.composition_index];

@@ -85,7 +85,8 @@ Json read_report_json(const std::wstring& report) {
             "GUI report UTF-8 conversion failed");
     return parse(bytes);
 }
-void check_added_h3(const std::wstring& report, bool active) {
+void check_added_h3(const std::wstring& report, const std::string& kind, unsigned expected_rows) {
+    const bool active = kind != "omitted";
     const auto doc=read_report_json(report);
     require(doc.object.at("status").text=="partial","Incomp GUI status missing");
     const auto& data=doc.object.at("thermodynamic_data");
@@ -98,11 +99,11 @@ void check_added_h3(const std::wstring& report, bool active) {
         if(item.object.at("species").text!="H3")continue;
         ++matches;
         require(item.object.at("canonical_species").text=="H3" &&
-                item.object.at("kind").text==(active?"added":"omitted") &&
+                item.object.at("kind").text==kind &&
                 item.object.at("active").type==(active?'t':'f'),
                 "Incomp GUI H3 overlay metadata mismatch");
     }
-    require(matches==1,"Incomp GUI H3 overlay missing or duplicated");
+    require(matches==expected_rows,"wrong number of Incomp GUI H3 records");
     const auto& points=doc.object.at("points");
     require(points.type=='a' && points.array.size()==1 &&
             points.array[0].object.at("status").text=="ok","Incomp GUI point not successful");
@@ -225,17 +226,21 @@ int wmain(int argc, wchar_t** argv) {
                 report.find(L"mixed_pinned_nasa_astra_unverified")!=std::wstring::npos &&
                 report.find(L"\"species\":\"H2\",\"minimum_K\":1000,\"maximum_K\":2000,\"active\":false")!=std::wstring::npos,
                 "Incomp GUI NASA fallback missing");
-        // A newly supplied gas must appear in the automatic candidate set only
-        // within its interval. These synthetic coefficients are test data.
+        // Check the source of a newly supplied gas in the automatic catalog.
         set_text(search.window,2209,L"");
         set_text(search.window,2210,L"<Noion<Incomp>P=.101325,T=1000,[H]=2;\r\nH,200,6000,40,5,0,0,0,0,0,0;\r\nH2,200,6000,60,7,0,0,0,0,0,2000;\r\nH3,800,1200,75,9,0,0,0,0,0,500;\r\nEND");
         calculate(search.window);
         report=read_text(search.window,2216);
-        check_added_h3(report,true);
+        check_added_h3(report,"added",1);
         set_text(search.window,2210,L"<Noion<Incomp>P=.101325,T=1201,[H]=2;\r\nH,200,6000,40,5,0,0,0,0,0,0;\r\nH2,200,6000,60,7,0,0,0,0,0,2000;\r\nH3,800,1200,75,9,0,0,0,0,0,500;\r\nEND");
         calculate(search.window);
         report=read_text(search.window,2216);
-        check_added_h3(report,false);
+        check_added_h3(report,"extrapolated",1);
+        set_text(search.window,2210,L"<Noion<Incomp>P=.101325,T=1201,[H]=2;\r\n"
+                                    L"H3,800,1200,75,9,0,0,0,0,0,500;\r\n"
+                                    L"H3,1500,2000,75,9,0,0,0,0,0,500;\r\nEND");
+        calculate(search.window);
+        check_added_h3(read_text(search.window,2216),"omitted",2);
         set_text(search.window,2209,L"H2");
         set_text(search.window,2210,nasa_input);
         calculate(search.window);

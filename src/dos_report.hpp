@@ -71,6 +71,7 @@ struct DosPoint {
     std::vector<AstraIntervalInfo> astra_intervals;
     std::vector<AstraOverlayEntry> astra_overlays;
     bool skipped{};
+    std::vector<std::string> warnings;
 };
 struct DosResult {
     DosJob job;

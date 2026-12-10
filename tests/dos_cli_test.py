@@ -191,28 +191,28 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert missing.count('Inbibl: Be,') == 2 and 'outside' in missing
     assert 'Точка пропущена' in skipped and 'Inbibl: Be,' not in skipped
 
-    # An artificial argon dimer is available only in the first interval.
-    # At other temperatures an automatic run must compute with the base catalog.
+    # An artificial argon dimer has a gap between its two intervals at 1400 K.
+    # In the gap the known monomer also falls back to its base catalog entry.
     ar_rows = ('Ar,300,1200,40,5,0,0,0,0,0,0;'
-               'Ar2,300,1200,60,7,0,0,0,0,0,2000;')
+               'Ar2,300,1200,60,7,0,0,0,0,0,2000;'
+               'Ar2,1600,2000,60,7,0,0,0,0,0,2000;')
     ar_template = '<Noion<Incomp>P=.1,T={},[Ar]=1;' + ar_rows + 'END'
-    overlay_series = parsed(job(ar_template.format('1000,1400,1100')), 3)
+    overlay_series = parsed(job(ar_template.format('1000,1100,1400')), 3)
     assert 'astra_overlays' not in overlay_series['thermodynamic_data']
     assert 'astra_overlay' not in overlay_series['thermodynamic_data']
     assert len(overlay_series['points']) == 3
-    for point, t in zip(overlay_series['points'], (1000,1400,1100)):
+    for point, t in zip(overlay_series['points'], (1000,1100,1400)):
         single = parsed(job(ar_template.format(t)), 3)
         assert point['status'] == 'ok' and point['result'] == single['points'][0]['result']
         assert point['astra_overlays'] == single['thermodynamic_data']['astra_overlays']
         assert point['candidates'] == single['points'][0]['candidates']
         assert ('Ar2' in point['candidates']) == (t <= 1200)
     fallback = parsed(job('<Noion>P=.1,T=1400,[Ar]=1;'), 0)
-    assert overlay_series['points'][1]['result'] == fallback['points'][0]['result']
-    explicit = parsed(job(ar_template.format('1000,1400,1100'), '--candidates', 'Ar,Ar2'), 3)['points']
-    assert [p['status'] for p in explicit] == ['ok', 'error', 'ok']
-    assert 'Ar2' in explicit[1]['error'] and 'result' not in explicit[1]
-    assert [p['result'] for p in (explicit[0], explicit[2])] == [
-        overlay_series['points'][i]['result'] for i in (0, 2)]
+    assert overlay_series['points'][2]['result'] == fallback['points'][0]['result']
+    explicit = parsed(job(ar_template.format('1000,1100,1400'), '--candidates', 'Ar,Ar2'), 3)['points']
+    assert [p['status'] for p in explicit] == ['ok', 'ok', 'error']
+    assert 'Ar2' in explicit[2]['error'] and 'result' not in explicit[2]
+    assert [p['result'] for p in explicit[:2]] == [p['result'] for p in overlay_series['points'][:2]]
     invalid_name = job(ar_template.format('1000,1400,1100'), '--candidates', 'MissingSpecies')
     assert invalid_name.returncode == 2 and b'MissingSpecies' in invalid_name.stderr and not invalid_name.stdout
 
