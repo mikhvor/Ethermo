@@ -2633,11 +2633,9 @@ int main() {
         check(oversized,"physical byte limit must count the BOM and Ctrl+Z");
         try { (void)decode_dos(std::string("\xc0\x80", 2), "utf8"); throw std::runtime_error("overlong UTF-8 accepted"); }
         catch (const std::runtime_error& e) { check(std::string(e.what()) != "overlong UTF-8 accepted", "invalid UTF-8 accepted"); }
-#ifdef _WIN32
         check(decode_dos(std::string("\x8f\xe0\xa8\xa2\xa5\xe2", 6), "cp866") == "Привет", "CP866 decode");
         check(decode_dos(water_job_text+"\x1a","cp866")==water_job_text,"CP866 file marker");
         check(decode_dos(bom,"cp866")=="я╗┐","UTF-8 BOM bytes have their literal CP866 meaning");
-#endif
         std::cout << "DOS parser, units, series, HP and reports: PASS\n";
         return 0;
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }

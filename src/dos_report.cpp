@@ -27,9 +27,6 @@
 #include <string_view>
 #include <algorithm>
 #include <charconv>
-#ifdef _WIN32
-#include <windows.h>
-#endif
 namespace ethermo {
 namespace testing {
 #ifdef ETHERMO_DOS_SHOCK_TESTING
@@ -196,41 +193,114 @@ std::string q(const std::string& s) {
     return o.str()+'"';
 }
 }
-std::string decode_dos(const std::string& bytes, const std::string& encoding) {
-    if (bytes.size() > 1024 * 1024) throw std::runtime_error("DOS input exceeds 1 MiB");
-    if (encoding != "utf8" && encoding != "cp866") throw std::runtime_error("DOS encoding must be utf8 or cp866");
+namespace {
+bool valid_utf8(std::string_view bytes) {
+    for (std::size_t i = 0; i < bytes.size();) {
+        const auto first = static_cast<unsigned char>(bytes[i++]);
+        if (first < 0x80) continue;
 
-    std::string_view b(bytes);
-    if (!b.empty() && b.back() == '\x1a') b.remove_suffix(1);
-    if (b.find('\x1a') != b.npos) throw std::runtime_error("DOS Ctrl+Z must be the final byte of the file");
-    if (b.find('\0') != b.npos) throw std::runtime_error("DOS input contains a NUL byte");
-
-    if (encoding == "utf8") {
-        constexpr std::string_view bom = "\xef\xbb\xbf";
-        if (b.substr(0, bom.size()) == bom) {
-            b.remove_prefix(bom.size());
-            if (b.substr(0, bom.size()) == bom) throw std::runtime_error("Repeated UTF-8 BOM");
+        unsigned code;
+        std::size_t following;
+        if (first >= 0xc2 && first <= 0xdf) {
+            code = first & 0x1f;
+            following = 1;
+        } else if (first >= 0xe0 && first <= 0xef) {
+            code = first & 0x0f;
+            following = 2;
+        } else if (first >= 0xf0 && first <= 0xf4) {
+            code = first & 0x07;
+            following = 3;
+        } else {
+            return false;
         }
-        for(size_t i=0;i<b.size();) {
-            unsigned char c=static_cast<unsigned char>(b[i]); size_t n; unsigned code;
-            if(c<0x80){++i;continue;} else if(c>=0xc2&&c<=0xdf){n=2;code=c&31;} else if(c>=0xe0&&c<=0xef){n=3;code=c&15;} else if(c>=0xf0&&c<=0xf4){n=4;code=c&7;} else throw std::runtime_error("Invalid UTF-8 input");
-            if(i+n>b.size()) throw std::runtime_error("Invalid UTF-8 input");
-            for(size_t j=1;j<n;j++){unsigned char d=static_cast<unsigned char>(b[i+j]);if((d&0xc0)!=0x80)throw std::runtime_error("Invalid UTF-8 input");code=(code<<6)|(d&63);}
-            if((n==3&&code<0x800)||(n==4&&code<0x10000)||(code>=0xd800&&code<=0xdfff)||code>0x10ffff)throw std::runtime_error("Invalid UTF-8 input"); i+=n;
+        if (following > bytes.size() - i) return false;
+        for (std::size_t n = 0; n < following; ++n) {
+            const auto part = static_cast<unsigned char>(bytes[i++]);
+            if ((part & 0xc0) != 0x80) return false;
+            code = (code << 6) | (part & 0x3f);
         }
-        return std::string(b);
+        if ((following == 2 && code < 0x800) || (following == 3 && code < 0x10000) ||
+            (code >= 0xd800 && code <= 0xdfff) || code > 0x10ffff) return false;
     }
-#ifdef _WIN32
-    if(b.empty()) return {};
-    int n=MultiByteToWideChar(866,0,b.data(),static_cast<int>(b.size()),nullptr,0);
-    if(!n) throw std::runtime_error("CP866 decoding failed");
-    std::wstring w(n,L'\0'); MultiByteToWideChar(866,0,b.data(),static_cast<int>(b.size()),&w[0],n);
-    int k=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,w.data(),n,nullptr,0,nullptr,nullptr);
-    if(!k) throw std::runtime_error("CP866 conversion failed");
-    std::string result(k,'\0'); WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,w.data(),n,&result[0],k,nullptr,nullptr); return result;
-#else
-    throw std::runtime_error("CP866 decoding is unavailable on this platform");
-#endif
+    return true;
+}
+
+std::string cp866_to_utf8(std::string_view bytes) {
+    // IBM866 maps bytes 0x80..0xff to these Unicode code points.
+    static constexpr char16_t upper[] = {
+        0x0410, 0x0411, 0x0412, 0x0413, 0x0414, 0x0415, 0x0416, 0x0417,
+        0x0418, 0x0419, 0x041a, 0x041b, 0x041c, 0x041d, 0x041e, 0x041f,
+        0x0420, 0x0421, 0x0422, 0x0423, 0x0424, 0x0425, 0x0426, 0x0427,
+        0x0428, 0x0429, 0x042a, 0x042b, 0x042c, 0x042d, 0x042e, 0x042f,
+        0x0430, 0x0431, 0x0432, 0x0433, 0x0434, 0x0435, 0x0436, 0x0437,
+        0x0438, 0x0439, 0x043a, 0x043b, 0x043c, 0x043d, 0x043e, 0x043f,
+        0x2591, 0x2592, 0x2593, 0x2502, 0x2524, 0x2561, 0x2562, 0x2556,
+        0x2555, 0x2563, 0x2551, 0x2557, 0x255d, 0x255c, 0x255b, 0x2510,
+        0x2514, 0x2534, 0x252c, 0x251c, 0x2500, 0x253c, 0x255e, 0x255f,
+        0x255a, 0x2554, 0x2569, 0x2566, 0x2560, 0x2550, 0x256c, 0x2567,
+        0x2568, 0x2564, 0x2565, 0x2559, 0x2558, 0x2552, 0x2553, 0x256b,
+        0x256a, 0x2518, 0x250c, 0x2588, 0x2584, 0x258c, 0x2590, 0x2580,
+        0x0440, 0x0441, 0x0442, 0x0443, 0x0444, 0x0445, 0x0446, 0x0447,
+        0x0448, 0x0449, 0x044a, 0x044b, 0x044c, 0x044d, 0x044e, 0x044f,
+        0x0401, 0x0451, 0x0404, 0x0454, 0x0407, 0x0457, 0x040e, 0x045e,
+        0x00b0, 0x2219, 0x00b7, 0x221a, 0x2116, 0x00a4, 0x25a0, 0x00a0,
+    };
+    static_assert(sizeof(upper) / sizeof(upper[0]) == 128);
+    std::string result;
+    result.reserve(bytes.size());
+    for (const unsigned char byte : bytes) {
+        if (byte < 0x80) {
+            result.push_back(static_cast<char>(byte));
+            continue;
+        }
+        const unsigned code = upper[byte - 0x80];
+        if (code < 0x800) {
+            result.push_back(static_cast<char>(0xc0 | (code >> 6)));
+        } else {
+            result.push_back(static_cast<char>(0xe0 | (code >> 12)));
+            result.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3f)));
+        }
+        result.push_back(static_cast<char>(0x80 | (code & 0x3f)));
+    }
+    return result;
+}
+
+DosDecodedText decode_dos_bytes(const std::string& bytes, const std::string& encoding) {
+    if (bytes.size() > 1024 * 1024) throw std::runtime_error("DOS input exceeds 1 MiB");
+    std::string_view payload(bytes);
+    if (!payload.empty() && payload.back() == '\x1a') payload.remove_suffix(1);
+    const bool automatic = encoding == "auto";
+    if (automatic && (payload.substr(0,2) == "\xff\xfe" || payload.substr(0,2) == "\xfe\xff"))
+        throw std::runtime_error("UTF-16 DOS input is unsupported");
+    if (payload.find('\x1a') != payload.npos) throw std::runtime_error("DOS Ctrl+Z must be the final byte of the file");
+    if (payload.find('\0') != payload.npos) throw std::runtime_error("DOS input contains a NUL byte");
+    if (encoding == "cp866") return {cp866_to_utf8(payload), "cp866"};
+
+    constexpr std::string_view bom = "\xef\xbb\xbf";
+    if (automatic && !payload.empty() && payload.size() < bom.size() && payload == bom.substr(0,payload.size()))
+        throw std::runtime_error("Truncated UTF-8 BOM");
+    const bool marked = payload.substr(0,bom.size()) == bom;
+    if (marked) {
+        payload.remove_prefix(bom.size());
+        if (payload.substr(0,bom.size()) == bom) throw std::runtime_error("Repeated UTF-8 BOM");
+    }
+    if (valid_utf8(payload)) return {std::string(payload), "utf8"};
+    if (marked || !automatic) throw std::runtime_error("Invalid UTF-8 input");
+    return {cp866_to_utf8(payload), "cp866"};
+}
+}
+
+DosDecodedText decode_dos_file(const std::string& bytes, const std::string& encoding) {
+    if (encoding != "auto" && encoding != "utf8" && encoding != "cp866")
+        throw std::runtime_error("DOS encoding must be auto, utf8 or cp866");
+    auto decoded = decode_dos_bytes(bytes,encoding);
+    if (decoded.text.empty()) throw std::runtime_error("DOS input is empty");
+    return decoded;
+}
+
+std::string decode_dos(const std::string& bytes, const std::string& encoding) {
+    if (encoding != "utf8" && encoding != "cp866") throw std::runtime_error("DOS encoding must be utf8 or cp866");
+    return decode_dos_bytes(bytes,encoding).text;
 }
 namespace {
 // This is the single ASTRA spelling/charge/phase resolution path for both

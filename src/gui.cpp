@@ -17,6 +17,7 @@
 #include <sstream>
 #include <climits>
 #include <iomanip>
+#include <iterator>
 #include <limits>
 #include <algorithm>
 #include <stdexcept>
@@ -40,6 +41,9 @@ constexpr int state_formula_radio_id=2201, state_dos_radio_id=2202, state_formul
 constexpr int state_pair_id=2204, state_pressure_id=2205, state_value_id=2206;
 constexpr int state_min_id=2207, state_max_id=2208, state_candidates_id=2209, state_job_id=2210;
 constexpr int state_encoding_id=2211, state_load_id=2212, state_calculate_id=2213;
+constexpr struct { const wchar_t* label; const char* mode; } dos_file_encodings[] = {
+    {L"Авто", "auto"}, {L"UTF-8", "utf8"}, {L"CP866", "cp866"}
+};
 constexpr int state_save_id=2214, state_json_id=2215, state_report_id=2216, state_status_id=2217;
 constexpr int state_import_report_id=2218, state_ions_id=2219, state_pressure_label_id=2220, state_value_label_id=2221;
 constexpr int state_shock_auto_id=2222, state_cancel_id=2223;
@@ -588,7 +592,8 @@ void save_simple(HWND window,bool fuel) {
 }
 void load_dos(HWND window) {
     wchar_t path[32768]{};OPENFILENAMEW dialog{};dialog.lStructSize=sizeof(dialog);dialog.hwndOwner=window;
-    dialog.lpstrFilter=L"Задания (*.txt;*.dat)\0*.txt;*.dat\0Все файлы\0*.*\0\0";
+    dialog.lpstrFilter=L"Все файлы (*.*)\0*.*\0Задания (*.inp;*.dat;*.txt)\0*.inp;*.dat;*.txt\0Отчёты ASTRA (*.res)\0*.res\0\0";
+    dialog.nFilterIndex=1;
     dialog.lpstrFile=path;dialog.nMaxFile=32768;dialog.Flags=OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR;
     if(!GetOpenFileNameW(&dialog)) {if(CommDlgExtendedError()){invalidate_simple(window,false);SetDlgItemTextW(window,state_status_id,L"Ошибка выбора файла");}return;}
     try {std::ifstream input(std::filesystem::path(path),std::ios::binary);if(!input)throw std::runtime_error("Не удалось открыть файл");
@@ -596,11 +601,16 @@ void load_dos(HWND window) {
             if(bytes.size()+static_cast<size_t>(input.gcount())>1024*1024)throw std::runtime_error("Файл превышает 1 MiB");
             bytes.append(buf,static_cast<size_t>(input.gcount()));
         } if(input.bad())throw std::runtime_error("Ошибка чтения файла");
-        const char* encoding=SendDlgItemMessageW(window,state_encoding_id,CB_GETCURSEL,0,0)==1?"cp866":"utf8";
-        const auto decoded=ethermo::decode_dos(bytes,encoding);
+        const auto selection = SendDlgItemMessageW(window, state_encoding_id, CB_GETCURSEL, 0, 0);
+        if (selection < 0 || static_cast<size_t>(selection) >= std::size(dos_file_encodings))
+            throw std::runtime_error("Выберите кодировку файла");
+        const auto decoded = ethermo::decode_dos_file(bytes, dos_file_encodings[selection].mode);
         const bool report=IsDlgButtonChecked(window,state_import_report_id)==BST_CHECKED;
-        const auto text=display_lines(report?ethermo::extract_dos_report_input(decoded):decoded);
-        SetDlgItemTextW(window,state_job_id,text.c_str());loaded_dos_encoding=encoding;loaded_dos_report=report;
+        const auto text = display_lines(report ? ethermo::extract_dos_report_input(decoded.text) : decoded.text);
+        if (!SetDlgItemTextW(window, state_job_id, text.c_str())) throw std::runtime_error("Не удалось загрузить текст задания");
+        invalidate_simple(window,false);
+        loaded_dos_encoding = decoded.encoding;
+        loaded_dos_report = report;
         SetDlgItemTextW(window,state_status_id,report?L"Исходные данные извлечены из отчёта ASTRA; проверьте директивы.":L"Задание загружено");
     }catch(const std::exception& e){invalidate_simple(window,false);SetDlgItemTextW(window,state_status_id,wide(std::string("Ошибка: ")+e.what()).c_str());}
 }
@@ -674,7 +684,9 @@ void create_astra_pages(HWND window) {
     txt(false,L"Продукты (пусто: авто)",15,200,150);box(false,state_candidates_id,L"",165,196,775);
     add(false,L"EDIT",L"<Noion>\r\nP=0.1,T=3000,[H]=2,[O]=1;",state_job_id,WS_TABSTOP|ES_MULTILINE|ES_AUTOVSCROLL|ES_AUTOHSCROLL|WS_VSCROLL|WS_HSCROLL,15,230,925,75);
     auto encoding=add(false,L"COMBOBOX",L"",state_encoding_id,WS_TABSTOP|CBS_DROPDOWNLIST,15,315,110,100);
-    SendMessageW(encoding,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"UTF-8"));SendMessageW(encoding,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"CP866"));SendMessageW(encoding,CB_SETCURSEL,0,0);
+    for (const auto& choice : dos_file_encodings)
+        SendMessageW(encoding, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(choice.label));
+    SendMessageW(encoding, CB_SETCURSEL, 0, 0);
     btn(false,state_load_id,L"Загрузить…",BS_PUSHBUTTON,135,315,120);btn(false,state_calculate_id,L"Рассчитать",BS_PUSHBUTTON,265,315,120);
     btn(false,state_save_id,L"Сохранить…",BS_PUSHBUTTON,395,315,120);EnableWindow(GetDlgItem(window,state_save_id),FALSE);
     btn(false,state_json_id,L"JSON",BS_AUTOCHECKBOX,525,315,75);

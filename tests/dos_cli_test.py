@@ -28,24 +28,58 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
 
     water_text = "<Noion>VAR=Вода,P=.1,T=1000,[H]=2,[O]=1;\r\n"
     bom = b"\xef\xbb\xbf"
-    for encoding in (("utf8", "cp866") if os.name == "nt" else ("utf8",)):
-        payload = water_text.encode(encoding)
-        path.write_bytes(payload)
-        baseline = parsed(invoke(path, "--dos-encoding", encoding), 0)
-        prefixes = (b"", bom) if encoding == "utf8" else (b"",)
-        for prefix in prefixes:
-            path.write_bytes(prefix + payload + b"\x1a")
-            decoded = parsed(invoke(path, "--dos-encoding", encoding), 0)
-            assert decoded["input"]["source_text"] == water_text
+    auto_modes = ((), ("--dos-encoding", "auto"))
+    baseline = parsed(job(water_text.rstrip(), "--dos-encoding", "utf8"), 0)
+    for source, encoding, prefix, suffix in (
+        (water_text.replace("Вода", "Water"), "utf8", b"", b""),
+        (water_text, "utf8", b"", b""),
+        (water_text, "utf8", bom, b"\x1a"),
+        (water_text, "cp866", b"", b""),
+        (water_text, "cp866", b"", b"\x1a"),
+    ):
+        path.write_bytes(prefix + source.encode(encoding) + suffix)
+        for mode in (*auto_modes, ("--dos-encoding", encoding)):
+            decoded = parsed(invoke(path, *mode), 0)
+            assert decoded["input"]["encoding"] == encoding
+            assert decoded["input"]["source_text"] == source
             assert decoded["points"] == baseline["points"]
-        for suffix, error in ((b"\x1aextra", b"Ctrl+Z"), (b"\x1a\x1a", b"Ctrl+Z"), (b"\0extra", b"NUL")):
-            path.write_bytes(payload + suffix)
-            invalid = invoke(path, "--dos-encoding", encoding)
+
+    # Explicit CP866 has a literal meaning even when every byte is valid UTF-8.
+    payload = water_text.encode("utf8")
+    path.write_bytes(payload)
+    literal = parsed(invoke(path, "--dos-encoding", "cp866"), 0)
+    assert literal["input"]["encoding"] == "cp866"
+    assert literal["input"]["source_text"] == payload.decode("cp866")
+    assert literal["points"] == baseline["points"]
+
+    # All high bytes in the IBM866 table are printable, including box-drawing
+    # glyphs found in .RES files. Check the conversion against Python's codec.
+    all_glyphs = bytes(range(128, 256)).decode("cp866")
+    glyph_job = water_text.replace("Вода", all_glyphs)
+    path.write_bytes(glyph_job.encode("cp866"))
+    decoded = parsed(invoke(path), 0)
+    assert decoded["input"]["encoding"] == "cp866" and decoded["input"]["source_text"] == glyph_job
+
+    for suffix, error in ((b"\x1aextra", b"Ctrl+Z"), (b"\x1a\x1a", b"Ctrl+Z"), (b"\0extra", b"NUL")):
+        path.write_bytes(water_text.encode("cp866") + suffix)
+        for mode in (*auto_modes, ("--dos-encoding", "utf8"), ("--dos-encoding", "cp866")):
+            invalid = invoke(path, *mode)
             assert invalid.returncode == 2 and not invalid.stdout and error in invalid.stderr
-    for invalid_bytes, error in ((bom + bom + water_text.encode(), b"BOM"), (bom + b"\xc2\x1a", b"UTF-8")):
+    for invalid_bytes, error in (
+        (b"", b"empty"),
+        (bom + b"\x1a", b"empty"),
+        (bom[:1], b"BOM"),
+        (bom[:2], b"BOM"),
+        (bom + bom + water_text.encode(), b"BOM"),
+        (bom + b"\xc2\x1a", b"UTF-8"),
+        (bom + water_text.encode("cp866"), b"UTF-8"),
+        (b"\xff\xfe" + water_text.encode("utf-16le"), b"UTF-16"),
+        (b"\xfe\xff" + water_text.encode("utf-16be"), b"UTF-16"),
+    ):
         path.write_bytes(invalid_bytes)
-        invalid = invoke(path)
-        assert invalid.returncode == 2 and not invalid.stdout and error in invalid.stderr
+        for mode in auto_modes:
+            invalid = invoke(path, *mode)
+            assert invalid.returncode == 2 and not invalid.stdout and error in invalid.stderr
 
     # Inbibl replaces the built-in catalog with the complete supplied snapshot.
     inbibl=("<Noion<Inbibl>P=.101325,T=1000,[H]=2;\n"
@@ -138,7 +172,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         original_job = '\n'.join([directives, conditions, *rows, end_marker])
         expected = parsed(job(original_job), 3)
         echo = catalog_echo(directives, conditions, rows, end_marker, result_tail)
-        for encoding in (('utf8','cp866') if os.name == 'nt' else ('utf8',)):
+        for encoding in ('utf8', 'cp866'):
             path.write_bytes(echo.encode(encoding))
             restored = parsed(invoke(path, '--dos-report-input', '--dos-encoding', encoding), 3)
             assert restored['input']['encoding'] == encoding
@@ -1787,13 +1821,22 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     # Full ASTRA reports contain a framed input block followed by old results.
     # Only the explicit import flag may discard that tail.
     header = "┌──────────────── Исходные данные ────────────────┐\r\n"
-    input_block = "<Noion> P=.1,T=3000,[H]=2,[O]=1;"
-    report_text = header + input_block + "\r\n─────\r\nСтарые результаты: T=1\r\n"
+    input_block = "<Noion> VAR=Вода,P=.1,T=3000,[H]=2,[O]=1;"
+    report_text = (header + input_block + "\r\n└" + "─"*47 + "┘\r\n"
+                   "    Характеристики равновесия\r\n    1. P=8  T=1\r\n    2. P=9  T=2\r\n")
     assert job(report_text).returncode == 2
     imported = parsed(job(report_text, "--dos-report-input"), 0)
     assert imported["input"]["source_text"].strip() == input_block
     assert any("previous calculated results were not imported" in w for w in imported["warnings"])
-    assert imported["points"][0]["result"]["temperature_K"] == 3000
+    expected_points = parsed(job(input_block), 0)["points"]
+    assert imported["points"] == expected_points and imported["points"][0]["result"]["temperature_K"] == 3000
+    for encoding in ("utf8", "cp866"):
+        path.write_bytes(report_text.encode(encoding))
+        for mode in (*auto_modes, ("--dos-encoding", encoding)):
+            decoded_report = parsed(invoke(path, "--dos-report-input", *mode), 0)
+            assert decoded_report["input"]["encoding"] == encoding
+            assert decoded_report["input"]["source_text"].strip() == input_block
+            assert decoded_report["points"] == expected_points
     # Import preserves ASTRA's ionized default.
     no_noion = parsed(job(header + "P=.1,T=4000,[H]=2,[O]=1;\r\nresults", "--dos-report-input"), 0)
     assert no_noion["input"]["ionized"] is True
@@ -1803,11 +1846,6 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
                        header + input_block + "\r\n" + input_block]:
         bad = job(bad_report, "--dos-report-input")
         assert bad.returncode == 2 and not bad.stdout, (bad_report, bad.stderr)
-    if os.name == "nt":
-        path.write_bytes(report_text.encode("cp866"))
-        decoded_report = parsed(invoke(path, "--dos-encoding", "cp866", "--dos-report-input"), 0)
-        assert decoded_report["input"]["encoding"] == "cp866"
-        assert decoded_report["input"]["source_text"].strip() == input_block
 
     # Pr0 is recognized for legacy files but does not silently select PrFull
     # or alter the computed points; the incomplete compatibility is disclosed.
@@ -1961,15 +1999,14 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     hp=parsed(job(f"<Noion<NoSol>P=.1,I={h:.15g},(100%N2);"),0)
     assert abs(hp["points"][0]["result"]["tp_result"]["temperature_K"]-2000)<.01
 
-    # Metadata may contain CP866; DOS syntax remains ASCII. Decoding must be
-    # selected explicitly, never guessed from bytes.
+    # Explicit UTF-8 still rejects CP866, even when automatic import accepts it.
     text = "<Noion>VAR=Привет,P=.1,T=3000,[H]=2,[O]=1;"
     path.write_bytes(text.encode("cp866"))
-    invalid_utf8 = invoke(path)
-    assert invalid_utf8.returncode == 2 and not invalid_utf8.stdout
+    invalid_utf8 = invoke(path, "--dos-encoding", "utf8")
+    assert invalid_utf8.returncode == 2 and not invalid_utf8.stdout and b"UTF-8" in invalid_utf8.stderr
+    decoded = parsed(invoke(path, "--dos-encoding", "cp866"), 0)
+    assert decoded["input"]["encoding"] == "cp866" and "Привет" in decoded["input"]["source_text"]
     if os.name == "nt":
-        decoded = parsed(invoke(path, "--dos-encoding", "cp866"), 0)
-        assert decoded["input"]["encoding"] == "cp866" and "Привет" in decoded["input"]["source_text"]
         # DATE is present in the original EXAMPLE5 even though its manual says DATA.
         example5_date = "<INTE<PRTE<PRFULL<PRP> DATE = 20 декабря 1990, VAR = Light, v=0.0583,U=0,[Zr]=1,[O]=2;"
         path.write_bytes(example5_date.encode("cp866"))
@@ -1981,10 +2018,11 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         date_tp = parsed(job("<Noion>DATE=20 декабря 1990,P=.1,T=3000,(100%N2);", "--candidates", "N2"),0)
         data_tp = parsed(job("<Noion>DATA=20 декабря 1990,P=.1,T=3000,(100%N2);", "--candidates", "N2"),0)
         assert date_tp["points"] == data_tp["points"]
-        cp866_error = "<Noion> VAR=Я,P=bad,T=300,[H]=2;"
-        path.write_bytes(cp866_error.encode("cp866"))
-        result = invoke(path, "--dos-encoding", "cp866")
-        expected = f"line 1, column {cp866_error.index('bad') + 1}: expected decimal number".encode("ascii")
+    cp866_error = "<Noion> VAR=Я,P=bad,T=300,[H]=2;"
+    path.write_bytes(cp866_error.encode("cp866"))
+    expected = f"line 1, column {cp866_error.index('bad') + 1}: expected decimal number".encode("ascii")
+    for mode in (*auto_modes, ("--dos-encoding", "cp866")):
+        result = invoke(path, *mode)
         assert result.returncode == 2 and not result.stdout and expected in result.stderr, result.stderr
 
 print("DOS CLI contract: PASS")

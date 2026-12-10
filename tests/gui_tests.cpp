@@ -1,6 +1,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <commctrl.h>
+#include <dlgs.h>
 #include <cstdio>
 #include <array>
 #include <iostream>
@@ -293,11 +294,11 @@ int wmain(int argc,wchar_t** argv) {
   grid_screenshot(win,L"astra-state-partial.bmp");
   SendMessageW(GetDlgItem(win,2215),BM_CLICK,0,0);
   set_control(win,2209,L"H2,O2,H,O,OH,H2O");
-  // Exercise actual file dialogs, Unicode paths, and explicit input encodings.
+  // Open actual files through the Windows dialog to check encoding detection and overrides.
   const auto dir=gui_sandbox->path();
   const auto stem=L"ethermo-dos-\u0442\u0435\u0441\u0442-"+std::to_wstring(GetCurrentProcessId());
-  const auto utf8_path=dir/(stem+L"-utf8.dat"), cp866_path=dir/(stem+L"-cp866.dat");
-  const auto astra_report_path=dir/(stem+L"-astra-report.dat");
+  const auto utf8_path=dir/(stem+L".INP"), cp866_path=dir/(stem+L"-EXAMPLE");
+  const auto astra_report_path=dir/(stem+L".RES");
   const auto text_dir=dir/L"text-save",json_dir=dir/L"json-save";
   gui_sandbox->create_directory(text_dir);gui_sandbox->create_directory(json_dir);
   const auto text_path=text_dir/(stem+L"-report.txt"), json_path=json_dir/(stem+L"-report.json"), locked_path=dir/(stem+L"-locked.txt");
@@ -307,25 +308,44 @@ int wmain(int argc,wchar_t** argv) {
   write_file(utf8_path,"<Noion> VAR=\xD0\xA2\xD0\xB5\xD1\x81\xD1\x82, P=.1,T=3000,[H]=2,[O]=1;");
   write_file(cp866_path,"<Noion> VAR=\x92\xA5\xE1\xE2, P=.1,T=3000,[H]=2,[O]=1;");
   write_file(astra_report_path,"---- \x88\xE1\xE5\xAE\xA4\xAD\xEB\xA5 \xA4\xA0\xAD\xAD\xEB\xA5 ----\r\n<Noion> VAR=\x92\xA5\xE1\xE2, P=.1,T=3000,[H]=2,[O]=1;\r\nOLD-RESULT\r\n");
-  auto load_fixture=[&](const std::filesystem::path& path,int encoding,bool valid=true,bool report=false) {
-    SendMessageW(GetDlgItem(win,2211),CB_SETCURSEL,encoding,0);
+  const wchar_t* auto_encoding=L"\u0410\u0432\u0442\u043e";
+  require(read_control(win,2211)==auto_encoding,"automatic DOS encoding must be selected by default");
+  auto load_fixture=[&](const std::filesystem::path& path,const wchar_t* mode=nullptr,bool valid=true,bool report=false) {
+    if(mode) {
+      HWND combo=GetDlgItem(win,2211);
+      const auto item=SendMessageW(combo,CB_FINDSTRINGEXACT,static_cast<WPARAM>(-1),reinterpret_cast<LPARAM>(mode));
+      require(item!=CB_ERR && SendMessageW(combo,CB_SETCURSEL,item,0)==item,"requested DOS encoding missing");
+    }
     set_control(win,2217,L"pending DOS load");
-    GUI_POST(GetDlgItem(win,2212),BM_CLICK,0,0);HWND dlg=await_dialog(pi.dwProcessId,!valid ? "DOS invalid-encoding open" : encoding==0 ? "DOS UTF-8 open" : "DOS CP866 open");
+    GUI_POST(GetDlgItem(win,2212),BM_CLICK,0,0);HWND dlg=await_dialog(pi.dwProcessId,"DOS file open");
     HWND edit=nullptr;const auto open_until=std::chrono::steady_clock::now()+std::chrono::seconds(10);
     while(!edit&&std::chrono::steady_clock::now()<open_until){EnumChildWindows(dlg,find_open_filename,reinterpret_cast<LPARAM>(&edit));SwitchToThread();}
+    require(read_control(dlg,cmb1)==L"\u0412\u0441\u0435 \u0444\u0430\u0439\u043b\u044b (*.*)","DOS file dialog must initially show all files");
     require(edit && SendMessageW(edit,WM_SETTEXT,0,reinterpret_cast<LPARAM>(path.c_str())),"DOS open filename missing");
-    GUI_POST(dlg,WM_COMMAND,IDOK,0);await_dialog_closed(dlg,!valid ? "DOS invalid-encoding input open dialog" : encoding==0 ? "DOS UTF-8 input open dialog" : "DOS CP866 input open dialog");
+    GUI_POST(dlg,WM_COMMAND,IDOK,0);await_dialog_closed(dlg,"DOS input open dialog");
     if(valid) {
       await_control_text(win,2217,report?L"\u0418\u0441\u0445\u043e\u0434\u043d\u044b\u0435 \u0434\u0430\u043d\u043d\u044b\u0435 \u0438\u0437\u0432\u043b\u0435\u0447\u0435\u043d\u044b \u0438\u0437 \u043e\u0442\u0447\u0451\u0442\u0430 ASTRA; \u043f\u0440\u043e\u0432\u0435\u0440\u044c\u0442\u0435 \u0434\u0438\u0440\u0435\u043a\u0442\u0438\u0432\u044b.":L"\u0417\u0430\u0434\u0430\u043d\u0438\u0435 \u0437\u0430\u0433\u0440\u0443\u0436\u0435\u043d\u043e");
       require(read_control(win,2210).find(L"\u0422\u0435\u0441\u0442")!=std::wstring::npos,"DOS input decoding failed");
+      require(!IsWindowEnabled(GetDlgItem(win,2214)),"opening a new DOS file retained a savable result");
     } else {
       await_control_text(win,2217,L"\u041e\u0448\u0438\u0431\u043a\u0430: Invalid UTF-8 input");
       require(!IsWindowEnabled(GetDlgItem(win,2214)),"invalid DOS encoding retained savable result");
     }
   };
-  load_fixture(utf8_path,0);load_fixture(cp866_path,0,false);load_fixture(cp866_path,1);
+  auto reported_encoding=[&]() {
+    calculate_state_and_wait(win);
+    return parse(diagnostic_utf8(read_control(win,2216))).object.at("input").object.at("encoding").text;
+  };
+  load_fixture(cp866_path);
+  require(reported_encoding()=="cp866","automatic DOS decoding lost CP866 provenance");
+  const auto retained_job=read_control(win,2210);
+  load_fixture(cp866_path,L"UTF-8",false);
+  require(read_control(win,2210)==retained_job && reported_encoding()=="cp866","failed DOS load replaced the previous input or its encoding");
+  load_fixture(utf8_path,L"UTF-8");
+  load_fixture(utf8_path,auto_encoding);
+  require(reported_encoding()=="utf8","automatic DOS decoding lost UTF-8 provenance");
   SendMessageW(GetDlgItem(win,2218),BM_CLICK,0,0);
-  load_fixture(astra_report_path,1,true,true);
+  load_fixture(astra_report_path,nullptr,true,true);
   require(read_control(win,2210).find(L"OLD-RESULT")==std::wstring::npos,"ASTRA report tail not excluded");
   calculate_state_and_wait(win);
   require(read_control(win,2216).find(L"previous calculated results were not imported")!=std::wstring::npos,"ASTRA import provenance missing");
@@ -337,7 +357,7 @@ int wmain(int argc,wchar_t** argv) {
     "    He,1000,2000,44,6,0,0,0,0,0,0;\r\n"
     "    ENDEND\r\nOLD-RESULT\r\n");
   set_control(win,2209,L"");
-  load_fixture(astra_report_path,1,true,true);
+  load_fixture(astra_report_path,nullptr,true,true);
   const auto extracted_job=read_control(win,2210);
   require(extracted_job.find(L"ENDEND")!=std::wstring::npos && extracted_job.find(L"OLD-RESULT")==std::wstring::npos,
           "GUI did not isolate the complete ASTRA database");
@@ -349,8 +369,13 @@ int wmain(int argc,wchar_t** argv) {
           imported_points[1].object.at("astra_intervals").array.at(1).object.at("active").type=='t',
           "GUI did not recalculate both temperatures from the imported records");
   std::cerr << "GUI E2E: ASTRA thermodata report reopened and recalculated\n";
+  HWND imported_edit=GetDlgItem(win,2210);
+  SendMessageW(imported_edit,EM_SETSEL,extracted_job.size(),static_cast<LPARAM>(extracted_job.size()));
+  SendMessageW(imported_edit,EM_REPLACESEL,TRUE,reinterpret_cast<LPARAM>(L" "));
+  require(reported_encoding()=="utf8" && read_control(win,2216).find(L"previous calculated results were not imported")==std::wstring::npos,
+          "editing the decoded DOS job retained file import provenance");
   set_control(win,2209,L"H2,O2,H,O,OH,H2O");
-  SendMessageW(GetDlgItem(win,2218),BM_CLICK,0,0);load_fixture(cp866_path,1);
+  SendMessageW(GetDlgItem(win,2218),BM_CLICK,0,0);load_fixture(cp866_path,L"CP866");
   calculate_state_and_wait(win);
   const auto exact_json=read_control(win,2216);
   require(exact_json.find(L"\"encoding\":\"cp866\"")!=std::wstring::npos,"loaded CP866 provenance missing");
@@ -476,7 +501,7 @@ int wmain(int argc,wchar_t** argv) {
   // Four CP866 Cyrillic code points precede the invalid decimal value. The
   // opening 'b' in "bad" is column 20 after decoding, not UTF-8 byte column 24.
   write_file(cp866_path,"<Noion> VAR=\x92\xA5\xE1\xE2,P=bad,T=300,[H]=2;");
-  load_fixture(cp866_path,1);
+  load_fixture(cp866_path,L"CP866");
   calculate_state_and_wait(win);
   const auto decoded_error=read_control(win,2216);
   require(decoded_error.find(L"line 1, column 20: expected decimal number")!=std::wstring::npos &&

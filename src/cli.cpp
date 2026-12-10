@@ -11,7 +11,7 @@
 #endif
 
 static int run_dos(const std::vector<std::string>& args) {
-    std::string path, encoding="utf8", names; bool output=false, report_input=false, tmin=false, tmax=false;
+    std::string path, encoding="auto", names; bool output=false, report_input=false, tmin=false, tmax=false;
     ethermo::DosOptions options;
     std::set<std::string> seen;
     for(size_t i=0;i<args.size();++i) {
@@ -29,19 +29,20 @@ static int run_dos(const std::vector<std::string>& args) {
     if(seen.count("--candidates")) {options.candidates.clear(); std::istringstream ss(names); std::string s; while(std::getline(ss,s,',')){if(s.empty())throw std::runtime_error("Empty candidate");options.candidates.push_back(s);} if(names.empty()||names.back()==',')throw std::runtime_error("Empty candidate");}
     std::ifstream input(std::filesystem::u8path(path),std::ios::binary); if(!input) throw std::runtime_error("Cannot open DOS input file");
     std::string bytes; char c; while(input.get(c)){if(bytes.size()>=1024*1024)throw std::runtime_error("DOS input exceeds 1 MiB");bytes.push_back(c);} if(input.bad())throw std::runtime_error("DOS input read failed");
-    auto decoded=ethermo::decode_dos(bytes,encoding);
-    auto job=ethermo::parse_dos(report_input?ethermo::extract_dos_report_input(decoded):decoded);
+    auto decoded=ethermo::decode_dos_file(bytes,encoding);
+    if(report_input) decoded.text=ethermo::extract_dos_report_input(decoded.text);
+    auto job=ethermo::parse_dos(decoded.text);
     if(!job.astra_user_database && !job.astra_overlay_database)
         for(const auto& name:options.candidates) (void)ethermo::find_species(ethermo::nasa_species(),name);
     options.shock_temperature_auto=job.shock && job.shock_velocity_m_s && !tmin && options.candidates.empty();
     options.uv_temperature_auto=job.uv && !job.shock && !tmin && options.candidates.empty();
     if(report_input) job.warnings.push_back("Input extracted from ASTRA report; its previous calculated results were not imported.");
-    auto result=ethermo::execute_dos(job,options,ethermo::nasa_species()); result.encoding=encoding;
+    auto result=ethermo::execute_dos(job,options,ethermo::nasa_species()); result.encoding=decoded.encoding;
     std::cout << (output?ethermo::dos_report(result):ethermo::dos_json(result)) << '\n'; return result.status=="complete"?0:3;
 }
 static int run(const std::vector<std::string>& args) {
     try {
-        if(args.size()==1 && args[0]=="--help") { std::cout << ethermo::usage() << "DOS: --dos-file PATH [--dos-encoding utf8|cp866] [--dos-report-input] [--dos-output].\n"; return 0; }
+        if(args.size()==1 && args[0]=="--help") { std::cout << ethermo::usage() << "DOS: --dos-file PATH [--dos-encoding auto|utf8|cp866] [--dos-report-input] [--dos-output].\nDefault DOS encoding: auto (UTF-8 or CP866).\n"; return 0; }
         for(const auto& arg:args) if(arg=="--dos-file"||arg=="--dos-output"||arg=="--dos-encoding"||arg=="--dos-report-input") return run_dos(args);
         const auto output=ethermo::execute_command(args,ethermo::nasa_species());
         std::cout << output.text << '\n'; return output.exit_code;

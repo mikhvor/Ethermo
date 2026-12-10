@@ -113,6 +113,11 @@ std::vector<SegmentPointInput> prepare_dos_segment_inputs(const DosJob&,const st
 std::string dos_json(const DosResult&);
 std::string dos_report(const DosResult&);
 std::string command_report(const CommandOutput&);
+struct DosDecodedText {
+    std::string text;
+    std::string encoding; // Resolved file encoding: utf8 or cp866.
+};
+DosDecodedText decode_dos_file(const std::string& bytes, const std::string& encoding = "auto");
 std::string decode_dos(const std::string& bytes, const std::string& encoding);
 // Explicit report mode only: extracts one initial ASTRA input block.
 std::string extract_dos_report_input(const std::string& decoded);
