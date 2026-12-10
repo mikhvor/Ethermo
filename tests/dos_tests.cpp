@@ -572,6 +572,57 @@ static void verify_axes(const std::vector<Species>& data) {
 
 }
 
+static void verify_he_ar_composition_grid(const std::vector<Species>& data) {
+    const std::string mixture = ",(N0%He),(N1%Ar),N0=20,50,N1=80,50;";
+    std::string states = "<Noion>P=1,2,3,4,5,6,7,8,T=1000";
+    for (int i = 1; i < 16; ++i) states += "," + std::to_string(1000+i);
+    auto grid = parse_dos(states + mixture);
+    check(grid.composition_points.size() == 2 && grid.values.size() == 8 && grid.values2.size() == 16,
+          "N/P/T parser changed the 256-point grid");
+    rejected(states + ",1016" + mixture, "N/P/T parser exceeded 256 points");
+
+    const auto rejects_job = [&](const DosJob& job, const std::string& reason) {
+        try { (void)execute_dos(job, {}, data); }
+        catch (const std::runtime_error&) { return; }
+        throw std::runtime_error("N/P/T direct API accepted " + reason);
+    };
+    grid.values2.push_back(1016);
+    rejects_job(grid, "a 272-point grid");
+    grid = parse_dos("<Noion>P=.1,.2,T=1000,1500" + mixture);
+    for (const std::string axis : {"", "P", "V", "unknown"}) {
+        auto invalid = grid;
+        invalid.axis2 = axis;
+        rejects_job(invalid, "second axis '" + axis + "'");
+    }
+    auto invalid = grid;
+    invalid.values2.clear();
+    rejects_job(invalid, "an empty T axis");
+    invalid = grid;
+    invalid.values2[1] = -1;
+    rejects_job(invalid, "a negative T coordinate");
+    invalid = grid;
+    invalid.values[1] = (std::numeric_limits<double>::max)();
+    rejects_job(invalid, "a pressure that overflows on conversion to Pa");
+
+    auto token = std::make_shared<CancellationState>();
+    unsigned calls = 0;
+    CommandSolvers solvers{[&](const Request& request, const std::vector<Species>& species) {
+        if (++calls == 2) {
+            token->cancel();
+            throw CalculationCancelled(CalculationCancelled::Reason::cancelled);
+        }
+        return solve(request, species);
+    }, solve_hp};
+    const auto cancelled = execute_dos(grid, {}, data, solvers, token);
+    check(cancelled.points.size() == 8 && cancelled.points.front().output, "N/P/T lost the completed point");
+    for (size_t i = 0; i < cancelled.points.size(); ++i) {
+        const auto& point = cancelled.points[i];
+        check(point.composition_index == i/4 && point.value == grid.values[i%4/2] &&
+              point.value2 == grid.values2[i%2], "N/P/T lost coordinates on cancellation");
+        if (i) check(!point.output && point.error == "Calculation cancelled", "N/P/T cancellation published a result");
+    }
+}
+
 static void verify_two_axis_step(const std::vector<Species>& data) {
     DosOptions opts;opts.candidates={"N2"};
     const auto compare=[&](const std::string& step_source,const std::string& list_source) {
@@ -983,6 +1034,7 @@ int main() {
             reject(overlay,data,CommandSolvers{[](const Request& r,const std::vector<Species>& s){return solve(r,s);},solve_hp});
         }
         verify_axes(data);
+        verify_he_ar_composition_grid(data);
         verify_segment_preparation(data);
         verify_entropy_parser();
         // Technical input units from ASTRA: 1 ata = 0.0980665 MPa,

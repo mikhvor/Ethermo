@@ -430,7 +430,9 @@ DosPointLayout dos_point_layout(const DosJob& job) {
     const bool volume_mode=job.tv || job.uv || job.vs;
     const char* thermal_axis=job.hp?"I":job.uv?"U":(job.ps||job.vs)?"S":"T";
     const bool known_axis=job.axis.empty() || job.axis==(volume_mode?"V":"P") || job.axis==thermal_axis;
-    if(layout.composition_varies && (layout.two_axes || !job.values2.empty() || !known_axis || (job.values.empty()!=job.axis.empty()) || job.composition_points.size()>20))throw std::runtime_error("Invalid combined DOS composition and thermodynamic series");
+    if(layout.composition_varies && (!known_axis || (job.values.empty()!=job.axis.empty()) || job.composition_points.size()>20 ||
+       (layout.two_axes ? !supports_dos_composition_pt_grid(job) : !job.values2.empty())))
+        throw std::runtime_error("Invalid combined DOS composition and thermodynamic series");
     layout.thermal_count=layout.two_axes?layout.values.size()*job.values2.size():layout.values.size();
     const auto compositions=layout.fuel_thermal?job.fuel_points.size():(layout.composition_varies?job.composition_points.size():std::size_t{1});
     if(layout.thermal_count>256 || compositions>256/layout.thermal_count)throw std::runtime_error("Too many DOS composition and thermodynamic points");

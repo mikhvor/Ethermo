@@ -201,6 +201,20 @@ int wmain(int argc, wchar_t** argv) {
             require(rows.size() == 2 && rows[i].object.at("active").type == 't' &&
                     rows[1-i].object.at("active").type == 'f', "GUI used the wrong temperature interval");
         }
+        set_text(search.window, 2210, L"<Noion>P=.1,.2,T=1000,1500,(N0%He),(N1%Ar),N0=20,50,N1=80,50;");
+        calculate(search.window);
+        const auto mixture_grid = read_report_json(read_text(search.window, 2216));
+        const auto& grid_points = mixture_grid.object.at("points").array;
+        require(mixture_grid.object.at("status").text == "complete" && grid_points.size() == 8,
+                "GUI did not calculate the full He/Ar grid");
+        for (size_t i = 0; i < grid_points.size(); ++i) {
+            const auto& point = grid_points[i].object;
+            const auto& coordinates = point.at("parameters").object;
+            const auto& fractions = point.at("composition").object.at("variables").object;
+            require(coordinates.at("P").number == (i % 4 < 2 ? .1 : .2) &&
+                    coordinates.at("T").number == (i % 2 == 0 ? 1000 : 1500) &&
+                    fractions.at("N0").number == (i < 4 ? 20 : 50), "GUI mixed up grid coordinates or compositions");
+        }
         // Verify a temporary Incomp replacement does not alter the NASA catalog
         // used by a later request in this same GUI process.
         set_text(search.window,2209,L"H2");

@@ -1528,6 +1528,76 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     invalid_nested=parsed(job("<Noion>P=.1,T=1000,1500,2000,(N0%N2),(N1%O2),N0=0,60,N1=0,40;","--candidates","N2,O2"),3)["points"]
     assert [p["status"] for p in invalid_nested]==["error"]*3+["ok"]*3
     assert [p["composition"]["variables"]["N0"] for p in invalid_nested]==[0]*3+[60]*3
+
+    # Original ASTRA reports for two He/Ar mixtures. The first state axis
+    # varies slower, and the complete state grid repeats for each composition.
+    he_ar = "(N0%He),(N1%Ar),N0=20,50,N1=80,50"
+    dos_amounts = {20: {"He": 49.9675, "Ar": 20.026}, 50: {"He": 124.919, "Ar": 12.5163}}
+    dos_h_kj_kg = {20: {1000: 1021.11, 1500: 1748.56}, 50: {1000: 2004.99, 1500: 3433.35}}
+    for spec, coordinates in (
+        ("P=.1,.2,T=1000,1500", [(p, t) for p in (.1, .2) for t in (1000, 1500)]),
+        ("T=1000,1500,P=.1,.2", [(p, t) for t in (1000, 1500) for p in (.1, .2)]),
+    ):
+        source = f"<Noion<List>{spec},{he_ar};"
+        doc = parsed(job(source), 0)
+        assert doc["input"]["composition_varies_by_point"] is True
+        assert len(doc["points"]) == 8
+        report = job(source, "--dos-output")
+        assert report.returncode == 0
+        lines = report.stdout.decode("utf8").splitlines()
+        headers = [line for line in lines if line.startswith("Точка ")]
+        mixtures = [line.strip() for line in lines if line.startswith("Переменные состава:")]
+        assert len(headers) == len(mixtures) == 8
+        for i, point in enumerate(doc["points"]):
+            he, ar = (20, 80) if i < 4 else (50, 50)
+            p, t = coordinates[i % 4]
+            assert point["parameters"] == {"P": p, "T": t}
+            assert point["index"] == i and point["parameter"] is None and point["value"] is None
+            assert point["status"] == "ok" and point["composition"]["variables"] == {"N0": he, "N1": ar}
+            assert [c["normalized_percent"] for c in point["composition"]["components"]] == [he, ar]
+            literal = parsed(job(f"<Noion>P={p},T={t},({he}%He),({ar}%Ar);"), 0)
+            one = literal["points"][0]
+            assert point["result"] == one["result"] and point["candidates"] == one["candidates"]
+            expected_elements = {k: v for k, v in literal["input"]["element_moles"].items() if v}
+            assert point["composition"]["element_moles"] == expected_elements
+            for species in point["result"]["species"]:
+                assert abs(species["amount_mol"] - dos_amounts[he][species["name"]]) < .0005
+            assert set(point["candidates"]) == {"He", "Ar"}
+            assert abs(point["result"]["properties"]["enthalpy_J"]/1000 - dos_h_kj_kg[he][t]) < .05
+            axes = [f"P = {p} МПа", f"T = {t} K"]
+            if spec.startswith("T"):
+                axes.reverse()
+            assert headers[i].split() == (f"Точка {i+1} " + " ".join(axes)).split()
+            assert mixtures[i] == f"Переменные состава: N0 = {he} N1 = {ar}"
+
+    listed = parsed(job(f"<Noion<List>P=.1,.2,T=1000,1250,1500,{he_ar};"), 0)
+    stepped = parsed(job(f"<Noion<Step>P=.1,.2,T=1000,250,1500,{he_ar};"), 0)
+    assert stepped["points"] == listed["points"] and len(stepped["points"]) == 12
+    expected_order = [(he, p, t) for he in (20, 50) for p in (.1, .2) for t in (1000, 1250, 1500)]
+    for point, (he, p, t) in zip(stepped["points"], expected_order):
+        assert point["composition"]["variables"] == {"N0": he, "N1": 100-he}
+        assert point["parameters"] == {"P": p, "T": t}
+        if t == 1250:
+            dos_h = 1384.84 if he == 20 else 2719.17
+            assert abs(point["result"]["properties"]["enthalpy_J"]/1000 - dos_h) < .05
+
+    # A missing element in one composition changes the automatic species list.
+    spec = "P=.1,.2,T=1000,1500"
+    pure_series = parsed(job(f"<Noion>{spec},(N0%He),(N1%Ar),N0=100,0,N1=0,100;"), 0)
+    assert len(pure_series["points"]) == 8
+    for i, point in enumerate(pure_series["points"]):
+        symbol = "He" if i < 4 else "Ar"
+        p = (.1, .2)[(i % 4)//2]
+        t = (1000, 1500)[i % 2]
+        fixed = parsed(job(f"<Noion>P={p},T={t},(100%{symbol});"), 0)["points"][0]
+        assert point["parameters"] == {"P": p, "T": t}
+        assert point["candidates"] == fixed["candidates"] == [symbol]
+        assert point["result"] == fixed["result"]
+    missing_mix = parsed(job(f"<Noion>{spec},(N0%He),(N1%Ar),N0=0,50,N1=0,50;"), 3)
+    assert [point["status"] for point in missing_mix["points"]] == ["error"]*4 + ["ok"]*4
+    for i, point in enumerate(missing_mix["points"]):
+        assert point["parameters"] == pure_series["points"][i]["parameters"]
+        assert point["composition"]["variables"] == ({"N0": 0, "N1": 0} if i < 4 else {"N0": 50, "N1": 50})
     too_many="<Noion>P=.1,T="+','.join(str(1000+i) for i in range(13))+",(N0%N2),N0="+','.join(['1']*20)+";"
     assert job(too_many,"--candidates","N2").returncode==2
     limit256="<Noion>P=.1,T="+','.join(str(1000+i) for i in range(16))+",(N0%N2),N0="+','.join(['1']*16)+";"
@@ -1597,7 +1667,9 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         "<Noion>P=.1,T=2000,(N1%N2),N1=1,2,N2=3,4;",
         "<Noion>P=.1,T=2000,(N1%N2),(N2%O2),N1=1,2,N2=3;",
         "<Noion>P=.1,T=2000,(N10%N2),N1=1;",
-        "<Noion>P=.1,.2,T=1900,2000,(N1%N2),N1=1,2;",
+        "<Noion>V=1,2,T=1000,1500,(N0%He),(N1%Ar),N0=20,50,N1=80,50;",
+        "<Noion>P=.1,.2,I=1000,1500,(N0%He),(N1%Ar),N0=20,50,N1=80,50;",
+        "<Ion>P=.1,.2,T=1000,1500,(N0%He),(N1%Ar),N0=20,50,N1=80,50;",
         "<Noion>P=.1,T=2000,(N1%N2),N1=" + ",".join(["1"]*21) + ";",
     ]
     for text in invalid_compositions:

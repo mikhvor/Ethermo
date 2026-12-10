@@ -372,6 +372,23 @@ std::vector<std::string> automatic_ws_gas_candidates(const ElementVector& atoms,
     return names;
 }
 
+bool supports_dos_composition_pt_grid(const DosJob& job) {
+    if (!((job.axis=="P" && job.axis2=="T") || (job.axis=="T" && job.axis2=="P"))) return false;
+    if (job.ionized || job.hp || job.tv || job.uv || job.ps || job.vs || job.shock || job.no_sol ||
+        job.shock_final_pressure_MPa || job.shock_velocity_m_s || job.frozen_nozzle || job.freeze_temperature_K ||
+        job.nozzle_ratio_kind || !job.nozzle_conditions_MPa.empty() || !job.nozzle_exit_pressures_MPa.empty() ||
+        !job.nozzle_ratio_conditions.empty() || !job.fixed_species.empty() || !job.exclusions.empty() ||
+        !job.mixtures.empty() || job.fuel || job.oxidizer || !job.fuel_points.empty() ||
+        !job.fuel_thermal_axis.empty() || !job.fuel_thermal_values.empty() || job.energy_series_override ||
+        job.astra_user_species || job.astra_user_database || job.astra_overlay_database) return false;
+    const auto valid_axis = [](const std::string& axis, const std::vector<double>& values) {
+        return values.size() >= 2 && std::all_of(values.begin(),values.end(),[&](double value) {
+            return std::isfinite(value) && value > 0 && (axis!="P" || std::isfinite(value*1e6));
+        });
+    };
+    return valid_axis(job.axis,job.values) && valid_axis(job.axis2,job.values2);
+}
+
 namespace {
 DosJob Parser::parse() {
     if(s.size()>1024*1024) fail("input exceeds 1 MiB");
@@ -729,8 +746,6 @@ DosJob Parser::parse() {
     if(fuel_input && thermodynamic_count>1 && (two_axes || !(pt||pi) || (pi && state[first_series?0:series_index].first!="P")))
         fail("ALPHA supports one P/T axis or a P axis with P,I");
     if(fuel_input && alphas.size()>256/thermodynamic_count)fail("too many ALPHA and thermodynamic points");
-    if(composition_series && composition_count>1 && two_axes)
-        fail("multiple composition values cannot be combined with two thermodynamic axes");
     if(composition_series && composition_count>256/thermodynamic_count)fail("too many composition and thermodynamic points");
     // A one-point Step is a fixed state for N and ALPHA, not another axis.
     const bool retain_thermodynamic_axis=!(thermodynamic_count==1 && (composition_series || fuel_input));
@@ -761,6 +776,8 @@ DosJob Parser::parse() {
         if(axis=="S")for(double v:values)if(!std::isfinite(v*1000))fail("invalid series entropy value");
     };
     validate_series(j.axis,j.values);validate_series(j.axis2,j.values2);
+    if(composition_count>1 && two_axes && !supports_dos_composition_pt_grid(j))
+        fail("multiple composition values with two thermodynamic axes require ordinary neutral P,T");
     if(fuel_input) {
         if(thermodynamic_count>1) {j.fuel_thermal_axis=j.axis;j.fuel_thermal_values=j.values;}
         const auto ci=*element_index("C"),hi=*element_index("H"),ni=*element_index("N"),ari=*element_index("Ar");
