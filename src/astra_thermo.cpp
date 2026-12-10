@@ -62,7 +62,8 @@ void validate_record(const Species& sp) {
     if(!std::all_of(in.coefficients.begin(),in.coefficients.end(),[](double x){return std::isfinite(x);}))
         throw std::runtime_error("Inbibl: invalid coefficients");
 }
-std::vector<AstraSpeciesRows> group_records(const std::vector<Species>& records, bool overlay,
+}
+std::vector<AstraSpeciesRows> group_astra_records(const std::vector<Species>& records, bool overlay,
                                             const std::function<void()>& checkpoint) {
     if (records.empty() || records.size() > max_astra_thermo_records) throw std::runtime_error("Inbibl: invalid species record count");
     std::map<std::string, std::size_t> by_name;
@@ -84,35 +85,43 @@ std::vector<AstraSpeciesRows> group_records(const std::vector<Species>& records,
     }
     return groups;
 }
-}
 void validate_astra_user_species(const std::vector<Species>& species) {
-    (void)group_records(species, false, {});
+    (void)group_astra_records(species, false);
 }
 void validate_astra_overlay(const std::vector<Species>& species) {
     validate_astra_overlay_with_checkpoint(species,{});
 }
 void validate_astra_overlay_with_checkpoint(const std::vector<Species>& species,const std::function<void()>& checkpoint) {
-    (void)group_records(species, true, checkpoint);
+    (void)group_astra_records(species, true, checkpoint);
 }
-std::vector<AstraSpeciesRows> select_astra_records(const std::vector<Species>& records,
-        double temperature_K, bool overlay, const std::function<void()>& checkpoint) {
+void locate_astra_intervals(const std::vector<Species>& records, double temperature_K,
+                           std::vector<AstraSpeciesRows>& groups, const std::function<void()>& checkpoint) {
     if (!std::isfinite(temperature_K) || temperature_K <= 0) throw std::runtime_error("Inbibl: invalid temperature");
-    auto groups = group_records(records, overlay, checkpoint);
     for (auto& group : groups) {
+        group.active_row.reset();
         for (auto index : group.rows) {
             if (checkpoint) checkpoint();
-            const auto& range = records[index].intervals.front();
+            const auto& range = records.at(index).intervals.at(0);
             if (temperature_K < range.minimum_K || temperature_K > range.maximum_K) continue;
             // DOS ASTRA selects the first covering row at a shared endpoint or overlap.
             group.active_row = index;
             break;
         }
-        if (group.active_row) {
-            const auto props = nasa_properties(records[*group.active_row], temperature_K);
-            if (!std::isfinite(props.cp_J_mol_K) || !std::isfinite(props.h_J_mol) ||
-                !std::isfinite(props.s_J_mol_K) || !std::isfinite(props.g_rt))
-                throw std::runtime_error("Inbibl: invalid thermodynamic properties");
-        } else if (!overlay) {
+    }
+}
+void validate_astra_properties(const Species& row, double temperature_K) {
+    const auto props = nasa_properties(row, temperature_K);
+    if (!std::isfinite(props.cp_J_mol_K) || !std::isfinite(props.h_J_mol) ||
+        !std::isfinite(props.s_J_mol_K) || !std::isfinite(props.g_rt))
+        throw std::runtime_error("Inbibl: invalid thermodynamic properties");
+}
+std::vector<AstraSpeciesRows> select_astra_records(const std::vector<Species>& records,
+        double temperature_K, bool overlay, const std::function<void()>& checkpoint) {
+    auto groups = group_astra_records(records, overlay, checkpoint);
+    locate_astra_intervals(records, temperature_K, groups, checkpoint);
+    for (const auto& group : groups) {
+        if (group.active_row) validate_astra_properties(records[*group.active_row], temperature_K);
+        else if (!overlay) {
             throw std::runtime_error("Inbibl: temperature outside supplied intervals for " + records[group.rows.front()].name);
         }
     }

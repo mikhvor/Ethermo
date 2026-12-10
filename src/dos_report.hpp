@@ -36,6 +36,8 @@ struct DosFreezeTemperatureInfo {
     std::optional<std::array<double,2>> pressure_bracket_Pa;
     std::vector<std::string> warnings;
 };
+struct AstraIntervalInfo { std::string species; double minimum_K{},maximum_K{}; bool active{}; };
+struct AstraOverlayEntry { std::string species, canonical_species; double minimum_K{},maximum_K{}; bool active{}; std::string kind; };
 struct DosPoint {
     std::size_t index{};
     std::size_t composition_index{};
@@ -66,6 +68,9 @@ struct DosPoint {
     std::vector<std::optional<double>> nozzle_condition_requests;
     std::vector<std::string> candidates;
     std::string error;
+    std::vector<AstraIntervalInfo> astra_intervals;
+    std::vector<AstraOverlayEntry> astra_overlays;
+    bool skipped{};
 };
 struct DosResult {
     DosJob job;
@@ -73,11 +78,11 @@ struct DosResult {
     std::string encoding{"utf8"};
     std::string status;
     ThermodynamicDataProvenance thermodynamic_data;
-    struct AstraIntervalInfo { std::string species; double minimum_K{},maximum_K{}; bool active{}; };
+    using AstraIntervalInfo = ethermo::AstraIntervalInfo;
     using AstraOverlayInfo = AstraIntervalInfo;
     std::optional<AstraOverlayInfo> astra_overlay;
     std::vector<AstraIntervalInfo> astra_intervals;
-    struct AstraOverlayEntry { std::string species, canonical_species; double minimum_K{},maximum_K{}; bool active{}; std::string kind; };
+    using AstraOverlayEntry = ethermo::AstraOverlayEntry;
     std::vector<AstraOverlayEntry> astra_overlays;
     std::vector<std::string> warnings;
     std::vector<std::string> excluded_species;

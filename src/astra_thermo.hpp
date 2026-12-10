@@ -19,6 +19,11 @@ struct AstraSpeciesRows {
     std::optional<std::size_t> active_row;
     const Species* original{}; // Pinned NASA species for an Incomp replacement.
 };
+std::vector<AstraSpeciesRows> group_astra_records(const std::vector<Species>& records, bool overlay,
+                                                  const std::function<void()>& checkpoint = {});
+void locate_astra_intervals(const std::vector<Species>& records, double temperature_K,
+                           std::vector<AstraSpeciesRows>& groups, const std::function<void()>& checkpoint);
+void validate_astra_properties(const Species& row, double temperature_K);
 std::vector<AstraSpeciesRows> select_astra_records(const std::vector<Species>& records,
         double temperature_K, bool overlay, const std::function<void()>& checkpoint = {});
 // Resolves only an normalized ordered formula spelling with matching atoms.

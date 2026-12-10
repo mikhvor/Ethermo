@@ -832,7 +832,7 @@ int main() {
             invalid=custom;invalid.ionized=true;reject_job(invalid);
             invalid=custom;invalid.hp=true;reject_job(invalid);
             invalid=custom;invalid.no_sol=true;reject_job(invalid);
-            invalid=custom;invalid.axis="T";invalid.values={1000,1500};reject_job(invalid);
+            invalid=custom;invalid.axis="T";invalid.values={1000,-1500};reject_job(invalid);
             auto poisoned=std::make_shared<std::vector<Species>>(*custom.astra_user_species);
             poisoned->front().charge=1;invalid=custom;invalid.astra_user_species=poisoned;reject_job(invalid);
             reject_job(custom,CommandSolvers{[](const Request& r,const std::vector<Species>& s){return solve(r,s);},solve_hp});

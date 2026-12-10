@@ -68,7 +68,6 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert job(inbibl,'--candidates','H2O').returncode==2
     assert job(inbibl.replace('[H]=2','[O]=2')).returncode in (2,3)
     assert job(inbibl.replace('<Noion<Inbibl>','<Ion<Inbibl>')).returncode==2
-    assert job(inbibl.replace('T=1000','T=1000,1500')).returncode==2
     assert job(inbibl.replace('ENDEND','END')).returncode==2
     assert job(inbibl,'--dos-report-input').returncode==2
     extracted=job('Исходные данные\n'+inbibl,'--dos-report-input')
@@ -119,6 +118,103 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
               be_low.replace('298,4000', '298,3999') +
               be_high.replace('4000,12000', '4001,12000') + 'ENDEND')
     assert gap.returncode == 2 and b'outside' in gap.stderr and not gap.stdout
+
+    def be_series(conditions, rows=(be_low, be_high), directive='', *args):
+        source = f'<Noion<Inbibl{directive}>{conditions},[Be]=1;' + ''.join(rows) + 'ENDEND'
+        return parsed(job(source, *args), 3)
+
+    # Original DOSBox run from docs/research/dos-astra-thermo.md, including
+    # the shared 4000 K endpoint. The original printed I and S on a 1 kg basis.
+    captures = [(298.15, 3611.51, 3.61161), (3999, 5674.83, 5.04892),
+                (4000, 5675.43, 5.04907), (4001, -11472.6, 5.05119)]
+    series = be_series('P=.101325,T=298.15,3999,4000,4001', (be_low, be_high), '<Contr<PrTE')
+    assert series['status'] == 'partial' and 'astra_intervals' not in series['thermodynamic_data']
+    assert len(series['points']) == len(captures)
+    for i, (point, (t, enthalpy, entropy)) in enumerate(zip(series['points'], captures)):
+        assert (point['index'], point['parameter'], point['value']) == (i, 'T', t)
+        assert point['status'] == 'ok' and point['candidates'] == ['Be']
+        assert point['element_moles'] == {'Be': series['input']['element_moles']['Be']}
+        assert [row['active'] for row in point['astra_intervals']] == [t <= 4000, t > 4000]
+        state = point['result']
+        assert state['temperature_K'] == t and state['pressure_Pa'] == 101325
+        assert abs(state['species'][0]['amount_mol'] - 110.961) < 0.0005
+        assert abs(state['properties']['enthalpy_J'] / 4184 - enthalpy) < 0.05
+        assert abs(state['properties']['entropy_J_per_K'] / 4184 - entropy) < 0.00002
+
+    pressures = [.2, .1]
+    temps = [4001, 3999, 4000]
+    # DOSBox pt and tp reports agree on these entropies to within 0.00001.
+    printed_entropy = {(.2,4001):4.90124, (.2,3999):4.89898, (.2,4000):4.89913,
+                       (.1,4001):5.05408, (.1,3999):5.05182, (.1,4000):5.05197}
+    for spec, expected, directive in (
+        ('P=.2,.1,T=4001,3999,4000', [(p,t) for p in pressures for t in temps], '<List'),
+        ('T=4001,3999,4000,P=.2,.1', [(p,t) for t in temps for p in pressures], ''),
+        ('P=.2,.1,T=4001,-1,3999', [(p,t) for p in pressures for t in (4001,4000,3999)], '<Step'),
+    ):
+        grid = be_series(spec, (be_low, be_high), directive, '--candidates', 'Be')
+        assert [p['parameters'] for p in grid['points']] == [{'P':p,'T':t} for p,t in expected]
+        for point, (p,t) in zip(grid['points'], expected):
+            single = be_series(f'P={p},T={t}')
+            assert point['result'] == single['points'][0]['result']
+            assert grid['input']['element_moles'] == single['input']['element_moles']
+            assert point['astra_intervals'] == single['thermodynamic_data']['astra_intervals']
+            assert abs(point['result']['properties']['entropy_J_per_K'] / 4184 - printed_entropy[p,t]) < 0.00002
+
+    pressure_only = be_series('P=2,1,T=4000', (be_low, be_high), '<InTE')['points']
+    assert [p['parameter'] for p in pressure_only] == ['P','P']
+    assert all(abs(p['value'] - value) < 1e-12 for p, value in zip(pressure_only, [.196133, .0980665]))
+    assert [p['result']['pressure_Pa'] for p in pressure_only] == [196133, 98066.5]
+    pressure_axis = ','.join(str(i) for i in range(1,17))
+    temp_axis = ','.join(str(i) for i in range(300,316))
+    largest = be_series(f'P={pressure_axis},T={temp_axis}')['points']
+    assert len(largest) == 256 and all(p['status'] == 'ok' for p in largest)
+    assert largest[-1]['parameters'] == {'P':16,'T':315}
+    oversized = job(f'<Noion<Inbibl>P={pressure_axis},17,T={temp_axis},[Be]=1;{be_low}ENDEND')
+    assert oversized.returncode == 2 and b'too many' in oversized.stderr
+
+    # The second point falls in a gap. The original Inbibl series stops here
+    # even though its last point would produce a result when run by itself.
+    split_ranges = (be_low.replace('298,4000','298,3999'), be_high.replace('4000,12000','4001,12000'))
+    gap_series = be_series('P=.101325,T=3999,4000,4001', split_ranges)
+    pts = gap_series['points']
+    assert [p['value'] for p in pts] == [3999,4000,4001]
+    assert pts[0]['status'] == 'ok' and pts[1]['status'] == 'error'
+    assert 'outside' in pts[1]['error'] and 'result' not in pts[1]
+    assert [row['active'] for row in pts[1]['astra_intervals']] == [False,False]
+    assert pts[2]['status'] == 'skipped' and not pts[2]['candidates'] and 'result' not in pts[2]
+    assert all(point['element_moles'] == {'Be': gap_series['input']['element_moles']['Be']} for point in pts)
+    assert be_series('P=.101325,T=4001', split_ranges)['points'][0]['status'] == 'ok'
+    text_report = job(gap_series['input']['source_text'], '--dos-output')
+    assert text_report.returncode == 3
+    header, first, missing, skipped = re.split(r'Точка [1-3]\b', text_report.stdout.decode('utf-8'))
+    assert 'Inbibl: Be,' not in header and first.count('Inbibl: Be,') == 2
+    assert missing.count('Inbibl: Be,') == 2 and 'outside' in missing
+    assert 'Точка пропущена' in skipped and 'Inbibl: Be,' not in skipped
+
+    # An artificial argon dimer is available only in the first interval.
+    # At other temperatures an automatic run must compute with the base catalog.
+    ar_rows = ('Ar,300,1200,40,5,0,0,0,0,0,0;'
+               'Ar2,300,1200,60,7,0,0,0,0,0,2000;')
+    ar_template = '<Noion<Incomp>P=.1,T={},[Ar]=1;' + ar_rows + 'END'
+    overlay_series = parsed(job(ar_template.format('1000,1400,1100')), 3)
+    assert 'astra_overlays' not in overlay_series['thermodynamic_data']
+    assert 'astra_overlay' not in overlay_series['thermodynamic_data']
+    assert len(overlay_series['points']) == 3
+    for point, t in zip(overlay_series['points'], (1000,1400,1100)):
+        single = parsed(job(ar_template.format(t)), 3)
+        assert point['status'] == 'ok' and point['result'] == single['points'][0]['result']
+        assert point['astra_overlays'] == single['thermodynamic_data']['astra_overlays']
+        assert point['candidates'] == single['points'][0]['candidates']
+        assert ('Ar2' in point['candidates']) == (t <= 1200)
+    fallback = parsed(job('<Noion>P=.1,T=1400,[Ar]=1;'), 0)
+    assert overlay_series['points'][1]['result'] == fallback['points'][0]['result']
+    explicit = parsed(job(ar_template.format('1000,1400,1100'), '--candidates', 'Ar,Ar2'), 3)['points']
+    assert [p['status'] for p in explicit] == ['ok', 'error', 'ok']
+    assert 'Ar2' in explicit[1]['error'] and 'result' not in explicit[1]
+    assert [p['result'] for p in (explicit[0], explicit[2])] == [
+        overlay_series['points'][i]['result'] for i in (0, 2)]
+    invalid_name = job(ar_template.format('1000,1400,1100'), '--candidates', 'MissingSpecies')
+    assert invalid_name.returncode == 2 and b'MissingSpecies' in invalid_name.stderr and not invalid_name.stdout
 
     # The original DOS Incomp run used the same coefficients on argon.
     for ranges, enthalpy, entropy in (((be_low, be_high), 1280.36, 1.13906),

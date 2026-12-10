@@ -914,7 +914,7 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax) {
     if(!count)return Parser(text,syntax).parse();
     if(count!=1||semi==std::string::npos||syntax!=DosFormulaSyntax::astra)throw std::runtime_error("Inbibl/Incomp: invalid document or formula syntax");
     bool noion=false;Directive target{};
-    const std::set<std::string> allowed={"NOION","INSI","INTE","PRSI","PRTE","PRM","PRR","PRP","PRC","PRFULL","PRDOM","CONTR"};
+    const std::set<std::string> allowed={"NOION","INSI","INTE","PRSI","PRTE","PRM","PRR","PRP","PRC","PRFULL","PRDOM","CONTR","LIST","STEP"};
     for(const auto& d:directives) {
         if(abbreviation_of(d.token,"INBIBL")||abbreviation_of(d.token,"INCOMP")){target=d;continue;}
         const auto n=directive_name(d.token);
@@ -926,13 +926,13 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax) {
     head.replace(target.begin,target.end-target.begin,"NOION");
     auto job=Parser(head,syntax).parse();
     if(job.ionized||job.hp||job.tv||job.uv||job.ps||job.vs||job.shock||job.no_sol||job.frozen_nozzle||
-       !job.axis.empty()||!job.values.empty()||!job.axis2.empty()||!job.values2.empty()||
        !job.nozzle_conditions_MPa.empty()||!job.nozzle_exit_pressures_MPa.empty()||job.nozzle_ratio_kind||
        !job.mixtures.empty()||!job.fixed_species.empty()||!job.exclusions.empty()||job.fuel||job.oxidizer||
        !job.composition_points.empty()||job.energy_series_override)
-        throw std::runtime_error("Inbibl/Incomp: only a single neutral P,T point without DEL/FIX is supported");
+        throw std::runtime_error("Inbibl/Incomp: only neutral P,T states without DEL/FIX are supported");
     auto data=parse_astra_thermo_records(text.substr(semi+1),overlay?AstraRecordTerminator::end:AstraRecordTerminator::endend);
-    (void)select_astra_records(data, job.temperature_K, overlay);
+    if (job.values.empty()) (void)select_astra_records(data, job.temperature_K, overlay);
+    else if (overlay) validate_astra_overlay(data);
     job.source=text;job.astra_user_species=std::make_shared<const std::vector<Species>>(std::move(data));job.astra_user_database=!overlay;job.astra_overlay_database=overlay;
     if(overlay)job.warnings.push_back("Incomp: пользовательские термоданные не проверены; замена ограничена указанным интервалом; эквивалентность ASTRA не гарантирована.");
     else job.warnings.push_back("Inbibl: пользовательские термоданные не проверены; использован только заданный каталог; эквивалентность ASTRA не гарантирована.");

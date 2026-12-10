@@ -13,8 +13,51 @@ namespace {
 void check(bool v,const char* why){if(!v)throw std::runtime_error(why);}
 void rejects(const std::function<void()>& f,const std::string& reason){try{f();}catch(const std::exception& e){if(std::string(e.what()).find(reason)!=std::string::npos)return;throw;}throw std::runtime_error("expected rejection: "+reason);}
 bool close(double a,double b){return std::abs(a-b)<=1e-10*std::max(1.,std::abs(b));}
+void check_series_api() {
+    const std::string records = "He,300,1200,40,5,0,0,0,0,0,0;";
+    for (bool overlay : {false, true}) {
+        const std::string mode = overlay ? "<Noion<Incomp>" : "<Noion<Inbibl>";
+        auto job = parse_dos(mode + "P=.1,T=400,800,[He]=1;" + records + (overlay ? "END" : "ENDEND"));
+        check(job.axis == "T" && job.values == std::vector<double>{400, 800}, "incorrect temperature axis");
+        auto editable = std::make_shared<std::vector<Species>>(*job.astra_user_species);
+        job.astra_user_species = editable;
+        const auto result = execute_dos(job, {}, nasa_species());
+        check(result.points.size() == 2 && result.points[0].output && result.points[1].output,
+              "temperature list results missing");
+        (*editable)[0].intervals[0].maximum_K = 1300;
+        check(result.job.astra_user_species->at(0).intervals[0].maximum_K == 1200, "series snapshot was aliased");
+
+        auto cancelled = std::make_shared<CancellationState>();
+        cancelled->cancel();
+        try {
+            (void)execute_dos(job, {}, nasa_species(), {solve, solve_hp}, cancelled);
+            throw std::runtime_error("cancelled series executed");
+        } catch (const CalculationCancelled& e) {
+            check(e.reason() == CalculationCancelled::Reason::cancelled, "wrong stop reason");
+        }
+
+        auto invalid = job;
+        invalid.values.back() = std::numeric_limits<double>::quiet_NaN();
+        rejects([&]{execute_dos(invalid, {}, nasa_species());}, "coordinate");
+        invalid = job;
+        invalid.axis2 = "T";
+        invalid.values2 = {500, 700};
+        rejects([&]{execute_dos(invalid, {}, nasa_species());}, "axes");
+        invalid.axis2 = "P";
+        invalid.values2.assign(129, .1); // 2 temperatures x 129 pressures
+        rejects([&]{execute_dos(invalid, {}, nasa_species());}, "too many");
+        invalid = job;
+        invalid.axis.clear();
+        rejects([&]{execute_dos(invalid, {}, nasa_species());}, "axis");
+        invalid = job;
+        invalid.axis = "P";
+        invalid.values.back() = 1e308; // finite MPa, unrepresentable in Pa
+        rejects([&]{execute_dos(invalid, {}, nasa_species());}, "coordinate");
+    }
+}
 }
 int main(){try{
+ check_series_api();
  const auto original_validator=&validate_astra_overlay;
  const auto original_resolver=&resolve_astra_overlay_species;
  check(original_validator && original_resolver,"Incomp existing API addressability");
@@ -68,7 +111,6 @@ int main(){try{
  rejects([]{parse_astra_thermo_records("H,0,6000,40,5,0,0,0,0,0,0;ENDEND");},"interval");
  rejects([]{parse_astra_thermo_records("H,300,6000,40,5,0,0,0,0,0,0;ENDEND garbage");},"ENDEND");
  rejects([]{parse_dos("<Inbibl>P=.1,T=1000,[H]=2;H,300,6000,40,5,0,0,0,0,0,0;ENDEND");},"Noion");
- rejects([]{parse_dos("<Noion<Inbibl>P=.1,T=1000,1500,[H]=2;H,300,6000,40,5,0,0,0,0,0,0;ENDEND");},"single");
  rejects([]{parse_dos("<Noion<Inbibl>P=.1,T=7000,[H]=2;H,300,6000,40,5,0,0,0,0,0,0;ENDEND");},"outside");
  auto bad=*job.astra_user_species;bad[0].charge=1;rejects([&]{validate_astra_user_species(bad);},"unsupported");
  bad=*job.astra_user_species;bad[0].atoms[0]=1;rejects([&]{validate_astra_user_species(bad);},"disagree");
@@ -144,8 +186,7 @@ int main(){try{
  catch(const std::runtime_error& e){interrupted=std::string(e.what())=="stop validation";}
  check(interrupted && checkpoints==500,"Incomp validation cancellation");
  rejects([&]{parse_dos("<Incomp>P=.1,T=1000,[H]=2;"+record+"END");},"Noion");
- rejects([&]{parse_dos("<Noion<Incomp>P=.1,T=1000,1200,[H]=2;"+record+"END");},"single");
- rejects([&]{parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2,DEL=H2;"+record+"END");},"single");
+ rejects([&]{parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2,DEL=H2;"+record+"END");},"DEL/FIX");
  bad=*parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2;"+record+"END").astra_user_species;
  bad[0].atoms[0]=1;rejects([&]{validate_astra_overlay(bad);},"disagree");
  bad.clear();rejects([&]{validate_astra_overlay(bad);},"count");

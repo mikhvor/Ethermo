@@ -75,7 +75,7 @@ std::wstring read_text(HWND window, int id) {
 }
 // Parse the report structurally so fields from different overlay records can
 // never satisfy the same assertion, and object member order is irrelevant.
-void check_added_h3(const std::wstring& report, bool active) {
+Json read_report_json(const std::wstring& report) {
     const int size=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,report.data(),
                                        static_cast<int>(report.size()),nullptr,0,nullptr,nullptr);
     require(size>0,"GUI report UTF-8 conversion failed");
@@ -83,7 +83,10 @@ void check_added_h3(const std::wstring& report, bool active) {
     require(WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,report.data(),
                                static_cast<int>(report.size()),bytes.data(),size,nullptr,nullptr)==size,
             "GUI report UTF-8 conversion failed");
-    const auto doc=parse(bytes);
+    return parse(bytes);
+}
+void check_added_h3(const std::wstring& report, bool active) {
+    const auto doc=read_report_json(report);
     require(doc.object.at("status").text=="partial","Incomp GUI status missing");
     const auto& data=doc.object.at("thermodynamic_data");
     require(data.object.at("kind").text=="mixed_pinned_nasa_astra_unverified",
@@ -180,6 +183,23 @@ int wmain(int argc, wchar_t** argv) {
                 report.find(L"user_supplied_astra_unverified")!=std::wstring::npos &&
                 report.find(L"\"candidates\":[\"H\",\"H2\"]")!=std::wstring::npos,
                 "Inbibl GUI snapshot or provenance missing");
+        set_text(search.window, 2210, L"<Noion<Inbibl>P=.1,T=900,1050,[He]=1;\r\n"
+                                      L"He,300,1000,40,5,0,0,0,0,0,0;\r\n"
+                                      L"He,1000,2000,44,6,0,0,0,0,0,0;\r\nENDEND");
+        calculate(search.window);
+        const auto series_report = read_report_json(read_text(search.window, 2216));
+        const auto& series_points = series_report.object.at("points").array;
+        require(series_points.size() == 2, "GUI lost a requested temperature");
+        for (size_t i = 0; i < series_points.size(); ++i) {
+            const auto& fields = series_points[i].object;
+            require(fields.at("status").text == "ok" && fields.at("value").number == (i == 0 ? 900 : 1050),
+                    "GUI series point order or outcome incorrect");
+            const auto& candidates = fields.at("candidates").array;
+            require(candidates.size() == 1 && candidates.front().text == "He", "GUI automatic helium selection failed");
+            const auto& rows = fields.at("astra_intervals").array;
+            require(rows.size() == 2 && rows[i].object.at("active").type == 't' &&
+                    rows[1-i].object.at("active").type == 'f', "GUI used the wrong temperature interval");
+        }
         // Verify a temporary Incomp replacement does not alter the NASA catalog
         // used by a later request in this same GUI process.
         set_text(search.window,2209,L"H2");
