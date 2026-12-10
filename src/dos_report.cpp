@@ -23,6 +23,7 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 #include <algorithm>
 #include <charconv>
 #ifdef _WIN32
@@ -118,9 +119,21 @@ std::string q(const std::string& s) {
     return o.str()+'"';
 }
 }
-std::string decode_dos(const std::string& b,const std::string& encoding) {
-    if(b.size()>1024*1024) throw std::runtime_error("DOS input exceeds 1 MiB");
-    if(encoding=="utf8") {
+std::string decode_dos(const std::string& bytes, const std::string& encoding) {
+    if (bytes.size() > 1024 * 1024) throw std::runtime_error("DOS input exceeds 1 MiB");
+    if (encoding != "utf8" && encoding != "cp866") throw std::runtime_error("DOS encoding must be utf8 or cp866");
+
+    std::string_view b(bytes);
+    if (!b.empty() && b.back() == '\x1a') b.remove_suffix(1);
+    if (b.find('\x1a') != b.npos) throw std::runtime_error("DOS Ctrl+Z must be the final byte of the file");
+    if (b.find('\0') != b.npos) throw std::runtime_error("DOS input contains a NUL byte");
+
+    if (encoding == "utf8") {
+        constexpr std::string_view bom = "\xef\xbb\xbf";
+        if (b.substr(0, bom.size()) == bom) {
+            b.remove_prefix(bom.size());
+            if (b.substr(0, bom.size()) == bom) throw std::runtime_error("Repeated UTF-8 BOM");
+        }
         for(size_t i=0;i<b.size();) {
             unsigned char c=static_cast<unsigned char>(b[i]); size_t n; unsigned code;
             if(c<0x80){++i;continue;} else if(c>=0xc2&&c<=0xdf){n=2;code=c&31;} else if(c>=0xe0&&c<=0xef){n=3;code=c&15;} else if(c>=0xf0&&c<=0xf4){n=4;code=c&7;} else throw std::runtime_error("Invalid UTF-8 input");
@@ -128,9 +141,8 @@ std::string decode_dos(const std::string& b,const std::string& encoding) {
             for(size_t j=1;j<n;j++){unsigned char d=static_cast<unsigned char>(b[i+j]);if((d&0xc0)!=0x80)throw std::runtime_error("Invalid UTF-8 input");code=(code<<6)|(d&63);}
             if((n==3&&code<0x800)||(n==4&&code<0x10000)||(code>=0xd800&&code<=0xdfff)||code>0x10ffff)throw std::runtime_error("Invalid UTF-8 input"); i+=n;
         }
-        return b;
+        return std::string(b);
     }
-    if(encoding!="cp866") throw std::runtime_error("DOS encoding must be utf8 or cp866");
 #ifdef _WIN32
     if(b.empty()) return {};
     int n=MultiByteToWideChar(866,0,b.data(),static_cast<int>(b.size()),nullptr,0);

@@ -26,6 +26,27 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         path.write_text(text, encoding="utf-8")
         return invoke(path, *args)
 
+    water_text = "<Noion>VAR=Вода,P=.1,T=1000,[H]=2,[O]=1;\r\n"
+    bom = b"\xef\xbb\xbf"
+    for encoding in (("utf8", "cp866") if os.name == "nt" else ("utf8",)):
+        payload = water_text.encode(encoding)
+        path.write_bytes(payload)
+        baseline = parsed(invoke(path, "--dos-encoding", encoding), 0)
+        prefixes = (b"", bom) if encoding == "utf8" else (b"",)
+        for prefix in prefixes:
+            path.write_bytes(prefix + payload + b"\x1a")
+            decoded = parsed(invoke(path, "--dos-encoding", encoding), 0)
+            assert decoded["input"]["source_text"] == water_text
+            assert decoded["points"] == baseline["points"]
+        for suffix, error in ((b"\x1aextra", b"Ctrl+Z"), (b"\x1a\x1a", b"Ctrl+Z"), (b"\0extra", b"NUL")):
+            path.write_bytes(payload + suffix)
+            invalid = invoke(path, "--dos-encoding", encoding)
+            assert invalid.returncode == 2 and not invalid.stdout and error in invalid.stderr
+    for invalid_bytes, error in ((bom + bom + water_text.encode(), b"BOM"), (bom + b"\xc2\x1a", b"UTF-8")):
+        path.write_bytes(invalid_bytes)
+        invalid = invoke(path)
+        assert invalid.returncode == 2 and not invalid.stdout and error in invalid.stderr
+
     # Inbibl replaces the built-in catalog with the complete supplied snapshot.
     inbibl=("<Noion<Inbibl>P=.101325,T=1000,[H]=2;\n"
             "H,300,6000,40,5,0,0,0,0,0,0;\n"

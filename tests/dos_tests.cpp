@@ -2617,10 +2617,22 @@ int main() {
             check(ordinary.status=="complete" && !ordinary.points[0].nozzle_sections.empty(),"nozzle test seam leaked");
         }
         check(decode_dos("ASCII", "utf8") == "ASCII", "UTF-8 decode");
+        const std::string bom="\xef\xbb\xbf";
+        const std::string water_job_text="<Noion>P=.1,T=1000,[H]=2,[O]=1;\r\n";
+        check(decode_dos(bom+water_job_text+"\x1a","utf8")==water_job_text,"UTF-8 file markers or CRLF");
+        check(decode_dos(bom+"\x1a","utf8").empty(),"empty file with text markers");
+        const std::string padded(1024*1024-bom.size()-1,' ');
+        check(decode_dos(bom+padded+"\x1a","utf8")==padded,"1 MiB DOS file rejected");
+        bool oversized=false;
+        try { (void)decode_dos(bom+padded+" \x1a","utf8"); }
+        catch(const std::runtime_error& e) { oversized=std::string(e.what()).find("1 MiB")!=std::string::npos; }
+        check(oversized,"physical byte limit must count the BOM and Ctrl+Z");
         try { (void)decode_dos(std::string("\xc0\x80", 2), "utf8"); throw std::runtime_error("overlong UTF-8 accepted"); }
         catch (const std::runtime_error& e) { check(std::string(e.what()) != "overlong UTF-8 accepted", "invalid UTF-8 accepted"); }
 #ifdef _WIN32
         check(decode_dos(std::string("\x8f\xe0\xa8\xa2\xa5\xe2", 6), "cp866") == "Привет", "CP866 decode");
+        check(decode_dos(water_job_text+"\x1a","cp866")==water_job_text,"CP866 file marker");
+        check(decode_dos(bom,"cp866")=="я╗┐","UTF-8 BOM bytes have their literal CP866 meaning");
 #endif
         std::cout << "DOS parser, units, series, HP and reports: PASS\n";
         return 0;
