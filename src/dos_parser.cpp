@@ -309,7 +309,7 @@ std::vector<std::string> automatic_candidates(const ElementVector& atoms, double
 
 void validate_ion_candidates(const ElementVector& atoms, double t, const std::vector<std::string>& names, const std::vector<Species>& data, bool require_atomic_ions, const std::vector<std::string>& explicitly_excluded,const CalculationBudget* budget) {
     const auto checkpoint=[&](){if(budget)budget->checkpoint();};checkpoint();
-    const std::vector<std::pair<std::string,std::string>> supported{{"C","C+"},{"H","H+"},{"O","O+"},{"N","N+"},{"Ar","Ar+"},{"Cl","Cl+"},{"Al","Al+"},{"Zr","Zr+"},{"Mg","Mg+"},{"Na","Na+"},{"K","K+"},{"He","He+"},{"Ne","Ne+"},{"F","F+"},{"S","S+"}};
+    const std::vector<std::pair<std::string,std::string>> supported{{"C","C+"},{"H","H+"},{"O","O+"},{"N","N+"},{"Ar","Ar+"},{"Cl","Cl+"},{"Al","Al+"},{"Zr","Zr+"},{"Mg","Mg+"},{"Na","Na+"},{"K","K+"},{"He","He+"},{"Ne","Ne+"},{"F","F+"},{"S","S+"},{"Kr","Kr+"},{"Xe","Xe+"}};
     auto validate=[&](const std::string& name,int charge,std::optional<size_t> element) {
         if(std::find_if(names.begin(),names.end(),[&](const std::string& n){checkpoint();return n==name;})==names.end()) throw std::runtime_error("Ionized model requires candidate "+name);
         const auto it=std::find_if(data.begin(),data.end(),[&](const Species& s){checkpoint();return s.name==name;});
@@ -370,6 +370,18 @@ std::vector<std::string> automatic_ws_gas_candidates(const ElementVector& atoms,
         if(hi!=lo)validate_ion_candidates(atoms,hi,names,data,true,excluded,budget);
     }
     return names;
+}
+
+bool supports_astra_thermo_state(const DosJob& job) {
+    return !job.ionized && !job.hp && !job.tv && !job.uv && !job.ps && !job.vs &&
+           !job.shock && !job.no_sol && !job.frozen_nozzle && !job.freeze_temperature_K &&
+           !job.shock_final_pressure_MPa && !job.shock_velocity_m_s &&
+           job.nozzle_exit_pressures_MPa.empty() && job.nozzle_conditions_MPa.empty() &&
+           !job.nozzle_ratio_kind && job.nozzle_ratio_conditions.empty() &&
+           job.fuel_thermal_axis.empty() && job.fuel_thermal_values.empty() &&
+           job.composition_points.empty() && !job.energy_series_override &&
+           job.exclusions.empty() && job.fixed_species.empty() && job.mixtures.empty() &&
+           !job.fuel && !job.oxidizer && job.fuel_points.empty();
 }
 
 bool supports_dos_composition_pt_grid(const DosJob& job) {
@@ -946,7 +958,6 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax) {
     const auto header = read_astra_header(text, (std::min)(semi,text.size()));
     if(!header.terminator)return Parser(text,syntax).parse();
     if(semi==std::string::npos||syntax!=DosFormulaSyntax::astra)throw std::runtime_error("Inbibl/Incomp: invalid document or formula syntax");
-    const bool overlay = *header.terminator == AstraRecordTerminator::end;
     bool noion=false;AstraDirective target{};
     const std::set<std::string> allowed={"NOION","INSI","INTE","PRSI","PRTE","PRM","PRR","PRP","PRC","PRFULL","PRDOM","CONTR","LIST","STEP"};
     for(const auto& d:header.directives) {
@@ -959,12 +970,11 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax) {
     auto head=text.substr(0,semi+1);
     head.replace(target.begin,target.end-target.begin,"NOION");
     auto job=Parser(head,syntax).parse();
-    if(job.ionized||job.hp||job.tv||job.uv||job.ps||job.vs||job.shock||job.no_sol||job.frozen_nozzle||
-       !job.nozzle_conditions_MPa.empty()||!job.nozzle_exit_pressures_MPa.empty()||job.nozzle_ratio_kind||
-       !job.mixtures.empty()||!job.fixed_species.empty()||!job.exclusions.empty()||job.fuel||job.oxidizer||
-       !job.composition_points.empty()||job.energy_series_override)
+    if(!supports_astra_thermo_state(job))
         throw std::runtime_error("Inbibl/Incomp: only neutral P,T states without DEL/FIX are supported");
-    auto data=parse_astra_thermo_records(text.substr(semi+1),overlay?AstraRecordTerminator::end:AstraRecordTerminator::endend);
+    auto block = parse_astra_thermo_block(text.substr(semi+1),*header.terminator);
+    const bool overlay = block.terminator == AstraRecordTerminator::end;
+    auto& data = block.species;
     if (job.values.empty()) (void)select_astra_records(data, job.temperature_K, overlay);
     else if (overlay) validate_astra_overlay(data);
     job.source=text;job.astra_user_species=std::make_shared<const std::vector<Species>>(std::move(data));job.astra_user_database=!overlay;job.astra_overlay_database=overlay;

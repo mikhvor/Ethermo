@@ -90,6 +90,7 @@ struct DosJob {
     std::shared_ptr<DosFuelComponent> fuel, oxidizer;
     std::vector<DosFuelPoint> fuel_points;
 };
+bool supports_astra_thermo_state(const DosJob&);
 bool supports_dos_composition_pt_grid(const DosJob&);
 std::vector<std::string> dos_default_candidates();
 struct DosOptions {

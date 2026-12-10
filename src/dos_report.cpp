@@ -52,9 +52,24 @@ std::string_view trim_report_line(std::string_view line) {
     if (first == line.npos) return {};
     return line.substr(first, line.find_last_not_of(" \t\r") + 1 - first);
 }
-bool report_token_is(std::string_view text, std::string_view uppercase) {
-    return text.size() == uppercase.size() && std::equal(text.begin(),text.end(),uppercase.begin(),
-        [](char actual,char expected) { return (actual >= 'a' && actual <= 'z' ? actual-'a'+'A' : actual) == expected; });
+void validate_report_padding(std::string_view report, std::size_t input_end) {
+    for (auto pos = report.find('\0'); pos != report.npos; pos = report.find('\0',pos+1)) {
+        const auto previous_line = report.rfind('\n',pos);
+        const auto start = previous_line == report.npos ? 0 : previous_line+1;
+        const auto end = report.find('\n',pos);
+        const auto before = report.substr(start,pos-start);
+        const auto after = report.substr(pos+1,end-pos-1);
+        // Some original result tables print a NUL in place of the leading
+        // zero in a pressure such as "P=0.1          T=300".
+        if (pos < input_end || before.size() < 2 || before.substr(before.size()-2) != "P=" ||
+            before.find_first_not_of(" \t") != before.size()-2 || after.empty() || after.front() != '.')
+            throw std::runtime_error("ASTRA report contains an unexpected NUL byte");
+        const auto separator = after.find_first_not_of("0123456789",1);
+        const auto temperature = after.find_first_not_of(" \t",separator);
+        if (separator <= 1 || temperature == after.npos || temperature == separator || after.substr(temperature,2) != "T=" ||
+            temperature+2 >= after.size() || after[temperature+2] < '0' || after[temperature+2] > '9')
+            throw std::runtime_error("ASTRA report contains an unexpected NUL byte");
+    }
 }
 bool report_top_border(std::string_view line, std::string_view title) {
     constexpr std::string_view left = "┌", bar = "─", right = "┐";
@@ -93,6 +108,7 @@ std::string extract_dos_report_input(const std::string& decoded) {
     if (!terminator) {
         if (decoded.find(';',end+1) != std::string::npos)
             throw std::runtime_error("ASTRA report contains an additional semicolon; multiple inputs are not supported");
+        validate_report_padding(report,end+1);
         return input;
     }
 
@@ -118,16 +134,16 @@ std::string extract_dos_report_input(const std::string& decoded) {
     if (marker == report.npos) throw std::runtime_error("Inbibl/Incomp: missing report terminator");
     const auto marker_end = report.find('\n',marker);
     const auto token = trim_report_line(report.substr(marker,marker_end-marker));
-    const std::string_view expected = *terminator == AstraRecordTerminator::end ? "END" : "ENDEND";
-    if (!report_token_is(token,expected))
+    if (!read_astra_terminator(token,*terminator))
         throw std::runtime_error("Inbibl/Incomp: missing or incorrect report terminator");
     for (auto next = marker_end; next != report.npos;) {
         const auto start = next + 1;
         next = report.find('\n',start);
         const auto line = trim_report_line(report.substr(start,next-start));
-        if (report_token_is(line,"END") || report_token_is(line,"ENDEND"))
+        if (read_astra_terminator(line,AstraRecordTerminator::end))
             throw std::runtime_error("Inbibl/Incomp: duplicate report terminator");
     }
+    validate_report_padding(report,marker+token.size());
     input.append(decoded,records_start,marker+token.size()-records_start);
     (void)parse_dos(input);
     return input;
@@ -265,15 +281,17 @@ std::string cp866_to_utf8(std::string_view bytes) {
     return result;
 }
 
-DosDecodedText decode_dos_bytes(const std::string& bytes, const std::string& encoding) {
+DosDecodedText decode_dos_bytes(const std::string& bytes, const std::string& encoding, bool report = false) {
     if (bytes.size() > 1024 * 1024) throw std::runtime_error("DOS input exceeds 1 MiB");
+    if (encoding != "auto" && encoding != "utf8" && encoding != "cp866")
+        throw std::runtime_error("DOS encoding must be auto, utf8 or cp866");
     std::string_view payload(bytes);
     if (!payload.empty() && payload.back() == '\x1a') payload.remove_suffix(1);
     const bool automatic = encoding == "auto";
     if (automatic && (payload.substr(0,2) == "\xff\xfe" || payload.substr(0,2) == "\xfe\xff"))
         throw std::runtime_error("UTF-16 DOS input is unsupported");
     if (payload.find('\x1a') != payload.npos) throw std::runtime_error("DOS Ctrl+Z must be the final byte of the file");
-    if (payload.find('\0') != payload.npos) throw std::runtime_error("DOS input contains a NUL byte");
+    if (!report && payload.find('\0') != payload.npos) throw std::runtime_error("DOS input contains a NUL byte");
     if (encoding == "cp866") return {cp866_to_utf8(payload), "cp866"};
 
     constexpr std::string_view bom = "\xef\xbb\xbf";
@@ -291,10 +309,14 @@ DosDecodedText decode_dos_bytes(const std::string& bytes, const std::string& enc
 }
 
 DosDecodedText decode_dos_file(const std::string& bytes, const std::string& encoding) {
-    if (encoding != "auto" && encoding != "utf8" && encoding != "cp866")
-        throw std::runtime_error("DOS encoding must be auto, utf8 or cp866");
     auto decoded = decode_dos_bytes(bytes,encoding);
     if (decoded.text.empty()) throw std::runtime_error("DOS input is empty");
+    return decoded;
+}
+
+DosDecodedText decode_dos_report_file(const std::string& bytes, const std::string& encoding) {
+    auto decoded = decode_dos_bytes(bytes,encoding,true);
+    decoded.text = extract_dos_report_input(decoded.text);
     return decoded;
 }
 
@@ -792,13 +814,7 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
         const auto tp=solvers.tp.target<TPFunction>(); const auto hp=solvers.hp.target<HPFunction>();
         if(!tp || !hp || *tp!=&solve || *hp!=&solve_hp)
             throw std::runtime_error("Inbibl: custom solvers are not supported");
-        if(job.ionized || job.hp || job.tv || job.uv || job.ps || job.vs || job.shock || job.no_sol || job.frozen_nozzle ||
-           job.freeze_temperature_K || job.shock_final_pressure_MPa || job.shock_velocity_m_s ||
-           !job.nozzle_exit_pressures_MPa.empty() || !job.nozzle_conditions_MPa.empty() || job.nozzle_ratio_kind ||
-           !job.nozzle_ratio_conditions.empty() || !job.fuel_thermal_axis.empty() || !job.fuel_thermal_values.empty() ||
-           !job.composition_points.empty() || job.energy_series_override || !job.exclusions.empty() ||
-           !job.fixed_species.empty() || !job.mixtures.empty() || job.fuel || job.oxidizer || !job.fuel_points.empty() ||
-           opts.shock_temperature_auto || opts.uv_temperature_auto)
+        if (!supports_astra_thermo_state(job) || opts.shock_temperature_auto || opts.uv_temperature_auto)
             throw std::runtime_error("Inbibl: only neutral P,T states are supported");
         validate_astra_axes(job);
         const bool overlay = job.astra_overlay_database;
@@ -1005,6 +1021,15 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
         if(names.empty()) throw std::runtime_error("DEL excludes all available candidate species");
     };
     const bool automatic=opts.candidates.empty();
+    static const ElementVector xe2_atoms = formula_atoms("Xe2");
+    const auto is_xe2 = [](const auto& species) {
+        return !species.condensed && species.charge == 0 && species.atoms == xe2_atoms;
+    };
+    const bool check_xe2 = automatic && &supplied_data == &nasa_species() && !job.astra_user_database &&
+        !job.hp && !job.tv && !job.uv && !job.ps && !job.vs && !job.shock && !has_nozzle && !has_mx &&
+        !job.fuel && !job.oxidizer && std::none_of(job.exclusions.begin(),job.exclusions.end(),is_xe2) &&
+        std::none_of(job.fixed_species.begin(),job.fixed_species.end(),is_xe2);
+    bool missing_xe2 = false;
     std::vector<Species> selection_data;
     if(automatic && (!result.excluded_species.empty() || !result.fixed_species.empty())) {
         for(const auto& species:data)
@@ -1390,6 +1415,16 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
                 execute_dos_nozzle(point,job,opts,data,result,point_elements,free_elements,selection,automatic,has_tfr,has_throat,has_ratio,nozzle_conditions,active_budget,apply_exclusions);
             }
             external_budget.checkpoint();
+            if (check_xe2 && point.output && std::find(point.candidates.begin(),point.candidates.end(),"Xe") != point.candidates.end()) {
+                // Incomp may supply the neutral dimer under an equivalent ASTRA spelling.
+                const bool selected_dimer = std::any_of(data.begin(),data.end(),[&](const Species& species) {
+                    return is_xe2(species) && std::find(point.candidates.begin(),point.candidates.end(),species.name) != point.candidates.end();
+                });
+                if (!selected_dimer) {
+                    point.warnings.push_back("Состав неполон, поскольку для Xe2 нет термоданных при этой температуре. Для нейтрального расчёта P,T можно задать запись Xe2 через Incomp.");
+                    missing_xe2 = true;
+                }
+            }
         } catch(const CalculationCancelled& e) {calculation_cancelled=true;stop_reason=e.reason();if(!has_nozzle || point.nozzle_condition_requests.empty() || point.nozzle_sections.empty()) {point.output.reset();point.uv_result.reset();point.ps_result.reset();point.vs_result.reset();point.shock_result.reset();point.shock_velocity_result.reset();point.empirical_mx_result.reset();point.empirical_mx_inverse.reset();point.nozzle_sections.clear();point.freeze_temperature_info.reset();}point.error=e.what();
         } catch(const AstraIntervalGap& e) {
             point.error=e.what();
@@ -1490,7 +1525,7 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
     }
     size_t success=0,partial=0; for(const auto& p:result.points) {if((!p.error.empty() && !p.nozzle_condition_requests.empty() && !p.nozzle_sections.empty()) || p.empirical_mx_result)++partial;else if(p.error.empty() && (p.output||p.uv_result||p.ps_result||p.vs_result||p.shock_result))++success;}
     result.status=success==result.points.size()?"complete":(success||partial)?"partial":"failed";
-    if(user_astra && result.status=="complete")result.status="partial";
+    if((user_astra || missing_xe2) && result.status=="complete")result.status="partial";
     for(const auto& point:result.points)if(point.shock_segment_search)for(const auto& attempt:point.shock_segment_search->attempts)
         if(attempt.result) result.status="partial";
     if(series_nozzle_interrupted || (cancellation && cancellation->cancelled())) return result;

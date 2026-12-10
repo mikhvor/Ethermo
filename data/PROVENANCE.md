@@ -25,6 +25,13 @@ the same pinned NASA source. Neutral intervals cover 300–20000 K and ionic
 intervals 298.15–20000 K; no extrapolation or additional charge states are
 implied. These records expand automatic candidate selection.
 
+The same source supplies the gas-phase records `Kr`, `Xe`, `Kr+` and `Xe+`.
+Their temperature intervals meet at 1000 and 6000 K. For neutral atoms the
+overall range is 300–20000 K, and for singly charged ions it is 298.15–20000 K.
+The source masses of neutral Kr and Xe are 83.8 and 131.293 g/mol respectively.
+The pinned NASA file has no neutral `Xe2` record. DOS ASTRA's full composition
+includes this dimer in the pure Xe and Ar/Xe laboratory comparisons.
+
 Selected sulfur and fluorine gases, condensed phases, and singly charged atomic
 ions also come from the same pinned source, including compounds with Na, K, Mg,
 Al and Si. The ambiguous duplicate `Na2S(cr)` and `K2S(cr)` records, `FO2`

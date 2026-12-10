@@ -32,7 +32,8 @@ int main() { try {
     check(mass("Rn")==222.0176 && mass("U")==238.02891,"source radioactive atomic masses");
     check(!atomic_mass_g_mol(*element_index("Og")) && !atomic_mass_g_mol(element_count),"unavailable mass must remain unavailable");
     {
-        for(const auto& item:std::vector<std::pair<std::string,std::string>>{{"He","He+"},{"Ne","Ne+"}}) {
+        check(mass("Kr")==83.8 && mass("Xe")==131.293,"source atomic masses of Kr and Xe");
+        for(const auto& item:std::vector<std::pair<std::string,std::string>>{{"He","He+"},{"Ne","Ne+"},{"Kr","Kr+"},{"Xe","Xe+"}}) {
             const auto idx=*element_index(item.first);
             for(const auto& name:{item.first,item.second}) {
                 const auto& species=find_species(data,name);
@@ -58,7 +59,7 @@ int main() { try {
         check(std::abs(charge)<1e-8 && out.max_kkt_residual<1e-8,"noble gas charge/KKT");
         for(const char* element:{"He","Ne"})check(std::abs(out.element_residuals_mol[*element_index(element)])<1e-9,"noble gas atom balance");
         check(std::abs(gas*gas_constant*12000/(100000*out.properties.ideal_gas_volume_m3)-1)<1e-9,"noble gas EOS");
-        for(const char* element:{"He","Ne"}) {
+        for(const char* element:{"He","Ne","Kr","Xe"}) {
             ElementVector one{};one[*element_index(element)]=1;
             for(double t:{298.15,299.,std::nextafter(300.,0.)}) {
                 bool rejected=false;try{(void)automatic_ion_candidates(one,t,t,data);}catch(const std::runtime_error&){rejected=true;}

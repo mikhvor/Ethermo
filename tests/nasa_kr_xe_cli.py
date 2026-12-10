@@ -1,0 +1,227 @@
+"""Exercise the neutral and single-ion Kr/Xe NASA models through the public CLI."""
+import json
+import math
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+
+exe = sys.argv[1]
+R = 8.31446261815324
+M = {"He": 4.002602, "Ar": 39.948, "Kr": 83.8, "Xe": 131.293}
+chon = ["C", "H", "O", "N"]
+
+
+def run(*args, expected=0):
+    p = subprocess.run([exe, *args], capture_output=True)
+    assert p.returncode == expected, (args, p.returncode, p.stdout, p.stderr)
+    return json.loads(p.stdout.decode("utf-8"))
+
+
+def close(actual, expected):
+    assert math.isclose(actual, expected, rel_tol=2e-8, abs_tol=1e-10), (actual, expected)
+
+
+def missing_dimer(point):
+    return any("Xe2" in w and "Incomp" in w for w in point.get("warnings", []))
+
+
+catalog = {s["id"]: s for s in run("--catalog")["species"]}
+for symbol in ("Kr", "Xe"):
+    for charge, name, minimum in ((0, symbol, 300), (1, symbol+"+", 298.15)):
+        record = catalog[name]
+        assert record["phase"] == "gas" and record["charge"] == charge
+        assert list(record["atoms"]) == [*chon, symbol] and record["atoms"][symbol] == 1
+        assert record["intervals_K"] == [[minimum, 1000], [1000, 6000], [6000, 20000]]
+        assert record["origin"] == "NASA9_pinned"
+
+with tempfile.TemporaryDirectory() as tmp:
+    source = Path(tmp) / "noble.inp"
+
+    def dos(text, *args, expected=0):
+        source.write_text(text, encoding="ascii")
+        return run("--dos-file", str(source), *args, expected=expected)
+
+    def report(text, *args, expected=0):
+        source.write_text(text, encoding="ascii")
+        proc = subprocess.run([exe, "--dos-file", str(source), "--dos-output", *args], capture_output=True)
+        assert proc.returncode == expected, (proc.returncode, proc.stderr)
+        return proc.stdout.decode("utf-8")
+
+    # Original ASTRA reports for pure Kr and the 50/50 He/Kr mixture at 300 and 1000 K.
+    # Xe-bearing ASTRA reports include Xe2, which has no record in this NASA catalog.
+    dos_kr = {
+        100: ({"Kr": 11.9332}, (.459127, 174.09), (.297656, .992199, .148832, .496101)),
+        50: ({"He": 124.919, "Kr": 5.96659}, (5.01812, 1909.43), (3.26465, 10.8826, 1.63246, 5.44135)),
+    }
+    for fractions in ({"Kr": 100}, {"Xe": 100}, {"He": 50, "Kr": 50}, {"Ar": 50, "Xe": 50}):
+        # A DOS job uses one kg. A regular CLI request takes the mole inventory directly.
+        n = {name: 10*percent/M[name] for name, percent in fractions.items()}
+        components = ",".join(f"({percent}%{name})" for name, percent in fractions.items())
+        has_xe = "Xe" in fractions
+        job = dos(f"<Noion>P=.1,.2,T=300,1000,6000,20000,{components};", expected=3 if has_xe else 0)
+        assert job["status"] == ("partial" if has_xe else "complete") and len(job["points"]) == 8
+        assert list(job["input"]["element_moles"]) == [*chon, *fractions]
+        for i, point in enumerate(job["points"]):
+            p = (100000, 200000)[i//4]
+            t = (300, 1000, 6000, 20000)[i%4]
+            assert point["status"] == "ok" and point["parameters"] == {"P": p/1e6, "T": t}
+            assert missing_dimer(point) == has_xe
+            assert set(point["candidates"]) == set(fractions)
+            state = point["result"]
+            direct_args = [arg for name, moles in n.items() for arg in ("--element", f"{name}={moles:.17g}")]
+            direct = run("--pressure-pa", str(p), "--temperature", str(t), *direct_args)
+            for result in (direct, state):
+                assert result["temperature_K"] == t and result["pressure_Pa"] == p
+                assert list(result["element_residuals_mol"]) == [*chon, *fractions]
+                assert {row["name"] for row in result["species"]} == set(fractions)
+                for row in result["species"]:
+                    assert row["phase"] == "gas" and "charge" not in row
+                    close(row["amount_mol"], n[row["name"]])
+                close(result["properties"]["ideal_gas_volume_m3"], sum(n.values())*R*t/p)
+            if "Kr" in fractions and t in (300, 1000):
+                amounts, enthalpies, volumes = dos_kr[fractions["Kr"]]
+                for row in state["species"]:
+                    assert abs(row["amount_mol"] - amounts[row["name"]]) < .0005
+                assert abs(state["properties"]["enthalpy_J"]/1000 - enthalpies[i%4]) < .05
+                assert abs(state["properties"]["ideal_gas_volume_m3"] - volumes[2*(i//4) + i%4]) < .0003
+
+    for symbol in ("Kr", "Xe"):
+        has_xe = symbol == "Xe"
+        ordinary = f"<Noion>P=.1,T=1000,[{symbol}]=1;"
+        explicit = dos(ordinary, "--candidates", symbol)
+        assert explicit["status"] == "complete" and not missing_dimer(explicit["points"][0])
+        assert "Xe2" not in report(ordinary, "--candidates", symbol)
+        automatic = dos(ordinary, expected=3 if has_xe else 0)["points"][0]
+        assert automatic["result"] == explicit["points"][0]["result"] and missing_dimer(automatic) == has_xe
+        outside = dos(f"<Noion>P=.1,T=299,300,20000,20001,[{symbol}]=1;", expected=3)
+        assert [pt["status"] for pt in outside["points"]] == ["error", "ok", "ok", "error"]
+        assert all("result" not in outside["points"][i] for i in (0, 3))
+        assert not any(missing_dimer(outside["points"][i]) for i in (0, 3))
+
+        # At 1 bar the degree of ionization for X = X+ + e- is
+        # sqrt(Kp/(1+Kp)). Kp was computed independently from the pinned
+        # three NASA9 Gibbs functions at 10000 K.
+        kp = {"Kr": .0028881014387710305, "Xe": .022779969339942845}[symbol]
+        alpha = math.sqrt(kp/(1+kp))
+        total = 1000/M[symbol]
+        job = dos(f"P=.1,T=10000,[{symbol}]=1;", expected=3 if has_xe else 0)
+        point = job["points"][0]
+        assert job["input"]["ionized"] and set(point["candidates"]) == {symbol, symbol+"+", "e-"}
+        assert job["status"] == ("partial" if has_xe else "complete") and point["status"] == "ok"
+        assert missing_dimer(point) == has_xe
+        state = point["result"]
+        species = {s["name"]: s for s in state["species"]}
+        assert species[symbol]["charge"] == 0 and species[symbol+"+"]["charge"] == 1 and species["e-"]["charge"] == -1
+        close(species[symbol]["amount_mol"], (1-alpha)*total)
+        close(species[symbol+"+"]["amount_mol"], alpha*total)
+        close(species["e-"]["amount_mol"], alpha*total)
+        close(state["properties"]["ideal_gas_volume_m3"], (1+alpha)*total*R*10000/100000)
+
+    varying = "<Noion>P=.1,T=1000,(N0%Kr),(N1%Xe),N0=100,40,100,N1=0,60,0;"
+    mixed = dos(varying, expected=3)
+    assert mixed["status"] == "partial" and len(mixed["points"]) == 3
+    assert [set(p["candidates"]) for p in mixed["points"]] == [{"Kr"}, {"Kr", "Xe"}, {"Kr"}]
+    assert all(p["status"] == "ok" and p["result"] for p in mixed["points"])
+    assert [missing_dimer(p) for p in mixed["points"]] == [False, True, False]
+    text = report(varying, expected=3)
+    chunks = text.split("\nТочка ")[1:]
+    assert len(chunks) == 3 and ["Xe2" in chunk for chunk in chunks] == [False, True, False]
+
+    custom = ("<Noion<Incomp>P=.1,T=1000,1400,1800,[Xe]=1;\n"
+              "Xe2,300,1200,60,7,0,0,0,0,0,2000;\nXe2,1600,2000,60,7,0,0,0,0,0,2000;\nEND")
+    overlay = dos(custom, expected=3)
+    assert overlay["status"] == "partial" and len(overlay["points"]) == 3
+    for i, point in enumerate(overlay["points"]):
+        covered = i != 1
+        assert point["status"] == "ok" and missing_dimer(point) == (not covered)
+        assert ("Xe2" in point["candidates"]) == covered
+        assert ("Xe2" in {s["name"] for s in point["result"]["species"]}) == covered
+    uppercase = dos(custom.replace("Xe2,", "XE2,"), expected=3)["points"]
+    assert ["XE2" in p["candidates"] for p in uppercase] == [True, False, True]
+    assert [missing_dimer(p) for p in uppercase] == [False, True, False]
+
+    # A complete Inbibl catalog specifies the user's entire species list.
+    full = "<Noion<Inbibl>P=.1,T=1000,[Xe]=1;\nXe,300,6000,40,5,0,0,0,0,0,0;\nENDEND"
+    inbibl = dos(full, expected=3)
+    assert inbibl["status"] == "partial" and inbibl["points"][0]["status"] == "ok"
+    assert inbibl["points"][0]["candidates"] == ["Xe"] and not missing_dimer(inbibl["points"][0])
+    assert "Xe2" not in report(full, expected=3)
+
+    # Keep the prior CLI's candidate order, sparse element keys and 1 kg results.
+    for components, names, elements, enthalpy in (
+        ("(40%He),(60%Ar)", ["Ar", "He"], [*chon, "He", "Ar"], 1677044.325731083),
+        ("(100%H2O)", ["O2", "H2", "H2O", "H", "O", "OH", "O3", "H2O2", "HO2"], chon, -11979906.03704446),
+    ):
+        job = dos(f"<Noion>P=.1,T=1000,{components};")
+        point = job["points"][0]
+        assert point["candidates"] == names and list(job["input"]["element_moles"]) == elements
+        assert list(point["result"]["element_residuals_mol"]) == elements
+        close(point["result"]["properties"]["enthalpy_J"], enthalpy)
+
+def check_local_catalog():
+    # Create a private installation: the executable and working directory can
+    # each have a data folder, but only the one beside the executable applies.
+    with tempfile.TemporaryDirectory() as tmp:
+        install = Path(tmp) / "portable"
+        work = Path(tmp) / "working"
+        install.mkdir()
+        (work / "data").mkdir(parents=True)
+        binary = Path(shutil.copy2(Path(exe).resolve(), install))
+        source = work / "job.inp"
+        local = install / "data" / "astra-incomp.txt"
+        xe_job = "<Noion>P=.1,T=1000,[Xe]=1;"
+        row = "Xe2,300,2000,60,7,0,0,0,0,0,2000;"
+        explicit_overlay = xe_job.replace("<Noion>", "<Noion<Incomp>") + "\n" + row + "\nEND"
+        explicit_catalog = xe_job.replace("<Noion>", "<Noion<Inbibl>") + "\n" + row + "\nENDEND"
+
+        def invoke(text, *args, expected):
+            source.write_bytes(text.encode("ascii"))
+            proc = subprocess.run([binary, "--dos-file", source, *args], cwd=work, capture_output=True)
+            assert proc.returncode == expected, (proc.returncode, proc.stderr)
+            if expected == 2:
+                assert not proc.stdout and b"data/astra-incomp.txt" in proc.stderr
+                return proc.stderr
+            return json.loads(proc.stdout)
+
+        (work / "data" / local.name).write_text(row + "\nEND", encoding="ascii")
+        before = invoke(xe_job, expected=3)
+        assert missing_dimer(before["points"][0]) and before["points"][0]["candidates"] == ["Xe"]
+        controls = {s: invoke(s, expected=0) for s in ("<Noion>P=.1,T=1000,[Kr]=1;",
+                                                        "<Noion>P=.1,T=1000,(100%H2O);")}
+        manual = invoke(xe_job, "--candidates", "Xe", expected=0)
+        supplied = invoke(explicit_overlay, expected=3)
+        replacement = invoke(explicit_catalog, expected=3)
+
+        local.parent.mkdir()
+        local.write_text(row + "\nEND", encoding="ascii")
+        loaded = invoke(xe_job, expected=3)
+        assert loaded["input"]["source_text"] == xe_job and loaded["status"] == "partial"
+        assert any("data/astra-incomp.txt" in w for w in loaded["warnings"])
+        assert loaded["thermodynamic_data"]["kind"] == "mixed_pinned_nasa_astra_unverified"
+        point = loaded["points"][0]
+        assert point["status"] == "ok" and set(point["candidates"]) == {"Xe", "Xe2"}
+        assert not missing_dimer(point) and point["result"] == supplied["points"][0]["result"]
+        for text, baseline in controls.items():
+            assert invoke(text, expected=0) == baseline
+
+        for content in (row + "\nEND", row + "\nENDEND", "Xe2,300,broken;\nEND"):
+            local.write_text(content, encoding="ascii")
+            assert invoke(xe_job, "--candidates", "Xe", expected=0) == manual
+            assert invoke(explicit_overlay, expected=3) == supplied
+            assert invoke(explicit_catalog, expected=3) == replacement
+            if content.endswith("ENDEND"):
+                assert b"ENDEND" in invoke(xe_job, expected=2)
+            if "broken" in content:
+                invoke(xe_job, expected=2)
+        local.unlink()
+        after = invoke(xe_job, expected=3)
+        assert after == before
+
+
+if sys.platform.startswith(("win", "linux")):
+    check_local_catalog()
+
+print("Kr/Xe CLI, mass balance, ideal volume, ion equilibrium and local catalog: PASS")

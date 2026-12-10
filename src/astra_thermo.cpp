@@ -147,17 +147,26 @@ const Species* find_astra_overlay_species_with_checkpoint(const Species& replace
     }
     return match;
 }
-std::vector<Species> parse_astra_thermo_records(const std::string& records,AstraRecordTerminator terminator) {
+std::optional<AstraRecordTerminator> read_astra_terminator(std::string_view token, AstraRecordTerminator allowed) {
+    if (token.size() != 6 && token.size() != 3) return std::nullopt;
+    const auto word = upper(std::string(token));
+    if (word == "ENDEND") return AstraRecordTerminator::endend;
+    if (word == "END" && allowed == AstraRecordTerminator::end) return AstraRecordTerminator::end;
+    return std::nullopt;
+}
+AstraThermoBlock parse_astra_thermo_block(const std::string& records, AstraRecordTerminator allowed) {
     if(records.size()>1024*1024)throw std::runtime_error("Inbibl: data exceeds 1 MiB");
-    if(terminator!=AstraRecordTerminator::end && terminator!=AstraRecordTerminator::endend)
+    if(allowed!=AstraRecordTerminator::end && allowed!=AstraRecordTerminator::endend)
         throw std::runtime_error("ASTRA thermodynamics: invalid terminator");
     std::vector<Species> result;size_t pos=0;
     while(true) {
         const auto semi=records.find(';',pos);
         if(semi==std::string::npos) {
-            if(upper(trim(std::string_view(records).substr(pos)))!=(terminator==AstraRecordTerminator::end?"END":"ENDEND"))
-                throw std::runtime_error(terminator==AstraRecordTerminator::end?"Incomp: expected END after records":"Inbibl: expected ENDEND after records");
-            break;
+            const auto marker = read_astra_terminator(trim(std::string_view(records).substr(pos)),allowed);
+            if(!marker)
+                throw std::runtime_error(allowed==AstraRecordTerminator::end?"Incomp: expected END or ENDEND after records":"Inbibl: expected ENDEND after records");
+            validate_astra_user_species(result);
+            return {std::move(result), *marker};
         }
         const auto row=std::string_view(records).substr(pos,semi-pos);pos=semi+1;
         std::vector<std::string> fields;size_t a=0;
@@ -177,7 +186,8 @@ std::vector<Species> parse_astra_thermo_records(const std::string& records,Astra
         std::array<double,9> c{checked_scale(f3,k*2e8),0,checked_scale(f2,k),checked_scale(f5,k*2e-4),checked_scale(f6,k*6e-8),checked_scale(f7,k*12e-12),0,enthalpy,checked_add(entropy,std::log(101325./100000.))};
         result.push_back({id,atoms,false,{{v[0],v[1],c}},false,0,"user_supplied_astra_unverified"});
     }
-    validate_astra_user_species(result);
-    return result;
+}
+std::vector<Species> parse_astra_thermo_records(const std::string& records, AstraRecordTerminator terminator) {
+    return parse_astra_thermo_block(records,terminator).species;
 }
 }

@@ -4,12 +4,19 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace ethermo {
 inline constexpr std::size_t max_astra_thermo_records = 128;
-// One species record per input row, in the original order.
+// END supplements the base catalog. ENDEND selects the supplied catalog alone.
 enum class AstraRecordTerminator { endend, end };
+std::optional<AstraRecordTerminator> read_astra_terminator(std::string_view token, AstraRecordTerminator allowed);
+struct AstraThermoBlock {
+    std::vector<Species> species;
+    AstraRecordTerminator terminator;
+};
+AstraThermoBlock parse_astra_thermo_block(const std::string& records, AstraRecordTerminator allowed);
 std::vector<Species> parse_astra_thermo_records(const std::string& records,AstraRecordTerminator terminator=AstraRecordTerminator::endend);
 void validate_astra_user_species(const std::vector<Species>& species);
 void validate_astra_overlay(const std::vector<Species>& species);

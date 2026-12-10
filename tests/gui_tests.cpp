@@ -349,13 +349,14 @@ int wmain(int argc,wchar_t** argv) {
   require(read_control(win,2210).find(L"OLD-RESULT")==std::wstring::npos,"ASTRA report tail not excluded");
   calculate_state_and_wait(win);
   require(read_control(win,2216).find(L"previous calculated results were not imported")!=std::wstring::npos,"ASTRA import provenance missing");
-  write_file(astra_report_path,
+  constexpr char thermo_report_bytes[] =
     "\xDA\xC4 \x88\xE1\xE5\xAE\xA4\xAD\xEB\xA5 \xA4\xA0\xAD\xAD\xEB\xA5 \xC4\xBF\r\n"
     "<Noion<Inbibl> VAR=\x92\xA5\xE1\xE2, P=.1,T=900,1050,[He]=1;\r\n"
     "\xC0\xC4\xC4\xC4\xD9\r\n"
     "    He,300,1000,40,5,0,0,0,0,0,0;\r\n"
     "    He,1000,2000,44,6,0,0,0,0,0,0;\r\n"
-    "    ENDEND\r\nOLD-RESULT\r\n");
+    "    ENDEND\r\nOLD-RESULT\r\n      P=\0.1          T=900          V=.188\r\n";
+  write_file(astra_report_path, std::string(thermo_report_bytes, sizeof(thermo_report_bytes) - 1));
   set_control(win,2209,L"");
   load_fixture(astra_report_path,nullptr,true,true);
   const auto extracted_job=read_control(win,2210);

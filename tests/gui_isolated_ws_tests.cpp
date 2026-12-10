@@ -2,6 +2,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include "json_test.hpp"
+#include <cmath>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -133,7 +134,8 @@ struct Cleanup {
 };
 }
 int wmain(int argc, wchar_t** argv) {
-    if (argc != 2) { std::cerr << "expected path to GUI executable\n"; return 2; }
+    const bool local_xenon = argc == 3 && std::wstring(argv[2]) == L"--local-xenon";
+    if (argc != 2 && !local_xenon) { std::cerr << "expected path to GUI executable [--local-xenon]\n"; return 2; }
     const HWND foreground = GetForegroundWindow(); DWORD foreground_pid = 0;
     if (foreground) GetWindowThreadProcessId(foreground, &foreground_pid);
     Cleanup cleanup;
@@ -214,6 +216,36 @@ int wmain(int argc, wchar_t** argv) {
             require(coordinates.at("P").number == (i % 4 < 2 ? .1 : .2) &&
                     coordinates.at("T").number == (i % 2 == 0 ? 1000 : 1500) &&
                     fractions.at("N0").number == (i < 4 ? 20 : 50), "GUI mixed up grid coordinates or compositions");
+        }
+        set_text(search.window, 2210, L"<Noion>P=.1,T=300,(50%He),(50%Kr);");
+        calculate(search.window);
+        const auto noble_mix = read_report_json(read_text(search.window, 2216));
+        const auto& noble_products = noble_mix.object.at("points").array.at(0).object.at("result").object.at("species").array;
+        require(noble_mix.object.at("status").text == "complete" && noble_products.size() == 2,
+                "GUI did not select both noble gases");
+        for (const auto& species : noble_products) {
+            const auto& name = species.object.at("name").text;
+            const double amount = species.object.at("amount_mol").number;
+            require((name == "He" && std::abs(amount - 124.919) < .001) ||
+                    (name == "Kr" && std::abs(amount - 5.96659) < .00001), "GUI He/Kr amount differs from DOS");
+        }
+        set_text(search.window, 2210, L"<Noion>P=.1,T=300,[Xe]=1;");
+        calculate(search.window);
+        const auto xenon = read_report_json(read_text(search.window, 2216));
+        const auto& xenon_point = xenon.object.at("points").array.at(0).object;
+        const auto& xenon_species = xenon_point.at("result").object.at("species").array;
+        require(xenon.object.at("status").text == "partial", "GUI did not report the xenon catalog limitation");
+        if (local_xenon) {
+            require(xenon.object.at("thermodynamic_data").object.at("kind").text == "mixed_pinned_nasa_astra_unverified" &&
+                    xenon_species.size() == 2, "GUI did not apply the installation's xenon data");
+            bool dimer_found = false;
+            for (const auto& species : xenon_species)
+                if (species.object.at("name").text == "Xe2" && species.object.at("amount_mol").number > 0) dimer_found = true;
+            require(dimer_found, "GUI did not automatically select Xe2");
+        } else {
+            require(xenon_species.size() == 1 && xenon_species[0].object.at("name").text == "Xe" &&
+                    xenon_point.at("warnings").array.at(0).text.find("Xe2") != std::string::npos,
+                    "GUI did not explain the missing Xe2 data");
         }
         // Verify a temporary Incomp replacement does not alter the NASA catalog
         // used by a later request in this same GUI process.

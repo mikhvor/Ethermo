@@ -1,6 +1,7 @@
 #include "command.hpp"
 #include "grid_view.hpp"
 #include "dos_report.hpp"
+#include "local_astra_catalog.hpp"
 #include "calculation_budget.hpp"
 #include <atomic>
 #include <memory>
@@ -527,6 +528,7 @@ void calculate_state(HWND window) {
         try {
             state_thread=std::thread([work,job=std::move(job),opts=std::move(opts),dos,encoding]() mutable {
                 try {
+                    if (opts.candidates.empty()) ethermo::apply_local_astra_catalog(job, ethermo::local_astra_catalog_path());
                     auto result=ethermo::execute_dos(job,opts,ethermo::nasa_species(),{ethermo::solve,ethermo::solve_hp},work->cancel);
                     if(dos) result.encoding=encoding;
                     work->text=ethermo::dos_report(result); work->json=ethermo::dos_json(result);
@@ -604,9 +606,10 @@ void load_dos(HWND window) {
         const auto selection = SendDlgItemMessageW(window, state_encoding_id, CB_GETCURSEL, 0, 0);
         if (selection < 0 || static_cast<size_t>(selection) >= std::size(dos_file_encodings))
             throw std::runtime_error("Выберите кодировку файла");
-        const auto decoded = ethermo::decode_dos_file(bytes, dos_file_encodings[selection].mode);
         const bool report=IsDlgButtonChecked(window,state_import_report_id)==BST_CHECKED;
-        const auto text = display_lines(report ? ethermo::extract_dos_report_input(decoded.text) : decoded.text);
+        const auto encoding = dos_file_encodings[selection].mode;
+        const auto decoded = report ? ethermo::decode_dos_report_file(bytes,encoding) : ethermo::decode_dos_file(bytes,encoding);
+        const auto text = display_lines(decoded.text);
         if (!SetDlgItemTextW(window, state_job_id, text.c_str())) throw std::runtime_error("Не удалось загрузить текст задания");
         invalidate_simple(window,false);
         loaded_dos_encoding = decoded.encoding;

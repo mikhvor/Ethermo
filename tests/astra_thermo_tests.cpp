@@ -115,10 +115,13 @@ int main(){try{
  auto bad=*job.astra_user_species;bad[0].charge=1;rejects([&]{validate_astra_user_species(bad);},"unsupported");
  bad=*job.astra_user_species;bad[0].atoms[0]=1;rejects([&]{validate_astra_user_species(bad);},"disagree");
  const std::string record="H2,300,1200,60,7,0,0,0,0,0,2000;";
- for(const auto& mode:std::vector<std::pair<std::string,std::string>>{{"Inbibl","ENDEND"},{"Incomp","END"}}) {
+ for(const auto& mode:std::vector<std::pair<std::string,std::string>>{{"Inbibl","ENDEND"},{"Incomp","END"},{"Incomp","ENDEND"}}) {
   const auto prefix="<Noion<"+mode.first;
   const auto body=",T=1000,[H]=2;"+record+mode.second;
   const auto si=parse_dos(prefix+"<InSI>P=.0980665"+body);
+  const bool overlay = mode.first == "Incomp" && mode.second == "END";
+  check(si.astra_overlay_database == overlay && si.astra_user_database == !overlay,
+        "catalog origin must match the directive and terminator");
   const auto te=parse_dos(prefix+"<InTE>P=1"+body);
   const auto last_si=parse_dos(prefix+"<InTE<InSI>P=.0980665"+body);
   const auto last_te=parse_dos(prefix+"<InSI<InTE>P=1"+body);
@@ -135,7 +138,6 @@ int main(){try{
   check(overlay.astra_overlay_database&&!overlay.astra_user_database && overlay.astra_user_species && overlay.astra_user_species->size()==1 && overlay.source==text,"Incomp snapshot");
   validate_astra_overlay(*overlay.astra_user_species);
  }
- rejects([&]{parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2;"+record+"ENDEND");},"expected END");
  rejects([&]{parse_dos("<Noion<Inbibl>P=.1,T=1000,[H]=2;"+record+"END");},"ENDEND");
  rejects([&]{parse_dos("<Noion<Incomp<Inbibl>P=.1,T=1000,[H]=2;"+record+"END");},"invalid document");
  auto repeated=parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2;"+record+record+"END");

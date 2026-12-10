@@ -186,7 +186,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         assert abbreviated['points'] == expected['points']
         for invalid in (
             catalog_echo(directives, conditions, [], end_marker, result_tail),
-            catalog_echo(directives, conditions, rows, 'END' if end_marker == 'ENDEND' else 'ENDEND', result_tail),
+            catalog_echo(directives, conditions, rows, 'END' if mode == 'Inbibl' else 'ENDE', result_tail),
             catalog_echo(directives, conditions, rows, '', result_tail),
             catalog_echo(directives, conditions, [rows[0].rsplit(',', 1)[0]], end_marker, result_tail),
             catalog_echo(directives, conditions, [], '', result_tail + '\r\n' + '\r\n'.join([*rows, end_marker])),
@@ -195,6 +195,120 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         ):
             bad = job(invalid, '--dos-report-input')
             assert bad.returncode == 2 and not bad.stdout
+
+    # Incomp END overlays the base catalog. ENDEND supplies the entire catalog.
+    # The source job and its CP866 report echo reconstruct the same calculation.
+    directives = '<Noion<Incomp>'
+    conditions = 'P=.1,T=1000,1500,[Xe]=1;'
+    rows = ['Xe,300,1200,40,5,0,0,0,0,0,0;', 'Xe2,300,1200,50,6,0,0,0,0,0,2000;',
+            'Xe,1200,2000,44,5,0,0,0,0,0,0;', 'Xe2,1200,2000,54,6,0,0,0,0,0,1000;']
+    raw_prefix = '\n'.join([directives, conditions, *rows, ''])
+    def incomp_with_marker(conditions, records, marker):
+        raw = parsed(job('\n'.join([directives, conditions, *records, marker])), 3)
+        echo = catalog_echo(directives, conditions, records, marker, result_tail)
+        path.write_bytes(echo.encode('cp866'))
+        restored = parsed(invoke(path, '--dos-report-input'), 3)
+        assert restored['input']['encoding'] == 'cp866'
+        assert raw['status'] == restored['status'] == 'partial'
+        assert raw['thermodynamic_data'] == restored['thermodynamic_data']
+        assert raw['points'] == restored['points']
+        return raw
+
+    for marker in ('END', 'ENDEND', 'end', 'EnDeNd'):
+        doc = incomp_with_marker(conditions, rows, marker)
+        overlay = marker.upper() == 'END'
+        kind = 'mixed_pinned_nasa_astra_unverified' if overlay else 'user_supplied_astra_unverified'
+        assert doc['thermodynamic_data']['kind'] == kind and len(doc['points']) == 2
+        key = 'astra_overlays' if overlay else 'astra_intervals'
+        for i, point in enumerate(doc['points']):
+            assert point['status'] == 'ok' and set(point['candidates']) == {'Xe', 'Xe2'}
+            assert [entry['active'] for entry in point[key]] == [i==0, i==0, i==1, i==1]
+            assert {s['name'] for s in point['result']['species']} == {'Xe', 'Xe2'}
+        if not overlay:
+            inbibl = parsed(job(raw_prefix.replace('<Incomp>', '<Inbibl>')+'ENDEND'), 3)
+            assert doc['thermodynamic_data'] == inbibl['thermodynamic_data'] and doc['points'] == inbibl['points']
+
+    # Only the dimer is supplied. The original DOS run selected both Xe and Xe2
+    # with END, but only Xe2 (3.80807 mol/kg) with ENDEND.
+    grid = 'P=.1,.2,T=300,500,700,1000,[Xe]=1;'
+    dimer = [rows[1], rows[3]]
+    for marker in ('END', 'ENDEND'):
+        doc = incomp_with_marker(grid, dimer, marker)
+        assert len(doc['points']) == 8
+        for point in doc['points']:
+            expected = {'Xe', 'Xe2'} if marker == 'END' else {'Xe2'}
+            assert point['status'] == 'ok' and set(point['candidates']) == expected
+            amounts = {s['name']: s['amount_mol'] for s in point['result']['species']}
+            assert set(amounts) == expected
+            assert abs(amounts.get('Xe', 0) + 2*amounts['Xe2'] - 1000/131.293) < 1e-8
+            if marker == 'ENDEND':
+                assert abs(amounts['Xe2'] - 3.80807) < .0003
+    gap_conditions = 'P=.1,T=1000,1300,1500,[Xe]=1;'
+    gapped = [dimer[0], dimer[1].replace('1200,2000', '1400,2000')]
+    supplemented = incomp_with_marker(gap_conditions, gapped, 'END')
+    assert [set(p['candidates']) for p in supplemented['points']] == [{'Xe','Xe2'}, {'Xe'}, {'Xe','Xe2'}]
+    restricted = incomp_with_marker(gap_conditions, gapped, 'ENDEND')
+    assert [p['status'] for p in restricted['points']] == ['ok', 'error', 'skipped']
+    assert all('result' not in p for p in restricted['points'][1:])
+    for invalid in ('', 'EN', 'ENDE', 'ENDEN', 'ENDENDEND', 'END!', 'ENDENDextra',
+                    'END END', 'END\nENDEND', 'ENDEND\nEND', 'END\n'+rows[0]):
+        bad = job(raw_prefix+invalid)
+        assert bad.returncode == 2 and not bad.stdout, (invalid, bad.stderr)
+        echo = catalog_echo(directives, conditions, rows, invalid.replace('\n', '\r\n'), result_tail)
+        path.write_bytes(echo.encode('cp866'))
+        bad = invoke(path, '--dos-report-input')
+        assert bad.returncode == 2 and not bad.stdout, (invalid, bad.stderr)
+
+    # Original .RES files can contain a literal NUL in a historic pressure
+    # column. The header and the entire echoed job must still be valid text.
+    printed = 'Характеристики равновесия - техн\r\n      P=\x00.1  T=300   I=99'
+    conditions = 'VAR=Газ,P=.1,T=1000,[Kr]=1;'
+    for marker in (None, 'END', 'ENDEND'):
+        directive = '<Noion<Incomp>' if marker else '<Noion>'
+        rows = ['Kr2,300,2000,60,7,0,0,0,0,0,2000;'] if marker else []
+        source = '\r\n'.join([directive, conditions, *rows, *([marker] if marker else [])])
+        code = 3 if marker else 0
+        expected = parsed(job(source), code)
+        if marker:
+            echo = catalog_echo(directive, conditions, rows, marker, printed)
+        else:
+            echo = '\r\n'.join([box_top, directive, conditions, box_bottom, 'Брутто-формула раб.тела: Kr', printed])
+        for encoding in ('utf8', 'cp866'):
+            path.write_bytes(echo.encode(encoding))
+            restored = parsed(invoke(path, '--dos-report-input'), code)
+            assert restored['input']['encoding'] == encoding
+            assert '\0' not in restored['input']['source_text']
+            assert restored['points'] == expected['points']
+            assert restored['thermodynamic_data'] == expected['thermodynamic_data']
+            raw = invoke(path)
+            assert raw.returncode == 2 and not raw.stdout and b'NUL' in raw.stderr
+            path.write_bytes((source+'\r\n'+printed).encode(encoding))
+            raw = invoke(path)
+            assert raw.returncode == 2 and not raw.stdout and b'NUL' in raw.stderr
+
+            bad_reports = [
+                echo.replace('Исходные данные', 'Исходные\0 данные', 1),
+                echo.replace(box_top, box_top+'\0', 1),
+                echo.replace('VAR=Газ', 'VAR=Г\0аз', 1),
+                echo.replace('T=1000', 'T=10\x0000', 1),
+                echo.replace('P=\x00.1', 'P=.1\0', 1),
+                echo.replace('P=\x00.1  T=300', 'P=\x00.1  пропуск столбца', 1),
+                echo+'\r\nПримечание:\0',
+                echo+'\r\n'+box_top+'\r\n<Noion>P=.2,T=400,[Ar]=1;',
+                echo+'\r\n<Noion>P=.2,T=400,[Ar]=1;',
+            ]
+            if marker:
+                marker_line = '     '+marker+'\r\n'
+                bad_reports.extend([
+                    echo.replace('Kr2,300', 'Kr2,3\x0000', 1),
+                    echo.replace(marker_line, '     '+marker[:1]+'\0'+marker[1:]+'\r\n', 1),
+                    echo.replace(marker_line, '     '+marker+'\0\r\n', 1),
+                    echo+'\r\nEND', echo+'\r\nENDEND',
+                ])
+            for bad_report in bad_reports:
+                path.write_bytes(bad_report.encode(encoding))
+                bad = invoke(path, '--dos-report-input')
+                assert bad.returncode == 2 and not bad.stdout and bad.stderr, (encoding, marker, bad.stderr)
 
     named_ordinary = '<Noion>VAR=INCOMP Исходные данные,P=.1,T=1000,[He]=1;'
     named = parsed(job(box_top+'\n'+named_ordinary+'\n'+box_bottom+'\n'+result_tail, '--dos-report-input'), 0)
@@ -359,7 +473,9 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert job(incomp(1500),'--candidates','C(gr)').returncode==2
     assert job(incomp(1500).replace('H2,1000','Unknown,1000')).returncode==2
     assert job(incomp(1500).replace('<Noion<Incomp>','<Ion<Incomp>')).returncode==2
-    assert job(incomp(1500).replace('END','ENDEND')).returncode==2
+    extended_end = parsed(job(incomp(1500).replace('END','ENDEND')),3)
+    assert extended_end['thermodynamic_data']['kind'] == 'user_supplied_astra_unverified'
+    assert extended_end['points'][0]['candidates'] == ['H2']
     simple = parsed(job('Исходные данные\n'+incomp(1500),'--dos-report-input'),3)
     assert simple['points'] == parsed(job(incomp(1500)),3)['points']
     overlay_cp=incomp(1500).replace('P=.1','VAR=Проверка, P=.1')
