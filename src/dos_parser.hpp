@@ -105,6 +105,9 @@ void validate_ion_candidates(const ElementVector& atoms, double temperature_K, c
 ElementVector formula_atoms(const std::string& formula);
 ElementVector astra_formula_atoms(const std::string& formula);
 enum class DosFormulaSyntax { astra, conventional };
+enum class AstraRecordTerminator;
+// User thermodata marker required by the directives before the main semicolon.
+std::optional<AstraRecordTerminator> dos_record_terminator(const std::string& header);
 DosJob parse_dos(const std::string& text, DosFormulaSyntax syntax=DosFormulaSyntax::astra);
 ParsedCommand fuel_request(const std::string& fuel, double fuel_kg, double fuel_h_kJ_kg,
                            const std::string& oxidizer, double oxidizer_kg, double oxidizer_h_kJ_kg,

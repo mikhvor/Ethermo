@@ -70,8 +70,8 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert job(inbibl.replace('<Noion<Inbibl>','<Ion<Inbibl>')).returncode==2
     assert job(inbibl.replace('ENDEND','END')).returncode==2
     assert job(inbibl,'--dos-report-input').returncode==2
-    extracted=job('Исходные данные\n'+inbibl,'--dos-report-input')
-    assert extracted.returncode==2 and b'cannot reconstruct Inbibl' in extracted.stderr
+    extracted=parsed(job('Исходные данные\n'+inbibl,'--dos-report-input'),3)
+    assert extracted['points'] == custom['points'] and extracted['thermodynamic_data'] == custom['thermodynamic_data']
     report=job(inbibl,'--dos-output')
     assert report.returncode==3 and 'user_supplied_astra_unverified' in report.stdout.decode('utf-8')
     inbibl_cp=inbibl.replace('P=.101325','VAR=Проверка, P=.101325')
@@ -118,6 +118,81 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
               be_low.replace('298,4000', '298,3999') +
               be_high.replace('4000,12000', '4001,12000') + 'ENDEND')
     assert gap.returncode == 2 and b'outside' in gap.stderr and not gap.stdout
+
+    # ASTRA.RES puts the catalog rows *after* the lower border of the job header.
+    # These small neutral inputs mirror the observed CP866 Be and Ar reports.
+    box_top = '┌' + '─'*28 + ' Исходные данные ' + '─'*28 + '┐'
+    box_bottom = '└' + '─'*72 + '┘'
+    def catalog_echo(directives, conditions, record_lines, terminator, results):
+        lines = [box_top, '    '+directives, '    '+conditions, box_bottom]
+        lines += ['     '+line.ljust(72) for line in record_lines]
+        lines += ['     '+terminator, '   Брутто-формула раб.тела:', box_bottom, results]
+        return '\r\n'.join(lines)
+
+    result_tail = '                  Характеристики равновесия - техн\r\n      P=2.03944  T=3999  I=5674.83'
+    for mode, conditions, rows, end_marker in (
+        ('Inbibl','P=.2,.1,T=4001,3999,4000,[Be]=1;', [be_low,be_high], 'ENDEND'),
+        ('Incomp','P=.101325,T=3998,3999,4000,4001,[Ar]=1;', ['Ar3,3999,4000,300,5,0,0,0,0,0,0;'], 'END'),
+    ):
+        directives = f'<Noion<{mode}<Contr<PrTE>'
+        original_job = '\n'.join([directives, conditions, *rows, end_marker])
+        expected = parsed(job(original_job), 3)
+        echo = catalog_echo(directives, conditions, rows, end_marker, result_tail)
+        for encoding in (('utf8','cp866') if os.name == 'nt' else ('utf8',)):
+            path.write_bytes(echo.encode(encoding))
+            restored = parsed(invoke(path, '--dos-report-input', '--dos-encoding', encoding), 3)
+            assert restored['input']['encoding'] == encoding
+            assert ''.join(restored['input']['source_text'].split()) == ''.join(original_job.split())
+            assert restored['points'] == expected['points']
+            assert restored['thermodynamic_data'] == expected['thermodynamic_data']
+        fake_results = 'Характеристики равновесия - техн\r\n      P=8000  T=99999  I=-900000'
+        tampered = parsed(job(echo.replace(result_tail, fake_results), '--dos-report-input'), 3)
+        assert tampered['points'] == expected['points']
+        abbreviated = parsed(job(echo.replace('<'+mode, '<'+mode[:3]), '--dos-report-input'), 3)
+        assert abbreviated['points'] == expected['points']
+        for invalid in (
+            catalog_echo(directives, conditions, [], end_marker, result_tail),
+            catalog_echo(directives, conditions, rows, 'END' if end_marker == 'ENDEND' else 'ENDEND', result_tail),
+            catalog_echo(directives, conditions, rows, '', result_tail),
+            catalog_echo(directives, conditions, [rows[0].rsplit(',', 1)[0]], end_marker, result_tail),
+            catalog_echo(directives, conditions, [], '', result_tail + '\r\n' + '\r\n'.join([*rows, end_marker])),
+            echo + '\r\n' + echo,
+            echo + '\r\n<Noion>P=.1,T=900,[He]=1;',
+        ):
+            bad = job(invalid, '--dos-report-input')
+            assert bad.returncode == 2 and not bad.stdout
+
+    named_ordinary = '<Noion>VAR=INCOMP Исходные данные,P=.1,T=1000,[He]=1;'
+    named = parsed(job(box_top+'\n'+named_ordinary+'\n'+box_bottom+'\n'+result_tail, '--dos-report-input'), 0)
+    assert named['points'] == parsed(job(named_ordinary), 0)['points']
+
+    # The original DOS program evaluated the same Be state with a wrapped row,
+    # two records on one physical line, and ENDEND on the last record line.
+    low = 'Be,298,4000,40,5,0,0,0,0,0,0;'
+    high = 'Be,4000,9000,60,7,0,0,0,0,0,0;'
+    for mode, element, lines, marker, dos_h, dos_s in (
+        ('Inbibl', 'Be', ['Be,298,4000,40,', '5,0,0,0,0,0,0;', high], 'ENDEND', 1664.41, 4.32526),
+        ('Inbibl', 'Be', [low + high], 'ENDEND', 1664.41, 4.32526),
+        ('Inbibl', 'Be', [low + 'ENDEND'], '', 1664.41, 4.32526),
+        ('Incomp', 'Ar', ['Ar,298,4000,40,', '5,0,0,0,0,0,0;'], 'END', 375.488, .975771),
+    ):
+        conditions = f'P=.101325,T=3000,[{element}]=1;'
+        directives = f'<Noion<{mode}<PrTE>'
+        echo = catalog_echo(directives, conditions, lines, marker, result_tail)
+        restored = parsed(job(echo, '--dos-report-input'), 3)
+        raw = parsed(job('\n'.join([directives, conditions, *lines, marker])), 3)
+        assert restored['points'] == raw['points'] and restored['thermodynamic_data'] == raw['thermodynamic_data']
+        props = restored['points'][0]['result']['properties']
+        assert abs(props['enthalpy_J']/4184 - dos_h) < .006
+        assert abs(props['entropy_J_per_K']/4184 - dos_s) < .00002
+
+    # DOS ignored the low record printed on the same line as the main ';'
+    # inside the frame. Treating every displayed record as effective would
+    # reproduce another job: the two original runs reported 2330.18 vs 1664.41.
+    ambiguous = catalog_echo('<Noion<Inbibl<PrTE>', 'P=.101325,T=3000,[Be]=1;'+low,
+                             [high], 'ENDEND', result_tail)
+    rejected = job(ambiguous, '--dos-report-input')
+    assert rejected.returncode == 2 and not rejected.stdout and b'after main semicolon inside ASTRA report frame' in rejected.stderr
 
     def be_series(conditions, rows=(be_low, be_high), directive='', *args):
         source = f'<Noion<Inbibl{directive}>{conditions},[Be]=1;' + ''.join(rows) + 'ENDEND'
@@ -251,7 +326,8 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert job(incomp(1500).replace('H2,1000','Unknown,1000')).returncode==2
     assert job(incomp(1500).replace('<Noion<Incomp>','<Ion<Incomp>')).returncode==2
     assert job(incomp(1500).replace('END','ENDEND')).returncode==2
-    assert job('Исходные данные\n'+incomp(1500),'--dos-report-input').returncode==2
+    simple = parsed(job('Исходные данные\n'+incomp(1500),'--dos-report-input'),3)
+    assert simple['points'] == parsed(job(incomp(1500)),3)['points']
     overlay_cp=incomp(1500).replace('P=.1','VAR=Проверка, P=.1')
     path.write_bytes(overlay_cp.encode('cp866'))
     cp=parsed(invoke(path,'--dos-encoding','cp866','--candidates','H2'),3)

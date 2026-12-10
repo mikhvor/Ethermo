@@ -41,6 +41,35 @@ thread_local std::function<ShockSegmentSearch()> shock_segment_override;
 void set_shock_segment_override(std::function<ShockSegmentSearch()> callback) { shock_segment_override=std::move(callback); }
 #endif
 }
+namespace {
+bool report_bottom_border(std::string_view line) {
+    constexpr std::string_view left = "└", bar = "─", right = "┘";
+    if (line.substr(0,left.size()) != left) return false;
+    line.remove_prefix(left.size());
+    if (line.substr(0,bar.size()) != bar) return false;
+    do { line.remove_prefix(bar.size()); } while (line.substr(0,bar.size()) == bar);
+    return line == right;
+}
+std::string_view trim_report_line(std::string_view line) {
+    const auto first = line.find_first_not_of(" \t\r");
+    if (first == line.npos) return {};
+    return line.substr(first, line.find_last_not_of(" \t\r") + 1 - first);
+}
+bool report_token_is(std::string_view text, std::string_view uppercase) {
+    return text.size() == uppercase.size() && std::equal(text.begin(),text.end(),uppercase.begin(),
+        [](char actual,char expected) { return (actual >= 'a' && actual <= 'z' ? actual-'a'+'A' : actual) == expected; });
+}
+bool report_top_border(std::string_view line, std::string_view title) {
+    constexpr std::string_view left = "┌", bar = "─", right = "┐";
+    if (line.size() < left.size() + right.size() || line.substr(0,left.size()) != left ||
+        line.substr(line.size()-right.size()) != right) return false;
+    line.remove_prefix(left.size());
+    line.remove_suffix(right.size());
+    while (line.substr(0,bar.size()) == bar) line.remove_prefix(bar.size());
+    while (line.size() >= bar.size() && line.substr(line.size()-bar.size()) == bar) line.remove_suffix(bar.size());
+    return trim_report_line(line) == title;
+}
+}
 std::string extract_dos_report_input(const std::string& decoded) {
     const std::string title="Исходные данные";
     const auto first=decoded.find_first_not_of(" \t\r\n");
@@ -49,15 +78,62 @@ std::string extract_dos_report_input(const std::string& decoded) {
     if(line_end==std::string::npos) throw std::runtime_error("ASTRA report input header has no following line");
     const auto heading=decoded.find(title,first);
     if(heading==std::string::npos || heading>=line_end) throw std::runtime_error("ASTRA report must start with an Исходные данные header");
-    if(decoded.find(title,line_end)!=std::string::npos) throw std::runtime_error("ASTRA report contains multiple input blocks");
+    const std::string_view report(decoded);
+    for (auto hit=decoded.find(title,line_end+1); hit!=std::string::npos;) {
+        const auto start=decoded.rfind('\n',hit)+1;
+        const auto next=decoded.find('\n',hit);
+        const auto line=trim_report_line(report.substr(start,next-start));
+        if (line==title || report_top_border(line,title))
+            throw std::runtime_error("ASTRA report contains multiple input blocks");
+        if (next==std::string::npos) break;
+        hit=decoded.find(title,next+1);
+    }
     const auto end=decoded.find(';',line_end+1);
     if(end==std::string::npos) throw std::runtime_error("ASTRA report input block has no terminating semicolon");
-    auto input_header=decoded.substr(line_end+1,end-line_end);
-    std::transform(input_header.begin(),input_header.end(),input_header.begin(),[](unsigned char ch){return ch>='a' && ch<='z'?char(ch-'a'+'A'):char(ch);});
-    if(input_header.find("<INBIBL")!=std::string::npos || input_header.find("<INCOMP")!=std::string::npos)
-        throw std::runtime_error("ASTRA report input cannot reconstruct Inbibl/Incomp records; supply the original complete input document");
-    if(decoded.find(';',end+1)!=std::string::npos) throw std::runtime_error("ASTRA report contains an additional semicolon; multiple inputs are not supported");
-    return decoded.substr(line_end+1,end-line_end);
+    if(end-line_end>1024*1024) throw std::runtime_error("Extracted DOS input exceeds 1 MiB");
+    auto input = decoded.substr(line_end+1,end-line_end);
+    const auto terminator = dos_record_terminator(input);
+    if (!terminator) {
+        if (decoded.find(';',end+1) != std::string::npos)
+            throw std::runtime_error("ASTRA report contains an additional semicolon; multiple inputs are not supported");
+        return input;
+    }
+
+    const auto header = trim_report_line(report.substr(first,line_end-first));
+    std::size_t records_start = end+1;
+    if (header != title) {
+        const auto border = report.find_first_not_of(" \t\r\n",records_start);
+        const auto border_end = report.find('\n',border);
+        if (!report_top_border(header,title) || border_end == report.npos)
+            throw std::runtime_error("Inbibl/Incomp: incomplete ASTRA report input frame");
+        if (report.find('\n',end) >= border || !report_bottom_border(trim_report_line(report.substr(border,border_end-border))))
+            throw std::runtime_error("Inbibl/Incomp: unexpected data after main semicolon inside ASTRA report frame or missing bottom border");
+        records_start = border_end+1;
+        input.push_back('\n');
+    }
+
+    // The marker follows the final semicolon-delimited row. Anything before
+    // it must parse as source data. A second job or row after the marker also
+    // prevents the reconstructed block from satisfying this grammar.
+    const auto last_row = report.rfind(';');
+    if (last_row < records_start) throw std::runtime_error("Inbibl/Incomp: missing echoed records");
+    const auto marker = report.find_first_not_of(" \t\r\n",last_row+1);
+    if (marker == report.npos) throw std::runtime_error("Inbibl/Incomp: missing report terminator");
+    const auto marker_end = report.find('\n',marker);
+    const auto token = trim_report_line(report.substr(marker,marker_end-marker));
+    const std::string_view expected = *terminator == AstraRecordTerminator::end ? "END" : "ENDEND";
+    if (!report_token_is(token,expected))
+        throw std::runtime_error("Inbibl/Incomp: missing or incorrect report terminator");
+    for (auto next = marker_end; next != report.npos;) {
+        const auto start = next + 1;
+        next = report.find('\n',start);
+        const auto line = trim_report_line(report.substr(start,next-start));
+        if (report_token_is(line,"END") || report_token_is(line,"ENDEND"))
+            throw std::runtime_error("Inbibl/Incomp: duplicate report terminator");
+    }
+    input.append(decoded,records_start,marker+token.size()-records_start);
+    (void)parse_dos(input);
+    return input;
 }
 namespace {
 // Verify the gas-volume model before serializing a V,T state with condensate.

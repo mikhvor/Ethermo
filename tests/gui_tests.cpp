@@ -329,6 +329,27 @@ int wmain(int argc,wchar_t** argv) {
   require(read_control(win,2210).find(L"OLD-RESULT")==std::wstring::npos,"ASTRA report tail not excluded");
   calculate_state_and_wait(win);
   require(read_control(win,2216).find(L"previous calculated results were not imported")!=std::wstring::npos,"ASTRA import provenance missing");
+  write_file(astra_report_path,
+    "\xDA\xC4 \x88\xE1\xE5\xAE\xA4\xAD\xEB\xA5 \xA4\xA0\xAD\xAD\xEB\xA5 \xC4\xBF\r\n"
+    "<Noion<Inbibl> VAR=\x92\xA5\xE1\xE2, P=.1,T=900,1050,[He]=1;\r\n"
+    "\xC0\xC4\xC4\xC4\xD9\r\n"
+    "    He,300,1000,40,5,0,0,0,0,0,0;\r\n"
+    "    He,1000,2000,44,6,0,0,0,0,0,0;\r\n"
+    "    ENDEND\r\nOLD-RESULT\r\n");
+  set_control(win,2209,L"");
+  load_fixture(astra_report_path,1,true,true);
+  const auto extracted_job=read_control(win,2210);
+  require(extracted_job.find(L"ENDEND")!=std::wstring::npos && extracted_job.find(L"OLD-RESULT")==std::wstring::npos,
+          "GUI did not isolate the complete ASTRA database");
+  calculate_state_and_wait(win);
+  const auto decoded_thermo_report=parse(diagnostic_utf8(read_control(win,2216)));
+  const auto& imported_points=decoded_thermo_report.object.at("points").array;
+  require(decoded_thermo_report.object.at("input").object.at("encoding").text=="cp866" && imported_points.size()==2 &&
+          imported_points[0].object.at("astra_intervals").array.at(0).object.at("active").type=='t' &&
+          imported_points[1].object.at("astra_intervals").array.at(1).object.at("active").type=='t',
+          "GUI did not recalculate both temperatures from the imported records");
+  std::cerr << "GUI E2E: ASTRA thermodata report reopened and recalculated\n";
+  set_control(win,2209,L"H2,O2,H,O,OH,H2O");
   SendMessageW(GetDlgItem(win,2218),BM_CLICK,0,0);load_fixture(cp866_path,1);
   calculate_state_and_wait(win);
   const auto exact_json=read_control(win,2216);

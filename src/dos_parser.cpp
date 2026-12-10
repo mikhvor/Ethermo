@@ -890,32 +890,49 @@ DosJob Parser::parse() {
     return j;
 }
 }
-DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax) {
-    if(text.size()>1024*1024)throw std::runtime_error("input exceeds 1 MiB");
-    const auto semi=text.find(';');
-    const auto end=semi==std::string::npos?text.size():semi;
-    struct Directive {size_t begin,end;std::string token;};
-    std::vector<Directive> directives;
-    for(size_t p=0;p<end;++p)if(text[p]=='<') {
-        const auto begin=++p;std::string token;
+namespace {
+struct AstraDirective { std::size_t begin,end; std::string token; };
+struct AstraHeader {
+    std::vector<AstraDirective> directives;
+    std::optional<AstraRecordTerminator> terminator;
+};
+AstraHeader read_astra_header(const std::string& text, std::size_t end) {
+    AstraHeader header;
+    for (std::size_t p=0; p<end; ++p) if (text[p]=='<') {
+        const auto begin=++p;
+        std::string token;
         while(p<end) {
             char c=text[p];
             if((c>='a'&&c<='z')||(c>='A'&&c<='Z')){token+=c;++p;continue;}
             if(c==' '||c=='\t'){size_t next=p;while(next<end&&(text[next]==' '||text[next]=='\t'))++next;if(next<end&&((text[next]>='a'&&text[next]<='z')||(text[next]>='A'&&text[next]<='Z'))){p=next;continue;}}
             break;
         }
-        directives.push_back({begin,p,upper(token)});if(p>0)--p;
+        token = upper(std::move(token));
+        const bool overlay = abbreviation_of(token, "INCOMP");
+        if (overlay || abbreviation_of(token, "INBIBL")) {
+            if (header.terminator) throw std::runtime_error("Inbibl/Incomp: invalid document (conflicting or repeated database directive)");
+            header.terminator = overlay ? AstraRecordTerminator::end : AstraRecordTerminator::endend;
+        }
+        header.directives.push_back({begin,p,std::move(token)});
+        --p;
     }
-    size_t count=0;bool overlay=false;
-    for(const auto& d:directives) {
-        if(abbreviation_of(d.token,"INBIBL"))++count;
-        else if(abbreviation_of(d.token,"INCOMP")){++count;overlay=true;}
-    }
-    if(!count)return Parser(text,syntax).parse();
-    if(count!=1||semi==std::string::npos||syntax!=DosFormulaSyntax::astra)throw std::runtime_error("Inbibl/Incomp: invalid document or formula syntax");
-    bool noion=false;Directive target{};
+    return header;
+}
+}
+std::optional<AstraRecordTerminator> dos_record_terminator(const std::string& header) {
+    const auto semi = header.find(';');
+    return read_astra_header(header, (std::min)(semi,header.size())).terminator;
+}
+DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax) {
+    if(text.size()>1024*1024)throw std::runtime_error("input exceeds 1 MiB");
+    const auto semi=text.find(';');
+    const auto header = read_astra_header(text, (std::min)(semi,text.size()));
+    if(!header.terminator)return Parser(text,syntax).parse();
+    if(semi==std::string::npos||syntax!=DosFormulaSyntax::astra)throw std::runtime_error("Inbibl/Incomp: invalid document or formula syntax");
+    const bool overlay = *header.terminator == AstraRecordTerminator::end;
+    bool noion=false;AstraDirective target{};
     const std::set<std::string> allowed={"NOION","INSI","INTE","PRSI","PRTE","PRM","PRR","PRP","PRC","PRFULL","PRDOM","CONTR","LIST","STEP"};
-    for(const auto& d:directives) {
+    for(const auto& d:header.directives) {
         if(abbreviation_of(d.token,"INBIBL")||abbreviation_of(d.token,"INCOMP")){target=d;continue;}
         const auto n=directive_name(d.token);
         if(!allowed.count(n))throw std::runtime_error("Inbibl/Incomp: unsupported directive "+n);
