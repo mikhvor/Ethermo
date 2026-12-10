@@ -62,13 +62,14 @@ void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
         auto& rows = block.species;
         validate_astra_overlay(rows);
         rows.erase(std::remove_if(rows.begin(), rows.end(), [&](const Species& row) {
-            for (std::size_t i = 0; i < row.atoms.size(); ++i)
-                if (row.atoms[i] > 0 && job.elements[i] <= 0) return true;
-            return false;
+            if (job.composition_points.empty()) return !dos_species_compatible(row.atoms,job.elements);
+            return std::none_of(job.composition_points.begin(),job.composition_points.end(),[&](const DosCompositionPoint& point) {
+                return point.error.empty() && point.elements && dos_species_compatible(row.atoms,*point.elements);
+            });
         }), rows.end());
         if (rows.empty()) return;
 
-        if (job.values.empty()) (void)select_astra_records(rows, job.temperature_K, true);
+        if (job.values.empty() && job.composition_points.empty()) (void)select_astra_records(rows, job.temperature_K, true);
         auto snapshot = std::make_shared<const std::vector<Species>>(std::move(rows));
         job.warnings.push_back("Использованы пользовательские термоданные из data/astra-incomp.txt. Их значения не проверены.");
         job.astra_user_species = std::move(snapshot);

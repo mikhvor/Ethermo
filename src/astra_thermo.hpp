@@ -32,7 +32,8 @@ void locate_astra_intervals(const std::vector<Species>& records, double temperat
                            std::vector<AstraSpeciesRows>& groups, const std::function<void()>& checkpoint);
 void validate_astra_properties(const Species& row, double temperature_K);
 std::vector<AstraSpeciesRows> select_astra_records(const std::vector<Species>& records,
-        double temperature_K, bool overlay, const std::function<void()>& checkpoint = {});
+        double temperature_K, bool overlay, const std::function<void()>& checkpoint = {},
+        const ElementVector* input_elements = nullptr);
 // Resolves only an normalized ordered formula spelling with matching atoms.
 const Species& resolve_astra_overlay_species(const Species& species);
 const Species& resolve_astra_overlay_species_with_checkpoint(const Species& species,const std::function<void()>& checkpoint);

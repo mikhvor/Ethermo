@@ -675,6 +675,27 @@ void validate_astra_axes(const DosJob& job) {
         throw std::runtime_error("Inbibl/Incomp: invalid P,T series axes");
     if (job.values.size() > 256 / (std::max)(std::size_t{1}, job.values2.size()))
         throw std::runtime_error("Inbibl/Incomp: too many P,T points");
+    if (job.composition_points.empty()) return;
+    const auto thermal_count = (std::max)(std::size_t{1},job.values.size()) * (std::max)(std::size_t{1},job.values2.size());
+    if (job.composition_points.size() > 20 || job.composition_points.size() > 256 / thermal_count)
+        throw std::runtime_error("Inbibl/Incomp: too many composition and P,T points");
+    if (job.values.size() == 1 || job.values2.size() == 1)
+        throw std::runtime_error("Inbibl/Incomp: expected varying P,T axes with a composition series");
+    const auto& variables = job.composition_points.front().variables;
+    if (std::none_of(variables.begin(),variables.end(),[](const auto& value){return value.has_value();}))
+        throw std::runtime_error("Inbibl/Incomp: missing composition variables");
+    for (const auto& point : job.composition_points) {
+        for (std::size_t i=0; i<variables.size(); ++i) {
+            const auto& value = point.variables[i];
+            if (value.has_value() != variables[i].has_value() || (value && (!std::isfinite(*value) || *value<0)))
+                throw std::runtime_error("Inbibl/Incomp: invalid composition variables");
+        }
+        if (point.elements && (std::any_of(point.elements->begin(),point.elements->end(),[](double n){return !std::isfinite(n) || n<0;}) ||
+                               std::none_of(point.elements->begin(),point.elements->end(),[](double n){return n>0;})))
+            throw std::runtime_error("Inbibl/Incomp: invalid composition inventory");
+        if (point.elements.has_value() != point.error.empty())
+            throw std::runtime_error("Inbibl/Incomp: inconsistent composition state");
+    }
 }
 
 // Groups, the source snapshot and the neutral base catalog live for one request.
@@ -699,26 +720,38 @@ public:
         return std::any_of(groups_.begin(), groups_.end(), [](const auto& g) { return !g.original; });
     }
 
-    void validate_candidate_names(const std::vector<std::string>& names) const {
-        for (const auto& name : names) {
-            budget_.checkpoint();
-            const auto matches_base = [&](const Species& species) { return species.name == name; };
-            const auto matches_user = [&](const AstraSpeciesRows& group) {
-                return !group.original && rows_[group.rows.front()].name == name;
-            };
-            if (std::none_of(base_.begin(), base_.end(), matches_base) &&
-                std::none_of(groups_.begin(), groups_.end(), matches_user))
-                throw std::runtime_error("Unknown or unavailable species: " + name);
+    const ElementVector& candidate_atoms(const std::string& name) const {
+        budget_.checkpoint();
+        for (const auto& species : base_) if (species.name == name) return species.atoms;
+        for (const auto& group : groups_) {
+            const auto& row = rows_[group.rows.front()];
+            if (!group.original && row.name == name) return row.atoms;
         }
+        throw std::runtime_error("Unknown or unavailable species: " + name);
+    }
+
+    std::vector<std::string> candidates_for(const std::vector<std::string>& requested, const ElementVector& input_elements) const {
+        std::vector<std::string> result;
+        for (const auto& name : requested)
+            if (dos_species_compatible(candidate_atoms(name),input_elements)) result.push_back(name);
+        if (!requested.empty() && result.empty()) throw std::runtime_error("No requested species is compatible with this composition");
+        return result;
     }
 
     void select(double temperature, const std::vector<std::string>& candidates, bool series,
                 std::vector<Species>& data, std::vector<AstraIntervalInfo>& intervals,
-                std::vector<AstraOverlayEntry>& overlays, std::vector<std::string>& warnings) {
+                std::vector<AstraOverlayEntry>& overlays, std::vector<std::string>& warnings,
+                const ElementVector& composition) {
         locate_astra_intervals(rows_, temperature, groups_, [&]{ budget_.checkpoint(); });
-        if (overlay_) overlays.resize(rows_.size());
-        else if (series || groups_.size() < rows_.size()) intervals.resize(rows_.size());
+        // Keep relevant records in source order even when their intervals are interleaved.
+        std::vector<std::size_t> positions(rows_.size(),rows_.size());
+        std::size_t count = 0;
+        for (std::size_t i=0; i<rows_.size(); ++i)
+            if (dos_species_compatible(rows_[i].atoms,composition)) positions[i] = count++;
+        if (overlay_) overlays.resize(count);
+        else if (series || groups_.size() < rows_.size()) intervals.resize(count);
         for (auto& group : groups_) {
+            if (positions[group.rows.front()] == rows_.size()) continue;
             const auto& name = group.original ? group.original->name : rows_[group.rows.front()].name;
             bool extrapolated = false;
             if (overlay_ && !group.original && !group.active_row) {
@@ -737,19 +770,20 @@ public:
                     else if (group.original) kind = "replace";
                     else if (extrapolated) kind = "extrapolated";
                     else kind = active ? "added" : "omitted";
-                    overlays[index] = {row.name,name,range.minimum_K,range.maximum_K,active,kind};
+                    overlays[positions[index]] = {row.name,name,range.minimum_K,range.maximum_K,active,kind};
                 } else if (!intervals.empty()) {
-                    intervals[index] = {row.name,range.minimum_K,range.maximum_K,active};
+                    intervals[positions[index]] = {row.name,range.minimum_K,range.maximum_K,active};
                 }
             }
         }
         data = base_;
         for (const auto& group : groups_) {
             budget_.checkpoint();
+            if (positions[group.rows.front()] == rows_.size()) continue;
             const auto& name = group.original ? group.original->name : rows_[group.rows.front()].name;
             if (group.active_row) {
                 auto selected = rows_[*group.active_row];
-                if (overlay_ && !group.original && overlays[*group.active_row].kind == "extrapolated") {
+                if (overlay_ && !group.original && overlays[positions[*group.active_row]].kind == "extrapolated") {
                     // This local polynomial may be evaluated only at the requested point.
                     auto& range = selected.intervals.front();
                     range.minimum_K = range.maximum_K = temperature;
@@ -800,7 +834,8 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
         throw std::runtime_error("Inbibl/Incomp: missing, conflicting or unexpected user data snapshot");
     const bool user_astra=job.astra_user_database || job.astra_overlay_database;
     // Callers must not mutate the source concurrently while taking the snapshot.
-    const bool astra_series = user_astra && !job.axis.empty();
+    const bool astra_compositions = user_astra && !job.composition_points.empty();
+    const bool astra_series = user_astra && (!job.axis.empty() || astra_compositions);
     std::shared_ptr<const std::vector<Species>> user_snapshot;
     std::optional<AstraPointCatalog> astra_catalog;
     std::vector<Species> user_point_data;
@@ -808,6 +843,7 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
     std::vector<DosResult::AstraOverlayEntry> overlay_entries;
     std::vector<DosResult::AstraIntervalInfo> user_intervals;
     std::vector<std::string> single_point_warnings;
+    std::vector<std::string> single_point_candidates;
     if(user_astra) {
         using TPFunction=Result(*)(const Request&,const std::vector<Species>&);
         using HPFunction=HPResult(*)(const HPRequest&,const std::vector<Species>&);
@@ -826,10 +862,11 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
             throw std::runtime_error("Inbibl: invalid species record count");
         user_snapshot = std::make_shared<const std::vector<Species>>(*job.astra_user_species);
         astra_catalog.emplace(*user_snapshot, overlay, external_budget);
-        if (astra_series) astra_catalog->validate_candidate_names(opts.candidates);
+        if (astra_series) for (const auto& name : opts.candidates) (void)astra_catalog->candidate_atoms(name);
         if (!astra_series) {
-            astra_catalog->select(job.temperature_K, opts.candidates, false, user_point_data, user_intervals,
-                                  overlay_entries, single_point_warnings);
+            single_point_candidates = astra_catalog->candidates_for(opts.candidates,job.elements);
+            astra_catalog->select(job.temperature_K, single_point_candidates, false, user_point_data, user_intervals,
+                                  overlay_entries, single_point_warnings, job.elements);
             if (overlay_entries.size() == 1 && overlay_entries.front().kind == "replace") {
                 const auto& e = overlay_entries.front();
                 overlay_info = DosResult::AstraOverlayInfo{e.species, e.minimum_K, e.maximum_K, e.active};
@@ -1099,17 +1136,23 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
             point.empirical_mx_inverse_trace->searched_temperature_K={selection_min,selection_max}; }
         if(layout.two_axes || layout.fuel_thermal)point.value2=prepared.second;
         point.input_elements=prepared.fuel_elements;point.oxidizer_fuel_ratio=prepared.oxidizer_fuel_ratio;
-        if (astra_series) point.input_elements = job.elements;
-        else point.warnings = std::move(single_point_warnings);
+        if (astra_series) point.input_elements = prepared.elements;
+        else {
+            point.warnings = std::move(single_point_warnings);
+            if (user_astra) point.candidates = single_point_candidates;
+        }
         bool calculation_cancelled=false,ws_coverage_failure=false;
         std::optional<CalculationCancelled::Reason> stop_reason;
         try {
             if(active_selection_budget)active_selection_budget->checkpoint();
             if(!prepared.error.empty())throw std::runtime_error(prepared.error);
             const double p=prepared.p,t=prepared.t,h=prepared.h,v=prepared.v,u=prepared.u,s=prepared.s;
-            if (astra_series) astra_catalog->select(t, opts.candidates, true, user_point_data,
-                                                 point.astra_intervals, point.astra_overlays, point.warnings);
             const auto& point_elements=*prepared.elements;
+            if (astra_series) {
+                point.candidates = astra_catalog->candidates_for(opts.candidates,point_elements);
+                astra_catalog->select(t, point.candidates, true, user_point_data,
+                                      point.astra_intervals, point.astra_overlays, point.warnings, point_elements);
+            }
             const auto free_elements=remaining_elements(point_elements);
             if(ws_auto) {
                 // Decide whether the whole known gas range is covered before
@@ -1139,7 +1182,7 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
                 point.candidates=job.ionized ? automatic_ion_candidates(free_elements,lo,hi,selection,result.excluded_species,active_selection_budget,&data,result.fixed_species)
                                              : automatic_candidates(free_elements,lo,hi,false,selection,active_selection_budget);
                 apply_exclusions(point.candidates);
-            } else point.candidates=result.options.candidates;
+            } else if (!user_astra) point.candidates=result.options.candidates;
             if(has_mx) {
                 // Match ordinary TP/HP behavior: manually listed species that
                 // require an absent element are not candidates for this point.
@@ -1510,7 +1553,7 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
                 if(layout.two_axes || layout.fuel_thermal)skipped.value2=pending.second;
                 skipped.error=(stop_reason && *stop_reason==CalculationCancelled::Reason::deadline)?"Calculation deadline exceeded":"Calculation cancelled";
                 if (astra_series) {
-                    skipped.input_elements = job.elements;
+                    skipped.input_elements = pending.elements;
                     skipped.skipped = true;
                     if (astra_gap) skipped.error = "Inbibl: skipped after a point with missing temperature coverage";
                 }
@@ -2148,7 +2191,6 @@ std::string dos_report(const DosResult& r) {
         o<<'\n';
         write_astra_report(o, p.astra_intervals, std::nullopt, p.astra_overlays, true);
         for (const auto& warning : p.warnings) o << "ПРЕДУПРЕЖДЕНИЕ: " << warning << '\n';
-        if (p.skipped) { o << "Точка пропущена: " << p.error << '\n'; continue; }
         if(!r.job.composition_points.empty()) {
             const auto& cp=r.job.composition_points[p.composition_index];
             o<<"Переменные состава: ";for(size_t k=0;k<cp.variables.size();++k)if(cp.variables[k])o<<"N"<<k<<" = "<<*cp.variables[k]<<" ";
@@ -2159,6 +2201,7 @@ std::string dos_report(const DosResult& r) {
             if(energy)o<<(r.job.hp?"I":"U")<<", кДж/кг = "<<*energy<<'\n';
             if(cp.elements && std::abs(cp.percentage_sum-100)>1e-10)o<<"ПРЕДУПРЕЖДЕНИЕ: доли нормированы к 100%.\n";
         }
+        if (p.skipped) { o << "Точка пропущена: " << p.error << '\n'; continue; }
         if(!r.job.components.empty()) {
             const auto d=initial_density(r.job,p.composition_index);
             o<<"Плотность исходной смеси (единицы входа не подтверждены) = ";
@@ -2169,7 +2212,7 @@ std::string dos_report(const DosResult& r) {
         }
         o<<"Выбранные вещества и фазы: "; for(const auto& c:p.candidates)o<<c<<' '; o<<'\n';
         if(p.oxidizer_fuel_ratio)o<<"Окислитель/горючее по массе = "<<*p.oxidizer_fuel_ratio<<'\n';
-        if(p.input_elements) {o<<"Элементы смеси, моль/кг: ";print_elements(o,*p.input_elements);o<<'\n';}
+        if(p.input_elements && r.job.composition_points.empty()) {o<<"Элементы смеси, моль/кг: ";print_elements(o,*p.input_elements);o<<'\n';}
         if(p.shock_pressure_trace)print_shock_pressure_trace(o,*p.shock_pressure_trace);
         if(p.shock_segment_search) {
             const auto& search=*p.shock_segment_search;

@@ -439,6 +439,93 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     invalid_name = job(ar_template.format('1000,1400,1100'), '--candidates', 'MissingSpecies')
     assert invalid_name.returncode == 2 and b'MissingSpecies' in invalid_name.stderr and not invalid_name.stdout
 
+    # Explicit N inventories select species and polynomials independently at
+    # each point. Compare with a separately parsed job using literal percentages.
+    n_records = ('He,300,2000,40,5,0,0,0,0,0,0;\n'
+                 'Xe2,300,1200,54,6,0,0,0,0,0,1000;\n'
+                 'Xe2,1200,2000,60,8,0,0,0,0,0,2000;\n')
+    for mode, marker, ratios, pressures, temps in (
+        ('Incomp', 'END', (40,), (.1,), (1000,)),
+        ('Inbibl', 'ENDEND', (40, 70), (.1,), (1000,)),
+        ('Incomp', 'END', (40,), (.1,), (1500, 1000)),
+        ('Incomp', 'ENDEND', (40, 70), (.1,), (1500, 1000)),
+        ('Inbibl', 'ENDEND', (40,), (.2, .1), (1000, 1500)),
+        ('Incomp', 'END', (40, 70), (.2, .1), (1000, 1500)),
+    ):
+        prefix = f'<Noion<{mode}>'
+        states = 'P='+','.join(map(str, pressures))+',T='+','.join(map(str, temps))
+        variables = ('(N0%He),(N1%Xe),N0='+','.join(map(str, ratios))+
+                     ',N1='+','.join(str(100-he) for he in ratios))
+        source = prefix+states+','+variables+';\n'+n_records+marker
+        doc = parsed(job(source), 3)
+        assert ''.join(doc['input']['source_text'].split()) == ''.join(source.split())
+        assert doc['input']['composition_varies_by_point'] == (len(ratios) > 1)
+        key = 'astra_overlays' if marker == 'END' else 'astra_intervals'
+        kind = 'mixed_pinned_nasa_astra_unverified' if marker == 'END' else 'user_supplied_astra_unverified'
+        assert doc['thermodynamic_data']['kind'] == kind and key not in doc['thermodynamic_data']
+        expected = [(he, p, t) for he in ratios for p in pressures for t in temps]
+        assert len(doc['points']) == len(expected)
+        for point, (he, p, t) in zip(doc['points'], expected):
+            fixed = parsed(job(f'{prefix}P={p},T={t},({he}%He),({100-he}%Xe);\n'+n_records+marker), 3)
+            one = fixed['points'][0]
+            assert point['status'] == 'ok' and point['candidates'] == one['candidates']
+            assert point['result'] == one['result']
+            assert ('Xe' in point['candidates']) == (marker == 'END')
+            assert point['composition']['variables'] == {'N0': he, 'N1': 100-he}
+            inventory = point['composition']['element_moles']
+            assert point['element_moles'] == inventory and set(inventory) == {'He', 'Xe'}
+            assert abs(inventory['He'] - 10*he/4.002602) < 1e-8
+            assert abs(inventory['Xe'] - 10*(100-he)/131.293) < 1e-8
+            amounts = {s['name']:s['amount_mol'] for s in point['result']['species']}
+            assert abs(amounts['He'] - inventory['He']) < 1e-8
+            assert abs(amounts.get('Xe', 0) + 2*amounts['Xe2'] - inventory['Xe']) < 1e-8
+            assert [r['active'] for r in point[key]] == [True, t<1200, t>1200]
+            if len(pressures) > 1:
+                assert point['parameters'] == {'P': p, 'T': t}
+            elif len(temps) > 1:
+                assert point['parameter'] == 'T' and point['value'] == t
+            else:
+                assert point['parameter'] is None and point['value'] is None
+
+    # Ethermo permits a zero fraction in a positive-sum mixture. An unrelated
+    # Ar interval does not stop pure He; the next mixture actually needs Ar.
+    records = ('He,300,2000,40,5,0,0,0,0,0,0;\n'
+               'Ar,300,1200,50,5,0,0,0,0,0,0;\n'
+               'Ar,1600,2000,60,6,0,0,0,0,0,0;\n')
+    source = '<Noion<Inbibl>P=.1,T=1000,1400,1800,(N0%He),(N1%Ar),N0=100,40,N1=0,60;\n'+records+'ENDEND'
+    points = parsed(job(source), 3)['points']
+    assert [pt['status'] for pt in points] == ['ok','ok','ok','ok','error','skipped']
+    for point in points[:3]:
+        assert point['candidates'] == ['He'] and set(point['element_moles']) == {'He'}
+        assert [r['species'] for r in point['astra_intervals']] == ['He']
+    assert all(set(p['element_moles']) == {'He', 'Ar'} for p in points[3:])
+    assert [r['active'] for r in points[4]['astra_intervals']] == [True, False, False]
+    assert 'Ar' in points[4]['error'] and all('result' not in p for p in points[4:])
+
+    he_only = records.splitlines()[0] + '\n'
+    for temps in ('1400', '1000,1400,1800'):
+        source = f'<Noion<Inbibl>P=.1,T={temps},[He]=1;\n'
+        base = parsed(job(source+he_only+'ENDEND'), 3)
+        with_unused_ar = parsed(job(source+records+'ENDEND'), 3)
+        assert len(base['points']) == len(temps.split(','))
+        for expected, actual in zip(base['points'], with_unused_ar['points']):
+            assert actual['status'] == 'ok' and actual['candidates'] == ['He']
+            assert actual['result'] == expected['result']
+            assert all(row['species'] == 'He' for row in actual.get('astra_intervals', []))
+
+    no_argon = '<Noion<Incomp>P=.1,T=1000,(N0%He),(N1%Ar),N0=100,40,N1=0,60;\n'+he_only+'ENDEND'
+    incomplete = parsed(job(no_argon), 3)['points']
+    assert [pt['status'] for pt in incomplete] == ['ok', 'error']
+    assert incomplete[1]['error'] and 'result' not in incomplete[1]
+    assert 'Ar' in incomplete[1]['element_moles'] and 'Ar' not in incomplete[1]['candidates']
+
+    chosen = '<Noion<Incomp>P=.1,T=1000,(N0%He),(N1%Xe),N0=100,40,N1=0,60;\n'+n_records+'END'
+    manual = parsed(job(chosen, '--candidates', 'He,Xe2'), 3)['points']
+    assert [set(p['candidates']) for p in manual] == [{'He'}, {'He', 'Xe2'}]
+    assert all(p['status'] == 'ok' for p in manual)
+    unknown = job(chosen, '--candidates', 'He,MissingGas')
+    assert unknown.returncode == 2 and b'MissingGas' in unknown.stderr and not unknown.stdout
+
     # The original DOS Incomp run used the same coefficients on argon.
     for ranges, enthalpy, entropy in (((be_low, be_high), 1280.36, 1.13906),
                                       ((be_high, be_low), -2588.32, 1.13950)):

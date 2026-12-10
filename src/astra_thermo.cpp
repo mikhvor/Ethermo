@@ -116,8 +116,12 @@ void validate_astra_properties(const Species& row, double temperature_K) {
         throw std::runtime_error("Inbibl: invalid thermodynamic properties");
 }
 std::vector<AstraSpeciesRows> select_astra_records(const std::vector<Species>& records,
-        double temperature_K, bool overlay, const std::function<void()>& checkpoint) {
+        double temperature_K, bool overlay, const std::function<void()>& checkpoint,
+        const ElementVector* input_elements) {
     auto groups = group_astra_records(records, overlay, checkpoint);
+    if (input_elements) groups.erase(std::remove_if(groups.begin(),groups.end(),[&](const AstraSpeciesRows& group) {
+        return !dos_species_compatible(records[group.rows.front()].atoms,*input_elements);
+    }),groups.end());
     locate_astra_intervals(records, temperature_K, groups, checkpoint);
     for (const auto& group : groups) {
         if (group.active_row) validate_astra_properties(records[*group.active_row], temperature_K);

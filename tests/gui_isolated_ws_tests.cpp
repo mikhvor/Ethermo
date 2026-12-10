@@ -217,6 +217,21 @@ int wmain(int argc, wchar_t** argv) {
                     coordinates.at("T").number == (i % 2 == 0 ? 1000 : 1500) &&
                     fractions.at("N0").number == (i < 4 ? 20 : 50), "GUI mixed up grid coordinates or compositions");
         }
+        set_text(search.window, 2210, L"<Noion<Inbibl>P=.1,T=300,(N0%He),(N1%Ar),N0=20,50,N1=80,50;\r\n"
+                                      L"He,298,6000,40,5,0,0,0,0,0,0;\r\n"
+                                      L"Ar,298,6000,42,6,0,0,0,0,0,0;\r\nENDEND");
+        calculate(search.window);
+        const auto private_mix = read_report_json(read_text(search.window, 2216));
+        const auto& private_points = private_mix.object.at("points").array;
+        require(private_mix.object.at("status").text == "partial" && private_points.size() == 2,
+                "GUI lost a composition from the private catalog job");
+        for (size_t i = 0; i < private_points.size(); ++i) {
+            const auto& point = private_points[i].object;
+            require(point.at("status").text == "ok" && point.at("candidates").array.size() == 2,
+                    "GUI failed to select the products from the private catalog");
+            require(std::abs(point.at("element_moles").object.at("He").number - (i == 0 ? 49.9675 : 124.919)) < .001,
+                    "GUI lost the helium inventory of the current mixture");
+        }
         set_text(search.window, 2210, L"<Noion>P=.1,T=300,(50%He),(50%Kr);");
         calculate(search.window);
         const auto noble_mix = read_report_json(read_text(search.window, 2216));
@@ -242,6 +257,18 @@ int wmain(int argc, wchar_t** argv) {
             for (const auto& species : xenon_species)
                 if (species.object.at("name").text == "Xe2" && species.object.at("amount_mol").number > 0) dimer_found = true;
             require(dimer_found, "GUI did not automatically select Xe2");
+            set_text(search.window, 2210, L"<Noion>P=.1,T=300,(N0%He),(N1%Xe),N0=20,50,N1=80,50;");
+            calculate(search.window);
+            const auto installed_mix = read_report_json(read_text(search.window, 2216));
+            const auto& installed_points = installed_mix.object.at("points").array;
+            require(installed_points.size() == 2, "GUI lost a composition with the installed xenon catalog");
+            for (const auto& item : installed_points) {
+                const auto& species = item.object.at("result").object.at("species").array;
+                bool has_dimer = false;
+                for (const auto& s : species)
+                    if (s.object.at("name").text == "Xe2" && s.object.at("amount_mol").number > 0) has_dimer = true;
+                require(species.size() == 3 && has_dimer, "GUI failed to use the installed Xe2 data for a mixture");
+            }
         } else {
             require(xenon_species.size() == 1 && xenon_species[0].object.at("name").text == "Xe" &&
                     xenon_point.at("warnings").array.at(0).text.find("Xe2") != std::string::npos,

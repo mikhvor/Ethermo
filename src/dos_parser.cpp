@@ -237,9 +237,7 @@ static std::vector<std::string> select_candidates(const ElementVector& atoms, do
     for (const auto& species : data) {
         checkpoint();
         if (species.synthetic || (!ionized && species.charge!=0) || (gas_only && species.condensed) || (excluded && std::find(excluded->begin(),excluded->end(),species.name)!=excluded->end())) continue;
-        bool compatible=true;
-        for (size_t i=0;i<atoms.size();++i) if(species.atoms[i]>0 && atoms[i]<=0) compatible=false;
-        if (!compatible) continue;
+        if (!dos_species_compatible(species.atoms,atoms)) continue;
         if(species.charge!=0 && species.condensed) throw std::runtime_error("Ionized condensed phases are unsupported: "+species.name);
         auto ranges=species.intervals;
         std::sort(ranges.begin(),ranges.end(),[](const Interval& a,const Interval& b){return a.minimum_K<b.minimum_K;});
@@ -372,6 +370,12 @@ std::vector<std::string> automatic_ws_gas_candidates(const ElementVector& atoms,
     return names;
 }
 
+bool dos_species_compatible(const ElementVector& species_atoms, const ElementVector& input_elements) {
+    for (std::size_t i=0; i<species_atoms.size(); ++i)
+        if (species_atoms[i]>0 && input_elements[i]<=0) return false;
+    return true;
+}
+
 bool supports_astra_thermo_state(const DosJob& job) {
     return !job.ionized && !job.hp && !job.tv && !job.uv && !job.ps && !job.vs &&
            !job.shock && !job.no_sol && !job.frozen_nozzle && !job.freeze_temperature_K &&
@@ -379,20 +383,14 @@ bool supports_astra_thermo_state(const DosJob& job) {
            job.nozzle_exit_pressures_MPa.empty() && job.nozzle_conditions_MPa.empty() &&
            !job.nozzle_ratio_kind && job.nozzle_ratio_conditions.empty() &&
            job.fuel_thermal_axis.empty() && job.fuel_thermal_values.empty() &&
-           job.composition_points.empty() && !job.energy_series_override &&
+           !job.energy_series_override &&
            job.exclusions.empty() && job.fixed_species.empty() && job.mixtures.empty() &&
            !job.fuel && !job.oxidizer && job.fuel_points.empty();
 }
 
 bool supports_dos_composition_pt_grid(const DosJob& job) {
     if (!((job.axis=="P" && job.axis2=="T") || (job.axis=="T" && job.axis2=="P"))) return false;
-    if (job.ionized || job.hp || job.tv || job.uv || job.ps || job.vs || job.shock || job.no_sol ||
-        job.shock_final_pressure_MPa || job.shock_velocity_m_s || job.frozen_nozzle || job.freeze_temperature_K ||
-        job.nozzle_ratio_kind || !job.nozzle_conditions_MPa.empty() || !job.nozzle_exit_pressures_MPa.empty() ||
-        !job.nozzle_ratio_conditions.empty() || !job.fixed_species.empty() || !job.exclusions.empty() ||
-        !job.mixtures.empty() || job.fuel || job.oxidizer || !job.fuel_points.empty() ||
-        !job.fuel_thermal_axis.empty() || !job.fuel_thermal_values.empty() || job.energy_series_override ||
-        job.astra_user_species || job.astra_user_database || job.astra_overlay_database) return false;
+    if (!supports_astra_thermo_state(job)) return false;
     const auto valid_axis = [](const std::string& axis, const std::vector<double>& values) {
         return values.size() >= 2 && std::all_of(values.begin(),values.end(),[&](double value) {
             return std::isfinite(value) && value > 0 && (axis!="P" || std::isfinite(value*1e6));
@@ -975,7 +973,7 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax) {
     auto block = parse_astra_thermo_block(text.substr(semi+1),*header.terminator);
     const bool overlay = block.terminator == AstraRecordTerminator::end;
     auto& data = block.species;
-    if (job.values.empty()) (void)select_astra_records(data, job.temperature_K, overlay);
+    if (job.values.empty() && job.composition_points.empty()) (void)select_astra_records(data, job.temperature_K, overlay, {}, &job.elements);
     else if (overlay) validate_astra_overlay(data);
     job.source=text;job.astra_user_species=std::make_shared<const std::vector<Species>>(std::move(data));job.astra_user_database=!overlay;job.astra_overlay_database=overlay;
     if(overlay)job.warnings.push_back("Incomp: пользовательские термоданные не проверены; замена ограничена указанным интервалом; эквивалентность ASTRA не гарантирована.");

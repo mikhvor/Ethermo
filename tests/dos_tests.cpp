@@ -588,6 +588,22 @@ static void verify_he_ar_composition_grid(const std::vector<Species>& data) {
     };
     grid.values2.push_back(1016);
     rejects_job(grid, "a 272-point grid");
+    const std::string helium = "He,300,2000,40,5,0,0,0,0,0,0;";
+    auto with_catalog = parse_dos("<Noion<Incomp>P=.1,.2,T=1000,1500" + mixture + helium + "END");
+    with_catalog.values.resize(65, .1); // 2 compositions x 65 pressures x 2 temperatures
+    rejects_job(with_catalog, "an oversized grid with a user catalog");
+
+    // A zero-sum N mixture has no inventory, even when the next valid mixture
+    // in the same file has a complete catalog and a different set of elements.
+    const auto invalid_first = parse_dos("<Noion<Inbibl>P=.1,T=1000,(N0%He),(N1%Ar),N0=0,30,N1=0,70;" +
+                                         helium + "Ar,300,2000,50,5,0,0,0,0,0,0;ENDEND");
+    const auto result = execute_dos(invalid_first, {}, data);
+    check(result.points.size() == 2 && !result.points[0].output && !result.points[0].input_elements &&
+          !result.points[0].error.empty(), "invalid N point received a fabricated inventory");
+    check(result.points[1].output && result.points[1].input_elements &&
+          result.points[1].input_elements == invalid_first.composition_points[1].elements &&
+          result.points[1].astra_intervals.size() == 2, "valid N point lost its inventory or source intervals");
+
     grid = parse_dos("<Noion>P=.1,.2,T=1000,1500" + mixture);
     for (const std::string axis : {"", "P", "V", "unknown"}) {
         auto invalid = grid;

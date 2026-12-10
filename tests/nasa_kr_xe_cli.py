@@ -207,6 +207,23 @@ def check_local_catalog():
         for text, baseline in controls.items():
             assert invoke(text, expected=0) == baseline
 
+        # A local dimer fit first becomes relevant in the second N mixture.
+        n_job = "<Noion>P=.1,.2,T=1000,1500,(N0%He),(N1%Xe),N0=100,40,N1=0,60;"
+        local_grid = invoke(n_job, expected=3)
+        assert local_grid["input"]["source_text"] == n_job and len(local_grid["points"]) == 8
+        assert any("data/astra-incomp.txt" in w for w in local_grid["warnings"])
+        for i, point in enumerate(local_grid["points"]):
+            p, t = (.1,.2)[i%4//2], (1000,1500)[i%2]
+            mix = "(100%He)" if i < 4 else "(40%He),(60%Xe)"
+            fixed = invoke(f"<Noion>P={p},T={t},{mix};", expected=0 if i < 4 else 3)["points"][0]
+            assert point["parameters"] == {"P":p, "T":t} and point["status"] == "ok"
+            assert point["result"] == fixed["result"] and point["candidates"] == fixed["candidates"]
+            assert ("Xe2" in point["candidates"]) == (i >= 4) and not missing_dimer(point)
+            assert point["element_moles"] == point["composition"]["element_moles"]
+            assert [r["species"] for r in point.get("astra_overlays", [])] == ([] if i < 4 else ["Xe2"])
+        unrelated = invoke("<Noion>P=.1,T=1000,(N0%He),(N1%Ar),N0=20,50,N1=80,50;", expected=0)
+        assert not any("data/astra-incomp.txt" in w for w in unrelated["warnings"])
+
         for content in (row + "\nEND", row + "\nENDEND", "Xe2,300,broken;\nEND"):
             local.write_text(content, encoding="ascii")
             assert invoke(xe_job, "--candidates", "Xe", expected=0) == manual
