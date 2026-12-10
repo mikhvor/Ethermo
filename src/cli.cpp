@@ -31,9 +31,8 @@ static int run_dos(const std::vector<std::string>& args) {
     std::string bytes; char c; while(input.get(c)){if(bytes.size()>=1024*1024)throw std::runtime_error("DOS input exceeds 1 MiB");bytes.push_back(c);} if(input.bad())throw std::runtime_error("DOS input read failed");
     auto decoded=ethermo::decode_dos(bytes,encoding);
     auto job=ethermo::parse_dos(report_input?ethermo::extract_dos_report_input(decoded):decoded);
-    const auto& catalog=job.astra_user_database ? *job.astra_user_species : ethermo::nasa_species();
-    if(!job.astra_overlay_database)
-        for(const auto& name:options.candidates) (void)ethermo::find_species(catalog,name);
+    if(!job.astra_user_database && !job.astra_overlay_database)
+        for(const auto& name:options.candidates) (void)ethermo::find_species(ethermo::nasa_species(),name);
     options.shock_temperature_auto=job.shock && job.shock_velocity_m_s && !tmin && options.candidates.empty();
     options.uv_temperature_auto=job.uv && !job.shock && !tmin && options.candidates.empty();
     if(report_input) job.warnings.push_back("Input extracted from ASTRA report; its previous calculated results were not imported.");

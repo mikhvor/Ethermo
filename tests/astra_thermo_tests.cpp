@@ -29,7 +29,29 @@ int main(){try{
  const auto be=parse_astra_thermo_records("Be,298,4000,44.746,4.873,.000012,-.003,1.13,-2.617,2.74,31064;ENDEND");
  p=nasa_properties(be[0],298.15);check(std::abs(p.h_J_mol/4.184-32547.)<3,"Be enthalpy");
  rejects([]{parse_astra_thermo_records("H,300,6000,40,5,0,0,0,0,0,0;");},"ENDEND");
- rejects([]{parse_astra_thermo_records("H,300,6000,40,5,0,0,0,0,0,0;H,6000,9000,40,5,0,0,0,0,0,0;ENDEND");},"duplicate");
+ const std::string first_range="H,300,6000,40,5,0,0,0,0,0,0;";
+ const std::string second_range="H,6000,9000,50,5,0,0,0,0,0,0;";
+ const auto joined=parse_astra_thermo_records(second_range+first_range+"ENDEND");
+ check(joined.size()==2 && joined[0].intervals[0].minimum_K==6000 &&
+       joined[1].intervals[0].minimum_K==300,"source range order changed");
+ check(parse_astra_thermo_records(first_range+first_range+"ENDEND").size()==2,"identical source rows lost");
+ for (const bool overlay : {false,true}) {
+     const std::string head=overlay ? "<Noion<Incomp>" : "<Noion<Inbibl>";
+     auto input=parse_dos(head+"P=.1,T=1000,[H]=1;"+second_range+first_range+(overlay?"END":"ENDEND"));
+     auto editable=std::make_shared<std::vector<Species>>(*input.astra_user_species);
+     input.astra_user_species=editable;
+     const auto result=execute_dos(input,{},nasa_species());
+     check(result.status=="partial" && result.points.at(0).output.has_value(),"range snapshot execution failed");
+     (*editable)[0].intervals[0].minimum_K=9001;
+     check(result.job.astra_user_species->at(0).intervals[0].minimum_K==6000 &&
+           result.job.astra_user_species->at(1).intervals[0].minimum_K==300,"range snapshot lost source data");
+     rejects([&]{execute_dos(input,{},nasa_species());},"interval");
+ }
+ std::string range_rows;
+ for (int i=0;i<128;++i)
+     range_rows+="H,"+std::to_string(300+i)+","+std::to_string(301+i)+",40,5,0,0,0,0,0,0;";
+ check(parse_astra_thermo_records(range_rows+"ENDEND").size()==128,"128 ranges of one species");
+ rejects([&]{parse_astra_thermo_records(range_rows+"H,428,429,40,5,0,0,0,0,0,0;ENDEND");},"too many");
  rejects([]{parse_astra_thermo_records("H,300,6000,NaN,5,0,0,0,0,0,0;ENDEND");},"numeric");
  for(const auto* sign:{"+-1","++1","--1"}) {
   const std::string row=std::string("H,300,6000,40,")+sign+",0,0,0,0,0,0;ENDEND";
@@ -74,10 +96,14 @@ int main(){try{
  rejects([&]{parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2;"+record+"ENDEND");},"expected END");
  rejects([&]{parse_dos("<Noion<Inbibl>P=.1,T=1000,[H]=2;"+record+"END");},"ENDEND");
  rejects([&]{parse_dos("<Noion<Incomp<Inbibl>P=.1,T=1000,[H]=2;"+record+"END");},"invalid document");
- rejects([&]{parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2;"+record+record+"END");},"duplicate");
+ auto repeated=parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2;"+record+record+"END");
+ check(repeated.astra_user_species->size()==2,"Incomp identical source rows lost");
  const auto lowercase=parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2;h2,300,1200,60,7,0,0,0,0,0,2000;END");
  check(lowercase.astra_user_species->front().name=="h2" && resolve_astra_overlay_species(lowercase.astra_user_species->front()).name=="H2","Incomp lowercase resolution");
- rejects([]{parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2;H2,300,1200,60,7,0,0,0,0,0,2000;h2,300,1200,60,7,0,0,0,0,0,2000;END");},"duplicate");
+ const auto case_result=execute_dos(parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2;"
+     "H2,300,1200,60,7,0,0,0,0,0,2000;h2,300,1200,60,7,0,0,0,0,0,2000;END"),{},nasa_species());
+ check(case_result.astra_overlays.at(0).active && !case_result.astra_overlays.at(1).active &&
+       case_result.astra_overlays.at(1).canonical_species=="H2","case-insensitive repeated H2");
  rejects([]{parse_dos("<Noion<Incomp>P=.1,T=1000,[C]=1,[O]=1;CO,300,1200,60,7,0,0,0,0,0,2000;END");},"ambiguous");
  rejects([]{parse_dos("<Noion<Incomp>P=.1,T=1000,[N]=1,[O]=1;NO,300,1200,60,7,0,0,0,0,0,2000;END");},"Atomic mass unavailable for No");
  for(const auto& item:std::vector<std::pair<std::string,std::string>>{{"C1O","CO"},{"N1O","NO"},{"H1C1N","HCN"},{"H1N1C","HNC"}}) {

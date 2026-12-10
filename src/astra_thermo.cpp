@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <charconv>
 #include <cmath>
-#include <set>
+#include <map>
 #include <stdexcept>
 #include <string_view>
 
@@ -42,47 +42,81 @@ double checked_add(double a,double b) {
         throw std::runtime_error("Inbibl: coefficient contribution cannot be represented");
     return result;
 }
+void validate_record(const Species& sp) {
+    if(sp.name.empty()||sp.name.size()>32||!std::all_of(sp.name.begin(),sp.name.end(),[](char c){return (c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9');}))
+        throw std::runtime_error("Inbibl: invalid neutral gas formula");
+    if(sp.condensed||sp.charge!=0||sp.synthetic||sp.reference!="user_supplied_astra_unverified"||sp.intervals.size()!=1)
+        throw std::runtime_error("Inbibl: unsupported species data");
+    const auto atoms=astra_formula_atoms(sp.name);
+    if(atoms!=sp.atoms)throw std::runtime_error("Inbibl: species formula and atoms disagree");
+    double mass=0;
+    for(size_t i=0;i<atoms.size();++i)if(atoms[i]>0) {
+        const auto m=atomic_mass_g_mol(i);
+        if(!m)throw std::runtime_error("Inbibl: atomic mass unavailable");
+        mass+=atoms[i]* *m;
+    }
+    if(!std::isfinite(mass)||mass<=0)throw std::runtime_error("Inbibl: invalid molar mass");
+    const auto& in=sp.intervals.front();
+    if(!std::isfinite(in.minimum_K)||!std::isfinite(in.maximum_K)||in.minimum_K<=0||in.maximum_K<=in.minimum_K||in.maximum_K>1e6||in.origin!=IntervalOrigin::source)
+        throw std::runtime_error("Inbibl: invalid temperature interval");
+    if(!std::all_of(in.coefficients.begin(),in.coefficients.end(),[](double x){return std::isfinite(x);}))
+        throw std::runtime_error("Inbibl: invalid coefficients");
+}
+std::vector<AstraSpeciesRows> group_records(const std::vector<Species>& records, bool overlay,
+                                            const std::function<void()>& checkpoint) {
+    if (records.empty() || records.size() > max_astra_thermo_records) throw std::runtime_error("Inbibl: invalid species record count");
+    std::map<std::string, std::size_t> by_name;
+    std::vector<AstraSpeciesRows> groups;
+    for (std::size_t i = 0; i < records.size(); ++i) {
+        if (checkpoint) checkpoint();
+        const auto& row = records[i];
+        validate_record(row);
+        const auto name = upper(row.name);
+        const auto entry = by_name.emplace(overlay ? formula_spelling(name) : name, groups.size());
+        if (entry.second) {
+            groups.emplace_back();
+            if (overlay) groups.back().original = find_astra_overlay_species_with_checkpoint(row, checkpoint);
+        }
+        auto& group = groups[entry.first->second];
+        if (!group.rows.empty() && upper(records[group.rows.front()].name) != name)
+            throw std::runtime_error("Incomp: duplicate species with alternate spelling");
+        group.rows.push_back(i);
+    }
+    return groups;
+}
 }
 void validate_astra_user_species(const std::vector<Species>& species) {
-    if(species.empty()||species.size()>128)throw std::runtime_error("Inbibl: invalid species count");
-    std::set<std::string> seen;
-    for(const auto& sp:species) {
-        if(sp.name.empty()||sp.name.size()>32||!std::all_of(sp.name.begin(),sp.name.end(),[](char c){return (c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9');}))
-            throw std::runtime_error("Inbibl: invalid neutral gas formula");
-        if(!seen.insert(upper(sp.name)).second)throw std::runtime_error("Inbibl: duplicate species or multiple intervals");
-        if(sp.condensed||sp.charge!=0||sp.synthetic||sp.reference!="user_supplied_astra_unverified"||sp.intervals.size()!=1)
-            throw std::runtime_error("Inbibl: unsupported species data");
-        const auto atoms=astra_formula_atoms(sp.name);
-        if(atoms!=sp.atoms)throw std::runtime_error("Inbibl: species formula and atoms disagree");
-        double mass=0;
-        for(size_t i=0;i<atoms.size();++i)if(atoms[i]>0) {
-            const auto m=atomic_mass_g_mol(i);
-            if(!m)throw std::runtime_error("Inbibl: atomic mass unavailable");
-            mass+=atoms[i]* *m;
-        }
-        if(!std::isfinite(mass)||mass<=0)throw std::runtime_error("Inbibl: invalid molar mass");
-        const auto& in=sp.intervals.front();
-        if(!std::isfinite(in.minimum_K)||!std::isfinite(in.maximum_K)||in.minimum_K<=0||in.maximum_K<=in.minimum_K||in.maximum_K>1e6||in.origin!=IntervalOrigin::source)
-            throw std::runtime_error("Inbibl: invalid temperature interval");
-        if(!std::all_of(in.coefficients.begin(),in.coefficients.end(),[](double x){return std::isfinite(x);}))
-            throw std::runtime_error("Inbibl: invalid coefficients");
-    }
+    (void)group_records(species, false, {});
 }
 void validate_astra_overlay(const std::vector<Species>& species) {
     validate_astra_overlay_with_checkpoint(species,{});
 }
 void validate_astra_overlay_with_checkpoint(const std::vector<Species>& species,const std::function<void()>& checkpoint) {
-    validate_astra_user_species(species);
-    std::set<std::string> canonical;
-    std::set<std::string> spellings;
-    for (const auto& item : species) {
-        if(checkpoint)checkpoint();
-        if(!spellings.insert(formula_spelling(item.name)).second)
-            throw std::runtime_error("Incomp: duplicate species or multiple intervals");
-        const auto* original=find_astra_overlay_species_with_checkpoint(item,checkpoint);
-        if(original && !canonical.insert(original->name).second)
-            throw std::runtime_error("Incomp: duplicate species or multiple intervals");
+    (void)group_records(species, true, checkpoint);
+}
+std::vector<AstraSpeciesRows> select_astra_records(const std::vector<Species>& records,
+        double temperature_K, bool overlay, const std::function<void()>& checkpoint) {
+    if (!std::isfinite(temperature_K) || temperature_K <= 0) throw std::runtime_error("Inbibl: invalid temperature");
+    auto groups = group_records(records, overlay, checkpoint);
+    for (auto& group : groups) {
+        for (auto index : group.rows) {
+            if (checkpoint) checkpoint();
+            const auto& range = records[index].intervals.front();
+            if (temperature_K < range.minimum_K || temperature_K > range.maximum_K) continue;
+            // DOS ASTRA selects the first covering row at a shared endpoint or overlap.
+            group.active_row = index;
+            break;
+        }
+        if (group.active_row) {
+            const auto props = nasa_properties(records[*group.active_row], temperature_K);
+            if (!std::isfinite(props.cp_J_mol_K) || !std::isfinite(props.h_J_mol) ||
+                !std::isfinite(props.s_J_mol_K) || !std::isfinite(props.g_rt))
+                throw std::runtime_error("Inbibl: invalid thermodynamic properties");
+        } else if (!overlay) {
+            throw std::runtime_error("Inbibl: temperature outside supplied intervals for " + records[group.rows.front()].name);
+        }
     }
+    return groups;
 }
 const Species& resolve_astra_overlay_species(const Species& replacement) {
     return resolve_astra_overlay_species_with_checkpoint(replacement,{});
@@ -108,7 +142,7 @@ std::vector<Species> parse_astra_thermo_records(const std::string& records,Astra
     if(records.size()>1024*1024)throw std::runtime_error("Inbibl: data exceeds 1 MiB");
     if(terminator!=AstraRecordTerminator::end && terminator!=AstraRecordTerminator::endend)
         throw std::runtime_error("ASTRA thermodynamics: invalid terminator");
-    std::vector<Species> result;std::set<std::string> seen;size_t pos=0;
+    std::vector<Species> result;size_t pos=0;
     while(true) {
         const auto semi=records.find(';',pos);
         if(semi==std::string::npos) {
@@ -123,8 +157,7 @@ std::vector<Species> parse_astra_thermo_records(const std::string& records,Astra
         const auto& id=fields[0];
         if(id.empty()||id.size()>32||!std::all_of(id.begin(),id.end(),[](char c){return (c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9');}))
             throw std::runtime_error("Inbibl: invalid neutral gas formula");
-        if(!seen.insert(upper(id)).second)throw std::runtime_error("Inbibl: duplicate species or multiple intervals");
-        if(result.size()>=128)throw std::runtime_error("Inbibl: too many species");
+        if(result.size()>=max_astra_thermo_records)throw std::runtime_error("Inbibl: too many species records");
         const auto atoms=astra_formula_atoms(id);
         std::array<double,10> v{};for(size_t i=0;i<v.size();++i)v[i]=number(fields[i+1]);
         if(v[0]<=0||v[1]<=v[0]||v[1]>1e6)throw std::runtime_error("Inbibl: invalid temperature interval");

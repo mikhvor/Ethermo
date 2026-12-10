@@ -81,6 +81,58 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert cp['input']['source_text']==inbibl_cp and 'Проверка' in cp['input']['source_text']
     assert cp['points'][0]['result']==custom['points'][0]['result']
 
+    # Pure Be values from the original DOS report (docs/research/dos-astra-thermo.md).
+    be_low = 'Be,298,4000,44.746,4.873,.000012,-.003,1.13,-2.617,2.74,31064;'
+    be_high = 'Be,4000,12000,26.013,-20.032,.442,7.73,35.51,-10.2,1.7,31064;'
+    full_low = be_low.replace('298,4000', '298,12000')
+    full_high = be_high.replace('4000,12000', '298,12000')
+    # Each tuple contains temperature, enthalpy, entropy and the index of the
+    # selected source row. The original DOS run changes at 4000 K on reversal.
+    be_cases = (
+        ((be_low, be_high), [(3999, 5674.83, 5.04892, 0), (4000, 5675.43, 5.04907, 0),
+                             (4001, -11472.6, 5.05119, 1)]),
+        ((be_high, be_low), [(3999, 5674.83, 5.04892, 1), (4000, -11473.2, 5.05103, 0),
+                             (4001, -11472.6, 5.05119, 0)]),
+        ((be_low.replace('298,4000','298,4010'), be_high.replace('4000,12000','3990,12000')),
+         [(4001, 5676.02, 5.04922, 0)]),
+        ((full_low, full_high), [(4000, 5675.43, 5.04906, 0)]),
+        ((full_high, full_low), [(4000, -11473.2, 5.05103, 0)]),
+    )
+    for ranges, reference_points in be_cases:
+        for t, enthalpy, entropy, selected in reference_points:
+            header = f'<Noion<Inbibl>P=.101325,T={t},[Be]=1;'
+            source = '\n'.join((header, *ranges, 'ENDEND'))
+            path.write_bytes(source.encode('ascii'))
+            doc = parsed(invoke(path), 3)
+            assert doc['input']['source_text'] == source and doc['status'] == 'partial'
+            intervals = doc['thermodynamic_data']['astra_intervals']
+            assert [(e['minimum_K'], e['maximum_K']) for e in intervals] == [
+                tuple(map(int, row.split(',')[1:3])) for row in ranges]
+            assert [e['active'] for e in intervals] == [selected == 0, selected == 1]
+            point = doc['points'][0]
+            assert point['candidates'] == ['Be'] and point['status'] == 'ok'
+            state = point['result']
+            assert abs(state['species'][0]['amount_mol'] - 110.961) < 0.0005
+            assert abs(state['properties']['enthalpy_J'] / 4184 - enthalpy) < 0.05
+            assert abs(state['properties']['entropy_J_per_K'] / 4184 - entropy) < 0.00002
+    gap = job('<Noion<Inbibl>P=.101325,T=4000,[Be]=1;' +
+              be_low.replace('298,4000', '298,3999') +
+              be_high.replace('4000,12000', '4001,12000') + 'ENDEND')
+    assert gap.returncode == 2 and b'outside' in gap.stderr and not gap.stdout
+
+    # The original DOS Incomp run used the same coefficients on argon.
+    for ranges, enthalpy, entropy in (((be_low, be_high), 1280.36, 1.13906),
+                                      ((be_high, be_low), -2588.32, 1.13950)):
+        rows = [row.replace('Be,', 'Ar,') for row in ranges]
+        source = '\n'.join(('<Noion<Incomp>P=.101325,T=4000,[Ar]=1;', *rows, 'END'))
+        report = parsed(job(source), 3)
+        assert report['points'][0]['candidates'] == ['Ar']
+        props = report['points'][0]['result']['properties']
+        assert abs(props['enthalpy_J'] / 4184 - enthalpy) < 0.015
+        assert abs(props['entropy_J_per_K'] / 4184 - entropy) < 0.00001
+        assert [(entry['kind'], entry['active']) for entry in
+                report['thermodynamic_data']['astra_overlays']] == [('replace', True), ('inactive', False)]
+
     # Incomp replaces one pinned neutral gas only within the closed interval.
     def incomp(t):
         return (f'<Noion<Incomp>P=.1,T={t},[H]=2;\n'

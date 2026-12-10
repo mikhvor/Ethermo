@@ -932,16 +932,7 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax) {
        !job.composition_points.empty()||job.energy_series_override)
         throw std::runtime_error("Inbibl/Incomp: only a single neutral P,T point without DEL/FIX is supported");
     auto data=parse_astra_thermo_records(text.substr(semi+1),overlay?AstraRecordTerminator::end:AstraRecordTerminator::endend);
-    if(overlay)validate_astra_overlay(data);
-    for(const auto& sp:data) {
-        const auto& in=sp.intervals.front();
-        if(job.temperature_K<in.minimum_K||job.temperature_K>in.maximum_K) {
-            if(overlay)continue;
-            throw std::runtime_error("Inbibl: temperature outside a species interval");
-        }
-        const auto props=nasa_properties(sp,job.temperature_K);
-        if(!std::isfinite(props.cp_J_mol_K)||!std::isfinite(props.h_J_mol)||!std::isfinite(props.s_J_mol_K)||!std::isfinite(props.g_rt))throw std::runtime_error("Inbibl: invalid thermodynamic properties");
-    }
+    (void)select_astra_records(data, job.temperature_K, overlay);
     job.source=text;job.astra_user_species=std::make_shared<const std::vector<Species>>(std::move(data));job.astra_user_database=!overlay;job.astra_overlay_database=overlay;
     if(overlay)job.warnings.push_back("Incomp: пользовательские термоданные не проверены; замена ограничена указанным интервалом; эквивалентность ASTRA не гарантирована.");
     else job.warnings.push_back("Inbibl: пользовательские термоданные не проверены; использован только заданный каталог; эквивалентность ASTRA не гарантирована.");

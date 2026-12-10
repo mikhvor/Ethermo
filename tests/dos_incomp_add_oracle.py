@@ -158,6 +158,47 @@ with tempfile.TemporaryDirectory(prefix='ethermo-incomp-add-oracle-') as tmp:
         normalized_states.append((amounts, state['properties']))
     assert normalized_states[0] == normalized_states[1] == normalized_states[2]
 
+    # Each multi-range job must give the same physical state as the active
+    # source row in isolation (or the pinned catalog in a gap).
+    for species, shared_edge in [('H2', True), ('H3', True), ('H2', False), ('H3', False)]:
+        high_min = 1000 if shared_edge else 1100
+        low = f'{species},800,1000,75,9,0,0,0,0,0,500;'
+        high = f'{species},{high_min},1200,40,5,0,0,0,0,0,2000;'
+        for temperature in (900, 1000, 1050, 1150, 1300):
+            high_active = high_min <= temperature <= 1200  # high row occurs first
+            low_active = 800 <= temperature <= 1000 and not high_active
+            active = low_active or high_active
+            header = f'<Noion<Incomp>P=.101325,T={temperature},[H]=2;\n'
+            source = header + high + '\n' + low + '\nEND'
+            if active:
+                ref_source = header + (low if low_active else high) + '\nEND'
+            else:
+                ref_source = f'<Noion>P=.101325,T={temperature},[H]=2;'
+            # Confirm fallback against the ordinary neutral gas calculation.
+            names = 'H,H2,H3' if species == 'H3' and active else 'H,H2'
+            for candidates in (None, names):
+                proc = run(path, source, candidates)
+                assert proc.returncode == 3, (temperature, species, candidates, proc.stderr)
+                doc = json.loads(proc.stdout)
+                overlays = doc['thermodynamic_data']['astra_overlays']
+                assert [(e['minimum_K'], e['maximum_K']) for e in overlays] == [(high_min, 1200), (800, 1000)]
+                assert [e['active'] for e in overlays] == [high_active, low_active]
+                for entry in overlays:
+                    assert entry['canonical_species'] == species
+                    if active and not entry['active']:
+                        assert entry['kind'] == 'inactive'
+                    elif species == 'H2':
+                        assert entry['kind'] == 'replace'
+                    else:
+                        assert entry['kind'] == ('added' if active else 'omitted')
+                reference_run = run(path, ref_source, candidates)
+                assert reference_run.returncode == (3 if active else 0), reference_run.stderr
+                point = doc['points'][0]
+                assert point['status'] == 'ok' and sorted(point['candidates']) == sorted(names.split(','))
+                assert point['result'] == json.loads(reference_run.stdout)['points'][0]['result']
+            if species == 'H3' and not active:
+                assert_unavailable(run(path, source, 'H,H2,H3'))
+
     # A newly added singleton is identified in the array; the old singleton
     # replacement field remains reserved for its legacy schema.
     for temperature in (799, 800, 1200, 1201):

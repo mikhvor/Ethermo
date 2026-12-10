@@ -19,6 +19,7 @@
 #include <cmath>
 #include <iomanip>
 #include <locale>
+#include <map>
 #include <limits>
 #include <set>
 #include <sstream>
@@ -490,12 +491,12 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
        ((job.astra_user_database || job.astra_overlay_database) != bool(job.astra_user_species)))
         throw std::runtime_error("Inbibl/Incomp: missing, conflicting or unexpected user data snapshot");
     const bool user_astra=job.astra_user_database || job.astra_overlay_database;
-    // Callers must not mutate an aliased source concurrently during this copy.
+    // Callers must not mutate the source concurrently while taking the snapshot.
     std::vector<Species> user_copy;
-    if(user_astra)user_copy=*job.astra_user_species;
-    std::vector<Species> overlay_data;
+    std::vector<Species> user_point_data;
     std::optional<DosResult::AstraOverlayInfo> overlay_info;
     std::vector<DosResult::AstraOverlayEntry> overlay_entries;
+    std::vector<DosResult::AstraIntervalInfo> user_intervals;
     if(user_astra) {
         using TPFunction=Result(*)(const Request&,const std::vector<Species>&);
         using HPFunction=HPResult(*)(const HPRequest&,const std::vector<Species>&);
@@ -511,52 +512,64 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
            !job.fixed_species.empty() || !job.mixtures.empty() || job.fuel || job.oxidizer || !job.fuel_points.empty() ||
            opts.shock_temperature_auto || opts.uv_temperature_auto)
             throw std::runtime_error("Inbibl: only one neutral P,T point is supported");
-        if(job.astra_overlay_database) {
-            if(&supplied_data!=&nasa_species())throw std::runtime_error("Incomp: requires the pinned NASA base catalog");
-            validate_astra_overlay_with_checkpoint(user_copy,[&]{external_budget.checkpoint();});
-        } else validate_astra_user_species(user_copy);
+        const bool overlay = job.astra_overlay_database;
+        if (overlay && &supplied_data != &nasa_species())
+            throw std::runtime_error("Incomp: requires the pinned NASA base catalog");
         if(!std::isfinite(job.temperature_K) || job.temperature_K<=0 || !std::isfinite(job.pressure_MPa) || job.pressure_MPa<=0 || !std::isfinite(job.pressure_MPa*1e6))
             throw std::runtime_error("Inbibl: invalid P,T state");
-        if(job.astra_user_database) {
-            for(const auto& species:user_copy) {
+        if (job.astra_user_species->size() > max_astra_thermo_records)
+            throw std::runtime_error("Inbibl: invalid species record count");
+        user_copy = *job.astra_user_species;
+        const auto groups = select_astra_records(user_copy, job.temperature_K, overlay,
+                                                  [&]{ external_budget.checkpoint(); });
+        std::map<const Species*, std::size_t> base_slots;
+        if (overlay) {
+            overlay_entries.resize(user_copy.size());
+            for (const auto& species : nasa_species()) {
                 external_budget.checkpoint();
-                if(job.temperature_K<species.intervals.front().minimum_K || job.temperature_K>species.intervals.front().maximum_K)
-                    throw std::runtime_error("Inbibl: temperature outside supplied interval for "+species.name);
-            }
-        } else {
-            for(const auto& replacement:user_copy) {
-                external_budget.checkpoint();
-                const auto& range=replacement.intervals.front();
-                const bool active=job.temperature_K>=range.minimum_K && job.temperature_K<=range.maximum_K;
-                const auto* original=find_astra_overlay_species_with_checkpoint(replacement,[&]{external_budget.checkpoint();});
-                if(original && !active)(void)nasa_properties(*original,job.temperature_K);
-                overlay_entries.push_back({replacement.name,original?original->name:replacement.name,range.minimum_K,range.maximum_K,active,
-                                           original?"replace":active?"added":"omitted"});
-            }
-            if(overlay_entries.size()==1 && overlay_entries.front().kind=="replace") {
-                const auto& e=overlay_entries.front();
-                overlay_info=DosResult::AstraOverlayInfo{e.species,e.minimum_K,e.maximum_K,e.active};
-            }
-            for(const auto& species:nasa_species()) {
-                external_budget.checkpoint();
-                if(!species.condensed && species.charge==0 && !species.synthetic) {
-                    auto match=std::find_if(overlay_entries.begin(),overlay_entries.end(),[&](const auto& e){return e.active && e.canonical_species==species.name;});
-                    if(match==overlay_entries.end()) overlay_data.push_back(species);
-                    else {auto replacement=user_copy[static_cast<size_t>(match-overlay_entries.begin())];replacement.name=species.name;overlay_data.push_back(std::move(replacement));}
+                if (!species.condensed && species.charge == 0 && !species.synthetic) {
+                    base_slots.emplace(&species, user_point_data.size());
+                    user_point_data.push_back(species);
                 }
             }
-            for(size_t i=0;i<overlay_entries.size();++i) {
-                external_budget.checkpoint();
-                if(overlay_entries[i].kind=="added")overlay_data.push_back(user_copy[i]);
-            }
-            for(const auto& name:opts.candidates)
-                for(const auto& e:overlay_entries)
-                    if(e.kind=="omitted" && name==e.canonical_species)
-                        throw std::runtime_error("Incomp: species "+name+" unavailable outside its temperature interval");
-            for(const auto& name:opts.candidates)(void)find_species(overlay_data,name);
+        } else if (groups.size() < user_copy.size()) {
+            user_intervals.resize(user_copy.size());
         }
+        for (const auto& group : groups) {
+            external_budget.checkpoint();
+            const std::string& name = group.original ? group.original->name : user_copy[group.rows.front()].name;
+            if (group.active_row) {
+                auto selected = user_copy[*group.active_row];
+                selected.name = name;
+                if (group.original) user_point_data[base_slots.at(group.original)] = std::move(selected);
+                else user_point_data.push_back(std::move(selected));
+            } else if (group.original) {
+                (void)nasa_properties(*group.original, job.temperature_K);
+            } else if (std::find(opts.candidates.begin(), opts.candidates.end(), name) != opts.candidates.end()) {
+                throw std::runtime_error("Incomp: species " + name + " unavailable outside its temperature intervals");
+            }
+            for (auto index : group.rows) {
+                const auto& row = user_copy[index];
+                const auto& range = row.intervals.front();
+                const bool active = group.active_row == index;
+                if (overlay) {
+                    std::string kind;
+                    if (group.active_row && !active) kind = "inactive";
+                    else if (group.original) kind = "replace";
+                    else kind = active ? "added" : "omitted";
+                    overlay_entries[index] = {row.name, name, range.minimum_K, range.maximum_K, active, kind};
+                } else if (!user_intervals.empty()) {
+                    user_intervals[index] = {row.name, range.minimum_K, range.maximum_K, active};
+                }
+            }
+        }
+        if (overlay_entries.size() == 1 && overlay_entries.front().kind == "replace") {
+            const auto& e = overlay_entries.front();
+            overlay_info = DosResult::AstraOverlayInfo{e.species, e.minimum_K, e.maximum_K, e.active};
+        }
+        for (const auto& name : opts.candidates) (void)find_species(user_point_data, name);
     }
-    const auto& data=job.astra_overlay_database ? overlay_data : job.astra_user_database ? user_copy : supplied_data;
+    const auto& data = user_astra ? user_point_data : supplied_data;
     if(job.no_sol) {
         // A separate snapshot is essential: the built-in source catalog must
         // remain unchanged across subsequent calculations.
@@ -715,8 +728,9 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
     const auto pure_ps_budget=(!has_mx && job.ps && job.fixed_species.empty())
         ? std::make_unique<CalculationBudget>(CalculationBudget::Clock::now()+std::chrono::seconds(5), CalculationBudget::Now{}, cancellation) : nullptr;
     DosResult result; result.job=job; result.options=opts; result.warnings=job.warnings;
-    if(user_astra)result.job.astra_user_species=std::make_shared<const std::vector<Species>>(user_copy);
+    if(user_astra)result.job.astra_user_species=std::make_shared<const std::vector<Species>>(std::move(user_copy));
     result.astra_overlay=overlay_info;
+    result.astra_intervals=std::move(user_intervals);
     if(!overlay_info)result.astra_overlays=overlay_entries;
     if(opts.uv_temperature_auto && has_mx)
         result.warnings.push_back("Автоматическое расширение диапазона V,U для MX не поддерживается; используются заданные границы.");
@@ -781,7 +795,7 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
         result.thermodynamic_data.kind="mixed_pinned_nasa_astra_unverified";
         const bool has_new_overlay=std::any_of(overlay_entries.begin(),overlay_entries.end(),[](const auto& e){return e.kind=="added" || e.kind=="omitted";});
         result.warnings.push_back(has_new_overlay ?
-            "Incomp: пользовательские записи не проверены; новые вещества доступны только внутри указанных интервалов, вне них исключаются. Для существующих веществ вне интервалов используется закреплённая NASA, не ASTRA.BAS. Состав каталога ограничен нейтральными газами; исходное стандартное давление пользовательских данных 101325 Па. Результат частичный." : user_copy.size()==1 ?
+            "Incomp: пользовательские записи не проверены; новые вещества доступны только внутри указанных интервалов, вне них исключаются. Для существующих веществ вне интервалов используется закреплённая NASA, не ASTRA.BAS. Состав каталога ограничен нейтральными газами; исходное стандартное давление пользовательских данных 101325 Па. Результат частичный." : overlay_entries.size()==1 ?
             "Incomp: пользовательская запись не проверена; вне заданного интервала используется закреплённая NASA, не ASTRA.BAS. Состав каталога ограничен нейтральными газами; исходное стандартное давление пользовательских данных 101325 Па. Результат частичный." :
             "Incomp: пользовательские записи не проверены; вне их интервалов используется закреплённая NASA, не ASTRA.BAS. Состав каталога ограничен нейтральными газами; исходное стандартное давление пользовательских данных 101325 Па. Результат частичный.");
     }
@@ -1642,6 +1656,16 @@ std::string dos_json(const DosResult& r) {
      <<",\"upstream_sha256\":"<<(provenance.upstream_sha256?q(*provenance.upstream_sha256):"null")
      <<",\"standard_pressure_Pa\":"<<provenance.standard_pressure_Pa;
     if(r.job.astra_user_database)o<<",\"source_standard_pressure_Pa\":101325,\"user_data_verified\":false";
+    if (!r.astra_intervals.empty()) {
+        o << ",\"astra_intervals\":[";
+        for (size_t i = 0; i < r.astra_intervals.size(); ++i) {
+            if (i) o << ',';
+            const auto& a = r.astra_intervals[i];
+            o << "{\"species\":" << q(a.species) << ",\"minimum_K\":" << a.minimum_K
+              << ",\"maximum_K\":" << a.maximum_K << ",\"active\":" << (a.active ? "true" : "false") << '}';
+        }
+        o << ']';
+    }
     if(r.astra_overlay) {
         const auto& a=*r.astra_overlay;
         o<<",\"astra_overlay\":{\"species\":"<<q(a.species)<<",\"minimum_K\":"<<a.minimum_K
@@ -1737,6 +1761,9 @@ std::string dos_report(const DosResult& r) {
     std::ostringstream o; o.imbue(std::locale::classic()); o<<std::setprecision(12);
     const auto& provenance=r.thermodynamic_data;
     o<<"ИСХОДНЫЕ ДАННЫЕ\n"<<r.job.source<<"\nБазис: 1 кг\n";
+    for (const auto& a : r.astra_intervals)
+        o << "Inbibl: " << a.species << ", " << a.minimum_K << "–" << a.maximum_K << " K; "
+          << (a.active ? "запись применяется" : "выбрана другая запись вещества") << ".\n";
     if(r.astra_overlay) {
         const auto& a=*r.astra_overlay;
         o<<"Incomp: "<<a.species<<", "<<a.minimum_K<<"–"<<a.maximum_K<<" K; "
@@ -1744,7 +1771,7 @@ std::string dos_report(const DosResult& r) {
     }
     for(const auto& a:r.astra_overlays)
         o<<"Incomp: "<<a.species<<" ("<<a.canonical_species<<"), "<<a.minimum_K<<"–"<<a.maximum_K<<" K; "
-         <<(a.kind=="added"?"вещество добавлено":a.kind=="omitted"?"вещество недоступно вне интервала":a.active?"пользовательская запись применяется":"используется исходная запись NASA")<<".\n";
+         <<(a.kind=="inactive"?"выбрана другая запись вещества":a.kind=="added"?"вещество добавлено":a.kind=="omitted"?"вещество недоступно вне интервала":a.active?"пользовательская запись применяется":"используется исходная запись NASA")<<".\n";
     o
      <<"Термодинамические данные: "<<provenance.kind
      <<"\nИонизация: "<<(r.job.ionized?"включена":"отключена")

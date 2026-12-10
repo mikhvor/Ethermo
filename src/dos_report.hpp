@@ -73,8 +73,10 @@ struct DosResult {
     std::string encoding{"utf8"};
     std::string status;
     ThermodynamicDataProvenance thermodynamic_data;
-    struct AstraOverlayInfo { std::string species; double minimum_K{},maximum_K{}; bool active{}; };
+    struct AstraIntervalInfo { std::string species; double minimum_K{},maximum_K{}; bool active{}; };
+    using AstraOverlayInfo = AstraIntervalInfo;
     std::optional<AstraOverlayInfo> astra_overlay;
+    std::vector<AstraIntervalInfo> astra_intervals;
     struct AstraOverlayEntry { std::string species, canonical_species; double minimum_K{},maximum_K{}; bool active{}; std::string kind; };
     std::vector<AstraOverlayEntry> astra_overlays;
     std::vector<std::string> warnings;
