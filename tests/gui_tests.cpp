@@ -121,14 +121,13 @@ int wmain(int argc,wchar_t** argv) {
   require(IsWindowEnabled(GetDlgItem(win,2112)) && std::abs(methane_fuel.object.at("tp_result").object.at("temperature_K").number-3115.391755)<.01,"automatic methane fuel HP failed");
   bool methane_auto_warning=false;for(const auto& w:methane_fuel.object.at("warnings").array)methane_auto_warning|=w.text.find("Automatic HP selection excludes gas species")!=std::string::npos;
   require(methane_auto_warning,"automatic methane HP warning missing");
-  // Fuel-rich mixture has a reproducible numerical failure at the lower TP
-  // endpoint, so it must exercise the verified HP subinterval search.
+  // The full interval succeeds in this fixture, as in the HP command test.
   set_control(win,2105,L"0.0159994");SendMessageW(GetDlgItem(win,2111),BM_CLICK,0,0);
-  const auto searched_fuel=parse(diagnostic_utf8(read_control(win,2114)));
-  require(IsWindowEnabled(GetDlgItem(win,2112)) && std::abs(searched_fuel.object.at("tp_result").object.at("temperature_K").number-1496.15744)<.02,"automatic fuel-rich HP failed");
-  require(searched_fuel.object.count("requested_temperature_bracket_K") && searched_fuel.object.count("searched_temperature_bracket_K"),"automatic fuel HP search provenance missing");
-  bool search_warning=false;for(const auto& w:searched_fuel.object.at("warnings").array)search_warning|=w.text.find("global uniqueness")!=std::string::npos;
-  require(search_warning,"automatic fuel HP search warning missing");
+  const auto full_range_result=parse(diagnostic_utf8(read_control(win,2114)));
+  require(IsWindowEnabled(GetDlgItem(win,2112)) && std::abs(full_range_result.object.at("tp_result").object.at("temperature_K").number-1496.15744)<.02,"automatic fuel-rich HP failed");
+  require(!full_range_result.object.count("requested_temperature_bracket_K") && !full_range_result.object.count("searched_temperature_bracket_K"),"GUI reported an unused HP subinterval");
+  for (const auto& warning : full_range_result.object.at("warnings").array)
+   require(warning.text.find("HP used a verified subinterval") == std::string::npos,"GUI reported an unused HP subinterval warning");
   std::cerr << "GUI E2E: formula state\n";
   SendMessageW(tabs,WM_KEYDOWN,VK_RIGHT,0);
   require(TabCtrl_GetCurSel(tabs)==1 && IsWindowVisible(GetDlgItem(win,2203)),"state page did not activate");
