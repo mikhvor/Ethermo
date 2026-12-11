@@ -24,7 +24,7 @@ ctest --test-dir build -C Release --output-on-failure --no-tests=error
 
 Для подготовки переносимого архива выполните `powershell -NoProfile -ExecutionPolicy Bypass -File tools/package.ps1`. Архив появится в `build/Ethermo-Windows-x64.zip`. Сборка использует статическую библиотеку среды выполнения MSVC, поэтому устанавливать Visual C++ Redistributable пользователю не требуется.
 
-Для отдельной публикации исходников выполните `powershell -NoProfile -ExecutionPolicy Bypass -File tools/export-source.ps1`. Скрипт создаёт в `build` новый ZIP с уникальным именем и включает только перечисленные в нём файлы приложения, тесты, руководства и лицензии. Новые файлы необходимо добавить в список вручную после проверки. Git-индекс и история репозитория не изменяются; исходный архив не удаляет уже опубликованные файлы Mission Control из GitHub. Локальные справочные материалы ASTRA и литература в архив не входят.
+Для отдельной публикации исходников выполните `powershell -NoProfile -ExecutionPolicy Bypass -File tools/export-source.ps1`. Скрипт создаёт в `build` новый ZIP с уникальным именем. Оба архива берут руководства, примеры, данные и лицензии из общего списка [tools/portable-files.txt](tools/portable-files.txt). Файлы исходного кода, сборки и тестов перечислены в [tools/export-source.ps1](tools/export-source.ps1). Служебные материалы проекта храните в `local-reference`.
 
 Каталог встроенных веществ, просмотр материалов и одноразовый импорт пользовательских NASA9 для TP/HP описаны в [руководстве каталога](docs/user/species-catalog.md). Пользовательские записи и права не проверены.
 

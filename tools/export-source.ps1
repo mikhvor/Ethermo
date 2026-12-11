@@ -6,7 +6,7 @@ Add-Type -AssemblyName System.IO.Compression
 $files = @(
   '.gitattributes', '.gitignore', '.github/workflows/windows-package.yml', 'CMakeLists.txt', 'VERSION', 'README.md', 'CHANGELOG.md',
   'tools/build.cmd', 'tools/test.cmd', 'tools/package.ps1', 'tools/export-source.ps1',
-  'examples/water.inp',
+  'tools/portable-files.txt',
   'src/calculation_budget.hpp', 'src/cli.cpp', 'src/command.cpp', 'src/command.hpp', 'src/dos_parser.cpp',
   'src/dos_parser.hpp', 'src/dos_report.cpp', 'src/dos_report.hpp', 'src/elements.hpp', 'src/equilibrium.cpp',
   'src/fixed_charge_check.hpp', 'src/grid_view.hpp', 'src/gui.cpp', 'src/hp.cpp', 'src/material.cpp', 'src/material.hpp',
@@ -34,13 +34,6 @@ $files = @(
   'tests/dos_example8_cantera.py',
   'tests/nasa_sf_cantera.py',
   'tests/nasa_example_gases_cantera.py',
-  'docs/research/dos-input-density.md',
-  'docs/research/dos-n-series.md',
-  'docs/research/dos-alpha-series.md',
-  'docs/research/dos-component-energy-series.md',
-  'docs/research/dos-astra-thermo.md',
-  'docs/research/dos-incomp.md',
-  'docs/research/exact-trace-balance.md',
   'src/nozzle.hpp', 'src/nozzle.cpp', 'src/shock.hpp', 'src/shock.cpp',
   'src/nozzle_throat.hpp', 'src/nozzle_throat.cpp', 'tests/nozzle_throat_tests.cpp',
   'src/nozzle_area.hpp', 'src/nozzle_area.cpp', 'tests/nozzle_area_tests.cpp',
@@ -76,11 +69,8 @@ $files = @(
   'tests/nasa_noble_cantera.py', 'tests/relaxation_tests.cpp', 'tests/ps_tests.cpp', 'tests/vs_tests.cpp', 'tests/segment_search_tests.cpp', 'tests/segment_execute_tests.cpp', 'tests/segment_report_tests.cpp', 'tests/segment_dos_tests.cpp', 'tests/series_tests.cpp', 'tests/test_sandbox.hpp',
   'tests/test_sandbox_tests.cpp', 'tests/transport_source_test.py', 'tests/transport_tests.inc',
   'tests/tx_grid_capture.hpp', 'tests/tx_grid_gui.inc',
-  'data/extract_nasa.py', 'data/extract_atomic_masses.py', 'data/atomic-mass-subset.inp', 'data/LICENSE-NASA.txt', 'data/NOTICE-NASA.txt', 'data/PROVENANCE.md',
-  'data/thermo-subset.inp', 'data/transport-extract.py', 'data/transport-subset.inp', 'data/transport-trans.inp',
-  'docs/user/data-and-models.md', 'docs/user/dos-input.md', 'docs/user/guide.md',
-  'docs/user/species-catalog.md', 'docs/user/user-enthalpies.md', 'docs/research/source-inventory.md', 'docs/research/nosol-carbon-model.md'
-)
+  'data/extract_nasa.py', 'data/extract_atomic_masses.py', 'data/transport-extract.py'
+) + @(Get-Content -LiteralPath (Join-Path $PSScriptRoot 'portable-files.txt'))
 
 $root = (Resolve-Path -LiteralPath (Split-Path -Parent $PSScriptRoot)).Path
 $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)

@@ -10,20 +10,22 @@ if ($LASTEXITCODE -ne 0) { throw "Build failed with exit code $LASTEXITCODE" }
 New-Item -ItemType Directory -Path $stage | Out-Null
 try {
 Copy-Item -LiteralPath (Join-Path $build 'portable/Release/ethermo.exe'), (Join-Path $build 'portable/Release/ethermo_gui.exe') -Destination $stage
-New-Item -ItemType Directory -Path (Join-Path $stage 'examples') | Out-Null
-Copy-Item -LiteralPath (Join-Path $root 'examples/water.inp') -Destination (Join-Path $stage 'examples')
-New-Item -ItemType Directory -Path (Join-Path $stage 'docs') | Out-Null
-Copy-Item -LiteralPath (Join-Path $root 'docs/user') -Destination (Join-Path $stage 'docs') -Recurse
-Copy-Item -LiteralPath (Join-Path $root 'docs/research') -Destination (Join-Path $stage 'docs') -Recurse
-New-Item -ItemType Directory -Path (Join-Path $stage 'data') | Out-Null
-# Keep data, source attribution and licenses available to readers of the
-# bundled documentation, without shipping developer-only extraction scripts.
-foreach ($name in @('atomic-mass-subset.inp', 'LICENSE-NASA.txt', 'NOTICE-NASA.txt',
-                    'PROVENANCE.md', 'thermo-subset.inp', 'transport-subset.inp',
-                    'transport-trans.inp')) {
-    Copy-Item -LiteralPath (Join-Path $root "data/$name") -Destination (Join-Path $stage 'data')
+# Both archives use the same list of examples, guides, data and notices.
+foreach ($relative in Get-Content -LiteralPath (Join-Path $PSScriptRoot 'portable-files.txt')) {
+    $source = $root
+    foreach ($part in $relative.Split('/')) {
+        $source = Join-Path $source $part
+        $item = Get-Item -LiteralPath $source -Force
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "Linked package input: $relative"
+        }
+    }
+    if ($item.PSIsContainer) { throw "Expected a package file: $relative" }
+    $target = Join-Path $stage $relative
+    [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target)) | Out-Null
+    Copy-Item -LiteralPath $source -Destination $target
 }
-Copy-Item -LiteralPath (Join-Path $root 'data/LICENSE-NASA.txt'), (Join-Path $root 'data/NOTICE-NASA.txt') -Destination $stage
+Copy-Item -LiteralPath (Join-Path $stage 'data/LICENSE-NASA.txt'), (Join-Path $stage 'data/NOTICE-NASA.txt') -Destination $stage
 # Adapt copied instructions to the archive layout; the developer guides remain unchanged.
 $userDocs = Join-Path $stage 'docs/user'
 foreach ($name in @('guide.md', 'dos-input.md', 'species-catalog.md')) {
