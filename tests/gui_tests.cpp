@@ -310,7 +310,7 @@ int wmain(int argc,wchar_t** argv) {
   write_file(astra_report_path,"---- \x88\xE1\xE5\xAE\xA4\xAD\xEB\xA5 \xA4\xA0\xAD\xAD\xEB\xA5 ----\r\n<Noion> VAR=\x92\xA5\xE1\xE2, P=.1,T=3000,[H]=2,[O]=1;\r\nOLD-RESULT\r\n");
   const wchar_t* auto_encoding=L"\u0410\u0432\u0442\u043e";
   require(read_control(win,2211)==auto_encoding,"automatic DOS encoding must be selected by default");
-  auto load_fixture=[&](const std::filesystem::path& path,const wchar_t* mode=nullptr,bool valid=true,bool report=false) {
+  auto load_fixture=[&](const std::filesystem::path& path,const wchar_t* mode=nullptr,bool valid=true,bool report=false,bool after_eof=false) {
     if(mode) {
       HWND combo=GetDlgItem(win,2211);
       const auto item=SendMessageW(combo,CB_FINDSTRINGEXACT,static_cast<WPARAM>(-1),reinterpret_cast<LPARAM>(mode));
@@ -324,6 +324,8 @@ int wmain(int argc,wchar_t** argv) {
     require(edit && SendMessageW(edit,WM_SETTEXT,0,reinterpret_cast<LPARAM>(path.c_str())),"DOS open filename missing");
     GUI_POST(dlg,WM_COMMAND,IDOK,0);await_dialog_closed(dlg,"DOS input open dialog");
     if(valid) {
+      if(after_eof) await_control_text(win,2217,L"\u0417\u0430\u0434\u0430\u043d\u0438\u0435 \u0437\u0430\u0433\u0440\u0443\u0436\u0435\u043d\u043e. \u0414\u0430\u043d\u043d\u044b\u0435 \u043f\u043e\u0441\u043b\u0435 Ctrl+Z \u043f\u0440\u043e\u043f\u0443\u0449\u0435\u043d\u044b.");
+      else
       await_control_text(win,2217,report?L"\u0418\u0441\u0445\u043e\u0434\u043d\u044b\u0435 \u0434\u0430\u043d\u043d\u044b\u0435 \u0438\u0437\u0432\u043b\u0435\u0447\u0435\u043d\u044b \u0438\u0437 \u043e\u0442\u0447\u0451\u0442\u0430 ASTRA; \u043f\u0440\u043e\u0432\u0435\u0440\u044c\u0442\u0435 \u0434\u0438\u0440\u0435\u043a\u0442\u0438\u0432\u044b.":L"\u0417\u0430\u0434\u0430\u043d\u0438\u0435 \u0437\u0430\u0433\u0440\u0443\u0436\u0435\u043d\u043e");
       require(read_control(win,2210).find(L"\u0422\u0435\u0441\u0442")!=std::wstring::npos,"DOS input decoding failed");
       require(!IsWindowEnabled(GetDlgItem(win,2214)),"opening a new DOS file retained a savable result");
@@ -359,6 +361,19 @@ int wmain(int argc,wchar_t** argv) {
   load_fixture(cp866_path,L"UTF-8",false);
   require_retained_job();
   require(reported_encoding()=="cp866","failed DOS load replaced the previous input encoding");
+  const auto original_cp866=read_file(cp866_path);
+  write_file(cp866_path,original_cp866+"\x1a" "<Noion>P=.2,T=1500,[He]=1;");
+  load_fixture(cp866_path,auto_encoding,true,false,true);
+  require(read_control(win,2210).find(L"[He]")==std::wstring::npos,"DOS EOF tail reached the job editor");
+  set_control(win,2209,L"H2O");
+  require(reported_encoding()=="cp866" && read_control(win,2216).find(L"Ctrl+Z")!=std::wstring::npos,
+          "editing product selection lost file EOF provenance");
+  HWND eof_edit=GetDlgItem(win,2210);
+  SendMessageW(eof_edit,EM_SETSEL,static_cast<WPARAM>(-1),static_cast<LPARAM>(-1));
+  SendMessageW(eof_edit,EM_REPLACESEL,TRUE,reinterpret_cast<LPARAM>(L" "));
+  require(reported_encoding()=="utf8" && read_control(win,2216).find(L"Ctrl+Z")==std::wstring::npos,
+          "manually edited DOS text retained the old file EOF warning");
+  write_file(cp866_path,original_cp866);
   load_fixture(utf8_path,L"UTF-8");
   load_fixture(utf8_path,auto_encoding);
   require(reported_encoding()=="utf8","automatic DOS decoding lost UTF-8 provenance");

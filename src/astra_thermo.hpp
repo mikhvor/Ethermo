@@ -12,6 +12,8 @@ inline constexpr std::size_t max_astra_thermo_records = 128;
 // END supplements the base catalog. ENDEND selects the supplied catalog alone.
 enum class AstraRecordTerminator { endend, end };
 std::optional<AstraRecordTerminator> read_astra_terminator(std::string_view token, AstraRecordTerminator allowed);
+// Raw jobs stop at the end of the catalog marker's line. Standalone catalogs are strict.
+std::size_t astra_job_catalog_extent(std::string_view records, AstraRecordTerminator allowed);
 struct AstraThermoBlock {
     std::vector<Species> species;
     AstraRecordTerminator terminator;

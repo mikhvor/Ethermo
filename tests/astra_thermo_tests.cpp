@@ -122,6 +122,17 @@ int main(){try{
   const bool overlay = mode.first == "Incomp" && mode.second == "END";
   check(si.astra_overlay_database == overlay && si.astra_user_database == !overlay,
         "catalog origin must match the directive and terminator");
+  const auto source = prefix+"<InSI>P=.0980665"+body;
+  for(const auto& ending : {"\n", "\r", "\r\n"}) {
+   const auto second = parse_dos(source+" \t"+ending+"P=.2,T=1500,[He]=1;");
+   check(second.source == source && second.warnings.size() == si.warnings.size()+1 &&
+         second.astra_overlay_database == overlay && second.astra_user_species->size() == 1,
+         "job must stop at the catalog marker before a second input line");
+  }
+  const auto allowed = mode.first == "Incomp" ? AstraRecordTerminator::end : AstraRecordTerminator::endend;
+  rejects([&]{parse_astra_thermo_block(record+mode.second+"\nnotes",allowed);},"expected END");
+  rejects([&]{parse_dos(source+" notes\n");},"expected END");
+  rejects([&]{parse_dos(prefix+">P=.1,T=1000,[He]=1;He,300,bad,40,5,0,0,0,0,0,0;\n"+mode.second+"\nnotes");},"numeric");
   const auto te=parse_dos(prefix+"<InTE>P=1"+body);
   const auto last_si=parse_dos(prefix+"<InTE<InSI>P=.0980665"+body);
   const auto last_te=parse_dos(prefix+"<InSI<InTE>P=1"+body);

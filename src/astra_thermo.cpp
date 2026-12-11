@@ -158,6 +158,22 @@ std::optional<AstraRecordTerminator> read_astra_terminator(std::string_view toke
     if (word == "END" && allowed == AstraRecordTerminator::end) return AstraRecordTerminator::end;
     return std::nullopt;
 }
+std::size_t astra_job_catalog_extent(std::string_view records, AstraRecordTerminator allowed) {
+    std::size_t start = 0;
+    while ((start = records.find_first_not_of(" \t\r\n",start)) != records.npos) {
+        const auto end = records.find_first_of(" \t\r\n,;",start);
+        if (read_astra_terminator(records.substr(start,end-start),allowed)) {
+            const auto next = records.find_first_not_of(" \t",end);
+            if (next != records.npos && (records[next] == '\r' || records[next] == '\n') &&
+                records.find_first_not_of(" \t\r\n",next) != records.npos) return end;
+            break;
+        }
+        const auto semi = records.find(';',start);
+        if (semi == records.npos) break;
+        start = semi+1;
+    }
+    return records.size();
+}
 AstraThermoBlock parse_astra_thermo_block(const std::string& records, AstraRecordTerminator allowed) {
     if(records.size()>1024*1024)throw std::runtime_error("Inbibl: data exceeds 1 MiB");
     if(allowed!=AstraRecordTerminator::end && allowed!=AstraRecordTerminator::endend)

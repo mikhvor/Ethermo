@@ -2340,8 +2340,16 @@ int main() {
         check(formula_atoms("CH3CH3")[0] == 2 && formula_atoms("CH3CH3")[1] == 6, "representable repeated ethane");
         check(formula_atoms("C1e-300")[0] == 1e-300, "single small representable coefficient");
 
+        const std::string first_job = "<Noion>P=.1,T=1000,[He]=1;";
+        const auto first_only = parse_dos(first_job);
+        const auto with_tail = parse_dos(first_job + "\r\nP=.2,T=3000,[He]=1;");
+        check(with_tail.source == first_job && with_tail.warnings.size() == first_only.warnings.size()+1,
+              "extra ordinary DOS job must be omitted from the executed source and reported");
+        check(parse_dos(first_job+"\r\n ").source == first_job+"\r\n " &&
+              parse_dos(first_job+"\r\n ").warnings == first_only.warnings, "only padding after DOS job");
+
         for (const auto& bad : std::vector<std::string>{
-            "<Noion>P=.1,T=3000,[H]=2,[O]=1", "<Noion>P=.1,T=3000,[H]=2,[O]=1; garbage",
+            "<Noion>P=.1,T=3000,[H]=2,[O]=1", "<Noion>P=.1,I=1000,[He]=1; garbage",
             "<Noion<Step>P=.1,T=1000,0,1200,[H]=2,[O]=1;",
             "<Noion<Step>P=.1,T=1000,1,1256,[H]=2,[O]=1;",
             "<Noion>P=.1,T=3000,(1e-300%H2),(1e300%O2);",

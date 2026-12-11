@@ -67,6 +67,7 @@ std::optional<ethermo::CommandOutput> advanced_output;
 std::string fuel_text, fuel_json, state_text, state_json;
 std::string loaded_dos_encoding="utf8";
 bool loaded_dos_report=false;
+bool loaded_dos_ignored_after_eof=false;
 HFONT dos_font=nullptr;
 std::vector<HWND> advanced_controls, fuel_controls, state_controls;
 int active_page=0;
@@ -526,6 +527,7 @@ void calculate_state(HWND window) {
         if(auto_range && ((!opts.shock_temperature_auto && !opts.uv_temperature_auto) || !opts.candidates.empty()))
             throw std::runtime_error("Автодиапазон требует задания Shock с WS либо V,U и пустого списка продуктов");
         if(dos && loaded_dos_report) job.warnings.push_back("Input extracted from ASTRA report; its previous calculated results were not imported.");
+        if(dos && loaded_dos_ignored_after_eof) job.warnings.emplace_back(ethermo::dos_eof_tail_warning);
         const std::string encoding=loaded_dos_encoding;
         auto work=std::make_shared<StateWork>(); work->generation=state_generation;
         if(!SetTimer(window,state_timer_id,50,nullptr)) throw std::runtime_error("Не удалось запустить таймер расчёта");
@@ -651,7 +653,10 @@ void open_dos_file(HWND window, const wchar_t* path, DosOpenSource source) {
         invalidate_simple(window,false);
         loaded_dos_encoding = decoded.encoding;
         loaded_dos_report = decoded.from_report;
-        SetDlgItemTextW(window,state_status_id,decoded.from_report?L"Исходные данные извлечены из отчёта ASTRA; проверьте директивы.":L"Задание загружено");
+        loaded_dos_ignored_after_eof = decoded.ignored_after_eof;
+        const wchar_t* status=decoded.from_report?L"Исходные данные извлечены из отчёта ASTRA; проверьте директивы.":L"Задание загружено";
+        if(decoded.ignored_after_eof) status=L"Задание загружено. Данные после Ctrl+Z пропущены.";
+        SetDlgItemTextW(window,state_status_id,status);
     } catch (const std::exception& e) {
         dos_open_status(window,wide(std::string("Ошибка: ")+e.what()).c_str());
     }
@@ -882,7 +887,12 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lpar
         if(state_work && HIWORD(wparam)==BN_CLICKED && (LOWORD(wparam)==state_calculate_id || LOWORD(wparam)==fuel_calculate_id || LOWORD(wparam)==calculate_id || LOWORD(wparam)==catalog_id || LOWORD(wparam)==materials_id)) return 0;
         if(HIWORD(wparam)==EN_CHANGE && LOWORD(wparam)>=fuel_formula_id && LOWORD(wparam)<=fuel_candidates_id) {invalidate_simple(window,true);return 0;}
         if(HIWORD(wparam)==EN_CHANGE && LOWORD(wparam)>=state_formula_id && LOWORD(wparam)<=state_job_id) {
-            if(LOWORD(wparam)==state_job_id){loaded_dos_encoding="utf8";loaded_dos_report=false;}invalidate_simple(window,false);return 0;
+            if(LOWORD(wparam)==state_job_id) {
+                loaded_dos_encoding="utf8";
+                loaded_dos_report=false;
+                loaded_dos_ignored_after_eof=false;
+            }
+            invalidate_simple(window,false);return 0;
         }
         if(LOWORD(wparam)==state_pair_id && HIWORD(wparam)==CBN_SELCHANGE) {const auto pair=SendDlgItemMessageW(window,state_pair_id,CB_GETCURSEL,0,0);SetDlgItemTextW(window,state_pressure_label_id,(pair==2||pair==3||pair==5)?L"V, м³/кг":L"P, МПа");SetDlgItemTextW(window,state_value_label_id,pair==1?L"I, кДж/кг":pair==3?L"U, кДж/кг":(pair==4||pair==5)?L"S, кДж/(кг K)":L"T, K");update_state_mode(window);invalidate_simple(window,false);return 0;}
         if(LOWORD(wparam)==state_ions_id && HIWORD(wparam)==BN_CLICKED) {invalidate_simple(window,false);return 0;}

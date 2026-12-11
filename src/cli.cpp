@@ -38,6 +38,7 @@ static int run_dos(const std::vector<std::string>& args) {
     options.uv_temperature_auto=job.uv && !job.shock && !tmin && options.candidates.empty();
     if (options.candidates.empty()) ethermo::apply_local_astra_catalog(job, ethermo::local_astra_catalog_path());
     if(decoded.from_report) job.warnings.push_back("Input extracted from ASTRA report; its previous calculated results were not imported.");
+    if(decoded.ignored_after_eof) job.warnings.emplace_back(ethermo::dos_eof_tail_warning);
     auto result=ethermo::execute_dos(job,options,ethermo::nasa_species()); result.encoding=decoded.encoding;
     std::cout << (output?ethermo::dos_report(result):ethermo::dos_json(result)) << '\n'; return result.status=="complete"?0:3;
 }

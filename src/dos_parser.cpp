@@ -10,6 +10,7 @@
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 
 namespace ethermo {
@@ -422,8 +423,8 @@ bool dos_species_compatible(const ElementVector& species_atoms, const ElementVec
     return true;
 }
 
-bool supports_astra_thermo_state(const DosJob& job) {
-    return !job.ionized && !job.hp && !job.tv && !job.uv && !job.ps && !job.vs &&
+bool ordinary_dos_pt(const DosJob& job) {
+    return !job.hp && !job.tv && !job.uv && !job.ps && !job.vs &&
            !job.shock && !job.no_sol && !job.frozen_nozzle && !job.freeze_temperature_K &&
            !job.shock_final_pressure_MPa && !job.shock_velocity_m_s &&
            job.nozzle_exit_pressures_MPa.empty() && job.nozzle_conditions_MPa.empty() &&
@@ -432,6 +433,10 @@ bool supports_astra_thermo_state(const DosJob& job) {
            !job.energy_series_override &&
            job.exclusions.empty() && job.fixed_species.empty() && job.mixtures.empty() &&
            !job.fuel && !job.oxidizer && job.fuel_points.empty();
+}
+
+bool supports_astra_thermo_state(const DosJob& job) {
+    return !job.ionized && ordinary_dos_pt(job);
 }
 
 bool supports_dos_composition_pt_grid(const DosJob& job) {
@@ -733,7 +738,8 @@ DosJob Parser::parse() {
         }
         if(take(';'))break; expect(',');
     }
-    if(!done())fail("trailing text after semicolon");
+    const auto source_end = pos;
+    const bool has_tail = !done();
     const bool pt=keys.count("P")&&keys.count("T"), pi=keys.count("P")&&keys.count("I"), vt=keys.count("V")&&keys.count("T"), vu=keys.count("V")&&keys.count("U"), ps=keys.count("P")&&keys.count("S"), vs=keys.count("V")&&keys.count("S");
     if(j.shock) {
         if(state.size()!=3 || !keys.count("P") || !keys.count("I") || !keys.count("V") || (bool(shock_pressure)==bool(shock_velocity)) || !nozzle_conditions.empty())
@@ -1002,6 +1008,13 @@ DosJob Parser::parse() {
         for(size_t i=0;i<element_count;i++) { double scaled=raw[i]/m; j.elements[i]=scaled*1000; if(raw[i]>0 && (scaled==0||j.elements[i]==0||!std::isfinite(j.elements[i])))fail("normalized element amount cannot be represented"); }
     }
     for(double n:j.elements)if(!std::isfinite(n))fail("composition overflow");
+    if (has_tail) {
+        if (syntax != DosFormulaSyntax::astra || !ordinary_dos_pt(j)) fail("trailing text after semicolon");
+        const auto control = s.find_first_of(std::string_view("\0\x1a", 2), source_end);
+        if (control != s.npos) fail("unexpected control byte after semicolon");
+        j.source.resize(source_end);
+        j.warnings.push_back("Обработана первая задача. Текст после первой точки с запятой пропущен.");
+    }
     return j;
 }
 }
@@ -1069,12 +1082,16 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax) {
     auto job=Parser(head,syntax).parse();
     if(!supports_astra_thermo_state(job))
         throw std::runtime_error("Inbibl/Incomp: only neutral P,T states without DEL/FIX are supported");
-    auto block = parse_astra_thermo_block(text.substr(semi+1),*header.terminator);
+    const auto records = std::string_view(text).substr(semi+1);
+    const auto extent = astra_job_catalog_extent(records,*header.terminator);
+    auto block = parse_astra_thermo_block(text.substr(semi+1,extent),*header.terminator);
     const bool overlay = block.terminator == AstraRecordTerminator::end;
     auto& data = block.species;
     if (job.values.empty() && job.composition_points.empty()) (void)select_astra_records(data, job.temperature_K, overlay, {}, &job.elements);
     else if (overlay) validate_astra_overlay(data);
-    job.source=text;job.astra_user_species=std::make_shared<const std::vector<Species>>(std::move(data));job.astra_user_database=!overlay;job.astra_overlay_database=overlay;
+    job.source=text.substr(0,semi+1+extent);
+    job.astra_user_species=std::make_shared<const std::vector<Species>>(std::move(data));job.astra_user_database=!overlay;job.astra_overlay_database=overlay;
+    if(extent < records.size()) job.warnings.push_back("Строки после конца каталога пропущены.");
     if(overlay)job.warnings.push_back("Incomp: пользовательские термоданные не проверены; замена ограничена указанным интервалом; эквивалентность ASTRA не гарантирована.");
     else job.warnings.push_back("Inbibl: пользовательские термоданные не проверены; использован только заданный каталог; эквивалентность ASTRA не гарантирована.");
     return job;

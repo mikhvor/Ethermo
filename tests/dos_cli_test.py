@@ -58,6 +58,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
             assert decoded["input"]["encoding"] == encoding
             assert decoded["input"]["source_text"] == source
             assert decoded["points"] == baseline["points"]
+            assert not any("Ctrl+Z" in w for w in decoded["warnings"])
 
     # Explicit CP866 has a literal meaning even when every byte is valid UTF-8.
     payload = water_text.encode("utf8")
@@ -75,11 +76,54 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     decoded = parsed(invoke(path), 0)
     assert decoded["input"]["encoding"] == "cp866" and decoded["input"]["source_text"] == glyph_job
 
-    for suffix, error in ((b"\x1aextra", b"Ctrl+Z"), (b"\x1a\x1a", b"Ctrl+Z"), (b"\0extra", b"NUL")):
-        path.write_bytes(water_text.encode("cp866") + suffix)
-        for mode in (*auto_modes, ("--dos-encoding", "utf8"), ("--dos-encoding", "cp866")):
-            invalid = invoke(path, *mode)
-            assert invalid.returncode == 2 and not invalid.stdout and error in invalid.stderr
+    # DOS reads the complete ordinary job before Ctrl+Z. Its physical trailer
+    # may have another encoding, another job or arbitrary bytes.
+    for encoding, prefix in (("cp866", b""), ("utf8", b""), ("utf8", bom)):
+        for trailer in (b"<Noion>P=.2,T=1500,[He]=1;", b"\x1a", b"\0\xff\xfe\xff"):
+            path.write_bytes(prefix + water_text.encode(encoding) + b"\x1a" + trailer)
+            for mode in (*auto_modes, ("--dos-encoding", encoding)):
+                result = parsed(invoke(path, *mode), 0)
+                assert result["input"]["encoding"] == encoding
+                assert result["input"]["source_text"] == water_text
+                assert result["points"] == baseline["points"]
+                assert any("Ctrl+Z" in w for w in result["warnings"])
+            report = invoke(path, "--dos-output")
+            assert report.returncode == 0 and b"Ctrl+Z" in report.stdout
+
+    head = water_text.encode("cp866") + b"\x1a"
+    path.write_bytes(head + bytes(1024 * 1024 - len(head)))
+    assert parsed(invoke(path), 0)["points"] == baseline["points"]
+    helium = b"P=.1,T=3000,[He]=1;"
+    path.write_bytes(helium)
+    helium_control = parsed(invoke(path), 0)
+    path.write_bytes(helium + b"\x1aP=.2,T=1000,[He]=2;")
+    helium_eof = parsed(invoke(path), 0)
+    assert helium_eof["points"] == helium_control["points"] and any("Ctrl+Z" in w for w in helium_eof["warnings"])
+    # Text-format compatibility applies to jobs; a report with a misplaced
+    # marker must still fail through both the automatic and strict readers.
+    path.write_bytes(("Исходные данные\n" + water_text).encode("cp866") + b"\x1aextra")
+    for mode in ((), ("--dos-report-input",)):
+        invalid = invoke(path, *mode)
+        assert invalid.returncode == 2 and not invalid.stdout
+    for payload in (
+        b"<Noion>P=.1,T=1000,[He]=1\x1a;",
+        b"<Noion>P=.1,T=1000,\x1a[He]=1;",
+        b"\x1a<Noion>P=.1,T=1000,[He]=1;",
+        b"<Noion<Incomp>P=.1,T=1000,[He]=1;\x1a\nHe,300,2000,40,5,0,0,0,0,0,0;\nEND",
+        b"<Noion<Incomp>P=.1,T=1000,[He]=1;\nHe,300,2000,40,5,0,0,0,0,0,0;\nEND\x1aextra",
+        b"<Noion>V=1,T=1000,[He]=1;\x1aextra",
+        b"<Noion>P=.1,T=1000,[He]=1;\x1a" + bytes(1024 * 1024),
+    ):
+        path.write_bytes(payload)
+        invalid = invoke(path)
+        assert invalid.returncode == 2 and not invalid.stdout and invalid.stderr, payload[:50]
+    path.write_bytes(bom + b"<Noion>VAR=\xf0, P=.1,T=1000,[He]=1;\x1aextra")
+    invalid = invoke(path)
+    assert invalid.returncode == 2 and not invalid.stdout and b"UTF-8" in invalid.stderr
+    path.write_bytes(water_text.encode("cp866") + b"\0extra")
+    for mode in (*auto_modes, ("--dos-encoding", "utf8"), ("--dos-encoding", "cp866")):
+        invalid = invoke(path, *mode)
+        assert invalid.returncode == 2 and not invalid.stdout and b"NUL" in invalid.stderr
     for invalid_bytes, error in (
         (b"", b"empty"),
         (bom + b"\x1a", b"empty"),
@@ -266,10 +310,19 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     restricted = incomp_with_marker(gap_conditions, gapped, 'ENDEND')
     assert [p['status'] for p in restricted['points']] == ['ok', 'error', 'skipped']
     assert all('result' not in p for p in restricted['points'][1:])
-    for invalid in ('', 'EN', 'ENDE', 'ENDEN', 'ENDENDEND', 'END!', 'ENDENDextra',
-                    'END END', 'END\nENDEND', 'ENDEND\nEND', 'END\n'+rows[0]):
+    invalid_markers = ('', 'EN', 'ENDE', 'ENDEN', 'ENDENDEND', 'END!', 'ENDENDextra', 'END END')
+    for invalid in invalid_markers:
         bad = job(raw_prefix+invalid)
         assert bad.returncode == 2 and not bad.stdout, (invalid, bad.stderr)
+    trailing = ('END\nENDEND', 'ENDEND\nEND', 'END\n'+rows[0], 'END\n'+rows[0]+'\nEND')
+    for suffix in (*trailing, 'END\nКомментарии', 'END\nP=.1,T=2000,[He]=1;'):
+        path.write_bytes((raw_prefix+suffix).encode('cp866'))
+        accepted = parsed(invoke(path), 3)
+        source = raw_prefix+suffix.split('\n')[0]
+        control = parsed(job(source), 3)
+        assert accepted['input']['source_text'] == source and accepted['points'] == control['points']
+        assert len(accepted['warnings']) == len(control['warnings'])+1
+    for invalid in (*invalid_markers, *trailing):
         echo = catalog_echo(directives, conditions, rows, invalid.replace('\n', '\r\n'), result_tail)
         path.write_bytes(echo.encode('cp866'))
         bad = invoke(path, '--dos-report-input')
@@ -328,6 +381,30 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     named_ordinary = '<Noion>VAR=INCOMP Исходные данные,P=.1,T=1000,[He]=1;'
     named = parsed(job(box_top+'\n'+named_ordinary+'\n'+box_bottom+'\n'+result_tail, '--dos-report-input'), 0)
     assert named['points'] == parsed(job(named_ordinary), 0)['points']
+
+    # Original DOS prints the whole input line, while processing its first job only.
+    for ordinary in ('<Noion>P=.1,T=1000,(100%H2O);', 'P=.1,T=3000,[He]=1;'):
+        expected = parsed(job(ordinary), 0)
+        next_job = '<Noion>P=.2,T=1500,[Ar]=1;'
+        warning = 'после первой точки с запятой'
+        for codec in ('cp866', 'utf8'):
+            for suffix in (' примечание; ещё текст', next_job, '\r\n'+next_job, '   '):
+                path.write_bytes((ordinary+suffix).encode(codec))
+                raw = parsed(invoke(path), 0)
+                assert raw['points'] == expected['points']
+                assert raw['input']['source_text'] == (ordinary if suffix.strip() else ordinary+suffix)
+                assert sum(warning in w for w in raw['warnings']) == bool(suffix.strip())
+                # DOS did not echo subsequent physical lines into the report frame.
+                echoed = ordinary+suffix.split('\r\n')[0]
+                report = '\r\n'.join((box_top, echoed, box_bottom, result_tail))
+                path.write_bytes(report.encode(codec))
+                restored = parsed(invoke(path, '--dos-report-input'), 0)
+                assert restored == parsed(invoke(path), 0)
+                assert restored['points'] == expected['points']
+                assert restored['input']['source_text'] == ordinary
+                assert sum(warning in w for w in restored['warnings']) == bool(echoed[len(ordinary):].strip())
+        assert job(ordinary.replace('T=', 'T=?')+next_job).returncode == 2
+        assert job('\n'.join((box_top, ordinary+' текст;', result_tail)), '--dos-report-input').returncode == 2
 
     # The original DOS program evaluated the same Be state with a wrapped row,
     # two records on one physical line, and ENDEND on the last record line.
@@ -2251,7 +2328,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
 
     invalid = [
         "<Noion>P=.1,T=3000,[H]=2,[O]=1",
-        "<Noion>P=.1,T=3000,[H]=2,[O]=1;extra",
+        "<Noion>V=1,T=1000,[He]=1;extra",
         "<Noion>P=.1,T=3000,(1e-300%H2),(1e300%O2);",
         "<Noion>P=.1,T=300,(100%C1e300C1);",
         "<Noion>P=.1,T=300,(100%C1C1e300);",

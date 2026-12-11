@@ -118,7 +118,9 @@ struct DosDecodedText {
     std::string text;
     std::string encoding; // Resolved file encoding: utf8 or cp866.
     bool from_report = false;
+    bool ignored_after_eof = false;
 };
+inline constexpr char dos_eof_tail_warning[] = "После DOS-маркера конца файла Ctrl+Z остались данные. Для расчёта прочитано задание до этого маркера.";
 // Path for filesystem access, including the Win32 extended namespace when required.
 std::filesystem::path dos_io_path(const std::filesystem::path& path);
 // Decodes either a DOS input or the source block of a recognized ASTRA report.

@@ -105,14 +105,29 @@ std::string extract_dos_report_input(const std::string& decoded) {
     if(end-line_end>1024*1024) throw std::runtime_error("Extracted DOS input exceeds 1 MiB");
     auto input = decoded.substr(line_end+1,end-line_end);
     const auto terminator = dos_record_terminator(input);
+    const auto header = trim_report_line(report.substr(first,line_end-first));
     if (!terminator) {
-        if (decoded.find(';',end+1) != std::string::npos)
+        auto echo_end = end + 1;
+        const auto row_end = report.find('\n',echo_end);
+        if (report_top_border(header,title) && row_end != report.npos) {
+            const auto tail = report.substr(echo_end,row_end-echo_end);
+            const auto last = tail.find_last_not_of(" \t\r");
+            if (last != tail.npos) {
+                // ASTRA echoes the entire physical row even after the job ends.
+                const auto bottom = report.find_first_not_of(" \t\r\n",row_end+1);
+                if (bottom == report.npos || !report_bottom_border(trim_report_line(
+                        report.substr(bottom,report.find('\n',bottom)-bottom))))
+                    throw std::runtime_error("ASTRA report input frame has no closing border after the final input row");
+                input.append(tail.substr(0,last+1));
+                echo_end = row_end;
+            }
+        }
+        if (report.find(';',echo_end) != report.npos)
             throw std::runtime_error("ASTRA report contains an additional semicolon; multiple inputs are not supported");
-        validate_report_padding(report,end+1);
+        validate_report_padding(report,echo_end);
         return input;
     }
 
-    const auto header = trim_report_line(report.substr(first,line_end-first));
     std::size_t records_start = end+1;
     if (header != title) {
         const auto border = report.find_first_not_of(" \t\r\n",records_start);
@@ -144,7 +159,10 @@ std::string extract_dos_report_input(const std::string& decoded) {
             throw std::runtime_error("Inbibl/Incomp: duplicate report terminator");
     }
     validate_report_padding(report,marker+token.size());
-    input.append(decoded,records_start,marker+token.size()-records_start);
+    const auto records = report.substr(records_start,marker+token.size()-records_start);
+    if (astra_job_catalog_extent(records,*terminator) != records.size())
+        throw std::runtime_error("Inbibl/Incomp: additional data after echoed catalog terminator");
+    input.append(records);
     (void)parse_dos(input);
     return input;
 }
@@ -341,6 +359,15 @@ DosDecodedText decode_dos_report_file(const std::string& bytes, const std::strin
 }
 
 DosDecodedText decode_dos_document(const std::string& bytes, const std::string& encoding) {
+    if (bytes.size() > 1024 * 1024) throw std::runtime_error("DOS input exceeds 1 MiB");
+    const auto eof = bytes.find('\x1a');
+    if (eof != bytes.npos && eof + 1 < bytes.size()) {
+        auto prefix = decode_dos_file(bytes.substr(0, eof), encoding);
+        if (dos_record_terminator(prefix.text) || !ordinary_dos_pt(parse_dos(prefix.text)))
+            throw std::runtime_error("Data after DOS Ctrl+Z requires a complete ordinary P,T job");
+        prefix.ignored_after_eof = true;
+        return prefix;
+    }
     // Both the CP866 and UTF-8 report headings begin with a non-ASCII byte.
     // Plain DOS jobs keep their strict source checks, including NUL rejection.
     const auto first = bytes.find_first_not_of(" \t\r\n");

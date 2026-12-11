@@ -95,6 +95,7 @@ struct DosJob {
     std::optional<ElementVector> mixed_element_moles; // Raw bracketed quantities in a mixed input.
     std::optional<double> mixed_input_mass_kg;
 };
+bool ordinary_dos_pt(const DosJob&);
 bool supports_astra_thermo_state(const DosJob&);
 bool dos_species_compatible(const ElementVector& species_atoms, const ElementVector& input_elements);
 bool supports_dos_composition_pt_grid(const DosJob&);
