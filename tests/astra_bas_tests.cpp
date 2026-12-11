@@ -1,6 +1,7 @@
 #include "astra_bas.hpp"
 #include "astra_thermo.hpp"
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <iostream>
@@ -176,7 +177,7 @@ void check_air_carbon_catalog(std::string data) {
               "N2 did not select the first interval on its shared boundary");
     }
 
-    // Unknown cross-inventory compounds must never be requested by combining elements.
+    // Cross-inventory compounds must never be requested by combining elements.
     record(data,2002,206070000,1010000); // CN
     record(data,2003,206010000,1010000); // CH
     record(data,2004,207010000,1010000); // NH
@@ -204,7 +205,7 @@ void check_air_carbon_catalog(std::string data) {
               once[i].intervals[0].coefficients==mixed[i].intervals[0].coefficients,
               "repeated inventories changed source order or properties");
 
-    for (const auto& invalid : {inputs({"C","N"}),inputs({"C","H"}),inputs({"N","H"})})
+    for (const auto& invalid : {inputs({"C","H"}),inputs({"N","H"})})
         rejects([&]{read_astra_bas_gas_mixtures(data,{water,invalid});},"unsupported input composition");
     rejects([&]{read_astra_bas_gas_mixtures(data,{});},"empty");
     rejects([&]{read_astra_bas_gas_mixtures(data,{nitrogen,{}});},"empty");
@@ -229,6 +230,75 @@ void check_air_carbon_catalog(std::string data) {
     rejects([&]{read_astra_bas_gas_mixtures(bad,compositions);},"discontinuous");
     bad=data; set_word(bad,1025,4,0x7f800000);
     rejects([&]{read_astra_bas_gas_mixtures(bad,compositions);},"numeric field");
+
+    // Full neutral C/N/O closure includes ordered names CN2 and N2C separately.
+    record(data,2002,206070000,1010000,300,1800); // CN, first interval
+    record(data,2010,206070000,1010000,1800,6000);
+    record(data,2011,206070000,1020000); // CN2
+    record(data,2012,206070000,2010000); // C2N, first covering fit
+    record(data,2013,206070000,2010000); // C2N, same bounds, different fit
+    record(data,2014,206070000,2020000,300,1800); // C2N2
+    record(data,2015,206070000,2020000,1800,6000);
+    record(data,2016,207060800,1010100); // NCO
+    record(data,2017,207060000,2010000,300,1800); // N2C
+    record(data,2018,207060000,2010000,1800,6000);
+    for (unsigned index : {2012U,2013U}) {
+        for (unsigned field=4;field<=8;++field) set_word(data,index,field,0);
+    }
+    set_word(data,2013,3,0x41000000); // Synthetic second fit Cp=8 cal/(mol K), first Cp=5.
+    const auto cno=inputs({"C","N","O"});
+    const auto complete=read_astra_bas_gases(data,cno);
+    const auto groups=select_astra_records(complete,1000,false);
+    check(complete.size()==47 && groups.size()==27,"C/N/O gas closure incomplete or merged distinct identities");
+    check(read_astra_bas_gases(data,inputs({"C","N","O","He","Ar"})).size()==49,
+          "C/N/O with inert gases lost source rows");
+    const auto& cn2=find_species(complete,"CN2");
+    const auto& n2c=find_species(complete,"N2C");
+    check(cn2.atoms==n2c.atoms && cn2.name!=n2c.name && cn2.atoms[*element_index("C")]==1 &&
+          cn2.atoms[*element_index("N")]==2,"CN2/N2C name or atom identity changed");
+    const auto& nco=find_species(complete,"NCO");
+    check(nco.atoms[*element_index("N")]==1 && nco.atoms[*element_index("C")]==1 &&
+          nco.atoms[*element_index("O")]==1,"NCO three-element code decoded incorrectly");
+    const auto check_c2n = [](const std::vector<Species>& catalog, double cp_cal) {
+        std::vector<Species> rows;
+        for (const auto& row : catalog) if (row.name=="C2N") rows.push_back(row);
+        check(rows.size()==2,"C2N overlap metadata lost a source row");
+        for (double temperature : {300.,1000.,3000.,6000.}) {
+            const auto selected=select_astra_records(rows,temperature,false);
+            check(selected.size()==1 && selected[0].rows==std::vector<std::size_t>{0,1} &&
+                  selected[0].active_row==std::optional<std::size_t>{0},"C2N must use the first covering row");
+            const auto properties=nasa_properties(rows[*selected[0].active_row],temperature);
+            check(std::abs(properties.cp_J_mol_K-cp_cal*4.184)<1e-10 &&
+                  std::abs(properties.h_J_mol-(cp_cal*temperature-2000)*4.184)<1e-8,
+                  "C2N properties do not match the first source fit");
+        }
+    };
+    check_c2n(complete,5);
+    auto swapped=data;
+    for (unsigned field=0;field<20;++field) {
+        const auto first=(2012/44)*3520+(2012%44)*4+field*176;
+        const auto second=(2013/44)*3520+(2013%44)*4+field*176;
+        for (unsigned byte=0;byte<4;++byte) std::swap(swapped[first+byte],swapped[second+byte]);
+    }
+    check_c2n(read_astra_bas_gases(swapped,cno),8);
+    for (unsigned index : {2012U,2013U}) {
+        bad=data;set_word(bad,index,2,0x7fc00000);
+        rejects([&]{read_astra_bas_gases(bad,cno);},"numeric field");
+        bad=data;set_word(bad,index,18,0);
+        rejects([&]{read_astra_bas_gases(bad,cno);},"missing gas intervals for C2N");
+        for (bool lower : {false,true}) {
+            bad=data;record(bad,index,206070000,2010000,lower ? 301.f : 300.f,lower ? 6000.f : 5999.f);
+            rejects([&]{read_astra_bas_gases(bad,cno);},"discontinuous");
+        }
+    }
+    bad=data;record(bad,5278,206070000,2010000);
+    rejects([&]{read_astra_bas_gases(bad,cno);},"duplicate");
+    bad=data;record(bad,2013,206070000,2010000,6000,7000);
+    rejects([&]{read_astra_bas_gases(bad,cno);},"discontinuous");
+    bad=data;record(bad,2018,207060000,2010000,300,1800);
+    rejects([&]{read_astra_bas_gases(bad,cno);},"discontinuous");
+    bad=data;record(bad,5278,206070000,3030000);
+    rejects([&]{read_astra_bas_gases(bad,cno);},"unrecognized neutral");
 }
 }
 

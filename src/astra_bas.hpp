@@ -5,6 +5,7 @@
 
 namespace ethermo {
 // Read the verified neutral gas records for the requested elements from the ASTRA.4/pc layout.
+// Overlapping C2N fits retain source order for first-covering-row selection.
 std::vector<Species> read_astra_bas_gases(std::string_view bytes, const ElementVector& inventory);
 // A row must match at least one complete inventory. Elements from different
 // compositions never create additional candidate compounds.

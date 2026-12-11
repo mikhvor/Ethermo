@@ -218,6 +218,24 @@ static ElementVector parse_formula(const std::string& f,DosFormulaSyntax syntax)
 ElementVector formula_atoms(const std::string& f) {return parse_formula(f,DosFormulaSyntax::conventional);}
 ElementVector astra_formula_atoms(const std::string& f) {return parse_formula(f,DosFormulaSyntax::astra);}
 
+std::string astra_formula_from_conventional(const std::string& formula) {
+    const auto atoms=formula_atoms(formula);
+    try {
+        if (astra_formula_atoms(formula)==atoms) return formula;
+    } catch (const std::runtime_error&) {
+        // A valid conventional formula may require explicit coefficients in ASTRA.
+    }
+    std::ostringstream text;
+    text.imbue(std::locale::classic());
+    text<<std::setprecision(std::numeric_limits<double>::max_digits10);
+    for (std::size_t i=0; i<atoms.size(); ++i)
+        if (atoms[i]>0) text<<element_symbols[i]<<atoms[i];
+    auto encoded=text.str();
+    if (astra_formula_atoms(encoded)!=atoms)
+        throw std::runtime_error("Cannot represent conventional formula in ASTRA syntax");
+    return encoded;
+}
+
 DosFuelPoint calculate_dos_fuel_point(const DosFuelComponent& fuel,const DosFuelComponent& oxidizer,double alpha) {
     const auto fail=[](const char* message) -> void { throw std::runtime_error(message); };
     const auto ci=*element_index("C"),hi=*element_index("H"),oi=*element_index("O"),ni=*element_index("N"),ari=*element_index("Ar");

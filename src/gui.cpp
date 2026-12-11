@@ -524,15 +524,15 @@ void calculate_state(HWND window) {
         ethermo::DosDecodedText document;
         if(dos) document=current_dos_document(window);
         else {
-            const auto formula=trim(utf8(control_text(window,state_formula_id)));
-            ethermo::formula_atoms(formula);
+            const auto formula=ethermo::astra_formula_from_conventional(
+                trim(utf8(control_text(window,state_formula_id))));
             const auto p=field_number(window,state_pressure_id), value=field_number(window,state_value_id);
             const auto pair=SendDlgItemMessageW(window,state_pair_id,CB_GETCURSEL,0,0);
             std::ostringstream s; s.imbue(std::locale::classic()); s<<std::setprecision(17)<<(IsDlgButtonChecked(window,state_ions_id)==BST_CHECKED?"<Ion> ":"<Noion> ")<<((pair==2||pair==3||pair==5)?"V=":"P=")<<p<<',';
             s<<(pair==1?"I=":pair==3?"U=":(pair==4||pair==5)?"S=":"T=")<<value<<",(100%"<<formula<<");";
             document.text=s.str();
         }
-        auto job=ethermo::parse_dos(document.text,dos ? ethermo::DosFormulaSyntax::astra : ethermo::DosFormulaSyntax::conventional);
+        auto job=ethermo::parse_dos(document.text);
         const bool direct_temperature = !job.hp && !job.uv && !job.ps && !job.vs &&
                                !job.shock && job.nozzle_conditions_MPa.empty() && !job.nozzle_ratio_kind;
         ethermo::DosOptions opts; opts.candidates=candidates(window,state_candidates_id);

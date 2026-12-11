@@ -57,6 +57,40 @@ int main(){try{
         auto pt=water;pt.volume_m3.reset();pt.pressure_Pa=pure.pressure_Pa;
         const auto matched=solve(pt,data);
         for(const auto& a:pure.amounts)near(amount(matched,a.name.c_str()),a.moles,1e-8,"TV and PT trace compositions disagree");
+        auto both=diluted;both.element_moles[*element_index("Ar")]=2;both.candidates.push_back("Ar");
+        const auto with_inerts=solve(both,data);
+        for(const auto& a:pure.amounts)near(amount(with_inerts,a.name.c_str()),a.moles,1e-8,"TV He/Ar changed water equilibrium");
+        near(amount(with_inerts,"He"),3,1e-10,"TV He/Ar helium balance");
+        near(amount(with_inerts,"Ar"),2,1e-10,"TV He/Ar argon balance");
+        near(with_inerts.pressure_Pa-pure.pressure_Pa,5*gas_constant*temperature/volume,1e-9,"TV He/Ar partial pressures");
+        both.volume_m3.reset();both.pressure_Pa=with_inerts.pressure_Pa;
+        const auto inert_pt=solve(both,data);
+        for(const auto& a:with_inerts.amounts)near(amount(inert_pt,a.name.c_str()),a.moles,1e-8,"PT He/Ar changed recovered water state");
+        near(inert_pt.properties.ideal_gas_volume_m3,volume,1e-9,"PT He/Ar recovered water volume");
+        check(with_inerts.max_kkt_residual<=1e-8 && inert_pt.max_kkt_residual<=1e-8,"water He/Ar KKT");
+    }
+    // Three interacting elements plus two independent inert carriers. The
+    // fixed-volume invariance also supplies an independent target for P,T.
+    for (double temperature : {500.,1000.,3000.}) for (double volume : {.5,2.}) {
+        Request reactive{};reactive.temperature_K=temperature;reactive.volume_m3=volume;
+        reactive.element_moles[*element_index("C")]=10;
+        reactive.element_moles[*element_index("O")]=20;
+        reactive.element_moles[*element_index("N")]=30;
+        reactive.candidates={"C","CO","CO2","O","O2","N","N2"};
+        const auto pure=solve(reactive,data);
+        auto diluted=reactive;diluted.element_moles[*element_index("He")]=3;
+        diluted.element_moles[*element_index("Ar")]=2;
+        diluted.candidates.insert(diluted.candidates.end(),{"He","Ar"});
+        const auto tv=solve(diluted,data);
+        for(const auto& a:pure.amounts)near(amount(tv,a.name.c_str()),a.moles,1e-8,"TV inerts changed C/N/O equilibrium");
+        near(amount(tv,"He"),3,1e-10,"C/N/O helium balance");
+        near(amount(tv,"Ar"),2,1e-10,"C/N/O argon balance");
+        near(tv.pressure_Pa-pure.pressure_Pa,5*gas_constant*temperature/volume,1e-9,"C/N/O inert partial pressures");
+        diluted.volume_m3.reset();diluted.pressure_Pa=tv.pressure_Pa;
+        const auto pt=solve(diluted,data);
+        for(const auto& a:tv.amounts)near(amount(pt,a.name.c_str()),a.moles,1e-8,"PT and VT C/N/O traces disagree with inerts");
+        near(pt.properties.ideal_gas_volume_m3,volume,1e-9,"C/N/O recovered PT volume");
+        check(tv.max_kkt_residual<=1e-8 && pt.max_kkt_residual<=1e-8,"C/N/O with inerts KKT");
     }
     {
         // H <=> H2 with g0/RT=0, V=RT/p0, H=2 mol, fixed Ar=1 mol.

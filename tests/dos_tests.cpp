@@ -1837,6 +1837,44 @@ int main() {
         check(conventional_co[0]==1 && conventional_co[2]==1 && conventional_co[co_index]==0,"ordinary CO formula changed");
         const auto conventional_gui=parse_dos("<Noion>P=.1,T=3000,(100%CO);",DosFormulaSyntax::conventional);
         near(conventional_gui.elements[0],astra_co.elements[0],0,"ordinary formula mode preserved");
+        for (const auto* input : {"CO2","CO","CH4","NO2","NO","Co2","H2O","He","N2",
+                                  "CH3CH3","CO0.1O0.2","CH0.5","CO2e-2","CH1e-12","C1e+2O2"}) {
+            const auto encoded=astra_formula_from_conventional(input);
+            check(astra_formula_atoms(encoded)==formula_atoms(input),
+                  std::string("conventional formula lost atoms in ASTRA encoding: ")+input);
+        }
+        for (const auto* input : {"H2O","He","N2","Co2","C1e+2O2"})
+            check(astra_formula_from_conventional(input)==input,"unambiguous formula spelling changed");
+        check(astra_formula_from_conventional("CO2")=="C1O2" &&
+              astra_formula_from_conventional("CO")=="C1O1" &&
+              astra_formula_from_conventional("CH4")=="C1H4","explicit ASTRA unit coefficients missing");
+        for (const auto* input : {"CO2","CO","CH4","NO2","NO"}) {
+            const std::string prefix="<Noion>P=.1,T=3000,(100%";
+            const auto conventional=parse_dos(prefix+input+");",DosFormulaSyntax::conventional);
+            const auto generated=parse_dos(prefix+astra_formula_from_conventional(input)+");");
+            check(generated.elements==conventional.elements &&
+                  generated.pressure_MPa==conventional.pressure_MPa && generated.temperature_K==conventional.temperature_K,
+                  "generated DOS source changed the conventional composition");
+        }
+        const auto nobelium_mass=atomic_mass_g_mol(*element_index("No"));
+        if (nobelium_mass) {
+            check(astra_formula_from_conventional("No")=="No" &&
+                  astra_formula_atoms(astra_formula_from_conventional("No"))==formula_atoms("No"),
+                  "nobelium formula changed to nitrogen oxide");
+        } else {
+            bool missing_mass=false;
+            try { (void)astra_formula_from_conventional("No"); }
+            catch (const std::runtime_error& error) {
+                missing_mass=std::string(error.what()).find("Atomic mass unavailable for No")!=std::string::npos;
+            }
+            check(missing_mass,"ASTRA formula encoding guessed an unavailable atomic mass");
+        }
+        for (const auto* input : {"","co2","C0","C-1","C1e+","C1e9999","CH4;","(OH)2"}) {
+            bool invalid=false;
+            try { (void)astra_formula_from_conventional(input); }
+            catch (const std::runtime_error&) { invalid=true; }
+            check(invalid,std::string("ASTRA formula encoding accepted invalid conventional input: ")+input);
+        }
         for(const auto& item:std::vector<std::pair<std::string,std::string>>{{"Er","ER"},{"Eu","EU"},{"Es","ES"}}) {
             const auto idx=element_index(item.first).value();
             const auto mass=atomic_mass_g_mol(idx);

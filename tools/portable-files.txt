@@ -24,4 +24,5 @@ examples/water-helium.inp
 examples/water-volume.inp
 examples/air.inp
 examples/carbon-dioxide.inp
+examples/air-carbon-dioxide.inp
 examples/xenon-ion.inp

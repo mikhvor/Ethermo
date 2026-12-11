@@ -116,6 +116,9 @@ void validate_automatic_neutral_coverage(const ElementVector&,const std::vector<
 void validate_ion_candidates(const ElementVector& atoms, double temperature_K, const std::vector<std::string>& names, const std::vector<Species>& data, bool require_atomic_ions=true, const std::vector<std::string>& explicitly_excluded={}, const CalculationBudget* budget=nullptr);
 ElementVector formula_atoms(const std::string& formula);
 ElementVector astra_formula_atoms(const std::string& formula);
+// Preserve a conventional formula when unambiguous in ASTRA, otherwise emit
+// explicit atom counts whose ASTRA interpretation has exactly the same atoms.
+std::string astra_formula_from_conventional(const std::string& formula);
 enum class DosFormulaSyntax { astra, conventional };
 enum class AstraRecordTerminator;
 // User thermodata marker required by the directives before the main semicolon.

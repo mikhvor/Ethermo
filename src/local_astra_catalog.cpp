@@ -73,8 +73,7 @@ bool include_bas_composition(ElementVector& combined, const ElementVector& amoun
         if (!(oxygen > 0) || carbon > 0 || nitrogen > 0) return false;
         if (std::abs(hydrogen / oxygen - 2.0) > 16 * std::numeric_limits<double>::epsilon()) return false;
     } else if (carbon_dioxide) {
-        if (!(oxygen > 0) || nitrogen > 0) return false;
-        if (std::abs(oxygen / carbon - 2.0) > 16 * std::numeric_limits<double>::epsilon()) return false;
+        if (!(oxygen > 0) || oxygen / carbon < 2.0 - 16 * std::numeric_limits<double>::epsilon()) return false;
     }
     bool present = false;
     for (std::size_t i = 0; i < amounts.size(); ++i) {
@@ -82,7 +81,7 @@ bool include_bas_composition(ElementVector& combined, const ElementVector& amoun
         const auto symbol = element_symbols[i];
         const bool compatible = symbol == "He" ||
             (water && (symbol == "H" || symbol == "O")) ||
-            (carbon_dioxide && (symbol == "C" || symbol == "O")) ||
+            (carbon_dioxide && (symbol == "C" || symbol == "O" || symbol == "N" || symbol == "Ar")) ||
             (air && (symbol == "N" || symbol == "O" || symbol == "Ar")) ||
             (!water && !carbon_dioxide && !air && (symbol == "Ne" || symbol == "Ar" || symbol == "Kr" || symbol == "Xe"));
         if (!compatible) return false;
@@ -168,7 +167,7 @@ void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
             if (!catalog_exists(bas_path)) return;
             ElementVector inventory{};
             if (!bas_compositions(job, inventory)) {
-                job.warnings.push_back("Для этого набора составов используется встроенная база NASA. Локальная ASTRA.BAS поддерживает благородные газы, водяной пар или CO2 с примесью He, а также азот и кислород с примесями He/Ar. Совместные составы C/N/O и H/N/O пока не поддерживаются.");
+                job.warnings.push_back("Для этого набора составов используется встроенная база NASA. Локальная ASTRA.BAS поддерживает благородные газы, водяной пар с He, а также смеси азота, кислорода и CO2 с He/Ar. Для углерода требуется не менее двух атомов O на атом C; совместные составы с H и C/N пока не поддерживаются.");
                 return;
             }
             bytes = read_catalog(bas_path);
@@ -177,7 +176,7 @@ void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
             if (inventory[*element_index("H")] > 0)
                 job.warnings.push_back("Для водяного пара учтены девять нейтральных газов. Конденсированные вещества из ASTRA.BAS не читались.");
             if (inventory[*element_index("C")] > 0)
-                job.warnings.push_back("Для углекислого газа учтены двенадцать нейтральных газов. Конденсированный углерод из ASTRA.BAS не учитывается; расчёт относится к газовой фазе.");
+                job.warnings.push_back("Для углеродсодержащих смесей выбираются совместимые нейтральные газы, включая соединения C/N/O при наличии азота. Конденсированный углерод из ASTRA.BAS не учитывается; расчёт относится к газовой фазе.");
         } else {
             job.warnings.push_back("Загружено дополнение data/astra-incomp.txt. В отчёте указано, какие записи применились при температуре расчёта. Значения пользователя не проверены.");
         }

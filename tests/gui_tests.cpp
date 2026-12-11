@@ -167,6 +167,30 @@ int wmain(int argc,wchar_t** argv) {
   const auto ordinary_formula=parse(diagnostic_utf8(read_control(win,2216)));
   const auto& ordinary_elements=ordinary_formula.object.at("input").object.at("element_moles").object;
   require(ordinary_formula.object.at("status").text=="complete" && ordinary_elements.at("C").number>0 && ordinary_elements.at("O").number>0 && !ordinary_elements.count("Co"),"ordinary GUI CO formula did not preserve carbon monoxide");
+  const auto& formula_source=ordinary_formula.object.at("input").object.at("source_text").text;
+  require(read_control(win,2203)==L"CO" && formula_source.find("(100%C1O1)")!=std::string::npos,
+          "formula source is ambiguous in DOS or the visible formula was replaced");
+  const auto formula_file=gui_sandbox->path()/L"formula-co.inp";
+  gui_sandbox->reserve_file(formula_file);
+  {
+    std::ofstream file(formula_file,std::ios::binary);
+    file.write(formula_source.data(),static_cast<std::streamsize>(formula_source.size()));
+    require(bool(file),"formula source fixture write failed");
+  }
+  std::wostringstream formula_cli_args;
+  // _wpopen uses cmd.exe; protect the full command as well as both paths.
+  formula_cli_args<<L"\"\""<<argv[2]<<L"\" --dos-file \""<<formula_file.wstring()<<L"\" --dos-encoding utf8 --candidates CO\"";
+  FILE* formula_cli=_wpopen(formula_cli_args.str().c_str(),L"r");
+  require(formula_cli!=nullptr,"formula source CLI launch failed");
+  std::string formula_cli_text;
+  char formula_buffer[1024];
+  while(fgets(formula_buffer,sizeof formula_buffer,formula_cli))formula_cli_text+=formula_buffer;
+  require(_pclose(formula_cli)==0,"formula source failed the DOS CLI");
+  const auto formula_reopened=parse(formula_cli_text);
+  const auto& reopened_input=formula_reopened.object.at("input").object;
+  require(reopened_input.at("source_text").text==formula_source &&
+          comparable(reopened_input.at("element_moles"),ordinary_formula.object.at("input").object.at("element_moles")),
+          "formula source reopened with a different elemental inventory");
   set_control(win,2203,L"H2O");set_control(win,2209,L"H2O");
   SendMessageW(GetDlgItem(win,2204),CB_SETCURSEL,2,0);
   SendMessageW(win,WM_COMMAND,MAKEWPARAM(2204,CBN_SELCHANGE),reinterpret_cast<LPARAM>(GetDlgItem(win,2204)));

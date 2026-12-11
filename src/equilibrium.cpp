@@ -255,7 +255,8 @@ LogGroup log_group(const Model& model,const Vector& logweights,const Vector& coe
     return {maximum+std::log(sum),std::move(mean)};
 }
 struct CenteredEvaluation { Vector residual; Matrix jacobian; Vector logweights; double logz; };
-void set_centered_state_equation(const Model& model,const LogGroup& all,CenteredEvaluation& out) {
+void set_centered_state_equation(const Model& model,const LogGroup& all,CenteredEvaluation& out,
+                                 int reference_element=-1) {
     if (!model.req.volume_m3) {
         out.residual[0]=all.logsum-(std::log(model.req.pressure_Pa)-std::log(standard_pressure));
         out.jacobian[0]=all.mean;
@@ -264,7 +265,7 @@ void set_centered_state_equation(const Model& model,const LogGroup& all,Centered
     // At fixed V,T, n_s = V*p0/(R*T) * exp(A_s*lambda-g_s).
     // One absolute elemental balance fixes the scale; centered balances
     // determine the relative trace composition without subtracting its carrier.
-    const auto element=model.active_elements.front();
+    const auto element=reference_element<0?model.active_elements.front():reference_element;
     Vector atoms;
     atoms.reserve(model.gases.size());
     for (const auto* species : model.gases) {
@@ -468,6 +469,38 @@ ThreeBalances centered_three_balances(const Model& model,const Species& anchor) 
     for(const auto* s:model.gases)append(s);for(const auto* s:model.solids)append(s);
     return out;
 }
+void verify_centered_three_balances(const Model& model,const Result& result) {
+    // Pairwise balances can all be dominated by two abundant carriers while
+    // the remaining trace direction is wrong. Use the actual final amounts.
+    const size_t count=model.gases.size()+model.solids.size();
+    std::vector<size_t> order(count);for(size_t i=0;i<count;++i)order[i]=i;
+    std::sort(order.begin(),order.end(),[&](size_t a,size_t b){checkpoint(model.req.budget);return result.amounts[a].moles>result.amounts[b].moles;});
+    const auto add=[](double old,double value){if(!std::isfinite(old))return value;const double hi=std::max(old,value),lo=std::min(old,value);return hi+std::log1p(std::exp(lo-hi));};
+    bool verified=false;
+    for(size_t anchor:order) {
+        checkpoint(model.req.budget);
+        if(result.amounts[anchor].moles==0)continue;
+        ThreeBalances balances;
+        try {balances=centered_three_balances(model,anchor<model.gases.size()?*model.gases[anchor]:*model.solids[anchor-model.gases.size()]);}
+        catch(const TPNumericalError&){continue;}
+        bool nontrivial=false;
+        for(const auto* coefficients:{&balances.first,&balances.second}) {
+            double positive=-std::numeric_limits<double>::infinity(),negative=positive;
+            for(size_t i=0;i<count;++i)if(result.amounts[i].moles>0 && (*coefficients)[i]!=0) {
+                checkpoint(model.req.budget);
+                const double term=std::log(result.amounts[i].moles)+std::log(std::abs((*coefficients)[i]));
+                if(!std::isfinite(term))throw TPNumericalError("Centered gas trace balance is unrepresentable");
+                if((*coefficients)[i]>0)positive=add(positive,term);else negative=add(negative,term);
+            }
+            if(!std::isfinite(positive) && !std::isfinite(negative))continue;
+            if(!std::isfinite(positive) || !std::isfinite(negative) || std::abs(positive-negative)>1e-8)
+                throw TPNumericalError("Centered gas trace balance failed verification");
+            if(coefficients==&balances.second)nontrivial=true;
+        }
+        if(nontrivial){verified=true;break;}
+    }
+    if(!verified)throw TPNumericalError("Centered three-element trace balance could not be verified");
+}
 CenteredEvaluation evaluate_centered_three(const Model& model,const Vector& x,const ThreeBalances& balances) {
     Vector weights(model.gases.size()),ones(model.gases.size(),1);
     for(size_t i=0;i<weights.size();++i) {
@@ -505,6 +538,108 @@ double solve_centered_three(const Model& model,Vector& x,const ThreeBalances& ba
             Vector trial=x;for(size_t j=0;j<3;++j)trial[j]+=alpha*step[j];
             try{if(max_abs(evaluate_centered_three(model,trial,balances).residual)<norm*(1-1e-4*alpha)){x=std::move(trial);accepted=true;break;}}
             catch(const TPNumericalError&){}
+        }
+        if(!accepted)throw TPNumericalError("Centered gas iteration failed to decrease residual");
+    }
+    throw TPNumericalError("Centered gas iteration limit reached");
+}
+
+struct CenteredDilution { std::vector<int> reactive,carriers; };
+std::optional<CenteredDilution> centered_dilution(const Model& model) {
+    if(model.req.ionized || !model.solids.empty() || !model.req.fixed_species.empty())return std::nullopt;
+    CenteredDilution out;
+    for(int element:model.active_elements) {
+        checkpoint(model.req.budget);
+        const Species* carrier=nullptr;
+        bool independent=true;
+        for(const auto* gas:model.gases)if(gas->atoms[element]>0) {
+            checkpoint(model.req.budget);
+            if(carrier || gas->charge) {independent=false;break;}
+            carrier=gas;
+            for(size_t e=0;e<element_count;++e)
+                if(e!=static_cast<size_t>(element) && gas->atoms[e]!=0) {independent=false;break;}
+            if(!independent)break;
+        }
+        (independent && carrier?out.carriers:out.reactive).push_back(element);
+    }
+    if(out.carriers.empty() || (out.reactive.size()!=2 && out.reactive.size()!=3))return std::nullopt;
+    return out;
+}
+
+CenteredEvaluation evaluate_centered_dilution(const Model& model,const Vector& x,
+                                             const CenteredDilution& dilution,
+                                             const std::vector<Vector>& balances) {
+    const size_t dim=model.active_elements.size();
+    Vector weights(model.gases.size()),ones(model.gases.size(),1);
+    for(size_t i=0;i<weights.size();++i) {
+        checkpoint(model.req.budget);
+        weights[i]=-model.gas_g[i];
+        for(size_t j=0;j<dim;++j)weights[i]+=model.gases[i]->atoms[model.active_elements[j]]*x[j];
+        if(!std::isfinite(weights[i]))throw TPNumericalError("Centered gas potential is non-finite");
+    }
+    // Only the symbolic reactive coefficients use a reduced element view.
+    // Every log group retains the full element moments for the full Jacobian.
+    const auto all=log_group(model,weights,ones,1);
+    CenteredEvaluation out{Vector(dim),Matrix(dim,Vector(dim)),std::move(weights),all.logsum};
+    const int reference=dilution.reactive.front();
+    set_centered_state_equation(model,all,out,reference);
+    size_t row=1;
+    for(const auto& coefficients:balances) {
+        const auto positive=log_group(model,out.logweights,coefficients,1);
+        const auto negative=log_group(model,out.logweights,coefficients,-1);
+        out.residual[row]=positive.logsum-negative.logsum;
+        for(size_t j=0;j<dim;++j)out.jacobian[row][j]=positive.mean[j]-negative.mean[j];
+        ++row;
+    }
+    Vector atoms;atoms.reserve(model.gases.size());
+    for(const auto* gas:model.gases)atoms.push_back(gas->atoms[reference]);
+    const auto reference_amount=log_group(model,out.logweights,atoms,1);
+    for(int carrier:dilution.carriers) {
+        checkpoint(model.req.budget);
+        for(size_t i=0;i<atoms.size();++i)atoms[i]=model.gases[i]->atoms[carrier];
+        const auto amount=log_group(model,out.logweights,atoms,1);
+        out.residual[row]=amount.logsum-reference_amount.logsum-
+            (std::log(model.req.element_moles[carrier])-std::log(model.req.element_moles[reference]));
+        for(size_t j=0;j<dim;++j)out.jacobian[row][j]=amount.mean[j]-reference_amount.mean[j];
+        ++row;
+    }
+    return out;
+}
+
+double solve_centered_dilution(const Model& model,Vector& x,const CenteredDilution& dilution,
+                              const std::vector<Vector>& balances,unsigned& iterations,unsigned limit) {
+    const size_t dim=model.active_elements.size();
+    const int reference=dilution.reactive.front();
+    while(iterations<limit) {
+        checkpoint(model.req.budget);
+        ++iterations;
+        const auto state=evaluate_centered_dilution(model,x,dilution,balances);
+        const double norm=max_abs(state.residual);
+        if(norm<1e-11) {
+            double mean=0;
+            for(size_t i=0;i<model.gases.size();++i)
+                mean+=std::exp(state.logweights[i]-state.logz)*model.gases[i]->atoms[reference];
+            if(!std::isfinite(mean)||mean<=0)throw TPNumericalError("Centered gas amount is unrepresentable");
+            x[dim]=std::log(model.req.element_moles[reference])-std::log(mean);
+            if(!std::isfinite(x[dim]))throw TPNumericalError("Centered gas amount is unrepresentable");
+            return norm;
+        }
+        Vector rhs=state.residual;for(double& value:rhs)value=-value;
+        Vector step;
+        try {step=linear_solve(state.jacobian,rhs,model.req.budget);}
+        catch(const std::runtime_error& e) {throw TPNumericalError(std::string("Centered gas: ")+e.what());}
+        const double largest=max_abs(step);
+        double alpha=largest>2?2/largest:1;
+        if(!std::isfinite(alpha)||alpha<=0)throw TPNumericalError("Centered gas step is unrepresentable");
+        bool accepted=false;
+        for(unsigned backtrack=0;backtrack<=20 && alpha>0;++backtrack,alpha*=.5) {
+            checkpoint(model.req.budget);
+            Vector trial=x;for(size_t j=0;j<dim;++j)trial[j]+=alpha*step[j];
+            try {
+                if(max_abs(evaluate_centered_dilution(model,trial,dilution,balances).residual)<norm*(1-1e-4*alpha)) {
+                    x=std::move(trial);accepted=true;break;
+                }
+            } catch(const TPNumericalError&) {}
         }
         if(!accepted)throw TPNumericalError("Centered gas iteration failed to decrease residual");
     }
@@ -845,11 +980,14 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
     unsigned iterations = 0;
     Evaluation state;
     std::optional<double> centered_residual;
+    const auto dilution=full_req.fixed_species.empty()?centered_dilution(model):std::nullopt;
+    std::optional<Model> reactive_model;
+    if(dilution) {reactive_model.emplace(model);reactive_model->active_elements=dilution->reactive;}
     // V,T refinement covers neutral free gases only.
     const bool centered_eligible=(!req.volume_m3 || !req.ionized) && full_req.fixed_species.empty() && model.solids.empty() &&
         model.active_elements.size()==2;
     bool three_eligible=(!req.volume_m3 || model.solids.empty()) && !req.ionized &&
-        full_req.fixed_species.empty() && model.active_elements.size()==3;
+        full_req.fixed_species.empty() && model.active_elements.size()==3 && !dilution;
     const std::string phase_hint = model.solids.empty() ? "" :
         "; possible fully condensed state or numerical failure: this model requires a finite gas phase";
     const auto try_three=[&]() {
@@ -870,6 +1008,66 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
         } catch(const TPNumericalError&) {}
         return false;
     };
+    const auto try_diluted=[&]() {
+        if(!dilution)return false;
+        const auto leading_anchors=[&](const Vector& fractions) {
+            std::vector<size_t> order;
+            for(size_t i=0;i<model.gases.size();++i) {
+                checkpoint(req.budget);
+                for(int element:dilution->reactive)if(model.gases[i]->atoms[element]>0) {
+                    order.push_back(i);break;
+                }
+            }
+            std::sort(order.begin(),order.end(),[&](size_t a,size_t b){checkpoint(req.budget);return fractions[a]>fractions[b];});
+            order.resize(std::min<size_t>(order.size(),3));
+            return order;
+        };
+        auto anchors=dilution->reactive.size()==3?leading_anchors(state.fractions):std::vector<size_t>{0};
+        std::vector<bool> attempted(model.gases.size(),false);
+        Vector seed=x;
+        while(!anchors.empty() && iterations<max_iterations) {
+            const size_t anchor=anchors.front();anchors.erase(anchors.begin());
+            if(attempted[anchor])continue;
+            attempted[anchor]=true;
+            unsigned used=iterations;
+            try {
+                std::vector<Vector> balances;
+                if(dilution->reactive.size()==2)balances.push_back(centered_pair_difference(*reactive_model));
+                else {
+                    auto three=centered_three_balances(*reactive_model,*model.gases[anchor]);
+                    balances.push_back(std::move(three.first));balances.push_back(std::move(three.second));
+                }
+                Vector trial=seed;
+                const double residual=solve_centered_dilution(model,trial,*dilution,balances,used,max_iterations);
+                iterations=used;
+                const auto checked=evaluate(model,{},trial);
+                if(max_abs(checked.residual)>1e-8)throw TPNumericalError("Centered gas full balance failed verification");
+                Result candidate{};
+                for(size_t i=0;i<model.gases.size();++i)
+                    candidate.amounts.push_back({model.gases[i]->name,false,checked.gas_moles*checked.fractions[i]});
+                try {
+                    verify_centered_balances(model,candidate);
+                    if(dilution->reactive.size()==3)verify_centered_three_balances(*reactive_model,candidate);
+                } catch(const CalculationCancelled&) {throw;}
+                  catch(const std::runtime_error&) {
+                    // An early anchor may become a trace constituent: its two
+                    // large sign groups can hide another trace balance. Recenter
+                    // on the candidate's actual carriers, without changing b/P/V.
+                    // Each anchor is tried once and all attempts share the limit.
+                    seed=std::move(trial);
+                    if(dilution->reactive.size()==3) {
+                        auto next=leading_anchors(checked.fractions);
+                        next.insert(next.end(),anchors.begin(),anchors.end());
+                        anchors=std::move(next);
+                    }
+                    continue;
+                }
+                x=std::move(trial);state=checked;iterations=used;
+                centered_residual=residual;return true;
+            } catch(const TPNumericalError&) {iterations=used;}
+        }
+        return false;
+    };
     for (;;) {
         checkpoint(req.budget);
         bool converged = false;
@@ -886,6 +1084,7 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
             state = evaluate(model, phases, x);
             const double norm = max_abs(state.residual);
             if (norm < 1e-11) {
+                if(dilution && !try_diluted())throw TPNumericalError("Centered diluted gas trace balance could not be verified");
                 if(three_eligible && phases.empty()) {
                     std::vector<size_t> order(model.gases.size());for(size_t i=0;i<order.size();++i)order[i]=i;
                     std::sort(order.begin(),order.end(),[&](size_t a,size_t b){checkpoint(req.budget);return state.fractions[a]>state.fractions[b];});
@@ -916,6 +1115,7 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
             Vector step;
             try { step = linear_solve(state.jacobian, rhs,req.budget); }
             catch(const std::runtime_error& e) {
+                if(try_diluted()){converged=true;break;}
                 if(try_three()){converged=true;break;}
                 if(!centered_eligible) {
                     if(dynamic_cast<const SingularMatrix*>(&e))throw SingularNewton(std::string(e.what())+phase_hint);
@@ -959,6 +1159,7 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
                     phases.clear(); x=initial_gas_guess; can_try_gas_only=false;
                     continue;
                 }
+                if(try_diluted()){converged=true;break;}
                 if(try_three()){converged=true;break;}
                 if(centered_eligible) {
                     x=initial_gas_guess;
@@ -1073,39 +1274,8 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
     // Fixed amounts were already subtracted from model.req.element_moles;
     // result's fixed entries are deliberately excluded from this free balance.
     verify_centered_balances(model,result);
-    if(three_eligible) {
-        // Check a third independent relative balance even when ordinary
-        // Newton converged. Pairwise balances can all be dominated by two
-        // abundant carriers while the remaining trace direction is wrong.
-        const size_t count=model.gases.size()+model.solids.size();
-        std::vector<size_t> order(count);for(size_t i=0;i<count;++i)order[i]=i;
-        std::sort(order.begin(),order.end(),[&](size_t a,size_t b){checkpoint(req.budget);return result.amounts[a].moles>result.amounts[b].moles;});
-        const auto add=[](double old,double value){if(!std::isfinite(old))return value;const double hi=std::max(old,value),lo=std::min(old,value);return hi+std::log1p(std::exp(lo-hi));};
-        bool verified=false;
-        for(size_t anchor:order) {
-            checkpoint(req.budget);
-            if(result.amounts[anchor].moles==0)continue;
-            ThreeBalances balances;
-            try {balances=centered_three_balances(model,anchor<model.gases.size()?*model.gases[anchor]:*model.solids[anchor-model.gases.size()]);}
-            catch(const TPNumericalError&){continue;}
-            bool nontrivial=false;
-            for(const auto* coefficients:{&balances.first,&balances.second}) {
-                double positive=-std::numeric_limits<double>::infinity(),negative=positive;
-                for(size_t i=0;i<count;++i)if(result.amounts[i].moles>0 && (*coefficients)[i]!=0) {
-                    checkpoint(req.budget);
-                    const double term=std::log(result.amounts[i].moles)+std::log(std::abs((*coefficients)[i]));
-                    if(!std::isfinite(term))throw TPNumericalError("Centered gas trace balance is unrepresentable");
-                    if((*coefficients)[i]>0)positive=add(positive,term);else negative=add(negative,term);
-                }
-                if(!std::isfinite(positive) && !std::isfinite(negative))continue;
-                if(!std::isfinite(positive) || !std::isfinite(negative) || std::abs(positive-negative)>1e-8)
-                    throw TPNumericalError("Centered gas trace balance failed verification");
-                if(coefficients==&balances.second)nontrivial=true;
-            }
-            if(nontrivial){verified=true;break;}
-        }
-        if(!verified)throw TPNumericalError("Centered three-element trace balance could not be verified");
-    }
+    if(three_eligible || (dilution && dilution->reactive.size()==3))
+        verify_centered_three_balances(dilution?*reactive_model:model,result);
     if (result.max_kkt_residual > 1e-8) throw std::runtime_error("Phase stability failed verification");
 
     // Frozen composition: all properties are extensive for the input amounts.
