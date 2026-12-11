@@ -342,6 +342,32 @@ int wmain(int argc,wchar_t** argv) {
     calculate_state_and_wait(win);
     return parse(diagnostic_utf8(read_control(win,2216))).object.at("input").object.at("encoding").text;
   };
+  // Save an edited input before running it, then reopen the actual DOS bytes.
+  const auto saved_job=dir/(stem+L"-EDITED.DAT");
+  set_control(win,2210,L"<Noion>\r\nVAR=\u0422\u0435\u0441\u0442,P=.1,T=1250,[He]=1;");
+  require(IsWindowEnabled(GetDlgItem(win,2224)),"DOS editor cannot save its input");
+  require_absent(saved_job);
+  GUI_POST(GetDlgItem(win,2224),BM_CLICK,0,0);
+  HWND job_dialog=await_dialog(pi.dwProcessId,"DOS job save before calculation");
+  set_dialog_filename(job_dialog,saved_job.wstring());
+  GUI_POST(job_dialog,WM_COMMAND,IDOK,0);
+  await_dialog_closed(job_dialog,"DOS job save dialog");
+  await_control_text(win,2217,L"\u0417\u0430\u0434\u0430\u043d\u0438\u0435 \u0441\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u043e (DOS CP866)");
+  gui_sandbox->track_created_file(saved_job);
+  const std::string saved_bytes="<Noion>\r\nVAR=\x92\xA5\xE1\xE2,P=.1,T=1250,[He]=1;";
+  require(read_file(saved_job)==saved_bytes,"DOS job export changed its CP866 text or line endings");
+  load_fixture(saved_job);
+  require(reported_encoding()=="cp866","saved DOS job did not reopen as CP866");
+  require(parse(diagnostic_utf8(read_control(win,2216))).object.at("points").array.at(0)
+              .object.at("result").object.at("temperature_K").number==1250,"saved job lost its conditions");
+  write_file(saved_job,"<Noion>\nVAR=\x92\xA5\xE1\xE2,P=.1,T=1250,[He]=1;");
+  load_fixture(saved_job);
+  calculate_state_and_wait(win);
+  const auto lf_source=parse(diagnostic_utf8(read_control(win,2216))).object.at("input").object.at("source_text").text;
+  require(lf_source==u8"<Noion>\nVAR=\u0422\u0435\u0441\u0442,P=.1,T=1250,[He]=1;","GUI calculated its CRLF display copy of an LF file");
+  set_control(win,2210,L"<Noion>P=.1,T=1250,[He]=1; \u2603");
+  SendMessageW(GetDlgItem(win,2224),BM_CLICK,0,0);
+  require(read_control(win,2217).find(L"CP866")!=std::wstring::npos,"unrepresentable input was not reported");
   load_fixture(cp866_path);
   require(reported_encoding()=="cp866","automatic DOS decoding lost CP866 provenance");
   const auto automatic_water=parse(diagnostic_utf8(read_control(win,2216)));
