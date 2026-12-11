@@ -864,26 +864,27 @@ public:
 };
 
 void validate_astra_axes(const DosJob& job) {
-    auto validate = [](const std::string& axis, const std::vector<double>& values) {
-        if (axis.empty() != values.empty() || (!axis.empty() && axis != "P" && axis != "T"))
-            throw std::runtime_error("Inbibl/Incomp: invalid P,T series axis");
+    const std::string coordinates = job.tv ? "V,T" : "P,T";
+    auto validate = [&](const std::string& axis, const std::vector<double>& values) {
+        if (axis.empty() != values.empty() || (!axis.empty() && axis != (job.tv ? "V" : "P") && axis != "T"))
+            throw std::runtime_error("Inbibl/Incomp: invalid " + coordinates + " series axis");
         for (double value : values) {
             if (!std::isfinite(value) || value <= 0 || (axis == "P" && !std::isfinite(value * 1e6)))
-                throw std::runtime_error("Inbibl/Incomp: invalid P,T series coordinate");
+                throw std::runtime_error("Inbibl/Incomp: invalid " + coordinates + " series coordinate");
         }
     };
     validate(job.axis, job.values);
     validate(job.axis2, job.values2);
     if (!job.axis2.empty() && (job.axis.empty() || job.axis == job.axis2))
-        throw std::runtime_error("Inbibl/Incomp: invalid P,T series axes");
+        throw std::runtime_error("Inbibl/Incomp: invalid " + coordinates + " series axes");
     if (job.values.size() > 256 / (std::max)(std::size_t{1}, job.values2.size()))
-        throw std::runtime_error("Inbibl/Incomp: too many P,T points");
+        throw std::runtime_error("Inbibl/Incomp: too many " + coordinates + " points");
     if (job.composition_points.empty()) return;
     const auto thermal_count = (std::max)(std::size_t{1},job.values.size()) * (std::max)(std::size_t{1},job.values2.size());
     if (job.composition_points.size() > 20 || job.composition_points.size() > 256 / thermal_count)
-        throw std::runtime_error("Inbibl/Incomp: too many composition and P,T points");
+        throw std::runtime_error("Inbibl/Incomp: too many composition and " + coordinates + " points");
     if (job.values.size() == 1 || job.values2.size() == 1)
-        throw std::runtime_error("Inbibl/Incomp: expected varying P,T axes with a composition series");
+        throw std::runtime_error("Inbibl/Incomp: expected varying " + coordinates + " axes with a composition series");
     const auto& variables = job.composition_points.front().variables;
     if (std::none_of(variables.begin(),variables.end(),[](const auto& value){return value.has_value();}))
         throw std::runtime_error("Inbibl/Incomp: missing composition variables");
@@ -1193,13 +1194,16 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
     }
     if(user_astra) {
         if (!supports_astra_thermo_state(job) || opts.shock_temperature_auto || opts.uv_temperature_auto)
-            throw std::runtime_error("Inbibl: only neutral P,T states are supported");
+            throw std::runtime_error("Inbibl: only neutral P,T or V,T states are supported");
         validate_astra_axes(job);
         const bool overlay = job.astra_overlay_database;
         if (overlay && &supplied_data != &nasa_species())
             throw std::runtime_error("Incomp: requires the pinned NASA base catalog");
-        if(!std::isfinite(job.temperature_K) || job.temperature_K<=0 || !std::isfinite(job.pressure_MPa) || job.pressure_MPa<=0 || !std::isfinite(job.pressure_MPa*1e6))
-            throw std::runtime_error("Inbibl: invalid P,T state");
+        const bool invalid_coordinate = job.tv
+            ? !std::isfinite(job.volume_m3_kg) || job.volume_m3_kg<=0 || job.pressure_MPa!=0
+            : !std::isfinite(job.pressure_MPa) || job.pressure_MPa<=0 || !std::isfinite(job.pressure_MPa*1e6);
+        if(!std::isfinite(job.temperature_K) || job.temperature_K<=0 || invalid_coordinate)
+            throw std::runtime_error(job.tv ? "Inbibl: invalid V,T state" : "Inbibl: invalid P,T state");
         if (job.astra_user_species->size() > max_astra_thermo_records)
             throw std::runtime_error("Inbibl: invalid species record count");
         user_snapshot = std::make_shared<const std::vector<Species>>(*job.astra_user_species);
@@ -1785,7 +1789,7 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
                 checked.tp=[&](const Request& r,const std::vector<Species>& d) {
                     auto state=solvers.tp(r,d);verify_condensed_tv(state,r,d);return state;
                 };
-                output=execute_single_with_solvers(request,data,checked);
+                output=execute_single_with_solvers(request,point_data,checked);
                 const auto& state=*std::get<SingleSnapshot>(output.snapshot->result).tp_result;
                 const std::string warning="V,T: объём конденсата не учитывается; заданный объём приближается объёмом газа. Невязка KKT приведена решателем и независимо не пересчитывается.";
                 if(state.gas_only_condensed_volume_ignored && std::find(result.warnings.begin(),result.warnings.end(),warning)==result.warnings.end())
@@ -2622,16 +2626,16 @@ std::string dos_report(const DosResult& r) {
     if(!r.excluded_species.empty()) { o<<"\nИсключённые вещества: "; for(size_t i=0;i<r.excluded_species.size();++i) o<<r.job.exclusions[i].source_name<<" ("<<r.excluded_species[i]<<") "; }
     if(!r.fixed_species.empty()) { o<<"\nФиксированные вещества, моль/кг: "; for(size_t i=0;i<r.fixed_species.size();++i) o<<r.job.fixed_species[i].source_name<<" ("<<r.fixed_species[i].first<<") = "<<r.fixed_species[i].second<<" "; }
     if(r.job.fuel) {o<<"\nГорючее: "<<r.job.fuel->formula<<"; окислитель: "<<r.job.oxidizer->formula;for(const auto* c:{&*r.job.fuel,&*r.job.oxidizer})if(c->energy_kJ_kg)o<<"\nЭнергия "<<c->formula<<", кДж/кг = "<<*c->energy_kJ_kg;}
-    const bool ordinary_pt = supports_astra_thermo_state(r.job);
-    const bool common_candidates = ordinary_pt && !r.points.empty() && !r.points.front().candidates.empty() &&
+    const bool ordinary_temperature = supports_astra_thermo_state(r.job);
+    const bool common_candidates = ordinary_temperature && !r.points.empty() && !r.points.front().candidates.empty() &&
         std::all_of(r.points.begin(), r.points.end(), [&](const DosPoint& point) {
             return point.candidates == r.points.front().candidates;
         });
-    const char* candidate_label = ordinary_pt ? "Кандидаты для расчёта — " : "Выбранные вещества и фазы: ";
+    const char* candidate_label = ordinary_temperature ? "Кандидаты для расчёта — " : "Выбранные вещества и фазы: ";
     o<<'\n'<<candidate_label;
     if (common_candidates) {
         for (const auto& name : r.points.front().candidates) o<<name<<' ';
-    } else if (ordinary_pt || r.options.candidates.empty()) {
+    } else if (ordinary_temperature || r.options.candidates.empty()) {
         o<<"см. по точкам";
     } else {
         for (const auto& name : r.options.candidates) o<<name<<' ';
@@ -2706,7 +2710,7 @@ std::string dos_report(const DosResult& r) {
         }
         if (!common_candidates) {
             o<<candidate_label;
-            if (ordinary_pt && p.candidates.empty()) o<<"список отсутствует";
+            if (ordinary_temperature && p.candidates.empty()) o<<"список отсутствует";
             for (const auto& name : p.candidates) o<<name<<' ';
             o<<'\n';
         }
@@ -2892,7 +2896,7 @@ std::string dos_report(const DosResult& r) {
         const auto visible = [&](const Amount& x) {
             return r.job.print_full_composition || x.moles >= minimum_printed_mol_kg;
         };
-        if (ordinary_pt) {
+        if (ordinary_temperature) {
             const auto count = std::count_if(v.amounts.begin(), v.amounts.end(), visible);
             o<<"Показано "<<count<<" из "<<v.amounts.size()<<" рассчитанных значений. ";
             if (r.job.print_full_composition) o<<"PrFull включает все количества.\n";

@@ -33,7 +33,17 @@ int main(){try{
  reject("<No\r\nion>P=.1,T=300,[He]=1;");
  reject("<Noion>P=.1,T=3E\r\n2,[He]=1;");
  reject("<Noion>P=.1,T=300,[He]=1,DATA=one\r\nVAR=two;");
- reject("<Noion>P=.1,T=300,[He]=1,VAR=Гелий;trailing");
+ const std::string labelled_source="<Noion>P=.1,T=300,[He]=1,VAR=Гелий;";
+ const auto trailing_job=parse_dos(labelled_source+"trailing");
+ check(trailing_job.source==labelled_source && trailing_job.elements==helium.elements &&
+       trailing_job.pressure_MPa==helium.pressure_MPa && trailing_job.temperature_K==helium.temperature_K &&
+       !trailing_job.ionized,"ordinary P,T tail changed the effective source or conditions");
+ bool tail_warning=false;
+ for(const auto& warning:trailing_job.warnings)
+  tail_warning|=warning.find("первой точкой с запятой")!=std::string::npos && warning.find("пропущен")!=std::string::npos;
+ check(tail_warning,"ordinary P,T ignored tail has no warning");
+ reject("<Noion>V=1,T=300,[He]=1;trailing");
+ reject("<Noion>P=.1,I=300,[He]=1;trailing");
  bool wrapped_error=false;
  try{(void)parse_dos("<Noion>P=.1,T=3\r\n0X,[He]=1;");}
  catch(const std::runtime_error& e){wrapped_error=std::string(e.what()).find("line 2, column 2:")!=std::string::npos;}

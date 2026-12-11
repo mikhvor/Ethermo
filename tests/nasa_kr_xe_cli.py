@@ -212,6 +212,129 @@ def check_ion_bas(invoke, gas_row, synthetic, bas, baseline):
             assert (records[name]["minimum_K"],records[name]["maximum_K"]) == ((300,1500) if i==0 else (1500,6000))
 
 
+def check_vt_local_catalog(invoke, local, bas, synthetic, steam_species, xenon_upper_slot):
+    original = bytes(synthetic)
+    helium_moles = 1000 / M["He"]
+    assert not local.exists()
+
+    def provenance(result, source, kind, contents):
+        info = result["thermodynamic_data"]
+        assert result["status"] == "partial" and info["kind"] == kind
+        assert info["local_astra_catalog_source"] == source and info["standard_pressure_Pa"] == 100000
+        if source == "ASTRA.BAS":
+            assert info["source_standard_pressure_Pa"] == 101325
+        if sys.platform == "win32":
+            assert info["local_astra_catalog_sha256"] == hashlib.sha256(contents).hexdigest()
+
+    def same_pt(point, volume, temperature, composition, prefix="<Noion>", suffix=""):
+        assert point["status"] == "ok", point
+        state = point["result"]
+        close(state["temperature_K"], temperature)
+        close(state["properties"]["ideal_gas_volume_m3"], volume)
+        amounts = {row["name"]: row["amount_mol"] for row in state["species"]}
+        close(state["pressure_Pa"], sum(amounts.values()) * R * temperature / volume)
+        restored = invoke(f"{prefix}P={state['pressure_Pa']/1e6:.17g},T={temperature:.17g},{composition};"+suffix,
+                          expected=3)
+        counterpart = restored["points"][0]
+        assert counterpart["status"] == "ok" and counterpart["candidates"] == point["candidates"]
+        other = counterpart["result"]
+        close(other["pressure_Pa"], state["pressure_Pa"])
+        assert set(amounts) == {row["name"] for row in other["species"]}
+        for row in other["species"]:
+            close(row["amount_mol"], amounts[row["name"]])
+        for key in ("enthalpy_J", "entropy_J_per_K", "gibbs_energy_J",
+                    "frozen_heat_capacity_J_per_K", "ideal_gas_volume_m3"):
+            close(other["properties"][key], state["properties"][key])
+        return state
+
+    try:
+        # Distinguish the two artificial Xe2 fits; the first source row owns their shared endpoint.
+        struct.pack_into("<f", synthetic, 3 * 176 + xenon_upper_slot * 4, 7)
+        struct.pack_into("<f", synthetic, 9 * 176 + xenon_upper_slot * 4, 4000)
+        bas.write_bytes(synthetic)
+        cold = invoke("<Noion>V=.5,T=250,300,1000,[He]=1;", expected=3)
+        provenance(cold, "ASTRA.BAS", "local_astra_bas_unverified", synthetic)
+        assert cold["input"]["volume_unit"] == "m3/kg" and len(cold["points"]) == 3
+        for point, temperature in zip(cold["points"], (250, 300, 1000)):
+            state = same_pt(point, .5, temperature, "[He]=1")
+            close(state["properties"]["frozen_heat_capacity_J_per_K"], helium_moles * 5 * 4.184)
+            close(state["properties"]["enthalpy_J"], helium_moles * (5 * temperature + 3000) * 4.184)
+            close(state["properties"]["entropy_J_per_K"],
+                  helium_moles * ((64 + 5 * (math.log(temperature / 10000) + 1)) * 4.184 -
+                  R * math.log(state["pressure_Pa"] / 101325)))
+            interval = point["astra_intervals"][0]
+            assert interval["minimum_K"] == 300 and interval["maximum_K"] == 6000 and interval["active"]
+            assert interval.get("extrapolated_to_K") == (250 if temperature == 250 else None)
+        assert any("экстраполяция" in w for w in cold["points"][0]["warnings"])
+        technical = invoke("<Noion<InTE>V=.5,T=1000,[He]=1;", expected=3)
+        assert technical["points"][0]["result"] == cold["points"][2]["result"]
+
+        for symbol in ("He", "Xe"):
+            grid = invoke(f"<Noion>V=.5,1,T=1499,1500,1501,[{symbol}]=1;", expected=3)
+            provenance(grid, "ASTRA.BAS", "local_astra_bas_unverified", synthetic)
+            assert len(grid["points"]) == 6
+            for i, point in enumerate(grid["points"]):
+                volume, temperature = (.5, 1)[i//3], (1499, 1500, 1501)[i%3]
+                assert point["parameters"] == {"V": volume, "T": temperature}
+                state = same_pt(point, volume, temperature, f"[{symbol}]=1")
+                assert set(point["candidates"]) == ({"He"} if symbol == "He" else {"Xe", "Xe2"})
+                if symbol == "Xe":
+                    selected = [r for r in point["astra_intervals"] if r["species"] == "Xe2" and r["active"]]
+                    assert len(selected) == 1 and (selected[0]["minimum_K"], selected[0]["maximum_K"]) == (
+                        (300, 1500) if temperature <= 1500 else (1500, 6000))
+                    moles = {r["name"]: r["amount_mol"] for r in state["species"]}
+                    close(moles["Xe"] + 2 * moles["Xe2"], 1000 / M["Xe"])
+                    close(state["properties"]["frozen_heat_capacity_J_per_K"],
+                          (5 * moles["Xe"] + (5 if temperature <= 1500 else 7) * moles["Xe2"]) * 4.184)
+
+        steam_pt = invoke("<Noion>P=.1,T=1000,(100%H2O);", expected=3)
+        volume = steam_pt["points"][0]["result"]["properties"]["ideal_gas_volume_m3"]
+        steam = invoke(f"<Noion>V={volume:.17g},T=1000,(100%H2O);", expected=3)
+        provenance(steam, "ASTRA.BAS", "local_astra_bas_unverified", synthetic)
+        state = same_pt(steam["points"][0], volume, 1000, "(100%H2O)")
+        close(state["pressure_Pa"], 100000)
+        assert set(steam["points"][0]["candidates"]) == {row[0] for row in steam_species}
+        assert any("Конденсированные" in w for w in steam["warnings"])
+        assert {r["species"] for r in steam["thermodynamic_data"]["astra_intervals"] if r["active"]} == {
+            row[0] for row in steam_species}
+        for conditions in ("V=.5,T=6001,[He]=1", "V=.5,T=250,[Xe]=1", "V=.5,T=250,(100%H2O)"):
+            invoke("<Noion>"+conditions+";", expected=2, error_source=b"ASTRA.BAS: temperature outside")
+
+        # The installed TXT wins over a compatible BAS, including on an interval boundary.
+        rows = "He,300,1500,40,7,0,0,0,0,0,1000;\nHe,1500,6000,50,9,0,0,0,0,0,2000;\nEND"
+        local.write_text(rows, encoding="ascii")
+        text_grid_source = "<Noion>V=.5,1,T=1000,1500,1600,[He]=1;"
+        text_grid = invoke(text_grid_source, expected=3)
+        provenance(text_grid, "data/astra-incomp.txt", "mixed_pinned_nasa_astra_unverified", local.read_bytes())
+        for i, point in enumerate(text_grid["points"]):
+            volume, temperature = (.5, 1)[i//3], (1000, 1500, 1600)[i%3]
+            state = same_pt(point, volume, temperature, "[He]=1")
+            high = temperature > 1500
+            close(state["properties"]["frozen_heat_capacity_J_per_K"], helium_moles * (9 if high else 7) * 4.184)
+            close(state["properties"]["enthalpy_J"], helium_moles * ((9 if high else 7) * temperature + (2000 if high else 1000)) * 4.184)
+            assert [r["active"] for r in point["astra_overlays"]] == [not high, high]
+            assert all(r["source_standard_pressure_Pa"] == 101325 for r in point["astra_overlays"])
+        bas.write_bytes(b"not a BAS catalog")
+        assert invoke(text_grid_source, expected=3) == text_grid
+
+        # Explicit Inbibl must bypass both adjacent catalogs and retain its own coefficients.
+        suffix = "\nHe,300,6000,46,11,0,0,0,0,0,9000;\nENDEND"
+        explicit_source = "<Noion<Inbibl>V=.5,T=1000,[He]=1;" + suffix
+        explicit = invoke(explicit_source, expected=3)
+        info = explicit["thermodynamic_data"]
+        assert info["kind"] == "user_supplied_astra_unverified" and info["source_standard_pressure_Pa"] == 101325
+        assert "local_astra_catalog_source" not in info and "local_astra_catalog_sha256" not in info
+        state = same_pt(explicit["points"][0], .5, 1000, "[He]=1", "<Noion<Inbibl>", suffix)
+        close(state["properties"]["frozen_heat_capacity_J_per_K"], helium_moles * 11 * 4.184)
+        close(state["properties"]["enthalpy_J"], helium_moles * 20000 * 4.184)
+        local.write_text("He,300,broken;\nEND", encoding="ascii")
+        assert invoke(explicit_source, expected=3) == explicit
+    finally:
+        local.unlink(missing_ok=True)
+        synthetic[:] = original
+        bas.write_bytes(original)
+
+
 def check_local_catalog(long_install=False):
     # Create a private installation: the executable and working directory can
     # each have a data folder, but only the one beside the executable applies.
@@ -397,6 +520,7 @@ def check_local_catalog(long_install=False):
         gas_row(slot+5, 254000000, 2000000, low=1500, high=6000, constant_cp=True)
         bas.write_bytes(synthetic)
         invoke(cold_he.replace("[He]=1", "[Xe]=1"), expected=2, error_source=b"ASTRA.BAS: temperature outside")
+        check_vt_local_catalog(invoke, local, bas, synthetic, steam_species, slot+5)
         check_ion_bas(invoke, gas_row, synthetic, bas, ion_baseline)
         local.write_text(row + "\nEND", encoding="ascii")
 

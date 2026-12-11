@@ -255,6 +255,28 @@ LogGroup log_group(const Model& model,const Vector& logweights,const Vector& coe
     return {maximum+std::log(sum),std::move(mean)};
 }
 struct CenteredEvaluation { Vector residual; Matrix jacobian; Vector logweights; double logz; };
+void set_centered_state_equation(const Model& model,const LogGroup& all,CenteredEvaluation& out) {
+    if (!model.req.volume_m3) {
+        out.residual[0]=all.logsum-(std::log(model.req.pressure_Pa)-std::log(standard_pressure));
+        out.jacobian[0]=all.mean;
+        return;
+    }
+    // At fixed V,T, n_s = V*p0/(R*T) * exp(A_s*lambda-g_s).
+    // One absolute elemental balance fixes the scale; centered balances
+    // determine the relative trace composition without subtracting its carrier.
+    const auto element=model.active_elements.front();
+    Vector atoms;
+    atoms.reserve(model.gases.size());
+    for (const auto* species : model.gases) {
+        checkpoint(model.req.budget);
+        atoms.push_back(species->atoms[element]);
+    }
+    auto amount=log_group(model,out.logweights,atoms,1);
+    const double target=std::log(model.req.element_moles[element])-std::log(*model.req.volume_m3)-
+        std::log(standard_pressure)+std::log(gas_constant)+std::log(model.req.temperature_K);
+    out.residual[0]=amount.logsum-target;
+    out.jacobian[0]=std::move(amount.mean);
+}
 CenteredEvaluation evaluate_centered(const Model& model,const Vector& x,const Vector& difference) {
     const size_t dim=2+(model.req.ionized?1:0), charge_index=3;
     Vector logweights(model.gases.size()),ones(model.gases.size(),1),charges(model.gases.size());
@@ -269,9 +291,9 @@ CenteredEvaluation evaluate_centered(const Model& model,const Vector& x,const Ve
     const auto all=log_group(model,logweights,ones,1);
     const auto pos=log_group(model,logweights,difference,1),neg=log_group(model,logweights,difference,-1);
     CenteredEvaluation out{Vector(dim),Matrix(dim,Vector(dim)),std::move(logweights),all.logsum};
-    out.residual[0]=all.logsum-(std::log(model.req.pressure_Pa)-std::log(standard_pressure));
+    set_centered_state_equation(model,all,out);
     out.residual[1]=pos.logsum-neg.logsum;
-    for(size_t j=0;j<dim;++j) {out.jacobian[0][j]=all.mean[j];out.jacobian[1][j]=pos.mean[j]-neg.mean[j];}
+    for(size_t j=0;j<dim;++j) out.jacobian[1][j]=pos.mean[j]-neg.mean[j];
     if(model.req.ionized) {
         const auto p=log_group(model,out.logweights,charges,1),n=log_group(model,out.logweights,charges,-1);
         out.residual[2]=p.logsum-n.logsum;
@@ -457,8 +479,9 @@ CenteredEvaluation evaluate_centered_three(const Model& model,const Vector& x,co
     const auto p1=log_group(model,weights,balances.first,1),n1=log_group(model,weights,balances.first,-1);
     const auto p2=log_group(model,weights,balances.second,1),n2=log_group(model,weights,balances.second,-1);
     CenteredEvaluation out{Vector(3),Matrix(3,Vector(3)),std::move(weights),all.logsum};
-    out.residual={all.logsum-(std::log(model.req.pressure_Pa)-std::log(standard_pressure)),p1.logsum-n1.logsum,p2.logsum-n2.logsum};
-    for(size_t j=0;j<3;++j){out.jacobian[0][j]=all.mean[j];out.jacobian[1][j]=p1.mean[j]-n1.mean[j];out.jacobian[2][j]=p2.mean[j]-n2.mean[j];}
+    out.residual={0,p1.logsum-n1.logsum,p2.logsum-n2.logsum};
+    set_centered_state_equation(model,all,out);
+    for(size_t j=0;j<3;++j){out.jacobian[1][j]=p1.mean[j]-n1.mean[j];out.jacobian[2][j]=p2.mean[j]-n2.mean[j];}
     return out;
 }
 double solve_centered_three(const Model& model,Vector& x,const ThreeBalances& balances,unsigned& iterations,unsigned limit) {
@@ -822,9 +845,11 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
     unsigned iterations = 0;
     Evaluation state;
     std::optional<double> centered_residual;
-    const bool centered_eligible=!req.volume_m3 && full_req.fixed_species.empty() && model.solids.empty() &&
+    // V,T refinement covers neutral free gases only.
+    const bool centered_eligible=(!req.volume_m3 || !req.ionized) && full_req.fixed_species.empty() && model.solids.empty() &&
         model.active_elements.size()==2;
-    bool three_eligible=!req.volume_m3 && !req.ionized && full_req.fixed_species.empty() && model.active_elements.size()==3;
+    bool three_eligible=(!req.volume_m3 || model.solids.empty()) && !req.ionized &&
+        full_req.fixed_species.empty() && model.active_elements.size()==3;
     const std::string phase_hint = model.solids.empty() ? "" :
         "; possible fully condensed state or numerical failure: this model requires a finite gas phase";
     const auto try_three=[&]() {
@@ -1014,7 +1039,7 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
     result.max_kkt_residual = std::max(result.max_kkt_residual, std::abs(state.residual[m]));
     if(centered_residual)result.max_kkt_residual=std::max(result.max_kkt_residual,*centered_residual);
     if(centered_residual) {
-        const double lp=std::log(req.pressure_Pa)-std::log(standard_pressure);
+        const double lp=std::log(solved_pressure)-std::log(standard_pressure);
         for(size_t i=0;i<model.gases.size();++i) {
             double residual=model.gas_g[i]+std::log(state.fractions[i])+lp;
             for(size_t j=0;j<m;++j)residual-=model.gases[i]->atoms[model.active_elements[j]]*x[j];

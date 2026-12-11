@@ -423,8 +423,8 @@ bool dos_species_compatible(const ElementVector& species_atoms, const ElementVec
     return true;
 }
 
-bool ordinary_dos_pt(const DosJob& job) {
-    return !job.hp && !job.tv && !job.uv && !job.ps && !job.vs &&
+bool ordinary_dos_temperature_state(const DosJob& job) {
+    return !job.hp && !job.uv && !job.ps && !job.vs &&
            !job.shock && !job.no_sol && !job.frozen_nozzle && !job.freeze_temperature_K &&
            !job.shock_final_pressure_MPa && !job.shock_velocity_m_s &&
            job.nozzle_exit_pressures_MPa.empty() && job.nozzle_conditions_MPa.empty() &&
@@ -435,8 +435,12 @@ bool ordinary_dos_pt(const DosJob& job) {
            !job.fuel && !job.oxidizer && job.fuel_points.empty();
 }
 
+bool ordinary_dos_pt(const DosJob& job) {
+    return !job.tv && ordinary_dos_temperature_state(job);
+}
+
 bool supports_astra_thermo_state(const DosJob& job) {
-    return !job.ionized && ordinary_dos_pt(job);
+    return !job.ionized && ordinary_dos_temperature_state(job);
 }
 
 bool supports_dos_composition_pt_grid(const DosJob& job) {
@@ -1081,7 +1085,7 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax) {
     head.replace(target.begin,target.end-target.begin,"NOION");
     auto job=Parser(head,syntax).parse();
     if(!supports_astra_thermo_state(job))
-        throw std::runtime_error("Inbibl/Incomp: only neutral P,T states without DEL/FIX are supported");
+        throw std::runtime_error("Inbibl/Incomp: only neutral P,T or V,T states without DEL/FIX are supported");
     auto records = std::string_view(text).substr(semi+1);
     const auto line_end = records.find_first_of("\r\n");
     if (line_end != records.npos && is_astra_catalog_header_comment(records.substr(0,line_end))) {

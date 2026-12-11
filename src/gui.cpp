@@ -435,8 +435,9 @@ void update_state_mode(HWND window) {
     for(int id:{state_formula_id,state_pair_id,state_pressure_id,state_value_id,state_ions_id}) EnableWindow(GetDlgItem(window,id),!dos);
     for(int id:{state_job_id,state_encoding_id,state_load_id,state_import_report_id,state_shock_auto_id,state_save_job_id}) EnableWindow(GetDlgItem(window,id),dos);
     EnableWindow(GetDlgItem(window,state_report_variant_id),dos && loaded_report_documents.size()>1);
+    const auto pair=SendDlgItemMessageW(window,state_pair_id,CB_GETCURSEL,0,0);
     const bool manual_range = dos ? IsDlgButtonChecked(window,state_shock_auto_id)!=BST_CHECKED
-                                  : SendDlgItemMessageW(window,state_pair_id,CB_GETCURSEL,0,0)!=0;
+                                  : pair!=0 && pair!=2;
     for(int id:{state_min_id,state_max_id}) EnableWindow(GetDlgItem(window,id),manual_range);
 }
 std::vector<std::string> candidates(HWND window,int id) {
@@ -532,11 +533,11 @@ void calculate_state(HWND window) {
             document.text=s.str();
         }
         auto job=ethermo::parse_dos(document.text,dos ? ethermo::DosFormulaSyntax::astra : ethermo::DosFormulaSyntax::conventional);
-        const bool direct_pt = !job.hp && !job.tv && !job.uv && !job.ps && !job.vs &&
+        const bool direct_temperature = !job.hp && !job.uv && !job.ps && !job.vs &&
                                !job.shock && job.nozzle_conditions_MPa.empty() && !job.nozzle_ratio_kind;
         ethermo::DosOptions opts; opts.candidates=candidates(window,state_candidates_id);
-        const bool auto_range=!direct_pt && dos && IsDlgButtonChecked(window,state_shock_auto_id)==BST_CHECKED;
-        if(!direct_pt && !auto_range) {opts.t_min=field_number(window,state_min_id); opts.t_max=field_number(window,state_max_id);
+        const bool auto_range=!direct_temperature && dos && IsDlgButtonChecked(window,state_shock_auto_id)==BST_CHECKED;
+        if(!direct_temperature && !auto_range) {opts.t_min=field_number(window,state_min_id); opts.t_max=field_number(window,state_max_id);
             if(opts.t_min<=0 || opts.t_min>=opts.t_max) throw std::runtime_error("Неверные границы температуры");}
         opts.shock_temperature_auto=auto_range && job.shock && bool(job.shock_velocity_m_s);
         opts.uv_temperature_auto=auto_range && job.uv && !job.shock;

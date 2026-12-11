@@ -21,4 +21,5 @@ docs/user/species-catalog.md
 docs/user/user-enthalpies.md
 examples/water.inp
 examples/water-helium.inp
+examples/water-volume.inp
 examples/xenon-ion.inp

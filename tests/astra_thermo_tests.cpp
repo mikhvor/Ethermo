@@ -82,10 +82,107 @@ void check_series_api() {
         rejects([&]{execute_dos(invalid, {}, nasa_species());}, "coordinate");
     }
 }
+void check_vt_catalog_states() {
+    // Artificial constant-Cp helium fits: a discontinuity makes wrong row selection observable.
+    const std::string lower = "He,300,1000,40,5,0,0,0,0,0,1000;";
+    const std::string upper = "He,1000,2000,55,8,0,0,0,0,0,3000;";
+    const auto state = [](const DosPoint& point) -> const Result& {
+        if (!point.error.empty()) throw std::runtime_error("VT catalog point failed: "+point.error);
+        check(point.output && point.output->snapshot, "VT catalog result snapshot missing");
+        const auto* single = std::get_if<SingleSnapshot>(&point.output->snapshot->result);
+        check(single && single->tp_result, "VT catalog equilibrium result missing");
+        return *single->tp_result;
+    };
+    const double helium_moles=1000. / *atomic_mass_g_mol(*element_index("He"));
+    const auto verify_properties = [helium_moles](const Result& value, double volume, double temperature, bool high) {
+        const double cp = high ? 8.0 : 5.0, hf = high ? 3000.0 : 1000.0, f1 = high ? 55.0 : 40.0;
+        check(value.amounts.size()==1 && value.amounts[0].name=="He" &&
+              close(value.amounts[0].moles,helium_moles) && !value.amounts[0].condensed, "VT helium balance");
+        check(close(value.temperature_K,temperature) && close(value.pressure_Pa,helium_moles*gas_constant*temperature/volume) &&
+              close(value.properties.ideal_gas_volume_m3,volume), "VT helium equation of state");
+        check(close(value.properties.frozen_heat_capacity_J_per_K,helium_moles*cp*4.184) &&
+              close(value.properties.enthalpy_J,helium_moles*(cp*temperature+hf)*4.184), "VT selected the wrong source heat capacity or enthalpy");
+        // Evaluate directly in the source convention, p0=1 atm, independently of NASA conversion.
+        const double entropy=helium_moles*((f1+cp*(std::log(temperature/10000.)+1))*4.184-
+                             gas_constant*std::log(value.pressure_Pa/101325.));
+        check(close(value.properties.entropy_J_per_K,entropy) &&
+              close(value.properties.gibbs_energy_J,value.properties.enthalpy_J-temperature*entropy),
+              "VT source entropy or standard-pressure conversion lost");
+    };
+    for (bool overlay : {false,true}) {
+        const std::string mode=overlay ? "<Noion<Incomp>" : "<Noion<Inbibl>";
+        const std::string marker=overlay ? "END" : "ENDEND";
+        const auto source=mode+"V=.5,T=1000,[He]=1;"+lower+upper+marker;
+        const auto job=parse_dos(source);
+        check(job.tv && job.pressure_MPa==0 && job.volume_m3_kg==.5 && supports_astra_thermo_state(job),
+              "VT source must specify positive V and no input pressure");
+        const auto result=execute_dos(job,{},nasa_species());
+        check(result.status=="partial" && result.job.source==source && result.job.astra_user_species &&
+              result.thermodynamic_data.kind==(overlay ? "mixed_pinned_nasa_astra_unverified" : "user_supplied_astra_unverified"),
+              "VT catalog source or partial status lost");
+        verify_properties(state(result.points.at(0)),.5,1000,false);
+        const auto reversed=execute_dos(parse_dos(mode+"V=.5,T=1000,[He]=1;"+upper+lower+marker),{},nasa_species());
+        verify_properties(state(reversed.points.at(0)),.5,1000,true);
+        const auto technical=parse_dos((overlay ? "<Noion<Incomp<InTE>" : "<Noion<Inbibl<InTE>")+
+                                      std::string("V=.5,T=1000,[He]=1;")+lower+upper+marker);
+        verify_properties(state(execute_dos(technical,{},nasa_species()).points.at(0)),.5,1000,false);
+
+        for (bool temperature_first : {false,true}) {
+            const auto grid=parse_dos(mode+(temperature_first ? "T=900,1000,1100,V=.5,1," : "V=.5,1,T=900,1000,1100,")+
+                                      "[He]=1;"+lower+upper+marker);
+            const auto series=execute_dos(grid,{},nasa_species());
+            check(series.points.size()==6, "VT catalog Cartesian series lost points");
+            for (std::size_t i=0;i<series.points.size();++i) {
+                const double temperature=900+100*static_cast<double>(temperature_first ? i/2 : i%3);
+                const double volume=(temperature_first ? i%2 : i/3)==0 ? .5 : 1.;
+                const auto& point=series.points[i];
+                const auto& tv=state(point);
+                verify_properties(tv,volume,temperature,temperature>1000);
+                if (overlay) check(point.astra_overlays.size()==2 &&
+                    point.astra_overlays[0].active==(temperature<=1000) &&
+                    point.astra_overlays[1].active==(temperature>1000), "VT point overlay selection lost");
+                else check(point.astra_intervals.size()==2 &&
+                    point.astra_intervals[0].active==(temperature<=1000) &&
+                    point.astra_intervals[1].active==(temperature>1000), "VT point source interval selection lost");
+                auto pt=parse_dos(mode+"P=.1,T=1000,[He]=1;"+lower+upper+marker);
+                pt.pressure_MPa=tv.pressure_Pa/1e6;
+                pt.temperature_K=temperature;
+                const auto counterpart=execute_dos(pt,{},nasa_species());
+                const auto& matched=state(counterpart.points.at(0));
+                check(close(matched.pressure_Pa,tv.pressure_Pa) &&
+                      close(matched.properties.ideal_gas_volume_m3,volume) &&
+                      close(matched.properties.enthalpy_J,tv.properties.enthalpy_J) &&
+                      close(matched.properties.entropy_J_per_K,tv.properties.entropy_J_per_K) &&
+                      close(matched.properties.frozen_heat_capacity_J_per_K,tv.properties.frozen_heat_capacity_J_per_K),
+                      "PT at recovered pressure disagrees with VT external thermodynamics");
+            }
+            for (double invalid_volume : {0.,-.5,std::numeric_limits<double>::quiet_NaN(),
+                                          std::numeric_limits<double>::infinity(),-std::numeric_limits<double>::infinity()}) {
+                auto invalid=grid;
+                (temperature_first ? invalid.values2 : invalid.values).back()=invalid_volume;
+                rejects([&]{execute_dos(invalid,{},nasa_species());},"");
+                invalid=job;
+                invalid.volume_m3_kg=invalid_volume;
+                rejects([&]{execute_dos(invalid,{},nasa_species());},"");
+            }
+        }
+        auto invalid=job;
+        invalid.pressure_MPa=.1;
+        rejects([&]{execute_dos(invalid,{},nasa_species());},"");
+        for (const char* volume : {"0","-.5","nan","inf","1e309"})
+            rejects([&]{parse_dos(mode+"V="+volume+",T=1000,[He]=1;"+lower+upper+marker);},"");
+        invalid=job;
+        invalid.ionized=true;
+        rejects([&]{execute_dos(invalid,{},nasa_species());},"");
+        rejects([&]{parse_dos(mode+"V=.5,T=1000,[He]=1,FIX=He-.5;"+lower+upper+marker);},"");
+        rejects([&]{parse_dos(mode+"V=.5,T=1000,[He]=1,MX1=k*He;"+lower+upper+marker);},"");
+    }
+}
 }
 int main(){try{
  check_catalog_header_comments();
  check_series_api();
+ check_vt_catalog_states();
  const auto original_validator=&validate_astra_overlay;
  const auto original_resolver=&resolve_astra_overlay_species;
  check(original_validator && original_resolver,"Incomp existing API addressability");

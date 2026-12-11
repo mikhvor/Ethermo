@@ -135,7 +135,7 @@ bool ionized_noble_bas_inventory(const DosJob& job, ElementVector& inventory) {
 
 void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
     if (file.empty() || job.astra_user_database || job.astra_overlay_database ||
-        job.astra_user_species || job.ionized_noble_bas_species || !ordinary_dos_pt(job)) return;
+        job.astra_user_species || job.ionized_noble_bas_species || !ordinary_dos_temperature_state(job)) return;
 
     std::string source = job.ionized ? "ASTRA.BAS" : "data/astra-incomp.txt";
     try {

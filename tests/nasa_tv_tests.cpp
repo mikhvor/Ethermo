@@ -28,6 +28,36 @@ static void near(double x,double expected,double rel,const char* msg){
 }
 int main(){try{
     const auto& data=nasa_species();
+    // At low T almost all H and O is carried by water. Ordinary element
+    // residuals alone cannot resolve the much smaller dissociation balance.
+    for (double temperature : {300.,500.,1000.,3000.}) for (double volume : {1.,2.}) {
+        Request water{};water.temperature_K=temperature;water.volume_m3=volume;
+        const auto h=*element_index("H"),o=*element_index("O"),he=*element_index("He");
+        water.element_moles[h]=100;water.element_moles[o]=50;
+        water.candidates={"H2O","OH","H2","O2","H","O","HO2","H2O2","O3"};
+        const auto pure=solve(water,data);
+        double excess_h=0,excess_o=0;
+        for(const auto& a:pure.amounts) {
+            const auto& s=find_species(data,a.name);
+            const double excess=s.atoms[h]-2*s.atoms[o];
+            if(excess>0)excess_h+=excess*a.moles;
+            if(excess<0)excess_o-=excess*a.moles;
+        }
+        check(excess_h>0 && excess_o>0,"TV water trace amounts disappeared");
+        near(excess_h,excess_o,1e-9,"TV water dissociation does not conserve H/O traces");
+        near(reconstructed_volume(pure),volume,1e-10,"TV water volume");
+        check(pure.max_kkt_residual<=1e-8,"TV water KKT");
+        // Inert gas at fixed V,T does not alter any reactive partial pressure.
+        auto diluted=water;diluted.element_moles[he]=3;diluted.candidates.push_back("He");
+        const auto mixed=solve(diluted,data);
+        for(const auto& a:pure.amounts)near(amount(mixed,a.name.c_str()),a.moles,1e-8,"TV inert gas changed water equilibrium");
+        near(amount(mixed,"He"),3,1e-10,"TV inert gas balance");
+        near(mixed.pressure_Pa-pure.pressure_Pa,3*gas_constant*temperature/volume,1e-9,"TV inert partial pressure");
+        check(mixed.max_kkt_residual<=1e-8,"TV water with He KKT");
+        auto pt=water;pt.volume_m3.reset();pt.pressure_Pa=pure.pressure_Pa;
+        const auto matched=solve(pt,data);
+        for(const auto& a:pure.amounts)near(amount(matched,a.name.c_str()),a.moles,1e-8,"TV and PT trace compositions disagree");
+    }
     {
         // H <=> H2 with g0/RT=0, V=RT/p0, H=2 mol, fixed Ar=1 mol.
         // At fixed volume the equilibrium satisfies n(H)^2=n(H2).
