@@ -90,6 +90,7 @@ struct DosJob {
     std::shared_ptr<DosFuelComponent> fuel, oxidizer;
     std::vector<DosFuelPoint> fuel_points;
     std::optional<std::string> local_astra_catalog_sha256;
+    bool installed_astra_overlay{};
 };
 bool supports_astra_thermo_state(const DosJob&);
 bool dos_species_compatible(const ElementVector& species_atoms, const ElementVector& input_elements);

@@ -162,17 +162,27 @@ with tempfile.TemporaryDirectory() as tmp:
         assert list(point["result"]["element_residuals_mol"]) == elements
         close(point["result"]["properties"]["enthalpy_J"], enthalpy)
 
-def check_local_catalog():
+def check_local_catalog(long_install=False):
     # Create a private installation: the executable and working directory can
     # each have a data folder, but only the one beside the executable applies.
-    with tempfile.TemporaryDirectory() as tmp:
-        install = Path(tmp) / "portable"
+    temp_root = Path(tempfile.gettempdir()).resolve()
+    fixture_root = str(temp_root)
+    if long_install:
+        fixture_root = "\\\\?\\UNC\\" + fixture_root[2:] if fixture_root.startswith("\\\\") else "\\\\?\\" + fixture_root
+    with tempfile.TemporaryDirectory(dir=fixture_root) as tmp:
+        normal_root = temp_root / Path(tmp).name
+        # The executable still opens normally, but its adjacent data file crosses MAX_PATH.
+        install_name = "portable".ljust(max(8, 243-len(str(normal_root))), "я") if long_install else "portable"
+        install = Path(tmp) / install_name
         work = Path(tmp) / "working"
         install.mkdir()
         (work / "data").mkdir(parents=True)
-        binary = Path(shutil.copy2(Path(exe).resolve(), install))
+        copied = Path(shutil.copy2(Path(exe).resolve(), install))
+        binary = normal_root / install_name / copied.name
         source = work / "job.inp"
         local = install / "data" / "astra-incomp.txt"
+        if long_install:
+            assert len(str(binary.parent / "data" / local.name)) >= 260
         xe_job = "<Noion>P=.1,T=1000,[Xe]=1;"
         row = "Xe2,300,2000,60,7,0,0,0,0,0,2000;"
         explicit_overlay = xe_job.replace("<Noion>", "<Noion<Incomp>") + "\n" + row + "\nEND"
@@ -245,5 +255,7 @@ def check_local_catalog():
 
 if sys.platform.startswith(("win", "linux")):
     check_local_catalog()
+if sys.platform == "win32":
+    check_local_catalog(long_install=True)
 
 print("Kr/Xe CLI, mass balance, ideal volume, ion equilibrium and local catalog: PASS")

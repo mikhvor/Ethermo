@@ -42,13 +42,14 @@ void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
         job.astra_user_species || !supports_astra_thermo_state(job)) return;
 
     try {
+        const auto catalog_path = dos_io_path(file);
         std::error_code error;
-        const auto status = fs::symlink_status(file, error);
+        const auto status = fs::symlink_status(catalog_path, error);
         if (error == std::errc::no_such_file_or_directory || (!error && !fs::exists(status))) return;
-        if (error || !fs::is_regular_file(file))
+        if (error || !fs::is_regular_file(catalog_path))
             throw std::runtime_error("cannot access a regular catalog file");
 
-        std::ifstream input(file, std::ios::binary);
+        std::ifstream input(catalog_path, std::ios::binary);
         if (!input) throw std::runtime_error("cannot open catalog file");
         constexpr std::size_t limit = 1024 * 1024;
         std::string bytes(limit + 1, '\0');
@@ -75,9 +76,10 @@ void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
 #ifdef _WIN32
         job.local_astra_catalog_sha256 = catalog_sha256(bytes);
 #endif
-        job.warnings.push_back("Использованы пользовательские термоданные из data/astra-incomp.txt. Их значения не проверены.");
+        job.warnings.push_back("Загружено дополнение data/astra-incomp.txt. В отчёте указано, какие записи применились при температуре расчёта. Значения пользователя не проверены.");
         job.astra_user_species = std::move(snapshot);
         job.astra_overlay_database = true;
+        job.installed_astra_overlay = true;
     } catch (const std::runtime_error& e) {
         throw std::runtime_error(std::string("data/astra-incomp.txt: ") + e.what());
     }

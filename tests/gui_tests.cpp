@@ -398,11 +398,11 @@ int wmain(int argc,wchar_t** argv) {
   calculate_state_and_wait(win);
   const auto exact_json=read_control(win,2216);
   require(exact_json.find(L"\"encoding\":\"cp866\"")!=std::wstring::npos,"loaded CP866 provenance missing");
-  auto save_fixture=[&](const std::filesystem::path& path,bool overwrite) {
+  auto save_fixture=[&](const std::filesystem::path& path,bool overwrite,const std::filesystem::path& dialog_path={}) {
     set_control(win,2217,L"pending report save");
     if(!overwrite) require_absent(path);
     GUI_POST(GetDlgItem(win,2214),BM_CLICK,0,0);HWND dlg=await_dialog(pi.dwProcessId,overwrite ? "DOS locked-target save open" : path.extension()==L".json" ? "DOS JSON save open" : "DOS text save open");
-    set_dialog_filename(dlg,path.wstring());GUI_POST(dlg,WM_COMMAND,IDOK,0);
+    set_dialog_filename(dlg,(dialog_path.empty()?path:dialog_path).wstring());GUI_POST(dlg,WM_COMMAND,IDOK,0);
     if(overwrite) {HWND confirm=await_dialog(pi.dwProcessId,"DOS locked-target confirmation open",dlg);DWORD thread=GetWindowThreadProcessId(confirm,nullptr);
       GUITHREADINFO gi{sizeof(GUITHREADINFO)};require(GetGUIThreadInfo(thread,&gi)&&gi.hwndFocus,"overwrite focus missing");
       GUI_POST(gi.hwndFocus,WM_KEYDOWN,VK_LEFT,0);GUI_POST(gi.hwndFocus,WM_KEYUP,VK_LEFT,0);
@@ -412,6 +412,33 @@ int wmain(int argc,wchar_t** argv) {
   save_fixture(json_path,false);await_control_text(win,2217,L"\u0420\u0435\u0437\u0443\u043b\u044c\u0442\u0430\u0442 \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d (UTF-8)");
   gui_sandbox->track_created_file(json_path);
   require(read_file(json_path)==diagnostic_utf8(exact_json),"JSON saved bytes differ from displayed output");
+  {
+    // Let the dialog choose its normal spelling. Use extended paths separately
+    // for the test's own setup, byte comparison and bounded sandbox cleanup.
+    const auto parent=std::filesystem::absolute(dir).native();
+    const std::wstring prefix=LR"(\\?\)";
+    const auto extended=parent.rfind(prefix,0)==0 ? parent :
+        parent.rfind(LR"(\\)",0)==0 ? prefix+L"UNC\\"+parent.substr(2) : prefix+parent;
+    TestSandbox deep(extended);
+    auto display_dir=dir/deep.path().filename();
+    auto io_dir=deep.path();
+    while(display_dir.native().size()<300) {
+      const std::wstring component=L"\u041e\u0442\u0447\u0451\u0442-" + std::wstring(35,L'\u0410');
+      display_dir/=component;
+      io_dir/=component;
+      deep.create_directory(io_dir);
+    }
+    const auto display_file=display_dir/L"report.json", io_file=io_dir/L"report.json";
+    save_fixture(io_file,false,display_file);
+    const wchar_t* saved=L"\u0420\u0435\u0437\u0443\u043b\u044c\u0442\u0430\u0442 \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d (UTF-8)";
+    await_control_text(win,2217,saved);
+    deep.track_created_file(io_file);
+    require(read_file(io_file)==diagnostic_utf8(exact_json),"first long-path save returned different JSON");
+    write_file(io_file,"old report");
+    save_fixture(io_file,true,display_file);
+    await_control_text(win,2217,saved);
+    require(read_file(io_file)==diagnostic_utf8(exact_json),"overwrite lost the long report name or contents");
+  }
   SendMessageW(GetDlgItem(win,2215),BM_CLICK,0,0);const auto readable_report=read_control(win,2216);
   save_fixture(text_path,false);await_control_text(win,2217,L"\u0420\u0435\u0437\u0443\u043b\u044c\u0442\u0430\u0442 \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d (UTF-8)");
   gui_sandbox->track_created_file(text_path);

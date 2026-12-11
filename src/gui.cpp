@@ -549,12 +549,29 @@ void calculate_state(HWND window) {
         EnableWindow(GetDlgItem(window,state_cancel_id),TRUE);
     } catch(const std::exception& e) {state_text=std::string("Ошибка: ")+e.what();render_simple(window,false);SetDlgItemTextW(window,state_status_id,L"Ошибка задания");}
 }
-DWORD save_report_safely(const std::filesystem::path& target,const std::string& content) {
-    auto directory=target.parent_path(); if(directory.empty()) directory=L".";
+DWORD save_report_safely(const std::filesystem::path& selected,const std::string& content) {
+    auto directory=selected.parent_path(); if(directory.empty()) directory=L".";
+    auto target=ethermo::dos_io_path(selected);
+    const auto selected_name=selected.filename().native();
+    if(selected_name.find_first_of(L"*?")!=std::wstring::npos) return ERROR_INVALID_NAME;
+    // The Windows save dialog can return the 8.3 alias of an existing file.
+    // Replacing that spelling literally can rename the user's report to the alias.
+    WIN32_FIND_DATAW entry{};
+    const HANDLE found=FindFirstFileW(target.c_str(),&entry);
+    if(found!=INVALID_HANDLE_VALUE) {
+        FindClose(found);
+        if(entry.cAlternateFileName[0] &&
+           CompareStringOrdinal(selected_name.c_str(),-1,entry.cAlternateFileName,-1,TRUE)==CSTR_EQUAL)
+            target=ethermo::dos_io_path(directory/entry.cFileName);
+    } else {
+        const DWORD lookup_error=GetLastError();
+        if(lookup_error!=ERROR_FILE_NOT_FOUND && selected_name.find(L'~')!=std::wstring::npos)
+            return lookup_error;
+    }
     std::filesystem::path temporary; HANDLE file=INVALID_HANDLE_VALUE; DWORD error=ERROR_FILE_EXISTS;
     for(unsigned attempt=0;attempt<128 && file==INVALID_HANDLE_VALUE;++attempt) {
-        temporary=directory/(L".ethermo-"+std::to_wstring(GetCurrentProcessId())+L"-"+
-                             std::to_wstring(GetTickCount64())+L"-"+std::to_wstring(attempt)+L".tmp");
+        temporary=ethermo::dos_io_path(directory/(L".ethermo-"+std::to_wstring(GetCurrentProcessId())+L"-"+
+                             std::to_wstring(GetTickCount64())+L"-"+std::to_wstring(attempt)+L".tmp"));
         file=CreateFileW(temporary.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
         if(file==INVALID_HANDLE_VALUE) {error=GetLastError();if(error!=ERROR_FILE_EXISTS && error!=ERROR_ALREADY_EXISTS)return error;}
     }
@@ -613,7 +630,7 @@ void open_dos_file(HWND window, const wchar_t* path, DosOpenSource source) {
         dos_open_status(window,L"Дождитесь окончания расчёта или нажмите «Отмена», затем откройте файл.");
         return;
     }
-    try {auto input=ethermo::open_dos_input_file(std::filesystem::path(path));if(!input)throw std::runtime_error("Не удалось открыть файл");
+    try {std::ifstream input(ethermo::dos_io_path(path),std::ios::binary);if(!input)throw std::runtime_error("Не удалось открыть файл");
         std::string bytes; char buf[4096]; while(input.read(buf,sizeof buf)||input.gcount()) {
             if(bytes.size()+static_cast<size_t>(input.gcount())>1024*1024)throw std::runtime_error("Файл превышает 1 MiB");
             bytes.append(buf,static_cast<size_t>(input.gcount()));

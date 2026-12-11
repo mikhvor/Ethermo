@@ -9,6 +9,7 @@ and independently evaluated user coefficients, including extrapolation.
 
 import json
 import math
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -66,9 +67,9 @@ def reference(temperature, names, pressure=PRESSURE):
     return amounts, enthalpy, entropy
 
 
-def run(path, source, candidates=None, encoding='utf-8'):
+def run(path, source, candidates=None, encoding='utf-8', exe=EXE):
     path.write_bytes(source.encode(encoding))
-    args = [str(EXE), '--dos-file', str(path)]
+    args = [str(exe), '--dos-file', str(path)]
     if encoding == 'cp866':
         args += ['--dos-encoding', 'cp866']
     if candidates is not None:
@@ -313,6 +314,30 @@ with tempfile.TemporaryDirectory(prefix='ethermo-incomp-add-oracle-') as tmp:
     assert proc.returncode == 3, (proc.returncode, proc.stderr)
     overlay = json.loads(proc.stdout)['thermodynamic_data']['astra_overlay']
     assert overlay['species'] == 'H2' and overlay['active'] is True
+
+    if sys.platform.startswith(('win', 'linux')):
+        installed = Path(tmp) / EXE.name
+        shutil.copy2(EXE, installed)
+        local_data = installed.parent / 'data'
+        local_data.mkdir()
+        rows = 'H1O2,800,1200,40,5,0,0,0,0,0,12000;\nEND'
+        (local_data / 'astra-incomp.txt').write_text(rows, encoding='ascii')
+        job = '<Noion>P=.1,T=270,350,800,(100%H2O);'
+        proc = run(path, job, exe=installed)
+        assert proc.returncode == 3, (proc.stderr, proc.stdout)
+        cold, fallback, active = json.loads(proc.stdout)['points']
+        assert [p['status'] for p in (cold, fallback, active)] == ['ok'] * 3
+        assert 'HO2' not in cold['candidates'] and 'H2O' in cold['candidates']
+        assert any('HO2' in w and 'NASA' in w for w in cold['warnings'])
+        for point, kind, applied in [(cold, 'omitted', False), (fallback, 'replace', False), (active, 'replace', True)]:
+            row, = point['astra_overlays']
+            assert row['canonical_species'] == 'HO2' and row['kind'] == kind and row['active'] == applied
+        assert all('HO2' in p['candidates'] for p in (fallback, active))
+        cold_job = job.replace('270,350,800', '270')
+        single = run(path, cold_job, exe=installed)
+        assert single.returncode == 3 and json.loads(single.stdout)['points'][0]['status'] == 'ok'
+        explicit = run(path, cold_job.replace('<Noion>', '<Noion<Incomp>') + '\n' + rows, exe=installed)
+        assert explicit.returncode == 2 and 'Temperature outside data interval for HO2' in explicit.stderr
 
 # Separate process calls check externally observable catalogue preservation;
 # they do not replace a same-process C++ test for mutation of the NASA snapshot.

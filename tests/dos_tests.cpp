@@ -639,6 +639,29 @@ static void verify_he_ar_composition_grid(const std::vector<Species>& data) {
     }
 }
 
+static void verify_repeated_pt_axis() {
+    const auto list=parse_dos("<Noion>P=.1,T=1500,1250,(100%H2O),VAR=series,T=1000;");
+    check(list.axis=="T" && list.values==std::vector<double>({1500,1250,1000}),"repeated temperature extends its list");
+    const auto grid=parse_dos("<Noion>P=.1,.2,T=1000,T=1500,[He]=1;");
+    check(grid.axis=="P" && grid.values==std::vector<double>({.1,.2}) &&
+          grid.axis2=="T" && grid.values2==std::vector<double>({1000,1500}),"repeated second axis preserves grid order");
+    const auto step=parse_dos("<Noion<Step>T=1000,P=.1,P=.1,P=.3,[He]=1;");
+    check(step.axis=="P" && step.values==std::vector<double>({.1,.2,.3}),"equal Step start and increment remain distinct");
+    const auto repeat=parse_dos("<Noion>P=.1,T=1000,T=1000,1200,T=1000,[He]=1;");
+    check(repeat.values==std::vector<double>({1000,1200,1000}),"adjacent repeated List values collapse without cycling");
+    rejected("<Noion>T=1000,P=.1,T=1500,[He]=1;","repeat of first axis");
+    rejected("<Noion>P=.1,P=.2,T=1000,[He]=1;","repeat before second axis");
+    rejected("<Noion>T=1000,T=1500,P=.1,[He]=1;","two temperature assignments before pressure");
+    rejected("<Ion>P=.1,T=1000,T=1500,[He]=1;","repeat in ionized job");
+    rejected("<Noion<NoSol>P=.1,T=1000,T=1500,[He]=1;","repeat with NoSol");
+    rejected("<Noion>T=1000,V=1,V=2,[He]=1;","repeat outside P,T");
+    rejected("<Noion>P=.1,T=1000,T=1500,DEL=O3,(100%H2O);","repeat with exclusions");
+    std::string many="<Noion>P=.1,T=1000";
+    for(int i=1;i<256;++i)many+=",T="+std::to_string(1000+i);
+    check(parse_dos(many+",[He]=1;").values.size()==256,"combined second axis accepts 256 values");
+    rejected(many+",T=2000,[He]=1;","combined second axis exceeds 256 values");
+}
+
 static void verify_two_axis_step(const std::vector<Species>& data) {
     DosOptions opts;opts.candidates={"N2"};
     const auto compare=[&](const std::string& step_source,const std::string& list_source) {
@@ -1458,6 +1481,7 @@ int main() {
         near(water.pressure_MPa, 0.1, 0, "input pressure MPa");
 
         verify_pr0_compatibility(data);
+        verify_repeated_pt_axis();
         verify_two_axis_step(data);
         verify_charged_fix(data);
         verify_fuel_series(data);

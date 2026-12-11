@@ -308,7 +308,7 @@ DosDecodedText decode_dos_bytes(const std::string& bytes, const std::string& enc
 }
 }
 
-std::ifstream open_dos_input_file(const std::filesystem::path& path) {
+std::filesystem::path dos_io_path(const std::filesystem::path& path) {
 #ifdef _WIN32
     // Verbatim and device paths already have caller-defined path semantics.
     const auto& input = path.native();
@@ -320,11 +320,11 @@ std::ifstream open_dos_input_file(const std::filesystem::path& path) {
             // The extended namespace requires an absolute path without "." or "..".
             const auto full = absolute.lexically_normal().make_preferred().wstring();
             const auto extended = full.rfind(LR"(\\)", 0) == 0 ? LR"(\\?\UNC\)" + full.substr(2) : LR"(\\?\)" + full;
-            return std::ifstream(std::filesystem::path(extended), std::ios::binary);
+            return std::filesystem::path(extended);
         }
     }
 #endif
-    return std::ifstream(path, std::ios::binary);
+    return path;
 }
 
 DosDecodedText decode_dos_file(const std::string& bytes, const std::string& encoding) {
@@ -748,8 +748,9 @@ void validate_astra_axes(const DosJob& job) {
 // Only the effective catalog and interval choices depend on the temperature.
 class AstraPointCatalog {
 public:
-    AstraPointCatalog(const std::vector<Species>& records, bool overlay, const CalculationBudget& budget)
-        : rows_(records), overlay_(overlay), budget_(budget),
+    AstraPointCatalog(const std::vector<Species>& records, bool overlay, bool automatic_installed_overlay,
+                      const CalculationBudget& budget)
+        : rows_(records), overlay_(overlay), automatic_installed_overlay_(automatic_installed_overlay), budget_(budget),
           groups_(group_astra_records(rows_, overlay_, [&]{ budget_.checkpoint(); })) {
         if (overlay_) {
             for (const auto& species : nasa_species()) {
@@ -842,7 +843,15 @@ public:
             } else if (!overlay_) {
                 throw AstraIntervalGap("Inbibl: temperature outside supplied intervals for " + name);
             } else if (group.original) {
-                (void)nasa_properties(*group.original, temperature);
+                const auto& ranges = group.original->intervals;
+                if (automatic_installed_overlay_ && std::none_of(ranges.begin(), ranges.end(), [&](const Interval& r) {
+                    return r.minimum_K <= temperature && temperature <= r.maximum_K;
+                })) {
+                    for (auto index : group.rows) overlays[positions[index]].kind = "omitted";
+                    warnings.push_back(name + " пропущен: при этой температуре нет термоданных ни в локальном дополнении, ни в базе NASA.");
+                } else {
+                    (void)nasa_properties(*group.original, temperature);
+                }
             } else if (std::find(candidates.begin(), candidates.end(), name) != candidates.end()) {
                 throw std::runtime_error("Incomp: species " + name + " unavailable outside its temperature intervals");
             }
@@ -866,6 +875,7 @@ private:
 
     const std::vector<Species>& rows_;
     bool overlay_;
+    bool automatic_installed_overlay_;
     const CalculationBudget& budget_;
     std::vector<AstraSpeciesRows> groups_;
     std::vector<Species> base_;
@@ -907,7 +917,7 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
         if (job.astra_user_species->size() > max_astra_thermo_records)
             throw std::runtime_error("Inbibl: invalid species record count");
         user_snapshot = std::make_shared<const std::vector<Species>>(*job.astra_user_species);
-        astra_catalog.emplace(*user_snapshot, overlay, external_budget);
+        astra_catalog.emplace(*user_snapshot, overlay, job.installed_astra_overlay && opts.candidates.empty(), external_budget);
         if (astra_series) for (const auto& name : opts.candidates) (void)astra_catalog->candidate_atoms(name);
         if (!astra_series) {
             single_point_candidates = astra_catalog->candidates_for(opts.candidates,job.elements);
@@ -1154,9 +1164,8 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
         result.thermodynamic_data.kind="mixed_pinned_nasa_astra_unverified";
         const bool has_new_overlay=astra_catalog->has_new_species();
         result.warnings.push_back(has_new_overlay ?
-            "Incomp: для новых веществ за внешними температурными границами применяется крайний пользовательский полином. Во внутренних разрывах новое вещество исключается. Для существующих веществ вне пользовательских интервалов используются данные NASA. Расчёт охватывает нейтральные газы; свойства пользователя не проверены. Исходное стандартное давление пользовательских данных 101325 Па. Результат частичный." : overlay_entries.size()==1 ?
-            "Incomp: пользовательская запись не проверена; вне заданного интервала используется закреплённая NASA, не ASTRA.BAS. Состав каталога ограничен нейтральными газами; исходное стандартное давление пользовательских данных 101325 Па. Результат частичный." :
-            "Incomp: пользовательские записи не проверены; вне их интервалов используется закреплённая NASA, не ASTRA.BAS. Состав каталога ограничен нейтральными газами; исходное стандартное давление пользовательских данных 101325 Па. Результат частичный.");
+            "Incomp: для новых веществ за внешними температурными границами применяется крайний пользовательский полином. Во внутренних разрывах новое вещество исключается. Для существующих веществ вне пользовательских интервалов применяются доступные при данной температуре данные NASA. Расчёт охватывает нейтральные газы. Свойства пользователя не проверены. Исходное стандартное давление пользовательских данных 101325 Па. Результат частичный." :
+            "Incomp: вне пользовательских интервалов применяются доступные при данной температуре данные NASA. Состав каталога ограничен нейтральными газами. Пользовательские записи не проверены. Исходное стандартное давление пользовательских данных 101325 Па. Результат частичный.");
     }
     if(job.astra_user_database) {
         result.thermodynamic_data.kind="user_supplied_astra_unverified";

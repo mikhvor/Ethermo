@@ -16,7 +16,6 @@
 #include "empirical_mx.hpp"
 #include "empirical_mx_inverse.hpp"
 #include <filesystem>
-#include <fstream>
 #include <optional>
 #include <map>
 namespace ethermo {
@@ -120,7 +119,8 @@ struct DosDecodedText {
     std::string encoding; // Resolved file encoding: utf8 or cp866.
     bool from_report = false;
 };
-std::ifstream open_dos_input_file(const std::filesystem::path& path);
+// Path for filesystem access, including the Win32 extended namespace when required.
+std::filesystem::path dos_io_path(const std::filesystem::path& path);
 // Decodes either a DOS input or the source block of a recognized ASTRA report.
 DosDecodedText decode_dos_document(const std::string& bytes, const std::string& encoding = "auto");
 DosDecodedText decode_dos_file(const std::string& bytes, const std::string& encoding = "auto");

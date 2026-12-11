@@ -466,7 +466,7 @@ DosJob Parser::parse() {
     ElementVector raw{}; std::vector<ElementVector> formulas; std::vector<double> alphas;
     std::optional<double> shock_pressure,shock_velocity; std::vector<std::optional<double>> nozzle_conditions;
     std::array<std::optional<std::vector<double>>,10> variables{};
-    bool elements_used=false, components_used=false;
+    bool elements_used=false, components_used=false, repeated_second_axis=false;
     while(true) {
         if(take('[')) {
             if(components_used)fail("element and mass inputs cannot be mixed");elements_used=true;
@@ -685,11 +685,21 @@ DosJob Parser::parse() {
                 if(take(';'))break; expect(',');continue;
             }
             if(key!="P"&&key!="T"&&key!="I"&&key!="V"&&key!="U"&&key!="S")fail("unknown assignment "+key);
-            if(!keys.insert(key).second)fail("duplicate state variable");
-            std::vector<double> vals{number()};
-            // A comma followed by a number continues this variable's list.
-            while(true) {ws();if(pos>=s.size()||s[pos]!=',')break;size_t save=pos++;ws();char c=peek();if(!(digit(c)||c=='+'||c=='-'||c=='.')){pos=save;break;}vals.push_back(number());if(vals.size()>256)fail("too many points");}
-            state.push_back({key,std::move(vals)});
+            if(keys.insert(key).second) {
+                state.emplace_back(key,std::vector<double>{});
+            } else {
+                if(state.size()!=2 || state.back().first!=key)fail("duplicate state variable");
+                repeated_second_axis=true;
+            }
+            auto& vals=state.back().second;
+            for(;;) {
+                if(vals.size()>=256)fail("too many points");
+                vals.push_back(number());
+                if(peek()!=',')break;
+                const auto comma=pos++;
+                const char c=peek();
+                if(!digit(c) && c!='+' && c!='-' && c!='.') {pos=comma;break;}
+            }
         }
         if(take(';'))break; expect(',');
     }
@@ -703,6 +713,15 @@ DosJob Parser::parse() {
         if(state.size()!=2||!(pt||pi||vt||vu||ps||vs))fail("expected exactly P,T, P,I, P,S, V,T, V,U or V,S");
     }
     const bool fuel_input=bool(j.fuel) || bool(j.oxidizer) || !alphas.empty();
+    const bool ordinary_neutral_pt=pt && !j.ionized && !j.no_sol && !j.shock && !shock_pressure && !shock_velocity &&
+        !j.frozen_nozzle && !j.freeze_temperature_K && !fuel_input && nozzle_conditions.empty() &&
+        j.fixed_species.empty() && j.exclusions.empty() && j.mixtures.empty();
+    if(repeated_second_axis && !ordinary_neutral_pt)fail("duplicate state variable");
+    if(repeated_second_axis && !step) {
+        // ASTRA visits consecutive equal values of the second List parameter once.
+        auto& second=state[1].second;
+        second.erase(std::unique(second.begin(),second.end()),second.end());
+    }
     bool composition_series=false; size_t composition_count=0;
     for(size_t k=0;k<variables.size();++k) {
         const bool used=std::any_of(j.components.begin(),j.components.end(),[&](const DosComponent& c){return c.variable && *c.variable==k;});

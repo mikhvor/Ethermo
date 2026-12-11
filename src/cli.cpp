@@ -28,7 +28,7 @@ static int run_dos(const std::vector<std::string>& args) {
     if(path.empty()) throw std::runtime_error("--dos-file is required");
     if(tmin!=tmax||options.t_min<=0||options.t_max<=options.t_min) throw std::runtime_error("--t-min and --t-max must be a valid pair");
     if(seen.count("--candidates")) {options.candidates.clear(); std::istringstream ss(names); std::string s; while(std::getline(ss,s,',')){if(s.empty())throw std::runtime_error("Empty candidate");options.candidates.push_back(s);} if(names.empty()||names.back()==',')throw std::runtime_error("Empty candidate");}
-    auto input=ethermo::open_dos_input_file(std::filesystem::u8path(path)); if(!input) throw std::runtime_error("Cannot open DOS input file");
+    std::ifstream input(ethermo::dos_io_path(std::filesystem::u8path(path)),std::ios::binary); if(!input) throw std::runtime_error("Cannot open DOS input file");
     std::string bytes; char c; while(input.get(c)){if(bytes.size()>=1024*1024)throw std::runtime_error("DOS input exceeds 1 MiB");bytes.push_back(c);} if(input.bad())throw std::runtime_error("DOS input read failed");
     auto decoded=report_input ? ethermo::decode_dos_report_file(bytes,encoding) : ethermo::decode_dos_document(bytes,encoding);
     auto job=ethermo::parse_dos(decoded.text);
