@@ -33,6 +33,16 @@ constexpr Gas gases[] = {
     {"H",1'00'00'00,1'00'00'00,1}, {"O",8'00'00'00,1'00'00'00,1},
     {"HO2",1'08'00'00,1'02'00'00,1}, {"H2O2",1'08'00'00,2'02'00'00,2},
     {"O3",8'00'00'00,3'00'00'00,2},
+    {"N",7'00'00'00,1'00'00'00,2}, {"N2",7'00'00'00,2'00'00'00,2},
+    {"N3",7'00'00'00,3'00'00'00,2}, {"NO",7'08'00'00,1'01'00'00,2},
+    {"NO2",7'08'00'00,1'02'00'00,2}, {"N2O",7'08'00'00,2'01'00'00,2},
+    {"N2O3",7'08'00'00,2'03'00'00,2}, {"N2O4",7'08'00'00,2'04'00'00,2},
+    {"N2O5",7'08'00'00,2'05'00'00,2},
+    {"C",6'00'00'00,1'00'00'00,1}, {"C2",6'00'00'00,2'00'00'00,2},
+    {"C3",6'00'00'00,3'00'00'00,2}, {"C4",6'00'00'00,4'00'00'00,1},
+    {"C5",6'00'00'00,5'00'00'00,1}, {"CO",6'08'00'00,1'01'00'00,2},
+    {"CO2",6'08'00'00,1'02'00'00,2}, {"C2O",6'08'00'00,2'01'00'00,1},
+    {"C3O2",6'08'00'00,3'02'00'00,2},
 };
 std::uint32_t word(std::string_view bytes, std::size_t offset) {
     const auto* p = reinterpret_cast<const unsigned char*>(bytes.data()+offset);
@@ -60,21 +70,38 @@ struct RangeState {
     double last_upper{};
     std::size_t species_index{};
 };
-std::vector<Species> read_catalog(std::string_view bytes, const ElementVector& inventory, CatalogUse use) {
+std::vector<Species> read_catalog(std::string_view bytes, const std::vector<ElementVector>& inventories, CatalogUse use) {
     if (bytes.size() != blocks * block_bytes) throw std::runtime_error("ASTRA.BAS: incorrect file size for this catalog layout");
     const bool ionized = use == CatalogUse::ionized_noble_species;
-    constexpr std::pair<std::string_view,unsigned> supported[] = {{"H",1},{"He",2},{"O",8},{"Ne",10},{"Ar",18},{"Kr",36},{"Xe",54}};
-    std::array<bool,100> active{};
-    for (std::size_t i=0; i<inventory.size(); ++i) {
-        if (!std::isfinite(inventory[i]) || inventory[i]<0) throw std::runtime_error("ASTRA.BAS: invalid input element amount");
-        if (inventory[i] == 0) continue;
-        const auto it = std::find_if(std::begin(supported),std::end(supported),[&](const auto& entry){return entry.first == element_symbols[i];});
-        if (it == std::end(supported) || (ionized && (it->second == 1 || it->second == 8)))
-            throw std::runtime_error("ASTRA.BAS: unsupported input element");
-        active[it->second] = true;
+    constexpr std::pair<std::string_view,unsigned> supported[] = {
+        {"H",1},{"He",2},{"C",6},{"N",7},{"O",8},{"Ne",10},{"Ar",18},{"Kr",36},{"Xe",54}
+    };
+    if (inventories.empty()) throw std::runtime_error("ASTRA.BAS: empty composition list");
+    std::vector<std::array<bool,100>> active_inventories;
+    active_inventories.reserve(inventories.size());
+    for (const auto& inventory : inventories) {
+        std::array<bool,100> active{};
+        for (std::size_t i=0; i<inventory.size(); ++i) {
+            if (!std::isfinite(inventory[i]) || inventory[i]<0) throw std::runtime_error("ASTRA.BAS: invalid input element amount");
+            if (inventory[i] == 0) continue;
+            const auto it = std::find_if(std::begin(supported),std::end(supported),[&](const auto& entry){return entry.first == element_symbols[i];});
+            if (it == std::end(supported)) throw std::runtime_error("ASTRA.BAS: unsupported input element");
+            const auto z = it->second;
+            if (ionized && z != 2 && z != 10 && z != 18 && z != 36 && z != 54)
+                throw std::runtime_error("ASTRA.BAS: unsupported input element for noble gas ions");
+            active[z] = true;
+        }
+        if (std::none_of(active.begin(),active.end(),[](bool present){return present;}))
+            throw std::runtime_error("ASTRA.BAS: empty input element inventory");
+        if ((active[6] && (active[7] || active[1])) || (active[7] && active[1]))
+            throw std::runtime_error("ASTRA.BAS: unsupported input composition with C/N/H together");
+        active_inventories.push_back(active);
     }
-    if (ionized && std::none_of(active.begin(),active.end(),[](bool present){return present;}))
-        throw std::runtime_error("ASTRA.BAS: empty noble gas inventory");
+    const auto requested = [&](std::uint32_t code) {
+        return std::any_of(active_inventories.begin(),active_inventories.end(),[&](const auto& active) {
+            return compatible(code,active);
+        });
+    };
     std::array<RangeState,std::size(gases)> neutrals{}, cations{};
     std::vector<Species> result;
     for (std::size_t block=0; block<blocks; ++block) {
@@ -85,7 +112,7 @@ std::vector<Species> read_catalog(std::string_view bytes, const ElementVector& i
             const auto phase = identity / phase_unit;
             if (ionized && !elements_code && (phase == 3 || phase == 4))
                 throw std::runtime_error("ASTRA.BAS: unexpected atom-free charged record");
-            if (!compatible(elements_code,active) || (phase != 2 && (!ionized || phase == 1))) continue;
+            if (!requested(elements_code) || (phase != 2 && (!ionized || phase == 1))) continue;
             if (phase != 2 && phase != 3) throw std::runtime_error("ASTRA.BAS: unexpected phase or charge for noble gas");
             const bool cation = phase == 3;
             const auto counts_code = word(bytes,offset + 19*field_bytes);
@@ -115,7 +142,7 @@ std::vector<Species> read_catalog(std::string_view bytes, const ElementVector& i
         }
     }
     for (std::size_t i=0; i<std::size(gases); ++i) {
-        if (!compatible(gases[i].element_code,active)) continue;
+        if (!requested(gases[i].element_code)) continue;
         if (neutrals[i].count != gases[i].ranges || (ionized && cations[i].count != gases[i].cation_ranges))
             throw std::runtime_error(std::string("ASTRA.BAS: missing gas intervals for ")+gases[i].name);
     }
@@ -124,9 +151,12 @@ std::vector<Species> read_catalog(std::string_view bytes, const ElementVector& i
 }
 }
 std::vector<Species> read_astra_bas_gases(std::string_view bytes, const ElementVector& inventory) {
-    return read_catalog(bytes,inventory,CatalogUse::neutral_rows);
+    return read_astra_bas_gas_mixtures(bytes,{inventory});
+}
+std::vector<Species> read_astra_bas_gas_mixtures(std::string_view bytes, const std::vector<ElementVector>& inventories) {
+    return read_catalog(bytes,inventories,CatalogUse::neutral_rows);
 }
 std::vector<Species> read_astra_bas_ionized_noble_gases(std::string_view bytes, const ElementVector& inventory) {
-    return read_catalog(bytes,inventory,CatalogUse::ionized_noble_species);
+    return read_catalog(bytes,{inventory},CatalogUse::ionized_noble_species);
 }
 }

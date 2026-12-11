@@ -80,6 +80,7 @@ Ethermo $version — Windows x64
    Для примера перетащите examples\water.inp. Он задаёт водяной пар при 1000 и 3000 K.
    В examples\water-helium.inp к двум порциям воды добавлен один моль гелия.
    Пример examples\water-volume.inp задаёт объём пара 1 м³/кг при 1000 и 3000 K.
+   В examples\air.inp задана смесь 77% N2 и 23% O2 по массе; examples\carbon-dioxide.inp задаёт CO2.
    Чтобы взять данные для пара или благородных газов из своей DOS-версии,
    положите ASTRA.BAS рядом с ethermo_gui.exe. Подробности и ограничения — в docs\user\dos-input.md.
    Пример с ионизацией — examples\xenon-ion.inp. С локальной базой в результат входят Xe, Xe2, Xe+ и электроны.

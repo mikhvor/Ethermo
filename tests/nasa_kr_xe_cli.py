@@ -382,7 +382,7 @@ def check_local_catalog(long_install=False):
         manual = invoke(xe_job, "--candidates", "Xe", expected=0)
         supplied = invoke(explicit_overlay, expected=3)
         replacement = invoke(explicit_catalog, expected=3)
-        unsupported = "<Noion>P=.1,T=1000,(N0%He),(N1%N2),N0=100,40,N1=0,60;"
+        unsupported = "<Noion>P=.1,T=1000,(N0%He),(N1%F2),N0=100,40,N1=0,60;"
         unsupported_water = "<Noion>P=.1,T=1000,(80%H2O),(20%Ar);"
         baseline_unsupported = {s: invoke(s, expected=0) for s in (unsupported, unsupported_water)}
 

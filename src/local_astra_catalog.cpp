@@ -64,19 +64,28 @@ std::string read_catalog(const fs::path& path) {
 
 // Each N mixture must qualify on its own. Maxima select all elements needed by the immutable snapshot.
 bool include_bas_composition(ElementVector& combined, const ElementVector& amounts) {
+    for (double amount : amounts) if (!std::isfinite(amount) || amount < 0) return false;
     const double hydrogen = amounts[*element_index("H")], oxygen = amounts[*element_index("O")];
-    const bool water = hydrogen != 0 || oxygen != 0;
+    const double carbon = amounts[*element_index("C")], nitrogen = amounts[*element_index("N")];
+    const bool water = hydrogen > 0, carbon_dioxide = carbon > 0;
+    const bool air = !water && !carbon_dioxide && (nitrogen > 0 || oxygen > 0);
     if (water) {
-        if (!(hydrogen > 0 && oxygen > 0)) return false;
+        if (!(oxygen > 0) || carbon > 0 || nitrogen > 0) return false;
         if (std::abs(hydrogen / oxygen - 2.0) > 16 * std::numeric_limits<double>::epsilon()) return false;
+    } else if (carbon_dioxide) {
+        if (!(oxygen > 0) || nitrogen > 0) return false;
+        if (std::abs(oxygen / carbon - 2.0) > 16 * std::numeric_limits<double>::epsilon()) return false;
     }
     bool present = false;
     for (std::size_t i = 0; i < amounts.size(); ++i) {
-        if (!std::isfinite(amounts[i]) || amounts[i] < 0) return false;
         if (amounts[i] == 0) continue;
         const auto symbol = element_symbols[i];
-        if (symbol != "H" && symbol != "O" && symbol != "He" &&
-            (water || (symbol != "Ne" && symbol != "Ar" && symbol != "Kr" && symbol != "Xe"))) return false;
+        const bool compatible = symbol == "He" ||
+            (water && (symbol == "H" || symbol == "O")) ||
+            (carbon_dioxide && (symbol == "C" || symbol == "O")) ||
+            (air && (symbol == "N" || symbol == "O" || symbol == "Ar")) ||
+            (!water && !carbon_dioxide && !air && (symbol == "Ne" || symbol == "Ar" || symbol == "Kr" || symbol == "Xe"));
+        if (!compatible) return false;
         present = true;
         combined[i] = (std::max)(combined[i], amounts[i]);
     }
@@ -90,22 +99,13 @@ bool bas_compositions(const DosJob& job, ElementVector& inventory) {
     });
 }
 
-std::vector<Species> bas_rows(const std::string& bytes, ElementVector inventory) {
-    const auto h = *element_index("H"), o = *element_index("O");
-    // A series may contain water and a heavier noble gas in disjoint N mixtures.
-    // No point contains both, so combining their inventories must not request oxides of these gases.
-    const bool separate = inventory[h] > 0 && (inventory[*element_index("Ne")] > 0 ||
-        inventory[*element_index("Ar")] > 0 || inventory[*element_index("Kr")] > 0 || inventory[*element_index("Xe")] > 0);
-    if (!separate) return read_astra_bas_gases(bytes, inventory);
-    ElementVector water{};
-    water[h] = inventory[h];
-    water[o] = inventory[o];
-    inventory[h] = 0;
-    inventory[o] = 0;
-    auto rows = read_astra_bas_gases(bytes, water);
-    auto noble = read_astra_bas_gases(bytes, inventory);
-    rows.insert(rows.end(), std::make_move_iterator(noble.begin()), std::make_move_iterator(noble.end()));
-    return rows;
+std::vector<Species> bas_rows(const std::string& bytes, const DosJob& job) {
+    if (job.composition_points.empty()) return read_astra_bas_gases(bytes, job.elements);
+    std::vector<ElementVector> inventories;
+    inventories.reserve(job.composition_points.size());
+    for (const auto& point : job.composition_points) inventories.push_back(*point.elements);
+    // Disjoint N mixtures must not invent cross-compounds from their combined elements.
+    return read_astra_bas_gas_mixtures(bytes, inventories);
 }
 
 std::vector<Species> read_text_overlay(const std::string& bytes, const DosJob& job) {
@@ -130,7 +130,8 @@ std::vector<Species> read_text_overlay(const std::string& bytes, const DosJob& j
 
 bool ionized_noble_bas_inventory(const DosJob& job, ElementVector& inventory) {
     return job.ionized && ordinary_dos_pt(job) && bas_compositions(job, inventory) &&
-           inventory[*element_index("H")] == 0 && inventory[*element_index("O")] == 0;
+           inventory[*element_index("H")] == 0 && inventory[*element_index("O")] == 0 &&
+           inventory[*element_index("C")] == 0 && inventory[*element_index("N")] == 0;
 }
 
 void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
@@ -167,14 +168,16 @@ void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
             if (!catalog_exists(bas_path)) return;
             ElementVector inventory{};
             if (!bas_compositions(job, inventory)) {
-                job.warnings.push_back("Для этого набора составов используется встроенная база NASA. Локальная ASTRA.BAS поддерживает смеси He, Ne, Ar, Kr и Xe, а также водяной пар с необязательной примесью He.");
+                job.warnings.push_back("Для этого набора составов используется встроенная база NASA. Локальная ASTRA.BAS поддерживает благородные газы, водяной пар или CO2 с примесью He, а также азот и кислород с примесями He/Ar. Совместные составы C/N/O и H/N/O пока не поддерживаются.");
                 return;
             }
             bytes = read_catalog(bas_path);
-            rows = bas_rows(bytes, inventory);
+            rows = bas_rows(bytes, job);
             validate_astra_user_species(rows);
             if (inventory[*element_index("H")] > 0)
                 job.warnings.push_back("Для водяного пара учтены девять нейтральных газов. Конденсированные вещества из ASTRA.BAS не читались.");
+            if (inventory[*element_index("C")] > 0)
+                job.warnings.push_back("Для углекислого газа учтены двенадцать нейтральных газов. Конденсированный углерод из ASTRA.BAS не учитывается; расчёт относится к газовой фазе.");
         } else {
             job.warnings.push_back("Загружено дополнение data/astra-incomp.txt. В отчёте указано, какие записи применились при температуре расчёта. Значения пользователя не проверены.");
         }

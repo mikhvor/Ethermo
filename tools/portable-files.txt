@@ -22,4 +22,6 @@ docs/user/user-enthalpies.md
 examples/water.inp
 examples/water-helium.inp
 examples/water-volume.inp
+examples/air.inp
+examples/carbon-dioxide.inp
 examples/xenon-ion.inp

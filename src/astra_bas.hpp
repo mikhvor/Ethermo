@@ -6,6 +6,10 @@
 namespace ethermo {
 // Read the verified neutral gas records for the requested elements from the ASTRA.4/pc layout.
 std::vector<Species> read_astra_bas_gases(std::string_view bytes, const ElementVector& inventory);
+// A row must match at least one complete inventory. Elements from different
+// compositions never create additional candidate compounds.
+std::vector<Species> read_astra_bas_gas_mixtures(std::string_view bytes,
+                                               const std::vector<ElementVector>& inventories);
 // For noble gases, group BAS intervals per species and add the pinned NASA electron.
 std::vector<Species> read_astra_bas_ionized_noble_gases(std::string_view bytes, const ElementVector& inventory);
 }
