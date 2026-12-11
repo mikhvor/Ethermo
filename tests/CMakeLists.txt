@@ -18,6 +18,12 @@ if(MSVC)
   target_compile_options(ethermo_astra_thermo_tests PRIVATE /utf-8)
 endif()
 add_test(NAME astra_thermo_input COMMAND ethermo_astra_thermo_tests)
+add_executable(ethermo_astra_bas_tests astra_bas_tests.cpp)
+target_link_libraries(ethermo_astra_bas_tests PRIVATE ethermo_core)
+if(MSVC)
+  target_compile_options(ethermo_astra_bas_tests PRIVATE /utf-8)
+endif()
+add_test(NAME astra_bas_input COMMAND ethermo_astra_bas_tests)
 # These standalone executables include the implementation to check its exact
 # integer operations; they must not also link a second copy from ethermo_core.
 add_executable(ethermo_exact_trace_tests exact_trace_balance_tests.cpp)

@@ -37,7 +37,12 @@ struct DosFreezeTemperatureInfo {
     std::optional<std::array<double,2>> pressure_bracket_Pa;
     std::vector<std::string> warnings;
 };
-struct AstraIntervalInfo { std::string species; double minimum_K{},maximum_K{}; bool active{}; };
+struct AstraIntervalInfo {
+    std::string species;
+    double minimum_K{},maximum_K{};
+    bool active{};
+    std::optional<double> extrapolated_to_K;
+};
 struct AstraOverlayEntry { std::string species, canonical_species; double minimum_K{},maximum_K{}; bool active{}; std::string kind; };
 struct DosPoint {
     std::size_t index{};

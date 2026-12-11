@@ -3,6 +3,7 @@ import hashlib
 import json
 import math
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -188,16 +189,19 @@ def check_local_catalog(long_install=False):
         explicit_overlay = xe_job.replace("<Noion>", "<Noion<Incomp>") + "\n" + row + "\nEND"
         explicit_catalog = xe_job.replace("<Noion>", "<Noion<Inbibl>") + "\n" + row + "\nENDEND"
 
-        def invoke(text, *args, expected):
+        def invoke(text, *args, expected, error_source=b"data/astra-incomp.txt"):
             source.write_bytes(text.encode("ascii"))
             proc = subprocess.run([binary, "--dos-file", source, *args], cwd=work, capture_output=True)
             assert proc.returncode == expected, (proc.returncode, proc.stderr)
             if expected == 2:
-                assert not proc.stdout and b"data/astra-incomp.txt" in proc.stderr
+                assert not proc.stdout and error_source in proc.stderr, proc.stderr
                 return proc.stderr
+            if "--dos-output" in args:
+                return proc.stdout.decode("utf-8")
             return json.loads(proc.stdout)
 
         (work / "data" / local.name).write_text(row + "\nEND", encoding="ascii")
+        (work / "ASTRA.BAS").write_bytes(b"not an installation catalog")
         before = invoke(xe_job, expected=3)
         assert missing_dimer(before["points"][0]) and before["points"][0]["candidates"] == ["Xe"]
         controls = {s: invoke(s, expected=0) for s in ("<Noion>P=.1,T=1000,[Kr]=1;",
@@ -205,13 +209,18 @@ def check_local_catalog(long_install=False):
         manual = invoke(xe_job, "--candidates", "Xe", expected=0)
         supplied = invoke(explicit_overlay, expected=3)
         replacement = invoke(explicit_catalog, expected=3)
+        unsupported = "<Noion>P=.1,T=1000,(N0%He),(N1%N2),N0=100,40,N1=0,60;"
+        unsupported_water = "<Noion>P=.1,T=1000,(80%H2O),(20%Ar);"
+        baseline_unsupported = {s: invoke(s, expected=0) for s in (unsupported, unsupported_water)}
 
+        bas = install / "ASTRA.BAS"
         local.parent.mkdir()
         local.write_text(row + "\nEND", encoding="ascii")
         loaded = invoke(xe_job, expected=3)
         assert loaded["input"]["source_text"] == xe_job and loaded["status"] == "partial"
         assert any("data/astra-incomp.txt" in w for w in loaded["warnings"])
         assert loaded["thermodynamic_data"]["kind"] == "mixed_pinned_nasa_astra_unverified"
+        assert loaded["thermodynamic_data"]["local_astra_catalog_source"] == "data/astra-incomp.txt"
         if sys.platform == "win32":
             digest = hashlib.sha256(local.read_bytes()).hexdigest()
             assert loaded["thermodynamic_data"]["local_astra_catalog_sha256"] == digest
@@ -221,7 +230,6 @@ def check_local_catalog(long_install=False):
         assert not missing_dimer(point) and point["result"] == supplied["points"][0]["result"]
         for text, baseline in controls.items():
             assert invoke(text, expected=0) == baseline
-
         # A local dimer fit first becomes relevant in the second N mixture.
         n_job = "<Noion>P=.1,.2,T=1000,1500,(N0%He),(N1%Xe),N0=100,40,N1=0,60;"
         local_grid = invoke(n_job, expected=3)
@@ -239,6 +247,117 @@ def check_local_catalog(long_install=False):
         unrelated = invoke("<Noion>P=.1,T=1000,(N0%He),(N1%Ar),N0=20,50,N1=80,50;", expected=0)
         assert not any("data/astra-incomp.txt" in w for w in unrelated["warnings"])
 
+        # Synthetic rows exercise the actual executable independently of the locally owned database.
+        synthetic = bytearray(422400)
+        stride = 44 * 4
+        def gas_row(slot, identity, counts, low=300, high=6000, constant_cp=False):
+            values = ((low, high, 64, 5, 0, -.5, 0, 0, 0, -2000) if constant_cp else
+                      (low, high, 64, 5, .25, -.5, .5, -.25, .125, -2000))
+            for field, value in enumerate(values):
+                struct.pack_into("<f", synthetic, field * stride + slot * 4, value)
+            struct.pack_into("<I", synthetic, 18 * stride + slot * 4, identity)
+            struct.pack_into("<I", synthetic, 19 * stride + slot * 4, counts)
+
+        gas_row(0, 202000000, 1000000)
+        # Formula, source identity/count words, number of intervals, H/O atom counts.
+        steam_species = [
+            ("H2O", 201080000, 2010000, 1, 2, 1), ("OH", 208010000, 1010000, 2, 1, 1),
+            ("H2", 201000000, 2000000, 2, 2, 0), ("O2", 208000000, 2000000, 2, 0, 2),
+            ("H", 201000000, 1000000, 1, 1, 0), ("O", 208000000, 1000000, 1, 0, 1),
+            ("HO2", 201080000, 1020000, 1, 1, 2), ("H2O2", 201080000, 2020000, 2, 2, 2),
+            ("O3", 208000000, 3000000, 2, 0, 3),
+        ]
+        slot = 1
+        for _, identity, counts, intervals, _, _ in steam_species:
+            gas_row(slot, identity, counts, 300, 6000 if intervals == 1 else 1500)
+            slot += 1
+            if intervals == 2:
+                gas_row(slot, identity, counts, 1500, 6000)
+                slot += 1
+        bas.write_bytes(synthetic)
+        helium = "<Noion>P=.1,T=1000,[He]=1;"
+        actual = invoke(helium, expected=3)
+        reference = invoke(helium.replace("<Noion>", "<Noion<Inbibl>") +
+                           "\nHe,300,6000,64,5,.25,-.5,.5,-.25,.125,-2000;\nENDEND", expected=3)
+        info = actual["thermodynamic_data"]
+        assert info["kind"] == "local_astra_bas_unverified" and info["local_astra_catalog_source"] == "ASTRA.BAS"
+        if sys.platform == "win32":
+            assert info["local_astra_catalog_sha256"] == hashlib.sha256(synthetic).hexdigest()
+        assert actual["points"][0]["candidates"] == ["He"]
+        assert actual["points"][0]["result"] == reference["points"][0]["result"]
+        assert any("ASTRA.BAS" in w for w in actual["warnings"])
+        steam = invoke("<Noion>P=.1,T=1000,(100%H2O);", expected=3)
+        point = steam["points"][0]
+        assert set(point["candidates"]) == {row[0] for row in steam_species}
+        assert "Ho" not in steam["input"]["element_moles"] and "Ho" not in point["result"]["element_residuals_mol"]
+        amounts = {s["name"]: s["amount_mol"] for s in point["result"]["species"]}
+        assert amounts["OH"] > 0 and amounts["HO2"] > 0
+        for symbol, index in (("H", 4), ("O", 5)):
+            total = sum(amounts[r[0]] * r[index] for r in steam_species)
+            close(total, steam["input"]["element_moles"][symbol])
+
+        # A local monatomic label with temperature-dependent Cp remains strict.
+        cold_he = helium.replace("1000", "250")
+        invoke(cold_he, expected=2, error_source=b"ASTRA.BAS: temperature outside")
+        gas_row(0, 202000000, 1000000, constant_cp=True)
+        gas_row(slot, 218000000, 1000000, low=310, constant_cp=True)
+        gas_row(slot+1, 210000000, 1000000, constant_cp=True)
+        gas_row(slot+2, 236000000, 1000000, constant_cp=True)
+        bas.write_bytes(synthetic)
+        cold = invoke(cold_he, expected=3)
+        interval = cold["thermodynamic_data"]["astra_intervals"][0]
+        assert interval == {"species":"He", "minimum_K":300, "maximum_K":6000, "active":True, "extrapolated_to_K":250}
+        assert any("250 K" in w and "300 K" in w and "газовая фаза" in w for w in cold["points"][0]["warnings"])
+        text = invoke(cold_he, "--dos-output", expected=3)
+        assert "ASTRA.BAS: He, 300–6000 K" in text and "экстраполяция до 250 K" in text
+        series = invoke(helium.replace("1000", "250,300,305,310,320").replace("[He]=1", "[He]=1,[Ar]=1"),
+                        expected=3)
+        assert len(series["points"]) == 5
+        for point, extended in zip(series["points"], ({"He", "Ar"}, {"Ar"}, {"Ar"}, set(), set())):
+            assert point["status"] == "ok" and set(point["candidates"]) == {"He","Ar"}
+            assert {r["species"] for r in point["astra_intervals"] if "extrapolated_to_K" in r} == extended
+        delta_h = (series["points"][1]["result"]["properties"]["enthalpy_J"] -
+                   series["points"][0]["result"]["properties"]["enthalpy_J"])
+        mole_sum = sum(a["amount_mol"] for a in series["points"][0]["result"]["species"])
+        close(delta_h, mole_sum * 5 * 4.184 * 50)
+        four = invoke(cold_he.replace("[He]=1", "[He]=1,[Ar]=1,[Ne]=1,[Kr]=1"), expected=3)
+        assert {r["species"] for r in four["thermodynamic_data"]["astra_intervals"] if r["extrapolated_to_K"]==250} == {"He","Ar","Ne","Kr"}
+        invoke(helium.replace("1000", "6001"), expected=2, error_source=b"ASTRA.BAS: temperature outside")
+        invoke(cold_he.replace("[He]=1", "(100%H2O)"), expected=2, error_source=b"ASTRA.BAS: temperature outside")
+        invoke(cold_he.replace("<Noion>", "<Noion<Inbibl>") + "\nHe,300,6000,64,5,0,-.5,0,0,0,-2000;\nENDEND",
+               expected=2, error_source=b"Inbibl: temperature outside")
+        for nonpositive in (0, -5):
+            struct.pack_into("<f", synthetic, 3 * stride, nonpositive)
+            bas.write_bytes(synthetic)
+            invoke(cold_he, expected=2, error_source=b"ASTRA.BAS: temperature outside")
+        gas_row(0, 202000000, 1000000, constant_cp=True)
+        local.write_text("He,300,6000,64,5,0,-.5,0,0,0,-2000;\nEND", encoding="ascii")
+        text_only = invoke(cold_he, expected=3)
+        assert text_only["thermodynamic_data"]["local_astra_catalog_source"] == "data/astra-incomp.txt"
+        assert "astra_intervals" not in text_only["thermodynamic_data"]
+        assert not any("ASTRA.BAS" in w for w in text_only["points"][0].get("warnings", []))
+        local.write_text(row + "\nEND", encoding="ascii")
+        # One variable-Cp gas blocks extrapolation even when that gas itself has an in-range record.
+        gas_row(slot, 218000000, 1000000, low=200)
+        bas.write_bytes(synthetic)
+        invoke(cold_he.replace("[He]=1", "[He]=1,[Ar]=1"), expected=2, error_source=b"ASTRA.BAS: temperature outside")
+        local.unlink()
+        gas_row(slot+3, 254000000, 1000000, constant_cp=True)
+        gas_row(slot+4, 254000000, 2000000, low=300, high=1500, constant_cp=True)
+        gas_row(slot+5, 254000000, 2000000, low=1500, high=6000, constant_cp=True)
+        bas.write_bytes(synthetic)
+        invoke(cold_he.replace("[He]=1", "[Xe]=1"), expected=2, error_source=b"ASTRA.BAS: temperature outside")
+        local.write_text(row + "\nEND", encoding="ascii")
+
+        bas.write_bytes(b"truncated binary catalog")
+        assert invoke(xe_job, expected=3) == loaded
+        # A valid TXT with no row for these elements allows the BAS reader to run.
+        for text in controls:
+            invoke(text, expected=2, error_source=b"ASTRA.BAS")
+        unrelated_bas = invoke(unsupported_water, expected=0)
+        assert unrelated_bas["points"] == baseline_unsupported[unsupported_water]["points"]
+        assert any("ASTRA.BAS" in w and "NASA" in w for w in unrelated_bas["warnings"])
+
         for content in (row + "\nEND", row + "\nENDEND", "Xe2,300,broken;\nEND"):
             local.write_text(content, encoding="ascii")
             assert invoke(xe_job, "--candidates", "Xe", expected=0) == manual
@@ -249,6 +368,16 @@ def check_local_catalog(long_install=False):
             if "broken" in content:
                 invoke(xe_job, expected=2)
         local.unlink()
+        assert invoke(xe_job, "--candidates", "Xe", expected=0) == manual
+        assert invoke(explicit_overlay, expected=3) == supplied
+        assert invoke(explicit_catalog, expected=3) == replacement
+        invoke(xe_job, expected=2, error_source=b"ASTRA.BAS")
+        for text, baseline in baseline_unsupported.items():
+            fallback = invoke(text, expected=0)
+            assert fallback["points"] == baseline["points"]
+            assert fallback["thermodynamic_data"] == baseline["thermodynamic_data"]
+            assert any("ASTRA.BAS" in w and "NASA" in w for w in fallback["warnings"])
+        bas.unlink()
         after = invoke(xe_job, expected=3)
         assert after == before
 

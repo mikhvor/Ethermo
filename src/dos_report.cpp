@@ -783,8 +783,9 @@ void validate_astra_axes(const DosJob& job) {
 class AstraPointCatalog {
 public:
     AstraPointCatalog(const std::vector<Species>& records, bool overlay, bool automatic_installed_overlay,
-                      const CalculationBudget& budget)
+                      const CalculationBudget& budget, const std::string& local_source)
         : rows_(records), overlay_(overlay), automatic_installed_overlay_(automatic_installed_overlay), budget_(budget),
+          strict_source_(local_source.empty() ? "Inbibl" : local_source),
           groups_(group_astra_records(rows_, overlay_, [&]{ budget_.checkpoint(); })) {
         if (overlay_) {
             for (const auto& species : nasa_species()) {
@@ -829,13 +830,24 @@ public:
         std::size_t count = 0;
         for (std::size_t i=0; i<rows_.size(); ++i)
             if (dos_species_compatible(rows_[i].atoms,composition)) positions[i] = count++;
+        const bool extend_atomic = can_extend_atomic_bas(temperature, composition);
         if (overlay_) overlays.resize(count);
-        else if (series || groups_.size() < rows_.size()) intervals.resize(count);
+        else if (series || groups_.size() < rows_.size() || extend_atomic) intervals.resize(count);
         for (auto& group : groups_) {
             if (positions[group.rows.front()] == rows_.size()) continue;
             const auto& name = group.original ? group.original->name : rows_[group.rows.front()].name;
             bool extrapolated = false;
-            if (overlay_ && !group.original && !group.active_row) {
+            if (extend_atomic && !group.active_row) {
+                group.active_row = group.rows.front();
+                extrapolated = true;
+                std::ostringstream warning;
+                warning.imbue(std::locale::classic());
+                warning << std::setprecision(12) << "ASTRA.BAS: " << name << " при T=" << temperature
+                        << " K — экстраполяция ниже исходной границы "
+                        << rows_[*group.active_row].intervals.front().minimum_K
+                        << " K с постоянной теплоёмкостью. Учтена только газовая фаза.";
+                warnings.push_back(warning.str());
+            } else if (overlay_ && !group.original && !group.active_row) {
                 group.active_row = exterior_row(group, temperature);
                 extrapolated = group.active_row.has_value();
                 if (extrapolated) warnings.push_back("Incomp: " + name +
@@ -853,7 +865,8 @@ public:
                     else kind = active ? "added" : "omitted";
                     overlays[positions[index]] = {row.name,name,range.minimum_K,range.maximum_K,active,kind};
                 } else if (!intervals.empty()) {
-                    intervals[positions[index]] = {row.name,range.minimum_K,range.maximum_K,active};
+                    intervals[positions[index]] = {row.name,range.minimum_K,range.maximum_K,active,{}};
+                    if (active && extrapolated) intervals[positions[index]].extrapolated_to_K = temperature;
                 }
             }
         }
@@ -864,7 +877,10 @@ public:
             const auto& name = group.original ? group.original->name : rows_[group.rows.front()].name;
             if (group.active_row) {
                 auto selected = rows_[*group.active_row];
-                if (overlay_ && !group.original && overlays[positions[*group.active_row]].kind == "extrapolated") {
+                if (extend_atomic && temperature < selected.intervals.front().minimum_K) {
+                    // The report keeps the source interval. Only this point can evaluate the extended fit.
+                    selected.intervals.front().minimum_K = selected.intervals.front().maximum_K = temperature;
+                } else if (overlay_ && !group.original && overlays[positions[*group.active_row]].kind == "extrapolated") {
                     // This local polynomial may be evaluated only at the requested point.
                     auto& range = selected.intervals.front();
                     range.minimum_K = range.maximum_K = temperature;
@@ -875,7 +891,7 @@ public:
                 if (group.original) data[slots_.at(group.original)] = std::move(selected);
                 else data.push_back(std::move(selected));
             } else if (!overlay_) {
-                throw AstraIntervalGap("Inbibl: temperature outside supplied intervals for " + name);
+                throw AstraIntervalGap(strict_source_ + ": temperature outside supplied intervals for " + name);
             } else if (group.original) {
                 const auto& ranges = group.original->intervals;
                 if (automatic_installed_overlay_ && std::none_of(ranges.begin(), ranges.end(), [&](const Interval& r) {
@@ -893,6 +909,31 @@ public:
         for (const auto& name : candidates) (void)find_species(data, name);
     }
 private:
+    bool can_extend_atomic_bas(double temperature, const ElementVector& composition) const {
+        if (overlay_ || strict_source_ != "ASTRA.BAS" || !(temperature > 0)) return false;
+        std::array<bool,element_count> covered{};
+        bool below = false;
+        for (const auto& group : groups_) {
+            const auto& row = rows_[group.rows.front()];
+            if (!dos_species_compatible(row.atoms, composition)) continue;
+            if (group.rows.size() != 1 || row.reference != "local_astra_bas_unverified" ||
+                (row.name != "He" && row.name != "Ne" && row.name != "Ar" && row.name != "Kr")) return false;
+            // group_astra_records validates neutral gas identity, atom counts and the single source interval.
+            const auto index = *element_index(row.name);
+            if (covered[index]) return false;
+            covered[index] = true;
+            const auto& range = row.intervals.front();
+            const auto& c = range.coefficients;
+            // NASA9 Cp/R has one constant term, c[2], and six temperature-dependent terms.
+            if (!(c[2] > 0) || c[0] != 0 || c[1] != 0 || c[3] != 0 || c[4] != 0 ||
+                c[5] != 0 || c[6] != 0 || temperature > range.maximum_K) return false;
+            below = below || temperature < range.minimum_K;
+        }
+        for (std::size_t i=0; i<composition.size(); ++i)
+            if (composition[i] > 0 && !covered[i]) return false;
+        return below;
+    }
+
     std::optional<std::size_t> exterior_row(const AstraSpeciesRows& group, double temperature) const {
         auto lowest = group.rows.front();
         auto highest = lowest;
@@ -911,6 +952,7 @@ private:
     bool overlay_;
     bool automatic_installed_overlay_;
     const CalculationBudget& budget_;
+    const std::string strict_source_;
     std::vector<AstraSpeciesRows> groups_;
     std::vector<Species> base_;
     std::map<const Species*, std::size_t> slots_;
@@ -951,7 +993,8 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
         if (job.astra_user_species->size() > max_astra_thermo_records)
             throw std::runtime_error("Inbibl: invalid species record count");
         user_snapshot = std::make_shared<const std::vector<Species>>(*job.astra_user_species);
-        astra_catalog.emplace(*user_snapshot, overlay, job.installed_astra_overlay && opts.candidates.empty(), external_budget);
+        astra_catalog.emplace(*user_snapshot, overlay, job.installed_astra_overlay && opts.candidates.empty(),
+                              external_budget, job.local_astra_catalog_source);
         if (astra_series) for (const auto& name : opts.candidates) (void)astra_catalog->candidate_atoms(name);
         if (!astra_series) {
             single_point_candidates = astra_catalog->candidates_for(opts.candidates,job.elements);
@@ -959,7 +1002,7 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
                                   overlay_entries, single_point_warnings, job.elements);
             if (overlay_entries.size() == 1 && overlay_entries.front().kind == "replace") {
                 const auto& e = overlay_entries.front();
-                overlay_info = DosResult::AstraOverlayInfo{e.species, e.minimum_K, e.maximum_K, e.active};
+                overlay_info = DosResult::AstraOverlayInfo{e.species, e.minimum_K, e.maximum_K, e.active, {}};
             }
         }
     }
@@ -1201,7 +1244,10 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
             "Incomp: для новых веществ за внешними температурными границами применяется крайний пользовательский полином. Во внутренних разрывах новое вещество исключается. Для существующих веществ вне пользовательских интервалов применяются доступные при данной температуре данные NASA. Расчёт охватывает нейтральные газы. Свойства пользователя не проверены. Исходное стандартное давление пользовательских данных 101325 Па. Результат частичный." :
             "Incomp: вне пользовательских интервалов применяются доступные при данной температуре данные NASA. Состав каталога ограничен нейтральными газами. Пользовательские записи не проверены. Исходное стандартное давление пользовательских данных 101325 Па. Результат частичный.");
     }
-    if(job.astra_user_database) {
+    if(job.astra_user_database && job.local_astra_catalog_source == "ASTRA.BAS") {
+        result.thermodynamic_data.kind="local_astra_bas_unverified";
+        result.warnings.push_back("Используется локальная ASTRA.BAS. Рассчитаны только нейтральные газы из поддерживаемого набора. Конденсированные фазы не учтены. Полная эквивалентность DOS ASTRA не установлена.");
+    } else if(job.astra_user_database) {
         result.thermodynamic_data.kind="user_supplied_astra_unverified";
         result.warnings.push_back("Inbibl: пользовательские коэффициенты не проверены; полнота базы, физическая точность и эквивалентность ASTRA не установлены. Исходное стандартное давление 101325 Па; коэффициент Hf трактуется как константа интегрирования. Результат частичный.");
     }
@@ -1644,7 +1690,8 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
                 if (astra_series) {
                     skipped.input_elements = pending.elements;
                     skipped.skipped = true;
-                    if (astra_gap) skipped.error = "Inbibl: skipped after a point with missing temperature coverage";
+                    if (astra_gap) skipped.error = (job.local_astra_catalog_source.empty() ? "Inbibl" : job.local_astra_catalog_source) +
+                        ": skipped after a point with missing temperature coverage";
                 }
                 result.points.push_back(std::move(skipped));
             }
@@ -2098,7 +2145,9 @@ void write_astra_json(std::ostream& o, const std::vector<AstraIntervalInfo>& int
             if (i) o << ',';
             const auto& a = intervals[i];
             o << "{\"species\":" << q(a.species) << ",\"minimum_K\":" << a.minimum_K
-              << ",\"maximum_K\":" << a.maximum_K << ",\"active\":" << (a.active ? "true" : "false") << '}';
+              << ",\"maximum_K\":" << a.maximum_K << ",\"active\":" << (a.active ? "true" : "false");
+            if (a.extrapolated_to_K) o << ",\"extrapolated_to_K\":" << *a.extrapolated_to_K;
+            o << '}';
         }
         o << ']';
     }
@@ -2124,10 +2173,13 @@ void write_astra_json(std::ostream& o, const std::vector<AstraIntervalInfo>& int
 }
 void write_astra_report(std::ostream& o, const std::vector<AstraIntervalInfo>& intervals,
                       const std::optional<AstraIntervalInfo>& overlay, const std::vector<AstraOverlayEntry>& overlays,
-                      bool series = false) {
-    for (const auto& a : intervals)
-        o << "Inbibl: " << a.species << ", " << a.minimum_K << "–" << a.maximum_K << " K; "
-          << (a.active ? "запись применяется" : series ? "запись не применяется" : "выбрана другая запись вещества") << ".\n";
+                      const std::string& local_source, bool series = false) {
+    for (const auto& a : intervals) {
+        o << (local_source.empty() ? "Inbibl" : local_source) << ": " << a.species << ", " << a.minimum_K << "–" << a.maximum_K << " K; ";
+        if (a.extrapolated_to_K) o << "экстраполяция до " << *a.extrapolated_to_K << " K с постоянной теплоёмкостью";
+        else o << (a.active ? "запись применяется" : series ? "запись не применяется" : "выбрана другая запись вещества");
+        o << ".\n";
+    }
     if(overlay) {
         const auto& a=*overlay;
         o<<"Incomp: "<<a.species<<", "<<a.minimum_K<<"–"<<a.maximum_K<<" K; "
@@ -2166,6 +2218,7 @@ std::string dos_json(const DosResult& r) {
      <<",\"upstream_sha256\":"<<(provenance.upstream_sha256?q(*provenance.upstream_sha256):"null")
      <<",\"standard_pressure_Pa\":"<<provenance.standard_pressure_Pa;
     if(r.job.astra_user_database)o<<",\"source_standard_pressure_Pa\":101325,\"user_data_verified\":false";
+    if (!r.job.local_astra_catalog_source.empty()) o<<",\"local_astra_catalog_source\":"<<q(r.job.local_astra_catalog_source);
     if (r.job.local_astra_catalog_sha256) o<<",\"local_astra_catalog_sha256\":"<<q(*r.job.local_astra_catalog_sha256);
     write_astra_json(o, r.astra_intervals, r.astra_overlay, r.astra_overlays);
     o<<"},\"input\":{\"encoding\":"<<q(r.encoding)<<",\"source_text\":"<<q(r.job.source)<<",\"element_moles\":";
@@ -2286,7 +2339,7 @@ std::string dos_report(const DosResult& r) {
         o << '\n';
         if (r.job.mixed_input_mass_kg) o << "Масса смеси до приведения к 1 кг = " << *r.job.mixed_input_mass_kg << " кг\n";
     }
-    write_astra_report(o, r.astra_intervals, r.astra_overlay, r.astra_overlays);
+    write_astra_report(o, r.astra_intervals, r.astra_overlay, r.astra_overlays, r.job.local_astra_catalog_source);
     o
      <<"Термодинамические данные: "<<provenance.kind
      <<"\nИонизация: "<<(r.job.ionized?"включена":"отключена")
@@ -2294,7 +2347,7 @@ std::string dos_report(const DosResult& r) {
      <<"\nРедакция: "<<(provenance.revision?*provenance.revision:"неизвестно")
      <<(r.job.astra_overlay_database ? "\nSHA-256 исходной базы NASA: " : "\nSHA-256 исходных данных: ")
      <<(provenance.upstream_sha256?*provenance.upstream_sha256:"неизвестно");
-    if (r.job.local_astra_catalog_sha256) o<<"\nSHA-256 data/astra-incomp.txt: "<<*r.job.local_astra_catalog_sha256;
+    if (r.job.local_astra_catalog_sha256) o<<"\nSHA-256 "<<r.job.local_astra_catalog_source<<": "<<*r.job.local_astra_catalog_sha256;
     o<<"\nЭлементы, моль/кг: ";
     if(r.no_sol) {
         o<<"\nNoSol: "<<r.no_sol->model<<"; минимум продолжения, K = "<<r.no_sol->minimum_K;
@@ -2366,7 +2419,7 @@ std::string dos_report(const DosResult& r) {
         if(p.value)report_axis(r.job.axis,*p.value);
         if(p.value2)report_axis(r.job.fuel_thermal_axis.empty()?r.job.axis2:r.job.fuel_thermal_axis,*p.value2);
         o<<'\n';
-        write_astra_report(o, p.astra_intervals, std::nullopt, p.astra_overlays, true);
+        write_astra_report(o, p.astra_intervals, std::nullopt, p.astra_overlays, r.job.local_astra_catalog_source, true);
         for (const auto& warning : p.warnings) o << "ПРЕДУПРЕЖДЕНИЕ: " << warning << '\n';
         if(!r.job.composition_points.empty()) {
             const auto& cp=r.job.composition_points[p.composition_index];

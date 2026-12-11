@@ -50,7 +50,7 @@ enum class DosPrintMode { molar, volume_fraction, partial_pressure, number_densi
 enum class DosNozzleRatioKind { area, diameter };
 struct DosJob {
     std::string source;
-    // Immutable snapshot from a bounded ASTRA Inbibl document. Never NASA data.
+    // Immutable ASTRA records selected from an input document or a local catalog.
     std::shared_ptr<const std::vector<Species>> astra_user_species;
     bool astra_user_database{};
     bool astra_overlay_database{};
@@ -94,6 +94,7 @@ struct DosJob {
     bool installed_astra_overlay{};
     std::optional<ElementVector> mixed_element_moles; // Raw bracketed quantities in a mixed input.
     std::optional<double> mixed_input_mass_kg;
+    std::string local_astra_catalog_source;
 };
 bool ordinary_dos_pt(const DosJob&);
 bool supports_astra_thermo_state(const DosJob&);

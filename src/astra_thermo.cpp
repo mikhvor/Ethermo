@@ -10,6 +10,8 @@
 
 namespace ethermo {
 namespace {
+constexpr char text_reference[] = "user_supplied_astra_unverified";
+constexpr char bas_reference[] = "local_astra_bas_unverified";
 std::string_view trimmed(std::string_view x) {
     const auto space=[](char c){return c==' '||c=='\t'||c=='\r'||c=='\n';};
     while(!x.empty()&&space(x.front()))x.remove_prefix(1);
@@ -48,9 +50,9 @@ double checked_add(double a,double b) {
 void validate_record(const Species& sp) {
     if(sp.name.empty()||sp.name.size()>32||!std::all_of(sp.name.begin(),sp.name.end(),[](char c){return (c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9');}))
         throw std::runtime_error("Inbibl: invalid neutral gas formula");
-    if(sp.condensed||sp.charge!=0||sp.synthetic||sp.reference!="user_supplied_astra_unverified"||sp.intervals.size()!=1)
+    if(sp.condensed||sp.charge!=0||sp.synthetic||(sp.reference!=text_reference && sp.reference!=bas_reference)||sp.intervals.size()!=1)
         throw std::runtime_error("Inbibl: unsupported species data");
-    const auto atoms=astra_formula_atoms(sp.name);
+    const auto atoms=sp.reference==bas_reference ? formula_atoms(sp.name) : astra_formula_atoms(sp.name);
     if(atoms!=sp.atoms)throw std::runtime_error("Inbibl: species formula and atoms disagree");
     double mass=0;
     for(size_t i=0;i<atoms.size();++i)if(atoms[i]>0) {
@@ -215,6 +217,20 @@ std::size_t astra_job_catalog_extent(std::string_view records, AstraRecordTermin
     }
     return records.size();
 }
+Species astra_species_from_fields(const std::string& id, const std::array<double,10>& v, AstraRecordSource source) {
+    if(id.empty()||id.size()>32||!std::all_of(id.begin(),id.end(),[](char c){return (c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9');}))
+        throw std::runtime_error("Inbibl: invalid neutral gas formula");
+    const auto atoms=source==AstraRecordSource::binary_catalog ? formula_atoms(id) : astra_formula_atoms(id);
+    if(!std::all_of(v.begin(),v.end(),[](double value){return std::isfinite(value);}))
+        throw std::runtime_error("Inbibl: invalid numeric field");
+    if(v[0]<=0||v[1]<=v[0]||v[1]>1e6)throw std::runtime_error("Inbibl: invalid temperature interval");
+    const double k=4.184/gas_constant;
+    const auto f1=v[2],f2=v[3],f3=v[4],f4=v[5],f5=v[6],f6=v[7],f7=v[8],hf=v[9];
+    const auto enthalpy=checked_add(checked_scale(hf,k),checked_scale(f4,-k*1e4));
+    const auto entropy=checked_add(checked_scale(f1,k),checked_scale(f2,k*(1-std::log(10000.))));
+    std::array<double,9> c{checked_scale(f3,k*2e8),0,checked_scale(f2,k),checked_scale(f5,k*2e-4),checked_scale(f6,k*6e-8),checked_scale(f7,k*12e-12),0,enthalpy,checked_add(entropy,std::log(101325./100000.))};
+    return {id,atoms,false,{{v[0],v[1],c}},false,0,source==AstraRecordSource::binary_catalog ? bas_reference : text_reference};
+}
 AstraThermoBlock parse_astra_thermo_block(const std::string& records, AstraRecordTerminator allowed) {
     if(records.size()>1024*1024)throw std::runtime_error("Inbibl: data exceeds 1 MiB");
     if(allowed!=AstraRecordTerminator::end && allowed!=AstraRecordTerminator::endend)
@@ -233,19 +249,9 @@ AstraThermoBlock parse_astra_thermo_block(const std::string& records, AstraRecor
         std::vector<std::string> fields;size_t a=0;
         for(;;) {const auto b=row.find(',',a);fields.push_back(trim(row.substr(a,b==std::string_view::npos?b:b-a)));if(b==std::string_view::npos)break;a=b+1;}
         if(fields.size()!=11)throw std::runtime_error("Inbibl: expected formula and ten numeric fields");
-        const auto& id=fields[0];
-        if(id.empty()||id.size()>32||!std::all_of(id.begin(),id.end(),[](char c){return (c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9');}))
-            throw std::runtime_error("Inbibl: invalid neutral gas formula");
         if(result.size()>=max_astra_thermo_records)throw std::runtime_error("Inbibl: too many species records");
-        const auto atoms=astra_formula_atoms(id);
         std::array<double,10> v{};for(size_t i=0;i<v.size();++i)v[i]=number(fields[i+1]);
-        if(v[0]<=0||v[1]<=v[0]||v[1]>1e6)throw std::runtime_error("Inbibl: invalid temperature interval");
-        const double k=4.184/gas_constant;
-        const auto f1=v[2],f2=v[3],f3=v[4],f4=v[5],f5=v[6],f6=v[7],f7=v[8],hf=v[9];
-        const auto enthalpy=checked_add(checked_scale(hf,k),checked_scale(f4,-k*1e4));
-        const auto entropy=checked_add(checked_scale(f1,k),checked_scale(f2,k*(1-std::log(10000.))));
-        std::array<double,9> c{checked_scale(f3,k*2e8),0,checked_scale(f2,k),checked_scale(f5,k*2e-4),checked_scale(f6,k*6e-8),checked_scale(f7,k*12e-12),0,enthalpy,checked_add(entropy,std::log(101325./100000.))};
-        result.push_back({id,atoms,false,{{v[0],v[1],c}},false,0,"user_supplied_astra_unverified"});
+        result.push_back(astra_species_from_fields(fields.front(),v,AstraRecordSource::text));
     }
 }
 std::vector<Species> parse_astra_thermo_records(const std::string& records, AstraRecordTerminator terminator) {

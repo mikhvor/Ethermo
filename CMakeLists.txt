@@ -10,7 +10,7 @@ add_library(ethermo_core src/thermo.cpp src/species_catalog.cpp src/equilibrium.
 target_sources(ethermo_core PRIVATE src/segment_search.cpp src/segment_execute.cpp src/segment_report.cpp src/ps.cpp src/vs.cpp)
 target_sources(ethermo_core PRIVATE src/ideal_equilibrium.cpp src/ion_ideal_equilibrium.cpp src/mx_resolver.cpp src/mx_ps.cpp src/mx_tv.cpp)
 target_sources(ethermo_core PRIVATE src/empirical_mx.cpp)
-target_sources(ethermo_core PRIVATE src/astra_thermo.cpp src/local_astra_catalog.cpp)
+target_sources(ethermo_core PRIVATE src/astra_thermo.cpp src/astra_bas.cpp src/local_astra_catalog.cpp)
 target_sources(ethermo_core PRIVATE src/exact_trace_balance.cpp)
 target_sources(ethermo_core PRIVATE src/empirical_mx_inverse.cpp)
 target_sources(ethermo_core PRIVATE src/ion_mx_inverse.cpp src/mx_volume_inverse.cpp)
