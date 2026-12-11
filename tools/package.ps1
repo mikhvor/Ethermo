@@ -79,6 +79,7 @@ Ethermo $version — Windows x64
    В examples\water-helium.inp к двум порциям воды добавлен один моль гелия.
    Чтобы взять данные для пара или благородных газов из своей DOS-версии,
    положите ASTRA.BAS рядом с ethermo_gui.exe. Подробности и ограничения — в docs\user\dos-input.md.
+   Пример с ионизацией — examples\xenon-ion.inp. С локальной базой в результат входят Xe, Xe2, Xe+ и электроны.
 4. Руководство: docs\user\guide.md; описание DOS-ввода: docs\user\dos-input.md.
    Эти файлы можно открыть в Блокноте. Состав и точность ограничены встроенной базой;
    прочтите предупреждения в отчёте. Лицензия NASA: LICENSE-NASA.txt и NOTICE-NASA.txt.

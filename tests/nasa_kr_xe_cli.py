@@ -163,6 +163,55 @@ with tempfile.TemporaryDirectory() as tmp:
         assert list(point["result"]["element_residuals_mol"]) == elements
         close(point["result"]["properties"]["enthalpy_J"], enthalpy)
 
+def check_ion_bas(invoke, gas_row, synthetic, bas, baseline):
+    # Artificial coefficients keep this test independent of the user's ASTRA.BAS.
+    gas_row(40, 302000000, 101000000, low=700, high=1300, constant_cp=True)
+    gas_row(41, 354000000, 101000000, low=300, high=1500, constant_cp=True)
+    gas_row(42, 354000000, 101000000, low=1500, high=6000, constant_cp=True)
+    struct.pack_into("<f", synthetic, 9 * 176 + 40 * 4, 48000)
+    struct.pack_into("<f", synthetic, 9 * 176 + 41 * 4, 42000)
+    struct.pack_into("<f", synthetic, 9 * 176 + 42 * 4, 43000)
+    bas.write_bytes(synthetic)
+    job = "P=.1,T=500,1000,1500,[He]=1;"
+    automatic = invoke(job, expected=3)
+    explicit = invoke("<Ion>"+job, expected=3)
+    assert automatic["points"] == explicit["points"]
+    info = automatic["thermodynamic_data"]
+    assert info["kind"] == "mixed_pinned_nasa_astra_unverified" and info["local_astra_catalog_source"] == "ASTRA.BAS"
+    if sys.platform == "win32":
+        assert info["local_astra_catalog_sha256"] == hashlib.sha256(synthetic).hexdigest()
+    assert info["pinned_nasa"]["sha256"] == baseline["thermodynamic_data"]["upstream_sha256"]
+    assert len(automatic["points"]) == 3
+    for i, point in enumerate(automatic["points"]):
+        assert point["status"] == "ok" and set(point["candidates"]) == {"He", "He+", "e-"}
+        records = {r["species"]: r["source"] for r in point["thermodynamic_data"]["species"]}
+        if i != 1:
+            assert point["thermodynamic_data"]["kind"] == "NASA9_pinned"
+            assert set(records.values()) == {"NASA9_pinned"}
+            assert point["result"] == baseline["points"][i]["result"]
+            continue
+        assert records == {"He": "ASTRA.BAS", "He+": "ASTRA.BAS", "e-": "NASA9_pinned"}
+        amounts = {s["name"]: s["amount_mol"] for s in point["result"]["species"]}
+        close(amounts["He+"], amounts["e-"])
+        close(amounts["He"]+amounts["He+"], automatic["input"]["element_moles"]["He"])
+    outside = invoke("P=.1,T=500,[He]=1;", expected=0)
+    assert outside["thermodynamic_data"] == baseline["thermodynamic_data"]
+    assert outside["points"][0]["result"] == baseline["points"][0]["result"]
+    # Raising the local ion enthalpy must reduce ionization in the actual solution.
+    struct.pack_into("<f", synthetic, 9 * 176 + 40 * 4, 51000)
+    bas.write_bytes(synthetic)
+    changed = invoke("P=.1,T=1000,[He]=1;", expected=3)["points"][0]
+    changed_ion = next(s["amount_mol"] for s in changed["result"]["species"] if s["name"]=="He+")
+    assert 0 < changed_ion < amounts["He+"]
+    xe = invoke("P=.1,T=1500,1500.01,[Xe]=1;", expected=3)
+    for i, point in enumerate(xe["points"]):
+        assert point["status"] == "ok" and set(point["candidates"]) == {"Xe","Xe2","Xe+","e-"}
+        records = {r["species"]: r for r in point["thermodynamic_data"]["species"]}
+        for name in ("Xe2","Xe+"):
+            assert records[name]["source"] == "ASTRA.BAS"
+            assert (records[name]["minimum_K"],records[name]["maximum_K"]) == ((300,1500) if i==0 else (1500,6000))
+
+
 def check_local_catalog(long_install=False):
     # Create a private installation: the executable and working directory can
     # each have a data folder, but only the one beside the executable applies.
@@ -203,6 +252,7 @@ def check_local_catalog(long_install=False):
         (work / "data" / local.name).write_text(row + "\nEND", encoding="ascii")
         (work / "ASTRA.BAS").write_bytes(b"not an installation catalog")
         before = invoke(xe_job, expected=3)
+        ion_baseline = invoke("P=.1,T=500,1000,1500,[He]=1;", expected=0)
         assert missing_dimer(before["points"][0]) and before["points"][0]["candidates"] == ["Xe"]
         controls = {s: invoke(s, expected=0) for s in ("<Noion>P=.1,T=1000,[Kr]=1;",
                                                         "<Noion>P=.1,T=1000,(100%H2O);")}
@@ -347,6 +397,7 @@ def check_local_catalog(long_install=False):
         gas_row(slot+5, 254000000, 2000000, low=1500, high=6000, constant_cp=True)
         bas.write_bytes(synthetic)
         invoke(cold_he.replace("[He]=1", "[Xe]=1"), expected=2, error_source=b"ASTRA.BAS: temperature outside")
+        check_ion_bas(invoke, gas_row, synthetic, bas, ion_baseline)
         local.write_text(row + "\nEND", encoding="ascii")
 
         bas.write_bytes(b"truncated binary catalog")

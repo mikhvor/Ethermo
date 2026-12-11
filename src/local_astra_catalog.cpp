@@ -128,12 +128,31 @@ std::vector<Species> read_text_overlay(const std::string& bytes, const DosJob& j
 }
 
 
+bool ionized_noble_bas_inventory(const DosJob& job, ElementVector& inventory) {
+    return job.ionized && ordinary_dos_pt(job) && bas_compositions(job, inventory) &&
+           inventory[*element_index("H")] == 0 && inventory[*element_index("O")] == 0;
+}
+
 void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
     if (file.empty() || job.astra_user_database || job.astra_overlay_database ||
-        job.astra_user_species || !supports_astra_thermo_state(job)) return;
+        job.astra_user_species || job.ionized_noble_bas_species || !ordinary_dos_pt(job)) return;
 
-    std::string source = "data/astra-incomp.txt";
+    std::string source = job.ionized ? "ASTRA.BAS" : "data/astra-incomp.txt";
     try {
+        if (job.ionized) {
+            ElementVector inventory{};
+            if (!ionized_noble_bas_inventory(job, inventory)) return;
+            const auto path = dos_io_path(file.parent_path().parent_path() / source);
+            if (!catalog_exists(path)) return;
+            const auto bytes = read_catalog(path);
+            auto snapshot = std::make_shared<const std::vector<Species>>(read_astra_bas_ionized_noble_gases(bytes, inventory));
+#ifdef _WIN32
+            job.local_astra_catalog_sha256 = catalog_sha256(bytes);
+#endif
+            job.local_astra_catalog_source = source;
+            job.ionized_noble_bas_species = std::move(snapshot);
+            return;
+        }
         std::string bytes;
         std::vector<Species> rows;
         const auto text_path = dos_io_path(file);

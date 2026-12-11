@@ -44,6 +44,10 @@ struct AstraIntervalInfo {
     std::optional<double> extrapolated_to_K;
 };
 struct AstraOverlayEntry { std::string species, canonical_species; double minimum_K{},maximum_K{}; bool active{}; std::string kind; };
+struct DosSpeciesDataSource {
+    std::string species, source;
+    double minimum_K{}, maximum_K{};
+};
 struct DosPoint {
     std::size_t index{};
     std::size_t composition_index{};
@@ -78,6 +82,8 @@ struct DosPoint {
     std::vector<AstraOverlayEntry> astra_overlays;
     bool skipped{};
     std::vector<std::string> warnings;
+    std::string ion_catalog_kind;
+    std::vector<DosSpeciesDataSource> ion_species_sources;
 };
 struct DosResult {
     DosJob job;

@@ -20,14 +20,14 @@ constexpr std::uint32_t phase_unit = 100'000'000;
 struct Gas {
     const char* name;
     std::uint32_t element_code, count_code;
-    unsigned ranges;
+    unsigned ranges, cation_ranges{};
 };
 // The two integer fields encode ordered atomic numbers and stoichiometric counts in decimal pairs.
 // Only these gas identities and their interval counts were matched to the DOS catalog.
 constexpr Gas gases[] = {
-    {"He",2'00'00'00,1'00'00'00,1}, {"Ne",10'00'00'00,1'00'00'00,1},
-    {"Ar",18'00'00'00,1'00'00'00,1}, {"Kr",36'00'00'00,1'00'00'00,1},
-    {"Xe",54'00'00'00,1'00'00'00,1}, {"Xe2",54'00'00'00,2'00'00'00,2},
+    {"He",2'00'00'00,1'00'00'00,1,1}, {"Ne",10'00'00'00,1'00'00'00,1,1},
+    {"Ar",18'00'00'00,1'00'00'00,1,2}, {"Kr",36'00'00'00,1'00'00'00,1,1},
+    {"Xe",54'00'00'00,1'00'00'00,1,2}, {"Xe2",54'00'00'00,2'00'00'00,2},
     {"H2O",1'08'00'00,2'01'00'00,1}, {"OH",8'01'00'00,1'01'00'00,2},
     {"H2",1'00'00'00,2'00'00'00,2}, {"O2",8'00'00'00,2'00'00'00,2},
     {"H",1'00'00'00,1'00'00'00,1}, {"O",8'00'00'00,1'00'00'00,1},
@@ -54,47 +54,79 @@ bool compatible(std::uint32_t code, const std::array<bool,100>& active) {
     }
     return true;
 }
-}
-
-std::vector<Species> read_astra_bas_gases(std::string_view bytes, const ElementVector& inventory) {
+enum class CatalogUse { neutral_rows, ionized_noble_species };
+struct RangeState {
+    unsigned count{};
+    double last_upper{};
+    std::size_t species_index{};
+};
+std::vector<Species> read_catalog(std::string_view bytes, const ElementVector& inventory, CatalogUse use) {
     if (bytes.size() != blocks * block_bytes) throw std::runtime_error("ASTRA.BAS: incorrect file size for this catalog layout");
+    const bool ionized = use == CatalogUse::ionized_noble_species;
     constexpr std::pair<std::string_view,unsigned> supported[] = {{"H",1},{"He",2},{"O",8},{"Ne",10},{"Ar",18},{"Kr",36},{"Xe",54}};
     std::array<bool,100> active{};
     for (std::size_t i=0; i<inventory.size(); ++i) {
         if (!std::isfinite(inventory[i]) || inventory[i]<0) throw std::runtime_error("ASTRA.BAS: invalid input element amount");
         if (inventory[i] == 0) continue;
         const auto it = std::find_if(std::begin(supported),std::end(supported),[&](const auto& entry){return entry.first == element_symbols[i];});
-        if (it == std::end(supported)) throw std::runtime_error("ASTRA.BAS: unsupported input element");
+        if (it == std::end(supported) || (ionized && (it->second == 1 || it->second == 8)))
+            throw std::runtime_error("ASTRA.BAS: unsupported input element");
         active[it->second] = true;
     }
-    std::array<unsigned,std::size(gases)> counts{};
-    std::array<double,std::size(gases)> last_upper{};
+    if (ionized && std::none_of(active.begin(),active.end(),[](bool present){return present;}))
+        throw std::runtime_error("ASTRA.BAS: empty noble gas inventory");
+    std::array<RangeState,std::size(gases)> neutrals{}, cations{};
     std::vector<Species> result;
     for (std::size_t block=0; block<blocks; ++block) {
         for (std::size_t slot=0; slot<slots; ++slot) {
             const auto offset = block * block_bytes + slot * 4;
             const auto identity = word(bytes,offset + 18*field_bytes);
             const auto elements_code = identity % phase_unit;
-            if (identity / phase_unit != 2 || !compatible(elements_code,active)) continue;
+            const auto phase = identity / phase_unit;
+            if (ionized && !elements_code && (phase == 3 || phase == 4))
+                throw std::runtime_error("ASTRA.BAS: unexpected atom-free charged record");
+            if (!compatible(elements_code,active) || (phase != 2 && (!ionized || phase == 1))) continue;
+            if (phase != 2 && phase != 3) throw std::runtime_error("ASTRA.BAS: unexpected phase or charge for noble gas");
+            const bool cation = phase == 3;
             const auto counts_code = word(bytes,offset + 19*field_bytes);
+            if (cation && counts_code / phase_unit != 1)
+                throw std::runtime_error("ASTRA.BAS: unsupported noble gas ion charge");
             const auto gas = std::find_if(std::begin(gases),std::end(gases),[&](const Gas& g){
-                return g.element_code == elements_code && g.count_code == counts_code;
+                return g.element_code == elements_code && g.count_code + (cation ? phase_unit : 0) == counts_code;
             });
-            if (gas == std::end(gases)) throw std::runtime_error("ASTRA.BAS: unrecognized neutral gas for the input elements");
-            const auto index = gas-std::begin(gases);
+            if (gas == std::end(gases) || (cation && gas->cation_ranges == 0))
+                throw std::runtime_error(cation ? "ASTRA.BAS: unrecognized ion for the input elements" :
+                                                   "ASTRA.BAS: unrecognized neutral gas for the input elements");
+            auto& state = (cation ? cations : neutrals)[gas-std::begin(gases)];
             std::array<double,10> values;
             for (std::size_t f=0; f<values.size(); ++f) values[f] = real(bytes,offset + f*field_bytes);
-            if (counts[index] >= gas->ranges || (counts[index] && last_upper[index] != values[0]))
+            if (state.count >= (cation ? gas->cation_ranges : gas->ranges) || (state.count && state.last_upper != values[0]))
                 throw std::runtime_error("ASTRA.BAS: duplicate, unordered or discontinuous gas intervals");
-            result.push_back(astra_species_from_fields(gas->name,values,AstraRecordSource::binary_catalog));
-            ++counts[index];
-            last_upper[index] = values[1];
+            auto row = astra_species_from_fields(gas->name,values,AstraRecordSource::binary_catalog);
+            if (ionized && state.count) {
+                result[state.species_index].intervals.push_back(row.intervals.front());
+            } else {
+                if (cation) { row.name += '+'; row.charge = 1; }
+                state.species_index = result.size();
+                result.push_back(std::move(row));
+            }
+            ++state.count;
+            state.last_upper = values[1];
         }
     }
     for (std::size_t i=0; i<std::size(gases); ++i) {
-        if (compatible(gases[i].element_code,active) && counts[i] != gases[i].ranges)
+        if (!compatible(gases[i].element_code,active)) continue;
+        if (neutrals[i].count != gases[i].ranges || (ionized && cations[i].count != gases[i].cation_ranges))
             throw std::runtime_error(std::string("ASTRA.BAS: missing gas intervals for ")+gases[i].name);
     }
+    if (ionized) result.push_back(find_species(nasa_species(),"e-"));
     return result;
+}
+}
+std::vector<Species> read_astra_bas_gases(std::string_view bytes, const ElementVector& inventory) {
+    return read_catalog(bytes,inventory,CatalogUse::neutral_rows);
+}
+std::vector<Species> read_astra_bas_ionized_noble_gases(std::string_view bytes, const ElementVector& inventory) {
+    return read_catalog(bytes,inventory,CatalogUse::ionized_noble_species);
 }
 }

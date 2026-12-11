@@ -42,6 +42,68 @@ void record(std::string& data, unsigned index, std::uint32_t identity, std::uint
     set_word(data,index,18,identity);
     set_word(data,index,19,counts);
 }
+void check_ionized_catalog(std::string data) {
+    const auto noble=inputs({"He","Ne","Ar","Kr","Xe"});
+    record(data,150,310000000,101000000);
+    record(data,151,318000000,101000000,300,2000);
+    record(data,152,318000000,101000000,2000,6000);
+    record(data,153,336000000,101000000);
+    record(data,154,354000000,101000000,300,1750);
+    record(data,155,354000000,101000000,1750,6000);
+    set_word(data,155,2,0x42300000); // Different synthetic f1 in the second Xe+ interval.
+    const auto catalog=read_astra_bas_ionized_noble_gases(data,noble);
+    check(catalog.size()==12, "incomplete noble gas catalog");
+    const std::vector<std::string> ordered_names{"He+","He","Ne","Ar","Kr","Xe","Xe2","Ne+","Ar+","Kr+","Xe+","e-"};
+    for (std::size_t i=0; i<catalog.size(); ++i)
+        check(catalog[i].name==ordered_names[i],"species order must follow the first catalog row");
+    for (const auto& species : catalog) {
+        if (species.name=="e-") continue;
+        const auto count=species.name=="Xe2" || species.name=="Ar+" || species.name=="Xe+" ? 2U : 1U;
+        check(species.reference=="local_astra_bas_unverified" && !species.condensed && !species.synthetic &&
+              species.charge==(species.name.back()=='+'?1:0) && species.intervals.size()==count,
+              "noble gas charge, provenance or interval count");
+        if (species.charge) {
+            const auto& neutral=find_species(catalog,species.name.substr(0,species.name.size()-1));
+            check(species.atoms==neutral.atoms,"ion and neutral must have the same atoms");
+        }
+    }
+    const auto& dimer=find_species(catalog,"Xe2");
+    const auto& xe=find_species(catalog,"Xe+");
+    check(dimer.intervals[0].maximum_K==1500 && dimer.intervals[1].minimum_K==1500 &&
+          xe.intervals[0].maximum_K==1750 && xe.intervals[1].minimum_K==1750 &&
+          xe.intervals[0].coefficients!=xe.intervals[1].coefficients, "source interval order or coefficients lost");
+    const auto& electron=find_species(catalog,"e-");
+    const auto& pinned=find_species(nasa_species(),"e-");
+    check(electron.charge==pinned.charge && electron.charge==-1 && electron.atoms==pinned.atoms &&
+          electron.reference==pinned.reference && electron.condensed==pinned.condensed &&
+          electron.synthetic==pinned.synthetic && electron.synthetic_g_rt==pinned.synthetic_g_rt &&
+          electron.intervals.size()==pinned.intervals.size(), "electron identity or provenance");
+    for (std::size_t i=0; i<pinned.intervals.size(); ++i) {
+        const auto& a=electron.intervals[i]; const auto& b=pinned.intervals[i];
+        check(a.minimum_K==b.minimum_K && a.maximum_K==b.maximum_K && a.coefficients==b.coefficients &&
+              a.origin==b.origin,"pinned electron data changed");
+    }
+    check(read_astra_bas_gases(data,noble).size()==7, "neutral row entry point now exposes ions");
+    rejects([&]{read_astra_bas_ionized_noble_gases(data,inputs({"O","He"}));},"unsupported input element");
+    rejects([&]{read_astra_bas_ionized_noble_gases(data,{});},"empty");
+    auto bad=data;
+    set_word(bad,15,18,0); // Missing He+
+    rejects([&]{read_astra_bas_ionized_noble_gases(bad,noble);},"missing");
+    bad=data; set_word(bad,15,18,402000000); // Negative atom
+    rejects([&]{read_astra_bas_ionized_noble_gases(bad,noble);},"charge");
+    bad=data; set_word(bad,15,19,201000000); // Doubly charged
+    rejects([&]{read_astra_bas_ionized_noble_gases(bad,noble);},"charge");
+    bad=data; record(bad,443,354000000,102000000); // Xe2+
+    rejects([&]{read_astra_bas_ionized_noble_gases(bad,noble);},"unrecognized ion");
+    bad=data; record(bad,443,400000000,100000000); // Unexpected atom-free ion
+    rejects([&]{read_astra_bas_ionized_noble_gases(bad,noble);},"atom-free");
+    bad=data; record(bad,443,302000000,101000000);
+    rejects([&]{read_astra_bas_ionized_noble_gases(bad,noble);},"duplicate");
+    bad=data; record(bad,155,354000000,101000000,1760,6000);
+    rejects([&]{read_astra_bas_ionized_noble_gases(bad,noble);},"discontinuous");
+    bad=data; set_word(bad,151,4,0x7f800000);
+    rejects([&]{read_astra_bas_ionized_noble_gases(bad,noble);},"numeric field");
+}
 }
 
 int main() try {
@@ -55,6 +117,7 @@ int main() try {
     record(data,5279,254000000,2000000,1500,6000);
     record(data,15,302000000,101000000);         // An ion
     record(data,49,102000000,1000000);           // A condensed row
+    check_ionized_catalog(data);
     const auto helium=inputs({"He"});
     const auto pure=read_astra_bas_gases(data,helium);
     const auto text=parse_astra_thermo_records("He,300,6000,64,5,.25,-.5,.5,-.25,.125,-2000;ENDEND");
