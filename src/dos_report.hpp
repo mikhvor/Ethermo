@@ -15,6 +15,8 @@
 #include "nosol_data.hpp"
 #include "empirical_mx.hpp"
 #include "empirical_mx_inverse.hpp"
+#include <filesystem>
+#include <fstream>
 #include <optional>
 #include <map>
 namespace ethermo {
@@ -118,7 +120,8 @@ struct DosDecodedText {
     std::string encoding; // Resolved file encoding: utf8 or cp866.
     bool from_report = false;
 };
-// Opens either a DOS input or the source block of a recognized ASTRA report.
+std::ifstream open_dos_input_file(const std::filesystem::path& path);
+// Decodes either a DOS input or the source block of a recognized ASTRA report.
 DosDecodedText decode_dos_document(const std::string& bytes, const std::string& encoding = "auto");
 DosDecodedText decode_dos_file(const std::string& bytes, const std::string& encoding = "auto");
 // Decodes an ASTRA report and returns only its original input block.

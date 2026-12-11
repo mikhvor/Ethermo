@@ -308,6 +308,25 @@ DosDecodedText decode_dos_bytes(const std::string& bytes, const std::string& enc
 }
 }
 
+std::ifstream open_dos_input_file(const std::filesystem::path& path) {
+#ifdef _WIN32
+    // Verbatim and device paths already have caller-defined path semantics.
+    const auto& input = path.native();
+    if (input.rfind(LR"(\\?\)", 0) != 0 && input.rfind(LR"(\\.\)", 0) != 0) {
+        std::error_code error;
+        auto absolute = std::filesystem::absolute(path, error);
+        constexpr std::size_t legacy_path_limit = 260; // Win32 MAX_PATH includes the terminating NUL.
+        if (!error && (input.size() >= legacy_path_limit || absolute.native().size() >= legacy_path_limit)) {
+            // The extended namespace requires an absolute path without "." or "..".
+            const auto full = absolute.lexically_normal().make_preferred().wstring();
+            const auto extended = full.rfind(LR"(\\)", 0) == 0 ? LR"(\\?\UNC\)" + full.substr(2) : LR"(\\?\)" + full;
+            return std::ifstream(std::filesystem::path(extended), std::ios::binary);
+        }
+    }
+#endif
+    return std::ifstream(path, std::ios::binary);
+}
+
 DosDecodedText decode_dos_file(const std::string& bytes, const std::string& encoding) {
     auto decoded = decode_dos_bytes(bytes,encoding);
     if (decoded.text.empty()) throw std::runtime_error("DOS input is empty");

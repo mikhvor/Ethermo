@@ -7,11 +7,11 @@ import subprocess
 import sys
 import tempfile
 
-exe = sys.argv[1]
+exe = str(Path(sys.argv[1]).resolve())
 
 
-def invoke(path, *args):
-    return subprocess.run([exe, "--dos-file", str(path), *args], capture_output=True)
+def invoke(path, *args, cwd=None):
+    return subprocess.run([exe, "--dos-file", str(path), *args], capture_output=True, cwd=cwd)
 
 
 def parsed(result, expected):
@@ -30,6 +30,21 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     bom = b"\xef\xbb\xbf"
     auto_modes = ((), ("--dos-encoding", "auto"))
     baseline = parsed(job(water_text.rstrip(), "--dos-encoding", "utf8"), 0)
+    if os.name == "nt":
+        # Create and clean up the fixture with verbatim paths even on systems
+        # whose Python installation has the legacy Windows path limit.
+        root = str(Path(temp).resolve())
+        extended_root = "\\\\?\\UNC\\" + root[2:] if root.startswith("\\\\") else "\\\\?\\" + root
+        with tempfile.TemporaryDirectory(dir=extended_root) as long_temp:
+            relative = Path(Path(long_temp).name, *(f"Длинное имя каталога {n:02}" for n in range(12)), "Вода.inp")
+            extended = Path(extended_root) / relative
+            extended.parent.mkdir(parents=True)
+            extended.write_bytes(path.read_bytes())
+            absolute = Path(root) / relative
+            assert len(str(relative)) > 260
+            for name in (absolute, relative, extended):
+                result = parsed(invoke(name, cwd=root), 0)
+                assert result["points"] == baseline["points"]
     for source, encoding, prefix, suffix in (
         (water_text.replace("Вода", "Water"), "utf8", b"", b""),
         (water_text, "utf8", b"", b""),

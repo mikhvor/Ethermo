@@ -613,7 +613,7 @@ void open_dos_file(HWND window, const wchar_t* path, DosOpenSource source) {
         dos_open_status(window,L"Дождитесь окончания расчёта или нажмите «Отмена», затем откройте файл.");
         return;
     }
-    try {std::ifstream input(std::filesystem::path(path),std::ios::binary);if(!input)throw std::runtime_error("Не удалось открыть файл");
+    try {auto input=ethermo::open_dos_input_file(std::filesystem::path(path));if(!input)throw std::runtime_error("Не удалось открыть файл");
         std::string bytes; char buf[4096]; while(input.read(buf,sizeof buf)||input.gcount()) {
             if(bytes.size()+static_cast<size_t>(input.gcount())>1024*1024)throw std::runtime_error("Файл превышает 1 MiB");
             bytes.append(buf,static_cast<size_t>(input.gcount()));
@@ -627,7 +627,7 @@ void open_dos_file(HWND window, const wchar_t* path, DosOpenSource source) {
         const auto decoded = require_report ? ethermo::decode_dos_report_file(bytes,encoding) : ethermo::decode_dos_document(bytes,encoding);
         const auto text = display_lines(decoded.text);
         if (!SetDlgItemTextW(window, state_job_id, text.c_str())) throw std::runtime_error("Не удалось загрузить текст задания");
-        if (source == DosOpenSource::explorer) SetDlgItemTextW(window,state_candidates_id,L"");
+        SetDlgItemTextW(window,state_candidates_id,L"");
         CheckRadioButton(window,state_formula_radio_id,state_dos_radio_id,state_dos_radio_id);
         show_state_page(window);
         update_state_mode(window);
@@ -636,7 +636,6 @@ void open_dos_file(HWND window, const wchar_t* path, DosOpenSource source) {
         loaded_dos_report = decoded.from_report;
         SetDlgItemTextW(window,state_status_id,decoded.from_report?L"Исходные данные извлечены из отчёта ASTRA; проверьте директивы.":L"Задание загружено");
     } catch (const std::exception& e) {
-        if (source == DosOpenSource::file_dialog) invalidate_simple(window,false);
         dos_open_status(window,wide(std::string("Ошибка: ")+e.what()).c_str());
     }
 }
@@ -645,7 +644,10 @@ void load_dos(HWND window) {
     dialog.lpstrFilter=L"Все файлы (*.*)\0*.*\0Задания (*.inp;*.dat;*.txt)\0*.inp;*.dat;*.txt\0Отчёты ASTRA (*.res)\0*.res\0\0";
     dialog.nFilterIndex=1;
     dialog.lpstrFile=path;dialog.nMaxFile=32768;dialog.Flags=OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR;
-    if(!GetOpenFileNameW(&dialog)) {if(CommDlgExtendedError()){invalidate_simple(window,false);SetDlgItemTextW(window,state_status_id,L"Ошибка выбора файла");}return;}
+    if(!GetOpenFileNameW(&dialog)) {
+        SetDlgItemTextW(window,state_status_id,CommDlgExtendedError()?L"Ошибка выбора файла":L"Открытие отменено");
+        return;
+    }
     open_dos_file(window,path,DosOpenSource::file_dialog);
 }
 void open_dropped_file(HWND window, HDROP drop) {

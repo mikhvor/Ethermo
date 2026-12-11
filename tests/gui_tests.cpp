@@ -293,8 +293,8 @@ int wmain(int argc,wchar_t** argv) {
   require(read_control(win,2216).find(L"\u041e\u0428\u0418\u0411\u041a\u0410")!=std::wstring::npos,"partial report hides failed node");
   grid_screenshot(win,L"astra-state-partial.bmp");
   SendMessageW(GetDlgItem(win,2215),BM_CLICK,0,0);
-  set_control(win,2209,L"H2,O2,H,O,OH,H2O");
-  // Open actual files through the Windows dialog to check encoding detection and overrides.
+  set_control(win,2209,L"He");
+  // Open a new water job after a different job's manual product selection.
   const auto dir=gui_sandbox->path();
   const auto stem=L"ethermo-dos-\u0442\u0435\u0441\u0442-"+std::to_wstring(GetCurrentProcessId());
   const auto utf8_path=dir/(stem+L".INP"), cp866_path=dir/(stem+L"-EXAMPLE");
@@ -329,7 +329,6 @@ int wmain(int argc,wchar_t** argv) {
       require(!IsWindowEnabled(GetDlgItem(win,2214)),"opening a new DOS file retained a savable result");
     } else {
       await_control_text(win,2217,L"\u041e\u0448\u0438\u0431\u043a\u0430: Invalid UTF-8 input");
-      require(!IsWindowEnabled(GetDlgItem(win,2214)),"invalid DOS encoding retained savable result");
     }
   };
   auto reported_encoding=[&]() {
@@ -338,9 +337,28 @@ int wmain(int argc,wchar_t** argv) {
   };
   load_fixture(cp866_path);
   require(reported_encoding()=="cp866","automatic DOS decoding lost CP866 provenance");
+  const auto automatic_water=parse(diagnostic_utf8(read_control(win,2216)));
+  const auto& water_point=automatic_water.object.at("points").array.at(0).object;
+  require(read_control(win,2209).empty() && water_point.at("status").text=="ok" &&
+          water_point.at("candidates").array.size()>1,"file dialog carried manual helium into the new water job");
+  set_control(win,2209,L"H2O");
+  calculate_state_and_wait(win);
   const auto retained_job=read_control(win,2210);
+  const auto retained_report=read_control(win,2216);
+  require(!retained_report.empty() && IsWindowEnabled(GetDlgItem(win,2214)),"manual water calculation unavailable before opening a file");
+  auto require_retained_job=[&] {
+    require(read_control(win,2210)==retained_job && read_control(win,2209)==L"H2O" &&
+            read_control(win,2216)==retained_report && IsWindowEnabled(GetDlgItem(win,2214)),
+            "unsuccessful file open changed the job, manual products or savable result");
+  };
+  GUI_POST(GetDlgItem(win,2212),BM_CLICK,0,0);
+  HWND cancelled_open=await_dialog(pi.dwProcessId,"DOS file open before cancel");
+  GUI_POST(cancelled_open,WM_COMMAND,IDCANCEL,0);await_dialog_closed(cancelled_open,"DOS input open cancelled");
+  await_control_text(win,2217,L"\u041e\u0442\u043a\u0440\u044b\u0442\u0438\u0435 \u043e\u0442\u043c\u0435\u043d\u0435\u043d\u043e");
+  require_retained_job();
   load_fixture(cp866_path,L"UTF-8",false);
-  require(read_control(win,2210)==retained_job && reported_encoding()=="cp866","failed DOS load replaced the previous input or its encoding");
+  require_retained_job();
+  require(reported_encoding()=="cp866","failed DOS load replaced the previous input encoding");
   load_fixture(utf8_path,L"UTF-8");
   load_fixture(utf8_path,auto_encoding);
   require(reported_encoding()=="utf8","automatic DOS decoding lost UTF-8 provenance");
