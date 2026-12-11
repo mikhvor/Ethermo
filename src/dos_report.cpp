@@ -82,8 +82,58 @@ bool report_top_border(std::string_view line, std::string_view title) {
     while (line.size() >= bar.size() && line.substr(line.size()-bar.size()) == bar) line.remove_suffix(bar.size());
     return trim_report_line(line) == title;
 }
+struct ReportInputStart {
+    std::size_t offset;
+    std::size_t preceding_lines;
+};
+std::vector<ReportInputStart> report_input_starts(std::string_view report) {
+    std::vector<ReportInputStart> starts{{0,0}};
+    const auto first = report.find_first_not_of(" \t\r\n");
+    const auto header_end = report.find('\n',first);
+    if (header_end == report.npos) return starts;
+    constexpr std::string_view title = "Исходные данные";
+    bool inside_frame = report_top_border(trim_report_line(report.substr(first,header_end-first)),title);
+    bool inside_flat_source = !inside_frame;
+    auto source_start = header_end+1;
+    auto source_end = report.find(';',source_start);
+    auto preceding_lines = static_cast<std::size_t>(
+        std::count(report.begin(),report.begin()+header_end,'\n'))+1;
+    for (auto start = header_end+1; start < report.size(); ++preceding_lines) {
+        const auto next = report.find('\n',start);
+        const auto line = trim_report_line(report.substr(start,next-start));
+        const bool frame = report_top_border(line,title);
+        bool continues_source = false;
+        if (line == title && (inside_frame || inside_flat_source) &&
+            source_end != report.npos && source_end >= start) {
+            const std::string source(report.substr(source_start,source_end+1-source_start));
+            try {
+                // Catalog headers need their separate tables before parse_dos
+                // can validate them. Retain their existing boundary handling.
+                if (!dos_record_terminator(source)) (void)parse_dos(source);
+                continues_source = true;
+            } catch (const std::runtime_error&) {
+                // The incomplete block keeps an error; this heading starts
+                // the next selectable input instead of absorbing its source.
+            }
+        }
+        if (frame || (line == title && !continues_source)) {
+            starts.push_back({start,preceding_lines});
+            inside_frame = frame;
+            inside_flat_source = !frame;
+            source_start = next == report.npos ? report.size() : next+1;
+            if (source_end < source_start) source_end = report.find(';',source_start);
+        } else if (inside_frame && report_bottom_border(line)) {
+            inside_frame = false;
+        } else if (inside_flat_source && line.find(';') != line.npos) {
+            inside_flat_source = false;
+        }
+        if (next == report.npos) break;
+        start = next+1;
+    }
+    return starts;
 }
-std::string extract_dos_report_input(const std::string& decoded) {
+std::string extract_dos_report_block(const std::string& decoded,
+                                    std::size_t preceding_lines, bool require_closed_frame) {
     const std::string title="Исходные данные";
     const auto first=decoded.find_first_not_of(" \t\r\n");
     if(first==std::string::npos) throw std::runtime_error("ASTRA report is empty");
@@ -92,20 +142,13 @@ std::string extract_dos_report_input(const std::string& decoded) {
     const auto heading=decoded.find(title,first);
     if(heading==std::string::npos || heading>=line_end) throw std::runtime_error("ASTRA report must start with an Исходные данные header");
     const std::string_view report(decoded);
-    for (auto hit=decoded.find(title,line_end+1); hit!=std::string::npos;) {
-        const auto start=decoded.rfind('\n',hit)+1;
-        const auto next=decoded.find('\n',hit);
-        const auto line=trim_report_line(report.substr(start,next-start));
-        if (line==title || report_top_border(line,title))
-            throw std::runtime_error("ASTRA report contains multiple input blocks");
-        if (next==std::string::npos) break;
-        hit=decoded.find(title,next+1);
-    }
+    if (report_input_starts(report).size() > 1)
+        throw std::runtime_error("ASTRA report contains multiple input blocks; select one with --dos-report-job N");
     const auto header = trim_report_line(report.substr(first,line_end-first));
     auto end=decoded.find(';',line_end+1);
     std::size_t ambiguous_line = 0;
     if (report_top_border(header,title)) {
-        std::size_t number = 2 + static_cast<std::size_t>(
+        std::size_t number = preceding_lines + 2 + static_cast<std::size_t>(
             std::count(decoded.begin(),decoded.begin()+line_end,'\n'));
         for (auto start = line_end+1; start < report.size(); ++number) {
             const auto next = report.find('\n',start);
@@ -143,6 +186,14 @@ std::string extract_dos_report_input(const std::string& decoded) {
     if(end-line_end>1024*1024) throw std::runtime_error("Extracted DOS input exceeds 1 MiB");
     auto input = decoded.substr(line_end+1,end-line_end);
     const auto terminator = dos_record_terminator(input);
+    if (require_closed_frame && report_top_border(header,title)) {
+        const auto row_end = report.find('\n',end+1);
+        const auto bottom = row_end == report.npos ? report.npos :
+            report.find_first_not_of(" \t\r\n",row_end+1);
+        if (bottom == report.npos || !report_bottom_border(trim_report_line(
+                report.substr(bottom,report.find('\n',bottom)-bottom))))
+            throw std::runtime_error("ASTRA report input frame has no closing border after the final input row");
+    }
     if (!terminator) {
         if (ambiguous_line) throw std::runtime_error(ambiguity());
         auto echo_end = end + 1;
@@ -210,6 +261,10 @@ std::string extract_dos_report_input(const std::string& decoded) {
     input.append(records);
     (void)parse_dos(input);
     return input;
+}
+}
+std::string extract_dos_report_input(const std::string& decoded) {
+    return extract_dos_report_block(decoded,0,false);
 }
 namespace {
 // Verify the gas-volume model before serializing a V,T state with condensate.
@@ -396,46 +451,76 @@ DosDecodedText decode_dos_file(const std::string& bytes, const std::string& enco
     return decoded;
 }
 
-DosDecodedText decode_dos_report_file(const std::string& bytes, const std::string& encoding) {
-    auto decoded = decode_dos_bytes(bytes,encoding,true);
-    decoded.text = extract_dos_report_input(decoded.text);
-    decoded.from_report = true;
-    return decoded;
-}
-
-DosDecodedText decode_dos_document(const std::string& bytes, const std::string& encoding) {
+std::vector<DosDecodedText> decode_dos_documents(const std::string& bytes,
+                                               const std::string& encoding, bool require_report) {
     if (bytes.size() > 1024 * 1024) throw std::runtime_error("DOS input exceeds 1 MiB");
     const auto eof = bytes.find('\x1a');
-    if (eof != bytes.npos && eof + 1 < bytes.size()) {
+    if (!require_report && eof != bytes.npos && eof + 1 < bytes.size()) {
         auto prefix = decode_dos_file(bytes.substr(0, eof), encoding);
         if (dos_record_terminator(prefix.text) || !ordinary_dos_pt(parse_dos(prefix.text)))
             throw std::runtime_error("Data after DOS Ctrl+Z requires a complete ordinary P,T job");
         prefix.ignored_after_eof = true;
-        return prefix;
+        return {std::move(prefix)};
     }
     // Both the CP866 and UTF-8 report headings begin with a non-ASCII byte.
     // Plain DOS jobs keep their strict source checks, including NUL rejection.
     const auto first = bytes.find_first_not_of(" \t\r\n");
-    if (first == bytes.npos || static_cast<unsigned char>(bytes[first]) < 0x80)
-        return decode_dos_file(bytes,encoding);
+    if (!require_report && (first == bytes.npos || static_cast<unsigned char>(bytes[first]) < 0x80))
+        return {decode_dos_file(bytes,encoding)};
 
     auto decoded = decode_dos_bytes(bytes,encoding,true);
     const std::string_view text(decoded.text);
     const auto start = text.find_first_not_of(" \t\r\n");
     if (start == text.npos) {
+        if (require_report) throw std::runtime_error("ASTRA report is empty");
         if (text.empty()) throw std::runtime_error("DOS input is empty");
-        return decoded;
+        return {std::move(decoded)};
     }
     const auto end = text.find('\n',start);
     const auto heading = trim_report_line(text.substr(start,end-start));
     constexpr std::string_view title = "Исходные данные";
-    if (heading == title || report_top_border(heading,title)) {
-        decoded.text = extract_dos_report_input(decoded.text);
-        decoded.from_report = true;
-    } else if (text.find('\0') != text.npos) {
-        throw std::runtime_error("DOS input contains a NUL byte");
+    if (!require_report && heading != title && !report_top_border(heading,title)) {
+        if (text.find('\0') != text.npos) throw std::runtime_error("DOS input contains a NUL byte");
+        return {std::move(decoded)};
     }
-    return decoded;
+    if (heading.find(title) == heading.npos)
+        throw std::runtime_error("ASTRA report must start with an Исходные данные header");
+    const auto starts = report_input_starts(text);
+    std::vector<DosDecodedText> inputs;
+    inputs.reserve(starts.size());
+    for (std::size_t i = 0; i < starts.size(); ++i) {
+        DosDecodedText input;
+        input.encoding = decoded.encoding;
+        input.from_report = true;
+        input.report_input_index = i+1;
+        input.report_input_count = starts.size();
+        const auto limit = i+1 < starts.size() ? starts[i+1].offset : text.size();
+        try {
+            input.text = extract_dos_report_block(
+                std::string(text.substr(starts[i].offset,limit-starts[i].offset)),
+                starts[i].preceding_lines,starts.size()>1);
+            if (starts.size()>1) (void)parse_dos(input.text);
+        } catch (const std::runtime_error& error) {
+            input.error = error.what();
+        }
+        inputs.push_back(std::move(input));
+    }
+    return inputs;
+}
+namespace {
+DosDecodedText single_dos_document(std::vector<DosDecodedText> inputs) {
+    if (inputs.size()>1)
+        throw std::runtime_error("ASTRA report contains multiple input blocks (" +
+            std::to_string(inputs.size()) + "); select one with --dos-report-job N");
+    if (!inputs.front().error.empty()) throw std::runtime_error(inputs.front().error);
+    return std::move(inputs.front());
+}
+}
+DosDecodedText decode_dos_report_file(const std::string& bytes, const std::string& encoding) {
+    return single_dos_document(decode_dos_documents(bytes,encoding,true));
+}
+DosDecodedText decode_dos_document(const std::string& bytes, const std::string& encoding) {
+    return single_dos_document(decode_dos_documents(bytes,encoding));
 }
 
 std::string decode_dos(const std::string& bytes, const std::string& encoding) {
@@ -2374,7 +2459,10 @@ std::string dos_json(const DosResult& r) {
          <<",\"sha256\":"<<(provenance.upstream_sha256?q(*provenance.upstream_sha256):"null")
          <<"},\"astra_source_standard_pressure_Pa\":101325";
     write_astra_json(o, r.astra_intervals, r.astra_overlay, r.astra_overlays);
-    o<<"},\"input\":{\"encoding\":"<<q(r.encoding)<<",\"source_text\":"<<q(r.job.source)<<",\"element_moles\":";
+    o<<"},\"input\":{\"encoding\":"<<q(r.encoding)<<",\"source_text\":"<<q(r.job.source);
+    if(r.report_input_count>1)
+        o<<",\"report_input_index\":"<<r.report_input_index<<",\"report_input_count\":"<<r.report_input_count;
+    o<<",\"element_moles\":";
     if(r.job.composition_points.empty()) {
         o<<'{';bool first_element=true;
         for(size_t i=0;i<element_count;i++) if(i<4 || r.job.elements[i]!=0) {if(!first_element)o<<',';first_element=false;o<<q(std::string(element_symbols[i]))<<':'<<r.job.elements[i];}
@@ -2490,7 +2578,10 @@ std::string dos_json(const DosResult& r) {
 std::string dos_report(const DosResult& r) {
     std::ostringstream o; o.imbue(std::locale::classic()); o<<std::setprecision(12);
     const auto& provenance=r.thermodynamic_data;
-    o<<"ИСХОДНЫЕ ДАННЫЕ\n"<<r.job.source<<"\nБазис: 1 кг\n";
+    o<<"ИСХОДНЫЕ ДАННЫЕ\n";
+    if(r.report_input_count>1)
+        o<<"Задание ASTRA.RES "<<r.report_input_index<<" из "<<r.report_input_count<<'\n';
+    o<<r.job.source<<"\nБазис: 1 кг\n";
     if (r.job.mixed_element_moles) {
         o << "Введённые количества атомов, моль:";
         bool any_amount = false;

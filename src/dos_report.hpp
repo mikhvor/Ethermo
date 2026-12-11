@@ -89,6 +89,8 @@ struct DosResult {
     DosJob job;
     DosOptions options;
     std::string encoding{"utf8"};
+    std::size_t report_input_index = 0;
+    std::size_t report_input_count = 0;
     std::string status;
     ThermodynamicDataProvenance thermodynamic_data;
     using AstraIntervalInfo = ethermo::AstraIntervalInfo;
@@ -130,10 +132,17 @@ struct DosDecodedText {
     std::string encoding; // Resolved file encoding: utf8 or cp866.
     bool from_report = false;
     bool ignored_after_eof = false;
+    std::string error;
+    std::size_t report_input_index = 0;
+    std::size_t report_input_count = 0;
 };
 inline constexpr char dos_eof_tail_warning[] = "После DOS-маркера конца файла Ctrl+Z остались данные. Для расчёта прочитано задание до этого маркера.";
 // Path for filesystem access, including the Win32 extended namespace when required.
 std::filesystem::path dos_io_path(const std::filesystem::path& path);
+// Returns one ordinary input or the individually extracted report inputs.
+// Report indices are one-based. A damaged block retains its error for selection.
+std::vector<DosDecodedText> decode_dos_documents(const std::string& bytes,
+    const std::string& encoding = "auto", bool require_report = false);
 // Decodes either a DOS input or the source block of a recognized ASTRA report.
 DosDecodedText decode_dos_document(const std::string& bytes, const std::string& encoding = "auto");
 DosDecodedText decode_dos_file(const std::string& bytes, const std::string& encoding = "auto");

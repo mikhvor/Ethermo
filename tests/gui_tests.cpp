@@ -368,7 +368,51 @@ int wmain(int argc,wchar_t** argv) {
   set_control(win,2210,L"<Noion>P=.1,T=1250,[He]=1; \u2603");
   SendMessageW(GetDlgItem(win,2224),BM_CLICK,0,0);
   require(read_control(win,2217).find(L"CP866")!=std::wstring::npos,"unrepresentable input was not reported");
+  const auto multi_path=dir/(stem+L"-variants.RES");
+  gui_sandbox->reserve_file(multi_path);
+  const std::string source_title=u8"\u0418\u0441\u0445\u043e\u0434\u043d\u044b\u0435 \u0434\u0430\u043d\u043d\u044b\u0435\n";
+  write_file(multi_path,source_title+"<Noion>P=.1,T=1000,[He]=1;\n"+
+                        source_title+"<Noion>P=.1,T=1500,[He]=1;\n");
+  GUI_POST(GetDlgItem(win,2212),BM_CLICK,0,0);
+  HWND multi_dialog=await_dialog(pi.dwProcessId,"multiple DOS report inputs");
+  HWND multi_filename=nullptr;
+  const auto multi_until=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+  while(!multi_filename && std::chrono::steady_clock::now()<multi_until) {
+    EnumChildWindows(multi_dialog,find_open_filename,reinterpret_cast<LPARAM>(&multi_filename));
+    if(!multi_filename) SwitchToThread();
+  }
+  require(multi_filename && SendMessageW(multi_filename,WM_SETTEXT,0,reinterpret_cast<LPARAM>(multi_path.c_str())),
+          "multiple report filename control missing");
+  GUI_POST(multi_dialog,WM_COMMAND,IDOK,0);
+  await_dialog_closed(multi_dialog,"multiple DOS report inputs");
+  await_control_text(win,2217,L"\u0417\u0430\u0434\u0430\u043d\u0438\u0435 1 \u0438\u0437 2. \u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u0432\u0430\u0440\u0438\u0430\u043d\u0442 \u043e\u0442\u0447\u0451\u0442\u0430 \u0438 \u043f\u0440\u043e\u0432\u0435\u0440\u044c\u0442\u0435 \u0443\u0441\u043b\u043e\u0432\u0438\u044f.");
+  HWND selector=GetDlgItem(win,2225);
+  require(selector && IsWindowEnabled(selector) && SendMessageW(selector,CB_GETCOUNT,0,0)==2 &&
+          SendMessageW(selector,CB_GETCURSEL,0,0)==0,"report input selector did not load");
+  calculate_state_and_wait(win);
+  const auto first_variant=parse(diagnostic_utf8(read_control(win,2216)));
+  require(first_variant.object.at("input").object.at("report_input_index").number==1 &&
+          first_variant.object.at("points").array.at(0).object.at("result").object.at("temperature_K").number==1000,
+          "first report variant did not calculate its own input");
+  set_control(win,2209,L"He");
+  SendMessageW(selector,CB_SETCURSEL,1,0);
+  SendMessageW(win,WM_COMMAND,MAKEWPARAM(2225,CBN_SELCHANGE),reinterpret_cast<LPARAM>(selector));
+  require(read_control(win,2209).empty() && read_control(win,2216).empty() && !IsWindowEnabled(GetDlgItem(win,2214)),
+          "report variant switch retained previous output or manual products");
+  calculate_state_and_wait(win);
+  const auto second_variant=parse(diagnostic_utf8(read_control(win,2216)));
+  require(second_variant.object.at("input").object.at("report_input_index").number==2 &&
+          second_variant.object.at("input").object.at("report_input_count").number==2 &&
+          second_variant.object.at("points").array.at(0).object.at("result").object.at("temperature_K").number==1500,
+          "second report variant or its provenance is incorrect");
+  HWND variant_editor=GetDlgItem(win,2210);
+  SendMessageW(variant_editor,EM_SETSEL,static_cast<WPARAM>(-1),static_cast<LPARAM>(-1));
+  SendMessageW(variant_editor,EM_REPLACESEL,TRUE,reinterpret_cast<LPARAM>(L" "));
+  calculate_state_and_wait(win);
+  require(parse(diagnostic_utf8(read_control(win,2216))).object.at("input").object.count("report_input_index")==0 &&
+          SendMessageW(selector,CB_GETCURSEL,0,0)==CB_ERR,"edited input retained report selection provenance");
   load_fixture(cp866_path);
+  require(!IsWindowEnabled(selector),"single file retained the multiple report selector");
   require(reported_encoding()=="cp866","automatic DOS decoding lost CP866 provenance");
   const auto automatic_water=parse(diagnostic_utf8(read_control(win,2216)));
   const auto& water_point=automatic_water.object.at("points").array.at(0).object;

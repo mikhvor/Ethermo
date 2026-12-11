@@ -1013,7 +1013,7 @@ DosJob Parser::parse() {
         const auto control = s.find_first_of(std::string_view("\0\x1a", 2), source_end);
         if (control != s.npos) fail("unexpected control byte after semicolon");
         j.source.resize(source_end);
-        j.warnings.push_back("Обработана первая задача. Текст после первой точки с запятой пропущен.");
+        j.warnings.push_back("Задание заканчивается первой точкой с запятой. Следующий за ней текст пропущен.");
     }
     return j;
 }

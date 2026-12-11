@@ -57,6 +57,60 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         short = variant.ljust(71)+"300"
         frame_path.write_bytes(frame([short, ",[He]=1;"]).encode(encoding))
         assert parsed(invoke(frame_path),0)["points"][0]["result"]["temperature_K"] == 300
+
+    variants = ["<Noion>VAR=Гелий,P=.1,T=1000,[He]=1;", "<Noion>P=.1,T=2000,(100%H2O);"]
+    expected_variants = [parsed(job(text),0)["points"] for text in variants]
+    archive = frame([variants[0]], "      P=\x00.1          T=1000")+"\r\n"+frame([variants[1]])
+    for encoding in ("utf8", "cp866"):
+        frame_path.write_bytes(archive.encode(encoding))
+        refused = invoke(frame_path)
+        assert refused.returncode==2 and not refused.stdout and b"--dos-report-job" in refused.stderr
+        for index, expected in enumerate(expected_variants, 1):
+            selected = parsed(invoke(frame_path, "--dos-report-job", str(index)),0)
+            assert selected["points"]==expected
+            assert selected["input"]["report_input_index"]==index and selected["input"]["report_input_count"]==2
+        for invalid in ("0", "-1", "+1", "3", "1.5", "1 ", "184467440737095516160", ""):
+            p=invoke(frame_path,"--dos-report-job",invalid)
+            assert p.returncode==2 and not p.stdout, (invalid,p.stderr)
+        p=invoke(frame_path,"--dos-report-job","1","--dos-report-job","2")
+        assert p.returncode==2 and not p.stdout
+
+    # Keep one-based numbering and allow an intact entry after a damaged frame.
+    damaged = frame([clipped, ",[He]=1;"])
+    frame_path.write_bytes((damaged+"\r\n"+frame([variants[1]])).encode("utf8"))
+    p=invoke(frame_path,"--dos-report-job","1")
+    assert p.returncode==2 and not p.stdout and b".INP" in p.stderr
+    recovered=parsed(invoke(frame_path,"--dos-report-job","2"),0)
+    assert recovered["points"]==expected_variants[1] and recovered["input"]["report_input_count"]==2
+    for broken in (border+"\r\n", frame(["<Noion>P=.1,T=1000,[He]=1"]), frame(["P=\x00.1,T=1000,[He]=1;"])):
+        frame_path.write_bytes((frame([variants[0]])+"\r\n"+broken).encode("utf8"))
+        assert parsed(invoke(frame_path,"--dos-report-job","1"),0)["points"]==expected_variants[0]
+        p=invoke(frame_path,"--dos-report-job","2")
+        assert p.returncode==2 and not p.stdout
+    # A title inside the VAR value belongs to the source, including physical newlines.
+    named_rows=["<Noion>VAR=", "Исходные данные", ",P=.1,T=1000,[He]=1;"]
+    frame_path.write_bytes((frame(named_rows)+"\r\n"+frame([variants[1]])).encode("utf8"))
+    named=parsed(invoke(frame_path,"--dos-report-job","1"),0)
+    assert named["points"]==expected_variants[0] and named["input"]["report_input_count"]==2
+    title="Исходные данные\n"
+    first_flat=title+variants[0]+"\n"
+    last_flat=title+variants[1]+"\n"
+    bad_flat=title+"<Noion>P=.1,T=500,[He]=1\n"
+    unclosed_frame=border+"\n    <Noion>P=.1,T=500,[He]=1;\n"
+    for middle in (bad_flat,unclosed_frame):
+        frame_path.write_bytes((first_flat+middle+last_flat).encode("utf8"))
+        for index,expected in ((1,expected_variants[0]),(3,expected_variants[1])):
+            selected=parsed(invoke(frame_path,"--dos-report-job",str(index)),0)
+            assert selected["points"]==expected and selected["input"]["report_input_count"]==3
+        p=invoke(frame_path,"--dos-report-job","2")
+        assert p.returncode==2 and not p.stdout
+    for named_source in ("\n".join(named_rows),"<Noion>P=.1,T=1000,[He]=1,VAR=\nИсходные данные\n;"):
+        frame_path.write_bytes((title+named_source+"\n"+last_flat).encode("utf8"))
+        named=parsed(invoke(frame_path,"--dos-report-job","1"),0)
+        assert named["points"]==expected_variants[0] and named["input"]["report_input_count"]==2
+    p=job(variants[0],"--dos-report-job","1")
+    assert p.returncode==2 and not p.stdout
+    job(water_text.rstrip(), "--dos-encoding", "utf8")  # Restore the common input fixture.
     if os.name == "nt":
         # Create and clean up the fixture with verbatim paths even on systems
         # whose Python installation has the legacy Windows path limit.
@@ -257,6 +311,11 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         conditions = 'P=.1,T=1000,[He]=1;'
         row = 'He,300,2000,40,5,0,0,0,0,0,0;'
         control = parsed(job('\n'.join((directive, conditions, row, marker))), 3)
+        multi_catalog=catalog_echo(directive,conditions,[row],marker,result_tail)+"\r\n"+frame([variants[1]])
+        frame_path.write_bytes(multi_catalog.encode("cp866"))
+        selected=parsed(invoke(frame_path,"--dos-report-job","1"),3)
+        assert selected["points"]==control["points"] and selected["input"]["report_input_count"]==2
+        assert parsed(invoke(frame_path,"--dos-report-job","2"),0)["points"]==expected_variants[1]
         for note in (' комментарий;', '  проба, серия 2;', ' замер P=0.1', ' sample, series 2;'):
             source = '\r\n'.join((directive, conditions+note, row, marker))
             echo = catalog_echo(directive, conditions+note, [row], marker, result_tail)
@@ -443,7 +502,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     for ordinary in ('<Noion>P=.1,T=1000,(100%H2O);', 'P=.1,T=3000,[He]=1;'):
         expected = parsed(job(ordinary), 0)
         next_job = '<Noion>P=.2,T=1500,[Ar]=1;'
-        warning = 'после первой точки с запятой'
+        warning = 'Задание заканчивается первой точкой с запятой.'
         for codec in ('cp866', 'utf8'):
             for suffix in (' примечание; ещё текст', next_job, '\r\n'+next_job, '   '):
                 path.write_bytes((ordinary+suffix).encode(codec))
