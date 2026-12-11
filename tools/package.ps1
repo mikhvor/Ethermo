@@ -10,6 +10,8 @@ if ($LASTEXITCODE -ne 0) { throw "Build failed with exit code $LASTEXITCODE" }
 New-Item -ItemType Directory -Path $stage | Out-Null
 try {
 Copy-Item -LiteralPath (Join-Path $build 'portable/Release/ethermo.exe'), (Join-Path $build 'portable/Release/ethermo_gui.exe') -Destination $stage
+New-Item -ItemType Directory -Path (Join-Path $stage 'examples') | Out-Null
+Copy-Item -LiteralPath (Join-Path $root 'examples/water.inp') -Destination (Join-Path $stage 'examples')
 New-Item -ItemType Directory -Path (Join-Path $stage 'docs') | Out-Null
 Copy-Item -LiteralPath (Join-Path $root 'docs/user') -Destination (Join-Path $stage 'docs') -Recurse
 Copy-Item -LiteralPath (Join-Path $root 'docs/research') -Destination (Join-Path $stage 'docs') -Recurse
@@ -69,6 +71,9 @@ Ethermo $version — Windows x64
 3. Выберите вкладку «Равновесное состояние». В режиме «Формула и два условия»
    оставьте H2O, P = 0.1 МПа, T = 3000 K и пустое поле «Продукты (пусто: авто)».
    Нажмите «Рассчитать». Программа сама выберет доступные вещества и покажет отчёт.
+   Чтобы открыть своё DOS-задание или отчёт ASTRA, перетащите файл на окно программы
+   или на ethermo_gui.exe. Проверьте открывшийся текст и нажмите «Рассчитать».
+   Для примера перетащите examples\water.inp. Он задаёт водяной пар при 1000 и 3000 K.
 4. Руководство: docs\user\guide.md; описание DOS-ввода: docs\user\dos-input.md.
    Эти файлы можно открыть в Блокноте. Состав и точность ограничены встроенной базой;
    прочтите предупреждения в отчёте. Лицензия NASA: LICENSE-NASA.txt и NOTICE-NASA.txt.

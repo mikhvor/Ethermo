@@ -6,6 +6,7 @@ Add-Type -AssemblyName System.IO.Compression
 $files = @(
   '.gitattributes', '.gitignore', '.github/workflows/windows-package.yml', 'CMakeLists.txt', 'VERSION', 'README.md', 'CHANGELOG.md',
   'tools/build.cmd', 'tools/test.cmd', 'tools/package.ps1', 'tools/export-source.ps1',
+  'examples/water.inp',
   'src/calculation_budget.hpp', 'src/cli.cpp', 'src/command.cpp', 'src/command.hpp', 'src/dos_parser.cpp',
   'src/dos_parser.hpp', 'src/dos_report.cpp', 'src/dos_report.hpp', 'src/elements.hpp', 'src/equilibrium.cpp',
   'src/fixed_charge_check.hpp', 'src/grid_view.hpp', 'src/gui.cpp', 'src/hp.cpp', 'src/material.cpp', 'src/material.hpp',

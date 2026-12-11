@@ -81,25 +81,43 @@ public:
     void ws() { while(pos<s.size()&&(s[pos]==' '||s[pos]=='\t'||s[pos]=='\r'||s[pos]=='\n')) ++pos; }
     bool take(char c) { ws(); if(pos<s.size()&&s[pos]==c){++pos;return true;} return false; }
     void expect(char c) { if(!take(c)) fail(std::string("expected '")+c+"'"); }
-    std::string name() {
+    std::string name(bool allow_line_breaks = false) {
         ws(); std::string result;
         const auto letter=[](char c){return (c>='A'&&c<='Z')||(c>='a'&&c<='z');};
         while(pos<s.size() && letter(s[pos])) {
             result+=s[pos++];
-            size_t next=pos;while(next<s.size() && s[next]==' ')++next;
+            const auto next=s.find_first_not_of(allow_line_breaks ? " \r\n" : " ",pos);
             if(next<s.size() && letter(s[next]))pos=next;
         }
         if(result.empty()) fail("expected identifier"); return upper(result);
     }
     double number() {
         ws(); std::string token;
-        const auto spaces=[&]() {while(pos<s.size() && s[pos]==' ')++pos;};
+        bool wrapped = false;
+        bool exponent = false;
+        const auto spaces = [&]() {
+            while (pos < s.size()) {
+                const char c = s[pos];
+                if (c != ' ') {
+                    if (exponent || (c != '\r' && c != '\n')) break;
+                    wrapped = true;
+                }
+                ++pos;
+            }
+        };
         const auto digits=[&]() {bool any=false;while(pos<s.size() && digit(s[pos])) {token+=s[pos++];any=true;spaces();}return any;};
         if(pos<s.size()&&(s[pos]=='+'||s[pos]=='-')) {token+=s[pos++];spaces();}
         bool have=digits();
         if(pos<s.size()&&s[pos]=='.') {token+=s[pos++];spaces();have=digits()||have;}
         if(!have) fail("expected decimal number");
-        if(pos<s.size()&&(s[pos]=='e'||s[pos]=='E')) {token+=s[pos++];spaces();if(pos<s.size()&&(s[pos]=='+'||s[pos]=='-')){token+=s[pos++];spaces();}if(!digits())fail("invalid exponent");}
+        if(pos<s.size()&&(s[pos]=='e'||s[pos]=='E')) {
+            // Exponent notation is an Ethermo extension and belongs on one line.
+            if (wrapped) fail("line break in exponent notation");
+            exponent = true;
+            token+=s[pos++];spaces();
+            if(pos<s.size()&&(s[pos]=='+'||s[pos]=='-')){token+=s[pos++];spaces();}
+            if(!digits())fail("invalid exponent");
+        }
         double v{}; const char* b=token.data(); const char* e=b+token.size();
         if(*b=='+') ++b;
         auto result=std::from_chars(b,e,v,std::chars_format::general);
@@ -118,10 +136,12 @@ public:
     bool done() { ws(); return pos==s.size(); }
     char peek() {ws();return pos<s.size()?s[pos]:'\0';}
     void metadata() {
-        ws(); size_t a=pos;
-        while(pos<s.size()&&s[pos]!=',') { unsigned char c=static_cast<unsigned char>(s[pos]); if(c<' '||c=='<'||c=='>'||c==';')fail("invalid metadata"); ++pos; }
-        if(pos==a||s.substr(a,pos-a).find_first_not_of(" \t")==std::string::npos)fail("empty metadata");
-        expect(',');
+        ws();
+        while (pos < s.size() && s[pos] != ',' && s[pos] != ';') {
+            const auto c = static_cast<unsigned char>(s[pos]);
+            if ((c < ' ' && c != '\r' && c != '\n') || c == '=') fail("invalid metadata");
+            ++pos;
+        }
     }
     DosJob parse();
 };
@@ -442,18 +462,18 @@ DosJob Parser::parse() {
         expect('>');
     }
     if(diagnostic_requested)j.warnings.push_back("Диагностические директивы ASTRA распознаны, но подробный вывод итераций и вспомогательных результатов ASTRA в Ethermo недоступен; основной отчёт сохранён.");
-    std::set<std::string> keys, metas; std::vector<std::pair<std::string,std::vector<double>>> state;
+    std::set<std::string> keys; std::vector<std::pair<std::string,std::vector<double>>> state;
     ElementVector raw{}; std::vector<ElementVector> formulas; std::vector<double> alphas;
     std::optional<double> shock_pressure,shock_velocity; std::vector<std::optional<double>> nozzle_conditions;
     std::array<std::optional<std::vector<double>>,10> variables{};
-    bool elements_used=false, components_used=false, assignments=false;
+    bool elements_used=false, components_used=false;
     while(true) {
         if(take('[')) {
-            assignments=true; if(components_used)fail("element and mass inputs cannot be mixed");elements_used=true;
-            std::string key=name(); const auto k=insensitive_element(key);if(!k)fail("unsupported element "+key);expect(']');expect('=');
+            if(components_used)fail("element and mass inputs cannot be mixed");elements_used=true;
+            std::string key=name(true); const auto k=insensitive_element(key);if(!k)fail("unsupported element "+key);expect(']');expect('=');
             if(!keys.insert("["+key+"]").second)fail("duplicate element");double n=number();if(n<0)fail("negative element amount");raw[*k]=n;
         } else if(take('(')) {
-            assignments=true;if(elements_used)fail("element and mass inputs cannot be mixed");components_used=true;
+            if(elements_used)fail("element and mass inputs cannot be mixed");components_used=true;
             ws(); std::optional<unsigned> variable;
             if(pos<s.size() && (s[pos]=='N'||s[pos]=='n')) {
                 const size_t saved=pos++;ws();
@@ -477,11 +497,10 @@ DosJob Parser::parse() {
             try { formulas.push_back(parse_formula(f,syntax)); } catch(const std::exception& e){fail(e.what());}
             j.components.push_back({f,n,0,enthalpy,density,variable});j.percentage_sum+=n;if(!std::isfinite(j.percentage_sum))fail("percentage sum overflow");
         } else {
-            std::string key=name();
+            std::string key=name(true);
             if(key=="N" || key=="MX") {ws();if(pos<s.size() && digit(s[pos]))key+=s[pos++];}
             expect('=');
             if(key=="MX1" || key=="MX2") {
-                assignments=true;
                 if(!keys.insert(key).second)fail("duplicate solution assignment "+key);
                 DosMixture mixture;mixture.id=static_cast<unsigned>(key[2]-'0');mixture.technical_units=technical_units;
                 for(;;) {
@@ -510,7 +529,7 @@ DosJob Parser::parse() {
                 if(take(';'))break;expect(',');continue;
             }
             if(key.size()==2 && key[0]=='N' && digit(key[1])) {
-                assignments=true; const auto index=static_cast<unsigned>(key[1]-'0');
+                const auto index=static_cast<unsigned>(key[1]-'0');
                 if(variables[index])fail("duplicate composition variable "+key);
                 std::vector<double> values{number()};
                 while(true) {ws();if(pos>=s.size()||s[pos]!=',')break;size_t save=pos++;ws();char c=peek();if(!(digit(c)||c=='+'||c=='-'||c=='.')){pos=save;break;}values.push_back(number());if(values.size()>20)fail("composition variable supports at most 20 values");}
@@ -519,13 +538,15 @@ DosJob Parser::parse() {
                 if(take(';'))break; expect(',');continue;
             }
             if(abbreviation_of(key,"VARIANT")||abbreviation_of(key,"DATA")||key=="DATE") {
-                if(assignments)fail("metadata must precede assignments");std::string canonical=abbreviation_of(key,"VARIANT")?"VAR":"DAT";if(!metas.insert(canonical).second)fail("duplicate metadata");metadata();continue;
+                metadata();
+                if(take(';')) break;
+                expect(',');
+                continue;
             }
             // The original ASTRA manual uses FU as the fuel keyword in a
             // complete example. Do not infer other unverified abbreviations.
             if(key=="FU")key="FUEL";
             if(key=="FUEL" || key=="OX") {
-                assignments=true;
                 if(!keys.insert(key).second)fail("duplicate fuel or oxidizer");
                 expect('('); const std::string f=formula(); std::optional<double> energy;
                 if(take('[')) {
@@ -540,13 +561,12 @@ DosJob Parser::parse() {
                 if(take(';'))break; expect(',');continue;
             }
             if(key=="ALPHA") {
-                assignments=true;if(!keys.insert(key).second)fail("duplicate ALPHA");
+                if(!keys.insert(key).second)fail("duplicate ALPHA");
                 alphas.push_back(number());
                 while(true) {ws();if(pos>=s.size()||s[pos]!=',')break;size_t save=pos++;ws();char c=peek();if(!(digit(c)||c=='+'||c=='-'||c=='.')){pos=save;break;}alphas.push_back(number());if(alphas.size()>20)fail("ALPHA supports at most 20 values");}
                 if(take(';'))break; expect(',');continue;
             }
             if(key=="FIX") {
-                assignments=true;
                 if(!keys.insert("FIX").second)fail("duplicate FIX assignment");
                 for(;;) {
                     ws(); std::string species_name;
@@ -588,7 +608,6 @@ DosJob Parser::parse() {
                 if(take(';'))break; expect(','); continue;
             }
             if(key=="DEL") {
-                assignments=true;
                 if(!keys.insert("DEL").second)fail("duplicate DEL assignment");
                 for(;;) {
                     ws(); std::string name;
@@ -629,7 +648,6 @@ DosJob Parser::parse() {
                 if(take(';'))break; expect(','); continue;
             }
             if(key=="TFR") {
-                assignments=true;
                 if(!keys.insert(key).second)j.warnings.push_back("Tfr задан повторно; используется последнее значение.");
                 const double value=number();
                 if(value<0)fail("Tfr must be nonnegative");
@@ -637,7 +655,7 @@ DosJob Parser::parse() {
                 if(take(';'))break; expect(',');continue;
             }
             if(key=="PA" || key=="FOTH" || key=="DOTH" || key=="PS" || key=="WS") {
-                assignments=true;if(!keys.insert(key).second)fail("duplicate assignment "+key);
+                if(!keys.insert(key).second)fail("duplicate assignment "+key);
                 if(key=="PS" || key=="WS") {const double value=number();if(!(value>0))fail(key=="PS"?"pressure must be positive":"shock velocity must be positive");if(key=="PS")shock_pressure=value;else shock_velocity=value;}
                 else {
                     if(keys.count("PA")+keys.count("FOTH")+keys.count("DOTH")>1)fail("PA, FOTH and DOTH are mutually exclusive");
@@ -666,7 +684,7 @@ DosJob Parser::parse() {
                 }
                 if(take(';'))break; expect(',');continue;
             }
-            assignments=true;if(key!="P"&&key!="T"&&key!="I"&&key!="V"&&key!="U"&&key!="S")fail("unknown assignment "+key);
+            if(key!="P"&&key!="T"&&key!="I"&&key!="V"&&key!="U"&&key!="S")fail("unknown assignment "+key);
             if(!keys.insert(key).second)fail("duplicate state variable");
             std::vector<double> vals{number()};
             // A comma followed by a number continues this variable's list.
@@ -925,7 +943,18 @@ struct AstraHeader {
 };
 AstraHeader read_astra_header(const std::string& text, std::size_t end) {
     AstraHeader header;
-    for (std::size_t p=0; p<end; ++p) if (text[p]=='<') {
+    // Only the leading directive groups describe a catalog. A VAR/DATA
+    // value later in the input may contain literal angle brackets.
+    bool in_group = false;
+    for (std::size_t p=0; p<end; ++p) {
+        const char mark = text[p];
+        if (mark != '<') {
+            if (in_group) {
+                if (mark == '>') in_group = false;
+            } else if (mark != ' ' && mark != '\t' && mark != '\r' && mark != '\n') break;
+            continue;
+        }
+        in_group = true;
         const auto begin=++p;
         std::string token;
         while(p<end) {

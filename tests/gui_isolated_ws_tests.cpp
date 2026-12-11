@@ -1,11 +1,17 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <commctrl.h>
+#include <shlobj.h>
 #include "json_test.hpp"
+#include "test_sandbox.hpp"
 #include <cmath>
+#include <cstring>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -86,6 +92,94 @@ Json read_report_json(const std::wstring& report) {
             "GUI report UTF-8 conversion failed");
     return parse(bytes);
 }
+void write_fixture(TestSandbox& sandbox, const std::filesystem::path& path, const std::string& bytes) {
+    sandbox.reserve_file(path);
+    std::ofstream out(path, std::ios::binary);
+    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    out.close();
+    require(bool(out), "could not write DOS file fixture");
+}
+void drop_files(HDESK desktop, HWND window, const std::vector<std::filesystem::path>& paths) {
+    std::wstring names;
+    for (const auto& path : paths) {
+        names += path.native();
+        names.push_back(L'\0');
+    }
+    const auto byte_count = (names.size() + 1) * sizeof(wchar_t);
+    HGLOBAL data = GlobalAlloc(GHND, sizeof(DROPFILES) + byte_count);
+    require(data != nullptr, "could not allocate file drop");
+    auto* drop = static_cast<DROPFILES*>(GlobalLock(data));
+    if (!drop) { GlobalFree(data); throw std::runtime_error("could not write file drop"); }
+    drop->pFiles = sizeof(DROPFILES);
+    drop->fWide = TRUE;
+    std::memcpy(drop + 1, names.c_str(), byte_count);
+    GlobalUnlock(data);
+    // Post on the target's private desktop. Windows transfers the block to
+    // the receiving process on success. No physical input or focus is needed.
+    bool posted = false;
+    std::thread([&] {
+        posted = SetThreadDesktop(desktop) && PostMessageW(window, WM_DROPFILES, reinterpret_cast<WPARAM>(data), 0);
+    }).join();
+    if (!posted) {
+        GlobalFree(data);
+        throw std::runtime_error("could not post file drop");
+    }
+}
+void await_control_contains(HWND window, int id, const std::wstring& expected) {
+    for (int i = 0; i < 200; ++i) {
+        if (read_text(window, id).find(expected) != std::wstring::npos) return;
+        Sleep(25);
+    }
+    throw std::runtime_error("GUI did not process file open or drop");
+}
+void check_file_imports(HDESK desktop, HWND window, const std::filesystem::path& report_path) {
+    await_control_contains(window, 2210, L"VAR=\u0422\u0435\u0441\u0442");
+    require(send(control(window, 2000), TCM_GETCURSEL, 0, 0) == 1 &&
+            IsWindowVisible(control(window, 2210)) && IsWindowEnabled(control(window, 2210)) &&
+            send(control(window, 2202), BM_GETCHECK, 0, 0) == BST_CHECKED, "file argument did not open the DOS editor");
+    require(read_text(window, 2216).empty() && read_text(window, 2209).empty(), "opening a file ran a calculation or set candidates");
+    require((GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_ACCEPTFILES) != 0, "window does not accept Explorer drops");
+    check(window, 2215, true);
+    calculate(window);
+    const auto helium = read_report_json(read_text(window, 2216));
+    const auto& he_point = helium.object.at("points").array.at(0).object;
+    require(helium.object.at("input").object.at("encoding").text == "cp866" && he_point.at("status").text == "ok" &&
+            he_point.at("candidates").array.size() == 1 && he_point.at("candidates").array.at(0).text == "He",
+            "file argument lost the CP866 text or automatic helium result");
+
+    set_text(window, 2209, L"He");
+    drop_files(desktop, window, {report_path});
+    await_control_contains(window, 2210, L"[O]=1");
+    const auto water_input = read_text(window, 2210);
+    require(water_input.find(L"OLD-RESULT") == std::wstring::npos && read_text(window, 2216).empty() &&
+            read_text(window, 2209).empty(), "drop retained results or manual candidates from another job");
+    calculate(window);
+    const auto water_report = read_text(window, 2216);
+    const auto water = read_report_json(water_report);
+    const auto& water_point = water.object.at("points").array.at(0).object;
+    bool water_found = false;
+    for (const auto& sp : water_point.at("result").object.at("species").array)
+        if (sp.object.at("name").text == "H2O" && sp.object.at("amount_mol").number > 0) water_found = true;
+    bool extracted = false;
+    for (const auto& warning : water.object.at("warnings").array)
+        if (warning.text.find("extracted from ASTRA report") != std::string::npos) extracted = true;
+    require(water.object.at("input").object.at("encoding").text == "utf8" && water_point.at("status").text == "ok" &&
+            water_found && extracted, "BOM report drop failed to extract and recalculate the water job");
+    set_text(window, 2209, L"H2O");
+    calculate(window);
+    const auto prior_report = read_text(window, 2216);
+    require(!prior_report.empty(), "manual control calculation missing");
+    for (const std::vector<std::filesystem::path>& paths : {
+             std::vector<std::filesystem::path>{report_path.parent_path() / L"missing-file"},
+             std::vector<std::filesystem::path>{report_path, report_path}}) {
+        set_text(window, 2217, L"pending");
+        drop_files(desktop, window, paths);
+        for (int i = 0; i < 200 && read_text(window, 2217) == L"pending"; ++i) Sleep(25);
+        require(read_text(window, 2217) != L"pending" && read_text(window, 2210) == water_input &&
+                read_text(window, 2209) == L"H2O" && read_text(window, 2216) == prior_report,
+                "rejected shell drop lost the input, manual candidates or last calculation");
+    }
+}
 void check_added_h3(const std::wstring& report, const std::string& kind, unsigned expected_rows) {
     const bool active = kind != "omitted";
     const auto doc=read_report_json(report);
@@ -144,7 +238,14 @@ int wmain(int argc, wchar_t** argv) {
         cleanup.desktop = CreateDesktopW(name.c_str(), nullptr, nullptr, 0, GENERIC_ALL, nullptr);
         require(cleanup.desktop != nullptr, "CreateDesktop failed");
         STARTUPINFOW startup{}; startup.cb = sizeof(startup); startup.lpDesktop = name.data();
-        std::wstring command = L"\"" + std::wstring(argv[1]) + L"\"";
+        TestSandbox sandbox;
+        const auto input_path = sandbox.path() / L"\u0413\u0435\u043b\u0438\u0439 01.RES";
+        const auto report_path = sandbox.path() / L"\u0412\u043e\u0434\u0430 02.txt";
+        write_fixture(sandbox, input_path, "<Noion>VAR=\x92\xA5\xE1\xE2,P=.1,T=300,[He]=1;\x1a");
+        write_fixture(sandbox, report_path, u8"\uFEFF\u0418\u0441\u0445\u043e\u0434\u043d\u044b\u0435 "
+                                            u8"\u0434\u0430\u043d\u043d\u044b\u0435\r\n"
+                                            "<Noion>P=.1,T=3000,[H]=2,[O]=1;\r\nOLD-RESULT\r\n");
+        std::wstring command = L"\"" + std::wstring(argv[1]) + L"\" \"" + input_path.wstring() + L"\"";
         require(CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr,
                                &startup, &cleanup.process) != FALSE, "CreateProcess failed");
         require(WaitForInputIdle(cleanup.process.hProcess, 15000) == 0, "GUI initialization failed");
@@ -154,6 +255,7 @@ int wmain(int argc, wchar_t** argv) {
             if (!search.window) Sleep(50);
         }
         require(search.window != nullptr, "GUI window missing on isolated desktop"); cleanup.window = search.window;
+        check_file_imports(cleanup.desktop, search.window, report_path);
         check(search.window, 2201, false); check(search.window, 2202, true);
         set_text(search.window, 2209, L"");
         check(search.window, 2222, true);

@@ -175,6 +175,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         for encoding in ('utf8', 'cp866'):
             path.write_bytes(echo.encode(encoding))
             restored = parsed(invoke(path, '--dos-report-input', '--dos-encoding', encoding), 3)
+            assert parsed(invoke(path), 3) == restored
             assert restored['input']['encoding'] == encoding
             assert ''.join(restored['input']['source_text'].split()) == ''.join(original_job.split())
             assert restored['points'] == expected['points']
@@ -280,8 +281,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
             assert '\0' not in restored['input']['source_text']
             assert restored['points'] == expected['points']
             assert restored['thermodynamic_data'] == expected['thermodynamic_data']
-            raw = invoke(path)
-            assert raw.returncode == 2 and not raw.stdout and b'NUL' in raw.stderr
+            assert parsed(invoke(path), code) == restored
             path.write_bytes((source+'\r\n'+printed).encode(encoding))
             raw = invoke(path)
             assert raw.returncode == 2 and not raw.stdout and b'NUL' in raw.stderr
@@ -2093,22 +2093,39 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     obj = parsed(result, 0)
     assert [point["value"] for point in obj["points"]] == [1000, 1100, 1250]
 
-    # Full ASTRA reports contain a framed input block followed by old results.
-    # Only the explicit import flag may discard that tail.
+    # Read the source from a recognizable ASTRA heading even if the filename
+    # has no extension. Printed results are never used as calculation inputs.
     header = "┌──────────────── Исходные данные ────────────────┐\r\n"
     input_block = "<Noion> VAR=Вода,P=.1,T=3000,[H]=2,[O]=1;"
     report_text = (header + input_block + "\r\n└" + "─"*47 + "┘\r\n"
                    "    Характеристики равновесия\r\n    1. P=8  T=1\r\n    2. P=9  T=2\r\n")
-    assert job(report_text).returncode == 2
     imported = parsed(job(report_text, "--dos-report-input"), 0)
+    assert parsed(job(report_text), 0) == imported
     assert imported["input"]["source_text"].strip() == input_block
     assert any("previous calculated results were not imported" in w for w in imported["warnings"])
     expected_points = parsed(job(input_block), 0)["points"]
     assert imported["points"] == expected_points and imported["points"][0]["result"]["temperature_K"] == 3000
+    extensionless = path.with_name("Отчёт с пробелами")
+    extensionless.write_bytes((" \r\n" + report_text.replace("1. P=8  T=1", "P=\x00.8  T=1")).encode("cp866"))
+    assert parsed(invoke(extensionless), 0)["points"] == expected_points
+    misleading = path.with_name("source.RES")
+    named_job = input_block.replace("Вода", "Исходные данные")
+    misleading.write_bytes(bom + named_job.encode("utf8"))
+    raw = parsed(invoke(misleading), 0)
+    assert raw["input"]["source_text"] == named_job and raw["points"] == expected_points
+    assert not any("extracted" in w for w in raw["warnings"])
+    for bad_text in (
+        "Заметка: Исходные данные\n" + input_block,
+        "┌x Исходные данные y┐\n" + input_block,
+        header + input_block + "\n" + header + input_block,
+        header + "\n" + input_block + "\0",
+    ):
+        bad = job(bad_text)
+        assert bad.returncode == 2 and not bad.stdout
     for encoding in ("utf8", "cp866"):
         path.write_bytes(report_text.encode(encoding))
         for mode in (*auto_modes, ("--dos-encoding", encoding)):
-            decoded_report = parsed(invoke(path, "--dos-report-input", *mode), 0)
+            decoded_report = parsed(invoke(path, *mode), 0)
             assert decoded_report["input"]["encoding"] == encoding
             assert decoded_report["input"]["source_text"].strip() == input_block
             assert decoded_report["points"] == expected_points
@@ -2288,8 +2305,10 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         source = invoke(path, "--dos-encoding", "cp866", "--candidates", "ZrO2")
         assert source.returncode in (0, 3) and source.stdout, source.stderr
         assert json.loads(source.stdout.decode("utf-8"))["input"]["source_text"] == example5_date
-        duplicate = job("<Noion>DATE=x,DATA=y,P=.1,T=3000,[H]=2;")
-        assert duplicate.returncode == 2 and b"duplicate metadata" in duplicate.stderr
+        repeat_labels = "<Noion>DATE=x,DATA=y,P=.1,T=300,[He]=1,VAR=;"
+        repeated = parsed(job(repeat_labels), 0)
+        assert repeated["input"]["source_text"] == repeat_labels
+        assert repeated["points"] == parsed(job("<Noion>P=.1,T=300,[He]=1;"), 0)["points"]
         date_tp = parsed(job("<Noion>DATE=20 декабря 1990,P=.1,T=3000,(100%N2);", "--candidates", "N2"),0)
         data_tp = parsed(job("<Noion>DATA=20 декабря 1990,P=.1,T=3000,(100%N2);", "--candidates", "N2"),0)
         assert date_tp["points"] == data_tp["points"]

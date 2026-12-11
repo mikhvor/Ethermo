@@ -1395,11 +1395,15 @@ int main() {
             check(parse_dos(std::string("<NOI>")+name+"=x,P=.1,T=3000,[H]=2;").elements[1]>0,"variant prefix");
         rejected("<No>P=.1,T=3000,[H]=2;","directive too short");
         check(!parse_dos("<Noi<Noion>P=.1,T=3000,[H]=2;").ionized,"repeated neutral directive");
-        rejected("<Noi>VARI=x,VARIANT=y,P=.1,T=3000,[H]=2;","duplicate variant prefixes");
+        const auto unlabelled = parse_dos("<Noi>P=.1,T=3000,[H]=2;");
+        for (const auto* labels : {"VARI=x,VARIANT=y", "DATE=x,DATA=y", "DAT=x,DATE=y"}) {
+            const auto job = parse_dos(std::string("<Noi>") + labels + ",P=.1,T=3000,[H]=2;");
+            check(job.elements == unlabelled.elements && job.source.find(labels) != std::string::npos,
+                  "repeated labels changed the composition or lost their text");
+        }
         const auto example5_date=parse_dos("<INTE<PRTE<PRFULL<PRP> DATE = 20 декабря 1990, VAR = Light, v=0.0583,U=0,[Zr]=1,[O]=2;");
         check(example5_date.uv && example5_date.source.find("DATE = 20 декабря 1990")!=std::string::npos,"EXAMPLE5 DATE metadata and original input");
-        rejected("<Noion>DATE=x,DATA=y,P=.1,T=3000,[H]=2;","duplicate DATE and DATA metadata");
-        rejected("<Noion>DAT=x,DATE=y,P=.1,T=3000,[H]=2;","duplicate DAT and DATE metadata");
+        rejected("<Noion>DATEX=x,P=.1,T=3000,[H]=2;","unknown date keyword");
 
         const auto selected = automatic_candidates({0,2,1,0}, 1000, 4000, true, data);
         check(std::find(selected.begin(),selected.end(),"H2O")!=selected.end(), "automatic water candidate");

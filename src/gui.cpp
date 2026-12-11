@@ -11,6 +11,7 @@
 #include <windows.h>
 #include <commdlg.h>
 #include <commctrl.h>
+#include <shellapi.h>
 #include <fstream>
 #include <locale>
 #include <cmath>
@@ -592,12 +593,23 @@ void save_simple(HWND window,bool fuel) {
         message+=L" Результат сохранён в памяти.";SetDlgItemTextW(window,status,message.c_str());
     }
 }
-void load_dos(HWND window) {
-    wchar_t path[32768]{};OPENFILENAMEW dialog{};dialog.lStructSize=sizeof(dialog);dialog.hwndOwner=window;
-    dialog.lpstrFilter=L"Все файлы (*.*)\0*.*\0Задания (*.inp;*.dat;*.txt)\0*.inp;*.dat;*.txt\0Отчёты ASTRA (*.res)\0*.res\0\0";
-    dialog.nFilterIndex=1;
-    dialog.lpstrFile=path;dialog.nMaxFile=32768;dialog.Flags=OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR;
-    if(!GetOpenFileNameW(&dialog)) {if(CommDlgExtendedError()){invalidate_simple(window,false);SetDlgItemTextW(window,state_status_id,L"Ошибка выбора файла");}return;}
+void switch_page(HWND window,int page);
+void show_state_page(HWND window) {
+    if (active_page != 1) {
+        TabCtrl_SetCurSel(GetDlgItem(window,tabs_id),1);
+        switch_page(window,1);
+    }
+}
+void dos_open_status(HWND window, const wchar_t* message) {
+    show_state_page(window);
+    SetDlgItemTextW(window,state_status_id,message);
+}
+enum class DosOpenSource { file_dialog, explorer };
+void open_dos_file(HWND window, const wchar_t* path, DosOpenSource source) {
+    if (state_work) {
+        dos_open_status(window,L"Дождитесь окончания расчёта или нажмите «Отмена», затем откройте файл.");
+        return;
+    }
     try {std::ifstream input(std::filesystem::path(path),std::ios::binary);if(!input)throw std::runtime_error("Не удалось открыть файл");
         std::string bytes; char buf[4096]; while(input.read(buf,sizeof buf)||input.gcount()) {
             if(bytes.size()+static_cast<size_t>(input.gcount())>1024*1024)throw std::runtime_error("Файл превышает 1 MiB");
@@ -606,16 +618,42 @@ void load_dos(HWND window) {
         const auto selection = SendDlgItemMessageW(window, state_encoding_id, CB_GETCURSEL, 0, 0);
         if (selection < 0 || static_cast<size_t>(selection) >= std::size(dos_file_encodings))
             throw std::runtime_error("Выберите кодировку файла");
-        const bool report=IsDlgButtonChecked(window,state_import_report_id)==BST_CHECKED;
+        const bool require_report = source == DosOpenSource::file_dialog &&
+                                    IsDlgButtonChecked(window,state_import_report_id)==BST_CHECKED;
         const auto encoding = dos_file_encodings[selection].mode;
-        const auto decoded = report ? ethermo::decode_dos_report_file(bytes,encoding) : ethermo::decode_dos_file(bytes,encoding);
+        const auto decoded = require_report ? ethermo::decode_dos_report_file(bytes,encoding) : ethermo::decode_dos_document(bytes,encoding);
         const auto text = display_lines(decoded.text);
         if (!SetDlgItemTextW(window, state_job_id, text.c_str())) throw std::runtime_error("Не удалось загрузить текст задания");
+        if (source == DosOpenSource::explorer) SetDlgItemTextW(window,state_candidates_id,L"");
+        CheckRadioButton(window,state_formula_radio_id,state_dos_radio_id,state_dos_radio_id);
+        show_state_page(window);
+        update_state_mode(window);
         invalidate_simple(window,false);
         loaded_dos_encoding = decoded.encoding;
-        loaded_dos_report = report;
-        SetDlgItemTextW(window,state_status_id,report?L"Исходные данные извлечены из отчёта ASTRA; проверьте директивы.":L"Задание загружено");
-    }catch(const std::exception& e){invalidate_simple(window,false);SetDlgItemTextW(window,state_status_id,wide(std::string("Ошибка: ")+e.what()).c_str());}
+        loaded_dos_report = decoded.from_report;
+        SetDlgItemTextW(window,state_status_id,decoded.from_report?L"Исходные данные извлечены из отчёта ASTRA; проверьте директивы.":L"Задание загружено");
+    } catch (const std::exception& e) {
+        if (source == DosOpenSource::file_dialog) invalidate_simple(window,false);
+        dos_open_status(window,wide(std::string("Ошибка: ")+e.what()).c_str());
+    }
+}
+void load_dos(HWND window) {
+    wchar_t path[32768]{};OPENFILENAMEW dialog{};dialog.lStructSize=sizeof(dialog);dialog.hwndOwner=window;
+    dialog.lpstrFilter=L"Все файлы (*.*)\0*.*\0Задания (*.inp;*.dat;*.txt)\0*.inp;*.dat;*.txt\0Отчёты ASTRA (*.res)\0*.res\0\0";
+    dialog.nFilterIndex=1;
+    dialog.lpstrFile=path;dialog.nMaxFile=32768;dialog.Flags=OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR;
+    if(!GetOpenFileNameW(&dialog)) {if(CommDlgExtendedError()){invalidate_simple(window,false);SetDlgItemTextW(window,state_status_id,L"Ошибка выбора файла");}return;}
+    open_dos_file(window,path,DosOpenSource::file_dialog);
+}
+void open_dropped_file(HWND window, HDROP drop) {
+    wchar_t path[32768];
+    const UINT count = DragQueryFileW(drop,0xffffffffu,nullptr,0);
+    const UINT length = count == 1 ? DragQueryFileW(drop,0,nullptr,0) : 0;
+    const bool read = length && length < std::size(path) && DragQueryFileW(drop,0,path,static_cast<UINT>(std::size(path))) == length;
+    DragFinish(drop);
+    if (count != 1) dos_open_status(window,L"Выберите один файл DOS-задания или отчёта ASTRA.");
+    else if (!read) dos_open_status(window,L"Не удалось прочитать имя файла.");
+    else open_dos_file(window,path,DosOpenSource::explorer);
 }
 void switch_page(HWND window,int page) {
     if(active_page==2 && (scroll_x || scroll_y)) {
@@ -693,7 +731,7 @@ void create_astra_pages(HWND window) {
     btn(false,state_load_id,L"Загрузить…",BS_PUSHBUTTON,135,315,120);btn(false,state_calculate_id,L"Рассчитать",BS_PUSHBUTTON,265,315,120);
     btn(false,state_save_id,L"Сохранить…",BS_PUSHBUTTON,395,315,120);EnableWindow(GetDlgItem(window,state_save_id),FALSE);
     btn(false,state_json_id,L"JSON",BS_AUTOCHECKBOX,525,315,75);
-    btn(false,state_import_report_id,L"Импорт отчёта ASTRA",BS_AUTOCHECKBOX,610,315,240);
+    btn(false,state_import_report_id,L"Только отчёт ASTRA",BS_AUTOCHECKBOX,610,315,240);
     btn(false,state_cancel_id,L"Отмена",BS_PUSHBUTTON,850,315,90);EnableWindow(GetDlgItem(window,state_cancel_id),FALSE);
     add(false,L"STATIC",L"Введите формулу или DOS-задание.",state_status_id,0,15,348,925,21);
     add(false,L"EDIT",L"",state_report_id,WS_TABSTOP|ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL|ES_AUTOHSCROLL|WS_VSCROLL|WS_HSCROLL,15,375,925,280,true);
@@ -769,6 +807,9 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lpar
         edit(window,grid_detail_id,L"Нет рассчитанной карты",15,1075,710,55,ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL|WS_VSCROLL);
         update_mode(window);create_astra_pages(window);
         return 0; }
+    case WM_DROPFILES:
+        open_dropped_file(window,reinterpret_cast<HDROP>(wparam));
+        return 0;
     case WM_SIZE:
     case WM_DPICHANGED: {
         if(!GetDlgItem(window,tabs_id)) return 0;
@@ -861,6 +902,16 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
                                 WS_OVERLAPPEDWINDOW|WS_VSCROLL|WS_HSCROLL, CW_USEDEFAULT, CW_USEDEFAULT, 990, 790,
                                 nullptr, nullptr, instance, nullptr);
     if (!window) return 1;
+    DragAcceptFiles(window,TRUE);
+    int argc = 0;
+    wchar_t** argv = CommandLineToArgvW(GetCommandLineW(),&argc);
+    if (!argv) {
+        dos_open_status(window,L"Не удалось прочитать аргументы запуска.");
+    } else {
+        if (argc == 2) open_dos_file(window,argv[1],DosOpenSource::explorer);
+        else if (argc > 2) dos_open_status(window,L"Выберите один файл DOS-задания или отчёта ASTRA.");
+        LocalFree(argv);
+    }
     ShowWindow(window, show);
     MSG message{};
     while (GetMessageW(&message, nullptr, 0, 0) > 0) {

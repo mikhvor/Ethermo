@@ -317,6 +317,33 @@ DosDecodedText decode_dos_file(const std::string& bytes, const std::string& enco
 DosDecodedText decode_dos_report_file(const std::string& bytes, const std::string& encoding) {
     auto decoded = decode_dos_bytes(bytes,encoding,true);
     decoded.text = extract_dos_report_input(decoded.text);
+    decoded.from_report = true;
+    return decoded;
+}
+
+DosDecodedText decode_dos_document(const std::string& bytes, const std::string& encoding) {
+    // Both the CP866 and UTF-8 report headings begin with a non-ASCII byte.
+    // Plain DOS jobs keep their strict source checks, including NUL rejection.
+    const auto first = bytes.find_first_not_of(" \t\r\n");
+    if (first == bytes.npos || static_cast<unsigned char>(bytes[first]) < 0x80)
+        return decode_dos_file(bytes,encoding);
+
+    auto decoded = decode_dos_bytes(bytes,encoding,true);
+    const std::string_view text(decoded.text);
+    const auto start = text.find_first_not_of(" \t\r\n");
+    if (start == text.npos) {
+        if (text.empty()) throw std::runtime_error("DOS input is empty");
+        return decoded;
+    }
+    const auto end = text.find('\n',start);
+    const auto heading = trim_report_line(text.substr(start,end-start));
+    constexpr std::string_view title = "Исходные данные";
+    if (heading == title || report_top_border(heading,title)) {
+        decoded.text = extract_dos_report_input(decoded.text);
+        decoded.from_report = true;
+    } else if (text.find('\0') != text.npos) {
+        throw std::runtime_error("DOS input contains a NUL byte");
+    }
     return decoded;
 }
 

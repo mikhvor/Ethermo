@@ -116,11 +116,14 @@ std::string command_report(const CommandOutput&);
 struct DosDecodedText {
     std::string text;
     std::string encoding; // Resolved file encoding: utf8 or cp866.
+    bool from_report = false;
 };
+// Opens either a DOS input or the source block of a recognized ASTRA report.
+DosDecodedText decode_dos_document(const std::string& bytes, const std::string& encoding = "auto");
 DosDecodedText decode_dos_file(const std::string& bytes, const std::string& encoding = "auto");
 // Decodes an ASTRA report and returns only its original input block.
 DosDecodedText decode_dos_report_file(const std::string& bytes, const std::string& encoding = "auto");
 std::string decode_dos(const std::string& bytes, const std::string& encoding);
-// Explicit report mode only: extracts one initial ASTRA input block.
+// Extracts one initial ASTRA input block.
 std::string extract_dos_report_input(const std::string& decoded);
 }

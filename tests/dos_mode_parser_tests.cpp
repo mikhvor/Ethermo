@@ -16,6 +16,28 @@ int main(){try{
  check(numeric_spaces.pressure_MPa==.2 && numeric_spaces.temperature_K==2000 && numeric_spaces.nozzle_exit_pressures_MPa[0]==.1,"spaced numbers");
  auto metadata_spaces=parse_dos("<Noion>VAR=hello world,DATA=2020 10 01,P=.2,T=2000,(100%N2);");
  check(metadata_spaces.source.find("hello world")!=std::string::npos,"metadata source changed");
+ const std::string wrapped_input="<Noion<PrM>\r\nP=.\r\n1,T=3\r\n\r\n00,[H\r\ne]=1,VA\r\nR=Гелий\r\n на стенде,DATA=25/01-91;";
+ const auto wrapped_job=parse_dos(wrapped_input);
+ const auto helium=parse_dos("<Noion<PrM>P=.1,T=300,[He]=1;");
+ check(wrapped_job.source==wrapped_input && wrapped_job.elements==helium.elements &&
+       wrapped_job.pressure_MPa==helium.pressure_MPa && wrapped_job.temperature_K==helium.temperature_K,
+       "wrapped DOS values, identifiers or final label");
+ const auto middle_label=parse_dos("<Noion>P=.1,DAT=25/01-91,VAR=Гелий\n, T=300,[He]=1;");
+ check(middle_label.elements==helium.elements && middle_label.temperature_K==300, "interleaved DOS labels");
+ const std::string angle_label="<Noion>VAR=,P=.1,T=300,[He]=1,VAR=до<Incomp>после,DATA=;";
+ const auto labelled_job=parse_dos(angle_label);
+ check(labelled_job.elements==helium.elements && labelled_job.source==angle_label &&
+       !labelled_job.astra_user_species && !dos_record_terminator(angle_label),
+       "literal angle brackets in a label selected a catalog");
+ reject("<Noion>P=.1,T=300,[He]=1,P=.2,VAR=;");
+ reject("<No\r\nion>P=.1,T=300,[He]=1;");
+ reject("<Noion>P=.1,T=3E\r\n2,[He]=1;");
+ reject("<Noion>P=.1,T=300,[He]=1,DATA=one\r\nVAR=two;");
+ reject("<Noion>P=.1,T=300,[He]=1,VAR=Гелий;trailing");
+ bool wrapped_error=false;
+ try{(void)parse_dos("<Noion>P=.1,T=3\r\n0X,[He]=1;");}
+ catch(const std::runtime_error& e){wrapped_error=std::string(e.what()).find("line 2, column 2:")!=std::string::npos;}
+ check(wrapped_error,"wrapped input diagnostic lost its physical line or column");
  bool spaced_error=false;try{(void)parse_dos("<No ion>\nP=.  X,T=2000,(100%N2);");}catch(const std::runtime_error& e){spaced_error=std::string(e.what()).find("line 2, column 6:")!=std::string::npos;}
  check(spaced_error,"spaced input error location");
  auto spaced_directives=parse_dos("<Pr 0<10-20<Noion>P=.2,T=2000,(100%N2);");
