@@ -23,6 +23,32 @@ double molar_mass(const ElementVector& a) {
     if(!std::isfinite(m)||m<=0) throw std::runtime_error("Invalid or unrepresentable molar mass");
     return m;
 }
+
+// ASTRA first forms 1 kg from the percentage components, then adds the bracketed moles.
+double add_mixed_elements(const ElementVector& supplied, ElementVector& inventory,
+                          std::vector<DosComponent>& components) {
+    double input_mass_kg = 1;
+    for(size_t i=0;i<supplied.size();++i) if(supplied[i]>0) {
+        const auto mass = atomic_mass_g_mol(i);
+        if(!mass) throw std::runtime_error("Atomic mass unavailable for "+std::string(element_symbols[i]));
+        input_mass_kg += supplied[i] * (*mass / 1000);
+    }
+    if(!std::isfinite(input_mass_kg)) throw std::runtime_error("Mixed input mass cannot be represented");
+    for(size_t i=0;i<inventory.size();++i) {
+        const double sum = inventory[i] + supplied[i];
+        if(inventory[i]>0 && supplied[i]>0 && (sum==inventory[i] || sum==supplied[i]))
+            throw std::runtime_error("Mixed elemental contribution cannot be represented");
+        inventory[i] = sum / input_mass_kg;
+        if(!std::isfinite(inventory[i]) || (sum>0 && inventory[i]==0))
+            throw std::runtime_error("Normalized mixed element amount cannot be represented");
+    }
+    for(auto& c:components) if(c.normalized_percent>0) {
+        c.normalized_percent /= input_mass_kg;
+        if(c.normalized_percent==0) throw std::runtime_error("Normalized mixed mass fraction cannot be represented");
+    }
+    return input_mass_kg;
+}
+
 std::string upper(std::string s) {
     for(char& c:s) if(c>='a'&&c<='z') c=static_cast<char>(c-'a'+'A');
     return s;
@@ -467,20 +493,24 @@ DosJob Parser::parse() {
     std::optional<double> shock_pressure,shock_velocity; std::vector<std::optional<double>> nozzle_conditions;
     std::array<std::optional<std::vector<double>>,10> variables{};
     bool elements_used=false, components_used=false, repeated_second_axis=false;
+    bool repeated_component=false, zero_literal_portion=false;
     while(true) {
         if(take('[')) {
-            if(components_used)fail("element and mass inputs cannot be mixed");elements_used=true;
+            elements_used=true;
             std::string key=name(true); const auto k=insensitive_element(key);if(!k)fail("unsupported element "+key);expect(']');expect('=');
             if(!keys.insert("["+key+"]").second)fail("duplicate element");double n=number();if(n<0)fail("negative element amount");raw[*k]=n;
         } else if(take('(')) {
-            if(elements_used)fail("element and mass inputs cannot be mixed");components_used=true;
+            components_used=true;
             ws(); std::optional<unsigned> variable;
             if(pos<s.size() && (s[pos]=='N'||s[pos]=='n')) {
                 const size_t saved=pos++;ws();
                 if(pos<s.size() && digit(s[pos]))variable=static_cast<unsigned>(s[pos++]-'0');
                 else pos=saved;
             }
-            double n=variable?0:number();if(!variable && n<=0)fail("mass percentage must be positive");expect('%');std::string f=formula();
+            double n=variable?0:number();
+            if(n<0)fail("mass percentage cannot be negative");
+            if(!variable && n==0)zero_literal_portion=true;
+            expect('%');std::string f=formula();
             std::optional<double> enthalpy, density;
             if(take('[')) {
                 enthalpy=number();
@@ -493,7 +523,7 @@ DosJob Parser::parse() {
                 expect(']');
             }
             expect(')');
-            if(!keys.insert("("+f+")").second)fail("duplicate formula");
+            if(!keys.insert("("+f+")").second)repeated_component=true;
             try { formulas.push_back(parse_formula(f,syntax)); } catch(const std::exception& e){fail(e.what());}
             j.components.push_back({f,n,0,enthalpy,density,variable});j.percentage_sum+=n;if(!std::isfinite(j.percentage_sum))fail("percentage sum overflow");
         } else {
@@ -716,7 +746,13 @@ DosJob Parser::parse() {
     const bool ordinary_neutral_pt=pt && !j.ionized && !j.no_sol && !j.shock && !shock_pressure && !shock_velocity &&
         !j.frozen_nozzle && !j.freeze_temperature_K && !fuel_input && nozzle_conditions.empty() &&
         j.fixed_species.empty() && j.exclusions.empty() && j.mixtures.empty();
+    if(elements_used && components_used) {
+        if(!ordinary_neutral_pt)fail("mixed element and mass inputs require an ordinary neutral P,T job");
+        j.mixed_element_moles=raw;
+    }
     if(repeated_second_axis && !ordinary_neutral_pt)fail("duplicate state variable");
+    if(repeated_component && !ordinary_neutral_pt)fail("duplicate formula");
+    if(zero_literal_portion && !ordinary_neutral_pt)fail("mass percentage must be positive");
     if(repeated_second_axis && !step) {
         // ASTRA visits consecutive equal values of the second List parameter once.
         auto& second=state[1].second;
@@ -878,15 +914,26 @@ DosJob Parser::parse() {
                 }
                 if((j.hp||j.uv) && complete_h) {if(!std::isfinite(energy*1000))throw std::runtime_error("mixture energy cannot be converted to joules");entry.energy_kJ_kg=energy;}
                 else if(j.hp)entry.energy_kJ_kg=j.enthalpy_kJ_kg;else if(j.uv)entry.energy_kJ_kg=j.internal_energy_kJ_kg;
+                if(j.mixed_element_moles) {
+                    for(size_t i=0;i<raw.size();++i) if(raw[i]>0 && mixture_elements[i]==0)
+                        throw std::runtime_error("N: введённый элемент "+std::string(element_symbols[i])+
+                            " отсутствует в ненулевых массовых порциях этой точки");
+                    entry.mixed_input_mass_kg=1.0;
+                }
                 entry.elements=mixture_elements;
             } catch(const std::exception& e) {entry.error=e.what();}
             j.composition_points.push_back(std::move(entry));
         }
+        if(j.mixed_element_moles)
+            j.warnings.push_back("В серии N состав определяется массовыми порциями каждой точки. Отдельно заданные количества элементов сохранены во входных данных и не прибавляются.");
         if(std::any_of(j.composition_points.begin(),j.composition_points.end(),[](const DosCompositionPoint& point){return point.elements && std::abs(point.percentage_sum-100)>1e-10;}))
             j.warnings.push_back("Mass percentages normalized separately for each mixture when input does not total 100%.");
     } else     if(components_used) {
         if(j.percentage_sum<=0)fail("zero percentage sum");
-        if(std::abs(j.percentage_sum-100)>1e-10)j.warnings.push_back("Mass percentages normalized by their sum; input does not total 100%.");
+        if(std::abs(j.percentage_sum-100)>1e-10)
+            j.warnings.push_back(j.mixed_element_moles
+                ? "Массовые порции приведены к 1 кг перед добавлением отдельно заданных молей элементов."
+                : "Mass percentages normalized by their sum; input does not total 100%.");
         const auto count_h=std::count_if(j.components.begin(),j.components.end(),[](const DosComponent& c){return c.enthalpy_kJ_kg.has_value();});
         const bool complete_h=static_cast<size_t>(count_h)==j.components.size();
 
@@ -894,7 +941,9 @@ DosJob Parser::parse() {
         if((j.hp && (j.axis=="I" || j.axis2=="I") || j.uv && (j.axis=="U" || j.axis2=="U")) && complete_h && !collapse_energy_series)fail("component energies override I or U; the energy series is ambiguous");
         double mixture_h=0;
         for(size_t c=0;c<formulas.size();c++) {
-            auto& x=j.components[c]; const double fraction=x.original_percent/j.percentage_sum;
+            auto& x=j.components[c];
+            if(x.original_percent==0)continue;
+            const double fraction=x.original_percent/j.percentage_sum;
             if(fraction==0 || !std::isfinite(fraction))fail("mass fraction cannot be represented");
             x.normalized_percent=fraction*100; const double mol=(fraction*1000)/molar_mass(formulas[c]);
             if(x.normalized_percent==0 || mol==0 || !std::isfinite(mol))fail("component amount cannot be represented");
@@ -913,6 +962,8 @@ DosJob Parser::parse() {
                 j.elements[i]=sum;
             }
         }
+        if(j.mixed_element_moles)
+            j.mixed_input_mass_kg=add_mixed_elements(*j.mixed_element_moles,j.elements,j.components);
         if(count_h) {
             if((j.hp||j.uv) && complete_h) {
                 if(!std::isfinite(mixture_h*1000))fail("mixture energy cannot be converted to joules");

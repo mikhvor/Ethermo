@@ -2101,6 +2101,58 @@ int main() {
               normalized.components[0].normalized_percent == 50 && normalized.components[1].normalized_percent == 50,
               "normalization warning and fractions");
 
+        {
+            const auto portions = parse_dos("<Noion>P=.1,T=1000,(40%H2O),(60%H2O);");
+            const auto whole = parse_dos("<Noion>P=.1,T=1000,(100%H2O);");
+            check(portions.components.size()==2 && portions.components[0].normalized_percent==40 &&
+                  portions.components[1].normalized_percent==60, "water portions retained in input order");
+            for(size_t i=0;i<element_count;++i)
+                near(portions.elements[i],whole.elements[i],1e-12,"separate water portions conserve the element inventory");
+            const auto split_result = execute_dos(portions,{},data);
+            const auto whole_result = execute_dos(whole,{},data);
+            check(split_result.status=="complete" && split_result.points.at(0).candidates==whole_result.points.at(0).candidates,
+                  "separate water portions select the same automatic products");
+            const auto text = dos_report(split_result);
+            check(text.find("H2O: исходно 40%")!=std::string::npos && text.find("H2O: исходно 60%")!=std::string::npos,
+                  "report preserves both water portions");
+            const auto divided = parse_dos("<Noion>P=.1,T=1000,(20%H2O),(30%H2O),(50%He);");
+            const auto combined = parse_dos("<Noion>P=.1,T=1000,(50%H2O),(50%He);");
+            for(size_t i=0;i<element_count;++i)
+                near(divided.elements[i],combined.elements[i],1e-12,"both water portions count relative to helium");
+            const auto mixed = execute_dos(divided,{},data);
+            const auto reference = execute_dos(combined,{},data);
+            check(mixed.status=="complete" && reference.status=="complete","both water/helium jobs converged");
+            const auto& amounts = std::get<SingleSnapshot>(mixed.points.at(0).output->snapshot->result).tp_result->amounts;
+            const auto& expected = std::get<SingleSnapshot>(reference.points.at(0).output->snapshot->result).tp_result->amounts;
+            check(amounts.size()==expected.size(),"split water/helium product count");
+            for(size_t i=0;i<amounts.size();++i) {
+                check(amounts[i].name==expected[i].name,"split water/helium automatic candidate");
+                near(amounts[i].moles,expected[i].moles,1e-9,"split water/helium product amount");
+            }
+            const auto zero = parse_dos("<Noion>P=.1,T=1000,(0%H2O),(100%H2O);");
+            check(zero.components.size()==2 && zero.components[0].normalized_percent==0 && zero.elements==whole.elements,
+                  "zero water portion retained without changing the positive inventory");
+            const auto zero_he = parse_dos("<Noion>P=.1,T=1000,(100%H2O),(0%He);");
+            // DOS echoes this input without a result; Ethermo solves the positive inventory.
+            const auto without_he = execute_dos(zero_he,{},data);
+            check(zero_he.elements==whole.elements && without_he.status=="complete" &&
+                  without_he.points.at(0).candidates==whole_result.points.at(0).candidates,
+                  "zero helium changed the inventory or the automatic products");
+            rejected("<Noion>P=.1,T=1000,(0%He),(0%H2O);","all literal percentages zero");
+            rejected("<Noion>P=.1,T=1000,(-1%He),(100%H2O);","negative literal mass percentage");
+            rejected("<Noion>P=.1,I=0,(40%H2O),(60%H2O);","duplicate formula outside neutral P,T");
+            rejected("<Noion>P=.1,I=0,(0%He),(100%H2O);","zero literal percentage outside neutral P,T");
+            const auto overlap = parse_dos("<Noion>P=.1,T=1000,[H]=1,(100%H2O);");
+            const double water_mol = 1000/(2*1.00794+15.9994);
+            near(overlap.elements[*element_index("H")],(2*water_mol+1)/1.00100794,1e-10,"mixed hydrogen atom inventory");
+            near(overlap.elements[*element_index("O")],water_mol/1.00100794,1e-10,"shared mixed water mass basis");
+            const auto absent = parse_dos("<Noion>P=.1,T=1000,[He]=1,(N0%H2O),N0=50,100;");
+            check(absent.composition_points.size()==2, "mixed N-series length");
+            for(const auto& point:absent.composition_points)
+                check(!point.elements && point.error.find("He")!=std::string::npos,"N series silently lost bracketed helium");
+            rejected("<Noion>P=.1,I=0,[H]=1,(100%H2O);","mixed element and percentages outside neutral P,T");
+        }
+
         // All catalog provenance fields must survive the typed bridge and agree
         // with the public JSON, including every individual temperature range.
         const auto catalog = execute_command({"--catalog"}, data);
@@ -2294,7 +2346,7 @@ int main() {
             "<Noion<Step>P=.1,T=1000,1,1256,[H]=2,[O]=1;",
             "<Noion>P=.1,T=3000,(1e-300%H2),(1e300%O2);",
             "<Noion>P=.1,T=3000,[H]=1e-300,[O]=1e300;",
-            "<Noion>P=.1,T=3000,[H]=2,(20%O2);",
+            "<Ion>P=.1,T=1000,[He]=1,(100%H2O);",
             "<Noion>P=.1,T=nan,[H]=2,[O]=1;"}) rejected(bad, "invalid DOS input");
 
         check(parse_dos("P=.1,T=4000,[H]=2,[O]=1;").ionized,"DOS default ionization");

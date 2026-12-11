@@ -645,6 +645,64 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert tiny["initial_mixture_density_status"]=="available"
     assert abs(tiny["initial_mixture_density"]/1e-300-4/3)<1e-12
 
+    # Raw elemental moles and each entered formula portion survive the
+    # conversion to elemental moles per kilogram in the public report.
+    portions = "<Noion>P=.1,T=1000,(40%H2O),(60%H2O);"
+    portion_input = parsed(job(portions), 0)["input"]
+    assert [(c["formula"], c["original_percent"], c["normalized_percent"])
+            for c in portion_input["components"]] == [("H2O", 40, 40), ("H2O", 60, 60)]
+    assert "mixed_element_moles" not in portion_input and "mixed_input_mass_kg" not in portion_input
+    mixed = "<Noion>P=.1,T=1000,[He]=1,(100%H2O[0 $ 1000]);"
+    captured = parsed(job(mixed), 0)
+    mixed_input = captured["input"]
+    source_kg = 1 + .004002602
+    assert mixed_input["mixed_element_moles"] == {"He": 1} and mixed_input["basis_kg"] == 1
+    assert mixed_input["mixed_element_moles_applied"] is True
+    assert abs(mixed_input["mixed_input_mass_kg"] - source_kg) < 1e-12
+    assert abs(mixed_input["element_moles"]["He"] - 1/source_kg) < 1e-12
+    water = mixed_input["components"][0]
+    assert water["formula"] == "H2O" and water["original_percent"] == 100 and water["input_density"] == 1000
+    assert abs(water["normalized_percent"] - 100/source_kg) < 1e-10
+    assert captured["points"][0]["initial_mixture_density"] is None
+    assert captured["points"][0]["initial_mixture_density_status"] == "incomplete"
+    assert captured["points"][0]["formula_component_density"] == 1000
+    split_density = "<Noion>P=.1,T=1000,[He]=1,(20%H2O[0 $ 1000]),(30%H2O[0 $ 2000]);"
+    split = parsed(job(split_density), 0)["points"][0]
+    assert split["initial_mixture_density"] is None and abs(split["formula_component_density"] - 1000/.7) < 1e-10
+    missing_density = parsed(job(mixed.replace("[0 $ 1000]", "")), 0)["points"][0]
+    assert "formula_component_density" not in missing_density
+    mixed_report = job(mixed, "--dos-output")
+    assert mixed_report.returncode == 0
+    readable = mixed_report.stdout.decode("utf-8")
+    assert "Введённые количества атомов, моль: He=1" in readable
+    assert "Масса смеси до приведения к 1 кг = 1.004002602 кг" in readable
+    assert "H2O: исходно 100%, доля от массы всей смеси 99." in readable
+    assert "Плотность по формульным компонентам (Пл в DOS) = 1000" in readable
+
+    varied = "<Noion>P=.1,T=1000,[He]=1,(40%H2O[0 $ 1000]),(N0%He[0 $ 2000]),N0=20,50;"
+    sequence = parsed(job(varied), 0)
+    assert sequence["input"]["mixed_element_moles"] == {"He": 1}
+    assert sequence["input"]["mixed_element_moles_applied"] is False
+    assert "mixed_input_mass_kg" not in sequence["input"]
+    assert len(sequence["points"]) == 2
+    for point, he_portion in zip(sequence["points"], (20, 50)):
+        comp = point["composition"]
+        he_fraction = he_portion / (he_portion + 40)
+        assert comp["mixed_input_mass_kg"] == 1 and point["status"] == "ok"
+        assert abs(comp["element_moles"]["He"] - he_fraction*1000/4.002602) < 1e-10
+        assert abs(comp["components"][1]["normalized_percent"] - he_fraction*100) < 1e-10
+        assert abs(point["initial_mixture_density"] - 1000/(1-he_fraction/2)) < 1e-8
+        assert point["initial_mixture_density_status"] == "available"
+    sequence_report = job(varied, "--dos-output")
+    assert sequence_report.returncode == 0
+    assert "не прибавляются" in sequence_report.stdout.decode("utf-8")
+    one_missing = varied.replace("N0=20,50", "N0=0,50")
+    rejected, succeeded = parsed(job(one_missing), 3)["points"]
+    assert rejected["status"] == "error" and "result" not in rejected
+    assert rejected["composition"]["mixed_input_mass_kg"] is None
+    assert all(c["normalized_percent"] is None for c in rejected["composition"]["components"])
+    assert succeeded["status"] == "ok" and succeeded["composition"]["mixed_input_mass_kg"] == 1
+
     result = job("<Noion<Step>P=.01,T=4000,-500,3000,(20%C1O2),(80%O2);")
     obj = parsed(result, 0)
     assert obj["kind"] == "dos_job" and obj["status"] == "complete"

@@ -2012,25 +2012,23 @@ std::string dos_nozzle_json(const std::vector<DosNozzleSection>& sections,const 
 }
 }
 namespace {
-struct InitialDensity { std::optional<double> value; const char* status; };
-InitialDensity initial_density(const DosJob& job, size_t index) {
-    const std::vector<DosComponent>* components=&job.components;
-    if(!job.composition_points.empty()) {
-        const auto& cp=job.composition_points.at(job.composition_points.size()==1?0:index);
-        if(!cp.elements)return {{},"invalid_composition"};
-        components=&cp.components;
-    }
-    if(components->empty())return {{},"not_applicable"};
+struct InitialDensity {
+    std::optional<double> value;
+    const char* status;
+    std::optional<double> formula_component_density{};
+};
+InitialDensity density_from_components(const std::vector<DosComponent>& components, std::optional<double> input_percent_sum) {
+    if(components.empty())return {{},"not_applicable"};
     double minimum=(std::numeric_limits<double>::max)();
-    for(const auto& c:*components) {
+    for(const auto& c:components) {
         if(!c.density)return {{},"incomplete"};
         if(!std::isfinite(*c.density) || *c.density<=0 || !std::isfinite(c.normalized_percent) || c.normalized_percent<0)
             return {{},"unrepresentable"};
         if(c.normalized_percent>0)minimum=(std::min)(minimum,*c.density);
     }
     double sum=0;
-    for(const auto& c:*components) if(c.normalized_percent>0) {
-        const double fraction=c.normalized_percent/100;
+    for(const auto& c:components) if(c.normalized_percent>0) {
+        const double fraction=input_percent_sum ? c.original_percent / *input_percent_sum : c.normalized_percent/100;
         const double ratio=minimum / *c.density;
         const double term=fraction*ratio;
         // A vanishingly small contribution may underflow without making the
@@ -2042,6 +2040,19 @@ InitialDensity initial_density(const DosJob& job, size_t index) {
     const double value=minimum/sum;
     if(!(value>0) || !std::isfinite(value))return {{},"unrepresentable"};
     return {value,"available"};
+}
+InitialDensity initial_density(const DosJob& job, size_t index) {
+    if (!job.composition_points.empty()) {
+        const auto& cp = job.composition_points.at(job.composition_points.size() == 1 ? 0 : index);
+        if (!cp.elements) return {{},"invalid_composition"};
+        return density_from_components(cp.components, std::nullopt);
+    }
+    if (job.mixed_element_moles && std::any_of(job.mixed_element_moles->begin(), job.mixed_element_moles->end(),
+                                               [](double n) { return n > 0; })) {
+        const auto density = density_from_components(job.components, job.percentage_sum);
+        return {{},"incomplete",density.value};
+    }
+    return density_from_components(job.components, std::nullopt);
 }
 }
 namespace {
@@ -2092,7 +2103,26 @@ void write_astra_report(std::ostream& o, const std::vector<AstraIntervalInfo>& i
         o<<"Incomp: "<<a.species<<" ("<<a.canonical_species<<"), "<<a.minimum_K<<"–"<<a.maximum_K<<" K; "
          <<(a.kind=="inactive"?"выбрана другая запись вещества":a.kind=="added"?"вещество добавлено":a.kind=="extrapolated"?"экстраполяция пользовательского полинома":a.kind=="omitted"?"вещество недоступно вне интервала":a.active?"пользовательская запись применяется":"используется исходная запись NASA")<<".\n";
 }
+
+void write_dos_components_json(std::ostream& out, const std::vector<DosComponent>& components, bool normalized) {
+    out << '[';
+    for (size_t i = 0; i < components.size(); ++i) {
+        const auto& c = components[i];
+        if (i) out << ',';
+        out << "{\"formula\":" << q(c.formula)
+            << ",\"variable\":" << (c.variable ? q("N" + std::to_string(*c.variable)) : "null")
+            << ",\"original_percent\":" << c.original_percent << ",\"normalized_percent\":";
+        if (normalized) out << c.normalized_percent; else out << "null";
+        out << ",\"input_energy_kJ_kg\":";
+        if (c.enthalpy_kJ_kg) out << *c.enthalpy_kJ_kg; else out << "null";
+        out << ",\"input_density\":";
+        if (c.density) out << *c.density; else out << "null";
+        out << '}';
+    }
+    out << ']';
 }
+}
+
 std::string dos_json(const DosResult& r) {
     std::ostringstream o; o.imbue(std::locale::classic()); o<<std::setprecision(17);
     const auto& provenance=r.thermodynamic_data;
@@ -2110,6 +2140,21 @@ std::string dos_json(const DosResult& r) {
         for(size_t i=0;i<element_count;i++) if(i<4 || r.job.elements[i]!=0) {if(!first_element)o<<',';first_element=false;o<<q(std::string(element_symbols[i]))<<':'<<r.job.elements[i];}
         o<<'}';
     } else o<<"null";
+    if (r.job.mixed_element_moles) {
+        o << ",\"mixed_element_moles\":{";
+        bool first = true;
+        for (size_t k = 0; k < element_count; ++k) if ((*r.job.mixed_element_moles)[k] != 0) {
+            if (!first) o << ',';
+            first = false;
+            o << q(std::string(element_symbols[k])) << ':' << (*r.job.mixed_element_moles)[k];
+        }
+        o << "},\"mixed_element_moles_applied\":" << (r.job.composition_points.empty() ? "true" : "false");
+        if (r.job.mixed_input_mass_kg) o << ",\"mixed_input_mass_kg\":" << *r.job.mixed_input_mass_kg;
+    }
+    if (supports_astra_thermo_state(r.job) && !r.job.components.empty() && r.job.composition_points.empty()) {
+        o << ",\"components\":";
+        write_dos_components_json(o, r.job.components, true);
+    }
     o<<",\"basis_kg\":1,\"pressure_unit\":\"MPa\",\"frozen_nozzle\":"<<(r.job.frozen_nozzle?"true":"false");
     if(r.job.energy_series_override) {
         const auto& m=*r.job.energy_series_override;
@@ -2179,17 +2224,34 @@ std::string dos_json(const DosResult& r) {
         const auto& cp=r.job.composition_points[p.composition_index];
         o<<",\"composition\":{\"variables\":{"; bool first=true;
         for(size_t k=0;k<cp.variables.size();++k)if(cp.variables[k]) {if(!first)o<<',';first=false;o<<q("N"+std::to_string(k))<<':'<<*cp.variables[k];}
-        o<<"},\"percentage_sum\":";if(cp.percentage_sum_available)o<<cp.percentage_sum;else o<<"null";o<<",\"components\":[";
-        for(size_t k=0;k<cp.components.size();++k) {const auto& c=cp.components[k];if(k)o<<',';o<<"{\"formula\":"<<q(c.formula)<<",\"variable\":";if(c.variable)o<<q("N"+std::to_string(*c.variable));else o<<"null";o<<",\"original_percent\":"<<c.original_percent<<",\"normalized_percent\":";if(cp.elements)o<<c.normalized_percent;else o<<"null";o<<",\"input_energy_kJ_kg\":";if(c.enthalpy_kJ_kg)o<<*c.enthalpy_kJ_kg;else o<<"null";o<<",\"input_density\":";if(c.density)o<<*c.density;else o<<"null";o<<'}';}
-        o<<"],\"element_moles\":";if(cp.elements){o<<'{';first=true;for(size_t k=0;k<element_count;++k)if((*cp.elements)[k]!=0){if(!first)o<<',';first=false;o<<q(std::string(element_symbols[k]))<<':'<<(*cp.elements)[k];}o<<'}';}else o<<"null";
+        o<<"},\"percentage_sum\":";if(cp.percentage_sum_available)o<<cp.percentage_sum;else o<<"null";
+        if (r.job.mixed_element_moles) {
+            o << ",\"mixed_input_mass_kg\":";
+            if (cp.mixed_input_mass_kg) o << *cp.mixed_input_mass_kg; else o << "null";
+        }
+        o<<",\"components\":";write_dos_components_json(o,cp.components,cp.elements.has_value());
+        o<<",\"element_moles\":";if(cp.elements){o<<'{';first=true;for(size_t k=0;k<element_count;++k)if((*cp.elements)[k]!=0){if(!first)o<<',';first=false;o<<q(std::string(element_symbols[k]))<<':'<<(*cp.elements)[k];}o<<'}';}else o<<"null";
         const auto energy=composition_energy_at_point(r,p,cp);
         o<<",\"energy_kJ_kg\":";if(energy)o<<*energy;else o<<"null";o<<",\"energy_type\":"<<(r.job.hp?q("enthalpy"):r.job.uv?q("internal_energy"):"null")<<",\"element_unit\":\"mol/kg\"}";
-    } if(!r.job.components.empty()) {const auto d=initial_density(r.job,p.composition_index);o<<",\"initial_mixture_density\":";if(d.value)o<<*d.value;else o<<"null";o<<",\"initial_mixture_density_status\":"<<q(d.status);} o<<",\"candidates\":["; for(size_t j=0;j<p.candidates.size();++j){if(j)o<<',';o<<q(p.candidates[j]);} o<<']'; if(p.input_elements) {o<<",\"element_moles\":{";bool first=true;for(size_t k=0;k<element_count;++k)if((*p.input_elements)[k]!=0){if(!first)o<<',';first=false;o<<q(std::string(element_symbols[k]))<<':'<<(*p.input_elements)[k];}o<<'}'; if(p.oxidizer_fuel_ratio) o<<",\"oxidizer_fuel_mass_ratio\":"<<*p.oxidizer_fuel_ratio;} if(!p.error.empty() && p.output && !p.nozzle_condition_requests.empty() && !p.nozzle_sections.empty())o<<",\"status\":\"partial\",\"error\":"<<q(p.error)<<",\"chamber\":"<<p.output->text;else if(p.empirical_mx_result)o<<",\"status\":\"partial\",\"result\":"<<empirical_mx_json(*p.empirical_mx_result,r.job.mixtures.at(0).id);else if(p.shock_result)o<<",\"status\":\"ok\",\"result\":"<<dos_shock_json(*p.shock_result);else if(p.vs_result)o<<",\"status\":\"ok\",\"result\":"<<json(*p.vs_result);else if(p.ps_result) {const auto& ps=*p.ps_result;o<<",\"status\":\"ok\",\"result\":{\"tp_result\":"<<json(ps.tp_result)<<",\"target_entropy_J_per_K\":"<<ps.target_entropy_J_per_K<<",\"entropy_residual_J_per_K\":"<<ps.entropy_residual_J_per_K<<",\"entropy_scale_J_per_K\":"<<ps.entropy_scale_J_per_K<<",\"temperature_bracket_K\":["<<ps.temperature_bracket_K[0]<<','<<ps.temperature_bracket_K[1]<<"],\"iterations\":"<<ps.iterations<<",\"warnings\":[";for(size_t k=0;k<ps.warnings.size();++k){if(k)o<<',';o<<q(ps.warnings[k]);}o<<"]}";} else if(p.uv_result)o<<",\"status\":\"ok\",\"result\":"<<json(*p.uv_result);else if(p.output)o<<",\"status\":\"ok\",\"result\":"<<p.output->text;else o<<",\"status\":"<<q(p.skipped?"skipped":"error")<<",\"error\":"<<q(p.error);if(!p.nozzle_sections.empty())o<<",\"nozzle\":"<<dos_nozzle_json(p.nozzle_sections,p.freeze_temperature_info);if(!p.nozzle_condition_requests.empty()) {o<<",\"nozzle_condition_results\":[";for(size_t k=0;k<p.nozzle_condition_requests.size();++k){if(k)o<<',';o<<"{\"index\":"<<k<<",\"kind\":"<<q(p.nozzle_condition_requests[k]?"pressure":"KP");if(p.nozzle_condition_requests[k])o<<",\"pressure_MPa\":"<<*p.nozzle_condition_requests[k];if(k<p.nozzle_sections.size())o<<",\"status\":\"ok\",\"section_index\":"<<k;else if(k==p.nozzle_sections.size() && !p.error.empty())o<<",\"status\":\"error\",\"error\":"<<q(p.error);else o<<",\"status\":\"unattempted\"";o<<'}';}o<<']';}if(p.nozzle_throat_trace_condition)o<<",\"nozzle_throat_trace\":"<<throat_trace_json(p);if(p.nozzle_local_ps_failure)o<<",\"nozzle_local_ps_failure\":"<<local_ps_failure_json(p.nozzle_local_ps_failure);if(p.empirical_mx_inverse_trace)o<<",\"empirical_mx_inverse\":"<<empirical_inverse_trace_json(p);if(p.shock_pressure_trace)o<<",\"shock_pressure_trace\":"<<shock_pressure_trace_json(*p.shock_pressure_trace);if(p.shock_velocity_result)o<<",\"shock_velocity\":"<<dos_shock_velocity_json(*p.shock_velocity_result);if(p.shock_segment_search)o<<",\"shock_segment_search\":"<<dos_shock_segments_json(*p.shock_segment_search);o<<'}';}o<<"]}"; return o.str();
+    } if(!r.job.components.empty()) {const auto d=initial_density(r.job,p.composition_index);o<<",\"initial_mixture_density\":";if(d.value)o<<*d.value;else o<<"null";o<<",\"initial_mixture_density_status\":"<<q(d.status);
+        if (d.formula_component_density) o << ",\"formula_component_density\":" << *d.formula_component_density;
+    } o<<",\"candidates\":["; for(size_t j=0;j<p.candidates.size();++j){if(j)o<<',';o<<q(p.candidates[j]);} o<<']'; if(p.input_elements) {o<<",\"element_moles\":{";bool first=true;for(size_t k=0;k<element_count;++k)if((*p.input_elements)[k]!=0){if(!first)o<<',';first=false;o<<q(std::string(element_symbols[k]))<<':'<<(*p.input_elements)[k];}o<<'}'; if(p.oxidizer_fuel_ratio) o<<",\"oxidizer_fuel_mass_ratio\":"<<*p.oxidizer_fuel_ratio;} if(!p.error.empty() && p.output && !p.nozzle_condition_requests.empty() && !p.nozzle_sections.empty())o<<",\"status\":\"partial\",\"error\":"<<q(p.error)<<",\"chamber\":"<<p.output->text;else if(p.empirical_mx_result)o<<",\"status\":\"partial\",\"result\":"<<empirical_mx_json(*p.empirical_mx_result,r.job.mixtures.at(0).id);else if(p.shock_result)o<<",\"status\":\"ok\",\"result\":"<<dos_shock_json(*p.shock_result);else if(p.vs_result)o<<",\"status\":\"ok\",\"result\":"<<json(*p.vs_result);else if(p.ps_result) {const auto& ps=*p.ps_result;o<<",\"status\":\"ok\",\"result\":{\"tp_result\":"<<json(ps.tp_result)<<",\"target_entropy_J_per_K\":"<<ps.target_entropy_J_per_K<<",\"entropy_residual_J_per_K\":"<<ps.entropy_residual_J_per_K<<",\"entropy_scale_J_per_K\":"<<ps.entropy_scale_J_per_K<<",\"temperature_bracket_K\":["<<ps.temperature_bracket_K[0]<<','<<ps.temperature_bracket_K[1]<<"],\"iterations\":"<<ps.iterations<<",\"warnings\":[";for(size_t k=0;k<ps.warnings.size();++k){if(k)o<<',';o<<q(ps.warnings[k]);}o<<"]}";} else if(p.uv_result)o<<",\"status\":\"ok\",\"result\":"<<json(*p.uv_result);else if(p.output)o<<",\"status\":\"ok\",\"result\":"<<p.output->text;else o<<",\"status\":"<<q(p.skipped?"skipped":"error")<<",\"error\":"<<q(p.error);if(!p.nozzle_sections.empty())o<<",\"nozzle\":"<<dos_nozzle_json(p.nozzle_sections,p.freeze_temperature_info);if(!p.nozzle_condition_requests.empty()) {o<<",\"nozzle_condition_results\":[";for(size_t k=0;k<p.nozzle_condition_requests.size();++k){if(k)o<<',';o<<"{\"index\":"<<k<<",\"kind\":"<<q(p.nozzle_condition_requests[k]?"pressure":"KP");if(p.nozzle_condition_requests[k])o<<",\"pressure_MPa\":"<<*p.nozzle_condition_requests[k];if(k<p.nozzle_sections.size())o<<",\"status\":\"ok\",\"section_index\":"<<k;else if(k==p.nozzle_sections.size() && !p.error.empty())o<<",\"status\":\"error\",\"error\":"<<q(p.error);else o<<",\"status\":\"unattempted\"";o<<'}';}o<<']';}if(p.nozzle_throat_trace_condition)o<<",\"nozzle_throat_trace\":"<<throat_trace_json(p);if(p.nozzle_local_ps_failure)o<<",\"nozzle_local_ps_failure\":"<<local_ps_failure_json(p.nozzle_local_ps_failure);if(p.empirical_mx_inverse_trace)o<<",\"empirical_mx_inverse\":"<<empirical_inverse_trace_json(p);if(p.shock_pressure_trace)o<<",\"shock_pressure_trace\":"<<shock_pressure_trace_json(*p.shock_pressure_trace);if(p.shock_velocity_result)o<<",\"shock_velocity\":"<<dos_shock_velocity_json(*p.shock_velocity_result);if(p.shock_segment_search)o<<",\"shock_segment_search\":"<<dos_shock_segments_json(*p.shock_segment_search);o<<'}';}o<<"]}"; return o.str();
 }
 std::string dos_report(const DosResult& r) {
     std::ostringstream o; o.imbue(std::locale::classic()); o<<std::setprecision(12);
     const auto& provenance=r.thermodynamic_data;
     o<<"ИСХОДНЫЕ ДАННЫЕ\n"<<r.job.source<<"\nБазис: 1 кг\n";
+    if (r.job.mixed_element_moles) {
+        o << "Введённые количества атомов, моль:";
+        bool any_amount = false;
+        for (size_t i = 0; i < element_count; ++i) if ((*r.job.mixed_element_moles)[i] != 0) {
+            o << ' ' << element_symbols[i] << '=' << (*r.job.mixed_element_moles)[i];
+            any_amount = true;
+        }
+        if (!any_amount) o << " 0";
+        o << '\n';
+        if (r.job.mixed_input_mass_kg) o << "Масса смеси до приведения к 1 кг = " << *r.job.mixed_input_mass_kg << " кг\n";
+    }
     write_astra_report(o, r.astra_intervals, r.astra_overlay, r.astra_overlays);
     o
      <<"Термодинамические данные: "<<provenance.kind
@@ -2232,7 +2294,17 @@ std::string dos_report(const DosResult& r) {
     } else {
         for (const auto& name : r.options.candidates) o<<name<<' ';
     }
-    o<<"\n"; if(!r.job.components.empty() && r.job.composition_points.empty()) o<<"Сумма исходных долей: "<<r.job.percentage_sum<<"%\n"; for(const auto& c:r.job.components) {if(!r.job.composition_points.empty())break;o<<c.formula<<": исходно "<<c.original_percent<<"%, нормировано "<<c.normalized_percent<<"%";if(r.job.uv && c.enthalpy_kJ_kg)o<<", заданная внутренняя энергия компонента, кДж/кг = "<<*c.enthalpy_kJ_kg;o<<'\n';}
+    o << '\n';
+    const char* percent_label = r.job.mixed_element_moles ? ", доля от массы всей смеси " : ", нормировано ";
+    const char* sum_label = r.job.mixed_element_moles ? "Сумма процентов в записи компонентов: " : "Сумма исходных долей: ";
+    if (!r.job.components.empty() && r.job.composition_points.empty()) {
+        o << sum_label << r.job.percentage_sum << "%\n";
+        for (const auto& c : r.job.components) {
+            o << c.formula << ": исходно " << c.original_percent << '%' << percent_label << c.normalized_percent << '%';
+            if (r.job.uv && c.enthalpy_kJ_kg) o << ", заданная внутренняя энергия компонента, кДж/кг = " << *c.enthalpy_kJ_kg;
+            o << '\n';
+        }
+    }
     if(r.job.energy_series_override) {
         const auto& m=*r.job.energy_series_override;const bool te=r.job.print_technical_units;const double factor=te?4.184:1.;
         o<<"Введённая серия "<<m.axis<<", "<<(te?"ккал/кг":"кДж/кг")<<": ";
@@ -2265,18 +2337,22 @@ std::string dos_report(const DosResult& r) {
         if(!r.job.composition_points.empty()) {
             const auto& cp=r.job.composition_points[p.composition_index];
             o<<"Переменные состава: ";for(size_t k=0;k<cp.variables.size();++k)if(cp.variables[k])o<<"N"<<k<<" = "<<*cp.variables[k]<<" ";
-            o<<"\nСумма исходных долей: ";if(cp.percentage_sum_available)o<<cp.percentage_sum<<"%";else o<<"недоступно";o<<'\n';
-            for(const auto& c:cp.components){o<<c.formula<<": исходно "<<c.original_percent<<"%";if(cp.elements)o<<", нормировано "<<c.normalized_percent<<"%";o<<'\n';}
+            o<<'\n'<<sum_label;if(cp.percentage_sum_available)o<<cp.percentage_sum<<"%";else o<<"недоступно";o<<'\n';
+            if (cp.mixed_input_mass_kg) o << "Масса смеси до приведения к 1 кг = " << *cp.mixed_input_mass_kg << " кг\n";
+            for(const auto& c:cp.components){o<<c.formula<<": исходно "<<c.original_percent<<"%";if(cp.elements)o<<percent_label<<c.normalized_percent<<"%";o<<'\n';}
             if(cp.elements){o<<"Элементы смеси, моль/кг: ";print_elements(o,*cp.elements);o<<'\n';}
             const auto energy=composition_energy_at_point(r,p,cp);
             if(energy)o<<(r.job.hp?"I":"U")<<", кДж/кг = "<<*energy<<'\n';
-            if(cp.elements && std::abs(cp.percentage_sum-100)>1e-10)o<<"ПРЕДУПРЕЖДЕНИЕ: доли нормированы к 100%.\n";
+            if(cp.elements && !r.job.mixed_element_moles && std::abs(cp.percentage_sum-100)>1e-10)o<<"ПРЕДУПРЕЖДЕНИЕ: доли нормированы к 100%.\n";
         }
         if (p.skipped) { o << "Точка пропущена: " << p.error << '\n'; continue; }
         if(!r.job.components.empty()) {
             const auto d=initial_density(r.job,p.composition_index);
+            if (d.formula_component_density)
+                o << "Плотность по формульным компонентам (Пл в DOS) = " << *d.formula_component_density << '\n';
             o<<"Плотность исходной смеси (единицы входа не подтверждены) = ";
             if(d.value)o<<*d.value;
+            else if(r.job.mixed_element_moles && std::string(d.status)=="incomplete")o<<"недоступно: недостаточно данных о плотности всей смеси";
             else if(std::string(d.status)=="incomplete")o<<"недоступно: плотности заданы не для всех компонентов (в проверенном случае ASTRA выводила 0)";
             else o<<"недоступно: "<<d.status;
             o<<'\n';

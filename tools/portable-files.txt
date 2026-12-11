@@ -20,3 +20,4 @@ docs/user/guide.md
 docs/user/species-catalog.md
 docs/user/user-enthalpies.md
 examples/water.inp
+examples/water-helium.inp

@@ -39,6 +39,7 @@ struct DosCompositionPoint {
     std::optional<ElementVector> elements;
     std::optional<double> energy_kJ_kg;
     std::string error;
+    std::optional<double> mixed_input_mass_kg; // Before rescaling the combined inventory to one kg.
 };
 struct DosEnergySeriesOverride {
     std::string axis;
@@ -91,6 +92,8 @@ struct DosJob {
     std::vector<DosFuelPoint> fuel_points;
     std::optional<std::string> local_astra_catalog_sha256;
     bool installed_astra_overlay{};
+    std::optional<ElementVector> mixed_element_moles; // Raw bracketed quantities in a mixed input.
+    std::optional<double> mixed_input_mass_kg;
 };
 bool supports_astra_thermo_state(const DosJob&);
 bool dos_species_compatible(const ElementVector& species_atoms, const ElementVector& input_elements);
