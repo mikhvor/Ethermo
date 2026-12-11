@@ -67,8 +67,9 @@ bool include_bas_composition(ElementVector& combined, const ElementVector& amoun
     for (double amount : amounts) if (!std::isfinite(amount) || amount < 0) return false;
     const double hydrogen = amounts[*element_index("H")], oxygen = amounts[*element_index("O")];
     const double carbon = amounts[*element_index("C")], nitrogen = amounts[*element_index("N")];
-    const bool water = hydrogen > 0, carbon_dioxide = carbon > 0;
-    const bool air = !water && !carbon_dioxide && (nitrogen > 0 || oxygen > 0);
+    const bool hydrogen_nitrogen = hydrogen > 0 && nitrogen > 0 && carbon == 0;
+    const bool water = hydrogen > 0 && !hydrogen_nitrogen, carbon_dioxide = carbon > 0;
+    const bool air = !hydrogen_nitrogen && !water && !carbon_dioxide && (nitrogen > 0 || oxygen > 0);
     if (water) {
         if (!(oxygen > 0) || carbon > 0 || nitrogen > 0) return false;
         if (std::abs(hydrogen / oxygen - 2.0) > 16 * std::numeric_limits<double>::epsilon()) return false;
@@ -80,10 +81,11 @@ bool include_bas_composition(ElementVector& combined, const ElementVector& amoun
         if (amounts[i] == 0) continue;
         const auto symbol = element_symbols[i];
         const bool compatible = symbol == "He" ||
+            (hydrogen_nitrogen && (symbol == "H" || symbol == "N" || symbol == "O" || symbol == "Ar")) ||
             (water && (symbol == "H" || symbol == "O")) ||
             (carbon_dioxide && (symbol == "C" || symbol == "O" || symbol == "N" || symbol == "Ar")) ||
             (air && (symbol == "N" || symbol == "O" || symbol == "Ar")) ||
-            (!water && !carbon_dioxide && !air && (symbol == "Ne" || symbol == "Ar" || symbol == "Kr" || symbol == "Xe"));
+            (!hydrogen_nitrogen && !water && !carbon_dioxide && !air && (symbol == "Ne" || symbol == "Ar" || symbol == "Kr" || symbol == "Xe"));
         if (!compatible) return false;
         present = true;
         combined[i] = (std::max)(combined[i], amounts[i]);
@@ -167,14 +169,14 @@ void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
             if (!catalog_exists(bas_path)) return;
             ElementVector inventory{};
             if (!bas_compositions(job, inventory)) {
-                job.warnings.push_back("Для этого набора составов используется встроенная база NASA. Локальная ASTRA.BAS поддерживает благородные газы, водяной пар с He, а также смеси азота, кислорода и CO2 с He/Ar. Для углерода требуется не менее двух атомов O на атом C; совместные составы с H и C/N пока не поддерживаются.");
+                job.warnings.push_back("Для этого набора составов используется встроенная база NASA. Локальная ASTRA.BAS поддерживает благородные газы, водяной пар с He, смеси H/N/O и смеси азота, кислорода и CO2 с He/Ar. Для углерода требуется не менее двух атомов O на атом C; совместные составы с H и C пока не поддерживаются.");
                 return;
             }
             bytes = read_catalog(bas_path);
             rows = bas_rows(bytes, job);
             validate_astra_user_species(rows);
             if (inventory[*element_index("H")] > 0)
-                job.warnings.push_back("Для водяного пара учтены девять нейтральных газов. Конденсированные вещества из ASTRA.BAS не читались.");
+                job.warnings.push_back("Для водородсодержащих смесей выбираются совместимые нейтральные газы из поддерживаемого набора. Конденсированные вещества из ASTRA.BAS не читались.");
             if (inventory[*element_index("C")] > 0)
                 job.warnings.push_back("Для углеродсодержащих смесей выбираются совместимые нейтральные газы, включая соединения C/N/O при наличии азота. Конденсированный углерод из ASTRA.BAS не учитывается; расчёт относится к газовой фазе.");
         } else {

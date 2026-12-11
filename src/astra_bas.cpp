@@ -39,6 +39,12 @@ constexpr Gas gases[] = {
     {"NO2",7'08'00'00,1'02'00'00,2}, {"N2O",7'08'00'00,2'01'00'00,2},
     {"N2O3",7'08'00'00,2'03'00'00,2}, {"N2O4",7'08'00'00,2'04'00'00,2},
     {"N2O5",7'08'00'00,2'05'00'00,2},
+    {"NH",7'01'00'00,1'01'00'00,2}, {"NH2",7'01'00'00,1'02'00'00,1},
+    {"NH3",7'01'00'00,1'03'00'00,2}, {"N2H2",7'01'00'00,2'02'00'00,2},
+    {"N2H4",7'01'00'00,2'04'00'00,2}, {"HN3",1'07'00'00,1'03'00'00,1},
+    {"HNO",1'07'08'00,1'01'01'00,1}, {"HNO2",1'07'08'00,1'01'02'00,2},
+    {"HNO3",1'07'08'00,1'01'03'00,2}, {"NH3O",7'01'08'00,1'03'01'00,2},
+    {"N2H2O2",7'01'08'00,2'02'02'00,2},
     {"C",6'00'00'00,1'00'00'00,1}, {"C2",6'00'00'00,2'00'00'00,2},
     {"C3",6'00'00'00,3'00'00'00,2}, {"C4",6'00'00'00,4'00'00'00,1},
     {"C5",6'00'00'00,5'00'00'00,1}, {"CO",6'08'00'00,1'01'00'00,2},
@@ -100,8 +106,8 @@ std::vector<Species> read_catalog(std::string_view bytes, const std::vector<Elem
         }
         if (std::none_of(active.begin(),active.end(),[](bool present){return present;}))
             throw std::runtime_error("ASTRA.BAS: empty input element inventory");
-        if (active[1] && (active[6] || active[7]))
-            throw std::runtime_error("ASTRA.BAS: unsupported input composition with C/N/H together");
+        if (active[1] && active[6])
+            throw std::runtime_error("ASTRA.BAS: unsupported input composition with C/H together");
         active_inventories.push_back(active);
     }
     const auto requested = [&](std::uint32_t code) {

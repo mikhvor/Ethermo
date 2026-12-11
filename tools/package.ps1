@@ -80,6 +80,7 @@ Ethermo $version — Windows x64
    Для примера перетащите examples\water.inp. Он задаёт водяной пар при 1000 и 3000 K.
    В examples\water-helium.inp к двум порциям воды добавлен один моль гелия.
    Пример examples\water-volume.inp задаёт объём пара 1 м³/кг при 1000 и 3000 K.
+   Пример examples\water-nitrogen.inp задаёт смесь 50% водяного пара и 50% азота по массе.
    В examples\air.inp задана смесь 77% N2 и 23% O2 по массе; examples\carbon-dioxide.inp задаёт CO2.
    Пример examples\air-carbon-dioxide.inp объединяет азот, кислород и CO2.
    Чтобы взять данные для пара или благородных газов из своей DOS-версии,

@@ -1,4 +1,4 @@
-"""Installed CLI contracts for artificial neutral C/N/O ASTRA catalogs."""
+"""Installed CLI contracts for artificial neutral C/N/O and H/N/O ASTRA catalogs."""
 import hashlib
 import json
 import math
@@ -25,6 +25,15 @@ GASES = [
     ("CN", 206070000, 1010000, 2), ("CN2", 206070000, 1020000, 1), ("C2N", 206070000, 2010000, 2),
     ("C2N2", 206070000, 2020000, 2), ("NCO", 207060800, 1010100, 1), ("N2C", 207060000, 2010000, 2),
     ("He", 202000000, 1000000, 1), ("Ar", 218000000, 1000000, 1),
+    ("H2O", 201080000, 2010000, 1), ("OH", 208010000, 1010000, 2),
+    ("H2", 201000000, 2000000, 2), ("H", 201000000, 1000000, 1),
+    ("HO2", 201080000, 1020000, 1), ("H2O2", 201080000, 2020000, 2),
+    ("NH", 207010000, 1010000, 2), ("NH2", 207010000, 1020000, 1),
+    ("NH3", 207010000, 1030000, 2), ("N2H2", 207010000, 2020000, 2),
+    ("N2H4", 207010000, 2040000, 2), ("HN3", 201070000, 1030000, 1),
+    ("HNO", 201070800, 1010100, 1), ("HNO2", 201070800, 1010200, 2),
+    ("HNO3", 201070800, 1010300, 2), ("NH3O", 207010800, 1030100, 2),
+    ("N2H2O2", 207010800, 2020200, 2),
 ]
 ATOMS = {name: {s: int(n or 1) for s, n in re.findall(r"([A-Z][a-z]?)(\d*)", name)}
          for name, *_ in GASES}
@@ -34,12 +43,17 @@ AIR = {name for name, *_ in GASES if set(ATOMS[name]) <= {"N", "O"}}
 CARBON = {name for name, *_ in GASES if set(ATOMS[name]) <= {"C", "O"}}
 JOINT = {name for name, *_ in GASES if set(ATOMS[name]) <= {"C", "N", "O"}}
 CARBON_NITROGEN = {"CN", "CN2", "C2N", "C2N2", "NCO", "N2C"}
+STEAM = {name for name, *_ in GASES if set(ATOMS[name]) <= {"H", "O"}}
+HYDROGEN_NITROGEN = {name for name, *_ in GASES if set(ATOMS[name]) <= {"H", "N"}}
+HNO = {name for name, *_ in GASES if set(ATOMS[name]) <= {"H", "N", "O"}}
 assert len(AIR) == len(CARBON) == 12
 assert sum(count for name, _, _, count in GASES if name in AIR) == 23
 assert sum(count for name, _, _, count in GASES if name in CARBON) == 19
 assert len(JOINT) == 27 and JOINT == AIR | CARBON | CARBON_NITROGEN
 assert sum(count for name, _, _, count in GASES if name in JOINT) == 47
 assert ATOMS["CN2"] == ATOMS["N2C"]
+assert len(STEAM) == 9 and len(HYDROGEN_NITROGEN) == 11 and len(HNO) == 29
+assert sum(count for name, _, _, count in GASES if name in HNO) == 51
 
 
 def offset(index, field):
@@ -119,13 +133,16 @@ def check_install(long_path=False):
                 return None
             return json.loads(proc.stdout)
 
-        unsupported = "<Noion>P=.1,T=3000,(50%N2),(50%H2O);"
+        unsupported = "<Noion>P=.1,T=3000,(50%C1O2),(50%H2O);"
         fallback = invoke(unsupported, expected=0)
         ion_sources = ["<Ion>P=.1,T=3000,(90%N2),(10%He);",
-                       "<Ion>P=.1,T=3000,(90%C1O2),(10%He);"]
+                       "<Ion>P=.1,T=3000,(90%C1O2),(10%He);",
+                       "<Ion>P=.1,T=3000,(50%N2),(50%H2O);"]
         ion_baselines = {job: invoke(job, expected=0) for job in ion_sources}
         manual_source = "<Noion>V=1,T=1000,(100%N2);"
         manual = invoke(manual_source, "--candidates", "N2", expected=0)
+        hno_source = "<Noion>V=1,T=1000,(50%N2),(50%H2O);"
+        hno_manual = invoke(hno_source, "--candidates", "H2O,N2", expected=0)
         data, rows = fixture()
         bas.write_bytes(data)
 
@@ -173,6 +190,19 @@ def check_install(long_path=False):
                 log_q = 3 * math.log(amounts["CO2"]) - math.log(amounts["C3O2"]) - 2 * math.log(amounts["O2"])
                 log_k = gibbs_rt["C3O2"] + 2 * gibbs_rt["O2"] - 3 * gibbs_rt["CO2"]
                 assert abs(log_q - log_k) < 1e-8, (log_q, log_k)
+            if {"NH3", "N2", "H2"} <= expected:
+                # 2 NH3 <=> N2 + 3 H2: delta-n=2 requires the source pressure convention.
+                log_q = (math.log(amounts["N2"]) + 3 * math.log(amounts["H2"]) -
+                         2 * math.log(amounts["NH3"]) +
+                         2 * math.log(state["pressure_Pa"] / (total * 101325)))
+                log_k = 2 * gibbs_rt["NH3"] - gibbs_rt["N2"] - 3 * gibbs_rt["H2"]
+                assert abs(log_q - log_k) < 1e-8, ("NH3", log_q, log_k)
+            if {"HNO", "H2", "NH", "H2O"} <= expected:
+                # HNO + H2 <=> NH + H2O: the H/N/O-specific standard potentials must agree.
+                log_q = (math.log(amounts["NH"]) + math.log(amounts["H2O"]) -
+                         math.log(amounts["HNO"]) - math.log(amounts["H2"]))
+                log_k = gibbs_rt["HNO"] + gibbs_rt["H2"] - gibbs_rt["NH"] - gibbs_rt["H2O"]
+                assert abs(log_q - log_k) < 1e-8, ("HNO", log_q, log_k)
             intervals = point.get("astra_intervals", result["thermodynamic_data"].get("astra_intervals", []))
             assert len(intervals) == sum(len(rows[name]) for name in expected)
             active = {r["species"]: r for r in intervals if r["active"]}
@@ -195,28 +225,47 @@ def check_install(long_path=False):
             ("(70%N2),(20%O2),(5%C1O2),(5%Ar)", JOINT | {"Ar"}),
             ("(40%N2),(40%C1O2),(20%He)", JOINT | {"He"}),
             ("(30%N2),(30%C1O2),(20%He),(20%Ar)", JOINT | {"He", "Ar"}),
+            ("(50%N2),(50%H2O)", HNO),
+            ("(45%N2),(45%H2O),(10%He)", HNO | {"He"}),
+            ("(45%N2),(45%H2O),(10%Ar)", HNO | {"Ar"}),
+            ("(40%N2),(40%H2O),(10%He),(10%Ar)", HNO | {"He", "Ar"}),
+            ("(80%N2),(20%H2)", HYDROGEN_NITROGEN),
+            ("(60%N2),(20%H2),(10%He),(10%Ar)", HYDROGEN_NITROGEN | {"He", "Ar"}),
         ]
+        temperatures = (1000, 1500, 1501, 3000)
         for composition, expected in cases:
             for coordinate in ("P=.1", "V=1"):
-                result = invoke(f"<Noion>{coordinate},T=1000,1500,1501,{composition};")
+                result = invoke(f"<Noion>{coordinate},T=1000,1500,1501,3000,{composition};")
                 check_source(result)
-                assert len(result["points"]) == 3
-                for point, temperature in zip(result["points"], (1000, 1500, 1501)):
+                assert len(result["points"]) == len(temperatures)
+                for point, temperature in zip(result["points"], temperatures):
                     state = check_point(result, point, expected, temperature, 1 if coordinate.startswith("V") else None)
                     if coordinate.startswith("V"):
                         matched = invoke(f"<Noion>P={state['pressure_Pa']/1e6:.17g},T={temperature},{composition};")
                         same_state(state, matched["points"][0]["result"])
         for coordinate in ("P=.1", "V=1"):
-            series = invoke(f"<Noion>{coordinate},T=1000,(N0%N2),(N1%C1O2),N0=100,0,N1=0,100;")
-            check_source(series)
-            assert len(series["points"]) == 2
-            for point, composition, expected in zip(series["points"], ("(100%N2)", "(100%C1O2)"), (NITROGEN, CARBON)):
-                state = check_point(series, point, expected, 1000, 1 if coordinate.startswith("V") else None)
-                scalar = invoke(f"<Noion>{coordinate},T=1000,{composition};")
-                assert point["candidates"] == scalar["points"][0]["candidates"]
-                same_state(state, scalar["points"][0]["result"])
-        # All CN rows exist, but each masked N variant retains only its own compatible gases.
-        # H/N/O and ionized N/C systems remain outside this neutral BAS adapter.
+            for other, products in (("C1O2", CARBON), ("H2O", STEAM)):
+                job = f"<Noion>{coordinate},T=1000,(N0%N2),(N1%{other}),N0=100,0,N1=0,100;"
+                series = invoke(job)
+                check_source(series)
+                assert len(series["points"]) == 2
+                for point, composition, expected in zip(series["points"], ("(100%N2)", f"(100%{other})"), (NITROGEN, products)):
+                    state = check_point(series, point, expected, 1000, 1 if coordinate.startswith("V") else None)
+                    scalar = invoke(f"<Noion>{coordinate},T=1000,{composition};")
+                    assert point["candidates"] == scalar["points"][0]["candidates"]
+                    same_state(state, scalar["points"][0]["result"])
+                if other == "H2O":
+                    # A compatible-with-the-union unknown NH4 must not be read for disjoint H/O and N.
+                    masked_data = bytearray(data)
+                    put_row(masked_data, 210, 207010000, 1040000, (300, 6000, 40, 5, 0, 0, 0, 0, 0, 2000))
+                    bas.write_bytes(masked_data)
+                    masked = invoke(job)
+                    assert masked["points"] == series["points"]
+                    assert masked["thermodynamic_data"]["kind"] == "local_astra_bas_unverified"
+                    if sys.platform == "win32":
+                        assert masked["thermodynamic_data"]["local_astra_catalog_sha256"] == hashlib.sha256(masked_data).hexdigest()
+                    bas.write_bytes(data)
+        # H/C/O and ionized N/C/H systems remain outside this neutral BAS adapter.
         ignored = invoke(unsupported, expected=0)
         assert ignored["points"] == fallback["points"] and ignored["thermodynamic_data"] == fallback["thermodynamic_data"]
         assert any("NASA" in w and "ASTRA.BAS" in w for w in ignored["warnings"])
@@ -225,6 +274,7 @@ def check_install(long_path=False):
             assert ignored_ion["points"] == baseline["points"]
             assert ignored_ion["thermodynamic_data"] == baseline["thermodynamic_data"]
         assert invoke(manual_source, "--candidates", "N2", expected=0) == manual
+        assert invoke(hno_source, "--candidates", "H2O,N2", expected=0) == hno_manual
 
         # C2N's two equally bounded records are alternatives: the first source row wins.
         joint_composition = "(75%N2),(20%O2),(5%C1O2)"
@@ -278,6 +328,20 @@ def check_install(long_path=False):
             bas.write_bytes(damaged)
             for coordinate in ("P=.1", "V=1"):
                 invoke(f"<Noion>{coordinate},T=1000,{joint_composition};", expected=2)
+        missing_hno = bytearray(data)
+        struct.pack_into("<I", missing_hno, offset(rows["HNO"][0][0], 18), 0)
+        unknown_hn = bytearray(data)
+        put_row(unknown_hn, 210, 207010000, 1040000, (300, 6000, 40, 5, 0, 0, 0, 0, 0, 2000))
+        duplicate_nh3 = bytearray(data)
+        put_row(duplicate_nh3, 211, 207010000, 1030000, rows["NH3"][0][1])
+        unordered_nh3 = bytearray(data)
+        struct.pack_into("<f", unordered_nh3, offset(rows["NH3"][1][0], 0), 1501)
+        bad_hno_upper = bytearray(data)
+        struct.pack_into("<f", bad_hno_upper, offset(rows["HNO2"][1][0], 2), math.nan)
+        for damaged in (missing_hno, unknown_hn, duplicate_nh3, unordered_nh3, bad_hno_upper):
+            bas.write_bytes(damaged)
+            for coordinate in ("P=.1", "V=1"):
+                invoke(f"<Noion>{coordinate},T=1000,(50%N2),(50%H2O);", expected=2)
         bas.write_bytes(b"not a catalog")
         assert invoke(unsupported, expected=0)["points"] == fallback["points"]
         for job, baseline in ion_baselines.items():
@@ -306,10 +370,27 @@ def check_install(long_path=False):
         text.write_text("N2,broken;\nEND", encoding="ascii")
         assert invoke(explicit_source) == explicit
         assert invoke(manual_source, "--candidates", "N2", expected=0) == manual
+        # H/N/O obeys the same precedence even when the binary has been corrupted.
+        hno_row = "H2O,300,6000,60,8,0,0,0,0,0,8000;"
+        text.write_text(hno_row + "\nEND", encoding="ascii")
+        hno_txt = invoke(hno_source)
+        assert hno_txt["thermodynamic_data"]["kind"] == "mixed_pinned_nasa_astra_unverified"
+        assert hno_txt["thermodynamic_data"]["local_astra_catalog_source"] == "data/astra-incomp.txt"
+        if sys.platform == "win32":
+            assert hno_txt["thermodynamic_data"]["local_astra_catalog_sha256"] == hashlib.sha256(text.read_bytes()).hexdigest()
+        hno_incomp = invoke(hno_source.replace("<Noion>", "<Noion<Incomp>") + hno_row + "END")
+        same_state(hno_txt["points"][0]["result"], hno_incomp["points"][0]["result"])
+        hno_inbibl_source = hno_source.replace("<Noion>", "<Noion<Inbibl>") + hno_row + row + "ENDEND"
+        hno_inbibl = invoke(hno_inbibl_source)
+        assert set(hno_inbibl["points"][0]["candidates"]) == {"H2O", "N2"}
+        assert "local_astra_catalog_source" not in hno_inbibl["thermodynamic_data"]
+        text.write_text("H2O,broken;\nEND", encoding="ascii")
+        assert invoke(hno_inbibl_source) == hno_inbibl
+        assert invoke(hno_source, "--candidates", "H2O,N2", expected=0) == hno_manual
 
 
 if sys.platform.startswith(("win", "linux")):
     check_install()
     if sys.platform == "win32":
         check_install(long_path=True)
-print("ASTRA C/N/O installed catalogs: PASS")
+print("ASTRA C/N/O and H/N/O installed catalogs: PASS")
