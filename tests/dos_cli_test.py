@@ -223,6 +223,36 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         return '\r\n'.join(lines)
 
     result_tail = '                  Характеристики равновесия - техн\r\n      P=2.03944  T=3999  I=5674.83'
+    # Original ASTRA echoed the header note above the frame border and read
+    # the He data below it. Only one point was calculated in both modes.
+    for mode, marker in (('Inbibl', 'ENDEND'), ('Incomp', 'END')):
+        directive = f'<Noion<{mode}<PrSI<PrM>'
+        conditions = 'P=.1,T=1000,[He]=1;'
+        row = 'He,300,2000,40,5,0,0,0,0,0,0;'
+        control = parsed(job('\n'.join((directive, conditions, row, marker))), 3)
+        for note in (' комментарий;', '  проба, серия 2;', ' замер P=0.1', ' sample, series 2;'):
+            source = '\r\n'.join((directive, conditions+note, row, marker))
+            echo = catalog_echo(directive, conditions+note, [row], marker, result_tail)
+            for codec in ('cp866', 'utf8'):
+                path.write_bytes(source.encode(codec))
+                raw = parsed(invoke(path), 3)
+                path.write_bytes(echo.encode(codec))
+                report = parsed(invoke(path, '--dos-report-input'), 3)
+                assert parsed(invoke(path), 3) == report
+                for actual in (raw, report):
+                    assert actual['points'] == control['points']
+                    assert actual['thermodynamic_data'] == control['thermodynamic_data']
+                    assert conditions+note in actual['input']['source_text']
+                    assert sum('Комментарий после строки условий' in w for w in actual['warnings']) == 1
+                assert parsed(job(report['input']['source_text']), 3)['points'] == control['points']
+        for invalid in (
+            catalog_echo(directive, conditions+' комментарий;', [], marker, result_tail),
+            catalog_echo(directive, conditions, ['комментарий;', row], marker, result_tail),
+            catalog_echo(directive, conditions+' комментарий;\nещё одна строка', [row], marker, result_tail),
+            catalog_echo(directive, conditions+' He,300,ошибка;', [row], marker, result_tail),
+        ):
+            rejected = job(invalid, '--dos-report-input')
+            assert rejected.returncode == 2 and not rejected.stdout
     for mode, conditions, rows, end_marker in (
         ('Inbibl','P=.2,.1,T=4001,3999,4000,[Be]=1;', [be_low,be_high], 'ENDEND'),
         ('Incomp','P=.101325,T=3998,3999,4000,4001,[Ar]=1;', ['Ar3,3999,4000,300,5,0,0,0,0,0,0;'], 'END'),

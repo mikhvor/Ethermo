@@ -10,11 +10,14 @@
 
 namespace ethermo {
 namespace {
-std::string trim(std::string_view x) {
+std::string_view trimmed(std::string_view x) {
     const auto space=[](char c){return c==' '||c=='\t'||c=='\r'||c=='\n';};
     while(!x.empty()&&space(x.front()))x.remove_prefix(1);
     while(!x.empty()&&space(x.back()))x.remove_suffix(1);
-    return std::string(x);
+    return x;
+}
+std::string trim(std::string_view x) {
+    return std::string(trimmed(x));
 }
 std::string upper(std::string x) {for(char& c:x)if(c>='a'&&c<='z')c=char(c-'a'+'A');return x;}
 double number(const std::string& s) {
@@ -157,6 +160,44 @@ std::optional<AstraRecordTerminator> read_astra_terminator(std::string_view toke
     if (word == "ENDEND") return AstraRecordTerminator::endend;
     if (word == "END" && allowed == AstraRecordTerminator::end) return AstraRecordTerminator::end;
     return std::nullopt;
+}
+bool is_astra_catalog_header_comment(std::string_view tail) {
+    if (!tail.empty() && tail.back() == '\r') tail.remove_suffix(1);
+    if (std::any_of(tail.begin(),tail.end(),[](unsigned char c){ return c < ' ' && c != '\t'; })) return false;
+    const auto is_data = [](std::string_view field) {
+        if (field.front() == '<' || field.front() == '[' ||
+            (field.front() == '(' && field.find('%') != field.npos)) return true;
+        const auto sep = field.find_first_of(",=");
+        const auto name = trimmed(field.substr(0,sep));
+        if (name.empty() || name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789") != name.npos)
+            return false;
+        if (sep != field.npos) {
+            if (field[sep] == '=') return true;
+            auto value = trimmed(field.substr(sep+1,field.find(',',sep+1)-sep-1));
+            if (!value.empty() && value.front() == '+') value.remove_prefix(1);
+            if (!value.empty()) {
+                double ignored{};
+                const auto parsed = std::from_chars(value.data(),value.data()+value.size(),ignored);
+                if (parsed.ptr == value.data()+value.size()) return true;
+            }
+        } else if (read_astra_terminator(name,AstraRecordTerminator::end)) return true;
+        // A valid bare formula can continue on the next line, even before its first comma.
+        if (name.size() > 32) return false;
+        try { (void)astra_formula_atoms(std::string(name)); return true; }
+        catch (const std::runtime_error&) { return false; }
+    };
+    bool has_text = false;
+    while (!tail.empty()) {
+        const auto semi = tail.find(';');
+        const auto field = trimmed(tail.substr(0,semi));
+        if (!field.empty()) {
+            if (is_data(field)) return false;
+            has_text = true;
+        }
+        if (semi == tail.npos) break;
+        tail.remove_prefix(semi+1);
+    }
+    return has_text;
 }
 std::size_t astra_job_catalog_extent(std::string_view records, AstraRecordTerminator allowed) {
     std::size_t start = 0;

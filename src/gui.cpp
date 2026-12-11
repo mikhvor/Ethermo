@@ -762,7 +762,7 @@ void create_astra_pages(HWND window) {
     btn(false,state_cancel_id,L"Отмена",BS_PUSHBUTTON,850,315,90);EnableWindow(GetDlgItem(window,state_cancel_id),FALSE);
     add(false,L"STATIC",L"Введите формулу или DOS-задание.",state_status_id,0,15,348,925,21);
     add(false,L"EDIT",L"",state_report_id,WS_TABSTOP|ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL|ES_AUTOHSCROLL|WS_VSCROLL|WS_HSCROLL,15,375,925,280,true);
-    switch_page(window,0);
+    show_state_page(window);
 }
 
 LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {

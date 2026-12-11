@@ -13,6 +13,33 @@ namespace {
 void check(bool v,const char* why){if(!v)throw std::runtime_error(why);}
 void rejects(const std::function<void()>& f,const std::string& reason){try{f();}catch(const std::exception& e){if(std::string(e.what()).find(reason)!=std::string::npos)return;throw;}throw std::runtime_error("expected rejection: "+reason);}
 bool close(double a,double b){return std::abs(a-b)<=1e-10*std::max(1.,std::abs(b));}
+void check_catalog_header_comments() {
+    const std::string row = "He,300,2000,40,5,0,0,0,0,0,0;";
+    for (bool overlay : {false,true}) {
+        const std::string head = overlay ? "<Noion<Incomp>P=.1,T=1000,[He]=1;" : "<Noion<Inbibl>P=.1,T=1000,[He]=1;";
+        const std::string marker = overlay ? "END" : "ENDEND";
+        const auto table = "\r\n"+row+"\r\n"+marker;
+        const auto control = parse_dos(head+table);
+        for (const auto& comment : {" комментарий;", " проба, серия 2;", " замер P=0.1",
+                                    " sample, series 2;", " reading P=0.1", " примечание; конец;",
+                                    " # проба", " (серия 2)", "10:30", "OK", "endurance"}) {
+            const auto source = head+comment+table;
+            const auto annotated = parse_dos(source+"\r\nвторое задание");
+            check(annotated.source == source && annotated.warnings.size() == control.warnings.size()+2,
+                  "header annotation and ignored text after the marker must be reported independently");
+            check(annotated.astra_user_species->size() == 1 && annotated.astra_overlay_database == overlay &&
+                  annotated.astra_user_species->front().intervals.front().coefficients ==
+                  control.astra_user_species->front().intervals.front().coefficients, "wrong annotated catalog");
+        }
+        const auto split = parse_dos(head+"He\n"+row.substr(2)+"\n"+marker);
+        check(split.warnings == control.warnings && split.astra_user_species->front().name == "He",
+              "compact formula continuing on the next line must remain data");
+        for (const auto& damaged : {"He,300,ошибка;", "He,x;", "unknown,300,xx;", "P=.2,T=1500;", "He;", "END;"})
+            rejects([&]{parse_dos(head+damaged+table);},"Inbibl");
+        rejects([&]{parse_dos(head+" помета\r\n"+marker);},"count");
+        rejects([&]{parse_dos(head+"\r\nпомета;"+table);},"fields");
+    }
+}
 void check_series_api() {
     const std::string records = "He,300,1200,40,5,0,0,0,0,0,0;";
     for (bool overlay : {false, true}) {
@@ -57,6 +84,7 @@ void check_series_api() {
 }
 }
 int main(){try{
+ check_catalog_header_comments();
  check_series_api();
  const auto original_validator=&validate_astra_overlay;
  const auto original_resolver=&resolve_astra_overlay_species;

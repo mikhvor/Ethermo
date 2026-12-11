@@ -1082,14 +1082,19 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax) {
     auto job=Parser(head,syntax).parse();
     if(!supports_astra_thermo_state(job))
         throw std::runtime_error("Inbibl/Incomp: only neutral P,T states without DEL/FIX are supported");
-    const auto records = std::string_view(text).substr(semi+1);
+    auto records = std::string_view(text).substr(semi+1);
+    const auto line_end = records.find_first_of("\r\n");
+    if (line_end != records.npos && is_astra_catalog_header_comment(records.substr(0,line_end))) {
+        records.remove_prefix(line_end);
+        job.warnings.push_back("Комментарий после строки условий пропущен.");
+    }
     const auto extent = astra_job_catalog_extent(records,*header.terminator);
-    auto block = parse_astra_thermo_block(text.substr(semi+1,extent),*header.terminator);
+    auto block = parse_astra_thermo_block(std::string(records.substr(0,extent)),*header.terminator);
     const bool overlay = block.terminator == AstraRecordTerminator::end;
     auto& data = block.species;
     if (job.values.empty() && job.composition_points.empty()) (void)select_astra_records(data, job.temperature_K, overlay, {}, &job.elements);
     else if (overlay) validate_astra_overlay(data);
-    job.source=text.substr(0,semi+1+extent);
+    job.source=text.substr(0,text.size()-records.size()+extent);
     job.astra_user_species=std::make_shared<const std::vector<Species>>(std::move(data));job.astra_user_database=!overlay;job.astra_overlay_database=overlay;
     if(extent < records.size()) job.warnings.push_back("Строки после конца каталога пропущены.");
     if(overlay)job.warnings.push_back("Incomp: пользовательские термоданные не проверены; замена ограничена указанным интервалом; эквивалентность ASTRA не гарантирована.");

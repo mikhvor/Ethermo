@@ -49,8 +49,13 @@ int wmain(int argc,wchar_t** argv) {
   require(WaitForInputIdle(pi.hProcess,10000)==0,"GUI did not initialize");
   WindowSearch s{pi.dwProcessId,nullptr}; EnumWindows(enumerate,reinterpret_cast<LPARAM>(&s)); win=s.window; require(win!=nullptr,"GUI window not found");
   std::cerr << "GUI E2E: fuel input\n";
-  // The new pages start with explicit inputs and expose DOS-style reports.
   HWND tabs=GetDlgItem(win,2000); require(tabs!=nullptr,"GUI tabs missing");
+  require(TabCtrl_GetCurSel(tabs)==1 && IsWindowVisible(GetDlgItem(win,2203)) &&
+          IsDlgButtonChecked(win,2201)==BST_CHECKED && read_control(win,2203)==L"H2O" &&
+          read_control(win,2205)==L"0.1" && read_control(win,2206)==L"3000" &&
+          read_control(win,2209).empty(),"startup must show the automatic water example");
+  SendMessageW(tabs,WM_KEYDOWN,VK_LEFT,0);
+  require(TabCtrl_GetCurSel(tabs)==0 && IsWindowVisible(GetDlgItem(win,2111)),"fuel page did not activate");
   require(!IsWindowEnabled(GetDlgItem(win,2112)),"empty fuel result can be saved");
   grid_screenshot(win,L"astra-fuel-empty.bmp");
   SendMessageW(GetDlgItem(win,2111),BM_CLICK,0,0);

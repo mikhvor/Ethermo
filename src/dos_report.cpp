@@ -130,12 +130,19 @@ std::string extract_dos_report_input(const std::string& decoded) {
 
     std::size_t records_start = end+1;
     if (header != title) {
-        const auto border = report.find_first_not_of(" \t\r\n",records_start);
-        const auto border_end = report.find('\n',border);
-        if (!report_top_border(header,title) || border_end == report.npos)
+        const auto row_end = report.find('\n',records_start);
+        if (!report_top_border(header,title) || row_end == report.npos)
             throw std::runtime_error("Inbibl/Incomp: incomplete ASTRA report input frame");
-        if (report.find('\n',end) >= border || !report_bottom_border(trim_report_line(report.substr(border,border_end-border))))
+        const auto border = report.find_first_not_of(" \t\r\n",row_end+1);
+        const auto border_end = report.find('\n',border);
+        if (border_end == report.npos)
+            throw std::runtime_error("Inbibl/Incomp: incomplete ASTRA report input frame");
+        const auto tail = report.substr(records_start,row_end-records_start);
+        const auto last = tail.find_last_not_of(" \t\r");
+        if (!report_bottom_border(trim_report_line(report.substr(border,border_end-border))) ||
+            (last != tail.npos && !is_astra_catalog_header_comment(tail)))
             throw std::runtime_error("Inbibl/Incomp: unexpected data after main semicolon inside ASTRA report frame or missing bottom border");
+        if (last != tail.npos) input.append(tail.substr(0,last+1));
         records_start = border_end+1;
         input.push_back('\n');
     }
