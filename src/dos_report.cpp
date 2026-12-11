@@ -101,13 +101,50 @@ std::string extract_dos_report_input(const std::string& decoded) {
         if (next==std::string::npos) break;
         hit=decoded.find(title,next+1);
     }
-    const auto end=decoded.find(';',line_end+1);
-    if(end==std::string::npos) throw std::runtime_error("ASTRA report input block has no terminating semicolon");
+    const auto header = trim_report_line(report.substr(first,line_end-first));
+    auto end=decoded.find(';',line_end+1);
+    std::size_t ambiguous_line = 0;
+    if (report_top_border(header,title)) {
+        std::size_t number = 2 + static_cast<std::size_t>(
+            std::count(decoded.begin(),decoded.begin()+line_end,'\n'));
+        for (auto start = line_end+1; start < report.size(); ++number) {
+            const auto next = report.find('\n',start);
+            auto line = report.substr(start,next-start);
+            if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+            if (report_bottom_border(trim_report_line(line))) {
+                // A semicolon in the result tables cannot complete the source.
+                end = report.npos;
+                break;
+            }
+            if (line.find(';') != line.npos) break;
+            // The original frame echoes four spaces and only 75 of the 76
+            // source columns. Count decoded characters, including CP866 text.
+            const auto columns = std::count_if(line.begin(),line.end(),[](unsigned char c) {
+                return (c & 0xc0) != 0x80;
+            });
+            if (!ambiguous_line && columns == 79 && line.substr(0,4) == "    " &&
+                line.find_last_not_of(" \t") == line.size()-1)
+                ambiguous_line = number;
+            if (next == report.npos) break;
+            start = next+1;
+        }
+    }
+    const auto ambiguity = [&] {
+        return "ASTRA report: строка отчёта " + std::to_string(ambiguous_line) +
+            " заполняет последний видимый исходный столбец. Рамка могла скрыть 76-й символ, "
+            "поэтому полноту задания установить нельзя. Откройте исходный файл .INP или .DAT.";
+    };
+    if(end==std::string::npos) {
+        if (ambiguous_line)
+            throw std::runtime_error("ASTRA report input block has no terminating semicolon; "
+                "завершающий ';' мог быть обрезан. " + ambiguity());
+        throw std::runtime_error("ASTRA report input block has no terminating semicolon");
+    }
     if(end-line_end>1024*1024) throw std::runtime_error("Extracted DOS input exceeds 1 MiB");
     auto input = decoded.substr(line_end+1,end-line_end);
     const auto terminator = dos_record_terminator(input);
-    const auto header = trim_report_line(report.substr(first,line_end-first));
     if (!terminator) {
+        if (ambiguous_line) throw std::runtime_error(ambiguity());
         auto echo_end = end + 1;
         const auto row_end = report.find('\n',echo_end);
         if (report_top_border(header,title) && row_end != report.npos) {

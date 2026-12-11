@@ -30,6 +30,33 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     bom = b"\xef\xbb\xbf"
     auto_modes = ((), ("--dos-encoding", "auto"))
     baseline = parsed(job(water_text.rstrip(), "--dos-encoding", "utf8"), 0)
+    # Original ASTRA writes 76 source columns to disk but echoes just 75 in a .RES.
+    # Two distinct inputs (T=300 and T=3000) can have exactly the same printed frame.
+    border = "┌" + "─"*29 + " Исходные данные " + "─"*30 + "┐"
+    bottom = "└" + "─"*76 + "┘"
+    def frame(rows, output=""):
+        return "\r\n".join([border, *("    "+row.ljust(75) for row in rows), bottom, output])
+
+    variant = "<Noion>VAR=Гелий,P=.1,T="
+    clipped = variant.ljust(72)+"300"
+    frame_path = Path(temp)/"frame.res"
+    for encoding in ("cp866", "utf8"):
+        for original_temperature in (300, 3000):
+            report = frame([clipped, ",[He]=1;"], f"      P=0.1          T={original_temperature}")
+            frame_path.write_bytes(report.encode(encoding))
+            for mode in ((), ("--dos-report-input",)):
+                p = invoke(frame_path, *mode)
+                assert p.returncode == 2 and not p.stdout and b".INP" in p.stderr, (p.returncode, p.stderr)
+        # A visible semicolon at column 75 is complete; count Cyrillic as DOS positions.
+        ended = (variant+"300,[He]=1").ljust(74)+";"
+        frame_path.write_bytes(frame([ended], "    "+"X"*75).encode(encoding))
+        assert parsed(invoke(frame_path),0)["points"][0]["result"]["temperature_K"] == 300
+        frame_path.write_bytes(frame([clipped], "result;").encode(encoding))
+        p = invoke(frame_path)
+        assert p.returncode == 2 and not p.stdout and b".INP" in p.stderr
+        short = variant.ljust(71)+"300"
+        frame_path.write_bytes(frame([short, ",[He]=1;"]).encode(encoding))
+        assert parsed(invoke(frame_path),0)["points"][0]["result"]["temperature_K"] == 300
     if os.name == "nt":
         # Create and clean up the fixture with verbatim paths even on systems
         # whose Python installation has the legacy Windows path limit.
