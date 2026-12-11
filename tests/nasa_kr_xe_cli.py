@@ -1,4 +1,5 @@
 """Exercise the neutral and single-ion Kr/Xe NASA models through the public CLI."""
+import hashlib
 import json
 import math
 import shutil
@@ -201,6 +202,10 @@ def check_local_catalog():
         assert loaded["input"]["source_text"] == xe_job and loaded["status"] == "partial"
         assert any("data/astra-incomp.txt" in w for w in loaded["warnings"])
         assert loaded["thermodynamic_data"]["kind"] == "mixed_pinned_nasa_astra_unverified"
+        if sys.platform == "win32":
+            digest = hashlib.sha256(local.read_bytes()).hexdigest()
+            assert loaded["thermodynamic_data"]["local_astra_catalog_sha256"] == digest
+            assert "local_astra_catalog_sha256" not in supplied["thermodynamic_data"]
         point = loaded["points"][0]
         assert point["status"] == "ok" and set(point["candidates"]) == {"Xe", "Xe2"}
         assert not missing_dimer(point) and point["result"] == supplied["points"][0]["result"]

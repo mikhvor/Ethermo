@@ -1420,11 +1420,35 @@ int main() {
         const auto range_json=parse(dos_json(mixed_result));
         const auto& json_candidates=range_json.object.at("points").array[2].object.at("candidates").array;
         check(std::any_of(json_candidates.begin(),json_candidates.end(),[](const auto& v){return v.text=="C(gr)";}), "per-point JSON candidates");
-        std::string expected_candidates="Выбранные вещества и фазы: ";
+        std::string expected_candidates="Кандидаты для расчёта — ";
         for(const auto& name:mixed_result.points[2].candidates) expected_candidates+=name+" ";
         const auto mixed_range_report=dos_report(mixed_result);
         const auto third_point=mixed_range_report.find("Точка 3");
         check(third_point!=std::string::npos && mixed_range_report.find(expected_candidates,third_point)!=std::string::npos, "per-point text candidates");
+
+        const std::string steam = "P=.1,T=1000,3000,(100%H2O);";
+        const std::string label = "Кандидаты для расчёта — ";
+        for (const std::string mode : {"PrM", "PrR", "PrP", "PrC"}) {
+            const auto report = dos_report(execute_dos(parse_dos("<Noion<"+mode+">"+steam), {}, data));
+            const auto start = report.find(label);
+            check(start != std::string::npos && report.find(label,start+label.size()) == std::string::npos,
+                  "common candidate list duplicated or missing");
+            check(report.find("Показано 3 из 9") != std::string::npos && report.find("Показано 8 из 9") != std::string::npos &&
+                  report.find("моль/кг включительно") != std::string::npos && report.find("\nO3 [газ") == std::string::npos,
+                  "water report did not explain its displayed composition");
+            const auto full = dos_report(execute_dos(parse_dos("<Noion<PrFull<"+mode+">"+steam), {}, data));
+            check(full.find("Показано 9 из 9") != std::string::npos && full.find("\nO3 [газ") != std::string::npos,
+                  "full report lost trace species");
+        }
+        const auto changing = dos_report(execute_dos(parse_dos(
+            "<Noion>P=.1,T=300,(N0%He),(N1%Ar),N0=0,100,0,N1=0,0,100;"), {}, data));
+        const auto helium_point = changing.find("Точка 2");
+        const auto argon_point = changing.find("Точка 3");
+        check(helium_point != std::string::npos && argon_point != std::string::npos &&
+              changing.find(label+"список отсутствует") < helium_point &&
+              changing.find(label+"He ",helium_point) < argon_point &&
+              changing.find(label+"Ar ",argon_point) != std::string::npos,
+              "candidate lists do not follow the composition after an invalid first point");
 
         // Mass-normalisation reference calculated independently from atomic weights
         // 1.00794 and 15.9994 g/mol, for one kilogram of H2O elements.

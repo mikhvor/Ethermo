@@ -418,8 +418,9 @@ void update_state_mode(HWND window) {
     const bool dos=IsDlgButtonChecked(window,state_dos_radio_id)==BST_CHECKED;
     for(int id:{state_formula_id,state_pair_id,state_pressure_id,state_value_id,state_ions_id}) EnableWindow(GetDlgItem(window,id),!dos);
     for(int id:{state_job_id,state_encoding_id,state_load_id,state_import_report_id,state_shock_auto_id}) EnableWindow(GetDlgItem(window,id),dos);
-    const bool auto_ws=dos && IsDlgButtonChecked(window,state_shock_auto_id)==BST_CHECKED;
-    for(int id:{state_min_id,state_max_id}) EnableWindow(GetDlgItem(window,id),!auto_ws);
+    const bool manual_range = dos ? IsDlgButtonChecked(window,state_shock_auto_id)!=BST_CHECKED
+                                  : SendDlgItemMessageW(window,state_pair_id,CB_GETCURSEL,0,0)!=0;
+    for(int id:{state_min_id,state_max_id}) EnableWindow(GetDlgItem(window,id),manual_range);
 }
 std::vector<std::string> candidates(HWND window,int id) {
     const auto list=utf8(control_text(window,id)); std::vector<std::string> result;
@@ -501,8 +502,9 @@ void calculate_state(HWND window) {
     state_text.clear(); state_json.clear(); render_simple(window,false);
     EnableWindow(GetDlgItem(window,state_save_id),FALSE); SetDlgItemTextW(window,state_status_id,L"Выполняется расчёт…"); UpdateWindow(window);
     try {
+        const bool dos=IsDlgButtonChecked(window,state_dos_radio_id)==BST_CHECKED;
         std::string source;
-        if(IsDlgButtonChecked(window,state_dos_radio_id)==BST_CHECKED) source=utf8(control_text(window,state_job_id));
+        if(dos) source=utf8(control_text(window,state_job_id));
         else {
             const auto formula=trim(utf8(control_text(window,state_formula_id)));
             ethermo::formula_atoms(formula);
@@ -512,17 +514,18 @@ void calculate_state(HWND window) {
             s<<(pair==1?"I=":pair==3?"U=":(pair==4||pair==5)?"S=":"T=")<<value<<",(100%"<<formula<<");";
             source=s.str();
         }
+        auto job=ethermo::parse_dos(source,dos ? ethermo::DosFormulaSyntax::astra : ethermo::DosFormulaSyntax::conventional);
+        const bool direct_pt = !job.hp && !job.tv && !job.uv && !job.ps && !job.vs &&
+                               !job.shock && job.nozzle_conditions_MPa.empty() && !job.nozzle_ratio_kind;
         ethermo::DosOptions opts; opts.candidates=candidates(window,state_candidates_id);
-        const bool auto_range=IsDlgButtonChecked(window,state_dos_radio_id)==BST_CHECKED && IsDlgButtonChecked(window,state_shock_auto_id)==BST_CHECKED;
-        if(!auto_range) {opts.t_min=field_number(window,state_min_id); opts.t_max=field_number(window,state_max_id);
+        const bool auto_range=!direct_pt && dos && IsDlgButtonChecked(window,state_shock_auto_id)==BST_CHECKED;
+        if(!direct_pt && !auto_range) {opts.t_min=field_number(window,state_min_id); opts.t_max=field_number(window,state_max_id);
             if(opts.t_min<=0 || opts.t_min>=opts.t_max) throw std::runtime_error("Неверные границы температуры");}
-        auto job=ethermo::parse_dos(source,IsDlgButtonChecked(window,state_dos_radio_id)==BST_CHECKED ? ethermo::DosFormulaSyntax::astra : ethermo::DosFormulaSyntax::conventional);
         opts.shock_temperature_auto=auto_range && job.shock && bool(job.shock_velocity_m_s);
         opts.uv_temperature_auto=auto_range && job.uv && !job.shock;
         if(auto_range && ((!opts.shock_temperature_auto && !opts.uv_temperature_auto) || !opts.candidates.empty()))
             throw std::runtime_error("Автодиапазон требует задания Shock с WS либо V,U и пустого списка продуктов");
-        if(IsDlgButtonChecked(window,state_dos_radio_id)==BST_CHECKED && loaded_dos_report) job.warnings.push_back("Input extracted from ASTRA report; its previous calculated results were not imported.");
-        const bool dos=IsDlgButtonChecked(window,state_dos_radio_id)==BST_CHECKED;
+        if(dos && loaded_dos_report) job.warnings.push_back("Input extracted from ASTRA report; its previous calculated results were not imported.");
         const std::string encoding=loaded_dos_encoding;
         auto work=std::make_shared<StateWork>(); work->generation=state_generation;
         if(!SetTimer(window,state_timer_id,50,nullptr)) throw std::runtime_error("Не удалось запустить таймер расчёта");
@@ -719,7 +722,7 @@ void create_astra_pages(HWND window) {
     SendMessageW(pair,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"P, T"));SendMessageW(pair,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"P, I"));SendMessageW(pair,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"V, T"));SendMessageW(pair,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"V, U"));SendMessageW(pair,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"P, S"));SendMessageW(pair,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"V, S"));SendMessageW(pair,CB_SETCURSEL,0,0);
     add(false,L"STATIC",L"P, МПа",state_pressure_label_id,0,15,140,140,21);box(false,state_pressure_id,L"0.1",165,136,220);
     add(false,L"STATIC",L"T, K",state_value_label_id,0,405,140,160,21);box(false,state_value_id,L"3000",570,136,160);
-    txt(false,L"Tmin / Tmax, K",15,170,150);box(false,state_min_id,L"1000",165,166,100);box(false,state_max_id,L"4000",275,166,110);
+    txt(false,L"Tmin / Tmax поиска, K",15,170,150);box(false,state_min_id,L"1000",165,166,100);box(false,state_max_id,L"4000",275,166,110);
     btn(false,state_ions_id,L"Учитывать ионы",BS_AUTOCHECKBOX,405,165,180);
     auto solutions=btn(false,0,L"Растворы недоступны",BS_AUTOCHECKBOX,600,165,220);EnableWindow(solutions,FALSE);
     txt(false,L"Продукты (пусто: авто)",15,200,150);box(false,state_candidates_id,L"",165,196,775);
@@ -862,7 +865,7 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lpar
         if(HIWORD(wparam)==EN_CHANGE && LOWORD(wparam)>=state_formula_id && LOWORD(wparam)<=state_job_id) {
             if(LOWORD(wparam)==state_job_id){loaded_dos_encoding="utf8";loaded_dos_report=false;}invalidate_simple(window,false);return 0;
         }
-        if(LOWORD(wparam)==state_pair_id && HIWORD(wparam)==CBN_SELCHANGE) {const auto pair=SendDlgItemMessageW(window,state_pair_id,CB_GETCURSEL,0,0);SetDlgItemTextW(window,state_pressure_label_id,(pair==2||pair==3||pair==5)?L"V, м³/кг":L"P, МПа");SetDlgItemTextW(window,state_value_label_id,pair==1?L"I, кДж/кг":pair==3?L"U, кДж/кг":(pair==4||pair==5)?L"S, кДж/(кг K)":L"T, K");invalidate_simple(window,false);return 0;}
+        if(LOWORD(wparam)==state_pair_id && HIWORD(wparam)==CBN_SELCHANGE) {const auto pair=SendDlgItemMessageW(window,state_pair_id,CB_GETCURSEL,0,0);SetDlgItemTextW(window,state_pressure_label_id,(pair==2||pair==3||pair==5)?L"V, м³/кг":L"P, МПа");SetDlgItemTextW(window,state_value_label_id,pair==1?L"I, кДж/кг":pair==3?L"U, кДж/кг":(pair==4||pair==5)?L"S, кДж/(кг K)":L"T, K");update_state_mode(window);invalidate_simple(window,false);return 0;}
         if(LOWORD(wparam)==state_ions_id && HIWORD(wparam)==BN_CLICKED) {invalidate_simple(window,false);return 0;}
         if(LOWORD(wparam)==state_shock_auto_id && HIWORD(wparam)==BN_CLICKED) {update_state_mode(window);invalidate_simple(window,false);return 0;}
         if((LOWORD(wparam)==state_formula_radio_id || LOWORD(wparam)==state_dos_radio_id) && HIWORD(wparam)==BN_CLICKED) {update_state_mode(window);invalidate_simple(window,false);return 0;}

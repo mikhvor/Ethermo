@@ -147,6 +147,12 @@ void check_file_imports(HDESK desktop, HWND window, const std::filesystem::path&
             he_point.at("candidates").array.size() == 1 && he_point.at("candidates").array.at(0).text == "He",
             "file argument lost the CP866 text or automatic helium result");
 
+    // The following file has a specified temperature. Settings left in the
+    // search controls from a previous job must not prevent that file opening
+    // and calculating normally.
+    set_text(window, 2207, L"");
+    set_text(window, 2208, L"bad");
+    check(window, 2222, true);
     set_text(window, 2209, L"He");
     drop_files(desktop, window, {report_path});
     await_control_contains(window, 2210, L"[O]=1");
@@ -165,10 +171,13 @@ void check_file_imports(HDESK desktop, HWND window, const std::filesystem::path&
         if (warning.text.find("extracted from ASTRA report") != std::string::npos) extracted = true;
     require(water.object.at("input").object.at("encoding").text == "utf8" && water_point.at("status").text == "ok" &&
             water_found && extracted, "BOM report drop failed to extract and recalculate the water job");
+    check(window, 2222, false);
     set_text(window, 2209, L"H2O");
     calculate(window);
     const auto prior_report = read_text(window, 2216);
-    require(!prior_report.empty(), "manual control calculation missing");
+    const auto manual_water = read_report_json(prior_report);
+    require(manual_water.object.at("points").array.at(0).object.at("status").text == "ok",
+            "ordinary DOS P,T with manual products consulted the search bounds");
     for (const std::vector<std::filesystem::path>& paths : {
              std::vector<std::filesystem::path>{report_path.parent_path() / L"missing-file"},
              std::vector<std::filesystem::path>{report_path, report_path}}) {
@@ -179,6 +188,27 @@ void check_file_imports(HDESK desktop, HWND window, const std::filesystem::path&
                 read_text(window, 2209) == L"H2O" && read_text(window, 2216) == prior_report,
                 "rejected shell drop lost the input, manual candidates or last calculation");
     }
+    check(window, 2202, false);
+    check(window, 2201, true);
+    require(!IsWindowEnabled(control(window, 2207)) && !IsWindowEnabled(control(window, 2208)),
+            "formula P,T should not ask for search bounds");
+    set_text(window, 2209, L"");
+    calculate(window);
+    const auto formula_water = read_report_json(read_text(window, 2216));
+    const auto& formula_point = formula_water.object.at("points").array.at(0).object;
+    require(formula_point.at("status").text == "ok" && formula_point.at("candidates").array.size() > 1 &&
+            formula_point.at("result").object.at("temperature_K").number == 3000,
+            "formula P,T failed when the unused search bounds were invalid");
+    const HWND pair = control(window, 2204);
+    send(pair, CB_SETCURSEL, 1, 0); // P,I still needs a search interval.
+    send(window, WM_COMMAND, MAKEWPARAM(2204, CBN_SELCHANGE), reinterpret_cast<LPARAM>(pair));
+    require(IsWindowEnabled(control(window, 2207)) && IsWindowEnabled(control(window, 2208)),
+            "changing from formula P,T to P,I did not restore the search controls");
+    calculate(window);
+    require(!IsWindowEnabled(control(window, 2214)) && read_text(window, 2216).find(L"\u0412\u0432\u0435\u0434\u0438\u0442\u0435 \u043a\u043e\u043d\u0435\u0447\u043d\u043e\u0435 \u0447\u0438\u0441\u043b\u043e") != std::wstring::npos,
+            "formula P,I should reject the invalid temperature search interval");
+    set_text(window, 2207, L"1000");
+    set_text(window, 2208, L"4000");
 }
 void check_added_h3(const std::wstring& report, const std::string& kind, unsigned expected_rows) {
     const bool active = kind != "omitted";

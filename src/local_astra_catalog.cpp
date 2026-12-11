@@ -2,6 +2,7 @@
 
 #include "astra_thermo.hpp"
 #include "dos_report.hpp"
+#include "species_catalog.hpp"
 #include <algorithm>
 #include <fstream>
 #include <memory>
@@ -71,6 +72,9 @@ void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
 
         if (job.values.empty() && job.composition_points.empty()) (void)select_astra_records(rows, job.temperature_K, true);
         auto snapshot = std::make_shared<const std::vector<Species>>(std::move(rows));
+#ifdef _WIN32
+        job.local_astra_catalog_sha256 = catalog_sha256(bytes);
+#endif
         job.warnings.push_back("Использованы пользовательские термоданные из data/astra-incomp.txt. Их значения не проверены.");
         job.astra_user_species = std::move(snapshot);
         job.astra_overlay_database = true;

@@ -2074,6 +2074,7 @@ std::string dos_json(const DosResult& r) {
      <<",\"upstream_sha256\":"<<(provenance.upstream_sha256?q(*provenance.upstream_sha256):"null")
      <<",\"standard_pressure_Pa\":"<<provenance.standard_pressure_Pa;
     if(r.job.astra_user_database)o<<",\"source_standard_pressure_Pa\":101325,\"user_data_verified\":false";
+    if (r.job.local_astra_catalog_sha256) o<<",\"local_astra_catalog_sha256\":"<<q(*r.job.local_astra_catalog_sha256);
     write_astra_json(o, r.astra_intervals, r.astra_overlay, r.astra_overlays);
     o<<"},\"input\":{\"encoding\":"<<q(r.encoding)<<",\"source_text\":"<<q(r.job.source)<<",\"element_moles\":";
     if(r.job.composition_points.empty()) {
@@ -2167,8 +2168,10 @@ std::string dos_report(const DosResult& r) {
      <<"\nИонизация: "<<(r.job.ionized?"включена":"отключена")
      <<"\nСтандартное давление модели, Па = "<<provenance.standard_pressure_Pa
      <<"\nРедакция: "<<(provenance.revision?*provenance.revision:"неизвестно")
-     <<"\nSHA-256 исходных данных: "<<(provenance.upstream_sha256?*provenance.upstream_sha256:"неизвестно")
-     <<"\nЭлементы, моль/кг: ";
+     <<(r.job.astra_overlay_database ? "\nSHA-256 исходной базы NASA: " : "\nSHA-256 исходных данных: ")
+     <<(provenance.upstream_sha256?*provenance.upstream_sha256:"неизвестно");
+    if (r.job.local_astra_catalog_sha256) o<<"\nSHA-256 data/astra-incomp.txt: "<<*r.job.local_astra_catalog_sha256;
+    o<<"\nЭлементы, моль/кг: ";
     if(r.no_sol) {
         o<<"\nNoSol: "<<r.no_sol->model<<"; минимум продолжения, K = "<<r.no_sol->minimum_K;
         for(const auto& m:r.no_sol->mappings)o<<"\n  "<<m.solid_name<<" → "<<m.liquid_name;
@@ -2187,7 +2190,20 @@ std::string dos_report(const DosResult& r) {
     if(!r.excluded_species.empty()) { o<<"\nИсключённые вещества: "; for(size_t i=0;i<r.excluded_species.size();++i) o<<r.job.exclusions[i].source_name<<" ("<<r.excluded_species[i]<<") "; }
     if(!r.fixed_species.empty()) { o<<"\nФиксированные вещества, моль/кг: "; for(size_t i=0;i<r.fixed_species.size();++i) o<<r.job.fixed_species[i].source_name<<" ("<<r.fixed_species[i].first<<") = "<<r.fixed_species[i].second<<" "; }
     if(r.job.fuel) {o<<"\nГорючее: "<<r.job.fuel->formula<<"; окислитель: "<<r.job.oxidizer->formula;for(const auto* c:{&*r.job.fuel,&*r.job.oxidizer})if(c->energy_kJ_kg)o<<"\nЭнергия "<<c->formula<<", кДж/кг = "<<*c->energy_kJ_kg;}
-    o<<"\nВыбранные вещества и фазы: ";if(r.options.candidates.empty()) o<<"см. по точкам"; for(const auto& c:r.options.candidates)o<<c<<' ';
+    const bool ordinary_pt = supports_astra_thermo_state(r.job);
+    const bool common_candidates = ordinary_pt && !r.points.empty() && !r.points.front().candidates.empty() &&
+        std::all_of(r.points.begin(), r.points.end(), [&](const DosPoint& point) {
+            return point.candidates == r.points.front().candidates;
+        });
+    const char* candidate_label = ordinary_pt ? "Кандидаты для расчёта — " : "Выбранные вещества и фазы: ";
+    o<<'\n'<<candidate_label;
+    if (common_candidates) {
+        for (const auto& name : r.points.front().candidates) o<<name<<' ';
+    } else if (ordinary_pt || r.options.candidates.empty()) {
+        o<<"см. по точкам";
+    } else {
+        for (const auto& name : r.options.candidates) o<<name<<' ';
+    }
     o<<"\n"; if(!r.job.components.empty() && r.job.composition_points.empty()) o<<"Сумма исходных долей: "<<r.job.percentage_sum<<"%\n"; for(const auto& c:r.job.components) {if(!r.job.composition_points.empty())break;o<<c.formula<<": исходно "<<c.original_percent<<"%, нормировано "<<c.normalized_percent<<"%";if(r.job.uv && c.enthalpy_kJ_kg)o<<", заданная внутренняя энергия компонента, кДж/кг = "<<*c.enthalpy_kJ_kg;o<<'\n';}
     if(r.job.energy_series_override) {
         const auto& m=*r.job.energy_series_override;const bool te=r.job.print_technical_units;const double factor=te?4.184:1.;
@@ -2237,7 +2253,12 @@ std::string dos_report(const DosResult& r) {
             else o<<"недоступно: "<<d.status;
             o<<'\n';
         }
-        o<<"Выбранные вещества и фазы: "; for(const auto& c:p.candidates)o<<c<<' '; o<<'\n';
+        if (!common_candidates) {
+            o<<candidate_label;
+            if (ordinary_pt && p.candidates.empty()) o<<"список отсутствует";
+            for (const auto& name : p.candidates) o<<name<<' ';
+            o<<'\n';
+        }
         if(p.oxidizer_fuel_ratio)o<<"Окислитель/горючее по массе = "<<*p.oxidizer_fuel_ratio<<'\n';
         if(p.input_elements && r.job.composition_points.empty()) {o<<"Элементы смеси, моль/кг: ";print_elements(o,*p.input_elements);o<<'\n';}
         if(p.shock_pressure_trace)print_shock_pressure_trace(o,*p.shock_pressure_trace);
@@ -2416,9 +2437,19 @@ std::string dos_report(const DosResult& r) {
             o<<"\nS, кДж/(кг K) = "<<a.entropy_J_per_K/1000<<"\nG, кДж/кг = "<<a.gibbs_energy_J/1000<<"\nCp замороженная, кДж/(кг K) = "<<a.frozen_heat_capacity_J_per_K/1000;
         }
         o<<"\nОбъём идеального газа без объёма конденсированных фаз, м3/кг = "<<a.ideal_gas_volume_m3<<"\nCp равновесная, k, скорость звука: недоступно\n";
+        constexpr double minimum_printed_mol_kg = 1e-6;
+        const auto visible = [&](const Amount& x) {
+            return r.job.print_full_composition || x.moles >= minimum_printed_mol_kg;
+        };
+        if (ordinary_pt) {
+            const auto count = std::count_if(v.amounts.begin(), v.amounts.end(), visible);
+            o<<"Показано "<<count<<" из "<<v.amounts.size()<<" рассчитанных значений. ";
+            if (r.job.print_full_composition) o<<"PrFull включает все количества.\n";
+            else o<<"Печатаются количества от "<<minimum_printed_mol_kg<<" моль/кг включительно. Полный состав доступен в JSON и при <PrFull>.\n";
+        }
         if(r.job.print_mode==DosPrintMode::molar) {
             o<<"СОСТАВ, моль/кг\n";
-            for(const auto& x:v.amounts) if(r.job.print_full_composition || x.moles>=1e-6) {
+            for(const auto& x:v.amounts) if(visible(x)) {
                 o<<x.name;
                 if(x.solution_group)o<<" (MX"<<x.solution_group<<", раствор)";
                 o<<(x.condensed?" [конденсированная]":" [газ]")<<" = "<<x.moles<<'\n';
@@ -2433,7 +2464,7 @@ std::string dos_report(const DosResult& r) {
             constexpr double avogadro_per_cm3=6.02214076e17; // mol^-1 / (cm³ per m³).
             o<<"СОСТАВ, частиц/см³\n";
             for(const auto& x:v.amounts) {
-                if(!r.job.print_full_composition && x.moles<1e-6)continue;
+                if(!visible(x))continue;
                 double value=0;
                 if(x.moles>0) {
                     const double ratio=x.moles/volume;
@@ -2454,7 +2485,7 @@ std::string dos_report(const DosResult& r) {
             o<<"СОСТАВ: газ — "<<(r.job.print_mode==DosPrintMode::volume_fraction?"объёмная доля":(technical?"парциальное давление, ата":"парциальное давление, МПа"))<<"; конденсат — массовая доля рабочего тела\n";
             for(const auto& x:v.amounts) {
                 if(!std::isfinite(x.moles) || x.moles<0) throw std::runtime_error("Invalid amount in DOS composition report");
-                if(!r.job.print_full_composition && x.moles<1e-6) continue;
+                if(!visible(x)) continue;
                 double value=0;
                 if(x.condensed) {
                     const auto it=r.condensed_molar_mass_kg.find(x.name);

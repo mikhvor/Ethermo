@@ -17,14 +17,9 @@
 namespace ethermo {
 CatalogError::CatalogError(std::string message, std::optional<std::size_t> n, std::string name)
     : std::runtime_error(std::move(message)), line(n), id(std::move(name)) {}
-namespace {
-constexpr std::size_t limit = 1024*1024;
-#ifdef ETHERMO_CATALOG_TESTING
-std::atomic<std::size_t> catalog_open_count{0};
-std::atomic<bool> catalog_pre_open_guard{false};
-#endif
-std::string hash_bytes(const std::string& data) {
+std::string catalog_sha256(const std::string& data) {
 #ifdef _WIN32
+    if (data.size() > (std::numeric_limits<ULONG>::max)()) throw CatalogError("Catalog exceeds SHA-256 input limit");
     BCRYPT_ALG_HANDLE alg = nullptr; BCRYPT_HASH_HANDLE hash = nullptr;
     auto fail = [&]() { if (hash) BCryptDestroyHash(hash); if (alg) BCryptCloseAlgorithmProvider(alg,0); throw CatalogError("SHA-256 CNG failure"); };
     if (BCryptOpenAlgorithmProvider(&alg,BCRYPT_SHA256_ALGORITHM,nullptr,0)<0) fail();
@@ -38,6 +33,12 @@ std::string hash_bytes(const std::string& data) {
     (void)data; throw CatalogError("Catalog import SHA-256 unsupported on this platform");
 #endif
 }
+namespace {
+constexpr std::size_t limit = 1024*1024;
+#ifdef ETHERMO_CATALOG_TESTING
+std::atomic<std::size_t> catalog_open_count{0};
+std::atomic<bool> catalog_pre_open_guard{false};
+#endif
 std::string read_snapshot(const std::filesystem::path& input) {
 #ifdef _WIN32
     const std::wstring raw=input.native();
@@ -116,7 +117,7 @@ std::string lower(std::string s) { for(char& c:s) if(c>='A'&&c<='Z') c=static_ca
 }
 CatalogSnapshot catalog_parse_snapshot(const std::string& raw) {
     if(raw.size()>limit) throw CatalogError("Catalog file exceeds 1 MiB");
-    CatalogSnapshot result; result.sha256_=hash_bytes(raw);
+    CatalogSnapshot result; result.sha256_=catalog_sha256(raw);
     std::string data=raw; if(data.compare(0,3,"\xef\xbb\xbf")==0) data.erase(0,3);
     std::vector<std::string> lines; std::size_t start=0;
     while(start<data.size()) { auto e=data.find('\n',start); auto line=data.substr(start,e==std::string::npos?std::string::npos:e-start);
@@ -188,6 +189,6 @@ CatalogSnapshot catalog_parse_snapshot(const std::string& raw) {
 }
 CatalogSnapshot import_catalog(const std::filesystem::path& path) { return catalog_parse_snapshot(read_snapshot(path)); }
 #ifdef ETHERMO_CATALOG_TESTING
-namespace catalog_test { std::string sha256(const std::string& b){return hash_bytes(b);} CatalogSnapshot parse_snapshot(const std::string& b){return catalog_parse_snapshot(b);} std::string capture(const std::filesystem::path& p){return read_snapshot(p);} void set_pre_open_guard(bool enabled){catalog_pre_open_guard=enabled;} void reset_open_count(){catalog_open_count=0;} std::size_t open_count(){return catalog_open_count.load();} }
+namespace catalog_test { std::string sha256(const std::string& b){return catalog_sha256(b);} CatalogSnapshot parse_snapshot(const std::string& b){return catalog_parse_snapshot(b);} std::string capture(const std::filesystem::path& p){return read_snapshot(p);} void set_pre_open_guard(bool enabled){catalog_pre_open_guard=enabled;} void reset_open_count(){catalog_open_count=0;} std::size_t open_count(){return catalog_open_count.load();} }
 #endif
 }
