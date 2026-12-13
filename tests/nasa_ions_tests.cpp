@@ -216,6 +216,34 @@ int main(){try{
         const auto mu=[&](const char* n){return nasa_properties(find_species(data,n),300).g_rt+std::log(fraction(cold,n));};
         check(std::abs(mu("H2O")-mu("H2")-.5*mu("O2"))<1e-8,"cold ionized water mass action");
         check(std::abs(2*mu("OH")-mu("H2")-mu("O2"))<1e-8,"cold ionized OH mass action");
+        req.pressure_Pa=0;
+        req.volume_m3=cold.properties.ideal_gas_volume_m3;
+        const auto restored=solve(req,data);
+        compare(restored.pressure_Pa,100000,"cold steam TV pressure",1e-8);
+        for(const auto& item:cold.amounts)
+            compare(fraction(restored,item.name),fraction(cold,item.name),item.name.c_str(),1e-7);
+    }
+    // At low ionization the main gas accounts for nearly all H and O.
+    // Verify both signs of the trace balance even in a multielement gas.
+    for (const auto& addition : {"He","N"}) {
+        ElementVector atoms{};
+        const auto h=*element_index("H"),o=*element_index("O");
+        atoms[h]=2;atoms[o]=1;atoms[*element_index(addition)]=1;
+        Request req{1000,100000,atoms,automatic_ion_candidates(atoms,1000,1000,data),true};
+        const auto pt=solve(req,data);
+        req.volume_m3=pt.properties.ideal_gas_volume_m3;req.pressure_Pa=0;
+        const auto vt=solve(req,data);
+        compare(vt.pressure_Pa,100000,"diluted steam TV pressure",1e-8);
+        double pos=0,neg=0,qpos=0,qneg=0;
+        for(const auto& item:vt.amounts) {
+            const auto& gas=find_species(data,item.name);
+            const double d=gas.atoms[h]-2*gas.atoms[o];
+            if(d>0)pos+=item.moles*d;else neg-=item.moles*d;
+            if(item.charge>0)qpos+=item.moles*item.charge;else qneg-=item.moles*item.charge;
+            compare(fraction(vt,item.name),fraction(pt,item.name),item.name.c_str(),1e-7);
+        }
+        compare(pos,neg,"diluted steam trace amounts",1e-8);
+        compare(qpos,qneg,"diluted steam charge",1e-9);
     }
     // At 300 K initial ion weights underflow, although the converged
     // equilibrium has representable positive amounts. Reference: Cantera

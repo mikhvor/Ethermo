@@ -337,6 +337,29 @@ int main() { try {
   near(plasma_tv_result.pressure_Pa,plasma_request.pressure_Pa,1e-4,"ionized TP-to-TV pressure");
   near(amount(plasma_tv_result,"e-"),amount(plasma_result,"e-"),1e-9,"ionized TP-to-TV electron amount");
   check(plasma_tv_result.ionized && std::abs(plasma_tv_result.charge_residual_mol)<1e-10,"TV ionized charge balance");
+  // A large separation between ionization potentials can make the initial
+  // TV Jacobian singular even though both ion amounts are representable.
+  {
+    const auto he=*element_index("He"),argon=*element_index("Ar");
+    ElementVector he_atoms{},ar_atoms{};
+    he_atoms[he]=1;ar_atoms[argon]=1;
+    const std::vector<Species> gases{
+      {"He",he_atoms,false,{},true,0,"synthetic"},
+      {"Ar",ar_atoms,false,{},true,0,"synthetic"},
+      {"He+",he_atoms,false,{},true,280,"synthetic",1},
+      {"Ar+",ar_atoms,false,{},true,180,"synthetic",1},electron};
+    Request weak{1000,0,{},{"He","Ar","He+","Ar+","e-"},true,1.};
+    weak.element_moles[he]=2;weak.element_moles[argon]=1;
+    const auto r=solve(weak,gases);
+    const double hp=amount(r,"He+"),ap=amount(r,"Ar+"),ne=amount(r,"e-");
+    check(hp>0 && ap>0 && ne>0 && r.ionized && r.max_kkt_residual<=1e-8,"TV weak ionization");
+    near(amount(r,"He")+hp,2,1e-9,"TV weak He balance");
+    near(amount(r,"Ar")+ap,1,1e-9,"TV weak Ar balance");
+    near(hp+ap,ne,1e-9*ne,"TV weak relative charge balance");
+    const double electron_activity=ne*gas_constant*weak.temperature_K/(*weak.volume_m3*standard_pressure);
+    near(hp*electron_activity/amount(r,"He")/std::exp(-280.),1,1e-8,"TV weak He ionization equilibrium");
+    near(ap*electron_activity/amount(r,"Ar")/std::exp(-180.),1,1e-8,"TV weak Ar ionization equilibrium");
+  }
   for(double invalid_volume:{0.0,-1.0,std::numeric_limits<double>::infinity(),std::numeric_limits<double>::quiet_NaN(),std::numeric_limits<double>::denorm_min()})
     rejects([&]{auto q=ideal_tv;q.volume_m3=invalid_volume;solve(q,{monatomic});},"invalid or unrepresentable TV volume accepted");
   rejects([&]{auto q=ideal_tv;q.pressure_Pa=100000;solve(q,{monatomic});},"TV accepted simultaneous nonzero input pressure");

@@ -81,13 +81,13 @@ bool bas_compositions(const DosJob& job, ElementVector& inventory) {
     });
 }
 
-std::vector<Species> bas_rows(const std::string& bytes, const DosJob& job) {
-    if (job.composition_points.empty()) return read_astra_bas_neutral_mixtures(bytes, {job.elements});
+// Disjoint N mixtures must not invent cross-compounds from their combined elements.
+std::vector<ElementVector> bas_inventories(const DosJob& job) {
+    if (job.composition_points.empty()) return {job.elements};
     std::vector<ElementVector> inventories;
     inventories.reserve(job.composition_points.size());
     for (const auto& point : job.composition_points) inventories.push_back(*point.elements);
-    // Disjoint N mixtures must not invent cross-compounds from their combined elements.
-    return read_astra_bas_neutral_mixtures(bytes, inventories);
+    return inventories;
 }
 
 std::vector<Species> read_text_overlay(const std::string& bytes, const DosJob& job) {
@@ -110,30 +110,45 @@ std::vector<Species> read_text_overlay(const std::string& bytes, const DosJob& j
 }
 
 
-bool ionized_noble_bas_inventory(const DosJob& job, ElementVector& inventory) {
-    return job.ionized && ordinary_dos_pt(job) && bas_compositions(job, inventory) &&
-           inventory[*element_index("H")] == 0 && inventory[*element_index("O")] == 0 &&
-           inventory[*element_index("C")] == 0 && inventory[*element_index("N")] == 0;
+std::vector<ElementVector> ionized_bas_inventories(const DosJob& job) {
+    ElementVector inventory{};
+    if (!job.ionized || !ordinary_dos_temperature_state(job) || !bas_compositions(job, inventory) ||
+        inventory[*element_index("C")] > 0) return {};
+    return bas_inventories(job);
 }
 
 void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
     if (file.empty() || job.astra_user_database || job.astra_overlay_database ||
-        job.astra_user_species || job.ionized_noble_bas_species || !ordinary_dos_temperature_state(job)) return;
+        job.astra_user_species || job.ionized_bas_species || !ordinary_dos_temperature_state(job)) return;
 
     std::string source = job.ionized ? "ASTRA.BAS" : "data/astra-incomp.txt";
     try {
         if (job.ionized) {
-            ElementVector inventory{};
-            if (!ionized_noble_bas_inventory(job, inventory)) return;
+            const auto inventories = ionized_bas_inventories(job);
+            if (inventories.empty()) return;
             const auto path = dos_io_path(file.parent_path().parent_path() / source);
             if (!catalog_exists(path)) return;
             const auto bytes = read_catalog(path);
-            auto snapshot = std::make_shared<const std::vector<Species>>(read_astra_bas_ionized_noble_gases(bytes, inventory));
+            std::vector<Species> rows;
+            try {
+                rows = read_astra_bas_ionized_mixtures(bytes, inventories);
+            } catch (const std::runtime_error& e) {
+                // Noble-gas P,T already required a complete installed BAS. Other
+                // ionized jobs used NASA even with a neutral-only file installed.
+                const bool noble_only = std::all_of(inventories.begin(), inventories.end(), [](const ElementVector& amounts) {
+                    return amounts[*element_index("H")] == 0 && amounts[*element_index("O")] == 0 &&
+                           amounts[*element_index("N")] == 0;
+                });
+                if (!job.tv && noble_only) throw;
+                job.warnings.push_back(std::string("Для ионного расчёта не удалось загрузить полный набор ASTRA.BAS. Используется встроенная база NASA. ") + e.what());
+                return;
+            }
+            auto snapshot = std::make_shared<const std::vector<Species>>(std::move(rows));
 #ifdef _WIN32
             job.local_astra_catalog_sha256 = catalog_sha256(bytes);
 #endif
             job.local_astra_catalog_source = source;
-            job.ionized_noble_bas_species = std::move(snapshot);
+            job.ionized_bas_species = std::move(snapshot);
             return;
         }
         std::string bytes;
@@ -154,7 +169,7 @@ void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
                 return;
             }
             bytes = read_catalog(bas_path);
-            rows = bas_rows(bytes, job);
+            rows = read_astra_bas_neutral_mixtures(bytes, bas_inventories(job));
             validate_astra_user_species(rows);
             if (inventory[*element_index("H")] > 0 && inventory[*element_index("C")] == 0)
                 job.warnings.push_back("Для водородсодержащих смесей выбираются совместимые нейтральные газы из поддерживаемого набора. Конденсированные вещества из ASTRA.BAS не читались.");

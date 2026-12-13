@@ -192,8 +192,8 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         b"\x1a<Noion>P=.1,T=1000,[He]=1;",
         b"<Noion<Incomp>P=.1,T=1000,[He]=1;\x1a\nHe,300,2000,40,5,0,0,0,0,0,0;\nEND",
         b"<Noion<Incomp>P=.1,T=1000,[He]=1;\nHe,300,2000,40,5,0,0,0,0,0,0;\nEND\x1aextra",
-        b"<Ion>V=1,T=1000,[He]=1;\x1aextra",
-        b"<Ion>P=.1,I=300,[He]=1;\x1aextra",
+        b"<Ion>V=1,T=1000,[He]=1,DEL=Ar;\x1aextra",
+        b"P=.1,I=300,[He]=1,FIX=He-.1;\x1aextra",
         b"<Noion>V=1,T=1000,[He]=1,DEL=Ar;\x1aextra",
         b"<Noion>P=.1,T=1000,[He]=1,FIX=He-.1;\x1aextra",
         b"<Noion>P=.1,T=1000,[He]=1;\x1a" + bytes(1024 * 1024),
@@ -2272,6 +2272,74 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
             doc = parsed(job(source,*bounds),0)
             assert len(doc["points"]) == 1 and doc["points"][0]["result"][target_key] == 1000000
 
+    # Ionized He/Ar inputs from ASTRA. Keep inverse states inside the default
+    # search range. Reversing the axes and splitting a list must preserve results.
+    for axis, coords, thermal, targets, step in (
+        ("P", (.1, .2), "T", (3000, 5000), 2000),
+        ("V", (1, 2), "T", (3000, 5000), 2000),
+        ("P", (.1, .15), "I", (3000, 3500), 500),
+        ("V", (1, 1.15), "U", (1500, 2000), 500),
+        ("P", (.1, .15), "S", (12.4, 12.6), .2),
+        ("V", (1, 1.15), "S", (11.15, 11.25), .1),
+    ):
+        fractions = (20, 50 if thermal == "T" else 21)
+        mix = f"(N0%He),(N1%Ar),N0=20,{fractions[1]},N1=80,{100-fractions[1]}"
+        left = f"{axis}={coords[0]},{coords[1]}"
+        right = f"{thermal}={targets[0]},{targets[1]}"
+        doc = parsed(job(f"<Ion>{left},{right},{mix};"), 0)
+        pts = doc["points"]
+        assert doc["input"]["ionized"] and len(pts) == 8
+        step_job = f"<Step>{left},{thermal}={targets[0]},{step},{targets[1]},{mix};"
+        assert parsed(job(step_job), 0)["points"] == pts
+        reverse = f"{right},{axis}={coords[0]},{axis}={coords[1]},{mix};"
+        swapped = parsed(job(reverse), 0)
+        assert swapped["input"]["ionized"] and len(swapped["points"]) == 8
+        for i, point in enumerate(pts):
+            he = fractions[i//4]
+            x, y = i%4//2, i%2
+            other = swapped["points"][4*(i//4) + 2*y + x]
+            assert point["parameters"] == other["parameters"] == {axis:coords[x], thermal:targets[y]}
+            assert point["composition"]["variables"] == other["composition"]["variables"] == {"N0":he, "N1":100-he}
+            assert set(point["candidates"]) == {"He","Ar","He+","Ar+","e-"}
+            assert point["result"] == other["result"]
+
+        state = f"{axis}={coords[0]},{thermal}={targets[0]}"
+        portions = f"{state},(0%He),(10%He),(10%He),(80%Ar);"
+        entered = parsed(job(portions), 0)
+        assert entered["points"][0]["result"] == pts[0]["result"]
+        assert [(part["formula"], part["original_percent"]) for part in entered["input"]["components"]] == [
+            ("He", 0), ("He", 10), ("He", 10), ("Ar", 80)]
+        assert job(f"<Ion>{state},(0%He),(100%Ar);").returncode == 2
+        clean = f"<Ion>{state},[He]=2,(20%He),(80%Ar);"
+        mixed = parsed(job(clean), 0)
+        assert mixed["input"]["mixed_element_moles_applied"] is True
+        assert abs(mixed["input"]["mixed_input_mass_kg"] - 1.008005204) < 1e-12
+        assert abs(mixed["input"]["element_moles"]["He"] - (200/4.002602+2)/1.008005204) < 1e-9
+        for suffix in (" проба 2", "\x1aignored"):
+            check_ordinary_tail(parsed(job(clean+suffix), 0), clean, mixed, suffix.startswith("\x1a"))
+
+        if thermal in ("I", "U"):
+            h, ar, key = ((9000, 1700, "target_enthalpy_J") if thermal == "I"
+                          else (6000, 800, "target_internal_energy_J"))
+            full = mix.replace("He)", f"He[{h}])").replace("Ar)", f"Ar[{ar}])")
+            replaced = parsed(job(f"<Ion>{left},{right},{full};"), 0)
+            info = replaced["input"]["component_energy_override"]
+            assert info["requested_values"] == list(targets) and info["effective_value"] is None
+            assert [pt["value"] for pt in replaced["points"]] == list(coords)*2
+            for i, pt in enumerate(replaced["points"]):
+                he = fractions[i//2]
+                energy = (he*h + (100-he)*ar)/100
+                assert pt["parameter"] == axis and abs(pt["result"][key] - 1000*energy) < 1e-6
+            fixed = parsed(job(f"{left},{thermal}=1000,2000,(20%He[{h}]),(80%Ar[{ar}]);"), 0)
+            expected_energy = .2*h + .8*ar
+            assert fixed["input"]["component_energy_override"]["effective_value"] == expected_energy
+            assert [pt["value"] for pt in fixed["points"]] == list(coords)
+            assert all(pt["result"][key] == 1000*expected_energy for pt in fixed["points"])
+            incomplete = full.replace(f"Ar[{ar}]", "Ar")
+            partial = parsed(job(f"{left},{right},{incomplete};"), 0)
+            assert "component_energy_override" not in partial["input"]
+            assert [pt["result"] for pt in partial["points"]] == [pt["result"] for pt in pts]
+
     # A missing element in one composition changes the automatic species list.
     spec = "P=.1,.2,T=1000,1500"
     pure_series = parsed(job(f"<Noion>{spec},(N0%He),(N1%Ar),N0=100,0,N1=0,100;"), 0)
@@ -2358,11 +2426,11 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         "<Noion>P=.1,T=2000,(N1%N2),N1=1,2,N2=3,4;",
         "<Noion>P=.1,T=2000,(N1%N2),(N2%O2),N1=1,2,N2=3;",
         "<Noion>P=.1,T=2000,(N10%N2),N1=1;",
-        "<Ion>V=1,2,T=1000,1500,(N0%He),(N1%Ar),N0=20,50,N1=80,50;",
-        "<Ion>V=1,2,U=1000,1500,(N0%He),(N1%Ar),N0=20,50,N1=80,50;",
+        "<Ion>V=1,2,T=1000,1500,(N0%He),(N1%Ar),N0=20,50,N1=80,50,DEL=Ar;",
+        "<Ion>V=1,2,U=1000,1500,(N0%He),(N1%Ar),N0=20,50,N1=80,50,FIX=He-.1;",
         "<Noion>V=1,2,T=1000,1500,(N0%He),(N1%Ar),N0=20,50,N1=80,50,DEL=Ar;",
         "<Noion>P=.1,.2,I=1000,1500,(N0%He),(N1%Ar),N0=20,50,N1=80,50,DEL=Ar;",
-        "<Ion>P=.1,.2,T=1000,1500,(N0%He),(N1%Ar),N0=20,50,N1=80,50;",
+        "<Ion>P=.1,.2,T=1000,1500,(N0%He),(N1%Ar),N0=20,50,N1=80,50,DEL=Ar;",
         "<Noion>P=.1,T=2000,(N1%N2),N1=" + ",".join(["1"]*21) + ";",
     ]
     for text in invalid_compositions:
@@ -2436,8 +2504,11 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         overridden=parsed(job("<Noion>"+override_input,*candidates,*bounds),0)
         assert len(overridden["points"])==1 and overridden["points"][0]["composition"]["energy_kJ_kg"]==1250
         assert overridden["input"]["component_energy_override"]["requested_values"]==[1000,1500]
-        invalid=job("<Ion>"+override_input,*candidates)
-        assert invalid.returncode==2 and b"energy series is ambiguous" in invalid.stderr
+        automatic=parsed(job("<Ion>"+override_input),0)
+        assert len(automatic["points"])==1 and automatic["points"][0]["composition"]["energy_kJ_kg"]==1250
+        assert automatic["input"]["component_energy_override"]==overridden["input"]["component_energy_override"]
+        missing_electron=parsed(job("<Ion>"+override_input,*candidates),3)
+        assert "requires candidate e-" in missing_electron["points"][0]["error"]
     h_series=parsed(job("<Noion>P=.1,.2,I=0,(N1%N2[1000]),(N2%O2[2000]),N1=75,N2=25;",*candidates,"--t-min","300","--t-max","4000"),0)
     assert [p["composition"]["energy_kJ_kg"] for p in h_series["points"]]==[1250,1250]
     u_series=parsed(job("<Noion>V=1,2,U=0,(N1%N2[1000]),(N2%O2[2000]),N1=75,N2=25;",*candidates,"--t-min","300","--t-max","4000"),0)
@@ -2672,7 +2743,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
 
     invalid = [
         "<Noion>P=.1,T=3000,[H]=2,[O]=1",
-        "<Ion>V=1,T=1000,[He]=1;extra",
+        "<Ion>V=1,T=1000,[He]=1,DEL=Ar;extra",
         "<Noion>P=.1,T=3000,(1e-300%H2),(1e300%O2);",
         "<Noion>P=.1,T=300,(100%C1e300C1);",
         "<Noion>P=.1,T=300,(100%C1C1e300);",

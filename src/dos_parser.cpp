@@ -441,7 +441,7 @@ bool dos_species_compatible(const ElementVector& species_atoms, const ElementVec
     return true;
 }
 
-static bool ordinary_dos_conditions(const DosJob& job) {
+bool ordinary_dos_conditions(const DosJob& job) {
     return !job.shock && !job.no_sol && !job.frozen_nozzle && !job.freeze_temperature_K &&
            !job.shock_final_pressure_MPa && !job.shock_velocity_m_s &&
            job.nozzle_exit_pressures_MPa.empty() && job.nozzle_conditions_MPa.empty() &&
@@ -459,15 +459,10 @@ bool ordinary_dos_temperature_state(const DosJob& job) {
     return !job.hp && !job.uv && !job.ps && !job.vs && ordinary_dos_state(job);
 }
 
-bool ordinary_dos_pt(const DosJob& job) {
-    return !job.tv && ordinary_dos_temperature_state(job);
-}
-
 bool supports_dos_job_tail(const DosJob& job) {
     // Component energies can replace a series without changing the boundary
     // of the ordinary job. Inbibl and Incomp still need their data after it.
-    return !job.astra_user_database && !job.astra_overlay_database &&
-           (ordinary_dos_pt(job) || (!job.ionized && ordinary_dos_conditions(job)));
+    return !job.astra_user_database && !job.astra_overlay_database && ordinary_dos_conditions(job);
 }
 
 bool supports_astra_thermo_state(const DosJob& job) {
@@ -475,7 +470,7 @@ bool supports_astra_thermo_state(const DosJob& job) {
 }
 
 bool supports_dos_composition_grid(const DosJob& job) {
-    if (job.ionized || !ordinary_dos_state(job) || job.hp+job.uv+job.tv+job.ps+job.vs>1) return false;
+    if (!ordinary_dos_state(job) || job.hp+job.uv+job.tv+job.ps+job.vs>1) return false;
     const char* coordinate = job.tv || job.uv || job.vs ? "V" : "P";
     const char* thermal = job.hp ? "I" : job.uv ? "U" : (job.ps || job.vs) ? "S" : "T";
     if (!((job.axis==coordinate && job.axis2==thermal) || (job.axis==thermal && job.axis2==coordinate))) return false;
@@ -795,16 +790,16 @@ DosJob Parser::parse() {
         if(state.size()!=2||!(pt||pi||vt||vu||ps||vs))fail("expected exactly P,T, P,I, P,S, V,T, V,U or V,S");
     }
     const bool fuel_input=bool(j.fuel) || bool(j.oxidizer) || !alphas.empty();
-    const bool ordinary_neutral=!j.ionized && ordinary_dos_state(j) &&
+    const bool ordinary=ordinary_dos_state(j) &&
         !shock_pressure && !shock_velocity && !fuel_input && nozzle_conditions.empty();
     if(elements_used && components_used) {
-        if(!ordinary_neutral)fail("mixed element and mass inputs require an ordinary neutral state");
+        if(!ordinary)fail("mixed element and mass inputs require an ordinary state");
         j.mixed_element_moles=raw;
     }
-    if(repeated_second_axis && !ordinary_neutral)fail("duplicate state variable");
-    if(repeated_component && !ordinary_neutral)fail("duplicate formula");
-    if(zero_literal_portion && !(pt && ordinary_neutral)) {
-        if(!ordinary_neutral)fail("mass percentage must be positive");
+    if(repeated_second_axis && !ordinary)fail("duplicate state variable");
+    if(repeated_component && !ordinary)fail("duplicate formula");
+    if(zero_literal_portion && !(pt && ordinary && !j.ionized)) {
+        if(!ordinary)fail("mass percentage must be positive");
         // In the other verified modes ASTRA returned a result only when
         // the zero portion repeated a positive one.
         for(const auto& part:j.components) {
@@ -885,7 +880,7 @@ DosJob Parser::parse() {
     // ASTRA derives one I or U per composition when the energy of every
     // component is known. Keep the requested list for the report. The other
     // axis is still independent, even when it follows the energy in the file.
-    const bool component_energy=ordinary_neutral && (pi||vu) && !j.components.empty() &&
+    const bool component_energy=ordinary && (pi||vu) && !j.components.empty() &&
         std::all_of(j.components.begin(),j.components.end(),[](const DosComponent& c){return c.enthalpy_kJ_kg.has_value();});
     if(component_energy) {
         const std::string energy_axis=pi?"I":"U";
@@ -940,7 +935,7 @@ DosJob Parser::parse() {
     };
     validate_series(j.axis,j.values);validate_series(j.axis2,j.values2);
     if(composition_count>1 && two_axes && !supports_dos_composition_grid(j))
-        fail("two-axis composition grids require an ordinary neutral state with independent axes");
+        fail("two-axis composition grids require an ordinary state with independent axes");
     if(fuel_input) {
         if(thermodynamic_count>1) {j.fuel_thermal_axis=j.axis;j.fuel_thermal_values=j.values;}
         const auto ci=*element_index("C"),hi=*element_index("H"),ni=*element_index("N"),ari=*element_index("Ar");

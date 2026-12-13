@@ -29,6 +29,8 @@ examples/he-ar-enthalpy.inp
 examples/he-ar-pressure-entropy.inp
 examples/he-ar-volume-entropy.inp
 examples/air.inp
+examples/air-ion.inp
+examples/steam-ion.inp
 examples/carbon-dioxide.inp
 examples/carbon-argon.inp
 examples/carbon-water.inp

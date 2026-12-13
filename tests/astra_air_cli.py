@@ -1,4 +1,4 @@
-"""Installed CLI contracts for neutral ASTRA gases and condensed carbon with artificial properties."""
+"""Installed CLI contracts for ASTRA gases, ions and condensed carbon with artificial properties."""
 import hashlib
 import json
 import math
@@ -87,6 +87,15 @@ CHON = CHON | {"C(c)"}
 CN = {name for name, atoms in ATOMS.items() if set(atoms) <= {"C", "N"}}
 CH = {name for name, atoms in ATOMS.items() if set(atoms) <= {"C", "H"}}
 CARBON_ARGON = {"C", "C2", "C3", "C4", "C5", "C(c)", "Ar"}
+ION_RANGES = {
+    name: count for count, names in (
+        (1, "O+ O- O2- H+ H- H3+ OH- HO2- H2O+ H3O+ He+ Ne+ Kr+ N+ NO2+ N2O+ NH+"),
+        (2, "O2+ H2+ OH+ Ar+ Xe+ N2+ NO+ NO2- NO3- NH4+"),
+    ) for name in names.split()
+}
+ION_ATOMS = {name: {s: int(n or 1) for s, n in re.findall(r"([A-Z][a-z]?)(\d*)", name)}
+             for name in ION_RANGES}
+assert len(ION_ATOMS) == 27 and sum(ION_RANGES.values()) == 37
 
 
 def offset(index, field):
@@ -98,6 +107,27 @@ def put_row(data, index, identity, counts, values):
         struct.pack_into("<f", data, offset(index, field), value)
     struct.pack_into("<I", data, offset(index, 18), identity)
     struct.pack_into("<I", data, offset(index, 19), counts)
+
+
+def add_ions(neutral_data):
+    data = bytearray(neutral_data)
+    codes = {"H": 1, "He": 2, "N": 7, "O": 8, "Ne": 10, "Ar": 18, "Kr": 36, "Xe": 54}
+    slots = {}
+    index = 350
+    for name, count in ION_RANGES.items():
+        atoms = ION_ATOMS[name]
+        identity = (300000000 if name.endswith("+") else 400000000)
+        identity += sum(codes[s] * 100**(3-i) for i, s in enumerate(atoms))
+        counts = 100000000 + sum(n * 100**(3-i) for i, n in enumerate(atoms.values()))
+        slots[name] = index
+        bounds = (300, 6000) if count == 1 else (300, 1500, 6000)
+        for part in range(count):
+            # Artificial values make ionization and changes to individual fits observable.
+            f1 = 36 * sum(atoms.values()) + 12 + part
+            values = (bounds[part], bounds[part+1], f1, 5, 0, 0, 0, 0, 0, 30000 + 400 * part)
+            put_row(data, index, identity, counts, values)
+            index += 1
+    return data, slots
 
 
 def fixture():
@@ -145,6 +175,88 @@ def same_state(first, second):
         close(a[name], b[name])
     for key in ("enthalpy_J", "entropy_J_per_K", "gibbs_energy_J", "frozen_heat_capacity_J_per_K", "ideal_gas_volume_m3"):
         close(first["properties"][key], second["properties"][key])
+
+
+def check_ion_point(doc, point, temperature, volume=None):
+    assert point["status"] == "ok", point
+    inventory = point.get("composition", doc["input"])["element_moles"]
+    elements = {key for key, amount in inventory.items() if amount > 0}
+    atoms = {**ATOMS, **ION_ATOMS, "e-": {}}
+    expected = {name for name, formula in atoms.items() if set(formula) <= elements}
+    assert set(point["candidates"]) == expected, (point["candidates"], expected)
+    info = point["thermodynamic_data"]
+    assert info["kind"] == "mixed_pinned_nasa_astra_unverified"
+    records = {row["species"]: row for row in info["species"]}
+    assert records.keys() == expected
+    for name, row in records.items():
+        assert row["source"] == ("NASA9_pinned" if name == "e-" else "ASTRA.BAS")
+        assert row["minimum_K"] <= temperature <= row["maximum_K"]
+    state = point["result"]
+    assert state["temperature_K"] == temperature
+    amounts = {sp["name"]: sp["amount_mol"] for sp in state["species"]}
+    assert amounts.keys() == expected
+    for row in state["species"]:
+        name = row["name"]
+        charge = 1 if name.endswith("+") else -1 if name.endswith("-") else 0
+        assert row["charge"] == charge and row["phase"] == "gas", row
+    positive = sum(n for name, n in amounts.items() if name.endswith("+"))
+    negative = sum(n for name, n in amounts.items() if name.endswith("-"))
+    assert positive > 0 and amounts["e-"] > 0
+    close(positive, negative)
+    for element in elements:
+        close(sum(n * atoms[name].get(element, 0) for name, n in amounts.items()), inventory[element])
+    gas_volume = state["properties"]["ideal_gas_volume_m3"]
+    close(state["pressure_Pa"] * gas_volume, sum(amounts.values()) * R * temperature)
+    if volume is not None:
+        close(gas_volume, volume)
+    return amounts
+
+
+def check_installed_ions(invoke, bas, data, nasa):
+    ions, slots = add_ions(data)
+    bas.write_bytes(ions)
+    hno = "(50%N2),(50%H2O)"
+    for coord, volume in (("P=.1", None), ("V=1", 1)):
+        source = f"<Ion>{coord},T=3000,{hno};"
+        doc = invoke(source)
+        info = doc["thermodynamic_data"]
+        assert doc["status"] == "partial" and info["kind"] == "mixed_pinned_nasa_astra_unverified"
+        assert info["local_astra_catalog_source"] == "ASTRA.BAS"
+        assert info["pinned_nasa"]["sha256"] == nasa[source]["thermodynamic_data"]["upstream_sha256"]
+        if sys.platform == "win32":
+            assert info["local_astra_catalog_sha256"] == hashlib.sha256(ions).hexdigest()
+        amounts = check_ion_point(doc, doc["points"][0], 3000, volume)
+        assert doc["points"] == invoke(source.replace("<Ion>", ""))["points"]
+        for name in ("H3+", "NO2+", "NH4+"):
+            # At fixed T, increasing the ion's formation enthalpy lowers its amount.
+            slot = slots[name] + ION_RANGES[name] - 1
+            changed = bytearray(ions)
+            struct.pack_into("<f", changed, offset(slot, 9), 48000)
+            bas.write_bytes(changed)
+            trial = invoke(source)
+            after = check_ion_point(trial, trial["points"][0], 3000, volume)
+            assert 0 < after[name] < amounts[name], (name, amounts[name], after[name])
+        bas.write_bytes(ions)
+        noble = invoke(f"<Ion>{coord},T=3000,(20%He),(20%Ne),(20%Ar),(20%Kr),(20%Xe);")
+        check_ion_point(noble, noble["points"][0], 3000, volume)
+
+        # A missing NO2+ interval affects only mixtures containing both N and O.
+        limited = bytearray(ions)
+        struct.pack_into("<f", limited, offset(slots["NO2+"], 1), 3200)
+        bas.write_bytes(limited)
+        series = invoke(f"<Ion>{coord},T=3000,3500,(N0%N2),(N1%H2O),N0=100,50,N1=0,50;")
+        assert len(series["points"]) == 4
+        for point, temperature in zip(series["points"][:3], (3000, 3500, 3000)):
+            check_ion_point(series, point, temperature, volume)
+        last = series["points"][3]
+        assert last["status"] == "ok" and last["thermodynamic_data"]["kind"] == "NASA9_pinned"
+        assert {s["source"] for s in last["thermodynamic_data"]["species"]} == {"NASA9_pinned"}
+        assert any("NO2+" in w and "NASA" in w for w in last["warnings"])
+        baseline = nasa[source.replace("3000", "3500")]["points"][0]
+        assert last["candidates"] == baseline["candidates"]
+        same_state(last["result"], baseline["result"])
+        bas.write_bytes(ions)
+    bas.write_bytes(data)
 
 
 def check_install(long_path=False):
@@ -198,9 +310,19 @@ def check_install(long_path=False):
         unsupported = "<Noion>P=.1,T=3000,(100%F2);"
         fallback = invoke(unsupported, expected=0)
         ion_sources = ["<Ion>P=.1,T=3000,(90%N2),(10%He);",
-                       "<Ion>P=.1,T=3000,(90%C1O2),(10%He);",
-                       "<Ion>P=.1,T=3000,(50%N2),(50%H2O);"]
+                       "<Ion>P=.1,T=3000,(90%C1O2),(10%He);"]
+        ion_sources += [f"<Ion>{coord},T={t},(50%N2),(50%H2O);"
+                        for coord in ("P=.1", "V=1") for t in (3000, 3500)]
         ion_baselines = {job: invoke(job, expected=0) for job in ion_sources}
+
+        def check_ion_fallback():
+            for job, baseline in ion_baselines.items():
+                ignored = invoke(job, expected=0)
+                assert ignored["points"] == baseline["points"]
+                assert ignored["thermodynamic_data"] == baseline["thermodynamic_data"]
+                if "(50%H2O)" in job:
+                    assert any("NASA" in w and "ASTRA.BAS" in w for w in ignored["warnings"])
+
         manual_source = "<Noion>V=1,T=1000,(100%N2);"
         manual = invoke(manual_source, "--candidates", "N2", expected=0)
         hno_source = "<Noion>V=1,T=1000,(50%N2),(50%H2O);"
@@ -444,14 +566,12 @@ def check_install(long_path=False):
             assert [set(p["candidates"]) for p in series["points"]] == [CARBON, STEAM]
             invoke(f"<Noion>{coordinate},T=1000,(50%C1O2),(50%H2O);", expected=2)
         bas.write_bytes(data)
-        # Fluorine and ionized N/C/H remain outside this neutral BAS adapter.
+        # Fluorine is unsupported. Neutral-only BAS records cannot supply the ion model.
         ignored = invoke(unsupported, expected=0)
         assert ignored["points"] == fallback["points"] and ignored["thermodynamic_data"] == fallback["thermodynamic_data"]
         assert any("NASA" in w and "ASTRA.BAS" in w for w in ignored["warnings"])
-        for job, baseline in ion_baselines.items():
-            ignored_ion = invoke(job, expected=0)
-            assert ignored_ion["points"] == baseline["points"]
-            assert ignored_ion["thermodynamic_data"] == baseline["thermodynamic_data"]
+        check_ion_fallback()
+        check_installed_ions(invoke, bas, data, ion_baselines)
         assert invoke(manual_source, "--candidates", "N2", expected=0) == manual
         assert invoke(hno_source, "--candidates", "H2O,N2", expected=0) == hno_manual
 
@@ -523,10 +643,9 @@ def check_install(long_path=False):
                 invoke(f"<Noion>{coordinate},T=1000,(50%N2),(50%H2O);", expected=2)
         bas.write_bytes(b"not a catalog")
         assert invoke(unsupported, expected=0)["points"] == fallback["points"]
-        for job, baseline in ion_baselines.items():
-            ignored_ion = invoke(job, expected=0)
-            assert ignored_ion["points"] == baseline["points"]
-            assert ignored_ion["thermodynamic_data"] == baseline["thermodynamic_data"]
+        check_ion_fallback()
+        bas.write_bytes(b"")
+        check_ion_fallback()
         bas.write_bytes(data)
 
         # Compatible installed TXT wins over BAS; manual and explicit data bypass both files.

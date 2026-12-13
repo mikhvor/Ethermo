@@ -592,6 +592,7 @@ std::optional<Vector> bounded_gas_seed(const Model& model) {
     Vector seed(dim,std::numeric_limits<double>::infinity()),bounds(model.gases.size());
     for(size_t i=0;i<model.gases.size();++i) {
         checkpoint(model.req.budget);
+        if(model.gases[i]->charge)continue;
         const auto& atoms=model.gases[i]->atoms;
         size_t count=0,last=0;
         double maximum=std::numeric_limits<double>::infinity();
@@ -606,6 +607,7 @@ std::optional<Vector> bounded_gas_seed(const Model& model) {
     if(!std::all_of(seed.begin(),seed.end(),[](double v){return std::isfinite(v);}))return std::nullopt;
     for(size_t j=0;j<dim;++j)for(size_t i=0;i<model.gases.size();++i) {
         checkpoint(model.req.budget);
+        if(model.gases[i]->charge)continue;
         const auto& atoms=model.gases[i]->atoms;
         if(atoms[active[j]]==0)continue;
         double available=bounds[i];
@@ -614,6 +616,14 @@ std::optional<Vector> bounded_gas_seed(const Model& model) {
     }
     if(!std::all_of(seed.begin(),seed.end(),[](double v){return std::isfinite(v);}))return std::nullopt;
     seed.push_back(std::log(model.scale));
+    if(model.req.ionized) {
+        // With only singly charged free gases, the positive and negative
+        // log sums shift by +lambda and -lambda. Balance the two groups
+        // analytically before Newton so trace ions cannot displace the
+        // neutral carriers from the initial elemental balances.
+        seed.push_back(0);
+        seed.back()=-0.5*evaluate(model,{},seed).residual.back();
+    }
     return seed;
 }
 
@@ -621,8 +631,21 @@ std::optional<Vector> bounded_gas_seed(const Model& model) {
 // enforce full elemental ratios, including any contribution from mixed gases.
 struct CenteredDilution { std::vector<int> reactive,carriers; };
 std::optional<CenteredDilution> centered_dilution(const Model& model) {
-    if(model.req.ionized || !model.req.fixed_species.empty())return std::nullopt;
+    if(!model.req.fixed_species.empty())return std::nullopt;
     CenteredDilution out;
+    if(model.req.ionized) {
+        // Steam can carry nearly the entire H and O inventory. Compare
+        // the two trace groups around H/O and retain the other elements
+        // (including those in mixed ions) in separate ratio equations.
+        if(!model.solids.empty() || model.active_elements.size()<3)return std::nullopt;
+        for(int e:model.active_elements) {
+            const auto symbol=element_symbols[e];
+            if(symbol=="H" || symbol=="O")out.reactive.push_back(e);
+            else out.carriers.push_back(e);
+        }
+        if(out.reactive.size()!=2)return std::nullopt;
+        return out;
+    }
     for(int element:model.active_elements) {
         checkpoint(model.req.budget);
         const Species* carrier=nullptr;
@@ -700,12 +723,13 @@ std::optional<CenteredDilution> centered_dilution(const Model& model) {
 CenteredEvaluation evaluate_centered_dilution(const Model& model,const Vector& x,
                                              const CenteredDilution& dilution,
                                              const std::vector<Vector>& balances) {
-    const size_t dim=model.active_elements.size();
+    const size_t count=model.active_elements.size(), dim=count+(model.req.ionized?1:0);
     Vector weights(model.gases.size()),ones(model.gases.size(),1);
     for(size_t i=0;i<weights.size();++i) {
         checkpoint(model.req.budget);
         weights[i]=-model.gas_g[i];
-        for(size_t j=0;j<dim;++j)weights[i]+=model.gases[i]->atoms[model.active_elements[j]]*x[j];
+        for(size_t j=0;j<count;++j)weights[i]+=model.gases[i]->atoms[model.active_elements[j]]*x[j];
+        if(model.req.ionized)weights[i]+=model.gases[i]->charge*x[count+1];
         if(!std::isfinite(weights[i]))throw TPNumericalError("Centered gas potential is non-finite");
     }
     // Only the symbolic reactive coefficients use a reduced element view.
@@ -739,7 +763,7 @@ CenteredEvaluation evaluate_centered_dilution(const Model& model,const Vector& x
 
 double solve_centered_dilution(const Model& model,Vector& x,const CenteredDilution& dilution,
                               const std::vector<Vector>& balances,unsigned& iterations,unsigned limit) {
-    const size_t dim=model.active_elements.size();
+    const size_t count=model.active_elements.size(), dim=count+(model.req.ionized?1:0);
     const int reference=dilution.reactive.front();
     while(iterations<limit) {
         checkpoint(model.req.budget);
@@ -751,8 +775,8 @@ double solve_centered_dilution(const Model& model,Vector& x,const CenteredDiluti
             for(size_t i=0;i<model.gases.size();++i)
                 mean+=std::exp(state.logweights[i]-state.logz)*model.gases[i]->atoms[reference];
             if(!std::isfinite(mean)||mean<=0)throw TPNumericalError("Centered gas amount is unrepresentable");
-            x[dim]=std::log(model.req.element_moles[reference])-std::log(mean);
-            if(!std::isfinite(x[dim]))throw TPNumericalError("Centered gas amount is unrepresentable");
+            x[count]=std::log(model.req.element_moles[reference])-std::log(mean);
+            if(!std::isfinite(x[count]))throw TPNumericalError("Centered gas amount is unrepresentable");
             return norm;
         }
         Vector rhs=state.residual;for(double& value:rhs)value=-value;
@@ -765,7 +789,7 @@ double solve_centered_dilution(const Model& model,Vector& x,const CenteredDiluti
         bool accepted=false;
         for(unsigned backtrack=0;backtrack<=20 && alpha>0;++backtrack,alpha*=.5) {
             checkpoint(model.req.budget);
-            Vector trial=x;for(size_t j=0;j<dim;++j)trial[j]+=alpha*step[j];
+            Vector trial=x;for(size_t j=0;j<dim;++j)trial[j<count?j:count+1]+=alpha*step[j];
             try {
                 if(max_abs(evaluate_centered_dilution(model,trial,dilution,balances).residual)<norm*(1-1e-4*alpha)) {
                     x=std::move(trial);accepted=true;break;
@@ -1111,6 +1135,11 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
     x.push_back(std::log(model.scale));
     if(req.ionized)x.push_back(0);
     const Vector initial_gas_guess = x;
+    const bool free_ions=req.ionized && m>=2 && model.solids.empty() && full_req.fixed_species.empty() &&
+        std::all_of(model.gases.begin(),model.gases.end(),[](const Species* s){return s->charge>=-1 && s->charge<=1;});
+    if(free_ions) {
+        if(auto bounded=bounded_gas_seed(model)) x=std::move(*bounded);
+    }
     std::vector<size_t> phases;
     const size_t phase_start=m+1+(req.ionized?1:0);
     // The gas-only balances may be infeasible even when a condensed phase makes
@@ -1135,8 +1164,7 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
         ? centered_dilution(model) : std::nullopt;
     std::optional<Model> reactive_model;
     if(dilution) {reactive_model.emplace(model);reactive_model->active_elements=dilution->reactive;}
-    // V,T refinement covers neutral free gases only.
-    const bool centered_eligible=(!req.volume_m3 || !req.ionized) && full_req.fixed_species.empty() && refine_gas &&
+    const bool centered_eligible=full_req.fixed_species.empty() && refine_gas &&
         model.active_elements.size()==2;
     bool three_eligible=(!req.volume_m3 || refine_gas) && !req.ionized &&
         full_req.fixed_species.empty() && model.active_elements.size()==3 && !dilution;
@@ -1201,6 +1229,11 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
                     auto three=centered_three_balances(*reactive_model,*model.gases[anchor]);
                     balances.push_back(std::move(three.first));balances.push_back(std::move(three.second));
                 }
+                if(req.ionized) {
+                    Vector charges;charges.reserve(model.gases.size());
+                    for(const auto* gas:model.gases)charges.push_back(gas->charge);
+                    balances.push_back(std::move(charges));
+                }
                 Vector trial=seed;
                 const double residual=solve_centered_dilution(model,trial,*dilution,balances,used,max_iterations);
                 iterations=used;
@@ -1238,7 +1271,18 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
     for (;;) {
         checkpoint(req.budget);
         bool converged = false;
-        while (iterations < max_iterations) {
+        // Avoid losing the H/O trace balance on the first full Newton
+        // step. Keep the unprojected solve if the centered trial fails.
+        if(free_ions && dilution && try_diluted())converged=true;
+        if(free_ions && centered_eligible) {
+            try {
+                centered_residual=solve_centered_pair(model,x,iterations,max_iterations);
+                state=evaluate(model,phases,x);
+                converged=max_abs(state.residual)<=1e-8;
+            } catch(const TPNumericalError&) {}
+            if(!converged) { x=initial_gas_guess;centered_residual.reset(); }
+        }
+        while (!converged && iterations < max_iterations) {
             checkpoint(req.budget);
             // A forced phase may run away to negative amounts before Newton
             // reaches a stationary point. Try the demonstrably feasible

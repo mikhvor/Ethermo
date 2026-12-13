@@ -1,6 +1,7 @@
 #pragma once
 #include "thermo.hpp"
 #include <cstddef>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -20,6 +21,11 @@ std::vector<Species> read_astra_bas_gas_mixtures(std::string_view bytes,
 // Include C(c) for every carbon-bearing inventory. Equilibrium determines its amount.
 std::vector<Species> read_astra_bas_neutral_mixtures(std::string_view bytes,
                                                    const std::vector<ElementVector>& inventories);
+// Ionized H/N/O and noble gas inventories share the same verified identities.
+// The reader preserves BAS order. The names describe the expected set, including e-.
+std::vector<Species> read_astra_bas_ionized_mixtures(std::string_view bytes,
+                                                   const std::vector<ElementVector>& inventories);
+std::vector<std::string> astra_bas_ionized_names(const std::vector<ElementVector>& inventories);
 // For noble gases, group BAS intervals per species and add the pinned NASA electron.
 std::vector<Species> read_astra_bas_ionized_noble_gases(std::string_view bytes, const ElementVector& inventory);
 }

@@ -86,7 +86,9 @@ Ethermo $version — Windows x64
    Оставьте поле продуктов пустым и используйте границы поиска 1000 и 4000 K.
    В examples\air.inp задана смесь 77% N2 и 23% O2 по массе; examples\carbon-dioxide.inp задаёт CO2.
    Пример examples\air-carbon-dioxide.inp объединяет азот, кислород и CO2.
-   Чтобы взять данные для пара или благородных газов из своей DOS-версии,
+   Для расчёта с ионизацией откройте examples\air-ion.inp или examples\steam-ion.inp.
+   Каждый пример содержит два состава и по четыре состояния для каждого состава.
+   Чтобы взять термоданные из своей DOS-версии,
    положите ASTRA.BAS рядом с ethermo_gui.exe. Подробности и ограничения — в docs\user\dos-input.md.
    Пример с ионизацией — examples\xenon-ion.inp. С локальной базой в результат входят Xe, Xe2, Xe+ и электроны.
 4. Руководство: docs\user\guide.md; описание DOS-ввода: docs\user\dos-input.md.

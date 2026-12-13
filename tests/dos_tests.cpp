@@ -586,11 +586,13 @@ static void verify_he_ar_composition_grid(const std::vector<Species>& data) {
         catch (const std::runtime_error&) { return; }
         throw std::runtime_error("N grid direct API accepted " + reason);
     };
+    for (const std::string mode : {"<Noion>", "<Ion>", ""})
     for (const std::string pair : {"PT", "VT", "PI", "VU", "PS", "VS"}) {
-        std::string states = std::string("<Noion>") + pair[0] + "=1,2,3,4,5,6,7,8," + pair[1] + "=1000";
+        std::string states = mode + pair[0] + "=1,2,3,4,5,6,7,8," + pair[1] + "=1000";
         for (int i = 1; i < 16; ++i) states += "," + std::to_string(1000+i);
         auto limit = parse_dos(states + mixture);
-        check(limit.composition_points.size() == 2 && limit.values.size() == 8 && limit.values2.size() == 16,
+        check(limit.ionized == (mode!="<Noion>") && limit.composition_points.size() == 2 &&
+              limit.values.size() == 8 && limit.values2.size() == 16,
               "N grid parser changed the 256-point grid");
         rejected(states + ",1016" + mixture, "N grid parser exceeded 256 points");
         limit.values2.push_back(1016);
@@ -643,7 +645,7 @@ static void verify_he_ar_composition_grid(const std::vector<Species>& data) {
         rejects_job(invalid, "temperature in place of energy");
         invalid = energy;
         invalid.ionized = true;
-        rejects_job(invalid, "ionized two-axis energy grid with compositions");
+        check(supports_dos_composition_grid(invalid), "ionized grid lost nonpositive energy coordinates");
         invalid = energy;
         invalid.hp = invalid.uv = true;
         rejects_job(invalid, "both energy modes");
@@ -696,7 +698,9 @@ static void verify_repeated_second_axis() {
     rejected("<Noion>T=1000,P=.1,T=1500,[He]=1;","repeat of first axis");
     rejected("<Noion>P=.1,P=.2,T=1000,[He]=1;","repeat before second axis");
     rejected("<Noion>T=1000,T=1500,P=.1,[He]=1;","two temperature assignments before pressure");
-    rejected("<Ion>P=.1,T=1000,T=1500,[He]=1;","repeat in ionized job");
+    const auto ion=parse_dos("<Ion>P=.1,T=1000,T=1500,[He]=1;");
+    check(ion.ionized && ion.axis=="T" && ion.values==grid.values2,"repeat in ionized job");
+    rejected("<Ion>P=.1,T=1000,P=.2,[He]=1;","repeat of first axis with ions");
     rejected("<Noion<NoSol>P=.1,T=1000,T=1500,[He]=1;","repeat with NoSol");
     const auto volume=parse_dos("<Noion>T=1000,V=1,V=2,[He]=1;");
     check(volume.tv && volume.axis=="V" && volume.values==std::vector<double>({1,2}),"repeated volume");
@@ -1533,6 +1537,10 @@ int main() {
               changing.find(label+"He ",helium_point) < argon_point &&
               changing.find(label+"Ar ",argon_point) != std::string::npos,
               "candidate lists do not follow the composition after an invalid first point");
+        const auto ion_report=dos_report(execute_dos(parse_dos("<Ion<PrFull>V=1,T=3000,(20%He),(80%Ar);"),{},data));
+        check(ion_report.find(label)!=std::string::npos && ion_report.find("Показано 5 из 5")!=std::string::npos &&
+              ion_report.find("He+")!=std::string::npos && ion_report.find("Ar+")!=std::string::npos,
+              "ionized report must distinguish candidates and calculated amounts");
 
         // Mass-normalisation reference calculated independently from atomic weights
         // 1.00794 and 15.9994 g/mol, for one kilogram of H2O elements.
@@ -2268,11 +2276,31 @@ int main() {
                                    "<Noion>V=1,T=1000,(40%H2O),(60%H2O),(0%He);",
                                    "<Noion>V=1,T=1000,(0%He),(0%He),(100%Ar);",
                                    "<Noion>V=1,T=1000,(0%He),(N0%He),N0=100;",
-                                   "<Ion>V=1,T=1000,T=1500,(100%H2O);",
-                                   "<Ion>V=1,T=1000,(40%He),(60%He);",
-                                   "<Ion>V=1,U=0,[He]=1,(100%H2O);",
+                                   "<Ion>V=1,T=1000,T=1500,(100%H2O),DEL=Ar;",
+                                   "<Ion>V=1,T=1000,(40%He),(60%He),FIX=He-.1;",
+                                   "<Ion>V=1,U=0,[He]=1,(100%H2O),DEL=Ar;",
                                    "<Noion>V=1,T=1000,[He]=1,(100%H2O),DEL=Ar;"})
                 rejected(input,"unsupported V,T portion, duplicate state or non-ordinary job");
+
+            for(const std::string mode:{"<Ion>",""})
+            for(const std::string state:{"P=.1,T=3000","V=1,T=3000","P=.1,I=3000","V=1,U=1500",
+                                         "P=.1,S=12.4","V=1,S=11.15"}) {
+                const auto prefix=mode+state+",";
+                const auto reference=parse_dos(prefix+"(20%He),(80%Ar);");
+                const auto split=parse_dos(prefix+"(10%He),(10%He),(80%Ar);");
+                const auto zero_repeat=parse_dos(prefix+"(0%He),(20%He),(80%Ar);");
+                check(split.ionized && split.components.size()==3 && split.elements==reference.elements &&
+                      zero_repeat.ionized && zero_repeat.components.size()==3 && zero_repeat.elements==reference.elements,
+                      "ionized repeated portions changed the inventory");
+                const auto mixed=parse_dos(prefix+"[He]=2,(20%He),(80%Ar);");
+                check(mixed.ionized && mixed.mixed_input_mass_kg.has_value(),"ionized mixed input lost its basis");
+                near(*mixed.mixed_input_mass_kg,1.008005204,1e-12,"ionized mixed input mass");
+                const auto he=*element_index("He");
+                near(mixed.elements[he],(reference.elements[he]+2)/1.008005204,1e-10,"mixed He inventory");
+                rejected(prefix+"(0%He),(100%Ar);","ionized isolated zero portion");
+                rejected(prefix+"(0%He),(N0%He),N0=100;","variable serving as a fixed positive repeat");
+                rejected(prefix+"(0%He),(0%He),(100%Ar);","zero repeated twice without positive He");
+            }
         }
 
         // All catalog provenance fields must survive the typed bridge and agree
@@ -2476,7 +2504,7 @@ int main() {
             "<Noion<Step>P=.1,T=1000,1,1256,[H]=2,[O]=1;",
             "<Noion>P=.1,T=3000,(1e-300%H2),(1e300%O2);",
             "<Noion>P=.1,T=3000,[H]=1e-300,[O]=1e300;",
-            "<Ion>P=.1,T=1000,[He]=1,(100%H2O);",
+            "<Ion>P=.1,T=1000,[He]=1,(100%H2O),DEL=Ar;",
             "<Noion>P=.1,T=nan,[H]=2,[O]=1;"}) rejected(bad, "invalid DOS input");
 
         check(parse_dos("P=.1,T=4000,[H]=2,[O]=1;").ionized,"DOS default ionization");

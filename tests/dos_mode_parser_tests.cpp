@@ -33,11 +33,12 @@ int main(){try{
  reject("<No\r\nion>P=.1,T=300,[He]=1;");
  reject("<Noion>P=.1,T=3E\r\n2,[He]=1;");
  reject("<Noion>P=.1,T=300,[He]=1,DATA=one\r\nVAR=two;");
+ for(const std::string mode:{"<Noion>","<Ion>",""})
  for(const std::string state:{"P=.1,T=300","V=1,T=300","P=.1,I=300","V=1,U=1000","P=.1,S=11.6","V=1,S=10.65"}) {
-  const std::string source="<Noion>"+state+",[He]=1,VAR=Гелий;";
+  const std::string source=mode+state+",[He]=1,VAR=Гелий;";
   const auto clean=parse_dos(source);
   const auto tagged=parse_dos(source+"trailing");
-  check(tagged.source==source && tagged.elements==helium.elements && !tagged.ionized &&
+  check(tagged.source==source && tagged.elements==helium.elements && tagged.ionized==(mode!="<Noion>") &&
         tagged.pressure_MPa==clean.pressure_MPa && tagged.volume_m3_kg==clean.volume_m3_kg &&
         tagged.temperature_K==clean.temperature_K && tagged.enthalpy_kJ_kg==clean.enthalpy_kJ_kg &&
         tagged.internal_energy_kJ_kg==clean.internal_energy_kJ_kg && tagged.entropy_kJ_kg_K==clean.entropy_kJ_kg_K,
@@ -51,8 +52,8 @@ int main(){try{
         "Ctrl+Z must preserve the complete job without a semicolon warning");
   reject(source+'\0'+"extra");
  }
- reject("<Ion>V=1,T=300,[He]=1;trailing");
- reject("<Ion>P=.1,I=300,[He]=1;trailing");
+ reject("<Ion>V=1,T=300,[He]=1,DEL=Ar;trailing");
+ reject("P=.1,I=300,[He]=1,FIX=He-.1;trailing");
  reject("<Noion>V=1,T=1000,[He]=1,DEL=Ar;trailing");
  reject("<Noion>P=.1,T=1000,[He]=1,FIX=He-.1;trailing");
  bool wrapped_error=false;
