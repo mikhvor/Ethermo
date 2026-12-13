@@ -269,6 +269,75 @@ void check_ch_catalog(std::string data) {
     check_ionized_mixtures(std::move(data),ch3o);
 }
 
+void check_interval_boundary() {
+    constexpr double split=1800;
+    const double below=std::nextafter(split,300.), above=std::nextafter(split,6000.);
+    Species gas{};
+    gas.name="He";
+    gas.atoms=inputs({"He"});
+    gas.intervals={{300,split,{0,0,2}}, {split,6000,{0,0,4}}};
+    for (bool bas : {true,false}) {
+        gas.reference=bas ? "local_astra_bas_unverified" : find_species(nasa_species(),"He").reference;
+        const auto verify=[&](double temperature,std::size_t index) {
+            check(thermo_interval_at(gas,temperature)==&gas.intervals[index],"wrong interval at a shared boundary");
+            const auto properties=nasa_properties(gas,temperature);
+            const double cp=(index==0 ? 2 : 4)*gas_constant;
+            check(std::abs(properties.cp_J_mol_K-cp)<1e-12 && std::abs(properties.h_J_mol-cp*temperature)<1e-8,
+                  "property evaluator and interval selection disagree");
+        };
+        verify(below,0);
+        verify(split,bas ? 0 : 1);
+        verify(above,1);
+        check(crosses_thermo_boundary(gas,split,below,split)==!bas &&
+              crosses_thermo_boundary(gas,split,split,above)==bas,
+              "wrong continuity check at a search endpoint");
+        check(crosses_thermo_boundary(gas,split,below,above) &&
+              !crosses_thermo_boundary(gas,split,split,split) &&
+              !crosses_thermo_boundary(gas,split,300,below) &&
+              !crosses_thermo_boundary(gas,split,above,6000),
+              "wrong continuity check inside or outside the search range");
+    }
+}
+
+void check_grouped_neutral_mixtures(const std::string& data) {
+    const auto verify=[&](const std::vector<ElementVector>& compositions,std::size_t count) {
+        const auto rows=read_astra_bas_neutral_mixtures(data,compositions);
+        const auto catalog=read_astra_bas_grouped_neutral_mixtures(data,compositions);
+        auto expected=astra_bas_neutral_names(compositions);
+        std::vector<std::string> names;
+        for (const auto& row : rows)
+            if (std::find(names.begin(),names.end(),row.name)==names.end()) names.push_back(row.name);
+        check(names.size()==count && catalog.size()==count,"grouped neutral catalog is incomplete");
+        for (std::size_t i=0;i<catalog.size();++i) {
+            const auto& s=catalog[i];
+            check(s.name==names[i] && !s.charge && !s.synthetic && s.reference=="local_astra_bas_unverified" &&
+                  s.condensed==(s.name=="C(c)"),"grouped neutral identity, order or phase");
+            std::size_t n=0;
+            for (const auto& row : rows) if (row.name==s.name) {
+                if ((s.name=="C2N" && n==1) || (s.name=="CH3O" && n==2)) break;
+                const auto& source=row.intervals.at(0);
+                const auto& interval=s.intervals.at(n++);
+                check(s.atoms==row.atoms && interval.minimum_K==source.minimum_K &&
+                      interval.maximum_K==source.maximum_K && interval.coefficients==source.coefficients &&
+                      interval.origin==source.origin,"grouped neutral interval differs from first source fit");
+            }
+            check(s.intervals.size()==n,"grouped neutral catalog retained a repeated fit");
+        }
+        std::sort(expected.begin(),expected.end());
+        std::sort(names.begin(),names.end());
+        check(names==expected,"neutral names disagree with the source rows");
+    };
+    verify({inputs({"He","Ar"})},2);
+    verify({inputs({"C","H","N","O","He","Ne","Ar","Kr","Xe"})},100);
+    const auto carbon=inputs({"C"}), hno=inputs({"H","N","O"});
+    verify({carbon,hno,carbon},35);
+    auto bad=data;
+    set_word(bad,15,2,0x7fc00000); // Unused He+ cannot invalidate the neutral gas.
+    check(read_astra_bas_grouped_neutral_mixtures(bad,{inputs({"He"})}).size()==1,"unexpected ion dependency");
+    rejects([&]{astra_bas_neutral_names({hno,inputs({"S"})});},"unsupported input element");
+    rejects([&]{astra_bas_neutral_names({});},"empty");
+}
+
 void check_ionized_mixtures(std::string data, unsigned ch3o) {
     // Replace the intentionally malformed ions and C(c) from the gas-only tests.
     set_word(data,2006,18,0);
@@ -306,6 +375,7 @@ void check_ionized_mixtures(std::string data, unsigned ch3o) {
         record(data,next++,ion.identity,ion.counts,300,ion.rows==1 ? 6000.f : 2200.f);
         if (ion.rows==2) record(data,next++,ion.identity,ion.counts,2200,6000);
     }
+    check_grouped_neutral_mixtures(data);
     const auto steam=inputs({"H","O"}), air=inputs({"N","O"}), hno=inputs({"H","N","O"});
     const auto carbon=inputs({"C"}), chno=inputs({"C","H","N","O"});
     const auto all=inputs({"C","H","N","O","He","Ne","Ar","Kr","Xe"});
@@ -376,6 +446,7 @@ void check_ionized_mixtures(std::string data, unsigned ch3o) {
     auto bad=data;
     set_word(bad,44,18,0);
     rejects([&]{read_astra_bas_ionized_mixtures(bad,{air});},"missing gas intervals for N2");
+    rejects([&]{read_astra_bas_grouped_neutral_mixtures(bad,{air});},"missing gas intervals for N2");
     bad=data; record(bad,next-1,307010000,101040000,2201,6000);
     rejects([&]{read_astra_bas_ionized_mixtures(bad,{hno});},"discontinuous");
     bad=data; record(bad,next,407080000,101030000);
@@ -385,18 +456,20 @@ void check_ionized_mixtures(std::string data, unsigned ch3o) {
     bad=data; record(bad,next,207080000,1030000);
     rejects([&]{read_astra_bas_ionized_mixtures(bad,{air});},"unrecognized neutral");
     rejects([&]{read_astra_bas_gases(bad,air);},"unrecognized neutral");
-    for (unsigned index : {2013U,ch3o+2,ch3o+3}) {
-        bad=data; set_word(bad,index,2,0x7fc00000);
-        rejects([&]{read_astra_bas_ionized_mixtures(bad,{chno});},"numeric field");
+    for (const auto read_grouped : {&read_astra_bas_ionized_mixtures,&read_astra_bas_grouped_neutral_mixtures}) {
+        for (unsigned index : {2013U,ch3o+2,ch3o+3}) {
+            bad=data; set_word(bad,index,2,0x7fc00000);
+            rejects([&]{read_grouped(bad,{chno});},"numeric field");
+        }
+        bad=data; record(bad,ch3o+3,206010800,1030100,1801,6000);
+        rejects([&]{read_grouped(bad,{chno});},"discontinuous");
+        bad=data; set_word(bad,2013,18,0);
+        rejects([&]{read_grouped(bad,{chno});},"missing gas intervals for C2N");
+        bad=data; set_word(bad,3200,18,0);
+        rejects([&]{read_grouped(bad,{carbon});},"missing intervals for condensed carbon");
+        bad=data; record(bad,3199,106000000,1000000,1601,3700);
+        rejects([&]{read_grouped(bad,{carbon});},"discontinuous");
     }
-    bad=data; record(bad,ch3o+3,206010800,1030100,1801,6000);
-    rejects([&]{read_astra_bas_ionized_mixtures(bad,{chno});},"discontinuous");
-    bad=data; set_word(bad,2013,18,0);
-    rejects([&]{read_astra_bas_ionized_mixtures(bad,{chno});},"missing gas intervals for C2N");
-    bad=data; set_word(bad,3200,18,0);
-    rejects([&]{read_astra_bas_ionized_mixtures(bad,{carbon});},"missing intervals for condensed carbon");
-    bad=data; record(bad,3199,106000000,1000000,1601,3700);
-    rejects([&]{read_astra_bas_ionized_mixtures(bad,{carbon});},"discontinuous");
     rejects([&]{read_astra_bas_ionized_mixtures(data,{steam,inputs({"S"})});},"unsupported input element");
     rejects([&]{astra_bas_ionized_names({air,inputs({"S","O"})});},"unsupported input element");
     rejects([&]{astra_bas_ionized_names({});},"empty");
@@ -740,6 +813,7 @@ void check_air_carbon_catalog(std::string data) {
 }
 
 int main() try {
+    check_interval_boundary();
     check(astra_bas_atomic_number("Xe")==54 && astra_bas_atomic_number("O")==8 &&
           !astra_bas_atomic_number("S") && !astra_bas_atomic_number("XeO3"),
           "BAS element lookup must accept only supported atomic symbols");

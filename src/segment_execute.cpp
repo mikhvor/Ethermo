@@ -305,9 +305,8 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
                 std::vector<std::string> names;names.reserve(coverage.free_available.size());
                 for(const auto id:coverage.free_available) {check(budget);if(id>=point.species.size())throw std::runtime_error("Invalid canonical candidate index");names.push_back(point.species[id].name);}
                 try {
-                    // nasa_properties selects the last matching interval in
-                    // catalog order; only accept a boundary when that order
-                    // actually selects the upper interval unambiguously.
+                    // A shared endpoint is resolved by the catalog's own
+                    // convention. Overlapping or unordered fits are ambiguous.
                     const auto validate_order=[&](const std::string& name) {
                         const auto& ranges=lookup(catalog,name,budget).intervals;
                         for(std::size_t k=1;k<ranges.size();++k) {

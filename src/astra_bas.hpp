@@ -21,6 +21,11 @@ std::vector<Species> read_astra_bas_gas_mixtures(std::string_view bytes,
 // Include C(c) for every carbon-bearing inventory. Equilibrium determines its amount.
 std::vector<Species> read_astra_bas_neutral_mixtures(std::string_view bytes,
                                                    const std::vector<ElementVector>& inventories);
+// Group neutral intervals per species, including C(c), for a temperature search.
+// Validate all source rows but keep only the first fit for C2N and CH3O.
+std::vector<Species> read_astra_bas_grouped_neutral_mixtures(std::string_view bytes,
+                                                           const std::vector<ElementVector>& inventories);
+std::vector<std::string> astra_bas_neutral_names(const std::vector<ElementVector>& inventories);
 // Ionized C/H/N/O and noble gas mixtures include C(c) when carbon is present.
 // Keep the first fit per species in BAS order after verifying all source rows.
 // The names describe the expected set, including the pinned NASA electron.

@@ -121,7 +121,10 @@ bool compatible(std::uint32_t code, const std::array<bool,100>& active) {
     }
     return true;
 }
-enum class CatalogUse { neutral_rows, neutral_mixtures, ionized_noble_species, ionized_mixtures };
+enum class CatalogUse { neutral_rows, neutral_mixtures, grouped_neutral_mixtures, ionized_noble_species, ionized_mixtures };
+bool includes_ions(CatalogUse use) {
+    return use == CatalogUse::ionized_noble_species || use == CatalogUse::ionized_mixtures;
+}
 struct RangeState {
     unsigned count{};
     double last_upper{};
@@ -155,17 +158,17 @@ auto catalog_filter(const std::vector<ElementVector>& inventories, CatalogUse us
 }
 std::vector<Species> read_catalog(std::string_view bytes, const std::vector<ElementVector>& inventories, CatalogUse use) {
     if (bytes.size() != blocks * block_bytes) throw std::runtime_error("ASTRA.BAS: incorrect file size for this catalog layout");
-    const bool ionized = use == CatalogUse::ionized_noble_species || use == CatalogUse::ionized_mixtures;
+    const bool ionized = includes_ions(use);
+    const bool grouped = ionized || use == CatalogUse::grouped_neutral_mixtures;
     const auto requested = catalog_filter(inventories,use);
     // Phase 2 is neutral, 3 is positive and 4 is negative. Bounds and
     // source indices are independent even for ions of the same formula.
     std::array<std::array<RangeState,std::size(gases)>,3> states{};
-    const bool include_carbon = (use == CatalogUse::neutral_mixtures || use == CatalogUse::ionized_mixtures)
-                                && requested(6'00'00'00);
+    const bool include_carbon = use != CatalogUse::neutral_rows && requested(6'00'00'00);
     RangeState carbon{};
     std::vector<Species> result;
     const auto append = [&](RangeState& state, Species row) {
-        if (ionized && state.count) {
+        if (grouped && state.count) {
             result[state.species_index].intervals.push_back(row.intervals.front());
         } else {
             state.species_index = result.size();
@@ -227,8 +230,8 @@ std::vector<Species> read_catalog(std::string_view bytes, const std::vector<Elem
                 row.charge = phase==3 ? 1 : -1;
             }
             // Validate even the repeated C2N and CH3O fits above. Only the
-            // first is active in an ionized snapshot with grouped intervals.
-            if (!ionized || !second_fit) append(state,std::move(row));
+            // first is active in a snapshot with grouped intervals.
+            if (!grouped || !second_fit) append(state,std::move(row));
             ++state.count;
             state.last_upper = values[1];
         }
@@ -243,6 +246,18 @@ std::vector<Species> read_catalog(std::string_view bytes, const std::vector<Elem
         throw std::runtime_error("ASTRA.BAS: missing intervals for condensed carbon");
     if (ionized) result.push_back(find_species(nasa_species(),"e-"));
     return result;
+}
+std::vector<std::string> mixture_names(const std::vector<ElementVector>& inventories, CatalogUse use) {
+    const auto requested = catalog_filter(inventories,use);
+    const bool ionized = includes_ions(use);
+    std::vector<std::string> names;
+    for (const auto& gas : gases) if (requested(gas.element_code)) {
+        for (unsigned phase=2; phase<=(ionized ? 4U : 2U); ++phase)
+            if (gas.intervals(phase)) names.push_back(gas.label(phase));
+    }
+    if (requested(6'00'00'00)) names.emplace_back("C(c)");
+    if (ionized) names.emplace_back("e-");
+    return names;
 }
 }
 std::size_t astra_bas_neutral_row_limit() noexcept {
@@ -259,19 +274,17 @@ std::vector<Species> read_astra_bas_gas_mixtures(std::string_view bytes, const s
 std::vector<Species> read_astra_bas_neutral_mixtures(std::string_view bytes, const std::vector<ElementVector>& inventories) {
     return read_catalog(bytes,inventories,CatalogUse::neutral_mixtures);
 }
+std::vector<Species> read_astra_bas_grouped_neutral_mixtures(std::string_view bytes, const std::vector<ElementVector>& inventories) {
+    return read_catalog(bytes,inventories,CatalogUse::grouped_neutral_mixtures);
+}
+std::vector<std::string> astra_bas_neutral_names(const std::vector<ElementVector>& inventories) {
+    return mixture_names(inventories,CatalogUse::grouped_neutral_mixtures);
+}
 std::vector<Species> read_astra_bas_ionized_mixtures(std::string_view bytes, const std::vector<ElementVector>& inventories) {
     return read_catalog(bytes,inventories,CatalogUse::ionized_mixtures);
 }
 std::vector<std::string> astra_bas_ionized_names(const std::vector<ElementVector>& inventories) {
-    const auto requested = catalog_filter(inventories,CatalogUse::ionized_mixtures);
-    std::vector<std::string> names;
-    for (const auto& gas : gases) if (requested(gas.element_code)) {
-        for (unsigned phase=2; phase<=4; ++phase)
-            if (gas.intervals(phase)) names.push_back(gas.label(phase));
-    }
-    if (requested(6'00'00'00)) names.emplace_back("C(c)");
-    names.emplace_back("e-");
-    return names;
+    return mixture_names(inventories,CatalogUse::ionized_mixtures);
 }
 std::vector<Species> read_astra_bas_ionized_noble_gases(std::string_view bytes, const ElementVector& inventory) {
     return read_catalog(bytes,{inventory},CatalogUse::ionized_noble_species);

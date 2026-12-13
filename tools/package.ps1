@@ -84,6 +84,7 @@ Ethermo $version — Windows x64
    В examples\steam-carbon-dioxide.inp заданы азот, водяной пар, углекислый газ и аргон при 1 м³/кг.
    Примеры examples\he-ar-*.inp показывают поиск температуры для двух составов He/Ar.
    Оставьте поле продуктов пустым и используйте границы поиска 1000 и 4000 K.
+   С ASTRA.BAS эти примеры используют локальную базу. Источник указан в отчёте.
    В examples\air.inp задана смесь 77% N2 и 23% O2 по массе; examples\carbon-dioxide.inp задаёт CO2.
    Пример examples\air-carbon-dioxide.inp объединяет азот, кислород и CO2.
    Для расчёта с ионизацией откройте examples\air-ion.inp или examples\steam-ion.inp.

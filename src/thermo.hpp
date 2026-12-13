@@ -54,6 +54,9 @@ struct Properties {
 
 const std::vector<Species>& nasa_species();
 const Species& find_species(const std::vector<Species>& data, const std::string& name);
+// BAS owns the first matching interval at a shared endpoint. NASA9 owns the last.
+const Interval* thermo_interval_at(const Species&, double temperature_K);
+bool crosses_thermo_boundary(const Species&, double boundary_K, double minimum_K, double maximum_K);
 Properties nasa_properties(const Species& species, double temperature_K);
 
 struct Request {

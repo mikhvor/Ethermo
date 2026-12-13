@@ -116,12 +116,45 @@ std::vector<ElementVector> ionized_bas_inventories(const DosJob& job) {
     return bas_inventories(job);
 }
 
+std::vector<ElementVector> inverse_bas_inventories(const DosJob& job) {
+    ElementVector inventory{};
+    if (!ordinary_dos_conditions(job) || job.tv ||
+        (int(job.hp)+int(job.uv)+int(job.ps)+int(job.vs))!=1 ||
+        !bas_compositions(job,inventory)) return {};
+    return bas_inventories(job);
+}
+
 void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
     if (file.empty() || job.astra_user_database || job.astra_overlay_database ||
-        job.astra_user_species || job.ionized_bas_species || !ordinary_dos_temperature_state(job)) return;
+        job.astra_user_species || job.ionized_bas_species || job.inverse_bas_species) return;
 
-    std::string source = job.ionized ? "ASTRA.BAS" : "data/astra-incomp.txt";
+    const bool inverse=job.hp || job.uv || job.ps || job.vs;
+    if (!inverse && !ordinary_dos_temperature_state(job)) return;
+    std::string source = (job.ionized || inverse) ? "ASTRA.BAS" : "data/astra-incomp.txt";
     try {
+        if (inverse) {
+            const auto inventories=inverse_bas_inventories(job);
+            if (inventories.empty()) return;
+            if (!job.ionized && catalog_exists(dos_io_path(file)))
+                job.warnings.push_back("При поиске температуры дополнение data/astra-incomp.txt не применяется. При сравнении с прямым расчётом проверьте источник свойств.");
+            const auto path=dos_io_path(file.parent_path().parent_path() / source);
+            if (!catalog_exists(path)) return;
+            const auto bytes=read_catalog(path);
+            std::vector<Species> rows;
+            try {
+                rows=job.ionized ? read_astra_bas_ionized_mixtures(bytes,inventories)
+                                 : read_astra_bas_grouped_neutral_mixtures(bytes,inventories);
+            } catch (const std::runtime_error& e) {
+                job.warnings.push_back(std::string("Для поиска температуры не удалось загрузить полный набор ASTRA.BAS. Используется встроенная база NASA. ")+e.what());
+                return;
+            }
+#ifdef _WIN32
+            job.local_astra_catalog_sha256=catalog_sha256(bytes);
+#endif
+            job.local_astra_catalog_source=source;
+            job.inverse_bas_species=std::make_shared<const std::vector<Species>>(std::move(rows));
+            return;
+        }
         if (job.ionized) {
             const auto inventories = ionized_bas_inventories(job);
             if (inventories.empty()) return;

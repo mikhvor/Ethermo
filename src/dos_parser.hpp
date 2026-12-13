@@ -96,6 +96,8 @@ struct DosJob {
     std::optional<double> mixed_input_mass_kg;
     std::string local_astra_catalog_source;
     std::shared_ptr<const std::vector<Species>> ionized_bas_species;
+    // For inverse jobs the same complete catalog is used at every trial T.
+    std::shared_ptr<const std::vector<Species>> inverse_bas_species;
 };
 bool supports_dos_job_tail(const DosJob&);
 bool ordinary_dos_conditions(const DosJob&);

@@ -27,7 +27,7 @@ void ranges(const Species& s,double lo,double hi) {
         const auto& a=v[i];
         if(i && a.minimum_K<v[i-1].maximum_K && a.minimum_K<=hi && v[i-1].maximum_K>=lo)
             throw std::runtime_error("V,S bracket overlaps NASA intervals: "+s.name);
-        if(i && a.minimum_K==v[i-1].maximum_K && a.minimum_K>lo && a.minimum_K<=hi) {
+        if(i && a.minimum_K==v[i-1].maximum_K && crosses_thermo_boundary(s,a.minimum_K,lo,hi)) {
             Species left=s,right=s;left.intervals={v[i-1]};right.intervals={a};
             const auto p=nasa_properties(left,a.minimum_K),q=nasa_properties(right,a.minimum_K);
             const double scale=std::max({gas_constant,std::abs(p.s_J_mol_K),std::abs(q.s_J_mol_K)});

@@ -79,16 +79,7 @@ ElementVector check_ranges(const UVRequest& r,const std::vector<Species>& data) 
             const auto& a=ranges[i];const auto& prev=ranges[i-1];
             if(a.minimum_K<prev.maximum_K && a.minimum_K<=r.maximum_K && prev.maximum_K>=r.minimum_K)
                 throw std::runtime_error("UV bracket crosses overlapping data for "+name);
-            bool crosses_boundary=a.minimum_K>r.minimum_K && a.minimum_K<r.maximum_K;
-            if((a.minimum_K==r.minimum_K || a.minimum_K==r.maximum_K) && a.minimum_K==prev.maximum_K) {
-                const Interval* selected=nullptr;
-                for(const auto& original:s.intervals)
-                    if(a.minimum_K>=original.minimum_K && a.minimum_K<=original.maximum_K)selected=&original;
-                const bool upper_selected=selected && selected->minimum_K==a.minimum_K;
-                crosses_boundary=(a.minimum_K==r.minimum_K && !upper_selected) ||
-                                 (a.minimum_K==r.maximum_K && upper_selected);
-            }
-            if(a.minimum_K==prev.maximum_K && crosses_boundary) {
+            if(a.minimum_K==prev.maximum_K && crosses_thermo_boundary(s,a.minimum_K,r.minimum_K,r.maximum_K)) {
                 Species left=s,right=s;left.intervals={prev};right.intervals={a};
                 const auto l=nasa_properties(left,a.minimum_K),u=nasa_properties(right,a.minimum_K);
                 const double hs=std::max({gas_constant*a.minimum_K,std::abs(l.h_J_mol),std::abs(u.h_J_mol)});
