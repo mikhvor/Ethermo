@@ -381,6 +381,27 @@ int main() { try {
   near(amount(c,"CH4"),.001563839575053014,1e-9,"graphite CH4");
   near(amount(c,"H2"),1.996872320849894,1e-9,"graphite H2");
   near(amount(c,"C(gr)"),.9984361604249471,1e-9,"graphite phase");
+  // The gas-only iterate needs a trace refinement before the phase stability
+  // check can bring back the small amount of condensed carbon.
+  {
+    const std::vector<Species> phases{
+      {"C",{1,0,0,0},false,{},true,16,"synthetic"},
+      {"O",{0,0,1,0},false,{},true,24,"synthetic"},
+      {"N",{0,0,0,1},false,{},true,0,"synthetic"},
+      {"CO",{1,0,1,0},false,{},true,0,"synthetic"},
+      {"CO2",{1,0,2,0},false,{},true,5,"synthetic"},
+      {"C(c)",{1,0,0,0},true,{},true,0,"synthetic"}};
+    const Request req{1500,standard_pressure,{1,0,1,4},{"C","O","N","CO","CO2","C(c)"}};
+    const auto state=solve(req,phases);
+    const double solid=amount(state,"C(c)"),co=amount(state,"CO"),co2=amount(state,"CO2");
+    const double carbon_gas=amount(state,"C"),oxygen=amount(state,"O");
+    const double gas=carbon_gas+oxygen+co+co2+amount(state,"N");
+    check(solid>1e-3 && solid<2e-3 && state.max_kkt_residual<1e-8,"C/N/O condensed phase stability");
+    // Cancel CO before summation so that the dominant gas cannot hide a trace error.
+    near(carbon_gas+solid,oxygen+co2,1e-9*(oxygen+co2),"C/N/O trace balance");
+    near(carbon_gas/gas,std::exp(-16.),1e-15,"C(c) vapor equilibrium");
+    near(co2*gas/(co*co),std::exp(-5.),1e-11,"C(c) + CO2 equilibrium with CO");
+  }
   // A small affinity violation can represent a material phase amount when a
   // trace gas controls the saturation pressure. It must not be rounded away.
   {

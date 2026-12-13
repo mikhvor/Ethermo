@@ -33,17 +33,28 @@ int main(){try{
  reject("<No\r\nion>P=.1,T=300,[He]=1;");
  reject("<Noion>P=.1,T=3E\r\n2,[He]=1;");
  reject("<Noion>P=.1,T=300,[He]=1,DATA=one\r\nVAR=two;");
- const std::string labelled_source="<Noion>P=.1,T=300,[He]=1,VAR=Гелий;";
- const auto trailing_job=parse_dos(labelled_source+"trailing");
- check(trailing_job.source==labelled_source && trailing_job.elements==helium.elements &&
-       trailing_job.pressure_MPa==helium.pressure_MPa && trailing_job.temperature_K==helium.temperature_K &&
-       !trailing_job.ionized,"ordinary P,T tail changed the effective source or conditions");
- bool tail_warning=false;
- for(const auto& warning:trailing_job.warnings)
-  tail_warning|=warning.find("первой точкой с запятой")!=std::string::npos && warning.find("пропущен")!=std::string::npos;
- check(tail_warning,"ordinary P,T ignored tail has no warning");
- reject("<Noion>V=1,T=300,[He]=1;trailing");
- reject("<Noion>P=.1,I=300,[He]=1;trailing");
+ for(const std::string state:{"P=.1,T=300","V=1,T=300","P=.1,I=300","V=1,U=1000","P=.1,S=11.6","V=1,S=10.65"}) {
+  const std::string source="<Noion>"+state+",[He]=1,VAR=Гелий;";
+  const auto clean=parse_dos(source);
+  const auto tagged=parse_dos(source+"trailing");
+  check(tagged.source==source && tagged.elements==helium.elements && !tagged.ionized &&
+        tagged.pressure_MPa==clean.pressure_MPa && tagged.volume_m3_kg==clean.volume_m3_kg &&
+        tagged.temperature_K==clean.temperature_K && tagged.enthalpy_kJ_kg==clean.enthalpy_kJ_kg &&
+        tagged.internal_energy_kJ_kg==clean.internal_energy_kJ_kg && tagged.entropy_kJ_kg_K==clean.entropy_kJ_kg_K,
+        "ordinary tail changed the effective source or conditions");
+  const auto& warning=tagged.warnings;
+  check(warning.size()==clean.warnings.size()+1 &&
+        warning.back().find("первой точкой с запятой")!=std::string::npos &&
+        warning.back().find("пропущен")!=std::string::npos,"missing ordinary tail warning");
+  const auto eof=decode_dos_document(source+"\x1aignored");
+  check(eof.ignored_after_eof && eof.text==source && parse_dos(eof.text).warnings==clean.warnings,
+        "Ctrl+Z must preserve the complete job without a semicolon warning");
+  reject(source+'\0'+"extra");
+ }
+ reject("<Ion>V=1,T=300,[He]=1;trailing");
+ reject("<Ion>P=.1,I=300,[He]=1;trailing");
+ reject("<Noion>V=1,T=1000,[He]=1,DEL=Ar;trailing");
+ reject("<Noion>P=.1,T=1000,[He]=1,FIX=He-.1;trailing");
  bool wrapped_error=false;
  try{(void)parse_dos("<Noion>P=.1,T=3\r\n0X,[He]=1;");}
  catch(const std::runtime_error& e){wrapped_error=std::string(e.what()).find("line 2, column 2:")!=std::string::npos;}

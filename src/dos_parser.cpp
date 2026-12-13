@@ -441,15 +441,18 @@ bool dos_species_compatible(const ElementVector& species_atoms, const ElementVec
     return true;
 }
 
-static bool ordinary_dos_state(const DosJob& job) {
+static bool ordinary_dos_conditions(const DosJob& job) {
     return !job.shock && !job.no_sol && !job.frozen_nozzle && !job.freeze_temperature_K &&
            !job.shock_final_pressure_MPa && !job.shock_velocity_m_s &&
            job.nozzle_exit_pressures_MPa.empty() && job.nozzle_conditions_MPa.empty() &&
            !job.nozzle_ratio_kind && job.nozzle_ratio_conditions.empty() &&
            job.fuel_thermal_axis.empty() && job.fuel_thermal_values.empty() &&
-           !job.energy_series_override &&
            job.exclusions.empty() && job.fixed_species.empty() && job.mixtures.empty() &&
            !job.fuel && !job.oxidizer && job.fuel_points.empty();
+}
+
+static bool ordinary_dos_state(const DosJob& job) {
+    return !job.energy_series_override && ordinary_dos_conditions(job);
 }
 
 bool ordinary_dos_temperature_state(const DosJob& job) {
@@ -458,6 +461,13 @@ bool ordinary_dos_temperature_state(const DosJob& job) {
 
 bool ordinary_dos_pt(const DosJob& job) {
     return !job.tv && ordinary_dos_temperature_state(job);
+}
+
+bool supports_dos_job_tail(const DosJob& job) {
+    // Component energies can replace a series without changing the boundary
+    // of the ordinary job. Inbibl and Incomp still need their data after it.
+    return !job.astra_user_database && !job.astra_overlay_database &&
+           (ordinary_dos_pt(job) || (!job.ionized && ordinary_dos_conditions(job)));
 }
 
 bool supports_astra_thermo_state(const DosJob& job) {
@@ -1074,7 +1084,7 @@ DosJob Parser::parse() {
     }
     for(double n:j.elements)if(!std::isfinite(n))fail("composition overflow");
     if (has_tail) {
-        if (syntax != DosFormulaSyntax::astra || !ordinary_dos_pt(j)) fail("trailing text after semicolon");
+        if (syntax != DosFormulaSyntax::astra || !supports_dos_job_tail(j)) fail("trailing text after semicolon");
         const auto control = s.find_first_of(std::string_view("\0\x1a", 2), source_end);
         if (control != s.npos) fail("unexpected control byte after semicolon");
         j.source.resize(source_end);

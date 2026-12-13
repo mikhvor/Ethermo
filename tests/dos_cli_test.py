@@ -192,7 +192,10 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         b"\x1a<Noion>P=.1,T=1000,[He]=1;",
         b"<Noion<Incomp>P=.1,T=1000,[He]=1;\x1a\nHe,300,2000,40,5,0,0,0,0,0,0;\nEND",
         b"<Noion<Incomp>P=.1,T=1000,[He]=1;\nHe,300,2000,40,5,0,0,0,0,0,0;\nEND\x1aextra",
-        b"<Noion>V=1,T=1000,[He]=1;\x1aextra",
+        b"<Ion>V=1,T=1000,[He]=1;\x1aextra",
+        b"<Ion>P=.1,I=300,[He]=1;\x1aextra",
+        b"<Noion>V=1,T=1000,[He]=1,DEL=Ar;\x1aextra",
+        b"<Noion>P=.1,T=1000,[He]=1,FIX=He-.1;\x1aextra",
         b"<Noion>P=.1,T=1000,[He]=1;\x1a" + bytes(1024 * 1024),
     ):
         path.write_bytes(payload)
@@ -546,6 +549,55 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
                 assert sum(warning in w for w in restored['warnings']) == bool(echoed[len(ordinary):].strip())
         assert job(ordinary.replace('T=', 'T=?')+next_job).returncode == 2
         assert job('\n'.join((box_top, ordinary+' текст;', result_tail)), '--dos-report-input').returncode == 2
+
+    # ASTRA echoes a same-line suffix even when it follows a DOS EOF marker.
+    # Replaying the frame and the input should yield only the first job.
+    def check_ordinary_tail(doc, clean, expected, eof):
+        assert doc["status"] == "complete" and doc["points"] == expected["points"]
+        assert doc["input"]["source_text"].lstrip(" ") == clean
+        assert sum("первой точкой с запятой" in w for w in doc["warnings"]) == int(not eof)
+        assert sum("Ctrl+Z" in w for w in doc["warnings"]) == int(eof)
+
+    for state in ("P=.1,T=1000", "V=1,T=1000", "P=.1,I=2200", "V=1,U=1000", "P=.1,S=11.6", "V=1,S=10.65"):
+        clean = f"<Noion>VAR=Смесь,{state},(20%He),(80%Ar);"
+        expected = parsed(job(clean), 0)
+        for codec in ("cp866", "utf8"):
+            for suffix in (" проба 2", "\x1aignored"):
+                eof = suffix.startswith("\x1a")
+                path.write_bytes((clean + suffix).encode(codec))
+                check_ordinary_tail(parsed(invoke(path), 0), clean, expected, eof)
+                frame_path.write_bytes(frame([clean + suffix], result_tail).encode(codec))
+                auto = parsed(invoke(frame_path), 0)
+                assert auto == parsed(invoke(frame_path, "--dos-report-input"), 0)
+                assert auto["input"]["encoding"] == codec
+                check_ordinary_tail(auto, clean, expected, eof)
+
+    for clean in ("<Noion>I=2000,2400,P=.1,.2,(20%He[2300]),(80%Ar[2200]);",
+                  "<Noion>V=1,U=800,1300,(20%He[1100]),(80%Ar[1000]);"):
+        expected = parsed(job(clean), 0)
+        for suffix in (" note", "\x1aignored"):
+            path.write_bytes((clean + suffix).encode("ascii"))
+            check_ordinary_tail(parsed(invoke(path), 0), clean, expected, suffix.startswith("\x1a"))
+
+    complete = "<Noion>V=1,T=1000,[He]=1;"
+    catalog = catalog_echo("<Noion<Incomp>", "P=.1,T=1000,[He]=1;",
+                           ["He,300,2000,40,5,0,0,0,0,0,0;"], "END", result_tail)
+    for damaged in (
+        frame([complete[:-1] + "\x1aignored"]),
+        frame([complete[:-1] + "\x1a;"]),
+        frame([complete + "\x00ignored"]),
+        border + "\r\n" + complete + "\x1aignored",
+        "\x1aignored\r\n" + frame([complete]),
+        frame([complete], "\x1aignored\r\n" + result_tail),
+        frame([complete], result_tail.replace("T=3999", "T=39\x1a99")),
+        catalog.replace("[He]=1;", "[He]=1;\x1aignored"),
+        catalog.replace("He,300", "He,3\x1a00"),
+    ):
+        for codec in ("cp866", "utf8"):
+            frame_path.write_bytes(damaged.encode(codec))
+            for mode in ((), ("--dos-report-input",)):
+                bad = invoke(frame_path, *mode)
+                assert bad.returncode == 2 and not bad.stdout and bad.stderr, (codec, damaged, mode)
 
     # The original DOS program evaluated the same Be state with a wrapped row,
     # two records on one physical line, and ENDEND on the last record line.
@@ -2620,7 +2672,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
 
     invalid = [
         "<Noion>P=.1,T=3000,[H]=2,[O]=1",
-        "<Noion>V=1,T=1000,[He]=1;extra",
+        "<Ion>V=1,T=1000,[He]=1;extra",
         "<Noion>P=.1,T=3000,(1e-300%H2),(1e300%O2);",
         "<Noion>P=.1,T=300,(100%C1e300C1);",
         "<Noion>P=.1,T=300,(100%C1C1e300);",

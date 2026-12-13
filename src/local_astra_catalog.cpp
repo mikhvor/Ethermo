@@ -64,10 +64,6 @@ std::string read_catalog(const fs::path& path) {
 // Each N mixture must qualify on its own. Maxima select all elements needed by the immutable snapshot.
 bool include_bas_composition(ElementVector& combined, const ElementVector& amounts) {
     for (double amount : amounts) if (!std::isfinite(amount) || amount < 0) return false;
-    // Condensed carbon has been checked for C/O and noble gas mixtures.
-    if (astra_bas_needs_condensed_carbon(amounts) &&
-        (amounts[*element_index("H")] > 0 || amounts[*element_index("N")] > 0))
-        return false;
     bool present = false;
     for (std::size_t i = 0; i < amounts.size(); ++i) {
         if (amounts[i] == 0) continue;
@@ -154,7 +150,7 @@ void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
             if (!catalog_exists(bas_path)) return;
             ElementVector inventory{};
             if (!bas_compositions(job, inventory)) {
-                job.warnings.push_back("Для этого набора составов используется встроенная база NASA. Из локальной ASTRA.BAS доступны нейтральные газы C/H/N/O с добавками He, Ne, Ar, Kr и Xe. В присутствии H или N требуется не менее двух атомов O на атом C.");
+                job.warnings.push_back("Для этого набора составов используется встроенная база NASA. Локальная ASTRA.BAS поддерживает нейтральные смеси C/H/N/O с добавками He, Ne, Ar, Kr и Xe.");
                 return;
             }
             bytes = read_catalog(bas_path);
@@ -162,8 +158,6 @@ void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
             validate_astra_user_species(rows);
             if (inventory[*element_index("H")] > 0 && inventory[*element_index("C")] == 0)
                 job.warnings.push_back("Для водородсодержащих смесей выбираются совместимые нейтральные газы из поддерживаемого набора. Конденсированные вещества из ASTRA.BAS не читались.");
-            if (inventory[*element_index("C")] > 0 && std::none_of(rows.begin(),rows.end(),[](const auto& s){return s.condensed;}))
-                job.warnings.push_back("Для углеродсодержащих смесей выбираются совместимые нейтральные газы C/H/N/O. Конденсированный углерод из ASTRA.BAS не учитывается. Расчёт относится к газовой фазе.");
         } else {
             job.warnings.push_back("Загружено дополнение data/astra-incomp.txt. В отчёте указано, какие записи применились при температуре расчёта. Значения пользователя не проверены.");
         }

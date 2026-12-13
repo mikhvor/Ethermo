@@ -2471,7 +2471,7 @@ int main() {
               parse_dos(first_job+"\r\n ").warnings == first_only.warnings, "only padding after DOS job");
 
         for (const auto& bad : std::vector<std::string>{
-            "<Noion>P=.1,T=3000,[H]=2,[O]=1", "<Noion>P=.1,I=1000,[He]=1; garbage",
+            "<Noion>P=.1,T=3000,[H]=2,[O]=1", "<Noion>P=.1,I=1000,[He]=1 garbage;",
             "<Noion<Step>P=.1,T=1000,0,1200,[H]=2,[O]=1;",
             "<Noion<Step>P=.1,T=1000,1,1256,[H]=2,[O]=1;",
             "<Noion>P=.1,T=3000,(1e-300%H2),(1e300%O2);",

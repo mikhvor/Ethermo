@@ -1053,6 +1053,34 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
     }
     model.active_elements = std::move(independent);
     const size_t m = model.active_elements.size();
+    // A pure gas carrier for every element makes the gas-only balances
+    // feasible. Without them the condensed phase may be essential.
+    bool can_try_gas_only = model.solids.size() == 1;
+    for (size_t e=0; can_try_gas_only && e<element_count; ++e) {
+        if (req.element_moles[e] == 0) continue;
+        bool carrier = false;
+        for (const auto* gas : model.gases) {
+            checkpoint(req.budget);
+            if(gas->charge || gas->atoms[e]<=0)continue;
+            bool pure = true;
+            for (size_t j=0; j<element_count; ++j)
+                if (j!=e && gas->atoms[j]>0) { pure=false; break; }
+            if (pure) { carrier=true; break; }
+        }
+        if (!carrier) can_try_gas_only=false;
+    }
+    // When CO2 and H2O could carry all C and H, start with the gases.
+    // This preserves the trace balances of nearly pure CO2. The stability
+    // check below still tests the condensed phase and can activate it.
+    const auto carbon_index=*element_index("C");
+    ElementVector pure_carbon{};
+    pure_carbon[carbon_index]=1;
+    const double carbon=req.element_moles[carbon_index];
+    const double oxygen=req.element_moles[*element_index("O")];
+    const double hydrogen=req.element_moles[*element_index("H")];
+    const bool gas_first=can_try_gas_only && !req.ionized && full_req.fixed_species.empty() &&
+        carbon>0 && model.solids.front()->atoms==pure_carbon &&
+        oxygen>=(2*carbon+hydrogen/2)*(1-16*std::numeric_limits<double>::epsilon());
     // Fit initial element potentials to comparable gas weights (least squares).
     Matrix normal(m, Vector(m, 0));
     Vector right(m, 0);
@@ -1070,7 +1098,7 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
                 normal[i][j] += ai*model.gases[s]->atoms[model.active_elements[j]];
         }
     }
-    for (size_t s = 0; s < model.solids.size(); ++s) {
+    for (size_t s = 0; !gas_first && s < model.solids.size(); ++s) {
         checkpoint(req.budget);
         for (size_t i = 0; i < m; ++i) {
             const double ai = model.solids[s]->atoms[model.active_elements[i]];
@@ -1087,47 +1115,30 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
     const size_t phase_start=m+1+(req.ionized?1:0);
     // The gas-only balances may be infeasible even when a condensed phase makes
     // the complete problem feasible (for example carbon-rich CO + graphite).
-    // Start the sole supported condensed phase active, then remove it if the
-    // computed phase amount is negative and resolve the complete KKT system.
-    if (model.solids.size() == 1) {
+    // Outside the gas-first case, start the sole condensed phase active,
+    // then remove it if its amount is negative and resolve the KKT system.
+    if (model.solids.size() == 1 && !gas_first) {
         phases.push_back(0);
         x.push_back(0.1);
         if (!req.ionized && full_req.fixed_species.empty()) bound_vapor_seed(model,x);
     }
-    // A pure gas carrier for every active element proves that a gas-only
-    // composition can satisfy the balance (with trace amounts of the other
-    // gases). Without this guarantee the condensed phase may be essential.
-    bool can_try_gas_only = phases.size() == 1;
-    for (size_t e=0; e<element_count; ++e) {
-        if (req.element_moles[e] == 0) continue;
-        bool carrier = false;
-        for (const auto* gas : model.gases) {
-            checkpoint(req.budget);
-            if(gas->charge)continue;
-            if (gas->atoms[e] <= 0) continue;
-            bool pure = true;
-            for (size_t j=0; j<element_count; ++j)
-                if (j!=e && gas->atoms[j]>0) { pure=false; break; }
-            if (pure) { carrier=true; break; }
-        }
-        if (!carrier) { can_try_gas_only=false; break; }
-    }
+    if(gas_first)can_try_gas_only=false;
     unsigned iterations = 0;
     Evaluation state;
     std::optional<double> centered_residual;
     // The automatic catalog may include graphite at zero amount. Allow the
     // same gas refinement while that phase is inactive, retaining the final
     // stability test against every original condensed candidate.
-    const bool carbon_oxygen_hydrogen=can_try_gas_only && req.element_moles[*element_index("C")]>0 &&
-        req.element_moles[*element_index("H")]>0 && req.element_moles[*element_index("O")]>0;
-    const auto dilution=full_req.fixed_species.empty() && (model.solids.empty() || carbon_oxygen_hydrogen)
+    const bool carbon_oxygen_hydrogen=can_try_gas_only && carbon>0 && hydrogen>0 && oxygen>0;
+    const bool refine_gas=model.solids.empty() || gas_first;
+    const auto dilution=full_req.fixed_species.empty() && (refine_gas || carbon_oxygen_hydrogen)
         ? centered_dilution(model) : std::nullopt;
     std::optional<Model> reactive_model;
     if(dilution) {reactive_model.emplace(model);reactive_model->active_elements=dilution->reactive;}
     // V,T refinement covers neutral free gases only.
-    const bool centered_eligible=(!req.volume_m3 || !req.ionized) && full_req.fixed_species.empty() && model.solids.empty() &&
+    const bool centered_eligible=(!req.volume_m3 || !req.ionized) && full_req.fixed_species.empty() && refine_gas &&
         model.active_elements.size()==2;
-    bool three_eligible=(!req.volume_m3 || model.solids.empty()) && !req.ionized &&
+    bool three_eligible=(!req.volume_m3 || refine_gas) && !req.ionized &&
         full_req.fixed_species.empty() && model.active_elements.size()==3 && !dilution;
     const std::string phase_hint = model.solids.empty() ? "" :
         "; possible fully condensed state or numerical failure: this model requires a finite gas phase";
@@ -1140,8 +1151,13 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
             const auto balances=centered_three_balances(model,*model.gases[order[k]]);
             Vector trial=x;trial.resize(4);unsigned used=iterations;
             const double residual=solve_centered_three(model,trial,balances,used,max_iterations);
-            for(size_t i=0;i<model.solids.size();++i)
-                if(solid_residual(model,i,trial)<-1e-8)throw TPNumericalError("Centered gas is unstable to a condensed phase");
+            // Never drop an active phase in favor of an unstable gas.
+            // If no phase is active, the refined gas is an intermediate
+            // state. The outer stability check must be able to add a phase.
+            if(!phases.empty()) {
+                for(size_t i=0;i<model.solids.size();++i)
+                    if(solid_residual(model,i,trial)<-1e-8)throw TPNumericalError("Centered gas is unstable to a condensed phase");
+            }
             const auto checked=evaluate(model,{},trial);
             if(max_abs(checked.residual)>1e-8)throw TPNumericalError("Centered gas full balance failed verification");
             x=std::move(trial);phases.clear();state=checked;iterations=used;
@@ -1250,7 +1266,7 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
                     } catch(const TPNumericalError&) {}
                     if(!checked && !try_three())throw TPNumericalError("Centered three-element trace balance could not be verified");
                 }
-                if(centered_eligible) {
+                if(centered_eligible && phases.empty()) {
                     const auto centered=evaluate_centered(model,x,centered_pair_difference(model));
                     centered_residual=max_abs(centered.residual);
                     if(*centered_residual>=1e-11) {
@@ -1277,7 +1293,7 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
                 }
                 if(try_diluted()){converged=true;break;}
                 if(try_three()){converged=true;break;}
-                if(!centered_eligible) {
+                if(!centered_eligible || !phases.empty()) {
                     if(dynamic_cast<const SingularMatrix*>(&e))throw SingularNewton(std::string(e.what())+phase_hint);
                     throw TPNumericalError(std::string(e.what())+phase_hint);
                 }
@@ -1321,7 +1337,7 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
                 }
                 if(try_diluted()){converged=true;break;}
                 if(try_three()){converged=true;break;}
-                if(centered_eligible) {
+                if(centered_eligible && phases.empty()) {
                     x=initial_gas_guess;
                     centered_residual=solve_centered_pair(model,x,iterations,max_iterations);
                     state=evaluate(model,phases,x);

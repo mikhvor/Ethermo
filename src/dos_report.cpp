@@ -1,7 +1,6 @@
 #include "formula_spelling.hpp"
 #include "dos_report.hpp"
 #include "local_astra_catalog.hpp"
-#include "astra_bas.hpp"
 #include "astra_thermo.hpp"
 #include "segment_report.hpp"
 #include "calculation_budget.hpp"
@@ -165,7 +164,8 @@ std::vector<ReportInputStart> report_input_starts(std::string_view report) {
     return starts;
 }
 std::string extract_dos_report_block(const std::string& decoded,
-                                    std::size_t preceding_lines, bool require_closed_frame) {
+                                    std::size_t preceding_lines, bool require_closed_frame,
+                                    bool* ignored_after_eof = nullptr) {
     const std::string title="Исходные данные";
     const auto first=decoded.find_first_not_of(" \t\r\n");
     if(first==std::string::npos) throw std::runtime_error("ASTRA report is empty");
@@ -218,6 +218,17 @@ std::string extract_dos_report_block(const std::string& decoded,
     if(end-line_end>1024*1024) throw std::runtime_error("Extracted DOS input exceeds 1 MiB");
     auto input = decoded.substr(line_end+1,end-line_end);
     const auto terminator = dos_record_terminator(input);
+    // ASTRA can echo an input file's Ctrl+Z inside the final source row.
+    // It is not the end of the report. Keep all later result and job checks.
+    const auto eof = report.find('\x1a');
+    if (eof != report.npos) {
+        const auto row_end = report.find('\n',end+1);
+        if (terminator || !report_top_border(header,title) || eof <= end ||
+            row_end == report.npos || eof >= row_end || report.find('\x1a',eof+1) != report.npos ||
+            !supports_dos_job_tail(parse_dos(input)))
+            throw std::runtime_error("Unexpected DOS Ctrl+Z in ASTRA report");
+        if (ignored_after_eof) *ignored_after_eof = true;
+    }
     if (require_closed_frame && report_top_border(header,title)) {
         const auto row_end = report.find('\n',end+1);
         const auto bottom = row_end == report.npos ? report.npos :
@@ -239,7 +250,7 @@ std::string extract_dos_report_block(const std::string& decoded,
                 if (bottom == report.npos || !report_bottom_border(trim_report_line(
                         report.substr(bottom,report.find('\n',bottom)-bottom))))
                     throw std::runtime_error("ASTRA report input frame has no closing border after the final input row");
-                input.append(tail.substr(0,last+1));
+                input.append(tail.substr(0,eof == report.npos ? last+1 : eof-echo_end));
                 echo_end = row_end;
             }
         }
@@ -440,7 +451,7 @@ DosDecodedText decode_dos_bytes(const std::string& bytes, const std::string& enc
     const bool automatic = encoding == "auto";
     if (automatic && (payload.substr(0,2) == "\xff\xfe" || payload.substr(0,2) == "\xfe\xff"))
         throw std::runtime_error("UTF-16 DOS input is unsupported");
-    if (payload.find('\x1a') != payload.npos) throw std::runtime_error("DOS Ctrl+Z must be the final byte of the file");
+    if (!report && payload.find('\x1a') != payload.npos) throw std::runtime_error("DOS Ctrl+Z must be the final byte of the file");
     if (!report && payload.find('\0') != payload.npos) throw std::runtime_error("DOS input contains a NUL byte");
     if (encoding == "cp866") return {cp866_to_utf8(payload), "cp866"};
 
@@ -487,12 +498,22 @@ std::vector<DosDecodedText> decode_dos_documents(const std::string& bytes,
                                                const std::string& encoding, bool require_report) {
     if (bytes.size() > 1024 * 1024) throw std::runtime_error("DOS input exceeds 1 MiB");
     const auto eof = bytes.find('\x1a');
+    constexpr std::string_view title = "Исходные данные";
     if (!require_report && eof != bytes.npos && eof + 1 < bytes.size()) {
-        auto prefix = decode_dos_file(bytes.substr(0, eof), encoding);
-        if (dos_record_terminator(prefix.text) || !ordinary_dos_pt(parse_dos(prefix.text)))
-            throw std::runtime_error("Data after DOS Ctrl+Z requires a complete ordinary P,T job");
-        prefix.ignored_after_eof = true;
-        return {std::move(prefix)};
+        // Detect a framed report before discarding bytes after the marker.
+        // For a plain file, the trailer may contain arbitrary non-text bytes.
+        auto prefix = decode_dos_bytes(bytes.substr(0,eof),encoding,true);
+        const std::string_view content(prefix.text);
+        const auto begin = content.find_first_not_of(" \t\r\n");
+        if (begin == content.npos) throw std::runtime_error("DOS input is empty");
+        const auto header = trim_report_line(content.substr(begin,content.find('\n',begin)-begin));
+        if (!report_top_border(header,title)) {
+            if (content.find('\0') != content.npos) throw std::runtime_error("DOS input contains a NUL byte");
+            if (dos_record_terminator(prefix.text) || !supports_dos_job_tail(parse_dos(prefix.text)))
+                throw std::runtime_error("Data after DOS Ctrl+Z requires a complete ordinary job");
+            prefix.ignored_after_eof = true;
+            return {std::move(prefix)};
+        }
     }
     // Both the CP866 and UTF-8 report headings begin with a non-ASCII byte.
     // Plain DOS jobs keep their strict source checks, including NUL rejection.
@@ -510,8 +531,8 @@ std::vector<DosDecodedText> decode_dos_documents(const std::string& bytes,
     }
     const auto end = text.find('\n',start);
     const auto heading = trim_report_line(text.substr(start,end-start));
-    constexpr std::string_view title = "Исходные данные";
     if (!require_report && heading != title && !report_top_border(heading,title)) {
+        if (text.find('\x1a') != text.npos) throw std::runtime_error("Unexpected DOS Ctrl+Z in input");
         if (text.find('\0') != text.npos) throw std::runtime_error("DOS input contains a NUL byte");
         return {std::move(decoded)};
     }
@@ -530,7 +551,7 @@ std::vector<DosDecodedText> decode_dos_documents(const std::string& bytes,
         try {
             input.text = extract_dos_report_block(
                 std::string(text.substr(starts[i].offset,limit-starts[i].offset)),
-                starts[i].preceding_lines,starts.size()>1);
+                starts[i].preceding_lines,starts.size()>1,&input.ignored_after_eof);
             if (starts.size()>1) (void)parse_dos(input.text);
         } catch (const std::runtime_error& error) {
             input.error = error.what();
@@ -996,8 +1017,7 @@ public:
     std::vector<std::string> candidates_for(const std::vector<std::string>& requested, const ElementVector& input_elements) const {
         std::vector<std::string> result;
         for (const auto& name : requested)
-            if (dos_species_compatible(candidate_atoms(name),input_elements) &&
-                (name != "C(c)" || astra_bas_needs_condensed_carbon(input_elements))) result.push_back(name);
+            if (dos_species_compatible(candidate_atoms(name),input_elements)) result.push_back(name);
         if (!requested.empty() && result.empty()) throw std::runtime_error("No requested species is compatible with this composition");
         return result;
     }
@@ -1010,10 +1030,8 @@ public:
         // Keep relevant records in source order even when their intervals are interleaved.
         std::vector<std::size_t> positions(rows_.size(),rows_.size());
         std::size_t count = 0;
-        const bool include_carbon = astra_bas_needs_condensed_carbon(composition);
         for (std::size_t i=0; i<rows_.size(); ++i)
-            if ((!rows_[i].condensed || include_carbon) && dos_species_compatible(rows_[i].atoms,composition))
-                positions[i] = count++;
+            if (dos_species_compatible(rows_[i].atoms,composition)) positions[i] = count++;
         const bool extend_atomic = can_extend_atomic_bas(temperature, composition);
         if (overlay_) overlays.resize(count);
         else if (series || groups_.size() < rows_.size() || extend_atomic) intervals.resize(count);
@@ -1521,7 +1539,7 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
         result.thermodynamic_data.kind="local_astra_bas_unverified";
         const bool has_carbon = std::any_of(user_snapshot->begin(),user_snapshot->end(),[](const auto& s){return s.condensed;});
         result.warnings.push_back(has_carbon ?
-            "Используется локальная ASTRA.BAS. Кроме нейтральных газов доступен конденсированный углерод C(c) для составов с менее чем двумя атомами O на атом C. Полная эквивалентность DOS ASTRA не установлена." :
+            "Используется локальная ASTRA.BAS. В смесях с углеродом программа проверяет возможность появления конденсата C(c). Другие конденсаты из базы не учитываются. Полная эквивалентность DOS ASTRA не установлена." :
             "Используется локальная ASTRA.BAS. Рассчитаны только нейтральные газы из поддерживаемого набора. Конденсированные фазы не учтены. Полная эквивалентность DOS ASTRA не установлена.");
     } else if(job.astra_user_database) {
         result.thermodynamic_data.kind="user_supplied_astra_unverified";

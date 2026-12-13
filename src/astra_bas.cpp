@@ -19,11 +19,6 @@ unsigned astra_bas_atomic_number(std::string_view symbol) {
     return 0;
 }
 
-bool astra_bas_needs_condensed_carbon(const ElementVector& inventory) {
-    const double carbon = inventory[*element_index("C")];
-    return carbon > 0 && inventory[*element_index("O")] / carbon < 2.0 - 16 * std::numeric_limits<double>::epsilon();
-}
-
 namespace {
 constexpr std::size_t slots = 44, fields = 20, blocks = 120;
 constexpr std::size_t field_bytes = slots * 4;
@@ -151,8 +146,7 @@ std::vector<Species> read_catalog(std::string_view bytes, const std::vector<Elem
         });
     };
     std::array<RangeState,std::size(gases)> neutrals{}, cations{};
-    const bool include_carbon = use == CatalogUse::neutral_mixtures &&
-        std::any_of(inventories.begin(), inventories.end(), astra_bas_needs_condensed_carbon);
+    const bool include_carbon = use == CatalogUse::neutral_mixtures && requested(6'00'00'00);
     RangeState carbon{};
     std::vector<Species> result;
     for (std::size_t block=0; block<blocks; ++block) {

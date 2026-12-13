@@ -80,6 +80,12 @@ assert ATOMS["CN2"] == ATOMS["N2C"]
 assert len(STEAM) == 9 and len(HYDROGEN_NITROGEN) == 11 and len(HNO) == 29
 assert sum(count for name, _, _, count in GASES if name in HNO) == 51
 ATOMS["C(c)"] = {"C": 1}
+CARBON = CARBON | {"C(c)"}
+JOINT = JOINT | {"C(c)"}
+CHO = CHO | {"C(c)"}
+CHON = CHON | {"C(c)"}
+CN = {name for name, atoms in ATOMS.items() if set(atoms) <= {"C", "N"}}
+CH = {name for name, atoms in ATOMS.items() if set(atoms) <= {"C", "H"}}
 CARBON_ARGON = {"C", "C2", "C3", "C4", "C5", "C(c)", "Ar"}
 
 
@@ -243,11 +249,17 @@ def check_install(long_path=False):
             close(state["properties"]["enthalpy_J"], h)
             close(state["properties"]["frozen_heat_capacity_J_per_K"], cp)
             close(state["properties"]["entropy_J_per_K"], entropy)
-            if expected == CARBON_ARGON:
-                assert amounts["C(c)"] > 0 and amounts["C"] > 0
+            if "C(c)" in expected:
+                # The synthetic carbon is favorable even for the CO2 input.
+                # A gas-only starting estimate must still activate this phase.
+                if expected in (CARBON, CARBON_ARGON):
+                    assert amounts["C(c)"] > 0
                 log_q = math.log(amounts["C"] / total * state["pressure_Pa"] / 101325)
                 log_k = gibbs_rt["C(c)"] - gibbs_rt["C"]
-                assert abs(log_q - log_k) < 1e-8, ("C(c)", log_q, log_k)
+                if amounts["C(c)"] > 0:
+                    assert abs(log_q - log_k) < 1e-8, ("C(c)", log_q, log_k)
+                else:
+                    assert log_q <= log_k + 1e-8, ("unstable gas", log_q, log_k)
             if HYDROGEN <= expected:
                 # H2 <=> 2 H
                 log_q = (2 * math.log(amounts["H"]) - math.log(amounts["H2"]) +
@@ -306,9 +318,15 @@ def check_install(long_path=False):
             ("(50%C1O2),(50%H2O)", CHO),
             ("(75%N2),(20%H2O),(5%C1O2)", CHON),
             ("(70%N2),(20%H2O),(5%C1O2),(5%Ar)", CHON | {"Ar"}),
-            ("(30%N2),(30%H2O),(15%C1O2),(5%He),(5%Ne),(5%Ar),(5%Kr),(5%Xe)", set(ATOMS) - {"C(c)"}),
+            ("(30%N2),(30%H2O),(15%C1O2),(5%He),(5%Ne),(5%Ar),(5%Kr),(5%Xe)", set(ATOMS)),
+            ("(10%C),(90%N2)", CN),
+            ("(20%C1O),(80%N2)", JOINT),
+            ("(10%C),(90%H2)", CH),
+            ("(20%C),(80%H2O)", CHO),
+            ("(50%C),(50%H2O)", CHO),
+            ("(20%C),(50%H2O),(30%N2)", CHON),
             ("(50%C),(50%Ar)", CARBON_ARGON),
-            ("(100%C1O)", CARBON | {"C(c)"}),
+            ("(100%C1O)", CARBON),
             ("(100%H2)", HYDROGEN),
             ("(80%H2O),(20%Ar)", STEAM | {"Ar"}),
             ("(60%H2O),(40%O2)", STEAM),
@@ -342,6 +360,10 @@ def check_install(long_path=False):
                 result = invoke(f"<Noion>{coordinate},T=1000,1500,1501,3000,{composition};")
                 check_source(result)
                 assert len(result["points"]) == len(temperatures)
+                if expected == CN:
+                    active = [next(s["amount_mol"] for s in pt["result"]["species"] if s["name"] == "C(c)") > 0
+                              for pt in result["points"]]
+                    assert active == [True, True, False, True]
                 for point, temperature in zip(result["points"], temperatures):
                     state = check_point(result, point, expected, temperature, 1 if coordinate.startswith("V") else None)
                     if coordinate.startswith("V"):
@@ -361,9 +383,8 @@ def check_install(long_path=False):
             series = invoke(f"<Noion>{coordinate},T=1000,(N0%C1O),(N1%C1O2),N0=100,0,N1=0,100;")
             check_source(series)
             assert len(series["points"]) == 2
-            for point, mix, products in zip(series["points"], ("(100%C1O)", "(100%C1O2)"),
-                                            (CARBON | {"C(c)"}, CARBON)):
-                state = check_point(series, point, products, 1000, 1 if coordinate.startswith("V") else None)
+            for point, mix in zip(series["points"], ("(100%C1O)", "(100%C1O2)")):
+                state = check_point(series, point, CARBON, 1000, 1 if coordinate.startswith("V") else None)
                 scalar = invoke(f"<Noion>{coordinate},T=1000,{mix};")
                 same_state(state, scalar["points"][0]["result"])
             disjoint = f"<Noion>{coordinate},T=1000,(N0%Xe),(N1%O2),N0=100,0,N1=0,100;"
