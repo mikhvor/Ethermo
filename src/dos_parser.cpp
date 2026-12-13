@@ -441,9 +441,8 @@ bool dos_species_compatible(const ElementVector& species_atoms, const ElementVec
     return true;
 }
 
-bool ordinary_dos_temperature_state(const DosJob& job) {
-    return !job.hp && !job.uv && !job.ps && !job.vs &&
-           !job.shock && !job.no_sol && !job.frozen_nozzle && !job.freeze_temperature_K &&
+static bool ordinary_dos_state(const DosJob& job) {
+    return !job.shock && !job.no_sol && !job.frozen_nozzle && !job.freeze_temperature_K &&
            !job.shock_final_pressure_MPa && !job.shock_velocity_m_s &&
            job.nozzle_exit_pressures_MPa.empty() && job.nozzle_conditions_MPa.empty() &&
            !job.nozzle_ratio_kind && job.nozzle_ratio_conditions.empty() &&
@@ -451,6 +450,10 @@ bool ordinary_dos_temperature_state(const DosJob& job) {
            !job.energy_series_override &&
            job.exclusions.empty() && job.fixed_species.empty() && job.mixtures.empty() &&
            !job.fuel && !job.oxidizer && job.fuel_points.empty();
+}
+
+bool ordinary_dos_temperature_state(const DosJob& job) {
+    return !job.hp && !job.uv && !job.ps && !job.vs && ordinary_dos_state(job);
 }
 
 bool ordinary_dos_pt(const DosJob& job) {
@@ -461,12 +464,22 @@ bool supports_astra_thermo_state(const DosJob& job) {
     return !job.ionized && ordinary_dos_temperature_state(job);
 }
 
-bool supports_dos_composition_temperature_grid(const DosJob& job) {
-    const char* coordinate = job.tv ? "V" : "P";
-    if (!((job.axis==coordinate && job.axis2=="T") || (job.axis=="T" && job.axis2==coordinate))) return false;
-    if (!supports_astra_thermo_state(job)) return false;
+bool supports_dos_composition_grid(const DosJob& job) {
+    if (job.ionized || !ordinary_dos_state(job) || job.hp+job.uv+job.tv+job.ps+job.vs>1) return false;
+    const char* coordinate = job.tv || job.uv || job.vs ? "V" : "P";
+    const char* thermal = job.hp ? "I" : job.uv ? "U" : (job.ps || job.vs) ? "S" : "T";
+    if (!((job.axis==coordinate && job.axis2==thermal) || (job.axis==thermal && job.axis2==coordinate))) return false;
+    if ((job.hp || job.uv || job.ps || job.vs) &&
+        (job.astra_user_species || job.astra_user_database || job.astra_overlay_database)) return false;
+    if (job.hp || job.uv) {
+        // A complete set of component energies replaces the mixture energy.
+        // It cannot define an independent I or U axis as well.
+        if (!job.components.empty() && std::all_of(job.components.begin(),job.components.end(),
+                [](const DosComponent& c){return c.enthalpy_kJ_kg.has_value();})) return false;
+    }
     const auto valid_axis = [](const std::string& axis, const std::vector<double>& values) {
         return values.size() >= 2 && std::all_of(values.begin(),values.end(),[&](double value) {
+            if (axis=="I" || axis=="U" || axis=="S") return std::isfinite(value*1000);
             return std::isfinite(value) && value > 0 && (axis!="P" || std::isfinite(value*1e6));
         });
     };
@@ -772,24 +785,23 @@ DosJob Parser::parse() {
         if(state.size()!=2||!(pt||pi||vt||vu||ps||vs))fail("expected exactly P,T, P,I, P,S, V,T, V,U or V,S");
     }
     const bool fuel_input=bool(j.fuel) || bool(j.oxidizer) || !alphas.empty();
-    const bool ordinary_neutral_temperature=(pt||vt) && !j.ionized && !j.no_sol && !j.shock && !shock_pressure && !shock_velocity &&
-        !j.frozen_nozzle && !j.freeze_temperature_K && !fuel_input && nozzle_conditions.empty() &&
-        j.fixed_species.empty() && j.exclusions.empty() && j.mixtures.empty();
-    const bool ordinary_neutral_pt=pt && ordinary_neutral_temperature;
+    const bool ordinary_neutral=!j.ionized && ordinary_dos_state(j) &&
+        !shock_pressure && !shock_velocity && !fuel_input && nozzle_conditions.empty();
     if(elements_used && components_used) {
-        if(!ordinary_neutral_temperature)fail("mixed element and mass inputs require an ordinary neutral P,T or V,T job");
+        if(!ordinary_neutral)fail("mixed element and mass inputs require an ordinary neutral state");
         j.mixed_element_moles=raw;
     }
-    if(repeated_second_axis && !ordinary_neutral_pt)fail("duplicate state variable");
-    if(repeated_component && !ordinary_neutral_temperature)fail("duplicate formula");
-    if(zero_literal_portion && !ordinary_neutral_pt) {
-        if(!ordinary_neutral_temperature)fail("mass percentage must be positive");
-        // ASTRA V,T returned a result only when the zero portion repeated a positive one.
+    if(repeated_second_axis && !ordinary_neutral)fail("duplicate state variable");
+    if(repeated_component && !ordinary_neutral)fail("duplicate formula");
+    if(zero_literal_portion && !(pt && ordinary_neutral)) {
+        if(!ordinary_neutral)fail("mass percentage must be positive");
+        // In the other verified modes ASTRA returned a result only when
+        // the zero portion repeated a positive one.
         for(const auto& part:j.components) {
             if(part.variable || part.original_percent>0)continue;
             if(std::none_of(j.components.begin(),j.components.end(),[&](const DosComponent& other) {
                 return !other.variable && other.original_percent>0 && other.formula==part.formula;
-            }))fail("V,T requires a positive fixed portion of the same formula for each zero portion");
+            }))fail("each zero portion requires a positive fixed portion of the same formula");
         }
     }
     if(repeated_second_axis && !step) {
@@ -834,9 +846,9 @@ DosJob Parser::parse() {
         fail("FUEL/OX component energies are unsupported with V,U; specify only mixture U");
     // Step always describes the second parameter, regardless of the size of
     // the first list. Expand it before checking the total number of points.
-    const size_t series_index=step?1:(state[0].second.size()>1?0:1);
-    auto vals=state[series_index].second;
+    auto& second_values=state[1].second;
     if(step) {
+        auto& vals=second_values;
         if(vals.size()!=3)fail("Step needs start, step, end");
         const double a=vals[0],d=vals[1],b=vals[2];
         if(d==0 || (a<b && d<0) || (a>b && d>0))fail("invalid Step range");
@@ -860,24 +872,43 @@ DosJob Parser::parse() {
         if(!std::isfinite(converted)||(value!=0 && converted==0))fail("state value cannot be converted to SI");
         return converted;
     };
+    // ASTRA derives one I or U per composition when the energy of every
+    // component is known. Keep the requested list for the report. The other
+    // axis is still independent, even when it follows the energy in the file.
+    const bool component_energy=ordinary_neutral && (pi||vu) && !j.components.empty() &&
+        std::all_of(j.components.begin(),j.components.end(),[](const DosComponent& c){return c.enthalpy_kJ_kg.has_value();});
+    if(component_energy) {
+        const std::string energy_axis=pi?"I":"U";
+        auto& requested=state[state[0].first==energy_axis?0:1].second;
+        if(requested.size()>1) {
+            DosEnergySeriesOverride replaced{energy_axis,{},std::nullopt};
+            for(double value:requested) {
+                const double converted=to_si(energy_axis,value);
+                if(!std::isfinite(converted*1000))fail("invalid series energy value");
+                replaced.requested_values_kJ_kg.push_back(converted);
+            }
+            j.energy_series_override=std::move(replaced);
+            requested.resize(1);
+            j.warnings.push_back("Введённая серия "+energy_axis+" заменена энергией компонентов для каждого состава.");
+        }
+    }
     const bool first_series=state[0].second.size()>1;
-    const bool two_axes=first_series && (step?vals.size():state[1].second.size())>1;
-    const auto& second_values=step?vals:state[1].second;
+    const bool two_axes=first_series && second_values.size()>1;
     if(two_axes && state[0].second.size()>256/second_values.size())fail("too many points");
     const size_t thermodynamic_count=state[0].second.size()*second_values.size();
-    if(fuel_input && thermodynamic_count>1 && (two_axes || !(pt||pi) || (pi && state[first_series?0:series_index].first!="P")))
+    if(fuel_input && thermodynamic_count>1 && (two_axes || !(pt||pi) || (pi && state[first_series?0:1].first!="P")))
         fail("ALPHA supports one P/T axis or a P axis with P,I");
     if(fuel_input && alphas.size()>256/thermodynamic_count)fail("too many ALPHA and thermodynamic points");
     if(composition_series && composition_count>256/thermodynamic_count)fail("too many composition and thermodynamic points");
     // A one-point Step is a fixed state for N and ALPHA, not another axis.
-    const bool retain_thermodynamic_axis=!(thermodynamic_count==1 && (composition_series || fuel_input));
+    const bool retain_thermodynamic_axis=!(thermodynamic_count==1 && (composition_series || fuel_input || component_energy));
     if(two_axes) {
         j.axis=state[0].first;for(double v:state[0].second)j.values.push_back(to_si(j.axis,v));
         j.axis2=state[1].first;for(double v:second_values)j.values2.push_back(to_si(j.axis2,v));
-    } else if(step && first_series) {
+    } else if(first_series) {
         j.axis=state[0].first;for(double v:state[0].second)j.values.push_back(to_si(j.axis,v));
-    } else if((step||vals.size()>1) && retain_thermodynamic_axis) {
-        j.axis=state[series_index].first;for(double v:vals)j.values.push_back(to_si(j.axis,v));
+    } else if((step||second_values.size()>1) && retain_thermodynamic_axis) {
+        j.axis=state[1].first;for(double v:second_values)j.values.push_back(to_si(j.axis,v));
     }
     j.tv=vt; j.uv=vu; j.ps=ps; j.vs=vs;
     for(const auto& x:state){double v=to_si(x.first,x.second.front());if(x.first=="P")j.pressure_MPa=v;else if(x.first=="T")j.temperature_K=v;else if(x.first=="V")j.volume_m3_kg=v;else if(x.first=="I"){j.hp=true;j.enthalpy_kJ_kg=v;}else if(x.first=="U")j.internal_energy_kJ_kg=v;else if(x.first=="S")j.entropy_kJ_kg_K=v;}
@@ -898,8 +929,8 @@ DosJob Parser::parse() {
         if(axis=="S")for(double v:values)if(!std::isfinite(v*1000))fail("invalid series entropy value");
     };
     validate_series(j.axis,j.values);validate_series(j.axis2,j.values2);
-    if(composition_count>1 && two_axes && !supports_dos_composition_temperature_grid(j))
-        fail("multiple composition values with two thermodynamic axes require ordinary neutral P,T or V,T");
+    if(composition_count>1 && two_axes && !supports_dos_composition_grid(j))
+        fail("two-axis composition grids require an ordinary neutral state with independent axes");
     if(fuel_input) {
         if(thermodynamic_count>1) {j.fuel_thermal_axis=j.axis;j.fuel_thermal_values=j.values;}
         const auto ci=*element_index("C"),hi=*element_index("H"),ni=*element_index("N"),ari=*element_index("Ar");
@@ -1006,6 +1037,7 @@ DosJob Parser::parse() {
         if(count_h) {
             if((j.hp||j.uv) && complete_h) {
                 if(!std::isfinite(mixture_h*1000))fail("mixture energy cannot be converted to joules");
+                if(j.energy_series_override)j.energy_series_override->effective_value_kJ_kg=mixture_h;
                 if(j.uv) {
                     j.internal_energy_kJ_kg=mixture_h;
                     if(collapse_energy_series) {

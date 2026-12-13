@@ -82,6 +82,8 @@ Ethermo $version — Windows x64
    Пример examples\water-volume.inp задаёт объём пара 1 м³/кг при 1000 и 3000 K.
    Пример examples\water-nitrogen.inp задаёт смесь 50% водяного пара и 50% азота по массе.
    В examples\steam-carbon-dioxide.inp заданы азот, водяной пар, углекислый газ и аргон при 1 м³/кг.
+   Примеры examples\he-ar-*.inp показывают поиск температуры для двух составов He/Ar.
+   Оставьте поле продуктов пустым и используйте границы поиска 1000 и 4000 K.
    В examples\air.inp задана смесь 77% N2 и 23% O2 по массе; examples\carbon-dioxide.inp задаёт CO2.
    Пример examples\air-carbon-dioxide.inp объединяет азот, кислород и CO2.
    Чтобы взять данные для пара или благородных газов из своей DOS-версии,

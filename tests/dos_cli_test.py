@@ -805,8 +805,13 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         assert report.returncode==0 and f"Введённая серия {axis}, ккал/кг: 0 100" in report.stdout.decode('utf-8')
         assert f"Применено {axis}, ккал/кг = 300" in report.stdout.decode('utf-8')
         assert job(series.replace(f"{axis}=0,100",f"{axis}=0,1e308"),*energy_args).returncode==2
-        assert job(series.replace("<Noion>","<Noion<Step>").replace(f"{axis}=0,100",f"{axis}=0,10,100"),*energy_args).returncode==2
-    assert job("<Noion>P=.1,.2,I=0,100,(50%N2[200]),(50%O2[400]);",*energy_args).returncode==2
+        step_source=series.replace("<Noion>","<Noion<Step>").replace(f"{axis}=0,100",f"{axis}=0,10,100")
+        step_doc=parsed(job(step_source,*energy_args),0)
+        assert step_doc["input"]["component_energy_override"]["requested_values"] == list(range(0,101,10))
+        assert step_doc["points"]==one["points"]
+    collapsed=parsed(job("<Noion>P=.1,.2,I=0,100,(50%N2[200]),(50%O2[400]);",*energy_args),0)
+    assert [pt["value"] for pt in collapsed["points"]]==[.1,.2]
+    assert all(pt["result"]["target_enthalpy_J"]==300000 for pt in collapsed["points"])
     assert job("<Noion>P=.2,I=0,100,PA=.1,(50%N2[200]),(50%O2[400]);",*energy_args).returncode==2
     dens_source="<Noion>P=.1,T=2000,(75%N2[0 $ 1000]),(25%O2[0 $ 2000]);"
     dp=parsed(job(dens_source,*dens_args),0)["points"][0]
@@ -2059,6 +2064,8 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
             step_spec = "V=1,2,T=1000,500,1500" if spec.startswith("V") else "T=1000,1500,V=1,1,2"
             step_doc = parsed(job(f"<Noion<Step>{step_spec},{he_ar};"), 0)
             assert step_doc["points"] == doc["points"]
+            repeated = "V=1,2,T=1000,T=1500" if spec.startswith("V") else "T=1000,1500,V=1,V=2"
+            assert parsed(job(f"<Noion>{repeated},{he_ar};"), 0)["points"] == doc["points"]
         report = job(source, "--dos-output")
         assert report.returncode == 0
         lines = report.stdout.decode("utf8").splitlines()
@@ -2114,6 +2121,79 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         if t == 1250:
             dos_h = 1384.84 if he == 20 else 2719.17
             assert abs(point["result"]["properties"]["enthalpy_J"]/1000 - dos_h) < .05
+
+    # Original ASTRA He/Ar grids. Each independent pair retains input order.
+    bounds = ("--t-min", "300", "--t-max", "4000")
+    for axis, coords, thermal, targets, fractions in (
+        ("P", (.1, .2), "I", (1000, 1500), (20, 50)),
+        ("V", (1, 2), "U", (500, 1000), (20, 50)),
+        ("P", (.1, .2), "S", (11.5, 11.6), (19, 20)),
+        ("V", (1, 1.2), "S", (10.55, 10.65), (19, 20)),
+    ):
+        a, b = fractions
+        mix = f"(N0%He),(N1%Ar),N0={a},{b},N1={100-a},{100-b}"
+        left, right = f"{axis}={coords[0]},{coords[1]}", f"{thermal}={targets[0]},{targets[1]}"
+        result_key = "tp_result" if axis == "P" else "tv_result"
+        target_key = {"I":"target_enthalpy_J", "U":"target_internal_energy_J", "S":"target_entropy_J_per_K"}[thermal]
+        for normal in (True, False):
+            first, second = (left, right) if normal else (right, left)
+            spec = f"<Noion>{first},{second},{mix};"
+            pts = parsed(job(spec, *bounds), 0)["points"]
+            repeat = second.replace(",", f",{second[0]}=")
+            assert parsed(job(f"<Noion>{first},{repeat},{mix};", *bounds), 0)["points"] == pts
+            assert len(pts) == 8
+            for i, point in enumerate(pts):
+                he = fractions[i//4]
+                x, y = (i%4//2, i%2) if normal else (i%2, i%4//2)
+                assert point["parameters"] == {axis:coords[x], thermal:targets[y]}
+                assert point["composition"]["variables"] == {"N0":he, "N1":100-he}
+                if thermal != "S":
+                    assert point["composition"]["energy_kJ_kg"] == targets[y]
+                assert point["result"][target_key] == 1000*targets[y]
+                assert set(point["candidates"]) == {"He","Ar"}
+                single = f"<Noion>{axis}={coords[x]},{thermal}={targets[y]},({he}%He),({100-he}%Ar);"
+                state = parsed(job(single,*bounds),0)["points"][0]["result"][result_key]
+                assert point["result"][result_key] == state
+
+        if thermal == "S":
+            continue
+        full = mix.replace("He)", "He[900])").replace("Ar)", "Ar[800])")
+        for spec in (f"{left},{right}", f"{right},{left}"):
+            source = f"<Noion>{spec},{full};"
+            replaced = parsed(job(source,*bounds),0)
+            info = replaced["input"]["component_energy_override"]
+            assert info == {"axis":thermal, "unit":"kJ/kg", "requested_values":list(targets), "effective_value":None}
+            assert [pt["value"] for pt in replaced["points"]] == list(coords)*2
+            for i, pt in enumerate(replaced["points"]):
+                energy = (820, 850)[i//2]
+                assert pt["parameter"] == axis and pt["composition"]["energy_kJ_kg"] == energy
+                assert pt["result"][target_key] == energy*1000
+            report = job(source,*bounds,"--dos-output")
+            assert report.returncode == 0 and "по энергиям компонентов каждого состава N" in report.stdout.decode("utf8")
+            partial = parsed(job(source.replace("Ar[800]", "Ar"),*bounds),0)
+            assert "component_energy_override" not in partial["input"] and len(partial["points"]) == 8
+            for point in partial["points"]:
+                applied = point["parameters"][thermal]
+                assert point["composition"]["energy_kJ_kg"] == applied
+                assert point["result"][target_key] == 1000*applied
+        # A missing energy keeps the explicit energy axis, including points
+        # where that formula has zero mass. Check the changing gas selection.
+        pure = full.replace("N0=20,50,N1=80,50", "N0=20,100,N1=80,0")
+        for specified in (True, False):
+            portions = pure if specified else pure.replace("Ar[800]", "Ar")
+            source = f"<Noion>{left},{right},{portions};"
+            pts = parsed(job(source,*bounds),0)["points"]
+            assert len(pts) == (4 if specified else 8)
+            for i, point in enumerate(pts):
+                pure_he = i >= len(pts)//2
+                expected = (900 if pure_he else 820) if specified else targets[i%2]
+                assert point["composition"]["energy_kJ_kg"] == expected
+                assert point["result"][target_key] == 1000*expected
+                assert set(point["candidates"]) == ({"He"} if pure_he else {"He","Ar"})
+        for mix_text in ("[He]=1,(100%Ar[1000])", "(0%Ar[500]),(100%Ar[1000])"):
+            source = f"<Noion>{axis}={coords[0]},{right},{mix_text};"
+            doc = parsed(job(source,*bounds),0)
+            assert len(doc["points"]) == 1 and doc["points"][0]["result"][target_key] == 1000000
 
     # A missing element in one composition changes the automatic species list.
     spec = "P=.1,.2,T=1000,1500"
@@ -2202,9 +2282,9 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         "<Noion>P=.1,T=2000,(N1%N2),(N2%O2),N1=1,2,N2=3;",
         "<Noion>P=.1,T=2000,(N10%N2),N1=1;",
         "<Ion>V=1,2,T=1000,1500,(N0%He),(N1%Ar),N0=20,50,N1=80,50;",
-        "<Noion>V=1,2,U=1000,1500,(N0%He),(N1%Ar),N0=20,50,N1=80,50;",
+        "<Ion>V=1,2,U=1000,1500,(N0%He),(N1%Ar),N0=20,50,N1=80,50;",
         "<Noion>V=1,2,T=1000,1500,(N0%He),(N1%Ar),N0=20,50,N1=80,50,DEL=Ar;",
-        "<Noion>P=.1,.2,I=1000,1500,(N0%He),(N1%Ar),N0=20,50,N1=80,50;",
+        "<Noion>P=.1,.2,I=1000,1500,(N0%He),(N1%Ar),N0=20,50,N1=80,50,DEL=Ar;",
         "<Ion>P=.1,.2,T=1000,1500,(N0%He),(N1%Ar),N0=20,50,N1=80,50;",
         "<Noion>P=.1,T=2000,(N1%N2),N1=" + ",".join(["1"]*21) + ";",
     ]
@@ -2275,7 +2355,11 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         text=report.stdout.decode("utf-8")
         assert f"{axis}, кДж/кг = 1000" in text and f"{axis}, кДж/кг = 1000000000" in text
     for prefix in ("P=.1,I=1000,1500", "V=1,U=1000,1500"):
-        invalid=job("<Noion>"+prefix+",(N1%N2[1000]),(N2%O2[2000]),N1=75,N2=25;",*candidates)
+        override_input=prefix+",(N1%N2[1000]),(N2%O2[2000]),N1=75,N2=25;"
+        overridden=parsed(job("<Noion>"+override_input,*candidates,*bounds),0)
+        assert len(overridden["points"])==1 and overridden["points"][0]["composition"]["energy_kJ_kg"]==1250
+        assert overridden["input"]["component_energy_override"]["requested_values"]==[1000,1500]
+        invalid=job("<Ion>"+override_input,*candidates)
         assert invalid.returncode==2 and b"energy series is ambiguous" in invalid.stderr
     h_series=parsed(job("<Noion>P=.1,.2,I=0,(N1%N2[1000]),(N2%O2[2000]),N1=75,N2=25;",*candidates,"--t-min","300","--t-max","4000"),0)
     assert [p["composition"]["energy_kJ_kg"] for p in h_series["points"]]==[1250,1250]

@@ -606,29 +606,54 @@ struct DosPointLayout {
     bool two_axes{},composition_varies{},fuel_thermal{};
     std::size_t count{}, thermal_count{};
 };
+void validate_component_energy(const std::vector<DosComponent>& components,double percent_sum,double input_mass,double target) {
+    if(!std::isfinite(percent_sum) || percent_sum<=0 || !std::isfinite(input_mass) || input_mass<1 ||
+       !std::isfinite(target*1000))throw std::runtime_error("Invalid component energy basis");
+    // Energy fractions refer to the original formula portions. Reported
+    // percentages include any mass added via separately entered elements.
+    double sum=0,weights=0;
+    for(const auto& c:components) {
+        const double w=c.original_percent/percent_sum;
+        if(!c.enthalpy_kJ_kg || !std::isfinite(*c.enthalpy_kJ_kg) || !std::isfinite(w) || w<0 ||
+           !std::isfinite(c.normalized_percent) || c.normalized_percent<0 ||
+           (c.normalized_percent==0)!=(w==0) || std::abs(c.normalized_percent*input_mass/100-w)>1e-12)
+            throw std::runtime_error("Invalid component energy metadata");
+        weights+=w;
+        sum+=w*(*c.enthalpy_kJ_kg);
+    }
+    const double scale=(std::max)({1.,std::abs(sum),std::abs(target)});
+    if(!std::isfinite(sum) || std::abs(weights-1)>1e-12 || std::abs(sum/scale-target/scale)>1e-12)
+        throw std::runtime_error("Inconsistent component energy series metadata");
+}
 DosPointLayout dos_point_layout(const DosJob& job) {
-    const bool ordinary_components=!job.components.empty() && job.composition_points.empty() && job.fuel_points.empty() && !job.fuel && !job.oxidizer;
+    const bool ordinary_components=!job.components.empty() && job.fuel_points.empty() && !job.fuel && !job.oxidizer;
     const bool complete_energy=ordinary_components && std::all_of(job.components.begin(),job.components.end(),[](const DosComponent& c){return c.enthalpy_kJ_kg.has_value();});
     if(complete_energy && ((job.hp && (job.axis=="I" || job.axis2=="I")) || (job.uv && (job.axis=="U" || job.axis2=="U"))))
         throw std::runtime_error("Component energy series must be normalized by the DOS parser");
     if(job.energy_series_override) {
         const auto& m=*job.energy_series_override;
-        if(!complete_energy || !job.axis.empty() || !job.values.empty() || !job.axis2.empty() || !job.values2.empty() || job.shock || job.no_sol ||
+        if(!complete_energy || job.axis.empty()!=job.values.empty() || !job.axis2.empty() || !job.values2.empty() || job.shock || job.no_sol ||
+           (!job.axis.empty() && job.axis!=(job.hp?"P":"V")) ||
+           std::any_of(job.values.begin(),job.values.end(),[&](double v){return !(v>0) || !std::isfinite(job.hp?v*1e6:v);}) ||
            !job.nozzle_conditions_MPa.empty() || !job.nozzle_exit_pressures_MPa.empty() || job.nozzle_ratio_kind ||
            !((m.axis=="I" && job.hp && !job.uv && !job.tv && !job.ps && !job.vs) || (m.axis=="U" && job.uv && !job.hp && !job.tv && !job.ps && !job.vs)) ||
-           m.requested_values_kJ_kg.size()<2 || m.requested_values_kJ_kg.size()>256 || !std::isfinite(m.effective_value_kJ_kg) ||
+           m.requested_values_kJ_kg.size()<2 || m.requested_values_kJ_kg.size()>256 ||
+           m.effective_value_kJ_kg.has_value()!=job.composition_points.empty() ||
            std::any_of(m.requested_values_kJ_kg.begin(),m.requested_values_kJ_kg.end(),[](double v){return !std::isfinite(v) || !std::isfinite(v*1000);}))
             throw std::runtime_error("Invalid component energy series metadata");
-        double sum=0,weights=0;
-        for(const auto& c:job.components) {
-            if(!std::isfinite(c.normalized_percent) || c.normalized_percent<=0 || !std::isfinite(*c.enthalpy_kJ_kg))throw std::runtime_error("Invalid component energy metadata");
-            const double w=c.normalized_percent/100;weights+=w;sum+=w*(*c.enthalpy_kJ_kg);
+        if(m.effective_value_kJ_kg) {
+            const double target=m.axis=="I"?job.enthalpy_kJ_kg:job.internal_energy_kJ_kg;
+            if(*m.effective_value_kJ_kg!=target || bool(job.mixed_input_mass_kg)!=bool(job.mixed_element_moles))
+                throw std::runtime_error("Inconsistent component energy series metadata");
+            validate_component_energy(job.components,job.percentage_sum,job.mixed_input_mass_kg.value_or(1.0),target);
+        } else {
+            for(const auto& cp:job.composition_points) {
+                if(!cp.error.empty())continue;
+                if(!cp.energy_kJ_kg || cp.components.size()!=job.components.size())
+                    throw std::runtime_error("Missing component energy for N series");
+                validate_component_energy(cp.components,cp.percentage_sum,1.0,*cp.energy_kJ_kg);
+            }
         }
-        const double target=m.axis=="I"?job.enthalpy_kJ_kg:job.internal_energy_kJ_kg;
-        const double scale=(std::max)({1.,std::abs(sum),std::abs(target),std::abs(m.effective_value_kJ_kg)});
-        if(!std::isfinite(sum) || !std::isfinite(weights) || std::abs(weights-1)>1e-12 || !std::isfinite(target) ||
-           std::abs(sum/scale-target/scale)>1e-12 || std::abs(sum/scale-m.effective_value_kJ_kg/scale)>1e-12)
-            throw std::runtime_error("Inconsistent component energy series metadata");
     }
     if(!job.composition_points.empty() && (!job.fuel_points.empty() || job.fuel || job.oxidizer))
         throw std::runtime_error("Invalid combined DOS composition and fuel input");
@@ -656,7 +681,7 @@ DosPointLayout dos_point_layout(const DosJob& job) {
     const char* thermal_axis=job.hp?"I":job.uv?"U":(job.ps||job.vs)?"S":"T";
     const bool known_axis=job.axis.empty() || job.axis==(volume_mode?"V":"P") || job.axis==thermal_axis;
     if(layout.composition_varies && (!known_axis || (job.values.empty()!=job.axis.empty()) || job.composition_points.size()>20 ||
-       (layout.two_axes ? !supports_dos_composition_temperature_grid(job) : !job.values2.empty())))
+       (layout.two_axes ? !supports_dos_composition_grid(job) : !job.values2.empty())))
         throw std::runtime_error("Invalid combined DOS composition and thermodynamic series");
     layout.thermal_count=layout.two_axes?layout.values.size()*job.values2.size():layout.values.size();
     const auto compositions=layout.fuel_thermal?job.fuel_points.size():(layout.composition_varies?job.composition_points.size():std::size_t{1});
@@ -2491,7 +2516,9 @@ std::string dos_json(const DosResult& r) {
         const auto& m=*r.job.energy_series_override;
         o<<",\"component_energy_override\":{\"axis\":"<<q(m.axis)<<",\"unit\":\"kJ/kg\",\"requested_values\":[";
         for(size_t i=0;i<m.requested_values_kJ_kg.size();++i){if(i)o<<',';o<<m.requested_values_kJ_kg[i];}
-        o<<"],\"effective_value\":"<<m.effective_value_kJ_kg<<'}';
+        o<<"],\"effective_value\":";
+        if(m.effective_value_kJ_kg)o<<*m.effective_value_kJ_kg;else o<<"null";
+        o<<'}';
     }
     if(r.job.freeze_temperature_K)o<<",\"freeze_temperature_K\":"<<*r.job.freeze_temperature_K;
     if(!r.job.uv && !r.job.ps && !r.job.vs)o<<",\"enthalpy_unit\":\"kJ/kg\"";
@@ -2654,7 +2681,9 @@ std::string dos_report(const DosResult& r) {
         const auto& m=*r.job.energy_series_override;const bool te=r.job.print_technical_units;const double factor=te?4.184:1.;
         o<<"Введённая серия "<<m.axis<<", "<<(te?"ккал/кг":"кДж/кг")<<": ";
         for(double value:m.requested_values_kJ_kg)o<<value/factor<<' ';
-        o<<"\nПрименено "<<m.axis<<", "<<(te?"ккал/кг":"кДж/кг")<<" = "<<m.effective_value_kJ_kg/factor<<'\n';
+        if(m.effective_value_kJ_kg)
+            o<<"\nПрименено "<<m.axis<<", "<<(te?"ккал/кг":"кДж/кг")<<" = "<<*m.effective_value_kJ_kg/factor<<'\n';
+        else o<<"\nПрименено "<<m.axis<<" по энергиям компонентов каждого состава N.\n";
     }
     for(const auto& w:r.warnings)o<<"ПРЕДУПРЕЖДЕНИЕ: "<<w<<'\n';
     for(const auto& p:r.points) {

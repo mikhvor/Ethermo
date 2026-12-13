@@ -24,6 +24,10 @@ examples/water-helium.inp
 examples/water-volume.inp
 examples/water-nitrogen.inp
 examples/steam-carbon-dioxide.inp
+examples/he-ar-energy.inp
+examples/he-ar-enthalpy.inp
+examples/he-ar-pressure-entropy.inp
+examples/he-ar-volume-entropy.inp
 examples/air.inp
 examples/carbon-dioxide.inp
 examples/air-carbon-dioxide.inp

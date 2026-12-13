@@ -560,8 +560,15 @@ static void verify_axes(const std::vector<Species>& data) {
             near(te_reverse.values2[1],.392266,1e-12,"matrix technical P second");
             rejected("<Noion>P=.1,.2,T=1000,-1,[N]=2;","matrix invalid second T");
             rejected("<Noion>P=.1,-.2,T=1000,1200,[N]=2;","matrix invalid first P");
-            rejected("<Noion>P=.1,.2,I=1,2,(100%N2[0]);","matrix component enthalpy override");
-            rejected("<Noion>V=1,2,U=1,2,(100%N2[0]);","matrix component energy override");
+            const auto pi=parse_dos("<Noion>P=.1,.2,I=1,2,(100%N2[0]);");
+            const auto vu=parse_dos("<Noion>V=1,2,U=1,2,(100%N2[0]);");
+            check(pi.axis=="P" && pi.values==std::vector<double>({.1,.2}) && pi.axis2.empty() &&
+                  pi.energy_series_override && pi.energy_series_override->effective_value_kJ_kg==0,
+                  "component enthalpy override lost the pressure axis");
+            check(vu.axis=="V" && vu.values==std::vector<double>({1,2}) && vu.axis2.empty() &&
+                  vu.energy_series_override && vu.energy_series_override->effective_value_kJ_kg==0,
+                  "component energy override lost the volume axis");
+            rejected("<Noion>P=.1,.2,I=1,1e308,(100%N2[0]);","discarded enthalpy must still be representable");
             std::string many="<Noion>P=1";for(int n=1;n<16;++n)many+=",1";many+=",T=1000";
             for(int n=1;n<16;++n)many+=",1000";many+=",[N]=2;";
             check(parse_dos(many).values.size()==16 && parse_dos(many).values2.size()==16,"matrix 256-point limit");
@@ -579,8 +586,8 @@ static void verify_he_ar_composition_grid(const std::vector<Species>& data) {
         catch (const std::runtime_error&) { return; }
         throw std::runtime_error("N grid direct API accepted " + reason);
     };
-    for (const std::string axis : {"P", "V"}) {
-        std::string states = "<Noion>" + axis + "=1,2,3,4,5,6,7,8,T=1000";
+    for (const std::string pair : {"PT", "VT", "PI", "VU", "PS", "VS"}) {
+        std::string states = std::string("<Noion>") + pair[0] + "=1,2,3,4,5,6,7,8," + pair[1] + "=1000";
         for (int i = 1; i < 16; ++i) states += "," + std::to_string(1000+i);
         auto limit = parse_dos(states + mixture);
         check(limit.composition_points.size() == 2 && limit.values.size() == 8 && limit.values2.size() == 16,
@@ -611,6 +618,36 @@ static void verify_he_ar_composition_grid(const std::vector<Species>& data) {
     volume.tv = true;
     volume.values2[1] = 0;
     rejects_job(volume, "a zero volume coordinate");
+    const auto replaced=parse_dos("<Noion>I=1000,1500,P=.1,.2,(N0%He[900]),(N1%Ar[800]),N0=20,50,N1=80,50;");
+    check(replaced.axis=="P" && replaced.axis2.empty() && replaced.values.size()==2 &&
+          replaced.energy_series_override && !replaced.energy_series_override->effective_value_kJ_kg &&
+          replaced.composition_points.size()==2 && replaced.composition_points[0].energy_kJ_kg==820 &&
+          replaced.composition_points[1].energy_kJ_kg==850,"energy target must be set per composition");
+    auto tampered=replaced;
+    tampered.composition_points.back().energy_kJ_kg=820;
+    rejects_job(tampered,"a mismatched N mixture energy");
+    tampered=replaced;
+    tampered.axis="V";
+    rejects_job(tampered,"a V axis in an enthalpy override");
+    tampered=replaced;
+    tampered.energy_series_override->effective_value_kJ_kg=820;
+    rejects_job(tampered,"a single energy applied across an N mixture grid");
+    for (const auto* input : {"<Noion>P=.1,.2,I=-100,0", "<Noion>V=1,2,U=-100,0"}) {
+        const auto energy = parse_dos(input + mixture);
+        check(energy.values2 == std::vector<double>({-100,0}), "N energy axis must allow negative and zero values");
+        auto invalid = energy;
+        invalid.values2.back() = (std::numeric_limits<double>::max)();
+        rejects_job(invalid, "energy overflowing in joules");
+        invalid = energy;
+        invalid.axis2 = "T";
+        rejects_job(invalid, "temperature in place of energy");
+        invalid = energy;
+        invalid.ionized = true;
+        rejects_job(invalid, "ionized two-axis energy grid with compositions");
+        invalid = energy;
+        invalid.hp = invalid.uv = true;
+        rejects_job(invalid, "both energy modes");
+    }
     const auto grid = parse_dos("<Noion>P=.1,.2,T=1000,1500" + mixture);
     for (const std::string axis : {"", "P", "V", "unknown"}) {
         auto invalid = grid;
@@ -646,7 +683,7 @@ static void verify_he_ar_composition_grid(const std::vector<Species>& data) {
     }
 }
 
-static void verify_repeated_pt_axis() {
+static void verify_repeated_second_axis() {
     const auto list=parse_dos("<Noion>P=.1,T=1500,1250,(100%H2O),VAR=series,T=1000;");
     check(list.axis=="T" && list.values==std::vector<double>({1500,1250,1000}),"repeated temperature extends its list");
     const auto grid=parse_dos("<Noion>P=.1,.2,T=1000,T=1500,[He]=1;");
@@ -661,7 +698,20 @@ static void verify_repeated_pt_axis() {
     rejected("<Noion>T=1000,T=1500,P=.1,[He]=1;","two temperature assignments before pressure");
     rejected("<Ion>P=.1,T=1000,T=1500,[He]=1;","repeat in ionized job");
     rejected("<Noion<NoSol>P=.1,T=1000,T=1500,[He]=1;","repeat with NoSol");
-    rejected("<Noion>T=1000,V=1,V=2,[He]=1;","repeat outside P,T");
+    const auto volume=parse_dos("<Noion>T=1000,V=1,V=2,[He]=1;");
+    check(volume.tv && volume.axis=="V" && volume.values==std::vector<double>({1,2}),"repeated volume");
+    const auto thermal=parse_dos("<Noion>V=1,T=1500,1250,(100%H2O),VAR=series,T=1000;");
+    check(thermal.tv && thermal.axis=="T" && thermal.values==list.values,"repeated temperature after volume");
+    const auto energies=parse_dos("<Noion<InTE>P=1,2,I=-100,I=0,100,(100%Ar);");
+    check(energies.hp && energies.axis=="P" && energies.axis2=="I" && energies.values2.size()==3,
+          "technical enthalpy list");
+    near(energies.values2.front(),-418.4,1e-10,"convert repeated I list exactly once");
+    near(energies.values2.back(),418.4,1e-10,"convert final repeated I");
+    rejected("<Noion>V=1,T=1000,V=2,[He]=1;","repeated first volume");
+    rejected("<Noion>V=1,V=2,T=1000,[He]=1;","repeated volume before temperature");
+    rejected("<Noion>V=1,U=1000,U=1e308,[He]=1;","repeated energy out of range");
+    rejected("<Noion>V=1,T=1000,T=-1,[He]=1;","negative repeated temperature");
+    rejected("<Noion>P=.1,I=1000,I=1500,DEL=Ar,(100%He);","repeated energy with exclusions");
     rejected("<Noion>P=.1,T=1000,T=1500,DEL=O3,(100%H2O);","repeat with exclusions");
     std::string many="<Noion>P=.1,T=1000";
     for(int i=1;i<256;++i)many+=",T="+std::to_string(1000+i);
@@ -704,7 +754,11 @@ static void verify_two_axis_step(const std::vector<Species>& data) {
     rejected("<Noion<Step>P=.1,.2,T=1e308,1e308,1.7e308,[N]=2;","Step overflow");
     rejected("<Noion<Step>P=.1,.2,T=1,1e-20,2,[N]=2;","Step non-advancing");
     rejected("<Noion<Step>P=.1,.2,T=1000,-100,1200,[N]=2;","Step wrong direction");
-    rejected("<Noion<Step>P=.1,.2,I=1,1,2,(100%N2[0]);","Step component enthalpy override");
+    const auto energy_step=parse_dos("<Noion<Step>P=.1,.2,I=1,1,2,(100%N2[0]);");
+    check(energy_step.axis=="P" && energy_step.values.size()==2 && energy_step.axis2.empty() &&
+          energy_step.energy_series_override && energy_step.energy_series_override->requested_values_kJ_kg==std::vector<double>({1,2}),
+          "Step component enthalpy override retains only the pressure series");
+    rejected("<Noion<Step>P=.1,.2,I=1,-1,2,(100%N2[0]);","invalid overridden Step");
     const auto one_second=parse_dos("<Noion<Step>P=.1,.2,T=1000,100,1000,[N]=2;");
     check(one_second.axis=="P" && one_second.axis2.empty() && one_second.values.size()==2,"Step singleton second axis");
     const auto singleton_json=parse(dos_json(execute_dos(one_second,opts,data)));
@@ -1488,7 +1542,7 @@ int main() {
         near(water.pressure_MPa, 0.1, 0, "input pressure MPa");
 
         verify_pr0_compatibility(data);
-        verify_repeated_pt_axis();
+        verify_repeated_second_axis();
         verify_two_axis_step(data);
         verify_charged_fix(data);
         verify_fuel_series(data);
@@ -1942,7 +1996,10 @@ int main() {
         DosOptions water_override_options;water_override_options.candidates={"H2O"};water_override_options.t_min=300;water_override_options.t_max=1000;
         const auto water_override_result=execute_dos(water_replaced,water_override_options,data);
         check(water_override_result.points.size()==1 && water_override_result.status=="complete" && water_override_result.points[0].output,"HP water override did not calculate one point");
-        rejected("<Noion<Step> P=.1,I=-13400,100,-13000,(100%H2O[-13400]);", "Step component override accepted");
+        const auto water_step=parse_dos("<Noion<Step> P=.1,I=-13400,100,-13000,(100%H2O[-13400]);");
+        check(water_step.axis.empty() && water_step.energy_series_override &&
+              water_step.energy_series_override->requested_values_kJ_kg.size()==5 &&
+              water_step.energy_series_override->effective_value_kJ_kg==-13400,"Step enthalpy override");
         rejected("<Noion> P=.1,I=0,(100%H2O[-13400 $ -1]);", "invalid component density");
         rejected("<Noion> P=.1,I=0,(100%H2O[-13400 $ ]);", "missing component density");
         rejected("<Noion> P=.1,I=0,(100%H2O[1e308]);", "component enthalpy conversion overflow");
@@ -2185,7 +2242,7 @@ int main() {
                   "zero helium changed the inventory or the automatic products");
             rejected("<Noion>P=.1,T=1000,(0%He),(0%H2O);","all literal percentages zero");
             rejected("<Noion>P=.1,T=1000,(-1%He),(100%H2O);","negative literal mass percentage");
-            rejected("<Noion>P=.1,I=0,(40%H2O),(60%H2O);","duplicate formula in P,I");
+            check(parse_dos("<Noion>P=.1,I=0,(40%H2O),(60%H2O);").components.size()==2,"duplicate formula in P,I");
             rejected("<Noion>P=.1,I=0,(0%He),(100%H2O);","zero literal percentage in P,I");
             const auto overlap = parse_dos("<Noion>P=.1,T=1000,[H]=1,(100%H2O);");
             const double water_mol = 1000/(2*1.00794+15.9994);
@@ -2195,7 +2252,8 @@ int main() {
             check(absent.composition_points.size()==2, "mixed N-series length");
             for(const auto& point:absent.composition_points)
                 check(!point.elements && point.error.find("He")!=std::string::npos,"N series silently lost bracketed helium");
-            rejected("<Noion>P=.1,I=0,[H]=1,(100%H2O);","mixed element and percentages in P,I");
+            check(parse_dos("<Noion>P=.1,I=0,[H]=1,(100%H2O);").elements==overlap.elements,
+                  "mixed elements and percentages in P,I");
 
             const auto volume_mixed = parse_dos("<Noion>V=1,T=1000,[He]=1,(20%H2O),(30%H2O);");
             check(volume_mixed.tv && volume_mixed.mixed_input_mass_kg && volume_mixed.components.size()==2,
@@ -2210,9 +2268,9 @@ int main() {
                                    "<Noion>V=1,T=1000,(40%H2O),(60%H2O),(0%He);",
                                    "<Noion>V=1,T=1000,(0%He),(0%He),(100%Ar);",
                                    "<Noion>V=1,T=1000,(0%He),(N0%He),N0=100;",
-                                   "<Noion>V=1,T=1000,T=1500,(100%H2O);",
+                                   "<Ion>V=1,T=1000,T=1500,(100%H2O);",
                                    "<Ion>V=1,T=1000,(40%He),(60%He);",
-                                   "<Noion>V=1,U=0,[He]=1,(100%H2O);",
+                                   "<Ion>V=1,U=0,[He]=1,(100%H2O);",
                                    "<Noion>V=1,T=1000,[He]=1,(100%H2O),DEL=Ar;"})
                 rejected(input,"unsupported V,T portion, duplicate state or non-ordinary job");
         }

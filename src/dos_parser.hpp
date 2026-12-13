@@ -44,7 +44,7 @@ struct DosCompositionPoint {
 struct DosEnergySeriesOverride {
     std::string axis;
     std::vector<double> requested_values_kJ_kg;
-    double effective_value_kJ_kg{};
+    std::optional<double> effective_value_kJ_kg; // N series store the energy on each composition.
 };
 enum class DosPrintMode { molar, volume_fraction, partial_pressure, number_density };
 enum class DosNozzleRatioKind { area, diameter };
@@ -101,7 +101,7 @@ bool ordinary_dos_pt(const DosJob&);
 bool ordinary_dos_temperature_state(const DosJob&);
 bool supports_astra_thermo_state(const DosJob&);
 bool dos_species_compatible(const ElementVector& species_atoms, const ElementVector& input_elements);
-bool supports_dos_composition_temperature_grid(const DosJob&);
+bool supports_dos_composition_grid(const DosJob&);
 std::vector<std::string> dos_default_candidates();
 struct DosOptions {
     std::vector<std::string> candidates{}; // Empty selects candidates automatically.
