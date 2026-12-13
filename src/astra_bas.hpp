@@ -7,8 +7,10 @@
 namespace ethermo {
 // Return the BAS atomic number, or zero for an unsupported element symbol.
 unsigned astra_bas_atomic_number(std::string_view symbol);
-// Maximum number of neutral interval rows in the supported binary catalog.
+// Maximum number of neutral gas interval rows in the supported binary catalog.
 std::size_t astra_bas_neutral_row_limit() noexcept;
+inline constexpr std::size_t astra_bas_carbon_intervals = 3;
+bool astra_bas_needs_condensed_carbon(const ElementVector& inventory);
 // Read the verified neutral gas records for the requested elements from the ASTRA.4/pc layout.
 // Overlapping C2N and CH3O fits retain source order for first-covering-row selection.
 std::vector<Species> read_astra_bas_gases(std::string_view bytes, const ElementVector& inventory);
@@ -16,6 +18,9 @@ std::vector<Species> read_astra_bas_gases(std::string_view bytes, const ElementV
 // compositions never create additional candidate compounds.
 std::vector<Species> read_astra_bas_gas_mixtures(std::string_view bytes,
                                                const std::vector<ElementVector>& inventories);
+// Include C(c) when a composition has less than two oxygen atoms per carbon.
+std::vector<Species> read_astra_bas_neutral_mixtures(std::string_view bytes,
+                                                   const std::vector<ElementVector>& inventories);
 // For noble gases, group BAS intervals per species and add the pinned NASA electron.
 std::vector<Species> read_astra_bas_ionized_noble_gases(std::string_view bytes, const ElementVector& inventory);
 }

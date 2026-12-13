@@ -1,6 +1,7 @@
 #include "formula_spelling.hpp"
 #include "dos_report.hpp"
 #include "local_astra_catalog.hpp"
+#include "astra_bas.hpp"
 #include "astra_thermo.hpp"
 #include "segment_report.hpp"
 #include "calculation_budget.hpp"
@@ -53,6 +54,35 @@ std::string_view trim_report_line(std::string_view line) {
     if (first == line.npos) return {};
     return line.substr(first, line.find_last_not_of(" \t\r") + 1 - first);
 }
+// A few original SI result tables have a NUL in place of the leading
+// zero of k". Accept it only in its fixed-width row after the echoed input.
+bool padded_equilibrium_row(std::string_view report, std::size_t input_end, std::size_t start, std::string_view line) {
+    if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+    if (line.size() != 77 || line.substr(0,8) != "     k\"=" || line[8] != '\0' || line[9] != '.' ||
+        line.find_first_not_of("0123456789",10) != 15 || line.substr(15,6) != "      ") return false;
+    const auto number = [&](std::size_t at, std::size_t limit, std::string_view label) {
+        if (line.substr(at,label.size()) != label) return false;
+        auto value = line.substr(at+label.size(),limit-at-label.size());
+        while (!value.empty() && value.back() == ' ') value.remove_suffix(1);
+        if (!value.empty() && value.front() == '-') value.remove_prefix(1);
+        const auto dot = value.find_first_not_of("0123456789");
+        return !value.empty() && (dot == value.npos ||
+            (dot > 0 && value[dot] == '.' && dot+1 < value.size() && value.find_first_not_of("0123456789",dot+1) == value.npos));
+    };
+    if (!number(21,35,"A=") || !number(35,50,"Mu=") || !number(50,64,"Lt=") || !number(64,77,"Lt\"=")) return false;
+    const auto previous = [&]() -> std::string_view {
+        if (start <= input_end || start < 2) return {};
+        const auto end = start-1;
+        const auto preceding = report.rfind('\n',end-1);
+        if (preceding == report.npos || preceding < input_end) return {};
+        start = preceding+1;
+        return report.substr(start,end-start);
+    };
+    const auto energy = previous(), pressure = previous(), heading = previous();
+    return energy.substr(0,8) == "      U=" && energy.find("M=") == 21 &&
+           pressure.substr(0,8) == "      P=" && pressure.find("T=") == 21 &&
+           trim_report_line(heading) == "Характеристики равновесия - СИ";
+}
 void validate_report_padding(std::string_view report, std::size_t input_end) {
     for (auto pos = report.find('\0'); pos != report.npos; pos = report.find('\0',pos+1)) {
         const auto previous_line = report.rfind('\n',pos);
@@ -60,6 +90,8 @@ void validate_report_padding(std::string_view report, std::size_t input_end) {
         const auto end = report.find('\n',pos);
         const auto before = report.substr(start,pos-start);
         const auto after = report.substr(pos+1,end-pos-1);
+        if (start >= input_end && pos-start == 8 && padded_equilibrium_row(report,input_end,start,report.substr(start,end-start)))
+            continue;
         // Some original result tables print a NUL in place of the leading
         // zero in a pressure such as "P=0.1          T=300".
         if (pos < input_end || before.size() < 2 || before.substr(before.size()-2) != "P=" ||
@@ -964,7 +996,8 @@ public:
     std::vector<std::string> candidates_for(const std::vector<std::string>& requested, const ElementVector& input_elements) const {
         std::vector<std::string> result;
         for (const auto& name : requested)
-            if (dos_species_compatible(candidate_atoms(name),input_elements)) result.push_back(name);
+            if (dos_species_compatible(candidate_atoms(name),input_elements) &&
+                (name != "C(c)" || astra_bas_needs_condensed_carbon(input_elements))) result.push_back(name);
         if (!requested.empty() && result.empty()) throw std::runtime_error("No requested species is compatible with this composition");
         return result;
     }
@@ -977,8 +1010,10 @@ public:
         // Keep relevant records in source order even when their intervals are interleaved.
         std::vector<std::size_t> positions(rows_.size(),rows_.size());
         std::size_t count = 0;
+        const bool include_carbon = astra_bas_needs_condensed_carbon(composition);
         for (std::size_t i=0; i<rows_.size(); ++i)
-            if (dos_species_compatible(rows_[i].atoms,composition)) positions[i] = count++;
+            if ((!rows_[i].condensed || include_carbon) && dos_species_compatible(rows_[i].atoms,composition))
+                positions[i] = count++;
         const bool extend_atomic = can_extend_atomic_bas(temperature, composition);
         if (overlay_) overlays.resize(count);
         else if (series || groups_.size() < rows_.size() || extend_atomic) intervals.resize(count);
@@ -1484,7 +1519,10 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
     }
     if(job.astra_user_database && job.local_astra_catalog_source == "ASTRA.BAS") {
         result.thermodynamic_data.kind="local_astra_bas_unverified";
-        result.warnings.push_back("Используется локальная ASTRA.BAS. Рассчитаны только нейтральные газы из поддерживаемого набора. Конденсированные фазы не учтены. Полная эквивалентность DOS ASTRA не установлена.");
+        const bool has_carbon = std::any_of(user_snapshot->begin(),user_snapshot->end(),[](const auto& s){return s.condensed;});
+        result.warnings.push_back(has_carbon ?
+            "Используется локальная ASTRA.BAS. Кроме нейтральных газов доступен конденсированный углерод C(c) для составов с менее чем двумя атомами O на атом C. Полная эквивалентность DOS ASTRA не установлена." :
+            "Используется локальная ASTRA.BAS. Рассчитаны только нейтральные газы из поддерживаемого набора. Конденсированные фазы не учтены. Полная эквивалентность DOS ASTRA не установлена.");
     } else if(job.astra_user_database) {
         result.thermodynamic_data.kind="user_supplied_astra_unverified";
         result.warnings.push_back("Inbibl: пользовательские коэффициенты не проверены; полнота базы, физическая точность и эквивалентность ASTRA не установлены. Исходное стандартное давление 101325 Па; коэффициент Hf трактуется как константа интегрирования. Результат частичный.");

@@ -74,6 +74,25 @@ struct Model {
     double fixed_positive_charge{}, fixed_negative_charge{};
 };
 
+// The least-squares fit to vapor clusters can overwhelm an independent
+// carrier gas at low temperature. For a pure phase, its potential per
+// atom bounds the element potential. Keep the gas-only seed unchanged.
+void bound_vapor_seed(const Model& model, Vector& x) {
+    const auto& active = model.active_elements;
+    if (active.size() < 2) return;
+    const auto& atoms = model.solids.front()->atoms;
+    const auto present = [&](int e){return atoms[e] > 0;};
+    if (std::count_if(active.begin(),active.end(),present) != 1) return;
+    const auto it = std::find_if(active.begin(),active.end(),present);
+    for (const auto* gas : model.gases) {
+        checkpoint(model.req.budget);
+        if (gas->atoms[*it] == 0) continue;
+        for (int e : active) if (e != *it && gas->atoms[e] > 0) return;
+    }
+    double& potential = x[it-active.begin()];
+    potential = std::min(potential,model.solid_g.front()/atoms[*it]);
+}
+
 struct Evaluation {
     Vector residual;
     Matrix jacobian;
@@ -1070,7 +1089,11 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
     // the complete problem feasible (for example carbon-rich CO + graphite).
     // Start the sole supported condensed phase active, then remove it if the
     // computed phase amount is negative and resolve the complete KKT system.
-    if (model.solids.size() == 1) { phases.push_back(0); x.push_back(0.1); }
+    if (model.solids.size() == 1) {
+        phases.push_back(0);
+        x.push_back(0.1);
+        if (!req.ionized && full_req.fixed_species.empty()) bound_vapor_seed(model,x);
+    }
     // A pure gas carrier for every active element proves that a gas-only
     // composition can satisfy the balance (with trace amounts of the other
     // gases). Without this guarantee the condensed phase may be essential.

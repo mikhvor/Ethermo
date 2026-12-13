@@ -370,6 +370,41 @@ void check_hno_catalog(std::string data) {
     check_ch_catalog(std::move(data));
 }
 
+void check_condensed_carbon(std::string data) {
+    const auto mixture=inputs({"C","Ar"});
+    constexpr float bounds[]{300,1600,3700,6000};
+    for (unsigned i=0;i<3;++i) record(data,351+i,106000000,1000000,bounds[i],bounds[i+1]);
+    // Give C and C(c) identical synthetic fields with constant Cp.
+    for (unsigned row : {42U,351U,352U,353U})
+        for (unsigned field=4;field<=8;++field) set_word(data,row,field,0);
+    const auto gases=read_astra_bas_gas_mixtures(data,{mixture});
+    check(gases.size()==8 && std::none_of(gases.begin(),gases.end(),[](const Species& s){return s.condensed;}),
+          "gas-only catalog included C(c)");
+    const auto catalog=read_astra_bas_neutral_mixtures(data,{mixture});
+    const auto& gas=find_species(catalog,"C");
+    check(catalog.size()==11 && !gas.condensed && gas.atoms==inputs({"C"}) &&
+          !find_species(catalog,"Ar").condensed,"C/Ar gas records changed");
+    const double entropy=4.184*(64+5*(1+std::log(1000./10000.)));
+    check(std::abs(nasa_properties(gas,1000).s_J_mol_K-entropy-gas_constant*std::log(101325./100000.))<1e-10,
+          "gas C standard-pressure correction changed");
+    unsigned n=0;
+    for (const auto& row : catalog) if (row.condensed) {
+        check(n<3 && row.name=="C(c)" && row.charge==0 && row.atoms==gas.atoms && row.intervals.size()==1 &&
+              row.intervals[0].minimum_K==bounds[n] && row.intervals[0].maximum_K==bounds[n+1],
+              "C(c) identity or interval order");
+        if (n==0) check(std::abs(nasa_properties(row,1000).s_J_mol_K-entropy)<1e-10,
+                        "C(c) must not receive the gas standard-pressure correction");
+        ++n;
+    }
+    check(n==3,"C(c) must have three source intervals");
+    auto bad=data;
+    const auto reject=[&]{rejects([&]{read_astra_bas_neutral_mixtures(bad,{mixture});},"ASTRA.BAS");};
+    record(bad,352,106000000,1000000,1601,3700); reject();
+    bad=data; set_word(bad,353,18,0); reject();
+    bad=data; record(bad,354,106000000,1000000,6000,7000); reject();
+    bad=data; set_word(bad,353,19,2000000); reject(); // C2 is not C(c).
+}
+
 void check_air_carbon_catalog(std::string data) {
     struct FixtureGas {
         const char* name;
@@ -398,6 +433,7 @@ void check_air_carbon_catalog(std::string data) {
         }
     }
     set_word(data,44,2,0x43000000); // Synthetic f1=128 for the second N2 interval.
+    check_condensed_carbon(data);
     const auto nitrogen=inputs({"N","O"}), carbon=inputs({"C","O"}), water=inputs({"H","O"});
     const auto air=read_astra_bas_gases(data,nitrogen);
     const auto oxides=read_astra_bas_gases(data,carbon);

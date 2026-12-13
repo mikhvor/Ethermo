@@ -227,6 +227,18 @@ int main(){try{
     check(binary.size()>128 && group_astra_records(binary,false).size()==1,"full binary interval budget rejected");
     rejects([&]{group_astra_records(binary,true);},"record count");
     rejects([&]{validate_astra_record_count(binary,false);},"record count");
+    const auto condensed=[](double t){
+        return astra_species_from_fields("C",{t,t+1000,40,5,0,0,0,0,0,0},AstraRecordSource::binary_condensed_carbon);
+    };
+    auto with_carbon=binary;
+    for (const double t : {300.,1300.,2300.}) with_carbon.push_back(condensed(t));
+    const auto groups=select_astra_records(with_carbon,1300,false);
+    check(groups.size()==2 && groups.back().active_row==binary.size(),"first C(c) range at shared endpoint");
+    rejects([&]{validate_astra_record_count(with_carbon,false);},"record count");
+    rejects([&]{group_astra_records({condensed(300),condensed(1300),condensed(2300)},true);},"record count");
+    rejects([&]{group_astra_records({condensed(300)},false);},"record count");
+    rejects([&]{parse_astra_thermo_records("C(c),300,6000,40,5,0,0,0,0,0,0;ENDEND");},"formula");
+    rejects([&]{astra_species_from_fields("O",{300,6000,40,5,0,0,0,0,0,0},AstraRecordSource::binary_condensed_carbon);},"unsupported");
     binary.push_back(row);
     rejects([&]{group_astra_records(binary,false);},"record count");
     binary.resize(129);

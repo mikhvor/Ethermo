@@ -23,7 +23,7 @@ struct AstraThermoBlock {
     std::vector<Species> species;
     AstraRecordTerminator terminator;
 };
-enum class AstraRecordSource { text, binary_catalog };
+enum class AstraRecordSource { text, binary_catalog, binary_condensed_carbon };
 Species astra_species_from_fields(const std::string& id, const std::array<double,10>& values, AstraRecordSource source);
 AstraThermoBlock parse_astra_thermo_block(const std::string& records, AstraRecordTerminator allowed);
 std::vector<Species> parse_astra_thermo_records(const std::string& records,AstraRecordTerminator terminator=AstraRecordTerminator::endend);

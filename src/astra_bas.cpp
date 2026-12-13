@@ -19,6 +19,11 @@ unsigned astra_bas_atomic_number(std::string_view symbol) {
     return 0;
 }
 
+bool astra_bas_needs_condensed_carbon(const ElementVector& inventory) {
+    const double carbon = inventory[*element_index("C")];
+    return carbon > 0 && inventory[*element_index("O")] / carbon < 2.0 - 16 * std::numeric_limits<double>::epsilon();
+}
+
 namespace {
 constexpr std::size_t slots = 44, fields = 20, blocks = 120;
 constexpr std::size_t field_bytes = slots * 4;
@@ -112,7 +117,7 @@ bool compatible(std::uint32_t code, const std::array<bool,100>& active) {
     }
     return true;
 }
-enum class CatalogUse { neutral_rows, ionized_noble_species };
+enum class CatalogUse { neutral_rows, neutral_mixtures, ionized_noble_species };
 struct RangeState {
     unsigned count{};
     double last_upper{};
@@ -146,6 +151,9 @@ std::vector<Species> read_catalog(std::string_view bytes, const std::vector<Elem
         });
     };
     std::array<RangeState,std::size(gases)> neutrals{}, cations{};
+    const bool include_carbon = use == CatalogUse::neutral_mixtures &&
+        std::any_of(inventories.begin(), inventories.end(), astra_bas_needs_condensed_carbon);
+    RangeState carbon{};
     std::vector<Species> result;
     for (std::size_t block=0; block<blocks; ++block) {
         for (std::size_t slot=0; slot<slots; ++slot) {
@@ -153,6 +161,18 @@ std::vector<Species> read_catalog(std::string_view bytes, const std::vector<Elem
             const auto identity = word(bytes,offset + 18*field_bytes);
             const auto elements_code = identity % phase_unit;
             const auto phase = identity / phase_unit;
+            if (include_carbon && phase == 1 && elements_code == 6'00'00'00) {
+                if (word(bytes,offset + 19*field_bytes) != 1'00'00'00)
+                    throw std::runtime_error("ASTRA.BAS: invalid condensed carbon atom count");
+                std::array<double,10> values;
+                for (std::size_t f=0; f<values.size(); ++f) values[f] = real(bytes,offset + f*field_bytes);
+                if (carbon.count >= astra_bas_carbon_intervals || (carbon.count && carbon.last_upper != values[0]))
+                    throw std::runtime_error("ASTRA.BAS: duplicate or discontinuous condensed carbon intervals");
+                result.push_back(astra_species_from_fields("C",values,AstraRecordSource::binary_condensed_carbon));
+                ++carbon.count;
+                carbon.last_upper = values[1];
+                continue;
+            }
             if (ionized && !elements_code && (phase == 3 || phase == 4))
                 throw std::runtime_error("ASTRA.BAS: unexpected atom-free charged record");
             if (!requested(elements_code) || (phase != 2 && (!ionized || phase == 1))) continue;
@@ -200,6 +220,8 @@ std::vector<Species> read_catalog(std::string_view bytes, const std::vector<Elem
         if (neutrals[i].count != gases[i].ranges || (ionized && cations[i].count != gases[i].cation_ranges))
             throw std::runtime_error(std::string("ASTRA.BAS: missing gas intervals for ")+gases[i].name);
     }
+    if (include_carbon && carbon.count != astra_bas_carbon_intervals)
+        throw std::runtime_error("ASTRA.BAS: missing intervals for condensed carbon");
     if (ionized) result.push_back(find_species(nasa_species(),"e-"));
     return result;
 }
@@ -214,6 +236,9 @@ std::vector<Species> read_astra_bas_gases(std::string_view bytes, const ElementV
 }
 std::vector<Species> read_astra_bas_gas_mixtures(std::string_view bytes, const std::vector<ElementVector>& inventories) {
     return read_catalog(bytes,inventories,CatalogUse::neutral_rows);
+}
+std::vector<Species> read_astra_bas_neutral_mixtures(std::string_view bytes, const std::vector<ElementVector>& inventories) {
+    return read_catalog(bytes,inventories,CatalogUse::neutral_mixtures);
 }
 std::vector<Species> read_astra_bas_ionized_noble_gases(std::string_view bytes, const ElementVector& inventory) {
     return read_catalog(bytes,{inventory},CatalogUse::ionized_noble_species);

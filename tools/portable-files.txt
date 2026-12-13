@@ -30,5 +30,6 @@ examples/he-ar-pressure-entropy.inp
 examples/he-ar-volume-entropy.inp
 examples/air.inp
 examples/carbon-dioxide.inp
+examples/carbon-argon.inp
 examples/air-carbon-dioxide.inp
 examples/xenon-ion.inp

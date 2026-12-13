@@ -1,4 +1,4 @@
-"""Installed CLI contracts for neutral ASTRA gases using artificial properties."""
+"""Installed CLI contracts for neutral ASTRA gases and condensed carbon with artificial properties."""
 import hashlib
 import json
 import math
@@ -79,6 +79,8 @@ assert sum(count for name, _, _, count in GASES if name in JOINT) == 47
 assert ATOMS["CN2"] == ATOMS["N2C"]
 assert len(STEAM) == 9 and len(HYDROGEN_NITROGEN) == 11 and len(HNO) == 29
 assert sum(count for name, _, _, count in GASES if name in HNO) == 51
+ATOMS["C(c)"] = {"C": 1}
+CARBON_ARGON = {"C", "C2", "C3", "C4", "C5", "C(c)", "Ar"}
 
 
 def offset(index, field):
@@ -114,8 +116,12 @@ def fixture():
             put_row(data, index, identity, counts, values)
             rows[name].append((index, values))
             index += 1
-    # A condensed carbon record is not a candidate in these gas-only cases.
-    put_row(data, 200, 106000000, 1000000, (300, 6000, 40, 5, 0, 0, 0, 0, 0, 2000))
+    # Keep both the gas and condensed carbon measurable in the C + Ar tests.
+    rows["C(c)"] = []
+    for part, (low, high) in enumerate(((300, 1500), (1500, 2500), (2500, 6000))):
+        values = (low, high, 54 + part, 4 + part, 0, 0, 0, 0, 0, 2200 + 500 * part)
+        put_row(data, 200 + part, 106000000, 1000000, values)
+        rows["C(c)"].append((200 + part, values))
     return data, rows
 
 
@@ -183,7 +189,7 @@ def check_install(long_path=False):
                 for row in pt["species"]:
                     assert math.isclose(row["amount_mol"], amounts[row["name"]], rel_tol=1e-8), (mix, temperature, row)
 
-        unsupported = "<Noion>P=.1,T=3000,(100%C1O);"
+        unsupported = "<Noion>P=.1,T=3000,(100%F2);"
         fallback = invoke(unsupported, expected=0)
         ion_sources = ["<Ion>P=.1,T=3000,(90%N2),(10%He);",
                        "<Ion>P=.1,T=3000,(90%C1O2),(10%He);",
@@ -213,11 +219,12 @@ def check_install(long_path=False):
             assert state["temperature_K"] == temperature
             amounts = {row["name"]: row["amount_mol"] for row in state["species"]}
             assert amounts.keys() == expected and not {"Co", "No"} & amounts.keys()
-            assert all(row["phase"] == "gas" for row in state["species"])
+            for row in state["species"]:
+                assert row["phase"] == ("condensed" if row["name"] == "C(c)" else "gas"), row
             inventory = point.get("element_moles", result["input"]["element_moles"])
             for element in set().union(*(ATOMS[s] for s in expected)):
                 close(sum(n * ATOMS[name].get(element, 0) for name, n in amounts.items()), inventory[element])
-            total = sum(amounts.values())
+            total = sum(n for name, n in amounts.items() if name != "C(c)")
             close(state["pressure_Pa"] * state["properties"]["ideal_gas_volume_m3"], total * R * temperature)
             if volume is not None:
                 close(state["properties"]["ideal_gas_volume_m3"], volume)
@@ -229,11 +236,18 @@ def check_install(long_path=False):
                 gibbs_rt[name] = ((values[3] * temperature + values[9]) * 4.184 / temperature - standard_entropy) / R
                 h += n * (values[3] * temperature + values[9]) * 4.184
                 cp += n * values[3] * 4.184
-                entropy += n * ((values[2] + values[3] * (math.log(temperature / 10000) + 1)) * 4.184 -
-                                R * math.log(n / total * state["pressure_Pa"] / 101325))
+                # Only gases have a partial-pressure term relative to the source atmosphere.
+                if name != "C(c)":
+                    standard_entropy -= R * math.log(n / total * state["pressure_Pa"] / 101325)
+                entropy += n * standard_entropy
             close(state["properties"]["enthalpy_J"], h)
             close(state["properties"]["frozen_heat_capacity_J_per_K"], cp)
             close(state["properties"]["entropy_J_per_K"], entropy)
+            if expected == CARBON_ARGON:
+                assert amounts["C(c)"] > 0 and amounts["C"] > 0
+                log_q = math.log(amounts["C"] / total * state["pressure_Pa"] / 101325)
+                log_k = gibbs_rt["C(c)"] - gibbs_rt["C"]
+                assert abs(log_q - log_k) < 1e-8, ("C(c)", log_q, log_k)
             if HYDROGEN <= expected:
                 # H2 <=> 2 H
                 log_q = (2 * math.log(amounts["H"]) - math.log(amounts["H2"]) +
@@ -292,7 +306,9 @@ def check_install(long_path=False):
             ("(50%C1O2),(50%H2O)", CHO),
             ("(75%N2),(20%H2O),(5%C1O2)", CHON),
             ("(70%N2),(20%H2O),(5%C1O2),(5%Ar)", CHON | {"Ar"}),
-            ("(30%N2),(30%H2O),(15%C1O2),(5%He),(5%Ne),(5%Ar),(5%Kr),(5%Xe)", set(ATOMS)),
+            ("(30%N2),(30%H2O),(15%C1O2),(5%He),(5%Ne),(5%Ar),(5%Kr),(5%Xe)", set(ATOMS) - {"C(c)"}),
+            ("(50%C),(50%Ar)", CARBON_ARGON),
+            ("(100%C1O)", CARBON | {"C(c)"}),
             ("(100%H2)", HYDROGEN),
             ("(80%H2O),(20%Ar)", STEAM | {"Ar"}),
             ("(60%H2O),(40%O2)", STEAM),
@@ -332,6 +348,24 @@ def check_install(long_path=False):
                         matched = invoke(f"<Noion>P={state['pressure_Pa']/1e6:.17g},T={temperature},{composition};")
                         same_state(state, matched["points"][0]["result"])
         for coordinate in ("P=.1", "V=1"):
+            disjoint_carbon = f"<Noion>{coordinate},T=1000,(N0%C),(N1%Ar),N0=50,0,N1=50,100;"
+            series = invoke(disjoint_carbon)
+            check_source(series)
+            assert len(series["points"]) == 2
+            for point, mix, products in zip(series["points"], ("(50%C),(50%Ar)", "(100%Ar)"),
+                                            (CARBON_ARGON, {"Ar"})):
+                state = check_point(series, point, products, 1000, 1 if coordinate.startswith("V") else None)
+                scalar = invoke(f"<Noion>{coordinate},T=1000,{mix};")
+                same_state(state, scalar["points"][0]["result"])
+            # The two inventories have the same elements but different O/C.
+            series = invoke(f"<Noion>{coordinate},T=1000,(N0%C1O),(N1%C1O2),N0=100,0,N1=0,100;")
+            check_source(series)
+            assert len(series["points"]) == 2
+            for point, mix, products in zip(series["points"], ("(100%C1O)", "(100%C1O2)"),
+                                            (CARBON | {"C(c)"}, CARBON)):
+                state = check_point(series, point, products, 1000, 1 if coordinate.startswith("V") else None)
+                scalar = invoke(f"<Noion>{coordinate},T=1000,{mix};")
+                same_state(state, scalar["points"][0]["result"])
             disjoint = f"<Noion>{coordinate},T=1000,(N0%Xe),(N1%O2),N0=100,0,N1=0,100;"
             series = invoke(disjoint)
             check_source(series)
@@ -389,7 +423,7 @@ def check_install(long_path=False):
             assert [set(p["candidates"]) for p in series["points"]] == [CARBON, STEAM]
             invoke(f"<Noion>{coordinate},T=1000,(50%C1O2),(50%H2O);", expected=2)
         bas.write_bytes(data)
-        # Oxygen-poor carbon and ionized N/C/H remain outside this neutral BAS adapter.
+        # Fluorine and ionized N/C/H remain outside this neutral BAS adapter.
         ignored = invoke(unsupported, expected=0)
         assert ignored["points"] == fallback["points"] and ignored["thermodynamic_data"] == fallback["thermodynamic_data"]
         assert any("NASA" in w and "ASTRA.BAS" in w for w in ignored["warnings"])

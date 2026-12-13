@@ -987,9 +987,6 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lpar
             if(state_thread.joinable()) state_thread.join();
             auto work=std::move(state_work);
             EnableWindow(GetDlgItem(window,state_cancel_id),FALSE);
-            EnableWindow(GetDlgItem(window,state_calculate_id),TRUE);
-            EnableWindow(GetDlgItem(window,fuel_calculate_id),TRUE);
-            EnableWindow(GetDlgItem(window,calculate_id),TRUE);
             if(closing) {DestroyWindow(window);return 0;}
             if(work->generation==state_generation) {
                 state_text=std::move(work->text);state_json=std::move(work->json);render_simple(window,false);
@@ -999,6 +996,10 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lpar
                     work->error?L"Ошибка задания":work->complete?L"Расчёт завершён; ограничения указаны в отчёте.":
                     L"Расчёт неполный: проверьте ошибки точек в отчёте.");
             }
+            // Publish readiness only after the report, Save button and status agree.
+            EnableWindow(GetDlgItem(window,fuel_calculate_id),TRUE);
+            EnableWindow(GetDlgItem(window,calculate_id),TRUE);
+            EnableWindow(GetDlgItem(window,state_calculate_id),TRUE);
             return 0;
         }
         break;

@@ -494,6 +494,31 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
                 bad = invoke(path, '--dos-report-input')
                 assert bad.returncode == 2 and not bad.stdout and bad.stderr, (encoding, marker, bad.stderr)
 
+    # Synthetic fixed-width tables can also have a NUL in the leading k" digit.
+    source = '<Noion<InSI<PrSI<PrM<PrFull>P=.3,T=1350,1450,[He]=1;'
+    expected = parsed(job(source), 0)
+    heading = ' '*18 + 'Характеристики равновесия - СИ' + ' '*23
+    pressure = '      P=0.3          T=1350         V=1.23456      S=12.3456      I=12345.6  '
+    energy = '      U=12345.7      M=12.3456     Cp=1.23456      k=1.23456    Cp"=2.34567  '
+    ratio = '     k"=\x00.34567      A=1234.5      Mu=0.0000123   Lt=0.123456   Lt"=-0.234567'
+    assert len(pressure) == len(energy) == len(ratio) == 77
+    table = '\r\n'.join((heading, pressure, energy, ratio))
+    second = table.replace('1350', '1450').replace('\x00.34567', '\x00.45678')
+    report = frame([source], table + '\r\n' + second)
+    for codec in ('cp866', 'utf8'):
+        path.write_bytes(report.encode(codec))
+        restored = parsed(invoke(path, '--dos-report-input'), 0)
+        assert restored == parsed(invoke(path), 0)
+        assert restored['points'] == expected['points'] and '\0' not in restored['input']['source_text']
+        for damaged in (table.replace(heading, 'Примечание'), table.replace('k"=', 'k ='),
+                        table.replace(' P=', ' X='), table.replace(' T=', ' X='),
+                        table.replace(' U=', ' X='), table.replace(' M=', ' X='),
+                        table.replace('\x00.34567', '\x00.3456 '), table.replace(' A=', ' X='),
+                        table.replace('Mu=0', 'Mu=\0'), table[:-1]):
+            path.write_bytes(frame([source], second + '\r\n' + damaged).encode(codec))
+            bad = invoke(path, '--dos-report-input')
+            assert bad.returncode == 2 and not bad.stdout and b'NUL' in bad.stderr, (codec, damaged, bad.stderr)
+
     named_ordinary = '<Noion>VAR=INCOMP Исходные данные,P=.1,T=1000,[He]=1;'
     named = parsed(job(box_top+'\n'+named_ordinary+'\n'+box_bottom+'\n'+result_tail, '--dos-report-input'), 0)
     assert named['points'] == parsed(job(named_ordinary), 0)['points']

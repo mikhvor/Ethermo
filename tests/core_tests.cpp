@@ -76,6 +76,20 @@ static void budget_tests(const std::vector<Species>& all) {
     check_cancel(entry.first,CalculationCancelled::Reason::cancelled,interrupted);
   }
 }
+static void condensed_trace_tests() {
+  // At standard pressure the saturated vapor fractions are exp(-g/RT).
+  // A gas-only least-squares seed nearly eliminates the inert carrier.
+  Request req{1000,standard_pressure,{1,3},{"Ar","C","C2","C3","C4","C5","C(c)"}};
+  std::vector<Species> data{{"Ar",{0,1},false,{},true,0,"synthetic"},
+                            {"C(c)",{1,0},true,{},true,0,"synthetic"}};
+  for (int i=1;i<=5;++i)
+    data.push_back({req.candidates[i],{double(i),0},false,{},true,i==5?72.:60.,"synthetic"});
+  const auto result=solve(req,data);
+  near(amount(result,"Ar"),3,1e-10,"inert carrier balance");
+  near(amount(result,"C(c)"),1,1e-10,"condensed phase balance");
+  for (int i=1;i<=5;++i)
+    near(amount(result,req.candidates[i].c_str())/(3*std::exp(i==5?-72.:-60.)),1,1e-10,"trace carbon vapor");
+}
 static void no_gas_tp_tests(const std::vector<Species>& data) {
   Species gas1{"Xg",{1,0,0,0},false,{},true,0,"synthetic"};
   Species gas2{"X2g",{2,0,0,0},false,{},true,0,"synthetic"};
@@ -149,6 +163,7 @@ int main() { try {
   check(unavailable_transport.sources.empty(), "unavailable properties have unused source records");
   const auto& d=nasa_species();
   no_gas_tp_tests(d);
+  condensed_trace_tests();
   budget_tests(d);
   // ASTRA EXAMPLE1 neutral approximation: 20% CO2 / 80% O2 at 0.01 MPa.
   // Full eligible NASA set includes carbon clusters and graphite; graphite is

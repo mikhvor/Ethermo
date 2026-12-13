@@ -8,7 +8,6 @@
 #include <cmath>
 #include <fstream>
 #include <iterator>
-#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -65,9 +64,9 @@ std::string read_catalog(const fs::path& path) {
 // Each N mixture must qualify on its own. Maxima select all elements needed by the immutable snapshot.
 bool include_bas_composition(ElementVector& combined, const ElementVector& amounts) {
     for (double amount : amounts) if (!std::isfinite(amount) || amount < 0) return false;
-    const double oxygen = amounts[*element_index("O")], carbon = amounts[*element_index("C")];
-    // Keep the carbon-rich cases on the model with condensed carbon.
-    if (carbon > 0 && oxygen / carbon < 2.0 - 16 * std::numeric_limits<double>::epsilon())
+    // Condensed carbon has been checked for C/O and noble gas mixtures.
+    if (astra_bas_needs_condensed_carbon(amounts) &&
+        (amounts[*element_index("H")] > 0 || amounts[*element_index("N")] > 0))
         return false;
     bool present = false;
     for (std::size_t i = 0; i < amounts.size(); ++i) {
@@ -87,12 +86,12 @@ bool bas_compositions(const DosJob& job, ElementVector& inventory) {
 }
 
 std::vector<Species> bas_rows(const std::string& bytes, const DosJob& job) {
-    if (job.composition_points.empty()) return read_astra_bas_gases(bytes, job.elements);
+    if (job.composition_points.empty()) return read_astra_bas_neutral_mixtures(bytes, {job.elements});
     std::vector<ElementVector> inventories;
     inventories.reserve(job.composition_points.size());
     for (const auto& point : job.composition_points) inventories.push_back(*point.elements);
     // Disjoint N mixtures must not invent cross-compounds from their combined elements.
-    return read_astra_bas_gas_mixtures(bytes, inventories);
+    return read_astra_bas_neutral_mixtures(bytes, inventories);
 }
 
 std::vector<Species> read_text_overlay(const std::string& bytes, const DosJob& job) {
@@ -155,7 +154,7 @@ void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
             if (!catalog_exists(bas_path)) return;
             ElementVector inventory{};
             if (!bas_compositions(job, inventory)) {
-                job.warnings.push_back("Для этого набора составов используется встроенная база NASA. Из локальной ASTRA.BAS доступны нейтральные газы C/H/N/O с добавками He, Ne, Ar, Kr и Xe. Для углерода требуется не менее двух атомов O на атом C.");
+                job.warnings.push_back("Для этого набора составов используется встроенная база NASA. Из локальной ASTRA.BAS доступны нейтральные газы C/H/N/O с добавками He, Ne, Ar, Kr и Xe. В присутствии H или N требуется не менее двух атомов O на атом C.");
                 return;
             }
             bytes = read_catalog(bas_path);
@@ -163,7 +162,7 @@ void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
             validate_astra_user_species(rows);
             if (inventory[*element_index("H")] > 0 && inventory[*element_index("C")] == 0)
                 job.warnings.push_back("Для водородсодержащих смесей выбираются совместимые нейтральные газы из поддерживаемого набора. Конденсированные вещества из ASTRA.BAS не читались.");
-            if (inventory[*element_index("C")] > 0)
+            if (inventory[*element_index("C")] > 0 && std::none_of(rows.begin(),rows.end(),[](const auto& s){return s.condensed;}))
                 job.warnings.push_back("Для углеродсодержащих смесей выбираются совместимые нейтральные газы C/H/N/O. Конденсированный углерод из ASTRA.BAS не учитывается. Расчёт относится к газовой фазе.");
         } else {
             job.warnings.push_back("Загружено дополнение data/astra-incomp.txt. В отчёте указано, какие записи применились при температуре расчёта. Значения пользователя не проверены.");

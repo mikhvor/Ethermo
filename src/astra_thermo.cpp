@@ -49,11 +49,12 @@ double checked_add(double a,double b) {
     return result;
 }
 void validate_record(const Species& sp) {
-    if(sp.name.empty()||sp.name.size()>32||!std::all_of(sp.name.begin(),sp.name.end(),[](char c){return (c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9');}))
+    const bool carbon=sp.condensed && sp.reference==bas_reference && sp.name=="C(c)";
+    if(!carbon && (sp.name.empty()||sp.name.size()>32||!std::all_of(sp.name.begin(),sp.name.end(),[](char c){return (c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9');})))
         throw std::runtime_error("Inbibl: invalid neutral gas formula");
-    if(sp.condensed||sp.charge!=0||sp.synthetic||(sp.reference!=text_reference && sp.reference!=bas_reference)||sp.intervals.size()!=1)
+    if((sp.condensed && !carbon)||sp.charge!=0||sp.synthetic||(sp.reference!=text_reference && sp.reference!=bas_reference)||sp.intervals.size()!=1)
         throw std::runtime_error("Inbibl: unsupported species data");
-    const auto atoms=sp.reference==bas_reference ? formula_atoms(sp.name) : astra_formula_atoms(sp.name);
+    const auto atoms=sp.reference==bas_reference ? formula_atoms(carbon ? "C" : sp.name) : astra_formula_atoms(sp.name);
     if(atoms!=sp.atoms)throw std::runtime_error("Inbibl: species formula and atoms disagree");
     double mass=0;
     for(size_t i=0;i<atoms.size();++i)if(atoms[i]>0) {
@@ -70,8 +71,12 @@ void validate_record(const Species& sp) {
 }
 }
 void validate_astra_record_count(const std::vector<Species>& rows, bool allow_binary) {
-    if (!rows.empty() && rows.size() <= max_astra_thermo_records) return;
-    if (allow_binary && !rows.empty() && rows.size() <= astra_bas_neutral_row_limit() &&
+    if (rows.empty() || rows.size() > astra_bas_neutral_row_limit() + astra_bas_carbon_intervals)
+        throw std::runtime_error("Inbibl: invalid species record count");
+    const std::size_t condensed = std::count_if(rows.begin(), rows.end(), [](const Species& row) { return row.condensed; });
+    if (!condensed && rows.size() <= max_astra_thermo_records) return;
+    if (allow_binary && (!condensed || condensed == astra_bas_carbon_intervals) &&
+        rows.size() - condensed <= astra_bas_neutral_row_limit() &&
         std::all_of(rows.begin(), rows.end(), [](const Species& row) { return row.reference == bas_reference; }))
         return;
     throw std::runtime_error("Inbibl: invalid species record count");
@@ -228,7 +233,9 @@ std::size_t astra_job_catalog_extent(std::string_view records, AstraRecordTermin
 Species astra_species_from_fields(const std::string& id, const std::array<double,10>& v, AstraRecordSource source) {
     if(id.empty()||id.size()>32||!std::all_of(id.begin(),id.end(),[](char c){return (c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9');}))
         throw std::runtime_error("Inbibl: invalid neutral gas formula");
-    const auto atoms=source==AstraRecordSource::binary_catalog ? formula_atoms(id) : astra_formula_atoms(id);
+    const bool condensed=source==AstraRecordSource::binary_condensed_carbon;
+    if(condensed && id!="C")throw std::runtime_error("ASTRA.BAS: unsupported condensed species");
+    const auto atoms=source==AstraRecordSource::text ? astra_formula_atoms(id) : formula_atoms(id);
     if(!std::all_of(v.begin(),v.end(),[](double value){return std::isfinite(value);}))
         throw std::runtime_error("Inbibl: invalid numeric field");
     if(v[0]<=0||v[1]<=v[0]||v[1]>1e6)throw std::runtime_error("Inbibl: invalid temperature interval");
@@ -236,8 +243,10 @@ Species astra_species_from_fields(const std::string& id, const std::array<double
     const auto f1=v[2],f2=v[3],f3=v[4],f4=v[5],f5=v[6],f6=v[7],f7=v[8],hf=v[9];
     const auto enthalpy=checked_add(checked_scale(hf,k),checked_scale(f4,-k*1e4));
     const auto entropy=checked_add(checked_scale(f1,k),checked_scale(f2,k*(1-std::log(10000.))));
-    std::array<double,9> c{checked_scale(f3,k*2e8),0,checked_scale(f2,k),checked_scale(f5,k*2e-4),checked_scale(f6,k*6e-8),checked_scale(f7,k*12e-12),0,enthalpy,checked_add(entropy,std::log(101325./100000.))};
-    return {id,atoms,false,{{v[0],v[1],c}},false,0,source==AstraRecordSource::binary_catalog ? bas_reference : text_reference};
+    // The ideal gas pressure conversion does not apply to a condensed phase.
+    const double s0=condensed ? entropy : checked_add(entropy,std::log(101325./100000.));
+    std::array<double,9> c{checked_scale(f3,k*2e8),0,checked_scale(f2,k),checked_scale(f5,k*2e-4),checked_scale(f6,k*6e-8),checked_scale(f7,k*12e-12),0,enthalpy,s0};
+    return {condensed ? "C(c)" : id,atoms,condensed,{{v[0],v[1],c}},false,0,source==AstraRecordSource::text ? text_reference : bas_reference};
 }
 AstraThermoBlock parse_astra_thermo_block(const std::string& records, AstraRecordTerminator allowed) {
     if(records.size()>1024*1024)throw std::runtime_error("Inbibl: data exceeds 1 MiB");
