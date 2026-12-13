@@ -1,4 +1,4 @@
-"""Installed CLI contracts for artificial neutral C/N/O and H/N/O ASTRA catalogs."""
+"""Installed CLI contracts for neutral ASTRA gases using artificial properties."""
 import hashlib
 import json
 import math
@@ -34,10 +34,16 @@ GASES = [
     ("HNO", 201070800, 1010100, 1), ("HNO2", 201070800, 1010200, 2),
     ("HNO3", 201070800, 1010300, 2), ("NH3O", 207010800, 1030100, 2),
     ("N2H2O2", 207010800, 2020200, 2),
+    ("Ne", 210000000, 1000000, 1), ("Kr", 236000000, 1000000, 1),
+    ("Xe", 254000000, 1000000, 1), ("Xe2", 254000000, 2000000, 2),
+    ("XeO3", 254080000, 1030000, 1), ("XeO4", 254080000, 1040000, 1),
 ]
 ATOMS = {name: {s: int(n or 1) for s, n in re.findall(r"([A-Z][a-z]?)(\d*)", name)}
          for name, *_ in GASES}
 OXYGEN = {"O", "O2", "O3"}
+HYDROGEN = {"H", "H2"}
+XENON = {"Xe", "Xe2"}
+XENON_WITH_OXYGEN = XENON | {"XeO3", "XeO4"}
 NITROGEN = {"N", "N2", "N3"}
 AIR = {name for name, *_ in GASES if set(ATOMS[name]) <= {"N", "O"}}
 CARBON = {name for name, *_ in GASES if set(ATOMS[name]) <= {"C", "O"}}
@@ -184,6 +190,18 @@ def check_install(long_path=False):
             close(state["properties"]["enthalpy_J"], h)
             close(state["properties"]["frozen_heat_capacity_J_per_K"], cp)
             close(state["properties"]["entropy_J_per_K"], entropy)
+            if HYDROGEN <= expected:
+                # H2 <=> 2 H
+                log_q = (2 * math.log(amounts["H"]) - math.log(amounts["H2"]) +
+                         math.log(state["pressure_Pa"] / (total * 101325)))
+                log_k = gibbs_rt["H2"] - 2 * gibbs_rt["H"]
+                assert abs(log_q - log_k) < 1e-8, ("H2", log_q, log_k)
+            if {"XeO3", "XeO4", "O2"} <= expected:
+                # 2 XeO3 + O2 <=> 2 XeO4
+                log_q = (2 * math.log(amounts["XeO4"]) - 2 * math.log(amounts["XeO3"]) -
+                         math.log(amounts["O2"]) - math.log(state["pressure_Pa"] / (total * 101325)))
+                log_k = 2 * gibbs_rt["XeO3"] + gibbs_rt["O2"] - 2 * gibbs_rt["XeO4"]
+                assert abs(log_q - log_k) < 1e-8, ("XeO4", log_q, log_k)
             if {"CO2", "C3O2", "O2"} <= expected:
                 # C3O2 + 2 O2 <=> 3 CO2 has zero net gas stoichiometry,
                 # so its equilibrium quotient is independent of total pressure.
@@ -216,6 +234,17 @@ def check_install(long_path=False):
             return state
 
         cases = [
+            ("(100%H2)", HYDROGEN),
+            ("(80%H2O),(20%Ar)", STEAM | {"Ar"}),
+            ("(60%H2O),(40%O2)", STEAM),
+            ("(90%H2O),(10%H2)", STEAM),
+            ("(60%H2O),(20%Ne),(20%Kr)", STEAM | {"Ne", "Kr"}),
+            ("(50%N2),(25%O2),(15%Ne),(10%Kr)", AIR | {"Ne", "Kr"}),
+            ("(80%Xe),(20%O2)", OXYGEN | XENON_WITH_OXYGEN),
+            ("(80%H2O),(20%Xe)", STEAM | XENON_WITH_OXYGEN),
+            ("(80%H2),(20%Xe)", HYDROGEN | XENON),
+            ("(40%N2),(40%H2O),(20%Xe)", HNO | XENON_WITH_OXYGEN),
+            ("(40%N2),(40%C1O2),(20%Xe)", JOINT | XENON_WITH_OXYGEN),
             ("(100%N2)", NITROGEN), ("(80%N2),(20%O2)", AIR), ("(100%C1O2)", CARBON),
             ("(100%O2)", OXYGEN), ("(75%N2),(20%O2),(5%Ar)", AIR | {"Ar"}),
             ("(90%C1O2),(10%He)", CARBON | {"He"}),
@@ -244,6 +273,20 @@ def check_install(long_path=False):
                         matched = invoke(f"<Noion>P={state['pressure_Pa']/1e6:.17g},T={temperature},{composition};")
                         same_state(state, matched["points"][0]["result"])
         for coordinate in ("P=.1", "V=1"):
+            disjoint = f"<Noion>{coordinate},T=1000,(N0%Xe),(N1%O2),N0=100,0,N1=0,100;"
+            series = invoke(disjoint)
+            check_source(series)
+            assert len(series["points"]) == 2
+            for point, gas, expected in zip(series["points"], ("Xe", "O2"), (XENON, OXYGEN)):
+                state = check_point(series, point, expected, 1000, 1 if coordinate.startswith("V") else None)
+                scalar = invoke(f"<Noion>{coordinate},T=1000,(100%{gas});")
+                same_state(state, scalar["points"][0]["result"])
+            missing_oxide = bytearray(data)
+            struct.pack_into("<I", missing_oxide, offset(rows["XeO4"][0][0], 18), 0)
+            bas.write_bytes(missing_oxide)
+            assert invoke(disjoint)["points"] == series["points"]
+            invoke(f"<Noion>{coordinate},T=1000,(80%Xe),(20%O2);", expected=2)
+            bas.write_bytes(data)
             for other, products in (("C1O2", CARBON), ("H2O", STEAM)):
                 job = f"<Noion>{coordinate},T=1000,(N0%N2),(N1%{other}),N0=100,0,N1=0,100;"
                 series = invoke(job)
@@ -265,6 +308,18 @@ def check_install(long_path=False):
                     if sys.platform == "win32":
                         assert masked["thermodynamic_data"]["local_astra_catalog_sha256"] == hashlib.sha256(masked_data).hexdigest()
                     bas.write_bytes(data)
+        # A change in the input elements affects every point of the V,T grid.
+        grid = invoke("<Noion>V=1,2,T=1500,1501,(N0%Xe),(N1%O2),N0=100,80,N1=0,20;")
+        check_source(grid)
+        assert len(grid["points"]) == 8
+        for i, point in enumerate(grid["points"]):
+            volume, temperature = 1 + i % 4 // 2, (1500, 1501)[i % 2]
+            expected = XENON if i < 4 else XENON_WITH_OXYGEN | OXYGEN
+            mixture = "(100%Xe)" if i < 4 else "(80%Xe),(20%O2)"
+            state = check_point(grid, point, expected, temperature, volume)
+            scalar = invoke(f"<Noion>V={volume},T={temperature},{mixture};")
+            same_state(state, scalar["points"][0]["result"])
+
         # H/C/O and ionized N/C/H systems remain outside this neutral BAS adapter.
         ignored = invoke(unsupported, expected=0)
         assert ignored["points"] == fallback["points"] and ignored["thermodynamic_data"] == fallback["thermodynamic_data"]
@@ -393,4 +448,4 @@ if sys.platform.startswith(("win", "linux")):
     check_install()
     if sys.platform == "win32":
         check_install(long_path=True)
-print("ASTRA C/N/O and H/N/O installed catalogs: PASS")
+print("ASTRA C/N/O, H/N/O and noble gas installed catalogs: PASS")

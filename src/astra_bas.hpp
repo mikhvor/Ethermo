@@ -4,6 +4,8 @@
 #include <vector>
 
 namespace ethermo {
+// Return the BAS atomic number, or zero for an unsupported element symbol.
+unsigned astra_bas_atomic_number(std::string_view symbol);
 // Read the verified neutral gas records for the requested elements from the ASTRA.4/pc layout.
 // H/N/O and C/N/O inventories have separate complete gas sets; C/H together is unsupported.
 // Overlapping C2N fits retain source order for first-covering-row selection.

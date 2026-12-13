@@ -66,27 +66,14 @@ std::string read_catalog(const fs::path& path) {
 bool include_bas_composition(ElementVector& combined, const ElementVector& amounts) {
     for (double amount : amounts) if (!std::isfinite(amount) || amount < 0) return false;
     const double hydrogen = amounts[*element_index("H")], oxygen = amounts[*element_index("O")];
-    const double carbon = amounts[*element_index("C")], nitrogen = amounts[*element_index("N")];
-    const bool hydrogen_nitrogen = hydrogen > 0 && nitrogen > 0 && carbon == 0;
-    const bool water = hydrogen > 0 && !hydrogen_nitrogen, carbon_dioxide = carbon > 0;
-    const bool air = !hydrogen_nitrogen && !water && !carbon_dioxide && (nitrogen > 0 || oxygen > 0);
-    if (water) {
-        if (!(oxygen > 0) || carbon > 0 || nitrogen > 0) return false;
-        if (std::abs(hydrogen / oxygen - 2.0) > 16 * std::numeric_limits<double>::epsilon()) return false;
-    } else if (carbon_dioxide) {
-        if (!(oxygen > 0) || oxygen / carbon < 2.0 - 16 * std::numeric_limits<double>::epsilon()) return false;
-    }
+    const double carbon = amounts[*element_index("C")];
+    // The verified gas sets do not cover C/H compounds or carbon-rich mixtures.
+    if (carbon > 0 && (hydrogen > 0 || oxygen / carbon < 2.0 - 16 * std::numeric_limits<double>::epsilon()))
+        return false;
     bool present = false;
     for (std::size_t i = 0; i < amounts.size(); ++i) {
         if (amounts[i] == 0) continue;
-        const auto symbol = element_symbols[i];
-        const bool compatible = symbol == "He" ||
-            (hydrogen_nitrogen && (symbol == "H" || symbol == "N" || symbol == "O" || symbol == "Ar")) ||
-            (water && (symbol == "H" || symbol == "O")) ||
-            (carbon_dioxide && (symbol == "C" || symbol == "O" || symbol == "N" || symbol == "Ar")) ||
-            (air && (symbol == "N" || symbol == "O" || symbol == "Ar")) ||
-            (!hydrogen_nitrogen && !water && !carbon_dioxide && !air && (symbol == "Ne" || symbol == "Ar" || symbol == "Kr" || symbol == "Xe"));
-        if (!compatible) return false;
+        if (!astra_bas_atomic_number(element_symbols[i])) return false;
         present = true;
         combined[i] = (std::max)(combined[i], amounts[i]);
     }
@@ -169,7 +156,7 @@ void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
             if (!catalog_exists(bas_path)) return;
             ElementVector inventory{};
             if (!bas_compositions(job, inventory)) {
-                job.warnings.push_back("Для этого набора составов используется встроенная база NASA. Локальная ASTRA.BAS поддерживает благородные газы, водяной пар с He, смеси H/N/O и смеси азота, кислорода и CO2 с He/Ar. Для углерода требуется не менее двух атомов O на атом C; совместные составы с H и C пока не поддерживаются.");
+                job.warnings.push_back("Для этого набора составов используется встроенная база NASA. Из локальной ASTRA.BAS доступны нейтральные газы H/N/O и C/N/O с добавками He, Ne, Ar, Kr и Xe. Для углерода требуется не менее двух атомов O на атом C. Совместные составы с H и C пока не поддерживаются.");
                 return;
             }
             bytes = read_catalog(bas_path);

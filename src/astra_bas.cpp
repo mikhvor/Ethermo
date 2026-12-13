@@ -11,6 +11,14 @@
 #include <utility>
 
 namespace ethermo {
+unsigned astra_bas_atomic_number(std::string_view symbol) {
+    constexpr std::pair<std::string_view,unsigned> supported[] = {
+        {"H",1},{"He",2},{"C",6},{"N",7},{"O",8},{"Ne",10},{"Ar",18},{"Kr",36},{"Xe",54}
+    };
+    for (const auto& entry : supported) if (entry.first == symbol) return entry.second;
+    return 0;
+}
+
 namespace {
 constexpr std::size_t slots = 44, fields = 20, blocks = 120;
 constexpr std::size_t field_bytes = slots * 4;
@@ -29,6 +37,7 @@ constexpr Gas gases[] = {
     {"He",2'00'00'00,1'00'00'00,1,1}, {"Ne",10'00'00'00,1'00'00'00,1,1},
     {"Ar",18'00'00'00,1'00'00'00,1,2}, {"Kr",36'00'00'00,1'00'00'00,1,1},
     {"Xe",54'00'00'00,1'00'00'00,1,2}, {"Xe2",54'00'00'00,2'00'00'00,2},
+    {"XeO3",54'08'00'00,1'03'00'00,1}, {"XeO4",54'08'00'00,1'04'00'00,1},
     {"H2O",1'08'00'00,2'01'00'00,1}, {"OH",8'01'00'00,1'01'00'00,2},
     {"H2",1'00'00'00,2'00'00'00,2}, {"O2",8'00'00'00,2'00'00'00,2},
     {"H",1'00'00'00,1'00'00'00,1}, {"O",8'00'00'00,1'00'00'00,1},
@@ -86,9 +95,6 @@ struct RangeState {
 std::vector<Species> read_catalog(std::string_view bytes, const std::vector<ElementVector>& inventories, CatalogUse use) {
     if (bytes.size() != blocks * block_bytes) throw std::runtime_error("ASTRA.BAS: incorrect file size for this catalog layout");
     const bool ionized = use == CatalogUse::ionized_noble_species;
-    constexpr std::pair<std::string_view,unsigned> supported[] = {
-        {"H",1},{"He",2},{"C",6},{"N",7},{"O",8},{"Ne",10},{"Ar",18},{"Kr",36},{"Xe",54}
-    };
     if (inventories.empty()) throw std::runtime_error("ASTRA.BAS: empty composition list");
     std::vector<std::array<bool,100>> active_inventories;
     active_inventories.reserve(inventories.size());
@@ -97,9 +103,8 @@ std::vector<Species> read_catalog(std::string_view bytes, const std::vector<Elem
         for (std::size_t i=0; i<inventory.size(); ++i) {
             if (!std::isfinite(inventory[i]) || inventory[i]<0) throw std::runtime_error("ASTRA.BAS: invalid input element amount");
             if (inventory[i] == 0) continue;
-            const auto it = std::find_if(std::begin(supported),std::end(supported),[&](const auto& entry){return entry.first == element_symbols[i];});
-            if (it == std::end(supported)) throw std::runtime_error("ASTRA.BAS: unsupported input element");
-            const auto z = it->second;
+            const auto z = astra_bas_atomic_number(element_symbols[i]);
+            if (!z) throw std::runtime_error("ASTRA.BAS: unsupported input element");
             if (ionized && z != 2 && z != 10 && z != 18 && z != 36 && z != 54)
                 throw std::runtime_error("ASTRA.BAS: unsupported input element for noble gas ions");
             active[z] = true;

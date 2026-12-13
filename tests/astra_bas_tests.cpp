@@ -87,6 +87,10 @@ void check_ionized_catalog(std::string data) {
               a.origin==b.origin,"pinned electron data changed");
     }
     check(read_astra_bas_gases(data,noble).size()==7, "neutral row entry point now exposes ions");
+    const auto xenon=read_astra_bas_ionized_noble_gases(data,inputs({"Xe"}));
+    check(xenon.size()==4 && xenon[0].name=="Xe" && xenon[1].name=="Xe2" &&
+          xenon[2].name=="Xe+" && xenon[3].name=="e-", "xenon oxides leaked into ionized xenon");
+    rejects([&]{read_astra_bas_ionized_noble_gases(data,inputs({"Xe","O"}));},"unsupported input element");
     rejects([&]{read_astra_bas_ionized_noble_gases(data,inputs({"O","He"}));},"unsupported input element");
     for (const auto* element : {"H","N","C"}) {
         rejects([&]{read_astra_bas_ionized_noble_gases(data,inputs({element}));},"unsupported input element");
@@ -110,6 +114,41 @@ void check_ionized_catalog(std::string data) {
     rejects([&]{read_astra_bas_ionized_noble_gases(bad,noble);},"discontinuous");
     bad=data; set_word(bad,151,4,0x7f800000);
     rejects([&]{read_astra_bas_ionized_noble_gases(bad,noble);},"numeric field");
+}
+
+void check_xenon_oxides(const std::string& data) {
+    const auto xe=inputs({"Xe"}), oxygen=inputs({"O"}), both=inputs({"Xe","O"});
+    const auto complete=read_astra_bas_gases(data,both);
+    check(complete.size()==10 && select_astra_records(complete,1500,false).size()==7,
+          "Xe/O must contain Xe, Xe2, O, O2, O3 and both xenon oxides");
+    check(complete[0].name=="XeO4" && complete[1].name=="XeO3",
+          "xenon oxide source order lost at a block boundary");
+    for (unsigned index : {87U,88U}) {
+        const auto& row=complete[index-87];
+        auto expected=both;
+        expected[*element_index("O")]=index==87 ? 4 : 3;
+        check(row.atoms==expected && row.charge==0 && !row.condensed &&
+              row.intervals.size()==1 && row.reference=="local_astra_bas_unverified",
+              "invalid xenon oxide composition, phase or provenance");
+        auto bad=data;
+        set_word(bad,index,18,0);
+        rejects([&]{read_astra_bas_gases(bad,both);},std::string("missing gas intervals for ")+row.name);
+        bad=data;
+        set_word(bad,index,2,0x7fc00000);
+        rejects([&]{read_astra_bas_gases(bad,both);},"numeric field");
+        check(read_astra_bas_gas_mixtures(bad,{xe,oxygen}).size()==8,
+              "separate Xe and O inventories requested a joint oxide");
+        bad=data;
+        record(bad,5278,254080000,index==87 ? 1040000 : 1030000);
+        rejects([&]{read_astra_bas_gases(bad,both);},"duplicate");
+    }
+    check(read_astra_bas_gases(data,xe).size()==3 && read_astra_bas_gases(data,oxygen).size()==5,
+          "pure Xe or O unexpectedly requested a xenon oxide");
+    check(read_astra_bas_gas_mixtures(data,{oxygen,both,xe}).size()==complete.size(),
+          "joint Xe/O inventory lost or repeated oxide rows");
+    auto unknown=data;
+    record(unknown,5278,254080000,1050000);
+    rejects([&]{read_astra_bas_gases(unknown,both);},"unrecognized neutral");
 }
 
 void check_hno_catalog(std::string data) {
@@ -409,8 +448,13 @@ void check_air_carbon_catalog(std::string data) {
 }
 
 int main() try {
+    check(astra_bas_atomic_number("Xe")==54 && astra_bas_atomic_number("O")==8 &&
+          !astra_bas_atomic_number("S") && !astra_bas_atomic_number("XeO3"),
+          "BAS element lookup must accept only supported atomic symbols");
     std::string data(422400,'\0');
     record(data,21,202000000,1000000);           // He
+    record(data,87,254080000,1040000);           // XeO4, last row of a block
+    record(data,88,254080000,1030000);           // XeO3, first row of the next block
     record(data,47,210000000,1000000);           // Ne
     record(data,52,218000000,1000000);           // Ar
     record(data,77,236000000,1000000);           // Kr
@@ -463,6 +507,7 @@ int main() try {
     water_gas(201080000,1020000,false); water_gas(201080000,2020000,true);
     water_gas(208000000,3000000,true);
     record(data,index,101080000,2020000); // Condensed form has the same composition as gas
+    check_xenon_oxides(data);
     const auto steam=read_astra_bas_gases(data,inputs({"H","O","He"}));
     check(steam.size()==15 && std::all_of(steam.begin(),steam.end(),[](const auto& species){
         return !species.condensed && species.charge==0;

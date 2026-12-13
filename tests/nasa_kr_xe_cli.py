@@ -383,7 +383,8 @@ def check_local_catalog(long_install=False):
         supplied = invoke(explicit_overlay, expected=3)
         replacement = invoke(explicit_catalog, expected=3)
         unsupported = "<Noion>P=.1,T=1000,(N0%He),(N1%F2),N0=100,40,N1=0,60;"
-        unsupported_water = "<Noion>P=.1,T=1000,(80%H2O),(20%Ar);"
+        steam_argon = "<Noion>P=.1,T=1000,(80%H2O),(20%Ar);"
+        unsupported_water = "<Noion>P=.1,T=3000,(80%H2O),(20%C1O2);"
         baseline_unsupported = {s: invoke(s, expected=0) for s in (unsupported, unsupported_water)}
 
         bas = install / "ASTRA.BAS"
@@ -477,6 +478,9 @@ def check_local_catalog(long_install=False):
         gas_row(slot+1, 210000000, 1000000, constant_cp=True)
         gas_row(slot+2, 236000000, 1000000, constant_cp=True)
         bas.write_bytes(synthetic)
+        argon_result = invoke(steam_argon, expected=3)
+        assert argon_result["thermodynamic_data"]["local_astra_catalog_source"] == "ASTRA.BAS"
+        assert set(argon_result["points"][0]["candidates"]) == {row[0] for row in steam_species} | {"Ar"}
         cold = invoke(cold_he, expected=3)
         interval = cold["thermodynamic_data"]["astra_intervals"][0]
         assert interval == {"species":"He", "minimum_K":300, "maximum_K":6000, "active":True, "extrapolated_to_K":250}
@@ -529,6 +533,7 @@ def check_local_catalog(long_install=False):
         # A valid TXT with no row for these elements allows the BAS reader to run.
         for text in controls:
             invoke(text, expected=2, error_source=b"ASTRA.BAS")
+        invoke(steam_argon, expected=2, error_source=b"ASTRA.BAS")
         unrelated_bas = invoke(unsupported_water, expected=0)
         assert unrelated_bas["points"] == baseline_unsupported[unsupported_water]["points"]
         assert any("ASTRA.BAS" in w and "NASA" in w for w in unrelated_bas["warnings"])
