@@ -101,7 +101,7 @@ bool ordinary_dos_pt(const DosJob&);
 bool ordinary_dos_temperature_state(const DosJob&);
 bool supports_astra_thermo_state(const DosJob&);
 bool dos_species_compatible(const ElementVector& species_atoms, const ElementVector& input_elements);
-bool supports_dos_composition_pt_grid(const DosJob&);
+bool supports_dos_composition_temperature_grid(const DosJob&);
 std::vector<std::string> dos_default_candidates();
 struct DosOptions {
     std::vector<std::string> candidates{}; // Empty selects candidates automatically.

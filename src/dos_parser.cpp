@@ -461,8 +461,9 @@ bool supports_astra_thermo_state(const DosJob& job) {
     return !job.ionized && ordinary_dos_temperature_state(job);
 }
 
-bool supports_dos_composition_pt_grid(const DosJob& job) {
-    if (!((job.axis=="P" && job.axis2=="T") || (job.axis=="T" && job.axis2=="P"))) return false;
+bool supports_dos_composition_temperature_grid(const DosJob& job) {
+    const char* coordinate = job.tv ? "V" : "P";
+    if (!((job.axis==coordinate && job.axis2=="T") || (job.axis=="T" && job.axis2==coordinate))) return false;
     if (!supports_astra_thermo_state(job)) return false;
     const auto valid_axis = [](const std::string& axis, const std::vector<double>& values) {
         return values.size() >= 2 && std::all_of(values.begin(),values.end(),[&](double value) {
@@ -887,8 +888,8 @@ DosJob Parser::parse() {
         if(axis=="S")for(double v:values)if(!std::isfinite(v*1000))fail("invalid series entropy value");
     };
     validate_series(j.axis,j.values);validate_series(j.axis2,j.values2);
-    if(composition_count>1 && two_axes && !supports_dos_composition_pt_grid(j))
-        fail("multiple composition values with two thermodynamic axes require ordinary neutral P,T");
+    if(composition_count>1 && two_axes && !supports_dos_composition_temperature_grid(j))
+        fail("multiple composition values with two thermodynamic axes require ordinary neutral P,T or V,T");
     if(fuel_input) {
         if(thermodynamic_count>1) {j.fuel_thermal_axis=j.axis;j.fuel_thermal_values=j.values;}
         const auto ci=*element_index("C"),hi=*element_index("H"),ni=*element_index("N"),ari=*element_index("Ar");

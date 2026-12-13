@@ -574,20 +574,21 @@ static void verify_axes(const std::vector<Species>& data) {
 
 static void verify_he_ar_composition_grid(const std::vector<Species>& data) {
     const std::string mixture = ",(N0%He),(N1%Ar),N0=20,50,N1=80,50;";
-    std::string states = "<Noion>P=1,2,3,4,5,6,7,8,T=1000";
-    for (int i = 1; i < 16; ++i) states += "," + std::to_string(1000+i);
-    auto grid = parse_dos(states + mixture);
-    check(grid.composition_points.size() == 2 && grid.values.size() == 8 && grid.values2.size() == 16,
-          "N/P/T parser changed the 256-point grid");
-    rejected(states + ",1016" + mixture, "N/P/T parser exceeded 256 points");
-
     const auto rejects_job = [&](const DosJob& job, const std::string& reason) {
         try { (void)execute_dos(job, {}, data); }
         catch (const std::runtime_error&) { return; }
-        throw std::runtime_error("N/P/T direct API accepted " + reason);
+        throw std::runtime_error("N grid direct API accepted " + reason);
     };
-    grid.values2.push_back(1016);
-    rejects_job(grid, "a 272-point grid");
+    for (const std::string axis : {"P", "V"}) {
+        std::string states = "<Noion>" + axis + "=1,2,3,4,5,6,7,8,T=1000";
+        for (int i = 1; i < 16; ++i) states += "," + std::to_string(1000+i);
+        auto limit = parse_dos(states + mixture);
+        check(limit.composition_points.size() == 2 && limit.values.size() == 8 && limit.values2.size() == 16,
+              "N grid parser changed the 256-point grid");
+        rejected(states + ",1016" + mixture, "N grid parser exceeded 256 points");
+        limit.values2.push_back(1016);
+        rejects_job(limit, "a 272-point grid");
+    }
     const std::string helium = "He,300,2000,40,5,0,0,0,0,0,0;";
     auto with_catalog = parse_dos("<Noion<Incomp>P=.1,.2,T=1000,1500" + mixture + helium + "END");
     with_catalog.values.resize(65, .1); // 2 compositions x 65 pressures x 2 temperatures
@@ -604,7 +605,13 @@ static void verify_he_ar_composition_grid(const std::vector<Species>& data) {
           result.points[1].input_elements == invalid_first.composition_points[1].elements &&
           result.points[1].astra_intervals.size() == 2, "valid N point lost its inventory or source intervals");
 
-    grid = parse_dos("<Noion>P=.1,.2,T=1000,1500" + mixture);
+    auto volume = parse_dos("<Noion>T=1000,1500,V=1,2" + mixture);
+    volume.tv = false;
+    rejects_job(volume, "a V axis in pressure mode");
+    volume.tv = true;
+    volume.values2[1] = 0;
+    rejects_job(volume, "a zero volume coordinate");
+    const auto grid = parse_dos("<Noion>P=.1,.2,T=1000,1500" + mixture);
     for (const std::string axis : {"", "P", "V", "unknown"}) {
         auto invalid = grid;
         invalid.axis2 = axis;

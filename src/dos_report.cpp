@@ -656,7 +656,7 @@ DosPointLayout dos_point_layout(const DosJob& job) {
     const char* thermal_axis=job.hp?"I":job.uv?"U":(job.ps||job.vs)?"S":"T";
     const bool known_axis=job.axis.empty() || job.axis==(volume_mode?"V":"P") || job.axis==thermal_axis;
     if(layout.composition_varies && (!known_axis || (job.values.empty()!=job.axis.empty()) || job.composition_points.size()>20 ||
-       (layout.two_axes ? !supports_dos_composition_pt_grid(job) : !job.values2.empty())))
+       (layout.two_axes ? !supports_dos_composition_temperature_grid(job) : !job.values2.empty())))
         throw std::runtime_error("Invalid combined DOS composition and thermodynamic series");
     layout.thermal_count=layout.two_axes?layout.values.size()*job.values2.size():layout.values.size();
     const auto compositions=layout.fuel_thermal?job.fuel_points.size():(layout.composition_varies?job.composition_points.size():std::size_t{1});

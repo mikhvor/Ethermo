@@ -2003,14 +2003,26 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     he_ar = "(N0%He),(N1%Ar),N0=20,50,N1=80,50"
     dos_amounts = {20: {"He": 49.9675, "Ar": 20.026}, 50: {"He": 124.919, "Ar": 12.5163}}
     dos_h_kj_kg = {20: {1000: 1021.11, 1500: 1748.56}, 50: {1000: 2004.99, 1500: 3433.35}}
+    # DOS V,T pressures in MPa, indexed by helium mass percent and (V, T).
+    dos_pressure = {
+        20: {(1, 1000): .581971, (1, 1500): .872957, (2, 1000): .290986, (2, 1500): .436478},
+        50: {(1, 1000): 1.14272, (1, 1500): 1.71408, (2, 1000): .571361, (2, 1500): .857042},
+    }
     for spec, coordinates in (
         ("P=.1,.2,T=1000,1500", [(p, t) for p in (.1, .2) for t in (1000, 1500)]),
         ("T=1000,1500,P=.1,.2", [(p, t) for t in (1000, 1500) for p in (.1, .2)]),
+        ("V=1,2,T=1000,1500", [(v, t) for v in (1, 2) for t in (1000, 1500)]),
+        ("T=1000,1500,V=1,2", [(v, t) for t in (1000, 1500) for v in (1, 2)]),
     ):
+        axis, unit = ("V", "м³/кг") if "V=" in spec else ("P", "МПа")
         source = f"<Noion<List>{spec},{he_ar};"
         doc = parsed(job(source), 0)
         assert doc["input"]["composition_varies_by_point"] is True
         assert len(doc["points"]) == 8
+        if axis == "V":
+            step_spec = "V=1,2,T=1000,500,1500" if spec.startswith("V") else "T=1000,1500,V=1,1,2"
+            step_doc = parsed(job(f"<Noion<Step>{step_spec},{he_ar};"), 0)
+            assert step_doc["points"] == doc["points"]
         report = job(source, "--dos-output")
         assert report.returncode == 0
         lines = report.stdout.decode("utf8").splitlines()
@@ -2019,12 +2031,12 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         assert len(headers) == len(mixtures) == 8
         for i, point in enumerate(doc["points"]):
             he, ar = (20, 80) if i < 4 else (50, 50)
-            p, t = coordinates[i % 4]
-            assert point["parameters"] == {"P": p, "T": t}
+            x, t = coordinates[i % 4]
+            assert point["parameters"] == {axis: x, "T": t}
             assert point["index"] == i and point["parameter"] is None and point["value"] is None
             assert point["status"] == "ok" and point["composition"]["variables"] == {"N0": he, "N1": ar}
             assert [c["normalized_percent"] for c in point["composition"]["components"]] == [he, ar]
-            literal = parsed(job(f"<Noion>P={p},T={t},({he}%He),({ar}%Ar);"), 0)
+            literal = parsed(job(f"<Noion>{axis}={x},T={t},({he}%He),({ar}%Ar);"), 0)
             one = literal["points"][0]
             assert point["result"] == one["result"] and point["candidates"] == one["candidates"]
             expected_elements = {k: v for k, v in literal["input"]["element_moles"].items() if v}
@@ -2033,11 +2045,28 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
                 assert abs(species["amount_mol"] - dos_amounts[he][species["name"]]) < .0005
             assert set(point["candidates"]) == {"He", "Ar"}
             assert abs(point["result"]["properties"]["enthalpy_J"]/1000 - dos_h_kj_kg[he][t]) < .05
-            axes = [f"P = {p} МПа", f"T = {t} K"]
+            if axis == "V":
+                assert abs(point["result"]["pressure_Pa"] / 1e6 / dos_pressure[he][x, t] - 1) < 3e-5
+            axes = [f"{axis} = {x} {unit}", f"T = {t} K"]
             if spec.startswith("T"):
                 axes.reverse()
             assert headers[i].split() == (f"Точка {i+1} " + " ".join(axes)).split()
             assert mixtures[i] == f"Переменные состава: N0 = {he} N1 = {ar}"
+
+    # Each volume and composition must use the records for that point's temperature.
+    for mode, end in (("Inbibl", "ENDEND"), ("Incomp", "END")):
+        table = ("He,300,1200,40,5,0,0,0,0,0,0;"
+                 "He,1200,2000,44,6,0,0,0,0,0,100;"
+                 "Ar,300,2000,48,5,0,0,0,0,0,200;" + end)
+        grid = parsed(job(f"<Noion<{mode}>V=1,2,T=1000,1500,{he_ar};" + table), 3)
+        assert len(grid["points"]) == 8
+        for i, point in enumerate(grid["points"]):
+            he = 20 if i < 4 else 50
+            volume, temperature = 1 + i % 4 // 2, (1000, 1500)[i % 2]
+            single = f"<Noion<{mode}>V={volume},T={temperature},({he}%He),({100-he}%Ar);"
+            scalar = parsed(job(single + table), 3)["points"][0]
+            assert point["status"] == "ok" and point["result"] == scalar["result"]
+            assert set(point["candidates"]) == {"He", "Ar"}
 
     listed = parsed(job(f"<Noion<List>P=.1,.2,T=1000,1250,1500,{he_ar};"), 0)
     stepped = parsed(job(f"<Noion<Step>P=.1,.2,T=1000,250,1500,{he_ar};"), 0)
@@ -2136,7 +2165,9 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         "<Noion>P=.1,T=2000,(N1%N2),N1=1,2,N2=3,4;",
         "<Noion>P=.1,T=2000,(N1%N2),(N2%O2),N1=1,2,N2=3;",
         "<Noion>P=.1,T=2000,(N10%N2),N1=1;",
-        "<Noion>V=1,2,T=1000,1500,(N0%He),(N1%Ar),N0=20,50,N1=80,50;",
+        "<Ion>V=1,2,T=1000,1500,(N0%He),(N1%Ar),N0=20,50,N1=80,50;",
+        "<Noion>V=1,2,U=1000,1500,(N0%He),(N1%Ar),N0=20,50,N1=80,50;",
+        "<Noion>V=1,2,T=1000,1500,(N0%He),(N1%Ar),N0=20,50,N1=80,50,DEL=Ar;",
         "<Noion>P=.1,.2,I=1000,1500,(N0%He),(N1%Ar),N0=20,50,N1=80,50;",
         "<Ion>P=.1,.2,T=1000,1500,(N0%He),(N1%Ar),N0=20,50,N1=80,50;",
         "<Noion>P=.1,T=2000,(N1%N2),N1=" + ",".join(["1"]*21) + ";",
