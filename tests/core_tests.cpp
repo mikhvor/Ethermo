@@ -281,14 +281,14 @@ int main() { try {
   Species unavailable_trace{"Hstar",{0,1,0,0},false,{},true,1000,"synthetic"};
   bool final_underflow=false;
   try { (void)solve(Request{1000,100000,{0,1,0,0},{"H","Hstar"}},{a,unavailable_trace}); }
-  catch(const std::runtime_error& e) { final_underflow=std::string(e.what()).find("underflow in converged state")!=std::string::npos; }
+  catch(const std::runtime_error& e) { final_underflow=std::string(e.what()).find("underflow in converged state for Hstar")!=std::string::npos; }
   check(final_underflow,"unrepresentable converged species must be rejected");
   // exp(-744) may round to a positive subnormal, but its log differs from
   // -744 by about 0.25: accepting it would violate gas stationarity.
   Species rounded_trace{"Hnear",{0,1,0,0},false,{},true,744,"synthetic"};
   bool final_subnormal=false;
   try { (void)solve(Request{1000,100000,{0,1,0,0},{"H","Hnear"}},{a,rounded_trace}); }
-  catch(const std::runtime_error& e) { final_subnormal=std::string(e.what()).find("underflow in converged state")!=std::string::npos; }
+  catch(const std::runtime_error& e) { final_subnormal=std::string(e.what()).find("underflow in converged state for Hnear")!=std::string::npos; }
   check(final_subnormal,"subnormal converged species must be rejected");
   // Analytic A <=> A+ + e- at p=p0 and all standard g/(RT)=0:
   // alpha^2/(1-alpha^2)=1, where alpha is the ionized atom fraction.

@@ -81,6 +81,22 @@ struct Evaluation {
     double gas_moles;
 };
 
+// Subnormal fractions can change log(n_i/n_g) by O(1). Keep the species
+// names so a failed refinement does not hide this behind a singular pivot.
+std::string gas_range_error(const Model& model,const Evaluation& state) {
+    std::string names;
+    for(size_t i=0;i<model.gases.size();++i) {
+        checkpoint(model.req.budget);
+        const double fraction=state.fractions[i], amount=state.gas_moles*fraction;
+        if(fraction>=std::numeric_limits<double>::min() &&
+           amount>=std::numeric_limits<double>::min() && std::isfinite(amount))continue;
+        if(!names.empty())names+=", ";
+        names+=model.gases[i]->name;
+    }
+    if(names.empty())return {};
+    return "Gas species fraction underflow in converged state for "+names+". No validated result";
+}
+
 double max_abs(const Vector& v) {
     double result = 0;
     for (double x : v) result = std::max(result, std::abs(x));
@@ -544,6 +560,8 @@ double solve_centered_three(const Model& model,Vector& x,const ThreeBalances& ba
     throw TPNumericalError("Centered gas iteration limit reached");
 }
 
+// Center the most strongly coupled two or three elements. The other rows
+// enforce full elemental ratios, including any contribution from mixed gases.
 struct CenteredDilution { std::vector<int> reactive,carriers; };
 std::optional<CenteredDilution> centered_dilution(const Model& model) {
     if(model.req.ionized || !model.solids.empty() || !model.req.fixed_species.empty())return std::nullopt;
@@ -562,7 +580,37 @@ std::optional<CenteredDilution> centered_dilution(const Model& model) {
         }
         (independent && carrier?out.carriers:out.reactive).push_back(element);
     }
-    if(out.carriers.empty() || (out.reactive.size()!=2 && out.reactive.size()!=3))return std::nullopt;
+    if(out.reactive.size()==4) {
+        // A fourth element with its own pure gas and at most one reaction
+        // partner can use a separate ratio row (e.g. Xe, Xe2, XeO3, XeO4).
+        // Require an unambiguous split. Mixed species stay in every sum and
+        // derivative, including the centered balances of the other elements.
+        auto separate=out.reactive.end();
+        for(auto it=out.reactive.begin();it!=out.reactive.end();++it) {
+            std::set<int> partners;
+            bool pure=false;
+            for(const auto* gas:model.gases)if(gas->atoms[*it]>0) {
+                checkpoint(model.req.budget);
+                bool mixed=false;
+                for(int other:out.reactive)if(other!=*it && gas->atoms[other]>0) {
+                    partners.insert(other);
+                    mixed=true;
+                }
+                if(!mixed)pure=true;
+                if(partners.size()>1)break;
+            }
+            if(!pure || partners.size()>1)continue;
+            if(separate!=out.reactive.end())return std::nullopt;
+            separate=it;
+        }
+        if(separate!=out.reactive.end()) {
+            out.carriers.push_back(*separate);
+            out.reactive.erase(separate);
+        }
+    }
+    // Three free elements need the same retry on the final dominant gases,
+    // even when there are no separate ratio rows. A lone pair has its own solver.
+    if(out.reactive.size()!=3 && (out.reactive.size()!=2 || out.carriers.empty()))return std::nullopt;
     return out;
 }
 
@@ -1025,6 +1073,7 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
         auto anchors=dilution->reactive.size()==3?leading_anchors(state.fractions):std::vector<size_t>{0};
         std::vector<bool> attempted(model.gases.size(),false);
         Vector seed=x;
+        std::string range_error;
         while(!anchors.empty() && iterations<max_iterations) {
             const size_t anchor=anchors.front();anchors.erase(anchors.begin());
             if(attempted[anchor])continue;
@@ -1050,6 +1099,7 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
                     if(dilution->reactive.size()==3)verify_centered_three_balances(*reactive_model,candidate);
                 } catch(const CalculationCancelled&) {throw;}
                   catch(const std::runtime_error&) {
+                    if(range_error.empty())range_error=gas_range_error(model,checked);
                     // An early anchor may become a trace constituent: its two
                     // large sign groups can hide another trace balance. Recenter
                     // on the candidate's actual carriers, without changing b/P/V.
@@ -1066,6 +1116,7 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
                 centered_residual=residual;return true;
             } catch(const TPNumericalError&) {iterations=used;}
         }
+        if(!range_error.empty())throw std::runtime_error(range_error);
         return false;
     };
     for (;;) {
@@ -1218,13 +1269,9 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
     Result result{req.temperature_K, solved_pressure, {}, {}, 0.0, iterations, {}};
     result.input_element_moles = full_req.element_moles;
     result.ionized=req.ionized;
+    if(auto error=gas_range_error(model,state); !error.empty())throw std::runtime_error(error);
     for (size_t s = 0; s < model.gases.size(); ++s) {
         const double amount=state.gas_moles*state.fractions[s];
-        // Subnormal rounding can make log(n_i/n_g) inaccurate by O(1), so a
-        // merely positive value is not enough to validate gas stationarity.
-        if(state.fractions[s]<std::numeric_limits<double>::min() ||
-           amount<std::numeric_limits<double>::min() || !std::isfinite(amount))
-            throw std::runtime_error("Gas species fraction underflow in converged state; no validated result");
         result.amounts.push_back({model.gases[s]->name, false, amount, model.gases[s]->charge});
     }
     for (size_t i = 0; i < model.solids.size(); ++i) {
