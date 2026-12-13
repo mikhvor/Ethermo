@@ -1204,8 +1204,7 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
             : !std::isfinite(job.pressure_MPa) || job.pressure_MPa<=0 || !std::isfinite(job.pressure_MPa*1e6);
         if(!std::isfinite(job.temperature_K) || job.temperature_K<=0 || invalid_coordinate)
             throw std::runtime_error(job.tv ? "Inbibl: invalid V,T state" : "Inbibl: invalid P,T state");
-        if (job.astra_user_species->size() > max_astra_thermo_records)
-            throw std::runtime_error("Inbibl: invalid species record count");
+        validate_astra_record_count(*job.astra_user_species, !overlay && job.local_astra_catalog_source=="ASTRA.BAS");
         user_snapshot = std::make_shared<const std::vector<Species>>(*job.astra_user_species);
         astra_catalog.emplace(*user_snapshot, overlay, job.installed_astra_overlay && opts.candidates.empty(),
                               external_budget, job.local_astra_catalog_source);

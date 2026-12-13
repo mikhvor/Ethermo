@@ -29,7 +29,7 @@ struct Gas {
     const char* name;
     std::uint32_t element_code, count_code;
     unsigned ranges, cation_ranges{};
-    bool coincident_pair{};
+    bool repeated_fit{};
 };
 // The two integer fields encode ordered atomic numbers and stoichiometric counts in decimal pairs.
 // Only these gas identities and their interval counts were matched to the DOS catalog.
@@ -65,6 +65,32 @@ constexpr Gas gases[] = {
     {"C2N",6'07'00'00,2'01'00'00,2,0,true},
     {"C2N2",6'07'00'00,2'02'00'00,2}, {"NCO",7'06'08'00,1'01'01'00,1},
     {"N2C",7'06'00'00,2'01'00'00,2},
+    {"CH",6'01'00'00,1'01'00'00,2}, {"CH2",6'01'00'00,1'02'00'00,1},
+    {"CH3",6'01'00'00,1'03'00'00,1}, {"CH4",6'01'00'00,1'04'00'00,2},
+    {"C2H",6'01'00'00,2'01'00'00,1}, {"C2H2",6'01'00'00,2'02'00'00,2},
+    {"C2H3",6'01'00'00,2'03'00'00,2}, {"C2H4",6'01'00'00,2'04'00'00,2},
+    {"C2H5",6'01'00'00,2'05'00'00,2}, {"C2H6",6'01'00'00,2'06'00'00,2},
+    {"C3H",6'01'00'00,3'01'00'00,2}, {"C3H4",6'01'00'00,3'04'00'00,3},
+    {"C3H6",6'01'00'00,3'06'00'00,3}, {"C3H8",6'01'00'00,3'08'00'00,2},
+    {"C4H",6'01'00'00,4'01'00'00,2}, {"C4H2",6'01'00'00,4'02'00'00,2},
+    {"C4H4",6'01'00'00,4'04'00'00,3}, {"C4H6",6'01'00'00,4'06'00'00,3},
+    {"C4H8",6'01'00'00,4'08'00'00,2}, {"C4H10",6'01'00'00,4'10'00'00,2},
+    {"C5H6",6'01'00'00,5'06'00'00,3}, {"C5H8",6'01'00'00,5'08'00'00,2},
+    {"C5H10",6'01'00'00,5'10'00'00,3}, {"C5H12",6'01'00'00,5'12'00'00,2},
+    {"C6H6",6'01'00'00,6'06'00'00,3}, {"C6H8",6'01'00'00,6'08'00'00,3},
+    {"C6H10",6'01'00'00,6'10'00'00,3}, {"C6H12",6'01'00'00,6'12'00'00,3},
+    {"C6H14",6'01'00'00,6'14'00'00,2},
+    {"CHO",6'01'08'00,1'01'01'00,2}, {"CHO2",6'01'08'00,1'01'02'00,2},
+    {"CH2O",6'01'08'00,1'02'01'00,2}, {"CH2O2",6'01'08'00,1'02'02'00,2},
+    // CH3O has two consecutive fits, each split into the same two intervals.
+    {"CH3O",6'01'08'00,1'03'01'00,4,0,true}, {"CH4O",6'01'08'00,1'04'01'00,2},
+    {"C2H4O2",6'01'08'00,2'04'02'00,2}, {"C2H6O",6'01'08'00,2'06'01'00,2},
+    {"C3H6O",6'01'08'00,3'06'01'00,3}, {"C4H8O",6'01'08'00,4'08'01'00,2},
+    {"C2H4O",6'01'08'00,2'04'01'00,2},
+    {"HCN",1'06'07'00,1'01'01'00,1}, {"HNC",1'07'06'00,1'01'01'00,1},
+    {"C2HN",6'01'07'00,2'01'01'00,1}, {"C3HN",6'01'07'00,3'01'01'00,2},
+    {"C5HN",6'01'07'00,5'01'01'00,2}, {"C7HN",6'01'07'00,7'01'01'00,2},
+    {"C9HN",6'01'07'00,9'01'01'00,2},
 };
 std::uint32_t word(std::string_view bytes, std::size_t offset) {
     const auto* p = reinterpret_cast<const unsigned char*>(bytes.data()+offset);
@@ -89,7 +115,8 @@ bool compatible(std::uint32_t code, const std::array<bool,100>& active) {
 enum class CatalogUse { neutral_rows, ionized_noble_species };
 struct RangeState {
     unsigned count{};
-    double last_lower{}, last_upper{};
+    double last_upper{};
+    std::vector<std::pair<double,double>> first_fit;
     std::size_t species_index{};
 };
 std::vector<Species> read_catalog(std::string_view bytes, const std::vector<ElementVector>& inventories, CatalogUse use) {
@@ -111,8 +138,6 @@ std::vector<Species> read_catalog(std::string_view bytes, const std::vector<Elem
         }
         if (std::none_of(active.begin(),active.end(),[](bool present){return present;}))
             throw std::runtime_error("ASTRA.BAS: empty input element inventory");
-        if (active[1] && active[6])
-            throw std::runtime_error("ASTRA.BAS: unsupported input composition with C/H together");
         active_inventories.push_back(active);
     }
     const auto requested = [&](std::uint32_t code) {
@@ -145,11 +170,19 @@ std::vector<Species> read_catalog(std::string_view bytes, const std::vector<Elem
             auto& state = (cation ? cations : neutrals)[gas-std::begin(gases)];
             std::array<double,10> values;
             for (std::size_t f=0; f<values.size(); ++f) values[f] = real(bytes,offset + f*field_bytes);
-            const bool wrong_next_range = state.count && (gas->coincident_pair
-                ? state.last_lower != values[0] || state.last_upper != values[1]
-                : state.last_upper != values[0]);
-            if (state.count >= (cation ? gas->cation_ranges : gas->ranges) || wrong_next_range)
+            const auto ranges = cation ? gas->cation_ranges : gas->ranges;
+            if (state.count >= ranges)
+                throw std::runtime_error("ASTRA.BAS: duplicate gas intervals");
+            const bool repeated = !cation && gas->repeated_fit;
+            const auto bounds = std::pair{values[0],values[1]};
+            if (repeated && state.count >= ranges/2) {
+                if (state.first_fit.at(state.count - ranges/2) != bounds)
+                    throw std::runtime_error("ASTRA.BAS: discontinuous or mismatched repeated gas intervals");
+            } else if (state.count && state.last_upper != values[0]) {
                 throw std::runtime_error("ASTRA.BAS: duplicate, unordered or discontinuous gas intervals");
+            } else if (repeated) {
+                state.first_fit.push_back(bounds);
+            }
             auto row = astra_species_from_fields(gas->name,values,AstraRecordSource::binary_catalog);
             if (ionized && state.count) {
                 result[state.species_index].intervals.push_back(row.intervals.front());
@@ -159,7 +192,6 @@ std::vector<Species> read_catalog(std::string_view bytes, const std::vector<Elem
                 result.push_back(std::move(row));
             }
             ++state.count;
-            state.last_lower = values[0];
             state.last_upper = values[1];
         }
     }
@@ -171,6 +203,11 @@ std::vector<Species> read_catalog(std::string_view bytes, const std::vector<Elem
     if (ionized) result.push_back(find_species(nasa_species(),"e-"));
     return result;
 }
+}
+std::size_t astra_bas_neutral_row_limit() noexcept {
+    std::size_t total = 0;
+    for (const auto& gas : gases) total += gas.ranges;
+    return total;
 }
 std::vector<Species> read_astra_bas_gases(std::string_view bytes, const ElementVector& inventory) {
     return read_astra_bas_gas_mixtures(bytes,{inventory});

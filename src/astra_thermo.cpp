@@ -1,4 +1,5 @@
 #include "formula_spelling.hpp"
+#include "astra_bas.hpp"
 #include "astra_thermo.hpp"
 #include "dos_parser.hpp"
 #include <algorithm>
@@ -68,9 +69,16 @@ void validate_record(const Species& sp) {
         throw std::runtime_error("Inbibl: invalid coefficients");
 }
 }
+void validate_astra_record_count(const std::vector<Species>& rows, bool allow_binary) {
+    if (!rows.empty() && rows.size() <= max_astra_thermo_records) return;
+    if (allow_binary && !rows.empty() && rows.size() <= astra_bas_neutral_row_limit() &&
+        std::all_of(rows.begin(), rows.end(), [](const Species& row) { return row.reference == bas_reference; }))
+        return;
+    throw std::runtime_error("Inbibl: invalid species record count");
+}
 std::vector<AstraSpeciesRows> group_astra_records(const std::vector<Species>& records, bool overlay,
                                             const std::function<void()>& checkpoint) {
-    if (records.empty() || records.size() > max_astra_thermo_records) throw std::runtime_error("Inbibl: invalid species record count");
+    validate_astra_record_count(records, !overlay);
     std::map<std::string, std::size_t> by_name;
     std::vector<AstraSpeciesRows> groups;
     for (std::size_t i = 0; i < records.size(); ++i) {

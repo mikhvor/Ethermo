@@ -38,6 +38,20 @@ GASES = [
     ("Xe", 254000000, 1000000, 1), ("Xe2", 254000000, 2000000, 2),
     ("XeO3", 254080000, 1030000, 1), ("XeO4", 254080000, 1040000, 1),
 ]
+# Construct the two decimal words independently from the displayed formulas.
+for count, formulas in (
+    (1, "CH2 CH3 C2H HCN HNC C2HN"),
+    (2, "CH CH4 C2H2 C2H3 C2H4 C2H5 C2H6 C3H C3H8 C4H C4H2 C4H8 C4H10 "
+        "C5H8 C5H12 C6H14 CHO CHO2 CH2O CH2O2 CH4O C2H4O2 C2H6O C4H8O C2H4O C3HN C5HN C7HN C9HN"),
+    (3, "C3H4 C3H6 C4H4 C4H6 C5H6 C5H10 C6H6 C6H8 C6H10 C6H12 C3H6O"),
+    (4, "CH3O"),
+):
+    for gas in formulas.split():
+        pairs = re.findall(r"([CHON])(\d*)", gas)
+        codes = {"C": 6, "H": 1, "O": 8, "N": 7}
+        identity = 200000000 + sum(codes[s] * 100**(3-i) for i, (s, n) in enumerate(pairs))
+        counts = sum(int(n or 1) * 100**(3-i) for i, (s, n) in enumerate(pairs))
+        GASES.append((gas, identity, counts, count))
 ATOMS = {name: {s: int(n or 1) for s, n in re.findall(r"([A-Z][a-z]?)(\d*)", name)}
          for name, *_ in GASES}
 OXYGEN = {"O", "O2", "O3"}
@@ -52,6 +66,11 @@ CARBON_NITROGEN = {"CN", "CN2", "C2N", "C2N2", "NCO", "N2C"}
 STEAM = {name for name, *_ in GASES if set(ATOMS[name]) <= {"H", "O"}}
 HYDROGEN_NITROGEN = {name for name, *_ in GASES if set(ATOMS[name]) <= {"H", "N"}}
 HNO = {name for name, *_ in GASES if set(ATOMS[name]) <= {"H", "N", "O"}}
+CHO = {name for name, *_ in GASES if set(ATOMS[name]) <= {"C", "H", "O"}}
+CHON = {name for name, *_ in GASES if set(ATOMS[name]) <= {"C", "H", "O", "N"}}
+assert len(CHO) == 58 and sum(count for name, _, _, count in GASES if name in CHO) == 118
+assert len(CHON) == 91 and sum(count for name, _, _, count in GASES if name in CHON) == 176
+assert ATOMS["HCN"] == ATOMS["HNC"] and len(ATOMS) == len(GASES) == 99
 assert len(AIR) == len(CARBON) == 12
 assert sum(count for name, _, _, count in GASES if name in AIR) == 23
 assert sum(count for name, _, _, count in GASES if name in CARBON) == 19
@@ -80,7 +99,14 @@ def fixture():
     for species_index, (name, identity, counts, intervals) in enumerate(GASES):
         rows[name] = []
         for part in range(intervals):
-            low, high = (300, 6000) if intervals == 1 or name == "C2N" else ((300, 1500) if part == 0 else (1500, 6000))
+            if index == 200:
+                index = 212  # Reserve slots 200..211 for extra and damaged records.
+            if intervals == 1 or name == "C2N":
+                low, high = 300, 6000
+            elif intervals == 3:
+                low, high = ((300, 1500), (1500, 2500), (2500, 6000))[part]
+            else:
+                low, high = ((300, 1500), (1500, 6000))[part % 2]
             f1, cp, hf = 36 + 2 * (species_index % 7), 4 + species_index % 3 + part, 1000 + 100 * species_index + 4000 * part
             # Keep the new isomers measurable, so incorrect source selection changes bulk properties.
             f1 = {"CN2": 110, "N2C": 108, "C2N": 110}.get(name, f1)
@@ -139,7 +165,25 @@ def check_install(long_path=False):
                 return None
             return json.loads(proc.stdout)
 
-        unsupported = "<Noion>P=.1,T=3000,(50%C1O2),(50%H2O);"
+        # Without BAS the default catalog includes graphite. In these mixtures
+        # it stays inactive. Compare even the smallest gas amounts without
+        # the absolute tolerance used for the bulk thermodynamic properties.
+        for mix in ("(70%N2),(20%H2O),(5%C1O2),(5%Ar)", "(75%N2),(20%H2O),(5%C1O2)", "(50%C1O2),(50%H2O)"):
+            grid = invoke(f"<Noion>V=1,T=750,1000,1500,3000,{mix};", expected=0)
+            assert grid["status"] == "complete" and len(grid["points"]) == 4
+            for point, temperature in zip(grid["points"], (750, 1000, 1500, 3000)):
+                vt = point["result"]
+                assert vt["temperature_K"] == temperature and vt["max_kkt_residual"] < 1e-8
+                close(vt["properties"]["ideal_gas_volume_m3"], 1)
+                pressure = vt["pressure_Pa"] / 1e6
+                pt = invoke(f"<Noion>P={pressure:.17g},T={temperature},{mix};", expected=0)["points"][0]["result"]
+                same_state(vt, pt)
+                amounts = {row["name"]: row["amount_mol"] for row in vt["species"]}
+                assert amounts["C(gr)"] == 0
+                for row in pt["species"]:
+                    assert math.isclose(row["amount_mol"], amounts[row["name"]], rel_tol=1e-8), (mix, temperature, row)
+
+        unsupported = "<Noion>P=.1,T=3000,(100%C1O);"
         fallback = invoke(unsupported, expected=0)
         ion_sources = ["<Ion>P=.1,T=3000,(90%N2),(10%He);",
                        "<Ion>P=.1,T=3000,(90%C1O2),(10%He);",
@@ -231,9 +275,24 @@ def check_install(long_path=False):
                 assert (active[name]["minimum_K"], active[name]["maximum_K"]) == values[:2]
             if "C2N" in expected:
                 assert [r["active"] for r in intervals if r["species"] == "C2N"] == [True, False]
+            if "CH3O" in expected:
+                assert [r["active"] for r in intervals if r["species"] == "CH3O"] == [
+                    temperature <= 1500, temperature > 1500, False, False]
+                # CH3O + H <=> CH2O + H2
+                log_q = (math.log(amounts["CH2O"]) + math.log(amounts["H2"]) -
+                         math.log(amounts["CH3O"]) - math.log(amounts["H"]))
+                log_k = gibbs_rt["CH3O"] + gibbs_rt["H"] - gibbs_rt["CH2O"] - gibbs_rt["H2"]
+                assert abs(log_q - log_k) < 1e-8, ("CH3O", log_q, log_k)
+            if {"HCN", "HNC"} <= expected:
+                log_q = math.log(amounts["HNC"]) - math.log(amounts["HCN"])
+                assert abs(log_q - (gibbs_rt["HCN"] - gibbs_rt["HNC"])) < 1e-8
             return state
 
         cases = [
+            ("(50%C1O2),(50%H2O)", CHO),
+            ("(75%N2),(20%H2O),(5%C1O2)", CHON),
+            ("(70%N2),(20%H2O),(5%C1O2),(5%Ar)", CHON | {"Ar"}),
+            ("(30%N2),(30%H2O),(15%C1O2),(5%He),(5%Ne),(5%Ar),(5%Kr),(5%Xe)", set(ATOMS)),
             ("(100%H2)", HYDROGEN),
             ("(80%H2O),(20%Ar)", STEAM | {"Ar"}),
             ("(60%H2O),(40%O2)", STEAM),
@@ -320,7 +379,17 @@ def check_install(long_path=False):
             scalar = invoke(f"<Noion>V={volume},T={temperature},{mixture};")
             same_state(state, scalar["points"][0]["result"])
 
-        # H/C/O and ionized N/C/H systems remain outside this neutral BAS adapter.
+        # A series of disjoint inputs must not require C/H compounds.
+        missing_ch = bytearray(data)
+        struct.pack_into("<I", missing_ch, offset(rows["CH3O"][0][0], 18), 0)
+        bas.write_bytes(missing_ch)
+        for coordinate in ("P=.1", "V=1"):
+            disjoint = f"<Noion>{coordinate},T=1000,(N0%C1O2),(N1%H2O),N0=100,0,N1=0,100;"
+            series = invoke(disjoint)
+            assert [set(p["candidates"]) for p in series["points"]] == [CARBON, STEAM]
+            invoke(f"<Noion>{coordinate},T=1000,(50%C1O2),(50%H2O);", expected=2)
+        bas.write_bytes(data)
+        # Oxygen-poor carbon and ionized N/C/H remain outside this neutral BAS adapter.
         ignored = invoke(unsupported, expected=0)
         assert ignored["points"] == fallback["points"] and ignored["thermodynamic_data"] == fallback["thermodynamic_data"]
         assert any("NASA" in w and "ASTRA.BAS" in w for w in ignored["warnings"])
@@ -448,4 +517,4 @@ if sys.platform.startswith(("win", "linux")):
     check_install()
     if sys.platform == "win32":
         check_install(long_path=True)
-print("ASTRA C/N/O, H/N/O and noble gas installed catalogs: PASS")
+print("ASTRA C/H/N/O and noble gas installed catalogs: PASS")

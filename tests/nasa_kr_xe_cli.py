@@ -384,7 +384,7 @@ def check_local_catalog(long_install=False):
         replacement = invoke(explicit_catalog, expected=3)
         unsupported = "<Noion>P=.1,T=1000,(N0%He),(N1%F2),N0=100,40,N1=0,60;"
         steam_argon = "<Noion>P=.1,T=1000,(80%H2O),(20%Ar);"
-        unsupported_water = "<Noion>P=.1,T=3000,(80%H2O),(20%C1O2);"
+        unsupported_water = "<Noion>P=.1,T=3000,(70%H2O),(30%F2);"
         baseline_unsupported = {s: invoke(s, expected=0) for s in (unsupported, unsupported_water)}
 
         bas = install / "ASTRA.BAS"

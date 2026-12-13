@@ -1,4 +1,5 @@
 #include "astra_thermo.hpp"
+#include "astra_bas.hpp"
 #include "dos_parser.hpp"
 #include "dos_report.hpp"
 #include <algorithm>
@@ -220,6 +221,19 @@ int main(){try{
      range_rows+="H,"+std::to_string(300+i)+","+std::to_string(301+i)+",40,5,0,0,0,0,0,0;";
  check(parse_astra_thermo_records(range_rows+"ENDEND").size()==128,"128 ranges of one species");
  rejects([&]{parse_astra_thermo_records(range_rows+"H,428,429,40,5,0,0,0,0,0,0;ENDEND");},"too many");
+ {
+    const auto row=astra_species_from_fields("H",{300,6000,40,5,0,0,0,0,0,0},AstraRecordSource::binary_catalog);
+    std::vector<Species> binary(astra_bas_neutral_row_limit(),row);
+    check(binary.size()>128 && group_astra_records(binary,false).size()==1,"full binary interval budget rejected");
+    rejects([&]{group_astra_records(binary,true);},"record count");
+    rejects([&]{validate_astra_record_count(binary,false);},"record count");
+    binary.push_back(row);
+    rejects([&]{group_astra_records(binary,false);},"record count");
+    binary.resize(129);
+    binary.back()=joined.front();
+    rejects([&]{group_astra_records(binary,false);},"record count");
+    rejects([&]{validate_astra_record_count({},true);},"record count");
+ }
  rejects([]{parse_astra_thermo_records("H,300,6000,NaN,5,0,0,0,0,0,0;ENDEND");},"numeric");
  for(const auto* sign:{"+-1","++1","--1"}) {
   const std::string row=std::string("H,300,6000,40,")+sign+",0,0,0,0,0,0;ENDEND";

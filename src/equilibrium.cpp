@@ -560,11 +560,49 @@ double solve_centered_three(const Model& model,Vector& x,const ThreeBalances& ba
     throw TPNumericalError("Centered gas iteration limit reached");
 }
 
+// Start with potentials bounded by each element's pure gases. In one sweep
+// reduce them for mixed gases so no species alone would require more than
+// the available amount of any constituent. At fixed pressure the gas total
+// is only an estimate here. Newton still solves the original equations.
+std::optional<Vector> bounded_gas_seed(const Model& model) {
+    const auto& active=model.active_elements;
+    const size_t dim=active.size();
+    const double scale=model.req.volume_m3
+        ? std::log(gas_constant)+std::log(model.req.temperature_K)-std::log(*model.req.volume_m3)
+        : std::log(model.req.pressure_Pa)-std::log(model.scale);
+    Vector seed(dim,std::numeric_limits<double>::infinity()),bounds(model.gases.size());
+    for(size_t i=0;i<model.gases.size();++i) {
+        checkpoint(model.req.budget);
+        const auto& atoms=model.gases[i]->atoms;
+        size_t count=0,last=0;
+        double maximum=std::numeric_limits<double>::infinity();
+        for(size_t j=0;j<dim;++j)if(atoms[active[j]]>0) {
+            ++count;last=j;
+            const int e=active[j];
+            maximum=std::min(maximum,std::log(model.req.element_moles[e])-std::log(atoms[e]));
+        }
+        bounds[i]=model.gas_g[i]+maximum+scale-std::log(standard_pressure);
+        if(count==1)seed[last]=std::min(seed[last],bounds[i]/atoms[active[last]]);
+    }
+    if(!std::all_of(seed.begin(),seed.end(),[](double v){return std::isfinite(v);}))return std::nullopt;
+    for(size_t j=0;j<dim;++j)for(size_t i=0;i<model.gases.size();++i) {
+        checkpoint(model.req.budget);
+        const auto& atoms=model.gases[i]->atoms;
+        if(atoms[active[j]]==0)continue;
+        double available=bounds[i];
+        for(size_t k=0;k<dim;++k)if(k!=j)available-=atoms[active[k]]*seed[k];
+        seed[j]=std::min(seed[j],available/atoms[active[j]]);
+    }
+    if(!std::all_of(seed.begin(),seed.end(),[](double v){return std::isfinite(v);}))return std::nullopt;
+    seed.push_back(std::log(model.scale));
+    return seed;
+}
+
 // Center the most strongly coupled two or three elements. The other rows
 // enforce full elemental ratios, including any contribution from mixed gases.
 struct CenteredDilution { std::vector<int> reactive,carriers; };
 std::optional<CenteredDilution> centered_dilution(const Model& model) {
-    if(model.req.ionized || !model.solids.empty() || !model.req.fixed_species.empty())return std::nullopt;
+    if(model.req.ionized || !model.req.fixed_species.empty())return std::nullopt;
     CenteredDilution out;
     for(int element:model.active_elements) {
         checkpoint(model.req.budget);
@@ -579,6 +617,32 @@ std::optional<CenteredDilution> centered_dilution(const Model& model) {
             if(!independent)break;
         }
         (independent && carrier?out.carriers:out.reactive).push_back(element);
+    }
+    // At low temperatures H2O and CO2 can account for almost the entire
+    // oxygen inventory. Eliminate their contributions symbolically before
+    // comparing the two signs of the O - H/2 - 2C trace balance. Other
+    // elements still enter every log sum, including all mixed species.
+    if(out.reactive.size()>3) {
+        const auto present=[&](std::string_view name) {
+            return std::find(out.reactive.begin(),out.reactive.end(),static_cast<int>(*element_index(name)))!=out.reactive.end();
+        };
+        if(present("C") && present("H") && present("O")) {
+            CenteredDilution projected{{},out.carriers};
+            for(int e:out.reactive) {
+                const auto symbol=element_symbols[e];
+                if(symbol=="C" || symbol=="H" || symbol=="O")projected.reactive.push_back(e);
+                else {
+                    const bool pure=std::any_of(model.gases.begin(),model.gases.end(),[&](const Species* gas) {
+                        checkpoint(model.req.budget);
+                        return gas->atoms[e]>0 && std::none_of(model.active_elements.begin(),model.active_elements.end(),
+                            [&](int other){return e!=other && gas->atoms[other]>0;});
+                    });
+                    if(!pure)return std::nullopt;
+                    projected.carriers.push_back(e);
+                }
+            }
+            return projected;
+        }
     }
     if(out.reactive.size()==4) {
         // A fourth element with its own pure gas and at most one reaction
@@ -1028,7 +1092,13 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
     unsigned iterations = 0;
     Evaluation state;
     std::optional<double> centered_residual;
-    const auto dilution=full_req.fixed_species.empty()?centered_dilution(model):std::nullopt;
+    // The automatic catalog may include graphite at zero amount. Allow the
+    // same gas refinement while that phase is inactive, retaining the final
+    // stability test against every original condensed candidate.
+    const bool carbon_oxygen_hydrogen=can_try_gas_only && req.element_moles[*element_index("C")]>0 &&
+        req.element_moles[*element_index("H")]>0 && req.element_moles[*element_index("O")]>0;
+    const auto dilution=full_req.fixed_species.empty() && (model.solids.empty() || carbon_oxygen_hydrogen)
+        ? centered_dilution(model) : std::nullopt;
     std::optional<Model> reactive_model;
     if(dilution) {reactive_model.emplace(model);reactive_model->active_elements=dilution->reactive;}
     // V,T refinement covers neutral free gases only.
@@ -1057,7 +1127,7 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
         return false;
     };
     const auto try_diluted=[&]() {
-        if(!dilution)return false;
+        if(!dilution || !phases.empty())return false;
         const auto leading_anchors=[&](const Vector& fractions) {
             std::vector<size_t> order;
             for(size_t i=0;i<model.gases.size();++i) {
@@ -1074,6 +1144,12 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
         std::vector<bool> attempted(model.gases.size(),false);
         Vector seed=x;
         std::string range_error;
+        if(dilution->reactive.size()==3 && max_abs(state.residual)>=1e-11) {
+            if(auto bounded=bounded_gas_seed(model)) {
+                seed=std::move(*bounded);
+                anchors=leading_anchors(evaluate(model,{},seed).fractions);
+            }
+        }
         while(!anchors.empty() && iterations<max_iterations) {
             const size_t anchor=anchors.front();anchors.erase(anchors.begin());
             if(attempted[anchor])continue;
@@ -1094,6 +1170,7 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
                 Result candidate{};
                 for(size_t i=0;i<model.gases.size();++i)
                     candidate.amounts.push_back({model.gases[i]->name,false,checked.gas_moles*checked.fractions[i]});
+                for(const auto* solid:model.solids)candidate.amounts.push_back({solid->name,true,0.0});
                 try {
                     verify_centered_balances(model,candidate);
                     if(dilution->reactive.size()==3)verify_centered_three_balances(*reactive_model,candidate);
@@ -1135,7 +1212,7 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
             state = evaluate(model, phases, x);
             const double norm = max_abs(state.residual);
             if (norm < 1e-11) {
-                if(dilution && !try_diluted())throw TPNumericalError("Centered diluted gas trace balance could not be verified");
+                if(dilution && phases.empty() && !try_diluted())throw TPNumericalError("Centered diluted gas trace balance could not be verified");
                 if(three_eligible && phases.empty()) {
                     std::vector<size_t> order(model.gases.size());for(size_t i=0;i<order.size();++i)order[i]=i;
                     std::sort(order.begin(),order.end(),[&](size_t a,size_t b){checkpoint(req.budget);return state.fractions[a]>state.fractions[b];});
@@ -1166,6 +1243,15 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
             Vector step;
             try { step = linear_solve(state.jacobian, rhs,req.budget); }
             catch(const std::runtime_error& e) {
+                // Retry a singular initial phase system only for mixtures
+                // eligible for the gas refinement above. Other systems retain
+                // their own fallback. Phase stability is checked afterwards.
+                if(dilution && can_try_gas_only && !phases.empty() && dynamic_cast<const SingularMatrix*>(&e)) {
+                    if(auto bounded=bounded_gas_seed(model)) {
+                        phases.clear(); x=std::move(*bounded); can_try_gas_only=false;
+                        continue;
+                    }
+                }
                 if(try_diluted()){converged=true;break;}
                 if(try_three()){converged=true;break;}
                 if(!centered_eligible) {
@@ -1255,6 +1341,7 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
                 throw TPNumericalError("Condensed phase stability is numerically indeterminate");
             break;
         }
+        centered_residual.reset();
         phases.push_back(add); x.push_back(0.0);
     }
     const double total_gas=state.gas_moles+fixed_gas_moles;
@@ -1321,7 +1408,7 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
     // Fixed amounts were already subtracted from model.req.element_moles;
     // result's fixed entries are deliberately excluded from this free balance.
     verify_centered_balances(model,result);
-    if(three_eligible || (dilution && dilution->reactive.size()==3))
+    if(three_eligible || (dilution && dilution->reactive.size()==3 && (phases.empty() || m==3)))
         verify_centered_three_balances(dilution?*reactive_model:model,result);
     if (result.max_kkt_residual > 1e-8) throw std::runtime_error("Phase stability failed verification");
 

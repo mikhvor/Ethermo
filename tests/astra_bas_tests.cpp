@@ -151,6 +151,119 @@ void check_xenon_oxides(const std::string& data) {
     rejects([&]{read_astra_bas_gases(unknown,both);},"unrecognized neutral");
 }
 
+void check_ch_catalog(std::string data) {
+    const auto ch=inputs({"C","H"}), cho=inputs({"C","H","O"}), chn=inputs({"C","H","N"});
+    const auto chno=inputs({"C","H","N","O"}), hno=inputs({"H","N","O"}), cno=inputs({"C","N","O"});
+    const auto all=inputs({"C","H","N","O","He","Ne","Ar","Kr","Xe"});
+    struct FixtureGas {
+        const char* name;
+        std::uint32_t code, counts;
+        unsigned rows;
+    };
+    const FixtureGas additions[] = {
+        {"CH",206010000,1010000,2}, {"CH2",206010000,1020000,1}, {"CH3",206010000,1030000,1},
+        {"CH4",206010000,1040000,2}, {"C2H",206010000,2010000,1}, {"C2H2",206010000,2020000,2},
+        {"C2H3",206010000,2030000,2}, {"C2H4",206010000,2040000,2}, {"C2H5",206010000,2050000,2},
+        {"C2H6",206010000,2060000,2}, {"C3H",206010000,3010000,2}, {"C3H4",206010000,3040000,3},
+        {"C3H6",206010000,3060000,3}, {"C3H8",206010000,3080000,2}, {"C4H",206010000,4010000,2},
+        {"C4H2",206010000,4020000,2}, {"C4H4",206010000,4040000,3}, {"C4H6",206010000,4060000,3},
+        {"C4H8",206010000,4080000,2}, {"C4H10",206010000,4100000,2}, {"C5H6",206010000,5060000,3},
+        {"C5H8",206010000,5080000,2}, {"C5H10",206010000,5100000,3}, {"C5H12",206010000,5120000,2},
+        {"C6H6",206010000,6060000,3}, {"C6H8",206010000,6080000,3}, {"C6H10",206010000,6100000,3},
+        {"C6H12",206010000,6120000,3}, {"C6H14",206010000,6140000,2},
+        {"CHO",206010800,1010100,2}, {"CHO2",206010800,1010200,2}, {"CH2O",206010800,1020100,2},
+        {"CH2O2",206010800,1020200,2}, {"CH3O",206010800,1030100,4}, {"CH4O",206010800,1040100,2},
+        {"C2H4O2",206010800,2040200,2}, {"C2H6O",206010800,2060100,2}, {"C3H6O",206010800,3060100,3},
+        {"C4H8O",206010800,4080100,2}, {"C2H4O",206010800,2040100,2},
+        {"HCN",201060700,1010100,1}, {"HNC",201070600,1010100,1}, {"C2HN",206010700,2010100,1},
+        {"C3HN",206010700,3010100,2}, {"C5HN",206010700,5010100,2}, {"C7HN",206010700,7010100,2},
+        {"C9HN",206010700,9010100,2}
+    };
+    constexpr unsigned start=3000;
+    unsigned next=start, ch3o=0;
+    for (const auto& gas : additions) {
+        const bool repeat=std::string_view(gas.name)=="CH3O";
+        if (repeat) ch3o=next;
+        const unsigned width=repeat ? 2 : gas.rows;
+        for (unsigned i=0;i<gas.rows;++i) {
+            const unsigned j=i%width;
+            record(data,next,gas.code,gas.counts,j==0?300.f:(j==1?1800.f:3600.f),
+                   j+1==width?6000.f:(j==0?1800.f:3600.f));
+            if (repeat) {
+                for (unsigned field=4;field<=8;++field) set_word(data,next,field,0);
+                set_word(data,next,3,0x40a00000U+i*0x200000U); // Cp = 5, 6, 7, 8 cal/(mol K).
+            }
+            ++next;
+        }
+    }
+    record(data,3200,106000000,1000000); // C(c)
+    record(data,3201,107010800,2040300); // N2H4O3(c)
+    record(data,3202,306010000,101010000); // CH+
+    for (unsigned i=3200;i<=3202;++i) set_word(data,i,3,0x7fc00000);
+    auto verify=[&](const ElementVector& inventory,std::size_t rows,std::size_t gases) {
+        const auto catalog=read_astra_bas_gases(data,inventory);
+        check(catalog.size()==rows && select_astra_records(catalog,1000,false).size()==gases,
+              "incomplete C/H gas catalog or unexpected phase");
+    };
+    verify(ch,75,36);
+    verify(inputs({"C","H","He","Ne","Ar","Kr","Xe"}),82,42);
+    verify(cho,118,58);
+    verify(chn,111,57);
+    verify(chno,176,91);
+    check(astra_bas_neutral_row_limit()==185,"binary neutral row limit");
+    verify(all,astra_bas_neutral_row_limit(),99);
+    const auto complete=read_astra_bas_gases(data,chno);
+    const auto& hcn=find_species(complete,"HCN");
+    const auto& hnc=find_species(complete,"HNC");
+    check(hcn.atoms==chn && hnc.atoms==chn && hcn.name!=hnc.name,"HCN/HNC order or stoichiometry");
+    check(find_species(complete,"C6H14").atoms[*element_index("H")]==14,"two-digit H count");
+    next=start;
+    for (const auto& gas : additions) {
+        check(std::count_if(complete.begin(),complete.end(),[&](const Species& row){return row.name==gas.name;})
+              ==gas.rows,"incorrect C/H interval count");
+        auto bad=data;
+        set_word(bad,next+gas.rows-1,18,0);
+        rejects([&]{read_astra_bas_gases(bad,chno);},std::string("missing gas intervals for ")+gas.name);
+        bad=data; set_word(bad,next,4,0x7f800000);
+        rejects([&]{read_astra_bas_gases(bad,chno);},"numeric field");
+        bad=data; record(bad,5278,gas.code,gas.counts);
+        rejects([&]{read_astra_bas_gases(bad,chno);},"duplicate");
+        next+=gas.rows;
+    }
+    std::vector<Species> rows;
+    for (const auto& row : complete) if (row.name=="CH3O") rows.push_back(row);
+    for (unsigned i=0;i<4;++i) {
+        const auto props=nasa_properties(rows.at(i),i%2 ? 2000 : 1000);
+        check(std::abs(props.cp_J_mol_K-(5+i)*4.184)<1e-10,"CH3O source order or fit changed");
+        for (bool lower : {false,true}) {
+            auto bad=data;
+            const float lo=i%2 ? 1800.f : 300.f, hi=i%2 ? 6000.f : 1800.f;
+            record(bad,ch3o+i,206010800,1030100,lower ? lo+1 : lo,lower ? hi : hi-1);
+            rejects([&]{read_astra_bas_gases(bad,cho);},"discontinuous");
+        }
+    }
+    for (double t : {300.,1800.,1801.,6000.}) {
+        const auto selected=select_astra_records(rows,t,false);
+        check(selected.size()==1 && selected[0].rows==std::vector<std::size_t>{0,1,2,3} &&
+              selected[0].active_row==std::optional<std::size_t>{t<=1800 ? 0U : 1U},
+              "CH3O must use the first covering row");
+    }
+    auto bad=data;
+    record(bad,ch3o+2,206010800,1030100,300,1900);
+    record(bad,ch3o+3,206010800,1030100,1900,6000);
+    rejects([&]{read_astra_bas_gases(bad,cho);},"discontinuous");
+    bad=data; record(bad,5278,206010708,1010101);
+    rejects([&]{read_astra_bas_gases(bad,chno);},"unrecognized neutral");
+    const auto separate=read_astra_bas_gas_mixtures(bad,{cno,hno,cno});
+    check(separate.size()==75,"separate C/N/O and H/N/O catalogs must share N/O rows only");
+    for (const auto& row : separate)
+        check(!row.atoms[*element_index("C")] || !row.atoms[*element_index("H")],
+              "separate inventories created a C/H compound");
+    check(read_astra_bas_gas_mixtures(data,{chno,cho,ch,chn}).size()==complete.size(),
+          "overlapping C/H inventories duplicated a record");
+    rejects([&]{read_astra_bas_ionized_noble_gases(data,ch);},"unsupported input element");
+}
+
 void check_hno_catalog(std::string data) {
     struct FixtureGas {
         const char* name;
@@ -158,7 +271,7 @@ void check_hno_catalog(std::string data) {
         unsigned first, second, hydrogen, nitrogen, oxygen;
     };
     const FixtureGas additions[] = {
-        {"NH",207010000,1010000,87,88,1,1,0}, // Cross a physical block boundary.
+        {"NH",207010000,1010000,131,132,1,1,0}, // Cross a physical block boundary.
         {"NH2",207010000,1020000,2500,0,2,1,0},
         {"NH3",207010000,1030000,2510,2511,3,1,0},
         {"N2H2",207010000,2020000,2520,2521,2,2,0},
@@ -174,7 +287,7 @@ void check_hno_catalog(std::string data) {
         record(data,gas.first,gas.code,gas.counts,300,gas.second?1800.f:6000.f);
         if (gas.second) record(data,gas.second,gas.code,gas.counts,1800,6000);
     }
-    set_word(data,88,2,0x43000000); // Synthetic second NH interval f1=128.
+    set_word(data,132,2,0x43000000); // Synthetic second NH interval f1=128.
     record(data,2600,101070800,1010300); // Condensed HNO3 must not enter the gas model.
     record(data,2601,307010000,101030000); // A charged row must not enter the neutral model.
     set_word(data,2600,2,0x7fc00000);
@@ -245,8 +358,8 @@ void check_hno_catalog(std::string data) {
               "repeated H/N/O inventories changed source order or coefficients");
     check(read_astra_bas_gas_mixtures(data,{hno,inputs({"C","O"})}).size()==65,
           "separate H/N/O and C/O inventories were treated as a joint C/H composition");
-    for (const auto& invalid : {inputs({"C","H"}),inputs({"C","H","N","O"})})
-        rejects([&]{read_astra_bas_gas_mixtures(data,{hno,invalid});},"unsupported input composition");
+    for (const auto& incomplete : {inputs({"C","H"}),inputs({"C","H","N","O"})})
+        rejects([&]{read_astra_bas_gas_mixtures(data,{hno,incomplete});},"missing gas intervals for CH");
     auto bad=data;record(bad,5278,207010000,1050000); // Unknown NH5 in the last physical block.
     rejects([&]{read_astra_bas_gases(bad,hno);},"unrecognized neutral");
     for (const auto code : {201020000U,207180000U}) {
@@ -254,6 +367,7 @@ void check_hno_catalog(std::string data) {
         rejects([&]{read_astra_bas_gases(bad,inputs({"H","N","O","He","Ar"}));},"unrecognized neutral");
     }
     rejects([&]{read_astra_bas_ionized_noble_gases(data,hno);},"unsupported input element");
+    check_ch_catalog(std::move(data));
 }
 
 void check_air_carbon_catalog(std::string data) {
@@ -321,7 +435,6 @@ void check_air_carbon_catalog(std::string data) {
               "N2 did not select the first interval on its shared boundary");
     }
 
-    check_hno_catalog(data);
     // Cross-inventory compounds must never be requested by combining elements.
     record(data,2002,206070000,1010000); // CN
     record(data,2003,206010000,1010000); // CH
@@ -350,8 +463,8 @@ void check_air_carbon_catalog(std::string data) {
               once[i].intervals[0].coefficients==mixed[i].intervals[0].coefficients,
               "repeated inventories changed source order or properties");
 
-    for (const auto& invalid : {inputs({"C","H"}),inputs({"C","N","H"})})
-        rejects([&]{read_astra_bas_gas_mixtures(data,{water,invalid});},"unsupported input composition");
+    for (const auto& incomplete : {inputs({"C","H"}),inputs({"C","N","H"})})
+        rejects([&]{read_astra_bas_gas_mixtures(data,{water,incomplete});},"missing gas intervals");
     rejects([&]{read_astra_bas_gas_mixtures(data,{});},"empty");
     rejects([&]{read_astra_bas_gas_mixtures(data,{nitrogen,{}});},"empty");
     for (const double amount : {-1.,std::numeric_limits<double>::quiet_NaN(),std::numeric_limits<double>::infinity()}) {
@@ -444,6 +557,10 @@ void check_air_carbon_catalog(std::string data) {
     rejects([&]{read_astra_bas_gases(bad,cno);},"discontinuous");
     bad=data;record(bad,5278,206070000,3030000);
     rejects([&]{read_astra_bas_gases(bad,cno);},"unrecognized neutral");
+    // Replace the two single-row CH/NH placeholders with complete inventories.
+    set_word(data,2003,18,0);
+    set_word(data,2004,18,0);
+    check_hno_catalog(std::move(data));
 }
 }
 

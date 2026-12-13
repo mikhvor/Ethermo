@@ -9,6 +9,9 @@
 
 namespace ethermo {
 inline constexpr std::size_t max_astra_thermo_records = 128;
+// User tables and overlays retain the text limit. A complete binary snapshot
+// can contain more intervals than fit in an Inbibl table.
+void validate_astra_record_count(const std::vector<Species>& rows, bool allow_binary);
 // END supplements the base catalog. ENDEND selects the supplied catalog alone.
 enum class AstraRecordTerminator { endend, end };
 std::optional<AstraRecordTerminator> read_astra_terminator(std::string_view token, AstraRecordTerminator allowed);
