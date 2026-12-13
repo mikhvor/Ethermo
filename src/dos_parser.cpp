@@ -772,16 +772,26 @@ DosJob Parser::parse() {
         if(state.size()!=2||!(pt||pi||vt||vu||ps||vs))fail("expected exactly P,T, P,I, P,S, V,T, V,U or V,S");
     }
     const bool fuel_input=bool(j.fuel) || bool(j.oxidizer) || !alphas.empty();
-    const bool ordinary_neutral_pt=pt && !j.ionized && !j.no_sol && !j.shock && !shock_pressure && !shock_velocity &&
+    const bool ordinary_neutral_temperature=(pt||vt) && !j.ionized && !j.no_sol && !j.shock && !shock_pressure && !shock_velocity &&
         !j.frozen_nozzle && !j.freeze_temperature_K && !fuel_input && nozzle_conditions.empty() &&
         j.fixed_species.empty() && j.exclusions.empty() && j.mixtures.empty();
+    const bool ordinary_neutral_pt=pt && ordinary_neutral_temperature;
     if(elements_used && components_used) {
-        if(!ordinary_neutral_pt)fail("mixed element and mass inputs require an ordinary neutral P,T job");
+        if(!ordinary_neutral_temperature)fail("mixed element and mass inputs require an ordinary neutral P,T or V,T job");
         j.mixed_element_moles=raw;
     }
     if(repeated_second_axis && !ordinary_neutral_pt)fail("duplicate state variable");
-    if(repeated_component && !ordinary_neutral_pt)fail("duplicate formula");
-    if(zero_literal_portion && !ordinary_neutral_pt)fail("mass percentage must be positive");
+    if(repeated_component && !ordinary_neutral_temperature)fail("duplicate formula");
+    if(zero_literal_portion && !ordinary_neutral_pt) {
+        if(!ordinary_neutral_temperature)fail("mass percentage must be positive");
+        // ASTRA V,T returned a result only when the zero portion repeated a positive one.
+        for(const auto& part:j.components) {
+            if(part.variable || part.original_percent>0)continue;
+            if(std::none_of(j.components.begin(),j.components.end(),[&](const DosComponent& other) {
+                return !other.variable && other.original_percent>0 && other.formula==part.formula;
+            }))fail("V,T requires a positive fixed portion of the same formula for each zero portion");
+        }
+    }
     if(repeated_second_axis && !step) {
         // ASTRA visits consecutive equal values of the second List parameter once.
         auto& second=state[1].second;

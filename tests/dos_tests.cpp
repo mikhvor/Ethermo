@@ -2185,8 +2185,8 @@ int main() {
                   "zero helium changed the inventory or the automatic products");
             rejected("<Noion>P=.1,T=1000,(0%He),(0%H2O);","all literal percentages zero");
             rejected("<Noion>P=.1,T=1000,(-1%He),(100%H2O);","negative literal mass percentage");
-            rejected("<Noion>P=.1,I=0,(40%H2O),(60%H2O);","duplicate formula outside neutral P,T");
-            rejected("<Noion>P=.1,I=0,(0%He),(100%H2O);","zero literal percentage outside neutral P,T");
+            rejected("<Noion>P=.1,I=0,(40%H2O),(60%H2O);","duplicate formula in P,I");
+            rejected("<Noion>P=.1,I=0,(0%He),(100%H2O);","zero literal percentage in P,I");
             const auto overlap = parse_dos("<Noion>P=.1,T=1000,[H]=1,(100%H2O);");
             const double water_mol = 1000/(2*1.00794+15.9994);
             near(overlap.elements[*element_index("H")],(2*water_mol+1)/1.00100794,1e-10,"mixed hydrogen atom inventory");
@@ -2195,7 +2195,26 @@ int main() {
             check(absent.composition_points.size()==2, "mixed N-series length");
             for(const auto& point:absent.composition_points)
                 check(!point.elements && point.error.find("He")!=std::string::npos,"N series silently lost bracketed helium");
-            rejected("<Noion>P=.1,I=0,[H]=1,(100%H2O);","mixed element and percentages outside neutral P,T");
+            rejected("<Noion>P=.1,I=0,[H]=1,(100%H2O);","mixed element and percentages in P,I");
+
+            const auto volume_mixed = parse_dos("<Noion>V=1,T=1000,[He]=1,(20%H2O),(30%H2O);");
+            check(volume_mixed.tv && volume_mixed.mixed_input_mass_kg && volume_mixed.components.size()==2,
+                  "V,T mixed portions lost their mass or split");
+            near(*volume_mixed.mixed_input_mass_kg,1.004002602,1e-12,"V,T mixed input mass");
+            near(volume_mixed.elements[*element_index("He")],1/1.004002602,1e-12,"V,T mixed helium inventory");
+            near(volume_mixed.elements[*element_index("O")],water_mol/1.004002602,1e-10,"V,T mixed oxygen inventory");
+            for(const auto* input:{"<Noion>V=1,T=1000,(0%H2O),(100%H2O);",
+                                   "<Noion>T=1000,V=1,(100%H2O),(0%H2O);"})
+                check(parse_dos(input).elements==whole.elements,"V,T zero repeated portion changed the water inventory");
+            for(const auto* input:{"<Noion>V=1,T=1000,(0%He),(100%H2O);",
+                                   "<Noion>V=1,T=1000,(40%H2O),(60%H2O),(0%He);",
+                                   "<Noion>V=1,T=1000,(0%He),(0%He),(100%Ar);",
+                                   "<Noion>V=1,T=1000,(0%He),(N0%He),N0=100;",
+                                   "<Noion>V=1,T=1000,T=1500,(100%H2O);",
+                                   "<Ion>V=1,T=1000,(40%He),(60%He);",
+                                   "<Noion>V=1,U=0,[He]=1,(100%H2O);",
+                                   "<Noion>V=1,T=1000,[He]=1,(100%H2O),DEL=Ar;"})
+                rejected(input,"unsupported V,T portion, duplicate state or non-ordinary job");
         }
 
         // All catalog provenance fields must survive the typed bridge and agree

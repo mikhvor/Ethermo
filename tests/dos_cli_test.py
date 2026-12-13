@@ -896,6 +896,42 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert all(c["normalized_percent"] is None for c in rejected["composition"]["components"])
     assert succeeded["status"] == "ok" and succeeded["composition"]["mixed_input_mass_kg"] == 1
 
+    # Original ASTRA at V=1 m³/kg, T=1000 K. Formula portions form one kg
+    # before the bracketed moles are added and the combined mass is normalized.
+    for mixture, dos_pa, dos_moles in (
+        ("(40%H2O),(60%H2O)", 461535, {"H2O": 55.5087}),
+        ("(0%H2O),(100%H2O)", 461535, {"H2O": 55.5087}),
+        ("(5%He),(80%Ar),(15%He)", 581971, {"He": 49.9675, "Ar": 20.026}),
+        ("[He]=1,(20%H2O),(30%H2O)", 467976, {"He": .996013, "H2O": 55.2874}),
+        ("(20%H2O),(30%H2O),[He]=1", 467976, {"He": .996013, "H2O": 55.2874}),
+        ("[He]=1,(20%He),(80%Ar)", 587932, {"He": 50.7643, "Ar": 19.9462}),
+    ):
+        doc = parsed(job(f"<Noion>V=1,T=1000,{mixture};"), 0)
+        assert len(doc["input"]["components"]) == mixture.count("%")
+        if "[He]" in mixture:
+            assert doc["input"]["mixed_element_moles_applied"] is True
+            assert abs(doc["input"]["mixed_input_mass_kg"] - source_kg) < 1e-12
+        point = doc["points"][0]
+        assert abs(point["result"]["pressure_Pa"] / dos_pa - 1) < 3e-5
+        amounts = {sp["name"]: sp["amount_mol"] for sp in point["result"]["species"]}
+        for symbol, amount in dos_moles.items():
+            assert abs(amounts[symbol] - amount) < .0005
+    vt_n = "<Noion>V=1,T=1000,(N0%He),(N1%Ar),N0=20,50,N1=80,50;"
+    control = parsed(job(vt_n), 0)["points"]
+    repeated_vt = parsed(job("<Noion>V=1,T=1000,(5%He),(N0%He),(N1%Ar),N0=15,45,N1=80,50;"), 0)
+    assert len(control) == len(repeated_vt["points"]) == 2
+    for repeated, original in zip(repeated_vt["points"], control):
+        assert abs(repeated["result"]["pressure_Pa"] - original["result"]["pressure_Pa"]) < 1e-8
+        assert repeated["candidates"] == original["candidates"]
+    for amount in (1, 50):
+        varied_vt = parsed(job(vt_n.replace("(N0%He)", f"[He]={amount},(N0%He)")), 0)
+        assert varied_vt["input"]["mixed_element_moles"] == {"He": amount}
+        assert varied_vt["input"]["mixed_element_moles_applied"] is False
+        assert [p["result"] for p in varied_vt["points"]] == [p["result"] for p in control]
+    missing_vt = parsed(job("<Noion>V=1,T=1000,[He]=1,(N0%Ar),N0=50,100;"), 3)
+    assert len(missing_vt["points"]) == 2
+    assert all(p["status"] == "error" and "He" in p["error"] and "result" not in p for p in missing_vt["points"])
+
     result = job("<Noion<Step>P=.01,T=4000,-500,3000,(20%C1O2),(80%O2);")
     obj = parsed(result, 0)
     assert obj["kind"] == "dos_job" and obj["status"] == "complete"
