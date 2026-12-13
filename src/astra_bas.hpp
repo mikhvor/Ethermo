@@ -21,8 +21,9 @@ std::vector<Species> read_astra_bas_gas_mixtures(std::string_view bytes,
 // Include C(c) for every carbon-bearing inventory. Equilibrium determines its amount.
 std::vector<Species> read_astra_bas_neutral_mixtures(std::string_view bytes,
                                                    const std::vector<ElementVector>& inventories);
-// Ionized H/N/O and noble gas inventories share the same verified identities.
-// The reader preserves BAS order. The names describe the expected set, including e-.
+// Ionized C/H/N/O and noble gas mixtures include C(c) when carbon is present.
+// Keep the first fit per species in BAS order after verifying all source rows.
+// The names describe the expected set, including the pinned NASA electron.
 std::vector<Species> read_astra_bas_ionized_mixtures(std::string_view bytes,
                                                    const std::vector<ElementVector>& inventories);
 std::vector<std::string> astra_bas_ionized_names(const std::vector<ElementVector>& inventories);

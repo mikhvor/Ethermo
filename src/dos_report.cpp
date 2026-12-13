@@ -54,30 +54,51 @@ std::string_view trim_report_line(std::string_view line) {
     if (first == line.npos) return {};
     return line.substr(first, line.find_last_not_of(" \t\r") + 1 - first);
 }
-// A few original SI result tables have a NUL in place of the leading
-// zero of k". Accept it only in its fixed-width row after the echoed input.
+// In some original SI tables a NUL replaces the first digit of U or k".
+// Validate the surrounding printed fields without reconstructing the digit.
 bool padded_equilibrium_row(std::string_view report, std::size_t input_end, std::size_t start, std::string_view line) {
     if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
-    if (line.size() != 77 || line.substr(0,8) != "     k\"=" || line[8] != '\0' || line[9] != '.' ||
-        line.find_first_not_of("0123456789",10) != 15 || line.substr(15,6) != "      ") return false;
-    const auto number = [&](std::size_t at, std::size_t limit, std::string_view label) {
-        if (line.substr(at,label.size()) != label) return false;
-        auto value = line.substr(at+label.size(),limit-at-label.size());
+    if (line.size() != 77 || line[8] != '\0' || line.substr(15,6) != "      ") return false;
+    const auto number = [](std::string_view row, std::size_t at, std::size_t limit, std::string_view label) {
+        if (row.substr(at,label.size()) != label) return false;
+        auto value = row.substr(at+label.size(),limit-at-label.size());
         while (!value.empty() && value.back() == ' ') value.remove_suffix(1);
         if (!value.empty() && value.front() == '-') value.remove_prefix(1);
+        const auto exponent = value.find('e');
+        if (exponent != value.npos) {
+            const auto part = value.substr(exponent+1);
+            if (label != "Cp\"=" || part.size()!=3 || (part.front()!='+' && part.front()!='-') ||
+                part.find_first_not_of("0123456789",1)!=part.npos) return false;
+            value = value.substr(0,exponent);
+        }
         const auto dot = value.find_first_not_of("0123456789");
         return !value.empty() && (dot == value.npos ||
             (dot > 0 && value[dot] == '.' && dot+1 < value.size() && value.find_first_not_of("0123456789",dot+1) == value.npos));
     };
-    if (!number(21,35,"A=") || !number(35,50,"Mu=") || !number(50,64,"Lt=") || !number(64,77,"Lt\"=")) return false;
     const auto previous = [&]() -> std::string_view {
         if (start <= input_end || start < 2) return {};
         const auto end = start-1;
         const auto preceding = report.rfind('\n',end-1);
         if (preceding == report.npos || preceding < input_end) return {};
         start = preceding+1;
-        return report.substr(start,end-start);
+        auto row=report.substr(start,end-start);
+        if (!row.empty() && row.back()=='\r') row.remove_suffix(1);
+        return row;
     };
+    if (line.substr(0,8) == "      U=") {
+        const auto dot=line.find_first_not_of("0123456789",9);
+        if ((dot!=12 && dot!=13) || line[dot]!='.' || line.find_first_not_of("0123456789",dot+1)!=15)
+            return false;
+        const auto pressure=previous(), heading=previous();
+        return trim_report_line(heading)=="Характеристики равновесия - СИ" &&
+               pressure.size()==77 && pressure.substr(0,6)=="      " &&
+               number(pressure,6,21,"P=") && number(pressure,21,36,"T=") && number(pressure,36,51,"V=") &&
+               number(pressure,51,66,"S=") && number(pressure,66,77,"I=") &&
+               number(line,21,35,"M=") && number(line,35,51,"Cp=") && number(line,51,64,"k=") && number(line,64,77,"Cp\"=");
+    }
+    if (line.substr(0,8) != "     k\"=" || line[9] != '.' || line.find_first_not_of("0123456789",10) != 15 ||
+        !number(line,21,35,"A=") || !number(line,35,50,"Mu=") || !number(line,50,64,"Lt=") || !number(line,64,77,"Lt\"="))
+        return false;
     const auto energy = previous(), pressure = previous(), heading = previous();
     return energy.substr(0,8) == "      U=" && energy.find("M=") == 21 &&
            pressure.substr(0,8) == "      P=" && pressure.find("T=") == 21 &&
@@ -1168,13 +1189,16 @@ void validate_ion_bas_snapshot(const DosJob& job, const std::vector<Species>& sn
     if (inventories.empty()) throw std::runtime_error("ASTRA.BAS: expected a supported ionized P,T or V,T job");
     const auto names=astra_bas_ionized_names(inventories);
     std::set<std::string> expected(names.begin(),names.end());
-    if (snapshot.size()!=expected.size()) throw std::runtime_error("ASTRA.BAS: incomplete ionized gas snapshot");
+    if (snapshot.size()!=expected.size()) throw std::runtime_error("ASTRA.BAS: incomplete ionized mixture snapshot");
     for (const auto& species : snapshot) {
-        if (!expected.erase(species.name) || species.condensed || species.synthetic || species.intervals.empty())
-            throw std::runtime_error("ASTRA.BAS: unexpected ionized gas record");
+        const bool carbon=species.name=="C(c)";
+        if (!expected.erase(species.name) || species.condensed!=carbon || species.synthetic || species.intervals.empty() ||
+            (carbon && species.intervals.size()!=astra_bas_carbon_intervals))
+            throw std::runtime_error("ASTRA.BAS: unexpected record in ionized mixture");
         const bool electron=species.name=="e-";
         const int charge=species.name.back()=='-' ? -1 : species.name.back()=='+' ? 1 : 0;
-        const auto atoms=electron ? ElementVector{} : formula_atoms(charge ? species.name.substr(0,species.name.size()-1) : species.name);
+        const auto formula=carbon ? "C" : charge ? species.name.substr(0,species.name.size()-1) : species.name;
+        const auto atoms=electron ? ElementVector{} : formula_atoms(formula);
         if (species.charge!=charge || species.atoms!=atoms)
             throw std::runtime_error("ASTRA.BAS: incorrect atom count or charge for "+species.name);
         const Species* pinned=electron ? &find_species(nasa_species(),"e-") : nullptr;
@@ -1187,7 +1211,7 @@ void validate_ion_bas_snapshot(const DosJob& job, const std::vector<Species>& sn
                 !(range.minimum_K>0 && range.maximum_K>range.minimum_K) ||
                 !std::all_of(range.coefficients.begin(),range.coefficients.end(),[](double value){return std::isfinite(value);}) ||
                 (i && range.minimum_K!=species.intervals[i-1].maximum_K))
-                throw std::runtime_error("ASTRA.BAS: invalid ionized gas interval for "+species.name);
+                throw std::runtime_error("ASTRA.BAS: invalid interval in ionized mixture for "+species.name);
             if (pinned && (range.minimum_K!=pinned->intervals[i].minimum_K || range.maximum_K!=pinned->intervals[i].maximum_K ||
                            range.coefficients!=pinned->intervals[i].coefficients))
                 throw std::runtime_error("ASTRA.BAS: electron data must match the pinned NASA record");
@@ -1195,7 +1219,7 @@ void validate_ion_bas_snapshot(const DosJob& job, const std::vector<Species>& sn
     }
 }
 
-const Interval* ion_gas_interval(const Species& species, double temperature, bool from_bas) {
+const Interval* ion_catalog_interval(const Species& species, double temperature, bool from_bas) {
     const Interval* active=nullptr;
     for (const auto& interval : species.intervals) {
         if (temperature < interval.minimum_K || temperature > interval.maximum_K) continue;
@@ -1211,7 +1235,7 @@ std::vector<Species> select_ion_bas_point(const std::vector<Species>& snapshot, 
     std::string missing;
     for (const auto& species : snapshot) {
         if (!dos_species_compatible(species.atoms,inventory)) continue;
-        const auto* active=ion_gas_interval(species,temperature,species.name!="e-");
+        const auto* active=ion_catalog_interval(species,temperature,species.name!="e-");
         if (active) {
             selected.push_back(species);
             selected.back().intervals={*active};
@@ -1467,9 +1491,15 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
     if(has_mx && job.hp)result.warnings.push_back("MX P,I: поиск ограничен заданным интервалом с постоянным набором фаз; другие корни и полная уникальность не проверены.");
     if(has_mx && job.ps)result.warnings.push_back("MX P,S: поиск ограничен заданным интервалом с постоянным набором фаз; другие корни и полная уникальность не проверены.");
     if(has_mx && (job.uv || job.vs))result.warnings.push_back("MX V,U/V,S: поиск ограничен заданным интервалом с постоянным набором фаз; другие корни и полная уникальность не проверены.");
-    if(job.print_mode==DosPrintMode::volume_fraction || job.print_mode==DosPrintMode::partial_pressure)
-        for(const auto& species:data) if(species.condensed)
-            result.condensed_molar_mass_kg.emplace(species.name,element_basis_kg(species.atoms));
+    if(job.print_mode==DosPrintMode::volume_fraction || job.print_mode==DosPrintMode::partial_pressure) {
+        const auto remember_condensates=[&](const std::vector<Species>& catalog) {
+            for(const auto& species:catalog) if(species.condensed)
+                result.condensed_molar_mass_kg.emplace(species.name,element_basis_kg(species.atoms));
+        };
+        remember_condensates(data);
+        // A series may use BAS carbon at one point and NASA graphite at another.
+        if(ion_bas)remember_condensates(*ion_bas);
+    }
     resolve_dos_species(job,data,result,selection_budget);
     const auto remaining_elements=[&](const ElementVector& input) {return dos_remaining_elements(input,result.fixed_species,data);};
     const auto apply_exclusions=[&](std::vector<std::string>& names) {
@@ -1630,7 +1660,7 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
                 if (ion_bas) for (const auto& name : point.candidates) {
                     const auto& species=find_species(point_data,name);
                     const bool bas_species=!local_ions.empty() && name!="e-";
-                    const auto* range=ion_gas_interval(species,t,bas_species);
+                    const auto* range=ion_catalog_interval(species,t,bas_species);
                     if (!range) throw std::runtime_error("No active ionized source interval for "+name);
                     point.ion_species_sources.push_back({name,bas_species ? "ASTRA.BAS" : "NASA9_pinned",range->minimum_K,range->maximum_K});
                 }
@@ -2009,7 +2039,9 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
         });
         if (used) {
             result.thermodynamic_data.kind=ion_bas_kind;
-            result.warnings.push_back("Для точек со смешанным каталогом свойства нейтральных газов и ионов взяты из локальной ASTRA.BAS, свойства электрона e- — из встроенной NASA9. Использована модель идеального газа. Полная эквивалентность DOS ASTRA не установлена.");
+            result.warnings.push_back("Для точек со смешанным каталогом свойства веществ взяты из локальной ASTRA.BAS, свойства электрона e- — из встроенной NASA9. Использована модель идеального газа. Полная эквивалентность DOS ASTRA не установлена.");
+            if(std::any_of(ion_bas->begin(),ion_bas->end(),[](const Species& s){return s.condensed;}))
+                result.warnings.push_back("Из конденсированных фаз ASTRA.BAS проверяется только углерод C(c).");
             if (result.status=="complete") result.status="partial";
         } else {
             result.job.local_astra_catalog_source.clear();

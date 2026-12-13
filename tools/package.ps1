@@ -87,6 +87,8 @@ Ethermo $version — Windows x64
    В examples\air.inp задана смесь 77% N2 и 23% O2 по массе; examples\carbon-dioxide.inp задаёт CO2.
    Пример examples\air-carbon-dioxide.inp объединяет азот, кислород и CO2.
    Для расчёта с ионизацией откройте examples\air-ion.inp или examples\steam-ion.inp.
+   В examples\carbon-argon-ion.inp можно проследить появление конденсированного углерода.
+   В examples\co2-steam-ion.inp заданы две смеси CO2 с паром при разных объёмах.
    Каждый пример содержит два состава и по четыре состояния для каждого состава.
    Чтобы взять термоданные из своей DOS-версии,
    положите ASTRA.BAS рядом с ethermo_gui.exe. Подробности и ограничения — в docs\user\dos-input.md.

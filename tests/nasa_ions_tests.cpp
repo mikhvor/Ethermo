@@ -245,6 +245,71 @@ int main(){try{
         compare(pos,neg,"diluted steam trace amounts",1e-8);
         compare(qpos,qneg,"diluted steam charge",1e-9);
     }
+    // Graphite is a candidate but remains inactive in these gas states.
+    // At 1000 K the CO2 dissociation and ionization balances are both tiny.
+    struct CarbonCase { double temperature, oxygen, helium; };
+    const CarbonCase carbon_cases[]{{1000,2,0},{1000,2,1},{5000,2,0},{5000,0,0}};
+    for (const auto& sample : carbon_cases) {
+        const auto c=*element_index("C"),o=*element_index("O"),he=*element_index("He");
+        ElementVector atoms{};
+        atoms[c]=1;atoms[o]=sample.oxygen;atoms[he]=sample.helium;
+        const double t=sample.temperature;
+        Request req{t,standard_pressure,atoms,automatic_ion_candidates(atoms,t,t,data),true};
+        const auto verify=[&](const Result& r) {
+            double excess=0,deficit=0,positive=0,negative=0;
+            ElementVector total{};
+            for (const auto& a:r.amounts) {
+                const auto& s=find_species(data,a.name);
+                for (auto i:{c,o,he}) total[i]+=s.atoms[i]*a.moles;
+                const double d=2*s.atoms[c]-s.atoms[o]; // Cancel CO2 and CO2+ before summing.
+                if (d>0) excess+=a.moles*d; else deficit-=a.moles*d;
+                if (s.charge>0) positive+=a.moles*s.charge; else negative-=a.moles*s.charge;
+            }
+            for (auto i:{c,o,he}) check(std::abs(total[i]-atoms[i])<2e-9,"ionized carbon element balance");
+            compare(positive,negative,"ionized carbon charge",1e-9);
+            if (sample.oxygen) compare(excess,deficit,"ionized CO2 trace balance",1e-8);
+            check(r.ionized && r.max_kkt_residual<1e-8 && fraction(r,"C(gr)")==0,
+                  "ionized carbon gas phase and KKT");
+            const auto mu=[&](const char* name) {
+                return nasa_properties(find_species(data,name),t).g_rt+
+                       std::log(fraction(r,name)*r.pressure_Pa/standard_pressure);
+            };
+            check(std::abs(mu("C+")+mu("e-")-mu("C"))<1e-8,"carbon ionization mass action");
+            check(nasa_properties(find_species(data,"C(gr)"),t).g_rt>mu("C"),"unstable carbon gas");
+        };
+        const auto pt=solve(req,data);
+        verify(pt);
+        if (sample.oxygen) {
+            req.pressure_Pa=0;req.volume_m3=pt.properties.ideal_gas_volume_m3;
+            const auto vt=solve(req,data);
+            verify(vt);
+            compare(vt.pressure_Pa,standard_pressure,"ionized CO2 TV pressure",1e-8);
+            compare(fraction(vt,"e-"),fraction(pt,"e-"),"ionized CO2 TV electron fraction",1e-7);
+        }
+    }
+    // When carbon is saturated, balance the steam traces in the vapor
+    // and recover the remaining carbon from the full element inventory.
+    for (double t : {500.,1000.}) {
+        const auto c=*element_index("C"),h=*element_index("H"),o=*element_index("O");
+        ElementVector atoms{};
+        atoms[c]=0.375;atoms[h]=2;atoms[o]=1;
+        Request req{t,standard_pressure,atoms,automatic_ion_candidates(atoms,t,t,data),true};
+        const auto pt=solve(req,data);
+        req.pressure_Pa=0;req.volume_m3=pt.properties.ideal_gas_volume_m3;
+        const auto vt=solve(req,data);
+        compare(vt.pressure_Pa,standard_pressure,"ionized carbon and steam pressure",1e-8);
+        for(const auto* r : {&pt,&vt}) {
+            double graphite=0,carbon_gas=0;
+            for(const auto& a:r->amounts) {
+                if(a.name=="C(gr)")graphite=a.moles;
+                else carbon_gas+=find_species(data,a.name).atoms[c]*a.moles;
+            }
+            check(std::abs(graphite+carbon_gas-atoms[c])<1e-9 &&
+                  (t==500 ? graphite>0 : graphite==0),"ionized carbon and steam phases");
+            check(r->ionized && r->max_kkt_residual<1e-8 && fraction(*r,"e-")>0,
+                  "ionized carbon and steam KKT");
+        }
+    }
     // At 300 K initial ion weights underflow, although the converged
     // equilibrium has representable positive amounts. Reference: Cantera
     // 3.2 VCS with the same NASA9 records, P=1 bar, initial N2:O2=2:1.

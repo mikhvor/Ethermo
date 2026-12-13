@@ -522,6 +522,47 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
             bad = invoke(path, '--dos-report-input')
             assert bad.returncode == 2 and not bad.stdout and b'NUL' in bad.stderr, (codec, damaged, bad.stderr)
 
+    # A missing leading digit in U is confined to the printed SI table.
+    # Recalculate the echoed job without guessing the lost digit.
+    u_short = energy.replace('12345.7', '\x00123.45')
+    u_long = energy.replace('12345.7', '\x000234.5').replace('2.34567  ', '-0.67e+13')
+    assert len(u_short) == len(u_long) == 77
+    u_table = '\r\n'.join((heading, pressure, u_short, ratio.replace('\0', '1')))
+    u_second = '\r\n'.join((heading, pressure.replace('1350', '1450'), u_long, ratio))
+    u_report = frame([source], u_table + '\r\n' + u_second)
+    damaged_tables = [
+        u_table.replace(heading, 'Примечание'),
+        u_table.replace(' - СИ', ' - техн'),
+        u_table.replace(pressure, pressure[:-1]),
+        u_table.replace(u_short, u_short[:-1]),
+        u_table.replace('\x00123.45', '1\x0023.45'),
+        u_table.replace('\x00123.45', '\x0012.345'),
+        u_table.replace('\x00123.45', '\x00123.4 '),
+        u_table.replace('\x00123.45', '\x00123.4\x00'),
+        u_table.replace('V=1.23456', 'V=1.23x56'),
+        u_table.replace('M=12.3456', 'M=       '),
+        u_table.replace('Cp=1.23456', 'Cp=1.23\x0056'),
+        u_second.replace('-0.67e+13', '-0.67e+  '),
+        u_second.replace('-0.67e+13', '-0.67e+1X'),
+        u_second.replace('-0.67e+13', '      NaN'),
+    ]
+    for label in ('P=', 'T=', 'V=', 'S=', 'I=', 'U=', 'M=', 'Cp=', 'k=', 'Cp"='):
+        damaged_tables.append(u_table.replace(label, 'X' + label[1:], 1))
+    for codec in ('cp866', 'utf8'):
+        path.write_bytes(u_report.encode(codec))
+        restored = parsed(invoke(path, '--dos-report-input'), 0)
+        assert restored == parsed(invoke(path), 0)
+        assert restored['input']['encoding'] == codec and '\0' not in restored['input']['source_text']
+        assert restored['points'] == expected['points']
+        for damaged in damaged_tables:
+            path.write_bytes(frame([source], damaged).encode(codec))
+            bad = invoke(path, '--dos-report-input')
+            assert bad.returncode == 2 and not bad.stdout and b'NUL' in bad.stderr, (codec, damaged, bad.stderr)
+        for damaged in (u_report.replace('T=1350,', 'T=1\x0050,', 1), source + '\r\n' + u_table):
+            path.write_bytes(damaged.encode(codec))
+            bad = invoke(path)
+            assert bad.returncode == 2 and not bad.stdout and b'NUL' in bad.stderr, (codec, bad.stderr)
+
     named_ordinary = '<Noion>VAR=INCOMP Исходные данные,P=.1,T=1000,[He]=1;'
     named = parsed(job(box_top+'\n'+named_ordinary+'\n'+box_bottom+'\n'+result_tail, '--dos-report-input'), 0)
     assert named['points'] == parsed(job(named_ordinary), 0)['points']

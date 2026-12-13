@@ -91,11 +91,13 @@ ION_RANGES = {
     name: count for count, names in (
         (1, "O+ O- O2- H+ H- H3+ OH- HO2- H2O+ H3O+ He+ Ne+ Kr+ N+ NO2+ N2O+ NH+"),
         (2, "O2+ H2+ OH+ Ar+ Xe+ N2+ NO+ NO2- NO3- NH4+"),
+        (1, "C+ C- C2+ C2- CO2+ CHO+ CN-"),
+        (2, "CO+ CH+ CN+"),
     ) for name in names.split()
 }
 ION_ATOMS = {name: {s: int(n or 1) for s, n in re.findall(r"([A-Z][a-z]?)(\d*)", name)}
              for name in ION_RANGES}
-assert len(ION_ATOMS) == 27 and sum(ION_RANGES.values()) == 37
+assert len(ION_ATOMS) == 37 and sum(ION_RANGES.values()) == 50
 
 
 def offset(index, field):
@@ -109,9 +111,9 @@ def put_row(data, index, identity, counts, values):
     struct.pack_into("<I", data, offset(index, 19), counts)
 
 
-def add_ions(neutral_data):
+def add_ions(neutral_data, rows):
     data = bytearray(neutral_data)
-    codes = {"H": 1, "He": 2, "N": 7, "O": 8, "Ne": 10, "Ar": 18, "Kr": 36, "Xe": 54}
+    codes = {"H": 1, "He": 2, "C": 6, "N": 7, "O": 8, "Ne": 10, "Ar": 18, "Kr": 36, "Xe": 54}
     slots = {}
     index = 350
     for name, count in ION_RANGES.items():
@@ -120,12 +122,14 @@ def add_ions(neutral_data):
         identity += sum(codes[s] * 100**(3-i) for i, s in enumerate(atoms))
         counts = 100000000 + sum(n * 100**(3-i) for i, n in enumerate(atoms.values()))
         slots[name] = index
+        rows[name] = []
         bounds = (300, 6000) if count == 1 else (300, 1500, 6000)
         for part in range(count):
             # Artificial values make ionization and changes to individual fits observable.
             f1 = 36 * sum(atoms.values()) + 12 + part
             values = (bounds[part], bounds[part+1], f1, 5, 0, 0, 0, 0, 0, 30000 + 400 * part)
             put_row(data, index, identity, counts, values)
+            rows[name].append((index, values))
             index += 1
     return data, slots
 
@@ -198,7 +202,7 @@ def check_ion_point(doc, point, temperature, volume=None):
     for row in state["species"]:
         name = row["name"]
         charge = 1 if name.endswith("+") else -1 if name.endswith("-") else 0
-        assert row["charge"] == charge and row["phase"] == "gas", row
+        assert row["charge"] == charge and row["phase"] == ("condensed" if name == "C(c)" else "gas"), row
     positive = sum(n for name, n in amounts.items() if name.endswith("+"))
     negative = sum(n for name, n in amounts.items() if name.endswith("-"))
     assert positive > 0 and amounts["e-"] > 0
@@ -206,14 +210,61 @@ def check_ion_point(doc, point, temperature, volume=None):
     for element in elements:
         close(sum(n * atoms[name].get(element, 0) for name, n in amounts.items()), inventory[element])
     gas_volume = state["properties"]["ideal_gas_volume_m3"]
-    close(state["pressure_Pa"] * gas_volume, sum(amounts.values()) * R * temperature)
+    gas_moles = sum(n for name, n in amounts.items() if name != "C(c)")
+    close(state["pressure_Pa"] * gas_volume, gas_moles * R * temperature)
     if volume is not None:
         close(gas_volume, volume)
     return amounts
 
 
-def check_installed_ions(invoke, bas, data, nasa):
-    ions, slots = add_ions(data)
+def check_carbon_fits(doc, point, t, volume, rows):
+    amounts = check_ion_point(doc, point, t, volume)
+    records = {row["species"]: row for row in point["thermodynamic_data"]["species"]}
+    g_rt = {}
+    for name in amounts.keys() - {"e-"}:
+        # First applicable source row, including alternate C2N and CH3O fits.
+        v = next(v for _, v in rows[name] if v[0] <= t <= v[1])
+        assert (records[name]["minimum_K"], records[name]["maximum_K"]) == v[:2], name
+        g_rt[name] = (v[9] / t - v[2] - v[3] * math.log(t / 10000)) * 4.184 / R
+    gas = sum(n for name, n in amounts.items() if name != "C(c)")
+    p_c = point["result"]["pressure_Pa"] * amounts["C"] / gas
+    residual = g_rt["C"] + math.log(p_c / 101325) - g_rt["C(c)"]
+    assert residual <= 1e-8 and (amounts["C(c)"] == 0 or abs(residual) < 1e-8)
+    if "Ar" in amounts:
+        assert amounts["C(c)"] > 0
+        return
+
+    # Equal gas mole counts on both sides cancel the common pressure term.
+    def mu(name):
+        return g_rt[name] + math.log(amounts[name])
+
+    assert abs(mu("C2N") + mu("N") - 2 * mu("CN")) < 1e-8
+    assert abs(mu("CH3O") + mu("H") - mu("CH2O") - mu("H2")) < 1e-8
+    for ion in ION_RANGES:
+        if ion.startswith("C"):
+            # X± + O <=> X + O± tests each charged fit independently of e-.
+            assert abs(mu(ion) + mu("O") - mu(ion[:-1]) - mu("O" + ion[-1])) < 1e-8, ion
+
+
+def check_carbon_output(invoke, coord, state):
+    amounts = {s["name"]: s["amount_mol"] for s in state["species"]}
+    condensed = amounts.pop("C(c)")
+    assert condensed > 0
+    total = sum(amounts.values())
+    for mode, unit, scale in (("PrP", "МПа", state["pressure_Pa"] / 1e6), ("PrR", "объёмная доля", 1)):
+        text = invoke(f"<Ion<{mode}<PrFull>{coord},T=1000,(50%C),(50%Ar);", "--dos-output")
+        gases = dict(re.findall(rf"^(\S+) \[газ, {unit}\] = (\S+)", text, re.M))
+        assert gases.keys() == amounts.keys()
+        for name, n in amounts.items():
+            assert math.isclose(float(gases[name]), n / total * scale, rel_tol=1e-8), name
+        solid = re.search(r"^C\(c\) \[конденсированная, массовая доля\] = (\S+)", text, re.M)
+        assert solid
+        close(float(solid.group(1)), condensed * 0.0120107)
+
+
+def check_installed_ions(invoke, bas, data, neutral_rows, nasa):
+    rows = dict(neutral_rows)
+    ions, slots = add_ions(data, rows)
     bas.write_bytes(ions)
     hno = "(50%N2),(50%H2O)"
     for coord, volume in (("P=.1", None), ("V=1", 1)):
@@ -239,6 +290,42 @@ def check_installed_ions(invoke, bas, data, nasa):
         bas.write_bytes(ions)
         noble = invoke(f"<Ion>{coord},T=3000,(20%He),(20%Ne),(20%Ar),(20%Kr),(20%Xe);")
         check_ion_point(noble, noble["points"][0], 3000, volume)
+
+        for mix in ("(75%N2),(20%H2O),(5%C1O2)", "(50%C),(50%Ar)"):
+            grid = invoke(f"<Ion>{coord},T=1000,1500,1501,3000,{mix};")
+            assert len(grid["points"]) == 4
+            for point, t in zip(grid["points"], (1000, 1500, 1501, 3000)):
+                check_carbon_fits(grid, point, t, volume, rows)
+            if "Ar" in mix:
+                check_carbon_output(invoke, coord, grid["points"][0]["result"])
+
+        # CN- is mandatory only where C and N occur in the same inventory.
+        disjoint = f"<Ion>{coord},T=3000,(N0%N2),(N1%C1O2),N0=100,0,N1=0,100;"
+        grid = invoke(disjoint)
+        assert len(grid["points"]) == 2
+        for point, mix in zip(grid["points"], ("(100%N2)", "(100%C1O2)")):
+            check_ion_point(grid, point, 3000, volume)
+            scalar = invoke(f"<Ion>{coord},T=3000,{mix};")
+            same_state(point["result"], scalar["points"][0]["result"])
+        damaged = bytearray(ions)
+        struct.pack_into("<I", damaged, offset(slots["CN-"], 18), 0)
+        bas.write_bytes(damaged)
+        assert invoke(disjoint)["points"] == grid["points"]
+        joint = f"<Ion>{coord},T=3000,(50%N2),(50%C1O2);"
+        fallback = invoke(joint, expected=0)
+        assert fallback["points"] == nasa[joint]["points"]
+        assert any("CN-" in w and "NASA" in w for w in fallback["warnings"])
+
+        # Invalid ion coefficients and broken gas or solid intervals invalidate the local set.
+        carbon = f"<Ion>{coord},T=3000,(90%C1O2),(10%He);"
+        for index, field, value in ((slots["C+"], 9, math.nan), (slots["CO+"] + 1, 0, 1490),
+                                    (rows["C(c)"][1][0], 0, 1510)):
+            damaged = bytearray(ions)
+            struct.pack_into("<f", damaged, offset(index, field), value)
+            bas.write_bytes(damaged)
+            fallback = invoke(carbon, expected=0)
+            assert fallback["points"] == nasa[carbon]["points"]
+            assert any("NASA" in w and "ASTRA.BAS" in w for w in fallback["warnings"])
 
         # A missing NO2+ interval affects only mixtures containing both N and O.
         limited = bytearray(ions)
@@ -287,6 +374,8 @@ def check_install(long_path=False):
             if expected == 2:
                 assert not proc.stdout and b"ASTRA.BAS" in proc.stderr, proc.stderr
                 return None
+            if "--dos-output" in args:
+                return proc.stdout.decode("utf-8")
             return json.loads(proc.stdout)
 
         # Without BAS the default catalog includes graphite. In these mixtures
@@ -309,8 +398,9 @@ def check_install(long_path=False):
 
         unsupported = "<Noion>P=.1,T=3000,(100%F2);"
         fallback = invoke(unsupported, expected=0)
-        ion_sources = ["<Ion>P=.1,T=3000,(90%N2),(10%He);",
-                       "<Ion>P=.1,T=3000,(90%C1O2),(10%He);"]
+        ion_sources = ["<Ion>P=.1,T=3000,(90%N2),(10%He);"]
+        ion_sources += [f"<Ion>{coord},T=3000,{mix};" for coord in ("P=.1", "V=1")
+                        for mix in ("(90%C1O2),(10%He)", "(50%N2),(50%C1O2)")]
         ion_sources += [f"<Ion>{coord},T={t},(50%N2),(50%H2O);"
                         for coord in ("P=.1", "V=1") for t in (3000, 3500)]
         ion_baselines = {job: invoke(job, expected=0) for job in ion_sources}
@@ -320,7 +410,7 @@ def check_install(long_path=False):
                 ignored = invoke(job, expected=0)
                 assert ignored["points"] == baseline["points"]
                 assert ignored["thermodynamic_data"] == baseline["thermodynamic_data"]
-                if "(50%H2O)" in job:
+                if "(50%H2O)" in job or "C1O2" in job:
                     assert any("NASA" in w and "ASTRA.BAS" in w for w in ignored["warnings"])
 
         manual_source = "<Noion>V=1,T=1000,(100%N2);"
@@ -571,7 +661,7 @@ def check_install(long_path=False):
         assert ignored["points"] == fallback["points"] and ignored["thermodynamic_data"] == fallback["thermodynamic_data"]
         assert any("NASA" in w and "ASTRA.BAS" in w for w in ignored["warnings"])
         check_ion_fallback()
-        check_installed_ions(invoke, bas, data, ion_baselines)
+        check_installed_ions(invoke, bas, data, rows, ion_baselines)
         assert invoke(manual_source, "--candidates", "N2", expected=0) == manual
         assert invoke(hno_source, "--candidates", "H2O,N2", expected=0) == hno_manual
 

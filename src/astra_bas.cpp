@@ -63,18 +63,18 @@ constexpr Gas gases[] = {
     // These identities only occur as ions. Zero neutral ranges never admit a neutral row.
     {"H3",1'00'00'00,3'00'00'00,0,1}, {"H3O",1'08'00'00,3'01'00'00,0,1},
     {"NH4",7'01'00'00,1'04'00'00,0,2}, {"NO3",7'08'00'00,1'03'00'00,0,0,2},
-    {"C",6'00'00'00,1'00'00'00,1}, {"C2",6'00'00'00,2'00'00'00,2},
+    {"C",6'00'00'00,1'00'00'00,1,1,1}, {"C2",6'00'00'00,2'00'00'00,2,1,1},
     {"C3",6'00'00'00,3'00'00'00,2}, {"C4",6'00'00'00,4'00'00'00,1},
-    {"C5",6'00'00'00,5'00'00'00,1}, {"CO",6'08'00'00,1'01'00'00,2},
-    {"CO2",6'08'00'00,1'02'00'00,2}, {"C2O",6'08'00'00,2'01'00'00,1},
+    {"C5",6'00'00'00,5'00'00'00,1}, {"CO",6'08'00'00,1'01'00'00,2,2},
+    {"CO2",6'08'00'00,1'02'00'00,2,1}, {"C2O",6'08'00'00,2'01'00'00,1},
     {"C3O2",6'08'00'00,3'02'00'00,2},
-    {"CN",6'07'00'00,1'01'00'00,2}, {"CN2",6'07'00'00,1'02'00'00,1},
+    {"CN",6'07'00'00,1'01'00'00,2,2,1}, {"CN2",6'07'00'00,1'02'00'00,1},
     // The catalog contains two C2N fits with identical bounds. INFO and ASTRA
-    // use the first covering row, so preserve both rows and their source order.
+    // use the first covering row. The neutral row API preserves both records.
     {"C2N",6'07'00'00,2'01'00'00,2,0,0,true},
     {"C2N2",6'07'00'00,2'02'00'00,2}, {"NCO",7'06'08'00,1'01'01'00,1},
     {"N2C",7'06'00'00,2'01'00'00,2},
-    {"CH",6'01'00'00,1'01'00'00,2}, {"CH2",6'01'00'00,1'02'00'00,1},
+    {"CH",6'01'00'00,1'01'00'00,2,2}, {"CH2",6'01'00'00,1'02'00'00,1},
     {"CH3",6'01'00'00,1'03'00'00,1}, {"CH4",6'01'00'00,1'04'00'00,2},
     {"C2H",6'01'00'00,2'01'00'00,1}, {"C2H2",6'01'00'00,2'02'00'00,2},
     {"C2H3",6'01'00'00,2'03'00'00,2}, {"C2H4",6'01'00'00,2'04'00'00,2},
@@ -89,7 +89,7 @@ constexpr Gas gases[] = {
     {"C6H6",6'01'00'00,6'06'00'00,3}, {"C6H8",6'01'00'00,6'08'00'00,3},
     {"C6H10",6'01'00'00,6'10'00'00,3}, {"C6H12",6'01'00'00,6'12'00'00,3},
     {"C6H14",6'01'00'00,6'14'00'00,2},
-    {"CHO",6'01'08'00,1'01'01'00,2}, {"CHO2",6'01'08'00,1'01'02'00,2},
+    {"CHO",6'01'08'00,1'01'01'00,2,1}, {"CHO2",6'01'08'00,1'01'02'00,2},
     {"CH2O",6'01'08'00,1'02'01'00,2}, {"CH2O2",6'01'08'00,1'02'02'00,2},
     // CH3O has two consecutive fits, each split into the same two intervals.
     {"CH3O",6'01'08'00,1'03'01'00,4,0,0,true}, {"CH4O",6'01'08'00,1'04'01'00,2},
@@ -141,8 +141,6 @@ auto catalog_filter(const std::vector<ElementVector>& inventories, CatalogUse us
             if (!z) throw std::runtime_error("ASTRA.BAS: unsupported input element");
             if (use == CatalogUse::ionized_noble_species && z != 2 && z != 10 && z != 18 && z != 36 && z != 54)
                 throw std::runtime_error("ASTRA.BAS: unsupported input element for noble gas ions");
-            if (use == CatalogUse::ionized_mixtures && z == 6)
-                throw std::runtime_error("ASTRA.BAS: unsupported input element for ionized mixtures");
             active[z] = true;
         }
         if (std::none_of(active.begin(),active.end(),[](bool present){return present;}))
@@ -162,9 +160,18 @@ std::vector<Species> read_catalog(std::string_view bytes, const std::vector<Elem
     // Phase 2 is neutral, 3 is positive and 4 is negative. Bounds and
     // source indices are independent even for ions of the same formula.
     std::array<std::array<RangeState,std::size(gases)>,3> states{};
-    const bool include_carbon = use == CatalogUse::neutral_mixtures && requested(6'00'00'00);
+    const bool include_carbon = (use == CatalogUse::neutral_mixtures || use == CatalogUse::ionized_mixtures)
+                                && requested(6'00'00'00);
     RangeState carbon{};
     std::vector<Species> result;
+    const auto append = [&](RangeState& state, Species row) {
+        if (ionized && state.count) {
+            result[state.species_index].intervals.push_back(row.intervals.front());
+        } else {
+            state.species_index = result.size();
+            result.push_back(std::move(row));
+        }
+    };
     for (std::size_t block=0; block<blocks; ++block) {
         for (std::size_t slot=0; slot<slots; ++slot) {
             const auto offset = block * block_bytes + slot * 4;
@@ -178,7 +185,7 @@ std::vector<Species> read_catalog(std::string_view bytes, const std::vector<Elem
                 for (std::size_t f=0; f<values.size(); ++f) values[f] = real(bytes,offset + f*field_bytes);
                 if (carbon.count >= astra_bas_carbon_intervals || (carbon.count && carbon.last_upper != values[0]))
                     throw std::runtime_error("ASTRA.BAS: duplicate or discontinuous condensed carbon intervals");
-                result.push_back(astra_species_from_fields("C",values,AstraRecordSource::binary_condensed_carbon));
+                append(carbon,astra_species_from_fields("C",values,AstraRecordSource::binary_condensed_carbon));
                 ++carbon.count;
                 carbon.last_upper = values[1];
                 continue;
@@ -205,7 +212,8 @@ std::vector<Species> read_catalog(std::string_view bytes, const std::vector<Elem
                 throw std::runtime_error("ASTRA.BAS: duplicate gas intervals");
             const bool repeated = !charged && gas->repeated_fit;
             const auto bounds = std::pair{values[0],values[1]};
-            if (repeated && state.count >= ranges/2) {
+            const bool second_fit = repeated && state.count >= ranges/2;
+            if (second_fit) {
                 if (state.first_fit.at(state.count - ranges/2) != bounds)
                     throw std::runtime_error("ASTRA.BAS: discontinuous or mismatched repeated gas intervals");
             } else if (state.count && state.last_upper != values[0]) {
@@ -214,16 +222,13 @@ std::vector<Species> read_catalog(std::string_view bytes, const std::vector<Elem
                 state.first_fit.push_back(bounds);
             }
             auto row = astra_species_from_fields(gas->name,values,AstraRecordSource::binary_catalog);
-            if (ionized && state.count) {
-                result[state.species_index].intervals.push_back(row.intervals.front());
-            } else {
-                if (charged) {
-                    row.name = gas->label(phase);
-                    row.charge = phase==3 ? 1 : -1;
-                }
-                state.species_index = result.size();
-                result.push_back(std::move(row));
+            if (charged) {
+                row.name = gas->label(phase);
+                row.charge = phase==3 ? 1 : -1;
             }
+            // Validate even the repeated C2N and CH3O fits above. Only the
+            // first is active in an ionized snapshot with grouped intervals.
+            if (!ionized || !second_fit) append(state,std::move(row));
             ++state.count;
             state.last_upper = values[1];
         }
@@ -264,6 +269,7 @@ std::vector<std::string> astra_bas_ionized_names(const std::vector<ElementVector
         for (unsigned phase=2; phase<=4; ++phase)
             if (gas.intervals(phase)) names.push_back(gas.label(phase));
     }
+    if (requested(6'00'00'00)) names.emplace_back("C(c)");
     names.emplace_back("e-");
     return names;
 }

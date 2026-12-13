@@ -112,8 +112,7 @@ std::vector<Species> read_text_overlay(const std::string& bytes, const DosJob& j
 
 std::vector<ElementVector> ionized_bas_inventories(const DosJob& job) {
     ElementVector inventory{};
-    if (!job.ionized || !ordinary_dos_temperature_state(job) || !bas_compositions(job, inventory) ||
-        inventory[*element_index("C")] > 0) return {};
+    if (!job.ionized || !ordinary_dos_temperature_state(job) || !bas_compositions(job, inventory)) return {};
     return bas_inventories(job);
 }
 
@@ -137,7 +136,7 @@ void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
                 // ionized jobs used NASA even with a neutral-only file installed.
                 const bool noble_only = std::all_of(inventories.begin(), inventories.end(), [](const ElementVector& amounts) {
                     return amounts[*element_index("H")] == 0 && amounts[*element_index("O")] == 0 &&
-                           amounts[*element_index("N")] == 0;
+                           amounts[*element_index("N")] == 0 && amounts[*element_index("C")] == 0;
                 });
                 if (!job.tv && noble_only) throw;
                 job.warnings.push_back(std::string("Для ионного расчёта не удалось загрузить полный набор ASTRA.BAS. Используется встроенная база NASA. ") + e.what());

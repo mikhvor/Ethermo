@@ -154,6 +154,7 @@ void check_xenon_oxides(const std::string& data) {
     rejects([&]{read_astra_bas_gases(unknown,both);},"unrecognized neutral");
 }
 
+void check_ionized_mixtures(std::string data, unsigned ch3o);
 void check_ch_catalog(std::string data) {
     const auto ch=inputs({"C","H"}), cho=inputs({"C","H","O"}), chn=inputs({"C","H","N"});
     const auto chno=inputs({"C","H","N","O"}), hno=inputs({"H","N","O"}), cno=inputs({"C","N","O"});
@@ -265,16 +266,21 @@ void check_ch_catalog(std::string data) {
     check(read_astra_bas_gas_mixtures(data,{chno,cho,ch,chn}).size()==complete.size(),
           "overlapping C/H inventories duplicated a record");
     rejects([&]{read_astra_bas_ionized_noble_gases(data,ch);},"unsupported input element");
+    check_ionized_mixtures(std::move(data),ch3o);
 }
 
-void check_ionized_mixtures(std::string data) {
-    // Replace the two intentionally malformed ions from the neutral-only tests.
+void check_ionized_mixtures(std::string data, unsigned ch3o) {
+    // Replace the intentionally malformed ions and C(c) from the gas-only tests.
     set_word(data,2006,18,0);
     set_word(data,2601,18,0);
+    set_word(data,3202,18,0);
+    record(data,3198,106000000,1000000,300,1600);
+    record(data,3199,106000000,1000000,1600,3700);
+    record(data,3200,106000000,1000000,3700,6000);
     add_noble_ions(data);
     struct Ion {
         const char* name;
-        unsigned identity, counts, rows, h, n, o;
+        unsigned identity, counts, rows, h, n, o, c{};
     };
     const Ion ions[]{
         {"O+",308000000,101000000,1,0,0,1}, {"O-",408000000,101000000,1,0,0,1},
@@ -287,6 +293,11 @@ void check_ionized_mixtures(std::string data) {
         {"N2+",307000000,102000000,2,0,2,0}, {"NO+",307080000,101010000,2,0,1,1},
         {"NO2+",307080000,101020000,1,0,1,2}, {"NO2-",407080000,101020000,2,0,1,2},
         {"NO3-",407080000,101030000,2,0,1,3}, {"N2O+",307080000,102010000,1,0,2,1},
+        {"C+",306000000,101000000,1,0,0,0,1}, {"C-",406000000,101000000,1,0,0,0,1},
+        {"C2+",306000000,102000000,1,0,0,0,2}, {"C2-",406000000,102000000,1,0,0,0,2},
+        {"CO+",306080000,101010000,2,0,0,1,1}, {"CO2+",306080000,101020000,1,0,0,2,1},
+        {"CH+",306010000,101010000,2,1,0,0,1}, {"CHO+",306010800,101010100,1,1,0,1,1},
+        {"CN+",306070000,101010000,2,0,1,0,1}, {"CN-",406070000,101010000,1,0,1,0,1},
         {"NH+",307010000,101010000,1,1,1,0}, {"NH4+",307010000,101040000,2,4,1,0}
     };
     constexpr unsigned start=3500;
@@ -296,7 +307,8 @@ void check_ionized_mixtures(std::string data) {
         if (ion.rows==2) record(data,next++,ion.identity,ion.counts,2200,6000);
     }
     const auto steam=inputs({"H","O"}), air=inputs({"N","O"}), hno=inputs({"H","N","O"});
-    const auto all=inputs({"H","N","O","He","Ne","Ar","Kr","Xe"});
+    const auto carbon=inputs({"C"}), chno=inputs({"C","H","N","O"});
+    const auto all=inputs({"C","H","N","O","He","Ne","Ar","Kr","Xe"});
     const auto verify=[&](const std::vector<ElementVector>& compositions,std::size_t count) {
         auto catalog=read_astra_bas_ionized_mixtures(data,compositions);
         auto expected=astra_bas_ionized_names(compositions);
@@ -314,12 +326,36 @@ void check_ionized_mixtures(std::string data) {
     verify({steam},23);
     verify({air},24);
     verify({hno},52);
-    const auto complete=verify({all},65);
+    verify({inputs({"H","N","O","He","Ne","Ar","Kr","Xe"})},65);
+    verify({carbon},11);
+    verify({inputs({"C","N"})},23);
+    verify({inputs({"C","O"})},24);
+    verify({inputs({"C","H"})},47);
+    verify({inputs({"C","N","O"})},48);
+    verify({chno},125);
+    const auto complete=verify({all},138);
+    const auto& condensed=find_species(complete,"C(c)");
+    check(condensed.condensed && condensed.charge==0 && condensed.atoms==carbon &&
+          !find_species(complete,"C").condensed && condensed.intervals.size()==3 &&
+          condensed.intervals[0].maximum_K==1600 && condensed.intervals[1].minimum_K==1600 &&
+          condensed.intervals[1].maximum_K==3700 && condensed.intervals[2].minimum_K==3700,
+          "ionized C(c) must retain all three intervals separately from C gas");
+    const auto& c2n=find_species(complete,"C2N");
+    const auto& ch3o_gas=find_species(complete,"CH3O");
+    check(c2n.intervals.size()==1 && ch3o_gas.intervals.size()==2 &&
+          std::abs(nasa_properties(c2n,1000).cp_J_mol_K-5*4.184)<1e-10 &&
+          std::abs(nasa_properties(ch3o_gas,1000).cp_J_mol_K-5*4.184)<1e-10 &&
+          std::abs(nasa_properties(ch3o_gas,2000).cp_J_mol_K-6*4.184)<1e-10,
+          "ionized catalog must keep just the first fit for C2N and CH3O");
+    for (const auto& s : verify({carbon,hno,carbon},62))
+        if (s.atoms[*element_index("C")])
+            check(!s.atoms[*element_index("H")] && !s.atoms[*element_index("N")] && !s.atoms[*element_index("O")],
+                  "separate inventories created a carbon compound");
     check(read_astra_bas_gases(data,hno).size()==51,"charged rows entered the neutral H/N/O catalog");
     next=start;
     for (const auto& ion : ions) {
         const auto& s=find_species(complete,ion.name);
-        const ElementVector atoms{0.,double(ion.h),double(ion.o),double(ion.n)};
+        const ElementVector atoms{double(ion.c),double(ion.h),double(ion.o),double(ion.n)};
         check(s.atoms==atoms && s.charge==(s.name.back()=='+' ? 1 : -1) && !s.condensed &&
               s.reference=="local_astra_bas_unverified" && s.intervals.size()==ion.rows,
               "invalid ion identity, charge or interval count");
@@ -327,9 +363,9 @@ void check_ionized_mixtures(std::string data) {
                                "ion source intervals reordered");
         auto bad=data;
         set_word(bad,next+ion.rows-1,18,0);
-        rejects([&]{read_astra_bas_ionized_mixtures(bad,{hno});},std::string("missing gas intervals for ")+ion.name);
+        rejects([&]{read_astra_bas_ionized_mixtures(bad,{chno});},std::string("missing gas intervals for ")+ion.name);
         bad=data; set_word(bad,next,4,0x7f800000);
-        rejects([&]{read_astra_bas_ionized_mixtures(bad,{hno});},"numeric field");
+        rejects([&]{read_astra_bas_ionized_mixtures(bad,{chno});},"numeric field");
         next+=ion.rows;
     }
     const auto separate=verify({steam,air,inputs({"Xe"}),steam},42);
@@ -349,8 +385,20 @@ void check_ionized_mixtures(std::string data) {
     bad=data; record(bad,next,207080000,1030000);
     rejects([&]{read_astra_bas_ionized_mixtures(bad,{air});},"unrecognized neutral");
     rejects([&]{read_astra_bas_gases(bad,air);},"unrecognized neutral");
-    rejects([&]{read_astra_bas_ionized_mixtures(data,{steam,inputs({"C"})});},"unsupported input element");
-    rejects([&]{astra_bas_ionized_names({air,inputs({"C","O"})});},"unsupported input element");
+    for (unsigned index : {2013U,ch3o+2,ch3o+3}) {
+        bad=data; set_word(bad,index,2,0x7fc00000);
+        rejects([&]{read_astra_bas_ionized_mixtures(bad,{chno});},"numeric field");
+    }
+    bad=data; record(bad,ch3o+3,206010800,1030100,1801,6000);
+    rejects([&]{read_astra_bas_ionized_mixtures(bad,{chno});},"discontinuous");
+    bad=data; set_word(bad,2013,18,0);
+    rejects([&]{read_astra_bas_ionized_mixtures(bad,{chno});},"missing gas intervals for C2N");
+    bad=data; set_word(bad,3200,18,0);
+    rejects([&]{read_astra_bas_ionized_mixtures(bad,{carbon});},"missing intervals for condensed carbon");
+    bad=data; record(bad,3199,106000000,1000000,1601,3700);
+    rejects([&]{read_astra_bas_ionized_mixtures(bad,{carbon});},"discontinuous");
+    rejects([&]{read_astra_bas_ionized_mixtures(data,{steam,inputs({"S"})});},"unsupported input element");
+    rejects([&]{astra_bas_ionized_names({air,inputs({"S","O"})});},"unsupported input element");
     rejects([&]{astra_bas_ionized_names({});},"empty");
     rejects([&]{read_astra_bas_ionized_mixtures(data,{air,{}});},"empty");
 }
@@ -458,7 +506,6 @@ void check_hno_catalog(std::string data) {
         rejects([&]{read_astra_bas_gases(bad,inputs({"H","N","O","He","Ar"}));},"unrecognized neutral");
     }
     rejects([&]{read_astra_bas_ionized_noble_gases(data,hno);},"unsupported input element");
-    check_ionized_mixtures(data);
     check_ch_catalog(std::move(data));
 }
 
