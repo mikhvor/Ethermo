@@ -108,15 +108,17 @@ SegmentCoverage classify(const SegmentPointPlan& point,double lo,double hi,
             if(out.reason.empty())out.reason=std::string(choice.count?"FIX phase is ambiguous: ":"FIX data unavailable: ")+point.species[choice.primary].name;
         }
     }
+    out.fully_fixed=!point.input.fixed_species.empty() &&
+        std::none_of(point.remaining_moles.begin(),point.remaining_moles.end(),[](double n){return n>0;});
     if(!out.fixed_unavailable.empty()) {
         if(out.reason.empty())out.reason="Fixed species data unavailable for this interval";
     }
-    else if(out.free_available.empty())out.reason="No compatible free species have data for this interval";
+    else if(out.free_available.empty() && !out.fully_fixed)out.reason="No compatible free species have data for this interval";
     else if(point.input.ionized) {
         try {
             const bool automatic=!point.input.manual_candidates;
-            validate_ion_candidates(point.remaining_moles,lo,ion_names,data,automatic,point.input.excluded_species,budget);
-            if(hi!=lo)validate_ion_candidates(point.remaining_moles,hi,ion_names,data,automatic,point.input.excluded_species,budget);
+            validate_ion_candidates(point.remaining_moles,lo,ion_names,data,automatic,point.input.excluded_species,budget,coverage_fixed);
+            if(hi!=lo)validate_ion_candidates(point.remaining_moles,hi,ion_names,data,automatic,point.input.excluded_species,budget,coverage_fixed);
             if(automatic)validate_automatic_neutral_coverage(point.remaining_moles,ion_names,data,point.input.excluded_species,coverage_fixed,budget);
             checkpoint(budget);
         } catch(const CalculationCancelled&) {throw;}
@@ -207,7 +209,9 @@ void plan_point(SegmentPointPlan& out,double lo,double hi,const std::vector<Spec
         if(out.remaining_moles[i]>0 && out.remaining_moles[i]<1e-12)throw std::runtime_error("Invalid residual segment element inventory");
         any_remaining|=out.remaining_moles[i]>0;
     }
-    if(!any_remaining)throw std::runtime_error("Segment FIX consumes entire element balance");
+    if(!any_remaining && std::none_of(point.fixed_species.begin(),point.fixed_species.end(),[&](const auto& f){
+        return f.second>0 && !catalog.at(f.first)->condensed && f.first!="e-";
+    }))throw std::runtime_error("Fully specified FIX requires a positive gas amount");
     // The neutral-carrier check must exclude all alternatives, including
     // phases that are outside their temperature range at this probe.
     std::vector<std::pair<std::string,double>> all_fixed;

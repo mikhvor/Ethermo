@@ -300,6 +300,15 @@ int wmain(int argc,wchar_t** argv) {
         const auto& result=segment.object.at("result").object;
         if(std::abs(result.at("state").object.at("temperature_K").number-5000)<.05) {
           found=true;
+          if(fixed) {
+            int oxygen_rows=0;
+            for(const auto& row:result.at("state").object.at("amounts").array) {
+              if(row.object.at("name").text!="O2")continue;
+              ++oxygen_rows;
+              require(row.object.at("moles").number==0.82970002010865296,"GUI entropy root changed fixed O2 amount");
+            }
+            require(oxygen_rows==1,"GUI entropy root must contain fixed O2 exactly once");
+          }
           for(const auto& w:result.at("warnings").array) {
             skipped|=w.text.find("Skipped")!=std::string::npos;
             condensed_probe|=w.text.find("pure condensed phases")!=std::string::npos;
@@ -307,17 +316,15 @@ int wmain(int argc,wchar_t** argv) {
         }
       }
     }
-    require(found && skipped==fixed && condensed_probe!=fixed,"GUI entropy root or phase probe diagnostics incorrect");
+    require(found && !skipped && condensed_probe,"GUI entropy root or phase probe diagnostics incorrect");
     SendMessageW(GetDlgItem(win,2215),BM_CLICK,0,0);
     const auto text=read_control(win,2216);
-    if(fixed)require(text.find(L"Skipped")!=std::wstring::npos && text.find(L"original bracket")!=std::wstring::npos && text.find(L"used bracket")!=std::wstring::npos,"GUI text hides skipped probes or bracket details");
-    else require(text.find(L"pure condensed phases")!=std::wstring::npos,"GUI text hides condensed entropy probes");
+    require(text.find(L"pure condensed phases")!=std::wstring::npos && text.find(L"Skipped")==std::wstring::npos,"GUI text misreports condensed entropy probes");
     SendMessageW(GetDlgItem(win,2215),BM_CLICK,0,0);
   };
   check_recovered(L"<Noion>P=.1,S=10.939052629320981,[Zr]=.1,[O]=2;","ps");
   check_recovered(L"<Noion>V=19.514290130576207,S=10.939052629320981,[Zr]=.1,[O]=2;","vs");
-  // Hold oxygen at its 5000 K equilibrium amount. FIX still requires
-  // the solver to skip probes containing active condensed species.
+  // Hold oxygen at its 5000 K equilibrium amount while condensed phases equilibrate.
   check_recovered(L"<Noion>P=.1,S=10.939052629320981,[Zr]=.1,[O]=2,FIX=O2-0.82970002010865296;","ps",true);
   check_recovered(L"<Noion>V=19.514290130576207,S=10.939052629320981,[Zr]=.1,[O]=2,FIX=O2-0.82970002010865296;","vs",true);
   set_control(win,2207,L"1000");set_control(win,2208,L"4000");

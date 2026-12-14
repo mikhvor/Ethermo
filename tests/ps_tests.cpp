@@ -130,6 +130,21 @@ void run() {
     answer=solve_ps(analytic,ideal);require(std::abs(answer.tp_result.temperature_K-1200)<.01,"ionized P,S temperature");
     auto solid=h;solid.name="H(s)";solid.condensed=true;solid.intervals[0].coefficients[7]=-1000;
     auto inert=h;inert.name="N";inert.atoms={0,0,0,1};ideal={h,solid,inert};
+    // At 2 bar, each equimolar gas has partial pressure 1 bar.
+    PSRequest full{2*standard_pressure,5*gas_constant*std::log(1200.),600,1800,
+                   {0,1,0,1},{},false,{{"H",1},{"N",1}}};
+    const auto fixed_gas=solve_ps(full,ideal);
+    require(std::abs(fixed_gas.tp_result.temperature_K-1200)<.001 &&
+            std::abs(fixed_gas.entropy_residual_J_per_K)<1e-5,"fully fixed P,S gas mixing");
+    auto partial=full;partial.fixed_species.pop_back();
+    reject_with([&]{solve_ps(partial,ideal);},"requires candidates");
+    full.fixed_species.front().first="H(s)";
+    full.allow_condensed=true;
+    full.entropy_J_per_K-=gas_constant*std::log(2.); // Only N contributes a pressure term.
+    const auto fixed_phases=solve_ps(full,ideal).tp_result;
+    require(std::abs(fixed_phases.temperature_K-1200)<.001 &&
+            std::abs(fixed_phases.properties.ideal_gas_volume_m3-gas_constant*1200/full.pressure_Pa)<1e-9,
+            "fully fixed P,S gas and condensed phase");
     analytic.candidates={"H","H(s)","N"};analytic.ionized=false;analytic.element_moles[3]=1;
     Request condensed_tp{analytic.minimum_K,analytic.pressure_Pa,analytic.element_moles,analytic.candidates,false};
     auto condensed=solve(condensed_tp,ideal);bool positive=false;for(const auto& a:condensed.amounts)if(a.condensed&&a.moles>0)positive=true;

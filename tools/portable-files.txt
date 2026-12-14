@@ -34,6 +34,7 @@ examples/sodium-potassium.inp
 examples/sodium-potassium-fix.inp
 examples/magnesium-nickel-aluminum.inp
 examples/copper-ion-fix.inp
+examples/argon-helium-ion-fix.inp
 examples/oxygen-argon-fix.inp
 examples/steam-carbon-dioxide.inp
 examples/he-ar-energy.inp

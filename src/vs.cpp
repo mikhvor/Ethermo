@@ -48,18 +48,24 @@ struct Probe {Result result;double scale;};
 VSResult solve_vs_with_evaluator(const VSRequest& r,const std::vector<Species>& data,const std::function<Result(double)>& evaluator,unsigned max_iterations) {
     check(r.budget);
     if(!std::isfinite(r.volume_m3)||r.volume_m3<=0||!std::isfinite(r.entropy_J_per_K)||
-       !std::isfinite(r.minimum_K)||!std::isfinite(r.maximum_K)||r.minimum_K<=0||r.maximum_K<=r.minimum_K||r.candidates.empty()||!evaluator)
+       !std::isfinite(r.minimum_K)||!std::isfinite(r.maximum_K)||r.minimum_K<=0||r.maximum_K<=r.minimum_K||!evaluator)
         throw std::runtime_error("Invalid V,S input");
     std::set<std::string> names;
     for(const auto& n:r.candidates) {check(r.budget);if(!names.insert(n).second)throw std::runtime_error("Duplicate V,S candidate: "+n);ranges(find_species(data,n),r.minimum_K,r.maximum_K);}
     std::set<std::string> fixed;
+    ElementVector used{};
     for(const auto& f:r.fixed_species) {
         check(r.budget);
         if(!fixed.insert(f.first).second)throw std::runtime_error("Duplicate V,S fixed species: "+f.first);
         const auto& species=find_species(data,f.first);
         if(species.condensed)throw std::runtime_error("Volume FIX requires gas species: "+f.first);
         if(!names.count(f.first))ranges(species,r.minimum_K,r.maximum_K);
+        for(size_t i=0;i<element_count;++i)used[i]+=f.second*species.atoms[i];
     }
+    if(names.empty() && (fixed.empty() || used!=r.element_moles))
+        throw std::runtime_error("V,S requires candidates for remaining elements");
+    ElementVector remaining=r.element_moles;
+    for(size_t i=0;i<element_count;++i)remaining[i]-=used[i];
     bool condensed_probe=false;
     auto probe=[&](double t) {
         check(r.budget);
@@ -83,8 +89,6 @@ VSResult solve_vs_with_evaluator(const VSRequest& r,const std::vector<Species>& 
         if(!std::isfinite(gas)||gas<=0)throw std::runtime_error("Invalid V,S gas amount");
         for(size_t i=0;i<element_count;++i)if(!std::isfinite(atoms[i])||!std::isfinite(r.element_moles[i])||r.element_moles[i]<0||std::abs(atoms[i]-r.element_moles[i])>1e-9*std::max(r.element_moles[i],1e-12))throw std::runtime_error("V,S element balance failed");
         for(const auto& f:r.fixed_species) {const auto it=std::find_if(value.amounts.begin(),value.amounts.end(),[&](const Amount& a){return a.name==f.first;});if(it==value.amounts.end()||it->moles!=f.second)throw std::runtime_error("V,S fixed amount failed");}
-        ElementVector remaining=r.element_moles;
-        for(const auto& f:r.fixed_species) {const auto& species=find_species(data,f.first);for(size_t i=0;i<element_count;++i)remaining[i]-=f.second*species.atoms[i];}
         for(const auto& name:r.candidates) {const auto& species=find_species(data,name);bool active=true;for(size_t i=0;i<element_count;++i)if(species.atoms[i]>0 && remaining[i]<=0)active=false;if((active||fixed.count(name))&&!seen.count(name))throw std::runtime_error("V,S inner equilibrium omitted candidate: "+name);}
         if(r.ionized) {
             if(!std::isfinite(pos)||!std::isfinite(neg)||std::max(pos,neg)<=0||std::abs(pos-neg)>1e-9*std::max(pos,neg)||!std::isfinite(value.charge_residual_mol)||std::abs(value.charge_residual_mol-(pos-neg))>1e-9*std::max(pos,neg))throw std::runtime_error("V,S charge balance failed");

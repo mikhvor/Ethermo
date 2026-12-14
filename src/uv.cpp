@@ -54,7 +54,9 @@ ElementVector check_ranges(const UVRequest& r,const std::vector<Species>& data) 
         if(remaining[i]>0&&remaining[i]<1e-12)throw std::runtime_error("Invalid UV residual element balance");
         any_remaining|=remaining[i]>0;
     }
-    if(!any_remaining)throw std::runtime_error("UV fixed species consume the entire element balance");
+    if(!any_remaining && std::none_of(used.begin(),used.end(),[](double n){return n>0;}))
+        throw std::runtime_error("UV element balance is empty");
+    if(any_remaining && r.candidates.empty())throw std::runtime_error("UV requires candidates for remaining elements");
     std::set<std::string> seen;
     std::vector<std::string> names=r.candidates;
     for(const auto& name:r.candidates)if(!seen.insert(name).second)throw std::runtime_error("Duplicate UV candidate: "+name);
@@ -170,7 +172,7 @@ UVResult solve_uv_with_evaluator(const UVRequest& r,const std::vector<Species>& 
     if(!std::isfinite(r.volume_m3)||r.volume_m3<=0 || !std::isfinite(r.internal_energy_J) ||
        !std::isfinite(r.minimum_K)||!std::isfinite(r.maximum_K)||r.minimum_K<=0||r.maximum_K<=r.minimum_K)
         throw std::runtime_error("Invalid UV volume, internal energy or temperature bracket");
-    if(r.candidates.empty()||!eval)throw std::runtime_error("UV requires candidate species and TV evaluator");
+    if(!eval)throw std::runtime_error("UV requires TV evaluator");
     const auto remaining=check_ranges(r,data);
     double lo=r.minimum_K,hi=r.maximum_K;
     const auto calc=[&](double t){

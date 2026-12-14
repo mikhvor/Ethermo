@@ -661,7 +661,15 @@ int main() { try {
   near(amount(fixed_tv,"Ar"),1,0,"TV FIX Ar amount");
   near(fixed_tv.properties.ideal_gas_volume_m3,.1,1e-10,"TV FIX gas volume");
   invalid_fix=fixed_gas;invalid_fix.fixed_species={{"H2",1},{"Ar",1}};
-  rejects([&]{(void)solve(invalid_fix,fixed_data);},"zero free element inventory accepted");
+  invalid_fix.candidates.clear();
+  const auto specified=solve(invalid_fix,fixed_data);
+  check(specified.amounts.size()==2 && specified.iterations==0,"fully specified gas should require no iteration");
+  near(amount(specified,"H2"),1,0,"fully specified gas H2");
+  near(amount(specified,"Ar"),1,0,"fully specified gas Ar");
+  near(specified.properties.ideal_gas_volume_m3,2*gas_constant*invalid_fix.temperature_K/invalid_fix.pressure_Pa,1e-10,"specified volume");
+  auto solid_only=invalid_fix;
+  solid_only.element_moles={1,0,0,0};solid_only.fixed_species={{"C(gr)",1}};
+  rejects([&]{(void)solve(solid_only,{graphite});},"fully specified solid without gas");
   Request no_free_gas{1000,100000,{1,2,0,0},{"H2","C(gr)"}};
   no_free_gas.fixed_species={{"H2",1}};
   rejects([&]{(void)solve(no_free_gas,{a2,graphite});},"no free gas accepted");

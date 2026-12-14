@@ -96,6 +96,15 @@ int main(){try{
   Species hp{"H+",{0,1,0,0},false,{cp},false,0,"fixture",1};
   Species e{"e-",{},false,{cp},false,0,"fixture",-1};
   const std::vector<Species> plasma{h,hp,e};
+  HPRequest full_ion{standard_pressure,5*gas_constant*1000,500,1500,{0,1,0,0},{"e-"},"user_direct",{},true};
+  full_ion.fixed_species={{"H+",1}};
+  const auto balanced=solve_hp(full_ion,plasma).tp_result;
+  near(balanced.temperature_K,1000,1e-4,"HP fixed cation temperature");
+  ck(balanced.charge_residual_mol==0 && balanced.amounts.size()==2 &&
+     std::any_of(balanced.amounts.begin(),balanced.amounts.end(),[](const Amount& a){return a.name=="e-" && a.moles==1;}),
+     "HP fixed cation missing balancing electron");
+  full_ion.candidates.clear();
+  reject([&]{solve_hp(full_ion,plasma);},"HP accepted fixed cation without electron");
   for(bool fix_e:{false,true}) {
    Request tp{1000,standard_pressure,{0,1,0,0},fix_e?std::vector<std::string>{"H","H+"}:std::vector<std::string>{"H","e-"},true};
    tp.fixed_species={{fix_e?"e-":"H+",.25}};
@@ -170,13 +179,25 @@ int main(){try{
   reject([&]{(void)solve_hp(invalid_fixed,fixed_data);},"HP duplicate fixed");
   invalid_fixed=f;invalid_fixed.fixed_species={{"Ar",-1}};
   reject([&]{(void)solve_hp(invalid_fixed,fixed_data);},"HP negative fixed");
-  invalid_fixed=f;invalid_fixed.fixed_species={{"Ar",1},{"H2",1}};
-  reject([&]{(void)solve_hp(invalid_fixed,fixed_data);},"HP fixed consumes all elements");
+  auto full=f;full.fixed_species={{"Ar",1},{"H2",1}};
+  for(bool empty:{false,true}) {
+   if(empty)full.candidates.clear();
+   const auto state=solve_hp(full,fixed_data);
+   near(state.tp_result.temperature_K,900,1e-4,"fully fixed HP temperature");
+   ck(state.tp_result.amounts.size()==2 && std::abs(state.enthalpy_residual_J)<=1.00001e-8*state.energy_scale_J,
+      "fully fixed HP energy or composition");
+   for(const auto& a:state.tp_result.amounts)ck((a.name=="Ar" || a.name=="H2") && a.moles==1,"fully fixed HP amount");
+  }
+  invalid_fixed=f;invalid_fixed.candidates.clear();
+  reject([&]{solve_hp(invalid_fixed,fixed_data);},"HP accepted free atoms without candidates");
+  auto no_gas=fs;no_gas.element_moles[1]=0;no_gas.candidates.clear();no_gas.enthalpy_J=2*gas_constant*900;
+  reject([&]{solve_hp(no_gas,{solid});},"HP accepted fully fixed solid without gas");
   invalid_fixed=f;invalid_fixed.minimum_K=400;
   reject([&]{(void)solve_hp(invalid_fixed,fixed_data);},"HP fixed outside data interval");
   // Fixed data are mandatory even when the species is absent from candidates.
   auto short_fixed=fixed_data;short_fixed[2].intervals={Interval{800,1000,atom_range.coefficients}};
   reject([&]{(void)solve_hp(f,short_fixed);},"HP ignored fixed outside candidate data range");
+  reject([&]{solve_hp(full,short_fixed);},"fully fixed HP ignored missing data");
   f.search_bracket=false;
   for(int kind=0;kind<4;++kind) {
    reject([&]{(void)solve_hp_with_evaluator(f,fixed_data,[&](double t){

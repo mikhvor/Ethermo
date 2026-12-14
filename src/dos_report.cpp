@@ -790,9 +790,25 @@ void select_fixed_phases(DosPoint& point,const DosResult& resolved,const std::ve
     point.fixed_species=std::move(assignments);
 }
 
-ElementVector dos_remaining_elements(const ElementVector& input,const std::vector<std::pair<std::string,double>>& fixed_species,const std::vector<Species>& data) {
-        ElementVector remaining=input;
-        if(fixed_species.empty())return remaining;
+struct DosFixedInventory {
+    ElementVector total,free;
+    bool specified() const {
+        return std::none_of(free.begin(),free.end(),[](double n){return n!=0;}) &&
+               std::any_of(total.begin(),total.end(),[](double n){return n>0;});
+    }
+};
+bool fixed_charge_present(const DosJob& job) {
+    return std::any_of(job.fixed_species.begin(),job.fixed_species.end(),
+                       [](const DosFixed& f){return f.charge!=0;});
+}
+bool allow_entropy_condensate(const DosJob& job) {
+    return ordinary_dos_conditions(job) ||
+           (ordinary_dos_mode(job) && !job.fixed_species.empty() &&
+            std::none_of(job.fixed_species.begin(),job.fixed_species.end(),[](const DosFixed& f){return f.condensed;}));
+}
+DosFixedInventory dos_fixed_inventory(const ElementVector& input,const std::vector<std::pair<std::string,double>>& fixed_species,const std::vector<Species>& data) {
+        DosFixedInventory inventory{input,input};
+        if(fixed_species.empty())return inventory;
         ElementVector used{};
         for(const auto& fixed:fixed_species) {
             const auto& species=find_species(data,fixed.first);
@@ -806,12 +822,19 @@ ElementVector dos_remaining_elements(const ElementVector& input,const std::vecto
             }
         }
         for(size_t e=0;e<element_count;++e) {
-            const double b=remaining[e];
-            if(!std::isfinite(b)||b<0 || used[e]>b)throw std::runtime_error("FIX exceeds input element balance");
-            remaining[e]=b-used[e];
-            if(used[e]>0 && remaining[e]==b)throw std::runtime_error("FIX element remainder cannot be represented");
+            auto& b=inventory.total[e];
+            if(!std::isfinite(b)||b<0)throw std::runtime_error("FIX exceeds input element balance");
+            // Converting mass percentages and summing FIX use different
+            // rounding paths. At exhaustion use the same total for candidate
+            // selection and for the solver's subtraction. Never snap to zero
+            // for a missing element, a zero FIX, or a difference in charge.
+            if(b>0 && used[e]>0 && std::nextafter(std::nextafter(b,used[e]),used[e])==used[e])
+                b=used[e];
+            if(used[e]>b)throw std::runtime_error("FIX exceeds input element balance");
+            inventory.free[e]=b-used[e];
+            if(used[e]>0 && inventory.free[e]==b)throw std::runtime_error("FIX element remainder cannot be represented");
         }
-        return remaining;
+        return inventory;
 }
 // A fixed product needs its own thermodynamic data even when it uses up
 // an element. Other rows compete only for the remaining elements.
@@ -1512,7 +1535,7 @@ std::unique_ptr<SegmentAttempt> solve_astra_segments(const SegmentPointInput& in
             }
             return true;
         }
-        return c.free_available.empty() || !c.fixed_unavailable.empty();
+        return (c.free_available.empty() && !c.fully_fixed) || !c.fixed_unavailable.empty();
     };
     // Empty open intervals need no search. A lone representable temperature
     // still needs an exact probe, just like either of its two endpoints.
@@ -1669,9 +1692,11 @@ std::unique_ptr<SegmentAttempt> solve_table_point(AstraPointCatalog& catalog,con
         DosPoint& point,const CalculationBudget* budget) {
     const auto& atoms=input.element_moles;
     const auto& fixed=input.fixed_species;
-    const auto free_elements=dos_remaining_elements(atoms,fixed,data);
+    const auto inventory=dos_fixed_inventory(atoms,fixed,data);
+    const auto& free_elements=inventory.free;
     auto requested=catalog.candidates_for(opts.candidates,free_elements);
-    if(!requested.empty())remove_table_fixed(requested,fixed);
+    if(inventory.specified())requested.clear();
+    else if(!requested.empty())remove_table_fixed(requested,fixed);
     if(input.ionized && !requested.empty() && std::find(requested.begin(),requested.end(),"e-")==requested.end())
         throw std::runtime_error(source+": добавьте e- в список продуктов или оставьте список пустым.");
     auto mandatory=requested;
@@ -1702,6 +1727,7 @@ std::unique_ptr<SegmentAttempt> solve_table_point(AstraPointCatalog& catalog,con
         catalog.select(t,requested.empty() ? requested : mandatory,true,direct,
                        checked.astra_intervals,checked.astra_overlays,checked.warnings,atoms);
         const auto at_solution=[&](const std::vector<Species>& table) {
+            if(inventory.specified())return std::vector<std::string>{};
             auto names=input.ionized ? automatic_ion_candidates(free_elements,t,t,table,{},budget,&table,fixed) :
                                        automatic_candidates(free_elements,t,t,false,table,budget);
             remove_table_fixed(names,fixed);
@@ -1934,7 +1960,7 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
         if(constrained_bas) {
             resolve_dos_species(job,*inverse_bas,result,&external_budget);
             for(const auto& atoms:inverse_bas_inventories(job)) {
-                try { free_inventories.push_back(dos_remaining_elements(atoms,result.fixed_species,*inverse_bas)); }
+                try { free_inventories.push_back(dos_fixed_inventory(atoms,result.fixed_species,*inverse_bas).free); }
                 catch(const std::runtime_error&) {
                     // Report an invalid FIX balance on that point alone below.
                 }
@@ -2238,7 +2264,7 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
         has_fixed_phases=true;
         removed.insert(removed.end(),group->second.begin(),group->second.end());
     }
-    const auto remaining_elements=[&](const ElementVector& input) {return dos_remaining_elements(input,result.fixed_species,resolution_data);};
+    const auto inventory_for=[&](const ElementVector& input) {return dos_fixed_inventory(input,result.fixed_species,resolution_data);};
     const auto apply_exclusions=[&](std::vector<std::string>& names) {
         names.erase(std::remove_if(names.begin(),names.end(),[&](const std::string& name){return std::find(removed.begin(),removed.end(),name)!=removed.end();}),names.end());
         if(names.empty() && has_fixed_phases)throw std::runtime_error("No free candidate species after FIX and DEL");
@@ -2275,7 +2301,11 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
     } else if(automatic && (job.hp||job.uv||job.ps||job.vs) && job.fuel_points.empty() && job.composition_points.empty()) {
         ElementVector selection_elements{};bool inventory_ok=true;
         // The loop below reports an invalid shared inventory for each point.
-        try {selection_elements=remaining_elements(job.elements);} catch(const std::runtime_error&) {inventory_ok=false;}
+        try {
+            const auto inventory=inventory_for(job.elements);
+            inventory_ok=!inventory.specified();
+            selection_elements=inventory.free;
+        } catch(const std::runtime_error&) {inventory_ok=false;}
         if(inventory_ok) {
             try {
                 result.options.candidates=ws_auto ? automatic_ws_gas_candidates(selection_elements,selection_min,selection_max,job.ionized,selection,result.excluded_species,selection_budget,data)
@@ -2358,8 +2388,11 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
             if(active_selection_budget)active_selection_budget->checkpoint();
             if(!prepared.error.empty())throw std::runtime_error(prepared.error);
             const double p=prepared.p,t=prepared.t,h=prepared.h,v=prepared.v,u=prepared.u,s=prepared.s;
-            const auto& point_elements=*prepared.elements;
-            const auto free_elements=remaining_elements(point_elements);
+            const auto inventory=inventory_for(*prepared.elements);
+            const auto& point_elements=inventory.total;
+            const auto& free_elements=inventory.free;
+            const bool specified=inventory.specified();
+            const bool ionized=job.ionized && (!specified || fixed_charge_present(job));
             if(has_fixed_phases) {
                 const bool inverse=job.hp || job.ps;
                 select_fixed_phases(point,result,data,inverse?selection_min:t,inverse?selection_max:t);
@@ -2429,7 +2462,27 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
             }
             if(shared_partial)throw PartialCoverageError(partial_reason);
             const bool select_per_point=automatic && !inverse_table && (!(job.hp||job.uv||job.ps||job.vs) || !job.fuel_points.empty() || !job.composition_points.empty());
-            if(select_per_point) {
+            if(specified) {
+                // The solver only sees the remaining electron, so validate
+                // manual entries before discarding species with bound atoms.
+                if(!automatic && !user_astra) {
+                    std::set<std::string> seen;
+                    for(const auto& name:result.options.candidates) {
+                        if(!seen.insert(name).second)throw std::runtime_error("Duplicate candidate: "+name);
+                        const auto& row=find_species(point_data,name);
+                        if(row.charge && !job.ionized)throw std::runtime_error("Charged candidate requires ionized model: "+name);
+                        if(row.charge && row.condensed)throw std::runtime_error("Charged condensed phases are unsupported: "+name);
+                    }
+                }
+                point.candidates.clear();
+                if(ionized && std::none_of(point_fixed.begin(),point_fixed.end(),[](const auto& f){return f.first=="e-";})) {
+                    if(std::find(removed.begin(),removed.end(),"e-")!=removed.end() ||
+                       (!automatic && std::find(opts.candidates.begin(),opts.candidates.end(),"e-")==opts.candidates.end()))
+                        throw std::runtime_error("Ionized model requires candidate e-");
+                    point.candidates.push_back("e-");
+                }
+                point.warnings.push_back("Все атомы распределены по FIX. Количества веществ с этими атомами заданы во входных данных.");
+            } else if(select_per_point) {
                 const double lo=(job.hp||job.uv||job.ps||job.vs)?selection_min:t, hi=(job.hp||job.uv||job.ps||job.vs)?selection_max:t;
                 const auto* complete_catalog=local_ions.empty() ? &point_data : ion_bas.get();
                 point.candidates=job.ionized ? automatic_ion_candidates(free_elements,lo,hi,point_selection,removed,active_selection_budget,complete_catalog,point_fixed)
@@ -2450,7 +2503,7 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
                 for(const auto& name:point.candidates)check_fit(name);
                 for(const auto& fixed:point_fixed)check_fit(fixed.first);
             }
-            if(direct_table_fix || !local_ions.empty() || (inverse_bas && constrained_bas))
+            if(!specified && (direct_table_fix || !local_ions.empty() || (inverse_bas && constrained_bas)))
                 remove_table_fixed(point.candidates,result.fixed_species);
             if(constrained_bas && (direct_bas_constraints || inverse_bas || !local_ions.empty())) {
                 const std::set<std::string> candidates(point.candidates.begin(),point.candidates.end());
@@ -2477,12 +2530,12 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
             }
             // A private inverse search validates charge carriers within each
             // fitted interval. Its candidates are not known before the search.
-            if(job.ionized && !inverse_table) {
+            if(ionized && !inverse_table) {
                 auto ion_candidates=point.candidates;
                 for(const auto& fixed:point_fixed)
                     if(find_species(point_data,fixed.first).charge!=0 && std::find(ion_candidates.begin(),ion_candidates.end(),fixed.first)==ion_candidates.end()) ion_candidates.push_back(fixed.first);
-                validate_ion_candidates(free_elements,(job.hp||job.uv||job.ps||job.vs)?opts.t_min:t,ion_candidates,point_data,automatic,removed,active_selection_budget);
-                if(job.hp||job.uv||job.ps||job.vs) validate_ion_candidates(free_elements,opts.t_max,ion_candidates,data,automatic,removed,active_selection_budget);
+                validate_ion_candidates(free_elements,(job.hp||job.uv||job.ps||job.vs)?opts.t_min:t,ion_candidates,point_data,automatic,removed,active_selection_budget,point_fixed);
+                if(job.hp||job.uv||job.ps||job.vs) validate_ion_candidates(free_elements,opts.t_max,ion_candidates,data,automatic,removed,active_selection_budget,point_fixed);
                 if(job.astra_overlay_database)
                     record_ion_overlay(point,point_data,t,result.fixed_species,active_selection_budget);
                 if(ion_bas)record_bas_sources(point,point_data,t,result,true,!local_ions.empty(),external_budget);
@@ -2516,15 +2569,15 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
                     point.shock_result=std::move(point.shock_velocity_result->state);
                 } else point.shock_result=solve_shock_ps(request,data);
             } else if(job.vs && !has_mx) {
-                VSRequest request{v,s*1000,opts.t_min,opts.t_max,point_elements,point.candidates,job.ionized};
+                VSRequest request{v,s*1000,opts.t_min,opts.t_max,point_elements,point.candidates,ionized};
                 request.fixed_species=result.fixed_species;
-                request.allow_condensed=ordinary_dos_conditions(job) || (inverse_bas && constrained_bas);
+                request.allow_condensed=allow_entropy_condensate(job) || (inverse_bas && constrained_bas);
                 request.budget=active_budget;
                 point.vs_result=solve_vs(request,data);
             } else if(job.ps && !has_mx) {
-                PSRequest request{p*1e6,s*1000,opts.t_min,opts.t_max,point_elements,point.candidates,job.ionized};
+                PSRequest request{p*1e6,s*1000,opts.t_min,opts.t_max,point_elements,point.candidates,ionized};
                 request.fixed_species=point_fixed;
-                request.allow_condensed=ordinary_dos_conditions(job) || (inverse_bas && constrained_bas) || !result.condensed_phases.empty();
+                request.allow_condensed=allow_entropy_condensate(job) || (inverse_bas && constrained_bas) || !result.condensed_phases.empty() || specified;
                 request.budget=pure_ps_budget ? pure_ps_budget.get() : active_budget;
                 try { point.ps_result=solve_ps(request,data); }
                 catch(const CalculationCancelled&) { throw; }
@@ -2539,12 +2592,12 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
                     point.ps_result=solve_pure_ps(request,data);
                 }
             } else if(job.uv && !has_mx) {
-                UVRequest request{v,u*1000,opts.t_min,opts.t_max,point_elements,point.candidates,job.ionized};
+                UVRequest request{v,u*1000,opts.t_min,opts.t_max,point_elements,point.candidates,ionized};
                 request.fixed_species=result.fixed_species;
                 request.budget=active_budget;
                 bool condensed_probe=false;
                 const auto evaluate_gas_volume=[&](double temperature) {
-                    Request trial{temperature,0,point_elements,point.candidates,job.ionized,v};
+                    Request trial{temperature,0,point_elements,point.candidates,ionized,v};
                     trial.fixed_species=result.fixed_species;
                     trial.budget=active_budget;
                     auto state=solve(trial,data);
@@ -2597,12 +2650,12 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
             } else {
             ParsedCommand request; request.hp=job.hp;
             request.tp={t,p*1e6,point_elements,point.candidates};
-            request.tp.ionized=job.ionized;
+            request.tp.ionized=ionized;
             request.tp.fixed_species=point_fixed;
             request.tp.budget=active_budget;
             if(job.tv) request.tp.volume_m3=v; // Job basis is exactly 1 kg.
             if(job.hp) request.hp_request={p*1e6,h*1000,opts.t_min,opts.t_max,point_elements,point.candidates,"user_direct",{}};
-            if(job.hp) {request.hp_request.ionized=job.ionized;request.hp_request.search_bracket=true;request.hp_request.fixed_species=point_fixed;request.hp_request.budget=active_budget;}
+            if(job.hp) {request.hp_request.ionized=ionized;request.hp_request.search_bracket=true;request.hp_request.fixed_species=point_fixed;request.hp_request.budget=active_budget;}
             CommandOutput output;
             if(has_mx) {
                 const bool inverse_mx=job.hp || job.ps || job.uv || job.vs;
@@ -2821,7 +2874,7 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
             uv_auto_indices.push_back(i);
         if(ws_auto && ws_coverage_failure && !calculation_cancelled && !point.error.empty() && prepared.error.empty() && prepared.elements) {
             const auto& point_elements=*prepared.elements;
-            const auto free_elements=remaining_elements(point_elements);
+            const auto free_elements=inventory_for(point_elements).free;
             try {
                 double lo=std::numeric_limits<double>::infinity(),hi=0;
                 for(const auto& species:selection) {
@@ -2932,16 +2985,19 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
                 special_budget->checkpoint();
                 const auto& input=prepared.at(i);
                 if(!input.input_error.empty())continue;
-                const auto free=dos_remaining_elements(input.element_moles,input.fixed_species,data);
+                const auto inventory=dos_fixed_inventory(input.element_moles,input.fixed_species,data);
+                const auto& free=inventory.free;
                 double lower=std::numeric_limits<double>::infinity(),upper=0;
-                if(inverse_bas) {
-                    // Keep all compatible BAS phases and fixed products,
-                    // even if a fixed product consumes the last of an atom.
+                if(inverse_bas || inventory.specified()) {
+                    // A fully specified mixture has no free atomic species
+                    // from which to infer the range. Intersect the actual
+                    // fixed rows and any electron with the required data.
                     lower=0;
                     upper=std::numeric_limits<double>::infinity();
                     for(const auto& species:data) {
                         special_budget->checkpoint();
-                        if(!bas_row_needed(species,free,result))continue;
+                        if((!input.ionized && species.charge!=0) || !bas_row_needed(species,free,result))continue;
+                        if(species.intervals.empty())throw std::runtime_error("V,U: нет интервалов для "+species.name);
                         lower=(std::max)(lower,species.intervals.front().minimum_K);
                         upper=(std::min)(upper,species.intervals.back().maximum_K);
                     }
@@ -3048,7 +3104,7 @@ std::vector<SegmentPointInput> prepare_dos_segment_inputs(const DosJob& job,cons
             if(group!=resolved.condensed_phases.end())input.fixed_condensates.insert(*group);
         }
         input.ionized_overlay=job.ionized && job.astra_overlay_database;
-        input.allow_condensed_entropy=(job.ps || job.vs) && (ordinary_dos_conditions(job) || (job.ps && !resolved.condensed_phases.empty()) ||
+        input.allow_condensed_entropy=(job.ps || job.vs) && (allow_entropy_condensate(job) || (job.ps && !resolved.condensed_phases.empty()) ||
             (job.inverse_bas_species && job.inverse_bas_species.get()==&data && supports_constrained_bas(job)));
         input.input_error=p.error;
         if(!job.hp && !job.uv && !job.ps && !job.vs) {
@@ -3057,7 +3113,15 @@ std::vector<SegmentPointInput> prepare_dos_segment_inputs(const DosJob& job,cons
         }
         if(p.elements) {
             input.element_moles=*p.elements;
-            try {(void)dos_remaining_elements(*p.elements,resolved.fixed_species,data);}
+            try {
+                const auto inventory=dos_fixed_inventory(*p.elements,resolved.fixed_species,data);
+                input.element_moles=inventory.total;
+                if(inventory.specified()) {
+                    input.ionized=job.ionized && fixed_charge_present(job);
+                    input.ionized_overlay=input.ionized && job.astra_overlay_database;
+                    if(job.ps)input.allow_condensed_entropy=true;
+                }
+            }
             catch(const std::exception& e){if(input.input_error.empty())input.input_error=e.what();}
         }
         // If a mixture failed before applying its axes, retain the original

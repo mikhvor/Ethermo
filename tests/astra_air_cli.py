@@ -863,6 +863,37 @@ def check_ion_bas_constraints(invoke, bas, data, rows):
                 assert solved["status"] == "ok" and set(solved["candidates"]) == free
                 assert {r["species"] for r in solved["thermodynamic_data"]["species"]} == sources.keys()
                 same_state(solved["result"]["tp_result"], point["result"])
+    # FIX consumes both moles of Xe. With Ar+ excluded, Xe+ is
+    # the only positive carrier even though only Ar atoms remain free.
+    def depleted_state(doc, free, key=None):
+        point, = doc["points"]
+        assert point["status"] == "ok" and set(point["candidates"]) == free, point
+        sources = point["thermodynamic_data"]["species"]
+        assert {r["species"]: r["source"] for r in sources} == {
+            "Ar": "ASTRA.BAS", "Xe+": "ASTRA.BAS", "e-": "NASA9_pinned"}
+        state = point["result"][key] if key else point["result"]
+        assert state["ionized"] and abs(state["charge_residual_mol"]) < 1e-9
+        amounts = {s["name"]: s["amount_mol"] for s in state["species"]}
+        assert len(state["species"]) == 3 and amounts.keys() == {"Ar", "Xe+", "e-"}
+        assert amounts["Xe+"] == doc["input"]["element_moles"]["Xe"] == 2
+        close(amounts["Ar"], doc["input"]["element_moles"]["Ar"])
+        close(amounts["e-"], 2)
+        return state
+
+    for electron, free in (("", {"Ar", "e-"}), (",e--2", {"Ar"})):
+        for coord, param, key in (("P=.1", "I", "tp_result"), ("V=1", "U", "tv_result")):
+            job = f"<Ion>{coord},T=1000,(26.2586%Xe),(73.7414%Ar),FIX=+1*Xe-2{electron},DEL=+1*Ar;"
+            state = depleted_state(invoke(job), free)
+            props = state["properties"]
+            energy = props["enthalpy_J"]
+            if param == "U":
+                energy -= state["pressure_Pa"] * props["ideal_gas_volume_m3"]
+            # Only the entropy search crosses the Xe+ fit boundary at 1500 K.
+            for axis, target, upper in ((param, energy, "1200"), ("S", props["entropy_J_per_K"], "1700")):
+                inverse = job.replace("T=1000", f"{axis}={target/1000:.17g}")
+                solved = invoke(inverse, "--t-min", "800", "--t-max", upper)
+                same_state(depleted_state(solved, free, key), state)
+
     # No free charge carrier remains to offset even a one-ULP imbalance.
     unbalanced = invoke(f"<Ion>V=1,T=1000,{mix},FIX=+1*Xe-.01,e--.010000000000000002,DEL=+1*Ar;")
     bad, = unbalanced["points"]

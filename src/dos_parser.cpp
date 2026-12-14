@@ -387,7 +387,7 @@ std::vector<std::string> automatic_candidates(const ElementVector& atoms, double
     return select_candidates(atoms,lo,hi,gas_only,data,false,budget);
 }
 
-void validate_ion_candidates(const ElementVector& atoms, double t, const std::vector<std::string>& names, const std::vector<Species>& data, bool require_atomic_ions, const std::vector<std::string>& explicitly_excluded,const CalculationBudget* budget) {
+void validate_ion_candidates(const ElementVector& atoms, double t, const std::vector<std::string>& names, const std::vector<Species>& data, bool require_atomic_ions, const std::vector<std::string>& explicitly_excluded,const CalculationBudget* budget,const std::vector<std::pair<std::string,double>>& fixed_species) {
     const auto checkpoint=[&](){if(budget)budget->checkpoint();};checkpoint();
     const std::vector<std::pair<std::string,std::string>> supported{{"C","C+"},{"H","H+"},{"O","O+"},{"N","N+"},{"Ar","Ar+"},{"Cl","Cl+"},{"Al","Al+"},{"Zr","Zr+"},{"Mg","Mg+"},{"Na","Na+"},{"K","K+"},{"He","He+"},{"Ne","Ne+"},{"F","F+"},{"S","S+"},{"Kr","Kr+"},{"Xe","Xe+"}};
     auto validate=[&](const std::string& name,int charge,std::optional<size_t> element) {
@@ -430,7 +430,16 @@ void validate_ion_candidates(const ElementVector& atoms, double t, const std::ve
         bool positive=false;
         for(const auto& row:data) {
             checkpoint();
-            if(!row.charge || row.name=="e-" || !dos_species_compatible(row.atoms,atoms))continue;
+            if(!row.charge || row.name=="e-")continue;
+            // A bound cation still carries charge after FIX has consumed
+            // its last atom. It is not a candidate for the free inventory.
+            const auto fixed=std::find_if(fixed_species.begin(),fixed_species.end(),
+                                         [&](const auto& item){return item.first==row.name;});
+            if(fixed!=fixed_species.end()) {
+                if(fixed->second>0 && row.charge>0 && !row.condensed && thermo_interval_at(row,t))positive=true;
+                continue;
+            }
+            if(!dos_species_compatible(row.atoms,atoms))continue;
             const bool found=std::find(names.begin(),names.end(),row.name)!=names.end();
             if(require_atomic_ions && !found &&
                std::find(explicitly_excluded.begin(),explicitly_excluded.end(),row.name)==explicitly_excluded.end())
@@ -491,8 +500,8 @@ void validate_automatic_neutral_coverage(const ElementVector& atoms,const std::v
 std::vector<std::string> automatic_ion_candidates(const ElementVector& atoms, double lo, double hi, const std::vector<Species>& data, const std::vector<std::string>& explicitly_excluded,const CalculationBudget* budget,const std::vector<Species>* complete_catalog,const std::vector<std::pair<std::string,double>>& fixed_species) {
     auto names=select_candidates(atoms,lo,hi,false,data,true,budget);
     validate_automatic_neutral_coverage(atoms,names,complete_catalog?*complete_catalog:data,explicitly_excluded,fixed_species,budget);
-    validate_ion_candidates(atoms,lo,names,data,true,explicitly_excluded,budget);
-    if(hi!=lo) validate_ion_candidates(atoms,hi,names,data,true,explicitly_excluded,budget);
+    validate_ion_candidates(atoms,lo,names,data,true,explicitly_excluded,budget,fixed_species);
+    if(hi!=lo) validate_ion_candidates(atoms,hi,names,data,true,explicitly_excluded,budget,fixed_species);
     return names;
 }
 std::vector<std::string> automatic_ws_gas_candidates(const ElementVector& atoms,double lo,double hi,bool ionized,const std::vector<Species>& data,const std::vector<std::string>& excluded,const CalculationBudget* budget,const std::vector<Species>& complete_catalog) {

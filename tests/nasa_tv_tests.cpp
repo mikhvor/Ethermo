@@ -187,7 +187,11 @@ int main(){try{
         auto invalid=req;invalid.fixed_species={{"Ar",-1}};reject([&]{(void)solve(invalid,fixture);},"TV accepted negative FIX");
         invalid=req;invalid.fixed_species={{"Ar",2}};reject([&]{(void)solve(invalid,fixture);},"TV accepted excessive FIX");
         invalid=req;invalid.fixed_species={{"Ar",1},{"Ar",1}};reject([&]{(void)solve(invalid,fixture);},"TV accepted duplicate FIX");
-        invalid=req;invalid.fixed_species={{"H2",1},{"Ar",1}};reject([&]{(void)solve(invalid,fixture);},"TV accepted no free inventory");
+        invalid=req;invalid.fixed_species={{"H2",1},{"Ar",1}};
+        const auto bound=solve(invalid,fixture);
+        check(bound.amounts.size()==2 && amount(bound,"H2")==1 && amount(bound,"Ar")==1,"TV fully specified gases");
+        near(bound.pressure_Pa,2*standard_pressure,1e-10,"TV all FIX pressure");
+        near(bound.properties.ideal_gas_volume_m3,*req.volume_m3,1e-10,"TV all FIX volume");
         auto graphite=find_species(data,"C(gr)");auto solid_data=fixture;solid_data.push_back(graphite);
         invalid=req;invalid.element_moles[*element_index("C")]=1;invalid.fixed_species={{"C(gr)",1}};
         reject([&]{(void)solve(invalid,solid_data);},"TV accepted fixed solid with unknown volume");

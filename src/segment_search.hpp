@@ -70,6 +70,7 @@ struct SegmentCoverage {
     bool unverified{true};
     std::string reason;
     bool missing_ion_coverage{};
+    bool fully_fixed{}; // All atoms are bound. A free gas candidate is optional.
 };
 struct TemperatureSegment {
     double lower_K{}, upper_K{}; // Both endpoints are open.

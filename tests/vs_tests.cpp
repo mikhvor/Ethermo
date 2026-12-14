@@ -34,6 +34,14 @@ void run() {
     analytic.entropy_J_per_K=gas_constant*(2.5*std::log(1200.0)-std::log(2.0));
     auto answer=solve_vs(analytic,ideal);require(std::abs(answer.tv_result.temperature_K-1200)<.001,"analytic ideal-gas entropy");
     analytic.maximum_K=1800;
+    auto full=analytic;full.candidates.clear();full.fixed_species={{"H",1}};
+    const auto fixed_gas=solve_vs(full,ideal);
+    require(std::abs(fixed_gas.tv_result.temperature_K-1200)<.001 &&
+            std::abs(fixed_gas.tv_result.pressure_Pa-200000)<.001,"fully fixed V,S gas state");
+    auto partial=full;partial.fixed_species.front().second=std::nextafter(1.,0.);
+    reject_with([&]{solve_vs(partial,ideal);},"requires candidates");
+    auto short_data=ideal;short_data.front().intervals.front().minimum_K=700;
+    reject_with([&]{solve_vs(full,short_data);},"bracket crosses missing data");
     std::vector<double> probes;
     const auto evaluate=[&](double t){probes.push_back(t);return solve(Request{t,0,analytic.element_moles,analytic.candidates,false,analytic.volume_m3},ideal);};
     const auto intercepted=solve_vs_with_evaluator(analytic,ideal,evaluate,200);
@@ -67,6 +75,8 @@ void run() {
     auto ion_result=solve(ion_tp,ideal);analytic.candidates=ion_tp.candidates;analytic.ionized=true;analytic.entropy_J_per_K=ion_result.properties.entropy_J_per_K;
     answer=solve_vs(analytic,ideal);require(std::abs(answer.tv_result.temperature_K-1200)<.01,"ionized V,S temperature");
     auto solid=h;solid.name="H(s)";solid.condensed=true;solid.intervals[0].coefficients[7]=-1000;
+    full.fixed_species.front().first=solid.name;
+    reject_with([&]{solve_vs(full,{solid});},"Volume FIX requires gas species");
     auto inert=h;inert.name="N";inert.atoms={0,0,0,1};ideal={h,solid,inert};
     analytic.candidates={"H","H(s)","N"};analytic.ionized=false;analytic.element_moles[3]=1;
     Request condensed_tp{analytic.minimum_K,0,analytic.element_moles,analytic.candidates,false,analytic.volume_m3};

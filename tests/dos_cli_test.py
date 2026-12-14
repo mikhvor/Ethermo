@@ -2162,9 +2162,8 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         roots = [s for s in point["segments"] if s["status"] == "root"]
         assert any(abs(s["result"]["state"]["temperature_K"]-5000) < .05 for s in roots)
         assert all("entropy_residual_J_per_K" in s["result"] for s in roots)
-        # A condensed probe in an ordinary search now contributes to S.
-        # Fixing O2 at its 5000 K value retains the same target, but FIX
-        # still needs a gas-only subinterval and skipped-probe diagnostics.
+        # A fixed gas does not suppress the entropy of an independent
+        # condensate. Its own amount must still agree with the 5000 K input.
         full_job = f"<Noion>{prefix},S={segment_entropy:.17g},[Zr]=.1,[O]=2"
         full = parsed(job(full_job+";", "--t-min", "2500", "--t-max", "6000"), 3)
         assert full["status"] == "partial" and full["segment_analysis"]["unverified"] is True
@@ -2179,10 +2178,13 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         assert recovered["status"] == "partial" and recovered["segment_analysis"]["unverified"] is True
         recovered_roots = [s for p in recovered["segment_analysis"]["points"] for s in p["segments"] if s["status"] == "root"]
         matching = [s for s in recovered_roots if abs(s["result"]["state"]["temperature_K"]-5000) < .05]
-        assert matching and any("Skipped" in w for s in matching for w in s["result"]["warnings"]), recovered
+        assert matching and any("pure condensed phases" in w for s in matching for w in s["result"]["warnings"])
+        for root in matching:
+            fixed = [row for row in root["result"]["state"]["amounts"] if row["name"] == "O2"]
+            assert len(fixed) == 1 and fixed[0]["moles"] == fixed_o2
         text_result = job(fixed_job, "--t-min", "2500", "--t-max", "6000", "--dos-output")
         text_report = text_result.stdout.decode("utf-8")
-        assert text_result.returncode == 3 and all(token in text_report for token in ("Skipped", "original bracket", "used bracket")), text_report
+        assert text_result.returncode == 3 and "pure condensed phases" in text_report
         bad = parsed(job(f"<Noion>{prefix},S=1000,[Zr]=.1,[O]=2;", "--t-min", "2500", "--t-max", "6000"), 3)
         assert bad["status"] == "failed" and bad["segment_analysis"]["roots"] == 0
 
@@ -2772,6 +2774,67 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert all(p["status"]=="ok" and p["value"]==300+i for i,p in enumerate(max_series["points"]))
     too_many=job("<Noion<Step>P=.1,T=300,1,2300,(N1%N2),N1=100;","--candidates","N2")
     assert too_many.returncode==2 and not too_many.stdout
+
+    # A fully fixed composition has no reactive atoms. Only the charge
+    # balance can require an additional species.
+    ar_moles=1000/39.948
+    all_ar=f"(100%Ar),FIX=+1*Ar-{ar_moles:.17g}"
+    for mode,suffix in (("P=.1", "I"), ("V=1", "U")):
+        for explicit in (False,True):
+            mixture=all_ar+(f",e--{ar_moles:.17g}" if explicit else "")
+            state=parsed(job(f"<Ion>{mode},T=2700,{mixture};"),0)["points"][0]
+            assert state["candidates"]==([] if explicit else ["e-"])
+            result=state["result"]
+            assert {a["name"]:a["amount_mol"] for a in result["species"]}=={"Ar+":ar_moles,"e-":ar_moles}
+            assert result["charge_residual_mol"]==0 and result["iterations"]==0
+            properties=result["properties"]
+            pv=properties["ideal_gas_volume_m3"]*result["pressure_Pa"]
+            energy=properties["enthalpy_J"]-(pv if suffix=="U" else 0)
+            for key,quantity in ((suffix,energy),("S",properties["entropy_J_per_K"])):
+                back=parsed(job(f"<Ion>{mode},{key}={quantity/1000:.17g},{mixture};",
+                                "--t-min","2600","--t-max","2800"),0)["points"][0]["result"]
+                recovered_state=back["tp_result" if mode=="P=.1" else "tv_result"]
+                assert abs(recovered_state["temperature_K"]-2700)<.001
+                assert recovered_state["species"]==result["species"]
+    unbalanced=parsed(job(f"<Ion>P=.1,T=2700,{all_ar},e--25;"),3)
+    assert "charge" in unbalanced["points"][0]["error"]
+    no_electrons=parsed(job(f"<Ion>P=.1,T=2700,{all_ar},DEL=e-;"),3)
+    assert "requires candidate e-" in no_electrons["points"][0]["error"]
+    pure_ne="(100%Ne),FIX=Ne-49.55475056616302"
+    for mode,mixture,names,reason in (
+            ("Noion",pure_ne,"Ar+,He","Charged candidate"),
+            ("Noion",pure_ne,"Ne,Ne","Duplicate candidate"),
+            ("Ion",all_ar,"e-,e-","Duplicate candidate")):
+        invalid=parsed(job(f"<{mode}>P=.1,T=2700,{mixture};","--candidates",names),3)
+        assert reason in invalid["points"][0]["error"]
+    ne_state=parsed(job(f"<Noion>V=1,T=650,{pure_ne};"),0)["points"][0]
+    assert ne_state["candidates"]==[] and len(ne_state["result"]["species"])==1
+    internal=(ne_state["result"]["properties"]["enthalpy_J"]-ne_state["result"]["pressure_Pa"])/1000
+    low=parsed(job(f"<Noion>V=1,U={internal:.17g},{pure_ne};"),3)
+    roots=[s["result"]["state"] for s in low["segment_analysis"]["points"][0]["segments"] if s["status"]=="root"]
+    assert len(roots)==1 and abs(roots[0]["temperature_K"]-650)<.001
+    states=[]
+    for sequence in ["H-1.4,H2-.2,H2O-.1","H2O-.1,H2-.2,H-1.4"]:
+        fixed_h=parsed(job(f"<Noion>P=.1,T=1000,(1.801528%H2O),(98.198472%He),FIX={sequence};"),0)["points"][0]
+        assert not any('H' in name and name!='He' for name in fixed_h["candidates"])
+        states.append({row["name"]:row["amount_mol"] for row in fixed_h["result"]["species"]})
+    assert states[0]==states[1]
+    for mixture,gas,n in (("(3.9948%Ar),(96.0052%He),FIX=Ar-1","Ar",1),
+                          ("(14.12579%Ne),(85.87421%He),FIX=Ne-7","Ne",7)):
+        point=parsed(job(f"<Noion>P=.1,T=1000,{mixture};"),0)["points"][0]
+        assert point["candidates"]==["He"]
+        assert [x["amount_mol"] for x in point["result"]["species"] if x["name"]==gas]==[n]
+    excessive=parsed(job("<Noion>P=.1,T=1000,(3.9948%Ar),(96.0052%He),FIX=Ar-1.000000000000001;"),3)
+    assert "FIX exceeds" in excessive["points"][0]["error"]
+    for axis in ("P=.1","V=1"):
+        mixture="(20.1797%Ne),(79.8203%Mg),FIX=Ne-10"
+        result=parsed(job(f"<Noion>{axis},T=1000,{mixture};"),0)["points"][0]["result"]
+        entropy=result["properties"]["entropy_J_per_K"]/1000
+        report=parsed(job(f"<Noion>{axis},S={entropy:.17g},{mixture};","--t-min","950","--t-max","1050"),0)
+        solved=report["points"][0]["result"]["tp_result" if axis=="P=.1" else "tv_result"]
+        assert abs(solved["temperature_K"]-1000)<.001
+        assert any(row["phase"]=="condensed" and row["amount_mol"]>0 for row in solved["species"])
+        assert any(row["name"]=="Ne" and row["amount_mol"]==10 for row in solved["species"])
 
     # Charged FIX resolves exactly, including carriers outside manual candidates.
     charged = parsed(job("<Ion>P=.1,.2,T=4000,[O]=2,FIX=+1*O-.001,e--.001;", "--candidates", "O2,O,O2+,O-"), 0)

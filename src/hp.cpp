@@ -35,12 +35,14 @@ ElementVector check_ranges(const HPRequest& r,const std::vector<Species>& data) 
     ElementVector remaining=r.element_moles,used{};
     if(!r.fixed_species.empty()) {
         std::set<std::string> fixed_names;
+        bool fixed_gas=false;
         for(const auto& item:r.fixed_species) {
             checkpoint(r.budget);
             if(!fixed_names.insert(item.first).second)throw std::runtime_error("Duplicate HP fixed species: "+item.first);
             if(!std::isfinite(item.second)||item.second<0 || (item.second>0 && item.second<std::numeric_limits<double>::min()))
                 throw std::runtime_error("Invalid HP fixed amount: "+item.first);
             const auto& s=find_species_with_budget(data,item.first,r.budget);
+            fixed_gas|=!s.condensed && item.second>0;
             if(s.charge && !r.ionized)throw std::runtime_error("Charged HP FIX requires ionized model: "+item.first);
             if(s.charge && s.condensed)throw std::runtime_error("Charged condensed HP FIX is unsupported: "+item.first);
             bool has_atoms=false;
@@ -66,7 +68,8 @@ ElementVector check_ranges(const HPRequest& r,const std::vector<Species>& data) 
             if(remaining[i]>0 && remaining[i]<1e-12)throw std::runtime_error("Invalid HP residual element balance");
             any_remaining|=remaining[i]>0;
         }
-        if(!any_remaining)throw std::runtime_error("HP fixed species consume the entire element balance");
+        if(!any_remaining && !fixed_gas)throw std::runtime_error("Fully fixed HP requires a positive gas amount");
+        if(any_remaining && r.candidates.empty())throw std::runtime_error("HP requires candidates for remaining elements");
     }
     bool positive=false,negative=false,electron=false;std::set<std::string> seen;
     std::vector<std::string> names=r.candidates;
@@ -150,7 +153,7 @@ HPResult solve_hp_with_evaluator(const HPRequest& r,const std::vector<Species>& 
     if(!std::isfinite(r.pressure_Pa)||r.pressure_Pa<=0 || !std::isfinite(r.enthalpy_J) || !std::isfinite(r.minimum_K) || !std::isfinite(r.maximum_K) || r.minimum_K<=0 || r.maximum_K<=r.minimum_K) throw std::runtime_error("Invalid HP pressure, enthalpy or temperature bracket");
     if(r.enthalpy_provenance!="user_direct" && r.enthalpy_provenance!="user_table_unverified") throw std::runtime_error("Invalid HP enthalpy provenance");
     for(const auto& w:r.warnings) if(w.empty()) throw std::runtime_error("Empty HP warning");
-    if(r.candidates.empty()) throw std::runtime_error("HP requires candidate species");
+    if(r.candidates.empty() && r.fixed_species.empty()) throw std::runtime_error("HP requires candidate species");
     const auto remaining=check_ranges(r,data);
     double lo=r.minimum_K, hi=r.maximum_K;
     auto calc=[&](double t) {

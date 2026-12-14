@@ -201,7 +201,8 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
             };
             for(std::size_t j=0;j<point.segments.size();++j) {
                 check(budget);auto& attempt=output.points[i].segments[j];const auto& segment=point.segments[j];
-                if(!segment.has_search_interval || !segment.coverage.fixed_unavailable.empty() || segment.coverage.free_available.empty() ||
+                if(!segment.has_search_interval || !segment.coverage.fixed_unavailable.empty() ||
+                   (segment.coverage.free_available.empty() && !segment.coverage.fully_fixed) ||
                    segment.coverage.reason!="No calculation performed; roots and stability are unverified") {
                     const std::string& reason=segment.coverage.reason;
                     add_string(bytes,reason,limits.max_estimated_output_bytes);attempt.reason=reason;continue;
@@ -364,7 +365,8 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
             }
             for(std::size_t j=0;j<point.boundaries.size();++j) {
                 check(budget);auto& attempt=output.points[i].boundaries[j];const auto& boundary=point.boundaries[j];const auto& coverage=boundary.coverage;
-                if(!coverage.fixed_unavailable.empty() || coverage.free_available.empty() || coverage.reason!="No calculation performed; roots and stability are unverified") {
+                if(!coverage.fixed_unavailable.empty() || (coverage.free_available.empty() && !coverage.fully_fixed) ||
+                   coverage.reason!="No calculation performed; roots and stability are unverified") {
                     add_string(bytes,coverage.reason,limits.max_estimated_output_bytes);attempt.reason=coverage.reason;continue;
                 }
                 if(output.roots>=limits.max_results)throw ResultLimit{};

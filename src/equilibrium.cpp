@@ -1120,6 +1120,84 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
     return solve_equilibrium(full_req,data,max_iterations,Retry::none);
 }
 
+using FixedAmounts=std::vector<std::pair<const Species*,double>>;
+
+static double mixture_pressure(const Request& req,double total_gas) {
+    double solved_pressure=req.pressure_Pa;
+    if(req.volume_m3) {
+        solved_pressure=std::exp(std::log(total_gas)+std::log(gas_constant)+std::log(req.temperature_K)-std::log(*req.volume_m3));
+        if(!std::isfinite(solved_pressure)||solved_pressure<=0)throw std::runtime_error("TV pressure outside numerical range");
+    }
+    return solved_pressure;
+}
+
+static void verify_elements(const Request& req,const std::vector<Species>& data,Result& result) {
+    for (size_t e = 0; e < element_count; ++e) {
+        checkpoint(req.budget);
+        double total = 0;
+        for (const auto& amount : result.amounts) {
+            checkpoint(req.budget);
+            if (!std::isfinite(amount.moles) || amount.moles < 0) throw std::runtime_error("Invalid equilibrium amount");
+            total += amount.moles*find_species_with_budget(data, amount.name,req.budget).atoms[e];
+        }
+        result.element_residuals_mol[e] = total - req.element_moles[e];
+        const double tol = req.element_moles[e] > 0 ? req.element_moles[e]*1e-9 : 1e-15;
+        if (std::abs(result.element_residuals_mol[e]) > tol) throw std::runtime_error("Element balance failed verification");
+    }
+}
+
+static void finish_mixture(const Request& req,const FixedAmounts& fixed,double total_gas,
+                           double log_pressure,Result& result) {
+    for(const auto& item:fixed) {
+        const double n=item.second;
+        if(n==0)continue;
+        const auto p=nasa_properties(*item.first,req.temperature_K);
+        result.properties.enthalpy_J+=n*p.h_J_mol;
+        result.properties.entropy_J_per_K+=n*(p.s_J_mol_K-(item.first->condensed?0.0:gas_constant*(std::log(n)-std::log(total_gas)+log_pressure)));
+        result.properties.frozen_heat_capacity_J_per_K+=n*p.cp_J_mol_K;
+    }
+    result.properties.gibbs_energy_J = result.properties.enthalpy_J - req.temperature_K*result.properties.entropy_J_per_K;
+    result.properties.ideal_gas_volume_m3 = req.volume_m3
+        ? std::exp(std::log(total_gas)+std::log(gas_constant)+std::log(req.temperature_K)-std::log(result.pressure_Pa))
+        : (total_gas/req.pressure_Pa)*gas_constant*req.temperature_K;
+    const auto& p = result.properties;
+    if (!std::isfinite(p.enthalpy_J) || !std::isfinite(p.entropy_J_per_K) ||
+        !std::isfinite(p.gibbs_energy_J) || !std::isfinite(p.frozen_heat_capacity_J_per_K) ||
+        !std::isfinite(p.ideal_gas_volume_m3) || p.ideal_gas_volume_m3 <= 0)
+        throw std::runtime_error("Non-finite or invalid mixture properties");
+    if(req.volume_m3 && std::abs(result.properties.ideal_gas_volume_m3-*req.volume_m3)>1e-9*(*req.volume_m3))
+        throw std::runtime_error("TV volume balance failed verification");
+    checkpoint(req.budget);
+}
+
+// When every atom is bound by FIX, the only possible remaining gas
+// species is an electron. Its amount follows from charge neutrality.
+static Result specified_mixture(const Request& req,const std::vector<Species>& data,
+                                FixedAmounts& fixed,double gas,double net_charge,
+                                const std::vector<const Species*>& free_gases) {
+    if(!(gas>0))throw std::runtime_error("Fully specified FIX requires a positive gas amount");
+    if(net_charge<0 || (net_charge>0 && free_gases.empty()))
+        throw std::runtime_error("Fully specified FIX does not balance charge");
+    if(!free_gases.empty()) {
+        if(free_gases.size()!=1 || free_gases.front()->name!="e-")
+            throw std::runtime_error("Unexpected free species in fully specified FIX");
+        const double total=gas+net_charge;
+        if(!std::isfinite(total) || (net_charge>0 && (total==gas || total==net_charge)))
+            throw std::runtime_error("Total gas amount cannot be represented");
+        gas=total;
+        fixed.emplace_back(free_gases.front(),net_charge);
+    }
+    const double pressure=mixture_pressure(req,gas);
+    Result result{req.temperature_K,pressure,{}, {},0.,0,{}};
+    result.input_element_moles=req.element_moles;
+    result.ionized=req.ionized;
+    for(const auto& item:fixed)
+        result.amounts.push_back({item.first->name,item.first->condensed,item.second,item.first->charge});
+    verify_elements(req,data,result);
+    finish_mixture(req,fixed,gas,std::log(pressure)-std::log(standard_pressure),result);
+    return result;
+}
+
 static Result solve_equilibrium(const Request& full_req,const std::vector<Species>& data,
                                 unsigned max_iterations,Retry retry) {
     checkpoint(full_req.budget);
@@ -1131,8 +1209,8 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
             throw std::runtime_error("TV requires finite positive volume and zero input pressure");
     } else if(!std::isfinite(req.pressure_Pa) || req.pressure_Pa<=0)
         throw std::runtime_error("Pressure must be finite and positive");
-    if (req.candidates.empty()) throw std::runtime_error("Provide at least one candidate species");
-    std::vector<std::pair<const Species*,double>> fixed;
+    if (req.candidates.empty() && req.fixed_species.empty()) throw std::runtime_error("Provide at least one candidate species");
+    FixedAmounts fixed;
     double fixed_gas_moles=0,fixed_positive_charge=0,fixed_negative_charge=0;
     bool fixed_electron=false;
     if(!req.fixed_species.empty()) {
@@ -1206,7 +1284,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
         if (b > 0) model.active_elements.push_back(static_cast<int>(e));
         model.scale = std::max(model.scale, b);
     }
-    if (model.active_elements.empty()) throw std::runtime_error("Element balance is empty");
+    if (model.active_elements.empty() && fixed.empty()) throw std::runtime_error("Element balance is empty");
     std::set<std::string> seen;
     for (const auto& name : req.candidates) {
         checkpoint(req.budget);
@@ -1227,6 +1305,11 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
         const double g = nasa_properties(s, req.temperature_K).g_rt;
         if (s.condensed) { model.solids.push_back(&s); model.solid_g.push_back(g); }
         else { model.gases.push_back(&s); model.gas_g.push_back(g); }
+    }
+    if(model.active_elements.empty()) {
+        if(req.ionized && (!(fixed_positive_charge>0) || (!fixed_electron && model.gases.empty())))
+            throw std::runtime_error("Ionized model requires electron and both signs of charge");
+        return specified_mixture(full_req,data,fixed,fixed_gas_moles,fixed_net_charge,model.gases);
     }
     std::vector<const Species*> zero_ions;
     if(req.ionized) {
@@ -1757,11 +1840,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     if(!std::isfinite(total_gas) || total_gas<=0 ||
        (fixed_gas_moles>0 && (total_gas==fixed_gas_moles || total_gas==state.gas_moles)))
         throw std::runtime_error("Total gas amount cannot be represented");
-    double solved_pressure=req.pressure_Pa;
-    if(req.volume_m3) {
-        solved_pressure=std::exp(std::log(total_gas)+std::log(gas_constant)+std::log(req.temperature_K)-std::log(*req.volume_m3));
-        if(!std::isfinite(solved_pressure)||solved_pressure<=0)throw std::runtime_error("TV pressure outside numerical range");
-    }
+    const double solved_pressure=mixture_pressure(req,total_gas);
     Result result{req.temperature_K, solved_pressure, {}, {}, 0.0, iterations, {}};
     result.input_element_moles = full_req.element_moles;
     result.ionized=full_req.ionized;
@@ -1803,18 +1882,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
         if(std::abs(result.charge_residual_mol)>1e-9*std::max(positive,negative))throw std::runtime_error("Charge balance failed verification");
         if(req.ionized)result.max_kkt_residual=std::max(result.max_kkt_residual,std::abs(state.residual[phase_start-1]));
     }
-    for (size_t e = 0; e < element_count; ++e) {
-        checkpoint(req.budget);
-        double total = 0;
-        for (const auto& amount : result.amounts) {
-            checkpoint(req.budget);
-            if (!std::isfinite(amount.moles) || amount.moles < 0) throw std::runtime_error("Invalid equilibrium amount");
-            total += amount.moles*find_species_with_budget(data, amount.name,req.budget).atoms[e];
-        }
-        result.element_residuals_mol[e] = total - full_req.element_moles[e];
-        const double tol = full_req.element_moles[e] > 0 ? full_req.element_moles[e]*1e-9 : 1e-15;
-        if (std::abs(result.element_residuals_mol[e]) > tol) throw std::runtime_error("Element balance failed verification");
-    }
+    verify_elements(full_req,data,result);
     // Independent relative checks expose small missing elemental contributions
     // even when a dominant species makes each absolute residual look tiny.
     // Fixed amounts were already subtracted from model.req.element_moles;
@@ -1851,26 +1919,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
         result.properties.entropy_J_per_K += n*p.s_J_mol_K;
         result.properties.frozen_heat_capacity_J_per_K += n*p.cp_J_mol_K;
     }
-    for(const auto& item:fixed) {
-        const double n=item.second;
-        if(n==0)continue;
-        const auto p=nasa_properties(*item.first,req.temperature_K);
-        result.properties.enthalpy_J+=n*p.h_J_mol;
-        result.properties.entropy_J_per_K+=n*(p.s_J_mol_K-(item.first->condensed?0.0:gas_constant*(std::log(n)-std::log(total_gas)+log_pressure)));
-        result.properties.frozen_heat_capacity_J_per_K+=n*p.cp_J_mol_K;
-    }
-    result.properties.gibbs_energy_J = result.properties.enthalpy_J - req.temperature_K*result.properties.entropy_J_per_K;
-    result.properties.ideal_gas_volume_m3 = req.volume_m3
-        ? std::exp(std::log(total_gas)+std::log(gas_constant)+std::log(req.temperature_K)-std::log(result.pressure_Pa))
-        : (total_gas/req.pressure_Pa)*gas_constant*req.temperature_K;
-    const auto& p = result.properties;
-    if (!std::isfinite(p.enthalpy_J) || !std::isfinite(p.entropy_J_per_K) ||
-        !std::isfinite(p.gibbs_energy_J) || !std::isfinite(p.frozen_heat_capacity_J_per_K) ||
-        !std::isfinite(p.ideal_gas_volume_m3) || p.ideal_gas_volume_m3 <= 0)
-        throw std::runtime_error("Non-finite or invalid mixture properties");
-    if(req.volume_m3 && std::abs(result.properties.ideal_gas_volume_m3-*req.volume_m3)>1e-9*(*req.volume_m3))
-        throw std::runtime_error("TV volume balance failed verification");
-    checkpoint(req.budget);
+    finish_mixture(req,fixed,total_gas,log_pressure,result);
     return result;
 }
 
