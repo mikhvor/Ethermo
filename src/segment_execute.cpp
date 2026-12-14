@@ -90,7 +90,7 @@ void verify_hp_probe(const Result& v,const SegmentPointInput& in,double t,const 
     check(budget);
 }
 bool accepts_condensate(const SegmentPointInput& input) {
-    return input.allow_condensed_entropy && input.fixed_species.empty();
+    return input.allow_condensed_entropy && (input.mode==SegmentMode::ps || input.fixed_species.empty());
 }
 // A scan point and an exact boundary must use the same entropy and phase
 // checks as the interior search. No interpolation across a missing fit.

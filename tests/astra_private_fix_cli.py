@@ -1,0 +1,224 @@
+"""Verify DOS FIX amounts against explicit synthetic Ar/He and C/Ar tables."""
+import json
+import math
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+
+EXE = Path(sys.argv[1]).resolve()
+R = 8.31446261815324
+AR, HE, C = 500 / 39.948, 500 / 4.002602, 500 / 12.0107
+# Expected moles per kg, f1, H0 in cal/mol. Each row has f2=5 and f3..f7=0.
+DIMER = {"Ar": (AR - 2, 50, 0), "Ar2": (1, 100, 0), "He": (HE, 45, 0)}
+SOLID = {"C": (C - 1, 40, 1000), "C(c)": (1, 52, 1000), "Ar": (AR, 50, 0)}
+
+
+def source(directive, end, conditions, mixture, rows):
+    table = "".join(f"{'K*C' if name == 'C(c)' else name},300,6000,{f1},5,0,0,0,0,0,{hf};\n"
+                    for name, (_, f1, hf) in rows.items())
+    return f"<Noion<InSI<PrSI<PrM<PrFull<{directive}>\n{conditions},{mixture};\n{table}{end}\n"
+
+
+def run(path, text, *, candidates=None, error=None, limits=("700", "1900")):
+    path.write_bytes(text.encode("cp866"))
+    args = [EXE, "--dos-file", path, "--t-min", limits[0], "--t-max", limits[1]]
+    if candidates:
+        args.extend(["--candidates", candidates])
+    proc = subprocess.run(args, capture_output=True, timeout=30)
+    if error and proc.returncode == 2:
+        assert not proc.stdout and all(token.encode() in proc.stderr for token in error), proc.stderr
+        return
+    assert proc.returncode == 3, (text, proc.returncode, proc.stderr, proc.stdout[:300])
+    doc = json.loads(proc.stdout)
+    if error:
+        point, = doc["points"]
+        assert doc["status"] == "failed" and point["status"] == "error" and "result" not in point
+        assert all(token in point["error"] for token in error), point
+        return
+    assert doc["status"] == "partial" and doc["input"]["source_text"] == text
+    data = doc["thermodynamic_data"]
+    expected = "user_supplied_astra_unverified" if text.endswith("ENDEND\n") else "mixed_pinned_nasa_astra_unverified"
+    assert data["kind"] == expected and "local_astra_catalog_source" not in data
+    return doc
+
+
+def near(actual, expected, tolerance=3e-7):
+    assert math.isclose(actual, expected, rel_tol=tolerance, abs_tol=1e-10), (actual, expected)
+
+
+def reference(rows, t, volume):
+    # Fixed gases contribute to total pressure and mixing entropy. A fixed
+    # pure condensate contributes to H and S, but not to the gas volume.
+    gas = sum(n for name, (n, _, _) in rows.items() if not name.endswith("(c)"))
+    p = gas * R * t / volume if volume else 100000
+    h = s = 0.0
+    for name, (n, f1, hf) in rows.items():
+        log_activity = 0 if name.endswith("(c)") else math.log(n / gas * p / 101325)
+        h += n * (hf + 5 * t) * 4.184
+        s += n * ((f1 + 5 * (1 + math.log(t / 10000))) * 4.184 - R * log_activity)
+    return {"T": t, "P": p, "V": gas * R * t / p, "I": h, "U": h - gas * R * t, "S": s}
+
+
+def check(doc, rows, fixed, targets, key=None, *, dos=None):
+    entry, = doc["fixed_species"]
+    amount = rows[fixed][0]
+    assert entry["resolved"] == fixed and entry["amount_mol_per_kg"] == amount
+    assert len(doc["points"]) == len(targets)
+    for point, expected in zip(doc["points"], targets):
+        assert point["status"] == "ok", (doc["input"]["source_text"], point.get("error"))
+        assert set(point["candidates"]) == rows.keys() - {fixed}, point["candidates"]
+        state = point["result"][key] if key else point["result"]
+        n = {sp["name"]: sp["amount_mol"] for sp in state["species"]}
+        assert n.keys() == rows.keys() and len(state["species"]) == len(rows) and n[fixed] == amount
+        for sp in state["species"]:
+            assert sp["phase"] == ("condensed" if sp["name"] == "C(c)" else "gas")
+            near(sp["amount_mol"], rows[sp["name"]][0], 1e-9)
+        inventory = doc["input"]["element_moles"]
+        near(n.get("Ar", 0) + 2 * n.get("Ar2", 0), inventory["Ar"], 1e-9)
+        if fixed == "C(c)":
+            near(n["C"] + n["C(c)"], inventory["C"], 1e-9)
+        else:
+            near(n["He"], inventory["He"], 1e-9)
+        props = state["properties"]
+        near(state["temperature_K"], expected["T"])
+        near(state["pressure_Pa"], expected["P"])
+        near(props["ideal_gas_volume_m3"], expected["V"])
+        near(props["enthalpy_J"], expected["I"])
+        near(props["entropy_J_per_K"], expected["S"])
+        u = props["enthalpy_J"] - state["pressure_Pa"] * props["ideal_gas_volume_m3"]
+        near(u, expected["U"])
+        if dos:
+            # Rounded output for P=.1, T=1000 from the DOS run of this table.
+            # DOS uses slightly different gas constants and atomic masses.
+            values = (props["ideal_gas_volume_m3"], props["entropy_J_per_K"] / 1000,
+                      props["enthalpy_J"] / 1000, u / 1000)
+            for value, printed in zip(values, dos):
+                near(value, printed, 4e-5)
+
+
+def check_dimer(path, directive, end):
+    def job(conditions):
+        return source(directive, end, conditions, "(50%Ar),(50%He),FIX=Ar2-1", DIMER)
+
+    single = job("P=.1,T=1000")
+    check(run(path, single), DIMER, "Ar2", [reference(DIMER, 1000, None)],
+          dos=(11.3435, 22.7918, 2854.23, 1719.82))
+    for coord, volume, axes, key in (("P=.1", None, "TIS", "tp_result"), ("V=11", 11, "TUS", "tv_result")):
+        targets = [reference(DIMER, t, volume) for t in (1000, 1500)]
+        for axis in axes:
+            scale = 1 if axis == "T" else 1000
+            values = ",".join(f"{target[axis]/scale:.17g}" for target in targets)
+            for candidates in ((None, "Ar,He") if directive == "Inbibl" else (None,)):
+                doc = run(path, job(f"{coord},{axis}={values}"), candidates=candidates)
+                check(doc, DIMER, "Ar2", targets, None if axis == "T" else key)
+
+    run(path, single.replace("Ar2-1", "Ar2-7"), error=("FIX", "element"))
+    run(path, single.replace("Ar2-1", "Ar3-1"), error=("FIX", "Ar3"))
+    run(path, single, candidates="Ar,He,Ar2,Ar2", error=("Duplicate", "Ar2"))
+    run(path, job("P=.1,I=2854.23"), candidates="Ar,He,Ar2,Ar2", error=("Duplicate", "Ar2"))
+
+
+def check_fixed_coverage(path):
+    # The free gases cover the entire search range. Only the fixed dimer
+    # has a gap. Its upper interval also has a different enthalpy constant.
+    upper = dict(DIMER, Ar2=(1, 100, 5000))
+    target = reference(upper, 1500, None)
+
+    def gap_job(condition):
+        text = source("Inbibl", "ENDEND", f"P=.1,{condition}", "(50%Ar),(50%He),FIX=Ar2-1", DIMER)
+        return text.replace("Ar2,300,6000,100,5,0,0,0,0,0,0;",
+                            "Ar2,300,1100,100,5,0,0,0,0,0,0;\nAr2,1400,6000,100,5,0,0,0,0,0,5000;")
+
+    text = gap_job(f"I={target['I']/1000:.17g}")
+    gap_energy = reference(DIMER, 1200, None)["I"]
+    for candidates in (None, "Ar,He"):
+        check(run(path, text, candidates=candidates), upper, "Ar2", [target], "tp_result")
+        run(path, gap_job("T=1200"), candidates=candidates, error=("Inbibl", "Ar2"))
+        run(path, gap_job(f"I={gap_energy/1000:.17g}"), candidates=candidates, error=("Inbibl",))
+
+    # 399.48 g of Ar is exactly 10 mol. After FIX, only He is free.
+    exhausted = {"Ar2": (5, 100, 0), "He": (600.52 / 4.002602, 45, 0)}
+    target = reference(exhausted, 1000, None)
+    for condition, key in (("T=1000", None), (f"I={target['I']/1000:.17g}", "tp_result")):
+        text = source("Inbibl", "ENDEND", f"P=.1,{condition}", "(39.948%Ar),(60.052%He),FIX=Ar2-5", DIMER)
+        check(run(path, text), exhausted, "Ar2", [target], key)
+
+
+def check_composition_grid(path):
+    mixture = "(N0%Ar),(N1%He),N0=4,50,45,N1=96,50,55,FIX=Ar2-1"
+    for thermal, key in (("T=1000,1200", None), ("I=2854.23,3000", "tp_result")):
+        text = source("Inbibl", "ENDEND", "P=.1,.2," + thermal, mixture, DIMER)
+        points = run(path, text)["points"]
+        assert len(points) == 12
+        for i, point in enumerate(points):
+            if i < 4:
+                assert point["status"] == "error" and "FIX exceeds" in point["error"]
+                continue
+            assert point["status"] == "ok" and set(point["candidates"]) == {"Ar", "He"}
+            state = point["result"][key] if key else point["result"]
+            n = {sp["name"]: sp["amount_mol"] for sp in state["species"]}
+            assert n["Ar2"] == 1
+            grams = 500 if i < 8 else 450
+            near(n["Ar"] + 2, grams / 39.948)
+            near(n["He"], (1000 - grams) / 4.002602)
+
+
+def check_condensed(path):
+    # Incomp adds C2..C5 from NASA. Their concentrations are small, but all
+    # candidates must survive even when the initial Jacobian is singular.
+    for mode, marker in (("Incomp", "END"), ("Inbibl", "ENDEND")):
+        for fixed, n in (("K*C", 1), ("C", C - 1)):
+            rows = {**SOLID, "C": (C - n, 40, 1000), "C(c)": (n, 52, 1000)}
+            expected = reference(rows, 1000, None)
+            for axis, key in (("T", None), ("I", "tp_result"), ("S", "tp_result")):
+                val = expected[axis] if axis == "T" else expected[axis] / 1000
+                text = source(mode, marker, f"P=.1,{axis}={val:.17g}", f"(50%C),(50%Ar),FIX={fixed}-1", SOLID)
+                point, = run(path, text, limits=("300", "3500"))["points"]
+                assert point["status"] == "ok", (text, point.get("error"))
+                state = point["result"][key] if key else point["result"]
+                amounts = {sp["name"]: sp["amount_mol"] for sp in state["species"]}
+                near(state["temperature_K"], 1000)
+                near(amounts["C"], C - n)
+                near(amounts["C(c)"], n)
+                near(amounts["Ar"], AR)
+                near(state["properties"]["entropy_J_per_K"], expected["S"])
+                if mode == "Incomp":
+                    for species in ("C2", "C3", "C4", "C5"):
+                        assert 0 < amounts[species] < 1e-20, amounts
+
+
+def check_ion_balance(path):
+    text = source("Inbibl", "ENDEND", "P=.1,T=1000", "(50%Ar),(50%He),FIX=Ar2-1", DIMER)
+    text = text.replace("Noion", "Ion").replace("ENDEND", (
+        "+1*Ar,300,6000,35,5,0,0,0,0,0,10000;\n"
+        "ЭЛ.ГAЗ,300,6000,25,5,0,0,0,0,0,0;\nENDEND"))
+    for conditions, key in (("T=1000", None), ("I=2974.53", "tp_result")):
+        for candidates in (None, "Ar,He,Ar+,e-"):
+            point, = run(path, text.replace("T=1000", conditions), candidates=candidates)["points"]
+            assert set(point["candidates"]) == {"Ar", "He", "Ar+", "e-"}
+            state = point["result"][key] if key else point["result"]
+            n = {sp["name"]: sp["amount_mol"] for sp in state["species"]}
+            assert n["Ar2"] == 1
+            near(n["Ar+"] + n["Ar"] + 2 * n["Ar2"], AR)
+            near(n["Ar+"], n["e-"])
+            near(n["Ar+"], 1.91675, 2e-4)
+            near(state["temperature_K"], 1000, 5e-5)
+    run(path, text.replace("Ar2-1", "+1*Ar-.1"), error=("FIX",))
+
+
+with tempfile.TemporaryDirectory(prefix="ethermo-private-fix-") as directory:
+    job_file = Path(directory) / "job.inp"
+    for mode, marker in (("Inbibl", "ENDEND"), ("Incomp", "END"), ("Incomp", "ENDEND")):
+        check_dimer(job_file, mode, marker)
+    check_fixed_coverage(job_file)
+    check_composition_grid(job_file)
+    check_condensed(job_file)
+    check_ion_balance(job_file)
+    for name in ("k*C", "K*C", "1*C"):
+        text = source("Inbibl", "ENDEND", "P=.1,T=1000", f"(50%C),(50%Ar),FIX={name}-1", SOLID)
+        check(run(job_file, text), SOLID, "C(c)", [reference(SOLID, 1000, None)],
+              dos=(4.41866, 8.40714, 1306.89, 865.005))
+
+print("ASTRA private FIX checks passed")

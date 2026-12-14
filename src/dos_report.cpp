@@ -1039,6 +1039,17 @@ public:
         return std::any_of(groups_.begin(), groups_.end(), [](const auto& g) { return !g.original; });
     }
 
+    // Resolve FIX once by chemical identity, independently of the temperature
+    // and composition of the first point. Do not copy all fits of a species.
+    std::vector<Species> identities() const {
+        auto data=base_;
+        for(const auto& group:groups_) {
+            budget_.checkpoint();
+            if(!group.original)data.push_back(rows_[group.rows.front()]);
+        }
+        return data;
+    }
+
     // Keep source rows intact for the final report. The solver needs one
     // ordered, non-overlapping set of polynomials per canonical gas.
     std::vector<Species> inverse_catalog(double lo, double hi) const {
@@ -1322,13 +1333,16 @@ std::unique_ptr<SegmentAttempt> solve_astra_segments(const SegmentPointInput& in
     };
     SegmentAttempt* match=nullptr;
     SegmentBoundaryAttempt* edge=nullptr;
+    const auto unavailable=[](const SegmentCoverage& c) {
+        return c.free_available.empty() || !c.fixed_unavailable.empty();
+    };
     // Empty open intervals need no search. A lone representable temperature
     // still needs an exact probe, just like either of its two endpoints.
     for (const auto& segment:plan.segments) {
         if (segment.first_interior_K!=segment.last_interior_K) continue;
         auto probe=execute_segment_search({input},segment.lower_K,segment.first_interior_K,data,limits,budget);
         if(budget)budget->checkpoint();
-        if(probe.plan.points.at(0).boundaries.at(1).coverage.free_available.empty()) continue;
+        if(unavailable(probe.plan.points.at(0).boundaries.at(1).coverage)) continue;
         attempts.boundaries.push_back(std::move(probe.points.at(0).boundaries.at(1)));
     }
     const auto same_endpoint=[&](double first,double second) {
@@ -1347,7 +1361,7 @@ std::unique_ptr<SegmentAttempt> solve_astra_segments(const SegmentPointInput& in
         return true;
     };
     for(std::size_t i=0;i<attempts.boundaries.size();++i) {
-        if(i<plan.boundaries.size() && plan.boundaries[i].coverage.free_available.empty())continue;
+        if(i<plan.boundaries.size() && unavailable(plan.boundaries[i].coverage))continue;
         auto& attempt=attempts.boundaries[i];
         if(attempt.status==SegmentAttemptStatus::unverified) {
             if(i>=plan.boundaries.size())throw std::runtime_error(source+": "+attempt.reason+" "+search.stop_reason);
@@ -1362,7 +1376,7 @@ std::unique_ptr<SegmentAttempt> solve_astra_segments(const SegmentPointInput& in
         edge=&attempt;
     }
     for(std::size_t i=0;i<attempts.segments.size();++i) {
-        if(!plan.segments[i].has_search_interval || plan.segments[i].coverage.free_available.empty())continue;
+        if(!plan.segments[i].has_search_interval || unavailable(plan.segments[i].coverage))continue;
         auto& attempt=attempts.segments[i];
         if(attempt.status==SegmentAttemptStatus::unverified) {
             const auto& segment=plan.segments[i];
@@ -1397,20 +1411,33 @@ std::unique_ptr<SegmentAttempt> solve_astra_segments(const SegmentPointInput& in
     return out;
 }
 
+void remove_table_fixed(std::vector<std::string>& names,const std::vector<std::pair<std::string,double>>& fixed) {
+    if(fixed.empty())return;
+    names.erase(std::remove_if(names.begin(),names.end(),[&](const auto& name){
+        return std::any_of(fixed.begin(),fixed.end(),[&](const auto& item){return item.first==name;});
+    }),names.end());
+    if(names.empty())throw std::runtime_error("FIX: no free candidate species remain");
+}
+
 std::unique_ptr<SegmentAttempt> solve_table_point(AstraPointCatalog& catalog,const std::string& source,
         SegmentPointInput input,const DosOptions& opts,const std::vector<Species>& data,
         DosPoint& point,const CalculationBudget* budget) {
     const auto& atoms=input.element_moles;
-    const auto requested=catalog.candidates_for(opts.candidates,atoms);
+    const auto& fixed=input.fixed_species;
+    const auto free_elements=dos_remaining_elements(atoms,fixed,data);
+    auto requested=catalog.candidates_for(opts.candidates,free_elements);
+    if(!requested.empty())remove_table_fixed(requested,fixed);
     if(input.ionized && !requested.empty() && std::find(requested.begin(),requested.end(),"e-")==requested.end())
         throw std::runtime_error(source+": добавьте e- в список продуктов или оставьте список пустым.");
-    auto required=catalog.required_at_solution(data,atoms,requested);
+    auto mandatory=requested;
+    for(const auto& item:fixed)mandatory.push_back(item.first);
+    auto required=catalog.required_at_solution(data,atoms,mandatory);
     // Restrict the search itself to the requested products. Filtering just
     // the final report would leave unrequested species in the equilibrium.
     std::vector<Species> selection;
     if (!requested.empty()) {
         std::set<std::string> seen;
-        for(const auto& name:requested) {
+        for(const auto& name:mandatory) {
             if(!seen.insert(name).second)throw std::runtime_error("Duplicate candidate: "+name);
             selection.push_back(find_species(data,name));
         }
@@ -1442,7 +1469,7 @@ std::unique_ptr<SegmentAttempt> solve_table_point(AstraPointCatalog& catalog,con
             // Automatic V,U has no manual product list. Rebuild added
             // species so their exterior fits cover the new trial range.
             selection=catalog.inverse_catalog(lo,hi);
-            required=catalog.required_at_solution(selection,atoms,{});
+            required=catalog.required_at_solution(selection,atoms,mandatory);
             root=solve_astra_segments(input,lo,hi,selection,budget,source,required);
             if(root) point.warnings.push_back("V,U рассчитано при автоматическом расширении границ поиска по таблицам задания.");
         }
@@ -1452,22 +1479,26 @@ std::unique_ptr<SegmentAttempt> solve_table_point(AstraPointCatalog& catalog,con
     // Check the solved state against the same source-order selection as a
     // direct P,T or V,T job. Report original intervals, not split pieces.
     std::vector<Species> direct;
-    catalog.select(t,requested,true,direct,point.astra_intervals,point.astra_overlays,point.warnings,atoms);
+    catalog.select(t,mandatory,true,direct,point.astra_intervals,point.astra_overlays,point.warnings,atoms);
     const auto at_solution=[&](const std::vector<Species>& table) {
-        return input.ionized ? automatic_ion_candidates(atoms,t,t,table,{},budget) :
-                               automatic_candidates(atoms,t,t,false,table,budget);
+        auto names=input.ionized ? automatic_ion_candidates(free_elements,t,t,table,{},budget,&table,fixed) :
+                                   automatic_candidates(free_elements,t,t,false,table,budget);
+        remove_table_fixed(names,fixed);
+        return names;
     };
     point.candidates=requested.empty() ? at_solution(direct) : requested;
     const auto& gases=selection.empty() ? data : selection;
     if(requested.empty() && point.candidates!=at_solution(gases))
         throw std::runtime_error(source+": несовпадение набора веществ при найденной температуре.");
-    for (const auto& name:point.candidates) {
+    const auto check_fit=[&](const std::string& name) {
         const auto* expected=thermo_interval_at(find_species(direct,name),t);
         const auto* used=thermo_interval_at(find_species(gases,name),t);
         if (!expected || !used || expected->coefficients!=used->coefficients ||
             find_species(direct,name).charge!=find_species(gases,name).charge)
             throw std::runtime_error(source+": несовпадение термоданных при найденной температуре для "+name);
-    }
+    };
+    for(const auto& name:point.candidates)check_fit(name);
+    for(const auto& item:fixed)check_fit(item.first);
     return root;
 }
 
@@ -1575,6 +1606,11 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
             throw std::runtime_error("Inbibl: inconsistent charge mode or missing electron");
         astra_catalog.emplace(*user_snapshot, overlay, job.installed_astra_overlay && opts.candidates.empty(),
                               external_budget, job.local_astra_catalog_source);
+        if(!job.fixed_species.empty()) {
+            std::set<std::string> seen;
+            for(const auto& name:opts.candidates)
+                if(!seen.insert(name).second)throw std::runtime_error("Duplicate candidate: "+name);
+        }
         if (astra_series || inverse_table)
             for (const auto& name : opts.candidates) (void)astra_catalog->candidate_atoms(name);
         if (inverse_table) {
@@ -1782,8 +1818,11 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
         if(ion_bas)remember_condensates(*ion_bas);
         if(astra_series)remember_condensates(*user_snapshot);
     }
-    resolve_dos_species(job,data,result,selection_budget);
-    const auto remaining_elements=[&](const ElementVector& input) {return dos_remaining_elements(input,result.fixed_species,data);};
+    const bool direct_table_fix=user_astra && !inverse_table && !job.fixed_species.empty();
+    const auto identities=direct_table_fix ? astra_catalog->identities() : std::vector<Species>{};
+    const auto& resolution_data=direct_table_fix ? identities : data;
+    resolve_dos_species(job,resolution_data,result,selection_budget);
+    const auto remaining_elements=[&](const ElementVector& input) {return dos_remaining_elements(input,result.fixed_species,resolution_data);};
     const auto apply_exclusions=[&](std::vector<std::string>& names) {
         names.erase(std::remove_if(names.begin(),names.end(),[&](const std::string& name){return std::find(result.excluded_species.begin(),result.excluded_species.end(),name)!=result.excluded_species.end();}),names.end());
         if(names.empty()) throw std::runtime_error("DEL excludes all available candidate species");
@@ -1800,13 +1839,14 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
     bool missing_xe2 = false;
     bool missing_chloride = false;
     std::vector<Species> selection_data;
-    if(automatic && (!result.excluded_species.empty() || !result.fixed_species.empty())) {
+    const bool filter_catalog=automatic && !user_astra && (!result.excluded_species.empty() || !result.fixed_species.empty());
+    if(filter_catalog) {
         for(const auto& species:data)
             if(std::find(result.excluded_species.begin(),result.excluded_species.end(),species.name)==result.excluded_species.end() &&
                std::none_of(result.fixed_species.begin(),result.fixed_species.end(),[&](const auto& entry){return entry.first==species.name && species.charge==0;}))
                 selection_data.push_back(species);
     }
-    const auto& selection=automatic && (!result.excluded_species.empty() || !result.fixed_species.empty())?selection_data:data;
+    const auto& selection=filter_catalog ? selection_data : data;
     bool shared_partial=false;
     std::string partial_reason;
     std::vector<std::size_t> partial_indices;
@@ -1903,6 +1943,12 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
                                       point.astra_intervals, point.astra_overlays, point.warnings, point_elements);
             }
             const auto free_elements=remaining_elements(point_elements);
+            if(direct_table_fix) {
+                for(const auto& item:result.fixed_species)
+                    if(std::none_of(point_data.begin(),point_data.end(),[&](const Species& row){return row.name==item.first;}))
+                        throw std::runtime_error("FIX: no active data for "+item.first);
+                if(!automatic)point.candidates=astra_catalog->candidates_for(opts.candidates,free_elements);
+            }
             if(automatic && ordinary_dos_conditions(job) && !user_astra && !inverse_bas &&
                local_ions.empty() && free_elements[*element_index("Cl")]>0) {
                 for(const char* metal:{"Li","Na","K"}) {
@@ -1942,9 +1988,10 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
             if(select_per_point) {
                 const double lo=(job.hp||job.uv||job.ps||job.vs)?selection_min:t, hi=(job.hp||job.uv||job.ps||job.vs)?selection_max:t;
                 point.candidates=job.ionized ? automatic_ion_candidates(free_elements,lo,hi,point_selection,result.excluded_species,active_selection_budget,&point_data,result.fixed_species)
-                                             : automatic_candidates(free_elements,lo,hi,false,selection,active_selection_budget);
+                                             : automatic_candidates(free_elements,lo,hi,false,point_selection,active_selection_budget);
                 apply_exclusions(point.candidates);
             } else if (!user_astra) point.candidates=result.options.candidates;
+            if(direct_table_fix)remove_table_fixed(point.candidates,result.fixed_species);
             if(has_mx) {
                 // Match ordinary TP/HP behavior: manually listed species that
                 // require an absent element are not candidates for this point.

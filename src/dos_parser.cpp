@@ -170,7 +170,7 @@ public:
             ++pos;
         }
     }
-    DosJob parse();
+    DosJob parse(bool table_header=false);
 };
 }
 
@@ -473,12 +473,14 @@ bool dos_species_compatible(const ElementVector& species_atoms, const ElementVec
 }
 
 bool ordinary_dos_conditions(const DosJob& job) {
+    const bool explicit_table=(job.astra_user_database || job.astra_overlay_database) &&
+                              !job.installed_astra_overlay && job.local_astra_catalog_source.empty();
     return !job.shock && !job.no_sol && !job.frozen_nozzle && !job.freeze_temperature_K &&
            !job.shock_final_pressure_MPa && !job.shock_velocity_m_s &&
            job.nozzle_exit_pressures_MPa.empty() && job.nozzle_conditions_MPa.empty() &&
            !job.nozzle_ratio_kind && job.nozzle_ratio_conditions.empty() &&
            job.fuel_thermal_axis.empty() && job.fuel_thermal_values.empty() &&
-           job.exclusions.empty() && job.fixed_species.empty() && job.mixtures.empty() &&
+           job.exclusions.empty() && (job.fixed_species.empty() || explicit_table) && job.mixtures.empty() &&
            !job.fuel && !job.oxidizer && job.fuel_points.empty();
 }
 
@@ -496,8 +498,12 @@ bool supports_dos_job_tail(const DosJob& job) {
     return !job.astra_user_database && !job.astra_overlay_database && ordinary_dos_conditions(job);
 }
 
+static bool has_charged_fix(const DosJob& job) {
+    return std::any_of(job.fixed_species.begin(),job.fixed_species.end(),[](const DosFixed& f){return f.charge!=0;});
+}
+
 bool supports_astra_thermo_state(const DosJob& job) {
-    if (!ordinary_dos_conditions(job)) return false;
+    if (!ordinary_dos_conditions(job) || has_charged_fix(job)) return false;
     if(job.ionized && (!job.astra_user_database || job.astra_overlay_database ||
        !job.local_astra_catalog_source.empty() || !job.astra_user_species ||
        std::none_of(job.astra_user_species->begin(),job.astra_user_species->end(),
@@ -530,9 +536,10 @@ bool supports_dos_composition_grid(const DosJob& job) {
 }
 
 namespace {
-DosJob Parser::parse() {
+DosJob Parser::parse(bool table_header) {
     if(s.size()>1024*1024) fail("input exceeds 1 MiB");
     DosJob j{};j.source=s;std::set<std::string> directives; bool technical_units=false, step=false, diagnostic_requested=false;size_t iteration_ranges=0;
+    j.astra_user_database=table_header;
     while(peek()=='<') {
         expect('<');
         do {
@@ -695,9 +702,10 @@ DosJob Parser::parse() {
                         if(c!=' ' && c!='\t' && c!='\r' && c!='\n')species_name+=c;
                     }
                     if(species_name.empty())fail("expected FIX species");
-                    const bool condensed=species_name.size()>=2 && (species_name[0]=='k'||species_name[0]=='K') && species_name[1]=='*';
+                    const auto phase_prefix=astra_condensed_prefix(species_name);
+                    const bool condensed=phase_prefix && (table_header || species_name[0]=='k' || species_name[0]=='K');
                     const bool electron=electron_name(species_name);
-                    int charge=electron?-1:0;size_t formula_start=condensed?2:0;
+                    int charge=electron?-1:0;size_t formula_start=condensed?phase_prefix:0;
                     if(!electron && (species_name[0]=='+'||species_name[0]=='-')) {
                         size_t end=1;while(end<species_name.size() && digit(species_name[end]))++end;
                         if(end==1 || end==species_name.size() || species_name[end]!='*')fail("invalid FIX ion charge");
@@ -819,6 +827,8 @@ DosJob Parser::parse() {
     }
     const auto source_end = pos;
     const bool has_tail = !done();
+    // The following table determines whether the job actually contains ions.
+    if(table_header)j.ionized=false;
     const bool pt=keys.count("P")&&keys.count("T"), pi=keys.count("P")&&keys.count("I"), vt=keys.count("V")&&keys.count("T"), vu=keys.count("V")&&keys.count("U"), ps=keys.count("P")&&keys.count("S"), vs=keys.count("V")&&keys.count("S");
     if(j.shock) {
         if(state.size()!=3 || !keys.count("P") || !keys.count("I") || !keys.count("V") || (bool(shock_pressure)==bool(shock_velocity)) || !nozzle_conditions.empty())
@@ -873,7 +883,10 @@ DosJob Parser::parse() {
         if(j.shock && std::any_of(j.components.begin(),j.components.end(),[](const DosComponent& c){return c.enthalpy_kJ_kg.has_value();}))
             fail("Shock does not support component energies");
     }
-    if(!j.ionized && std::any_of(j.fixed_species.begin(),j.fixed_species.end(),[](const DosFixed& f){return f.charge!=0;}))fail("charged FIX requires Ion model");
+    if(has_charged_fix(j)) {
+        if(table_header)fail("Inbibl/Incomp: charged FIX is not supported");
+        if(!j.ionized)fail("charged FIX requires Ion model");
+    }
     if((vt||vu||vs) && std::any_of(j.fixed_species.begin(),j.fixed_species.end(),[](const DosFixed& f){return f.condensed;}))
         fail(vs?"FIX condensed phases require volume data unavailable for V,S":"FIX condensed phases require volume data unavailable for V,T or V,U");
     if(fuel_input && (!j.fuel || !j.oxidizer || alphas.empty()))fail("FUEL, OX and ALPHA are all required");
@@ -1186,12 +1199,9 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax) {
     }
     auto head=text.substr(0,semi+1);
     head.replace(target.begin,target.end-target.begin,"NOION");
-    auto job=Parser(head,syntax).parse();
-    // Resolve the charge mode after reading the private catalog. A neutral
-    // ENDEND table cannot introduce ions from another database.
-    job.ionized=false;
+    auto job=Parser(head,syntax).parse(true);
     if(!supports_astra_thermo_state(job))
-        throw std::runtime_error("Inbibl/Incomp: expected an ordinary state without DEL/FIX");
+        throw std::runtime_error("Inbibl/Incomp: expected an ordinary state without DEL");
     auto records = std::string_view(text).substr(semi+1);
     const auto line_end = records.find_first_of("\r\n");
     if (line_end != records.npos && is_astra_catalog_header_comment(records.substr(0,line_end))) {

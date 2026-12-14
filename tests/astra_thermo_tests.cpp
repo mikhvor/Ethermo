@@ -122,6 +122,9 @@ void check_private_table_fields() {
     for (const auto* bad : {"+*Ar","--1*Ar","-0*Ar","+999999999999999*Ar","+1*Ar-"})
         rejects([&]{parse_astra_thermo_records(bad+fields+"ENDEND");},"Inbibl");
     const auto argon="<Inbibl>P=.1,T=1000,[Ar]=1;Ar"+fields;
+    auto charged_fix=parse_dos(argon+"+1*Ar"+fields+"ЭЛ.ГAЗ"+fields+"ENDEND");
+    charged_fix.fixed_species.push_back({"+1*Ar",astra_formula_atoms("Ar"),false,.1,1,false});
+    rejects([&]{execute_dos(charged_fix,{},nasa_species());},"Inbibl");
     rejects([&]{parse_dos(argon+"+1*Ar"+fields+"ENDEND");},"ЭЛ.ГAЗ");
     rejects([&]{parse_dos(argon+"-1*Ar"+fields+"ЭЛ.ГAЗ"+fields+"ENDEND");},"положительный");
 }
@@ -396,7 +399,9 @@ void check_vt_catalog_states() {
         invalid=job;
         invalid.ionized=true;
         rejects([&]{execute_dos(invalid,{},nasa_species());},"");
-        rejects([&]{parse_dos(mode+"V=.5,T=1000,[He]=1,FIX=He-.5;"+lower+upper+marker);},"");
+        const auto fixed=parse_dos(mode+"V=.5,T=1000,[He]=1,FIX=He-.5;"+lower+upper+marker);
+        check(fixed.fixed_species.size()==1 && fixed.fixed_species.front().moles_per_kg==.5,"table FIX amount");
+        rejects([&]{parse_dos(mode+"V=.5,T=1000,[He]=1,FIX=+1*He-.5;"+lower+upper+marker);},"charged FIX");
         rejects([&]{parse_dos(mode+"V=.5,T=1000,[He]=1,MX1=k*He;"+lower+upper+marker);},"");
     }
 }
@@ -583,7 +588,7 @@ int main(){try{
  rejects([&]{parse_dos("<Noion<Incomp<Ion>P=.1,T=1000,[H]=2;"+record+"END");},"Noion");
  check(parse_dos("<Ion<Incomp<Noion>P=.1,T=1000,[H]=2;"+record+"END").astra_overlay_database,
        "last Noion must apply to the supplement");
- rejects([&]{parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2,DEL=H2;"+record+"END");},"DEL/FIX");
+ rejects([&]{parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2,DEL=H2;"+record+"END");},"DEL");
  bad=*parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2;"+record+"END").astra_user_species;
  bad[0].atoms[0]=1;rejects([&]{validate_astra_overlay(bad);},"disagree");
  bad.clear();rejects([&]{validate_astra_overlay(bad);},"count");

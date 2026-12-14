@@ -1259,11 +1259,15 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
     if (model.solids.size() == 1 && !gas_first) {
         phases.push_back(0);
         x.push_back(0.1);
-        if (!req.ionized && full_req.fixed_species.empty()) bound_vapor_seed(model,x);
+        // The pure-phase saturation bound also applies to the free vapor
+        // after subtracting a fixed amount from the element inventory.
+        if (!req.ionized) bound_vapor_seed(model,x);
     }
     if(gas_first)can_try_gas_only=false;
     unsigned iterations = 0;
     bool retried_ion_seed=false;
+    bool retry_fixed_solid=!req.ionized && !full_req.fixed_species.empty() &&
+                           fixed_gas_moles==0 && model.solids.empty();
     const bool saturated_pair=free_ions && carbon_phase && !gas_first && m==3 && hydrogen>0 && oxygen>0;
     if(saturated_pair)seed_saturated_pair(model,x,iterations,max_iterations);
     const auto restart_gases=[&]() {
@@ -1466,6 +1470,16 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
                 }
                 if(try_diluted()){converged=true;break;}
                 if(try_three()){converged=true;break;}
+                // A fixed solid leaves a gas problem on the residual inventory.
+                // Very different gas fits can suppress a whole element in the
+                // initial Jacobian. Retry once with bounds from that inventory.
+                if(retry_fixed_solid && dynamic_cast<const SingularMatrix*>(&e)) {
+                    retry_fixed_solid=false;
+                    if(auto bounded=bounded_gas_seed(model)) {
+                        x=std::move(*bounded);
+                        continue;
+                    }
+                }
                 // Multiple salts can bind almost all of the common anion.
                 // Retry a singular system once with updated carrier bounds.
                 // Recheck every original phase after the gas-only solve.

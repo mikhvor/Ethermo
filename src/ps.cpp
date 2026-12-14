@@ -70,7 +70,7 @@ PSResult solve_ps_with_evaluator(const PSRequest& r,const std::vector<Species>& 
             check(r.budget);const auto& s=find_species(data,a.name);
             if(!seen.insert(a.name).second||(!names.count(a.name)&&!fixed.count(a.name))||s.condensed!=a.condensed||s.charge!=a.charge||!std::isfinite(a.moles)||a.moles<0)
                 throw std::runtime_error("Invalid P,S inner species state");
-            if(a.condensed && a.moles>0 && (!r.allow_condensed || !fixed.empty()))
+            if(a.condensed && a.moles>0 && !r.allow_condensed)
                 throw std::runtime_error("P,S does not support positive condensed phases or phase coexistence");
             if(!a.condensed)gas+=a.moles;for(size_t i=0;i<element_count;++i)atoms[i]+=a.moles*s.atoms[i];
             double charge=a.moles*a.charge;if(charge>0)pos+=charge;else neg-=charge;

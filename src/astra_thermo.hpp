@@ -10,6 +10,8 @@
 namespace ethermo {
 inline constexpr char astra_text_reference[] = "user_supplied_astra_unverified";
 inline constexpr std::size_t max_astra_thermo_records = 128;
+// Length of a K* or unsigned numeric phase marker in a DOS species name.
+std::size_t astra_condensed_prefix(std::string_view id);
 // User tables and overlays retain the text limit. A complete binary snapshot
 // can contain more intervals than fit in an Inbibl table.
 void validate_astra_record_count(const std::vector<Species>& rows, bool allow_binary);

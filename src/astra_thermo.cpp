@@ -10,6 +10,13 @@
 #include <string_view>
 
 namespace ethermo {
+std::size_t astra_condensed_prefix(std::string_view id) {
+    if(id.size()>=2 && (id[0]=='K' || id[0]=='k') && id[1]=='*')return 2;
+    // Without an explicit sign DOS treats a decimal prefix as K*, not a charge.
+    const auto star=id.find_first_not_of("0123456789");
+    return star!=id.npos && star>0 && id[star]=='*' ? star+1 : 0;
+}
+
 namespace {
 constexpr char bas_reference[] = "local_astra_bas_unverified";
 std::string_view trimmed(std::string_view x) {
@@ -29,12 +36,6 @@ std::string astra_field(std::string_view field, bool numeric) {
         return c==' ' || (numeric && (c=='\r'||c=='\n'));
     }),value.end());
     return value;
-}
-std::size_t condensed_prefix(std::string_view id) {
-    if(id.size()>=2 && (id[0]=='K' || id[0]=='k') && id[1]=='*')return 2;
-    // Without an explicit sign DOS treats a decimal prefix as K*, not a charge.
-    const auto star=id.find_first_not_of("0123456789");
-    return star!=id.npos && star>0 && id[star]=='*' ? star+1 : 0;
 }
 bool electron_record(std::string_view id) {
     // The original CP866 name uses Latin A and Cyrillic letters elsewhere.
@@ -333,7 +334,7 @@ bool is_astra_catalog_header_comment(std::string_view tail) {
         // Never discard a complete row with a malformed phase or ion prefix.
         if (std::count(field.begin(),field.end(),',') >= 10) return true;
         const auto name = sep!=field.npos && field[sep]=='=' ? trim(field.substr(0,sep)) : astra_field(field.substr(0,sep),false);
-        if (condensed_prefix(name) || electron_record(name) ||
+        if (astra_condensed_prefix(name) || electron_record(name) ||
             (!name.empty() && (name.front()=='+' || name.front()=='-') && name.find('*')!=std::string::npos)) return true;
         if (!valid_formula(name)) return false;
         if (sep != field.npos) {
@@ -380,7 +381,7 @@ std::size_t astra_job_catalog_extent(std::string_view records, AstraRecordTermin
     return records.size();
 }
 Species astra_species_from_fields(const std::string& raw_id, const std::array<double,10>& v, AstraRecordSource source) {
-    const auto prefix=source==AstraRecordSource::text ? condensed_prefix(raw_id) : 0;
+    const auto prefix=source==AstraRecordSource::text ? astra_condensed_prefix(raw_id) : 0;
     const bool text_condensed=prefix!=0;
     const bool electron=source==AstraRecordSource::text && electron_record(raw_id);
     auto id=raw_id.substr(prefix);
