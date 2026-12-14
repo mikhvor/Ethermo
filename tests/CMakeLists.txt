@@ -140,6 +140,11 @@ endif()
 add_executable(ethermo_hp_tests hp_tests.cpp)
 target_link_libraries(ethermo_hp_tests PRIVATE ethermo_core)
 target_compile_features(ethermo_hp_tests PRIVATE cxx_std_17)
+if(MSVC)
+  # This test keeps many complete equilibrium states alive in main while
+  # running the same solvers and catalog initialization as the CLI.
+  target_link_options(ethermo_hp_tests PRIVATE /STACK:8388608)
+endif()
 add_test(NAME hp_numerical COMMAND ethermo_hp_tests)
 add_executable(ethermo_uv_tests uv_tests.cpp)
 target_link_libraries(ethermo_uv_tests PRIVATE ethermo_core)
