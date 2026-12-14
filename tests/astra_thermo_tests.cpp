@@ -111,8 +111,9 @@ void check_private_table_fields() {
     check(cation.charge==2 && cation.atoms==astra_formula_atoms("Ar") &&
           find_species(ions,"Ar-").charge==-1 && electron.charge==-1 && electron.atoms==ElementVector{},
           "incorrect charge or formula in a private table");
-    rejects([&]{find_astra_overlay_species_with_checkpoint(cation,{});},"ENDEND");
-    rejects([&]{validate_astra_overlay(ions);},"ENDEND");
+    check(!find_astra_overlay_species_with_checkpoint(cation,{}),"Ar+2 must not replace Ar+");
+    check(resolve_astra_overlay_species(electron).name=="e-","electron replacement lost");
+    validate_astra_overlay(ions);
     invalid=cation;
     invalid.charge=1;
     rejects([&]{validate_astra_user_species({invalid});},"charge");
@@ -398,6 +399,10 @@ void check_vt_catalog_states() {
             rejects([&]{parse_dos(mode+"V="+volume+",T=1000,[He]=1;"+lower+upper+marker);},"");
         invalid=job;
         invalid.ionized=true;
+        if(overlay) {
+            check(supports_astra_thermo_state(invalid),"Incomp END must provide missing ions");
+            invalid.installed_astra_overlay=true;
+        }
         rejects([&]{execute_dos(invalid,{},nasa_species());},"");
         const auto fixed=parse_dos(mode+"V=.5,T=1000,[He]=1,FIX=He-.5;"+lower+upper+marker);
         check(fixed.fixed_species.size()==1 && fixed.fixed_species.front().moles_per_kg==.5,"table FIX amount");
@@ -584,9 +589,11 @@ int main(){try{
  try {validate_astra_overlay_with_checkpoint(valid128,[&]{if(++checkpoints==500)throw std::runtime_error("stop validation");});}
  catch(const std::runtime_error& e){interrupted=std::string(e.what())=="stop validation";}
  check(interrupted && checkpoints==500,"Incomp validation cancellation");
- rejects([&]{parse_dos("<Incomp>P=.1,T=1000,[H]=2;"+record+"END");},"Noion");
- rejects([&]{parse_dos("<Noion<Incomp<Ion>P=.1,T=1000,[H]=2;"+record+"END");},"Noion");
- check(parse_dos("<Ion<Incomp<Noion>P=.1,T=1000,[H]=2;"+record+"END").astra_overlay_database,
+ for(const std::string flag:{"<Incomp>","<Noion<Incomp<Ion>","<Ion<Incomp>"}) {
+  const auto supplement=parse_dos(flag+"P=.1,T=1000,[H]=2;"+record+"END");
+  check(supplement.astra_overlay_database && supplement.ionized,"Incomp END must use default or last Ion");
+ }
+ check(!parse_dos("<Ion<Incomp<Noion>P=.1,T=1000,[H]=2;"+record+"END").ionized,
        "last Noion must apply to the supplement");
  rejects([&]{parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2,DEL=H2;"+record+"END");},"DEL");
  bad=*parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2;"+record+"END").astra_user_species;

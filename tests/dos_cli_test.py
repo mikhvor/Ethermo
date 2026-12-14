@@ -908,7 +908,9 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         assert text_report.returncode==3 and phrase in text_report.stdout.decode('utf-8')
     assert job(incomp(1500),'--candidates','C(gr)').returncode==2
     assert job(incomp(1500).replace('H2,1000','Unknown,1000')).returncode==2
-    assert job(incomp(1500).replace('<Noion<Incomp>','<Ion<Incomp>')).returncode==2
+    ionized_overlay = parsed(job(incomp(1500).replace('<Noion<Incomp>','<Ion<Incomp>')),3)
+    assert ionized_overlay['input']['ionized']
+    assert {'H2', 'H+', 'e-'} <= set(ionized_overlay['points'][0]['candidates'])
     extended_end = parsed(job(incomp(1500).replace('END','ENDEND')),3)
     assert extended_end['thermodynamic_data']['kind'] == 'user_supplied_astra_unverified'
     assert extended_end['points'][0]['candidates'] == ['H2']

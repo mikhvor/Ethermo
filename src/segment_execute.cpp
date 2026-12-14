@@ -200,8 +200,10 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
                     std::ostringstream note;note.imbue(std::locale::classic());note<<std::setprecision(17)<<" Skipped "<<t<<" K: "<<message<<".";
                     attempt.reason+=note.str();
                 };
+                double last_probe_K=0;
                 const auto probe=[&](double t) {
                     check(budget);if(output.probes>=limits.max_probes)throw ProbeLimit{};++output.probes;
+                    last_probe_K=t;
                     const bool volume=point.input.mode==SegmentMode::uv || point.input.mode==SegmentMode::vs;
                     const bool entropy=point.input.mode==SegmentMode::ps || point.input.mode==SegmentMode::vs;
                     Request q{t,volume?0:point.input.pressure_Pa,point.input.element_moles,names,point.input.ionized};
@@ -221,9 +223,34 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
                     if(point.input.mode==SegmentMode::hp)verify_hp_probe(state,point.input,t,names,catalog,budget);
                     return state;
                 };
+                const auto solve_bracket=[&](auto& request,auto solver) {
+                    try {return solver(request,catalog,probe,limits.max_iterations_per_bracket);}
+                    catch(const GasFractionUnderflow& failure) {
+                        // Only trim a failed cold endpoint. Never bridge a
+                        // failed interior probe, change the list or skip a gap.
+                        if(!point.input.ionized_overlay || last_probe_K!=request.minimum_K)throw;
+                        double bad=request.minimum_K,good=request.maximum_K;
+                        (void)probe(good);
+                        for(unsigned k=0;k<52;++k) {
+                            const double mid=bad+(good-bad)/2;
+                            if(mid==bad || mid==good)break;
+                            try {(void)probe(mid);good=mid;}
+                            catch(const GasFractionUnderflow&) {bad=mid;}
+                        }
+                        if(!(good<request.maximum_K))throw;
+                        std::ostringstream message;
+                        message.imbue(std::locale::classic());
+                        message<<std::setprecision(12)<<"Incomp: участок от "<<request.minimum_K<<" до "<<good
+                               <<" К не проверен из-за слишком малой доли газа. "<<failure.what();
+                        request.minimum_K=good;
+                        auto result=solver(request,catalog,probe,limits.max_iterations_per_bracket);
+                        result.warnings.push_back(message.str());
+                        return result;
+                    }
+                };
                 const auto entropy_search=[&](auto request,auto solver) {
                     request.allow_condensed=accepts_condensate(point.input);
-                    try {return solver(request,catalog,probe,limits.max_iterations_per_bracket);}
+                    try {return solve_bracket(request,solver);}
                     catch(const TPNumericalError&) {}
                     catch(const EntropyCondensed&) {}
                     // Fixed-size scan. A failed sample breaks adjacency; an
@@ -231,7 +258,7 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
                     bool previous=false;double previous_t=0,previous_f=0;
                     for(unsigned k=0;k<=16;++k) {
                         check(budget);
-                        const double t=segment.first_interior_K+(segment.last_interior_K-segment.first_interior_K)*(static_cast<double>(k)/16);
+                        const double t=request.minimum_K+(request.maximum_K-request.minimum_K)*(static_cast<double>(k)/16);
                         std::optional<Result> state;
                         try {
                             state=probe(t);verify_entropy_scan(*state,point.input,t,names,catalog,budget);
@@ -258,7 +285,7 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
                         HPRequest r{point.input.pressure_Pa,point.input.target_energy_J,segment.first_interior_K,segment.last_interior_K,
                                     point.input.element_moles,names,"user_direct",{},point.input.ionized};
                         r.fixed_species=point.input.fixed_species;r.budget=budget;
-                        auto result=solve_hp_with_evaluator(r,catalog,probe,limits.max_iterations_per_bracket);
+                        auto result=solve_bracket(r,solve_hp_with_evaluator);
                         result.warnings.push_back(model_warning(point,segment.coverage,limits.max_estimated_output_bytes));
                         charge_result(bytes,result.tp_result,limits.max_estimated_output_bytes);charge_warnings(bytes,result.warnings,limits.max_estimated_output_bytes);
                         add_string(bytes,result.enthalpy_provenance,limits.max_estimated_output_bytes);
@@ -269,7 +296,7 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
                         UVRequest r{point.input.volume_m3,point.input.target_energy_J,segment.first_interior_K,segment.last_interior_K,
                                     point.input.element_moles,names,point.input.ionized};
                         r.fixed_species=point.input.fixed_species;r.budget=budget;
-                        auto result=solve_uv_with_evaluator(r,catalog,probe,limits.max_iterations_per_bracket);
+                        auto result=solve_bracket(r,solve_uv_with_evaluator);
                         const bool condensed=std::any_of(result.tv_result.amounts.begin(),result.tv_result.amounts.end(),[](const Amount& a){return a.condensed && a.moles>0;});
                         result.tv_result.gas_only_condensed_volume_ignored=condensed;
                         if(uv_condensed_probe && !condensed)result.warnings.push_back("Condensed phase occurred in a UV search probe; its volume was neglected in that probe.");

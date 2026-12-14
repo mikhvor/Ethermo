@@ -94,11 +94,14 @@ SegmentCoverage classify(const SegmentPointPlan& point,double lo,double hi,
     else if(out.free_available.empty())out.reason="No compatible free species have data for this interval";
     else if(point.input.ionized) {
         try {
-            validate_ion_candidates(point.remaining_moles,lo,ion_names,data,true,point.input.excluded_species);
-            if(hi!=lo)validate_ion_candidates(point.remaining_moles,hi,ion_names,data,true,point.input.excluded_species);
-            validate_automatic_neutral_coverage(point.remaining_moles,ion_names,data,point.input.excluded_species,point.input.fixed_species,budget);
+            const bool automatic=!point.input.manual_candidates;
+            validate_ion_candidates(point.remaining_moles,lo,ion_names,data,automatic,point.input.excluded_species,budget);
+            if(hi!=lo)validate_ion_candidates(point.remaining_moles,hi,ion_names,data,automatic,point.input.excluded_species,budget);
+            if(automatic)validate_automatic_neutral_coverage(point.remaining_moles,ion_names,data,point.input.excluded_species,point.input.fixed_species,budget);
             checkpoint(budget);
-        } catch(const std::runtime_error& e) {out.reason=e.what();}
+        } catch(const CalculationCancelled&) {throw;}
+          catch(const IonCoverageError& e) {out.reason=e.what();out.missing_ion_coverage=true;}
+          catch(const std::runtime_error& e) {out.reason=e.what();}
     }
     if(out.reason.empty())out.reason="No calculation performed; roots and stability are unverified";
     ledger.text(out.reason);
@@ -229,6 +232,7 @@ SegmentPlan plan_temperature_segments(const std::vector<SegmentPointInput>& poin
         SegmentPointPlan point{};point.input=input;
         try {plan_point(point,minimum_K,maximum_K,data,catalog,limits,ledger,budget);}
         catch(const PlanningLimit&){throw;}
+        catch(const CalculationCancelled&){throw;}
         catch(const std::runtime_error& e){point.species.clear();point.segments.clear();point.boundaries.clear();point.error=e.what();ledger.text(point.error);}
         result.points.push_back(std::move(point));
     }

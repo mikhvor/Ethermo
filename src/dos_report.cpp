@@ -1019,7 +1019,7 @@ void validate_astra_axes(const DosJob& job) {
 // Only the effective catalog and interval choices depend on the temperature.
 class AstraPointCatalog {
 public:
-    AstraPointCatalog(const std::vector<Species>& records, bool overlay, bool automatic_installed_overlay,
+    AstraPointCatalog(const std::vector<Species>& records, bool overlay, bool ionized, bool automatic_installed_overlay,
                       const CalculationBudget& budget, const std::string& local_source)
         : rows_(records), overlay_(overlay), automatic_installed_overlay_(automatic_installed_overlay), budget_(budget),
           strict_source_(local_source.empty() ? "Inbibl" : local_source),
@@ -1027,7 +1027,7 @@ public:
         if (overlay_) {
             for (const auto& species : nasa_species()) {
                 budget_.checkpoint();
-                if (!species.condensed && species.charge == 0 && !species.synthetic) {
+                if (!species.condensed && (ionized || species.charge == 0) && !species.synthetic) {
                     slots_.emplace(&species, base_.size());
                     base_.push_back(species);
                 }
@@ -1176,6 +1176,9 @@ public:
                     warnings.push_back(name + " пропущен: при этой температуре нет термоданных ни в локальном дополнении, ни в базе NASA.");
                 } else {
                     (void)nasa_properties(*group.original, temperature);
+                    if(group.original->charge && (candidates.empty() ||
+                       std::find(candidates.begin(),candidates.end(),name)!=candidates.end()))
+                        warnings.push_back("Incomp: для "+name+" вне интервала замены использованы данные NASA9. Количество частиц может существенно отличаться от DOSBox.");
                 }
             } else if (std::find(candidates.begin(), candidates.end(), name) != candidates.end()) {
                 throw std::runtime_error("Incomp: species " + name + " unavailable outside its temperature intervals");
@@ -1290,7 +1293,7 @@ const Result& inverse_state(const SegmentAttempt& attempt) {
 // at exact boundaries. Never interpolate a root through a jump.
 std::unique_ptr<SegmentAttempt> solve_astra_segments(const SegmentPointInput& input,double lo,double hi,
         const std::vector<Species>& data,const CalculationBudget* budget,const std::string& source,
-        const std::vector<const Species*>& required = {}) {
+        const std::vector<const Species*>& required = {},std::vector<std::string>* table_warnings=nullptr) {
     SegmentExecutionLimits limits;
     if (source!="ASTRA.BAS") {
         // A nested replacement can split an existing interval in three.
@@ -1333,7 +1336,17 @@ std::unique_ptr<SegmentAttempt> solve_astra_segments(const SegmentPointInput& in
     };
     SegmentAttempt* match=nullptr;
     SegmentBoundaryAttempt* edge=nullptr;
-    const auto unavailable=[](const SegmentCoverage& c) {
+    bool reported_coverage=false;
+    const auto unavailable=[&](const SegmentCoverage& c) {
+        // A broad V,U range can start below the electron or the neutral
+        // carrier data. Such a segment cannot contain an admissible root.
+        if(input.ionized_overlay && c.missing_ion_coverage && !c.free_unavailable.empty()) {
+            if(table_warnings && !reported_coverage) {
+                table_warnings->push_back("Incomp: пропущены температуры без полного набора данных для ионизации. "+c.reason);
+                reported_coverage=true;
+            }
+            return true;
+        }
         return c.free_available.empty() || !c.fixed_unavailable.empty();
     };
     // Empty open intervals need no search. A lone representable temperature
@@ -1419,6 +1432,24 @@ void remove_table_fixed(std::vector<std::string>& names,const std::vector<std::p
     if(names.empty())throw std::runtime_error("FIX: no free candidate species remain");
 }
 
+// The ionized overlay is a mix of pinned gas data and the active input
+// rows. Report the actual fit for each product, including fixed amounts.
+void record_ion_overlay(DosPoint& point,const std::vector<Species>& table,double temperature,
+        const std::vector<std::pair<std::string,double>>& fixed,const CalculationBudget* budget) {
+    point.ion_catalog_kind=ion_bas_kind;
+    const auto record=[&](const std::string& name) {
+        if(budget)budget->checkpoint();
+        const auto& species=find_species(table,name);
+        const auto* fit=thermo_interval_at(species,temperature);
+        if(!fit)throw std::runtime_error("Incomp: no active source interval for "+name);
+        const char* source=species.reference==astra_text_reference ? "Incomp" :
+            species.reference=="user_supplied_astra_extrapolated_unverified" ? "Incomp_extrapolated" : "NASA9_pinned";
+        point.ion_species_sources.push_back({name,source,fit->minimum_K,fit->maximum_K});
+    };
+    for(const auto& name:point.candidates)record(name);
+    for(const auto& item:fixed)record(item.first);
+}
+
 std::unique_ptr<SegmentAttempt> solve_table_point(AstraPointCatalog& catalog,const std::string& source,
         SegmentPointInput input,const DosOptions& opts,const std::vector<Species>& data,
         DosPoint& point,const CalculationBudget* budget) {
@@ -1436,6 +1467,7 @@ std::unique_ptr<SegmentAttempt> solve_table_point(AstraPointCatalog& catalog,con
     // the final report would leave unrequested species in the equilibrium.
     std::vector<Species> selection;
     if (!requested.empty()) {
+        input.manual_candidates=true;
         std::set<std::string> seen;
         for(const auto& name:mandatory) {
             if(!seen.insert(name).second)throw std::runtime_error("Duplicate candidate: "+name);
@@ -1448,7 +1480,7 @@ std::unique_ptr<SegmentAttempt> solve_table_point(AstraPointCatalog& catalog,con
             }
         }
     }
-    auto root=solve_astra_segments(input,opts.t_min,opts.t_max,requested.empty() ? data : selection,budget,source,required);
+    auto root=solve_astra_segments(input,opts.t_min,opts.t_max,requested.empty() ? data : selection,budget,source,required,&point.warnings);
     if(!root && opts.uv_temperature_auto) {
         // The extra V,U pass must follow the same rows and gap rules.
         double lo=std::numeric_limits<double>::infinity(),hi=0;
@@ -1470,7 +1502,7 @@ std::unique_ptr<SegmentAttempt> solve_table_point(AstraPointCatalog& catalog,con
             // species so their exterior fits cover the new trial range.
             selection=catalog.inverse_catalog(lo,hi);
             required=catalog.required_at_solution(selection,atoms,mandatory);
-            root=solve_astra_segments(input,lo,hi,selection,budget,source,required);
+            root=solve_astra_segments(input,lo,hi,selection,budget,source,required,&point.warnings);
             if(root) point.warnings.push_back("V,U рассчитано при автоматическом расширении границ поиска по таблицам задания.");
         }
     }
@@ -1479,7 +1511,9 @@ std::unique_ptr<SegmentAttempt> solve_table_point(AstraPointCatalog& catalog,con
     // Check the solved state against the same source-order selection as a
     // direct P,T or V,T job. Report original intervals, not split pieces.
     std::vector<Species> direct;
-    catalog.select(t,mandatory,true,direct,point.astra_intervals,point.astra_overlays,point.warnings,atoms);
+    // FIX alone does not turn automatic product selection into a manual list.
+    catalog.select(t,requested.empty() ? requested : mandatory,true,direct,
+                   point.astra_intervals,point.astra_overlays,point.warnings,atoms);
     const auto at_solution=[&](const std::vector<Species>& table) {
         auto names=input.ionized ? automatic_ion_candidates(free_elements,t,t,table,{},budget,&table,fixed) :
                                    automatic_candidates(free_elements,t,t,false,table,budget);
@@ -1499,6 +1533,7 @@ std::unique_ptr<SegmentAttempt> solve_table_point(AstraPointCatalog& catalog,con
     };
     for(const auto& name:point.candidates)check_fit(name);
     for(const auto& item:fixed)check_fit(item.first);
+    if(input.ionized_overlay)record_ion_overlay(point,direct,t,fixed,budget);
     return root;
 }
 
@@ -1601,10 +1636,11 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
         user_snapshot = std::make_shared<const std::vector<Species>>(*job.astra_user_species);
         const bool charged=std::any_of(user_snapshot->begin(),user_snapshot->end(),
                                        [](const Species& s){return s.charge!=0;});
-        if(charged!=job.ionized || (charged && std::none_of(user_snapshot->begin(),user_snapshot->end(),
+        if((charged && !job.ionized) || (job.ionized && !overlay &&
+           std::none_of(user_snapshot->begin(),user_snapshot->end(),
             [](const Species& s){return s.name=="e-" && s.charge==-1;})))
             throw std::runtime_error("Inbibl: inconsistent charge mode or missing electron");
-        astra_catalog.emplace(*user_snapshot, overlay, job.installed_astra_overlay && opts.candidates.empty(),
+        astra_catalog.emplace(*user_snapshot, overlay, job.ionized, job.installed_astra_overlay && opts.candidates.empty(),
                               external_budget, job.local_astra_catalog_source);
         if(!job.fixed_species.empty()) {
             std::set<std::string> seen;
@@ -1881,9 +1917,14 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
         result.thermodynamic_data=thermodynamic_data_provenance(nasa_species());
         result.thermodynamic_data.kind="mixed_pinned_nasa_astra_unverified";
         const bool has_new_overlay=astra_catalog->has_new_species();
-        result.warnings.push_back(has_new_overlay ?
-            "Incomp: для новых веществ за внешними температурными границами применяется крайний пользовательский полином. Во внутренних разрывах новое вещество исключается. Для существующих веществ вне пользовательских интервалов применяются доступные при данной температуре данные NASA. В расчёт входят нейтральные газы и указанные в таблице конденсированные вещества. Свойства пользователя не проверены. Исходное стандартное давление пользовательских данных 101325 Па. Результат частичный." :
-            "Incomp: вне пользовательских интервалов применяются доступные при данной температуре данные NASA. Состав каталога ограничен нейтральными газами. Пользовательские записи не проверены. Исходное стандартное давление пользовательских данных 101325 Па. Результат частичный.");
+        std::string warning=has_new_overlay ?
+            "Incomp: для новых веществ за внешними температурными границами применяется крайний пользовательский полином. Во внутренних разрывах новое вещество исключается. Для существующих веществ вне пользовательских интервалов применяются доступные при данной температуре данные NASA. " :
+            "Incomp: вне пользовательских интервалов применяются доступные при данной температуре данные NASA. ";
+        if(job.ionized)
+            warning+="Ионы и электрон берутся из NASA9 с учётом замен и дополнений таблицы задания. ";
+        else warning+=has_new_overlay ? "В расчёт входят нейтральные газы и указанные в таблице конденсированные вещества. " :
+                                       "Состав каталога ограничен нейтральными газами. ";
+        result.warnings.push_back(warning+"Пользовательские записи не проверены. Исходное стандартное давление пользовательских данных 101325 Па. Результат частичный.");
     }
     if(inverse_bas && job.ionized) {
         result.thermodynamic_data=thermodynamic_data_provenance(nasa_species());
@@ -1902,6 +1943,8 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
     result.warnings.push_back("Равновесие ограничено выбранными веществами и фазами; отсутствие графита в списке не доказывает отсутствия сажи.");
     if(job.ionized && job.astra_user_database)
         result.warnings.push_back("Для расчёта ионизации используются ионы и электрон из таблицы задания. Неидеальность плазмы не учитывается.");
+    else if(job.ionized && job.astra_overlay_database)
+        result.warnings.push_back("Набор ионов ограничен доступными данными. Неидеальность плазмы не учитывается.");
     else if(job.ionized && !ion_bas && !inverse_bas) result.warnings.push_back("Ionized ideal-gas model uses a limited NASA9 ion catalog; missing ions and nonideal plasma effects are not included.");
     if(job.hp) result.warnings.push_back("Условия и стандартное состояние заданной энтальпии не проверены.");
     if(job.uv) result.warnings.push_back("Условия и стандартное состояние заданной внутренней энергии не проверены.");
@@ -2011,6 +2054,8 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
                     if(find_species(data,fixed.first).charge!=0 && std::find(ion_candidates.begin(),ion_candidates.end(),fixed.first)==ion_candidates.end()) ion_candidates.push_back(fixed.first);
                 validate_ion_candidates(free_elements,(job.hp||job.uv||job.ps||job.vs)?opts.t_min:t,ion_candidates,point_data,automatic,result.excluded_species,active_selection_budget);
                 if(job.hp||job.uv||job.ps||job.vs) validate_ion_candidates(free_elements,opts.t_max,ion_candidates,data,automatic,result.excluded_species,active_selection_budget);
+                if(job.astra_overlay_database)
+                    record_ion_overlay(point,point_data,t,result.fixed_species,active_selection_budget);
                 if (ion_bas) for (const auto& name : point.candidates) {
                     const auto& species=find_species(point_data,name);
                     const bool bas_species=!local_ions.empty() && name!="e-";
@@ -2549,6 +2594,7 @@ std::vector<SegmentPointInput> prepare_dos_segment_inputs(const DosJob& job,cons
         const auto p=dos_prepare_point(job,layout,i);
         SegmentPointInput input;input.index=i;input.mode=job.uv?SegmentMode::uv:job.ps?SegmentMode::ps:job.vs?SegmentMode::vs:SegmentMode::hp;
         input.ionized=job.ionized;input.fixed_species=resolved.fixed_species;input.excluded_species=resolved.excluded_species;
+        input.ionized_overlay=job.ionized && job.astra_overlay_database;
         input.allow_condensed_entropy=(job.ps || job.vs) && ordinary_dos_conditions(job);
         input.input_error=p.error;
         if(!job.hp && !job.uv && !job.ps && !job.vs) {

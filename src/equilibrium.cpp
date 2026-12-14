@@ -1390,7 +1390,7 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
                 centered_residual=residual;return true;
             } catch(const TPNumericalError&) {iterations=used;}
         }
-        if(!range_error.empty())throw std::runtime_error(range_error);
+        if(!range_error.empty())throw GasFractionUnderflow(range_error);
         return false;
     };
     // A negative amount at saturation calls for a gas-only trial. The
@@ -1480,11 +1480,12 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
                         continue;
                     }
                 }
-                // Multiple salts can bind almost all of the common anion.
-                // Retry a singular system once with updated carrier bounds.
-                // Recheck every original phase after the gas-only solve.
+                // Trace ions can make the first Jacobian singular. Neutral
+                // fixed amounts change the free inventory but leave the
+                // positive and negative charge sums free to balance.
+                const bool free_charge=model.solids.empty() && fixed_positive_charge==0 && fixed_negative_charge==0;
                 if(!retried_ion_seed && req.ionized && singly_charged &&
-                   (phases.empty() || can_try_gas_only) && full_req.fixed_species.empty() &&
+                   (phases.empty() || can_try_gas_only) && (full_req.fixed_species.empty() || free_charge) &&
                    dynamic_cast<const SingularMatrix*>(&e)) {
                     retried_ion_seed=true;
                     if(auto bounded=bounded_gas_seed(model,GasSeed::retighten)) {
@@ -1596,7 +1597,7 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
     Result result{req.temperature_K, solved_pressure, {}, {}, 0.0, iterations, {}};
     result.input_element_moles = full_req.element_moles;
     result.ionized=req.ionized;
-    if(auto error=gas_range_error(model,state); !error.empty())throw std::runtime_error(error);
+    if(auto error=gas_range_error(model,state); !error.empty())throw GasFractionUnderflow(error);
     for (size_t s = 0; s < model.gases.size(); ++s) {
         const double amount=state.gas_moles*state.fractions[s];
         result.amounts.push_back({model.gases[s]->name, false, amount, model.gases[s]->charge});

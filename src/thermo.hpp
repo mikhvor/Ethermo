@@ -20,6 +20,9 @@ struct TPNumericalError : std::runtime_error { using std::runtime_error::runtime
 // Singular linear system during an ideal equilibrium iteration. This is a
 // numerical failure, not a proof that the physical state cannot exist.
 struct TPSingularError : std::runtime_error { using std::runtime_error::runtime_error; };
+// An otherwise converged gas state contains a fraction or amount below
+// the normal floating point range. Do not substitute zero for that species.
+struct GasFractionUnderflow : std::runtime_error { using std::runtime_error::runtime_error; };
 
 inline constexpr double gas_constant = 8.31446261815324; // J/(mol K)
 inline constexpr double standard_pressure = 100000.0; // Pa

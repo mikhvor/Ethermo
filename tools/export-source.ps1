@@ -69,6 +69,7 @@ $files = @(
   'tests/astra_salt_cli.py',
   'tests/astra_private_ions_cli.py',
   'tests/astra_private_fix_cli.py',
+  'tests/astra_ion_overlay_cli.py',
   'src/local_astra_catalog.hpp', 'src/local_astra_catalog.cpp', 'src/astra_bas.hpp', 'src/astra_bas.cpp', 'tests/astra_bas_tests.cpp',
   'tests/nasa_noble_cantera.py', 'tests/relaxation_tests.cpp', 'tests/ps_tests.cpp', 'tests/vs_tests.cpp', 'tests/segment_search_tests.cpp', 'tests/segment_execute_tests.cpp', 'tests/segment_report_tests.cpp', 'tests/segment_dos_tests.cpp', 'tests/series_tests.cpp', 'tests/test_sandbox.hpp',
   'tests/test_sandbox_tests.cpp', 'tests/transport_source_test.py', 'tests/transport_tests.inc',

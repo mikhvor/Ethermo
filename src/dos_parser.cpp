@@ -374,7 +374,7 @@ void validate_ion_candidates(const ElementVector& atoms, double t, const std::ve
     const auto checkpoint=[&](){if(budget)budget->checkpoint();};checkpoint();
     const std::vector<std::pair<std::string,std::string>> supported{{"C","C+"},{"H","H+"},{"O","O+"},{"N","N+"},{"Ar","Ar+"},{"Cl","Cl+"},{"Al","Al+"},{"Zr","Zr+"},{"Mg","Mg+"},{"Na","Na+"},{"K","K+"},{"He","He+"},{"Ne","Ne+"},{"F","F+"},{"S","S+"},{"Kr","Kr+"},{"Xe","Xe+"}};
     auto validate=[&](const std::string& name,int charge,std::optional<size_t> element) {
-        if(std::find_if(names.begin(),names.end(),[&](const std::string& n){checkpoint();return n==name;})==names.end()) throw std::runtime_error("Ionized model requires candidate "+name);
+        if(std::find_if(names.begin(),names.end(),[&](const std::string& n){checkpoint();return n==name;})==names.end()) throw IonCoverageError("Ionized model requires candidate "+name);
         const auto it=std::find_if(data.begin(),data.end(),[&](const Species& s){checkpoint();return s.name==name;});
         if(it==data.end())throw std::runtime_error("Unknown or unavailable species: "+name);
         const auto& s=*it;
@@ -446,7 +446,7 @@ void validate_automatic_neutral_coverage(const ElementVector& atoms,const std::v
             }
         }
         if(!covered && !(any && all_excluded))
-            throw std::runtime_error("Ionized automatic selection has no covered neutral carrier for element "+std::string(element_symbols[e]));
+            throw IonCoverageError("Ionized automatic selection has no covered neutral carrier for element "+std::string(element_symbols[e]));
     }
 }
 std::vector<std::string> automatic_ion_candidates(const ElementVector& atoms, double lo, double hi, const std::vector<Species>& data, const std::vector<std::string>& explicitly_excluded,const CalculationBudget* budget,const std::vector<Species>* complete_catalog,const std::vector<std::pair<std::string,double>>& fixed_species) {
@@ -504,10 +504,13 @@ static bool has_charged_fix(const DosJob& job) {
 
 bool supports_astra_thermo_state(const DosJob& job) {
     if (!ordinary_dos_conditions(job) || has_charged_fix(job)) return false;
-    if(job.ionized && (!job.astra_user_database || job.astra_overlay_database ||
-       !job.local_astra_catalog_source.empty() || !job.astra_user_species ||
-       std::none_of(job.astra_user_species->begin(),job.astra_user_species->end(),
-                    [](const Species& row){return row.charge>0;})))return false;
+    if(job.ionized) {
+        if(!job.astra_user_species || job.installed_astra_overlay || !job.local_astra_catalog_source.empty())return false;
+        // END can obtain the charge carriers from the underlying gas catalog.
+        if(!job.astra_overlay_database && (!job.astra_user_database ||
+           std::none_of(job.astra_user_species->begin(),job.astra_user_species->end(),
+                        [](const Species& row){return row.charge>0;})))return false;
+    }
     if (ordinary_dos_temperature_state(job)) return true;
     return !job.tv && job.hp+job.uv+job.ps+job.vs==1 && job.temperature_K==0 &&
            (!job.energy_series_override || job.hp || job.uv);
@@ -1211,8 +1214,6 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax) {
     const auto extent = astra_job_catalog_extent(records,*header.terminator);
     auto block = parse_astra_thermo_block(std::string(records.substr(0,extent)),*header.terminator);
     const bool overlay = block.terminator == AstraRecordTerminator::end;
-    if(!noion && overlay)
-        throw std::runtime_error("Incomp END: для дополнения базы с ионизацией нет поддержки. Укажите Noion для нейтрального расчёта.");
     auto& data = block.species;
     const auto charged=[](const Species& row){return row.charge!=0;};
     if(noion) {
@@ -1222,6 +1223,8 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax) {
             if(data.empty())throw std::runtime_error("Noion: в таблице нет нейтральных веществ.");
             job.warnings.push_back("По директиве Noion строки ионов и электрона исключены из расчёта.");
         }
+    } else if(overlay) {
+        job.ionized=true;
     } else if(std::any_of(data.begin(),data.end(),charged)) {
         if(std::none_of(data.begin(),data.end(),[](const Species& row){return row.charge>0;}))
             throw std::runtime_error("Inbibl: для ионизации нужен положительный ион.");

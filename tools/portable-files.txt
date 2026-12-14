@@ -35,6 +35,7 @@ examples/inbibl-argon-fix.inp
 examples/inbibl-carbon.inp
 examples/inbibl-carbon-entropy.inp
 examples/incomp-he-ar.inp
+examples/incomp-argon-ion.inp
 examples/air.inp
 examples/air-ion.inp
 examples/steam-ion.inp

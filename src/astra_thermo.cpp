@@ -300,19 +300,19 @@ const Species& resolve_astra_overlay_species(const Species& replacement) {
 }
 const Species& resolve_astra_overlay_species_with_checkpoint(const Species& replacement,const std::function<void()>& checkpoint) {
     const auto* found=find_astra_overlay_species_with_checkpoint(replacement,checkpoint);
-    if(!found)throw std::runtime_error("Incomp: Unknown existing neutral gas with matching atoms");
+    if(!found)throw std::runtime_error("Incomp: Unknown existing gas with matching charge and atoms");
     return *found;
 }
 const Species* find_astra_overlay_species_with_checkpoint(const Species& replacement,const std::function<void()>& checkpoint) {
-    if(replacement.charge)throw std::runtime_error("Incomp END: charged rows require a private ENDEND table");
     if(replacement.condensed)return nullptr; // K* adds a phase, never replaces the gas.
     const Species* match=nullptr;
+    const auto spelling=formula_spelling(replacement.name);
     for(const auto& candidate:nasa_species()) {
         if(checkpoint)checkpoint();
-        if(candidate.condensed || candidate.charge!=0 || candidate.synthetic)continue;
-        if(formula_spelling(candidate.name)!=formula_spelling(replacement.name))continue;
+        if(candidate.condensed || candidate.charge!=replacement.charge || candidate.synthetic)continue;
+        if(formula_spelling(candidate.name)!=spelling)continue;
         if(candidate.atoms!=replacement.atoms)throw std::runtime_error("Incomp: ambiguous formula spelling and atoms");
-        if(match)throw std::runtime_error("Incomp: ambiguous neutral gas identifier");
+        if(match)throw std::runtime_error("Incomp: ambiguous gas identifier");
         match=&candidate;
     }
     return match;

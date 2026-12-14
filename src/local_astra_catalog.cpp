@@ -91,6 +91,8 @@ std::vector<Species> read_text_overlay(const std::string& bytes, const DosJob& j
     if (block.terminator != AstraRecordTerminator::end)
         throw std::runtime_error("local supplement requires END, found ENDEND");
     auto& rows = block.species;
+    if(std::any_of(rows.begin(),rows.end(),[](const Species& row){return row.charge!=0;}))
+        throw std::runtime_error("local supplement requires neutral rows");
     validate_astra_overlay(rows);
     rows.erase(std::remove_if(rows.begin(), rows.end(), [&](const Species& row) {
         if (job.composition_points.empty()) return !dos_species_compatible(row.atoms,job.elements);

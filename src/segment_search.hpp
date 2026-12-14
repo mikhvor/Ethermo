@@ -28,6 +28,11 @@ struct SegmentPointInput {
     std::vector<double> additional_boundaries_K;
     // Ordinary DOS P,S and V,S may sample gas in equilibrium with pure phases.
     bool allow_condensed_entropy{};
+    // A manually restricted product set need not include all atomic ions.
+    bool manual_candidates{};
+    // User-supplied gas fits can push a background ion below the numeric
+    // range at the cold endpoint of an otherwise usable Incomp interval.
+    bool ionized_overlay{};
 };
 struct SegmentPlannerLimits {
     std::size_t max_points{256};
@@ -55,6 +60,7 @@ struct SegmentCoverage {
     std::vector<std::size_t> fixed_unavailable;
     bool unverified{true};
     std::string reason;
+    bool missing_ion_coverage{};
 };
 struct TemperatureSegment {
     double lower_K{}, upper_K{}; // Both endpoints are open.
