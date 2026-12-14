@@ -1,6 +1,7 @@
 #include "thermo.hpp"
 #include "ideal_equilibrium.hpp"
 #include "condensed_tp.hpp"
+#include "condensed_tv.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -1002,10 +1003,19 @@ double solve_centered_dilution(const Model& model,Vector& x,const CenteredDiluti
 
 } // namespace
 
+static Result solve_equilibrium(const Request&,const std::vector<Species>&,unsigned,bool);
+
 Result solve(const Request& req, const std::vector<Species>& data) {
     try { return solve_with_iteration_limit(req, data, 1000); }
-    catch(const SingularNewton&) {
+    catch(const TPNumericalError& failure) {
         const auto original=std::current_exception();
+        if(req.volume_m3 && req.fixed_species.empty() &&
+           std::count_if(req.element_moles.begin(),req.element_moles.end(),[](double n){return n>0;})>=2) {
+            try { return solve_equilibrium(req,data,1000,true); }
+            catch(const CalculationCancelled&) {throw;}
+            catch(const std::runtime_error&) {std::rethrow_exception(original);}
+        }
+        if(!dynamic_cast<const SingularNewton*>(&failure))throw;
         if(req.ionized || req.volume_m3 || !req.fixed_species.empty())std::rethrow_exception(original);
         // Even callers without a deadline must not leave the fallback's nested
         // phase search unbounded. An explicit caller deadline remains authoritative.
@@ -1055,6 +1065,11 @@ Result solve(const Request& req, const std::vector<Species>& data) {
 
 Result solve_with_iteration_limit(const Request& full_req, const std::vector<Species>& data,
                                   unsigned max_iterations) {
+    return solve_equilibrium(full_req,data,max_iterations,false);
+}
+
+static Result solve_equilibrium(const Request& full_req,const std::vector<Species>& data,
+                                unsigned max_iterations,bool recover_tv) {
     checkpoint(full_req.budget);
     Request req=full_req;
     if (!std::isfinite(req.temperature_K) || req.temperature_K <= 0)
@@ -1446,7 +1461,24 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
     // A negative amount at saturation calls for a gas-only trial. The
     // original phase stability check still runs after that trial.
     if(saturated_pair && x.back()<=0)restart_gases();
-    for (;;) {
+    if(recover_tv) {
+        const auto candidate=detail::binary_saturation(req,model.active_elements,
+            {model.gases,model.gas_g},{model.solids,model.solid_g},max_iterations);
+        if(!candidate)throw TPNumericalError("Binary saturation could not be established");
+        x=candidate->potentials;
+        x.push_back(candidate->log_gas_moles);
+        if(req.ionized)x.push_back(candidate->charge_potential);
+        phases.clear();
+        for(const auto& item:candidate->solids) {
+            phases.push_back(item.first);
+            x.push_back(item.second/model.scale);
+        }
+        iterations=candidate->iterations;
+        state=evaluate(model,phases,x);
+        centered_residual=max_abs(state.residual);
+        for(double r:state.residual)if(!std::isfinite(r) || std::abs(r)>1e-10)
+            throw TPNumericalError("Binary saturation residual failed verification");
+    } else for (;;) {
         checkpoint(req.budget);
         bool converged = false;
         // Avoid losing the trace balances on the first full Newton

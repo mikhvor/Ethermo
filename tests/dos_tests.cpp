@@ -992,6 +992,40 @@ void verify_segment_preparation(const std::vector<Species>& data) {
     near(coord(excess[0],"N1"),0,0,"failed FIX coordinates retained");
 }
 
+void verify_small_pressure_report() {
+    const std::string source="<Noion>V=1,T=1800,[Ar]=1;";
+    const auto report=[&](const std::string& p,bool wide=false) {
+        const std::string pressure="      P="+p+"    T=1800         V=1            S=2.19226      I=1602.18  ";
+        std::string energy=wide
+            ? "      U=?5038.78     M=16.7342     Cp=0.926544     k=1          Cp\"=-0.18e+14"
+            : "      U=?602.18      M=14.7367     Cp=0.869684     k=1          Cp\"=-0.12e+14";
+        check(pressure.size()==77 && energy.size()==77,"invalid fixed-width SI fixture");
+        energy[8]='\0';
+        return "Исходные данные\r\n"+source+"\r\nХарактеристики равновесия - СИ\r\n"+pressure+"\r\n"+energy+"\r\n";
+    };
+    for (const auto& text:{report("0.1235e-5"),report("0.1003e-5",true),report("0.1584e-7"),report("0.107e-14")}) {
+        const auto automatic=decode_dos_document(text);
+        check(automatic.from_report && automatic.text==source && decode_dos_report_file(text).text==source,
+              "failed to recover source from SI report with small P and NUL in U");
+    }
+    const auto reject=[](const std::string& text) {
+        try { (void)decode_dos_report_file(text); }
+        catch (const std::runtime_error& error) {
+            check(std::string(error.what()).find("NUL")!=std::string::npos,"unexpected report diagnostic");
+            return;
+        }
+        throw std::runtime_error("unexpected NUL accepted in SI report");
+    };
+    for (const auto* p:{"0.1235e+5","0.1235E-5","0.1235e- ","0.1235e-x","0.12x5e-5","0.123e-05",
+                        "0.12e-123","1.1235e-5","0.123e-5 "}) reject(report(p));
+    auto other_column=report("0.1235e-5");
+    other_column.replace(other_column.find("T=1800 "),11,"T=0.1235e-5");
+    reject(other_column);
+    auto stray=report("0.1235e-5");
+    stray[stray.find("e-5")+2]='\0';
+    reject(stray);
+}
+
 void verify_vs_parser() {
         const auto vs=parse_dos("<Noion>V=1,S=7,[N]=2;");
         check(vs.vs && !vs.ps && !vs.hp && !vs.tv && !vs.uv && vs.volume_m3_kg==1 && vs.entropy_kJ_kg_K==7,"V,S scalar parsing");
@@ -3053,6 +3087,7 @@ int main() {
             check(ordinary.status=="complete" && !ordinary.points[0].nozzle_sections.empty(),"nozzle test seam leaked");
         }
         check(decode_dos("ASCII", "utf8") == "ASCII", "UTF-8 decode");
+        verify_small_pressure_report();
         const std::string bom="\xef\xbb\xbf";
         const std::string water_job_text="<Noion>P=.1,T=1000,[H]=2,[O]=1;\r\n";
         check(decode_dos(bom+water_job_text+"\x1a","utf8")==water_job_text,"UTF-8 file markers or CRLF");

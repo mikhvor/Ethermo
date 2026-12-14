@@ -117,6 +117,75 @@ static void paired_condensed_trace_tests() {
     }
   }
 }
+static void binary_condensed_tv_tests() {
+  for(bool ion:{false,true})for(bool second:{false,true})for(int diluents:{0,1,2}) {
+    // At fixed V, n_i=A*exp(a_i.lambda+q_i*psi-g_i/RT). No XY gas
+    // participates. With XY(s) alone the X and Y vapor inventories match.
+    const double gy=57-(ion?std::log(2.):0.);
+    std::vector<Species> data{
+      {"X",{1,0},false,{},true,58,"synthetic"}, {"Y",{0,1},false,{},true,gy,"synthetic"},
+      {"X(s)",{1,0},true,{},true,0,"synthetic"}, {"Y(s)",{0,1},true,{},true,0,"synthetic"},
+      {"XY(s)",{1,1},true,{},true,-5,"synthetic"}, {"X2Y(s)",{2,1},true,{},true,second?-8.:0.,"synthetic"}};
+    if(ion) {
+      data.push_back({"X+",{1,0},false,{},true,64,"synthetic",1});
+      data.push_back({"e-",{},false,{},true,54-std::log(1.+diluents),"synthetic",-1});
+    }
+    Request req{1500,0,{1,1},{},ion,.25};
+    // XY fixes lambda_X+lambda_Y=-5. When present, X2Y fixes
+    // 2*lambda_X+lambda_Y=-8. Each diluent shares lambda_X and the
+    // X+ ion potential. The electron weight scales with the cation count.
+    const double a=*req.volume_m3*standard_pressure/(gas_constant*req.temperature_K);
+    const double lx=second?-3.:-2.,ly=-5-lx;
+    const double x=a*std::exp(lx-58),y=a*std::exp(ly-gy);
+    const double z=ion?a*std::exp((lx-64-54)/2):0.;
+    const double trace=second?y-x-z:0.;
+    const double ar=a*std::exp(lx),he=ar/2,electrons=(1+diluents)*z;
+    const auto add_diluent=[&](const std::string& name,double neutral,double g) {
+      ElementVector atoms{};
+      const auto element=*element_index(name);
+      atoms[element]=1;
+      req.element_moles[element]=neutral+z;
+      data.push_back({name,atoms,false,{},true,g,"synthetic"});
+      if(ion)data.push_back({name+"+",atoms,false,{},true,64,"synthetic",1});
+    };
+    if(diluents>=1)add_diluent("Ar",ar,0);
+    if(diluents==2)add_diluent("He",he,std::log(2.));
+    // In either order, inactive polymorphs must not exhaust the phase
+    // search before it reaches the stable XY phase.
+    if(!second && !ion && diluents==1)for(int k=0;k<48;++k)
+      data.push_back({"XY_"+std::to_string(k),{1,1},true,{},true,1.+k,"synthetic"});
+    for(const auto& s:data)req.candidates.push_back(s.name);
+    const double gas=x+y+2*electrons+(diluents>=1?ar:0.)+(diluents==2?he:0.);
+    for(int order=0;order<2;++order) {
+      const auto r=solve(req,data);
+      check(r.ionized==ion && r.max_kkt_residual<=1e-8,"binary TV phase stability");
+      near(amount(r,"X")/x,1,1e-8,"binary TV X vapor");
+      near(amount(r,"Y")/y,1,1e-8,"binary TV Y vapor");
+      if(diluents>=1)near(amount(r,"Ar")/ar,1,1e-9,"binary TV Ar inventory");
+      if(diluents==2)near(amount(r,"He")/he,1,1e-9,"binary TV He inventory");
+      if(ion) {
+        near(amount(r,"X+")/z,1,1e-8,"binary TV X+ vapor");
+        if(diluents>=1)near(amount(r,"Ar+")/z,1,1e-8,"binary TV Ar+");
+        if(diluents==2)near(amount(r,"He+")/z,1,1e-8,"binary TV He+");
+        near(amount(r,"e-")/electrons,1,1e-8,"binary TV electron");
+        double charge=0;
+        for(const auto& item:r.amounts)charge+=item.moles*item.charge;
+        near(charge/electrons,0,1e-8,"binary TV carrier charge");
+        near(r.charge_residual_mol/electrons,0,1e-8,"binary TV charge");
+      }
+      near(amount(r,"X(s)"),0,0,"binary TV inactive X");
+      near(amount(r,"Y(s)"),0,0,"binary TV inactive Y");
+      near(amount(r,"XY(s)"),1-y-trace,1e-10,"binary TV bulk solid");
+      near(amount(r,"X2Y(s)"),trace,1e-8*trace,"binary TV trace solid");
+      // Subtract the balances symbolically before the bulk phase hides the vapor.
+      near((amount(r,"X")+(ion?amount(r,"X+"):0.)+amount(r,"X2Y(s)"))/amount(r,"Y"),
+           1,1e-8,"binary TV projected balance");
+      near(r.pressure_Pa/(standard_pressure*gas/a),1,1e-8,"binary TV vapor pressure");
+      near(r.properties.ideal_gas_volume_m3,*req.volume_m3,1e-10,"binary TV volume");
+      std::reverse(req.candidates.begin(),req.candidates.end());
+    }
+  }
+}
 static void no_gas_tp_tests(const std::vector<Species>& data) {
   Species gas1{"Xg",{1,0,0,0},false,{},true,0,"synthetic"};
   Species gas2{"X2g",{2,0,0,0},false,{},true,0,"synthetic"};
@@ -330,6 +399,7 @@ int main() { try {
   binary_no_gas_tp_tests();
   condensed_trace_tests();
   paired_condensed_trace_tests();
+  binary_condensed_tv_tests();
   budget_tests(d);
   // ASTRA EXAMPLE1 neutral approximation: 20% CO2 / 80% O2 at 0.01 MPa.
   // Full eligible NASA set includes carbon clusters and graphite; graphite is

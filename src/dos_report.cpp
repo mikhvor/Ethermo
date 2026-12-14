@@ -64,6 +64,14 @@ bool padded_equilibrium_row(std::string_view report, std::size_t input_end, std:
         if (row.substr(at,label.size()) != label) return false;
         auto value = row.substr(at+label.size(),limit-at-label.size());
         while (!value.empty() && value.back() == ' ') value.remove_suffix(1);
+        // Small SI pressures occupy nine characters in ASTRA.RES, e.g.
+        // 0.1235e-5 or 0.107e-14. Accept these layouts only for P.
+        if (const auto e = value.find('e'); label == "P=" && e != value.npos) {
+            return value.size()==9 && (e==6 || e==5) && value.substr(0,2)=="0." &&
+                   value[2]!='0' && value.find_first_not_of("0123456789",2)==e &&
+                   value[e+1]=='-' && value[e+2]!='0' &&
+                   value.find_first_not_of("0123456789",e+2)==value.npos;
+        }
         if (!value.empty() && value.front() == '-') value.remove_prefix(1);
         const auto exponent = value.find('e');
         if (exponent != value.npos) {
