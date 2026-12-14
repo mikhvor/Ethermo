@@ -2664,7 +2664,16 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         assert regrouped["input"]["components"][0]["formula"] == "He1Ar"
         assert [(part["formula"], part["original_percent"]) for part in entered["input"]["components"]] == [
             ("He", 0), ("He", 10), ("He", 10), ("Ar", 80)]
-        assert job(f"<Ion>{state},(0%He),(100%Ar);").returncode == 2
+        absent = parsed(job(f"<Ion>{state},(0%Xe),(20%He),(80%Ar);"), 0)
+        assert absent["input"]["components"][0]["formula"] == "Xe"
+        assert absent["points"][0]["result"] == pts[0]["result"]
+        assert absent["points"][0]["candidates"] == pts[0]["candidates"]
+        if thermal == "T":
+            zeros = parsed(job(f"<Ion>{state},(0%He1),(N0%He),(80%Ar),N0=20,0;"), 0)
+            assert len(zeros["points"]) == 2 and zeros["points"][0]["result"] == pts[0]["result"]
+            pure = parsed(job(f"<Ion>{state},(100%Ar);"), 0)["points"][0]
+            assert zeros["points"][1]["result"] == pure["result"]
+            assert zeros["points"][1]["candidates"] == pure["candidates"]
         clean = f"<Ion>{state},[He]=2,(20%He),(80%Ar);"
         mixed = parsed(job(clean), 0)
         assert mixed["input"]["mixed_element_moles_applied"] is True

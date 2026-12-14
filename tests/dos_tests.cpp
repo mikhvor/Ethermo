@@ -617,6 +617,57 @@ static void verify_element_composition_series(const std::vector<Species>& data) 
     rejected(feed+"N0=1,2;","missing second elemental N column");
 }
 
+static void verify_zero_mass_portions() {
+    for(const std::string mode:{"<Noion>","<Ion>",""}) {
+        const auto prefix=mode+"V=1,T=1000,";
+        const auto pure=parse_dos(prefix+"(100%Ar);");
+        const auto indexed=parse_dos(prefix+"(0%Ar11),(100%Ar);");
+        check(indexed.elements==pure.elements && indexed.components.size()==2 &&
+              indexed.components.front().formula=="Ar11" && indexed.components.front().normalized_percent==0,
+              "zero portion with a different atomic index");
+        for(const std::string state:{"P=.1,T=3000","V=1,T=3000","P=.1,I=3000","V=1,U=1500",
+                                     "P=.1,S=12.4","V=1,S=11.15"}) {
+            const auto start=mode+state+",";
+            const auto isolated=parse_dos(start+"(0%He),(100%Ar);");
+            check(isolated.elements==pure.elements && isolated.ionized==(mode!="<Noion>") &&
+                  isolated.components.size()==2 && isolated.components.front().formula=="He" &&
+                  isolated.components.front().normalized_percent==0,"isolated zero portion changed "+start);
+            check(parse_dos(start+"(0%He),(0%He),(100%Ar);").elements==pure.elements,
+                  "repeated zero portions changed "+start);
+            rejected(start+"(0%He),(0%Ar);","zero total mass in "+start);
+        }
+        const auto hp=parse_dos(mode+"P=.1,I=1000,(0%Ar),(100%Ar[800]);");
+        const auto uv=parse_dos(mode+"V=1,U=800,(0%Ar),(100%Ar[600]);");
+        near(hp.enthalpy_kJ_kg,1000,0,"missing zero-portion enthalpy must retain input I");
+        near(uv.internal_energy_kJ_kg,800,0,"missing zero-portion energy must retain input U");
+        for(const auto* job:{&hp,&uv})
+            check(job->elements==pure.elements && !job->energy_series_override && !job->warnings.empty() &&
+                  job->warnings.back().find("incomplete")!=std::string::npos,"missing incomplete energy warning");
+        check(parse_dos(prefix+"(0%He1),(0%HE),(100%Ar);").elements==pure.elements,
+              "two differently spelled zero portions changed the argon inventory");
+        for(const std::string amounts:{"20,30","20,0"}) {
+            const auto feed="(N0%He),(80%Ar),N0="+amounts+";";
+            const auto control=parse_dos(prefix+feed);
+            for(const std::string formula:{"He","He1","He2Ar3"}) {
+                const auto series=parse_dos(prefix+"(0%"+formula+"),"+feed);
+                check(series.composition_points.size()==2 && series.ionized==(mode!="<Noion>"),
+                      "zero portion changed N series length or ion mode");
+                for(size_t i=0;i<2;++i) {
+                    const auto& row=series.composition_points[i];
+                    const auto& expected=control.composition_points.at(i);
+                    check(row.elements && row.elements==expected.elements && row.variables==expected.variables &&
+                          row.percentage_sum==expected.percentage_sum && row.components.size()==3 &&
+                          row.components.front().formula==formula && row.components.front().normalized_percent==0,
+                          "zero portion changed an N composition");
+                }
+                if(amounts=="20,0")
+                    check(series.composition_points.back().elements==pure.elements,
+                          "zero portion introduced helium into a pure argon row");
+            }
+        }
+    }
+}
+
 static void verify_he_ar_composition_grid(const std::vector<Species>& data) {
     const std::string mixture = ",(N0%He),(N1%Ar),N0=20,50,N1=80,50;";
     const std::string prefix="<Noion>P=.1,T=2000,(N0%He),(N1%Ar),";
@@ -712,10 +763,12 @@ static void verify_he_ar_composition_grid(const std::vector<Species>& data) {
     tampered=replaced;
     tampered.energy_series_override->effective_value_kJ_kg=820;
     rejects_job(tampered,"a single energy applied across an N mixture grid");
-    // Applying a product constraint must preserve each positive N feed.
+    // Product constraints must preserve the N feed, including literal zero portions.
     for(const std::string state:{"<Noion>P=.1,T=1500,2500,","<Noion>V=1,T=1500,2500,"})
     for(const std::string feed:{"[Xe]=1,(N0%Xe),(N1%Ar),N0=50,52,N1=50,48",
-                                "(5%Xe),(N0%Xe),(N1%Ar),N0=45,47,N1=50,48"}) {
+                                "(5%Xe),(N0%Xe),(N1%Ar),N0=45,47,N1=50,48",
+                                "(0%Xe),(N0%Xe),(50%Ar),N0=50,52",
+                                "(0%Ar),(50%Xe),(N0%Ar),N0=50,0"}) {
         const auto control=parse_dos(state+feed+";");
         for(const std::string constraint:{",DEL=Xe2;",",FIX=Xe2-.01;"}) {
             const auto job=parse_dos(state+feed+constraint);
@@ -734,7 +787,6 @@ static void verify_he_ar_composition_grid(const std::vector<Species>& data) {
             }
         }
     }
-    rejected("<Noion>P=.1,T=1500,(0%Xe),(N0%Xe),(50%Ar),N0=50,52,DEL=Xe2;","zero constrained portion");
     rejected("<Noion>P=.1,T=1500,(5%Xe),(N0%Xe),(50%Ar),N0=45,0,FIX=Xe2-.01;","zero constrained N repeat");
     rejected("<Noion>P=.1,T=1500,[Xe]=1,(N0%Xe),(50%Ar),N0=50,0,DEL=Xe2;","zero constrained mixed N");
 
@@ -1672,6 +1724,7 @@ int main() {
         }
         verify_axes(data);
         verify_element_composition_series(data);
+        verify_zero_mass_portions();
         verify_he_ar_composition_grid(data);
         verify_segment_preparation(data);
         verify_entropy_parser();
@@ -2791,7 +2844,8 @@ int main() {
             rejected("<Noion>P=.1,T=1000,(0%He),(0%H2O);","all literal percentages zero");
             rejected("<Noion>P=.1,T=1000,(-1%He),(100%H2O);","negative literal mass percentage");
             check(parse_dos("<Noion>P=.1,I=0,(40%H2O),(60%H2O);").components.size()==2,"duplicate formula in P,I");
-            rejected("<Noion>P=.1,I=0,(0%He),(100%H2O);","zero literal percentage in P,I");
+            check(parse_dos("<Noion>P=.1,I=0,(0%He),(100%H2O);").elements==whole.elements,
+                  "isolated zero portion changed the water inventory in P,I");
             const auto overlap = parse_dos("<Noion>P=.1,T=1000,[H]=1,(100%H2O);");
             const double water_mol = 1000/(2*1.00794+15.9994);
             near(overlap.elements[*element_index("H")],(2*water_mol+1)/1.00100794,1e-10,"mixed hydrogen atom inventory");
@@ -2810,17 +2864,17 @@ int main() {
             near(volume_mixed.elements[*element_index("He")],1/1.004002602,1e-12,"V,T mixed helium inventory");
             near(volume_mixed.elements[*element_index("O")],water_mol/1.004002602,1e-10,"V,T mixed oxygen inventory");
             for(const auto* input:{"<Noion>V=1,T=1000,(0%H2O),(100%H2O);",
+                                   "<Noion>V=1,T=1000,(0%He),(100%H2O);",
                                    "<Noion>T=1000,V=1,(100%H2O),(0%H2O);"})
-                check(parse_dos(input).elements==whole.elements,"V,T zero repeated portion changed the water inventory");
+                check(parse_dos(input).elements==whole.elements,"V,T zero portion changed the water inventory");
+            check(parse_dos("<Noion>V=1,T=1000,(40%H2O),(60%H2O),(0%He);").elements==
+                  parse_dos("<Noion>V=1,T=1000,(40%H2O),(60%H2O);").elements,
+                  "V,T trailing zero portion changed the split water inventory");
             const auto ion_volumes=parse_dos("<Ion>V=1,T=1000,V=2,(100%H2O),DEL=Ar;");
             check(ion_volumes.ionized && ion_volumes.tv && ion_volumes.axis=="V" &&
                   ion_volumes.values==std::vector<double>({1,2}) && ion_volumes.elements==whole.elements &&
                   ion_volumes.exclusions.at(0).source_name=="Ar","continued V changed the ionized water input");
-            for(const auto* input:{"<Noion>V=1,T=1000,(0%He),(100%H2O);",
-                                   "<Noion>V=1,T=1000,(40%H2O),(60%H2O),(0%He);",
-                                   "<Noion>V=1,T=1000,(0%He),(0%He),(100%Ar);",
-                                   "<Noion>V=1,T=1000,(0%He),(N0%He),N0=100;",
-                                   "<Ion>V=1,T=1000,(40%He),(60%He),FIX=He-.1;",
+            for(const auto* input:{"<Ion>V=1,T=1000,(40%He),(60%He),FIX=He-.1;",
                                    "<Ion>V=1,U=0,[He]=1,(100%H2O),DEL=Ar;",
                                    "<Noion>V=1,T=1000,[He]=1,(100%H2O),DEL=Ar;"})
                 rejected(input,"unsupported V,T portion or non-ordinary job");
@@ -2834,7 +2888,8 @@ int main() {
                   case_repeat.components.size()==3 && case_repeat.components[0].formula=="hE",
                   "case-insensitive repeated portion lost its spelling");
             for(const auto& [zero_formula,positive_formula]:std::vector<std::pair<std::string,std::string>>{
-                    {"He1Ar","Ar1He"},{"C1O1Co","CoC1O"},{"AgNi","NiCuAg"}}) {
+                    {"He1","HE2"},{"He1Ar","Ar1He"},{"C1O1Co","CoC1O"},{"AgNi","NiCuAg"},
+                    {"C1O","Co"},{"HeAr","He"}}) {
                 const std::string prefix="<Noion>V=1,T=1000,";
                 const auto ref=parse_dos(prefix+"(100%"+positive_formula+");");
                 const auto with_zero=parse_dos(prefix+"(0%"+zero_formula+"),(100%"+positive_formula+");");
@@ -2842,14 +2897,6 @@ int main() {
                       with_zero.components.front().formula==zero_formula &&
                       with_zero.components.front().normalized_percent==0,"zero portion changed elemental inventory");
             }
-            for(const auto* input:{"<Noion>V=1,T=1000,(0%He1),(100%HE2);",
-                                   "<Noion>V=1,T=1000,(0%Ar11),(100%Ar);",
-                                   "<Noion>V=1,T=1000,(0%C1O),(100%Co);",
-                                   "<Noion>V=1,T=1000,(0%HeAr),(100%He);",
-                                   "<Noion>V=1,T=1000,(0%He1),(N0%HE),(80%Ar),N0=20,30;",
-                                   "<Noion>V=1,T=1000,(0%He1),(0%HE),(100%Ar);"})
-                rejected(input,"unsupported isolated zero portion");
-
             for(const std::string mode:{"<Ion>",""})
             for(const std::string state:{"P=.1,T=3000","V=1,T=3000","P=.1,I=3000","V=1,U=1500",
                                          "P=.1,S=12.4","V=1,S=11.15"}) {
@@ -2874,9 +2921,8 @@ int main() {
                 near(*mixed.mixed_input_mass_kg,1.008005204,1e-12,"ionized mixed input mass");
                 const auto he=*element_index("He");
                 near(mixed.elements[he],(reference.elements[he]+2)/1.008005204,1e-10,"mixed He inventory");
-                rejected(prefix+"(0%He),(100%Ar);","ionized isolated zero portion");
-                rejected(prefix+"(0%He),(N0%He),N0=100;","variable serving as a fixed positive repeat");
-                rejected(prefix+"(0%He),(0%He),(100%Ar);","zero repeated twice without positive He");
+                check(parse_dos(prefix+"(0%He),(N0%He),N0=100;").composition_points.at(0).elements==
+                      parse_dos(prefix+"(100%He);").elements,"zero portion changed a singleton N row");
             }
         }
 

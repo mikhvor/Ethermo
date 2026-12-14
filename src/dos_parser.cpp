@@ -941,7 +941,9 @@ DosJob Parser::parse(const AstraDirective* catalog) {
                 expect(']');
             }
             expect(')');
-            if(!keys.insert("("+f+")").second)repeated_component=true;
+            // A literal zero contributes no feed, including under DEL or FIX.
+            if((variable || n>0 || syntax!=DosFormulaSyntax::astra) &&
+               !keys.insert("("+f+")").second)repeated_component=true;
             try { formulas.push_back(parse_formula(f,syntax)); } catch(const std::exception& e){fail(e.what());}
             j.components.push_back({f,n,0,enthalpy,density,variable});j.percentage_sum+=n;if(!std::isfinite(j.percentage_sum))fail("percentage sum overflow");
         } else {
@@ -1194,7 +1196,8 @@ DosJob Parser::parse(const AstraDirective* catalog) {
     const bool allow_continuation=ordinary || (plain_state && supports_constrained_grid(j));
     // DEL and FIX constrain products. For positive N series, ASTRA still
     // combines repeated portions and treats [element] as input metadata.
-    const bool ordinary_portions=ordinary || (allow_continuation && !zero_literal_portion &&
+    const bool ordinary_portions=ordinary || (allow_continuation &&
+        (!zero_literal_portion || syntax==DosFormulaSyntax::astra) &&
         std::any_of(j.components.begin(),j.components.end(),[](const auto& c){return c.variable.has_value();}) &&
         std::all_of(variables.begin(),variables.end(),[](const auto& column){
             return !column || std::find(column->begin(),column->end(),0.0)==column->end();
@@ -1211,29 +1214,12 @@ DosJob Parser::parse(const AstraDirective* catalog) {
     if(repeated_composition && !allow_continuation)fail("repeated composition variables require an ordinary state");
     if(repeated_component && !ordinary_portions)fail("duplicate formula");
     if(zero_literal_portion && !(pt && ordinary && !j.ionized)) {
-        if(!ordinary)fail("mass percentage must be positive");
         if(syntax==DosFormulaSyntax::astra) {
-            // ASTRA accepts a zero portion when its elements are supplied
-            // by other portions. Their order, grouping and indices may differ.
-            std::array<bool,element_count> present{};
-            for(size_t c=0;c<formulas.size();++c)if(j.components[c].original_percent>0)
-                for(size_t e=0;e<element_count;++e)if(formulas[c][e]>0)present[e]=true;
-            const auto first=std::find(present.begin(),present.end(),true);
-            const auto index=static_cast<size_t>(first-present.begin());
-            std::set<double> single_indices;
-            if(first!=present.end() && std::find(first+1,present.end(),true)==present.end())
-                for(size_t c=0;c<formulas.size();++c)if(j.components[c].original_percent>0)
-                    single_indices.insert(formulas[c][index]);
-            for(size_t c=0;c<formulas.size();++c) {
-                if(j.components[c].variable || j.components[c].original_percent!=0)continue;
-                for(size_t e=0;e<element_count;++e)if(formulas[c][e]>0 && !present[e])
-                    fail("zero portion contains an element absent from positive portions: "+std::string(element_symbols[e]));
-                // In single-element jobs with different indices the original
-                // can emit just the input header. Keep the repeat check here.
-                if(!single_indices.empty() && !single_indices.count(formulas[c][index]))
-                    fail("zero portion requires a positive repeat for a single element");
-            }
+            // Keep the original portions for the report and the completeness
+            // checks on energies and densities. Only the feed skips zero mass.
+            if(!plain_state || !ordinary_dos_mode(j))fail("mass percentage must be positive");
         } else {
+            if(!ordinary)fail("mass percentage must be positive");
             std::set<std::string> positive;
             for(const auto& part:j.components)if(!part.variable && part.original_percent>0)positive.insert(part.formula);
             for(const auto& part:j.components)

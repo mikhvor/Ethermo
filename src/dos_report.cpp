@@ -780,7 +780,26 @@ void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosR
                 matches.push_back(species.name);
         }
         if(matches.empty() && inactive_ion)return std::string{};
-        if(matches.empty()) throw std::runtime_error(std::string(operation)+" species is unavailable: "+excluded.source_name);
+        if(matches.empty()) {
+            std::string message=std::string(operation)+" species is unavailable: "+excluded.source_name;
+            // ASTRA reads KRb as Kr+B, while RbK reverses the catalog order.
+            // Only suggest a correction. Atom counts alone cannot identify isomers.
+            if(std::string_view(operation)=="DEL" && !excluded.condensed && !excluded.charge &&
+               input_name.size()==3 && (spelling=="KRB" || spelling=="RBK")) {
+                const auto krb=astra_formula_atoms("K1Rb");
+                const bool present=job.composition_points.empty() ? dos_species_compatible(krb,job.elements) :
+                    std::any_of(job.composition_points.begin(),job.composition_points.end(),[&](const auto& point){
+                        return point.elements && dos_species_compatible(krb,*point.elements);
+                    });
+                if(present && std::count_if(data.begin(),data.end(),[&](const Species& row){
+                    checkpoint();
+                    return !row.synthetic && !row.condensed && !row.charge && row.atoms==krb &&
+                           catalog_formula_matches(row.name,false,0,"KRB");
+                })==1)
+                    message+=". Для исключения молекулы калия и рубидия укажите DEL=K1Rb.";
+            }
+            throw std::runtime_error(message);
+        }
         if(matches.size()>1 && excluded.condensed && !excluded.charge && &catalog==&nasa_species() &&
            ordinary_dos_mode(job) && !job.astra_user_database && !job.astra_overlay_database &&
            !job.ionized_bas_species && consecutive_phases(matches,catalog)) {
