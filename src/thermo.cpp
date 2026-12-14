@@ -28,6 +28,10 @@ const Interval* thermo_interval_at(const Species& species,double t) {
             if (species.reference=="local_astra_bas_unverified") break;
         }
     }
+    if(selected && (t==selected->minimum_K || t==selected->maximum_K)) {
+        for(const auto& edge:species.astra_point_fits)
+            if(t==edge.minimum_K && t==edge.maximum_K)return &edge;
+    }
     return selected;
 }
 

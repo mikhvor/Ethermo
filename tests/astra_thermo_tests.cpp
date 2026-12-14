@@ -6,6 +6,7 @@
 #include <charconv>
 #include <cmath>
 #include <functional>
+#include <initializer_list>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -123,6 +124,82 @@ void check_private_table_fields() {
     const auto argon="<Inbibl>P=.1,T=1000,[Ar]=1;Ar"+fields;
     rejects([&]{parse_dos(argon+"+1*Ar"+fields+"ENDEND");},"ЭЛ.ГAЗ");
     rejects([&]{parse_dos(argon+"-1*Ar"+fields+"ЭЛ.ГAЗ"+fields+"ENDEND");},"положительный");
+}
+void check_private_condensed_intervals() {
+    struct Probe { double t; unsigned row; };
+    const auto below=[](double t){return std::nextafter(t,0.);};
+    const auto above=[](double t){return std::nextafter(t,t+1.);};
+    const auto solid=[](const std::string& prefix,const std::string& bounds_and_f1) {
+        return prefix+"*Ar,"+bounds_and_f1+",5,0,0,0,0,0,1000;\r\n";
+    };
+    for (bool overlay : {false,true}) {
+        const std::string mode=overlay ? "<Noion<Incomp>" : "<Noion<Inbibl>";
+        const auto head=mode+"P=.1,T=1000,(80%Ar),(20%He);\r\n"
+            "Ar,300,6000,40,5,0,0,0,0,0,1000;\r\nHe,300,6000,50,5,0,0,0,0,0,0;\r\n";
+        const auto end=overlay ? "END" : "ENDEND";
+        const auto verify=[&](const std::string& phases,std::initializer_list<Probe> probes) {
+            const auto job=parse_dos(head+phases+end);
+            const auto& rows=*job.astra_user_species;
+            const auto groups=group_astra_records(rows,overlay);
+            check(job.astra_overlay_database==overlay && groups.size()==3 && !groups.back().original &&
+                  groups.back().rows.size()==rows.size()-2,"condensate labels must share one separate phase");
+            const auto inverse=astra_inverse_species(rows,groups.back(),overlay,300,6000);
+            check(inverse.name=="Ar(c)" && inverse.condensed && !inverse.charge &&
+                  inverse.atoms==rows.front().atoms && !rows.front().condensed,"invalid neutral argon phase");
+            for (const auto& probe:probes) {
+                const auto direct=select_astra_records(rows,probe.t,overlay);
+                check(direct.back().active_row==probe.row,"wrong direct condensed source row");
+                const auto* fit=thermo_interval_at(inverse,probe.t);
+                check(fit && fit->astra_row==probe.row,"wrong inverse condensed source row");
+                const auto expected=nasa_properties(rows.at(probe.row),probe.t);
+                const auto actual=nasa_properties(inverse,probe.t);
+                check(close(actual.s_J_mol_K,expected.s_J_mol_K) && close(actual.g_rt,expected.g_rt) &&
+                      close(actual.h_J_mol,expected.h_J_mol),"condensed phase properties differ from source row");
+            }
+        };
+        for (const auto* prefix:{"K","0","1","2","01","10"})
+            verify(solid(prefix,"300,6000,52"),{{300,2},{1000,2},{6000,2}});
+        rejects([&]{parse_dos(head+solid("К","300,6000,52")+end);},"Inbibl"); // Cyrillic U+041A
+
+        // DOS uses the first strict interior fit, or the last matching endpoint
+        // when no interior fit covers T. Row numbers include the two gas rows.
+        for (const auto* second:{"K","2"}) {
+            const auto low=solid("1","300,1500,48"), high=solid(second,"1500,6000,52");
+            verify(low+high,{{below(1500),2},{1500,3},{above(1500),3}});
+            verify(high+low,{{below(1500),3},{1500,3},{above(1500),2}});
+            verify(solid("1","300,6000,48")+solid(second,"300,6000,52"),
+                   {{300,3},{above(300),2},{1000,2},{below(6000),2},{6000,3}});
+        }
+        const auto outer=solid("K","300,6000,52"), inner=solid("K","1000,2000,48");
+        verify(inner+outer,{{below(1000),3},{1000,3},{above(1000),2},
+                            {below(2000),2},{2000,3},{above(2000),3}});
+        verify(outer+inner,{{300,2},{1000,2},{1500,2},{2000,2},{6000,2}});
+        verify(solid("K","1500,6000,52")+solid("K","300,2000,48"),
+               {{below(1500),3},{1500,3},{above(1500),2},{below(2000),2},{2000,2},{above(2000),2}});
+        verify(solid("K","300,6000,48")+solid("K","300,6000,50")+outer,
+               {{300,4},{above(300),2},{below(6000),2},{6000,4}});
+
+        // Only the exact endpoint uses the second polynomial. Incomp
+        // extrapolates the first one below 1500 K, so the endpoint must
+        // remain visible even when both open intervals have the same fit.
+        const auto table=head.substr(head.find(",(80%Ar)"))+
+            solid("1","1500,6000,48")+solid("K","1500,6000,52")+end;
+        DosOptions opts;
+        opts.t_min=1490;
+        opts.t_max=1510;
+        for(bool volume:{false,true}) {
+            const auto target=volume ? "V=1,S=12.74193262042931" : "P=.1,S=13.503076967270252";
+            const auto result=execute_dos(parse_dos(mode+target+table),opts,nasa_species());
+            const auto& point=result.points.at(0);
+            const auto& state=volume ? point.vs_result.value().tv_result : point.ps_result.value().tp_result;
+            check(state.temperature_K==1500,"missed isolated endpoint root");
+            const auto check_active=[](const auto& rows) {
+                return rows.size()==4 && !rows[2].active && rows[3].active && rows[3].species=="Ar(c)";
+            };
+            check(overlay ? check_active(point.astra_overlays) : check_active(point.astra_intervals),
+                  "inverse report selected the wrong condensate row");
+        }
+    }
 }
 void check_series_api() {
     const std::string records = "He,300,1200,40,5,0,0,0,0,0,0;";
@@ -327,6 +404,7 @@ void check_vt_catalog_states() {
 int main(){try{
  check_catalog_header_comments();
  check_private_table_fields();
+ check_private_condensed_intervals();
  check_condensed_entropy();
  check_series_api();
  check_inverse_catalog_intervals();

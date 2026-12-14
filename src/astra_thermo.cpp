@@ -30,8 +30,11 @@ std::string astra_field(std::string_view field, bool numeric) {
     }),value.end());
     return value;
 }
-bool condensed_prefix(std::string_view id) {
-    return id.size()>=2 && (id[0]=='K' || id[0]=='k') && id[1]=='*';
+std::size_t condensed_prefix(std::string_view id) {
+    if(id.size()>=2 && (id[0]=='K' || id[0]=='k') && id[1]=='*')return 2;
+    // Without an explicit sign DOS treats a decimal prefix as K*, not a charge.
+    const auto star=id.find_first_not_of("0123456789");
+    return star!=id.npos && star>0 && id[star]=='*' ? star+1 : 0;
 }
 bool electron_record(std::string_view id) {
     // The original CP866 name uses Latin A and Cyrillic letters elsewhere.
@@ -85,7 +88,7 @@ double checked_add(double a,double b) {
     return result;
 }
 void validate_record(const Species& sp) {
-    if((sp.charge && (sp.condensed || sp.reference!=astra_text_reference)) || sp.synthetic ||
+    if((sp.charge && (sp.condensed || sp.reference!=astra_text_reference)) || sp.synthetic || !sp.astra_point_fits.empty() ||
        (sp.reference!=astra_text_reference && sp.reference!=bas_reference) || sp.intervals.size()!=1)
         throw std::runtime_error("Inbibl: unsupported species data");
     auto formula=sp.name;
@@ -158,6 +161,24 @@ std::vector<AstraSpeciesRows> group_astra_records(const std::vector<Species>& re
     }
     return groups;
 }
+namespace {
+std::optional<std::size_t> active_astra_row(const std::vector<Species>& records, const AstraSpeciesRows& group,
+                                           double t, const std::function<void()>& checkpoint) {
+    std::optional<std::size_t> endpoint;
+    for (auto index:group.rows) {
+        if (checkpoint) checkpoint();
+        const auto& row=records.at(index);
+        const auto& range=row.intervals.at(0);
+        if (t<range.minimum_K || t>range.maximum_K) continue;
+        // Text condensates prefer the first strict interior. If every
+        // matching row is at an endpoint, the last of those rows wins.
+        if (!row.condensed || row.reference!=astra_text_reference ||
+            (t>range.minimum_K && t<range.maximum_K)) return index;
+        endpoint=index;
+    }
+    return endpoint;
+}
+}
 Species astra_inverse_species(const std::vector<Species>& records, const AstraSpeciesRows& group,
                               bool overlay, double lo, double hi, const std::function<void()>& checkpoint) {
     if (group.rows.empty() || (group.original && !overlay))
@@ -166,6 +187,8 @@ Species astra_inverse_species(const std::vector<Species>& records, const AstraSp
         throw std::runtime_error("Inbibl/Incomp: invalid search bounds");
     Species result=records.at(group.rows.front());
     result.intervals.clear();
+    const bool phase_edges=result.condensed && result.reference==astra_text_reference && group.rows.size()>1;
+    std::vector<double> edges;
     // Put the source fits in descending precedence. A replacement has the
     // canonical NASA name and uses the original fits outside all user rows.
     std::vector<Interval> fits;
@@ -173,6 +196,12 @@ Species astra_inverse_species(const std::vector<Species>& records, const AstraSp
         if (checkpoint) checkpoint();
         fits.push_back(records.at(index).intervals.at(0));
         fits.back().astra_row=static_cast<unsigned>(index);
+        if(phase_edges) {
+            // Incomp may extend the outer fit below. Retain the original
+            // endpoints as distinct probes even after extrapolation.
+            edges.push_back(fits.back().minimum_K);
+            edges.push_back(fits.back().maximum_K);
+        }
     }
     if (group.original) {
         result.name=group.original->name;
@@ -190,7 +219,6 @@ Species astra_inverse_species(const std::vector<Species>& records, const AstraSp
         last.maximum_K=(std::max)(last.maximum_K,hi);
     }
 
-    std::vector<double> edges;
     for (const auto& fit : fits) {
         edges.push_back(fit.minimum_K);
         edges.push_back(fit.maximum_K);
@@ -207,13 +235,25 @@ Species astra_inverse_species(const std::vector<Species>& records, const AstraSp
             return fit.minimum_K<=left && fit.maximum_K>=right;
         });
         if (active!=fits.end()) {
-            if (active!=previous) {
+            if (phase_edges || active!=previous) {
                 result.intervals.push_back(*active);
                 result.intervals.back().minimum_K=left;
             }
             result.intervals.back().maximum_K=right;
         }
         previous=active;
+    }
+    if(phase_edges) {
+        for(double t:edges) {
+            const auto row=active_astra_row(records,group,t,checkpoint);
+            if(!row)continue;
+            const auto* normal=thermo_interval_at(result,t);
+            if(!normal || normal->astra_row==*row)continue;
+            auto edge=records.at(*row).intervals.front();
+            edge.minimum_K=edge.maximum_K=t;
+            edge.astra_row=static_cast<unsigned>(*row);
+            result.astra_point_fits.push_back(edge);
+        }
     }
     return result;
 }
@@ -229,17 +269,8 @@ void validate_astra_overlay_with_checkpoint(const std::vector<Species>& species,
 void locate_astra_intervals(const std::vector<Species>& records, double temperature_K,
                            std::vector<AstraSpeciesRows>& groups, const std::function<void()>& checkpoint) {
     if (!std::isfinite(temperature_K) || temperature_K <= 0) throw std::runtime_error("Inbibl: invalid temperature");
-    for (auto& group : groups) {
-        group.active_row.reset();
-        for (auto index : group.rows) {
-            if (checkpoint) checkpoint();
-            const auto& range = records.at(index).intervals.at(0);
-            if (temperature_K < range.minimum_K || temperature_K > range.maximum_K) continue;
-            // DOS ASTRA selects the first covering row at a shared endpoint or overlap.
-            group.active_row = index;
-            break;
-        }
-    }
+    for (auto& group : groups)
+        group.active_row=active_astra_row(records,group,temperature_K,checkpoint);
 }
 void validate_astra_properties(const Species& row, double temperature_K) {
     const auto props = nasa_properties(row, temperature_K);
@@ -349,9 +380,10 @@ std::size_t astra_job_catalog_extent(std::string_view records, AstraRecordTermin
     return records.size();
 }
 Species astra_species_from_fields(const std::string& raw_id, const std::array<double,10>& v, AstraRecordSource source) {
-    const bool text_condensed=source==AstraRecordSource::text && condensed_prefix(raw_id);
+    const auto prefix=source==AstraRecordSource::text ? condensed_prefix(raw_id) : 0;
+    const bool text_condensed=prefix!=0;
     const bool electron=source==AstraRecordSource::text && electron_record(raw_id);
-    auto id=text_condensed ? raw_id.substr(2) : raw_id;
+    auto id=raw_id.substr(prefix);
     const int charge=electron ? -1 : source==AstraRecordSource::text && !text_condensed ? parse_charge(id) : 0;
     if(!electron && !valid_formula(id)) {
         if(source==AstraRecordSource::text && (id=="ЭЛ.ГАЗ" || id=="e-" || id=="E-"))

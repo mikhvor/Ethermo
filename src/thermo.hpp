@@ -46,6 +46,9 @@ struct Species {
     double synthetic_g_rt;
     std::string reference;
     int charge{};
+    // A private condensed fit may be selected at a single boundary only.
+    // Keep these values separate from the positive-width search intervals.
+    std::vector<Interval> astra_point_fits{};
 };
 
 struct Properties {
@@ -57,7 +60,7 @@ struct Properties {
 
 const std::vector<Species>& nasa_species();
 const Species& find_species(const std::vector<Species>& data, const std::string& name);
-// ASTRA uses the first covering source row at a shared endpoint. NASA9 uses the last.
+// Prepared ASTRA fits retain their endpoint selection. NASA9 uses the last match.
 const Interval* thermo_interval_at(const Species&, double temperature_K);
 bool crosses_thermo_boundary(const Species&, double boundary_K, double minimum_K, double maximum_K);
 Properties nasa_properties(const Species& species, double temperature_K);
