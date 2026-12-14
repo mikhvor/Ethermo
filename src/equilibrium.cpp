@@ -99,6 +99,28 @@ void bound_vapor_seed(const Model& model, Vector& x) {
     potential = std::min(potential,model.solid_g.front()/atoms[*it]);
 }
 
+// A positive inventory difference A-B requires at least one carrier with
+// more A than B. If the sole such carrier is a condensate, a gas-only
+// Newton start cannot satisfy the balances. Use the residual after FIX.
+std::optional<size_t> required_condensate(const Model& model) {
+    const auto& free=model.req.element_moles;
+    for(int a:model.active_elements)for(int b:model.active_elements) {
+        if(free[a]<=free[b])continue;
+        const auto carrier=[&](const Species* species) {
+            checkpoint(model.req.budget);
+            return species->atoms[a]>species->atoms[b];
+        };
+        if(std::any_of(model.gases.begin(),model.gases.end(),carrier))continue;
+        std::optional<size_t> only;
+        for(size_t i=0;i<model.solids.size();++i)if(carrier(model.solids[i])) {
+            if(only) {only.reset();break;}
+            only=i;
+        }
+        if(only)return only;
+    }
+    return std::nullopt;
+}
+
 struct Evaluation {
     Vector residual;
     Matrix jacobian;
@@ -1079,7 +1101,7 @@ void detail::verify_solution_traces(const Request& req,const std::vector<int>& c
     verify_centered_three_balances(model,result);
 }
 
-enum class Retry { none, saturation, fixed_charge, gas_first, ternary, phase_seed };
+enum class Retry { none, saturation, fixed_charge, gas_first, ternary, phase_seed, required_phase };
 static Result solve_equilibrium(const Request&,const std::vector<Species>&,unsigned,Retry);
 
 static Result solve_pure_groups(const Request& req,const std::vector<Species>& data,
@@ -1167,7 +1189,14 @@ Result solve(const Request& req,const std::vector<Species>& data) {
         try {return solve_equilibrium(req,data,1000,Retry::saturation);}
         catch(const CalculationCancelled&) {throw;}
         catch(const std::runtime_error&) {}
-        if(!req.fixed_species.empty())std::rethrow_exception(original);
+        if(!req.fixed_species.empty()) {
+            if(!req.ionized && dynamic_cast<const SingularNewton*>(&failure)) {
+                try {return solve_equilibrium(req,data,1000,Retry::required_phase);}
+                catch(const CalculationCancelled&) {throw;}
+                catch(const std::runtime_error&) {}
+            }
+            std::rethrow_exception(original);
+        }
         // The saturation search requires an active solid. Above the last
         // phase transition the vapor can be the stable state instead.
         // Keep all solids in the model for the final stability test.
@@ -1594,7 +1623,15 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     // the complete problem feasible (for example carbon-rich CO + graphite).
     // Outside the gas-first case, start the sole condensed phase active,
     // then remove it if its amount is negative and resolve the KKT system.
-    if (model.solids.size() == 1 && !gas_first && !unsaturated_seed) {
+    if(retry==Retry::required_phase) {
+        if(model.solids.size()<2)throw TPNumericalError("No competing condensed phases");
+        const auto required=required_condensate(model);
+        if(!required)throw TPNumericalError("No mandatory condensate");
+        // Change only the initial active set. The stability check below
+        // still considers every competing phase.
+        phases.push_back(*required);
+        x.push_back(0.1);
+    } else if (model.solids.size() == 1 && !gas_first && !unsaturated_seed) {
         phases.push_back(0);
         x.push_back(0.1);
         // The pure-phase saturation bound also applies to the free vapor

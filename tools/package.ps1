@@ -117,6 +117,8 @@ Ethermo $version — Windows x64
    дают восемь точек. При Noion исключение Ar⁺ оставляет нейтральный аргон.
    Для examples\calcium-titanium-oxygen.inp установите ASTRA.BAS.
    Оставьте список продуктов пустым. Программа подберёт газы, ионы и конденсаты.
+   Для examples\selenium-argon.inp тоже нужна ASTRA.BAS рядом с программой.
+   При 3000 К основными продуктами будут Se, Se2 и Ar.
    Чтобы получить силикаты в examples\calcium-silicate-argon.inp
    и examples\oxide-mixture.inp, положите свою ASTRA.BAS рядом с программой.
    Встроенная база NASA содержит другой набор конденсатов.

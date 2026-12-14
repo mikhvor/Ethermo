@@ -2433,6 +2433,17 @@ DosResult execute_dos(const DosJob& submitted,const DosOptions& opts,const std::
         if(names.empty()) throw std::runtime_error("DEL excludes all available candidate species");
     };
     const bool automatic=opts.candidates.empty();
+    // Mass data alone cannot supply products. Check the original database
+    // before DEL filtering, and only when this point really uses NASA.
+    const auto missing_nasa_element=[&](const ElementVector& atoms,const std::vector<Species>& table) {
+        if(automatic && &table==&nasa_species()) {
+            for(std::size_t e=0;e<element_count;++e)
+                if(atoms[e]>0 && astra_supplemental_mass_g_mol(e) &&
+                   std::none_of(table.begin(),table.end(),[e](const Species& row){return row.atoms[e]>0;}))
+                    return element_symbols[e];
+        }
+        return std::string_view{};
+    };
     static const ElementVector xe2_atoms = formula_atoms("Xe2");
     const auto is_xe2 = [](const auto& species) {
         return !species.condensed && species.charge == 0 && species.atoms == xe2_atoms;
@@ -2468,7 +2479,7 @@ DosResult execute_dos(const DosJob& submitted,const DosOptions& opts,const std::
             inventory_ok=!inventory.specified();
             selection_elements=inventory.free;
         } catch(const std::runtime_error&) {inventory_ok=false;}
-        if(inventory_ok) {
+        if(inventory_ok && missing_nasa_element(selection_elements,data).empty()) {
             try {
                 result.options.candidates=ws_auto ? automatic_ws_gas_candidates(selection_elements,selection_min,selection_max,job.ionized,selection,result.excluded_species,selection_budget,data)
                     : job.ionized ? automatic_ion_candidates(selection_elements,selection_min,selection_max,selection,removed,selection_budget,&data,result.fixed_species)
@@ -2555,7 +2566,7 @@ DosResult execute_dos(const DosJob& submitted,const DosOptions& opts,const std::
             point.warnings = std::move(single_point_warnings);
             if (user_astra) point.candidates = single_point_candidates;
         }
-        bool calculation_cancelled=false,ws_coverage_failure=false;
+        bool calculation_cancelled=false,ws_coverage_failure=false,missing_products=false;
         std::optional<CalculationCancelled::Reason> stop_reason;
         try {
             if(active_selection_budget)active_selection_budget->checkpoint();
@@ -2583,6 +2594,11 @@ DosResult execute_dos(const DosJob& submitted,const DosOptions& opts,const std::
                     throw std::runtime_error("DEL/FIX: имена веществ в ASTRA.BAS и NASA различаются. Расчёт точки остановлен.");
             }
             const auto& point_data=local_ions.empty() ? data : local_ions;
+            if(const auto missing=missing_nasa_element(free_elements,point_data);!missing.empty()) {
+                missing_products=true;
+                throw std::runtime_error("Во встроенной базе NASA нет веществ с элементом "+std::string(missing)+
+                    ". Проверьте установку ASTRA.BAS или задайте термоданные через Inbibl.");
+            }
             const auto& point_selection=local_ions.empty() ? selection : local_ions;
             if (astra_series && !inverse_table) {
                 point.candidates = astra_catalog->candidates_for(opts.candidates,point_elements);
@@ -3073,7 +3089,7 @@ DosResult execute_dos(const DosJob& submitted,const DosOptions& opts,const std::
         if(point.empirical_mx_inverse_trace && point.empirical_mx_inverse_trace->searched_temperature_K[1]==0)
             point.empirical_mx_inverse_trace->searched_temperature_K={selection_min,selection_max};
         if(uv_auto && calculation_cancelled)uv_auto_cancelled=true;
-        if(uv_auto && !calculation_cancelled && !point.error.empty() && prepared.error.empty() && prepared.elements)
+        if(uv_auto && !calculation_cancelled && !missing_products && !point.error.empty() && prepared.error.empty() && prepared.elements)
             uv_auto_indices.push_back(i);
         if(ws_auto && ws_coverage_failure && !calculation_cancelled && !point.error.empty() && prepared.error.empty() && prepared.elements) {
             const auto& point_elements=*prepared.elements;
@@ -3742,6 +3758,19 @@ static std::string constraint_label(const DosResult& r,const std::string& id) {
     return label;
 }
 
+static std::map<std::string,double> astra_input_masses(const DosJob& job) {
+    std::map<std::string,double> masses;
+    const auto collect=[&](const ElementVector& atoms) {
+        for(std::size_t e=0;e<element_count;++e)if(atoms[e]>0)
+            if(const auto mass=astra_supplemental_mass_g_mol(e))
+                masses.emplace(element_symbols[e],*mass);
+    };
+    collect(job.elements);
+    for(const auto& point:job.composition_points)if(point.elements)collect(*point.elements);
+    for(const auto& point:job.fuel_points)collect(point.elements);
+    return masses;
+}
+
 std::string dos_json(const DosResult& r) {
     std::ostringstream o; o.imbue(std::locale::classic()); o<<std::setprecision(17);
     const auto& provenance=r.thermodynamic_data;
@@ -3761,6 +3790,14 @@ std::string dos_json(const DosResult& r) {
     o<<"},\"input\":{\"encoding\":"<<q(r.encoding)<<",\"source_text\":"<<q(r.job.source);
     if(r.report_input_count>1)
         o<<",\"report_input_index\":"<<r.report_input_index<<",\"report_input_count\":"<<r.report_input_count;
+    if(const auto masses=astra_input_masses(r.job);!masses.empty()) {
+        o<<",\"astra_atomic_masses_g_mol\":{";
+        for(auto it=masses.begin();it!=masses.end();++it) {
+            if(it!=masses.begin())o<<',';
+            o<<q(it->first)<<':'<<it->second;
+        }
+        o<<'}';
+    }
     o<<",\"element_moles\":";
     if(r.job.composition_points.empty()) {
         o<<'{';bool first_element=true;
@@ -3938,6 +3975,10 @@ std::string dos_report(const DosResult& r) {
         "\nSHA-256 исходной базы NASA: " : "\nSHA-256 исходных данных: ")
      <<(provenance.upstream_sha256?*provenance.upstream_sha256:"неизвестно");
     if (r.job.local_astra_catalog_sha256) o<<"\nSHA-256 "<<r.job.local_astra_catalog_source<<": "<<*r.job.local_astra_catalog_sha256;
+    if(const auto masses=astra_input_masses(r.job);!masses.empty()) {
+        o<<"\nАтомные массы ASTRA.4/pc, г/моль";
+        for(const auto& entry:masses)o<<"  "<<entry.first<<'='<<entry.second;
+    }
     o<<"\nЭлементы, моль/кг: ";
     if(r.no_sol) {
         o<<"\nNoSol: "<<r.no_sol->model<<"; минимум продолжения, K = "<<r.no_sol->minimum_K;

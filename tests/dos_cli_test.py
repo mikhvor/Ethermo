@@ -30,6 +30,23 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     bom = b"\xef\xbb\xbf"
     auto_modes = ((), ("--dos-encoding", "auto"))
     baseline = parsed(job(water_text.rstrip(), "--dos-encoding", "utf8"), 0)
+    assert 'astra_atomic_masses_g_mol' not in baseline['input']
+    # The standalone build has the masses but lacks thermodynamic records
+    # for Se. Neither argon nor the electron should mask the missing carrier.
+    for conditions in ('<Noion>P=.1,T=3000,[Se]=1', '<Ion>V=1,T=3000,(90%Se),(10%Ar)',
+                       '<Noion>P=.1,I=1500,(90%Se),(10%Ar)', '<Noion>V=1,U=800,[Se]=1'):
+        missing = parsed(job(conditions+';'),3)
+        assert missing['status']=='failed' and len(missing['points'])==1
+        assert all(item in missing['points'][0]['error'] for item in ('Se','NASA','ASTRA.BAS','Inbibl'))
+        assert missing['input']['astra_atomic_masses_g_mol']=={'Se':78.95999908447266}
+    series = parsed(job('<Noion>P=.1,T=3000,(N0%Se),(100%Ar),N0=0,10;'),3)
+    assert [p['status'] for p in series['points']]==['ok','error']
+    assert 'ASTRA.BAS' in series['points'][1]['error']
+    assert set(series['input']['astra_atomic_masses_g_mol'])=={'Se'}
+    selenium = '<Noion<Inbibl>P=.101325,T=1000,[Se]=1;\nSe,300,6000,40,5,0,0,0,0,0,0;\nENDEND'
+    assert parsed(job(selenium),3)['points'][0]['status']=='ok'
+    assert 'Атомные массы ASTRA.4/pc' in job(selenium,'--dos-output').stdout.decode('utf-8')
+    path.write_text(water_text.rstrip(), encoding="utf-8")
     # Original ASTRA writes 76 source columns to disk but echoes just 75 in a .RES.
     # Two distinct inputs (T=300 and T=3000) can have exactly the same printed frame.
     border = "┌" + "─"*29 + " Исходные данные " + "─"*30 + "┐"

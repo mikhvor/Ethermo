@@ -492,8 +492,18 @@ IndexedBasCatalog decode_astra_bas_index(std::string_view bytes,
         if(id.phase==2 && id.atoms.size()==1 && id.atoms.front().second==1)
             covered[id.atoms.front().first]=true;
     }
-    for(std::size_t e=0;e<required.size();++e)if(required[e] && !covered[e])
+    // Five elements in the complete ASTRA.4/pc directory have no neutral
+    // monatomic gas. Their pure condensate is a carrier, and As also has
+    // molecular vapor. Never accept a missing atom in a damaged directory.
+    std::optional<bool> complete;
+    for(std::size_t e=0;e<required.size();++e)if(required[e] && !covered[e]) {
+        const auto symbol=element_symbols[e];
+        if(symbol=="As" || symbol=="Dy" || symbol=="Ho" || symbol=="Tm" || symbol=="Lu") {
+            if(!complete)complete=matches_astra_bas_index(bytes);
+            if(*complete && result.index.condensed_intervals(std::string(symbol)+"(c)")!=0)continue;
+        }
         throw std::runtime_error("ASTRA.BAS: missing neutral atom "+std::string(element_symbols[e]));
+    }
     if(ionized) {
         const auto& electron=find_species(nasa_species(),"e-");
         result.species.push_back(electron);

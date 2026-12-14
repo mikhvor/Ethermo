@@ -118,6 +118,36 @@ static void paired_condensed_trace_tests() {
     }
   }
 }
+static void required_condensate_tests() {
+  // FIX changes C-O from -0.1 to +0.1. Only solid carbon can carry the
+  // excess. At mu_C=0, x_O = x_CO and x_NO = 1.6 x_N x_O.
+  std::vector<Species> data{
+    {"O",{0,0,1},false,{},true,0,"synthetic"}, {"CO",{1,0,1},false,{},true,0,"synthetic"},
+    {"C(c)",{1},true,{},true,0,"synthetic"}, {"CO(c)",{1,0,1},true,{},true,2,"synthetic"},
+    {"N",{0,0,0,1},false,{},true,0,"synthetic"}, {"NO",{0,0,1,1},false,{},true,-std::log(1.6),"synthetic"},
+    {"O2",{0,0,2},false,{},true,0,"synthetic"}};
+  Request req{1500,standard_pressure,{1.1,0,1.2,.7},{"O","N","NO","CO","CO(c)","C(c)"}};
+  req.fixed_species={{"O2",.1}};
+  for(int order=0;order<2;++order) {
+    const auto r=solve(req,data);
+    near(amount(r,"O"),.4,1e-10,"free oxygen balance");
+    near(amount(r,"CO"),.4,1e-10,"free CO balance");
+    near(amount(r,"N"),.5,1e-10,"free nitrogen balance");
+    near(amount(r,"NO"),.2,1e-10,"free NO balance");
+    near(amount(r,"C(c)"),.7,1e-10,"required condensate balance");
+    near(amount(r,"O2"),.1,1e-12,"fixed gas changed");
+    check(amount(r,"CO(c)")==0 && r.max_kkt_residual<=1e-8,"unstable competing condensate");
+    std::reverse(req.candidates.begin(),req.candidates.end());
+  }
+  // Now CO(c) must also be active. It pins x_CO at 0.2.
+  data[3].synthetic_g_rt=std::log(.2);
+  const auto both=solve(req,data);
+  const double gas=.8/.6,co_solid=1-.4*gas-.32*.7/1.32;
+  near(amount(both,"CO(c)"),co_solid,1e-10,"competing condensate skipped");
+  near(amount(both,"C(c)"),1.1-.2*gas-co_solid,1e-10,"two active condensates");
+  check(both.max_kkt_residual<=1e-8,"two-phase equilibrium");
+}
+
 static void fixed_condensate_vapor_tests() {
   const auto ar=*element_index("Ar"),cu=*element_index("Cu"),ag=*element_index("Ag");
   ElementVector argon{},copper{},dimer{},silver{};
@@ -824,6 +854,7 @@ int main() { try {
   condensed_trace_tests();
   paired_condensed_trace_tests();
   fixed_condensate_vapor_tests();
+  required_condensate_tests();
   binary_condensed_tv_tests();
   ternary_saturation_tests();
   paired_metal_condensate_tests();

@@ -92,7 +92,71 @@ void check_index(const IndexedBasCatalog& catalog, const Counts& expected, bool 
     check(actual == expected, "index and returned species disagree");
 }
 
+void check_atomic_masses() {
+    constexpr std::pair<std::string_view,double> legacy[]{
+#include "atomic_masses.inc"
+    };
+    static_assert(std::size(legacy)==53);
+    std::array<bool,element_count> seen{};
+    for(const auto& item:legacy) {
+        const auto e=element_index(item.first).value();
+        check(!seen[e] && atomic_mass_g_mol(e)==item.second && !astra_supplemental_mass_g_mol(e),
+              "pinned NASA mass changed or duplicated");
+        seen[e]=true;
+    }
+    // Independent checks from the shared ASTRA/INFO float table and
+    // the six significant digits printed for 900 g of each element.
+    struct Reference { std::string_view symbol; std::uint32_t bits; double moles; };
+    constexpr Reference ref[]{
+        {"As", 0x4295d7dcu, 12.0126},
+        {"Se", 0x429deb85u, 11.3982},
+        {"Y", 0x42b1cfd2u, 10.1231},
+        {"Pd", 0x42d4cccdu, 8.45865},
+        {"Sb", 0x42f38000u, 7.3922},
+        {"Te", 0x42ff3333u, 7.05329},
+        {"La", 0x430ae7cfu, 6.47922},
+        {"Ce", 0x430c1eb8u, 6.42307},
+        {"Pr", 0x430ce85fu, 6.38716},
+        {"Nd", 0x43103d71u, 6.2396},
+        {"Pm", 0x43110000u, 6.2069},
+        {"Sm", 0x43166666u, 5.98404},
+        {"Eu", 0x4317f5c3u, 5.92261},
+        {"Gd", 0x431d4000u, 5.72337},
+        {"Tb", 0x431eece7u, 5.66303},
+        {"Dy", 0x43228000u, 5.53846},
+        {"Ho", 0x4324ee2fu, 5.45685},
+        {"Er", 0x4327428fu, 5.38084},
+        {"Tm", 0x4328ef28u, 5.32752},
+        {"Yb", 0x432d0a3du, 5.20111},
+        {"Lu", 0x432ef852u, 5.14374},
+        {"Hf", 0x43327d71u, 5.0423},
+        {"Tl", 0x434c5eb8u, 4.40378},
+        {"Bi", 0x4350fafbu, 4.30662},
+        {"Th", 0x436809c1u, 3.87867},
+        {"Pu", 0x43740000u, 3.68852},
+    };
+    static_assert(std::size(ref)==26);
+    for(const auto& item:ref) {
+        const auto e=element_index(item.symbol).value();
+        float mass{};
+        static_assert(sizeof(mass)==sizeof(item.bits));
+        std::memcpy(&mass,&item.bits,sizeof(mass));
+        check(!seen[e] && atomic_mass_g_mol(e)==mass && astra_supplemental_mass_g_mol(e)==mass,
+              "incorrect supplemental ASTRA mass");
+        check(std::abs(900.0/mass-item.moles)<=(item.moles>=10 ? 5e-5 : 5e-6),
+              "mass disagrees with ASTRA report");
+        seen[e]=true;
+    }
+    for(std::size_t e=0;e<element_count;++e)
+        check(atomic_mass_g_mol(e).has_value()==seen[e],"unexpected element mass");
+    check(!atomic_mass_g_mol(element_count),"out-of-range mass");
+}
+
 void check_formulas(const std::string& bytes) {
+    check(astra_formula_atoms("HF")==inputs({"Hf"}) && astra_formula_atoms("H1F")==formula_atoms("HF") &&
+          astra_formula_atoms("HO2")==inputs({"Ho","Ho"}) && astra_formula_atoms("H1O2")==formula_atoms("HO2") &&
+          astra_formula_atoms("BI2")==inputs({"Bi","Bi"}) && astra_formula_atoms("B1I2")==formula_atoms("BI2"),
+          "DOS formula ambiguity changed");
     const auto catalog = decode_astra_bas_index(bytes, {inputs({"C", "Co", "O"})}, false, true);
     check_index(catalog, {{"Co", 1}, {"C", 1}, {"O", 1}, {"CO", 1}, {"CoO", 1},
                           {"CoO(c)", 2}, {"Co3O4(c)", 1}}, true);
@@ -192,6 +256,9 @@ void check_damage(const std::string& bytes) {
     word(bad, 41, 19, 0);
     rejects(bad, both, "Rb2 and KRb masked a missing neutral Rb atom");
     bad = bytes;
+    record(bad, 70, 171000000, 1000000);
+    rejects(bad, inputs({"Lu"}), "unverified directory accepted a condensate without the gas atom");
+    bad = bytes;
     word(bad, 62, 19, 1000000);
     rejects(bad, inputs({"Ag", "Ar"}), "zero charge on indexed cation accepted", true);
 }
@@ -212,9 +279,14 @@ void check_installed(const std::filesystem::path& path) {
     for(std::size_t e=0;e<element_count;++e)if(atomic_mass_g_mol(e))feed[e]=1;
     const auto raw=decode_astra_bas_index(bytes,{feed},false,false);
     const auto groups=group_astra_records(raw.species,false,{},&raw.index);
-    check(raw.species.size()==3327 && groups.size()==2058,"incorrect full neutral inventory");
+    check(raw.species.size()==3855 && groups.size()==2349,"incorrect full neutral inventory");
     const auto all=decode_astra_bas_index(bytes,{feed},true,true);
-    check(all.species.size()==2201 && all.index.intervals.size()==2201,"incorrect full ion inventory");
+    check(all.species.size()==2522 && all.index.intervals.size()==2522,"incorrect full ion inventory");
+    for(const std::string element:{"As","Dy","Ho","Tm","Lu"})
+        check(!all.index.intervals.count(element) && all.index.condensed_intervals(element+"(c)")>0,
+              "incorrect carrier for element without neutral atomic gas");
+    for(const auto* name:{"As2","As3","As4","Bi","BI","Bi2","BI2","Bi3","BI3","Hf","HF"})
+        check(find_species(all.species,name).atoms==formula_atoms(name),"ambiguous catalog formula");
     std::size_t positive=0,negative=0,solids=0;
     for(const auto& row:all.species) {
         check(all.index.intervals.at(row.name)==row.intervals.size(),"wrong indexed interval count");
@@ -223,10 +295,28 @@ void check_installed(const std::filesystem::path& path) {
         solids+=row.condensed;
         for(const auto& part:row.intervals)validate_astra_properties(row,(part.minimum_K+part.maximum_K)/2);
     }
-    check(positive==92 && negative==50 && solids==589,"incorrect phase or charge counts");
+    check(positive==116 && negative==56 && solids==705,"incorrect phase or charge counts");
     // Adding an independent metal mixture must not change the validated
     // phase set of the H/N/O point in the same job.
     if(path.filename()=="ASTRA.BAS") {
+        struct Constraint { const char* text; const char* removed; const char* fixed; };
+        const Constraint cases[]{
+            {"[Hf]=1,[H]=1,[F]=1,DEL=Hf,FIX=H1F-.01","Hf","HF"},
+            {"[Hf]=1,[H]=1,[F]=1,DEL=H1F,FIX=Hf-.01","HF","Hf"},
+            {"[Bi]=1,[B]=1,[I]=1,DEL=B1I,FIX=Bi-.01","BI","Bi"},
+            {"[Bi]=1,[B]=1,[I]=1,DEL=Bi,FIX=B1I-.01","Bi","BI"}
+        };
+        for(const auto& item:cases)for(const auto* axis:{"P=.1","V=1"}) {
+            auto job=parse_dos(std::string("<Noion>")+axis+",T=2000,3000,4000,"+item.text+";");
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            const auto report=execute_dos(job,{},nasa_species());
+            check(report.job.local_astra_catalog_source=="ASTRA.BAS" && report.points.size()==3 &&
+                  report.excluded_species==std::vector<std::string>{item.removed} &&
+                  report.fixed_species.size()==1 && report.fixed_species.front().first==item.fixed,
+                  "DEL or FIX conflated an element and a compound");
+            for(const auto& point:report.points)
+                check(point.error.empty() && point.output,"constrained catalog mixture failed");
+        }
         // ZrS2 and ZrSi2 are missing from the built-in catalog. They
         // exhaust the bulk inventory and leave no stable MX solution.
         // Project out both phases before comparing the trace quantities.
@@ -260,11 +350,12 @@ void check_installed(const std::filesystem::path& path) {
                   "mixed series changed H/N/O phase selection");
         }
     }
-    std::cout << "Indexed 2200 BAS species plus the pinned electron\n";
+    std::cout << "Indexed 2521 BAS species plus the pinned electron\n";
 }
 } // namespace
 
 int main(int argc,char** argv) try {
+    check_atomic_masses();
     const auto bytes = fixture();
     check(!matches_astra_bas_index(bytes), "synthetic catalog passed the installed-file check");
     check_formulas(bytes);

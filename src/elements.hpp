@@ -26,9 +26,17 @@ inline std::optional<std::size_t> element_index(std::string_view symbol) {
     for (std::size_t i=0;i<element_count;++i) if(element_symbols[i]==symbol) return i;
     return std::nullopt;
 }
-// Neutral atomic record masses (g/mol) from the pinned NASA CEA dataset.
-// Missing elements remain unavailable. For radioactive elements values refer
-// to the source record, not a universal isotopic composition.
+inline std::optional<double> astra_supplemental_mass_g_mol(std::size_t index) {
+    if(index>=element_count) return std::nullopt;
+    static constexpr std::pair<std::string_view,float> astra_masses[]{
+#include "astra_atomic_masses.inc"
+    };
+    for (const auto& entry:astra_masses) if(entry.first==element_symbols[index]) return entry.second;
+    return std::nullopt;
+}
+// Neutral atomic masses (g/mol). Preserve the pinned NASA values for all
+// existing inputs. ASTRA supplies only the remaining catalog elements.
+// Radioactive masses refer to the specific source records.
 inline std::optional<double> atomic_mass_g_mol(std::size_t index) {
     constexpr std::array<double,4> mass{12.0107,1.00794,15.9994,14.0067};
     if(index<mass.size()) return mass[index];
@@ -37,6 +45,6 @@ inline std::optional<double> atomic_mass_g_mol(std::size_t index) {
 #include "atomic_masses.inc"
     };
     for (const auto& entry:nasa_masses) if(entry.first==element_symbols[index]) return entry.second;
-    return std::nullopt;
+    return astra_supplemental_mass_g_mol(index);
 }
 }
