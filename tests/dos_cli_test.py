@@ -2022,6 +2022,44 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
                 amounts = {s["name"]: s["amount_mol"] for s in low["points"][0]["result"]["species"]}
                 assert abs(amounts["NaOH(a)"] / low["input"]["element_moles"]["Na"] - 1) < 1e-5
 
+    # One DOS condensate can change its NASA identity between points.
+    for constraint in ("FIX=K*Na-.25", "DEL=K*Na"):
+        tail = f",[Na]=1,[Ar]=5,{constraint};"
+        direct = parsed(job("<Noion>P=.1,T=350,600" + tail), 0)
+        fixed = constraint.startswith("FIX")
+        entry = direct["fixed_species" if fixed else "excluded_species"]
+        assert len(entry) == 1 and entry[0]["phases"] == ["Na(cr)", "Na(L)"]
+        for point, phase in zip(direct["points"], ("Na(cr)", "Na(L)")):
+            if fixed:
+                assert point["fixed_species"] == [{"input": "K*Na", "resolved": phase, "amount_mol_per_kg": .25}]
+            state = point["result"]
+            for axis, key in (("I", "enthalpy_J"), ("S", "entropy_J_per_K")):
+                value = state["properties"][key] / 1000
+                inverse = parsed(job(f"<Noion>P=.1,{axis}={value:.17g}" + tail,
+                                     "--t-min", "300", "--t-max", "1500"), 3)
+                plan = inverse["segment_analysis"]["points"][0]
+                if fixed:
+                    boundary = next(b for b in plan["boundaries"] if b["temperature_K"] == 371.01)
+                    assert "ambiguous" in boundary["coverage"]["reason"] and boundary["result"] is None
+                roots = [s["result"]["state"] for s in plan["segments"] if s["status"] == "root"]
+                recovered = next(r for r in roots if abs(r["temperature_K"] - state["temperature_K"]) < .001)
+                solids = {a["name"]: a["moles"] for a in recovered["amounts"] if a["condensed"]}
+                assert solids == ({phase: .25} if fixed else {})
+
+    # A fixed gas may already be included in the requested product list.
+    mixed_tail = ",[Na]=1,[Ar]=1,FIX=K*Na-.25,Na2-.1;"
+    manual = ("--candidates", "Na,Na2,Ar")
+    mixed = parsed(job("<Noion>P=.1,T=400" + mixed_tail, *manual), 0)["points"][0]["result"]
+    for axis, key in (("I", "enthalpy_J"), ("S", "entropy_J_per_K")):
+        value = mixed["properties"][key] / 1000
+        inverse = parsed(job(f"<Noion>P=.1,{axis}={value:.17g}" + mixed_tail, *manual,
+                             "--t-min", "350", "--t-max", "600"), 3)
+        roots = [s["result"]["state"] for s in inverse["segment_analysis"]["points"][0]["segments"]
+                 if s["status"] == "root"]
+        recovered = next(r for r in roots if abs(r["temperature_K"] - 400) < .001)
+        amounts = {a["name"]: a["moles"] for a in recovered["amounts"]}
+        assert amounts["Na(L)"] == .25 and amounts["Na2"] == .1
+
     # Real NASA data have different temperature coverage for Zr/O species.
     # Report the local solution separately, without claiming complete coverage.
     segmented = parsed(job("<Noion>P=.1,I=3712.332296855015,[Zr]=.1,[O]=2;", "--t-min", "2500", "--t-max", "4000"), 3)

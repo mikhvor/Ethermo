@@ -107,6 +107,7 @@ struct DosJob {
     std::shared_ptr<const AstraBasIndex> local_astra_index;
 };
 bool supports_dos_job_tail(const DosJob&);
+bool ordinary_dos_mode(const DosJob&);
 bool ordinary_dos_conditions(const DosJob&);
 bool supports_constrained_bas(const DosJob&);
 bool ordinary_dos_temperature_state(const DosJob&);

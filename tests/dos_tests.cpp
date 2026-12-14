@@ -863,6 +863,66 @@ static void verify_numeric_condensed_prefixes() {
         rejected(std::string("<Noion>V=1,")+axis+",[Ag]=1,FIX=12*Ag-.25;","volume with condensed FIX");
 }
 
+static void verify_nasa_condensed_constraints(const std::vector<Species>& data) {
+    const auto state=[](const DosPoint& point) -> const Result& {
+        check(point.output && point.error.empty(),"missing constrained TP point: "+point.error);
+        return std::get<SingleSnapshot>(point.output->snapshot.value().result).tp_result.value();
+    };
+    const auto fixed_phase=[&](const DosPoint& point,const std::string& phase,double amount) {
+        const auto& tp=state(point);
+        check(std::count_if(tp.amounts.begin(),tp.amounts.end(),[](const Amount& a){return a.condensed;})==1 &&
+              std::any_of(tp.amounts.begin(),tp.amounts.end(),[&](const Amount& a) {
+                  return a.condensed && a.name==phase && a.moles==amount;
+              }),"incorrect fixed phase or amount: "+phase);
+    };
+    const std::string series="<Noion>P=.1,T=350,371.01,600,2400,[Na]=1,[Ar]=1,";
+    for (bool manual:{false,true}) {
+        DosOptions opts;
+        if(manual) opts.candidates={"Na","Ar"};
+        const auto fixed=execute_dos(parse_dos(series+"FIX=K*Na-.25;"),opts,data);
+        check(fixed.status=="partial" && fixed.points.size()==4,"Na FIX phase series");
+        fixed_phase(fixed.points[0],"Na(cr)",.25);
+        const auto& boundary=fixed.points[1];
+        check(!boundary.output && !boundary.skipped && boundary.error.find("ambiguous")!=std::string::npos,
+              "FIX must report ambiguous Na phase at the transition");
+        fixed_phase(fixed.points[2],"Na(L)",.25);
+        const auto& outside=fixed.points[3];
+        check(!outside.output && !outside.skipped && !outside.error.empty(),"Na FIX outside phase coverage");
+
+        if(manual) opts.candidates={"Na","Na(cr)","Ar","Na(L)"};
+        const auto removed=execute_dos(parse_dos(series+"DEL=K*Na;"),opts,data);
+        check(removed.status=="complete" && removed.points.size()==4,"DEL Na phases across transition");
+        for(const auto& point:removed.points) {
+            const auto& tp=state(point);
+            check(std::none_of(tp.amounts.begin(),tp.amounts.end(),[](const Amount& a){return a.condensed;}) &&
+                  std::none_of(point.candidates.begin(),point.candidates.end(),[](const std::string& name){
+                      return name=="Na(cr)" || name=="Na(L)";
+                  }),"DEL left a Na phase in the state or candidates");
+            if(manual)check(point.candidates==std::vector<std::string>{"Na","Ar"},"DEL changed manual free gases");
+        }
+    }
+    DosOptions zr_opts;zr_opts.candidates={"Zr","O2"};
+    const auto zirconia=execute_dos(parse_dos("<Noion>P=.1,T=2000,[Zr]=1,[O]=2,FIX=k*ZrO2-1;"),zr_opts,data);
+    check(zirconia.status=="complete","ZrO2 FIX in one active interval");
+    fixed_phase(zirconia.points.at(0),"ZrO2(II)",1);
+
+    const auto reject=[&](const std::string& source,const std::vector<Species>& catalog,const std::string& diagnostic) {
+        const auto job=parse_dos(source);
+        try { (void)execute_dos(job,DosOptions{},catalog); }
+        catch(const std::runtime_error& e) {
+            check(std::string(e.what()).find(diagnostic)!=std::string::npos,"unexpected phase diagnostic: "+std::string(e.what()));
+            return;
+        }
+        throw std::runtime_error("accepted conflicting phase selection: "+source);
+    };
+    reject("<Noion>P=.1,T=600,[Na]=1,FIX=K*Na-.25,FIX=1*Na-.25;",data,"Duplicate resolved FIX");
+    reject("<Noion>P=.1,T=600,[Na]=1,DEL=1*Na,FIX=K*Na-.25;",data,"also excluded");
+    auto other=data;
+    auto copy=find_species(data,"Na(cr)");copy.name="Na(copy)";other.push_back(copy);
+    reject("<Noion>P=.1,T=350,[Na]=1,FIX=K*Na-.25;",other,"ambiguous");
+    reject("<Noion>P=.1,T=350,[Na]=1,DEL=K*Na;",other,"ambiguous");
+}
+
 static void verify_repeated_constraints(const std::vector<Species>& data) {
     const std::string source="<Noion>FIX=H2O-1,DEL=O1H,P=.1,T=2000,[H]=2,FIX=H2-1,[O]=1,DEL=O3;";
     const auto split=parse_dos(source);
@@ -1671,8 +1731,7 @@ int main() {
         catch(const std::runtime_error& e){check(std::string(e.what()).find("Duplicate resolved FIX")!=std::string::npos,"FIX duplicate diagnostic");}
         try { (void)execute_dos(parse_dos("<Noion>P=.1,T=2000,[C]=1,[H]=1,FIX=C999H999-1;"),fixed_options,data);throw std::runtime_error("FIX unknown accepted"); }
         catch(const std::runtime_error& e){check(std::string(e.what()).find("FIX species is unavailable")!=std::string::npos,"FIX unavailable diagnostic");}
-        try { (void)execute_dos(parse_dos("<Noion>P=.1,T=2000,[Zr]=1,[O]=2,FIX=k*ZrO2-1;"),fixed_options,data);throw std::runtime_error("FIX ambiguous accepted"); }
-        catch(const std::runtime_error& e){check(std::string(e.what()).find("FIX species is ambiguous")!=std::string::npos,"FIX ambiguity diagnostic");}
+        verify_nasa_condensed_constraints(data);
         std::string too_many_fixed="<Noion>P=.1,T=2000,[H]=2,FIX=";
         for(int i=0;i<21;++i)too_many_fixed+=(i?",H2-1":"H2-1");
         rejected(too_many_fixed+";","FIX 20 species limit");

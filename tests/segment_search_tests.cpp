@@ -123,6 +123,29 @@ void fixed_ions_and_uv() {
     require(has(segment(u,500,700).coverage.free_available,solid),"UV solid coverage lost");
     check_unverified(u);
 }
+void fixed_condensate_phases() {
+    const auto na=*element_index("Na"),ar=*element_index("Ar");
+    auto in=point();in.element_moles={};in.element_moles[na]=1;in.element_moles[ar]=5;
+    in.fixed_species={{"Na(cr)",.25}};
+    in.fixed_condensates={{"Na(cr)",{"Na(cr)","Na(L)"}}};
+    std::vector<Species> data;
+    for(const char* name:{"Na","Ar","Na(cr)","Na(L)"})data.push_back(find_species(nasa_species(),name));
+    const auto plan=plan_temperature_segments({in},300,600,data);
+    const auto& p=plan.points.at(0);
+    require(p.error.empty() && p.remaining_moles[na]==.75 && p.remaining_moles[ar]==5,"FIX phase balance counted incorrectly");
+    const auto solid=species_id(p,"Na(cr)"),liquid=species_id(p,"Na(L)");
+    const auto& cold=segment(p,300,371.01).coverage;
+    const auto& hot=segment(p,371.01,600).coverage;
+    const auto& join=boundary(p,371.01).coverage;
+    require(cold.fixed_available==std::vector<std::size_t>{solid} && hot.fixed_available==std::vector<std::size_t>{liquid},
+            "FIX did not switch phase at the melting point");
+    require(join.fixed_available.empty() && has(join.fixed_unavailable,solid) && join.reason.find("ambiguous")!=std::string::npos,
+            "ambiguous FIX phase selected at the melting point");
+    for(const auto* coverage:{&cold,&join,&hot})for(auto id:{solid,liquid})
+        require(!has(coverage->free_available,id) && !has(coverage->free_unavailable,id),"FIX phase also listed as free");
+    data.back().atoms[na]=2;
+    require(!plan_temperature_segments({in},300,600,data).points.at(0).error.empty(),"FIX phases with different compositions accepted");
+}
 void neutral_ion_segment_coverage() {
     auto in=point();in.element_moles={};in.element_moles[*element_index("He")]=1;in.ionized=true;
     std::vector<Species> data;
@@ -230,7 +253,7 @@ void invalid_limits_and_cancel() {
 }
 }
 int main() {
-    try {discontinuity_and_boundaries();representability();fixed_ions_and_uv();neutral_ion_segment_coverage();series_and_zirconium();point_ranges();invalid_limits_and_cancel();}
+    try {discontinuity_and_boundaries();representability();fixed_ions_and_uv();fixed_condensate_phases();neutral_ion_segment_coverage();series_and_zirconium();point_ranges();invalid_limits_and_cancel();}
     catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
     return 0;
 }

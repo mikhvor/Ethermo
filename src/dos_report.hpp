@@ -85,6 +85,8 @@ struct DosPoint {
     std::vector<std::string> warnings;
     std::string ion_catalog_kind;
     std::vector<DosSpeciesDataSource> ion_species_sources;
+    // Actual FIX identities for a point whose DOS name spans NASA phases.
+    std::vector<std::pair<std::string,double>> fixed_species;
 };
 struct DosResult {
     DosJob job;
@@ -103,6 +105,9 @@ struct DosResult {
     std::vector<std::string> warnings;
     std::vector<std::string> excluded_species;
     std::vector<std::pair<std::string,double>> fixed_species;
+    // One entry per DOS constraint. The first phase represents an inventory
+    // only, the physical phase used by a solver depends on temperature.
+    std::map<std::string,std::vector<std::string>> condensed_phases;
     std::vector<DosPoint> points;
     std::shared_ptr<const SegmentExecution> segment_analysis;
     std::string segment_analysis_json;
