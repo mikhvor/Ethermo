@@ -101,7 +101,13 @@ ResolvedDosMixtures resolve_dos_mixtures(const DosJob& job,double t,const Elemen
             for(const auto& name:resolved.species) {
                 checkpoint();
                 const auto suffix=name.substr(name.rfind('('));
-                const std::string current=suffix=="(L)"?"liquid":suffix=="(cr)"?"solid":"";
+                // In the pinned NASA subset these suffixes distinguish
+                // solid polymorphs. In other catalogs (c) can also stand
+                // for a condensate without identifying its aggregate state.
+                static const std::set<std::string> nasa_solids{
+                    "(gr)","(a)","(b)","(c)","(I)","(II)","(III)","(IV)","(V)"};
+                const bool solid=suffix=="(cr)" || (&data==&nasa_species() && nasa_solids.count(suffix));
+                const std::string current=suffix=="(L)"?"liquid":solid?"solid":"";
                 if(current.empty())throw std::runtime_error("MX component phase state is unknown: "+name);
                 if(!kind.empty() && kind!=current)throw std::runtime_error("MX mixes liquid and solid phases");
                 kind=current;

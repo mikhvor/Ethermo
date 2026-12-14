@@ -39,6 +39,8 @@ examples/silicon-oxygen-traces.inp
 examples/xenon-energy-fix.inp
 examples/helium-argon-noion-del.inp
 examples/calcium-titanium-oxygen.inp
+examples/calcium-silicate-argon.inp
+examples/oxide-mixture.inp
 examples/oxygen-argon-fix.inp
 examples/steam-carbon-dioxide.inp
 examples/he-ar-energy.inp

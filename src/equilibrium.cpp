@@ -1069,7 +1069,7 @@ double solve_centered_dilution(const Model& model,Vector& x,const CenteredDiluti
 
 } // namespace
 
-enum class Retry { none, saturation, fixed_charge, gas_first, ternary };
+enum class Retry { none, saturation, fixed_charge, gas_first, ternary, phase_seed };
 static Result solve_equilibrium(const Request&,const std::vector<Species>&,unsigned,Retry);
 
 static Result solve_pure_groups(const Request& req,const std::vector<Species>& data,
@@ -1166,15 +1166,28 @@ Result solve(const Request& req,const std::vector<Species>& data) {
         catch(const std::runtime_error&) {}
         // Preserve the established gas and saturation trials. Retry failed
         // Newton steps without relaxing a stability or range check.
-        if(!dynamic_cast<const SingularNewton*>(&failure) && !dynamic_cast<const NewtonLimit*>(&failure))
-            std::rethrow_exception(original);
-        if(std::count_if(req.element_moles.begin(),req.element_moles.end(),[](double n){return n>0;})==3) {
+        const auto present=std::count_if(req.element_moles.begin(),req.element_moles.end(),[](double n){return n>0;});
+        const bool retry_newton=dynamic_cast<const SingularNewton*>(&failure) || dynamic_cast<const NewtonLimit*>(&failure);
+        if(retry_newton && present==3) {
             try {return solve_equilibrium(req,data,1000,Retry::ternary);}
             catch(const CalculationCancelled&) {throw;}
             catch(const std::runtime_error&) {}
         }
-        if(req.ionized || req.volume_m3 || dynamic_cast<const NewtonLimit*>(&failure))
-            return solve_pure_groups(req,data,original);
+        if(retry_newton && (req.ionized || req.volume_m3 || dynamic_cast<const NewtonLimit*>(&failure))) {
+            try {return solve_pure_groups(req,data,original);}
+            catch(const CalculationCancelled&) {throw;}
+            catch(const TPNumericalError&) {}
+        }
+        // Extend only previously unsuccessful mixtures. A carrier can
+        // leave three coupled elements even in a larger inventory. The
+        // same centered trace checks apply if an earlier trial failed them.
+        if(present>=4) {
+            for(const auto retry:{Retry::ternary,Retry::phase_seed}) {
+                try {return solve_equilibrium(req,data,1000,retry);}
+                catch(const CalculationCancelled&) {throw;}
+                catch(const std::runtime_error&) {}
+            }
+        }
         std::rethrow_exception(original);
     }
 }
@@ -1213,6 +1226,7 @@ static void verify_elements(const Request& req,const std::vector<Species>& data,
 static void finish_mixture(const Request& req,const FixedAmounts& fixed,double total_gas,
                            double log_pressure,Result& result) {
     for(const auto& item:fixed) {
+        checkpoint(req.budget);
         const double n=item.second;
         if(n==0)continue;
         const auto p=nasa_properties(*item.first,req.temperature_K);
@@ -1234,11 +1248,13 @@ static void finish_mixture(const Request& req,const FixedAmounts& fixed,double t
     checkpoint(req.budget);
 }
 
-// When every atom is bound by FIX, the only possible remaining gas
-// species is an electron. Its amount follows from charge neutrality.
+// FIX determines the gas composition except for electrons required by
+// neutrality. Free atoms, if any, must equilibrate among pure condensates.
 static Result specified_mixture(const Request& req,const std::vector<Species>& data,
-                                FixedAmounts& fixed,double gas,double net_charge,
-                                const std::vector<const Species*>& free_gases) {
+                                FixedAmounts& fixed,double net_charge,
+                                const Model& model,unsigned max_iterations) {
+    double gas=model.fixed_gas_moles;
+    const auto& free_gases=model.gases;
     if(!(gas>0))throw std::runtime_error("Fully specified FIX requires a positive gas amount");
     if(net_charge<0 || (net_charge>0 && free_gases.empty()))
         throw std::runtime_error("Fully specified FIX does not balance charge");
@@ -1253,6 +1269,18 @@ static Result specified_mixture(const Request& req,const std::vector<Species>& d
     }
     const double pressure=mixture_pressure(req,gas);
     Result result{req.temperature_K,pressure,{}, {},0.,0,{}};
+    if(!model.active_elements.empty()) {
+        // The fixed gas occupies all of V. At the resulting pressure the
+        // remaining phases have no gas degrees of freedom or mixing term.
+        // Require the same balance and stability certificate as for pure TP.
+        Request residue{req.temperature_K,pressure,model.req.element_moles,{}};
+        residue.budget=req.budget;
+        auto phases=detail::try_condensed_tp(residue,model.active_elements,{{},{}},
+                                             {model.solids,model.solid_g},max_iterations);
+        if(!phases)throw std::runtime_error("FIX: condensed phase balance or stability could not be verified");
+        result=std::move(*phases);
+        result.gas_only_condensed_volume_ignored=req.volume_m3.has_value();
+    }
     result.input_element_moles=req.element_moles;
     result.ionized=req.ionized;
     for(const auto& item:fixed)
@@ -1373,7 +1401,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     if(model.active_elements.empty()) {
         if(req.ionized && (!(fixed_positive_charge>0) || (!fixed_electron && model.gases.empty())))
             throw std::runtime_error("Ionized model requires electron and both signs of charge");
-        return specified_mixture(full_req,data,fixed,fixed_gas_moles,fixed_net_charge,model.gases);
+        return specified_mixture(full_req,data,fixed,fixed_net_charge,model,max_iterations);
     }
     std::vector<const Species*> zero_ions;
     if(req.ionized) {
@@ -1400,6 +1428,15 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
             req.ionized=false;
         }
     }
+    if(fixed_gas_moles>0 && !model.solids.empty() &&
+       (model.gases.empty() || (model.gases.size()==1 && model.gases.front()->name=="e-"))) {
+        auto result=specified_mixture(full_req,data,fixed,fixed_net_charge,model,max_iterations);
+        for(const auto* ion:zero_ions)
+            result.amounts.push_back({ion->name,false,0.,ion->charge});
+        return result;
+    }
+    if((retry==Retry::ternary || retry==Retry::phase_seed) && model.solids.empty())
+        throw TPNumericalError("No solid phase for saturation");
     const bool singly_charged=std::all_of(model.gases.begin(),model.gases.end(),
         [](const Species* s){return s->charge>=-1 && s->charge<=1;});
     if(!req.volume_m3 && req.fixed_species.empty() && !model.solids.empty()) {
@@ -1568,6 +1605,23 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
                            fixed_gas_moles==0 && model.solids.empty();
     const bool saturated_pair=free_ions && carbon_phase && !gas_first && m==3 && hydrogen>0 && oxygen>0;
     if(saturated_pair)seed_saturated_pair(model,x,iterations,max_iterations);
+    if(retry==Retry::phase_seed) {
+        const auto seed=detail::condensed_gas_seed(req,model.active_elements,
+            {model.gases,model.gas_g},{model.solids,model.solid_g},max_iterations);
+        if(!seed || !singly_charged)throw TPNumericalError("No mixed phase seed");
+        iterations=seed->iterations;
+        x=seed->potentials;
+        x.push_back(seed->log_gas_moles);
+        if(req.ionized) {
+            x.push_back(0);
+            x.back()=-.5*evaluate(model,{},x).residual.back();
+        }
+        phases.clear();
+        for(const auto& item:seed->solids) {
+            phases.push_back(item.first);
+            x.push_back(item.second/model.scale);
+        }
+    }
     const auto restart_gases=[&]() {
         phases.clear();
         can_try_gas_only=false;
@@ -1967,8 +2021,16 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
        fixed_net_charge!=0 && !phases.empty())
         verify_centered_balances(model,result,paired_phase(model,full_req.element_moles,fixed.front().first));
     else verify_centered_balances(model,result,pair);
-    if(retry==Retry::ternary || three_eligible || (dilution && dilution->reactive.size()==3 && (phases.empty() || m==3)))
-        verify_centered_three_balances(dilution?*reactive_model:model,result);
+    if((retry==Retry::ternary || retry==Retry::phase_seed) && m>3) {
+        const auto coupled=detail::coupled_phase_elements(req,model.active_elements,
+            {model.gases,model.gas_g},{model.solids,model.solid_g});
+        if(coupled.size()==3) {
+            Model projected=model;
+            projected.active_elements=coupled;
+            verify_centered_three_balances(projected,result);
+        }
+    } else if(retry==Retry::ternary || three_eligible || (dilution && dilution->reactive.size()==3 && (phases.empty() || m==3)))
+        verify_centered_three_balances(reactive_model?*reactive_model:model,result);
     if (result.max_kkt_residual > 1e-8) throw std::runtime_error("Phase stability failed verification");
 
     // Frozen composition: all properties are extensive for the input amounts.

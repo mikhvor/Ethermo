@@ -4,6 +4,47 @@
 #include <stdexcept>
 using namespace ethermo;
 void check(bool v,const char* m){if(!v)throw std::runtime_error(m);}
+void trace_vapor_tests(){
+ // At zero potentials the vapor coexists with two moles of an equimolar
+ // solution. The X vapor is too dilute to seed a gas-only solve.
+ const double g=std::log(2.);
+ std::vector<Species> data{
+  {"X",{1},false,{},true,60,""},{"Y",{0,1},false,{},true,-std::log(.125),""},
+  {"A",{0,0,1},false,{},true,-std::log(.875),""},
+  {"Xs",{1},true,{},true,g,""},{"Ys",{0,1},true,{},true,g,""}};
+ IdealTPRequest q{850,standard_pressure,{},{"X","Y","A"},{{"Xs","Ys"}}};
+ for(double vapor:{1.,4.}){
+  q.element_moles={1,1+.125*vapor,.875*vapor};
+  const auto result=solve_ideal_tp(q,data);
+  check(result.phase_indices==std::vector<size_t>{0,0,0,1,1} && result.result.max_kkt_residual<1e-9,
+        "trace vapor phase identity or KKT");
+  const std::vector<double> expected{vapor*std::exp(-60.),.125*vapor,.875*vapor,1,1};
+  for(size_t i=0;i<expected.size();++i)
+   check(std::abs(result.result.amounts.at(i).moles/expected[i]-1)<1e-9,"trace vapor equilibrium amount");
+ }
+ // A second identical solution is ambiguous. A failed retry must preserve
+ // the original singularity rather than return an unverified equilibrium.
+ data.push_back({"Xs2",{1},true,{},true,g,""});
+ data.push_back({"Ys2",{0,1},true,{},true,g,""});
+ q.condensed_groups.push_back({"Xs2","Ys2"});
+ bool singular=false;
+ try{(void)solve_ideal_tp(q,data);}catch(const TPSingularError&){singular=true;}
+ check(singular,"ambiguous trace solution lost the original singularity");
+}
+void zirconium_vapor_test(){
+ const auto& data=nasa_species();
+ IdealTPRequest q{850,standard_pressure,{},{"Ar","Zr","Mg","Mg2"},{{"Mg(cr)","Zr(a)"}}};
+ q.element_moles[*element_index("Mg")]=q.element_moles[*element_index("Zr")]=1;
+ q.element_moles[*element_index("Ar")]=4;
+ const auto r=solve_ideal_tp(q,data);
+ check(r.phase_indices==std::vector<size_t>{0,0,0,0,1,1} && r.result.max_kkt_residual<1e-9,
+       "Mg-Zr vapor phase identity or KKT");
+ const auto& a=r.result.amounts;
+ const double gas=a[0].moles+a[1].moles+a[2].moles+a[3].moles,solid=a[4].moles+a[5].moles;
+ const double dg=nasa_properties(find_species(data,"Zr(a)"),850).g_rt-nasa_properties(find_species(data,"Zr"),850).g_rt;
+ check(a[1].moles>0 && a[4].moles>0 && a[5].moles>0 &&
+       std::abs(std::log(a[1].moles/gas)-std::log(a[5].moles/solid)-dg)<1e-9,"Zr vapor equilibrium");
+}
 void gas_phase_size_tests(){
  std::vector<Species> catalog;IdealTPRequest req;req.temperature_K=1000;req.pressure_Pa=100000;req.element_moles={1,0,0,0};
  for(int i=0;i<513;++i){const auto name="many_gas_"+std::to_string(i);catalog.push_back({name,{1,0,0,0},false,{},true,0,""});req.gas_species.push_back(name);}
@@ -21,6 +62,8 @@ void gas_phase_size_tests(){
 }
 int main(){try{
  gas_phase_size_tests();
+ trace_vapor_tests();
+ zirconium_vapor_test();
  std::vector<Species> d{{"Cgas",{1,0,0,0},false,{},true,5,""},{"Ngas",{0,0,0,1},false,{},true,0,""},{"Csolid",{1,0,0,0},true,{},true,0,""},{"Nsolid",{0,0,0,1},true,{},true,2,""}};
  IdealTPRequest q;q.temperature_K=1000;q.pressure_Pa=100000;q.element_moles={1,0,0,1};q.gas_species={"Cgas","Ngas"};q.condensed_groups={{"Csolid","Nsolid"}};
  auto r=solve_ideal_tp(q,d);check(r.result.amounts.size()==4 && r.phase_indices==std::vector<size_t>({0,0,1,1}),"phase identities");

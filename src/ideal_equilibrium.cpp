@@ -34,7 +34,7 @@ Trial trial(const std::vector<Phase>& phases,const V& balance,const std::vector<
  for(size_t k=0;k<active.size();++k){const auto& e=r.phases[active[k]];r.residual[m+k]=e.logz-phases[active[k]].target;for(size_t j=0;j<m;++j)r.jac[m+k][j]=e.mean[j];}return r;
 }
 struct KernelResult{V amounts; double kkt; unsigned iterations;};
-KernelResult solve(const std::vector<Phase>& p,V b){
+KernelResult solve(const std::vector<Phase>& p,V b,bool atomic_start){
  // Phase I: nonnegative coordinate descent on individually scaled balances.
  // Failure is always numerical/unknown, never a proof of infeasibility.
  double scale=*std::max_element(b.begin(),b.end());
@@ -53,6 +53,23 @@ KernelResult solve(const std::vector<Phase>& p,V b){
  std::vector<size_t> active;for(size_t k=0;k<p.size();++k)if(phase_n[k]>1e-12)active.push_back(k);
  if(active.empty()||active.size()>m)throw std::runtime_error("Phase I active rank unresolved");
  V lambda(m,0);std::vector<std::vector<size_t>> history;unsigned iterations=0;
+ if(atomic_start){
+  if(active.size()!=1 || active.front()!=0)throw ethermo::TPSingularError("singular");
+  // At zero potentials a refractory metal can be absent to working
+  // precision in the initial gas Jacobian. Seed each atom at the partial
+  // pressure of a monatomic feed. All molecules remain in every trial.
+  double total=0;for(double amount:b)total+=amount;
+  std::fill(lambda.begin(),lambda.end(),std::numeric_limits<double>::infinity());
+  for(const auto& gas:p.front().members){
+   checkpoint();
+   const auto atom=std::find(gas.a.begin(),gas.a.end(),1.);
+   if(atom==gas.a.end() || std::count_if(gas.a.begin(),gas.a.end(),[](double n){return n>0;})!=1)continue;
+   const auto e=atom-gas.a.begin();
+   lambda[e]=std::min(lambda[e],gas.g+p.front().target+std::log(b[e]/total));
+  }
+  if(!std::isfinite(norm(lambda)))throw ethermo::TPSingularError("singular");
+  phase_n[0]=total;
+ }
  for(int outer=0;outer<500;++outer){checkpoint();
   std::sort(active.begin(),active.end());if(std::find(history.begin(),history.end(),active)!=history.end())throw std::runtime_error("active-set cycle or unresolved progress");history.push_back(active);
   V x(m+active.size(),0);for(size_t i=0;i<m;++i)x[i]=lambda[i];for(size_t k=0;k<active.size();++k)x[m+k]=std::max(phase_n[active[k]],1e-6);
@@ -113,7 +130,7 @@ KernelResult solve(const std::vector<Phase>& p,V b){
 
 } // namespace
 namespace ethermo {
-IdealTPResult solve_ideal_tp(const IdealTPRequest& request,const std::vector<Species>& data) {
+static IdealTPResult solve_ideal_tp_once(const IdealTPRequest& request,const std::vector<Species>& data,bool atomic_start) {
  const auto checkpoint=[&](){if(request.budget)request.budget->checkpoint();}; checkpoint();
  if(!std::isfinite(request.temperature_K)||request.temperature_K<=0 || !std::isfinite(request.pressure_Pa)||request.pressure_Pa<=0) throw std::invalid_argument("Invalid ideal TP temperature or pressure");
  std::vector<size_t> active_elements; V inventory;
@@ -132,7 +149,7 @@ IdealTPResult solve_ideal_tp(const IdealTPRequest& request,const std::vector<Spe
  if(!request.gas_species.empty())add_group(request.gas_species,0,true);
  for(size_t i=0;i<request.condensed_groups.size();++i)add_group(request.condensed_groups[i],i+1,false);
  if(phases.empty())throw std::invalid_argument("No ideal phases");
- auto solved=Kernel(request.budget).solve(phases,inventory);
+ auto solved=Kernel(request.budget).solve(phases,inventory,atomic_start);
  IdealTPResult out;out.phase_indices=std::move(group_indices);
  out.result.temperature_K=request.temperature_K;out.result.pressure_Pa=request.pressure_Pa;out.result.input_element_moles=request.element_moles;out.result.max_kkt_residual=solved.kkt;out.result.iterations=solved.iterations;
  double gas_n=0;std::vector<double> group_n(request.condensed_groups.size()+1,0);
@@ -160,5 +177,15 @@ IdealTPResult solve_ideal_tp(const IdealTPRequest& request,const std::vector<Spe
  for(size_t e=0;e<element_count;++e){double sum=0;for(size_t i=0;i<ordered.size();++i){checkpoint();sum+=solved.amounts[i]*ordered[i]->atoms[e];}out.result.element_residuals_mol[e]=sum-request.element_moles[e];double tolerance=request.element_moles[e]>0?1e-9*request.element_moles[e]:0;if(!std::isfinite(sum)||std::abs(out.result.element_residuals_mol[e])>tolerance)throw TPNumericalError("Ideal TP balance verification failed");}
  if(!std::isfinite(prop.enthalpy_J)||!std::isfinite(prop.entropy_J_per_K)||!std::isfinite(prop.gibbs_energy_J)||!std::isfinite(prop.frozen_heat_capacity_J_per_K)||!std::isfinite(prop.ideal_gas_volume_m3))throw TPNumericalError("Ideal TP properties not representable");
  checkpoint();return out;
+}
+IdealTPResult solve_ideal_tp(const IdealTPRequest& request,const std::vector<Species>& data) {
+ try{return solve_ideal_tp_once(request,data,false);}
+ catch(const TPSingularError&){
+  if(request.gas_species.empty() || std::none_of(request.condensed_groups.begin(),request.condensed_groups.end(),
+     [](const auto& group){return group.size()>1;}))throw;
+  try{return solve_ideal_tp_once(request,data,true);}
+  catch(const std::runtime_error&){ /* Preserve the original failure if verification fails. */ }
+  throw;
+ }
 }
 } // namespace ethermo

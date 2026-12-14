@@ -10,6 +10,18 @@ struct PhaseCandidates {
     const std::vector<const Species*>& species;
     const std::vector<double>& g_rt;
 };
+// Candidate for a gas in equilibrium with saturated condensates. The caller
+// verifies the complete equilibrium system on the original inventory.
+struct SaturationCandidate {
+    std::vector<double> potentials;
+    double log_gas_moles{},charge_potential{};
+    std::vector<std::pair<std::size_t,double>> solids;
+    unsigned iterations{};
+};
+std::optional<SaturationCandidate> condensed_gas_seed(const Request&,const std::vector<int>& active,
+                                                    PhaseCandidates gases,PhaseCandidates solids,
+                                                    unsigned max_iterations);
+
 std::optional<Result> try_condensed_tp(const Request&,const std::vector<int>& active,
                                        PhaseCandidates gases,PhaseCandidates solids,
                                        unsigned max_iterations);

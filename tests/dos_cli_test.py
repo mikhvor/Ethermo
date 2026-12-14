@@ -2954,6 +2954,37 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert "charge" in unbalanced["points"][0]["error"]
     no_electrons=parsed(job(f"<Ion>P=.1,T=2700,{all_ar},DEL=e-;"),3)
     assert "requires candidate e-" in no_electrons["points"][0]["error"]
+
+    # Argon supplies all the gas. Graphite is the only free phase after DEL.
+    remainder="(3.9948%Ar),(96.0052%C),FIX=Ar-1,DEL=C,C2,C3,C4,C5"
+    for mode,energy_key,nested in (("P=.1","I","tp_result"),("V=1","U","tv_result")):
+        direct=parsed(job(f"<Noion>{mode},T=1100,{remainder};"),0)["points"][0]
+        assert direct["candidates"]==["C(gr)"]
+        state=direct["result"]
+        quantities={x["name"]:x["amount_mol"] for x in state["species"]}
+        assert quantities.keys()=={"Ar","C(gr)"} and quantities["Ar"]==1
+        assert abs(quantities["C(gr)"]*12.0107-960.052)<1e-9
+        props=state["properties"]
+        pv=state["pressure_Pa"]*props["ideal_gas_volume_m3"]
+        assert abs(pv-8.31446261815324*1100)<1e-7
+        if mode=="V=1":
+            assert state["volume_model"]=="gas_only_condensed_volume_ignored"
+        energy=props["enthalpy_J"]-(pv if energy_key=="U" else 0)
+        for key,target in ((energy_key,energy),("S",props["entropy_J_per_K"])):
+            recovered=parsed(job(f"<Noion>{mode},{key}={target/1000:.17g},{remainder};",
+                                 "--t-min","1050","--t-max","1150"),0)["points"][0]["result"][nested]
+            assert abs(recovered["temperature_K"]-1100)<.001
+            assert recovered["species"]==state["species"]
+    missing=parsed(job(f"<Noion>P=.1,T=1100,{remainder},K*C;"),3)
+    assert "No compatible species" in missing["points"][0]["error"]
+    charged_remainder=remainder.replace("FIX=Ar","FIX=+1*Ar")+",+1*C,-1*C,+1*C2,-1*C2"
+    ionized=parsed(job(f"<Ion>V=1,T=1100,{charged_remainder};"),0)["points"][0]
+    assert set(ionized["candidates"])=={"C(gr)","e-"}
+    ions={x["name"]:x["amount_mol"] for x in ionized["result"]["species"]}
+    assert ions=={"Ar+":1,"e-":1,"C(gr)":quantities["C(gr)"]}
+    missing_e=parsed(job(f"<Ion>V=1,T=1100,{charged_remainder},e-;"),3)
+    assert "requires candidate e-" in missing_e["points"][0]["error"]
+
     pure_ne="(100%Ne),FIX=Ne-49.55475056616302"
     for mode,mixture,names,reason in (
             ("Noion",pure_ne,"Ar+,He","Charged candidate"),

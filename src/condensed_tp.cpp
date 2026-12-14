@@ -266,6 +266,56 @@ bool independent_condensates(const std::vector<const Species*>& phases,const Ele
     return true;
 }
 
+// When the vapor is dominated by one species, fitting all gases and
+// solids at once can virtually eliminate an element before the first
+// Newton step. Minimize a linear approximation using neutral gases as
+// additional pure phases. Only the starting point uses this approximation.
+std::optional<SaturationCandidate> condensed_gas_seed(const Request& req,const std::vector<int>& active,
+                                                    PhaseCandidates gases,PhaseCandidates solids,
+                                                    unsigned max_iterations) {
+    if(active.size()<2 || solids.species.empty() || !req.fixed_species.empty())return {};
+    Vector feed;
+    for(int e:active)feed.push_back(req.element_moles[e]);
+    const double scale=*std::max_element(feed.begin(),feed.end());
+    const auto log_pressure=[&](double n) {
+        return req.volume_m3 ? std::log(n)+std::log(gas_constant)+std::log(req.temperature_K)
+                            -std::log(*req.volume_m3)-std::log(standard_pressure)
+                            : std::log(req.pressure_Pa)-std::log(standard_pressure);
+    };
+    Matrix atoms;
+    Vector costs=solids.g_rt;
+    for(const auto* phase:solids.species) {
+        check(req.budget);
+        atoms.push_back(column(*phase,active));
+    }
+    const size_t first_gas=atoms.size();
+    for(size_t i=0;i<gases.species.size();++i) {
+        check(req.budget);
+        if(gases.species[i]->charge)continue;
+        atoms.push_back(column(*gases.species[i],active));
+        costs.push_back(gases.g_rt[i]+log_pressure(scale));
+    }
+    SaturationCandidate seed;
+    Vector amounts(atoms.size());
+    if(!condensed_basis(atoms,costs,feed,amounts,seed.iterations,max_iterations,req.budget))return {};
+    const double gas=std::accumulate(amounts.begin()+first_gas,amounts.end(),0.);
+    if(!(gas>0) || !std::isfinite(gas))return {};
+    Matrix basis;
+    seed.potentials.resize(active.size());
+    seed.log_gas_moles=std::log(gas);
+    for(size_t j=0;j<amounts.size();++j) {
+        check(req.budget);
+        if(amounts[j]==0)continue;
+        if(!(amounts[j]>0))return {};
+        double mu=costs[j];
+        if(j<first_gas)seed.solids.emplace_back(j,amounts[j]);
+        else mu+=log_pressure(gas)-log_pressure(scale)+std::log(amounts[j])-seed.log_gas_moles;
+        if(!add_equation(atoms[j],mu,basis,seed.potentials))return {};
+    }
+    if(basis.size()!=active.size() || seed.solids.empty())return {};
+    return seed;
+}
+
 std::optional<Result> try_condensed_tp(const Request& req,const std::vector<int>& active,
                                        PhaseCandidates gases,PhaseCandidates solids,
                                        unsigned max_iterations) {

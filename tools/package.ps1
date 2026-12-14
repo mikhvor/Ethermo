@@ -117,6 +117,9 @@ Ethermo $version — Windows x64
    дают восемь точек. При Noion исключение Ar⁺ оставляет нейтральный аргон.
    Для examples\calcium-titanium-oxygen.inp установите ASTRA.BAS.
    Оставьте список продуктов пустым. Программа подберёт газы, ионы и конденсаты.
+   Чтобы получить силикаты в examples\calcium-silicate-argon.inp
+   и examples\oxide-mixture.inp, положите свою ASTRA.BAS рядом с программой.
+   Встроенная база NASA содержит другой набор конденсатов.
    В examples\oxygen-argon-fix.inp заданы количества O и O3.
    Оставьте список продуктов пустым. Программа найдёт также O2 и Ar.
    В examples\steam-carbon-dioxide.inp заданы азот, водяной пар, углекислый газ и аргон при 1 м³/кг.
