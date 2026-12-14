@@ -83,6 +83,67 @@ void check_series_api() {
         rejects([&]{execute_dos(invalid, {}, nasa_species());}, "coordinate");
     }
 }
+void check_inverse_catalog_intervals() {
+    const auto nested=parse_astra_thermo_records(
+        "He,900,1400,40,7,0,0,0,0,0,1000;"
+        "Ar,300,3000,40,6,0,0,0,0,0,0;"
+        "He,300,3000,40,5,0,0,0,0,0,0;"
+        "He,1000,1200,40,9,0,0,0,0,0,0;ENDEND");
+    const auto group=group_astra_records(nested,false).front();
+    const auto he=astra_inverse_species(nested,group,false,1000,1300);
+    check(he.name=="He" && he.intervals.size()==3 && he.intervals.front().minimum_K==300 &&
+          he.intervals.back().maximum_K==3000,"hidden fit split a polynomial or inverse bounds clipped the catalog");
+    check(he.intervals[0].maximum_K==900 && he.intervals[1].minimum_K==900 &&
+          he.intervals[1].maximum_K==1400 && he.intervals[2].minimum_K==1400,"wrong clipped interval order");
+    const auto verify=[&](double t,unsigned row) {
+        const auto* fit=thermo_interval_at(he,t);
+        const auto p=nasa_properties(he,t), expected=nasa_properties(nested.at(row),t);
+        check(fit && fit->astra_row==row && close(p.cp_J_mol_K,expected.cp_J_mol_K) &&
+              close(p.h_J_mol,expected.h_J_mol) && close(p.s_J_mol_K,expected.s_J_mol_K),
+              "inverse search lost first covering row at an overlap");
+    };
+    verify(std::nextafter(900.,0.),2);
+    verify(900,0);
+    verify(1100,0);
+    verify(1400,0);
+    verify(std::nextafter(1400.,2000.),2);
+    check(crosses_thermo_boundary(he,900,300,900) && !crosses_thermo_boundary(he,900,900,1400) &&
+          !crosses_thermo_boundary(he,1400,900,1400) && crosses_thermo_boundary(he,1400,1400,3000),
+          "inverse continuity check ignored endpoint ownership");
+    rejects([&]{astra_inverse_species(nested,group,false,300,2000,[]{throw std::runtime_error("stop inverse");});},
+            "stop inverse");
+
+    // At 1000 K the pinned catalog owns the right interval. The replacement
+    // owns both of its endpoints, even when it begins after the search bracket.
+    const auto replacement=parse_astra_thermo_records("h2,1400,1900,60,8,0,0,0,0,0,2000;END",AstraRecordTerminator::end);
+    const auto h2=astra_inverse_species(replacement,group_astra_records(replacement,true).front(),true,500,1300);
+    const auto& original=find_species(nasa_species(),"H2");
+    check(h2.name=="H2" && h2.atoms==original.atoms && h2.intervals.front().minimum_K==original.intervals.front().minimum_K &&
+          h2.intervals.back().maximum_K==original.intervals.back().maximum_K,"Incomp lost canonical name or NASA domain");
+    for (double t : {std::nextafter(1000.,0.),1000.,std::nextafter(1400.,0.),std::nextafter(1900.,2000.)}) {
+        const auto* active=thermo_interval_at(h2,t);
+        check(active && active->coefficients==thermo_interval_at(original,t)->coefficients,
+              "Incomp replacement changed the pinned NASA interval outside its bounds");
+    }
+    for (double t : {1400.,1900.})
+        check(close(nasa_properties(h2,t).cp_J_mol_K,8*4.184),"NASA shadowed an exact Incomp endpoint");
+
+    const auto added=parse_astra_thermo_records(
+        "H3,600,900,40,5,0,0,0,0,0,0;H3,600,1000,40,6,0,0,0,0,0,0;"
+        "H3,1800,2200,40,7,0,0,0,0,0,0;H3,1700,2200,40,8,0,0,0,0,0,0;END",AstraRecordTerminator::end);
+    for (bool overlay : {false,true}) {
+        const auto h3=astra_inverse_species(added,group_astra_records(added,overlay).front(),overlay,400,2600);
+        check(!thermo_interval_at(h3,1200) && !thermo_interval_at(h3,399) && !thermo_interval_at(h3,2601) &&
+              close(nasa_properties(h3,1000).cp_J_mol_K,6*4.184) && close(nasa_properties(h3,1700).cp_J_mol_K,8*4.184),
+              "new species bridged an internal gap or lost an endpoint");
+        if (overlay)
+            check(close(nasa_properties(h3,400).cp_J_mol_K,5*4.184) && close(nasa_properties(h3,2600).cp_J_mol_K,7*4.184),
+                  "Incomp must extend the first row at tied exterior bounds");
+        else check(!thermo_interval_at(h3,400) && !thermo_interval_at(h3,2600),"Inbibl unexpectedly extrapolated");
+    }
+    check(added.front().intervals.front().minimum_K==600 && added[2].intervals.front().maximum_K==2200,
+          "inverse search modified original user rows");
+}
 void check_vt_catalog_states() {
     // Artificial constant-Cp helium fits: a discontinuity makes wrong row selection observable.
     const std::string lower = "He,300,1000,40,5,0,0,0,0,0,1000;";
@@ -183,6 +244,7 @@ void check_vt_catalog_states() {
 int main(){try{
  check_catalog_header_comments();
  check_series_api();
+ check_inverse_catalog_intervals();
  check_vt_catalog_states();
  const auto original_validator=&validate_astra_overlay;
  const auto original_resolver=&resolve_astra_overlay_species;
@@ -261,7 +323,12 @@ int main(){try{
  rejects([]{parse_astra_thermo_records("H,300,6000,40,5,0,1e-300,0,0,0,1e300;ENDEND");},"contribution");
  rejects([]{parse_astra_thermo_records("H,0,6000,40,5,0,0,0,0,0,0;ENDEND");},"interval");
  rejects([]{parse_astra_thermo_records("H,300,6000,40,5,0,0,0,0,0,0;ENDEND garbage");},"ENDEND");
- rejects([]{parse_dos("<Inbibl>P=.1,T=1000,[H]=2;H,300,6000,40,5,0,0,0,0,0,0;ENDEND");},"Noion");
+ for (const std::string flag:{"<Inbibl>","<Ion<Inbibl>","<Inbibl<Ion>","<Noion<Ion<Inbibl>"}) {
+  const auto neutral=parse_dos(flag+"P=.1,T=1000,[H]=2;H,300,6000,40,5,0,0,0,0,0,0;ENDEND");
+  check(!neutral.ionized && neutral.astra_user_database && neutral.astra_user_species->size()==1 &&
+        std::any_of(neutral.warnings.begin(),neutral.warnings.end(),[](const auto& w){return w.find("Ion")!=w.npos;}),
+        "ENDEND must keep the private neutral catalog even with Ion");
+ }
  rejects([]{parse_dos("<Noion<Inbibl>P=.1,T=7000,[H]=2;H,300,6000,40,5,0,0,0,0,0,0;ENDEND");},"outside");
  auto bad=*job.astra_user_species;bad[0].charge=1;rejects([&]{validate_astra_user_species(bad);},"unsupported");
  bad=*job.astra_user_species;bad[0].atoms[0]=1;rejects([&]{validate_astra_user_species(bad);},"disagree");
@@ -350,6 +417,9 @@ int main(){try{
  catch(const std::runtime_error& e){interrupted=std::string(e.what())=="stop validation";}
  check(interrupted && checkpoints==500,"Incomp validation cancellation");
  rejects([&]{parse_dos("<Incomp>P=.1,T=1000,[H]=2;"+record+"END");},"Noion");
+ rejects([&]{parse_dos("<Noion<Incomp<Ion>P=.1,T=1000,[H]=2;"+record+"END");},"Noion");
+ check(parse_dos("<Ion<Incomp<Noion>P=.1,T=1000,[H]=2;"+record+"END").astra_overlay_database,
+       "last Noion must apply to the supplement");
  rejects([&]{parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2,DEL=H2;"+record+"END");},"DEL/FIX");
  bad=*parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2;"+record+"END").astra_user_species;
  bad[0].atoms[0]=1;rejects([&]{validate_astra_overlay(bad);},"disagree");

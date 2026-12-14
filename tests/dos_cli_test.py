@@ -244,7 +244,11 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert manual['points'][0]['result']==custom['points'][0]['result']
     assert job(inbibl,'--candidates','H2O').returncode==2
     assert job(inbibl.replace('[H]=2','[O]=2')).returncode in (2,3)
-    assert job(inbibl.replace('<Noion<Inbibl>','<Ion<Inbibl>')).returncode==2
+    for header in ['<Inbibl>', '<Ion<Inbibl>', '<Inbibl<Ion>']:
+        neutral = parsed(job(inbibl.replace('<Noion<Inbibl>', header)), 3)
+        assert neutral['input']['ionized'] is False
+        assert neutral['points'] == custom['points'] and neutral['thermodynamic_data'] == custom['thermodynamic_data']
+        assert any('ENDEND' in w and 'Ion' in w for w in neutral['warnings'])
     assert job(inbibl.replace('ENDEND','END')).returncode==2
     assert job(inbibl,'--dos-report-input').returncode==2
     extracted=parsed(job('Исходные данные\n'+inbibl,'--dos-report-input'),3)

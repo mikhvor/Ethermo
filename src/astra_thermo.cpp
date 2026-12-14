@@ -103,6 +103,65 @@ std::vector<AstraSpeciesRows> group_astra_records(const std::vector<Species>& re
     }
     return groups;
 }
+Species astra_inverse_species(const std::vector<Species>& records, const AstraSpeciesRows& group,
+                              bool overlay, double lo, double hi, const std::function<void()>& checkpoint) {
+    if (group.rows.empty() || (group.original && !overlay))
+        throw std::runtime_error("Inbibl/Incomp: invalid species group");
+    if (!std::isfinite(lo) || !std::isfinite(hi) || lo<=0 || hi<lo)
+        throw std::runtime_error("Inbibl/Incomp: invalid search bounds");
+    Species result=records.at(group.rows.front());
+    result.intervals.clear();
+    // Put the source fits in descending precedence. A replacement has the
+    // canonical NASA name and uses the original fits outside all user rows.
+    std::vector<Interval> fits;
+    for (auto index : group.rows) {
+        if (checkpoint) checkpoint();
+        fits.push_back(records.at(index).intervals.at(0));
+        fits.back().astra_row=static_cast<unsigned>(index);
+    }
+    if (group.original) {
+        result.name=group.original->name;
+        const auto& original=group.original->intervals;
+        fits.insert(fits.end(),original.rbegin(),original.rend());
+    } else if (overlay) {
+        // Strict comparisons preserve the first row at tied exterior bounds.
+        auto& first=*std::min_element(fits.begin(),fits.end(),[](const auto& a,const auto& b) {
+            return a.minimum_K<b.minimum_K;
+        });
+        auto& last=*std::max_element(fits.begin(),fits.end(),[](const auto& a,const auto& b) {
+            return a.maximum_K<b.maximum_K;
+        });
+        first.minimum_K=(std::min)(first.minimum_K,lo);
+        last.maximum_K=(std::max)(last.maximum_K,hi);
+    }
+
+    std::vector<double> edges;
+    for (const auto& fit : fits) {
+        edges.push_back(fit.minimum_K);
+        edges.push_back(fit.maximum_K);
+    }
+    std::sort(edges.begin(),edges.end());
+    edges.erase(std::unique(edges.begin(),edges.end()),edges.end());
+    auto previous=fits.end();
+    for (std::size_t i=1;i<edges.size();++i) {
+        if (checkpoint) checkpoint();
+        const double left=edges[i-1],right=edges[i];
+        // Compare both bounds instead of sampling a midpoint, which can
+        // round to an endpoint owned by a different fit.
+        const auto active=std::find_if(fits.begin(),fits.end(),[&](const auto& fit) {
+            return fit.minimum_K<=left && fit.maximum_K>=right;
+        });
+        if (active!=fits.end()) {
+            if (active!=previous) {
+                result.intervals.push_back(*active);
+                result.intervals.back().minimum_K=left;
+            }
+            result.intervals.back().maximum_K=right;
+        }
+        previous=active;
+    }
+    return result;
+}
 void validate_astra_user_species(const std::vector<Species>& species) {
     (void)group_astra_records(species, false);
 }

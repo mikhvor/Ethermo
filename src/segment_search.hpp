@@ -24,6 +24,8 @@ struct SegmentPointInput {
     std::vector<std::pair<std::string,double>> fixed_species;
     std::vector<std::string> excluded_species;
     std::string input_error; // Preserve a previously rejected series point.
+    // Domain boundaries of mandatory table records outside a manual product list.
+    std::vector<double> additional_boundaries_K;
 };
 struct SegmentPlannerLimits {
     std::size_t max_points{256};

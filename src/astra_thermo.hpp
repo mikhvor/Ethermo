@@ -37,6 +37,10 @@ struct AstraSpeciesRows {
 };
 std::vector<AstraSpeciesRows> group_astra_records(const std::vector<Species>& records, bool overlay,
                                                   const std::function<void()>& checkpoint = {});
+// Prepare a validated group for an inverse search. Keep the full source
+// domain. Only new Incomp species extend their outer fits to the search bounds.
+Species astra_inverse_species(const std::vector<Species>& records, const AstraSpeciesRows& group,
+                              bool overlay, double lo, double hi, const std::function<void()>& checkpoint = {});
 void locate_astra_intervals(const std::vector<Species>& records, double temperature_K,
                            std::vector<AstraSpeciesRows>& groups, const std::function<void()>& checkpoint);
 void validate_astra_properties(const Species& row, double temperature_K);

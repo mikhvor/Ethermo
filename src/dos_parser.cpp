@@ -466,7 +466,10 @@ bool supports_dos_job_tail(const DosJob& job) {
 }
 
 bool supports_astra_thermo_state(const DosJob& job) {
-    return !job.ionized && ordinary_dos_temperature_state(job);
+    if (job.ionized || !ordinary_dos_conditions(job)) return false;
+    if (ordinary_dos_temperature_state(job)) return true;
+    return !job.tv && job.hp+job.uv+job.ps+job.vs==1 && job.temperature_K==0 &&
+           (!job.energy_series_override || job.hp || job.uv);
 }
 
 bool supports_dos_composition_grid(const DosJob& job) {
@@ -474,8 +477,8 @@ bool supports_dos_composition_grid(const DosJob& job) {
     const char* coordinate = job.tv || job.uv || job.vs ? "V" : "P";
     const char* thermal = job.hp ? "I" : job.uv ? "U" : (job.ps || job.vs) ? "S" : "T";
     if (!((job.axis==coordinate && job.axis2==thermal) || (job.axis==thermal && job.axis2==coordinate))) return false;
-    if ((job.hp || job.uv || job.ps || job.vs) &&
-        (job.astra_user_species || job.astra_user_database || job.astra_overlay_database)) return false;
+    if ((job.astra_user_species || job.astra_user_database || job.astra_overlay_database) &&
+        !supports_astra_thermo_state(job)) return false;
     if (job.hp || job.uv) {
         // A complete set of component energies replaces the mixture energy.
         // It cannot define an independent I or U axis as well.
@@ -1139,19 +1142,22 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax) {
     if(!header.terminator)return Parser(text,syntax).parse();
     if(semi==std::string::npos||syntax!=DosFormulaSyntax::astra)throw std::runtime_error("Inbibl/Incomp: invalid document or formula syntax");
     bool noion=false;AstraDirective target{};
-    const std::set<std::string> allowed={"NOION","INSI","INTE","PRSI","PRTE","PRM","PRR","PRP","PRC","PRFULL","PRDOM","CONTR","LIST","STEP"};
+    const std::set<std::string> allowed={"ION","NOION","INSI","INTE","PRSI","PRTE","PRM","PRR","PRP","PRC","PRFULL","PRDOM","CONTR","LIST","STEP"};
     for(const auto& d:header.directives) {
         if(abbreviation_of(d.token,"INBIBL")||abbreviation_of(d.token,"INCOMP")){target=d;continue;}
         const auto n=directive_name(d.token);
         if(!allowed.count(n))throw std::runtime_error("Inbibl/Incomp: unsupported directive "+n);
-        noion|=n=="NOION";
+        if(n=="ION" || n=="NOION")noion=n=="NOION";
     }
-    if(!noion)throw std::runtime_error("Inbibl/Incomp: explicit Noion required");
     auto head=text.substr(0,semi+1);
     head.replace(target.begin,target.end-target.begin,"NOION");
     auto job=Parser(head,syntax).parse();
+    // The text reader accepts neutral gas records only. ENDEND replaces
+    // the whole catalog, so Ion cannot supply missing charged species.
+    // END keeps the base catalog and must not silently disable its ions.
+    job.ionized=false;
     if(!supports_astra_thermo_state(job))
-        throw std::runtime_error("Inbibl/Incomp: only neutral P,T or V,T states without DEL/FIX are supported");
+        throw std::runtime_error("Inbibl/Incomp: expected an ordinary neutral state without DEL/FIX");
     auto records = std::string_view(text).substr(semi+1);
     const auto line_end = records.find_first_of("\r\n");
     if (line_end != records.npos && is_astra_catalog_header_comment(records.substr(0,line_end))) {
@@ -1161,8 +1167,13 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax) {
     const auto extent = astra_job_catalog_extent(records,*header.terminator);
     auto block = parse_astra_thermo_block(std::string(records.substr(0,extent)),*header.terminator);
     const bool overlay = block.terminator == AstraRecordTerminator::end;
+    if(!noion && overlay)
+        throw std::runtime_error("Incomp END: для дополнения базы с ионизацией нет поддержки. Укажите Noion для нейтрального расчёта.");
+    if(!noion)
+        job.warnings.push_back("В частной базе ENDEND есть только нейтральные газы. Ion не добавляет ионы и электроны из других баз.");
     auto& data = block.species;
-    if (job.values.empty() && job.composition_points.empty()) (void)select_astra_records(data, job.temperature_K, overlay, {}, &job.elements);
+    if (ordinary_dos_temperature_state(job) && job.values.empty() && job.composition_points.empty())
+        (void)select_astra_records(data, job.temperature_K, overlay, {}, &job.elements);
     else if (overlay) validate_astra_overlay(data);
     job.source=text.substr(0,text.size()-records.size()+extent);
     job.astra_user_species=std::make_shared<const std::vector<Species>>(std::move(data));job.astra_user_database=!overlay;job.astra_overlay_database=overlay;

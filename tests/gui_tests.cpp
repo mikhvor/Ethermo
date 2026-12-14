@@ -507,6 +507,26 @@ int wmain(int argc,wchar_t** argv) {
   SendMessageW(imported_edit,EM_REPLACESEL,TRUE,reinterpret_cast<LPARAM>(L" "));
   require(reported_encoding()=="utf8" && read_control(win,2216).find(L"previous calculated results were not imported")==std::wstring::npos,
           "editing the decoded DOS job retained file import provenance");
+  set_control(win,2207,L"1000");
+  set_control(win,2208,L"4000");
+  for (bool supplement : {false,true}) {
+    // The same target distinguishes a private neutral table from a
+    // replacement with a different helium heat capacity.
+    set_control(win,2210,supplement ?
+      L"<Noion<Incomp>P=.1,I=3000,(20%He),(80%Ar);\r\nHe,200,6000,45,7,0,0,0,0,0,0;\r\nAr,200,6000,50,5,0,0,0,0,0,0;\r\nEND" :
+      L"<Inbibl>P=.1,I=3000,(20%He),(80%Ar);\r\nHe,200,6000,45,5,0,0,0,0,0,0;\r\nAr,200,6000,50,5,0,0,0,0,0,0;\r\nENDEND");
+    calculate_state_and_wait(win);
+    const auto doc=parse(diagnostic_utf8(read_control(win,2216)));
+    const auto& pt=doc.object.at("points").array.at(0).object;
+    const auto& rows=pt.at(supplement?"astra_overlays":"astra_intervals").array;
+    require(doc.object.at("status").text=="partial" && pt.at("status").text=="ok" &&
+            rows.size()==2 && rows[0].object.at("active").type=='t' && rows[1].object.at("active").type=='t' &&
+            pt.at("candidates").array.size()==2,"GUI inverse table lost its automatic products or source rows");
+    const auto& state=pt.at("result").object.at("tp_result").object;
+    require(std::abs(state.at("temperature_K").number-(supplement ? 1593.71 : 2048.80))<.02,
+            "GUI did not use the requested helium coefficient in P,I");
+  }
+  std::cerr << "GUI E2E: inverse Inbibl and Incomp temperatures verified\n";
   set_control(win,2209,L"H2,O2,H,O,OH,H2O");
   SendMessageW(GetDlgItem(win,2218),BM_CLICK,0,0);load_fixture(cp866_path,L"CP866");
   calculate_state_and_wait(win);

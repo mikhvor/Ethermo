@@ -168,11 +168,16 @@ void plan_point(SegmentPointPlan& out,double lo,double hi,const std::vector<Spec
         out.species.push_back(describe(s,is_fixed,is_fixed?fixed->second:0,ledger,budget));
     }
     ledger.node<double>();ledger.node<double>();std::set<double> edges{lo,hi};
-    for(const auto& s:out.species)for(const auto& interval:s.intervals_K) {
+    const auto add_edge=[&](double t) {
         checkpoint(budget);
-        if(interval[0]>lo && interval[0]<hi && !edges.count(interval[0])){ledger.node<double>();edges.insert(interval[0]);}
-        if(interval[1]>lo && interval[1]<hi && !edges.count(interval[1])){ledger.node<double>();edges.insert(interval[1]);}
+        if(!std::isfinite(t) || t<=0)throw std::runtime_error("Invalid segment temperature boundary");
+        if(t>lo && t<hi && !edges.count(t)){ledger.node<double>();edges.insert(t);}
         if(edges.size()-1>limits.max_segments_per_point)throw PlanningLimit("Segment planning interval limit exceeded; no plan produced");
+    };
+    for(double t:point.additional_boundaries_K)add_edge(t);
+    for(const auto& s:out.species)for(const auto& interval:s.intervals_K) {
+        add_edge(interval[0]);
+        add_edge(interval[1]);
     }
     for(double edge:edges) {
         checkpoint(budget);ledger.add(1,2*sizeof(TemperatureBoundary));
@@ -216,6 +221,10 @@ SegmentPlan plan_temperature_segments(const std::vector<SegmentPointInput>& poin
         for(const auto& c:input.coordinates){ledger.add(1,2*sizeof(c));ledger.text(c.first);}
         for(const auto& f:input.fixed_species){ledger.add(1,2*sizeof(f));ledger.text(f.first);}
         for(const auto& x:input.excluded_species){ledger.add(1,2*sizeof(x));ledger.text(x);}
+        const auto boundary_count=input.additional_boundaries_K.size();
+        if(boundary_count>limits.max_estimated_bytes/(2*sizeof(double)))
+            throw PlanningLimit("Segment planning boundary budget exceeded; no plan produced");
+        ledger.add(boundary_count,2*sizeof(double)*boundary_count);
         ledger.text(input.input_error);
         SegmentPointPlan point{};point.input=input;
         try {plan_point(point,minimum_K,maximum_K,data,catalog,limits,ledger,budget);}

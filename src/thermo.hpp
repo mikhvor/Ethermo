@@ -31,6 +31,9 @@ struct Interval {
     double maximum_K;
     std::array<double, 9> coefficients;
     IntervalOrigin origin{IntervalOrigin::source};
+    // A prepared text fit keeps its original zero-based row. Untagged NASA
+    // intervals have lower precedence and retain the last-match convention.
+    unsigned astra_row{~0U};
 };
 
 struct Species {
@@ -54,7 +57,7 @@ struct Properties {
 
 const std::vector<Species>& nasa_species();
 const Species& find_species(const std::vector<Species>& data, const std::string& name);
-// BAS owns the first matching interval at a shared endpoint. NASA9 owns the last.
+// ASTRA uses the first covering source row at a shared endpoint. NASA9 uses the last.
 const Interval* thermo_interval_at(const Species&, double temperature_K);
 bool crosses_thermo_boundary(const Species&, double boundary_K, double minimum_K, double maximum_K);
 Properties nasa_properties(const Species& species, double temperature_K);

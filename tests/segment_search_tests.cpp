@@ -67,6 +67,20 @@ void discontinuity_and_boundaries() {
     require(has(boundary(p,1000).coverage.free_available,h),"jump boundary missing H");
     require(has(segment(p,900,1000).coverage.free_available,h) && has(segment(p,1000,1300).coverage.free_available,h),"jump split dropped H");
     require(std::abs(2.5*800 - (2.5*1300-1250))<1e-12,"bad analytical two-root fixture");
+
+    auto manual=point();
+    manual.additional_boundaries_K={350,700,750,750,1600};
+    const auto extra=plan_temperature_segments({manual},500,1500,fixture());
+    const auto& split=extra.points.at(0);
+    require(split.species.size()==p.species.size() && split.boundaries.size()==p.boundaries.size()+1,
+            "additional catalog endpoints changed species, duplicated edges or extended the domain");
+    require(has(boundary(split,750).coverage.free_available,h2),"manual domain endpoint missing");
+    SegmentPlannerLimits limited;
+    limited.max_segments_per_point=p.segments.size();
+    reject([&]{(void)plan_temperature_segments({manual},500,1500,fixture(),limited);},"unbudgeted manual split");
+    manual.additional_boundaries_K={std::numeric_limits<double>::quiet_NaN()};
+    require(!plan_temperature_segments({manual},500,1500,fixture()).points.at(0).error.empty(),
+            "non-finite manual boundary accepted");
 }
 void representability() {
     const double upper=std::nextafter(1000.0,std::numeric_limits<double>::infinity());

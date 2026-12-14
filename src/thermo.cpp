@@ -24,7 +24,7 @@ const Interval* thermo_interval_at(const Species& species,double t) {
     const Interval* selected=nullptr;
     for (const auto& range : species.intervals) {
         if (t>=range.minimum_K && t<=range.maximum_K) {
-            selected=&range;
+            if (!selected || range.astra_row<=selected->astra_row) selected=&range;
             if (species.reference=="local_astra_bas_unverified") break;
         }
     }
