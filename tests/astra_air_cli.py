@@ -296,6 +296,20 @@ def check_installed_ions(invoke, bas, data, neutral_rows, nasa):
         noble = invoke(f"<Ion>{coord},T=3000,(20%He),(20%Ne),(20%Ar),(20%Kr),(20%Xe);")
         check_ion_point(noble, noble["points"][0], 3000, volume)
 
+        # A previous cold point must not seed the next ion balance. Compare
+        # both directions, including a return to the same hot temperature.
+        hot = invoke(f"<Ion>{coord},T=9000,(20%He),(80%Ar);", expected=0)["points"][0]
+        assert hot["status"] == "ok" and hot["thermodynamic_data"]["kind"] == "NASA9_pinned"
+        for temperatures in ("2000,9000", "6000,9000", "9000,2000,9000"):
+            result = invoke(f"<Ion>{coord},T={temperatures},(20%He),(80%Ar);")
+            assert len(result["points"]) == len(temperatures.split(","))
+            for point in result["points"]:
+                if point["value"] == 9000:
+                    assert point["candidates"] == hot["candidates"]
+                    assert point["result"] == hot["result"]
+                else:
+                    check_ion_point(result, point, point["value"], volume)
+
         for mix in ("(75%N2),(20%H2O),(5%C1O2)", "(50%C),(50%Ar)"):
             grid = invoke(f"<Ion>{coord},T=1000,1500,1501,3000,{mix};")
             assert len(grid["points"]) == 4
