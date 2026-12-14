@@ -89,6 +89,8 @@ Ethermo $version — Windows x64
    в результатах отдельно видны кобальт Co и угарный газ CO.
    В examples\xenon-fixed-dimer.inp со своей ASTRA.BAS оставьте поле
    продуктов пустым. Во всех трёх точках будет по 0,5 моль/кг Xe2.
+   В examples\xenon-compositions.inp с той же базой рассчитаны две смеси
+   Xe/Ar при двух давлениях и двух температурах. Всего восемь точек.
    В examples\steam-carbon-dioxide.inp заданы азот, водяной пар, углекислый газ и аргон при 1 м³/кг.
    Примеры examples\he-ar-*.inp показывают поиск температуры для двух составов He/Ar.
    В examples\inbibl-he-ar.inp и examples\incomp-he-ar.inp таблицы заданы прямо в файле.

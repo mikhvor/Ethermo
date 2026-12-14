@@ -649,6 +649,91 @@ def check_ion_bas_constraints(invoke, bas, data, rows):
             assert {s["name"]: s["amount_mol"] for s in pt["result"]["species"]}["Xe2"] == 1
 
 
+def check_partial_bas_compositions(invoke, bas, data, rows):
+    bas.write_bytes(add_ions(data, dict(rows))[0])
+    mix = "(N0%Xe),(N1%Ar),N0=0,50,0,50,N1=0,50,0,50"
+    for mode in ("Noion", "Ion"):
+        expected = {"Xe", "Xe2", "Ar"}
+        if mode == "Ion":
+            expected.update({"Xe+", "Ar+", "e-"})
+        for fix in ("", ",FIX=Xe2-.5"):
+            free = expected - {"Xe2"} if fix else expected
+            scalar = invoke(f"<{mode}>P=.1,T=1000,(50%Xe),(50%Ar){fix};")
+            reference = scalar["points"][0]["result"]
+            h = reference["properties"]["enthalpy_J"] / 1000
+            for axis, args in (("T=1000", ()), (f"I={h:.17g}", ("--t-min", "800", "--t-max", "1200"))):
+                grid = invoke(f"<{mode}>P=.1,{axis},{mix}{fix};", *args)
+                assert grid["status"] == "partial" and len(grid["points"]) == 4
+                info = grid["thermodynamic_data"]
+                assert info.get("local_astra_catalog_source") == "ASTRA.BAS", (mode, axis, fix, info["kind"])
+                for index, point in enumerate(grid["points"]):
+                    assert point["index"] == index
+                    if index in (0, 2):
+                        assert point["status"] == "error" and "zero percentage sum" in point["error"]
+                        assert point["composition"]["element_moles"] is None and "result" not in point
+                        continue
+                    assert point["status"] == "ok" and set(point["candidates"]) == free, point
+                    if mode == "Ion":
+                        sources = {r["species"]: r["source"] for r in point["thermodynamic_data"]["species"]}
+                        assert sources == {s: "NASA9_pinned" if s == "e-" else "ASTRA.BAS" for s in expected}
+                    else:
+                        assert {r["species"] for r in point["astra_intervals"] if r["active"]} == expected
+                    state = point["result"]["tp_result"] if axis.startswith("I=") else point["result"]
+                    same_state(state, reference)
+                    n = {s["name"]: s["amount_mol"] for s in state["species"]}
+                    assert n.keys() == expected and n["Xe2"] > 0
+                    if fix:
+                        assert n["Xe2"] == .5
+                    close(n["Xe"] + 2*n["Xe2"] + n.get("Xe+", 0), 500 / 131.293)
+                    close(n["Ar"] + n.get("Ar+", 0), 500 / 39.948)
+                    if mode == "Ion":
+                        close(n["e-"], n["Xe+"] + n["Ar+"])
+
+
+def check_bas_grids(invoke, bas, data, rows):
+    bas.write_bytes(add_ions(data, dict(rows))[0])
+    for mode, axes, repeated, constraint, order in (
+        ("Noion", "P=.1,.12,T=1000,1200", "P=.1,.12,T=1000,T=1200", "FIX=Xe2-.5",
+         [(p, t) for p in (.1, .12) for t in (1000, 1200)]),
+        ("Ion", "T=1000,1200,P=.1,.12", "T=1000,1200,P=.1,P=.12", "DEL=Xe2",
+         [(p, t) for t in (1000, 1200) for p in (.1, .12)]),
+    ):
+        grid = invoke(f"<{mode}>{axes},(N0%Xe),(N1%Ar),N0=50,52,N1=50,48,{constraint};")
+        alternate = invoke(f"<{mode}>{repeated},(N0%Xe),(N1%Ar),N0=50,N1=50,N0=52,N1=48,{constraint};")
+        for doc in (grid, alternate):
+            assert doc["status"] == "partial" and len(doc["points"]) == 8
+            assert doc["thermodynamic_data"]["local_astra_catalog_source"] == "ASTRA.BAS"
+        assert grid["points"] == alternate["points"]
+        for index, point in enumerate(grid["points"]):
+            xe = 50 if index < 4 else 52
+            p, t = order[index % 4]
+            assert point["index"] == index and point["status"] == "ok", point
+            assert point["composition"]["variables"] == {"N0": xe, "N1": 100-xe}
+            assert point["parameters"] == {"P": p, "T": t}
+            one = invoke(f"<{mode}>P={p},T={t},({xe}%Xe),({100-xe}%Ar),{constraint};")
+            same_state(point["result"], one["points"][0]["result"])
+            amounts = {s["name"]: s["amount_mol"] for s in point["result"]["species"]}
+            if mode == "Noion":
+                assert set(point["candidates"]) == {"Xe", "Ar"} and amounts["Xe2"] == .5
+            else:
+                assert set(point["candidates"]) == amounts.keys() == {"Xe", "Ar", "Xe+", "Ar+", "e-"}
+
+    # Ar exists in the installed catalog, though it cannot form in pure He.
+    helium = invoke("<Noion>P=.1,T=1000,[He]=1,DEL=Ar;")
+    assert helium["thermodynamic_data"]["local_astra_catalog_source"] == "ASTRA.BAS"
+    assert helium["excluded_species"][0]["resolved"] == "Ar"
+    point, = helium["points"]
+    assert point["status"] == "ok" and point["candidates"] == ["He"]
+    same_state(point["result"], invoke("<Noion>P=.1,T=1000,[He]=1;")["points"][0]["result"])
+    # Validate the name from the directory without using the Ar fit.
+    damaged = bytearray(bas.read_bytes())
+    struct.pack_into("<f", damaged, offset(rows["Ar"][0][0], 0), float("nan"))
+    bas.write_bytes(damaged)
+    repeat = invoke("<Noion>P=.1,T=1000,[He]=1,DEL=Ar;")
+    assert repeat["points"] == helium["points"]
+    invoke("<Noion>P=.1,T=1000,[He]=1,DEL=Ar9;", expected=2, error_source=b"DEL species is unavailable: Ar9")
+
+
 def check_install(long_path=False):
     temp_root = Path(tempfile.gettempdir()).resolve()
     root = str(temp_root)
@@ -669,13 +754,13 @@ def check_install(long_path=False):
         bas = install / "ASTRA.BAS"
         text = install / "data" / "astra-incomp.txt"
 
-        def invoke(job, *args, expected=3):
+        def invoke(job, *args, expected=3, error_source=b"ASTRA.BAS"):
             source.write_text(job, encoding="ascii")
             proc = subprocess.run([binary, "--dos-file", source, *args], executable=binary,
                                   cwd=work, capture_output=True)
             assert proc.returncode == expected, (job, args, proc.returncode, proc.stderr, proc.stdout[:300])
             if expected == 2:
-                assert not proc.stdout and b"ASTRA.BAS" in proc.stderr, proc.stderr
+                assert not proc.stdout and error_source in proc.stderr, proc.stderr
                 return None
             if "--dos-output" in args:
                 return proc.stdout.decode("utf-8")
@@ -736,6 +821,8 @@ def check_install(long_path=False):
         if not long_path:
             check_bas_constraints(invoke, bas, data, rows, check_source)
             check_ion_bas_constraints(invoke, bas, data, rows)
+            check_partial_bas_compositions(invoke, bas, data, rows)
+            check_bas_grids(invoke, bas, data, rows)
         bas.write_bytes(data)
 
         def check_point(result, point, expected, temperature, volume=None):

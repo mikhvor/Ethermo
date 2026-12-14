@@ -61,8 +61,7 @@ std::string read_catalog(const fs::path& path) {
     return bytes;
 }
 
-// Each N mixture must qualify on its own. Maxima select all elements needed by the immutable snapshot.
-bool include_bas_composition(ElementVector& combined, const ElementVector& amounts) {
+bool valid_bas_composition(const ElementVector& amounts) {
     bool present=false;
     for (std::size_t i = 0; i < amounts.size(); ++i) {
         if(!std::isfinite(amounts[i]) || amounts[i]<0)return false;
@@ -70,29 +69,45 @@ bool include_bas_composition(ElementVector& combined, const ElementVector& amoun
             if(!atomic_mass_g_mol(i))return false;
             present=true;
         }
-        combined[i] = (std::max)(combined[i], amounts[i]);
     }
     return present;
 }
 
-bool bas_compositions(const DosJob& job, ElementVector& inventory) {
-    if (job.composition_points.empty()) return include_bas_composition(inventory, job.elements);
-    return std::all_of(job.composition_points.begin(), job.composition_points.end(), [&](const DosCompositionPoint& point) {
-        return point.error.empty() && point.elements && include_bas_composition(inventory, *point.elements);
-    });
-}
-
 // Disjoint N mixtures must not invent cross-compounds from their combined elements.
 std::vector<ElementVector> bas_inventories(const DosJob& job) {
-    if (job.composition_points.empty()) return {job.elements};
     std::vector<ElementVector> inventories;
+    if (job.composition_points.empty()) {
+        if (valid_bas_composition(job.elements)) inventories.push_back(job.elements);
+        return inventories;
+    }
     inventories.reserve(job.composition_points.size());
-    for (const auto& point : job.composition_points) inventories.push_back(*point.elements);
+    for (const auto& point : job.composition_points) {
+        // An invalid N mixture keeps its own error and position in the
+        // report. Only mixtures that can be solved need catalog rows.
+        if (!point.error.empty() && !point.elements) continue;
+        if (!point.error.empty() || !point.elements || !valid_bas_composition(*point.elements)) return {};
+        inventories.push_back(*point.elements);
+    }
     return inventories;
+}
+
+// DEL may name a catalog species even if none of the mixtures can form
+// it. Look up those names separately, without widening the set of atoms
+// used for equilibrium, charge selection or interval checks.
+void load_inactive_exclusions(DosJob& job,std::string_view bytes,const std::vector<ElementVector>& inventories) {
+    std::vector<ElementVector> absent;
+    for (const auto& exclusion:job.exclusions) {
+        if (std::any_of(inventories.begin(),inventories.end(),[&](const auto& feed){
+                return dos_species_compatible(exclusion.atoms,feed);
+            })) continue;
+        absent.push_back(exclusion.atoms);
+    }
+    if (!absent.empty()) job.inactive_bas_exclusions=astra_bas_exclusion_identities(bytes,absent);
 }
 
 std::vector<Species> load_bas_rows(DosJob& job,std::string_view bytes,
         const std::vector<ElementVector>& inventories,bool grouped) {
+    load_inactive_exclusions(job,bytes,inventories);
     // Keep the independently checked subsets usable with older or partial
     // installations. Other mixtures need the complete ASTRA.4/pc directory.
     if(std::all_of(inventories.begin(),inventories.end(),astra_bas_supports_inventory)) {
@@ -156,18 +171,14 @@ std::vector<Species> read_text_overlay(const std::string& bytes, const DosJob& j
 
 
 std::vector<ElementVector> ionized_bas_inventories(const DosJob& job) {
-    ElementVector inventory{};
     if (!job.ionized || job.hp || job.uv || job.ps || job.vs ||
-        (!ordinary_dos_temperature_state(job) && !supports_constrained_bas(job)) ||
-        !bas_compositions(job, inventory)) return {};
+        (!ordinary_dos_temperature_state(job) && !supports_constrained_bas(job))) return {};
     return bas_inventories(job);
 }
 
 std::vector<ElementVector> inverse_bas_inventories(const DosJob& job) {
-    ElementVector inventory{};
     if ((!ordinary_dos_conditions(job) && !supports_constrained_bas(job)) || job.tv ||
-        (int(job.hp)+int(job.uv)+int(job.ps)+int(job.vs))!=1 ||
-        !bas_compositions(job,inventory)) return {};
+        (int(job.hp)+int(job.uv)+int(job.ps)+int(job.vs))!=1) return {};
     return bas_inventories(job);
 }
 
@@ -251,18 +262,20 @@ void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
             source = "ASTRA.BAS";
             const auto bas_path = dos_io_path(file.parent_path().parent_path() / source);
             if (!catalog_exists(bas_path)) return;
-            ElementVector inventory{};
-            if (!bas_compositions(job, inventory)) {
+            const auto inventories=bas_inventories(job);
+            if (inventories.empty()) {
                 job.warnings.push_back("Не удалось определить состав для ASTRA.BAS. Используется встроенная база NASA.");
                 return;
             }
             bytes = read_catalog(bas_path);
-            rows=load_bas_rows(job,bytes,bas_inventories(job),false);
+            rows=load_bas_rows(job,bytes,inventories,false);
             if(rows.empty())return;
             if(constrained && catalog_exists(text_path))
                 job.warnings.push_back("Для DEL и FIX используется ASTRA.BAS. Дополнение data/astra-incomp.txt не применяется.");
             (void)group_astra_records(rows,false,{},job.local_astra_index.get());
-            if (inventory[*element_index("H")] > 0 && std::none_of(rows.begin(),rows.end(),[](const auto& s){return s.condensed;}))
+            const auto hydrogen=*element_index("H");
+            if (std::any_of(inventories.begin(),inventories.end(),[&](const auto& mix){return mix[hydrogen]>0;}) &&
+                std::none_of(rows.begin(),rows.end(),[](const auto& s){return s.condensed;}))
                 job.warnings.push_back("Для водородсодержащих смесей выбираются совместимые нейтральные газы из поддерживаемого набора. Конденсированные вещества из ASTRA.BAS не читались.");
         } else {
             job.warnings.push_back("Загружено дополнение data/astra-incomp.txt. В отчёте указано, какие записи применились при температуре расчёта. Значения пользователя не проверены.");

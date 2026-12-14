@@ -550,14 +550,20 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert len(u_short) == len(u_long) == 77
     u_table = '\r\n'.join((heading, pressure, u_short, ratio.replace('\0', '1')))
     u_second = '\r\n'.join((heading, pressure.replace('1350', '1450'), u_long, ratio))
-    u_report = frame([source], u_table + '\r\n' + u_second)
+    # A third U width occurs in a DOSBox V,T report for pure silver.
+    u_silver = '\r\n'.join((heading,
+        '      P=0.0065225    T=2000         V=1            S=1.03847      I=684.226  ',
+        '      U=\x0077.703      M=9.27059     Cp=0.304705     k=1.01082    Cp"=-0.13e+17'))
+    u_report = frame([source], '\r\n'.join((u_table, u_second, u_silver)))
     damaged_tables = [
         u_table.replace(heading, 'Примечание'),
         u_table.replace(' - СИ', ' - техн'),
         u_table.replace(pressure, pressure[:-1]),
         u_table.replace(u_short, u_short[:-1]),
         u_table.replace('\x00123.45', '1\x0023.45'),
-        u_table.replace('\x00123.45', '\x0012.345'),
+        u_table.replace('\x00123.45', '\x001.2345'),
+        u_silver.replace('\x0077.703', '\x0077.70 '),
+        u_silver.replace('\x0077.703', '6\x007.703'),
         u_table.replace('\x00123.45', '\x00123.4 '),
         u_table.replace('\x00123.45', '\x00123.4\x00'),
         u_table.replace('V=1.23456', 'V=1.23x56'),
@@ -2519,17 +2525,45 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     split_n=parsed(job("<Noion>P=.1,T=2000,(N1%N2),N1=1,2,N1=3,4;"),0)
     assert [p["composition"]["variables"]["N1"] for p in split_n["points"]]==[1,2,3,4]
     assert split_n["points"]==parsed(job("<Noion>P=.1,T=2000,(N1%N2),N1=1,2,3,4;"),0)["points"]
+    # A numeric list after [element] changes one scalar. Only the explicit
+    # state axes vary, both in List and in Step mode.
+    for mode, axes in (("<Noion>", "P=.1,T=1000,1500,2000"),
+                       ("<Ion<Step>", "V=1,T=1000,500,2000")):
+        scalar = parsed(job(f"{mode}{axes},[He]=3,[Ar]=2;"), 0)
+        amounts = parsed(job(f"{mode}[He]=0,1,2,3,{axes},[Ar]=4,2;"), 0)
+        assert len(amounts["points"]) == 3 and amounts["points"] == scalar["points"]
+        assert amounts["input"]["element_moles"] == scalar["input"]["element_moles"]
+        assert sum("последнее число" in w for w in amounts["warnings"]) == 2
+    # Constraints apply to every N mixture and each combination of axes.
+    # With Ar excluded its positive ion is still an allowed product.
+    series = "(N0%He),(N1%Ar),N0=20,50,N1=80,50"
+    for axis, values in (("P", ".1,.2"), ("V", "1,2")):
+        spec = f"{axis}={values},T=1000,1500"
+        ion = parsed(job(f"<Ion>{spec},{series},DEL=Ar;"), 0)
+        assert len(ion["points"]) == 8
+        for i, point in enumerate(ion["points"]):
+            assert point["composition"]["variables"]["N0"] == (20, 50)[i//4]
+            assert point["status"] == "ok" and "Ar" not in point["candidates"]
+            n = {s["name"]:s["amount_mol"] for s in point["result"]["species"]}
+            assert "Ar" not in n and abs(n["Ar+"]-point["composition"]["element_moles"]["Ar"]) < 1e-8
+        # With no ions, removing Ar leaves no way to satisfy mass balance.
+        neutral = parsed(job(f"<Noion>{spec if axis=='V' else 'P=.1,.2,I=1000,1500'},{series},DEL=Ar;"), 3)
+        assert neutral["status"] == "failed" and len(neutral["points"]) == 8
+        assert all(pt["status"] == "error" and "result" not in pt for pt in neutral["points"])
+    fixed_grid = parsed(job(f"<Ion>V=1,2,U=1000,1500,{series},FIX=He-.1;"), 3)
+    assert len(fixed_grid["points"]) == 8 and fixed_grid["fixed_species"][0]["resolved"] == "He"
+    assert all(pt["status"] == "error" and "result" not in pt for pt in fixed_grid["points"])
     invalid_compositions = [
+        "<Noion>P=.1,T=1000,[He]=1,-2,3,[Ar]=1;",
+        "<Noion>P=.1,T=1000,[He]=2,0,[Ar]=1;",
+        "<Noion>P=.1,T=1000,[He]=1,2,[Ar]=1,[He]=3;",
+        "<Noion>P=.1,T=1000,[He]=2,1e999,[Ar]=1;",
+        "<Noion>P=.1,T=1000,[He]=2,,3,[Ar]=1;",
         "<Noion>P=.1,T=2000,(N1%N2);",
         "<Noion>P=.1,T=2000,(N1%N2),N1=1,2,N1=3,-4;",
         "<Noion>P=.1,T=2000,(N1%N2),N1=1,2,N2=3,4;",
         "<Noion>P=.1,T=2000,(N1%N2),(N2%O2),N1=1,2,N2=3;",
         "<Noion>P=.1,T=2000,(N10%N2),N1=1;",
-        "<Ion>V=1,2,T=1000,1500,(N0%He),(N1%Ar),N0=20,50,N1=80,50,DEL=Ar;",
-        "<Ion>V=1,2,U=1000,1500,(N0%He),(N1%Ar),N0=20,50,N1=80,50,FIX=He-.1;",
-        "<Noion>V=1,2,T=1000,1500,(N0%He),(N1%Ar),N0=20,50,N1=80,50,DEL=Ar;",
-        "<Noion>P=.1,.2,I=1000,1500,(N0%He),(N1%Ar),N0=20,50,N1=80,50,DEL=Ar;",
-        "<Ion>P=.1,.2,T=1000,1500,(N0%He),(N1%Ar),N0=20,50,N1=80,50,DEL=Ar;",
         "<Noion>P=.1,T=2000,(N1%N2),N1=" + ",".join(["1"]*21) + ";",
     ]
     for text in invalid_compositions:

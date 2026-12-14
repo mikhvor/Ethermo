@@ -521,7 +521,13 @@ bool supports_constrained_bas(const DosJob& job) {
     const auto neutral=[](const auto& entry){return entry.charge==0 && !entry.electron;};
     return std::all_of(job.fixed_species.begin(),job.fixed_species.end(),neutral) &&
            std::all_of(job.exclusions.begin(),job.exclusions.end(),[&](const auto& entry){
-               return neutral(entry) || (job.ionized && !entry.electron && (entry.charge==1 || entry.charge==-1));
+               if(neutral(entry))return true;
+               if(entry.electron || (entry.charge!=1 && entry.charge!=-1))return false;
+               // An ion excluded outside every mixture stays inactive if
+               // the installed catalog selects a neutral-only calculation.
+               return job.ionized || (job.local_astra_catalog_source=="ASTRA.BAS" &&
+                   std::any_of(job.inactive_bas_exclusions.begin(),job.inactive_bas_exclusions.end(),
+                       [&](const auto& row){return row.atoms==entry.atoms && row.charge==entry.charge;}));
            });
 }
 
@@ -558,11 +564,16 @@ bool supports_astra_thermo_state(const DosJob& job) {
 }
 
 bool supports_dos_composition_grid(const DosJob& job) {
-    if (!ordinary_dos_state(job) || job.hp+job.uv+job.tv+job.ps+job.vs>1) return false;
+    // Applying a DEL or FIX to each composition does not couple the two
+    // axes. The same layout is checked before and after catalog loading.
+    const bool constrained=supports_constrained_bas(job);
+    if (job.energy_series_override || (!ordinary_dos_conditions(job) && !constrained) ||
+        job.hp+job.uv+job.tv+job.ps+job.vs>1) return false;
     const char* coordinate = job.tv || job.uv || job.vs ? "V" : "P";
     const char* thermal = job.hp ? "I" : job.uv ? "U" : (job.ps || job.vs) ? "S" : "T";
     if (!((job.axis==coordinate && job.axis2==thermal) || (job.axis==thermal && job.axis2==coordinate))) return false;
     if ((job.astra_user_species || job.astra_user_database || job.astra_overlay_database) &&
+        !(constrained && job.astra_user_database && job.local_astra_catalog_source=="ASTRA.BAS") &&
         !supports_astra_thermo_state(job)) return false;
     if (job.hp || job.uv) {
         // A complete set of component energies replaces the mixture energy.
@@ -644,7 +655,24 @@ DosJob Parser::parse(bool table_header) {
         if(take('[')) {
             elements_used=true;
             std::string key=name(true); const auto k=insensitive_element(key);if(!k)fail("unsupported element "+key);expect(']');expect('=');
-            if(!keys.insert("["+key+"]").second)fail("duplicate element");double n=number();if(n<0)fail("negative element amount");raw[*k]=n;
+            if(!keys.insert("["+key+"]").second)fail("duplicate element");
+            // In ASTRA a numeric list here overwrites a single elemental
+            // amount. It never adds an axis, even in Step mode.
+            bool overwritten=false;
+            for(;;) {
+                const double amount=number();
+                if(amount<0)fail("negative element amount");
+                raw[*k]=amount;
+                if(peek()!=',')break;
+                const auto comma=pos++;
+                const auto next=peek();
+                if(!digit(next) && next!='+' && next!='-' && next!='.') {pos=comma;break;}
+                overwritten=true;
+            }
+            if(overwritten) {
+                if(raw[*k]==0)fail("the last amount in an element list must be positive");
+                j.warnings.push_back("Для ["+std::string(element_symbols[*k])+"] взято последнее число списка. Этот список не задаёт серию составов.");
+            }
         } else if(take('(')) {
             components_used=true;
             ws(); std::optional<unsigned> variable;
@@ -903,14 +931,15 @@ DosJob Parser::parse(bool table_header) {
         if(state.size()!=2||!(pt||pi||vt||vu||ps||vs))fail("expected exactly P,T, P,I, P,S, V,T, V,U or V,S");
     }
     const bool fuel_input=bool(j.fuel) || bool(j.oxidizer) || !alphas.empty();
-    const bool ordinary=ordinary_dos_state(j) &&
-        !shock_pressure && !shock_velocity && !fuel_input && nozzle_conditions.empty();
+    const bool plain_state=!shock_pressure && !shock_velocity && !fuel_input && nozzle_conditions.empty();
+    const bool ordinary=ordinary_dos_state(j) && plain_state;
     if(elements_used && components_used) {
         if(!ordinary)fail("mixed element and mass inputs require an ordinary state");
         j.mixed_element_moles=raw;
     }
-    if(repeated_second_axis && !ordinary)fail("duplicate state variable");
-    if(repeated_composition && !ordinary)fail("repeated composition variables require an ordinary state");
+    const bool allow_continuation=ordinary || (plain_state && supports_constrained_bas(j));
+    if(repeated_second_axis && !allow_continuation)fail("duplicate state variable");
+    if(repeated_composition && !allow_continuation)fail("repeated composition variables require an ordinary state");
     if(repeated_component && !ordinary)fail("duplicate formula");
     if(zero_literal_portion && !(pt && ordinary && !j.ionized)) {
         if(!ordinary)fail("mass percentage must be positive");

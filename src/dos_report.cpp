@@ -88,7 +88,9 @@ bool padded_equilibrium_row(std::string_view report, std::size_t input_end, std:
     };
     if (line.substr(0,8) == "      U=") {
         const auto dot=line.find_first_not_of("0123456789",9);
-        if ((dot!=12 && dot!=13) || line[dot]!='.')return false;
+        // All three widths occur in ASTRA.RES. With two remaining
+        // integer digits the printed U value has three fractional digits.
+        if ((dot!=11 && dot!=12 && dot!=13) || line[dot]!='.')return false;
         const auto end=line.find_first_not_of("0123456789",dot+1);
         if (!(end==15 && line.substr(15,6)=="      ") &&
             !(dot==13 && end==16 && line.substr(16,5)=="     "))return false;
@@ -630,13 +632,13 @@ namespace {
 // ordinary DOS calculations and future segmented execution.
 void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosResult& result,const CalculationBudget* budget=nullptr) {
     const auto checkpoint=[&](){if(budget)budget->checkpoint();};checkpoint();
-    const auto resolve_species=[&](const DosExclusion& excluded,const char* operation) {
+    const auto resolve_species=[&](const DosExclusion& excluded,const char* operation,const std::vector<Species>& catalog) {
         std::vector<std::string> matches;
         const auto star=excluded.source_name.find('*');
         if(!excluded.electron && (excluded.condensed || excluded.charge!=0) && star==std::string::npos)throw std::runtime_error("Invalid DEL species name: "+excluded.source_name);
         const auto input_name=(excluded.condensed||excluded.charge!=0) && !excluded.electron?excluded.source_name.substr(star+1):excluded.source_name;
         const auto spelling=excluded.electron?std::string{}:formula_spelling(input_name);
-        for(const auto& species:data) {
+        for(const auto& species:catalog) {
             checkpoint();
             if(species.synthetic || species.charge!=excluded.charge || species.condensed!=excluded.condensed || species.atoms!=excluded.atoms)continue;
             if(excluded.electron) {if(species.name=="e-" && species.charge==-1 && !species.condensed)matches.push_back(species.name);continue;}
@@ -657,7 +659,10 @@ void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosR
     };
     for(const auto& excluded:job.exclusions) {
         checkpoint();
-        const auto resolved=resolve_species(excluded,"DEL");
+        const auto& inactive=job.inactive_bas_exclusions;
+        const bool absent=job.local_astra_catalog_source=="ASTRA.BAS" &&
+            std::any_of(inactive.begin(),inactive.end(),[&](const auto& row){return row.atoms==excluded.atoms;});
+        const auto resolved=resolve_species(excluded,"DEL",absent ? inactive : data);
         if(std::find(result.excluded_species.begin(),result.excluded_species.end(),resolved)!=result.excluded_species.end())
             throw std::runtime_error("Duplicate resolved DEL species: "+excluded.source_name);
         result.excluded_species.push_back(resolved);
@@ -665,7 +670,7 @@ void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosR
     for(const auto& fixed:job.fixed_species) {
         checkpoint();
         if(!std::isfinite(fixed.moles_per_kg) || fixed.moles_per_kg<=0)throw std::runtime_error("FIX amount must be finite and positive");
-        const auto resolved=resolve_species({fixed.source_name,fixed.atoms,fixed.condensed,fixed.charge,fixed.electron},"FIX");
+        const auto resolved=resolve_species({fixed.source_name,fixed.atoms,fixed.condensed,fixed.charge,fixed.electron},"FIX",data);
         if(!job.ionized && fixed.charge!=0)throw std::runtime_error("Charged FIX requires Ion model");
         if((job.tv || job.uv || job.vs) && find_species(data,resolved).condensed)
             throw std::runtime_error(job.vs?"FIX condensed phases require volume data unavailable for V,S":"FIX condensed phases require volume data unavailable for V,T or V,U");
@@ -2694,6 +2699,15 @@ std::vector<SegmentPointInput> prepare_dos_segment_inputs(const DosJob& job,cons
     if(budget)budget->checkpoint();
     if(!job.mixtures.empty())throw std::runtime_error("Сегментный поиск MX1/MX2 пока не поддерживается");
     DosResult resolved;resolve_dos_species(job,data,resolved,budget);
+    // Segments validate exclusions against their own catalog. A verified
+    // DEL outside all input mixtures belongs in the source report only.
+    if(job.inverse_bas_species.get()==&data && !job.inactive_bas_exclusions.empty()) {
+        auto& names=resolved.excluded_species;
+        names.erase(std::remove_if(names.begin(),names.end(),[&](const auto& name){
+            return std::any_of(job.inactive_bas_exclusions.begin(),job.inactive_bas_exclusions.end(),
+                               [&](const auto& row){return row.name==name;});
+        }),names.end());
+    }
     const auto layout=dos_point_layout(job);
     std::vector<SegmentPointInput> inputs;inputs.reserve(layout.count);
     for(std::size_t i=0;i<layout.count;++i) {

@@ -752,8 +752,13 @@ static void verify_repeated_second_axis() {
     rejected("<Noion>V=1,V=2,T=1000,[He]=1;","repeated volume before temperature");
     rejected("<Noion>V=1,U=1000,U=1e308,[He]=1;","repeated energy out of range");
     rejected("<Noion>V=1,T=1000,T=-1,[He]=1;","negative repeated temperature");
-    rejected("<Noion>P=.1,I=1000,I=1500,DEL=Ar,(100%He);","repeated energy with exclusions");
-    rejected("<Noion>P=.1,T=1000,T=1500,DEL=O3,(100%H2O);","repeat with exclusions");
+    const auto continued=parse_dos("<Noion>P=.1,I=1000,I=1500,DEL=Ar,(100%He);");
+    check(continued.axis=="I" && continued.values==grid.values2 && continued.exclusions.size()==1,
+          "repeated energy with exclusions");
+    const auto del_t=parse_dos("<Noion>P=.1,T=1000,T=1500,DEL=O3,(100%H2O);");
+    check(del_t.axis=="T" && del_t.values==grid.values2 && del_t.exclusions.size()==1,
+          "repeated temperature with exclusions");
+    rejected("<Noion>P=.1,T=1000,P=.2,DEL=O3,(100%H2O);","repeated first parameter with exclusions");
     std::string many="<Noion>P=.1,T=1000";
     for(int i=1;i<256;++i)many+=",T="+std::to_string(1000+i);
     check(parse_dos(many+",[He]=1;").values.size()==256,"combined second axis accepts 256 values");
@@ -2313,7 +2318,7 @@ int main() {
                                    "<Noion>V=1,T=1000,(40%H2O),(60%H2O),(0%He);",
                                    "<Noion>V=1,T=1000,(0%He),(0%He),(100%Ar);",
                                    "<Noion>V=1,T=1000,(0%He),(N0%He),N0=100;",
-                                   "<Ion>V=1,T=1000,T=1500,(100%H2O),DEL=Ar;",
+                                   "<Ion>V=1,T=1000,V=2,(100%H2O),DEL=Ar;",
                                    "<Ion>V=1,T=1000,(40%He),(60%He),FIX=He-.1;",
                                    "<Ion>V=1,U=0,[He]=1,(100%H2O),DEL=Ar;",
                                    "<Noion>V=1,T=1000,[He]=1,(100%H2O),DEL=Ar;"})

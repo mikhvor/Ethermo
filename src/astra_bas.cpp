@@ -7,6 +7,7 @@
 #include <cstring>
 #include <iterator>
 #include <limits>
+#include <set>
 #include <stdexcept>
 #include <utility>
 
@@ -385,6 +386,37 @@ std::size_t AstraBasIndex::condensed_intervals(const std::string& name) const {
     if(name.size()<=3 || name.compare(name.size()-3,3,"(c)")!=0)return 0;
     const auto it=intervals.find(name);
     return it==intervals.end() ? 0 : it->second;
+}
+
+std::vector<Species> astra_bas_exclusion_identities(std::string_view bytes,
+        const std::vector<ElementVector>& formulas) {
+    if(bytes.size()!=blocks*block_bytes)throw std::runtime_error("ASTRA.BAS: incorrect file size");
+    // Read only the packed fields. An irrelevant exclusion must not
+    // introduce polynomial or temperature coverage requirements.
+    std::array<bool,100> possible{};
+    for(unsigned z=1;z<possible.size();++z) {
+        const auto e=*element_index(bas_symbol(z));
+        possible[z]=std::any_of(formulas.begin(),formulas.end(),[&](const auto& f){return f[e]>0;});
+    }
+    std::set<std::pair<std::uint32_t,std::uint32_t>> seen;
+    std::vector<Species> names;
+    for(std::size_t i=0;i<directory_end;++i) {
+        if(i%slots==slots-1)continue;
+        const auto offset=directory_offset(i);
+        const auto code=word(bytes,offset+18*field_bytes);
+        if(!compatible(code%phase_unit,possible))continue;
+        const auto counts=word(bytes,offset+19*field_bytes);
+        if(!seen.emplace(code,counts).second)continue;
+        const auto id=decode_identity(code,counts);
+        Species row{};
+        for(const auto& atom:id.atoms)row.atoms[atom.first]=atom.second;
+        if(std::find(formulas.begin(),formulas.end(),row.atoms)==formulas.end())continue;
+        row.name=id.name();
+        row.condensed=id.phase==1;
+        row.charge=id.phase==3 ? 1 : id.phase==4 ? -1 : 0;
+        names.push_back(std::move(row));
+    }
+    return names;
 }
 
 IndexedBasCatalog decode_astra_bas_index(std::string_view bytes,

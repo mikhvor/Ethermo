@@ -18,6 +18,10 @@ struct IndexedBasCatalog {
     std::vector<Species> species;
 };
 bool matches_astra_bas_index(std::string_view bytes);
+// Identity-only lookup for DEL names outside the active compositions.
+// The returned rows have no thermodynamic intervals.
+std::vector<Species> astra_bas_exclusion_identities(std::string_view bytes,
+        const std::vector<ElementVector>& formulas);
 IndexedBasCatalog decode_astra_bas_index(std::string_view bytes,
         const std::vector<ElementVector>& inventories, bool ionized, bool grouped);
 // Return the BAS atomic number, or zero for an unsupported element symbol.
