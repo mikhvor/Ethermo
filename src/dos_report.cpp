@@ -100,14 +100,34 @@ bool padded_equilibrium_row(std::string_view report, std::size_t input_end, std:
         // integer digits the printed U value has three fractional digits.
         if ((dot!=11 && dot!=12 && dot!=13) || line[dot]!='.')return false;
         const auto end=line.find_first_not_of("0123456789",dot+1);
-        if (!(end==15 && line.substr(15,6)=="      ") &&
+        const bool one_decimal=dot==12 && end==14 && line.substr(14,7)=="       ";
+        if (!one_decimal && !(end==15 && line.substr(15,6)=="      ") &&
             !(dot==13 && end==16 && line.substr(16,5)=="     "))return false;
         const auto pressure=previous(), heading=previous();
-        return trim_report_line(heading)=="Характеристики равновесия - СИ" &&
+        const bool valid=trim_report_line(heading)=="Характеристики равновесия - СИ" &&
                pressure.size()==77 && pressure.substr(0,6)=="      " &&
                number(pressure,6,21,"P=") && number(pressure,21,36,"T=") && number(pressure,36,51,"V=") &&
                number(pressure,51,66,"S=") && number(pressure,66,77,"I=") &&
                number(line,21,35,"M=") && number(line,35,51,"Cp=") && number(line,51,64,"k=") && number(line,64,77,"Cp\"=");
+        if (!valid || !one_decimal) return valid;
+
+        // A truncated field also looks like NUL + ddd.d. Compare the surviving
+        // tenths against the SI identity, without restoring any report bytes.
+        const auto read=[](std::string_view field,double& value) {
+            while(!field.empty() && field.back()==' ')field.remove_suffix(1);
+            const auto last=field.data()+field.size();
+            const auto parsed=std::from_chars(field.data(),last,value,std::chars_format::general);
+            return parsed.ec==std::errc{} && parsed.ptr==last && std::isfinite(value);
+        };
+        double p{},v{},h{},suffix{};
+        if(!read(pressure.substr(8,13),p) || !read(pressure.substr(38,13),v) ||
+           !read(pressure.substr(68,9),h) || !read(line.substr(9,5),suffix) || p<=0 || v<=0)return false;
+        const double u=std::fma(-1000*p,v,h);
+        if(!(u>-1000 && u<10000))return false;
+        const auto tenths=std::lround(u*10);
+        // The missing character is either a minus or one leading digit.
+        if(!((tenths>=-9999 && tenths<=-1000) || (tenths>=10000 && tenths<=99999)))return false;
+        return std::abs(tenths)%10000==std::lround(suffix*10);
     }
     // Both four and five fractional digits occur in the same SI layout.
     // Keep the separator space-padded up to the fixed position of A=.

@@ -2,7 +2,7 @@
 #include "condensed_tp.hpp"
 
 namespace ethermo::detail {
-// Candidate for the ordinary fixed-volume solver. The caller still
+// Candidate for a gas in equilibrium with saturated condensates. The caller
 // verifies the complete equilibrium system on the original inventory.
 struct BinarySaturation {
     std::vector<double> potentials;

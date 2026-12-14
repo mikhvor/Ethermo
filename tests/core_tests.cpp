@@ -1,4 +1,5 @@
 #include "thermo.hpp"
+#include "condensed_tv.hpp"
 #include "command.hpp"
 #include "dos_report.hpp"
 #include "dos_parser.hpp"
@@ -217,6 +218,87 @@ static void binary_condensed_tv_tests() {
     }
   }
 }
+static void paired_metal_condensate_tests() {
+  // The two saturated metals alone already supply P0. Even a trace of
+  // inert gas precludes coexistence of both solids at that pressure.
+  {
+    const Species x{"X",{1},false,{},true,0,"synthetic"};
+    const Species y{"Y",{0,1},false,{},true,0,"synthetic"};
+    const Species inert{"Z",{0,0,1},false,{},true,0,"synthetic"};
+    const double g=std::log(.5);
+    const Species xs{"X(s)",{1},true,{},true,g,"synthetic"};
+    const Species ys{"Y(s)",{0,1},true,{},true,g,"synthetic"};
+    const std::vector<const Species*> gas{&x,&y,&inert},solid{&xs,&ys};
+    const std::vector<double> gas_g{0,0,0},solid_g{g,g};
+    Request req{1500,standard_pressure,{1,1,1e-12},{"X","Y","Z","X(s)","Y(s)"}};
+    check(!detail::binary_saturation(req,{0,1,2},{gas,gas_g},{solid,solid_g},1000),
+          "trace gas above saturation pressure accepted");
+  }
+  // With equal X and Y inventories at saturation the pressure is unchanged
+  // as XY evaporates. Even one active phase can make n_g indeterminate.
+  {
+    const Species x{"X",{1},false,{},true,0,"synthetic"};
+    const Species y{"Y",{0,1},false,{},true,0,"synthetic"};
+    const Species xy{"XY(s)",{1,1},true,{},true,-4,"synthetic"};
+    const std::vector<const Species*> gas{&x,&y},solid{&xy};
+    const std::vector<double> gas_g{0,0},solid_g{-4};
+    Request req{1500,2*standard_pressure*std::exp(-2.),{1,1},{"X","Y","XY(s)"}};
+    check(!detail::binary_saturation(req,{0,1},{gas,gas_g},{solid,solid_g},1000),
+          "indeterminate saturated vapor amount");
+    req.element_moles[0]+=1e-6;
+    check(!detail::binary_saturation(req,{0,1},{gas,gas_g},{solid,solid_g},1000),
+          "almost proportional vapor at an unattainable saturation pressure");
+    req.element_moles[0]=1;
+    req.volume_m3=.1;req.pressure_Pa=0;
+    check(detail::binary_saturation(req,{0,1},{gas,gas_g},{solid,solid_g},1000).has_value(),
+          "volume must determine the vapor amount");
+  }
+  for(bool ion:{false,true})for(bool second:{false,true})for(bool saturated:{false,true}) {
+    const double gy=57-(ion?std::log(2.):0.);
+    ElementVector argon{};const auto ar=*element_index("Ar");argon[ar]=1;
+    std::vector<Species> data{
+      {"Ar",argon,false,{},true,0,"synthetic"},
+      {"X",{1},false,{},true,58,"synthetic"}, {"Y",{0,1},false,{},true,gy,"synthetic"},
+      {"XY(s)",{1,1},true,{},true,-5,"synthetic"}, {"X(s)",{1},true,{},true,second?-3.:0.,"synthetic"},
+      {"Z",{0,0,1},false,{},true,1,"synthetic"}, {"Z2",{0,0,2},false,{},true,2,"synthetic"},
+      {"Z(s)",{0,0,1},true,{},true,-1,"synthetic"}};
+    if(ion) {
+      data.push_back({"X+",{1},false,{},true,64,"synthetic",1});
+      data.push_back({"e-",{},false,{},true,54,"synthetic",-1});
+    }
+    // XY pins lx+ly=-5. Without X(s), X and X+ together balance Y.
+    // Choose the Z inventory from its vapor and an optional solid excess.
+    constexpr double volume=.25,temperature=1500,carrier=1.5;
+    const double a=volume*standard_pressure/(gas_constant*temperature);
+    const double lx=second?-3.:-2.,lz=saturated?-1.:-2.;
+    const double x=a*std::exp(lx-58),y=a*std::exp(-5-lx-gy),q=ion?a*std::exp((lx-118)/2):0.;
+    const double z=a*std::exp(lz-1),z2=a*std::exp(2*lz-2);
+    const double trace=second?y-x-q:0.,solid=saturated?.4:0.;
+    const double pressure=standard_pressure*(carrier+x+y+2*q+z+z2)/a;
+    Request req{temperature,0,{1,1,z+2*z2+solid},{},ion,volume};
+    req.element_moles[ar]=carrier;
+    for(const auto& s:data)req.candidates.push_back(s.name);
+    for(bool tv:{true,false}) {
+      if(!tv){req.volume_m3.reset();req.pressure_Pa=pressure;}
+      const auto r=solve(req,data);
+      check(r.ionized==ion && r.max_kkt_residual<=1e-8,"paired metal phase stability");
+      near(amount(r,"X")/x,1,1e-8,"paired metal X vapor");
+      near(amount(r,"Y")/y,1,1e-8,"paired metal Y vapor");
+      if(ion) {
+        near(amount(r,"X+")/q,1,1e-8,"paired metal cation");
+        near(amount(r,"e-")/q,1,1e-8,"paired metal electron");
+      }
+      near(amount(r,"XY(s)"),1-y,1e-10,"paired bulk phase");
+      near(amount(r,"X(s)"),trace,1e-8*trace,"paired trace phase");
+      near(amount(r,"Z")/z,1,1e-8,"metal monomer");
+      near(amount(r,"Z2")/z2,1,1e-8,"metal dimer");
+      near(amount(r,"Z(s)"),solid,saturated?1e-9:0.,"metal condensate");
+      near(amount(r,"Ar"),carrier,1e-9,"paired metal carrier");
+      near(r.pressure_Pa/pressure,1,1e-9,"paired metal pressure");
+      near(r.properties.ideal_gas_volume_m3,volume,1e-9,"paired metal volume");
+    }
+  }
+}
 static void no_gas_tp_tests(const std::vector<Species>& data) {
   Species gas1{"Xg",{1,0,0,0},false,{},true,0,"synthetic"};
   Species gas2{"X2g",{2,0,0,0},false,{},true,0,"synthetic"};
@@ -432,6 +514,7 @@ int main() { try {
   paired_condensed_trace_tests();
   fixed_condensate_vapor_tests();
   binary_condensed_tv_tests();
+  paired_metal_condensate_tests();
   budget_tests(d);
   // ASTRA EXAMPLE1 neutral approximation: 20% CO2 / 80% O2 at 0.01 MPa.
   // Full eligible NASA set includes carbon clusters and graphite; graphite is

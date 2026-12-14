@@ -2571,14 +2571,22 @@ int main() {
             check(case_repeat.elements==parse_dos("<Noion>V=1,T=1000,(20%He),(80%Ar);").elements &&
                   case_repeat.components.size()==3 && case_repeat.components[0].formula=="hE",
                   "case-insensitive repeated portion lost its spelling");
+            for(const auto& [zero_formula,positive_formula]:std::vector<std::pair<std::string,std::string>>{
+                    {"He1Ar","Ar1He"},{"C1O1Co","CoC1O"},{"AgNi","NiCuAg"}}) {
+                const std::string prefix="<Noion>V=1,T=1000,";
+                const auto ref=parse_dos(prefix+"(100%"+positive_formula+");");
+                const auto with_zero=parse_dos(prefix+"(0%"+zero_formula+"),(100%"+positive_formula+");");
+                check(with_zero.elements==ref.elements && with_zero.components.size()==2 &&
+                      with_zero.components.front().formula==zero_formula &&
+                      with_zero.components.front().normalized_percent==0,"zero portion changed elemental inventory");
+            }
             for(const auto* input:{"<Noion>V=1,T=1000,(0%He1),(100%HE2);",
                                    "<Noion>V=1,T=1000,(0%Ar11),(100%Ar);",
-                                   "<Noion>V=1,T=1000,(0%He1Ar),(100%Ar1He);",
-                                   "<Noion>V=1,T=1000,(0%C1O1Co),(100%CoC1O);",
                                    "<Noion>V=1,T=1000,(0%C1O),(100%Co);",
+                                   "<Noion>V=1,T=1000,(0%HeAr),(100%He);",
                                    "<Noion>V=1,T=1000,(0%He1),(N0%HE),(80%Ar),N0=20,30;",
                                    "<Noion>V=1,T=1000,(0%He1),(0%HE),(100%Ar);"})
-                rejected(input,"zero portion needs a positive fixed repeat with the same ordered formula");
+                rejected(input,"unsupported isolated zero portion");
 
             for(const std::string mode:{"<Ion>",""})
             for(const std::string state:{"P=.1,T=3000","V=1,T=3000","P=.1,I=3000","V=1,U=1500",
@@ -2587,6 +2595,11 @@ int main() {
                 const auto reference=parse_dos(prefix+"(20%He),(80%Ar);");
                 const auto split=parse_dos(prefix+"(10%He),(10%He),(80%Ar);");
                 const auto zero_repeat=parse_dos(prefix+"(0%He),(20%He),(80%Ar);");
+                const auto combined=parse_dos(prefix+"(0%HeAr),(20%He),(80%Ar);");
+                check(combined.elements==reference.elements && combined.components[0].formula=="HeAr",
+                      "elements of a zero portion may be supplied by separate portions");
+                check(parse_dos(prefix+"(0%He2),(20%He),(80%Ar);").elements==reference.elements,
+                      "index of a zero portion changed the elemental inventory");
                 check(split.ionized && split.components.size()==3 && split.elements==reference.elements &&
                       zero_repeat.ionized && zero_repeat.components.size()==3 && zero_repeat.elements==reference.elements,
                       "ionized repeated portions changed the inventory");

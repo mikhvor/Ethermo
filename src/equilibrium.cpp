@@ -1039,17 +1039,15 @@ double solve_centered_dilution(const Model& model,Vector& x,const CenteredDiluti
 
 } // namespace
 
-enum class Retry { none, saturation_tv, fixed_charge };
+enum class Retry { none, saturation, fixed_charge };
 static Result solve_equilibrium(const Request&,const std::vector<Species>&,unsigned,Retry);
 
-Result solve(const Request& req, const std::vector<Species>& data) {
+static Result solve_primary(const Request& req, const std::vector<Species>& data) {
     try { return solve_with_iteration_limit(req, data, 1000); }
     catch(const TPNumericalError& failure) {
         const auto original=std::current_exception();
-        const bool saturation=req.volume_m3 && req.fixed_species.empty() &&
-            std::count_if(req.element_moles.begin(),req.element_moles.end(),[](double n){return n>0;})>=2;
-        if(saturation || (req.ionized && !req.fixed_species.empty())) {
-            try { return solve_equilibrium(req,data,1000,saturation?Retry::saturation_tv:Retry::fixed_charge); }
+        if(req.ionized && !req.fixed_species.empty()) {
+            try { return solve_equilibrium(req,data,1000,Retry::fixed_charge); }
             catch(const CalculationCancelled&) {throw;}
             catch(const std::runtime_error&) {std::rethrow_exception(original);}
         }
@@ -1098,6 +1096,18 @@ Result solve(const Request& req, const std::vector<Species>& data) {
             return std::move(result);
         } catch(const CalculationCancelled&) { throw; }
           catch(const std::exception&) { std::rethrow_exception(original); }
+    }
+}
+
+Result solve(const Request& req,const std::vector<Species>& data) {
+    try {return solve_primary(req,data);}
+    catch(const TPNumericalError&) {
+        if(!req.fixed_species.empty() ||
+           std::count_if(req.element_moles.begin(),req.element_moles.end(),[](double n){return n>0;})<2)throw;
+        const auto original=std::current_exception();
+        try {return solve_equilibrium(req,data,1000,Retry::saturation);}
+        catch(const CalculationCancelled&) {throw;}
+        catch(const std::runtime_error&) {std::rethrow_exception(original);}
     }
 }
 
@@ -1511,7 +1521,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     // A negative amount at saturation calls for a gas-only trial. The
     // original phase stability check still runs after that trial.
     if(saturated_pair && x.back()<=0)restart_gases();
-    if(retry==Retry::saturation_tv) {
+    if(retry==Retry::saturation) {
         const auto candidate=detail::binary_saturation(req,model.active_elements,
             {model.gases,model.gas_g},{model.solids,model.solid_g},max_iterations);
         if(!candidate)throw TPNumericalError("Binary saturation could not be established");

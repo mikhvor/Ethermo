@@ -32,6 +32,7 @@ examples/silver-entropy.inp
 examples/sodium-ion.inp
 examples/sodium-potassium.inp
 examples/sodium-potassium-fix.inp
+examples/magnesium-nickel-aluminum.inp
 examples/oxygen-argon-fix.inp
 examples/steam-carbon-dioxide.inp
 examples/he-ar-energy.inp

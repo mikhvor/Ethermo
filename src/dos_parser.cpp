@@ -188,8 +188,7 @@ public:
 };
 }
 
-using FormulaTerms=std::vector<std::pair<std::size_t,double>>;
-static ElementVector parse_formula(const std::string& f,DosFormulaSyntax syntax,FormulaTerms* terms=nullptr) {
+static ElementVector parse_formula(const std::string& f,DosFormulaSyntax syntax) {
     if(f.empty()) throw std::runtime_error("Empty formula");
     ElementVector a{}; size_t p=0;
     while(p<f.size()) {
@@ -225,7 +224,6 @@ static ElementVector parse_formula(const std::string& f,DosFormulaSyntax syntax,
         if(start<p) { const char* b=f.data()+start; const char* e=f.data()+p; auto r=std::from_chars(b,e,n,std::chars_format::general); if(r.ec!=std::errc{}||r.ptr!=e||!std::isfinite(n)||n<=0)throw std::runtime_error("Invalid formula coefficient"); }
         if(syntax==DosFormulaSyntax::astra && symbol.size()==1 && start==p && p<f.size())
             throw std::runtime_error("ASTRA requires an explicit 1 after a non-final one-letter element: "+symbol);
-        if(terms)terms->emplace_back(*k,n);
         const double previous=a[*k], sum=previous+n;
         if(!std::isfinite(sum))throw std::runtime_error("Formula overflow");
         if(previous>0 && (sum==previous || sum==n))throw std::runtime_error("Formula elemental contribution cannot be represented");
@@ -976,22 +974,34 @@ DosJob Parser::parse(const AstraDirective* catalog) {
     if(repeated_component && !ordinary)fail("duplicate formula");
     if(zero_literal_portion && !(pt && ordinary && !j.ionized)) {
         if(!ordinary)fail("mass percentage must be positive");
-        // In the other verified modes ASTRA returned a result only when
-        // the zero portion repeated a positive one.
-        // Compare parsed terms in order, preserving element boundaries
-        // (e.g. C1O versus Co) and the original spelling in the report.
-        // Only jobs containing a literal zero need these ordered keys.
-        const auto key=[&](const DosComponent& part) {
-            std::pair<std::string,FormulaTerms> id;
-            if(syntax==DosFormulaSyntax::astra)parse_formula(part.formula,syntax,&id.second);
-            else id.first=part.formula;
-            return id;
-        };
-        std::set<std::pair<std::string,FormulaTerms>> positive;
-        for(const auto& part:j.components)if(!part.variable && part.original_percent>0)positive.insert(key(part));
-        for(const auto& part:j.components)
-            if(!part.variable && part.original_percent==0 && !positive.count(key(part)))
-                fail("each zero portion requires a positive fixed portion of the same formula");
+        if(syntax==DosFormulaSyntax::astra) {
+            // ASTRA accepts a zero portion when its elements are supplied
+            // by other portions. Their order, grouping and indices may differ.
+            std::array<bool,element_count> present{};
+            for(size_t c=0;c<formulas.size();++c)if(j.components[c].original_percent>0)
+                for(size_t e=0;e<element_count;++e)if(formulas[c][e]>0)present[e]=true;
+            const auto first=std::find(present.begin(),present.end(),true);
+            const auto index=static_cast<size_t>(first-present.begin());
+            std::set<double> single_indices;
+            if(first!=present.end() && std::find(first+1,present.end(),true)==present.end())
+                for(size_t c=0;c<formulas.size();++c)if(j.components[c].original_percent>0)
+                    single_indices.insert(formulas[c][index]);
+            for(size_t c=0;c<formulas.size();++c) {
+                if(j.components[c].variable || j.components[c].original_percent!=0)continue;
+                for(size_t e=0;e<element_count;++e)if(formulas[c][e]>0 && !present[e])
+                    fail("zero portion contains an element absent from positive portions: "+std::string(element_symbols[e]));
+                // In single-element jobs with different indices the original
+                // can emit just the input header. Keep the repeat check here.
+                if(!single_indices.empty() && !single_indices.count(formulas[c][index]))
+                    fail("zero portion requires a positive repeat for a single element");
+            }
+        } else {
+            std::set<std::string> positive;
+            for(const auto& part:j.components)if(!part.variable && part.original_percent>0)positive.insert(part.formula);
+            for(const auto& part:j.components)
+                if(!part.variable && part.original_percent==0 && !positive.count(part.formula))
+                    fail("each zero portion requires a positive fixed portion of the same formula");
+        }
     }
     bool composition_series=false; size_t composition_count=0;
     for(size_t k=0;k<variables.size();++k) {

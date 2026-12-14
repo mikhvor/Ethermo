@@ -558,7 +558,22 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     u_silver = '\r\n'.join((heading,
         '      P=0.0065225    T=2000         V=1            S=1.03847      I=684.226  ',
         '      U=\x0077.703      M=9.27059     Cp=0.304705     k=1.01082    Cp"=-0.13e+17'))
-    u_report = frame([source], '\r\n'.join((u_table, u_second, u_silver)))
+    # Three SI rows from a Mg/Ca/Si DOSBox V,T report. At 1700 K the
+    # retained U digits agree with I - 1000*P*V to one decimal place.
+    u_ternary = '\r\n'.join((heading,
+        '      P=0.0049681    T=1300         V=1            S=2.47849      I=697.954  ',
+        '      U=\x0092.986      M=21.8745     Cp=0.979027     k=1.00392    Cp"=-0.16e+17',
+        heading,
+        '      P=0.13904      T=1700         V=1            S=4.02274      I=3207.64  ',
+        '      U=\x00068.6       M=26.7272     Cp=0.879325     k=1.10255    Cp"=-0.56e+18',
+        heading,
+        '      P=0.259893     T=1800         V=1            S=4.68665      I=4492.17  ',
+        '      U=\x00232.28      M=30.8565     Cp=0.793158     k=1.22255    Cp"=-0.74e+17'))
+    # Missing minus sign and non-unit volume: -268.56 rounds to -268.6.
+    u_minus = '\r\n'.join((heading,
+        '      P=0.13904      T=1700         V=2            S=4.02274      I=9.52     ',
+        '      U=\x00268.6       M=26.7272     Cp=0.879325     k=1.10255    Cp"=2.34567  '))
+    u_report = frame([source], '\r\n'.join((u_table, u_second, u_silver, u_ternary, u_minus)))
     damaged_tables = [
         u_table.replace(heading, 'Примечание'),
         u_table.replace(' - СИ', ' - техн'),
@@ -570,6 +585,12 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         u_silver.replace('\x0077.703', '6\x007.703'),
         u_table.replace('\x00123.45', '\x00123.4 '),
         u_table.replace('\x00123.45', '\x00123.4\x00'),
+        u_ternary.replace('\x00068.6', '\x00068.7'),
+        u_ternary.replace('\x00068.6 ', '\x00068.6\t'),
+        u_ternary.replace('\x00068.6', '\x00068.\x00'),
+        u_ternary.replace('3207.64', '3207.70'),
+        u_ternary.replace('3207.64 ', '13207.64'),
+        u_minus.replace('9.52   ', '-990.52'),
         u_table.replace('V=1.23456', 'V=1.23x56'),
         u_table.replace('M=12.3456', 'M=       '),
         u_table.replace('Cp=1.23456', 'Cp=1.23\x0056'),
@@ -2471,6 +2492,9 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         portions = f"{state},(0%He),(10%He),(10%He),(80%Ar);"
         entered = parsed(job(portions), 0)
         assert entered["points"][0]["result"] == pts[0]["result"]
+        regrouped = parsed(job(f"<Ion>{state},(0%He1Ar),(20%He),(80%Ar);"), 0)
+        assert regrouped["points"][0]["result"] == pts[0]["result"]
+        assert regrouped["input"]["components"][0]["formula"] == "He1Ar"
         assert [(part["formula"], part["original_percent"]) for part in entered["input"]["components"]] == [
             ("He", 0), ("He", 10), ("He", 10), ("Ar", 80)]
         assert job(f"<Ion>{state},(0%He),(100%Ar);").returncode == 2
