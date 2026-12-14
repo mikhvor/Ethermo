@@ -58,6 +58,7 @@ struct DosCondensateTV {
     MixtureProperties properties;
 };
 struct DosPoint {
+    using Catalog=DosPointCatalog;
     std::size_t index{};
     std::size_t composition_index{};
     std::size_t fuel_index{};
@@ -93,6 +94,7 @@ struct DosPoint {
     bool skipped{};
     std::vector<std::string> warnings;
     std::string ion_catalog_kind;
+    Catalog catalog{Catalog::common};
     std::vector<DosSpeciesDataSource> ion_species_sources;
     // Actual FIX identities for a point whose DOS name spans NASA phases.
     std::vector<std::pair<std::string,double>> fixed_species;

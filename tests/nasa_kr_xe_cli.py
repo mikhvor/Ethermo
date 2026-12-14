@@ -212,6 +212,68 @@ def check_ion_bas(invoke, gas_row, synthetic, bas, baseline):
             assert (records[name]["minimum_K"],records[name]["maximum_K"]) == ((300,1500) if i==0 else (1500,6000))
 
 
+def check_mixed_overlay(invoke, local, bas):
+    # Each composition must see its standalone source, even if BAS has no rows for F.
+    nasa = ("NASA9_pinned", None, None)
+    sources = {"Xe": ("local_astra_bas_unverified", "ASTRA.BAS", bas) if bas.exists() else nasa}
+    candidates = {"He": {"He"}, "Xe": {"Xe", "Xe2"} if bas.exists() else {"Xe"}, "F": {"F", "F2"}}
+    grids = []
+    if local.exists():
+        sources["He"] = ("mixed_pinned_nasa_astra_unverified", "data/astra-incomp.txt", local)
+        for first, second in (("Xe", "He"), ("He", "Xe")):
+            grids.append(((first, second), f"(N0%{first}),(N1%{second}),N0=100,0,N1=0,100;"))
+    if bas.exists():
+        sources["F"] = nasa
+        if local.exists():
+            grids.append((("He", "Xe", "F"), "(N0%He),(N1%Xe),(N2%F),N0=100,0,0,N1=0,100,0,N2=0,0,100;"))
+        else:
+            grids.append((("Xe", "F"), "(N0%Xe),(N1%F),N0=100,0,N1=0,100;"))
+    for axis in ("P=.1", "V=.5"):
+        prefix = f"<Noion>{axis},T=1000,1600,"
+        standalone = {}
+        for symbol, (kind, source, _) in sources.items():
+            expected = 3 if source or (symbol == "Xe" and axis == "P=.1") else 0
+            doc = invoke(prefix + f"(100%{symbol});", expected=expected)
+            assert doc["thermodynamic_data"]["kind"] == kind
+            standalone[symbol] = doc["points"]
+            assert len(standalone[symbol]) == 2
+            for point in standalone[symbol]:
+                assert point["status"] == "ok"
+                assert set(point["candidates"]) == candidates[symbol]
+                assert {r["name"] for r in point["result"]["species"]} == candidates[symbol]
+
+        for order, composition in grids:
+            grid = invoke(prefix + composition, expected=3)
+            assert len(grid["points"]) == 2 * len(order)
+            for i, point in enumerate(grid["points"]):
+                symbol = order[i // 2]
+                reference = standalone[symbol][i % 2]
+                kind, source, path = sources[symbol]
+                assert point["status"] == "ok", point
+                assert point["candidates"] == reference["candidates"], (
+                    axis, symbol, source, point["candidates"], reference["candidates"])
+                assert point["result"] == reference["result"], (axis, symbol, i)
+                for key in ("astra_overlays", "astra_intervals"):
+                    assert point.get(key, []) == reference.get(key, []), (axis, symbol, key)
+                info = point["thermodynamic_data"]
+                assert info["kind"] == kind
+                if source is None:
+                    assert "local_astra_catalog_source" not in info and "local_astra_catalog_sha256" not in info
+                else:
+                    assert info["local_astra_catalog_source"] == source
+                    if sys.platform == "win32":
+                        assert info["local_astra_catalog_sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def check_mixed_graphite_report(invoke):
+    for mode, unit, value in (("PrP", "МПа", "0.1"), ("PrR", "объёмная доля", "1")):
+        job = f"<Noion<{mode}>P=.1,T=1000,(N0%He),(N1%C),(N2%Ar),N0=100,0,N1=0,50,N2=0,50;"
+        lines = invoke(job, "--dos-output", expected=3).splitlines()
+        for gas in ("He", "Ar"):
+            assert f"{gas} [газ, {unit}] = {value}" in lines
+        assert "C(gr) [конденсированная, массовая доля] = 0.5" in lines
+
+
 def check_vt_local_catalog(invoke, local, bas, synthetic, steam_species, xenon_upper_slot):
     original = bytes(synthetic)
     helium_moles = 1000 / M["He"]
@@ -314,8 +376,31 @@ def check_vt_local_catalog(invoke, local, bas, synthetic, steam_species, xenon_u
             close(state["properties"]["enthalpy_J"], helium_moles * ((9 if high else 7) * temperature + (2000 if high else 1000)) * 4.184)
             assert [r["active"] for r in point["astra_overlays"]] == [not high, high]
             assert all(r["source_standard_pressure_Pa"] == 101325 for r in point["astra_overlays"])
+        check_mixed_overlay(invoke, local, bas)
+        local.unlink()
+        check_mixed_overlay(invoke, local, bas)
+        # A damaged Xe2 fit must not suppress the NASA warning or invalidate He.
+        damaged_xe = bytearray(synthetic)
+        struct.pack_into("<f", damaged_xe, xenon_upper_slot * 4, 0)
+        bas.write_bytes(damaged_xe)
+        fallback = invoke("<Noion>P=.1,T=1000,(N0%He),(N1%Xe),N0=100,0,N1=0,100;", expected=3)
+        he, xe = fallback["points"]
+        assert he["thermodynamic_data"]["kind"] == "local_astra_bas_unverified"
+        assert xe["thermodynamic_data"]["kind"] == "NASA9_pinned" and missing_dimer(xe)
+        local.write_text(rows, encoding="ascii")
+        bas.unlink()
+        check_mixed_overlay(invoke, local, bas)
+        check_mixed_graphite_report(invoke)
+        fallback_job = "<Noion>P=.1,T=1000,(N0%He),(N1%Xe),N0=100,0,N1=0,100;"
+        without_bas = invoke(fallback_job, expected=3)
         bas.write_bytes(b"not a BAS catalog")
         assert invoke(text_grid_source, expected=3) == text_grid
+        damaged = invoke(fallback_job, expected=3)
+        assert any("ASTRA.BAS" in w and "NASA" in w for w in damaged["warnings"])
+        assert len(damaged["points"]) == len(without_bas["points"]) == 2
+        for point, reference in zip(damaged["points"], without_bas["points"]):
+            for key in ("status", "thermodynamic_data", "candidates", "result"):
+                assert point[key] == reference[key], key
 
         # Explicit Inbibl must bypass both adjacent catalogs and retain its own coefficients.
         suffix = "\nHe,300,6000,46,11,0,0,0,0,0,9000;\nENDEND"

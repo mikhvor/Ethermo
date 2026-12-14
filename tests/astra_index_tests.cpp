@@ -339,6 +339,23 @@ void check_installed(const std::filesystem::path& path) {
     // Adding an independent metal mixture must not change the validated
     // phase set of the H/N/O point in the same job.
     if(path.filename()=="ASTRA.BAS") {
+        for(const bool reverse:{false,true})for(const auto* axis:{"P=.1","V=1"}) {
+            const auto variables=reverse ? "N0=0,100,N1=100,0;" : "N0=100,0,N1=0,100;";
+            auto ion=parse_dos(std::string("<Ion>")+axis+",T=3000,(N0%Se),(N1%Cu),"+variables);
+            apply_local_astra_catalog(ion,path.parent_path()/"data"/"unused-index-test.txt");
+            const auto charged=execute_dos(ion,{},nasa_species());
+            check(ion.ionized && charged.points.size()==2 && charged.points[!reverse].output &&
+                  charged.points[reverse].error.find("нет положительного иона")!=std::string::npos,
+                  "composition without a cation must retain its Ion error and leave Cu intact");
+            auto neutral=parse_dos(std::string("<Noion>")+axis+",T=3000,5000,(N0%Ni),(N1%Ar),"+variables);
+            apply_local_astra_catalog(neutral,path.parent_path()/"data"/"unused-index-test.txt");
+            const auto series=execute_dos(neutral,{},nasa_species());
+            const std::size_t ni=reverse ? 2 : 0;
+            check(series.points.size()==4 && series.points[ni].output &&
+                  series.points[ni+1].error.find("Ni(c)")!=std::string::npos &&
+                  series.points[2-ni].output && series.points[3-ni].output,
+                  "missing Ni(c) interval must not suppress the Ar composition");
+        }
         for(const auto* mode:{"Noion","Ion"})for(const std::string element:{"Dy","Ho","Tm","Lu"}) {
             auto job=parse_dos(std::string("<")+mode+">V=1,T=1000,3000,(N0%"+element+"),(N1%Ar),N0=100,90,N1=0,10;");
             apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");

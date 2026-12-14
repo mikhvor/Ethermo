@@ -234,6 +234,93 @@ bool prepare_noion_exclusions(DosJob& job,const fs::path& file,std::optional<std
     return true;
 }
 
+void warn_gas_only_hydrogen(DosJob& job,const std::vector<ElementVector>& inventories,
+        const std::vector<Species>& rows) {
+    const auto hydrogen=*element_index("H");
+    if (std::any_of(inventories.begin(),inventories.end(),[&](const auto& mix){return mix[hydrogen]>0;}) &&
+        std::none_of(rows.begin(),rows.end(),[](const auto& s){return s.condensed;}))
+        job.warnings.push_back("Для водородсодержащих смесей выбираются совместимые нейтральные газы из поддерживаемого набора. Конденсированные вещества из ASTRA.BAS не читались.");
+}
+
+// Select by input atoms once, before traversing the temperature grid.
+// The usual case needs one read and one decode for the whole series.
+void prepare_neutral_series(DosJob& job,const std::vector<Species>& supplement,
+        const fs::path& file,std::optional<std::string> bytes) {
+    using Catalog=DosPointCatalog;
+    std::vector<Catalog> sources(job.composition_points.size(),Catalog::common);
+    std::vector<ElementVector> feeds;
+    for(std::size_t i=0;i<sources.size();++i) {
+        const auto& cp=job.composition_points[i];
+        if(!cp.elements || !cp.error.empty() || !valid_bas_composition(*cp.elements))continue;
+        if(std::any_of(supplement.begin(),supplement.end(),
+                [&](const Species& row){return dos_species_compatible(row.atoms,*cp.elements);}))
+            sources[i]=Catalog::supplement;
+        else {
+            feeds.push_back(*cp.elements);
+            sources[i]=Catalog::bas;
+        }
+    }
+    if(feeds.empty())return;
+    const auto path=dos_io_path(file.parent_path().parent_path()/"ASTRA.BAS");
+    try {
+        if(!bytes && catalog_exists(path))bytes=read_catalog(path);
+    } catch(const std::runtime_error& e) {
+        job.warnings.push_back(std::string("Не удалось прочитать ASTRA.BAS. Используется NASA. ")+e.what());
+    }
+    auto bas=std::make_shared<DosOverlayFallback>();
+    if(bytes) {
+        const auto decode=[&](const std::vector<ElementVector>& inventories,bool probe=false) {
+            DosJob neutral;
+            neutral.ionized=false;
+            try {
+                auto rows=select_bas_rows(neutral,*bytes,inventories,false);
+                if(rows.empty())return false;
+                (void)group_astra_records(rows,false,{},neutral.local_astra_index.get());
+                if(!probe) {
+                    bas->rows=std::move(rows);
+                    bas->index=std::move(neutral.local_astra_index);
+                    job.warnings.insert(job.warnings.end(),neutral.warnings.begin(),neutral.warnings.end());
+                    warn_gas_only_hydrogen(job,inventories,bas->rows);
+                }
+                return true;
+            } catch(const std::runtime_error& e) {
+                if(!probe)job.warnings.push_back(std::string("Ошибка чтения записей ASTRA.BAS. ")+e.what());
+                return false;
+            }
+        };
+        if(!decode(feeds)) {
+            // A partial installation may still contain all records of one
+            // mixture. Never join inventories to form new cross-compounds.
+            feeds.clear();
+            for(std::size_t i=0;i<sources.size();++i)if(sources[i]==Catalog::bas) {
+                const auto& atoms=*job.composition_points[i].elements;
+                if(decode({atoms},true))feeds.push_back(atoms);
+                else sources[i]=Catalog::nasa;
+            }
+            if(!feeds.empty())decode(feeds);
+            job.warnings.push_back("Для составов без полного набора записей в ASTRA.BAS используется встроенная база NASA.");
+        }
+    }
+    if(bas->rows.empty()) {
+        if(supplement.empty())return;
+        std::replace(sources.begin(),sources.end(),Catalog::bas,Catalog::nasa);
+    } else {
+#ifdef _WIN32
+        bas->sha256=catalog_sha256(*bytes);
+#endif
+        if(!supplement.empty())job.overlay_fallback=std::move(bas);
+        else {
+            job.astra_user_species=std::make_shared<const std::vector<Species>>(std::move(bas->rows));
+            job.local_astra_index=std::move(bas->index);
+            job.local_astra_catalog_sha256=std::move(bas->sha256);
+            job.local_astra_catalog_source="ASTRA.BAS";
+            job.astra_user_database=true;
+            if(std::find(sources.begin(),sources.end(),Catalog::nasa)==sources.end())return;
+        }
+    }
+    job.composition_catalogs=std::move(sources);
+}
+
 std::vector<Species> read_text_overlay(const std::string& bytes, const DosJob& job) {
     auto block = parse_astra_thermo_block(decode_dos_file(bytes).text, AstraRecordTerminator::end);
     if (block.terminator != AstraRecordTerminator::end)
@@ -387,6 +474,12 @@ void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
             rows = read_text_overlay(bytes, job);
         }
         const bool overlay = !rows.empty();
+        if(!constrained && !job.composition_points.empty()) {
+            source="ASTRA.BAS";
+            prepare_neutral_series(job,rows,file,std::move(snapshot_bytes));
+            if(!overlay)return;
+            source="data/astra-incomp.txt";
+        }
         if (!overlay) {
             source = "ASTRA.BAS";
             const auto bas_path = dos_io_path(file.parent_path().parent_path() / source);
@@ -402,10 +495,7 @@ void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
             if(constrained && catalog_exists(text_path))
                 job.warnings.push_back("Для DEL и FIX используется ASTRA.BAS. Дополнение data/astra-incomp.txt не применяется.");
             (void)group_astra_records(rows,false,{},job.local_astra_index.get());
-            const auto hydrogen=*element_index("H");
-            if (std::any_of(inventories.begin(),inventories.end(),[&](const auto& mix){return mix[hydrogen]>0;}) &&
-                std::none_of(rows.begin(),rows.end(),[](const auto& s){return s.condensed;}))
-                job.warnings.push_back("Для водородсодержащих смесей выбираются совместимые нейтральные газы из поддерживаемого набора. Конденсированные вещества из ASTRA.BAS не читались.");
+            warn_gas_only_hydrogen(job,inventories,rows);
         } else {
             job.warnings.push_back("Загружено дополнение data/astra-incomp.txt. В отчёте указано, какие записи применились при температуре расчёта. Значения пользователя не проверены.");
         }

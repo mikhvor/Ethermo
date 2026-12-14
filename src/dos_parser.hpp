@@ -50,6 +50,13 @@ struct DosEnergySeriesOverride {
     std::optional<double> effective_value_kJ_kg; // N series store the energy on each composition.
 };
 struct DosStep;
+enum class DosPointCatalog { common, supplement, bas, nasa };
+// Keep a second snapshot only when the series uses both installed files.
+struct DosOverlayFallback {
+    std::vector<Species> rows;
+    std::shared_ptr<const AstraBasIndex> index;
+    std::optional<std::string> sha256;
+};
 // Keep the installed MX catalog separate until the requested temperature
 // range is known. A fallback must not retain its exclusions or provenance.
 struct DosMxCatalog {
@@ -108,6 +115,8 @@ struct DosJob {
     std::vector<DosFuelPoint> fuel_points;
     std::optional<std::string> local_astra_catalog_sha256;
     bool installed_astra_overlay{};
+    std::vector<DosPointCatalog> composition_catalogs;
+    std::shared_ptr<const DosOverlayFallback> overlay_fallback;
     std::optional<ElementVector> mixed_element_moles; // Raw bracketed quantities in a mixed input.
     std::optional<double> mixed_input_mass_kg;
     std::string local_astra_catalog_source;
