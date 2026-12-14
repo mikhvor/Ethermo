@@ -1069,6 +1069,16 @@ double solve_centered_dilution(const Model& model,Vector& x,const CenteredDiluti
 
 } // namespace
 
+void detail::verify_solution_traces(const Request& req,const std::vector<int>& coupled,
+                                    const std::vector<const Species*>& ordered,const Result& result) {
+    if(coupled.size()!=3 || ordered.size()!=result.amounts.size())
+        throw TPNumericalError("Invalid ternary solution dimensions");
+    Model model{req,coupled,{},{},{},{},1.};
+    for(const auto* phase:ordered)
+        (phase->condensed?model.solids:model.gases).push_back(phase);
+    verify_centered_three_balances(model,result);
+}
+
 enum class Retry { none, saturation, fixed_charge, gas_first, ternary, phase_seed };
 static Result solve_equilibrium(const Request&,const std::vector<Species>&,unsigned,Retry);
 

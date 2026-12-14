@@ -1453,6 +1453,29 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     bad=job(si.replace('<Noion>','<Ion>'))
     assert bad.returncode==2 and not bad.stdout
 
+    # Check trace balances separately from the bulk MX constituents.
+    # A missing pure phase in the initial guess must not remove it from the search.
+    oxides = parsed(job("<Noion>V=1,T=850,2050,[Zr]=.1,[Ca]=1,[O]=1,[Ar]=4,MX2=k*Zr,k*CaO;"), 0)
+    assert len(oxides["points"]) == 2
+    for point in oxides["points"]:
+        result = point["result"]
+        rows = result["species"]
+        a = {x["name"]: x["amount_mol"] for x in rows}
+        assert set(a) == set(point["candidates"])
+        assert {x["name"] for x in rows if x.get("solution_group") == "MX2"} == {
+            "CaO(cr)", "Zr(a)" if result["temperature_K"] == 850 else "Zr(b)"}
+        ca = a["Ca"] + 2*a["Ca2"] + a.get("Ca(L)", 0)
+        oxygen = a["O"] + 2*a["O2"] + 3*a["O3"] + a["ZrO"] + 2*sum(
+            v for k,v in a.items() if k.startswith("ZrO2"))
+        assert ca > 0 and oxygen > 0 and abs(ca/oxygen-1) < 1e-9
+        assert abs(result["properties"]["ideal_gas_volume_m3"]-1) < 1e-9
+    sulfide = parsed(job("<Noion>P=.1,T=500,[Zr]=1,[Si]=1,[S]=1,[Ar]=4,MX1=k*SiS,k*Zr;"), 0)
+    rows = sulfide["points"][0]["result"]["species"]
+    a = {x["name"]: x["amount_mol"] for x in rows}
+    si = a["Si"] + 2*a["Si2"] + 3*a["Si3"]
+    sulfur = a["S"] + a["S(L)"] + sum(i*a["S"+str(i)] for i in range(2,9)) + a["SiS2"] + a["SiS2(cr)"]
+    assert 0 < si < 1e-30 and sulfur > 0 and abs(si/sulfur-1) < 1e-9
+
     # Ideal K-Na solution: independent NASA9 chemical-potential root at 450 kPa.
     source = "<Noion>P=.45,T=1300,[K]=1,[Na]=1,MX1=k*K,k*Na;"
     ideal = parsed(job(source), 0)

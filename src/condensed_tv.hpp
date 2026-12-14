@@ -3,6 +3,11 @@
 
 namespace ethermo::detail {
 
+// Check the returned gas and condensed amounts on the three coupled
+// elements, excluding the independent monatomic carrier gases.
+void verify_solution_traces(const Request&,const std::vector<int>& coupled,
+                            const std::vector<const Species*>& ordered,const Result&);
+
 // The request contains the remaining inventory. The original totals let
 // the saturated phase balance cancel a fixed ion before rounding.
 struct FixedVapor {

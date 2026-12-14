@@ -1,4 +1,5 @@
 #include "ideal_equilibrium.hpp"
+#include "condensed_tv.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -10,6 +11,7 @@ using V=std::vector<double>; using M=std::vector<V>;
 struct Species { V a; double g; };
 struct Phase { std::vector<Species> members; double target=0; };
 struct Eval { double logz; V x, mean; M cov; };
+enum class Start { zero, atoms, saturation };
 class Kernel {
  const ethermo::CalculationBudget* budget_;
  void checkpoint() const { if(budget_) budget_->checkpoint(); }
@@ -34,6 +36,123 @@ Trial trial(const std::vector<Phase>& phases,const V& balance,const std::vector<
  for(size_t k=0;k<active.size();++k){const auto& e=r.phases[active[k]];r.residual[m+k]=e.logz-phases[active[k]].target;for(size_t j=0;j<m;++j)r.jac[m+k][j]=e.mean[j];}return r;
 }
 struct KernelResult{V amounts; double kkt; unsigned iterations;};
+KernelResult finish(const std::vector<Phase>& p,const V& b,const std::vector<size_t>& active,
+                    const V& x,const Trial& y,double scale,unsigned iterations){
+  const size_t m=b.size();
+  const V lambda(x.begin(),x.begin()+m);
+  V amounts,recomputed(m,0);double primal=0,dual=0,kkt=norm(y.residual);for(size_t j=0;j<m;++j)dual+=b[j]*lambda[j];
+  for(size_t k=0;k<p.size();++k){checkpoint();auto it=std::find(active.begin(),active.end(),k);if(it==active.end())kkt=std::max(kkt,std::max(0.0,y.phases[k].logz-p[k].target));double normalized=it==active.end()?0:x[m+(it-active.begin())];double n=normalized*scale;if(!std::isfinite(n))throw std::runtime_error("phase overflow");
+   for(size_t j=0;j<p[k].members.size();++j){double frac=y.phases[k].x[j], amount=n*frac;if(n>0&&(!std::isfinite(amount)||amount<std::numeric_limits<double>::min()))throw std::runtime_error("species amount unrepresentable");amounts.push_back(amount);
+    if(normalized>0){const auto& sp=p[k].members[j];double station=sp.g+std::log(frac)+p[k].target;for(size_t i=0;i<m;++i){recomputed[i]+=(amount/scale)*sp.a[i];station-=sp.a[i]*lambda[i];}if(!std::isfinite(station)||std::abs(station)>1e-9)throw std::runtime_error("component KKT failed");kkt=std::max(kkt,std::abs(station));primal+=normalized*frac*(sp.g+std::log(frac)+p[k].target);}}
+  }
+  for(size_t i=0;i<m;++i)if(!std::isfinite(recomputed[i])||std::abs(recomputed[i]-b[i])>1e-9*b[i])throw std::runtime_error("returned balance failed");
+  if(!std::isfinite(primal)||!std::isfinite(dual)||std::abs(primal-dual)>1e-9*(1+std::abs(primal)+std::abs(dual)))throw std::runtime_error("dual gap failed");
+  return {amounts,kkt,iterations};
+}
+// A singular gas-only start can conceal a stable binary solution. At
+// fixed composition its two chemical potentials equal those of two pure
+// phases shifted by log(x_i). Solve the remaining scalar consistency
+// equation in log(n1/n2), using the unshifted data for certification.
+KernelResult saturated(const std::vector<Phase>& phases,const V& inventory,
+                       const ethermo::Request& req,const std::vector<int>& elements,
+                       const std::vector<const ethermo::Species*>& ordered,
+                       std::vector<int>& core) {
+ using namespace ethermo::detail;
+ const size_t gas_count=phases.front().members.size();
+ std::vector<const ethermo::Species*> gas(ordered.begin(),ordered.begin()+gas_count);
+ std::vector<const ethermo::Species*> solid(ordered.begin()+gas_count,ordered.end());
+ V gas_g,solid_g;
+ std::vector<size_t> groups;
+ size_t first=solid.size();
+ for(const auto& sp:phases.front().members)gas_g.push_back(sp.g);
+ for(size_t k=1;k<phases.size();++k){
+  checkpoint();
+  if(phases[k].members.size()!=1){
+   if(first!=solid.size() || phases[k].members.size()!=2)throw ethermo::TPSingularError("singular");
+   first=groups.size();
+  }
+  for(const auto& sp:phases[k].members){groups.push_back(k);solid_g.push_back(sp.g);}
+ }
+ if(first==solid.size() || elements.size()<4)throw ethermo::TPSingularError("singular");
+ core=coupled_phase_elements(req,elements,{gas,gas_g},{solid,solid_g});
+ if(core.size()!=3)throw ethermo::TPSingularError("singular");
+ // Independent monatomic gases determine every potential. A carrier
+ // outside all solids makes the gas independent of the solid amounts.
+ for(size_t e=0;e<elements.size();++e){
+  checkpoint();
+  if(std::none_of(phases[0].members.begin(),phases[0].members.end(),[e](const Species& sp){
+      return sp.a[e]==1 && std::count_if(sp.a.begin(),sp.a.end(),[](double n){return n>0;})==1;
+     }))throw ethermo::TPSingularError("singular");
+ }
+ const double scale=*std::max_element(inventory.begin(),inventory.end());
+ V b=inventory;
+ for(auto& n:b){n/=scale;if(!(n>1e-12))throw ethermo::TPSingularError("singular");}
+ double ratio=0,last_ratio=0,last_error=0;
+ double lo=-INFINITY,hi=INFINITY;
+ unsigned iterations=0;
+ V shifted=solid_g;
+ for(int attempt=0;attempt<32 && iterations<12000;++attempt){
+  checkpoint();
+  const double tail=std::log1p(std::exp(-std::abs(ratio)));
+  shifted[first]=solid_g[first]+std::min(0.,ratio)-tail;
+  shifted[first+1]=solid_g[first+1]-std::max(0.,ratio)-tail;
+  auto state=ternary_saturation(req,elements,{gas,gas_g},{solid,shifted},std::min(1000u,12000-iterations));
+  if(!state)break;
+  iterations+=state->iterations;
+  V n(phases.size());
+  n[0]=std::exp(state->log_gas_moles);
+  double left=0,right=0;
+  std::vector<const ethermo::Species*> present;
+  for(const auto& [j,amount]:state->solids){
+   if(j==first)left=amount;
+   if(j==first+1)right=amount;
+   n[groups[j]]+=amount;
+   present.push_back(solid[j]);
+  }
+  if(!(n[0]>0) || !(left>0 || right>0))break;
+  // If a pure component vanishes, lower its trial activity. A point
+  // with only one component can guide the search but cannot certify MX.
+  if(left==0 || right==0){
+   if(left==0)hi=ratio;else lo=ratio;
+   ratio=std::isfinite(lo) && std::isfinite(hi) ? (lo+hi)*.5 : ratio+(left==0?-2.:2.);
+   last_error=0;
+   continue;
+  }
+  const double residual=std::log(left)-std::log(right)-ratio;
+  if(!std::isfinite(residual))break;
+  if(std::abs(residual)<2e-13){
+   // Full column rank even before grouping the two components is
+   // sufficient for uniqueness. No small vapor pivot is needed here.
+   if(!independent_condensates(present,req.element_moles))break;
+   std::vector<size_t> active;
+   V x=state->potentials;
+   for(size_t k=0;k<n.size();++k)if(n[k]>0){
+    const double normalized=n[k]/scale;
+    if(!std::isfinite(normalized) || normalized<std::numeric_limits<double>::min() ||
+       !std::isfinite(normalized*scale) || normalized*scale<std::numeric_limits<double>::min())
+     throw std::runtime_error("unrepresentable active phase");
+    active.push_back(k);
+    x.push_back(normalized);
+   }
+   const auto y=trial(phases,b,active,x);
+   if(!(norm(y.residual)<1e-12))break;
+   for(size_t k=1;k<phases.size();++k)
+    if(n[k]==0 && !(y.phases[k].logz-phases[k].target < -1e-8))
+     throw std::runtime_error("phase stability indeterminate");
+   return finish(phases,b,active,x,y,scale,iterations);
+  }
+  double step=residual;
+  if(last_error!=0 && last_error!=residual){
+   const double secant=residual*(ratio-last_ratio)/(last_error-residual);
+   if(secant*residual>0 && std::abs(secant)<std::abs(step))step=secant;
+  }
+  last_error=residual;last_ratio=ratio;
+  if(residual>0)lo=ratio;else hi=ratio;
+  ratio+=std::clamp(step,-2.,2.);
+  if(ratio<=lo || ratio>=hi)ratio=(lo+hi)*.5;
+ }
+ throw ethermo::TPSingularError("singular");
+}
 KernelResult solve(const std::vector<Phase>& p,V b,bool atomic_start){
  // Phase I: nonnegative coordinate descent on individually scaled balances.
  // Failure is always numerical/unknown, never a proof of infeasibility.
@@ -114,14 +233,7 @@ KernelResult solve(const std::vector<Phase>& p,V b,bool atomic_start){
    phase_n[worst]=1e-5;active.push_back(worst);continue;
   }
   if(ambiguous)throw std::runtime_error("phase stability indeterminate");
-  V amounts,recomputed(m,0);double primal=0,dual=0,kkt=norm(y.residual);for(size_t j=0;j<m;++j)dual+=b[j]*lambda[j];
-  for(size_t k=0;k<p.size();++k){checkpoint();auto it=std::find(active.begin(),active.end(),k);if(it==active.end())kkt=std::max(kkt,std::max(0.0,y.phases[k].logz-p[k].target));double normalized=it==active.end()?0:x[m+(it-active.begin())];double n=normalized*scale;if(!std::isfinite(n))throw std::runtime_error("phase overflow");
-   for(size_t j=0;j<p[k].members.size();++j){double frac=y.phases[k].x[j], amount=n*frac;if(n>0&&(!std::isfinite(amount)||amount<std::numeric_limits<double>::min()))throw std::runtime_error("species amount unrepresentable");amounts.push_back(amount);
-    if(normalized>0){const auto& sp=p[k].members[j];double station=sp.g+std::log(frac)+p[k].target;for(size_t i=0;i<m;++i){recomputed[i]+=(amount/scale)*sp.a[i];station-=sp.a[i]*lambda[i];}if(!std::isfinite(station)||std::abs(station)>1e-9)throw std::runtime_error("component KKT failed");kkt=std::max(kkt,std::abs(station));primal+=normalized*frac*(sp.g+std::log(frac)+p[k].target);}}
-  }
-  for(size_t i=0;i<m;++i)if(!std::isfinite(recomputed[i])||std::abs(recomputed[i]-b[i])>1e-9*b[i])throw std::runtime_error("returned balance failed");
-  if(!std::isfinite(primal)||!std::isfinite(dual)||std::abs(primal-dual)>1e-9*(1+std::abs(primal)+std::abs(dual)))throw std::runtime_error("dual gap failed");
-  return {amounts,kkt,iterations};
+  return finish(p,b,active,x,y,scale,iterations);
  }
  throw std::runtime_error("active-set iteration limit");
 }
@@ -130,11 +242,11 @@ KernelResult solve(const std::vector<Phase>& p,V b,bool atomic_start){
 
 } // namespace
 namespace ethermo {
-static IdealTPResult solve_ideal_tp_once(const IdealTPRequest& request,const std::vector<Species>& data,bool atomic_start) {
+static IdealTPResult solve_ideal_tp_once(const IdealTPRequest& request,const std::vector<Species>& data,Start start) {
  const auto checkpoint=[&](){if(request.budget)request.budget->checkpoint();}; checkpoint();
  if(!std::isfinite(request.temperature_K)||request.temperature_K<=0 || !std::isfinite(request.pressure_Pa)||request.pressure_Pa<=0) throw std::invalid_argument("Invalid ideal TP temperature or pressure");
- std::vector<size_t> active_elements; V inventory;
- for(size_t e=0;e<element_count;++e){double b=request.element_moles[e];if(!std::isfinite(b)||b<0)throw std::invalid_argument("Invalid element balance");if(b>0){active_elements.push_back(e);inventory.push_back(b);}}
+ std::vector<int> active_elements; V inventory;
+ for(size_t e=0;e<element_count;++e){double b=request.element_moles[e];if(!std::isfinite(b)||b<0)throw std::invalid_argument("Invalid element balance");if(b>0){active_elements.push_back(static_cast<int>(e));inventory.push_back(b);}}
  if(active_elements.empty() || request.condensed_groups.size()>(request.gas_species.empty()?200u:199u))throw std::invalid_argument("Invalid ideal TP phase count or inventory");
  std::vector<Phase> phases;std::vector<const Species*> ordered;std::vector<size_t> group_indices;std::set<std::string> seen;
  auto add_group=[&](const std::vector<std::string>& names,size_t index,bool gas){
@@ -149,7 +261,13 @@ static IdealTPResult solve_ideal_tp_once(const IdealTPRequest& request,const std
  if(!request.gas_species.empty())add_group(request.gas_species,0,true);
  for(size_t i=0;i<request.condensed_groups.size();++i)add_group(request.condensed_groups[i],i+1,false);
  if(phases.empty())throw std::invalid_argument("No ideal phases");
- auto solved=Kernel(request.budget).solve(phases,inventory,atomic_start);
+ Kernel kernel(request.budget);
+ std::vector<int> core;
+ Request req{request.temperature_K,request.pressure_Pa,request.element_moles,{}};
+ req.budget=request.budget;
+ auto solved=start==Start::saturation ?
+    kernel.saturated(phases,inventory,req,active_elements,ordered,core) :
+    kernel.solve(phases,inventory,start==Start::atoms);
  IdealTPResult out;out.phase_indices=std::move(group_indices);
  out.result.temperature_K=request.temperature_K;out.result.pressure_Pa=request.pressure_Pa;out.result.input_element_moles=request.element_moles;out.result.max_kkt_residual=solved.kkt;out.result.iterations=solved.iterations;
  double gas_n=0;std::vector<double> group_n(request.condensed_groups.size()+1,0);
@@ -176,15 +294,18 @@ static IdealTPResult solve_ideal_tp_once(const IdealTPRequest& request,const std
  }
  for(size_t e=0;e<element_count;++e){double sum=0;for(size_t i=0;i<ordered.size();++i){checkpoint();sum+=solved.amounts[i]*ordered[i]->atoms[e];}out.result.element_residuals_mol[e]=sum-request.element_moles[e];double tolerance=request.element_moles[e]>0?1e-9*request.element_moles[e]:0;if(!std::isfinite(sum)||std::abs(out.result.element_residuals_mol[e])>tolerance)throw TPNumericalError("Ideal TP balance verification failed");}
  if(!std::isfinite(prop.enthalpy_J)||!std::isfinite(prop.entropy_J_per_K)||!std::isfinite(prop.gibbs_energy_J)||!std::isfinite(prop.frozen_heat_capacity_J_per_K)||!std::isfinite(prop.ideal_gas_volume_m3))throw TPNumericalError("Ideal TP properties not representable");
+ if(start==Start::saturation)detail::verify_solution_traces(req,core,ordered,out.result);
  checkpoint();return out;
 }
 IdealTPResult solve_ideal_tp(const IdealTPRequest& request,const std::vector<Species>& data) {
- try{return solve_ideal_tp_once(request,data,false);}
+ try{return solve_ideal_tp_once(request,data,Start::zero);}
  catch(const TPSingularError&){
   if(request.gas_species.empty() || std::none_of(request.condensed_groups.begin(),request.condensed_groups.end(),
      [](const auto& group){return group.size()>1;}))throw;
-  try{return solve_ideal_tp_once(request,data,true);}
-  catch(const std::runtime_error&){ /* Preserve the original failure if verification fails. */ }
+  for(auto start:{Start::atoms,Start::saturation}){
+   try{return solve_ideal_tp_once(request,data,start);}
+   catch(const std::runtime_error&){ /* Preserve the original failure if verification fails. */ }
+  }
   throw;
  }
 }

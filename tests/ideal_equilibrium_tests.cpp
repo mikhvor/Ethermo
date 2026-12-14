@@ -45,6 +45,39 @@ void zirconium_vapor_test(){
  check(a[1].moles>0 && a[4].moles>0 && a[5].moles>0 &&
        std::abs(std::log(a[1].moles/gas)-std::log(a[5].moles/solid)-dg)<1e-9,"Zr vapor equilibrium");
 }
+void oxide_vapor_test(){
+ const auto& data=nasa_species();
+ IdealTPRequest q{850,standard_pressure,{},
+    {"O2","O","O3","Ar","Ca","CaO","Ca2","Zr","ZrO","ZrO2"},
+    {{"CaO(cr)","Zr(a)"},{"ZrO2(III)"}}};
+ q.element_moles[*element_index("Ca")]=q.element_moles[*element_index("O")]=1;
+ q.element_moles[*element_index("Zr")]=1;
+ q.element_moles[*element_index("Ar")]=4;
+ const auto r=solve_ideal_tp(q,data);
+ const auto& a=r.result.amounts;
+ check(r.result.max_kkt_residual<1e-9 && a.size()==13 && a[10].moles>0 && a[11].moles>0,
+       "CaO-Zr phase equilibrium");
+ const double ca=a[4].moles+2*a[6].moles;
+ const double o=2*a[0].moles+a[1].moles+3*a[2].moles+a[8].moles+2*(a[9].moles+a[12].moles);
+ check(ca>0 && o>0 && std::abs(ca/o-1)<1e-9,"Ca-O trace balance");
+ // The third phase can be much smaller than one ULP of the feed.
+ q.temperature_K=500;
+ const auto cold=solve_ideal_tp(q,data);
+ const auto& c=cold.result.amounts;
+ check(c[12].moles>0 && c[12].moles<1e-18 && std::abs(c[4].moles/(2*c[12].moles)-1)<1e-9,
+       "trace zirconia lost in a mixed phase");
+ // A nearly coincident second zirconia phase cannot be reported inactive.
+ auto conflict=data;
+ auto other=find_species(data,"ZrO2(III)");
+ other.name="other zirconia";
+ other.synthetic_g_rt=nasa_properties(other,q.temperature_K).g_rt+5e-9;
+ other.synthetic=true;
+ conflict.push_back(other);
+ q.condensed_groups.insert(q.condensed_groups.begin(),{other.name});
+ bool singular=false;
+ try{(void)solve_ideal_tp(q,conflict);}catch(const TPSingularError&){singular=true;}
+ check(singular,"uncertain pure phase accepted in MX");
+}
 void gas_phase_size_tests(){
  std::vector<Species> catalog;IdealTPRequest req;req.temperature_K=1000;req.pressure_Pa=100000;req.element_moles={1,0,0,0};
  for(int i=0;i<513;++i){const auto name="many_gas_"+std::to_string(i);catalog.push_back({name,{1,0,0,0},false,{},true,0,""});req.gas_species.push_back(name);}
@@ -64,6 +97,7 @@ int main(){try{
  gas_phase_size_tests();
  trace_vapor_tests();
  zirconium_vapor_test();
+ oxide_vapor_test();
  std::vector<Species> d{{"Cgas",{1,0,0,0},false,{},true,5,""},{"Ngas",{0,0,0,1},false,{},true,0,""},{"Csolid",{1,0,0,0},true,{},true,0,""},{"Nsolid",{0,0,0,1},true,{},true,2,""}};
  IdealTPRequest q;q.temperature_K=1000;q.pressure_Pa=100000;q.element_moles={1,0,0,1};q.gas_species={"Cgas","Ngas"};q.condensed_groups={{"Csolid","Nsolid"}};
  auto r=solve_ideal_tp(q,d);check(r.result.amounts.size()==4 && r.phase_indices==std::vector<size_t>({0,0,1,1}),"phase identities");
