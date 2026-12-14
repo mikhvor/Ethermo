@@ -26,6 +26,8 @@ struct SegmentPointInput {
     std::string input_error; // Preserve a previously rejected series point.
     // Domain boundaries of mandatory table records outside a manual product list.
     std::vector<double> additional_boundaries_K;
+    // Ordinary DOS P,S and V,S may sample gas in equilibrium with pure phases.
+    bool allow_condensed_entropy{};
 };
 struct SegmentPlannerLimits {
     std::size_t max_points{256};

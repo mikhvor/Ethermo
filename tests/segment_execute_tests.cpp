@@ -294,6 +294,27 @@ void entropy_modes(){
   if(bad.points[0].segments[0].reason.find("gas-only")==std::string::npos)throw std::runtime_error("entropy segment reason: "+bad.points[0].segments[0].reason);
   require(bad.points[0].segments[0].status==SegmentAttemptStatus::failed && bad.points[0].segments[0].reason.find("gas-only")!=std::string::npos,"entropy active condensed segment not rejected");
   require(bad.points[0].boundaries[0].status==SegmentAttemptStatus::failed && bad.points[0].boundaries[0].reason.find("gas-only")!=std::string::npos,"entropy active condensed boundary not rejected");
+  x.allow_condensed_entropy=true;
+  for(double t:{500.,520.,610.}) {
+   Request q{t,x.pressure_Pa,x.element_moles,{"H","H(cr)","Ar"}};
+   if(mode==SegmentMode::vs)q.volume_m3=x.volume_m3;
+   const auto direct=solve(q,phases);
+   x.target_entropy_J_per_K=direct.properties.entropy_J_per_K;
+   const auto calculated=execute_segment_search({x},500,1500,phases);
+   const auto& point=calculated.points.at(0);
+   const auto& interior=point.segments.at(0);
+   const auto& boundary=point.boundaries.at(0);
+   require((t==500 ? boundary.status : interior.status)==SegmentAttemptStatus::root,"missing condensed entropy root");
+   const auto& state=t==500 ? boundary.state.value() :
+       mode==SegmentMode::vs ? interior.vs.value().tv_result : interior.ps.value().tp_result;
+   require(std::abs(state.temperature_K-t)<.001,"incorrect condensed entropy temperature");
+   // The pure phase saturates at p_H/p0=exp(1-1000/T). At 610 K
+   // the gas alone is undersaturated in both ensembles.
+   const bool active=t<610.;
+   require(state.gas_only_condensed_volume_ignored==(mode==SegmentMode::vs && active),"wrong condensed volume flag");
+   require(std::any_of(state.amounts.begin(),state.amounts.end(),[](const auto& a){return a.condensed && a.moles>0;})==active,
+           "wrong phase in entropy search");
+  }
  }
  const std::vector<Species> ions{{"H",{0,1,0,0},false,{cp},false,0,"fixture"},{"H+",{0,1,0,0},false,{cp},false,0,"fixture",1},{"H-",{0,1,0,0},false,{cp},false,0,"fixture",-1},{"e-",{},false,{cp},false,0,"fixture",-1}};
  for(const auto mode:{SegmentMode::ps,SegmentMode::vs}) {

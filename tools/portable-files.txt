@@ -30,6 +30,7 @@ examples/he-ar-pressure-entropy.inp
 examples/he-ar-volume-entropy.inp
 examples/inbibl-he-ar.inp
 examples/inbibl-carbon.inp
+examples/inbibl-carbon-entropy.inp
 examples/incomp-he-ar.inp
 examples/air.inp
 examples/air-ion.inp

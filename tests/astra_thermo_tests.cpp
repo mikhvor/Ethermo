@@ -41,6 +41,37 @@ void check_catalog_header_comments() {
         rejects([&]{parse_dos(head+"\r\nпомета;"+table);},"fields");
     }
 }
+void check_condensed_entropy() {
+    const std::string table=",(50%C),(50%Ar);\r\n"
+        "C,300,6000,40,5,0,0,0,0,0,1000;\r\n"
+        "K*C,300,6000,52,5,0,0,0,0,0,1000;\r\n"
+        "Ar,300,6000,50,5,0,0,0,0,0,0;\r\n";
+    for(bool overlay:{false,true})for(bool volume:{false,true}) {
+        const std::string prefix=overlay ? "<Noion<Incomp>" : "<Noion<Inbibl>";
+        const auto inputs=volume ? "V=1,S=10.1972,10.8019,11.3273" : "P=.1,S=10.2016,10.8674,11.4461";
+        const auto job=parse_dos(prefix+inputs+table+(overlay?"END":"ENDEND"));
+        DosOptions opts;opts.t_min=500;opts.t_max=3500;
+        const auto result=execute_dos(job,opts,nasa_species());
+        check(result.points.size()==3 && result.status=="partial","unexpected private entropy series");
+        const double expected[]={1000,1800,3000};
+        for(size_t i=0;i<result.points.size();++i) {
+            const auto& point=result.points[i];
+            check(volume ? bool(point.vs_result) : bool(point.ps_result),"private entropy search failed");
+            const auto& state=volume ? point.vs_result->tv_result : point.ps_result->tp_result;
+            check(std::abs(state.temperature_K-expected[i])<1.,"private entropy temperature");
+            check(state.gas_only_condensed_volume_ignored==volume,"private volume approximation");
+            check(std::any_of(state.amounts.begin(),state.amounts.end(),[](const auto& a){
+                return a.name=="C(c)" && a.condensed && a.moles>41.;
+            }),"private entropy calculation omitted carbon phase");
+            const double target=volume ? point.vs_result->target_entropy_J_per_K : point.ps_result->target_entropy_J_per_K;
+            check(std::abs(state.properties.entropy_J_per_K-target)<.0002,"private entropy residual");
+        }
+        if(volume) {
+            check(dos_json(result).find("gas_only_condensed_volume_ignored")!=std::string::npos,"missing V,S volume flag");
+            check(dos_report(result).find("Заданный объём относится к газу")!=std::string::npos,"missing V,S volume warning");
+        }
+    }
+}
 void check_private_table_fields() {
     const std::string fields=",300,6000,45.5,5,0,0,0,0,0,1000;";
     const auto helium=parse_astra_thermo_records("He"+fields+"ENDEND").front();
@@ -276,6 +307,7 @@ void check_vt_catalog_states() {
 int main(){try{
  check_catalog_header_comments();
  check_private_table_fields();
+ check_condensed_entropy();
  check_series_api();
  check_inverse_catalog_intervals();
  check_vt_catalog_states();

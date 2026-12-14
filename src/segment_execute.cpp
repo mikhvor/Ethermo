@@ -1,4 +1,5 @@
 #include "segment_execute.hpp"
+#include "entropy_balance.hpp"
 #include "calculation_budget.hpp"
 #include "fixed_charge_check.hpp"
 #include <algorithm>
@@ -88,20 +89,32 @@ void verify_hp_probe(const Result& v,const SegmentPointInput& in,double t,const 
     }
     check(budget);
 }
-// Recheck scan states before using their entropy to construct a bracket.
-void verify_entropy_scan(const Result& v,const SegmentPointInput& input,double t,const std::vector<std::string>& names,const std::vector<Species>& catalog,const CalculationBudget* budget) {
+bool accepts_condensate(const SegmentPointInput& input) {
+    return input.allow_condensed_entropy && input.fixed_species.empty();
+}
+// A scan point and an exact boundary must use the same entropy and phase
+// checks as the interior search. No interpolation across a missing fit.
+struct CheckedEntropy { double total,scale;bool condensed; };
+CheckedEntropy verify_entropy_scan(const Result& v,const SegmentPointInput& input,double t,const std::vector<std::string>& names,const std::vector<Species>& catalog,const CalculationBudget* budget) {
     auto req=input;req.target_energy_J=0;
     if(input.mode==SegmentMode::vs)req.pressure_Pa=v.pressure_Pa;
+    double gas=0,atoms=0;
+    for(const auto& a:v.amounts) {
+        check(budget);
+        if(a.condensed && a.moles>0 && !accepts_condensate(input))throw EntropyCondensed{};
+        if(!a.condensed)gas+=a.moles;
+    }
     verify_hp_probe(v,req,t,names,catalog,budget);
-    double gas=0,atoms=0,s=0,absolute=0;
-    for(const auto& a:v.amounts){check(budget);if(a.condensed&&a.moles>0)throw EntropyCondensed{};if(!a.condensed)gas+=a.moles;}
     if(!std::isfinite(gas)||gas<=0||!std::isfinite(v.pressure_Pa)||v.pressure_Pa<=0)throw std::runtime_error("Invalid entropy scan gas state");
     const double vol=gas*gas_constant*t/v.pressure_Pa;
     if(!std::isfinite(vol)||vol<=0||!std::isfinite(v.properties.ideal_gas_volume_m3)||std::abs(v.properties.ideal_gas_volume_m3-vol)>1e-9*vol || (input.mode==SegmentMode::vs && std::abs(vol-input.volume_m3)>1e-9*input.volume_m3))throw std::runtime_error("Entropy scan volume mismatch");
-    for(const auto& a:v.amounts)if(!a.condensed && a.moles>0){check(budget);const auto& species=lookup(catalog,a.name,budget);const double part=a.moles*(nasa_properties(species,t).s_J_mol_K-gas_constant*(std::log(a.moles)-std::log(gas)+std::log(v.pressure_Pa)-std::log(standard_pressure)));if(!std::isfinite(part))throw std::runtime_error("Invalid entropy scan contribution");s+=part;absolute+=std::abs(part);}
+    const auto balance=detail::entropy_balance(v,gas,[&](const std::string& n)->const Species& {
+        return lookup(catalog,n,budget);
+    });
     for(double n:input.element_moles)atoms+=n;
-    const double scale=std::max({std::abs(input.target_entropy_J_per_K),absolute,gas_constant*atoms});
-    if(!std::isfinite(s)||!std::isfinite(scale)||scale<=0||!std::isfinite(v.properties.entropy_J_per_K)||std::abs(s-v.properties.entropy_J_per_K)>1e-9*scale)throw std::runtime_error("Entropy scan verification failed");
+    const double scale=std::max({std::abs(input.target_entropy_J_per_K),balance.absolute,gas_constant*atoms});
+    if(!std::isfinite(balance.total)||!std::isfinite(scale)||scale<=0||!std::isfinite(v.properties.entropy_J_per_K)||std::abs(balance.total-v.properties.entropy_J_per_K)>1e-9*scale)throw std::runtime_error("Entropy scan verification failed");
+    return {balance.total,scale,balance.condensed};
 }
 std::string model_warning(const SegmentPointPlan& point,const SegmentCoverage& coverage,std::size_t max) {
     std::string warning="Only catalog species were considered; missing phases and physical completeness are unverified.";
@@ -199,7 +212,7 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
                     catch(const TPNumericalError& e) {check(budget);if(entropy)record_skip(t,e.what());throw;}
                     catch(const CalculationCancelled&) {throw;}
                     catch(...) {check(budget);throw;}
-                    if(entropy) {
+                    if(entropy && !accepts_condensate(point.input)) {
                         for(const auto& a:state.amounts)if(a.condensed && a.moles>0)
                             {EntropyCondensed e;record_skip(t,e.what());throw e;}
                     }
@@ -209,6 +222,7 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
                     return state;
                 };
                 const auto entropy_search=[&](auto request,auto solver) {
+                    request.allow_condensed=accepts_condensate(point.input);
                     try {return solver(request,catalog,probe,limits.max_iterations_per_bracket);}
                     catch(const TPNumericalError&) {}
                     catch(const EntropyCondensed&) {}
@@ -328,8 +342,6 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
                     q.fixed_species=point.input.fixed_species;q.budget=budget;
                     auto state=solve(q,catalog);check(budget);
                     auto verification_input=point.input;
-                    if(entropy)verification_input.target_energy_J=0;
-                    if(entropy)for(const auto& a:state.amounts)if(a.condensed && a.moles>0)throw std::runtime_error("Segmented entropy calculation requires gas-only probes");
                     if(volume) {
                         if(!std::isfinite(state.pressure_Pa)||state.pressure_Pa<=0 || !std::isfinite(state.properties.ideal_gas_volume_m3) || std::abs(state.properties.ideal_gas_volume_m3-point.input.volume_m3)>1e-9*point.input.volume_m3)
                             throw std::runtime_error("Segmented UV volume mismatch");
@@ -338,23 +350,18 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
                         if(!std::isfinite(pv)||!std::isfinite(ideal)||pv<=0||std::abs(pv-ideal)>1e-9*std::max(pv,ideal))throw std::runtime_error("Segmented UV equation of state mismatch");
                         verification_input.pressure_Pa=state.pressure_Pa;
                     }
-                    verify_hp_probe(state,verification_input,boundary.temperature_K,names,catalog,budget);
                     if(entropy) {
-                        double gas=0,atoms=0,calculated=0,absolute=0;
-                        for(const auto& a:state.amounts)if(!a.condensed)gas+=a.moles;
-                        if(!std::isfinite(gas)||gas<=0||!std::isfinite(state.pressure_Pa)||state.pressure_Pa<=0)throw std::runtime_error("Invalid boundary entropy gas state");
-                        const double ideal_volume=gas*gas_constant*boundary.temperature_K/state.pressure_Pa;
-                        if(!std::isfinite(ideal_volume)||ideal_volume<=0||!std::isfinite(state.properties.ideal_gas_volume_m3)||std::abs(state.properties.ideal_gas_volume_m3-ideal_volume)>1e-9*ideal_volume)throw std::runtime_error("Boundary entropy gas volume mismatch");
-                        for(const auto& a:state.amounts)if(!a.condensed && a.moles>0){check(budget);const auto& species=lookup(catalog,a.name,budget);const double part=a.moles*(nasa_properties(species,boundary.temperature_K).s_J_mol_K-gas_constant*(std::log(a.moles)-std::log(gas)+std::log(state.pressure_Pa)-std::log(standard_pressure)));if(!std::isfinite(part))throw std::runtime_error("Invalid boundary entropy contribution");calculated+=part;absolute+=std::abs(part);}
-                        for(double n:point.input.element_moles)atoms+=n;
-                        const double scale=std::max({std::abs(point.input.target_entropy_J_per_K),absolute,gas_constant*atoms});
-                        const double residual=calculated-point.input.target_entropy_J_per_K;
-                        if(!std::isfinite(calculated)||!std::isfinite(scale)||scale<=0||!std::isfinite(residual)||!std::isfinite(state.properties.entropy_J_per_K)||std::abs(calculated-state.properties.entropy_J_per_K)>1e-9*scale)throw std::runtime_error("Invalid boundary entropy state");
+                        const auto checked=verify_entropy_scan(state,point.input,boundary.temperature_K,names,catalog,budget);
+                        const double scale=checked.scale,residual=checked.total-point.input.target_entropy_J_per_K;
+                        if(!std::isfinite(residual))throw std::runtime_error("Invalid boundary entropy state");
                         if(std::abs(residual)>(1e-8+64*std::numeric_limits<double>::epsilon())*scale)throw std::runtime_error("Boundary entropy does not match target");
-                        const std::string reason="Local boundary match; it may duplicate a nearby interval root; other roots and zones remain unverified";
+                        state.gas_only_condensed_volume_ignored=volume && checked.condensed;
+                        std::string reason="Local boundary match; it may duplicate a nearby interval root; other roots and zones remain unverified";
+                        if(checked.condensed)reason+=" Pure condensed phases contribute to entropy. Volume includes only ideal gas.";
                         charge_result(bytes,state,limits.max_estimated_output_bytes);add_string(bytes,reason,limits.max_estimated_output_bytes);
                         attempt.reason=reason;attempt.entropy_residual_J_per_K=residual;attempt.entropy_scale_J_per_K=scale;attempt.state=std::move(state);attempt.status=SegmentAttemptStatus::root;++output.roots;check(budget);continue;
                     }
+                    verify_hp_probe(state,verification_input,boundary.temperature_K,names,catalog,budget);
                     double absolute_h=0,atoms=0;
                     for(const auto& a:state.amounts){check(budget);absolute_h+=std::abs(a.moles*nasa_properties(lookup(catalog,a.name,budget),boundary.temperature_K).h_J_mol);}
                     for(double n:point.input.element_moles)atoms+=n;

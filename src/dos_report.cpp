@@ -1823,8 +1823,7 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
     if(job.ionized && !ion_bas && !inverse_bas) result.warnings.push_back("Ionized ideal-gas model uses a limited NASA9 ion catalog; missing ions and nonideal plasma effects are not included.");
     if(job.hp) result.warnings.push_back("Условия и стандартное состояние заданной энтальпии не проверены.");
     if(job.uv) result.warnings.push_back("Условия и стандартное состояние заданной внутренней энергии не проверены.");
-    if(job.ps) result.warnings.push_back("Условия и стандартное состояние заданной энтропии не проверены; совместимость ввода P,S с DOS-версией не подтверждена экспериментально.");
-    if(job.vs) result.warnings.push_back("Условия и стандартное состояние заданной энтропии не проверены; совместимость ввода V,S с DOS-версией не подтверждена экспериментально.");
+    if(job.ps || job.vs)result.warnings.push_back("Проверьте единицы и отсчёт заданной энтропии. Программа не проверяет их согласованность с термоданными.");
     const auto layout=dos_point_layout(job);
     const auto astra_inputs=!inverse_table && split_species.empty() ? std::vector<SegmentPointInput>{} :
         prepare_dos_segment_inputs(job,data,&external_budget);
@@ -1956,11 +1955,13 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
             } else if(job.vs && !has_mx) {
                 VSRequest request{v,s*1000,opts.t_min,opts.t_max,point_elements,point.candidates,job.ionized};
                 request.fixed_species=result.fixed_species;
+                request.allow_condensed=ordinary_dos_conditions(job);
                 request.budget=active_budget;
                 point.vs_result=solve_vs(request,data);
             } else if(job.ps && !has_mx) {
                 PSRequest request{p*1e6,s*1000,opts.t_min,opts.t_max,point_elements,point.candidates,job.ionized};
                 request.fixed_species=result.fixed_species;
+                request.allow_condensed=ordinary_dos_conditions(job);
                 request.budget=pure_ps_budget ? pure_ps_budget.get() : active_budget;
                 try { point.ps_result=solve_ps(request,data); }
                 catch(const CalculationCancelled&) { throw; }
@@ -2208,6 +2209,8 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
                 execute_dos_nozzle(point,job,opts,data,result,point_elements,free_elements,selection,automatic,has_tfr,has_throat,has_ratio,nozzle_conditions,active_budget,apply_exclusions);
             }
             external_budget.checkpoint();
+            if(point.vs_result && !has_mx && point.vs_result->tv_result.gas_only_condensed_volume_ignored)
+                point.warnings.push_back("В расчёте V,S учтена энтропия конденсата. Заданный объём относится к газу. Собственный объём конденсата неизвестен.");
             if (inverse_bas) {
                 // Record the fit at the solved temperature, not the initial
                 // bracket or an intermediate trial used by the root search.
@@ -2455,6 +2458,7 @@ std::vector<SegmentPointInput> prepare_dos_segment_inputs(const DosJob& job,cons
         const auto p=dos_prepare_point(job,layout,i);
         SegmentPointInput input;input.index=i;input.mode=job.uv?SegmentMode::uv:job.ps?SegmentMode::ps:job.vs?SegmentMode::vs:SegmentMode::hp;
         input.ionized=job.ionized;input.fixed_species=resolved.fixed_species;input.excluded_species=resolved.excluded_species;
+        input.allow_condensed_entropy=(job.ps || job.vs) && ordinary_dos_conditions(job);
         input.input_error=p.error;
         if(!job.hp && !job.uv && !job.ps && !job.vs) {
             if(!input.input_error.empty())input.input_error+="; ";

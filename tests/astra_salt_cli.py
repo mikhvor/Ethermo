@@ -75,7 +75,7 @@ def close(actual, expected):
     assert math.isclose(actual, expected, rel_tol=3e-8, abs_tol=1e-10), (actual, expected)
 
 
-def check_point(doc, point, t, elements, ionized, records):
+def check_point(doc, point, t, elements, ionized, records, *, result_key=None):
     assert point["status"] == "ok", point.get("error")
     inventory = point.get("composition", doc["input"])["element_moles"]
     assert {s for s, n in inventory.items() if n} == elements
@@ -91,12 +91,18 @@ def check_point(doc, point, t, elements, ionized, records):
             assert row["source"] == ("NASA9_pinned" if name == "e-" else "ASTRA.BAS")
     else:
         intervals = point["astra_intervals"]
-        assert len(intervals) == sum(RANGES[name] for name in expected)
+        # Inverse solves report just the rows used at the recovered temperature.
+        assert len(intervals) == (len(expected) if result_key else sum(RANGES[name] for name in expected))
         active = {row["species"]: row for row in intervals if row["active"]}
         assert sum(row["active"] for row in intervals) == len(expected)
     assert active.keys() == set(point["candidates"]) == expected
     state = point["result"]
-    assert state["temperature_K"] == t
+    if result_key:
+        state = state[result_key]
+        assert math.isclose(state["temperature_K"], t, abs_tol=0.0003), (state["temperature_K"], t)
+        t = state["temperature_K"]
+    else:
+        assert state["temperature_K"] == t
     amounts = {sp["name"]: sp["amount_mol"] for sp in state["species"]}
     assert amounts.keys() == expected
     for sp in state["species"]:
@@ -111,12 +117,15 @@ def check_point(doc, point, t, elements, ionized, records):
     # Reconstruct dimensionless chemical potentials from the first source
     # fit, using the original 1-atm convention for gas activities.
     mu = {}
+    entropy = 0.0
     for name in expected - {"e-"}:
         v = next(v for _, v in records[name] if v[0] <= t <= v[1])
         assert (active[name]["minimum_K"], active[name]["maximum_K"]) == v[:2], name
-        mu[name] = (v[9] / t - v[2] - v[3] * math.log(t / 10000)) * 4.184 / R
-        if not name.endswith("(c)"):
-            mu[name] += math.log(amounts[name] / gas * state["pressure_Pa"] / 101325)
+        log_activity = 0 if name.endswith("(c)") else math.log(amounts[name] / gas * state["pressure_Pa"] / 101325)
+        mu[name] = (v[9] / t - v[2] - v[3] * math.log(t / 10000)) * 4.184 / R + log_activity
+        entropy += amounts[name] * ((v[2] + v[3] * (1 + math.log(t / 10000))) * 4.184 - R * log_activity)
+    if not ionized:  # The electron uses a separate NASA polynomial.
+        close(state["properties"]["entropy_J_per_K"], entropy)
     if "NaCl(c)" in expected:
         residual = mu["NaCl"] - mu["NaCl(c)"]
         assert residual <= 1e-8 and (amounts["NaCl(c)"] == 0 or abs(residual) < 1e-8)
@@ -128,6 +137,40 @@ def check_point(doc, point, t, elements, ionized, records):
             metal, count = next(iter(ATOMS[ion].items()))
             assert abs(mu[ion] + mu["Cl-"] - count * mu[metal] - mu["Cl"]) < 1e-8, ion
     return amounts
+
+
+def check_condensed_entropy(exe, records):
+    elements = {"Na", "Cl", "Ar"}
+    for mode in ("Noion", "Ion"):
+        for coord, key in (("P=.3", "tp_result"), ("V=1", "tv_result")):
+            prefix = f"<{mode}>{coord},"
+            direct = invoke(exe, f"{prefix}T=1300,1600,{SALT};")
+            reference = []
+            assert len(direct["points"]) == 2
+            for point, t in zip(direct["points"], (1300, 1600)):
+                amounts = check_point(direct, point, t, elements, mode == "Ion", records)
+                assert amounts["NaCl(c)"] > 1 and amounts["Na(c)"] == 0
+                reference.append((t, point["result"]["properties"]["entropy_J_per_K"], amounts))
+
+            # First stay within one fit, then find roots on both sides of 1500 K.
+            for lo, hi, cases in ((1200, 1400, reference[:1]), (1000, 1800, reference)):
+                targets = ",".join(f"{s/1000:.17g}" for _, s, _ in cases)
+                inverse = invoke(exe, f"{prefix}S={targets},{SALT};", "--t-min", str(lo), "--t-max", str(hi))
+                assert inverse["thermodynamic_data"]["local_astra_catalog_source"] == "ASTRA.BAS"
+                assert len(inverse["points"]) == len(cases)
+                for point, (t, entropy, expected) in zip(inverse["points"], cases):
+                    amounts = check_point(inverse, point, t, elements, mode == "Ion", records, result_key=key)
+                    result = point["result"]
+                    state = result[key]
+                    close(result["target_entropy_J_per_K"], entropy)
+                    close(state["properties"]["entropy_J_per_K"], entropy)
+                    if key == "tp_result":
+                        close(state["pressure_Pa"], 300000)
+                    else:
+                        close(state["properties"]["ideal_gas_volume_m3"], 1)
+                    assert amounts["NaCl(c)"] > 1 and amounts["Na(c)"] == 0
+                    for name, n in expected.items():
+                        assert math.isclose(amounts[name], n, rel_tol=3e-6, abs_tol=1e-12), (name, amounts[name], n)
 
 
 def check_incomplete(doc):
@@ -169,6 +212,7 @@ def check_install(exe):
 
     data, records = fixture()
     bas.write_bytes(data)
+    check_condensed_entropy(exe, records)
     for mode in ("Noion", "Ion"):
         ionized = mode == "Ion"
         for coord in ("P=.1", "V=1"):

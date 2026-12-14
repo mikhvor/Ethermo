@@ -58,6 +58,18 @@ void run() {
     require(positive,"fixture did not produce positive condensed phase");
     analytic.entropy_J_per_K=condensed.properties.entropy_J_per_K;
     reject_with([&]{solve_ps(analytic,ideal);},"P,S does not support positive condensed phases");
+    analytic.allow_condensed=true;
+    const auto saturated=solve_ps(analytic,ideal);
+    require(saturated.tp_result.temperature_K==analytic.minimum_K,"P,S missed condensed endpoint");
+    require(!saturated.tp_result.gas_only_condensed_volume_ignored,"P,S volume model");
+    // A forged extensive entropy must still fail with a correct composition.
+    reject_with([&]{solve_ps_with_evaluator(analytic,ideal,[&](double t){
+        auto q=condensed_tp;q.temperature_K=t;
+        auto state=solve(q,ideal);
+        for(const auto& a:state.amounts)if(a.condensed)
+            state.properties.entropy_J_per_K-=a.moles*nasa_properties(solid,t).s_J_mol_K;
+        return state;
+    },200);},"P,S inner entropy verification failed");
 }
 }
 int main(){try{run();std::cout<<"P,S checks passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

@@ -2047,12 +2047,25 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         roots = [s for s in point["segments"] if s["status"] == "root"]
         assert any(abs(s["result"]["state"]["temperature_K"]-5000) < .05 for s in roots)
         assert all("entropy_residual_J_per_K" in s["result"] for s in roots)
-        recovered = parsed(job(f"<Noion>{prefix},S={segment_entropy:.17g},[Zr]=.1,[O]=2;", "--t-min", "2500", "--t-max", "6000"), 3)
+        # A condensed probe in an ordinary search now contributes to S.
+        # Fixing O2 at its 5000 K value retains the same target, but FIX
+        # still needs a gas-only subinterval and skipped-probe diagnostics.
+        full_job = f"<Noion>{prefix},S={segment_entropy:.17g},[Zr]=.1,[O]=2"
+        full = parsed(job(full_job+";", "--t-min", "2500", "--t-max", "6000"), 3)
+        assert full["status"] == "partial" and full["segment_analysis"]["unverified"] is True
+        full_roots = [s["result"] for s in full["segment_analysis"]["points"][0]["segments"]
+                      if s["status"] == "root" and abs(s["result"]["state"]["temperature_K"]-5000) < .05]
+        assert len(full_roots) == 1
+        assert any("pure condensed phases" in w for w in full_roots[0]["warnings"])
+        assert not any("Skipped" in w for w in full_roots[0]["warnings"])
+        fixed_o2 = next(x["amount_mol"] for x in entropy_tp["species"] if x["name"] == "O2")
+        fixed_job = full_job+f",FIX=O2-{fixed_o2:.17g};"
+        recovered = parsed(job(fixed_job, "--t-min", "2500", "--t-max", "6000"), 3)
         assert recovered["status"] == "partial" and recovered["segment_analysis"]["unverified"] is True
         recovered_roots = [s for p in recovered["segment_analysis"]["points"] for s in p["segments"] if s["status"] == "root"]
         matching = [s for s in recovered_roots if abs(s["result"]["state"]["temperature_K"]-5000) < .05]
         assert matching and any("Skipped" in w for s in matching for w in s["result"]["warnings"]), recovered
-        text_result = job(f"<Noion>{prefix},S={segment_entropy:.17g},[Zr]=.1,[O]=2;", "--t-min", "2500", "--t-max", "6000", "--dos-output")
+        text_result = job(fixed_job, "--t-min", "2500", "--t-max", "6000", "--dos-output")
         text_report = text_result.stdout.decode("utf-8")
         assert text_result.returncode == 3 and all(token in text_report for token in ("Skipped", "original bracket", "used bracket")), text_report
         bad = parsed(job(f"<Noion>{prefix},S=1000,[Zr]=.1,[O]=2;", "--t-min", "2500", "--t-max", "6000"), 3)

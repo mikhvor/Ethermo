@@ -288,29 +288,38 @@ int wmain(int argc,wchar_t** argv) {
   const auto segmented_vs=parse(diagnostic_utf8(read_control(win,2216)));
   require(segmented_vs.object.at("status").text=="partial" && segmented_vs.object.at("segment_analysis").object.at("roots").number>=1 && segmented_vs.object.at("segment_analysis").object.at("points").array[0].object.at("mode").text=="vs","GUI VS segment missing");
   set_control(win,2207,L"2500");set_control(win,2208,L"6000");
-  const auto check_recovered=[&](const wchar_t* input,const char* mode) {
+  const auto check_recovered=[&](const wchar_t* input,const char* mode,bool fixed=false) {
     set_control(win,2210,input);calculate_state_and_wait(win);
     const auto doc=parse(diagnostic_utf8(read_control(win,2216)));
     const auto& analysis=doc.object.at("segment_analysis").object;
     require(doc.object.at("status").text=="partial" && analysis.at("unverified").type=='t',"GUI recovery did not retain partial status");
-    bool found=false,skipped=false;
+    bool found=false,skipped=false,condensed_probe=false;
     for(const auto& point:analysis.at("points").array) {
       require(point.object.at("mode").text==mode,"GUI recovery mode mismatch");
       for(const auto& segment:point.object.at("segments").array)if(segment.object.at("status").text=="root") {
         const auto& result=segment.object.at("result").object;
         if(std::abs(result.at("state").object.at("temperature_K").number-5000)<.05) {
-          found=true;for(const auto& w:result.at("warnings").array)skipped|=w.text.find("Skipped")!=std::string::npos;
+          found=true;
+          for(const auto& w:result.at("warnings").array) {
+            skipped|=w.text.find("Skipped")!=std::string::npos;
+            condensed_probe|=w.text.find("pure condensed phases")!=std::string::npos;
+          }
         }
       }
     }
-    require(found && skipped,"GUI recovered root or skipped-probe warning missing");
+    require(found && skipped==fixed && condensed_probe!=fixed,"GUI entropy root or phase probe diagnostics incorrect");
     SendMessageW(GetDlgItem(win,2215),BM_CLICK,0,0);
     const auto text=read_control(win,2216);
-    require(text.find(L"Skipped")!=std::wstring::npos && text.find(L"original bracket")!=std::wstring::npos && text.find(L"used bracket")!=std::wstring::npos,"GUI text hides skipped probes or bracket details");
+    if(fixed)require(text.find(L"Skipped")!=std::wstring::npos && text.find(L"original bracket")!=std::wstring::npos && text.find(L"used bracket")!=std::wstring::npos,"GUI text hides skipped probes or bracket details");
+    else require(text.find(L"pure condensed phases")!=std::wstring::npos,"GUI text hides condensed entropy probes");
     SendMessageW(GetDlgItem(win,2215),BM_CLICK,0,0);
   };
   check_recovered(L"<Noion>P=.1,S=10.939052629320981,[Zr]=.1,[O]=2;","ps");
   check_recovered(L"<Noion>V=19.514290130576207,S=10.939052629320981,[Zr]=.1,[O]=2;","vs");
+  // Hold oxygen at its 5000 K equilibrium amount. FIX still requires
+  // the solver to skip probes containing active condensed species.
+  check_recovered(L"<Noion>P=.1,S=10.939052629320981,[Zr]=.1,[O]=2,FIX=O2-0.82970002010865296;","ps",true);
+  check_recovered(L"<Noion>V=19.514290130576207,S=10.939052629320981,[Zr]=.1,[O]=2,FIX=O2-0.82970002010865296;","vs",true);
   set_control(win,2207,L"1000");set_control(win,2208,L"4000");
   set_control(win,2209,L"H2O");
   set_control(win,2210,L"<Noion<List>P=.1,T=180,200,220,[H]=2,[O]=1;");

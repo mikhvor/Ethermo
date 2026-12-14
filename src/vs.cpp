@@ -1,4 +1,5 @@
 #include "vs.hpp"
+#include "entropy_balance.hpp"
 #include "fixed_charge_check.hpp"
 #include <algorithm>
 #include <cmath>
@@ -53,6 +54,7 @@ VSResult solve_vs_with_evaluator(const VSRequest& r,const std::vector<Species>& 
     for(const auto& n:r.candidates) {check(r.budget);if(!names.insert(n).second)throw std::runtime_error("Duplicate V,S candidate: "+n);ranges(find_species(data,n),r.minimum_K,r.maximum_K);}
     std::set<std::string> fixed;
     for(const auto& f:r.fixed_species) {check(r.budget);if(!fixed.insert(f.first).second)throw std::runtime_error("Duplicate V,S fixed species: "+f.first);if(!names.count(f.first))ranges(find_species(data,f.first),r.minimum_K,r.maximum_K);}
+    bool condensed_probe=false;
     auto probe=[&](double t) {
         check(r.budget);
         auto value=[&]() -> Result {
@@ -67,7 +69,8 @@ VSResult solve_vs_with_evaluator(const VSRequest& r,const std::vector<Species>& 
             check(r.budget);const auto& s=find_species(data,a.name);
             if(!seen.insert(a.name).second||(!names.count(a.name)&&!fixed.count(a.name))||s.condensed!=a.condensed||s.charge!=a.charge||!std::isfinite(a.moles)||a.moles<0)
                 throw std::runtime_error("Invalid V,S inner species state");
-            if(a.condensed && a.moles>0)throw std::runtime_error("V,S does not support positive condensed phases or phase coexistence");
+            if(a.condensed && a.moles>0 && (!r.allow_condensed || !fixed.empty()))
+                throw std::runtime_error("V,S does not support positive condensed phases or phase coexistence");
             if(!a.condensed)gas+=a.moles;for(size_t i=0;i<element_count;++i)atoms[i]+=a.moles*s.atoms[i];
             double charge=a.moles*a.charge;if(charge>0)pos+=charge;else neg-=charge;
             if(a.name=="e-"&&a.charge==-1&&a.moles>0)electron=true;
@@ -84,12 +87,12 @@ VSResult solve_vs_with_evaluator(const VSRequest& r,const std::vector<Species>& 
         } else if(pos!=0||neg!=0)throw std::runtime_error("V,S unexpected charge");
         const double volume=std::exp(std::log(gas)+std::log(gas_constant)+std::log(t)-std::log(value.pressure_Pa));
         if(!std::isfinite(volume)||volume<=0||std::abs(volume-r.volume_m3)>1e-9*r.volume_m3||!std::isfinite(value.properties.ideal_gas_volume_m3)||std::abs(value.properties.ideal_gas_volume_m3-r.volume_m3)>1e-9*r.volume_m3)throw std::runtime_error("V,S ideal gas volume verification failed");
-        double entropy=0,absolute=0;
-        for(const auto& a:value.amounts)if(!a.condensed && a.moles>0) {
-            check(r.budget);const auto props=nasa_properties(find_species(data,a.name),t);
-            const double part=a.moles*(props.s_J_mol_K-gas_constant*(std::log(a.moles)-std::log(gas)+std::log(value.pressure_Pa)-std::log(standard_pressure)));
-            if(!std::isfinite(part))throw std::runtime_error("Non-finite V,S entropy contribution");entropy+=part;absolute+=std::abs(part);
-        }
+        const auto balance=detail::entropy_balance(value,gas,[&](const std::string& n)->const Species& {
+            check(r.budget);return find_species(data,n);
+        });
+        const double entropy=balance.total,absolute=balance.absolute;
+        condensed_probe|=balance.condensed;
+        value.gas_only_condensed_volume_ignored=balance.condensed;
         double atom_sum=0;for(double a:r.element_moles)atom_sum+=a;
         const double scale=std::max({std::abs(r.entropy_J_per_K),absolute,gas_constant*atom_sum});
         if(!std::isfinite(entropy)||!std::isfinite(scale)||scale<=0||!std::isfinite(value.properties.entropy_J_per_K)||std::abs(entropy-value.properties.entropy_J_per_K)>1e-9*scale)
@@ -109,7 +112,10 @@ VSResult solve_vs_with_evaluator(const VSRequest& r,const std::vector<Species>& 
                 throw std::runtime_error("Ambiguous V,S temperature: locally flat entropy");
         }
         VSResult out;out.tv_result=std::move(p.result);out.target_entropy_J_per_K=r.entropy_J_per_K;out.entropy_residual_J_per_K=out.tv_result.properties.entropy_J_per_K-r.entropy_J_per_K;out.entropy_scale_J_per_K=p.scale;out.temperature_bracket_K={lo,hi};out.iterations=iterations;
-        out.warnings.push_back("V,S rejects positive condensed phases at evaluated temperatures only; behavior between probes, entropy reference compatibility, missing catalog species and global uniqueness are unverified.");return out;
+        if(condensed_probe)
+            out.warnings.push_back("V,S: pure condensed phases contributed to entropy during the search. Volume includes only ideal gas.");
+        out.warnings.push_back("V,S: behavior between probes, entropy reference compatibility, missing catalog species and global uniqueness are unverified.");
+        return out;
     };
     bool am=std::abs(fa)<=tolerance*a.scale,bm=std::abs(fb)<=tolerance*b.scale;
     if(am&&bm)throw std::runtime_error("Ambiguous V,S bracket");
