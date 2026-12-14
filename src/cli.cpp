@@ -37,7 +37,7 @@ static int run_dos(const std::vector<std::string>& args) {
     if(tmin!=tmax||options.t_min<=0||options.t_max<=options.t_min) throw std::runtime_error("--t-min and --t-max must be a valid pair");
     if(seen.count("--candidates")) {options.candidates.clear(); std::istringstream ss(names); std::string s; while(std::getline(ss,s,',')){if(s.empty())throw std::runtime_error("Empty candidate");options.candidates.push_back(s);} if(names.empty()||names.back()==',')throw std::runtime_error("Empty candidate");}
     std::ifstream input(ethermo::dos_io_path(std::filesystem::u8path(path)),std::ios::binary); if(!input) throw std::runtime_error("Cannot open DOS input file");
-    std::string bytes; char c; while(input.get(c)){if(bytes.size()>=1024*1024)throw std::runtime_error("DOS input exceeds 1 MiB");bytes.push_back(c);} if(input.bad())throw std::runtime_error("DOS input read failed");
+    const auto bytes=ethermo::read_dos_document_bytes(input);
     ethermo::DosDecodedText decoded;
     if(report_job) {
         auto inputs=ethermo::decode_dos_documents(bytes,encoding,true);

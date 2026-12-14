@@ -751,10 +751,7 @@ void open_dos_file(HWND window, const wchar_t* path, DosOpenSource source) {
         return;
     }
     try {std::ifstream input(ethermo::dos_io_path(path),std::ios::binary);if(!input)throw std::runtime_error("Не удалось открыть файл");
-        std::string bytes; char buf[4096]; while(input.read(buf,sizeof buf)||input.gcount()) {
-            if(bytes.size()+static_cast<size_t>(input.gcount())>1024*1024)throw std::runtime_error("Файл превышает 1 MiB");
-            bytes.append(buf,static_cast<size_t>(input.gcount()));
-        } if(input.bad())throw std::runtime_error("Ошибка чтения файла");
+        const auto bytes=ethermo::read_dos_document_bytes(input);
         const auto selection = SendDlgItemMessageW(window, state_encoding_id, CB_GETCURSEL, 0, 0);
         if (selection < 0 || static_cast<size_t>(selection) >= std::size(dos_file_encodings))
             throw std::runtime_error("Выберите кодировку файла");

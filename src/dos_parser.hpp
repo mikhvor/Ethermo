@@ -109,6 +109,8 @@ bool ordinary_dos_temperature_state(const DosJob&);
 bool supports_astra_thermo_state(const DosJob&);
 bool dos_species_compatible(const ElementVector& species_atoms, const ElementVector& input_elements);
 bool supports_dos_composition_grid(const DosJob&);
+// Number of points allowed across all N compositions and both state axes.
+std::size_t dos_composition_point_limit(const DosJob&);
 std::vector<std::string> dos_default_candidates();
 struct DosOptions {
     std::vector<std::string> candidates{}; // Empty selects candidates automatically.

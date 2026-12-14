@@ -468,8 +468,12 @@ std::string cp866_to_utf8(std::string_view bytes) {
     return result;
 }
 
+constexpr std::size_t dos_source_limit=1024*1024;
+constexpr std::size_t dos_report_limit=16*dos_source_limit;
+
 DosDecodedText decode_dos_bytes(const std::string& bytes, const std::string& encoding, bool report = false) {
-    if (bytes.size() > 1024 * 1024) throw std::runtime_error("DOS input exceeds 1 MiB");
+    if (bytes.size() > dos_report_limit) throw std::runtime_error("ASTRA report exceeds 16 MiB");
+    if (!report && bytes.size() > dos_source_limit) throw std::runtime_error("DOS input exceeds 1 MiB");
     if (encoding != "auto" && encoding != "utf8" && encoding != "cp866")
         throw std::runtime_error("DOS encoding must be auto, utf8 or cp866");
     std::string_view payload(bytes);
@@ -514,6 +518,18 @@ std::filesystem::path dos_io_path(const std::filesystem::path& path) {
     return path;
 }
 
+std::string read_dos_document_bytes(std::istream& input) {
+    std::string bytes;
+    char buffer[8192];
+    while(input.read(buffer,sizeof buffer) || input.gcount()) {
+        const auto count=static_cast<std::size_t>(input.gcount());
+        if(count>dos_report_limit-bytes.size())throw std::runtime_error("ASTRA report exceeds 16 MiB");
+        bytes.append(buffer,count);
+    }
+    if(input.bad() || !input.eof())throw std::runtime_error("DOS input read failed");
+    return bytes;
+}
+
 DosDecodedText decode_dos_file(const std::string& bytes, const std::string& encoding) {
     auto decoded = decode_dos_bytes(bytes,encoding);
     if (decoded.text.empty()) throw std::runtime_error("DOS input is empty");
@@ -522,7 +538,7 @@ DosDecodedText decode_dos_file(const std::string& bytes, const std::string& enco
 
 std::vector<DosDecodedText> decode_dos_documents(const std::string& bytes,
                                                const std::string& encoding, bool require_report) {
-    if (bytes.size() > 1024 * 1024) throw std::runtime_error("DOS input exceeds 1 MiB");
+    if (bytes.size() > dos_report_limit) throw std::runtime_error("ASTRA report exceeds 16 MiB");
     const auto eof = bytes.find('\x1a');
     constexpr std::string_view title = "Исходные данные";
     if (!require_report && eof != bytes.npos && eof + 1 < bytes.size()) {
@@ -534,6 +550,7 @@ std::vector<DosDecodedText> decode_dos_documents(const std::string& bytes,
         if (begin == content.npos) throw std::runtime_error("DOS input is empty");
         const auto header = trim_report_line(content.substr(begin,content.find('\n',begin)-begin));
         if (!report_top_border(header,title)) {
+            if (bytes.size() > dos_source_limit) throw std::runtime_error("DOS input exceeds 1 MiB");
             if (content.find('\0') != content.npos) throw std::runtime_error("DOS input contains a NUL byte");
             if (dos_record_terminator(prefix.text) || !supports_dos_job_tail(parse_dos(prefix.text)))
                 throw std::runtime_error("Data after DOS Ctrl+Z requires a complete ordinary job");
@@ -552,12 +569,14 @@ std::vector<DosDecodedText> decode_dos_documents(const std::string& bytes,
     const auto start = text.find_first_not_of(" \t\r\n");
     if (start == text.npos) {
         if (require_report) throw std::runtime_error("ASTRA report is empty");
+        if (bytes.size() > dos_source_limit) throw std::runtime_error("DOS input exceeds 1 MiB");
         if (text.empty()) throw std::runtime_error("DOS input is empty");
         return {std::move(decoded)};
     }
     const auto end = text.find('\n',start);
     const auto heading = trim_report_line(text.substr(start,end-start));
     if (!require_report && heading != title && !report_top_border(heading,title)) {
+        if (bytes.size() > dos_source_limit) throw std::runtime_error("DOS input exceeds 1 MiB");
         if (text.find('\x1a') != text.npos) throw std::runtime_error("Unexpected DOS Ctrl+Z in input");
         if (text.find('\0') != text.npos) throw std::runtime_error("DOS input contains a NUL byte");
         return {std::move(decoded)};
@@ -764,7 +783,8 @@ DosPointLayout dos_point_layout(const DosJob& job) {
         throw std::runtime_error("Invalid combined DOS composition and thermodynamic series");
     layout.thermal_count=layout.two_axes?layout.values.size()*job.values2.size():layout.values.size();
     const auto compositions=layout.fuel_thermal?job.fuel_points.size():(layout.composition_varies?job.composition_points.size():std::size_t{1});
-    if(layout.thermal_count>256 || compositions>256/layout.thermal_count)throw std::runtime_error("Too many DOS composition and thermodynamic points");
+    const auto point_limit=layout.composition_varies ? dos_composition_point_limit(job) : 256;
+    if(layout.thermal_count>256 || compositions>point_limit/layout.thermal_count)throw std::runtime_error("Too many DOS composition and thermodynamic points");
     layout.count=compositions*layout.thermal_count;
     return layout;
 }
@@ -994,7 +1014,7 @@ void validate_astra_axes(const DosJob& job) {
         throw std::runtime_error("Inbibl/Incomp: too many " + coordinates + " points");
     if (job.composition_points.empty()) return;
     const auto thermal_count = (std::max)(std::size_t{1},job.values.size()) * (std::max)(std::size_t{1},job.values2.size());
-    if (job.composition_points.size() > 20 || job.composition_points.size() > 256 / thermal_count)
+    if (job.composition_points.size() > 20 || job.composition_points.size() > dos_composition_point_limit(job) / thermal_count)
         throw std::runtime_error("Inbibl/Incomp: too many composition and " + coordinates + " points");
     if (job.values.size() == 1 || job.values2.size() == 1)
         throw std::runtime_error("Inbibl/Incomp: expected varying " + coordinates + " axes with a composition series");
@@ -1961,6 +1981,7 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
     if(job.uv) result.warnings.push_back("Условия и стандартное состояние заданной внутренней энергии не проверены.");
     if(job.ps || job.vs)result.warnings.push_back("Проверьте единицы и отсчёт заданной энтропии. Программа не проверяет их согласованность с термоданными.");
     const auto layout=dos_point_layout(job);
+    result.points.reserve(layout.count);
     const auto astra_inputs=!inverse_table && split_species.empty() ? std::vector<SegmentPointInput>{} :
         prepare_dos_segment_inputs(job,data,&external_budget);
     bool series_nozzle_interrupted=false;

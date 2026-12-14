@@ -28,6 +28,7 @@ examples/ca-mg-chlorides.inp
 examples/cobalt-carbon-dioxide.inp
 examples/steam-carbon-dioxide.inp
 examples/he-ar-energy.inp
+examples/he-ar-compositions.inp
 examples/he-ar-enthalpy.inp
 examples/he-ar-pressure-entropy.inp
 examples/he-ar-volume-entropy.inp

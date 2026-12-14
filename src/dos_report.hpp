@@ -16,6 +16,7 @@
 #include "empirical_mx.hpp"
 #include "empirical_mx_inverse.hpp"
 #include <filesystem>
+#include <iosfwd>
 #include <optional>
 #include <map>
 namespace ethermo {
@@ -139,6 +140,9 @@ struct DosDecodedText {
 inline constexpr char dos_eof_tail_warning[] = "После DOS-маркера конца файла Ctrl+Z остались данные. Для расчёта прочитано задание до этого маркера.";
 // Path for filesystem access, including the Win32 extended namespace when required.
 std::filesystem::path dos_io_path(const std::filesystem::path& path);
+// Both frontends accept large result tables, but the extracted job must
+// still meet the ordinary DOS source size limit.
+std::string read_dos_document_bytes(std::istream& input);
 // Returns one ordinary input or the individually extracted report inputs.
 // Report indices are one-based. A damaged block retains its error for selection.
 std::vector<DosDecodedText> decode_dos_documents(const std::string& bytes,

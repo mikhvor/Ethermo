@@ -581,6 +581,43 @@ static void verify_axes(const std::vector<Species>& data) {
 
 static void verify_he_ar_composition_grid(const std::vector<Species>& data) {
     const std::string mixture = ",(N0%He),(N1%Ar),N0=20,50,N1=80,50;";
+    const std::string prefix="<Noion>P=.1,T=2000,(N0%He),(N1%Ar),";
+    const auto repeated=parse_dos(prefix+"N0=20,20,N1=80,n0=40,N1=80,60;");
+    const auto reference=parse_dos(prefix+"N0=20,20,40,N1=80,80,60;");
+    check(repeated.composition_points.size()==3,"duplicate N row lost");
+    for(size_t i=0;i<3;++i) {
+        const auto& row=repeated.composition_points[i];
+        check(row.variables==reference.composition_points[i].variables &&
+              row.elements==reference.composition_points[i].elements,"interleaved N assignments lost row order");
+    }
+    rejected(prefix+"N0=20,N1=80,N0=40;","different accumulated N column lengths");
+    rejected(prefix+"N0=20,N1=80,N0=-1,N1=50;","negative N continuation");
+    const std::string column="N0=1,2,3,4,5,6,7,8,9,10,N0=11,12,13,14,15,16,17,18,19,20";
+    const std::string tail=",(N0%He),(80%Ar),"+column;
+    for(const std::string pair:{"PT","VT","PI","VU","PS","VS"}) {
+        const std::string axes=std::string("<Noion>")+pair[0]+"=.1,.2,.3,.4,.5,.6,.7,.8,.9,1,"+
+            pair[1]+"=1000,1200,1400,1600,1800,2000,2200,2400,2600,2800";
+        const auto grid=parse_dos(axes+tail+";");
+        check(grid.composition_points.size()==20 && grid.values.size()==10 && grid.values2.size()==10,
+              "incomplete 20 by 10 by 10 DOS grid");
+        rejected(axes+tail+",N0=21;","N continuation exceeded 20 values");
+        rejected(axes+",3000"+tail+";","large grid exceeded ten values on an axis");
+        if(pair=="PT") {
+            const auto result=execute_dos(grid,{},data);
+            check(result.points.size()==2000 && result.status=="complete","2000-point grid did not execute");
+            for(size_t i=0;i<result.points.size();++i) {
+                const auto& point=result.points[i];
+                check(point.output && point.output->snapshot && point.composition_index==i/100,
+                      "large grid composition order");
+                const auto& snapshot=std::get<SingleSnapshot>(point.output->snapshot->result);
+                check(snapshot.tp_result && snapshot.request.tp.element_moles==grid.composition_points[i/100].elements,
+                      "large grid inventory order");
+                const auto& tp=*snapshot.tp_result;
+                near(tp.pressure_Pa,grid.values[(i/10)%10]*1e6,1.e-6,"large grid pressure");
+                near(tp.temperature_K,grid.values2[i%10],1.e-6,"large grid temperature");
+            }
+        }
+    }
     const auto rejects_job = [&](const DosJob& job, const std::string& reason) {
         try { (void)execute_dos(job, {}, data); }
         catch (const std::runtime_error&) { return; }
@@ -2956,6 +2993,21 @@ int main() {
         check(decode_dos(bom+water_job_text+"\x1a","utf8")==water_job_text,"UTF-8 file markers or CRLF");
         check(decode_dos(bom+"\x1a","utf8").empty(),"empty file with text markers");
         const std::string padded(1024*1024-bom.size()-1,' ');
+        {
+            const std::string heading="Исходные данные\r\n";
+            std::istringstream large(heading+water_job_text+padded);
+            const auto bytes=read_dos_document_bytes(large);
+            const auto automatic=decode_dos_document(bytes);
+            const auto explicit_report=decode_dos_report_file(bytes);
+            check(bytes.size()>1024*1024 && automatic.from_report &&
+                  automatic.text==explicit_report.text && parse_dos(automatic.text).temperature_K==1000,
+                  "large report did not preserve the source job");
+            bool too_large=false;
+            try { std::istringstream oversized_report(std::string(16*1024*1024+1,' '));
+                  (void)read_dos_document_bytes(oversized_report); }
+            catch(const std::runtime_error&){too_large=true;}
+            check(too_large,"oversized report accepted");
+        }
         check(decode_dos(bom+padded+"\x1a","utf8")==padded,"1 MiB DOS file rejected");
         bool oversized=false;
         try { (void)decode_dos(bom+padded+" \x1a","utf8"); }

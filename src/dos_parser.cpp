@@ -562,6 +562,17 @@ bool supports_dos_composition_grid(const DosJob& job) {
     return valid_axis(job.axis,job.values) && valid_axis(job.axis2,job.values2);
 }
 
+std::size_t dos_composition_point_limit(const DosJob& job) {
+    // ASTRA accepts up to 20 compositions and 10 values of each of two
+    // independent parameters. Keep the existing allowance for longer axes
+    // outside that layout. Results echo the formulas for every point.
+    if(job.values.size()>10 || job.values2.size()>10 || job.components.size()>20 ||
+       !supports_dos_composition_grid(job))return 256;
+    std::size_t formula_bytes=0;
+    for(const auto& part:job.components)formula_bytes+=part.formula.size();
+    return formula_bytes<=12*76 ? 20*10*10 : 256;
+}
+
 namespace {
 DosJob Parser::parse(bool table_header) {
     if(s.size()>1024*1024) fail("input exceeds 1 MiB");
@@ -611,7 +622,7 @@ DosJob Parser::parse(bool table_header) {
     std::optional<double> shock_pressure,shock_velocity; std::vector<std::optional<double>> nozzle_conditions;
     std::array<std::optional<std::vector<double>>,10> variables{};
     bool elements_used=false, components_used=false, repeated_second_axis=false;
-    bool repeated_component=false, zero_literal_portion=false;
+    bool repeated_component=false, zero_literal_portion=false, repeated_composition=false;
     while(true) {
         if(take('[')) {
             elements_used=true;
@@ -678,11 +689,21 @@ DosJob Parser::parse(bool table_header) {
             }
             if(key.size()==2 && key[0]=='N' && digit(key[1])) {
                 const auto index=static_cast<unsigned>(key[1]-'0');
-                if(variables[index])fail("duplicate composition variable "+key);
-                std::vector<double> values{number()};
-                while(true) {ws();if(pos>=s.size()||s[pos]!=',')break;size_t save=pos++;ws();char c=peek();if(!(digit(c)||c=='+'||c=='-'||c=='.')){pos=save;break;}values.push_back(number());if(values.size()>20)fail("composition variable supports at most 20 values");}
-                for(double value:values)if(value<0)fail("negative composition variable");
-                variables[index]=std::move(values);
+                // Repeated assignments extend the same column, including
+                // duplicate percentages. N columns are paired by row index.
+                if(variables[index])repeated_composition=true;
+                else variables[index].emplace();
+                auto& values=*variables[index];
+                for(;;) {
+                    if(values.size()>=20)fail("composition variable supports at most 20 values");
+                    const double value=number();
+                    if(value<0)fail("negative composition variable");
+                    values.push_back(value);
+                    if(peek()!=',')break;
+                    const auto comma=pos++;
+                    const char c=peek();
+                    if(!digit(c) && c!='+' && c!='-' && c!='.') {pos=comma;break;}
+                }
                 if(take(';'))break; expect(',');continue;
             }
             if(abbreviation_of(key,"VARIANT")||abbreviation_of(key,"DATA")||key=="DATE") {
@@ -872,6 +893,7 @@ DosJob Parser::parse(bool table_header) {
         j.mixed_element_moles=raw;
     }
     if(repeated_second_axis && !ordinary)fail("duplicate state variable");
+    if(repeated_composition && !ordinary)fail("repeated composition variables require an ordinary state");
     if(repeated_component && !ordinary)fail("duplicate formula");
     if(zero_literal_portion && !(pt && ordinary && !j.ionized)) {
         if(!ordinary)fail("mass percentage must be positive");
@@ -982,7 +1004,6 @@ DosJob Parser::parse(bool table_header) {
     if(fuel_input && thermodynamic_count>1 && (two_axes || !(pt||pi) || (pi && state[first_series?0:1].first!="P")))
         fail("ALPHA supports one P/T axis or a P axis with P,I");
     if(fuel_input && alphas.size()>256/thermodynamic_count)fail("too many ALPHA and thermodynamic points");
-    if(composition_series && composition_count>256/thermodynamic_count)fail("too many composition and thermodynamic points");
     // A one-point Step is a fixed state for N and ALPHA, not another axis.
     const bool retain_thermodynamic_axis=!(thermodynamic_count==1 && (composition_series || fuel_input || component_energy));
     if(two_axes) {
@@ -1014,6 +1035,8 @@ DosJob Parser::parse(bool table_header) {
     validate_series(j.axis,j.values);validate_series(j.axis2,j.values2);
     if(composition_count>1 && two_axes && !supports_dos_composition_grid(j))
         fail("two-axis composition grids require an ordinary state with independent axes");
+    if(composition_series && composition_count>dos_composition_point_limit(j)/thermodynamic_count)
+        fail("too many composition and thermodynamic points");
     if(fuel_input) {
         if(thermodynamic_count>1) {j.fuel_thermal_axis=j.axis;j.fuel_thermal_values=j.values;}
         const auto ci=*element_index("C"),hi=*element_index("H"),ni=*element_index("N"),ari=*element_index("Ar");

@@ -37,6 +37,23 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     def frame(rows, output=""):
         return "\r\n".join([border, *("    "+row.ljust(75) for row in rows), bottom, output])
 
+    # A full ASTRA results table may be larger than its source input limit.
+    # Check automatic and explicit report detection with the same source.
+    large_rows = ["<Noion>P=.1,.2,.3,.4,.5,.6,.7,.8,.9,1,",
+                  "T=1000,1200,1400,1600,1800,2000,2200,2400,2600,2800,",
+                  "(N0%He),(80%Ar),N0=1,2,3,4,5,6,7,8,9,10,",
+                  "N0=11,12,13,14,15,16,17,18,19,20;"]
+    path.write_bytes(frame(large_rows,"   P=0.1     T=1000\r\n"*56000).encode("cp866"))
+    assert path.stat().st_size>1024*1024
+    for mode in ((), ("--dos-report-input",)):
+        large=parsed(invoke(path,*mode),0)
+        assert len(large["points"])==2000
+        for i,p in enumerate(large["points"]):
+            assert p["status"]=="ok" and p["composition"]["variables"]["N0"]==1+i//100
+            assert p["result"]["temperature_K"]==1000+200*(i%10)
+            assert abs(p["result"]["pressure_Pa"]-100000*(1+(i//10)%10))<1e-5
+        del large
+
     variant = "<Noion>VAR=Гелий,P=.1,T="
     clipped = variant.ljust(72)+"300"
     frame_path = Path(temp)/"frame.res"
@@ -2499,9 +2516,12 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert all(p["status"] == "ok" for p in zero["points"])
     same = parsed(job("<Noion>P=.1,T=2000,(N1%N2),(N1%O2),N1=25,50;", "--candidates", "N2,O2"),0)
     assert [p["composition"]["percentage_sum"] for p in same["points"]] == [50,100]
+    split_n=parsed(job("<Noion>P=.1,T=2000,(N1%N2),N1=1,2,N1=3,4;"),0)
+    assert [p["composition"]["variables"]["N1"] for p in split_n["points"]]==[1,2,3,4]
+    assert split_n["points"]==parsed(job("<Noion>P=.1,T=2000,(N1%N2),N1=1,2,3,4;"),0)["points"]
     invalid_compositions = [
         "<Noion>P=.1,T=2000,(N1%N2);",
-        "<Noion>P=.1,T=2000,(N1%N2),N1=1,2,N1=3,4;",
+        "<Noion>P=.1,T=2000,(N1%N2),N1=1,2,N1=3,-4;",
         "<Noion>P=.1,T=2000,(N1%N2),N1=1,2,N2=3,4;",
         "<Noion>P=.1,T=2000,(N1%N2),(N2%O2),N1=1,2,N2=3;",
         "<Noion>P=.1,T=2000,(N10%N2),N1=1;",
