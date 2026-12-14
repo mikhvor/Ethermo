@@ -72,7 +72,12 @@ std::string segment_report_json(const SegmentExecution& e,std::size_t max_bytes)
   const bool entropy=p.input.mode==SegmentMode::ps||p.input.mode==SegmentMode::vs;
   w.add("{\"index\":");w.integer(p.input.index);w.add(",\"mode\":");w.string(p.input.mode==SegmentMode::hp?"hp":p.input.mode==SegmentMode::uv?"uv":p.input.mode==SegmentMode::ps?"ps":"vs");w.add(",\"coordinates\":[");
   for(std::size_t c=0;c<p.input.coordinates.size();++c){if(c)w.add(",");w.add("{\"name\":");w.string(p.input.coordinates[c].first);w.add(",\"value\":");w.number(p.input.coordinates[c].second);w.add("}");}
-  w.add("],\"error\":");w.string(p.error);w.add(",\"boundaries\":[");
+  w.add("],\"error\":");w.string(p.error);
+  if(p.input.temperature_range_K && !p.boundaries.empty()) {
+   w.add(",\"requested_temperature_K\":[");w.number(p.boundaries.front().temperature_K);
+   w.add(",");w.number(p.boundaries.back().temperature_K);w.add("]");
+  }
+  w.add(",\"boundaries\":[");
   for(std::size_t b=0;b<p.boundaries.size();++b){if(b)w.add(",");const auto& a=execution.boundaries[b];const bool root=a.status==SegmentAttemptStatus::root;if(a.status!=SegmentAttemptStatus::root && a.status!=SegmentAttemptStatus::failed && a.status!=SegmentAttemptStatus::unverified)throw std::invalid_argument("Invalid boundary status");if(root){++roots;if(!a.state || a.state->temperature_K!=p.boundaries[b].temperature_K || !((entropy?a.entropy_scale_J_per_K:a.energy_scale_J)>0))throw std::invalid_argument("Invalid boundary root");}else if(a.state)throw std::invalid_argument("Non-root boundary has result");w.add("{\"temperature_K\":");w.number(p.boundaries[b].temperature_K);w.add(",\"coverage\":");coverage(w,p,p.boundaries[b].coverage);w.add(",\"status\":");w.string(root?"root":a.status==SegmentAttemptStatus::failed?"failed":"unverified");w.add(",\"reason\":");w.string(a.reason);w.add(",\"result\":");if(root){w.add("{\"state\":");result(w,*a.state);if(entropy){w.add(",\"entropy_residual_J_per_K\":");w.number(a.entropy_residual_J_per_K);w.add(",\"entropy_scale_J_per_K\":");w.number(a.entropy_scale_J_per_K);}else{w.add(",\"energy_residual_J\":");w.number(a.residual_J);w.add(",\"energy_scale_J\":");w.number(a.energy_scale_J);}w.add("}");}else w.add("null");w.add("}");}
   w.add("],\"segments\":[");
   for(std::size_t j=0;j<p.segments.size();++j){if(j)w.add(",");const auto& s=p.segments[j];const auto& a=execution.segments[j];

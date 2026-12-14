@@ -3,6 +3,7 @@
 #include "thermo.hpp"
 #include <array>
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -33,6 +34,9 @@ struct SegmentPointInput {
     // User-supplied gas fits can push a background ion below the numeric
     // range at the cold endpoint of an otherwise usable Incomp interval.
     bool ionized_overlay{};
+    // A catalog search can use a narrower temperature range per mixture.
+    // Both endpoints must lie in the range of the enclosing search.
+    std::optional<std::array<double,2>> temperature_range_K;
 };
 struct SegmentPlannerLimits {
     std::size_t max_points{256};

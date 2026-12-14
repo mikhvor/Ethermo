@@ -2619,34 +2619,44 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
         try {
             const auto prepared=prepare_dos_segment_inputs(job,data,&external_budget);
             std::vector<SegmentPointInput> inputs;
-            double lo=inverse_bas ? 0 : std::numeric_limits<double>::infinity();
-            double hi=inverse_bas ? std::numeric_limits<double>::infinity() : 0;
+            // The outer range is only an envelope. A narrow fit in one
+            // composition must not remove a solution in another.
+            double lo=std::numeric_limits<double>::infinity(),hi=0;
             for(const auto i:uv_auto_indices) {
                 special_budget->checkpoint();
                 const auto& input=prepared.at(i);
                 if(!input.input_error.empty())continue;
-                inputs.push_back(input);
                 const auto free=dos_remaining_elements(input.element_moles,input.fixed_species,data);
-                for(const auto& species:selection) {
-                    special_budget->checkpoint();
-                    if(species.synthetic || (!inverse_bas && species.condensed) || (!input.ionized && species.charge!=0) ||
-                       std::find(input.excluded_species.begin(),input.excluded_species.end(),species.name)!=input.excluded_species.end())continue;
-                    bool compatible=true;
-                    for(size_t k=0;k<element_count;++k)if(species.atoms[k]>0 && free[k]==0)compatible=false;
-                    if(!compatible)continue;
-                    if(inverse_bas) {
-                        // Keep the entire BAS candidate set in the extended
-                        // search, including inactive condensed phases.
-                        lo=(std::max)(lo,species.intervals.front().minimum_K);
-                        hi=(std::min)(hi,species.intervals.back().maximum_K);
-                        continue;
+                double lower=std::numeric_limits<double>::infinity(),upper=0;
+                if(inverse_bas) {
+                    // Keep all compatible BAS phases and fixed products,
+                    // even if a fixed product consumes the last of an atom.
+                    lower=0;
+                    upper=std::numeric_limits<double>::infinity();
+                    for(const auto& species:data) {
+                        special_budget->checkpoint();
+                        if(!bas_row_needed(species,free,result))continue;
+                        lower=(std::max)(lower,species.intervals.front().minimum_K);
+                        upper=(std::min)(upper,species.intervals.back().maximum_K);
                     }
-                    for(const auto& interval:species.intervals) {
-                        if(!std::isfinite(interval.minimum_K) || !std::isfinite(interval.maximum_K) || interval.minimum_K<=0 || interval.maximum_K<=interval.minimum_K)
-                            throw std::runtime_error("V,U: неверный температурный интервал данных");
-                        lo=(std::min)(lo,interval.minimum_K);hi=(std::max)(hi,interval.maximum_K);
+                } else {
+                    for(const auto& species:selection) {
+                        special_budget->checkpoint();
+                        if(species.synthetic || species.condensed || (!input.ionized && species.charge!=0) ||
+                           !dos_species_compatible(species.atoms,free))continue;
+                        for(const auto& interval:species.intervals) {
+                            if(!std::isfinite(interval.minimum_K) || !std::isfinite(interval.maximum_K) || interval.minimum_K<=0 || interval.maximum_K<=interval.minimum_K)
+                                throw std::runtime_error("V,U: неверный температурный интервал данных");
+                            lower=(std::min)(lower,interval.minimum_K);
+                            upper=(std::max)(upper,interval.maximum_K);
+                        }
                     }
                 }
+                if(!(lower>0 && upper>lower && std::isfinite(upper)))continue;
+                inputs.push_back(input);
+                inputs.back().temperature_range_K=std::array<double,2>{lower,upper};
+                lo=(std::min)(lo,lower);
+                hi=(std::max)(hi,upper);
             }
             if(inputs.empty() || !std::isfinite(lo) || !(hi>lo))throw std::runtime_error("V,U: нет диапазона совместимых газовых данных");
             SegmentExecutionLimits limits; limits.max_probes=512;limits.max_results=64;
@@ -2656,7 +2666,7 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
             result.segment_analysis=std::make_shared<const SegmentExecution>(std::move(analysis));
             result.segment_analysis_automatic_range=true;
             result.warnings.push_back(inverse_bas ?
-                "V,U: автоматический диапазон ограничен общей областью данных всех выбранных веществ. Найденные решения локальны. Другие корни и устойчивость фаз не проверены." :
+                "V,U: для каждого состава диапазон ограничен пересечением интервалов выбранных веществ ASTRA.BAS. Найденные решения локальны. Другие корни и устойчивость фаз не проверены." :
                 "V,U: автоматический диапазон определён газовыми данными каталога; область вне него, другие корни и устойчивость фаз не проверены. Результаты сегментов локальны; предел времени кооперативный.");
             result.status=(success || result.segment_analysis->roots)?"partial":"failed";
         } catch(const std::exception& e) {result.warnings.push_back(std::string("Автодиапазон V,U не завершён: ")+e.what());}
@@ -3778,11 +3788,13 @@ std::string dos_report(const DosResult& r) {
     if(r.segment_analysis) {
         const auto& a=*r.segment_analysis;
         o<<"\nСЕГМЕНТНЫЙ ПОИСК — НЕПОЛНЫЙ РЕЗУЛЬТАТ\n"
-         <<(r.segment_analysis_automatic_range?"Температурный диапазон выбран по газовым данным каталога.\n":"Температурный диапазон задан пользователем или по умолчанию.\n")
+         <<(r.segment_analysis_automatic_range?"Температурный диапазон выбран по данным каталога для каждого состава.\n":"Температурный диапазон задан пользователем или по умолчанию.\n")
          <<"Рассмотрены только вещества каталога; каталог может быть неполным. Необследованные границы, другие решения и полная физическая устойчивость не проверены. Решения на границе и соседнем интервале могут совпадать.\n"
          <<"Остановка: "<<a.stop_reason<<"; проб: "<<a.probes<<"; локальных решений: "<<a.roots<<'\n';
         for(size_t i=0;i<a.plan.points.size();++i) {
             const auto& p=a.plan.points[i];o<<"Точка "<<p.input.index+1<<'\n';
+            if(p.input.temperature_range_K && !p.boundaries.empty())
+                o<<"Границы поиска для состава, К: "<<p.boundaries.front().temperature_K<<" – "<<p.boundaries.back().temperature_K<<'\n';
             if(!p.error.empty())o<<"ОШИБКА: "<<p.error<<'\n';
             for(size_t j=0;j<p.boundaries.size();++j) {
                 const auto& boundary=p.boundaries[j];const auto& attempt=a.points.at(i).boundaries.at(j);

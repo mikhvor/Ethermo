@@ -113,6 +113,13 @@ void plan_point(SegmentPointPlan& out,double lo,double hi,const std::vector<Spec
                 Ledger& ledger,const CalculationBudget* budget) {
     const auto& point=out.input;
     if(!point.input_error.empty())throw std::runtime_error(point.input_error);
+    if(point.temperature_range_K) {
+        const auto [lower,upper]=*point.temperature_range_K;
+        if(!(lo<=lower && lower<upper && upper<=hi))
+            throw std::runtime_error("Invalid segment point temperature range");
+        lo=lower;
+        hi=upper;
+    }
     if((point.mode==SegmentMode::hp||point.mode==SegmentMode::uv) && !std::isfinite(point.target_energy_J))throw std::runtime_error("Invalid segment target energy");
     if((point.mode==SegmentMode::ps||point.mode==SegmentMode::vs) && !std::isfinite(point.target_entropy_J_per_K))throw std::runtime_error("Invalid segment target entropy");
     if(point.mode==SegmentMode::hp || point.mode==SegmentMode::ps) {

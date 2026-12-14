@@ -518,6 +518,72 @@ def check_inverse_bas(invoke, bas, data, rows, check_source):
                         assert solved["temperature_K"] == 1500
 
 
+def check_uv_composition_ranges(invoke, bas, data, rows, check_source):
+    # He needs a hotter search than Ar permits. Ar needs a colder search
+    # than He permits. Ne solves in the default range and keeps its index.
+    catalog = bytearray(data)
+    bounds = {"He": [700, 6000], "Ar": [300, 4500]}
+    for gas, (lo, hi) in bounds.items():
+        slot = rows[gas][0][0]
+        struct.pack_into("<f", catalog, offset(slot, 0), lo)
+        struct.pack_into("<f", catalog, offset(slot, 1), hi)
+    bas.write_bytes(catalog)
+    temperatures = {"He": 5200, "Ne": 2200, "Ar": 550}
+    components = []
+    for index, (gas, t) in enumerate(temperatures.items()):
+        direct = invoke(f"<Noion>V=1,T={t},(100%{gas});")
+        check_source(direct, catalog)
+        state = direct["points"][0]["result"]
+        u = (state["properties"]["enthalpy_J"] - state["pressure_Pa"]) / 1000  # V = 1
+        components.append(f"(N{index}%{gas}[{u:.17g}])")
+
+    for first, last in (("He", "Ar"), ("Ar", "He")):
+        start, end = ("100,0,0", "0,0,100") if first == "He" else ("0,0,100", "100,0,0")
+        job = "<Noion>V=1,U=0," + ",".join(components) + f",N0={start},N1=0,100,0,N2={end};"
+        manual = invoke(job, "--t-min", "1000", "--t-max", "4000")
+        assert "segment_analysis" not in manual
+        doc = invoke(job)
+        assert doc["points"] == manual["points"]
+        assert [p["status"] for p in doc["points"]] == ["error", "ok", "error"]
+        close(doc["points"][1]["result"]["tv_result"]["temperature_K"], temperatures["Ne"])
+        assert doc["segment_analysis_range_origin"] == "catalog"
+        analysis = doc["segment_analysis"]
+        assert analysis["roots"] == 2, (first, last, analysis["roots"], analysis["requested_temperature_K"])
+        assert analysis["requested_temperature_K"] == [300, 6000]
+        assert [p["index"] for p in analysis["points"]] == [0, 2]
+        for point, gas in zip(analysis["points"], (first, last)):
+            assert point["requested_temperature_K"] == bounds[gas]
+            segment, = point["segments"]
+            assert segment["open_interval_K"] == bounds[gas] and segment["status"] == "root"
+            state = segment["result"]["state"]
+            assert [a["name"] for a in state["amounts"]] == [gas]
+            assert abs(state["temperature_K"] - temperatures[gas]) < .001
+            close(state["ideal_gas_volume_m3"], 1)
+        check_source(doc, catalog)
+
+    # 256 invalid FIX points must not exhaust the planner's point limit.
+    # All Xe belongs to fixed Xe2, whose fit still constrains the search.
+    struct.pack_into("<f", catalog, offset(rows["Xe2"][-1][0], 1), 5600)
+    bas.write_bytes(catalog)
+    mix = "(73.7414%He),(26.2586%Xe),FIX=Xe2-1"
+    state = invoke(f"<Noion>V=1,T=5000,{mix};")["points"][0]["result"]
+    u = (state["properties"]["enthalpy_J"] - state["pressure_Pa"]) / 1000
+    axis = ",".join(f"{u + i:.17g}" for i in range(4))
+    job = (f"<Noion>V=1,2,3,4,U={axis},(N0%He),(N1%Xe),N0=" + "100," * 16 +
+           "73.7414,N1=" + "0," * 16 + "26.2586,FIX=Xe2-1;")
+    doc = invoke(job)
+    check_source(doc, catalog)
+    assert len(doc["points"]) == 272
+    assert all("FIX" in p["error"] for p in doc["points"][:256])
+    analysis = doc["segment_analysis"]
+    assert [p["index"] for p in analysis["points"]] == list(range(256, 272))
+    assert 0 < analysis["roots"] <= 16 and analysis["probes"] <= 512
+    first = analysis["points"][0]
+    assert first["requested_temperature_K"] == [700, 5600]
+    root, = (s["result"]["state"] for s in first["segments"] if s["status"] == "root")
+    assert abs(root["temperature_K"] - 5000) < .001
+
+
 def check_bas_constraints(invoke, bas, data, rows, check_source):
     # Both excluded species exist in BAS but have no usable fit at 1000 K.
     clipped = bytearray(data)
@@ -878,6 +944,7 @@ def check_install(long_path=False):
 
         check_inverse_bas(invoke, bas, data, rows, check_source)
         if not long_path:
+            check_uv_composition_ranges(invoke, bas, data, rows, check_source)
             check_bas_constraints(invoke, bas, data, rows, check_source)
             check_inactive_phases(invoke, bas, data, rows)
             check_ion_bas_constraints(invoke, bas, data, rows)

@@ -153,6 +153,27 @@ void series_and_zirconium() {
     species_id(zp,"ZrO2(II)");species_id(zp,"ZrO2(L)");check_unverified(zp);
     require(zp.segments.size()>1,"Zr/O phase transitions omitted");
 }
+void point_ranges() {
+    auto cool=point(7),hot=point(9),full=point(11);
+    cool.temperature_range_K=std::array<double,2>{550,900};
+    hot.temperature_range_K=std::array<double,2>{1000,1450};
+    const auto plan=plan_temperature_segments({hot,cool,full},500,1500,fixture());
+    require(plan.minimum_K==500 && plan.maximum_K==1500,"outer segment bounds changed");
+    const auto& a=plan.points.at(0);const auto& b=plan.points.at(1);
+    require(a.input.index==9 && a.boundaries.front().temperature_K==1000 &&
+            a.boundaries.back().temperature_K==1450 && a.segments.size()==2,"hot range leaked into another interval");
+    require(b.input.index==7 && b.boundaries.front().temperature_K==550 &&
+            b.boundaries.back().temperature_K==900 && b.segments.size()==2,"cool range lost");
+    require(plan.points[2].boundaries.front().temperature_K==500 &&
+            plan.points[2].boundaries.back().temperature_K==1500,"default range inherited a neighbor's bounds");
+    for(const auto bounds:std::vector<std::array<double,2>>{{499,700},{600,1501},{800,800},{950,700},
+            {std::numeric_limits<double>::quiet_NaN(),900},{600,std::numeric_limits<double>::infinity()}}) {
+        cool.temperature_range_K=bounds;
+        const auto bad=plan_temperature_segments({cool,hot},500,1500,fixture());
+        require(!bad.points[0].error.empty() && bad.points[0].boundaries.empty() &&
+                bad.points[1].error.empty() && bad.points[1].segments.size()==2,"bad local range affected valid point");
+    }
+}
 void invalid_limits_and_cancel() {
     const auto data=fixture(); auto in=point();
     reject([&]{plan_temperature_segments({in},1000,500,data);},"reversed bounds accepted");
@@ -209,7 +230,7 @@ void invalid_limits_and_cancel() {
 }
 }
 int main() {
-    try {discontinuity_and_boundaries();representability();fixed_ions_and_uv();neutral_ion_segment_coverage();series_and_zirconium();invalid_limits_and_cancel();}
+    try {discontinuity_and_boundaries();representability();fixed_ions_and_uv();neutral_ion_segment_coverage();series_and_zirconium();point_ranges();invalid_limits_and_cancel();}
     catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
     return 0;
 }
