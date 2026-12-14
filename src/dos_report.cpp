@@ -1284,8 +1284,18 @@ public:
         }
     }
 
+    void exclude(const std::vector<std::string>& names) {
+        excluded_.insert(names.begin(),names.end());
+        omitted_.resize(rows_.size());
+        for(const auto& group:groups_) {
+            budget_.checkpoint();
+            if(excluded_.count(group.original ? group.original->name : rows_[group.rows.front()].name))
+                for(const auto index:group.rows)omitted_[index]=true;
+        }
+    }
+
     bool has_new_species() const {
-        return std::any_of(groups_.begin(), groups_.end(), [](const auto& g) { return !g.original; });
+        return std::any_of(groups_.begin(),groups_.end(),[&](const auto& g){return !g.original && !omitted(g);});
     }
 
     // Resolve FIX once by chemical identity, independently of the temperature
@@ -1304,6 +1314,12 @@ public:
     std::vector<Species> inverse_catalog(double lo, double hi) const {
         auto data=base_;
         for(const auto& group:groups_) {
+            // The interval planner validates DEL identities before skipping
+            // them. One record suffices, even if its fit misses the bracket.
+            if(omitted(group)) {
+                if(!group.original)data.push_back(rows_[group.rows.front()]);
+                continue;
+            }
             auto species=astra_inverse_species(rows_,group,overlay_,lo,hi,[&]{budget_.checkpoint();});
             if(group.original) data[slots_.at(group.original)]=std::move(species);
             else data.push_back(std::move(species));
@@ -1319,7 +1335,7 @@ public:
         for(const auto& group:groups_) {
             budget_.checkpoint();
             const auto& row=rows_[group.rows.front()];
-            if ((overlay_ && !group.original) || !dos_species_compatible(row.atoms,atoms)) continue;
+            if (omitted(group) || (overlay_ && !group.original) || !dos_species_compatible(row.atoms,atoms)) continue;
             required.push_back(&find_species(data,group.original ? group.original->name : row.name));
         }
         for (const auto& name:requested) required.push_back(&find_species(data,name));
@@ -1339,8 +1355,12 @@ public:
     std::vector<std::string> candidates_for(const std::vector<std::string>& requested, const ElementVector& input_elements) const {
         std::vector<std::string> result;
         for (const auto& name : requested)
-            if (dos_species_compatible(candidate_atoms(name),input_elements)) result.push_back(name);
-        if (!requested.empty() && result.empty()) throw std::runtime_error("No requested species is compatible with this composition");
+            if (!excluded_.count(name) && dos_species_compatible(candidate_atoms(name),input_elements))result.push_back(name);
+        if (!requested.empty() && result.empty()) {
+            if(std::any_of(requested.begin(),requested.end(),[&](const auto& name){return excluded_.count(name);}))
+                throw std::runtime_error("DEL excludes all available candidate species");
+            throw std::runtime_error("No requested species is compatible with this composition");
+        }
         return result;
     }
 
@@ -1352,9 +1372,11 @@ public:
         // Keep relevant records in source order even when their intervals are interleaved.
         std::vector<std::size_t> positions(rows_.size(),rows_.size());
         std::size_t count = 0;
-        for (std::size_t i=0; i<rows_.size(); ++i)
+        for (std::size_t i=0; i<rows_.size(); ++i) {
+            if(!omitted_.empty() && omitted_[i])continue;
             if (constraints ? bas_row_needed(rows_[i],composition,*constraints) :
                               dos_species_compatible(rows_[i].atoms,composition)) positions[i] = count++;
+        }
         const bool extend_atomic = can_extend_atomic_bas(temperature,composition,positions);
         if (overlay_) overlays.resize(count);
         else if (series || groups_.size() < rows_.size() || extend_atomic) intervals.resize(count);
@@ -1437,6 +1459,10 @@ public:
         for (const auto& name : candidates) (void)find_species(data, name);
     }
 private:
+    bool omitted(const AstraSpeciesRows& group) const {
+        return !omitted_.empty() && omitted_[group.rows.front()];
+    }
+
     bool can_extend_atomic_bas(double temperature, const ElementVector& composition,
                                const std::vector<std::size_t>& positions) const {
         if (overlay_ || strict_source_ != "ASTRA.BAS" || !(temperature > 0)) return false;
@@ -1483,6 +1509,8 @@ private:
     const CalculationBudget& budget_;
     const std::string strict_source_;
     std::vector<AstraSpeciesRows> groups_;
+    std::set<std::string> excluded_;
+    std::vector<bool> omitted_;
     std::vector<Species> base_;
     std::map<const Species*, std::size_t> slots_;
 };
@@ -1851,6 +1879,7 @@ std::unique_ptr<SegmentAttempt> solve_table_point(AstraPointCatalog& catalog,con
             if(!seen.insert(name).second)throw std::runtime_error("Duplicate candidate: "+name);
             selection.push_back(find_species(data,name));
         }
+        for(const auto& name:input.excluded_species)selection.push_back(find_species(data,name));
         for(const auto* species:required) if(!seen.count(species->name)) {
             for(const auto& range:species->intervals) {
                 input.additional_boundaries_K.push_back(range.minimum_K);
@@ -1870,8 +1899,12 @@ std::unique_ptr<SegmentAttempt> solve_table_point(AstraPointCatalog& catalog,con
             // electrons. Keep their source in the inverse report as well.
             if(inventory.specified())return free_electron ?
                 std::vector<std::string>{"e-"} : std::vector<std::string>{};
-            auto names=input.ionized ? automatic_ion_candidates(free_elements,t,t,table,{},budget,&table,fixed) :
+            auto names=input.ionized ? automatic_ion_candidates(free_elements,t,t,table,input.excluded_species,budget,&table,fixed) :
                                        automatic_candidates(free_elements,t,t,false,table,budget);
+            const auto& excluded=input.excluded_species;
+            names.erase(std::remove_if(names.begin(),names.end(),[&](const auto& name){
+                return std::find(excluded.begin(),excluded.end(),name)!=excluded.end();
+            }),names.end());
             remove_table_fixed(names,fixed);
             return names;
         };
@@ -1895,7 +1928,8 @@ std::unique_ptr<SegmentAttempt> solve_table_point(AstraPointCatalog& catalog,con
         // The extra V,U pass must follow the same rows and gap rules.
         double lo=std::numeric_limits<double>::infinity(),hi=0;
         for(const auto& gas:data) {
-            if(!dos_species_compatible(gas.atoms,atoms))continue;
+            if(!dos_species_compatible(gas.atoms,atoms) ||
+               std::find(input.excluded_species.begin(),input.excluded_species.end(),gas.name)!=input.excluded_species.end())continue;
             lo=(std::min)(lo,gas.intervals.front().minimum_K);
             hi=(std::max)(hi,gas.intervals.back().maximum_K);
         }
@@ -2192,6 +2226,7 @@ DosResult execute_dos(const DosJob& submitted,const DosOptions& opts,const std::
     }
     // Callers must not mutate the source concurrently while taking the snapshot.
     const bool astra_compositions = user_astra && !job.composition_points.empty();
+    const bool table_del=user_astra && job.local_astra_catalog_source.empty() && !job.exclusions.empty();
     // DEL and FIX must be resolved from all identities before selecting
     // active intervals, even when the file contains only one point.
     const bool direct_bas_constraints=user_astra && constrained_bas && !inverse_table;
@@ -2242,13 +2277,17 @@ DosResult execute_dos(const DosJob& submitted,const DosOptions& opts,const std::
             throw std::runtime_error("Inbibl: inconsistent charge mode or missing electron");
         astra_catalog.emplace(*user_snapshot, overlay, job.ionized, job.installed_astra_overlay && opts.candidates.empty(),
                               external_budget, job.local_astra_catalog_source, job.local_astra_index.get());
+        if(table_del) {
+            resolve_dos_species(job,astra_catalog->identities(),result,&external_budget);
+            astra_catalog->exclude(result.excluded_species);
+        }
         if(job.overlay_fallback) {
             const auto& fallback=*job.overlay_fallback;
             if(!overlay || !job.installed_astra_overlay || fallback.rows.empty() || !uses(DosPoint::Catalog::bas))
                 throw std::runtime_error("Invalid installed ASTRA.BAS fallback");
             fallback_bas.emplace(fallback.rows,false,false,false,external_budget,"ASTRA.BAS",fallback.index.get());
         }
-        if(!job.fixed_species.empty()) {
+        if(table_del || !job.fixed_species.empty()) {
             std::set<std::string> seen;
             for(const auto& name:opts.candidates)
                 if(!seen.insert(name).second)throw std::runtime_error("Duplicate candidate: "+name);
@@ -2470,7 +2509,7 @@ DosResult execute_dos(const DosJob& submitted,const DosOptions& opts,const std::
     const bool resolve_from_rows=direct_table_fix || direct_bas_constraints;
     const auto identities=resolve_from_rows ? astra_catalog->identities() : std::vector<Species>{};
     const auto& resolution_data=resolve_from_rows ? identities : ion_bas ? *ion_bas : data;
-    if(!inverse_bas)resolve_dos_species(job,resolution_data,result,selection_budget);
+    if(!inverse_bas && !table_del)resolve_dos_species(job,resolution_data,result,selection_budget);
     auto removed=expanded_exclusions(result);
     const bool phase_search=(job.hp || job.ps) && !result.condensed_phases.empty();
     // FIX consumes its amount once, but no other phase of that condensate

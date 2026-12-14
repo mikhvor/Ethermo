@@ -1,4 +1,4 @@
-"""Verify DOS FIX amounts against explicit synthetic Ar/He and C/Ar tables."""
+"""Verify DOS FIX and DEL against explicit synthetic Ar/He and C/Ar tables."""
 import json
 import math
 import subprocess
@@ -118,6 +118,101 @@ def check_dimer(path, directive, end):
     run(path, single.replace("Ar2-1", "Ar3-1"), error=("FIX", "Ar3"))
     run(path, single, candidates="Ar,He,Ar2,Ar2", error=("Duplicate", "Ar2"))
     run(path, job("P=.1,I=2854.23"), candidates="Ar,He,Ar2,Ar2", error=("Duplicate", "Ar2"))
+
+
+def check_dimer_exclusion(path, directive, end):
+    mixture = "(50%Ar),(50%He)"
+    monomers = {"Ar": (AR, 50, 0), "He": DIMER["He"]}
+    for coord, volume, axes, key in (("P=.1", None, "TIS", "tp_result"), ("V=11", 11, "TUS", "tv_result")):
+        target = reference(monomers, 1000, volume)
+        for axis in axes:
+            value = target[axis] if axis == "T" else target[axis] / 1000
+            conditions = f"{coord},{axis}={value:.17g}"
+            baseline = source(directive, end, conditions, mixture, monomers)
+            control, = run(path, baseline)["points"]
+            assert control["status"] == "ok", control
+            expected = control["result"] if axis == "T" else control["result"][key]
+            text = source(directive, end, conditions, mixture + ",DEL=Ar2", DIMER)
+            # A removed gas needs no active interval, even during an inverse search.
+            clipped = text.replace("Ar2,300,6000", "Ar2,300,500")
+            for job, candidates in ((text, None), (text, "Ar,Ar2,He"), (clipped, None)):
+                doc = run(path, job, candidates=candidates)
+                assert doc["excluded_species"] == [{"input": "Ar2", "resolved": "Ar2"}]
+                point, = doc["points"]
+                assert point["status"] == "ok", (job, point.get("error"))
+                assert set(point["candidates"]) == {"Ar", "He"}
+                state = point["result"] if axis == "T" else point["result"][key]
+                amounts = {sp["name"]: sp["amount_mol"] for sp in state["species"]}
+                assert amounts.keys() == monomers.keys()
+                near(amounts["Ar"], AR)
+                near(amounts["He"], HE)
+                near(state["temperature_K"], 1000)
+                near(state["pressure_Pa"], expected["pressure_Pa"])
+                for prop in ("ideal_gas_volume_m3", "enthalpy_J", "entropy_J_per_K"):
+                    near(state["properties"][prop], expected["properties"][prop])
+
+    text = source(directive, end, "P=.1,T=1000", mixture + ",DEL=Ar2,FIX=Ar2-1", DIMER)
+    run(path, text, error=("FIX", "DEL", "Ar2"))
+    # Ar2 alone represents pure argon. Removing it must not reactivate automatic selection.
+    manual = source(directive, end, "P=.1,T=1000", "(100%Ar)", DIMER)
+    control, = run(path, manual, candidates="Ar2")["points"]
+    assert control["status"] == "ok" and control["candidates"] == ["Ar2"]
+    run(path, manual.replace("(100%Ar);", "(100%Ar),DEL=Ar2;"), candidates="Ar2", error=("DEL", "candidate"))
+    fixed = run(path, text.replace("FIX=Ar2-1", f"FIX=He-{HE:.17g}"))
+    assert fixed["excluded_species"] == [{"input": "Ar2", "resolved": "Ar2"}]
+    check(fixed, monomers, "He", [reference(monomers, 1000, None)])
+
+    # Cross a gap in the deleted row for each of two compositions.
+    grid = source(directive, end, "P=.1,T=800,1000,1200", "(N0%Ar),(N1%He),N0=50,10,N1=50,90,DEL=Ar2", DIMER)
+    grid = grid.replace("Ar2,300,6000,100,5,0,0,0,0,0,0;",
+                        "Ar2,300,900,100,5,0,0,0,0,0,0;\nAr2,1100,6000,100,5,0,0,0,0,0,0;")
+    points = run(path, grid)["points"]
+    assert len(points) == 6
+    for i, point in enumerate(points):
+        assert point["status"] == "ok" and set(point["candidates"]) == {"Ar", "He"}, point
+        n = {sp["name"]: sp["amount_mol"] for sp in point["result"]["species"]}
+        assert n.keys() == monomers.keys()
+        grams = 500 if i < 3 else 100
+        near(n["Ar"], grams / 39.948)
+        near(n["He"], (1000 - grams) / 4.002602)
+
+
+def check_ion_exclusion(path):
+    rows = {"Ar": DIMER["Ar"], "He": DIMER["He"], "+1*Ar": (0, 35, 10000)}
+    text = source("Incomp", "END", "P=.1,T=2000,3000", "(50%Ar),(50%He)", rows)
+    text = text.replace("Noion", "Ion").replace("+1*Ar,300,6000", "+1*Ar,300,2500")
+    # Before DEL the overlay supplies Ar+ at 2000 K and NASA supplies it at 3000 K.
+    control = run(path, text)["points"]
+    assert [next(r["source"] for r in p["thermodynamic_data"]["species"] if r["species"] == "Ar+")
+            for p in control] == ["Incomp", "NASA9_pinned"]
+    for candidates in (None, "Ar,He,He+,Ar+,e-"):
+        doc = run(path, text.replace("(50%He);", "(50%He),DEL=+1*Ar;"), candidates=candidates)
+        assert doc["excluded_species"] == [{"input": "+1*Ar", "resolved": "Ar+"}]
+        assert len(doc["points"]) == 2
+        for point in doc["points"]:
+            assert point["status"] == "ok", point
+            n = {sp["name"]: sp["amount_mol"] for sp in point["result"]["species"]}
+            assert n.keys() == set(point["candidates"]) == {"Ar", "He", "He+", "e-"}
+            assert {r["species"]: r["source"] for r in point["thermodynamic_data"]["species"]} == {
+                "Ar": "Incomp", "He": "Incomp", "He+": "NASA9_pinned", "e-": "NASA9_pinned"}
+            assert n["He+"] > 0 and math.isclose(n["e-"], n["He+"], rel_tol=1e-8)
+            near(n["Ar"], AR)
+            near(n["He"] + n["He+"], HE)
+
+
+def check_phase_exclusion(path, directive, end):
+    for token, removed, kept in (("K*C", "C(c)", "C"), ("C", "C", "C(c)")):
+        text = source(directive, end, "P=.1,T=1000", f"(50%C),(50%Ar),DEL={token}", SOLID)
+        doc = run(path, text)
+        assert doc["excluded_species"] == [{"input": token, "resolved": removed}]
+        point, = doc["points"]
+        assert point["status"] == "ok", (text, point.get("error"))
+        assert kept in point["candidates"] and removed not in point["candidates"]
+        n = {sp["name"]: sp["amount_mol"] for sp in point["result"]["species"]}
+        assert removed not in n and n[kept] > 0
+        near(n["Ar"], AR)
+        # An END supplement may also draw gaseous C2..C5 from NASA.
+        near(n[kept] + sum(i * n.get(f"C{i}", 0) for i in range(2, 6)), C)
 
 
 def check_fixed_coverage(path):
@@ -291,6 +386,9 @@ with tempfile.TemporaryDirectory(prefix="ethermo-private-fix-") as directory:
     job_file = Path(directory) / "job.inp"
     for mode, marker in (("Inbibl", "ENDEND"), ("Incomp", "END"), ("Incomp", "ENDEND")):
         check_dimer(job_file, mode, marker)
+        check_dimer_exclusion(job_file, mode, marker)
+        check_phase_exclusion(job_file, mode, marker)
+    check_ion_exclusion(job_file)
     check_fixed_coverage(job_file)
     check_composition_grid(job_file)
     check_condensed(job_file)
@@ -302,4 +400,4 @@ with tempfile.TemporaryDirectory(prefix="ethermo-private-fix-") as directory:
         check(run(job_file, text), SOLID, "C(c)", [reference(SOLID, 1000, None)],
               dos=(4.41866, 8.40714, 1306.89, 865.005))
 
-print("ASTRA private FIX checks passed")
+print("ASTRA private FIX and DEL checks passed")

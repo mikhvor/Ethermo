@@ -625,7 +625,10 @@ int main(){try{
  }
  check(!parse_dos("<Ion<Incomp<Noion>P=.1,T=1000,[H]=2;"+record+"END").ionized,
        "last Noion must apply to the supplement");
- rejects([&]{parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2,DEL=H2;"+record+"END");},"DEL");
+ const auto without_h2=parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2,DEL=H2;"+record+"END");
+ const auto atomic_h=execute_dos(without_h2,{},nasa_species());
+ check(atomic_h.excluded_species==std::vector<std::string>{"H2"} && atomic_h.points.at(0).output &&
+       atomic_h.points.at(0).candidates==std::vector<std::string>{"H"},"Incomp DEL must exclude NASA H2 as well");
  bad=*parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2;"+record+"END").astra_user_species;
  bad[0].atoms[0]=1;rejects([&]{validate_astra_overlay(bad);},"disagree");
  bad.clear();rejects([&]{validate_astra_overlay(bad);},"count");

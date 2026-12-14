@@ -549,7 +549,7 @@ bool ordinary_dos_mode(const DosJob& job) {
 bool ordinary_dos_conditions(const DosJob& job) {
     const bool explicit_table=(job.astra_user_database || job.astra_overlay_database) &&
                               !job.installed_astra_overlay && job.local_astra_catalog_source.empty();
-    return ordinary_dos_mode(job) && job.exclusions.empty() && (job.fixed_species.empty() || explicit_table);
+    return ordinary_dos_mode(job) && (explicit_table || (job.exclusions.empty() && job.fixed_species.empty()));
 }
 
 // Grid layout is independent of the catalog ultimately used for a job.
@@ -1526,7 +1526,7 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax,std::vector<siz
     const auto head=text.substr(0,semi+1);
     auto job=Parser(head,syntax,number_breaks).parse(&header.selector);
     if(!supports_astra_thermo_state(job))
-        throw std::runtime_error("Inbibl/Incomp: expected an ordinary state without DEL");
+        throw std::runtime_error("Inbibl/Incomp: expected an ordinary state");
     auto records = std::string_view(text).substr(semi+1);
     const auto line_end = records.find_first_of("\r\n");
     if (line_end != records.npos && is_astra_catalog_header_comment(records.substr(0,line_end))) {
@@ -1539,6 +1539,10 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax,std::vector<siz
     auto& data = block.species;
     const auto charged=[](const Species& row){return row.charge!=0;};
     if(header.noion) {
+        // Disabled charge carriers do not take part in the neutral table,
+        // even if an input lists them again in DEL.
+        job.exclusions.erase(std::remove_if(job.exclusions.begin(),job.exclusions.end(),
+            [](const DosExclusion& item){return item.charge!=0;}),job.exclusions.end());
         const auto first=std::remove_if(data.begin(),data.end(),charged);
         if(first!=data.end()) {
             data.erase(first,data.end());
@@ -1558,7 +1562,9 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax,std::vector<siz
     }
     if(!job.ionized && has_charged_fix(job))
         throw std::runtime_error("Inbibl/Incomp: charged FIX requires Ion model and charge carriers");
-    if (ordinary_dos_temperature_state(job) && job.values.empty() && job.composition_points.empty())
+    // DEL is resolved against both the table and any NASA replacements
+    // before requiring coverage of the remaining products.
+    if (job.exclusions.empty() && ordinary_dos_temperature_state(job) && job.values.empty() && job.composition_points.empty())
         (void)select_astra_records(data, job.temperature_K, overlay, {}, &job.elements);
     else if (overlay) validate_astra_overlay(data);
     job.source=text.substr(0,text.size()-records.size()+extent);
