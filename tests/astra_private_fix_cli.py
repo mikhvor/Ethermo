@@ -189,6 +189,31 @@ def check_condensed(path):
                         assert 0 < amounts[species] < 1e-20, amounts
 
 
+def check_fixed_argon(doc, amount, key=None, *, electron=None):
+    fixed = doc["fixed_species"]
+    expected = {"Ar+": amount}
+    if electron:
+        expected["e-"] = amount
+        assert any(sp["input"] == electron and sp["resolved"] == "e-" for sp in fixed)
+    assert len(fixed) == len(expected)
+    assert {sp["resolved"]: sp["amount_mol_per_kg"] for sp in fixed} == expected
+    point, = doc["points"]
+    assert point["status"] == "ok", (doc["input"]["source_text"], point.get("error"))
+    assert ("e-" in point["candidates"]) == (electron is None)
+    assert "Ar+" not in point["candidates"]
+    state = point["result"][key] if key else point["result"]
+    n = {sp["name"]: sp["amount_mol"] for sp in state["species"]}
+    inventory = doc["input"]["element_moles"]
+    assert n["Ar+"] == amount
+    near(n.get("Ar", 0) + 2 * n.get("Ar2", 0) + amount, inventory["Ar"], 1e-9)
+    near(n.get("He", 0) + n.get("He+", 0), inventory.get("He", 0), 1e-9)
+    near(n["e-"], amount + n.get("He+", 0), 1e-9)
+    assert abs(state["charge_residual_mol"]) < 1e-10
+    near(sum(n.values()) * R * state["temperature_K"],
+         state["pressure_Pa"] * state["properties"]["ideal_gas_volume_m3"])
+    return state
+
+
 def check_ion_balance(path):
     text = source("Inbibl", "ENDEND", "P=.1,T=1000", "(50%Ar),(50%He),FIX=Ar2-1", DIMER)
     text = text.replace("Noion", "Ion").replace("ENDEND", (
@@ -205,7 +230,61 @@ def check_ion_balance(path):
             near(n["Ar+"], n["e-"])
             near(n["Ar+"], 1.91675, 2e-4)
             near(state["temperature_K"], 1000, 5e-5)
-    run(path, text.replace("Ar2-1", "+1*Ar-.1"), error=("FIX",))
+    check_fixed_argon(run(path, text.replace("Ar2-1", "+1*Ar-.1")), .1)
+
+
+def check_cation_table(path, directive, end):
+    ions = {"+1*Ar": (.01, 35, 10000), "ЭЛ.ГAЗ": (.01, 25, 0)}
+    argon = {"Ar": (1000 / 39.948 - .01, 50, 0)}
+    helium = {"He": (999.60052 / 4.002602, 45, 0)}
+    for exhausted, mixture in ((False, "(100%Ar)"), (True, "(.039948%Ar),(99.960052%He)")):
+        # 0.39948 g Ar supplies exactly the fixed 0.01 mol, leaving only He free.
+        expected = {**(helium if exhausted else argon), **ions}
+        for coord, volume, energy, key in (("P=.1", None, "I", "tp_result"), ("V=11", 11, "U", "tv_result")):
+            text = source(directive, end, coord + ",T=1000", mixture + ",FIX=+1*Ar-.01", {**argon, **expected})
+            text = text.replace("Noion", "Ion")
+            target = reference(expected, 1000, volume)
+            direct = check_fixed_argon(run(path, text), .01)
+            props = direct["properties"]
+            near(direct["pressure_Pa"], target["P"])
+            near(props["ideal_gas_volume_m3"], target["V"])
+            near(props["enthalpy_J"], target["I"])
+            near(props["entropy_J_per_K"], target["S"])
+            if exhausted and end == "END":
+                # Automatic Incomp may also include trace He+ from NASA.
+                check_fixed_argon(run(path, text, candidates="He,e-"), .01)
+            for axis in (energy, "S"):
+                inverse = text.replace("T=1000", f"{axis}={target[axis]/1000:.17g}")
+                state = check_fixed_argon(run(path, inverse, limits=("950", "1050")), .01, key)
+                near(state["temperature_K"], 1000)
+    control = source(directive, end, "P=.1,T=1000", "(100%Ar),FIX=+1*Ar-.01", {**argon, **ions})
+    run(path, control, error=("charged FIX",))
+    missing = source(directive, end, "P=.1,T=1000", "(100%Ar),FIX=+1*Ar-.01", argon).replace("Noion", "Ion")
+    if end == "ENDEND":
+        run(path, missing, error=("charged FIX",))
+    else:
+        # An END supplement can still obtain missing ions from NASA.
+        check_fixed_argon(run(path, missing), .01)
+    for electron in ("e-", "эл.газ"):
+        text = control.replace("Noion", "Ion").replace("Ar-.01;", f"Ar-.01,{electron}-.01;")
+        check_fixed_argon(run(path, text), .01, electron=electron)
+        run(path, text.replace(f"{electron}-.01", f"{electron}-.02"), error=("charge",))
+        target = reference({**argon, **ions}, 1000, None)
+        inverse = text.replace("T=1000", f"I={target['I']/1000:.17g}")
+        report = run(path, inverse, candidates="Ar")
+        check_fixed_argon(report, .01, "tp_result", electron=electron)
+
+    amount = 1000 / 39.948
+    fully_bound = {name: (amount, f1, hf) for name, (_, f1, hf) in ions.items()}
+    target = reference(fully_bound, 1000, None)
+    text = control.replace("Noion", "Ion").replace("Ar-.01;", f"Ar-{amount:.17g};")
+    for conditions, key in (("T=1000", None), (f"I={target['I']/1000:.17g}", "tp_result")):
+        report = run(path, text.replace("T=1000", conditions))
+        state = check_fixed_argon(report, amount, key)
+        near(state["temperature_K"], 1000)
+        if end == "END":
+            records = report["points"][0]["thermodynamic_data"]["species"]
+            assert sorted((r["species"], r["source"]) for r in records) == [("Ar+", "Incomp"), ("e-", "Incomp")]
 
 
 with tempfile.TemporaryDirectory(prefix="ethermo-private-fix-") as directory:
@@ -216,6 +295,8 @@ with tempfile.TemporaryDirectory(prefix="ethermo-private-fix-") as directory:
     check_composition_grid(job_file)
     check_condensed(job_file)
     check_ion_balance(job_file)
+    for mode, marker in (("Inbibl", "ENDEND"), ("Incomp", "ENDEND"), ("Incomp", "END")):
+        check_cation_table(job_file, mode, marker)
     for name in ("k*C", "K*C", "1*C"):
         text = source("Inbibl", "ENDEND", "P=.1,T=1000", f"(50%C),(50%Ar),FIX={name}-1", SOLID)
         check(run(job_file, text), SOLID, "C(c)", [reference(SOLID, 1000, None)],

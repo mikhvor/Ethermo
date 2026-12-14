@@ -150,8 +150,11 @@ void check_private_table_fields() {
     for (const auto* bad : {"+*Ar","--1*Ar","-0*Ar","+999999999999999*Ar","+1*Ar-"})
         rejects([&]{parse_astra_thermo_records(bad+fields+"ENDEND");},"Inbibl");
     const auto argon="<Inbibl>P=.1,T=1000,[Ar]=1;Ar"+fields;
-    auto charged_fix=parse_dos(argon+"+1*Ar"+fields+"ЭЛ.ГAЗ"+fields+"ENDEND");
-    charged_fix.fixed_species.push_back({"+1*Ar",astra_formula_atoms("Ar"),false,.1,1,false});
+    auto charged_fix=parse_dos("<Ion<Inbibl>P=.1,T=1000,[Ar]=1,FIX=+1*Ar-.1;Ar"+fields+
+                               "+1*Ar"+fields+"ЭЛ.ГAЗ"+fields+"ENDEND");
+    const auto fixed_report=execute_dos(charged_fix,{},nasa_species());
+    check(fixed_report.points.size()==1 && fixed_report.points.front().output.has_value(),"Inbibl cation FIX");
+    charged_fix.ionized=false;
     rejects([&]{execute_dos(charged_fix,{},nasa_species());},"Inbibl");
     rejects([&]{parse_dos(argon+"+1*Ar"+fields+"ENDEND");},"ЭЛ.ГAЗ");
     rejects([&]{parse_dos(argon+"-1*Ar"+fields+"ЭЛ.ГAЗ"+fields+"ENDEND");},"положительный");

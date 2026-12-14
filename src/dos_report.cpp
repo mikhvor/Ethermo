@@ -1834,7 +1834,9 @@ std::unique_ptr<SegmentAttempt> solve_table_point(AstraPointCatalog& catalog,con
     auto requested=catalog.candidates_for(opts.candidates,free_elements);
     if(inventory.specified())requested.clear();
     else if(!requested.empty())remove_table_fixed(requested,fixed);
-    if(input.ionized && !requested.empty() && std::find(requested.begin(),requested.end(),"e-")==requested.end())
+    const bool free_electron=input.ionized &&
+        std::none_of(fixed.begin(),fixed.end(),[](const auto& item){return item.first=="e-";});
+    if(free_electron && !requested.empty() && std::find(requested.begin(),requested.end(),"e-")==requested.end())
         throw std::runtime_error(source+": добавьте e- в список продуктов или оставьте список пустым.");
     auto mandatory=requested;
     for(const auto& item:fixed)mandatory.push_back(item.first);
@@ -1864,7 +1866,10 @@ std::unique_ptr<SegmentAttempt> solve_table_point(AstraPointCatalog& catalog,con
         catalog.select(t,requested.empty() ? requested : mandatory,true,direct,
                        checked.astra_intervals,checked.astra_overlays,checked.warnings,atoms);
         const auto at_solution=[&](const std::vector<Species>& table) {
-            if(inventory.specified())return std::vector<std::string>{};
+            // A fully assigned atomic inventory may still need free
+            // electrons. Keep their source in the inverse report as well.
+            if(inventory.specified())return free_electron ?
+                std::vector<std::string>{"e-"} : std::vector<std::string>{};
             auto names=input.ionized ? automatic_ion_candidates(free_elements,t,t,table,{},budget,&table,fixed) :
                                        automatic_candidates(free_elements,t,t,false,table,budget);
             remove_table_fixed(names,fixed);

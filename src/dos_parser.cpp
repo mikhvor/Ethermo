@@ -417,7 +417,13 @@ void validate_ion_candidates(const ElementVector& atoms, double t, const std::ve
         checkpoint();
         return row.reference==astra_text_reference;
     })) {
-        const bool positive=std::any_of(names.begin(),names.end(),[&](const std::string& name){
+        // A fixed cation can consume the last atom of its element. Its
+        // charge still belongs to the mixture, outside the free inventory.
+        const bool positive=std::any_of(fixed_species.begin(),fixed_species.end(),[&](const auto& entry){
+            checkpoint();
+            const auto& row=find_species(data,entry.first);
+            return entry.second>0 && row.charge>0 && !row.condensed && thermo_interval_at(row,t);
+        }) || std::any_of(names.begin(),names.end(),[&](const std::string& name){
             checkpoint();
             const auto& row=find_species(data,name);
             return row.charge>0 && !row.condensed && dos_species_compatible(row.atoms,atoms) &&
@@ -599,7 +605,9 @@ static bool has_charged_fix(const DosJob& job) {
 }
 
 bool supports_astra_thermo_state(const DosJob& job) {
-    if (!ordinary_dos_conditions(job) || has_charged_fix(job)) return false;
+    if (!ordinary_dos_conditions(job)) return false;
+    // The parser checks the grid before the table determines ionization.
+    if (job.astra_user_species && !job.ionized && has_charged_fix(job))return false;
     if(job.ionized) {
         if(!job.astra_user_species || job.installed_astra_overlay || !job.local_astra_catalog_source.empty())return false;
         // END can obtain the charge carriers from the underlying gas catalog.
@@ -1206,10 +1214,7 @@ DosJob Parser::parse(const AstraDirective* catalog) {
         if(j.shock && std::any_of(j.components.begin(),j.components.end(),[](const DosComponent& c){return c.enthalpy_kJ_kg.has_value();}))
             fail("Shock does not support component energies");
     }
-    if(has_charged_fix(j)) {
-        if(table_header)fail("Inbibl/Incomp: charged FIX is not supported");
-        if(!j.ionized)fail("charged FIX requires Ion model");
-    }
+    if(!table_header && !j.ionized && has_charged_fix(j))fail("charged FIX requires Ion model");
     if((vt||vu||vs) && std::any_of(j.fixed_species.begin(),j.fixed_species.end(),[](const DosFixed& f){return f.condensed;}))
         fail(vs?"FIX condensed phases require volume data unavailable for V,S":"FIX condensed phases require volume data unavailable for V,T or V,U");
     if(fuel_input && (!j.fuel || !j.oxidizer || alphas.empty()))fail("FUEL, OX and ALPHA are all required");
@@ -1551,6 +1556,8 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax,std::vector<siz
     } else {
         job.warnings.push_back("В частной базе ENDEND есть только нейтральные вещества. Ion не добавляет ионы и электроны из других баз.");
     }
+    if(!job.ionized && has_charged_fix(job))
+        throw std::runtime_error("Inbibl/Incomp: charged FIX requires Ion model and charge carriers");
     if (ordinary_dos_temperature_state(job) && job.values.empty() && job.composition_points.empty())
         (void)select_astra_records(data, job.temperature_K, overlay, {}, &job.elements);
     else if (overlay) validate_astra_overlay(data);
