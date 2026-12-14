@@ -53,7 +53,13 @@ VSResult solve_vs_with_evaluator(const VSRequest& r,const std::vector<Species>& 
     std::set<std::string> names;
     for(const auto& n:r.candidates) {check(r.budget);if(!names.insert(n).second)throw std::runtime_error("Duplicate V,S candidate: "+n);ranges(find_species(data,n),r.minimum_K,r.maximum_K);}
     std::set<std::string> fixed;
-    for(const auto& f:r.fixed_species) {check(r.budget);if(!fixed.insert(f.first).second)throw std::runtime_error("Duplicate V,S fixed species: "+f.first);if(!names.count(f.first))ranges(find_species(data,f.first),r.minimum_K,r.maximum_K);}
+    for(const auto& f:r.fixed_species) {
+        check(r.budget);
+        if(!fixed.insert(f.first).second)throw std::runtime_error("Duplicate V,S fixed species: "+f.first);
+        const auto& species=find_species(data,f.first);
+        if(species.condensed)throw std::runtime_error("Volume FIX requires gas species: "+f.first);
+        if(!names.count(f.first))ranges(species,r.minimum_K,r.maximum_K);
+    }
     bool condensed_probe=false;
     auto probe=[&](double t) {
         check(r.budget);
@@ -64,16 +70,15 @@ VSResult solve_vs_with_evaluator(const VSRequest& r,const std::vector<Species>& 
         }();
         if(value.temperature_K!=t||!std::isfinite(value.pressure_Pa)||value.pressure_Pa<=0||value.ionized!=r.ionized||!std::isfinite(value.max_kkt_residual)||value.max_kkt_residual<0||value.max_kkt_residual>1e-8)
             throw std::runtime_error("Invalid V,S inner equilibrium state");
-        double gas=0;std::set<std::string> seen;ElementVector atoms{};double pos=0,neg=0;bool electron=false;
+        double gas=0;std::set<std::string> seen;ElementVector atoms{};double pos=0,neg=0;
         for(const auto& a:value.amounts) {
             check(r.budget);const auto& s=find_species(data,a.name);
             if(!seen.insert(a.name).second||(!names.count(a.name)&&!fixed.count(a.name))||s.condensed!=a.condensed||s.charge!=a.charge||!std::isfinite(a.moles)||a.moles<0)
                 throw std::runtime_error("Invalid V,S inner species state");
-            if(a.condensed && a.moles>0 && (!r.allow_condensed || !fixed.empty()))
+            if(a.condensed && a.moles>0 && !r.allow_condensed)
                 throw std::runtime_error("V,S does not support positive condensed phases or phase coexistence");
             if(!a.condensed)gas+=a.moles;for(size_t i=0;i<element_count;++i)atoms[i]+=a.moles*s.atoms[i];
             double charge=a.moles*a.charge;if(charge>0)pos+=charge;else neg-=charge;
-            if(a.name=="e-"&&a.charge==-1&&a.moles>0)electron=true;
         }
         if(!std::isfinite(gas)||gas<=0)throw std::runtime_error("Invalid V,S gas amount");
         for(size_t i=0;i<element_count;++i)if(!std::isfinite(atoms[i])||!std::isfinite(r.element_moles[i])||r.element_moles[i]<0||std::abs(atoms[i]-r.element_moles[i])>1e-9*std::max(r.element_moles[i],1e-12))throw std::runtime_error("V,S element balance failed");
@@ -82,7 +87,7 @@ VSResult solve_vs_with_evaluator(const VSRequest& r,const std::vector<Species>& 
         for(const auto& f:r.fixed_species) {const auto& species=find_species(data,f.first);for(size_t i=0;i<element_count;++i)remaining[i]-=f.second*species.atoms[i];}
         for(const auto& name:r.candidates) {const auto& species=find_species(data,name);bool active=true;for(size_t i=0;i<element_count;++i)if(species.atoms[i]>0 && remaining[i]<=0)active=false;if((active||fixed.count(name))&&!seen.count(name))throw std::runtime_error("V,S inner equilibrium omitted candidate: "+name);}
         if(r.ionized) {
-            if(!electron||!std::isfinite(pos)||!std::isfinite(neg)||std::max(pos,neg)<=0||std::abs(pos-neg)>1e-9*std::max(pos,neg)||!std::isfinite(value.charge_residual_mol)||std::abs(value.charge_residual_mol-(pos-neg))>1e-9*std::max(pos,neg))throw std::runtime_error("V,S charge balance failed");
+            if(!std::isfinite(pos)||!std::isfinite(neg)||std::max(pos,neg)<=0||std::abs(pos-neg)>1e-9*std::max(pos,neg)||!std::isfinite(value.charge_residual_mol)||std::abs(value.charge_residual_mol-(pos-neg))>1e-9*std::max(pos,neg))throw std::runtime_error("V,S charge balance failed");
             detail::verify_remaining_charge(value.amounts,r.fixed_species);
         } else if(pos!=0||neg!=0)throw std::runtime_error("V,S unexpected charge");
         const double volume=std::exp(std::log(gas)+std::log(gas_constant)+std::log(t)-std::log(value.pressure_Pa));

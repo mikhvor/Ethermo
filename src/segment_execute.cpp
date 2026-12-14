@@ -52,7 +52,7 @@ void verify_hp_probe(const Result& v,const SegmentPointInput& in,double t,const 
     if(v.temperature_K!=t || v.pressure_Pa!=in.pressure_Pa || v.ionized!=in.ionized ||
        !std::isfinite(v.max_kkt_residual) || v.max_kkt_residual<0 || v.max_kkt_residual>1e-8 ||
        !std::isfinite(v.properties.enthalpy_J))throw std::runtime_error("Invalid segmented HP TP state");
-    ElementVector atoms{};std::set<std::string> seen;double h=0,abs_h=0,positive=0,negative=0,gas=0;bool electron=false;
+    ElementVector atoms{};std::set<std::string> seen;double h=0,abs_h=0,positive=0,negative=0,gas=0;
     for(const auto& a:v.amounts) {
         check(budget);
         if(!seen.insert(a.name).second || !allowed(a.name,names,in.fixed_species) || !std::isfinite(a.moles) || a.moles<0)
@@ -65,7 +65,6 @@ void verify_hp_probe(const Result& v,const SegmentPointInput& in,double t,const 
         if(!a.condensed)gas+=a.moles;
         const double charge=a.moles*a.charge;
         if(charge>0)positive+=charge;else negative-=charge;
-        if(a.name=="e-" && a.charge==-1 && a.moles>0)electron=true;
     }
     // At fixed pressure the built-in TP solver also verifies the stability
     // of an absent gas over independent pure phases. Such a probe
@@ -90,15 +89,12 @@ void verify_hp_probe(const Result& v,const SegmentPointInput& in,double t,const 
     if(!std::isfinite(scale) || scale<=0 || std::abs(h-v.properties.enthalpy_J)>1e-9*scale)throw std::runtime_error("Segmented HP enthalpy mismatch");
     if(in.ionized && !pure_condensed) {
         const double qscale=std::max(positive,negative);
-        if(!electron || !(positive>0) || !(negative>0) || !std::isfinite(qscale) || !std::isfinite(v.charge_residual_mol) ||
+        if(!(positive>0) || !(negative>0) || !std::isfinite(qscale) || !std::isfinite(v.charge_residual_mol) ||
            std::abs(positive-negative)>1e-9*qscale || std::abs(v.charge_residual_mol-(positive-negative))>1e-9*qscale)
             throw std::runtime_error("Segmented HP charge balance mismatch");
         detail::verify_remaining_charge(v.amounts,in.fixed_species);
     }
     check(budget);
-}
-bool accepts_condensate(const SegmentPointInput& input) {
-    return input.allow_condensed_entropy && (input.mode==SegmentMode::ps || input.fixed_species.empty());
 }
 // A scan point and an exact boundary must use the same entropy and phase
 // checks as the interior search. No interpolation across a missing fit.
@@ -109,7 +105,7 @@ CheckedEntropy verify_entropy_scan(const Result& v,const SegmentPointInput& inpu
     double gas=0,atoms=0;
     for(const auto& a:v.amounts) {
         check(budget);
-        if(a.condensed && a.moles>0 && !accepts_condensate(input))throw EntropyCondensed{};
+        if(a.condensed && a.moles>0 && !input.allow_condensed_entropy)throw EntropyCondensed{};
         if(!a.condensed)gas+=a.moles;
     }
     verify_hp_probe(v,req,t,names,catalog,budget);
@@ -244,7 +240,7 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
                     catch(const TPNumericalError& e) {check(budget);if(entropy)record_skip(t,e.what());throw;}
                     catch(const CalculationCancelled&) {throw;}
                     catch(...) {check(budget);throw;}
-                    if(entropy && !accepts_condensate(input)) {
+                    if(entropy && !input.allow_condensed_entropy) {
                         for(const auto& a:state.amounts)if(a.condensed && a.moles>0)
                             {EntropyCondensed e;record_skip(t,e.what());throw e;}
                     }
@@ -279,7 +275,7 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
                     }
                 };
                 const auto entropy_search=[&](auto request,auto solver) {
-                    request.allow_condensed=accepts_condensate(input);
+                    request.allow_condensed=input.allow_condensed_entropy;
                     try {return solve_bracket(request,solver);}
                     catch(const TPNumericalError&) {}
                     catch(const EntropyCondensed&) {}

@@ -307,6 +307,17 @@ with tempfile.TemporaryDirectory(prefix='ethermo-incomp-add-oracle-') as tmp:
     assert proc.returncode == 2, (proc.returncode, proc.stdout, proc.stderr)
     assert 'duplicate' in proc.stderr.lower() or 'повтор' in proc.stderr.lower()
 
+    # A unit alias cannot repeat an existing interval. A padded index
+    # cannot serve as a second spelling even on a different interval.
+    for mode, marker in (('Inbibl', 'ENDEND'), ('Incomp', 'ENDEND'), ('Incomp', 'END')):
+        for alias, bounds in (('HE1', '300,1500'), ('He01', '1500,6000')):
+            source = (f'<Noion<{mode}>P=.1,T=1000,[He]=1;\n'
+                      'He,300,1500,40,5,0,0,0,0,0,0;\n'
+                      f'{alias},{bounds},40,6,0,0,0,0,0,0;\n{marker}\n')
+            invalid = run(path, source)
+            assert invalid.returncode == 2, (source, invalid.stderr)
+            assert 'duplicate' in invalid.stderr.lower() or 'повтор' in invalid.stderr.lower(), invalid.stderr
+
     # Existing singleton metadata stays available for old consumers.
     singleton = ('<Noion<Incomp>P=.101325,T=1000,[H]=2;\n'
                  'H2,300,1200,60,7,0,0,0,0,0,2000;\nEND\n')

@@ -533,7 +533,12 @@ bool supports_constrained_bas(const DosJob& job) {
        (job.astra_user_database && job.local_astra_catalog_source!="ASTRA.BAS") ||
        (job.fixed_species.empty() && job.exclusions.empty()) || !ordinary_dos_mode(job))return false;
     const auto neutral=[](const auto& entry){return entry.charge==0 && !entry.electron;};
-    return std::all_of(job.fixed_species.begin(),job.fixed_species.end(),neutral) &&
+    return std::all_of(job.fixed_species.begin(),job.fixed_species.end(),[&](const auto& entry){
+               if(neutral(entry))return true;
+               // The installed directory carries singly charged gases.
+               // Its electron is supplied by the pinned NASA record.
+               return job.ionized && !entry.condensed && (entry.charge==1 || entry.charge==-1);
+           }) &&
            std::all_of(job.exclusions.begin(),job.exclusions.end(),[&](const auto& entry){
                if(neutral(entry))return true;
                if(entry.electron || (entry.charge!=1 && entry.charge!=-1))return false;

@@ -105,6 +105,8 @@ Ethermo $version — Windows x64
    Для examples\magnesium-nickel-aluminum.inp нужна ваша ASTRA.BAS из ASTRA.4/pc.
    Положите её рядом с программой и оставьте поле продуктов пустым.
    Сравните набор конденсатов никеля и алюминия при 1700 и 1800 К.
+   Для examples\copper-ion-fix.inp тоже нужна ASTRA.BAS. Команда FIX
+   задаёт 0,01 моль/кг ионов меди. Программа сама определит остальные вещества.
    В examples\oxygen-argon-fix.inp заданы количества O и O3.
    Оставьте список продуктов пустым. Программа найдёт также O2 и Ar.
    В examples\steam-carbon-dioxide.inp заданы азот, водяной пар, углекислый газ и аргон при 1 м³/кг.

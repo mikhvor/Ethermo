@@ -108,7 +108,7 @@ Checked check_state(const UVRequest& r,const std::vector<Species>& data,const El
         throw std::runtime_error("Invalid inner TV result");
     if(std::abs(v.properties.ideal_gas_volume_m3-r.volume_m3)>1e-9*r.volume_m3)
         throw std::runtime_error("Inner TV volume balance failed verification");
-    ElementVector balance{};double gas=0,positive=0,negative=0,atom_sum=0,h=0,h_abs=0;bool electron=false;
+    ElementVector balance{};double gas=0,positive=0,negative=0,atom_sum=0,h=0,h_abs=0;
     std::set<std::string> seen;
     for(const auto& amount:v.amounts) {
         checkpoint(r.budget);
@@ -123,7 +123,6 @@ Checked check_state(const UVRequest& r,const std::vector<Species>& data,const El
         if(!s.condensed)gas+=amount.moles;
         const double q=amount.moles*s.charge;
         if(q>0)positive+=q;else negative-=q;
-        if(s.name=="e-"&&s.charge==-1&&amount.moles>0)electron=true;
         const double contribution=amount.moles*nasa_properties(s,t).h_J_mol;
         h+=contribution;h_abs+=std::abs(contribution);
     }
@@ -144,7 +143,7 @@ Checked check_state(const UVRequest& r,const std::vector<Species>& data,const El
     if(!std::isfinite(reconstructed_volume)||reconstructed_volume<=0 || std::abs(reconstructed_volume-r.volume_m3)>1e-9*r.volume_m3)
         throw std::runtime_error("Inner TV equation of state failed verification");
     if(r.ionized) {
-        if(!electron || !(positive>0) || !(negative>0) || !std::isfinite(positive)||!std::isfinite(negative)||!std::isfinite(v.charge_residual_mol))
+        if(!(positive>0) || !(negative>0) || !std::isfinite(positive)||!std::isfinite(negative)||!std::isfinite(v.charge_residual_mol))
             throw std::runtime_error("Inner TV lacks charge carriers");
         const double charge_tol=1e-9*std::max(positive,negative), actual=positive-negative;
         if(std::abs(actual)>charge_tol || std::abs(v.charge_residual_mol-actual)>charge_tol)

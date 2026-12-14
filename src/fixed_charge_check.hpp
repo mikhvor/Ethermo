@@ -33,6 +33,22 @@ inline void verify_remaining_charge(const std::vector<Amount>& amounts,
         group=exact_charge_sum(group,q);
     }
     const double net=exact_charge_sum(fixed_positive,-fixed_negative);
+    const auto electron=std::find_if(amounts.begin(),amounts.end(),[](const Amount& a){
+        return a.name=="e-" && a.charge==-1 && !a.condensed;
+    });
+    if(electron==amounts.end())throw std::runtime_error("Missing electron in ionized state");
+    if(net==0 && fixed_positive>0) {
+        bool positive=false,negative=false,occupied=false;
+        for(const auto& a:amounts)if(a.charge && !is_fixed(a.name)) {
+            positive|=a.charge>0;
+            negative|=a.charge<0;
+            occupied|=a.moles!=0;
+        }
+        // A zero free electron is possible only if no free cation
+        // remains. Opposite free carriers must still pass the trace check.
+        if((!positive || !negative) && !occupied && (!is_fixed("e-") || electron->moles>0))return;
+    }
+    if(!(electron->moles>0))throw std::runtime_error("Missing positive electron amount in ionized state");
     double pos=net>0?std::log(net):-std::numeric_limits<double>::infinity();
     double neg=net<0?std::log(-net):-std::numeric_limits<double>::infinity();
     const auto add=[](double current,double value) {

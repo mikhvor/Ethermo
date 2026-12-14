@@ -10,7 +10,14 @@ struct BinarySaturation {
     std::vector<std::pair<std::size_t,double>> solids;
     unsigned iterations{};
 };
+// The request contains the remaining inventory. The original totals let
+// the saturated phase balance cancel a fixed ion before rounding.
+struct FixedVapor {
+    const ElementVector& original;
+    const std::vector<std::pair<const Species*,double>>& species;
+    double moles,net_charge;
+};
 std::optional<BinarySaturation> binary_saturation(const Request&,const std::vector<int>& active,
                                                  PhaseCandidates gases,PhaseCandidates solids,
-                                                 unsigned limit);
+                                                 unsigned limit,const FixedVapor* fixed=nullptr);
 } // namespace ethermo::detail

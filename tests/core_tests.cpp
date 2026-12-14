@@ -150,6 +150,30 @@ static void fixed_condensate_vapor_tests() {
   near((amount(r,"Ar+")+amount(r,"Cu+"))/ne,1,1e-8,"fixed solid vapor charge");
 }
 static void binary_condensed_tv_tests() {
+  // With XY(s) and a fixed Y-, charge cancellation gives n_X + n_e = n_Y.
+  // Choose potentials of zero and a vapor scale equal to the fixed amount.
+  // Both neutral vapors are smaller than an ulp of the total inventory.
+  for(bool volume:{false,true}) {
+    const double fixed=1e-5,weight=std::exp(-30.),trace=fixed*weight;
+    const std::vector<Species> data{
+      {"X",{1},false,{},true,30,"synthetic"}, {"Y",{0,1},false,{},true,30-std::log(2.),"synthetic"},
+      {"X+",{1},false,{},true,-std::log1p(weight),"synthetic",1},
+      {"Y-",{0,1},false,{},true,0,"synthetic",-1}, {"e-",{},false,{},true,30,"synthetic",-1},
+      {"XY(s)",{1,1},true,{},true,0,"synthetic"}};
+    const double p=standard_pressure*(2+5*weight);
+    Request req{1000,volume?0:p,{1,1},{"X","Y","X+","e-","XY(s)"},true};
+    if(volume)req.volume_m3=fixed*gas_constant*req.temperature_K/standard_pressure;
+    req.fixed_species={{"Y-",fixed}};
+    const auto r=solve(req,data);
+    near(amount(r,"X")/trace,1,1e-8,"fixed ion neutral X trace");
+    near(amount(r,"Y")/trace,2,1e-8,"fixed ion neutral Y trace");
+    near(amount(r,"e-")/trace,1,1e-8,"fixed ion electron trace");
+    near(amount(r,"X+")/fixed,1+weight,1e-9,"fixed ion cation");
+    near(amount(r,"Y-"),fixed,0,"fixed ion anion");
+    near(amount(r,"XY(s)"),1-fixed-2*trace,1e-10,"fixed ion condensate amount");
+    near(r.pressure_Pa/p,1,1e-9,"fixed ion total pressure");
+    check(r.ionized && r.max_kkt_residual<=1e-8,"fixed ion saturation");
+  }
   for(bool ion:{false,true})for(bool second:{false,true})for(int diluents:{0,1,2}) {
     // At fixed V, n_i=A*exp(a_i.lambda+q_i*psi-g_i/RT). No XY gas
     // participates. With XY(s) alone the X and Y vapor inventories match.

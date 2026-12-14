@@ -600,10 +600,10 @@ double exact_centered_determinant(const Vector& b,const Vector& anchor,const Vec
         throw TPNumericalError("Centered determinant is unrepresentable");
     return result;
 }
-std::optional<PairedPhase> paired_phase(const Model& model) {
-    if(!model.req.fixed_species.empty())return std::nullopt;
+std::optional<PairedPhase> paired_phase(const Model& model,const ElementVector& feed,
+                                        const Species* fixed_ion=nullptr) {
+    if(!model.req.fixed_species.empty() && !fixed_ion)return std::nullopt;
     const auto& active=model.active_elements;
-    const auto& feed=model.req.element_moles;
     const auto project=[&](size_t row,double target,double scale,auto difference)->std::optional<PairedPhase> {
         // Select this formulation only near stoichiometry. Never round
         // the excess to zero, even when it is below one ulp of the total.
@@ -637,10 +637,15 @@ std::optional<PairedPhase> paired_phase(const Model& model) {
         const int a=active[positions[0]],b=active[positions[1]];
         binary.push_back({phase,positions[0],positions[1]});
         const double target=-centered_difference(*phase,a,b,feed[a],feed[b]);
+        // Verify a saturated vapor on the full feed when one charged gas
+        // has been fixed. This cancels that gas before summing traces.
+        const double shift=fixed_ion ? centered_difference(*fixed_ion,a,b,phase->atoms[a],phase->atoms[b])/fixed_ion->charge : 0.;
+        if(fixed_ion && (target!=0 || shift==0))continue;
         if(auto pair=project(positions[1],target,phase->atoms[b]*feed[a],[&](const Species& s){
-            return centered_difference(s,a,b,phase->atoms[a],phase->atoms[b]);
+            return centered_difference(s,a,b,phase->atoms[a],phase->atoms[b])-s.charge*shift;
         }))return pair;
     }
+    if(fixed_ion)return std::nullopt;
     // Two salts may share an element, e.g. Cl = 2 Mg + 2 Ca. Replace only
     // the shared element row. The determinant cancels both salts exactly
     // and preserves the sign of any small excess in the input inventory.
@@ -1102,8 +1107,7 @@ static Result solve_primary(const Request& req, const std::vector<Species>& data
 Result solve(const Request& req,const std::vector<Species>& data) {
     try {return solve_primary(req,data);}
     catch(const TPNumericalError&) {
-        if(!req.fixed_species.empty() ||
-           std::count_if(req.element_moles.begin(),req.element_moles.end(),[](double n){return n>0;})<2)throw;
+        if(std::count_if(req.element_moles.begin(),req.element_moles.end(),[](double n){return n>0;})<2)throw;
         const auto original=std::current_exception();
         try {return solve_equilibrium(req,data,1000,Retry::saturation);}
         catch(const CalculationCancelled&) {throw;}
@@ -1224,10 +1228,30 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
         if (s.condensed) { model.solids.push_back(&s); model.solid_g.push_back(g); }
         else { model.gases.push_back(&s); model.gas_g.push_back(g); }
     }
+    std::vector<const Species*> zero_ions;
     if(req.ionized) {
-        bool positive=fixed_positive_charge>0,negative=fixed_negative_charge>0,electron=fixed_electron;
+        bool positive=false,negative=false,electron=fixed_electron;
         for(const auto* gas:model.gases) {positive|=gas->charge>0;negative|=gas->charge<0;electron|=gas->name=="e-" && gas->charge==-1;}
-        if(!positive||!negative||!electron)throw std::runtime_error("Ionized model requires electron and both signs of charge");
+        if((!positive && !fixed_positive_charge) || (!negative && !fixed_negative_charge) || !electron)
+            throw std::runtime_error("Ionized model requires electron and both signs of charge");
+        if((fixed_net_charge>0 && !negative) || (fixed_net_charge<0 && !positive))
+            throw std::runtime_error("Fixed ions do not balance and no opposite free charge carriers remain");
+        // If the fixed ions cancel exactly, any unopposed free ions must
+        // be zero. Keep them in the report but omit the redundant equation
+        // from the free equilibrium. Never round a trace charge to zero.
+        if(!fixed_net_charge && (!positive || !negative)) {
+            std::size_t kept=0;
+            for(std::size_t i=0;i<model.gases.size();++i) {
+                if(model.gases[i]->charge)zero_ions.push_back(model.gases[i]);
+                else {
+                    model.gases[kept]=model.gases[i];
+                    model.gas_g[kept++]=model.gas_g[i];
+                }
+            }
+            model.gases.resize(kept);
+            model.gas_g.resize(kept);
+            req.ionized=false;
+        }
     }
     const bool singly_charged=std::all_of(model.gases.begin(),model.gases.end(),
         [](const Species* s){return s->charge>=-1 && s->charge<=1;});
@@ -1332,7 +1356,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     Vector x = linear_solve(normal, right,req.budget);
     x.push_back(std::log(model.scale));
     if(req.ionized)x.push_back(0);
-    const auto pair=paired_phase(model);
+    const auto pair=paired_phase(model,req.element_moles);
     // With several independent metal vapors a least-squares seed can
     // suppress one gas entirely before the first phase stability check.
     // Bound the starting potentials without selecting any solid up front.
@@ -1522,8 +1546,9 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     // original phase stability check still runs after that trial.
     if(saturated_pair && x.back()<=0)restart_gases();
     if(retry==Retry::saturation) {
+        const detail::FixedVapor fixed_vapor{full_req.element_moles,fixed,fixed_gas_moles,fixed_net_charge};
         const auto candidate=detail::binary_saturation(req,model.active_elements,
-            {model.gases,model.gas_g},{model.solids,model.solid_g},max_iterations);
+            {model.gases,model.gas_g},{model.solids,model.solid_g},max_iterations,fixed.empty()?nullptr:&fixed_vapor);
         if(!candidate)throw TPNumericalError("Binary saturation could not be established");
         x=candidate->potentials;
         x.push_back(candidate->log_gas_moles);
@@ -1739,7 +1764,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     }
     Result result{req.temperature_K, solved_pressure, {}, {}, 0.0, iterations, {}};
     result.input_element_moles = full_req.element_moles;
-    result.ionized=req.ionized;
+    result.ionized=full_req.ionized;
     if(auto error=gas_range_error(model,state); !error.empty())throw GasFractionUnderflow(error);
     for (size_t s = 0; s < model.gases.size(); ++s) {
         const double amount=state.gas_moles*state.fractions[s];
@@ -1755,10 +1780,13 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     }
     for(const auto& item:fixed)
         result.amounts.push_back({item.first->name,item.first->condensed,item.second,item.first->charge});
+    for(const auto* ion:zero_ions)
+        result.amounts.push_back({ion->name,false,0.,ion->charge});
     result.max_kkt_residual = std::max(result.max_kkt_residual, std::abs(state.residual[m]));
     if(centered_residual)result.max_kkt_residual=std::max(result.max_kkt_residual,*centered_residual);
     if(centered_residual) {
-        const double lp=std::log(solved_pressure)-std::log(standard_pressure);
+        const double free_fraction=model.fixed_gas_moles>0 ? std::log(state.gas_moles)-std::log(total_gas) : 0.;
+        const double lp=std::log(solved_pressure)-std::log(standard_pressure)+free_fraction;
         for(size_t i=0;i<model.gases.size();++i) {
             double residual=model.gas_g[i]+std::log(state.fractions[i])+lp;
             for(size_t j=0;j<m;++j)residual-=model.gases[i]->atoms[model.active_elements[j]]*x[j];
@@ -1767,13 +1795,13 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
             result.max_kkt_residual=std::max(result.max_kkt_residual,std::abs(residual));
         }
     }
-    if(req.ionized) {
+    if(result.ionized) {
         double positive=0,negative=0;
         for(const auto& amount:result.amounts) {const double q=amount.moles*amount.charge;if(q>0)positive+=q;else negative-=q;}
         if(!std::isfinite(positive)||!std::isfinite(negative)||positive<=0||negative<=0)throw std::runtime_error("Charge balance outside numerical range");
         result.charge_residual_mol=positive-negative;
         if(std::abs(result.charge_residual_mol)>1e-9*std::max(positive,negative))throw std::runtime_error("Charge balance failed verification");
-        result.max_kkt_residual=std::max(result.max_kkt_residual,std::abs(state.residual[phase_start-1]));
+        if(req.ionized)result.max_kkt_residual=std::max(result.max_kkt_residual,std::abs(state.residual[phase_start-1]));
     }
     for (size_t e = 0; e < element_count; ++e) {
         checkpoint(req.budget);
@@ -1791,7 +1819,10 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     // even when a dominant species makes each absolute residual look tiny.
     // Fixed amounts were already subtracted from model.req.element_moles;
     // result's fixed entries are deliberately excluded from this free balance.
-    verify_centered_balances(model,result,pair);
+    if(fixed.size()==1 && (fixed.front().first->charge==1 || fixed.front().first->charge==-1) &&
+       fixed_net_charge!=0 && !phases.empty())
+        verify_centered_balances(model,result,paired_phase(model,full_req.element_moles,fixed.front().first));
+    else verify_centered_balances(model,result,pair);
     if(three_eligible || (dilution && dilution->reactive.size()==3 && (phases.empty() || m==3)))
         verify_centered_three_balances(dilution?*reactive_model:model,result);
     if (result.max_kkt_residual > 1e-8) throw std::runtime_error("Phase stability failed verification");

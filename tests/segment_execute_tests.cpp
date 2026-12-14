@@ -452,6 +452,20 @@ void entropy_modes(){
    require(std::any_of(state.amounts.begin(),state.amounts.end(),[](const auto& a){return a.condensed && a.moles>0;})==active,
            "wrong phase in entropy search");
   }
+  if(mode==SegmentMode::vs) {
+   // A fixed gas does not prevent a different species from condensing.
+   x.fixed_species={{"Ar",1.}};
+   Request q{520,0,x.element_moles,{"H","H(cr)"},false,x.volume_m3,x.fixed_species};
+   const auto state=solve(q,phases);
+   x.target_entropy_J_per_K=state.properties.entropy_J_per_K;
+   const auto search=execute_segment_search({x},500,1500,phases);
+   const auto& segment=search.points[0].segments[0];
+   require(segment.vs && std::abs(segment.vs->tv_result.temperature_K-520)<.001 &&
+           segment.vs->tv_result.gas_only_condensed_volume_ignored,"fixed gas and free condensate in V,S");
+   x.fixed_species={{"H(cr)",.1}};
+   const auto rejected=execute_segment_search({x},500,1500,phases);
+   require(!rejected.plan.points[0].error.empty() && !rejected.roots,"V,S must still reject a fixed condensate");
+  }
  }
  const std::vector<Species> ions{{"H",{0,1,0,0},false,{cp},false,0,"fixture"},{"H+",{0,1,0,0},false,{cp},false,0,"fixture",1},{"H-",{0,1,0,0},false,{cp},false,0,"fixture",-1},{"e-",{},false,{cp},false,0,"fixture",-1}};
  for(const auto mode:{SegmentMode::ps,SegmentMode::vs}) {

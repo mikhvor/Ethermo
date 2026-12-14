@@ -129,14 +129,21 @@ bool padded_equilibrium_row(std::string_view report, std::size_t input_end, std:
         if(!((tenths>=-9999 && tenths<=-1000) || (tenths>=10000 && tenths<=99999)))return false;
         return std::abs(tenths)%10000==std::lround(suffix*10);
     }
-    // Both four and five fractional digits occur in the same SI layout.
-    // Keep the separator space-padded up to the fixed position of A=.
-    const auto end=line.find_first_not_of("0123456789",10);
-    if (line.substr(0,8) != "     k\"=" || line[9] != '.' || (end!=14 && end!=15) ||
+    // Cu and Li tables can retain two or three integer digits after
+    // the missing character. Keep the field width and the A= position.
+    const auto dot=line.find_first_not_of("0123456789",9);
+    if(line.substr(0,8)!="     k\"=" || (dot!=9 && dot!=11 && dot!=12) || line[dot]!='.')return false;
+    const auto end=line.find_first_not_of("0123456789",dot+1);
+    if ((end!=15 && !(dot==9 && end==14)) ||
         line.find_first_not_of(' ',end)!=21 ||
         !number(line,21,35,"A=") || !number(line,35,50,"Mu=") || !number(line,50,64,"Lt=") || !number(line,64,77,"Lt\"="))
         return false;
     const auto energy = previous(), pressure = previous(), heading = previous();
+    if(dot!=9 && (pressure.size()!=77 || energy.size()!=77 ||
+       !number(pressure,6,21,"P=") || !number(pressure,21,36,"T=") || !number(pressure,36,51,"V=") ||
+       !number(pressure,51,66,"S=") || !number(pressure,66,77,"I=") ||
+       !number(energy,6,21,"U=") || !number(energy,21,35,"M=") || !number(energy,35,51,"Cp=") ||
+       !number(energy,51,64,"k=") || !number(energy,64,77,"Cp\"=")))return false;
     return energy.substr(0,8) == "      U=" && energy.find("M=") == 21 &&
            pressure.substr(0,8) == "      P=" && pressure.find("T=") == 21 &&
            trim_report_line(heading) == "Характеристики равновесия - СИ";
@@ -382,7 +389,7 @@ void verify_condensed_tv(Result& state,const Request& request,const std::vector<
        !std::isfinite(state.properties.enthalpy_J-state.pressure_Pa*(*request.volume_m3)) ||
        !std::isfinite(state.properties.ideal_gas_volume_m3) || std::abs(state.properties.ideal_gas_volume_m3-*request.volume_m3)>1e-9*(*request.volume_m3))
         throw std::runtime_error("Invalid condensed V,T equilibrium state");
-    ElementVector atoms{},remaining=request.element_moles;std::set<std::string> seen;double gas=0,pos=0,neg=0;bool electron=false;
+    ElementVector atoms{},remaining=request.element_moles;std::set<std::string> seen;double gas=0,pos=0,neg=0;
     for(const auto& f:request.fixed_species) {
         const auto& species=find_species(data,f.first);
         for(size_t e=0;e<element_count;++e)remaining[e]-=f.second*species.atoms[e];
@@ -397,7 +404,6 @@ void verify_condensed_tv(Result& state,const Request& request,const std::vector<
         for(size_t e=0;e<element_count;++e)atoms[e]+=a.moles*species.atoms[e];
         if(!a.condensed)gas+=a.moles;
         const double charge=a.moles*a.charge;if(charge>0)pos+=charge;else neg-=charge;
-        if(a.name=="e-" && a.charge==-1 && a.moles>0)electron=true;
     }
     for(const auto& f:request.fixed_species)if(!seen.count(f.first))throw std::runtime_error("Condensed V,T omitted fixed species");
     for(const auto& name:request.candidates) {
@@ -413,7 +419,7 @@ void verify_condensed_tv(Result& state,const Request& request,const std::vector<
     if(!std::isfinite(volume) || volume<=0 || std::abs(volume-*request.volume_m3)>1e-9*(*request.volume_m3))throw std::runtime_error("Condensed V,T equation of state failed");
     if(request.ionized) {
         const double tolerance=1e-9*(std::max)(pos,neg);
-        if(!electron || !(pos>0) || !(neg>0) || !std::isfinite(pos) || !std::isfinite(neg) || !std::isfinite(state.charge_residual_mol) ||
+        if(!(pos>0) || !(neg>0) || !std::isfinite(pos) || !std::isfinite(neg) || !std::isfinite(state.charge_residual_mol) ||
            std::abs(pos-neg)>tolerance || std::abs(state.charge_residual_mol-(pos-neg))>tolerance)
             throw std::runtime_error("Condensed V,T charge balance failed");
         detail::verify_remaining_charge(state.amounts,request.fixed_species);
@@ -2330,7 +2336,8 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
                 for(const auto& name:point.candidates)check_fit(name);
                 for(const auto& fixed:point_fixed)check_fit(fixed.first);
             }
-            if(direct_table_fix || !local_ions.empty())remove_table_fixed(point.candidates,result.fixed_species);
+            if(direct_table_fix || !local_ions.empty() || (inverse_bas && constrained_bas))
+                remove_table_fixed(point.candidates,result.fixed_species);
             if(constrained_bas && (direct_bas_constraints || inverse_bas || !local_ions.empty())) {
                 const std::set<std::string> candidates(point.candidates.begin(),point.candidates.end());
                 std::array<bool,element_count> covered{};

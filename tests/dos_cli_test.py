@@ -530,7 +530,9 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     second = table.replace('1350', '1450').replace('\x00.34567', '\x00.45678')
     # A Si/Ar run in DOSBox also prints k" with four digits after the dot.
     short_ratio = table.replace('\x00.34567', '\x00.3545 ')
-    report = frame([source], short_ratio + '\r\n' + second)
+    copper = table.replace('\x00.34567', '\x0016.527')
+    lithium = table.replace('\x00.34567', '\x00795.89')
+    report = frame([source], '\r\n'.join((short_ratio, second, copper, lithium)))
     for codec in ('cp866', 'utf8'):
         path.write_bytes(report.encode(codec))
         restored = parsed(invoke(path, '--dos-report-input'), 0)
@@ -541,6 +543,10 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
                         table.replace(' U=', ' X='), table.replace(' M=', ' X='),
                         short_ratio.replace('\x00.3545 ', '\x00.354  '),
                         short_ratio.replace('\x00.3545 ', '\x00.3545x'),
+                        copper.replace('\x0016.527', '\x0016.52 '),
+                        copper.replace(' Cp=', ' xx='),
+                        lithium.replace('\x00795.89', '\x0079a.89'),
+                        lithium.replace(' S=', ' X='),
                         short_ratio.replace(' Mu=', ' ??='), table.replace(' A=', ' X='),
                         table.replace('Mu=0', 'Mu=\0'), table[:-1]):
             path.write_bytes(frame([source], second + '\r\n' + damaged).encode(codec))

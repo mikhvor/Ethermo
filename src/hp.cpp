@@ -163,7 +163,6 @@ HPResult solve_hp_with_evaluator(const HPRequest& r,const std::vector<Species>& 
         if(!std::isfinite(v.properties.enthalpy_J) || !std::isfinite(v.temperature_K) || v.temperature_K!=t) throw std::runtime_error("Invalid inner TP result");
         const bool verify_enthalpy=r.ionized || !r.fixed_species.empty();
         double gas=0,positive=0,negative=0;
-        bool electron=false;
         if(r.search_bracket || verify_enthalpy) {
             if(!std::isfinite(v.pressure_Pa) || v.pressure_Pa!=r.pressure_Pa || !std::isfinite(v.max_kkt_residual) || v.max_kkt_residual>1e-8 || v.max_kkt_residual<0)
                 throw std::runtime_error("Inner TP pressure or KKT verification failed");
@@ -186,7 +185,6 @@ HPResult solve_hp_with_evaluator(const HPRequest& r,const std::vector<Species>& 
                     const double q=a.moles*a.charge;
                     if(!std::isfinite(q))throw std::runtime_error("Invalid inner TP charge amount");
                     if(q>0)positive+=q;else negative-=q;
-                    if(a.name=="e-" && a.charge==-1 && a.moles>0)electron=true;
                 }
             }
             for(const auto& name:r.candidates)
@@ -218,7 +216,7 @@ HPResult solve_hp_with_evaluator(const HPRequest& r,const std::vector<Species>& 
                std::abs(v.properties.ideal_gas_volume_m3-volume)>1e-9*volume)
                 throw std::runtime_error("Inner TP gas volume failed verification");
             if(!std::isfinite(v.charge_residual_mol))throw std::runtime_error("Inner TP did not validate ionized charge balance");
-            if(!electron || !(positive>0) || !(negative>0) || !std::isfinite(positive) || !std::isfinite(negative))throw std::runtime_error("Inner TP lacks charge carriers");
+            if(!(positive>0) || !(negative>0) || !std::isfinite(positive) || !std::isfinite(negative))throw std::runtime_error("Inner TP lacks charge carriers");
             const double charge_tolerance=1e-9*std::max(positive,negative), actual=positive-negative;
             if(std::abs(actual)>charge_tolerance || std::abs(v.charge_residual_mol-actual)>charge_tolerance)throw std::runtime_error("Inner TP charge balance failed verification");
             checkpoint(r.budget);

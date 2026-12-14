@@ -106,7 +106,8 @@ std::vector<Species> select_bas_rows(DosJob& job,std::string_view bytes,
     }
     auto catalog=decode_astra_bas_index(bytes,inventories,job.ionized,grouped);
     if(job.ionized && std::none_of(catalog.species.begin(),catalog.species.end(),
-                                [](const Species& row){return row.charge>0;})) {
+                                [](const Species& row){return row.charge>0;}) &&
+       std::none_of(job.fixed_species.begin(),job.fixed_species.end(),[](const DosFixed& f){return f.charge!=0;})) {
         // In a neutral feed without any compatible cations all negative
         // carriers must be absent as well. DOS treats Ag this way even
         // with Ion. Preserve grouped intervals only for inverse searches.
@@ -136,7 +137,27 @@ std::vector<Species> select_bas_rows(DosJob& job,std::string_view bytes,
 std::vector<Species> load_bas_rows(DosJob& job,std::string_view bytes,
         const std::vector<ElementVector>& inventories,bool grouped) {
     auto active=select_bas_rows(job,bytes,inventories,grouped);
-    if(active.empty() || job.exclusions.empty())return active;
+    if(active.empty())return active;
+    // Keep an existing NASA-only constraint usable when its ion is missing
+    // from the installed catalog. Never mix a single missing ion into BAS.
+    for(const auto& fixed:job.fixed_species) {
+        if(!fixed.charge)continue;
+        if(std::none_of(active.begin(),active.end(),[](const Species& row){return row.charge>0;})) {
+            job.local_astra_index.reset();
+            job.warnings.push_back("В ASTRA.BAS нет положительных ионов для FIX в данной смеси. Для всего задания используется встроенная база NASA.");
+            return {};
+        }
+        const auto matches=[&](const Species& row){
+            return !row.synthetic && !row.condensed && row.charge==fixed.charge && row.atoms==fixed.atoms;
+        };
+        const auto& nasa=nasa_species();
+        if(std::none_of(active.begin(),active.end(),matches) && std::any_of(nasa.begin(),nasa.end(),matches)) {
+            job.local_astra_index.reset();
+            job.warnings.push_back("В ASTRA.BAS отсутствует ион FIX "+fixed.source_name+". Для всего задания используется встроенная база NASA.");
+            return {};
+        }
+    }
+    if(job.exclusions.empty())return active;
 
     // DEL can refer to an element outside all feeds or to a condensed
     // phase omitted by the selected model. Look up only the identity.

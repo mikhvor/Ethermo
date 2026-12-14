@@ -236,6 +236,32 @@ def inverse_cases(path, directive, marker):
     def enthalpy(t, hf):
         return (5 * t + hf) * 4.184 / 4.002602
 
+    # Optional unit indices can vary between fits. Keep the original row
+    # labels in the report and one product ID throughout both searches.
+    for first, second in (('He', 'He1'), ('He', 'HE1'), ('HE1', 'He')):
+        table = (f'{first},300,1500,40,5,0,0,0,0,0,0;\n'
+                 f'{second},1500,6000,40,6,0,0,0,0,0,0;')
+        expected = 'He' if overlay else first
+        temperatures = (1000, 1500, 2000)
+        targets = [(5 if t <= 1500 else 6) * t * 4.184 / 4.002602 for t in temperatures]
+        values = ','.join(f'{v:.17g}' for v in targets)
+        for axis in ('T=1000,1500,2000', f'I={values}'):
+            points = run(f'P=.1,{axis},[He]=1', table)
+            assert len(points) == 3
+            for point, t, target in zip(points, temperatures, targets):
+                assert point['status'] == 'ok' and point['candidates'] == [expected], point
+                rows = point[records_key]
+                assert [r['species'] for r in rows] == [first, second]
+                assert [r['active'] for r in rows] == [t <= 1500, t > 1500]
+                if overlay:
+                    assert all(r['canonical_species'] == expected for r in rows)
+                state = point['result'] if axis.startswith('T') else point['result']['tp_result']
+                gas, = state['species']
+                assert gas['name'] == expected and gas['phase'] == 'gas'
+                near(gas['amount_mol'], 1000 / 4.002602)
+                near(state['temperature_K'], t)
+                near(state['properties']['enthalpy_J'], 1000 * target)
+
     continuous = ('He,300,1500,40,5,0,0,0,0,0,0;\n'
                   'He,1500,6000,40,5,0,0,0,0,0,0;')
     joint, = run(f'P=.1,I={enthalpy(1500, 0):.17g},[He]=1', continuous)

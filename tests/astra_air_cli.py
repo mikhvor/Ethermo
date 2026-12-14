@@ -836,6 +836,9 @@ def check_ion_bas_constraints(invoke, bas, data, rows):
         ("DEL=+1*Xe", {"Xe+"}, {}),
         ("FIX=Xe2-.5", set(), {"Xe2": .5}),
         ("FIX=Xe2-.5,DEL=+1*Xe", {"Xe+"}, {"Xe2": .5}),
+        ("FIX=+1*Ar-.01", set(), {"Ar+": .01}),
+        ("FIX=+1*Ar-.01,e--.01", set(), {"Ar+": .01, "e-": .01}),
+        ("FIX=+1*Xe-.01,e--.01,DEL=+1*Ar", {"Ar+"}, {"Xe+": .01, "e-": .01}),
     ):
         for axis in ("P=.1", "V=1"):
             source = f"{axis},T=1000,{mix},{constraint};"
@@ -848,9 +851,11 @@ def check_ion_bas_constraints(invoke, bas, data, rows):
             assert sources == {s: "NASA9_pinned" if s == "e-" else "ASTRA.BAS" for s in free | fixed.keys()}
             n = {s["name"]: s["amount_mol"] for s in point["result"]["species"]}
             assert n.keys() == sources.keys() and all(n[s] == v for s, v in fixed.items())
-            close(n["Ar"] + n["Ar+"], 500 / 39.948)
+            if "Ar+" in fixed and "e-" in fixed:
+                assert n["Xe+"] == 0
+            close(n["Ar"] + n.get("Ar+", 0), 500 / 39.948)
             close(n["Xe"] + n.get("Xe+", 0) + 2*n.get("Xe2", 0), 500 / 131.293)
-            close(n["e-"], n["Ar+"] + n.get("Xe+", 0))
+            close(n["e-"], n.get("Ar+", 0) + n.get("Xe+", 0))
             if axis == "P=.1":
                 h = point["result"]["properties"]["enthalpy_J"]/1000
                 inverse = invoke(source.replace("T=1000", f"I={h:.17g}"), "--t-min", "800", "--t-max", "1200")
@@ -858,6 +863,10 @@ def check_ion_bas_constraints(invoke, bas, data, rows):
                 assert solved["status"] == "ok" and set(solved["candidates"]) == free
                 assert {r["species"] for r in solved["thermodynamic_data"]["species"]} == sources.keys()
                 same_state(solved["result"]["tp_result"], point["result"])
+    # No free charge carrier remains to offset even a one-ULP imbalance.
+    unbalanced = invoke(f"<Ion>V=1,T=1000,{mix},FIX=+1*Xe-.01,e--.010000000000000002,DEL=+1*Ar;")
+    bad, = unbalanced["points"]
+    assert bad["status"] == "error" and "result" not in bad and "do not balance" in bad["error"]
     # Excluding an ion with a missing interval must not trigger NASA fallback.
     struct.pack_into("<f", ionized, offset(slots["Xe+"], 0), 1300)
     bas.write_bytes(ionized)

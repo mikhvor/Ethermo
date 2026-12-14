@@ -78,13 +78,13 @@ def fixture():
     return data, records
 
 
-def invoke(exe, job, *args, expected=3):
+def invoke(exe, job, *args, expected=3, error_text=b"ASTRA.BAS"):
     source = exe.parent / "job.inp"
     source.write_text(job, encoding="ascii")
     proc = subprocess.run([exe, "--dos-file", source, *args], cwd=exe.parent, capture_output=True, timeout=30)
     assert proc.returncode == expected, (job, proc.returncode, proc.stderr, proc.stdout[:300])
     if expected == 2:
-        assert b"ASTRA.BAS" in proc.stderr and not proc.stdout, proc.stderr
+        assert error_text in proc.stderr and not proc.stdout, proc.stderr
         return proc.stderr.decode("utf-8")
     if "--dos-output" in args:
         return proc.stdout.decode("utf-8")
@@ -226,6 +226,92 @@ def check_inverse_chlorides(exe, records):
                     assert math.isclose(actual[species], amount, rel_tol=3e-6, abs_tol=1e-12), (job, species)
 
 
+def check_fixed_lithium(exe, data):
+    # Li+ exists only in the installed catalog. It contributes to both the
+    # elemental and charge balances, but is not a free product.
+    free = {"Li", "Li2", "Li(c)", "Li2+", "Li3+", "Ar", "Ar+", "e-"}
+    expected = free | {"Li+"}
+
+    def checked_state(doc, key=None):
+        info = doc["thermodynamic_data"]
+        assert doc["status"] == "partial" and info["local_astra_catalog_source"] == "ASTRA.BAS"
+        assert info["kind"] == "mixed_pinned_nasa_astra_unverified"
+        if sys.platform == "win32":
+            assert info["local_astra_catalog_sha256"] == hashlib.sha256(data).hexdigest()
+        fixed, = doc["fixed_species"]
+        assert fixed["input"] == "+1*Li" and fixed["resolved"] == "Li+" and fixed["amount_mol_per_kg"] == .01
+        point, = doc["points"]
+        assert point["status"] == "ok", point.get("error")
+        assert set(point["candidates"]) == free and len(point["candidates"]) == len(free)
+        fits = point["thermodynamic_data"]["species"]
+        assert len(fits) == len(expected)
+        assert {r["species"]: r["source"] for r in fits} == {
+            name: "NASA9_pinned" if name == "e-" else "ASTRA.BAS" for name in expected}
+        state = point["result"][key] if key else point["result"]
+        assert state["ionized"] and abs(state["temperature_K"] - 2000) < .0003
+        amounts = {sp["name"]: sp["amount_mol"] for sp in state["species"]}
+        assert amounts.keys() == expected and len(state["species"]) == len(expected)
+        assert amounts["Li+"] == .01 and amounts["e-"] > 0
+        for sp in state["species"]:
+            assert sp["charge"] == (-1 if sp["name"] == "e-" else int(sp["name"].endswith("+")))
+        close(sum(n for name, n in amounts.items() if name.endswith("+")), amounts["e-"])
+        for atom in ("Li", "Ar"):
+            close(sum(n * ATOMS.get(name, {}).get(atom, 0) for name, n in amounts.items()),
+                  doc["input"]["element_moles"][atom])
+        return state
+
+    for coord, axis, key in (("P=.1", "I", "tp_result"), ("V=1", "U", "tv_result")):
+        job = f"<Ion>{coord},T=2000,[Li]=1,[Ar]=5,FIX=+1*Li-.01;"
+        state = checked_state(invoke(exe, job))
+        target = state["properties"]["enthalpy_J"]
+        if axis == "U":
+            target -= state["pressure_Pa"] * state["properties"]["ideal_gas_volume_m3"]
+        inverse = invoke(exe, job.replace("T=2000", f"{axis}={target/1000:.17g}"),
+                         "--t-min", "1800", "--t-max", "2200")
+        solved = checked_state(inverse, key)
+        if axis == "U":
+            close(solved["properties"]["ideal_gas_volume_m3"], 1)
+        else:
+            close(solved["pressure_Pa"], 100000)
+        invoke(exe, job[:-1] + ",DEL=+1*Li;", expected=2, error_text=b"also excluded")
+
+
+def check_fixed_charge_pair(exe):
+    # The catalog has no Cl+. With equal fixed Ar+ and Cl- amounts,
+    # the only remaining negative carrier, e-, is exactly zero.
+    for coord, param, key in (("P=.1", "I", "tp_result"), ("V=1", "U", "tv_result")):
+        job = f"<Ion>{coord},T=2000,[Cl]=1,[Ar]=5,FIX=+1*Ar-.01,-1*Cl-.01;"
+
+        def verify(doc, nested=None):
+            assert doc["thermodynamic_data"]["local_astra_catalog_source"] == "ASTRA.BAS"
+            point, = doc["points"]
+            assert point["status"] == "ok" and set(point["candidates"]) == {"Cl", "Cl2", "Ar", "e-"}
+            state = point["result"][nested] if nested else point["result"]
+            assert state["ionized"] and state["charge_residual_mol"] == 0
+            n = {item["name"]: item["amount_mol"] for item in state["species"]}
+            assert n["Ar+"] == n["Cl-"] == .01 and n["e-"] == 0
+            close(n["Cl"] + 2*n["Cl2"] + .01, doc["input"]["element_moles"]["Cl"])
+            close(n["Ar"] + .01, doc["input"]["element_moles"]["Ar"])
+            assert abs(state["temperature_K"] - 2000) < .001
+            return state
+
+        state = verify(invoke(exe, job))
+        props = state["properties"]
+        energy = props["enthalpy_J"]
+        if param == "U":
+            energy -= state["pressure_Pa"] * props["ideal_gas_volume_m3"]
+        for axis, value in ((param, energy), ("S", props["entropy_J_per_K"])):
+            inverse = job.replace("T=2000", f"{axis}={value/1000:.17g}")
+            verify(invoke(exe, inverse, "--t-min", "1800", "--t-max", "2200"), key)
+
+    # Without Ar the installed set cannot balance fixed Cl-. Use one
+    # complete NASA catalog for this job, including the missing cation.
+    fallback = invoke(exe, "<Ion>P=.1,T=3000,[Cl]=1,FIX=-1*Cl-.01;", expected=0)
+    assert "local_astra_catalog_source" not in fallback["thermodynamic_data"]
+    assert any("ASTRA.BAS" in w and "NASA" in w for w in fallback["warnings"])
+    assert "Cl+" in fallback["points"][0]["candidates"]
+
+
 def check_incomplete(doc):
     assert doc["status"] == "partial" and doc["thermodynamic_data"]["kind"] == "NASA9_pinned"
     assert "local_astra_catalog_source" not in doc["thermodynamic_data"]
@@ -308,6 +394,8 @@ def check_install(exe):
 
     data, records = fixture()
     bas.write_bytes(data)
+    check_fixed_lithium(exe, data)
+    check_fixed_charge_pair(exe)
     check_condensed_entropy(exe, records)
     check_inverse_chlorides(exe, records)
     # This BAS subset has chloride but no positive ion of chlorine.

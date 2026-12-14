@@ -65,6 +65,9 @@ class Saturation {
     const Request& req;
     const Pair feed;
     double log_scale{};
+    double log_fixed=absent,positive=absent,negative=absent;
+    Pair original{},fixed_atoms{};
+    int fixed_charge{};
     const std::vector<double>& g;
     std::vector<Pair> atoms,phases;
     const PhaseCandidates gases;
@@ -148,6 +151,7 @@ class Saturation {
     // the feed must lie outside their span. A wholly gaseous element is
     // sufficient. Otherwise project the pair onto the remaining direction.
     bool gas_amount_determined() const {
+        if(log_fixed!=absent)return true;
         for(const auto& group:reservoirs)
             if(state.potentials[group.position]<group.cap)return true;
         if(separate_only || state.solids.size()>=state.potentials.size())return false;
@@ -171,7 +175,7 @@ class Saturation {
         state.solids.clear();
         // Normalize the independent inventories at every charge trial.
         const auto balance=[&](double phi) {
-            double pos=absent,neg=absent;
+            double pos=positive,neg=negative;
             for(size_t i=0;i<atoms.size();++i) {
                 check();
                 const double w=-gases.g_rt[i]+atoms[i].x*lambda.x+atoms[i].y*lambda.y+
@@ -217,12 +221,17 @@ class Saturation {
     // These are sums of positive terms, evaluated in log space. Their
     // difference determines the amount left for the other condensate.
     std::pair<double,double> projection(Pair normal) const {
-        const double target=det(feed,normal);
+        // For a single fixed ion subtract a multiple of the charge balance
+        // so its coefficient is exactly zero. For NaCl(s) with fixed Cl-
+        // this gives Na - Cl - z, cancelling both Cl- and the dominant Na+
+        // before summing the trace vapors, even at equal feed amounts.
+        const double shift=fixed_charge ? det(fixed_atoms,normal)/fixed_charge : 0.;
+        const double target=det(fixed_charge ? original : feed,normal);
         double plus=target>0?std::log(target):absent;
         double minus=target<0?std::log(-target):absent;
         for(size_t i=0;i<atoms.size();++i) {
             check();
-            const double d=det(atoms[i],normal);
+            const double d=det(atoms[i],normal)-shift*gases.species[i]->charge;
             if(d==0)continue;
             auto& sum=d>0?minus:plus;
             sum=log_add(sum,log_moles[i]+std::log(std::abs(d)));
@@ -261,7 +270,7 @@ class Saturation {
     }
 public:
     Saturation(const Request& r,const std::vector<int>& active,size_t a,size_t b,
-               PhaseCandidates gas,PhaseCandidates solid,unsigned cap)
+               PhaseCandidates gas,PhaseCandidates solid,unsigned cap,const FixedVapor* fixed)
         : req(r),feed{r.element_moles[active[a]],r.element_moles[active[b]]},
           g(solid.g_rt),gases(gas),first(a),second(b),log_moles(gas.species.size()),limit(cap),
           separate_only(a==b) {
@@ -269,6 +278,19 @@ public:
         for(size_t j=0;j<active.size();++j)if(separate_only || (j!=a && j!=b))
             reservoirs.push_back({j,std::log(r.element_moles[active[j]]),{},{}});
         const auto pair=[&](const Species& s){return separate_only?Pair{}:Pair{s.atoms[active[a]],s.atoms[active[b]]};};
+        if(fixed) {
+            if(fixed->moles>0)log_fixed=std::log(fixed->moles);
+            if(fixed->net_charge>0)positive=std::log(fixed->net_charge);
+            if(fixed->net_charge<0)negative=std::log(-fixed->net_charge);
+            if(!separate_only && fixed->species.size()==1 && fixed->net_charge!=0) {
+                const auto& ion=*fixed->species.front().first;
+                if(ion.charge==1 || ion.charge==-1) {
+                    fixed_charge=ion.charge;
+                    fixed_atoms=pair(ion);
+                    original={fixed->original[active[a]],fixed->original[active[b]]};
+                }
+            }
+        }
         for(size_t i=0;i<gas.species.size();++i) {
             check();
             const auto& s=*gas.species[i];
@@ -353,7 +375,10 @@ public:
         double inventory=0;
         for(double n:req.element_moles)inventory+=n;
         const double target=std::log(req.pressure_Pa)-std::log(standard_pressure);
-        double scale=std::log(inventory)-target;
+        // Pressure includes the fixed gas. The returned log_gas_moles
+        // must still describe only the free species for the KKT check.
+        const auto pressure_error=[&]{return log_add(log_fixed,state.log_gas_moles)-log_scale-target;};
+        double scale=log_add(log_fixed,std::log(inventory))-target;
         double previous=0,last_error=0,lo=absent,hi=-absent;
         bool have_previous=false;
         for(unsigned step=0;step<48;++step) {
@@ -365,7 +390,7 @@ public:
                 scale-=2;
                 continue;
             }
-            const double error=state.log_gas_moles-scale-target;
+            const double error=pressure_error();
             if(!std::isfinite(error))return std::nullopt;
             if(std::abs(error)<1e-11) {
                 if(!gas_amount_determined())return std::nullopt;
@@ -374,8 +399,8 @@ public:
                 // Require a resolved sign change on both sides of the root.
                 auto result=state;
                 constexpr double delta=1e-7,margin=4e-12;
-                if(!at_scale(scale-delta) || !(state.log_gas_moles-log_scale-target>margin) ||
-                   !at_scale(scale+delta) || !(state.log_gas_moles-log_scale-target< -margin))
+                if(!at_scale(scale-delta) || !(pressure_error()>margin) ||
+                   !at_scale(scale+delta) || !(pressure_error()< -margin))
                     return std::nullopt;
                 result.iterations=iterations;
                 return result;
@@ -399,8 +424,8 @@ public:
 
 std::optional<BinarySaturation> binary_saturation(const Request& req,const std::vector<int>& active,
                                                  PhaseCandidates gases,PhaseCandidates solids,
-                                                 unsigned limit) {
-    if(!req.fixed_species.empty() || active.size()<2 || solids.species.empty())return std::nullopt;
+                                                 unsigned limit,const FixedVapor* fixed) {
+    if((!req.fixed_species.empty() && !fixed) || active.size()<2 || solids.species.empty())return std::nullopt;
     // Keep every mixed molecule and mixed solid in the same pair. A
     // one-element phase can be eliminated, regardless of stoichiometry.
     std::vector<size_t> pair;
@@ -415,6 +440,6 @@ std::optional<BinarySaturation> binary_saturation(const Request& req,const std::
         }
     }
     const size_t a=pair.empty()?0:pair[0],b=pair.empty()?0:pair[1];
-    return Saturation(req,active,a,b,gases,solids,limit).solve();
+    return Saturation(req,active,a,b,gases,solids,limit,fixed).solve();
 }
 } // namespace ethermo::detail

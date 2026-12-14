@@ -76,7 +76,7 @@ PSResult solve_ps_with_evaluator(const PSRequest& r,const std::vector<Species>& 
         }();
         if(value.temperature_K!=t||value.pressure_Pa!=r.pressure_Pa||value.ionized!=r.ionized||!std::isfinite(value.max_kkt_residual)||value.max_kkt_residual<0||value.max_kkt_residual>1e-8)
             throw std::runtime_error("Invalid P,S inner equilibrium state");
-        double gas=0;std::set<std::string> seen;ElementVector atoms{};double pos=0,neg=0;bool electron=false;
+        double gas=0;std::set<std::string> seen;ElementVector atoms{};double pos=0,neg=0;
         for(const auto& a:value.amounts) {
             check(r.budget);const auto& s=find_species(data,a.name);
             if(!seen.insert(a.name).second||(!names.count(a.name)&&!fixed.count(a.name))||s.condensed!=a.condensed||s.charge!=a.charge||!std::isfinite(a.moles)||a.moles<0)
@@ -85,7 +85,6 @@ PSResult solve_ps_with_evaluator(const PSRequest& r,const std::vector<Species>& 
                 throw std::runtime_error("P,S does not support positive condensed phases or phase coexistence");
             if(!a.condensed)gas+=a.moles;for(size_t i=0;i<element_count;++i)atoms[i]+=a.moles*s.atoms[i];
             double charge=a.moles*a.charge;if(charge>0)pos+=charge;else neg-=charge;
-            if(a.name=="e-"&&a.charge==-1&&a.moles>0)electron=true;
         }
         const bool pure=gas==0 && r.allow_condensed && r.fixed_species.empty() &&
                         detail::fully_condensed(value,r.element_moles,
@@ -97,7 +96,7 @@ PSResult solve_ps_with_evaluator(const PSRequest& r,const std::vector<Species>& 
         for(const auto& f:r.fixed_species) {const auto& species=find_species(data,f.first);for(size_t i=0;i<element_count;++i)remaining[i]-=f.second*species.atoms[i];}
         for(const auto& name:r.candidates) {const auto& species=find_species(data,name);bool active=true;for(size_t i=0;i<element_count;++i)if(species.atoms[i]>0 && remaining[i]<=0)active=false;if((active||fixed.count(name))&&!seen.count(name))throw std::runtime_error("P,S inner equilibrium omitted candidate: "+name);}
         if(r.ionized && !pure) {
-            if(!electron||!std::isfinite(pos)||!std::isfinite(neg)||std::max(pos,neg)<=0||std::abs(pos-neg)>1e-9*std::max(pos,neg)||!std::isfinite(value.charge_residual_mol)||std::abs(value.charge_residual_mol-(pos-neg))>1e-9*std::max(pos,neg))throw std::runtime_error("P,S charge balance failed");
+            if(!std::isfinite(pos)||!std::isfinite(neg)||std::max(pos,neg)<=0||std::abs(pos-neg)>1e-9*std::max(pos,neg)||!std::isfinite(value.charge_residual_mol)||std::abs(value.charge_residual_mol-(pos-neg))>1e-9*std::max(pos,neg))throw std::runtime_error("P,S charge balance failed");
             detail::verify_remaining_charge(value.amounts,r.fixed_species);
         } else if(pos!=0||neg!=0)throw std::runtime_error("P,S unexpected charge");
         const double volume=gas*gas_constant*t/r.pressure_Pa;

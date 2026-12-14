@@ -63,6 +63,33 @@ bool valid_formula(std::string_view id) {
            id.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")==id.npos;
 }
 std::string upper(std::string x) {for(char& c:x)if(c>='a'&&c<='z')c=char(c-'a'+'A');return x;}
+// Validated ASTRA text names can omit a unit after a two-letter symbol
+// or the final element. Make those units explicit so C1O and CO stay
+// distinct, without changing the order, charge or phase of a source row.
+std::string table_identity(const std::string& name) {
+    std::string key;
+    std::size_t pos=0;
+    const auto letter=[&] {return pos<name.size() && name[pos]>='A' && name[pos]<='Z';};
+    while(letter()) {
+        key+=name[pos++];
+        if(letter())key+=name[pos++];
+        auto start=pos;
+        while(pos<name.size() && name[pos]>='0' && name[pos]<='9')++pos;
+        if(start==pos)key+='1';
+        else {
+            // Detect padded aliases in the same group, then reject them.
+            while(start+1<pos && name[start]=='0')++start;
+            key.append(name,start,pos-start);
+        }
+    }
+    key.append(name,pos);
+    return key;
+}
+bool padded_index(const std::string& name) {
+    for(std::size_t i=1;i<name.size();++i)
+        if(name[i]=='0' && name[i-1]>='A' && name[i-1]<='Z')return true;
+    return false;
+}
 double number(const std::string& s) {
     if(s.empty())throw std::runtime_error("Inbibl: empty numeric field");
     double v{};const char* start=s.data();const char* end=start+s.size();
@@ -163,14 +190,27 @@ std::vector<AstraSpeciesRows> group_astra_records(const std::vector<Species>& re
         validate_record(row,index);
         // BAS encodes individual atomic numbers. CO and Co are distinct.
         const auto name = index ? row.name : upper(row.name);
-        const auto entry = by_name.emplace(overlay ? formula_spelling(name) : name, groups.size());
+        const bool text=row.reference==astra_text_reference;
+        // An overlay still has to reject two names resolving to the same NASA slot.
+        const auto key=overlay ? formula_spelling(name) : text ? table_identity(name) : name;
+        const auto entry = by_name.emplace(key, groups.size());
         if (entry.second) {
             groups.emplace_back();
             if (overlay) groups.back().original = find_astra_overlay_species_with_checkpoint(row, checkpoint);
         }
         auto& group = groups[entry.first->second];
-        if (overlay && !group.rows.empty() && upper(records[group.rows.front()].name) != name)
-            throw std::runtime_error("Incomp: duplicate species with alternate spelling");
+        if(text)for(auto previous:group.rows) {
+            const auto& prior=records[previous];
+            const auto other=upper(prior.name);
+            if(other==name)continue; // Exact or case-only repeats retain source precedence.
+            const auto& a=prior.intervals.front();
+            const auto& b=row.intervals.front();
+            if((overlay && table_identity(other)!=table_identity(name)) ||
+               prior.atoms!=row.atoms || prior.charge!=row.charge || prior.condensed!=row.condensed ||
+               padded_index(other) || padded_index(name) ||
+               (a.minimum_K==b.minimum_K && a.maximum_K==b.maximum_K))
+                throw std::runtime_error("Inbibl/Incomp: duplicate species with alternate spelling");
+        }
         group.rows.push_back(i);
     }
     return groups;
