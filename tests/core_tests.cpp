@@ -242,6 +242,105 @@ static void binary_condensed_tv_tests() {
     }
   }
 }
+static void ternary_saturation_tests() {
+  // At V=2 RT/P0 the gases X, Y, Z and XZ contain 2, 1, .5 and .5 mol.
+  // X+ adds .5 mol, balanced by .25 mol each of Y- and electrons.
+  // The gas has a strictly positive X-Y excess, so TP fixes its amount
+  // when XY(s) and Z(s) are the only active condensates.
+  for(bool ion:{false,true})for(bool tv:{false,true})for(bool third:{false,true}) {
+    if(third && !tv)continue;
+    constexpr double lx=.5,ly=-.5,lz=-1,psi=.25;
+    const double q=ion?.25:0.,extra=third?.75:0.,gas_moles=4+4*q;
+    std::vector<Species> data{
+      {"X",{1},false,{},true,lx,"synthetic"},
+      {"Y",{0,1},false,{},true,ly-std::log(.5),"synthetic"},
+      {"Z",{0,0,1},false,{},true,lz-std::log(.25),"synthetic"},
+      {"XZ",{1,0,1},false,{},true,lx+lz-std::log(.25),"synthetic"},
+      {"XY(s)",{1,1},true,{},true,lx+ly,"synthetic"},
+      {"Z(s)",{0,0,1},true,{},true,lz,"synthetic"},
+      {"X(s)",{1},true,{},true,third?lx:lx+2,"synthetic"}};
+    if(ion) {
+      data.push_back({"X+",{1},false,{},true,lx+psi-std::log(.25),"synthetic",1});
+      data.push_back({"Y-",{0,1},false,{},true,ly-psi-std::log(.125),"synthetic",-1});
+      data.push_back({"e-",{},false,{},true,-psi-std::log(.125),"synthetic",-1});
+    }
+    Request req{1500,tv?0.:standard_pressure*gas_moles/2,{4.5+2*q+extra,3+q,2.5},{},ion};
+    if(tv)req.volume_m3=2*gas_constant*req.temperature_K/standard_pressure;
+    std::vector<const Species*> gases,solids;
+    std::vector<double> gas_g,solid_g;
+    for(const auto& s:data) {
+      req.candidates.push_back(s.name);
+      (s.condensed?solids:gases).push_back(&s);
+      (s.condensed?solid_g:gas_g).push_back(s.synthetic_g_rt);
+    }
+    const auto candidate=[&](unsigned limit) {
+      return detail::ternary_saturation(req,{0,1,2},{gases,gas_g},{solids,solid_g},limit);
+    };
+    check(!candidate(0),"ternary saturation ignored iteration limit");
+    const auto state=candidate(1000);
+    check(state && state->potentials.size()==3 && state->solids.size()==(third?3u:2u),
+          "ternary saturation phase count");
+    near(std::exp(state->log_gas_moles),gas_moles,1e-10,"ternary vapor amount");
+    near(state->potentials[0],lx,1e-10,"ternary X potential");
+    near(state->potentials[1],ly,1e-10,"ternary Y potential");
+    near(state->potentials[2],lz,1e-10,"ternary Z potential");
+    near(state->charge_potential,ion?psi:0.,1e-10,"ternary charge potential");
+    std::vector<double> amounts(solids.size());
+    for(const auto& [index,n]:state->solids) {
+      check(index<amounts.size() && n>0,"invalid ternary condensate");
+      amounts[index]=n;
+    }
+    near(amounts[0],2,1e-10,"ternary XY solid");
+    near(amounts[1],1.5,1e-10,"ternary Z solid");
+    near(amounts[2],extra,third?1e-10:0.,"ternary X solid");
+  }
+  // The root at exactly zero must not consume the whole bisection budget.
+  Request req{1000,0,{2,2,2},{}};
+  req.volume_m3=gas_constant*req.temperature_K/standard_pressure;
+  const Species x{"X",{1}},y{"Y",{0,1}},z{"Z",{0,0,1}};
+  const Species xy{"XY(s)",{1,1},true},yz{"YZ(s)",{0,1,1},true};
+  const Species zs{"Z(s)",{0,0,1},true},ys{"Y(s)",{0,1},true};
+  const auto zero=detail::ternary_saturation(req,{0,1,2},{{&x,&y},{0,0}},{{&xy,&zs},{0,0}},32);
+  check(zero && zero->solids.size()==2 && zero->iterations<32,"ternary zero root");
+  near(std::exp(zero->log_gas_moles),2,1e-12,"ternary zero root gas");
+  // At the three-solid intersection the vapor consumes more Y than X+Z.
+  // Rounding its individual contributions into the bulk inventory would
+  // reverse the sign and accept a fictitious positive Y(s) phase.
+  req.element_moles={1,2,1};
+  const auto trace=detail::ternary_saturation(req,{0,1,2},
+      {{&x,&y,&z},{-std::log(1e-17),-std::log(1e-16),-std::log(7e-17)}},
+      {{&yz,&xy,&ys},{0,0,0}},1000);
+  check(trace && trace->solids.size()==2 && trace->potentials[1]<0,"spurious third phase");
+  near(trace->potentials[1],.5*std::log(.8),1e-12,"trace vapor projection");
+  // One ULP of excess Y in the feed changes the composition of a vapor
+  // containing about 1e-14 mole per element by a measurable amount.
+  const Species xyz{"XYZ(s)",{1,1,1},true};
+  req.element_moles={1,std::nextafter(1.,2.),1};
+  const double g=-std::log(1e-14);
+  const auto single=detail::ternary_saturation(req,{0,1,2},
+      {{&x,&y,&z},{g,g,g}},{{&xyz},{0}},1000);
+  check(single && single->solids.size()==1,"congruent ternary vapor");
+  const auto& lambda=single->potentials;
+  near((std::exp(lambda[1]-g)-std::exp(lambda[0]-g))/(req.element_moles[1]-1),
+       1,1e-8,"congruent trace excess");
+  near(lambda[2],lambda[0],1e-10,"congruent X and Z vapor");
+  // Neither abundant molecule contributes to the X-2Y+Z balance.
+  const Species xxy{"X2Y",{2,1}},yzz{"YZ2",{0,1,2}};
+  req.element_moles={1,1,1};
+  const auto hidden=detail::ternary_saturation(req,{0,1,2},
+      {{&xxy,&yzz,&x,&y},{2,2,90,180}},{{&xyz},{0}},1000);
+  check(hidden && hidden->solids.size()==1,"congruent trace projection");
+  near(hidden->potentials[0]-hidden->potentials[1]+90,std::log(2.),1e-9,
+       "two abundant gases hid the X-2Y+Z trace balance");
+
+  // The vapor has the exact composition of one phase. Its projection
+  // onto the normal of the two phases cannot supply a third phase.
+  const Species vapor{"X3Y7",{3,7}},u{"X3Y7(s)",{3,7},true},v{"YZ.1(s)",{0,1,.1},true};
+  req.element_moles={3,8,.1};
+  const auto fractional=detail::ternary_saturation(req,{0,1,2},
+      {{&vapor},{2}},{{&v,&u,&zs},{0,0,0}},1000);
+  check(!fractional || fractional->solids.size()==2,"fractional stoichiometry invented a condensate");
+}
 static void paired_metal_condensate_tests() {
   // The two saturated metals alone already supply P0. Even a trace of
   // inert gas precludes coexistence of both solids at that pressure.
@@ -477,6 +576,37 @@ static void no_gas_tp_tests(const std::vector<Species>& data) {
   check(parse(output.text).object.at("volume_warning").text==condensed_volume_warning,"no-gas JSON warning missing");
   check(command_report(output).find(condensed_volume_warning)!=std::string::npos,"no-gas advanced report warning missing");
 }
+static void normalized_condensate_tests() {
+  const std::vector<Species> data{
+    {"X",{1},false,{},true,5,"synthetic"},
+    {"Y",{0,1},false,{},true,5,"synthetic"},
+    {"X(s)",{1},true,{},true,0,"synthetic"},
+    {"Y(s)",{0,1},true,{},true,0,"synthetic"},
+    {"X2Y3(s)",{2,3},true,{},true,-10,"synthetic"}};
+  Request req{2000,standard_pressure,{},{"X","Y","X(s)","Y(s)","X2Y3(s)"}};
+  const auto condensed=[&](double x,double y,double extra_x,double extra_y) {
+    req.element_moles={x,y};
+    for(int order=0;order<2;++order) {
+      const auto r=solve(req,data);
+      check(amount(r,"X")==0 && amount(r,"Y")==0,"spurious gas above X2Y3");
+      near(amount(r,"X2Y3(s)"),std::min(x/2,y/3),2e-15,"normalized X2Y3 solid");
+      near(amount(r,"X(s)"),extra_x,1e-8*extra_x,"normalized X solid excess");
+      near(amount(r,"Y(s)"),extra_y,1e-8*extra_y,"normalized Y solid excess");
+      std::reverse(req.candidates.begin(),req.candidates.end());
+    }
+  };
+  // DOS mass normalization for Ga2O3 and Cr2O3 rounds X/2 one ULP
+  // above and below Y/3 respectively, despite the exact 2:3 feed.
+  for(double mass:{187.4442,151.9904}) {
+    const double x=(2/mass)*1000,y=(3/mass)*1000;
+    check(x/2==std::nextafter(y/3,mass==187.4442?x:0.),"expected one ULP in normalized feed");
+    condensed(x,y,0,0);
+  }
+  // Use the actual representable excess after rounding the input.
+  const double rich_x=2+1e-13,rich_y=3+1e-13;
+  condensed(rich_x,3,rich_x-2,0);
+  condensed(2,rich_y,0,rich_y-3);
+}
 static void binary_no_gas_tp_tests() {
   // The only balanced mixture is XYZ. The two inactive phases impose
   // nearly opposing inequalities on the two free element potentials.
@@ -633,11 +763,13 @@ int main() { try {
   const auto& d=nasa_species();
   no_gas_tp_tests(d);
   ionized_no_gas_tp_tests(d);
+  normalized_condensate_tests();
   binary_no_gas_tp_tests();
   condensed_trace_tests();
   paired_condensed_trace_tests();
   fixed_condensate_vapor_tests();
   binary_condensed_tv_tests();
+  ternary_saturation_tests();
   paired_metal_condensate_tests();
   inactive_binary_condensate_tests();
   stoichiometric_trace_condensate_tests();

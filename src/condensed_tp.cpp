@@ -116,7 +116,18 @@ bool condensed_basis(const Matrix& atoms,const Vector& g,const Vector& inventory
         for(size_t i=0;i<m;++i)if(i!=leave) {
             check(budget);
             const double multiple=rows[i][enter];
-            for(size_t k=0;k<pivot.size();++k)rows[i][k]-=multiple*pivot[k];
+            for(size_t k=0;k+1<pivot.size();++k)rows[i][k]-=multiple*pivot[k];
+            // Normalizing a stoichiometric feed to one kg can leave a
+            // rounding remainder after a pivot. A spurious second phase
+            // would pin a free element potential and prevent certification.
+            // Compare the two quantities being subtracted, never a phase
+            // amount against a threshold based on the total feed.
+            auto& available=rows[i].back();
+            const double used=multiple*pivot.back();
+            if(available>0 && used>0 && std::isfinite(available) && std::isfinite(used) &&
+               std::nextafter(std::nextafter(available,used),used)==used)
+                available=0;
+            else available-=used;
             rows[i][enter]=0;
         }
         basis[leave]=enter;

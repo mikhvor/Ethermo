@@ -9,7 +9,7 @@ $files = @(
   'tools/portable-files.txt',
   'src/calculation_budget.hpp', 'src/cli.cpp', 'src/command.cpp', 'src/command.hpp', 'src/dos_parser.cpp',
   'src/condensed_tp.hpp', 'src/condensed_tp.cpp',
-  'src/condensed_tv.hpp', 'src/condensed_tv.cpp',
+  'src/condensed_tv.hpp', 'src/condensed_tv.cpp', 'src/ternary_saturation.cpp', 'src/centered_determinant.hpp',
   'src/dos_parser.hpp', 'src/dos_report.cpp', 'src/dos_report.hpp', 'src/elements.hpp', 'src/equilibrium.cpp',
   'src/entropy_balance.hpp', 'src/fixed_charge_check.hpp', 'src/trace_probes.hpp', 'src/grid_view.hpp', 'src/gui.cpp', 'src/hp.cpp', 'src/material.cpp', 'src/material.hpp',
   'src/nasa_data.inc', 'src/atomic_masses.inc', 'src/phase_grid.cpp', 'src/phase_grid.hpp', 'src/ps.cpp', 'src/ps.hpp', 'src/relaxation.cpp',

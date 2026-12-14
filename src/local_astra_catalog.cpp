@@ -3,6 +3,7 @@
 #include "astra_bas.hpp"
 #include "astra_thermo.hpp"
 #include "dos_report.hpp"
+#include "formula_spelling.hpp"
 #include "species_catalog.hpp"
 #include <algorithm>
 #include <cmath>
@@ -136,6 +137,8 @@ std::vector<Species> select_bas_rows(DosJob& job,std::string_view bytes,
 
 std::vector<Species> load_bas_rows(DosJob& job,std::string_view bytes,
         const std::vector<ElementVector>& inventories,bool grouped) {
+    const bool noion=!job.ionized;
+    const auto prior_warnings=job.warnings.size();
     auto active=select_bas_rows(job,bytes,inventories,grouped);
     if(active.empty())return active;
     // Keep an existing NASA-only constraint usable when its ion is missing
@@ -159,10 +162,14 @@ std::vector<Species> load_bas_rows(DosJob& job,std::string_view bytes,
     }
     if(job.exclusions.empty())return active;
 
-    // DEL can refer to an element outside all feeds or to a condensed
-    // phase omitted by the selected model. Look up only the identity.
+    // DEL can name a species outside the feeds, an omitted phase or an
+    // ion disabled by Noion. Only its catalog identity is needed.
     std::vector<ElementVector> absent;
     for(const auto& entry:job.exclusions) {
+        if(noion && entry.charge) {
+            absent.push_back(entry.atoms);
+            continue;
+        }
         if(entry.condensed) {
             if(std::any_of(active.begin(),active.end(),[&](const auto& row){
                 return row.condensed && row.atoms==entry.atoms;
@@ -178,6 +185,24 @@ std::vector<Species> load_bas_rows(DosJob& job,std::string_view bytes,
         for(auto& row:astra_bas_exclusion_identities(bytes,absent)) {
             if(std::none_of(active.begin(),active.end(),[&](const auto& s){return s.name==row.name;}))
                 job.inactive_bas_exclusions.push_back(std::move(row));
+        }
+    }
+    if(noion)for(const auto& entry:job.exclusions) {
+        if(!entry.charge)continue;
+        const auto formula=formula_spelling(entry.source_name.substr(entry.source_name.find('*')+1));
+        const auto matches=[&](const Species& row){
+            // Singly charged BAS names end with one sign. Preserve atom
+            // order so a different isomer cannot prevent a NASA lookup.
+            return row.charge==entry.charge && row.atoms==entry.atoms &&
+                   formula_spelling(row.name.substr(0,row.name.size()-1))==formula;
+        };
+        const auto& inactive=job.inactive_bas_exclusions;
+        if(std::none_of(inactive.begin(),inactive.end(),matches)) {
+            job.inactive_bas_exclusions.clear();
+            job.local_astra_index.reset();
+            job.warnings.resize(prior_warnings);
+            job.warnings.push_back("В ASTRA.BAS нет записи "+entry.source_name+" для DEL. Для всего задания используется встроенная база NASA.");
+            return {};
         }
     }
     return active;

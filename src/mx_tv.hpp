@@ -12,4 +12,8 @@ struct IdealTVRequest {
     const CalculationBudget* budget{};
 };
 IdealTPResult solve_ideal_tv(const IdealTVRequest&, const std::vector<Species>&);
+namespace detail {
+// An ionized gas in equilibrium with individual pure phases. No MX groups.
+IdealTPResult solve_ion_pure_tv(const IdealTVRequest&, const std::vector<Species>&);
+}
 }

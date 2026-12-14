@@ -90,7 +90,7 @@ class Saturation {
     std::vector<double> log_moles;
     unsigned iterations{};
     const unsigned limit;
-    BinarySaturation state;
+    SaturationCandidate state;
     const bool separate_only;
     std::optional<size_t> preferred;
 
@@ -362,7 +362,7 @@ public:
         return false;
     }
 
-    std::optional<BinarySaturation> solve() {
+    std::optional<SaturationCandidate> solve() {
         if(req.volume_m3) {
             const double scale=std::log(*req.volume_m3)+std::log(standard_pressure)
                               -std::log(gas_constant)-std::log(req.temperature_K);
@@ -422,7 +422,7 @@ public:
 };
 } // namespace
 
-std::optional<BinarySaturation> binary_saturation(const Request& req,const std::vector<int>& active,
+std::optional<SaturationCandidate> binary_saturation(const Request& req,const std::vector<int>& active,
                                                  PhaseCandidates gases,PhaseCandidates solids,
                                                  unsigned limit,const FixedVapor* fixed) {
     if((!req.fixed_species.empty() && !fixed) || active.size()<2 || solids.species.empty())return std::nullopt;

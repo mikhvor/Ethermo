@@ -856,6 +856,8 @@ static void verify_two_axis_step(const std::vector<Species>& data) {
     check(zero.values.size()==4 && zero.values.back()==0,"exact decimal zero in repeated Step assignments");
     const auto short_step=parse_dos("<Noion<Step>T=1200,P=10,-.01,.01000000000001,[Ne]=1;");
     check(short_step.values.size()==999 && short_step.values.back()>.0199,"off-grid endpoint rounded into Step");
+    check(parse_dos("<Noion<Step>T=1000,P=1,-.1,.09999999999999999,[Ar]=1;").values.size()==9,
+          "preserve DOS rounding for a non-integral step count");
     rejected("<Noion<Step>P=.1,I=20,-.01,0,[Ne]=1;","exact decimal endpoint exceeds 2000");
     const auto fine=parse_dos("<Noion<Step>P=.1,T=1000.00000000000004,17e-14,1000.00000000033987,[Ne]=1;");
     check(fine.values.size()==2000 && fine.values.back()==1000.00000000033987,

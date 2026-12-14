@@ -1,5 +1,8 @@
 #include "thermo.hpp"
+#include "centered_determinant.hpp"
 #include "ideal_equilibrium.hpp"
+#include "ion_ideal_equilibrium.hpp"
+#include "mx_tv.hpp"
 #include "condensed_tp.hpp"
 #include "condensed_tv.hpp"
 
@@ -19,6 +22,7 @@ using Vector = std::vector<double>;
 using Matrix = std::vector<Vector>;
 struct SingularMatrix final : std::runtime_error { using std::runtime_error::runtime_error; };
 struct SingularNewton final : TPNumericalError { using TPNumericalError::TPNumericalError; };
+struct NewtonLimit final : TPNumericalError { using TPNumericalError::TPNumericalError; };
 
 inline void checkpoint(const CalculationBudget* budget) {
     if (budget) budget->checkpoint();
@@ -599,50 +603,7 @@ void seed_saturated_pair(const Model& model,Vector& x,unsigned& iterations,unsig
     x=std::move(trial);
 }
 
-// Exact expansion of the determinant b.(anchor x species). TwoProduct/FMA
-// retains each low part, and TwoSum keeps cancellations instead of inventing
-// a rounded sign, including for non-integral user stoichiometries.
-double exact_centered_determinant(const Vector& b,const Vector& anchor,const Vector& species) {
-    Vector expansion;
-    const auto add=[&](double value) {
-        Vector next;
-        for(double term:expansion) {
-            const double sum=value+term;
-            if(!std::isfinite(sum))throw TPNumericalError("Centered determinant overflow");
-            const double virtual_term=sum-value;
-            const double error=(value-(sum-virtual_term))+(term-virtual_term);
-            if(error!=0 && std::abs(error)<std::numeric_limits<double>::min())throw TPNumericalError("Centered determinant underflow");
-            if(error!=0)next.push_back(error);
-            value=sum;
-        }
-        if(value!=0)next.push_back(value);
-        expansion=std::move(next);
-    };
-    const double safe_product=std::numeric_limits<double>::min()/std::numeric_limits<double>::epsilon()/std::numeric_limits<double>::epsilon();
-    const auto product=[&](double x,double y) {
-        const double p=x*y;
-        if(!std::isfinite(p) || (x!=0 && y!=0 && std::abs(p)<safe_product))
-            throw TPNumericalError("Centered determinant product is unrepresentable");
-        const double error=std::fma(x,y,-p);
-        if(error!=0 && std::abs(error)<std::numeric_limits<double>::min())throw TPNumericalError("Centered determinant underflow");
-        return std::pair<double,double>{p,error};
-    };
-    const auto triple=[&](double x,double y,double z,double sign) {
-        if(x==0 || y==0 || z==0)return;
-        const auto first=product(x,y),high=product(first.first,z),low=product(first.second,z);
-        add(sign*high.first);if(high.second!=0)add(sign*high.second);
-        if(low.first!=0)add(sign*low.first);if(low.second!=0)add(sign*low.second);
-    };
-    for(size_t i=0;i<3;++i) {
-        const size_t j=(i+1)%3,k=(i+2)%3;
-        triple(anchor[j],species[k],b[i],1);triple(anchor[k],species[j],b[i],-1);
-    }
-    if(expansion.empty())return 0;
-    double result=0;for(double value:expansion)result+=value;
-    if(!std::isfinite(result) || std::abs(result)<std::numeric_limits<double>::min() || std::signbit(result)!=std::signbit(expansion.back()))
-        throw TPNumericalError("Centered determinant is unrepresentable");
-    return result;
-}
+using detail::exact_centered_determinant;
 std::optional<PairedPhase> paired_phase(const Model& model,const ElementVector& feed,
                                         const Species* fixed_ion=nullptr) {
     if(!model.req.fixed_species.empty() && !fixed_ion)return std::nullopt;
@@ -1108,8 +1069,70 @@ double solve_centered_dilution(const Model& model,Vector& x,const CenteredDiluti
 
 } // namespace
 
-enum class Retry { none, saturation, fixed_charge, gas_first };
+enum class Retry { none, saturation, fixed_charge, gas_first, ternary };
 static Result solve_equilibrium(const Request&,const std::vector<Species>&,unsigned,Retry);
+
+static Result solve_pure_groups(const Request& req,const std::vector<Species>& data,
+                                const std::exception_ptr& original) {
+    // Even callers without a deadline must not leave the fallback's nested
+    // phase search unbounded. An explicit caller deadline remains authoritative.
+    const auto local_budget=req.budget ? nullptr : std::make_unique<CalculationBudget>(CalculationBudget::Clock::now()+std::chrono::seconds(5));
+    const auto budget=req.budget ? req.budget : local_budget.get();
+    try {
+        IdealTPRequest trial;trial.temperature_K=req.temperature_K;trial.pressure_Pa=req.pressure_Pa;
+        trial.element_moles=req.element_moles;trial.budget=budget;
+        Model verification{req,{},{},{},{},{},0};
+        for(size_t e=0;e<element_count;++e)
+            if(req.element_moles[e]>0)verification.active_elements.push_back(static_cast<int>(e));
+        for(const auto& name:req.candidates) {
+            checkpoint(budget);
+            const auto& species=find_species_with_budget(data,name,budget);
+            bool compatible=true;
+            for(size_t e=0;e<element_count;++e)if(species.atoms[e]>0 && req.element_moles[e]==0)compatible=false;
+            if(!compatible)continue;
+            if(species.synthetic || (species.charge && (!req.ionized || species.condensed)))std::rethrow_exception(original);
+            (species.condensed?verification.solids:verification.gases).push_back(&species);
+            if(species.condensed)trial.condensed_groups.push_back({name});else trial.gas_species.push_back(name);
+        }
+        if(trial.gas_species.empty() || trial.condensed_groups.empty())std::rethrow_exception(original);
+        // A singleton group is a pure phase. The ionized solver eliminates
+        // the charge potential for the whole gas at every Newton step.
+        auto alternative=[&] {
+            if(!req.volume_m3)return req.ionized ? solve_ion_ideal_tp(trial,data) : solve_ideal_tp(trial,data);
+            IdealTVRequest tv{req.temperature_K,*req.volume_m3,req.element_moles,trial.gas_species,
+                              trial.condensed_groups,budget};
+            return req.ionized ? detail::solve_ion_pure_tv(tv,data) : solve_ideal_tv(tv,data);
+        }();
+        auto& result=alternative.result;
+        if(result.amounts.size()!=trial.gas_species.size()+trial.condensed_groups.size() ||
+           alternative.phase_indices.size()!=result.amounts.size() || result.ionized!=req.ionized || result.ideal_solution_model ||
+           !std::isfinite(result.max_kkt_residual) || result.max_kkt_residual<0 || result.max_kkt_residual>1e-8)
+            std::rethrow_exception(original);
+        double gas=0;
+        for(size_t i=0;i<result.amounts.size();++i) {
+            checkpoint(budget);
+            const bool condensed=i>=trial.gas_species.size();
+            const size_t phase=condensed?i-trial.gas_species.size()+1:0;
+            const auto& expected=condensed?trial.condensed_groups[phase-1][0]:trial.gas_species[i];
+            const auto& amount=result.amounts[i];
+            const int charge=req.ionized ? find_species_with_budget(data,expected,budget).charge : 0;
+            if(amount.name!=expected || amount.condensed!=condensed || amount.charge!=charge || amount.solution_group!=0 ||
+               alternative.phase_indices[i]!=phase || !std::isfinite(amount.moles) || amount.moles<0)
+                std::rethrow_exception(original);
+            if(!condensed)gas+=amount.moles;
+        }
+        const double volume=gas*gas_constant*req.temperature_K/result.pressure_Pa;
+        if(!std::isfinite(gas) || gas<=0 || !std::isfinite(volume) || volume<=0 ||
+           (req.volume_m3 && std::abs(volume / *req.volume_m3-1)>1e-9) ||
+           !std::isfinite(result.properties.ideal_gas_volume_m3) ||
+           std::abs(result.properties.ideal_gas_volume_m3/volume-1)>1e-9)
+            std::rethrow_exception(original);
+        verify_centered_balances(verification,result);
+        if(verification.active_elements.size()==3)verify_centered_three_balances(verification,result);
+        return std::move(result);
+    } catch(const CalculationCancelled&) { throw; }
+      catch(const std::exception&) { std::rethrow_exception(original); }
+}
 
 static Result solve_primary(const Request& req, const std::vector<Species>& data) {
     try { return solve_with_iteration_limit(req, data, 1000); }
@@ -1122,55 +1145,13 @@ static Result solve_primary(const Request& req, const std::vector<Species>& data
         }
         if(!dynamic_cast<const SingularNewton*>(&failure))throw;
         if(req.ionized || req.volume_m3 || !req.fixed_species.empty())std::rethrow_exception(original);
-        // Even callers without a deadline must not leave the fallback's nested
-        // phase search unbounded. An explicit caller deadline remains authoritative.
-        const auto local_budget=req.budget ? nullptr : std::make_unique<CalculationBudget>(CalculationBudget::Clock::now()+std::chrono::seconds(5));
-        const auto budget=req.budget ? req.budget : local_budget.get();
-        try {
-            IdealTPRequest trial;trial.temperature_K=req.temperature_K;trial.pressure_Pa=req.pressure_Pa;
-            trial.element_moles=req.element_moles;trial.budget=budget;
-            for(const auto& name:req.candidates) {
-                checkpoint(budget);
-                const auto& species=find_species_with_budget(data,name,budget);
-                bool compatible=true;
-                for(size_t e=0;e<element_count;++e)if(species.atoms[e]>0 && req.element_moles[e]==0)compatible=false;
-                if(!compatible)continue;
-                if(species.synthetic || species.charge)std::rethrow_exception(original);
-                if(species.condensed)trial.condensed_groups.push_back({name});else trial.gas_species.push_back(name);
-            }
-            if(trial.gas_species.empty() || trial.condensed_groups.empty())std::rethrow_exception(original);
-            auto alternative=solve_ideal_tp(trial,data);
-            auto& result=alternative.result;
-            if(result.amounts.size()!=trial.gas_species.size()+trial.condensed_groups.size() ||
-               alternative.phase_indices.size()!=result.amounts.size() || result.ionized || result.ideal_solution_model ||
-               !std::isfinite(result.max_kkt_residual) || result.max_kkt_residual<0 || result.max_kkt_residual>1e-8)
-                std::rethrow_exception(original);
-            double gas=0;
-            for(size_t i=0;i<result.amounts.size();++i) {
-                checkpoint(budget);
-                const bool condensed=i>=trial.gas_species.size();
-                const size_t phase=condensed?i-trial.gas_species.size()+1:0;
-                const auto& expected=condensed?trial.condensed_groups[phase-1][0]:trial.gas_species[i];
-                const auto& amount=result.amounts[i];
-                if(amount.name!=expected || amount.condensed!=condensed || amount.charge!=0 || amount.solution_group!=0 ||
-                   alternative.phase_indices[i]!=phase || !std::isfinite(amount.moles) || amount.moles<0)
-                    std::rethrow_exception(original);
-                if(!condensed)gas+=amount.moles;
-            }
-            const double volume=gas*gas_constant*req.temperature_K/req.pressure_Pa;
-            if(!std::isfinite(gas) || gas<=0 || !std::isfinite(volume) || volume<=0 ||
-               !std::isfinite(result.properties.ideal_gas_volume_m3) ||
-               std::abs(result.properties.ideal_gas_volume_m3/volume-1)>1e-9)
-                std::rethrow_exception(original);
-            return std::move(result);
-        } catch(const CalculationCancelled&) { throw; }
-          catch(const std::exception&) { std::rethrow_exception(original); }
+        return solve_pure_groups(req,data,original);
     }
 }
 
 Result solve(const Request& req,const std::vector<Species>& data) {
     try {return solve_primary(req,data);}
-    catch(const TPNumericalError&) {
+    catch(const TPNumericalError& failure) {
         if(std::count_if(req.element_moles.begin(),req.element_moles.end(),[](double n){return n>0;})<2)throw;
         const auto original=std::current_exception();
         try {return solve_equilibrium(req,data,1000,Retry::saturation);}
@@ -1182,7 +1163,19 @@ Result solve(const Request& req,const std::vector<Species>& data) {
         // Keep all solids in the model for the final stability test.
         try {return solve_equilibrium(req,data,1000,Retry::gas_first);}
         catch(const CalculationCancelled&) {throw;}
-        catch(const std::runtime_error&) {std::rethrow_exception(original);}
+        catch(const std::runtime_error&) {}
+        // Preserve the established gas and saturation trials. Retry failed
+        // Newton steps without relaxing a stability or range check.
+        if(!dynamic_cast<const SingularNewton*>(&failure) && !dynamic_cast<const NewtonLimit*>(&failure))
+            std::rethrow_exception(original);
+        if(std::count_if(req.element_moles.begin(),req.element_moles.end(),[](double n){return n>0;})==3) {
+            try {return solve_equilibrium(req,data,1000,Retry::ternary);}
+            catch(const CalculationCancelled&) {throw;}
+            catch(const std::runtime_error&) {}
+        }
+        if(req.ionized || req.volume_m3 || dynamic_cast<const NewtonLimit*>(&failure))
+            return solve_pure_groups(req,data,original);
+        std::rethrow_exception(original);
     }
 }
 
@@ -1702,11 +1695,14 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     // A negative amount at saturation calls for a gas-only trial. The
     // original phase stability check still runs after that trial.
     if(saturated_pair && x.back()<=0)restart_gases();
-    if(retry==Retry::saturation) {
+    if(retry==Retry::saturation || retry==Retry::ternary) {
         const detail::FixedVapor fixed_vapor{full_req.element_moles,fixed,fixed_gas_moles,fixed_net_charge};
-        const auto candidate=detail::binary_saturation(req,model.active_elements,
+        const auto candidate=retry==Retry::ternary ?
+            detail::ternary_saturation(req,model.active_elements,
+                {model.gases,model.gas_g},{model.solids,model.solid_g},max_iterations) :
+            detail::binary_saturation(req,model.active_elements,
             {model.gases,model.gas_g},{model.solids,model.solid_g},max_iterations,fixed.empty()?nullptr:&fixed_vapor);
-        if(!candidate)throw TPNumericalError("Binary saturation could not be established");
+        if(!candidate)throw TPNumericalError("Saturation could not be established");
         x=candidate->potentials;
         x.push_back(candidate->log_gas_moles);
         if(req.ionized)x.push_back(candidate->charge_potential);
@@ -1719,7 +1715,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
         state=evaluate(model,phases,x);
         centered_residual=max_abs(state.residual);
         for(double r:state.residual)if(!std::isfinite(r) || std::abs(r)>1e-10)
-            throw TPNumericalError("Binary saturation residual failed verification");
+            throw TPNumericalError("Saturation residual failed verification");
     } else for (;;) {
         checkpoint(req.budget);
         bool converged = false;
@@ -1874,7 +1870,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
                 throw TPNumericalError("Equilibrium Newton iteration failed to decrease residual"+phase_hint);
             }
         }
-        if (!converged) throw TPNumericalError("Equilibrium did not converge within " +
+        if (!converged) throw NewtonLimit("Equilibrium did not converge within " +
                                                 std::to_string(max_iterations) + " iterations"+phase_hint);
         bool removed = false;
         for (size_t k = 0; k < phases.size(); ++k) {
@@ -1971,7 +1967,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
        fixed_net_charge!=0 && !phases.empty())
         verify_centered_balances(model,result,paired_phase(model,full_req.element_moles,fixed.front().first));
     else verify_centered_balances(model,result,pair);
-    if(three_eligible || (dilution && dilution->reactive.size()==3 && (phases.empty() || m==3)))
+    if(retry==Retry::ternary || three_eligible || (dilution && dilution->reactive.size()==3 && (phases.empty() || m==3)))
         verify_centered_three_balances(dilution?*reactive_model:model,result);
     if (result.max_kkt_residual > 1e-8) throw std::runtime_error("Phase stability failed verification");
 

@@ -139,7 +139,10 @@ enum class DosFormulaSyntax { astra, conventional };
 enum class AstraRecordTerminator;
 // User thermodata marker required by the directives before the main semicolon.
 std::optional<AstraRecordTerminator> dos_record_terminator(const std::string& header);
-DosJob parse_dos(const std::string& text, DosFormulaSyntax syntax=DosFormulaSyntax::astra);
+// Optional LF byte offsets inside numeric tokens, for checking a report's
+// clipped source columns. Line breaks after complete tokens are excluded.
+DosJob parse_dos(const std::string& text, DosFormulaSyntax syntax=DosFormulaSyntax::astra,
+                 std::vector<std::size_t>* number_breaks=nullptr);
 ParsedCommand fuel_request(const std::string& fuel, double fuel_kg, double fuel_h_kJ_kg,
                            const std::string& oxidizer, double oxidizer_kg, double oxidizer_h_kJ_kg,
                            double pressure_MPa, double t_min, double t_max,

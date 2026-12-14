@@ -840,7 +840,39 @@ def check_inactive_phases(invoke, bas, data, rows):
 
 def check_ion_bas_constraints(invoke, bas, data, rows):
     ionized, slots = add_ions(data, dict(rows))
+    # Noion must resolve the excluded ion by identity without loading it as
+    # a candidate. The original, neutral-only directory requires NASA.
+    neutral = "<Noion>P=.1,.2,T=1000,1500,(N0%He),(80%Ar),N0=20,50"
+    bas.write_bytes(data)
+    fallback = invoke(neutral + ",DEL=+1*Ar;", expected=0)
+    assert len(fallback["points"]) == 8
+    assert any("NASA" in w and "DEL" in w for w in fallback["warnings"])
+    assert "local_astra_catalog_source" not in fallback["thermodynamic_data"]
     bas.write_bytes(ionized)
+    control = invoke(neutral+";")
+    excluded = invoke(neutral+",DEL=+1*Ar;")
+    assert excluded["thermodynamic_data"]["local_astra_catalog_source"] == "ASTRA.BAS"
+    assert excluded["excluded_species"] == [{"input":"+1*Ar","resolved":"Ar+"}]
+    assert len(excluded["points"]) == 8
+    for pt, ref in zip(excluded["points"], control["points"]):
+        assert pt["status"] == "ok" and set(pt["candidates"]) == {"Ar","He"}
+        same_state(pt["result"],ref["result"])
+    for coordinate, energy in (("P=.1","I"),("V=1","U")):
+        job = f"<Noion>{coordinate},T=1500,[Ar]=1,[He]=1,DEL=+1*Ar;"
+        direct = invoke(job)
+        ref = direct["points"][0]["result"]
+        prop = ref["properties"]
+        for axis in (energy, "S"):
+            target = prop["entropy_J_per_K"] if axis == "S" else prop["enthalpy_J"]
+            if axis == "U":
+                target -= ref["pressure_Pa"] * prop["ideal_gas_volume_m3"]
+            recovered = invoke(job.replace("T=1500", f"{axis}={target/1000:.17g}"),
+                               "--t-min", "1400", "--t-max", "1600")
+            assert recovered["thermodynamic_data"]["local_astra_catalog_source"] == "ASTRA.BAS"
+            assert recovered["excluded_species"] == excluded["excluded_species"]
+            solved, = recovered["points"]
+            assert set(solved["candidates"]) == {"Ar","He"}
+            same_state(solved["result"]["tp_result" if energy=="I" else "tv_result"],ref)
     # Removing the last neutral carrier is deliberate, not a missing BAS fit.
     argon = invoke("<Ion>P=.1,T=3000,[Ar]=1,DEL=Ar;")
     point, = argon["points"]

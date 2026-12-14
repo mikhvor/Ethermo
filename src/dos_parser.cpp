@@ -106,8 +106,10 @@ std::string directive_token(const std::string& text,size_t& pos,size_t end) {
 class Parser {
     const std::string& s; size_t pos{};
     DosFormulaSyntax syntax;
+    std::vector<size_t>* number_breaks;
 public:
-    explicit Parser(const std::string& input,DosFormulaSyntax formula_syntax):s(input),syntax(formula_syntax) {}
+    Parser(const std::string& input,DosFormulaSyntax formula_syntax,std::vector<size_t>* breaks)
+        :s(input),syntax(formula_syntax),number_breaks(breaks) {}
     [[noreturn]] void fail(const std::string& msg) const {
         size_t line=1,col=1;
         // Input has been decoded to UTF-8 before parsing. Count each Unicode
@@ -134,6 +136,7 @@ public:
     }
     double number(std::string* literal=nullptr) {
         ws(); std::string token;
+        const auto start=pos;
         bool wrapped = false;
         bool exponent = false;
         const auto spaces = [&]() {
@@ -164,6 +167,10 @@ public:
         auto result=std::from_chars(b,e,v,std::chars_format::general);
         if(result.ec!=std::errc{}||result.ptr!=e||!std::isfinite(v)) fail("number out of range");
         if(v==0) { bool nonzero=false; for(char c:token) {if(c=='e'||c=='E')break;if(c>='1'&&c<='9')nonzero=true;} if(nonzero)fail("number underflow"); }
+        if(wrapped && number_breaks) {
+            const auto last=s.find_last_not_of(" \r\n",pos-1);
+            for(size_t i=start;i<last;++i)if(s[i]=='\n')number_breaks->push_back(i);
+        }
         if(literal)*literal=std::move(token);
         return v;
     }
@@ -552,9 +559,10 @@ bool supports_constrained_bas(const DosJob& job) {
            std::all_of(job.exclusions.begin(),job.exclusions.end(),[&](const auto& entry){
                if(neutral(entry))return true;
                if(entry.electron || (entry.charge!=1 && entry.charge!=-1))return false;
-               // An ion excluded outside every mixture stays inactive if
-               // the installed catalog selects a neutral-only calculation.
-               return job.ionized || (job.local_astra_catalog_source=="ASTRA.BAS" &&
+               // Before loading the directory even a Noion grid can name
+               // an excluded ion. Require a verified identity afterwards.
+               return job.ionized || job.local_astra_catalog_source.empty() ||
+                   (job.local_astra_catalog_source=="ASTRA.BAS" &&
                    std::any_of(job.inactive_bas_exclusions.begin(),job.inactive_bas_exclusions.end(),
                        [&](const auto& row){return row.atoms==entry.atoms && row.charge==entry.charge;}));
            });
@@ -1479,11 +1487,12 @@ std::optional<AstraRecordTerminator> dos_record_terminator(const std::string& he
     const auto semi = header.find(';');
     return read_astra_header(header, (std::min)(semi,header.size())).terminator;
 }
-DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax) {
+DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax,std::vector<size_t>* number_breaks) {
+    if(number_breaks)number_breaks->clear();
     if(text.size()>1024*1024)throw std::runtime_error("input exceeds 1 MiB");
     const auto semi=text.find(';');
     const auto header = read_astra_header(text, (std::min)(semi,text.size()));
-    if(!header.terminator)return Parser(text,syntax).parse();
+    if(!header.terminator)return Parser(text,syntax,number_breaks).parse();
     if(semi==std::string::npos||syntax!=DosFormulaSyntax::astra)throw std::runtime_error("Inbibl/Incomp: invalid document or formula syntax");
     bool noion=false;AstraDirective target{};
     const std::set<std::string> allowed={"ION","NOION","INSI","INTE","PRSI","PRTE","PRM","PRR","PRP","PRC","PRFULL","PRDOM","CONTR","LIST","STEP"};
@@ -1494,7 +1503,7 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax) {
         if(n=="ION" || n=="NOION")noion=n=="NOION";
     }
     const auto head=text.substr(0,semi+1);
-    auto job=Parser(head,syntax).parse(&target);
+    auto job=Parser(head,syntax,number_breaks).parse(&target);
     if(!supports_astra_thermo_state(job))
         throw std::runtime_error("Inbibl/Incomp: expected an ordinary state without DEL");
     auto records = std::string_view(text).substr(semi+1);

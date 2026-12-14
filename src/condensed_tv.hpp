@@ -4,7 +4,7 @@
 namespace ethermo::detail {
 // Candidate for a gas in equilibrium with saturated condensates. The caller
 // verifies the complete equilibrium system on the original inventory.
-struct BinarySaturation {
+struct SaturationCandidate {
     std::vector<double> potentials;
     double log_gas_moles{},charge_potential{};
     std::vector<std::pair<std::size_t,double>> solids;
@@ -17,7 +17,10 @@ struct FixedVapor {
     const std::vector<std::pair<const Species*,double>>& species;
     double moles,net_charge;
 };
-std::optional<BinarySaturation> binary_saturation(const Request&,const std::vector<int>& active,
+std::optional<SaturationCandidate> binary_saturation(const Request&,const std::vector<int>& active,
                                                  PhaseCandidates gases,PhaseCandidates solids,
                                                  unsigned limit,const FixedVapor* fixed=nullptr);
+std::optional<SaturationCandidate> ternary_saturation(const Request&,const std::vector<int>& active,
+                                                     PhaseCandidates gases,PhaseCandidates solids,
+                                                     unsigned limit);
 } // namespace ethermo::detail

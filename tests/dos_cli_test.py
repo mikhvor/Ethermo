@@ -75,6 +75,29 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         frame_path.write_bytes(frame([short, ",[He]=1;"]).encode(encoding))
         assert parsed(invoke(frame_path),0)["points"][0]["result"]["temperature_K"] == 300
 
+        # These DOSBox jobs produced identical printed input frames and
+        # different series. The lost comma follows a space in column 75.
+        nrow = "P=.1, T=1000,1500,2000,2500,3000,3500,4000,4500,5000, (N0%He),(80%Ar),N0=2 "
+        assert len(nrow)==75
+        for hidden, values in ((",", [2,5]), (" ", [25]), ("0", [205])):
+            raw = "\r\n".join(["<Noion>", nrow+hidden, "5;"])
+            path.write_bytes(raw.encode(encoding))
+            points = parsed(invoke(path),0)["points"]
+            assert [p["composition"]["variables"]["N0"] for p in points]==[v for v in values for _ in range(9)]
+        split = frame(["<Noion>", nrow, "5;"])
+        for report in (split, frame([variant+"30","0,[He]=1;"])):
+            frame_path.write_bytes(report.encode(encoding))
+            for mode in ((), ("--dos-report-input",)):
+                p = invoke(frame_path,*mode)
+                assert p.returncode==2 and not p.stdout and b".INP" in p.stderr and b"76" in p.stderr
+        frame_path.write_bytes(frame(["<Noion>VAR=Гелий 1", "2,P=.1,T=300,[He]=1;"]).encode(encoding))
+        assert len(parsed(invoke(frame_path),0)["points"])==1
+        intact = frame(["<Noion>P=.1,T=300,[He]=1;"])
+        frame_path.write_bytes((intact+"\r\n"+split+"\r\n"+intact).encode(encoding))
+        assert len(parsed(invoke(frame_path,"--dos-report-job","3"),0)["points"])==1
+        p=invoke(frame_path,"--dos-report-job","2")
+        assert p.returncode==2 and not p.stdout and "строка отчёта 7" in p.stderr.decode("utf8")
+
     variants = ["<Noion>VAR=Гелий,P=.1,T=1000,[He]=1;", "<Noion>P=.1,T=2000,(100%H2O);"]
     expected_variants = [parsed(job(text),0)["points"] for text in variants]
     archive = frame([variants[0]], "      P=\x00.1          T=1000")+"\r\n"+frame([variants[1]])
@@ -2681,6 +2704,25 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         assert len(amounts["points"]) == 3 and amounts["points"] == scalar["points"]
         assert amounts["input"]["element_moles"] == scalar["input"]["element_moles"]
         assert sum("последнее число" in w for w in amounts["warnings"]) == 2
+    # Noion already removes Ar+. DEL must still resolve and report it,
+    # without changing the mixtures, coordinates or neutral products.
+    ar_grid = "<Noion>P=.1,.2,T=1000,1500,(N0%He),(80%Ar),N0=20,50"
+    ar_exclusion = [{"input":"+1*Ar", "resolved":"Ar+"}]
+    for spec, count in (("<Noion>P=.1,T=1000,[He]=1,[Ar]=1", 1), (ar_grid, 8),
+                        ("<Noion<Step>V=1,T=1000,1,1256,(N0%He),(80%Ar),N0=20,50", 514)):
+        control = parsed(job(spec+";"), 0)
+        excluded = parsed(job(spec+",DEL=+1*Ar;"), 0)
+        assert excluded["excluded_species"] == ar_exclusion
+        assert len(excluded["points"]) == count and excluded["points"] == control["points"]
+        assert all({s["name"] for s in p["result"]["species"]} == {"Ar","He"} for p in excluded["points"])
+    ion_spec = "<Ion>P=.1,T=9000,[He]=1,[Ar]=1"
+    assert "Ar+" in parsed(job(ion_spec+";"),0)["points"][0]["candidates"]
+    ion_del = parsed(job(ion_spec+",DEL=+1*Ar;"),0)
+    assert ion_del["excluded_species"] == ar_exclusion
+    assert set(ion_del["points"][0]["candidates"]) == {"Ar","He","He+","e-"}
+    unknown_ion = job(ar_grid+",DEL=+1*Ar99;")
+    assert unknown_ion.returncode == 2 and not unknown_ion.stdout and b"+1*Ar99" in unknown_ion.stderr
+
     # Constraints apply to every N mixture and each combination of axes.
     # With Ar excluded its positive ion is still an allowed product.
     series = "(N0%He),(N1%Ar),N0=20,50,N1=80,50"

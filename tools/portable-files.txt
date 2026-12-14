@@ -37,6 +37,8 @@ examples/copper-ion-fix.inp
 examples/argon-helium-ion-fix.inp
 examples/silicon-oxygen-traces.inp
 examples/xenon-energy-fix.inp
+examples/helium-argon-noion-del.inp
+examples/calcium-titanium-oxygen.inp
 examples/oxygen-argon-fix.inp
 examples/steam-carbon-dioxide.inp
 examples/he-ar-energy.inp

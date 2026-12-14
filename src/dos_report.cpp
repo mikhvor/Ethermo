@@ -270,6 +270,7 @@ std::string extract_dos_report_block(const std::string& decoded,
     const auto header = trim_report_line(report.substr(first,line_end-first));
     auto end=decoded.find(';',line_end+1);
     std::size_t ambiguous_line = 0;
+    std::vector<std::pair<std::size_t,std::size_t>> padded_numbers;
     if (report_top_border(header,title)) {
         std::size_t number = preceding_lines + 2 + static_cast<std::size_t>(
             std::count(decoded.begin(),decoded.begin()+line_end,'\n'));
@@ -288,9 +289,16 @@ std::string extract_dos_report_block(const std::string& decoded,
             const auto columns = std::count_if(line.begin(),line.end(),[](unsigned char c) {
                 return (c & 0xc0) != 0x80;
             });
-            if (!ambiguous_line && columns == 79 && line.substr(0,4) == "    " &&
-                line.find_last_not_of(" \t") == line.size()-1)
-                ambiguous_line = number;
+            if (columns == 79 && line.substr(0,4) == "    ") {
+                const auto last = line.find_last_not_of(" \t");
+                if (!ambiguous_line && last == line.size()-1) ambiguous_line = number;
+                // Column 75 may be a space even when a comma or digit
+                // in column 76 was lost. Check actual tokens below so a
+                // number in a title is not mistaken for a split value.
+                if (next != report.npos && last != line.npos && last < line.size()-1 &&
+                    std::string_view("0123456789.+-").find(line[last]) != line.npos)
+                    padded_numbers.emplace_back(next-(line_end+1),number);
+            }
             if (next == report.npos) break;
             start = next+1;
         }
@@ -309,6 +317,16 @@ std::string extract_dos_report_block(const std::string& decoded,
     if(end-line_end>1024*1024) throw std::runtime_error("Extracted DOS input exceeds 1 MiB");
     auto input = decoded.substr(line_end+1,end-line_end);
     const auto terminator = dos_record_terminator(input);
+    const auto check_number_breaks = [&](bool parse_required) {
+        if (padded_numbers.empty() && !parse_required) return;
+        std::vector<std::size_t> breaks;
+        (void)parse_dos(input,DosFormulaSyntax::astra,&breaks);
+        for (const auto& [offset,number]:padded_numbers)
+            if (std::binary_search(breaks.begin(),breaks.end(),offset))
+                throw std::runtime_error("ASTRA report: строка отчёта "+std::to_string(number)+
+                    ". Число продолжается на следующей строке. В 76-м столбце могла быть запятая "
+                    "или цифра. Откройте исходный файл .INP или .DAT.");
+    };
     // ASTRA can echo an input file's Ctrl+Z inside the final source row.
     // It is not the end of the report. Keep all later result and job checks.
     const auto eof = report.find('\x1a');
@@ -348,6 +366,7 @@ std::string extract_dos_report_block(const std::string& decoded,
         if (report.find(';',echo_end) != report.npos)
             throw std::runtime_error("ASTRA report contains an additional semicolon; multiple inputs are not supported");
         validate_report_padding(report,echo_end);
+        check_number_breaks(false);
         return input;
     }
 
@@ -393,7 +412,7 @@ std::string extract_dos_report_block(const std::string& decoded,
     if (astra_job_catalog_extent(records,*terminator) != records.size())
         throw std::runtime_error("Inbibl/Incomp: additional data after echoed catalog terminator");
     input.append(records);
-    (void)parse_dos(input);
+    check_number_breaks(true);
     return input;
 }
 }

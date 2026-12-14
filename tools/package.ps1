@@ -113,6 +113,10 @@ Ethermo $version — Windows x64
    При 500 К с установленной ASTRA.BAS в отчёте будут отмечены следы Si3.
    Для examples\xenon-energy-fix.inp установите ASTRA.BAS. Команда FIX задаёт
    количество Xe2, а энергия вычисляется из массовых долей Xe и Ar.
+   В examples\helium-argon-noion-del.inp два состава и две пары значений P и T
+   дают восемь точек. При Noion исключение Ar⁺ оставляет нейтральный аргон.
+   Для examples\calcium-titanium-oxygen.inp установите ASTRA.BAS.
+   Оставьте список продуктов пустым. Программа подберёт газы, ионы и конденсаты.
    В examples\oxygen-argon-fix.inp заданы количества O и O3.
    Оставьте список продуктов пустым. Программа найдёт также O2 и Ar.
    В examples\steam-carbon-dioxide.inp заданы азот, водяной пар, углекислый газ и аргон при 1 м³/кг.
