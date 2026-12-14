@@ -484,12 +484,15 @@ int main() { try {
     check(std::abs(amount(ar,"Ar")/total(ar)-0.33492750471784455)<1e-8,"Ar mole fraction versus Cantera");
     check(std::abs(amount(ar,"Cl2")/total(ar)-0.004782514153533666)<1e-8,"Cl2 mole fraction versus Cantera");
     for(auto temp: {1000,2326,2328,3000}) {
-        // The formerly successful gas amount violated the relative Al/O
-        // balance by factors up to exp(81); a nearly fully condensed case
-        // cannot be certified by the old absolute element tolerance alone.
+        // Balancing 3 Al - 2 O during iteration exposes the singularity
+        // before any spurious trace gas can pass an absolute balance check.
         bool rejected=false;
         try {(void)execute_command({"--temperature",std::to_string(temp),"--pressure-pa","100000","--element","Al=2","--element","O=3"},data);}
-        catch(const std::runtime_error& e) {rejected=std::string(e.what()).find("Centered element balance failed")!=std::string::npos;}
+        catch(const TPNumericalError& e) {
+            const std::string message=e.what();
+            rejected=message.find("Numerically singular equilibrium system")!=std::string::npos &&
+                     message.find("finite gas phase")!=std::string::npos;
+        }
         check(rejected,"ill-conditioned Al/O balance was accepted");
     }
     // Independent VCS with oxygen excess preserves coverage of valid solid

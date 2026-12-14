@@ -174,6 +174,9 @@ if(WIN32)
   target_link_libraries(ethermo_gui_isolated_ws_tests PRIVATE user32)
   add_test(NAME gui_isolated_ws COMMAND ethermo_gui_isolated_ws_tests $<TARGET_FILE:ethermo_gui>)
   set_tests_properties(gui_isolated_ws PROPERTIES TIMEOUT 100)
+  # Keyboard activation in the CLI comparison changes the foreground
+  # window that the isolated desktop test checks for stability.
+  set_tests_properties(gui_cli_e2e gui_isolated_ws PROPERTIES RESOURCE_LOCK gui_foreground)
 endif()
 add_executable(ethermo_relaxation_tests relaxation_tests.cpp)
 target_link_libraries(ethermo_relaxation_tests PRIVATE ethermo_relaxation_test)

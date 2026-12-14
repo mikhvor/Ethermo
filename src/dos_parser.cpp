@@ -412,9 +412,12 @@ void validate_ion_candidates(const ElementVector& atoms, double t, const std::ve
             if(require_atomic_ions)validate("Cl-",-1,i);
             continue;
         }
-        if(element_symbols[i]=="Li" && bas_ion("Li+")) {
-            if(require_atomic_ions)validate("Li+",1,i);
-            continue;
+        if(element_symbols[i]=="Li" || element_symbols[i]=="Ca") {
+            const auto cation=std::string(element_symbols[i])+"+";
+            if(bas_ion(cation)) {
+                if(require_atomic_ions)validate(cation,1,i);
+                continue;
+            }
         }
         const auto it=std::find_if(supported.begin(),supported.end(),[&](const auto& entry){return element_symbols[i]==entry.first;});
         if(it==supported.end()) throw std::runtime_error("Ionized thermodynamic data unavailable for element "+std::string(element_symbols[i]));

@@ -24,6 +24,7 @@ examples/water-helium.inp
 examples/water-volume.inp
 examples/water-nitrogen.inp
 examples/salt-nitrogen.inp
+examples/ca-mg-chlorides.inp
 examples/steam-carbon-dioxide.inp
 examples/he-ar-energy.inp
 examples/he-ar-enthalpy.inp

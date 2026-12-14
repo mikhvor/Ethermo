@@ -95,7 +95,7 @@ void check_ionized_catalog(std::string data) {
           xenon[2].name=="Xe+" && xenon[3].name=="e-", "xenon oxides leaked into ionized xenon");
     rejects([&]{read_astra_bas_ionized_noble_gases(data,inputs({"Xe","O"}));},"unsupported input element");
     rejects([&]{read_astra_bas_ionized_noble_gases(data,inputs({"O","He"}));},"unsupported input element");
-    for (const auto* element : {"H","N","C"}) {
+    for (const auto* element : {"H","N","C","Mg","Ca"}) {
         rejects([&]{read_astra_bas_ionized_noble_gases(data,inputs({element}));},"unsupported input element");
         rejects([&]{read_astra_bas_ionized_noble_gases(data,inputs({"He",element}));},"unsupported input element");
     }
@@ -340,9 +340,12 @@ void check_grouped_neutral_mixtures(const std::string& data) {
 void check_chlorides(std::string data) {
     const auto metals=inputs({"Li","Na","K","Cl"});
     const auto noble_mix=inputs({"Li","Na","K","Cl","He","Ne","Ar","Kr","Xe"});
+    const auto all_salts=inputs({"Li","Na","K","Ca","Mg","Cl","N","He","Ne","Ar","Kr","Xe"});
     const auto chno=inputs({"C","H","N","O","He","Ne","Ar","Kr","Xe"});
     const auto invalid=inputs({"Cl","H","Ar"});
     check(astra_bas_supports_inventory(noble_mix) && astra_bas_supports_inventory(chno) &&
+          astra_bas_supports_inventory(all_salts) && !astra_bas_supports_inventory(inputs({"Ca","O"})) &&
+          !astra_bas_supports_inventory(inputs({"Mg","C","Cl"})) &&
           !astra_bas_supports_inventory({}) && !astra_bas_supports_inventory(invalid) &&
           !astra_bas_supports_inventory(inputs({"K","O"})) && !astra_bas_supports_inventory(inputs({"S"})),
           "BAS inventory families must be checked per composition");
@@ -352,7 +355,8 @@ void check_chlorides(std::string data) {
     rejects([&]{astra_bas_neutral_names({invalid});},"unsupported input element");
     rejects([&]{read_astra_bas_ionized_mixtures(data,{invalid});},"unsupported input element");
     rejects([&]{read_astra_bas_ionized_noble_gases(data,metals);},"unsupported input element");
-    check(astra_bas_neutral_row_limit()==221 && astra_bas_condensed_row_limit()==21 &&
+    check(astra_bas_neutral_row_limit()==234 && astra_bas_condensed_row_limit()==36 &&
+          astra_bas_condensed_intervals("CaCl2(c)")==3 && astra_bas_condensed_intervals("Mg3N2(c)")==2 &&
           astra_bas_condensed_intervals("Li3N(c)")==3 &&
           astra_bas_condensed_intervals("C(c)")==astra_bas_carbon_intervals &&
           !astra_bas_condensed_intervals("NaCl") && !astra_bas_condensed_intervals("Cl(c)"),

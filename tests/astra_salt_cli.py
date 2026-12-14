@@ -12,7 +12,7 @@ from pathlib import Path
 
 
 R = 8.31446261815324
-ATOMIC = {"Li": 3, "N": 7, "Na": 11, "Cl": 17, "Ar": 18, "K": 19}
+ATOMIC = {"Li": 3, "N": 7, "Na": 11, "Mg": 12, "Cl": 17, "Ar": 18, "K": 19, "Ca": 20}
 RANGES = {name: count for count, names in (
     (1, "Ar Cl Li2Cl2 Li3Cl3 Na2Cl2 Na3Cl3 KCl K2Cl2 LiNaCl2 LiKCl2 Cl- Li+ Li3+ Na+ K+"),
     (2, "Cl2 Li Li2 Na Na2 K LiCl NaCl LiNa LiK NaK NaKCl2 LiCl(c) NaCl(c) KCl(c) Ar+ Li2+ K2+"),
@@ -20,16 +20,26 @@ RANGES = {name: count for count, names in (
     (1, "LiN NaN KN N+"),
     (2, "N N2 N3 N2+"),
     (3, "Li3N(c)"),
+    (1, "MgCl MgCl2 CaCl CaCl2 MgN Mg+ CaCl+"),
+    (2, "Mg Mg2 Ca Ca2 Mg(c) Ca+ Mg3N2(c) Ca3N2(c)"),
+    (3, "Ca(c) MgCl2(c) CaCl2(c)"),
 ) for name in names.split()}
 ATOMS = {name: {s: int(n or 1) for s, n in re.findall(r"([A-Z][a-z]?)(\d*)", name)} for name in RANGES}
-REPEATED = {"Li+", "Li2+", "Li3+", "Na+", "K+", "K2+"}
+REPEATED = {"Li+", "Li2+", "Li3+", "Na+", "K+", "K2+", "Mg+", "Ca+", "CaCl+"}
 SALT = "(20%NaCl),(80%Ar)"
 MIXED = "(10%LiCl),(10%NaCl),(10%K1Cl),(70%Ar)"
+ALKALI_MIX = {"Li", "Na", "K", "Cl", "Ar"}
 NITROGEN_SALTS = (
     ("(20%NaCl),(20%N2),(60%Ar)", {"Na", "Cl", "N", "Ar"}),
     ("(20%LiCl),(20%N2),(60%Ar)", {"Li", "Cl", "N", "Ar"}),
     ("(20%K1Cl),(20%N2),(60%Ar)", {"K", "Cl", "N", "Ar"}),
-    ("(10%LiCl),(10%NaCl),(10%K1Cl),(20%N2),(50%Ar)", set(ATOMIC)),
+    ("(10%LiCl),(10%NaCl),(10%K1Cl),(20%N2),(50%Ar)", ALKALI_MIX | {"N"}),
+)
+EARTH_SALTS = (
+    ("(20%CaCl2),(80%Ar)", {"Ca", "Cl", "Ar"}),
+    ("(20%MgCl2),(80%Ar)", {"Mg", "Cl", "Ar"}),
+    ("(10%CaCl2),(10%MgCl2),(80%Ar)", {"Ca", "Mg", "Cl", "Ar"}),
+    ("(10%CaCl2),(10%MgCl2),(20%N2),(60%Ar)", {"Ca", "Mg", "N", "Cl", "Ar"}),
 )
 
 
@@ -56,7 +66,7 @@ def fixture():
                 entropy = 34 * size + part + 14 * fit
                 if phase == 1:
                     # Exercise both active and absent Li3N(c) in the same grid.
-                    entropy += {"NaCl(c)": 12, "Li3N(c)": 30}.get(name, -30)
+                    entropy += {"NaCl(c)": 12, "Li3N(c)": 30, "CaCl2(c)": 21, "MgCl2(c)": 19}.get(name, -30)
                 enthalpy = 1000 * size + (9000 if phase > 2 else 0)
                 values = (bounds[part], bounds[part+1], entropy, 5*size, 0, 0, 0, 0, 0, enthalpy)
                 for field, value in enumerate(values):
@@ -100,7 +110,7 @@ def check_point(doc, point, t, elements, ionized, records, *, result_key=None):
         for name, row in active.items():
             assert row["source"] == ("NASA9_pinned" if name == "e-" else "ASTRA.BAS")
     else:
-        intervals = point["astra_intervals"]
+        intervals = point["astra_intervals"] if "astra_intervals" in point else doc["thermodynamic_data"]["astra_intervals"]
         # Inverse solves report just the rows used at the recovered temperature.
         assert len(intervals) == (len(expected) if result_key else sum(RANGES[name] for name in expected))
         active = {row["species"]: row for row in intervals if row["active"]}
@@ -114,7 +124,10 @@ def check_point(doc, point, t, elements, ionized, records, *, result_key=None):
     else:
         assert state["temperature_K"] == t
     amounts = {sp["name"]: sp["amount_mol"] for sp in state["species"]}
-    assert amounts.keys() == expected
+    assert amounts.keys() == expected and len(state["species"]) == len(expected)
+    if "Mg" in elements or "Ca" in elements:
+        assert "MgCl+" not in amounts  # Absent in BAS even if NASA provides it.
+        assert (amounts.get("CaCl+", 0) > 0) == (ionized and "Ca" in elements)
     for sp in state["species"]:
         name = sp["name"]
         assert sp["phase"] == ("condensed" if name.endswith("(c)") else "gas")
@@ -139,9 +152,10 @@ def check_point(doc, point, t, elements, ionized, records, *, result_key=None):
     if "NaCl(c)" in expected:
         residual = mu["NaCl"] - mu["NaCl(c)"]
         assert residual <= 1e-8 and (amounts["NaCl(c)"] == 0 or abs(residual) < 1e-8)
-    for name in expected & {"N2", "N3", "LiN", "NaN", "KN", "Li3N(c)"}:
+    for name in expected & {"N2", "N3", "LiN", "NaN", "KN", "Li3N(c)", "MgN", "Mg3N2(c)", "Ca3N2(c)",
+                            "Ca2", "CaCl", "CaCl2", "CaCl2(c)", "Mg2", "MgCl", "MgCl2", "MgCl2(c)"}:
         residual = sum(n * mu[s] for s, n in ATOMS[name].items()) - mu[name]
-        if name == "Li3N(c)" and amounts[name] == 0:
+        if name.endswith("(c)") and amounts[name] == 0:
             assert residual <= 1e-8
         else:
             assert abs(residual) < 1e-8, (name, residual)
@@ -149,9 +163,9 @@ def check_point(doc, point, t, elements, ionized, records, *, result_key=None):
         assert amounts["e-"] > 0 and amounts["Cl-"] > 0
         close(sum(n for name, n in amounts.items() if name.endswith("+")), amounts["Cl-"] + amounts["e-"])
         for ion in (REPEATED | {"N+", "N2+"}) & expected:
-            # M_n+ + Cl- <=> n M + Cl, independent of the electron polynomial.
-            metal, count = next(iter(ATOMS[ion].items()))
-            assert abs(mu[ion] + mu["Cl-"] - count * mu[metal] - mu["Cl"]) < 1e-8, ion
+            # Balance each cation with Cl- to cancel the electron polynomial.
+            atoms = sum(n * mu[s] for s, n in ATOMS[ion].items())
+            assert abs(mu[ion] + mu["Cl-"] - atoms - mu["Cl"]) < 1e-8, ion
     return amounts
 
 
@@ -189,6 +203,29 @@ def check_condensed_entropy(exe, records):
                         assert math.isclose(amounts[name], n, rel_tol=3e-6, abs_tol=1e-12), (name, amounts[name], n)
 
 
+def check_inverse_chlorides(exe, records):
+    mix, elements = EARTH_SALTS[2]
+    for mode in ("Noion", "Ion"):
+        for coord, energy, key in (("P=.1", "I", "tp_result"), ("V=1", "U", "tv_result")):
+            prefix = f"<{mode}>{coord},"
+            direct = invoke(exe, f"{prefix}T=1400,{mix};")
+            point, = direct["points"]
+            ref = check_point(direct, point, 1400, elements, mode == "Ion", records)
+            eq = point["result"]
+            props = eq["properties"]
+            value = props["enthalpy_J"]
+            if energy == "U":
+                value -= eq["pressure_Pa"] * props["ideal_gas_volume_m3"]
+            for name, target in ((energy, value), ("S", props["entropy_J_per_K"])):
+                job = f"{prefix}{name}={target/1000:.17g},{mix};"
+                inverse = invoke(exe, job, "--t-min", "1300", "--t-max", "1450")
+                assert inverse["thermodynamic_data"]["local_astra_catalog_source"] == "ASTRA.BAS"
+                pt, = inverse["points"]
+                actual = check_point(inverse, pt, 1400, elements, mode == "Ion", records, result_key=key)
+                for species, amount in ref.items():
+                    assert math.isclose(actual[species], amount, rel_tol=3e-6, abs_tol=1e-12), (job, species)
+
+
 def check_incomplete(doc):
     assert doc["status"] == "partial" and doc["thermodynamic_data"]["kind"] == "NASA9_pinned"
     assert "local_astra_catalog_source" not in doc["thermodynamic_data"]
@@ -215,6 +252,41 @@ def check_trace_balance(exe):
         assert n["NaCl(c)"] > 8 and n["NaCl"] > 0
         close(sum(n[k] for k in ("Na", "NaCl", "NaCl(c)")), 500 / (22.98976928 + 35.453))
 
+        # Mg and Ca lie on opposite sides of Cl in the element array.
+        # The free atoms must retain a 1:2 ratio even when both trace
+        # amounts are too small to affect the bulk salt balance.
+        def dichloride(metal):
+            return rows.replace("NaCl", metal + "Cl2").replace("Na,", metal + ",").replace("-180000", "-260000")
+
+        for metal in ("Mg", "Ca"):
+            salt = metal + "Cl2"
+            fits = dichloride(metal)
+            doc = invoke(exe, f"<Noion<Inbibl>{coord},T=1000,(50%{salt}),(50%Ar);\n{fits}")
+            point, = doc["points"]
+            assert point["status"] == "ok", point
+            n = {s["name"]: s["amount_mol"] for s in point["result"]["species"]}
+            assert 0 < n[metal] < 1e-16 and abs(math.log(2*n[metal] / n["Cl"])) < 1e-9
+            assert n[salt + "(c)"] > 4 and n[salt] > 0
+
+        # With both salts present, neither metal by itself balances chlorine.
+        mixed = dichloride("Ca").replace("ENDEND", """Mg,300,6000,34,5,0,0,0,0,0,1000;
+              MgCl2,300,6000,42,5,0,0,0,0,0,-260000;
+              K*MgCl2,300,6000,52,5,0,0,0,0,0,-260000;
+              ENDEND""")
+        for chlorine, sign in (("4", 0), ("3.999999999999999", -1), ("4.000000000000002", 1)):
+            job = f"<Noion<Inbibl>{coord},T=1000,[Ca]=1,[Mg]=1,[Cl]={chlorine},[Ar]=5;\n{mixed}"
+            doc = invoke(exe, job)
+            point, = doc["points"]
+            assert point["status"] == "ok", point
+            n = {s["name"]: s["amount_mol"] for s in point["result"]["species"]}
+            assert n["CaCl2(c)"] > 2 and n["MgCl2(c)"] > 2
+            feed = doc["input"]["element_moles"]
+            excess = math.fsum((feed["Cl"], -2*feed["Ca"], -2*feed["Mg"]))
+            assert (excess > 0) - (excess < 0) == sign
+            left = n["Cl"] + max(0, -excess)
+            right = 2*(n["Ca"] + n["Mg"]) + max(0, excess)
+            assert 0 < left < 1e-14 and abs(math.log(left / right)) < 1e-9
+
 
 def check_install(exe):
     check_trace_balance(exe)
@@ -226,14 +298,23 @@ def check_install(exe):
         report = invoke(exe, job, "--dos-output")
         assert any("NaCl" in line and "неполон" in line for line in report.splitlines())
 
+    calcium_job = f"<Noion>P=.1,T=1500,{EARTH_SALTS[0][0]};"
+    fallback = invoke(exe, calcium_job)
+    assert fallback["status"] == "partial" and fallback["thermodynamic_data"]["kind"] == "NASA9_pinned"
+    point, = fallback["points"]
+    assert point["status"] == "ok" and {"CaCl2", "CaCl"}.isdisjoint(point["candidates"])
+    warnings = " ".join(point["warnings"])
+    assert "неполон" in warnings and "CaCl2" in warnings and re.search(r"\bCaCl\b", warnings), warnings
+
     data, records = fixture()
     bas.write_bytes(data)
     check_condensed_entropy(exe, records)
+    check_inverse_chlorides(exe, records)
     for mode in ("Noion", "Ion"):
         ionized = mode == "Ion"
         for coord in ("P=.1", "V=1"):
-            for mix, elements in ((SALT, {"Na", "Cl", "Ar"}), (MIXED, set(ATOMIC) - {"N"}), *NITROGEN_SALTS):
-                temps = (1500, 1501, 2450, 2451, 2500) if "N" in elements else (1500, 1501, 2500)
+            for mix, elements in ((SALT, {"Na", "Cl", "Ar"}), (MIXED, ALKALI_MIX), *NITROGEN_SALTS, *EARTH_SALTS):
+                temps = (1500, 1501, 2450, 2451, 2500) if elements & {"N", "Ca", "Mg"} else (1500, 1501, 2500)
                 doc = invoke(exe, f"<{mode}>{coord},T={','.join(map(str, temps))},{mix};")
                 info = doc["thermodynamic_data"]
                 assert doc["status"] == "partial" and info.get("local_astra_catalog_source") == "ASTRA.BAS", (
@@ -248,13 +329,34 @@ def check_install(exe):
                         close(point["result"]["properties"]["ideal_gas_volume_m3"], 1)
                     else:
                         close(point["result"]["pressure_Pa"], 100000)
-                    if not ionized and "N" not in elements:
+                    if not ionized and "N" not in elements and "Na" in elements:
                         assert amounts["NaCl(c)"] > 0
+                    if not ionized:
+                        for metal in elements & {"Ca", "Mg"}:
+                            assert amounts[metal + "Cl2(c)"] > 0 and amounts[metal + "(c)"] == 0
                     if "Li3N(c)" in amounts:
                         if ionized and coord == "P=.1":
                             assert amounts["Li3N(c)"] == 0
                         else:
                             assert amounts["Li3N(c)"] > 0.5
+
+    # A missing condensed interval invalidates only mixtures containing Mg and Cl.
+    bad = bytearray(data)
+    struct.pack_into("<I", bad, offset(records["MgCl2(c)"][-1][0], 18), 0)
+    bas.write_bytes(bad)
+    mixed = f"<Noion>P=.1,T=1500,{EARTH_SALTS[2][0]};"
+    assert "MgCl2(c)" in invoke(exe, mixed, expected=2)
+    calcium = invoke(exe, calcium_job)
+    assert calcium["thermodynamic_data"]["kind"] == "local_astra_bas_unverified"
+
+    # Even the unused second approximation of CaCl+ must be complete.
+    bad = bytearray(data)
+    struct.pack_into("<I", bad, offset(records["CaCl+"][-1][0], 18), 0)
+    bas.write_bytes(bad)
+    fallback = invoke(exe, calcium_job.replace("<Noion>", "<Ion>"))
+    assert fallback["thermodynamic_data"]["kind"] == "NASA9_pinned"
+    assert any("ASTRA.BAS" in w and "CaCl+" in w for w in fallback["warnings"])
+    assert invoke(exe, calcium_job)["thermodynamic_data"]["kind"] == "local_astra_bas_unverified"
 
     # A missing cross-compound must only invalidate mixtures containing both atoms.
     bad = bytearray(data)

@@ -1994,13 +1994,16 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
             }
             if(automatic && ordinary_dos_conditions(job) && !user_astra && !inverse_bas &&
                local_ions.empty() && free_elements[*element_index("Cl")]>0) {
-                for(const char* metal:{"Li","Na","K"}) {
-                    if(free_elements[*element_index(metal)]<=0)continue;
-                    const std::string salt=std::string(metal)+"Cl";
+                constexpr std::pair<const char*,const char*> chlorides[]={
+                    {"Li","LiCl"},{"Na","NaCl"},{"K","KCl"},{"Mg","MgCl"},{"Mg","MgCl2"},{"Ca","CaCl"},{"Ca","CaCl2"}
+                };
+                for(const auto& chloride:chlorides) {
+                    if(free_elements[*element_index(chloride.first)]<=0)continue;
+                    const auto salt=chloride.second;
                     if(std::any_of(point_data.begin(),point_data.end(),[&](const Species& species) {
                         return species.name==salt && !species.condensed;
                     }))continue;
-                    point.warnings.push_back("Состав неполон. В используемой базе нет данных для газа "+salt+
+                    point.warnings.push_back(std::string("Состав неполон. В используемой базе нет данных для газа ")+salt+
                         ". Для расчёта хлорида с азотом или благородным газом нужна локальная ASTRA.BAS.");
                     missing_chloride=true;
                 }

@@ -8,7 +8,7 @@
 namespace ethermo {
 // Return the BAS atomic number, or zero for an unsupported element symbol.
 unsigned astra_bas_atomic_number(std::string_view symbol);
-// A mixture may contain either C/H/O or Li/Na/K/Cl, plus N and noble gases.
+// A mixture may contain either C/H/O or Li/Na/K/Mg/Ca/Cl, plus N and noble gases.
 bool astra_bas_supports_inventory(const ElementVector& inventory);
 // Maximum number of neutral gas interval rows in the supported binary catalog.
 std::size_t astra_bas_neutral_row_limit() noexcept;

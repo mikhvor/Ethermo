@@ -14,7 +14,7 @@ namespace ethermo {
 unsigned astra_bas_atomic_number(std::string_view symbol) {
     constexpr std::pair<std::string_view,unsigned> supported[] = {
         {"H",1},{"He",2},{"Li",3},{"C",6},{"N",7},{"O",8},{"Ne",10},
-        {"Na",11},{"Cl",17},{"Ar",18},{"K",19},{"Kr",36},{"Xe",54}
+        {"Na",11},{"Mg",12},{"Cl",17},{"Ar",18},{"K",19},{"Ca",20},{"Kr",36},{"Xe",54}
     };
     for (const auto& entry : supported) if (entry.first == symbol) return entry.second;
     return 0;
@@ -118,6 +118,13 @@ constexpr Gas gases[] = {
     {"NaK",11'19'00'00,1'01'00'00,2}, {"NaKCl2",11'19'17'00,1'01'02'00,2},
     {"LiN",3'07'00'00,1'01'00'00,1}, {"NaN",11'07'00'00,1'01'00'00,1},
     {"KN",19'07'00'00,1'01'00'00,1},
+    // Both atomic cations and CaCl+ have repeated fits. Unlike NASA9,
+    // this catalog has no MgCl+ record.
+    {"Mg",12'00'00'00,1'00'00'00,2,2,0,3}, {"Mg2",12'00'00'00,2'00'00'00,2},
+    {"MgCl",12'17'00'00,1'01'00'00,1}, {"MgCl2",12'17'00'00,1'02'00'00,1},
+    {"MgN",12'07'00'00,1'01'00'00,1},
+    {"Ca",20'00'00'00,1'00'00'00,2,4,0,3}, {"Ca2",20'00'00'00,2'00'00'00,2},
+    {"CaCl",20'17'00'00,1'01'00'00,1,2,0,3}, {"CaCl2",20'17'00'00,1'02'00'00,1},
 };
 struct Condensate {
     std::string_view name;
@@ -131,6 +138,9 @@ constexpr Condensate condensates[] = {
     {"LiCl(c)",3'17'00'00,1'01'00'00,2}, {"NaCl(c)",11'17'00'00,1'01'00'00,2},
     {"KCl(c)",19'17'00'00,1'01'00'00,2},
     {"Li3N(c)",3'07'00'00,3'01'00'00,3},
+    {"Mg(c)",12'00'00'00,1'00'00'00,2}, {"Ca(c)",20'00'00'00,1'00'00'00,3},
+    {"MgCl2(c)",12'17'00'00,1'02'00'00,3}, {"CaCl2(c)",20'17'00'00,1'02'00'00,3},
+    {"Mg3N2(c)",12'07'00'00,3'02'00'00,2}, {"Ca3N2(c)",20'07'00'00,3'02'00'00,2},
 };
 std::uint32_t word(std::string_view bytes, std::size_t offset) {
     const auto* p = reinterpret_cast<const unsigned char*>(bytes.data()+offset);
@@ -169,9 +179,9 @@ const char* inventory_error(const ElementVector& inventory, std::array<bool,100>
         if (inventory[i]==0) continue;
         const auto z=astra_bas_atomic_number(element_symbols[i]);
         if (!z) return "ASTRA.BAS: unsupported input element";
-        // Nitrogen is covered in both families, including all alkali nitrides.
+        // Nitrogen is covered in both families, including the metal nitrides.
         if (z==1 || z==6 || z==8) has_hco=true;
-        if (z==3 || z==11 || z==17 || z==19) salts=true;
+        if (z==3 || z==11 || z==12 || z==17 || z==19 || z==20) salts=true;
         if (noble_only && (has_hco || z==7 || salts)) return "ASTRA.BAS: unsupported input element for noble gas ions";
         if (has_hco && salts) return "ASTRA.BAS: unsupported input element combination";
         active[z]=true;
