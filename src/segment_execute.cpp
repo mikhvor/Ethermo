@@ -67,7 +67,15 @@ void verify_hp_probe(const Result& v,const SegmentPointInput& in,double t,const 
         if(charge>0)positive+=charge;else negative-=charge;
         if(a.name=="e-" && a.charge==-1 && a.moles>0)electron=true;
     }
-    if(!(gas>0) || !std::isfinite(gas) || !std::isfinite(h) || !std::isfinite(abs_h))throw std::runtime_error("Invalid segmented HP extensive properties");
+    // At fixed pressure the built-in TP solver also verifies the stability
+    // of an absent gas in a neutral, single-element system. Such a probe
+    // can bracket an HP root even when the final state is gaseous.
+    const bool pure_condensed=gas==0 && in.mode==SegmentMode::hp && !in.ionized &&
+        in.fixed_species.empty() && v.properties.ideal_gas_volume_m3==0 &&
+        std::count_if(in.element_moles.begin(),in.element_moles.end(),[](double n){return n>0;})==1 &&
+        std::count_if(v.amounts.begin(),v.amounts.end(),[](const Amount& a){return a.condensed && a.moles>0;})==1;
+    if((!(gas>0) && !pure_condensed) || !std::isfinite(gas) || !std::isfinite(h) || !std::isfinite(abs_h))
+        throw std::runtime_error("Invalid segmented HP extensive properties");
     for(const auto& name:names)if(!seen.count(name))throw std::runtime_error("Segmented HP omitted a free species");
     for(const auto& fixed:in.fixed_species) {
         check(budget);const auto it=std::find_if(v.amounts.begin(),v.amounts.end(),[&](const Amount& a){return a.name==fixed.first;});

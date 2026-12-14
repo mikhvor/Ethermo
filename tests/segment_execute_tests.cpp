@@ -16,6 +16,27 @@ void require(bool v,const char* message){if(!v)throw std::runtime_error(message)
 Interval interval(double lo,double hi,double shift=0){Interval r{lo,hi,{}};r.coefficients[2]=2.5;r.coefficients[7]=shift;return r;}
 std::vector<Species> data(){return {{"H",{0,1,0,0},false,{interval(500,1000),interval(1000,1500,-1250)},false,0,"fixture"}};}
 SegmentPointInput hp(){SegmentPointInput p;p.pressure_Pa=standard_pressure;p.element_moles[1]=1;p.target_energy_J=2.5*gas_constant*800;return p;}
+void pure_phase_hp(){
+ // Equal heat capacities, with the condensed phase lower by 1200 R in
+ // enthalpy and R in entropy. At standard pressure the switch is at 1200 K.
+ auto solid=interval(500,1500,-1200);
+ solid.coefficients[8]=-1;
+ const std::vector<Species> catalog{
+     {"Ar",formula_atoms("Ar"),false,{interval(500,1500)},false,0,"fixture"},
+     {"Ar(c)",formula_atoms("Ar"),true,{solid},false,0,"fixture"}};
+ auto p=hp();p.element_moles=formula_atoms("Ar");
+ for(double t:{800.,1300.}){
+  p.target_energy_J=gas_constant*(2.5*t-(t<1200?1200.:0.));
+  const auto result=execute_segment_search({p},500,1500,catalog);
+  const auto& attempt=result.points.at(0).segments.at(0);
+  require(result.roots==1 && attempt.hp.has_value(),"HP lost root after a pure condensed probe");
+  const auto& state=attempt.hp->tp_result;
+  require(std::abs(state.temperature_K-t)<.001,"incorrect temperature across phase change");
+  require((state.properties.ideal_gas_volume_m3==0)==(t<1200),"wrong volume for pure phase");
+ }
+ p.target_energy_J=gas_constant*(2.5*1200-600);
+ require(!execute_segment_search({p},500,1500,catalog).roots,"HP accepted a jump as a single-phase root");
+}
 void two_roots_and_limits(){
  auto p=hp();const auto cat=data();
  const auto result=execute_segment_search({p},500,1500,cat);
@@ -353,4 +374,4 @@ void entropy_bracket_search(){
  require(limited.probes==2 && limited.stop_reason.find("Probe limit")!=std::string::npos,"partial search probe budget lost");
  require(limited.points[0].segments[0].status==SegmentAttemptStatus::unverified && limited.points[0].segments[0].reason.find("Skipped ")!=std::string::npos,"probe limit lost skipped diagnostics");
 }
-int main(){try{two_roots_and_limits();uv_and_partial();ion_and_condensate();output_limits_preserve_invariants();partial_segments_and_missing_phase();zirconium_reference();ionized_uv_condensed_reference();fixed_and_excluded();exact_boundaries();entropy_modes();entropy_bracket_search();}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}return 0;}
+int main(){try{pure_phase_hp();two_roots_and_limits();uv_and_partial();ion_and_condensate();output_limits_preserve_invariants();partial_segments_and_missing_phase();zirconium_reference();ionized_uv_condensed_reference();fixed_and_excluded();exact_boundaries();entropy_modes();entropy_bracket_search();}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}return 0;}
