@@ -593,6 +593,43 @@ def check_bas_constraints(invoke, bas, data, rows, check_source):
         same_state(valid["result"], invoke(job.replace("1000,1500", "1500"))["points"][0]["result"])
 
 
+def check_inactive_phases(invoke, bas, data, rows):
+    # These two directory entries have no usable coefficients. They can
+    # identify a DEL but must never contribute an interval to equilibrium.
+    prefix = "P=.1,T=1000,(90%H2O),(10%N2)"
+    bas.write_bytes(data)
+    invoke(f"<Noion>{prefix},DEL=K*H2O2;", expected=2, error_source=b"DEL species is unavailable")
+    for mode, catalog in (("Noion", bytearray(data)), ("Ion", add_ions(data, dict(rows))[0])):
+        put_row(catalog, 203, 101080000, 2020000, ())
+        put_row(catalog, 204, 107010800, 2040300, ())
+        bas.write_bytes(catalog)
+        job = f"<{mode}>{prefix}"
+        invoke(job + ",DEL=K*H2O;", expected=2, error_source=b"DEL species is unavailable")
+        controls = [invoke(job + suffix)["points"][0] for suffix in (";", ",DEL=H2O2;")]
+        for clause, names in (
+            ("K*H2O2", ["H2O2(c)"]),
+            ("K*N2H4O3", ["N2H4O3(c)"]),
+            ("K*H2O2,H2O2", ["H2O2(c)", "H2O2"]),
+            ("H2O2,K*H2O2", ["H2O2", "H2O2(c)"]),
+        ):
+            source = job + ",DEL=" + clause + ";"
+            direct = invoke(source)
+            point, = direct["points"]
+            ref = controls["H2O2" in names]
+            assert point["status"] == "ok" and point["candidates"] == ref["candidates"]
+            assert ("H2O2" in point["candidates"]) == ("H2O2" not in names)
+            assert not {"H2O2(c)", "N2H4O3(c)"}.intersection(point["candidates"])
+            same_state(point["result"], ref["result"])
+            h = point["result"]["properties"]["enthalpy_J"] / 1000
+            inverse = invoke(source.replace("T=1000", f"I={h:.17g}"), "--t-min", "800", "--t-max", "1200")
+            for doc in (direct, inverse):
+                assert doc["thermodynamic_data"]["local_astra_catalog_source"] == "ASTRA.BAS"
+                assert [e["resolved"] for e in doc["excluded_species"]] == names
+            solved, = inverse["points"]
+            assert solved["status"] == "ok" and set(solved["candidates"]) == set(ref["candidates"]), solved
+            same_state(solved["result"]["tp_result"], point["result"])
+
+
 def check_ion_bas_constraints(invoke, bas, data, rows):
     ionized, slots = add_ions(data, dict(rows))
     bas.write_bytes(ionized)
@@ -842,6 +879,7 @@ def check_install(long_path=False):
         check_inverse_bas(invoke, bas, data, rows, check_source)
         if not long_path:
             check_bas_constraints(invoke, bas, data, rows, check_source)
+            check_inactive_phases(invoke, bas, data, rows)
             check_ion_bas_constraints(invoke, bas, data, rows)
             check_partial_bas_compositions(invoke, bas, data, rows)
             check_bas_grids(invoke, bas, data, rows)

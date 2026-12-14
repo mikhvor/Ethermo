@@ -18,7 +18,7 @@ struct IndexedBasCatalog {
     std::vector<Species> species;
 };
 bool matches_astra_bas_index(std::string_view bytes);
-// Identity-only lookup for DEL names outside the active compositions.
+// Identity-only lookup for DEL names outside the selected catalog.
 // The returned rows have no thermodynamic intervals.
 std::vector<Species> astra_bas_exclusion_identities(std::string_view bytes,
         const std::vector<ElementVector>& formulas);

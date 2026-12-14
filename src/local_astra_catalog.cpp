@@ -91,23 +91,8 @@ std::vector<ElementVector> bas_inventories(const DosJob& job) {
     return inventories;
 }
 
-// DEL may name a catalog species even if none of the mixtures can form
-// it. Look up those names separately, without widening the set of atoms
-// used for equilibrium, charge selection or interval checks.
-void load_inactive_exclusions(DosJob& job,std::string_view bytes,const std::vector<ElementVector>& inventories) {
-    std::vector<ElementVector> absent;
-    for (const auto& exclusion:job.exclusions) {
-        if (std::any_of(inventories.begin(),inventories.end(),[&](const auto& feed){
-                return dos_species_compatible(exclusion.atoms,feed);
-            })) continue;
-        absent.push_back(exclusion.atoms);
-    }
-    if (!absent.empty()) job.inactive_bas_exclusions=astra_bas_exclusion_identities(bytes,absent);
-}
-
-std::vector<Species> load_bas_rows(DosJob& job,std::string_view bytes,
+std::vector<Species> select_bas_rows(DosJob& job,std::string_view bytes,
         const std::vector<ElementVector>& inventories,bool grouped) {
-    load_inactive_exclusions(job,bytes,inventories);
     // Keep the independently checked subsets usable with older or partial
     // installations. Other mixtures need the complete ASTRA.4/pc directory.
     if(std::all_of(inventories.begin(),inventories.end(),astra_bas_supports_inventory)) {
@@ -146,6 +131,35 @@ std::vector<Species> load_bas_rows(DosJob& job,std::string_view bytes,
     job.local_astra_index=std::make_shared<const AstraBasIndex>(std::move(catalog.index));
     job.warnings.push_back("Вещества подобраны по кодам состава, фазы и заряда из ASTRA.BAS. Не все сочетания проверены в DOSBox.");
     return std::move(catalog.species);
+}
+
+std::vector<Species> load_bas_rows(DosJob& job,std::string_view bytes,
+        const std::vector<ElementVector>& inventories,bool grouped) {
+    auto active=select_bas_rows(job,bytes,inventories,grouped);
+    if(active.empty() || job.exclusions.empty())return active;
+
+    // DEL can refer to an element outside all feeds or to a condensed
+    // phase omitted by the selected model. Look up only the identity.
+    std::vector<ElementVector> absent;
+    for(const auto& entry:job.exclusions) {
+        if(entry.condensed) {
+            if(std::any_of(active.begin(),active.end(),[&](const auto& row){
+                return row.condensed && row.atoms==entry.atoms;
+            }))continue;
+        } else if(std::any_of(inventories.begin(),inventories.end(),[&](const auto& feed){
+            return dos_species_compatible(entry.atoms,feed);
+        }))continue;
+        absent.push_back(entry.atoms);
+    }
+    if(!absent.empty()) {
+        // The directory lookup includes every phase and charge for a
+        // formula. Never mark the corresponding active gas as inactive.
+        for(auto& row:astra_bas_exclusion_identities(bytes,absent)) {
+            if(std::none_of(active.begin(),active.end(),[&](const auto& s){return s.name==row.name;}))
+                job.inactive_bas_exclusions.push_back(std::move(row));
+        }
+    }
+    return active;
 }
 
 std::vector<Species> read_text_overlay(const std::string& bytes, const DosJob& job) {

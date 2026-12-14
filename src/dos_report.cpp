@@ -661,7 +661,9 @@ void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosR
         checkpoint();
         const auto& inactive=job.inactive_bas_exclusions;
         const bool absent=job.local_astra_catalog_source=="ASTRA.BAS" &&
-            std::any_of(inactive.begin(),inactive.end(),[&](const auto& row){return row.atoms==excluded.atoms;});
+            std::any_of(inactive.begin(),inactive.end(),[&](const auto& row){
+                return row.atoms==excluded.atoms && row.condensed==excluded.condensed && row.charge==excluded.charge;
+            });
         const auto resolved=resolve_species(excluded,"DEL",absent ? inactive : data);
         if(std::find(result.excluded_species.begin(),result.excluded_species.end(),resolved)!=result.excluded_species.end())
             throw std::runtime_error("Duplicate resolved DEL species: "+excluded.source_name);
@@ -2696,13 +2698,14 @@ std::vector<SegmentPointInput> prepare_dos_segment_inputs(const DosJob& job,cons
     if(budget)budget->checkpoint();
     if(!job.mixtures.empty())throw std::runtime_error("Сегментный поиск MX1/MX2 пока не поддерживается");
     DosResult resolved;resolve_dos_species(job,data,resolved,budget);
-    // Segments validate exclusions against their own catalog. A verified
-    // DEL outside all input mixtures belongs in the source report only.
-    if(job.inverse_bas_species.get()==&data && !job.inactive_bas_exclusions.empty()) {
+    // A verified, inactive DEL belongs in the source report only. Check
+    // the actual segment catalog, which can differ after a NASA fallback.
+    if(job.local_astra_catalog_source=="ASTRA.BAS" && !job.inactive_bas_exclusions.empty()) {
         auto& names=resolved.excluded_species;
         names.erase(std::remove_if(names.begin(),names.end(),[&](const auto& name){
             return std::any_of(job.inactive_bas_exclusions.begin(),job.inactive_bas_exclusions.end(),
-                               [&](const auto& row){return row.name==name;});
+                               [&](const auto& row){return row.name==name;}) &&
+                   std::none_of(data.begin(),data.end(),[&](const auto& row){return row.name==name;});
         }),names.end());
     }
     const auto layout=dos_point_layout(job);

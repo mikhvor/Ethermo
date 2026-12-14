@@ -88,8 +88,8 @@ struct DosJob {
     std::vector<DosCompositionPoint> composition_points;
     std::optional<DosEnergySeriesOverride> energy_series_override;
     std::vector<DosExclusion> exclusions;
-    // Names for DEL validation only. These species cannot form in any
-    // input mixture and must not enter the active thermodynamic catalog.
+    // Directory identities for DEL only, including phases outside the
+    // selected model. They never supply thermodynamic data.
     std::vector<Species> inactive_bas_exclusions;
     std::vector<DosFixed> fixed_species;
     std::vector<DosMixture> mixtures;
