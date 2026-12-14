@@ -796,9 +796,9 @@ DosJob Parser::parse(bool table_header) {
                     }
                     if(species_name.empty())fail("expected FIX species");
                     const auto phase_prefix=astra_condensed_prefix(species_name);
-                    const bool condensed=phase_prefix && (table_header || species_name[0]=='k' || species_name[0]=='K');
+                    const bool condensed=phase_prefix!=0;
                     const bool electron=electron_name(species_name);
-                    int charge=electron?-1:0;size_t formula_start=condensed?phase_prefix:0;
+                    int charge=electron?-1:0;size_t formula_start=phase_prefix;
                     if(!electron && (species_name[0]=='+'||species_name[0]=='-')) {
                         size_t end=1;while(end<species_name.size() && digit(species_name[end]))++end;
                         if(end==1 || end==species_name.size() || species_name[end]!='*')fail("invalid FIX ion charge");
@@ -831,9 +831,10 @@ DosJob Parser::parse(bool table_header) {
                         if(c!=' ' && c!='\t' && c!='\r' && c!='\n') name+=c;
                     }
                     if(name.empty())fail("empty DEL species");
-                    bool condensed=name.size()>=2 && (name[0]=='k'||name[0]=='K') && name[1]=='*';
+                    const auto phase_prefix=astra_condensed_prefix(name);
+                    const bool condensed=phase_prefix!=0;
                     const bool electron=electron_name(name);
-                    int charge=electron?-1:0;size_t formula_start=condensed?2:0;
+                    int charge=electron?-1:0;size_t formula_start=phase_prefix;
                     if(!electron && !name.empty() && (name[0]=='+'||name[0]=='-')) {
                         size_t end=1;while(end<name.size() && digit(name[end]))++end;
                         if(end==1 || end==name.size() || name[end]!='*')fail("invalid DEL ion charge");

@@ -843,6 +843,26 @@ static void verify_two_axis_step(const std::vector<Species>& data) {
     }
 }
 
+static void verify_numeric_condensed_prefixes() {
+    const auto silver=formula_atoms("Ag");
+    const auto zero=parse_dos("<Noion>P=.1,T=3000,[Ag]=1,DEL=0*Ag;");
+    check(zero.exclusions.size()==1 && zero.exclusions[0].condensed && zero.exclusions[0].charge==0 &&
+          zero.exclusions[0].atoms==silver,"DEL zero prefix denotes condensed Ag");
+    const auto mixed=parse_dos("<Ion>P=.1,T=3000,[Ag]=1,DEL=1*Ag,+1*Ag;");
+    const auto& del=mixed.exclusions;
+    check(del.size()==2 && del[0].source_name=="1*Ag" && del[0].condensed && del[0].charge==0 &&
+          del[1].source_name=="+1*Ag" && !del[1].condensed && del[1].charge==1 &&
+          del[0].atoms==silver && del[1].atoms==silver,"DEL distinguishes condensed Ag from Ag+");
+    rejected("<Noion>P=.1,T=3000,[Ag]=1,DEL=K*Ag,1*Ag;","duplicate condensed DEL aliases");
+    const auto fixed=parse_dos("<Noion>P=.1,T=3000,[Ag]=1,FIX=12*Ag-.25;");
+    check(fixed.fixed_species.size()==1,"one fixed Ag phase");
+    const auto& ag=fixed.fixed_species.front();
+    check(ag.source_name=="12*Ag" && ag.condensed && ag.charge==0 && ag.atoms==silver &&
+          ag.moles_per_kg==.25,"FIX multi-digit phase prefix and amount");
+    for(const auto* axis:{"T=3000","U=1000","S=1"})
+        rejected(std::string("<Noion>V=1,")+axis+",[Ag]=1,FIX=12*Ag-.25;","volume with condensed FIX");
+}
+
 static void verify_charged_fix(const std::vector<Species>& data) {
     const auto parsed=parse_dos("<Ion>P=.1,T=4000,[O]=2,FIX=-1*O-0.1,+1*O-1e-3,e--2e-3,эл.газ-3e-3;");
     check(parsed.fixed_species.size()==4 && parsed.fixed_species[0].charge==-1 && parsed.fixed_species[0].source_name=="-1*O" &&
@@ -1609,6 +1629,7 @@ int main() {
         verify_pr0_compatibility(data);
         verify_repeated_second_axis();
         verify_two_axis_step(data);
+        verify_numeric_condensed_prefixes();
         verify_charged_fix(data);
         verify_fuel_series(data);
         verify_chon_fuel(data);

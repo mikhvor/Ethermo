@@ -644,6 +644,19 @@ def check_bas_constraints(invoke, bas, data, rows, check_source):
                 assert solved["status"] == "ok" and set(solved["candidates"]) == free, solved
                 same_state(solved["result"]["tp_result"], state)
 
+    # Unsigned phase markers preserve the input spelling in the report.
+    bas.write_bytes(data)
+    for operation, suffix, field in (("FIX", "-.25", "fixed_species"), ("DEL", "", "excluded_species")):
+        job = f"<Noion>P=.1,T=1000,(10%C),(90%Ar),{operation}=K*C{suffix};"
+        ref = invoke(job)
+        assert ref["points"][0]["status"] == "ok"
+        for marker in ("0", "1", "12", "01"):
+            doc = invoke(job.replace("K*", marker + "*"))
+            check_source(doc, data)
+            entry, = doc[field]
+            assert entry["input"] == marker + "*C" and entry["resolved"] == "C(c)"
+            assert doc["points"] == ref["points"]
+
     # A missing fixed fit in the installed catalog affects only that point.
     bas.write_bytes(clipped)
     for axis in ("P=.1", "V=1"):
@@ -674,6 +687,7 @@ def check_inactive_phases(invoke, bas, data, rows):
         controls = [invoke(job + suffix)["points"][0] for suffix in (";", ",DEL=H2O2;")]
         for clause, names in (
             ("K*H2O2", ["H2O2(c)"]),
+            ("12*H2O2", ["H2O2(c)"]),
             ("K*N2H4O3", ["N2H4O3(c)"]),
             ("K*H2O2,H2O2", ["H2O2(c)", "H2O2"]),
             ("H2O2,K*H2O2", ["H2O2", "H2O2(c)"]),

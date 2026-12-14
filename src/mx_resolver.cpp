@@ -1,4 +1,5 @@
 #include "mx_resolver.hpp"
+#include "astra_thermo.hpp"
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -31,8 +32,9 @@ std::string spelling(const std::string& value) {
     return out.str();
 }
 std::string source_formula(const std::string& name) {
-    if(name.size()<3 || (name[0]!='k'&&name[0]!='K') || name[1]!='*')throw std::runtime_error("Invalid condensed MX component: "+name);
-    return spelling(name.substr(2));
+    const auto prefix=astra_condensed_prefix(name);
+    if(!prefix || prefix==name.size())throw std::runtime_error("Invalid condensed MX component: "+name);
+    return spelling(name.substr(prefix));
 }
 bool covers(const Species& s,double t,const CalculationBudget* budget) {
     return std::any_of(s.intervals.begin(),s.intervals.end(),[&](const Interval& v){if(budget)budget->checkpoint();return t>=v.minimum_K&&t<=v.maximum_K;});

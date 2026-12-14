@@ -32,6 +32,15 @@ void run(){
  reject([&]{resolve_dos_mixtures(fixed,1300,fixed.elements,{},data);},"FIX conflict accepted");
  auto excluded=job;excluded.exclusions.push_back({"k*Na",job.mixtures[0].components[0].atoms,true,0,false});
  reject([&]{resolve_dos_mixtures(excluded,1300,excluded.elements,{},data);},"DEL conflict accepted");
+ for(const std::string op:{"FIX","DEL"}) {
+  const auto constrained=parse_dos("<Noion>P=.1,T=1300,[Na]=1,[K]=1,MX1=k*Na,k*K,"+op+"=12*Na"+(op=="FIX"?"-.1;":";"));
+  try {resolve_dos_mixtures(constrained,1300,constrained.elements,{},data);}
+  catch(const std::runtime_error& e) {
+   check(std::string(e.what()).find("conflicts with "+op)!=std::string::npos,"numeric phase marker misread in MX conflict");
+   continue;
+  }
+  throw std::runtime_error("MX conflict with numeric phase marker accepted");
+ }
  auto zero_coefficients=job;zero_coefficients.mixtures[0].components[0].coefficients=std::array<double,4>{0,0,0,0};
  check(resolve_dos_mixtures(zero_coefficients,1300,zero_coefficients.elements,{},data).mixtures[0].species==r.mixtures[0].species,"zero ideal coefficients rejected");
  auto nonideal=job;nonideal.mixtures[0].components[0].coefficients=std::array<double,4>{0,0,.001,0};
