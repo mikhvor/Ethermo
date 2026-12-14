@@ -116,6 +116,8 @@ constexpr Gas gases[] = {
     {"LiNa",3'11'00'00,1'01'00'00,2}, {"LiNaCl2",3'11'17'00,1'01'02'00,1},
     {"LiK",3'19'00'00,1'01'00'00,2}, {"LiKCl2",3'19'17'00,1'01'02'00,1},
     {"NaK",11'19'00'00,1'01'00'00,2}, {"NaKCl2",11'19'17'00,1'01'02'00,2},
+    {"LiN",3'07'00'00,1'01'00'00,1}, {"NaN",11'07'00'00,1'01'00'00,1},
+    {"KN",19'07'00'00,1'01'00'00,1},
 };
 struct Condensate {
     std::string_view name;
@@ -128,6 +130,7 @@ constexpr Condensate condensates[] = {
     {"K(c)",19'00'00'00,1'00'00'00,3},
     {"LiCl(c)",3'17'00'00,1'01'00'00,2}, {"NaCl(c)",11'17'00'00,1'01'00'00,2},
     {"KCl(c)",19'17'00'00,1'01'00'00,2},
+    {"Li3N(c)",3'07'00'00,3'01'00'00,3},
 };
 std::uint32_t word(std::string_view bytes, std::size_t offset) {
     const auto* p = reinterpret_cast<const unsigned char*>(bytes.data()+offset);
@@ -160,16 +163,17 @@ struct RangeState {
     std::size_t species_index{};
 };
 const char* inventory_error(const ElementVector& inventory, std::array<bool,100>& active, bool noble_only) {
-    bool chno=false, salts=false, present=false;
+    bool has_hco=false, salts=false, present=false;
     for (std::size_t i=0; i<inventory.size(); ++i) {
         if (!std::isfinite(inventory[i]) || inventory[i]<0) return "ASTRA.BAS: invalid input element amount";
         if (inventory[i]==0) continue;
         const auto z=astra_bas_atomic_number(element_symbols[i]);
         if (!z) return "ASTRA.BAS: unsupported input element";
-        if (z==1 || z==6 || z==7 || z==8) chno=true;
+        // Nitrogen is covered in both families, including all alkali nitrides.
+        if (z==1 || z==6 || z==8) has_hco=true;
         if (z==3 || z==11 || z==17 || z==19) salts=true;
-        if (noble_only && (chno || salts)) return "ASTRA.BAS: unsupported input element for noble gas ions";
-        if (chno && salts) return "ASTRA.BAS: unsupported input element combination";
+        if (noble_only && (has_hco || z==7 || salts)) return "ASTRA.BAS: unsupported input element for noble gas ions";
+        if (has_hco && salts) return "ASTRA.BAS: unsupported input element combination";
         active[z]=true;
         present=true;
     }

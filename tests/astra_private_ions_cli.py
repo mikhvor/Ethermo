@@ -125,8 +125,39 @@ def round_trip(path, header, encoding, helium, *, candidates=None, gap=None):
                 near(actual[name], n, 3e-6)
 
 
+def check_shared_chloride(path):
+    # A strongly bound potassium chloride can make the initial Li carrier
+    # numerically disappear. An inactive phase must not change the result.
+    fits = [("Li", 40, 0), ("Cl", 40, 0), ("K", 40, 0), ("LiCl", 80, -100000),
+            ("K1Cl", 80, -200000), ("+1*K", 35, 30000), ("ЭЛ.ГAЗ", 25, 0),
+            ("K*LiCl", 80, -110000), ("K*K", -20, 0)]
+    for cl, k in ((3, 2), (2, 1)):
+        header = f"<Ion<Inbibl>P=.1,T=1200,[Li]=2,[Cl]={cl},[K]={k};\n"
+        for phases in range(3):
+            rows = "".join(f"{name},300,6000,{f1},5,0,0,0,0,0,{hf};\n"
+                           for name, f1, hf in fits[:7 + phases])
+            _, point = run(path, header + rows + "ENDEND", "utf8")
+            state = point["result"]
+            n = {s["name"]: s["amount_mol"] for s in state["species"]}
+            assert len(n) == 7 + phases and state["max_kkt_residual"] < 1e-8
+            assert n["K+"] > 0 and math.isclose(n["K+"], n["e-"], rel_tol=1e-9)
+            bound_li = n["LiCl"] + n.get("LiCl(c)", 0)
+            unit = (n["Li"] + bound_li) / 2
+            near(n["K1Cl"] + n["K"] + n["K+"] + n.get("K(c)", 0), k * unit)
+            near(n["Cl"] + bound_li + n["K1Cl"], cl * unit)
+            if phases:
+                assert n["LiCl(c)"] > 4
+            if phases == 1:
+                active = n
+            if phases == 2:
+                assert n["K(c)"] == 0
+                for name, amount in active.items():
+                    assert math.isclose(amount, n[name], rel_tol=1e-8)
+
+
 with tempfile.TemporaryDirectory(prefix="ethermo-private-ions-") as directory:
     job = Path(directory) / "job.inp"
+    check_shared_chloride(job)
     for directive in ("<Ion<Inbibl>", "<Inbibl>", "<Noion<Inbibl>"):
         round_trip(job, directive, "utf8", False)
         round_trip(job, directive, "cp866", True)

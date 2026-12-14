@@ -23,6 +23,7 @@ examples/water.inp
 examples/water-helium.inp
 examples/water-volume.inp
 examples/water-nitrogen.inp
+examples/salt-nitrogen.inp
 examples/steam-carbon-dioxide.inp
 examples/he-ar-energy.inp
 examples/he-ar-enthalpy.inp

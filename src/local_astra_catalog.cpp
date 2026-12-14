@@ -196,7 +196,7 @@ void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
             if (!catalog_exists(bas_path)) return;
             ElementVector inventory{};
             if (!bas_compositions(job, inventory)) {
-                job.warnings.push_back("Для этого набора составов используется встроенная база NASA. Локальная ASTRA.BAS поддерживает смеси C/H/N/O или Li/Na/K/Cl. К каждой группе можно добавлять He, Ne, Ar, Kr и Xe.");
+                job.warnings.push_back("Для этого набора составов используется встроенная база NASA. Локальная ASTRA.BAS поддерживает смеси C/H/N/O или Li/Na/K/Cl/N. К каждой группе можно добавлять He, Ne, Ar, Kr и Xe.");
                 return;
             }
             bytes = read_catalog(bas_path);

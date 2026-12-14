@@ -81,6 +81,8 @@ Ethermo $version — Windows x64
    В examples\water-helium.inp к двум порциям воды добавлен один моль гелия.
    Пример examples\water-volume.inp задаёт объём пара 1 м³/кг при 1000 и 3000 K.
    Пример examples\water-nitrogen.inp задаёт смесь 50% водяного пара и 50% азота по массе.
+   Для examples\salt-nitrogen.inp положите свою ASTRA.BAS рядом с программой.
+   При 1200 К образуется конденсат NaCl(c), при 2000 и 3000 К остаётся газ.
    В examples\steam-carbon-dioxide.inp заданы азот, водяной пар, углекислый газ и аргон при 1 м³/кг.
    Примеры examples\he-ar-*.inp показывают поиск температуры для двух составов He/Ar.
    В examples\inbibl-he-ar.inp и examples\incomp-he-ar.inp таблицы заданы прямо в файле.

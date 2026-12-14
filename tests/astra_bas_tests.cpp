@@ -352,7 +352,8 @@ void check_chlorides(std::string data) {
     rejects([&]{astra_bas_neutral_names({invalid});},"unsupported input element");
     rejects([&]{read_astra_bas_ionized_mixtures(data,{invalid});},"unsupported input element");
     rejects([&]{read_astra_bas_ionized_noble_gases(data,metals);},"unsupported input element");
-    check(astra_bas_neutral_row_limit()==218 && astra_bas_condensed_row_limit()==18 &&
+    check(astra_bas_neutral_row_limit()==221 && astra_bas_condensed_row_limit()==21 &&
+          astra_bas_condensed_intervals("Li3N(c)")==3 &&
           astra_bas_condensed_intervals("C(c)")==astra_bas_carbon_intervals &&
           !astra_bas_condensed_intervals("NaCl") && !astra_bas_condensed_intervals("Cl(c)"),
           "BAS row limits or unknown condensate lookup");
@@ -461,6 +462,32 @@ void check_chlorides(std::string data) {
     check(all.size()==236 && read_astra_bas_ionized_mixtures(data,{chno,noble_mix}).size()==172,
           "disjoint CHNO and chloride inventories lost or duplicated rows");
     validate_astra_user_species(all);
+    const auto nitrogen=inputs({"Li","Na","K","Cl","N","Ar"});
+    check(astra_bas_supports_inventory(nitrogen) && !astra_bas_supports_inventory(inputs({"Na","N","C"})),
+          "mixed salt and nitrogen inventories");
+    rejects([&]{read_astra_bas_ionized_noble_gases(data,inputs({"N","Ar"}));},"unsupported input element");
+    rejects([&]{read_astra_bas_neutral_mixtures(data,{nitrogen});},"missing gas intervals");
+    record(data,next++,203070000,1010000);
+    record(data,next++,211070000,1010000);
+    record(data,next++,219070000,1010000);
+    rejects([&]{read_astra_bas_neutral_mixtures(data,{nitrogen});},"Li3N(c)");
+    record(data,next++,103070000,3010000,300,800);
+    record(data,next++,103070000,3010000,800,2200);
+    record(data,next++,103070000,3010000,2200,6000);
+    const auto expanded=read_astra_bas_neutral_mixtures(data,{chno,noble_mix,nitrogen});
+    check(expanded.size()==242 && read_astra_bas_neutral_mixtures(data,{chno,noble_mix}).size()==236,
+          "nitride rows must require both elements in one composition");
+    validate_astra_user_species(expanded);
+    const auto with_n=read_astra_bas_ionized_mixtures(data,{chno,noble_mix,nitrogen});
+    const auto& nitride=find_species(with_n,"Li3N(c)");
+    auto li3n=inputs({"Li","N"});
+    li3n[*element_index("Li")]=3;
+    check(with_n.size()==176 && nitride.condensed && nitride.intervals.size()==3 &&
+          nitride.atoms==li3n,"wrong lithium nitride phase or stoichiometry");
+    for (const auto* metal:{"Li","Na","K"}) {
+        const auto& gas=find_species(with_n,std::string(metal)+"N");
+        check(gas.atoms==inputs({metal,"N"}) && !gas.condensed && !gas.charge,"invalid nitride gas");
+    }
     auto bad=data;
     record(bad,next,219000000,2000000);
     rejects([&]{read_astra_bas_gases(bad,metals);},"unrecognized neutral"); // Only K2+ is supported.

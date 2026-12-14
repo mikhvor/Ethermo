@@ -662,7 +662,8 @@ double solve_centered_three(const Model& model,Vector& x,const ThreeBalances& ba
 // reduce them for mixed gases so no species alone would require more than
 // the available amount of any constituent. At fixed pressure the gas total
 // is only an estimate here. Newton still solves the original equations.
-std::optional<Vector> bounded_gas_seed(const Model& model, bool carbon_active=false) {
+enum class GasSeed { standard, saturated_carbon, retighten };
+std::optional<Vector> bounded_gas_seed(const Model& model, GasSeed mode=GasSeed::standard) {
     const auto& active=model.active_elements;
     const size_t dim=active.size();
     const double scale=model.req.volume_m3
@@ -687,22 +688,31 @@ std::optional<Vector> bounded_gas_seed(const Model& model, bool carbon_active=fa
     // At saturation the carbon potential equals the pure condensed phase
     // potential. Apply that bound before considering mixed gas carriers.
     const auto carbon=*element_index("C");
+    const bool carbon_active=mode==GasSeed::saturated_carbon;
     if(carbon_active) {
         for(size_t j=0;j<dim;++j)if(active[j]==carbon)
             seed[j]=std::min(seed[j],model.solid_g.front());
     }
-    for(size_t j=0;j<dim;++j)for(size_t i=0;i<model.gases.size();++i) {
-        checkpoint(model.req.budget);
-        if(model.gases[i]->charge)continue;
-        const auto& atoms=model.gases[i]->atoms;
-        // A mixed carrier must constrain the other element when carbon
-        // is already at saturation. Lowering carbon again would leave the
-        // oxygen potential unconstrained in an almost pure CO2 vapor.
-        if(atoms[active[j]]==0 || (carbon_active && active[j]==carbon))continue;
-        double available=bounds[i];
-        for(size_t k=0;k<dim;++k)if(k!=j)available-=atoms[active[k]]*seed[k];
-        seed[j]=std::min(seed[j],available/atoms[active[j]]);
-    }
+    const auto constrain=[&](size_t j,double upper) {
+        for(size_t i=0;i<model.gases.size();++i) {
+            checkpoint(model.req.budget);
+            if(model.gases[i]->charge)continue;
+            const auto& atoms=model.gases[i]->atoms;
+            if(atoms[active[j]]==0)continue;
+            double available=bounds[i];
+            for(size_t k=0;k<dim;++k)if(k!=j)available-=atoms[active[k]]*seed[k];
+            upper=std::min(upper,available/atoms[active[j]]);
+        }
+        return upper;
+    };
+    // At saturation only constrain the other elements of a carbon carrier.
+    for(size_t j=0;j<dim;++j)
+        if(!carbon_active || active[j]!=carbon)seed[j]=constrain(j,seed[j]);
+    // Lowering a shared element later in the sweep can leave earlier
+    // elements without an appreciable carrier. Retighten each upper bound
+    // with all other potentials held at their new feasible values.
+    if(mode==GasSeed::retighten)
+        for(size_t j=0;j<dim;++j)seed[j]=constrain(j,std::numeric_limits<double>::infinity());
     if(!std::all_of(seed.begin(),seed.end(),[](double v){return std::isfinite(v);}))return std::nullopt;
     seed.push_back(std::log(model.scale));
     if(model.req.ionized) {
@@ -1228,14 +1238,17 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
     x.push_back(std::log(model.scale));
     if(req.ionized)x.push_back(0);
     const auto pair=paired_phase(model);
-    if(pair && std::all_of(model.gases.begin(),model.gases.end(),[](const Species* s){return s->charge>=-1 && s->charge<=1;})) {
+    const bool singly_charged=std::all_of(model.gases.begin(),model.gases.end(),
+        [](const Species* s){return s->charge>=-1 && s->charge<=1;});
+    if(pair && singly_charged) {
         if(auto bounded=bounded_gas_seed(model))x=std::move(*bounded);
     }
     const Vector initial_gas_guess = x;
-    const bool free_ions=req.ionized && ((m>=2 && model.solids.empty()) || carbon_phase) && full_req.fixed_species.empty() &&
-        std::all_of(model.gases.begin(),model.gases.end(),[](const Species* s){return s->charge>=-1 && s->charge<=1;});
+    const bool free_ions=req.ionized && ((m>=2 && model.solids.empty()) || carbon_phase) &&
+        full_req.fixed_species.empty() && singly_charged;
     if(free_ions) {
-        if(auto bounded=bounded_gas_seed(model,carbon_phase && !gas_first)) x=std::move(*bounded);
+        const auto mode=carbon_phase && !gas_first ? GasSeed::saturated_carbon : GasSeed::standard;
+        if(auto bounded=bounded_gas_seed(model,mode)) x=std::move(*bounded);
     }
     std::vector<size_t> phases;
     const size_t phase_start=m+1+(req.ionized?1:0);
@@ -1250,6 +1263,7 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
     }
     if(gas_first)can_try_gas_only=false;
     unsigned iterations = 0;
+    bool retried_ion_seed=false;
     const bool saturated_pair=free_ions && carbon_phase && !gas_first && m==3 && hydrogen>0 && oxygen>0;
     if(saturated_pair)seed_saturated_pair(model,x,iterations,max_iterations);
     const auto restart_gases=[&]() {
@@ -1452,6 +1466,20 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
                 }
                 if(try_diluted()){converged=true;break;}
                 if(try_three()){converged=true;break;}
+                // Multiple salts can bind almost all of the common anion.
+                // Retry a singular system once with updated carrier bounds.
+                // Recheck every original phase after the gas-only solve.
+                if(!retried_ion_seed && req.ionized && singly_charged &&
+                   (phases.empty() || can_try_gas_only) && full_req.fixed_species.empty() &&
+                   dynamic_cast<const SingularMatrix*>(&e)) {
+                    retried_ion_seed=true;
+                    if(auto bounded=bounded_gas_seed(model,GasSeed::retighten)) {
+                        phases.clear();
+                        can_try_gas_only=false;
+                        x=std::move(*bounded);
+                        continue;
+                    }
+                }
                 if(!centered_eligible || !phases.empty()) {
                     if(dynamic_cast<const SingularMatrix*>(&e))throw SingularNewton(std::string(e.what())+phase_hint);
                     throw TPNumericalError(std::string(e.what())+phase_hint);

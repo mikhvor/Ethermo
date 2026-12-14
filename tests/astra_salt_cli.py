@@ -12,16 +12,25 @@ from pathlib import Path
 
 
 R = 8.31446261815324
-ATOMIC = {"Li": 3, "Na": 11, "Cl": 17, "Ar": 18, "K": 19}
+ATOMIC = {"Li": 3, "N": 7, "Na": 11, "Cl": 17, "Ar": 18, "K": 19}
 RANGES = {name: count for count, names in (
     (1, "Ar Cl Li2Cl2 Li3Cl3 Na2Cl2 Na3Cl3 KCl K2Cl2 LiNaCl2 LiKCl2 Cl- Li+ Li3+ Na+ K+"),
     (2, "Cl2 Li Li2 Na Na2 K LiCl NaCl LiNa LiK NaK NaKCl2 LiCl(c) NaCl(c) KCl(c) Ar+ Li2+ K2+"),
     (3, "Li(c) Na(c) K(c)"),
+    (1, "LiN NaN KN N+"),
+    (2, "N N2 N3 N2+"),
+    (3, "Li3N(c)"),
 ) for name in names.split()}
 ATOMS = {name: {s: int(n or 1) for s, n in re.findall(r"([A-Z][a-z]?)(\d*)", name)} for name in RANGES}
 REPEATED = {"Li+", "Li2+", "Li3+", "Na+", "K+", "K2+"}
 SALT = "(20%NaCl),(80%Ar)"
 MIXED = "(10%LiCl),(10%NaCl),(10%K1Cl),(70%Ar)"
+NITROGEN_SALTS = (
+    ("(20%NaCl),(20%N2),(60%Ar)", {"Na", "Cl", "N", "Ar"}),
+    ("(20%LiCl),(20%N2),(60%Ar)", {"Li", "Cl", "N", "Ar"}),
+    ("(20%K1Cl),(20%N2),(60%Ar)", {"K", "Cl", "N", "Ar"}),
+    ("(10%LiCl),(10%NaCl),(10%K1Cl),(20%N2),(50%Ar)", set(ATOMIC)),
+)
 
 
 def offset(index, field):
@@ -46,7 +55,8 @@ def fixture():
                 # distinguishable by its entropy at every temperature.
                 entropy = 34 * size + part + 14 * fit
                 if phase == 1:
-                    entropy += 12 if name == "NaCl(c)" else -30
+                    # Exercise both active and absent Li3N(c) in the same grid.
+                    entropy += {"NaCl(c)": 12, "Li3N(c)": 30}.get(name, -30)
                 enthalpy = 1000 * size + (9000 if phase > 2 else 0)
                 values = (bounds[part], bounds[part+1], entropy, 5*size, 0, 0, 0, 0, 0, enthalpy)
                 for field, value in enumerate(values):
@@ -129,10 +139,16 @@ def check_point(doc, point, t, elements, ionized, records, *, result_key=None):
     if "NaCl(c)" in expected:
         residual = mu["NaCl"] - mu["NaCl(c)"]
         assert residual <= 1e-8 and (amounts["NaCl(c)"] == 0 or abs(residual) < 1e-8)
+    for name in expected & {"N2", "N3", "LiN", "NaN", "KN", "Li3N(c)"}:
+        residual = sum(n * mu[s] for s, n in ATOMS[name].items()) - mu[name]
+        if name == "Li3N(c)" and amounts[name] == 0:
+            assert residual <= 1e-8
+        else:
+            assert abs(residual) < 1e-8, (name, residual)
     if ionized:
         assert amounts["e-"] > 0 and amounts["Cl-"] > 0
         close(sum(n for name, n in amounts.items() if name.endswith("+")), amounts["Cl-"] + amounts["e-"])
-        for ion in REPEATED & expected:
+        for ion in (REPEATED | {"N+", "N2+"}) & expected:
             # M_n+ + Cl- <=> n M + Cl, independent of the electron polynomial.
             metal, count = next(iter(ATOMS[ion].items()))
             assert abs(mu[ion] + mu["Cl-"] - count * mu[metal] - mu["Cl"]) < 1e-8, ion
@@ -216,22 +232,59 @@ def check_install(exe):
     for mode in ("Noion", "Ion"):
         ionized = mode == "Ion"
         for coord in ("P=.1", "V=1"):
-            for mix, elements in ((SALT, {"Na", "Cl", "Ar"}), (MIXED, set(ATOMIC))):
-                doc = invoke(exe, f"<{mode}>{coord},T=1500,1501,2500,{mix};")
+            for mix, elements in ((SALT, {"Na", "Cl", "Ar"}), (MIXED, set(ATOMIC) - {"N"}), *NITROGEN_SALTS):
+                temps = (1500, 1501, 2450, 2451, 2500) if "N" in elements else (1500, 1501, 2500)
+                doc = invoke(exe, f"<{mode}>{coord},T={','.join(map(str, temps))},{mix};")
                 info = doc["thermodynamic_data"]
-                assert doc["status"] == "partial" and info["local_astra_catalog_source"] == "ASTRA.BAS"
+                assert doc["status"] == "partial" and info.get("local_astra_catalog_source") == "ASTRA.BAS", (
+                    mode, coord, mix, info["kind"], doc["warnings"])
                 assert info["kind"] == ("mixed_pinned_nasa_astra_unverified" if ionized else "local_astra_bas_unverified")
                 if sys.platform == "win32":
                     assert info["local_astra_catalog_sha256"] == hashlib.sha256(data).hexdigest()
-                assert len(doc["points"]) == 3
-                for point, t in zip(doc["points"], (1500, 1501, 2500)):
+                assert len(doc["points"]) == len(temps)
+                for point, t in zip(doc["points"], temps):
                     amounts = check_point(doc, point, t, elements, ionized, records)
                     if coord == "V=1":
                         close(point["result"]["properties"]["ideal_gas_volume_m3"], 1)
                     else:
                         close(point["result"]["pressure_Pa"], 100000)
-                    if not ionized:
+                    if not ionized and "N" not in elements:
                         assert amounts["NaCl(c)"] > 0
+                    if "Li3N(c)" in amounts:
+                        if ionized and coord == "P=.1":
+                            assert amounts["Li3N(c)"] == 0
+                        else:
+                            assert amounts["Li3N(c)"] > 0.5
+
+    # A missing cross-compound must only invalidate mixtures containing both atoms.
+    bad = bytearray(data)
+    struct.pack_into("<I", bad, offset(records["NaN"][0][0], 18), 0)
+    bas.write_bytes(bad)
+    with_n = f"<Noion>P=.1,T=1500,{NITROGEN_SALTS[0][0]};"
+    assert "NaN" in invoke(exe, with_n, expected=2)
+    assert invoke(exe, plain)["thermodynamic_data"]["kind"] == "local_astra_bas_unverified"
+    for mode in ("Noion", "Ion"):
+        # Na and N occur in separate points. Neither one needs NaN.
+        job = f"<{mode}>P=.1,T=1500,(N0%NaCl),(N1%N2),(10%K1Cl),(70%Ar),N0=20,0,N1=0,20;"
+        doc = invoke(exe, job)
+        assert len(doc["points"]) == 2
+        for point, symbol in zip(doc["points"], ("Na", "N")):
+            check_point(doc, point, 1500, {symbol, "K", "Cl", "Ar"}, mode == "Ion", records)
+
+    # A hole after the first condensed interval invalidates even a point below it.
+    bad = bytearray(data)
+    struct.pack_into("<f", bad, offset(records["Li3N(c)"][1][0], 0), 1501)
+    bas.write_bytes(bad)
+    assert "Li3N(c)" in invoke(exe, f"<Noion>V=1,T=1400,{NITROGEN_SALTS[1][0]};", expected=2)
+
+    # A missing N2+ row must invalidate the ion catalog alone.
+    bad = bytearray(data)
+    struct.pack_into("<I", bad, offset(records["N2+"][-1][0], 18), 0)
+    bas.write_bytes(bad)
+    fallback = invoke(exe, f"<Ion>P=.1,T=2500,{NITROGEN_SALTS[0][0]};")
+    check_incomplete(fallback)
+    assert any("ASTRA.BAS" in w and "N2+" in w for w in fallback["warnings"])
+    assert invoke(exe, with_n)["thermodynamic_data"]["kind"] == "local_astra_bas_unverified"
 
     # A joint salt is mandatory only if both metals occur in the same point.
     bad = bytearray(data)

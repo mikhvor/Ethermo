@@ -1912,7 +1912,7 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
                         return species.name==salt && !species.condensed;
                     }))continue;
                     point.warnings.push_back("Состав неполон. В используемой базе нет данных для газа "+salt+
-                        ". Для расчёта хлорида с благородным газом нужна локальная ASTRA.BAS.");
+                        ". Для расчёта хлорида с азотом или благородным газом нужна локальная ASTRA.BAS.");
                     missing_chloride=true;
                 }
             }
