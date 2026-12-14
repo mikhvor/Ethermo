@@ -952,11 +952,6 @@ DosJob Parser::parse(bool table_header) {
             }))fail("each zero portion requires a positive fixed portion of the same formula");
         }
     }
-    if(repeated_second_axis && !step) {
-        // ASTRA visits consecutive equal values of the second List parameter once.
-        auto& second=state[1].second;
-        second.erase(std::unique(second.begin(),second.end()),second.end());
-    }
     bool composition_series=false; size_t composition_count=0;
     for(size_t k=0;k<variables.size();++k) {
         const bool used=std::any_of(j.components.begin(),j.components.end(),[&](const DosComponent& c){return c.variable && *c.variable==k;});
@@ -1042,6 +1037,16 @@ DosJob Parser::parse(bool table_header) {
             requested.resize(1);
             j.warnings.push_back("Введённая серия "+energy_axis+" заменена энергией компонентов для каждого состава.");
         }
+    }
+    if(allow_continuation) {
+        // ASTRA visits a run of equal coordinates once, including runs
+        // within one assignment. Step still uses a list for its first
+        // parameter. Composition rows and replaced energies keep their order.
+        const auto collapse=[](std::vector<double>& values) {
+            values.erase(std::unique(values.begin(),values.end()),values.end());
+        };
+        collapse(state[0].second);
+        if(!step)collapse(second_values);
     }
     const bool first_series=state[0].second.size()>1;
     const bool two_axes=first_series && second_values.size()>1;

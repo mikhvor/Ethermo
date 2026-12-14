@@ -569,10 +569,10 @@ static void verify_axes(const std::vector<Species>& data) {
                   vu.energy_series_override && vu.energy_series_override->effective_value_kJ_kg==0,
                   "component energy override lost the volume axis");
             rejected("<Noion>P=.1,.2,I=1,1e308,(100%N2[0]);","discarded enthalpy must still be representable");
-            std::string many="<Noion>P=1";for(int n=1;n<16;++n)many+=",1";many+=",T=1000";
-            for(int n=1;n<16;++n)many+=",1000";many+=",[N]=2;";
+            std::string many="<Noion>P=1";for(int n=1;n<16;++n)many+=","+std::to_string(n+1);many+=",T=1000";
+            for(int n=1;n<16;++n)many+=","+std::to_string(1000+n);many+=",[N]=2;";
             check(parse_dos(many).values.size()==16 && parse_dos(many).values2.size()==16,"matrix 256-point limit");
-            many.insert(many.find(",[N]"),",1000");rejected(many,"matrix above 256 points");
+            many.insert(many.find(",[N]"),",1016");rejected(many,"matrix above 256 points");
             rejected("<Noion<Step>P=.1,.2,T=1000,[N]=2;","Step must describe second axis");
             const auto step=parse_dos("<Noion<Step>P=.1,T=1000,100,1200,[N]=2;");
             check(step.axis=="T" && step.values.size()==3 && step.values[1]==1100,"Step second axis regression");
@@ -723,6 +723,21 @@ static void verify_he_ar_composition_grid(const std::vector<Species>& data) {
 }
 
 static void verify_repeated_second_axis() {
+    for (const std::string pair : {"PT","TP","VT","TV","PI","IP","VU","UV","PS","SP","VS","SV"}) {
+        const auto matrix=parse_dos(std::string("<Noion<List>")+pair[0]+"=1,1,2,2,"+pair[1]+"=1000,1000,1500,1500,[He]=1;");
+        check(matrix.axis==pair.substr(0,1) && matrix.values==std::vector<double>({1,2}) &&
+              matrix.axis2==pair.substr(1) && matrix.values2==std::vector<double>({1000,1500}),
+              "List must collapse consecutive duplicate coordinates on either axis");
+    }
+    const auto single=parse_dos("<Ion>P=.1,.1,.1,T=1000,1000,[He]=1;");
+    check(single.axis.empty() && single.axis2.empty() && single.pressure_MPa==.1 && single.temperature_K==1000,
+          "all-equal lists must produce a single point");
+    const auto both=parse_dos("<Noion>P=.1,.1,.2,T=1000,1000,T=1000,1500,DEL=Ar,[He]=1;");
+    check(both.values==std::vector<double>({.1,.2}) && both.values2==std::vector<double>({1000,1500}),
+          "DEL or continued list changed duplicate handling");
+    const auto step_grid=parse_dos("<Noion<Step>T=1000,1000,1500,P=.1,.1,.2,[He]=1;");
+    check(step_grid.values==std::vector<double>({1000,1500}) && step_grid.values2==std::vector<double>({.1,.2}),
+          "Step must collapse only the first list, preserving start and increment");
     const auto list=parse_dos("<Noion>P=.1,T=1500,1250,(100%H2O),VAR=series,T=1000;");
     check(list.axis=="T" && list.values==std::vector<double>({1500,1250,1000}),"repeated temperature extends its list");
     const auto grid=parse_dos("<Noion>P=.1,.2,T=1000,T=1500,[He]=1;");
@@ -794,9 +809,9 @@ static void verify_two_axis_step(const std::vector<Species>& data) {
     check(boundary.values2.size()==3 && boundary.values2.back()==1.9999999999999996,"Step two ULP bound included");
     const auto outside=parse_dos("<Noion<Step>P=.1,.2,T=1,.5,1.9999999999999993,[N]=2;");
     check(outside.values2.size()==2,"Step outside two ULP bound excluded");
-    std::string many="<Noion<Step>P=1";for(int n=1;n<16;++n)many+=",1";many+=",T=1000,1,1015,[N]=2;";
+    std::string many="<Noion<Step>P=1";for(int n=1;n<16;++n)many+=","+std::to_string(n+1);many+=",T=1000,1,1015,[N]=2;";
     const auto max=parse_dos(many);check(max.values.size()*max.values2.size()==256,"Step 256 points");
-    many.insert(many.find(",T="),",1");rejected(many,"Step above 256 points");
+    many.insert(many.find(",T="),",17");rejected(many,"Step above 256 points");
     rejected("<Noion<Step>P=.1,.2,T=1e308,1e308,1.7e308,[N]=2;","Step overflow");
     rejected("<Noion<Step>P=.1,.2,T=1,1e-20,2,[N]=2;","Step non-advancing");
     rejected("<Noion<Step>P=.1,.2,T=1000,-100,1200,[N]=2;","Step wrong direction");
@@ -1671,8 +1686,10 @@ int main() {
         check(dos_report(component_uv).find("внутренняя энергия компонента")!=std::string::npos,"UV component energy report label");
         const auto uv_json=parse(dos_json(uv));
         check(uv_json.object.at("input").object.at("internal_energy_unit").text=="kJ/kg","DOS U unit");
-        const auto uv_reverse=execute_dos(parse_dos("<Noion<List>U="+u_text.str()+",V="+volume_text.str()+","+volume_text.str()+",[H]=2,[O]=1;"),tv_opts,data);
+        const auto uv_reverse=execute_dos(parse_dos("<Noion<List>U="+u_text.str()+",V="+volume_text.str()+","+volume_text.str()+","+std::to_string(water_volume*2)+",[H]=2,[O]=1;"),tv_opts,data);
         check(uv_reverse.status=="complete" && uv_reverse.points.size()==2,"DOS UV reversed volume list");
+        near(uv_reverse.points[0].value.value(),water_volume,1e-9,"DOS UV first volume");
+        near(uv_reverse.points[1].value.value(),water_volume*2,1e-6,"DOS UV second distinct volume");
         std::ostringstream u_end;u_end.imbue(std::locale::classic());u_end<<std::setprecision(17)<<water_u+2;
         const auto uv_step=execute_dos(parse_dos("<Noion<Step>V="+volume_text.str()+",U="+u_text.str()+",1,"+u_end.str()+",[H]=2,[O]=1;"),tv_opts,data);
         check(uv_step.status=="complete" && uv_step.points.size()==3,"DOS UV energy step");
@@ -1906,8 +1923,9 @@ int main() {
         const auto& soot_state=*std::get<SingleSnapshot>(soot_tv.points[0].output->snapshot->result).tp_result;
         check(soot_state.gas_only_condensed_volume_ignored,"DOS VT snapshot volume marker missing");
         check(dos_report(soot_tv).find("объём конденсата не учитывается")!=std::string::npos,"DOS VT warning missing");
-        const auto soot_series=execute_dos(parse_dos("<Noion<List>V="+soot_volume.str()+",T=1800,1800,[C]=1,[H]=4;"),soot_opts,data);
+        const auto soot_series=execute_dos(parse_dos("<Noion<List>V="+soot_volume.str()+",T=1800,1800,1801,[C]=1,[H]=4;"),soot_opts,data);
         check(soot_series.status=="complete" && soot_series.points.size()==2 && soot_series.points[1].output && dos_json(soot_series).find("gas_only_condensed_volume_ignored")!=std::string::npos,"condensed VT series");
+        check(soot_series.points[1].value==1801,"condensed VT duplicate displaced the second temperature");
         auto bad_tv=execute_dos(parse_dos("<Noion>V="+soot_volume.str()+",T=1800,[C]=1,[H]=4;"),soot_opts,data,
             {[](const Request& r,const std::vector<Species>& d){auto v=solve(r,d);v.pressure_Pa*=2;return v;},solve_hp});
         check(bad_tv.status=="failed" && !bad_tv.points[0].output && bad_tv.points[0].error.find("equation of state")!=std::string::npos,"condensed VT must reject broken equation of state");

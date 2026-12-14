@@ -2239,6 +2239,12 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         doc = parsed(job(source), 0)
         assert doc["input"]["composition_varies_by_point"] is True
         assert len(doc["points"]) == 8
+        doubled = spec.replace("T=1000,1500", "T=1000,1000,1500,1500")
+        doubled = doubled.replace("V=1,2", "V=1,1,2").replace("P=.1,.2", "P=.1,.1,.2")
+        raw = f"<Noion>{doubled},{he_ar};"
+        compacted = parsed(job(raw), 0)
+        assert compacted["input"]["source_text"] == raw
+        assert compacted["points"] == doc["points"]
         if axis == "V":
             step_spec = "V=1,2,T=1000,500,1500" if spec.startswith("V") else "T=1000,1500,V=1,1,2"
             step_doc = parsed(job(f"<Noion<Step>{step_spec},{he_ar};"), 0)
