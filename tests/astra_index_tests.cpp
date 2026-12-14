@@ -319,6 +319,88 @@ void check_pure_condensate_report(std::string bytes) {
     }
 }
 
+bool warned(const DosPoint& point,std::string_view text) {
+    for(const auto& warning:point.warnings)
+        if(warning.find(text)!=std::string::npos)return true;
+    return false;
+}
+
+const Result& direct_state(const DosPoint& point) {
+    check(!point.skipped && point.error.empty() && point.output && point.output->snapshot,
+          "missing direct calculation");
+    return std::get<SingleSnapshot>(point.output->snapshot->result).tp_result.value();
+}
+
+void check_high_temperature(const std::filesystem::path& path) {
+    const auto run=[&](const std::string& input) {
+        auto job=parse_dos(input);
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        check(job.local_astra_catalog_source=="ASTRA.BAS","missing high-temperature catalog");
+        return execute_dos(job,{},nasa_species());
+    };
+    for(const auto* axis:{"P=.1","V=1"}) {
+        for(const bool ion:{false,true}) {
+            const auto prefix=std::string(ion?"<Ion>":"<Noion>")+axis+",T=";
+            // Ni(c) ends at 4700 K. Gas and cation are tabulated through
+            // 6000 K. Beyond that even an Ar diluent cannot supply Ni.
+            const auto series=run(prefix+"4700,4701,6000,6001,4500,(90%Ni),(10%Ar);");
+            check(series.points.size()==5 && !series.points[3].output && !series.points[3].skipped &&
+                  !series.points[3].error.empty(),"NASA fallback lost the nickel inventory");
+            for(const auto i:{0,1,2,4}) {
+                const auto& point=series.points[i];
+                const auto& state=direct_state(point);
+                const bool hot=i==1 || i==2;
+                std::map<std::string,double> amounts;
+                for(const auto& a:state.amounts)amounts[a.name]=a.moles;
+                check(warned(point,"Ni(c)")==hot && !warned(point,"NASA") &&
+                      (amounts.count("Ni(c)")==0)==hot && amounts.at("Ni")>0 && amounts.at("Ar")>0 &&
+                      (ion ? amounts.at("Ni+")>0 && amounts.at("e-")>0 : !amounts.count("Ni+")),
+                      "wrong Ni products or warning at the condensate boundary");
+            }
+            const auto fixed=run(prefix+"4500,5000,4500,(100%Ni),FIX=K*Ni-.01;");
+            check(fixed.points.size()==3 && fixed.points[0].output && fixed.points[2].output &&
+                  !fixed.points[1].output && !fixed.points[1].skipped &&
+                  fixed.points[1].error.find("Ni(c)")!=std::string::npos,
+                  "fixed Ni(c) was discarded or blocked a later valid point");
+            const auto excluded=run(prefix+"5000,(100%Ni),DEL=K*Ni;");
+            check(excluded.excluded_species==std::vector<std::string>{"Ni(c)"} &&
+                  !warned(excluded.points.at(0),"Ni(c)") && direct_state(excluded.points[0]).temperature_K==5000,
+                  "explicit DEL=K*Ni was treated as a missing phase");
+            if(ion) {
+                const auto charged=run(prefix+"5000,(100%Ni),FIX=+1*Ni-.01;");
+                std::map<std::string,double> amounts;
+                for(const auto& a:direct_state(charged.points.at(0)).amounts)amounts[a.name]=a.moles;
+                check(warned(charged.points[0],"Ni(c)") && amounts.at("Ni+")==.01 &&
+                      std::abs(amounts.at("e-")-.01)<1e-10,"fixed hot Ni+ charge balance was lost");
+            }
+        }
+
+        const auto prefix=std::string("<Noion>")+axis+",T=";
+        // FIX is in mol/kg. A 3.9948% mass fraction gives exactly 1 mol/kg of Ar.
+        for(const auto* mix:{",(100%Ar);",",(20%He),(80%Ar);",",(96.0052%He),(3.9948%Ar),FIX=Ar-1;"}) {
+            const auto input=prefix+"9000"+mix;
+            const auto nasa=execute_dos(parse_dos(input),{},nasa_species());
+            const auto single=run(input);
+            const auto series=run(prefix+"6000,9000,5000"+mix);
+            check(single.thermodynamic_data.kind=="NASA9_pinned" &&
+                  series.points.size()==3 && series.points[0].catalog==DosPoint::Catalog::bas &&
+                  series.points[1].catalog==DosPoint::Catalog::nasa &&
+                  series.points[2].catalog==DosPoint::Catalog::bas &&
+                  series.points[0].output && series.points[2].output,
+                  "Noion fallback changed the source for neighboring points");
+            const auto& expected=direct_state(nasa.points.at(0));
+            for(const auto* point:{&single.points.at(0),&series.points[1]}) {
+                const auto& actual=direct_state(*point);
+                check(warned(*point,"NASA") && point->astra_intervals.empty() &&
+                      point->candidates==nasa.points[0].candidates &&
+                      actual.properties.enthalpy_J==expected.properties.enthalpy_J &&
+                      actual.pressure_Pa==expected.pressure_Pa,
+                      "high-temperature point did not use the full NASA calculation");
+            }
+        }
+    }
+}
+
 // Optional audit of a user-supplied catalog. Neither the file nor its
 // thermodynamic coefficients are necessary for the regular CTest suite.
 void check_installed(const std::filesystem::path& path) {
@@ -356,6 +438,7 @@ void check_installed(const std::filesystem::path& path) {
     // Adding an independent metal mixture must not change the validated
     // phase set of the H/N/O point in the same job.
     if(path.filename()=="ASTRA.BAS") {
+        check_high_temperature(path);
         for(const auto* state:{"P=.1,T=3000","V=1,T=3000","P=.1,I=1500","V=1,U=1500","P=.1,S=5","V=1,S=5"}) {
             for(const auto* name:{"KRb","RbK"}) {
                 auto job=parse_dos(std::string("<Noion>")+state+",(10%K1Rb),(90%Ar),DEL="+name+";");
@@ -382,9 +465,9 @@ void check_installed(const std::filesystem::path& path) {
             const auto series=execute_dos(neutral,{},nasa_species());
             const std::size_t ni=reverse ? 2 : 0;
             check(series.points.size()==4 && series.points[ni].output &&
-                  series.points[ni+1].error.find("Ni(c)")!=std::string::npos &&
-                  series.points[2-ni].output && series.points[3-ni].output,
-                  "missing Ni(c) interval must not suppress the Ar composition");
+                  series.points[ni+1].output && warned(series.points[ni+1],"Ni(c)") &&
+                  series.points[2-ni].output && series.points[3-ni].output && !warned(series.points[3-ni],"Ni(c)"),
+                  "missing Ni(c) interval must affect only the hot Ni composition");
         }
         for(const auto* mode:{"Noion","Ion"})for(const std::string element:{"Dy","Ho","Tm","Lu"}) {
             auto job=parse_dos(std::string("<")+mode+">V=1,T=1000,3000,(N0%"+element+"),(N1%Ar),N0=100,90,N1=0,10;");

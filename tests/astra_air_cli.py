@@ -829,6 +829,84 @@ def check_bas_constraints(invoke, bas, data, rows, check_source):
         same_state(valid["result"], invoke(job.replace("1000,1500", "1500"))["points"][0]["result"])
 
 
+def check_bas_temperature_limits(invoke, bas, data, rows, check_source):
+    # Shorten just the O2 fit. O, O3 and Ar would still allow a spurious
+    # partial BAS calculation. Compare the whole point with a clean install.
+    axes = ("P=.1", "V=1")
+    oxygen = "(80%O2),(20%Ar)"
+    limits = ",DEL=O3,FIX=O2-1"
+    nasa = {(axis, suffix): invoke(f"<Noion>{axis},T=3501,{oxygen}{suffix};", expected=0)["points"][0]
+            for axis in axes for suffix in ("", limits)}
+    clipped = bytearray(data)
+    for name in ("O2", "Xe2", "C(c)"):
+        struct.pack_into("<f", clipped, offset(rows[name][-1][0], 1), 3500)
+    struct.pack_into("<f", clipped, offset(rows["N2"][0][0], 0), 1100)
+    bas.write_bytes(clipped)
+    for axis in axes:
+        for suffix in ("", limits):
+            mix = oxygen + suffix if suffix else "(N0%O2),(N1%Ar),N0=80,0,N1=20,100"
+            doc = invoke(f"<Noion>{axis},T=3500,3501,3500,{mix};")
+            assert doc["thermodynamic_data"]["kind"] == "mixed_pinned_nasa_astra_unverified", (axis, mix)
+            first, hot, last, *argon = doc["points"]
+            assert all(p["status"] == "ok" for p in doc["points"])
+            for point in (first, last, *argon):
+                assert point["thermodynamic_data"]["kind"] == "local_astra_bas_unverified"
+            same_state(first["result"], last["result"])
+            assert hot["thermodynamic_data"]["kind"] == "NASA9_pinned" and not hot.get("astra_intervals")
+            assert any("ASTRA.BAS" in w and "NASA" in w for w in hot["warnings"])
+            ref = nasa[axis, suffix]
+            assert hot["candidates"] == ref["candidates"]
+            same_state(hot["result"], ref["result"])
+            if suffix:
+                amounts = {sp["name"]: sp["amount_mol"] for sp in hot["result"]["species"]}
+                assert amounts["O2"] == 1 and "O3" not in amounts
+            else:
+                assert len(argon) == 3 and all(p["candidates"] == ["Ar"] for p in argon)
+
+        # An excluded gas needs no fit. An unavailable FIX, an expired
+        # non-nickel condensate or a lower bound fails only its own point.
+        excluded = invoke(f"<Noion>{axis},T=3501,{oxygen},DEL=O2;")
+        check_source(excluded, clipped)
+        assert set(excluded["points"][0]["candidates"]) == {"O", "O3", "Ar"}
+        for temps, mix, name in (
+            ("3500,3501,3500", "(80%Xe),(20%Ar),FIX=Xe2-1", "Xe2"),
+            ("3500,3501,3500", "(10%C),(90%Ar)", "C(c)"),
+            ("1100,1000,1100", "(100%N2)", "N2"),
+        ):
+            first, bad, last = invoke(f"<Noion>{axis},T={temps},{mix};")["points"]
+            assert bad["status"] == "error" and name in bad["error"] and "result" not in bad, bad
+            assert first["status"] == last["status"] == "ok", last
+            same_state(first["result"], last["result"])
+
+    # An invalid first composition never selected a catalog. Both valid
+    # compositions use NASA even though the job started with an installed BAS.
+    doc = invoke("<Noion>P=.1,T=3501,(N0%O2),(N1%Ar),N0=0,100,80,N1=0,0,20;")
+    assert doc["thermodynamic_data"]["kind"] == "NASA9_pinned"
+    bad, *valid = doc["points"]
+    assert bad["status"] == "error" and "thermodynamic_data" not in bad
+    assert len(valid) == 2 and all(p["status"] == "ok" for p in valid)
+    assert all(p["thermodynamic_data"]["kind"] == "NASA9_pinned" for p in valid)
+
+    # The supplement matches nitrogen. Only the oxygen composition needs
+    # a fallback, and its actual source is NASA, so no BAS phase warning.
+    supplement = bas.parent / "data" / "astra-incomp.txt"
+    supplement.parent.mkdir()
+    supplement.write_text("N2,300,6000,50,12,0,0,0,0,0,7000;\nEND", encoding="ascii")
+    doc = invoke("<Noion>P=.1,T=3501,(N0%N2),(N1%O2),N0=100,0,N1=0,100;")
+    assert [p["thermodynamic_data"]["kind"] for p in doc["points"]] == [
+        "mixed_pinned_nasa_astra_unverified", "NASA9_pinned"]
+    assert all(p["status"] == "ok" for p in doc["points"])
+    assert not any("выбрана локальная ASTRA.BAS" in w or "фазы из ASTRA.BAS" in w for w in doc["warnings"])
+    supplement.unlink()
+    supplement.parent.rmdir()
+
+    # An internal discontinuity remains a malformed catalog.
+    struct.pack_into("<f", clipped, offset(rows["O3"][1][0], 0), 1600)
+    bas.write_bytes(clipped)
+    invoke("<Noion>P=.1,T=1300,1550,1600,(100%O2);", expected=2, error_source=b"discontinuous gas intervals")
+    bas.unlink()
+
+
 def check_inactive_phases(invoke, bas, data, rows):
     # These two directory entries have no usable coefficients. They can
     # identify a DEL but must never contribute an interval to equilibrium.
@@ -1210,6 +1288,8 @@ def check_install(long_path=False):
             if sys.platform == "win32":
                 assert info["local_astra_catalog_sha256"] == hashlib.sha256(catalog).hexdigest()
 
+        if not long_path:
+            check_bas_temperature_limits(invoke, bas, data, rows, check_source)
         check_inverse_bas(invoke, bas, data, rows, check_source)
         if not long_path:
             check_uv_composition_ranges(invoke, bas, data, rows, check_source)

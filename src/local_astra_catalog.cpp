@@ -493,7 +493,7 @@ void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
             rows=load_bas_rows(job,bytes,inventories,false);
             if(rows.empty())return;
             if(constrained && catalog_exists(text_path))
-                job.warnings.push_back("Для DEL и FIX используется ASTRA.BAS. Дополнение data/astra-incomp.txt не применяется.");
+                job.warnings.push_back("Названия в DEL и FIX проверяются по ASTRA.BAS. Дополнение data/astra-incomp.txt не применяется.");
             (void)group_astra_records(rows,false,{},job.local_astra_index.get());
             warn_gas_only_hydrogen(job,inventories,rows);
         } else {

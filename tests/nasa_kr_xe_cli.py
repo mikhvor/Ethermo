@@ -288,7 +288,7 @@ def check_vt_local_catalog(invoke, local, bas, synthetic, steam_species, xenon_u
         if sys.platform == "win32":
             assert info["local_astra_catalog_sha256"] == hashlib.sha256(contents).hexdigest()
 
-    def same_pt(point, volume, temperature, composition, prefix="<Noion>", suffix=""):
+    def same_pt(point, volume, temperature, composition, prefix="<Noion>", suffix="", expected=3):
         assert point["status"] == "ok", point
         state = point["result"]
         close(state["temperature_K"], temperature)
@@ -296,7 +296,7 @@ def check_vt_local_catalog(invoke, local, bas, synthetic, steam_species, xenon_u
         amounts = {row["name"]: row["amount_mol"] for row in state["species"]}
         close(state["pressure_Pa"], sum(amounts.values()) * R * temperature / volume)
         restored = invoke(f"{prefix}P={state['pressure_Pa']/1e6:.17g},T={temperature:.17g},{composition};"+suffix,
-                          expected=3)
+                          expected=expected)
         counterpart = restored["points"][0]
         assert counterpart["status"] == "ok" and counterpart["candidates"] == point["candidates"]
         other = counterpart["result"]
@@ -359,7 +359,11 @@ def check_vt_local_catalog(invoke, local, bas, synthetic, steam_species, xenon_u
         assert any("Конденсированные" in w for w in steam["warnings"])
         assert {r["species"] for r in steam["thermodynamic_data"]["astra_intervals"] if r["active"]} == {
             row[0] for row in steam_species}
-        for conditions in ("V=.5,T=6001,[He]=1", "V=.5,T=250,[Xe]=1", "V=.5,T=250,(100%H2O)"):
+        hot = invoke("<Noion>V=.5,T=6001,[He]=1;", expected=0)
+        assert hot["thermodynamic_data"]["kind"] == "NASA9_pinned"
+        assert any("ASTRA.BAS" in w and "NASA" in w for w in hot["points"][0]["warnings"])
+        same_pt(hot["points"][0], .5, 6001, "[He]=1", expected=0)
+        for conditions in ("V=.5,T=250,[Xe]=1", "V=.5,T=250,(100%H2O)"):
             invoke("<Noion>"+conditions+";", expected=2, error_source=b"ASTRA.BAS: temperature outside")
 
         # The installed TXT wins over a compatible BAS, including on an interval boundary.
@@ -584,7 +588,15 @@ def check_local_catalog(long_install=False):
         close(delta_h, mole_sum * 5 * 4.184 * 50)
         four = invoke(cold_he.replace("[He]=1", "[He]=1,[Ar]=1,[Ne]=1,[Kr]=1"), expected=3)
         assert {r["species"] for r in four["thermodynamic_data"]["astra_intervals"] if r["extrapolated_to_K"]==250} == {"He","Ar","Ne","Kr"}
-        invoke(helium.replace("1000", "6001"), expected=2, error_source=b"ASTRA.BAS: temperature outside")
+        hot = invoke(helium.replace("1000", "6001"), expected=0)
+        assert hot["thermodynamic_data"]["kind"] == "NASA9_pinned"
+        assert "local_astra_catalog_source" not in hot["thermodynamic_data"]
+        assert "source_standard_pressure_Pa" not in hot["thermodynamic_data"]
+        assert hot["points"][0]["candidates"] == ["He"]
+        assert any("ASTRA.BAS" in w and "NASA" in w for w in hot["points"][0]["warnings"])
+        invoke(helium.replace("1000", "6001").replace("<Noion>", "<Noion<Inbibl>") +
+               "\nHe,300,6000,64,5,0,-.5,0,0,0,-2000;\nENDEND",
+               expected=2, error_source=b"Inbibl: temperature outside")
         invoke(cold_he.replace("[He]=1", "(100%H2O)"), expected=2, error_source=b"ASTRA.BAS: temperature outside")
         invoke(cold_he.replace("<Noion>", "<Noion<Inbibl>") + "\nHe,300,6000,64,5,0,-.5,0,0,0,-2000;\nENDEND",
                expected=2, error_source=b"Inbibl: temperature outside")
