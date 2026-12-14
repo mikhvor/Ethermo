@@ -364,6 +364,15 @@ int wmain(int argc, wchar_t** argv) {
             require(std::abs(point.at("element_moles").object.at("He").number - (i == 0 ? 49.9675 : 124.919)) < .001,
                     "GUI lost the helium inventory of the current mixture");
         }
+        set_text(search.window, 2210, L"<Ion<\r\nIncomp<\r\nNoion>P=.1,T=5000,[He]=1,[Ar]=1;\r\n"
+                                      L"He,200,6000,45,5,0,0,0,0,0,0;\r\n"
+                                      L"Ar,200,6000,50,5,0,0,0,0,0,0;\r\nEND");
+        calculate(search.window);
+        const auto wrapped = read_report_json(read_text(search.window, 2216));
+        const auto& neutral = wrapped.object.at("points").array.at(0).object;
+        require(wrapped.object.at("input").object.at("ionized").type == 'f' &&
+                neutral.at("status").text == "ok" && neutral.at("candidates").array.size() == 2,
+                "GUI ignored Noion after a line break in the Incomp header");
         set_text(search.window, 2210, L"<Noion>P=.1,T=300,(50%He),(50%Kr);");
         calculate(search.window);
         const auto noble_mix = read_report_json(read_text(search.window, 2216));

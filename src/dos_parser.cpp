@@ -96,7 +96,10 @@ std::string directive_token(const std::string& text,size_t& pos,size_t end) {
     const auto letter=[](char c){return (c>='A'&&c<='Z')||(c>='a'&&c<='z');};
     std::string token;
     while(pos<end) {
-        const auto next=text.find_first_not_of(token.size()<3?" \t":" \t\r\n",pos);
+        // The catalog scan and the full parser must both skip line
+        // breaks after '<', before the three-letter prefix starts.
+        const bool inside_prefix=!token.empty() && token.size()<3;
+        const auto next=text.find_first_not_of(inside_prefix?" \t":" \t\r\n",pos);
         if(next>=end || !letter(text[next]))break;
         token+=text[next];
         pos=next+1;

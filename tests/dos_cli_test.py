@@ -401,6 +401,16 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         body = '\n'.join(('', conditions, *rows, marker))
         control = parsed(job(f'<Noion<{mode}>' + body), 3)
         assert len(control['points']) == 2 and all(p['status'] == 'ok' for p in control['points'])
+        # A break before the first letter differs from a break inside
+        # the three-letter prefix. Preserve the final ionization switch.
+        for header in (f'<1-3<{mode}<\nNoion>', f'<Ion<\n{mode}<  \nNoi>'):
+            raw = parsed(job(header + body), 3)
+            echo = catalog_echo(header.replace('\n', '\r\n    '), conditions, rows, marker, result_tail)
+            path.write_bytes(echo.encode('cp866'))
+            for actual in (raw, parsed(invoke(path, '--dos-report-input'), 3)):
+                assert not actual['input']['ionized']
+                assert actual['points'] == control['points']
+                assert actual['thermodynamic_data'] == control['thermodynamic_data']
         for (before, after), expected in diagnostics.items():
             header = f'<Noion{before}<{mode}{after}>'
             raw = parsed(job(header + body), 3)

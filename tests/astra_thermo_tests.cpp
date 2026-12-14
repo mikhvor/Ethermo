@@ -34,6 +34,18 @@ void check_catalog_header_comments() {
         check(parsed.source==continued && parsed.astra_user_database==control.astra_user_database &&
               parsed.astra_overlay_database==control.astra_overlay_database && parsed.elements==control.elements &&
               dos_record_terminator(continued)==dos_record_terminator(head),"continued private catalog selector");
+        for(const std::string newline:{"\n","\r","\r\n"}) {
+            const std::string selector=overlay?"Incomp":"Inbibl";
+            const auto body="P=.1,T=1000,[He]=1;"+table;
+            const auto split="<Ion< \t"+newline+selector+"<"+newline+"Noion>"+body;
+            const auto neutral=parse_dos(split);
+            check(!neutral.ionized && neutral.source==split && neutral.warnings==control.warnings &&
+                  dos_record_terminator(split)==dos_record_terminator(head),
+                  "line break after '<' must preserve the catalog and final Noion");
+            if(overlay)
+                check(parse_dos("<Noion<Incomp<"+newline+"Ion>"+body).ionized,
+                      "line break after '<' must preserve the final Ion");
+        }
         rejects([&]{parse_dos(wrapped+"P=.1,T=?,[He]=1;"+table);},
                 overlay?"line 3, column 12:":"line 3, column 11:");
         rejects([&]{parse_dos("<Noion<In\r\nbibl>P=.1,T=1000,[He]=1;"+table);},"directive abbreviation");
