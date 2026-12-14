@@ -896,7 +896,8 @@ DosPointLayout dos_point_layout(const DosJob& job) {
     }
     layout.values=layout.fuel_thermal?job.fuel_thermal_values:(job.values.empty()?std::vector<double>{0}:job.values);
     layout.two_axes=!job.axis2.empty();
-    if(layout.two_axes && (job.axis.empty() || job.values.empty() || job.values2.empty() || !job.fuel_points.empty() || job.values.size()>256/job.values2.size()))
+    const auto point_limit=dos_composition_point_limit(job);
+    if(layout.two_axes && (job.axis.empty() || job.values.empty() || job.values2.empty() || !job.fuel_points.empty() || job.values.size()>point_limit/job.values2.size()))
         throw std::runtime_error("Invalid two-axis DOS series");
     layout.composition_varies=job.composition_points.size()>1;
     const bool volume_mode=job.tv || job.uv || job.vs;
@@ -907,8 +908,7 @@ DosPointLayout dos_point_layout(const DosJob& job) {
         throw std::runtime_error("Invalid combined DOS composition and thermodynamic series");
     layout.thermal_count=layout.two_axes?layout.values.size()*job.values2.size():layout.values.size();
     const auto compositions=layout.fuel_thermal?job.fuel_points.size():(layout.composition_varies?job.composition_points.size():std::size_t{1});
-    const auto point_limit=layout.composition_varies ? dos_composition_point_limit(job) : 256;
-    if(layout.thermal_count>256 || compositions>point_limit/layout.thermal_count)throw std::runtime_error("Too many DOS composition and thermodynamic points");
+    if(layout.thermal_count>point_limit || compositions>point_limit/layout.thermal_count)throw std::runtime_error("Too many DOS composition and thermodynamic points");
     layout.count=compositions*layout.thermal_count;
     return layout;
 }
@@ -1134,11 +1134,12 @@ void validate_astra_axes(const DosJob& job) {
     validate(job.axis2, job.values2);
     if (!job.axis2.empty() && (job.axis.empty() || job.axis == job.axis2))
         throw std::runtime_error("Inbibl/Incomp: invalid " + coordinates + " series axes");
-    if (job.values.size() > 256 / (std::max)(std::size_t{1}, job.values2.size()))
+    const auto point_limit=dos_composition_point_limit(job);
+    if (job.values.size() > point_limit / (std::max)(std::size_t{1}, job.values2.size()))
         throw std::runtime_error("Inbibl/Incomp: too many " + coordinates + " points");
     if (job.composition_points.empty()) return;
     const auto thermal_count = (std::max)(std::size_t{1},job.values.size()) * (std::max)(std::size_t{1},job.values2.size());
-    if (job.composition_points.size() > 20 || job.composition_points.size() > dos_composition_point_limit(job) / thermal_count)
+    if (job.composition_points.size() > 20 || job.composition_points.size() > point_limit / thermal_count)
         throw std::runtime_error("Inbibl/Incomp: too many composition and " + coordinates + " points");
     if (job.values.size() == 1 || job.values2.size() == 1)
         throw std::runtime_error("Inbibl/Incomp: expected varying " + coordinates + " axes with a composition series");
@@ -1797,6 +1798,119 @@ void record_bas_sources(DosPoint& point,const std::vector<Species>& data,double 
     for(const auto& fixed:result.fixed_species)record(fixed.first);
 }
 }
+static void write_segment_heading(std::ostream& o,const SegmentExecution& a,bool automatic_range) {
+    o<<"\nСЕГМЕНТНЫЙ ПОИСК — НЕПОЛНЫЙ РЕЗУЛЬТАТ\n"
+     <<(automatic_range?"Температурный диапазон выбран по данным каталога для каждого состава.\n":"Температурный диапазон задан пользователем или по умолчанию.\n")
+     <<"Рассмотрены только вещества каталога; каталог может быть неполным. Необследованные границы, другие решения и полная физическая устойчивость не проверены. Решения на границе и соседнем интервале могут совпадать.\n"
+     <<"Остановка: "<<a.stop_reason<<"; проб: "<<a.probes<<"; локальных решений: "<<a.roots<<'\n';
+}
+
+static void write_segment_details(std::ostream& o,const SegmentExecution& a) {
+    for(size_t i=0;i<a.plan.points.size();++i) {
+        const auto& p=a.plan.points[i];o<<"Точка "<<p.input.index+1<<'\n';
+        if(p.input.temperature_range_K && !p.boundaries.empty())
+            o<<"Границы поиска для состава, К: "<<p.boundaries.front().temperature_K<<" – "<<p.boundaries.back().temperature_K<<'\n';
+        if(!p.error.empty())o<<"ОШИБКА: "<<p.error<<'\n';
+        for(size_t j=0;j<p.boundaries.size();++j) {
+            const auto& boundary=p.boundaries[j];const auto& attempt=a.points.at(i).boundaries.at(j);
+            o<<"Граница "<<boundary.temperature_K<<" K: "<<attempt.reason<<'\n';
+            o<<"Недоступные известные вещества и фазы: ";
+            for(auto id:boundary.coverage.free_unavailable)o<<p.species.at(id).name<<' ';
+            for(auto id:boundary.coverage.fixed_unavailable)o<<p.species.at(id).name<<" [FIX] ";
+            o<<'\n';
+            if(attempt.state) {
+                o<<"Локальное решение на границе: T = "<<attempt.state->temperature_K<<" K, P = "<<attempt.state->pressure_Pa<<" Па\nСостав, моль на базис 1 кг:\n";
+                for(const auto& amount:attempt.state->amounts)o<<amount.name<<(amount.condensed?" [конденсированная]":" [газ]")<<" = "<<amount.moles<<'\n';
+                if(p.input.mode==SegmentMode::ps || p.input.mode==SegmentMode::vs)o<<"Невязка энтропии, Дж/(кг K) = "<<attempt.entropy_residual_J_per_K<<'\n';
+                else o<<"Невязка энергии, Дж = "<<attempt.residual_J<<'\n';
+            }
+        }
+        for(size_t j=0;j<p.segments.size();++j) {
+            const auto& s=p.segments[j];const auto& attempt=a.points[i].segments[j];
+            o<<"Интервал ("<<s.lower_K<<", "<<s.upper_K<<") K: "<<attempt.reason<<'\n';
+            o<<"Недоступные известные вещества и фазы: ";
+            for(auto id:s.coverage.free_unavailable)o<<p.species.at(id).name<<' ';
+            for(auto id:s.coverage.fixed_unavailable)o<<p.species.at(id).name<<" [FIX] ";
+            o<<'\n';
+            const Result* state=attempt.hp?&attempt.hp->tp_result:attempt.uv?&attempt.uv->tv_result:attempt.ps?&attempt.ps->tp_result:attempt.vs?&attempt.vs->tv_result:nullptr;
+            if(state) {o<<"Локальное решение: T = "<<state->temperature_K<<" K, P = "<<state->pressure_Pa<<" Па\nСостав, моль на базис 1 кг:\n";
+                for(const auto& amount:state->amounts)o<<amount.name<<(amount.condensed?" [конденсированная]":" [газ]")<<" = "<<amount.moles<<'\n';
+                if(attempt.ps)o<<"Невязка энтропии, Дж/(кг K) = "<<attempt.ps->entropy_residual_J_per_K<<'\n';
+                else if(attempt.vs)o<<"Невязка энтропии, Дж/(кг K) = "<<attempt.vs->entropy_residual_J_per_K<<'\n';
+                if(attempt.ps)for(const auto& warning:attempt.ps->warnings)o<<"ПРЕДУПРЕЖДЕНИЕ: "<<warning<<'\n';
+                if(attempt.vs)for(const auto& warning:attempt.vs->warnings)o<<"ПРЕДУПРЕЖДЕНИЕ: "<<warning<<'\n';
+                if(attempt.uv)for(const auto& warning:attempt.uv->warnings)o<<"ПРЕДУПРЕЖДЕНИЕ: "<<warning<<'\n';
+            }
+        }
+    }
+}
+
+// Supplemental searches use the original point indices and the same deadline
+// throughout. For long series release each plan and its solver states as soon
+// as both report formats have consumed it.
+static bool store_dos_segments(DosResult& result,const std::vector<SegmentPointInput>& inputs,
+                               double lo,double hi,const std::vector<Species>& catalog,
+                               const CalculationBudget& budget,const CalculationBudget& external,
+                               bool automatic_range) {
+    SegmentExecutionLimits limits;
+    limits.max_probes=512;
+    limits.max_results=64;
+    result.segment_analysis_automatic_range=automatic_range;
+    if(inputs.size()<=64) {
+        // A short batch retains its structured plan. Allocate the same
+        // per-point probe and root allowances as for streamed searches.
+        limits.max_probes*=inputs.size();
+        limits.max_results*=inputs.size();
+        auto analysis=execute_segment_search(inputs,lo,hi,catalog,limits,&budget);
+        external.checkpoint();
+        auto serialized=segment_report_json(analysis);
+        result.segment_analysis=std::make_shared<const SegmentExecution>(std::move(analysis));
+        result.segment_analysis_json=std::move(serialized);
+        return result.segment_analysis->roots!=0;
+    }
+    SegmentReportSeries series(lo,hi);
+    std::ostringstream details;
+    details.imbue(std::locale::classic());
+    details<<std::setprecision(12);
+    std::size_t recorded=0;
+    std::size_t failed=0;
+    std::string reason=segment_search_finished;
+    for(const auto& input:inputs) {
+        try {
+            budget.checkpoint();
+            auto part=execute_segment_search({input},lo,hi,catalog,limits,&budget);
+            external.checkpoint();
+            series.append(part);
+            write_segment_details(details,part);
+            ++recorded;
+            if(part.stop_reason!=segment_search_finished)reason=part.stop_reason;
+        } catch(const CalculationCancelled& e) {
+            if(e.reason()==CalculationCancelled::Reason::cancelled)throw;
+            reason=e.what();
+            break;
+        } catch(const std::length_error& e) {
+            reason=e.what();
+            break;
+        } catch(const std::bad_alloc&) {
+            throw;
+        } catch(const std::exception& e) {
+            ++failed;
+            result.warnings.push_back("Дополнительный поиск, точка "+std::to_string(input.index+1)+": "+e.what());
+        }
+    }
+    external.checkpoint();
+    if(recorded+failed<inputs.size())
+        result.warnings.push_back("Дополнительный поиск температур остановлен. Осталось точек без проверки — "+
+            std::to_string(inputs.size()-recorded-failed)+" из "+std::to_string(inputs.size())+". "+
+            "Первая из них — № "+std::to_string(inputs[recorded+failed].index+1)+". "+reason);
+    auto serialized=series.finish(reason);
+    std::ostringstream header;
+    write_segment_heading(header,series.totals(),automatic_range);
+    result.segment_analysis_text=header.str()+details.str();
+    result.segment_analysis_json=std::move(serialized);
+    return series.totals().roots!=0;
+}
+
 DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector<Species>& supplied_data,const CommandSolvers& solvers,std::shared_ptr<CancellationState> cancellation) {
     CalculationBudget external_budget((CalculationBudget::TimePoint::max)(), {}, cancellation);
     external_budget.checkpoint();
@@ -2851,16 +2965,11 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
                 hi=(std::max)(hi,upper);
             }
             if(inputs.empty() || !std::isfinite(lo) || !(hi>lo))throw std::runtime_error("V,U: нет диапазона совместимых газовых данных");
-            SegmentExecutionLimits limits; limits.max_probes=512;limits.max_results=64;
-            auto analysis=execute_segment_search(inputs,lo,hi,data,limits,special_budget.get());
-            external_budget.checkpoint();
-            result.segment_analysis_json=segment_report_json(analysis);
-            result.segment_analysis=std::make_shared<const SegmentExecution>(std::move(analysis));
-            result.segment_analysis_automatic_range=true;
+            const bool roots=store_dos_segments(result,inputs,lo,hi,data,*special_budget,external_budget,true);
             result.warnings.push_back(inverse_bas ?
                 "V,U: для каждого состава диапазон ограничен пересечением интервалов выбранных веществ ASTRA.BAS. Найденные решения локальны. Другие корни и устойчивость фаз не проверены." :
                 "V,U: автоматический диапазон определён газовыми данными каталога; область вне него, другие корни и устойчивость фаз не проверены. Результаты сегментов локальны; предел времени кооперативный.");
-            result.status=(success || result.segment_analysis->roots)?"partial":"failed";
+            result.status=(success || roots)?"partial":"failed";
         } catch(const std::exception& e) {result.warnings.push_back(std::string("Автодиапазон V,U не завершён: ")+e.what());}
     }
     if(cancellation && cancellation->cancelled()) return result;
@@ -2903,14 +3012,9 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
                 }
             }
             budget.checkpoint();
-            SegmentExecutionLimits limits; limits.max_probes=512;limits.max_results=64;
-            auto analysis=execute_segment_search(inputs,opts.t_min,opts.t_max,automatic?data:manual,limits,&budget);
-            external_budget.checkpoint();
-            auto serialized=segment_report_json(analysis);
-            result.segment_analysis=std::make_shared<const SegmentExecution>(std::move(analysis));
-            result.segment_analysis_json=std::move(serialized);
+            const bool roots=store_dos_segments(result,inputs,opts.t_min,opts.t_max,automatic?data:manual,budget,external_budget,false);
             result.warnings.push_back("Сегментный поиск даёт только локальные решения; необследованные границы и остальные области не проверены. Предел времени кооперативный, подготовка не прерывается, а предел памяти — оценочный.");
-            result.status=(success || result.segment_analysis->roots)?"partial":"failed";
+            result.status=(success || roots)?"partial":"failed";
         } catch(const std::exception& e) {
             result.warnings.push_back(std::string("Сегментный поиск не завершён: ")+e.what());
         }
@@ -3486,7 +3590,7 @@ std::string dos_json(const DosResult& r) {
              <<",\"anchor_h_J_mol\":"<<c.anchor_h_J_mol<<",\"anchor_s_J_mol_K\":"<<c.anchor_s_J_mol_K<<",\"anchor_cp_J_mol_K\":"<<c.anchor_cp_J_mol_K<<'}';}
         o<<'}';
     }
-    if(r.segment_analysis)o<<",\"segment_analysis_range_origin\":"<<q(r.segment_analysis_automatic_range?"catalog":"user_or_default")<<",\"segment_analysis\":"<<r.segment_analysis_json;
+    if(!r.segment_analysis_json.empty())o<<",\"segment_analysis_range_origin\":"<<q(r.segment_analysis_automatic_range?"catalog":"user_or_default")<<",\"segment_analysis\":"<<r.segment_analysis_json;
     o<<",\"points\":[";
     for(size_t i=0;i<r.points.size();i++){const auto& p=r.points[i];if(i)o<<',';o<<"{\"index\":"<<p.index<<",\"parameter\":"<<(p.value && !p.value2?q(r.job.axis):"null")<<",\"value\":"; if(p.value && !p.value2)o<<*p.value;else o<<"null"; if(p.value && p.value2)o<<",\"parameters\":{"<<q(r.job.axis)<<':'<<*p.value<<','<<q(r.job.fuel_thermal_axis.empty()?r.job.axis2:r.job.fuel_thermal_axis)<<':'<<*p.value2<<'}';
         write_astra_json(o, p.astra_intervals, std::nullopt, p.astra_overlays);
@@ -4066,49 +4170,9 @@ std::string dos_report(const DosResult& r) {
                 o<<"ПРЕДУПРЕЖДЕНИЕ: "<<w<<'\n';
     }
     if(r.segment_analysis) {
-        const auto& a=*r.segment_analysis;
-        o<<"\nСЕГМЕНТНЫЙ ПОИСК — НЕПОЛНЫЙ РЕЗУЛЬТАТ\n"
-         <<(r.segment_analysis_automatic_range?"Температурный диапазон выбран по данным каталога для каждого состава.\n":"Температурный диапазон задан пользователем или по умолчанию.\n")
-         <<"Рассмотрены только вещества каталога; каталог может быть неполным. Необследованные границы, другие решения и полная физическая устойчивость не проверены. Решения на границе и соседнем интервале могут совпадать.\n"
-         <<"Остановка: "<<a.stop_reason<<"; проб: "<<a.probes<<"; локальных решений: "<<a.roots<<'\n';
-        for(size_t i=0;i<a.plan.points.size();++i) {
-            const auto& p=a.plan.points[i];o<<"Точка "<<p.input.index+1<<'\n';
-            if(p.input.temperature_range_K && !p.boundaries.empty())
-                o<<"Границы поиска для состава, К: "<<p.boundaries.front().temperature_K<<" – "<<p.boundaries.back().temperature_K<<'\n';
-            if(!p.error.empty())o<<"ОШИБКА: "<<p.error<<'\n';
-            for(size_t j=0;j<p.boundaries.size();++j) {
-                const auto& boundary=p.boundaries[j];const auto& attempt=a.points.at(i).boundaries.at(j);
-                o<<"Граница "<<boundary.temperature_K<<" K: "<<attempt.reason<<'\n';
-                o<<"Недоступные известные вещества и фазы: ";
-                for(auto id:boundary.coverage.free_unavailable)o<<p.species.at(id).name<<' ';
-                for(auto id:boundary.coverage.fixed_unavailable)o<<p.species.at(id).name<<" [FIX] ";
-                o<<'\n';
-                if(attempt.state) {
-                    o<<"Локальное решение на границе: T = "<<attempt.state->temperature_K<<" K, P = "<<attempt.state->pressure_Pa<<" Па\nСостав, моль на базис 1 кг:\n";
-                    for(const auto& amount:attempt.state->amounts)o<<amount.name<<(amount.condensed?" [конденсированная]":" [газ]")<<" = "<<amount.moles<<'\n';
-                    if(p.input.mode==SegmentMode::ps || p.input.mode==SegmentMode::vs)o<<"Невязка энтропии, Дж/(кг K) = "<<attempt.entropy_residual_J_per_K<<'\n';
-                    else o<<"Невязка энергии, Дж = "<<attempt.residual_J<<'\n';
-                }
-            }
-            for(size_t j=0;j<p.segments.size();++j) {
-                const auto& s=p.segments[j];const auto& attempt=a.points[i].segments[j];
-                o<<"Интервал ("<<s.lower_K<<", "<<s.upper_K<<") K: "<<attempt.reason<<'\n';
-                o<<"Недоступные известные вещества и фазы: ";
-                for(auto id:s.coverage.free_unavailable)o<<p.species.at(id).name<<' ';
-                for(auto id:s.coverage.fixed_unavailable)o<<p.species.at(id).name<<" [FIX] ";
-                o<<'\n';
-                const Result* state=attempt.hp?&attempt.hp->tp_result:attempt.uv?&attempt.uv->tv_result:attempt.ps?&attempt.ps->tp_result:attempt.vs?&attempt.vs->tv_result:nullptr;
-                if(state) {o<<"Локальное решение: T = "<<state->temperature_K<<" K, P = "<<state->pressure_Pa<<" Па\nСостав, моль на базис 1 кг:\n";
-                    for(const auto& amount:state->amounts)o<<amount.name<<(amount.condensed?" [конденсированная]":" [газ]")<<" = "<<amount.moles<<'\n';
-                    if(attempt.ps)o<<"Невязка энтропии, Дж/(кг K) = "<<attempt.ps->entropy_residual_J_per_K<<'\n';
-                    else if(attempt.vs)o<<"Невязка энтропии, Дж/(кг K) = "<<attempt.vs->entropy_residual_J_per_K<<'\n';
-                    if(attempt.ps)for(const auto& warning:attempt.ps->warnings)o<<"ПРЕДУПРЕЖДЕНИЕ: "<<warning<<'\n';
-                    if(attempt.vs)for(const auto& warning:attempt.vs->warnings)o<<"ПРЕДУПРЕЖДЕНИЕ: "<<warning<<'\n';
-                    if(attempt.uv)for(const auto& warning:attempt.uv->warnings)o<<"ПРЕДУПРЕЖДЕНИЕ: "<<warning<<'\n';
-                }
-            }
-        }
-    }
+        write_segment_heading(o,*r.segment_analysis,r.segment_analysis_automatic_range);
+        write_segment_details(o,*r.segment_analysis);
+    } else o<<r.segment_analysis_text;
     o<<"\nСтатус: "<<r.status<<'\n';return o.str();
 }
 std::string command_report(const CommandOutput& out) {

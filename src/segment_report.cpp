@@ -63,11 +63,14 @@ void uv(Writer& w,const UVResult& u){w.add("{\"state\":");result(w,u.tv_result);
 void ps(Writer& w,const PSResult& p){w.add("{\"state\":");result(w,p.tp_result);w.add(",\"target_entropy_J_per_K\":");w.number(p.target_entropy_J_per_K);w.add(",\"entropy_residual_J_per_K\":");w.number(p.entropy_residual_J_per_K);w.add(",\"entropy_scale_J_per_K\":");w.number(p.entropy_scale_J_per_K);w.add(",\"bracket_K\":[");w.number(p.temperature_bracket_K[0]);w.add(",");w.number(p.temperature_bracket_K[1]);w.add("],\"iterations\":");w.integer(p.iterations);w.add(",\"warnings\":");strings(w,p.warnings);w.add("}");}
 void vs(Writer& w,const VSResult& v){w.add("{\"state\":");result(w,v.tv_result);w.add(",\"target_entropy_J_per_K\":");w.number(v.target_entropy_J_per_K);w.add(",\"entropy_residual_J_per_K\":");w.number(v.entropy_residual_J_per_K);w.add(",\"entropy_scale_J_per_K\":");w.number(v.entropy_scale_J_per_K);w.add(",\"bracket_K\":[");w.number(v.temperature_bracket_K[0]);w.add(",");w.number(v.temperature_bracket_K[1]);w.add("],\"iterations\":");w.integer(v.iterations);w.add(",\"warnings\":");strings(w,v.warnings);w.add("}");}
 }
-std::string segment_report_json(const SegmentExecution& e,std::size_t max_bytes) {
- if(!e.unverified||!e.plan.unverified||e.points.size()!=e.plan.points.size())throw std::invalid_argument("Inconsistent segment execution");
- Writer w(max_bytes);std::size_t roots=0;
+static void write_header(Writer& w,const SegmentExecution& e) {
  w.add("{\"schema\":\"ethermo.segment-report.v1\",\"unverified\":true,\"warning\":\"Only catalog species were considered. The catalog can be incomplete; unavailable species lists contain only known catalog species. Unexamined boundaries, other roots and overall physical completeness remain unverified. Adjacent interval and boundary results may represent the same state.\",\"stop_reason\":");w.string(e.stop_reason);
  w.add(",\"probes\":");w.integer(e.probes);w.add(",\"roots\":");w.integer(e.roots);w.add(",\"requested_temperature_K\":[");w.number(e.plan.minimum_K);w.add(",");w.number(e.plan.maximum_K);w.add("],\"points\":[");
+}
+
+static void write_points(Writer& w,const SegmentExecution& e) {
+ if(!e.unverified||!e.plan.unverified||e.points.size()!=e.plan.points.size())throw std::invalid_argument("Inconsistent segment execution");
+ std::size_t roots=0;
  for(std::size_t i=0;i<e.points.size();++i){if(i)w.add(",");const auto& p=e.plan.points[i];const auto& execution=e.points[i];if(p.segments.size()!=execution.segments.size() || p.boundaries.size()!=execution.boundaries.size())throw std::invalid_argument("Segment or boundary attempt count mismatch");if(p.input.mode!=SegmentMode::hp&&p.input.mode!=SegmentMode::uv&&p.input.mode!=SegmentMode::ps&&p.input.mode!=SegmentMode::vs)throw std::invalid_argument("Invalid segment mode");
   const bool entropy=p.input.mode==SegmentMode::ps||p.input.mode==SegmentMode::vs;
   w.add("{\"index\":");w.integer(p.input.index);w.add(",\"mode\":");w.string(p.input.mode==SegmentMode::hp?"hp":p.input.mode==SegmentMode::uv?"uv":p.input.mode==SegmentMode::ps?"ps":"vs");w.add(",\"coordinates\":[");
@@ -87,6 +90,35 @@ std::string segment_report_json(const SegmentExecution& e,std::size_t max_bytes)
    w.add(",\"status\":");w.string(root?"root":a.status==SegmentAttemptStatus::failed?"failed":"unverified");w.add(",\"reason\":");w.string(a.reason);w.add(",\"result\":");if(a.hp)hp(w,*a.hp);else if(a.uv)uv(w,*a.uv);else if(a.ps)ps(w,*a.ps);else if(a.vs)vs(w,*a.vs);else w.add("null");w.add("}");
   }w.add("]}");
  }
- if(roots!=e.roots)throw std::invalid_argument("Segment root count mismatch");w.add("]}");return w.finish();
+ if(roots!=e.roots)throw std::invalid_argument("Segment root count mismatch");
+}
+
+std::string segment_report_json(const SegmentExecution& e,std::size_t max_bytes) {
+ Writer w(max_bytes);
+ write_header(w,e);
+ write_points(w,e);
+ w.add("]}");
+ return w.finish();
+}
+
+void SegmentReportSeries::append(const SegmentExecution& part) {
+ if(part.plan.minimum_K!=totals_.plan.minimum_K || part.plan.maximum_K!=totals_.plan.maximum_K)
+     throw std::invalid_argument("Inconsistent segment series envelope");
+ if(part.points.empty())throw std::invalid_argument("Missing segment series points");
+ Writer w(limit_-points_.size());
+ if(!points_.empty())w.add(",");
+ write_points(w,part);
+ points_+=w.finish();
+ totals_.probes+=part.probes;
+ totals_.roots+=part.roots;
+}
+
+std::string SegmentReportSeries::finish(const std::string& reason) {
+ totals_.stop_reason=reason;
+ Writer w(limit_+4096); // Reserve the header separately from the point budget.
+ write_header(w,totals_);
+ w.add(points_);
+ w.add("]}");
+ return w.finish();
 }
 }

@@ -129,6 +129,8 @@ Ethermo $version — Windows x64
    С теми же учебными коэффициентами при границах 1000 и 4000 К получатся примерно 1800 и 2999 К.
    В examples\air.inp задана смесь 77% N2 и 23% O2 по массе; examples\carbon-dioxide.inp задаёт CO2.
    Пример examples\air-carbon-dioxide.inp объединяет азот, кислород и CO2.
+   В examples\nitrogen-step.inp заданы два давления и 129 температур. Оставьте список
+   продуктов пустым. Для каждого давления программа сама подберёт вещества при каждой температуре.
    Для расчёта с ионизацией откройте examples\air-ion.inp или examples\steam-ion.inp.
    В examples\carbon-argon-ion.inp можно проследить появление конденсированного углерода.
    В examples\co2-steam-ion.inp заданы две смеси CO2 с паром при разных объёмах.

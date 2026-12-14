@@ -812,6 +812,37 @@ static void verify_two_axis_step(const std::vector<Species>& data) {
     std::string many="<Noion<Step>P=1";for(int n=1;n<16;++n)many+=","+std::to_string(n+1);many+=",T=1000,1,1015,[N]=2;";
     const auto max=parse_dos(many);check(max.values.size()*max.values2.size()==256,"Step 256 points");
     many.insert(many.find(",T="),",17");rejected(many,"Step above 256 points");
+    const auto long_step=parse_dos("<Noion<Step>P=.1,T=300,1,2299,[Ne]=1;");
+    check(long_step.values.size()==2000 && long_step.values.back()==2299,"Step at 2000 points");
+    const auto reverse=parse_dos("<Noion<InTE<Step>T=1200,1300,P=10,-.01,.0099,[Ne]=1;");
+    check(reverse.values2.size()==1000 && dos_composition_point_limit(reverse)==2000,
+          "descending technical Step on the pressure axis");
+    const auto exact=parse_dos("<Noion<InTE<Step>T=1200,1300,P=10,-.01,.01,[Ne]=1;");
+    check(exact.values2.size()==1000 && exact.values2.back()==.01*.0980665 &&
+          dos_composition_point_limit(exact)==2000,"exact decimal pressure endpoint before unit conversion");
+    const auto zero=parse_dos("<Noion<Step>V=1,U=-.3,U=1e-1,U=0,[Ne]=1;");
+    check(zero.values.size()==4 && zero.values.back()==0,"exact decimal zero in repeated Step assignments");
+    const auto short_step=parse_dos("<Noion<Step>T=1200,P=10,-.01,.01000000000001,[Ne]=1;");
+    check(short_step.values.size()==999 && short_step.values.back()>.0199,"off-grid endpoint rounded into Step");
+    rejected("<Noion<Step>P=.1,I=20,-.01,0,[Ne]=1;","exact decimal endpoint exceeds 2000");
+    const auto fine=parse_dos("<Noion<Step>P=.1,T=1000.00000000000004,17e-14,1000.00000000033987,[Ne]=1;");
+    check(fine.values.size()==2000 && fine.values.back()==1000.00000000033987,
+          "decimal Step index shifted by rounded start and end");
+    check(parse_dos("<Noion<Step>P=.1,T=2000.0000000000001,3e-13,2000.0000000000004,[Ne]=1;").values.size()==2,
+          "decimal Step duplicated the final temperature");
+    const std::string grid_tail=",(N0%He),(80%Ar),N0=10,11,12,13,14,15,16,17,18,19;";
+    const auto grid=parse_dos("<Noion<Step>P=.1,.2,T=1000,1,1099"+grid_tail);
+    check(grid.composition_points.size()==10 && grid.values.size()==2 && grid.values2.size()==100,
+          "Step product of both axes and N at 2000 points");
+    rejected("<Noion<Step>P=.1,.2,T=1000,1,1100"+grid_tail,"Step and N above 2000 points");
+    rejected("<Noion<Step>P=.1,.2,T=1000,1,2000,[Ne]=1;","Step grid above 2000 points");
+    rejected("<Noion<Step>P=.1,I=1,1,257,(100%N2[0]);","replaced Step energy list above 256");
+    rejected("<Noion<Step>P=.1,T=300,1,556,FUEL=(H2),OX=(O2),ALPHA=1;","extended Step with ALPHA");
+    auto tampered=long_step;
+    tampered.values[100]=400.5;
+    bool refused=false;
+    try { (void)execute_dos(tampered,{},data); } catch(const std::runtime_error&) {refused=true;}
+    check(refused,"modified long Step passed as original progression");
     rejected("<Noion<Step>P=.1,.2,T=1e308,1e308,1.7e308,[N]=2;","Step overflow");
     rejected("<Noion<Step>P=.1,.2,T=1,1e-20,2,[N]=2;","Step non-advancing");
     rejected("<Noion<Step>P=.1,.2,T=1000,-100,1200,[N]=2;","Step wrong direction");
@@ -2816,7 +2847,7 @@ int main() {
         for (const auto& bad : std::vector<std::string>{
             "<Noion>P=.1,T=3000,[H]=2,[O]=1", "<Noion>P=.1,I=1000,[He]=1 garbage;",
             "<Noion<Step>P=.1,T=1000,0,1200,[H]=2,[O]=1;",
-            "<Noion<Step>P=.1,T=1000,1,1256,[H]=2,[O]=1;",
+            "<Noion<Step>P=.1,T=1000,1,3000,[H]=2,[O]=1;",
             "<Noion>P=.1,T=3000,(1e-300%H2),(1e300%O2);",
             "<Noion>P=.1,T=3000,[H]=1e-300,[O]=1e300;",
             "<Ion>P=.1,T=1000,[He]=1,(100%H2O),DEL=Ar;",

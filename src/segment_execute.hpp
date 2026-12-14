@@ -17,6 +17,7 @@ struct SegmentExecutionLimits {
     unsigned max_iterations_per_bracket{200};
 };
 enum class SegmentAttemptStatus { unverified, root, failed };
+inline constexpr char segment_search_finished[] = "Other possible roots and physical completeness remain unverified";
 inline constexpr char segment_not_examined[] = "Not examined; see execution stop reason";
 struct SegmentAttempt {
     SegmentAttemptStatus status{SegmentAttemptStatus::unverified};

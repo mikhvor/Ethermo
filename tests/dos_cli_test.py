@@ -2128,6 +2128,13 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     uv_series=parsed(job("<Ion>V=.0583,U=0,1000,[Zr]=1,[O]=2,DEL=O3,FIX=O2-.1;"),3)
     assert uv_series["status"]=="partial" and uv_series["segment_analysis_range_origin"]=="catalog"
     assert [p["index"] for p in uv_series["segment_analysis"]["points"]]==[0,1]
+    for stop,count in [("7.875",64),("8",65),("32",257)]:
+        long_uv=parsed(job(f"<Noion<Step>V=1,U=0,.125,{stop},[Ar]=1;"),3)
+        assert long_uv["segment_analysis_range_origin"]=="catalog"
+        analysis=long_uv["segment_analysis"]
+        assert [p["index"] for p in analysis["points"]]==list(range(count))
+        assert analysis["roots"]==count
+        assert all(any(s["status"]=="root" for s in p["segments"]) for p in analysis["points"])
     assert uv_series["excluded_species"][0]["resolved"]=="O3"
     assert uv_series["fixed_species"][0]["resolved"]=="O2" and uv_series["fixed_species"][0]["amount_mol_per_kg"]==.1
     carbon_uv=job("<Noion<NoSol>V=1,U=0,(20%O2),(80%C);")
@@ -2760,9 +2767,10 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     charged_b=parsed(job(charged_literal,*ion_candidates),0)
     assert len(charged_n["points"])==4 and [p["result"] for p in charged_n["points"]]==[p["result"] for p in charged_b["points"]]
     assert all(abs(p["result"]["charge_residual_mol"])<1e-9 and p["composition"]["variables"]=={"N1":100} for p in charged_n["points"])
-    max_series=parsed(job("<Noion<Step>P=.1,T=300,1,555,(N1%N2),N1=100;","--candidates","N2"),0)
-    assert len(max_series["points"])==256 and max_series["points"][-1]["value"]==555
-    too_many=job("<Noion<Step>P=.1,T=300,1,556,(N1%N2),N1=100;","--candidates","N2")
+    max_series=parsed(job("<Noion<Step>P=.1,T=300,1,2299,(N1%N2),N1=100;","--candidates","N2"),0)
+    assert len(max_series["points"])==2000
+    assert all(p["status"]=="ok" and p["value"]==300+i for i,p in enumerate(max_series["points"]))
+    too_many=job("<Noion<Step>P=.1,T=300,1,2300,(N1%N2),N1=100;","--candidates","N2")
     assert too_many.returncode==2 and not too_many.stdout
 
     # Charged FIX resolves exactly, including carriers outside manual candidates.

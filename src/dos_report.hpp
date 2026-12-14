@@ -112,6 +112,8 @@ struct DosResult {
     std::map<std::string,std::vector<std::string>> condensed_phases;
     std::vector<DosPoint> points;
     std::shared_ptr<const SegmentExecution> segment_analysis;
+    // Long searches retain rendered results instead of all intermediate plans.
+    std::string segment_analysis_text;
     std::string segment_analysis_json;
     bool segment_analysis_automatic_range{};
     struct NoSolInfo {

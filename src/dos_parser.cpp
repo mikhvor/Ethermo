@@ -132,7 +132,7 @@ public:
         }
         if(result.empty()) fail("expected identifier"); return upper(result);
     }
-    double number() {
+    double number(std::string* literal=nullptr) {
         ws(); std::string token;
         bool wrapped = false;
         bool exponent = false;
@@ -164,6 +164,7 @@ public:
         auto result=std::from_chars(b,e,v,std::chars_format::general);
         if(result.ec!=std::errc{}||result.ptr!=e||!std::isfinite(v)) fail("number out of range");
         if(v==0) { bool nonzero=false; for(char c:token) {if(c=='e'||c=='E')break;if(c>='1'&&c<='9')nonzero=true;} if(nonzero)fail("number underflow"); }
+        if(literal)*literal=std::move(token);
         return v;
     }
     std::string formula() {
@@ -582,7 +583,96 @@ bool supports_astra_thermo_state(const DosJob& job) {
            (!job.energy_series_override || job.hp || job.uv);
 }
 
-bool supports_dos_composition_grid(const DosJob& job) {
+static constexpr std::size_t extended_point_limit=20*10*10;
+
+struct DosStep {
+    std::string axis;
+    double start{}, increment{}, end{};
+    bool technical_units{};
+    std::size_t exact_end{}; // Nonzero when start + n * increment equals end in decimal.
+};
+
+// Cancellation can move the final value many ULPs away from a small
+// endpoint (10 - 999 * .01). Check the candidate index against the input
+// digits rather than increasing the tolerance for unrelated endpoints.
+static std::size_t exact_step_end(const DosStep& step, std::array<std::string,3>& tokens) {
+    if(step.increment==0)return 0;
+    const double distance=step.end-step.start;
+    const double n=std::round(std::isfinite(distance) ? distance/step.increment :
+                              step.end/step.increment-step.start/step.increment);
+    if(!(n>=0 && n<=extended_point_limit+1))return 0;
+    std::array<int,3> factor{1,1,-1},power{};
+    int lo=0,hi=0;
+    for(std::size_t k=0;k<tokens.size();++k) {
+        auto& digits=tokens[k]; // Already checked by Parser::number, at most 1 MiB.
+        if(digits.front()=='-')factor[k]=-factor[k];
+        if(digits.front()=='-' || digits.front()=='+')digits.erase(0,1);
+        const auto e=digits.find_first_of("eE");
+        if(e!=std::string::npos) {
+            // A zero mantissa may carry an arbitrarily large exponent.
+            if(digits.find_first_of("123456789")>=e) {digits="0";continue;}
+            const char* first=digits.data()+e+1;
+            if(*first=='+')++first;
+            if(std::from_chars(first,digits.data()+digits.size(),power[k]).ec!=std::errc{})return 0;
+            digits.resize(e);
+        }
+        const auto dot=digits.find('.');
+        if(dot!=std::string::npos) {
+            power[k]-=static_cast<int>(digits.size()-dot-1);
+            digits.erase(dot,1);
+        }
+        lo=(std::min)(lo,power[k]);
+        hi=(std::max)(hi,power[k]+static_cast<int>(digits.size()));
+    }
+    // At a step close to one ULP, rounding the two inputs separately can
+    // shift the apparent index by one. Only the exact decimal equality wins.
+    for(int delta:{0,-1,1}) {
+        const int index=static_cast<int>(n)+delta;
+        if(index<1 || index>static_cast<int>(extended_point_limit))continue;
+        int carry=0;
+        for(int p=lo;p<hi;++p) {
+            for(std::size_t k=0;k<tokens.size();++k) {
+                const auto offset=static_cast<std::size_t>(p-power[k]);
+                if(offset<tokens[k].size())
+                    carry+=factor[k]*(k==1?index:1)*(tokens[k][tokens[k].size()-1-offset]-'0');
+            }
+            if(carry%10!=0)break;
+            carry/=10;
+        }
+        if(carry==0)return static_cast<std::size_t>(index);
+    }
+    return 0;
+}
+
+static double state_unit_factor(const std::string& axis, bool technical) {
+    if(!technical)return 1;
+    if(axis=="P")return 0.0980665;
+    return axis=="I" || axis=="U" || axis=="S" ? 4.184 : 1;
+}
+
+static std::vector<double> expand_step(const DosStep& step, std::size_t limit) {
+    const double a=step.start,d=step.increment,b=step.end;
+    if(!std::isfinite(a) || !std::isfinite(d) || !std::isfinite(b) ||
+       d==0 || (a<b && d<0) || (a>b && d>0))throw std::invalid_argument("invalid Step range");
+    if(step.exact_end>=limit)throw std::invalid_argument("too many points");
+    const double direction=std::copysign(std::numeric_limits<double>::infinity(),d);
+    const double bound=std::nextafter(std::nextafter(b,direction),direction);
+    std::vector<double> values;
+    for(std::size_t i=0;;++i) {
+        double v=(i && i==step.exact_end)?b:std::fma(static_cast<double>(i),d,a);
+        if(!std::isfinite(v))throw std::invalid_argument("Step overflow");
+        if(d>0 ? v>bound : v<bound)break;
+        if(d>0 ? v>b : v<b)v=b; // Include a boundary rounded by at most two ULPs.
+        if(!values.empty() && (d>0 ? v<=values.back() : v>=values.back()))
+            throw std::invalid_argument("Step does not advance at this magnitude");
+        if(i>=limit)throw std::invalid_argument("too many points");
+        values.push_back(v);
+        if(v==b)break;
+    }
+    return values;
+}
+
+static bool independent_dos_axes(const DosJob& job, bool single) {
     // Applying a DEL or FIX to each composition does not couple the two
     // axes. The same layout is checked before and after catalog loading.
     const bool constrained=supports_constrained_bas(job);
@@ -590,11 +680,13 @@ bool supports_dos_composition_grid(const DosJob& job) {
         job.hp+job.uv+job.tv+job.ps+job.vs>1) return false;
     const char* coordinate = job.tv || job.uv || job.vs ? "V" : "P";
     const char* thermal = job.hp ? "I" : job.uv ? "U" : (job.ps || job.vs) ? "S" : "T";
-    if (!((job.axis==coordinate && job.axis2==thermal) || (job.axis==thermal && job.axis2==coordinate))) return false;
+    if(single) {
+        if((job.axis!=coordinate && job.axis!=thermal) || !job.axis2.empty() || !job.values2.empty())return false;
+    } else if (!((job.axis==coordinate && job.axis2==thermal) || (job.axis==thermal && job.axis2==coordinate))) return false;
     if ((job.astra_user_species || job.astra_user_database || job.astra_overlay_database) &&
         !(constrained && job.astra_user_database && job.local_astra_catalog_source=="ASTRA.BAS") &&
         !supports_astra_thermo_state(job)) return false;
-    if (job.hp || job.uv) {
+    if ((job.hp || job.uv) && (!single || job.axis==thermal)) {
         // A complete set of component energies replaces the mixture energy.
         // It cannot define an independent I or U axis as well.
         if (!job.components.empty() && std::all_of(job.components.begin(),job.components.end(),
@@ -606,18 +698,40 @@ bool supports_dos_composition_grid(const DosJob& job) {
             return std::isfinite(value) && value > 0 && (axis!="P" || std::isfinite(value*1e6));
         });
     };
-    return valid_axis(job.axis,job.values) && valid_axis(job.axis2,job.values2);
+    return valid_axis(job.axis,job.values) && (single || valid_axis(job.axis2,job.values2));
+}
+
+bool supports_dos_composition_grid(const DosJob& job) {
+    return independent_dos_axes(job,false);
+}
+
+static bool valid_step_series(const DosJob& job) {
+    const bool single=job.axis2.empty();
+    if(!job.step || (!single && job.values.size()>10) ||
+       job.step->axis!=(single?job.axis:job.axis2) || !independent_dos_axes(job,single))return false;
+    // The public API accepts mutable DosJob objects. Check the actual series
+    // against the progression before granting the larger Step allowance.
+    const auto& values=single?job.values:job.values2;
+    if(values.size()>extended_point_limit)return false;
+    try {
+        const auto raw=expand_step(*job.step,values.size());
+        const double factor=state_unit_factor(job.step->axis,job.step->technical_units);
+        return std::equal(raw.begin(),raw.end(),values.begin(),values.end(),
+                          [factor](double v,double converted){return v*factor==converted;});
+    } catch(const std::invalid_argument&) {
+        return false;
+    }
 }
 
 std::size_t dos_composition_point_limit(const DosJob& job) {
-    // ASTRA accepts up to 20 compositions and 10 values of each of two
-    // independent parameters. Keep the existing allowance for longer axes
-    // outside that layout. Results echo the formulas for every point.
-    if(job.values.size()>10 || job.values2.size()>10 || job.components.size()>20 ||
-       !supports_dos_composition_grid(job))return 256;
+    // Limit the full product, including all N compositions. Each point
+    // echoes its formulas, so retain the same input bounds for both layouts.
+    if(job.components.size()>20)return 256;
+    const bool grid=job.values.size()<=10 && job.values2.size()<=10 && supports_dos_composition_grid(job);
+    if(!grid && !valid_step_series(job))return 256;
     std::size_t formula_bytes=0;
     for(const auto& part:job.components)formula_bytes+=part.formula.size();
-    return formula_bytes<=12*76 ? 20*10*10 : 256;
+    return formula_bytes<=12*76 ? extended_point_limit : 256;
 }
 
 namespace {
@@ -673,6 +787,7 @@ DosJob Parser::parse(const AstraDirective* catalog) {
     }
     if(diagnostic_requested)j.warnings.push_back("Диагностические директивы ASTRA распознаны, но подробный вывод итераций и вспомогательных результатов ASTRA в Ethermo недоступен; основной отчёт сохранён.");
     std::set<std::string> keys; std::vector<std::pair<std::string,std::vector<double>>> state;
+    std::array<std::string,3> step_literals;
     ElementVector raw{}; std::vector<ElementVector> formulas; std::vector<double> alphas;
     std::optional<double> shock_pressure,shock_velocity; std::vector<std::optional<double>> nozzle_conditions;
     std::array<std::optional<std::vector<double>>,10> variables{};
@@ -943,7 +1058,8 @@ DosJob Parser::parse(const AstraDirective* catalog) {
             auto& vals=state.back().second;
             for(;;) {
                 if(vals.size()>=256)fail("too many points");
-                vals.push_back(number());
+                const bool capture=step && state.size()==2 && vals.size()<step_literals.size();
+                vals.push_back(number(capture?&step_literals[vals.size()]:nullptr));
                 if(peek()!=',')break;
                 const auto comma=pos++;
                 const char c=peek();
@@ -1050,26 +1166,16 @@ DosJob Parser::parse(const AstraDirective* catalog) {
     // the first list. Expand it before checking the total number of points.
     auto& second_values=state[1].second;
     if(step) {
-        auto& vals=second_values;
-        if(vals.size()!=3)fail("Step needs start, step, end");
-        const double a=vals[0],d=vals[1],b=vals[2];
-        if(d==0 || (a<b && d<0) || (a>b && d>0))fail("invalid Step range");
-        const double direction=d>0?std::numeric_limits<double>::infinity():-std::numeric_limits<double>::infinity();
-        const double limit=std::nextafter(std::nextafter(b,direction),direction);
-        vals.clear();
-        for(unsigned i=0;;++i) {
-            double v=std::fma(static_cast<double>(i),d,a);
-            if(!std::isfinite(v))fail("Step overflow");
-            if(d>0 ? v>limit : v<limit)break;
-            if(d>0 ? v>b : v<b)v=b; // Include a boundary rounded by at most two ULPs.
-            if(!vals.empty() && (d>0 ? v<=vals.back() : v>=vals.back()))fail("Step does not advance at this magnitude");
-            if(i>=256)fail("too many points");
-            vals.push_back(v);
-            if(v==b)break;
-        }
+        if(second_values.size()!=3)fail("Step needs start, step, end");
+        DosStep requested{state[1].first,second_values[0],second_values[1],second_values[2],technical_units};
+        requested.exact_end=exact_step_end(requested,step_literals);
+        try {
+            second_values=expand_step(requested,allow_continuation?extended_point_limit:256);
+        } catch(const std::invalid_argument& error) {fail(error.what());}
+        if(allow_continuation && second_values.size()>1)j.step=std::make_shared<const DosStep>(requested);
     }
     const auto to_si=[&](const std::string& key,double value) {
-        const double factor=technical_units?(key=="P"?0.0980665:(key=="I"||key=="U"||key=="S")?4.184:1.0):1.0;
+        const double factor=state_unit_factor(key,technical_units);
         const double converted=value*factor;
         if(!std::isfinite(converted)||(value!=0 && converted==0))fail("state value cannot be converted to SI");
         return converted;
@@ -1083,6 +1189,8 @@ DosJob Parser::parse(const AstraDirective* catalog) {
         const std::string energy_axis=pi?"I":"U";
         auto& requested=state[state[0].first==energy_axis?0:1].second;
         if(requested.size()>1) {
+            if(requested.size()>256)fail("too many points");
+            if(j.step && j.step->axis==energy_axis)j.step.reset();
             DosEnergySeriesOverride replaced{energy_axis,{},std::nullopt};
             for(double value:requested) {
                 const double converted=to_si(energy_axis,value);
@@ -1106,7 +1214,7 @@ DosJob Parser::parse(const AstraDirective* catalog) {
     }
     const bool first_series=state[0].second.size()>1;
     const bool two_axes=first_series && second_values.size()>1;
-    if(two_axes && state[0].second.size()>256/second_values.size())fail("too many points");
+    if(two_axes && state[0].second.size()>(j.step?extended_point_limit:256)/second_values.size())fail("too many points");
     const size_t thermodynamic_count=state[0].second.size()*second_values.size();
     if(fuel_input && thermodynamic_count>1 && (two_axes || !(pt||pi) || (pi && state[first_series?0:1].first!="P")))
         fail("ALPHA supports one P/T axis or a P axis with P,I");
@@ -1142,7 +1250,9 @@ DosJob Parser::parse(const AstraDirective* catalog) {
     validate_series(j.axis,j.values);validate_series(j.axis2,j.values2);
     if(composition_count>1 && two_axes && !supports_dos_composition_grid(j))
         fail("two-axis composition grids require an ordinary state with independent axes");
-    if(composition_series && composition_count>dos_composition_point_limit(j)/thermodynamic_count)
+    const auto point_limit=dos_composition_point_limit(j);
+    if(thermodynamic_count>point_limit)fail("too many points");
+    if(composition_series && composition_count>point_limit/thermodynamic_count)
         fail("too many composition and thermodynamic points");
     if(fuel_input) {
         if(thermodynamic_count>1) {j.fuel_thermal_axis=j.axis;j.fuel_thermal_values=j.values;}

@@ -442,7 +442,7 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
             }
         }
         check(budget);
-        output.stop_reason="Other possible roots and physical completeness remain unverified";
+        output.stop_reason=segment_search_finished;
     } catch(const CalculationCancelled& e) {output.stop_reason=e.what();}
       catch(const std::bad_alloc&) {output.stop_reason="out of memory";}
       catch(const std::length_error&) {output.stop_reason="size limit";}

@@ -58,3 +58,4 @@ examples/carbon-argon.inp
 examples/carbon-water.inp
 examples/air-carbon-dioxide.inp
 examples/xenon-ion.inp
+examples/nitrogen-step.inp
