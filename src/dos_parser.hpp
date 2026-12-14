@@ -105,6 +105,7 @@ struct DosJob {
 };
 bool supports_dos_job_tail(const DosJob&);
 bool ordinary_dos_conditions(const DosJob&);
+bool supports_constrained_bas(const DosJob&);
 bool ordinary_dos_temperature_state(const DosJob&);
 bool supports_astra_thermo_state(const DosJob&);
 bool dos_species_compatible(const ElementVector& species_atoms, const ElementVector& input_elements);

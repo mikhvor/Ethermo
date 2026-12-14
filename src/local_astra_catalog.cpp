@@ -157,13 +157,15 @@ std::vector<Species> read_text_overlay(const std::string& bytes, const DosJob& j
 
 std::vector<ElementVector> ionized_bas_inventories(const DosJob& job) {
     ElementVector inventory{};
-    if (!job.ionized || !ordinary_dos_temperature_state(job) || !bas_compositions(job, inventory)) return {};
+    if (!job.ionized || job.hp || job.uv || job.ps || job.vs ||
+        (!ordinary_dos_temperature_state(job) && !supports_constrained_bas(job)) ||
+        !bas_compositions(job, inventory)) return {};
     return bas_inventories(job);
 }
 
 std::vector<ElementVector> inverse_bas_inventories(const DosJob& job) {
     ElementVector inventory{};
-    if (!ordinary_dos_conditions(job) || job.tv ||
+    if ((!ordinary_dos_conditions(job) && !supports_constrained_bas(job)) || job.tv ||
         (int(job.hp)+int(job.uv)+int(job.ps)+int(job.vs))!=1 ||
         !bas_compositions(job,inventory)) return {};
     return bas_inventories(job);
@@ -174,8 +176,9 @@ void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
         job.astra_user_species || job.ionized_bas_species || job.inverse_bas_species) return;
 
     const bool inverse=job.hp || job.uv || job.ps || job.vs;
-    if (!inverse && !ordinary_dos_temperature_state(job)) return;
-    std::string source = (job.ionized || inverse) ? "ASTRA.BAS" : "data/astra-incomp.txt";
+    const bool constrained=supports_constrained_bas(job);
+    if (!inverse && !ordinary_dos_temperature_state(job) && !constrained) return;
+    std::string source = (job.ionized || inverse || constrained) ? "ASTRA.BAS" : "data/astra-incomp.txt";
     try {
         if (inverse) {
             const auto inventories=inverse_bas_inventories(job);
@@ -239,7 +242,7 @@ void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
         std::string bytes;
         std::vector<Species> rows;
         const auto text_path = dos_io_path(file);
-        if (catalog_exists(text_path)) {
+        if (!constrained && catalog_exists(text_path)) {
             bytes = read_catalog(text_path);
             rows = read_text_overlay(bytes, job);
         }
@@ -256,6 +259,8 @@ void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
             bytes = read_catalog(bas_path);
             rows=load_bas_rows(job,bytes,bas_inventories(job),false);
             if(rows.empty())return;
+            if(constrained && catalog_exists(text_path))
+                job.warnings.push_back("Для DEL и FIX используется ASTRA.BAS. Дополнение data/astra-incomp.txt не применяется.");
             (void)group_astra_records(rows,false,{},job.local_astra_index.get());
             if (inventory[*element_index("H")] > 0 && std::none_of(rows.begin(),rows.end(),[](const auto& s){return s.condensed;}))
                 job.warnings.push_back("Для водородсодержащих смесей выбираются совместимые нейтральные газы из поддерживаемого набора. Конденсированные вещества из ASTRA.BAS не читались.");

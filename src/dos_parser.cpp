@@ -496,16 +496,33 @@ bool dos_species_compatible(const ElementVector& species_atoms, const ElementVec
     return true;
 }
 
-bool ordinary_dos_conditions(const DosJob& job) {
-    const bool explicit_table=(job.astra_user_database || job.astra_overlay_database) &&
-                              !job.installed_astra_overlay && job.local_astra_catalog_source.empty();
+static bool ordinary_dos_mode(const DosJob& job) {
     return !job.shock && !job.no_sol && !job.frozen_nozzle && !job.freeze_temperature_K &&
            !job.shock_final_pressure_MPa && !job.shock_velocity_m_s &&
            job.nozzle_exit_pressures_MPa.empty() && job.nozzle_conditions_MPa.empty() &&
            !job.nozzle_ratio_kind && job.nozzle_ratio_conditions.empty() &&
            job.fuel_thermal_axis.empty() && job.fuel_thermal_values.empty() &&
-           job.exclusions.empty() && (job.fixed_species.empty() || explicit_table) && job.mixtures.empty() &&
+           job.mixtures.empty() &&
            !job.fuel && !job.oxidizer && job.fuel_points.empty();
+}
+
+bool ordinary_dos_conditions(const DosJob& job) {
+    const bool explicit_table=(job.astra_user_database || job.astra_overlay_database) &&
+                              !job.installed_astra_overlay && job.local_astra_catalog_source.empty();
+    return ordinary_dos_mode(job) && job.exclusions.empty() && (job.fixed_species.empty() || explicit_table);
+}
+
+// Only the installed binary catalog may resolve these constraints. Keep
+// the rules for private tables, text supplements and job tails separate.
+bool supports_constrained_bas(const DosJob& job) {
+    if(job.installed_astra_overlay || job.astra_overlay_database ||
+       (job.astra_user_database && job.local_astra_catalog_source!="ASTRA.BAS") ||
+       (job.fixed_species.empty() && job.exclusions.empty()) || !ordinary_dos_mode(job))return false;
+    const auto neutral=[](const auto& entry){return entry.charge==0 && !entry.electron;};
+    return std::all_of(job.fixed_species.begin(),job.fixed_species.end(),neutral) &&
+           std::all_of(job.exclusions.begin(),job.exclusions.end(),[&](const auto& entry){
+               return neutral(entry) || (job.ionized && !entry.electron && (entry.charge==1 || entry.charge==-1));
+           });
 }
 
 static bool ordinary_dos_state(const DosJob& job) {

@@ -496,6 +496,159 @@ def check_inverse_bas(invoke, bas, data, rows, check_source):
                         assert solved["temperature_K"] == 1500
 
 
+def check_bas_constraints(invoke, bas, data, rows, check_source):
+    # Both excluded species exist in BAS but have no usable fit at 1000 K.
+    clipped = bytearray(data)
+    for name in ("Xe2", "C(c)"):
+        struct.pack_into("<f", clipped, offset(rows[name][0][0], 0), 1300)
+    enthalpy = {}
+    for name, records in rows.items():
+        _, fit = records[0]
+        enthalpy[name] = (fit[3] * 1000 + fit[9]) * 4.184
+    xenon = "(50%Xe),(50%Ar)"
+    for constraint, mix, free in (
+        ("DEL=Xe2", xenon, {"Xe", "Ar"}),
+        ("DEL=K*C", "(10%C),(90%Ar)", CARBON_ARGON - {"C(c)"}),
+        ("FIX=Xe2-1", xenon, {"Xe", "Ar"}),
+        # 262.586 g of Xe gives exactly one mol of Xe2. Only Ar remains free.
+        ("FIX=Xe2-1", "(26.2586%Xe),(73.7414%Ar)", {"Ar"}),
+    ):
+        fixed = constraint.startswith("FIX")
+        catalog = data if fixed else clipped
+        bas.write_bytes(catalog)
+        expected = free | ({"Xe2"} if fixed else set())
+        for coord, volume in (("P=.1", None), ("V=1", 1)):
+            if not fixed:
+                invoke(f"<Noion>{coord},T=1000,{mix};", expected=2)
+            job = f"<Noion>{coord},T=1000,{mix},{constraint};"
+            doc = invoke(job)
+            check_source(doc, catalog)
+            point, = doc["points"]
+            assert point["status"] == "ok" and set(point["candidates"]) == free, point
+            state = point["result"]
+            amounts = {sp["name"]: sp["amount_mol"] for sp in state["species"]}
+            assert amounts.keys() == expected and len(state["species"]) == len(expected)
+            intervals = point.get("astra_intervals", doc["thermodynamic_data"].get("astra_intervals", []))
+            active = {r["species"] for r in intervals if r["active"]}
+            if fixed:
+                entry, = doc["fixed_species"]
+                assert entry["resolved"] == "Xe2" and entry["amount_mol_per_kg"] == amounts["Xe2"] == 1
+                assert "Xe2" in active
+            else:
+                entry, = doc["excluded_species"]
+                assert entry["resolved"] == ("Xe2" if mix == xenon else "C(c)")
+                assert entry["resolved"] not in active
+            for element, total in doc["input"]["element_moles"].items():
+                close(sum(n * ATOMS[name].get(element, 0) for name, n in amounts.items()), total)
+            props = state["properties"]
+            close(state["temperature_K"], 1000)
+            if volume is None:
+                close(state["pressure_Pa"], 100000)
+            else:
+                close(props["ideal_gas_volume_m3"], volume)
+            close(state["pressure_Pa"] * props["ideal_gas_volume_m3"], sum(amounts.values()) * R * 1000)
+            h = sum(n * enthalpy[name] for name, n in amounts.items())
+            close(props["enthalpy_J"], h)
+            if coord == "P=.1" and mix == xenon:
+                inverse = invoke(job.replace("T=1000", f"I={h/1000:.17g}"), "--t-min", "800", "--t-max", "1200")
+                check_source(inverse, catalog)
+                solved, = inverse["points"]
+                assert solved["status"] == "ok" and set(solved["candidates"]) == free, solved
+                same_state(solved["result"]["tp_result"], state)
+
+    # A missing fixed fit in the installed catalog affects only that point.
+    bas.write_bytes(clipped)
+    for axis in ("P=.1", "V=1"):
+        job = f"<Noion>{axis},T=1000,1500,{xenon},FIX=Xe2-1;"
+        grid = invoke(job)
+        check_source(grid, clipped)
+        bad, valid = grid["points"]
+        assert bad["status"] == "error" and "Xe2" in bad["error"] and "result" not in bad
+        assert valid["status"] == "ok" and set(valid["candidates"]) == {"Xe", "Ar"}, valid
+        fit, = (r for r in valid["astra_intervals"] if r["active"] and r["species"] == "Xe2")
+        assert (fit["minimum_K"], fit["maximum_K"]) == (1300, 1500)
+        assert {s["name"]: s["amount_mol"] for s in valid["result"]["species"]}["Xe2"] == 1
+        same_state(valid["result"], invoke(job.replace("1000,1500", "1500"))["points"][0]["result"])
+
+
+def check_ion_bas_constraints(invoke, bas, data, rows):
+    ionized, slots = add_ions(data, dict(rows))
+    bas.write_bytes(ionized)
+    # Removing the last neutral carrier is deliberate, not a missing BAS fit.
+    argon = invoke("<Ion>P=.1,T=3000,[Ar]=1,DEL=Ar;")
+    point, = argon["points"]
+    assert point["status"] == "ok" and "error" not in point, point
+    assert set(point["candidates"]) == {"Ar+", "e-"}
+    info = point["thermodynamic_data"]
+    assert info["kind"] == "mixed_pinned_nasa_astra_unverified"
+    assert {r["species"]: r["source"] for r in info["species"]} == {"Ar+": "ASTRA.BAS", "e-": "NASA9_pinned"}
+    n = {s["name"]: s["amount_mol"] for s in point["result"]["species"]}
+    assert n.keys() == {"Ar+", "e-"}
+    close(n["Ar+"], argon["input"]["element_moles"]["Ar"])
+    close(n["e-"], n["Ar+"])
+
+    # C+ runs out of coverage at the second point. Switching to NASA must
+    # not reintroduce the excluded C(c) under its graphite alias C(gr).
+    limited = bytearray(ionized)
+    struct.pack_into("<f", limited, offset(slots["C+"], 1), 2600)
+    bas.write_bytes(limited)
+    grid = invoke("<Ion>P=.1,T=2500,3000,(10%C),(90%Ar),DEL=K*C;")
+    assert grid["excluded_species"][0]["resolved"] == "C(c)"
+    first, second = grid["points"]
+    assert first["status"] == "ok" and "C+" in first["candidates"]
+    assert second["status"] == "error" and "DEL/FIX" in second["error"] and "result" not in second, second
+    assert any("C+" in w and "NASA" in w for w in second["warnings"])
+    for point in (first, second):
+        assert not {"C(c)", "C(gr)"}.intersection(point["candidates"])
+    bas.write_bytes(ionized)
+    mix = "(50%Xe),(50%Ar)"
+    for constraint, excluded, fixed in (
+        ("DEL=Xe2", {"Xe2"}, {}),
+        ("DEL=+1*Xe", {"Xe+"}, {}),
+        ("FIX=Xe2-.5", set(), {"Xe2": .5}),
+        ("FIX=Xe2-.5,DEL=+1*Xe", {"Xe+"}, {"Xe2": .5}),
+    ):
+        for axis in ("P=.1", "V=1"):
+            source = f"{axis},T=1000,{mix},{constraint};"
+            direct = invoke(source)
+            point, = direct["points"]
+            assert point["status"] == "ok" and point == invoke("<Ion>" + source)["points"][0]
+            free = {"Xe", "Xe2", "Ar", "Xe+", "Ar+", "e-"} - excluded - fixed.keys()
+            assert set(point["candidates"]) == free
+            sources = {r["species"]: r["source"] for r in point["thermodynamic_data"]["species"]}
+            assert sources == {s: "NASA9_pinned" if s == "e-" else "ASTRA.BAS" for s in free | fixed.keys()}
+            n = {s["name"]: s["amount_mol"] for s in point["result"]["species"]}
+            assert n.keys() == sources.keys() and all(n[s] == v for s, v in fixed.items())
+            close(n["Ar"] + n["Ar+"], 500 / 39.948)
+            close(n["Xe"] + n.get("Xe+", 0) + 2*n.get("Xe2", 0), 500 / 131.293)
+            close(n["e-"], n["Ar+"] + n.get("Xe+", 0))
+            if axis == "P=.1":
+                h = point["result"]["properties"]["enthalpy_J"]/1000
+                inverse = invoke(source.replace("T=1000", f"I={h:.17g}"), "--t-min", "800", "--t-max", "1200")
+                solved, = inverse["points"]
+                assert solved["status"] == "ok" and set(solved["candidates"]) == free
+                assert {r["species"] for r in solved["thermodynamic_data"]["species"]} == sources.keys()
+                same_state(solved["result"]["tp_result"], point["result"])
+    # Excluding an ion with a missing interval must not trigger NASA fallback.
+    struct.pack_into("<f", ionized, offset(slots["Xe+"], 0), 1300)
+    bas.write_bytes(ionized)
+    no_ion = invoke(f"<Ion>P=.1,T=1000,{mix},DEL=+1*Xe;")
+    assert no_ion["thermodynamic_data"]["local_astra_catalog_source"] == "ASTRA.BAS"
+    assert set(no_ion["points"][0]["candidates"]) == {"Xe", "Xe2", "Ar", "Ar+", "e-"}
+    # A bad first composition cannot poison the following inventories.
+    bas.write_bytes(add_ions(data, dict(rows))[0])
+    for mode in ("<Noion>", "<Ion>"):
+        series = invoke(mode + "P=.1,T=1000,(N0%Xe),(N1%Ar),N0=20,26.2586,50,N1=80,73.7414,50,FIX=Xe2-1;")
+        bad, depleted, valid = series["points"]
+        assert bad["status"] == "error" and "FIX" in bad["error"]
+        assert depleted["status"] == valid["status"] == "ok"
+        assert "Xe" not in depleted["candidates"] and "Xe+" not in depleted["candidates"]
+        assert "Xe" in valid["candidates"]
+        for pt in (depleted, valid):
+            assert "Xe2" not in pt["candidates"]
+            assert {s["name"]: s["amount_mol"] for s in pt["result"]["species"]}["Xe2"] == 1
+
+
 def check_install(long_path=False):
     temp_root = Path(tempfile.gettempdir()).resolve()
     root = str(temp_root)
@@ -569,7 +722,7 @@ def check_install(long_path=False):
         hno_manual = invoke(hno_source, "--candidates", "H2O,N2", expected=0)
         data, rows = fixture()
 
-        def check_source(result):
+        def check_source(result, catalog=data):
             info = result["thermodynamic_data"]
             assert result["status"] == "partial" and info["kind"] == "local_astra_bas_unverified", (
                 result["status"], info["kind"], result["input"]["source_text"],
@@ -577,9 +730,12 @@ def check_install(long_path=False):
             assert info["local_astra_catalog_source"] == "ASTRA.BAS"
             assert info["standard_pressure_Pa"] == 100000 and info["source_standard_pressure_Pa"] == 101325
             if sys.platform == "win32":
-                assert info["local_astra_catalog_sha256"] == hashlib.sha256(data).hexdigest()
+                assert info["local_astra_catalog_sha256"] == hashlib.sha256(catalog).hexdigest()
 
         check_inverse_bas(invoke, bas, data, rows, check_source)
+        if not long_path:
+            check_bas_constraints(invoke, bas, data, rows, check_source)
+            check_ion_bas_constraints(invoke, bas, data, rows)
         bas.write_bytes(data)
 
         def check_point(result, point, expected, temperature, volume=None):
