@@ -47,6 +47,25 @@ void pure_element() {
     reject([&]{solve_ps_with_evaluator(coexist,{gas,solid,second},[&](double t){
         auto v=probe(t);v.amounts.back().moles=1;v.amounts.push_back({second.name,true,1});return v;
     },200);});
+
+    // Two independent pure phases are valid. Splitting the silver between
+    // identical phases preserves every balance but makes the amounts ambiguous.
+    auto ar=gas;ar.name="Ar";ar.atoms={};ar.atoms[*element_index("Ar")]=1;
+    auto ar_solid=solid;ar_solid.name="Ar(c)";ar_solid.atoms=ar.atoms;
+    const std::vector<Species> pair{gas,solid,ar,ar_solid};
+    auto mixed=p;mixed.element_moles[*element_index("Ar")]=1;
+    mixed.candidates={"Ag","Ag(c)","Ar","Ar(c)"};
+    mixed.entropy_J_per_K=7.5*gas_constant*std::log(900.);
+    const auto both=[&](double t){return solve(Request{t,mixed.pressure_Pa,mixed.element_moles,mixed.candidates,false},pair);};
+    const auto recovered=solve_ps_with_evaluator(mixed,pair,both,200);
+    require(std::abs(recovered.tp_result.temperature_K-900)<.001 &&
+            recovered.tp_result.properties.ideal_gas_volume_m3==0,"P,S independent condensates rejected");
+    auto duplicate=mixed;duplicate.candidates.push_back(second.name);
+    reject([&]{solve_ps_with_evaluator(duplicate,{gas,solid,ar,ar_solid,second},[&](double t){
+        auto v=both(t);
+        for(auto& a:v.amounts)if(a.name==solid.name)a.moles=1;
+        v.amounts.push_back({second.name,true,1});return v;
+    },200);});
 }
 void ionized_graphite() {
     const auto& data=nasa_species();

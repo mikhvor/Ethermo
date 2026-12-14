@@ -209,7 +209,8 @@ HPResult solve_hp_with_evaluator(const HPRequest& r,const std::vector<Species>& 
             }
         }
         if(r.ionized && gas==0) {
-            if(!r.fixed_species.empty() || !detail::pure_element_condensate(v,r.element_moles))
+            if(!r.fixed_species.empty() || !detail::fully_condensed(v,r.element_moles,
+                [&](const std::string& n)->const Species& {return find_species_with_budget(data,n,r.budget);}))
                 throw std::runtime_error("Invalid ionized TP state without gas");
         } else if(r.ionized) {
             const double volume=gas*gas_constant*t/r.pressure_Pa;

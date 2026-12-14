@@ -1,18 +1,19 @@
 #pragma once
 
-#include "thermo.hpp"
+#include "condensed_tp.hpp"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
 namespace ethermo::detail {
 
-// At fixed pressure the TP solver can certify that a pure element is
-// entirely condensed. The reported volume refers only to the absent gas.
-inline bool pure_element_condensate(const Result& state,const ElementVector& inventory) {
-    if(state.ideal_solution_model || state.properties.ideal_gas_volume_m3!=0 || state.charge_residual_mol!=0 ||
-       std::count_if(inventory.begin(),inventory.end(),[](double n){return n>0;})!=1)return false;
-    bool solid=false,electron=false,cation=false;
+// At fixed pressure the TP solver can certify a fully condensed state.
+// The reported volume refers only to the absent gas.
+template<class Lookup>
+bool fully_condensed(const Result& state,const ElementVector& inventory,Lookup lookup) {
+    if(state.ideal_solution_model || state.properties.ideal_gas_volume_m3!=0 || state.charge_residual_mol!=0)return false;
+    std::vector<const Species*> phases;
+    bool electron=false,cation=false;
     for(const auto& a:state.amounts) {
         if(a.moles==0) {
             if(a.charge) {
@@ -22,12 +23,13 @@ inline bool pure_element_condensate(const Result& state,const ElementVector& inv
             }
             continue;
         }
-        if(!a.condensed || a.charge || a.solution_group || !std::isfinite(a.moles) || a.moles<0 || solid)return false;
-        solid=true;
+        if(!a.condensed || a.charge || a.solution_group || !std::isfinite(a.moles) || a.moles<0)return false;
+        phases.push_back(&lookup(a.name));
     }
     // At zero gas amount there are no positive charge totals to compare.
     // Still require both carriers in the ionized model and the exact inventory.
-    return solid && (!state.ionized || (electron && cation && state.input_element_moles==inventory));
+    return independent_condensates(phases,inventory) &&
+           (!state.ionized || (electron && cation && state.input_element_moles==inventory));
 }
 
 // Independently reconstruct the extensive entropy of an equilibrium probe.
@@ -41,7 +43,7 @@ struct EntropyBalance {
 template<class Lookup>
 EntropyBalance entropy_balance(const Result& state,double gas_moles,Lookup lookup) {
     if(state.ideal_solution_model || !std::isfinite(gas_moles) || gas_moles<0 ||
-       (gas_moles==0 && !pure_element_condensate(state,state.input_element_moles)) ||
+       (gas_moles==0 && !fully_condensed(state,state.input_element_moles,lookup)) ||
        !std::isfinite(state.pressure_Pa) || state.pressure_Pa<=0)
         throw std::runtime_error("Invalid gas or condensed phase in entropy balance");
     EntropyBalance sum;

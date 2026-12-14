@@ -8,6 +8,7 @@ $files = @(
   'tools/build.cmd', 'tools/test.cmd', 'tools/package.ps1', 'tools/export-source.ps1',
   'tools/portable-files.txt',
   'src/calculation_budget.hpp', 'src/cli.cpp', 'src/command.cpp', 'src/command.hpp', 'src/dos_parser.cpp',
+  'src/condensed_tp.hpp', 'src/condensed_tp.cpp',
   'src/dos_parser.hpp', 'src/dos_report.cpp', 'src/dos_report.hpp', 'src/elements.hpp', 'src/equilibrium.cpp',
   'src/entropy_balance.hpp', 'src/fixed_charge_check.hpp', 'src/grid_view.hpp', 'src/gui.cpp', 'src/hp.cpp', 'src/material.cpp', 'src/material.hpp',
   'src/nasa_data.inc', 'src/atomic_masses.inc', 'src/phase_grid.cpp', 'src/phase_grid.hpp', 'src/ps.cpp', 'src/ps.hpp', 'src/relaxation.cpp',

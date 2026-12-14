@@ -90,6 +90,33 @@ static void condensed_trace_tests() {
   for (int i=1;i<=5;++i)
     near(amount(result,req.candidates[i].c_str())/(3*std::exp(i==5?-72.:-60.)),1,1e-10,"trace carbon vapor");
 }
+static void paired_condensed_trace_tests() {
+  const auto c=*element_index("C"),si=*element_index("Si"),ar=*element_index("Ar");
+  ElementVector carbon{},silicon{},argon{},carbide{};
+  carbon[c]=silicon[si]=argon[ar]=carbide[c]=carbide[si]=1;
+  const std::vector<Species> data{
+    {"C",carbon,false,{},true,30,"synthetic"}, {"Si",silicon,false,{},true,20,"synthetic"},
+    {"Ar",argon,false,{},true,0,"synthetic"}, {"SiC",carbide,false,{},true,30,"synthetic"},
+    {"Si+",silicon,false,{},true,38,"synthetic",1}, {"e-",{},false,{},true,38,"synthetic",-1},
+    {"C(c)",carbon,true,{},true,0,"synthetic"}, {"SiC(c)",carbide,true,{},true,0,"synthetic"}};
+  for(bool ion:{false,true}) {
+    Request req{1500,standard_pressure,carbide,{"C","Si","Ar","SiC","C(c)","SiC(c)"},ion};
+    req.element_moles[ar]=.01;
+    if(ion)req.candidates.insert(req.candidates.end(),{"Si+","e-"});
+    // Both solids pin the C and Si potentials to zero. At P=P0 the
+    // saturated mole fractions follow directly, including the ion pair.
+    const double x=std::exp(-30.),y=std::exp(-20.),z=ion?std::exp(-38.):0.;
+    const double gas=.01/(1-2*x-y-2*z),trace=gas*(y+z-x);
+    for(int order=0;order<2;++order) {
+      const auto r=solve(req,data);
+      near(amount(r,"C(c)")/trace,1,1e-8,"paired carbon condensate trace");
+      near(amount(r,"SiC(c)"),1-gas*(y+z+x),1e-10,"bulk carbide balance");
+      near(amount(r,"Ar"),.01,1e-12,"paired inert carrier");
+      check(r.ionized==ion && r.max_kkt_residual<=1e-8,"paired trace equilibrium");
+      std::reverse(req.candidates.begin(),req.candidates.end());
+    }
+  }
+}
 static void no_gas_tp_tests(const std::vector<Species>& data) {
   Species gas1{"Xg",{1,0,0,0},false,{},true,0,"synthetic"};
   Species gas2{"X2g",{2,0,0,0},false,{},true,0,"synthetic"};
@@ -143,6 +170,82 @@ static void no_gas_tp_tests(const std::vector<Species>& data) {
   check(output.snapshot && std::find(output.snapshot->warnings.begin(),output.snapshot->warnings.end(),condensed_volume_warning)!=output.snapshot->warnings.end(),"no-gas user warning missing");
   check(parse(output.text).object.at("volume_warning").text==condensed_volume_warning,"no-gas JSON warning missing");
   check(command_report(output).find(condensed_volume_warning)!=std::string::npos,"no-gas advanced report warning missing");
+}
+static void binary_no_gas_tp_tests() {
+  // The only balanced mixture is XYZ. The two inactive phases impose
+  // nearly opposing inequalities on the two free element potentials.
+  const std::vector<Species> ternary{
+    {"XYZ(s)",{1,1,1},true,{},true,0,"synthetic"},
+    {"X(s)",{1,0,0},true,{},true,-1,"synthetic"},
+    {"Y2Z3(s)",{0,2,3},true,{},true,0,"synthetic"}};
+  Request ternary_req{1000,standard_pressure,{1,1,1},{"XYZ(s)","X(s)","Y2Z3(s)"}};
+  near(amount(solve(ternary_req,ternary),"XYZ(s)"),1,1e-12,"stoichiometric ternary condensate");
+  // A small resolvable excess cannot disappear into the stoichiometric phase.
+  const std::vector<Species> excess{
+    {"X",{1,0},false,{},true,0,"synthetic"},
+    {"Y",{0,1},false,{},true,0,"synthetic"},
+    {"XY(s)",{1,1},true,{},true,-10,"synthetic"}};
+  Request unbalanced{1000,standard_pressure,{1+1e-11,1},{"X","Y","XY(s)"}};
+  const auto trace=solve(unbalanced,excess);
+  near((amount(trace,"X")-amount(trace,"Y"))/(unbalanced.element_moles[0]-1),1,1e-8,"lost gaseous excess");
+  for(bool ionized:{false,true}) {
+    std::vector<Species> data{
+      {"X",{1,0},false,{},true,0,"synthetic"},
+      {"Y",{0,1},false,{},true,0,"synthetic"},
+      {"X(s)",{1,0},true,{},true,-2,"synthetic"},
+      {"Y(s)",{0,1},true,{},true,-3,"synthetic"},
+      {"XY(s)",{1,1},true,{},true,-4,"synthetic"}};
+    if(ionized) {
+      // The electron weight alone exceeds P/P0. At charge neutrality
+      // the two charged weights sum to 2 sqrt(exp(lambda_X)/5).
+      data.push_back({"X+",{1,0},false,{},true,std::log(10.),"synthetic",1});
+      data.push_back({"e-",{},false,{},true,-std::log(2.),"synthetic",-1});
+    }
+    Request req{1000,standard_pressure,{2,1},{},ionized};
+    for(const auto& s:data)req.candidates.push_back(s.name);
+    const auto condensed=[&](double x,double y,double xy,double g_rt) {
+      const auto r=solve(req,data);
+      check(r.ionized==ionized && r.amounts.size()==data.size() && !r.ideal_solution_model,
+            "binary condensate model");
+      for(const auto& a:r.amounts)if(!a.condensed)near(a.moles,0,0,"binary condensate gas");
+      near(amount(r,"X(s)"),x,1e-10,"binary X solid");
+      near(amount(r,"Y(s)"),y,1e-10,"binary Y solid");
+      near(amount(r,"XY(s)"),xy,1e-10,"binary XY solid");
+      near(r.properties.ideal_gas_volume_m3,0,0,"binary condensate gas volume");
+      near(r.properties.gibbs_energy_J/(gas_constant*req.temperature_K),g_rt,1e-10,"binary Gibbs");
+      near(r.properties.entropy_J_per_K/gas_constant,-g_rt,1e-10,"pure solids acquired mixing entropy");
+      check(r.input_element_moles==req.element_moles && r.charge_residual_mol==0 &&
+            r.max_kkt_residual<=1e-8,"binary condensate verification");
+      for(double residual:r.element_residuals_mol)near(residual,0,1e-10,"binary condensate balance");
+    };
+    // XY competes with one mole each of X and Y, whose combined g/RT is -5.
+    condensed(2,1,0,-7);
+    data[4].synthetic_g_rt=-5;
+    rejects([&]{(void)solve(req,data);},"equal binary condensed minima accepted");
+    data[4].synthetic_g_rt=-6;
+    condensed(1,0,1,-8);
+    std::reverse(req.candidates.begin(),req.candidates.end());
+    condensed(1,0,1,-8);
+    req.element_moles={1,1};
+    condensed(0,0,1,-6);
+    std::reverse(req.candidates.begin(),req.candidates.end());
+    condensed(0,0,1,-6);
+
+    // Each saturated vapor is below P. Their sum exceeds P in the neutral
+    // case, while the ionized case needs the charged pair to cross P.
+    data[2].synthetic_g_rt=data[3].synthetic_g_rt=std::log(ionized?.45:.6);
+    data[4].synthetic_g_rt=0;
+    const auto gas=solve(req,data);
+    for(const auto& a:gas.amounts)if(a.condensed)near(a.moles,0,1e-10,"unstable binary solid");
+    near(amount(gas,"X"),ionized?.5:1.,1e-9,"binary vapor X");
+    near(amount(gas,"Y"),1,1e-9,"binary vapor Y");
+    if(ionized) {
+      // X+ and e- fractions are both 1/5, X is 1/5 and Y is 2/5.
+      near(amount(gas,"X+"),.5,1e-9,"binary vapor ion");
+      near(amount(gas,"e-"),.5,1e-9,"binary vapor electron");
+      near(gas.charge_residual_mol,0,1e-9,"binary vapor charge");
+    }
+  }
 }
 static void ionized_no_gas_tp_tests(const std::vector<Species>& data) {
   // At lambda=-ln(2), S0=1/2, S+=1/16+1/16 and S-=1/4+1/4.
@@ -224,7 +327,9 @@ int main() { try {
   const auto& d=nasa_species();
   no_gas_tp_tests(d);
   ionized_no_gas_tp_tests(d);
+  binary_no_gas_tp_tests();
   condensed_trace_tests();
+  paired_condensed_trace_tests();
   budget_tests(d);
   // ASTRA EXAMPLE1 neutral approximation: 20% CO2 / 80% O2 at 0.01 MPa.
   // Full eligible NASA set includes carbon clusters and graphite; graphite is

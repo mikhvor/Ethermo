@@ -484,16 +484,14 @@ int main() { try {
     check(std::abs(amount(ar,"Ar")/total(ar)-0.33492750471784455)<1e-8,"Ar mole fraction versus Cantera");
     check(std::abs(amount(ar,"Cl2")/total(ar)-0.004782514153533666)<1e-8,"Cl2 mole fraction versus Cantera");
     for(auto temp: {1000,2326,2328,3000}) {
-        // Balancing 3 Al - 2 O during iteration exposes the singularity
-        // before any spurious trace gas can pass an absolute balance check.
-        bool rejected=false;
-        try {(void)execute_command({"--temperature",std::to_string(temp),"--pressure-pa","100000","--element","Al=2","--element","O=3"},data);}
-        catch(const TPNumericalError& e) {
-            const std::string message=e.what();
-            rejected=message.find("Numerically singular equilibrium system")!=std::string::npos &&
-                     message.find("finite gas phase")!=std::string::npos;
-        }
-        check(rejected,"ill-conditioned Al/O balance was accepted");
+        // Exact stoichiometry permits one mole of alumina without vapor.
+        // Confirm the phase on both sides of the 2327 K transition.
+        const auto output=execute_command({"--temperature",std::to_string(temp),"--pressure-pa","100000",
+                                           "--element","Al=2","--element","O=3"},data);
+        const auto value=parse(output.text);
+        check(output.exit_code==0 && value.object.at("max_kkt_residual").number<1e-8,"stoichiometric Al/O KKT");
+        check(value.object.at("properties").object.at("ideal_gas_volume_m3").number==0 && total(value)==1 &&
+              amount(value,temp<2327?"Al2O3(a)":"Al2O3(L)")==1,"stoichiometric Al/O phase or spurious gas");
     }
     // Independent VCS with oxygen excess preserves coverage of valid solid
     // and liquid alumina equilibria around the 2327 K phase boundary.

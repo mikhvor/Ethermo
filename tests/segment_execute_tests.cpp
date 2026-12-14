@@ -117,6 +117,42 @@ void ionized_pure_phase(){
   require(!execute_segment_search({p},500,1500,catalog).roots,"ionized pressure search accepted a phase jump");
  }
 }
+void two_pure_condensates(){
+ const auto ar=formula_atoms("Ar"),ne=formula_atoms("Ne");
+ const auto gas=interval(500,1500),ion=interval(500,1500,50000);
+ auto solid_ne=interval(500,1500,-21000);solid_ne.coefficients[8]=1;
+ const std::vector<Species> catalog{
+     {"Ar",ar,false,{gas},false,0,"fixture"},{"Ne",ne,false,{gas},false,0,"fixture"},
+     {"Ar(c)",ar,true,{interval(500,1500,-20000)},false,0,"fixture"},
+     {"Ne(c)",ne,true,{solid_ne},false,0,"fixture"},
+     {"Ar+",ar,false,{ion},false,0,"fixture",1},{"Ne+",ne,false,{ion},false,0,"fixture",1},
+     {"e-",{},false,{gas},false,0,"fixture",-1}};
+ SegmentPointInput p;p.pressure_Pa=standard_pressure;p.element_moles=ar;p.element_moles[*element_index("Ne")]=2;
+ for(bool ionized:{false,true})for(auto mode:{SegmentMode::hp,SegmentMode::ps})for(double t:{500.,800.}){
+  p.mode=mode;p.ionized=ionized;p.allow_condensed_entropy=mode==SegmentMode::ps;
+  // One mole of Ar(c) and two moles of Ne(c), without a mixing term.
+  p.target_energy_J=gas_constant*(7.5*t-62000);
+  p.target_entropy_J_per_K=gas_constant*(7.5*std::log(t)+2);
+  const auto result=execute_segment_search({p},500,1500,catalog);
+  const auto& point=result.points.at(0);
+  const auto& edge=point.boundaries.at(0);
+  const auto& interior=point.segments.at(0);
+  require(t==500 ? edge.status==SegmentAttemptStatus::root && edge.state && edge.state->temperature_K==t :
+          result.roots==1 && interior.status==SegmentAttemptStatus::root,"missing two-condensate pressure root");
+  const auto& state=t==500 ? edge.state.value() :
+      mode==SegmentMode::hp ? interior.hp.value().tp_result : interior.ps.value().tp_result;
+  require(std::abs(state.temperature_K-t)<.001 && state.ionized==ionized && state.charge_residual_mol==0 &&
+          state.properties.ideal_gas_volume_m3==0,"incorrect two-condensate state");
+  require(state.amounts.size()==(ionized?7u:4u),"missing two-condensate candidates");
+  double ar_solid=0,ne_solid=0;
+  for(const auto& a:state.amounts){
+   if(a.name=="Ar(c)" && a.condensed)ar_solid=a.moles;
+   else if(a.name=="Ne(c)" && a.condensed)ne_solid=a.moles;
+   else require(a.moles==0,"nonzero vapor over two pure condensates");
+  }
+  require(std::abs(ar_solid-1)<1e-9 && std::abs(ne_solid-2)<1e-9,"incorrect independent condensed amounts");
+ }
+}
 void two_roots_and_limits(){
  auto p=hp();const auto cat=data();
  const auto result=execute_segment_search({p},500,1500,cat);
@@ -454,4 +490,4 @@ void entropy_bracket_search(){
  require(limited.probes==2 && limited.stop_reason.find("Probe limit")!=std::string::npos,"partial search probe budget lost");
  require(limited.points[0].segments[0].status==SegmentAttemptStatus::unverified && limited.points[0].segments[0].reason.find("Skipped ")!=std::string::npos,"probe limit lost skipped diagnostics");
 }
-int main(){try{pure_phase_hp();pure_phase_ps();ionized_pure_phase();two_roots_and_limits();uv_and_partial();ion_and_condensate();output_limits_preserve_invariants();partial_segments_and_missing_phase();zirconium_reference();ionized_uv_condensed_reference();fixed_and_excluded();exact_boundaries();entropy_modes();entropy_bracket_search();}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}return 0;}
+int main(){try{pure_phase_hp();pure_phase_ps();ionized_pure_phase();two_pure_condensates();two_roots_and_limits();uv_and_partial();ion_and_condensate();output_limits_preserve_invariants();partial_segments_and_missing_phase();zirconium_reference();ionized_uv_condensed_reference();fixed_and_excluded();exact_boundaries();entropy_modes();entropy_bracket_search();}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}return 0;}

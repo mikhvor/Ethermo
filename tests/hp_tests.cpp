@@ -372,10 +372,10 @@ int main(){try{
  const auto ex4=parse_dos("<Step<Prfull>I=-322,P=10,20,50.01,[Mg]=5,[C]=6,[Cl]=6;");
  DosOptions ex4_options;ex4_options.t_min=1000;ex4_options.t_max=4000;
  const auto ex4_result=execute_dos(ex4,ex4_options,d);
- ck(ex4_result.status=="complete" && ex4_result.points.size()==3,"EXAMPLE4 searched HP series");
+ ck(ex4_result.status=="complete" && ex4_result.points.size()==3,"EXAMPLE4 full-interval HP series");
  const auto ex4_report=dos_report(ex4_result);
- ck(ex4_report.find("Исходный интервал поиска температуры, K = [1000, 4000]")!=std::string::npos &&
-    ex4_report.find("Проверенный подынтервал поиска температуры, K = [")!=std::string::npos,"DOS report HP search brackets");
+ ck(ex4_report.find("Проверенный подынтервал поиска температуры, K = [")==std::string::npos,
+    "DOS report added an unused HP search interval");
  const double expected_T[]={2541.189909,2868.886399,3005.619347};
  const double expected_liquid[]={1.1839655200513566,3.567056179100022,4.588352544063721};
  for(size_t i=0;i<3;i++) {
@@ -383,9 +383,8 @@ int main(){try{
    const auto& snapshot=std::get<SingleSnapshot>(ex4_result.points[i].output->snapshot->result);
    ck(snapshot.hp_result.has_value(),"EXAMPLE4 missing HP result");const auto& hp=*snapshot.hp_result;
    near(hp.tp_result.temperature_K,expected_T[i],.001,"EXAMPLE4 temperature versus Cantera");
-   ck(hp.requested_temperature_bracket_K && hp.searched_temperature_bracket_K &&
-      (*hp.requested_temperature_bracket_K)[0]==1000 && (*hp.requested_temperature_bracket_K)[1]==4000,
-      "EXAMPLE4 source and searched brackets");
+   ck(!hp.requested_temperature_bracket_K && !hp.searched_temperature_bracket_K,
+      "EXAMPLE4 cold condensate should allow full-interval HP");
    ck(std::abs(hp.enthalpy_residual_J)<=1.00001e-8*hp.energy_scale_J && hp.tp_result.max_kkt_residual<=1e-8,"EXAMPLE4 energy and KKT");
    for(const auto symbol:{"C","Mg","Cl"}) {
       const auto e=*element_index(symbol);ck(std::abs(hp.tp_result.element_residuals_mol[e])<=1e-9*ex4.elements[e],"EXAMPLE4 element balance");

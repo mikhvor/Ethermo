@@ -368,9 +368,17 @@ int main(){try{
     check(std::abs(amount("MgCl2(L)")-1.1839655200513566)<1e-6,"EXAMPLE4 MgCl2(L) versus Cantera");
     check(hp.tp_result.max_kkt_residual<1e-8 && std::abs(hp.tp_result.charge_residual_mol)<1e-12,"EXAMPLE4 KKT and charge");
     Request low{};low.temperature_K=1000;low.pressure_Pa=ex4.pressure_Pa;low.element_moles=ex4.element_moles;low.candidates=ex4.candidates;low.ionized=true;
-    bool diagnosed=false;
-    try { (void)solve(low,data); }
-    catch(const std::runtime_error& e) { diagnosed=std::string(e.what()).find("possible fully condensed state or numerical failure")!=std::string::npos; }
-    check(diagnosed,"EXAMPLE4 low-temperature failure diagnostic");
+    const auto ex4_cold=solve(low,data);
+    check(ex4_cold.ionized && ex4_cold.charge_residual_mol==0 && ex4_cold.properties.ideal_gas_volume_m3==0 &&
+          ex4_cold.amounts.size()==low.candidates.size() && ex4_cold.max_kkt_residual<1e-8,"EXAMPLE4 cold condensate");
+    const double chloride=low.element_moles[*element_index("Cl")]/2;
+    for(const auto& a:ex4_cold.amounts) {
+        const double expected=a.name=="C(gr)" ? low.element_moles[*element_index("C")] :
+            a.name=="MgCl2(L)" ? chloride : a.name=="Mg(L)" ? low.element_moles[*element_index("Mg")]-chloride : 0.;
+        check(std::abs(a.moles-expected)<1e-11,"EXAMPLE4 cold amount versus Cantera");
+    }
+    for(double r:ex4_cold.element_residuals_mol)check(std::abs(r)<1e-11,"EXAMPLE4 cold balance");
+    check(std::isfinite(ex4_cold.properties.enthalpy_J) && std::isfinite(ex4_cold.properties.entropy_J_per_K),
+          "EXAMPLE4 cold properties");
     std::cout<<"NASA9 oxygen ions versus Cantera: PASS\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

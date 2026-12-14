@@ -8,7 +8,7 @@ struct PSRequest {
     bool ionized{};
     std::vector<std::pair<std::string,double>> fixed_species;
     const CalculationBudget* budget{};
-    bool allow_condensed{}; // Zero gas requires one pure neutral phase of one element, without FIX.
+    bool allow_condensed{}; // Zero gas requires independent pure neutral phases without FIX.
 };
 struct PSResult {
     Result tp_result;

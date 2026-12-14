@@ -77,7 +77,8 @@ PSResult solve_ps_with_evaluator(const PSRequest& r,const std::vector<Species>& 
             if(a.name=="e-"&&a.charge==-1&&a.moles>0)electron=true;
         }
         const bool pure=gas==0 && r.allow_condensed && r.fixed_species.empty() &&
-                        detail::pure_element_condensate(value,r.element_moles);
+                        detail::fully_condensed(value,r.element_moles,
+                            [&](const std::string& n)->const Species& {return find_species(data,n);});
         if(!std::isfinite(gas) || (gas<=0 && !pure))throw std::runtime_error("Invalid P,S gas amount");
         for(size_t i=0;i<element_count;++i)if(!std::isfinite(atoms[i])||!std::isfinite(r.element_moles[i])||r.element_moles[i]<0||std::abs(atoms[i]-r.element_moles[i])>1e-9*std::max(r.element_moles[i],1e-12))throw std::runtime_error("P,S element balance failed");
         for(const auto& f:r.fixed_species) {const auto it=std::find_if(value.amounts.begin(),value.amounts.end(),[&](const Amount& a){return a.name==f.first;});if(it==value.amounts.end()||it->moles!=f.second)throw std::runtime_error("P,S fixed amount failed");}

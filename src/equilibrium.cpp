@@ -1,6 +1,6 @@
 #include "thermo.hpp"
 #include "ideal_equilibrium.hpp"
-#include "ion_ideal_equilibrium.hpp"
+#include "condensed_tp.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -310,6 +310,8 @@ double log_add(double a,double b) {
 }
 void center_paired_phase(const Model& model,const std::vector<size_t>& phases,const PairedPhase& pair,
                          const Vector& weights,Evaluation& out) {
+    // A non-cancelling solid is a Newton unknown. Keep its full balance
+    // here and recover a trace amount from the projection at convergence.
     for(size_t i:phases)if(pair.solid_difference[i]!=0)return;
     const auto& active=model.active_elements;
     auto plus=log_group(model,weights,pair.difference,1);
@@ -332,6 +334,35 @@ void center_paired_phase(const Model& model,const std::vector<size_t>& phases,co
     out.residual[pair.row]=plus.logsum-minus.logsum;
     for(size_t j=0;j<active.size();++j)row[j]=plus.mean[j]-minus.mean[j];
     if(model.req.ionized)row[active.size()+1]=plus.mean.back()-minus.mean.back();
+}
+
+// For a stoichiometric feed with two active phases, the dominant one can
+// cancel exactly in the projection (e.g. SiC in C - Si). Reconstruct the
+// other amount from the vapor instead of subtracting two bulk inventories.
+void refine_paired_trace(const Model& model,const std::vector<size_t>& phases,const PairedPhase& pair,
+                         size_t phase_start,Vector& x,Evaluation& state) {
+    if(phases.size()!=2 || pair.target!=0)return;
+    const size_t k=pair.solid_difference[phases[0]]==0 ? 1 : 0;
+    const double d=pair.solid_difference[phases[k]];
+    if(d==0 || pair.solid_difference[phases[1-k]]!=0)return;
+    double excess=0,magnitude=0;
+    for(size_t i=0;i<model.gases.size();++i) {
+        checkpoint(model.req.budget);
+        const double term=pair.difference[i]*(state.gas_moles*state.fractions[i]);
+        excess-=term;
+        magnitude+=std::abs(term);
+    }
+    // Do not infer the sign of a phase from a cancellation at roundoff.
+    const double uncertainty=(2.0+static_cast<double>(model.gases.size()))*std::numeric_limits<double>::epsilon()*magnitude;
+    if(std::abs(excess)<=uncertainty)return;
+    const double scaled=excess/d/model.scale;
+    if(!std::isfinite(scaled) || std::abs(scaled)<std::numeric_limits<double>::min())return;
+    const double old=x[phase_start+k];
+    if(std::abs(scaled-old)<=1e-10*std::abs(scaled))return;
+    x[phase_start+k]=scaled;
+    auto trial=evaluate(model,phases,x);
+    if(max_abs(trial.residual)<1e-11)state=std::move(trial);
+    else x[phase_start+k]=old;
 }
 
 struct CenteredEvaluation { Vector residual; Matrix jacobian; Vector logweights; double logz; };
@@ -575,7 +606,9 @@ std::optional<PairedPhase> paired_phase(const Model& model) {
     const auto project=[&](size_t row,double target,double scale,auto difference)->std::optional<PairedPhase> {
         // Select this formulation only near stoichiometry. Never round
         // the excess to zero, even when it is below one ulp of the total.
-        if(std::abs(target)>8*std::numeric_limits<double>::epsilon()*scale)return std::nullopt;
+        const bool binary_excess=target!=0 && active.size()==2 && model.solids.size()==1 && !model.req.volume_m3;
+        const double threshold=binary_excess?1e-8:8*std::numeric_limits<double>::epsilon();
+        if(std::abs(target)>threshold*scale)return std::nullopt;
         PairedPhase result{row,target,{},{}};
         bool positive=false,negative=false,paired=false;
         for(const auto* gas:model.gases) {
@@ -586,7 +619,7 @@ std::optional<PairedPhase> paired_phase(const Model& model) {
             negative|=d<0;
             paired|=d==0 && gas->atoms[active[row]]>0;
         }
-        if(!positive || !negative || !paired)return std::nullopt;
+        if(!positive || !negative || (!paired && !binary_excess))return std::nullopt;
         for(const auto* phase:model.solids) {
             checkpoint(model.req.budget);
             result.solid_difference.push_back(difference(*phase));
@@ -1135,92 +1168,10 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
     }
     const bool singly_charged=std::all_of(model.gases.begin(),model.gases.end(),
         [](const Species* s){return s->charge>=-1 && s->charge<=1;});
-    // At fixed T,P a one-element system can have no gas at all.
-    // For each pure phase g_i/a_i is its potential per mole of element.
-    // The full absent-gas stability condition uses the gas log-sum-exp, not
-    // independent partial pressures. Keep FIX and V-based requests on
-    // their existing paths.
-    if(!req.volume_m3 && req.fixed_species.empty() &&
-       model.active_elements.size()==1 && !model.solids.empty()) {
-        const auto element=static_cast<size_t>(model.active_elements[0]);
-        size_t best=0;double lambda=std::numeric_limits<double>::infinity();
-        for(size_t i=0;i<model.solids.size();++i) {
-            checkpoint(req.budget);
-            const double atoms=model.solids[i]->atoms[element];
-            const double potential=model.solid_g[i]/atoms;
-            if(!(atoms>0) || !std::isfinite(potential))throw TPNumericalError("Condensed phase potential is not representable");
-            if(potential<lambda){lambda=potential;best=i;}
-        }
-        constexpr double margin=1e-10;
-        const double eps=64*std::numeric_limits<double>::epsilon();
-        double gas_logz=-std::numeric_limits<double>::infinity();
-        double gas_margin=margin;
-        if(!model.gases.empty()) {
-            double positive=gas_logz,negative=gas_logz;
-            std::vector<IonGasMember> members;
-            for(size_t i=0;i<model.gases.size();++i) {
-                checkpoint(req.budget);
-                const double term=model.gases[i]->atoms[element]*lambda;
-                const double w=term-model.gas_g[i];
-                const double uncertainty=eps*(1+std::abs(term)+std::abs(model.gas_g[i]));
-                if(!std::isfinite(w) || !std::isfinite(uncertainty))throw TPNumericalError("Absent gas potential is not representable");
-                gas_margin=std::max(gas_margin,uncertainty);
-                const int charge=model.gases[i]->charge;
-                if(!singly_charged) {
-                    members.push_back({{model.gases[i]->atoms[element]},charge,model.gas_g[i]});
-                    continue;
-                }
-                auto& group=charge>0?positive:charge<0?negative:gas_logz;
-                group=log_add(group,w);
-            }
-            if(!singly_charged) {
-                gas_logz=neutral_gas_log_z(members,{lambda},req.budget);
-            } else if(req.ionized) {
-                // Minimize Z = S0 + S+ exp(psi) + S- exp(-psi) over
-                // charge potential psi. At neutrality each charged group
-                // contributes sqrt(S+ S-), even for vanishing ion fractions.
-                gas_logz=log_add(gas_logz,std::log(2.)+(positive*.5+negative*.5));
-            }
-            if(!std::isfinite(gas_logz))throw TPNumericalError("Absent gas stability is not representable");
-        }
-        const double gas_affinity=gas_logz-(std::log(req.pressure_Pa)-std::log(standard_pressure));
-        gas_margin=std::max(gas_margin,eps*(1+std::abs(std::log(req.pressure_Pa))+std::abs(std::log(standard_pressure))));
-        if(gas_affinity<=gas_margin) {
-            if(gas_affinity>=-gas_margin)throw TPNumericalError("Gas phase stability is numerically indeterminate");
-            const double active_residual=model.solid_g[best]-model.solids[best]->atoms[element]*lambda;
-            if(!std::isfinite(active_residual) || std::abs(active_residual)>margin)
-                throw TPNumericalError("Condensed phase potential is numerically indeterminate");
-            for(size_t i=0;i<model.solids.size();++i)if(i!=best) {
-                checkpoint(req.budget);
-                const double term=model.solids[i]->atoms[element]*lambda;
-                const double affinity=model.solid_g[i]-term;
-                const double uncertainty=eps*(1+std::abs(model.solid_g[i])+std::abs(term));
-                if(!std::isfinite(affinity) || !std::isfinite(uncertainty) || affinity<=std::max(margin,uncertainty))
-                    throw TPNumericalError("Condensed phase stability is numerically indeterminate");
-            }
-            if(max_iterations==0)throw TPNumericalError("Equilibrium did not converge within 0 iterations");
-            const double n=req.element_moles[element]/model.solids[best]->atoms[element];
-            if(!std::isfinite(n) || n<std::numeric_limits<double>::min())throw TPNumericalError("Condensed phase amount is not representable");
-            const double total=n*model.solids[best]->atoms[element];
-            if(!std::isfinite(total) || std::abs(total-req.element_moles[element])>1e-9*req.element_moles[element])
-                throw TPNumericalError("Condensed phase element balance failed verification");
-            Result result{req.temperature_K,req.pressure_Pa,{}, {},std::abs(active_residual),0,{}};
-            result.input_element_moles=full_req.element_moles;
-            result.ionized=req.ionized;
-            for(const auto* gas:model.gases)result.amounts.push_back({gas->name,false,0,gas->charge});
-            for(size_t i=0;i<model.solids.size();++i)result.amounts.push_back({model.solids[i]->name,true,i==best?n:0});
-            result.element_residuals_mol[element]=total-full_req.element_moles[element];
-            const auto prop=nasa_properties(*model.solids[best],req.temperature_K);
-            result.properties.enthalpy_J=n*prop.h_J_mol;
-            result.properties.entropy_J_per_K=n*prop.s_J_mol_K;
-            result.properties.frozen_heat_capacity_J_per_K=n*prop.cp_J_mol_K;
-            result.properties.gibbs_energy_J=result.properties.enthalpy_J-req.temperature_K*result.properties.entropy_J_per_K;
-            result.properties.ideal_gas_volume_m3=0; // Actual condensed volume is unavailable.
-            if(!std::isfinite(result.properties.enthalpy_J) || !std::isfinite(result.properties.entropy_J_per_K) ||
-               !std::isfinite(result.properties.frozen_heat_capacity_J_per_K) || !std::isfinite(result.properties.gibbs_energy_J))
-                throw TPNumericalError("Condensed phase properties are not representable");
-            checkpoint(req.budget);return result;
-        }
+    if(!req.volume_m3 && req.fixed_species.empty() && !model.solids.empty()) {
+        auto condensed=detail::try_condensed_tp(req,model.active_elements,{model.gases,model.gas_g},
+                                                {model.solids,model.solid_g},max_iterations);
+        if(condensed)return std::move(*condensed);
     }
     if (model.gases.empty()) throw std::runtime_error("No compatible gas phase; fully condensed systems are not supported for these inputs");
     // Drop linearly dependent element equations from the Newton system.  All
@@ -1354,6 +1305,13 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
         // The pure-phase saturation bound also applies to the free vapor
         // after subtracting a fixed amount from the element inventory.
         if (!req.ionized) bound_vapor_seed(model,x);
+        if(pair && pair->target!=0 && m==2 && !req.volume_m3) {
+            // A tiny stoichiometric excess may be the only gas inventory.
+            // Scale its initial amount to the dominant excess carrier.
+            double carrier=0;
+            for(double d:pair->difference)if(d*pair->target>0)carrier=std::max(carrier,std::abs(d));
+            if(carrier>0)x[m]=std::log(std::abs(pair->target))-std::log(carrier);
+        }
     }
     if(gas_first || unsaturated_seed)can_try_gas_only=false;
     unsigned iterations = 0;
@@ -1518,6 +1476,7 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
             state = evaluate(model, phases, x, pair);
             const double norm = max_abs(state.residual);
             if (norm < 1e-11) {
+                if(pair)refine_paired_trace(model,phases,*pair,phase_start,x,state);
                 if(pair && max_abs(evaluate(model,phases,x).residual)>1e-8)
                     throw TPNumericalError("Paired phase full balance failed verification");
                 if(dilution && phases.empty() && !try_diluted())throw TPNumericalError("Centered diluted gas trace balance could not be verified");

@@ -67,8 +67,11 @@ GasPartition gas_partition(const std::vector<IonGasMember>& members,
 }
 }
 double neutral_gas_log_z(const std::vector<IonGasMember>& members,
-                         const std::vector<double>& potentials,const CalculationBudget* budget) {
-    return gas_partition(members,potentials,budget).log_z;
+                         const std::vector<double>& potentials,const CalculationBudget* budget,
+                         std::vector<double>& log_weights) {
+    auto gas=gas_partition(members,potentials,budget);
+    log_weights=std::move(gas.weights);
+    return gas.log_z;
 }
 IonGasEvaluation evaluate_neutral_gas(const std::vector<IonGasMember>& members,
                                       const std::vector<double>& potentials,
