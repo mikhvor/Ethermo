@@ -10,18 +10,22 @@ if ($LASTEXITCODE -ne 0) { throw "Build failed with exit code $LASTEXITCODE" }
 New-Item -ItemType Directory -Path $stage | Out-Null
 try {
 Copy-Item -LiteralPath (Join-Path $build 'portable/Release/ethermo.exe'), (Join-Path $build 'portable/Release/ethermo_gui.exe') -Destination $stage
-New-Item -ItemType Directory -Path (Join-Path $stage 'docs') | Out-Null
-Copy-Item -LiteralPath (Join-Path $root 'docs/user') -Destination (Join-Path $stage 'docs') -Recurse
-Copy-Item -LiteralPath (Join-Path $root 'docs/research') -Destination (Join-Path $stage 'docs') -Recurse
-New-Item -ItemType Directory -Path (Join-Path $stage 'data') | Out-Null
-# Keep data, source attribution and licenses available to readers of the
-# bundled documentation, without shipping developer-only extraction scripts.
-foreach ($name in @('atomic-mass-subset.inp', 'LICENSE-NASA.txt', 'NOTICE-NASA.txt',
-                    'PROVENANCE.md', 'thermo-subset.inp', 'transport-subset.inp',
-                    'transport-trans.inp')) {
-    Copy-Item -LiteralPath (Join-Path $root "data/$name") -Destination (Join-Path $stage 'data')
+# Both archives use the same list of examples, guides, data and notices.
+foreach ($relative in Get-Content -LiteralPath (Join-Path $PSScriptRoot 'portable-files.txt')) {
+    $source = $root
+    foreach ($part in $relative.Split('/')) {
+        $source = Join-Path $source $part
+        $item = Get-Item -LiteralPath $source -Force
+        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "Linked package input: $relative"
+        }
+    }
+    if ($item.PSIsContainer) { throw "Expected a package file: $relative" }
+    $target = Join-Path $stage $relative
+    [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target)) | Out-Null
+    Copy-Item -LiteralPath $source -Destination $target
 }
-Copy-Item -LiteralPath (Join-Path $root 'data/LICENSE-NASA.txt'), (Join-Path $root 'data/NOTICE-NASA.txt') -Destination $stage
+Copy-Item -LiteralPath (Join-Path $stage 'data/LICENSE-NASA.txt'), (Join-Path $stage 'data/NOTICE-NASA.txt') -Destination $stage
 # Adapt copied instructions to the archive layout; the developer guides remain unchanged.
 $userDocs = Join-Path $stage 'docs/user'
 foreach ($name in @('guide.md', 'dos-input.md', 'species-catalog.md')) {
@@ -66,9 +70,91 @@ Ethermo $version — Windows x64
 1. Распакуйте весь архив в отдельную папку.
 2. Откройте эту папку и дважды нажмите ethermo_gui.exe.
    Visual Studio, Python и другие средства разработки не нужны.
-3. Выберите вкладку «Равновесное состояние». В режиме «Формула и два условия»
-   оставьте H2O, P = 0.1 МПа, T = 3000 K и пустое поле «Продукты (пусто: авто)».
-   Нажмите «Рассчитать». Программа сама выберет доступные вещества и покажет отчёт.
+3. Программа откроет вкладку «Равновесное состояние» с примером воды.
+   Оставьте H2O, P = 0.1 МПа, T = 3000 K и поле «Продукты (пусто: авто)» пустым.
+   Нажмите «Рассчитать». Раздел «СОСТАВ, моль/кг» покажет вещества и их количества.
+   Чтобы открыть своё DOS-задание или отчёт ASTRA, перетащите файл на окно программы
+   или на ethermo_gui.exe. Проверьте открывшийся текст и нажмите «Рассчитать».
+   Кнопка «Сохранить задание…» запишет отредактированный ввод для DOSBox в CP866.
+   Если отчёт ASTRA содержит несколько заданий, выберите нужное в списке «Вариант отчёта».
+   Для примера перетащите examples\water.inp. Он задаёт водяной пар при 1000 и 3000 K.
+   В examples\water-helium.inp к двум порциям воды добавлен один моль гелия.
+   Пример examples\water-volume.inp задаёт объём пара 1 м³/кг при 1000 и 3000 K.
+   Пример examples\water-nitrogen.inp задаёт смесь 50% водяного пара и 50% азота по массе.
+   Для examples\salt-nitrogen.inp положите свою ASTRA.BAS рядом с программой.
+   При 1200 К образуется конденсат NaCl(c), при 2000 и 3000 К остаётся газ.
+   Для examples\ca-mg-chlorides.inp тоже нужна своя ASTRA.BAS.
+   Оставьте список продуктов пустым. При 1200 К появятся оба конденсата солей.
+   В examples\cobalt-carbon-dioxide.inp со своей ASTRA.BAS при 4000 К
+   в результатах отдельно видны кобальт Co и угарный газ CO.
+   В examples\xenon-fixed-dimer.inp со своей ASTRA.BAS оставьте поле
+   продуктов пустым. Во всех трёх точках будет по 0,5 моль/кг Xe2.
+   В examples\xenon-compositions.inp с той же базой рассчитаны две смеси
+   Xe/Ar при двух давлениях и двух температурах. Всего восемь точек.
+   В examples\silver-entropy.inp с той же базой оставьте продукты пустыми.
+   При двух значениях энтропии получатся конденсат Ag(c) около 1000 К
+   и газ Ag около 3000 К.
+   Пример examples\sodium-ion.inp работает и без ASTRA.BAS. Оставьте
+   список продуктов пустым. При 1000 К весь натрий в конденсате,
+   при 3000 К программа находит газ, ионы и электроны.
+   В examples\sodium-potassium.inp оставьте список продуктов пустым.
+   При 1000 К появятся два конденсата, при 1500 К и выше в этом примере
+   останется газ. Дополнительная база для примера не требуется.
+   В examples\sodium-potassium-fix.inp зафиксировано по 0,25 моль/кг конденсата натрия и калия.
+   Во встроенной базе при 350 К натрий остаётся твёрдым, а калий уже жидкий.
+   Для examples\magnesium-nickel-aluminum.inp нужна ваша ASTRA.BAS из ASTRA.4/pc.
+   Положите её рядом с программой и оставьте поле продуктов пустым.
+   Сравните набор конденсатов никеля и алюминия при 1700 и 1800 К.
+   Для examples\copper-ion-fix.inp тоже нужна ASTRA.BAS. Команда FIX
+   задаёт 0,01 моль/кг ионов меди. Программа сама определит остальные вещества.
+   В examples\argon-helium-ion-fix.inp весь аргон задан в виде Ar⁺.
+   Оставьте список продуктов пустым. Пример работает и без ASTRA.BAS.
+   В examples\silicon-oxygen-traces.inp программа подберёт продукты при трёх температурах.
+   При 500 К с установленной ASTRA.BAS в отчёте будут отмечены следы Si3.
+   Для examples\xenon-energy-fix.inp установите ASTRA.BAS. Команда FIX задаёт
+   количество Xe2, а энергия вычисляется из массовых долей Xe и Ar.
+   В examples\helium-argon-noion-del.inp два состава и две пары значений P и T
+   дают восемь точек. При Noion исключение Ar⁺ оставляет нейтральный аргон.
+   Для examples\calcium-titanium-oxygen.inp установите ASTRA.BAS.
+   Оставьте список продуктов пустым. Программа подберёт газы, ионы и конденсаты.
+   Для examples\selenium-argon.inp тоже нужна ASTRA.BAS рядом с программой.
+   При 3000 К основными продуктами будут Se, Se2 и Ar.
+   Чтобы получить силикаты в examples\calcium-silicate-argon.inp
+   и examples\oxide-mixture.inp, положите свою ASTRA.BAS рядом с программой.
+   Встроенная база NASA содержит другой набор конденсатов.
+   В examples\oxygen-argon-fix.inp заданы количества O и O3.
+   Оставьте список продуктов пустым. Программа найдёт также O2 и Ar.
+   В examples\steam-carbon-dioxide.inp заданы азот, водяной пар, углекислый газ и аргон при 1 м³/кг.
+   Примеры examples\he-ar-*.inp показывают поиск температуры для двух составов He/Ar.
+   В examples\inbibl-he-ar.inp и examples\incomp-he-ar.inp таблицы заданы прямо в файле.
+   В этих двух учебных примерах использованы искусственные коэффициенты.
+   Оставьте поле продуктов пустым и используйте границы поиска 1000 и 4000 K.
+   В примерах he-ar-*.inp можно подключить ASTRA.BAS. Таблица из самого задания имеет приоритет.
+   В examples\he-ar-compositions.inp заданы четыре состава при двух температурах.
+   Повторное присваивание N0 или N1 продолжает список долей.
+   В examples\inbibl-argon-ion.inp заданы учебные свойства аргона, иона и электрона.
+   Оставьте список продуктов пустым. Получится примерно по 9,61 моль/кг Ar+ и электронов.
+   В учебном примере examples\inbibl-argon-fix.inp количество Ar2 задано через FIX.
+   При пустом списке продуктов получится 1 моль/кг Ar2 и примерно 10,516 моль/кг Ar.
+   В examples\incomp-argon-ion.inp ионы He+ берутся из встроенной базы.
+   Оставьте список продуктов пустым. При 1000 К получится около 1,917 моль/кг Ar+.
+   В учебном примере examples\inbibl-carbon.inp заданы газ C и конденсат K*C с искусственными коэффициентами.
+   При пустом списке продуктов программа сама рассчитает количества обеих фаз.
+   Для поиска температуры по объёму и энтропии откройте examples\inbibl-carbon-entropy.inp.
+   С теми же учебными коэффициентами при границах 1000 и 4000 К получатся примерно 1800 и 2999 К.
+   В examples\air.inp задана смесь 77% N2 и 23% O2 по массе; examples\carbon-dioxide.inp задаёт CO2.
+   Пример examples\air-carbon-dioxide.inp объединяет азот, кислород и CO2.
+   В examples\nitrogen-step.inp заданы два давления и 129 температур. Оставьте список
+   продуктов пустым. Для каждого давления программа сама подберёт вещества при каждой температуре.
+   Для расчёта с ионизацией откройте examples\air-ion.inp или examples\steam-ion.inp.
+   В examples\carbon-argon-ion.inp можно проследить появление конденсированного углерода.
+   В examples\co2-steam-ion.inp заданы две смеси CO2 с паром при разных объёмах.
+   Каждый пример содержит два состава и по четыре состояния для каждого состава.
+   В examples\steam-helium-step.inp программа определяет температуру и состав
+   продуктов по внутренней энергии и объёму. Два состава дают 12 точек.
+   Чтобы взять термоданные из своей DOS-версии,
+   положите ASTRA.BAS рядом с ethermo_gui.exe. Подробности и ограничения — в docs\user\dos-input.md.
+   Пример с ионизацией — examples\xenon-ion.inp. С локальной базой в результат входят Xe, Xe2, Xe+ и электроны.
 4. Руководство: docs\user\guide.md; описание DOS-ввода: docs\user\dos-input.md.
    Эти файлы можно открыть в Блокноте. Состав и точность ограничены встроенной базой;
    прочтите предупреждения в отчёте. Лицензия NASA: LICENSE-NASA.txt и NOTICE-NASA.txt.

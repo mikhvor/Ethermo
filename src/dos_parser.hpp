@@ -8,9 +8,12 @@
 #include <vector>
 
 namespace ethermo {
+struct AstraBasIndex;
 // Only the auto-selection case where a compatible species has data for
 // part, but not all, of a requested temperature range.
 struct PartialCoverageError : std::runtime_error { using std::runtime_error::runtime_error; };
+// A required carrier is absent in this part of an ionized catalog.
+struct IonCoverageError : std::runtime_error { using std::runtime_error::runtime_error; };
 inline constexpr const char* automatic_hp_warning = "Automatic HP selection excludes gas species and condensed phases with no thermodynamic data in the temperature bracket; results depend on the available data.";
 struct DosComponent {
     std::string formula;
@@ -39,17 +42,35 @@ struct DosCompositionPoint {
     std::optional<ElementVector> elements;
     std::optional<double> energy_kJ_kg;
     std::string error;
+    std::optional<double> mixed_input_mass_kg; // Before rescaling the combined inventory to one kg.
 };
 struct DosEnergySeriesOverride {
     std::string axis;
     std::vector<double> requested_values_kJ_kg;
-    double effective_value_kJ_kg{};
+    std::optional<double> effective_value_kJ_kg; // N series store the energy on each composition.
+};
+struct DosStep;
+enum class DosPointCatalog { common, supplement, bas, nasa };
+// Keep a second snapshot only when the series uses both installed files.
+struct DosOverlayFallback {
+    std::vector<Species> rows;
+    std::shared_ptr<const AstraBasIndex> index;
+    std::optional<std::string> sha256;
+    std::vector<bool> supported_compositions;
+};
+// Keep the installed MX catalog separate until the requested temperature
+// range is known. A fallback must not retain its exclusions or provenance.
+struct DosMxCatalog {
+    std::vector<Species> species, inactive_exclusions;
+    std::shared_ptr<const AstraBasIndex> index;
+    std::optional<std::string> sha256;
+    std::vector<std::string> warnings;
 };
 enum class DosPrintMode { molar, volume_fraction, partial_pressure, number_density };
 enum class DosNozzleRatioKind { area, diameter };
 struct DosJob {
     std::string source;
-    // Immutable snapshot from a bounded ASTRA Inbibl document. Never NASA data.
+    // Immutable ASTRA records selected from an input document or a local catalog.
     std::shared_ptr<const std::vector<Species>> astra_user_species;
     bool astra_user_database{};
     bool astra_overlay_database{};
@@ -76,6 +97,7 @@ struct DosJob {
     std::vector<double> values;
     std::string axis2; // Second axis exists when both parameters vary.
     std::vector<double> values2;
+    std::shared_ptr<const DosStep> step; // Original progression for validating long series.
     // Optional thermodynamic axis nested inside each FUEL/OX ALPHA point.
     std::string fuel_thermal_axis;
     std::vector<double> fuel_thermal_values;
@@ -84,28 +106,66 @@ struct DosJob {
     std::vector<DosCompositionPoint> composition_points;
     std::optional<DosEnergySeriesOverride> energy_series_override;
     std::vector<DosExclusion> exclusions;
+    // Directory identities for DEL only, including phases outside the
+    // selected model. They never supply thermodynamic data.
+    std::vector<Species> inactive_bas_exclusions;
     std::vector<DosFixed> fixed_species;
     std::vector<DosMixture> mixtures;
     double percentage_sum{};
     std::shared_ptr<DosFuelComponent> fuel, oxidizer;
     std::vector<DosFuelPoint> fuel_points;
+    std::optional<std::string> local_astra_catalog_sha256;
+    bool installed_astra_overlay{};
+    std::vector<DosPointCatalog> composition_catalogs;
+    std::shared_ptr<const DosOverlayFallback> overlay_fallback;
+    // Grouped fits underneath Incomp END. The supplement keeps its own
+    // source name, checksum, ordering and precedence over this catalog.
+    std::shared_ptr<const DosOverlayFallback> incomp_base;
+    std::optional<ElementVector> mixed_element_moles; // Raw bracketed quantities in a mixed input.
+    std::optional<double> mixed_input_mass_kg;
+    std::string local_astra_catalog_source;
+    std::shared_ptr<const std::vector<Species>> ionized_bas_species;
+    // For inverse jobs the same complete catalog is used at every trial T.
+    std::shared_ptr<const std::vector<Species>> inverse_bas_species;
+    std::shared_ptr<const AstraBasIndex> local_astra_index;
+    std::shared_ptr<const DosMxCatalog> mx_catalog;
 };
+bool supports_dos_job_tail(const DosJob&);
+bool ordinary_dos_mode(const DosJob&);
+bool ordinary_dos_conditions(const DosJob&);
+bool supports_constrained_bas(const DosJob&);
+bool ordinary_dos_temperature_state(const DosJob&);
+bool supports_astra_thermo_state(const DosJob&);
+bool dos_species_compatible(const ElementVector& species_atoms, const ElementVector& input_elements);
+bool supports_dos_composition_grid(const DosJob&);
+// Includes both state axes, with or without a series of N compositions.
+std::size_t dos_composition_point_limit(const DosJob&);
 std::vector<std::string> dos_default_candidates();
 struct DosOptions {
     std::vector<std::string> candidates{}; // Empty selects candidates automatically.
     double t_min{1000}, t_max{4000};
     bool shock_temperature_auto{}; // WS diagnostics only; explicit range otherwise.
     bool uv_temperature_auto{}; // V,U diagnostics only; explicit range otherwise.
+    bool temperature_bounds_explicit{}; // A user may deliberately enter the defaults.
 };
 std::vector<std::string> automatic_candidates(const ElementVector& atoms, double min_K, double max_K, bool gas_only, const std::vector<Species>& data, const CalculationBudget* budget=nullptr);
 std::vector<std::string> automatic_ws_gas_candidates(const ElementVector&,double,double,bool,const std::vector<Species>&,const std::vector<std::string>&,const CalculationBudget*,const std::vector<Species>&);
 std::vector<std::string> automatic_ion_candidates(const ElementVector& atoms, double min_K, double max_K, const std::vector<Species>& data, const std::vector<std::string>& explicitly_excluded={}, const CalculationBudget* budget=nullptr, const std::vector<Species>* complete_catalog=nullptr, const std::vector<std::pair<std::string,double>>& fixed_species={});
 void validate_automatic_neutral_coverage(const ElementVector&,const std::vector<std::string>&,const std::vector<Species>&,const std::vector<std::string>&,const std::vector<std::pair<std::string,double>>&,const CalculationBudget* = nullptr,bool gas_only = false);
-void validate_ion_candidates(const ElementVector& atoms, double temperature_K, const std::vector<std::string>& names, const std::vector<Species>& data, bool require_atomic_ions=true, const std::vector<std::string>& explicitly_excluded={}, const CalculationBudget* budget=nullptr);
+void validate_ion_candidates(const ElementVector& atoms, double temperature_K, const std::vector<std::string>& names, const std::vector<Species>& data, bool require_atomic_ions=true, const std::vector<std::string>& explicitly_excluded={}, const CalculationBudget* budget=nullptr, const std::vector<std::pair<std::string,double>>& fixed_species={});
 ElementVector formula_atoms(const std::string& formula);
 ElementVector astra_formula_atoms(const std::string& formula);
+// Preserve a conventional formula when unambiguous in ASTRA, otherwise emit
+// explicit atom counts whose ASTRA interpretation has exactly the same atoms.
+std::string astra_formula_from_conventional(const std::string& formula);
 enum class DosFormulaSyntax { astra, conventional };
-DosJob parse_dos(const std::string& text, DosFormulaSyntax syntax=DosFormulaSyntax::astra);
+enum class AstraRecordTerminator;
+// User thermodata marker required by the directives before the main semicolon.
+std::optional<AstraRecordTerminator> dos_record_terminator(const std::string& header);
+// Optional LF byte offsets inside numeric tokens, for checking a report's
+// clipped source columns. Line breaks after complete tokens are excluded.
+DosJob parse_dos(const std::string& text, DosFormulaSyntax syntax=DosFormulaSyntax::astra,
+                 std::vector<std::size_t>* number_breaks=nullptr);
 ParsedCommand fuel_request(const std::string& fuel, double fuel_kg, double fuel_h_kJ_kg,
                            const std::string& oxidizer, double oxidizer_kg, double oxidizer_h_kJ_kg,
                            double pressure_MPa, double t_min, double t_max,

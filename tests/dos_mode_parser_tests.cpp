@@ -16,6 +16,68 @@ int main(){try{
  check(numeric_spaces.pressure_MPa==.2 && numeric_spaces.temperature_K==2000 && numeric_spaces.nozzle_exit_pressures_MPa[0]==.1,"spaced numbers");
  auto metadata_spaces=parse_dos("<Noion>VAR=hello world,DATA=2020 10 01,P=.2,T=2000,(100%N2);");
  check(metadata_spaces.source.find("hello world")!=std::string::npos,"metadata source changed");
+ const std::string wrapped_input="<Noion<PrM>\r\nP=.\r\n1,T=3\r\n\r\n00,[H\r\ne]=1,VA\r\nR=Гелий\r\n на стенде,DATA=25/01-91;";
+ const auto wrapped_job=parse_dos(wrapped_input);
+ const auto helium=parse_dos("<Noion<PrM>P=.1,T=300,[He]=1;");
+ check(wrapped_job.source==wrapped_input && wrapped_job.elements==helium.elements &&
+       wrapped_job.pressure_MPa==helium.pressure_MPa && wrapped_job.temperature_K==helium.temperature_K,
+       "wrapped DOS values, identifiers or final label");
+ const auto middle_label=parse_dos("<Noion>P=.1,DAT=25/01-91,VAR=Гелий\n, T=300,[He]=1;");
+ check(middle_label.elements==helium.elements && middle_label.temperature_K==300, "interleaved DOS labels");
+ const std::string angle_label="<Noion>VAR=,P=.1,T=300,[He]=1,VAR=до<Incomp>после,DATA=;";
+ const auto labelled_job=parse_dos(angle_label);
+ check(labelled_job.elements==helium.elements && labelled_job.source==angle_label &&
+       !labelled_job.astra_user_species && !dos_record_terminator(angle_label),
+       "literal angle brackets in a label selected a catalog");
+ const auto continued_pressure=parse_dos("<Noion>P=.1,T=300,[He]=1,P=.2,VAR=;");
+ check(continued_pressure.axis=="P" && continued_pressure.values==std::vector<double>({.1,.2}) &&
+       continued_pressure.temperature_K==300,"pressure continuation after composition and before VAR");
+ for(const std::string token:{"Pr\r\nFull","P\nrFull","Pr\nBad","S\r\ntep"}) {
+  bool hint=false;
+  try{(void)parse_dos("<Noion<"+token+">P=.1,T=1000,500,2500,[Ar]=1;");}
+  catch(const std::runtime_error& e){hint=std::string(e.what()).find("Первые три буквы")!=std::string::npos;}
+  check(hint,"missing hint for broken directive prefix");
+ }
+ const auto spaced_names=parse_dos("<No ion<Pr Full<S tep>P=.1,T=1000,500,2500,[Ar]=1;");
+ check(spaced_names.print_full_composition && !spaced_names.ionized && spaced_names.values.size()==4,
+       "ordinary spaces within a single line changed directive semantics");
+ reject("<No\r\nion>P=.1,T=300,[He]=1;");
+ const std::string wrapped_directives="<Noi\r\non<Pr F\r\nu ll<Ste\np>\r\nP=.1,T=1000,500,2500,[Ar]=1;";
+ const auto continued=parse_dos(wrapped_directives);
+ check(continued.source==wrapped_directives && !continued.ionized && continued.print_full_composition &&
+       continued.values==std::vector<double>({1000,1500,2000,2500}),"wrapped directive after full abbreviation");
+ reject("<Noi\r\nonx>P=.1,T=300,[He]=1;");
+ reject("<Ste\r\nxyz>P=.1,T=1000,500,2500,[Ar]=1;");
+ reject("<St\nep>P=.1,T=1000,500,2500,[Ar]=1;");
+ reject("<Noion>P=.1,T=3E\r\n2,[He]=1;");
+ reject("<Noion>P=.1,T=300,[He]=1,DATA=one\r\nVAR=two;");
+ for(const std::string mode:{"<Noion>","<Ion>",""})
+ for(const std::string state:{"P=.1,T=300","V=1,T=300","P=.1,I=300","V=1,U=1000","P=.1,S=11.6","V=1,S=10.65"}) {
+  const std::string source=mode+state+",[He]=1,VAR=Гелий;";
+  const auto clean=parse_dos(source);
+  const auto tagged=parse_dos(source+"trailing");
+  check(tagged.source==source && tagged.elements==helium.elements && tagged.ionized==(mode!="<Noion>") &&
+        tagged.pressure_MPa==clean.pressure_MPa && tagged.volume_m3_kg==clean.volume_m3_kg &&
+        tagged.temperature_K==clean.temperature_K && tagged.enthalpy_kJ_kg==clean.enthalpy_kJ_kg &&
+        tagged.internal_energy_kJ_kg==clean.internal_energy_kJ_kg && tagged.entropy_kJ_kg_K==clean.entropy_kJ_kg_K,
+        "ordinary tail changed the effective source or conditions");
+  const auto& warning=tagged.warnings;
+  check(warning.size()==clean.warnings.size()+1 &&
+        warning.back().find("первой точкой с запятой")!=std::string::npos &&
+        warning.back().find("пропущен")!=std::string::npos,"missing ordinary tail warning");
+  const auto eof=decode_dos_document(source+"\x1aignored");
+  check(eof.ignored_after_eof && eof.text==source && parse_dos(eof.text).warnings==clean.warnings,
+        "Ctrl+Z must preserve the complete job without a semicolon warning");
+  reject(source+'\0'+"extra");
+ }
+ reject("<Ion>V=1,T=300,[He]=1,DEL=Ar;trailing");
+ reject("P=.1,I=300,[He]=1,FIX=He-.1;trailing");
+ reject("<Noion>V=1,T=1000,[He]=1,DEL=Ar;trailing");
+ reject("<Noion>P=.1,T=1000,[He]=1,FIX=He-.1;trailing");
+ bool wrapped_error=false;
+ try{(void)parse_dos("<Noion>P=.1,T=3\r\n0X,[He]=1;");}
+ catch(const std::runtime_error& e){wrapped_error=std::string(e.what()).find("line 2, column 2:")!=std::string::npos;}
+ check(wrapped_error,"wrapped input diagnostic lost its physical line or column");
  bool spaced_error=false;try{(void)parse_dos("<No ion>\nP=.  X,T=2000,(100%N2);");}catch(const std::runtime_error& e){spaced_error=std::string(e.what()).find("line 2, column 6:")!=std::string::npos;}
  check(spaced_error,"spaced input error location");
  auto spaced_directives=parse_dos("<Pr 0<10-20<Noion>P=.2,T=2000,(100%N2);");

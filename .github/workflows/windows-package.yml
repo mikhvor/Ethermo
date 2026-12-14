@@ -34,6 +34,17 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $result = $output | ConvertFrom-Json
           if (-not ($result.species | Where-Object { $_.name -eq 'H2O' -and $_.amount_mol -gt 1.8 })) { throw 'H2O result missing' }
+          $output = & (Join-Path $dest 'ethermo.exe') --dos-file (Join-Path $dest 'examples/water.inp')
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $steam = $output | ConvertFrom-Json
+          if ($steam.status -ne 'complete' -or ($steam.points.result.temperature_K -join ',') -ne '1000,3000') {
+            throw 'Packaged water.inp did not produce both temperatures'
+          }
+          foreach ($point in $steam.points) {
+            if ($point.status -ne 'ok' -or -not ($point.result.species | Where-Object { $_.name -eq 'OH' -and $_.amount_mol -gt 0 })) {
+              throw 'Automatic steam composition is missing OH'
+            }
+          }
       - uses: actions/upload-artifact@v6
         with:
           name: Ethermo-Windows-x64

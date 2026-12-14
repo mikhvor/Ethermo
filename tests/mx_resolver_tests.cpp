@@ -6,8 +6,40 @@ using namespace ethermo;
 namespace {
 void check(bool x,const char* msg){if(!x)throw std::runtime_error(msg);}
 template<class F> void reject(F f,const char* msg){try{f();}catch(const std::runtime_error&){return;}throw std::runtime_error(msg);}
+void zirconium_phases(const std::vector<Species>& data) {
+ const auto metals=parse_dos("<Noion>P=.1,T=850,[Mg]=1,[Zr]=1,[Ar]=4,MX1=k*Mg,k*Zr;");
+ const auto candidates=automatic_candidates(metals.elements,850,850,false,data);
+ const auto alpha=resolve_dos_mixtures(metals,850,metals.elements,candidates,data);
+ check(alpha.mixtures.size()==1 && alpha.mixtures[0].species==std::vector<std::string>{"Mg(cr)","Zr(a)"},
+       "alpha zirconium missing from solid solution");
+ check(std::find(alpha.pure_candidates.begin(),alpha.pure_candidates.end(),"Zr(a)")==alpha.pure_candidates.end() &&
+       std::find(alpha.pure_candidates.begin(),alpha.pure_candidates.end(),"Ar")!=alpha.pure_candidates.end(),
+       "zirconium solution changed pure candidates incorrectly");
+ // CaO remains crystalline across both zirconium transitions.
+ const auto oxide=parse_dos("<Noion>P=.1,T=1400,[Ca]=1,[O]=1,[Zr]=1,[Ar]=4,MX2=k*Zr,k*CaO;");
+ const auto beta=resolve_dos_mixtures(oxide,1400,oxide.elements,{"Zr(b)","CaO(cr)","Ar"},data);
+ check(beta.mixtures.size()==1 && beta.mixtures[0].id==2 &&
+       beta.mixtures[0].species==std::vector<std::string>{"Zr(b)","CaO(cr)"},"beta zirconium missing from solid solution");
+ for(double t:{1135.,2125.}) {
+  std::string error;
+  try {resolve_dos_mixtures(oxide,t,oxide.elements,{},data);}
+  catch(const std::runtime_error& e) {error=e.what();}
+  check(error.find("ambiguous phases")!=std::string::npos,"ambiguous zirconium transition not detected");
+ }
+ for(double t:{1000.,1400.})
+  reject([&]{resolve_dos_mixtures(metals,t,metals.elements,{},data);},"solid zirconium mixed with liquid magnesium");
+ const auto liquid=resolve_dos_mixtures(metals,2200,metals.elements,{"Mg(L)","Zr(L)","Ar"},data);
+ check(liquid.mixtures.size()==1 && liquid.mixtures[0].species==std::vector<std::string>{"Mg(L)","Zr(L)"},
+       "liquid zirconium no longer recognized");
+ for(const auto* name:{"Mg(a)","Mg(b)"}) {
+  std::vector<Species> other{find_species(data,"Mg(cr)"),find_species(data,"Zr(a)")};
+  other.front().name=name;
+  reject([&]{resolve_dos_mixtures(metals,850,metals.elements,{},other);},"unrelated polymorph accepted as solid");
+ }
+}
 void run(){
  const auto& data=nasa_species();
+ zirconium_phases(data);
  const auto job=parse_dos("<Noion>P=.1,T=1300,[Na]=1,[K]=1,MX1=k*Na,k*K;");
  const auto r=resolve_dos_mixtures(job,1300,job.elements,{"Na","K","Na(L)","K(L)","KNa"},data);
  check(r.mixtures.size()==1 && r.mixtures[0].species==std::vector<std::string>{"Na(L)","K(L)"},"liquid resolution failed");
@@ -18,8 +50,14 @@ void run(){
  const auto solids=resolve_dos_mixtures(job,300,job.elements,{"Na(cr)","K(cr)"},data);
  check(solids.mixtures[0].species==std::vector<std::string>{"Na(cr)","K(cr)"},"solid solution rejected");
  reject([&]{resolve_dos_mixtures(job,340,job.elements,{},data);},"mixed liquid and solid accepted");
- const auto unknown=parse_dos("<Noion>P=.1,T=2100,[Si]=1,[O]=3,[Al]=2,MX1=k*SiO2,k*Al2O3;");
- reject([&]{resolve_dos_mixtures(unknown,2100,unknown.elements,{},data);},"unknown aggregate state accepted");
+ const auto mixed=parse_dos("<Noion>P=.1,T=2100,[Si]=1,[O]=3,[Al]=2,MX1=k*SiO2,k*Al2O3;");
+ reject([&]{resolve_dos_mixtures(mixed,2100,mixed.elements,{},data);},"liquid silica mixed with solid alumina");
+ const auto oxides=parse_dos("<Noion>P=.1,T=900,[Zr]=1,[Al]=2,[O]=5,MX1=k*ZrO2,k*Al2O3;");
+ const auto zirconia=resolve_dos_mixtures(oxides,900,oxides.elements,{},data);
+ check(zirconia.mixtures[0].species==std::vector<std::string>{"ZrO2(III)","Al2O3(a)"},"solid oxide phases");
+ const auto salts=parse_dos("<Noion>P=.1,T=490,[K]=2,[Na]=2,[S]=2,[O]=8,MX1=k*K2S1O4,k*Na2S1O4;");
+ const auto sulfates=resolve_dos_mixtures(salts,490,salts.elements,{},data);
+ check(sulfates.mixtures[0].species==std::vector<std::string>{"K2SO4(II)","Na2SO4(IV)"},"solid sulfate phases");
  const auto absent=parse_dos("<Noion>P=.1,T=1300,[Na]=1,[Fe]=1,[O]=1,MX1=k*Na,k*FeO;");
  const auto missing=resolve_dos_mixtures(absent,1300,absent.elements,{"Na(L)"},data);
  check(missing.mixtures.size()==1 && missing.mixtures[0].species==std::vector<std::string>{"Na(L)"},"missing component changed group");
@@ -32,6 +70,15 @@ void run(){
  reject([&]{resolve_dos_mixtures(fixed,1300,fixed.elements,{},data);},"FIX conflict accepted");
  auto excluded=job;excluded.exclusions.push_back({"k*Na",job.mixtures[0].components[0].atoms,true,0,false});
  reject([&]{resolve_dos_mixtures(excluded,1300,excluded.elements,{},data);},"DEL conflict accepted");
+ for(const std::string op:{"FIX","DEL"}) {
+  const auto constrained=parse_dos("<Noion>P=.1,T=1300,[Na]=1,[K]=1,MX1=k*Na,k*K,"+op+"=12*Na"+(op=="FIX"?"-.1;":";"));
+  try {resolve_dos_mixtures(constrained,1300,constrained.elements,{},data);}
+  catch(const std::runtime_error& e) {
+   check(std::string(e.what()).find("conflicts with "+op)!=std::string::npos,"numeric phase marker misread in MX conflict");
+   continue;
+  }
+  throw std::runtime_error("MX conflict with numeric phase marker accepted");
+ }
  auto zero_coefficients=job;zero_coefficients.mixtures[0].components[0].coefficients=std::array<double,4>{0,0,0,0};
  check(resolve_dos_mixtures(zero_coefficients,1300,zero_coefficients.elements,{},data).mixtures[0].species==r.mixtures[0].species,"zero ideal coefficients rejected");
  auto nonideal=job;nonideal.mixtures[0].components[0].coefficients=std::array<double,4>{0,0,.001,0};

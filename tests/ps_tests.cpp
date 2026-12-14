@@ -1,4 +1,5 @@
 #include "ps.hpp"
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -8,7 +9,84 @@ namespace {
 void require(bool ok,const char* msg){if(!ok)throw std::runtime_error(msg);}
 template<class F> void reject(F f){bool caught=false;try{f();}catch(const std::runtime_error&){caught=true;}require(caught,"invalid P,S accepted");}
 template<class F> void reject_with(F f,const char* expected){try{f();}catch(const std::runtime_error& e){if(std::string(e.what()).find(expected)!=std::string::npos)return;throw std::runtime_error(std::string("unexpected rejection: ")+e.what());}throw std::runtime_error(std::string("expected rejection: ")+expected);}
+void pure_element() {
+    // Strongly bound condensed phase across the full bracket. The extensive
+    // entropy is n*2.5*R*ln(T), independent of gas pressure or dilution.
+    Interval fit{500,1500,{}};
+    fit.coefficients[2]=2.5;
+    ElementVector atoms{};atoms[*element_index("Ag")]=1;
+    Species gas{"Ag",atoms,false,{fit},false,0,"fixture"};
+    fit.coefficients[7]=-20000;
+    Species solid{"Ag(c)",atoms,true,{fit},false,0,"fixture"};
+    const std::vector<Species> catalog{gas,solid};
+    PSRequest p{standard_pressure,5*gas_constant*std::log(900.),500,1500,{},{"Ag","Ag(c)"},false};
+    p.element_moles[*element_index("Ag")]=2;
+    reject([&]{solve_ps(p,catalog);});
+    p.allow_condensed=true;
+    auto answer=solve_ps(p,catalog);
+    require(std::abs(answer.tp_result.temperature_K-900)<.001,"P,S incorrect solid temperature");
+    require(answer.tp_result.properties.ideal_gas_volume_m3==0 && !answer.warnings.empty(),"P,S pure phase volume");
+    const auto probe=[&](double t){return solve(Request{t,p.pressure_Pa,p.element_moles,p.candidates,false},catalog);};
+    // No implicit zero-volume exception for invalid states or other models.
+    reject_with([&]{solve_ps_with_evaluator(p,catalog,[&](double t){
+        auto v=probe(t);v.properties.entropy_J_per_K+=10;return v;
+    },200);},"entropy verification failed");
+    reject([&]{solve_ps_with_evaluator(p,catalog,[&](double t){
+        auto v=probe(t);v.properties.ideal_gas_volume_m3=1e-20;return v;
+    },200);});
+    reject([&]{solve_ps_with_evaluator(p,catalog,[&](double t){
+        auto v=probe(t);v.ideal_solution_model=true;return v;
+    },200);});
+    reject([&]{solve_ps_with_evaluator(p,catalog,[&](double t){
+        auto v=probe(t);v.amounts.erase(v.amounts.begin());return v;
+    },200);});
+    auto fixed=p;fixed.fixed_species={{"Ag(c)",2}};
+    reject([&]{solve_ps_with_evaluator(fixed,catalog,probe,200);});
+    auto second=solid;second.name="Ag(s)";
+    auto coexist=p;coexist.candidates.push_back(second.name);
+    reject([&]{solve_ps_with_evaluator(coexist,{gas,solid,second},[&](double t){
+        auto v=probe(t);v.amounts.back().moles=1;v.amounts.push_back({second.name,true,1});return v;
+    },200);});
+
+    // Two independent pure phases are valid. Splitting the silver between
+    // identical phases preserves every balance but makes the amounts ambiguous.
+    auto ar=gas;ar.name="Ar";ar.atoms={};ar.atoms[*element_index("Ar")]=1;
+    auto ar_solid=solid;ar_solid.name="Ar(c)";ar_solid.atoms=ar.atoms;
+    const std::vector<Species> pair{gas,solid,ar,ar_solid};
+    auto mixed=p;mixed.element_moles[*element_index("Ar")]=1;
+    mixed.candidates={"Ag","Ag(c)","Ar","Ar(c)"};
+    mixed.entropy_J_per_K=7.5*gas_constant*std::log(900.);
+    const auto both=[&](double t){return solve(Request{t,mixed.pressure_Pa,mixed.element_moles,mixed.candidates,false},pair);};
+    const auto recovered=solve_ps_with_evaluator(mixed,pair,both,200);
+    require(std::abs(recovered.tp_result.temperature_K-900)<.001 &&
+            recovered.tp_result.properties.ideal_gas_volume_m3==0,"P,S independent condensates rejected");
+    auto duplicate=mixed;duplicate.candidates.push_back(second.name);
+    reject([&]{solve_ps_with_evaluator(duplicate,{gas,solid,ar,ar_solid,second},[&](double t){
+        auto v=both(t);
+        for(auto& a:v.amounts)if(a.name==solid.name)a.moles=1;
+        v.amounts.push_back({second.name,true,1});return v;
+    },200);});
+}
+void ionized_graphite() {
+    const auto& data=nasa_species();
+    const double s=nasa_properties(find_species(data,"C(gr)"),2000).s_J_mol_K;
+    PSRequest p{standard_pressure,s,1800,2200,{1},{"C","C+","e-","C(gr)"},true};
+    p.allow_condensed=true;
+    const auto probe=[&](double t){return solve(Request{t,p.pressure_Pa,p.element_moles,p.candidates,true},data);};
+    const auto answer=solve_ps_with_evaluator(p,data,probe,200);
+    require(std::abs(answer.tp_result.temperature_K-2000)<.001,"ionized graphite P,S temperature");
+    require(answer.tp_result.ionized && answer.tp_result.properties.ideal_gas_volume_m3==0,"ionized graphite P,S phase");
+    reject([&]{solve_ps_with_evaluator(p,data,[&](double t){
+        auto v=probe(t);v.charge_residual_mol=1e-14;return v;
+    },200);});
+    reject([&]{solve_ps_with_evaluator(p,data,[&](double t){
+        auto v=probe(t);auto& a=v.amounts;
+        a.erase(std::remove_if(a.begin(),a.end(),[](const Amount& x){return x.name=="e-";}),a.end());return v;
+    },200);});
+}
 void run() {
+    pure_element();
+    ionized_graphite();
     const auto& data=nasa_species();
     Request tp{2000,200000,{}, {"H2","O2","H2O","H","O","OH"},false};tp.element_moles[1]=4;tp.element_moles[2]=2;
     auto expected=solve(tp,data);
@@ -52,12 +130,39 @@ void run() {
     answer=solve_ps(analytic,ideal);require(std::abs(answer.tp_result.temperature_K-1200)<.01,"ionized P,S temperature");
     auto solid=h;solid.name="H(s)";solid.condensed=true;solid.intervals[0].coefficients[7]=-1000;
     auto inert=h;inert.name="N";inert.atoms={0,0,0,1};ideal={h,solid,inert};
+    // At 2 bar, each equimolar gas has partial pressure 1 bar.
+    PSRequest full{2*standard_pressure,5*gas_constant*std::log(1200.),600,1800,
+                   {0,1,0,1},{},false,{{"H",1},{"N",1}}};
+    const auto fixed_gas=solve_ps(full,ideal);
+    require(std::abs(fixed_gas.tp_result.temperature_K-1200)<.001 &&
+            std::abs(fixed_gas.entropy_residual_J_per_K)<1e-5,"fully fixed P,S gas mixing");
+    auto partial=full;partial.fixed_species.pop_back();
+    reject_with([&]{solve_ps(partial,ideal);},"requires candidates");
+    full.fixed_species.front().first="H(s)";
+    full.allow_condensed=true;
+    full.entropy_J_per_K-=gas_constant*std::log(2.); // Only N contributes a pressure term.
+    const auto fixed_phases=solve_ps(full,ideal).tp_result;
+    require(std::abs(fixed_phases.temperature_K-1200)<.001 &&
+            std::abs(fixed_phases.properties.ideal_gas_volume_m3-gas_constant*1200/full.pressure_Pa)<1e-9,
+            "fully fixed P,S gas and condensed phase");
     analytic.candidates={"H","H(s)","N"};analytic.ionized=false;analytic.element_moles[3]=1;
     Request condensed_tp{analytic.minimum_K,analytic.pressure_Pa,analytic.element_moles,analytic.candidates,false};
     auto condensed=solve(condensed_tp,ideal);bool positive=false;for(const auto& a:condensed.amounts)if(a.condensed&&a.moles>0)positive=true;
     require(positive,"fixture did not produce positive condensed phase");
     analytic.entropy_J_per_K=condensed.properties.entropy_J_per_K;
     reject_with([&]{solve_ps(analytic,ideal);},"P,S does not support positive condensed phases");
+    analytic.allow_condensed=true;
+    const auto saturated=solve_ps(analytic,ideal);
+    require(saturated.tp_result.temperature_K==analytic.minimum_K,"P,S missed condensed endpoint");
+    require(!saturated.tp_result.gas_only_condensed_volume_ignored,"P,S volume model");
+    // A forged extensive entropy must still fail with a correct composition.
+    reject_with([&]{solve_ps_with_evaluator(analytic,ideal,[&](double t){
+        auto q=condensed_tp;q.temperature_K=t;
+        auto state=solve(q,ideal);
+        for(const auto& a:state.amounts)if(a.condensed)
+            state.properties.entropy_J_per_K-=a.moles*nasa_properties(solid,t).s_J_mol_K;
+        return state;
+    },200);},"P,S inner entropy verification failed");
 }
 }
 int main(){try{run();std::cout<<"P,S checks passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

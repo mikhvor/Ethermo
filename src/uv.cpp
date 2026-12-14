@@ -1,5 +1,6 @@
 #include "thermo.hpp"
 #include "fixed_charge_check.hpp"
+#include "trace_probes.hpp"
 #include <algorithm>
 #include <cmath>
 #include <iomanip>
@@ -32,7 +33,8 @@ ElementVector check_ranges(const UVRequest& r,const std::vector<Species>& data) 
         if(!fixed_names.insert(item.first).second)throw std::runtime_error("Duplicate UV fixed species: "+item.first);
         if(!std::isfinite(item.second)||item.second<0||(item.second>0 && item.second<std::numeric_limits<double>::min()))throw std::runtime_error("Invalid UV fixed amount: "+item.first);
         const auto& s=find_species_with_budget(data,item.first,r.budget);
-        if(s.condensed)throw std::runtime_error("UV FIX requires gas species: "+item.first);
+        if(s.condensed && !r.allow_fixed_condensate_volume)
+            throw std::runtime_error("UV FIX requires gas species: "+item.first);
         if(s.charge && !r.ionized)throw std::runtime_error("Charged UV FIX requires ionized model: "+item.first);
         bool has_atoms=false;
         for(size_t i=0;i<element_count;++i) {
@@ -54,7 +56,9 @@ ElementVector check_ranges(const UVRequest& r,const std::vector<Species>& data) 
         if(remaining[i]>0&&remaining[i]<1e-12)throw std::runtime_error("Invalid UV residual element balance");
         any_remaining|=remaining[i]>0;
     }
-    if(!any_remaining)throw std::runtime_error("UV fixed species consume the entire element balance");
+    if(!any_remaining && std::none_of(used.begin(),used.end(),[](double n){return n>0;}))
+        throw std::runtime_error("UV element balance is empty");
+    if(any_remaining && r.candidates.empty())throw std::runtime_error("UV requires candidates for remaining elements");
     std::set<std::string> seen;
     std::vector<std::string> names=r.candidates;
     for(const auto& name:r.candidates)if(!seen.insert(name).second)throw std::runtime_error("Duplicate UV candidate: "+name);
@@ -79,16 +83,7 @@ ElementVector check_ranges(const UVRequest& r,const std::vector<Species>& data) 
             const auto& a=ranges[i];const auto& prev=ranges[i-1];
             if(a.minimum_K<prev.maximum_K && a.minimum_K<=r.maximum_K && prev.maximum_K>=r.minimum_K)
                 throw std::runtime_error("UV bracket crosses overlapping data for "+name);
-            bool crosses_boundary=a.minimum_K>r.minimum_K && a.minimum_K<r.maximum_K;
-            if((a.minimum_K==r.minimum_K || a.minimum_K==r.maximum_K) && a.minimum_K==prev.maximum_K) {
-                const Interval* selected=nullptr;
-                for(const auto& original:s.intervals)
-                    if(a.minimum_K>=original.minimum_K && a.minimum_K<=original.maximum_K)selected=&original;
-                const bool upper_selected=selected && selected->minimum_K==a.minimum_K;
-                crosses_boundary=(a.minimum_K==r.minimum_K && !upper_selected) ||
-                                 (a.minimum_K==r.maximum_K && upper_selected);
-            }
-            if(a.minimum_K==prev.maximum_K && crosses_boundary) {
+            if(a.minimum_K==prev.maximum_K && crosses_thermo_boundary(s,a.minimum_K,r.minimum_K,r.maximum_K)) {
                 Species left=s,right=s;left.intervals={prev};right.intervals={a};
                 const auto l=nasa_properties(left,a.minimum_K),u=nasa_properties(right,a.minimum_K);
                 const double hs=std::max({gas_constant*a.minimum_K,std::abs(l.h_J_mol),std::abs(u.h_J_mol)});
@@ -117,7 +112,7 @@ Checked check_state(const UVRequest& r,const std::vector<Species>& data,const El
         throw std::runtime_error("Invalid inner TV result");
     if(std::abs(v.properties.ideal_gas_volume_m3-r.volume_m3)>1e-9*r.volume_m3)
         throw std::runtime_error("Inner TV volume balance failed verification");
-    ElementVector balance{};double gas=0,positive=0,negative=0,atom_sum=0,h=0,h_abs=0;bool electron=false;
+    ElementVector balance{};double gas=0,positive=0,negative=0,atom_sum=0,h=0,h_abs=0;
     std::set<std::string> seen;
     for(const auto& amount:v.amounts) {
         checkpoint(r.budget);
@@ -132,7 +127,6 @@ Checked check_state(const UVRequest& r,const std::vector<Species>& data,const El
         if(!s.condensed)gas+=amount.moles;
         const double q=amount.moles*s.charge;
         if(q>0)positive+=q;else negative-=q;
-        if(s.name=="e-"&&s.charge==-1&&amount.moles>0)electron=true;
         const double contribution=amount.moles*nasa_properties(s,t).h_J_mol;
         h+=contribution;h_abs+=std::abs(contribution);
     }
@@ -153,13 +147,9 @@ Checked check_state(const UVRequest& r,const std::vector<Species>& data,const El
     if(!std::isfinite(reconstructed_volume)||reconstructed_volume<=0 || std::abs(reconstructed_volume-r.volume_m3)>1e-9*r.volume_m3)
         throw std::runtime_error("Inner TV equation of state failed verification");
     if(r.ionized) {
-        if(!electron || !(positive>0) || !(negative>0) || !std::isfinite(positive)||!std::isfinite(negative)||!std::isfinite(v.charge_residual_mol))
-            throw std::runtime_error("Inner TV lacks charge carriers");
-        const double charge_tol=1e-9*std::max(positive,negative), actual=positive-negative;
-        if(std::abs(actual)>charge_tol || std::abs(v.charge_residual_mol-actual)>charge_tol)
-            throw std::runtime_error("Inner TV charge balance failed verification");
         checkpoint(r.budget);
-        detail::verify_remaining_charge(v.amounts,r.fixed_species);
+        detail::verify_ionized_charge(v,positive,negative,r.fixed_species,r.allow_negligible_traces,
+                                      "Inner TV charge balance failed verification");
         checkpoint(r.budget);
     }
     const double pv=v.pressure_Pa*r.volume_m3;
@@ -180,9 +170,10 @@ UVResult solve_uv_with_evaluator(const UVRequest& r,const std::vector<Species>& 
     if(!std::isfinite(r.volume_m3)||r.volume_m3<=0 || !std::isfinite(r.internal_energy_J) ||
        !std::isfinite(r.minimum_K)||!std::isfinite(r.maximum_K)||r.minimum_K<=0||r.maximum_K<=r.minimum_K)
         throw std::runtime_error("Invalid UV volume, internal energy or temperature bracket");
-    if(r.candidates.empty()||!eval)throw std::runtime_error("UV requires candidate species and TV evaluator");
+    if(!eval)throw std::runtime_error("UV requires TV evaluator");
     const auto remaining=check_ranges(r,data);
     double lo=r.minimum_K,hi=r.maximum_K;
+    detail::TraceProbes traces;
     const auto calc=[&](double t){
         checkpoint(r.budget);
         auto value=[&]() -> Result {
@@ -190,6 +181,7 @@ UVResult solve_uv_with_evaluator(const UVRequest& r,const std::vector<Species>& 
             catch(const CalculationCancelled&) {throw;}
             catch(...) {checkpoint(r.budget);throw;}
         }();
+        if(r.allow_negligible_traces)traces.observe(value);
         auto checked=check_state(r,data,remaining,std::move(value),t);
         checkpoint(r.budget);
         return checked;
@@ -209,10 +201,13 @@ UVResult solve_uv_with_evaluator(const UVRequest& r,const std::vector<Species>& 
         }
         out.temperature_bracket_K={lo,hi};out.uv_iterations=steps;
         out.warnings.push_back("Direct internal energy conditions and reference compatibility with NASA are unverified; physical applicability is unverified.");
-        if(std::any_of(out.tv_result.amounts.begin(),out.tv_result.amounts.end(),[](const Amount& x){return x.condensed && x.moles>0;}))
+        if(std::any_of(out.tv_result.amounts.begin(),out.tv_result.amounts.end(),[](const Amount& x){return x.condensed && x.moles>0;})) {
+            if(r.allow_fixed_condensate_volume)out.tv_result.gas_only_condensed_volume_ignored=true;
             out.warnings.push_back("Condensed phase volume is neglected; specified volume is the ideal gas volume, not verified total physical volume.");
+        }
         if(r.ionized)out.warnings.push_back("Ionized ideal-gas model uses a limited ion catalog; missing ions and nonideal plasma effects are not included.");
         checkpoint(r.budget);
+        traces.report(out.warnings,out.tv_result);
         return out;
     };
     const bool am=std::abs(fa)<=energy_tolerance*a.scale,bm=std::abs(fb)<=energy_tolerance*b.scale;
@@ -231,7 +226,14 @@ UVResult solve_uv_with_evaluator(const UVRequest& r,const std::vector<Species>& 
     throw std::runtime_error("UV iteration limit reached without convergence");
 }
 UVResult solve_uv(const UVRequest& r,const std::vector<Species>& data) {
-    return solve_uv_with_evaluator(r,data,[&](double t){Request q{t,0,r.element_moles,r.candidates,r.ionized,r.volume_m3};q.fixed_species=r.fixed_species;q.budget=r.budget;return solve(q,data);},200);
+    return solve_uv_with_evaluator(r,data,[&](double t) {
+        Request q{t,0,r.element_moles,r.candidates,r.ionized,r.volume_m3};
+        q.fixed_species=r.fixed_species;
+        q.budget=r.budget;
+        q.allow_negligible_traces=r.allow_negligible_traces;
+        q.allow_fixed_condensate_volume=r.allow_fixed_condensate_volume;
+        return solve(q,data);
+    },200);
 }
 std::string json(const UVResult& r) {
     std::ostringstream o;o<<std::setprecision(17)<<"{\"tv_result\":"<<json(r.tv_result)<<",\"target_internal_energy_J\":"<<r.target_internal_energy_J

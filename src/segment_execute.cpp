@@ -1,4 +1,5 @@
 #include "segment_execute.hpp"
+#include "entropy_balance.hpp"
 #include "calculation_budget.hpp"
 #include "fixed_charge_check.hpp"
 #include <algorithm>
@@ -51,7 +52,7 @@ void verify_hp_probe(const Result& v,const SegmentPointInput& in,double t,const 
     if(v.temperature_K!=t || v.pressure_Pa!=in.pressure_Pa || v.ionized!=in.ionized ||
        !std::isfinite(v.max_kkt_residual) || v.max_kkt_residual<0 || v.max_kkt_residual>1e-8 ||
        !std::isfinite(v.properties.enthalpy_J))throw std::runtime_error("Invalid segmented HP TP state");
-    ElementVector atoms{};std::set<std::string> seen;double h=0,abs_h=0,positive=0,negative=0,gas=0;bool electron=false;
+    ElementVector atoms{};std::set<std::string> seen;double h=0,abs_h=0,positive=0,negative=0,gas=0;
     for(const auto& a:v.amounts) {
         check(budget);
         if(!seen.insert(a.name).second || !allowed(a.name,names,in.fixed_species) || !std::isfinite(a.moles) || a.moles<0)
@@ -64,9 +65,16 @@ void verify_hp_probe(const Result& v,const SegmentPointInput& in,double t,const 
         if(!a.condensed)gas+=a.moles;
         const double charge=a.moles*a.charge;
         if(charge>0)positive+=charge;else negative-=charge;
-        if(a.name=="e-" && a.charge==-1 && a.moles>0)electron=true;
     }
-    if(!(gas>0) || !std::isfinite(gas) || !std::isfinite(h) || !std::isfinite(abs_h))throw std::runtime_error("Invalid segmented HP extensive properties");
+    // At fixed pressure the built-in TP solver also verifies the stability
+    // of an absent gas over independent pure phases. Such a probe
+    // can bracket a pressure-based root even when the final state is gaseous.
+    const bool pure_condensed=gas==0 && in.fixed_species.empty() &&
+        (in.mode==SegmentMode::hp || (in.mode==SegmentMode::ps && in.allow_condensed_entropy)) &&
+        detail::fully_condensed(v,in.element_moles,
+            [&](const std::string& n)->const Species& {return lookup(catalog,n,budget);});
+    if((!(gas>0) && !pure_condensed) || !std::isfinite(gas) || !std::isfinite(h) || !std::isfinite(abs_h))
+        throw std::runtime_error("Invalid segmented HP extensive properties");
     for(const auto& name:names)if(!seen.count(name))throw std::runtime_error("Segmented HP omitted a free species");
     for(const auto& fixed:in.fixed_species) {
         check(budget);const auto it=std::find_if(v.amounts.begin(),v.amounts.end(),[&](const Amount& a){return a.name==fixed.first;});
@@ -79,29 +87,40 @@ void verify_hp_probe(const Result& v,const SegmentPointInput& in,double t,const 
     }
     const double scale=std::max({std::abs(in.target_energy_J),abs_h,gas_constant*t*atom_sum});
     if(!std::isfinite(scale) || scale<=0 || std::abs(h-v.properties.enthalpy_J)>1e-9*scale)throw std::runtime_error("Segmented HP enthalpy mismatch");
-    if(in.ionized) {
-        const double qscale=std::max(positive,negative);
-        if(!electron || !(positive>0) || !(negative>0) || !std::isfinite(qscale) || !std::isfinite(v.charge_residual_mol) ||
-           std::abs(positive-negative)>1e-9*qscale || std::abs(v.charge_residual_mol-(positive-negative))>1e-9*qscale)
-            throw std::runtime_error("Segmented HP charge balance mismatch");
-        detail::verify_remaining_charge(v.amounts,in.fixed_species);
+    if(in.ionized && !pure_condensed) {
+        detail::verify_ionized_charge(v,positive,negative,in.fixed_species,in.allow_negligible_traces,
+                                      "Segmented HP charge balance mismatch");
     }
     check(budget);
 }
-// Recheck scan states before using their entropy to construct a bracket.
-void verify_entropy_scan(const Result& v,const SegmentPointInput& input,double t,const std::vector<std::string>& names,const std::vector<Species>& catalog,const CalculationBudget* budget) {
+// A scan point and an exact boundary must use the same entropy and phase
+// checks as the interior search. No interpolation across a missing fit.
+struct CheckedEntropy { double total,scale;bool condensed; };
+CheckedEntropy verify_entropy_scan(const Result& v,const SegmentPointInput& input,double t,const std::vector<std::string>& names,const std::vector<Species>& catalog,const CalculationBudget* budget) {
     auto req=input;req.target_energy_J=0;
     if(input.mode==SegmentMode::vs)req.pressure_Pa=v.pressure_Pa;
+    double gas=0,atoms=0;
+    for(const auto& a:v.amounts) {
+        check(budget);
+        if(a.condensed && a.moles>0 && !input.allow_condensed_entropy)throw EntropyCondensed{};
+        if(!a.condensed)gas+=a.moles;
+    }
     verify_hp_probe(v,req,t,names,catalog,budget);
-    double gas=0,atoms=0,s=0,absolute=0;
-    for(const auto& a:v.amounts){check(budget);if(a.condensed&&a.moles>0)throw EntropyCondensed{};if(!a.condensed)gas+=a.moles;}
-    if(!std::isfinite(gas)||gas<=0||!std::isfinite(v.pressure_Pa)||v.pressure_Pa<=0)throw std::runtime_error("Invalid entropy scan gas state");
+    // verify_hp_probe already checked any zero-gas P,S state. A V,S
+    // request still requires positive gas and a representable volume.
+    if(!std::isfinite(v.pressure_Pa)||v.pressure_Pa<=0)throw std::runtime_error("Invalid entropy scan gas state");
     const double vol=gas*gas_constant*t/v.pressure_Pa;
-    if(!std::isfinite(vol)||vol<=0||!std::isfinite(v.properties.ideal_gas_volume_m3)||std::abs(v.properties.ideal_gas_volume_m3-vol)>1e-9*vol || (input.mode==SegmentMode::vs && std::abs(vol-input.volume_m3)>1e-9*input.volume_m3))throw std::runtime_error("Entropy scan volume mismatch");
-    for(const auto& a:v.amounts)if(!a.condensed && a.moles>0){check(budget);const auto& species=lookup(catalog,a.name,budget);const double part=a.moles*(nasa_properties(species,t).s_J_mol_K-gas_constant*(std::log(a.moles)-std::log(gas)+std::log(v.pressure_Pa)-std::log(standard_pressure)));if(!std::isfinite(part))throw std::runtime_error("Invalid entropy scan contribution");s+=part;absolute+=std::abs(part);}
+    if(!std::isfinite(vol)||(gas>0 && vol<=0)||!std::isfinite(v.properties.ideal_gas_volume_m3)||
+       std::abs(v.properties.ideal_gas_volume_m3-vol)>1e-9*vol ||
+       (input.mode==SegmentMode::vs && (vol<=0 || std::abs(vol-input.volume_m3)>1e-9*input.volume_m3)))
+        throw std::runtime_error("Entropy scan volume mismatch");
+    const auto balance=detail::entropy_balance(v,gas,[&](const std::string& n)->const Species& {
+        return lookup(catalog,n,budget);
+    });
     for(double n:input.element_moles)atoms+=n;
-    const double scale=std::max({std::abs(input.target_entropy_J_per_K),absolute,gas_constant*atoms});
-    if(!std::isfinite(s)||!std::isfinite(scale)||scale<=0||!std::isfinite(v.properties.entropy_J_per_K)||std::abs(s-v.properties.entropy_J_per_K)>1e-9*scale)throw std::runtime_error("Entropy scan verification failed");
+    const double scale=std::max({std::abs(input.target_entropy_J_per_K),balance.absolute,gas_constant*atoms});
+    if(!std::isfinite(balance.total)||!std::isfinite(scale)||scale<=0||!std::isfinite(v.properties.entropy_J_per_K)||std::abs(balance.total-v.properties.entropy_J_per_K)>1e-9*scale)throw std::runtime_error("Entropy scan verification failed");
+    return {balance.total,scale,balance.condensed};
 }
 std::string model_warning(const SegmentPointPlan& point,const SegmentCoverage& coverage,std::size_t max) {
     std::string warning="Only catalog species were considered; missing phases and physical completeness are unverified.";
@@ -161,14 +180,37 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
     try {
         for(std::size_t i=0;i<output.plan.points.size();++i) {
             check(budget);const auto& point=output.plan.points[i];
+            // Keep the original FIX IDs in the plan. Every probe and its
+            // independent verification must use the same local assignment.
+            std::optional<SegmentPointInput> local;
+            const auto input_for=[&](const SegmentCoverage& coverage)->const SegmentPointInput& {
+                if(point.input.fixed_condensates.empty())return point.input;
+                if(!local) {
+                    local=point.input;
+                    local->fixed_condensates.clear();
+                }
+                for(const auto id:coverage.fixed_available) {
+                    check(budget);
+                    const auto& phase=point.species.at(id);
+                    local->fixed_species.at(phase.fixed_index).first=phase.name;
+                }
+                return *local;
+            };
+            const auto configure=[&](auto& request,const SegmentPointInput& input) {
+                request.fixed_species=input.fixed_species;
+                request.budget=budget;
+                request.allow_negligible_traces=input.allow_negligible_traces;
+            };
             for(std::size_t j=0;j<point.segments.size();++j) {
                 check(budget);auto& attempt=output.points[i].segments[j];const auto& segment=point.segments[j];
-                if(!segment.has_search_interval || !segment.coverage.fixed_unavailable.empty() || segment.coverage.free_available.empty() ||
+                if(!segment.has_search_interval || !segment.coverage.fixed_unavailable.empty() ||
+                   (segment.coverage.free_available.empty() && !segment.coverage.fully_fixed) ||
                    segment.coverage.reason!="No calculation performed; roots and stability are unverified") {
                     const std::string& reason=segment.coverage.reason;
                     add_string(bytes,reason,limits.max_estimated_output_bytes);attempt.reason=reason;continue;
                 }
                 if(output.roots>=limits.max_results)throw ResultLimit{};
+                const auto& input=input_for(segment.coverage);
                 std::vector<std::string> names;names.reserve(segment.coverage.free_available.size());
                 for(const auto id:segment.coverage.free_available) {
                     check(budget);if(id>=point.species.size())throw std::runtime_error("Invalid canonical candidate index");
@@ -187,29 +229,58 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
                     std::ostringstream note;note.imbue(std::locale::classic());note<<std::setprecision(17)<<" Skipped "<<t<<" K: "<<message<<".";
                     attempt.reason+=note.str();
                 };
+                double last_probe_K=0;
                 const auto probe=[&](double t) {
                     check(budget);if(output.probes>=limits.max_probes)throw ProbeLimit{};++output.probes;
+                    last_probe_K=t;
                     const bool volume=point.input.mode==SegmentMode::uv || point.input.mode==SegmentMode::vs;
                     const bool entropy=point.input.mode==SegmentMode::ps || point.input.mode==SegmentMode::vs;
                     Request q{t,volume?0:point.input.pressure_Pa,point.input.element_moles,names,point.input.ionized};
                     if(volume)q.volume_m3=point.input.volume_m3;
-                    q.fixed_species=point.input.fixed_species;q.budget=budget;
+                    q.allow_fixed_condensate_volume=input.allow_fixed_condensate_volume;
+                    configure(q,input);
                     Result state;
                     try {state=solve(q,catalog);check(budget);}
                     catch(const TPNumericalError& e) {check(budget);if(entropy)record_skip(t,e.what());throw;}
                     catch(const CalculationCancelled&) {throw;}
                     catch(...) {check(budget);throw;}
-                    if(entropy) {
+                    if(entropy && !input.allow_condensed_entropy) {
                         for(const auto& a:state.amounts)if(a.condensed && a.moles>0)
                             {EntropyCondensed e;record_skip(t,e.what());throw e;}
                     }
                     if(point.input.mode==SegmentMode::uv)
                         for(const auto& a:state.amounts)if(a.condensed && a.moles>0)uv_condensed_probe=true;
-                    if(point.input.mode==SegmentMode::hp)verify_hp_probe(state,point.input,t,names,catalog,budget);
+                    if(input.mode==SegmentMode::hp)verify_hp_probe(state,input,t,names,catalog,budget);
                     return state;
                 };
-                const auto entropy_search=[&](auto request,auto solver) {
+                const auto solve_bracket=[&](auto& request,auto solver) {
                     try {return solver(request,catalog,probe,limits.max_iterations_per_bracket);}
+                    catch(const GasFractionUnderflow& failure) {
+                        // Only trim a failed cold endpoint. Never bridge a
+                        // failed interior probe, change the list or skip a gap.
+                        if(!point.input.ionized_overlay || last_probe_K!=request.minimum_K)throw;
+                        double bad=request.minimum_K,good=request.maximum_K;
+                        (void)probe(good);
+                        for(unsigned k=0;k<52;++k) {
+                            const double mid=bad+(good-bad)/2;
+                            if(mid==bad || mid==good)break;
+                            try {(void)probe(mid);good=mid;}
+                            catch(const GasFractionUnderflow&) {bad=mid;}
+                        }
+                        if(!(good<request.maximum_K))throw;
+                        std::ostringstream message;
+                        message.imbue(std::locale::classic());
+                        message<<std::setprecision(12)<<"Incomp: участок от "<<request.minimum_K<<" до "<<good
+                               <<" К не проверен из-за слишком малой доли газа. "<<failure.what();
+                        request.minimum_K=good;
+                        auto result=solver(request,catalog,probe,limits.max_iterations_per_bracket);
+                        result.warnings.push_back(message.str());
+                        return result;
+                    }
+                };
+                const auto entropy_search=[&](auto request,auto solver) {
+                    request.allow_condensed=input.allow_condensed_entropy;
+                    try {return solve_bracket(request,solver);}
                     catch(const TPNumericalError&) {}
                     catch(const EntropyCondensed&) {}
                     // Fixed-size scan. A failed sample breaks adjacency; an
@@ -217,10 +288,10 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
                     bool previous=false;double previous_t=0,previous_f=0;
                     for(unsigned k=0;k<=16;++k) {
                         check(budget);
-                        const double t=segment.first_interior_K+(segment.last_interior_K-segment.first_interior_K)*(static_cast<double>(k)/16);
+                        const double t=request.minimum_K+(request.maximum_K-request.minimum_K)*(static_cast<double>(k)/16);
                         std::optional<Result> state;
                         try {
-                            state=probe(t);verify_entropy_scan(*state,point.input,t,names,catalog,budget);
+                            state=probe(t);verify_entropy_scan(*state,input,t,names,catalog,budget);
                         } catch(const TPNumericalError&) {previous=false;continue;}
                           catch(const EntropyCondensed&) {previous=false;continue;}
                         const double f=state->properties.entropy_J_per_K-point.input.target_entropy_J_per_K;
@@ -243,8 +314,8 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
                     if(point.input.mode==SegmentMode::hp) {
                         HPRequest r{point.input.pressure_Pa,point.input.target_energy_J,segment.first_interior_K,segment.last_interior_K,
                                     point.input.element_moles,names,"user_direct",{},point.input.ionized};
-                        r.fixed_species=point.input.fixed_species;r.budget=budget;
-                        auto result=solve_hp_with_evaluator(r,catalog,probe,limits.max_iterations_per_bracket);
+                        configure(r,input);
+                        auto result=solve_bracket(r,solve_hp_with_evaluator);
                         result.warnings.push_back(model_warning(point,segment.coverage,limits.max_estimated_output_bytes));
                         charge_result(bytes,result.tp_result,limits.max_estimated_output_bytes);charge_warnings(bytes,result.warnings,limits.max_estimated_output_bytes);
                         add_string(bytes,result.enthalpy_provenance,limits.max_estimated_output_bytes);
@@ -254,8 +325,9 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
                     } else if(point.input.mode==SegmentMode::uv) {
                         UVRequest r{point.input.volume_m3,point.input.target_energy_J,segment.first_interior_K,segment.last_interior_K,
                                     point.input.element_moles,names,point.input.ionized};
-                        r.fixed_species=point.input.fixed_species;r.budget=budget;
-                        auto result=solve_uv_with_evaluator(r,catalog,probe,limits.max_iterations_per_bracket);
+                        r.allow_fixed_condensate_volume=input.allow_fixed_condensate_volume;
+                        configure(r,input);
+                        auto result=solve_bracket(r,solve_uv_with_evaluator);
                         const bool condensed=std::any_of(result.tv_result.amounts.begin(),result.tv_result.amounts.end(),[](const Amount& a){return a.condensed && a.moles>0;});
                         result.tv_result.gas_only_condensed_volume_ignored=condensed;
                         if(uv_condensed_probe && !condensed)result.warnings.push_back("Condensed phase occurred in a UV search probe; its volume was neglected in that probe.");
@@ -266,14 +338,15 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
                         attempt.uv=std::move(result);
                     } else if(point.input.mode==SegmentMode::ps) {
                         PSRequest r{point.input.pressure_Pa,point.input.target_entropy_J_per_K,segment.first_interior_K,segment.last_interior_K,point.input.element_moles,names,point.input.ionized};
-                        r.fixed_species=point.input.fixed_species;r.budget=budget;
+                        configure(r,input);
                         auto result=entropy_search(r,solve_ps_with_evaluator);
                         result.warnings.push_back(model_warning(point,segment.coverage,limits.max_estimated_output_bytes));
                         charge_result(bytes,result.tp_result,limits.max_estimated_output_bytes);charge_warnings(bytes,result.warnings,limits.max_estimated_output_bytes);add_string(bytes,reason,limits.max_estimated_output_bytes);
                         attempt.reason=reason;attempt.ps=std::move(result);
                     } else {
                         VSRequest r{point.input.volume_m3,point.input.target_entropy_J_per_K,segment.first_interior_K,segment.last_interior_K,point.input.element_moles,names,point.input.ionized};
-                        r.fixed_species=point.input.fixed_species;r.budget=budget;
+                        r.allow_fixed_condensate_volume=input.allow_fixed_condensate_volume;
+                        configure(r,input);
                         auto result=entropy_search(r,solve_vs_with_evaluator);
                         result.warnings.push_back(model_warning(point,segment.coverage,limits.max_estimated_output_bytes));
                         charge_result(bytes,result.tv_result,limits.max_estimated_output_bytes);charge_warnings(bytes,result.warnings,limits.max_estimated_output_bytes);add_string(bytes,reason,limits.max_estimated_output_bytes);
@@ -297,17 +370,18 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
             }
             for(std::size_t j=0;j<point.boundaries.size();++j) {
                 check(budget);auto& attempt=output.points[i].boundaries[j];const auto& boundary=point.boundaries[j];const auto& coverage=boundary.coverage;
-                if(!coverage.fixed_unavailable.empty() || coverage.free_available.empty() || coverage.reason!="No calculation performed; roots and stability are unverified") {
+                if(!coverage.fixed_unavailable.empty() || (coverage.free_available.empty() && !coverage.fully_fixed) ||
+                   coverage.reason!="No calculation performed; roots and stability are unverified") {
                     add_string(bytes,coverage.reason,limits.max_estimated_output_bytes);attempt.reason=coverage.reason;continue;
                 }
                 if(output.roots>=limits.max_results)throw ResultLimit{};
                 if(output.probes>=limits.max_probes)throw ProbeLimit{};
+                const auto& input=input_for(coverage);
                 std::vector<std::string> names;names.reserve(coverage.free_available.size());
                 for(const auto id:coverage.free_available) {check(budget);if(id>=point.species.size())throw std::runtime_error("Invalid canonical candidate index");names.push_back(point.species[id].name);}
                 try {
-                    // nasa_properties selects the last matching interval in
-                    // catalog order; only accept a boundary when that order
-                    // actually selects the upper interval unambiguously.
+                    // A shared endpoint is resolved by the catalog's own
+                    // convention. Overlapping or unordered fits are ambiguous.
                     const auto validate_order=[&](const std::string& name) {
                         const auto& ranges=lookup(catalog,name,budget).intervals;
                         for(std::size_t k=1;k<ranges.size();++k) {
@@ -317,20 +391,19 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
                         }
                     };
                     for(const auto& name:names)validate_order(name);
-                    for(const auto& fixed:point.input.fixed_species)validate_order(fixed.first);
-                    if(point.input.mode==SegmentMode::uv)
-                        for(const auto& fixed:point.input.fixed_species)if(lookup(catalog,fixed.first,budget).condensed)
+                    for(const auto& fixed:input.fixed_species)validate_order(fixed.first);
+                    if(point.input.mode==SegmentMode::uv && !input.allow_fixed_condensate_volume)
+                        for(const auto& fixed:input.fixed_species)if(lookup(catalog,fixed.first,budget).condensed)
                             throw std::runtime_error("UV FIX requires gas species: "+fixed.first);
                     ++output.probes;
                     const bool volume=point.input.mode==SegmentMode::uv || point.input.mode==SegmentMode::vs;
                     const bool entropy=point.input.mode==SegmentMode::ps || point.input.mode==SegmentMode::vs;
                     Request q{boundary.temperature_K,volume?0:point.input.pressure_Pa,point.input.element_moles,names,point.input.ionized};
                     if(volume)q.volume_m3=point.input.volume_m3;
-                    q.fixed_species=point.input.fixed_species;q.budget=budget;
+                    q.allow_fixed_condensate_volume=input.allow_fixed_condensate_volume;
+                    configure(q,input);
                     auto state=solve(q,catalog);check(budget);
-                    auto verification_input=point.input;
-                    if(entropy)verification_input.target_energy_J=0;
-                    if(entropy)for(const auto& a:state.amounts)if(a.condensed && a.moles>0)throw std::runtime_error("Segmented entropy calculation requires gas-only probes");
+                    auto verification_input=input;
                     if(volume) {
                         if(!std::isfinite(state.pressure_Pa)||state.pressure_Pa<=0 || !std::isfinite(state.properties.ideal_gas_volume_m3) || std::abs(state.properties.ideal_gas_volume_m3-point.input.volume_m3)>1e-9*point.input.volume_m3)
                             throw std::runtime_error("Segmented UV volume mismatch");
@@ -339,23 +412,18 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
                         if(!std::isfinite(pv)||!std::isfinite(ideal)||pv<=0||std::abs(pv-ideal)>1e-9*std::max(pv,ideal))throw std::runtime_error("Segmented UV equation of state mismatch");
                         verification_input.pressure_Pa=state.pressure_Pa;
                     }
-                    verify_hp_probe(state,verification_input,boundary.temperature_K,names,catalog,budget);
                     if(entropy) {
-                        double gas=0,atoms=0,calculated=0,absolute=0;
-                        for(const auto& a:state.amounts)if(!a.condensed)gas+=a.moles;
-                        if(!std::isfinite(gas)||gas<=0||!std::isfinite(state.pressure_Pa)||state.pressure_Pa<=0)throw std::runtime_error("Invalid boundary entropy gas state");
-                        const double ideal_volume=gas*gas_constant*boundary.temperature_K/state.pressure_Pa;
-                        if(!std::isfinite(ideal_volume)||ideal_volume<=0||!std::isfinite(state.properties.ideal_gas_volume_m3)||std::abs(state.properties.ideal_gas_volume_m3-ideal_volume)>1e-9*ideal_volume)throw std::runtime_error("Boundary entropy gas volume mismatch");
-                        for(const auto& a:state.amounts)if(!a.condensed && a.moles>0){check(budget);const auto& species=lookup(catalog,a.name,budget);const double part=a.moles*(nasa_properties(species,boundary.temperature_K).s_J_mol_K-gas_constant*(std::log(a.moles)-std::log(gas)+std::log(state.pressure_Pa)-std::log(standard_pressure)));if(!std::isfinite(part))throw std::runtime_error("Invalid boundary entropy contribution");calculated+=part;absolute+=std::abs(part);}
-                        for(double n:point.input.element_moles)atoms+=n;
-                        const double scale=std::max({std::abs(point.input.target_entropy_J_per_K),absolute,gas_constant*atoms});
-                        const double residual=calculated-point.input.target_entropy_J_per_K;
-                        if(!std::isfinite(calculated)||!std::isfinite(scale)||scale<=0||!std::isfinite(residual)||!std::isfinite(state.properties.entropy_J_per_K)||std::abs(calculated-state.properties.entropy_J_per_K)>1e-9*scale)throw std::runtime_error("Invalid boundary entropy state");
+                        const auto checked=verify_entropy_scan(state,input,boundary.temperature_K,names,catalog,budget);
+                        const double scale=checked.scale,residual=checked.total-point.input.target_entropy_J_per_K;
+                        if(!std::isfinite(residual))throw std::runtime_error("Invalid boundary entropy state");
                         if(std::abs(residual)>(1e-8+64*std::numeric_limits<double>::epsilon())*scale)throw std::runtime_error("Boundary entropy does not match target");
-                        const std::string reason="Local boundary match; it may duplicate a nearby interval root; other roots and zones remain unverified";
+                        state.gas_only_condensed_volume_ignored=volume && checked.condensed;
+                        std::string reason="Local boundary match; it may duplicate a nearby interval root; other roots and zones remain unverified";
+                        if(checked.condensed)reason+=" Pure condensed phases contribute to entropy. Volume includes only ideal gas.";
                         charge_result(bytes,state,limits.max_estimated_output_bytes);add_string(bytes,reason,limits.max_estimated_output_bytes);
                         attempt.reason=reason;attempt.entropy_residual_J_per_K=residual;attempt.entropy_scale_J_per_K=scale;attempt.state=std::move(state);attempt.status=SegmentAttemptStatus::root;++output.roots;check(budget);continue;
                     }
+                    verify_hp_probe(state,verification_input,boundary.temperature_K,names,catalog,budget);
                     double absolute_h=0,atoms=0;
                     for(const auto& a:state.amounts){check(budget);absolute_h+=std::abs(a.moles*nasa_properties(lookup(catalog,a.name,budget),boundary.temperature_K).h_J_mol);}
                     for(double n:point.input.element_moles)atoms+=n;
@@ -382,7 +450,7 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
             }
         }
         check(budget);
-        output.stop_reason="Other possible roots and physical completeness remain unverified";
+        output.stop_reason=segment_search_finished;
     } catch(const CalculationCancelled& e) {output.stop_reason=e.what();}
       catch(const std::bad_alloc&) {output.stop_reason="out of memory";}
       catch(const std::length_error&) {output.stop_reason="size limit";}

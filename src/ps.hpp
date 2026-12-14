@@ -8,6 +8,8 @@ struct PSRequest {
     bool ionized{};
     std::vector<std::pair<std::string,double>> fixed_species;
     const CalculationBudget* budget{};
+    bool allow_condensed{}; // Zero gas requires independent pure neutral phases without FIX.
+    bool allow_negligible_traces{};
 };
 struct PSResult {
     Result tp_result;
@@ -19,8 +21,8 @@ struct PSResult {
 // Uses the same NASA coverage and continuity checks as P,S, including
 // candidate phases whose amounts happen to be zero at sampled endpoints.
 void validate_ps_species_intervals(const Species&,double minimum_K,double maximum_K);
-// Every evaluated equilibrium must be gas-only; positive condensed amounts
-// and phase coexistence are unsupported. Input entropy reference must match.
+// Gas-only by default. Ordinary DOS jobs may include pure condensed phases.
+// Volume always refers to the ideal gas. Input entropy reference must match.
 PSResult solve_ps(const PSRequest&, const std::vector<Species>&);
 // Test/internal seam for a trusted built-in solver. Every probe uses evaluator.
 // An untrusted evaluator can forge KKT residuals; it is not independently

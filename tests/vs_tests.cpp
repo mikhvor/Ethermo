@@ -1,5 +1,6 @@
 #include "vs.hpp"
 #include "json_test.hpp"
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -34,6 +35,14 @@ void run() {
     analytic.entropy_J_per_K=gas_constant*(2.5*std::log(1200.0)-std::log(2.0));
     auto answer=solve_vs(analytic,ideal);require(std::abs(answer.tv_result.temperature_K-1200)<.001,"analytic ideal-gas entropy");
     analytic.maximum_K=1800;
+    auto full=analytic;full.candidates.clear();full.fixed_species={{"H",1}};
+    const auto fixed_gas=solve_vs(full,ideal);
+    require(std::abs(fixed_gas.tv_result.temperature_K-1200)<.001 &&
+            std::abs(fixed_gas.tv_result.pressure_Pa-200000)<.001,"fully fixed V,S gas state");
+    auto partial=full;partial.fixed_species.front().second=std::nextafter(1.,0.);
+    reject_with([&]{solve_vs(partial,ideal);},"requires candidates");
+    auto short_data=ideal;short_data.front().intervals.front().minimum_K=700;
+    reject_with([&]{solve_vs(full,short_data);},"bracket crosses missing data");
     std::vector<double> probes;
     const auto evaluate=[&](double t){probes.push_back(t);return solve(Request{t,0,analytic.element_moles,analytic.candidates,false,analytic.volume_m3},ideal);};
     const auto intercepted=solve_vs_with_evaluator(analytic,ideal,evaluate,200);
@@ -67,6 +76,24 @@ void run() {
     auto ion_result=solve(ion_tp,ideal);analytic.candidates=ion_tp.candidates;analytic.ionized=true;analytic.entropy_J_per_K=ion_result.properties.entropy_J_per_K;
     answer=solve_vs(analytic,ideal);require(std::abs(answer.tv_result.temperature_K-1200)<.01,"ionized V,S temperature");
     auto solid=h;solid.name="H(s)";solid.condensed=true;solid.intervals[0].coefficients[7]=-1000;
+    full.fixed_species.front().first=solid.name;
+    reject_with([&]{solve_vs(full,{solid});},"Volume FIX requires gas species");
+    full.allow_condensed=true;
+    reject_with([&]{solve_vs(full,{solid});},"Volume FIX requires gas species");
+    full.allow_fixed_condensate_volume=true;
+    reject_with([&]{solve_vs(full,{solid});},"positive gas amount");
+    full.element_moles[1]=2;
+    full.fixed_species.push_back({"H",1});
+    // At 1200 K each mole has S0/R=2.5 ln(T). Only H(g) has a pressure term.
+    full.entropy_J_per_K=gas_constant*(5*std::log(1200.)-std::log(2.));
+    const auto fixed_mixed=solve_vs(full,{h,solid});
+    require(std::abs(fixed_mixed.tv_result.temperature_K-1200)<.001 &&
+            std::abs(fixed_mixed.tv_result.pressure_Pa-200000)<.001 &&
+            std::abs(fixed_mixed.entropy_residual_J_per_K)<1e-5 &&
+            fixed_mixed.tv_result.gas_only_condensed_volume_ignored,"fully fixed V,S gas and condensate");
+    require(std::any_of(fixed_mixed.warnings.begin(),fixed_mixed.warnings.end(),
+            [](const auto& w){return w.find("Volume includes only ideal gas")!=std::string::npos;}),
+            "V,S fixed condensate volume warning missing");
     auto inert=h;inert.name="N";inert.atoms={0,0,0,1};ideal={h,solid,inert};
     analytic.candidates={"H","H(s)","N"};analytic.ionized=false;analytic.element_moles[3]=1;
     Request condensed_tp{analytic.minimum_K,0,analytic.element_moles,analytic.candidates,false,analytic.volume_m3};
@@ -74,6 +101,18 @@ void run() {
     require(positive,"fixture did not produce positive condensed phase");
     analytic.entropy_J_per_K=condensed.properties.entropy_J_per_K;
     reject_with([&]{solve_vs(analytic,ideal);},"V,S does not support positive condensed phases");
+    analytic.allow_condensed=true;
+    const auto saturated=solve_vs(analytic,ideal);
+    require(saturated.tv_result.temperature_K==analytic.minimum_K,"V,S missed condensed endpoint");
+    require(saturated.tv_result.gas_only_condensed_volume_ignored,"V,S volume model");
+    // A forged extensive entropy must still fail with a correct composition.
+    reject_with([&]{solve_vs_with_evaluator(analytic,ideal,[&](double t){
+        auto q=condensed_tp;q.temperature_K=t;
+        auto state=solve(q,ideal);
+        for(const auto& a:state.amounts)if(a.condensed)
+            state.properties.entropy_J_per_K-=a.moles*nasa_properties(solid,t).s_J_mol_K;
+        return state;
+    },200);},"V,S inner entropy verification failed");
 }
 }
 int main(){try{run();std::cout<<"V,S checks passed\n";return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

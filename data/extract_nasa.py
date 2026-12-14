@@ -125,11 +125,13 @@ ions = ["AL+", "AL-", "ALCL+", "ALO+", "ALO-", "ALO2-", "AL2O+", "AL2O2+",
         "C2+", "C2-", "CL+", "CL-", "H+", "H-", "HCO+", "HO2-",
         "H2+", "H2-", "H2O+", "H3O+", "N+", "N-", "NH+", "NH4+",
         "NO+", "NO2-", "NO3-", "N2+", "N2-", "N2O+", "O+", "O-",
-        "OH+", "OH-", "O2+", "O2-", "e-", "Zr+", "Zr-", "ZrO+", "Mg+", "MgCL+", "K+", "Na+", "K-", "K2+", "Na-", "He+", "Ne+", "F+", "F-", "S+", "S-"]
+        "OH+", "OH-", "O2+", "O2-", "e-", "Zr+", "Zr-", "ZrO+", "Mg+", "MgCL+", "K+", "Na+", "K-", "K2+", "Na-", "He+", "Ne+", "F+", "F-", "S+", "S-", "Kr+", "Xe+"]
 ion_aliases = {"AL+":"Al+", "AL-":"Al-", "ALCL+":"AlCl+", "ALO+":"AlO+",
                "ALO-":"AlO-", "ALO2-":"AlO2-", "AL2O+":"Al2O+",
                "AL2O2+":"Al2O2+", "CL+":"Cl+", "CL-":"Cl-", "MgCL+":"MgCl+"}
 names.extend(ions)
+# Append these neutral records to preserve all previous catalog positions.
+names.extend(["Kr", "Xe"])
 if len(set(names)) != len(names):
     raise ValueError("Duplicate source species identifier")
 # The embedded C++ vector order is the canonical element registry.
@@ -221,13 +223,13 @@ for name in names:
             raise ValueError(f"{name}: identifier and charge disagree")
         if name == "e-" and (atoms or charge != -1):
             raise ValueError("Electron must have charge -1 and no chemical atoms")
-        if name != "e-" and (not atoms or not set(atoms).issubset({"C","H","O","N","AR","CL","AL","ZR","MG","K","NA","HE","NE","S","F"})):
+        if name != "e-" and (not atoms or not set(atoms).issubset({"C","H","O","N","AR","CL","AL","ZR","MG","K","NA","HE","NE","KR","XE","S","F"})):
             raise ValueError(f"{name}: unsupported ion composition")
         if name in ("F+", "F-", "S+", "S-") and atoms != {name[0]: 1}:
             raise ValueError(f"{name}: invalid atomic ion composition")
     elif electron_count is not None:
         raise ValueError(f"{name}: unexpected electron balance")
-    if name in ("He", "He+", "Ne", "Ne+") and (phase != "0" or atoms != {name[:2].upper(): 1.0}):
+    if name in ("He", "He+", "Ne", "Ne+", "Kr", "Kr+", "Xe", "Xe+") and (phase != "0" or atoms != {name[:2].upper(): 1.0}):
         raise ValueError(f"{name}: invalid noble-gas composition or phase")
     if not atoms and name != "e-":
         raise ValueError(f"{name}: no elemental composition")

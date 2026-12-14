@@ -20,6 +20,30 @@ const Species& find_species(const std::vector<Species>& data, const std::string&
     return *it;
 }
 
+const Interval* thermo_interval_at(const Species& species,double t) {
+    const Interval* selected=nullptr;
+    for (const auto& range : species.intervals) {
+        if (t>=range.minimum_K && t<=range.maximum_K) {
+            if (!selected || range.astra_row<=selected->astra_row) selected=&range;
+            if (species.reference=="local_astra_bas_unverified") break;
+        }
+    }
+    if(selected && (t==selected->minimum_K || t==selected->maximum_K)) {
+        for(const auto& edge:species.astra_point_fits)
+            if(t==edge.minimum_K && t==edge.maximum_K)return &edge;
+    }
+    return selected;
+}
+
+bool crosses_thermo_boundary(const Species& species,double t,double lo,double hi) {
+    if (t<lo || t>hi || lo==hi) return false;
+    if (t>lo && t<hi) return true;
+    // At an endpoint only check continuity if the search also samples the
+    // other side. The selected polynomial must match the property evaluator.
+    const auto* at=thermo_interval_at(species,t);
+    return !at || (t==lo ? at->maximum_K==t : at->minimum_K==t);
+}
+
 Properties nasa_properties(const Species& species, double t) {
     if (!std::isfinite(t) || t <= 0) throw std::runtime_error("Temperature must be finite and positive");
     if (species.synthetic) {
@@ -29,11 +53,7 @@ Properties nasa_properties(const Species& species, double t) {
         if (!std::isfinite(entropy)) throw std::runtime_error("Non-finite synthetic properties");
         return {0.0, 0.0, entropy, species.synthetic_g_rt};
     }
-    const Interval* selected = nullptr;
-    // Prefer the upper interval at a shared boundary, except at the final upper endpoint.
-    for (const auto& range : species.intervals) {
-        if (t >= range.minimum_K && t <= range.maximum_K) selected = &range;
-    }
+    const auto* selected=thermo_interval_at(species,t);
     if (!selected) throw std::runtime_error("Temperature outside data interval for " + species.name);
     const auto& a = selected->coefficients;
     const double t2 = t*t, t3 = t2*t, t4 = t3*t, logt = std::log(t);

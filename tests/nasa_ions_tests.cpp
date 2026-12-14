@@ -216,6 +216,99 @@ int main(){try{
         const auto mu=[&](const char* n){return nasa_properties(find_species(data,n),300).g_rt+std::log(fraction(cold,n));};
         check(std::abs(mu("H2O")-mu("H2")-.5*mu("O2"))<1e-8,"cold ionized water mass action");
         check(std::abs(2*mu("OH")-mu("H2")-mu("O2"))<1e-8,"cold ionized OH mass action");
+        req.pressure_Pa=0;
+        req.volume_m3=cold.properties.ideal_gas_volume_m3;
+        const auto restored=solve(req,data);
+        compare(restored.pressure_Pa,100000,"cold steam TV pressure",1e-8);
+        for(const auto& item:cold.amounts)
+            compare(fraction(restored,item.name),fraction(cold,item.name),item.name.c_str(),1e-7);
+    }
+    // At low ionization the main gas accounts for nearly all H and O.
+    // Verify both signs of the trace balance even in a multielement gas.
+    for (const auto& addition : {"He","N"}) {
+        ElementVector atoms{};
+        const auto h=*element_index("H"),o=*element_index("O");
+        atoms[h]=2;atoms[o]=1;atoms[*element_index(addition)]=1;
+        Request req{1000,100000,atoms,automatic_ion_candidates(atoms,1000,1000,data),true};
+        const auto pt=solve(req,data);
+        req.volume_m3=pt.properties.ideal_gas_volume_m3;req.pressure_Pa=0;
+        const auto vt=solve(req,data);
+        compare(vt.pressure_Pa,100000,"diluted steam TV pressure",1e-8);
+        double pos=0,neg=0,qpos=0,qneg=0;
+        for(const auto& item:vt.amounts) {
+            const auto& gas=find_species(data,item.name);
+            const double d=gas.atoms[h]-2*gas.atoms[o];
+            if(d>0)pos+=item.moles*d;else neg-=item.moles*d;
+            if(item.charge>0)qpos+=item.moles*item.charge;else qneg-=item.moles*item.charge;
+            compare(fraction(vt,item.name),fraction(pt,item.name),item.name.c_str(),1e-7);
+        }
+        compare(pos,neg,"diluted steam trace amounts",1e-8);
+        compare(qpos,qneg,"diluted steam charge",1e-9);
+    }
+    // Graphite is a candidate but remains inactive in these gas states.
+    // At 1000 K the CO2 dissociation and ionization balances are both tiny.
+    struct CarbonCase { double temperature, oxygen, helium; };
+    const CarbonCase carbon_cases[]{{1000,2,0},{1000,2,1},{5000,2,0},{5000,0,0}};
+    for (const auto& sample : carbon_cases) {
+        const auto c=*element_index("C"),o=*element_index("O"),he=*element_index("He");
+        ElementVector atoms{};
+        atoms[c]=1;atoms[o]=sample.oxygen;atoms[he]=sample.helium;
+        const double t=sample.temperature;
+        Request req{t,standard_pressure,atoms,automatic_ion_candidates(atoms,t,t,data),true};
+        const auto verify=[&](const Result& r) {
+            double excess=0,deficit=0,positive=0,negative=0;
+            ElementVector total{};
+            for (const auto& a:r.amounts) {
+                const auto& s=find_species(data,a.name);
+                for (auto i:{c,o,he}) total[i]+=s.atoms[i]*a.moles;
+                const double d=2*s.atoms[c]-s.atoms[o]; // Cancel CO2 and CO2+ before summing.
+                if (d>0) excess+=a.moles*d; else deficit-=a.moles*d;
+                if (s.charge>0) positive+=a.moles*s.charge; else negative-=a.moles*s.charge;
+            }
+            for (auto i:{c,o,he}) check(std::abs(total[i]-atoms[i])<2e-9,"ionized carbon element balance");
+            compare(positive,negative,"ionized carbon charge",1e-9);
+            if (sample.oxygen) compare(excess,deficit,"ionized CO2 trace balance",1e-8);
+            check(r.ionized && r.max_kkt_residual<1e-8 && fraction(r,"C(gr)")==0,
+                  "ionized carbon gas phase and KKT");
+            const auto mu=[&](const char* name) {
+                return nasa_properties(find_species(data,name),t).g_rt+
+                       std::log(fraction(r,name)*r.pressure_Pa/standard_pressure);
+            };
+            check(std::abs(mu("C+")+mu("e-")-mu("C"))<1e-8,"carbon ionization mass action");
+            check(nasa_properties(find_species(data,"C(gr)"),t).g_rt>mu("C"),"unstable carbon gas");
+        };
+        const auto pt=solve(req,data);
+        verify(pt);
+        if (sample.oxygen) {
+            req.pressure_Pa=0;req.volume_m3=pt.properties.ideal_gas_volume_m3;
+            const auto vt=solve(req,data);
+            verify(vt);
+            compare(vt.pressure_Pa,standard_pressure,"ionized CO2 TV pressure",1e-8);
+            compare(fraction(vt,"e-"),fraction(pt,"e-"),"ionized CO2 TV electron fraction",1e-7);
+        }
+    }
+    // When carbon is saturated, balance the steam traces in the vapor
+    // and recover the remaining carbon from the full element inventory.
+    for (double t : {500.,1000.}) {
+        const auto c=*element_index("C"),h=*element_index("H"),o=*element_index("O");
+        ElementVector atoms{};
+        atoms[c]=0.375;atoms[h]=2;atoms[o]=1;
+        Request req{t,standard_pressure,atoms,automatic_ion_candidates(atoms,t,t,data),true};
+        const auto pt=solve(req,data);
+        req.pressure_Pa=0;req.volume_m3=pt.properties.ideal_gas_volume_m3;
+        const auto vt=solve(req,data);
+        compare(vt.pressure_Pa,standard_pressure,"ionized carbon and steam pressure",1e-8);
+        for(const auto* r : {&pt,&vt}) {
+            double graphite=0,carbon_gas=0;
+            for(const auto& a:r->amounts) {
+                if(a.name=="C(gr)")graphite=a.moles;
+                else carbon_gas+=find_species(data,a.name).atoms[c]*a.moles;
+            }
+            check(std::abs(graphite+carbon_gas-atoms[c])<1e-9 &&
+                  (t==500 ? graphite>0 : graphite==0),"ionized carbon and steam phases");
+            check(r->ionized && r->max_kkt_residual<1e-8 && fraction(*r,"e-")>0,
+                  "ionized carbon and steam KKT");
+        }
     }
     // At 300 K initial ion weights underflow, although the converged
     // equilibrium has representable positive amounts. Reference: Cantera
@@ -275,9 +368,17 @@ int main(){try{
     check(std::abs(amount("MgCl2(L)")-1.1839655200513566)<1e-6,"EXAMPLE4 MgCl2(L) versus Cantera");
     check(hp.tp_result.max_kkt_residual<1e-8 && std::abs(hp.tp_result.charge_residual_mol)<1e-12,"EXAMPLE4 KKT and charge");
     Request low{};low.temperature_K=1000;low.pressure_Pa=ex4.pressure_Pa;low.element_moles=ex4.element_moles;low.candidates=ex4.candidates;low.ionized=true;
-    bool diagnosed=false;
-    try { (void)solve(low,data); }
-    catch(const std::runtime_error& e) { diagnosed=std::string(e.what()).find("possible fully condensed state or numerical failure")!=std::string::npos; }
-    check(diagnosed,"EXAMPLE4 low-temperature failure diagnostic");
+    const auto ex4_cold=solve(low,data);
+    check(ex4_cold.ionized && ex4_cold.charge_residual_mol==0 && ex4_cold.properties.ideal_gas_volume_m3==0 &&
+          ex4_cold.amounts.size()==low.candidates.size() && ex4_cold.max_kkt_residual<1e-8,"EXAMPLE4 cold condensate");
+    const double chloride=low.element_moles[*element_index("Cl")]/2;
+    for(const auto& a:ex4_cold.amounts) {
+        const double expected=a.name=="C(gr)" ? low.element_moles[*element_index("C")] :
+            a.name=="MgCl2(L)" ? chloride : a.name=="Mg(L)" ? low.element_moles[*element_index("Mg")]-chloride : 0.;
+        check(std::abs(a.moles-expected)<1e-11,"EXAMPLE4 cold amount versus Cantera");
+    }
+    for(double r:ex4_cold.element_residuals_mol)check(std::abs(r)<1e-11,"EXAMPLE4 cold balance");
+    check(std::isfinite(ex4_cold.properties.enthalpy_J) && std::isfinite(ex4_cold.properties.entropy_J_per_K),
+          "EXAMPLE4 cold properties");
     std::cout<<"NASA9 oxygen ions versus Cantera: PASS\n";return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

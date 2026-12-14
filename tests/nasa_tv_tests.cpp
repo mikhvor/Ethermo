@@ -26,8 +26,125 @@ static double reconstructed_volume(const Result& r){
 static void near(double x,double expected,double rel,const char* msg){
     if(!std::isfinite(x)||std::abs(x-expected)>rel*std::abs(expected))throw std::runtime_error(msg);
 }
+static void check_xenon_equilibrium(const std::vector<Species>& data,bool carbon,bool diluted){
+    const auto partner=*element_index(carbon?"C":"H"),o=*element_index("O"),xe=*element_index("Xe");
+    Request req{};req.temperature_K=500;req.volume_m3=1;
+    req.element_moles[partner]=carbon?10:40;
+    req.element_moles[o]=20;req.element_moles[*element_index("N")]=30;req.element_moles[xe]=2;
+    req.candidates={"N","N2","O","O2","NO"};
+    if(carbon)req.candidates.insert(req.candidates.end(),{"C","CO","CO2","CN"});
+    else req.candidates.insert(req.candidates.end(),{"H","H2","OH","NH","H2O","HO2","H2O2","O3"});
+    if(diluted)for(const auto* name:{"He","Ar","Ne","Kr"}){
+        req.element_moles[*element_index(name)]=1;
+        req.candidates.push_back(name);
+    }
+    std::vector<Species> fixture;
+    for(const auto& name:req.candidates)fixture.push_back(find_species(data,name));
+    // Synthetic g0/RT values make the oxides significant in the dissociation
+    // balance even though their contribution to the bulk O total is tiny.
+    auto add_xe=[&](const char* name,int xenon,int oxygen,double g_rt){
+        Species gas{name,{},false,{},true,g_rt,"controlled"};
+        gas.atoms[xe]=xenon;gas.atoms[o]=oxygen;
+        fixture.push_back(gas);req.candidates.push_back(name);
+    };
+    add_xe("Xe",1,0,-20);add_xe("Xe2",2,0,-15);
+    add_xe("XeO3",1,3,-76);add_xe("XeO4",1,4,-107);
+    const auto tv=solve(req,fixture);
+    auto matched=req;matched.volume_m3.reset();matched.pressure_Pa=tv.pressure_Pa;
+    const auto pt=solve(matched,fixture);
+    for(const auto* r:{&tv,&pt}){
+        ElementVector totals{};
+        double excess_o=0,deficit_o=0;
+        for(const auto& gas:fixture){
+            const double n=amount(*r,gas.name.c_str());
+            check(n>0 && std::isfinite(n),"Xe equilibrium lost a gas");
+            for(std::size_t i=0;i<totals.size();++i)totals[i]+=gas.atoms[i]*n;
+            // Cancel H2O or CO2 exactly before accumulating the trace terms.
+            const double excess=gas.atoms[o]-(carbon?2.:.5)*gas.atoms[partner];
+            if(excess>0)excess_o+=excess*n;
+            if(excess<0)deficit_o-=excess*n;
+        }
+        for(std::size_t i=0;i<totals.size();++i)near(totals[i],req.element_moles[i],1e-9,"Xe mixture element balance");
+        near(excess_o,deficit_o,1e-9,"Xe oxides violate the dissociation balance");
+        near(reconstructed_volume(*r),*req.volume_m3,1e-9,"Xe mixture gas volume");
+        check(r->max_kkt_residual<=1e-8,"Xe mixture KKT");
+        auto mu=[&](const char* name){
+            return nasa_properties(find_species(fixture,name),req.temperature_K).g_rt+
+                   std::log(gas_fraction(*r,name)*r->pressure_Pa/standard_pressure);
+        };
+        check(std::abs(mu("Xe2")-2*mu("Xe"))<1e-8,"Xe2 mass action");
+        check(std::abs(mu("XeO3")-mu("Xe")-1.5*mu("O2"))<1e-8,"XeO3 mass action");
+        check(std::abs(mu("XeO4")-mu("Xe")-2*mu("O2"))<1e-8,"XeO4 mass action");
+    }
+    for(const auto& a:tv.amounts)near(amount(pt,a.name.c_str()),a.moles,1e-8,"PT and VT Xe mixtures disagree");
+}
 int main(){try{
     const auto& data=nasa_species();
+    // At low T almost all H and O is carried by water. Ordinary element
+    // residuals alone cannot resolve the much smaller dissociation balance.
+    for (double temperature : {300.,500.,1000.,3000.}) for (double volume : {1.,2.}) {
+        Request water{};water.temperature_K=temperature;water.volume_m3=volume;
+        const auto h=*element_index("H"),o=*element_index("O"),he=*element_index("He");
+        water.element_moles[h]=100;water.element_moles[o]=50;
+        water.candidates={"H2O","OH","H2","O2","H","O","HO2","H2O2","O3"};
+        const auto pure=solve(water,data);
+        double excess_h=0,excess_o=0;
+        for(const auto& a:pure.amounts) {
+            const auto& s=find_species(data,a.name);
+            const double excess=s.atoms[h]-2*s.atoms[o];
+            if(excess>0)excess_h+=excess*a.moles;
+            if(excess<0)excess_o-=excess*a.moles;
+        }
+        check(excess_h>0 && excess_o>0,"TV water trace amounts disappeared");
+        near(excess_h,excess_o,1e-9,"TV water dissociation does not conserve H/O traces");
+        near(reconstructed_volume(pure),volume,1e-10,"TV water volume");
+        check(pure.max_kkt_residual<=1e-8,"TV water KKT");
+        // Inert gas at fixed V,T does not alter any reactive partial pressure.
+        auto diluted=water;diluted.element_moles[he]=3;diluted.candidates.push_back("He");
+        const auto mixed=solve(diluted,data);
+        for(const auto& a:pure.amounts)near(amount(mixed,a.name.c_str()),a.moles,1e-8,"TV inert gas changed water equilibrium");
+        near(amount(mixed,"He"),3,1e-10,"TV inert gas balance");
+        near(mixed.pressure_Pa-pure.pressure_Pa,3*gas_constant*temperature/volume,1e-9,"TV inert partial pressure");
+        check(mixed.max_kkt_residual<=1e-8,"TV water with He KKT");
+        auto pt=water;pt.volume_m3.reset();pt.pressure_Pa=pure.pressure_Pa;
+        const auto matched=solve(pt,data);
+        for(const auto& a:pure.amounts)near(amount(matched,a.name.c_str()),a.moles,1e-8,"TV and PT trace compositions disagree");
+        auto both=diluted;both.element_moles[*element_index("Ar")]=2;both.candidates.push_back("Ar");
+        const auto with_inerts=solve(both,data);
+        for(const auto& a:pure.amounts)near(amount(with_inerts,a.name.c_str()),a.moles,1e-8,"TV He/Ar changed water equilibrium");
+        near(amount(with_inerts,"He"),3,1e-10,"TV He/Ar helium balance");
+        near(amount(with_inerts,"Ar"),2,1e-10,"TV He/Ar argon balance");
+        near(with_inerts.pressure_Pa-pure.pressure_Pa,5*gas_constant*temperature/volume,1e-9,"TV He/Ar partial pressures");
+        both.volume_m3.reset();both.pressure_Pa=with_inerts.pressure_Pa;
+        const auto inert_pt=solve(both,data);
+        for(const auto& a:with_inerts.amounts)near(amount(inert_pt,a.name.c_str()),a.moles,1e-8,"PT He/Ar changed recovered water state");
+        near(inert_pt.properties.ideal_gas_volume_m3,volume,1e-9,"PT He/Ar recovered water volume");
+        check(with_inerts.max_kkt_residual<=1e-8 && inert_pt.max_kkt_residual<=1e-8,"water He/Ar KKT");
+    }
+    // Three interacting elements plus two independent inert carriers. The
+    // fixed-volume invariance also supplies an independent target for P,T.
+    for (double temperature : {500.,1000.,3000.}) for (double volume : {.5,2.}) {
+        Request reactive{};reactive.temperature_K=temperature;reactive.volume_m3=volume;
+        reactive.element_moles[*element_index("C")]=10;
+        reactive.element_moles[*element_index("O")]=20;
+        reactive.element_moles[*element_index("N")]=30;
+        reactive.candidates={"C","CO","CO2","O","O2","N","N2"};
+        const auto pure=solve(reactive,data);
+        auto diluted=reactive;diluted.element_moles[*element_index("He")]=3;
+        diluted.element_moles[*element_index("Ar")]=2;
+        diluted.candidates.insert(diluted.candidates.end(),{"He","Ar"});
+        const auto tv=solve(diluted,data);
+        for(const auto& a:pure.amounts)near(amount(tv,a.name.c_str()),a.moles,1e-8,"TV inerts changed C/N/O equilibrium");
+        near(amount(tv,"He"),3,1e-10,"C/N/O helium balance");
+        near(amount(tv,"Ar"),2,1e-10,"C/N/O argon balance");
+        near(tv.pressure_Pa-pure.pressure_Pa,5*gas_constant*temperature/volume,1e-9,"C/N/O inert partial pressures");
+        diluted.volume_m3.reset();diluted.pressure_Pa=tv.pressure_Pa;
+        const auto pt=solve(diluted,data);
+        for(const auto& a:tv.amounts)near(amount(pt,a.name.c_str()),a.moles,1e-8,"PT and VT C/N/O traces disagree with inerts");
+        near(pt.properties.ideal_gas_volume_m3,volume,1e-9,"C/N/O recovered PT volume");
+        check(tv.max_kkt_residual<=1e-8 && pt.max_kkt_residual<=1e-8,"C/N/O with inerts KKT");
+    }
+    for(bool carbon:{false,true})for(bool diluted:{false,true})check_xenon_equilibrium(data,carbon,diluted);
     {
         // H <=> H2 with g0/RT=0, V=RT/p0, H=2 mol, fixed Ar=1 mol.
         // At fixed volume the equilibrium satisfies n(H)^2=n(H2).
@@ -70,7 +187,11 @@ int main(){try{
         auto invalid=req;invalid.fixed_species={{"Ar",-1}};reject([&]{(void)solve(invalid,fixture);},"TV accepted negative FIX");
         invalid=req;invalid.fixed_species={{"Ar",2}};reject([&]{(void)solve(invalid,fixture);},"TV accepted excessive FIX");
         invalid=req;invalid.fixed_species={{"Ar",1},{"Ar",1}};reject([&]{(void)solve(invalid,fixture);},"TV accepted duplicate FIX");
-        invalid=req;invalid.fixed_species={{"H2",1},{"Ar",1}};reject([&]{(void)solve(invalid,fixture);},"TV accepted no free inventory");
+        invalid=req;invalid.fixed_species={{"H2",1},{"Ar",1}};
+        const auto bound=solve(invalid,fixture);
+        check(bound.amounts.size()==2 && amount(bound,"H2")==1 && amount(bound,"Ar")==1,"TV fully specified gases");
+        near(bound.pressure_Pa,2*standard_pressure,1e-10,"TV all FIX pressure");
+        near(bound.properties.ideal_gas_volume_m3,*req.volume_m3,1e-10,"TV all FIX volume");
         auto graphite=find_species(data,"C(gr)");auto solid_data=fixture;solid_data.push_back(graphite);
         invalid=req;invalid.element_moles[*element_index("C")]=1;invalid.fixed_species={{"C(gr)",1}};
         reject([&]{(void)solve(invalid,solid_data);},"TV accepted fixed solid with unknown volume");

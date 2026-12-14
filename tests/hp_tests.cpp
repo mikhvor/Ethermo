@@ -22,7 +22,33 @@ double json_atom(const std::string& text,const std::string& object,char element)
 std::string json_warnings(const std::string& text,size_t start,size_t limit){
  auto pos=text.find("\"warnings\":[",start);ck(pos!=std::string::npos && pos<limit,"warnings missing");auto end=text.find(']',pos);ck(end!=std::string::npos && end<limit,"warnings malformed");return text.substr(pos,end-pos+1);
 }
+void ionized_graphite() {
+ const auto& data=nasa_species();
+ const double h=nasa_properties(find_species(data,"C(gr)"),2000).h_J_mol;
+ HPRequest p{standard_pressure,h,1800,2200,{1},{"C","C+","e-","C(gr)"},"user_direct",{},true,false};
+ const auto probe=[&](double t){return solve(Request{t,p.pressure_Pa,p.element_moles,p.candidates,true},data);};
+ const auto answer=solve_hp_with_evaluator(p,data,probe,200);
+ near(answer.tp_result.temperature_K,2000,.001,"ionized graphite HP temperature");
+ ck(answer.tp_result.ionized && answer.tp_result.properties.ideal_gas_volume_m3==0,"ionized graphite HP phase");
+ reject([&]{solve_hp_with_evaluator(p,data,[&](double t){
+   auto v=probe(t);v.charge_residual_mol=1e-14;return v;
+ },200);},"ionized graphite HP accepted nonzero charge residual");
+ reject([&]{solve_hp_with_evaluator(p,data,[&](double t){
+   auto v=probe(t);auto& a=v.amounts;
+   a.erase(std::remove_if(a.begin(),a.end(),[](const Amount& x){return x.name=="e-";}),a.end());return v;
+ },200);},"ionized graphite HP accepted missing electron");
+ // A constant offset would still give a bracketed root at a different T.
+ reject([&]{solve_hp_with_evaluator(p,data,[&](double t){
+   auto v=probe(t);v.properties.enthalpy_J+=10;return v;
+ },200);},"ionized graphite HP accepted altered enthalpy without bracket search");
+ reject([&]{solve_hp_with_evaluator(p,data,[&](double t){
+   auto v=probe(t);
+   for(auto& a:v.amounts)if(a.charge)a.moles=1e-12;
+   return v;
+ },200);},"ionized graphite HP accepted charged gas with zero volume");
+}
 int main(){try{
+ ionized_graphite();
  const auto& d=nasa_species();
  // Ionized HP uses a neutral-charge TP solve at every trial, including probes.
  Request ion_tp{4000,10000,{0,0,2,0},{"O","O2","O+","O-","O2+","O2-","e-"},true};
@@ -70,6 +96,15 @@ int main(){try{
   Species hp{"H+",{0,1,0,0},false,{cp},false,0,"fixture",1};
   Species e{"e-",{},false,{cp},false,0,"fixture",-1};
   const std::vector<Species> plasma{h,hp,e};
+  HPRequest full_ion{standard_pressure,5*gas_constant*1000,500,1500,{0,1,0,0},{"e-"},"user_direct",{},true};
+  full_ion.fixed_species={{"H+",1}};
+  const auto balanced=solve_hp(full_ion,plasma).tp_result;
+  near(balanced.temperature_K,1000,1e-4,"HP fixed cation temperature");
+  ck(balanced.charge_residual_mol==0 && balanced.amounts.size()==2 &&
+     std::any_of(balanced.amounts.begin(),balanced.amounts.end(),[](const Amount& a){return a.name=="e-" && a.moles==1;}),
+     "HP fixed cation missing balancing electron");
+  full_ion.candidates.clear();
+  reject([&]{solve_hp(full_ion,plasma);},"HP accepted fixed cation without electron");
   for(bool fix_e:{false,true}) {
    Request tp{1000,standard_pressure,{0,1,0,0},fix_e?std::vector<std::string>{"H","H+"}:std::vector<std::string>{"H","e-"},true};
    tp.fixed_species={{fix_e?"e-":"H+",.25}};
@@ -144,13 +179,25 @@ int main(){try{
   reject([&]{(void)solve_hp(invalid_fixed,fixed_data);},"HP duplicate fixed");
   invalid_fixed=f;invalid_fixed.fixed_species={{"Ar",-1}};
   reject([&]{(void)solve_hp(invalid_fixed,fixed_data);},"HP negative fixed");
-  invalid_fixed=f;invalid_fixed.fixed_species={{"Ar",1},{"H2",1}};
-  reject([&]{(void)solve_hp(invalid_fixed,fixed_data);},"HP fixed consumes all elements");
+  auto full=f;full.fixed_species={{"Ar",1},{"H2",1}};
+  for(bool empty:{false,true}) {
+   if(empty)full.candidates.clear();
+   const auto state=solve_hp(full,fixed_data);
+   near(state.tp_result.temperature_K,900,1e-4,"fully fixed HP temperature");
+   ck(state.tp_result.amounts.size()==2 && std::abs(state.enthalpy_residual_J)<=1.00001e-8*state.energy_scale_J,
+      "fully fixed HP energy or composition");
+   for(const auto& a:state.tp_result.amounts)ck((a.name=="Ar" || a.name=="H2") && a.moles==1,"fully fixed HP amount");
+  }
+  invalid_fixed=f;invalid_fixed.candidates.clear();
+  reject([&]{solve_hp(invalid_fixed,fixed_data);},"HP accepted free atoms without candidates");
+  auto no_gas=fs;no_gas.element_moles[1]=0;no_gas.candidates.clear();no_gas.enthalpy_J=2*gas_constant*900;
+  reject([&]{solve_hp(no_gas,{solid});},"HP accepted fully fixed solid without gas");
   invalid_fixed=f;invalid_fixed.minimum_K=400;
   reject([&]{(void)solve_hp(invalid_fixed,fixed_data);},"HP fixed outside data interval");
   // Fixed data are mandatory even when the species is absent from candidates.
   auto short_fixed=fixed_data;short_fixed[2].intervals={Interval{800,1000,atom_range.coefficients}};
   reject([&]{(void)solve_hp(f,short_fixed);},"HP ignored fixed outside candidate data range");
+  reject([&]{solve_hp(full,short_fixed);},"fully fixed HP ignored missing data");
   f.search_bracket=false;
   for(int kind=0;kind<4;++kind) {
    reject([&]{(void)solve_hp_with_evaluator(f,fixed_data,[&](double t){
@@ -346,10 +393,10 @@ int main(){try{
  const auto ex4=parse_dos("<Step<Prfull>I=-322,P=10,20,50.01,[Mg]=5,[C]=6,[Cl]=6;");
  DosOptions ex4_options;ex4_options.t_min=1000;ex4_options.t_max=4000;
  const auto ex4_result=execute_dos(ex4,ex4_options,d);
- ck(ex4_result.status=="complete" && ex4_result.points.size()==3,"EXAMPLE4 searched HP series");
+ ck(ex4_result.status=="complete" && ex4_result.points.size()==3,"EXAMPLE4 full-interval HP series");
  const auto ex4_report=dos_report(ex4_result);
- ck(ex4_report.find("Исходный интервал поиска температуры, K = [1000, 4000]")!=std::string::npos &&
-    ex4_report.find("Проверенный подынтервал поиска температуры, K = [")!=std::string::npos,"DOS report HP search brackets");
+ ck(ex4_report.find("Проверенный подынтервал поиска температуры, K = [")==std::string::npos,
+    "DOS report added an unused HP search interval");
  const double expected_T[]={2541.189909,2868.886399,3005.619347};
  const double expected_liquid[]={1.1839655200513566,3.567056179100022,4.588352544063721};
  for(size_t i=0;i<3;i++) {
@@ -357,9 +404,8 @@ int main(){try{
    const auto& snapshot=std::get<SingleSnapshot>(ex4_result.points[i].output->snapshot->result);
    ck(snapshot.hp_result.has_value(),"EXAMPLE4 missing HP result");const auto& hp=*snapshot.hp_result;
    near(hp.tp_result.temperature_K,expected_T[i],.001,"EXAMPLE4 temperature versus Cantera");
-   ck(hp.requested_temperature_bracket_K && hp.searched_temperature_bracket_K &&
-      (*hp.requested_temperature_bracket_K)[0]==1000 && (*hp.requested_temperature_bracket_K)[1]==4000,
-      "EXAMPLE4 source and searched brackets");
+   ck(!hp.requested_temperature_bracket_K && !hp.searched_temperature_bracket_K,
+      "EXAMPLE4 cold condensate should allow full-interval HP");
    ck(std::abs(hp.enthalpy_residual_J)<=1.00001e-8*hp.energy_scale_J && hp.tp_result.max_kkt_residual<=1e-8,"EXAMPLE4 energy and KKT");
    for(const auto symbol:{"C","Mg","Cl"}) {
       const auto e=*element_index(symbol);ck(std::abs(hp.tp_result.element_residuals_mol[e])<=1e-9*ex4.elements[e],"EXAMPLE4 element balance");

@@ -72,11 +72,41 @@ int main(){try{
         near(amount("Ar"),1,0,"fixed UV Ar outside candidates");
         near(result.tv_result.pressure_Pa,(1+n+n2)*standard_pressure,1e-3,"fixed UV pressure dilution");
         check(std::abs(result.internal_energy_residual_J)<=1.00001e-8*result.energy_scale_J && result.tv_result.max_kkt_residual<1e-8,"fixed UV energy and KKT");
+        auto full=fixed;full.candidates.clear();full.fixed_species.push_back({"H2",1});
+        full.internal_energy_J=5.5*gas_constant*1000; // H=7.5 RT, pV=2 RT.
+        const auto all=solve_uv(full,fixture);
+        near(all.tv_result.temperature_K,1000,1e-4,"fully fixed UV temperature");
+        near(all.tv_result.pressure_Pa,2*standard_pressure,1e-3,"fully fixed UV pressure");
+        check(all.tv_result.amounts.size()==2 && std::abs(all.internal_energy_residual_J)<=1.00001e-8*all.energy_scale_J,
+              "fully fixed UV energy or composition");
+        for(const auto& a:all.tv_result.amounts)check((a.name=="Ar" || a.name=="H2") && a.moles==1,"fully fixed UV amount");
+        auto partial=fixed;partial.candidates.clear();
+        reject([&]{solve_uv(partial,fixture);},"UV accepted free atoms without candidates");
+        auto condensed=fixture;condensed[1].condensed=true;
+        reject([&]{solve_uv(full,condensed);},"fully fixed UV accepted condensate");
+        auto gas_volume=full;
+        gas_volume.allow_fixed_condensate_volume=true;
+        gas_volume.internal_energy_J=6.5*gas_constant*1000; // H=7.5 RT, only Ar contributes to pV.
+        const auto mixed=solve_uv(gas_volume,condensed);
+        near(mixed.tv_result.temperature_K,1000,1e-4,"fully fixed UV gas and condensate temperature");
+        near(mixed.tv_result.pressure_Pa,standard_pressure,1e-3,"fully fixed UV gas pressure");
+        check(mixed.tv_result.gas_only_condensed_volume_ignored &&
+              std::abs(mixed.internal_energy_residual_J)<=1.00001e-8*mixed.energy_scale_J &&
+              std::any_of(mixed.warnings.begin(),mixed.warnings.end(),[](const auto& w){return w.find("volume is neglected")!=std::string::npos;}),
+              "fully fixed UV condensate volume model or energy");
+        auto without_gas=gas_volume;
+        without_gas.fixed_species={{"H2",1}};
+        without_gas.element_moles[*element_index("Ar")]=0;
+        reject([&]{solve_uv(without_gas,condensed);},"fully fixed UV accepted only condensate");
+        auto missing_solid=condensed;
+        missing_solid[1].intervals.front().minimum_K=600;
+        reject([&]{solve_uv(gas_volume,missing_solid);},"UV missed fixed condensate range gap");
         auto bad=fixed;bad.fixed_species={{"Ar",2}};reject([&]{solve_uv(bad,fixture);},"UV fixed exceeds balance");
         bad=fixed;bad.fixed_species={{"Ar",1},{"Ar",1}};reject([&]{solve_uv(bad,fixture);},"UV duplicate fixed");
         bad=fixed;bad.fixed_species={{"Ar",-1}};reject([&]{solve_uv(bad,fixture);},"UV negative fixed");
         auto short_data=fixture;short_data[2].intervals[0].minimum_K=600;
         reject([&]{solve_uv(fixed,short_data);},"UV ignored fixed data range outside candidates");
+        reject([&]{solve_uv(full,short_data);},"fully fixed UV ignored missing data");
         Species arh{"ArH",{},false,{range},false,0,"controlled NASA9 fixture"};
         arh.atoms[*element_index("Ar")]=1;arh.atoms[*element_index("H")]=1;
         auto incompatible_data=fixture;incompatible_data.push_back(arh);
@@ -117,6 +147,12 @@ int main(){try{
         Species eq_ion{"H+",{0,1,0,0},false,{range},false,0,"controlled NASA9 fixture",1};
         Species eq_e{"e-",{},false,{range},false,0,"controlled NASA9 fixture",-1};
         const std::vector<Species> charged_data{h,eq_ion,eq_e};
+        UVRequest fixed_pair{v,3*gas_constant*1000,500,1500,{0,1,0,0},{},true,{{"H+",1},{"e-",1}}};
+        const auto pair=solve_uv(fixed_pair,charged_data).tv_result;
+        near(pair.temperature_K,1000,1e-4,"fully fixed charged UV temperature");
+        check(pair.charge_residual_mol==0 && pair.amounts.size()==2,"fully fixed UV charge balance");
+        fixed_pair.fixed_species.back().second=std::nextafter(1.,0.);
+        reject([&]{solve_uv(fixed_pair,charged_data);},"fully fixed UV accepted residual charge");
         for(bool fix_e:{false,true}) {
             Request tv{1000,0,{0,1,0,0},fix_e?std::vector<std::string>{"H","H+"}:std::vector<std::string>{"H","e-"},true,v};
             tv.fixed_species={{fix_e?"e-":"H+",.25}};

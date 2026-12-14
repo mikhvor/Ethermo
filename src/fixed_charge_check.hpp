@@ -10,6 +10,25 @@
 #include <vector>
 
 namespace ethermo::detail {
+// A pair of rounded zeros is not evidence of neutrality. Independently
+// sum the signed groups from the individual log amounts. Both groups
+// must be smaller than the normal range and balance to relative tolerance.
+inline bool balanced_charge_traces(const std::vector<Amount>& amounts) {
+    double pos=-std::numeric_limits<double>::infinity(),neg=pos;
+    bool electron=false;
+    for(const auto& a:amounts) {
+        if(!a.charge)continue;
+        if(!a.trace || a.condensed || a.moles!=0 || !std::isfinite(a.log_trace_moles))return false;
+        if(a.name=="e-" && a.charge==-1)electron=true;
+        const double q=a.log_trace_moles+std::log(std::abs(static_cast<double>(a.charge)));
+        double& group=a.charge>0?pos:neg;
+        const double hi=std::max(group,q),lo=std::min(group,q);
+        group=hi+std::log1p(std::exp(lo-hi));
+    }
+    return electron && std::isfinite(pos) && std::isfinite(neg) &&
+        std::max(pos,neg)<std::log(std::numeric_limits<double>::min()) && std::abs(pos-neg)<=1e-9;
+}
+
 // Match the TP solver's exact fixed-charge reduction before comparing free
 // charge groups: large cancelling FIX values must not mask trace imbalance.
 inline double exact_charge_sum(double a,double b) {
@@ -33,6 +52,22 @@ inline void verify_remaining_charge(const std::vector<Amount>& amounts,
         group=exact_charge_sum(group,q);
     }
     const double net=exact_charge_sum(fixed_positive,-fixed_negative);
+    const auto electron=std::find_if(amounts.begin(),amounts.end(),[](const Amount& a){
+        return a.name=="e-" && a.charge==-1 && !a.condensed;
+    });
+    if(electron==amounts.end())throw std::runtime_error("Missing electron in ionized state");
+    if(net==0 && fixed_positive>0) {
+        bool positive=false,negative=false,occupied=false;
+        for(const auto& a:amounts)if(a.charge && !is_fixed(a.name)) {
+            positive|=a.charge>0;
+            negative|=a.charge<0;
+            occupied|=a.moles!=0;
+        }
+        // A zero free electron is possible only if no free cation
+        // remains. Opposite free carriers must still pass the trace check.
+        if((!positive || !negative) && !occupied && (!is_fixed("e-") || electron->moles>0))return;
+    }
+    if(!(electron->moles>0))throw std::runtime_error("Missing positive electron amount in ionized state");
     double pos=net>0?std::log(net):-std::numeric_limits<double>::infinity();
     double neg=net<0?std::log(-net):-std::numeric_limits<double>::infinity();
     const auto add=[](double current,double value) {
@@ -46,5 +81,17 @@ inline void verify_remaining_charge(const std::vector<Amount>& amounts,
     }
     if(!std::isfinite(pos) || !std::isfinite(neg) || std::abs(pos-neg)>1e-9)
         throw std::runtime_error("Inner state residual charge failed relative verification");
+}
+
+inline void verify_ionized_charge(const Result& state,double pos,double neg,
+                                  const std::vector<std::pair<std::string,double>>& fixed,
+                                  bool allow_traces,const char* error) {
+    if(allow_traces && fixed.empty() && pos==0 && neg==0 && state.charge_residual_mol==0 &&
+       balanced_charge_traces(state.amounts))return;
+    const double tolerance=1e-9*std::max(pos,neg);
+    if(!(pos>0) || !(neg>0) || !std::isfinite(pos) || !std::isfinite(neg) ||
+       !std::isfinite(state.charge_residual_mol) || std::abs(pos-neg)>tolerance ||
+       std::abs(state.charge_residual_mol-(pos-neg))>tolerance)throw std::runtime_error(error);
+    verify_remaining_charge(state.amounts,fixed);
 }
 }

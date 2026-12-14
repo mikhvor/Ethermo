@@ -1,10 +1,17 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <commctrl.h>
+#include <shlobj.h>
 #include "json_test.hpp"
+#include "test_sandbox.hpp"
+#include <cmath>
+#include <cstring>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -75,7 +82,7 @@ std::wstring read_text(HWND window, int id) {
 }
 // Parse the report structurally so fields from different overlay records can
 // never satisfy the same assertion, and object member order is irrelevant.
-void check_added_h3(const std::wstring& report, bool active) {
+Json read_report_json(const std::wstring& report) {
     const int size=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,report.data(),
                                        static_cast<int>(report.size()),nullptr,0,nullptr,nullptr);
     require(size>0,"GUI report UTF-8 conversion failed");
@@ -83,7 +90,129 @@ void check_added_h3(const std::wstring& report, bool active) {
     require(WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,report.data(),
                                static_cast<int>(report.size()),bytes.data(),size,nullptr,nullptr)==size,
             "GUI report UTF-8 conversion failed");
-    const auto doc=parse(bytes);
+    return parse(bytes);
+}
+void write_fixture(TestSandbox& sandbox, const std::filesystem::path& path, const std::string& bytes) {
+    sandbox.reserve_file(path);
+    std::ofstream out(path, std::ios::binary);
+    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    out.close();
+    require(bool(out), "could not write DOS file fixture");
+}
+void drop_files(HDESK desktop, HWND window, const std::vector<std::filesystem::path>& paths) {
+    std::wstring names;
+    for (const auto& path : paths) {
+        names += path.native();
+        names.push_back(L'\0');
+    }
+    const auto byte_count = (names.size() + 1) * sizeof(wchar_t);
+    HGLOBAL data = GlobalAlloc(GHND, sizeof(DROPFILES) + byte_count);
+    require(data != nullptr, "could not allocate file drop");
+    auto* drop = static_cast<DROPFILES*>(GlobalLock(data));
+    if (!drop) { GlobalFree(data); throw std::runtime_error("could not write file drop"); }
+    drop->pFiles = sizeof(DROPFILES);
+    drop->fWide = TRUE;
+    std::memcpy(drop + 1, names.c_str(), byte_count);
+    GlobalUnlock(data);
+    // Post on the target's private desktop. Windows transfers the block to
+    // the receiving process on success. No physical input or focus is needed.
+    bool posted = false;
+    std::thread([&] {
+        posted = SetThreadDesktop(desktop) && PostMessageW(window, WM_DROPFILES, reinterpret_cast<WPARAM>(data), 0);
+    }).join();
+    if (!posted) {
+        GlobalFree(data);
+        throw std::runtime_error("could not post file drop");
+    }
+}
+void await_control_contains(HWND window, int id, const std::wstring& expected) {
+    for (int i = 0; i < 200; ++i) {
+        if (read_text(window, id).find(expected) != std::wstring::npos) return;
+        Sleep(25);
+    }
+    throw std::runtime_error("GUI did not process file open or drop");
+}
+void check_file_imports(HDESK desktop, HWND window, const std::filesystem::path& report_path) {
+    await_control_contains(window, 2210, L"VAR=\u0422\u0435\u0441\u0442");
+    require(send(control(window, 2000), TCM_GETCURSEL, 0, 0) == 1 &&
+            IsWindowVisible(control(window, 2210)) && IsWindowEnabled(control(window, 2210)) &&
+            send(control(window, 2202), BM_GETCHECK, 0, 0) == BST_CHECKED, "file argument did not open the DOS editor");
+    require(read_text(window, 2216).empty() && read_text(window, 2209).empty(), "opening a file ran a calculation or set candidates");
+    require((GetWindowLongPtrW(window, GWL_EXSTYLE) & WS_EX_ACCEPTFILES) != 0, "window does not accept Explorer drops");
+    check(window, 2215, true);
+    calculate(window);
+    const auto helium = read_report_json(read_text(window, 2216));
+    const auto& he_point = helium.object.at("points").array.at(0).object;
+    require(helium.object.at("input").object.at("encoding").text == "cp866" && he_point.at("status").text == "ok" &&
+            he_point.at("candidates").array.size() == 1 && he_point.at("candidates").array.at(0).text == "He",
+            "file argument lost the CP866 text or automatic helium result");
+
+    // The following file has a specified temperature. Settings left in the
+    // search controls from a previous job must not prevent that file opening
+    // and calculating normally.
+    set_text(window, 2207, L"");
+    set_text(window, 2208, L"bad");
+    check(window, 2222, true);
+    set_text(window, 2209, L"He");
+    drop_files(desktop, window, {report_path});
+    await_control_contains(window, 2210, L"[O]=1");
+    const auto water_input = read_text(window, 2210);
+    require(water_input.find(L"OLD-RESULT") == std::wstring::npos && read_text(window, 2216).empty() &&
+            read_text(window, 2209).empty(), "drop retained results or manual candidates from another job");
+    calculate(window);
+    const auto water_report = read_text(window, 2216);
+    const auto water = read_report_json(water_report);
+    const auto& water_point = water.object.at("points").array.at(0).object;
+    bool water_found = false;
+    for (const auto& sp : water_point.at("result").object.at("species").array)
+        if (sp.object.at("name").text == "H2O" && sp.object.at("amount_mol").number > 0) water_found = true;
+    bool extracted = false;
+    for (const auto& warning : water.object.at("warnings").array)
+        if (warning.text.find("extracted from ASTRA report") != std::string::npos) extracted = true;
+    require(water.object.at("input").object.at("encoding").text == "utf8" && water_point.at("status").text == "ok" &&
+            water_found && extracted, "BOM report drop failed to extract and recalculate the water job");
+    check(window, 2222, false);
+    set_text(window, 2209, L"H2O");
+    calculate(window);
+    const auto prior_report = read_text(window, 2216);
+    const auto manual_water = read_report_json(prior_report);
+    require(manual_water.object.at("points").array.at(0).object.at("status").text == "ok",
+            "ordinary DOS P,T with manual products consulted the search bounds");
+    for (const std::vector<std::filesystem::path>& paths : {
+             std::vector<std::filesystem::path>{report_path.parent_path() / L"missing-file"},
+             std::vector<std::filesystem::path>{report_path, report_path}}) {
+        set_text(window, 2217, L"pending");
+        drop_files(desktop, window, paths);
+        for (int i = 0; i < 200 && read_text(window, 2217) == L"pending"; ++i) Sleep(25);
+        require(read_text(window, 2217) != L"pending" && read_text(window, 2210) == water_input &&
+                read_text(window, 2209) == L"H2O" && read_text(window, 2216) == prior_report,
+                "rejected shell drop lost the input, manual candidates or last calculation");
+    }
+    check(window, 2202, false);
+    check(window, 2201, true);
+    require(!IsWindowEnabled(control(window, 2207)) && !IsWindowEnabled(control(window, 2208)),
+            "formula P,T should not ask for search bounds");
+    set_text(window, 2209, L"");
+    calculate(window);
+    const auto formula_water = read_report_json(read_text(window, 2216));
+    const auto& formula_point = formula_water.object.at("points").array.at(0).object;
+    require(formula_point.at("status").text == "ok" && formula_point.at("candidates").array.size() > 1 &&
+            formula_point.at("result").object.at("temperature_K").number == 3000,
+            "formula P,T failed when the unused search bounds were invalid");
+    const HWND pair = control(window, 2204);
+    send(pair, CB_SETCURSEL, 1, 0); // P,I still needs a search interval.
+    send(window, WM_COMMAND, MAKEWPARAM(2204, CBN_SELCHANGE), reinterpret_cast<LPARAM>(pair));
+    require(IsWindowEnabled(control(window, 2207)) && IsWindowEnabled(control(window, 2208)),
+            "changing from formula P,T to P,I did not restore the search controls");
+    calculate(window);
+    require(!IsWindowEnabled(control(window, 2214)) && read_text(window, 2216).find(L"\u0412\u0432\u0435\u0434\u0438\u0442\u0435 \u043a\u043e\u043d\u0435\u0447\u043d\u043e\u0435 \u0447\u0438\u0441\u043b\u043e") != std::wstring::npos,
+            "formula P,I should reject the invalid temperature search interval");
+    set_text(window, 2207, L"1000");
+    set_text(window, 2208, L"4000");
+}
+void check_added_h3(const std::wstring& report, const std::string& kind, unsigned expected_rows) {
+    const bool active = kind != "omitted";
+    const auto doc=read_report_json(report);
     require(doc.object.at("status").text=="partial","Incomp GUI status missing");
     const auto& data=doc.object.at("thermodynamic_data");
     require(data.object.at("kind").text=="mixed_pinned_nasa_astra_unverified",
@@ -95,11 +224,11 @@ void check_added_h3(const std::wstring& report, bool active) {
         if(item.object.at("species").text!="H3")continue;
         ++matches;
         require(item.object.at("canonical_species").text=="H3" &&
-                item.object.at("kind").text==(active?"added":"omitted") &&
+                item.object.at("kind").text==kind &&
                 item.object.at("active").type==(active?'t':'f'),
                 "Incomp GUI H3 overlay metadata mismatch");
     }
-    require(matches==1,"Incomp GUI H3 overlay missing or duplicated");
+    require(matches==expected_rows,"wrong number of Incomp GUI H3 records");
     const auto& points=doc.object.at("points");
     require(points.type=='a' && points.array.size()==1 &&
             points.array[0].object.at("status").text=="ok","Incomp GUI point not successful");
@@ -129,7 +258,8 @@ struct Cleanup {
 };
 }
 int wmain(int argc, wchar_t** argv) {
-    if (argc != 2) { std::cerr << "expected path to GUI executable\n"; return 2; }
+    const bool local_xenon = argc == 3 && std::wstring(argv[2]) == L"--local-xenon";
+    if (argc != 2 && !local_xenon) { std::cerr << "expected path to GUI executable [--local-xenon]\n"; return 2; }
     const HWND foreground = GetForegroundWindow(); DWORD foreground_pid = 0;
     if (foreground) GetWindowThreadProcessId(foreground, &foreground_pid);
     Cleanup cleanup;
@@ -138,7 +268,14 @@ int wmain(int argc, wchar_t** argv) {
         cleanup.desktop = CreateDesktopW(name.c_str(), nullptr, nullptr, 0, GENERIC_ALL, nullptr);
         require(cleanup.desktop != nullptr, "CreateDesktop failed");
         STARTUPINFOW startup{}; startup.cb = sizeof(startup); startup.lpDesktop = name.data();
-        std::wstring command = L"\"" + std::wstring(argv[1]) + L"\"";
+        TestSandbox sandbox;
+        const auto input_path = sandbox.path() / L"\u0413\u0435\u043b\u0438\u0439 01.RES";
+        const auto report_path = sandbox.path() / L"\u0412\u043e\u0434\u0430 02.txt";
+        write_fixture(sandbox, input_path, "<Noion>VAR=\x92\xA5\xE1\xE2,P=.1,T=300,[He]=1;\x1a");
+        write_fixture(sandbox, report_path, u8"\uFEFF\u0418\u0441\u0445\u043e\u0434\u043d\u044b\u0435 "
+                                            u8"\u0434\u0430\u043d\u043d\u044b\u0435\r\n"
+                                            "<Noion>P=.1,T=3000,[H]=2,[O]=1;\r\nOLD-RESULT\r\n");
+        std::wstring command = L"\"" + std::wstring(argv[1]) + L"\" \"" + input_path.wstring() + L"\"";
         require(CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr,
                                &startup, &cleanup.process) != FALSE, "CreateProcess failed");
         require(WaitForInputIdle(cleanup.process.hProcess, 15000) == 0, "GUI initialization failed");
@@ -148,6 +285,7 @@ int wmain(int argc, wchar_t** argv) {
             if (!search.window) Sleep(50);
         }
         require(search.window != nullptr, "GUI window missing on isolated desktop"); cleanup.window = search.window;
+        check_file_imports(cleanup.desktop, search.window, report_path);
         check(search.window, 2201, false); check(search.window, 2202, true);
         set_text(search.window, 2209, L"");
         check(search.window, 2222, true);
@@ -180,6 +318,103 @@ int wmain(int argc, wchar_t** argv) {
                 report.find(L"user_supplied_astra_unverified")!=std::wstring::npos &&
                 report.find(L"\"candidates\":[\"H\",\"H2\"]")!=std::wstring::npos,
                 "Inbibl GUI snapshot or provenance missing");
+        set_text(search.window, 2210, L"<Noion<Inbibl>P=.1,T=900,1050,[He]=1;\r\n"
+                                      L"He,300,1000,40,5,0,0,0,0,0,0;\r\n"
+                                      L"He,1000,2000,44,6,0,0,0,0,0,0;\r\nENDEND");
+        calculate(search.window);
+        const auto series_report = read_report_json(read_text(search.window, 2216));
+        const auto& series_points = series_report.object.at("points").array;
+        require(series_points.size() == 2, "GUI lost a requested temperature");
+        for (size_t i = 0; i < series_points.size(); ++i) {
+            const auto& fields = series_points[i].object;
+            require(fields.at("status").text == "ok" && fields.at("value").number == (i == 0 ? 900 : 1050),
+                    "GUI series point order or outcome incorrect");
+            const auto& candidates = fields.at("candidates").array;
+            require(candidates.size() == 1 && candidates.front().text == "He", "GUI automatic helium selection failed");
+            const auto& rows = fields.at("astra_intervals").array;
+            require(rows.size() == 2 && rows[i].object.at("active").type == 't' &&
+                    rows[1-i].object.at("active").type == 'f', "GUI used the wrong temperature interval");
+        }
+        set_text(search.window, 2210, L"<Noion>P=.1,.2,T=1000,1500,(N0%He),(N1%Ar),N0=20,50,N1=80,50;");
+        calculate(search.window);
+        const auto mixture_grid = read_report_json(read_text(search.window, 2216));
+        const auto& grid_points = mixture_grid.object.at("points").array;
+        require(mixture_grid.object.at("status").text == "complete" && grid_points.size() == 8,
+                "GUI did not calculate the full He/Ar grid");
+        for (size_t i = 0; i < grid_points.size(); ++i) {
+            const auto& point = grid_points[i].object;
+            const auto& coordinates = point.at("parameters").object;
+            const auto& fractions = point.at("composition").object.at("variables").object;
+            require(coordinates.at("P").number == (i % 4 < 2 ? .1 : .2) &&
+                    coordinates.at("T").number == (i % 2 == 0 ? 1000 : 1500) &&
+                    fractions.at("N0").number == (i < 4 ? 20 : 50), "GUI mixed up grid coordinates or compositions");
+        }
+        set_text(search.window, 2210, L"<Noion<Inbibl>P=.1,T=300,(N0%He),(N1%Ar),N0=20,50,N1=80,50;\r\n"
+                                      L"He,298,6000,40,5,0,0,0,0,0,0;\r\n"
+                                      L"Ar,298,6000,42,6,0,0,0,0,0,0;\r\nENDEND");
+        calculate(search.window);
+        const auto private_mix = read_report_json(read_text(search.window, 2216));
+        const auto& private_points = private_mix.object.at("points").array;
+        require(private_mix.object.at("status").text == "partial" && private_points.size() == 2,
+                "GUI lost a composition from the private catalog job");
+        for (size_t i = 0; i < private_points.size(); ++i) {
+            const auto& point = private_points[i].object;
+            require(point.at("status").text == "ok" && point.at("candidates").array.size() == 2,
+                    "GUI failed to select the products from the private catalog");
+            require(std::abs(point.at("element_moles").object.at("He").number - (i == 0 ? 49.9675 : 124.919)) < .001,
+                    "GUI lost the helium inventory of the current mixture");
+        }
+        set_text(search.window, 2210, L"<Ion<\r\nIncomp<\r\nNoion>P=.1,T=5000,[He]=1,[Ar]=1;\r\n"
+                                      L"He,200,6000,45,5,0,0,0,0,0,0;\r\n"
+                                      L"Ar,200,6000,50,5,0,0,0,0,0,0;\r\nEND");
+        calculate(search.window);
+        const auto wrapped = read_report_json(read_text(search.window, 2216));
+        const auto& neutral = wrapped.object.at("points").array.at(0).object;
+        require(wrapped.object.at("input").object.at("ionized").type == 'f' &&
+                neutral.at("status").text == "ok" && neutral.at("candidates").array.size() == 2,
+                "GUI ignored Noion after a line break in the Incomp header");
+        set_text(search.window, 2210, L"<Noion>P=.1,T=300,(50%He),(50%Kr);");
+        calculate(search.window);
+        const auto noble_mix = read_report_json(read_text(search.window, 2216));
+        const auto& noble_products = noble_mix.object.at("points").array.at(0).object.at("result").object.at("species").array;
+        require(noble_mix.object.at("status").text == "complete" && noble_products.size() == 2,
+                "GUI did not select both noble gases");
+        for (const auto& species : noble_products) {
+            const auto& name = species.object.at("name").text;
+            const double amount = species.object.at("amount_mol").number;
+            require((name == "He" && std::abs(amount - 124.919) < .001) ||
+                    (name == "Kr" && std::abs(amount - 5.96659) < .00001), "GUI He/Kr amount differs from DOS");
+        }
+        set_text(search.window, 2210, L"<Noion>P=.1,T=300,[Xe]=1;");
+        calculate(search.window);
+        const auto xenon = read_report_json(read_text(search.window, 2216));
+        const auto& xenon_point = xenon.object.at("points").array.at(0).object;
+        const auto& xenon_species = xenon_point.at("result").object.at("species").array;
+        require(xenon.object.at("status").text == "partial", "GUI did not report the xenon catalog limitation");
+        if (local_xenon) {
+            require(xenon.object.at("thermodynamic_data").object.at("kind").text == "mixed_pinned_nasa_astra_unverified" &&
+                    xenon_species.size() == 2, "GUI did not apply the installation's xenon data");
+            bool dimer_found = false;
+            for (const auto& species : xenon_species)
+                if (species.object.at("name").text == "Xe2" && species.object.at("amount_mol").number > 0) dimer_found = true;
+            require(dimer_found, "GUI did not automatically select Xe2");
+            set_text(search.window, 2210, L"<Noion>P=.1,T=300,(N0%He),(N1%Xe),N0=20,50,N1=80,50;");
+            calculate(search.window);
+            const auto installed_mix = read_report_json(read_text(search.window, 2216));
+            const auto& installed_points = installed_mix.object.at("points").array;
+            require(installed_points.size() == 2, "GUI lost a composition with the installed xenon catalog");
+            for (const auto& item : installed_points) {
+                const auto& species = item.object.at("result").object.at("species").array;
+                bool has_dimer = false;
+                for (const auto& s : species)
+                    if (s.object.at("name").text == "Xe2" && s.object.at("amount_mol").number > 0) has_dimer = true;
+                require(species.size() == 3 && has_dimer, "GUI failed to use the installed Xe2 data for a mixture");
+            }
+        } else {
+            require(xenon_species.size() == 1 && xenon_species[0].object.at("name").text == "Xe" &&
+                    xenon_point.at("warnings").array.at(0).text.find("Xe2") != std::string::npos,
+                    "GUI did not explain the missing Xe2 data");
+        }
         // Verify a temporary Incomp replacement does not alter the NASA catalog
         // used by a later request in this same GUI process.
         set_text(search.window,2209,L"H2");
@@ -205,17 +440,21 @@ int wmain(int argc, wchar_t** argv) {
                 report.find(L"mixed_pinned_nasa_astra_unverified")!=std::wstring::npos &&
                 report.find(L"\"species\":\"H2\",\"minimum_K\":1000,\"maximum_K\":2000,\"active\":false")!=std::wstring::npos,
                 "Incomp GUI NASA fallback missing");
-        // A newly supplied gas must appear in the automatic candidate set only
-        // within its interval. These synthetic coefficients are test data.
+        // Check the source of a newly supplied gas in the automatic catalog.
         set_text(search.window,2209,L"");
         set_text(search.window,2210,L"<Noion<Incomp>P=.101325,T=1000,[H]=2;\r\nH,200,6000,40,5,0,0,0,0,0,0;\r\nH2,200,6000,60,7,0,0,0,0,0,2000;\r\nH3,800,1200,75,9,0,0,0,0,0,500;\r\nEND");
         calculate(search.window);
         report=read_text(search.window,2216);
-        check_added_h3(report,true);
+        check_added_h3(report,"added",1);
         set_text(search.window,2210,L"<Noion<Incomp>P=.101325,T=1201,[H]=2;\r\nH,200,6000,40,5,0,0,0,0,0,0;\r\nH2,200,6000,60,7,0,0,0,0,0,2000;\r\nH3,800,1200,75,9,0,0,0,0,0,500;\r\nEND");
         calculate(search.window);
         report=read_text(search.window,2216);
-        check_added_h3(report,false);
+        check_added_h3(report,"extrapolated",1);
+        set_text(search.window,2210,L"<Noion<Incomp>P=.101325,T=1201,[H]=2;\r\n"
+                                    L"H3,800,1200,75,9,0,0,0,0,0,500;\r\n"
+                                    L"H3,1500,2000,75,9,0,0,0,0,0,500;\r\nEND");
+        calculate(search.window);
+        check_added_h3(read_text(search.window,2216),"omitted",2);
         set_text(search.window,2209,L"H2");
         set_text(search.window,2210,nasa_input);
         calculate(search.window);

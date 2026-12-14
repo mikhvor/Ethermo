@@ -1,6 +1,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <commctrl.h>
+#include <dlgs.h>
 #include <cstdio>
 #include <array>
 #include <iostream>
@@ -48,8 +49,13 @@ int wmain(int argc,wchar_t** argv) {
   require(WaitForInputIdle(pi.hProcess,10000)==0,"GUI did not initialize");
   WindowSearch s{pi.dwProcessId,nullptr}; EnumWindows(enumerate,reinterpret_cast<LPARAM>(&s)); win=s.window; require(win!=nullptr,"GUI window not found");
   std::cerr << "GUI E2E: fuel input\n";
-  // The new pages start with explicit inputs and expose DOS-style reports.
   HWND tabs=GetDlgItem(win,2000); require(tabs!=nullptr,"GUI tabs missing");
+  require(TabCtrl_GetCurSel(tabs)==1 && IsWindowVisible(GetDlgItem(win,2203)) &&
+          IsDlgButtonChecked(win,2201)==BST_CHECKED && read_control(win,2203)==L"H2O" &&
+          read_control(win,2205)==L"0.1" && read_control(win,2206)==L"3000" &&
+          read_control(win,2209).empty(),"startup must show the automatic water example");
+  SendMessageW(tabs,WM_KEYDOWN,VK_LEFT,0);
+  require(TabCtrl_GetCurSel(tabs)==0 && IsWindowVisible(GetDlgItem(win,2111)),"fuel page did not activate");
   require(!IsWindowEnabled(GetDlgItem(win,2112)),"empty fuel result can be saved");
   grid_screenshot(win,L"astra-fuel-empty.bmp");
   SendMessageW(GetDlgItem(win,2111),BM_CLICK,0,0);
@@ -121,14 +127,13 @@ int wmain(int argc,wchar_t** argv) {
   require(IsWindowEnabled(GetDlgItem(win,2112)) && std::abs(methane_fuel.object.at("tp_result").object.at("temperature_K").number-3115.391755)<.01,"automatic methane fuel HP failed");
   bool methane_auto_warning=false;for(const auto& w:methane_fuel.object.at("warnings").array)methane_auto_warning|=w.text.find("Automatic HP selection excludes gas species")!=std::string::npos;
   require(methane_auto_warning,"automatic methane HP warning missing");
-  // Fuel-rich mixture has a reproducible numerical failure at the lower TP
-  // endpoint, so it must exercise the verified HP subinterval search.
+  // The full interval succeeds in this fixture, as in the HP command test.
   set_control(win,2105,L"0.0159994");SendMessageW(GetDlgItem(win,2111),BM_CLICK,0,0);
-  const auto searched_fuel=parse(diagnostic_utf8(read_control(win,2114)));
-  require(IsWindowEnabled(GetDlgItem(win,2112)) && std::abs(searched_fuel.object.at("tp_result").object.at("temperature_K").number-1496.15744)<.02,"automatic fuel-rich HP failed");
-  require(searched_fuel.object.count("requested_temperature_bracket_K") && searched_fuel.object.count("searched_temperature_bracket_K"),"automatic fuel HP search provenance missing");
-  bool search_warning=false;for(const auto& w:searched_fuel.object.at("warnings").array)search_warning|=w.text.find("global uniqueness")!=std::string::npos;
-  require(search_warning,"automatic fuel HP search warning missing");
+  const auto full_range_result=parse(diagnostic_utf8(read_control(win,2114)));
+  require(IsWindowEnabled(GetDlgItem(win,2112)) && std::abs(full_range_result.object.at("tp_result").object.at("temperature_K").number-1496.15744)<.02,"automatic fuel-rich HP failed");
+  require(!full_range_result.object.count("requested_temperature_bracket_K") && !full_range_result.object.count("searched_temperature_bracket_K"),"GUI reported an unused HP subinterval");
+  for (const auto& warning : full_range_result.object.at("warnings").array)
+   require(warning.text.find("HP used a verified subinterval") == std::string::npos,"GUI reported an unused HP subinterval warning");
   std::cerr << "GUI E2E: formula state\n";
   SendMessageW(tabs,WM_KEYDOWN,VK_RIGHT,0);
   require(TabCtrl_GetCurSel(tabs)==1 && IsWindowVisible(GetDlgItem(win,2203)),"state page did not activate");
@@ -162,6 +167,30 @@ int wmain(int argc,wchar_t** argv) {
   const auto ordinary_formula=parse(diagnostic_utf8(read_control(win,2216)));
   const auto& ordinary_elements=ordinary_formula.object.at("input").object.at("element_moles").object;
   require(ordinary_formula.object.at("status").text=="complete" && ordinary_elements.at("C").number>0 && ordinary_elements.at("O").number>0 && !ordinary_elements.count("Co"),"ordinary GUI CO formula did not preserve carbon monoxide");
+  const auto& formula_source=ordinary_formula.object.at("input").object.at("source_text").text;
+  require(read_control(win,2203)==L"CO" && formula_source.find("(100%C1O1)")!=std::string::npos,
+          "formula source is ambiguous in DOS or the visible formula was replaced");
+  const auto formula_file=gui_sandbox->path()/L"formula-co.inp";
+  gui_sandbox->reserve_file(formula_file);
+  {
+    std::ofstream file(formula_file,std::ios::binary);
+    file.write(formula_source.data(),static_cast<std::streamsize>(formula_source.size()));
+    require(bool(file),"formula source fixture write failed");
+  }
+  std::wostringstream formula_cli_args;
+  // _wpopen uses cmd.exe; protect the full command as well as both paths.
+  formula_cli_args<<L"\"\""<<argv[2]<<L"\" --dos-file \""<<formula_file.wstring()<<L"\" --dos-encoding utf8 --candidates CO\"";
+  FILE* formula_cli=_wpopen(formula_cli_args.str().c_str(),L"r");
+  require(formula_cli!=nullptr,"formula source CLI launch failed");
+  std::string formula_cli_text;
+  char formula_buffer[1024];
+  while(fgets(formula_buffer,sizeof formula_buffer,formula_cli))formula_cli_text+=formula_buffer;
+  require(_pclose(formula_cli)==0,"formula source failed the DOS CLI");
+  const auto formula_reopened=parse(formula_cli_text);
+  const auto& reopened_input=formula_reopened.object.at("input").object;
+  require(reopened_input.at("source_text").text==formula_source &&
+          comparable(reopened_input.at("element_moles"),ordinary_formula.object.at("input").object.at("element_moles")),
+          "formula source reopened with a different elemental inventory");
   set_control(win,2203,L"H2O");set_control(win,2209,L"H2O");
   SendMessageW(GetDlgItem(win,2204),CB_SETCURSEL,2,0);
   SendMessageW(win,WM_COMMAND,MAKEWPARAM(2204,CBN_SELCHANGE),reinterpret_cast<LPARAM>(GetDlgItem(win,2204)));
@@ -259,29 +288,45 @@ int wmain(int argc,wchar_t** argv) {
   const auto segmented_vs=parse(diagnostic_utf8(read_control(win,2216)));
   require(segmented_vs.object.at("status").text=="partial" && segmented_vs.object.at("segment_analysis").object.at("roots").number>=1 && segmented_vs.object.at("segment_analysis").object.at("points").array[0].object.at("mode").text=="vs","GUI VS segment missing");
   set_control(win,2207,L"2500");set_control(win,2208,L"6000");
-  const auto check_recovered=[&](const wchar_t* input,const char* mode) {
+  const auto check_recovered=[&](const wchar_t* input,const char* mode,bool fixed=false) {
     set_control(win,2210,input);calculate_state_and_wait(win);
     const auto doc=parse(diagnostic_utf8(read_control(win,2216)));
     const auto& analysis=doc.object.at("segment_analysis").object;
     require(doc.object.at("status").text=="partial" && analysis.at("unverified").type=='t',"GUI recovery did not retain partial status");
-    bool found=false,skipped=false;
+    bool found=false,skipped=false,condensed_probe=false;
     for(const auto& point:analysis.at("points").array) {
       require(point.object.at("mode").text==mode,"GUI recovery mode mismatch");
       for(const auto& segment:point.object.at("segments").array)if(segment.object.at("status").text=="root") {
         const auto& result=segment.object.at("result").object;
         if(std::abs(result.at("state").object.at("temperature_K").number-5000)<.05) {
-          found=true;for(const auto& w:result.at("warnings").array)skipped|=w.text.find("Skipped")!=std::string::npos;
+          found=true;
+          if(fixed) {
+            int oxygen_rows=0;
+            for(const auto& row:result.at("state").object.at("amounts").array) {
+              if(row.object.at("name").text!="O2")continue;
+              ++oxygen_rows;
+              require(row.object.at("moles").number==0.82970002010865296,"GUI entropy root changed fixed O2 amount");
+            }
+            require(oxygen_rows==1,"GUI entropy root must contain fixed O2 exactly once");
+          }
+          for(const auto& w:result.at("warnings").array) {
+            skipped|=w.text.find("Skipped")!=std::string::npos;
+            condensed_probe|=w.text.find("pure condensed phases")!=std::string::npos;
+          }
         }
       }
     }
-    require(found && skipped,"GUI recovered root or skipped-probe warning missing");
+    require(found && !skipped && condensed_probe,"GUI entropy root or phase probe diagnostics incorrect");
     SendMessageW(GetDlgItem(win,2215),BM_CLICK,0,0);
     const auto text=read_control(win,2216);
-    require(text.find(L"Skipped")!=std::wstring::npos && text.find(L"original bracket")!=std::wstring::npos && text.find(L"used bracket")!=std::wstring::npos,"GUI text hides skipped probes or bracket details");
+    require(text.find(L"pure condensed phases")!=std::wstring::npos && text.find(L"Skipped")==std::wstring::npos,"GUI text misreports condensed entropy probes");
     SendMessageW(GetDlgItem(win,2215),BM_CLICK,0,0);
   };
   check_recovered(L"<Noion>P=.1,S=10.939052629320981,[Zr]=.1,[O]=2;","ps");
   check_recovered(L"<Noion>V=19.514290130576207,S=10.939052629320981,[Zr]=.1,[O]=2;","vs");
+  // Hold oxygen at its 5000 K equilibrium amount while condensed phases equilibrate.
+  check_recovered(L"<Noion>P=.1,S=10.939052629320981,[Zr]=.1,[O]=2,FIX=O2-0.82970002010865296;","ps",true);
+  check_recovered(L"<Noion>V=19.514290130576207,S=10.939052629320981,[Zr]=.1,[O]=2,FIX=O2-0.82970002010865296;","vs",true);
   set_control(win,2207,L"1000");set_control(win,2208,L"4000");
   set_control(win,2209,L"H2O");
   set_control(win,2210,L"<Noion<List>P=.1,T=180,200,220,[H]=2,[O]=1;");
@@ -293,12 +338,12 @@ int wmain(int argc,wchar_t** argv) {
   require(read_control(win,2216).find(L"\u041e\u0428\u0418\u0411\u041a\u0410")!=std::wstring::npos,"partial report hides failed node");
   grid_screenshot(win,L"astra-state-partial.bmp");
   SendMessageW(GetDlgItem(win,2215),BM_CLICK,0,0);
-  set_control(win,2209,L"H2,O2,H,O,OH,H2O");
-  // Exercise actual file dialogs, Unicode paths, and explicit input encodings.
+  set_control(win,2209,L"He");
+  // Open a new water job after a different job's manual product selection.
   const auto dir=gui_sandbox->path();
   const auto stem=L"ethermo-dos-\u0442\u0435\u0441\u0442-"+std::to_wstring(GetCurrentProcessId());
-  const auto utf8_path=dir/(stem+L"-utf8.dat"), cp866_path=dir/(stem+L"-cp866.dat");
-  const auto astra_report_path=dir/(stem+L"-astra-report.dat");
+  const auto utf8_path=dir/(stem+L".INP"), cp866_path=dir/(stem+L"-EXAMPLE");
+  const auto astra_report_path=dir/(stem+L".RES");
   const auto text_dir=dir/L"text-save",json_dir=dir/L"json-save";
   gui_sandbox->create_directory(text_dir);gui_sandbox->create_directory(json_dir);
   const auto text_path=text_dir/(stem+L"-report.txt"), json_path=json_dir/(stem+L"-report.json"), locked_path=dir/(stem+L"-locked.txt");
@@ -308,37 +353,206 @@ int wmain(int argc,wchar_t** argv) {
   write_file(utf8_path,"<Noion> VAR=\xD0\xA2\xD0\xB5\xD1\x81\xD1\x82, P=.1,T=3000,[H]=2,[O]=1;");
   write_file(cp866_path,"<Noion> VAR=\x92\xA5\xE1\xE2, P=.1,T=3000,[H]=2,[O]=1;");
   write_file(astra_report_path,"---- \x88\xE1\xE5\xAE\xA4\xAD\xEB\xA5 \xA4\xA0\xAD\xAD\xEB\xA5 ----\r\n<Noion> VAR=\x92\xA5\xE1\xE2, P=.1,T=3000,[H]=2,[O]=1;\r\nOLD-RESULT\r\n");
-  auto load_fixture=[&](const std::filesystem::path& path,int encoding,bool valid=true,bool report=false) {
-    SendMessageW(GetDlgItem(win,2211),CB_SETCURSEL,encoding,0);
+  const wchar_t* auto_encoding=L"\u0410\u0432\u0442\u043e";
+  require(read_control(win,2211)==auto_encoding,"automatic DOS encoding must be selected by default");
+  auto load_fixture=[&](const std::filesystem::path& path,const wchar_t* mode=nullptr,bool valid=true,bool report=false,bool after_eof=false) {
+    if(mode) {
+      HWND combo=GetDlgItem(win,2211);
+      const auto item=SendMessageW(combo,CB_FINDSTRINGEXACT,static_cast<WPARAM>(-1),reinterpret_cast<LPARAM>(mode));
+      require(item!=CB_ERR && SendMessageW(combo,CB_SETCURSEL,item,0)==item,"requested DOS encoding missing");
+    }
     set_control(win,2217,L"pending DOS load");
-    GUI_POST(GetDlgItem(win,2212),BM_CLICK,0,0);HWND dlg=await_dialog(pi.dwProcessId,!valid ? "DOS invalid-encoding open" : encoding==0 ? "DOS UTF-8 open" : "DOS CP866 open");
+    GUI_POST(GetDlgItem(win,2212),BM_CLICK,0,0);HWND dlg=await_dialog(pi.dwProcessId,"DOS file open");
     HWND edit=nullptr;const auto open_until=std::chrono::steady_clock::now()+std::chrono::seconds(10);
     while(!edit&&std::chrono::steady_clock::now()<open_until){EnumChildWindows(dlg,find_open_filename,reinterpret_cast<LPARAM>(&edit));SwitchToThread();}
+    require(read_control(dlg,cmb1)==L"\u0412\u0441\u0435 \u0444\u0430\u0439\u043b\u044b (*.*)","DOS file dialog must initially show all files");
     require(edit && SendMessageW(edit,WM_SETTEXT,0,reinterpret_cast<LPARAM>(path.c_str())),"DOS open filename missing");
-    GUI_POST(dlg,WM_COMMAND,IDOK,0);await_dialog_closed(dlg,!valid ? "DOS invalid-encoding input open dialog" : encoding==0 ? "DOS UTF-8 input open dialog" : "DOS CP866 input open dialog");
+    GUI_POST(dlg,WM_COMMAND,IDOK,0);await_dialog_closed(dlg,"DOS input open dialog");
     if(valid) {
+      if(after_eof) await_control_text(win,2217,L"\u0417\u0430\u0434\u0430\u043d\u0438\u0435 \u0437\u0430\u0433\u0440\u0443\u0436\u0435\u043d\u043e. \u0414\u0430\u043d\u043d\u044b\u0435 \u043f\u043e\u0441\u043b\u0435 Ctrl+Z \u043f\u0440\u043e\u043f\u0443\u0449\u0435\u043d\u044b.");
+      else
       await_control_text(win,2217,report?L"\u0418\u0441\u0445\u043e\u0434\u043d\u044b\u0435 \u0434\u0430\u043d\u043d\u044b\u0435 \u0438\u0437\u0432\u043b\u0435\u0447\u0435\u043d\u044b \u0438\u0437 \u043e\u0442\u0447\u0451\u0442\u0430 ASTRA; \u043f\u0440\u043e\u0432\u0435\u0440\u044c\u0442\u0435 \u0434\u0438\u0440\u0435\u043a\u0442\u0438\u0432\u044b.":L"\u0417\u0430\u0434\u0430\u043d\u0438\u0435 \u0437\u0430\u0433\u0440\u0443\u0436\u0435\u043d\u043e");
       require(read_control(win,2210).find(L"\u0422\u0435\u0441\u0442")!=std::wstring::npos,"DOS input decoding failed");
+      require(!IsWindowEnabled(GetDlgItem(win,2214)),"opening a new DOS file retained a savable result");
     } else {
       await_control_text(win,2217,L"\u041e\u0448\u0438\u0431\u043a\u0430: Invalid UTF-8 input");
-      require(!IsWindowEnabled(GetDlgItem(win,2214)),"invalid DOS encoding retained savable result");
     }
   };
-  load_fixture(utf8_path,0);load_fixture(cp866_path,0,false);load_fixture(cp866_path,1);
+  auto reported_encoding=[&]() {
+    calculate_state_and_wait(win);
+    return parse(diagnostic_utf8(read_control(win,2216))).object.at("input").object.at("encoding").text;
+  };
+  // Save an edited input before running it, then reopen the actual DOS bytes.
+  const auto saved_job=dir/(stem+L"-EDITED.DAT");
+  set_control(win,2210,L"<Noion>\r\nVAR=\u0422\u0435\u0441\u0442,P=.1,T=1250,[He]=1;");
+  require(IsWindowEnabled(GetDlgItem(win,2224)),"DOS editor cannot save its input");
+  require_absent(saved_job);
+  GUI_POST(GetDlgItem(win,2224),BM_CLICK,0,0);
+  HWND job_dialog=await_dialog(pi.dwProcessId,"DOS job save before calculation");
+  set_dialog_filename(job_dialog,saved_job.wstring());
+  GUI_POST(job_dialog,WM_COMMAND,IDOK,0);
+  await_dialog_closed(job_dialog,"DOS job save dialog");
+  await_control_text(win,2217,L"\u0417\u0430\u0434\u0430\u043d\u0438\u0435 \u0441\u043e\u0445\u0440\u0430\u043d\u0435\u043d\u043e (DOS CP866)");
+  gui_sandbox->track_created_file(saved_job);
+  const std::string saved_bytes="<Noion>\r\nVAR=\x92\xA5\xE1\xE2,P=.1,T=1250,[He]=1;";
+  require(read_file(saved_job)==saved_bytes,"DOS job export changed its CP866 text or line endings");
+  load_fixture(saved_job);
+  require(reported_encoding()=="cp866","saved DOS job did not reopen as CP866");
+  require(parse(diagnostic_utf8(read_control(win,2216))).object.at("points").array.at(0)
+              .object.at("result").object.at("temperature_K").number==1250,"saved job lost its conditions");
+  write_file(saved_job,"<Noion>\nVAR=\x92\xA5\xE1\xE2,P=.1,T=1250,[He]=1;");
+  load_fixture(saved_job);
+  calculate_state_and_wait(win);
+  const auto lf_source=parse(diagnostic_utf8(read_control(win,2216))).object.at("input").object.at("source_text").text;
+  require(lf_source==u8"<Noion>\nVAR=\u0422\u0435\u0441\u0442,P=.1,T=1250,[He]=1;","GUI calculated its CRLF display copy of an LF file");
+  set_control(win,2210,L"<Noion>P=.1,T=1250,[He]=1; \u2603");
+  SendMessageW(GetDlgItem(win,2224),BM_CLICK,0,0);
+  require(read_control(win,2217).find(L"CP866")!=std::wstring::npos,"unrepresentable input was not reported");
+  const auto multi_path=dir/(stem+L"-variants.RES");
+  gui_sandbox->reserve_file(multi_path);
+  const std::string source_title=u8"\u0418\u0441\u0445\u043e\u0434\u043d\u044b\u0435 \u0434\u0430\u043d\u043d\u044b\u0435\n";
+  write_file(multi_path,source_title+"<Noion>P=.1,T=1000,[He]=1;\n"+
+                        source_title+"<Noion>P=.1,T=1500,[He]=1;\n");
+  GUI_POST(GetDlgItem(win,2212),BM_CLICK,0,0);
+  HWND multi_dialog=await_dialog(pi.dwProcessId,"multiple DOS report inputs");
+  HWND multi_filename=nullptr;
+  const auto multi_until=std::chrono::steady_clock::now()+std::chrono::seconds(10);
+  while(!multi_filename && std::chrono::steady_clock::now()<multi_until) {
+    EnumChildWindows(multi_dialog,find_open_filename,reinterpret_cast<LPARAM>(&multi_filename));
+    if(!multi_filename) SwitchToThread();
+  }
+  require(multi_filename && SendMessageW(multi_filename,WM_SETTEXT,0,reinterpret_cast<LPARAM>(multi_path.c_str())),
+          "multiple report filename control missing");
+  GUI_POST(multi_dialog,WM_COMMAND,IDOK,0);
+  await_dialog_closed(multi_dialog,"multiple DOS report inputs");
+  await_control_text(win,2217,L"\u0417\u0430\u0434\u0430\u043d\u0438\u0435 1 \u0438\u0437 2. \u0412\u044b\u0431\u0435\u0440\u0438\u0442\u0435 \u0432\u0430\u0440\u0438\u0430\u043d\u0442 \u043e\u0442\u0447\u0451\u0442\u0430 \u0438 \u043f\u0440\u043e\u0432\u0435\u0440\u044c\u0442\u0435 \u0443\u0441\u043b\u043e\u0432\u0438\u044f.");
+  HWND selector=GetDlgItem(win,2225);
+  require(selector && IsWindowEnabled(selector) && SendMessageW(selector,CB_GETCOUNT,0,0)==2 &&
+          SendMessageW(selector,CB_GETCURSEL,0,0)==0,"report input selector did not load");
+  calculate_state_and_wait(win);
+  const auto first_variant=parse(diagnostic_utf8(read_control(win,2216)));
+  require(first_variant.object.at("input").object.at("report_input_index").number==1 &&
+          first_variant.object.at("points").array.at(0).object.at("result").object.at("temperature_K").number==1000,
+          "first report variant did not calculate its own input");
+  set_control(win,2209,L"He");
+  SendMessageW(selector,CB_SETCURSEL,1,0);
+  SendMessageW(win,WM_COMMAND,MAKEWPARAM(2225,CBN_SELCHANGE),reinterpret_cast<LPARAM>(selector));
+  require(read_control(win,2209).empty() && read_control(win,2216).empty() && !IsWindowEnabled(GetDlgItem(win,2214)),
+          "report variant switch retained previous output or manual products");
+  calculate_state_and_wait(win);
+  const auto second_variant=parse(diagnostic_utf8(read_control(win,2216)));
+  require(second_variant.object.at("input").object.at("report_input_index").number==2 &&
+          second_variant.object.at("input").object.at("report_input_count").number==2 &&
+          second_variant.object.at("points").array.at(0).object.at("result").object.at("temperature_K").number==1500,
+          "second report variant or its provenance is incorrect");
+  HWND variant_editor=GetDlgItem(win,2210);
+  SendMessageW(variant_editor,EM_SETSEL,static_cast<WPARAM>(-1),static_cast<LPARAM>(-1));
+  SendMessageW(variant_editor,EM_REPLACESEL,TRUE,reinterpret_cast<LPARAM>(L" "));
+  calculate_state_and_wait(win);
+  require(parse(diagnostic_utf8(read_control(win,2216))).object.at("input").object.count("report_input_index")==0 &&
+          SendMessageW(selector,CB_GETCURSEL,0,0)==CB_ERR,"edited input retained report selection provenance");
+  load_fixture(cp866_path);
+  require(!IsWindowEnabled(selector),"single file retained the multiple report selector");
+  require(reported_encoding()=="cp866","automatic DOS decoding lost CP866 provenance");
+  const auto automatic_water=parse(diagnostic_utf8(read_control(win,2216)));
+  const auto& water_point=automatic_water.object.at("points").array.at(0).object;
+  require(read_control(win,2209).empty() && water_point.at("status").text=="ok" &&
+          water_point.at("candidates").array.size()>1,"file dialog carried manual helium into the new water job");
+  set_control(win,2209,L"H2O");
+  calculate_state_and_wait(win);
+  const auto retained_job=read_control(win,2210);
+  const auto retained_report=read_control(win,2216);
+  require(!retained_report.empty() && IsWindowEnabled(GetDlgItem(win,2214)),"manual water calculation unavailable before opening a file");
+  auto require_retained_job=[&] {
+    require(read_control(win,2210)==retained_job && read_control(win,2209)==L"H2O" &&
+            read_control(win,2216)==retained_report && IsWindowEnabled(GetDlgItem(win,2214)),
+            "unsuccessful file open changed the job, manual products or savable result");
+  };
+  GUI_POST(GetDlgItem(win,2212),BM_CLICK,0,0);
+  HWND cancelled_open=await_dialog(pi.dwProcessId,"DOS file open before cancel");
+  GUI_POST(cancelled_open,WM_COMMAND,IDCANCEL,0);await_dialog_closed(cancelled_open,"DOS input open cancelled");
+  await_control_text(win,2217,L"\u041e\u0442\u043a\u0440\u044b\u0442\u0438\u0435 \u043e\u0442\u043c\u0435\u043d\u0435\u043d\u043e");
+  require_retained_job();
+  load_fixture(cp866_path,L"UTF-8",false);
+  require_retained_job();
+  require(reported_encoding()=="cp866","failed DOS load replaced the previous input encoding");
+  const auto original_cp866=read_file(cp866_path);
+  write_file(cp866_path,original_cp866+"\x1a" "<Noion>P=.2,T=1500,[He]=1;");
+  load_fixture(cp866_path,auto_encoding,true,false,true);
+  require(read_control(win,2210).find(L"[He]")==std::wstring::npos,"DOS EOF tail reached the job editor");
+  set_control(win,2209,L"H2O");
+  require(reported_encoding()=="cp866" && read_control(win,2216).find(L"Ctrl+Z")!=std::wstring::npos,
+          "editing product selection lost file EOF provenance");
+  HWND eof_edit=GetDlgItem(win,2210);
+  SendMessageW(eof_edit,EM_SETSEL,static_cast<WPARAM>(-1),static_cast<LPARAM>(-1));
+  SendMessageW(eof_edit,EM_REPLACESEL,TRUE,reinterpret_cast<LPARAM>(L" "));
+  require(reported_encoding()=="utf8" && read_control(win,2216).find(L"Ctrl+Z")==std::wstring::npos,
+          "manually edited DOS text retained the old file EOF warning");
+  write_file(cp866_path,original_cp866);
+  load_fixture(utf8_path,L"UTF-8");
+  load_fixture(utf8_path,auto_encoding);
+  require(reported_encoding()=="utf8","automatic DOS decoding lost UTF-8 provenance");
   SendMessageW(GetDlgItem(win,2218),BM_CLICK,0,0);
-  load_fixture(astra_report_path,1,true,true);
+  load_fixture(astra_report_path,nullptr,true,true);
   require(read_control(win,2210).find(L"OLD-RESULT")==std::wstring::npos,"ASTRA report tail not excluded");
   calculate_state_and_wait(win);
   require(read_control(win,2216).find(L"previous calculated results were not imported")!=std::wstring::npos,"ASTRA import provenance missing");
-  SendMessageW(GetDlgItem(win,2218),BM_CLICK,0,0);load_fixture(cp866_path,1);
+  constexpr char thermo_report_bytes[] =
+    "\xDA\xC4 \x88\xE1\xE5\xAE\xA4\xAD\xEB\xA5 \xA4\xA0\xAD\xAD\xEB\xA5 \xC4\xBF\r\n"
+    "<Noion<Inbibl> VAR=\x92\xA5\xE1\xE2, P=.1,T=900,1050,[He]=1;\r\n"
+    "\xC0\xC4\xC4\xC4\xD9\r\n"
+    "    He,300,1000,40,5,0,0,0,0,0,0;\r\n"
+    "    He,1000,2000,44,6,0,0,0,0,0,0;\r\n"
+    "    ENDEND\r\nOLD-RESULT\r\n      P=\0.1          T=900          V=.188\r\n";
+  write_file(astra_report_path, std::string(thermo_report_bytes, sizeof(thermo_report_bytes) - 1));
+  set_control(win,2209,L"");
+  load_fixture(astra_report_path,nullptr,true,true);
+  const auto extracted_job=read_control(win,2210);
+  require(extracted_job.find(L"ENDEND")!=std::wstring::npos && extracted_job.find(L"OLD-RESULT")==std::wstring::npos,
+          "GUI did not isolate the complete ASTRA database");
+  calculate_state_and_wait(win);
+  const auto decoded_thermo_report=parse(diagnostic_utf8(read_control(win,2216)));
+  const auto& imported_points=decoded_thermo_report.object.at("points").array;
+  require(decoded_thermo_report.object.at("input").object.at("encoding").text=="cp866" && imported_points.size()==2 &&
+          imported_points[0].object.at("astra_intervals").array.at(0).object.at("active").type=='t' &&
+          imported_points[1].object.at("astra_intervals").array.at(1).object.at("active").type=='t',
+          "GUI did not recalculate both temperatures from the imported records");
+  std::cerr << "GUI E2E: ASTRA thermodata report reopened and recalculated\n";
+  HWND imported_edit=GetDlgItem(win,2210);
+  SendMessageW(imported_edit,EM_SETSEL,extracted_job.size(),static_cast<LPARAM>(extracted_job.size()));
+  SendMessageW(imported_edit,EM_REPLACESEL,TRUE,reinterpret_cast<LPARAM>(L" "));
+  require(reported_encoding()=="utf8" && read_control(win,2216).find(L"previous calculated results were not imported")==std::wstring::npos,
+          "editing the decoded DOS job retained file import provenance");
+  set_control(win,2207,L"1000");
+  set_control(win,2208,L"4000");
+  for (bool supplement : {false,true}) {
+    // The same target distinguishes a private neutral table from a
+    // replacement with a different helium heat capacity.
+    set_control(win,2210,supplement ?
+      L"<Noion<Incomp>P=.1,I=3000,(20%He),(80%Ar);\r\nHe,200,6000,45,7,0,0,0,0,0,0;\r\nAr,200,6000,50,5,0,0,0,0,0,0;\r\nEND" :
+      L"<Inbibl>P=.1,I=3000,(20%He),(80%Ar);\r\nHe,200,6000,45,5,0,0,0,0,0,0;\r\nAr,200,6000,50,5,0,0,0,0,0,0;\r\nENDEND");
+    calculate_state_and_wait(win);
+    const auto doc=parse(diagnostic_utf8(read_control(win,2216)));
+    const auto& pt=doc.object.at("points").array.at(0).object;
+    const auto& rows=pt.at(supplement?"astra_overlays":"astra_intervals").array;
+    require(doc.object.at("status").text=="partial" && pt.at("status").text=="ok" &&
+            rows.size()==2 && rows[0].object.at("active").type=='t' && rows[1].object.at("active").type=='t' &&
+            pt.at("candidates").array.size()==2,"GUI inverse table lost its automatic products or source rows");
+    const auto& state=pt.at("result").object.at("tp_result").object;
+    require(std::abs(state.at("temperature_K").number-(supplement ? 1593.71 : 2048.80))<.02,
+            "GUI did not use the requested helium coefficient in P,I");
+  }
+  std::cerr << "GUI E2E: inverse Inbibl and Incomp temperatures verified\n";
+  set_control(win,2209,L"H2,O2,H,O,OH,H2O");
+  SendMessageW(GetDlgItem(win,2218),BM_CLICK,0,0);load_fixture(cp866_path,L"CP866");
   calculate_state_and_wait(win);
   const auto exact_json=read_control(win,2216);
   require(exact_json.find(L"\"encoding\":\"cp866\"")!=std::wstring::npos,"loaded CP866 provenance missing");
-  auto save_fixture=[&](const std::filesystem::path& path,bool overwrite) {
+  auto save_fixture=[&](const std::filesystem::path& path,bool overwrite,const std::filesystem::path& dialog_path={}) {
     set_control(win,2217,L"pending report save");
     if(!overwrite) require_absent(path);
     GUI_POST(GetDlgItem(win,2214),BM_CLICK,0,0);HWND dlg=await_dialog(pi.dwProcessId,overwrite ? "DOS locked-target save open" : path.extension()==L".json" ? "DOS JSON save open" : "DOS text save open");
-    set_dialog_filename(dlg,path.wstring());GUI_POST(dlg,WM_COMMAND,IDOK,0);
+    set_dialog_filename(dlg,(dialog_path.empty()?path:dialog_path).wstring());GUI_POST(dlg,WM_COMMAND,IDOK,0);
     if(overwrite) {HWND confirm=await_dialog(pi.dwProcessId,"DOS locked-target confirmation open",dlg);DWORD thread=GetWindowThreadProcessId(confirm,nullptr);
       GUITHREADINFO gi{sizeof(GUITHREADINFO)};require(GetGUIThreadInfo(thread,&gi)&&gi.hwndFocus,"overwrite focus missing");
       GUI_POST(gi.hwndFocus,WM_KEYDOWN,VK_LEFT,0);GUI_POST(gi.hwndFocus,WM_KEYUP,VK_LEFT,0);
@@ -348,6 +562,33 @@ int wmain(int argc,wchar_t** argv) {
   save_fixture(json_path,false);await_control_text(win,2217,L"\u0420\u0435\u0437\u0443\u043b\u044c\u0442\u0430\u0442 \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d (UTF-8)");
   gui_sandbox->track_created_file(json_path);
   require(read_file(json_path)==diagnostic_utf8(exact_json),"JSON saved bytes differ from displayed output");
+  {
+    // Let the dialog choose its normal spelling. Use extended paths separately
+    // for the test's own setup, byte comparison and bounded sandbox cleanup.
+    const auto parent=std::filesystem::absolute(dir).native();
+    const std::wstring prefix=LR"(\\?\)";
+    const auto extended=parent.rfind(prefix,0)==0 ? parent :
+        parent.rfind(LR"(\\)",0)==0 ? prefix+L"UNC\\"+parent.substr(2) : prefix+parent;
+    TestSandbox deep(extended);
+    auto display_dir=dir/deep.path().filename();
+    auto io_dir=deep.path();
+    while(display_dir.native().size()<300) {
+      const std::wstring component=L"\u041e\u0442\u0447\u0451\u0442-" + std::wstring(35,L'\u0410');
+      display_dir/=component;
+      io_dir/=component;
+      deep.create_directory(io_dir);
+    }
+    const auto display_file=display_dir/L"report.json", io_file=io_dir/L"report.json";
+    save_fixture(io_file,false,display_file);
+    const wchar_t* saved=L"\u0420\u0435\u0437\u0443\u043b\u044c\u0442\u0430\u0442 \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d (UTF-8)";
+    await_control_text(win,2217,saved);
+    deep.track_created_file(io_file);
+    require(read_file(io_file)==diagnostic_utf8(exact_json),"first long-path save returned different JSON");
+    write_file(io_file,"old report");
+    save_fixture(io_file,true,display_file);
+    await_control_text(win,2217,saved);
+    require(read_file(io_file)==diagnostic_utf8(exact_json),"overwrite lost the long report name or contents");
+  }
   SendMessageW(GetDlgItem(win,2215),BM_CLICK,0,0);const auto readable_report=read_control(win,2216);
   save_fixture(text_path,false);await_control_text(win,2217,L"\u0420\u0435\u0437\u0443\u043b\u044c\u0442\u0430\u0442 \u0441\u043e\u0445\u0440\u0430\u043d\u0451\u043d (UTF-8)");
   gui_sandbox->track_created_file(text_path);
@@ -456,7 +697,7 @@ int wmain(int argc,wchar_t** argv) {
   // Four CP866 Cyrillic code points precede the invalid decimal value. The
   // opening 'b' in "bad" is column 20 after decoding, not UTF-8 byte column 24.
   write_file(cp866_path,"<Noion> VAR=\x92\xA5\xE1\xE2,P=bad,T=300,[H]=2;");
-  load_fixture(cp866_path,1);
+  load_fixture(cp866_path,L"CP866");
   calculate_state_and_wait(win);
   const auto decoded_error=read_control(win,2216);
   require(decoded_error.find(L"line 1, column 20: expected decimal number")!=std::wstring::npos &&

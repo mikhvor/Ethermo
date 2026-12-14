@@ -27,4 +27,15 @@ inline std::string formula_spelling(const std::string& value) {
     }
     return out.str();
 }
+// Charge suffixes and phase labels are not part of an ASTRA formula.
+inline bool catalog_formula_matches(std::string name,bool condensed,int charge,const std::string& spelling) {
+    if(condensed)name=name.substr(0,name.find('('));
+    if(charge) {
+        const auto magnitude=charge>0?static_cast<long long>(charge):-static_cast<long long>(charge);
+        const auto suffix=std::string(charge>0?"+":"-")+(magnitude==1?"":std::to_string(magnitude));
+        if(name.size()<=suffix.size() || name.compare(name.size()-suffix.size(),suffix.size(),suffix)!=0)return false;
+        name.resize(name.size()-suffix.size());
+    }
+    return formula_spelling(name)==spelling;
+}
 } // namespace ethermo

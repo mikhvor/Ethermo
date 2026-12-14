@@ -25,6 +25,13 @@ the same pinned NASA source. Neutral intervals cover 300–20000 K and ionic
 intervals 298.15–20000 K; no extrapolation or additional charge states are
 implied. These records expand automatic candidate selection.
 
+The same source supplies the gas-phase records `Kr`, `Xe`, `Kr+` and `Xe+`.
+Their temperature intervals meet at 1000 and 6000 K. For neutral atoms the
+overall range is 300–20000 K, and for singly charged ions it is 298.15–20000 K.
+The source masses of neutral Kr and Xe are 83.8 and 131.293 g/mol respectively.
+The pinned NASA file has no neutral `Xe2` record. DOS ASTRA's full composition
+includes this dimer in the pure Xe and Ar/Xe laboratory comparisons.
+
 Selected sulfur and fluorine gases, condensed phases, and singly charged atomic
 ions also come from the same pinned source, including compounds with Na, K, Mg,
 Al and Si. The ambiguous duplicate `Na2S(cr)` and `K2S(cr)` records, `FO2`
@@ -93,8 +100,29 @@ only for composition normalization; an available mass does not supply a
 species thermodynamic model. Hydrogen isotope D is not treated as an element.
 For radioactive elements, e.g. Rn and U, these are the source's reference values,
 not a claim about a sample's isotope composition or a universal standard weight.
-Elements without an appropriate record remain unavailable. To reproduce the
-outputs, run `python data/extract_atomic_masses.py <pinned-thermo.inp> <output-root>`.
+To reproduce the 53 NASA entries, run
+`python data/extract_atomic_masses.py <pinned-thermo.inp> <output-root>`.
+
+## Supplemental atomic masses from ASTRA.4/pc
+
+`src/astra_atomic_masses.inc` adds 26 elements present in the local ASTRA.BAS
+directory but absent from the pinned NASA subset. Existing masses retain their
+original values. The decimals round to the original binary32 values before
+conversion to double. These are source-specific reference masses in g/mol,
+including the values for Pm, Th and Pu.
+
+The matching tables in the following local files contain 94 little-endian
+binary32 values in atomic number order, beginning at the listed byte offsets
+(zero-based). The executable files and database are excluded from both archives.
+
+| File | Offset | SHA-256 |
+|---|---:|---|
+| ASTRA.EXE | 123072 | `bc6a501e20487d72f817b84d6a1d224730fa7292a303a626a557a311647dd00c` |
+| INFO.EXE | 71170 | `29a5af6d1441cfbf57a58175410c684e7ff1e95dbf2a5212f4a282c6bf58116c` |
+
+The catalog test checks all 26 values against the source bit patterns and
+the atomic amounts printed in 26 two-temperature DOSBox jobs. See
+[catalog validation](../docs/research/dos-astra-thermo.md) for the calculation conditions.
 
 # Gas-phase transport data
 

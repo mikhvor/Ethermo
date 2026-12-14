@@ -8,6 +8,9 @@ struct VSRequest {
     bool ionized{};
     std::vector<std::pair<std::string,double>> fixed_species;
     const CalculationBudget* budget{};
+    bool allow_condensed{}; // Pure phases with a positive gas amount.
+    bool allow_negligible_traces{};
+    bool allow_fixed_condensate_volume{}; // Fixed pure phases additionally require allow_condensed.
 };
 struct VSResult {
     Result tv_result;
@@ -16,8 +19,8 @@ struct VSResult {
     unsigned iterations{};
     std::vector<std::string> warnings;
 };
-// Every evaluated equilibrium must be gas-only; positive condensed amounts
-// and phase coexistence are unsupported. Input entropy reference must match.
+// Gas-only by default. Ordinary DOS jobs may include pure condensed phases.
+// Volume always refers to the ideal gas. Input entropy reference must match.
 VSResult solve_vs(const VSRequest&, const std::vector<Species>&);
 // Test/internal seam for a trusted built-in solver. Every probe uses evaluator.
 // An untrusted evaluator can forge KKT residuals; it is not independently

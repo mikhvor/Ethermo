@@ -3,6 +3,8 @@
 #include "thermo.hpp"
 #include <array>
 #include <cstddef>
+#include <map>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -24,6 +26,22 @@ struct SegmentPointInput {
     std::vector<std::pair<std::string,double>> fixed_species;
     std::vector<std::string> excluded_species;
     std::string input_error; // Preserve a previously rejected series point.
+    // Domain boundaries of mandatory table records outside a manual product list.
+    std::vector<double> additional_boundaries_K;
+    // Ordinary DOS P,S and V,S may sample gas in equilibrium with pure phases.
+    bool allow_condensed_entropy{};
+    // A manually restricted product set need not include all atomic ions.
+    bool manual_candidates{};
+    // User-supplied gas fits can push a background ion below the numeric
+    // range at the cold endpoint of an otherwise usable Incomp interval.
+    bool ionized_overlay{};
+    // A catalog search can use a narrower temperature range per mixture.
+    // Both endpoints must lie in the range of the enclosing search.
+    std::optional<std::array<double,2>> temperature_range_K;
+    // One FIX amount per phase family. Its ID is the first of the alternatives.
+    std::map<std::string,std::vector<std::string>> fixed_condensates;
+    bool allow_negligible_traces{};
+    bool allow_fixed_condensate_volume{};
 };
 struct SegmentPlannerLimits {
     std::size_t max_points{256};
@@ -41,16 +59,20 @@ struct SegmentSpeciesInfo {
     bool fixed{};
     double fixed_moles{};
     std::vector<std::array<double,2>> intervals_K;
+    std::size_t fixed_index{}; // Position in input.fixed_species when fixed.
 };
 // Indices refer to SegmentPointPlan::species. A fixed species is never a free
 // candidate. All records remain explicitly unverified, even when data cover it.
 struct SegmentCoverage {
     std::vector<std::size_t> free_available;
     std::vector<std::size_t> free_unavailable;
+    // A phase family contributes one selected ID or its first ID as unavailable.
     std::vector<std::size_t> fixed_available;
     std::vector<std::size_t> fixed_unavailable;
     bool unverified{true};
     std::string reason;
+    bool missing_ion_coverage{};
+    bool fully_fixed{}; // All atoms are bound. A free gas candidate is optional.
 };
 struct TemperatureSegment {
     double lower_K{}, upper_K{}; // Both endpoints are open.

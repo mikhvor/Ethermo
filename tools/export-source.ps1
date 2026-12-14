@@ -6,10 +6,13 @@ Add-Type -AssemblyName System.IO.Compression
 $files = @(
   '.gitattributes', '.gitignore', '.github/workflows/windows-package.yml', 'CMakeLists.txt', 'VERSION', 'README.md', 'CHANGELOG.md',
   'tools/build.cmd', 'tools/test.cmd', 'tools/package.ps1', 'tools/export-source.ps1',
+  'tools/portable-files.txt',
   'src/calculation_budget.hpp', 'src/cli.cpp', 'src/command.cpp', 'src/command.hpp', 'src/dos_parser.cpp',
+  'src/condensed_tp.hpp', 'src/condensed_tp.cpp',
+  'src/condensed_tv.hpp', 'src/condensed_tv.cpp', 'src/ternary_saturation.cpp', 'src/centered_determinant.hpp',
   'src/dos_parser.hpp', 'src/dos_report.cpp', 'src/dos_report.hpp', 'src/elements.hpp', 'src/equilibrium.cpp',
-  'src/fixed_charge_check.hpp', 'src/grid_view.hpp', 'src/gui.cpp', 'src/hp.cpp', 'src/material.cpp', 'src/material.hpp',
-  'src/nasa_data.inc', 'src/atomic_masses.inc', 'src/phase_grid.cpp', 'src/phase_grid.hpp', 'src/ps.cpp', 'src/ps.hpp', 'src/relaxation.cpp',
+  'src/entropy_balance.hpp', 'src/fixed_charge_check.hpp', 'src/trace_probes.hpp', 'src/grid_view.hpp', 'src/gui.cpp', 'src/hp.cpp', 'src/material.cpp', 'src/material.hpp',
+  'src/nasa_data.inc', 'src/atomic_masses.inc', 'src/astra_atomic_masses.inc', 'src/phase_grid.cpp', 'src/phase_grid.hpp', 'src/ps.cpp', 'src/ps.hpp', 'src/relaxation.cpp',
   'src/relaxation.hpp', 'src/segment_search.cpp', 'src/segment_search.hpp', 'src/segment_execute.cpp', 'src/segment_execute.hpp', 'src/segment_report.cpp', 'src/segment_report.hpp', 'src/series.cpp', 'src/species_catalog.cpp', 'src/species_catalog.hpp',
   'src/thermo.cpp', 'src/thermo.hpp', 'src/uv.cpp', 'src/vs.cpp', 'src/vs.hpp', 'src/transport.cpp', 'src/transport.hpp', 'src/ideal_equilibrium.cpp', 'src/ideal_equilibrium.hpp', 'src/ion_ideal_equilibrium.cpp', 'src/ion_ideal_equilibrium.hpp', 'src/mx_resolver.cpp', 'src/mx_resolver.hpp', 'src/mx_ps.cpp', 'src/mx_ps.hpp', 'src/mx_tv.cpp', 'src/mx_tv.hpp',
   'src/transport_data.cpp', 'src/transport_data.hpp', 'src/transport_data.inc',
@@ -33,13 +36,6 @@ $files = @(
   'tests/dos_example8_cantera.py',
   'tests/nasa_sf_cantera.py',
   'tests/nasa_example_gases_cantera.py',
-  'docs/research/dos-input-density.md',
-  'docs/research/dos-n-series.md',
-  'docs/research/dos-alpha-series.md',
-  'docs/research/dos-component-energy-series.md',
-  'docs/research/dos-astra-thermo.md',
-  'docs/research/dos-incomp.md',
-  'docs/research/exact-trace-balance.md',
   'src/nozzle.hpp', 'src/nozzle.cpp', 'src/shock.hpp', 'src/shock.cpp',
   'src/nozzle_throat.hpp', 'src/nozzle_throat.cpp', 'tests/nozzle_throat_tests.cpp',
   'src/nozzle_area.hpp', 'src/nozzle_area.cpp', 'tests/nozzle_area_tests.cpp',
@@ -70,14 +66,19 @@ $files = @(
   'tests/dos_uv_condensed_cantera.py', 'tests/dos_nosol_cantera.py', 'tests/dos_nosol_carbon_cantera.py',
   'tests/dos_tv_condensed_cantera.py',
   'tests/hp_tests.cpp', 'tests/uv_tests.cpp', 'tests/json_test.hpp', 'tests/ion_source_test.py', 'tests/nasa_expanded_tests.cpp', 'tests/nasa_alkali_cantera.py', 'tests/nasa_alkali_ho_cantera.py', 'tests/nasa_expanded_cantera.py', 'tests/nasa_c2h5_cantera.py', 'tests/nasa_nho_cantera.py', 'tests/nasa_chon_cantera.py', 'tests/nasa_ions_tests.cpp', 'tests/nasa_ions_hp_tests.cpp', 'tests/nasa_tv_tests.cpp', 'tests/nasa_uv_tests.cpp', 'tests/phase_grid_tests.cpp',
+  'tests/nasa_kr_xe_cli.py',
+  'tests/astra_air_cli.py',
+  'tests/astra_salt_cli.py',
+  'tests/astra_private_ions_cli.py',
+  'tests/astra_private_fix_cli.py',
+  'tests/astra_ion_overlay_cli.py',
+  'src/local_astra_catalog.hpp', 'src/local_astra_catalog.cpp', 'src/astra_bas.hpp', 'src/astra_bas.cpp', 'tests/astra_bas_tests.cpp',
+  'tests/astra_index_tests.cpp',
   'tests/nasa_noble_cantera.py', 'tests/relaxation_tests.cpp', 'tests/ps_tests.cpp', 'tests/vs_tests.cpp', 'tests/segment_search_tests.cpp', 'tests/segment_execute_tests.cpp', 'tests/segment_report_tests.cpp', 'tests/segment_dos_tests.cpp', 'tests/series_tests.cpp', 'tests/test_sandbox.hpp',
   'tests/test_sandbox_tests.cpp', 'tests/transport_source_test.py', 'tests/transport_tests.inc',
   'tests/tx_grid_capture.hpp', 'tests/tx_grid_gui.inc',
-  'data/extract_nasa.py', 'data/extract_atomic_masses.py', 'data/atomic-mass-subset.inp', 'data/LICENSE-NASA.txt', 'data/NOTICE-NASA.txt', 'data/PROVENANCE.md',
-  'data/thermo-subset.inp', 'data/transport-extract.py', 'data/transport-subset.inp', 'data/transport-trans.inp',
-  'docs/user/data-and-models.md', 'docs/user/dos-input.md', 'docs/user/guide.md',
-  'docs/user/species-catalog.md', 'docs/user/user-enthalpies.md', 'docs/research/source-inventory.md', 'docs/research/nosol-carbon-model.md'
-)
+  'data/extract_nasa.py', 'data/extract_atomic_masses.py', 'data/transport-extract.py'
+) + @(Get-Content -LiteralPath (Join-Path $PSScriptRoot 'portable-files.txt'))
 
 $root = (Resolve-Path -LiteralPath (Split-Path -Parent $PSScriptRoot)).Path
 $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)

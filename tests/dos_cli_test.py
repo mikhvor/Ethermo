@@ -7,11 +7,11 @@ import subprocess
 import sys
 import tempfile
 
-exe = sys.argv[1]
+exe = str(Path(sys.argv[1]).resolve())
 
 
-def invoke(path, *args):
-    return subprocess.run([exe, "--dos-file", str(path), *args], capture_output=True)
+def invoke(path, *args, cwd=None):
+    return subprocess.run([exe, "--dos-file", str(path), *args], capture_output=True, cwd=cwd)
 
 
 def parsed(result, expected):
@@ -25,6 +25,292 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     def job(text, *args):
         path.write_text(text, encoding="utf-8")
         return invoke(path, *args)
+
+    water_text = "<Noion>VAR=Вода,P=.1,T=1000,[H]=2,[O]=1;\r\n"
+    bom = b"\xef\xbb\xbf"
+    auto_modes = ((), ("--dos-encoding", "auto"))
+    baseline = parsed(job(water_text.rstrip(), "--dos-encoding", "utf8"), 0)
+    assert 'astra_atomic_masses_g_mol' not in baseline['input']
+    # The standalone build has the masses but lacks thermodynamic records
+    # for Se. Neither argon nor the electron should mask the missing carrier.
+    for conditions in ('<Noion>P=.1,T=3000,[Se]=1', '<Ion>V=1,T=3000,(90%Se),(10%Ar)',
+                       '<Noion>P=.1,I=1500,(90%Se),(10%Ar)', '<Noion>V=1,U=800,[Se]=1'):
+        missing = parsed(job(conditions+';'),3)
+        assert missing['status']=='failed' and len(missing['points'])==1
+        assert all(item in missing['points'][0]['error'] for item in ('Se','NASA','ASTRA.BAS','Inbibl'))
+        assert missing['input']['astra_atomic_masses_g_mol']=={'Se':78.95999908447266}
+    series = parsed(job('<Noion>P=.1,T=3000,(N0%Se),(100%Ar),N0=0,10;'),3)
+    assert [p['status'] for p in series['points']]==['ok','error']
+    assert 'ASTRA.BAS' in series['points'][1]['error']
+    assert set(series['input']['astra_atomic_masses_g_mol'])=={'Se'}
+    selenium = '<Noion<Inbibl>P=.101325,T=1000,[Se]=1;\nSe,300,6000,40,5,0,0,0,0,0,0;\nENDEND'
+    assert parsed(job(selenium),3)['points'][0]['status']=='ok'
+    assert 'Атомные массы ASTRA.4/pc' in job(selenium,'--dos-output').stdout.decode('utf-8')
+    path.write_text(water_text.rstrip(), encoding="utf-8")
+    # Original ASTRA writes 76 source columns to disk but echoes just 75 in a .RES.
+    # Two distinct inputs (T=300 and T=3000) can have exactly the same printed frame.
+    border = "┌" + "─"*29 + " Исходные данные " + "─"*30 + "┐"
+    bottom = "└" + "─"*76 + "┘"
+    def frame(rows, output=""):
+        return "\r\n".join([border, *("    "+row.ljust(75) for row in rows), bottom, output])
+
+    # A full ASTRA results table may be larger than its source input limit.
+    # Check automatic and explicit report detection with the same source.
+    large_rows = ["<Noion>P=.1,.2,.3,.4,.5,.6,.7,.8,.9,1,",
+                  "T=1000,1200,1400,1600,1800,2000,2200,2400,2600,2800,",
+                  "(N0%He),(80%Ar),N0=1,2,3,4,5,6,7,8,9,10,",
+                  "N0=11,12,13,14,15,16,17,18,19,20;"]
+    path.write_bytes(frame(large_rows,"   P=0.1     T=1000\r\n"*56000).encode("cp866"))
+    assert path.stat().st_size>1024*1024
+    for mode in ((), ("--dos-report-input",)):
+        large=parsed(invoke(path,*mode),0)
+        assert len(large["points"])==2000
+        for i,p in enumerate(large["points"]):
+            assert p["status"]=="ok" and p["composition"]["variables"]["N0"]==1+i//100
+            assert p["result"]["temperature_K"]==1000+200*(i%10)
+            assert abs(p["result"]["pressure_Pa"]-100000*(1+(i//10)%10))<1e-5
+        del large
+
+    variant = "<Noion>VAR=Гелий,P=.1,T="
+    clipped = variant.ljust(72)+"300"
+    frame_path = Path(temp)/"frame.res"
+    for encoding in ("cp866", "utf8"):
+        for original_temperature in (300, 3000):
+            report = frame([clipped, ",[He]=1;"], f"      P=0.1          T={original_temperature}")
+            frame_path.write_bytes(report.encode(encoding))
+            for mode in ((), ("--dos-report-input",)):
+                p = invoke(frame_path, *mode)
+                assert p.returncode == 2 and not p.stdout and b".INP" in p.stderr, (p.returncode, p.stderr)
+        # A visible semicolon at column 75 is complete; count Cyrillic as DOS positions.
+        ended = (variant+"300,[He]=1").ljust(74)+";"
+        frame_path.write_bytes(frame([ended], "    "+"X"*75).encode(encoding))
+        assert parsed(invoke(frame_path),0)["points"][0]["result"]["temperature_K"] == 300
+        frame_path.write_bytes(frame([clipped], "result;").encode(encoding))
+        p = invoke(frame_path)
+        assert p.returncode == 2 and not p.stdout and b".INP" in p.stderr
+        short = variant.ljust(71)+"300"
+        frame_path.write_bytes(frame([short, ",[He]=1;"]).encode(encoding))
+        assert parsed(invoke(frame_path),0)["points"][0]["result"]["temperature_K"] == 300
+
+        # These DOSBox jobs produced identical printed input frames and
+        # different series. The lost comma follows a space in column 75.
+        nrow = "P=.1, T=1000,1500,2000,2500,3000,3500,4000,4500,5000, (N0%He),(80%Ar),N0=2 "
+        assert len(nrow)==75
+        for hidden, values in ((",", [2,5]), (" ", [25]), ("0", [205])):
+            raw = "\r\n".join(["<Noion>", nrow+hidden, "5;"])
+            path.write_bytes(raw.encode(encoding))
+            points = parsed(invoke(path),0)["points"]
+            assert [p["composition"]["variables"]["N0"] for p in points]==[v for v in values for _ in range(9)]
+        split = frame(["<Noion>", nrow, "5;"])
+        for report in (split, frame([variant+"30","0,[He]=1;"])):
+            frame_path.write_bytes(report.encode(encoding))
+            for mode in ((), ("--dos-report-input",)):
+                p = invoke(frame_path,*mode)
+                assert p.returncode==2 and not p.stdout and b".INP" in p.stderr and b"76" in p.stderr
+        frame_path.write_bytes(frame(["<Noion>VAR=Гелий 1", "2,P=.1,T=300,[He]=1;"]).encode(encoding))
+        assert len(parsed(invoke(frame_path),0)["points"])==1
+        intact = frame(["<Noion>P=.1,T=300,[He]=1;"])
+        frame_path.write_bytes((intact+"\r\n"+split+"\r\n"+intact).encode(encoding))
+        assert len(parsed(invoke(frame_path,"--dos-report-job","3"),0)["points"])==1
+        p=invoke(frame_path,"--dos-report-job","2")
+        assert p.returncode==2 and not p.stdout and "строка отчёта 7" in p.stderr.decode("utf8")
+
+    variants = ["<Noion>VAR=Гелий,P=.1,T=1000,[He]=1;", "<Noion>P=.1,T=2000,(100%H2O);"]
+    expected_variants = [parsed(job(text),0)["points"] for text in variants]
+    archive = frame([variants[0]], "      P=\x00.1          T=1000")+"\r\n"+frame([variants[1]])
+    for encoding in ("utf8", "cp866"):
+        frame_path.write_bytes(archive.encode(encoding))
+        refused = invoke(frame_path)
+        assert refused.returncode==2 and not refused.stdout and b"--dos-report-job" in refused.stderr
+        for index, expected in enumerate(expected_variants, 1):
+            selected = parsed(invoke(frame_path, "--dos-report-job", str(index)),0)
+            assert selected["points"]==expected
+            assert selected["input"]["report_input_index"]==index and selected["input"]["report_input_count"]==2
+        for invalid in ("0", "-1", "+1", "3", "1.5", "1 ", "184467440737095516160", ""):
+            p=invoke(frame_path,"--dos-report-job",invalid)
+            assert p.returncode==2 and not p.stdout, (invalid,p.stderr)
+        p=invoke(frame_path,"--dos-report-job","1","--dos-report-job","2")
+        assert p.returncode==2 and not p.stdout
+
+    # Keep one-based numbering and allow an intact entry after a damaged frame.
+    damaged = frame([clipped, ",[He]=1;"])
+    frame_path.write_bytes((damaged+"\r\n"+frame([variants[1]])).encode("utf8"))
+    p=invoke(frame_path,"--dos-report-job","1")
+    assert p.returncode==2 and not p.stdout and b".INP" in p.stderr
+    recovered=parsed(invoke(frame_path,"--dos-report-job","2"),0)
+    assert recovered["points"]==expected_variants[1] and recovered["input"]["report_input_count"]==2
+    for broken in (border+"\r\n", frame(["<Noion>P=.1,T=1000,[He]=1"]), frame(["P=\x00.1,T=1000,[He]=1;"])):
+        frame_path.write_bytes((frame([variants[0]])+"\r\n"+broken).encode("utf8"))
+        assert parsed(invoke(frame_path,"--dos-report-job","1"),0)["points"]==expected_variants[0]
+        p=invoke(frame_path,"--dos-report-job","2")
+        assert p.returncode==2 and not p.stdout
+    # A title inside the VAR value belongs to the source, including physical newlines.
+    named_rows=["<Noion>VAR=", "Исходные данные", ",P=.1,T=1000,[He]=1;"]
+    frame_path.write_bytes((frame(named_rows)+"\r\n"+frame([variants[1]])).encode("utf8"))
+    named=parsed(invoke(frame_path,"--dos-report-job","1"),0)
+    assert named["points"]==expected_variants[0] and named["input"]["report_input_count"]==2
+    title="Исходные данные\n"
+    first_flat=title+variants[0]+"\n"
+    last_flat=title+variants[1]+"\n"
+    bad_flat=title+"<Noion>P=.1,T=500,[He]=1\n"
+    unclosed_frame=border+"\n    <Noion>P=.1,T=500,[He]=1;\n"
+    for middle in (bad_flat,unclosed_frame):
+        frame_path.write_bytes((first_flat+middle+last_flat).encode("utf8"))
+        for index,expected in ((1,expected_variants[0]),(3,expected_variants[1])):
+            selected=parsed(invoke(frame_path,"--dos-report-job",str(index)),0)
+            assert selected["points"]==expected and selected["input"]["report_input_count"]==3
+        p=invoke(frame_path,"--dos-report-job","2")
+        assert p.returncode==2 and not p.stdout
+    for named_source in ("\n".join(named_rows),"<Noion>P=.1,T=1000,[He]=1,VAR=\nИсходные данные\n;"):
+        frame_path.write_bytes((title+named_source+"\n"+last_flat).encode("utf8"))
+        named=parsed(invoke(frame_path,"--dos-report-job","1"),0)
+        assert named["points"]==expected_variants[0] and named["input"]["report_input_count"]==2
+    p=job(variants[0],"--dos-report-job","1")
+    assert p.returncode==2 and not p.stdout
+    job(water_text.rstrip(), "--dos-encoding", "utf8")  # Restore the common input fixture.
+    if os.name == "nt":
+        # Create and clean up the fixture with verbatim paths even on systems
+        # whose Python installation has the legacy Windows path limit.
+        root = str(Path(temp).resolve())
+        extended_root = "\\\\?\\UNC\\" + root[2:] if root.startswith("\\\\") else "\\\\?\\" + root
+        with tempfile.TemporaryDirectory(dir=extended_root) as long_temp:
+            relative = Path(Path(long_temp).name, *(f"Длинное имя каталога {n:02}" for n in range(12)), "Вода.inp")
+            extended = Path(extended_root) / relative
+            extended.parent.mkdir(parents=True)
+            extended.write_bytes(path.read_bytes())
+            absolute = Path(root) / relative
+            assert len(str(relative)) > 260
+            for name in (absolute, relative, extended):
+                result = parsed(invoke(name, cwd=root), 0)
+                assert result["points"] == baseline["points"]
+    for source, encoding, prefix, suffix in (
+        (water_text.replace("Вода", "Water"), "utf8", b"", b""),
+        (water_text, "utf8", b"", b""),
+        (water_text, "utf8", bom, b"\x1a"),
+        (water_text, "cp866", b"", b""),
+        (water_text, "cp866", b"", b"\x1a"),
+    ):
+        path.write_bytes(prefix + source.encode(encoding) + suffix)
+        for mode in (*auto_modes, ("--dos-encoding", encoding)):
+            decoded = parsed(invoke(path, *mode), 0)
+            assert decoded["input"]["encoding"] == encoding
+            assert decoded["input"]["source_text"] == source
+            assert decoded["points"] == baseline["points"]
+            assert not any("Ctrl+Z" in w for w in decoded["warnings"])
+
+    # Explicit CP866 has a literal meaning even when every byte is valid UTF-8.
+    payload = water_text.encode("utf8")
+    path.write_bytes(payload)
+    literal = parsed(invoke(path, "--dos-encoding", "cp866"), 0)
+    assert literal["input"]["encoding"] == "cp866"
+    assert literal["input"]["source_text"] == payload.decode("cp866")
+    assert literal["points"] == baseline["points"]
+
+    # All high bytes in the IBM866 table are printable, including box-drawing
+    # glyphs found in .RES files. Check the conversion against Python's codec.
+    all_glyphs = bytes(range(128, 256)).decode("cp866")
+    glyph_job = water_text.replace("Вода", all_glyphs)
+    path.write_bytes(glyph_job.encode("cp866"))
+    decoded = parsed(invoke(path), 0)
+    assert decoded["input"]["encoding"] == "cp866" and decoded["input"]["source_text"] == glyph_job
+
+    # DOS reads the complete ordinary job before Ctrl+Z. Its physical trailer
+    # may have another encoding, another job or arbitrary bytes.
+    for encoding, prefix in (("cp866", b""), ("utf8", b""), ("utf8", bom)):
+        for trailer in (b"<Noion>P=.2,T=1500,[He]=1;", b"\x1a", b"\0\xff\xfe\xff"):
+            path.write_bytes(prefix + water_text.encode(encoding) + b"\x1a" + trailer)
+            for mode in (*auto_modes, ("--dos-encoding", encoding)):
+                result = parsed(invoke(path, *mode), 0)
+                assert result["input"]["encoding"] == encoding
+                assert result["input"]["source_text"] == water_text
+                assert result["points"] == baseline["points"]
+                assert any("Ctrl+Z" in w for w in result["warnings"])
+            report = invoke(path, "--dos-output")
+            assert report.returncode == 0 and b"Ctrl+Z" in report.stdout
+
+    head = water_text.encode("cp866") + b"\x1a"
+    path.write_bytes(head + bytes(1024 * 1024 - len(head)))
+    assert parsed(invoke(path), 0)["points"] == baseline["points"]
+    helium = b"P=.1,T=3000,[He]=1;"
+    path.write_bytes(helium)
+    helium_control = parsed(invoke(path), 0)
+    path.write_bytes(helium + b"\x1aP=.2,T=1000,[He]=2;")
+    helium_eof = parsed(invoke(path), 0)
+    assert helium_eof["points"] == helium_control["points"] and any("Ctrl+Z" in w for w in helium_eof["warnings"])
+    # Text-format compatibility applies to jobs; a report with a misplaced
+    # marker must still fail through both the automatic and strict readers.
+    path.write_bytes(("Исходные данные\n" + water_text).encode("cp866") + b"\x1aextra")
+    for mode in ((), ("--dos-report-input",)):
+        invalid = invoke(path, *mode)
+        assert invalid.returncode == 2 and not invalid.stdout
+    for payload in (
+        b"<Noion>P=.1,T=1000,[He]=1\x1a;",
+        b"<Noion>P=.1,T=1000,\x1a[He]=1;",
+        b"\x1a<Noion>P=.1,T=1000,[He]=1;",
+        b"<Noion<Incomp>P=.1,T=1000,[He]=1;\x1a\nHe,300,2000,40,5,0,0,0,0,0,0;\nEND",
+        b"<Noion<Incomp>P=.1,T=1000,[He]=1;\nHe,300,2000,40,5,0,0,0,0,0,0;\nEND\x1aextra",
+        b"<Ion>V=1,T=1000,[He]=1,DEL=Ar;\x1aextra",
+        b"P=.1,I=300,[He]=1,FIX=He-.1;\x1aextra",
+        b"<Noion>V=1,T=1000,[He]=1,DEL=Ar;\x1aextra",
+        b"<Noion>P=.1,T=1000,[He]=1,FIX=He-.1;\x1aextra",
+        b"<Noion>P=.1,T=1000,[He]=1;\x1a" + bytes(1024 * 1024),
+    ):
+        path.write_bytes(payload)
+        invalid = invoke(path)
+        assert invalid.returncode == 2 and not invalid.stdout and invalid.stderr, payload[:50]
+    path.write_bytes(bom + b"<Noion>VAR=\xf0, P=.1,T=1000,[He]=1;\x1aextra")
+    invalid = invoke(path)
+    assert invalid.returncode == 2 and not invalid.stdout and b"UTF-8" in invalid.stderr
+    path.write_bytes(water_text.encode("cp866") + b"\0extra")
+    for mode in (*auto_modes, ("--dos-encoding", "utf8"), ("--dos-encoding", "cp866")):
+        invalid = invoke(path, *mode)
+        assert invalid.returncode == 2 and not invalid.stdout and b"NUL" in invalid.stderr
+    for invalid_bytes, error in (
+        (b"", b"empty"),
+        (bom + b"\x1a", b"empty"),
+        (bom[:1], b"BOM"),
+        (bom[:2], b"BOM"),
+        (bom + bom + water_text.encode(), b"BOM"),
+        (bom + b"\xc2\x1a", b"UTF-8"),
+        (bom + water_text.encode("cp866"), b"UTF-8"),
+        (b"\xff\xfe" + water_text.encode("utf-16le"), b"UTF-16"),
+        (b"\xfe\xff" + water_text.encode("utf-16be"), b"UTF-16"),
+    ):
+        path.write_bytes(invalid_bytes)
+        for mode in auto_modes:
+            invalid = invoke(path, *mode)
+            assert invalid.returncode == 2 and not invalid.stdout and error in invalid.stderr
+
+    # Force a subnormal H2 fraction with a synthetic thermodynamic table.
+    # Its resolved atomic carrier bounds both the element and energy errors.
+    for axis in ("P=.101325","V=1"):
+        def trace_job(condition, directive="PrM"):
+            return (f"<Noion<Inbibl<{directive}>{axis},{condition},[H]=2;\n"
+                    "H,300,6000,40,5,0,0,0,0,0,0;\n"
+                    "H2,300,6000,-9000,7,0,0,0,0,0,0;\nENDEND")
+        def check_trace(point,state):
+            assert point["status"]=="ok" and set(point["candidates"])=={"H","H2"}
+            assert any("H2" in w and "следы" in w for w in point["warnings"])
+            gas={s["name"]:s for s in state["species"]}
+            assert gas["H2"]["amount_mol"] is None and gas["H2"]["trace"] is True
+            assert gas["H"]["amount_mol"]>0 and "trace" not in gas["H"]
+            assert abs(state["element_residuals_mol"]["H"])<1e-8
+        point=parsed(job(trace_job("T=1000")),3)["points"][0]
+        state=point["result"]
+        check_trace(point,state)
+        for directive in ("PrM","PrDom","PrFull","PrC","PrR","PrP"):
+            response=job(trace_job("T=1000",directive),"--dos-output")
+            text=response.stdout.decode("utf8")
+            assert response.returncode==3 and "ПРЕДУПРЕЖДЕНИЕ: Для H2" in text
+            assert "H2 [газ] = следы" in text and "H2 [газ] = 0" not in text
+        props=state["properties"]
+        energy=props["enthalpy_J"]-(state["pressure_Pa"] if axis=="V=1" else 0)
+        for key,target in (("S",props["entropy_J_per_K"]),("U" if axis=="V=1" else "I",energy)):
+            inverse=trace_job(f"{key}={target/1000:.15g}")
+            pt=parsed(job(inverse,"--t-min","950","--t-max","1050"),3)["points"][0]
+            solved=pt["result"]["tv_result" if axis=="V=1" else "tp_result"]
+            check_trace(pt,solved)
+            assert abs(solved["temperature_K"]-1000)<.001
 
     # Inbibl replaces the built-in catalog with the complete supplied snapshot.
     inbibl=("<Noion<Inbibl>P=.101325,T=1000,[H]=2;\n"
@@ -46,12 +332,15 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert manual['points'][0]['result']==custom['points'][0]['result']
     assert job(inbibl,'--candidates','H2O').returncode==2
     assert job(inbibl.replace('[H]=2','[O]=2')).returncode in (2,3)
-    assert job(inbibl.replace('<Noion<Inbibl>','<Ion<Inbibl>')).returncode==2
-    assert job(inbibl.replace('T=1000','T=1000,1500')).returncode==2
+    for header in ['<Inbibl>', '<Ion<Inbibl>', '<Inbibl<Ion>']:
+        neutral = parsed(job(inbibl.replace('<Noion<Inbibl>', header)), 3)
+        assert neutral['input']['ionized'] is False
+        assert neutral['points'] == custom['points'] and neutral['thermodynamic_data'] == custom['thermodynamic_data']
+        assert any('ENDEND' in w and 'Ion' in w for w in neutral['warnings'])
     assert job(inbibl.replace('ENDEND','END')).returncode==2
     assert job(inbibl,'--dos-report-input').returncode==2
-    extracted=job('Исходные данные\n'+inbibl,'--dos-report-input')
-    assert extracted.returncode==2 and b'cannot reconstruct Inbibl' in extracted.stderr
+    extracted=parsed(job('Исходные данные\n'+inbibl,'--dos-report-input'),3)
+    assert extracted['points'] == custom['points'] and extracted['thermodynamic_data'] == custom['thermodynamic_data']
     report=job(inbibl,'--dos-output')
     assert report.returncode==3 and 'user_supplied_astra_unverified' in report.stdout.decode('utf-8')
     inbibl_cp=inbibl.replace('P=.101325','VAR=Проверка, P=.101325')
@@ -59,6 +348,713 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     cp=parsed(invoke(path,'--dos-encoding','cp866'),3)
     assert cp['input']['source_text']==inbibl_cp and 'Проверка' in cp['input']['source_text']
     assert cp['points'][0]['result']==custom['points'][0]['result']
+
+    # Pure Be values from the original DOS report (docs/research/dos-astra-thermo.md).
+    be_low = 'Be,298,4000,44.746,4.873,.000012,-.003,1.13,-2.617,2.74,31064;'
+    be_high = 'Be,4000,12000,26.013,-20.032,.442,7.73,35.51,-10.2,1.7,31064;'
+    full_low = be_low.replace('298,4000', '298,12000')
+    full_high = be_high.replace('4000,12000', '298,12000')
+    # Each tuple contains temperature, enthalpy, entropy and the index of the
+    # selected source row. The original DOS run changes at 4000 K on reversal.
+    be_cases = (
+        ((be_low, be_high), [(3999, 5674.83, 5.04892, 0), (4000, 5675.43, 5.04907, 0),
+                             (4001, -11472.6, 5.05119, 1)]),
+        ((be_high, be_low), [(3999, 5674.83, 5.04892, 1), (4000, -11473.2, 5.05103, 0),
+                             (4001, -11472.6, 5.05119, 0)]),
+        ((be_low.replace('298,4000','298,4010'), be_high.replace('4000,12000','3990,12000')),
+         [(4001, 5676.02, 5.04922, 0)]),
+        ((full_low, full_high), [(4000, 5675.43, 5.04906, 0)]),
+        ((full_high, full_low), [(4000, -11473.2, 5.05103, 0)]),
+    )
+    for ranges, reference_points in be_cases:
+        for t, enthalpy, entropy, selected in reference_points:
+            header = f'<Noion<Inbibl>P=.101325,T={t},[Be]=1;'
+            source = '\n'.join((header, *ranges, 'ENDEND'))
+            path.write_bytes(source.encode('ascii'))
+            doc = parsed(invoke(path), 3)
+            assert doc['input']['source_text'] == source and doc['status'] == 'partial'
+            intervals = doc['thermodynamic_data']['astra_intervals']
+            assert [(e['minimum_K'], e['maximum_K']) for e in intervals] == [
+                tuple(map(int, row.split(',')[1:3])) for row in ranges]
+            assert [e['active'] for e in intervals] == [selected == 0, selected == 1]
+            point = doc['points'][0]
+            assert point['candidates'] == ['Be'] and point['status'] == 'ok'
+            state = point['result']
+            assert abs(state['species'][0]['amount_mol'] - 110.961) < 0.0005
+            assert abs(state['properties']['enthalpy_J'] / 4184 - enthalpy) < 0.05
+            assert abs(state['properties']['entropy_J_per_K'] / 4184 - entropy) < 0.00002
+    gap = job('<Noion<Inbibl>P=.101325,T=4000,[Be]=1;' +
+              be_low.replace('298,4000', '298,3999') +
+              be_high.replace('4000,12000', '4001,12000') + 'ENDEND')
+    assert gap.returncode == 2 and b'outside' in gap.stderr and not gap.stdout
+
+    # ASTRA.RES puts the catalog rows *after* the lower border of the job header.
+    # These small neutral inputs mirror the observed CP866 Be and Ar reports.
+    box_top = '┌' + '─'*28 + ' Исходные данные ' + '─'*28 + '┐'
+    box_bottom = '└' + '─'*72 + '┘'
+    def catalog_echo(directives, conditions, record_lines, terminator, results):
+        lines = [box_top, '    '+directives, '    '+conditions, box_bottom]
+        lines += ['     '+line.ljust(72) for line in record_lines]
+        lines += ['     '+terminator, '   Брутто-формула раб.тела:', box_bottom, results]
+        return '\r\n'.join(lines)
+
+    result_tail = '                  Характеристики равновесия - техн\r\n      P=2.03944  T=3999  I=5674.83'
+    # Diagnostics on either side of the catalog selector should produce
+    # the ordinary warnings without changing the He/Ar data or equilibrium.
+    conditions = 'P=.1,T=1000,1500,[He]=1,[Ar]=1;'
+    rows = ['He,200,6000,45,5,0,0,0,0,0,0;', 'Ar,200,6000,50,5,0,0,0,0,0,0;']
+    def diagnostic_warnings(doc):
+        return [w for w in doc['warnings'] if w.startswith(('Диагностические директивы', 'Директива Dif', 'Pr0 '))]
+
+    diagnostics = {}
+    for before, after, count in (('<Last', '', 1), ('', '<Dif<Pr0', 2), ('<1-3', '', 1),
+                                 ('', '<1-3<4-5', 1), ('<Pr0<1-3<Dif', '<4-5<6-9<Last', 3)):
+        ordinary = parsed(job(f'<Noion{before}{after}>' + conditions), 0)
+        expected = diagnostic_warnings(ordinary)
+        assert len(expected) == len(set(expected)) == count
+        diagnostics[before, after] = expected
+
+    for mode, marker in (('Inbibl', 'ENDEND'), ('Incomp', 'END')):
+        body = '\n'.join(('', conditions, *rows, marker))
+        control = parsed(job(f'<Noion<{mode}>' + body), 3)
+        assert len(control['points']) == 2 and all(p['status'] == 'ok' for p in control['points'])
+        # A break before the first letter differs from a break inside
+        # the three-letter prefix. Preserve the final ionization switch.
+        for header in (f'<1-3<{mode}<\nNoion>', f'<Ion<\n{mode}<  \nNoi>'):
+            raw = parsed(job(header + body), 3)
+            echo = catalog_echo(header.replace('\n', '\r\n    '), conditions, rows, marker, result_tail)
+            path.write_bytes(echo.encode('cp866'))
+            for actual in (raw, parsed(invoke(path, '--dos-report-input'), 3)):
+                assert not actual['input']['ionized']
+                assert actual['points'] == control['points']
+                assert actual['thermodynamic_data'] == control['thermodynamic_data']
+        for (before, after), expected in diagnostics.items():
+            header = f'<Noion{before}<{mode}{after}>'
+            raw = parsed(job(header + body), 3)
+            path.write_bytes(catalog_echo(header, conditions, rows, marker, result_tail).encode('cp866'))
+            restored = parsed(invoke(path, '--dos-report-input'), 3)
+            for actual in (raw, restored):
+                assert diagnostic_warnings(actual) == expected
+                assert actual['points'] == control['points']
+                assert actual['thermodynamic_data'] == control['thermodynamic_data']
+        for invalid in (f'3-1<{mode}', f'{mode}<1-', f'{mode}<1-2x',
+                        f'1-2<3-4<{mode}<5-6<7-8', f'{mode}<NoSol', f'Unknown<{mode}'):
+            rejected = job(f'<Noion<{invalid}>' + body)
+            assert rejected.returncode == 2 and rejected.stderr and not rejected.stdout, (mode, invalid)
+
+    # Original ASTRA echoed the header note above the frame border and read
+    # the He data below it. Only one point was calculated in both modes.
+    for mode, marker in (('Inbibl', 'ENDEND'), ('Incomp', 'END')):
+        directive = f'<Noion<{mode}<PrSI<PrM>'
+        conditions = 'P=.1,T=1000,[He]=1;'
+        row = 'He,300,2000,40,5,0,0,0,0,0,0;'
+        control = parsed(job('\n'.join((directive, conditions, row, marker))), 3)
+        multi_catalog=catalog_echo(directive,conditions,[row],marker,result_tail)+"\r\n"+frame([variants[1]])
+        frame_path.write_bytes(multi_catalog.encode("cp866"))
+        selected=parsed(invoke(frame_path,"--dos-report-job","1"),3)
+        assert selected["points"]==control["points"] and selected["input"]["report_input_count"]==2
+        assert parsed(invoke(frame_path,"--dos-report-job","2"),0)["points"]==expected_variants[1]
+        for note in (' комментарий;', '  проба, серия 2;', ' замер P=0.1', ' sample, series 2;'):
+            source = '\r\n'.join((directive, conditions+note, row, marker))
+            echo = catalog_echo(directive, conditions+note, [row], marker, result_tail)
+            for codec in ('cp866', 'utf8'):
+                path.write_bytes(source.encode(codec))
+                raw = parsed(invoke(path), 3)
+                path.write_bytes(echo.encode(codec))
+                report = parsed(invoke(path, '--dos-report-input'), 3)
+                assert parsed(invoke(path), 3) == report
+                for actual in (raw, report):
+                    assert actual['points'] == control['points']
+                    assert actual['thermodynamic_data'] == control['thermodynamic_data']
+                    assert conditions+note in actual['input']['source_text']
+                    assert sum('Комментарий после строки условий' in w for w in actual['warnings']) == 1
+                assert parsed(job(report['input']['source_text']), 3)['points'] == control['points']
+        for invalid in (
+            catalog_echo(directive, conditions+' комментарий;', [], marker, result_tail),
+            catalog_echo(directive, conditions, ['комментарий;', row], marker, result_tail),
+            catalog_echo(directive, conditions+' комментарий;\nещё одна строка', [row], marker, result_tail),
+            catalog_echo(directive, conditions+' He,300,ошибка;', [row], marker, result_tail),
+        ):
+            rejected = job(invalid, '--dos-report-input')
+            assert rejected.returncode == 2 and not rejected.stdout
+    for mode, conditions, rows, end_marker in (
+        ('Inbibl','P=.2,.1,T=4001,3999,4000,[Be]=1;', [be_low,be_high], 'ENDEND'),
+        ('Incomp','P=.101325,T=3998,3999,4000,4001,[Ar]=1;', ['Ar3,3999,4000,300,5,0,0,0,0,0,0;'], 'END'),
+    ):
+        directives = f'<Noion<{mode}<Contr<PrTE>'
+        original_job = '\n'.join([directives, conditions, *rows, end_marker])
+        expected = parsed(job(original_job), 3)
+        echo = catalog_echo(directives, conditions, rows, end_marker, result_tail)
+        for encoding in ('utf8', 'cp866'):
+            path.write_bytes(echo.encode(encoding))
+            restored = parsed(invoke(path, '--dos-report-input', '--dos-encoding', encoding), 3)
+            assert parsed(invoke(path), 3) == restored
+            assert restored['input']['encoding'] == encoding
+            assert ''.join(restored['input']['source_text'].split()) == ''.join(original_job.split())
+            assert restored['points'] == expected['points']
+            assert restored['thermodynamic_data'] == expected['thermodynamic_data']
+        fake_results = 'Характеристики равновесия - техн\r\n      P=8000  T=99999  I=-900000'
+        tampered = parsed(job(echo.replace(result_tail, fake_results), '--dos-report-input'), 3)
+        assert tampered['points'] == expected['points']
+        abbreviated = parsed(job(echo.replace('<'+mode, '<'+mode[:3]), '--dos-report-input'), 3)
+        assert abbreviated['points'] == expected['points']
+        for invalid in (
+            catalog_echo(directives, conditions, [], end_marker, result_tail),
+            catalog_echo(directives, conditions, rows, 'END' if mode == 'Inbibl' else 'ENDE', result_tail),
+            catalog_echo(directives, conditions, rows, '', result_tail),
+            catalog_echo(directives, conditions, [rows[0].rsplit(',', 1)[0]], end_marker, result_tail),
+            catalog_echo(directives, conditions, [], '', result_tail + '\r\n' + '\r\n'.join([*rows, end_marker])),
+            echo + '\r\n' + echo,
+            echo + '\r\n<Noion>P=.1,T=900,[He]=1;',
+        ):
+            bad = job(invalid, '--dos-report-input')
+            assert bad.returncode == 2 and not bad.stdout
+
+    # Incomp END overlays the base catalog. ENDEND supplies the entire catalog.
+    # The source job and its CP866 report echo reconstruct the same calculation.
+    directives = '<Noion<Incomp>'
+    conditions = 'P=.1,T=1000,1500,[Xe]=1;'
+    rows = ['Xe,300,1200,40,5,0,0,0,0,0,0;', 'Xe2,300,1200,50,6,0,0,0,0,0,2000;',
+            'Xe,1200,2000,44,5,0,0,0,0,0,0;', 'Xe2,1200,2000,54,6,0,0,0,0,0,1000;']
+    raw_prefix = '\n'.join([directives, conditions, *rows, ''])
+    def incomp_with_marker(conditions, records, marker):
+        raw = parsed(job('\n'.join([directives, conditions, *records, marker])), 3)
+        echo = catalog_echo(directives, conditions, records, marker, result_tail)
+        path.write_bytes(echo.encode('cp866'))
+        restored = parsed(invoke(path, '--dos-report-input'), 3)
+        assert restored['input']['encoding'] == 'cp866'
+        assert raw['status'] == restored['status'] == 'partial'
+        assert raw['thermodynamic_data'] == restored['thermodynamic_data']
+        assert raw['points'] == restored['points']
+        return raw
+
+    for marker in ('END', 'ENDEND', 'end', 'EnDeNd'):
+        doc = incomp_with_marker(conditions, rows, marker)
+        overlay = marker.upper() == 'END'
+        kind = 'mixed_pinned_nasa_astra_unverified' if overlay else 'user_supplied_astra_unverified'
+        assert doc['thermodynamic_data']['kind'] == kind and len(doc['points']) == 2
+        key = 'astra_overlays' if overlay else 'astra_intervals'
+        for i, point in enumerate(doc['points']):
+            assert point['status'] == 'ok' and set(point['candidates']) == {'Xe', 'Xe2'}
+            assert [entry['active'] for entry in point[key]] == [i==0, i==0, i==1, i==1]
+            assert {s['name'] for s in point['result']['species']} == {'Xe', 'Xe2'}
+        if not overlay:
+            inbibl = parsed(job(raw_prefix.replace('<Incomp>', '<Inbibl>')+'ENDEND'), 3)
+            assert doc['thermodynamic_data'] == inbibl['thermodynamic_data'] and doc['points'] == inbibl['points']
+
+    # Only the dimer is supplied. The original DOS run selected both Xe and Xe2
+    # with END, but only Xe2 (3.80807 mol/kg) with ENDEND.
+    grid = 'P=.1,.2,T=300,500,700,1000,[Xe]=1;'
+    dimer = [rows[1], rows[3]]
+    for marker in ('END', 'ENDEND'):
+        doc = incomp_with_marker(grid, dimer, marker)
+        assert len(doc['points']) == 8
+        for point in doc['points']:
+            expected = {'Xe', 'Xe2'} if marker == 'END' else {'Xe2'}
+            assert point['status'] == 'ok' and set(point['candidates']) == expected
+            amounts = {s['name']: s['amount_mol'] for s in point['result']['species']}
+            assert set(amounts) == expected
+            assert abs(amounts.get('Xe', 0) + 2*amounts['Xe2'] - 1000/131.293) < 1e-8
+            if marker == 'ENDEND':
+                assert abs(amounts['Xe2'] - 3.80807) < .0003
+    gap_conditions = 'P=.1,T=1000,1300,1500,[Xe]=1;'
+    gapped = [dimer[0], dimer[1].replace('1200,2000', '1400,2000')]
+    supplemented = incomp_with_marker(gap_conditions, gapped, 'END')
+    assert [set(p['candidates']) for p in supplemented['points']] == [{'Xe','Xe2'}, {'Xe'}, {'Xe','Xe2'}]
+    restricted = incomp_with_marker(gap_conditions, gapped, 'ENDEND')
+    assert [p['status'] for p in restricted['points']] == ['ok', 'error', 'skipped']
+    assert all('result' not in p for p in restricted['points'][1:])
+    invalid_markers = ('', 'EN', 'ENDE', 'ENDEN', 'ENDENDEND', 'END!', 'ENDENDextra', 'END END')
+    for invalid in invalid_markers:
+        bad = job(raw_prefix+invalid)
+        assert bad.returncode == 2 and not bad.stdout, (invalid, bad.stderr)
+    trailing = ('END\nENDEND', 'ENDEND\nEND', 'END\n'+rows[0], 'END\n'+rows[0]+'\nEND')
+    for suffix in (*trailing, 'END\nКомментарии', 'END\nP=.1,T=2000,[He]=1;'):
+        path.write_bytes((raw_prefix+suffix).encode('cp866'))
+        accepted = parsed(invoke(path), 3)
+        source = raw_prefix+suffix.split('\n')[0]
+        control = parsed(job(source), 3)
+        assert accepted['input']['source_text'] == source and accepted['points'] == control['points']
+        assert len(accepted['warnings']) == len(control['warnings'])+1
+    for invalid in (*invalid_markers, *trailing):
+        echo = catalog_echo(directives, conditions, rows, invalid.replace('\n', '\r\n'), result_tail)
+        path.write_bytes(echo.encode('cp866'))
+        bad = invoke(path, '--dos-report-input')
+        assert bad.returncode == 2 and not bad.stdout, (invalid, bad.stderr)
+
+    # Original .RES files can contain a literal NUL in a historic pressure
+    # column. The header and the entire echoed job must still be valid text.
+    printed = 'Характеристики равновесия - техн\r\n      P=\x00.1  T=300   I=99'
+    conditions = 'VAR=Газ,P=.1,T=1000,[Kr]=1;'
+    for marker in (None, 'END', 'ENDEND'):
+        directive = '<Noion<Incomp>' if marker else '<Noion>'
+        rows = ['Kr2,300,2000,60,7,0,0,0,0,0,2000;'] if marker else []
+        source = '\r\n'.join([directive, conditions, *rows, *([marker] if marker else [])])
+        code = 3 if marker else 0
+        expected = parsed(job(source), code)
+        if marker:
+            echo = catalog_echo(directive, conditions, rows, marker, printed)
+        else:
+            echo = '\r\n'.join([box_top, directive, conditions, box_bottom, 'Брутто-формула раб.тела: Kr', printed])
+        for encoding in ('utf8', 'cp866'):
+            path.write_bytes(echo.encode(encoding))
+            restored = parsed(invoke(path, '--dos-report-input'), code)
+            assert restored['input']['encoding'] == encoding
+            assert '\0' not in restored['input']['source_text']
+            assert restored['points'] == expected['points']
+            assert restored['thermodynamic_data'] == expected['thermodynamic_data']
+            assert parsed(invoke(path), code) == restored
+            path.write_bytes((source+'\r\n'+printed).encode(encoding))
+            raw = invoke(path)
+            assert raw.returncode == 2 and not raw.stdout and b'NUL' in raw.stderr
+
+            bad_reports = [
+                echo.replace('Исходные данные', 'Исходные\0 данные', 1),
+                echo.replace(box_top, box_top+'\0', 1),
+                echo.replace('VAR=Газ', 'VAR=Г\0аз', 1),
+                echo.replace('T=1000', 'T=10\x0000', 1),
+                echo.replace('P=\x00.1', 'P=.1\0', 1),
+                echo.replace('P=\x00.1  T=300', 'P=\x00.1  пропуск столбца', 1),
+                echo+'\r\nПримечание:\0',
+                echo+'\r\n'+box_top+'\r\n<Noion>P=.2,T=400,[Ar]=1;',
+                echo+'\r\n<Noion>P=.2,T=400,[Ar]=1;',
+            ]
+            if marker:
+                marker_line = '     '+marker+'\r\n'
+                bad_reports.extend([
+                    echo.replace('Kr2,300', 'Kr2,3\x0000', 1),
+                    echo.replace(marker_line, '     '+marker[:1]+'\0'+marker[1:]+'\r\n', 1),
+                    echo.replace(marker_line, '     '+marker+'\0\r\n', 1),
+                    echo+'\r\nEND', echo+'\r\nENDEND',
+                ])
+            for bad_report in bad_reports:
+                path.write_bytes(bad_report.encode(encoding))
+                bad = invoke(path, '--dos-report-input')
+                assert bad.returncode == 2 and not bad.stdout and bad.stderr, (encoding, marker, bad.stderr)
+
+    # Synthetic fixed-width tables can also have a NUL in the leading k" digit.
+    source = '<Noion<InSI<PrSI<PrM<PrFull>P=.3,T=1350,1450,[He]=1;'
+    expected = parsed(job(source), 0)
+    heading = ' '*18 + 'Характеристики равновесия - СИ' + ' '*23
+    pressure = '      P=0.3          T=1350         V=1.23456      S=12.3456      I=12345.6  '
+    energy = '      U=12345.7      M=12.3456     Cp=1.23456      k=1.23456    Cp"=2.34567  '
+    ratio = '     k"=\x00.34567      A=1234.5      Mu=0.0000123   Lt=0.123456   Lt"=-0.234567'
+    assert len(pressure) == len(energy) == len(ratio) == 77
+    table = '\r\n'.join((heading, pressure, energy, ratio))
+    second = table.replace('1350', '1450').replace('\x00.34567', '\x00.45678')
+    # A Si/Ar run in DOSBox also prints k" with four digits after the dot.
+    short_ratio = table.replace('\x00.34567', '\x00.3545 ')
+    copper = table.replace('\x00.34567', '\x0016.527')
+    lithium = table.replace('\x00.34567', '\x00795.89')
+    report = frame([source], '\r\n'.join((short_ratio, second, copper, lithium)))
+    for codec in ('cp866', 'utf8'):
+        path.write_bytes(report.encode(codec))
+        restored = parsed(invoke(path, '--dos-report-input'), 0)
+        assert restored == parsed(invoke(path), 0)
+        assert restored['points'] == expected['points'] and '\0' not in restored['input']['source_text']
+        for damaged in (table.replace(heading, 'Примечание'), table.replace('k"=', 'k ='),
+                        table.replace(' P=', ' X='), table.replace(' T=', ' X='),
+                        table.replace(' U=', ' X='), table.replace(' M=', ' X='),
+                        short_ratio.replace('\x00.3545 ', '\x00.354  '),
+                        short_ratio.replace('\x00.3545 ', '\x00.3545x'),
+                        copper.replace('\x0016.527', '\x0016.52 '),
+                        copper.replace(' Cp=', ' xx='),
+                        lithium.replace('\x00795.89', '\x0079a.89'),
+                        lithium.replace(' S=', ' X='),
+                        short_ratio.replace(' Mu=', ' ??='), table.replace(' A=', ' X='),
+                        table.replace('Mu=0', 'Mu=\0'), table[:-1]):
+            path.write_bytes(frame([source], second + '\r\n' + damaged).encode(codec))
+            bad = invoke(path, '--dos-report-input')
+            assert bad.returncode == 2 and not bad.stdout and b'NUL' in bad.stderr, (codec, damaged, bad.stderr)
+
+    # A missing leading digit in U is confined to the printed SI table.
+    # Recalculate the echoed job without guessing the lost digit.
+    u_short = energy.replace('12345.7', '\x00123.45')
+    u_long = energy.replace('12345.7', '\x000234.5').replace('2.34567  ', '-0.67e+13')
+    assert len(u_short) == len(u_long) == 77
+    u_table = '\r\n'.join((heading, pressure, u_short, ratio.replace('\0', '1')))
+    u_second = '\r\n'.join((heading, pressure.replace('1350', '1450'), u_long, ratio))
+    # A third U width occurs in a DOSBox V,T report for pure silver.
+    u_silver = '\r\n'.join((heading,
+        '      P=0.0065225    T=2000         V=1            S=1.03847      I=684.226  ',
+        '      U=\x0077.703      M=9.27059     Cp=0.304705     k=1.01082    Cp"=-0.13e+17'))
+    # Three SI rows from a Mg/Ca/Si DOSBox V,T report. At 1700 K the
+    # retained U digits agree with I - 1000*P*V to one decimal place.
+    u_ternary = '\r\n'.join((heading,
+        '      P=0.0049681    T=1300         V=1            S=2.47849      I=697.954  ',
+        '      U=\x0092.986      M=21.8745     Cp=0.979027     k=1.00392    Cp"=-0.16e+17',
+        heading,
+        '      P=0.13904      T=1700         V=1            S=4.02274      I=3207.64  ',
+        '      U=\x00068.6       M=26.7272     Cp=0.879325     k=1.10255    Cp"=-0.56e+18',
+        heading,
+        '      P=0.259893     T=1800         V=1            S=4.68665      I=4492.17  ',
+        '      U=\x00232.28      M=30.8565     Cp=0.793158     k=1.22255    Cp"=-0.74e+17'))
+    # Missing minus sign and non-unit volume: -268.56 rounds to -268.6.
+    u_minus = '\r\n'.join((heading,
+        '      P=0.13904      T=1700         V=2            S=4.02274      I=9.52     ',
+        '      U=\x00268.6       M=26.7272     Cp=0.879325     k=1.10255    Cp"=2.34567  '))
+    u_report = frame([source], '\r\n'.join((u_table, u_second, u_silver, u_ternary, u_minus)))
+    damaged_tables = [
+        u_table.replace(heading, 'Примечание'),
+        u_table.replace(' - СИ', ' - техн'),
+        u_table.replace(pressure, pressure[:-1]),
+        u_table.replace(u_short, u_short[:-1]),
+        u_table.replace('\x00123.45', '1\x0023.45'),
+        u_table.replace('\x00123.45', '\x001.2345'),
+        u_silver.replace('\x0077.703', '\x0077.70 '),
+        u_silver.replace('\x0077.703', '6\x007.703'),
+        u_table.replace('\x00123.45', '\x00123.4 '),
+        u_table.replace('\x00123.45', '\x00123.4\x00'),
+        u_ternary.replace('\x00068.6', '\x00068.7'),
+        u_ternary.replace('\x00068.6 ', '\x00068.6\t'),
+        u_ternary.replace('\x00068.6', '\x00068.\x00'),
+        u_ternary.replace('3207.64', '3207.70'),
+        u_ternary.replace('3207.64 ', '13207.64'),
+        u_minus.replace('9.52   ', '-990.52'),
+        u_table.replace('V=1.23456', 'V=1.23x56'),
+        u_table.replace('M=12.3456', 'M=       '),
+        u_table.replace('Cp=1.23456', 'Cp=1.23\x0056'),
+        u_second.replace('-0.67e+13', '-0.67e+  '),
+        u_second.replace('-0.67e+13', '-0.67e+1X'),
+        u_second.replace('-0.67e+13', '      NaN'),
+    ]
+    for label in ('P=', 'T=', 'V=', 'S=', 'I=', 'U=', 'M=', 'Cp=', 'k=', 'Cp"='):
+        damaged_tables.append(u_table.replace(label, 'X' + label[1:], 1))
+    for codec in ('cp866', 'utf8'):
+        path.write_bytes(u_report.encode(codec))
+        restored = parsed(invoke(path, '--dos-report-input'), 0)
+        assert restored == parsed(invoke(path), 0)
+        assert restored['input']['encoding'] == codec and '\0' not in restored['input']['source_text']
+        assert restored['points'] == expected['points']
+        for damaged in damaged_tables:
+            path.write_bytes(frame([source], damaged).encode(codec))
+            bad = invoke(path, '--dos-report-input')
+            assert bad.returncode == 2 and not bad.stdout and b'NUL' in bad.stderr, (codec, damaged, bad.stderr)
+        for damaged in (u_report.replace('T=1350,', 'T=1\x0050,', 1), source + '\r\n' + u_table):
+            path.write_bytes(damaged.encode(codec))
+            bad = invoke(path)
+            assert bad.returncode == 2 and not bad.stdout and b'NUL' in bad.stderr, (codec, bad.stderr)
+
+    # U can also have four digits and two decimals after the lost character.
+    u_wide = energy.replace('12345.7 ', '\x004321.76').replace('2.34567  ', '-0.89e+15')
+    p_wide = pressure.replace('I=12345.6 ', 'I=-3951.39')
+    assert len(u_wide) == len(p_wide) == 77 and u_wide.index('M=') == 21
+    wide_table = '\r\n'.join((heading, p_wide, u_wide, ratio.replace('\0', '1')))
+    wide_report = frame([source], wide_table + '\r\n' + wide_table.replace('1350', '1450'))
+    for codec in ('cp866', 'utf8'):
+        path.write_bytes(wide_report.encode(codec))
+        restored = parsed(invoke(path, '--dos-report-input'), 0)
+        assert restored == parsed(invoke(path), 0)
+        assert restored['points'] == expected['points'] and '\0' not in restored['input']['source_text']
+        for damaged in (wide_table.replace('\x004321.76', '\x00432.176'),
+                        wide_table.replace('\x004321.76 ', '\x004321.765'),
+                        wide_table.replace('\x004321.76 ', '\x004321.76\t'),
+                        wide_table.replace('M=', 'X='), wide_table.replace('I=', 'X=')):
+            path.write_bytes(frame([source], damaged).encode(codec))
+            bad = invoke(path, '--dos-report-input')
+            assert bad.returncode == 2 and not bad.stdout and b'NUL' in bad.stderr, (codec, damaged, bad.stderr)
+
+    named_ordinary = '<Noion>VAR=INCOMP Исходные данные,P=.1,T=1000,[He]=1;'
+    named = parsed(job(box_top+'\n'+named_ordinary+'\n'+box_bottom+'\n'+result_tail, '--dos-report-input'), 0)
+    assert named['points'] == parsed(job(named_ordinary), 0)['points']
+
+    # Original DOS prints the whole input line, while processing its first job only.
+    for ordinary in ('<Noion>P=.1,T=1000,(100%H2O);', 'P=.1,T=3000,[He]=1;'):
+        expected = parsed(job(ordinary), 0)
+        next_job = '<Noion>P=.2,T=1500,[Ar]=1;'
+        warning = 'Задание заканчивается первой точкой с запятой.'
+        for codec in ('cp866', 'utf8'):
+            for suffix in (' примечание; ещё текст', next_job, '\r\n'+next_job, '   '):
+                path.write_bytes((ordinary+suffix).encode(codec))
+                raw = parsed(invoke(path), 0)
+                assert raw['points'] == expected['points']
+                assert raw['input']['source_text'] == (ordinary if suffix.strip() else ordinary+suffix)
+                assert sum(warning in w for w in raw['warnings']) == bool(suffix.strip())
+                # DOS did not echo subsequent physical lines into the report frame.
+                echoed = ordinary+suffix.split('\r\n')[0]
+                report = '\r\n'.join((box_top, echoed, box_bottom, result_tail))
+                path.write_bytes(report.encode(codec))
+                restored = parsed(invoke(path, '--dos-report-input'), 0)
+                assert restored == parsed(invoke(path), 0)
+                assert restored['points'] == expected['points']
+                assert restored['input']['source_text'] == ordinary
+                assert sum(warning in w for w in restored['warnings']) == bool(echoed[len(ordinary):].strip())
+        assert job(ordinary.replace('T=', 'T=?')+next_job).returncode == 2
+        assert job('\n'.join((box_top, ordinary+' текст;', result_tail)), '--dos-report-input').returncode == 2
+
+    # ASTRA echoes a same-line suffix even when it follows a DOS EOF marker.
+    # Replaying the frame and the input should yield only the first job.
+    def check_ordinary_tail(doc, clean, expected, eof):
+        assert doc["status"] == "complete" and doc["points"] == expected["points"]
+        assert doc["input"]["source_text"].lstrip(" ") == clean
+        assert sum("первой точкой с запятой" in w for w in doc["warnings"]) == int(not eof)
+        assert sum("Ctrl+Z" in w for w in doc["warnings"]) == int(eof)
+
+    for state in ("P=.1,T=1000", "V=1,T=1000", "P=.1,I=2200", "V=1,U=1000", "P=.1,S=11.6", "V=1,S=10.65"):
+        clean = f"<Noion>VAR=Смесь,{state},(20%He),(80%Ar);"
+        expected = parsed(job(clean), 0)
+        for codec in ("cp866", "utf8"):
+            for suffix in (" проба 2", "\x1aignored"):
+                eof = suffix.startswith("\x1a")
+                path.write_bytes((clean + suffix).encode(codec))
+                check_ordinary_tail(parsed(invoke(path), 0), clean, expected, eof)
+                frame_path.write_bytes(frame([clean + suffix], result_tail).encode(codec))
+                auto = parsed(invoke(frame_path), 0)
+                assert auto == parsed(invoke(frame_path, "--dos-report-input"), 0)
+                assert auto["input"]["encoding"] == codec
+                check_ordinary_tail(auto, clean, expected, eof)
+
+    for clean in ("<Noion>I=2000,2400,P=.1,.2,(20%He[2300]),(80%Ar[2200]);",
+                  "<Noion>V=1,U=800,1300,(20%He[1100]),(80%Ar[1000]);"):
+        expected = parsed(job(clean), 0)
+        for suffix in (" note", "\x1aignored"):
+            path.write_bytes((clean + suffix).encode("ascii"))
+            check_ordinary_tail(parsed(invoke(path), 0), clean, expected, suffix.startswith("\x1a"))
+
+    complete = "<Noion>V=1,T=1000,[He]=1;"
+    catalog = catalog_echo("<Noion<Incomp>", "P=.1,T=1000,[He]=1;",
+                           ["He,300,2000,40,5,0,0,0,0,0,0;"], "END", result_tail)
+    for damaged in (
+        frame([complete[:-1] + "\x1aignored"]),
+        frame([complete[:-1] + "\x1a;"]),
+        frame([complete + "\x00ignored"]),
+        border + "\r\n" + complete + "\x1aignored",
+        "\x1aignored\r\n" + frame([complete]),
+        frame([complete], "\x1aignored\r\n" + result_tail),
+        frame([complete], result_tail.replace("T=3999", "T=39\x1a99")),
+        catalog.replace("[He]=1;", "[He]=1;\x1aignored"),
+        catalog.replace("He,300", "He,3\x1a00"),
+    ):
+        for codec in ("cp866", "utf8"):
+            frame_path.write_bytes(damaged.encode(codec))
+            for mode in ((), ("--dos-report-input",)):
+                bad = invoke(frame_path, *mode)
+                assert bad.returncode == 2 and not bad.stdout and bad.stderr, (codec, damaged, mode)
+
+    # The original DOS program evaluated the same Be state with a wrapped row,
+    # two records on one physical line, and ENDEND on the last record line.
+    low = 'Be,298,4000,40,5,0,0,0,0,0,0;'
+    high = 'Be,4000,9000,60,7,0,0,0,0,0,0;'
+    for mode, element, lines, marker, dos_h, dos_s in (
+        ('Inbibl', 'Be', ['Be,298,4000,40,', '5,0,0,0,0,0,0;', high], 'ENDEND', 1664.41, 4.32526),
+        ('Inbibl', 'Be', [low + high], 'ENDEND', 1664.41, 4.32526),
+        ('Inbibl', 'Be', [low + 'ENDEND'], '', 1664.41, 4.32526),
+        ('Incomp', 'Ar', ['Ar,298,4000,40,', '5,0,0,0,0,0,0;'], 'END', 375.488, .975771),
+    ):
+        conditions = f'P=.101325,T=3000,[{element}]=1;'
+        directives = f'<Noion<{mode}<PrTE>'
+        echo = catalog_echo(directives, conditions, lines, marker, result_tail)
+        restored = parsed(job(echo, '--dos-report-input'), 3)
+        raw = parsed(job('\n'.join([directives, conditions, *lines, marker])), 3)
+        assert restored['points'] == raw['points'] and restored['thermodynamic_data'] == raw['thermodynamic_data']
+        props = restored['points'][0]['result']['properties']
+        assert abs(props['enthalpy_J']/4184 - dos_h) < .006
+        assert abs(props['entropy_J_per_K']/4184 - dos_s) < .00002
+
+    # DOS ignored the low record printed on the same line as the main ';'
+    # inside the frame. Treating every displayed record as effective would
+    # reproduce another job: the two original runs reported 2330.18 vs 1664.41.
+    ambiguous = catalog_echo('<Noion<Inbibl<PrTE>', 'P=.101325,T=3000,[Be]=1;'+low,
+                             [high], 'ENDEND', result_tail)
+    rejected = job(ambiguous, '--dos-report-input')
+    assert rejected.returncode == 2 and not rejected.stdout and b'after main semicolon inside ASTRA report frame' in rejected.stderr
+
+    def be_series(conditions, rows=(be_low, be_high), directive='', *args):
+        source = f'<Noion<Inbibl{directive}>{conditions},[Be]=1;' + ''.join(rows) + 'ENDEND'
+        return parsed(job(source, *args), 3)
+
+    # Original DOSBox run from docs/research/dos-astra-thermo.md, including
+    # the shared 4000 K endpoint. The original printed I and S on a 1 kg basis.
+    captures = [(298.15, 3611.51, 3.61161), (3999, 5674.83, 5.04892),
+                (4000, 5675.43, 5.04907), (4001, -11472.6, 5.05119)]
+    series = be_series('P=.101325,T=298.15,3999,4000,4001', (be_low, be_high), '<Contr<PrTE')
+    assert series['status'] == 'partial' and 'astra_intervals' not in series['thermodynamic_data']
+    assert len(series['points']) == len(captures)
+    for i, (point, (t, enthalpy, entropy)) in enumerate(zip(series['points'], captures)):
+        assert (point['index'], point['parameter'], point['value']) == (i, 'T', t)
+        assert point['status'] == 'ok' and point['candidates'] == ['Be']
+        assert point['element_moles'] == {'Be': series['input']['element_moles']['Be']}
+        assert [row['active'] for row in point['astra_intervals']] == [t <= 4000, t > 4000]
+        state = point['result']
+        assert state['temperature_K'] == t and state['pressure_Pa'] == 101325
+        assert abs(state['species'][0]['amount_mol'] - 110.961) < 0.0005
+        assert abs(state['properties']['enthalpy_J'] / 4184 - enthalpy) < 0.05
+        assert abs(state['properties']['entropy_J_per_K'] / 4184 - entropy) < 0.00002
+
+    pressures = [.2, .1]
+    temps = [4001, 3999, 4000]
+    # DOSBox pt and tp reports agree on these entropies to within 0.00001.
+    printed_entropy = {(.2,4001):4.90124, (.2,3999):4.89898, (.2,4000):4.89913,
+                       (.1,4001):5.05408, (.1,3999):5.05182, (.1,4000):5.05197}
+    for spec, expected, directive in (
+        ('P=.2,.1,T=4001,3999,4000', [(p,t) for p in pressures for t in temps], '<List'),
+        ('T=4001,3999,4000,P=.2,.1', [(p,t) for t in temps for p in pressures], ''),
+        ('P=.2,.1,T=4001,-1,3999', [(p,t) for p in pressures for t in (4001,4000,3999)], '<Step'),
+    ):
+        grid = be_series(spec, (be_low, be_high), directive, '--candidates', 'Be')
+        assert [p['parameters'] for p in grid['points']] == [{'P':p,'T':t} for p,t in expected]
+        for point, (p,t) in zip(grid['points'], expected):
+            single = be_series(f'P={p},T={t}')
+            assert point['result'] == single['points'][0]['result']
+            assert grid['input']['element_moles'] == single['input']['element_moles']
+            assert point['astra_intervals'] == single['thermodynamic_data']['astra_intervals']
+            assert abs(point['result']['properties']['entropy_J_per_K'] / 4184 - printed_entropy[p,t]) < 0.00002
+
+    pressure_only = be_series('P=2,1,T=4000', (be_low, be_high), '<InTE')['points']
+    assert [p['parameter'] for p in pressure_only] == ['P','P']
+    assert all(abs(p['value'] - value) < 1e-12 for p, value in zip(pressure_only, [.196133, .0980665]))
+    assert [p['result']['pressure_Pa'] for p in pressure_only] == [196133, 98066.5]
+    pressure_axis = ','.join(str(i) for i in range(1,17))
+    temp_axis = ','.join(str(i) for i in range(300,316))
+    largest = be_series(f'P={pressure_axis},T={temp_axis}')['points']
+    assert len(largest) == 256 and all(p['status'] == 'ok' for p in largest)
+    assert largest[-1]['parameters'] == {'P':16,'T':315}
+    oversized = job(f'<Noion<Inbibl>P={pressure_axis},17,T={temp_axis},[Be]=1;{be_low}ENDEND')
+    assert oversized.returncode == 2 and b'too many' in oversized.stderr
+
+    # The second point falls in a gap. The original Inbibl series stops here
+    # even though its last point would produce a result when run by itself.
+    split_ranges = (be_low.replace('298,4000','298,3999'), be_high.replace('4000,12000','4001,12000'))
+    gap_series = be_series('P=.101325,T=3999,4000,4001', split_ranges)
+    pts = gap_series['points']
+    assert [p['value'] for p in pts] == [3999,4000,4001]
+    assert pts[0]['status'] == 'ok' and pts[1]['status'] == 'error'
+    assert 'outside' in pts[1]['error'] and 'result' not in pts[1]
+    assert [row['active'] for row in pts[1]['astra_intervals']] == [False,False]
+    assert pts[2]['status'] == 'skipped' and not pts[2]['candidates'] and 'result' not in pts[2]
+    assert all(point['element_moles'] == {'Be': gap_series['input']['element_moles']['Be']} for point in pts)
+    assert be_series('P=.101325,T=4001', split_ranges)['points'][0]['status'] == 'ok'
+    text_report = job(gap_series['input']['source_text'], '--dos-output')
+    assert text_report.returncode == 3
+    header, first, missing, skipped = re.split(r'Точка [1-3]\b', text_report.stdout.decode('utf-8'))
+    assert 'Inbibl: Be,' not in header and first.count('Inbibl: Be,') == 2
+    assert missing.count('Inbibl: Be,') == 2 and 'outside' in missing
+    assert 'Точка пропущена' in skipped and 'Inbibl: Be,' not in skipped
+
+    # An artificial argon dimer has a gap between its two intervals at 1400 K.
+    # In the gap the known monomer also falls back to its base catalog entry.
+    ar_rows = ('Ar,300,1200,40,5,0,0,0,0,0,0;'
+               'Ar2,300,1200,60,7,0,0,0,0,0,2000;'
+               'Ar2,1600,2000,60,7,0,0,0,0,0,2000;')
+    ar_template = '<Noion<Incomp>P=.1,T={},[Ar]=1;' + ar_rows + 'END'
+    overlay_series = parsed(job(ar_template.format('1000,1100,1400')), 3)
+    assert 'astra_overlays' not in overlay_series['thermodynamic_data']
+    assert 'astra_overlay' not in overlay_series['thermodynamic_data']
+    assert len(overlay_series['points']) == 3
+    for point, t in zip(overlay_series['points'], (1000,1100,1400)):
+        single = parsed(job(ar_template.format(t)), 3)
+        assert point['status'] == 'ok' and point['result'] == single['points'][0]['result']
+        assert point['astra_overlays'] == single['thermodynamic_data']['astra_overlays']
+        assert point['candidates'] == single['points'][0]['candidates']
+        assert ('Ar2' in point['candidates']) == (t <= 1200)
+    fallback = parsed(job('<Noion>P=.1,T=1400,[Ar]=1;'), 0)
+    assert overlay_series['points'][2]['result'] == fallback['points'][0]['result']
+    explicit = parsed(job(ar_template.format('1000,1100,1400'), '--candidates', 'Ar,Ar2'), 3)['points']
+    assert [p['status'] for p in explicit] == ['ok', 'ok', 'error']
+    assert 'Ar2' in explicit[2]['error'] and 'result' not in explicit[2]
+    assert [p['result'] for p in explicit[:2]] == [p['result'] for p in overlay_series['points'][:2]]
+    invalid_name = job(ar_template.format('1000,1400,1100'), '--candidates', 'MissingSpecies')
+    assert invalid_name.returncode == 2 and b'MissingSpecies' in invalid_name.stderr and not invalid_name.stdout
+
+    # Explicit N inventories select species and polynomials independently at
+    # each point. Compare with a separately parsed job using literal percentages.
+    n_records = ('He,300,2000,40,5,0,0,0,0,0,0;\n'
+                 'Xe2,300,1200,54,6,0,0,0,0,0,1000;\n'
+                 'Xe2,1200,2000,60,8,0,0,0,0,0,2000;\n')
+    for mode, marker, ratios, pressures, temps in (
+        ('Incomp', 'END', (40,), (.1,), (1000,)),
+        ('Inbibl', 'ENDEND', (40, 70), (.1,), (1000,)),
+        ('Incomp', 'END', (40,), (.1,), (1500, 1000)),
+        ('Incomp', 'ENDEND', (40, 70), (.1,), (1500, 1000)),
+        ('Inbibl', 'ENDEND', (40,), (.2, .1), (1000, 1500)),
+        ('Incomp', 'END', (40, 70), (.2, .1), (1000, 1500)),
+    ):
+        prefix = f'<Noion<{mode}>'
+        states = 'P='+','.join(map(str, pressures))+',T='+','.join(map(str, temps))
+        variables = ('(N0%He),(N1%Xe),N0='+','.join(map(str, ratios))+
+                     ',N1='+','.join(str(100-he) for he in ratios))
+        source = prefix+states+','+variables+';\n'+n_records+marker
+        doc = parsed(job(source), 3)
+        assert ''.join(doc['input']['source_text'].split()) == ''.join(source.split())
+        assert doc['input']['composition_varies_by_point'] == (len(ratios) > 1)
+        key = 'astra_overlays' if marker == 'END' else 'astra_intervals'
+        kind = 'mixed_pinned_nasa_astra_unverified' if marker == 'END' else 'user_supplied_astra_unverified'
+        assert doc['thermodynamic_data']['kind'] == kind and key not in doc['thermodynamic_data']
+        expected = [(he, p, t) for he in ratios for p in pressures for t in temps]
+        assert len(doc['points']) == len(expected)
+        for point, (he, p, t) in zip(doc['points'], expected):
+            fixed = parsed(job(f'{prefix}P={p},T={t},({he}%He),({100-he}%Xe);\n'+n_records+marker), 3)
+            one = fixed['points'][0]
+            assert point['status'] == 'ok' and point['candidates'] == one['candidates']
+            assert point['result'] == one['result']
+            assert ('Xe' in point['candidates']) == (marker == 'END')
+            assert point['composition']['variables'] == {'N0': he, 'N1': 100-he}
+            inventory = point['composition']['element_moles']
+            assert point['element_moles'] == inventory and set(inventory) == {'He', 'Xe'}
+            assert abs(inventory['He'] - 10*he/4.002602) < 1e-8
+            assert abs(inventory['Xe'] - 10*(100-he)/131.293) < 1e-8
+            amounts = {s['name']:s['amount_mol'] for s in point['result']['species']}
+            assert abs(amounts['He'] - inventory['He']) < 1e-8
+            assert abs(amounts.get('Xe', 0) + 2*amounts['Xe2'] - inventory['Xe']) < 1e-8
+            assert [r['active'] for r in point[key]] == [True, t<1200, t>1200]
+            if len(pressures) > 1:
+                assert point['parameters'] == {'P': p, 'T': t}
+            elif len(temps) > 1:
+                assert point['parameter'] == 'T' and point['value'] == t
+            else:
+                assert point['parameter'] is None and point['value'] is None
+
+    # Ethermo permits a zero fraction in a positive-sum mixture. An unrelated
+    # Ar interval does not stop pure He; the next mixture actually needs Ar.
+    records = ('He,300,2000,40,5,0,0,0,0,0,0;\n'
+               'Ar,300,1200,50,5,0,0,0,0,0,0;\n'
+               'Ar,1600,2000,60,6,0,0,0,0,0,0;\n')
+    source = '<Noion<Inbibl>P=.1,T=1000,1400,1800,(N0%He),(N1%Ar),N0=100,40,N1=0,60;\n'+records+'ENDEND'
+    points = parsed(job(source), 3)['points']
+    assert [pt['status'] for pt in points] == ['ok','ok','ok','ok','error','skipped']
+    for point in points[:3]:
+        assert point['candidates'] == ['He'] and set(point['element_moles']) == {'He'}
+        assert [r['species'] for r in point['astra_intervals']] == ['He']
+    assert all(set(p['element_moles']) == {'He', 'Ar'} for p in points[3:])
+    assert [r['active'] for r in points[4]['astra_intervals']] == [True, False, False]
+    assert 'Ar' in points[4]['error'] and all('result' not in p for p in points[4:])
+
+    he_only = records.splitlines()[0] + '\n'
+    for temps in ('1400', '1000,1400,1800'):
+        source = f'<Noion<Inbibl>P=.1,T={temps},[He]=1;\n'
+        base = parsed(job(source+he_only+'ENDEND'), 3)
+        with_unused_ar = parsed(job(source+records+'ENDEND'), 3)
+        assert len(base['points']) == len(temps.split(','))
+        for expected, actual in zip(base['points'], with_unused_ar['points']):
+            assert actual['status'] == 'ok' and actual['candidates'] == ['He']
+            assert actual['result'] == expected['result']
+            assert all(row['species'] == 'He' for row in actual.get('astra_intervals', []))
+
+    no_argon = '<Noion<Incomp>P=.1,T=1000,(N0%He),(N1%Ar),N0=100,40,N1=0,60;\n'+he_only+'ENDEND'
+    incomplete = parsed(job(no_argon), 3)['points']
+    assert [pt['status'] for pt in incomplete] == ['ok', 'error']
+    assert incomplete[1]['error'] and 'result' not in incomplete[1]
+    assert 'Ar' in incomplete[1]['element_moles'] and 'Ar' not in incomplete[1]['candidates']
+
+    chosen = '<Noion<Incomp>P=.1,T=1000,(N0%He),(N1%Xe),N0=100,40,N1=0,60;\n'+n_records+'END'
+    manual = parsed(job(chosen, '--candidates', 'He,Xe2'), 3)['points']
+    assert [set(p['candidates']) for p in manual] == [{'He'}, {'He', 'Xe2'}]
+    assert all(p['status'] == 'ok' for p in manual)
+    unknown = job(chosen, '--candidates', 'He,MissingGas')
+    assert unknown.returncode == 2 and b'MissingGas' in unknown.stderr and not unknown.stdout
+
+    # The original DOS Incomp run used the same coefficients on argon.
+    for ranges, enthalpy, entropy in (((be_low, be_high), 1280.36, 1.13906),
+                                      ((be_high, be_low), -2588.32, 1.13950)):
+        rows = [row.replace('Be,', 'Ar,') for row in ranges]
+        source = '\n'.join(('<Noion<Incomp>P=.101325,T=4000,[Ar]=1;', *rows, 'END'))
+        report = parsed(job(source), 3)
+        assert report['points'][0]['candidates'] == ['Ar']
+        props = report['points'][0]['result']['properties']
+        assert abs(props['enthalpy_J'] / 4184 - enthalpy) < 0.015
+        assert abs(props['entropy_J_per_K'] / 4184 - entropy) < 0.00001
+        assert [(entry['kind'], entry['active']) for entry in
+                report['thermodynamic_data']['astra_overlays']] == [('replace', True), ('inactive', False)]
 
     # Incomp replaces one pinned neutral gas only within the closed interval.
     def incomp(t):
@@ -79,14 +1075,95 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         text_report=job(incomp(t),'--candidates','H2','--dos-output')
         assert text_report.returncode==3 and phrase in text_report.stdout.decode('utf-8')
     assert job(incomp(1500),'--candidates','C(gr)').returncode==2
+    # A single K* entry replaces both solid and liquid Na in its interval.
+    # At the two exterior temperatures compare against the original NASA fits.
+    for axis in ("P=.1", "V=1"):
+        feed = f"{axis},T=340,350,400,450,460,(50%Na),(50%Ar);"
+        row = "\nK*Na,350,450,50,5,0,0,0,0,0,-20000;\nEND"
+        source = "<Noion<Incomp>" + feed + row
+        overlay = parsed(job(source), 3)
+        original = parsed(job("<Noion>" + feed), 0)
+        assert any("NASA" in w and "отлич" in w for w in overlay["warnings"])
+        for i, (p, baseline) in enumerate(zip(overlay["points"], original["points"])):
+            assert p["status"] == baseline["status"] == "ok" and p["incomp_base"] == "NASA9_pinned"
+            assert [n for n in p["candidates"] if "(" in n] == ["Na(c)"]
+            assert p["astra_overlays"][0]["active"] == (1 <= i <= 3)
+            delta = abs(p["result"]["properties"]["enthalpy_J"] - baseline["result"]["properties"]["enthalpy_J"])
+            if 1 <= i <= 3:
+                assert delta > 1e5
+            else:
+                assert delta < 1e-6
+        # With no K* row of its own, DEL and FIX still address all phases.
+        neutral = "<Noion<Incomp>" + feed + "\nAr,300,6000,50,5,0,0,0,0,0,0;\nEND"
+        for text in (source, neutral):
+            removed = parsed(job(text.replace(";", ",DEL=K*Na;", 1)), 3)
+            assigned = parsed(job(text.replace(";", ",FIX=K*Na-1;", 1)), 3)
+            for p in removed["points"]:
+                assert p["status"] == "ok" and not any("(" in n for n in p["candidates"])
+            for p in assigned["points"]:
+                assert p["status"] == "ok", p.get("error")
+                assert [v["amount_mol"] for v in p["result"]["species"] if "(" in v["name"]] == [1]
+        # A fixed condensate can change its NASA phase even if the only
+        # supplied record replaces an unrelated gas. Invert the liquid point
+        # with both product selection modes, keeping the phase in the report.
+        for mode in ("Ion", "Noion"):
+            text = (f"<{mode}<InSI<Incomp>{axis},T=340,500,(50%Na),(50%Ar),FIX=K*Na-1;"
+                    "\nAr,300,6000,50,5,0,0,0,0,0,0;\nEND")
+            solid, liquid = parsed(job(text), 3)["points"]
+            assert solid["fixed_species"][0]["resolved"] == "Na(cr)"
+            assert liquid["fixed_species"][0]["resolved"] == "Na(L)"
+            energy = ("I", "enthalpy_J") if axis.startswith("P") else ("U", "internal_energy_J")
+            for key, prop in (energy, ("S", "entropy_J_per_K")):
+                target = liquid["result"]["properties"][prop] / 1000
+                inverse = text.replace("T=340,500", f"{key}={target:.16g}")
+                for args in ((), ("--candidates", ",".join(liquid["candidates"]))):
+                    restored, = parsed(job(inverse, *args, "--t-min", "480", "--t-max", "520"), 3)["points"]
+                    assert restored["status"] == "ok", restored.get("error")
+                    assert restored["fixed_species"] == liquid["fixed_species"]
+                    state = restored["result"]
+                    state = state.get("tp_result", state.get("tv_result", state))
+                    assert abs(state["temperature_K"] - 500) < 1e-4
+                    assert [(s["name"], s["amount_mol"]) for s in state["species"]
+                            if "(" in s["name"]] == [("Na(L)", 1)]
     assert job(incomp(1500).replace('H2,1000','Unknown,1000')).returncode==2
-    assert job(incomp(1500).replace('<Noion<Incomp>','<Ion<Incomp>')).returncode==2
-    assert job(incomp(1500).replace('END','ENDEND')).returncode==2
-    assert job('Исходные данные\n'+incomp(1500),'--dos-report-input').returncode==2
+    ionized_overlay = parsed(job(incomp(1500).replace('<Noion<Incomp>','<Ion<Incomp>')),3)
+    assert ionized_overlay['input']['ionized']
+    assert {'H2', 'H+', 'e-'} <= set(ionized_overlay['points'][0]['candidates'])
+    extended_end = parsed(job(incomp(1500).replace('END','ENDEND')),3)
+    assert extended_end['thermodynamic_data']['kind'] == 'user_supplied_astra_unverified'
+    assert extended_end['points'][0]['candidates'] == ['H2']
+    simple = parsed(job('Исходные данные\n'+incomp(1500),'--dos-report-input'),3)
+    assert simple['points'] == parsed(job(incomp(1500)),3)['points']
     overlay_cp=incomp(1500).replace('P=.1','VAR=Проверка, P=.1')
     path.write_bytes(overlay_cp.encode('cp866'))
     cp=parsed(invoke(path,'--dos-encoding','cp866','--candidates','H2'),3)
     assert cp['input']['source_text']==overlay_cp and cp['thermodynamic_data']['astra_overlay']['active']
+
+    # A range hint must leave both primary outcomes untouched, including the
+    # error for the cooler point. Re-run just that point in the suggested range.
+    hint_series = "<Noion>P=.1,I=7000,1000,(100%He);"
+    default_run = parsed(job(hint_series), 3)
+    hot, cold = default_run["points"]
+    assert default_run["status"] == "partial" and default_run["thermodynamic_data"]["kind"] == "NASA9_pinned"
+    assert hot["status"] == "ok" and "temperature_hint" not in hot
+    assert cold["status"] == "error" and cold["error"] and not cold.get("result")
+    hint = cold["temperature_hint"]
+    lo, hi = hint["range_K"]
+    assert 0 < lo < hi and lo <= hint["temperature_K"] <= hi and hint["temperature_K"] < 1000
+    assert hint["nasa_fallback"] is False
+    retry = parsed(job("<Noion>P=.1,I=1000,(100%He);", "--t-min", str(lo), "--t-max", str(hi)), 0)["points"][0]
+    assert retry["status"] == "ok" and "temperature_hint" not in retry
+    assert abs(retry["result"]["tp_result"]["temperature_K"] - hint["temperature_K"]) < 1e-4
+    text_hint = job(hint_series, "--dos-output")
+    assert text_hint.returncode == 3 and text_hint.stdout.decode("utf-8").count("Проверенный интервал") == 1
+    for lower in ("1000", "900"):
+        bounds = ("--t-min", lower, "--t-max", "4000")
+        manual = parsed(job(hint_series, *bounds), 3)["points"]
+        assert [p["status"] for p in manual] == ["ok", "error"]
+        assert all("temperature_hint" not in p for p in manual)
+        if lower == "1000":
+            assert manual[0]["result"] == hot["result"]
+            assert "Проверенный интервал" not in job(hint_series, *bounds, "--dos-output").stdout.decode("utf-8")
 
     # Initial density is a separate input property, not the equilibrium volume.
     dens_args=("--candidates", "N2,O2")
@@ -115,8 +1192,28 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         assert report.returncode==0 and f"Введённая серия {axis}, ккал/кг: 0 100" in report.stdout.decode('utf-8')
         assert f"Применено {axis}, ккал/кг = 300" in report.stdout.decode('utf-8')
         assert job(series.replace(f"{axis}=0,100",f"{axis}=0,1e308"),*energy_args).returncode==2
-        assert job(series.replace("<Noion>","<Noion<Step>").replace(f"{axis}=0,100",f"{axis}=0,10,100"),*energy_args).returncode==2
-    assert job("<Noion>P=.1,.2,I=0,100,(50%N2[200]),(50%O2[400]);",*energy_args).returncode==2
+        step_source=series.replace("<Noion>","<Noion<Step>").replace(f"{axis}=0,100",f"{axis}=0,10,100")
+        step_doc=parsed(job(step_source,*energy_args),0)
+        assert step_doc["input"]["component_energy_override"]["requested_values"] == list(range(0,101,10))
+        assert step_doc["points"]==one["points"]
+        # DEL and FIX constrain products, independently of the energies
+        # associated with the incoming N2 and O2 mass fractions.
+        mix = "(N0%N2[360]),(N1%O2[600]),N0=20,50,N1=80,50"
+        coords = condition + (",.2" if axis=="I" else ",2")
+        for constraint in ("DEL=N", "FIX=O-.01"):
+            src = f"<Noion<Step>{coords},{axis}=1,1,500,{mix},{constraint};"
+            actual = parsed(job(src,*energy_args),0)
+            info = actual["input"]["component_energy_override"]
+            assert info["requested_values"] == list(range(1,501)) and info["effective_value"] is None
+            assert [pt["value"] for pt in actual["points"]] == ([.1,.2] if axis=="I" else [1,2])*2
+            assert [pt["result"][target] for pt in actual["points"]] == [552000,552000,480000,480000]
+            assert actual["excluded_species" if constraint=="DEL=N" else "fixed_species"][0]["resolved"] == constraint[4]
+            scalar = parsed(job(f"<Noion>{coords},{axis}=0,{mix},{constraint};",*energy_args),0)
+            assert [pt["result"] for pt in actual["points"]] == [pt["result"] for pt in scalar["points"]]
+            assert job(src.replace("1,1,500","1,1,501"),*energy_args).returncode == 2
+    collapsed=parsed(job("<Noion>P=.1,.2,I=0,100,(50%N2[200]),(50%O2[400]);",*energy_args),0)
+    assert [pt["value"] for pt in collapsed["points"]]==[.1,.2]
+    assert all(pt["result"]["target_enthalpy_J"]==300000 for pt in collapsed["points"])
     assert job("<Noion>P=.2,I=0,100,PA=.1,(50%N2[200]),(50%O2[400]);",*energy_args).returncode==2
     dens_source="<Noion>P=.1,T=2000,(75%N2[0 $ 1000]),(25%O2[0 $ 2000]);"
     dp=parsed(job(dens_source,*dens_args),0)["points"][0]
@@ -147,6 +1244,118 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     tiny=parsed(job(dens_source.replace("1000]","1e-300]").replace("2000]","1e300]"),*dens_args),0)["points"][0]
     assert tiny["initial_mixture_density_status"]=="available"
     assert abs(tiny["initial_mixture_density"]/1e-300-4/3)<1e-12
+
+    # Raw elemental moles and each entered formula portion survive the
+    # conversion to elemental moles per kilogram in the public report.
+    portions = "<Noion>P=.1,T=1000,(40%H2O),(60%H2O);"
+    portion_input = parsed(job(portions), 0)["input"]
+    assert [(c["formula"], c["original_percent"], c["normalized_percent"])
+            for c in portion_input["components"]] == [("H2O", 40, 40), ("H2O", 60, 60)]
+    assert "mixed_element_moles" not in portion_input and "mixed_input_mass_kg" not in portion_input
+    for axis in ("P=.1", "V=1"):
+        for constraint in ("DEL=O3", "FIX=O2-1"):
+            source = f"<Noion>{axis},T=1500,[He]=1,(20%O2),(30%O2),(50%Ar),{constraint};"
+            split = parsed(job(source), 0)
+            combined = parsed(job(source.replace("(20%O2),(30%O2)", "(50%O2)")), 0)
+            assert split["input"]["mixed_element_moles_applied"]
+            assert abs(split["input"]["element_moles"]["He"] - 1 / 1.004002602) < 1e-12
+            assert [(c["formula"], c["original_percent"]) for c in split["input"]["components"]] == [
+                ("O2", 20), ("O2", 30), ("Ar", 50)]
+            actual, expected = (doc["points"][0]["result"]["species"] for doc in (split, combined))
+            amounts = {sp["name"]: sp["amount_mol"] for sp in actual}
+            assert set(amounts) == {sp["name"] for sp in expected}
+            for sp in expected:
+                assert abs(amounts[sp["name"]] - sp["amount_mol"]) < 1e-10
+            if constraint.startswith("DEL"):
+                assert "O3" not in amounts
+            else:
+                assert amounts["O2"] == 1
+    mixed = "<Noion>P=.1,T=1000,[He]=1,(100%H2O[0 $ 1000]);"
+    captured = parsed(job(mixed), 0)
+    mixed_input = captured["input"]
+    source_kg = 1 + .004002602
+    assert mixed_input["mixed_element_moles"] == {"He": 1} and mixed_input["basis_kg"] == 1
+    assert mixed_input["mixed_element_moles_applied"] is True
+    assert abs(mixed_input["mixed_input_mass_kg"] - source_kg) < 1e-12
+    assert abs(mixed_input["element_moles"]["He"] - 1/source_kg) < 1e-12
+    water = mixed_input["components"][0]
+    assert water["formula"] == "H2O" and water["original_percent"] == 100 and water["input_density"] == 1000
+    assert abs(water["normalized_percent"] - 100/source_kg) < 1e-10
+    assert captured["points"][0]["initial_mixture_density"] is None
+    assert captured["points"][0]["initial_mixture_density_status"] == "incomplete"
+    assert captured["points"][0]["formula_component_density"] == 1000
+    split_density = "<Noion>P=.1,T=1000,[He]=1,(20%H2O[0 $ 1000]),(30%H2O[0 $ 2000]);"
+    split = parsed(job(split_density), 0)["points"][0]
+    assert split["initial_mixture_density"] is None and abs(split["formula_component_density"] - 1000/.7) < 1e-10
+    missing_density = parsed(job(mixed.replace("[0 $ 1000]", "")), 0)["points"][0]
+    assert "formula_component_density" not in missing_density
+    mixed_report = job(mixed, "--dos-output")
+    assert mixed_report.returncode == 0
+    readable = mixed_report.stdout.decode("utf-8")
+    assert "Введённые количества атомов, моль: He=1" in readable
+    assert "Масса смеси до приведения к 1 кг = 1.004002602 кг" in readable
+    assert "H2O: исходно 100%, доля от массы всей смеси 99." in readable
+    assert "Плотность по формульным компонентам (Пл в DOS) = 1000" in readable
+
+    varied = "<Noion>P=.1,T=1000,[He]=1,(40%H2O[0 $ 1000]),(N0%He[0 $ 2000]),N0=20,50;"
+    sequence = parsed(job(varied), 0)
+    assert sequence["input"]["mixed_element_moles"] == {"He": 1}
+    assert sequence["input"]["mixed_element_moles_applied"] is False
+    assert "mixed_input_mass_kg" not in sequence["input"]
+    assert len(sequence["points"]) == 2
+    for point, he_portion in zip(sequence["points"], (20, 50)):
+        comp = point["composition"]
+        he_fraction = he_portion / (he_portion + 40)
+        assert comp["mixed_input_mass_kg"] == 1 and point["status"] == "ok"
+        assert abs(comp["element_moles"]["He"] - he_fraction*1000/4.002602) < 1e-10
+        assert abs(comp["components"][1]["normalized_percent"] - he_fraction*100) < 1e-10
+        assert abs(point["initial_mixture_density"] - 1000/(1-he_fraction/2)) < 1e-8
+        assert point["initial_mixture_density_status"] == "available"
+    sequence_report = job(varied, "--dos-output")
+    assert sequence_report.returncode == 0
+    assert "не прибавляются" in sequence_report.stdout.decode("utf-8")
+    one_missing = varied.replace("N0=20,50", "N0=0,50")
+    rejected, succeeded = parsed(job(one_missing), 3)["points"]
+    assert rejected["status"] == "error" and "result" not in rejected
+    assert rejected["composition"]["mixed_input_mass_kg"] is None
+    assert all(c["normalized_percent"] is None for c in rejected["composition"]["components"])
+    assert succeeded["status"] == "ok" and succeeded["composition"]["mixed_input_mass_kg"] == 1
+
+    # Original ASTRA at V=1 m³/kg, T=1000 K. Formula portions form one kg
+    # before the bracketed moles are added and the combined mass is normalized.
+    for mixture, dos_pa, dos_moles in (
+        ("(40%H2O),(60%H2O)", 461535, {"H2O": 55.5087}),
+        ("(0%H2O),(100%H2O)", 461535, {"H2O": 55.5087}),
+        ("(5%He),(80%Ar),(15%He)", 581971, {"He": 49.9675, "Ar": 20.026}),
+        ("[He]=1,(20%H2O),(30%H2O)", 467976, {"He": .996013, "H2O": 55.2874}),
+        ("(20%H2O),(30%H2O),[He]=1", 467976, {"He": .996013, "H2O": 55.2874}),
+        ("[He]=1,(20%He),(80%Ar)", 587932, {"He": 50.7643, "Ar": 19.9462}),
+    ):
+        doc = parsed(job(f"<Noion>V=1,T=1000,{mixture};"), 0)
+        assert len(doc["input"]["components"]) == mixture.count("%")
+        if "[He]" in mixture:
+            assert doc["input"]["mixed_element_moles_applied"] is True
+            assert abs(doc["input"]["mixed_input_mass_kg"] - source_kg) < 1e-12
+        point = doc["points"][0]
+        assert abs(point["result"]["pressure_Pa"] / dos_pa - 1) < 3e-5
+        amounts = {sp["name"]: sp["amount_mol"] for sp in point["result"]["species"]}
+        for symbol, amount in dos_moles.items():
+            assert abs(amounts[symbol] - amount) < .0005
+    vt_n = "<Noion>V=1,T=1000,(N0%He),(N1%Ar),N0=20,50,N1=80,50;"
+    control = parsed(job(vt_n), 0)["points"]
+    repeated_vt = parsed(job("<Noion>V=1,T=1000,(5%He),(N0%He),(N1%Ar),N0=15,45,N1=80,50;"), 0)
+    assert len(control) == len(repeated_vt["points"]) == 2
+    for repeated, original in zip(repeated_vt["points"], control):
+        assert abs(repeated["result"]["pressure_Pa"] - original["result"]["pressure_Pa"]) < 1e-8
+        assert repeated["candidates"] == original["candidates"]
+    for amount in (1, 50):
+        varied_vt = parsed(job(vt_n.replace("(N0%He)", f"[He]={amount},(N0%He)")), 0)
+        assert varied_vt["input"]["mixed_element_moles"] == {"He": amount}
+        assert varied_vt["input"]["mixed_element_moles_applied"] is False
+        assert [p["result"] for p in varied_vt["points"]] == [p["result"] for p in control]
+    missing_vt = parsed(job("<Noion>V=1,T=1000,[He]=1,(N0%Ar),N0=50,100;"), 3)
+    assert len(missing_vt["points"]) == 2
+    assert all(p["status"] == "error" and "He" in p["error"] and "result" not in p for p in missing_vt["points"])
 
     result = job("<Noion<Step>P=.01,T=4000,-500,3000,(20%C1O2),(80%O2);")
     obj = parsed(result, 0)
@@ -354,6 +1563,29 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     # explicitly partial inverse calculation.
     bad=job(si.replace('<Noion>','<Ion>'))
     assert bad.returncode==2 and not bad.stdout
+
+    # Check trace balances separately from the bulk MX constituents.
+    # A missing pure phase in the initial guess must not remove it from the search.
+    oxides = parsed(job("<Noion>V=1,T=850,2050,[Zr]=.1,[Ca]=1,[O]=1,[Ar]=4,MX2=k*Zr,k*CaO;"), 0)
+    assert len(oxides["points"]) == 2
+    for point in oxides["points"]:
+        result = point["result"]
+        rows = result["species"]
+        a = {x["name"]: x["amount_mol"] for x in rows}
+        assert set(a) == set(point["candidates"])
+        assert {x["name"] for x in rows if x.get("solution_group") == "MX2"} == {
+            "CaO(cr)", "Zr(a)" if result["temperature_K"] == 850 else "Zr(b)"}
+        ca = a["Ca"] + 2*a["Ca2"] + a.get("Ca(L)", 0)
+        oxygen = a["O"] + 2*a["O2"] + 3*a["O3"] + a["ZrO"] + 2*sum(
+            v for k,v in a.items() if k.startswith("ZrO2"))
+        assert ca > 0 and oxygen > 0 and abs(ca/oxygen-1) < 1e-9
+        assert abs(result["properties"]["ideal_gas_volume_m3"]-1) < 1e-9
+    sulfide = parsed(job("<Noion>P=.1,T=500,[Zr]=1,[Si]=1,[S]=1,[Ar]=4,MX1=k*SiS,k*Zr;"), 0)
+    rows = sulfide["points"][0]["result"]["species"]
+    a = {x["name"]: x["amount_mol"] for x in rows}
+    si = a["Si"] + 2*a["Si2"] + 3*a["Si3"]
+    sulfur = a["S"] + a["S(L)"] + sum(i*a["S"+str(i)] for i in range(2,9)) + a["SiS2"] + a["SiS2(cr)"]
+    assert 0 < si < 1e-30 and sulfur > 0 and abs(si/sulfur-1) < 1e-9
 
     # Ideal K-Na solution: independent NASA9 chemical-potential root at 450 kPa.
     source = "<Noion>P=.45,T=1300,[K]=1,[Na]=1,MX1=k*K,k*Na;"
@@ -1026,6 +2258,20 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert "Нулевой объём относится только к газу" in report_text
     assert report_text.count("собственный объём конденсата неизвестен") == 1
 
+    # Default Ion and explicit Ion must agree at the transition from
+    # a pure liquid inventory to vapor with positive charge carriers.
+    for mode in ("", "<Ion>"):
+        source = mode + "P=.1,T=600,3000,(100%Na);"
+        cold, hot = parsed(job(source), 0)["points"]
+        liquid, vapor = cold["result"], hot["result"]
+        assert liquid["ionized"] and liquid["charge_residual_mol"] == 0
+        assert liquid["properties"] == pure_na["properties"] and liquid["volume_warning"] == pure_na["volume_warning"]
+        assert {"Na+", "e-", "Na(L)"} <= set(cold["candidates"])
+        assert all(x["amount_mol"] == (present["Na(L)"] if x["name"] == "Na(L)" else 0)
+                   for x in liquid["species"])
+        assert vapor["ionized"] and vapor["properties"]["ideal_gas_volume_m3"] > 0
+        assert any(x["name"] == "e-" and x["amount_mol"] > 0 for x in vapor["species"])
+
     # NASA pure alkali gases and ions are available to automatic selection.
     alkali = parsed(job("<Noion>P=.1,T=1300,(100%K68.1Na31.9);"), 0)
     assert alkali["status"] == "complete" and {"K", "Na", "KNa", "K(L)", "Na(L)"}.issubset(alkali["points"][0]["candidates"])
@@ -1048,6 +2294,44 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
                 assert low["status"] == "complete"
                 amounts = {s["name"]: s["amount_mol"] for s in low["points"][0]["result"]["species"]}
                 assert abs(amounts["NaOH(a)"] / low["input"]["element_moles"]["Na"] - 1) < 1e-5
+
+    # One DOS condensate can change its NASA identity between points.
+    for constraint in ("FIX=K*Na-.25", "DEL=K*Na"):
+        tail = f",[Na]=1,[Ar]=5,{constraint};"
+        direct = parsed(job("<Noion>P=.1,T=350,600" + tail), 0)
+        fixed = constraint.startswith("FIX")
+        entry = direct["fixed_species" if fixed else "excluded_species"]
+        assert len(entry) == 1 and entry[0]["phases"] == ["Na(cr)", "Na(L)"]
+        for point, phase in zip(direct["points"], ("Na(cr)", "Na(L)")):
+            if fixed:
+                assert point["fixed_species"] == [{"input": "K*Na", "resolved": phase, "amount_mol_per_kg": .25}]
+            state = point["result"]
+            for axis, key in (("I", "enthalpy_J"), ("S", "entropy_J_per_K")):
+                value = state["properties"][key] / 1000
+                inverse = parsed(job(f"<Noion>P=.1,{axis}={value:.17g}" + tail,
+                                     "--t-min", "300", "--t-max", "1500"), 3)
+                plan = inverse["segment_analysis"]["points"][0]
+                if fixed:
+                    boundary = next(b for b in plan["boundaries"] if b["temperature_K"] == 371.01)
+                    assert "ambiguous" in boundary["coverage"]["reason"] and boundary["result"] is None
+                roots = [s["result"]["state"] for s in plan["segments"] if s["status"] == "root"]
+                recovered = next(r for r in roots if abs(r["temperature_K"] - state["temperature_K"]) < .001)
+                solids = {a["name"]: a["moles"] for a in recovered["amounts"] if a["condensed"]}
+                assert solids == ({phase: .25} if fixed else {})
+
+    # A fixed gas may already be included in the requested product list.
+    mixed_tail = ",[Na]=1,[Ar]=1,FIX=K*Na-.25,Na2-.1;"
+    manual = ("--candidates", "Na,Na2,Ar")
+    mixed = parsed(job("<Noion>P=.1,T=400" + mixed_tail, *manual), 0)["points"][0]["result"]
+    for axis, key in (("I", "enthalpy_J"), ("S", "entropy_J_per_K")):
+        value = mixed["properties"][key] / 1000
+        inverse = parsed(job(f"<Noion>P=.1,{axis}={value:.17g}" + mixed_tail, *manual,
+                             "--t-min", "350", "--t-max", "600"), 3)
+        roots = [s["result"]["state"] for s in inverse["segment_analysis"]["points"][0]["segments"]
+                 if s["status"] == "root"]
+        recovered = next(r for r in roots if abs(r["temperature_K"] - 400) < .001)
+        amounts = {a["name"]: a["moles"] for a in recovered["amounts"]}
+        assert amounts["Na(L)"] == .25 and amounts["Na2"] == .1
 
     # Real NASA data have different temperature coverage for Zr/O species.
     # Report the local solution separately, without claiming complete coverage.
@@ -1090,6 +2374,13 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     uv_series=parsed(job("<Ion>V=.0583,U=0,1000,[Zr]=1,[O]=2,DEL=O3,FIX=O2-.1;"),3)
     assert uv_series["status"]=="partial" and uv_series["segment_analysis_range_origin"]=="catalog"
     assert [p["index"] for p in uv_series["segment_analysis"]["points"]]==[0,1]
+    for stop,count in [("7.875",64),("8",65),("32",257)]:
+        long_uv=parsed(job(f"<Noion<Step>V=1,U=0,.125,{stop},[Ar]=1;"),3)
+        assert long_uv["segment_analysis_range_origin"]=="catalog"
+        analysis=long_uv["segment_analysis"]
+        assert [p["index"] for p in analysis["points"]]==list(range(count))
+        assert analysis["roots"]==count
+        assert all(any(s["status"]=="root" for s in p["segments"]) for p in analysis["points"])
     assert uv_series["excluded_species"][0]["resolved"]=="O3"
     assert uv_series["fixed_species"][0]["resolved"]=="O2" and uv_series["fixed_species"][0]["amount_mol_per_kg"]==.1
     carbon_uv=job("<Noion<NoSol>V=1,U=0,(20%O2),(80%C);")
@@ -1117,14 +2408,29 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         roots = [s for s in point["segments"] if s["status"] == "root"]
         assert any(abs(s["result"]["state"]["temperature_K"]-5000) < .05 for s in roots)
         assert all("entropy_residual_J_per_K" in s["result"] for s in roots)
-        recovered = parsed(job(f"<Noion>{prefix},S={segment_entropy:.17g},[Zr]=.1,[O]=2;", "--t-min", "2500", "--t-max", "6000"), 3)
+        # A fixed gas does not suppress the entropy of an independent
+        # condensate. Its own amount must still agree with the 5000 K input.
+        full_job = f"<Noion>{prefix},S={segment_entropy:.17g},[Zr]=.1,[O]=2"
+        full = parsed(job(full_job+";", "--t-min", "2500", "--t-max", "6000"), 3)
+        assert full["status"] == "partial" and full["segment_analysis"]["unverified"] is True
+        full_roots = [s["result"] for s in full["segment_analysis"]["points"][0]["segments"]
+                      if s["status"] == "root" and abs(s["result"]["state"]["temperature_K"]-5000) < .05]
+        assert len(full_roots) == 1
+        assert any("pure condensed phases" in w for w in full_roots[0]["warnings"])
+        assert not any("Skipped" in w for w in full_roots[0]["warnings"])
+        fixed_o2 = next(x["amount_mol"] for x in entropy_tp["species"] if x["name"] == "O2")
+        fixed_job = full_job+f",FIX=O2-{fixed_o2:.17g};"
+        recovered = parsed(job(fixed_job, "--t-min", "2500", "--t-max", "6000"), 3)
         assert recovered["status"] == "partial" and recovered["segment_analysis"]["unverified"] is True
         recovered_roots = [s for p in recovered["segment_analysis"]["points"] for s in p["segments"] if s["status"] == "root"]
         matching = [s for s in recovered_roots if abs(s["result"]["state"]["temperature_K"]-5000) < .05]
-        assert matching and any("Skipped" in w for s in matching for w in s["result"]["warnings"]), recovered
-        text_result = job(f"<Noion>{prefix},S={segment_entropy:.17g},[Zr]=.1,[O]=2;", "--t-min", "2500", "--t-max", "6000", "--dos-output")
+        assert matching and any("pure condensed phases" in w for s in matching for w in s["result"]["warnings"])
+        for root in matching:
+            fixed = [row for row in root["result"]["state"]["amounts"] if row["name"] == "O2"]
+            assert len(fixed) == 1 and fixed[0]["moles"] == fixed_o2
+        text_result = job(fixed_job, "--t-min", "2500", "--t-max", "6000", "--dos-output")
         text_report = text_result.stdout.decode("utf-8")
-        assert text_result.returncode == 3 and all(token in text_report for token in ("Skipped", "original bracket", "used bracket")), text_report
+        assert text_result.returncode == 3 and "pure condensed phases" in text_report
         bad = parsed(job(f"<Noion>{prefix},S=1000,[Zr]=.1,[O]=2;", "--t-min", "2500", "--t-max", "6000"), 3)
         assert bad["status"] == "failed" and bad["segment_analysis"]["roots"] == 0
 
@@ -1249,6 +2555,266 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     invalid_nested=parsed(job("<Noion>P=.1,T=1000,1500,2000,(N0%N2),(N1%O2),N0=0,60,N1=0,40;","--candidates","N2,O2"),3)["points"]
     assert [p["status"] for p in invalid_nested]==["error"]*3+["ok"]*3
     assert [p["composition"]["variables"]["N0"] for p in invalid_nested]==[0]*3+[60]*3
+
+    # Original ASTRA reports for two He/Ar mixtures. The first state axis
+    # varies slower, and the complete state grid repeats for each composition.
+    he_ar = "(N0%He),(N1%Ar),N0=20,50,N1=80,50"
+    dos_amounts = {20: {"He": 49.9675, "Ar": 20.026}, 50: {"He": 124.919, "Ar": 12.5163}}
+    dos_h_kj_kg = {20: {1000: 1021.11, 1500: 1748.56}, 50: {1000: 2004.99, 1500: 3433.35}}
+    # DOS V,T pressures in MPa, indexed by helium mass percent and (V, T).
+    dos_pressure = {
+        20: {(1, 1000): .581971, (1, 1500): .872957, (2, 1000): .290986, (2, 1500): .436478},
+        50: {(1, 1000): 1.14272, (1, 1500): 1.71408, (2, 1000): .571361, (2, 1500): .857042},
+    }
+    for spec, coordinates in (
+        ("P=.1,.2,T=1000,1500", [(p, t) for p in (.1, .2) for t in (1000, 1500)]),
+        ("T=1000,1500,P=.1,.2", [(p, t) for t in (1000, 1500) for p in (.1, .2)]),
+        ("V=1,2,T=1000,1500", [(v, t) for v in (1, 2) for t in (1000, 1500)]),
+        ("T=1000,1500,V=1,2", [(v, t) for t in (1000, 1500) for v in (1, 2)]),
+    ):
+        axis, unit = ("V", "м³/кг") if "V=" in spec else ("P", "МПа")
+        source = f"<Noion<List>{spec},{he_ar};"
+        doc = parsed(job(source), 0)
+        assert doc["input"]["composition_varies_by_point"] is True
+        assert len(doc["points"]) == 8
+        doubled = spec.replace("T=1000,1500", "T=1000,1000,1500,1500")
+        doubled = doubled.replace("V=1,2", "V=1,1,2").replace("P=.1,.2", "P=.1,.1,.2")
+        raw = f"<Noion>{doubled},{he_ar};"
+        compacted = parsed(job(raw), 0)
+        assert compacted["input"]["source_text"] == raw
+        assert compacted["points"] == doc["points"]
+        if axis == "V":
+            step_spec = "V=1,2,T=1000,500,1500" if spec.startswith("V") else "T=1000,1500,V=1,1,2"
+            step_doc = parsed(job(f"<Noion<Step>{step_spec},{he_ar};"), 0)
+            assert step_doc["points"] == doc["points"]
+            repeated = "V=1,2,T=1000,T=1500" if spec.startswith("V") else "T=1000,1500,V=1,V=2"
+            assert parsed(job(f"<Noion>{repeated},{he_ar};"), 0)["points"] == doc["points"]
+        report = job(source, "--dos-output")
+        assert report.returncode == 0
+        lines = report.stdout.decode("utf8").splitlines()
+        headers = [line for line in lines if line.startswith("Точка ")]
+        mixtures = [line.strip() for line in lines if line.startswith("Переменные состава:")]
+        assert len(headers) == len(mixtures) == 8
+        for i, point in enumerate(doc["points"]):
+            he, ar = (20, 80) if i < 4 else (50, 50)
+            x, t = coordinates[i % 4]
+            assert point["parameters"] == {axis: x, "T": t}
+            assert point["index"] == i and point["parameter"] is None and point["value"] is None
+            assert point["status"] == "ok" and point["composition"]["variables"] == {"N0": he, "N1": ar}
+            assert [c["normalized_percent"] for c in point["composition"]["components"]] == [he, ar]
+            literal = parsed(job(f"<Noion>{axis}={x},T={t},({he}%He),({ar}%Ar);"), 0)
+            one = literal["points"][0]
+            assert point["result"] == one["result"] and point["candidates"] == one["candidates"]
+            expected_elements = {k: v for k, v in literal["input"]["element_moles"].items() if v}
+            assert point["composition"]["element_moles"] == expected_elements
+            for species in point["result"]["species"]:
+                assert abs(species["amount_mol"] - dos_amounts[he][species["name"]]) < .0005
+            assert set(point["candidates"]) == {"He", "Ar"}
+            assert abs(point["result"]["properties"]["enthalpy_J"]/1000 - dos_h_kj_kg[he][t]) < .05
+            if axis == "V":
+                assert abs(point["result"]["pressure_Pa"] / 1e6 / dos_pressure[he][x, t] - 1) < 3e-5
+            axes = [f"{axis} = {x} {unit}", f"T = {t} K"]
+            if spec.startswith("T"):
+                axes.reverse()
+            assert headers[i].split() == (f"Точка {i+1} " + " ".join(axes)).split()
+            assert mixtures[i] == f"Переменные состава: N0 = {he} N1 = {ar}"
+
+    # Each volume and composition must use the records for that point's temperature.
+    for mode, end in (("Inbibl", "ENDEND"), ("Incomp", "END")):
+        table = ("He,300,1200,40,5,0,0,0,0,0,0;"
+                 "He,1200,2000,44,6,0,0,0,0,0,100;"
+                 "Ar,300,2000,48,5,0,0,0,0,0,200;" + end)
+        grid = parsed(job(f"<Noion<{mode}>V=1,2,T=1000,1500,{he_ar};" + table), 3)
+        assert len(grid["points"]) == 8
+        for i, point in enumerate(grid["points"]):
+            he = 20 if i < 4 else 50
+            volume, temperature = 1 + i % 4 // 2, (1000, 1500)[i % 2]
+            single = f"<Noion<{mode}>V={volume},T={temperature},({he}%He),({100-he}%Ar);"
+            scalar = parsed(job(single + table), 3)["points"][0]
+            assert point["status"] == "ok" and point["result"] == scalar["result"]
+            assert set(point["candidates"]) == {"He", "Ar"}
+
+    listed = parsed(job(f"<Noion<List>P=.1,.2,T=1000,1250,1500,{he_ar};"), 0)
+    stepped = parsed(job(f"<Noion<Step>P=.1,.2,T=1000,250,1500,{he_ar};"), 0)
+    assert stepped["points"] == listed["points"] and len(stepped["points"]) == 12
+    expected_order = [(he, p, t) for he in (20, 50) for p in (.1, .2) for t in (1000, 1250, 1500)]
+    for point, (he, p, t) in zip(stepped["points"], expected_order):
+        assert point["composition"]["variables"] == {"N0": he, "N1": 100-he}
+        assert point["parameters"] == {"P": p, "T": t}
+        if t == 1250:
+            dos_h = 1384.84 if he == 20 else 2719.17
+            assert abs(point["result"]["properties"]["enthalpy_J"]/1000 - dos_h) < .05
+
+    # Original ASTRA He/Ar grids. Each independent pair retains input order.
+    bounds = ("--t-min", "300", "--t-max", "4000")
+    for axis, coords, thermal, targets, fractions in (
+        ("P", (.1, .2), "I", (1000, 1500), (20, 50)),
+        ("V", (1, 2), "U", (500, 1000), (20, 50)),
+        ("P", (.1, .2), "S", (11.5, 11.6), (19, 20)),
+        ("V", (1, 1.2), "S", (10.55, 10.65), (19, 20)),
+    ):
+        a, b = fractions
+        mix = f"(N0%He),(N1%Ar),N0={a},{b},N1={100-a},{100-b}"
+        left, right = f"{axis}={coords[0]},{coords[1]}", f"{thermal}={targets[0]},{targets[1]}"
+        result_key = "tp_result" if axis == "P" else "tv_result"
+        target_key = {"I":"target_enthalpy_J", "U":"target_internal_energy_J", "S":"target_entropy_J_per_K"}[thermal]
+        for normal in (True, False):
+            first, second = (left, right) if normal else (right, left)
+            spec = f"<Noion>{first},{second},{mix};"
+            pts = parsed(job(spec, *bounds), 0)["points"]
+            repeat = second.replace(",", f",{second[0]}=")
+            assert parsed(job(f"<Noion>{first},{repeat},{mix};", *bounds), 0)["points"] == pts
+            assert len(pts) == 8
+            for i, point in enumerate(pts):
+                he = fractions[i//4]
+                x, y = (i%4//2, i%2) if normal else (i%2, i%4//2)
+                assert point["parameters"] == {axis:coords[x], thermal:targets[y]}
+                assert point["composition"]["variables"] == {"N0":he, "N1":100-he}
+                if thermal != "S":
+                    assert point["composition"]["energy_kJ_kg"] == targets[y]
+                assert point["result"][target_key] == 1000*targets[y]
+                assert set(point["candidates"]) == {"He","Ar"}
+                single = f"<Noion>{axis}={coords[x]},{thermal}={targets[y]},({he}%He),({100-he}%Ar);"
+                state = parsed(job(single,*bounds),0)["points"][0]["result"][result_key]
+                assert point["result"][result_key] == state
+
+        if thermal == "S":
+            continue
+        full = mix.replace("He)", "He[900])").replace("Ar)", "Ar[800])")
+        for spec in (f"{left},{right}", f"{right},{left}"):
+            source = f"<Noion>{spec},{full};"
+            replaced = parsed(job(source,*bounds),0)
+            info = replaced["input"]["component_energy_override"]
+            assert info == {"axis":thermal, "unit":"kJ/kg", "requested_values":list(targets), "effective_value":None}
+            assert [pt["value"] for pt in replaced["points"]] == list(coords)*2
+            for i, pt in enumerate(replaced["points"]):
+                energy = (820, 850)[i//2]
+                assert pt["parameter"] == axis and pt["composition"]["energy_kJ_kg"] == energy
+                assert pt["result"][target_key] == energy*1000
+            report = job(source,*bounds,"--dos-output")
+            assert report.returncode == 0 and "по энергиям компонентов каждого состава N" in report.stdout.decode("utf8")
+            partial = parsed(job(source.replace("Ar[800]", "Ar"),*bounds),0)
+            assert "component_energy_override" not in partial["input"] and len(partial["points"]) == 8
+            for point in partial["points"]:
+                applied = point["parameters"][thermal]
+                assert point["composition"]["energy_kJ_kg"] == applied
+                assert point["result"][target_key] == 1000*applied
+        # A missing energy keeps the explicit energy axis, including points
+        # where that formula has zero mass. Check the changing gas selection.
+        pure = full.replace("N0=20,50,N1=80,50", "N0=20,100,N1=80,0")
+        for specified in (True, False):
+            portions = pure if specified else pure.replace("Ar[800]", "Ar")
+            source = f"<Noion>{left},{right},{portions};"
+            pts = parsed(job(source,*bounds),0)["points"]
+            assert len(pts) == (4 if specified else 8)
+            for i, point in enumerate(pts):
+                pure_he = i >= len(pts)//2
+                expected = (900 if pure_he else 820) if specified else targets[i%2]
+                assert point["composition"]["energy_kJ_kg"] == expected
+                assert point["result"][target_key] == 1000*expected
+                assert set(point["candidates"]) == ({"He"} if pure_he else {"He","Ar"})
+        for mix_text in ("[He]=1,(100%Ar[1000])", "(0%Ar[500]),(100%Ar[1000])"):
+            source = f"<Noion>{axis}={coords[0]},{right},{mix_text};"
+            doc = parsed(job(source,*bounds),0)
+            assert len(doc["points"]) == 1 and doc["points"][0]["result"][target_key] == 1000000
+
+    # Ionized He/Ar inputs from ASTRA. Keep inverse states inside the default
+    # search range. Reversing the axes and splitting a list must preserve results.
+    for axis, coords, thermal, targets, step in (
+        ("P", (.1, .2), "T", (3000, 5000), 2000),
+        ("V", (1, 2), "T", (3000, 5000), 2000),
+        ("P", (.1, .15), "I", (3000, 3500), 500),
+        ("V", (1, 1.15), "U", (1500, 2000), 500),
+        ("P", (.1, .15), "S", (12.4, 12.6), .2),
+        ("V", (1, 1.15), "S", (11.15, 11.25), .1),
+    ):
+        fractions = (20, 50 if thermal == "T" else 21)
+        mix = f"(N0%He),(N1%Ar),N0=20,{fractions[1]},N1=80,{100-fractions[1]}"
+        left = f"{axis}={coords[0]},{coords[1]}"
+        right = f"{thermal}={targets[0]},{targets[1]}"
+        doc = parsed(job(f"<Ion>{left},{right},{mix};"), 0)
+        pts = doc["points"]
+        assert doc["input"]["ionized"] and len(pts) == 8
+        step_job = f"<Step>{left},{thermal}={targets[0]},{step},{targets[1]},{mix};"
+        assert parsed(job(step_job), 0)["points"] == pts
+        reverse = f"{right},{axis}={coords[0]},{axis}={coords[1]},{mix};"
+        swapped = parsed(job(reverse), 0)
+        assert swapped["input"]["ionized"] and len(swapped["points"]) == 8
+        for i, point in enumerate(pts):
+            he = fractions[i//4]
+            x, y = i%4//2, i%2
+            other = swapped["points"][4*(i//4) + 2*y + x]
+            assert point["parameters"] == other["parameters"] == {axis:coords[x], thermal:targets[y]}
+            assert point["composition"]["variables"] == other["composition"]["variables"] == {"N0":he, "N1":100-he}
+            assert set(point["candidates"]) == {"He","Ar","He+","Ar+","e-"}
+            assert point["result"] == other["result"]
+
+        state = f"{axis}={coords[0]},{thermal}={targets[0]}"
+        portions = f"{state},(0%He),(10%He),(10%He),(80%Ar);"
+        entered = parsed(job(portions), 0)
+        assert entered["points"][0]["result"] == pts[0]["result"]
+        regrouped = parsed(job(f"<Ion>{state},(0%He1Ar),(20%He),(80%Ar);"), 0)
+        assert regrouped["points"][0]["result"] == pts[0]["result"]
+        assert regrouped["input"]["components"][0]["formula"] == "He1Ar"
+        assert [(part["formula"], part["original_percent"]) for part in entered["input"]["components"]] == [
+            ("He", 0), ("He", 10), ("He", 10), ("Ar", 80)]
+        absent = parsed(job(f"<Ion>{state},(0%Xe),(20%He),(80%Ar);"), 0)
+        assert absent["input"]["components"][0]["formula"] == "Xe"
+        assert absent["points"][0]["result"] == pts[0]["result"]
+        assert absent["points"][0]["candidates"] == pts[0]["candidates"]
+        if thermal == "T":
+            zeros = parsed(job(f"<Ion>{state},(0%He1),(N0%He),(80%Ar),N0=20,0;"), 0)
+            assert len(zeros["points"]) == 2 and zeros["points"][0]["result"] == pts[0]["result"]
+            pure = parsed(job(f"<Ion>{state},(100%Ar);"), 0)["points"][0]
+            assert zeros["points"][1]["result"] == pure["result"]
+            assert zeros["points"][1]["candidates"] == pure["candidates"]
+        clean = f"<Ion>{state},[He]=2,(20%He),(80%Ar);"
+        mixed = parsed(job(clean), 0)
+        assert mixed["input"]["mixed_element_moles_applied"] is True
+        assert abs(mixed["input"]["mixed_input_mass_kg"] - 1.008005204) < 1e-12
+        assert abs(mixed["input"]["element_moles"]["He"] - (200/4.002602+2)/1.008005204) < 1e-9
+        for suffix in (" проба 2", "\x1aignored"):
+            check_ordinary_tail(parsed(job(clean+suffix), 0), clean, mixed, suffix.startswith("\x1a"))
+
+        if thermal in ("I", "U"):
+            h, ar, key = ((9000, 1700, "target_enthalpy_J") if thermal == "I"
+                          else (6000, 800, "target_internal_energy_J"))
+            full = mix.replace("He)", f"He[{h}])").replace("Ar)", f"Ar[{ar}])")
+            replaced = parsed(job(f"<Ion>{left},{right},{full};"), 0)
+            info = replaced["input"]["component_energy_override"]
+            assert info["requested_values"] == list(targets) and info["effective_value"] is None
+            assert [pt["value"] for pt in replaced["points"]] == list(coords)*2
+            for i, pt in enumerate(replaced["points"]):
+                he = fractions[i//2]
+                energy = (he*h + (100-he)*ar)/100
+                assert pt["parameter"] == axis and abs(pt["result"][key] - 1000*energy) < 1e-6
+            fixed = parsed(job(f"{left},{thermal}=1000,2000,(20%He[{h}]),(80%Ar[{ar}]);"), 0)
+            expected_energy = .2*h + .8*ar
+            assert fixed["input"]["component_energy_override"]["effective_value"] == expected_energy
+            assert [pt["value"] for pt in fixed["points"]] == list(coords)
+            assert all(pt["result"][key] == 1000*expected_energy for pt in fixed["points"])
+            incomplete = full.replace(f"Ar[{ar}]", "Ar")
+            partial = parsed(job(f"{left},{right},{incomplete};"), 0)
+            assert "component_energy_override" not in partial["input"]
+            assert [pt["result"] for pt in partial["points"]] == [pt["result"] for pt in pts]
+
+    # A missing element in one composition changes the automatic species list.
+    spec = "P=.1,.2,T=1000,1500"
+    pure_series = parsed(job(f"<Noion>{spec},(N0%He),(N1%Ar),N0=100,0,N1=0,100;"), 0)
+    assert len(pure_series["points"]) == 8
+    for i, point in enumerate(pure_series["points"]):
+        symbol = "He" if i < 4 else "Ar"
+        p = (.1, .2)[(i % 4)//2]
+        t = (1000, 1500)[i % 2]
+        fixed = parsed(job(f"<Noion>P={p},T={t},(100%{symbol});"), 0)["points"][0]
+        assert point["parameters"] == {"P": p, "T": t}
+        assert point["candidates"] == fixed["candidates"] == [symbol]
+        assert point["result"] == fixed["result"]
+    missing_mix = parsed(job(f"<Noion>{spec},(N0%He),(N1%Ar),N0=0,50,N1=0,50;"), 3)
+    assert [point["status"] for point in missing_mix["points"]] == ["error"]*4 + ["ok"]*4
+    for i, point in enumerate(missing_mix["points"]):
+        assert point["parameters"] == pure_series["points"][i]["parameters"]
+        assert point["composition"]["variables"] == ({"N0": 0, "N1": 0} if i < 4 else {"N0": 50, "N1": 50})
     too_many="<Noion>P=.1,T="+','.join(str(1000+i) for i in range(13))+",(N0%N2),N0="+','.join(['1']*20)+";"
     assert job(too_many,"--candidates","N2").returncode==2
     limit256="<Noion>P=.1,T="+','.join(str(1000+i) for i in range(16))+",(N0%N2),N0="+','.join(['1']*16)+";"
@@ -1312,13 +2878,112 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert all(p["status"] == "ok" for p in zero["points"])
     same = parsed(job("<Noion>P=.1,T=2000,(N1%N2),(N1%O2),N1=25,50;", "--candidates", "N2,O2"),0)
     assert [p["composition"]["percentage_sum"] for p in same["points"]] == [50,100]
+    split_n=parsed(job("<Noion>P=.1,T=2000,(N1%N2),N1=1,2,N1=3,4;"),0)
+    assert [p["composition"]["variables"]["N1"] for p in split_n["points"]]==[1,2,3,4]
+    assert split_n["points"]==parsed(job("<Noion>P=.1,T=2000,(N1%N2),N1=1,2,3,4;"),0)["points"]
+    # A numeric list after [element] changes one scalar. Only the explicit
+    # state axes vary, both in List and in Step mode.
+    for mode, axes in (("<Noion>", "P=.1,T=1000,1500,2000"),
+                       ("<Ion<Step>", "V=1,T=1000,500,2000")):
+        scalar = parsed(job(f"{mode}{axes},[He]=3,[Ar]=2;"), 0)
+        amounts = parsed(job(f"{mode}[He]=0,1,2,3,{axes},[Ar]=4,2;"), 0)
+        assert len(amounts["points"]) == 3 and amounts["points"] == scalar["points"]
+        assert amounts["input"]["element_moles"] == scalar["input"]["element_moles"]
+        assert sum("последнее число" in w for w in amounts["warnings"]) == 2
+    # Noion already removes Ar+. DEL must still resolve and report it,
+    # without changing the mixtures, coordinates or neutral products.
+    ar_grid = "<Noion>P=.1,.2,T=1000,1500,(N0%He),(80%Ar),N0=20,50"
+    ar_exclusion = [{"input":"+1*Ar", "resolved":"Ar+"}]
+    for spec, count in (("<Noion>P=.1,T=1000,[He]=1,[Ar]=1", 1), (ar_grid, 8),
+                        ("<Noion<Step>V=1,T=1000,1,1256,(N0%He),(80%Ar),N0=20,50", 514)):
+        control = parsed(job(spec+";"), 0)
+        excluded = parsed(job(spec+",DEL=+1*Ar;"), 0)
+        assert excluded["excluded_species"] == ar_exclusion
+        assert len(excluded["points"]) == count and excluded["points"] == control["points"]
+        assert all({s["name"] for s in p["result"]["species"]} == {"Ar","He"} for p in excluded["points"])
+        for alias in ("e-", "эл.газ"):
+            no_e = parsed(job(spec+",DEL="+alias+";"), 0)
+            assert no_e["excluded_species"] == [{"input":alias, "resolved":"e-"}]
+            assert no_e["points"] == control["points"]
+    for duplicate in ("e-,ЭЛ.ГАЗ", "эл.газ,e-"):
+        bad = job(ar_grid+",DEL="+duplicate+";")
+        assert bad.returncode == 2 and not bad.stdout and b"duplicate DEL" in bad.stderr
+    ion_spec = "<Ion>P=.1,T=9000,[He]=1,[Ar]=1"
+    assert "Ar+" in parsed(job(ion_spec+";"),0)["points"][0]["candidates"]
+    ion_del = parsed(job(ion_spec+",DEL=+1*Ar;"),0)
+    assert ion_del["excluded_species"] == ar_exclusion
+    assert set(ion_del["points"][0]["candidates"]) == {"Ar","He","He+","e-"}
+    no_exclusion = parsed(job(ar_grid+";"),0)
+    for feed in ("[Ar]=1,(100%Ar)", "(40%Ar),(60%Ar)"):
+        source = "<Noion>P=.1,.2,T=1000,1200,"+feed
+        reference = parsed(job(source+";"), 0)
+        skipped = parsed(job(source+",DEL=+2*Ar;"), 0)
+        assert skipped["points"] == reference["points"] and skipped["excluded_species"] == []
+        assert skipped["warnings"] == reference["warnings"]
+    for unknown in ("+1*Ar99", "+2*Ar", "-3*O"):
+        skipped = parsed(job(ar_grid+",DEL="+unknown+";"),0)
+        assert skipped["excluded_species"] == [] and skipped["warnings"] == no_exclusion["warnings"]
+        assert skipped["points"] == no_exclusion["points"]
+    mixed = parsed(job(ar_grid+",DEL=+2*Ar,+1*Ar,-1*Ar99,e-;"),0)
+    assert mixed["excluded_species"] == ar_exclusion + [{"input":"e-", "resolved":"e-"}]
+    assert mixed["points"] == no_exclusion["points"]
+    for bad in (ar_grid+",DEL=Ar99;", ar_grid+",DEL=+0*Ar;", ion_spec+",DEL=+2*Ar;",
+                ion_spec+",FIX=+2*Ar-.1;"):
+        bad_result=job(bad)
+        assert bad_result.returncode == 2 and not bad_result.stdout and bad_result.stderr
+
+    # Constraints apply to every N mixture and each combination of axes.
+    # With Ar excluded its positive ion is still an allowed product.
+    series = "(N0%He),(N1%Ar),N0=20,50,N1=80,50"
+    for axis, values in (("P", ".1,.2"), ("V", "1,2")):
+        spec = f"{axis}={values},T=1000,1500"
+        ion = parsed(job(f"<Ion>{spec},{series},DEL=Ar;"), 0)
+        assert len(ion["points"]) == 8
+        for i, point in enumerate(ion["points"]):
+            assert point["composition"]["variables"]["N0"] == (20, 50)[i//4]
+            assert point["status"] == "ok" and "Ar" not in point["candidates"]
+            n = {s["name"]:s["amount_mol"] for s in point["result"]["species"]}
+            assert "Ar" not in n and abs(n["Ar+"]-point["composition"]["element_moles"]["Ar"]) < 1e-8
+        # With no ions, removing Ar leaves no way to satisfy mass balance.
+        neutral = parsed(job(f"<Noion>{spec if axis=='V' else 'P=.1,.2,I=1000,1500'},{series},DEL=Ar;"), 3)
+        assert neutral["status"] == "failed" and len(neutral["points"]) == 8
+        assert all(pt["status"] == "error" and "result" not in pt for pt in neutral["points"])
+    fixed_grid = parsed(job(f"<Ion>V=1,2,U=1000,1500,{series},FIX=He-.1;"), 3)
+    assert len(fixed_grid["points"]) == 8 and fixed_grid["fixed_species"][0]["resolved"] == "He"
+    assert all(pt["status"] == "error" and "result" not in pt for pt in fixed_grid["points"])
+    # Moles and mass percentages are different ways to specify an N series.
+    # Compare every row with an ordinary single feed, including normalization.
+    mole_grid = "<Noion>V=1,T=1000,2000,[He]=N0,[Ar]=N1,N0=1,2,N1=1,1;"
+    mole_doc = parsed(job(mole_grid), 0)
+    assert len(mole_doc["points"]) == 4
+    for i, point in enumerate(mole_doc["points"]):
+        x = i // 2 + 1
+        reference = parsed(job(f"<Noion>V=1,T={1000*(1+i%2)},[He]={x},[Ar]=1;"), 0)
+        assert point["composition"]["variables"] == {"N0": x, "N1": 1}
+        assert point["composition"]["variable_unit"] == "mol"
+        assert point["composition"]["percentage_sum"] is None
+        assert point["result"] == reference["points"][0]["result"]
+    printed = job(mole_grid, "--dos-output").stdout.decode("utf8")
+    assert "моль" in printed and "доли нормированы" not in printed
+    for short in ("(N1%N2),(N2%O2)", "[N]=N1,[O]=N2"):
+        doc = parsed(job(f"<Noion>P=.1,T=2000,{short},N1=1,2,N2=3;"), 0)
+        assert len(doc["points"]) == 1
+        assert doc["points"][0]["composition"]["variables"] == {"N1": 1, "N2": 3}
+        assert any("N1" in w and "N2" in w and "пропущены" in w for w in doc["warnings"])
     invalid_compositions = [
+        "<Noion>P=.1,T=2000,[He]=N0,[Ar]=N1,N0=1;",
+        "<Noion>P=.1,T=2000,[He]=N0,(100%Ar),N0=1,2;",
+        "<Noion>P=.1,T=2000,[He]=N0,(N1%Ar),N0=1,2,N1=50,40;",
+        "<Noion>P=.1,T=2000,[He]=N10,N1=1;",
+        "<Noion>P=.1,T=1000,[He]=1,-2,3,[Ar]=1;",
+        "<Noion>P=.1,T=1000,[He]=2,0,[Ar]=1;",
+        "<Noion>P=.1,T=1000,[He]=1,2,[Ar]=1,[He]=3;",
+        "<Noion>P=.1,T=1000,[He]=2,1e999,[Ar]=1;",
+        "<Noion>P=.1,T=1000,[He]=2,,3,[Ar]=1;",
         "<Noion>P=.1,T=2000,(N1%N2);",
-        "<Noion>P=.1,T=2000,(N1%N2),N1=1,2,N1=3,4;",
+        "<Noion>P=.1,T=2000,(N1%N2),N1=1,2,N1=3,-4;",
         "<Noion>P=.1,T=2000,(N1%N2),N1=1,2,N2=3,4;",
-        "<Noion>P=.1,T=2000,(N1%N2),(N2%O2),N1=1,2,N2=3;",
         "<Noion>P=.1,T=2000,(N10%N2),N1=1;",
-        "<Noion>P=.1,.2,T=1900,2000,(N1%N2),N1=1,2;",
         "<Noion>P=.1,T=2000,(N1%N2),N1=" + ",".join(["1"]*21) + ";",
     ]
     for text in invalid_compositions:
@@ -1388,8 +3053,15 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         text=report.stdout.decode("utf-8")
         assert f"{axis}, кДж/кг = 1000" in text and f"{axis}, кДж/кг = 1000000000" in text
     for prefix in ("P=.1,I=1000,1500", "V=1,U=1000,1500"):
-        invalid=job("<Noion>"+prefix+",(N1%N2[1000]),(N2%O2[2000]),N1=75,N2=25;",*candidates)
-        assert invalid.returncode==2 and b"energy series is ambiguous" in invalid.stderr
+        override_input=prefix+",(N1%N2[1000]),(N2%O2[2000]),N1=75,N2=25;"
+        overridden=parsed(job("<Noion>"+override_input,*candidates,*bounds),0)
+        assert len(overridden["points"])==1 and overridden["points"][0]["composition"]["energy_kJ_kg"]==1250
+        assert overridden["input"]["component_energy_override"]["requested_values"]==[1000,1500]
+        automatic=parsed(job("<Ion>"+override_input),0)
+        assert len(automatic["points"])==1 and automatic["points"][0]["composition"]["energy_kJ_kg"]==1250
+        assert automatic["input"]["component_energy_override"]==overridden["input"]["component_energy_override"]
+        missing_electron=parsed(job("<Ion>"+override_input,*candidates),3)
+        assert "requires candidate e-" in missing_electron["points"][0]["error"]
     h_series=parsed(job("<Noion>P=.1,.2,I=0,(N1%N2[1000]),(N2%O2[2000]),N1=75,N2=25;",*candidates,"--t-min","300","--t-max","4000"),0)
     assert [p["composition"]["energy_kJ_kg"] for p in h_series["points"]]==[1250,1250]
     u_series=parsed(job("<Noion>V=1,2,U=0,(N1%N2[1000]),(N2%O2[2000]),N1=75,N2=25;",*candidates,"--t-min","300","--t-max","4000"),0)
@@ -1416,10 +3088,103 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     charged_b=parsed(job(charged_literal,*ion_candidates),0)
     assert len(charged_n["points"])==4 and [p["result"] for p in charged_n["points"]]==[p["result"] for p in charged_b["points"]]
     assert all(abs(p["result"]["charge_residual_mol"])<1e-9 and p["composition"]["variables"]=={"N1":100} for p in charged_n["points"])
-    max_series=parsed(job("<Noion<Step>P=.1,T=300,1,555,(N1%N2),N1=100;","--candidates","N2"),0)
-    assert len(max_series["points"])==256 and max_series["points"][-1]["value"]==555
-    too_many=job("<Noion<Step>P=.1,T=300,1,556,(N1%N2),N1=100;","--candidates","N2")
+    max_series=parsed(job("<Noion<Step>P=.1,T=300,1,2299,(N1%N2),N1=100;","--candidates","N2"),0)
+    assert len(max_series["points"])==2000
+    assert all(p["status"]=="ok" and p["value"]==300+i for i,p in enumerate(max_series["points"]))
+    too_many=job("<Noion<Step>P=.1,T=300,1,2300,(N1%N2),N1=100;","--candidates","N2")
     assert too_many.returncode==2 and not too_many.stdout
+
+    # A fully fixed composition has no reactive atoms. Only the charge
+    # balance can require an additional species.
+    ar_moles=1000/39.948
+    all_ar=f"(100%Ar),FIX=+1*Ar-{ar_moles:.17g}"
+    for mode,suffix in (("P=.1", "I"), ("V=1", "U")):
+        for explicit in (False,True):
+            mixture=all_ar+(f",e--{ar_moles:.17g}" if explicit else "")
+            state=parsed(job(f"<Ion>{mode},T=2700,{mixture};"),0)["points"][0]
+            assert state["candidates"]==([] if explicit else ["e-"])
+            result=state["result"]
+            assert {a["name"]:a["amount_mol"] for a in result["species"]}=={"Ar+":ar_moles,"e-":ar_moles}
+            assert result["charge_residual_mol"]==0 and result["iterations"]==0
+            properties=result["properties"]
+            pv=properties["ideal_gas_volume_m3"]*result["pressure_Pa"]
+            energy=properties["enthalpy_J"]-(pv if suffix=="U" else 0)
+            for key,quantity in ((suffix,energy),("S",properties["entropy_J_per_K"])):
+                back=parsed(job(f"<Ion>{mode},{key}={quantity/1000:.17g},{mixture};",
+                                "--t-min","2600","--t-max","2800"),0)["points"][0]["result"]
+                recovered_state=back["tp_result" if mode=="P=.1" else "tv_result"]
+                assert abs(recovered_state["temperature_K"]-2700)<.001
+                assert recovered_state["species"]==result["species"]
+    unbalanced=parsed(job(f"<Ion>P=.1,T=2700,{all_ar},e--25;"),3)
+    assert "charge" in unbalanced["points"][0]["error"]
+    no_electrons=parsed(job(f"<Ion>P=.1,T=2700,{all_ar},DEL=e-;"),3)
+    assert "requires candidate e-" in no_electrons["points"][0]["error"]
+
+    # Argon supplies all the gas. Graphite is the only free phase after DEL.
+    remainder="(3.9948%Ar),(96.0052%C),FIX=Ar-1,DEL=C,C2,C3,C4,C5"
+    for mode,energy_key,nested in (("P=.1","I","tp_result"),("V=1","U","tv_result")):
+        direct=parsed(job(f"<Noion>{mode},T=1100,{remainder};"),0)["points"][0]
+        assert direct["candidates"]==["C(gr)"]
+        state=direct["result"]
+        quantities={x["name"]:x["amount_mol"] for x in state["species"]}
+        assert quantities.keys()=={"Ar","C(gr)"} and quantities["Ar"]==1
+        assert abs(quantities["C(gr)"]*12.0107-960.052)<1e-9
+        props=state["properties"]
+        pv=state["pressure_Pa"]*props["ideal_gas_volume_m3"]
+        assert abs(pv-8.31446261815324*1100)<1e-7
+        if mode=="V=1":
+            assert state["volume_model"]=="gas_only_condensed_volume_ignored"
+        energy=props["enthalpy_J"]-(pv if energy_key=="U" else 0)
+        for key,target in ((energy_key,energy),("S",props["entropy_J_per_K"])):
+            recovered=parsed(job(f"<Noion>{mode},{key}={target/1000:.17g},{remainder};",
+                                 "--t-min","1050","--t-max","1150"),0)["points"][0]["result"][nested]
+            assert abs(recovered["temperature_K"]-1100)<.001
+            assert recovered["species"]==state["species"]
+    missing=parsed(job(f"<Noion>P=.1,T=1100,{remainder},K*C;"),3)
+    assert "No compatible species" in missing["points"][0]["error"]
+    charged_remainder=remainder.replace("FIX=Ar","FIX=+1*Ar")+",+1*C,-1*C,+1*C2,-1*C2"
+    ionized=parsed(job(f"<Ion>V=1,T=1100,{charged_remainder};"),0)["points"][0]
+    assert set(ionized["candidates"])=={"C(gr)","e-"}
+    ions={x["name"]:x["amount_mol"] for x in ionized["result"]["species"]}
+    assert ions=={"Ar+":1,"e-":1,"C(gr)":quantities["C(gr)"]}
+    missing_e=parsed(job(f"<Ion>V=1,T=1100,{charged_remainder},e-;"),3)
+    assert "requires candidate e-" in missing_e["points"][0]["error"]
+
+    pure_ne="(100%Ne),FIX=Ne-49.55475056616302"
+    for mode,mixture,names,reason in (
+            ("Noion",pure_ne,"Ar+,He","Charged candidate"),
+            ("Noion",pure_ne,"Ne,Ne","Duplicate candidate"),
+            ("Ion",all_ar,"e-,e-","Duplicate candidate")):
+        invalid=parsed(job(f"<{mode}>P=.1,T=2700,{mixture};","--candidates",names),3)
+        assert reason in invalid["points"][0]["error"]
+    ne_state=parsed(job(f"<Noion>V=1,T=650,{pure_ne};"),0)["points"][0]
+    assert ne_state["candidates"]==[] and len(ne_state["result"]["species"])==1
+    internal=(ne_state["result"]["properties"]["enthalpy_J"]-ne_state["result"]["pressure_Pa"])/1000
+    low=parsed(job(f"<Noion>V=1,U={internal:.17g},{pure_ne};"),3)
+    roots=[s["result"]["state"] for s in low["segment_analysis"]["points"][0]["segments"] if s["status"]=="root"]
+    assert len(roots)==1 and abs(roots[0]["temperature_K"]-650)<.001
+    states=[]
+    for sequence in ["H-1.4,H2-.2,H2O-.1","H2O-.1,H2-.2,H-1.4"]:
+        fixed_h=parsed(job(f"<Noion>P=.1,T=1000,(1.801528%H2O),(98.198472%He),FIX={sequence};"),0)["points"][0]
+        assert not any('H' in name and name!='He' for name in fixed_h["candidates"])
+        states.append({row["name"]:row["amount_mol"] for row in fixed_h["result"]["species"]})
+    assert states[0]==states[1]
+    for mixture,gas,n in (("(3.9948%Ar),(96.0052%He),FIX=Ar-1","Ar",1),
+                          ("(14.12579%Ne),(85.87421%He),FIX=Ne-7","Ne",7)):
+        point=parsed(job(f"<Noion>P=.1,T=1000,{mixture};"),0)["points"][0]
+        assert point["candidates"]==["He"]
+        assert [x["amount_mol"] for x in point["result"]["species"] if x["name"]==gas]==[n]
+    excessive=parsed(job("<Noion>P=.1,T=1000,(3.9948%Ar),(96.0052%He),FIX=Ar-1.000000000000001;"),3)
+    assert "FIX exceeds" in excessive["points"][0]["error"]
+    for axis in ("P=.1","V=1"):
+        mixture="(20.1797%Ne),(79.8203%Mg),FIX=Ne-10"
+        result=parsed(job(f"<Noion>{axis},T=1000,{mixture};"),0)["points"][0]["result"]
+        entropy=result["properties"]["entropy_J_per_K"]/1000
+        report=parsed(job(f"<Noion>{axis},S={entropy:.17g},{mixture};","--t-min","950","--t-max","1050"),0)
+        solved=report["points"][0]["result"]["tp_result" if axis=="P=.1" else "tv_result"]
+        assert abs(solved["temperature_K"]-1000)<.001
+        assert any(row["phase"]=="condensed" and row["amount_mol"]>0 for row in solved["species"])
+        assert any(row["name"]=="Ne" and row["amount_mol"]==10 for row in solved["species"])
 
     # Charged FIX resolves exactly, including carriers outside manual candidates.
     charged = parsed(job("<Ion>P=.1,.2,T=4000,[O]=2,FIX=+1*O-.001,e--.001;", "--candidates", "O2,O,O2+,O-"), 0)
@@ -1539,16 +3304,42 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     obj = parsed(result, 0)
     assert [point["value"] for point in obj["points"]] == [1000, 1100, 1250]
 
-    # Full ASTRA reports contain a framed input block followed by old results.
-    # Only the explicit import flag may discard that tail.
+    # Read the source from a recognizable ASTRA heading even if the filename
+    # has no extension. Printed results are never used as calculation inputs.
     header = "┌──────────────── Исходные данные ────────────────┐\r\n"
-    input_block = "<Noion> P=.1,T=3000,[H]=2,[O]=1;"
-    report_text = header + input_block + "\r\n─────\r\nСтарые результаты: T=1\r\n"
-    assert job(report_text).returncode == 2
+    input_block = "<Noion> VAR=Вода,P=.1,T=3000,[H]=2,[O]=1;"
+    report_text = (header + input_block + "\r\n└" + "─"*47 + "┘\r\n"
+                   "    Характеристики равновесия\r\n    1. P=8  T=1\r\n    2. P=9  T=2\r\n")
     imported = parsed(job(report_text, "--dos-report-input"), 0)
+    assert parsed(job(report_text), 0) == imported
     assert imported["input"]["source_text"].strip() == input_block
     assert any("previous calculated results were not imported" in w for w in imported["warnings"])
-    assert imported["points"][0]["result"]["temperature_K"] == 3000
+    expected_points = parsed(job(input_block), 0)["points"]
+    assert imported["points"] == expected_points and imported["points"][0]["result"]["temperature_K"] == 3000
+    extensionless = path.with_name("Отчёт с пробелами")
+    extensionless.write_bytes((" \r\n" + report_text.replace("1. P=8  T=1", "P=\x00.8  T=1")).encode("cp866"))
+    assert parsed(invoke(extensionless), 0)["points"] == expected_points
+    misleading = path.with_name("source.RES")
+    named_job = input_block.replace("Вода", "Исходные данные")
+    misleading.write_bytes(bom + named_job.encode("utf8"))
+    raw = parsed(invoke(misleading), 0)
+    assert raw["input"]["source_text"] == named_job and raw["points"] == expected_points
+    assert not any("extracted" in w for w in raw["warnings"])
+    for bad_text in (
+        "Заметка: Исходные данные\n" + input_block,
+        "┌x Исходные данные y┐\n" + input_block,
+        header + input_block + "\n" + header + input_block,
+        header + "\n" + input_block + "\0",
+    ):
+        bad = job(bad_text)
+        assert bad.returncode == 2 and not bad.stdout
+    for encoding in ("utf8", "cp866"):
+        path.write_bytes(report_text.encode(encoding))
+        for mode in (*auto_modes, ("--dos-encoding", encoding)):
+            decoded_report = parsed(invoke(path, *mode), 0)
+            assert decoded_report["input"]["encoding"] == encoding
+            assert decoded_report["input"]["source_text"].strip() == input_block
+            assert decoded_report["points"] == expected_points
     # Import preserves ASTRA's ionized default.
     no_noion = parsed(job(header + "P=.1,T=4000,[H]=2,[O]=1;\r\nresults", "--dos-report-input"), 0)
     assert no_noion["input"]["ionized"] is True
@@ -1558,11 +3349,6 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
                        header + input_block + "\r\n" + input_block]:
         bad = job(bad_report, "--dos-report-input")
         assert bad.returncode == 2 and not bad.stdout, (bad_report, bad.stderr)
-    if os.name == "nt":
-        path.write_bytes(report_text.encode("cp866"))
-        decoded_report = parsed(invoke(path, "--dos-encoding", "cp866", "--dos-report-input"), 0)
-        assert decoded_report["input"]["encoding"] == "cp866"
-        assert decoded_report["input"]["source_text"].strip() == input_block
 
     # Pr0 is recognized for legacy files but does not silently select PrFull
     # or alter the computed points; the incomplete compatibility is disclosed.
@@ -1603,7 +3389,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
 
     invalid = [
         "<Noion>P=.1,T=3000,[H]=2,[O]=1",
-        "<Noion>P=.1,T=3000,[H]=2,[O]=1;extra",
+        "<Ion>V=1,T=1000,[He]=1,DEL=Ar;extra",
         "<Noion>P=.1,T=3000,(1e-300%H2),(1e300%O2);",
         "<Noion>P=.1,T=300,(100%C1e300C1);",
         "<Noion>P=.1,T=300,(100%C1C1e300);",
@@ -1716,30 +3502,32 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     hp=parsed(job(f"<Noion<NoSol>P=.1,I={h:.15g},(100%N2);"),0)
     assert abs(hp["points"][0]["result"]["tp_result"]["temperature_K"]-2000)<.01
 
-    # Metadata may contain CP866; DOS syntax remains ASCII. Decoding must be
-    # selected explicitly, never guessed from bytes.
+    # Explicit UTF-8 still rejects CP866, even when automatic import accepts it.
     text = "<Noion>VAR=Привет,P=.1,T=3000,[H]=2,[O]=1;"
     path.write_bytes(text.encode("cp866"))
-    invalid_utf8 = invoke(path)
-    assert invalid_utf8.returncode == 2 and not invalid_utf8.stdout
+    invalid_utf8 = invoke(path, "--dos-encoding", "utf8")
+    assert invalid_utf8.returncode == 2 and not invalid_utf8.stdout and b"UTF-8" in invalid_utf8.stderr
+    decoded = parsed(invoke(path, "--dos-encoding", "cp866"), 0)
+    assert decoded["input"]["encoding"] == "cp866" and "Привет" in decoded["input"]["source_text"]
     if os.name == "nt":
-        decoded = parsed(invoke(path, "--dos-encoding", "cp866"), 0)
-        assert decoded["input"]["encoding"] == "cp866" and "Привет" in decoded["input"]["source_text"]
         # DATE is present in the original EXAMPLE5 even though its manual says DATA.
         example5_date = "<INTE<PRTE<PRFULL<PRP> DATE = 20 декабря 1990, VAR = Light, v=0.0583,U=0,[Zr]=1,[O]=2;"
         path.write_bytes(example5_date.encode("cp866"))
         source = invoke(path, "--dos-encoding", "cp866", "--candidates", "ZrO2")
         assert source.returncode in (0, 3) and source.stdout, source.stderr
         assert json.loads(source.stdout.decode("utf-8"))["input"]["source_text"] == example5_date
-        duplicate = job("<Noion>DATE=x,DATA=y,P=.1,T=3000,[H]=2;")
-        assert duplicate.returncode == 2 and b"duplicate metadata" in duplicate.stderr
+        repeat_labels = "<Noion>DATE=x,DATA=y,P=.1,T=300,[He]=1,VAR=;"
+        repeated = parsed(job(repeat_labels), 0)
+        assert repeated["input"]["source_text"] == repeat_labels
+        assert repeated["points"] == parsed(job("<Noion>P=.1,T=300,[He]=1;"), 0)["points"]
         date_tp = parsed(job("<Noion>DATE=20 декабря 1990,P=.1,T=3000,(100%N2);", "--candidates", "N2"),0)
         data_tp = parsed(job("<Noion>DATA=20 декабря 1990,P=.1,T=3000,(100%N2);", "--candidates", "N2"),0)
         assert date_tp["points"] == data_tp["points"]
-        cp866_error = "<Noion> VAR=Я,P=bad,T=300,[H]=2;"
-        path.write_bytes(cp866_error.encode("cp866"))
-        result = invoke(path, "--dos-encoding", "cp866")
-        expected = f"line 1, column {cp866_error.index('bad') + 1}: expected decimal number".encode("ascii")
+    cp866_error = "<Noion> VAR=Я,P=bad,T=300,[H]=2;"
+    path.write_bytes(cp866_error.encode("cp866"))
+    expected = f"line 1, column {cp866_error.index('bad') + 1}: expected decimal number".encode("ascii")
+    for mode in (*auto_modes, ("--dos-encoding", "cp866")):
+        result = invoke(path, *mode)
         assert result.returncode == 2 and not result.stdout and expected in result.stderr, result.stderr
 
 print("DOS CLI contract: PASS")

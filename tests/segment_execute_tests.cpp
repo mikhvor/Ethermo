@@ -16,6 +16,187 @@ void require(bool v,const char* message){if(!v)throw std::runtime_error(message)
 Interval interval(double lo,double hi,double shift=0){Interval r{lo,hi,{}};r.coefficients[2]=2.5;r.coefficients[7]=shift;return r;}
 std::vector<Species> data(){return {{"H",{0,1,0,0},false,{interval(500,1000),interval(1000,1500,-1250)},false,0,"fixture"}};}
 SegmentPointInput hp(){SegmentPointInput p;p.pressure_Pa=standard_pressure;p.element_moles[1]=1;p.target_energy_J=2.5*gas_constant*800;return p;}
+std::vector<Species> pure_phase_catalog(){
+ // Equal heat capacities, with the condensed phase lower by 1200 R in
+ // enthalpy and R in entropy. At standard pressure the switch is at 1200 K.
+ auto solid=interval(500,1500,-1200);
+ solid.coefficients[8]=-1;
+ return {
+     {"Ar",formula_atoms("Ar"),false,{interval(500,1500)},false,0,"fixture"},
+     {"Ar(c)",formula_atoms("Ar"),true,{solid},false,0,"fixture"}};
+}
+void fixed_volume_phases(){
+ auto catalog=pure_phase_catalog();
+ auto& solid=catalog.back();
+ solid.intervals.front().maximum_K=1000;
+ auto liquid=solid;
+ liquid.name="Ar(L)";
+ liquid.intervals.front().minimum_K=1000;
+ liquid.intervals.front().maximum_K=1500;
+ catalog.push_back(liquid);
+ for(auto mode:{SegmentMode::uv,SegmentMode::vs})for(bool fully_fixed:{false,true}) {
+  SegmentPointInput p;
+  p.mode=mode;p.volume_m3=gas_constant*1000/standard_pressure;
+  p.element_moles=formula_atoms("Ar");
+  p.allow_fixed_condensate_volume=true;
+  p.allow_condensed_entropy=true;
+  p.fixed_species={{"Ar(c)",.25}};
+  p.fixed_condensates={{"Ar(c)",{"Ar(c)","Ar(L)"}}};
+  if(fully_fixed)p.fixed_species.emplace_back("Ar",.75);
+  for(double t:{500.,750.,1250.,1500.}) {
+   const double ratio=.75*t/1000;
+   p.target_energy_J=gas_constant*(1.75*t-300);
+   p.target_entropy_J_per_K=gas_constant*(2.5*std::log(t)-.25-.75*std::log(ratio));
+   const auto result=execute_segment_search({p},500,1500,catalog);
+   const auto& point=result.points.at(0);
+   const auto& interior=point.segments.at(t<1000?0:1);
+   const auto& boundary=point.boundaries.at(t<1000?0:2);
+   const bool edge=t==500 || t==1500;
+   require((edge?boundary.status:interior.status)==SegmentAttemptStatus::root,"missing volume FIX root");
+   require(!point.boundaries.at(1).state,"ambiguous volume FIX phase accepted");
+   const auto& state=edge ? boundary.state.value() :
+       mode==SegmentMode::vs ? interior.vs.value().tv_result : interior.uv.value().tv_result;
+   require(state.gas_only_condensed_volume_ignored && std::abs(state.temperature_K-t)<.001 &&
+           std::abs(state.pressure_Pa/standard_pressure-ratio)<1e-6,
+           "wrong volume FIX temperature, pressure or model");
+   const std::string expected=t<1000?"Ar(c)":"Ar(L)";
+   require(state.amounts.size()==2 && std::any_of(state.amounts.begin(),state.amounts.end(),
+       [&](const auto& a){return a.name==expected && a.condensed && a.moles==.25;}),
+       "wrong volume FIX phase assignment");
+  }
+  p.fixed_species={{"Ar(c)",1}};
+  const auto invalid=execute_segment_search({p},500,1500,catalog);
+  require(!invalid.roots && !invalid.plan.points.at(0).error.empty(),"segment accepted a fully condensed FIX without gas");
+ }
+}
+void pure_phase_hp(){
+ const auto catalog=pure_phase_catalog();
+ auto p=hp();p.element_moles=formula_atoms("Ar");
+ for(double t:{800.,1300.}){
+  p.target_energy_J=gas_constant*(2.5*t-(t<1200?1200.:0.));
+  const auto result=execute_segment_search({p},500,1500,catalog);
+  const auto& attempt=result.points.at(0).segments.at(0);
+  require(result.roots==1 && attempt.hp.has_value(),"HP lost root after a pure condensed probe");
+  const auto& state=attempt.hp->tp_result;
+  require(std::abs(state.temperature_K-t)<.001,"incorrect temperature across phase change");
+  require((state.properties.ideal_gas_volume_m3==0)==(t<1200),"wrong volume for pure phase");
+ }
+ p.target_energy_J=gas_constant*(2.5*1200-600);
+ require(!execute_segment_search({p},500,1500,catalog).roots,"HP accepted a jump as a single-phase root");
+}
+void pure_phase_ps(){
+ const auto catalog=pure_phase_catalog();
+ SegmentPointInput p;p.mode=SegmentMode::ps;p.pressure_Pa=standard_pressure;p.element_moles=formula_atoms("Ar");
+ // At standard pressure S/R is 2.5 ln(T) for the gas and one less for the solid.
+ p.target_entropy_J_per_K=gas_constant*(2.5*std::log(500.)-1);
+ const auto denied=execute_segment_search({p},500,1500,catalog);
+ const auto& edge=denied.points.at(0).boundaries.at(0);
+ require(!denied.roots && edge.status==SegmentAttemptStatus::failed && edge.reason.find("gas-only")!=std::string::npos,
+         "PS accepted a pure solid without permission");
+ p.allow_condensed_entropy=true;
+ for(double t:{500.,800.,1300.}){
+  const bool solid=t<1200;
+  p.target_entropy_J_per_K=gas_constant*(2.5*std::log(t)-(solid?1.:0.));
+  const auto result=execute_segment_search({p},500,1500,catalog);
+  const auto& point=result.points.at(0);
+  const auto& boundary=point.boundaries.at(0);
+  const auto& interior=point.segments.at(0);
+  if(t==500)
+   require(boundary.status==SegmentAttemptStatus::root && boundary.state && boundary.state->temperature_K==t,
+           "PS missed the exact pure solid boundary");
+  else
+   require(result.roots==1 && interior.status==SegmentAttemptStatus::root && interior.ps,
+           "PS missed a root across a pure phase transition");
+  const auto& state=t==500 ? *boundary.state : interior.ps->tp_result;
+  require(std::abs(state.temperature_K-t)<.001,"incorrect pure phase PS temperature");
+  require(std::abs(state.properties.entropy_J_per_K-p.target_entropy_J_per_K)<=1.0001e-8*p.target_entropy_J_per_K,
+          "pure phase PS entropy mismatch");
+  double gas=0,condensed=0;
+  for(const auto& a:state.amounts)(a.condensed?condensed:gas)+=a.moles;
+  require(std::abs(gas-(solid?0.:1.))<1e-9 && std::abs(condensed-(solid?1.:0.))<1e-9,
+          "incorrect pure phase PS amounts");
+  require(solid ? state.properties.ideal_gas_volume_m3==0 : state.properties.ideal_gas_volume_m3>0,
+          "incorrect pure phase PS volume");
+ }
+ p.target_entropy_J_per_K=gas_constant*(2.5*std::log(1200.)-.5);
+ require(!execute_segment_search({p},500,1500,catalog).roots,"PS accepted the entropy jump as a single-phase root");
+}
+void ionized_pure_phase(){
+ auto catalog=pure_phase_catalog();
+ // The ionization energy keeps the plasma dilute near the phase change.
+ catalog.push_back({"Ar+",formula_atoms("Ar"),false,{interval(500,1500,50000)},false,0,"fixture",1});
+ catalog.push_back({"e-",{},false,{interval(500,1500)},false,0,"fixture",-1});
+ SegmentPointInput p;p.element_moles=formula_atoms("Ar");p.pressure_Pa=standard_pressure;p.ionized=true;
+ const auto gas=solve(Request{1300,p.pressure_Pa,p.element_moles,{"Ar","Ar(c)","Ar+","e-"},true},catalog);
+ for(const auto mode:{SegmentMode::hp,SegmentMode::ps}){
+  p.mode=mode;p.allow_condensed_entropy=mode==SegmentMode::ps;
+  for(double t:{500.,800.,1300.}){
+   const bool solid=t<1200;
+   p.target_energy_J=solid?gas_constant*(2.5*t-1200):gas.properties.enthalpy_J;
+   p.target_entropy_J_per_K=solid?gas_constant*(2.5*std::log(t)-1):gas.properties.entropy_J_per_K;
+   const auto result=execute_segment_search({p},500,1500,catalog);
+   const auto& point=result.points.at(0);
+   const auto& edge=point.boundaries.at(0);
+   const auto& interior=point.segments.at(0);
+   require(t==500 ? edge.status==SegmentAttemptStatus::root && edge.state && edge.state->temperature_K==t :
+           result.roots==1 && interior.status==SegmentAttemptStatus::root,
+           "missing ionized pressure root across pure phase transition");
+   const auto& state=t==500 ? edge.state.value() :
+       mode==SegmentMode::hp ? interior.hp.value().tp_result : interior.ps.value().tp_result;
+   require(state.ionized && std::abs(state.temperature_K-t)<.001,"ionized pure phase mode or temperature");
+   double ar=-1,condensed=-1,ion=-1,electron=-1;
+   for(const auto& a:state.amounts){
+    if(a.name=="Ar")ar=a.moles;
+    if(a.name=="Ar(c)" && a.condensed)condensed=a.moles;
+    if(a.name=="Ar+" && a.charge==1)ion=a.moles;
+    if(a.name=="e-" && a.charge==-1)electron=a.moles;
+   }
+   require(std::abs(ar+ion+condensed-1)<1e-9 && std::abs(ion-electron)<=1e-9*ion &&
+           std::abs(state.charge_residual_mol)<=1e-9*ion,"ionized pure phase balance");
+   require(solid ? ar==0 && ion==0 && condensed>0 && state.properties.ideal_gas_volume_m3==0 :
+           ar>0 && ion>0 && condensed==0 && state.properties.ideal_gas_volume_m3>0,"incorrect ionized pure phase");
+  }
+  p.target_energy_J=gas_constant*(2.5*1200-600);
+  p.target_entropy_J_per_K=gas_constant*(2.5*std::log(1200.)-.5);
+  require(!execute_segment_search({p},500,1500,catalog).roots,"ionized pressure search accepted a phase jump");
+ }
+}
+void two_pure_condensates(){
+ const auto ar=formula_atoms("Ar"),ne=formula_atoms("Ne");
+ const auto gas=interval(500,1500),ion=interval(500,1500,50000);
+ auto solid_ne=interval(500,1500,-21000);solid_ne.coefficients[8]=1;
+ const std::vector<Species> catalog{
+     {"Ar",ar,false,{gas},false,0,"fixture"},{"Ne",ne,false,{gas},false,0,"fixture"},
+     {"Ar(c)",ar,true,{interval(500,1500,-20000)},false,0,"fixture"},
+     {"Ne(c)",ne,true,{solid_ne},false,0,"fixture"},
+     {"Ar+",ar,false,{ion},false,0,"fixture",1},{"Ne+",ne,false,{ion},false,0,"fixture",1},
+     {"e-",{},false,{gas},false,0,"fixture",-1}};
+ SegmentPointInput p;p.pressure_Pa=standard_pressure;p.element_moles=ar;p.element_moles[*element_index("Ne")]=2;
+ for(bool ionized:{false,true})for(auto mode:{SegmentMode::hp,SegmentMode::ps})for(double t:{500.,800.}){
+  p.mode=mode;p.ionized=ionized;p.allow_condensed_entropy=mode==SegmentMode::ps;
+  // One mole of Ar(c) and two moles of Ne(c), without a mixing term.
+  p.target_energy_J=gas_constant*(7.5*t-62000);
+  p.target_entropy_J_per_K=gas_constant*(7.5*std::log(t)+2);
+  const auto result=execute_segment_search({p},500,1500,catalog);
+  const auto& point=result.points.at(0);
+  const auto& edge=point.boundaries.at(0);
+  const auto& interior=point.segments.at(0);
+  require(t==500 ? edge.status==SegmentAttemptStatus::root && edge.state && edge.state->temperature_K==t :
+          result.roots==1 && interior.status==SegmentAttemptStatus::root,"missing two-condensate pressure root");
+  const auto& state=t==500 ? edge.state.value() :
+      mode==SegmentMode::hp ? interior.hp.value().tp_result : interior.ps.value().tp_result;
+  require(std::abs(state.temperature_K-t)<.001 && state.ionized==ionized && state.charge_residual_mol==0 &&
+          state.properties.ideal_gas_volume_m3==0,"incorrect two-condensate state");
+  require(state.amounts.size()==(ionized?7u:4u),"missing two-condensate candidates");
+  double ar_solid=0,ne_solid=0;
+  for(const auto& a:state.amounts){
+   if(a.name=="Ar(c)" && a.condensed)ar_solid=a.moles;
+   else if(a.name=="Ne(c)" && a.condensed)ne_solid=a.moles;
+   else require(a.moles==0,"nonzero vapor over two pure condensates");
+  }
+  require(std::abs(ar_solid-1)<1e-9 && std::abs(ne_solid-2)<1e-9,"incorrect independent condensed amounts");
+ }
+}
 void two_roots_and_limits(){
  auto p=hp();const auto cat=data();
  const auto result=execute_segment_search({p},500,1500,cat);
@@ -294,6 +475,41 @@ void entropy_modes(){
   if(bad.points[0].segments[0].reason.find("gas-only")==std::string::npos)throw std::runtime_error("entropy segment reason: "+bad.points[0].segments[0].reason);
   require(bad.points[0].segments[0].status==SegmentAttemptStatus::failed && bad.points[0].segments[0].reason.find("gas-only")!=std::string::npos,"entropy active condensed segment not rejected");
   require(bad.points[0].boundaries[0].status==SegmentAttemptStatus::failed && bad.points[0].boundaries[0].reason.find("gas-only")!=std::string::npos,"entropy active condensed boundary not rejected");
+  x.allow_condensed_entropy=true;
+  for(double t:{500.,520.,610.}) {
+   Request q{t,x.pressure_Pa,x.element_moles,{"H","H(cr)","Ar"}};
+   if(mode==SegmentMode::vs)q.volume_m3=x.volume_m3;
+   const auto direct=solve(q,phases);
+   x.target_entropy_J_per_K=direct.properties.entropy_J_per_K;
+   const auto calculated=execute_segment_search({x},500,1500,phases);
+   const auto& point=calculated.points.at(0);
+   const auto& interior=point.segments.at(0);
+   const auto& boundary=point.boundaries.at(0);
+   require((t==500 ? boundary.status : interior.status)==SegmentAttemptStatus::root,"missing condensed entropy root");
+   const auto& state=t==500 ? boundary.state.value() :
+       mode==SegmentMode::vs ? interior.vs.value().tv_result : interior.ps.value().tp_result;
+   require(std::abs(state.temperature_K-t)<.001,"incorrect condensed entropy temperature");
+   // The pure phase saturates at p_H/p0=exp(1-1000/T). At 610 K
+   // the gas alone is undersaturated in both ensembles.
+   const bool active=t<610.;
+   require(state.gas_only_condensed_volume_ignored==(mode==SegmentMode::vs && active),"wrong condensed volume flag");
+   require(std::any_of(state.amounts.begin(),state.amounts.end(),[](const auto& a){return a.condensed && a.moles>0;})==active,
+           "wrong phase in entropy search");
+  }
+  if(mode==SegmentMode::vs) {
+   // A fixed gas does not prevent a different species from condensing.
+   x.fixed_species={{"Ar",1.}};
+   Request q{520,0,x.element_moles,{"H","H(cr)"},false,x.volume_m3,x.fixed_species};
+   const auto state=solve(q,phases);
+   x.target_entropy_J_per_K=state.properties.entropy_J_per_K;
+   const auto search=execute_segment_search({x},500,1500,phases);
+   const auto& segment=search.points[0].segments[0];
+   require(segment.vs && std::abs(segment.vs->tv_result.temperature_K-520)<.001 &&
+           segment.vs->tv_result.gas_only_condensed_volume_ignored,"fixed gas and free condensate in V,S");
+   x.fixed_species={{"H(cr)",.1}};
+   const auto rejected=execute_segment_search({x},500,1500,phases);
+   require(!rejected.plan.points[0].error.empty() && !rejected.roots,"V,S must still reject a fixed condensate");
+  }
  }
  const std::vector<Species> ions{{"H",{0,1,0,0},false,{cp},false,0,"fixture"},{"H+",{0,1,0,0},false,{cp},false,0,"fixture",1},{"H-",{0,1,0,0},false,{cp},false,0,"fixture",-1},{"e-",{},false,{cp},false,0,"fixture",-1}};
  for(const auto mode:{SegmentMode::ps,SegmentMode::vs}) {
@@ -332,4 +548,4 @@ void entropy_bracket_search(){
  require(limited.probes==2 && limited.stop_reason.find("Probe limit")!=std::string::npos,"partial search probe budget lost");
  require(limited.points[0].segments[0].status==SegmentAttemptStatus::unverified && limited.points[0].segments[0].reason.find("Skipped ")!=std::string::npos,"probe limit lost skipped diagnostics");
 }
-int main(){try{two_roots_and_limits();uv_and_partial();ion_and_condensate();output_limits_preserve_invariants();partial_segments_and_missing_phase();zirconium_reference();ionized_uv_condensed_reference();fixed_and_excluded();exact_boundaries();entropy_modes();entropy_bracket_search();}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}return 0;}
+int main(){try{fixed_volume_phases();pure_phase_hp();pure_phase_ps();ionized_pure_phase();two_pure_condensates();two_roots_and_limits();uv_and_partial();ion_and_condensate();output_limits_preserve_invariants();partial_segments_and_missing_phase();zirconium_reference();ionized_uv_condensed_reference();fixed_and_excluded();exact_boundaries();entropy_modes();entropy_bracket_search();}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}return 0;}

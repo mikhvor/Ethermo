@@ -20,6 +20,9 @@ struct TPNumericalError : std::runtime_error { using std::runtime_error::runtime
 // Singular linear system during an ideal equilibrium iteration. This is a
 // numerical failure, not a proof that the physical state cannot exist.
 struct TPSingularError : std::runtime_error { using std::runtime_error::runtime_error; };
+// An otherwise converged gas state contains a fraction or amount below
+// the normal floating point range. Do not substitute zero for that species.
+struct GasFractionUnderflow : std::runtime_error { using std::runtime_error::runtime_error; };
 
 inline constexpr double gas_constant = 8.31446261815324; // J/(mol K)
 inline constexpr double standard_pressure = 100000.0; // Pa
@@ -31,6 +34,9 @@ struct Interval {
     double maximum_K;
     std::array<double, 9> coefficients;
     IntervalOrigin origin{IntervalOrigin::source};
+    // A prepared text fit keeps its original zero-based row. Untagged NASA
+    // intervals have lower precedence and retain the last-match convention.
+    unsigned astra_row{~0U};
 };
 
 struct Species {
@@ -43,6 +49,9 @@ struct Species {
     double synthetic_g_rt;
     std::string reference;
     int charge{};
+    // A private condensed fit may be selected at a single boundary only.
+    // Keep these values separate from the positive-width search intervals.
+    std::vector<Interval> astra_point_fits{};
 };
 
 struct Properties {
@@ -54,6 +63,9 @@ struct Properties {
 
 const std::vector<Species>& nasa_species();
 const Species& find_species(const std::vector<Species>& data, const std::string& name);
+// Prepared ASTRA fits retain their endpoint selection. NASA9 uses the last match.
+const Interval* thermo_interval_at(const Species&, double temperature_K);
+bool crosses_thermo_boundary(const Species&, double boundary_K, double minimum_K, double maximum_K);
 Properties nasa_properties(const Species& species, double temperature_K);
 
 struct Request {
@@ -65,6 +77,8 @@ struct Request {
     std::optional<double> volume_m3{}; // TV: pressure_Pa must be zero.
     std::vector<std::pair<std::string,double>> fixed_species{}; // Neutral TP: fixed mol on input basis.
     const CalculationBudget* budget{}; // Optional, caller-owned cooperative stop context.
+    bool allow_negligible_traces{}; // Only when a gas contribution is demonstrably negligible.
+    bool allow_fixed_condensate_volume{}; // V is occupied by the gas alone, including when a phase is fixed.
 };
 
 struct Amount {
@@ -73,6 +87,8 @@ struct Amount {
     double moles;
     int charge{};
     unsigned solution_group{}; // 0 for gases or pure phases; 1/2 for DOS MX1/MX2.
+    bool trace{}; // A positive amount below the numeric range, distinct from an absent species.
+    double log_trace_moles{}; // Natural log for independent charge checks when all carriers are traces.
 };
 
 // Extensive properties for the requested amounts; volume excludes condensed phases.
@@ -138,6 +154,7 @@ struct HPRequest {
     bool search_bracket{}; // Explicit opt-in; strict endpoint behavior by default.
     std::vector<std::pair<std::string,double>> fixed_species{}; // Neutral species, mol on input basis.
     const CalculationBudget* budget{}; // Optional, caller-owned cooperative stop context.
+    bool allow_negligible_traces{};
 };
 struct HPResult {
     Result tp_result;
@@ -164,6 +181,8 @@ struct UVRequest {
     bool ionized{};
     std::vector<std::pair<std::string,double>> fixed_species{}; // Neutral fixed species, mol on input basis.
     const CalculationBudget* budget{}; // Optional, caller-owned cooperative stop context.
+    bool allow_negligible_traces{};
+    bool allow_fixed_condensate_volume{};
 };
 struct UVResult {
     Result tv_result;

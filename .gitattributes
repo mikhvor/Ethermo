@@ -1,3 +1,4 @@
 /data/transport-trans.inp -text
 /data/transport-subset.inp text eol=lf
 /src/transport_data.inc text eol=lf
+/examples/*.inp text eol=crlf

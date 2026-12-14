@@ -67,6 +67,20 @@ void discontinuity_and_boundaries() {
     require(has(boundary(p,1000).coverage.free_available,h),"jump boundary missing H");
     require(has(segment(p,900,1000).coverage.free_available,h) && has(segment(p,1000,1300).coverage.free_available,h),"jump split dropped H");
     require(std::abs(2.5*800 - (2.5*1300-1250))<1e-12,"bad analytical two-root fixture");
+
+    auto manual=point();
+    manual.additional_boundaries_K={350,700,750,750,1600};
+    const auto extra=plan_temperature_segments({manual},500,1500,fixture());
+    const auto& split=extra.points.at(0);
+    require(split.species.size()==p.species.size() && split.boundaries.size()==p.boundaries.size()+1,
+            "additional catalog endpoints changed species, duplicated edges or extended the domain");
+    require(has(boundary(split,750).coverage.free_available,h2),"manual domain endpoint missing");
+    SegmentPlannerLimits limited;
+    limited.max_segments_per_point=p.segments.size();
+    reject([&]{(void)plan_temperature_segments({manual},500,1500,fixture(),limited);},"unbudgeted manual split");
+    manual.additional_boundaries_K={std::numeric_limits<double>::quiet_NaN()};
+    require(!plan_temperature_segments({manual},500,1500,fixture()).points.at(0).error.empty(),
+            "non-finite manual boundary accepted");
 }
 void representability() {
     const double upper=std::nextafter(1000.0,std::numeric_limits<double>::infinity());
@@ -109,6 +123,29 @@ void fixed_ions_and_uv() {
     require(has(segment(u,500,700).coverage.free_available,solid),"UV solid coverage lost");
     check_unverified(u);
 }
+void fixed_condensate_phases() {
+    const auto na=*element_index("Na"),ar=*element_index("Ar");
+    auto in=point();in.element_moles={};in.element_moles[na]=1;in.element_moles[ar]=5;
+    in.fixed_species={{"Na(cr)",.25}};
+    in.fixed_condensates={{"Na(cr)",{"Na(cr)","Na(L)"}}};
+    std::vector<Species> data;
+    for(const char* name:{"Na","Ar","Na(cr)","Na(L)"})data.push_back(find_species(nasa_species(),name));
+    const auto plan=plan_temperature_segments({in},300,600,data);
+    const auto& p=plan.points.at(0);
+    require(p.error.empty() && p.remaining_moles[na]==.75 && p.remaining_moles[ar]==5,"FIX phase balance counted incorrectly");
+    const auto solid=species_id(p,"Na(cr)"),liquid=species_id(p,"Na(L)");
+    const auto& cold=segment(p,300,371.01).coverage;
+    const auto& hot=segment(p,371.01,600).coverage;
+    const auto& join=boundary(p,371.01).coverage;
+    require(cold.fixed_available==std::vector<std::size_t>{solid} && hot.fixed_available==std::vector<std::size_t>{liquid},
+            "FIX did not switch phase at the melting point");
+    require(join.fixed_available.empty() && has(join.fixed_unavailable,solid) && join.reason.find("ambiguous")!=std::string::npos,
+            "ambiguous FIX phase selected at the melting point");
+    for(const auto* coverage:{&cold,&join,&hot})for(auto id:{solid,liquid})
+        require(!has(coverage->free_available,id) && !has(coverage->free_unavailable,id),"FIX phase also listed as free");
+    data.back().atoms[na]=2;
+    require(!plan_temperature_segments({in},300,600,data).points.at(0).error.empty(),"FIX phases with different compositions accepted");
+}
 void neutral_ion_segment_coverage() {
     auto in=point();in.element_moles={};in.element_moles[*element_index("He")]=1;in.ionized=true;
     std::vector<Species> data;
@@ -138,6 +175,27 @@ void series_and_zirconium() {
     const auto zp=plan_temperature_segments({z},1500,4000,nasa_species()).points[0];
     species_id(zp,"ZrO2(II)");species_id(zp,"ZrO2(L)");check_unverified(zp);
     require(zp.segments.size()>1,"Zr/O phase transitions omitted");
+}
+void point_ranges() {
+    auto cool=point(7),hot=point(9),full=point(11);
+    cool.temperature_range_K=std::array<double,2>{550,900};
+    hot.temperature_range_K=std::array<double,2>{1000,1450};
+    const auto plan=plan_temperature_segments({hot,cool,full},500,1500,fixture());
+    require(plan.minimum_K==500 && plan.maximum_K==1500,"outer segment bounds changed");
+    const auto& a=plan.points.at(0);const auto& b=plan.points.at(1);
+    require(a.input.index==9 && a.boundaries.front().temperature_K==1000 &&
+            a.boundaries.back().temperature_K==1450 && a.segments.size()==2,"hot range leaked into another interval");
+    require(b.input.index==7 && b.boundaries.front().temperature_K==550 &&
+            b.boundaries.back().temperature_K==900 && b.segments.size()==2,"cool range lost");
+    require(plan.points[2].boundaries.front().temperature_K==500 &&
+            plan.points[2].boundaries.back().temperature_K==1500,"default range inherited a neighbor's bounds");
+    for(const auto bounds:std::vector<std::array<double,2>>{{499,700},{600,1501},{800,800},{950,700},
+            {std::numeric_limits<double>::quiet_NaN(),900},{600,std::numeric_limits<double>::infinity()}}) {
+        cool.temperature_range_K=bounds;
+        const auto bad=plan_temperature_segments({cool,hot},500,1500,fixture());
+        require(!bad.points[0].error.empty() && bad.points[0].boundaries.empty() &&
+                bad.points[1].error.empty() && bad.points[1].segments.size()==2,"bad local range affected valid point");
+    }
 }
 void invalid_limits_and_cancel() {
     const auto data=fixture(); auto in=point();
@@ -195,7 +253,7 @@ void invalid_limits_and_cancel() {
 }
 }
 int main() {
-    try {discontinuity_and_boundaries();representability();fixed_ions_and_uv();neutral_ion_segment_coverage();series_and_zirconium();invalid_limits_and_cancel();}
+    try {discontinuity_and_boundaries();representability();fixed_ions_and_uv();fixed_condensate_phases();neutral_ion_segment_coverage();series_and_zirconium();point_ranges();invalid_limits_and_cancel();}
     catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
     return 0;
 }

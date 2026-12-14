@@ -560,16 +560,437 @@ static void verify_axes(const std::vector<Species>& data) {
             near(te_reverse.values2[1],.392266,1e-12,"matrix technical P second");
             rejected("<Noion>P=.1,.2,T=1000,-1,[N]=2;","matrix invalid second T");
             rejected("<Noion>P=.1,-.2,T=1000,1200,[N]=2;","matrix invalid first P");
-            rejected("<Noion>P=.1,.2,I=1,2,(100%N2[0]);","matrix component enthalpy override");
-            rejected("<Noion>V=1,2,U=1,2,(100%N2[0]);","matrix component energy override");
-            std::string many="<Noion>P=1";for(int n=1;n<16;++n)many+=",1";many+=",T=1000";
-            for(int n=1;n<16;++n)many+=",1000";many+=",[N]=2;";
+            const auto pi=parse_dos("<Noion>P=.1,.2,I=1,2,(100%N2[0]);");
+            const auto vu=parse_dos("<Noion>V=1,2,U=1,2,(100%N2[0]);");
+            check(pi.axis=="P" && pi.values==std::vector<double>({.1,.2}) && pi.axis2.empty() &&
+                  pi.energy_series_override && pi.energy_series_override->effective_value_kJ_kg==0,
+                  "component enthalpy override lost the pressure axis");
+            check(vu.axis=="V" && vu.values==std::vector<double>({1,2}) && vu.axis2.empty() &&
+                  vu.energy_series_override && vu.energy_series_override->effective_value_kJ_kg==0,
+                  "component energy override lost the volume axis");
+            rejected("<Noion>P=.1,.2,I=1,1e308,(100%N2[0]);","discarded enthalpy must still be representable");
+            std::string many="<Noion>P=1";for(int n=1;n<16;++n)many+=","+std::to_string(n+1);many+=",T=1000";
+            for(int n=1;n<16;++n)many+=","+std::to_string(1000+n);many+=",[N]=2;";
             check(parse_dos(many).values.size()==16 && parse_dos(many).values2.size()==16,"matrix 256-point limit");
-            many.insert(many.find(",[N]"),",1000");rejected(many,"matrix above 256 points");
+            many.insert(many.find(",[N]"),",1016");rejected(many,"matrix above 256 points");
             rejected("<Noion<Step>P=.1,.2,T=1000,[N]=2;","Step must describe second axis");
             const auto step=parse_dos("<Noion<Step>P=.1,T=1000,100,1200,[N]=2;");
             check(step.axis=="T" && step.values.size()==3 && step.values[1]==1100,"Step second axis regression");
 
+}
+
+static void verify_element_composition_series(const std::vector<Species>& data) {
+    const std::string prefix="<Noion>P=.1,T=1000,";
+    const std::string feed=prefix+"[He]=N0,[Ar]=N1,";
+    const auto series=parse_dos(feed+"N0=1,2,N1=1,1;");
+    const auto run=execute_dos(series,{},data);
+    check(series.composition_points.size()==2 && run.status=="complete" && run.points.size()==2,
+          "elemental N series must yield two states");
+    const auto he=*element_index("He"),ar=*element_index("Ar");
+    const auto state=[](const DosPoint& point) -> const Result& {
+        return std::get<SingleSnapshot>(point.output.value().snapshot.value().result).tp_result.value();
+    };
+    for(size_t i=0;i<2;++i) {
+        const auto single=parse_dos(prefix+"[He]="+std::to_string(i+1)+",[Ar]=1;");
+        const auto reference=execute_dos(single,{},data);
+        const auto& row=series.composition_points[i];
+        check(row.variables[0]==static_cast<double>(i+1) && row.variables[1]==1 && row.elements && row.components.empty() &&
+              !row.percentage_sum_available && run.points[i].composition_index==i,"elemental N row metadata");
+        const auto& inventory=*row.elements;
+        near(inventory[he]*4.002602+inventory[ar]*39.948,1000,1e-9,"elemental N row mass in grams");
+        for(const auto e:{he,ar})
+            near(inventory[e],single.elements[e],1e-12,"elemental N inventory differs from single input");
+        near(state(run.points[i]).properties.ideal_gas_volume_m3,
+             state(reference.points.at(0)).properties.ideal_gas_volume_m3,1e-10,"elemental N volume differs from single input");
+    }
+    const auto shorter=parse_dos(feed+"N0=1,2,N1=1,1,7;");
+    check(shorter.warnings.size()>series.warnings.size() && shorter.composition_points.size()==2 &&
+          shorter.composition_points.back().elements==series.composition_points.back().elements,
+          "longer second elemental N column must end at the last complete row with a warning");
+    const auto one=parse_dos("<Noion>V=1,T=1000,1500,[He]=N7,[Ar]=1,N7=2;");
+    const auto constant=execute_dos(one,{},data);
+    check(one.composition_points.size()==1 && one.composition_points[0].elements==series.composition_points[1].elements &&
+          constant.status=="complete" && constant.points.size()==2 && constant.points[1].composition_index==0 &&
+          parse(dos_json(constant)).object.at("input").object.at("composition_varies_by_point").type=='f',
+          "singleton elemental N must keep the same composition across the temperature list");
+    rejected(prefix+"[He]=N0;","undeclared elemental N");
+    rejected(feed+"N0=1,2;","missing second elemental N column");
+}
+
+static void verify_zero_mass_portions() {
+    for(const std::string mode:{"<Noion>","<Ion>",""}) {
+        const auto prefix=mode+"V=1,T=1000,";
+        const auto pure=parse_dos(prefix+"(100%Ar);");
+        const auto indexed=parse_dos(prefix+"(0%Ar11),(100%Ar);");
+        check(indexed.elements==pure.elements && indexed.components.size()==2 &&
+              indexed.components.front().formula=="Ar11" && indexed.components.front().normalized_percent==0,
+              "zero portion with a different atomic index");
+        for(const std::string state:{"P=.1,T=3000","V=1,T=3000","P=.1,I=3000","V=1,U=1500",
+                                     "P=.1,S=12.4","V=1,S=11.15"}) {
+            const auto start=mode+state+",";
+            const auto isolated=parse_dos(start+"(0%He),(100%Ar);");
+            check(isolated.elements==pure.elements && isolated.ionized==(mode!="<Noion>") &&
+                  isolated.components.size()==2 && isolated.components.front().formula=="He" &&
+                  isolated.components.front().normalized_percent==0,"isolated zero portion changed "+start);
+            check(parse_dos(start+"(0%He),(0%He),(100%Ar);").elements==pure.elements,
+                  "repeated zero portions changed "+start);
+            rejected(start+"(0%He),(0%Ar);","zero total mass in "+start);
+        }
+        const auto hp=parse_dos(mode+"P=.1,I=1000,(0%Ar),(100%Ar[800]);");
+        const auto uv=parse_dos(mode+"V=1,U=800,(0%Ar),(100%Ar[600]);");
+        near(hp.enthalpy_kJ_kg,1000,0,"missing zero-portion enthalpy must retain input I");
+        near(uv.internal_energy_kJ_kg,800,0,"missing zero-portion energy must retain input U");
+        for(const auto* job:{&hp,&uv})
+            check(job->elements==pure.elements && !job->energy_series_override && !job->warnings.empty() &&
+                  job->warnings.back().find("incomplete")!=std::string::npos,"missing incomplete energy warning");
+        check(parse_dos(prefix+"(0%He1),(0%HE),(100%Ar);").elements==pure.elements,
+              "two differently spelled zero portions changed the argon inventory");
+        for(const std::string amounts:{"20,30","20,0"}) {
+            const auto feed="(N0%He),(80%Ar),N0="+amounts+";";
+            const auto control=parse_dos(prefix+feed);
+            for(const std::string formula:{"He","He1","He2Ar3"}) {
+                const auto series=parse_dos(prefix+"(0%"+formula+"),"+feed);
+                check(series.composition_points.size()==2 && series.ionized==(mode!="<Noion>"),
+                      "zero portion changed N series length or ion mode");
+                for(size_t i=0;i<2;++i) {
+                    const auto& row=series.composition_points[i];
+                    const auto& expected=control.composition_points.at(i);
+                    check(row.elements && row.elements==expected.elements && row.variables==expected.variables &&
+                          row.percentage_sum==expected.percentage_sum && row.components.size()==3 &&
+                          row.components.front().formula==formula && row.components.front().normalized_percent==0,
+                          "zero portion changed an N composition");
+                }
+                if(amounts=="20,0")
+                    check(series.composition_points.back().elements==pure.elements,
+                          "zero portion introduced helium into a pure argon row");
+            }
+        }
+    }
+}
+
+static void verify_he_ar_composition_grid(const std::vector<Species>& data) {
+    const std::string mixture = ",(N0%He),(N1%Ar),N0=20,50,N1=80,50;";
+    const std::string prefix="<Noion>P=.1,T=2000,(N0%He),(N1%Ar),";
+    const auto repeated=parse_dos(prefix+"N0=20,20,N1=80,n0=40,N1=80,60;");
+    const auto reference=parse_dos(prefix+"N0=20,20,40,N1=80,80,60;");
+    check(repeated.composition_points.size()==3,"duplicate N row lost");
+    for(size_t i=0;i<3;++i) {
+        const auto& row=repeated.composition_points[i];
+        check(row.variables==reference.composition_points[i].variables &&
+              row.elements==reference.composition_points[i].elements,"interleaved N assignments lost row order");
+    }
+    const auto shorter=parse_dos(prefix+"N0=20,N1=80,N0=40;");
+    check(shorter.composition_points.size()==1 &&
+          shorter.composition_points.front().elements==reference.composition_points.front().elements &&
+          shorter.warnings.size()>reference.warnings.size(),"unequal mass columns must retain only complete rows with a warning");
+    rejected(prefix+"N0=20,N1=80,N0=-1,N1=50;","negative N continuation");
+    const std::string column="N0=1,2,3,4,5,6,7,8,9,10,N0=11,12,13,14,15,16,17,18,19,20";
+    const std::string tail=",(N0%He),(80%Ar),"+column;
+    for(const std::string pair:{"PT","VT","PI","VU","PS","VS"}) {
+        const std::string axes=std::string("<Noion>")+pair[0]+"=.1,.2,.3,.4,.5,.6,.7,.8,.9,1,"+
+            pair[1]+"=1000,1200,1400,1600,1800,2000,2200,2400,2600,2800";
+        const auto grid=parse_dos(axes+tail+";");
+        check(grid.composition_points.size()==20 && grid.values.size()==10 && grid.values2.size()==10,
+              "incomplete 20 by 10 by 10 DOS grid");
+        rejected(axes+tail+",N0=21;","N continuation exceeded 20 values");
+        rejected(axes+",3000"+tail+";","large grid exceeded ten values on an axis");
+        if(pair=="PT") {
+            const auto result=execute_dos(grid,{},data);
+            check(result.points.size()==2000 && result.status=="complete","2000-point grid did not execute");
+            for(size_t i=0;i<result.points.size();++i) {
+                const auto& point=result.points[i];
+                check(point.output && point.output->snapshot && point.composition_index==i/100,
+                      "large grid composition order");
+                const auto& snapshot=std::get<SingleSnapshot>(point.output->snapshot->result);
+                check(snapshot.tp_result && snapshot.request.tp.element_moles==grid.composition_points[i/100].elements,
+                      "large grid inventory order");
+                const auto& tp=*snapshot.tp_result;
+                near(tp.pressure_Pa,grid.values[(i/10)%10]*1e6,1.e-6,"large grid pressure");
+                near(tp.temperature_K,grid.values2[i%10],1.e-6,"large grid temperature");
+            }
+        }
+    }
+    const auto rejects_job = [&](const DosJob& job, const std::string& reason) {
+        try { (void)execute_dos(job, {}, data); }
+        catch (const std::runtime_error&) { return; }
+        throw std::runtime_error("N grid direct API accepted " + reason);
+    };
+    for (const std::string mode : {"<Noion>", "<Ion>", ""})
+    for (const std::string pair : {"PT", "VT", "PI", "VU", "PS", "VS"}) {
+        std::string states = mode + pair[0] + "=1,2,3,4,5,6,7,8," + pair[1] + "=1000";
+        for (int i = 1; i < 16; ++i) states += "," + std::to_string(1000+i);
+        auto limit = parse_dos(states + mixture);
+        check(limit.ionized == (mode!="<Noion>") && limit.composition_points.size() == 2 &&
+              limit.values.size() == 8 && limit.values2.size() == 16,
+              "N grid parser changed the 256-point grid");
+        rejected(states + ",1016" + mixture, "N grid parser exceeded 256 points");
+        limit.values2.push_back(1016);
+        rejects_job(limit, "a 272-point grid");
+    }
+    const std::string helium = "He,300,2000,40,5,0,0,0,0,0,0;";
+    auto with_catalog = parse_dos("<Noion<Incomp>P=.1,.2,T=1000,1500" + mixture + helium + "END");
+    with_catalog.values.resize(65, .1); // 2 compositions x 65 pressures x 2 temperatures
+    rejects_job(with_catalog, "an oversized grid with a user catalog");
+
+    // A zero-sum N mixture has no inventory, even when the next valid mixture
+    // in the same file has a complete catalog and a different set of elements.
+    const auto invalid_first = parse_dos("<Noion<Inbibl>P=.1,T=1000,(N0%He),(N1%Ar),N0=0,30,N1=0,70;" +
+                                         helium + "Ar,300,2000,50,5,0,0,0,0,0,0;ENDEND");
+    const auto result = execute_dos(invalid_first, {}, data);
+    check(result.points.size() == 2 && !result.points[0].output && !result.points[0].input_elements &&
+          !result.points[0].error.empty(), "invalid N point received a fabricated inventory");
+    check(result.points[1].output && result.points[1].input_elements &&
+          result.points[1].input_elements == invalid_first.composition_points[1].elements &&
+          result.points[1].astra_intervals.size() == 2, "valid N point lost its inventory or source intervals");
+
+    auto volume = parse_dos("<Noion>T=1000,1500,V=1,2" + mixture);
+    volume.tv = false;
+    rejects_job(volume, "a V axis in pressure mode");
+    volume.tv = true;
+    volume.values2[1] = 0;
+    rejects_job(volume, "a zero volume coordinate");
+    const auto replaced=parse_dos("<Noion>I=1000,1500,P=.1,.2,(N0%He[900]),(N1%Ar[800]),N0=20,50,N1=80,50;");
+    check(replaced.axis=="P" && replaced.axis2.empty() && replaced.values.size()==2 &&
+          replaced.energy_series_override && !replaced.energy_series_override->effective_value_kJ_kg &&
+          replaced.composition_points.size()==2 && replaced.composition_points[0].energy_kJ_kg==820 &&
+          replaced.composition_points[1].energy_kJ_kg==850,"energy target must be set per composition");
+    auto tampered=replaced;
+    tampered.composition_points.back().energy_kJ_kg=820;
+    rejects_job(tampered,"a mismatched N mixture energy");
+    tampered=replaced;
+    tampered.axis="V";
+    rejects_job(tampered,"a V axis in an enthalpy override");
+    tampered=replaced;
+    tampered.energy_series_override->effective_value_kJ_kg=820;
+    rejects_job(tampered,"a single energy applied across an N mixture grid");
+    // In the Xe/Ar DOS cases, DEL and FIX both preserve repeated mass
+    // portions. Without an N series, bracketed He is added before normalization.
+    for(const std::string state:{"<Noion>P=.1,T=1500,","<Noion>V=1,T=1500,"})
+    for(const std::string constraint:{",DEL=Xe2;",",FIX=Xe2-.01;"}) {
+        const auto whole=parse_dos(state+"(50%Xe),(50%Ar)"+constraint);
+        const auto split=parse_dos(state+"(20%Xe),(30%Xe),(50%Ar)"+constraint);
+        check(split.components.size()==3 && split.components[0].original_percent==20 &&
+              split.components[1].original_percent==30 && split.components[2].original_percent==50,
+              "DEL/FIX merged distinct input portions");
+        for(size_t i=0;i<element_count;++i)
+            near(split.elements[i],whole.elements[i],1e-12,"DEL/FIX repeated Xe inventory");
+        const auto mixed=parse_dos(state+"[He]=1,(50%Xe),(50%Ar)"+constraint);
+        const double mass=1.004002602;
+        near(mixed.mixed_input_mass_kg.value(),mass,1e-12,"DEL/FIX mixed mass");
+        near(mixed.elements[*element_index("He")],1/mass,1e-12,"DEL/FIX lost bracketed He");
+        for(const auto* symbol:{"Xe","Ar"}) {
+            const auto i=*element_index(symbol);
+            near(mixed.elements[i],whole.elements[i]/mass,1e-12,"DEL/FIX mixed normalization");
+        }
+        for(const auto* job:{&mixed,&split}) {
+            if(constraint==",DEL=Xe2;")
+                check(job->exclusions.at(0).source_name=="Xe2","lost DEL for mixed or repeated portions");
+            else check(job->fixed_species.at(0).source_name=="Xe2","lost FIX for mixed or repeated portions");
+        }
+    }
+
+    // Product constraints must preserve the N feed, including literal zero portions.
+    for(const std::string state:{"<Noion>P=.1,T=1500,2500,","<Noion>V=1,T=1500,2500,"})
+    for(const std::string feed:{"[Xe]=1,(N0%Xe),(N1%Ar),N0=50,52,N1=50,48",
+                                "(5%Xe),(N0%Xe),(N1%Ar),N0=45,47,N1=50,48",
+                                "(5%Xe),(N0%Xe),(50%Ar),N0=45,0",
+                                "(0%Xe),(N0%Xe),(50%Ar),N0=50,52",
+                                "(0%Ar),(50%Xe),(N0%Ar),N0=50,0"}) {
+        const auto control=parse_dos(state+feed+";");
+        for(const std::string constraint:{",DEL=Xe2;",",FIX=Xe2-.01;"}) {
+            const auto job=parse_dos(state+feed+constraint);
+            check(job.composition_points.size()==2 && job.axis=="T" && job.values==control.values &&
+                  job.mixed_element_moles==control.mixed_element_moles &&
+                  job.exclusions.size()+job.fixed_species.size()==1,"constrained Xe/Ar N input");
+            for(size_t i=0;i<2;++i) {
+                const auto& row=job.composition_points[i];
+                const auto& expected=control.composition_points.at(i);
+                check(row.elements && row.elements==expected.elements && row.variables==expected.variables &&
+                      row.mixed_input_mass_kg==expected.mixed_input_mass_kg &&
+                      row.components.size()==expected.components.size(),"constrained Xe/Ar N inventory");
+                for(size_t k=0;k<row.components.size();++k)
+                    check(row.components[k].original_percent==expected.components[k].original_percent,
+                          "constrained Xe/Ar N portions");
+            }
+        }
+    }
+    const auto missing_xe=parse_dos("<Noion>P=.1,T=1500,[Xe]=1,(N0%Xe),(50%Ar),N0=50,0,DEL=Xe2;");
+    check(missing_xe.composition_points.size()==2 && missing_xe.composition_points[0].elements==
+          parse_dos("<Noion>P=.1,T=1500,(50%Xe),(50%Ar);").elements &&
+          !missing_xe.composition_points[1].elements &&
+          missing_xe.composition_points[1].error.find("Xe")!=std::string::npos,
+          "bracketed Xe must not replace a missing mass contribution in an N row");
+    rejected("<Noion>P=.1,T=1500,[Xe]=N0,(50%Ar),N0=50,0,DEL=Xe2;","mixed molar N with DEL");
+
+    // ASTRA's Xe/Ar cases use the same two targets with a list or a
+    // progression, irrespective of how the dimer is constrained.
+    const std::string xe=",(N0%Xe[360]),(N1%Ar[600]),N0=20,50,N1=80,50,";
+    for(const std::string constraint:{"DEL=Xe2;","FIX=Xe2-.5;"}) {
+        for(const std::string pair:{"PI","VU"}) {
+            const auto coordinate=pair.substr(0,1),energy=pair.substr(1);
+            for(const std::string input:{"<Noion>"+coordinate+"=1,2,"+energy+"=650,700",
+                                         "<Noion<Step>"+coordinate+"=1,2,"+energy+"=700,50,800",
+                                         "<Noion<Step>"+energy+"=650,700,"+coordinate+"=1,1,2"}) {
+                const auto job=parse_dos(input+xe+constraint);
+                check(job.axis==coordinate && job.values==std::vector<double>({1,2}) && job.axis2.empty() &&
+                      job.energy_series_override && job.energy_series_override->axis==energy &&
+                      !job.energy_series_override->effective_value_kJ_kg && job.composition_points.size()==2 &&
+                      job.composition_points[0].energy_kJ_kg==552 && job.composition_points[1].energy_kJ_kg==480 &&
+                      job.exclusions.size()+job.fixed_species.size()==1,"constrained Xe/Ar component energy");
+            }
+        }
+    }
+    const auto long_replaced=parse_dos("<Noion<InTE<Step>P=1,2,I=5,-.01,.01"+xe+"DEL=Xe2;");
+    const auto& requested=long_replaced.energy_series_override.value().requested_values_kJ_kg;
+    check(requested.size()==500 && requested.front()==5*4.184 && requested.back()==.01*4.184,
+          "replaced technical energy progression lost its endpoint");
+    rejected("<Noion<Step>P=1,2,I=5,-.01,0"+xe+"DEL=Xe2;","replaced Step exceeded full N grid");
+    const auto reverse=parse_dos("<Noion<Step>U=650,700,V=1,1,500"+xe+"FIX=Xe2-.5;");
+    check(reverse.values.size()==500 && reverse.values.back()==500,"Step volume after replaced energy");
+    rejected("<Noion<Step>U=650,700,V=1,1,501"+xe+"FIX=Xe2-.5;","Step exceeded original energy grid");
+    auto modified=parse_dos("<Noion<Step>P=.1,I=1,1,2000,(100%N2[300]);");
+    check(prepare_dos_segment_inputs(modified,data).size()==1,"2000 replaced energies must yield one target");
+    modified.energy_series_override.value().requested_values_kJ_kg.at(100)=102;
+    rejects_job(modified,"modified long Step energy metadata");
+    modified.step.reset();
+    rejects_job(modified,"oversized energy metadata without a Step");
+    for (const auto* input : {"<Noion>P=.1,.2,I=-100,0", "<Noion>V=1,2,U=-100,0"}) {
+        const auto energy = parse_dos(input + mixture);
+        check(energy.values2 == std::vector<double>({-100,0}), "N energy axis must allow negative and zero values");
+        auto invalid = energy;
+        invalid.values2.back() = (std::numeric_limits<double>::max)();
+        rejects_job(invalid, "energy overflowing in joules");
+        invalid = energy;
+        invalid.axis2 = "T";
+        rejects_job(invalid, "temperature in place of energy");
+        invalid = energy;
+        invalid.ionized = true;
+        check(supports_dos_composition_grid(invalid), "ionized grid lost nonpositive energy coordinates");
+        invalid = energy;
+        invalid.hp = invalid.uv = true;
+        rejects_job(invalid, "both energy modes");
+    }
+    const auto grid = parse_dos("<Noion>P=.1,.2,T=1000,1500" + mixture);
+    for (const std::string axis : {"", "P", "V", "unknown"}) {
+        auto invalid = grid;
+        invalid.axis2 = axis;
+        rejects_job(invalid, "second axis '" + axis + "'");
+    }
+    auto invalid = grid;
+    invalid.values2.clear();
+    rejects_job(invalid, "an empty T axis");
+    invalid = grid;
+    invalid.values2[1] = -1;
+    rejects_job(invalid, "a negative T coordinate");
+    invalid = grid;
+    invalid.values[1] = (std::numeric_limits<double>::max)();
+    rejects_job(invalid, "a pressure that overflows on conversion to Pa");
+
+    auto token = std::make_shared<CancellationState>();
+    unsigned calls = 0;
+    CommandSolvers solvers{[&](const Request& request, const std::vector<Species>& species) {
+        if (++calls == 2) {
+            token->cancel();
+            throw CalculationCancelled(CalculationCancelled::Reason::cancelled);
+        }
+        return solve(request, species);
+    }, solve_hp};
+    const auto cancelled = execute_dos(grid, {}, data, solvers, token);
+    check(cancelled.points.size() == 8 && cancelled.points.front().output, "N/P/T lost the completed point");
+    for (size_t i = 0; i < cancelled.points.size(); ++i) {
+        const auto& point = cancelled.points[i];
+        check(point.composition_index == i/4 && point.value == grid.values[i%4/2] &&
+              point.value2 == grid.values2[i%2], "N/P/T lost coordinates on cancellation");
+        if (i) check(!point.output && point.error == "Calculation cancelled", "N/P/T cancellation published a result");
+    }
+}
+
+static void verify_repeated_state_axes() {
+    for (const std::string pair : {"PT","TP","VT","TV","PI","IP","VU","UV","PS","SP","VS","SV"}) {
+        const auto matrix=parse_dos(std::string("<Noion<List>")+pair[0]+"=1,1,2,2,"+pair[1]+"=1000,1000,1500,1500,[He]=1;");
+        check(matrix.axis==pair.substr(0,1) && matrix.values==std::vector<double>({1,2}) &&
+              matrix.axis2==pair.substr(1) && matrix.values2==std::vector<double>({1000,1500}),
+              "List must collapse consecutive duplicate coordinates on either axis");
+        const auto first=pair.substr(0,1),second=pair.substr(1);
+        const auto alternating=parse_dos("<Noion<List>"+first+"=1,"+second+"=1000,"+
+                                         first+"=1,2,2,"+second+"=1000,1500,1500,[He]=1;");
+        check(alternating.axis==matrix.axis && alternating.values==matrix.values &&
+              alternating.axis2==matrix.axis2 && alternating.values2==matrix.values2,
+              "interleaved assignments changed the "+pair+" grid");
+    }
+    const auto single=parse_dos("<Ion>P=.1,.1,.1,T=1000,1000,[He]=1;");
+    check(single.axis.empty() && single.axis2.empty() && single.pressure_MPa==.1 && single.temperature_K==1000,
+          "all-equal lists must produce a single point");
+    const auto both=parse_dos("<Noion>P=.1,.1,.2,T=1000,1000,T=1000,1500,DEL=Ar,[He]=1;");
+    check(both.values==std::vector<double>({.1,.2}) && both.values2==std::vector<double>({1000,1500}),
+          "DEL or continued list changed duplicate handling");
+    const auto step_grid=parse_dos("<Noion<Step>T=1000,1000,1500,P=.1,.1,.2,[He]=1;");
+    check(step_grid.values==std::vector<double>({1000,1500}) && step_grid.values2==std::vector<double>({.1,.2}),
+          "Step must collapse only the first list, preserving start and increment");
+    const auto list=parse_dos("<Noion>P=.1,T=1500,1250,(100%H2O),VAR=series,T=1000;");
+    check(list.axis=="T" && list.values==std::vector<double>({1500,1250,1000}),"repeated temperature extends its list");
+    const auto grid=parse_dos("<Noion>P=.1,.2,T=1000,T=1500,[He]=1;");
+    check(grid.axis=="P" && grid.values==std::vector<double>({.1,.2}) &&
+          grid.axis2=="T" && grid.values2==std::vector<double>({1000,1500}),"repeated second axis preserves grid order");
+    const auto step=parse_dos("<Noion<Step>T=1000,P=.1,P=.1,P=.3,[He]=1;");
+    check(step.axis=="P" && step.values==std::vector<double>({.1,.2,.3}),"equal Step start and increment remain distinct");
+    const auto repeat=parse_dos("<Noion>P=.1,T=1000,T=1000,1200,T=1000,[He]=1;");
+    check(repeat.values==std::vector<double>({1000,1200,1000}),"adjacent repeated List values collapse without cycling");
+    for(const auto* input:{"<Noion>T=1000,P=.1,T=1500,[He]=1;","<Noion>T=1000,T=1500,P=.1,[He]=1;"}) {
+        const auto temperatures=parse_dos(input);
+        check(temperatures.axis=="T" && temperatures.values==grid.values2 && temperatures.axis2.empty() &&
+              temperatures.pressure_MPa==.1,"first temperature list lost its fixed pressure");
+    }
+    const auto pressures=parse_dos("<Noion>P=.1,P=.2,T=1000,[He]=1;");
+    check(pressures.axis=="P" && pressures.values==grid.values && pressures.axis2.empty() &&
+          pressures.temperature_K==1000,"repeated pressure before temperature");
+    const auto ion=parse_dos("<Ion>P=.1,T=1000,T=1500,[He]=1;");
+    check(ion.ionized && ion.axis=="T" && ion.values==grid.values2,"repeat in ionized job");
+    const auto ion_first=parse_dos("<Ion>P=.1,T=1000,P=.2,[He]=1;");
+    check(ion_first.ionized && ion_first.axis=="P" && ion_first.values==grid.values,"first pressure list with ions");
+    rejected("<Noion<NoSol>P=.1,T=1000,T=1500,[He]=1;","repeat with NoSol");
+    for(const auto* input:{"<Noion<NoSol>P=.1,P=.2,T=1000,[He]=1;",
+                           "<Noion>P=.1,T=1000,P=.2,FUEL=(H2),OX=(O2),ALPHA=1;",
+                           "<Noion>P=.2,P=.3,T=2000,PA=.1,[He]=1;",
+                           "<Noion<Shock>P=.1,I=1,V=.1,P=.2,WS=8000,(100%N2);",
+                           "<Noion>P=.1,T=1000,P=.2,[Na]=1,[K]=1,MX1=k*Na,k*K;"})
+        rejected(input,"first axis continuation in a special mode");
+    const auto volume=parse_dos("<Noion>T=1000,V=1,V=2,[He]=1;");
+    check(volume.tv && volume.axis=="V" && volume.values==std::vector<double>({1,2}),"repeated volume");
+    const auto thermal=parse_dos("<Noion>V=1,T=1500,1250,(100%H2O),VAR=series,T=1000;");
+    check(thermal.tv && thermal.axis=="T" && thermal.values==list.values,"repeated temperature after volume");
+    const auto energies=parse_dos("<Noion<InTE>P=1,2,I=-100,I=0,100,(100%Ar);");
+    check(energies.hp && energies.axis=="P" && energies.axis2=="I" && energies.values2.size()==3,
+          "technical enthalpy list");
+    near(energies.values2.front(),-418.4,1e-10,"convert repeated I list exactly once");
+    near(energies.values2.back(),418.4,1e-10,"convert final repeated I");
+    for(const auto* input:{"<Noion>V=1,T=1000,V=2,[He]=1;","<Noion>V=1,V=2,T=1000,[He]=1;"}) {
+        const auto volumes=parse_dos(input);
+        check(volumes.tv && volumes.axis=="V" && volumes.values==volume.values && volumes.temperature_K==1000,
+              "first volume list lost its fixed temperature");
+    }
+    rejected("<Noion>V=1,T=1000,V=0,[He]=1;","nonpositive continued first volume");
+    rejected("<Noion>I=1000,P=.1,I=1e308,[He]=1;","continued first energy out of range");
+    rejected("<Noion>V=1,U=1000,U=1e308,[He]=1;","repeated energy out of range");
+    rejected("<Noion>V=1,T=1000,T=-1,[He]=1;","negative repeated temperature");
+    const auto continued=parse_dos("<Noion>P=.1,I=1000,I=1500,DEL=Ar,(100%He);");
+    check(continued.axis=="I" && continued.values==grid.values2 && continued.exclusions.size()==1,
+          "repeated energy with exclusions");
+    const auto del_t=parse_dos("<Noion>P=.1,T=1000,T=1500,DEL=O3,(100%H2O);");
+    check(del_t.axis=="T" && del_t.values==grid.values2 && del_t.exclusions.size()==1,
+          "repeated temperature with exclusions");
+    const auto del_p=parse_dos("<Noion>P=.1,T=1000,P=.2,DEL=O3,(100%H2O);");
+    check(del_p.axis=="P" && del_p.values==grid.values && del_p.exclusions.at(0).source_name=="O3",
+          "repeated first pressure with exclusions");
+    const auto fixed=parse_dos("<Noion>P=.1,.2,T=1500,FIX=Xe2-.01,(N0%Xe),(50%Ar),N0=50,P=.2,.1,N0=52;");
+    check(fixed.axis=="P" && fixed.values==std::vector<double>({.1,.2,.1}) && fixed.fixed_species.size()==1 &&
+          fixed.composition_points.size()==2 && fixed.composition_points[1].variables[0]==52,
+          "interleaved first axis and N lists with FIX");
+    for(std::string many:{"<Noion>P=.1,T=1000","<Noion>T=1000,P=.1"}) {
+        for(int i=1;i<256;++i)many+=",T="+std::to_string(1000+i);
+        check(parse_dos(many+",[He]=1;").values.size()==256,"combined axis accepts 256 values");
+        rejected(many+",T=2000,[He]=1;","combined axis exceeds 256 values");
+    }
 }
 
 static void verify_two_axis_step(const std::vector<Species>& data) {
@@ -592,6 +1013,7 @@ static void verify_two_axis_step(const std::vector<Species>& data) {
         }
     };
     compare("<Noion<Step>P=.1,.2,T=1000,100,1200,[N]=2;","<Noion<List>P=.1,.2,T=1000,1100,1200,[N]=2;");
+    compare("<Noion<Step>P=.1,T=1000,P=.2,T=100,T=1200,[N]=2;","<Noion<List>P=.1,.2,T=1000,1100,1200,[N]=2;");
     compare("<Noion<Step>T=1000,1200,P=.3,-.1,.1,[N]=2;","<Noion<List>T=1000,1200,P=.3,.2,.1,[N]=2;");
     const auto technical=parse_dos("<Noion<InTE<Step>I=1,2,P=1,1,3,[N]=2;");
     check(technical.axis=="I" && technical.axis2=="P" && technical.values.size()==2 && technical.values2.size()==3,"Step technical axes");
@@ -601,13 +1023,62 @@ static void verify_two_axis_step(const std::vector<Species>& data) {
     check(boundary.values2.size()==3 && boundary.values2.back()==1.9999999999999996,"Step two ULP bound included");
     const auto outside=parse_dos("<Noion<Step>P=.1,.2,T=1,.5,1.9999999999999993,[N]=2;");
     check(outside.values2.size()==2,"Step outside two ULP bound excluded");
-    std::string many="<Noion<Step>P=1";for(int n=1;n<16;++n)many+=",1";many+=",T=1000,1,1015,[N]=2;";
+    std::string many="<Noion<Step>P=1";for(int n=1;n<16;++n)many+=","+std::to_string(n+1);many+=",T=1000,1,1015,[N]=2;";
     const auto max=parse_dos(many);check(max.values.size()*max.values2.size()==256,"Step 256 points");
-    many.insert(many.find(",T="),",1");rejected(many,"Step above 256 points");
+    many.insert(many.find(",T="),",17");rejected(many,"Step above 256 points");
+    const auto long_step=parse_dos("<Noion<Step>P=.1,T=300,1,2299,[Ne]=1;");
+    check(long_step.values.size()==2000 && long_step.values.back()==2299,"Step at 2000 points");
+    const auto reverse=parse_dos("<Noion<InTE<Step>T=1200,1300,P=10,-.01,.0099,[Ne]=1;");
+    check(reverse.values2.size()==1000 && dos_composition_point_limit(reverse)==2000,
+          "descending technical Step on the pressure axis");
+    const auto exact=parse_dos("<Noion<InTE<Step>T=1200,1300,P=10,-.01,.01,[Ne]=1;");
+    check(exact.values2.size()==1000 && exact.values2.back()==.01*.0980665 &&
+          dos_composition_point_limit(exact)==2000,"exact decimal pressure endpoint before unit conversion");
+    // Resuming T after the P increment must not replace the exact step literal.
+    const auto alternating=parse_dos("<Noion<InTE<Step>T=1200,P=10,-.01,T=1300,P=.01,[Ne]=1;");
+    check(alternating.axis=="T" && alternating.values==exact.values && alternating.axis2=="P" &&
+          alternating.values2==exact.values2,"interleaved first axis changed the decimal Step endpoint");
+    rejected("<Noion<Step>P=.1,T=1000,P=.2,T=100,[He]=1;","first axis completed an incomplete Step");
+    const auto zero=parse_dos("<Noion<Step>V=1,U=-.3,U=1e-1,U=0,[Ne]=1;");
+    check(zero.values.size()==4 && zero.values.back()==0,"exact decimal zero in repeated Step assignments");
+    const auto short_step=parse_dos("<Noion<Step>T=1200,P=10,-.01,.01000000000001,[Ne]=1;");
+    check(short_step.values.size()==999 && short_step.values.back()>.0199,"off-grid endpoint rounded into Step");
+    check(parse_dos("<Noion<Step>T=1000,P=1,-.1,.09999999999999999,[Ar]=1;").values.size()==9,
+          "preserve DOS rounding for a non-integral step count");
+    rejected("<Noion<Step>P=.1,I=20,-.01,0,[Ne]=1;","exact decimal endpoint exceeds 2000");
+    const auto fine=parse_dos("<Noion<Step>P=.1,T=1000.00000000000004,17e-14,1000.00000000033987,[Ne]=1;");
+    check(fine.values.size()==2000 && fine.values.back()==1000.00000000033987,
+          "decimal Step index shifted by rounded start and end");
+    check(parse_dos("<Noion<Step>P=.1,T=2000.0000000000001,3e-13,2000.0000000000004,[Ne]=1;").values.size()==2,
+          "decimal Step duplicated the final temperature");
+    const std::string grid_tail=",(N0%He),(80%Ar),N0=10,11,12,13,14,15,16,17,18,19;";
+    const auto grid=parse_dos("<Noion<Step>P=.1,.2,T=1000,1,1099"+grid_tail);
+    check(grid.composition_points.size()==10 && grid.values.size()==2 && grid.values2.size()==100,
+          "Step product of both axes and N at 2000 points");
+    const auto continued=parse_dos("<Noion<Step>P=.1,T=1000,1,P=.2,T=1099"+grid_tail);
+    check(continued.values==grid.values && continued.values2==grid.values2 &&
+          continued.composition_points.size()==grid.composition_points.size(),
+          "continued first axis changed the 2000-point Step and N grid");
+    rejected("<Noion<Step>P=.1,T=1000,1,1099,P=.2,.3"+grid_tail,"continued first axis exceeded 2000 Step and N points");
+    rejected("<Noion<Step>P=.1,.2,T=1000,1,1100"+grid_tail,"Step and N above 2000 points");
+    rejected("<Noion<Step>P=.1,.2,T=1000,1,2000,[Ne]=1;","Step grid above 2000 points");
+    rejected("<Noion<Step>P=.1,I=1,1,2001,(100%N2[0]);","replaced Step energy list above 2000");
+    rejected("<Noion<Inbibl<Step>P=.1,I=1,1,257,(100%He[0]);He,300,2000,40,5,0,0,0,0,0,0;ENDEND",
+             "extended replacement in a private table");
+    rejected("<Noion<Step>P=.1,T=300,1,556,FUEL=(H2),OX=(O2),ALPHA=1;","extended Step with ALPHA");
+    auto tampered=long_step;
+    tampered.values[100]=400.5;
+    bool refused=false;
+    try { (void)execute_dos(tampered,{},data); } catch(const std::runtime_error&) {refused=true;}
+    check(refused,"modified long Step passed as original progression");
     rejected("<Noion<Step>P=.1,.2,T=1e308,1e308,1.7e308,[N]=2;","Step overflow");
     rejected("<Noion<Step>P=.1,.2,T=1,1e-20,2,[N]=2;","Step non-advancing");
     rejected("<Noion<Step>P=.1,.2,T=1000,-100,1200,[N]=2;","Step wrong direction");
-    rejected("<Noion<Step>P=.1,.2,I=1,1,2,(100%N2[0]);","Step component enthalpy override");
+    const auto energy_step=parse_dos("<Noion<Step>P=.1,.2,I=1,1,2,(100%N2[0]);");
+    check(energy_step.axis=="P" && energy_step.values.size()==2 && energy_step.axis2.empty() &&
+          energy_step.energy_series_override && energy_step.energy_series_override->requested_values_kJ_kg==std::vector<double>({1,2}),
+          "Step component enthalpy override retains only the pressure series");
+    rejected("<Noion<Step>P=.1,.2,I=1,-1,2,(100%N2[0]);","invalid overridden Step");
     const auto one_second=parse_dos("<Noion<Step>P=.1,.2,T=1000,100,1000,[N]=2;");
     check(one_second.axis=="P" && one_second.axis2.empty() && one_second.values.size()==2,"Step singleton second axis");
     const auto singleton_json=parse(dos_json(execute_dos(one_second,opts,data)));
@@ -631,14 +1102,206 @@ static void verify_two_axis_step(const std::vector<Species>& data) {
     }
 }
 
+static void verify_numeric_condensed_prefixes() {
+    const auto silver=formula_atoms("Ag");
+    const auto zero=parse_dos("<Noion>P=.1,T=3000,[Ag]=1,DEL=0*Ag;");
+    check(zero.exclusions.size()==1 && zero.exclusions[0].condensed && zero.exclusions[0].charge==0 &&
+          zero.exclusions[0].atoms==silver,"DEL zero prefix denotes condensed Ag");
+    const auto mixed=parse_dos("<Ion>P=.1,T=3000,[Ag]=1,DEL=1*Ag,+1*Ag;");
+    const auto& del=mixed.exclusions;
+    check(del.size()==2 && del[0].source_name=="1*Ag" && del[0].condensed && del[0].charge==0 &&
+          del[1].source_name=="+1*Ag" && !del[1].condensed && del[1].charge==1 &&
+          del[0].atoms==silver && del[1].atoms==silver,"DEL distinguishes condensed Ag from Ag+");
+    rejected("<Noion>P=.1,T=3000,[Ag]=1,DEL=K*Ag,1*Ag;","duplicate condensed DEL aliases");
+    const auto fixed=parse_dos("<Noion>P=.1,T=3000,[Ag]=1,FIX=12*Ag-.25;");
+    check(fixed.fixed_species.size()==1,"one fixed Ag phase");
+    const auto& ag=fixed.fixed_species.front();
+    check(ag.source_name=="12*Ag" && ag.condensed && ag.charge==0 && ag.atoms==silver &&
+          ag.moles_per_kg==.25,"FIX multi-digit phase prefix and amount");
+    for(const auto* axis:{"T=3000","U=1000","S=1"}) {
+        const auto volume=parse_dos(std::string("<Noion>V=1,")+axis+",[Ag]=1,FIX=12*Ag-.25;");
+        const auto& phase=volume.fixed_species.at(0);
+        check(phase.condensed && phase.source_name==ag.source_name && phase.atoms==silver &&
+              phase.moles_per_kg==ag.moles_per_kg,"volume lost numeric condensed FIX prefix");
+    }
+}
+
+static void verify_volume_fixed_condensate(const std::vector<Species>& data) {
+    const auto number=[](double x){std::ostringstream o;o.imbue(std::locale::classic());o<<std::setprecision(17)<<x;return o.str();};
+    const std::string prefix="<Noion>V=1,",feed=",[C]=1,[Ar]=1,FIX=K*C-1;";
+    DosOptions opts;opts.candidates={"C","Ar"};opts.t_min=1700;opts.t_max=1900;
+    const auto job=parse_dos(prefix+"T=1800"+feed);
+    const auto direct=execute_dos(job,opts,data);
+    check(direct.status=="complete" && direct.points.at(0).output,"V,T fixed graphite with free gas");
+    const auto& tv=std::get<SingleSnapshot>(direct.points[0].output->snapshot.value().result).tp_result.value();
+    // Both free gases are monatomic. One mole of carbon is outside the gas.
+    const double gas=job.elements[*element_index("C")]+job.elements[*element_index("Ar")]-1;
+    const auto verify=[&](const Result& state) {
+        check(state.gas_only_condensed_volume_ignored &&
+              std::any_of(state.amounts.begin(),state.amounts.end(),[](const Amount& a){
+                  return a.condensed && a.name=="C(gr)" && a.moles==1;
+              }),"fixed graphite or gas volume approximation missing");
+        near(state.temperature_K,1800,.05,"fixed graphite temperature");
+        near(state.properties.ideal_gas_volume_m3,job.volume_m3_kg,1e-9,"fixed graphite gas volume");
+        near(state.pressure_Pa,gas*gas_constant*state.temperature_K/job.volume_m3_kg,1e-8*state.pressure_Pa,"fixed graphite gas pressure");
+    };
+    verify(tv);
+    const auto u=number((tv.properties.enthalpy_J-tv.pressure_Pa*job.volume_m3_kg)/1000);
+    const auto s=number(tv.properties.entropy_J_per_K/1000);
+    const auto uv=execute_dos(parse_dos(prefix+"U="+u+feed),opts,data);
+    check_condensed_uv(uv,1800,job.volume_m3_kg);
+    verify(uv.points[0].uv_result->tv_result);
+    const auto vs=execute_dos(parse_dos(prefix+"S="+s+feed),opts,data);
+    check(vs.status=="complete" && vs.points.at(0).vs_result,"V,S fixed graphite with free gas");
+    verify(vs.points[0].vs_result->tv_result);
+
+    const auto carbon=parse_dos(prefix+"T=1800,[C]=1;").elements[*element_index("C")];
+    for(const auto* axis:{"T=1800","U=1000","S=1"}) {
+        const auto solid=parse_dos(prefix+axis+",[C]=1,FIX=K*C-"+number(carbon)+";");
+        const auto result=execute_dos(solid,opts,data);
+        const auto& point=result.points.at(0);
+        check(result.status=="failed" && !point.output && !point.uv_result && !point.vs_result && !point.condensate_tv &&
+              (point.error.find("gas")!=std::string::npos || point.error.find("газ")!=std::string::npos),
+              "expected missing gas for fully fixed graphite in "+std::string(axis)+": "+point.error);
+    }
+}
+
+static void verify_nasa_condensed_constraints(const std::vector<Species>& data) {
+    const auto state=[](const DosPoint& point) -> const Result& {
+        check(point.output && point.error.empty(),"missing constrained TP point: "+point.error);
+        return std::get<SingleSnapshot>(point.output->snapshot.value().result).tp_result.value();
+    };
+    const auto fixed_phase=[&](const DosPoint& point,const std::string& phase,double amount) {
+        const auto& tp=state(point);
+        check(std::count_if(tp.amounts.begin(),tp.amounts.end(),[](const Amount& a){return a.condensed;})==1 &&
+              std::any_of(tp.amounts.begin(),tp.amounts.end(),[&](const Amount& a) {
+                  return a.condensed && a.name==phase && a.moles==amount;
+              }),"incorrect fixed phase or amount: "+phase);
+    };
+    const std::string series="<Noion>P=.1,T=350,371.01,600,2400,[Na]=1,[Ar]=1,";
+    for (bool manual:{false,true}) {
+        DosOptions opts;
+        if(manual) opts.candidates={"Na","Ar"};
+        const auto fixed=execute_dos(parse_dos(series+"FIX=K*Na-.25;"),opts,data);
+        check(fixed.status=="partial" && fixed.points.size()==4,"Na FIX phase series");
+        fixed_phase(fixed.points[0],"Na(cr)",.25);
+        const auto& boundary=fixed.points[1];
+        check(!boundary.output && !boundary.skipped && boundary.error.find("ambiguous")!=std::string::npos,
+              "FIX must report ambiguous Na phase at the transition");
+        fixed_phase(fixed.points[2],"Na(L)",.25);
+        const auto& outside=fixed.points[3];
+        check(!outside.output && !outside.skipped && !outside.error.empty(),"Na FIX outside phase coverage");
+
+        if(manual) opts.candidates={"Na","Na(cr)","Ar","Na(L)"};
+        const auto removed=execute_dos(parse_dos(series+"DEL=K*Na;"),opts,data);
+        check(removed.status=="complete" && removed.points.size()==4,"DEL Na phases across transition");
+        for(const auto& point:removed.points) {
+            const auto& tp=state(point);
+            check(std::none_of(tp.amounts.begin(),tp.amounts.end(),[](const Amount& a){return a.condensed;}) &&
+                  std::none_of(point.candidates.begin(),point.candidates.end(),[](const std::string& name){
+                      return name=="Na(cr)" || name=="Na(L)";
+                  }),"DEL left a Na phase in the state or candidates");
+            if(manual)check(point.candidates==std::vector<std::string>{"Na","Ar"},"DEL changed manual free gases");
+        }
+    }
+    DosOptions zr_opts;zr_opts.candidates={"Zr","O2"};
+    const auto zirconia=execute_dos(parse_dos("<Noion>P=.1,T=2000,[Zr]=1,[O]=2,FIX=k*ZrO2-1;"),zr_opts,data);
+    check(zirconia.status=="complete","ZrO2 FIX in one active interval");
+    fixed_phase(zirconia.points.at(0),"ZrO2(II)",1);
+
+    const auto reject=[&](const std::string& source,const std::vector<Species>& catalog,const std::string& diagnostic) {
+        const auto job=parse_dos(source);
+        try { (void)execute_dos(job,DosOptions{},catalog); }
+        catch(const std::runtime_error& e) {
+            check(std::string(e.what()).find(diagnostic)!=std::string::npos,"unexpected phase diagnostic: "+std::string(e.what()));
+            return;
+        }
+        throw std::runtime_error("accepted conflicting phase selection: "+source);
+    };
+    reject("<Noion>P=.1,T=600,[Na]=1,FIX=K*Na-.25,FIX=1*Na-.25;",data,"Duplicate resolved FIX");
+    reject("<Noion>P=.1,T=600,[Na]=1,DEL=1*Na,FIX=K*Na-.25;",data,"also excluded");
+    auto other=data;
+    auto copy=find_species(data,"Na(cr)");copy.name="Na(copy)";other.push_back(copy);
+    reject("<Noion>P=.1,T=350,[Na]=1,FIX=K*Na-.25;",other,"ambiguous");
+    reject("<Noion>P=.1,T=350,[Na]=1,DEL=K*Na;",other,"ambiguous");
+}
+
+static void verify_repeated_constraints(const std::vector<Species>& data) {
+    const std::string source="<Noion>FIX=H2O-1,DEL=O1H,P=.1,T=2000,[H]=2,FIX=H2-1,[O]=1,DEL=O3;";
+    const auto split=parse_dos(source);
+    check(split.source==source && split.fixed_species.size()==2 && split.exclusions.size()==2,
+          "interleaved FIX and DEL source or count");
+    const auto actual=execute_dos(split,DosOptions{},data);
+    const auto combined=execute_dos(parse_dos("<Noion>P=.1,T=2000,[H]=2,[O]=1,FIX=H2O-1,H2-1,DEL=O1H,O3;"),DosOptions{},data);
+    check(actual.status=="complete" && combined.status=="complete" &&
+          actual.fixed_species==combined.fixed_species && actual.excluded_species==combined.excluded_species &&
+          actual.excluded_species==std::vector<std::string>{"OH","O3"} &&
+          actual.points.at(0).candidates==combined.points.at(0).candidates,"repeated constraints changed selection");
+    const auto amounts=[](const DosResult& result) -> const auto& {
+        return std::get<SingleSnapshot>(result.points.at(0).output->snapshot->result).tp_result->amounts;
+    };
+    const auto& a=amounts(actual);
+    const auto& b=amounts(combined);
+    check(a.size()==b.size(),"repeated constraints changed product count");
+    for(size_t i=0;i<a.size();++i) {
+        check(a[i].name==b[i].name,"repeated constraints changed product order");
+        near(a[i].moles,b[i].moles,1e-12,"repeated constraints changed product amount");
+    }
+
+    const std::string base="<Noion>P=.1,T=2000,[O]=2,";
+    for(bool fix:{false,true}) {
+        std::string list=base;
+        const std::string assignment=fix?"FIX=":"DEL=";
+        for(int i=1;i<=20;++i) {
+            if(i!=1)list+=',';
+            if(i==1 || i==11)list+=assignment;
+            list+="O"+std::to_string(i)+(fix?"-.01":"");
+        }
+        const auto limit=parse_dos(list+";");
+        check((fix?limit.fixed_species.size():limit.exclusions.size())==20,assignment+"combined limit");
+        rejected(list+","+assignment+"O21"+(fix?"-.01;":";"),assignment+"combined overflow");
+    }
+    rejected(base+"DEL=O2,DEL=o2;","duplicate across DEL assignments");
+    const auto conflict=[&](const std::string& tail,const std::string& diagnostic) {
+        const auto job=parse_dos(base+tail);
+        try { (void)execute_dos(job,DosOptions{},data); }
+        catch(const std::runtime_error& e) {check(std::string(e.what()).find(diagnostic)!=std::string::npos,"unexpected constraint diagnostic");return;}
+        throw std::runtime_error("accepted conflicting constraints: "+tail);
+    };
+    conflict("FIX=O2-1,FIX=O2-2;","Duplicate resolved FIX");
+    conflict("DEL=O3,FIX=O-1,DEL=O2,FIX=O2-1;","also excluded");
+}
+
 static void verify_charged_fix(const std::vector<Species>& data) {
     const auto parsed=parse_dos("<Ion>P=.1,T=4000,[O]=2,FIX=-1*O-0.1,+1*O-1e-3,e--2e-3,эл.газ-3e-3;");
     check(parsed.fixed_species.size()==4 && parsed.fixed_species[0].charge==-1 && parsed.fixed_species[0].source_name=="-1*O" &&
           parsed.fixed_species[1].charge==1 && parsed.fixed_species[1].moles_per_kg==.001 &&
           parsed.fixed_species[2].electron && parsed.fixed_species[2].moles_per_kg==.002 && parsed.fixed_species[3].electron,
           "charged FIX names and exponent parsing");
+    for (const std::string gap:{" ","\r\n"}) for (bool electron:{false,true}) {
+        const std::string source="<Ion>P=.1,T=4000,[O]=2,FIX="+
+            (electron?"e-"+gap+"- .001":"-"+gap+"1 * O - .001")+";";
+        const auto spaced=parse_dos(source);
+        check(spaced.source==source && spaced.fixed_species.size()==1,"spaced FIX source changed");
+        const auto& fixed=spaced.fixed_species.front();
+        check(fixed.source_name==(electron?"e-":"-1*O") && fixed.charge==-1 && fixed.electron==electron &&
+              fixed.moles_per_kg==.001,"spaced FIX name, charge or quantity");
+        const auto auto_fix=execute_dos(spaced,DosOptions{},data);
+        check(auto_fix.status=="complete" && auto_fix.points.size()==1 && auto_fix.points[0].output,
+              "automatic spaced FIX failed");
+        const auto& state=*std::get<SingleSnapshot>(auto_fix.points[0].output->snapshot->result).tp_result;
+        check(state.ionized && std::abs(state.charge_residual_mol)<1e-9 &&
+              std::any_of(state.amounts.begin(),state.amounts.end(),[&](const Amount& a) {
+                  return a.name==(electron?"e-":"O-") && a.charge==-1 && std::abs(a.moles-.001)<1e-14;
+              }),"automatic spaced FIX lost fixed amount or charge balance");
+    }
     for(const auto* input:{"<Noion>P=.1,T=4000,[O]=2,FIX=-1*O-.1;",
                            "<Noion>P=.1,T=4000,[O]=2,FIX=e--.1;",
+                           "<Noion>P=.1,T=4000,[O]=2,FIX=- 1 * O - .001;",
+                           "<Noion>P=.1,T=4000,[O]=2,FIX=e-\r\n- .001;",
+                           "<Ion>P=.1,T=4000,[O]=2,FIX=-\r\n0 * O - .001;",
+                           "<Ion>P=.1,T=4000,[O]=2,FIX=- 1 * O .001;",
+                           "<Ion>P=.1,T=4000,[O]=2,FIX=e-\r\n.001;",
                            "<Ion>P=.1,T=4000,[O]=2,FIX=+0*O-.1;",
                            "<Ion>P=.1,T=4000,[O]=2,FIX=-999999999999*O-.1;",
                            "<Ion>P=.1,T=4000,[O]=2,FIX=k*+1*O-.1;",
@@ -678,6 +1341,42 @@ static void verify_charged_fix(const std::vector<Species>& data) {
     reject_execution("<Ion>P=.1,T=4000,[O]=2,FIX=+1*O-.001,+01*O-.002;","cation FIX alias duplicate");
     const auto automatic=execute_dos(parse_dos("<Ion>P=.1,T=4000,[O]=2,FIX=+1*O-.001,e--.001;"),DosOptions{},data);
     check(automatic.status=="complete" && automatic.points[0].output,"automatic charged FIX TP");
+    // At low T the fixed charge is much larger than the ionization of
+    // the unconstrained gas. Check both signs and a fixed electron.
+    for (const std::string axis:{"P=.1","V=1"}) for (const std::string species:{"- 1 * O","+1*O","e-"}) {
+        const auto src="<Ion>"+axis+",T=1000,[O]=2,[Ar]=5,FIX="+species+"-.00001;";
+        const auto solved=execute_dos(parse_dos(src),DosOptions{},data);
+        check(solved.status=="complete" && solved.points.at(0).output,"cold charged FIX failed");
+        const auto& gas=*std::get<SingleSnapshot>(solved.points[0].output->snapshot->result).tp_result;
+        const auto name=species=="e-"?"e-":species[0]=='-'?"O-":"O+";
+        double charge=0,fixed=0;
+        for(const auto& item:gas.amounts) {
+            if(item.name==name)fixed=item.moles;
+            charge+=item.moles*item.charge;
+        }
+        near(fixed,1e-5,0,"cold fixed charge amount");
+        near(charge,0,1e-14,"cold gas charge balance");
+        check(gas.max_kkt_residual<=1e-8,"cold charged FIX stationarity");
+        if(axis=="V=1")near(gas.properties.ideal_gas_volume_m3,1,1e-9,"cold fixed charge volume");
+        else near(gas.pressure_Pa,100000,.001,"cold fixed charge pressure");
+    }
+    for (const std::string axis:{"P=.1","V=1"}) {
+        const auto src="<Ion>"+axis+",T=1000,[O]=2,[Ar]=5,FIX=+1*Ar-.00001,FIX=- 1*O-.00001;";
+        const auto solved=execute_dos(parse_dos(src),DosOptions{},data);
+        check(solved.status=="complete" && solved.points.at(0).output,"cold compensated FIX failed");
+        const auto& gas=*std::get<SingleSnapshot>(solved.points[0].output->snapshot->result).tp_result;
+        double positive=0,negative=0;
+        int fixed=0;
+        for(const auto& item:gas.amounts) {
+            if(item.name=="Ar+" || item.name=="O-") {
+                near(item.moles,1e-5,0,"compensated FIX amount");
+                ++fixed;
+            } else if(item.charge>0)positive+=item.charge*item.moles;
+            else if(item.charge<0)negative-=item.charge*item.moles;
+        }
+        check(fixed==2 && positive>0 && negative>0,"compensated FIX lost free ions");
+        near(positive/negative,1,1e-9,"compensated FIX free charge balance");
+    }
     const auto check_charged=[&](const Result& v,const std::string& context) {
         bool ion=false,electron=false;
         for(const auto& item:v.amounts) {
@@ -760,6 +1459,120 @@ void verify_segment_preparation(const std::vector<Species>& data) {
     near(coord(excess[0],"N1"),0,0,"failed FIX coordinates retained");
 }
 
+void verify_small_pressure_report() {
+    const std::string source="<Noion>V=1,T=1800,[Ar]=1;";
+    const auto report=[&](const std::string& p,bool wide=false) {
+        const std::string pressure="      P="+p+"    T=1800         V=1            S=2.19226      I=1602.18  ";
+        std::string energy=wide
+            ? "      U=?5038.78     M=16.7342     Cp=0.926544     k=1          Cp\"=-0.18e+14"
+            : "      U=?602.18      M=14.7367     Cp=0.869684     k=1          Cp\"=-0.12e+14";
+        check(pressure.size()==77 && energy.size()==77,"invalid fixed-width SI fixture");
+        energy[8]='\0';
+        return "Исходные данные\r\n"+source+"\r\nХарактеристики равновесия - СИ\r\n"+pressure+"\r\n"+energy+"\r\n";
+    };
+    for (const auto& text:{report("0.1235e-5"),report("0.1003e-5",true),report("0.1584e-7"),report("0.107e-14")}) {
+        const auto automatic=decode_dos_document(text);
+        check(automatic.from_report && automatic.text==source && decode_dos_report_file(text).text==source,
+              "failed to recover source from SI report with small P and NUL in U");
+    }
+    const auto reject=[](const std::string& text) {
+        try { (void)decode_dos_report_file(text); }
+        catch (const std::runtime_error& error) {
+            check(std::string(error.what()).find("NUL")!=std::string::npos,"unexpected report diagnostic");
+            return;
+        }
+        throw std::runtime_error("unexpected NUL accepted in SI report");
+    };
+    for (const auto* p:{"0.1235e+5","0.1235E-5","0.1235e- ","0.1235e-x","0.12x5e-5","0.123e-05",
+                        "0.12e-123","1.1235e-5","0.123e-5 "}) reject(report(p));
+    auto other_column=report("0.1235e-5");
+    other_column.replace(other_column.find("T=1800 "),11,"T=0.1235e-5");
+    reject(other_column);
+    auto stray=report("0.1235e-5");
+    stray[stray.find("e-5")+2]='\0';
+    reject(stray);
+
+    // The DOS C/O table has a missing sign on U and a one-digit
+    // exponent on Cp". Preserve the strict field and row widths.
+    std::string carbon="Исходные данные\r\n"+source+"\r\nХарактеристики равновесия - СИ\r\n"
+        "      P=0.592019     T=2000         V=1            S=8.69899      I=-1936.13 \r\n"
+        "      U=?2528.15     M=35.701      Cp=1.29673      k=1.2958     Cp\"=-0.164e+8\r\n";
+    carbon[carbon.find('?')]='\0';
+    check(decode_dos_document(carbon).text==source && decode_dos_report_file(carbon).text==source,
+          "DOS C/O report with one-digit Cp exponent");
+    for(const auto* value:{"-0.164e+x","-0.164e+0","-0.164e8 ","-0.16xe+8","-0.164e+18"}) {
+        auto invalid=carbon;
+        invalid.replace(invalid.find("-0.164e+8"),9,value);
+        reject(invalid);
+    }
+
+    // Cu/O/Ar reports use a short Z row with a missing leading zero.
+    const std::string cu="<Noion>P=.1,T=600,[Cu]=1,[O]=.5,[Ar]=4;";
+    const std::string si="Исходные данные\r\n"+cu+"\r\nХарактеристики равновесия - СИ\r\n"
+        "      P=0.1          T=600          V=0.862598     S=3.23195      I=-220.706 \r\n"
+        "      U=-306.966     M=19.4521     Cp=0.517884     k=1.38428    Cp\"=0.517884 \r\n"
+        "     k\"=1.38428      A=345.55      Mu=0.0000373   Lt=0.0291416  Lt\"=0.0291416\r\n"
+        "     MM=51.4084   Cp.г=0.520328   k.г=1.6667    MM.г=39.948     R.г=208.137  \r\n";
+    const auto z_report=[&](const std::string& bm) {
+        std::string line="      Z=?.30927     Пл=0           Bm="+bm;
+        line[8]='\0';
+        return si+line+"\r\n                  Содержание компонентов - мoль/кг             \r\n";
+    };
+    for (const auto* bm:{"-0.58e-17","-0.53e-18","-0.20e-16","-0.49e-17"}) {
+        const auto text=z_report(bm);
+        const auto automatic=decode_dos_document(text);
+        check(automatic.from_report && automatic.text==cu && decode_dos_report_file(text).text==cu,
+              "failed to recover source from an SI report with a NUL in Z");
+    }
+    for (const auto* bm:{"-0.5e-17","-0.5xe-17","-0.08e-17","-0.58e+17","-0.58e-1x","-0.58e-07","-0.58e-17 "})
+        reject(z_report(bm));
+    const auto valid=z_report("-0.58e-17");
+    for (const auto* token:{"Z=",".30927","30927"," Пл=","Bm=","- СИ","V=0.862598","M=19.4521","Mu=",
+                             "MM.г=","208.137","- мoль/кг"}) {
+        auto broken=valid;
+        broken.at(broken.find(token))='?';
+        reject(broken);
+    }
+    reject("Исходные данные\r\n"+cu+"\r\n"+valid.substr(si.size()));
+    auto shifted=valid;
+    std::swap(shifted.at(si.size()+8),shifted.at(si.size()+9));
+    reject(shifted);
+    auto extra=valid;
+    extra.at(extra.find("Bm=")+4)='\0';
+    reject(extra);
+    auto in_source=valid;
+    in_source.at(in_source.find("T=600")+2)='\0';
+    reject(in_source);
+
+    // At 500 K ASTRA prints a single fractional digit for the silicate
+    // mixture. The other SI columns constrain the missing-zero layout.
+    const std::string silicate="<Ion<InSI<PrSI<PrM<PrFull>P=.1,T=500,(90%CaMgSi2O6),(10%Ar);";
+    std::string short_z="Исходные данные\r\n"+silicate+"\r\nХарактеристики равновесия - СИ\r\n"
+        "      P=0.1          T=500          V=0.104068     S=1.44576      I=-13060.4 \r\n"
+        "      U=-13070.8     M=10.8153     Cp=0.925649     k=1.023      Cp\"=0.925649 \r\n"
+        "     k\"=1.023        A=103.179     Mu=0.000033    Lt=0.0257618  Lt\"=0.0257618\r\n"
+        "     MM=92.4617   Cp.г=0.520328   k.г=1.6667    MM.г=39.948     R.г=208.137  \r\n"
+        "      Z=?.9         Пл=0           Bm=-0.32e-13\r\n"
+        "                  Содержание компонентов - мoль/кг             \r\n";
+    short_z.at(short_z.find('?'))='\0';
+    const auto recovered=decode_dos_document(short_z);
+    check(recovered.from_report && recovered.text==silicate && decode_dos_report_file(short_z).text==silicate,
+          "failed to recover source from a one-decimal SI Z row");
+    for(const auto* field:{".8   ",".90  ",".9 1 ",".0   ",".    "}) {
+        auto broken=short_z;
+        broken.replace(broken.find(".9   "),5,field);
+        reject(broken);
+    }
+    for(const auto* token:{"0.104068","208.137","- СИ","- мoль/кг","-0.32e-13"}) {
+        auto broken=short_z;
+        broken.at(broken.find(token))='1';
+        reject(broken);
+    }
+    auto truncated=valid;
+    truncated.replace(truncated.find(".30927"),6,".3    ");
+    reject(truncated);
+}
+
 void verify_vs_parser() {
         const auto vs=parse_dos("<Noion>V=1,S=7,[N]=2;");
         check(vs.vs && !vs.ps && !vs.hp && !vs.tv && !vs.uv && vs.volume_m3_kg==1 && vs.entropy_kJ_kg_K==7,"V,S scalar parsing");
@@ -775,7 +1588,8 @@ void verify_vs_parser() {
         rejected("<Noion>V=0,S=1,[N]=2;","V,S zero volume");
         rejected("<Noion>V=1,S=1e308,[N]=2;","V,S entropy overflow");
         rejected("<Noion>V=1,S=1,1e308,[N]=2;","V,S entropy series overflow");
-        rejected("<Noion>V=1,S=1,[C]=1,FIX=k*C-1;","V,S condensed FIX");
+        const auto vs_fixed=parse_dos("<Noion>V=1,S=1,[C]=1,FIX=k*C-1;");
+        check(vs_fixed.vs && vs_fixed.fixed_species.at(0).condensed,"V,S condensed FIX");
         const auto vs_ignored=[](const DosJob& job) {return std::any_of(job.warnings.begin(),job.warnings.end(),[](const std::string& w){return w.find("energies are not used in V,S")!=std::string::npos;});};
         check(vs_ignored(parse_dos("<Noion>V=1,S=7,(100%N2[50]);")),"V,S component energy warning");
         check(vs_ignored(parse_dos("<Noion>V=1,S=7,(N1%N2[50]),(N2%O2),N1=50,60,N2=50,40;")),"V,S composition-series energy warning");
@@ -832,7 +1646,7 @@ int main() {
             invalid=custom;invalid.ionized=true;reject_job(invalid);
             invalid=custom;invalid.hp=true;reject_job(invalid);
             invalid=custom;invalid.no_sol=true;reject_job(invalid);
-            invalid=custom;invalid.axis="T";invalid.values={1000,1500};reject_job(invalid);
+            invalid=custom;invalid.axis="T";invalid.values={1000,-1500};reject_job(invalid);
             auto poisoned=std::make_shared<std::vector<Species>>(*custom.astra_user_species);
             poisoned->front().charge=1;invalid=custom;invalid.astra_user_species=poisoned;reject_job(invalid);
             reject_job(custom,CommandSolvers{[](const Request& r,const std::vector<Species>& s){return solve(r,s);},solve_hp});
@@ -850,30 +1664,34 @@ int main() {
             check(before.status=="complete" && before.points.size()==1 && before.points[0].output,"NASA baseline missing");
             const auto result=execute_dos(overlay,DosOptions{{"H2"}},data);
             check(result.status=="partial" && result.astra_overlay && result.astra_overlay->active && result.astra_overlay->species=="H2","Incomp direct result");
-            for(const auto* temperature:{"800","1200","1201"}) {
+            for(const auto* temperature:{"799","800","1200","1201"}) {
                 const std::string source=std::string("<Noion<Incomp>P=.101325,T=")+temperature+
                     ",[H]=2;H3,800,1200,75,9,0,0,0,0,0,500;END";
                 const auto input=parse_dos(source);
                 const auto output=execute_dos(input,DosOptions{},data);
-                const bool active=std::string(temperature)!="1201";
+                const bool in_range=std::string(temperature)=="800" || std::string(temperature)=="1200";
                 check(output.status=="partial" && output.points[0].output && output.astra_overlays.size()==1 &&
-                      output.astra_overlays[0].species=="H3" && output.astra_overlays[0].active==active &&
-                      output.astra_overlays[0].kind==(active?"added":"omitted") && input.astra_user_species->front().name=="H3",
+                      output.astra_overlays[0].species=="H3" && output.astra_overlays[0].active &&
+                      output.astra_overlays[0].kind==(in_range?"added":"extrapolated") &&
+                      output.astra_overlays[0].minimum_K==800 && output.astra_overlays[0].maximum_K==1200 &&
+                      input.astra_user_species->front().intervals.front().minimum_K==800 &&
+                      output.job.astra_user_species->front().intervals.front().maximum_K==1200,
                       "Incomp new species snapshot and interval");
-                check(std::any_of(output.warnings.begin(),output.warnings.end(),[](const auto& w){return w.find("новые вещества доступны только внутри")!=std::string::npos && w.find("вне них исключаются")!=std::string::npos;}),"Incomp new species warning");
                 bool missing=false;try {(void)find_species(data,"H3");}catch(const std::exception&){missing=true;}
                 check(missing,"Incomp new species changed pinned NASA");
-                if(!active) {
-                    bool unavailable=false;
-                    try {(void)execute_dos(input,DosOptions{{"H3"}},data);}catch(const std::exception& e){unavailable=std::string(e.what()).find("H3 unavailable")!=std::string::npos;}
-                    check(unavailable,"Incomp omitted explicit candidate must fail");
-                }
+                const auto manual=execute_dos(input,DosOptions{{"H3"}},data);
+                check(manual.points.at(0).output.has_value(),"Incomp extrapolated manual species unavailable");
             }
             {
-                const auto mixed=parse_dos("<Noion<Incomp>P=.101325,T=1201,[H]=2;H2,300,1200,60,7,0,0,0,0,0,2000;H3,800,1200,75,9,0,0,0,0,0,500;END");
+                const auto mixed=parse_dos("<Noion<Incomp>P=.101325,T=1201,[H]=2;H2,300,1200,60,7,0,0,0,0,0,2000;"
+                    "H3,800,1200,75,9,0,0,0,0,0,500;H3,1400,1600,75,9,0,0,0,0,0,500;END");
                 const auto output=execute_dos(mixed,DosOptions{},data);
-                check(output.astra_overlays.size()==2 && output.astra_overlays[0].kind=="replace" && !output.astra_overlays[0].active && output.astra_overlays[1].kind=="omitted", "Incomp mixed omitted metadata");
-                check(std::any_of(output.warnings.begin(),output.warnings.end(),[](const auto& w){return w.find("новые вещества доступны только внутри")!=std::string::npos && w.find("вне них исключаются")!=std::string::npos && w.find("Для существующих веществ вне интервалов")!=std::string::npos;}),"Incomp mixed warning");
+                check(output.astra_overlays.size()==3 && output.astra_overlays[0].kind=="replace" &&
+                      !output.astra_overlays[0].active && output.astra_overlays[1].kind=="omitted" &&
+                      output.astra_overlays[2].kind=="omitted", "Incomp mixed interior gap metadata");
+                bool unavailable=false;
+                try {(void)execute_dos(mixed,DosOptions{{"H3"}},data);}catch(const std::exception& e){unavailable=std::string(e.what()).find("H3 unavailable")!=std::string::npos;}
+                check(unavailable,"Incomp interior gap explicit candidate must fail");
             }
             for(const auto& temperature:std::vector<std::pair<std::string,std::pair<bool,bool>>>{{"800",{true,true}},{"1001",{false,true}},{"1201",{false,false}}}) {
                 const std::string source="<Noion<Incomp>P=.101325,T="+temperature.first+",[H]=2;H,300,1000,40,6,0,0,0,0,0,1000;h2,800,1200,60,7,0,0,0,0,0,2000;END";
@@ -979,6 +1797,9 @@ int main() {
             reject(overlay,data,CommandSolvers{[](const Request& r,const std::vector<Species>& s){return solve(r,s);},solve_hp});
         }
         verify_axes(data);
+        verify_element_composition_series(data);
+        verify_zero_mass_portions();
+        verify_he_ar_composition_grid(data);
         verify_segment_preparation(data);
         verify_entropy_parser();
         // Technical input units from ASTRA: 1 ata = 0.0980665 MPa,
@@ -1084,13 +1905,16 @@ int main() {
         const auto fix_parse=parse_dos("<Noion> P=2,T=2000,(100%N2H4),FIX=N1H3-19.503, H2-1e-3,DEL=N2;");
         check(fix_parse.fixed_species.size()==2 && fix_parse.fixed_species[0].source_name=="N1H3" && fix_parse.fixed_species[0].moles_per_kg==19.503 &&
               fix_parse.fixed_species[1].moles_per_kg==.001 && fix_parse.exclusions.size()==1,"FIX list and exponent parsing");
-        check(parse_dos("<Noion>P=.1,T=2000,[C]=1,[H]=4,FIX=k*C-1;").fixed_species[0].condensed,"FIX condensed spelling");
-        for(const auto* bad:{"<Noion>V=1,T=2000,[C]=1,[H]=4,FIX=k*C-1;",
-                             "<Noion>V=1,U=0,[C]=1,[H]=4,FIX=k*C-1;",
-                             "<Noion>P=.1,T=2000,[H]=2,[O]=1,FIX=H2O-0;",
+        for(const auto* state:{"P=.1,T=2000","V=1,T=2000","V=1,U=0"})
+            check(parse_dos(std::string("<Noion>")+state+",[C]=1,[H]=4,FIX=k*C-1;").fixed_species.at(0).condensed,
+                  "FIX condensed spelling");
+        for(const auto* bad:{"<Noion>P=.1,T=2000,[H]=2,[O]=1,FIX=H2O-0;",
                              "<Noion>P=.1,T=2000,[H]=2,[O]=1,FIX=H2O--1;",
-                             "<Noion>P=.1,T=2000,[H]=2,[O]=1,FIX=+1*H-1;",
-                             "<Noion>P=.1,T=2000,[H]=2,[O]=1,FIX=H2O-1,FIX=H2-1;"}) rejected(bad,"unsupported or invalid FIX");
+                             "<Noion>P=.1,T=2000,[H]=2,[O]=1,FIX=+1*H-1;"}) rejected(bad,"unsupported or invalid FIX");
+        const auto separate=parse_dos("<Noion>P=.1,T=2000,[H]=2,[O]=1,FIX=H2O-1,FIX=H2-1;");
+        check(separate.fixed_species.size()==2 && separate.fixed_species[0].source_name=="H2O" &&
+              separate.fixed_species[1].source_name=="H2","separate FIX assignments preserve order");
+        verify_repeated_constraints(data);
         DosOptions fixed_options;fixed_options.candidates={"H2","O2","H2O","H","O","OH"};
         const auto fixed_job=parse_dos("<Noion<PrFull>P=.1,T=2000,[H]=2,[O]=1,FIX=H2O-1;");
         const auto fixed_result=execute_dos(fixed_job,fixed_options,data);
@@ -1293,8 +2117,7 @@ int main() {
         catch(const std::runtime_error& e){check(std::string(e.what()).find("Duplicate resolved FIX")!=std::string::npos,"FIX duplicate diagnostic");}
         try { (void)execute_dos(parse_dos("<Noion>P=.1,T=2000,[C]=1,[H]=1,FIX=C999H999-1;"),fixed_options,data);throw std::runtime_error("FIX unknown accepted"); }
         catch(const std::runtime_error& e){check(std::string(e.what()).find("FIX species is unavailable")!=std::string::npos,"FIX unavailable diagnostic");}
-        try { (void)execute_dos(parse_dos("<Noion>P=.1,T=2000,[Zr]=1,[O]=2,FIX=k*ZrO2-1;"),fixed_options,data);throw std::runtime_error("FIX ambiguous accepted"); }
-        catch(const std::runtime_error& e){check(std::string(e.what()).find("FIX species is ambiguous")!=std::string::npos,"FIX ambiguity diagnostic");}
+        verify_nasa_condensed_constraints(data);
         std::string too_many_fixed="<Noion>P=.1,T=2000,[H]=2,FIX=";
         for(int i=0;i<21;++i)too_many_fixed+=(i?",H2-1":"H2-1");
         rejected(too_many_fixed+";","FIX 20 species limit");
@@ -1323,11 +2146,15 @@ int main() {
             check(parse_dos(std::string("<NOI>")+name+"=x,P=.1,T=3000,[H]=2;").elements[1]>0,"variant prefix");
         rejected("<No>P=.1,T=3000,[H]=2;","directive too short");
         check(!parse_dos("<Noi<Noion>P=.1,T=3000,[H]=2;").ionized,"repeated neutral directive");
-        rejected("<Noi>VARI=x,VARIANT=y,P=.1,T=3000,[H]=2;","duplicate variant prefixes");
+        const auto unlabelled = parse_dos("<Noi>P=.1,T=3000,[H]=2;");
+        for (const auto* labels : {"VARI=x,VARIANT=y", "DATE=x,DATA=y", "DAT=x,DATE=y"}) {
+            const auto job = parse_dos(std::string("<Noi>") + labels + ",P=.1,T=3000,[H]=2;");
+            check(job.elements == unlabelled.elements && job.source.find(labels) != std::string::npos,
+                  "repeated labels changed the composition or lost their text");
+        }
         const auto example5_date=parse_dos("<INTE<PRTE<PRFULL<PRP> DATE = 20 декабря 1990, VAR = Light, v=0.0583,U=0,[Zr]=1,[O]=2;");
         check(example5_date.uv && example5_date.source.find("DATE = 20 декабря 1990")!=std::string::npos,"EXAMPLE5 DATE metadata and original input");
-        rejected("<Noion>DATE=x,DATA=y,P=.1,T=3000,[H]=2;","duplicate DATE and DATA metadata");
-        rejected("<Noion>DAT=x,DATE=y,P=.1,T=3000,[H]=2;","duplicate DAT and DATE metadata");
+        rejected("<Noion>DATEX=x,P=.1,T=3000,[H]=2;","unknown date keyword");
 
         const auto selected = automatic_candidates({0,2,1,0}, 1000, 4000, true, data);
         check(std::find(selected.begin(),selected.end(),"H2O")!=selected.end(), "automatic water candidate");
@@ -1344,11 +2171,39 @@ int main() {
         const auto range_json=parse(dos_json(mixed_result));
         const auto& json_candidates=range_json.object.at("points").array[2].object.at("candidates").array;
         check(std::any_of(json_candidates.begin(),json_candidates.end(),[](const auto& v){return v.text=="C(gr)";}), "per-point JSON candidates");
-        std::string expected_candidates="Выбранные вещества и фазы: ";
+        std::string expected_candidates="Кандидаты для расчёта — ";
         for(const auto& name:mixed_result.points[2].candidates) expected_candidates+=name+" ";
         const auto mixed_range_report=dos_report(mixed_result);
         const auto third_point=mixed_range_report.find("Точка 3");
         check(third_point!=std::string::npos && mixed_range_report.find(expected_candidates,third_point)!=std::string::npos, "per-point text candidates");
+
+        const std::string steam = "P=.1,T=1000,3000,(100%H2O);";
+        const std::string label = "Кандидаты для расчёта — ";
+        for (const std::string mode : {"PrM", "PrR", "PrP", "PrC"}) {
+            const auto report = dos_report(execute_dos(parse_dos("<Noion<"+mode+">"+steam), {}, data));
+            const auto start = report.find(label);
+            check(start != std::string::npos && report.find(label,start+label.size()) == std::string::npos,
+                  "common candidate list duplicated or missing");
+            check(report.find("Показано 3 из 9") != std::string::npos && report.find("Показано 8 из 9") != std::string::npos &&
+                  report.find("моль/кг включительно") != std::string::npos && report.find("\nO3 [газ") == std::string::npos,
+                  "water report did not explain its displayed composition");
+            const auto full = dos_report(execute_dos(parse_dos("<Noion<PrFull<"+mode+">"+steam), {}, data));
+            check(full.find("Показано 9 из 9") != std::string::npos && full.find("\nO3 [газ") != std::string::npos,
+                  "full report lost trace species");
+        }
+        const auto changing = dos_report(execute_dos(parse_dos(
+            "<Noion>P=.1,T=300,(N0%He),(N1%Ar),N0=0,100,0,N1=0,0,100;"), {}, data));
+        const auto helium_point = changing.find("Точка 2");
+        const auto argon_point = changing.find("Точка 3");
+        check(helium_point != std::string::npos && argon_point != std::string::npos &&
+              changing.find(label+"список отсутствует") < helium_point &&
+              changing.find(label+"He ",helium_point) < argon_point &&
+              changing.find(label+"Ar ",argon_point) != std::string::npos,
+              "candidate lists do not follow the composition after an invalid first point");
+        const auto ion_report=dos_report(execute_dos(parse_dos("<Ion<PrFull>V=1,T=3000,(20%He),(80%Ar);"),{},data));
+        check(ion_report.find(label)!=std::string::npos && ion_report.find("Показано 5 из 5")!=std::string::npos &&
+              ion_report.find("He+")!=std::string::npos && ion_report.find("Ar+")!=std::string::npos,
+              "ionized report must distinguish candidates and calculated amounts");
 
         // Mass-normalisation reference calculated independently from atomic weights
         // 1.00794 and 15.9994 g/mol, for one kilogram of H2O elements.
@@ -1358,7 +2213,9 @@ int main() {
         near(water.pressure_MPa, 0.1, 0, "input pressure MPa");
 
         verify_pr0_compatibility(data);
+        verify_repeated_state_axes();
         verify_two_axis_step(data);
+        verify_numeric_condensed_prefixes();
         verify_charged_fix(data);
         verify_fuel_series(data);
         verify_chon_fuel(data);
@@ -1436,8 +2293,10 @@ int main() {
         check(dos_report(component_uv).find("внутренняя энергия компонента")!=std::string::npos,"UV component energy report label");
         const auto uv_json=parse(dos_json(uv));
         check(uv_json.object.at("input").object.at("internal_energy_unit").text=="kJ/kg","DOS U unit");
-        const auto uv_reverse=execute_dos(parse_dos("<Noion<List>U="+u_text.str()+",V="+volume_text.str()+","+volume_text.str()+",[H]=2,[O]=1;"),tv_opts,data);
+        const auto uv_reverse=execute_dos(parse_dos("<Noion<List>U="+u_text.str()+",V="+volume_text.str()+","+volume_text.str()+","+std::to_string(water_volume*2)+",[H]=2,[O]=1;"),tv_opts,data);
         check(uv_reverse.status=="complete" && uv_reverse.points.size()==2,"DOS UV reversed volume list");
+        near(uv_reverse.points[0].value.value(),water_volume,1e-9,"DOS UV first volume");
+        near(uv_reverse.points[1].value.value(),water_volume*2,1e-6,"DOS UV second distinct volume");
         std::ostringstream u_end;u_end.imbue(std::locale::classic());u_end<<std::setprecision(17)<<water_u+2;
         const auto uv_step=execute_dos(parse_dos("<Noion<Step>V="+volume_text.str()+",U="+u_text.str()+",1,"+u_end.str()+",[H]=2,[O]=1;"),tv_opts,data);
         check(uv_step.status=="complete" && uv_step.points.size()==3,"DOS UV energy step");
@@ -1462,7 +2321,7 @@ int main() {
         auto fixed_soot_uv_opts=soot_opts;fixed_soot_uv_opts.t_min=1700;fixed_soot_uv_opts.t_max=1900;
         const auto fixed_soot_uv=execute_dos(parse_dos("<Noion>V="+fixed_soot_v.str()+",U="+fixed_soot_u.str()+",[C]=1,[H]=4,FIX=H2-1;"),fixed_soot_uv_opts,data);
         check_condensed_uv(fixed_soot_uv,1800,fixed_gas_soot_tp.properties.ideal_gas_volume_m3);
-        rejected("<Noion>V="+fixed_soot_v.str()+",U="+fixed_soot_u.str()+",[C]=1,[H]=4,FIX=k*C-1;","UV must reject fixed condensed phase");
+        verify_volume_fixed_condensate(data);
         // A search probe can contain condensate while the target is gas-only.
         DosOptions carbon_opts;carbon_opts.candidates={"CO","CO2","O2","C(gr)"};
         const auto carbon_tp=execute_dos(parse_dos("<Noion>P=.1,T=2500,[C]=1,[O]=1.5,FIX=O2-.1;"),carbon_opts,data);
@@ -1671,8 +2530,9 @@ int main() {
         const auto& soot_state=*std::get<SingleSnapshot>(soot_tv.points[0].output->snapshot->result).tp_result;
         check(soot_state.gas_only_condensed_volume_ignored,"DOS VT snapshot volume marker missing");
         check(dos_report(soot_tv).find("объём конденсата не учитывается")!=std::string::npos,"DOS VT warning missing");
-        const auto soot_series=execute_dos(parse_dos("<Noion<List>V="+soot_volume.str()+",T=1800,1800,[C]=1,[H]=4;"),soot_opts,data);
+        const auto soot_series=execute_dos(parse_dos("<Noion<List>V="+soot_volume.str()+",T=1800,1800,1801,[C]=1,[H]=4;"),soot_opts,data);
         check(soot_series.status=="complete" && soot_series.points.size()==2 && soot_series.points[1].output && dos_json(soot_series).find("gas_only_condensed_volume_ignored")!=std::string::npos,"condensed VT series");
+        check(soot_series.points[1].value==1801,"condensed VT duplicate displaced the second temperature");
         auto bad_tv=execute_dos(parse_dos("<Noion>V="+soot_volume.str()+",T=1800,[C]=1,[H]=4;"),soot_opts,data,
             {[](const Request& r,const std::vector<Species>& d){auto v=solve(r,d);v.pressure_Pa*=2;return v;},solve_hp});
         check(bad_tv.status=="failed" && !bad_tv.points[0].output && bad_tv.points[0].error.find("equation of state")!=std::string::npos,"condensed VT must reject broken equation of state");
@@ -1713,6 +2573,44 @@ int main() {
         check(conventional_co[0]==1 && conventional_co[2]==1 && conventional_co[co_index]==0,"ordinary CO formula changed");
         const auto conventional_gui=parse_dos("<Noion>P=.1,T=3000,(100%CO);",DosFormulaSyntax::conventional);
         near(conventional_gui.elements[0],astra_co.elements[0],0,"ordinary formula mode preserved");
+        for (const auto* input : {"CO2","CO","CH4","NO2","NO","Co2","H2O","He","N2",
+                                  "CH3CH3","CO0.1O0.2","CH0.5","CO2e-2","CH1e-12","C1e+2O2"}) {
+            const auto encoded=astra_formula_from_conventional(input);
+            check(astra_formula_atoms(encoded)==formula_atoms(input),
+                  std::string("conventional formula lost atoms in ASTRA encoding: ")+input);
+        }
+        for (const auto* input : {"H2O","He","N2","Co2","C1e+2O2"})
+            check(astra_formula_from_conventional(input)==input,"unambiguous formula spelling changed");
+        check(astra_formula_from_conventional("CO2")=="C1O2" &&
+              astra_formula_from_conventional("CO")=="C1O1" &&
+              astra_formula_from_conventional("CH4")=="C1H4","explicit ASTRA unit coefficients missing");
+        for (const auto* input : {"CO2","CO","CH4","NO2","NO"}) {
+            const std::string prefix="<Noion>P=.1,T=3000,(100%";
+            const auto conventional=parse_dos(prefix+input+");",DosFormulaSyntax::conventional);
+            const auto generated=parse_dos(prefix+astra_formula_from_conventional(input)+");");
+            check(generated.elements==conventional.elements &&
+                  generated.pressure_MPa==conventional.pressure_MPa && generated.temperature_K==conventional.temperature_K,
+                  "generated DOS source changed the conventional composition");
+        }
+        const auto nobelium_mass=atomic_mass_g_mol(*element_index("No"));
+        if (nobelium_mass) {
+            check(astra_formula_from_conventional("No")=="No" &&
+                  astra_formula_atoms(astra_formula_from_conventional("No"))==formula_atoms("No"),
+                  "nobelium formula changed to nitrogen oxide");
+        } else {
+            bool missing_mass=false;
+            try { (void)astra_formula_from_conventional("No"); }
+            catch (const std::runtime_error& error) {
+                missing_mass=std::string(error.what()).find("Atomic mass unavailable for No")!=std::string::npos;
+            }
+            check(missing_mass,"ASTRA formula encoding guessed an unavailable atomic mass");
+        }
+        for (const auto* input : {"","co2","C0","C-1","C1e+","C1e9999","CH4;","(OH)2"}) {
+            bool invalid=false;
+            try { (void)astra_formula_from_conventional(input); }
+            catch (const std::runtime_error&) { invalid=true; }
+            check(invalid,std::string("ASTRA formula encoding accepted invalid conventional input: ")+input);
+        }
         for(const auto& item:std::vector<std::pair<std::string,std::string>>{{"Er","ER"},{"Eu","EU"},{"Es","ES"}}) {
             const auto idx=element_index(item.first).value();
             const auto mass=atomic_mass_g_mol(idx);
@@ -1773,7 +2671,10 @@ int main() {
         DosOptions water_override_options;water_override_options.candidates={"H2O"};water_override_options.t_min=300;water_override_options.t_max=1000;
         const auto water_override_result=execute_dos(water_replaced,water_override_options,data);
         check(water_override_result.points.size()==1 && water_override_result.status=="complete" && water_override_result.points[0].output,"HP water override did not calculate one point");
-        rejected("<Noion<Step> P=.1,I=-13400,100,-13000,(100%H2O[-13400]);", "Step component override accepted");
+        const auto water_step=parse_dos("<Noion<Step> P=.1,I=-13400,100,-13000,(100%H2O[-13400]);");
+        check(water_step.axis.empty() && water_step.energy_series_override &&
+              water_step.energy_series_override->requested_values_kJ_kg.size()==5 &&
+              water_step.energy_series_override->effective_value_kJ_kg==-13400,"Step enthalpy override");
         rejected("<Noion> P=.1,I=0,(100%H2O[-13400 $ -1]);", "invalid component density");
         rejected("<Noion> P=.1,I=0,(100%H2O[-13400 $ ]);", "missing component density");
         rejected("<Noion> P=.1,I=0,(100%H2O[1e308]);", "component enthalpy conversion overflow");
@@ -1977,6 +2878,132 @@ int main() {
               normalized.components[0].normalized_percent == 50 && normalized.components[1].normalized_percent == 50,
               "normalization warning and fractions");
 
+        {
+            const auto portions = parse_dos("<Noion>P=.1,T=1000,(40%H2O),(60%H2O);");
+            const auto whole = parse_dos("<Noion>P=.1,T=1000,(100%H2O);");
+            check(portions.components.size()==2 && portions.components[0].normalized_percent==40 &&
+                  portions.components[1].normalized_percent==60, "water portions retained in input order");
+            for(size_t i=0;i<element_count;++i)
+                near(portions.elements[i],whole.elements[i],1e-12,"separate water portions conserve the element inventory");
+            const auto split_result = execute_dos(portions,{},data);
+            const auto whole_result = execute_dos(whole,{},data);
+            check(split_result.status=="complete" && split_result.points.at(0).candidates==whole_result.points.at(0).candidates,
+                  "separate water portions select the same automatic products");
+            const auto text = dos_report(split_result);
+            check(text.find("H2O: исходно 40%")!=std::string::npos && text.find("H2O: исходно 60%")!=std::string::npos,
+                  "report preserves both water portions");
+            const auto divided = parse_dos("<Noion>P=.1,T=1000,(20%H2O),(30%H2O),(50%He);");
+            const auto combined = parse_dos("<Noion>P=.1,T=1000,(50%H2O),(50%He);");
+            for(size_t i=0;i<element_count;++i)
+                near(divided.elements[i],combined.elements[i],1e-12,"both water portions count relative to helium");
+            const auto mixed = execute_dos(divided,{},data);
+            const auto reference = execute_dos(combined,{},data);
+            check(mixed.status=="complete" && reference.status=="complete","both water/helium jobs converged");
+            const auto& amounts = std::get<SingleSnapshot>(mixed.points.at(0).output->snapshot->result).tp_result->amounts;
+            const auto& expected = std::get<SingleSnapshot>(reference.points.at(0).output->snapshot->result).tp_result->amounts;
+            check(amounts.size()==expected.size(),"split water/helium product count");
+            for(size_t i=0;i<amounts.size();++i) {
+                check(amounts[i].name==expected[i].name,"split water/helium automatic candidate");
+                near(amounts[i].moles,expected[i].moles,1e-9,"split water/helium product amount");
+            }
+            const auto zero = parse_dos("<Noion>P=.1,T=1000,(0%H2O),(100%H2O);");
+            check(zero.components.size()==2 && zero.components[0].normalized_percent==0 && zero.elements==whole.elements,
+                  "zero water portion retained without changing the positive inventory");
+            const auto zero_he = parse_dos("<Noion>P=.1,T=1000,(100%H2O),(0%He);");
+            // DOS echoes this input without a result; Ethermo solves the positive inventory.
+            const auto without_he = execute_dos(zero_he,{},data);
+            check(zero_he.elements==whole.elements && without_he.status=="complete" &&
+                  without_he.points.at(0).candidates==whole_result.points.at(0).candidates,
+                  "zero helium changed the inventory or the automatic products");
+            rejected("<Noion>P=.1,T=1000,(0%He),(0%H2O);","all literal percentages zero");
+            rejected("<Noion>P=.1,T=1000,(-1%He),(100%H2O);","negative literal mass percentage");
+            check(parse_dos("<Noion>P=.1,I=0,(40%H2O),(60%H2O);").components.size()==2,"duplicate formula in P,I");
+            check(parse_dos("<Noion>P=.1,I=0,(0%He),(100%H2O);").elements==whole.elements,
+                  "isolated zero portion changed the water inventory in P,I");
+            const auto overlap = parse_dos("<Noion>P=.1,T=1000,[H]=1,(100%H2O);");
+            const double water_mol = 1000/(2*1.00794+15.9994);
+            near(overlap.elements[*element_index("H")],(2*water_mol+1)/1.00100794,1e-10,"mixed hydrogen atom inventory");
+            near(overlap.elements[*element_index("O")],water_mol/1.00100794,1e-10,"shared mixed water mass basis");
+            const auto absent = parse_dos("<Noion>P=.1,T=1000,[He]=1,(N0%H2O),N0=50,100;");
+            check(absent.composition_points.size()==2, "mixed N-series length");
+            for(const auto& point:absent.composition_points)
+                check(!point.elements && point.error.find("He")!=std::string::npos,"N series silently lost bracketed helium");
+            check(parse_dos("<Noion>P=.1,I=0,[H]=1,(100%H2O);").elements==overlap.elements,
+                  "mixed elements and percentages in P,I");
+
+            const auto volume_mixed = parse_dos("<Noion>V=1,T=1000,[He]=1,(20%H2O),(30%H2O);");
+            check(volume_mixed.tv && volume_mixed.mixed_input_mass_kg && volume_mixed.components.size()==2,
+                  "V,T mixed portions lost their mass or split");
+            near(*volume_mixed.mixed_input_mass_kg,1.004002602,1e-12,"V,T mixed input mass");
+            near(volume_mixed.elements[*element_index("He")],1/1.004002602,1e-12,"V,T mixed helium inventory");
+            near(volume_mixed.elements[*element_index("O")],water_mol/1.004002602,1e-10,"V,T mixed oxygen inventory");
+            for(const auto* input:{"<Noion>V=1,T=1000,(0%H2O),(100%H2O);",
+                                   "<Noion>V=1,T=1000,(0%He),(100%H2O);",
+                                   "<Noion>T=1000,V=1,(100%H2O),(0%H2O);"})
+                check(parse_dos(input).elements==whole.elements,"V,T zero portion changed the water inventory");
+            check(parse_dos("<Noion>V=1,T=1000,(40%H2O),(60%H2O),(0%He);").elements==
+                  parse_dos("<Noion>V=1,T=1000,(40%H2O),(60%H2O);").elements,
+                  "V,T trailing zero portion changed the split water inventory");
+            const auto ion_volumes=parse_dos("<Ion>V=1,T=1000,V=2,(100%H2O),DEL=Ar;");
+            check(ion_volumes.ionized && ion_volumes.tv && ion_volumes.axis=="V" &&
+                  ion_volumes.values==std::vector<double>({1,2}) && ion_volumes.elements==whole.elements &&
+                  ion_volumes.exclusions.at(0).source_name=="Ar","continued V changed the ionized water input");
+            check(parse_dos("<Ion>V=1,T=1000,(40%He),(60%He),FIX=He-.1;").components.size()==2,
+                  "ionized FIX must retain both He portions");
+            for(const std::string state:{"<Ion>V=1,U=0,","<Noion>V=1,T=1000,","<Ion>P=.1,T=1000,"})
+                check(parse_dos(state+"[He]=1,(100%H2O),DEL=Ar;").elements==
+                      parse_dos(state+"[He]=1,(100%H2O);").elements,
+                      "DEL changed the mixed water and helium inventory");
+            rejected("<Noion<NoSol>V=1,T=1000,(40%He),(60%He),FIX=He-.1;","repeated portions in NoSol");
+            rejected("<Noion>P=.1,T=1000,PA=.05,[He]=1,(100%H2O),DEL=Ar;","mixed feed with nozzle");
+
+            const auto argon_repeat=parse_dos("<Noion>P=.1,I=1000,(100%Ar),(0%Ar1);");
+            check(argon_repeat.elements==parse_dos("<Noion>P=.1,I=1000,(100%Ar);").elements &&
+                  argon_repeat.components.size()==2 && argon_repeat.components[1].formula=="Ar1" &&
+                  argon_repeat.components[1].normalized_percent==0,"explicit unit index in a trailing zero portion");
+            const auto case_repeat=parse_dos("<Noion>V=1,T=1000,(0%hE),(20%He),(80%Ar);");
+            check(case_repeat.elements==parse_dos("<Noion>V=1,T=1000,(20%He),(80%Ar);").elements &&
+                  case_repeat.components.size()==3 && case_repeat.components[0].formula=="hE",
+                  "case-insensitive repeated portion lost its spelling");
+            for(const auto& [zero_formula,positive_formula]:std::vector<std::pair<std::string,std::string>>{
+                    {"He1","HE2"},{"He1Ar","Ar1He"},{"C1O1Co","CoC1O"},{"AgNi","NiCuAg"},
+                    {"C1O","Co"},{"HeAr","He"}}) {
+                const std::string prefix="<Noion>V=1,T=1000,";
+                const auto ref=parse_dos(prefix+"(100%"+positive_formula+");");
+                const auto with_zero=parse_dos(prefix+"(0%"+zero_formula+"),(100%"+positive_formula+");");
+                check(with_zero.elements==ref.elements && with_zero.components.size()==2 &&
+                      with_zero.components.front().formula==zero_formula &&
+                      with_zero.components.front().normalized_percent==0,"zero portion changed elemental inventory");
+            }
+            for(const std::string mode:{"<Ion>",""})
+            for(const std::string state:{"P=.1,T=3000","V=1,T=3000","P=.1,I=3000","V=1,U=1500",
+                                         "P=.1,S=12.4","V=1,S=11.15"}) {
+                const auto prefix=mode+state+",";
+                const auto reference=parse_dos(prefix+"(20%He),(80%Ar);");
+                const auto split=parse_dos(prefix+"(10%He),(10%He),(80%Ar);");
+                const auto zero_repeat=parse_dos(prefix+"(0%He),(20%He),(80%Ar);");
+                const auto combined=parse_dos(prefix+"(0%HeAr),(20%He),(80%Ar);");
+                check(combined.elements==reference.elements && combined.components[0].formula=="HeAr",
+                      "elements of a zero portion may be supplied by separate portions");
+                check(parse_dos(prefix+"(0%He2),(20%He),(80%Ar);").elements==reference.elements,
+                      "index of a zero portion changed the elemental inventory");
+                check(split.ionized && split.components.size()==3 && split.elements==reference.elements &&
+                      zero_repeat.ionized && zero_repeat.components.size()==3 && zero_repeat.elements==reference.elements,
+                      "ionized repeated portions changed the inventory");
+                const auto spelled=parse_dos(prefix+"(0%He1),(20%HE),(80%Ar);");
+                check(spelled.elements==reference.elements && spelled.components.size()==3 &&
+                      spelled.components[0].formula=="He1" && spelled.components[1].formula=="HE",
+                      "ionized repeated portion changed the inventory or original spelling");
+                const auto mixed=parse_dos(prefix+"[He]=2,(20%He),(80%Ar);");
+                check(mixed.ionized && mixed.mixed_input_mass_kg.has_value(),"ionized mixed input lost its basis");
+                near(*mixed.mixed_input_mass_kg,1.008005204,1e-12,"ionized mixed input mass");
+                const auto he=*element_index("He");
+                near(mixed.elements[he],(reference.elements[he]+2)/1.008005204,1e-10,"mixed He inventory");
+                check(parse_dos(prefix+"(0%He),(N0%He),N0=100;").composition_points.at(0).elements==
+                      parse_dos(prefix+"(100%He);").elements,"zero portion changed a singleton N row");
+            }
+        }
+
         // All catalog provenance fields must survive the typed bridge and agree
         // with the public JSON, including every individual temperature range.
         const auto catalog = execute_command({"--catalog"}, data);
@@ -2164,13 +3191,20 @@ int main() {
         check(formula_atoms("CH3CH3")[0] == 2 && formula_atoms("CH3CH3")[1] == 6, "representable repeated ethane");
         check(formula_atoms("C1e-300")[0] == 1e-300, "single small representable coefficient");
 
+        const std::string first_job = "<Noion>P=.1,T=1000,[He]=1;";
+        const auto first_only = parse_dos(first_job);
+        const auto with_tail = parse_dos(first_job + "\r\nP=.2,T=3000,[He]=1;");
+        check(with_tail.source == first_job && with_tail.warnings.size() == first_only.warnings.size()+1,
+              "extra ordinary DOS job must be omitted from the executed source and reported");
+        check(parse_dos(first_job+"\r\n ").source == first_job+"\r\n " &&
+              parse_dos(first_job+"\r\n ").warnings == first_only.warnings, "only padding after DOS job");
+
         for (const auto& bad : std::vector<std::string>{
-            "<Noion>P=.1,T=3000,[H]=2,[O]=1", "<Noion>P=.1,T=3000,[H]=2,[O]=1; garbage",
+            "<Noion>P=.1,T=3000,[H]=2,[O]=1", "<Noion>P=.1,I=1000,[He]=1 garbage;",
             "<Noion<Step>P=.1,T=1000,0,1200,[H]=2,[O]=1;",
-            "<Noion<Step>P=.1,T=1000,1,1256,[H]=2,[O]=1;",
+            "<Noion<Step>P=.1,T=1000,1,3000,[H]=2,[O]=1;",
             "<Noion>P=.1,T=3000,(1e-300%H2),(1e300%O2);",
             "<Noion>P=.1,T=3000,[H]=1e-300,[O]=1e300;",
-            "<Noion>P=.1,T=3000,[H]=2,(20%O2);",
             "<Noion>P=.1,T=nan,[H]=2,[O]=1;"}) rejected(bad, "invalid DOS input");
 
         check(parse_dos("P=.1,T=4000,[H]=2,[O]=1;").ionized,"DOS default ionization");
@@ -2617,11 +3651,37 @@ int main() {
             check(ordinary.status=="complete" && !ordinary.points[0].nozzle_sections.empty(),"nozzle test seam leaked");
         }
         check(decode_dos("ASCII", "utf8") == "ASCII", "UTF-8 decode");
+        verify_small_pressure_report();
+        const std::string bom="\xef\xbb\xbf";
+        const std::string water_job_text="<Noion>P=.1,T=1000,[H]=2,[O]=1;\r\n";
+        check(decode_dos(bom+water_job_text+"\x1a","utf8")==water_job_text,"UTF-8 file markers or CRLF");
+        check(decode_dos(bom+"\x1a","utf8").empty(),"empty file with text markers");
+        const std::string padded(1024*1024-bom.size()-1,' ');
+        {
+            const std::string heading="Исходные данные\r\n";
+            std::istringstream large(heading+water_job_text+padded);
+            const auto bytes=read_dos_document_bytes(large);
+            const auto automatic=decode_dos_document(bytes);
+            const auto explicit_report=decode_dos_report_file(bytes);
+            check(bytes.size()>1024*1024 && automatic.from_report &&
+                  automatic.text==explicit_report.text && parse_dos(automatic.text).temperature_K==1000,
+                  "large report did not preserve the source job");
+            bool too_large=false;
+            try { std::istringstream oversized_report(std::string(16*1024*1024+1,' '));
+                  (void)read_dos_document_bytes(oversized_report); }
+            catch(const std::runtime_error&){too_large=true;}
+            check(too_large,"oversized report accepted");
+        }
+        check(decode_dos(bom+padded+"\x1a","utf8")==padded,"1 MiB DOS file rejected");
+        bool oversized=false;
+        try { (void)decode_dos(bom+padded+" \x1a","utf8"); }
+        catch(const std::runtime_error& e) { oversized=std::string(e.what()).find("1 MiB")!=std::string::npos; }
+        check(oversized,"physical byte limit must count the BOM and Ctrl+Z");
         try { (void)decode_dos(std::string("\xc0\x80", 2), "utf8"); throw std::runtime_error("overlong UTF-8 accepted"); }
         catch (const std::runtime_error& e) { check(std::string(e.what()) != "overlong UTF-8 accepted", "invalid UTF-8 accepted"); }
-#ifdef _WIN32
         check(decode_dos(std::string("\x8f\xe0\xa8\xa2\xa5\xe2", 6), "cp866") == "Привет", "CP866 decode");
-#endif
+        check(decode_dos(water_job_text+"\x1a","cp866")==water_job_text,"CP866 file marker");
+        check(decode_dos(bom,"cp866")=="я╗┐","UTF-8 BOM bytes have their literal CP866 meaning");
         std::cout << "DOS parser, units, series, HP and reports: PASS\n";
         return 0;
     } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }

@@ -1,6 +1,7 @@
 #include "command.hpp"
 #include "grid_view.hpp"
 #include "dos_report.hpp"
+#include "local_astra_catalog.hpp"
 #include "calculation_budget.hpp"
 #include <atomic>
 #include <memory>
@@ -10,6 +11,7 @@
 #include <windows.h>
 #include <commdlg.h>
 #include <commctrl.h>
+#include <shellapi.h>
 #include <fstream>
 #include <locale>
 #include <cmath>
@@ -17,6 +19,7 @@
 #include <sstream>
 #include <climits>
 #include <iomanip>
+#include <iterator>
 #include <limits>
 #include <algorithm>
 #include <stdexcept>
@@ -40,9 +43,13 @@ constexpr int state_formula_radio_id=2201, state_dos_radio_id=2202, state_formul
 constexpr int state_pair_id=2204, state_pressure_id=2205, state_value_id=2206;
 constexpr int state_min_id=2207, state_max_id=2208, state_candidates_id=2209, state_job_id=2210;
 constexpr int state_encoding_id=2211, state_load_id=2212, state_calculate_id=2213;
+constexpr struct { const wchar_t* label; const char* mode; } dos_file_encodings[] = {
+    {L"Авто", "auto"}, {L"UTF-8", "utf8"}, {L"CP866", "cp866"}
+};
 constexpr int state_save_id=2214, state_json_id=2215, state_report_id=2216, state_status_id=2217;
 constexpr int state_import_report_id=2218, state_ions_id=2219, state_pressure_label_id=2220, state_value_label_id=2221;
-constexpr int state_shock_auto_id=2222, state_cancel_id=2223;
+constexpr int state_shock_auto_id=2222, state_cancel_id=2223, state_save_job_id=2224;
+constexpr int state_report_variant_id=2225;
 constexpr UINT_PTR state_timer_id=31;
 struct StateWork {
     std::shared_ptr<ethermo::CancellationState> cancel=std::make_shared<ethermo::CancellationState>();
@@ -54,13 +61,14 @@ struct StateWork {
 std::shared_ptr<StateWork> state_work;
 std::thread state_thread;
 size_t state_generation=0, fuel_generation=0;
+bool state_temperature_bounds_edited=false;
 bool closing=false;
 std::optional<ethermo::GridResult> current_grid;
 std::string current_payload;
 std::optional<ethermo::CommandOutput> advanced_output;
 std::string fuel_text, fuel_json, state_text, state_json;
-std::string loaded_dos_encoding="utf8";
-bool loaded_dos_report=false;
+std::optional<ethermo::DosDecodedText> loaded_dos_document;
+std::vector<ethermo::DosDecodedText> loaded_report_documents;
 HFONT dos_font=nullptr;
 std::vector<HWND> advanced_controls, fuel_controls, state_controls;
 int active_page=0;
@@ -120,6 +128,21 @@ std::wstring display_lines(const std::string& text) {
         fixed+=result[i];
     }
     return fixed;
+}
+ethermo::DosDecodedText current_dos_document(HWND window) {
+    const auto editor = control_text(window,state_job_id);
+    // A multiline Win32 edit can receive WM_SETTEXT without sending EN_CHANGE.
+    if (loaded_dos_document && editor == display_lines(loaded_dos_document->text))
+        return *loaded_dos_document;
+    loaded_dos_document.reset();
+    SendDlgItemMessageW(window,state_report_variant_id,CB_SETCURSEL,static_cast<WPARAM>(-1),0);
+    std::wstring normalized;
+    normalized.reserve(editor.size());
+    for (size_t i = 0; i < editor.size(); ++i) {
+        if (editor[i] == L'\r' && i+1 < editor.size() && editor[i+1] == L'\n') continue;
+        normalized += editor[i];
+    }
+    return ethermo::decode_dos_document(utf8(normalized),"utf8");
 }
 void show_advanced_output(HWND window, ethermo::CommandOutput output) {
     advanced_output=std::move(output);
@@ -411,9 +434,12 @@ void invalidate_simple(HWND window, bool fuel) {
 void update_state_mode(HWND window) {
     const bool dos=IsDlgButtonChecked(window,state_dos_radio_id)==BST_CHECKED;
     for(int id:{state_formula_id,state_pair_id,state_pressure_id,state_value_id,state_ions_id}) EnableWindow(GetDlgItem(window,id),!dos);
-    for(int id:{state_job_id,state_encoding_id,state_load_id,state_import_report_id,state_shock_auto_id}) EnableWindow(GetDlgItem(window,id),dos);
-    const bool auto_ws=dos && IsDlgButtonChecked(window,state_shock_auto_id)==BST_CHECKED;
-    for(int id:{state_min_id,state_max_id}) EnableWindow(GetDlgItem(window,id),!auto_ws);
+    for(int id:{state_job_id,state_encoding_id,state_load_id,state_import_report_id,state_shock_auto_id,state_save_job_id}) EnableWindow(GetDlgItem(window,id),dos);
+    EnableWindow(GetDlgItem(window,state_report_variant_id),dos && loaded_report_documents.size()>1);
+    const auto pair=SendDlgItemMessageW(window,state_pair_id,CB_GETCURSEL,0,0);
+    const bool manual_range = dos ? IsDlgButtonChecked(window,state_shock_auto_id)!=BST_CHECKED
+                                  : pair!=0 && pair!=2;
+    for(int id:{state_min_id,state_max_id}) EnableWindow(GetDlgItem(window,id),manual_range);
 }
 std::vector<std::string> candidates(HWND window,int id) {
     const auto list=utf8(control_text(window,id)); std::vector<std::string> result;
@@ -495,36 +521,47 @@ void calculate_state(HWND window) {
     state_text.clear(); state_json.clear(); render_simple(window,false);
     EnableWindow(GetDlgItem(window,state_save_id),FALSE); SetDlgItemTextW(window,state_status_id,L"Выполняется расчёт…"); UpdateWindow(window);
     try {
-        std::string source;
-        if(IsDlgButtonChecked(window,state_dos_radio_id)==BST_CHECKED) source=utf8(control_text(window,state_job_id));
+        const bool dos=IsDlgButtonChecked(window,state_dos_radio_id)==BST_CHECKED;
+        ethermo::DosDecodedText document;
+        if(dos) document=current_dos_document(window);
         else {
-            const auto formula=trim(utf8(control_text(window,state_formula_id)));
-            ethermo::formula_atoms(formula);
+            const auto formula=ethermo::astra_formula_from_conventional(
+                trim(utf8(control_text(window,state_formula_id))));
             const auto p=field_number(window,state_pressure_id), value=field_number(window,state_value_id);
             const auto pair=SendDlgItemMessageW(window,state_pair_id,CB_GETCURSEL,0,0);
             std::ostringstream s; s.imbue(std::locale::classic()); s<<std::setprecision(17)<<(IsDlgButtonChecked(window,state_ions_id)==BST_CHECKED?"<Ion> ":"<Noion> ")<<((pair==2||pair==3||pair==5)?"V=":"P=")<<p<<',';
             s<<(pair==1?"I=":pair==3?"U=":(pair==4||pair==5)?"S=":"T=")<<value<<",(100%"<<formula<<");";
-            source=s.str();
+            document.text=s.str();
         }
+        auto job=ethermo::parse_dos(document.text);
+        const bool direct_temperature = !job.hp && !job.uv && !job.ps && !job.vs &&
+                               !job.shock && job.nozzle_conditions_MPa.empty() && !job.nozzle_ratio_kind;
         ethermo::DosOptions opts; opts.candidates=candidates(window,state_candidates_id);
-        const bool auto_range=IsDlgButtonChecked(window,state_dos_radio_id)==BST_CHECKED && IsDlgButtonChecked(window,state_shock_auto_id)==BST_CHECKED;
-        if(!auto_range) {opts.t_min=field_number(window,state_min_id); opts.t_max=field_number(window,state_max_id);
-            if(opts.t_min<=0 || opts.t_min>=opts.t_max) throw std::runtime_error("Неверные границы температуры");}
-        auto job=ethermo::parse_dos(source,IsDlgButtonChecked(window,state_dos_radio_id)==BST_CHECKED ? ethermo::DosFormulaSyntax::astra : ethermo::DosFormulaSyntax::conventional);
+        const bool auto_range=!direct_temperature && dos && IsDlgButtonChecked(window,state_shock_auto_id)==BST_CHECKED;
+        if(!direct_temperature && !auto_range) {
+            opts.t_min=field_number(window,state_min_id); opts.t_max=field_number(window,state_max_id);
+            if(opts.t_min<=0 || opts.t_min>=opts.t_max) throw std::runtime_error("Неверные границы температуры");
+            opts.temperature_bounds_explicit=state_temperature_bounds_edited;
+        }
         opts.shock_temperature_auto=auto_range && job.shock && bool(job.shock_velocity_m_s);
         opts.uv_temperature_auto=auto_range && job.uv && !job.shock;
         if(auto_range && ((!opts.shock_temperature_auto && !opts.uv_temperature_auto) || !opts.candidates.empty()))
             throw std::runtime_error("Автодиапазон требует задания Shock с WS либо V,U и пустого списка продуктов");
-        if(IsDlgButtonChecked(window,state_dos_radio_id)==BST_CHECKED && loaded_dos_report) job.warnings.push_back("Input extracted from ASTRA report; its previous calculated results were not imported.");
-        const bool dos=IsDlgButtonChecked(window,state_dos_radio_id)==BST_CHECKED;
-        const std::string encoding=loaded_dos_encoding;
+        if(document.from_report) job.warnings.push_back("Input extracted from ASTRA report; its previous calculated results were not imported.");
+        if(document.ignored_after_eof) job.warnings.emplace_back(ethermo::dos_eof_tail_warning);
+        const std::string encoding=document.encoding;
         auto work=std::make_shared<StateWork>(); work->generation=state_generation;
         if(!SetTimer(window,state_timer_id,50,nullptr)) throw std::runtime_error("Не удалось запустить таймер расчёта");
         try {
-            state_thread=std::thread([work,job=std::move(job),opts=std::move(opts),dos,encoding]() mutable {
+            state_thread=std::thread([work,job=std::move(job),opts=std::move(opts),dos,encoding,
+                                     report_index=document.report_input_index,report_count=document.report_input_count]() mutable {
                 try {
+                    if (opts.candidates.empty() || job.astra_overlay_database)
+                        ethermo::apply_local_astra_catalog(job, ethermo::local_astra_catalog_path());
                     auto result=ethermo::execute_dos(job,opts,ethermo::nasa_species(),{ethermo::solve,ethermo::solve_hp},work->cancel);
                     if(dos) result.encoding=encoding;
+                    result.report_input_index=report_index;
+                    result.report_input_count=report_count;
                     work->text=ethermo::dos_report(result); work->json=ethermo::dos_json(result);
                     work->complete=result.status=="complete";
                 } catch(const std::exception& e) {work->error=true;work->text=std::string("Ошибка: ")+e.what();}
@@ -539,12 +576,29 @@ void calculate_state(HWND window) {
         EnableWindow(GetDlgItem(window,state_cancel_id),TRUE);
     } catch(const std::exception& e) {state_text=std::string("Ошибка: ")+e.what();render_simple(window,false);SetDlgItemTextW(window,state_status_id,L"Ошибка задания");}
 }
-DWORD save_report_safely(const std::filesystem::path& target,const std::string& content) {
-    auto directory=target.parent_path(); if(directory.empty()) directory=L".";
+DWORD save_file_safely(const std::filesystem::path& selected,const std::string& content) {
+    auto directory=selected.parent_path(); if(directory.empty()) directory=L".";
+    auto target=ethermo::dos_io_path(selected);
+    const auto selected_name=selected.filename().native();
+    if(selected_name.find_first_of(L"*?")!=std::wstring::npos) return ERROR_INVALID_NAME;
+    // The Windows save dialog can return the 8.3 alias of an existing file.
+    // Replacing that spelling literally can rename the user's report to the alias.
+    WIN32_FIND_DATAW entry{};
+    const HANDLE found=FindFirstFileW(target.c_str(),&entry);
+    if(found!=INVALID_HANDLE_VALUE) {
+        FindClose(found);
+        if(entry.cAlternateFileName[0] &&
+           CompareStringOrdinal(selected_name.c_str(),-1,entry.cAlternateFileName,-1,TRUE)==CSTR_EQUAL)
+            target=ethermo::dos_io_path(directory/entry.cFileName);
+    } else {
+        const DWORD lookup_error=GetLastError();
+        if(lookup_error!=ERROR_FILE_NOT_FOUND && selected_name.find(L'~')!=std::wstring::npos)
+            return lookup_error;
+    }
     std::filesystem::path temporary; HANDLE file=INVALID_HANDLE_VALUE; DWORD error=ERROR_FILE_EXISTS;
     for(unsigned attempt=0;attempt<128 && file==INVALID_HANDLE_VALUE;++attempt) {
-        temporary=directory/(L".ethermo-"+std::to_wstring(GetCurrentProcessId())+L"-"+
-                             std::to_wstring(GetTickCount64())+L"-"+std::to_wstring(attempt)+L".tmp");
+        temporary=ethermo::dos_io_path(directory/(L".ethermo-"+std::to_wstring(GetCurrentProcessId())+L"-"+
+                             std::to_wstring(GetTickCount64())+L"-"+std::to_wstring(attempt)+L".tmp"));
         file=CreateFileW(temporary.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);
         if(file==INVALID_HANDLE_VALUE) {error=GetLastError();if(error!=ERROR_FILE_EXISTS && error!=ERROR_ALREADY_EXISTS)return error;}
     }
@@ -573,7 +627,7 @@ void save_simple(HWND window,bool fuel) {
     dialog.Flags=OFN_OVERWRITEPROMPT|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR;
     if(!GetSaveFileNameW(&dialog)) {SetDlgItemTextW(window,status,CommDlgExtendedError()?L"Ошибка выбора файла":L"Сохранение отменено");return;}
     if(generation!=(fuel?fuel_generation:state_generation)) {SetDlgItemTextW(window,status,L"Данные изменились; сохранение отменено.");return;}
-    const DWORD error=save_report_safely(std::filesystem::path(path),content);
+    const DWORD error=save_file_safely(std::filesystem::path(path),content);
     if(error==ERROR_SUCCESS) SetDlgItemTextW(window,status,L"Результат сохранён (UTF-8)");
     else {
         wchar_t* system_text=nullptr;
@@ -586,23 +640,169 @@ void save_simple(HWND window,bool fuel) {
         message+=L" Результат сохранён в памяти.";SetDlgItemTextW(window,status,message.c_str());
     }
 }
+std::string dos_editor_bytes(const std::wstring& text) {
+    std::wstring lines;
+    lines.reserve(text.size());
+    for (size_t i=0; i<text.size(); ++i) {
+        if (text[i]==L'\r' || text[i]==L'\n') {
+            lines+=L"\r\n";
+            if (text[i]==L'\r' && i+1<text.size() && text[i+1]==L'\n') ++i;
+        } else {
+            lines+=text[i];
+        }
+    }
+    if (lines.empty()) return {};
+    if (lines.size()>static_cast<size_t>(INT_MAX)) throw std::runtime_error("Задание слишком велико");
+    const int length=static_cast<int>(lines.size());
+    std::string encoded(lines.size(),'\0'); // CP866 is a single-byte code page.
+    BOOL replaced=FALSE;
+    const int written=WideCharToMultiByte(866,WC_NO_BEST_FIT_CHARS,lines.data(),length,
+        encoded.data(),length,nullptr,&replaced);
+    if (!written || replaced) throw std::runtime_error("В задании есть символ, которого нет в кодировке DOS CP866");
+    encoded.resize(static_cast<size_t>(written));
+    return encoded;
+}
+
+bool fits_dos_editor(const std::string& bytes) {
+    size_t row=1, column=0;
+    for (const char c : bytes) {
+        if (c=='\n') { ++row; column=0; continue; }
+        if (c=='\r') continue;
+        ++column;
+        if (c!=' ' && (row>12 || column>76)) return false;
+    }
+    return true;
+}
+
+void save_dos_job(HWND window) {
+    if (IsDlgButtonChecked(window,state_dos_radio_id)!=BST_CHECKED) return;
+    try {
+        const auto generation=state_generation;
+        const auto bytes=dos_editor_bytes(wide(current_dos_document(window).text));
+        wchar_t path[32768]=L"TASK.INP";
+        OPENFILENAMEW dialog{};
+        dialog.lStructSize=sizeof(dialog);
+        dialog.hwndOwner=window;
+        dialog.lpstrTitle=L"Сохранить DOS-задание";
+        dialog.lpstrFilter=L"Задания DOS (*.*)\0*.*\0\0";
+        dialog.lpstrFile=path;
+        dialog.nMaxFile=static_cast<DWORD>(std::size(path));
+        dialog.Flags=OFN_OVERWRITEPROMPT|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR;
+        if (!GetSaveFileNameW(&dialog)) {
+            SetDlgItemTextW(window,state_status_id,CommDlgExtendedError()?L"Ошибка выбора файла":L"Сохранение отменено");
+            return;
+        }
+        if (generation!=state_generation) throw std::runtime_error("Во время выбора файла задание изменилось. Повторите сохранение");
+        const DWORD error=save_file_safely(std::filesystem::path(path),bytes);
+        if (error!=ERROR_SUCCESS) throw std::runtime_error("Ошибка записи DOS-задания (код "+std::to_string(error)+")");
+        SetDlgItemTextW(window,state_status_id,fits_dos_editor(bytes) ? L"Задание сохранено (DOS CP866)" :
+            L"Задание сохранено. Редактор DOS ASTRA читает 12 строк по 76 байт. Проверьте переносы.");
+    } catch (const std::exception& e) {
+        SetDlgItemTextW(window,state_status_id,wide(e.what()).c_str());
+    }
+}
+
+void switch_page(HWND window,int page);
+void show_state_page(HWND window) {
+    if (active_page != 1) {
+        TabCtrl_SetCurSel(GetDlgItem(window,tabs_id),1);
+        switch_page(window,1);
+    }
+}
+void dos_open_status(HWND window, const wchar_t* message) {
+    show_state_page(window);
+    SetDlgItemTextW(window,state_status_id,message);
+}
+enum class DosOpenSource { file_dialog, explorer };
+void display_dos_document(HWND window, const ethermo::DosDecodedText& decoded) {
+    if (!decoded.error.empty()) throw std::runtime_error(decoded.error);
+    const auto text=display_lines(decoded.text);
+    const auto previous_text=control_text(window,state_job_id);
+    if (!SetDlgItemTextW(window,state_job_id,text.c_str()) || control_text(window,state_job_id)!=text) {
+        SetDlgItemTextW(window,state_job_id,previous_text.c_str());
+        throw std::runtime_error("Не удалось полностью загрузить текст задания в редактор");
+    }
+    SetDlgItemTextW(window,state_candidates_id,L"");
+    CheckRadioButton(window,state_formula_radio_id,state_dos_radio_id,state_dos_radio_id);
+    show_state_page(window);
+    update_state_mode(window);
+    invalidate_simple(window,false);
+    loaded_dos_document=decoded;
+    std::wstring status=decoded.from_report ? L"Исходные данные извлечены из отчёта ASTRA; проверьте директивы." : L"Задание загружено";
+    if (decoded.ignored_after_eof) status=L"Задание загружено. Данные после Ctrl+Z пропущены.";
+    if (decoded.report_input_count>1)
+        status=L"Задание "+std::to_wstring(decoded.report_input_index)+L" из "+
+               std::to_wstring(decoded.report_input_count)+L". Выберите вариант отчёта и проверьте условия.";
+    SetDlgItemTextW(window,state_status_id,status.c_str());
+}
+
+void select_dos_report_variant(HWND window) {
+    const auto selected=SendDlgItemMessageW(window,state_report_variant_id,CB_GETCURSEL,0,0);
+    if (selected<0 || static_cast<size_t>(selected)>=loaded_report_documents.size()) return;
+    const auto previous=loaded_dos_document ? loaded_dos_document->report_input_index : 0;
+    try {
+        if (state_work) throw std::runtime_error("Дождитесь окончания расчёта или нажмите «Отмена»");
+        display_dos_document(window,loaded_report_documents[static_cast<size_t>(selected)]);
+        SendDlgItemMessageW(window,state_report_variant_id,CB_SETCURSEL,selected,0);
+    } catch (const std::exception& e) {
+        SendDlgItemMessageW(window,state_report_variant_id,CB_SETCURSEL,previous ? previous-1 : static_cast<WPARAM>(-1),0);
+        dos_open_status(window,wide(std::string("Ошибка: ")+e.what()).c_str());
+    }
+}
+
+void open_dos_file(HWND window, const wchar_t* path, DosOpenSource source) {
+    if (state_work) {
+        dos_open_status(window,L"Дождитесь окончания расчёта или нажмите «Отмена», затем откройте файл.");
+        return;
+    }
+    try {std::ifstream input(ethermo::dos_io_path(path),std::ios::binary);if(!input)throw std::runtime_error("Не удалось открыть файл");
+        const auto bytes=ethermo::read_dos_document_bytes(input);
+        const auto selection = SendDlgItemMessageW(window, state_encoding_id, CB_GETCURSEL, 0, 0);
+        if (selection < 0 || static_cast<size_t>(selection) >= std::size(dos_file_encodings))
+            throw std::runtime_error("Выберите кодировку файла");
+        const bool require_report = source == DosOpenSource::file_dialog &&
+                                    IsDlgButtonChecked(window,state_import_report_id)==BST_CHECKED;
+        const auto encoding = dos_file_encodings[selection].mode;
+        auto documents=ethermo::decode_dos_documents(bytes,encoding,require_report);
+        const auto valid=std::find_if(documents.begin(),documents.end(),[](const auto& entry){return entry.error.empty();});
+        if (valid==documents.end()) throw std::runtime_error(documents.empty() ? "В отчёте нет заданий" : documents.front().error);
+        const auto selected=static_cast<size_t>(valid-documents.begin());
+        display_dos_document(window,*valid);
+        loaded_report_documents=std::move(documents);
+        SendDlgItemMessageW(window,state_report_variant_id,CB_RESETCONTENT,0,0);
+        if (loaded_report_documents.size()>1) {
+            for (const auto& entry:loaded_report_documents) {
+                auto label=L"Задание "+std::to_wstring(entry.report_input_index)+L" из "+std::to_wstring(entry.report_input_count);
+                if (!entry.error.empty()) label+=L" — ошибка";
+                SendDlgItemMessageW(window,state_report_variant_id,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(label.c_str()));
+            }
+            SendDlgItemMessageW(window,state_report_variant_id,CB_SETCURSEL,selected,0);
+        }
+        update_state_mode(window);
+    } catch (const std::exception& e) {
+        dos_open_status(window,wide(std::string("Ошибка: ")+e.what()).c_str());
+    }
+}
 void load_dos(HWND window) {
     wchar_t path[32768]{};OPENFILENAMEW dialog{};dialog.lStructSize=sizeof(dialog);dialog.hwndOwner=window;
-    dialog.lpstrFilter=L"Задания (*.txt;*.dat)\0*.txt;*.dat\0Все файлы\0*.*\0\0";
+    dialog.lpstrFilter=L"Все файлы (*.*)\0*.*\0Задания (*.inp;*.dat;*.txt)\0*.inp;*.dat;*.txt\0Отчёты ASTRA (*.res)\0*.res\0\0";
+    dialog.nFilterIndex=1;
     dialog.lpstrFile=path;dialog.nMaxFile=32768;dialog.Flags=OFN_FILEMUSTEXIST|OFN_PATHMUSTEXIST|OFN_NOCHANGEDIR;
-    if(!GetOpenFileNameW(&dialog)) {if(CommDlgExtendedError()){invalidate_simple(window,false);SetDlgItemTextW(window,state_status_id,L"Ошибка выбора файла");}return;}
-    try {std::ifstream input(std::filesystem::path(path),std::ios::binary);if(!input)throw std::runtime_error("Не удалось открыть файл");
-        std::string bytes; char buf[4096]; while(input.read(buf,sizeof buf)||input.gcount()) {
-            if(bytes.size()+static_cast<size_t>(input.gcount())>1024*1024)throw std::runtime_error("Файл превышает 1 MiB");
-            bytes.append(buf,static_cast<size_t>(input.gcount()));
-        } if(input.bad())throw std::runtime_error("Ошибка чтения файла");
-        const char* encoding=SendDlgItemMessageW(window,state_encoding_id,CB_GETCURSEL,0,0)==1?"cp866":"utf8";
-        const auto decoded=ethermo::decode_dos(bytes,encoding);
-        const bool report=IsDlgButtonChecked(window,state_import_report_id)==BST_CHECKED;
-        const auto text=display_lines(report?ethermo::extract_dos_report_input(decoded):decoded);
-        SetDlgItemTextW(window,state_job_id,text.c_str());loaded_dos_encoding=encoding;loaded_dos_report=report;
-        SetDlgItemTextW(window,state_status_id,report?L"Исходные данные извлечены из отчёта ASTRA; проверьте директивы.":L"Задание загружено");
-    }catch(const std::exception& e){invalidate_simple(window,false);SetDlgItemTextW(window,state_status_id,wide(std::string("Ошибка: ")+e.what()).c_str());}
+    if(!GetOpenFileNameW(&dialog)) {
+        SetDlgItemTextW(window,state_status_id,CommDlgExtendedError()?L"Ошибка выбора файла":L"Открытие отменено");
+        return;
+    }
+    open_dos_file(window,path,DosOpenSource::file_dialog);
+}
+void open_dropped_file(HWND window, HDROP drop) {
+    wchar_t path[32768];
+    const UINT count = DragQueryFileW(drop,0xffffffffu,nullptr,0);
+    const UINT length = count == 1 ? DragQueryFileW(drop,0,nullptr,0) : 0;
+    const bool read = length && length < std::size(path) && DragQueryFileW(drop,0,path,static_cast<UINT>(std::size(path))) == length;
+    DragFinish(drop);
+    if (count != 1) dos_open_status(window,L"Выберите один файл DOS-задания или отчёта ASTRA.");
+    else if (!read) dos_open_status(window,L"Не удалось прочитать имя файла.");
+    else open_dos_file(window,path,DosOpenSource::explorer);
 }
 void switch_page(HWND window,int page) {
     if(active_page==2 && (scroll_x || scroll_y)) {
@@ -659,30 +859,37 @@ void create_astra_pages(HWND window) {
     btn(true,fuel_json_id,L"JSON",BS_AUTOCHECKBOX,285,265,75);
     add(true,L"STATIC",L"Введите формулы, массы и энтальпии.",fuel_status_id,0,365,269,575,22);
     add(true,L"EDIT",L"",fuel_report_id,WS_TABSTOP|ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL|ES_AUTOHSCROLL|WS_VSCROLL|WS_HSCROLL,15,300,925,350,true);
-    txt(false,L"Равновесное состояние",15,45,850);
+    txt(false,L"Равновесное состояние",15,45,400);
+    txt(false,L"Вариант отчёта",465,45,170);
+    add(false,L"COMBOBOX",L"",state_report_variant_id,WS_TABSTOP|CBS_DROPDOWNLIST,650,42,290,200);
     auto radio=btn(false,state_formula_radio_id,L"Формула и два условия",BS_AUTORADIOBUTTON|WS_GROUP,15,72,200);
     btn(false,state_dos_radio_id,L"DOS-задание",BS_AUTORADIOBUTTON,220,72,150);SendMessageW(radio,BM_SETCHECK,BST_CHECKED,0);
+    btn(false,state_save_job_id,L"Сохранить задание…",BS_PUSHBUTTON,390,72,190);
     btn(false,state_shock_auto_id,L"Автодиапазон WS / V,U",BS_AUTOCHECKBOX,600,72,260);
     add(false,L"STATIC",L"Формула вещества",0,WS_GROUP,15,110,150,21);box(false,state_formula_id,L"H2O",165,106,220);
     txt(false,L"Пара условий",405,110,120);auto pair=add(false,L"COMBOBOX",L"",state_pair_id,WS_TABSTOP|CBS_DROPDOWNLIST,525,106,120,160);
     SendMessageW(pair,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"P, T"));SendMessageW(pair,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"P, I"));SendMessageW(pair,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"V, T"));SendMessageW(pair,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"V, U"));SendMessageW(pair,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"P, S"));SendMessageW(pair,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"V, S"));SendMessageW(pair,CB_SETCURSEL,0,0);
     add(false,L"STATIC",L"P, МПа",state_pressure_label_id,0,15,140,140,21);box(false,state_pressure_id,L"0.1",165,136,220);
     add(false,L"STATIC",L"T, K",state_value_label_id,0,405,140,160,21);box(false,state_value_id,L"3000",570,136,160);
-    txt(false,L"Tmin / Tmax, K",15,170,150);box(false,state_min_id,L"1000",165,166,100);box(false,state_max_id,L"4000",275,166,110);
+    txt(false,L"Tmin / Tmax поиска, K",15,170,150);box(false,state_min_id,L"1000",165,166,100);box(false,state_max_id,L"4000",275,166,110);
+    // Initial edit control notifications do not represent a user's choice.
+    state_temperature_bounds_edited=false;
     btn(false,state_ions_id,L"Учитывать ионы",BS_AUTOCHECKBOX,405,165,180);
     auto solutions=btn(false,0,L"Растворы недоступны",BS_AUTOCHECKBOX,600,165,220);EnableWindow(solutions,FALSE);
     txt(false,L"Продукты (пусто: авто)",15,200,150);box(false,state_candidates_id,L"",165,196,775);
     add(false,L"EDIT",L"<Noion>\r\nP=0.1,T=3000,[H]=2,[O]=1;",state_job_id,WS_TABSTOP|ES_MULTILINE|ES_AUTOVSCROLL|ES_AUTOHSCROLL|WS_VSCROLL|WS_HSCROLL,15,230,925,75);
     auto encoding=add(false,L"COMBOBOX",L"",state_encoding_id,WS_TABSTOP|CBS_DROPDOWNLIST,15,315,110,100);
-    SendMessageW(encoding,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"UTF-8"));SendMessageW(encoding,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(L"CP866"));SendMessageW(encoding,CB_SETCURSEL,0,0);
+    for (const auto& choice : dos_file_encodings)
+        SendMessageW(encoding, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(choice.label));
+    SendMessageW(encoding, CB_SETCURSEL, 0, 0);
     btn(false,state_load_id,L"Загрузить…",BS_PUSHBUTTON,135,315,120);btn(false,state_calculate_id,L"Рассчитать",BS_PUSHBUTTON,265,315,120);
     btn(false,state_save_id,L"Сохранить…",BS_PUSHBUTTON,395,315,120);EnableWindow(GetDlgItem(window,state_save_id),FALSE);
     btn(false,state_json_id,L"JSON",BS_AUTOCHECKBOX,525,315,75);
-    btn(false,state_import_report_id,L"Импорт отчёта ASTRA",BS_AUTOCHECKBOX,610,315,240);
+    btn(false,state_import_report_id,L"Только отчёт ASTRA",BS_AUTOCHECKBOX,610,315,240);
     btn(false,state_cancel_id,L"Отмена",BS_PUSHBUTTON,850,315,90);EnableWindow(GetDlgItem(window,state_cancel_id),FALSE);
     add(false,L"STATIC",L"Введите формулу или DOS-задание.",state_status_id,0,15,348,925,21);
     add(false,L"EDIT",L"",state_report_id,WS_TABSTOP|ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL|ES_AUTOHSCROLL|WS_VSCROLL|WS_HSCROLL,15,375,925,280,true);
-    switch_page(window,0);
+    show_state_page(window);
 }
 
 LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
@@ -754,6 +961,9 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lpar
         edit(window,grid_detail_id,L"Нет рассчитанной карты",15,1075,710,55,ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL|WS_VSCROLL);
         update_mode(window);create_astra_pages(window);
         return 0; }
+    case WM_DROPFILES:
+        open_dropped_file(window,reinterpret_cast<HDROP>(wparam));
+        return 0;
     case WM_SIZE:
     case WM_DPICHANGED: {
         if(!GetDlgItem(window,tabs_id)) return 0;
@@ -781,9 +991,6 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lpar
             if(state_thread.joinable()) state_thread.join();
             auto work=std::move(state_work);
             EnableWindow(GetDlgItem(window,state_cancel_id),FALSE);
-            EnableWindow(GetDlgItem(window,state_calculate_id),TRUE);
-            EnableWindow(GetDlgItem(window,fuel_calculate_id),TRUE);
-            EnableWindow(GetDlgItem(window,calculate_id),TRUE);
             if(closing) {DestroyWindow(window);return 0;}
             if(work->generation==state_generation) {
                 state_text=std::move(work->text);state_json=std::move(work->json);render_simple(window,false);
@@ -793,6 +1000,10 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lpar
                     work->error?L"Ошибка задания":work->complete?L"Расчёт завершён; ограничения указаны в отчёте.":
                     L"Расчёт неполный: проверьте ошибки точек в отчёте.");
             }
+            // Publish readiness only after the report, Save button and status agree.
+            EnableWindow(GetDlgItem(window,fuel_calculate_id),TRUE);
+            EnableWindow(GetDlgItem(window,calculate_id),TRUE);
+            EnableWindow(GetDlgItem(window,state_calculate_id),TRUE);
             return 0;
         }
         break;
@@ -804,9 +1015,15 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lpar
         if(state_work && HIWORD(wparam)==BN_CLICKED && (LOWORD(wparam)==state_calculate_id || LOWORD(wparam)==fuel_calculate_id || LOWORD(wparam)==calculate_id || LOWORD(wparam)==catalog_id || LOWORD(wparam)==materials_id)) return 0;
         if(HIWORD(wparam)==EN_CHANGE && LOWORD(wparam)>=fuel_formula_id && LOWORD(wparam)<=fuel_candidates_id) {invalidate_simple(window,true);return 0;}
         if(HIWORD(wparam)==EN_CHANGE && LOWORD(wparam)>=state_formula_id && LOWORD(wparam)<=state_job_id) {
-            if(LOWORD(wparam)==state_job_id){loaded_dos_encoding="utf8";loaded_dos_report=false;}invalidate_simple(window,false);return 0;
+            if(LOWORD(wparam)==state_min_id || LOWORD(wparam)==state_max_id)
+                state_temperature_bounds_edited=true;
+            if(LOWORD(wparam)==state_job_id) {
+                loaded_dos_document.reset();
+                SendDlgItemMessageW(window,state_report_variant_id,CB_SETCURSEL,static_cast<WPARAM>(-1),0);
+            }
+            invalidate_simple(window,false);return 0;
         }
-        if(LOWORD(wparam)==state_pair_id && HIWORD(wparam)==CBN_SELCHANGE) {const auto pair=SendDlgItemMessageW(window,state_pair_id,CB_GETCURSEL,0,0);SetDlgItemTextW(window,state_pressure_label_id,(pair==2||pair==3||pair==5)?L"V, м³/кг":L"P, МПа");SetDlgItemTextW(window,state_value_label_id,pair==1?L"I, кДж/кг":pair==3?L"U, кДж/кг":(pair==4||pair==5)?L"S, кДж/(кг K)":L"T, K");invalidate_simple(window,false);return 0;}
+        if(LOWORD(wparam)==state_pair_id && HIWORD(wparam)==CBN_SELCHANGE) {const auto pair=SendDlgItemMessageW(window,state_pair_id,CB_GETCURSEL,0,0);SetDlgItemTextW(window,state_pressure_label_id,(pair==2||pair==3||pair==5)?L"V, м³/кг":L"P, МПа");SetDlgItemTextW(window,state_value_label_id,pair==1?L"I, кДж/кг":pair==3?L"U, кДж/кг":(pair==4||pair==5)?L"S, кДж/(кг K)":L"T, K");update_state_mode(window);invalidate_simple(window,false);return 0;}
         if(LOWORD(wparam)==state_ions_id && HIWORD(wparam)==BN_CLICKED) {invalidate_simple(window,false);return 0;}
         if(LOWORD(wparam)==state_shock_auto_id && HIWORD(wparam)==BN_CLICKED) {update_state_mode(window);invalidate_simple(window,false);return 0;}
         if((LOWORD(wparam)==state_formula_radio_id || LOWORD(wparam)==state_dos_radio_id) && HIWORD(wparam)==BN_CLICKED) {update_state_mode(window);invalidate_simple(window,false);return 0;}
@@ -814,7 +1031,9 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lpar
         if(LOWORD(wparam)==state_calculate_id && HIWORD(wparam)==BN_CLICKED) {calculate_state(window);return 0;}
         if(LOWORD(wparam)==fuel_save_id && HIWORD(wparam)==BN_CLICKED) {save_simple(window,true);return 0;}
         if(LOWORD(wparam)==state_save_id && HIWORD(wparam)==BN_CLICKED) {save_simple(window,false);return 0;}
+        if(LOWORD(wparam)==state_save_job_id && HIWORD(wparam)==BN_CLICKED) {save_dos_job(window);return 0;}
         if(LOWORD(wparam)==state_load_id && HIWORD(wparam)==BN_CLICKED) {load_dos(window);return 0;}
+        if(LOWORD(wparam)==state_report_variant_id && HIWORD(wparam)==CBN_SELCHANGE) {select_dos_report_variant(window);return 0;}
         if(LOWORD(wparam)==fuel_json_id && HIWORD(wparam)==BN_CLICKED) {render_simple(window,true);return 0;}
         if(LOWORD(wparam)==state_json_id && HIWORD(wparam)==BN_CLICKED) {render_simple(window,false);return 0;}
         if(LOWORD(wparam)==advanced_json_id && HIWORD(wparam)==BN_CLICKED && advanced_output) {show_advanced_output(window,*advanced_output);return 0;}
@@ -846,6 +1065,16 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int show) {
                                 WS_OVERLAPPEDWINDOW|WS_VSCROLL|WS_HSCROLL, CW_USEDEFAULT, CW_USEDEFAULT, 990, 790,
                                 nullptr, nullptr, instance, nullptr);
     if (!window) return 1;
+    DragAcceptFiles(window,TRUE);
+    int argc = 0;
+    wchar_t** argv = CommandLineToArgvW(GetCommandLineW(),&argc);
+    if (!argv) {
+        dos_open_status(window,L"Не удалось прочитать аргументы запуска.");
+    } else {
+        if (argc == 2) open_dos_file(window,argv[1],DosOpenSource::explorer);
+        else if (argc > 2) dos_open_status(window,L"Выберите один файл DOS-задания или отчёта ASTRA.");
+        LocalFree(argv);
+    }
     ShowWindow(window, show);
     MSG message{};
     while (GetMessageW(&message, nullptr, 0, 0) > 0) {

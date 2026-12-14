@@ -1,5 +1,7 @@
 #include "thermo.hpp"
 #include "fixed_charge_check.hpp"
+#include "trace_probes.hpp"
+#include "entropy_balance.hpp"
 #include <algorithm>
 #include <cmath>
 #include <iomanip>
@@ -34,12 +36,14 @@ ElementVector check_ranges(const HPRequest& r,const std::vector<Species>& data) 
     ElementVector remaining=r.element_moles,used{};
     if(!r.fixed_species.empty()) {
         std::set<std::string> fixed_names;
+        bool fixed_gas=false;
         for(const auto& item:r.fixed_species) {
             checkpoint(r.budget);
             if(!fixed_names.insert(item.first).second)throw std::runtime_error("Duplicate HP fixed species: "+item.first);
             if(!std::isfinite(item.second)||item.second<0 || (item.second>0 && item.second<std::numeric_limits<double>::min()))
                 throw std::runtime_error("Invalid HP fixed amount: "+item.first);
             const auto& s=find_species_with_budget(data,item.first,r.budget);
+            fixed_gas|=!s.condensed && item.second>0;
             if(s.charge && !r.ionized)throw std::runtime_error("Charged HP FIX requires ionized model: "+item.first);
             if(s.charge && s.condensed)throw std::runtime_error("Charged condensed HP FIX is unsupported: "+item.first);
             bool has_atoms=false;
@@ -65,7 +69,8 @@ ElementVector check_ranges(const HPRequest& r,const std::vector<Species>& data) 
             if(remaining[i]>0 && remaining[i]<1e-12)throw std::runtime_error("Invalid HP residual element balance");
             any_remaining|=remaining[i]>0;
         }
-        if(!any_remaining)throw std::runtime_error("HP fixed species consume the entire element balance");
+        if(!any_remaining && !fixed_gas)throw std::runtime_error("Fully fixed HP requires a positive gas amount");
+        if(any_remaining && r.candidates.empty())throw std::runtime_error("HP requires candidates for remaining elements");
     }
     bool positive=false,negative=false,electron=false;std::set<std::string> seen;
     std::vector<std::string> names=r.candidates;
@@ -107,16 +112,7 @@ ElementVector check_ranges(const HPRequest& r,const std::vector<Species>& data) 
             const auto& a=ranges[i]; const auto& prev=ranges[i-1];
             if(a.minimum_K<prev.maximum_K && a.minimum_K<=r.maximum_K && prev.maximum_K>=r.minimum_K)
                 throw std::runtime_error("HP bracket crosses overlapping data for "+name);
-            bool crosses_boundary=a.minimum_K>r.minimum_K && a.minimum_K<r.maximum_K;
-            if((a.minimum_K==r.minimum_K || a.minimum_K==r.maximum_K) && a.minimum_K==prev.maximum_K) {
-                const Interval* selected=nullptr;
-                for(const auto& original:s.intervals)
-                    if(a.minimum_K>=original.minimum_K && a.minimum_K<=original.maximum_K)selected=&original;
-                const bool upper_selected=selected && selected->minimum_K==a.minimum_K;
-                crosses_boundary=(a.minimum_K==r.minimum_K && !upper_selected) ||
-                                 (a.minimum_K==r.maximum_K && upper_selected);
-            }
-            if(a.minimum_K==prev.maximum_K && crosses_boundary) {
+            if(a.minimum_K==prev.maximum_K && crosses_thermo_boundary(s,a.minimum_K,r.minimum_K,r.maximum_K)) {
                 Species left=s,right=s; left.intervals={prev}; right.intervals={a};
                 auto l=nasa_properties(left,a.minimum_K), u=nasa_properties(right,a.minimum_K);
                 double hs=std::max({gas_constant*a.minimum_K,std::abs(l.h_J_mol),std::abs(u.h_J_mol)});
@@ -158,9 +154,10 @@ HPResult solve_hp_with_evaluator(const HPRequest& r,const std::vector<Species>& 
     if(!std::isfinite(r.pressure_Pa)||r.pressure_Pa<=0 || !std::isfinite(r.enthalpy_J) || !std::isfinite(r.minimum_K) || !std::isfinite(r.maximum_K) || r.minimum_K<=0 || r.maximum_K<=r.minimum_K) throw std::runtime_error("Invalid HP pressure, enthalpy or temperature bracket");
     if(r.enthalpy_provenance!="user_direct" && r.enthalpy_provenance!="user_table_unverified") throw std::runtime_error("Invalid HP enthalpy provenance");
     for(const auto& w:r.warnings) if(w.empty()) throw std::runtime_error("Empty HP warning");
-    if(r.candidates.empty()) throw std::runtime_error("HP requires candidate species");
+    if(r.candidates.empty() && r.fixed_species.empty()) throw std::runtime_error("HP requires candidate species");
     const auto remaining=check_ranges(r,data);
     double lo=r.minimum_K, hi=r.maximum_K;
+    detail::TraceProbes traces;
     auto calc=[&](double t) {
         checkpoint(r.budget);
         auto v=[&]() -> Result {
@@ -168,8 +165,11 @@ HPResult solve_hp_with_evaluator(const HPRequest& r,const std::vector<Species>& 
             catch(const CalculationCancelled&) {throw;}
             catch(...) {checkpoint(r.budget);throw;}
         }();
+        if(r.allow_negligible_traces)traces.observe(v);
         if(!std::isfinite(v.properties.enthalpy_J) || !std::isfinite(v.temperature_K) || v.temperature_K!=t) throw std::runtime_error("Invalid inner TP result");
-        if(r.search_bracket || !r.fixed_species.empty()) {
+        const bool verify_enthalpy=r.ionized || !r.fixed_species.empty();
+        double gas=0,positive=0,negative=0;
+        if(r.search_bracket || verify_enthalpy) {
             if(!std::isfinite(v.pressure_Pa) || v.pressure_Pa!=r.pressure_Pa || !std::isfinite(v.max_kkt_residual) || v.max_kkt_residual>1e-8 || v.max_kkt_residual<0)
                 throw std::runtime_error("Inner TP pressure or KKT verification failed");
             if(v.ionized!=r.ionized)throw std::runtime_error("Inner TP ionization mode mismatch");
@@ -182,9 +182,15 @@ HPResult solve_hp_with_evaluator(const HPRequest& r,const std::vector<Species>& 
                 if(!r.fixed_species.empty() && !fixed_name(r,a.name) && !active(s,remaining))
                     throw std::runtime_error("Inner TP included a species with an exhausted element: "+a.name);
                 for(size_t i=0;i<element_count;++i) atoms[i]+=a.moles*s.atoms[i];
-                if(!r.fixed_species.empty()) {
+                if(verify_enthalpy) {
                     const double h=a.moles*nasa_properties(s,t).h_J_mol;
                     calculated_h+=h;absolute_h+=std::abs(h);
+                }
+                if(r.ionized && !a.condensed) {
+                    gas+=a.moles;
+                    const double q=a.moles*a.charge;
+                    if(!std::isfinite(q))throw std::runtime_error("Invalid inner TP charge amount");
+                    if(q>0)positive+=q;else negative-=q;
                 }
             }
             for(const auto& name:r.candidates)
@@ -199,31 +205,25 @@ HPResult solve_hp_with_evaluator(const HPRequest& r,const std::vector<Species>& 
                 if(!std::isfinite(b) || b<0 || !std::isfinite(atoms[i]) || std::abs(atoms[i]-b)>1e-9*std::max(b,1e-12))
                     throw std::runtime_error("Inner TP element balance failed verification");
             }
-            if(!r.fixed_species.empty()) {
+            if(verify_enthalpy) {
                 double atom_count=0;for(double b:r.element_moles)atom_count+=b;
                 const double scale=std::max({std::abs(r.enthalpy_J),absolute_h,gas_constant*t*atom_count});
                 if(!std::isfinite(calculated_h)||!std::isfinite(scale)||scale<=0 || std::abs(calculated_h-v.properties.enthalpy_J)>1e-9*scale)
                     throw std::runtime_error("Inner TP enthalpy failed verification");
             }
         }
-        if(r.ionized) {
-            if(!v.ionized || !std::isfinite(v.charge_residual_mol))throw std::runtime_error("Inner TP did not validate ionized charge balance");
-            double positive=0,negative=0; bool electron=false;std::set<std::string> seen;
-            for(const auto& a:v.amounts) {
-                checkpoint(r.budget);
-                if(!seen.insert(a.name).second || (std::find(r.candidates.begin(),r.candidates.end(),a.name)==r.candidates.end() && !fixed_name(r,a.name)))throw std::runtime_error("Invalid inner TP candidate list");
-                const auto& s=find_species_with_budget(data,a.name,r.budget);
-                if(s.charge!=a.charge || s.condensed!=a.condensed || !std::isfinite(a.moles) || a.moles<0)throw std::runtime_error("Invalid inner TP charge metadata");
-                const double q=a.moles*a.charge;
-                if(!std::isfinite(q))throw std::runtime_error("Invalid inner TP charge amount");
-                if(q>0)positive+=q;else negative-=q;
-                if(a.name=="e-" && a.charge==-1 && a.moles>0)electron=true;
-            }
-            if(!electron || !(positive>0) || !(negative>0) || !std::isfinite(positive) || !std::isfinite(negative))throw std::runtime_error("Inner TP lacks charge carriers");
-            const double charge_tolerance=1e-9*std::max(positive,negative), actual=positive-negative;
-            if(std::abs(actual)>charge_tolerance || std::abs(v.charge_residual_mol-actual)>charge_tolerance)throw std::runtime_error("Inner TP charge balance failed verification");
+        if(r.ionized && gas==0) {
+            if(!r.fixed_species.empty() || !detail::fully_condensed(v,r.element_moles,
+                [&](const std::string& n)->const Species& {return find_species_with_budget(data,n,r.budget);}))
+                throw std::runtime_error("Invalid ionized TP state without gas");
+        } else if(r.ionized) {
+            const double volume=gas*gas_constant*t/r.pressure_Pa;
+            if(!std::isfinite(volume) || volume<=0 || !std::isfinite(v.properties.ideal_gas_volume_m3) ||
+               std::abs(v.properties.ideal_gas_volume_m3-volume)>1e-9*volume)
+                throw std::runtime_error("Inner TP gas volume failed verification");
             checkpoint(r.budget);
-            detail::verify_remaining_charge(v.amounts,r.fixed_species);
+            detail::verify_ionized_charge(v,positive,negative,r.fixed_species,r.allow_negligible_traces,
+                                          "Inner TP charge balance failed verification");
             checkpoint(r.budget);
         }
         checkpoint(r.budget);
@@ -308,6 +308,7 @@ HPResult solve_hp_with_evaluator(const HPRequest& r,const std::vector<Species>& 
         else out.warnings.push_back("User table enthalpy conditions and reference compatibility with NASA are unknown; physical applicability is unverified.");
         if(r.ionized)out.warnings.push_back("Ionized ideal-gas model uses a limited ion catalog; missing ions and nonideal plasma effects are not included.");
         checkpoint(r.budget);
+        traces.report(out.warnings,out.tp_result);
         return out;
     };
     const bool a_matches=std::abs(fa)<=tolerance*energy_scale(r,a,data);
@@ -328,7 +329,13 @@ HPResult solve_hp_with_evaluator(const HPRequest& r,const std::vector<Species>& 
     throw std::runtime_error("HP iteration limit reached without convergence");
 }
 HPResult solve_hp(const HPRequest& r,const std::vector<Species>& data) {
-    return solve_hp_with_evaluator(r,data,[&](double t){Request q{t,r.pressure_Pa,r.element_moles,r.candidates,r.ionized};q.fixed_species=r.fixed_species;q.budget=r.budget;return solve(q,data);},200);
+    return solve_hp_with_evaluator(r,data,[&](double t) {
+        Request q{t,r.pressure_Pa,r.element_moles,r.candidates,r.ionized};
+        q.fixed_species=r.fixed_species;
+        q.budget=r.budget;
+        q.allow_negligible_traces=r.allow_negligible_traces;
+        return solve(q,data);
+    },200);
 }
 std::string json(const HPResult& r) {
     std::ostringstream o; o<<std::setprecision(17)<<"{\"tp_result\":"<<json(r.tp_result)<<",\"target_enthalpy_J\":"<<r.target_enthalpy_J<<",\"enthalpy_residual_J\":"<<r.enthalpy_residual_J<<",\"energy_scale_J\":"<<r.energy_scale_J<<",\"temperature_bracket_K\":["<<r.temperature_bracket_K[0]<<','<<r.temperature_bracket_K[1]<<']';

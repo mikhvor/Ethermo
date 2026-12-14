@@ -1,22 +1,23 @@
 # Локальные справочные материалы и программы
 /local-reference/
+/data/astra-incomp.txt
+[Aa][Ss][Tt][Rr][Aa].[Bb][Aa][Ss]
 
 # Локальная инфраструктура разработки и планы Mission Control
-/.agents/
-/.codex/
-/.mission-control/
-/agent-plans/
+/.agents
+/.codex
+/.mission-control
+/agent-plans
 /.install-config.yml
-/docs/ai-system/
-/scripts/mc-plan.mjs
-/scripts/release/
+/docs/ai-system
+/scripts
 /AGENTS.md
-/docs/architecture/.gitkeep
-/docs/design-log/
-/docs/design-specs/.gitkeep
-/docs/proposals/
+/docs/architecture
+/docs/design-log
+/docs/design-specs
+/docs/proposals
 /docs/lessons-learned.md
-/e2e/scenarios/.gitkeep
+/e2e
 
 # Результаты сборки CMake и настройки IDE
 /build/

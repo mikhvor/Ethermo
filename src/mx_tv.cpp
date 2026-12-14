@@ -1,11 +1,12 @@
 #include "mx_tv.hpp"
+#include "ion_ideal_equilibrium.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
 
 namespace ethermo {
-IdealTPResult solve_ideal_tv(const IdealTVRequest& r,const std::vector<Species>& data) {
+static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Species>& data,bool ionized) {
     const auto checkpoint=[&](){if(r.budget)r.budget->checkpoint();};checkpoint();
     if(!std::isfinite(r.temperature_K)||r.temperature_K<=0||!std::isfinite(r.volume_m3)||r.volume_m3<=0||r.gas_species.empty())
         throw std::invalid_argument("Ideal V,T requires positive temperature and gas volume, and gas candidates");
@@ -16,7 +17,8 @@ IdealTPResult solve_ideal_tv(const IdealTVRequest& r,const std::vector<Species>&
     auto probe=[&](double logp) {
         checkpoint();if(!std::isfinite(logp)||logp<minlog||logp>maxlog)throw TPNumericalError("Ideal V,T pressure is not representable");
         q.pressure_Pa=std::exp(logp);if(!std::isfinite(q.pressure_Pa)||q.pressure_Pa<std::numeric_limits<double>::min())throw TPNumericalError("Ideal V,T pressure is not representable");
-        auto value=solve_ideal_tp(q,data);checkpoint();
+        auto value=ionized ? solve_ion_ideal_tp(q,data) : solve_ideal_tp(q,data);
+        checkpoint();
         const double volume=value.result.properties.ideal_gas_volume_m3;
         if(!std::isfinite(volume)||volume<0)throw TPNumericalError("Ideal V,T gas volume is invalid");
         return Probe{logp,volume==0?-std::numeric_limits<double>::infinity():std::log(volume)-std::log(r.volume_m3),std::move(value)};
@@ -45,5 +47,15 @@ IdealTPResult solve_ideal_tv(const IdealTVRequest& r,const std::vector<Species>&
         if(p.residual>0)lo=std::move(p);else hi=std::move(p);
     }
     throw TPNumericalError("Ideal V,T pressure iteration limit");
+}
+IdealTPResult solve_ideal_tv(const IdealTVRequest& r,const std::vector<Species>& data) {
+    return solve_volume(r,data,false);
+}
+IdealTPResult detail::solve_ion_pure_tv(const IdealTVRequest& r,const std::vector<Species>& data) {
+    for(const auto& group:r.condensed_groups) {
+        if(r.budget)r.budget->checkpoint();
+        if(group.size()!=1)throw std::invalid_argument("Ionized V,T requires pure condensed phases");
+    }
+    return solve_volume(r,data,true);
 }
 }

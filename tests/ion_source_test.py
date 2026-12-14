@@ -15,8 +15,8 @@ expected_ions = ["AL+", "AL-", "ALCL+", "ALO+", "ALO-", "ALO2-", "AL2O+", "AL2O2
     "C2+", "C2-", "CL+", "CL-", "H+", "H-", "HCO+", "HO2-",
     "H2+", "H2-", "H2O+", "H3O+", "N+", "N-", "NH+", "NH4+",
     "NO+", "NO2-", "NO3-", "N2+", "N2-", "N2O+", "O+", "O-",
-    "OH+", "OH-", "O2+", "O2-", "e-", "Zr+", "Zr-", "ZrO+", "Mg+", "MgCL+", "K+", "Na+", "K-", "K2+", "Na-", "He+", "Ne+", "F+", "F-", "S+", "S-"]
-assert ions == expected_ions and len(ions) == len(set(ions)) == 62
+    "OH+", "OH-", "O2+", "O2-", "e-", "Zr+", "Zr-", "ZrO+", "Mg+", "MgCL+", "K+", "Na+", "K-", "K2+", "Na-", "He+", "Ne+", "F+", "F-", "S+", "S-", "Kr+", "Xe+"]
+assert ions == expected_ions and len(ions) == len(set(ions)) == 64
 assert aliases == {"AL+":"Al+", "AL-":"Al-", "ALCL+":"AlCl+", "ALO+":"AlO+",
     "ALO-":"AlO-", "ALO2-":"AlO2-", "AL2O+":"Al2O+", "AL2O2+":"Al2O2+",
     "CL+":"Cl+", "CL-":"Cl-", "MgCL+":"MgCl+"}
@@ -31,7 +31,9 @@ mg_records = []
 alkali_records = []
 noble_records = []
 sf_records = []
-for name in ions:
+kr_xe_ions = []
+kr_xe_neutrals = []
+for name in [*ions, "Kr", "Xe"]:
     hits = [i for i, line in enumerate(lines) if line[:18].strip() == name]
     assert len(hits) == 1, (name, "duplicate or missing record")
     i = hits[0]
@@ -39,7 +41,12 @@ for name in ions:
     count = int(metadata[:2])
     assert count > 0 and metadata[51:52] == "0", name
     record = lines[i:i+2+3*count]
-    (zr_records if name in {"Zr+", "Zr-", "ZrO+"} else mg_records if name in {"Mg+", "MgCL+"} else alkali_records if name in {"K+", "Na+", "K-", "K2+", "Na-"} else noble_records if name in {"He+", "Ne+"} else sf_records if name in {"F+", "F-", "S+", "S-"} else records).extend(record)
+    if name in {"Kr", "Xe"}:
+        kr_xe_neutrals.extend(record)
+    elif name in {"Kr+", "Xe+"}:
+        kr_xe_ions.extend(record)
+    else:
+        (zr_records if name in {"Zr+", "Zr-", "ZrO+"} else mg_records if name in {"Mg+", "MgCL+"} else alkali_records if name in {"K+", "Na+", "K-", "K2+", "Na-"} else noble_records if name in {"He+", "Ne+"} else sf_records if name in {"F+", "F-", "S+", "S-"} else records).extend(record)
     atoms = {}
     electron = None
     for pos in range(10, 50, 8):
@@ -61,8 +68,14 @@ for name in ions:
         assert atoms == {name[0]: 1} and count == 3
         assert [(float(record[2+3*k][:11]), float(record[2+3*k][11:22])) for k in range(count)] == \
             [(298.15, 1000.0), (1000.0, 6000.0), (6000.0, 20000.0)]
-    charge = -int(electron)
-    assert charge == (1 if name.endswith("+") else -1)
+    if name in {"Kr", "Xe", "Kr+", "Xe+"}:
+        assert atoms == {name.rstrip("+").upper(): 1}
+    if name in {"Kr", "Xe"}:
+        assert electron is None
+        charge = 0
+    else:
+        charge = -int(electron)
+        assert charge == (1 if name.endswith("+") else -1)
     assert (not atoms) == (name == "e-")
     ident = aliases.get(name, name)
     prefix = '"' + ident + '", {'
@@ -73,7 +86,8 @@ for name in ions:
     values = [float(v) for v in atom_text.split(",")]
     assert len(values) == len(elements)
     assert values == [atoms.get(e, 0) for e in elements], (name, "generated atoms")
-    assert line.endswith(", " + str(charge) + "},") or line.endswith(", " + str(charge) + "}"), (name, "charge")
+    if charge:
+        assert line.endswith(", " + str(charge) + "},") or line.endswith(", " + str(charge) + "}"), (name, "charge")
     matches = re.findall(r'\{([0-9.]+),([0-9.]+),\{([^}]*)\}\}', line)
     assert len(matches) == count
     for k, (low, high, coefficients) in enumerate(matches):
@@ -96,6 +110,11 @@ assert hashlib.sha256(("\n".join(alkali_records)+"\n").encode("utf-8")).hexdiges
 # Digest of He+/Ne+ records from the independently pinned full NASA source.
 assert hashlib.sha256(("\n".join(noble_records)+"\n").encode("utf-8")).hexdigest() == \
     "bd9589d03562934a80e5cae306e0c0974723e697360a5d890bdbf22b7dedc0ae"
+# Digests of the neutral and ionized Kr/Xe pairs in the same full NASA source.
+assert hashlib.sha256(("\n".join(kr_xe_neutrals)+"\n").encode()).hexdigest() == \
+    "8d3880136f0a14fc7405adf0d8938737aa7f8fb0fafa3210ad68d7a118c2a18c"
+assert hashlib.sha256(("\n".join(kr_xe_ions)+"\n").encode()).hexdigest() == \
+    "670f014962f00f86c2a2a21474cce5528307b45020655a452b301746d635f0c0"
 # Digest extracted from the four uniquely identified records in the pinned
 # full NASA source, not from the generated subset.
 assert hashlib.sha256(("\n".join(sf_records)+"\n").encode("utf-8")).hexdigest() == \

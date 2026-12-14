@@ -30,6 +30,7 @@ private:
     friend CatalogSnapshot catalog_parse_snapshot(const std::string&);
 };
 CatalogSnapshot import_catalog(const std::filesystem::path& path);
+std::string catalog_sha256(const std::string& bytes);
 #ifdef ETHERMO_CATALOG_TESTING
 namespace catalog_test {
 std::string sha256(const std::string& bytes);

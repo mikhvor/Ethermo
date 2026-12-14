@@ -1,0 +1,185 @@
+"""Direct and inverse DOS jobs using explicit synthetic Inbibl ions and electrons."""
+import json
+import math
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+
+EXE = Path(sys.argv[1]).resolve()
+R = 8.31446261815324
+P0 = 101325
+# DOS identifier, charge, f1, H0 (cal/mol). All rows have f2=5 and f3..f7=0.
+FITS = {
+    "Ar": ("Ar", 0, 42, 0),
+    "Ar+": ("+1*Ar", 1, 35, 10000),
+    "Ar+2": ("+2*Ar", 2, 24, 25000),
+    "Ar-": ("-1*Ar", -1, 55, 4000),
+    "e-": ("ЭЛ.ГAЗ", -1, 25, 0),  # Latin A between Cyrillic Г and З.
+    "He": ("He", 0, 40, 0),
+}
+
+
+def catalog(helium, gap=None):
+    rows = []
+    for name, (label, _, f1, h0) in FITS.items():
+        if not helium and name == "He":
+            continue
+        ranges = ((300, 2100), (3000, 6000)) if name == gap else ((300, 6000),)
+        for lo, hi in ranges:
+            rows.append(f"{label},{lo},{hi},{f1},5,0,0,0,0,0,{h0};")
+    return "\n".join(rows + ["ENDEND"])
+
+
+def run(path, source, encoding, *, candidates=None, invalid=None, failed=False):
+    path.write_bytes(source.encode(encoding))
+    args = [EXE, "--dos-file", path, "--dos-encoding", encoding, "--t-min", "2000", "--t-max", "3500"]
+    if candidates:
+        args.extend(["--candidates", candidates])
+    proc = subprocess.run(args, capture_output=True, timeout=30)
+    if invalid:
+        assert proc.returncode == 2 and invalid in proc.stderr and not proc.stdout, (source, proc.stderr)
+        return
+    assert proc.returncode == 3, (source, proc.returncode, proc.stderr, proc.stdout[:300])
+    doc = json.loads(proc.stdout)
+    assert doc["status"] == ("failed" if failed else "partial") and doc["input"]["source_text"] == source
+    data = doc["thermodynamic_data"]
+    assert data["kind"] == "user_supplied_astra_unverified" and data["user_data_verified"] is False
+    assert data["source_standard_pressure_Pa"] == P0 and "local_astra_catalog_source" not in data
+    point, = doc["points"]
+    assert point["status"] == ("error" if failed else "ok"), (source, point.get("error"))
+    if failed:
+        assert point["error"] and "result" not in point
+    return doc["input"], point
+
+
+def near(actual, expected, tolerance=3e-8):
+    assert math.isclose(actual, expected, rel_tol=tolerance, abs_tol=1e-10), (actual, expected)
+
+
+def check_state(inputs, point, state, ionized, helium, candidates):
+    names = {name for name, (_, z, _, _) in FITS.items()
+             if (helium or name != "He") and (ionized or z == 0)}
+    if candidates:
+        names = set(candidates.split(","))
+    assert inputs["ionized"] is ionized and set(point["candidates"]) == names
+    amounts = {sp["name"]: sp["amount_mol"] for sp in state["species"]}
+    assert amounts.keys() == names and len(state["species"]) == len(names)
+    for sp in state["species"]:
+        assert sp["phase"] == "gas" and sp["amount_mol"] > 0
+        assert sp.get("charge", 0) == FITS[sp["name"]][1]
+    near(sum(n for name, n in amounts.items() if name.startswith("Ar")), (800 if helium else 1000) / 39.948)
+    if helium:
+        near(amounts["He"], 200 / 4.002602)
+    if ionized:
+        near(amounts["Ar+"] + 2 * amounts.get("Ar+2", 0), amounts.get("Ar-", 0) + amounts["e-"])
+
+    t, p = state["temperature_K"], state["pressure_Pa"]
+    props = state["properties"]
+    near(t, 2500, 3e-7)
+    total = sum(amounts.values())
+    near(p * props["ideal_gas_volume_m3"], total * R * t)
+    # Evaluate the input polynomials at the original 1-atm reference.
+    mu = {}
+    h = s = 0.0
+    for name, n in amounts.items():
+        _, _, f1, h0 = FITS[name]
+        phi = f1 + 5 * math.log(t / 10000)
+        log_activity = math.log(n / total * p / P0)
+        mu[name] = (h0 / t - phi) * 4.184 / R + log_activity
+        h += n * (h0 + 5 * t) * 4.184
+        s += n * ((phi + 5) * 4.184 - R * log_activity)
+    near(props["enthalpy_J"], h)
+    near(props["entropy_J_per_K"], s)
+    if ionized:
+        # Ar <=> Ar(z) + z e-, including attachment for z=-1.
+        for ion in names & {"Ar+", "Ar+2", "Ar-"}:
+            assert abs(mu[ion] + FITS[ion][1] * mu["e-"] - mu["Ar"]) < 1e-8, (ion, mu)
+    return amounts, {"I": h, "U": h - total * R * t, "S": s}
+
+
+def round_trip(path, header, encoding, helium, *, candidates=None, gap=None):
+    ionized = "Noion" not in header
+    mix = "(20%He),(80%Ar)" if helium else "[Ar]=1"
+    rows = catalog(helium, gap)
+    if encoding == "cp866":
+        rows = rows.replace("ГAЗ", "ГaЗ")
+
+    def solve(coord, condition, key=None):
+        source = f"{header}{coord},{condition},{mix};\n{rows}"
+        inputs, point = run(path, source, encoding, candidates=candidates)
+        state = point["result"][key] if key else point["result"]
+        if coord.startswith("P="):
+            near(state["pressure_Pa"], P0)
+        else:
+            near(state["properties"]["ideal_gas_volume_m3"], 5)
+        return check_state(inputs, point, state, ionized, helium, candidates)
+
+    for coord, axes, key in (("P=.101325", "IS", "tp_result"), ("V=5", "US", "tv_result")):
+        expected, targets = solve(coord, "T=2500")
+        for axis in axes:
+            actual, values = solve(coord, f"{axis}={targets[axis]/1000:.17g}", key)
+            near(values[axis], targets[axis])
+            for name, n in expected.items():
+                near(actual[name], n, 3e-6)
+
+
+def check_shared_chloride(path):
+    # A strongly bound potassium chloride can make the initial Li carrier
+    # numerically disappear. An inactive phase must not change the result.
+    fits = [("Li", 40, 0), ("Cl", 40, 0), ("K", 40, 0), ("LiCl", 80, -100000),
+            ("K1Cl", 80, -200000), ("+1*K", 35, 30000), ("ЭЛ.ГAЗ", 25, 0),
+            ("K*LiCl", 80, -110000), ("K*K", -20, 0)]
+    for cl, k in ((3, 2), (2, 1)):
+        header = f"<Ion<Inbibl>P=.1,T=1200,[Li]=2,[Cl]={cl},[K]={k};\n"
+        for phases in range(3):
+            rows = "".join(f"{name},300,6000,{f1},5,0,0,0,0,0,{hf};\n"
+                           for name, f1, hf in fits[:7 + phases])
+            _, point = run(path, header + rows + "ENDEND", "utf8")
+            state = point["result"]
+            n = {s["name"]: s["amount_mol"] for s in state["species"]}
+            assert len(n) == 7 + phases and state["max_kkt_residual"] < 1e-8
+            assert n["K+"] > 0 and math.isclose(n["K+"], n["e-"], rel_tol=1e-9)
+            bound_li = n["LiCl"] + n.get("LiCl(c)", 0)
+            unit = (n["Li"] + bound_li) / 2
+            near(n["K1Cl"] + n["K"] + n["K+"] + n.get("K(c)", 0), k * unit)
+            near(n["Cl"] + bound_li + n["K1Cl"], cl * unit)
+            if phases:
+                assert n["LiCl(c)"] > 4
+            if phases == 1:
+                active = n
+            if phases == 2:
+                assert n["K(c)"] == 0
+                for name, amount in active.items():
+                    assert math.isclose(amount, n[name], rel_tol=1e-8)
+
+
+with tempfile.TemporaryDirectory(prefix="ethermo-private-ions-") as directory:
+    job = Path(directory) / "job.inp"
+    check_shared_chloride(job)
+    for directive in ("<Ion<Inbibl>", "<Inbibl>", "<Noion<Inbibl>"):
+        round_trip(job, directive, "utf8", False)
+        round_trip(job, directive, "cp866", True)
+
+    # Noion must discard the ion before checking its temperature coverage.
+    round_trip(job, "<Noion<Inbibl>", "utf8", False, gap="Ar+")
+    round_trip(job, "<Ion<Inbibl>", "utf8", False, candidates="Ar,Ar+,e-")
+    round_trip(job, "<Ion<Incomp>", "utf8", False)  # ENDEND replaces the whole catalog.
+
+    header = "<Ion<Inbibl>P=.101325,T=2500,[Ar]=1;\n"
+    valid = header + catalog(False)
+    _, missing = run(job, valid, "utf8", candidates="Ar,Ar+", failed=True)
+    assert "e-" in missing["error"]
+    inverse = header.replace("T=2500", "I=1800")
+    _, missing = run(job, inverse + catalog(False), "utf8", candidates="Ar,Ar+", failed=True)
+    assert "e-" in missing["error"]
+    _, gap = run(job, inverse + catalog(False, gap="e-"), "utf8", failed=True)
+    assert "e-" in gap["error"] and "2100 < T < 3000" in gap["error"], gap["error"]
+    for name in ("Ar+", "e-"):
+        run(job, header + catalog(False, gap=name), "utf8", invalid=name.encode("ascii"))
+    for bad in (valid.replace("+2*Ar", "+x*Ar"), valid.replace("-1*Ar", "-1*"),
+                valid.replace("ЭЛ.ГAЗ,300,6000,25", "ЭЛ.ГAЗ,300,6000,invalid")):
+        run(job, bad, "utf8", invalid=b"Inbibl")
+
+print("ASTRA explicit Inbibl ions and electrons passed")
