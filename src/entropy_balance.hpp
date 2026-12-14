@@ -10,15 +10,24 @@ namespace ethermo::detail {
 // At fixed pressure the TP solver can certify that a pure element is
 // entirely condensed. The reported volume refers only to the absent gas.
 inline bool pure_element_condensate(const Result& state,const ElementVector& inventory) {
-    if(state.ionized || state.ideal_solution_model || state.properties.ideal_gas_volume_m3!=0 ||
+    if(state.ideal_solution_model || state.properties.ideal_gas_volume_m3!=0 || state.charge_residual_mol!=0 ||
        std::count_if(inventory.begin(),inventory.end(),[](double n){return n>0;})!=1)return false;
-    bool solid=false;
+    bool solid=false,electron=false,cation=false;
     for(const auto& a:state.amounts) {
-        if(a.moles==0)continue;
+        if(a.moles==0) {
+            if(a.charge) {
+                if(!state.ionized || a.condensed)return false;
+                electron|=a.name=="e-" && a.charge==-1;
+                cation|=a.charge>0;
+            }
+            continue;
+        }
         if(!a.condensed || a.charge || a.solution_group || !std::isfinite(a.moles) || a.moles<0 || solid)return false;
         solid=true;
     }
-    return solid;
+    // At zero gas amount there are no positive charge totals to compare.
+    // Still require both carriers in the ionized model and the exact inventory.
+    return solid && (!state.ionized || (electron && cation && state.input_element_moles==inventory));
 }
 
 // Independently reconstruct the extensive entropy of an equilibrium probe.

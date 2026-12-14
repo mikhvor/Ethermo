@@ -528,7 +528,9 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert len(pressure) == len(energy) == len(ratio) == 77
     table = '\r\n'.join((heading, pressure, energy, ratio))
     second = table.replace('1350', '1450').replace('\x00.34567', '\x00.45678')
-    report = frame([source], table + '\r\n' + second)
+    # A Si/Ar run in DOSBox also prints k" with four digits after the dot.
+    short_ratio = table.replace('\x00.34567', '\x00.3545 ')
+    report = frame([source], short_ratio + '\r\n' + second)
     for codec in ('cp866', 'utf8'):
         path.write_bytes(report.encode(codec))
         restored = parsed(invoke(path, '--dos-report-input'), 0)
@@ -537,7 +539,9 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         for damaged in (table.replace(heading, 'Примечание'), table.replace('k"=', 'k ='),
                         table.replace(' P=', ' X='), table.replace(' T=', ' X='),
                         table.replace(' U=', ' X='), table.replace(' M=', ' X='),
-                        table.replace('\x00.34567', '\x00.3456 '), table.replace(' A=', ' X='),
+                        short_ratio.replace('\x00.3545 ', '\x00.354  '),
+                        short_ratio.replace('\x00.3545 ', '\x00.3545x'),
+                        short_ratio.replace(' Mu=', ' ??='), table.replace(' A=', ' X='),
                         table.replace('Mu=0', 'Mu=\0'), table[:-1]):
             path.write_bytes(frame([source], second + '\r\n' + damaged).encode(codec))
             bad = invoke(path, '--dos-report-input')
@@ -1980,6 +1984,20 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert report.returncode == 0 and "собственный объём конденсата неизвестен" in report_text
     assert "Нулевой объём относится только к газу" in report_text
     assert report_text.count("собственный объём конденсата неизвестен") == 1
+
+    # Default Ion and explicit Ion must agree at the transition from
+    # a pure liquid inventory to vapor with positive charge carriers.
+    for mode in ("", "<Ion>"):
+        source = mode + "P=.1,T=600,3000,(100%Na);"
+        cold, hot = parsed(job(source), 0)["points"]
+        liquid, vapor = cold["result"], hot["result"]
+        assert liquid["ionized"] and liquid["charge_residual_mol"] == 0
+        assert liquid["properties"] == pure_na["properties"] and liquid["volume_warning"] == pure_na["volume_warning"]
+        assert {"Na+", "e-", "Na(L)"} <= set(cold["candidates"])
+        assert all(x["amount_mol"] == (present["Na(L)"] if x["name"] == "Na(L)" else 0)
+                   for x in liquid["species"])
+        assert vapor["ionized"] and vapor["properties"]["ideal_gas_volume_m3"] > 0
+        assert any(x["name"] == "e-" and x["amount_mol"] > 0 for x in vapor["species"])
 
     # NASA pure alkali gases and ions are available to automatic selection.
     alkali = parsed(job("<Noion>P=.1,T=1300,(100%K68.1Na31.9);"), 0)

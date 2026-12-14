@@ -455,6 +455,24 @@ def check_inverse_bas(invoke, bas, data, rows, check_source):
     report = invoke(job, *args, "--dos-output")
     assert report.count(warning) == 1 and report.count("C(c) [конденсированная] =") == 2
 
+    # Ions remain candidates even when the stable gas amount is exactly zero.
+    bas.write_bytes(ions)
+    for axis in ("I", "S"):
+        values = ",".join(f"{target(axis, p['result']):.17g}" for p in carbon["points"])
+        job = f"<Ion<PrM>P=.1,{axis}={values},[C]=1;"
+        inverse = invoke(job, *args)
+        assert inverse["thermodynamic_data"]["local_astra_catalog_source"] == "ASTRA.BAS"
+        assert len(inverse["points"]) == 2
+        for point, temperature in zip(inverse["points"], (1200, 2400)):
+            state = recovered(point, "tp_result")
+            assert abs(state["temperature_K"] - temperature) < .001
+            assert state["ionized"] and state["charge_residual_mol"] == 0
+            assert {"C(c)", "C+", "e-"} <= set(point["candidates"])
+            assert state["properties"]["ideal_gas_volume_m3"] == 0
+            assert [s["name"] for s in state["species"] if s["amount_mol"]] == ["C(c)"]
+        assert invoke(job, *args, "--dos-output").count(warning) == 1
+    bas.write_bytes(data)
+
     # The mixture enthalpy changes with N. Both targets must return the same
     # temperature, and the second inventory must not retain the first one's He.
     pure = [invoke(f"<Noion>P=.1,T=2500,(100%{gas});")["points"][0]["result"] for gas in ("He", "Ar")]

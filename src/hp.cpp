@@ -1,5 +1,6 @@
 #include "thermo.hpp"
 #include "fixed_charge_check.hpp"
+#include "entropy_balance.hpp"
 #include <algorithm>
 #include <cmath>
 #include <iomanip>
@@ -160,7 +161,10 @@ HPResult solve_hp_with_evaluator(const HPRequest& r,const std::vector<Species>& 
             catch(...) {checkpoint(r.budget);throw;}
         }();
         if(!std::isfinite(v.properties.enthalpy_J) || !std::isfinite(v.temperature_K) || v.temperature_K!=t) throw std::runtime_error("Invalid inner TP result");
-        if(r.search_bracket || !r.fixed_species.empty()) {
+        const bool verify_enthalpy=r.ionized || !r.fixed_species.empty();
+        double gas=0,positive=0,negative=0;
+        bool electron=false;
+        if(r.search_bracket || verify_enthalpy) {
             if(!std::isfinite(v.pressure_Pa) || v.pressure_Pa!=r.pressure_Pa || !std::isfinite(v.max_kkt_residual) || v.max_kkt_residual>1e-8 || v.max_kkt_residual<0)
                 throw std::runtime_error("Inner TP pressure or KKT verification failed");
             if(v.ionized!=r.ionized)throw std::runtime_error("Inner TP ionization mode mismatch");
@@ -173,9 +177,16 @@ HPResult solve_hp_with_evaluator(const HPRequest& r,const std::vector<Species>& 
                 if(!r.fixed_species.empty() && !fixed_name(r,a.name) && !active(s,remaining))
                     throw std::runtime_error("Inner TP included a species with an exhausted element: "+a.name);
                 for(size_t i=0;i<element_count;++i) atoms[i]+=a.moles*s.atoms[i];
-                if(!r.fixed_species.empty()) {
+                if(verify_enthalpy) {
                     const double h=a.moles*nasa_properties(s,t).h_J_mol;
                     calculated_h+=h;absolute_h+=std::abs(h);
+                }
+                if(r.ionized && !a.condensed) {
+                    gas+=a.moles;
+                    const double q=a.moles*a.charge;
+                    if(!std::isfinite(q))throw std::runtime_error("Invalid inner TP charge amount");
+                    if(q>0)positive+=q;else negative-=q;
+                    if(a.name=="e-" && a.charge==-1 && a.moles>0)electron=true;
                 }
             }
             for(const auto& name:r.candidates)
@@ -190,26 +201,22 @@ HPResult solve_hp_with_evaluator(const HPRequest& r,const std::vector<Species>& 
                 if(!std::isfinite(b) || b<0 || !std::isfinite(atoms[i]) || std::abs(atoms[i]-b)>1e-9*std::max(b,1e-12))
                     throw std::runtime_error("Inner TP element balance failed verification");
             }
-            if(!r.fixed_species.empty()) {
+            if(verify_enthalpy) {
                 double atom_count=0;for(double b:r.element_moles)atom_count+=b;
                 const double scale=std::max({std::abs(r.enthalpy_J),absolute_h,gas_constant*t*atom_count});
                 if(!std::isfinite(calculated_h)||!std::isfinite(scale)||scale<=0 || std::abs(calculated_h-v.properties.enthalpy_J)>1e-9*scale)
                     throw std::runtime_error("Inner TP enthalpy failed verification");
             }
         }
-        if(r.ionized) {
-            if(!v.ionized || !std::isfinite(v.charge_residual_mol))throw std::runtime_error("Inner TP did not validate ionized charge balance");
-            double positive=0,negative=0; bool electron=false;std::set<std::string> seen;
-            for(const auto& a:v.amounts) {
-                checkpoint(r.budget);
-                if(!seen.insert(a.name).second || (std::find(r.candidates.begin(),r.candidates.end(),a.name)==r.candidates.end() && !fixed_name(r,a.name)))throw std::runtime_error("Invalid inner TP candidate list");
-                const auto& s=find_species_with_budget(data,a.name,r.budget);
-                if(s.charge!=a.charge || s.condensed!=a.condensed || !std::isfinite(a.moles) || a.moles<0)throw std::runtime_error("Invalid inner TP charge metadata");
-                const double q=a.moles*a.charge;
-                if(!std::isfinite(q))throw std::runtime_error("Invalid inner TP charge amount");
-                if(q>0)positive+=q;else negative-=q;
-                if(a.name=="e-" && a.charge==-1 && a.moles>0)electron=true;
-            }
+        if(r.ionized && gas==0) {
+            if(!r.fixed_species.empty() || !detail::pure_element_condensate(v,r.element_moles))
+                throw std::runtime_error("Invalid ionized TP state without gas");
+        } else if(r.ionized) {
+            const double volume=gas*gas_constant*t/r.pressure_Pa;
+            if(!std::isfinite(volume) || volume<=0 || !std::isfinite(v.properties.ideal_gas_volume_m3) ||
+               std::abs(v.properties.ideal_gas_volume_m3-volume)>1e-9*volume)
+                throw std::runtime_error("Inner TP gas volume failed verification");
+            if(!std::isfinite(v.charge_residual_mol))throw std::runtime_error("Inner TP did not validate ionized charge balance");
             if(!electron || !(positive>0) || !(negative>0) || !std::isfinite(positive) || !std::isfinite(negative))throw std::runtime_error("Inner TP lacks charge carriers");
             const double charge_tolerance=1e-9*std::max(positive,negative), actual=positive-negative;
             if(std::abs(actual)>charge_tolerance || std::abs(v.charge_residual_mol-actual)>charge_tolerance)throw std::runtime_error("Inner TP charge balance failed verification");

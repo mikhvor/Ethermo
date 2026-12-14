@@ -84,7 +84,7 @@ PSResult solve_ps_with_evaluator(const PSRequest& r,const std::vector<Species>& 
         ElementVector remaining=r.element_moles;
         for(const auto& f:r.fixed_species) {const auto& species=find_species(data,f.first);for(size_t i=0;i<element_count;++i)remaining[i]-=f.second*species.atoms[i];}
         for(const auto& name:r.candidates) {const auto& species=find_species(data,name);bool active=true;for(size_t i=0;i<element_count;++i)if(species.atoms[i]>0 && remaining[i]<=0)active=false;if((active||fixed.count(name))&&!seen.count(name))throw std::runtime_error("P,S inner equilibrium omitted candidate: "+name);}
-        if(r.ionized) {
+        if(r.ionized && !pure) {
             if(!electron||!std::isfinite(pos)||!std::isfinite(neg)||std::max(pos,neg)<=0||std::abs(pos-neg)>1e-9*std::max(pos,neg)||!std::isfinite(value.charge_residual_mol)||std::abs(value.charge_residual_mol-(pos-neg))>1e-9*std::max(pos,neg))throw std::runtime_error("P,S charge balance failed");
             detail::verify_remaining_charge(value.amounts,r.fixed_species);
         } else if(pos!=0||neg!=0)throw std::runtime_error("P,S unexpected charge");

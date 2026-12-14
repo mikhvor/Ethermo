@@ -77,6 +77,46 @@ void pure_phase_ps(){
  p.target_entropy_J_per_K=gas_constant*(2.5*std::log(1200.)-.5);
  require(!execute_segment_search({p},500,1500,catalog).roots,"PS accepted the entropy jump as a single-phase root");
 }
+void ionized_pure_phase(){
+ auto catalog=pure_phase_catalog();
+ // The ionization energy keeps the plasma dilute near the phase change.
+ catalog.push_back({"Ar+",formula_atoms("Ar"),false,{interval(500,1500,50000)},false,0,"fixture",1});
+ catalog.push_back({"e-",{},false,{interval(500,1500)},false,0,"fixture",-1});
+ SegmentPointInput p;p.element_moles=formula_atoms("Ar");p.pressure_Pa=standard_pressure;p.ionized=true;
+ const auto gas=solve(Request{1300,p.pressure_Pa,p.element_moles,{"Ar","Ar(c)","Ar+","e-"},true},catalog);
+ for(const auto mode:{SegmentMode::hp,SegmentMode::ps}){
+  p.mode=mode;p.allow_condensed_entropy=mode==SegmentMode::ps;
+  for(double t:{500.,800.,1300.}){
+   const bool solid=t<1200;
+   p.target_energy_J=solid?gas_constant*(2.5*t-1200):gas.properties.enthalpy_J;
+   p.target_entropy_J_per_K=solid?gas_constant*(2.5*std::log(t)-1):gas.properties.entropy_J_per_K;
+   const auto result=execute_segment_search({p},500,1500,catalog);
+   const auto& point=result.points.at(0);
+   const auto& edge=point.boundaries.at(0);
+   const auto& interior=point.segments.at(0);
+   require(t==500 ? edge.status==SegmentAttemptStatus::root && edge.state && edge.state->temperature_K==t :
+           result.roots==1 && interior.status==SegmentAttemptStatus::root,
+           "missing ionized pressure root across pure phase transition");
+   const auto& state=t==500 ? edge.state.value() :
+       mode==SegmentMode::hp ? interior.hp.value().tp_result : interior.ps.value().tp_result;
+   require(state.ionized && std::abs(state.temperature_K-t)<.001,"ionized pure phase mode or temperature");
+   double ar=-1,condensed=-1,ion=-1,electron=-1;
+   for(const auto& a:state.amounts){
+    if(a.name=="Ar")ar=a.moles;
+    if(a.name=="Ar(c)" && a.condensed)condensed=a.moles;
+    if(a.name=="Ar+" && a.charge==1)ion=a.moles;
+    if(a.name=="e-" && a.charge==-1)electron=a.moles;
+   }
+   require(std::abs(ar+ion+condensed-1)<1e-9 && std::abs(ion-electron)<=1e-9*ion &&
+           std::abs(state.charge_residual_mol)<=1e-9*ion,"ionized pure phase balance");
+   require(solid ? ar==0 && ion==0 && condensed>0 && state.properties.ideal_gas_volume_m3==0 :
+           ar>0 && ion>0 && condensed==0 && state.properties.ideal_gas_volume_m3>0,"incorrect ionized pure phase");
+  }
+  p.target_energy_J=gas_constant*(2.5*1200-600);
+  p.target_entropy_J_per_K=gas_constant*(2.5*std::log(1200.)-.5);
+  require(!execute_segment_search({p},500,1500,catalog).roots,"ionized pressure search accepted a phase jump");
+ }
+}
 void two_roots_and_limits(){
  auto p=hp();const auto cat=data();
  const auto result=execute_segment_search({p},500,1500,cat);
@@ -414,4 +454,4 @@ void entropy_bracket_search(){
  require(limited.probes==2 && limited.stop_reason.find("Probe limit")!=std::string::npos,"partial search probe budget lost");
  require(limited.points[0].segments[0].status==SegmentAttemptStatus::unverified && limited.points[0].segments[0].reason.find("Skipped ")!=std::string::npos,"probe limit lost skipped diagnostics");
 }
-int main(){try{pure_phase_hp();pure_phase_ps();two_roots_and_limits();uv_and_partial();ion_and_condensate();output_limits_preserve_invariants();partial_segments_and_missing_phase();zirconium_reference();ionized_uv_condensed_reference();fixed_and_excluded();exact_boundaries();entropy_modes();entropy_bracket_search();}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}return 0;}
+int main(){try{pure_phase_hp();pure_phase_ps();ionized_pure_phase();two_roots_and_limits();uv_and_partial();ion_and_condensate();output_limits_preserve_invariants();partial_segments_and_missing_phase();zirconium_reference();ionized_uv_condensed_reference();fixed_and_excluded();exact_boundaries();entropy_modes();entropy_bracket_search();}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}return 0;}

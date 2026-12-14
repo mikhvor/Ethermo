@@ -15,10 +15,14 @@ double logadd(double a,double b) {
     const double hi=std::max(a,b),lo=std::min(a,b);
     return hi+std::log1p(std::exp(lo-hi));
 }
-}
-IonGasEvaluation evaluate_neutral_gas(const std::vector<IonGasMember>& members,
-                                      const std::vector<double>& potentials,
-                                      const CalculationBudget* budget) {
+struct GasPartition {
+    double potential,log_z;
+    std::pair<double,double> charge_logs;
+    std::vector<double> weights;
+};
+GasPartition gas_partition(const std::vector<IonGasMember>& members,
+                           const std::vector<double>& potentials,
+                           const CalculationBudget* budget) {
     check(budget);
     if(members.empty()||potentials.empty())throw std::invalid_argument("empty gas or potentials");
     const size_t m=potentials.size();
@@ -59,6 +63,18 @@ IonGasEvaluation evaluate_neutral_gas(const std::vector<IonGasMember>& members,
     if(std::abs(q.first-q.second)>1e-10)throw std::runtime_error("charge root unresolved");
     double logz=-std::numeric_limits<double>::infinity();std::vector<double> weights;
     for(size_t j=0;j<members.size();++j){check(budget);const double w=base[j]+members[j].charge*phi;if(!std::isfinite(w))throw std::runtime_error("gas potential outside range");weights.push_back(w);logz=logadd(logz,w);}
+    return {phi,logz,q,std::move(weights)};
+}
+}
+double neutral_gas_log_z(const std::vector<IonGasMember>& members,
+                         const std::vector<double>& potentials,const CalculationBudget* budget) {
+    return gas_partition(members,potentials,budget).log_z;
+}
+IonGasEvaluation evaluate_neutral_gas(const std::vector<IonGasMember>& members,
+                                      const std::vector<double>& potentials,
+                                      const CalculationBudget* budget) {
+    const auto [phi,logz,q,weights]=gas_partition(members,potentials,budget);
+    const size_t m=potentials.size();
     IonGasEvaluation out{phi,logz,{},std::vector<double>(m,0),std::vector<std::vector<double>>(m,std::vector<double>(m,0))};
     std::vector<double> positive_atoms(m,0),negative_atoms(m,0);double positive_z=0,negative_z=0;
     for(size_t j=0;j<members.size();++j) {

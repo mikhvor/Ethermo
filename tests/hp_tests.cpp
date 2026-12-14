@@ -22,7 +22,33 @@ double json_atom(const std::string& text,const std::string& object,char element)
 std::string json_warnings(const std::string& text,size_t start,size_t limit){
  auto pos=text.find("\"warnings\":[",start);ck(pos!=std::string::npos && pos<limit,"warnings missing");auto end=text.find(']',pos);ck(end!=std::string::npos && end<limit,"warnings malformed");return text.substr(pos,end-pos+1);
 }
+void ionized_graphite() {
+ const auto& data=nasa_species();
+ const double h=nasa_properties(find_species(data,"C(gr)"),2000).h_J_mol;
+ HPRequest p{standard_pressure,h,1800,2200,{1},{"C","C+","e-","C(gr)"},"user_direct",{},true,false};
+ const auto probe=[&](double t){return solve(Request{t,p.pressure_Pa,p.element_moles,p.candidates,true},data);};
+ const auto answer=solve_hp_with_evaluator(p,data,probe,200);
+ near(answer.tp_result.temperature_K,2000,.001,"ionized graphite HP temperature");
+ ck(answer.tp_result.ionized && answer.tp_result.properties.ideal_gas_volume_m3==0,"ionized graphite HP phase");
+ reject([&]{solve_hp_with_evaluator(p,data,[&](double t){
+   auto v=probe(t);v.charge_residual_mol=1e-14;return v;
+ },200);},"ionized graphite HP accepted nonzero charge residual");
+ reject([&]{solve_hp_with_evaluator(p,data,[&](double t){
+   auto v=probe(t);auto& a=v.amounts;
+   a.erase(std::remove_if(a.begin(),a.end(),[](const Amount& x){return x.name=="e-";}),a.end());return v;
+ },200);},"ionized graphite HP accepted missing electron");
+ // A constant offset would still give a bracketed root at a different T.
+ reject([&]{solve_hp_with_evaluator(p,data,[&](double t){
+   auto v=probe(t);v.properties.enthalpy_J+=10;return v;
+ },200);},"ionized graphite HP accepted altered enthalpy without bracket search");
+ reject([&]{solve_hp_with_evaluator(p,data,[&](double t){
+   auto v=probe(t);
+   for(auto& a:v.amounts)if(a.charge)a.moles=1e-12;
+   return v;
+ },200);},"ionized graphite HP accepted charged gas with zero volume");
+}
 int main(){try{
+ ionized_graphite();
  const auto& d=nasa_species();
  // Ionized HP uses a neutral-charge TP solve at every trial, including probes.
  Request ion_tp{4000,10000,{0,0,2,0},{"O","O2","O+","O-","O2+","O2-","e-"},true};

@@ -1,5 +1,6 @@
 #include "thermo.hpp"
 #include "ideal_equilibrium.hpp"
+#include "ion_ideal_equilibrium.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -1127,12 +1128,19 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
         if (s.condensed) { model.solids.push_back(&s); model.solid_g.push_back(g); }
         else { model.gases.push_back(&s); model.gas_g.push_back(g); }
     }
-    // At fixed T,P a one-element neutral system can have no gas at all.
+    if(req.ionized) {
+        bool positive=fixed_positive_charge>0,negative=fixed_negative_charge>0,electron=fixed_electron;
+        for(const auto* gas:model.gases) {positive|=gas->charge>0;negative|=gas->charge<0;electron|=gas->name=="e-" && gas->charge==-1;}
+        if(!positive||!negative||!electron)throw std::runtime_error("Ionized model requires electron and both signs of charge");
+    }
+    const bool singly_charged=std::all_of(model.gases.begin(),model.gases.end(),
+        [](const Species* s){return s->charge>=-1 && s->charge<=1;});
+    // At fixed T,P a one-element system can have no gas at all.
     // For each pure phase g_i/a_i is its potential per mole of element.
     // The full absent-gas stability condition uses the gas log-sum-exp, not
-    // independent partial pressures. Keep FIX, ions and V-based requests on
-    // their existing paths: their constraints and volume require more data.
-    if(!req.volume_m3 && !req.ionized && req.fixed_species.empty() &&
+    // independent partial pressures. Keep FIX and V-based requests on
+    // their existing paths.
+    if(!req.volume_m3 && req.fixed_species.empty() &&
        model.active_elements.size()==1 && !model.solids.empty()) {
         const auto element=static_cast<size_t>(model.active_elements[0]);
         size_t best=0;double lambda=std::numeric_limits<double>::infinity();
@@ -1148,7 +1156,8 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
         double gas_logz=-std::numeric_limits<double>::infinity();
         double gas_margin=margin;
         if(!model.gases.empty()) {
-            Vector weights;double maximum=-std::numeric_limits<double>::infinity();
+            double positive=gas_logz,negative=gas_logz;
+            std::vector<IonGasMember> members;
             for(size_t i=0;i<model.gases.size();++i) {
                 checkpoint(req.budget);
                 const double term=model.gases[i]->atoms[element]*lambda;
@@ -1156,10 +1165,22 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
                 const double uncertainty=eps*(1+std::abs(term)+std::abs(model.gas_g[i]));
                 if(!std::isfinite(w) || !std::isfinite(uncertainty))throw TPNumericalError("Absent gas potential is not representable");
                 gas_margin=std::max(gas_margin,uncertainty);
-                weights.push_back(w);maximum=std::max(maximum,w);
+                const int charge=model.gases[i]->charge;
+                if(!singly_charged) {
+                    members.push_back({{model.gases[i]->atoms[element]},charge,model.gas_g[i]});
+                    continue;
+                }
+                auto& group=charge>0?positive:charge<0?negative:gas_logz;
+                group=log_add(group,w);
             }
-            double sum=0;for(double w:weights){checkpoint(req.budget);sum+=std::exp(w-maximum);}
-            gas_logz=maximum+std::log(sum);
+            if(!singly_charged) {
+                gas_logz=neutral_gas_log_z(members,{lambda},req.budget);
+            } else if(req.ionized) {
+                // Minimize Z = S0 + S+ exp(psi) + S- exp(-psi) over
+                // charge potential psi. At neutrality each charged group
+                // contributes sqrt(S+ S-), even for vanishing ion fractions.
+                gas_logz=log_add(gas_logz,std::log(2.)+(positive*.5+negative*.5));
+            }
             if(!std::isfinite(gas_logz))throw TPNumericalError("Absent gas stability is not representable");
         }
         const double gas_affinity=gas_logz-(std::log(req.pressure_Pa)-std::log(standard_pressure));
@@ -1185,6 +1206,7 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
                 throw TPNumericalError("Condensed phase element balance failed verification");
             Result result{req.temperature_K,req.pressure_Pa,{}, {},std::abs(active_residual),0,{}};
             result.input_element_moles=full_req.element_moles;
+            result.ionized=req.ionized;
             for(const auto* gas:model.gases)result.amounts.push_back({gas->name,false,0,gas->charge});
             for(size_t i=0;i<model.solids.size();++i)result.amounts.push_back({model.solids[i]->name,true,i==best?n:0});
             result.element_residuals_mol[element]=total-full_req.element_moles[element];
@@ -1201,11 +1223,6 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
         }
     }
     if (model.gases.empty()) throw std::runtime_error("No compatible gas phase; fully condensed systems are not supported for these inputs");
-    if(req.ionized) {
-        bool positive=fixed_positive_charge>0,negative=fixed_negative_charge>0,electron=fixed_electron;
-        for(const auto* gas:model.gases) {positive|=gas->charge>0;negative|=gas->charge<0;electron|=gas->name=="e-" && gas->charge==-1;}
-        if(!positive||!negative||!electron)throw std::runtime_error("Ionized model requires electron and both signs of charge");
-    }
     // Drop linearly dependent element equations from the Newton system.  All
     // original balances are still checked after solving, so inconsistent
     // dependent balances cannot be accepted as a solution.
@@ -1302,8 +1319,6 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
     x.push_back(std::log(model.scale));
     if(req.ionized)x.push_back(0);
     const auto pair=paired_phase(model);
-    const bool singly_charged=std::all_of(model.gases.begin(),model.gases.end(),
-        [](const Species* s){return s->charge>=-1 && s->charge<=1;});
     // With several independent metal vapors a least-squares seed can
     // suppress one gas entirely before the first phase stability check.
     // Bound the starting potentials without selecting any solid up front.

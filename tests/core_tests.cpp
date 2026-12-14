@@ -144,6 +144,66 @@ static void no_gas_tp_tests(const std::vector<Species>& data) {
   check(parse(output.text).object.at("volume_warning").text==condensed_volume_warning,"no-gas JSON warning missing");
   check(command_report(output).find(condensed_volume_warning)!=std::string::npos,"no-gas advanced report warning missing");
 }
+static void ionized_no_gas_tp_tests(const std::vector<Species>& data) {
+  // At lambda=-ln(2), S0=1/2, S+=1/16+1/16 and S-=1/4+1/4.
+  // The electroneutral gas threshold is 1, whereas the unbalanced sum is 9/8.
+  const double l=std::log(2.);
+  std::vector<Species> species{
+    {"X-",{1},false,{},true,l,"synthetic",-1},
+    {"e-",{},false,{},true,2*l,"synthetic",-1},
+    {"X2+",{2},false,{},true,2*l,"synthetic",1},
+    {"X",{1},false,{},true,0,"synthetic"},
+    {"X+",{1},false,{},true,3*l,"synthetic",1},
+    {"Xs",{1},true,{},true,-l,"synthetic"}};
+  Request req{1000,1.05*standard_pressure,{2},{"X-","Xs","e-","X2+","X","X+"},true};
+  const auto solid=solve(req,species);
+  check(solid.ionized && solid.amounts.size()==species.size(),"ionized condensate metadata");
+  for(size_t i=0;i<species.size();++i) {
+    const auto& a=solid.amounts[i];
+    check(a.name==species[i].name && a.charge==species[i].charge && a.condensed==species[i].condensed,
+          "ionized condensate species order or charge");
+    near(a.moles,a.condensed?2.:0.,0,"ionized condensate amounts");
+  }
+  check(solid.input_element_moles==req.element_moles && solid.element_residuals_mol[0]==0 &&
+        solid.charge_residual_mol==0 && solid.properties.ideal_gas_volume_m3==0,"ionized condensate balance");
+  std::reverse(req.candidates.begin(),req.candidates.end());
+  check(amount(solve(req,species),"Xs")==2,"ionized condensate order dependence");
+  rejects([&]{auto q=req;q.candidates={"Xs","X","X+","X-"};solve(q,species);},"condensate without electron accepted");
+  rejects([&]{auto q=req;q.candidates={"Xs","X","X-","e-"};solve(q,species);},"condensate without cation accepted");
+  req.pressure_Pa=standard_pressure;
+  bool boundary=false;
+  try { (void)solve(req,species); }
+  catch(const TPNumericalError& e) { boundary=std::string(e.what()).find("indeterminate")!=std::string::npos; }
+  check(boundary,"ionized gas phase boundary not reported");
+  req.pressure_Pa=.95*standard_pressure;
+  const auto gas=solve(req,species);
+  check(amount(gas,"Xs")==0 && amount(gas,"e-")>0 && gas.properties.ideal_gas_volume_m3>0,"unstable ionized condensate retained");
+  near(gas.charge_residual_mol,0,1e-9,"ionized vapor charge");
+  near(gas.element_residuals_mol[0],0,1e-9,"ionized vapor balance");
+  // A large electron weight alone cannot sustain an electroneutral vapor.
+  species[1].synthetic_g_rt=-800;
+  species[2].synthetic_g_rt=species[4].synthetic_g_rt=840;
+  check(amount(solve(req,species),"Xs")==2,"electron weight destabilized condensate");
+  // A doubly charged vapor has weights 1/4 (X), 1/4 (X+2), 1/2 (e-)
+  // at charge potential 5. Treating X+2 as singly charged shifts the boundary.
+  std::vector<Species> doubly{
+    {"X",{1},false,{},true,2*l,"synthetic"},
+    {"X+2",{1},false,{},true,2*l+10,"synthetic",2},
+    {"e-",{},false,{},true,l-5,"synthetic",-1},
+    {"Xs",{1},true,{},true,0,"synthetic"}};
+  req.candidates={"X","X+2","e-","Xs"};
+  req.pressure_Pa=1.05*standard_pressure;
+  check(amount(solve(req,doubly),"Xs")==2,"doubly charged vapor over a stable condensate");
+  req.pressure_Pa=standard_pressure;
+  rejects([&]{(void)solve(req,doubly);},"doubly charged gas boundary accepted");
+  req.pressure_Pa=.95*standard_pressure;
+  const auto plasma=solve(req,doubly);
+  check(amount(plasma,"Xs")==0 && amount(plasma,"X+2")>0,"doubly charged gas suppressed");
+  near(amount(plasma,"e-"),2*amount(plasma,"X+2"),1e-9,"doubly charged vapor balance");
+  const auto graphite=solve(Request{2000,standard_pressure,{1},{"C","C+","C-","e-","C(gr)"},true},data);
+  check(graphite.ionized && amount(graphite,"C(gr)")==1 && graphite.properties.ideal_gas_volume_m3==0,
+        "NASA ionized graphite equilibrium");
+}
 int main() { try {
   transport_tests();
   // append_mass and transport_json use the same production JSON quoting helper.
@@ -163,6 +223,7 @@ int main() { try {
   check(unavailable_transport.sources.empty(), "unavailable properties have unused source records");
   const auto& d=nasa_species();
   no_gas_tp_tests(d);
+  ionized_no_gas_tp_tests(d);
   condensed_trace_tests();
   budget_tests(d);
   // ASTRA EXAMPLE1 neutral approximation: 20% CO2 / 80% O2 at 0.01 MPa.

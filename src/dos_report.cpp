@@ -101,8 +101,11 @@ bool padded_equilibrium_row(std::string_view report, std::size_t input_end, std:
                number(pressure,51,66,"S=") && number(pressure,66,77,"I=") &&
                number(line,21,35,"M=") && number(line,35,51,"Cp=") && number(line,51,64,"k=") && number(line,64,77,"Cp\"=");
     }
-    if (line.substr(0,8) != "     k\"=" || line[9] != '.' || line.find_first_not_of("0123456789",10) != 15 ||
-        line.substr(15,6) != "      " ||
+    // Both four and five fractional digits occur in the same SI layout.
+    // Keep the separator space-padded up to the fixed position of A=.
+    const auto end=line.find_first_not_of("0123456789",10);
+    if (line.substr(0,8) != "     k\"=" || line[9] != '.' || (end!=14 && end!=15) ||
+        line.find_first_not_of(' ',end)!=21 ||
         !number(line,21,35,"A=") || !number(line,35,50,"Mu=") || !number(line,50,64,"Lt=") || !number(line,64,77,"Lt\"="))
         return false;
     const auto energy = previous(), pressure = previous(), heading = previous();

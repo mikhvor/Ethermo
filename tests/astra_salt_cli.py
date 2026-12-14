@@ -310,6 +310,17 @@ def check_install(exe):
     bas.write_bytes(data)
     check_condensed_entropy(exe, records)
     check_inverse_chlorides(exe, records)
+    # This BAS subset has chloride but no positive ion of chlorine.
+    # A missing carrier must not be interpreted as a stable condensate.
+    for axis in ("P=.1", "V=1"):
+        chlorine = f"{axis},T=1000,2000,[Cl]=1;"
+        for mode in ("<Ion>", ""):
+            doc = invoke(exe, mode + chlorine)
+            assert doc["status"] == "failed" and len(doc["points"]) == 2
+            assert all("нет положительного иона" in p["error"] for p in doc["points"])
+        neutral = invoke(exe, "<Noion>" + chlorine)
+        assert all(p["status"] == "ok" and set(p["candidates"]) == {"Cl", "Cl2"}
+                   for p in neutral["points"])
     for mode in ("Noion", "Ion"):
         ionized = mode == "Ion"
         for coord in ("P=.1", "V=1"):

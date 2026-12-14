@@ -1,4 +1,5 @@
 #include "ps.hpp"
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -47,8 +48,26 @@ void pure_element() {
         auto v=probe(t);v.amounts.back().moles=1;v.amounts.push_back({second.name,true,1});return v;
     },200);});
 }
+void ionized_graphite() {
+    const auto& data=nasa_species();
+    const double s=nasa_properties(find_species(data,"C(gr)"),2000).s_J_mol_K;
+    PSRequest p{standard_pressure,s,1800,2200,{1},{"C","C+","e-","C(gr)"},true};
+    p.allow_condensed=true;
+    const auto probe=[&](double t){return solve(Request{t,p.pressure_Pa,p.element_moles,p.candidates,true},data);};
+    const auto answer=solve_ps_with_evaluator(p,data,probe,200);
+    require(std::abs(answer.tp_result.temperature_K-2000)<.001,"ionized graphite P,S temperature");
+    require(answer.tp_result.ionized && answer.tp_result.properties.ideal_gas_volume_m3==0,"ionized graphite P,S phase");
+    reject([&]{solve_ps_with_evaluator(p,data,[&](double t){
+        auto v=probe(t);v.charge_residual_mol=1e-14;return v;
+    },200);});
+    reject([&]{solve_ps_with_evaluator(p,data,[&](double t){
+        auto v=probe(t);auto& a=v.amounts;
+        a.erase(std::remove_if(a.begin(),a.end(),[](const Amount& x){return x.name=="e-";}),a.end());return v;
+    },200);});
+}
 void run() {
     pure_element();
+    ionized_graphite();
     const auto& data=nasa_species();
     Request tp{2000,200000,{}, {"H2","O2","H2O","H","O","OH"},false};tp.element_moles[1]=4;tp.element_moles[2]=2;
     auto expected=solve(tp,data);

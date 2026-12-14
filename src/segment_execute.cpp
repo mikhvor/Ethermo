@@ -68,7 +68,7 @@ void verify_hp_probe(const Result& v,const SegmentPointInput& in,double t,const 
         if(a.name=="e-" && a.charge==-1 && a.moles>0)electron=true;
     }
     // At fixed pressure the built-in TP solver also verifies the stability
-    // of an absent gas in a neutral, single-element system. Such a probe
+    // of an absent gas in a single-element system. Such a probe
     // can bracket a pressure-based root even when the final state is gaseous.
     const bool pure_condensed=gas==0 && in.fixed_species.empty() &&
         (in.mode==SegmentMode::hp || (in.mode==SegmentMode::ps && in.allow_condensed_entropy)) &&
@@ -87,7 +87,7 @@ void verify_hp_probe(const Result& v,const SegmentPointInput& in,double t,const 
     }
     const double scale=std::max({std::abs(in.target_energy_J),abs_h,gas_constant*t*atom_sum});
     if(!std::isfinite(scale) || scale<=0 || std::abs(h-v.properties.enthalpy_J)>1e-9*scale)throw std::runtime_error("Segmented HP enthalpy mismatch");
-    if(in.ionized) {
+    if(in.ionized && !pure_condensed) {
         const double qscale=std::max(positive,negative);
         if(!electron || !(positive>0) || !(negative>0) || !std::isfinite(qscale) || !std::isfinite(v.charge_residual_mol) ||
            std::abs(positive-negative)>1e-9*qscale || std::abs(v.charge_residual_mol-(positive-negative))>1e-9*qscale)

@@ -29,6 +29,7 @@ examples/cobalt-carbon-dioxide.inp
 examples/xenon-fixed-dimer.inp
 examples/xenon-compositions.inp
 examples/silver-entropy.inp
+examples/sodium-ion.inp
 examples/steam-carbon-dioxide.inp
 examples/he-ar-energy.inp
 examples/he-ar-compositions.inp
