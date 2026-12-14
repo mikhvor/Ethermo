@@ -142,6 +142,7 @@ struct DosOptions {
     double t_min{1000}, t_max{4000};
     bool shock_temperature_auto{}; // WS diagnostics only; explicit range otherwise.
     bool uv_temperature_auto{}; // V,U diagnostics only; explicit range otherwise.
+    bool temperature_bounds_explicit{}; // A user may deliberately enter the defaults.
 };
 std::vector<std::string> automatic_candidates(const ElementVector& atoms, double min_K, double max_K, bool gas_only, const std::vector<Species>& data, const CalculationBudget* budget=nullptr);
 std::vector<std::string> automatic_ws_gas_candidates(const ElementVector&,double,double,bool,const std::vector<Species>&,const std::vector<std::string>&,const CalculationBudget*,const std::vector<Species>&);

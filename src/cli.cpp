@@ -35,6 +35,7 @@ static int run_dos(const std::vector<std::string>& args) {
     }
     if(path.empty()) throw std::runtime_error("--dos-file is required");
     if(tmin!=tmax||options.t_min<=0||options.t_max<=options.t_min) throw std::runtime_error("--t-min and --t-max must be a valid pair");
+    options.temperature_bounds_explicit=tmin;
     if(seen.count("--candidates")) {options.candidates.clear(); std::istringstream ss(names); std::string s; while(std::getline(ss,s,',')){if(s.empty())throw std::runtime_error("Empty candidate");options.candidates.push_back(s);} if(names.empty()||names.back()==',')throw std::runtime_error("Empty candidate");}
     std::ifstream input(ethermo::dos_io_path(std::filesystem::u8path(path)),std::ios::binary); if(!input) throw std::runtime_error("Cannot open DOS input file");
     const auto bytes=ethermo::read_dos_document_bytes(input);

@@ -1089,6 +1089,32 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     cp=parsed(invoke(path,'--dos-encoding','cp866','--candidates','H2'),3)
     assert cp['input']['source_text']==overlay_cp and cp['thermodynamic_data']['astra_overlay']['active']
 
+    # A range hint must leave both primary outcomes untouched, including the
+    # error for the cooler point. Re-run just that point in the suggested range.
+    hint_series = "<Noion>P=.1,I=7000,1000,(100%He);"
+    default_run = parsed(job(hint_series), 3)
+    hot, cold = default_run["points"]
+    assert default_run["status"] == "partial" and default_run["thermodynamic_data"]["kind"] == "NASA9_pinned"
+    assert hot["status"] == "ok" and "temperature_hint" not in hot
+    assert cold["status"] == "error" and cold["error"] and not cold.get("result")
+    hint = cold["temperature_hint"]
+    lo, hi = hint["range_K"]
+    assert 0 < lo < hi and lo <= hint["temperature_K"] <= hi and hint["temperature_K"] < 1000
+    assert hint["nasa_fallback"] is False
+    retry = parsed(job("<Noion>P=.1,I=1000,(100%He);", "--t-min", str(lo), "--t-max", str(hi)), 0)["points"][0]
+    assert retry["status"] == "ok" and "temperature_hint" not in retry
+    assert abs(retry["result"]["tp_result"]["temperature_K"] - hint["temperature_K"]) < 1e-4
+    text_hint = job(hint_series, "--dos-output")
+    assert text_hint.returncode == 3 and text_hint.stdout.decode("utf-8").count("Проверенный интервал") == 1
+    for lower in ("1000", "900"):
+        bounds = ("--t-min", lower, "--t-max", "4000")
+        manual = parsed(job(hint_series, *bounds), 3)["points"]
+        assert [p["status"] for p in manual] == ["ok", "error"]
+        assert all("temperature_hint" not in p for p in manual)
+        if lower == "1000":
+            assert manual[0]["result"] == hot["result"]
+            assert "Проверенный интервал" not in job(hint_series, *bounds, "--dos-output").stdout.decode("utf-8")
+
     # Initial density is a separate input property, not the equilibrium volume.
     dens_args=("--candidates", "N2,O2")
     energy_args=("--candidates","N2,O2","--t-min","300","--t-max","4000")

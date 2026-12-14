@@ -671,7 +671,22 @@ def check_uv_composition_ranges(invoke, bas, data, rows, check_source):
         manual = invoke(job, "--t-min", "1000", "--t-max", "4000")
         assert "segment_analysis" not in manual
         doc = invoke(job)
-        assert doc["points"] == manual["points"]
+        # A manual replay of the whole grid above 4500 K cannot use BAS for
+        # all compositions. The hint is separate from the local BAS roots.
+        hot = 0 if first == "He" else 2
+        for i, (actual, original) in enumerate(zip(doc["points"], manual["points"], strict=True)):
+            primary = dict(actual)
+            if i == hot:
+                hint = primary.pop("temperature_hint")
+                assert hint["nasa_fallback"] and hint["temperature_K"] > 4500
+                warning, = primary.pop("warnings")
+                assert "вместо ASTRA.BAS используется NASA" in warning and "отличаться" in warning
+                lo, hi = hint["range_K"]
+                retry = invoke(job, "--t-min", str(lo), "--t-max", str(hi))
+                assert retry["thermodynamic_data"]["kind"] == "NASA9_pinned"
+                state = retry["points"][i]["result"]["tv_result"]
+                close(state["temperature_K"], hint["temperature_K"])
+            assert primary == original
         assert [p["status"] for p in doc["points"]] == ["error", "ok", "error"]
         close(doc["points"][1]["result"]["tv_result"]["temperature_K"], temperatures["Ne"])
         assert doc["segment_analysis_range_origin"] == "catalog"

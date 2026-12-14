@@ -2164,8 +2164,26 @@ static bool store_dos_segments(DosResult& result,const std::vector<SegmentPointI
     return series.totals().roots!=0;
 }
 
-DosResult execute_dos(const DosJob& submitted,const DosOptions& opts,const std::vector<Species>& supplied_data,const CommandSolvers& solvers,std::shared_ptr<CancellationState> cancellation) {
-    CalculationBudget external_budget((CalculationBudget::TimePoint::max)(), {}, cancellation);
+// A diagnostic pass uses the same input and catalog selection as a manual
+// retry. It never replaces a primary result or starts another search.
+struct TemperatureChecks {
+    CalculationBudget::TimePoint deadline=(CalculationBudget::TimePoint::max)();
+    const DosResult* original{};
+    void start() {
+        deadline=(std::min)(deadline,CalculationBudget::Clock::now()+std::chrono::seconds(5));
+    }
+};
+
+static bool needs_temperature_hint(const DosPoint& p) {
+    return !p.skipped && !p.temperature_hint && p.temperature_candidates.empty() &&
+        (p.error.find("not bracketed")!=std::string::npos ||
+         p.error.find("решение не подтверждено")!=std::string::npos ||
+         p.error.find("Неполное покрытие данных")!=std::string::npos);
+}
+
+static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts,const std::vector<Species>& supplied_data,
+        const CommandSolvers& solvers,std::shared_ptr<CancellationState> cancellation,TemperatureChecks& checks) {
+    CalculationBudget external_budget(checks.deadline, {}, cancellation);
     external_budget.checkpoint();
     std::optional<DosJob> selected_mx;
     if(submitted.mx_catalog) {
@@ -2379,7 +2397,7 @@ DosResult execute_dos(const DosJob& submitted,const DosOptions& opts,const std::
         const bool carbon_uv_auto_disabled=bool(transformed.carbon_model) && inner_opts.uv_temperature_auto;
         if(carbon_uv_auto_disabled)inner_opts.uv_temperature_auto=false;
         external_budget.checkpoint();
-        auto out=execute_dos(inner,inner_opts,transformed.species,solvers,cancellation);
+        auto out=execute_dos_pass(inner,inner_opts,transformed.species,solvers,cancellation,checks);
         out.options.uv_temperature_auto=opts.uv_temperature_auto;
         if(carbon_uv_auto_disabled)out.warnings.push_back("NoSol C(L): автоматическое расширение диапазона V,U отключено; температуры вне 200–6000 K не проверены.");
         out.job=job;
@@ -2502,11 +2520,14 @@ DosResult execute_dos(const DosJob& submitted,const DosOptions& opts,const std::
     const auto mx_budget=has_mx ? std::make_unique<CalculationBudget>(CalculationBudget::Clock::now()+std::chrono::seconds(empirical_inverse?120:5), CalculationBudget::Now{}, cancellation) : nullptr;
     const bool extended_throat_budget=has_throat && !job.frozen_nozzle && !has_tfr && !has_ratio;
     const auto overall_deadline=CalculationBudget::Clock::now()+std::chrono::seconds(extended_throat_budget?120:series_nozzle?60:(job.shock_velocity_m_s || uv_auto)?30:(has_throat||has_tfr)?20:5);
+    // Even when the main V,U pass times out before segment analysis starts,
+    // earlier failures must not receive another five seconds.
+    if(uv_auto)checks.deadline=overall_deadline;
     const auto special_budget=(job.shock || has_nozzle || uv_auto)
         ? std::make_unique<CalculationBudget>(overall_deadline, CalculationBudget::Now{}, cancellation) : nullptr;
     const CalculationBudget* selection_budget=mx_budget ? mx_budget.get() : special_budget ? special_budget.get() : &external_budget;
     const auto pure_ps_budget=(!has_mx && job.ps && job.fixed_species.empty())
-        ? std::make_unique<CalculationBudget>(CalculationBudget::Clock::now()+std::chrono::seconds(5), CalculationBudget::Now{}, cancellation) : nullptr;
+        ? std::make_unique<CalculationBudget>((std::min)(checks.deadline,CalculationBudget::Clock::now()+std::chrono::seconds(5)), CalculationBudget::Now{}, cancellation) : nullptr;
     result.job=job; result.options=opts; result.warnings=job.warnings;
     if (!inverse_fallback.empty()) {
         result.job.inverse_bas_species.reset();
@@ -2699,6 +2720,10 @@ DosResult execute_dos(const DosJob& submitted,const DosOptions& opts,const std::
     bool astra_gap=false;
     std::optional<std::size_t> composition_gap;
     for(size_t i=0;i<layout.count;++i) {
+        if(checks.original) {
+            if(CalculationBudget::Clock::now()>=checks.deadline)break;
+            if(!needs_temperature_hint(checks.original->points.at(i)))continue;
+        }
         const auto point_budget=series_nozzle ? std::make_unique<CalculationBudget>((std::min)(overall_deadline,CalculationBudget::Clock::now()+std::chrono::seconds((has_throat||has_tfr)?20:5)), CalculationBudget::Now{}, cancellation) : nullptr;
         const CalculationBudget* active_budget=point_budget?point_budget.get():special_budget ? special_budget.get() : &external_budget;
         const CalculationBudget* active_selection_budget=point_budget?point_budget.get():selection_budget;
@@ -3264,10 +3289,6 @@ DosResult execute_dos(const DosJob& submitted,const DosOptions& opts,const std::
                 if(std::find(coverage_diagnostics.begin(),coverage_diagnostics.end(),e.what())==coverage_diagnostics.end())coverage_diagnostics.push_back(e.what());
             } else point.error=e.what();
         } catch(const std::exception& e) {if(has_nozzle && (point.nozzle_condition_requests.empty() || point.nozzle_sections.empty()))point.output.reset();point.error=e.what();}
-        if(fixed_volume && (job.uv || job.vs) && opts.t_min==DosOptions{}.t_min && opts.t_max==DosOptions{}.t_max &&
-           (point.error.find("решение не подтверждено")!=std::string::npos ||
-            point.error.find("not bracketed")!=std::string::npos))
-            point.error+=" Из-за округления исходных данных решение может оказаться ниже 1000 К. Если ожидаете около 1000 К, задайте границы поиска вручную, например 700–1900 К.";
         if(point.empirical_mx_inverse_trace && point.empirical_mx_inverse_trace->searched_temperature_K[1]==0)
             point.empirical_mx_inverse_trace->searched_temperature_K={selection_min,selection_max};
         if(uv_auto && calculation_cancelled)uv_auto_cancelled=true;
@@ -3344,6 +3365,7 @@ DosResult execute_dos(const DosJob& submitted,const DosOptions& opts,const std::
             break;
         }
     }
+    if(checks.original)return result;
     if(automatic && (inverse_table || !(job.hp||job.uv||job.ps||job.vs) || !job.fuel_points.empty() || !job.composition_points.empty()) && !result.points.empty()) {
         const auto& first=result.points.front().candidates;
         if(std::all_of(result.points.begin(),result.points.end(),[&](const DosPoint& p){return p.candidates==first;})) result.options.candidates=first;
@@ -3450,7 +3472,8 @@ DosResult execute_dos(const DosJob& submitted,const DosOptions& opts,const std::
             return result;
         }
         try {
-            CalculationBudget budget(CalculationBudget::Clock::now()+std::chrono::seconds(5), {}, cancellation);
+            checks.start();
+            CalculationBudget budget(checks.deadline, {}, cancellation);
             const auto prepared=prepare_dos_segment_inputs(job,data,&external_budget);
             std::vector<SegmentPointInput> inputs;inputs.reserve(partial_indices.size());
             for(const auto i:partial_indices)inputs.push_back(prepared.at(i));
@@ -3485,6 +3508,96 @@ DosResult execute_dos(const DosJob& submitted,const DosOptions& opts,const std::
     }
     return result;
 }
+static double solved_temperature(const DosPoint& point) {
+    if(point.uv_result)return point.uv_result->tv_result.temperature_K;
+    if(point.vs_result)return point.vs_result->tv_result.temperature_K;
+    if(point.ps_result)return point.ps_result->tp_result.temperature_K;
+    if(point.output && point.output->snapshot) {
+        const auto* single=std::get_if<SingleSnapshot>(&point.output->snapshot->result);
+        if(single && single->hp_result)return single->hp_result->tp_result.temperature_K;
+    }
+    return 0;
+}
+
+static void suggest_temperature_ranges(DosResult& result,const DosJob& job,const DosOptions& opts,
+        const std::vector<Species>& data,const CommandSolvers& solvers,
+        const std::shared_ptr<CancellationState>& cancellation,TemperatureChecks& checks) {
+    if(!(job.hp || job.uv || job.ps || job.vs) || !ordinary_dos_mode(job) ||
+       opts.temperature_bounds_explicit || opts.t_min!=DosOptions{}.t_min || opts.t_max!=DosOptions{}.t_max ||
+       !opts.candidates.empty() || (cancellation && cancellation->cancelled()))return;
+    using TPFunction=Result(*)(const Request&,const std::vector<Species>&);
+    using HPFunction=HPResult(*)(const HPRequest&,const std::vector<Species>&);
+    const auto tp=solvers.tp.target<TPFunction>();
+    const auto hp=solvers.hp.target<HPFunction>();
+    if(!tp || !hp || *tp!=&solve || *hp!=&solve_hp)return;
+    const auto pending=[&] {return std::any_of(result.points.begin(),result.points.end(),needs_temperature_hint);};
+    if(!pending())return;
+    checks.start();
+    checks.original=&result;
+    // Keep requests grouped by range, so a grid shares the preparation and
+    // the same five-second budget. A band is only offered after a successful
+    // run of that point with these exact bounds and the original constraints.
+    const std::pair<double,double> bands[]={{700,1900},{4000,6000},{300,1000},{6000,10000},
+                                           {100,300},{10000,20000},{1,100},{20000,100000}};
+    double minimum=0,maximum=std::numeric_limits<double>::infinity();
+    if(result.job.inverse_bas_species) {
+        for(const auto& row:*result.job.inverse_bas_species) {
+            if(row.intervals.empty())continue;
+            minimum=(std::max)(minimum,row.intervals.front().minimum_K);
+            maximum=(std::min)(maximum,row.intervals.back().maximum_K);
+        }
+    }
+    std::vector<std::pair<double,double>> trials;
+    for(const auto& [lo,hi]:bands) {
+        const auto lower=(std::max)(lo,minimum), upper=(std::min)(hi,maximum);
+        if(lower<upper && (lower<opts.t_min || upper>opts.t_max))trials.emplace_back(lower,upper);
+    }
+    // Exhaust ranges inside ASTRA.BAS before considering any manual
+    // interval which would switch the entire calculation to NASA.
+    if(result.job.inverse_bas_species)
+        for(const auto& band:bands)
+            if(band.first<minimum || band.second>maximum)trials.push_back(band);
+    for(const auto& [lo,hi]:trials) {
+        if(!pending() || (cancellation && cancellation->cancelled()))return;
+        if(CalculationBudget::Clock::now()>=checks.deadline)break;
+        DosOptions retry;
+        retry.temperature_bounds_explicit=true;
+        retry.t_min=lo;
+        retry.t_max=hi;
+        try {
+            const auto checked=execute_dos_pass(job,retry,data,solvers,cancellation,checks);
+            const bool fallback=result.job.inverse_bas_species && !checked.job.inverse_bas_species &&
+                checked.job.local_astra_catalog_source.empty() && checked.thermodynamic_data.kind=="NASA9_pinned";
+            if(!fallback && checked.job.local_astra_catalog_source!=result.job.local_astra_catalog_source)continue;
+            for(const auto& point:checked.points) {
+                if(!point.error.empty() || point.skipped || point.index>=result.points.size())continue;
+                const double t=solved_temperature(point);
+                if(!(t>=retry.t_min && t<=retry.t_max) || (t>=opts.t_min && t<=opts.t_max))continue;
+                auto& original=result.points[point.index];
+                original.temperature_hint=DosPoint::TemperatureHint{lo,hi,t,fallback};
+                if(fallback)
+                    original.warnings.push_back("При повторе с предложенными границами вместо ASTRA.BAS используется NASA для всего задания. Состав и свойства могут отличаться.");
+                if(volume_with_fixed_condensate(job) && lo==700 && hi==1900)
+                    original.error+=" При округлении исходных данных решение может оказаться ниже 1000 К. Проверен диапазон 700–1900 К.";
+            }
+        } catch(const CalculationCancelled&) {
+            break;
+        } catch(const std::runtime_error&) {
+            // A band may be outside the catalog or cross a gap.
+        }
+    }
+    if(pending() && CalculationBudget::Clock::now()>=checks.deadline)
+        result.warnings.push_back("Истекло время дополнительного поиска температур. Интервалы проверены не для всех точек.");
+}
+
+DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector<Species>& data,
+        const CommandSolvers& solvers,std::shared_ptr<CancellationState> cancellation) {
+    TemperatureChecks checks;
+    auto result=execute_dos_pass(job,opts,data,solvers,cancellation,checks);
+    suggest_temperature_ranges(result,job,opts,data,solvers,cancellation,checks);
+    return result;
+}
+
 std::vector<SegmentPointInput> prepare_dos_segment_inputs(const DosJob& job,const std::vector<Species>& data,const CalculationBudget* budget) {
     if(budget)budget->checkpoint();
     if(!job.mixtures.empty())throw std::runtime_error("Сегментный поиск MX1/MX2 пока не поддерживается");
@@ -4161,6 +4274,11 @@ std::string dos_json(const DosResult& r) {
             }
             o << ']';
         }
+        if(p.temperature_hint) {
+            const auto& hint=*p.temperature_hint;
+            o<<",\"temperature_hint\":{\"range_K\":["<<hint.lower_K<<','<<hint.upper_K
+             <<"],\"temperature_K\":"<<hint.temperature_K<<",\"nasa_fallback\":"<<(hint.nasa_fallback?"true":"false")<<"}";
+        }
         if(!p.temperature_candidates.empty()) {
             o<<",\"temperature_candidates\":[";
             for(std::size_t j=0;j<p.temperature_candidates.size();++j) {
@@ -4528,6 +4646,13 @@ std::string dos_report(const DosResult& r) {
         }
         if(!p.output && !p.uv_result && !p.ps_result && !p.vs_result && !p.shock_result) {
             o<<"ОШИБКА: "<<p.error<<'\n';
+            if(p.temperature_hint) {
+                const auto& hint=*p.temperature_hint;
+                const auto precision=o.precision();
+                o<<"Проверенный интервал для этой точки "<<std::setprecision(std::numeric_limits<double>::max_digits10)
+                 <<hint.lower_K<<"–"<<hint.upper_K<<" К. При повторном расчёте найдено T = "
+                 <<hint.temperature_K<<" К."<<std::setprecision(precision)<<'\n';
+            }
             if(!p.temperature_candidates.empty()) {
                 o<<"Найденные варианты для уточнения диапазона. Состав в моль/кг.\n";
                 const auto precision=o.precision();

@@ -61,6 +61,7 @@ struct StateWork {
 std::shared_ptr<StateWork> state_work;
 std::thread state_thread;
 size_t state_generation=0, fuel_generation=0;
+bool state_temperature_bounds_edited=false;
 bool closing=false;
 std::optional<ethermo::GridResult> current_grid;
 std::string current_payload;
@@ -537,8 +538,11 @@ void calculate_state(HWND window) {
                                !job.shock && job.nozzle_conditions_MPa.empty() && !job.nozzle_ratio_kind;
         ethermo::DosOptions opts; opts.candidates=candidates(window,state_candidates_id);
         const bool auto_range=!direct_temperature && dos && IsDlgButtonChecked(window,state_shock_auto_id)==BST_CHECKED;
-        if(!direct_temperature && !auto_range) {opts.t_min=field_number(window,state_min_id); opts.t_max=field_number(window,state_max_id);
-            if(opts.t_min<=0 || opts.t_min>=opts.t_max) throw std::runtime_error("Неверные границы температуры");}
+        if(!direct_temperature && !auto_range) {
+            opts.t_min=field_number(window,state_min_id); opts.t_max=field_number(window,state_max_id);
+            if(opts.t_min<=0 || opts.t_min>=opts.t_max) throw std::runtime_error("Неверные границы температуры");
+            opts.temperature_bounds_explicit=state_temperature_bounds_edited;
+        }
         opts.shock_temperature_auto=auto_range && job.shock && bool(job.shock_velocity_m_s);
         opts.uv_temperature_auto=auto_range && job.uv && !job.shock;
         if(auto_range && ((!opts.shock_temperature_auto && !opts.uv_temperature_auto) || !opts.candidates.empty()))
@@ -867,6 +871,8 @@ void create_astra_pages(HWND window) {
     add(false,L"STATIC",L"P, МПа",state_pressure_label_id,0,15,140,140,21);box(false,state_pressure_id,L"0.1",165,136,220);
     add(false,L"STATIC",L"T, K",state_value_label_id,0,405,140,160,21);box(false,state_value_id,L"3000",570,136,160);
     txt(false,L"Tmin / Tmax поиска, K",15,170,150);box(false,state_min_id,L"1000",165,166,100);box(false,state_max_id,L"4000",275,166,110);
+    // Initial edit control notifications do not represent a user's choice.
+    state_temperature_bounds_edited=false;
     btn(false,state_ions_id,L"Учитывать ионы",BS_AUTOCHECKBOX,405,165,180);
     auto solutions=btn(false,0,L"Растворы недоступны",BS_AUTOCHECKBOX,600,165,220);EnableWindow(solutions,FALSE);
     txt(false,L"Продукты (пусто: авто)",15,200,150);box(false,state_candidates_id,L"",165,196,775);
@@ -1008,6 +1014,8 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lpar
         if(state_work && HIWORD(wparam)==BN_CLICKED && (LOWORD(wparam)==state_calculate_id || LOWORD(wparam)==fuel_calculate_id || LOWORD(wparam)==calculate_id || LOWORD(wparam)==catalog_id || LOWORD(wparam)==materials_id)) return 0;
         if(HIWORD(wparam)==EN_CHANGE && LOWORD(wparam)>=fuel_formula_id && LOWORD(wparam)<=fuel_candidates_id) {invalidate_simple(window,true);return 0;}
         if(HIWORD(wparam)==EN_CHANGE && LOWORD(wparam)>=state_formula_id && LOWORD(wparam)<=state_job_id) {
+            if(LOWORD(wparam)==state_min_id || LOWORD(wparam)==state_max_id)
+                state_temperature_bounds_edited=true;
             if(LOWORD(wparam)==state_job_id) {
                 loaded_dos_document.reset();
                 SendDlgItemMessageW(window,state_report_variant_id,CB_SETCURSEL,static_cast<WPARAM>(-1),0);

@@ -100,6 +100,11 @@ struct DosPoint {
     std::vector<std::pair<std::string,double>> fixed_species;
     // Alternative local states for an ambiguous ASTRA inverse point, never a selected result.
     std::vector<Result> temperature_candidates;
+    struct TemperatureHint {
+        double lower_K, upper_K, temperature_K;
+        bool nasa_fallback;
+    };
+    std::optional<TemperatureHint> temperature_hint;
 };
 struct DosResult {
     DosJob job;
