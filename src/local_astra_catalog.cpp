@@ -10,6 +10,7 @@
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -138,7 +139,6 @@ std::vector<Species> select_bas_rows(DosJob& job,std::string_view bytes,
 std::vector<Species> load_bas_rows(DosJob& job,std::string_view bytes,
         const std::vector<ElementVector>& inventories,bool grouped) {
     const bool noion=!job.ionized;
-    const auto prior_warnings=job.warnings.size();
     auto active=select_bas_rows(job,bytes,inventories,grouped);
     if(active.empty())return active;
     // Keep an existing NASA-only constraint usable when its ion is missing
@@ -166,10 +166,7 @@ std::vector<Species> load_bas_rows(DosJob& job,std::string_view bytes,
     // ion disabled by Noion. Only its catalog identity is needed.
     std::vector<ElementVector> absent;
     for(const auto& entry:job.exclusions) {
-        if(noion && entry.charge) {
-            absent.push_back(entry.atoms);
-            continue;
-        }
+        if(noion && entry.charge)continue; // Already identified before source selection.
         if(entry.condensed) {
             if(std::any_of(active.begin(),active.end(),[&](const auto& row){
                 return row.condensed && row.atoms==entry.atoms;
@@ -183,29 +180,58 @@ std::vector<Species> load_bas_rows(DosJob& job,std::string_view bytes,
         // The directory lookup includes every phase and charge for a
         // formula. Never mark the corresponding active gas as inactive.
         for(auto& row:astra_bas_exclusion_identities(bytes,absent)) {
-            if(std::none_of(active.begin(),active.end(),[&](const auto& s){return s.name==row.name;}))
+            if(!(noion && row.charge) &&
+               std::none_of(active.begin(),active.end(),[&](const auto& s){return s.name==row.name;}))
                 job.inactive_bas_exclusions.push_back(std::move(row));
         }
     }
-    if(noion)for(const auto& entry:job.exclusions) {
-        if(!entry.charge)continue;
-        const auto formula=formula_spelling(entry.source_name.substr(entry.source_name.find('*')+1));
-        const auto matches=[&](const Species& row){
-            // Singly charged BAS names end with one sign. Preserve atom
-            // order so a different isomer cannot prevent a NASA lookup.
-            return row.charge==entry.charge && row.atoms==entry.atoms &&
-                   formula_spelling(row.name.substr(0,row.name.size()-1))==formula;
-        };
-        const auto& inactive=job.inactive_bas_exclusions;
-        if(std::none_of(inactive.begin(),inactive.end(),matches)) {
-            job.inactive_bas_exclusions.clear();
-            job.local_astra_index.reset();
-            job.warnings.resize(prior_warnings);
-            job.warnings.push_back("В ASTRA.BAS нет записи "+entry.source_name+" для DEL. Для всего задания используется встроенная база NASA.");
-            return {};
-        }
-    }
     return active;
+}
+
+// Resolve disabled ions before choosing a data source. Unknown DEL
+// entries cannot mask a text supplement. A NASA calculation can retain
+// BAS identities in its report without using their thermodynamic data.
+bool prepare_noion_exclusions(DosJob& job,const fs::path& file,std::optional<std::string>& snapshot) {
+    if(job.ionized || !ordinary_dos_mode(job) || job.exclusions.empty())return false;
+    std::vector<ElementVector> formulas;
+    bool electron=false;
+    for(const auto& entry:job.exclusions) {
+        if(entry.electron)electron=true;
+        else if(entry.charge)formulas.push_back(entry.atoms);
+    }
+    if(formulas.empty())return electron;
+    std::vector<Species> identities;
+    const auto path=dos_io_path(file.parent_path().parent_path()/"ASTRA.BAS");
+    if(catalog_exists(path)) {
+        snapshot=read_catalog(path);
+        identities=astra_bas_exclusion_identities(*snapshot,formulas);
+    }
+    const auto& nasa=nasa_species();
+    std::string nasa_only;
+    std::vector<DosExclusion> effective;
+    for(const auto& entry:job.exclusions) {
+        if(entry.charge && !entry.electron) {
+            const auto spelling=formula_spelling(entry.source_name.substr(entry.source_name.find('*')+1));
+            const auto matches=[&](const Species& row){
+                return !row.synthetic && !row.condensed && row.charge==entry.charge && row.atoms==entry.atoms &&
+                       catalog_formula_matches(row.name,false,row.charge,spelling);
+            };
+            const auto found=std::find_if(identities.begin(),identities.end(),matches);
+            if(found!=identities.end()) {
+                auto& inactive=job.inactive_bas_exclusions;
+                if(std::none_of(inactive.begin(),inactive.end(),matches))inactive.push_back(*found);
+            } else {
+                if(std::none_of(nasa.begin(),nasa.end(),matches))continue;
+                if(snapshot && nasa_only.empty())nasa_only=entry.source_name;
+            }
+        }
+        effective.push_back(entry);
+    }
+    job.exclusions=std::move(effective);
+    if(electron)return true;
+    if(nasa_only.empty())return false;
+    job.warnings.push_back("В ASTRA.BAS нет записи "+nasa_only+" для DEL. Для всего задания используется встроенная база NASA.");
+    return true;
 }
 
 std::vector<Species> read_text_overlay(const std::string& bytes, const DosJob& job) {
@@ -247,6 +273,8 @@ void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
         job.astra_user_species || job.ionized_bas_species || job.inverse_bas_species) return;
 
     const bool inverse=job.hp || job.uv || job.ps || job.vs;
+    std::optional<std::string> snapshot_bytes;
+    if(prepare_noion_exclusions(job,file,snapshot_bytes))return;
     const bool constrained=supports_constrained_bas(job);
     if (!inverse && !ordinary_dos_temperature_state(job) && !constrained) return;
     std::string source = (job.ionized || inverse || constrained) ? "ASTRA.BAS" : "data/astra-incomp.txt";
@@ -258,7 +286,7 @@ void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
                 job.warnings.push_back("При поиске температуры дополнение data/astra-incomp.txt не применяется. При сравнении с прямым расчётом проверьте источник свойств.");
             const auto path=dos_io_path(file.parent_path().parent_path() / source);
             if (!catalog_exists(path)) return;
-            const auto bytes=read_catalog(path);
+            const auto bytes=snapshot_bytes ? std::move(*snapshot_bytes) : read_catalog(path);
             std::vector<Species> rows;
             try {
                 rows=load_bas_rows(job,bytes,inventories,true);
@@ -327,7 +355,7 @@ void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
                 job.warnings.push_back("Не удалось определить состав для ASTRA.BAS. Используется встроенная база NASA.");
                 return;
             }
-            bytes = read_catalog(bas_path);
+            bytes = snapshot_bytes ? std::move(*snapshot_bytes) : read_catalog(bas_path);
             rows=load_bas_rows(job,bytes,inventories,false);
             if(rows.empty())return;
             if(constrained && catalog_exists(text_path))

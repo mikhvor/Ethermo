@@ -89,7 +89,7 @@ std::string directive_name(const std::string& abbreviation) {
 bool abbreviation_of(const std::string& prefix,const std::string& full) {
     return prefix.size()>=3 && prefix.size()<=full.size() && full.compare(0,prefix.size(),prefix)==0;
 }
-struct AstraDirective { std::size_t begin,end; std::string token; };
+struct AstraDirective { std::size_t begin,end; };
 // DOS recognizes a directive by at least three letters on the same
 // line. A continuation can finish that name but cannot change its prefix.
 std::string directive_token(const std::string& text,size_t& pos,size_t end) {
@@ -543,9 +543,9 @@ bool ordinary_dos_conditions(const DosJob& job) {
     return ordinary_dos_mode(job) && job.exclusions.empty() && (job.fixed_species.empty() || explicit_table);
 }
 
-// Only the installed binary catalog may resolve these constraints. Keep
-// the rules for private tables, text supplements and job tails separate.
-bool supports_constrained_bas(const DosJob& job) {
+// Grid layout is independent of the catalog ultimately used for a job.
+// Keep private tables, text supplements and job tails separate.
+static bool supports_constrained_grid(const DosJob& job) {
     if(job.installed_astra_overlay || job.astra_overlay_database ||
        (job.astra_user_database && job.local_astra_catalog_source!="ASTRA.BAS") ||
        (job.fixed_species.empty() && job.exclusions.empty()) || !ordinary_dos_mode(job))return false;
@@ -558,14 +558,23 @@ bool supports_constrained_bas(const DosJob& job) {
            }) &&
            std::all_of(job.exclusions.begin(),job.exclusions.end(),[&](const auto& entry){
                if(neutral(entry))return true;
-               if(entry.electron || (entry.charge!=1 && entry.charge!=-1))return false;
-               // Before loading the directory even a Noion grid can name
-               // an excluded ion. Require a verified identity afterwards.
-               return job.ionized || job.local_astra_catalog_source.empty() ||
+               // Noion already removes electrons. The aliases e- and
+               // эл.газ are resolved by NASA even with a BAS installed.
+               if(entry.electron)return !job.ionized && job.local_astra_catalog_source.empty();
+               // Resolve a Noion exclusion before deciding whether it
+               // names an installed ion, a NASA ion or neither.
+               if(!job.ionized && job.local_astra_catalog_source.empty())return true;
+               if(entry.charge!=1 && entry.charge!=-1)return false;
+               return job.ionized ||
                    (job.local_astra_catalog_source=="ASTRA.BAS" &&
                    std::any_of(job.inactive_bas_exclusions.begin(),job.inactive_bas_exclusions.end(),
                        [&](const auto& row){return row.atoms==entry.atoms && row.charge==entry.charge;}));
            });
+}
+
+bool supports_constrained_bas(const DosJob& job) {
+    return supports_constrained_grid(job) &&
+           std::none_of(job.exclusions.begin(),job.exclusions.end(),[](const auto& entry){return entry.electron;});
 }
 
 static bool ordinary_dos_state(const DosJob& job) {
@@ -692,7 +701,7 @@ static std::vector<double> expand_step(const DosStep& step, std::size_t limit) {
 static bool independent_dos_axes(const DosJob& job, bool single) {
     // Applying a DEL or FIX to each composition does not couple the two
     // axes. The same layout is checked before and after catalog loading.
-    const bool constrained=supports_constrained_bas(job);
+    const bool constrained=supports_constrained_grid(job);
     if (job.energy_series_override || (!ordinary_dos_conditions(job) && !constrained) ||
         job.hp+job.uv+job.tv+job.ps+job.vs>1) return false;
     const char* coordinate = job.tv || job.uv || job.vs ? "V" : "P";
@@ -804,6 +813,8 @@ DosJob Parser::parse(const AstraDirective* catalog) {
             if(n.empty())fail("expected identifier");
             if(n=="PR") {size_t next=pos;while(next<s.size()&&s[next]==' ')++next;if(next<s.size()&&s[next]=='0'){pos=next+1;n+="0";}}
             try { n=directive_name(n); } catch(const std::exception& e){fail(e.what());}
+            if(table_header && (n=="NOSOL" || n=="SHOCK" || n=="FREX"))
+                fail("Inbibl/Incomp: unsupported directive "+n);
             const bool output_switch=n=="PRM"||n=="PRR"||n=="PRP"||n=="PRC"||n=="PRSI"||n=="PRTE"||n=="PRDOM"||n=="PRFULL"||n=="ION"||n=="NOION"||n=="STEP"||n=="LIST"||n=="INSI"||n=="INTE";
             const bool first_directive=directives.insert(n).second;
             if(!first_directive && !output_switch && n!="PR0" && n!="CONTR" && n!="LAST" && n!="DIF")fail("duplicate directive "+n);
@@ -1125,14 +1136,18 @@ DosJob Parser::parse(const AstraDirective* catalog) {
     }
     const bool fuel_input=bool(j.fuel) || bool(j.oxidizer) || !alphas.empty();
     const bool plain_state=!shock_pressure && !shock_velocity && !fuel_input && nozzle_conditions.empty();
-    const bool ordinary=ordinary_dos_state(j) && plain_state;
+    // Exclusions of already disabled ions have no effect on a feed.
+    const bool inactive_only=!table_header && !j.ionized && j.fixed_species.empty() &&
+        ordinary_dos_mode(j) && !j.exclusions.empty() &&
+        std::all_of(j.exclusions.begin(),j.exclusions.end(),[](const auto& e){return e.charge!=0;});
+    const bool ordinary=plain_state && (ordinary_dos_state(j) || inactive_only);
     if(repeated_constraint && !(plain_state && ordinary_dos_mode(j)))
         fail("repeated FIX or DEL requires an ordinary state");
     if(elements_used && components_used) {
         if(!ordinary)fail("mixed element and mass inputs require an ordinary state");
         j.mixed_element_moles=raw;
     }
-    const bool allow_continuation=ordinary || (plain_state && supports_constrained_bas(j));
+    const bool allow_continuation=ordinary || (plain_state && supports_constrained_grid(j));
     if(repeated_second_axis && !allow_continuation)fail("duplicate state variable");
     if(repeated_composition && !allow_continuation)fail("repeated composition variables require an ordinary state");
     if(repeated_component && !ordinary)fail("duplicate formula");
@@ -1453,8 +1468,9 @@ DosJob Parser::parse(const AstraDirective* catalog) {
 }
 namespace {
 struct AstraHeader {
-    std::vector<AstraDirective> directives;
+    AstraDirective selector{};
     std::optional<AstraRecordTerminator> terminator;
+    bool noion{};
 };
 AstraHeader read_astra_header(const std::string& text, std::size_t end) {
     AstraHeader header;
@@ -1471,13 +1487,18 @@ AstraHeader read_astra_header(const std::string& text, std::size_t end) {
         }
         in_group = true;
         const auto begin=++p;
-        auto token=directive_token(text,p,end);
+        const auto token=directive_token(text,p,end);
+        // Only identify the table and whether to discard charged records.
+        // Parser::parse checks the full syntax, including Pr0 and ranges
+        // whose first character is a digit.
+        if(abbreviation_of(token,"NOION"))header.noion=true;
+        if(token=="ION")header.noion=false;
         const bool overlay = abbreviation_of(token, "INCOMP");
         if (overlay || abbreviation_of(token, "INBIBL")) {
             if (header.terminator) throw std::runtime_error("Inbibl/Incomp: invalid document (conflicting or repeated database directive)");
             header.terminator = overlay ? AstraRecordTerminator::end : AstraRecordTerminator::endend;
+            header.selector={begin,p};
         }
-        header.directives.push_back({begin,p,std::move(token)});
         --p;
     }
     return header;
@@ -1494,16 +1515,8 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax,std::vector<siz
     const auto header = read_astra_header(text, (std::min)(semi,text.size()));
     if(!header.terminator)return Parser(text,syntax,number_breaks).parse();
     if(semi==std::string::npos||syntax!=DosFormulaSyntax::astra)throw std::runtime_error("Inbibl/Incomp: invalid document or formula syntax");
-    bool noion=false;AstraDirective target{};
-    const std::set<std::string> allowed={"ION","NOION","INSI","INTE","PRSI","PRTE","PRM","PRR","PRP","PRC","PRFULL","PRDOM","CONTR","LIST","STEP"};
-    for(const auto& d:header.directives) {
-        if(abbreviation_of(d.token,"INBIBL")||abbreviation_of(d.token,"INCOMP")){target=d;continue;}
-        const auto n=directive_name(d.token);
-        if(!allowed.count(n))throw std::runtime_error("Inbibl/Incomp: unsupported directive "+n);
-        if(n=="ION" || n=="NOION")noion=n=="NOION";
-    }
     const auto head=text.substr(0,semi+1);
-    auto job=Parser(head,syntax,number_breaks).parse(&target);
+    auto job=Parser(head,syntax,number_breaks).parse(&header.selector);
     if(!supports_astra_thermo_state(job))
         throw std::runtime_error("Inbibl/Incomp: expected an ordinary state without DEL");
     auto records = std::string_view(text).substr(semi+1);
@@ -1517,7 +1530,7 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax,std::vector<siz
     const bool overlay = block.terminator == AstraRecordTerminator::end;
     auto& data = block.species;
     const auto charged=[](const Species& row){return row.charge!=0;};
-    if(noion) {
+    if(header.noion) {
         const auto first=std::remove_if(data.begin(),data.end(),charged);
         if(first!=data.end()) {
             data.erase(first,data.end());

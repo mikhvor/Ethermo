@@ -382,6 +382,39 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         return '\r\n'.join(lines)
 
     result_tail = '                  Характеристики равновесия - техн\r\n      P=2.03944  T=3999  I=5674.83'
+    # Diagnostics on either side of the catalog selector should produce
+    # the ordinary warnings without changing the He/Ar data or equilibrium.
+    conditions = 'P=.1,T=1000,1500,[He]=1,[Ar]=1;'
+    rows = ['He,200,6000,45,5,0,0,0,0,0,0;', 'Ar,200,6000,50,5,0,0,0,0,0,0;']
+    def diagnostic_warnings(doc):
+        return [w for w in doc['warnings'] if w.startswith(('Диагностические директивы', 'Директива Dif', 'Pr0 '))]
+
+    diagnostics = {}
+    for before, after, count in (('<Last', '', 1), ('', '<Dif<Pr0', 2), ('<1-3', '', 1),
+                                 ('', '<1-3<4-5', 1), ('<Pr0<1-3<Dif', '<4-5<6-9<Last', 3)):
+        ordinary = parsed(job(f'<Noion{before}{after}>' + conditions), 0)
+        expected = diagnostic_warnings(ordinary)
+        assert len(expected) == len(set(expected)) == count
+        diagnostics[before, after] = expected
+
+    for mode, marker in (('Inbibl', 'ENDEND'), ('Incomp', 'END')):
+        body = '\n'.join(('', conditions, *rows, marker))
+        control = parsed(job(f'<Noion<{mode}>' + body), 3)
+        assert len(control['points']) == 2 and all(p['status'] == 'ok' for p in control['points'])
+        for (before, after), expected in diagnostics.items():
+            header = f'<Noion{before}<{mode}{after}>'
+            raw = parsed(job(header + body), 3)
+            path.write_bytes(catalog_echo(header, conditions, rows, marker, result_tail).encode('cp866'))
+            restored = parsed(invoke(path, '--dos-report-input'), 3)
+            for actual in (raw, restored):
+                assert diagnostic_warnings(actual) == expected
+                assert actual['points'] == control['points']
+                assert actual['thermodynamic_data'] == control['thermodynamic_data']
+        for invalid in (f'3-1<{mode}', f'{mode}<1-', f'{mode}<1-2x',
+                        f'1-2<3-4<{mode}<5-6<7-8', f'{mode}<NoSol', f'Unknown<{mode}'):
+            rejected = job(f'<Noion<{invalid}>' + body)
+            assert rejected.returncode == 2 and rejected.stderr and not rejected.stdout, (mode, invalid)
+
     # Original ASTRA echoed the header note above the frame border and read
     # the He data below it. Only one point was calculated in both modes.
     for mode, marker in (('Inbibl', 'ENDEND'), ('Incomp', 'END')):
@@ -2715,13 +2748,36 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         assert excluded["excluded_species"] == ar_exclusion
         assert len(excluded["points"]) == count and excluded["points"] == control["points"]
         assert all({s["name"] for s in p["result"]["species"]} == {"Ar","He"} for p in excluded["points"])
+        for alias in ("e-", "эл.газ"):
+            no_e = parsed(job(spec+",DEL="+alias+";"), 0)
+            assert no_e["excluded_species"] == [{"input":alias, "resolved":"e-"}]
+            assert no_e["points"] == control["points"]
+    for duplicate in ("e-,ЭЛ.ГАЗ", "эл.газ,e-"):
+        bad = job(ar_grid+",DEL="+duplicate+";")
+        assert bad.returncode == 2 and not bad.stdout and b"duplicate DEL" in bad.stderr
     ion_spec = "<Ion>P=.1,T=9000,[He]=1,[Ar]=1"
     assert "Ar+" in parsed(job(ion_spec+";"),0)["points"][0]["candidates"]
     ion_del = parsed(job(ion_spec+",DEL=+1*Ar;"),0)
     assert ion_del["excluded_species"] == ar_exclusion
     assert set(ion_del["points"][0]["candidates"]) == {"Ar","He","He+","e-"}
-    unknown_ion = job(ar_grid+",DEL=+1*Ar99;")
-    assert unknown_ion.returncode == 2 and not unknown_ion.stdout and b"+1*Ar99" in unknown_ion.stderr
+    no_exclusion = parsed(job(ar_grid+";"),0)
+    for feed in ("[Ar]=1,(100%Ar)", "(40%Ar),(60%Ar)"):
+        source = "<Noion>P=.1,.2,T=1000,1200,"+feed
+        reference = parsed(job(source+";"), 0)
+        skipped = parsed(job(source+",DEL=+2*Ar;"), 0)
+        assert skipped["points"] == reference["points"] and skipped["excluded_species"] == []
+        assert skipped["warnings"] == reference["warnings"]
+    for unknown in ("+1*Ar99", "+2*Ar", "-3*O"):
+        skipped = parsed(job(ar_grid+",DEL="+unknown+";"),0)
+        assert skipped["excluded_species"] == [] and skipped["warnings"] == no_exclusion["warnings"]
+        assert skipped["points"] == no_exclusion["points"]
+    mixed = parsed(job(ar_grid+",DEL=+2*Ar,+1*Ar,-1*Ar99,e-;"),0)
+    assert mixed["excluded_species"] == ar_exclusion + [{"input":"e-", "resolved":"e-"}]
+    assert mixed["points"] == no_exclusion["points"]
+    for bad in (ar_grid+",DEL=Ar99;", ar_grid+",DEL=+0*Ar;", ion_spec+",DEL=+2*Ar;",
+                ion_spec+",FIX=+2*Ar-.1;"):
+        bad_result=job(bad)
+        assert bad_result.returncode == 2 and not bad_result.stdout and bad_result.stderr
 
     # Constraints apply to every N mixture and each combination of axes.
     # With Ar excluded its positive ion is still an allowed product.

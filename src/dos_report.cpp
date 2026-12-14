@@ -732,7 +732,8 @@ bool consecutive_phases(std::vector<std::string>& names,const std::vector<Specie
 // Use the same identity checks for direct calculations and segmented searches.
 void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosResult& result,const CalculationBudget* budget=nullptr) {
     const auto checkpoint=[&](){if(budget)budget->checkpoint();};checkpoint();
-    const auto resolve_species=[&](const DosExclusion& excluded,const char* operation,const std::vector<Species>& catalog) {
+    const auto resolve_species=[&](const DosExclusion& excluded,const char* operation,const std::vector<Species>& catalog,
+                                   bool inactive_ion=false) {
         std::vector<std::string> matches;
         const auto star=excluded.source_name.find('*');
         if(!excluded.electron && (excluded.condensed || excluded.charge!=0) && star==std::string::npos)throw std::runtime_error("Invalid DEL species name: "+excluded.source_name);
@@ -742,17 +743,10 @@ void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosR
             checkpoint();
             if(species.synthetic || species.charge!=excluded.charge || species.condensed!=excluded.condensed || species.atoms!=excluded.atoms)continue;
             if(excluded.electron) {if(species.name=="e-" && species.charge==-1 && !species.condensed)matches.push_back(species.name);continue;}
-            const auto phase_pos=species.condensed?species.name.find('('):std::string::npos;
-            auto catalog_name=species.name.substr(0,phase_pos);
-            if(species.charge!=0) {
-                const auto magnitude=species.charge>0?static_cast<long long>(species.charge):-static_cast<long long>(species.charge);
-                const auto suffix=std::string(species.charge>0?"+":"-")+(magnitude==1?"":std::to_string(magnitude));
-                if(catalog_name.size()<=suffix.size() || catalog_name.compare(catalog_name.size()-suffix.size(),suffix.size(),suffix)!=0)continue;
-                catalog_name.erase(catalog_name.size()-suffix.size());
-            }
-            if(formula_spelling(catalog_name)==spelling)
+            if(catalog_formula_matches(species.name,species.condensed,species.charge,spelling))
                 matches.push_back(species.name);
         }
+        if(matches.empty() && inactive_ion)return std::string{};
         if(matches.empty()) throw std::runtime_error(std::string(operation)+" species is unavailable: "+excluded.source_name);
         if(matches.size()>1 && excluded.condensed && !excluded.charge && &catalog==&nasa_species() &&
            ordinary_dos_mode(job) && !job.astra_user_database && !job.astra_overlay_database &&
@@ -763,17 +757,27 @@ void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosR
         if(matches.size()!=1) throw std::runtime_error(std::string(operation)+" species is ambiguous in the available catalog: "+excluded.source_name);
         return matches[0];
     };
+    // BAS jobs have already checked both directories. With standalone
+    // NASA keep the report's input names aligned with accepted DEL names.
+    const bool noion=!job.ionized && ordinary_dos_mode(job) && job.local_astra_catalog_source.empty() &&
+                     !job.astra_user_database && !job.astra_overlay_database;
+    if(noion)result.job.exclusions.clear();
     for(const auto& excluded:job.exclusions) {
         checkpoint();
         const auto& inactive=job.inactive_bas_exclusions;
-        const bool absent=job.local_astra_catalog_source=="ASTRA.BAS" &&
+        const bool inactive_ion=noion && excluded.charge!=0 && !excluded.electron;
+        const bool absent=(job.local_astra_catalog_source=="ASTRA.BAS" || inactive_ion) &&
             std::any_of(inactive.begin(),inactive.end(),[&](const auto& row){
-                return row.atoms==excluded.atoms && row.condensed==excluded.condensed && row.charge==excluded.charge;
+                if(row.atoms!=excluded.atoms || row.condensed!=excluded.condensed || row.charge!=excluded.charge)return false;
+                return !inactive_ion || catalog_formula_matches(row.name,false,row.charge,
+                    formula_spelling(excluded.source_name.substr(excluded.source_name.find('*')+1)));
             });
-        const auto resolved=resolve_species(excluded,"DEL",absent ? inactive : data);
+        const auto resolved=resolve_species(excluded,"DEL",absent ? inactive : data,inactive_ion);
+        if(resolved.empty())continue;
         if(std::find(result.excluded_species.begin(),result.excluded_species.end(),resolved)!=result.excluded_species.end())
             throw std::runtime_error("Duplicate resolved DEL species: "+excluded.source_name);
         result.excluded_species.push_back(resolved);
+        if(noion)result.job.exclusions.push_back(excluded);
     }
     for(const auto& fixed:job.fixed_species) {
         checkpoint();
@@ -3226,7 +3230,7 @@ std::vector<SegmentPointInput> prepare_dos_segment_inputs(const DosJob& job,cons
     DosResult resolved;resolve_dos_species(job,data,resolved,budget);
     // A verified, inactive DEL belongs in the source report only. Check
     // the actual segment catalog, which can differ after a NASA fallback.
-    if(job.local_astra_catalog_source=="ASTRA.BAS" && !job.inactive_bas_exclusions.empty()) {
+    if(!job.inactive_bas_exclusions.empty()) {
         auto& names=resolved.excluded_species;
         names.erase(std::remove_if(names.begin(),names.end(),[&](const auto& name){
             return std::any_of(job.inactive_bas_exclusions.begin(),job.inactive_bas_exclusions.end(),

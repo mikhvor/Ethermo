@@ -854,6 +854,31 @@ def check_ion_bas_constraints(invoke, bas, data, rows):
     assert excluded["thermodynamic_data"]["local_astra_catalog_source"] == "ASTRA.BAS"
     assert excluded["excluded_species"] == [{"input":"+1*Ar","resolved":"Ar+"}]
     assert len(excluded["points"]) == 8
+    for unlisted in ("+2*Ar", "-1*Ar99"):
+        skipped = invoke(neutral+",DEL="+unlisted+";")
+        assert skipped["points"] == control["points"] and skipped["warnings"] == control["warnings"]
+        assert skipped["excluded_species"] == []
+        assert skipped["thermodynamic_data"] == control["thermodynamic_data"]
+        combined = invoke(neutral+",DEL="+unlisted+",+1*Ar;")
+        assert combined["excluded_species"] == excluded["excluded_species"]
+        assert combined["points"] == excluded["points"]
+    # The existing NASA extension for inactive electrons also applies on
+    # N grids. A second exclusion must not switch the mixture back to BAS.
+    for alias in ("e-", "ЭЛ.ГАЗ"):
+        for suffix in ("", ",+1*Ar"):
+            no_e = invoke(neutral+",DEL="+alias+suffix+";", expected=0)
+            assert "local_astra_catalog_source" not in no_e["thermodynamic_data"]
+            assert [s["resolved"] for s in no_e["excluded_species"]] == (["e-", "Ar+"] if suffix else ["e-"])
+            assert no_e["points"] == fallback["points"]
+    # NO2+ is known only to the installed catalog. Keep it in the
+    # exclusion list even if another DEL entry selects NASA.
+    for nasa_name, resolved in (("e-", "e-"), ("+1*MgCl", "MgCl+")):
+        for clause, names in ((f"+1*N1O2,+2*Ar,{nasa_name}", ["NO2+", resolved]),
+                              (f"{nasa_name},+1*N1O2", [resolved, "NO2+"])):
+            mixed = invoke(neutral+",DEL="+clause+";", expected=0)
+            assert [r["resolved"] for r in mixed["excluded_species"]] == names
+            assert mixed["points"] == fallback["points"]
+            assert "local_astra_catalog_source" not in mixed["thermodynamic_data"]
     for pt, ref in zip(excluded["points"], control["points"]):
         assert pt["status"] == "ok" and set(pt["candidates"]) == {"Ar","He"}
         same_state(pt["result"],ref["result"])
@@ -1094,7 +1119,7 @@ def check_install(long_path=False):
         text = install / "data" / "astra-incomp.txt"
 
         def invoke(job, *args, expected=3, error_source=b"ASTRA.BAS"):
-            source.write_text(job, encoding="ascii")
+            source.write_text(job, encoding="utf-8")
             proc = subprocess.run([binary, "--dos-file", source, *args], executable=binary,
                                   cwd=work, capture_output=True)
             assert proc.returncode == expected, (job, args, proc.returncode, proc.stderr, proc.stdout[:300])
@@ -1479,6 +1504,10 @@ def check_install(long_path=False):
         row = "N2,300,6000,50,12,0,0,0,0,0,7000;"
         text.write_text(row + "\nEND", encoding="ascii")
         loaded = invoke(manual_source)
+        skipped = invoke(manual_source.replace(";", ",DEL=+2*Ar;"))
+        assert skipped["points"] == loaded["points"] and skipped["warnings"] == loaded["warnings"]
+        assert skipped["thermodynamic_data"] == loaded["thermodynamic_data"]
+        assert skipped["excluded_species"] == []
         info = loaded["thermodynamic_data"]
         assert info["kind"] == "mixed_pinned_nasa_astra_unverified" and info["local_astra_catalog_source"] == "data/astra-incomp.txt"
         if sys.platform == "win32":
