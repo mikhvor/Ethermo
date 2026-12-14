@@ -146,13 +146,9 @@ Checked check_state(const UVRequest& r,const std::vector<Species>& data,const El
     if(!std::isfinite(reconstructed_volume)||reconstructed_volume<=0 || std::abs(reconstructed_volume-r.volume_m3)>1e-9*r.volume_m3)
         throw std::runtime_error("Inner TV equation of state failed verification");
     if(r.ionized) {
-        if(!(positive>0) || !(negative>0) || !std::isfinite(positive)||!std::isfinite(negative)||!std::isfinite(v.charge_residual_mol))
-            throw std::runtime_error("Inner TV lacks charge carriers");
-        const double charge_tol=1e-9*std::max(positive,negative), actual=positive-negative;
-        if(std::abs(actual)>charge_tol || std::abs(v.charge_residual_mol-actual)>charge_tol)
-            throw std::runtime_error("Inner TV charge balance failed verification");
         checkpoint(r.budget);
-        detail::verify_remaining_charge(v.amounts,r.fixed_species);
+        detail::verify_ionized_charge(v,positive,negative,r.fixed_species,r.allow_negligible_traces,
+                                      "Inner TV charge balance failed verification");
         checkpoint(r.budget);
     }
     const double pv=v.pressure_Pa*r.volume_m3;

@@ -156,7 +156,16 @@ void check_private_table_fields() {
     check(fixed_report.points.size()==1 && fixed_report.points.front().output.has_value(),"Inbibl cation FIX");
     charged_fix.ionized=false;
     rejects([&]{execute_dos(charged_fix,{},nasa_species());},"Inbibl");
-    rejects([&]{parse_dos(argon+"+1*Ar"+fields+"ENDEND");},"ЭЛ.ГAЗ");
+    const auto implicit=parse_dos(argon+"+1*Ar"+fields+"ENDEND");
+    const auto auto_ion=execute_dos(implicit,{},nasa_species());
+    check(auto_ion.implicit_astra_electron && auto_ion.points.at(0).output &&
+          implicit.astra_user_species->size()==2,"automatic electron must be independent of input rows");
+    std::string limit=argon;
+    for(int i=1;i<128;++i)limit+="+1*Ar"+fields;
+    const auto full=parse_dos(limit+"ENDEND");
+    const auto at_limit=execute_dos(full,{},nasa_species());
+    check(at_limit.implicit_astra_electron && at_limit.points.at(0).output &&
+          full.astra_user_species->size()==128,"automatic electron displaced a private row");
     rejects([&]{parse_dos(argon+"-1*Ar"+fields+"ЭЛ.ГAЗ"+fields+"ENDEND");},"положительный");
 }
 void check_private_condensed_intervals() {
@@ -580,7 +589,49 @@ int main(){try{
      "H2,300,1200,60,7,0,0,0,0,0,2000;h2,300,1200,60,7,0,0,0,0,0,2000;END"),{},nasa_species());
  check(case_result.astra_overlays.at(0).active && !case_result.astra_overlays.at(1).active &&
        case_result.astra_overlays.at(1).canonical_species=="H2","case-insensitive repeated H2");
- rejects([]{parse_dos("<Noion<Incomp>P=.1,T=1000,[C]=1,[O]=1;CO,300,1200,60,7,0,0,0,0,0,2000;END");},"ambiguous");
+ {
+  const std::string head="<Noion<Incomp>P=.1,T=1000,";
+  const std::string fit=",300,1200,60,7,0,0,0,0,0,2000;";
+  const auto pair=[&](std::string input,std::string symbol,std::string canonical,
+                      std::string compound,std::string nasa) {
+   for(bool reverse:{false,true}) {
+    const auto job=parse_dos(head+input+";"+(reverse?compound:symbol)+fit+
+                             (reverse?symbol:compound)+fit+"END");
+    const auto& rows=*job.astra_user_species;
+    const auto groups=select_astra_records(rows,1000,true,{},&job.elements);
+    check(groups.size()==2,"Incomp merged element and compound");
+    const size_t e=reverse?1:0,c=1-e;
+    check(groups[e].active_row==e && groups[c].active_row==c &&
+          rows[e].atoms==formula_atoms(canonical) &&
+          rows[c].atoms==astra_formula_atoms(compound) &&
+          rows[e].atoms!=rows[c].atoms,"Incomp lost distinct atoms or active rows");
+    check(!groups[e].original &&
+          astra_inverse_species(rows,groups[e],true,300,1200).name==canonical,
+          "Incomp element replaced NASA compound or lost canonical spelling");
+    const auto* original=groups[c].original;
+    check(nasa.empty() ? !original :
+          original && original->name==nasa && original->atoms==rows[c].atoms,
+          "Incomp compound matched wrong NASA species");
+   }
+  };
+  pair("[Co]=1,[C]=1,[O]=1","CO","Co","C1O","CO");
+  pair("[Bi]=1,[B]=1,[I]=1","BI","Bi","B1I","");
+  pair("[Hf]=1,[H]=1,[F]=1","HF","Hf","H1F","HF");
+  for(const std::string symbol:{"Co","CO"}) {
+   const auto result=execute_dos(parse_dos(head+"[Co]=1;"+symbol+fit+"END"),{},nasa_species());
+   const auto& entry=result.astra_overlays.at(0);
+   check(entry.active && entry.kind=="added" && entry.canonical_species=="Co",
+         "Incomp cobalt confused with carbon monoxide");
+  }
+  rejects([&]{parse_dos(head+"[C]=1,[O]=1;CO"+fit+"END");},"C1O");
+  rejects([&]{parse_dos(head+"[C]=1,[O]=1;CO1"+fit+"END");},"C1O");
+  rejects([&]{parse_dos(head+"[C]=1,[O]=1;CO2"+fit+"END");},"C1O2");
+  rejects([&]{parse_dos("<Ion<Incomp>P=.1,T=1000,[C]=1,[O]=1;+1*CO"+fit+"END");},"+1*C1O");
+  const auto cation=parse_dos("<Ion<Incomp>P=.1,T=1000,[Co]=1,[C]=1,[O]=1;+1*CO"+fit+"+1*C1O"+fit+"END");
+  const auto ions=group_astra_records(*cation.astra_user_species,true);
+  check(ions.size()==2 && ions[0].name=="Co+" && ions[1].name=="CO+","Incomp merged charged Co and C1O");
+  rejects([&]{parse_dos(head+"[C]=1,[O]=1;CO"+fit+"END");},"ambiguous");
+ }
  rejects([]{parse_dos("<Noion<Incomp>P=.1,T=1000,[N]=1,[O]=1;NO,300,1200,60,7,0,0,0,0,0,2000;END");},"Atomic mass unavailable for No");
  for(const auto& item:std::vector<std::pair<std::string,std::string>>{{"C1O","CO"},{"N1O","NO"},{"H1C1N","HCN"},{"H1N1C","HNC"}}) {
   const auto x=parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2;"+item.first+",300,1200,60,7,0,0,0,0,0,2000;END");

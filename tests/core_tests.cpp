@@ -1,4 +1,5 @@
 #include "thermo.hpp"
+#include "fixed_charge_check.hpp"
 #include "condensed_tv.hpp"
 #include "command.hpp"
 #include "dos_report.hpp"
@@ -1080,6 +1081,62 @@ int main() { try {
     const auto numeric=solve(req,{a,small});
     check(!numeric.amounts[1].trace,"representable trace was suppressed");
     near(amount(numeric,"Hsmall")/std::exp(-650.),1,1e-10,"representable small fraction");
+  }
+  // Ar <=> Ar+ + e- with one mole of Ar. In the weak ionization limit
+  // both charge groups have log(n/mol) = -(g/(RT) + log(P/P0))/2.
+  for(bool tv:{false,true}) for(double g:{1300.,2000.,5000.}) {
+    const auto argon=*element_index("Ar");
+    ElementVector atoms{};atoms[argon]=1;
+    const std::vector<Species> gases{
+      {"Ar",atoms,false,{},true,0,"synthetic"},
+      {"Ar+",atoms,false,{},true,g,"synthetic",1},
+      {"e-",{},false,{},true,0,"synthetic",-1}};
+    const double pressure=tv?2*standard_pressure:standard_pressure;
+    Request req{1000,tv?0.:pressure,atoms,{"Ar","Ar+","e-"},true};
+    const double volume=gas_constant*req.temperature_K/pressure;
+    if(tv)req.volume_m3=volume;
+    if(g>1300)rejects([&]{(void)solve(req,gases);},"strict mode accepted unrepresentable charge groups");
+    req.allow_negligible_traces=true;
+    const auto r=solve(req,gases);
+    check(r.ionized && r.amounts.size()==3 && !r.amounts[0].trace && r.max_kkt_residual<=1e-8,
+          "weak Ar plasma lost the ionized model or equilibrium certificate");
+    near(amount(r,"Ar"),1,1e-10,"weak Ar neutral inventory");
+    near(r.element_residuals_mol[argon],0,1e-10,"weak Ar atom balance");
+    near(r.pressure_Pa/pressure,1,1e-10,"weak Ar pressure");
+    near(r.properties.ideal_gas_volume_m3/volume,1,1e-10,"weak Ar volume");
+    const double lp=std::log(pressure/standard_pressure);
+    near(r.properties.entropy_J_per_K,-gas_constant*lp,1e-8,"weak Ar neutral gas entropy");
+    if(g==1300) {
+      check(!r.amounts[1].trace && !r.amounts[2].trace,"representable charge groups were hidden");
+      for(const auto* name:{"Ar+","e-"})
+        near(std::log(amount(r,name)),-.5*(g+lp),1e-9,"weak Ar log amount");
+      near(amount(r,"Ar+")/amount(r,"e-"),1,1e-9,"weak Ar relative charge balance");
+    } else {
+      near(r.charge_residual_mol,0,0,"trace-only plasma charge residual");
+      for(size_t i=1;i<3;++i)
+        near(r.amounts[i].log_trace_moles,-.5*(g+lp),1e-9,"trace-only log amount");
+      const auto validate=[](const Result& state,bool enabled) {
+        detail::verify_ionized_charge(state,0,0,{},enabled,"invalid trace-only charge");
+      };
+      validate(r,true);
+      rejects([&]{validate(r,false);},"strict inner state accepted trace-only charge");
+      auto changed=r;
+      changed.amounts[2].log_trace_moles+=.001;
+      rejects([&]{validate(changed,true);},"unbalanced logs accepted as balanced zeros");
+      changed=r;
+      changed.amounts[1].trace=false;
+      rejects([&]{validate(changed,true);},"one-sided charge trace accepted");
+      changed=r;
+      changed.amounts[1].log_trace_moles=changed.amounts[2].log_trace_moles=-10;
+      rejects([&]{validate(changed,true);},"resolved charges accepted as traces");
+      const auto rows=parse(json(r)).object.at("species").array;
+      for(size_t i=1;i<3;++i) {
+        check(r.amounts[i].name==gases[i].name && r.amounts[i].charge==gases[i].charge &&
+              r.amounts[i].trace,"charge carrier missing its trace marker");
+        check(rows.at(i).object.at("amount_mol").type=='n' && rows.at(i).object.at("trace").type=='t',
+              "unrepresentable charge carrier reported as numeric");
+      }
+    }
   }
   // Analytic A <=> A+ + e- at p=p0 and all standard g/(RT)=0:
   // alpha^2/(1-alpha^2)=1, where alpha is the ionized atom fraction.

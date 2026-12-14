@@ -109,6 +109,7 @@ struct DosResult {
     std::size_t report_input_count = 0;
     std::string status;
     ThermodynamicDataProvenance thermodynamic_data;
+    bool implicit_astra_electron{};
     using AstraIntervalInfo = ethermo::AstraIntervalInfo;
     using AstraOverlayInfo = AstraIntervalInfo;
     std::optional<AstraOverlayInfo> astra_overlay;

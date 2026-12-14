@@ -87,6 +87,7 @@ struct Amount {
     int charge{};
     unsigned solution_group{}; // 0 for gases or pure phases; 1/2 for DOS MX1/MX2.
     bool trace{}; // A positive amount below the numeric range, distinct from an absent species.
+    double log_trace_moles{}; // Natural log for independent charge checks when all carriers are traces.
 };
 
 // Extensive properties for the requested amounts; volume excludes condensed phases.

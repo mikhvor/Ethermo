@@ -1,4 +1,5 @@
 #include "thermo.hpp"
+#include "fixed_charge_check.hpp"
 #include "centered_determinant.hpp"
 #include "ideal_equilibrium.hpp"
 #include "ion_ideal_equilibrium.hpp"
@@ -145,6 +146,15 @@ std::string gas_range_error(const Model& model,const Evaluation& state) {
     return "Gas species fraction underflow in converged state for "+names+". No validated result";
 }
 
+bool unresolved_charges(const Model& model,const Evaluation& state) {
+    for(size_t s=0;s<model.gases.size();++s) {
+        checkpoint(model.req.budget);
+        if(model.gases[s]->charge && state.gas_moles*state.fractions[s]>=std::numeric_limits<double>::min())
+            return false;
+    }
+    return true;
+}
+
 double gas_log_weight(const Model& model,const Vector& x,size_t i) {
     const auto& active=model.active_elements;
     double value=-model.gas_g[i];
@@ -154,11 +164,12 @@ double gas_log_weight(const Model& model,const Vector& x,size_t i) {
 }
 
 // Bound each omitted atom by a resolved neutral monatomic gas and each
-// omitted charge by resolved electrons. This also bounds the omitted terms
+// omitted charge by resolved electrons unless the entire plasma has
+// a separately verified logarithmic balance. This bounds the omitted terms
 // of any linear combination of balances, including trace projections.
 // A small absolute amount alone is insufficient in a very dilute plasma.
 bool negligible_trace(const Model& model,const Evaluation& state,size_t i,
-                      double log_fraction,double log_pressure) {
+                      double log_fraction,double log_pressure,bool all_charge_traces) {
     const auto& species=*model.gases[i];
     const double limit=std::log(std::numeric_limits<double>::epsilon()/model.gases.size());
     const double log_n=std::log(state.gas_moles)+log_fraction;
@@ -182,7 +193,7 @@ bool negligible_trace(const Model& model,const Evaluation& state,size_t i,
     }
     for(size_t e=0;e<element_count;++e)
         if(species.atoms[e] && !below(species.atoms[e],atoms[e]))return false;
-    if(species.charge && !below(species.charge,electrons))return false;
+    if(species.charge && !all_charge_traces && !below(species.charge,electrons))return false;
     const auto properties=nasa_properties(species,model.req.temperature_K);
     const double entropy=properties.s_J_mol_K-gas_constant*(log_fraction+log_pressure);
     return below(properties.h_J_mol,1.) && below(properties.cp_J_mol_K,1.) &&
@@ -1611,11 +1622,18 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
         }
     }
     const Vector initial_gas_guess = x;
-    const bool free_ions=req.ionized && ((m>=2 && (model.solids.empty() || retry_vapor)) || carbon_phase) &&
+    const bool single_gas_trace=m==1 && req.allow_negligible_traces && model.solids.empty();
+    const bool free_ions=req.ionized && (single_gas_trace || (m>=2 && (model.solids.empty() || retry_vapor)) || carbon_phase) &&
         full_req.fixed_species.empty() && singly_charged;
     if(free_ions) {
         const auto mode=carbon_phase && !gas_first ? GasSeed::saturated_carbon : GasSeed::standard;
-        if(auto bounded=bounded_gas_seed(model,mode)) x=std::move(*bounded);
+        if(auto bounded=bounded_gas_seed(model,mode)) {
+            // A cold single-element plasma may need thousands of potential
+            // steps from zero. Keep the established initial guess whenever
+            // the charge-balanced seed has representable carriers.
+            if(!single_gas_trace || unresolved_charges(model,evaluate(model,{},*bounded)))
+                x=std::move(*bounded);
+        }
     }
     std::vector<size_t> phases;
     const size_t phase_start=m+1+(req.ionized?1:0);
@@ -2019,12 +2037,18 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     const double lp=std::log(solved_pressure)-std::log(standard_pressure)+free_fraction;
     const auto range_error=gas_range_error(model,state);
     if(!range_error.empty() && !req.allow_negligible_traces)throw GasFractionUnderflow(range_error);
+    // evaluate() balances the two charge groups in logarithms, before
+    // exponentiation can erase either of them from the reported fractions.
+    const bool all_charge_traces=req.ionized && !range_error.empty() && fixed.empty() && model.solids.empty() &&
+        std::abs(state.residual[m+1])<=1e-9 && unresolved_charges(model,state);
     for (size_t s = 0; s < model.gases.size(); ++s) {
         const double amount=state.gas_moles*state.fractions[s];
         const bool trace=state.fractions[s]<std::numeric_limits<double>::min() || amount<std::numeric_limits<double>::min();
-        if(!std::isfinite(amount) || (trace && !negligible_trace(model,state,s,gas_log_weight(model,x,s)-state.log_partition,lp)))
+        const double log_fraction=trace ? gas_log_weight(model,x,s)-state.log_partition : 0.;
+        if(!std::isfinite(amount) || (trace && !negligible_trace(model,state,s,log_fraction,lp,all_charge_traces)))
             throw GasFractionUnderflow(range_error);
-        result.amounts.push_back({model.gases[s]->name, false, trace?0.:amount, model.gases[s]->charge,0,trace});
+        result.amounts.push_back({model.gases[s]->name, false, trace?0.:amount, model.gases[s]->charge,0,trace,
+                                  trace ? std::log(state.gas_moles)+log_fraction : 0.});
     }
     for (size_t i = 0; i < model.solids.size(); ++i) {
         const auto it = std::find(phases.begin(), phases.end(), i);
@@ -2054,7 +2078,10 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     if(result.ionized) {
         double positive=0,negative=0;
         for(const auto& amount:result.amounts) {const double q=amount.moles*amount.charge;if(q>0)positive+=q;else negative-=q;}
-        if(!std::isfinite(positive)||!std::isfinite(negative)||positive<=0||negative<=0)throw std::runtime_error("Charge balance outside numerical range");
+        if(all_charge_traces) {
+            if(!detail::balanced_charge_traces(result.amounts))throw GasFractionUnderflow(range_error);
+        } else if(!std::isfinite(positive)||!std::isfinite(negative)||positive<=0||negative<=0)
+            throw std::runtime_error("Charge balance outside numerical range");
         result.charge_residual_mol=positive-negative;
         if(std::abs(result.charge_residual_mol)>1e-9*std::max(positive,negative))throw std::runtime_error("Charge balance failed verification");
         if(req.ionized)result.max_kkt_residual=std::max(result.max_kkt_residual,std::abs(state.residual[phase_start-1]));

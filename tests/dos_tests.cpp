@@ -671,6 +671,32 @@ static void verify_he_ar_composition_grid(const std::vector<Species>& data) {
     tampered=replaced;
     tampered.energy_series_override->effective_value_kJ_kg=820;
     rejects_job(tampered,"a single energy applied across an N mixture grid");
+    // Applying a product constraint must preserve each positive N feed.
+    for(const std::string state:{"<Noion>P=.1,T=1500,2500,","<Noion>V=1,T=1500,2500,"})
+    for(const std::string feed:{"[Xe]=1,(N0%Xe),(N1%Ar),N0=50,52,N1=50,48",
+                                "(5%Xe),(N0%Xe),(N1%Ar),N0=45,47,N1=50,48"}) {
+        const auto control=parse_dos(state+feed+";");
+        for(const std::string constraint:{",DEL=Xe2;",",FIX=Xe2-.01;"}) {
+            const auto job=parse_dos(state+feed+constraint);
+            check(job.composition_points.size()==2 && job.axis=="T" && job.values==control.values &&
+                  job.mixed_element_moles==control.mixed_element_moles &&
+                  job.exclusions.size()+job.fixed_species.size()==1,"constrained Xe/Ar N input");
+            for(size_t i=0;i<2;++i) {
+                const auto& row=job.composition_points[i];
+                const auto& expected=control.composition_points.at(i);
+                check(row.elements && row.elements==expected.elements && row.variables==expected.variables &&
+                      row.mixed_input_mass_kg==expected.mixed_input_mass_kg &&
+                      row.components.size()==expected.components.size(),"constrained Xe/Ar N inventory");
+                for(size_t k=0;k<row.components.size();++k)
+                    check(row.components[k].original_percent==expected.components[k].original_percent,
+                          "constrained Xe/Ar N portions");
+            }
+        }
+    }
+    rejected("<Noion>P=.1,T=1500,(0%Xe),(N0%Xe),(50%Ar),N0=50,52,DEL=Xe2;","zero constrained portion");
+    rejected("<Noion>P=.1,T=1500,(5%Xe),(N0%Xe),(50%Ar),N0=45,0,FIX=Xe2-.01;","zero constrained N repeat");
+    rejected("<Noion>P=.1,T=1500,[Xe]=1,(N0%Xe),(50%Ar),N0=50,0,DEL=Xe2;","zero constrained mixed N");
+
     // ASTRA's Xe/Ar cases use the same two targets with a list or a
     // progression, irrespective of how the dimer is constrained.
     const std::string xe=",(N0%Xe[360]),(N1%Ar[600]),N0=20,50,N1=80,50,";
@@ -754,12 +780,18 @@ static void verify_he_ar_composition_grid(const std::vector<Species>& data) {
     }
 }
 
-static void verify_repeated_second_axis() {
+static void verify_repeated_state_axes() {
     for (const std::string pair : {"PT","TP","VT","TV","PI","IP","VU","UV","PS","SP","VS","SV"}) {
         const auto matrix=parse_dos(std::string("<Noion<List>")+pair[0]+"=1,1,2,2,"+pair[1]+"=1000,1000,1500,1500,[He]=1;");
         check(matrix.axis==pair.substr(0,1) && matrix.values==std::vector<double>({1,2}) &&
               matrix.axis2==pair.substr(1) && matrix.values2==std::vector<double>({1000,1500}),
               "List must collapse consecutive duplicate coordinates on either axis");
+        const auto first=pair.substr(0,1),second=pair.substr(1);
+        const auto alternating=parse_dos("<Noion<List>"+first+"=1,"+second+"=1000,"+
+                                         first+"=1,2,2,"+second+"=1000,1500,1500,[He]=1;");
+        check(alternating.axis==matrix.axis && alternating.values==matrix.values &&
+              alternating.axis2==matrix.axis2 && alternating.values2==matrix.values2,
+              "interleaved assignments changed the "+pair+" grid");
     }
     const auto single=parse_dos("<Ion>P=.1,.1,.1,T=1000,1000,[He]=1;");
     check(single.axis.empty() && single.axis2.empty() && single.pressure_MPa==.1 && single.temperature_K==1000,
@@ -779,13 +811,25 @@ static void verify_repeated_second_axis() {
     check(step.axis=="P" && step.values==std::vector<double>({.1,.2,.3}),"equal Step start and increment remain distinct");
     const auto repeat=parse_dos("<Noion>P=.1,T=1000,T=1000,1200,T=1000,[He]=1;");
     check(repeat.values==std::vector<double>({1000,1200,1000}),"adjacent repeated List values collapse without cycling");
-    rejected("<Noion>T=1000,P=.1,T=1500,[He]=1;","repeat of first axis");
-    rejected("<Noion>P=.1,P=.2,T=1000,[He]=1;","repeat before second axis");
-    rejected("<Noion>T=1000,T=1500,P=.1,[He]=1;","two temperature assignments before pressure");
+    for(const auto* input:{"<Noion>T=1000,P=.1,T=1500,[He]=1;","<Noion>T=1000,T=1500,P=.1,[He]=1;"}) {
+        const auto temperatures=parse_dos(input);
+        check(temperatures.axis=="T" && temperatures.values==grid.values2 && temperatures.axis2.empty() &&
+              temperatures.pressure_MPa==.1,"first temperature list lost its fixed pressure");
+    }
+    const auto pressures=parse_dos("<Noion>P=.1,P=.2,T=1000,[He]=1;");
+    check(pressures.axis=="P" && pressures.values==grid.values && pressures.axis2.empty() &&
+          pressures.temperature_K==1000,"repeated pressure before temperature");
     const auto ion=parse_dos("<Ion>P=.1,T=1000,T=1500,[He]=1;");
     check(ion.ionized && ion.axis=="T" && ion.values==grid.values2,"repeat in ionized job");
-    rejected("<Ion>P=.1,T=1000,P=.2,[He]=1;","repeat of first axis with ions");
+    const auto ion_first=parse_dos("<Ion>P=.1,T=1000,P=.2,[He]=1;");
+    check(ion_first.ionized && ion_first.axis=="P" && ion_first.values==grid.values,"first pressure list with ions");
     rejected("<Noion<NoSol>P=.1,T=1000,T=1500,[He]=1;","repeat with NoSol");
+    for(const auto* input:{"<Noion<NoSol>P=.1,P=.2,T=1000,[He]=1;",
+                           "<Noion>P=.1,T=1000,P=.2,FUEL=(H2),OX=(O2),ALPHA=1;",
+                           "<Noion>P=.2,P=.3,T=2000,PA=.1,[He]=1;",
+                           "<Noion<Shock>P=.1,I=1,V=.1,P=.2,WS=8000,(100%N2);",
+                           "<Noion>P=.1,T=1000,P=.2,[Na]=1,[K]=1,MX1=k*Na,k*K;"})
+        rejected(input,"first axis continuation in a special mode");
     const auto volume=parse_dos("<Noion>T=1000,V=1,V=2,[He]=1;");
     check(volume.tv && volume.axis=="V" && volume.values==std::vector<double>({1,2}),"repeated volume");
     const auto thermal=parse_dos("<Noion>V=1,T=1500,1250,(100%H2O),VAR=series,T=1000;");
@@ -795,8 +839,13 @@ static void verify_repeated_second_axis() {
           "technical enthalpy list");
     near(energies.values2.front(),-418.4,1e-10,"convert repeated I list exactly once");
     near(energies.values2.back(),418.4,1e-10,"convert final repeated I");
-    rejected("<Noion>V=1,T=1000,V=2,[He]=1;","repeated first volume");
-    rejected("<Noion>V=1,V=2,T=1000,[He]=1;","repeated volume before temperature");
+    for(const auto* input:{"<Noion>V=1,T=1000,V=2,[He]=1;","<Noion>V=1,V=2,T=1000,[He]=1;"}) {
+        const auto volumes=parse_dos(input);
+        check(volumes.tv && volumes.axis=="V" && volumes.values==volume.values && volumes.temperature_K==1000,
+              "first volume list lost its fixed temperature");
+    }
+    rejected("<Noion>V=1,T=1000,V=0,[He]=1;","nonpositive continued first volume");
+    rejected("<Noion>I=1000,P=.1,I=1e308,[He]=1;","continued first energy out of range");
     rejected("<Noion>V=1,U=1000,U=1e308,[He]=1;","repeated energy out of range");
     rejected("<Noion>V=1,T=1000,T=-1,[He]=1;","negative repeated temperature");
     const auto continued=parse_dos("<Noion>P=.1,I=1000,I=1500,DEL=Ar,(100%He);");
@@ -805,11 +854,18 @@ static void verify_repeated_second_axis() {
     const auto del_t=parse_dos("<Noion>P=.1,T=1000,T=1500,DEL=O3,(100%H2O);");
     check(del_t.axis=="T" && del_t.values==grid.values2 && del_t.exclusions.size()==1,
           "repeated temperature with exclusions");
-    rejected("<Noion>P=.1,T=1000,P=.2,DEL=O3,(100%H2O);","repeated first parameter with exclusions");
-    std::string many="<Noion>P=.1,T=1000";
-    for(int i=1;i<256;++i)many+=",T="+std::to_string(1000+i);
-    check(parse_dos(many+",[He]=1;").values.size()==256,"combined second axis accepts 256 values");
-    rejected(many+",T=2000,[He]=1;","combined second axis exceeds 256 values");
+    const auto del_p=parse_dos("<Noion>P=.1,T=1000,P=.2,DEL=O3,(100%H2O);");
+    check(del_p.axis=="P" && del_p.values==grid.values && del_p.exclusions.at(0).source_name=="O3",
+          "repeated first pressure with exclusions");
+    const auto fixed=parse_dos("<Noion>P=.1,.2,T=1500,FIX=Xe2-.01,(N0%Xe),(50%Ar),N0=50,P=.2,.1,N0=52;");
+    check(fixed.axis=="P" && fixed.values==std::vector<double>({.1,.2,.1}) && fixed.fixed_species.size()==1 &&
+          fixed.composition_points.size()==2 && fixed.composition_points[1].variables[0]==52,
+          "interleaved first axis and N lists with FIX");
+    for(std::string many:{"<Noion>P=.1,T=1000","<Noion>T=1000,P=.1"}) {
+        for(int i=1;i<256;++i)many+=",T="+std::to_string(1000+i);
+        check(parse_dos(many+",[He]=1;").values.size()==256,"combined axis accepts 256 values");
+        rejected(many+",T=2000,[He]=1;","combined axis exceeds 256 values");
+    }
 }
 
 static void verify_two_axis_step(const std::vector<Species>& data) {
@@ -832,6 +888,7 @@ static void verify_two_axis_step(const std::vector<Species>& data) {
         }
     };
     compare("<Noion<Step>P=.1,.2,T=1000,100,1200,[N]=2;","<Noion<List>P=.1,.2,T=1000,1100,1200,[N]=2;");
+    compare("<Noion<Step>P=.1,T=1000,P=.2,T=100,T=1200,[N]=2;","<Noion<List>P=.1,.2,T=1000,1100,1200,[N]=2;");
     compare("<Noion<Step>T=1000,1200,P=.3,-.1,.1,[N]=2;","<Noion<List>T=1000,1200,P=.3,.2,.1,[N]=2;");
     const auto technical=parse_dos("<Noion<InTE<Step>I=1,2,P=1,1,3,[N]=2;");
     check(technical.axis=="I" && technical.axis2=="P" && technical.values.size()==2 && technical.values2.size()==3,"Step technical axes");
@@ -852,6 +909,11 @@ static void verify_two_axis_step(const std::vector<Species>& data) {
     const auto exact=parse_dos("<Noion<InTE<Step>T=1200,1300,P=10,-.01,.01,[Ne]=1;");
     check(exact.values2.size()==1000 && exact.values2.back()==.01*.0980665 &&
           dos_composition_point_limit(exact)==2000,"exact decimal pressure endpoint before unit conversion");
+    // Resuming T after the P increment must not replace the exact step literal.
+    const auto alternating=parse_dos("<Noion<InTE<Step>T=1200,P=10,-.01,T=1300,P=.01,[Ne]=1;");
+    check(alternating.axis=="T" && alternating.values==exact.values && alternating.axis2=="P" &&
+          alternating.values2==exact.values2,"interleaved first axis changed the decimal Step endpoint");
+    rejected("<Noion<Step>P=.1,T=1000,P=.2,T=100,[He]=1;","first axis completed an incomplete Step");
     const auto zero=parse_dos("<Noion<Step>V=1,U=-.3,U=1e-1,U=0,[Ne]=1;");
     check(zero.values.size()==4 && zero.values.back()==0,"exact decimal zero in repeated Step assignments");
     const auto short_step=parse_dos("<Noion<Step>T=1200,P=10,-.01,.01000000000001,[Ne]=1;");
@@ -868,6 +930,11 @@ static void verify_two_axis_step(const std::vector<Species>& data) {
     const auto grid=parse_dos("<Noion<Step>P=.1,.2,T=1000,1,1099"+grid_tail);
     check(grid.composition_points.size()==10 && grid.values.size()==2 && grid.values2.size()==100,
           "Step product of both axes and N at 2000 points");
+    const auto continued=parse_dos("<Noion<Step>P=.1,T=1000,1,P=.2,T=1099"+grid_tail);
+    check(continued.values==grid.values && continued.values2==grid.values2 &&
+          continued.composition_points.size()==grid.composition_points.size(),
+          "continued first axis changed the 2000-point Step and N grid");
+    rejected("<Noion<Step>P=.1,T=1000,1,1099,P=.2,.3"+grid_tail,"continued first axis exceeded 2000 Step and N points");
     rejected("<Noion<Step>P=.1,.2,T=1000,1,1100"+grid_tail,"Step and N above 2000 points");
     rejected("<Noion<Step>P=.1,.2,T=1000,1,2000,[Ne]=1;","Step grid above 2000 points");
     rejected("<Noion<Step>P=.1,I=1,1,2001,(100%N2[0]);","replaced Step energy list above 2000");
@@ -1932,7 +1999,7 @@ int main() {
         near(water.pressure_MPa, 0.1, 0, "input pressure MPa");
 
         verify_pr0_compatibility(data);
-        verify_repeated_second_axis();
+        verify_repeated_state_axes();
         verify_two_axis_step(data);
         verify_numeric_condensed_prefixes();
         verify_charged_fix(data);
@@ -2658,15 +2725,18 @@ int main() {
             for(const auto* input:{"<Noion>V=1,T=1000,(0%H2O),(100%H2O);",
                                    "<Noion>T=1000,V=1,(100%H2O),(0%H2O);"})
                 check(parse_dos(input).elements==whole.elements,"V,T zero repeated portion changed the water inventory");
+            const auto ion_volumes=parse_dos("<Ion>V=1,T=1000,V=2,(100%H2O),DEL=Ar;");
+            check(ion_volumes.ionized && ion_volumes.tv && ion_volumes.axis=="V" &&
+                  ion_volumes.values==std::vector<double>({1,2}) && ion_volumes.elements==whole.elements &&
+                  ion_volumes.exclusions.at(0).source_name=="Ar","continued V changed the ionized water input");
             for(const auto* input:{"<Noion>V=1,T=1000,(0%He),(100%H2O);",
                                    "<Noion>V=1,T=1000,(40%H2O),(60%H2O),(0%He);",
                                    "<Noion>V=1,T=1000,(0%He),(0%He),(100%Ar);",
                                    "<Noion>V=1,T=1000,(0%He),(N0%He),N0=100;",
-                                   "<Ion>V=1,T=1000,V=2,(100%H2O),DEL=Ar;",
                                    "<Ion>V=1,T=1000,(40%He),(60%He),FIX=He-.1;",
                                    "<Ion>V=1,U=0,[He]=1,(100%H2O),DEL=Ar;",
                                    "<Noion>V=1,T=1000,[He]=1,(100%H2O),DEL=Ar;"})
-                rejected(input,"unsupported V,T portion, duplicate state or non-ordinary job");
+                rejected(input,"unsupported V,T portion or non-ordinary job");
 
             const auto argon_repeat=parse_dos("<Noion>P=.1,I=1000,(100%Ar),(0%Ar1);");
             check(argon_repeat.elements==parse_dos("<Noion>P=.1,I=1000,(100%Ar);").elements &&

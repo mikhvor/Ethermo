@@ -6,6 +6,7 @@
 #include <charconv>
 #include <cmath>
 #include <map>
+#include <set>
 #include <stdexcept>
 #include <string_view>
 
@@ -84,6 +85,26 @@ std::string table_identity(const std::string& name) {
     }
     key.append(name,pos);
     return key;
+}
+// A new ASTRA gas can have the same raw label as a different NASA
+// molecule (CO means cobalt in ASTRA). Preserve order and indices,
+// but give two-letter elements their conventional case in the solver.
+std::string added_gas_name(std::string name) {
+    const auto letters=upper(name);
+    const auto letter=[&](size_t i){return i<letters.size() && letters[i]>='A' && letters[i]<='Z';};
+    for(size_t i=0;letter(i);) {
+        if(letter(i+1)) {
+            // Only a pair of valid one-letter symbols can also be read
+            // as two atoms. Leave unambiguous source labels (XE2) intact.
+            if(element_index(letters.substr(i,1)) && element_index(letters.substr(i+1,1))) {
+                name[i]=letters[i];
+                name[i+1]=static_cast<char>(letters[i+1]-'A'+'a');
+            }
+            i+=2;
+        } else ++i;
+        while(i<name.size() && name[i]>='0' && name[i]<='9')++i;
+    }
+    return name;
 }
 bool padded_index(const std::string& name) {
     for(std::size_t i=1;i<name.size();++i)
@@ -183,6 +204,7 @@ std::vector<AstraSpeciesRows> group_astra_records(const std::vector<Species>& re
                                             const std::function<void()>& checkpoint,const AstraBasIndex* index) {
     validate_astra_record_count(records, !overlay,index);
     std::map<std::string, std::size_t> by_name;
+    std::set<const Species*> replaced;
     std::vector<AstraSpeciesRows> groups;
     for (std::size_t i = 0; i < records.size(); ++i) {
         if (checkpoint) checkpoint();
@@ -191,12 +213,21 @@ std::vector<AstraSpeciesRows> group_astra_records(const std::vector<Species>& re
         // BAS encodes individual atomic numbers. CO and Co are distinct.
         const auto name = index ? row.name : upper(row.name);
         const bool text=row.reference==astra_text_reference;
-        // An overlay still has to reject two names resolving to the same NASA slot.
-        const auto key=overlay ? formula_spelling(name) : text ? table_identity(name) : name;
+        // Preserve ASTRA token boundaries (Co vs C1O) before matching NASA.
+        const auto key=text ? table_identity(name) : name;
         const auto entry = by_name.emplace(key, groups.size());
         if (entry.second) {
             groups.emplace_back();
-            if (overlay) groups.back().original = find_astra_overlay_species_with_checkpoint(row, checkpoint);
+            auto& current=groups.back();
+            current.name=row.name;
+            if (overlay) {
+                current.original=find_astra_overlay_species_with_checkpoint(row, checkpoint);
+                if(current.original) {
+                    if(!replaced.insert(current.original).second)
+                        throw std::runtime_error("Inbibl/Incomp: duplicate species with alternate spelling");
+                    current.name=current.original->name;
+                } else if(!row.condensed) current.name=added_gas_name(row.name);
+            }
         }
         auto& group = groups[entry.first->second];
         if(text)for(auto previous:group.rows) {
@@ -205,8 +236,7 @@ std::vector<AstraSpeciesRows> group_astra_records(const std::vector<Species>& re
             if(other==name)continue; // Exact or case-only repeats retain source precedence.
             const auto& a=prior.intervals.front();
             const auto& b=row.intervals.front();
-            if((overlay && table_identity(other)!=table_identity(name)) ||
-               prior.atoms!=row.atoms || prior.charge!=row.charge || prior.condensed!=row.condensed ||
+            if(prior.atoms!=row.atoms || prior.charge!=row.charge || prior.condensed!=row.condensed ||
                padded_index(other) || padded_index(name) ||
                (a.minimum_K==b.minimum_K && a.maximum_K==b.maximum_K))
                 throw std::runtime_error("Inbibl/Incomp: duplicate species with alternate spelling");
@@ -240,6 +270,7 @@ Species astra_inverse_species(const std::vector<Species>& records, const AstraSp
     if (!std::isfinite(lo) || !std::isfinite(hi) || lo<=0 || hi<lo)
         throw std::runtime_error("Inbibl/Incomp: invalid search bounds");
     Species result=records.at(group.rows.front());
+    result.name=group.name;
     result.intervals.clear();
     const bool phase_edges=result.condensed && result.reference==astra_text_reference && group.rows.size()>1;
     std::vector<double> edges;
@@ -258,7 +289,6 @@ Species astra_inverse_species(const std::vector<Species>& records, const AstraSp
         }
     }
     if (group.original) {
-        result.name=group.original->name;
         const auto& original=group.original->intervals;
         fits.insert(fits.end(),original.rbegin(),original.rend());
     } else if (overlay) {
@@ -363,8 +393,7 @@ const Species* find_astra_overlay_species_with_checkpoint(const Species& replace
     for(const auto& candidate:nasa_species()) {
         if(checkpoint)checkpoint();
         if(candidate.condensed || candidate.charge!=replacement.charge || candidate.synthetic)continue;
-        if(formula_spelling(candidate.name)!=spelling)continue;
-        if(candidate.atoms!=replacement.atoms)throw std::runtime_error("Incomp: ambiguous formula spelling and atoms");
+        if(candidate.atoms!=replacement.atoms || formula_spelling(candidate.name)!=spelling)continue;
         if(match)throw std::runtime_error("Incomp: ambiguous gas identifier");
         match=&candidate;
     }
@@ -464,6 +493,17 @@ Species astra_species_from_fields(const std::string& raw_id, const std::array<do
     const auto name=electron ? "e-" : condensed ? id+"(c)" : charge ? id+ion_suffix(charge) : id;
     return {name,atoms,condensed,{{v[0],v[1],c}},false,0,source==AstraRecordSource::text ? astra_text_reference : bas_reference,charge};
 }
+const Species& astra_default_electron() {
+    // The automatic ASTRA.4/pc electron uses Phi = f1 + f2 ln(x) + f4/x,
+    // x = T/10000. Use the same standard pressure conversion as text fits.
+    static const Species electron=[] {
+        auto row=astra_species_from_fields("ЭЛ.ГAЗ",{1,100000,17.471,4.9682,0,0.1456,0,0,0,0},AstraRecordSource::text);
+        row.reference=astra_electron_reference;
+        return row;
+    }();
+    return electron;
+}
+
 AstraThermoBlock parse_astra_thermo_block(const std::string& records, AstraRecordTerminator allowed) {
     if(records.size()>1024*1024)throw std::runtime_error("Inbibl: data exceeds 1 MiB");
     if(allowed!=AstraRecordTerminator::end && allowed!=AstraRecordTerminator::endend)

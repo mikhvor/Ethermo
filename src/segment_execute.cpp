@@ -88,11 +88,8 @@ void verify_hp_probe(const Result& v,const SegmentPointInput& in,double t,const 
     const double scale=std::max({std::abs(in.target_energy_J),abs_h,gas_constant*t*atom_sum});
     if(!std::isfinite(scale) || scale<=0 || std::abs(h-v.properties.enthalpy_J)>1e-9*scale)throw std::runtime_error("Segmented HP enthalpy mismatch");
     if(in.ionized && !pure_condensed) {
-        const double qscale=std::max(positive,negative);
-        if(!(positive>0) || !(negative>0) || !std::isfinite(qscale) || !std::isfinite(v.charge_residual_mol) ||
-           std::abs(positive-negative)>1e-9*qscale || std::abs(v.charge_residual_mol-(positive-negative))>1e-9*qscale)
-            throw std::runtime_error("Segmented HP charge balance mismatch");
-        detail::verify_remaining_charge(v.amounts,in.fixed_species);
+        detail::verify_ionized_charge(v,positive,negative,in.fixed_species,in.allow_negligible_traces,
+                                      "Segmented HP charge balance mismatch");
     }
     check(budget);
 }

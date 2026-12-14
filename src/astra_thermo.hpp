@@ -10,6 +10,8 @@
 namespace ethermo {
 struct AstraBasIndex;
 inline constexpr char astra_text_reference[] = "user_supplied_astra_unverified";
+inline constexpr char astra_electron_reference[] = "ASTRA.4/pc";
+const Species& astra_default_electron();
 inline constexpr std::size_t max_astra_thermo_records = 128;
 // Length of a K* or unsigned numeric phase marker in a DOS species name.
 std::size_t astra_condensed_prefix(std::string_view id);
@@ -40,6 +42,7 @@ struct AstraSpeciesRows {
     std::vector<std::size_t> rows;
     std::optional<std::size_t> active_row;
     const Species* original{}; // Pinned NASA species for an Incomp replacement.
+    std::string name; // Solver identity. Keep each input spelling in its source row.
 };
 std::vector<AstraSpeciesRows> group_astra_records(const std::vector<Species>& records, bool overlay,
                                                   const std::function<void()>& checkpoint = {},

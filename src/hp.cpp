@@ -221,12 +221,9 @@ HPResult solve_hp_with_evaluator(const HPRequest& r,const std::vector<Species>& 
             if(!std::isfinite(volume) || volume<=0 || !std::isfinite(v.properties.ideal_gas_volume_m3) ||
                std::abs(v.properties.ideal_gas_volume_m3-volume)>1e-9*volume)
                 throw std::runtime_error("Inner TP gas volume failed verification");
-            if(!std::isfinite(v.charge_residual_mol))throw std::runtime_error("Inner TP did not validate ionized charge balance");
-            if(!(positive>0) || !(negative>0) || !std::isfinite(positive) || !std::isfinite(negative))throw std::runtime_error("Inner TP lacks charge carriers");
-            const double charge_tolerance=1e-9*std::max(positive,negative), actual=positive-negative;
-            if(std::abs(actual)>charge_tolerance || std::abs(v.charge_residual_mol-actual)>charge_tolerance)throw std::runtime_error("Inner TP charge balance failed verification");
             checkpoint(r.budget);
-            detail::verify_remaining_charge(v.amounts,r.fixed_species);
+            detail::verify_ionized_charge(v,positive,negative,r.fixed_species,r.allow_negligible_traces,
+                                          "Inner TP charge balance failed verification");
             checkpoint(r.budget);
         }
         checkpoint(r.budget);

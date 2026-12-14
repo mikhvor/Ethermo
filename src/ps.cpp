@@ -108,8 +108,8 @@ PSResult solve_ps_with_evaluator(const PSRequest& r,const std::vector<Species>& 
         for(const auto& f:r.fixed_species) {const auto it=std::find_if(value.amounts.begin(),value.amounts.end(),[&](const Amount& a){return a.name==f.first;});if(it==value.amounts.end()||it->moles!=f.second)throw std::runtime_error("P,S fixed amount failed");}
         for(const auto& name:r.candidates) {const auto& species=find_species(data,name);bool active=true;for(size_t i=0;i<element_count;++i)if(species.atoms[i]>0 && remaining[i]<=0)active=false;if((active||fixed.count(name))&&!seen.count(name))throw std::runtime_error("P,S inner equilibrium omitted candidate: "+name);}
         if(r.ionized && !pure) {
-            if(!std::isfinite(pos)||!std::isfinite(neg)||std::max(pos,neg)<=0||std::abs(pos-neg)>1e-9*std::max(pos,neg)||!std::isfinite(value.charge_residual_mol)||std::abs(value.charge_residual_mol-(pos-neg))>1e-9*std::max(pos,neg))throw std::runtime_error("P,S charge balance failed");
-            detail::verify_remaining_charge(value.amounts,r.fixed_species);
+            detail::verify_ionized_charge(value,pos,neg,r.fixed_species,r.allow_negligible_traces,
+                                          "P,S charge balance failed");
         } else if(pos!=0||neg!=0)throw std::runtime_error("P,S unexpected charge");
         const double volume=gas*gas_constant*t/r.pressure_Pa;
         if(!std::isfinite(volume)||(!pure && volume<=0)||!std::isfinite(value.properties.ideal_gas_volume_m3)||std::abs(value.properties.ideal_gas_volume_m3-volume)>1e-9*volume)throw std::runtime_error("P,S ideal gas volume verification failed");

@@ -1,5 +1,6 @@
 #include "dos_parser.hpp"
 #include "astra_thermo.hpp"
+#include "formula_spelling.hpp"
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -77,7 +78,8 @@ bool electron_name(const std::string& value) {
 std::string directive_name(const std::string& abbreviation) {
     static const std::set<std::string> known={"INSI","INTE","LIST","STEP","PRSI","PRTE","PRFULL","PRDOM","ION","NOION","PRM","PRP","PRR","PRC","PR0","DIF","INBIBL","INCOMP","NOSOL","FREX","SHOCK","CONTR","LAST"};
     static const std::set<std::string> supported={"ION","NOION","INSI","INTE","PRSI","PRTE","PRM","PRR","PRP","PRC","PR0","PRFULL","PRDOM","STEP","LIST","CONTR","LAST","DIF","SHOCK","FREX","NOSOL"};
-    if(abbreviation.size()<3) throw std::runtime_error("directive abbreviation must have at least three letters");
+    if(abbreviation.size()<3) throw std::runtime_error(
+        "directive abbreviation must have at least three letters. Проверьте написание команды. Первые три буквы должны быть на одной строке.");
     std::string match;
     for(const auto& item:known) if(item.compare(0,abbreviation.size(),abbreviation)==0) {
         if(!match.empty()) throw std::runtime_error("ambiguous directive "+abbreviation);
@@ -415,7 +417,8 @@ void validate_ion_candidates(const ElementVector& atoms, double t, const std::ve
     // Keep the installed catalog's per-element requirements separate.
     if(std::all_of(data.begin(),data.end(),[&](const Species& row){
         checkpoint();
-        return row.reference==astra_text_reference;
+        return row.reference==astra_text_reference ||
+               (row.name=="e-" && row.reference==astra_electron_reference);
     })) {
         // A fixed cation can consume the last atom of its element. Its
         // charge still belongs to the mixture, outside the free inventory.
@@ -856,7 +859,7 @@ DosJob Parser::parse(const AstraDirective* catalog) {
     ElementVector raw{}; std::vector<ElementVector> formulas; std::vector<double> alphas;
     std::optional<double> shock_pressure,shock_velocity; std::vector<std::optional<double>> nozzle_conditions;
     std::array<std::optional<std::vector<double>>,10> variables{};
-    bool elements_used=false, components_used=false, repeated_second_axis=false;
+    bool elements_used=false, components_used=false, repeated_axis=false;
     bool repeated_component=false, zero_literal_portion=false, repeated_composition=false;
     bool repeated_constraint=false;
     while(true) {
@@ -1114,16 +1117,17 @@ DosJob Parser::parse(const AstraDirective* catalog) {
                 if(take(';'))break; expect(',');continue;
             }
             if(key!="P"&&key!="T"&&key!="I"&&key!="V"&&key!="U"&&key!="S")fail("unknown assignment "+key);
+            // Repeated assignments extend the named list in its original
+            // position. Step always belongs to the second distinct key.
             if(keys.insert(key).second) {
                 state.emplace_back(key,std::vector<double>{});
-            } else {
-                if(state.size()!=2 || state.back().first!=key)fail("duplicate state variable");
-                repeated_second_axis=true;
-            }
-            auto& vals=state.back().second;
+            } else repeated_axis=true;
+            const auto axis=std::find_if(state.begin(),state.end(),[&](const auto& a){return a.first==key;});
+            if(axis==state.end())fail("duplicate state variable");
+            auto& vals=axis->second;
             for(;;) {
                 if(vals.size()>=256)fail("too many points");
-                const bool capture=step && state.size()==2 && vals.size()<step_literals.size();
+                const bool capture=step && axis==state.begin()+1 && vals.size()<step_literals.size();
                 vals.push_back(number(capture?&step_literals[vals.size()]:nullptr));
                 if(peek()!=',')break;
                 const auto comma=pos++;
@@ -1154,14 +1158,21 @@ DosJob Parser::parse(const AstraDirective* catalog) {
     const bool ordinary=plain_state && (ordinary_dos_state(j) || inactive_only);
     if(repeated_constraint && !(plain_state && ordinary_dos_mode(j)))
         fail("repeated FIX or DEL requires an ordinary state");
+    const bool allow_continuation=ordinary || (plain_state && supports_constrained_grid(j));
+    // DEL and FIX constrain products. For positive N series, ASTRA still
+    // combines repeated portions and treats [element] as input metadata.
+    const bool ordinary_portions=ordinary || (allow_continuation && !zero_literal_portion &&
+        std::any_of(j.components.begin(),j.components.end(),[](const auto& c){return c.variable.has_value();}) &&
+        std::all_of(variables.begin(),variables.end(),[](const auto& column){
+            return !column || std::find(column->begin(),column->end(),0.0)==column->end();
+        }));
     if(elements_used && components_used) {
-        if(!ordinary)fail("mixed element and mass inputs require an ordinary state");
+        if(!ordinary_portions)fail("mixed element and mass inputs require an ordinary state");
         j.mixed_element_moles=raw;
     }
-    const bool allow_continuation=ordinary || (plain_state && supports_constrained_grid(j));
-    if(repeated_second_axis && !allow_continuation)fail("duplicate state variable");
+    if(repeated_axis && !allow_continuation)fail("duplicate state variable");
     if(repeated_composition && !allow_continuation)fail("repeated composition variables require an ordinary state");
-    if(repeated_component && !ordinary)fail("duplicate formula");
+    if(repeated_component && !ordinary_portions)fail("duplicate formula");
     if(zero_literal_portion && !(pt && ordinary && !j.ionized)) {
         if(!ordinary)fail("mass percentage must be positive");
         if(syntax==DosFormulaSyntax::astra) {
@@ -1516,6 +1527,36 @@ std::optional<AstraRecordTerminator> dos_record_terminator(const std::string& he
     const auto semi = header.find(';');
     return read_astra_header(header, (std::min)(semi,header.size())).terminator;
 }
+// An ASTRA row such as CO means Co. Do not silently ignore that row
+// when the feed can form only the identically spelled NASA molecule.
+static void check_overlay_spelling(const DosJob& job,const std::vector<Species>& rows) {
+    const auto compatible=[&](const ElementVector& atoms) {
+        if(job.composition_points.empty())return dos_species_compatible(atoms,job.elements);
+        return std::any_of(job.composition_points.begin(),job.composition_points.end(),[&](const auto& point){
+            return point.elements && dos_species_compatible(atoms,*point.elements);
+        });
+    };
+    for(const auto& row:rows) {
+        if(row.condensed || compatible(row.atoms))continue;
+        const auto label=formula_spelling(row.name);
+        for(const auto& gas:nasa_species()) {
+            if(gas.condensed || gas.synthetic || gas.charge!=row.charge ||
+               gas.atoms==row.atoms || !compatible(gas.atoms) || formula_spelling(gas.name)!=label)continue;
+            // Preserve atom order and put the charge back in ASTRA prefix syntax.
+            const auto formula=gas.name.substr(0,gas.name.find_first_of("+-"));
+            std::string hint;
+            if(gas.charge)hint=(gas.charge>0?"+":"")+std::to_string(gas.charge)+"*";
+            const auto capital=[](char c){return c>='A' && c<='Z';};
+            for(size_t i=0;i<formula.size();++i) {
+                if(i && capital(formula[i-1]) && capital(formula[i]))hint+='1';
+                hint+=formula[i];
+            }
+            throw std::runtime_error("Incomp: ambiguous formula "+row.name+
+                ". Для вещества "+gas.name+" укажите "+hint+".");
+        }
+    }
+}
+
 DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax,std::vector<size_t>* number_breaks) {
     if(number_breaks)number_breaks->clear();
     if(text.size()>1024*1024)throw std::runtime_error("input exceeds 1 MiB");
@@ -1554,14 +1595,13 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax,std::vector<siz
     } else if(std::any_of(data.begin(),data.end(),charged)) {
         if(std::none_of(data.begin(),data.end(),[](const Species& row){return row.charge>0;}))
             throw std::runtime_error("Inbibl: для ионизации нужен положительный ион.");
-        if(std::none_of(data.begin(),data.end(),[](const Species& row){return row.name=="e-";}))
-            throw std::runtime_error("Inbibl: добавьте строку электрона ЭЛ.ГAЗ с латинской A или укажите Noion.");
         job.ionized=true;
     } else {
         job.warnings.push_back("В частной базе ENDEND есть только нейтральные вещества. Ion не добавляет ионы и электроны из других баз.");
     }
     if(!job.ionized && has_charged_fix(job))
         throw std::runtime_error("Inbibl/Incomp: charged FIX requires Ion model and charge carriers");
+    if(overlay)check_overlay_spelling(job,data);
     // DEL is resolved against both the table and any NASA replacements
     // before requiring coverage of the remaining products.
     if (job.exclusions.empty() && ordinary_dos_temperature_state(job) && job.values.empty() && job.composition_points.empty())
@@ -1571,7 +1611,7 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax,std::vector<siz
     job.astra_user_species=std::make_shared<const std::vector<Species>>(std::move(data));job.astra_user_database=!overlay;job.astra_overlay_database=overlay;
     if(extent < records.size()) job.warnings.push_back("Строки после конца каталога пропущены.");
     if(overlay)job.warnings.push_back("Incomp: пользовательские термоданные не проверены; замена ограничена указанным интервалом; эквивалентность ASTRA не гарантирована.");
-    else job.warnings.push_back("Inbibl: пользовательские термоданные не проверены; использован только заданный каталог; эквивалентность ASTRA не гарантирована.");
+    else job.warnings.push_back("Inbibl: пользовательские термоданные не проверены. Эквивалентность ASTRA не гарантирована.");
     return job;
 }
 

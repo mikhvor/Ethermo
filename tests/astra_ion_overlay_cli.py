@@ -29,7 +29,7 @@ SERIES = (
 )
 
 
-def run(exe, text, *, base=False, candidates=None, minimum=700, errors=()):
+def run(exe, text, *, base=False, candidates=None, minimum=700, errors=(), ionized=True):
     path = exe.parent / "job.inp"
     path.write_bytes(text.encode("cp866"))
     args = [exe, "--dos-file", path]
@@ -46,7 +46,7 @@ def run(exe, text, *, base=False, candidates=None, minimum=700, errors=()):
             assert point["status"] == "error" and "result" not in point and detail in point["error"], point
         return
     assert doc["status"] == ("complete" if base else "partial"), (text, doc["points"][0].get("error"))
-    assert doc["input"]["ionized"] and doc["input"]["source_text"] == text
+    assert doc["input"]["ionized"] is ionized and doc["input"]["source_text"] == text
     info = doc["thermodynamic_data"]
     assert info["kind"] == ("NASA9_pinned" if base else "mixed_pinned_nasa_astra_unverified")
     assert "local_astra_catalog_source" not in info
@@ -71,9 +71,11 @@ def amounts(state, names):
     return n
 
 
-def check_sources(point, names, supplied):
+def check_sources(point, names, supplied, *, implicit_electron=False):
     rows = point["thermodynamic_data"]["species"]
     expected = {name: "Incomp" if name in supplied else "NASA9_pinned" for name in names}
+    if implicit_electron:
+        expected["e-"] = "ASTRA.4/pc"
     assert len(rows) == len(expected)
     assert {row["species"]: row["source"] for row in rows} == expected, rows
 
@@ -93,6 +95,7 @@ def check_mixture(exe, manual, *, series=SERIES, minimum=700):
         if manual and coord == "P=.1" and axis in ("T", "I"):
             run(exe, text, candidates="Ar,He,Ar+", errors=("e-",) * 3)
         doc = run(exe, text, candidates="Ar,He,Ar+,e-" if manual else None, minimum=minimum)
+        assert "implicit_electron" not in doc["thermodynamic_data"]
         fixed, = doc["fixed_species"]
         assert fixed["resolved"] == "Ar2" and fixed["amount_mol_per_kg"] == 1
         assert len(doc["points"]) == 3
@@ -183,17 +186,23 @@ def check_automatic_volume_search(exe):
 
 
 def check_ion_interval(exe):
-    # Keep both the atom and the electron on their original NASA fits.
+    # Ar+ switches back to NASA outside its interval, but the electron must
+    # retain its ASTRA fit at every temperature in the job.
     temps = (1499, 1500, 1700, 1800, 1801)
     job = "P=.1,T=" + ",".join(map(str, temps)) + ",[Ar]=1;\n"
-    base = run(exe, "<Ion>" + job, base=True)
+    electron = "ЭЛ.ГAЗ,100,30000,17.471,4.9682,0,.1456,0,0,0,0;\n"
     names = {"Ar", "Ar+", "e-"}
     ratios = []
     for f1 in (35, 39):
-        overlay = run(exe, f"<Ion<Incomp>{job}+1*Ar,1500,1800,{f1},5,0,0,0,0,0,10000;\nEND\n")
-        assert len(base["points"]) == len(overlay["points"]) == len(temps)
+        text = f"<Ion<Incomp>{job}+1*Ar,1500,1800,{f1},5,0,0,0,0,0,10000;\n"
+        overlay = run(exe, text + "END\n")
+        explicit = run(exe, text + electron + "END\n")
+        assert overlay["thermodynamic_data"]["implicit_electron"] == {
+            "source": "ASTRA.4/pc", "minimum_K": 1, "maximum_K": 100000, "source_standard_pressure_Pa": P0}
+        assert "implicit_electron" not in explicit["thermodynamic_data"]
+        assert len(explicit["points"]) == len(overlay["points"]) == len(temps)
         values = []
-        for t, original, point in zip(temps, base["points"], overlay["points"]):
+        for t, reference, point in zip(temps, explicit["points"], overlay["points"]):
             row, = point["astra_overlays"]
             assert row["canonical_species"] == "Ar+" and row["kind"] == "replace"
             assert row["active"] == (1500 <= t <= 1800)
@@ -203,17 +212,40 @@ def check_ion_interval(exe):
             state = point["result"]
             assert state["temperature_K"] == t
             n = amounts(state, names)
-            check_sources(point, names, {"Ar+"} if row["active"] else set())
+            supplied = {"Ar+"} if row["active"] else set()
+            check_sources(point, names, supplied, implicit_electron=True)
+            check_sources(reference, names, supplied | {"e-"})
             near(n["Ar"] + n["Ar+"], 1000 / 39.948)
-            if not row["active"]:
-                expected = amounts(original["result"], names)
-                for name in names:
-                    near(n[name], expected[name])
+            expected = amounts(reference["result"], names)
+            for name in names:
+                near(n[name], expected[name])
+            for prop in ("enthalpy_J", "entropy_J_per_K", "frozen_heat_capacity_J_per_K"):
+                near(state["properties"][prop], reference["result"]["properties"][prop])
             values.append(n["Ar+"] * n["e-"] / (n["Ar"] * sum(n.values())) * state["pressure_Pa"] / P0)
         ratios.append(values)
     # Changing just the cation's f1 shifts ln(K) by delta(f1)/R inside its interval.
     for t, first, second in zip(temps, *ratios):
         near(second / first, math.exp(4 * 4.184 / R) if 1500 <= t <= 1800 else 1)
+
+    neutral = "Ar,1500,1800,50,5,0,.2,0,0,0,0;\n"
+    base = run(exe, "<Ion>" + job, base=True)
+    atom_only = run(exe, "<Ion<Incomp>" + job + neutral + "END\n")
+    assert "implicit_electron" not in atom_only["thermodynamic_data"]
+    assert len(base["points"]) == len(atom_only["points"]) == len(temps)
+    for t, original, point in zip(temps, base["points"], atom_only["points"]):
+        active = 1500 <= t <= 1800
+        check_sources(point, names, {"Ar"} if active else set())
+        if not active:
+            expected = amounts(original["result"], names)
+            actual = amounts(point["result"], names)
+            for name in names:
+                near(actual[name], expected[name])
+    noion = run(exe, "<Noion<Incomp>" + job + neutral +
+                "+1*Ar,1500,1800,35,5,0,0,0,0,0,10000;\nEND\n", ionized=False)
+    assert "implicit_electron" not in noion["thermodynamic_data"]
+    for point in noion["points"]:
+        assert point["candidates"] == ["Ar"]
+        assert [sp["name"] for sp in point["result"]["species"]] == ["Ar"]
 
 
 with tempfile.TemporaryDirectory(prefix="ethermo-ion-overlay-") as directory:

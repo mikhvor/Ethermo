@@ -194,7 +194,7 @@ def check_ion_exclusion(path):
             n = {sp["name"]: sp["amount_mol"] for sp in point["result"]["species"]}
             assert n.keys() == set(point["candidates"]) == {"Ar", "He", "He+", "e-"}
             assert {r["species"]: r["source"] for r in point["thermodynamic_data"]["species"]} == {
-                "Ar": "Incomp", "He": "Incomp", "He+": "NASA9_pinned", "e-": "NASA9_pinned"}
+                "Ar": "Incomp", "He": "Incomp", "He+": "NASA9_pinned", "e-": "ASTRA.4/pc"}
             assert n["He+"] > 0 and math.isclose(n["e-"], n["He+"], rel_tol=1e-8)
             near(n["Ar"], AR)
             near(n["He"] + n["He+"], HE)
@@ -328,6 +328,110 @@ def check_ion_balance(path):
     check_fixed_argon(run(path, text.replace("Ar2-1", "+1*Ar-.1")), .1)
 
 
+def check_cold_ions(path):
+    table = ("Ar,1,100000,42,5,0,0,0,0,0,0;\n"
+             "+1*Ar,1,100000,35,5,0,0,0,0,0,10000;\nENDEND\n")
+
+    def check_traces(point, result, temperature):
+        near(result["temperature_K"], temperature)
+        assert result["max_kkt_residual"] <= 1e-8
+        assert any("следы" in warning for warning in point["warnings"])
+        rows = {r["name"]: r for r in result["species"]}
+        near(rows["Ar"]["amount_mol"], 1000 / 39.948)
+        for name in ("Ar+", "e-"):
+            assert rows[name]["trace"] and rows[name]["amount_mol"] is None
+
+    for coord, energy, key in (("P=.1", "I", "tp_result"), ("V=1", "U", "tv_result")):
+        def job(axis):
+            return f"<Ion<InSI<Inbibl>\n{coord},{axis},(100%Ar);\n{table}"
+
+        one, two, five, nine, upper = run(path, job("T=1,2,5,9,100000"))["points"]
+        for point, temperature in ((one, 1), (two, 2)):
+            state = point["result"]
+            check_traces(point, state, temperature)
+            props = state["properties"]
+            h = props["enthalpy_J"]
+            if energy == "U":
+                h -= state["pressure_Pa"] * props["ideal_gas_volume_m3"]
+            for axis, target in ((energy, h), ("S", props["entropy_J_per_K"])):
+                inv, = run(path, job(f"{axis}={target/1000:.17g}"), limits=("1", "4"))["points"]
+                check_traces(inv, inv["result"][key], temperature)
+        for point in (five, nine, upper):
+            moles = {r["name"]: r["amount_mol"] for r in point["result"]["species"]}
+            assert moles["e-"] > 0 and math.isclose(moles["Ar+"], moles["e-"], rel_tol=1e-9)
+
+
+def check_implicit_electron(path, directive, charge):
+    electron = "ЭЛ.ГAЗ,300,6000,17.471,4.9682,0,0.1456,0,0,0,0;\n"
+    token = f"+{charge}*Ar"
+    ion = "Ar+" if charge == 1 else "Ar+2"
+    rows = {"Ar": DIMER["Ar"], token: (0, 35, 10000)}
+
+    def job(conditions, suffix=""):
+        return source(directive, "ENDEND", conditions, "(100%Ar)" + suffix, rows).replace("Noion", "Ion")
+
+    def compare(text, temperatures, key=None, fixed=None):
+        explicit = run(path, text.replace("ENDEND", electron + "ENDEND"))
+        auto = run(path, text)
+        assert auto["input"]["ionized"] and explicit["input"]["ionized"]
+        assert "implicit_electron" not in explicit["thermodynamic_data"]
+        assert auto["thermodynamic_data"]["implicit_electron"]["source"] == "ASTRA.4/pc"
+        assert auto["fixed_species"] == explicit["fixed_species"]
+        free = {"Ar", ion, "e-"}
+        if fixed:
+            entry, = auto["fixed_species"]
+            assert entry["resolved"] == fixed and entry["amount_mol_per_kg"] == .01
+            free.remove(fixed)
+        assert len(explicit["points"]) == len(auto["points"]) == len(temperatures)
+        for ref, point, t in zip(explicit["points"], auto["points"], temperatures):
+            assert ref["status"] == point["status"] == "ok", (text, ref.get("error"), point.get("error"))
+            assert set(point["candidates"]) == set(ref["candidates"]) == free
+            state = point["result"][key] if key else point["result"]
+            other = ref["result"][key] if key else ref["result"]
+            n = {sp["name"]: sp["amount_mol"] for sp in state["species"]}
+            assert n.keys() == {"Ar", ion, "e-"}
+            if fixed:
+                assert n[fixed] == .01
+            near(n["Ar"] + n[ion], 1000 / 39.948, 1e-9)
+            near(n["e-"], charge * n[ion], 1e-9)
+            for sp in other["species"]:
+                near(n[sp["name"]], sp["amount_mol"], 1e-9)
+            near(state["temperature_K"], t)
+            near(state["pressure_Pa"], other["pressure_Pa"], 1e-9)
+            for prop in ("ideal_gas_volume_m3", "enthalpy_J", "entropy_J_per_K", "frozen_heat_capacity_J_per_K"):
+                near(state["properties"][prop], other["properties"][prop], 1e-9)
+        return explicit["points"]
+
+    for coord, energy, key in (("P=.1", "I", "tp_result"), ("V=11", "U", "tv_result")):
+        direct = compare(job(f"{coord},T=500,1000,2500,5000"), (500, 1000, 2500, 5000))
+        state = direct[1]["result"]
+        props = state["properties"]
+        value = props["enthalpy_J"]
+        if energy == "U":
+            value -= state["pressure_Pa"] * props["ideal_gas_volume_m3"]
+        for axis, target in ((energy, value), ("S", props["entropy_J_per_K"])):
+            compare(job(f"{coord},{axis}={target/1000:.17g}"), (1000,), key)
+        for name, fixed in ((token, ion), ("e-", "e-")):
+            compare(job(f"{coord},T=1000", f",FIX={name}-.01"), (1000,), fixed=fixed)
+
+    text = job("P=.1,T=1000")
+    neutral = run(path, text.replace("Ion", "Noion"))
+    assert not neutral["input"]["ionized"]
+    assert "implicit_electron" not in neutral["thermodynamic_data"]
+    point, = neutral["points"]
+    assert point["candidates"] == ["Ar"]
+    assert [s["name"] for s in point["result"]["species"]] == ["Ar"]
+
+    # Raising the explicit electron entropy must change the equilibrium.
+    custom = run(path, text.replace("ENDEND", electron.replace("17.471", "25") + "ENDEND"))
+    assert "implicit_electron" not in custom["thermodynamic_data"]
+
+    def electrons(doc):
+        return next(s["amount_mol"] for s in doc["points"][0]["result"]["species"] if s["name"] == "e-")
+
+    assert electrons(custom) > electrons(run(path, text))
+
+
 def check_cation_table(path, directive, end):
     ions = {"+1*Ar": (.01, 35, 10000), "ЭЛ.ГAЗ": (.01, 25, 0)}
     argon = {"Ar": (1000 / 39.948 - .01, 50, 0)}
@@ -393,6 +497,10 @@ with tempfile.TemporaryDirectory(prefix="ethermo-private-fix-") as directory:
     check_composition_grid(job_file)
     check_condensed(job_file)
     check_ion_balance(job_file)
+    check_cold_ions(job_file)
+    for mode in ("Inbibl", "Incomp"):
+        for charge in (1, 2):
+            check_implicit_electron(job_file, mode, charge)
     for mode, marker in (("Inbibl", "ENDEND"), ("Incomp", "ENDEND"), ("Incomp", "END")):
         check_cation_table(job_file, mode, marker)
     for name in ("k*C", "K*C", "1*C"):

@@ -29,7 +29,18 @@ int main(){try{
  check(labelled_job.elements==helium.elements && labelled_job.source==angle_label &&
        !labelled_job.astra_user_species && !dos_record_terminator(angle_label),
        "literal angle brackets in a label selected a catalog");
- reject("<Noion>P=.1,T=300,[He]=1,P=.2,VAR=;");
+ const auto continued_pressure=parse_dos("<Noion>P=.1,T=300,[He]=1,P=.2,VAR=;");
+ check(continued_pressure.axis=="P" && continued_pressure.values==std::vector<double>({.1,.2}) &&
+       continued_pressure.temperature_K==300,"pressure continuation after composition and before VAR");
+ for(const std::string token:{"Pr\r\nFull","P\nrFull","Pr\nBad","S\r\ntep"}) {
+  bool hint=false;
+  try{(void)parse_dos("<Noion<"+token+">P=.1,T=1000,500,2500,[Ar]=1;");}
+  catch(const std::runtime_error& e){hint=std::string(e.what()).find("Первые три буквы")!=std::string::npos;}
+  check(hint,"missing hint for broken directive prefix");
+ }
+ const auto spaced_names=parse_dos("<No ion<Pr Full<S tep>P=.1,T=1000,500,2500,[Ar]=1;");
+ check(spaced_names.print_full_composition && !spaced_names.ionized && spaced_names.values.size()==4,
+       "ordinary spaces within a single line changed directive semantics");
  reject("<No\r\nion>P=.1,T=300,[He]=1;");
  const std::string wrapped_directives="<Noi\r\non<Pr F\r\nu ll<Ste\np>\r\nP=.1,T=1000,500,2500,[Ar]=1;";
  const auto continued=parse_dos(wrapped_directives);
