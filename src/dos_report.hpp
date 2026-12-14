@@ -49,6 +49,14 @@ struct DosSpeciesDataSource {
     std::string species, source;
     double minimum_K{}, maximum_K{};
 };
+// A single pure phase fixes the composition, but without a gas the
+// requested volume cannot determine pressure in the ASTRA model.
+struct DosCondensateTV {
+    std::string name;
+    std::string element;
+    double temperature_K{}, requested_volume_m3_kg{}, moles{};
+    MixtureProperties properties;
+};
 struct DosPoint {
     std::size_t index{};
     std::size_t composition_index{};
@@ -58,6 +66,7 @@ struct DosPoint {
     std::optional<ElementVector> input_elements;
     std::optional<double> oxidizer_fuel_ratio;
     std::optional<CommandOutput> output;
+    std::optional<DosCondensateTV> condensate_tv;
     std::optional<UVResult> uv_result;
     std::optional<PSResult> ps_result;
     std::optional<VSResult> vs_result;

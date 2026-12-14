@@ -262,6 +262,46 @@ void check_damage(const std::string& bytes) {
     word(bad, 62, 19, 1000000);
     rejects(bad, inputs({"Ag", "Ar"}), "zero charge on indexed cation accepted", true);
 }
+// Exercise the report independently of the optional DOS database. Build
+// a consistent one-record snapshot after testing directory integrity.
+void check_pure_condensate_report(std::string bytes) {
+    record(bytes,70,171000000,1000000);
+    record(bytes,71,271000000,1000000);
+    auto sample=decode_astra_bas_index(bytes,{inputs({"Lu"})},false,false);
+    const auto& solid=find_species(sample.species,"Lu(c)");
+    auto index=std::make_shared<AstraBasIndex>();
+    index->intervals.emplace(solid.name,1);
+    for(const auto* mode:{"PrM","PrC","PrR","PrP"}) {
+        auto job=parse_dos(std::string("<Noion<PrTE<")+mode+">V=1,2,T=1000,(100%Lu);");
+        job.local_astra_index=index;
+        job.local_astra_catalog_source="ASTRA.BAS";
+        job.astra_user_database=true;
+        job.astra_user_species=std::make_shared<const std::vector<Species>>(std::vector<Species>{solid});
+        const auto report=execute_dos(job,{},nasa_species());
+        check(report.status=="partial" && report.points.size()==2,"missing partial V,T series");
+        for(std::size_t i=0;i<report.points.size();++i) {
+            const auto& point=report.points[i];
+            check(!point.output && point.error.empty() && point.condensate_tv,"missing pure phase");
+            const auto& state=*point.condensate_tv;
+            const auto expected=nasa_properties(solid,1000);
+            check(state.requested_volume_m3_kg==i+1 && state.name==solid.name &&
+                  state.moles==1000. / atomic_mass_g_mol(*element_index("Lu")).value() &&
+                  state.properties.enthalpy_J==state.moles*expected.h_J_mol &&
+                  state.properties.entropy_J_per_K==state.moles*expected.s_J_mol_K &&
+                  state.properties.frozen_heat_capacity_J_per_K==state.moles*expected.cp_J_mol_K,
+                  "tabulated pure phase data changed with requested volume");
+        }
+        const auto text=dos_report(report),json=dos_json(report);
+        check(text.find("Давление не определено")!=std::string::npos &&
+              text.find("Lu(c)")!=std::string::npos && text.find("H, ккал/кг")!=std::string::npos &&
+              json.find("\"pressure_Pa\":null")!=std::string::npos &&
+              json.find("\"material_volume_m3\":null")!=std::string::npos &&
+              json.find("\"internal_energy_J\":null")!=std::string::npos &&
+              json.find("\"volume_verified\":false")!=std::string::npos,
+              "unknown V,T quantities were reported as known");
+    }
+}
+
 // Optional audit of a user-supplied catalog. Neither the file nor its
 // thermodynamic coefficients are necessary for the regular CTest suite.
 void check_installed(const std::filesystem::path& path) {
@@ -299,6 +339,18 @@ void check_installed(const std::filesystem::path& path) {
     // Adding an independent metal mixture must not change the validated
     // phase set of the H/N/O point in the same job.
     if(path.filename()=="ASTRA.BAS") {
+        for(const auto* mode:{"Noion","Ion"})for(const std::string element:{"Dy","Ho","Tm","Lu"}) {
+            auto job=parse_dos(std::string("<")+mode+">V=1,T=1000,3000,(N0%"+element+"),(N1%Ar),N0=100,90,N1=0,10;");
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            const auto report=execute_dos(job,{},nasa_species());
+            check(report.points.size()==4,"wrong composition grid size");
+            for(std::size_t i=0;i<report.points.size();++i) {
+                const bool partial=i<2 && (element=="Lu" || std::string_view(mode)=="Noion");
+                const auto& point=report.points[i];
+                check(point.error.empty() && point.condensate_tv.has_value()==partial &&
+                      point.output.has_value()!=partial,"pure phase report altered a gas mixture");
+            }
+        }
         struct Constraint { const char* text; const char* removed; const char* fixed; };
         const Constraint cases[]{
             {"[Hf]=1,[H]=1,[F]=1,DEL=Hf,FIX=H1F-.01","Hf","HF"},
@@ -362,6 +414,7 @@ int main(int argc,char** argv) try {
     check_order(bytes);
     check_ions(bytes);
     check_damage(bytes);
+    check_pure_condensate_report(bytes);
     if(argc==2)check_installed(std::filesystem::u8path(argv[1]));
     std::cout << "ASTRA binary catalog index checks passed\n";
     return 0;
