@@ -763,10 +763,37 @@ static void verify_he_ar_composition_grid(const std::vector<Species>& data) {
     tampered=replaced;
     tampered.energy_series_override->effective_value_kJ_kg=820;
     rejects_job(tampered,"a single energy applied across an N mixture grid");
+    // In the Xe/Ar DOS cases, DEL and FIX both preserve repeated mass
+    // portions. Without an N series, bracketed He is added before normalization.
+    for(const std::string state:{"<Noion>P=.1,T=1500,","<Noion>V=1,T=1500,"})
+    for(const std::string constraint:{",DEL=Xe2;",",FIX=Xe2-.01;"}) {
+        const auto whole=parse_dos(state+"(50%Xe),(50%Ar)"+constraint);
+        const auto split=parse_dos(state+"(20%Xe),(30%Xe),(50%Ar)"+constraint);
+        check(split.components.size()==3 && split.components[0].original_percent==20 &&
+              split.components[1].original_percent==30 && split.components[2].original_percent==50,
+              "DEL/FIX merged distinct input portions");
+        for(size_t i=0;i<element_count;++i)
+            near(split.elements[i],whole.elements[i],1e-12,"DEL/FIX repeated Xe inventory");
+        const auto mixed=parse_dos(state+"[He]=1,(50%Xe),(50%Ar)"+constraint);
+        const double mass=1.004002602;
+        near(mixed.mixed_input_mass_kg.value(),mass,1e-12,"DEL/FIX mixed mass");
+        near(mixed.elements[*element_index("He")],1/mass,1e-12,"DEL/FIX lost bracketed He");
+        for(const auto* symbol:{"Xe","Ar"}) {
+            const auto i=*element_index(symbol);
+            near(mixed.elements[i],whole.elements[i]/mass,1e-12,"DEL/FIX mixed normalization");
+        }
+        for(const auto* job:{&mixed,&split}) {
+            if(constraint==",DEL=Xe2;")
+                check(job->exclusions.at(0).source_name=="Xe2","lost DEL for mixed or repeated portions");
+            else check(job->fixed_species.at(0).source_name=="Xe2","lost FIX for mixed or repeated portions");
+        }
+    }
+
     // Product constraints must preserve the N feed, including literal zero portions.
     for(const std::string state:{"<Noion>P=.1,T=1500,2500,","<Noion>V=1,T=1500,2500,"})
     for(const std::string feed:{"[Xe]=1,(N0%Xe),(N1%Ar),N0=50,52,N1=50,48",
                                 "(5%Xe),(N0%Xe),(N1%Ar),N0=45,47,N1=50,48",
+                                "(5%Xe),(N0%Xe),(50%Ar),N0=45,0",
                                 "(0%Xe),(N0%Xe),(50%Ar),N0=50,52",
                                 "(0%Ar),(50%Xe),(N0%Ar),N0=50,0"}) {
         const auto control=parse_dos(state+feed+";");
@@ -787,8 +814,13 @@ static void verify_he_ar_composition_grid(const std::vector<Species>& data) {
             }
         }
     }
-    rejected("<Noion>P=.1,T=1500,(5%Xe),(N0%Xe),(50%Ar),N0=45,0,FIX=Xe2-.01;","zero constrained N repeat");
-    rejected("<Noion>P=.1,T=1500,[Xe]=1,(N0%Xe),(50%Ar),N0=50,0,DEL=Xe2;","zero constrained mixed N");
+    const auto missing_xe=parse_dos("<Noion>P=.1,T=1500,[Xe]=1,(N0%Xe),(50%Ar),N0=50,0,DEL=Xe2;");
+    check(missing_xe.composition_points.size()==2 && missing_xe.composition_points[0].elements==
+          parse_dos("<Noion>P=.1,T=1500,(50%Xe),(50%Ar);").elements &&
+          !missing_xe.composition_points[1].elements &&
+          missing_xe.composition_points[1].error.find("Xe")!=std::string::npos,
+          "bracketed Xe must not replace a missing mass contribution in an N row");
+    rejected("<Noion>P=.1,T=1500,[Xe]=N0,(50%Ar),N0=50,0,DEL=Xe2;","mixed molar N with DEL");
 
     // ASTRA's Xe/Ar cases use the same two targets with a list or a
     // progression, irrespective of how the dimer is constrained.
@@ -2874,10 +2906,14 @@ int main() {
             check(ion_volumes.ionized && ion_volumes.tv && ion_volumes.axis=="V" &&
                   ion_volumes.values==std::vector<double>({1,2}) && ion_volumes.elements==whole.elements &&
                   ion_volumes.exclusions.at(0).source_name=="Ar","continued V changed the ionized water input");
-            for(const auto* input:{"<Ion>V=1,T=1000,(40%He),(60%He),FIX=He-.1;",
-                                   "<Ion>V=1,U=0,[He]=1,(100%H2O),DEL=Ar;",
-                                   "<Noion>V=1,T=1000,[He]=1,(100%H2O),DEL=Ar;"})
-                rejected(input,"unsupported V,T portion or non-ordinary job");
+            check(parse_dos("<Ion>V=1,T=1000,(40%He),(60%He),FIX=He-.1;").components.size()==2,
+                  "ionized FIX must retain both He portions");
+            for(const std::string state:{"<Ion>V=1,U=0,","<Noion>V=1,T=1000,","<Ion>P=.1,T=1000,"})
+                check(parse_dos(state+"[He]=1,(100%H2O),DEL=Ar;").elements==
+                      parse_dos(state+"[He]=1,(100%H2O);").elements,
+                      "DEL changed the mixed water and helium inventory");
+            rejected("<Noion<NoSol>V=1,T=1000,(40%He),(60%He),FIX=He-.1;","repeated portions in NoSol");
+            rejected("<Noion>P=.1,T=1000,PA=.05,[He]=1,(100%H2O),DEL=Ar;","mixed feed with nozzle");
 
             const auto argon_repeat=parse_dos("<Noion>P=.1,I=1000,(100%Ar),(0%Ar1);");
             check(argon_repeat.elements==parse_dos("<Noion>P=.1,I=1000,(100%Ar);").elements &&
@@ -3127,7 +3163,6 @@ int main() {
             "<Noion<Step>P=.1,T=1000,1,3000,[H]=2,[O]=1;",
             "<Noion>P=.1,T=3000,(1e-300%H2),(1e300%O2);",
             "<Noion>P=.1,T=3000,[H]=1e-300,[O]=1e300;",
-            "<Ion>P=.1,T=1000,[He]=1,(100%H2O),DEL=Ar;",
             "<Noion>P=.1,T=nan,[H]=2,[O]=1;"}) rejected(bad, "invalid DOS input");
 
         check(parse_dos("P=.1,T=4000,[H]=2,[O]=1;").ionized,"DOS default ionization");

@@ -1202,6 +1202,24 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert [(c["formula"], c["original_percent"], c["normalized_percent"])
             for c in portion_input["components"]] == [("H2O", 40, 40), ("H2O", 60, 60)]
     assert "mixed_element_moles" not in portion_input and "mixed_input_mass_kg" not in portion_input
+    for axis in ("P=.1", "V=1"):
+        for constraint in ("DEL=O3", "FIX=O2-1"):
+            source = f"<Noion>{axis},T=1500,[He]=1,(20%O2),(30%O2),(50%Ar),{constraint};"
+            split = parsed(job(source), 0)
+            combined = parsed(job(source.replace("(20%O2),(30%O2)", "(50%O2)")), 0)
+            assert split["input"]["mixed_element_moles_applied"]
+            assert abs(split["input"]["element_moles"]["He"] - 1 / 1.004002602) < 1e-12
+            assert [(c["formula"], c["original_percent"]) for c in split["input"]["components"]] == [
+                ("O2", 20), ("O2", 30), ("Ar", 50)]
+            actual, expected = (doc["points"][0]["result"]["species"] for doc in (split, combined))
+            amounts = {sp["name"]: sp["amount_mol"] for sp in actual}
+            assert set(amounts) == {sp["name"] for sp in expected}
+            for sp in expected:
+                assert abs(amounts[sp["name"]] - sp["amount_mol"]) < 1e-10
+            if constraint.startswith("DEL"):
+                assert "O3" not in amounts
+            else:
+                assert amounts["O2"] == 1
     mixed = "<Noion>P=.1,T=1000,[He]=1,(100%H2O[0 $ 1000]);"
     captured = parsed(job(mixed), 0)
     mixed_input = captured["input"]

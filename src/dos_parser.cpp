@@ -1194,14 +1194,14 @@ DosJob Parser::parse(const AstraDirective* catalog) {
     if(repeated_constraint && !(plain_state && ordinary_dos_mode(j)))
         fail("repeated FIX or DEL requires an ordinary state");
     const bool allow_continuation=ordinary || (plain_state && supports_constrained_grid(j));
-    // DEL and FIX constrain products. For positive N series, ASTRA still
-    // combines repeated portions and treats [element] as input metadata.
-    const bool ordinary_portions=ordinary || (allow_continuation &&
-        (!zero_literal_portion || syntax==DosFormulaSyntax::astra) &&
-        std::any_of(j.components.begin(),j.components.end(),[](const auto& c){return c.variable.has_value();}) &&
-        std::all_of(variables.begin(),variables.end(),[](const auto& column){
-            return !column || std::find(column->begin(),column->end(),0.0)==column->end();
-        }));
+    // ASTRA combines the input portions before applying DEL or FIX to products.
+    // Bracketed moles contribute to a single mixture, but only annotate an N series.
+    const bool ordinary_portions=ordinary || (allow_continuation && (syntax==DosFormulaSyntax::astra ||
+        (!zero_literal_portion &&
+         std::any_of(j.components.begin(),j.components.end(),[](const auto& c){return c.variable.has_value();}) &&
+         std::all_of(variables.begin(),variables.end(),[](const auto& column){
+             return !column || std::find(column->begin(),column->end(),0.0)==column->end();
+         }))));
     if(!mole_variables.empty()) {
         if(components_used)fail("Выберите один способ задания серии N. Переменные количества элементов в молях нельзя смешивать с массовыми порциями.");
         if(!plain_state || !ordinary_dos_mode(j))fail("N: мольная серия доступна только в обычном расчёте.");
