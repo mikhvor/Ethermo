@@ -29,6 +29,7 @@ examples/he-ar-enthalpy.inp
 examples/he-ar-pressure-entropy.inp
 examples/he-ar-volume-entropy.inp
 examples/inbibl-he-ar.inp
+examples/inbibl-argon-ion.inp
 examples/inbibl-carbon.inp
 examples/inbibl-carbon-entropy.inp
 examples/incomp-he-ar.inp

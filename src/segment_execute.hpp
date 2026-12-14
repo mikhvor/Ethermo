@@ -17,9 +17,10 @@ struct SegmentExecutionLimits {
     unsigned max_iterations_per_bracket{200};
 };
 enum class SegmentAttemptStatus { unverified, root, failed };
+inline constexpr char segment_not_examined[] = "Not examined; see execution stop reason";
 struct SegmentAttempt {
     SegmentAttemptStatus status{SegmentAttemptStatus::unverified};
-    std::string reason{"Not examined; see execution stop reason"};
+    std::string reason{segment_not_examined};
     std::optional<HPResult> hp;
     std::optional<UVResult> uv;
     std::optional<PSResult> ps;
@@ -27,7 +28,7 @@ struct SegmentAttempt {
 };
 struct SegmentBoundaryAttempt {
     SegmentAttemptStatus status{SegmentAttemptStatus::unverified};
-    std::string reason{"Not examined; see execution stop reason"};
+    std::string reason{segment_not_examined};
     std::optional<Result> state;
     double residual_J{}, energy_scale_J{};
     double entropy_residual_J_per_K{}, entropy_scale_J_per_K{};

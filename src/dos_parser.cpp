@@ -383,6 +383,22 @@ void validate_ion_candidates(const ElementVector& atoms, double t, const std::ve
         (void)nasa_properties(s,t);
     };
     validate("e-",-1,std::nullopt);
+    // A private table defines its own charge carriers. It can contain a
+    // multiply charged ion or a neutral diluent without an atomic cation.
+    // Keep the installed catalog's per-element requirements separate.
+    if(std::all_of(data.begin(),data.end(),[&](const Species& row){
+        checkpoint();
+        return row.reference==astra_text_reference;
+    })) {
+        const bool positive=std::any_of(names.begin(),names.end(),[&](const std::string& name){
+            checkpoint();
+            const auto& row=find_species(data,name);
+            return row.charge>0 && !row.condensed && dos_species_compatible(row.atoms,atoms) &&
+                   thermo_interval_at(row,t);
+        });
+        if(!positive)throw std::runtime_error("Inbibl: нет подходящего положительного иона для баланса заряда.");
+        return;
+    }
     const auto bas_ion=[&](const std::string& name) {
         return std::any_of(data.begin(),data.end(),[&](const Species& row){
             return row.name==name && row.reference=="local_astra_bas_unverified";
@@ -481,7 +497,11 @@ bool supports_dos_job_tail(const DosJob& job) {
 }
 
 bool supports_astra_thermo_state(const DosJob& job) {
-    if (job.ionized || !ordinary_dos_conditions(job)) return false;
+    if (!ordinary_dos_conditions(job)) return false;
+    if(job.ionized && (!job.astra_user_database || job.astra_overlay_database ||
+       !job.local_astra_catalog_source.empty() || !job.astra_user_species ||
+       std::none_of(job.astra_user_species->begin(),job.astra_user_species->end(),
+                    [](const Species& row){return row.charge>0;})))return false;
     if (ordinary_dos_temperature_state(job)) return true;
     return !job.tv && job.hp+job.uv+job.ps+job.vs==1 && job.temperature_K==0 &&
            (!job.energy_series_override || job.hp || job.uv);
@@ -1167,12 +1187,11 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax) {
     auto head=text.substr(0,semi+1);
     head.replace(target.begin,target.end-target.begin,"NOION");
     auto job=Parser(head,syntax).parse();
-    // The text reader accepts neutral records only. ENDEND replaces
-    // the whole catalog, so Ion cannot supply missing charged species.
-    // END keeps the base catalog and must not silently disable its ions.
+    // Resolve the charge mode after reading the private catalog. A neutral
+    // ENDEND table cannot introduce ions from another database.
     job.ionized=false;
     if(!supports_astra_thermo_state(job))
-        throw std::runtime_error("Inbibl/Incomp: expected an ordinary neutral state without DEL/FIX");
+        throw std::runtime_error("Inbibl/Incomp: expected an ordinary state without DEL/FIX");
     auto records = std::string_view(text).substr(semi+1);
     const auto line_end = records.find_first_of("\r\n");
     if (line_end != records.npos && is_astra_catalog_header_comment(records.substr(0,line_end))) {
@@ -1184,9 +1203,24 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax) {
     const bool overlay = block.terminator == AstraRecordTerminator::end;
     if(!noion && overlay)
         throw std::runtime_error("Incomp END: для дополнения базы с ионизацией нет поддержки. Укажите Noion для нейтрального расчёта.");
-    if(!noion)
-        job.warnings.push_back("В частной базе ENDEND есть только нейтральные вещества. Ion не добавляет ионы и электроны из других баз.");
     auto& data = block.species;
+    const auto charged=[](const Species& row){return row.charge!=0;};
+    if(noion) {
+        const auto first=std::remove_if(data.begin(),data.end(),charged);
+        if(first!=data.end()) {
+            data.erase(first,data.end());
+            if(data.empty())throw std::runtime_error("Noion: в таблице нет нейтральных веществ.");
+            job.warnings.push_back("По директиве Noion строки ионов и электрона исключены из расчёта.");
+        }
+    } else if(std::any_of(data.begin(),data.end(),charged)) {
+        if(std::none_of(data.begin(),data.end(),[](const Species& row){return row.charge>0;}))
+            throw std::runtime_error("Inbibl: для ионизации нужен положительный ион.");
+        if(std::none_of(data.begin(),data.end(),[](const Species& row){return row.name=="e-";}))
+            throw std::runtime_error("Inbibl: добавьте строку электрона ЭЛ.ГAЗ с латинской A или укажите Noion.");
+        job.ionized=true;
+    } else {
+        job.warnings.push_back("В частной базе ENDEND есть только нейтральные вещества. Ion не добавляет ионы и электроны из других баз.");
+    }
     if (ordinary_dos_temperature_state(job) && job.values.empty() && job.composition_points.empty())
         (void)select_astra_records(data, job.temperature_K, overlay, {}, &job.elements);
     else if (overlay) validate_astra_overlay(data);

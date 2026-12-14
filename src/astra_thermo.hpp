@@ -8,6 +8,7 @@
 #include <vector>
 
 namespace ethermo {
+inline constexpr char astra_text_reference[] = "user_supplied_astra_unverified";
 inline constexpr std::size_t max_astra_thermo_records = 128;
 // User tables and overlays retain the text limit. A complete binary snapshot
 // can contain more intervals than fit in an Inbibl table.

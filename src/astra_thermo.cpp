@@ -11,7 +11,6 @@
 
 namespace ethermo {
 namespace {
-constexpr char text_reference[] = "user_supplied_astra_unverified";
 constexpr char bas_reference[] = "local_astra_bas_unverified";
 std::string_view trimmed(std::string_view x) {
     const auto space=[](char c){return c==' '||c=='\t'||c=='\r'||c=='\n';};
@@ -33,6 +32,27 @@ std::string astra_field(std::string_view field, bool numeric) {
 }
 bool condensed_prefix(std::string_view id) {
     return id.size()>=2 && (id[0]=='K' || id[0]=='k') && id[1]=='*';
+}
+bool electron_record(std::string_view id) {
+    // The original CP866 name uses Latin A and Cyrillic letters elsewhere.
+    return id=="ЭЛ.ГAЗ" || id=="ЭЛ.ГaЗ";
+}
+std::string ion_suffix(int charge) {
+    const auto magnitude=charge>0 ? static_cast<long long>(charge) : -static_cast<long long>(charge);
+    return std::string(charge>0 ? "+" : "-")+(magnitude==1 ? "" : std::to_string(magnitude));
+}
+int parse_charge(std::string& id) {
+    if(id.empty() || (id.front()!='+' && id.front()!='-'))return 0;
+    const auto star=id.find('*');
+    if(star==std::string::npos || star<=1 || star+1>=id.size())
+        throw std::runtime_error("Inbibl: expected signed charge, * and formula");
+    int magnitude=0;
+    const auto parsed=std::from_chars(id.data()+1,id.data()+star,magnitude);
+    if(parsed.ec!=std::errc{} || parsed.ptr!=id.data()+star || magnitude<=0)
+        throw std::runtime_error("Inbibl: invalid charge in formula");
+    const int charge=id.front()=='-'?-magnitude:magnitude;
+    id.erase(0,star+1);
+    return charge;
 }
 bool valid_formula(std::string_view id) {
     return !id.empty() && id.size()<=32 &&
@@ -65,17 +85,25 @@ double checked_add(double a,double b) {
     return result;
 }
 void validate_record(const Species& sp) {
-    if(sp.charge!=0||sp.synthetic||(sp.reference!=text_reference && sp.reference!=bas_reference)||sp.intervals.size()!=1)
+    if((sp.charge && (sp.condensed || sp.reference!=astra_text_reference)) || sp.synthetic ||
+       (sp.reference!=astra_text_reference && sp.reference!=bas_reference) || sp.intervals.size()!=1)
         throw std::runtime_error("Inbibl: unsupported species data");
     auto formula=sp.name;
+    const bool electron=sp.name=="e-" && sp.charge==-1;
+    if(sp.charge && !electron) {
+        const auto suffix=ion_suffix(sp.charge);
+        if(formula.size()<=suffix.size() || formula.compare(formula.size()-suffix.size(),suffix.size(),suffix)!=0)
+            throw std::runtime_error("Inbibl: unsupported ion name or charge");
+        formula.resize(formula.size()-suffix.size());
+    }
     if(sp.condensed) {
         if(formula.size()<=3 || formula.compare(formula.size()-3,3,"(c)")!=0 ||
            (sp.reference==bas_reference && !astra_bas_condensed_intervals(sp.name)))
             throw std::runtime_error("Inbibl: unsupported species data");
         formula.resize(formula.size()-3);
     }
-    if(!valid_formula(formula))throw std::runtime_error("Inbibl: invalid neutral formula");
-    const auto atoms=sp.reference==bas_reference ? formula_atoms(formula) : astra_formula_atoms(formula);
+    if(!electron && !valid_formula(formula))throw std::runtime_error("Inbibl: invalid formula");
+    const auto atoms=electron ? ElementVector{} : sp.reference==bas_reference ? formula_atoms(formula) : astra_formula_atoms(formula);
     if(atoms!=sp.atoms)throw std::runtime_error("Inbibl: species formula and atoms disagree");
     double mass=0;
     for(size_t i=0;i<atoms.size();++i)if(atoms[i]>0) {
@@ -83,7 +111,7 @@ void validate_record(const Species& sp) {
         if(!m)throw std::runtime_error("Inbibl: atomic mass unavailable");
         mass+=atoms[i]* *m;
     }
-    if(!std::isfinite(mass)||mass<=0)throw std::runtime_error("Inbibl: invalid molar mass");
+    if(!electron && (!std::isfinite(mass)||mass<=0))throw std::runtime_error("Inbibl: invalid molar mass");
     const auto& in=sp.intervals.front();
     if(!std::isfinite(in.minimum_K)||!std::isfinite(in.maximum_K)||in.minimum_K<=0||in.maximum_K<=in.minimum_K||in.maximum_K>1e6||in.origin!=IntervalOrigin::source)
         throw std::runtime_error("Inbibl: invalid temperature interval");
@@ -96,7 +124,7 @@ void validate_astra_record_count(const std::vector<Species>& rows, bool allow_bi
         throw std::runtime_error("Inbibl: invalid species record count");
     const std::size_t condensed = std::count_if(rows.begin(), rows.end(), [](const Species& row) { return row.condensed; });
     if (rows.size() <= max_astra_thermo_records && (!condensed ||
-        std::all_of(rows.begin(),rows.end(),[](const Species& row){return row.reference==text_reference;}))) return;
+        std::all_of(rows.begin(),rows.end(),[](const Species& row){return row.reference==astra_text_reference;}))) return;
     if (allow_binary && condensed <= astra_bas_condensed_row_limit() &&
         rows.size() - condensed <= astra_bas_neutral_row_limit() &&
         std::all_of(rows.begin(), rows.end(), [](const Species& row) { return row.reference == bas_reference; })) {
@@ -244,6 +272,7 @@ const Species& resolve_astra_overlay_species_with_checkpoint(const Species& repl
     return *found;
 }
 const Species* find_astra_overlay_species_with_checkpoint(const Species& replacement,const std::function<void()>& checkpoint) {
+    if(replacement.charge)throw std::runtime_error("Incomp END: charged rows require a private ENDEND table");
     if(replacement.condensed)return nullptr; // K* adds a phase, never replaces the gas.
     const Species* match=nullptr;
     for(const auto& candidate:nasa_species()) {
@@ -273,7 +302,8 @@ bool is_astra_catalog_header_comment(std::string_view tail) {
         // Never discard a complete row with a malformed phase or ion prefix.
         if (std::count(field.begin(),field.end(),',') >= 10) return true;
         const auto name = sep!=field.npos && field[sep]=='=' ? trim(field.substr(0,sep)) : astra_field(field.substr(0,sep),false);
-        if (condensed_prefix(name)) return true;
+        if (condensed_prefix(name) || electron_record(name) ||
+            (!name.empty() && (name.front()=='+' || name.front()=='-') && name.find('*')!=std::string::npos)) return true;
         if (!valid_formula(name)) return false;
         if (sep != field.npos) {
             if (field[sep] == '=') return true;
@@ -320,14 +350,20 @@ std::size_t astra_job_catalog_extent(std::string_view records, AstraRecordTermin
 }
 Species astra_species_from_fields(const std::string& raw_id, const std::array<double,10>& v, AstraRecordSource source) {
     const bool text_condensed=source==AstraRecordSource::text && condensed_prefix(raw_id);
-    const auto id=text_condensed ? raw_id.substr(2) : raw_id;
-    if(!valid_formula(id))throw std::runtime_error("Inbibl: invalid neutral formula");
+    const bool electron=source==AstraRecordSource::text && electron_record(raw_id);
+    auto id=text_condensed ? raw_id.substr(2) : raw_id;
+    const int charge=electron ? -1 : source==AstraRecordSource::text && !text_condensed ? parse_charge(id) : 0;
+    if(!electron && !valid_formula(id)) {
+        if(source==AstraRecordSource::text && (id=="ЭЛ.ГАЗ" || id=="e-" || id=="E-"))
+            throw std::runtime_error("Inbibl: для электрона используйте ЭЛ.ГAЗ с латинской A.");
+        throw std::runtime_error("Inbibl: invalid formula");
+    }
     const bool binary_condensed=source==AstraRecordSource::binary_condensed || source==AstraRecordSource::binary_condensed_carbon;
     if((source==AstraRecordSource::binary_condensed_carbon && id!="C") ||
        (binary_condensed && !astra_bas_condensed_intervals(id+"(c)")))
         throw std::runtime_error("ASTRA.BAS: unsupported condensed species");
     const bool condensed=text_condensed || binary_condensed;
-    const auto atoms=source==AstraRecordSource::text ? astra_formula_atoms(id) : formula_atoms(id);
+    const auto atoms=electron ? ElementVector{} : source==AstraRecordSource::text ? astra_formula_atoms(id) : formula_atoms(id);
     if(!std::all_of(v.begin(),v.end(),[](double value){return std::isfinite(value);}))
         throw std::runtime_error("Inbibl: invalid numeric field");
     if(v[0]<=0||v[1]<=v[0]||v[1]>1e6)throw std::runtime_error("Inbibl: invalid temperature interval");
@@ -338,7 +374,8 @@ Species astra_species_from_fields(const std::string& raw_id, const std::array<do
     // The ideal gas pressure conversion does not apply to a condensed phase.
     const double s0=condensed ? entropy : checked_add(entropy,std::log(101325./100000.));
     std::array<double,9> c{checked_scale(f3,k*2e8),0,checked_scale(f2,k),checked_scale(f5,k*2e-4),checked_scale(f6,k*6e-8),checked_scale(f7,k*12e-12),0,enthalpy,s0};
-    return {condensed ? id+"(c)" : id,atoms,condensed,{{v[0],v[1],c}},false,0,source==AstraRecordSource::text ? text_reference : bas_reference};
+    const auto name=electron ? "e-" : condensed ? id+"(c)" : charge ? id+ion_suffix(charge) : id;
+    return {name,atoms,condensed,{{v[0],v[1],c}},false,0,source==AstraRecordSource::text ? astra_text_reference : bas_reference,charge};
 }
 AstraThermoBlock parse_astra_thermo_block(const std::string& records, AstraRecordTerminator allowed) {
     if(records.size()>1024*1024)throw std::runtime_error("Inbibl: data exceeds 1 MiB");

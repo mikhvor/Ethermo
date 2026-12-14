@@ -1299,6 +1299,27 @@ std::unique_ptr<SegmentAttempt> solve_astra_segments(const SegmentPointInput& in
             return thermo_interval_at(*species,t)!=nullptr;
         });
     };
+    const auto unverified=[&](const std::string& reason,const SegmentCoverage& coverage,double a,double b) {
+        if(reason.empty() || reason==segment_not_examined)
+            return std::runtime_error(search.stop_reason);
+        std::ostringstream message;
+        message.imbue(std::locale::classic());
+        message<<source<<": "<<std::setprecision(15);
+        if(a==b)message<<"T = "<<a<<" К. ";
+        else message<<a<<" < T < "<<b<<" К. ";
+        if(!coverage.free_unavailable.empty()) {
+            message<<"Нет термоданных для ";
+            bool first=true;
+            for(const auto index:coverage.free_unavailable) {
+                if(!first)message<<", ";
+                message<<plan.species.at(index).name;
+                first=false;
+            }
+            message<<". ";
+        }
+        message<<reason;
+        return std::runtime_error(message.str());
+    };
     SegmentAttempt* match=nullptr;
     SegmentBoundaryAttempt* edge=nullptr;
     // Empty open intervals need no search. A lone representable temperature
@@ -1328,7 +1349,11 @@ std::unique_ptr<SegmentAttempt> solve_astra_segments(const SegmentPointInput& in
     for(std::size_t i=0;i<attempts.boundaries.size();++i) {
         if(i<plan.boundaries.size() && plan.boundaries[i].coverage.free_available.empty())continue;
         auto& attempt=attempts.boundaries[i];
-        if(attempt.status==SegmentAttemptStatus::unverified)throw std::runtime_error(search.stop_reason);
+        if(attempt.status==SegmentAttemptStatus::unverified) {
+            if(i>=plan.boundaries.size())throw std::runtime_error(source+": "+attempt.reason+" "+search.stop_reason);
+            const auto& boundary=plan.boundaries[i];
+            throw unverified(attempt.reason,boundary.coverage,boundary.temperature_K,boundary.temperature_K);
+        }
         if(attempt.status!=SegmentAttemptStatus::root || !covered(attempt.state->temperature_K))continue;
         if(edge) {
             if(!same_endpoint(edge->state->temperature_K,attempt.state->temperature_K))throw ambiguous();
@@ -1339,7 +1364,10 @@ std::unique_ptr<SegmentAttempt> solve_astra_segments(const SegmentPointInput& in
     for(std::size_t i=0;i<attempts.segments.size();++i) {
         if(!plan.segments[i].has_search_interval || plan.segments[i].coverage.free_available.empty())continue;
         auto& attempt=attempts.segments[i];
-        if(attempt.status==SegmentAttemptStatus::unverified)throw std::runtime_error(search.stop_reason);
+        if(attempt.status==SegmentAttemptStatus::unverified) {
+            const auto& segment=plan.segments[i];
+            throw unverified(attempt.reason,segment.coverage,segment.lower_K,segment.upper_K);
+        }
         if(attempt.status!=SegmentAttemptStatus::root || !covered(inverse_state(attempt).temperature_K))continue;
         if(edge) {
             const auto& state=inverse_state(attempt);
@@ -1374,6 +1402,8 @@ std::unique_ptr<SegmentAttempt> solve_table_point(AstraPointCatalog& catalog,con
         DosPoint& point,const CalculationBudget* budget) {
     const auto& atoms=input.element_moles;
     const auto requested=catalog.candidates_for(opts.candidates,atoms);
+    if(input.ionized && !requested.empty() && std::find(requested.begin(),requested.end(),"e-")==requested.end())
+        throw std::runtime_error(source+": добавьте e- в список продуктов или оставьте список пустым.");
     auto required=catalog.required_at_solution(data,atoms,requested);
     // Restrict the search itself to the requested products. Filtering just
     // the final report would leave unrequested species in the equilibrium.
@@ -1423,14 +1453,19 @@ std::unique_ptr<SegmentAttempt> solve_table_point(AstraPointCatalog& catalog,con
     // direct P,T or V,T job. Report original intervals, not split pieces.
     std::vector<Species> direct;
     catalog.select(t,requested,true,direct,point.astra_intervals,point.astra_overlays,point.warnings,atoms);
-    point.candidates=requested.empty() ? automatic_candidates(atoms,t,t,false,direct,budget) : requested;
+    const auto at_solution=[&](const std::vector<Species>& table) {
+        return input.ionized ? automatic_ion_candidates(atoms,t,t,table,{},budget) :
+                               automatic_candidates(atoms,t,t,false,table,budget);
+    };
+    point.candidates=requested.empty() ? at_solution(direct) : requested;
     const auto& gases=selection.empty() ? data : selection;
-    if(requested.empty() && point.candidates!=automatic_candidates(atoms,t,t,false,gases,budget))
+    if(requested.empty() && point.candidates!=at_solution(gases))
         throw std::runtime_error(source+": несовпадение набора веществ при найденной температуре.");
     for (const auto& name:point.candidates) {
         const auto* expected=thermo_interval_at(find_species(direct,name),t);
         const auto* used=thermo_interval_at(find_species(gases,name),t);
-        if (!expected || !used || expected->coefficients!=used->coefficients)
+        if (!expected || !used || expected->coefficients!=used->coefficients ||
+            find_species(direct,name).charge!=find_species(gases,name).charge)
             throw std::runtime_error(source+": несовпадение термоданных при найденной температуре для "+name);
     }
     return root;
@@ -1526,13 +1561,18 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
         if (!supports_astra_thermo_state(job) || opts.shock_temperature_auto ||
             (opts.uv_temperature_auto && !job.uv) ||
             (inverse_table && (job.installed_astra_overlay || !job.local_astra_catalog_source.empty())))
-            throw std::runtime_error("Inbibl/Incomp: expected an ordinary neutral state with consistent sources");
+            throw std::runtime_error("Inbibl/Incomp: expected an ordinary state with consistent sources");
         validate_astra_axes(job);
         const bool overlay = job.astra_overlay_database;
         if (overlay && &supplied_data != &nasa_species())
             throw std::runtime_error("Incomp: requires the pinned NASA base catalog");
         validate_astra_record_count(*job.astra_user_species, !overlay && job.local_astra_catalog_source=="ASTRA.BAS");
         user_snapshot = std::make_shared<const std::vector<Species>>(*job.astra_user_species);
+        const bool charged=std::any_of(user_snapshot->begin(),user_snapshot->end(),
+                                       [](const Species& s){return s.charge!=0;});
+        if(charged!=job.ionized || (charged && std::none_of(user_snapshot->begin(),user_snapshot->end(),
+            [](const Species& s){return s.name=="e-" && s.charge==-1;})))
+            throw std::runtime_error("Inbibl: inconsistent charge mode or missing electron");
         astra_catalog.emplace(*user_snapshot, overlay, job.installed_astra_overlay && opts.candidates.empty(),
                               external_budget, job.local_astra_catalog_source);
         if (astra_series || inverse_table)
@@ -1820,7 +1860,9 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
         result.warnings.push_back("Inbibl: пользовательские коэффициенты не проверены; полнота базы, физическая точность и эквивалентность ASTRA не установлены. Исходное стандартное давление 101325 Па; коэффициент Hf трактуется как константа интегрирования. Результат частичный.");
     }
     result.warnings.push_back("Равновесие ограничено выбранными веществами и фазами; отсутствие графита в списке не доказывает отсутствия сажи.");
-    if(job.ionized && !ion_bas && !inverse_bas) result.warnings.push_back("Ionized ideal-gas model uses a limited NASA9 ion catalog; missing ions and nonideal plasma effects are not included.");
+    if(job.ionized && job.astra_user_database)
+        result.warnings.push_back("Для расчёта ионизации используются ионы и электрон из таблицы задания. Неидеальность плазмы не учитывается.");
+    else if(job.ionized && !ion_bas && !inverse_bas) result.warnings.push_back("Ionized ideal-gas model uses a limited NASA9 ion catalog; missing ions and nonideal plasma effects are not included.");
     if(job.hp) result.warnings.push_back("Условия и стандартное состояние заданной энтальпии не проверены.");
     if(job.uv) result.warnings.push_back("Условия и стандартное состояние заданной внутренней энергии не проверены.");
     if(job.ps || job.vs)result.warnings.push_back("Проверьте единицы и отсчёт заданной энтропии. Программа не проверяет их согласованность с термоданными.");
@@ -1914,7 +1956,9 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
                 }),point.candidates.end());
                 if(point.candidates.empty())throw std::runtime_error("MX candidate list has no species compatible with this composition");
             }
-            if(job.ionized) {
+            // A private inverse search validates charge carriers within each
+            // fitted interval. Its candidates are not known before the search.
+            if(job.ionized && !inverse_table) {
                 auto ion_candidates=point.candidates;
                 for(const auto& fixed:result.fixed_species)
                     if(find_species(data,fixed.first).charge!=0 && std::find(ion_candidates.begin(),ion_candidates.end(),fixed.first)==ion_candidates.end()) ion_candidates.push_back(fixed.first);

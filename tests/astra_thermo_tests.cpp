@@ -94,7 +94,7 @@ void check_private_table_fields() {
         const auto& row=spaced.astra_user_species->at(0);
         check(row.name=="He" && row.intervals[0].minimum_K==300 && row.intervals[0].maximum_K==6000 &&
               row.intervals[0].coefficients==helium.intervals[0].coefficients,"spaces or wrapped numbers changed a fit");
-        for (const auto* invalid : {"C(c)","K*C(c)","K*","+1*C","K*+1*C","H\r\ne"})
+        for (const auto* invalid : {"C(c)","K*C(c)","K*","+0*C","K*+1*C","+1*K*C","H\r\ne"})
             rejects([&]{parse_dos(head+invalid+fields+"\r\nC"+fields+"Ar"+fields+end);},"formula");
     }
     const auto salt=parse_astra_thermo_records("k*NaCl"+fields+"ENDEND").front();
@@ -103,6 +103,26 @@ void check_private_table_fields() {
     auto invalid=helium;
     invalid.condensed=true;
     rejects([&]{validate_astra_user_species({invalid});},"unsupported");
+
+    const auto ions=parse_astra_thermo_records("+2*Ar"+fields+"-1*Ar"+fields+"ЭЛ.ГAЗ"+fields+"ENDEND");
+    const auto& cation=find_species(ions,"Ar+2");
+    const auto& electron=find_species(ions,"e-");
+    check(cation.charge==2 && cation.atoms==astra_formula_atoms("Ar") &&
+          find_species(ions,"Ar-").charge==-1 && electron.charge==-1 && electron.atoms==ElementVector{},
+          "incorrect charge or formula in a private table");
+    rejects([&]{find_astra_overlay_species_with_checkpoint(cation,{});},"ENDEND");
+    rejects([&]{validate_astra_overlay(ions);},"ENDEND");
+    invalid=cation;
+    invalid.charge=1;
+    rejects([&]{validate_astra_user_species({invalid});},"charge");
+    invalid=electron;
+    invalid.atoms=helium.atoms;
+    rejects([&]{validate_astra_user_species({invalid});},"atoms");
+    for (const auto* bad : {"+*Ar","--1*Ar","-0*Ar","+999999999999999*Ar","+1*Ar-"})
+        rejects([&]{parse_astra_thermo_records(bad+fields+"ENDEND");},"Inbibl");
+    const auto argon="<Inbibl>P=.1,T=1000,[Ar]=1;Ar"+fields;
+    rejects([&]{parse_dos(argon+"+1*Ar"+fields+"ENDEND");},"ЭЛ.ГAЗ");
+    rejects([&]{parse_dos(argon+"-1*Ar"+fields+"ЭЛ.ГAЗ"+fields+"ENDEND");},"положительный");
 }
 void check_series_api() {
     const std::string records = "He,300,1200,40,5,0,0,0,0,0,0;";
