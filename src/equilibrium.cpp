@@ -833,6 +833,52 @@ bool seed_fixed_charge(const Model& model,Vector& seed) {
     return true;
 }
 
+// When FIX removes the sole neutral atom of one element, its free
+// inventory can be carried by a cation. Start with one monatomic
+// carrier per element and as many electrons as positive charges.
+// All other candidates remain in the subsequent equilibrium solve.
+std::optional<Vector> atomic_ion_seed(const Model& model) {
+    const auto& active=model.active_elements;
+    const auto count=model.gases.size();
+    size_t electron=count;
+    std::vector<size_t> atoms(active.size(),count);
+    for(size_t i=0;i<count;++i) {
+        checkpoint(model.req.budget);
+        const auto& gas=*model.gases[i];
+        if(gas.name=="e-" && gas.charge==-1) {electron=i;continue;}
+        if(gas.charge<0 || gas.charge>1)continue;
+        for(size_t j=0;j<active.size();++j) {
+            if(gas.atoms[active[j]]!=1)continue;
+            ElementVector unit{};
+            unit[active[j]]=1;
+            if(gas.atoms==unit && (atoms[j]==count || gas.charge<model.gases[atoms[j]]->charge))
+                atoms[j]=i;
+        }
+    }
+    if(electron==count)return std::nullopt;
+    double ng=0,ne=0;
+    for(size_t j=0;j<active.size();++j) {
+        if(atoms[j]==count)return std::nullopt;
+        const double n=model.req.element_moles[active[j]];
+        ng+=n;
+        if(model.gases[atoms[j]]->charge==1)ne+=n;
+    }
+    ng+=ne;
+    const double total=ng+model.fixed_gas_moles;
+    if(!(ne>0) || !std::isfinite(total))return std::nullopt;
+    const double factor=std::log(model.req.pressure_Pa)-std::log(standard_pressure)-std::log(total);
+    const double charge=-(model.gas_g[electron]+factor+std::log(ne));
+    Vector potentials;
+    for(size_t j=0;j<active.size();++j) {
+        const auto i=atoms[j];
+        potentials.push_back(model.gas_g[i]+factor+std::log(model.req.element_moles[active[j]])-
+                             model.gases[i]->charge*charge);
+    }
+    potentials.push_back(std::log(ng));
+    potentials.push_back(charge);
+    return potentials;
+}
+
 // Start with potentials bounded by each element's pure gases. In one sweep
 // reduce them for mixed gases so no species alone would require more than
 // the available amount of any constituent. At fixed pressure the gas total
@@ -1615,7 +1661,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
         std::all_of(model.gases.begin(),model.gases.end(),unary);
     bool unsaturated_seed=false;
     if(retry==Retry::fixed_neutral) {
-        if(!singly_charged || fixed_positive_charge || fixed_negative_charge || m!=2)
+        if(!req.ionized || !singly_charged || fixed_positive_charge || fixed_negative_charge || m!=2)
             throw TPNumericalError("No neutral FIX seed");
         if(req.volume_m3 && !fixed_gas_moles && model.solids.empty()) {
             // The prescribed solid has already left the free inventory.
@@ -1627,6 +1673,10 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
             // The only free carrier of a fixed gas element can be its ion.
             // Try the vapor first, retaining the solid for the stability test.
             unsaturated_seed=true;
+        } else if(!req.volume_m3 && fixed_gas_moles>0 && model.solids.empty()) {
+            auto seed=atomic_ion_seed(model);
+            if(!seed)throw TPNumericalError("No atomic ion seed after gas FIX");
+            x=std::move(*seed);
         } else throw TPNumericalError("No alternate neutral FIX seed");
     } else if(retry==Retry::fixed_charge) {
         // Equal fixed charges cancel exactly. The free carriers can then
