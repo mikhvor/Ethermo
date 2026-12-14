@@ -433,6 +433,28 @@ def check_inverse_bas(invoke, bas, data, rows, check_source):
                 for actual, expected in zip(manual["points"], control["points"]):
                     same_state(recovered(actual, key), recovered(expected, key))
 
+    # Pure carbon stays condensed in this fixture. Invert two targets in
+    # different BAS intervals without prescribing the products.
+    bas.write_bytes(data)
+    carbon = invoke("<Noion>P=.1,T=1200,2400,[C]=1;")
+    values = ",".join(f"{target('S', p['result']):.17g}" for p in carbon["points"])
+    job = f"<Noion<PrM>P=.1,S={values},[C]=1;"
+    inverse = invoke(job, *args)
+    check_source(inverse)
+    warning = "собственный объём конденсата неизвестен"
+    assert sum(warning in w for w in inverse["warnings"]) == 1
+    assert len(inverse["points"]) == 2
+    for point, temperature in zip(inverse["points"], (1200, 2400)):
+        state = recovered(point, "tp_result")
+        assert abs(state["temperature_K"] - temperature) < .001
+        assert state["properties"]["ideal_gas_volume_m3"] == 0
+        assert set(point["candidates"]) == CARBON_ARGON - {"Ar"}
+        positive = {s["name"]: s["amount_mol"] for s in state["species"] if s["amount_mol"] > 0}
+        assert set(positive) == {"C(c)"}
+        close(positive["C(c)"] * 0.0120107, 1)
+    report = invoke(job, *args, "--dos-output")
+    assert report.count(warning) == 1 and report.count("C(c) [конденсированная] =") == 2
+
     # The mixture enthalpy changes with N. Both targets must return the same
     # temperature, and the second inventory must not retain the first one's He.
     pure = [invoke(f"<Noion>P=.1,T=2500,(100%{gas});")["points"][0]["result"] for gas in ("He", "Ar")]

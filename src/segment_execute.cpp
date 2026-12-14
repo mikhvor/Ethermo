@@ -69,11 +69,10 @@ void verify_hp_probe(const Result& v,const SegmentPointInput& in,double t,const 
     }
     // At fixed pressure the built-in TP solver also verifies the stability
     // of an absent gas in a neutral, single-element system. Such a probe
-    // can bracket an HP root even when the final state is gaseous.
-    const bool pure_condensed=gas==0 && in.mode==SegmentMode::hp && !in.ionized &&
-        in.fixed_species.empty() && v.properties.ideal_gas_volume_m3==0 &&
-        std::count_if(in.element_moles.begin(),in.element_moles.end(),[](double n){return n>0;})==1 &&
-        std::count_if(v.amounts.begin(),v.amounts.end(),[](const Amount& a){return a.condensed && a.moles>0;})==1;
+    // can bracket a pressure-based root even when the final state is gaseous.
+    const bool pure_condensed=gas==0 && in.fixed_species.empty() &&
+        (in.mode==SegmentMode::hp || (in.mode==SegmentMode::ps && in.allow_condensed_entropy)) &&
+        detail::pure_element_condensate(v,in.element_moles);
     if((!(gas>0) && !pure_condensed) || !std::isfinite(gas) || !std::isfinite(h) || !std::isfinite(abs_h))
         throw std::runtime_error("Invalid segmented HP extensive properties");
     for(const auto& name:names)if(!seen.count(name))throw std::runtime_error("Segmented HP omitted a free species");
@@ -113,9 +112,14 @@ CheckedEntropy verify_entropy_scan(const Result& v,const SegmentPointInput& inpu
         if(!a.condensed)gas+=a.moles;
     }
     verify_hp_probe(v,req,t,names,catalog,budget);
-    if(!std::isfinite(gas)||gas<=0||!std::isfinite(v.pressure_Pa)||v.pressure_Pa<=0)throw std::runtime_error("Invalid entropy scan gas state");
+    // verify_hp_probe already checked any zero-gas P,S state. A V,S
+    // request still requires positive gas and a representable volume.
+    if(!std::isfinite(v.pressure_Pa)||v.pressure_Pa<=0)throw std::runtime_error("Invalid entropy scan gas state");
     const double vol=gas*gas_constant*t/v.pressure_Pa;
-    if(!std::isfinite(vol)||vol<=0||!std::isfinite(v.properties.ideal_gas_volume_m3)||std::abs(v.properties.ideal_gas_volume_m3-vol)>1e-9*vol || (input.mode==SegmentMode::vs && std::abs(vol-input.volume_m3)>1e-9*input.volume_m3))throw std::runtime_error("Entropy scan volume mismatch");
+    if(!std::isfinite(vol)||(gas>0 && vol<=0)||!std::isfinite(v.properties.ideal_gas_volume_m3)||
+       std::abs(v.properties.ideal_gas_volume_m3-vol)>1e-9*vol ||
+       (input.mode==SegmentMode::vs && (vol<=0 || std::abs(vol-input.volume_m3)>1e-9*input.volume_m3)))
+        throw std::runtime_error("Entropy scan volume mismatch");
     const auto balance=detail::entropy_balance(v,gas,[&](const std::string& n)->const Species& {
         return lookup(catalog,n,budget);
     });

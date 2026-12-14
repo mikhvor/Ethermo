@@ -1,10 +1,25 @@
 #pragma once
 
 #include "thermo.hpp"
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
 namespace ethermo::detail {
+
+// At fixed pressure the TP solver can certify that a pure element is
+// entirely condensed. The reported volume refers only to the absent gas.
+inline bool pure_element_condensate(const Result& state,const ElementVector& inventory) {
+    if(state.ionized || state.ideal_solution_model || state.properties.ideal_gas_volume_m3!=0 ||
+       std::count_if(inventory.begin(),inventory.end(),[](double n){return n>0;})!=1)return false;
+    bool solid=false;
+    for(const auto& a:state.amounts) {
+        if(a.moles==0)continue;
+        if(!a.condensed || a.charge || a.solution_group || !std::isfinite(a.moles) || a.moles<0 || solid)return false;
+        solid=true;
+    }
+    return solid;
+}
 
 // Independently reconstruct the extensive entropy of an equilibrium probe.
 // The mixing and partial-pressure terms belong only to the gas. Each pure
@@ -16,9 +31,10 @@ struct EntropyBalance {
 
 template<class Lookup>
 EntropyBalance entropy_balance(const Result& state,double gas_moles,Lookup lookup) {
-    if(state.ideal_solution_model || !std::isfinite(gas_moles) || gas_moles<=0 ||
+    if(state.ideal_solution_model || !std::isfinite(gas_moles) || gas_moles<0 ||
+       (gas_moles==0 && !pure_element_condensate(state,state.input_element_moles)) ||
        !std::isfinite(state.pressure_Pa) || state.pressure_Pa<=0)
-        throw std::runtime_error("Expected ideal gas with optional pure condensed phases");
+        throw std::runtime_error("Invalid gas or condensed phase in entropy balance");
     EntropyBalance sum;
     for(const auto& amount:state.amounts) {
         if(amount.moles==0)continue;

@@ -2229,11 +2229,6 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
                     if(!pure_ps_budget || !has_condensed)throw;
                     request.budget=pure_ps_budget.get();
                     point.ps_result=solve_pure_ps(request,data);
-                    const auto& state=point.ps_result->tp_result;
-                    const bool gas=std::any_of(state.amounts.begin(),state.amounts.end(),[](const Amount& a){return !a.condensed && a.moles>0;});
-                    const bool solid=std::any_of(state.amounts.begin(),state.amounts.end(),[](const Amount& a){return a.condensed && a.moles>0;});
-                    if(!gas && solid && state.properties.ideal_gas_volume_m3==0 && std::find(result.warnings.begin(),result.warnings.end(),condensed_volume_warning)==result.warnings.end())
-                        result.warnings.push_back(condensed_volume_warning);
                 }
             } else if(job.uv && !has_mx) {
                 UVRequest request{v,u*1000,opts.t_min,opts.t_max,point_elements,point.candidates,job.ionized};
@@ -2402,11 +2397,6 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
                         value.temperature_bracket_K=found.temperature_bracket_K;value.iterations=found.iterations;value.warnings=std::move(found.warnings);
                         point.ps_result=std::move(value);
                     } else point.ps_result=solve_mx_ps_with_evaluator(ps,data,ideal.gas_species,ideal.condensed_groups,group_ids,evaluate_mx,200);
-                    const auto& state=point.ps_result->tp_result;
-                    const bool gas=std::any_of(state.amounts.begin(),state.amounts.end(),[](const Amount& a){return !a.condensed && a.moles>0;});
-                    const bool solid=std::any_of(state.amounts.begin(),state.amounts.end(),[](const Amount& a){return a.condensed && a.moles>0;});
-                    if(!gas && solid && state.properties.ideal_gas_volume_m3==0 && std::find(result.warnings.begin(),result.warnings.end(),condensed_volume_warning)==result.warnings.end())
-                        result.warnings.push_back(condensed_volume_warning);
                 } else {
                     request.hp_request.budget=mx_budget.get();
                     CommandSolvers mx_solvers{
@@ -2464,6 +2454,13 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
                 execute_dos_nozzle(point,job,opts,data,result,point_elements,free_elements,selection,automatic,has_tfr,has_throat,has_ratio,nozzle_conditions,active_budget,apply_exclusions);
             }
             external_budget.checkpoint();
+            if(point.ps_result) {
+                const auto& state=point.ps_result->tp_result;
+                const bool gas=std::any_of(state.amounts.begin(),state.amounts.end(),[](const Amount& a){return !a.condensed && a.moles>0;});
+                const bool solid=std::any_of(state.amounts.begin(),state.amounts.end(),[](const Amount& a){return a.condensed && a.moles>0;});
+                if(!gas && solid && state.properties.ideal_gas_volume_m3==0 && std::find(result.warnings.begin(),result.warnings.end(),condensed_volume_warning)==result.warnings.end())
+                    result.warnings.push_back(condensed_volume_warning);
+            }
             if(point.vs_result && !has_mx && point.vs_result->tv_result.gas_only_condensed_volume_ignored)
                 point.warnings.push_back("В расчёте V,S учтена энтропия конденсата. Заданный объём относится к газу. Собственный объём конденсата неизвестен.");
             if (inverse_bas) {

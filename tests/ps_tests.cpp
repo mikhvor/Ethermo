@@ -8,7 +8,47 @@ namespace {
 void require(bool ok,const char* msg){if(!ok)throw std::runtime_error(msg);}
 template<class F> void reject(F f){bool caught=false;try{f();}catch(const std::runtime_error&){caught=true;}require(caught,"invalid P,S accepted");}
 template<class F> void reject_with(F f,const char* expected){try{f();}catch(const std::runtime_error& e){if(std::string(e.what()).find(expected)!=std::string::npos)return;throw std::runtime_error(std::string("unexpected rejection: ")+e.what());}throw std::runtime_error(std::string("expected rejection: ")+expected);}
+void pure_element() {
+    // Strongly bound condensed phase across the full bracket. The extensive
+    // entropy is n*2.5*R*ln(T), independent of gas pressure or dilution.
+    Interval fit{500,1500,{}};
+    fit.coefficients[2]=2.5;
+    ElementVector atoms{};atoms[*element_index("Ag")]=1;
+    Species gas{"Ag",atoms,false,{fit},false,0,"fixture"};
+    fit.coefficients[7]=-20000;
+    Species solid{"Ag(c)",atoms,true,{fit},false,0,"fixture"};
+    const std::vector<Species> catalog{gas,solid};
+    PSRequest p{standard_pressure,5*gas_constant*std::log(900.),500,1500,{},{"Ag","Ag(c)"},false};
+    p.element_moles[*element_index("Ag")]=2;
+    reject([&]{solve_ps(p,catalog);});
+    p.allow_condensed=true;
+    auto answer=solve_ps(p,catalog);
+    require(std::abs(answer.tp_result.temperature_K-900)<.001,"P,S incorrect solid temperature");
+    require(answer.tp_result.properties.ideal_gas_volume_m3==0 && !answer.warnings.empty(),"P,S pure phase volume");
+    const auto probe=[&](double t){return solve(Request{t,p.pressure_Pa,p.element_moles,p.candidates,false},catalog);};
+    // No implicit zero-volume exception for invalid states or other models.
+    reject_with([&]{solve_ps_with_evaluator(p,catalog,[&](double t){
+        auto v=probe(t);v.properties.entropy_J_per_K+=10;return v;
+    },200);},"entropy verification failed");
+    reject([&]{solve_ps_with_evaluator(p,catalog,[&](double t){
+        auto v=probe(t);v.properties.ideal_gas_volume_m3=1e-20;return v;
+    },200);});
+    reject([&]{solve_ps_with_evaluator(p,catalog,[&](double t){
+        auto v=probe(t);v.ideal_solution_model=true;return v;
+    },200);});
+    reject([&]{solve_ps_with_evaluator(p,catalog,[&](double t){
+        auto v=probe(t);v.amounts.erase(v.amounts.begin());return v;
+    },200);});
+    auto fixed=p;fixed.fixed_species={{"Ag(c)",2}};
+    reject([&]{solve_ps_with_evaluator(fixed,catalog,probe,200);});
+    auto second=solid;second.name="Ag(s)";
+    auto coexist=p;coexist.candidates.push_back(second.name);
+    reject([&]{solve_ps_with_evaluator(coexist,{gas,solid,second},[&](double t){
+        auto v=probe(t);v.amounts.back().moles=1;v.amounts.push_back({second.name,true,1});return v;
+    },200);});
+}
 void run() {
+    pure_element();
     const auto& data=nasa_species();
     Request tp{2000,200000,{}, {"H2","O2","H2O","H","O","OH"},false};tp.element_moles[1]=4;tp.element_moles[2]=2;
     auto expected=solve(tp,data);
