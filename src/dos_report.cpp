@@ -77,7 +77,10 @@ bool padded_equilibrium_row(std::string_view report, std::size_t input_end, std:
         const auto exponent = value.find('e');
         if (exponent != value.npos) {
             const auto part = value.substr(exponent+1);
-            if (label != "Cp\"=" || part.size()!=3 || (part.front()!='+' && part.front()!='-') ||
+            // In the same nine columns ASTRA also prints -0.164e+8.
+            const bool short_exponent=part.size()==2 && part[1]!='0' && exponent==5 &&
+                value.substr(0,2)=="0." && value[2]!='0' && value.find_first_not_of("0123456789",2)==exponent;
+            if (label != "Cp\"=" || (part.size()!=3 && !short_exponent) || (part.front()!='+' && part.front()!='-') ||
                 part.find_first_not_of("0123456789",1)!=part.npos) return false;
             value = value.substr(0,exponent);
         }
@@ -1514,7 +1517,7 @@ public:
                 std::vector<Species>& data, std::vector<AstraIntervalInfo>& intervals,
                 std::vector<AstraOverlayEntry>& overlays, std::vector<std::string>& warnings,
                 const ElementVector& composition,const DosResult* constraints=nullptr,
-                DosPoint::Catalog* automatic_source=nullptr) {
+                DosPoint::Catalog* automatic_source=nullptr,bool direct_nasa_overlay=false) {
         locate_astra_intervals(rows_, temperature, groups_, [&]{ budget_.checkpoint(); });
         // Keep relevant records in source order even when their intervals are interleaved.
         std::vector<std::size_t> positions(rows_.size(),rows_.size());
@@ -1633,11 +1636,15 @@ public:
                     for(auto index:group.rows)overlays[positions[index]].kind="omitted";
                     continue;
                 }
-                if (automatic_installed_overlay_ && std::none_of(ranges.begin(), ranges.end(), [&](const Interval& r) {
+                // A manual replay of the gas list must keep the same base.
+                // FIX is checked separately against the active point data.
+                const bool optional_phase=direct_nasa_overlay && group.original->condensed &&
+                    std::find(candidates.begin(),candidates.end(),name)==candidates.end();
+                if ((automatic_installed_overlay_ || optional_phase) && std::none_of(ranges.begin(), ranges.end(), [&](const Interval& r) {
                     return r.minimum_K <= temperature && temperature <= r.maximum_K;
                 })) {
                     for (auto index : group.rows) overlays[positions[index]].kind = "omitted";
-                    warnings.push_back(name + " пропущен: при этой температуре нет термоданных ни в локальном дополнении, ни в базе NASA.");
+                    warnings.push_back(name + " пропущен. При этой температуре нет термоданных ни в дополнении, ни в базе NASA.");
                 } else {
                     (void)nasa_properties(*group.original, temperature);
                     if(group.original->charge && group.original->reference!="local_astra_bas_unverified" && (candidates.empty() ||
@@ -2593,7 +2600,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
             single_point_candidates = astra_catalog->candidates_for(opts.candidates,job.elements);
             astra_catalog->select(job.temperature_K, single_point_candidates, false, user_point_data, user_intervals,
                                   overlay_entries, single_point_warnings, job.elements,nullptr,
-                                  allow_bas_switch ? &single_source : nullptr);
+                                  allow_bas_switch ? &single_source : nullptr,overlay && !incomp_bas);
             if (overlay_entries.size() == 1 && overlay_entries.front().kind == "replace") {
                 const auto& e = overlay_entries.front();
                 overlay_info = DosResult::AstraOverlayInfo{e.species, e.minimum_K, e.maximum_K, e.active, {}};
@@ -3019,7 +3026,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                 catalog.select(t, point.candidates, true, user_point_data,
                                point.astra_intervals, point.astra_overlays, point.warnings,
                                direct_bas_constraints ? free_elements : point_elements,
-                               direct_bas_constraints ? &result : nullptr,allow_bas_switch ? &point.catalog : nullptr);
+                               direct_bas_constraints ? &result : nullptr,allow_bas_switch ? &point.catalog : nullptr,
+                               job.astra_overlay_database && !point.incomp_bas && point.catalog!=DosPoint::Catalog::bas);
             }
             const bool use_nasa=point.catalog==DosPoint::Catalog::nasa;
             if(((ion_bas && local_ions.empty()) || use_nasa) && constrained_bas) {
@@ -3039,8 +3047,10 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
             }
             const auto& point_selection=use_nasa ? nasa_species() : local_ions.empty() ? selection : local_ions;
             if(direct_table_fix) {
-                for(const auto& item:result.fixed_species)
-                    if(std::none_of(point_data.begin(),point_data.end(),[&](const Species& row){return row.name==item.first;}))
+                for(const auto& item:point_fixed)
+                    if(std::none_of(point_data.begin(),point_data.end(),[&](const Species& row){
+                        return row.name==item.first && thermo_interval_at(row,t);
+                    }))
                         throw std::runtime_error("FIX: no active data for "+item.first);
                 if(!automatic)point.candidates=astra_catalog->candidates_for(opts.candidates,free_elements);
             }
@@ -3135,7 +3145,10 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                 remove_table_fixed(point.candidates,result.fixed_species);
             const bool neutral_nasa=automatic && !job.ionized && &point_data==&nasa_species() &&
                 ordinary_dos_mode(job) && !job.hp && !job.uv && !job.ps && !job.vs;
-            if(neutral_nasa || (constrained_bas && (direct_bas_constraints || inverse_bas || !local_ions.empty()))) {
+            const bool constrained_overlay=point.incomp_bas && automatic && !inverse_table &&
+                (direct_table_fix || table_del);
+            if(neutral_nasa || constrained_overlay ||
+               (constrained_bas && (direct_bas_constraints || inverse_bas || !local_ions.empty()))) {
                 const std::set<std::string> candidates(point.candidates.begin(),point.candidates.end());
                 std::array<bool,element_count> covered{};
                 for(const auto& row:point_data) {

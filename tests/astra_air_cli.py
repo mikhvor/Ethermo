@@ -1657,6 +1657,12 @@ def check_install(long_path=False):
         assert point["incomp_base"] == "ASTRA.BAS" and set(point["candidates"]) == CARBON_ARGON
         assert any(s["name"] == "C(c)" and s["amount_mol"] > 0 for s in point["result"]["species"])
         same_state(point["result"], carbon["result"])
+        # A partial FIX of the only argon carrier cannot conserve atoms.
+        # Catch this before starting equilibrium iterations.
+        blocked = invoke(carbon_inline.replace(";", ",FIX=Ar-.1;", 1))
+        invalid, = blocked["points"]
+        assert invalid["status"] == "error" and invalid["incomp_base"] == "ASTRA.BAS"
+        assert "после DEL или FIX нет свободного вещества с элементом Ar" in invalid["error"]
 
         # A copied product list must keep the original Incomp base, including
         # N3 and C(c) which cannot be resolved by their names in NASA.
@@ -1670,6 +1676,23 @@ def check_install(long_path=False):
                 assert replay["thermodynamic_data"]["incomp_bas_sha256"] == hashlib.sha256(data).hexdigest()
             same_state(chosen["result"], reference["result"])
         invoke(inline, "--candidates", "N2,MissingGas", expected=2, error_source=b"MissingGas")
+
+        # A cold replacement must not force a hot NASA fallback to use a
+        # graphite fit outside its domain. Explicitly required phases still fail.
+        hot = "<Noion<Incomp>P=.1,T=6500,9000,[C]=1,[O]=1;\nK*C,800,1500,50,5,0,0,0,0,0,-20000;\nEND"
+        hot_points = invoke(hot)["points"]
+        assert len(hot_points) == 2
+        for p in hot_points:
+            assert p["status"] == "ok" and p["incomp_base"] == "NASA9_pinned", p.get("error")
+            assert not any("(" in name for name in p["candidates"])
+            assert p["astra_overlays"][0]["kind"] == "omitted"
+            assert any("C(c)" in w and "пропущен" in w for w in p["warnings"])
+            single = hot.replace("6500,9000", str(int(p["value"])))
+            chosen, = invoke(single, "--candidates", ",".join(p["candidates"]))["points"]
+            same_state(p["result"], chosen["result"])
+        for blocked in (invoke(hot, "--candidates", "C(c),CO,O2"),
+                        invoke(hot.replace(";", ",FIX=K*C-.1;", 1))):
+            assert all(p["status"] == "error" and "C(c)" in p["error"] for p in blocked["points"])
 
         explicit_source = manual_source.replace("<Noion>", "<Noion<Inbibl>") + row + "ENDEND"
         explicit = invoke(explicit_source)

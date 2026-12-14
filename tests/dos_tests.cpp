@@ -1492,6 +1492,20 @@ void verify_small_pressure_report() {
     stray[stray.find("e-5")+2]='\0';
     reject(stray);
 
+    // The DOS C/O table has a missing sign on U and a one-digit
+    // exponent on Cp". Preserve the strict field and row widths.
+    std::string carbon="Исходные данные\r\n"+source+"\r\nХарактеристики равновесия - СИ\r\n"
+        "      P=0.592019     T=2000         V=1            S=8.69899      I=-1936.13 \r\n"
+        "      U=?2528.15     M=35.701      Cp=1.29673      k=1.2958     Cp\"=-0.164e+8\r\n";
+    carbon[carbon.find('?')]='\0';
+    check(decode_dos_document(carbon).text==source && decode_dos_report_file(carbon).text==source,
+          "DOS C/O report with one-digit Cp exponent");
+    for(const auto* value:{"-0.164e+x","-0.164e+0","-0.164e8 ","-0.16xe+8","-0.164e+18"}) {
+        auto invalid=carbon;
+        invalid.replace(invalid.find("-0.164e+8"),9,value);
+        reject(invalid);
+    }
+
     // Cu/O/Ar reports use a short Z row with a missing leading zero.
     const std::string cu="<Noion>P=.1,T=600,[Cu]=1,[O]=.5,[Ar]=4;";
     const std::string si="Исходные данные\r\n"+cu+"\r\nХарактеристики равновесия - СИ\r\n"
