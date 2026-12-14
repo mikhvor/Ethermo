@@ -556,7 +556,8 @@ void calculate_state(HWND window) {
             state_thread=std::thread([work,job=std::move(job),opts=std::move(opts),dos,encoding,
                                      report_index=document.report_input_index,report_count=document.report_input_count]() mutable {
                 try {
-                    if (opts.candidates.empty()) ethermo::apply_local_astra_catalog(job, ethermo::local_astra_catalog_path());
+                    if (opts.candidates.empty() || job.astra_overlay_database)
+                        ethermo::apply_local_astra_catalog(job, ethermo::local_astra_catalog_path());
                     auto result=ethermo::execute_dos(job,opts,ethermo::nasa_species(),{ethermo::solve,ethermo::solve_hp},work->cancel);
                     if(dos) result.encoding=encoding;
                     result.report_input_index=report_index;

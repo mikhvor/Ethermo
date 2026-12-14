@@ -94,6 +94,7 @@ struct DosPoint {
     bool skipped{};
     std::vector<std::string> warnings;
     std::string ion_catalog_kind;
+    bool incomp_bas{}; // Explicit or installed supplement over the local binary catalog.
     Catalog catalog{Catalog::common};
     std::vector<DosSpeciesDataSource> ion_species_sources;
     // Actual FIX identities for a point whose DOS name spans NASA phases.

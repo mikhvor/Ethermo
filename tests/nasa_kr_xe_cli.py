@@ -212,6 +212,28 @@ def check_ion_bas(invoke, gas_row, synthetic, bas, baseline):
             assert (records[name]["minimum_K"],records[name]["maximum_K"]) == ((300,1500) if i==0 else (1500,6000))
 
 
+def check_nasa_overlay(doc, baseline):
+    # An incomplete or unreadable BAS changes the diagnostics. In these controls
+    # the active user rows and the resulting equilibrium must stay the same.
+    assert doc["status"] == baseline["status"] == "partial"
+    assert any("ASTRA.BAS" in w for w in doc["warnings"])
+    assert any("NASA" in w and "отличаться" in w for w in doc["warnings"])
+    info = doc["thermodynamic_data"]
+    assert "incomp_bas_sha256" not in info
+    assert info["kind"] == "mixed_pinned_nasa_astra_unverified"
+    assert info["revision"] and len(info["upstream_sha256"]) == 64
+    expected_info = dict(baseline["thermodynamic_data"])
+    expected_info.pop("incomp_bas_sha256", None)
+    if expected_info["kind"] == "user_supplied_astra_unverified":
+        assert expected_info["revision"] is None and expected_info["upstream_sha256"] is None
+        expected_info.update({k: info[k] for k in ("kind", "revision", "upstream_sha256")})
+    assert info == expected_info
+    assert len(doc["points"]) == len(baseline["points"])
+    for point, expected in zip(doc["points"], baseline["points"]):
+        assert point["incomp_base"] == "NASA9_pinned" and point["status"] == "ok"
+        assert point == dict(expected, incomp_base="NASA9_pinned")
+
+
 def check_mixed_overlay(invoke, local, bas):
     # Each composition must see its standalone source, even if BAS has no rows for F.
     nasa = ("NASA9_pinned", None, None)
@@ -219,7 +241,8 @@ def check_mixed_overlay(invoke, local, bas):
     candidates = {"He": {"He"}, "Xe": {"Xe", "Xe2"} if bas.exists() else {"Xe"}, "F": {"F", "F2"}}
     grids = []
     if local.exists():
-        sources["He"] = ("mixed_pinned_nasa_astra_unverified", "data/astra-incomp.txt", local)
+        sources["He"] = ("user_supplied_astra_unverified" if bas.exists() else "mixed_pinned_nasa_astra_unverified",
+                         "data/astra-incomp.txt", local)
         for first, second in (("Xe", "He"), ("He", "Xe")):
             grids.append(((first, second), f"(N0%{first}),(N1%{second}),N0=100,0,N1=0,100;"))
     if bas.exists():
@@ -253,6 +276,12 @@ def check_mixed_overlay(invoke, local, bas):
                 assert point["candidates"] == reference["candidates"], (
                     axis, symbol, source, point["candidates"], reference["candidates"])
                 assert point["result"] == reference["result"], (axis, symbol, i)
+                if symbol == "He":
+                    expected_base = "ASTRA.BAS" if bas.exists() else "NASA9_pinned"
+                    assert point["incomp_base"] == reference["incomp_base"] == expected_base, (
+                        axis, order, point["incomp_base"], reference["incomp_base"], expected_base)
+                else:
+                    assert "incomp_base" not in point
                 for key in ("astra_overlays", "astra_intervals"):
                     assert point.get(key, []) == reference.get(key, []), (axis, symbol, key)
                 info = point["thermodynamic_data"]
@@ -366,13 +395,16 @@ def check_vt_local_catalog(invoke, local, bas, synthetic, steam_species, xenon_u
         for conditions in ("V=.5,T=250,[Xe]=1", "V=.5,T=250,(100%H2O)"):
             invoke("<Noion>"+conditions+";", expected=2, error_source=b"ASTRA.BAS: temperature outside")
 
-        # The installed TXT wins over a compatible BAS, including on an interval boundary.
+        # The installed TXT replaces the He fits in BAS, including on a shared boundary.
         rows = "He,300,1500,40,7,0,0,0,0,0,1000;\nHe,1500,6000,50,9,0,0,0,0,0,2000;\nEND"
         local.write_text(rows, encoding="ascii")
         text_grid_source = "<Noion>V=.5,1,T=1000,1500,1600,[He]=1;"
         text_grid = invoke(text_grid_source, expected=3)
-        provenance(text_grid, "data/astra-incomp.txt", "mixed_pinned_nasa_astra_unverified", local.read_bytes())
+        provenance(text_grid, "data/astra-incomp.txt", "user_supplied_astra_unverified", local.read_bytes())
+        if sys.platform == "win32":
+            assert text_grid["thermodynamic_data"]["incomp_bas_sha256"] == hashlib.sha256(synthetic).hexdigest()
         for i, point in enumerate(text_grid["points"]):
+            assert point["incomp_base"] == "ASTRA.BAS"
             volume, temperature = (.5, 1)[i//3], (1000, 1500, 1600)[i%3]
             state = same_pt(point, volume, temperature, "[He]=1")
             high = temperature > 1500
@@ -380,6 +412,21 @@ def check_vt_local_catalog(invoke, local, bas, synthetic, steam_species, xenon_u
             close(state["properties"]["enthalpy_J"], helium_moles * ((9 if high else 7) * temperature + (2000 if high else 1000)) * 4.184)
             assert [r["active"] for r in point["astra_overlays"]] == [not high, high]
             assert all(r["source_standard_pressure_Pa"] == 101325 for r in point["astra_overlays"])
+        # BAS has no fluorine. The He overlay must survive the change of base.
+        fluorine_source = "<Noion>P=.1,T=1000,(50%He),(50%F2);"
+        incomplete = invoke(fluorine_source, expected=3)
+        assert set(incomplete["points"][0]["candidates"]) == {"He", "F", "F2"}
+        # Both rows use the same He addition. A missing F fit must not
+        # switch the second row to NASA, whose Ar properties differ.
+        argon = invoke("<Noion>P=.1,T=1000,(50%He),(50%Ar);", expected=3)
+        grid = invoke("<Noion>P=.1,T=1000,(50%He),(N0%F2),(N1%Ar),N0=50,0,N1=0,50;", expected=3)
+        assert [p["incomp_base"] for p in grid["points"]] == ["NASA9_pinned", "ASTRA.BAS"]
+        assert any("ASTRA.BAS" in w and "NASA" in w and "отличаться" in w for w in grid["points"][0]["warnings"])
+        if sys.platform == "win32":
+            assert grid["thermodynamic_data"]["incomp_bas_sha256"] == hashlib.sha256(synthetic).hexdigest()
+        for point, standalone in zip(grid["points"], (incomplete, argon)):
+            ref, = standalone["points"]
+            assert point["candidates"] == ref["candidates"] and point["result"] == ref["result"]
         check_mixed_overlay(invoke, local, bas)
         local.unlink()
         check_mixed_overlay(invoke, local, bas)
@@ -393,12 +440,13 @@ def check_vt_local_catalog(invoke, local, bas, synthetic, steam_species, xenon_u
         assert xe["thermodynamic_data"]["kind"] == "NASA9_pinned" and missing_dimer(xe)
         local.write_text(rows, encoding="ascii")
         bas.unlink()
+        check_nasa_overlay(incomplete, invoke(fluorine_source, expected=3))
         check_mixed_overlay(invoke, local, bas)
         check_mixed_graphite_report(invoke)
         fallback_job = "<Noion>P=.1,T=1000,(N0%He),(N1%Xe),N0=100,0,N1=0,100;"
         without_bas = invoke(fallback_job, expected=3)
         bas.write_bytes(b"not a BAS catalog")
-        assert invoke(text_grid_source, expected=3) == text_grid
+        check_nasa_overlay(invoke(text_grid_source, expected=3), text_grid)
         damaged = invoke(fallback_job, expected=3)
         assert any("ASTRA.BAS" in w and "NASA" in w for w in damaged["warnings"])
         assert len(damaged["points"]) == len(without_bas["points"]) == 2
@@ -412,6 +460,7 @@ def check_vt_local_catalog(invoke, local, bas, synthetic, steam_species, xenon_u
         explicit = invoke(explicit_source, expected=3)
         info = explicit["thermodynamic_data"]
         assert info["kind"] == "user_supplied_astra_unverified" and info["source_standard_pressure_Pa"] == 101325
+        assert "incomp_bas_sha256" not in info and "incomp_base" not in explicit["points"][0]
         assert "local_astra_catalog_source" not in info and "local_astra_catalog_sha256" not in info
         state = same_pt(explicit["points"][0], .5, 1000, "[He]=1", "<Noion<Inbibl>", suffix)
         close(state["properties"]["frozen_heat_capacity_J_per_K"], helium_moles * 11 * 4.184)
@@ -626,7 +675,7 @@ def check_local_catalog(long_install=False):
         local.write_text(row + "\nEND", encoding="ascii")
 
         bas.write_bytes(b"truncated binary catalog")
-        assert invoke(xe_job, expected=3) == loaded
+        check_nasa_overlay(invoke(xe_job, expected=3), loaded)
         # A valid TXT with no row for these elements allows the BAS reader to run.
         for text in controls:
             invoke(text, expected=2, error_source=b"ASTRA.BAS")
@@ -638,7 +687,7 @@ def check_local_catalog(long_install=False):
         for content in (row + "\nEND", row + "\nENDEND", "Xe2,300,broken;\nEND"):
             local.write_text(content, encoding="ascii")
             assert invoke(xe_job, "--candidates", "Xe", expected=0) == manual
-            assert invoke(explicit_overlay, expected=3) == supplied
+            check_nasa_overlay(invoke(explicit_overlay, expected=3), supplied)
             assert invoke(explicit_catalog, expected=3) == replacement
             if content.endswith("ENDEND"):
                 assert b"ENDEND" in invoke(xe_job, expected=2)
@@ -646,7 +695,7 @@ def check_local_catalog(long_install=False):
                 invoke(xe_job, expected=2)
         local.unlink()
         assert invoke(xe_job, "--candidates", "Xe", expected=0) == manual
-        assert invoke(explicit_overlay, expected=3) == supplied
+        check_nasa_overlay(invoke(explicit_overlay, expected=3), supplied)
         assert invoke(explicit_catalog, expected=3) == replacement
         invoke(xe_job, expected=2, error_source=b"ASTRA.BAS")
         for text, baseline in baseline_unsupported.items():

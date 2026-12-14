@@ -12,7 +12,8 @@ std::filesystem::path local_astra_catalog_path();
 std::vector<ElementVector> ionized_bas_inventories(const DosJob& job);
 std::vector<ElementVector> inverse_bas_inventories(const DosJob& job);
 std::vector<ElementVector> mx_bas_inventories(const DosJob& job);
-// For automatic products only. The installed supplement takes precedence
-// for compositions matching at least one of its rows.
+std::vector<ElementVector> incomp_bas_inventories(const DosJob& job);
+// Automatic products and explicit Incomp END jobs. An installed supplement
+// takes precedence for compositions matching at least one of its rows.
 void apply_local_astra_catalog(DosJob& job, const std::filesystem::path& file);
 }

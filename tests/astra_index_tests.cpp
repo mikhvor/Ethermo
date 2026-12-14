@@ -401,6 +401,161 @@ void check_high_temperature(const std::filesystem::path& path) {
     }
 }
 
+void check_incomp_tables(const std::filesystem::path& path={}) {
+    const auto run=[&](const std::string& input,const std::vector<std::string>& names=std::vector<std::string>{}) {
+        auto job=parse_dos(input);
+        if(!path.empty())apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        DosOptions options;
+        options.candidates=names;
+        return execute_dos(job,options,nasa_species());
+    };
+    const auto amounts=[](const DosResult& report) {
+        check(report.points.size()==1,"unexpected Incomp grid size");
+        std::map<std::string,double> result;
+        for(const auto& a:direct_state(report.points.front()).amounts)
+            check(result.emplace(a.name,a.moles).second,"duplicate Incomp product");
+        return result;
+    };
+    const auto user_fit=[](const DosResult& report,const char* name) {
+        const auto& data=report.points.at(0).output.value().snapshot.value().thermodynamic_data;
+        const auto& row=find_species(data,name);
+        check(row.reference==astra_text_reference &&
+              std::abs(nasa_properties(row,1000).cp_J_mol_K-5*4.184)<1e-10,
+              "catalog displaced a user-supplied gas fit");
+    };
+    for(const bool volume:{false,true}) {
+        const auto prefix=std::string("<Noion<Incomp>")+(volume?"V=1":"P=.1")+",T=1000,";
+        const auto salt=prefix+"(50%NaCl),(50%Ar);\nNaCl,300,6000,40,5,0,0,0,0,0,1000;\n"
+                               "Ar,300,6000,50,5,0,0,0,0,0,0;\n";
+        // The same gas rows form the whole catalog with ENDEND, even
+        // if a local database contains dimers and a condensed phase.
+        const auto closed=run(salt+"ENDEND");
+        const auto gases=amounts(closed);
+        check(gases.size()==2 && gases.at("NaCl")>8.5 && gases.at("Ar")>12.5,
+              "Incomp ENDEND unexpectedly added catalog products");
+
+        const auto carbon_input=prefix+"[C]=1,[O]=1;\nC1O,300,6000,55,5,0,0,0,0,0,0;\nEND";
+        const auto carbon=run(carbon_input);
+        const auto products=amounts(carbon);
+        const auto replay=run(carbon_input,carbon.points.at(0).candidates);
+        check(amounts(replay)==products && replay.points.at(0).incomp_bas==!path.empty(),
+              "manually repeating the automatic carbon list changed the source or composition");
+        user_fit(carbon,"CO");
+        const auto text=dos_report(carbon);
+        if(path.empty()) {
+            check(products.at("C(gr)")>17 && !products.count("C(c)") &&
+                  text.find("NASA")!=std::string::npos &&
+                  (text.find("отлич")!=std::string::npos || text.find("расхожд")!=std::string::npos),
+                  "Incomp without BAS needs NASA graphite and a warning about differences");
+            continue;
+        }
+        check(text.find("ASTRA.BAS")!=std::string::npos && !products.count("C(gr)") &&
+              std::abs(products.at("C(c)")-17.85)<.01 && std::abs(products.at("CO2")-17.85)<.01,
+              "Incomp did not supplement C1O with BAS carbon and carbon dioxide");
+
+        const auto open=run(salt+"END");
+        const auto chloride=amounts(open);
+        user_fit(open,"NaCl");
+        user_fit(open,"Ar");
+        check(dos_report(open).find("ASTRA.BAS")!=std::string::npos &&
+              chloride.at("NaCl(c)")>8.5 && chloride.at("Na2Cl2")>0 &&
+              chloride.at("NaCl")<1e-12 && chloride.at("Ar")>12.5,
+              "Incomp omitted BAS salt products or lost the replacement gas");
+        // ASTRA.4/pc at 0.1 MPa, with allowance for different atomic masses.
+        if(!volume)check(std::abs(chloride.at("NaCl(c)")-8.55475)<.001 &&
+                         std::abs(chloride.at("Na2Cl2")-.0003105)<1e-6,
+                         "Incomp salt amounts diverged from the DOS report");
+    }
+    if(path.empty())return;
+    for(bool silver:{false,true}) {
+        const std::string input=silver ?
+            "<Ion<Incomp>P=.1,T=3000,[Ag]=1;\n+1*Ag,300,6000,50,5,0,0,0,0,0,10000;\nEND" :
+            "<Ion<Incomp>P=.1,T=3000,[Cu]=1,[Ar]=1;\nAr,300,6000,50,5,0,0,0,0,0,10000;\nEND";
+        const auto report=run(input);
+        const auto products=amounts(report);
+        const auto& point=report.points.at(0);
+        check(point.incomp_bas && products.at(silver?"Ag+":"Cu+")>0 && products.at("e-")>0 &&
+              report.implicit_astra_electron==silver,"missing base or overlay cation");
+        const auto manual=run(input,point.candidates);
+        check(manual.points.at(0).incomp_bas && amounts(manual)==products,
+              "manual selection lost BAS metal ions");
+    }
+    const auto nickel=run("<Noion<Incomp>P=.1,T=4000,5000,4500,[Ni]=1,[Ar]=1;\n"
+                          "Ar,300,6000,50,5,0,0,0,0,0,0;\nEND");
+    check(nickel.points.size()==3,"missing Incomp nickel temperatures");
+    for(std::size_t i=0;i<3;++i) {
+        const auto& point=nickel.points[i];
+        check(point.incomp_bas && point.error.empty(),"Incomp lost BAS nickel gas");
+        bool phase=false,warning=false;
+        for(const auto& name:point.candidates)if(name=="Ni(c)")phase=true;
+        for(const auto& w:point.warnings)if(w.find("4700")!=std::string::npos)warning=true;
+        check(phase==(i!=1) && warning==(i==1),"incorrect Incomp nickel phase or warning");
+    }
+}
+
+void check_silicate_balances(const std::filesystem::path& path) {
+    // Project each product first. Subtracting the final element totals
+    // instead would erase trace phases next to the bulk silicate.
+    struct Balance {
+        double plus{},minus{};
+        void add(double amount) {
+            if(amount>0)plus+=amount;
+            else minus-=amount;
+        }
+        bool matches() const {
+            return std::abs(plus-minus)<=1e-8*(plus>minus?plus:minus);
+        }
+    };
+    const auto ca=*element_index("Ca"),mg=*element_index("Mg"),si=*element_index("Si");
+    const auto al=*element_index("Al"),o=*element_index("O");
+    for(const bool magnesium:{true,false})for(const bool ion:{true,false})for(const bool volume:{false,true}) {
+        const auto input=std::string(ion?"<Ion>":"<Noion>")+(volume?"V=1":"P=.1")+
+            ",T=500,1000,1500,2000,2500,3000,(90%"+(magnesium?"CaMgSi2O6":"CaAl2Si2O8")+"),(10%Ar);";
+        auto job=parse_dos(input);
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        check(report.job.local_astra_catalog_source=="ASTRA.BAS" && report.points.size()==6,
+              "missing installed silicate series");
+        const auto& feed=job.elements;
+        // Keep the low part of 6*Mg. An ordinary subtraction gives zero.
+        const double d=magnesium ? (feed[o]-6*feed[mg])-std::fma(6.,feed[mg],-6*feed[mg]) : 0.;
+        if(magnesium)check(d==-std::ldexp(1.,-49),"unexpected silicate oxygen remainder");
+        for(std::size_t i=0;i<report.points.size();++i) {
+            const auto& point=report.points[i];
+            const auto& state=direct_state(point);
+            check(state.temperature_K==500*(i+1) && state.ionized==ion && state.max_kkt_residual<=1e-8 &&
+                  state.input_element_moles==feed,"invalid silicate equilibrium or input");
+            check(volume ? std::abs(state.properties.ideal_gas_volume_m3-1)<1e-8 :
+                           std::abs(state.pressure_Pa/1e5-1)<1e-8,"wrong silicate pressure or volume");
+            ElementVector total{};
+            Balance charge,oxygen,silicon;
+            oxygen.add(-d);
+            double solid_si=0,forsterite=0;
+            for(const auto& a:state.amounts) {
+                const auto& row=find_species(point.output->snapshot->thermodynamic_data,a.name);
+                check(a.moles>=0 && a.charge==row.charge,"invalid silicate amount or charge");
+                for(std::size_t e=0;e<element_count;++e)total[e]+=row.atoms[e]*a.moles;
+                charge.add(row.charge*a.moles);
+                const auto& b=row.atoms;
+                oxygen.add((b[o]-b[ca]-(magnesium?b[mg]:1.5*b[al])-2*b[si])*a.moles);
+                if(magnesium)silicon.add((b[si]-b[ca]-b[mg])*a.moles);
+                if(a.name=="Si(c)")solid_si=a.moles;
+                if(a.name=="Mg2SiO4(c)")forsterite=a.moles;
+            }
+            for(std::size_t e=0;e<element_count;++e)
+                check(std::abs(total[e]-feed[e])<=1e-8*feed[e],"silicate feed balance failed");
+            check(charge.matches(),"silicate charge balance failed");
+            check(oxygen.matches(),"silicate oxygen projection failed");
+            if(magnesium)check(silicon.matches(),"silicate silicon projection failed");
+            if(magnesium && !volume && state.temperature_K==500)
+                check(std::abs(solid_si/(-d/2)-1)<1e-3 && std::abs(forsterite/(-d/2)-1)<1e-3,
+                      "500 K silicate trace phases were lost");
+            if(magnesium && !volume && state.temperature_K==1500)
+                check(std::abs(forsterite/5.2909e-10-1)<1e-3,"wrong 1500 K forsterite trace");
+        }
+    }
+}
+
 // Optional audit of a user-supplied catalog. Neither the file nor its
 // thermodynamic coefficients are necessary for the regular CTest suite.
 void check_installed(const std::filesystem::path& path) {
@@ -439,6 +594,8 @@ void check_installed(const std::filesystem::path& path) {
     // phase set of the H/N/O point in the same job.
     if(path.filename()=="ASTRA.BAS") {
         check_high_temperature(path);
+        check_incomp_tables(path);
+        check_silicate_balances(path);
         for(const auto* state:{"P=.1,T=3000","V=1,T=3000","P=.1,I=1500","V=1,U=1500","P=.1,S=5","V=1,S=5"}) {
             for(const auto* name:{"KRb","RbK"}) {
                 auto job=parse_dos(std::string("<Noion>")+state+",(10%K1Rb),(90%Ar),DEL="+name+";");
@@ -545,6 +702,7 @@ int main(int argc,char** argv) try {
     check_ions(bytes);
     check_damage(bytes);
     check_pure_condensate_report(bytes);
+    check_incomp_tables();
     if(argc==2)check_installed(std::filesystem::u8path(argv[1]));
     std::cout << "ASTRA binary catalog index checks passed\n";
     return 0;

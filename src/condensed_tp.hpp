@@ -22,6 +22,12 @@ std::optional<SaturationCandidate> condensed_gas_seed(const Request&,const std::
                                                     PhaseCandidates gases,PhaseCandidates solids,
                                                     unsigned max_iterations);
 
+// Rank the solids for a saturation trial using a linear Gibbs minimum.
+// The full equilibrium calculation must still certify the vapor and solids.
+std::vector<std::size_t> saturation_order(const Request&,const std::vector<int>& coupled,
+                                          PhaseCandidates gases,PhaseCandidates solids,
+                                          unsigned& iterations,unsigned limit);
+
 std::optional<Result> try_condensed_tp(const Request&,const std::vector<int>& active,
                                        PhaseCandidates gases,PhaseCandidates solids,
                                        unsigned max_iterations);

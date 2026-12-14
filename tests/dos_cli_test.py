@@ -1075,6 +1075,56 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         text_report=job(incomp(t),'--candidates','H2','--dos-output')
         assert text_report.returncode==3 and phrase in text_report.stdout.decode('utf-8')
     assert job(incomp(1500),'--candidates','C(gr)').returncode==2
+    # A single K* entry replaces both solid and liquid Na in its interval.
+    # At the two exterior temperatures compare against the original NASA fits.
+    for axis in ("P=.1", "V=1"):
+        feed = f"{axis},T=340,350,400,450,460,(50%Na),(50%Ar);"
+        row = "\nK*Na,350,450,50,5,0,0,0,0,0,-20000;\nEND"
+        source = "<Noion<Incomp>" + feed + row
+        overlay = parsed(job(source), 3)
+        original = parsed(job("<Noion>" + feed), 0)
+        assert any("NASA" in w and "отлич" in w for w in overlay["warnings"])
+        for i, (p, baseline) in enumerate(zip(overlay["points"], original["points"])):
+            assert p["status"] == baseline["status"] == "ok" and p["incomp_base"] == "NASA9_pinned"
+            assert [n for n in p["candidates"] if "(" in n] == ["Na(c)"]
+            assert p["astra_overlays"][0]["active"] == (1 <= i <= 3)
+            delta = abs(p["result"]["properties"]["enthalpy_J"] - baseline["result"]["properties"]["enthalpy_J"])
+            if 1 <= i <= 3:
+                assert delta > 1e5
+            else:
+                assert delta < 1e-6
+        # With no K* row of its own, DEL and FIX still address all phases.
+        neutral = "<Noion<Incomp>" + feed + "\nAr,300,6000,50,5,0,0,0,0,0,0;\nEND"
+        for text in (source, neutral):
+            removed = parsed(job(text.replace(";", ",DEL=K*Na;", 1)), 3)
+            assigned = parsed(job(text.replace(";", ",FIX=K*Na-1;", 1)), 3)
+            for p in removed["points"]:
+                assert p["status"] == "ok" and not any("(" in n for n in p["candidates"])
+            for p in assigned["points"]:
+                assert p["status"] == "ok", p.get("error")
+                assert [v["amount_mol"] for v in p["result"]["species"] if "(" in v["name"]] == [1]
+        # A fixed condensate can change its NASA phase even if the only
+        # supplied record replaces an unrelated gas. Invert the liquid point
+        # with both product selection modes, keeping the phase in the report.
+        for mode in ("Ion", "Noion"):
+            text = (f"<{mode}<InSI<Incomp>{axis},T=340,500,(50%Na),(50%Ar),FIX=K*Na-1;"
+                    "\nAr,300,6000,50,5,0,0,0,0,0,0;\nEND")
+            solid, liquid = parsed(job(text), 3)["points"]
+            assert solid["fixed_species"][0]["resolved"] == "Na(cr)"
+            assert liquid["fixed_species"][0]["resolved"] == "Na(L)"
+            energy = ("I", "enthalpy_J") if axis.startswith("P") else ("U", "internal_energy_J")
+            for key, prop in (energy, ("S", "entropy_J_per_K")):
+                target = liquid["result"]["properties"][prop] / 1000
+                inverse = text.replace("T=340,500", f"{key}={target:.16g}")
+                for args in ((), ("--candidates", ",".join(liquid["candidates"]))):
+                    restored, = parsed(job(inverse, *args, "--t-min", "480", "--t-max", "520"), 3)["points"]
+                    assert restored["status"] == "ok", restored.get("error")
+                    assert restored["fixed_species"] == liquid["fixed_species"]
+                    state = restored["result"]
+                    state = state.get("tp_result", state.get("tv_result", state))
+                    assert abs(state["temperature_K"] - 500) < 1e-4
+                    assert [(s["name"], s["amount_mol"]) for s in state["species"]
+                            if "(" in s["name"]] == [("Na(L)", 1)]
     assert job(incomp(1500).replace('H2,1000','Unknown,1000')).returncode==2
     ionized_overlay = parsed(job(incomp(1500).replace('<Noion<Incomp>','<Ion<Incomp>')),3)
     assert ionized_overlay['input']['ionized']

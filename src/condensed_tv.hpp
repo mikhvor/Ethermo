@@ -23,5 +23,5 @@ std::vector<int> coupled_phase_elements(const Request&,const std::vector<int>& a
                                         PhaseCandidates gases,PhaseCandidates solids);
 std::optional<SaturationCandidate> ternary_saturation(const Request&,const std::vector<int>& active,
                                                      PhaseCandidates gases,PhaseCandidates solids,
-                                                     unsigned limit);
+                                                     unsigned limit,bool project_solid=false);
 } // namespace ethermo::detail

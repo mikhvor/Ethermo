@@ -107,8 +107,19 @@ std::vector<Species> select_bas_rows(DosJob& job,std::string_view bytes,
         return {};
     }
     auto catalog=decode_astra_bas_index(bytes,inventories,job.ionized,grouped);
+    // Incomp can supply the only cation (e.g. Ag+). Retain the grouped
+    // base and let each composition validate its own active carriers.
+    const auto overlay_has_cation=[&] {
+        return job.astra_overlay_database && job.astra_user_species &&
+            std::any_of(job.astra_user_species->begin(),job.astra_user_species->end(),[&](const Species& row){
+                return row.charge>0 && std::any_of(inventories.begin(),inventories.end(),[&](const auto& feed){
+                    return dos_species_compatible(row.atoms,feed);
+                });
+            });
+    };
     if(job.ionized && std::none_of(catalog.species.begin(),catalog.species.end(),
                                 [](const Species& row){return row.charge>0;}) &&
+       !overlay_has_cation() &&
        std::none_of(job.fixed_species.begin(),job.fixed_species.end(),[](const DosFixed& f){return f.charge!=0;})) {
         // In a neutral feed without any compatible cations all negative
         // carriers must be absent as well. DOS treats Ag this way even
@@ -245,7 +256,7 @@ void warn_gas_only_hydrogen(DosJob& job,const std::vector<ElementVector>& invent
 // Select by input atoms once, before traversing the temperature grid.
 // The usual case needs one read and one decode for the whole series.
 void prepare_neutral_series(DosJob& job,const std::vector<Species>& supplement,
-        const fs::path& file,std::optional<std::string> bytes) {
+        const fs::path& file,std::optional<std::string>& bytes) {
     using Catalog=DosPointCatalog;
     std::vector<Catalog> sources(job.composition_points.size(),Catalog::common);
     std::vector<ElementVector> feeds;
@@ -395,7 +406,76 @@ static void load_mx_catalog(DosJob& job,const fs::path& file) {
     }
 }
 
+std::vector<ElementVector> incomp_bas_inventories(const DosJob& job) {
+    if(!job.astra_overlay_database || !job.astra_user_species || !ordinary_dos_mode(job))return {};
+    if(job.composition_points.empty())return bas_inventories(job);
+    std::vector<ElementVector> feeds;
+    for(std::size_t i=0;i<job.composition_points.size();++i) {
+        const auto& cp=job.composition_points[i];
+        if(!cp.elements || !cp.error.empty() || !valid_bas_composition(*cp.elements))continue;
+        if(!job.composition_catalogs.empty() && job.composition_catalogs.at(i)!=DosPointCatalog::supplement)continue;
+        if(job.incomp_base && !job.incomp_base->supported_compositions.empty() &&
+           !job.incomp_base->supported_compositions.at(i))continue;
+        feeds.push_back(*cp.elements);
+    }
+    return feeds;
+}
+
+static void load_incomp_base(DosJob& job,const fs::path& file,std::optional<std::string> snapshot={}) {
+    auto feeds=incomp_bas_inventories(job);
+    if(feeds.empty() || job.incomp_base)return;
+    try {
+        const auto path=dos_io_path(file.parent_path().parent_path()/"ASTRA.BAS");
+        if(!snapshot && !catalog_exists(path))return;
+        const auto bytes=snapshot ? std::move(*snapshot) : read_catalog(path);
+        // A user row can supply a charged or fixed species absent from
+        // the base. Resolve constraints only after applying the overlay.
+        DosJob trial=job;
+        trial.warnings.clear();
+        auto base=std::make_shared<DosOverlayFallback>();
+        std::vector<Species> rows;
+        try {rows=select_bas_rows(trial,bytes,feeds,true);}
+        catch(const std::runtime_error&) {if(feeds.size()<2 || job.ionized)throw;}
+        if(rows.empty() && feeds.size()>1 && !job.ionized && !job.hp && !job.uv && !job.ps && !job.vs) {
+            // A partial BAS may cover some N rows. Keep this decision
+            // independent of both the order of mixtures and the TXT rows.
+            base->supported_compositions.resize(job.composition_points.size());
+            feeds.clear();
+            for(std::size_t i=0;i<job.composition_points.size();++i) {
+                const auto& cp=job.composition_points[i];
+                if(!cp.elements || !cp.error.empty() || !valid_bas_composition(*cp.elements))continue;
+                if(!job.composition_catalogs.empty() && job.composition_catalogs.at(i)!=DosPointCatalog::supplement)continue;
+                DosJob probe;
+                probe.ionized=false;
+                try {
+                    if(select_bas_rows(probe,bytes,{*cp.elements},true).empty())continue;
+                } catch(const std::runtime_error&) {continue;}
+                feeds.push_back(*cp.elements);
+                base->supported_compositions[i]=true;
+            }
+            trial.warnings.clear();
+            trial.local_astra_index.reset();
+            if(!feeds.empty())rows=select_bas_rows(trial,bytes,feeds,true);
+        }
+        if(rows.empty() || trial.ionized!=job.ionized) {
+            job.warnings.push_back("Incomp: в ASTRA.BAS нет подходящего набора веществ для заданного режима.");
+            return;
+        }
+        base->rows=std::move(rows);
+        base->index=std::move(trial.local_astra_index);
+#ifdef _WIN32
+        base->sha256=catalog_sha256(bytes);
+#endif
+        job.incomp_base=std::move(base);
+        job.warnings.insert(job.warnings.end(),trial.warnings.begin(),trial.warnings.end());
+    } catch(const std::runtime_error& e) {
+        job.warnings.push_back(std::string("Incomp: не удалось прочитать ASTRA.BAS. ")+e.what());
+    }
+}
+
 void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
+    if(!file.empty() && job.astra_overlay_database && !job.installed_astra_overlay)
+        return load_incomp_base(job,file);
     if (file.empty() || job.astra_user_database || job.astra_overlay_database ||
         job.astra_user_species || job.ionized_bas_species || job.inverse_bas_species || job.mx_catalog) return;
     if(!job.mixtures.empty())return load_mx_catalog(job,file);
@@ -476,7 +556,7 @@ void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
         const bool overlay = !rows.empty();
         if(!constrained && !job.composition_points.empty()) {
             source="ASTRA.BAS";
-            prepare_neutral_series(job,rows,file,std::move(snapshot_bytes));
+            prepare_neutral_series(job,rows,file,snapshot_bytes);
             if(!overlay)return;
             source="data/astra-incomp.txt";
         }
@@ -508,6 +588,7 @@ void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
         job.astra_user_database = !overlay;
         job.astra_overlay_database = overlay;
         job.installed_astra_overlay = overlay;
+        if(overlay)load_incomp_base(job,file,std::move(snapshot_bytes));
     } catch (const std::runtime_error& e) {
         const std::string prefix = source + ": ";
         if (std::string_view(e.what()).substr(0, prefix.size()) == prefix) throw;

@@ -894,7 +894,9 @@ def check_bas_temperature_limits(invoke, bas, data, rows, check_source):
     supplement.write_text("N2,300,6000,50,12,0,0,0,0,0,7000;\nEND", encoding="ascii")
     doc = invoke("<Noion>P=.1,T=3501,(N0%N2),(N1%O2),N0=100,0,N1=0,100;")
     assert [p["thermodynamic_data"]["kind"] for p in doc["points"]] == [
-        "mixed_pinned_nasa_astra_unverified", "NASA9_pinned"]
+        "user_supplied_astra_unverified", "NASA9_pinned"]
+    assert doc["points"][0]["incomp_base"] == "ASTRA.BAS"
+    assert doc["thermodynamic_data"]["kind"] == "mixed_pinned_nasa_astra_unverified"
     assert all(p["status"] == "ok" for p in doc["points"])
     assert not any("выбрана локальная ASTRA.BAS" in w or "фазы из ASTRA.BAS" in w for w in doc["warnings"])
     supplement.unlink()
@@ -1608,28 +1610,91 @@ def check_install(long_path=False):
         check_ion_fallback()
         bas.write_bytes(data)
 
-        # Compatible installed TXT wins over BAS; manual and explicit data bypass both files.
+        # Installed and inline additions share the same base. Only the TXT
+        # variant carries a separate file hash for the user's replacement.
         text.parent.mkdir()
         row = "N2,300,6000,50,12,0,0,0,0,0,7000;"
         text.write_text(row + "\nEND", encoding="ascii")
+        nitrogen = manual_source.replace("<Noion>", "<Noion<Incomp>") + row
+        inline = nitrogen + "END"
         loaded = invoke(manual_source)
         skipped = invoke(manual_source.replace(";", ",DEL=+2*Ar;"))
         assert skipped["points"] == loaded["points"] and skipped["warnings"] == loaded["warnings"]
         assert skipped["thermodynamic_data"] == loaded["thermodynamic_data"]
         assert skipped["excluded_species"] == []
         info = loaded["thermodynamic_data"]
-        assert info["kind"] == "mixed_pinned_nasa_astra_unverified" and info["local_astra_catalog_source"] == "data/astra-incomp.txt"
+        assert info["kind"] == "user_supplied_astra_unverified" and info["local_astra_catalog_source"] == "data/astra-incomp.txt"
+        assert info["revision"] is None and info["upstream_sha256"] is None
         if sys.platform == "win32":
             assert info["local_astra_catalog_sha256"] == hashlib.sha256(text.read_bytes()).hexdigest()
-        supplied = invoke(manual_source.replace("<Noion>", "<Noion<Incomp>") + row + "END")
+        supplied = invoke(inline)
+        assert "local_astra_catalog_sha256" not in supplied["thermodynamic_data"]
+        for doc in (loaded, supplied):
+            point, = doc["points"]
+            assert point["incomp_base"] == "ASTRA.BAS" and set(point["candidates"]) == NITROGEN
+            if sys.platform == "win32":
+                assert doc["thermodynamic_data"]["incomp_bas_sha256"] == hashlib.sha256(data).hexdigest()
         assert loaded["points"][0]["result"] == supplied["points"][0]["result"]
+
+        # Independently reproduce the active 1000 K fits as a private table.
+        # The N2 row is supplied by the user, N and N3 come from BAS.
+        def first_fit(name):
+            return name + "," + ",".join(map(str, rows[name][0][1])) + ";"
+
+        private_source = nitrogen + first_fit("N") + first_fit("N3") + "ENDEND"
+        private = invoke(private_source)
+        assert private["thermodynamic_data"]["kind"] == "user_supplied_astra_unverified"
+        assert "incomp_base" not in private["points"][0]
+        same_state(loaded["points"][0]["result"], private["points"][0]["result"])
+
+        # Replacing Ar by its own fit must preserve the whole equilibrium,
+        # including the condensed carbon supplied only by the base.
+        carbon_source = "<Noion>P=.1,T=1000,(50%C),(50%Ar);"
+        carbon = invoke(carbon_source)["points"][0]
+        carbon_inline = carbon_source.replace("<Noion>", "<Noion<Incomp>") + first_fit("Ar") + "END"
+        overlay = invoke(carbon_inline)
+        point, = overlay["points"]
+        assert point["incomp_base"] == "ASTRA.BAS" and set(point["candidates"]) == CARBON_ARGON
+        assert any(s["name"] == "C(c)" and s["amount_mol"] > 0 for s in point["result"]["species"])
+        same_state(point["result"], carbon["result"])
+
+        # A copied product list must keep the original Incomp base, including
+        # N3 and C(c) which cannot be resolved by their names in NASA.
+        for job, automatic in ((inline, supplied), (carbon_inline, overlay)):
+            reference, = automatic["points"]
+            replay = invoke(job, "--candidates", ",".join(reference["candidates"]))
+            chosen, = replay["points"]
+            assert chosen["status"] == "ok" and chosen["candidates"] == reference["candidates"]
+            assert chosen["incomp_base"] == reference["incomp_base"] == "ASTRA.BAS"
+            if sys.platform == "win32":
+                assert replay["thermodynamic_data"]["incomp_bas_sha256"] == hashlib.sha256(data).hexdigest()
+            same_state(chosen["result"], reference["result"])
+        invoke(inline, "--candidates", "N2,MissingGas", expected=2, error_source=b"MissingGas")
+
         explicit_source = manual_source.replace("<Noion>", "<Noion<Inbibl>") + row + "ENDEND"
         explicit = invoke(explicit_source)
         assert explicit["points"][0]["candidates"] == ["N2"]
         assert "local_astra_catalog_source" not in explicit["thermodynamic_data"]
+        bas.unlink()
+        nasa = invoke(inline)
         bas.write_bytes(b"not a catalog")
-        assert invoke(manual_source) == loaded
+
+        def check_unreadable_bas(doc):
+            assert "incomp_bas_sha256" not in doc["thermodynamic_data"]
+            assert any("ASTRA.BAS" in w for w in doc["warnings"])
+            assert any("NASA" in w and "отличаться" in w for w in doc["warnings"])
+            point, = doc["points"]
+            assert point["status"] == "ok" and point["incomp_base"] == "NASA9_pinned"
+
+        fallback = invoke(manual_source)
+        if sys.platform == "win32":
+            assert fallback["thermodynamic_data"]["local_astra_catalog_sha256"] == info["local_astra_catalog_sha256"]
+        for doc in (fallback, invoke(inline)):
+            check_unreadable_bas(doc)
+            assert set(doc["points"][0]["candidates"]) == {"N", "N2"}
+            assert doc["points"][0]["result"] == nasa["points"][0]["result"]
         text.write_text("N2,broken;\nEND", encoding="ascii")
+        assert invoke(private_source) == private
         assert invoke(explicit_source) == explicit
         assert invoke(manual_source, "--candidates", "N2", expected=0) == manual
         # H/N/O obeys the same precedence even when the binary has been corrupted.
@@ -1641,6 +1706,8 @@ def check_install(long_path=False):
         if sys.platform == "win32":
             assert hno_txt["thermodynamic_data"]["local_astra_catalog_sha256"] == hashlib.sha256(text.read_bytes()).hexdigest()
         hno_incomp = invoke(hno_source.replace("<Noion>", "<Noion<Incomp>") + hno_row + "END")
+        check_unreadable_bas(hno_txt)
+        check_unreadable_bas(hno_incomp)
         same_state(hno_txt["points"][0]["result"], hno_incomp["points"][0]["result"])
         hno_inbibl_source = hno_source.replace("<Noion>", "<Noion<Inbibl>") + hno_row + row + "ENDEND"
         hno_inbibl = invoke(hno_inbibl_source)

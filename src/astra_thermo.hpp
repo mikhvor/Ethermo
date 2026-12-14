@@ -41,7 +41,7 @@ void validate_astra_overlay_with_checkpoint(const std::vector<Species>& species,
 struct AstraSpeciesRows {
     std::vector<std::size_t> rows;
     std::optional<std::size_t> active_row;
-    const Species* original{}; // Pinned NASA species for an Incomp replacement.
+    const Species* original{}; // Base catalog species for an Incomp replacement.
     std::string name; // Solver identity. Keep each input spelling in its source row.
 };
 std::vector<AstraSpeciesRows> group_astra_records(const std::vector<Species>& records, bool overlay,

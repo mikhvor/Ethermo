@@ -1,6 +1,7 @@
 #pragma once
 #include "thermo.hpp"
 #include <cmath>
+#include <initializer_list>
 #include <limits>
 #include <utility>
 #include <vector>
@@ -10,7 +11,8 @@ namespace ethermo::detail {
 // retains each low part, and TwoSum keeps cancellations instead of inventing
 // a rounded sign, including for non-integral user stoichiometries.
 template<class Row>
-double exact_centered_determinant(const Row& b,const Row& anchor,const Row& species) {
+double exact_centered_determinant(const Row& b,const Row& anchor,const Row& species,
+                                  std::initializer_list<Row> corrections={}) {
     using Vector=std::vector<double>;
     Vector expansion;
     const auto add=[&](double value) {
@@ -42,10 +44,16 @@ double exact_centered_determinant(const Row& b,const Row& anchor,const Row& spec
         add(sign*high.first);if(high.second!=0)add(sign*high.second);
         if(low.first!=0)add(sign*low.first);if(low.second!=0)add(sign*low.second);
     };
-    for(size_t i=0;i<3;++i) {
-        const size_t j=(i+1)%3,k=(i+2)%3;
-        triple(anchor[j],species[k],b[i],1);triple(anchor[k],species[j],b[i],-1);
-    }
+    // When b is itself a projection, accumulate its low parts in the
+    // same expansion. Rounding each determinant separately can lose a trace.
+    const auto accumulate=[&](const Row& row) {
+        for(size_t i=0;i<3;++i) {
+            const size_t j=(i+1)%3,k=(i+2)%3;
+            triple(anchor[j],species[k],row[i],1);triple(anchor[k],species[j],row[i],-1);
+        }
+    };
+    accumulate(b);
+    for(const auto& correction:corrections)accumulate(correction);
     if(expansion.empty())return 0;
     double result=0;for(double value:expansion)result+=value;
     if(!std::isfinite(result) || std::abs(result)<std::numeric_limits<double>::min() || std::signbit(result)!=std::signbit(expansion.back()))

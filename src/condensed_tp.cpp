@@ -266,6 +266,36 @@ bool independent_condensates(const std::vector<const Species*>& phases,const Ele
     return true;
 }
 
+std::vector<size_t> saturation_order(const Request& req,const std::vector<int>& coupled,
+                                     PhaseCandidates gases,PhaseCandidates solids,
+                                     unsigned& iterations,unsigned limit) {
+    Matrix atoms;
+    Vector feed,costs=solids.g_rt;
+    for(int e:coupled)feed.push_back(req.element_moles[e]);
+    for(const auto* phase:solids.species) {
+        check(req.budget);
+        atoms.push_back(column(*phase,coupled));
+    }
+    // A small excess may require a gas even in the linear approximation.
+    // Independent carriers do not participate in this reduced problem.
+    for(size_t j=0;j<gases.species.size();++j) {
+        check(req.budget);
+        if(gases.species[j]->charge)continue;
+        auto gas=column(*gases.species[j],coupled);
+        if(dot(gas,gas)==0)continue;
+        atoms.push_back(std::move(gas));
+        costs.push_back(gases.g_rt[j]);
+    }
+    Vector amounts(atoms.size());
+    if(!condensed_basis(atoms,costs,feed,amounts,iterations,limit,req.budget))return {};
+    for(double n:amounts)if(!std::isfinite(n) || n<0)return {};
+    std::vector<size_t> order(solids.species.size());
+    std::iota(order.begin(),order.end(),size_t{0});
+    std::stable_sort(order.begin(),order.end(),[&](size_t a,size_t b){return amounts[a]>amounts[b];});
+    if(order.size()<3 || amounts[order[1]]==0)return {};
+    return order;
+}
+
 // When the vapor is dominated by one species, fitting all gases and
 // solids at once can virtually eliminate an element before the first
 // Newton step. Minimize a linear approximation using neutral gases as

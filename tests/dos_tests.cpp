@@ -1529,6 +1529,34 @@ void verify_small_pressure_report() {
     auto in_source=valid;
     in_source.at(in_source.find("T=600")+2)='\0';
     reject(in_source);
+
+    // At 500 K ASTRA prints a single fractional digit for the silicate
+    // mixture. The other SI columns constrain the missing-zero layout.
+    const std::string silicate="<Ion<InSI<PrSI<PrM<PrFull>P=.1,T=500,(90%CaMgSi2O6),(10%Ar);";
+    std::string short_z="Исходные данные\r\n"+silicate+"\r\nХарактеристики равновесия - СИ\r\n"
+        "      P=0.1          T=500          V=0.104068     S=1.44576      I=-13060.4 \r\n"
+        "      U=-13070.8     M=10.8153     Cp=0.925649     k=1.023      Cp\"=0.925649 \r\n"
+        "     k\"=1.023        A=103.179     Mu=0.000033    Lt=0.0257618  Lt\"=0.0257618\r\n"
+        "     MM=92.4617   Cp.г=0.520328   k.г=1.6667    MM.г=39.948     R.г=208.137  \r\n"
+        "      Z=?.9         Пл=0           Bm=-0.32e-13\r\n"
+        "                  Содержание компонентов - мoль/кг             \r\n";
+    short_z.at(short_z.find('?'))='\0';
+    const auto recovered=decode_dos_document(short_z);
+    check(recovered.from_report && recovered.text==silicate && decode_dos_report_file(short_z).text==silicate,
+          "failed to recover source from a one-decimal SI Z row");
+    for(const auto* field:{".8   ",".90  ",".9 1 ",".0   ",".    "}) {
+        auto broken=short_z;
+        broken.replace(broken.find(".9   "),5,field);
+        reject(broken);
+    }
+    for(const auto* token:{"0.104068","208.137","- СИ","- мoль/кг","-0.32e-13"}) {
+        auto broken=short_z;
+        broken.at(broken.find(token))='1';
+        reject(broken);
+    }
+    auto truncated=valid;
+    truncated.replace(truncated.find(".30927"),6,".3    ");
+    reject(truncated);
 }
 
 void verify_vs_parser() {

@@ -53,7 +53,8 @@ static int run_dos(const std::vector<std::string>& args) {
         for(const auto& name:options.candidates) (void)ethermo::find_species(ethermo::nasa_species(),name);
     options.shock_temperature_auto=job.shock && job.shock_velocity_m_s && !tmin && options.candidates.empty();
     options.uv_temperature_auto=job.uv && !job.shock && !tmin && options.candidates.empty();
-    if (options.candidates.empty()) ethermo::apply_local_astra_catalog(job, ethermo::local_astra_catalog_path());
+    if (options.candidates.empty() || job.astra_overlay_database)
+        ethermo::apply_local_astra_catalog(job, ethermo::local_astra_catalog_path());
     if(decoded.from_report) job.warnings.push_back("Input extracted from ASTRA report; its previous calculated results were not imported.");
     if(decoded.ignored_after_eof) job.warnings.emplace_back(ethermo::dos_eof_tail_warning);
     auto result=ethermo::execute_dos(job,options,ethermo::nasa_species()); result.encoding=decoded.encoding;

@@ -63,6 +63,13 @@ struct Search {
     double log_scale{},log_max_gas{};
     std::vector<Carrier> carriers;
     std::vector<Index> carrier_id;
+    Index eliminated{none};
+    Triple difference_error{},product_error{};
+
+    double feed_projection(const Triple& a,const Triple& b) const {
+        if(eliminated==none)return exact_centered_determinant(feed,a,b);
+        return exact_centered_determinant(feed,a,b,{difference_error,product_error});
+    }
 
     bool at_volume() const {return req.volume_m3.has_value() || !carriers.empty();}
 
@@ -271,7 +278,7 @@ struct Search {
         Triple origin{};
         for(Index e=0;e<3;++e)
             origin[e]=(solids.g_rt[a]*first[e]+solids.g_rt[b]*second[e])/norm2;
-        double target=exact_centered_determinant(feed,u,v);
+        double target=feed_projection(u,v);
         const bool reversed=target<0;
         if(reversed) {
             for(auto& x:d)x=-x;
@@ -282,7 +289,7 @@ struct Search {
         Index lower=none,upper=none;
         for(Index k=0;k<solid_atoms.size();++k) {
             if((k&31)==0)check();
-            if(k==a || k==b)continue;
+            if(k==a || k==b || k==eliminated)continue;
             const double slope=exact_centered_determinant(solid_atoms[k],u,v)*(reversed?-1.:1.);
             const double rhs=solids.g_rt[k]-dot(origin,solid_atoms[k]);
             if(slope==0 && rhs<=1e-10)return {};
@@ -302,10 +309,14 @@ struct Search {
             const auto lambda=point(t);
             for(Index k=0;k<solid_atoms.size();++k) {
                 if((k&31)==0)check();
-                if(k==a || k==b || k==c)continue;
+                if(k==a || k==b || k==c || k==eliminated)continue;
                 if(!(solids.g_rt[k]-dot(lambda,solid_atoms[k])>1e-10))return {};
             }
             const auto gas=vapor(lambda,coefficients);
+            if(eliminated!=none && c==none) {
+                const double required=target>0 ? std::log(target)-log_scale : -infinity;
+                if(!(std::abs(gas.positive-log_sum(gas.negative,required))<=1e-10))return {};
+            }
             double log_n=log_scale+gas.log_z;
             if(!at_volume()) {
                 if(std::abs(gas.log_z-log_scale)>1e-10 || !(gas.positive>gas.negative))return {};
@@ -331,7 +342,7 @@ struct Search {
             // vapor contribution before subtracting the gas from the feed.
             // Otherwise a rounded oxygen excess can invent a trace solid.
             Triple third=c==none ? d : solid_atoms[c];
-            if(c==none && !carriers.empty() && target>0) {
+            if(c==none && !carriers.empty() && (target>0 || eliminated!=none)) {
                 double largest=-infinity;
                 for(Index j=0;j<weights.size();++j)if(coefficients[j]!=0) {
                     check();
@@ -348,7 +359,7 @@ struct Search {
                     if(p>0)plus=log_sum(plus,weights[j]+std::log(p));
                     if(p<0)minus=log_sum(minus,weights[j]+std::log(-p));
                 }
-                const double total=exact_centered_determinant(feed,other,third);
+                const double total=feed_projection(other,third);
                 return projected_remainder(total,plus,minus,log_n-gas.log_z)/exact_centered_determinant(phase,other,third);
             };
             const double x=quantity(u,v),y=quantity(v,u);
@@ -440,16 +451,50 @@ std::vector<int> coupled_phase_elements(const Request& req,const std::vector<int
 }
 
 std::optional<SaturationCandidate> ternary_saturation(const Request& req,const std::vector<int>& active,
-        PhaseCandidates gases,PhaseCandidates solids,unsigned limit) {
+        PhaseCandidates gases,PhaseCandidates solids,unsigned limit,bool project_solid) {
     if(active.size()<3 || solids.species.empty() || !req.fixed_species.empty() || !limit)return {};
     const auto coupled=active.size()==3 ? active : coupled_phase_elements(req,active,gases,solids);
-    if(coupled.size()!=3)return {};
-    Search search{req,gases,solids,limit};
+    if(coupled.size()!=(project_solid ? 4u : 3u))return {};
+    std::vector<double> gas_g,solid_g;
+    Search search{req,{gases.species,project_solid ? gas_g : gases.g_rt},
+                      {solids.species,project_solid ? solid_g : solids.g_rt},limit};
+    Index pivot=none;
+    std::vector<Index> remaining;
+    if(project_solid) {
+        if(active.size()==coupled.size())return {};
+        remaining=saturation_order(req,coupled,gases,solids,search.iterations,limit);
+        if(remaining.empty())return {};
+        // Eliminate one saturated phase A with a unit coefficient for p.
+        // Since a_A.lambda=g_A, each remaining species i has reduced
+        // column a_i - a_ip a_A and reduced cost g_i - a_ip g_A.
+        for(Index i:{remaining[0],remaining[1]}) {
+            const auto& a=solids.species[i]->atoms;
+            for(int p:coupled)if(a[p]==1 && std::all_of(coupled.begin(),coupled.end(),[&](int e){
+                return e==p || req.element_moles[e]>a[e]*req.element_moles[p];
+            })) {
+                pivot=p;
+                search.eliminated=i;
+                break;
+            }
+            if(pivot!=none)break;
+        }
+        if(pivot==none)return {};
+        remaining.erase(std::find(remaining.begin(),remaining.end(),search.eliminated));
+        const auto reduce=[&](PhaseCandidates phases,std::vector<double>& costs) {
+            for(Index i=0;i<phases.species.size();++i) {
+                search.check();
+                costs.push_back(phases.g_rt[i]-phases.species[i]->atoms[pivot]*solids.g_rt[search.eliminated]);
+            }
+        };
+        reduce(gases,gas_g);
+        reduce(solids,solid_g);
+    }
     std::vector<Index> core;
     double carrier_moles=0;
     for(Index j=0;j<active.size();++j) {
         const auto e=active[j];
         search.check();
+        if(project_solid && static_cast<Index>(e)==pivot)continue;
         if(std::find(coupled.begin(),coupled.end(),e)!=coupled.end()) {
             core.push_back(j);
             continue;
@@ -471,9 +516,24 @@ std::optional<SaturationCandidate> ternary_saturation(const Request& req,const s
         std::log(*req.volume_m3)+std::log(standard_pressure)-std::log(gas_constant)-std::log(req.temperature_K) :
         std::log(req.pressure_Pa)-std::log(standard_pressure);
     const auto select=[&](const ElementVector& atoms) {
-        return Triple{atoms[active[core[0]]],atoms[active[core[1]]],atoms[active[core[2]]]};
+        Triple result{};
+        for(Index j=0;j<3;++j) {
+            const auto e=active[core[j]];
+            result[j]=atoms[e];
+            if(project_solid)result[j]-=atoms[pivot]*solids.species[search.eliminated]->atoms[e];
+        }
+        return result;
     };
     search.feed=select(req.element_moles);
+    if(project_solid)for(Index j=0;j<3;++j) {
+        // The pivot guarantees b[e] >= used. FastTwoSum and FMA retain
+        // both low parts of b[e] - a[e]*b[p] for the signed balances.
+        const auto e=active[core[j]];
+        const double a=solids.species[search.eliminated]->atoms[e];
+        const double used=a*req.element_moles[pivot];
+        search.difference_error[j]=(req.element_moles[e]-search.feed[j])-used;
+        search.product_error[j]=-std::fma(a,req.element_moles[pivot],-used);
+    }
     for(const auto* phase:solids.species) {
         search.check();
         search.solid_atoms.push_back(select(phase->atoms));
@@ -489,10 +549,24 @@ std::optional<SaturationCandidate> ternary_saturation(const Request& req,const s
     }
     // The total gas cannot exceed the number of atoms divided by the
     // smallest molecular atom count, plus at most one electron per ion.
-    if(!std::isfinite(fewest))return {};
-    search.log_max_gas=std::log(search.feed[0]+search.feed[1]+search.feed[2])-std::log(fewest)+std::log(2.);
+    // Projected atom counts can be negative. A carrier fixes the volume
+    // in that case, so the pressure-only upper bound is unnecessary.
+    if(!search.at_volume()) {
+        if(!std::isfinite(fewest))return {};
+        search.log_max_gas=std::log(search.feed[0]+search.feed[1]+search.feed[2])-std::log(fewest)+std::log(2.);
+    }
     search.weights.resize(gases.species.size());
     const auto locate=[&]() -> std::optional<SaturationCandidate> {
+        if(project_solid) {
+            // A second independent solid may occur only in traces. Its
+            // amount comes from the projected vapor, not a bulk difference.
+            for(Index j=1;j<remaining.size() && j<=limit;++j) {
+                search.check();
+                if(search.iterations>=limit)return {};
+                if(auto result=search.pair(remaining[0],remaining[j]))return result;
+            }
+            return {};
+        }
         if(search.at_volume())for(Index k=0;k<solids.species.size();++k) {
             search.check();
             if(auto result=search.congruent(k))return result;
@@ -532,6 +606,19 @@ std::optional<SaturationCandidate> ternary_saturation(const Request& req,const s
             for(Index j=0;j<3;++j)potentials[core[j]]=state->potentials[j];
             for(const auto& carrier:search.carriers)
                 potentials[carrier.position]=carrier.potential(state->charge_potential,search.log_scale);
+            if(project_solid) {
+                const auto k=search.eliminated;
+                double mu=solids.g_rt[k],amount=req.element_moles[pivot];
+                for(Index j:core)mu-=potentials[j]*solids.species[k]->atoms[active[j]];
+                for(Index i=0;i<gases.species.size();++i) {
+                    search.check();
+                    amount-=std::exp(search.log_scale+search.weights[i])*gases.species[i]->atoms[pivot];
+                }
+                for(const auto& phase:state->solids)amount-=phase.second*solids.species[phase.first]->atoms[pivot];
+                if(!(amount>0) || !std::isfinite(mu))return {};
+                potentials[std::find(active.begin(),active.end(),static_cast<int>(pivot))-active.begin()]=mu;
+                state->solids.emplace_back(k,amount);
+            }
             state->potentials=std::move(potentials);
             return state;
         }

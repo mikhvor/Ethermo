@@ -56,6 +56,7 @@ struct DosOverlayFallback {
     std::vector<Species> rows;
     std::shared_ptr<const AstraBasIndex> index;
     std::optional<std::string> sha256;
+    std::vector<bool> supported_compositions;
 };
 // Keep the installed MX catalog separate until the requested temperature
 // range is known. A fallback must not retain its exclusions or provenance.
@@ -117,6 +118,9 @@ struct DosJob {
     bool installed_astra_overlay{};
     std::vector<DosPointCatalog> composition_catalogs;
     std::shared_ptr<const DosOverlayFallback> overlay_fallback;
+    // Grouped fits underneath Incomp END. The supplement keeps its own
+    // source name, checksum, ordering and precedence over this catalog.
+    std::shared_ptr<const DosOverlayFallback> incomp_base;
     std::optional<ElementVector> mixed_element_moles; // Raw bracketed quantities in a mixed input.
     std::optional<double> mixed_input_mass_kg;
     std::string local_astra_catalog_source;

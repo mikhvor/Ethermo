@@ -1112,7 +1112,7 @@ void detail::verify_solution_traces(const Request& req,const std::vector<int>& c
     verify_centered_three_balances(model,result);
 }
 
-enum class Retry { none, saturation, fixed_charge, gas_first, ternary, phase_seed, required_phase };
+enum class Retry { none, saturation, fixed_charge, gas_first, ternary, phase_seed, required_phase, projected };
 static Result solve_equilibrium(const Request&,const std::vector<Species>&,unsigned,Retry);
 
 static Result solve_pure_groups(const Request& req,const std::vector<Species>& data,
@@ -1232,7 +1232,8 @@ Result solve(const Request& req,const std::vector<Species>& data) {
         // leave three coupled elements even in a larger inventory. The
         // same centered trace checks apply if an earlier trial failed them.
         if(present>=4) {
-            for(const auto retry:{Retry::ternary,Retry::phase_seed}) {
+            for(const auto retry:{Retry::ternary,Retry::phase_seed,Retry::projected}) {
+                if(retry==Retry::projected && present<5)continue;
                 try {return solve_equilibrium(req,data,1000,retry);}
                 catch(const CalculationCancelled&) {throw;}
                 catch(const std::runtime_error&) {}
@@ -1487,7 +1488,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
             result.amounts.push_back({ion->name,false,0.,ion->charge});
         return result;
     }
-    if((retry==Retry::ternary || retry==Retry::phase_seed) && model.solids.empty())
+    if((retry==Retry::ternary || retry==Retry::phase_seed || retry==Retry::projected) && model.solids.empty())
         throw TPNumericalError("No solid phase for saturation");
     const bool singly_charged=std::all_of(model.gases.begin(),model.gases.end(),
         [](const Species* s){return s->charge>=-1 && s->charge<=1;});
@@ -1816,11 +1817,11 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     // A negative amount at saturation calls for a gas-only trial. The
     // original phase stability check still runs after that trial.
     if(saturated_pair && x.back()<=0)restart_gases();
-    if(retry==Retry::saturation || retry==Retry::ternary) {
+    if(retry==Retry::saturation || retry==Retry::ternary || retry==Retry::projected) {
         const detail::FixedVapor fixed_vapor{full_req.element_moles,fixed,fixed_gas_moles,fixed_net_charge};
-        const auto candidate=retry==Retry::ternary ?
+        const auto candidate=retry!=Retry::saturation ?
             detail::ternary_saturation(req,model.active_elements,
-                {model.gases,model.gas_g},{model.solids,model.solid_g},max_iterations) :
+                {model.gases,model.gas_g},{model.solids,model.solid_g},max_iterations,retry==Retry::projected) :
             detail::binary_saturation(req,model.active_elements,
             {model.gases,model.gas_g},{model.solids,model.solid_g},max_iterations,fixed.empty()?nullptr:&fixed_vapor);
         if(!candidate)throw TPNumericalError("Saturation could not be established");

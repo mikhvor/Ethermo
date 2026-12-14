@@ -443,8 +443,13 @@ void validate_ion_candidates(const ElementVector& atoms, double t, const std::ve
     // The full DOS catalog does not have an atomic cation for every
     // element (e.g. silver in argon). Require the actual charge carriers
     // from this snapshot instead of imposing NASA's list of atomic ions.
-    if(std::all_of(data.begin(),data.end(),[](const Species& row){
-        return row.name=="e-" || row.reference=="local_astra_bas_unverified";
+    // Replacing a BAS row with an Incomp fit does not switch the remaining
+    // catalog to NASA. Require an actual BAS record in the merged data.
+    if(std::any_of(data.begin(),data.end(),[](const Species& row){
+        return row.reference=="local_astra_bas_unverified";
+    }) && std::all_of(data.begin(),data.end(),[](const Species& row){
+        return row.name=="e-" || row.reference=="local_astra_bas_unverified" ||
+               row.reference==astra_text_reference || row.reference=="user_supplied_astra_extrapolated_unverified";
     })) {
         bool positive=false;
         for(const auto& row:data) {
