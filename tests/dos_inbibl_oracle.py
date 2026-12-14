@@ -157,12 +157,20 @@ def inverse_cases(path, directive, marker):
 
     def result(point, key):
         assert point['status'] == 'ok', (directive, marker, point.get('error'))
+        assert 'temperature_candidates' not in point
         active = [r for r in point[records_key] if r['active']]
         names = [r['canonical_species' if overlay else 'species'] for r in active]
         assert len(names) == len(set(names)) and set(point['candidates']) <= set(names), (point['candidates'], active)
         state = point['result'][key]
         assert all(r['minimum_K'] <= state['temperature_K'] <= r['maximum_K'] for r in active)
         return state
+
+    def multiple(point):
+        assert point['status'] == 'error' and 'несколько решений' in point['error'] and 'result' not in point
+        states = point['temperature_candidates']
+        temperatures = [s['temperature_K'] for s in states]
+        assert len(states) >= 2 and temperatures == sorted(set(temperatures)), temperatures
+        return states
 
     # Subtract the same energy per H atom. The dissociation equilibrium stays
     # unchanged while I and U become negative, including for a manual subset.
@@ -233,6 +241,13 @@ def inverse_cases(path, directive, marker):
     joint, = run(f'P=.1,I={enthalpy(1500, 0):.17g},[He]=1', continuous)
     assert result(joint, 'tp_result')['temperature_K'] == 1500
     assert [r['active'] for r in joint[records_key]] == [True, False]
+    # All three representable temperatures match one continuous table join.
+    neighbors = (math.nextafter(1500, 0), math.nextafter(1500, math.inf))
+    for limits in (neighbors, (math.nextafter(neighbors[0], 0), 1500),
+                   (1500, math.nextafter(neighbors[1], math.inf))):
+        narrow, = run(f'P=.1,I={enthalpy(1500, 0):.17g},[He]=1', continuous, bounds=limits)
+        assert result(narrow, 'tp_result')['temperature_K'] == 1500
+        assert narrow['result']['temperature_bracket_K'] == [1500, 1500]
 
     # Only the absent gas changes polynomial. Adjacent representable
     # temperatures describe the same condensate on either side of the join.
@@ -264,7 +279,12 @@ def inverse_cases(path, directive, marker):
     valid, ambiguous = run(f"P=.1,S={target:.17g},{values[1]['entropy_J_per_K']/1000:.17g},[He]=1",
                            isolated, bounds=(1000, 1850))
     near(result(valid, 'tp_result')['temperature_K'], 1250)
-    assert ambiguous['status'] == 'error' and 'несколько решений' in ambiguous['error']
+    states = multiple(ambiguous)
+    assert [s['temperature_K'] for s in states] == [neighbors[0], 1500, neighbors[1]]
+    for state, direct in zip(states, (left, edge, right)):
+        assert state['species'] == direct['result']['species']
+        for key in ('enthalpy_J', 'entropy_J_per_K'):
+            near(state['properties'][key], direct['result']['properties'][key])
 
     if not overlay:
         # A single common endpoint outside the default bracket is enough.
@@ -282,6 +302,7 @@ def inverse_cases(path, directive, marker):
                            records, candidates='He')
         assert result(edge, 'tp_result')['temperature_K'] == 1500 and edge['candidates'] == ['He']
         assert beyond['status'] == 'error' and 'result' not in beyond
+        assert 'temperature_candidates' not in beyond
 
     for reverse in (False, True):
         edge = 1700 if reverse else 2300
@@ -296,6 +317,18 @@ def inverse_cases(path, directive, marker):
             for i, point in enumerate(points):
                 if i == 2 or (hf < 0 and i == 1):
                     assert point['status'] == 'error' and point.get('error') and 'result' not in point, point
+                    if hf > 0:
+                        assert 'temperature_candidates' not in point
+                    else:
+                        low, high = multiple(point)
+                        # The second fit lowers H by the equivalent of 400 K.
+                        first = targets[i] * 4.002602 / (5 * 4.184)
+                        for state, t in ((low, first), (high, first + 400)):
+                            near(state['temperature_K'], t)
+                            near(state['properties']['enthalpy_J'], targets[i] * 1000)
+                            gas, = state['species']
+                            assert gas['name'] == 'He' and gas['phase'] == 'gas'
+                            near(gas['amount_mol'], 1000 / 4.002602)
                     continue
                 state = result(point, 'tp_result')
                 near(state['temperature_K'], (1200, edge, None, 3200)[i])

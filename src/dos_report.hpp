@@ -87,6 +87,8 @@ struct DosPoint {
     std::vector<DosSpeciesDataSource> ion_species_sources;
     // Actual FIX identities for a point whose DOS name spans NASA phases.
     std::vector<std::pair<std::string,double>> fixed_species;
+    // Alternative local states for an ambiguous ASTRA inverse point, never a selected result.
+    std::vector<Result> temperature_candidates;
 };
 struct DosResult {
     DosJob job;

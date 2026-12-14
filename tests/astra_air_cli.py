@@ -371,6 +371,7 @@ def check_inverse_bas(invoke, bas, data, rows, check_source):
 
     def recovered(point, key):
         assert point["status"] == "ok", point
+        assert "temperature_candidates" not in point
         result = point["result"]
         lo, hi = result["temperature_bracket_K"]
         assert 1000 <= lo <= result[key]["temperature_K"] <= hi <= 4000
@@ -523,11 +524,34 @@ def check_inverse_bas(invoke, bas, data, rows, check_source):
                 doc = invoke(job, *args)
                 check_ion_source(doc, discontinuous, controls["Ion", coord, axis][1])
                 assert len(doc["points"]) == 4
+                report = invoke(job, *args, "--dos-output")
+                assert report.count("Найденные варианты") == (2 if overlap else 0)
+                for point in doc["points"]:
+                    for root in point.get("temperature_candidates", []):
+                        heading = f"T = {root['temperature_K']:.17g} К, P = "
+                        assert heading in report
+                        lines = report.split(heading, 1)[1].splitlines()
+                        assert any("  Ar=" in line for line in lines[1:3])
                 for i, point in enumerate(doc["points"]):
                     if i == 2 or (overlap and i == 1):
                         assert point["status"] == "error" and "result" not in point
                         assert "ASTRA.BAS" in point["error"]
                         assert ("несколько решений" if overlap else "не подтверждено") in point["error"]
+                        if not overlap:
+                            assert "temperature_candidates" not in point
+                            continue
+                        # The active Ar+ jump gives distinct solutions. Replay
+                        # each reported state as an independent direct job.
+                        roots = point["temperature_candidates"]
+                        t1, t2 = (root["temperature_K"] for root in roots)
+                        assert (t1 == 1500 if i == 1 else t1 < 1500) and 1500 < t2, (coord, axis, t1, t2)
+                        replay = invoke(f"<Ion>{coord},T={t1:.17g},{t2:.17g},{mix};")
+                        assert len(replay["points"]) == 2
+                        for root, ref in zip(roots, replay["points"]):
+                            close(target(axis, root), left if i == 1 else between)
+                            check_ion_point(replay, ref, root["temperature_K"], 1 if coord == "V=1" else None,
+                                            state=root)
+                            same_state(root, ref["result"])
                         continue
                     solved = recovered(point, key)
                     same_state(solved, states[i])
@@ -571,6 +595,16 @@ def check_inverse_bas(invoke, bas, data, rows, check_source):
             assert solved["temperature_K"] == 2500 and boundary["result"]["temperature_bracket_K"] == [2500, 2500]
             fit, = (r for r in boundary["astra_intervals"] if r["active"] and r["species"] == "C(c)")
             assert (fit["minimum_K"], fit["maximum_K"]) == (1500, 2500)
+
+            # Only three representable temperatures fit inside this bracket.
+            # The inactive condensate must not turn them into three roots.
+            narrow = invoke(f"<Noion>{coord},{axis}={target(axis, states[2]):.17g},(10%C),(90%Ar);",
+                            "--t-min", repr(temperatures[1]), "--t-max", repr(temperatures[3]))
+            check_source(narrow, inactive)
+            node, = narrow["points"]
+            exact = recovered(node, key)
+            assert exact["temperature_K"] == 2500 and node["result"]["temperature_bracket_K"] == [2500, 2500]
+            same_state(exact, states[2])
     assert not errors, errors
 
 

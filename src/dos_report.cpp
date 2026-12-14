@@ -1438,7 +1438,7 @@ std::string bas_phase_warning(const std::vector<Species>& catalog,const DosResul
     return "Проверяемые конденсированные фазы ASTRA.BAS — "+names+". Фактическое количество каждой фазы определяется для каждой точки.";
 }
 
-const Result& inverse_state(const SegmentAttempt& attempt) {
+Result& inverse_state(SegmentAttempt& attempt) {
     return attempt.hp ? attempt.hp->tp_result : attempt.uv ? attempt.uv->tv_result :
            attempt.ps ? attempt.ps->tp_result : attempt.vs.value().tv_result;
 }
@@ -1448,7 +1448,8 @@ const Result& inverse_state(const SegmentAttempt& attempt) {
 // at exact boundaries. Never interpolate a root through a jump.
 std::unique_ptr<SegmentAttempt> solve_astra_segments(const SegmentPointInput& input,double lo,double hi,
         const std::vector<Species>& data,const CalculationBudget* budget,const std::string& source,
-        const std::vector<const Species*>& required = {},std::vector<std::string>* table_warnings=nullptr) {
+        const std::vector<const Species*>& required,DosPoint& point,
+        const std::function<void(DosPoint&,double)>& check_source={}) {
     SegmentExecutionLimits limits;
     if (source!="ASTRA.BAS") {
         // A nested replacement can split an existing interval in three.
@@ -1460,9 +1461,6 @@ std::unique_ptr<SegmentAttempt> solve_astra_segments(const SegmentPointInput& in
     auto& attempts=search.points.at(0);
     const auto& plan=search.plan.points.at(0);
     if(!plan.error.empty())throw std::runtime_error(plan.error);
-    const auto ambiguous=[&] {
-        return std::runtime_error(source+": найдено несколько решений. Уточните границы поиска температуры.");
-    };
     const auto covered=[&](double t) {
         return std::all_of(required.begin(),required.end(),[&](const Species* species) {
             return thermo_interval_at(*species,t)!=nullptr;
@@ -1489,15 +1487,20 @@ std::unique_ptr<SegmentAttempt> solve_astra_segments(const SegmentPointInput& in
         message<<reason;
         return std::runtime_error(message.str());
     };
-    SegmentAttempt* match=nullptr;
-    SegmentBoundaryAttempt* edge=nullptr;
+    struct LocalRoot {
+        SegmentBoundaryAttempt* edge;
+        SegmentAttempt* segment;
+        Result& state() const { return edge ? *edge->state : inverse_state(*segment); }
+        double temperature() const { return state().temperature_K; }
+    };
+    std::vector<LocalRoot> roots;
     bool reported_coverage=false;
     const auto unavailable=[&](const SegmentCoverage& c) {
         // A broad V,U range can start below the electron or the neutral
         // carrier data. Such a segment cannot contain an admissible root.
         if(input.ionized_overlay && c.missing_ion_coverage && !c.free_unavailable.empty()) {
-            if(table_warnings && !reported_coverage) {
-                table_warnings->push_back("Incomp: пропущены температуры без полного набора данных для ионизации. "+c.reason);
+            if(!reported_coverage) {
+                point.warnings.push_back("Incomp: пропущены температуры без полного набора данных для ионизации. "+c.reason);
                 reported_coverage=true;
             }
             return true;
@@ -1552,11 +1555,7 @@ std::unique_ptr<SegmentAttempt> solve_astra_segments(const SegmentPointInput& in
             throw unverified(attempt.reason,boundary.coverage,boundary.temperature_K,boundary.temperature_K);
         }
         if(attempt.status!=SegmentAttemptStatus::root || !covered(attempt.state->temperature_K))continue;
-        if(edge) {
-            if(!same_endpoint(*edge->state,*attempt.state))throw ambiguous();
-            continue;
-        }
-        edge=&attempt;
+        roots.push_back({&attempt,nullptr});
     }
     for(std::size_t i=0;i<attempts.segments.size();++i) {
         if(!plan.segments[i].has_search_interval || unavailable(plan.segments[i].coverage))continue;
@@ -1566,18 +1565,57 @@ std::unique_ptr<SegmentAttempt> solve_astra_segments(const SegmentPointInput& in
             throw unverified(attempt.reason,segment.coverage,segment.lower_K,segment.upper_K);
         }
         if(attempt.status!=SegmentAttemptStatus::root || !covered(inverse_state(attempt).temperature_K))continue;
-        if(edge) {
-            const auto& state=inverse_state(attempt);
-            // An open interval may report its first or last representable
-            // temperature as a second match of the very same endpoint.
-            if(!same_endpoint(*edge->state,state))throw ambiguous();
-            continue;
-        }
-        if(match)throw ambiguous();
-        match=&attempt;
+        roots.push_back({nullptr,&attempt});
     }
-    if(match)return std::make_unique<SegmentAttempt>(std::move(*match));
-    if(!edge)return {};
+    if(roots.empty())return {};
+    std::sort(roots.begin(),roots.end(),[](const auto& a,const auto& b){return a.temperature()<b.temperature();});
+    const auto table_edge=[&](const LocalRoot& root) {
+        if(!root.edge)return false;
+        const double t=root.temperature();
+        for(const auto& item:plan.species)
+            for(const auto& range:item.intervals_K)
+                if(t==range[0] || t==range[1])return true;
+        const auto& extra=input.additional_boundaries_K;
+        return std::find(extra.begin(),extra.end(),t)!=extra.end();
+    };
+    std::vector<LocalRoot> distinct;
+    for(std::size_t i=0;i<roots.size();) {
+        const auto& first=roots[i++];
+        if(i<roots.size() && (first.edge || roots[i].edge) && same_endpoint(first.state(),roots[i].state())) {
+            const auto& next=roots[i++];
+            // Both immediate neighbours may match the same exact node, even
+            // when the user has set those neighbours as the search limits.
+            // Compare each to the node. Never chain across a longer run.
+            if(next.edge && i<roots.size() && same_endpoint(next.state(),roots[i].state())) {
+                const auto& last=roots[i++];
+                // A lone interior probe is also stored with the boundaries.
+                // Prefer a real table node at either limit over that probe.
+                if(table_edge(next))distinct.push_back(next);
+                else if(table_edge(first))distinct.push_back(first);
+                else if(table_edge(last))distinct.push_back(last);
+                else distinct.push_back(next);
+            } else if(!first.edge || (table_edge(next) && !table_edge(first)))distinct.push_back(next);
+            else distinct.push_back(first);
+        } else distinct.push_back(first);
+    }
+    if(distinct.size()>1) {
+        std::vector<Result> alternatives;
+        alternatives.reserve(distinct.size());
+        for(const auto& candidate:distinct) {
+            if(budget)budget->checkpoint();
+            if(check_source) {
+                DosPoint diagnostic;
+                check_source(diagnostic,candidate.temperature());
+            }
+            alternatives.push_back(std::move(candidate.state()));
+        }
+        point.temperature_candidates=std::move(alternatives);
+        throw std::runtime_error(source+": найдено несколько решений. Уточните границы поиска температуры.");
+    }
+    const auto& root=distinct.front();
+    if(check_source)check_source(point,root.temperature());
+    if(root.segment)return std::make_unique<SegmentAttempt>(std::move(*root.segment));
+    auto* edge=root.edge;
     const double t=edge->state->temperature_K;
     auto out=std::make_unique<SegmentAttempt>();
     out->status=SegmentAttemptStatus::root;
@@ -1649,7 +1687,35 @@ std::unique_ptr<SegmentAttempt> solve_table_point(AstraPointCatalog& catalog,con
             }
         }
     }
-    auto root=solve_astra_segments(input,opts.t_min,opts.t_max,requested.empty() ? data : selection,budget,source,required,&point.warnings);
+    const auto check_source=[&](DosPoint& checked,double t) {
+        // Check the solved state against the same source-order selection as a
+        // direct P,T or V,T job. Report original intervals, not split pieces.
+        std::vector<Species> direct;
+        // FIX alone does not turn automatic product selection into a manual list.
+        catalog.select(t,requested.empty() ? requested : mandatory,true,direct,
+                       checked.astra_intervals,checked.astra_overlays,checked.warnings,atoms);
+        const auto at_solution=[&](const std::vector<Species>& table) {
+            auto names=input.ionized ? automatic_ion_candidates(free_elements,t,t,table,{},budget,&table,fixed) :
+                                       automatic_candidates(free_elements,t,t,false,table,budget);
+            remove_table_fixed(names,fixed);
+            return names;
+        };
+        checked.candidates=requested.empty() ? at_solution(direct) : requested;
+        const auto& gases=selection.empty() ? data : selection;
+        if(requested.empty() && checked.candidates!=at_solution(gases))
+            throw std::runtime_error(source+": несовпадение набора веществ при найденной температуре.");
+        const auto check_fit=[&](const std::string& name) {
+            const auto* expected=thermo_interval_at(find_species(direct,name),t);
+            const auto* used=thermo_interval_at(find_species(gases,name),t);
+            if (!expected || !used || expected->coefficients!=used->coefficients ||
+                find_species(direct,name).charge!=find_species(gases,name).charge)
+                throw std::runtime_error(source+": несовпадение термоданных при найденной температуре для "+name);
+        };
+        for(const auto& name:checked.candidates)check_fit(name);
+        for(const auto& item:fixed)check_fit(item.first);
+        if(input.ionized_overlay)record_ion_overlay(checked,direct,t,fixed,budget);
+    };
+    auto root=solve_astra_segments(input,opts.t_min,opts.t_max,requested.empty() ? data : selection,budget,source,required,point,check_source);
     if(!root && opts.uv_temperature_auto) {
         // The extra V,U pass must follow the same rows and gap rules.
         double lo=std::numeric_limits<double>::infinity(),hi=0;
@@ -1671,38 +1737,11 @@ std::unique_ptr<SegmentAttempt> solve_table_point(AstraPointCatalog& catalog,con
             // species so their exterior fits cover the new trial range.
             selection=catalog.inverse_catalog(lo,hi);
             required=catalog.required_at_solution(selection,atoms,mandatory);
-            root=solve_astra_segments(input,lo,hi,selection,budget,source,required,&point.warnings);
+            root=solve_astra_segments(input,lo,hi,selection,budget,source,required,point,check_source);
             if(root) point.warnings.push_back("V,U рассчитано при автоматическом расширении границ поиска по таблицам задания.");
         }
     }
     if(!root)throw std::runtime_error(source+": в доступных интервалах и на их границах решение не подтверждено. Проверьте диапазон температур и данные веществ.");
-    const double t=inverse_state(*root).temperature_K;
-    // Check the solved state against the same source-order selection as a
-    // direct P,T or V,T job. Report original intervals, not split pieces.
-    std::vector<Species> direct;
-    // FIX alone does not turn automatic product selection into a manual list.
-    catalog.select(t,requested.empty() ? requested : mandatory,true,direct,
-                   point.astra_intervals,point.astra_overlays,point.warnings,atoms);
-    const auto at_solution=[&](const std::vector<Species>& table) {
-        auto names=input.ionized ? automatic_ion_candidates(free_elements,t,t,table,{},budget,&table,fixed) :
-                                   automatic_candidates(free_elements,t,t,false,table,budget);
-        remove_table_fixed(names,fixed);
-        return names;
-    };
-    point.candidates=requested.empty() ? at_solution(direct) : requested;
-    const auto& gases=selection.empty() ? data : selection;
-    if(requested.empty() && point.candidates!=at_solution(gases))
-        throw std::runtime_error(source+": несовпадение набора веществ при найденной температуре.");
-    const auto check_fit=[&](const std::string& name) {
-        const auto* expected=thermo_interval_at(find_species(direct,name),t);
-        const auto* used=thermo_interval_at(find_species(gases,name),t);
-        if (!expected || !used || expected->coefficients!=used->coefficients ||
-            find_species(direct,name).charge!=find_species(gases,name).charge)
-            throw std::runtime_error(source+": несовпадение термоданных при найденной температуре для "+name);
-    };
-    for(const auto& name:point.candidates)check_fit(name);
-    for(const auto& item:fixed)check_fit(item.first);
-    if(input.ionized_overlay)record_ion_overlay(point,direct,t,fixed,budget);
     return root;
 }
 
@@ -2341,7 +2380,7 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
                 std::vector<const Species*> required;
                 for(const auto& name:point.candidates)required.push_back(&find_species(data,name));
                 for(const auto& fixed:result.fixed_species)required.push_back(&find_species(data,fixed.first));
-                astra_root=solve_astra_segments(astra_inputs.at(i),opts.t_min,opts.t_max,data,inverse_budget,"ASTRA.BAS",required);
+                astra_root=solve_astra_segments(astra_inputs.at(i),opts.t_min,opts.t_max,data,inverse_budget,"ASTRA.BAS",required,point);
                 if(!astra_root)throw std::runtime_error("ASTRA.BAS: на отдельных интервалах и их границах решение не подтверждено.");
             }
             if(astra_root && !job.hp) {
@@ -3467,6 +3506,14 @@ std::string dos_json(const DosResult& r) {
             }
             o << ']';
         }
+        if(!p.temperature_candidates.empty()) {
+            o<<",\"temperature_candidates\":[";
+            for(std::size_t j=0;j<p.temperature_candidates.size();++j) {
+                if(j)o<<',';
+                o<<json(p.temperature_candidates[j]);
+            }
+            o<<']';
+        }
         if(!r.job.composition_points.empty()) {
         const auto& cp=r.job.composition_points[p.composition_index];
         o<<",\"composition\":{\"variables\":{"; bool first=true;
@@ -3784,7 +3831,24 @@ std::string dos_report(const DosResult& r) {
             for(const auto& warning:m.warnings)o<<"ПРЕДУПРЕЖДЕНИЕ: "<<warning<<'\n';
             continue;
         }
-        if(!p.output && !p.uv_result && !p.ps_result && !p.vs_result && !p.shock_result){o<<"ОШИБКА: "<<p.error<<'\n';continue;}
+        if(!p.output && !p.uv_result && !p.ps_result && !p.vs_result && !p.shock_result) {
+            o<<"ОШИБКА: "<<p.error<<'\n';
+            if(!p.temperature_candidates.empty()) {
+                o<<"Найденные варианты для уточнения диапазона. Состав в моль/кг.\n";
+                const auto precision=o.precision();
+                for(const auto& candidate:p.temperature_candidates) {
+                    o<<std::setprecision(std::numeric_limits<double>::max_digits10)
+                     <<"T = "<<candidate.temperature_K<<" К"<<std::setprecision(precision)
+                     <<", P = "<<candidate.pressure_Pa/1e6<<" МПа, H = "<<candidate.properties.enthalpy_J/1000<<" кДж/кг\n";
+                    for(const auto& amount:candidate.amounts) {
+                        if(amount.moles<=0 || (!r.job.print_full_composition && amount.moles<1e-6))continue;
+                        o<<"  "<<amount.name<<'='<<amount.moles;
+                    }
+                    o<<'\n';
+                }
+            }
+            continue;
+        }
         const CommandSnapshot* snap=p.output ? &*p.output->snapshot : nullptr;
         const SingleSnapshot* single=snap ? &std::get<SingleSnapshot>(snap->result) : nullptr;
         const Result& v=p.shock_result ? p.shock_result->tp_result : p.vs_result ? p.vs_result->tv_result : p.ps_result ? p.ps_result->tp_result : p.uv_result ? p.uv_result->tv_result : (single->hp_result?single->hp_result->tp_result:*single->tp_result); const auto& a=v.properties;
