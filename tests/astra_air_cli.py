@@ -535,6 +535,44 @@ def check_inverse_bas(invoke, bas, data, rows, check_source):
                     if i == 1:
                         assert solved["temperature_K"] == 1500
 
+    # At 2500 K only C(c) changes fits. Keep it strictly absent on both
+    # sides, so the adjacent gas states describe the same boundary root.
+    inactive = bytearray(data)
+    for slot, _ in rows["C(c)"]:
+        struct.pack_into("<f", inactive, offset(slot, 2), 12)
+    bas.write_bytes(inactive)
+    temperatures = (2350, math.nextafter(2500, 0), 2500, math.nextafter(2500, math.inf))
+    values = ",".join(f"{t:.17g}" for t in temperatures)
+    errors = []
+    for coord, axes, key in cases:
+        direct = invoke(f"<Noion>{coord},T={values},(10%C),(90%Ar);")
+        check_source(direct, inactive)
+        states = [p["result"] for p in direct["points"]]
+        assert [s["temperature_K"] for s in states] == list(temperatures)
+        for point, state in zip(direct["points"], states):
+            solid, = (s for s in state["species"] if s["name"] == "C(c)")
+            assert solid["phase"] == "condensed" and solid["amount_mol"] == 0
+            fit, = (r for r in point["astra_intervals"] if r["active"] and r["species"] == "C(c)")
+            assert fit["minimum_K"] == (1500 if state["temperature_K"] <= 2500 else 2500)
+        same_state(states[1], states[2])
+        same_state(states[2], states[3])
+        for axis in axes:
+            targets = ",".join(f"{target(axis, s):.17g}" for s in (states[0], states[2]))
+            doc = invoke(f"<Noion>{coord},{axis}={targets},(10%C),(90%Ar);",
+                         "--t-min", "2200", "--t-max", "2700")
+            check_source(doc, inactive)
+            control, boundary = doc["points"]
+            same_state(recovered(control, key), states[0])
+            if boundary["status"] != "ok":
+                errors.append((coord, axis, boundary.get("error")))
+                continue
+            solved = recovered(boundary, key)
+            same_state(solved, states[2])
+            assert solved["temperature_K"] == 2500 and boundary["result"]["temperature_bracket_K"] == [2500, 2500]
+            fit, = (r for r in boundary["astra_intervals"] if r["active"] and r["species"] == "C(c)")
+            assert (fit["minimum_K"], fit["maximum_K"]) == (1500, 2500)
+    assert not errors, errors
+
 
 def check_uv_composition_ranges(invoke, bas, data, rows, check_source):
     # He needs a hotter search than Ar permits. Ar needs a colder search

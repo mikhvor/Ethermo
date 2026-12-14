@@ -1415,14 +1415,29 @@ std::unique_ptr<SegmentAttempt> solve_astra_segments(const SegmentPointInput& in
         if(unavailable(probe.plan.points.at(0).boundaries.at(1).coverage)) continue;
         attempts.boundaries.push_back(std::move(probe.points.at(0).boundaries.at(1)));
     }
-    const auto same_endpoint=[&](double first,double second) {
+    const auto same_endpoint=[&](const Result& boundary,const Result& neighbor) {
+        const double first=boundary.temperature_K,second=neighbor.temperature_K;
         if(std::nextafter(first,second)!=second)return false;
+        // Both probes have independently passed the phase and balance
+        // checks. Only a strictly absent product may change fits freely.
+        // Keep even the smallest positive trace in the comparison.
+        if(boundary.amounts.size()!=neighbor.amounts.size())return false;
+        std::map<std::string_view,double> amounts;
+        for(const auto& item:neighbor.amounts)amounts.emplace(item.name,item.moles);
+        for(const auto& item:boundary.amounts) {
+            if(budget)budget->checkpoint();
+            const auto other=amounts.find(item.name);
+            if(other==amounts.end() || (item.moles==0)!=(other->second==0))return false;
+        }
         for(const auto& item:plan.species) {
+            if(budget)budget->checkpoint();
             const auto& species=find_species(data,item.name);
             const auto* a=thermo_interval_at(species,first);
             const auto* b=thermo_interval_at(species,second);
             if(a==b)continue;
             if(!a || !b)return false;
+            const auto n=amounts.find(item.name);
+            if(n!=amounts.end() && n->second==0)continue;
             // Two adjacent temperatures on continuous fits can both meet
             // the residual tolerance. Retain the exact shared boundary.
             try {validate_ps_species_intervals(species,(std::min)(first,second),(std::max)(first,second));}
@@ -1440,7 +1455,7 @@ std::unique_ptr<SegmentAttempt> solve_astra_segments(const SegmentPointInput& in
         }
         if(attempt.status!=SegmentAttemptStatus::root || !covered(attempt.state->temperature_K))continue;
         if(edge) {
-            if(!same_endpoint(edge->state->temperature_K,attempt.state->temperature_K))throw ambiguous();
+            if(!same_endpoint(*edge->state,*attempt.state))throw ambiguous();
             continue;
         }
         edge=&attempt;
@@ -1457,8 +1472,7 @@ std::unique_ptr<SegmentAttempt> solve_astra_segments(const SegmentPointInput& in
             const auto& state=inverse_state(attempt);
             // An open interval may report its first or last representable
             // temperature as a second match of the very same endpoint.
-            const auto t=edge->state->temperature_K;
-            if(!same_endpoint(t,state.temperature_K))throw ambiguous();
+            if(!same_endpoint(*edge->state,state))throw ambiguous();
             continue;
         }
         if(match)throw ambiguous();

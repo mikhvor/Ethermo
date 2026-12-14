@@ -174,7 +174,8 @@ public:
 };
 }
 
-static ElementVector parse_formula(const std::string& f,DosFormulaSyntax syntax) {
+using FormulaTerms=std::vector<std::pair<std::size_t,double>>;
+static ElementVector parse_formula(const std::string& f,DosFormulaSyntax syntax,FormulaTerms* terms=nullptr) {
     if(f.empty()) throw std::runtime_error("Empty formula");
     ElementVector a{}; size_t p=0;
     while(p<f.size()) {
@@ -210,6 +211,7 @@ static ElementVector parse_formula(const std::string& f,DosFormulaSyntax syntax)
         if(start<p) { const char* b=f.data()+start; const char* e=f.data()+p; auto r=std::from_chars(b,e,n,std::chars_format::general); if(r.ec!=std::errc{}||r.ptr!=e||!std::isfinite(n)||n<=0)throw std::runtime_error("Invalid formula coefficient"); }
         if(syntax==DosFormulaSyntax::astra && symbol.size()==1 && start==p && p<f.size())
             throw std::runtime_error("ASTRA requires an explicit 1 after a non-final one-letter element: "+symbol);
+        if(terms)terms->emplace_back(*k,n);
         const double previous=a[*k], sum=previous+n;
         if(!std::isfinite(sum))throw std::runtime_error("Formula overflow");
         if(previous>0 && (sum==previous || sum==n))throw std::runtime_error("Formula elemental contribution cannot be represented");
@@ -946,12 +948,20 @@ DosJob Parser::parse(bool table_header) {
         if(!ordinary)fail("mass percentage must be positive");
         // In the other verified modes ASTRA returned a result only when
         // the zero portion repeated a positive one.
-        for(const auto& part:j.components) {
-            if(part.variable || part.original_percent>0)continue;
-            if(std::none_of(j.components.begin(),j.components.end(),[&](const DosComponent& other) {
-                return !other.variable && other.original_percent>0 && other.formula==part.formula;
-            }))fail("each zero portion requires a positive fixed portion of the same formula");
-        }
+        // Compare parsed terms in order, preserving element boundaries
+        // (e.g. C1O versus Co) and the original spelling in the report.
+        // Only jobs containing a literal zero need these ordered keys.
+        const auto key=[&](const DosComponent& part) {
+            std::pair<std::string,FormulaTerms> id;
+            if(syntax==DosFormulaSyntax::astra)parse_formula(part.formula,syntax,&id.second);
+            else id.first=part.formula;
+            return id;
+        };
+        std::set<std::pair<std::string,FormulaTerms>> positive;
+        for(const auto& part:j.components)if(!part.variable && part.original_percent>0)positive.insert(key(part));
+        for(const auto& part:j.components)
+            if(!part.variable && part.original_percent==0 && !positive.count(key(part)))
+                fail("each zero portion requires a positive fixed portion of the same formula");
     }
     bool composition_series=false; size_t composition_count=0;
     for(size_t k=0;k<variables.size();++k) {

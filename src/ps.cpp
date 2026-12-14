@@ -26,13 +26,24 @@ void ranges(const Species& s,double lo,double hi) {
         if(i && a.minimum_K<v[i-1].maximum_K && a.minimum_K<=hi && v[i-1].maximum_K>=lo)
             throw std::runtime_error("P,S bracket overlaps NASA intervals: "+s.name);
         if(i && a.minimum_K==v[i-1].maximum_K && crosses_thermo_boundary(s,a.minimum_K,lo,hi)) {
-            Species left=s,right=s;left.intervals={v[i-1]};right.intervals={a};
-            const auto p=nasa_properties(left,a.minimum_K),q=nasa_properties(right,a.minimum_K);
-            const double scale=std::max({gas_constant,std::abs(p.s_J_mol_K),std::abs(q.s_J_mol_K)});
-            const double hscale=std::max({gas_constant*a.minimum_K,std::abs(p.h_J_mol),std::abs(q.h_J_mol)});
-            if(!std::isfinite(p.s_J_mol_K)||!std::isfinite(q.s_J_mol_K)||!std::isfinite(p.h_J_mol)||!std::isfinite(q.h_J_mol)||
-               !std::isfinite(scale)||!std::isfinite(hscale)||std::abs(p.s_J_mol_K-q.s_J_mol_K)>tolerance*scale||std::abs(p.h_J_mol-q.h_J_mol)>tolerance*hscale)
-                throw std::runtime_error("P,S bracket crosses discontinuous thermodynamic data: "+s.name);
+            // A private condensed fit may be selected at the join alone.
+            // Compare that value against the polynomial on each sampled
+            // side without applying the point override to the side itself.
+            const double t=a.minimum_K;
+            const auto p=nasa_properties(s,t);
+            const auto verify_side=[&](const Interval& range) {
+                Species side{};
+                side.name=s.name;
+                side.intervals={range};
+                const auto q=nasa_properties(side,t);
+                const double scale=std::max({gas_constant,std::abs(p.s_J_mol_K),std::abs(q.s_J_mol_K)});
+                const double hscale=std::max({gas_constant*t,std::abs(p.h_J_mol),std::abs(q.h_J_mol)});
+                if(!std::isfinite(scale)||!std::isfinite(hscale)||std::abs(p.s_J_mol_K-q.s_J_mol_K)>tolerance*scale||
+                   std::abs(p.h_J_mol-q.h_J_mol)>tolerance*hscale)
+                    throw std::runtime_error("P,S bracket crosses discontinuous thermodynamic data: "+s.name);
+            };
+            if(lo<t)verify_side(v[i-1]);
+            if(hi>t)verify_side(a);
         }
         if(covered>=hi || a.maximum_K<covered)continue;
         if(a.minimum_K>covered)throw std::runtime_error("P,S bracket crosses missing data: "+s.name);

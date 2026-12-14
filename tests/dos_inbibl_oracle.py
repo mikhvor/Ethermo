@@ -234,6 +234,38 @@ def inverse_cases(path, directive, marker):
     assert result(joint, 'tp_result')['temperature_K'] == 1500
     assert [r['active'] for r in joint[records_key]] == [True, False]
 
+    # Only the absent gas changes polynomial. Adjacent representable
+    # temperatures describe the same condensate on either side of the join.
+    absent = ('K*He,300,6000,40,5,0,0,0,0,0,0;\n'
+              'He,300,1500,10,5,0,0,0,0,0,0;\n'
+              'He,1500,6000,10,5,0,0,0,0,0,2000;')
+    forward, = run('P=.1,T=1500,[He]=1', absent)
+    props = forward['result']['properties']
+    for axis, attr in [('I', 'enthalpy_J'), ('S', 'entropy_J_per_K')]:
+        point, = run(f'P=.1,{axis}={props[attr]/1000:.17g},[He]=1', absent)
+        solved = result(point, 'tp_result')
+        assert solved['temperature_K'] == 1500 and point['result']['temperature_bracket_K'] == [1500, 1500]
+        assert solved['properties']['ideal_gas_volume_m3'] == 0
+        assert {s['name'] for s in solved['species'] if s['amount_mol']} == {'He(c)'}
+
+    # At exactly 1500 K the last condensed row overrides both open
+    # intervals. Identical entropies conceal different enthalpies.
+    isolated = ('He,300,6000,10,5,0,0,0,0,0,0;\n'
+                'K*He,300,1500,40,5,0,0,0,0,0,0;\n'
+                'K*He,1500,6000,40,5,0,0,0,0,0,0;\n'
+                'K*He,1500,2000,40,5,0,0,0,0,0,2000;')
+    left, edge, right = run('P=.1,T=1499.9999999999998,1500,1500.0000000000002,[He]=1', isolated)
+    values = [p['result']['properties'] for p in (left, edge, right)]
+    for neighbor in (values[0], values[2]):
+        near(neighbor['entropy_J_per_K'], values[1]['entropy_J_per_K'])
+        assert abs(neighbor['enthalpy_J'] - values[1]['enthalpy_J']) > 1e6
+    control, = run('P=.1,T=1250,[He]=1', isolated)
+    target = control['result']['properties']['entropy_J_per_K']/1000
+    valid, ambiguous = run(f"P=.1,S={target:.17g},{values[1]['entropy_J_per_K']/1000:.17g},[He]=1",
+                           isolated, bounds=(1000, 1850))
+    near(result(valid, 'tp_result')['temperature_K'], 1250)
+    assert ambiguous['status'] == 'error' and 'несколько решений' in ambiguous['error']
+
     if not overlay:
         # A single common endpoint outside the default bracket is enough.
         touching = ('He,300,500,40,5,0,0,0,0,0,0;\n'

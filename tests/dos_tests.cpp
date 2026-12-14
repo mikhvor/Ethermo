@@ -2363,6 +2363,23 @@ int main() {
                                    "<Noion>V=1,T=1000,[He]=1,(100%H2O),DEL=Ar;"})
                 rejected(input,"unsupported V,T portion, duplicate state or non-ordinary job");
 
+            const auto argon_repeat=parse_dos("<Noion>P=.1,I=1000,(100%Ar),(0%Ar1);");
+            check(argon_repeat.elements==parse_dos("<Noion>P=.1,I=1000,(100%Ar);").elements &&
+                  argon_repeat.components.size()==2 && argon_repeat.components[1].formula=="Ar1" &&
+                  argon_repeat.components[1].normalized_percent==0,"explicit unit index in a trailing zero portion");
+            const auto case_repeat=parse_dos("<Noion>V=1,T=1000,(0%hE),(20%He),(80%Ar);");
+            check(case_repeat.elements==parse_dos("<Noion>V=1,T=1000,(20%He),(80%Ar);").elements &&
+                  case_repeat.components.size()==3 && case_repeat.components[0].formula=="hE",
+                  "case-insensitive repeated portion lost its spelling");
+            for(const auto* input:{"<Noion>V=1,T=1000,(0%He1),(100%HE2);",
+                                   "<Noion>V=1,T=1000,(0%Ar11),(100%Ar);",
+                                   "<Noion>V=1,T=1000,(0%He1Ar),(100%Ar1He);",
+                                   "<Noion>V=1,T=1000,(0%C1O1Co),(100%CoC1O);",
+                                   "<Noion>V=1,T=1000,(0%C1O),(100%Co);",
+                                   "<Noion>V=1,T=1000,(0%He1),(N0%HE),(80%Ar),N0=20,30;",
+                                   "<Noion>V=1,T=1000,(0%He1),(0%HE),(100%Ar);"})
+                rejected(input,"zero portion needs a positive fixed repeat with the same ordered formula");
+
             for(const std::string mode:{"<Ion>",""})
             for(const std::string state:{"P=.1,T=3000","V=1,T=3000","P=.1,I=3000","V=1,U=1500",
                                          "P=.1,S=12.4","V=1,S=11.15"}) {
@@ -2373,6 +2390,10 @@ int main() {
                 check(split.ionized && split.components.size()==3 && split.elements==reference.elements &&
                       zero_repeat.ionized && zero_repeat.components.size()==3 && zero_repeat.elements==reference.elements,
                       "ionized repeated portions changed the inventory");
+                const auto spelled=parse_dos(prefix+"(0%He1),(20%HE),(80%Ar);");
+                check(spelled.elements==reference.elements && spelled.components.size()==3 &&
+                      spelled.components[0].formula=="He1" && spelled.components[1].formula=="HE",
+                      "ionized repeated portion changed the inventory or original spelling");
                 const auto mixed=parse_dos(prefix+"[He]=2,(20%He),(80%Ar);");
                 check(mixed.ionized && mixed.mixed_input_mass_kg.has_value(),"ionized mixed input lost its basis");
                 near(*mixed.mixed_input_mass_kg,1.008005204,1e-12,"ionized mixed input mass");
