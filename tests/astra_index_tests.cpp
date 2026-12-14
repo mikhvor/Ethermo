@@ -480,6 +480,19 @@ void check_incomp_tables(const std::filesystem::path& path={}) {
         check(manual.points.at(0).incomp_bas && amounts(manual)==products,
               "manual selection lost BAS metal ions");
     }
+    // Both cases exhaust the original Newton iteration limit. Check the
+    // prescribed amount, the mobile charge and the dominant DOS products.
+    const auto carbon_ion=amounts(run("<Ion<InSI<Incomp>V=1,T=2000,[C]=1,[O]=1,FIX=K*C-.1;\n"
+                                      "C1O,800,1500,50,5,0,0,0,0,0,-20000;\nEND"));
+    check(carbon_ion.at("C(c)")==.1 && std::abs(carbon_ion.at("CO")-35.501)<.001 &&
+          std::abs(carbon_ion.at("CO2")-.1)<1e-6 && carbon_ion.at("e-")>0 &&
+          std::abs(carbon_ion.at("e-")-5e-16)<1e-17,"ionized carbon with fixed graphite");
+    const auto argon_ion=amounts(run("<Ion<InSI<Incomp>P=.1,T=4700,[Ni]=1,[Ar]=1,FIX=Ar-.1;\n"
+                                     "Ar,800,1500,50,5,0,0,0,0,0,-20000;\nEND"));
+    check(argon_ion.at("Ar")==.1 && std::abs(argon_ion.at("Ni")-10.137)<.001 &&
+          std::abs(argon_ion.at("Ar+")-10.0371)<.001 && std::abs(argon_ion.at("Ni+")-.0000682)<1e-6 &&
+          std::abs(argon_ion.at("Ar+")+argon_ion.at("Ni+")-argon_ion.at("e-"))<1e-8,
+          "ionized nickel vapor with fixed argon");
     const auto nickel=run("<Noion<Incomp>P=.1,T=4000,5000,4500,[Ni]=1,[Ar]=1;\n"
                           "Ar,300,6000,50,5,0,0,0,0,0,0;\nEND");
     check(nickel.points.size()==3,"missing Incomp nickel temperatures");

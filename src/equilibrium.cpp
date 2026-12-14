@@ -1112,7 +1112,7 @@ void detail::verify_solution_traces(const Request& req,const std::vector<int>& c
     verify_centered_three_balances(model,result);
 }
 
-enum class Retry { none, saturation, fixed_charge, gas_first, ternary, phase_seed, required_phase, projected };
+enum class Retry { none, saturation, fixed_charge, fixed_neutral, gas_first, ternary, phase_seed, required_phase, projected };
 static Result solve_equilibrium(const Request&,const std::vector<Species>&,unsigned,Retry);
 
 static Result solve_pure_groups(const Request& req,const std::vector<Species>& data,
@@ -1201,6 +1201,11 @@ Result solve(const Request& req,const std::vector<Species>& data) {
         catch(const CalculationCancelled&) {throw;}
         catch(const std::runtime_error&) {}
         if(!req.fixed_species.empty()) {
+            if(req.ionized && dynamic_cast<const NewtonLimit*>(&failure)) {
+                try {return solve_equilibrium(req,data,1000,Retry::fixed_neutral);}
+                catch(const CalculationCancelled&) {throw;}
+                catch(const std::runtime_error&) {}
+            }
             if(!req.ionized && dynamic_cast<const SingularNewton*>(&failure)) {
                 try {return solve_equilibrium(req,data,1000,Retry::required_phase);}
                 catch(const CalculationCancelled&) {throw;}
@@ -1609,7 +1614,21 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
         !model.solids.empty() && std::all_of(model.solids.begin(),model.solids.end(),unary) &&
         std::all_of(model.gases.begin(),model.gases.end(),unary);
     bool unsaturated_seed=false;
-    if(retry==Retry::fixed_charge) {
+    if(retry==Retry::fixed_neutral) {
+        if(!singly_charged || fixed_positive_charge || fixed_negative_charge || m!=2)
+            throw TPNumericalError("No neutral FIX seed");
+        if(req.volume_m3 && !fixed_gas_moles && model.solids.empty()) {
+            // The prescribed solid has already left the free inventory.
+            // Bound gas potentials on the remainder and balance both signs.
+            auto bounded=bounded_gas_seed(model,GasSeed::retighten);
+            if(!bounded)throw TPNumericalError("No gas seed after condensed FIX");
+            x=std::move(*bounded);
+        } else if(!req.volume_m3 && fixed_gas_moles>0 && model.solids.size()==1) {
+            // The only free carrier of a fixed gas element can be its ion.
+            // Try the vapor first, retaining the solid for the stability test.
+            unsaturated_seed=true;
+        } else throw TPNumericalError("No alternate neutral FIX seed");
+    } else if(retry==Retry::fixed_charge) {
         // Equal fixed charges cancel exactly. The free carriers can then
         // start at the usual neutral seed on the remaining inventory.
         if(!singly_charged || (fixed_positive_charge==0 && fixed_negative_charge==0))
