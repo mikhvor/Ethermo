@@ -1,0 +1,222 @@
+"""Exercise the installed chloride catalog using only synthetic BAS records."""
+import hashlib
+import json
+import math
+import re
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+
+R = 8.31446261815324
+ATOMIC = {"Li": 3, "Na": 11, "Cl": 17, "Ar": 18, "K": 19}
+RANGES = {name: count for count, names in (
+    (1, "Ar Cl Li2Cl2 Li3Cl3 Na2Cl2 Na3Cl3 KCl K2Cl2 LiNaCl2 LiKCl2 Cl- Li+ Li3+ Na+ K+"),
+    (2, "Cl2 Li Li2 Na Na2 K LiCl NaCl LiNa LiK NaK NaKCl2 LiCl(c) NaCl(c) KCl(c) Ar+ Li2+ K2+"),
+    (3, "Li(c) Na(c) K(c)"),
+) for name in names.split()}
+ATOMS = {name: {s: int(n or 1) for s, n in re.findall(r"([A-Z][a-z]?)(\d*)", name)} for name in RANGES}
+REPEATED = {"Li+", "Li2+", "Li3+", "Na+", "K+", "K2+"}
+SALT = "(20%NaCl),(80%Ar)"
+MIXED = "(10%LiCl),(10%NaCl),(10%K1Cl),(70%Ar)"
+
+
+def offset(index, field):
+    return index // 44 * 3520 + index % 44 * 4 + field * 176
+
+
+def fixture():
+    data = bytearray(422400)
+    records = {}
+    index = 40
+    for name, count in RANGES.items():
+        atoms = ATOMS[name]
+        phase = 1 if name.endswith("(c)") else 3 if name.endswith("+") else 4 if name.endswith("-") else 2
+        code = phase * 100000000 + sum(ATOMIC[s] * 100**(3-i) for i, s in enumerate(atoms))
+        counts = int(phase > 2) * 100000000 + sum(n * 100**(3-i) for i, n in enumerate(atoms.values()))
+        bounds = {1: (300, 6000), 2: (300, 1500, 6000), 3: (300, 1500, 2450, 6000)}[count]
+        size = sum(atoms.values())
+        records[name] = []
+        for fit in range(2 if name in REPEATED else 1):
+            for part in range(count):
+                # Artificial constant heat capacities. Make the second fit
+                # distinguishable by its entropy at every temperature.
+                entropy = 34 * size + part + 14 * fit
+                if phase == 1:
+                    entropy += 12 if name == "NaCl(c)" else -30
+                enthalpy = 1000 * size + (9000 if phase > 2 else 0)
+                values = (bounds[part], bounds[part+1], entropy, 5*size, 0, 0, 0, 0, 0, enthalpy)
+                for field, value in enumerate(values):
+                    struct.pack_into("<f", data, offset(index, field), value)
+                struct.pack_into("<I", data, offset(index, 18), code)
+                struct.pack_into("<I", data, offset(index, 19), counts)
+                records[name].append((index, values))
+                index += 1
+    return data, records
+
+
+def invoke(exe, job, *args, expected=3):
+    source = exe.parent / "job.inp"
+    source.write_text(job, encoding="ascii")
+    proc = subprocess.run([exe, "--dos-file", source, *args], cwd=exe.parent, capture_output=True, timeout=30)
+    assert proc.returncode == expected, (job, proc.returncode, proc.stderr, proc.stdout[:300])
+    if expected == 2:
+        assert b"ASTRA.BAS" in proc.stderr and not proc.stdout, proc.stderr
+        return proc.stderr.decode("utf-8")
+    if "--dos-output" in args:
+        return proc.stdout.decode("utf-8")
+    return json.loads(proc.stdout)
+
+
+def close(actual, expected):
+    assert math.isclose(actual, expected, rel_tol=3e-8, abs_tol=1e-10), (actual, expected)
+
+
+def check_point(doc, point, t, elements, ionized, records):
+    assert point["status"] == "ok", point.get("error")
+    inventory = point.get("composition", doc["input"])["element_moles"]
+    assert {s for s, n in inventory.items() if n} == elements
+    expected = {name for name, atoms in ATOMS.items() if set(atoms) <= elements
+                and (ionized or not name.endswith(("+", "-")))}
+    if ionized:
+        expected.add("e-")
+        info = point["thermodynamic_data"]
+        assert info["kind"] == "mixed_pinned_nasa_astra_unverified"
+        active = {r["species"]: r for r in info["species"]}
+        assert len(info["species"]) == len(expected)
+        for name, row in active.items():
+            assert row["source"] == ("NASA9_pinned" if name == "e-" else "ASTRA.BAS")
+    else:
+        intervals = point["astra_intervals"]
+        assert len(intervals) == sum(RANGES[name] for name in expected)
+        active = {row["species"]: row for row in intervals if row["active"]}
+        assert sum(row["active"] for row in intervals) == len(expected)
+    assert active.keys() == set(point["candidates"]) == expected
+    state = point["result"]
+    assert state["temperature_K"] == t
+    amounts = {sp["name"]: sp["amount_mol"] for sp in state["species"]}
+    assert amounts.keys() == expected
+    for sp in state["species"]:
+        name = sp["name"]
+        assert sp["phase"] == ("condensed" if name.endswith("(c)") else "gas")
+        assert sp.get("charge", 0) == (1 if name.endswith("+") else -1 if name.endswith("-") else 0)
+    for symbol in elements:
+        close(sum(n * ATOMS.get(name, {}).get(symbol, 0) for name, n in amounts.items()), inventory[symbol])
+    gas = sum(n for name, n in amounts.items() if not name.endswith("(c)"))
+    close(state["pressure_Pa"] * state["properties"]["ideal_gas_volume_m3"], gas * R * t)
+
+    # Reconstruct dimensionless chemical potentials from the first source
+    # fit, using the original 1-atm convention for gas activities.
+    mu = {}
+    for name in expected - {"e-"}:
+        v = next(v for _, v in records[name] if v[0] <= t <= v[1])
+        assert (active[name]["minimum_K"], active[name]["maximum_K"]) == v[:2], name
+        mu[name] = (v[9] / t - v[2] - v[3] * math.log(t / 10000)) * 4.184 / R
+        if not name.endswith("(c)"):
+            mu[name] += math.log(amounts[name] / gas * state["pressure_Pa"] / 101325)
+    if "NaCl(c)" in expected:
+        residual = mu["NaCl"] - mu["NaCl(c)"]
+        assert residual <= 1e-8 and (amounts["NaCl(c)"] == 0 or abs(residual) < 1e-8)
+    if ionized:
+        assert amounts["e-"] > 0 and amounts["Cl-"] > 0
+        close(sum(n for name, n in amounts.items() if name.endswith("+")), amounts["Cl-"] + amounts["e-"])
+        for ion in REPEATED & expected:
+            # M_n+ + Cl- <=> n M + Cl, independent of the electron polynomial.
+            metal, count = next(iter(ATOMS[ion].items()))
+            assert abs(mu[ion] + mu["Cl-"] - count * mu[metal] - mu["Cl"]) < 1e-8, ion
+    return amounts
+
+
+def check_incomplete(doc):
+    assert doc["status"] == "partial" and doc["thermodynamic_data"]["kind"] == "NASA9_pinned"
+    assert "local_astra_catalog_source" not in doc["thermodynamic_data"]
+    point, = doc["points"]
+    assert point["status"] == "ok" and "NaCl" not in point["candidates"]
+    assert any("NaCl" in w and "неполон" in w for w in point["warnings"])
+
+
+def check_trace_balance(exe):
+    # Stress the atom difference at less than 1e-18 mol free Na and Cl.
+    # A test of the total atom amounts alone would accept any trace ratio.
+    rows = """Na,300,6000,30,5,0,0,0,0,0,1000;
+              Cl,300,6000,30,5,0,0,0,0,0,1000;
+              NaCl,300,6000,42,5,0,0,0,0,0,-180000;
+              K*NaCl,300,6000,55,5,0,0,0,0,0,-180000;
+              Ar,300,6000,50,5,0,0,0,0,0,0;
+              ENDEND"""
+    for coord in ("P=.1", "V=1"):
+        doc = invoke(exe, f"<Noion<Inbibl>{coord},T=1000,(50%NaCl),(50%Ar);\n{rows}")
+        point, = doc["points"]
+        assert point["status"] == "ok", point
+        n = {s["name"]: s["amount_mol"] for s in point["result"]["species"]}
+        assert 0 < n["Na"] < 1e-18 and abs(math.log(n["Na"]/n["Cl"])) < 1e-9
+        assert n["NaCl(c)"] > 8 and n["NaCl"] > 0
+        close(sum(n[k] for k in ("Na", "NaCl", "NaCl(c)")), 500 / (22.98976928 + 35.453))
+
+
+def check_install(exe):
+    check_trace_balance(exe)
+    bas = exe.parent / "ASTRA.BAS"
+    plain = f"<Noion>P=.1,T=2500,{SALT};"
+    ion = plain.replace("<Noion>", "<Ion>")
+    for job in (plain, ion):
+        check_incomplete(invoke(exe, job))
+        report = invoke(exe, job, "--dos-output")
+        assert any("NaCl" in line and "неполон" in line for line in report.splitlines())
+
+    data, records = fixture()
+    bas.write_bytes(data)
+    for mode in ("Noion", "Ion"):
+        ionized = mode == "Ion"
+        for coord in ("P=.1", "V=1"):
+            for mix, elements in ((SALT, {"Na", "Cl", "Ar"}), (MIXED, set(ATOMIC))):
+                doc = invoke(exe, f"<{mode}>{coord},T=1500,1501,2500,{mix};")
+                info = doc["thermodynamic_data"]
+                assert doc["status"] == "partial" and info["local_astra_catalog_source"] == "ASTRA.BAS"
+                assert info["kind"] == ("mixed_pinned_nasa_astra_unverified" if ionized else "local_astra_bas_unverified")
+                if sys.platform == "win32":
+                    assert info["local_astra_catalog_sha256"] == hashlib.sha256(data).hexdigest()
+                assert len(doc["points"]) == 3
+                for point, t in zip(doc["points"], (1500, 1501, 2500)):
+                    amounts = check_point(doc, point, t, elements, ionized, records)
+                    if coord == "V=1":
+                        close(point["result"]["properties"]["ideal_gas_volume_m3"], 1)
+                    else:
+                        close(point["result"]["pressure_Pa"], 100000)
+                    if not ionized:
+                        assert amounts["NaCl(c)"] > 0
+
+    # A joint salt is mandatory only if both metals occur in the same point.
+    bad = bytearray(data)
+    struct.pack_into("<I", bad, offset(records["NaKCl2"][0][0], 18), 0)
+    bas.write_bytes(bad)
+    assert "NaKCl2" in invoke(exe, f"<Noion>P=.1,T=2500,{MIXED};", expected=2)
+    for mode in ("Noion", "Ion"):
+        job = f"<{mode}>P=.1,T=2500,(N0%NaCl),(N1%K1Cl),(80%Ar),N0=20,0,N1=0,20;"
+        doc = invoke(exe, job)
+        assert len(doc["points"]) == 2
+        for point, metal in zip(doc["points"], ("Na", "K")):
+            check_point(doc, point, 2500, {metal, "Cl", "Ar"}, mode == "Ion", records)
+
+    bad = bytearray(data)
+    struct.pack_into("<I", bad, offset(records["NaCl(c)"][-1][0], 18), 0)
+    bas.write_bytes(bad)
+    assert "NaCl(c)" in invoke(exe, plain, expected=2)
+
+    # Even though only the first Na+ fit is used, the second is required.
+    bad = bytearray(data)
+    struct.pack_into("<I", bad, offset(records["Na+"][-1][0], 18), 0)
+    bas.write_bytes(bad)
+    fallback = invoke(exe, ion)
+    check_incomplete(fallback)
+    assert any("ASTRA.BAS" in w and "Na+" in w for w in fallback["warnings"])
+    assert invoke(exe, plain)["thermodynamic_data"]["kind"] == "local_astra_bas_unverified"
+
+
+if sys.platform.startswith(("win", "linux")):
+    with tempfile.TemporaryDirectory(prefix="ethermo-salt-") as directory:
+        check_install(Path(shutil.copy2(Path(sys.argv[1]).resolve(), directory)))
+    print("ASTRA chloride catalog checks passed")

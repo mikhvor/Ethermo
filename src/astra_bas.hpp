@@ -8,9 +8,15 @@
 namespace ethermo {
 // Return the BAS atomic number, or zero for an unsupported element symbol.
 unsigned astra_bas_atomic_number(std::string_view symbol);
+// A single mixture may contain either C/H/N/O or Li/Na/K/Cl, plus noble gases.
+bool astra_bas_supports_inventory(const ElementVector& inventory);
 // Maximum number of neutral gas interval rows in the supported binary catalog.
 std::size_t astra_bas_neutral_row_limit() noexcept;
 inline constexpr std::size_t astra_bas_carbon_intervals = 3;
+std::size_t astra_bas_condensed_intervals(std::string_view canonical_name) noexcept;
+std::size_t astra_bas_condensed_row_limit() noexcept;
+// Recognize the original binary32 gaps without extending either polynomial.
+bool astra_bas_rounding_gap(std::string_view canonical_name, double previous_max, double next_min) noexcept;
 // Read the verified neutral gas records for the requested elements from the ASTRA.4/pc layout.
 // Overlapping C2N and CH3O fits retain source order for first-covering-row selection.
 std::vector<Species> read_astra_bas_gases(std::string_view bytes, const ElementVector& inventory);
@@ -18,15 +24,15 @@ std::vector<Species> read_astra_bas_gases(std::string_view bytes, const ElementV
 // compositions never create additional candidate compounds.
 std::vector<Species> read_astra_bas_gas_mixtures(std::string_view bytes,
                                                const std::vector<ElementVector>& inventories);
-// Include C(c) for every carbon-bearing inventory. Equilibrium determines its amount.
+// Include supported pure condensates. Equilibrium determines their amounts.
 std::vector<Species> read_astra_bas_neutral_mixtures(std::string_view bytes,
                                                    const std::vector<ElementVector>& inventories);
-// Group neutral intervals per species, including C(c), for a temperature search.
+// Group neutral intervals per species, including condensates, for a temperature search.
 // Validate all source rows but keep only the first fit for C2N and CH3O.
 std::vector<Species> read_astra_bas_grouped_neutral_mixtures(std::string_view bytes,
                                                            const std::vector<ElementVector>& inventories);
 std::vector<std::string> astra_bas_neutral_names(const std::vector<ElementVector>& inventories);
-// Ionized C/H/N/O and noble gas mixtures include C(c) when carbon is present.
+// Ionized mixtures also include all compatible pure condensates.
 // Keep the first fit per species in BAS order after verifying all source rows.
 // The names describe the expected set, including the pinned NASA electron.
 std::vector<Species> read_astra_bas_ionized_mixtures(std::string_view bytes,

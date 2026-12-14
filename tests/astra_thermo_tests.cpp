@@ -41,6 +41,38 @@ void check_catalog_header_comments() {
         rejects([&]{parse_dos(head+"\r\nпомета;"+table);},"fields");
     }
 }
+void check_private_table_fields() {
+    const std::string fields=",300,6000,45.5,5,0,0,0,0,0,1000;";
+    const auto helium=parse_astra_thermo_records("He"+fields+"ENDEND").front();
+    for (bool overlay : {false,true}) {
+        const std::string mode=overlay ? "<Noion<Incomp>" : "<Noion<Inbibl>";
+        const std::string end=overlay ? "\r\nEND" : "\r\nENDEND";
+        const auto head=mode+"P=.1,T=1000,(50%C),(50%Ar);";
+        const auto job=parse_dos(head+"K * C"+fields+"\r\nC"+fields+"Ar"+fields+end);
+        const auto& rows=*job.astra_user_species;
+        const auto groups=group_astra_records(rows,overlay);
+        check(groups.size()==3 && !groups.front().original && job.astra_overlay_database==overlay,
+              "K* must create a separate condensed phase alongside its gas");
+        const auto& solid=find_species(rows,"C(c)");
+        const auto& gas=find_species(rows,"C");
+        check(solid.condensed && !gas.condensed && solid.atoms==gas.atoms && !solid.charge &&
+              solid.reference=="user_supplied_astra_unverified","invalid K* phase or source");
+        check(close(nasa_properties(gas,1000).s_J_mol_K-nasa_properties(solid,1000).s_J_mol_K,
+                    gas_constant*std::log(101325./100000.)),"gas pressure correction applied to K*");
+        const auto spaced=parse_dos(mode+"P=.1,T=1000,[He]=1;H e,3 00,60\r\n00,4 5 .\r\n5,5,0,0,0,0,0,1000;"+end);
+        const auto& row=spaced.astra_user_species->at(0);
+        check(row.name=="He" && row.intervals[0].minimum_K==300 && row.intervals[0].maximum_K==6000 &&
+              row.intervals[0].coefficients==helium.intervals[0].coefficients,"spaces or wrapped numbers changed a fit");
+        for (const auto* invalid : {"C(c)","K*C(c)","K*","+1*C","K*+1*C","H\r\ne"})
+            rejects([&]{parse_dos(head+invalid+fields+"\r\nC"+fields+"Ar"+fields+end);},"formula");
+    }
+    const auto salt=parse_astra_thermo_records("k*NaCl"+fields+"ENDEND").front();
+    check(salt.name=="NaCl(c)" && salt.condensed && salt.atoms==astra_formula_atoms("NaCl"),
+          "lowercase k* or multi-element formula lost");
+    auto invalid=helium;
+    invalid.condensed=true;
+    rejects([&]{validate_astra_user_species({invalid});},"unsupported");
+}
 void check_series_api() {
     const std::string records = "He,300,1200,40,5,0,0,0,0,0,0;";
     for (bool overlay : {false, true}) {
@@ -243,6 +275,7 @@ void check_vt_catalog_states() {
 }
 int main(){try{
  check_catalog_header_comments();
+ check_private_table_fields();
  check_series_api();
  check_inverse_catalog_intervals();
  check_vt_catalog_states();

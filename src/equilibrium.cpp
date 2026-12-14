@@ -135,7 +135,43 @@ double exact_fixed_charge_sum(double a,double b) {
     return sum;
 }
 
-Evaluation evaluate(const Model& model, const std::vector<size_t>& phases, const Vector& x) {
+// If an equimolar pair is almost entirely bound in the same compound
+// (e.g. NaCl vapor, dimers and condensed salt), subtracting two total
+// balances loses the much smaller free-atom balance. Cancel paired atoms
+// symbolically, including those in active phases, before taking logarithms.
+struct PairedPhase {
+    size_t row;
+    int first,second;
+    Vector difference;
+};
+std::optional<PairedPhase> paired_phase(const Model& model) {
+    if(!model.req.fixed_species.empty())return std::nullopt;
+    const auto& active=model.active_elements;
+    for(const auto* phase:model.solids) {
+        checkpoint(model.req.budget);
+        std::vector<size_t> positions;
+        for(size_t j=0;j<active.size();++j)if(phase->atoms[active[j]]>0)positions.push_back(j);
+        if(positions.size()!=2)continue;
+        const int a=active[positions[0]],b=active[positions[1]];
+        if(phase->atoms[a]!=phase->atoms[b] || model.req.element_moles[a]!=model.req.element_moles[b])continue;
+        Vector difference;
+        bool positive=false,negative=false,paired=false;
+        for(const auto* gas:model.gases) {
+            checkpoint(model.req.budget);
+            const double d=gas->atoms[a]-gas->atoms[b];
+            difference.push_back(d);
+            positive|=d>0;
+            negative|=d<0;
+            paired|=d==0 && gas->atoms[a]>0;
+        }
+        if(positive && negative && paired)return PairedPhase{positions[1],a,b,std::move(difference)};
+    }
+    return std::nullopt;
+}
+void center_paired_phase(const Model&,const std::vector<size_t>&,const PairedPhase&,const Vector&,Evaluation&);
+
+Evaluation evaluate(const Model& model, const std::vector<size_t>& phases, const Vector& x,
+                    const std::optional<PairedPhase>& pair=std::nullopt) {
     checkpoint(model.req.budget);
     const size_t m = model.active_elements.size(), charge_index=m+1;
     const size_t phase_start=m+1+(model.req.ionized?1:0), size=phase_start+phases.size();
@@ -254,6 +290,7 @@ Evaluation evaluate(const Model& model, const std::vector<size_t>& phases, const
         }
         out.residual[phase_start+k] = r;
     }
+    if(pair)center_paired_phase(model,phases,*pair,logweights,out);
     return out;
 }
 
@@ -289,6 +326,22 @@ LogGroup log_group(const Model& model,const Vector& logweights,const Vector& coe
     for(double& v:mean)v/=sum;
     return {maximum+std::log(sum),std::move(mean)};
 }
+void center_paired_phase(const Model& model,const std::vector<size_t>& phases,const PairedPhase& pair,
+                         const Vector& weights,Evaluation& out) {
+    for(size_t i:phases) {
+        const auto& atoms=model.solids[i]->atoms;
+        if(atoms[pair.first]!=atoms[pair.second])return;
+    }
+    const auto& active=model.active_elements;
+    const auto plus=log_group(model,weights,pair.difference,1);
+    const auto minus=log_group(model,weights,pair.difference,-1);
+    out.residual[pair.row]=plus.logsum-minus.logsum;
+    auto& row=out.jacobian[pair.row];
+    std::fill(row.begin(),row.end(),0.0);
+    for(size_t j=0;j<active.size();++j)row[j]=plus.mean[j]-minus.mean[j];
+    if(model.req.ionized)row[active.size()+1]=plus.mean.back()-minus.mean.back();
+}
+
 struct CenteredEvaluation { Vector residual; Matrix jacobian; Vector logweights; double logz; };
 void set_centered_state_equation(const Model& model,const LogGroup& all,CenteredEvaluation& out,
                                  int reference_element=-1) {
@@ -1174,6 +1227,10 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
     Vector x = linear_solve(normal, right,req.budget);
     x.push_back(std::log(model.scale));
     if(req.ionized)x.push_back(0);
+    const auto pair=paired_phase(model);
+    if(pair && std::all_of(model.gases.begin(),model.gases.end(),[](const Species* s){return s->charge>=-1 && s->charge<=1;})) {
+        if(auto bounded=bounded_gas_seed(model))x=std::move(*bounded);
+    }
     const Vector initial_gas_guess = x;
     const bool free_ions=req.ionized && ((m>=2 && model.solids.empty()) || carbon_phase) && full_req.fixed_species.empty() &&
         std::all_of(model.gases.begin(),model.gases.end(),[](const Species* s){return s->charge>=-1 && s->charge<=1;});
@@ -1348,9 +1405,11 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
                 restart_gases();
             }
             ++iterations;
-            state = evaluate(model, phases, x);
+            state = evaluate(model, phases, x, pair);
             const double norm = max_abs(state.residual);
             if (norm < 1e-11) {
+                if(pair && max_abs(evaluate(model,phases,x).residual)>1e-8)
+                    throw TPNumericalError("Paired phase full balance failed verification");
                 if(dilution && phases.empty() && !try_diluted())throw TPNumericalError("Centered diluted gas trace balance could not be verified");
                 if(three_eligible && phases.empty()) {
                     std::vector<size_t> order(model.gases.size());for(size_t i=0;i<order.size();++i)order[i]=i;
@@ -1418,7 +1477,7 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
                 Vector candidate = x;
                 for (size_t i = 0; i < x.size(); ++i) candidate[i] += alpha*step[i];
                 try {
-                    Evaluation trial = evaluate(model, phases, candidate);
+                    Evaluation trial = evaluate(model, phases, candidate, pair);
                     if (max_abs(trial.residual) < norm*(1.0-1e-4*alpha)) {
                         x = std::move(candidate); accepted = true; break;
                     }

@@ -567,6 +567,25 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
             bad = invoke(path)
             assert bad.returncode == 2 and not bad.stdout and b'NUL' in bad.stderr, (codec, bad.stderr)
 
+    # U can also have four digits and two decimals after the lost character.
+    u_wide = energy.replace('12345.7 ', '\x004321.76').replace('2.34567  ', '-0.89e+15')
+    p_wide = pressure.replace('I=12345.6 ', 'I=-3951.39')
+    assert len(u_wide) == len(p_wide) == 77 and u_wide.index('M=') == 21
+    wide_table = '\r\n'.join((heading, p_wide, u_wide, ratio.replace('\0', '1')))
+    wide_report = frame([source], wide_table + '\r\n' + wide_table.replace('1350', '1450'))
+    for codec in ('cp866', 'utf8'):
+        path.write_bytes(wide_report.encode(codec))
+        restored = parsed(invoke(path, '--dos-report-input'), 0)
+        assert restored == parsed(invoke(path), 0)
+        assert restored['points'] == expected['points'] and '\0' not in restored['input']['source_text']
+        for damaged in (wide_table.replace('\x004321.76', '\x00432.176'),
+                        wide_table.replace('\x004321.76 ', '\x004321.765'),
+                        wide_table.replace('\x004321.76 ', '\x004321.76\t'),
+                        wide_table.replace('M=', 'X='), wide_table.replace('I=', 'X=')):
+            path.write_bytes(frame([source], damaged).encode(codec))
+            bad = invoke(path, '--dos-report-input')
+            assert bad.returncode == 2 and not bad.stdout and b'NUL' in bad.stderr, (codec, damaged, bad.stderr)
+
     named_ordinary = '<Noion>VAR=INCOMP Исходные данные,P=.1,T=1000,[He]=1;'
     named = parsed(job(box_top+'\n'+named_ordinary+'\n'+box_bottom+'\n'+result_tail, '--dos-report-input'), 0)
     assert named['points'] == parsed(job(named_ordinary), 0)['points']

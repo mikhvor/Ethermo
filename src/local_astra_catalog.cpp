@@ -63,15 +63,11 @@ std::string read_catalog(const fs::path& path) {
 
 // Each N mixture must qualify on its own. Maxima select all elements needed by the immutable snapshot.
 bool include_bas_composition(ElementVector& combined, const ElementVector& amounts) {
-    for (double amount : amounts) if (!std::isfinite(amount) || amount < 0) return false;
-    bool present = false;
+    if (!astra_bas_supports_inventory(amounts)) return false;
     for (std::size_t i = 0; i < amounts.size(); ++i) {
-        if (amounts[i] == 0) continue;
-        if (!astra_bas_atomic_number(element_symbols[i])) return false;
-        present = true;
         combined[i] = (std::max)(combined[i], amounts[i]);
     }
-    return present;
+    return true;
 }
 
 bool bas_compositions(const DosJob& job, ElementVector& inventory) {
@@ -168,8 +164,11 @@ void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
                 // Noble-gas P,T already required a complete installed BAS. Other
                 // ionized jobs used NASA even with a neutral-only file installed.
                 const bool noble_only = std::all_of(inventories.begin(), inventories.end(), [](const ElementVector& amounts) {
-                    return amounts[*element_index("H")] == 0 && amounts[*element_index("O")] == 0 &&
-                           amounts[*element_index("N")] == 0 && amounts[*element_index("C")] == 0;
+                    for(std::size_t i=0;i<amounts.size();++i) if(amounts[i]>0) {
+                        const unsigned z=astra_bas_atomic_number(element_symbols[i]);
+                        if(z!=2 && z!=10 && z!=18 && z!=36 && z!=54)return false;
+                    }
+                    return true;
                 });
                 if (!job.tv && noble_only) throw;
                 job.warnings.push_back(std::string("Для ионного расчёта не удалось загрузить полный набор ASTRA.BAS. Используется встроенная база NASA. ") + e.what());
@@ -197,13 +196,13 @@ void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
             if (!catalog_exists(bas_path)) return;
             ElementVector inventory{};
             if (!bas_compositions(job, inventory)) {
-                job.warnings.push_back("Для этого набора составов используется встроенная база NASA. Локальная ASTRA.BAS поддерживает нейтральные смеси C/H/N/O с добавками He, Ne, Ar, Kr и Xe.");
+                job.warnings.push_back("Для этого набора составов используется встроенная база NASA. Локальная ASTRA.BAS поддерживает смеси C/H/N/O или Li/Na/K/Cl. К каждой группе можно добавлять He, Ne, Ar, Kr и Xe.");
                 return;
             }
             bytes = read_catalog(bas_path);
             rows = read_astra_bas_neutral_mixtures(bytes, bas_inventories(job));
             validate_astra_user_species(rows);
-            if (inventory[*element_index("H")] > 0 && inventory[*element_index("C")] == 0)
+            if (inventory[*element_index("H")] > 0 && std::none_of(rows.begin(),rows.end(),[](const auto& s){return s.condensed;}))
                 job.warnings.push_back("Для водородсодержащих смесей выбираются совместимые нейтральные газы из поддерживаемого набора. Конденсированные вещества из ASTRA.BAS не читались.");
         } else {
             job.warnings.push_back("Загружено дополнение data/astra-incomp.txt. В отчёте указано, какие записи применились при температуре расчёта. Значения пользователя не проверены.");

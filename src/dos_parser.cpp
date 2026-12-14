@@ -383,8 +383,23 @@ void validate_ion_candidates(const ElementVector& atoms, double t, const std::ve
         (void)nasa_properties(s,t);
     };
     validate("e-",-1,std::nullopt);
+    const auto bas_ion=[&](const std::string& name) {
+        return std::any_of(data.begin(),data.end(),[&](const Species& row){
+            return row.name==name && row.reference=="local_astra_bas_unverified";
+        });
+    };
     for(size_t i=0;i<atoms.size();++i) if(atoms[i]>0) {
         checkpoint();
+        // The DOS chloride catalog contains Cl- and no Cl+. Retain the
+        // positive-ion requirement of the built-in NASA catalog separately.
+        if(element_symbols[i]=="Cl" && bas_ion("Cl-")) {
+            if(require_atomic_ions)validate("Cl-",-1,i);
+            continue;
+        }
+        if(element_symbols[i]=="Li" && bas_ion("Li+")) {
+            if(require_atomic_ions)validate("Li+",1,i);
+            continue;
+        }
         const auto it=std::find_if(supported.begin(),supported.end(),[&](const auto& entry){return element_symbols[i]==entry.first;});
         if(it==supported.end()) throw std::runtime_error("Ionized thermodynamic data unavailable for element "+std::string(element_symbols[i]));
         // A user may intentionally exclude this individual ion via ASTRA DEL.
@@ -1152,7 +1167,7 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax) {
     auto head=text.substr(0,semi+1);
     head.replace(target.begin,target.end-target.begin,"NOION");
     auto job=Parser(head,syntax).parse();
-    // The text reader accepts neutral gas records only. ENDEND replaces
+    // The text reader accepts neutral records only. ENDEND replaces
     // the whole catalog, so Ion cannot supply missing charged species.
     // END keeps the base catalog and must not silently disable its ions.
     job.ionized=false;
@@ -1170,7 +1185,7 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax) {
     if(!noion && overlay)
         throw std::runtime_error("Incomp END: для дополнения базы с ионизацией нет поддержки. Укажите Noion для нейтрального расчёта.");
     if(!noion)
-        job.warnings.push_back("В частной базе ENDEND есть только нейтральные газы. Ion не добавляет ионы и электроны из других баз.");
+        job.warnings.push_back("В частной базе ENDEND есть только нейтральные вещества. Ion не добавляет ионы и электроны из других баз.");
     auto& data = block.species;
     if (ordinary_dos_temperature_state(job) && job.values.empty() && job.composition_points.empty())
         (void)select_astra_records(data, job.temperature_K, overlay, {}, &job.elements);

@@ -22,6 +22,22 @@ std::string_view trimmed(std::string_view x) {
 std::string trim(std::string_view x) {
     return std::string(trimmed(x));
 }
+std::string astra_field(std::string_view field, bool numeric) {
+    auto value=trim(field);
+    // DOS ignores spaces within a name or number, but only numbers can
+    // continue inside a token on the next physical line.
+    value.erase(std::remove_if(value.begin(),value.end(),[numeric](char c) {
+        return c==' ' || (numeric && (c=='\r'||c=='\n'));
+    }),value.end());
+    return value;
+}
+bool condensed_prefix(std::string_view id) {
+    return id.size()>=2 && (id[0]=='K' || id[0]=='k') && id[1]=='*';
+}
+bool valid_formula(std::string_view id) {
+    return !id.empty() && id.size()<=32 &&
+           id.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")==id.npos;
+}
 std::string upper(std::string x) {for(char& c:x)if(c>='a'&&c<='z')c=char(c-'a'+'A');return x;}
 double number(const std::string& s) {
     if(s.empty())throw std::runtime_error("Inbibl: empty numeric field");
@@ -49,12 +65,17 @@ double checked_add(double a,double b) {
     return result;
 }
 void validate_record(const Species& sp) {
-    const bool carbon=sp.condensed && sp.reference==bas_reference && sp.name=="C(c)";
-    if(!carbon && (sp.name.empty()||sp.name.size()>32||!std::all_of(sp.name.begin(),sp.name.end(),[](char c){return (c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9');})))
-        throw std::runtime_error("Inbibl: invalid neutral gas formula");
-    if((sp.condensed && !carbon)||sp.charge!=0||sp.synthetic||(sp.reference!=text_reference && sp.reference!=bas_reference)||sp.intervals.size()!=1)
+    if(sp.charge!=0||sp.synthetic||(sp.reference!=text_reference && sp.reference!=bas_reference)||sp.intervals.size()!=1)
         throw std::runtime_error("Inbibl: unsupported species data");
-    const auto atoms=sp.reference==bas_reference ? formula_atoms(carbon ? "C" : sp.name) : astra_formula_atoms(sp.name);
+    auto formula=sp.name;
+    if(sp.condensed) {
+        if(formula.size()<=3 || formula.compare(formula.size()-3,3,"(c)")!=0 ||
+           (sp.reference==bas_reference && !astra_bas_condensed_intervals(sp.name)))
+            throw std::runtime_error("Inbibl: unsupported species data");
+        formula.resize(formula.size()-3);
+    }
+    if(!valid_formula(formula))throw std::runtime_error("Inbibl: invalid neutral formula");
+    const auto atoms=sp.reference==bas_reference ? formula_atoms(formula) : astra_formula_atoms(formula);
     if(atoms!=sp.atoms)throw std::runtime_error("Inbibl: species formula and atoms disagree");
     double mass=0;
     for(size_t i=0;i<atoms.size();++i)if(atoms[i]>0) {
@@ -71,14 +92,20 @@ void validate_record(const Species& sp) {
 }
 }
 void validate_astra_record_count(const std::vector<Species>& rows, bool allow_binary) {
-    if (rows.empty() || rows.size() > astra_bas_neutral_row_limit() + astra_bas_carbon_intervals)
+    if (rows.empty() || rows.size() > astra_bas_neutral_row_limit() + astra_bas_condensed_row_limit())
         throw std::runtime_error("Inbibl: invalid species record count");
     const std::size_t condensed = std::count_if(rows.begin(), rows.end(), [](const Species& row) { return row.condensed; });
-    if (!condensed && rows.size() <= max_astra_thermo_records) return;
-    if (allow_binary && (!condensed || condensed == astra_bas_carbon_intervals) &&
+    if (rows.size() <= max_astra_thermo_records && (!condensed ||
+        std::all_of(rows.begin(),rows.end(),[](const Species& row){return row.reference==text_reference;}))) return;
+    if (allow_binary && condensed <= astra_bas_condensed_row_limit() &&
         rows.size() - condensed <= astra_bas_neutral_row_limit() &&
-        std::all_of(rows.begin(), rows.end(), [](const Species& row) { return row.reference == bas_reference; }))
+        std::all_of(rows.begin(), rows.end(), [](const Species& row) { return row.reference == bas_reference; })) {
+        std::map<std::string,std::size_t> counts;
+        for (const auto& row:rows) if(row.condensed)++counts[row.name];
+        for (const auto& entry:counts) if(astra_bas_condensed_intervals(entry.first)!=entry.second)
+            throw std::runtime_error("Inbibl: invalid species record count for "+entry.first);
         return;
+    }
     throw std::runtime_error("Inbibl: invalid species record count");
 }
 std::vector<AstraSpeciesRows> group_astra_records(const std::vector<Species>& records, bool overlay,
@@ -217,6 +244,7 @@ const Species& resolve_astra_overlay_species_with_checkpoint(const Species& repl
     return *found;
 }
 const Species* find_astra_overlay_species_with_checkpoint(const Species& replacement,const std::function<void()>& checkpoint) {
+    if(replacement.condensed)return nullptr; // K* adds a phase, never replaces the gas.
     const Species* match=nullptr;
     for(const auto& candidate:nasa_species()) {
         if(checkpoint)checkpoint();
@@ -242,9 +270,11 @@ bool is_astra_catalog_header_comment(std::string_view tail) {
         if (field.front() == '<' || field.front() == '[' ||
             (field.front() == '(' && field.find('%') != field.npos)) return true;
         const auto sep = field.find_first_of(",=");
-        const auto name = trimmed(field.substr(0,sep));
-        if (name.empty() || name.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789") != name.npos)
-            return false;
+        // Never discard a complete row with a malformed phase or ion prefix.
+        if (std::count(field.begin(),field.end(),',') >= 10) return true;
+        const auto name = sep!=field.npos && field[sep]=='=' ? trim(field.substr(0,sep)) : astra_field(field.substr(0,sep),false);
+        if (condensed_prefix(name)) return true;
+        if (!valid_formula(name)) return false;
         if (sep != field.npos) {
             if (field[sep] == '=') return true;
             auto value = trimmed(field.substr(sep+1,field.find(',',sep+1)-sep-1));
@@ -256,8 +286,7 @@ bool is_astra_catalog_header_comment(std::string_view tail) {
             }
         } else if (read_astra_terminator(name,AstraRecordTerminator::end)) return true;
         // A valid bare formula can continue on the next line, even before its first comma.
-        if (name.size() > 32) return false;
-        try { (void)astra_formula_atoms(std::string(name)); return true; }
+        try { (void)astra_formula_atoms(name); return true; }
         catch (const std::runtime_error&) { return false; }
     };
     bool has_text = false;
@@ -289,11 +318,15 @@ std::size_t astra_job_catalog_extent(std::string_view records, AstraRecordTermin
     }
     return records.size();
 }
-Species astra_species_from_fields(const std::string& id, const std::array<double,10>& v, AstraRecordSource source) {
-    if(id.empty()||id.size()>32||!std::all_of(id.begin(),id.end(),[](char c){return (c>='A'&&c<='Z')||(c>='a'&&c<='z')||(c>='0'&&c<='9');}))
-        throw std::runtime_error("Inbibl: invalid neutral gas formula");
-    const bool condensed=source==AstraRecordSource::binary_condensed_carbon;
-    if(condensed && id!="C")throw std::runtime_error("ASTRA.BAS: unsupported condensed species");
+Species astra_species_from_fields(const std::string& raw_id, const std::array<double,10>& v, AstraRecordSource source) {
+    const bool text_condensed=source==AstraRecordSource::text && condensed_prefix(raw_id);
+    const auto id=text_condensed ? raw_id.substr(2) : raw_id;
+    if(!valid_formula(id))throw std::runtime_error("Inbibl: invalid neutral formula");
+    const bool binary_condensed=source==AstraRecordSource::binary_condensed || source==AstraRecordSource::binary_condensed_carbon;
+    if((source==AstraRecordSource::binary_condensed_carbon && id!="C") ||
+       (binary_condensed && !astra_bas_condensed_intervals(id+"(c)")))
+        throw std::runtime_error("ASTRA.BAS: unsupported condensed species");
+    const bool condensed=text_condensed || binary_condensed;
     const auto atoms=source==AstraRecordSource::text ? astra_formula_atoms(id) : formula_atoms(id);
     if(!std::all_of(v.begin(),v.end(),[](double value){return std::isfinite(value);}))
         throw std::runtime_error("Inbibl: invalid numeric field");
@@ -305,7 +338,7 @@ Species astra_species_from_fields(const std::string& id, const std::array<double
     // The ideal gas pressure conversion does not apply to a condensed phase.
     const double s0=condensed ? entropy : checked_add(entropy,std::log(101325./100000.));
     std::array<double,9> c{checked_scale(f3,k*2e8),0,checked_scale(f2,k),checked_scale(f5,k*2e-4),checked_scale(f6,k*6e-8),checked_scale(f7,k*12e-12),0,enthalpy,s0};
-    return {condensed ? "C(c)" : id,atoms,condensed,{{v[0],v[1],c}},false,0,source==AstraRecordSource::text ? text_reference : bas_reference};
+    return {condensed ? id+"(c)" : id,atoms,condensed,{{v[0],v[1],c}},false,0,source==AstraRecordSource::text ? text_reference : bas_reference};
 }
 AstraThermoBlock parse_astra_thermo_block(const std::string& records, AstraRecordTerminator allowed) {
     if(records.size()>1024*1024)throw std::runtime_error("Inbibl: data exceeds 1 MiB");
@@ -323,7 +356,12 @@ AstraThermoBlock parse_astra_thermo_block(const std::string& records, AstraRecor
         }
         const auto row=std::string_view(records).substr(pos,semi-pos);pos=semi+1;
         std::vector<std::string> fields;size_t a=0;
-        for(;;) {const auto b=row.find(',',a);fields.push_back(trim(row.substr(a,b==std::string_view::npos?b:b-a)));if(b==std::string_view::npos)break;a=b+1;}
+        for(;;) {
+            const auto b=row.find(',',a);
+            fields.push_back(astra_field(row.substr(a,b==std::string_view::npos?b:b-a),!fields.empty()));
+            if(b==std::string_view::npos)break;
+            a=b+1;
+        }
         if(fields.size()!=11)throw std::runtime_error("Inbibl: expected formula and ten numeric fields");
         if(result.size()>=max_astra_thermo_records)throw std::runtime_error("Inbibl: too many species records");
         std::array<double,10> v{};for(size_t i=0;i<v.size();++i)v[i]=number(fields[i+1]);

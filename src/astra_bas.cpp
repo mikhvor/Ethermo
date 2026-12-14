@@ -13,7 +13,8 @@
 namespace ethermo {
 unsigned astra_bas_atomic_number(std::string_view symbol) {
     constexpr std::pair<std::string_view,unsigned> supported[] = {
-        {"H",1},{"He",2},{"C",6},{"N",7},{"O",8},{"Ne",10},{"Ar",18},{"Kr",36},{"Xe",54}
+        {"H",1},{"He",2},{"Li",3},{"C",6},{"N",7},{"O",8},{"Ne",10},
+        {"Na",11},{"Cl",17},{"Ar",18},{"K",19},{"Kr",36},{"Xe",54}
     };
     for (const auto& entry : supported) if (entry.first == symbol) return entry.second;
     return 0;
@@ -29,7 +30,7 @@ struct Gas {
     const char* name;
     std::uint32_t element_code, count_code;
     unsigned ranges, cation_ranges{}, anion_ranges{};
-    bool repeated_fit{};
+    unsigned repeated_phase{}; // Two complete fits for this phase, or zero.
     unsigned intervals(unsigned phase) const {
         return phase==2 ? ranges : phase==3 ? cation_ranges : anion_ranges;
     }
@@ -71,7 +72,7 @@ constexpr Gas gases[] = {
     {"CN",6'07'00'00,1'01'00'00,2,2,1}, {"CN2",6'07'00'00,1'02'00'00,1},
     // The catalog contains two C2N fits with identical bounds. INFO and ASTRA
     // use the first covering row. The neutral row API preserves both records.
-    {"C2N",6'07'00'00,2'01'00'00,2,0,0,true},
+    {"C2N",6'07'00'00,2'01'00'00,2,0,0,2},
     {"C2N2",6'07'00'00,2'02'00'00,2}, {"NCO",7'06'08'00,1'01'01'00,1},
     {"N2C",7'06'00'00,2'01'00'00,2},
     {"CH",6'01'00'00,1'01'00'00,2,2}, {"CH2",6'01'00'00,1'02'00'00,1},
@@ -92,7 +93,7 @@ constexpr Gas gases[] = {
     {"CHO",6'01'08'00,1'01'01'00,2,1}, {"CHO2",6'01'08'00,1'01'02'00,2},
     {"CH2O",6'01'08'00,1'02'01'00,2}, {"CH2O2",6'01'08'00,1'02'02'00,2},
     // CH3O has two consecutive fits, each split into the same two intervals.
-    {"CH3O",6'01'08'00,1'03'01'00,4,0,0,true}, {"CH4O",6'01'08'00,1'04'01'00,2},
+    {"CH3O",6'01'08'00,1'03'01'00,4,0,0,2}, {"CH4O",6'01'08'00,1'04'01'00,2},
     {"C2H4O2",6'01'08'00,2'04'02'00,2}, {"C2H6O",6'01'08'00,2'06'01'00,2},
     {"C3H6O",6'01'08'00,3'06'01'00,3}, {"C4H8O",6'01'08'00,4'08'01'00,2},
     {"C2H4O",6'01'08'00,2'04'01'00,2},
@@ -100,6 +101,33 @@ constexpr Gas gases[] = {
     {"C2HN",6'01'07'00,2'01'01'00,1}, {"C3HN",6'01'07'00,3'01'01'00,2},
     {"C5HN",6'01'07'00,5'01'01'00,2}, {"C7HN",6'01'07'00,7'01'01'00,2},
     {"C9HN",6'01'07'00,9'01'01'00,2},
+    // The alkali cations each have two sets of source rows. Li3 and K2
+    // occur only as cations in this catalog.
+    {"Cl",17'00'00'00,1'00'00'00,1,0,1}, {"Cl2",17'00'00'00,2'00'00'00,2},
+    {"Li",3'00'00'00,1'00'00'00,2,2,0,3}, {"Li2",3'00'00'00,2'00'00'00,2,4,0,3},
+    {"Li3",3'00'00'00,3'00'00'00,0,2,0,3},
+    {"Na",11'00'00'00,1'00'00'00,2,2,0,3}, {"Na2",11'00'00'00,2'00'00'00,2},
+    {"K",19'00'00'00,1'00'00'00,2,2,0,3}, {"K2",19'00'00'00,2'00'00'00,0,4,0,3},
+    {"LiCl",3'17'00'00,1'01'00'00,2}, {"Li2Cl2",3'17'00'00,2'02'00'00,1},
+    {"Li3Cl3",3'17'00'00,3'03'00'00,1},
+    {"NaCl",11'17'00'00,1'01'00'00,2}, {"Na2Cl2",11'17'00'00,2'02'00'00,1},
+    {"Na3Cl3",11'17'00'00,3'03'00'00,1},
+    {"KCl",19'17'00'00,1'01'00'00,1}, {"K2Cl2",19'17'00'00,2'02'00'00,1},
+    {"LiNa",3'11'00'00,1'01'00'00,2}, {"LiNaCl2",3'11'17'00,1'01'02'00,1},
+    {"LiK",3'19'00'00,1'01'00'00,2}, {"LiKCl2",3'19'17'00,1'01'02'00,1},
+    {"NaK",11'19'00'00,1'01'00'00,2}, {"NaKCl2",11'19'17'00,1'01'02'00,2},
+};
+struct Condensate {
+    std::string_view name;
+    std::uint32_t element_code, count_code;
+    std::size_t ranges;
+};
+constexpr Condensate condensates[] = {
+    {"C(c)",6'00'00'00,1'00'00'00,astra_bas_carbon_intervals},
+    {"Li(c)",3'00'00'00,1'00'00'00,3}, {"Na(c)",11'00'00'00,1'00'00'00,3},
+    {"K(c)",19'00'00'00,1'00'00'00,3},
+    {"LiCl(c)",3'17'00'00,1'01'00'00,2}, {"NaCl(c)",11'17'00'00,1'01'00'00,2},
+    {"KCl(c)",19'17'00'00,1'01'00'00,2},
 };
 std::uint32_t word(std::string_view bytes, std::size_t offset) {
     const auto* p = reinterpret_cast<const unsigned char*>(bytes.data()+offset);
@@ -131,23 +159,30 @@ struct RangeState {
     std::vector<std::pair<double,double>> first_fit;
     std::size_t species_index{};
 };
+const char* inventory_error(const ElementVector& inventory, std::array<bool,100>& active, bool noble_only) {
+    bool chno=false, salts=false, present=false;
+    for (std::size_t i=0; i<inventory.size(); ++i) {
+        if (!std::isfinite(inventory[i]) || inventory[i]<0) return "ASTRA.BAS: invalid input element amount";
+        if (inventory[i]==0) continue;
+        const auto z=astra_bas_atomic_number(element_symbols[i]);
+        if (!z) return "ASTRA.BAS: unsupported input element";
+        if (z==1 || z==6 || z==7 || z==8) chno=true;
+        if (z==3 || z==11 || z==17 || z==19) salts=true;
+        if (noble_only && (chno || salts)) return "ASTRA.BAS: unsupported input element for noble gas ions";
+        if (chno && salts) return "ASTRA.BAS: unsupported input element combination";
+        active[z]=true;
+        present=true;
+    }
+    return present ? nullptr : "ASTRA.BAS: empty input element inventory";
+}
 auto catalog_filter(const std::vector<ElementVector>& inventories, CatalogUse use) {
     if (inventories.empty()) throw std::runtime_error("ASTRA.BAS: empty composition list");
     std::vector<std::array<bool,100>> active_inventories;
     active_inventories.reserve(inventories.size());
     for (const auto& inventory : inventories) {
         std::array<bool,100> active{};
-        for (std::size_t i=0; i<inventory.size(); ++i) {
-            if (!std::isfinite(inventory[i]) || inventory[i]<0) throw std::runtime_error("ASTRA.BAS: invalid input element amount");
-            if (inventory[i] == 0) continue;
-            const auto z = astra_bas_atomic_number(element_symbols[i]);
-            if (!z) throw std::runtime_error("ASTRA.BAS: unsupported input element");
-            if (use == CatalogUse::ionized_noble_species && z != 2 && z != 10 && z != 18 && z != 36 && z != 54)
-                throw std::runtime_error("ASTRA.BAS: unsupported input element for noble gas ions");
-            active[z] = true;
-        }
-        if (std::none_of(active.begin(),active.end(),[](bool present){return present;}))
-            throw std::runtime_error("ASTRA.BAS: empty input element inventory");
+        if (const auto* error=inventory_error(inventory,active,use==CatalogUse::ionized_noble_species))
+            throw std::runtime_error(error);
         active_inventories.push_back(active);
     }
     return [sets=std::move(active_inventories)](std::uint32_t code) {
@@ -164,8 +199,8 @@ std::vector<Species> read_catalog(std::string_view bytes, const std::vector<Elem
     // Phase 2 is neutral, 3 is positive and 4 is negative. Bounds and
     // source indices are independent even for ions of the same formula.
     std::array<std::array<RangeState,std::size(gases)>,3> states{};
-    const bool include_carbon = use != CatalogUse::neutral_rows && requested(6'00'00'00);
-    RangeState carbon{};
+    const bool include_condensates = use != CatalogUse::neutral_rows;
+    std::array<RangeState,std::size(condensates)> condensed{};
     std::vector<Species> result;
     const auto append = [&](RangeState& state, Species row) {
         if (grouped && state.count) {
@@ -181,16 +216,23 @@ std::vector<Species> read_catalog(std::string_view bytes, const std::vector<Elem
             const auto identity = word(bytes,offset + 18*field_bytes);
             const auto elements_code = identity % phase_unit;
             const auto phase = identity / phase_unit;
-            if (include_carbon && phase == 1 && elements_code == 6'00'00'00) {
-                if (word(bytes,offset + 19*field_bytes) != 1'00'00'00)
-                    throw std::runtime_error("ASTRA.BAS: invalid condensed carbon atom count");
+            if (include_condensates && phase == 1 && requested(elements_code)) {
+                const auto item=std::find_if(std::begin(condensates),std::end(condensates),[&](const auto& c) {
+                    return c.element_code==elements_code;
+                });
+                if (item==std::end(condensates)) continue;
+                if (word(bytes,offset + 19*field_bytes) != item->count_code)
+                    throw std::runtime_error("ASTRA.BAS: invalid condensed atom count for "+std::string(item->name));
+                auto& state=condensed[item-std::begin(condensates)];
                 std::array<double,10> values;
                 for (std::size_t f=0; f<values.size(); ++f) values[f] = real(bytes,offset + f*field_bytes);
-                if (carbon.count >= astra_bas_carbon_intervals || (carbon.count && carbon.last_upper != values[0]))
-                    throw std::runtime_error("ASTRA.BAS: duplicate or discontinuous condensed carbon intervals");
-                append(carbon,astra_species_from_fields("C",values,AstraRecordSource::binary_condensed_carbon));
-                ++carbon.count;
-                carbon.last_upper = values[1];
+                if (state.count>=item->ranges || (state.count && state.last_upper!=values[0] &&
+                    !(state.count==1 && astra_bas_rounding_gap(item->name,state.last_upper,values[0]))))
+                    throw std::runtime_error("ASTRA.BAS: duplicate or discontinuous condensed intervals for "+std::string(item->name));
+                const auto formula=std::string(item->name.substr(0,item->name.size()-3));
+                append(state,astra_species_from_fields(formula,values,AstraRecordSource::binary_condensed));
+                ++state.count;
+                state.last_upper=values[1];
                 continue;
             }
             if (ionized && !elements_code && (phase == 3 || phase == 4))
@@ -213,7 +255,7 @@ std::vector<Species> read_catalog(std::string_view bytes, const std::vector<Elem
             const auto ranges = gas->intervals(phase);
             if (state.count >= ranges)
                 throw std::runtime_error("ASTRA.BAS: duplicate gas intervals");
-            const bool repeated = !charged && gas->repeated_fit;
+            const bool repeated = gas->repeated_phase==phase;
             const auto bounds = std::pair{values[0],values[1]};
             const bool second_fit = repeated && state.count >= ranges/2;
             if (second_fit) {
@@ -229,7 +271,7 @@ std::vector<Species> read_catalog(std::string_view bytes, const std::vector<Elem
                 row.name = gas->label(phase);
                 row.charge = phase==3 ? 1 : -1;
             }
-            // Validate even the repeated C2N and CH3O fits above. Only the
+            // Validate even the repeated neutral and cation fits above. Only the
             // first is active in a snapshot with grouped intervals.
             if (!grouped || !second_fit) append(state,std::move(row));
             ++state.count;
@@ -242,8 +284,12 @@ std::vector<Species> read_catalog(std::string_view bytes, const std::vector<Elem
             if (states[phase-2][i].count != gases[i].intervals(phase))
                 throw std::runtime_error("ASTRA.BAS: missing gas intervals for "+gases[i].label(phase));
     }
-    if (include_carbon && carbon.count != astra_bas_carbon_intervals)
-        throw std::runtime_error("ASTRA.BAS: missing intervals for condensed carbon");
+    if (include_condensates) for (std::size_t i=0;i<std::size(condensates);++i) {
+        const auto& item=condensates[i];
+        if (requested(item.element_code) && condensed[i].count!=item.ranges)
+            throw std::runtime_error("ASTRA.BAS: missing intervals for condensed "+
+                                     (item.name=="C(c)" ? "carbon" : std::string(item.name)));
+    }
     if (ionized) result.push_back(find_species(nasa_species(),"e-"));
     return result;
 }
@@ -255,10 +301,28 @@ std::vector<std::string> mixture_names(const std::vector<ElementVector>& invento
         for (unsigned phase=2; phase<=(ionized ? 4U : 2U); ++phase)
             if (gas.intervals(phase)) names.push_back(gas.label(phase));
     }
-    if (requested(6'00'00'00)) names.emplace_back("C(c)");
+    for (const auto& item:condensates) if (requested(item.element_code)) names.emplace_back(item.name);
     if (ionized) names.emplace_back("e-");
     return names;
 }
+}
+bool astra_bas_supports_inventory(const ElementVector& inventory) {
+    std::array<bool,100> active{};
+    return inventory_error(inventory,active,false)==nullptr;
+}
+std::size_t astra_bas_condensed_intervals(std::string_view canonical_name) noexcept {
+    for (const auto& item:condensates) if (item.name==canonical_name) return item.ranges;
+    return 0;
+}
+std::size_t astra_bas_condensed_row_limit() noexcept {
+    std::size_t total=0;
+    for (const auto& item:condensates) total+=item.ranges;
+    return total;
+}
+bool astra_bas_rounding_gap(std::string_view canonical_name, double previous_max, double next_min) noexcept {
+    // These are exact adjacent binary32 bounds, not a general tolerance.
+    return (canonical_name=="Na(c)" && previous_max==371.009979248046875 && next_min==371.010009765625) ||
+           (canonical_name=="Li(c)" && previous_max==453.689971923828125 && next_min==453.69000244140625);
 }
 std::size_t astra_bas_neutral_row_limit() noexcept {
     std::size_t total = 0;

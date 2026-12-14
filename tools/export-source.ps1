@@ -66,6 +66,7 @@ $files = @(
   'tests/hp_tests.cpp', 'tests/uv_tests.cpp', 'tests/json_test.hpp', 'tests/ion_source_test.py', 'tests/nasa_expanded_tests.cpp', 'tests/nasa_alkali_cantera.py', 'tests/nasa_alkali_ho_cantera.py', 'tests/nasa_expanded_cantera.py', 'tests/nasa_c2h5_cantera.py', 'tests/nasa_nho_cantera.py', 'tests/nasa_chon_cantera.py', 'tests/nasa_ions_tests.cpp', 'tests/nasa_ions_hp_tests.cpp', 'tests/nasa_tv_tests.cpp', 'tests/nasa_uv_tests.cpp', 'tests/phase_grid_tests.cpp',
   'tests/nasa_kr_xe_cli.py',
   'tests/astra_air_cli.py',
+  'tests/astra_salt_cli.py',
   'src/local_astra_catalog.hpp', 'src/local_astra_catalog.cpp', 'src/astra_bas.hpp', 'src/astra_bas.cpp', 'tests/astra_bas_tests.cpp',
   'tests/nasa_noble_cantera.py', 'tests/relaxation_tests.cpp', 'tests/ps_tests.cpp', 'tests/vs_tests.cpp', 'tests/segment_search_tests.cpp', 'tests/segment_execute_tests.cpp', 'tests/segment_report_tests.cpp', 'tests/segment_dos_tests.cpp', 'tests/series_tests.cpp', 'tests/test_sandbox.hpp',
   'tests/test_sandbox_tests.cpp', 'tests/transport_source_test.py', 'tests/transport_tests.inc',

@@ -214,8 +214,7 @@ void check_ch_catalog(std::string data) {
     verify(cho,118,58);
     verify(chn,111,57);
     verify(chno,176,91);
-    check(astra_bas_neutral_row_limit()==185,"binary neutral row limit");
-    verify(all,astra_bas_neutral_row_limit(),99);
+    verify(all,185,99);
     const auto complete=read_astra_bas_gases(data,chno);
     const auto& hcn=find_species(complete,"HCN");
     const auto& hnc=find_species(complete,"HNC");
@@ -338,6 +337,137 @@ void check_grouped_neutral_mixtures(const std::string& data) {
     rejects([&]{astra_bas_neutral_names({});},"empty");
 }
 
+void check_chlorides(std::string data) {
+    const auto metals=inputs({"Li","Na","K","Cl"});
+    const auto noble_mix=inputs({"Li","Na","K","Cl","He","Ne","Ar","Kr","Xe"});
+    const auto chno=inputs({"C","H","N","O","He","Ne","Ar","Kr","Xe"});
+    const auto invalid=inputs({"Cl","H","Ar"});
+    check(astra_bas_supports_inventory(noble_mix) && astra_bas_supports_inventory(chno) &&
+          !astra_bas_supports_inventory({}) && !astra_bas_supports_inventory(invalid) &&
+          !astra_bas_supports_inventory(inputs({"K","O"})) && !astra_bas_supports_inventory(inputs({"S"})),
+          "BAS inventory families must be checked per composition");
+    auto negative=metals;
+    negative[*element_index("K")]=-1;
+    check(!astra_bas_supports_inventory(negative),"negative alkali amount accepted");
+    rejects([&]{astra_bas_neutral_names({invalid});},"unsupported input element");
+    rejects([&]{read_astra_bas_ionized_mixtures(data,{invalid});},"unsupported input element");
+    rejects([&]{read_astra_bas_ionized_noble_gases(data,metals);},"unsupported input element");
+    check(astra_bas_neutral_row_limit()==218 && astra_bas_condensed_row_limit()==18 &&
+          astra_bas_condensed_intervals("C(c)")==astra_bas_carbon_intervals &&
+          !astra_bas_condensed_intervals("NaCl") && !astra_bas_condensed_intervals("Cl(c)"),
+          "BAS row limits or unknown condensate lookup");
+
+    struct Fixture {const char* name; unsigned code, counts, intervals;};
+    const Fixture species[]{
+        {"Cl",217000000,1000000,1}, {"Cl2",217000000,2000000,2},
+        {"Li",203000000,1000000,2}, {"Li2",203000000,2000000,2},
+        {"Na",211000000,1000000,2}, {"Na2",211000000,2000000,2}, {"K",219000000,1000000,2},
+        {"LiCl",203170000,1010000,2}, {"Li2Cl2",203170000,2020000,1}, {"Li3Cl3",203170000,3030000,1},
+        {"NaCl",211170000,1010000,2}, {"Na2Cl2",211170000,2020000,1}, {"Na3Cl3",211170000,3030000,1},
+        {"KCl",219170000,1010000,1}, {"K2Cl2",219170000,2020000,1},
+        {"LiNa",203110000,1010000,2}, {"LiNaCl2",203111700,1010200,1},
+        {"LiK",203190000,1010000,2}, {"LiKCl2",203191700,1010200,1},
+        {"NaK",211190000,1010000,2}, {"NaKCl2",211191700,1010200,2},
+        {"Li(c)",103000000,1000000,3}, {"Na(c)",111000000,1000000,3}, {"K(c)",119000000,1000000,3},
+        {"LiCl(c)",103170000,1010000,2}, {"NaCl(c)",111170000,1010000,2}, {"KCl(c)",119170000,1010000,2},
+        {"Cl-",417000000,101000000,1}, {"Li+",303000000,101000000,1}, {"Li2+",303000000,102000000,2},
+        {"Li3+",303000000,103000000,1}, {"Na+",311000000,101000000,1}, {"K+",319000000,101000000,1},
+        {"K2+",319000000,102000000,2}
+    };
+    // Keep repeated fits well away from their first rows, as in the catalog.
+    constexpr unsigned start=4300, repeat=300;
+    unsigned next=start;
+    for (const auto& item:species) {
+        for (unsigned j=0;j<item.intervals;++j) {
+            const float lo=j==0 ? 300.f : j==1 ? 1800.f : 3200.f;
+            const float hi=j+1==item.intervals ? 6000.f : j==0 ? 1800.f : 3200.f;
+            record(data,next,item.code,item.counts,lo,hi);
+            if (item.code/100000000==3) {
+                record(data,next+repeat,item.code,item.counts,lo,hi);
+                set_word(data,next+repeat,2,0x43000000); // Different entropy for the second fit.
+            }
+            ++next;
+        }
+    }
+    const auto neutral=read_astra_bas_grouped_neutral_mixtures(data,{metals});
+    const auto ions=read_astra_bas_ionized_mixtures(data,{metals});
+    check(neutral.size()==27 && ions.size()==35 && ions.back().name=="e-" &&
+          read_astra_bas_gases(data,metals).size()==33 && read_astra_bas_neutral_mixtures(data,{metals}).size()==48,
+          "incomplete chloride catalog");
+    auto names=astra_bas_ionized_names({metals});
+    auto uncharged=astra_bas_neutral_names({metals});
+    check(names.size()==ions.size() && names.back()=="e-" && uncharged.size()==neutral.size(),
+          "incorrect number of chloride names");
+    next=start;
+    for (const auto& item:species) {
+        const auto phase=item.code/100000000;
+        const auto& s=find_species(ions,item.name);
+        check(s.intervals.size()==item.intervals && s.condensed==(phase==1) &&
+              s.charge==(phase==3 ? 1 : phase==4 ? -1 : 0) &&
+              std::count(names.begin(),names.end(),item.name)==1,"wrong chloride phase, charge or intervals");
+        if (phase<=2) {
+            check(find_species(neutral,item.name).atoms==s.atoms &&
+                  std::count(uncharged.begin(),uncharged.end(),item.name)==1,"missing neutral chloride species");
+            if (phase==1) check(astra_bas_condensed_intervals(item.name)==item.intervals,"condensate row count");
+        }
+        auto bad=data;
+        const unsigned last=next+item.intervals-1+(phase==3 ? repeat : 0);
+        set_word(bad,last,18,0);
+        rejects([&]{read_astra_bas_ionized_mixtures(bad,{metals});},"missing");
+        bad=data; set_word(bad,last,2,0x7fc00000);
+        rejects([&]{read_astra_bas_ionized_mixtures(bad,{metals});},"numeric field");
+        if (phase==3) {
+            for (const auto& range:s.intervals)
+                check(range.coefficients==find_species(ions,"Cl-").intervals.front().coefficients,
+                      "second cation fit replaced the first");
+            bad=data; record(bad,last,item.code,item.counts,item.intervals==2 ? 1800.f : 300.f,5999);
+            rejects([&]{read_astra_bas_ionized_mixtures(bad,{metals});},"mismatched");
+        }
+        if (phase==1 && item.intervals==3) {
+            const float lower=std::string_view(item.name)=="Li(c)" ? 453.69f : 371.01f;
+            const float upper=std::nextafter(lower,0.f);
+            bad=data;
+            record(bad,next,item.code,item.counts,300,upper);
+            record(bad,next+1,item.code,item.counts,lower,3200);
+            if (std::string_view(item.name)=="K(c)") {
+                rejects([&]{read_astra_bas_neutral_mixtures(bad,{metals});},"discontinuous");
+            } else {
+                const auto grouped=read_astra_bas_grouped_neutral_mixtures(bad,{metals});
+                const auto& metal=find_species(grouped,item.name);
+                check(astra_bas_rounding_gap(item.name,upper,lower) &&
+                      metal.intervals[0].maximum_K==upper && metal.intervals[1].minimum_K==lower &&
+                      !thermo_interval_at(metal,(double(upper)+lower)/2),"source rounding gap was filled");
+                record(bad,next+1,item.code,item.counts,std::nextafter(lower,6000.f),3200);
+                rejects([&]{read_astra_bas_grouped_neutral_mixtures(bad,{metals});},"discontinuous");
+            }
+        }
+        next+=item.intervals;
+    }
+    const auto& nacl=find_species(neutral,"NaCl(c)");
+    check(nacl.atoms==inputs({"Na","Cl"}) &&
+          std::abs(nasa_properties(find_species(neutral,"NaCl"),1000).s_J_mol_K-
+                   nasa_properties(nacl,1000).s_J_mol_K-gas_constant*std::log(101325./100000.))<1e-10,
+          "condensed salt incorrectly received the gas pressure correction");
+    const std::vector<ElementVector> separate{inputs({"Na","Cl"}),inputs({"Li","Cl"}),inputs({"K","Cl"})};
+    const auto distinct=read_astra_bas_grouped_neutral_mixtures(data,separate);
+    check(distinct.size()==21 && read_astra_bas_ionized_mixtures(data,separate).size()==29,
+          "separate chlorides invented mixed metal species");
+    for (const auto& s:distinct)
+        check((s.atoms[*element_index("Na")]>0)+(s.atoms[*element_index("Li")]>0)+
+              (s.atoms[*element_index("K")]>0)<=1,"cross-inventory metal compound");
+    check(read_astra_bas_neutral_mixtures(data,{noble_mix}).size()==55 &&
+          read_astra_bas_ionized_mixtures(data,{noble_mix}).size()==46,"inert chloride mixture incomplete");
+    const auto all=read_astra_bas_neutral_mixtures(data,{chno,noble_mix});
+    check(all.size()==236 && read_astra_bas_ionized_mixtures(data,{chno,noble_mix}).size()==172,
+          "disjoint CHNO and chloride inventories lost or duplicated rows");
+    validate_astra_user_species(all);
+    auto bad=data;
+    record(bad,next,219000000,2000000);
+    rejects([&]{read_astra_bas_gases(bad,metals);},"unrecognized neutral"); // Only K2+ is supported.
+    bad=data; record(bad,next,119170000,2020000);
+    rejects([&]{read_astra_bas_neutral_mixtures(bad,{metals});},"atom count");
+}
+
 void check_ionized_mixtures(std::string data, unsigned ch3o) {
     // Replace the intentionally malformed ions and C(c) from the gas-only tests.
     set_word(data,2006,18,0);
@@ -376,6 +506,7 @@ void check_ionized_mixtures(std::string data, unsigned ch3o) {
         if (ion.rows==2) record(data,next++,ion.identity,ion.counts,2200,6000);
     }
     check_grouped_neutral_mixtures(data);
+    check_chlorides(data);
     const auto steam=inputs({"H","O"}), air=inputs({"N","O"}), hno=inputs({"H","N","O"});
     const auto carbon=inputs({"C"}), chno=inputs({"C","H","N","O"});
     const auto all=inputs({"C","H","N","O","He","Ne","Ar","Kr","Xe"});

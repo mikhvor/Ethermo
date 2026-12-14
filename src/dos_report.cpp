@@ -55,11 +55,11 @@ std::string_view trim_report_line(std::string_view line) {
     if (first == line.npos) return {};
     return line.substr(first, line.find_last_not_of(" \t\r") + 1 - first);
 }
-// In some original SI tables a NUL replaces the first digit of U or k".
-// Validate the surrounding printed fields without reconstructing the digit.
+// In some original SI tables a NUL replaces the first character of U or k".
+// Validate the surrounding printed fields without reconstructing that value.
 bool padded_equilibrium_row(std::string_view report, std::size_t input_end, std::size_t start, std::string_view line) {
     if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
-    if (line.size() != 77 || line[8] != '\0' || line.substr(15,6) != "      ") return false;
+    if (line.size() != 77 || line[8] != '\0') return false;
     const auto number = [](std::string_view row, std::size_t at, std::size_t limit, std::string_view label) {
         if (row.substr(at,label.size()) != label) return false;
         auto value = row.substr(at+label.size(),limit-at-label.size());
@@ -88,8 +88,10 @@ bool padded_equilibrium_row(std::string_view report, std::size_t input_end, std:
     };
     if (line.substr(0,8) == "      U=") {
         const auto dot=line.find_first_not_of("0123456789",9);
-        if ((dot!=12 && dot!=13) || line[dot]!='.' || line.find_first_not_of("0123456789",dot+1)!=15)
-            return false;
+        if ((dot!=12 && dot!=13) || line[dot]!='.')return false;
+        const auto end=line.find_first_not_of("0123456789",dot+1);
+        if (!(end==15 && line.substr(15,6)=="      ") &&
+            !(dot==13 && end==16 && line.substr(16,5)=="     "))return false;
         const auto pressure=previous(), heading=previous();
         return trim_report_line(heading)=="Характеристики равновесия - СИ" &&
                pressure.size()==77 && pressure.substr(0,6)=="      " &&
@@ -98,6 +100,7 @@ bool padded_equilibrium_row(std::string_view report, std::size_t input_end, std:
                number(line,21,35,"M=") && number(line,35,51,"Cp=") && number(line,51,64,"k=") && number(line,64,77,"Cp\"=");
     }
     if (line.substr(0,8) != "     k\"=" || line[9] != '.' || line.find_first_not_of("0123456789",10) != 15 ||
+        line.substr(15,6) != "      " ||
         !number(line,21,35,"A=") || !number(line,35,50,"Mu=") || !number(line,50,64,"Lt=") || !number(line,64,77,"Lt\"="))
         return false;
     const auto energy = previous(), pressure = previous(), heading = previous();
@@ -1228,13 +1231,13 @@ void validate_bas_snapshot(const DosJob& job, const std::vector<Species>& snapsh
     std::set<std::string> expected(names.begin(),names.end());
     if (snapshot.size()!=expected.size()) throw std::runtime_error("ASTRA.BAS: incomplete mixture snapshot");
     for (const auto& species : snapshot) {
-        const bool carbon=species.name=="C(c)";
-        if (!expected.erase(species.name) || species.condensed!=carbon || species.synthetic || species.intervals.empty() ||
-            (carbon && species.intervals.size()!=astra_bas_carbon_intervals))
+        const auto phase_ranges=astra_bas_condensed_intervals(species.name);
+        if (!expected.erase(species.name) || species.condensed!=(phase_ranges!=0) || species.synthetic || species.intervals.empty() ||
+            (phase_ranges && species.intervals.size()!=phase_ranges))
             throw std::runtime_error("ASTRA.BAS: unexpected record in mixture");
         const bool electron=species.name=="e-";
         const int charge=species.name.back()=='-' ? -1 : species.name.back()=='+' ? 1 : 0;
-        const auto formula=carbon ? "C" : charge ? species.name.substr(0,species.name.size()-1) : species.name;
+        const auto formula=species.name.substr(0,species.name.size()-(phase_ranges ? 3 : charge ? 1 : 0));
         const auto atoms=electron ? ElementVector{} : formula_atoms(formula);
         if (species.charge!=charge || species.atoms!=atoms)
             throw std::runtime_error("ASTRA.BAS: incorrect atom count or charge for "+species.name);
@@ -1247,13 +1250,23 @@ void validate_bas_snapshot(const DosJob& job, const std::vector<Species>& snapsh
             if (range.origin!=IntervalOrigin::source || !std::isfinite(range.minimum_K) || !std::isfinite(range.maximum_K) ||
                 !(range.minimum_K>0 && range.maximum_K>range.minimum_K) ||
                 !std::all_of(range.coefficients.begin(),range.coefficients.end(),[](double value){return std::isfinite(value);}) ||
-                (i && range.minimum_K!=species.intervals[i-1].maximum_K))
+                (i && range.minimum_K!=species.intervals[i-1].maximum_K &&
+                 !astra_bas_rounding_gap(species.name,species.intervals[i-1].maximum_K,range.minimum_K)))
                 throw std::runtime_error("ASTRA.BAS: invalid interval in mixture for "+species.name);
             if (pinned && (range.minimum_K!=pinned->intervals[i].minimum_K || range.maximum_K!=pinned->intervals[i].maximum_K ||
                            range.coefficients!=pinned->intervals[i].coefficients))
                 throw std::runtime_error("ASTRA.BAS: electron data must match the pinned NASA record");
         }
     }
+}
+
+std::string bas_phase_warning(const std::vector<Species>& catalog) {
+    std::set<std::string> phases;
+    for (const auto& row:catalog) if(row.condensed)phases.insert(row.name);
+    if(phases.empty())return "Конденсированные фазы из ASTRA.BAS в этом наборе не учтены.";
+    std::string names;
+    for(const auto& name:phases)names+=(names.empty() ? "" : ", ")+name;
+    return "Проверяемые конденсированные фазы ASTRA.BAS — "+names+". Фактическое количество каждой фазы определяется для каждой точки.";
 }
 
 const Result& inverse_state(const SegmentAttempt& attempt) {
@@ -1413,7 +1426,7 @@ std::unique_ptr<SegmentAttempt> solve_table_point(AstraPointCatalog& catalog,con
     point.candidates=requested.empty() ? automatic_candidates(atoms,t,t,false,direct,budget) : requested;
     const auto& gases=selection.empty() ? data : selection;
     if(requested.empty() && point.candidates!=automatic_candidates(atoms,t,t,false,gases,budget))
-        throw std::runtime_error(source+": несовпадение набора газов при найденной температуре.");
+        throw std::runtime_error(source+": несовпадение набора веществ при найденной температуре.");
     for (const auto& name:point.candidates) {
         const auto* expected=thermo_interval_at(find_species(direct,name),t);
         const auto* used=thermo_interval_at(find_species(gases,name),t);
@@ -1434,6 +1447,9 @@ std::vector<Species> select_ion_bas_point(const std::vector<Species>& snapshot, 
             selected.push_back(species);
             selected.back().intervals={*active};
         } else {
+            if(species.condensed && temperature>species.intervals.front().minimum_K &&
+               temperature<species.intervals.back().maximum_K)
+                throw std::runtime_error("ASTRA.BAS: temperature in a gap between intervals for "+species.name);
             if (!missing.empty()) missing+=", ";
             missing+=species.name;
         }
@@ -1476,7 +1492,6 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
                 inverse_fallback="Для "+species.name+" нет данных на всём интервале поиска температуры по ASTRA.BAS. Для всего задания используется встроенная база NASA.";
                 break;
             }
-            // Structural checks above rule out internal gaps and overlaps.
             // A discontinuity requires separate searches on the two sides.
             try { validate_ps_species_intervals(species,opts.t_min,opts.t_max); }
             catch (const std::runtime_error&) { split_species.insert(species.name); }
@@ -1723,8 +1738,9 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
                 result.condensed_molar_mass_kg.emplace(species.name,element_basis_kg(species.atoms));
         };
         remember_condensates(data);
-        // A series may use BAS carbon at one point and NASA graphite at another.
+        // A series can use different catalogs at different points.
         if(ion_bas)remember_condensates(*ion_bas);
+        if(astra_series)remember_condensates(*user_snapshot);
     }
     resolve_dos_species(job,data,result,selection_budget);
     const auto remaining_elements=[&](const ElementVector& input) {return dos_remaining_elements(input,result.fixed_species,data);};
@@ -1742,6 +1758,7 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
         !job.fuel && !job.oxidizer && std::none_of(job.exclusions.begin(),job.exclusions.end(),is_xe2) &&
         std::none_of(job.fixed_species.begin(),job.fixed_species.end(),is_xe2);
     bool missing_xe2 = false;
+    bool missing_chloride = false;
     std::vector<Species> selection_data;
     if(automatic && (!result.excluded_species.empty() || !result.fixed_species.empty())) {
         for(const auto& species:data)
@@ -1785,20 +1802,19 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
         result.thermodynamic_data.kind="mixed_pinned_nasa_astra_unverified";
         const bool has_new_overlay=astra_catalog->has_new_species();
         result.warnings.push_back(has_new_overlay ?
-            "Incomp: для новых веществ за внешними температурными границами применяется крайний пользовательский полином. Во внутренних разрывах новое вещество исключается. Для существующих веществ вне пользовательских интервалов применяются доступные при данной температуре данные NASA. Расчёт охватывает нейтральные газы. Свойства пользователя не проверены. Исходное стандартное давление пользовательских данных 101325 Па. Результат частичный." :
+            "Incomp: для новых веществ за внешними температурными границами применяется крайний пользовательский полином. Во внутренних разрывах новое вещество исключается. Для существующих веществ вне пользовательских интервалов применяются доступные при данной температуре данные NASA. В расчёт входят нейтральные газы и указанные в таблице конденсированные вещества. Свойства пользователя не проверены. Исходное стандартное давление пользовательских данных 101325 Па. Результат частичный." :
             "Incomp: вне пользовательских интервалов применяются доступные при данной температуре данные NASA. Состав каталога ограничен нейтральными газами. Пользовательские записи не проверены. Исходное стандартное давление пользовательских данных 101325 Па. Результат частичный.");
     }
     if(inverse_bas && job.ionized) {
         result.thermodynamic_data=thermodynamic_data_provenance(nasa_species());
         result.thermodynamic_data.kind=ion_bas_kind;
-        result.warnings.push_back("Во всём поиске температуры используются вещества из ASTRA.BAS и электрон из встроенной NASA9. Из конденсатов поддерживается только углерод C(c). Полная эквивалентность DOS ASTRA не установлена.");
+        result.warnings.push_back("Во всём поиске температуры используются вещества из ASTRA.BAS и электрон из встроенной NASA9. Полная эквивалентность DOS ASTRA не установлена.");
+        result.warnings.push_back(bas_phase_warning(*inverse_bas));
     } else if(inverse_bas || (job.astra_user_database && job.local_astra_catalog_source == "ASTRA.BAS")) {
         result.thermodynamic_data.kind="local_astra_bas_unverified";
         const auto& catalog=inverse_bas ? *inverse_bas : *user_snapshot;
-        const bool has_carbon = std::any_of(catalog.begin(),catalog.end(),[](const auto& s){return s.condensed;});
-        result.warnings.push_back(has_carbon ?
-            "Используется локальная ASTRA.BAS. В смесях с углеродом программа проверяет возможность появления конденсата C(c). Другие конденсаты из базы не учитываются. Полная эквивалентность DOS ASTRA не установлена." :
-            "Используется локальная ASTRA.BAS. Рассчитаны только нейтральные газы из поддерживаемого набора. Конденсированные фазы не учтены. Полная эквивалентность DOS ASTRA не установлена.");
+        result.warnings.push_back("Используется локальная ASTRA.BAS. Полная эквивалентность DOS ASTRA не установлена.");
+        result.warnings.push_back(bas_phase_warning(catalog));
     } else if(job.astra_user_database) {
         result.thermodynamic_data.kind="user_supplied_astra_unverified";
         result.warnings.push_back("Inbibl: пользовательские коэффициенты не проверены; полнота базы, физическая точность и эквивалентность ASTRA не установлены. Исходное стандартное давление 101325 Па; коэффициент Hf трактуется как константа интегрирования. Результат частичный.");
@@ -1846,6 +1862,19 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
                                       point.astra_intervals, point.astra_overlays, point.warnings, point_elements);
             }
             const auto free_elements=remaining_elements(point_elements);
+            if(automatic && ordinary_dos_conditions(job) && !user_astra && !inverse_bas &&
+               local_ions.empty() && free_elements[*element_index("Cl")]>0) {
+                for(const char* metal:{"Li","Na","K"}) {
+                    if(free_elements[*element_index(metal)]<=0)continue;
+                    const std::string salt=std::string(metal)+"Cl";
+                    if(std::any_of(point_data.begin(),point_data.end(),[&](const Species& species) {
+                        return species.name==salt && !species.condensed;
+                    }))continue;
+                    point.warnings.push_back("Состав неполон. В используемой базе нет данных для газа "+salt+
+                        ". Для расчёта хлорида с благородным газом нужна локальная ASTRA.BAS.");
+                    missing_chloride=true;
+                }
+            }
             if(ws_auto) {
                 // Decide whether the whole known gas range is covered before
                 // attempting a direct calculation. A failed direct solve must
@@ -1908,7 +1937,9 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
             } else if(!astra_inputs.empty() && std::any_of(point.candidates.begin(),point.candidates.end(),
                 [&](const auto& name){return split_species.count(name)!=0;})) {
                 point.warnings.push_back("Поиск по ASTRA.BAS выполнен отдельно на участках между границами полиномов и на самих границах. Единственность решения не подтверждена.");
-                astra_root=solve_astra_segments(astra_inputs.at(i),opts.t_min,opts.t_max,data,inverse_budget,"ASTRA.BAS");
+                std::vector<const Species*> required;
+                for(const auto& name:point.candidates)required.push_back(&find_species(data,name));
+                astra_root=solve_astra_segments(astra_inputs.at(i),opts.t_min,opts.t_max,data,inverse_budget,"ASTRA.BAS",required);
                 if(!astra_root)throw std::runtime_error("ASTRA.BAS: на отдельных интервалах и их границах решение не подтверждено.");
             }
             if(astra_root && !job.hp) {
@@ -2314,8 +2345,7 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
         if (used) {
             result.thermodynamic_data.kind=ion_bas_kind;
             result.warnings.push_back("Для точек со смешанным каталогом свойства веществ взяты из локальной ASTRA.BAS, свойства электрона e- — из встроенной NASA9. Использована модель идеального газа. Полная эквивалентность DOS ASTRA не установлена.");
-            if(std::any_of(ion_bas->begin(),ion_bas->end(),[](const Species& s){return s.condensed;}))
-                result.warnings.push_back("Из конденсированных фаз ASTRA.BAS проверяется только углерод C(c).");
+            result.warnings.push_back(bas_phase_warning(*ion_bas));
             if (result.status=="complete") result.status="partial";
         } else {
             result.job.local_astra_catalog_source.clear();
@@ -2323,7 +2353,7 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
             result.warnings.push_back("Для ионизированного идеального газа использована встроенная база NASA9. Набор заряженных веществ ограничен доступными данными.");
         }
     }
-    if((user_astra || inverse_bas || missing_xe2) && result.status=="complete")result.status="partial";
+    if((user_astra || inverse_bas || missing_xe2 || missing_chloride) && result.status=="complete")result.status="partial";
     for(const auto& point:result.points)if(point.shock_segment_search)for(const auto& attempt:point.shock_segment_search->attempts)
         if(attempt.result) result.status="partial";
     if(series_nozzle_interrupted || (cancellation && cancellation->cancelled())) return result;
@@ -2356,7 +2386,7 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
                     if(!compatible)continue;
                     if(inverse_bas) {
                         // Keep the entire BAS candidate set in the extended
-                        // search, including any inactive carbon phase.
+                        // search, including inactive condensed phases.
                         lo=(std::max)(lo,species.intervals.front().minimum_K);
                         hi=(std::min)(hi,species.intervals.back().maximum_K);
                         continue;
