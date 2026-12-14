@@ -8,6 +8,7 @@
 #include <vector>
 
 namespace ethermo {
+struct AstraBasIndex;
 // Only the auto-selection case where a compatible species has data for
 // part, but not all, of a requested temperature range.
 struct PartialCoverageError : std::runtime_error { using std::runtime_error::runtime_error; };
@@ -100,6 +101,7 @@ struct DosJob {
     std::shared_ptr<const std::vector<Species>> ionized_bas_species;
     // For inverse jobs the same complete catalog is used at every trial T.
     std::shared_ptr<const std::vector<Species>> inverse_bas_species;
+    std::shared_ptr<const AstraBasIndex> local_astra_index;
 };
 bool supports_dos_job_tail(const DosJob&);
 bool ordinary_dos_conditions(const DosJob&);

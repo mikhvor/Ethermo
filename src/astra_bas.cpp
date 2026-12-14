@@ -320,6 +320,156 @@ std::vector<std::string> mixture_names(const std::vector<ElementVector>& invento
     return names;
 }
 }
+// In this edition each block uses 43 species slots and one control slot.
+// Auxiliary tables follow record 4207. Do not interpret them as species.
+namespace {
+constexpr std::size_t directory_end=4208;
+std::size_t directory_offset(std::size_t i) {
+    return (i/slots)*block_bytes+(i%slots)*4;
+}
+std::string_view bas_symbol(unsigned z) {
+    // The program's ElementVector starts with C,H,O,N rather than H,He,Li,Be.
+    constexpr std::string_view first[]{"","H","He","Li","Be","B","C","N","O"};
+    return z<std::size(first) ? first[z] : element_symbols[z-1];
+}
+struct IndexedIdentity {
+    unsigned phase;
+    std::string formula;
+    std::vector<std::pair<std::size_t,unsigned>> atoms;
+    std::string name() const {
+        return formula+(phase==1 ? "(c)" : phase==3 ? "+" : phase==4 ? "-" : "");
+    }
+};
+IndexedIdentity decode_identity(std::uint32_t code,std::uint32_t counts) {
+    const unsigned phase=code/phase_unit;
+    if(phase<1 || phase>4 || counts/phase_unit!=(phase>=3 ? 1u : 0u))
+        throw std::runtime_error("ASTRA.BAS: invalid index phase or charge");
+    IndexedIdentity id{phase,{},{}};
+    bool end=false;
+    for(unsigned div=1'00'00'00;div;div/=100) {
+        const auto z=(code/div)%100,n=(counts/div)%100;
+        if(!z && !n) {end=true;continue;}
+        if(end || !z || !n)throw std::runtime_error("ASTRA.BAS: malformed indexed atom count");
+        const auto symbol=bas_symbol(z);
+        const auto e=*element_index(symbol);
+        if(std::any_of(id.atoms.begin(),id.atoms.end(),[&](const auto& a){return a.first==e;}))
+            throw std::runtime_error("ASTRA.BAS: repeated indexed element");
+        id.atoms.emplace_back(e,n);
+        id.formula+=symbol;
+        if(n>1)id.formula+=std::to_string(n);
+    }
+    if(id.atoms.empty())throw std::runtime_error("ASTRA.BAS: empty indexed composition");
+    return id;
+}
+}
+
+// Check the complete directory independently of the fitted coefficients.
+// This FNV-1a layout identifier includes both packed integer fields and both
+// binary32 temperature bounds, in source order. A deleted record, shifted
+// group, or changed interval must not silently narrow automatic selection.
+bool matches_astra_bas_index(std::string_view bytes) {
+    if(bytes.size()!=blocks*block_bytes)return false;
+    std::uint64_t hash=14695981039346656037ull;
+    for(std::size_t i=0;i<directory_end;++i) {
+        if(i%slots==slots-1)continue;
+        const auto offset=directory_offset(i);
+        for(unsigned field:{18u,19u,0u,1u})for(unsigned j=0;j<4;++j) {
+            hash^=static_cast<unsigned char>(bytes[offset+field*field_bytes+j]);
+            hash*=1099511628211ull;
+        }
+    }
+    return hash==0xfae699fa97ac0729ull;
+}
+
+std::size_t AstraBasIndex::condensed_intervals(const std::string& name) const {
+    if(name.size()<=3 || name.compare(name.size()-3,3,"(c)")!=0)return 0;
+    const auto it=intervals.find(name);
+    return it==intervals.end() ? 0 : it->second;
+}
+
+IndexedBasCatalog decode_astra_bas_index(std::string_view bytes,
+        const std::vector<ElementVector>& inventories,bool ionized,bool grouped) {
+    if(bytes.size()!=blocks*block_bytes || inventories.empty() || (ionized && !grouped))
+        throw std::runtime_error("ASTRA.BAS: invalid indexed catalog request");
+    std::array<bool,element_count> required{},covered{};
+    for(const auto& feed:inventories) {
+        bool any=false;
+        for(std::size_t e=0;e<feed.size();++e) {
+            if(!std::isfinite(feed[e]) || feed[e]<0)throw std::runtime_error("ASTRA.BAS: invalid input element amount");
+            if(feed[e]>0)required[e]=any=true;
+        }
+        if(!any)throw std::runtime_error("ASTRA.BAS: empty input element inventory");
+    }
+    struct Group {
+        IndexedIdentity identity;
+        std::vector<std::size_t> offsets;
+    };
+    std::vector<Group> groups;
+    std::map<std::pair<std::uint32_t,std::uint32_t>,std::size_t> by_code;
+    for(std::size_t i=0;i<directory_end;++i) {
+        if(i%slots==slots-1)continue;
+        const auto offset=directory_offset(i);
+        const auto code=word(bytes,offset+18*field_bytes),counts=word(bytes,offset+19*field_bytes);
+        if((!code && !counts) || (!ionized && (code/phase_unit==3 || code/phase_unit==4)))continue;
+        const auto key=std::make_pair(code,counts);
+        const auto entry=by_code.emplace(key,groups.size());
+        if(entry.second) {
+            auto id=decode_identity(code,counts);
+            const bool use=std::any_of(inventories.begin(),inventories.end(),[&](const auto& feed){
+                return std::all_of(id.atoms.begin(),id.atoms.end(),[&](const auto& a){return feed[a.first]>0;});
+            });
+            if(!use)entry.first->second=directory_end;
+            else groups.push_back({std::move(id),{}});
+        }
+        if(entry.first->second!=directory_end)groups[entry.first->second].offsets.push_back(offset);
+    }
+    IndexedBasCatalog result;
+    for(const auto& group:groups) {
+        const auto& id=group.identity;
+        const auto name=id.name();
+        auto entry=result.index.intervals.emplace(name,group.offsets.size());
+        if(!entry.second)throw std::runtime_error("ASTRA.BAS: conflicting indexed names for "+name);
+        const auto start=result.species.size();
+        double lower=0,previous=0,upper=0;
+        bool repeated=false;
+        for(const auto offset:group.offsets) {
+            std::array<double,10> values;
+            for(std::size_t j=0;j<values.size();++j)values[j]=real(bytes,offset+j*field_bytes);
+            const auto source=id.phase==1 ? AstraRecordSource::binary_condensed : AstraRecordSource::binary_catalog;
+            auto row=astra_species_from_fields(id.formula,values,source,&result.index);
+            for(const auto& atom:id.atoms)if(row.atoms[atom.first]!=atom.second)
+                throw std::runtime_error("ASTRA.BAS: ambiguous indexed formula "+name);
+            row.name=name;
+            row.charge=id.phase==3 ? 1 : id.phase==4 ? -1 : 0;
+            if(!previous)lower=values[0];
+            else if(values[0]==lower && id.phase!=1) {
+                // Some complete fits repeat with a different subdivision.
+                // Keep the first, but validate every later fit too.
+                if(repeated && previous!=upper)throw std::runtime_error("ASTRA.BAS: incomplete repeated fit for "+name);
+                upper=previous;
+                repeated=true;
+            } else if(values[0]!=previous && !astra_bas_rounding_gap(name,previous,values[0])) {
+                throw std::runtime_error("ASTRA.BAS: discontinuous indexed intervals for "+name);
+            }
+            previous=values[1];
+            if(!grouped || result.species.size()==start)result.species.push_back(std::move(row));
+            else if(!repeated)result.species[start].intervals.push_back(row.intervals.front());
+        }
+        if(repeated && previous!=upper)throw std::runtime_error("ASTRA.BAS: mismatched repeated fit for "+name);
+        if(grouped)entry.first->second=result.species[start].intervals.size();
+        if(id.phase==2 && id.atoms.size()==1 && id.atoms.front().second==1)
+            covered[id.atoms.front().first]=true;
+    }
+    for(std::size_t e=0;e<required.size();++e)if(required[e] && !covered[e])
+        throw std::runtime_error("ASTRA.BAS: missing neutral atom "+std::string(element_symbols[e]));
+    if(ionized) {
+        const auto& electron=find_species(nasa_species(),"e-");
+        result.species.push_back(electron);
+        result.index.intervals.emplace(electron.name,electron.intervals.size());
+    }
+    return result;
+}
+
 bool astra_bas_supports_inventory(const ElementVector& inventory) {
     std::array<bool,100> active{};
     return inventory_error(inventory,active,false)==nullptr;
@@ -335,6 +485,12 @@ std::size_t astra_bas_condensed_row_limit() noexcept {
 }
 bool astra_bas_rounding_gap(std::string_view canonical_name, double previous_max, double next_min) noexcept {
     // These are exact adjacent binary32 bounds, not a general tolerance.
+    constexpr std::pair<std::string_view,float> gaps[]={
+        {"XeF6(c)",322.63f},{"Bi(c)",791.15f},{"Sn(c)",505.12f},{"Pb(c)",600.65f},
+        {"Ga(c)",302.92f},{"In(c)",429.78f},{"CrN(c)",304.26f},{"UF6(c)",337.21f},{"Rb(c)",312.47f}
+    };
+    for(const auto& gap:gaps)if(canonical_name==gap.first)
+        return next_min==gap.second && previous_max==std::nextafter(gap.second,0.f);
     return (canonical_name=="Na(c)" && previous_max==371.009979248046875 && next_min==371.010009765625) ||
            (canonical_name=="Li(c)" && previous_max==453.689971923828125 && next_min==453.69000244140625);
 }

@@ -188,7 +188,9 @@ static ElementVector parse_formula(const std::string& f,DosFormulaSyntax syntax)
             if(f[p]<'A'||f[p]>'Z') throw std::runtime_error("Expected uppercase element symbol in formula");
             symbol+=f[p++];
             if(p<f.size() && f[p]>='a' && f[p]<='z') symbol+=f[p++];
-            else if(p<f.size() && f[p]>='A' && f[p]<='Z' && !element_index(std::string(1,f[p])) && insensitive_element(symbol+f[p]))
+            // In KRb the R begins Rb, even though KR alone can mean Kr.
+            else if(p<f.size() && f[p]>='A' && f[p]<='Z' && !(p+1<f.size() && f[p+1]>='a' && f[p+1]<='z') &&
+                    !element_index(std::string(1,f[p])) && insensitive_element(symbol+f[p]))
                 symbol+=static_cast<char>(f[p++]-'A'+'a');
         }
         const auto k=syntax==DosFormulaSyntax::astra?insensitive_element(symbol):element_index(symbol);
@@ -404,6 +406,25 @@ void validate_ion_candidates(const ElementVector& atoms, double t, const std::ve
             return row.name==name && row.reference=="local_astra_bas_unverified";
         });
     };
+    // The full DOS catalog does not have an atomic cation for every
+    // element (e.g. silver in argon). Require the actual charge carriers
+    // from this snapshot instead of imposing NASA's list of atomic ions.
+    if(std::all_of(data.begin(),data.end(),[](const Species& row){
+        return row.name=="e-" || row.reference=="local_astra_bas_unverified";
+    })) {
+        bool positive=false;
+        for(const auto& row:data) {
+            checkpoint();
+            if(!row.charge || row.name=="e-" || !dos_species_compatible(row.atoms,atoms))continue;
+            const bool found=std::find(names.begin(),names.end(),row.name)!=names.end();
+            if(require_atomic_ions && !found &&
+               std::find(explicitly_excluded.begin(),explicitly_excluded.end(),row.name)==explicitly_excluded.end())
+                throw IonCoverageError("Ionized model requires candidate "+row.name);
+            if(found && row.charge>0 && thermo_interval_at(row,t))positive=true;
+        }
+        if(!positive)throw IonCoverageError("ASTRA.BAS: нет положительного иона для баланса заряда.");
+        return;
+    }
     for(size_t i=0;i<atoms.size();++i) if(atoms[i]>0) {
         checkpoint();
         // The DOS chloride catalog contains Cl- and no Cl+. Retain the

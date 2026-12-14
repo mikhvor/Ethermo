@@ -8,13 +8,15 @@
 #include <vector>
 
 namespace ethermo {
+struct AstraBasIndex;
 inline constexpr char astra_text_reference[] = "user_supplied_astra_unverified";
 inline constexpr std::size_t max_astra_thermo_records = 128;
 // Length of a K* or unsigned numeric phase marker in a DOS species name.
 std::size_t astra_condensed_prefix(std::string_view id);
 // User tables and overlays retain the text limit. A complete binary snapshot
 // can contain more intervals than fit in an Inbibl table.
-void validate_astra_record_count(const std::vector<Species>& rows, bool allow_binary);
+void validate_astra_record_count(const std::vector<Species>& rows, bool allow_binary,
+                                 const AstraBasIndex* index = nullptr);
 // END supplements the base catalog. ENDEND selects the supplied catalog alone.
 enum class AstraRecordTerminator { endend, end };
 std::optional<AstraRecordTerminator> read_astra_terminator(std::string_view token, AstraRecordTerminator allowed);
@@ -27,7 +29,8 @@ struct AstraThermoBlock {
     AstraRecordTerminator terminator;
 };
 enum class AstraRecordSource { text, binary_catalog, binary_condensed_carbon, binary_condensed };
-Species astra_species_from_fields(const std::string& id, const std::array<double,10>& values, AstraRecordSource source);
+Species astra_species_from_fields(const std::string& id, const std::array<double,10>& values, AstraRecordSource source,
+                                 const AstraBasIndex* index = nullptr);
 AstraThermoBlock parse_astra_thermo_block(const std::string& records, AstraRecordTerminator allowed);
 std::vector<Species> parse_astra_thermo_records(const std::string& records,AstraRecordTerminator terminator=AstraRecordTerminator::endend);
 void validate_astra_user_species(const std::vector<Species>& species);
@@ -39,7 +42,8 @@ struct AstraSpeciesRows {
     const Species* original{}; // Pinned NASA species for an Incomp replacement.
 };
 std::vector<AstraSpeciesRows> group_astra_records(const std::vector<Species>& records, bool overlay,
-                                                  const std::function<void()>& checkpoint = {});
+                                                  const std::function<void()>& checkpoint = {},
+                                                  const AstraBasIndex* index = nullptr);
 // Prepare a validated group for an inverse search. Keep the full source
 // domain. Only new Incomp species extend their outer fits to the search bounds.
 Species astra_inverse_species(const std::vector<Species>& records, const AstraSpeciesRows& group,

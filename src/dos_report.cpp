@@ -1020,10 +1020,10 @@ void validate_astra_axes(const DosJob& job) {
 class AstraPointCatalog {
 public:
     AstraPointCatalog(const std::vector<Species>& records, bool overlay, bool ionized, bool automatic_installed_overlay,
-                      const CalculationBudget& budget, const std::string& local_source)
+                      const CalculationBudget& budget, const std::string& local_source,const AstraBasIndex* index)
         : rows_(records), overlay_(overlay), automatic_installed_overlay_(automatic_installed_overlay), budget_(budget),
           strict_source_(local_source.empty() ? "Inbibl" : local_source),
-          groups_(group_astra_records(rows_, overlay_, [&]{ budget_.checkpoint(); })) {
+          groups_(group_astra_records(rows_, overlay_, [&]{ budget_.checkpoint(); },index)) {
         if (overlay_) {
             for (const auto& species : nasa_species()) {
                 budget_.checkpoint();
@@ -1241,18 +1241,28 @@ constexpr char ion_bas_kind[] = "mixed_pinned_nasa_astra_unverified";
 void validate_bas_snapshot(const DosJob& job, const std::vector<Species>& snapshot) {
     const auto inventories=job.inverse_bas_species ? inverse_bas_inventories(job) : ionized_bas_inventories(job);
     if (inventories.empty()) throw std::runtime_error("ASTRA.BAS: unsupported job for grouped catalog");
-    const auto names=job.ionized ? astra_bas_ionized_names(inventories) : astra_bas_neutral_names(inventories);
-    std::set<std::string> expected(names.begin(),names.end());
+    const auto* index=job.local_astra_index.get();
+    std::set<std::string> expected;
+    if(index) {
+        for(const auto& entry:index->intervals)expected.insert(entry.first);
+    } else {
+        const auto names=job.ionized ? astra_bas_ionized_names(inventories) : astra_bas_neutral_names(inventories);
+        expected.insert(names.begin(),names.end());
+    }
     if (snapshot.size()!=expected.size()) throw std::runtime_error("ASTRA.BAS: incomplete mixture snapshot");
     for (const auto& species : snapshot) {
-        const auto phase_ranges=astra_bas_condensed_intervals(species.name);
+        const auto phase_ranges=index ? index->condensed_intervals(species.name) : astra_bas_condensed_intervals(species.name);
         if (!expected.erase(species.name) || species.condensed!=(phase_ranges!=0) || species.synthetic || species.intervals.empty() ||
-            (phase_ranges && species.intervals.size()!=phase_ranges))
+            (phase_ranges && species.intervals.size()!=phase_ranges) ||
+            (index && species.intervals.size()!=index->intervals.at(species.name)))
             throw std::runtime_error("ASTRA.BAS: unexpected record in mixture");
         const bool electron=species.name=="e-";
         const int charge=species.name.back()=='-' ? -1 : species.name.back()=='+' ? 1 : 0;
         const auto formula=species.name.substr(0,species.name.size()-(phase_ranges ? 3 : charge ? 1 : 0));
         const auto atoms=electron ? ElementVector{} : formula_atoms(formula);
+        if (index && !electron && std::none_of(inventories.begin(),inventories.end(),[&](const auto& mix){
+            return dos_species_compatible(atoms,mix);
+        }))throw std::runtime_error("ASTRA.BAS: species outside the mixture inventory: "+species.name);
         if (species.charge!=charge || species.atoms!=atoms)
             throw std::runtime_error("ASTRA.BAS: incorrect atom count or charge for "+species.name);
         const Species* pinned=electron ? &find_species(nasa_species(),"e-") : nullptr;
@@ -1632,7 +1642,8 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
         const bool overlay = job.astra_overlay_database;
         if (overlay && &supplied_data != &nasa_species())
             throw std::runtime_error("Incomp: requires the pinned NASA base catalog");
-        validate_astra_record_count(*job.astra_user_species, !overlay && job.local_astra_catalog_source=="ASTRA.BAS");
+        validate_astra_record_count(*job.astra_user_species, !overlay && job.local_astra_catalog_source=="ASTRA.BAS",
+                                    job.local_astra_index.get());
         user_snapshot = std::make_shared<const std::vector<Species>>(*job.astra_user_species);
         const bool charged=std::any_of(user_snapshot->begin(),user_snapshot->end(),
                                        [](const Species& s){return s.charge!=0;});
@@ -1641,7 +1652,7 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
             [](const Species& s){return s.name=="e-" && s.charge==-1;})))
             throw std::runtime_error("Inbibl: inconsistent charge mode or missing electron");
         astra_catalog.emplace(*user_snapshot, overlay, job.ionized, job.installed_astra_overlay && opts.candidates.empty(),
-                              external_budget, job.local_astra_catalog_source);
+                              external_budget, job.local_astra_catalog_source, job.local_astra_index.get());
         if(!job.fixed_species.empty()) {
             std::set<std::string> seen;
             for(const auto& name:opts.candidates)

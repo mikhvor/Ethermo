@@ -85,6 +85,8 @@ Ethermo $version — Windows x64
    При 1200 К образуется конденсат NaCl(c), при 2000 и 3000 К остаётся газ.
    Для examples\ca-mg-chlorides.inp тоже нужна своя ASTRA.BAS.
    Оставьте список продуктов пустым. При 1200 К появятся оба конденсата солей.
+   В examples\cobalt-carbon-dioxide.inp со своей ASTRA.BAS при 4000 К
+   в результатах отдельно видны кобальт Co и угарный газ CO.
    В examples\steam-carbon-dioxide.inp заданы азот, водяной пар, углекислый газ и аргон при 1 м³/кг.
    Примеры examples\he-ar-*.inp показывают поиск температуры для двух составов He/Ar.
    В examples\inbibl-he-ar.inp и examples\incomp-he-ar.inp таблицы заданы прямо в файле.

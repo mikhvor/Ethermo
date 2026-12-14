@@ -88,7 +88,7 @@ double checked_add(double a,double b) {
         throw std::runtime_error("Inbibl: coefficient contribution cannot be represented");
     return result;
 }
-void validate_record(const Species& sp) {
+void validate_record(const Species& sp,const AstraBasIndex* index) {
     if((sp.charge && (sp.condensed || sp.reference!=astra_text_reference)) || sp.synthetic || !sp.astra_point_fits.empty() ||
        (sp.reference!=astra_text_reference && sp.reference!=bas_reference) || sp.intervals.size()!=1)
         throw std::runtime_error("Inbibl: unsupported species data");
@@ -102,7 +102,7 @@ void validate_record(const Species& sp) {
     }
     if(sp.condensed) {
         if(formula.size()<=3 || formula.compare(formula.size()-3,3,"(c)")!=0 ||
-           (sp.reference==bas_reference && !astra_bas_condensed_intervals(sp.name)))
+           (sp.reference==bas_reference && !(index ? index->condensed_intervals(sp.name) : astra_bas_condensed_intervals(sp.name))))
             throw std::runtime_error("Inbibl: unsupported species data");
         formula.resize(formula.size()-3);
     }
@@ -123,7 +123,19 @@ void validate_record(const Species& sp) {
         throw std::runtime_error("Inbibl: invalid coefficients");
 }
 }
-void validate_astra_record_count(const std::vector<Species>& rows, bool allow_binary) {
+void validate_astra_record_count(const std::vector<Species>& rows, bool allow_binary,const AstraBasIndex* index) {
+    if(index) {
+        if(!allow_binary || rows.empty() || rows.size()>4113)
+            throw std::runtime_error("ASTRA.BAS: invalid indexed row count");
+        std::map<std::string,std::size_t> counts;
+        for(const auto& row:rows) {
+            if(row.reference!=bas_reference || row.charge || row.condensed!=(index->condensed_intervals(row.name)>0))
+                throw std::runtime_error("ASTRA.BAS: unexpected indexed row");
+            ++counts[row.name];
+        }
+        if(counts!=index->intervals)throw std::runtime_error("ASTRA.BAS: incomplete indexed rows");
+        return;
+    }
     if (rows.empty() || rows.size() > astra_bas_neutral_row_limit() + astra_bas_condensed_row_limit())
         throw std::runtime_error("Inbibl: invalid species record count");
     const std::size_t condensed = std::count_if(rows.begin(), rows.end(), [](const Species& row) { return row.condensed; });
@@ -141,22 +153,23 @@ void validate_astra_record_count(const std::vector<Species>& rows, bool allow_bi
     throw std::runtime_error("Inbibl: invalid species record count");
 }
 std::vector<AstraSpeciesRows> group_astra_records(const std::vector<Species>& records, bool overlay,
-                                            const std::function<void()>& checkpoint) {
-    validate_astra_record_count(records, !overlay);
+                                            const std::function<void()>& checkpoint,const AstraBasIndex* index) {
+    validate_astra_record_count(records, !overlay,index);
     std::map<std::string, std::size_t> by_name;
     std::vector<AstraSpeciesRows> groups;
     for (std::size_t i = 0; i < records.size(); ++i) {
         if (checkpoint) checkpoint();
         const auto& row = records[i];
-        validate_record(row);
-        const auto name = upper(row.name);
+        validate_record(row,index);
+        // BAS encodes individual atomic numbers. CO and Co are distinct.
+        const auto name = index ? row.name : upper(row.name);
         const auto entry = by_name.emplace(overlay ? formula_spelling(name) : name, groups.size());
         if (entry.second) {
             groups.emplace_back();
             if (overlay) groups.back().original = find_astra_overlay_species_with_checkpoint(row, checkpoint);
         }
         auto& group = groups[entry.first->second];
-        if (!group.rows.empty() && upper(records[group.rows.front()].name) != name)
+        if (overlay && !group.rows.empty() && upper(records[group.rows.front()].name) != name)
             throw std::runtime_error("Incomp: duplicate species with alternate spelling");
         group.rows.push_back(i);
     }
@@ -380,7 +393,8 @@ std::size_t astra_job_catalog_extent(std::string_view records, AstraRecordTermin
     }
     return records.size();
 }
-Species astra_species_from_fields(const std::string& raw_id, const std::array<double,10>& v, AstraRecordSource source) {
+Species astra_species_from_fields(const std::string& raw_id, const std::array<double,10>& v, AstraRecordSource source,
+                                 const AstraBasIndex* index) {
     const auto prefix=source==AstraRecordSource::text ? astra_condensed_prefix(raw_id) : 0;
     const bool text_condensed=prefix!=0;
     const bool electron=source==AstraRecordSource::text && electron_record(raw_id);
@@ -393,7 +407,7 @@ Species astra_species_from_fields(const std::string& raw_id, const std::array<do
     }
     const bool binary_condensed=source==AstraRecordSource::binary_condensed || source==AstraRecordSource::binary_condensed_carbon;
     if((source==AstraRecordSource::binary_condensed_carbon && id!="C") ||
-       (binary_condensed && !astra_bas_condensed_intervals(id+"(c)")))
+       (binary_condensed && !(index ? index->condensed_intervals(id+"(c)") : astra_bas_condensed_intervals(id+"(c)"))))
         throw std::runtime_error("ASTRA.BAS: unsupported condensed species");
     const bool condensed=text_condensed || binary_condensed;
     const auto atoms=electron ? ElementVector{} : source==AstraRecordSource::text ? astra_formula_atoms(id) : formula_atoms(id);

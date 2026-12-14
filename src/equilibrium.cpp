@@ -1304,8 +1304,21 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
     const auto pair=paired_phase(model);
     const bool singly_charged=std::all_of(model.gases.begin(),model.gases.end(),
         [](const Species* s){return s->charge>=-1 && s->charge<=1;});
-    if(pair && singly_charged) {
-        if(auto bounded=bounded_gas_seed(model,GasSeed::retighten))x=std::move(*bounded);
+    // With several independent metal vapors a least-squares seed can
+    // suppress one gas entirely before the first phase stability check.
+    // Bound the starting potentials without selecting any solid up front.
+    const auto unary=[](const Species* s){
+        return std::count_if(s->atoms.begin(),s->atoms.end(),[](double n){return n>0;})<=1;
+    };
+    const bool independent_vapors=m>1 && !carbon_phase && full_req.fixed_species.empty() &&
+        !model.solids.empty() && std::all_of(model.solids.begin(),model.solids.end(),unary) &&
+        std::all_of(model.gases.begin(),model.gases.end(),unary);
+    bool unsaturated_seed=false;
+    if((pair || independent_vapors) && singly_charged) {
+        if(auto bounded=bounded_gas_seed(model,GasSeed::retighten)) {
+            x=std::move(*bounded);
+            unsaturated_seed=independent_vapors && can_try_gas_only && solid_residual(model,0,x)>0;
+        }
     }
     const Vector initial_gas_guess = x;
     const bool free_ions=req.ionized && ((m>=2 && model.solids.empty()) || carbon_phase) &&
@@ -1320,14 +1333,14 @@ Result solve_with_iteration_limit(const Request& full_req, const std::vector<Spe
     // the complete problem feasible (for example carbon-rich CO + graphite).
     // Outside the gas-first case, start the sole condensed phase active,
     // then remove it if its amount is negative and resolve the KKT system.
-    if (model.solids.size() == 1 && !gas_first) {
+    if (model.solids.size() == 1 && !gas_first && !unsaturated_seed) {
         phases.push_back(0);
         x.push_back(0.1);
         // The pure-phase saturation bound also applies to the free vapor
         // after subtracting a fixed amount from the element inventory.
         if (!req.ionized) bound_vapor_seed(model,x);
     }
-    if(gas_first)can_try_gas_only=false;
+    if(gas_first || unsaturated_seed)can_try_gas_only=false;
     unsigned iterations = 0;
     bool retried_ion_seed=false;
     bool retry_fixed_solid=!req.ionized && !full_req.fixed_species.empty() &&

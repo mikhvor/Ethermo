@@ -1,11 +1,25 @@
 #pragma once
 #include "thermo.hpp"
 #include <cstddef>
+#include <map>
 #include <string>
 #include <string_view>
 #include <vector>
 
 namespace ethermo {
+// A complete ASTRA.4/pc file carries its own ordered species directory.
+// Keep the expected interval counts independent of the selected point data.
+struct AstraBasIndex {
+    std::map<std::string,std::size_t> intervals;
+    std::size_t condensed_intervals(const std::string& name) const;
+};
+struct IndexedBasCatalog {
+    AstraBasIndex index;
+    std::vector<Species> species;
+};
+bool matches_astra_bas_index(std::string_view bytes);
+IndexedBasCatalog decode_astra_bas_index(std::string_view bytes,
+        const std::vector<ElementVector>& inventories, bool ionized, bool grouped);
 // Return the BAS atomic number, or zero for an unsupported element symbol.
 unsigned astra_bas_atomic_number(std::string_view symbol);
 // A mixture may contain either C/H/O or Li/Na/K/Mg/Ca/Cl, plus N and noble gases.
