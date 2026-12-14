@@ -323,6 +323,106 @@ static void paired_metal_condensate_tests() {
     }
   }
 }
+static void inactive_binary_condensate_tests() {
+  // At V=RT/P0 each partial pressure in units of P0 equals its mole count.
+  // XY carries one mole of each element, leaving X + X+ = Y = t in the gas.
+  // Both solids have strictly positive reduced potentials.
+  constexpr double t=1e-9,s=60,temperature=1000;
+  const double volume=gas_constant*temperature/standard_pressure;
+  for(bool ion:{false,true}) {
+    const double q=ion?.5*t:0.,pressure=standard_pressure*(5+2*t+q);
+    std::vector<Species> data{
+      {"X",{1},false,{},true,-std::log(t-q),"synthetic"},
+      {"Y",{0,1},false,{},true,-std::log(t),"synthetic"},
+      {"XY",{1,1},false,{},true,0,"synthetic"},
+      {"Ar",{0,0,1},false,{},true,-std::log(4.),"synthetic"},
+      {"X(s)",{1},true,{},true,s,"synthetic"},
+      {"XY2(s)",{1,2},true,{},true,2*s,"synthetic"}};
+    if(ion) {
+      data.push_back({"X+",{1},false,{},true,-std::log(q),"synthetic",1});
+      data.push_back({"e-",{},false,{},true,-std::log(q),"synthetic",-1});
+    }
+    for(bool tv:{false,true}) {
+      Request req{temperature,tv?0.:pressure,{1+t,1+t,4},{},ion};
+      if(tv)req.volume_m3=volume;
+      for(const auto& row:data)req.candidates.push_back(row.name);
+      const auto r=solve(req,data);
+      check(r.ionized==ion && r.max_kkt_residual<=1e-8,"inactive solids equilibrium");
+      near(amount(r,"X")/(t-q),1,1e-8,"inactive solids X vapor");
+      near(amount(r,"Y")/t,1,1e-8,"inactive solids Y vapor");
+      if(ion) {
+        near(amount(r,"X+")/q,1,1e-8,"inactive solids cation");
+        near(amount(r,"e-")/q,1,1e-8,"inactive solids electron");
+      }
+      near(amount(r,"XY"),1,1e-10,"inactive solids dominant gas");
+      near(amount(r,"Ar"),4,1e-10,"inactive solids carrier");
+      near(amount(r,"X(s)"),0,0,"inactive X solid");
+      near(amount(r,"XY2(s)"),0,0,"inactive XY2 solid");
+      near(r.pressure_Pa/pressure,1,1e-10,"inactive solids pressure");
+      near(r.properties.ideal_gas_volume_m3/volume,1,1e-10,"inactive solids volume");
+      if(ion) {
+        // Move the same pair outside the C/H/O system. The noble gas
+        // has its own ratio equation and the electron balances X+.
+        auto shifted=data;
+        auto shift=[](ElementVector& atoms) {
+          const auto old=atoms;
+          atoms={};
+          atoms[*element_index("Ge")]=old[0];
+          atoms[*element_index("O")]=old[1];
+          atoms[*element_index("Ar")]=old[2];
+        };
+        for(auto& row:shifted)shift(row.atoms);
+        shift(req.element_moles);
+        for(bool gas_only:{false,true}) {
+          if(gas_only)req.candidates={"X","Y","XY","Ar","X+","e-"};
+          const auto paired=solve(req,shifted);
+          near(amount(paired,"X")/(t-q),1,1e-8,"coupled ionized vapor");
+          near(amount(paired,"Y")/t,1,1e-8,"coupled neutral vapor");
+          near(amount(paired,"e-")/q,1,1e-8,"coupled vapor electron");
+          near(amount(paired,"X+")/q,1,1e-8,"coupled vapor cation");
+          near(amount(paired,"Ar"),4,1e-10,"coupled vapor carrier");
+        }
+      }
+    }
+  }
+}
+static void stoichiometric_trace_condensate_tests() {
+  // X(s) and X2Y(s) pin both element potentials at zero. Subtracting twice
+  // the Y balance from the X balance gives n_X(s) = 2 n_Y - n_X - n_X+.
+  constexpr double t=1e-13,temperature=1000;
+  const double volume=gas_constant*temperature/standard_pressure;
+  for(bool ion:{false,true}) {
+    const double q=ion?.5*t:0.,pressure=standard_pressure*(4+3*t+q);
+    std::vector<Species> data{
+      {"X",{1},false,{},true,-std::log(t-q),"synthetic"},
+      {"Y",{0,1},false,{},true,-std::log(2*t),"synthetic"},
+      {"Ar",{0,0,1},false,{},true,-std::log(4.),"synthetic"},
+      {"X(s)",{1},true,{},true,0,"synthetic"},
+      {"X2Y(s)",{2,1},true,{},true,0,"synthetic"}};
+    if(ion) {
+      data.push_back({"X+",{1},false,{},true,-std::log(q),"synthetic",1});
+      data.push_back({"e-",{},false,{},true,-std::log(q),"synthetic",-1});
+    }
+    for(bool tv:{false,true}) {
+      Request req{temperature,tv?0.:pressure,{2,1,4},{},ion};
+      if(tv)req.volume_m3=volume;
+      for(const auto& row:data)req.candidates.push_back(row.name);
+      const auto r=solve(req,data);
+      check(r.ionized==ion && r.max_kkt_residual<=1e-8,"X2Y equilibrium");
+      near(amount(r,"X")/(t-q),1,1e-8,"X2Y X vapor");
+      near(amount(r,"Y")/(2*t),1,1e-8,"X2Y Y vapor");
+      if(ion) {
+        near(amount(r,"X+")/q,1,1e-8,"X2Y cation");
+        near(amount(r,"e-")/q,1,1e-8,"X2Y electron");
+      }
+      near(amount(r,"Ar")/4,1,1e-10,"X2Y carrier");
+      near(amount(r,"X(s)")/(3*t),1,1e-8,"X2Y trace solid");
+      near(amount(r,"X2Y(s)")/(1-2*t),1,1e-14,"X2Y bulk solid");
+      near(r.pressure_Pa/pressure,1,1e-10,"X2Y pressure");
+      near(r.properties.ideal_gas_volume_m3/volume,1,1e-10,"X2Y volume");
+    }
+  }
+}
 static void no_gas_tp_tests(const std::vector<Species>& data) {
   Species gas1{"Xg",{1,0,0,0},false,{},true,0,"synthetic"};
   Species gas2{"X2g",{2,0,0,0},false,{},true,0,"synthetic"};
@@ -539,6 +639,8 @@ int main() { try {
   fixed_condensate_vapor_tests();
   binary_condensed_tv_tests();
   paired_metal_condensate_tests();
+  inactive_binary_condensate_tests();
+  stoichiometric_trace_condensate_tests();
   budget_tests(d);
   // ASTRA EXAMPLE1 neutral approximation: 20% CO2 / 80% O2 at 0.01 MPa.
   // Full eligible NASA set includes carbon clusters and graphite; graphite is
@@ -688,6 +790,27 @@ int main() { try {
   try { (void)solve(Request{1000,100000,{0,1,0,0},{"H","Hnear"}},{a,rounded_trace}); }
   catch(const std::runtime_error& e) { final_subnormal=std::string(e.what()).find("underflow in converged state for Hnear")!=std::string::npos; }
   check(final_subnormal,"subnormal converged species must be rejected");
+  // DOS can explicitly retain a trace marker. A resolved monatomic gas
+  // must bound the neglected atoms even in a projected material balance.
+  for(const auto& trace:{unavailable_trace,rounded_trace}) {
+    Request req{1000,standard_pressure,{0,1},{"H",trace.name}};
+    req.allow_negligible_traces=true;
+    const auto marked=solve(req,{a,trace});
+    check(marked.amounts.size()==2 && !marked.amounts[0].trace && marked.amounts[1].trace,"unresolved trace was lost");
+    check(marked.amounts[0].moles==1 && marked.element_residuals_mol[1]==0 && marked.max_kkt_residual<=1e-8,"trace balance");
+    check(json(marked).find("\"amount_mol\":null,\"trace\":true")!=std::string::npos,"trace reported as zero");
+    Species dimer{"H2",{0,2},false,{},true,0,"synthetic"};
+    req.candidates.front()="H2";
+    rejects([&]{(void)solve(req,{dimer,trace});},"unbounded trace was ignored");
+  }
+  {
+    Species small{"Hsmall",{0,1},false,{},true,650,"synthetic"};
+    Request req{1000,standard_pressure,{0,1},{"H","Hsmall"}};
+    req.allow_negligible_traces=true;
+    const auto numeric=solve(req,{a,small});
+    check(!numeric.amounts[1].trace,"representable trace was suppressed");
+    near(amount(numeric,"Hsmall")/std::exp(-650.),1,1e-10,"representable small fraction");
+  }
   // Analytic A <=> A+ + e- at p=p0 and all standard g/(RT)=0:
   // alpha^2/(1-alpha^2)=1, where alpha is the ionized atom fraction.
   Species ion{"H+",{0,1,0,0},false,{},true,0,"synthetic",1};

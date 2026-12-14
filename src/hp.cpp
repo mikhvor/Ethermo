@@ -1,5 +1,6 @@
 #include "thermo.hpp"
 #include "fixed_charge_check.hpp"
+#include "trace_probes.hpp"
 #include "entropy_balance.hpp"
 #include <algorithm>
 #include <cmath>
@@ -156,6 +157,7 @@ HPResult solve_hp_with_evaluator(const HPRequest& r,const std::vector<Species>& 
     if(r.candidates.empty() && r.fixed_species.empty()) throw std::runtime_error("HP requires candidate species");
     const auto remaining=check_ranges(r,data);
     double lo=r.minimum_K, hi=r.maximum_K;
+    detail::TraceProbes traces;
     auto calc=[&](double t) {
         checkpoint(r.budget);
         auto v=[&]() -> Result {
@@ -163,6 +165,7 @@ HPResult solve_hp_with_evaluator(const HPRequest& r,const std::vector<Species>& 
             catch(const CalculationCancelled&) {throw;}
             catch(...) {checkpoint(r.budget);throw;}
         }();
+        if(r.allow_negligible_traces)traces.observe(v);
         if(!std::isfinite(v.properties.enthalpy_J) || !std::isfinite(v.temperature_K) || v.temperature_K!=t) throw std::runtime_error("Invalid inner TP result");
         const bool verify_enthalpy=r.ionized || !r.fixed_species.empty();
         double gas=0,positive=0,negative=0;
@@ -308,6 +311,7 @@ HPResult solve_hp_with_evaluator(const HPRequest& r,const std::vector<Species>& 
         else out.warnings.push_back("User table enthalpy conditions and reference compatibility with NASA are unknown; physical applicability is unverified.");
         if(r.ionized)out.warnings.push_back("Ionized ideal-gas model uses a limited ion catalog; missing ions and nonideal plasma effects are not included.");
         checkpoint(r.budget);
+        traces.report(out.warnings,out.tp_result);
         return out;
     };
     const bool a_matches=std::abs(fa)<=tolerance*energy_scale(r,a,data);
@@ -328,7 +332,13 @@ HPResult solve_hp_with_evaluator(const HPRequest& r,const std::vector<Species>& 
     throw std::runtime_error("HP iteration limit reached without convergence");
 }
 HPResult solve_hp(const HPRequest& r,const std::vector<Species>& data) {
-    return solve_hp_with_evaluator(r,data,[&](double t){Request q{t,r.pressure_Pa,r.element_moles,r.candidates,r.ionized};q.fixed_species=r.fixed_species;q.budget=r.budget;return solve(q,data);},200);
+    return solve_hp_with_evaluator(r,data,[&](double t) {
+        Request q{t,r.pressure_Pa,r.element_moles,r.candidates,r.ionized};
+        q.fixed_species=r.fixed_species;
+        q.budget=r.budget;
+        q.allow_negligible_traces=r.allow_negligible_traces;
+        return solve(q,data);
+    },200);
 }
 std::string json(const HPResult& r) {
     std::ostringstream o; o<<std::setprecision(17)<<"{\"tp_result\":"<<json(r.tp_result)<<",\"target_enthalpy_J\":"<<r.target_enthalpy_J<<",\"enthalpy_residual_J\":"<<r.enthalpy_residual_J<<",\"energy_scale_J\":"<<r.energy_scale_J<<",\"temperature_bracket_K\":["<<r.temperature_bracket_K[0]<<','<<r.temperature_bracket_K[1]<<']';

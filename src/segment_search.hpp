@@ -40,6 +40,7 @@ struct SegmentPointInput {
     std::optional<std::array<double,2>> temperature_range_K;
     // One FIX amount per phase family. Its ID is the first of the alternatives.
     std::map<std::string,std::vector<std::string>> fixed_condensates;
+    bool allow_negligible_traces{};
 };
 struct SegmentPlannerLimits {
     std::size_t max_points{256};

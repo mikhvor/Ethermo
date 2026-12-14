@@ -106,7 +106,8 @@ def check_mixture(exe, manual, *, series=SERIES, minimum=700):
             if minimum == 300 and point["index"] == 0:
                 assert 999.9 < state["tv_result"]["temperature_K"] < 1000
                 warnings = state["warnings"]
-                assert any("He+" in w and "300" in w and "Incomp" in w and "underflow" in w for w in warnings), warnings
+                assert any("He+" in w and "300" in w and "следы" in w for w in warnings), warnings
+                assert not any("не проверен" in w and "underflow" in w for w in warnings), warnings
             if axis != "T":
                 state = state["tp_result" if coord == "P=.1" else "tv_result"]
             n = amounts(state, free | {"Ar2"})
@@ -140,12 +141,18 @@ def check_mixture(exe, manual, *, series=SERIES, minimum=700):
 
 
 def check_cold_limit(exe):
-    # At 300 K the He+ fraction cannot be represented. Recover the inverse
-    # roots above that range with a warning and all charge carriers intact.
+    # At 300 K Ar+ and electrons bound the negligible He+ contribution.
+    # Retain this endpoint and warn in both direct and inverse reports.
     cases = [case for case in SERIES if case[0] == "V=1" and case[1] in ("U", "S")]
     assert len(cases) == 2
     check_mixture(exe, manual=False, series=cases, minimum=300)
-    run(exe, mixture("V=1", "T", "300"), minimum=300, errors=("He+",))
+    cold, = run(exe, mixture("V=1", "T", "300"), minimum=300)["points"]
+    assert any("He+" in w and "следы" in w for w in cold["warnings"])
+    rows = {r["name"]: r for r in cold["result"]["species"]}
+    assert rows["He+"]["trace"] is True and rows["He+"]["amount_mol"] is None
+    assert rows["Ar+"]["amount_mol"] > 0
+    near(rows["e-"]["amount_mol"], rows["Ar+"]["amount_mol"])
+    assert abs(cold["result"]["charge_residual_mol"]) < 1e-12
     # The entropy target has its root just below the requested 1000 K limit.
     run(exe, mixture("V=1", "S", "20.0799"), minimum=1000, errors=("Incomp",))
 

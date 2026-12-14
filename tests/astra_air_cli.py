@@ -510,6 +510,16 @@ def check_inverse_bas(invoke, bas, data, rows, check_source):
             for axis in axes:
                 low, left, right, high = (target(axis, state) for state in states)
                 assert (right < left) == overlap and right != left
+                # The node does not meet the right-hand target. Two matching
+                # neighbours on that same fit still describe one solution.
+                a = math.nextafter(1500, math.inf)
+                b = math.nextafter(a, math.inf)
+                ref = invoke(f"<Ion>{coord},T={a:.17g},{mix};")["points"][0]["result"]
+                edge_job = f"<Ion>{coord},{axis}={target(axis,ref):.17g},{mix};"
+                point, = invoke(edge_job, "--t-min", "1500", "--t-max", repr(b))["points"]
+                solved = recovered(point, key)
+                assert solved["temperature_K"] == a
+                same_state(solved, ref)
                 if not overlap and axis == "I":
                     # The final open segment can contain zero or one binary64
                     # temperatures. The earlier, verified root must survive.
@@ -558,6 +568,34 @@ def check_inverse_bas(invoke, bas, data, rows, check_source):
                     check_ion_intervals(doc, point, solved, coord)
                     if i == 1:
                         assert solved["temperature_K"] == 1500
+
+    # A positive trace crosses a discontinuous fit, while the bulk target
+    # matches at the node and its immediate floating-point neighbours.
+    # Keep the exact table entry and its own trace concentration.
+    trace_fit = bytearray(ions)
+    for part in (0, 1):
+        struct.pack_into("<f", trace_fit, offset(slots["Ar+"] + part, 2), -440 - 20*part)
+    bas.write_bytes(trace_fit)
+    upper = math.nextafter(1500, math.inf)
+    for coord, axes, key in cases:
+        direct = invoke(f"<Ion>{coord},T=1500,{upper:.17g},{mix};")
+        node, right = [p["result"] for p in direct["points"]]
+        def trace_amount(state):
+            return next(s["amount_mol"] for s in state["species"] if s["name"]=="Ar+")
+        assert 0 < trace_amount(right) < trace_amount(node) < 1e-12
+        for axis in axes:
+            job = f"<Ion>{coord},{axis}={target(axis,node):.17g},{mix};"
+            step = math.ulp(1500.)
+            windows = [(1, 1), (2, 1), (1, 2), (2, 2), (0, 2), (2, 0), (5, 5)]
+            for bounds in [args] + [("--t-min", repr(1500-a*step), "--t-max", repr(1500+b*step))
+                                    for a, b in windows]:
+                point, = invoke(job,*bounds)["points"]
+                solved = recovered(point,key)
+                assert solved["temperature_K"] == 1500
+                assert point["result"]["temperature_bracket_K"] == [1500,1500]
+                assert trace_amount(solved) == trace_amount(node)
+                assert "temperature_candidates" not in point
+                assert not point.get("warnings"), (axis, bounds, point["warnings"])
 
     # At 2500 K only C(c) changes fits. Keep it strictly absent on both
     # sides, so the adjacent gas states describe the same boundary root.

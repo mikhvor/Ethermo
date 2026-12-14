@@ -1,5 +1,6 @@
 #include "thermo.hpp"
 #include "fixed_charge_check.hpp"
+#include "trace_probes.hpp"
 #include <algorithm>
 #include <cmath>
 #include <iomanip>
@@ -175,6 +176,7 @@ UVResult solve_uv_with_evaluator(const UVRequest& r,const std::vector<Species>& 
     if(!eval)throw std::runtime_error("UV requires TV evaluator");
     const auto remaining=check_ranges(r,data);
     double lo=r.minimum_K,hi=r.maximum_K;
+    detail::TraceProbes traces;
     const auto calc=[&](double t){
         checkpoint(r.budget);
         auto value=[&]() -> Result {
@@ -182,6 +184,7 @@ UVResult solve_uv_with_evaluator(const UVRequest& r,const std::vector<Species>& 
             catch(const CalculationCancelled&) {throw;}
             catch(...) {checkpoint(r.budget);throw;}
         }();
+        if(r.allow_negligible_traces)traces.observe(value);
         auto checked=check_state(r,data,remaining,std::move(value),t);
         checkpoint(r.budget);
         return checked;
@@ -205,6 +208,7 @@ UVResult solve_uv_with_evaluator(const UVRequest& r,const std::vector<Species>& 
             out.warnings.push_back("Condensed phase volume is neglected; specified volume is the ideal gas volume, not verified total physical volume.");
         if(r.ionized)out.warnings.push_back("Ionized ideal-gas model uses a limited ion catalog; missing ions and nonideal plasma effects are not included.");
         checkpoint(r.budget);
+        traces.report(out.warnings,out.tv_result);
         return out;
     };
     const bool am=std::abs(fa)<=energy_tolerance*a.scale,bm=std::abs(fb)<=energy_tolerance*b.scale;
@@ -223,7 +227,13 @@ UVResult solve_uv_with_evaluator(const UVRequest& r,const std::vector<Species>& 
     throw std::runtime_error("UV iteration limit reached without convergence");
 }
 UVResult solve_uv(const UVRequest& r,const std::vector<Species>& data) {
-    return solve_uv_with_evaluator(r,data,[&](double t){Request q{t,0,r.element_moles,r.candidates,r.ionized,r.volume_m3};q.fixed_species=r.fixed_species;q.budget=r.budget;return solve(q,data);},200);
+    return solve_uv_with_evaluator(r,data,[&](double t) {
+        Request q{t,0,r.element_moles,r.candidates,r.ionized,r.volume_m3};
+        q.fixed_species=r.fixed_species;
+        q.budget=r.budget;
+        q.allow_negligible_traces=r.allow_negligible_traces;
+        return solve(q,data);
+    },200);
 }
 std::string json(const UVResult& r) {
     std::ostringstream o;o<<std::setprecision(17)<<"{\"tv_result\":"<<json(r.tv_result)<<",\"target_internal_energy_J\":"<<r.target_internal_energy_J

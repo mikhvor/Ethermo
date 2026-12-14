@@ -77,6 +77,7 @@ struct Request {
     std::optional<double> volume_m3{}; // TV: pressure_Pa must be zero.
     std::vector<std::pair<std::string,double>> fixed_species{}; // Neutral TP: fixed mol on input basis.
     const CalculationBudget* budget{}; // Optional, caller-owned cooperative stop context.
+    bool allow_negligible_traces{}; // Only when a gas contribution is demonstrably negligible.
 };
 
 struct Amount {
@@ -85,6 +86,7 @@ struct Amount {
     double moles;
     int charge{};
     unsigned solution_group{}; // 0 for gases or pure phases; 1/2 for DOS MX1/MX2.
+    bool trace{}; // A positive amount below the numeric range, distinct from an absent species.
 };
 
 // Extensive properties for the requested amounts; volume excludes condensed phases.
@@ -150,6 +152,7 @@ struct HPRequest {
     bool search_bracket{}; // Explicit opt-in; strict endpoint behavior by default.
     std::vector<std::pair<std::string,double>> fixed_species{}; // Neutral species, mol on input basis.
     const CalculationBudget* budget{}; // Optional, caller-owned cooperative stop context.
+    bool allow_negligible_traces{};
 };
 struct HPResult {
     Result tp_result;
@@ -176,6 +179,7 @@ struct UVRequest {
     bool ionized{};
     std::vector<std::pair<std::string,double>> fixed_species{}; // Neutral fixed species, mol on input basis.
     const CalculationBudget* budget{}; // Optional, caller-owned cooperative stop context.
+    bool allow_negligible_traces{};
 };
 struct UVResult {
     Result tv_result;

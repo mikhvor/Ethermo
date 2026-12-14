@@ -1,5 +1,6 @@
 #include "formula_spelling.hpp"
 #include "dos_report.hpp"
+#include "trace_probes.hpp"
 #include "local_astra_catalog.hpp"
 #include "astra_bas.hpp"
 #include "astra_thermo.hpp"
@@ -55,11 +56,11 @@ std::string_view trim_report_line(std::string_view line) {
     if (first == line.npos) return {};
     return line.substr(first, line.find_last_not_of(" \t\r") + 1 - first);
 }
-// In some original SI tables a NUL replaces the first character of U or k".
+// In some original SI tables a NUL replaces the first character of U, k" or Z.
 // Validate the surrounding printed fields without reconstructing that value.
 bool padded_equilibrium_row(std::string_view report, std::size_t input_end, std::size_t start, std::string_view line) {
     if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
-    if (line.size() != 77 || line[8] != '\0') return false;
+    if ((line.size() != 77 && line.size() != 49) || line[8] != '\0') return false;
     const auto number = [](std::string_view row, std::size_t at, std::size_t limit, std::string_view label) {
         if (row.substr(at,label.size()) != label) return false;
         auto value = row.substr(at+label.size(),limit-at-label.size());
@@ -94,6 +95,30 @@ bool padded_equilibrium_row(std::string_view report, std::size_t input_end, std:
         if (!row.empty() && row.back()=='\r') row.remove_suffix(1);
         return row;
     };
+    if (line.size()==49) {
+        // The DOS Z row is 47 columns. UTF-8 adds two bytes for Пл and
+        // four for the gas-property labels in the preceding 77 columns.
+        if(line.substr(0,8)!="      Z=" || line[9]!='.' ||
+           line.find_first_not_of("0123456789",10)!=15 ||
+           line.substr(15,28)!="     Пл=0           Bm=-0." ||
+           line[43]=='0' || line.find_first_not_of("0123456789",43)!=45 || line.substr(45,2)!="e-" ||
+           line[47]=='0' || line.find_first_not_of("0123456789",47)!=line.npos)return false;
+        // The DOS heading spells the o in мoль with an ASCII character.
+        const auto next=report.find('\n',start);
+        if(next==report.npos || trim_report_line(report.substr(next+1,report.find('\n',next+1)-next-1))
+                !="Содержание компонентов - мoль/кг")return false;
+        const auto gas=previous(), transport=previous(), energy=previous(), pressure=previous(), heading=previous();
+        return trim_report_line(heading)=="Характеристики равновесия - СИ" &&
+               pressure.size()==77 && pressure.substr(0,6)=="      " &&
+               number(pressure,6,21,"P=") && number(pressure,21,36,"T=") && number(pressure,36,51,"V=") &&
+               number(pressure,51,66,"S=") && number(pressure,66,77,"I=") &&
+               energy.size()==77 && energy.substr(0,6)=="      " && number(energy,6,21,"U=") &&
+               number(energy,21,35,"M=") && number(energy,35,51,"Cp=") && number(energy,51,64,"k=") && number(energy,64,77,"Cp\"=") &&
+               transport.size()==77 && transport.substr(0,5)=="     " && number(transport,5,21,"k\"=") &&
+               number(transport,21,35,"A=") && number(transport,35,50,"Mu=") && number(transport,50,64,"Lt=") && number(transport,64,77,"Lt\"=") &&
+               gas.size()==81 && gas.substr(0,5)=="     " && number(gas,5,18,"MM=") && number(gas,18,35,"Cp.г=") &&
+               number(gas,35,50,"k.г=") && number(gas,50,67,"MM.г=") && number(gas,67,81,"R.г=");
+    }
     if (line.substr(0,8) == "      U=") {
         const auto dot=line.find_first_not_of("0123456789",9);
         // All three widths occur in ASTRA.RES. With two remaining
@@ -871,6 +896,7 @@ void validate_component_energy(const std::vector<DosComponent>& components,doubl
         throw std::runtime_error("Inconsistent component energy series metadata");
 }
 DosPointLayout dos_point_layout(const DosJob& job) {
+    const auto point_limit=dos_composition_point_limit(job);
     const bool ordinary_components=!job.components.empty() && job.fuel_points.empty() && !job.fuel && !job.oxidizer;
     const bool complete_energy=ordinary_components && std::all_of(job.components.begin(),job.components.end(),[](const DosComponent& c){return c.enthalpy_kJ_kg.has_value();});
     if(complete_energy && ((job.hp && (job.axis=="I" || job.axis2=="I")) || (job.uv && (job.axis=="U" || job.axis2=="U"))))
@@ -882,7 +908,7 @@ DosPointLayout dos_point_layout(const DosJob& job) {
            std::any_of(job.values.begin(),job.values.end(),[&](double v){return !(v>0) || !std::isfinite(job.hp?v*1e6:v);}) ||
            !job.nozzle_conditions_MPa.empty() || !job.nozzle_exit_pressures_MPa.empty() || job.nozzle_ratio_kind ||
            !((m.axis=="I" && job.hp && !job.uv && !job.tv && !job.ps && !job.vs) || (m.axis=="U" && job.uv && !job.hp && !job.tv && !job.ps && !job.vs)) ||
-           m.requested_values_kJ_kg.size()<2 || m.requested_values_kJ_kg.size()>256 ||
+           m.requested_values_kJ_kg.size()<2 || !point_limit ||
            m.effective_value_kJ_kg.has_value()!=job.composition_points.empty() ||
            std::any_of(m.requested_values_kJ_kg.begin(),m.requested_values_kJ_kg.end(),[](double v){return !std::isfinite(v) || !std::isfinite(v*1000);}))
             throw std::runtime_error("Invalid component energy series metadata");
@@ -919,7 +945,6 @@ DosPointLayout dos_point_layout(const DosJob& job) {
     }
     layout.values=layout.fuel_thermal?job.fuel_thermal_values:(job.values.empty()?std::vector<double>{0}:job.values);
     layout.two_axes=!job.axis2.empty();
-    const auto point_limit=dos_composition_point_limit(job);
     if(layout.two_axes && (job.axis.empty() || job.values.empty() || job.values2.empty() || !job.fuel_points.empty() || job.values.size()>point_limit/job.values2.size()))
         throw std::runtime_error("Invalid two-axis DOS series");
     layout.composition_varies=job.composition_points.size()>1;
@@ -1473,6 +1498,16 @@ Result& inverse_state(SegmentAttempt& attempt) {
            attempt.ps ? attempt.ps->tp_result : attempt.vs.value().tv_result;
 }
 
+// A bracket only a few binary64 values wide can be checked exhaustively
+// within the existing per-point segment budget. Do not sample a prefix of
+// a wider bracket and infer agreement across the unexamined temperatures.
+bool can_enumerate_bracket(double lo,double hi) {
+    constexpr auto count=SegmentPlannerLimits{}.max_segments_per_point;
+    if(!(lo>0 && hi>lo) || hi-lo>hi*std::numeric_limits<double>::epsilon()*count)return false;
+    for(std::size_t i=0;i<count && lo<hi;++i)lo=std::nextafter(lo,hi);
+    return lo==hi;
+}
+
 // The polynomials on opposite sides of an ASTRA join can have different H or
 // S. Reuse the verified searches on open intervals and their separate probes
 // at exact boundaries. Never interpolate a root through a jump.
@@ -1486,7 +1521,12 @@ std::unique_ptr<SegmentAttempt> solve_astra_segments(const SegmentPointInput& in
         limits.planner.max_intervals_per_species=2*max_astra_thermo_records+8;
         limits.planner.max_segments_per_point=2*max_astra_thermo_records+128;
     }
-    auto search=execute_segment_search({input},lo,hi,data,limits,budget);
+    std::vector<SegmentPointInput> requests{input};
+    if(source=="ASTRA.BAS" && can_enumerate_bracket(lo,hi)) {
+        for(double t=std::nextafter(lo,hi);t<hi;t=std::nextafter(t,hi))
+            requests.front().additional_boundaries_K.push_back(t);
+    }
+    auto search=execute_segment_search(requests,lo,hi,data,limits,budget);
     if(budget)budget->checkpoint();
     auto& attempts=search.points.at(0);
     const auto& plan=search.plan.points.at(0);
@@ -1549,16 +1589,15 @@ std::unique_ptr<SegmentAttempt> solve_astra_segments(const SegmentPointInput& in
     const auto same_endpoint=[&](const Result& boundary,const Result& neighbor) {
         const double first=boundary.temperature_K,second=neighbor.temperature_K;
         if(std::nextafter(first,second)!=second)return false;
-        // Both probes have independently passed the phase and balance
-        // checks. Only a strictly absent product may change fits freely.
-        // Keep even the smallest positive trace in the comparison.
+        // Both probes must have passed the target and balance checks
+        // independently. Preserve different phase sets even at a knot.
         if(boundary.amounts.size()!=neighbor.amounts.size())return false;
-        std::map<std::string_view,double> amounts;
-        for(const auto& item:neighbor.amounts)amounts.emplace(item.name,item.moles);
+        std::map<std::string_view,bool> present;
+        for(const auto& item:neighbor.amounts)present.emplace(item.name,item.moles>0 || item.trace);
         for(const auto& item:boundary.amounts) {
             if(budget)budget->checkpoint();
-            const auto other=amounts.find(item.name);
-            if(other==amounts.end() || (item.moles==0)!=(other->second==0))return false;
+            const auto other=present.find(item.name);
+            if(other==present.end() || (item.moles>0 || item.trace)!=other->second)return false;
         }
         for(const auto& item:plan.species) {
             if(budget)budget->checkpoint();
@@ -1567,8 +1606,13 @@ std::unique_ptr<SegmentAttempt> solve_astra_segments(const SegmentPointInput& in
             const auto* b=thermo_interval_at(species,second);
             if(a==b)continue;
             if(!a || !b)return false;
-            const auto n=amounts.find(item.name);
-            if(n!=amounts.end() && n->second==0)continue;
+            const auto n=present.find(item.name);
+            if(n!=present.end() && !n->second)continue;
+            // The installed ASTRA tables own their exact endpoints.
+            // Adjacent binary64 temperatures can both match the target
+            // even when a trace jumps between two fitted polynomials.
+            // Keep the node's state intact. Private fits remain strict.
+            if(source=="ASTRA.BAS")continue;
             // Two adjacent temperatures on continuous fits can both meet
             // the residual tolerance. Retain the exact shared boundary.
             try {validate_ps_species_intervals(species,(std::min)(first,second),(std::max)(first,second));}
@@ -1609,7 +1653,38 @@ std::unique_ptr<SegmentAttempt> solve_astra_segments(const SegmentPointInput& in
         return std::find(extra.begin(),extra.end(),t)!=extra.end();
     };
     std::vector<LocalRoot> distinct;
+    std::size_t next_run=0;
+    bool selected_node=false;
     for(std::size_t i=0;i<roots.size();) {
+        if(source=="ASTRA.BAS" && i==next_run) {
+            // Only a consecutive run of independently verified solutions
+            // with a single real table node has a preferred representative.
+            next_run=i+1;
+            while(next_run<roots.size() && same_endpoint(roots[next_run-1].state(),roots[next_run].state()))
+                ++next_run;
+            if(next_run==i+1) {
+                distinct.push_back(roots[i++]);
+                continue;
+            }
+            const LocalRoot* node=nullptr;
+            bool multiple_nodes=false;
+            for(auto j=i;j<next_run;++j) {
+                if(!table_edge(roots[j]))continue;
+                if(node) {multiple_nodes=true;break;}
+                node=&roots[j];
+            }
+            if(node) {
+                if(multiple_nodes)distinct.insert(distinct.end(),roots.begin()+i,roots.begin()+next_run);
+                else {
+                    distinct.push_back(*node);
+                    selected_node=true;
+                }
+                i=next_run;
+                continue;
+            }
+            // If the node itself failed the target, keep the usual handling
+            // of adjacent probes that agree on a single polynomial.
+        }
         const auto& first=roots[i++];
         if(i<roots.size() && (first.edge || roots[i].edge) && same_endpoint(first.state(),roots[i].state())) {
             const auto& next=roots[i++];
@@ -1628,6 +1703,8 @@ std::unique_ptr<SegmentAttempt> solve_astra_segments(const SegmentPointInput& in
             else distinct.push_back(first);
         } else distinct.push_back(first);
     }
+    if(source=="ASTRA.BAS" && (distinct.size()>1 || !selected_node))
+        point.warnings.push_back("Поиск по ASTRA.BAS выполнен отдельно на участках между границами полиномов и на самих границах. Единственность решения не подтверждена.");
     if(distinct.size()>1) {
         std::vector<Result> alternatives;
         alternatives.reserve(distinct.size());
@@ -1639,6 +1716,9 @@ std::unique_ptr<SegmentAttempt> solve_astra_segments(const SegmentPointInput& in
             }
             alternatives.push_back(std::move(candidate.state()));
         }
+        if(std::any_of(alternatives.begin(),alternatives.end(),[](const auto& state) {
+            return std::any_of(state.amounts.begin(),state.amounts.end(),[](const Amount& a){return a.trace;});
+        }))point.warnings.push_back("В вариантах решения есть следы веществ ниже численного диапазона. Их вклад в балансы и свойства смеси пренебрежимо мал.");
         point.temperature_candidates=std::move(alternatives);
         throw std::runtime_error(source+": найдено несколько решений. Уточните границы поиска температуры.");
     }
@@ -1831,6 +1911,22 @@ static void write_segment_heading(std::ostream& o,const SegmentExecution& a,bool
      <<"Остановка: "<<a.stop_reason<<"; проб: "<<a.probes<<"; локальных решений: "<<a.roots<<'\n';
 }
 
+static std::string trace_warning(const Result& state) {
+    const auto names=detail::trace_names(state);
+    if(names.empty())return {};
+    return "Для "+names+" указаны следы. Количество или мольная доля ниже численного диапазона. Вклад в балансы и свойства смеси пренебрежимо мал.";
+}
+
+static void write_segment_amounts(std::ostream& o,const Result& state) {
+    for(const auto& amount:state.amounts) {
+        o<<amount.name<<(amount.condensed?" [конденсированная]":" [газ]")<<" = ";
+        if(amount.trace)o<<"следы";
+        else o<<amount.moles;
+        o<<'\n';
+    }
+    if(auto warning=trace_warning(state);!warning.empty())o<<"ПРЕДУПРЕЖДЕНИЕ: "<<warning<<'\n';
+}
+
 static void write_segment_details(std::ostream& o,const SegmentExecution& a) {
     for(size_t i=0;i<a.plan.points.size();++i) {
         const auto& p=a.plan.points[i];o<<"Точка "<<p.input.index+1<<'\n';
@@ -1846,7 +1942,7 @@ static void write_segment_details(std::ostream& o,const SegmentExecution& a) {
             o<<'\n';
             if(attempt.state) {
                 o<<"Локальное решение на границе: T = "<<attempt.state->temperature_K<<" K, P = "<<attempt.state->pressure_Pa<<" Па\nСостав, моль на базис 1 кг:\n";
-                for(const auto& amount:attempt.state->amounts)o<<amount.name<<(amount.condensed?" [конденсированная]":" [газ]")<<" = "<<amount.moles<<'\n';
+                write_segment_amounts(o,*attempt.state);
                 if(p.input.mode==SegmentMode::ps || p.input.mode==SegmentMode::vs)o<<"Невязка энтропии, Дж/(кг K) = "<<attempt.entropy_residual_J_per_K<<'\n';
                 else o<<"Невязка энергии, Дж = "<<attempt.residual_J<<'\n';
             }
@@ -1860,7 +1956,7 @@ static void write_segment_details(std::ostream& o,const SegmentExecution& a) {
             o<<'\n';
             const Result* state=attempt.hp?&attempt.hp->tp_result:attempt.uv?&attempt.uv->tv_result:attempt.ps?&attempt.ps->tp_result:attempt.vs?&attempt.vs->tv_result:nullptr;
             if(state) {o<<"Локальное решение: T = "<<state->temperature_K<<" K, P = "<<state->pressure_Pa<<" Па\nСостав, моль на базис 1 кг:\n";
-                for(const auto& amount:state->amounts)o<<amount.name<<(amount.condensed?" [конденсированная]":" [газ]")<<" = "<<amount.moles<<'\n';
+                write_segment_amounts(o,*state);
                 if(attempt.ps)o<<"Невязка энтропии, Дж/(кг K) = "<<attempt.ps->entropy_residual_J_per_K<<'\n';
                 else if(attempt.vs)o<<"Невязка энтропии, Дж/(кг K) = "<<attempt.vs->entropy_residual_J_per_K<<'\n';
                 if(attempt.ps)for(const auto& warning:attempt.ps->warnings)o<<"ПРЕДУПРЕЖДЕНИЕ: "<<warning<<'\n';
@@ -1966,6 +2062,7 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
                 }
             }
         }
+        const bool exhaustive=can_enumerate_bracket(opts.t_min,opts.t_max);
         // Check the entire bracket before probing, even for a composition grid.
         // A failed solve must never trigger a change of thermodynamic data.
         for (const auto& species:*inverse_bas) {
@@ -1976,6 +2073,12 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
                 inverse_fallback="Для "+species.name+" нет данных на всём интервале поиска температуры по ASTRA.BAS. Для всего задания используется встроенная база NASA.";
                 break;
             }
+            // A join at either inclusive limit also belongs to an exhaustive
+            // search, even if the whole bracket uses just one polynomial.
+            if(exhaustive && std::any_of(species.intervals.begin(),species.intervals.end(),[&](const auto& fit) {
+                return (fit.minimum_K>=opts.t_min && fit.minimum_K<=opts.t_max) ||
+                       (fit.maximum_K>=opts.t_min && fit.maximum_K<=opts.t_max);
+            }))split_species.insert(species.name);
             // A discontinuity requires separate searches on the two sides.
             try { validate_ps_species_intervals(species,opts.t_min,opts.t_max); }
             catch (const std::runtime_error&) { split_species.insert(species.name); }
@@ -2393,6 +2496,7 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
             const auto& free_elements=inventory.free;
             const bool specified=inventory.specified();
             const bool ionized=job.ionized && (!specified || fixed_charge_present(job));
+            const bool allow_traces=ordinary_dos_mode(job);
             if(has_fixed_phases) {
                 const bool inverse=job.hp || job.ps;
                 select_fixed_phases(point,result,data,inverse?selection_min:t,inverse?selection_max:t);
@@ -2550,7 +2654,6 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
                                    [&](const auto& name){return split_species.count(name)!=0;}) ||
                        std::any_of(result.fixed_species.begin(),result.fixed_species.end(),
                                    [&](const auto& fixed){return split_species.count(fixed.first)!=0;}))) {
-                point.warnings.push_back("Поиск по ASTRA.BAS выполнен отдельно на участках между границами полиномов и на самих границах. Единственность решения не подтверждена.");
                 std::vector<const Species*> required;
                 for(const auto& name:point.candidates)required.push_back(&find_species(data,name));
                 for(const auto& fixed:result.fixed_species)required.push_back(&find_species(data,fixed.first));
@@ -2570,12 +2673,14 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
                 } else point.shock_result=solve_shock_ps(request,data);
             } else if(job.vs && !has_mx) {
                 VSRequest request{v,s*1000,opts.t_min,opts.t_max,point_elements,point.candidates,ionized};
+                request.allow_negligible_traces=allow_traces;
                 request.fixed_species=result.fixed_species;
                 request.allow_condensed=allow_entropy_condensate(job) || (inverse_bas && constrained_bas);
                 request.budget=active_budget;
                 point.vs_result=solve_vs(request,data);
             } else if(job.ps && !has_mx) {
                 PSRequest request{p*1e6,s*1000,opts.t_min,opts.t_max,point_elements,point.candidates,ionized};
+                request.allow_negligible_traces=allow_traces;
                 request.fixed_species=point_fixed;
                 request.allow_condensed=allow_entropy_condensate(job) || (inverse_bas && constrained_bas) || !result.condensed_phases.empty() || specified;
                 request.budget=pure_ps_budget ? pure_ps_budget.get() : active_budget;
@@ -2593,11 +2698,13 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
                 }
             } else if(job.uv && !has_mx) {
                 UVRequest request{v,u*1000,opts.t_min,opts.t_max,point_elements,point.candidates,ionized};
+                request.allow_negligible_traces=allow_traces;
                 request.fixed_species=result.fixed_species;
                 request.budget=active_budget;
                 bool condensed_probe=false;
                 const auto evaluate_gas_volume=[&](double temperature) {
                     Request trial{temperature,0,point_elements,point.candidates,ionized,v};
+                    trial.allow_negligible_traces=allow_traces;
                     trial.fixed_species=result.fixed_species;
                     trial.budget=active_budget;
                     auto state=solve(trial,data);
@@ -2651,11 +2758,13 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
             ParsedCommand request; request.hp=job.hp;
             request.tp={t,p*1e6,point_elements,point.candidates};
             request.tp.ionized=ionized;
+            request.tp.allow_negligible_traces=allow_traces;
             request.tp.fixed_species=point_fixed;
             request.tp.budget=active_budget;
             if(job.tv) request.tp.volume_m3=v; // Job basis is exactly 1 kg.
             if(job.hp) request.hp_request={p*1e6,h*1000,opts.t_min,opts.t_max,point_elements,point.candidates,"user_direct",{}};
             if(job.hp) {request.hp_request.ionized=ionized;request.hp_request.search_bracket=true;request.hp_request.fixed_species=point_fixed;request.hp_request.budget=active_budget;}
+            if(job.hp)request.hp_request.allow_negligible_traces=allow_traces;
             CommandOutput output;
             if(has_mx) {
                 const bool inverse_mx=job.hp || job.ps || job.uv || job.vs;
@@ -2815,6 +2924,21 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
                 execute_dos_nozzle(point,job,opts,data,result,point_elements,free_elements,selection,automatic,has_tfr,has_throat,has_ratio,nozzle_conditions,active_budget,apply_exclusions);
             }
             external_budget.checkpoint();
+            if(allow_traces) {
+                const Result* state=point.vs_result ? &point.vs_result->tv_result :
+                    point.ps_result ? &point.ps_result->tp_result :
+                    point.uv_result ? &point.uv_result->tv_result : nullptr;
+                if(!state && point.output && point.output->snapshot) {
+                    if(const auto* single=std::get_if<SingleSnapshot>(&point.output->snapshot->result)) {
+                        if(single->hp_result)state=&single->hp_result->tp_result;
+                        else if(single->tp_result)state=&*single->tp_result;
+                    }
+                }
+                if(state) {
+                    auto warning=trace_warning(*state);
+                    if(!warning.empty())point.warnings.push_back(std::move(warning));
+                }
+            }
             if(point.ps_result) {
                 const auto& state=point.ps_result->tp_result;
                 const bool gas=std::any_of(state.amounts.begin(),state.amounts.end(),[](const Amount& a){return !a.condensed && a.moles>0;});
@@ -3098,6 +3222,7 @@ std::vector<SegmentPointInput> prepare_dos_segment_inputs(const DosJob& job,cons
         if(budget)budget->checkpoint();
         const auto p=dos_prepare_point(job,layout,i);
         SegmentPointInput input;input.index=i;input.mode=job.uv?SegmentMode::uv:job.ps?SegmentMode::ps:job.vs?SegmentMode::vs:SegmentMode::hp;
+        input.allow_negligible_traces=ordinary_dos_mode(job);
         input.ionized=job.ionized;input.fixed_species=resolved.fixed_species;input.excluded_species=excluded;
         for(const auto& fixed:input.fixed_species) {
             const auto group=resolved.condensed_phases.find(fixed.first);
@@ -4016,6 +4141,7 @@ std::string dos_report(const DosResult& r) {
                      <<"T = "<<candidate.temperature_K<<" К"<<std::setprecision(precision)
                      <<", P = "<<candidate.pressure_Pa/1e6<<" МПа, H = "<<candidate.properties.enthalpy_J/1000<<" кДж/кг\n";
                     for(const auto& amount:candidate.amounts) {
+                        if(amount.trace) {o<<"  "<<amount.name<<"=следы";continue;}
                         if(amount.moles<=0 || (!r.job.print_full_composition && amount.moles<1e-6))continue;
                         o<<"  "<<amount.name<<'='<<amount.moles;
                     }
@@ -4041,17 +4167,23 @@ std::string dos_report(const DosResult& r) {
         o<<"\nОбъём идеального газа без объёма конденсированных фаз, м3/кг = "<<a.ideal_gas_volume_m3<<"\nCp равновесная, k, скорость звука: недоступно\n";
         constexpr double minimum_printed_mol_kg = 1e-6;
         const auto visible = [&](const Amount& x) {
-            return r.job.print_full_composition || x.moles >= minimum_printed_mol_kg;
+            return x.trace || r.job.print_full_composition || x.moles >= minimum_printed_mol_kg;
         };
         if (ordinary_temperature) {
             const auto count = std::count_if(v.amounts.begin(), v.amounts.end(), visible);
             o<<"Показано "<<count<<" из "<<v.amounts.size()<<" рассчитанных значений. ";
             if (r.job.print_full_composition) o<<"PrFull включает все количества.\n";
-            else o<<"Печатаются количества от "<<minimum_printed_mol_kg<<" моль/кг включительно. Полный состав доступен в JSON и при <PrFull>.\n";
+            else {
+                o<<"Печатаются количества от "<<minimum_printed_mol_kg<<" моль/кг включительно. ";
+                if(std::any_of(v.amounts.begin(),v.amounts.end(),[](const auto& x){return x.trace;}))
+                    o<<"Следы ниже численного диапазона отмечены отдельно. ";
+                o<<"Полный состав доступен в JSON и при <PrFull>.\n";
+            }
         }
         if(r.job.print_mode==DosPrintMode::molar) {
             o<<"СОСТАВ, моль/кг\n";
             for(const auto& x:v.amounts) if(visible(x)) {
+                if(x.trace) {o<<x.name<<" [газ] = следы\n";continue;}
                 o<<x.name;
                 if(x.solution_group)o<<" (MX"<<x.solution_group<<", раствор)";
                 o<<(x.condensed?" [конденсированная]":" [газ]")<<" = "<<x.moles<<'\n';
@@ -4067,6 +4199,7 @@ std::string dos_report(const DosResult& r) {
             o<<"СОСТАВ, частиц/см³\n";
             for(const auto& x:v.amounts) {
                 if(!visible(x))continue;
+                if(x.trace) {o<<x.name<<" [газ] = следы\n";continue;}
                 double value=0;
                 if(x.moles>0) {
                     const double ratio=x.moles/volume;
@@ -4088,6 +4221,7 @@ std::string dos_report(const DosResult& r) {
             for(const auto& x:v.amounts) {
                 if(!std::isfinite(x.moles) || x.moles<0) throw std::runtime_error("Invalid amount in DOS composition report");
                 if(!visible(x)) continue;
+                if(x.trace) {o<<x.name<<" [газ] = следы\n";continue;}
                 double value=0;
                 if(x.condensed) {
                     const auto it=r.condensed_molar_mass_kg.find(x.name);

@@ -9,6 +9,7 @@ struct PSRequest {
     std::vector<std::pair<std::string,double>> fixed_species;
     const CalculationBudget* budget{};
     bool allow_condensed{}; // Zero gas requires independent pure neutral phases without FIX.
+    bool allow_negligible_traces{};
 };
 struct PSResult {
     Result tp_result;

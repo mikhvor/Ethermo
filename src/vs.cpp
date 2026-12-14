@@ -1,6 +1,7 @@
 #include "vs.hpp"
 #include "entropy_balance.hpp"
 #include "fixed_charge_check.hpp"
+#include "trace_probes.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -67,6 +68,7 @@ VSResult solve_vs_with_evaluator(const VSRequest& r,const std::vector<Species>& 
     ElementVector remaining=r.element_moles;
     for(size_t i=0;i<element_count;++i)remaining[i]-=used[i];
     bool condensed_probe=false;
+    detail::TraceProbes traces;
     auto probe=[&](double t) {
         check(r.budget);
         auto value=[&]() -> Result {
@@ -74,6 +76,7 @@ VSResult solve_vs_with_evaluator(const VSRequest& r,const std::vector<Species>& 
             catch(const CalculationCancelled&) {throw;}
             catch(...) {check(r.budget);throw;}
         }();
+        if(r.allow_negligible_traces)traces.observe(value);
         if(value.temperature_K!=t||!std::isfinite(value.pressure_Pa)||value.pressure_Pa<=0||value.ionized!=r.ionized||!std::isfinite(value.max_kkt_residual)||value.max_kkt_residual<0||value.max_kkt_residual>1e-8)
             throw std::runtime_error("Invalid V,S inner equilibrium state");
         double gas=0;std::set<std::string> seen;ElementVector atoms{};double pos=0,neg=0;
@@ -124,6 +127,7 @@ VSResult solve_vs_with_evaluator(const VSRequest& r,const std::vector<Species>& 
         if(condensed_probe)
             out.warnings.push_back("V,S: pure condensed phases contributed to entropy during the search. Volume includes only ideal gas.");
         out.warnings.push_back("V,S: behavior between probes, entropy reference compatibility, missing catalog species and global uniqueness are unverified.");
+        traces.report(out.warnings,out.tv_result);
         return out;
     };
     bool am=std::abs(fa)<=tolerance*a.scale,bm=std::abs(fb)<=tolerance*b.scale;
@@ -140,7 +144,13 @@ VSResult solve_vs_with_evaluator(const VSRequest& r,const std::vector<Species>& 
     throw std::runtime_error("V,S iteration limit reached");
 }
 VSResult solve_vs(const VSRequest& r,const std::vector<Species>& data) {
-    return solve_vs_with_evaluator(r,data,[&](double t){Request q{t,0,r.element_moles,r.candidates,r.ionized,r.volume_m3};q.fixed_species=r.fixed_species;q.budget=r.budget;return solve(q,data);},200);
+    return solve_vs_with_evaluator(r,data,[&](double t) {
+        Request q{t,0,r.element_moles,r.candidates,r.ionized,r.volume_m3};
+        q.fixed_species=r.fixed_species;
+        q.budget=r.budget;
+        q.allow_negligible_traces=r.allow_negligible_traces;
+        return solve(q,data);
+    },200);
 }
 std::string json(const VSResult& r) {
     std::ostringstream o;o.imbue(std::locale::classic());o<<std::setprecision(17)

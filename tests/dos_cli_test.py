@@ -241,6 +241,37 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
             invalid = invoke(path, *mode)
             assert invalid.returncode == 2 and not invalid.stdout and error in invalid.stderr
 
+    # Force a subnormal H2 fraction with a synthetic thermodynamic table.
+    # Its resolved atomic carrier bounds both the element and energy errors.
+    for axis in ("P=.101325","V=1"):
+        def trace_job(condition, directive="PrM"):
+            return (f"<Noion<Inbibl<{directive}>{axis},{condition},[H]=2;\n"
+                    "H,300,6000,40,5,0,0,0,0,0,0;\n"
+                    "H2,300,6000,-9000,7,0,0,0,0,0,0;\nENDEND")
+        def check_trace(point,state):
+            assert point["status"]=="ok" and set(point["candidates"])=={"H","H2"}
+            assert any("H2" in w and "следы" in w for w in point["warnings"])
+            gas={s["name"]:s for s in state["species"]}
+            assert gas["H2"]["amount_mol"] is None and gas["H2"]["trace"] is True
+            assert gas["H"]["amount_mol"]>0 and "trace" not in gas["H"]
+            assert abs(state["element_residuals_mol"]["H"])<1e-8
+        point=parsed(job(trace_job("T=1000")),3)["points"][0]
+        state=point["result"]
+        check_trace(point,state)
+        for directive in ("PrM","PrDom","PrFull","PrC","PrR","PrP"):
+            response=job(trace_job("T=1000",directive),"--dos-output")
+            text=response.stdout.decode("utf8")
+            assert response.returncode==3 and "ПРЕДУПРЕЖДЕНИЕ: Для H2" in text
+            assert "H2 [газ] = следы" in text and "H2 [газ] = 0" not in text
+        props=state["properties"]
+        energy=props["enthalpy_J"]-(state["pressure_Pa"] if axis=="V=1" else 0)
+        for key,target in (("S",props["entropy_J_per_K"]),("U" if axis=="V=1" else "I",energy)):
+            inverse=trace_job(f"{key}={target/1000:.15g}")
+            pt=parsed(job(inverse,"--t-min","950","--t-max","1050"),3)["points"][0]
+            solved=pt["result"]["tv_result" if axis=="V=1" else "tp_result"]
+            check_trace(pt,solved)
+            assert abs(solved["temperature_K"]-1000)<.001
+
     # Inbibl replaces the built-in catalog with the complete supplied snapshot.
     inbibl=("<Noion<Inbibl>P=.101325,T=1000,[H]=2;\n"
             "H,300,6000,40,5,0,0,0,0,0,0;\n"
@@ -1006,6 +1037,21 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         step_doc=parsed(job(step_source,*energy_args),0)
         assert step_doc["input"]["component_energy_override"]["requested_values"] == list(range(0,101,10))
         assert step_doc["points"]==one["points"]
+        # DEL and FIX constrain products, independently of the energies
+        # associated with the incoming N2 and O2 mass fractions.
+        mix = "(N0%N2[360]),(N1%O2[600]),N0=20,50,N1=80,50"
+        coords = condition + (",.2" if axis=="I" else ",2")
+        for constraint in ("DEL=N", "FIX=O-.01"):
+            src = f"<Noion<Step>{coords},{axis}=1,1,500,{mix},{constraint};"
+            actual = parsed(job(src,*energy_args),0)
+            info = actual["input"]["component_energy_override"]
+            assert info["requested_values"] == list(range(1,501)) and info["effective_value"] is None
+            assert [pt["value"] for pt in actual["points"]] == ([.1,.2] if axis=="I" else [1,2])*2
+            assert [pt["result"][target] for pt in actual["points"]] == [552000,552000,480000,480000]
+            assert actual["excluded_species" if constraint=="DEL=N" else "fixed_species"][0]["resolved"] == constraint[4]
+            scalar = parsed(job(f"<Noion>{coords},{axis}=0,{mix},{constraint};",*energy_args),0)
+            assert [pt["result"] for pt in actual["points"]] == [pt["result"] for pt in scalar["points"]]
+            assert job(src.replace("1,1,500","1,1,501"),*energy_args).returncode == 2
     collapsed=parsed(job("<Noion>P=.1,.2,I=0,100,(50%N2[200]),(50%O2[400]);",*energy_args),0)
     assert [pt["value"] for pt in collapsed["points"]]==[.1,.2]
     assert all(pt["result"]["target_enthalpy_J"]==300000 for pt in collapsed["points"])

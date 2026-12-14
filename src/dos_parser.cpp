@@ -714,17 +714,13 @@ bool supports_dos_composition_grid(const DosJob& job) {
     return independent_dos_axes(job,false);
 }
 
-static bool valid_step_series(const DosJob& job) {
-    const bool single=job.axis2.empty();
-    if(!job.step || (!single && job.values.size()>10) ||
-       job.step->axis!=(single?job.axis:job.axis2) || !independent_dos_axes(job,single))return false;
+static bool matches_step(const DosStep& step,const std::vector<double>& values) {
     // The public API accepts mutable DosJob objects. Check the actual series
     // against the progression before granting the larger Step allowance.
-    const auto& values=single?job.values:job.values2;
     if(values.size()>extended_point_limit)return false;
     try {
-        const auto raw=expand_step(*job.step,values.size());
-        const double factor=state_unit_factor(job.step->axis,job.step->technical_units);
+        const auto raw=expand_step(step,values.size());
+        const double factor=state_unit_factor(step.axis,step.technical_units);
         return std::equal(raw.begin(),raw.end(),values.begin(),values.end(),
                           [factor](double v,double converted){return v*factor==converted;});
     } catch(const std::invalid_argument&) {
@@ -732,7 +728,27 @@ static bool valid_step_series(const DosJob& job) {
     }
 }
 
-std::size_t dos_composition_point_limit(const DosJob& job) {
+static bool valid_step_series(const DosJob& job) {
+    if(!job.step)return false;
+    const bool single=job.axis2.empty();
+    if(job.energy_series_override) {
+        // The second parameter may be the energy saved for the report,
+        // or the independent P/V progression left after the substitution.
+        const auto& replaced=*job.energy_series_override;
+        if(!single || !job.values2.empty() || !ordinary_dos_mode(job) ||
+           job.astra_user_database || job.astra_overlay_database || job.astra_user_species ||
+           (job.hp==job.uv) || job.tv || job.ps || job.vs || replaced.axis!=(job.hp?"I":"U") ||
+           (!job.axis.empty() && job.axis!=(job.hp?"P":"V")))return false;
+        if(job.step->axis==replaced.axis)
+            return job.values.size()<=10 && matches_step(*job.step,replaced.requested_values_kJ_kg);
+        return job.step->axis==job.axis && replaced.requested_values_kJ_kg.size()<=10 &&
+               matches_step(*job.step,job.values);
+    }
+    return (single || job.values.size()<=10) && job.step->axis==(single?job.axis:job.axis2) &&
+           independent_dos_axes(job,single) && matches_step(*job.step,single?job.values:job.values2);
+}
+
+static std::size_t input_point_limit(const DosJob& job) {
     // Limit the full product, including all N compositions. Each point
     // echoes its formulas, so retain the same input bounds for both layouts.
     if(job.components.size()>20)return 256;
@@ -741,6 +757,16 @@ std::size_t dos_composition_point_limit(const DosJob& job) {
     std::size_t formula_bytes=0;
     for(const auto& part:job.components)formula_bytes+=part.formula.size();
     return formula_bytes<=12*76 ? extended_point_limit : 256;
+}
+
+std::size_t dos_composition_point_limit(const DosJob& job) {
+    const auto limit=input_point_limit(job);
+    if(!job.energy_series_override)return limit;
+    const auto energies=job.energy_series_override->requested_values_kJ_kg.size();
+    // Step counts the full input grid, even though the solver visits only
+    // one energy per composition. An explicit energy list remains bounded.
+    if(job.step && energies)return limit/energies;
+    return energies<=256 ? limit : 0;
 }
 
 namespace {
@@ -1171,6 +1197,9 @@ DosJob Parser::parse(const AstraDirective* catalog) {
         j.warnings.push_back("Component and FUEL/OX energies are not used in V,S calculations; the specified mixture entropy is used instead.");
     if(fuel_input && vu && (j.fuel->energy_kJ_kg || j.oxidizer->energy_kJ_kg))
         fail("FUEL/OX component energies are unsupported with V,U; specify only mixture U");
+    const bool component_energy=(ordinary || (!table_header && plain_state && ordinary_dos_mode(j))) &&
+        (pi||vu) && !j.components.empty() &&
+        std::all_of(j.components.begin(),j.components.end(),[](const DosComponent& c){return c.enthalpy_kJ_kg.has_value();});
     // Step always describes the second parameter, regardless of the size of
     // the first list. Expand it before checking the total number of points.
     auto& second_values=state[1].second;
@@ -1179,9 +1208,10 @@ DosJob Parser::parse(const AstraDirective* catalog) {
         DosStep requested{state[1].first,second_values[0],second_values[1],second_values[2],technical_units};
         requested.exact_end=exact_step_end(requested,step_literals);
         try {
-            second_values=expand_step(requested,allow_continuation?extended_point_limit:256);
+            second_values=expand_step(requested,(allow_continuation || component_energy)?extended_point_limit:256);
         } catch(const std::invalid_argument& error) {fail(error.what());}
-        if(allow_continuation && second_values.size()>1)j.step=std::make_shared<const DosStep>(requested);
+        if((allow_continuation && second_values.size()>1) || (component_energy && !table_header))
+            j.step=std::make_shared<const DosStep>(requested);
     }
     const auto to_si=[&](const std::string& key,double value) {
         const double factor=state_unit_factor(key,technical_units);
@@ -1192,14 +1222,12 @@ DosJob Parser::parse(const AstraDirective* catalog) {
     // ASTRA derives one I or U per composition when the energy of every
     // component is known. Keep the requested list for the report. The other
     // axis is still independent, even when it follows the energy in the file.
-    const bool component_energy=ordinary && (pi||vu) && !j.components.empty() &&
-        std::all_of(j.components.begin(),j.components.end(),[](const DosComponent& c){return c.enthalpy_kJ_kg.has_value();});
     if(component_energy) {
         const std::string energy_axis=pi?"I":"U";
         auto& requested=state[state[0].first==energy_axis?0:1].second;
         if(requested.size()>1) {
-            if(requested.size()>256)fail("too many points");
-            if(j.step && j.step->axis==energy_axis)j.step.reset();
+            if(table_header)j.step.reset();
+            if(!j.step && requested.size()>256)fail("too many points");
             DosEnergySeriesOverride replaced{energy_axis,{},std::nullopt};
             for(double value:requested) {
                 const double converted=to_si(energy_axis,value);

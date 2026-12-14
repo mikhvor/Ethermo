@@ -199,6 +199,11 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
                 }
                 return *local;
             };
+            const auto configure=[&](auto& request,const SegmentPointInput& input) {
+                request.fixed_species=input.fixed_species;
+                request.budget=budget;
+                request.allow_negligible_traces=input.allow_negligible_traces;
+            };
             for(std::size_t j=0;j<point.segments.size();++j) {
                 check(budget);auto& attempt=output.points[i].segments[j];const auto& segment=point.segments[j];
                 if(!segment.has_search_interval || !segment.coverage.fixed_unavailable.empty() ||
@@ -235,7 +240,7 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
                     const bool entropy=point.input.mode==SegmentMode::ps || point.input.mode==SegmentMode::vs;
                     Request q{t,volume?0:point.input.pressure_Pa,point.input.element_moles,names,point.input.ionized};
                     if(volume)q.volume_m3=point.input.volume_m3;
-                    q.fixed_species=input.fixed_species;q.budget=budget;
+                    configure(q,input);
                     Result state;
                     try {state=solve(q,catalog);check(budget);}
                     catch(const TPNumericalError& e) {check(budget);if(entropy)record_skip(t,e.what());throw;}
@@ -311,7 +316,7 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
                     if(point.input.mode==SegmentMode::hp) {
                         HPRequest r{point.input.pressure_Pa,point.input.target_energy_J,segment.first_interior_K,segment.last_interior_K,
                                     point.input.element_moles,names,"user_direct",{},point.input.ionized};
-                        r.fixed_species=input.fixed_species;r.budget=budget;
+                        configure(r,input);
                         auto result=solve_bracket(r,solve_hp_with_evaluator);
                         result.warnings.push_back(model_warning(point,segment.coverage,limits.max_estimated_output_bytes));
                         charge_result(bytes,result.tp_result,limits.max_estimated_output_bytes);charge_warnings(bytes,result.warnings,limits.max_estimated_output_bytes);
@@ -322,7 +327,7 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
                     } else if(point.input.mode==SegmentMode::uv) {
                         UVRequest r{point.input.volume_m3,point.input.target_energy_J,segment.first_interior_K,segment.last_interior_K,
                                     point.input.element_moles,names,point.input.ionized};
-                        r.fixed_species=input.fixed_species;r.budget=budget;
+                        configure(r,input);
                         auto result=solve_bracket(r,solve_uv_with_evaluator);
                         const bool condensed=std::any_of(result.tv_result.amounts.begin(),result.tv_result.amounts.end(),[](const Amount& a){return a.condensed && a.moles>0;});
                         result.tv_result.gas_only_condensed_volume_ignored=condensed;
@@ -334,14 +339,14 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
                         attempt.uv=std::move(result);
                     } else if(point.input.mode==SegmentMode::ps) {
                         PSRequest r{point.input.pressure_Pa,point.input.target_entropy_J_per_K,segment.first_interior_K,segment.last_interior_K,point.input.element_moles,names,point.input.ionized};
-                        r.fixed_species=input.fixed_species;r.budget=budget;
+                        configure(r,input);
                         auto result=entropy_search(r,solve_ps_with_evaluator);
                         result.warnings.push_back(model_warning(point,segment.coverage,limits.max_estimated_output_bytes));
                         charge_result(bytes,result.tp_result,limits.max_estimated_output_bytes);charge_warnings(bytes,result.warnings,limits.max_estimated_output_bytes);add_string(bytes,reason,limits.max_estimated_output_bytes);
                         attempt.reason=reason;attempt.ps=std::move(result);
                     } else {
                         VSRequest r{point.input.volume_m3,point.input.target_entropy_J_per_K,segment.first_interior_K,segment.last_interior_K,point.input.element_moles,names,point.input.ionized};
-                        r.fixed_species=input.fixed_species;r.budget=budget;
+                        configure(r,input);
                         auto result=entropy_search(r,solve_vs_with_evaluator);
                         result.warnings.push_back(model_warning(point,segment.coverage,limits.max_estimated_output_bytes));
                         charge_result(bytes,result.tv_result,limits.max_estimated_output_bytes);charge_warnings(bytes,result.warnings,limits.max_estimated_output_bytes);add_string(bytes,reason,limits.max_estimated_output_bytes);
@@ -395,7 +400,7 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
                     const bool entropy=point.input.mode==SegmentMode::ps || point.input.mode==SegmentMode::vs;
                     Request q{boundary.temperature_K,volume?0:point.input.pressure_Pa,point.input.element_moles,names,point.input.ionized};
                     if(volume)q.volume_m3=point.input.volume_m3;
-                    q.fixed_species=input.fixed_species;q.budget=budget;
+                    configure(q,input);
                     auto state=solve(q,catalog);check(budget);
                     auto verification_input=input;
                     if(volume) {

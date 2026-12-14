@@ -9,6 +9,7 @@ struct VSRequest {
     std::vector<std::pair<std::string,double>> fixed_species;
     const CalculationBudget* budget{};
     bool allow_condensed{}; // Pure phases with a positive gas amount, no FIX.
+    bool allow_negligible_traces{};
 };
 struct VSResult {
     Result tv_result;

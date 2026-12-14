@@ -671,6 +671,38 @@ static void verify_he_ar_composition_grid(const std::vector<Species>& data) {
     tampered=replaced;
     tampered.energy_series_override->effective_value_kJ_kg=820;
     rejects_job(tampered,"a single energy applied across an N mixture grid");
+    // ASTRA's Xe/Ar cases use the same two targets with a list or a
+    // progression, irrespective of how the dimer is constrained.
+    const std::string xe=",(N0%Xe[360]),(N1%Ar[600]),N0=20,50,N1=80,50,";
+    for(const std::string constraint:{"DEL=Xe2;","FIX=Xe2-.5;"}) {
+        for(const std::string pair:{"PI","VU"}) {
+            const auto coordinate=pair.substr(0,1),energy=pair.substr(1);
+            for(const std::string input:{"<Noion>"+coordinate+"=1,2,"+energy+"=650,700",
+                                         "<Noion<Step>"+coordinate+"=1,2,"+energy+"=700,50,800",
+                                         "<Noion<Step>"+energy+"=650,700,"+coordinate+"=1,1,2"}) {
+                const auto job=parse_dos(input+xe+constraint);
+                check(job.axis==coordinate && job.values==std::vector<double>({1,2}) && job.axis2.empty() &&
+                      job.energy_series_override && job.energy_series_override->axis==energy &&
+                      !job.energy_series_override->effective_value_kJ_kg && job.composition_points.size()==2 &&
+                      job.composition_points[0].energy_kJ_kg==552 && job.composition_points[1].energy_kJ_kg==480 &&
+                      job.exclusions.size()+job.fixed_species.size()==1,"constrained Xe/Ar component energy");
+            }
+        }
+    }
+    const auto long_replaced=parse_dos("<Noion<InTE<Step>P=1,2,I=5,-.01,.01"+xe+"DEL=Xe2;");
+    const auto& requested=long_replaced.energy_series_override.value().requested_values_kJ_kg;
+    check(requested.size()==500 && requested.front()==5*4.184 && requested.back()==.01*4.184,
+          "replaced technical energy progression lost its endpoint");
+    rejected("<Noion<Step>P=1,2,I=5,-.01,0"+xe+"DEL=Xe2;","replaced Step exceeded full N grid");
+    const auto reverse=parse_dos("<Noion<Step>U=650,700,V=1,1,500"+xe+"FIX=Xe2-.5;");
+    check(reverse.values.size()==500 && reverse.values.back()==500,"Step volume after replaced energy");
+    rejected("<Noion<Step>U=650,700,V=1,1,501"+xe+"FIX=Xe2-.5;","Step exceeded original energy grid");
+    auto modified=parse_dos("<Noion<Step>P=.1,I=1,1,2000,(100%N2[300]);");
+    check(prepare_dos_segment_inputs(modified,data).size()==1,"2000 replaced energies must yield one target");
+    modified.energy_series_override.value().requested_values_kJ_kg.at(100)=102;
+    rejects_job(modified,"modified long Step energy metadata");
+    modified.step.reset();
+    rejects_job(modified,"oversized energy metadata without a Step");
     for (const auto* input : {"<Noion>P=.1,.2,I=-100,0", "<Noion>V=1,2,U=-100,0"}) {
         const auto energy = parse_dos(input + mixture);
         check(energy.values2 == std::vector<double>({-100,0}), "N energy axis must allow negative and zero values");
@@ -836,7 +868,9 @@ static void verify_two_axis_step(const std::vector<Species>& data) {
           "Step product of both axes and N at 2000 points");
     rejected("<Noion<Step>P=.1,.2,T=1000,1,1100"+grid_tail,"Step and N above 2000 points");
     rejected("<Noion<Step>P=.1,.2,T=1000,1,2000,[Ne]=1;","Step grid above 2000 points");
-    rejected("<Noion<Step>P=.1,I=1,1,257,(100%N2[0]);","replaced Step energy list above 256");
+    rejected("<Noion<Step>P=.1,I=1,1,2001,(100%N2[0]);","replaced Step energy list above 2000");
+    rejected("<Noion<Inbibl<Step>P=.1,I=1,1,257,(100%He[0]);He,300,2000,40,5,0,0,0,0,0,0;ENDEND",
+             "extended replacement in a private table");
     rejected("<Noion<Step>P=.1,T=300,1,556,FUEL=(H2),OX=(O2),ALPHA=1;","extended Step with ALPHA");
     auto tampered=long_step;
     tampered.values[100]=400.5;
@@ -1219,6 +1253,44 @@ void verify_small_pressure_report() {
     auto stray=report("0.1235e-5");
     stray[stray.find("e-5")+2]='\0';
     reject(stray);
+
+    // Cu/O/Ar reports use a short Z row with a missing leading zero.
+    const std::string cu="<Noion>P=.1,T=600,[Cu]=1,[O]=.5,[Ar]=4;";
+    const std::string si="Исходные данные\r\n"+cu+"\r\nХарактеристики равновесия - СИ\r\n"
+        "      P=0.1          T=600          V=0.862598     S=3.23195      I=-220.706 \r\n"
+        "      U=-306.966     M=19.4521     Cp=0.517884     k=1.38428    Cp\"=0.517884 \r\n"
+        "     k\"=1.38428      A=345.55      Mu=0.0000373   Lt=0.0291416  Lt\"=0.0291416\r\n"
+        "     MM=51.4084   Cp.г=0.520328   k.г=1.6667    MM.г=39.948     R.г=208.137  \r\n";
+    const auto z_report=[&](const std::string& bm) {
+        std::string line="      Z=?.30927     Пл=0           Bm="+bm;
+        line[8]='\0';
+        return si+line+"\r\n                  Содержание компонентов - мoль/кг             \r\n";
+    };
+    for (const auto* bm:{"-0.58e-17","-0.53e-18","-0.20e-16","-0.49e-17"}) {
+        const auto text=z_report(bm);
+        const auto automatic=decode_dos_document(text);
+        check(automatic.from_report && automatic.text==cu && decode_dos_report_file(text).text==cu,
+              "failed to recover source from an SI report with a NUL in Z");
+    }
+    for (const auto* bm:{"-0.5e-17","-0.5xe-17","-0.08e-17","-0.58e+17","-0.58e-1x","-0.58e-07","-0.58e-17 "})
+        reject(z_report(bm));
+    const auto valid=z_report("-0.58e-17");
+    for (const auto* token:{"Z=",".30927","30927"," Пл=","Bm=","- СИ","V=0.862598","M=19.4521","Mu=",
+                             "MM.г=","208.137","- мoль/кг"}) {
+        auto broken=valid;
+        broken.at(broken.find(token))='?';
+        reject(broken);
+    }
+    reject("Исходные данные\r\n"+cu+"\r\n"+valid.substr(si.size()));
+    auto shifted=valid;
+    std::swap(shifted.at(si.size()+8),shifted.at(si.size()+9));
+    reject(shifted);
+    auto extra=valid;
+    extra.at(extra.find("Bm=")+4)='\0';
+    reject(extra);
+    auto in_source=valid;
+    in_source.at(in_source.find("T=600")+2)='\0';
+    reject(in_source);
 }
 
 void verify_vs_parser() {

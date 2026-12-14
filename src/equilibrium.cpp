@@ -100,6 +100,7 @@ struct Evaluation {
     Matrix jacobian;
     Vector fractions;
     double gas_moles;
+    double log_partition;
 };
 
 // Subnormal fractions can change log(n_i/n_g) by O(1). Keep the species
@@ -116,6 +117,50 @@ std::string gas_range_error(const Model& model,const Evaluation& state) {
     }
     if(names.empty())return {};
     return "Gas species fraction underflow in converged state for "+names+". No validated result";
+}
+
+double gas_log_weight(const Model& model,const Vector& x,size_t i) {
+    const auto& active=model.active_elements;
+    double value=-model.gas_g[i];
+    for(size_t j=0;j<active.size();++j)value+=model.gases[i]->atoms[active[j]]*x[j];
+    if(model.req.ionized)value+=model.gases[i]->charge*x[active.size()+1];
+    return value;
+}
+
+// Bound each omitted atom by a resolved neutral monatomic gas and each
+// omitted charge by resolved electrons. This also bounds the omitted terms
+// of any linear combination of balances, including trace projections.
+// A small absolute amount alone is insufficient in a very dilute plasma.
+bool negligible_trace(const Model& model,const Evaluation& state,size_t i,
+                      double log_fraction,double log_pressure) {
+    const auto& species=*model.gases[i];
+    const double limit=std::log(std::numeric_limits<double>::epsilon()/model.gases.size());
+    const double log_n=std::log(state.gas_moles)+log_fraction;
+    if(!std::isfinite(log_n) || log_fraction>=limit || log_n>=limit)return false;
+    const auto below=[&](double factor,double reference) {
+        return reference>=std::numeric_limits<double>::min() && std::isfinite(reference) &&
+            std::isfinite(factor) && (factor==0 || log_n+std::log(std::abs(factor))<limit+std::log(reference));
+    };
+    ElementVector atoms{};
+    double electrons=0;
+    for(size_t j=0;j<model.gases.size();++j) {
+        checkpoint(model.req.budget);
+        const auto& gas=*model.gases[j];
+        const double n=state.gas_moles*state.fractions[j];
+        if(state.fractions[j]<std::numeric_limits<double>::min() || n<std::numeric_limits<double>::min())continue;
+        if(gas.name=="e-")electrons=n;
+        if(gas.charge)continue;
+        const auto first=std::find(gas.atoms.begin(),gas.atoms.end(),1.);
+        if(first!=gas.atoms.end() && std::count(gas.atoms.begin(),gas.atoms.end(),0.)==element_count-1)
+            atoms[first-gas.atoms.begin()]=n;
+    }
+    for(size_t e=0;e<element_count;++e)
+        if(species.atoms[e] && !below(species.atoms[e],atoms[e]))return false;
+    if(species.charge && !below(species.charge,electrons))return false;
+    const auto properties=nasa_properties(species,model.req.temperature_K);
+    const double entropy=properties.s_J_mol_K-gas_constant*(log_fraction+log_pressure);
+    return below(properties.h_J_mol,1.) && below(properties.cp_J_mol_K,1.) &&
+           below(entropy,1.) && below(entropy*model.req.temperature_K,1.);
 }
 
 double max_abs(const Vector& v) {
@@ -159,9 +204,7 @@ Evaluation evaluate(const Model& model, const std::vector<size_t>& phases, const
     double max_log = -std::numeric_limits<double>::infinity();
     for (size_t s = 0; s < model.gases.size(); ++s) {
         checkpoint(model.req.budget);
-        double value = -model.gas_g[s];
-        for (size_t i = 0; i < m; ++i) value += model.gases[s]->atoms[model.active_elements[i]]*x[i];
-        if(model.req.ionized)value+=model.gases[s]->charge*x[charge_index];
+        const double value=gas_log_weight(model,x,s);
         logweights[s] = value;
         max_log = std::max(max_log, value);
     }
@@ -181,7 +224,7 @@ Evaluation evaluate(const Model& model, const std::vector<size_t>& phases, const
             mean[i] += fractions[s]*model.gases[s]->atoms[model.active_elements[i]];
         if(model.req.ionized)mean_charge+=fractions[s]*model.gases[s]->charge;
     }
-    Evaluation out{Vector(size, 0), Matrix(size, Vector(size, 0)), fractions, ng};
+    Evaluation out{Vector(size, 0), Matrix(size, Vector(size, 0)), fractions, ng,logz};
     for (size_t i = 0; i < m; ++i) {
         checkpoint(model.req.budget);
         const int e = model.active_elements[i];
@@ -484,7 +527,7 @@ void verify_centered_balances(const Model& model,const Result& result,
         if(!std::isfinite(pos) && !std::isfinite(neg))continue; // Exact identity.
         if(!std::isfinite(pos) || !std::isfinite(neg) || std::abs(pos-neg)>1e-8) {
             std::ostringstream error;error<<"Centered element balance failed verification for "<<element_symbols[e]<<"/"<<element_symbols[f]<<" (log residual "<<(pos-neg)<<")";
-            throw std::runtime_error(error.str());
+            throw TPNumericalError(error.str());
         }
     }
 }
@@ -869,7 +912,7 @@ std::optional<Vector> bounded_gas_seed(const Model& model, GasSeed mode=GasSeed:
 // Center the most strongly coupled two or three elements. The other rows
 // enforce full elemental ratios, including any contribution from mixed gases.
 struct CenteredDilution { std::vector<int> reactive,carriers; };
-std::optional<CenteredDilution> centered_dilution(const Model& model) {
+std::optional<CenteredDilution> centered_dilution(const Model& model,bool retry_vapor) {
     if(!model.req.fixed_species.empty())return std::nullopt;
     CenteredDilution out;
     if(model.req.ionized) {
@@ -884,7 +927,28 @@ std::optional<CenteredDilution> centered_dilution(const Model& model) {
             if(symbol=="C" || symbol=="H" || symbol=="O")out.reactive.push_back(e);
             else out.carriers.push_back(e);
         }
-        if(!has_oxygen || out.reactive.size()<2)return std::nullopt;
+        if(has_oxygen && out.reactive.size()>=2)return out;
+        if(!retry_vapor)return std::nullopt;
+        // A single molecular pair (e.g. GeO in Ar) can hide the free
+        // atoms in the ordinary Newton balances. Center just this pair.
+        // All gases, including the other elements' ions, still contribute
+        // to the full charge equation and the carrier ratios.
+        std::set<int> coupled;
+        for(const auto* gas:model.gases) {
+            checkpoint(model.req.budget);
+            int first=-1;
+            for(int e:model.active_elements)if(gas->atoms[e]>0) {
+                if(first<0)first=e;
+                else {
+                    coupled.insert(first);coupled.insert(e);
+                    if(coupled.size()>2)return std::nullopt;
+                }
+            }
+        }
+        if(coupled.size()!=2)return std::nullopt;
+        out={};
+        for(int e:model.active_elements)
+            (coupled.count(e)?out.reactive:out.carriers).push_back(e);
         return out;
     }
     for(int element:model.active_elements) {
@@ -1044,7 +1108,7 @@ double solve_centered_dilution(const Model& model,Vector& x,const CenteredDiluti
 
 } // namespace
 
-enum class Retry { none, saturation, fixed_charge };
+enum class Retry { none, saturation, fixed_charge, gas_first };
 static Result solve_equilibrium(const Request&,const std::vector<Species>&,unsigned,Retry);
 
 static Result solve_primary(const Request& req, const std::vector<Species>& data) {
@@ -1110,6 +1174,13 @@ Result solve(const Request& req,const std::vector<Species>& data) {
         if(std::count_if(req.element_moles.begin(),req.element_moles.end(),[](double n){return n>0;})<2)throw;
         const auto original=std::current_exception();
         try {return solve_equilibrium(req,data,1000,Retry::saturation);}
+        catch(const CalculationCancelled&) {throw;}
+        catch(const std::runtime_error&) {}
+        if(!req.fixed_species.empty())std::rethrow_exception(original);
+        // The saturation search requires an active solid. Above the last
+        // phase transition the vapor can be the stable state instead.
+        // Keep all solids in the model for the final stability test.
+        try {return solve_equilibrium(req,data,1000,Retry::gas_first);}
         catch(const CalculationCancelled&) {throw;}
         catch(const std::runtime_error&) {std::rethrow_exception(original);}
     }
@@ -1382,7 +1453,8 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     const size_t m = model.active_elements.size();
     // A pure gas carrier for every element makes the gas-only balances
     // feasible. Without them the condensed phase may be essential.
-    bool can_try_gas_only = model.solids.size() == 1;
+    const bool retry_vapor=retry==Retry::gas_first;
+    bool can_try_gas_only = retry_vapor ? (!model.solids.empty() || (req.ionized && m>=3 && singly_charged)) : model.solids.size()==1;
     for (size_t e=0; can_try_gas_only && e<element_count; ++e) {
         if (req.element_moles[e] == 0) continue;
         bool carrier = false;
@@ -1405,11 +1477,12 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     const double carbon=req.element_moles[carbon_index];
     const double oxygen=req.element_moles[*element_index("O")];
     const double hydrogen=req.element_moles[*element_index("H")];
-    const bool carbon_phase=can_try_gas_only && full_req.fixed_species.empty() &&
+    if(retry_vapor && !can_try_gas_only)throw TPNumericalError("No independent gas carriers for vapor trial");
+    const bool carbon_phase=can_try_gas_only && model.solids.size()==1 && full_req.fixed_species.empty() &&
         carbon>0 && model.solids.front()->atoms==pure_carbon;
-    const bool gas_first=carbon_phase &&
+    const bool gas_first=retry_vapor || (carbon_phase &&
         (oxygen>=(2*carbon+hydrogen/2)*(1-16*std::numeric_limits<double>::epsilon()) ||
-         (req.ionized && m==1 && !req.volume_m3));
+         (req.ionized && m==1 && !req.volume_m3)));
     // Fit initial element potentials to comparable gas weights (least squares).
     Matrix normal(m, Vector(m, 0));
     Vector right(m, 0);
@@ -1469,7 +1542,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
         }
     }
     const Vector initial_gas_guess = x;
-    const bool free_ions=req.ionized && ((m>=2 && model.solids.empty()) || carbon_phase) &&
+    const bool free_ions=req.ionized && ((m>=2 && (model.solids.empty() || retry_vapor)) || carbon_phase) &&
         full_req.fixed_species.empty() && singly_charged;
     if(free_ions) {
         const auto mode=carbon_phase && !gas_first ? GasSeed::saturated_carbon : GasSeed::standard;
@@ -1518,7 +1591,8 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     const bool carbon_oxygen_hydrogen=can_try_gas_only && carbon>0 && hydrogen>0 && oxygen>0;
     const bool refine_gas=model.solids.empty() || gas_first;
     const auto dilution=full_req.fixed_species.empty() && (refine_gas || saturated_pair || (!req.ionized && carbon_oxygen_hydrogen))
-        ? centered_dilution(model) : std::nullopt;
+        ? centered_dilution(model,retry_vapor) : std::nullopt;
+    if(retry_vapor && model.solids.empty() && !dilution)throw TPNumericalError("No coupled pair for vapor trial");
     std::optional<Model> reactive_model;
     if(dilution) {reactive_model.emplace(model);reactive_model->active_elements=dilution->reactive;}
     const bool centered_eligible=full_req.fixed_species.empty() && refine_gas &&
@@ -1844,10 +1918,16 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     Result result{req.temperature_K, solved_pressure, {}, {}, 0.0, iterations, {}};
     result.input_element_moles = full_req.element_moles;
     result.ionized=full_req.ionized;
-    if(auto error=gas_range_error(model,state); !error.empty())throw GasFractionUnderflow(error);
+    const double free_fraction=model.fixed_gas_moles>0 ? std::log(state.gas_moles)-std::log(total_gas) : 0.;
+    const double lp=std::log(solved_pressure)-std::log(standard_pressure)+free_fraction;
+    const auto range_error=gas_range_error(model,state);
+    if(!range_error.empty() && !req.allow_negligible_traces)throw GasFractionUnderflow(range_error);
     for (size_t s = 0; s < model.gases.size(); ++s) {
         const double amount=state.gas_moles*state.fractions[s];
-        result.amounts.push_back({model.gases[s]->name, false, amount, model.gases[s]->charge});
+        const bool trace=state.fractions[s]<std::numeric_limits<double>::min() || amount<std::numeric_limits<double>::min();
+        if(!std::isfinite(amount) || (trace && !negligible_trace(model,state,s,gas_log_weight(model,x,s)-state.log_partition,lp)))
+            throw GasFractionUnderflow(range_error);
+        result.amounts.push_back({model.gases[s]->name, false, trace?0.:amount, model.gases[s]->charge,0,trace});
     }
     for (size_t i = 0; i < model.solids.size(); ++i) {
         const auto it = std::find(phases.begin(), phases.end(), i);
@@ -1863,11 +1943,11 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
         result.amounts.push_back({ion->name,false,0.,ion->charge});
     result.max_kkt_residual = std::max(result.max_kkt_residual, std::abs(state.residual[m]));
     if(centered_residual)result.max_kkt_residual=std::max(result.max_kkt_residual,*centered_residual);
-    if(centered_residual) {
-        const double free_fraction=model.fixed_gas_moles>0 ? std::log(state.gas_moles)-std::log(total_gas) : 0.;
-        const double lp=std::log(solved_pressure)-std::log(standard_pressure)+free_fraction;
+    if(centered_residual || !range_error.empty()) {
         for(size_t i=0;i<model.gases.size();++i) {
-            double residual=model.gas_g[i]+std::log(state.fractions[i])+lp;
+            const double log_fraction=result.amounts[i].trace ? gas_log_weight(model,x,i)-state.log_partition
+                                                              : std::log(state.fractions[i]);
+            double residual=model.gas_g[i]+log_fraction+lp;
             for(size_t j=0;j<m;++j)residual-=model.gases[i]->atoms[model.active_elements[j]]*x[j];
             if(req.ionized)residual-=model.gases[i]->charge*x[m+1];
             if(!std::isfinite(residual))throw TPNumericalError("Centered gas stationarity is unrepresentable");
@@ -1931,7 +2011,9 @@ std::string json(const Result& result) {
         if (i) out << ',';
         const auto& a = result.amounts[i];
         out << "{\"name\":\"" << a.name << "\",\"phase\":\"" << (a.condensed ? "condensed" : "gas")
-            << "\",\"amount_mol\":" << a.moles;
+            << "\",\"amount_mol\":";
+        if(a.trace)out<<"null,\"trace\":true";
+        else out<<a.moles;
         if(result.ionized)out<<",\"charge\":"<<a.charge;
         if(a.solution_group)out<<",\"solution_group\":\"MX"<<a.solution_group<<'"';
         out << '}';
