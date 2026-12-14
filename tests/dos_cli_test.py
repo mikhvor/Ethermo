@@ -2848,7 +2848,30 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     fixed_grid = parsed(job(f"<Ion>V=1,2,U=1000,1500,{series},FIX=He-.1;"), 3)
     assert len(fixed_grid["points"]) == 8 and fixed_grid["fixed_species"][0]["resolved"] == "He"
     assert all(pt["status"] == "error" and "result" not in pt for pt in fixed_grid["points"])
+    # Moles and mass percentages are different ways to specify an N series.
+    # Compare every row with an ordinary single feed, including normalization.
+    mole_grid = "<Noion>V=1,T=1000,2000,[He]=N0,[Ar]=N1,N0=1,2,N1=1,1;"
+    mole_doc = parsed(job(mole_grid), 0)
+    assert len(mole_doc["points"]) == 4
+    for i, point in enumerate(mole_doc["points"]):
+        x = i // 2 + 1
+        reference = parsed(job(f"<Noion>V=1,T={1000*(1+i%2)},[He]={x},[Ar]=1;"), 0)
+        assert point["composition"]["variables"] == {"N0": x, "N1": 1}
+        assert point["composition"]["variable_unit"] == "mol"
+        assert point["composition"]["percentage_sum"] is None
+        assert point["result"] == reference["points"][0]["result"]
+    printed = job(mole_grid, "--dos-output").stdout.decode("utf8")
+    assert "моль" in printed and "доли нормированы" not in printed
+    for short in ("(N1%N2),(N2%O2)", "[N]=N1,[O]=N2"):
+        doc = parsed(job(f"<Noion>P=.1,T=2000,{short},N1=1,2,N2=3;"), 0)
+        assert len(doc["points"]) == 1
+        assert doc["points"][0]["composition"]["variables"] == {"N1": 1, "N2": 3}
+        assert any("N1" in w and "N2" in w and "пропущены" in w for w in doc["warnings"])
     invalid_compositions = [
+        "<Noion>P=.1,T=2000,[He]=N0,[Ar]=N1,N0=1;",
+        "<Noion>P=.1,T=2000,[He]=N0,(100%Ar),N0=1,2;",
+        "<Noion>P=.1,T=2000,[He]=N0,(N1%Ar),N0=1,2,N1=50,40;",
+        "<Noion>P=.1,T=2000,[He]=N10,N1=1;",
         "<Noion>P=.1,T=1000,[He]=1,-2,3,[Ar]=1;",
         "<Noion>P=.1,T=1000,[He]=2,0,[Ar]=1;",
         "<Noion>P=.1,T=1000,[He]=1,2,[Ar]=1,[He]=3;",
@@ -2857,7 +2880,6 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         "<Noion>P=.1,T=2000,(N1%N2);",
         "<Noion>P=.1,T=2000,(N1%N2),N1=1,2,N1=3,-4;",
         "<Noion>P=.1,T=2000,(N1%N2),N1=1,2,N2=3,4;",
-        "<Noion>P=.1,T=2000,(N1%N2),(N2%O2),N1=1,2,N2=3;",
         "<Noion>P=.1,T=2000,(N10%N2),N1=1;",
         "<Noion>P=.1,T=2000,(N1%N2),N1=" + ",".join(["1"]*21) + ";",
     ]

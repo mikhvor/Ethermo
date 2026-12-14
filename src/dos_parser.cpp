@@ -801,6 +801,30 @@ std::size_t dos_composition_point_limit(const DosJob& job) {
 }
 
 namespace {
+// Bracketed quantities are relative moles. Apply the same one-kilogram
+// normalization and representability checks to single jobs and N rows.
+ElementVector normalized_elements(const ElementVector& raw) {
+    double mass_g=0;
+    for(size_t i=0;i<raw.size();++i) {
+        if(raw[i]==0)continue;
+        const auto mass=atomic_mass_g_mol(i);
+        if(!mass)throw std::runtime_error("atomic mass unavailable for "+std::string(element_symbols[i]));
+        const double contribution=raw[i]*(*mass);
+        if(!(contribution>0) || !std::isfinite(contribution))throw std::runtime_error("elemental mass cannot be represented");
+        const double sum=mass_g+contribution;
+        if(sum==mass_g || (mass_g>0 && sum==contribution))throw std::runtime_error("elemental mass contribution cannot be represented");
+        mass_g=sum;
+    }
+    if(!std::isfinite(mass_g)||mass_g<=0)throw std::runtime_error("invalid elemental composition");
+    ElementVector normalized{};
+    for(size_t i=0;i<raw.size();++i) {
+        normalized[i]=raw[i]/mass_g*1000;
+        if(raw[i]>0 && (normalized[i]==0 || !std::isfinite(normalized[i])))
+            throw std::runtime_error("normalized element amount cannot be represented");
+    }
+    return normalized;
+}
+
 DosJob Parser::parse(const AstraDirective* catalog) {
     if(s.size()>1024*1024) fail("input exceeds 1 MiB");
     const bool table_header=catalog!=nullptr;
@@ -859,6 +883,7 @@ DosJob Parser::parse(const AstraDirective* catalog) {
     ElementVector raw{}; std::vector<ElementVector> formulas; std::vector<double> alphas;
     std::optional<double> shock_pressure,shock_velocity; std::vector<std::optional<double>> nozzle_conditions;
     std::array<std::optional<std::vector<double>>,10> variables{};
+    std::vector<std::pair<size_t,unsigned>> mole_variables;
     bool elements_used=false, components_used=false, repeated_axis=false;
     bool repeated_component=false, zero_literal_portion=false, repeated_composition=false;
     bool repeated_constraint=false;
@@ -867,6 +892,14 @@ DosJob Parser::parse(const AstraDirective* catalog) {
             elements_used=true;
             std::string key=name(true); const auto k=insensitive_element(key);if(!k)fail("unsupported element "+key);expect(']');expect('=');
             if(!keys.insert("["+key+"]").second)fail("duplicate element");
+            if(peek()=='N' || peek()=='n') {
+                ++pos;
+                if(!digit(peek()))fail("expected N0 through N9 for element amount");
+                mole_variables.emplace_back(*k,static_cast<unsigned>(s[pos++]-'0'));
+                if(take(';'))break;
+                expect(',');
+                continue;
+            }
             // In ASTRA a numeric list here overwrites a single elemental
             // amount. It never adds an axis, even in Step mode.
             bool overwritten=false;
@@ -1166,6 +1199,10 @@ DosJob Parser::parse(const AstraDirective* catalog) {
         std::all_of(variables.begin(),variables.end(),[](const auto& column){
             return !column || std::find(column->begin(),column->end(),0.0)==column->end();
         }));
+    if(!mole_variables.empty()) {
+        if(components_used)fail("Выберите один способ задания серии N. Переменные количества элементов в молях нельзя смешивать с массовыми порциями.");
+        if(!plain_state || !ordinary_dos_mode(j))fail("N: мольная серия доступна только в обычном расчёте.");
+    }
     if(elements_used && components_used) {
         if(!ordinary_portions)fail("mixed element and mass inputs require an ordinary state");
         j.mixed_element_moles=raw;
@@ -1204,11 +1241,24 @@ DosJob Parser::parse(const AstraDirective* catalog) {
                     fail("each zero portion requires a positive fixed portion of the same formula");
         }
     }
-    bool composition_series=false; size_t composition_count=0;
+    bool composition_series=false; size_t composition_count=0, longest_column=0;
     for(size_t k=0;k<variables.size();++k) {
-        const bool used=std::any_of(j.components.begin(),j.components.end(),[&](const DosComponent& c){return c.variable && *c.variable==k;});
-        if(used!=bool(variables[k]))fail(used?"undefined composition variable":"unused composition variable");
-        if(used) {composition_series=true;if(!composition_count)composition_count=variables[k]->size();else if(composition_count!=variables[k]->size())fail("composition variable lengths differ");}
+        const bool used=std::any_of(j.components.begin(),j.components.end(),[&](const DosComponent& c){return c.variable && *c.variable==k;}) ||
+            std::any_of(mole_variables.begin(),mole_variables.end(),[&](const auto& v){return v.second==k;});
+        if(used!=bool(variables[k]))fail((used?std::string("undefined composition variable N"):
+                                            std::string("unused composition variable N"))+std::to_string(k));
+        if(!used)continue;
+        const auto size=variables[k]->size();
+        composition_count=composition_series ? (std::min)(composition_count,size) : size;
+        longest_column=(std::max)(longest_column,size);
+        composition_series=true;
+    }
+    if(composition_count<longest_column) {
+        std::string lengths;
+        for(size_t k=0;k<variables.size();++k)if(variables[k])
+            lengths+=(lengths.empty()?"":", ")+std::string("N")+std::to_string(k)+" — "+std::to_string(variables[k]->size());
+        j.warnings.push_back("Списки N разной длины ("+lengths+"). Учтены только полные составы ("+
+                             std::to_string(composition_count)+"). Лишние значения пропущены.");
     }
     if(composition_series && fuel_input)fail("composition series cannot be combined with FUEL/OX or ALPHA");
     if(j.no_sol && j.shock)
@@ -1226,7 +1276,8 @@ DosJob Parser::parse(const AstraDirective* catalog) {
             fail("Shock does not support component energies");
     }
     if(!table_header && !j.ionized && has_charged_fix(j))fail("charged FIX requires Ion model");
-    if((vt||vu||vs) && std::any_of(j.fixed_species.begin(),j.fixed_species.end(),[](const DosFixed& f){return f.condensed;}))
+    if((vt||vu||vs) && (!plain_state || !ordinary_dos_mode(j)) &&
+       std::any_of(j.fixed_species.begin(),j.fixed_species.end(),[](const DosFixed& f){return f.condensed;}))
         fail(vs?"FIX condensed phases require volume data unavailable for V,S":"FIX condensed phases require volume data unavailable for V,T or V,U");
     if(fuel_input && (!j.fuel || !j.oxidizer || alphas.empty()))fail("FUEL, OX and ALPHA are all required");
     if(fuel_input && (elements_used||components_used))fail("fuel input cannot be mixed with other composition inputs");
@@ -1347,6 +1398,19 @@ DosJob Parser::parse(const AstraDirective* catalog) {
         j.elements=j.fuel_points.front().elements; j.axis="ALPHA";j.values=alphas;
         if(j.hp)j.warnings.push_back("FUEL/OX component enthalpies replace input I for each ALPHA; reference conditions and heat of mixing are unverified.");
         if(j.uv)j.warnings.push_back("The directly specified V and U apply to every FUEL/OX mixture; U is not derived from component energies.");
+    } else if(!mole_variables.empty()) {
+        j.warnings.push_back("Переменные N в квадратных скобках задают количества элементов в молях. Это расширение Ethermo. Каждый состав приведён к 1 кг отдельно.");
+        for(size_t point=0;point<composition_count;++point) {
+            DosCompositionPoint entry;
+            auto amounts=raw;
+            for(const auto& [element,column]:mole_variables) {
+                amounts[element]=(*variables[column])[point];
+                entry.variables[column]=amounts[element];
+            }
+            try {entry.elements=normalized_elements(amounts);}
+            catch(const std::runtime_error& e) {entry.error=e.what();}
+            j.composition_points.push_back(std::move(entry));
+        }
     } else if(components_used && composition_series) {
         const auto count_h=std::count_if(j.components.begin(),j.components.end(),[](const DosComponent& c){return c.enthalpy_kJ_kg.has_value();});
         const bool complete_h=static_cast<size_t>(count_h)==j.components.size();
@@ -1464,15 +1528,8 @@ DosJob Parser::parse(const AstraDirective* catalog) {
         if(std::any_of(j.components.begin(),j.components.end(),[](const DosComponent& c){return c.density.has_value();}))
             j.warnings.push_back("Component densities are used only for the initial mixture density report, not for equilibrium or the input volume; input density units are unverified.");
     } else {
-        double m=0; for(size_t i=0;i<element_count;i++) {
-            if(raw[i]==0) continue;
-            const auto mass=atomic_mass_g_mol(i); if(!mass)fail("atomic mass unavailable for "+std::string(element_symbols[i]));
-            double contribution=raw[i]*(*mass);
-            if(raw[i]>0 && (contribution==0 || !std::isfinite(contribution)))fail("elemental mass cannot be represented");
-            double sum=m+contribution; if(contribution>0 && (sum==m || (m>0 && sum==contribution)))fail("elemental mass contribution cannot be represented"); m=sum;
-        }
-        if(!std::isfinite(m)||m<=0)fail("invalid elemental composition");
-        for(size_t i=0;i<element_count;i++) { double scaled=raw[i]/m; j.elements[i]=scaled*1000; if(raw[i]>0 && (scaled==0||j.elements[i]==0||!std::isfinite(j.elements[i])))fail("normalized element amount cannot be represented"); }
+        try {j.elements=normalized_elements(raw);}
+        catch(const std::runtime_error& e) {fail(e.what());}
     }
     for(double n:j.elements)if(!std::isfinite(n))fail("composition overflow");
     if (has_tail) {

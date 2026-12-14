@@ -1,5 +1,6 @@
 #include "vs.hpp"
 #include "json_test.hpp"
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -77,6 +78,22 @@ void run() {
     auto solid=h;solid.name="H(s)";solid.condensed=true;solid.intervals[0].coefficients[7]=-1000;
     full.fixed_species.front().first=solid.name;
     reject_with([&]{solve_vs(full,{solid});},"Volume FIX requires gas species");
+    full.allow_condensed=true;
+    reject_with([&]{solve_vs(full,{solid});},"Volume FIX requires gas species");
+    full.allow_fixed_condensate_volume=true;
+    reject_with([&]{solve_vs(full,{solid});},"positive gas amount");
+    full.element_moles[1]=2;
+    full.fixed_species.push_back({"H",1});
+    // At 1200 K each mole has S0/R=2.5 ln(T). Only H(g) has a pressure term.
+    full.entropy_J_per_K=gas_constant*(5*std::log(1200.)-std::log(2.));
+    const auto fixed_mixed=solve_vs(full,{h,solid});
+    require(std::abs(fixed_mixed.tv_result.temperature_K-1200)<.001 &&
+            std::abs(fixed_mixed.tv_result.pressure_Pa-200000)<.001 &&
+            std::abs(fixed_mixed.entropy_residual_J_per_K)<1e-5 &&
+            fixed_mixed.tv_result.gas_only_condensed_volume_ignored,"fully fixed V,S gas and condensate");
+    require(std::any_of(fixed_mixed.warnings.begin(),fixed_mixed.warnings.end(),
+            [](const auto& w){return w.find("Volume includes only ideal gas")!=std::string::npos;}),
+            "V,S fixed condensate volume warning missing");
     auto inert=h;inert.name="N";inert.atoms={0,0,0,1};ideal={h,solid,inert};
     analytic.candidates={"H","H(s)","N"};analytic.ionized=false;analytic.element_moles[3]=1;
     Request condensed_tp{analytic.minimum_K,0,analytic.element_moles,analytic.candidates,false,analytic.volume_m3};

@@ -176,7 +176,9 @@ void plan_point(SegmentPointPlan& out,double lo,double hi,const std::vector<Spec
         const auto& species=*found->second;check_species(species,limits,budget);
         if(species.synthetic)throw std::runtime_error("Segment FIX requires NASA9 data: "+item.first);
         if(species.charge && !point.ionized)throw std::runtime_error("Charged segment FIX requires ions: "+item.first);
-        if(species.condensed && (point.mode==SegmentMode::uv || point.mode==SegmentMode::vs))throw std::runtime_error("Volume FIX requires gas species: "+item.first);
+        if(species.condensed && (point.mode==SegmentMode::uv || point.mode==SegmentMode::vs) &&
+           (!point.allow_fixed_condensate_volume || (point.mode==SegmentMode::vs && !point.allow_condensed_entropy)))
+            throw std::runtime_error("Volume FIX requires gas species: "+item.first);
         if(const auto group=point.fixed_condensates.find(item.first);group!=point.fixed_condensates.end()) {
             ++groups;
             const auto& phases=group->second;

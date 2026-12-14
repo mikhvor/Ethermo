@@ -59,7 +59,10 @@ VSResult solve_vs_with_evaluator(const VSRequest& r,const std::vector<Species>& 
         check(r.budget);
         if(!fixed.insert(f.first).second)throw std::runtime_error("Duplicate V,S fixed species: "+f.first);
         const auto& species=find_species(data,f.first);
-        if(species.condensed)throw std::runtime_error("Volume FIX requires gas species: "+f.first);
+        if(species.condensed && (!r.allow_fixed_condensate_volume || !r.allow_condensed))
+            throw std::runtime_error("Volume FIX requires gas species: "+f.first);
+        if(species.condensed && species.charge)
+            throw std::runtime_error("Charged condensed phases are unsupported: "+f.first);
         if(!names.count(f.first))ranges(species,r.minimum_K,r.maximum_K);
         for(size_t i=0;i<element_count;++i)used[i]+=f.second*species.atoms[i];
     }
@@ -149,6 +152,7 @@ VSResult solve_vs(const VSRequest& r,const std::vector<Species>& data) {
         q.fixed_species=r.fixed_species;
         q.budget=r.budget;
         q.allow_negligible_traces=r.allow_negligible_traces;
+        q.allow_fixed_condensate_volume=r.allow_fixed_condensate_volume;
         return solve(q,data);
     },200);
 }

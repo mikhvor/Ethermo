@@ -817,7 +817,7 @@ void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosR
         if(!std::isfinite(fixed.moles_per_kg) || fixed.moles_per_kg<=0)throw std::runtime_error("FIX amount must be finite and positive");
         const auto resolved=resolve_species({fixed.source_name,fixed.atoms,fixed.condensed,fixed.charge,fixed.electron},"FIX",data);
         if(!job.ionized && fixed.charge!=0)throw std::runtime_error("Charged FIX requires Ion model");
-        if((job.tv || job.uv || job.vs) && find_species(data,resolved).condensed)
+        if((job.tv || job.uv || job.vs) && !ordinary_dos_mode(job) && find_species(data,resolved).condensed)
             throw std::runtime_error(job.vs?"FIX condensed phases require volume data unavailable for V,S":"FIX condensed phases require volume data unavailable for V,T or V,U");
         if(std::find(result.excluded_species.begin(),result.excluded_species.end(),resolved)!=result.excluded_species.end())
             throw std::runtime_error("FIX species also excluded by DEL: "+fixed.source_name);
@@ -881,6 +881,10 @@ struct DosFixedInventory {
 bool fixed_charge_present(const DosJob& job) {
     return std::any_of(job.fixed_species.begin(),job.fixed_species.end(),
                        [](const DosFixed& f){return f.charge!=0;});
+}
+bool volume_with_fixed_condensate(const DosJob& job) {
+    return (job.tv || job.uv || job.vs) && ordinary_dos_mode(job) &&
+        std::any_of(job.fixed_species.begin(),job.fixed_species.end(),[](const DosFixed& f){return f.condensed;});
 }
 bool allow_entropy_condensate(const DosJob& job) {
     return ordinary_dos_conditions(job) ||
@@ -1936,7 +1940,7 @@ std::unique_ptr<SegmentAttempt> solve_table_point(AstraPointCatalog& catalog,con
         if(input.ionized_overlay)record_ion_overlay(checked,direct,t,fixed,budget);
     };
     auto root=solve_astra_segments(input,opts.t_min,opts.t_max,requested.empty() ? data : selection,budget,source,required,point,check_source);
-    if(!root && opts.uv_temperature_auto) {
+    if(!root && opts.uv_temperature_auto && !input.allow_fixed_condensate_volume) {
         // The extra V,U pass must follow the same rows and gap rules.
         double lo=std::numeric_limits<double>::infinity(),hi=0;
         for(const auto& gas:data) {
@@ -2372,7 +2376,8 @@ DosResult execute_dos(const DosJob& submitted,const DosOptions& opts,const std::
     if(opts.shock_temperature_auto && !ws_auto) throw std::runtime_error("Автодиапазон доступен только для WS с автоматическим подбором веществ");
     // User tables implement their own extended search with the original
     // coverage rules, including required records and explicit replacements.
-    const bool uv_auto=opts.uv_temperature_auto && job.uv && !job.shock && opts.candidates.empty() && !has_mx && !inverse_table;
+    const bool uv_auto=opts.uv_temperature_auto && job.uv && !job.shock && opts.candidates.empty() && !has_mx &&
+                       !inverse_table && !volume_with_fixed_condensate(job);
     if(opts.uv_temperature_auto && (!job.uv || job.shock || !opts.candidates.empty()))
         throw std::runtime_error("Автодиапазон V,U требует V,U и автоматического подбора веществ");
     if(job.nozzle_conditions_MPa.size()>6 || job.nozzle_exit_pressures_MPa.size()>6 || job.nozzle_ratio_conditions.size()>6)
@@ -2527,7 +2532,10 @@ DosResult execute_dos(const DosJob& submitted,const DosOptions& opts,const std::
     const auto& resolution_data=resolve_from_rows ? identities : ion_bas ? *ion_bas : data;
     if(!inverse_bas && !table_del)resolve_dos_species(job,resolution_data,result,selection_budget);
     auto removed=expanded_exclusions(result);
-    const bool phase_search=(job.hp || job.ps) && !result.condensed_phases.empty();
+    const bool fixed_volume=volume_with_fixed_condensate(job);
+    if(fixed_volume)
+        result.warnings.push_back("FIX: заданный объём относится только к газу. Собственный объём фиксированного конденсата неизвестен и не учитывается.");
+    const bool phase_search=(job.hp || job.ps || (fixed_volume && (job.uv || job.vs))) && !result.condensed_phases.empty();
     // FIX consumes its amount once, but no other phase of that condensate
     // may re-enter the free inventory during a temperature sweep.
     bool has_fixed_phases=false;
@@ -2705,7 +2713,7 @@ DosResult execute_dos(const DosJob& submitted,const DosOptions& opts,const std::
             const bool ionized=job.ionized && (!specified || fixed_charge_present(job));
             const bool allow_traces=ordinary_dos_mode(job);
             if(has_fixed_phases) {
-                const bool inverse=job.hp || job.ps;
+                const bool inverse=job.hp || job.ps || job.uv || job.vs;
                 select_fixed_phases(point,result,data,inverse?selection_min:t,inverse?selection_max:t);
             }
             const auto& point_fixed=point.fixed_species.empty()?result.fixed_species:point.fixed_species;
@@ -2903,8 +2911,9 @@ DosResult execute_dos(const DosJob& submitted,const DosOptions& opts,const std::
             } else if(job.vs && !has_mx) {
                 VSRequest request{v,s*1000,opts.t_min,opts.t_max,point_elements,point.candidates,ionized};
                 request.allow_negligible_traces=allow_traces;
-                request.fixed_species=result.fixed_species;
-                request.allow_condensed=allow_entropy_condensate(job) || (inverse_bas && constrained_bas);
+                request.fixed_species=point_fixed;
+                request.allow_fixed_condensate_volume=fixed_volume;
+                request.allow_condensed=fixed_volume || allow_entropy_condensate(job) || (inverse_bas && constrained_bas);
                 request.budget=active_budget;
                 point.vs_result=solve_vs(request,data);
             } else if(job.ps && !has_mx) {
@@ -2928,13 +2937,15 @@ DosResult execute_dos(const DosJob& submitted,const DosOptions& opts,const std::
             } else if(job.uv && !has_mx) {
                 UVRequest request{v,u*1000,opts.t_min,opts.t_max,point_elements,point.candidates,ionized};
                 request.allow_negligible_traces=allow_traces;
-                request.fixed_species=result.fixed_species;
+                request.allow_fixed_condensate_volume=fixed_volume;
+                request.fixed_species=point_fixed;
                 request.budget=active_budget;
                 bool condensed_probe=false;
                 const auto evaluate_gas_volume=[&](double temperature) {
                     Request trial{temperature,0,point_elements,point.candidates,ionized,v};
                     trial.allow_negligible_traces=allow_traces;
-                    trial.fixed_species=result.fixed_species;
+                    trial.allow_fixed_condensate_volume=fixed_volume;
+                    trial.fixed_species=point_fixed;
                     trial.budget=active_budget;
                     auto state=solve(trial,data);
                     condensed_probe |= std::any_of(state.amounts.begin(),state.amounts.end(),
@@ -2988,6 +2999,7 @@ DosResult execute_dos(const DosJob& submitted,const DosOptions& opts,const std::
             request.tp={t,p*1e6,point_elements,point.candidates};
             request.tp.ionized=ionized;
             request.tp.allow_negligible_traces=allow_traces;
+            request.tp.allow_fixed_condensate_volume=fixed_volume;
             request.tp.fixed_species=point_fixed;
             request.tp.budget=active_budget;
             if(job.tv) request.tp.volume_m3=v; // Job basis is exactly 1 kg.
@@ -3233,6 +3245,10 @@ DosResult execute_dos(const DosJob& submitted,const DosOptions& opts,const std::
                 if(std::find(coverage_diagnostics.begin(),coverage_diagnostics.end(),e.what())==coverage_diagnostics.end())coverage_diagnostics.push_back(e.what());
             } else point.error=e.what();
         } catch(const std::exception& e) {if(has_nozzle && (point.nozzle_condition_requests.empty() || point.nozzle_sections.empty()))point.output.reset();point.error=e.what();}
+        if(fixed_volume && (job.uv || job.vs) && opts.t_min==DosOptions{}.t_min && opts.t_max==DosOptions{}.t_max &&
+           (point.error.find("решение не подтверждено")!=std::string::npos ||
+            point.error.find("not bracketed")!=std::string::npos))
+            point.error+=" Из-за округления исходных данных решение может оказаться ниже 1000 К. Если ожидаете около 1000 К, задайте границы поиска вручную, например 700–1900 К.";
         if(point.empirical_mx_inverse_trace && point.empirical_mx_inverse_trace->searched_temperature_K[1]==0)
             point.empirical_mx_inverse_trace->searched_temperature_K={selection_min,selection_max};
         if(uv_auto && calculation_cancelled)uv_auto_cancelled=true;
@@ -3472,13 +3488,14 @@ std::vector<SegmentPointInput> prepare_dos_segment_inputs(const DosJob& job,cons
         const auto p=dos_prepare_point(job,layout,i);
         SegmentPointInput input;input.index=i;input.mode=job.uv?SegmentMode::uv:job.ps?SegmentMode::ps:job.vs?SegmentMode::vs:SegmentMode::hp;
         input.allow_negligible_traces=ordinary_dos_mode(job);
+        input.allow_fixed_condensate_volume=volume_with_fixed_condensate(job);
         input.ionized=job.ionized;input.fixed_species=resolved.fixed_species;input.excluded_species=excluded;
         for(const auto& fixed:input.fixed_species) {
             const auto group=resolved.condensed_phases.find(fixed.first);
             if(group!=resolved.condensed_phases.end())input.fixed_condensates.insert(*group);
         }
         input.ionized_overlay=job.ionized && job.astra_overlay_database;
-        input.allow_condensed_entropy=(job.ps || job.vs) && (allow_entropy_condensate(job) || (job.ps && !resolved.condensed_phases.empty()) ||
+        input.allow_condensed_entropy=(job.ps || job.vs) && (input.allow_fixed_condensate_volume || allow_entropy_condensate(job) || (job.ps && !resolved.condensed_phases.empty()) ||
             (job.inverse_bas_species && job.inverse_bas_species.get()==&data && supports_constrained_bas(job)));
         input.input_error=p.error;
         if(!job.hp && !job.uv && !job.ps && !job.vs) {
@@ -4138,6 +4155,7 @@ std::string dos_json(const DosResult& r) {
         o<<",\"composition\":{\"variables\":{"; bool first=true;
         for(size_t k=0;k<cp.variables.size();++k)if(cp.variables[k]) {if(!first)o<<',';first=false;o<<q("N"+std::to_string(k))<<':'<<*cp.variables[k];}
         o<<"},\"percentage_sum\":";if(cp.percentage_sum_available)o<<cp.percentage_sum;else o<<"null";
+        if(cp.components.empty())o<<",\"variable_unit\":\"mol\"";
         if (r.job.mixed_element_moles) {
             o << ",\"mixed_input_mass_kg\":";
             if (cp.mixed_input_mass_kg) o << *cp.mixed_input_mass_kg; else o << "null";
@@ -4281,13 +4299,16 @@ std::string dos_report(const DosResult& r) {
         if(!r.job.composition_points.empty()) {
             const auto& cp=r.job.composition_points[p.composition_index];
             o<<"Переменные состава: ";for(size_t k=0;k<cp.variables.size();++k)if(cp.variables[k])o<<"N"<<k<<" = "<<*cp.variables[k]<<" ";
-            o<<'\n'<<sum_label;if(cp.percentage_sum_available)o<<cp.percentage_sum<<"%";else o<<"недоступно";o<<'\n';
+            if(cp.components.empty())o<<"моль\n";
+            else {
+                o<<'\n'<<sum_label;if(cp.percentage_sum_available)o<<cp.percentage_sum<<"%";else o<<"недоступно";o<<'\n';
+            }
             if (cp.mixed_input_mass_kg) o << "Масса смеси до приведения к 1 кг = " << *cp.mixed_input_mass_kg << " кг\n";
             for(const auto& c:cp.components){o<<c.formula<<": исходно "<<c.original_percent<<"%";if(cp.elements)o<<percent_label<<c.normalized_percent<<"%";o<<'\n';}
             if(cp.elements){o<<"Элементы смеси, моль/кг: ";print_elements(o,*cp.elements);o<<'\n';}
             const auto energy=composition_energy_at_point(r,p,cp);
             if(energy)o<<(r.job.hp?"I":"U")<<", кДж/кг = "<<*energy<<'\n';
-            if(cp.elements && !r.job.mixed_element_moles && std::abs(cp.percentage_sum-100)>1e-10)o<<"ПРЕДУПРЕЖДЕНИЕ: доли нормированы к 100%.\n";
+            if(cp.elements && cp.percentage_sum_available && !r.job.mixed_element_moles && std::abs(cp.percentage_sum-100)>1e-10)o<<"ПРЕДУПРЕЖДЕНИЕ: доли нормированы к 100%.\n";
         }
         if (p.skipped) { o << "Точка пропущена: " << p.error << '\n'; continue; }
         if(!r.job.components.empty()) {

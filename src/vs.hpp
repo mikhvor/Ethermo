@@ -8,8 +8,9 @@ struct VSRequest {
     bool ionized{};
     std::vector<std::pair<std::string,double>> fixed_species;
     const CalculationBudget* budget{};
-    bool allow_condensed{}; // Pure phases with a positive gas amount, no FIX.
+    bool allow_condensed{}; // Pure phases with a positive gas amount.
     bool allow_negligible_traces{};
+    bool allow_fixed_condensate_volume{}; // Fixed pure phases additionally require allow_condensed.
 };
 struct VSResult {
     Result tv_result;

@@ -33,7 +33,8 @@ ElementVector check_ranges(const UVRequest& r,const std::vector<Species>& data) 
         if(!fixed_names.insert(item.first).second)throw std::runtime_error("Duplicate UV fixed species: "+item.first);
         if(!std::isfinite(item.second)||item.second<0||(item.second>0 && item.second<std::numeric_limits<double>::min()))throw std::runtime_error("Invalid UV fixed amount: "+item.first);
         const auto& s=find_species_with_budget(data,item.first,r.budget);
-        if(s.condensed)throw std::runtime_error("UV FIX requires gas species: "+item.first);
+        if(s.condensed && !r.allow_fixed_condensate_volume)
+            throw std::runtime_error("UV FIX requires gas species: "+item.first);
         if(s.charge && !r.ionized)throw std::runtime_error("Charged UV FIX requires ionized model: "+item.first);
         bool has_atoms=false;
         for(size_t i=0;i<element_count;++i) {
@@ -200,8 +201,10 @@ UVResult solve_uv_with_evaluator(const UVRequest& r,const std::vector<Species>& 
         }
         out.temperature_bracket_K={lo,hi};out.uv_iterations=steps;
         out.warnings.push_back("Direct internal energy conditions and reference compatibility with NASA are unverified; physical applicability is unverified.");
-        if(std::any_of(out.tv_result.amounts.begin(),out.tv_result.amounts.end(),[](const Amount& x){return x.condensed && x.moles>0;}))
+        if(std::any_of(out.tv_result.amounts.begin(),out.tv_result.amounts.end(),[](const Amount& x){return x.condensed && x.moles>0;})) {
+            if(r.allow_fixed_condensate_volume)out.tv_result.gas_only_condensed_volume_ignored=true;
             out.warnings.push_back("Condensed phase volume is neglected; specified volume is the ideal gas volume, not verified total physical volume.");
+        }
         if(r.ionized)out.warnings.push_back("Ionized ideal-gas model uses a limited ion catalog; missing ions and nonideal plasma effects are not included.");
         checkpoint(r.budget);
         traces.report(out.warnings,out.tv_result);
@@ -228,6 +231,7 @@ UVResult solve_uv(const UVRequest& r,const std::vector<Species>& data) {
         q.fixed_species=r.fixed_species;
         q.budget=r.budget;
         q.allow_negligible_traces=r.allow_negligible_traces;
+        q.allow_fixed_condensate_volume=r.allow_fixed_condensate_volume;
         return solve(q,data);
     },200);
 }

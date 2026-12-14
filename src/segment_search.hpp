@@ -41,6 +41,7 @@ struct SegmentPointInput {
     // One FIX amount per phase family. Its ID is the first of the alternatives.
     std::map<std::string,std::vector<std::string>> fixed_condensates;
     bool allow_negligible_traces{};
+    bool allow_fixed_condensate_volume{};
 };
 struct SegmentPlannerLimits {
     std::size_t max_points{256};

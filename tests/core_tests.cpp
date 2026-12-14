@@ -947,6 +947,22 @@ int main() { try {
   near(solid_result.properties.entropy_J_per_K,solid_s,1e-8,"fixed solid entropy");
   near(solid_result.properties.gibbs_energy_J,solid_prop.h_J_mol-1000*solid_s,1e-5,"fixed solid Gibbs energy");
   check(solid_result.max_kkt_residual<1e-8,"fixed solid must not enter free-phase KKT");
+  auto tv_solid=fixed_solid;
+  tv_solid.pressure_Pa=0;
+  tv_solid.volume_m3=sn*gas_constant*1000/standard_pressure;
+  rejects([&]{solve(tv_solid,{a,a2,graphite});},"default TV allowed a fixed condensate");
+  tv_solid.allow_fixed_condensate_volume=true;
+  const auto solid_tv=solve(tv_solid,{a,a2,graphite});
+  check(solid_tv.gas_only_condensed_volume_ignored && solid_tv.max_kkt_residual<1e-8,
+        "fixed solid TV volume model or KKT");
+  near(solid_tv.pressure_Pa,standard_pressure,1e-4,"fixed solid changed gas pressure");
+  near(amount(solid_tv,"C(gr)"),1,0,"TV fixed condensate amount");
+  near(amount(solid_tv,"H"),sh,1e-9,"TV fixed solid free gas amount");
+  near(solid_tv.properties.enthalpy_J,solid_prop.h_J_mol,1e-7,"TV fixed solid enthalpy");
+  near(solid_tv.properties.entropy_J_per_K,solid_s,1e-7,"TV fixed solid entropy");
+  tv_solid.candidates.clear();
+  tv_solid.element_moles[1]=0;
+  rejects([&]{solve(tv_solid,{graphite});},"TV fixed solids alone defined gas pressure");
   Species cgas{"C",{1,0,0,0},false,{},true,0,"synthetic"};
   Species c2gas{"C2",{2,0,0,0},false,{},true,0,"synthetic"};
   Species forced_solid{"C(s)",{1,0,0,0},true,{},true,-100,"synthetic"};

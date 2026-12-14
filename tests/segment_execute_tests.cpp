@@ -25,6 +25,50 @@ std::vector<Species> pure_phase_catalog(){
      {"Ar",formula_atoms("Ar"),false,{interval(500,1500)},false,0,"fixture"},
      {"Ar(c)",formula_atoms("Ar"),true,{solid},false,0,"fixture"}};
 }
+void fixed_volume_phases(){
+ auto catalog=pure_phase_catalog();
+ auto& solid=catalog.back();
+ solid.intervals.front().maximum_K=1000;
+ auto liquid=solid;
+ liquid.name="Ar(L)";
+ liquid.intervals.front().minimum_K=1000;
+ liquid.intervals.front().maximum_K=1500;
+ catalog.push_back(liquid);
+ for(auto mode:{SegmentMode::uv,SegmentMode::vs})for(bool fully_fixed:{false,true}) {
+  SegmentPointInput p;
+  p.mode=mode;p.volume_m3=gas_constant*1000/standard_pressure;
+  p.element_moles=formula_atoms("Ar");
+  p.allow_fixed_condensate_volume=true;
+  p.allow_condensed_entropy=true;
+  p.fixed_species={{"Ar(c)",.25}};
+  p.fixed_condensates={{"Ar(c)",{"Ar(c)","Ar(L)"}}};
+  if(fully_fixed)p.fixed_species.emplace_back("Ar",.75);
+  for(double t:{500.,750.,1250.,1500.}) {
+   const double ratio=.75*t/1000;
+   p.target_energy_J=gas_constant*(1.75*t-300);
+   p.target_entropy_J_per_K=gas_constant*(2.5*std::log(t)-.25-.75*std::log(ratio));
+   const auto result=execute_segment_search({p},500,1500,catalog);
+   const auto& point=result.points.at(0);
+   const auto& interior=point.segments.at(t<1000?0:1);
+   const auto& boundary=point.boundaries.at(t<1000?0:2);
+   const bool edge=t==500 || t==1500;
+   require((edge?boundary.status:interior.status)==SegmentAttemptStatus::root,"missing volume FIX root");
+   require(!point.boundaries.at(1).state,"ambiguous volume FIX phase accepted");
+   const auto& state=edge ? boundary.state.value() :
+       mode==SegmentMode::vs ? interior.vs.value().tv_result : interior.uv.value().tv_result;
+   require(state.gas_only_condensed_volume_ignored && std::abs(state.temperature_K-t)<.001 &&
+           std::abs(state.pressure_Pa/standard_pressure-ratio)<1e-6,
+           "wrong volume FIX temperature, pressure or model");
+   const std::string expected=t<1000?"Ar(c)":"Ar(L)";
+   require(state.amounts.size()==2 && std::any_of(state.amounts.begin(),state.amounts.end(),
+       [&](const auto& a){return a.name==expected && a.condensed && a.moles==.25;}),
+       "wrong volume FIX phase assignment");
+  }
+  p.fixed_species={{"Ar(c)",1}};
+  const auto invalid=execute_segment_search({p},500,1500,catalog);
+  require(!invalid.roots && !invalid.plan.points.at(0).error.empty(),"segment accepted a fully condensed FIX without gas");
+ }
+}
 void pure_phase_hp(){
  const auto catalog=pure_phase_catalog();
  auto p=hp();p.element_moles=formula_atoms("Ar");
@@ -504,4 +548,4 @@ void entropy_bracket_search(){
  require(limited.probes==2 && limited.stop_reason.find("Probe limit")!=std::string::npos,"partial search probe budget lost");
  require(limited.points[0].segments[0].status==SegmentAttemptStatus::unverified && limited.points[0].segments[0].reason.find("Skipped ")!=std::string::npos,"probe limit lost skipped diagnostics");
 }
-int main(){try{pure_phase_hp();pure_phase_ps();ionized_pure_phase();two_pure_condensates();two_roots_and_limits();uv_and_partial();ion_and_condensate();output_limits_preserve_invariants();partial_segments_and_missing_phase();zirconium_reference();ionized_uv_condensed_reference();fixed_and_excluded();exact_boundaries();entropy_modes();entropy_bracket_search();}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}return 0;}
+int main(){try{fixed_volume_phases();pure_phase_hp();pure_phase_ps();ionized_pure_phase();two_pure_condensates();two_roots_and_limits();uv_and_partial();ion_and_condensate();output_limits_preserve_invariants();partial_segments_and_missing_phase();zirconium_reference();ionized_uv_condensed_reference();fixed_and_excluded();exact_boundaries();entropy_modes();entropy_bracket_search();}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}return 0;}

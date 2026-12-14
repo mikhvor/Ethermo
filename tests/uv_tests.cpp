@@ -84,6 +84,23 @@ int main(){try{
         reject([&]{solve_uv(partial,fixture);},"UV accepted free atoms without candidates");
         auto condensed=fixture;condensed[1].condensed=true;
         reject([&]{solve_uv(full,condensed);},"fully fixed UV accepted condensate");
+        auto gas_volume=full;
+        gas_volume.allow_fixed_condensate_volume=true;
+        gas_volume.internal_energy_J=6.5*gas_constant*1000; // H=7.5 RT, only Ar contributes to pV.
+        const auto mixed=solve_uv(gas_volume,condensed);
+        near(mixed.tv_result.temperature_K,1000,1e-4,"fully fixed UV gas and condensate temperature");
+        near(mixed.tv_result.pressure_Pa,standard_pressure,1e-3,"fully fixed UV gas pressure");
+        check(mixed.tv_result.gas_only_condensed_volume_ignored &&
+              std::abs(mixed.internal_energy_residual_J)<=1.00001e-8*mixed.energy_scale_J &&
+              std::any_of(mixed.warnings.begin(),mixed.warnings.end(),[](const auto& w){return w.find("volume is neglected")!=std::string::npos;}),
+              "fully fixed UV condensate volume model or energy");
+        auto without_gas=gas_volume;
+        without_gas.fixed_species={{"H2",1}};
+        without_gas.element_moles[*element_index("Ar")]=0;
+        reject([&]{solve_uv(without_gas,condensed);},"fully fixed UV accepted only condensate");
+        auto missing_solid=condensed;
+        missing_solid[1].intervals.front().minimum_K=600;
+        reject([&]{solve_uv(gas_volume,missing_solid);},"UV missed fixed condensate range gap");
         auto bad=fixed;bad.fixed_species={{"Ar",2}};reject([&]{solve_uv(bad,fixture);},"UV fixed exceeds balance");
         bad=fixed;bad.fixed_species={{"Ar",1},{"Ar",1}};reject([&]{solve_uv(bad,fixture);},"UV duplicate fixed");
         bad=fixed;bad.fixed_species={{"Ar",-1}};reject([&]{solve_uv(bad,fixture);},"UV negative fixed");

@@ -1279,6 +1279,7 @@ static void finish_mixture(const Request& req,const FixedAmounts& fixed,double t
         checkpoint(req.budget);
         const double n=item.second;
         if(n==0)continue;
+        if(req.volume_m3 && item.first->condensed)result.gas_only_condensed_volume_ignored=true;
         const auto p=nasa_properties(*item.first,req.temperature_K);
         result.properties.enthalpy_J+=n*p.h_J_mol;
         result.properties.entropy_J_per_K+=n*(p.s_J_mol_K-(item.first->condensed?0.0:gas_constant*(std::log(n)-std::log(total_gas)+log_pressure)));
@@ -1371,7 +1372,8 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
             const auto& s=find_species_with_budget(data,entry.first,req.budget);
             if(s.charge && !req.ionized)throw std::runtime_error("Charged FIX requires ionized model: "+entry.first);
             if(s.charge && s.condensed)throw std::runtime_error("Charged condensed FIX is unsupported: "+entry.first);
-            if(req.volume_m3 && s.condensed)throw std::runtime_error("TV FIX supports gas species only: "+entry.first);
+            if(req.volume_m3 && s.condensed && !req.allow_fixed_condensate_volume)
+                throw std::runtime_error("TV FIX supports gas species only: "+entry.first);
             bool has_atoms=false;
             for(size_t e=0;e<element_count;++e) {
                 if(!std::isfinite(s.atoms[e]) || s.atoms[e]<0)throw std::runtime_error("Invalid fixed species composition: "+entry.first);

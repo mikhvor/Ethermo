@@ -78,6 +78,7 @@ struct Request {
     std::vector<std::pair<std::string,double>> fixed_species{}; // Neutral TP: fixed mol on input basis.
     const CalculationBudget* budget{}; // Optional, caller-owned cooperative stop context.
     bool allow_negligible_traces{}; // Only when a gas contribution is demonstrably negligible.
+    bool allow_fixed_condensate_volume{}; // V is occupied by the gas alone, including when a phase is fixed.
 };
 
 struct Amount {
@@ -181,6 +182,7 @@ struct UVRequest {
     std::vector<std::pair<std::string,double>> fixed_species{}; // Neutral fixed species, mol on input basis.
     const CalculationBudget* budget{}; // Optional, caller-owned cooperative stop context.
     bool allow_negligible_traces{};
+    bool allow_fixed_condensate_volume{};
 };
 struct UVResult {
     Result tv_result;

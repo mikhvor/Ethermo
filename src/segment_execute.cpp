@@ -237,6 +237,7 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
                     const bool entropy=point.input.mode==SegmentMode::ps || point.input.mode==SegmentMode::vs;
                     Request q{t,volume?0:point.input.pressure_Pa,point.input.element_moles,names,point.input.ionized};
                     if(volume)q.volume_m3=point.input.volume_m3;
+                    q.allow_fixed_condensate_volume=input.allow_fixed_condensate_volume;
                     configure(q,input);
                     Result state;
                     try {state=solve(q,catalog);check(budget);}
@@ -324,6 +325,7 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
                     } else if(point.input.mode==SegmentMode::uv) {
                         UVRequest r{point.input.volume_m3,point.input.target_energy_J,segment.first_interior_K,segment.last_interior_K,
                                     point.input.element_moles,names,point.input.ionized};
+                        r.allow_fixed_condensate_volume=input.allow_fixed_condensate_volume;
                         configure(r,input);
                         auto result=solve_bracket(r,solve_uv_with_evaluator);
                         const bool condensed=std::any_of(result.tv_result.amounts.begin(),result.tv_result.amounts.end(),[](const Amount& a){return a.condensed && a.moles>0;});
@@ -343,6 +345,7 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
                         attempt.reason=reason;attempt.ps=std::move(result);
                     } else {
                         VSRequest r{point.input.volume_m3,point.input.target_entropy_J_per_K,segment.first_interior_K,segment.last_interior_K,point.input.element_moles,names,point.input.ionized};
+                        r.allow_fixed_condensate_volume=input.allow_fixed_condensate_volume;
                         configure(r,input);
                         auto result=entropy_search(r,solve_vs_with_evaluator);
                         result.warnings.push_back(model_warning(point,segment.coverage,limits.max_estimated_output_bytes));
@@ -389,7 +392,7 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
                     };
                     for(const auto& name:names)validate_order(name);
                     for(const auto& fixed:input.fixed_species)validate_order(fixed.first);
-                    if(point.input.mode==SegmentMode::uv)
+                    if(point.input.mode==SegmentMode::uv && !input.allow_fixed_condensate_volume)
                         for(const auto& fixed:input.fixed_species)if(lookup(catalog,fixed.first,budget).condensed)
                             throw std::runtime_error("UV FIX requires gas species: "+fixed.first);
                     ++output.probes;
@@ -397,6 +400,7 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
                     const bool entropy=point.input.mode==SegmentMode::ps || point.input.mode==SegmentMode::vs;
                     Request q{boundary.temperature_K,volume?0:point.input.pressure_Pa,point.input.element_moles,names,point.input.ionized};
                     if(volume)q.volume_m3=point.input.volume_m3;
+                    q.allow_fixed_condensate_volume=input.allow_fixed_condensate_volume;
                     configure(q,input);
                     auto state=solve(q,catalog);check(budget);
                     auto verification_input=input;

@@ -579,6 +579,44 @@ static void verify_axes(const std::vector<Species>& data) {
 
 }
 
+static void verify_element_composition_series(const std::vector<Species>& data) {
+    const std::string prefix="<Noion>P=.1,T=1000,";
+    const std::string feed=prefix+"[He]=N0,[Ar]=N1,";
+    const auto series=parse_dos(feed+"N0=1,2,N1=1,1;");
+    const auto run=execute_dos(series,{},data);
+    check(series.composition_points.size()==2 && run.status=="complete" && run.points.size()==2,
+          "elemental N series must yield two states");
+    const auto he=*element_index("He"),ar=*element_index("Ar");
+    const auto state=[](const DosPoint& point) -> const Result& {
+        return std::get<SingleSnapshot>(point.output.value().snapshot.value().result).tp_result.value();
+    };
+    for(size_t i=0;i<2;++i) {
+        const auto single=parse_dos(prefix+"[He]="+std::to_string(i+1)+",[Ar]=1;");
+        const auto reference=execute_dos(single,{},data);
+        const auto& row=series.composition_points[i];
+        check(row.variables[0]==static_cast<double>(i+1) && row.variables[1]==1 && row.elements && row.components.empty() &&
+              !row.percentage_sum_available && run.points[i].composition_index==i,"elemental N row metadata");
+        const auto& inventory=*row.elements;
+        near(inventory[he]*4.002602+inventory[ar]*39.948,1000,1e-9,"elemental N row mass in grams");
+        for(const auto e:{he,ar})
+            near(inventory[e],single.elements[e],1e-12,"elemental N inventory differs from single input");
+        near(state(run.points[i]).properties.ideal_gas_volume_m3,
+             state(reference.points.at(0)).properties.ideal_gas_volume_m3,1e-10,"elemental N volume differs from single input");
+    }
+    const auto shorter=parse_dos(feed+"N0=1,2,N1=1,1,7;");
+    check(shorter.warnings.size()>series.warnings.size() && shorter.composition_points.size()==2 &&
+          shorter.composition_points.back().elements==series.composition_points.back().elements,
+          "longer second elemental N column must end at the last complete row with a warning");
+    const auto one=parse_dos("<Noion>V=1,T=1000,1500,[He]=N7,[Ar]=1,N7=2;");
+    const auto constant=execute_dos(one,{},data);
+    check(one.composition_points.size()==1 && one.composition_points[0].elements==series.composition_points[1].elements &&
+          constant.status=="complete" && constant.points.size()==2 && constant.points[1].composition_index==0 &&
+          parse(dos_json(constant)).object.at("input").object.at("composition_varies_by_point").type=='f',
+          "singleton elemental N must keep the same composition across the temperature list");
+    rejected(prefix+"[He]=N0;","undeclared elemental N");
+    rejected(feed+"N0=1,2;","missing second elemental N column");
+}
+
 static void verify_he_ar_composition_grid(const std::vector<Species>& data) {
     const std::string mixture = ",(N0%He),(N1%Ar),N0=20,50,N1=80,50;";
     const std::string prefix="<Noion>P=.1,T=2000,(N0%He),(N1%Ar),";
@@ -590,7 +628,10 @@ static void verify_he_ar_composition_grid(const std::vector<Species>& data) {
         check(row.variables==reference.composition_points[i].variables &&
               row.elements==reference.composition_points[i].elements,"interleaved N assignments lost row order");
     }
-    rejected(prefix+"N0=20,N1=80,N0=40;","different accumulated N column lengths");
+    const auto shorter=parse_dos(prefix+"N0=20,N1=80,N0=40;");
+    check(shorter.composition_points.size()==1 &&
+          shorter.composition_points.front().elements==reference.composition_points.front().elements &&
+          shorter.warnings.size()>reference.warnings.size(),"unequal mass columns must retain only complete rows with a warning");
     rejected(prefix+"N0=20,N1=80,N0=-1,N1=50;","negative N continuation");
     const std::string column="N0=1,2,3,4,5,6,7,8,9,10,N0=11,12,13,14,15,16,17,18,19,20";
     const std::string tail=",(N0%He),(80%Ar),"+column;
@@ -993,8 +1034,52 @@ static void verify_numeric_condensed_prefixes() {
     const auto& ag=fixed.fixed_species.front();
     check(ag.source_name=="12*Ag" && ag.condensed && ag.charge==0 && ag.atoms==silver &&
           ag.moles_per_kg==.25,"FIX multi-digit phase prefix and amount");
-    for(const auto* axis:{"T=3000","U=1000","S=1"})
-        rejected(std::string("<Noion>V=1,")+axis+",[Ag]=1,FIX=12*Ag-.25;","volume with condensed FIX");
+    for(const auto* axis:{"T=3000","U=1000","S=1"}) {
+        const auto volume=parse_dos(std::string("<Noion>V=1,")+axis+",[Ag]=1,FIX=12*Ag-.25;");
+        const auto& phase=volume.fixed_species.at(0);
+        check(phase.condensed && phase.source_name==ag.source_name && phase.atoms==silver &&
+              phase.moles_per_kg==ag.moles_per_kg,"volume lost numeric condensed FIX prefix");
+    }
+}
+
+static void verify_volume_fixed_condensate(const std::vector<Species>& data) {
+    const auto number=[](double x){std::ostringstream o;o.imbue(std::locale::classic());o<<std::setprecision(17)<<x;return o.str();};
+    const std::string prefix="<Noion>V=1,",feed=",[C]=1,[Ar]=1,FIX=K*C-1;";
+    DosOptions opts;opts.candidates={"C","Ar"};opts.t_min=1700;opts.t_max=1900;
+    const auto job=parse_dos(prefix+"T=1800"+feed);
+    const auto direct=execute_dos(job,opts,data);
+    check(direct.status=="complete" && direct.points.at(0).output,"V,T fixed graphite with free gas");
+    const auto& tv=std::get<SingleSnapshot>(direct.points[0].output->snapshot.value().result).tp_result.value();
+    // Both free gases are monatomic. One mole of carbon is outside the gas.
+    const double gas=job.elements[*element_index("C")]+job.elements[*element_index("Ar")]-1;
+    const auto verify=[&](const Result& state) {
+        check(state.gas_only_condensed_volume_ignored &&
+              std::any_of(state.amounts.begin(),state.amounts.end(),[](const Amount& a){
+                  return a.condensed && a.name=="C(gr)" && a.moles==1;
+              }),"fixed graphite or gas volume approximation missing");
+        near(state.temperature_K,1800,.05,"fixed graphite temperature");
+        near(state.properties.ideal_gas_volume_m3,job.volume_m3_kg,1e-9,"fixed graphite gas volume");
+        near(state.pressure_Pa,gas*gas_constant*state.temperature_K/job.volume_m3_kg,1e-8*state.pressure_Pa,"fixed graphite gas pressure");
+    };
+    verify(tv);
+    const auto u=number((tv.properties.enthalpy_J-tv.pressure_Pa*job.volume_m3_kg)/1000);
+    const auto s=number(tv.properties.entropy_J_per_K/1000);
+    const auto uv=execute_dos(parse_dos(prefix+"U="+u+feed),opts,data);
+    check_condensed_uv(uv,1800,job.volume_m3_kg);
+    verify(uv.points[0].uv_result->tv_result);
+    const auto vs=execute_dos(parse_dos(prefix+"S="+s+feed),opts,data);
+    check(vs.status=="complete" && vs.points.at(0).vs_result,"V,S fixed graphite with free gas");
+    verify(vs.points[0].vs_result->tv_result);
+
+    const auto carbon=parse_dos(prefix+"T=1800,[C]=1;").elements[*element_index("C")];
+    for(const auto* axis:{"T=1800","U=1000","S=1"}) {
+        const auto solid=parse_dos(prefix+axis+",[C]=1,FIX=K*C-"+number(carbon)+";");
+        const auto result=execute_dos(solid,opts,data);
+        const auto& point=result.points.at(0);
+        check(result.status=="failed" && !point.output && !point.uv_result && !point.vs_result && !point.condensate_tv &&
+              (point.error.find("gas")!=std::string::npos || point.error.find("газ")!=std::string::npos),
+              "expected missing gas for fully fixed graphite in "+std::string(axis)+": "+point.error);
+    }
 }
 
 static void verify_nasa_condensed_constraints(const std::vector<Species>& data) {
@@ -1377,7 +1462,8 @@ void verify_vs_parser() {
         rejected("<Noion>V=0,S=1,[N]=2;","V,S zero volume");
         rejected("<Noion>V=1,S=1e308,[N]=2;","V,S entropy overflow");
         rejected("<Noion>V=1,S=1,1e308,[N]=2;","V,S entropy series overflow");
-        rejected("<Noion>V=1,S=1,[C]=1,FIX=k*C-1;","V,S condensed FIX");
+        const auto vs_fixed=parse_dos("<Noion>V=1,S=1,[C]=1,FIX=k*C-1;");
+        check(vs_fixed.vs && vs_fixed.fixed_species.at(0).condensed,"V,S condensed FIX");
         const auto vs_ignored=[](const DosJob& job) {return std::any_of(job.warnings.begin(),job.warnings.end(),[](const std::string& w){return w.find("energies are not used in V,S")!=std::string::npos;});};
         check(vs_ignored(parse_dos("<Noion>V=1,S=7,(100%N2[50]);")),"V,S component energy warning");
         check(vs_ignored(parse_dos("<Noion>V=1,S=7,(N1%N2[50]),(N2%O2),N1=50,60,N2=50,40;")),"V,S composition-series energy warning");
@@ -1585,6 +1671,7 @@ int main() {
             reject(overlay,data,CommandSolvers{[](const Request& r,const std::vector<Species>& s){return solve(r,s);},solve_hp});
         }
         verify_axes(data);
+        verify_element_composition_series(data);
         verify_he_ar_composition_grid(data);
         verify_segment_preparation(data);
         verify_entropy_parser();
@@ -1691,10 +1778,10 @@ int main() {
         const auto fix_parse=parse_dos("<Noion> P=2,T=2000,(100%N2H4),FIX=N1H3-19.503, H2-1e-3,DEL=N2;");
         check(fix_parse.fixed_species.size()==2 && fix_parse.fixed_species[0].source_name=="N1H3" && fix_parse.fixed_species[0].moles_per_kg==19.503 &&
               fix_parse.fixed_species[1].moles_per_kg==.001 && fix_parse.exclusions.size()==1,"FIX list and exponent parsing");
-        check(parse_dos("<Noion>P=.1,T=2000,[C]=1,[H]=4,FIX=k*C-1;").fixed_species[0].condensed,"FIX condensed spelling");
-        for(const auto* bad:{"<Noion>V=1,T=2000,[C]=1,[H]=4,FIX=k*C-1;",
-                             "<Noion>V=1,U=0,[C]=1,[H]=4,FIX=k*C-1;",
-                             "<Noion>P=.1,T=2000,[H]=2,[O]=1,FIX=H2O-0;",
+        for(const auto* state:{"P=.1,T=2000","V=1,T=2000","V=1,U=0"})
+            check(parse_dos(std::string("<Noion>")+state+",[C]=1,[H]=4,FIX=k*C-1;").fixed_species.at(0).condensed,
+                  "FIX condensed spelling");
+        for(const auto* bad:{"<Noion>P=.1,T=2000,[H]=2,[O]=1,FIX=H2O-0;",
                              "<Noion>P=.1,T=2000,[H]=2,[O]=1,FIX=H2O--1;",
                              "<Noion>P=.1,T=2000,[H]=2,[O]=1,FIX=+1*H-1;"}) rejected(bad,"unsupported or invalid FIX");
         const auto separate=parse_dos("<Noion>P=.1,T=2000,[H]=2,[O]=1,FIX=H2O-1,FIX=H2-1;");
@@ -2107,7 +2194,7 @@ int main() {
         auto fixed_soot_uv_opts=soot_opts;fixed_soot_uv_opts.t_min=1700;fixed_soot_uv_opts.t_max=1900;
         const auto fixed_soot_uv=execute_dos(parse_dos("<Noion>V="+fixed_soot_v.str()+",U="+fixed_soot_u.str()+",[C]=1,[H]=4,FIX=H2-1;"),fixed_soot_uv_opts,data);
         check_condensed_uv(fixed_soot_uv,1800,fixed_gas_soot_tp.properties.ideal_gas_volume_m3);
-        rejected("<Noion>V="+fixed_soot_v.str()+",U="+fixed_soot_u.str()+",[C]=1,[H]=4,FIX=k*C-1;","UV must reject fixed condensed phase");
+        verify_volume_fixed_condensate(data);
         // A search probe can contain condensate while the target is gas-only.
         DosOptions carbon_opts;carbon_opts.candidates={"CO","CO2","O2","C(gr)"};
         const auto carbon_tp=execute_dos(parse_dos("<Noion>P=.1,T=2500,[C]=1,[O]=1.5,FIX=O2-.1;"),carbon_opts,data);

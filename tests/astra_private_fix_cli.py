@@ -16,7 +16,7 @@ SOLID = {"C": (C - 1, 40, 1000), "C(c)": (1, 52, 1000), "Ar": (AR, 50, 0)}
 
 
 def source(directive, end, conditions, mixture, rows):
-    table = "".join(f"{'K*C' if name == 'C(c)' else name},300,6000,{f1},5,0,0,0,0,0,{hf};\n"
+    table = "".join(f"{'K*' + name[:-3] if name.endswith('(c)') else name},300,6000,{f1},5,0,0,0,0,0,{hf};\n"
                     for name, (_, f1, hf) in rows.items())
     return f"<Noion<InSI<PrSI<PrM<PrFull<{directive}>\n{conditions},{mixture};\n{table}{end}\n"
 
@@ -73,10 +73,10 @@ def check(doc, rows, fixed, targets, key=None, *, dos=None):
         n = {sp["name"]: sp["amount_mol"] for sp in state["species"]}
         assert n.keys() == rows.keys() and len(state["species"]) == len(rows) and n[fixed] == amount
         for sp in state["species"]:
-            assert sp["phase"] == ("condensed" if sp["name"] == "C(c)" else "gas")
+            assert sp["phase"] == ("condensed" if sp["name"].endswith("(c)") else "gas")
             near(sp["amount_mol"], rows[sp["name"]][0], 1e-9)
         inventory = doc["input"]["element_moles"]
-        near(n.get("Ar", 0) + 2 * n.get("Ar2", 0), inventory["Ar"], 1e-9)
+        near(n.get("Ar", 0) + n.get("Ar(c)", 0) + 2 * n.get("Ar2", 0), inventory["Ar"], 1e-9)
         if fixed == "C(c)":
             near(n["C"] + n["C(c)"], inventory["C"], 1e-9)
         else:
@@ -282,6 +282,33 @@ def check_condensed(path):
                 if mode == "Incomp":
                     for species in ("C2", "C3", "C4", "C5"):
                         assert 0 < amounts[species] < 1e-20, amounts
+
+
+def check_volume_condensate(path, directive):
+    rows = {"Ar": (AR - 1, 50, 0), "Ar(c)": (1, 52, 0), "He": (HE, 45, 0)}
+    target = reference(rows, 1000, 1)
+
+    def verify(text, key=None):
+        doc = run(path, text)
+        check(doc, rows, "Ar(c)", [target], key)
+        point, = doc["points"]
+        warnings = doc.get("warnings", []) + point.get("warnings", []) + point["result"].get("warnings", [])
+        assert any("конденсат" in w.lower() and "объём" in w.lower() for w in warnings), warnings
+        return point["result"]
+
+    for token in ("K*Ar", "1*Ar"):
+        mixture = f"(50%Ar),(50%He),FIX={token}-1"
+        text = source(directive, "ENDEND", "V=1,T=1000", mixture, rows)
+        state = verify(text)
+        props = state["properties"]
+        u = props["enthalpy_J"] - state["pressure_Pa"] * props["ideal_gas_volume_m3"]
+        for axis, value in (("U", u), ("S", props["entropy_J_per_K"])):
+            verify(text.replace("T=1000", f"{axis}={value/1000:.17g}"), "tv_result")
+
+    # All available Ar is fixed as condensate, so there is no gas to occupy V.
+    solid_only = f"(100%Ar),FIX=K*Ar-{1000/39.948:.17g}"
+    for conditions in ("V=1,T=1000", "V=1,U=500", "V=1,S=5"):
+        run(path, source(directive, "ENDEND", conditions, solid_only, rows), error=("gas",))
 
 
 def check_fixed_argon(doc, amount, key=None, *, electron=None):
@@ -499,6 +526,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-private-fix-") as directory:
     check_ion_balance(job_file)
     check_cold_ions(job_file)
     for mode in ("Inbibl", "Incomp"):
+        check_volume_condensate(job_file, mode)
         for charge in (1, 2):
             check_implicit_electron(job_file, mode, charge)
     for mode, marker in (("Inbibl", "ENDEND"), ("Incomp", "ENDEND"), ("Incomp", "END")):
