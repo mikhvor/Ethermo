@@ -117,6 +117,37 @@ static void paired_condensed_trace_tests() {
     }
   }
 }
+static void fixed_condensate_vapor_tests() {
+  const auto ar=*element_index("Ar"),cu=*element_index("Cu"),ag=*element_index("Ag");
+  ElementVector argon{},copper{},dimer{},silver{};
+  argon[ar]=copper[cu]=silver[ag]=1;
+  dimer[cu]=2;
+  const std::vector<Species> data{
+    {"Ar",argon,false,{},true,0,"synthetic"}, {"Ar+",argon,false,{},true,300,"synthetic",1},
+    {"Cu",copper,false,{},true,0,"synthetic"}, {"Cu2",dimer,false,{},true,5,"synthetic"},
+    {"Cu+",copper,false,{},true,280,"synthetic",1}, {"Cu(c)",copper,true,{},true,-20,"synthetic"},
+    {"Ag",silver,false,{},true,0,"synthetic"}, {"e-",{},false,{},true,0,"synthetic",-1},
+    {"Ag(c)",silver,true,{},true,-50,"synthetic"}};
+  Request req{1000,standard_pressure,{},{"Ar","Ar+","Cu","Cu2","Cu+","Cu(c)","Ag","e-"},true};
+  req.element_moles[ar]=13.47;req.element_moles[cu]=2.69;req.element_moles[ag]=2.44;
+  const auto baseline=solve(req,data);
+  req.element_moles[ag]+=.25;
+  req.fixed_species={{"Ag(c)",.25}};
+  const auto r=solve(req,data);
+  near(amount(r,"Ag(c)"),.25,0,"fixed Ag condensate");
+  for(const auto& item:baseline.amounts)
+    near(amount(r,item.name.c_str())/item.moles,1,1e-8,"fixed solid changed independent vapor equilibrium");
+  double gas=0;
+  for(const auto& item:r.amounts)if(!item.condensed)gas+=item.moles;
+  near(r.properties.ideal_gas_volume_m3*standard_pressure/(gas*gas_constant*req.temperature_K),1,1e-9,"fixed solid gas volume");
+  // Cu(c) pins x_Cu=exp(-20), so x_Cu+ * x_e = exp(-300) at P=P0.
+  near(amount(r,"Cu")/(gas*std::exp(-20.)),1,1e-8,"fixed solid saturated Cu");
+  near(amount(r,"Cu2")/(gas*std::exp(-45.)),1,1e-8,"fixed solid saturated Cu2");
+  const double ne=amount(r,"e-");
+  near(amount(r,"Cu+")*ne/(gas*gas*std::exp(-300.)),1,1e-8,"fixed solid Cu ion equilibrium");
+  near(amount(r,"Ar+")*ne/(gas*amount(r,"Ar")*std::exp(-300.)),1,1e-8,"fixed solid Ar ion equilibrium");
+  near((amount(r,"Ar+")+amount(r,"Cu+"))/ne,1,1e-8,"fixed solid vapor charge");
+}
 static void binary_condensed_tv_tests() {
   for(bool ion:{false,true})for(bool second:{false,true})for(int diluents:{0,1,2}) {
     // At fixed V, n_i=A*exp(a_i.lambda+q_i*psi-g_i/RT). No XY gas
@@ -399,6 +430,7 @@ int main() { try {
   binary_no_gas_tp_tests();
   condensed_trace_tests();
   paired_condensed_trace_tests();
+  fixed_condensate_vapor_tests();
   binary_condensed_tv_tests();
   budget_tests(d);
   // ASTRA EXAMPLE1 neutral approximation: 20% CO2 / 80% O2 at 0.01 MPa.

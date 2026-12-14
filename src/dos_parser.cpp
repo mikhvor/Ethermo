@@ -89,6 +89,20 @@ std::string directive_name(const std::string& abbreviation) {
 bool abbreviation_of(const std::string& prefix,const std::string& full) {
     return prefix.size()>=3 && prefix.size()<=full.size() && full.compare(0,prefix.size(),prefix)==0;
 }
+struct AstraDirective { std::size_t begin,end; std::string token; };
+// DOS recognizes a directive by at least three letters on the same
+// line. A continuation can finish that name but cannot change its prefix.
+std::string directive_token(const std::string& text,size_t& pos,size_t end) {
+    const auto letter=[](char c){return (c>='A'&&c<='Z')||(c>='a'&&c<='z');};
+    std::string token;
+    while(pos<end) {
+        const auto next=text.find_first_not_of(token.size()<3?" \t":" \t\r\n",pos);
+        if(next>=end || !letter(text[next]))break;
+        token+=text[next];
+        pos=next+1;
+    }
+    return upper(std::move(token));
+}
 class Parser {
     const std::string& s; size_t pos{};
     DosFormulaSyntax syntax;
@@ -170,7 +184,7 @@ public:
             ++pos;
         }
     }
-    DosJob parse(bool table_header=false);
+    DosJob parse(const AstraDirective* catalog=nullptr);
 };
 }
 
@@ -604,13 +618,20 @@ std::size_t dos_composition_point_limit(const DosJob& job) {
 }
 
 namespace {
-DosJob Parser::parse(bool table_header) {
+DosJob Parser::parse(const AstraDirective* catalog) {
     if(s.size()>1024*1024) fail("input exceeds 1 MiB");
+    const bool table_header=catalog!=nullptr;
     DosJob j{};j.source=s;std::set<std::string> directives; bool technical_units=false, step=false, diagnostic_requested=false;size_t iteration_ranges=0;
     j.astra_user_database=table_header;
     while(peek()=='<') {
         expect('<');
         do {
+            // The catalog selector has already been validated. Keeping the
+            // original header preserves physical lines and error columns.
+            if(catalog && pos==catalog->begin) {
+                pos=catalog->end;
+                continue;
+            }
             if(digit(peek())) {
                 const auto integer=[&]() {ws();const size_t start=pos;while(pos<s.size()&&digit(s[pos]))++pos;if(start==pos)fail("expected iteration number");auto value=s.substr(start,pos-start);const auto first=value.find_first_not_of('0');return first==std::string::npos?std::string("0"):value.substr(first);};
                 const auto first=integer();expect('-');const auto last=integer();
@@ -619,7 +640,8 @@ DosJob Parser::parse(bool table_header) {
                 diagnostic_requested=true;
                 continue;
             }
-            std::string n=name();
+            std::string n=directive_token(s,pos,s.size());
+            if(n.empty())fail("expected identifier");
             if(n=="PR") {size_t next=pos;while(next<s.size()&&s[next]==' ')++next;if(next<s.size()&&s[next]=='0'){pos=next+1;n+="0";}}
             try { n=directive_name(n); } catch(const std::exception& e){fail(e.what());}
             const bool output_switch=n=="PRM"||n=="PRR"||n=="PRP"||n=="PRC"||n=="PRSI"||n=="PRTE"||n=="PRDOM"||n=="PRFULL"||n=="ION"||n=="NOION"||n=="STEP"||n=="LIST"||n=="INSI"||n=="INTE";
@@ -653,6 +675,7 @@ DosJob Parser::parse(bool table_header) {
     std::array<std::optional<std::vector<double>>,10> variables{};
     bool elements_used=false, components_used=false, repeated_second_axis=false;
     bool repeated_component=false, zero_literal_portion=false, repeated_composition=false;
+    bool repeated_constraint=false;
     while(true) {
         if(take('[')) {
             elements_used=true;
@@ -783,16 +806,21 @@ DosJob Parser::parse(bool table_header) {
                 if(take(';'))break; expect(',');continue;
             }
             if(key=="FIX") {
-                if(!keys.insert("FIX").second)fail("duplicate FIX assignment");
+                if(!j.fixed_species.empty())repeated_constraint=true;
                 for(;;) {
                     ws(); std::string species_name;
                     while(pos<s.size()) {
                         const char c=s[pos];
                         if(c==',' || c==';')break;
-                        const bool negative_charge=c=='-' && species_name.empty() && pos+1<s.size() && digit(s[pos+1]);
-                        const bool electron_minus=c=='-' && upper(species_name)=="E" && pos+1<s.size() && s[pos+1]=='-';
-                        const bool exponent_minus=c=='-' && pos>1 && digit(s[pos-2]) && (s[pos-1]=='e'||s[pos-1]=='E') && pos+1<s.size() && digit(s[pos+1]);
-                        if(c=='-' && !negative_charge && !electron_minus && !exponent_minus)break;
+                        if(c=='-') {
+                            // Look past whitespace without moving the error
+                            // position. The next minus separates e- and its amount.
+                            const auto next=s.find_first_not_of(" \t\r\n",pos+1);
+                            const bool negative_charge=species_name.empty() && next<s.size() && digit(s[next]);
+                            const bool electron_minus=(species_name=="e" || species_name=="E") && next<s.size() && s[next]=='-';
+                            const bool exponent_minus=pos>1 && digit(s[pos-2]) && (s[pos-1]=='e'||s[pos-1]=='E') && pos+1<s.size() && digit(s[pos+1]);
+                            if(!negative_charge && !electron_minus && !exponent_minus)break;
+                        }
                         ++pos;
                         if(c!=' ' && c!='\t' && c!='\r' && c!='\n')species_name+=c;
                     }
@@ -825,7 +853,7 @@ DosJob Parser::parse(bool table_header) {
                 if(take(';'))break; expect(','); continue;
             }
             if(key=="DEL") {
-                if(!keys.insert("DEL").second)fail("duplicate DEL assignment");
+                if(!j.exclusions.empty())repeated_constraint=true;
                 for(;;) {
                     ws(); std::string name;
                     while(pos<s.size() && s[pos]!=',' && s[pos]!=';') {
@@ -936,6 +964,8 @@ DosJob Parser::parse(bool table_header) {
     const bool fuel_input=bool(j.fuel) || bool(j.oxidizer) || !alphas.empty();
     const bool plain_state=!shock_pressure && !shock_velocity && !fuel_input && nozzle_conditions.empty();
     const bool ordinary=ordinary_dos_state(j) && plain_state;
+    if(repeated_constraint && !(plain_state && ordinary_dos_mode(j)))
+        fail("repeated FIX or DEL requires an ordinary state");
     if(elements_used && components_used) {
         if(!ordinary)fail("mixed element and mass inputs require an ordinary state");
         j.mixed_element_moles=raw;
@@ -1252,7 +1282,6 @@ DosJob Parser::parse(bool table_header) {
 }
 }
 namespace {
-struct AstraDirective { std::size_t begin,end; std::string token; };
 struct AstraHeader {
     std::vector<AstraDirective> directives;
     std::optional<AstraRecordTerminator> terminator;
@@ -1272,14 +1301,7 @@ AstraHeader read_astra_header(const std::string& text, std::size_t end) {
         }
         in_group = true;
         const auto begin=++p;
-        std::string token;
-        while(p<end) {
-            char c=text[p];
-            if((c>='a'&&c<='z')||(c>='A'&&c<='Z')){token+=c;++p;continue;}
-            if(c==' '||c=='\t'){size_t next=p;while(next<end&&(text[next]==' '||text[next]=='\t'))++next;if(next<end&&((text[next]>='a'&&text[next]<='z')||(text[next]>='A'&&text[next]<='Z'))){p=next;continue;}}
-            break;
-        }
-        token = upper(std::move(token));
+        auto token=directive_token(text,p,end);
         const bool overlay = abbreviation_of(token, "INCOMP");
         if (overlay || abbreviation_of(token, "INBIBL")) {
             if (header.terminator) throw std::runtime_error("Inbibl/Incomp: invalid document (conflicting or repeated database directive)");
@@ -1309,9 +1331,8 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax) {
         if(!allowed.count(n))throw std::runtime_error("Inbibl/Incomp: unsupported directive "+n);
         if(n=="ION" || n=="NOION")noion=n=="NOION";
     }
-    auto head=text.substr(0,semi+1);
-    head.replace(target.begin,target.end-target.begin,"NOION");
-    auto job=Parser(head,syntax).parse(true);
+    const auto head=text.substr(0,semi+1);
+    auto job=Parser(head,syntax).parse(&target);
     if(!supports_astra_thermo_state(job))
         throw std::runtime_error("Inbibl/Incomp: expected an ordinary state without DEL");
     auto records = std::string_view(text).substr(semi+1);

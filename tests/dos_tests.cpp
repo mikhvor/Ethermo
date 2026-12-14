@@ -863,14 +863,82 @@ static void verify_numeric_condensed_prefixes() {
         rejected(std::string("<Noion>V=1,")+axis+",[Ag]=1,FIX=12*Ag-.25;","volume with condensed FIX");
 }
 
+static void verify_repeated_constraints(const std::vector<Species>& data) {
+    const std::string source="<Noion>FIX=H2O-1,DEL=O1H,P=.1,T=2000,[H]=2,FIX=H2-1,[O]=1,DEL=O3;";
+    const auto split=parse_dos(source);
+    check(split.source==source && split.fixed_species.size()==2 && split.exclusions.size()==2,
+          "interleaved FIX and DEL source or count");
+    const auto actual=execute_dos(split,DosOptions{},data);
+    const auto combined=execute_dos(parse_dos("<Noion>P=.1,T=2000,[H]=2,[O]=1,FIX=H2O-1,H2-1,DEL=O1H,O3;"),DosOptions{},data);
+    check(actual.status=="complete" && combined.status=="complete" &&
+          actual.fixed_species==combined.fixed_species && actual.excluded_species==combined.excluded_species &&
+          actual.excluded_species==std::vector<std::string>{"OH","O3"} &&
+          actual.points.at(0).candidates==combined.points.at(0).candidates,"repeated constraints changed selection");
+    const auto amounts=[](const DosResult& result) -> const auto& {
+        return std::get<SingleSnapshot>(result.points.at(0).output->snapshot->result).tp_result->amounts;
+    };
+    const auto& a=amounts(actual);
+    const auto& b=amounts(combined);
+    check(a.size()==b.size(),"repeated constraints changed product count");
+    for(size_t i=0;i<a.size();++i) {
+        check(a[i].name==b[i].name,"repeated constraints changed product order");
+        near(a[i].moles,b[i].moles,1e-12,"repeated constraints changed product amount");
+    }
+
+    const std::string base="<Noion>P=.1,T=2000,[O]=2,";
+    for(bool fix:{false,true}) {
+        std::string list=base;
+        const std::string assignment=fix?"FIX=":"DEL=";
+        for(int i=1;i<=20;++i) {
+            if(i!=1)list+=',';
+            if(i==1 || i==11)list+=assignment;
+            list+="O"+std::to_string(i)+(fix?"-.01":"");
+        }
+        const auto limit=parse_dos(list+";");
+        check((fix?limit.fixed_species.size():limit.exclusions.size())==20,assignment+"combined limit");
+        rejected(list+","+assignment+"O21"+(fix?"-.01;":";"),assignment+"combined overflow");
+    }
+    rejected(base+"DEL=O2,DEL=o2;","duplicate across DEL assignments");
+    const auto conflict=[&](const std::string& tail,const std::string& diagnostic) {
+        const auto job=parse_dos(base+tail);
+        try { (void)execute_dos(job,DosOptions{},data); }
+        catch(const std::runtime_error& e) {check(std::string(e.what()).find(diagnostic)!=std::string::npos,"unexpected constraint diagnostic");return;}
+        throw std::runtime_error("accepted conflicting constraints: "+tail);
+    };
+    conflict("FIX=O2-1,FIX=O2-2;","Duplicate resolved FIX");
+    conflict("DEL=O3,FIX=O-1,DEL=O2,FIX=O2-1;","also excluded");
+}
+
 static void verify_charged_fix(const std::vector<Species>& data) {
     const auto parsed=parse_dos("<Ion>P=.1,T=4000,[O]=2,FIX=-1*O-0.1,+1*O-1e-3,e--2e-3,эл.газ-3e-3;");
     check(parsed.fixed_species.size()==4 && parsed.fixed_species[0].charge==-1 && parsed.fixed_species[0].source_name=="-1*O" &&
           parsed.fixed_species[1].charge==1 && parsed.fixed_species[1].moles_per_kg==.001 &&
           parsed.fixed_species[2].electron && parsed.fixed_species[2].moles_per_kg==.002 && parsed.fixed_species[3].electron,
           "charged FIX names and exponent parsing");
+    for (const std::string gap:{" ","\r\n"}) for (bool electron:{false,true}) {
+        const std::string source="<Ion>P=.1,T=4000,[O]=2,FIX="+
+            (electron?"e-"+gap+"- .001":"-"+gap+"1 * O - .001")+";";
+        const auto spaced=parse_dos(source);
+        check(spaced.source==source && spaced.fixed_species.size()==1,"spaced FIX source changed");
+        const auto& fixed=spaced.fixed_species.front();
+        check(fixed.source_name==(electron?"e-":"-1*O") && fixed.charge==-1 && fixed.electron==electron &&
+              fixed.moles_per_kg==.001,"spaced FIX name, charge or quantity");
+        const auto auto_fix=execute_dos(spaced,DosOptions{},data);
+        check(auto_fix.status=="complete" && auto_fix.points.size()==1 && auto_fix.points[0].output,
+              "automatic spaced FIX failed");
+        const auto& state=*std::get<SingleSnapshot>(auto_fix.points[0].output->snapshot->result).tp_result;
+        check(state.ionized && std::abs(state.charge_residual_mol)<1e-9 &&
+              std::any_of(state.amounts.begin(),state.amounts.end(),[&](const Amount& a) {
+                  return a.name==(electron?"e-":"O-") && a.charge==-1 && std::abs(a.moles-.001)<1e-14;
+              }),"automatic spaced FIX lost fixed amount or charge balance");
+    }
     for(const auto* input:{"<Noion>P=.1,T=4000,[O]=2,FIX=-1*O-.1;",
                            "<Noion>P=.1,T=4000,[O]=2,FIX=e--.1;",
+                           "<Noion>P=.1,T=4000,[O]=2,FIX=- 1 * O - .001;",
+                           "<Noion>P=.1,T=4000,[O]=2,FIX=e-\r\n- .001;",
+                           "<Ion>P=.1,T=4000,[O]=2,FIX=-\r\n0 * O - .001;",
+                           "<Ion>P=.1,T=4000,[O]=2,FIX=- 1 * O .001;",
+                           "<Ion>P=.1,T=4000,[O]=2,FIX=e-\r\n.001;",
                            "<Ion>P=.1,T=4000,[O]=2,FIX=+0*O-.1;",
                            "<Ion>P=.1,T=4000,[O]=2,FIX=-999999999999*O-.1;",
                            "<Ion>P=.1,T=4000,[O]=2,FIX=k*+1*O-.1;",
@@ -910,6 +978,42 @@ static void verify_charged_fix(const std::vector<Species>& data) {
     reject_execution("<Ion>P=.1,T=4000,[O]=2,FIX=+1*O-.001,+01*O-.002;","cation FIX alias duplicate");
     const auto automatic=execute_dos(parse_dos("<Ion>P=.1,T=4000,[O]=2,FIX=+1*O-.001,e--.001;"),DosOptions{},data);
     check(automatic.status=="complete" && automatic.points[0].output,"automatic charged FIX TP");
+    // At low T the fixed charge is much larger than the ionization of
+    // the unconstrained gas. Check both signs and a fixed electron.
+    for (const std::string axis:{"P=.1","V=1"}) for (const std::string species:{"- 1 * O","+1*O","e-"}) {
+        const auto src="<Ion>"+axis+",T=1000,[O]=2,[Ar]=5,FIX="+species+"-.00001;";
+        const auto solved=execute_dos(parse_dos(src),DosOptions{},data);
+        check(solved.status=="complete" && solved.points.at(0).output,"cold charged FIX failed");
+        const auto& gas=*std::get<SingleSnapshot>(solved.points[0].output->snapshot->result).tp_result;
+        const auto name=species=="e-"?"e-":species[0]=='-'?"O-":"O+";
+        double charge=0,fixed=0;
+        for(const auto& item:gas.amounts) {
+            if(item.name==name)fixed=item.moles;
+            charge+=item.moles*item.charge;
+        }
+        near(fixed,1e-5,0,"cold fixed charge amount");
+        near(charge,0,1e-14,"cold gas charge balance");
+        check(gas.max_kkt_residual<=1e-8,"cold charged FIX stationarity");
+        if(axis=="V=1")near(gas.properties.ideal_gas_volume_m3,1,1e-9,"cold fixed charge volume");
+        else near(gas.pressure_Pa,100000,.001,"cold fixed charge pressure");
+    }
+    for (const std::string axis:{"P=.1","V=1"}) {
+        const auto src="<Ion>"+axis+",T=1000,[O]=2,[Ar]=5,FIX=+1*Ar-.00001,FIX=- 1*O-.00001;";
+        const auto solved=execute_dos(parse_dos(src),DosOptions{},data);
+        check(solved.status=="complete" && solved.points.at(0).output,"cold compensated FIX failed");
+        const auto& gas=*std::get<SingleSnapshot>(solved.points[0].output->snapshot->result).tp_result;
+        double positive=0,negative=0;
+        int fixed=0;
+        for(const auto& item:gas.amounts) {
+            if(item.name=="Ar+" || item.name=="O-") {
+                near(item.moles,1e-5,0,"compensated FIX amount");
+                ++fixed;
+            } else if(item.charge>0)positive+=item.charge*item.moles;
+            else if(item.charge<0)negative-=item.charge*item.moles;
+        }
+        check(fixed==2 && positive>0 && negative>0,"compensated FIX lost free ions");
+        near(positive/negative,1,1e-9,"compensated FIX free charge balance");
+    }
     const auto check_charged=[&](const Result& v,const std::string& context) {
         bool ion=false,electron=false;
         for(const auto& item:v.amounts) {
@@ -1360,8 +1464,11 @@ int main() {
                              "<Noion>V=1,U=0,[C]=1,[H]=4,FIX=k*C-1;",
                              "<Noion>P=.1,T=2000,[H]=2,[O]=1,FIX=H2O-0;",
                              "<Noion>P=.1,T=2000,[H]=2,[O]=1,FIX=H2O--1;",
-                             "<Noion>P=.1,T=2000,[H]=2,[O]=1,FIX=+1*H-1;",
-                             "<Noion>P=.1,T=2000,[H]=2,[O]=1,FIX=H2O-1,FIX=H2-1;"}) rejected(bad,"unsupported or invalid FIX");
+                             "<Noion>P=.1,T=2000,[H]=2,[O]=1,FIX=+1*H-1;"}) rejected(bad,"unsupported or invalid FIX");
+        const auto separate=parse_dos("<Noion>P=.1,T=2000,[H]=2,[O]=1,FIX=H2O-1,FIX=H2-1;");
+        check(separate.fixed_species.size()==2 && separate.fixed_species[0].source_name=="H2O" &&
+              separate.fixed_species[1].source_name=="H2","separate FIX assignments preserve order");
+        verify_repeated_constraints(data);
         DosOptions fixed_options;fixed_options.candidates={"H2","O2","H2O","H","O","OH"};
         const auto fixed_job=parse_dos("<Noion<PrFull>P=.1,T=2000,[H]=2,[O]=1,FIX=H2O-1;");
         const auto fixed_result=execute_dos(fixed_job,fixed_options,data);

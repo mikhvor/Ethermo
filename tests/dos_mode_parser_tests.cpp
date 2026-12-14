@@ -31,6 +31,13 @@ int main(){try{
        "literal angle brackets in a label selected a catalog");
  reject("<Noion>P=.1,T=300,[He]=1,P=.2,VAR=;");
  reject("<No\r\nion>P=.1,T=300,[He]=1;");
+ const std::string wrapped_directives="<Noi\r\non<Pr F\r\nu ll<Ste\np>\r\nP=.1,T=1000,500,2500,[Ar]=1;";
+ const auto continued=parse_dos(wrapped_directives);
+ check(continued.source==wrapped_directives && !continued.ionized && continued.print_full_composition &&
+       continued.values==std::vector<double>({1000,1500,2000,2500}),"wrapped directive after full abbreviation");
+ reject("<Noi\r\nonx>P=.1,T=300,[He]=1;");
+ reject("<Ste\r\nxyz>P=.1,T=1000,500,2500,[Ar]=1;");
+ reject("<St\nep>P=.1,T=1000,500,2500,[Ar]=1;");
  reject("<Noion>P=.1,T=3E\r\n2,[He]=1;");
  reject("<Noion>P=.1,T=300,[He]=1,DATA=one\r\nVAR=two;");
  for(const std::string mode:{"<Noion>","<Ion>",""})

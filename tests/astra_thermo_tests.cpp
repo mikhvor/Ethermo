@@ -17,11 +17,26 @@ void rejects(const std::function<void()>& f,const std::string& reason){try{f();}
 bool close(double a,double b){return std::abs(a-b)<=1e-10*std::max(1.,std::abs(b));}
 void check_catalog_header_comments() {
     const std::string row = "He,300,2000,40,5,0,0,0,0,0,0;";
+    // The catalog directive must not shift errors later on the same line.
+    for (const std::string name : {"Inb","Inbibl","In co mp","Inc","In\tbibl"}) {
+        const auto prefix="<Noion<"+name+">VAR=He,T=";
+        const auto source=prefix+"?,P=.1,[He]=1;\r\n"+row+"\r\nENDEND";
+        rejects([&]{parse_dos(source);},"line 1, column "+std::to_string(prefix.size()+1)+": expected decimal number");
+    }
     for (bool overlay : {false,true}) {
         const std::string head = overlay ? "<Noion<Incomp>P=.1,T=1000,[He]=1;" : "<Noion<Inbibl>P=.1,T=1000,[He]=1;";
         const std::string marker = overlay ? "END" : "ENDEND";
         const auto table = "\r\n"+row+"\r\n"+marker;
         const auto control = parse_dos(head+table);
+        const std::string wrapped=overlay?"<Noi\non<Inc\r\nomp>":"<Noi\non<Inbi\r\nbl>";
+        const auto continued=wrapped+"P=.1,T=1000,[He]=1;"+table;
+        const auto parsed=parse_dos(continued);
+        check(parsed.source==continued && parsed.astra_user_database==control.astra_user_database &&
+              parsed.astra_overlay_database==control.astra_overlay_database && parsed.elements==control.elements &&
+              dos_record_terminator(continued)==dos_record_terminator(head),"continued private catalog selector");
+        rejects([&]{parse_dos(wrapped+"P=.1,T=?,[He]=1;"+table);},
+                overlay?"line 3, column 12:":"line 3, column 11:");
+        rejects([&]{parse_dos("<Noion<In\r\nbibl>P=.1,T=1000,[He]=1;"+table);},"directive abbreviation");
         for (const auto& comment : {" комментарий;", " проба, серия 2;", " замер P=0.1",
                                     " sample, series 2;", " reading P=0.1", " примечание; конец;",
                                     " # проба", " (серия 2)", "10:30", "OK", "endurance"}) {

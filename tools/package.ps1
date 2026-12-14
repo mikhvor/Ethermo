@@ -100,6 +100,8 @@ Ethermo $version — Windows x64
    В examples\sodium-potassium.inp оставьте список продуктов пустым.
    При 1000 К появятся два конденсата, при 1500 К и выше в этом примере
    останется газ. Дополнительная база для примера не требуется.
+   В examples\oxygen-argon-fix.inp заданы количества O и O3.
+   Оставьте список продуктов пустым. Программа найдёт также O2 и Ar.
    В examples\steam-carbon-dioxide.inp заданы азот, водяной пар, углекислый газ и аргон при 1 м³/кг.
    Примеры examples\he-ar-*.inp показывают поиск температуры для двух составов He/Ar.
    В examples\inbibl-he-ar.inp и examples\incomp-he-ar.inp таблицы заданы прямо в файле.

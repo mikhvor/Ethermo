@@ -757,6 +757,40 @@ double solve_centered_three(const Model& model,Vector& x,const ThreeBalances& ba
     throw TPNumericalError("Centered gas iteration limit reached");
 }
 
+// For singly charged gases with a nonzero fixed charge, the free gas
+// must have mean charge -Q/n. Orient the charge coordinate toward the
+// required carriers. With r=|Q|/n and neutral weight C, the balance is
+// (1-r) A exp(phi) = (1+r) B exp(-phi) + r C. Solve the positive root
+// in log space, even if the free ions are far below the neutral amounts.
+bool seed_fixed_charge(const Model& model,Vector& seed) {
+    const double charge=model.fixed_positive_charge-model.fixed_negative_charge;
+    const double n=std::max(model.scale,2*std::abs(charge));
+    if(!std::isfinite(n) || charge==0)return false;
+    const double direction=charge<0?1.:-1.;
+    const auto& active=model.active_elements;
+    const double absent=-std::numeric_limits<double>::infinity();
+    double a=absent,b=absent,c=absent;
+    for(size_t i=0;i<model.gases.size();++i) {
+        checkpoint(model.req.budget);
+        const auto& s=*model.gases[i];
+        double weight=-model.gas_g[i];
+        for(size_t j=0;j<active.size();++j)weight+=s.atoms[active[j]]*seed[j];
+        if(!std::isfinite(weight))return false;
+        auto& sum=s.charge==0?c:(direction*s.charge>0?a:b);
+        sum=log_add(sum,weight);
+    }
+    if(a==absent || c==absent)return false;
+    const double r=std::abs(charge)/n;
+    a+=std::log1p(-r);
+    b+=std::log1p(r);
+    c+=std::log(std::abs(charge))-std::log(n);
+    const double root=log_add(c,.5*log_add(2*c,std::log(4.)+a+b))-std::log(2.)-a;
+    if(!std::isfinite(root))return false;
+    seed[active.size()]=std::log(n);
+    seed.back()=direction*root;
+    return true;
+}
+
 // Start with potentials bounded by each element's pure gases. In one sweep
 // reduce them for mixed gases so no species alone would require more than
 // the available amount of any constituent. At fixed pressure the gas total
@@ -820,7 +854,9 @@ std::optional<Vector> bounded_gas_seed(const Model& model, GasSeed mode=GasSeed:
         // analytically before Newton so trace ions cannot displace the
         // neutral carriers from the initial elemental balances.
         seed.push_back(0);
-        seed.back()=-0.5*evaluate(model,{},seed).residual.back();
+        if(model.fixed_positive_charge || model.fixed_negative_charge) {
+            if(!seed_fixed_charge(model,seed))return std::nullopt;
+        } else seed.back()=-0.5*evaluate(model,{},seed).residual.back();
     }
     return seed;
 }
@@ -1003,15 +1039,17 @@ double solve_centered_dilution(const Model& model,Vector& x,const CenteredDiluti
 
 } // namespace
 
-static Result solve_equilibrium(const Request&,const std::vector<Species>&,unsigned,bool);
+enum class Retry { none, saturation_tv, fixed_charge };
+static Result solve_equilibrium(const Request&,const std::vector<Species>&,unsigned,Retry);
 
 Result solve(const Request& req, const std::vector<Species>& data) {
     try { return solve_with_iteration_limit(req, data, 1000); }
     catch(const TPNumericalError& failure) {
         const auto original=std::current_exception();
-        if(req.volume_m3 && req.fixed_species.empty() &&
-           std::count_if(req.element_moles.begin(),req.element_moles.end(),[](double n){return n>0;})>=2) {
-            try { return solve_equilibrium(req,data,1000,true); }
+        const bool saturation=req.volume_m3 && req.fixed_species.empty() &&
+            std::count_if(req.element_moles.begin(),req.element_moles.end(),[](double n){return n>0;})>=2;
+        if(saturation || (req.ionized && !req.fixed_species.empty())) {
+            try { return solve_equilibrium(req,data,1000,saturation?Retry::saturation_tv:Retry::fixed_charge); }
             catch(const CalculationCancelled&) {throw;}
             catch(const std::runtime_error&) {std::rethrow_exception(original);}
         }
@@ -1065,11 +1103,11 @@ Result solve(const Request& req, const std::vector<Species>& data) {
 
 Result solve_with_iteration_limit(const Request& full_req, const std::vector<Species>& data,
                                   unsigned max_iterations) {
-    return solve_equilibrium(full_req,data,max_iterations,false);
+    return solve_equilibrium(full_req,data,max_iterations,Retry::none);
 }
 
 static Result solve_equilibrium(const Request& full_req,const std::vector<Species>& data,
-                                unsigned max_iterations,bool recover_tv) {
+                                unsigned max_iterations,Retry retry) {
     checkpoint(full_req.budget);
     Request req=full_req;
     if (!std::isfinite(req.temperature_K) || req.temperature_K <= 0)
@@ -1291,11 +1329,23 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     const auto unary=[](const Species* s){
         return std::count_if(s->atoms.begin(),s->atoms.end(),[](double n){return n>0;})<=1;
     };
-    const bool independent_vapors=m>1 && !carbon_phase && full_req.fixed_species.empty() &&
+    // Fixed condensates have already been removed from the inventory
+    // and do not enter either the gas mole sum or the charge balance.
+    const bool independent_vapors=m>1 && !carbon_phase &&
+        std::all_of(fixed.begin(),fixed.end(),[](const auto& entry){return entry.first->condensed;}) &&
         !model.solids.empty() && std::all_of(model.solids.begin(),model.solids.end(),unary) &&
         std::all_of(model.gases.begin(),model.gases.end(),unary);
     bool unsaturated_seed=false;
-    if((pair || independent_vapors) && singly_charged) {
+    if(retry==Retry::fixed_charge) {
+        // Equal fixed charges cancel exactly. The free carriers can then
+        // start at the usual neutral seed on the remaining inventory.
+        if(!singly_charged || (fixed_positive_charge==0 && fixed_negative_charge==0))
+            throw TPNumericalError("No fixed charge seed");
+        auto bounded=bounded_gas_seed(model,GasSeed::retighten);
+        if(!bounded)throw TPNumericalError("No bounded seed for fixed charge");
+        x=std::move(*bounded);
+        unsaturated_seed=can_try_gas_only;
+    } else if((pair || independent_vapors) && singly_charged) {
         if(auto bounded=bounded_gas_seed(model,GasSeed::retighten)) {
             x=std::move(*bounded);
             unsaturated_seed=independent_vapors && can_try_gas_only && solid_residual(model,0,x)>0;
@@ -1461,7 +1511,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     // A negative amount at saturation calls for a gas-only trial. The
     // original phase stability check still runs after that trial.
     if(saturated_pair && x.back()<=0)restart_gases();
-    if(recover_tv) {
+    if(retry==Retry::saturation_tv) {
         const auto candidate=detail::binary_saturation(req,model.active_elements,
             {model.gases,model.gas_g},{model.solids,model.solid_g},max_iterations);
         if(!candidate)throw TPNumericalError("Binary saturation could not be established");
