@@ -17,6 +17,9 @@ struct EmpiricalMXRequest {
     std::array<std::array<double,4>,2> coefficients{}; // a,b,c,d
     const CalculationBudget* budget{};
 };
+namespace detail {
+bool empirical_sodium_potassium(const EmpiricalMXRequest&,const std::vector<Species>&);
+}
 // Extensive quantities on the request's element-mole basis; in DOS the
 // basis is one kilogram, so these are J/kg and J/(kg K). These are empirical
 // estimates, not verified ASTRA properties or a thermodynamic potential.

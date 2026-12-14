@@ -27,6 +27,19 @@ double correction(const std::array<double,4>& c,double x,double t) {
     return v;
 }
 }
+bool detail::empirical_sodium_potassium(const EmpiricalMXRequest& request,const std::vector<Species>& data) {
+    const auto& names=request.solution_species;
+    if((names[0]=="Na(L)" && names[1]=="K(L)") || (names[0]=="K(L)" && names[1]=="Na(L)"))return true;
+    // At 1100–1300 K both components are liquid. The installed BAS
+    // uses one condensed record per substance over all its phases.
+    if(!((names[0]=="Na(c)" && names[1]=="K(c)") || (names[0]=="K(c)" && names[1]=="Na(c)")))return false;
+    for(const auto& name:names){
+        const auto& sp=find_species(data,name);
+        if(!sp.condensed || sp.synthetic || sp.charge || sp.reference!="local_astra_bas_unverified")return false;
+    }
+    return true;
+}
+
 EmpiricalMXResult solve_empirical_mx(const EmpiricalMXRequest& r,const std::vector<Species>& data) {
     CalculationBudget local(CalculationBudget::Clock::now()+std::chrono::seconds(5));
     const auto* budget=r.budget?r.budget:&local;
@@ -39,7 +52,7 @@ EmpiricalMXResult solve_empirical_mx(const EmpiricalMXRequest& r,const std::vect
     for(const auto& c:r.coefficients)for(double v:c)if(!std::isfinite(v))throw std::invalid_argument("Invalid empirical MX coefficient");
     for(const auto& name:r.solution_species) {
         const auto& s=find_species(data,name);
-        if(!s.condensed||s.charge||s.synthetic)throw std::invalid_argument("Empirical MX requires neutral NASA condensed species");
+        if(!s.condensed||s.charge||s.synthetic)throw std::invalid_argument("Empirical MX requires neutral condensed species");
     }
     IdealTPRequest q;q.temperature_K=r.temperature_K;q.element_moles=r.element_moles;q.gas_species=r.gas_species;q.budget=budget;
     q.condensed_groups.push_back({r.solution_species[0],r.solution_species[1]});
@@ -242,14 +255,14 @@ EmpiricalMXResult solve_empirical_mx(const EmpiricalMXRequest& r,const std::vect
     const double eos=volume/state.properties.ideal_gas_volume_m3-1;
     if(!std::isfinite(eos)||std::abs(eos)>1e-9 || (r.volume_m3&&std::abs(volume/ *r.volume_m3-1)>1e-9))throw std::runtime_error("Empirical MX EOS verification failed");
     check();EmpiricalMXResult out;out.temperature_K=r.temperature_K;out.pressure_Pa=state.pressure_Pa;out.gas_volume_m3=volume;
-    const bool nak=(r.solution_species[0]=="Na(L)" && r.solution_species[1]=="K(L)") ||
-                   (r.solution_species[0]=="K(L)" && r.solution_species[1]=="Na(L)");
+    const bool nak=detail::empirical_sodium_potassium(r,data);
     bool supported=nak && r.temperature_K>=1100 && r.temperature_K<=1300;
     for(size_t i=0;i<state.amounts.size();++i) {
         check();const auto& amount=state.amounts[i];if(amount.moles==0)continue;
         const auto phase=result.solved.phase_indices[i];
         if(phase==0) {
-            if(amount.name!="K" && amount.name!="Na" && amount.name!="K2" && amount.name!="Na2" && amount.name!="KNa" && amount.name!="Ar")supported=false;
+            const bool local_pair=amount.name=="NaK" && find_species(data,amount.name).reference=="local_astra_bas_unverified";
+            if(amount.name!="K" && amount.name!="Na" && amount.name!="K2" && amount.name!="Na2" && amount.name!="KNa" && !local_pair && amount.name!="Ar")supported=false;
         } else if(phase!=1)supported=false;
     }
     if(supported) {

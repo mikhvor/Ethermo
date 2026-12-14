@@ -192,7 +192,7 @@ std::vector<Species> load_bas_rows(DosJob& job,std::string_view bytes,
 // entries cannot mask a text supplement. A NASA calculation can retain
 // BAS identities in its report without using their thermodynamic data.
 bool prepare_noion_exclusions(DosJob& job,const fs::path& file,std::optional<std::string>& snapshot) {
-    if(job.ionized || !ordinary_dos_mode(job) || job.exclusions.empty())return false;
+    if(job.ionized || (!ordinary_dos_mode(job) && job.mixtures.empty()) || job.exclusions.empty())return false;
     std::vector<ElementVector> formulas;
     bool electron=false;
     for(const auto& entry:job.exclusions) {
@@ -268,9 +268,50 @@ std::vector<ElementVector> inverse_bas_inventories(const DosJob& job) {
     return bas_inventories(job);
 }
 
+std::vector<ElementVector> mx_bas_inventories(const DosJob& job) {
+    if(job.mixtures.empty() || !job.fixed_species.empty() || job.shock || job.no_sol ||
+       !job.nozzle_conditions_MPa.empty() || !job.nozzle_exit_pressures_MPa.empty() ||
+       job.nozzle_ratio_kind || job.fuel || job.oxidizer || !job.fuel_points.empty())return {};
+    return bas_inventories(job);
+}
+
+static void load_mx_catalog(DosJob& job,const fs::path& file) {
+    const auto fallback=[&](const std::string& reason) {
+        job.warnings.push_back("MX: "+reason+" Для всего задания используется встроенная база NASA.");
+    };
+    try {
+        const auto path=dos_io_path(file.parent_path().parent_path() / "ASTRA.BAS");
+        if(!catalog_exists(path))return fallback("Рядом с программой нет ASTRA.BAS.");
+        const auto feeds=mx_bas_inventories(job);
+        if(feeds.empty())return fallback("Для этого задания подбор из ASTRA.BAS недоступен.");
+        DosJob trial=job;
+        trial.warnings.clear();
+        std::optional<std::string> snapshot;
+        if(prepare_noion_exclusions(trial,file,snapshot))
+            return fallback("Для записи DEL нужны данные вне ASTRA.BAS.");
+        const auto bytes=snapshot ? std::move(*snapshot) : read_catalog(path);
+        auto rows=load_bas_rows(trial,bytes,feeds,true);
+        if(rows.empty() || job.ionized!=trial.ionized)
+            return fallback("В ASTRA.BAS нет полного набора веществ для выбранного режима.");
+        auto catalog=std::make_shared<DosMxCatalog>();
+        catalog->species=std::move(rows);
+        catalog->index=std::move(trial.local_astra_index);
+        catalog->inactive_exclusions=std::move(trial.inactive_bas_exclusions);
+        catalog->warnings=std::move(trial.warnings);
+#ifdef _WIN32
+        catalog->sha256=catalog_sha256(bytes);
+#endif
+        job.exclusions=std::move(trial.exclusions);
+        job.mx_catalog=std::move(catalog);
+    } catch(const std::runtime_error& e) {
+        fallback(std::string("Не удалось прочитать данные ASTRA.BAS. ")+e.what());
+    }
+}
+
 void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
     if (file.empty() || job.astra_user_database || job.astra_overlay_database ||
-        job.astra_user_species || job.ionized_bas_species || job.inverse_bas_species) return;
+        job.astra_user_species || job.ionized_bas_species || job.inverse_bas_species || job.mx_catalog) return;
+    if(!job.mixtures.empty())return load_mx_catalog(job,file);
 
     const bool inverse=job.hp || job.uv || job.ps || job.vs;
     std::optional<std::string> snapshot_bytes;

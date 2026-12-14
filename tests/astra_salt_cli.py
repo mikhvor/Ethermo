@@ -374,6 +374,67 @@ def check_trace_balance(exe):
             assert 0 < left < 1e-14 and abs(math.log(left / right)) < 1e-9
 
 
+def check_mx_source(exe, data):
+    source = "<Noion>P=.45,T=1300,[K]=1,[Na]=1,MX1=k*K,k*Na;"
+    bas = exe.parent / "ASTRA.BAS"
+    for content in (None, b"truncated"):
+        if content is not None:
+            bas.write_bytes(content)
+        doc = invoke(exe, source, expected=0)
+        assert doc["thermodynamic_data"]["kind"] == "NASA9_pinned"
+        assert any("ASTRA.BAS" in w and "NASA" in w for w in doc["warnings"])
+        assert "local_astra_catalog_source" not in doc["thermodynamic_data"]
+    bas.write_bytes(data)
+    for job in (source, source.replace("P=.45", "V=.1"), source.replace("Noion", "Ion")):
+        doc = invoke(exe, job)
+        info = doc["thermodynamic_data"]
+        assert info["local_astra_catalog_source"] == "ASTRA.BAS"
+        if sys.platform == "win32":
+            assert info["local_astra_catalog_sha256"] == hashlib.sha256(data).hexdigest()
+        point, = doc["points"]
+        assert point["status"] == "ok" and "NaK" in point["candidates"] and "KNa" not in point["candidates"]
+        assert {a["name"] for a in point["result"]["species"] if a.get("solution_group") == "MX1"} == {"K(c)", "Na(c)"}
+        if job.startswith("<Ion>"):
+            assert info["kind"] == "mixed_pinned_nasa_astra_unverified"
+            entries = point["thermodynamic_data"]["species"]
+            assert all(x["source"] == ("NASA9_pinned" if x["species"] == "e-" else "ASTRA.BAS") for x in entries)
+        else:
+            assert info["kind"] == "local_astra_bas_unverified"
+            assert {x["species"] for x in point["astra_intervals"]} == set(point["candidates"])
+    # The uncertain phase at the second point changes the source for
+    # the whole job. The original ambiguity must still be reported.
+    series = invoke(exe, source.replace("1300", "1300,371.01"))
+    assert series["thermodynamic_data"]["kind"] == "NASA9_pinned"
+    assert "local_astra_catalog_sha256" not in series["thermodynamic_data"]
+    assert any("NASA" in w and "фазу" in w for w in series["warnings"])
+    first, last = series["points"]
+    assert "Na(L)" in first["candidates"] and "Na(c)" not in first["candidates"]
+    assert last["status"] == "error" and "ambiguous" in last["error"]
+    # DEL names retain atom order. K1Na resolves only in the NASA catalog.
+    for symbol, installed in (("K1Na", False), ("NaK", True), ("+1*K", True)):
+        text = source.replace("MX1=", f"DEL={symbol},MX1=")
+        doc = invoke(exe, text, expected=3 if installed else 0)
+        assert ("local_astra_catalog_source" in doc["thermodynamic_data"]) == installed
+        assert doc["points"][0]["status"] == "ok"
+        if not installed:
+            assert "KNa" not in doc["points"][0]["candidates"]
+            assert any("NASA" in w and "DEL" in w for w in doc["warnings"])
+    # The synthetic BAS has a condensed fit boundary at 1500 K. NASA
+    # supplies a continuous phase over the requested search interval.
+    bas.unlink()
+    direct = invoke(exe, source.replace("1300", "1500"), expected=0)
+    target = direct["points"][0]["result"]["properties"]["enthalpy_J"]/1000
+    bas.write_bytes(data)
+    inverse = invoke(exe, source.replace("T=1300", f"I={target:.15g}"),
+                     "--t-min", "1490", "--t-max", "1510", expected=0)
+    assert inverse["thermodynamic_data"]["kind"] == "NASA9_pinned"
+    assert any("NASA" in w and "границу" in w for w in inverse["warnings"])
+    close(inverse["points"][0]["result"]["tp_result"]["temperature_K"], 1500)
+    explicit = invoke(exe, source, "--candidates", "K,Na,K2,Na2,KNa,K(L),Na(L)", expected=0)
+    assert explicit["thermodynamic_data"]["kind"] == "NASA9_pinned"
+    assert not any("ASTRA.BAS" in w for w in explicit["warnings"])
+
+
 def check_install(exe):
     check_trace_balance(exe)
     bas = exe.parent / "ASTRA.BAS"
@@ -393,6 +454,7 @@ def check_install(exe):
     assert "неполон" in warnings and "CaCl2" in warnings and re.search(r"\bCaCl\b", warnings), warnings
 
     data, records = fixture()
+    check_mx_source(exe, data)
     bas.write_bytes(data)
     check_fixed_lithium(exe, data)
     check_fixed_charge_pair(exe)

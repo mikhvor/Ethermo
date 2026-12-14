@@ -1,6 +1,7 @@
 #include "astra_bas.hpp"
 #include "astra_thermo.hpp"
 #include "dos_parser.hpp"
+#include "dos_report.hpp"
 #include "local_astra_catalog.hpp"
 
 #include <cmath>
@@ -226,6 +227,30 @@ void check_installed(const std::filesystem::path& path) {
     // Adding an independent metal mixture must not change the validated
     // phase set of the H/N/O point in the same job.
     if(path.filename()=="ASTRA.BAS") {
+        // ZrS2 and ZrSi2 are missing from the built-in catalog. They
+        // exhaust the bulk inventory and leave no stable MX solution.
+        // Project out both phases before comparing the trace quantities.
+        auto mx=parse_dos("<Noion>P=1,T=500,850,[Zr]=1,[Si]=1,[S]=1,[Ar]=4,MX1=k*Zr,k*SiS;");
+        apply_local_astra_catalog(mx,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(mx,{},nasa_species());
+        check(report.job.local_astra_catalog_source=="ASTRA.BAS" && report.points.size()==2,
+              "installed MX catalog missing");
+        for(const auto& point:report.points){
+            check(point.output && point.output->snapshot,"missing MX output");
+            const auto& state=*std::get<SingleSnapshot>(point.output->snapshot->result).tp_result;
+            double plus=0,minus=0;
+            std::map<std::string,double> amounts;
+            for(const auto& a:state.amounts){
+                amounts[a.name]=a.moles;
+                const auto& atoms=find_species(report.job.mx_catalog->species,a.name).atoms;
+                const double delta=2*atoms[*element_index("Zr")]-atoms[*element_index("Si")]-atoms[*element_index("S")];
+                if(delta>0)plus+=delta*a.moles;
+                if(delta<0)minus-=delta*a.moles;
+            }
+            check(amounts.at("ZrS2(c)")>1 && amounts.at("ZrSi2(c)")>1 &&
+                  amounts.at("Zr(c)")==0 && amounts.at("SiS(c)")==0,"unstable solution reported");
+            check(plus>0 && minus>0 && std::abs(plus/minus-1)<1e-8,"unbalanced MX traces");
+        }
         for(const auto* prefix:{"<Noion>P=.1,T=3000,", "<Ion>P=.1,T=3000,", "<Noion>P=.1,I=1500,"}) {
             auto job=parse_dos(std::string(prefix)+"(N0%H2O),(N1%N2),(N2%Cu),N0=50,0,N1=50,0,N2=0,100;");
             apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");

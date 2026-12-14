@@ -1457,7 +1457,8 @@ private:
 constexpr char ion_bas_kind[] = "mixed_pinned_nasa_astra_unverified";
 
 void validate_bas_snapshot(const DosJob& job, const std::vector<Species>& snapshot) {
-    const auto inventories=job.inverse_bas_species ? inverse_bas_inventories(job) : ionized_bas_inventories(job);
+    const auto inventories=job.mx_catalog ? mx_bas_inventories(job) :
+        job.inverse_bas_species ? inverse_bas_inventories(job) : ionized_bas_inventories(job);
     if (inventories.empty()) throw std::runtime_error("ASTRA.BAS: unsupported job for grouped catalog");
     const auto* index=job.local_astra_index.get();
     std::set<std::string> expected;
@@ -2056,9 +2057,41 @@ static bool store_dos_segments(DosResult& result,const std::vector<SegmentPointI
     return series.totals().roots!=0;
 }
 
-DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector<Species>& supplied_data,const CommandSolvers& solvers,std::shared_ptr<CancellationState> cancellation) {
+DosResult execute_dos(const DosJob& submitted,const DosOptions& opts,const std::vector<Species>& supplied_data,const CommandSolvers& solvers,std::shared_ptr<CancellationState> cancellation) {
     CalculationBudget external_budget((CalculationBudget::TimePoint::max)(), {}, cancellation);
     external_budget.checkpoint();
+    std::optional<DosJob> selected_mx;
+    if(submitted.mx_catalog) {
+        if(submitted.mixtures.empty() || submitted.astra_user_species || submitted.ionized_bas_species || submitted.inverse_bas_species ||
+           submitted.installed_astra_overlay || !opts.candidates.empty() || &supplied_data!=&nasa_species())
+            throw std::runtime_error("MX: conflicting catalog or manual product list");
+        selected_mx=submitted;
+        auto& selected=*selected_mx;
+        const auto& catalog=*submitted.mx_catalog;
+        selected.local_astra_index=catalog.index;
+        validate_bas_snapshot(selected,catalog.species);
+        selected.local_astra_catalog_source="ASTRA.BAS";
+        selected.inactive_bas_exclusions=catalog.inactive_exclusions;
+        auto reason=mx_catalog_gap(selected,opts,mx_bas_inventories(submitted),&external_budget);
+        if(reason.empty() && !selected.exclusions.empty()){
+            // Atom counts alone cannot distinguish DEL=NaK from DEL=KNa.
+            DosResult probe;
+            try {resolve_dos_species(selected,catalog.species,probe,&external_budget);}
+            catch(const std::runtime_error& e){reason=std::string("В ASTRA.BAS не удалось применить DEL. ")+e.what();}
+        }
+        if(reason.empty()) {
+            selected.local_astra_catalog_sha256=catalog.sha256;
+            selected.warnings.insert(selected.warnings.end(),catalog.warnings.begin(),catalog.warnings.end());
+        } else {
+            selected.mx_catalog.reset();
+            selected.local_astra_index.reset();
+            selected.local_astra_catalog_source.clear();
+            selected.local_astra_catalog_sha256.reset();
+            selected.inactive_bas_exclusions.clear();
+            selected.warnings.push_back("MX: "+reason+" Для всего задания используется встроенная база NASA.");
+        }
+    }
+    const DosJob& job=selected_mx ? *selected_mx : submitted;
     if((job.astra_user_database && job.astra_overlay_database) ||
        ((job.astra_user_database || job.astra_overlay_database) != bool(job.astra_user_species)))
         throw std::runtime_error("Inbibl/Incomp: missing, conflicting or unexpected user data snapshot");
@@ -2133,7 +2166,7 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
     std::vector<DosResult::AstraIntervalInfo> user_intervals;
     std::vector<std::string> single_point_warnings;
     std::vector<std::string> single_point_candidates;
-    if(user_astra || ion_bas || job.inverse_bas_species) {
+    if(user_astra || ion_bas || job.inverse_bas_species || job.mx_catalog) {
         using TPFunction=Result(*)(const Request&,const std::vector<Species>&);
         using HPFunction=HPResult(*)(const HPRequest&,const std::vector<Species>&);
         const auto tp=solvers.tp.target<TPFunction>(); const auto hp=solvers.hp.target<HPFunction>();
@@ -2180,7 +2213,8 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
             }
         }
     }
-    const auto& data = user_astra ? user_point_data : inverse_bas ? *inverse_bas : supplied_data;
+    const auto& data = user_astra ? user_point_data : inverse_bas ? *inverse_bas :
+        job.mx_catalog ? job.mx_catalog->species : supplied_data;
     if(job.no_sol) {
         // A separate snapshot is essential: the built-in source catalog must
         // remain unchanged across subsequent calculations.
@@ -2358,7 +2392,9 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
         result.warnings.push_back("Tfr без Frex игнорируется.");
     if(job.shock)result.warnings.push_back(job.shock_velocity_m_s?"Ударная волна: WS трактуется как перепад скоростей вещества по проверенным опытам ASTRA для одной смеси; общая эквивалентность не установлена.":"Ударная волна: газовое равновесие по заданному давлению за фронтом; соответствие трактовки PS версии ASTRA полностью не подтверждено.");
     if(has_nozzle)result.warnings.push_back(has_tfr?"Сопло: после достижения Tfr состав замораживается; состояния между пробами и единственность не подтверждены.":job.frozen_nozzle?(has_throat?"Сопло: состав замораживается в наблюдаемом критическом сечении; выход не является равновесным. Единственность и существование течения не подтверждены.":"Сопло: состав замораживается в камере; состояние выхода не является равновесным. Горло и существование течения не подтверждены."):has_throat?"Сопло: критическое сечение определяется как локальный максимум расхода; глобальная единственность, существование течения и состояние между пробами не подтверждены.":"Сопло: равновесное расширение при заданном давлении; горло, существование течения и состояние между пробами не подтверждены.");
-    if(has_mx && !empirical_mx)result.warnings.push_back("MX1/MX2: предполагается идеальный раствор; данные NASA и нулевой объём конденсата не гарантируют совпадения с ASTRA. Время расчёта ограничено.");
+    if(has_mx && !empirical_mx)result.warnings.push_back(job.mx_catalog ?
+        "MX1/MX2: предполагается идеальный раствор. Объём конденсата не учитывается. Время расчёта ограничено." :
+        "MX1/MX2: предполагается идеальный раствор; данные NASA и нулевой объём конденсата не гарантируют совпадения с ASTRA. Время расчёта ограничено.");
     if(empirical_mx)result.warnings.push_back("Экспериментальный бинарный MX: формула по ограниченным опытам DOS расходится с инструкцией; правило включения коэффициентов неизвестно. Устойчивость, другие корни и полная совместимость с ASTRA не установлены; база ограничена. H/S доступны только как ограниченные экспериментальные оценки; G/Cp не рассчитаны.");
     if(has_mx && (job.tv || job.uv || job.vs))result.warnings.push_back(empirical_mx ? "Объём конденсата не учитывается: заданный объём приближается объёмом идеального газа." : "Объём конденсата не учитывается: заданный объём приближается объёмом идеального газа; внутренняя энергия рассчитана как H−P·V в этом приближении.");
     if(has_mx && job.hp)result.warnings.push_back("MX P,I: поиск ограничен заданным интервалом с постоянным набором фаз; другие корни и полная уникальность не проверены.");
@@ -2463,7 +2499,18 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
                                        "Состав каталога ограничен нейтральными газами. ";
         result.warnings.push_back(warning+"Пользовательские записи не проверены. Исходное стандартное давление пользовательских данных 101325 Па. Результат частичный.");
     }
-    if(inverse_bas && job.ionized) {
+    if(job.mx_catalog) {
+        result.warnings.push_back("MX: агрегатное состояние компонентов проверено по NASA. Данные ASTRA.BAS не прошли полную проверку.");
+        if(job.ionized) {
+            result.thermodynamic_data=thermodynamic_data_provenance(nasa_species());
+            result.thermodynamic_data.kind=ion_bas_kind;
+            result.warnings.push_back("MX: свойства веществ взяты из ASTRA.BAS, электрона — из встроенной NASA9.");
+        } else {
+            result.thermodynamic_data.kind="local_astra_bas_unverified";
+            result.warnings.push_back("MX: свойства веществ взяты из установленной ASTRA.BAS.");
+        }
+        result.warnings.push_back(bas_phase_warning(data,result));
+    } else if(inverse_bas && job.ionized) {
         result.thermodynamic_data=thermodynamic_data_provenance(nasa_species());
         result.thermodynamic_data.kind=ion_bas_kind;
         result.warnings.push_back("Во всём поиске температуры используются вещества из ASTRA.BAS и электрон из встроенной NASA9. Полная эквивалентность DOS ASTRA не установлена.");
@@ -2482,7 +2529,7 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
         result.warnings.push_back("Для расчёта ионизации используются ионы и электрон из таблицы задания. Неидеальность плазмы не учитывается.");
     else if(job.ionized && job.astra_overlay_database)
         result.warnings.push_back("Набор ионов ограничен доступными данными. Неидеальность плазмы не учитывается.");
-    else if(job.ionized && !ion_bas && !inverse_bas) result.warnings.push_back("Ionized ideal-gas model uses a limited NASA9 ion catalog; missing ions and nonideal plasma effects are not included.");
+    else if(job.ionized && !ion_bas && !inverse_bas && !job.mx_catalog) result.warnings.push_back("Ionized ideal-gas model uses a limited NASA9 ion catalog; missing ions and nonideal plasma effects are not included.");
     if(job.hp) result.warnings.push_back("Условия и стандартное состояние заданной энтальпии не проверены.");
     if(job.uv) result.warnings.push_back("Условия и стандартное состояние заданной внутренней энергии не проверены.");
     if(job.ps || job.vs)result.warnings.push_back("Проверьте единицы и отсчёт заданной энтропии. Программа не проверяет их согласованность с термоданными.");
@@ -2971,7 +3018,16 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
             }
             if(point.vs_result && !has_mx && point.vs_result->tv_result.gas_only_condensed_volume_ignored)
                 point.warnings.push_back("В расчёте V,S учтена энтропия конденсата. Заданный объём относится к газу. Собственный объём конденсата неизвестен.");
-            if (inverse_bas) {
+            if(job.mx_catalog) {
+                double temperature=t;
+                if(point.empirical_mx_result)temperature=point.empirical_mx_result->temperature_K;
+                else if(point.vs_result)temperature=point.vs_result->tv_result.temperature_K;
+                else if(point.ps_result)temperature=point.ps_result->tp_result.temperature_K;
+                else if(point.uv_result)temperature=point.uv_result->tv_result.temperature_K;
+                else if(job.hp)temperature=std::get<SingleSnapshot>(point.output->snapshot->result).hp_result->tp_result.temperature_K;
+                if(job.ionized)point.ion_catalog_kind=ion_bas_kind;
+                record_bas_sources(point,data,temperature,result,job.ionized,true,external_budget);
+            } else if (inverse_bas) {
                 // Record the fit at the solved temperature, not the initial
                 // bracket or an intermediate trial used by the root search.
                 const auto& state=point.vs_result ? point.vs_result->tv_result :
@@ -3109,7 +3165,7 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
             result.warnings.push_back("Для ионизированного идеального газа использована встроенная база NASA9. Набор заряженных веществ ограничен доступными данными.");
         }
     }
-    if((user_astra || inverse_bas || missing_xe2 || missing_chloride) && result.status=="complete")result.status="partial";
+    if((user_astra || inverse_bas || job.mx_catalog || missing_xe2 || missing_chloride) && result.status=="complete")result.status="partial";
     for(const auto& point:result.points)if(point.shock_segment_search)for(const auto& attempt:point.shock_segment_search->attempts)
         if(attempt.result) result.status="partial";
     if(series_nozzle_interrupted || (cancellation && cancellation->cancelled())) return result;
@@ -3694,10 +3750,10 @@ std::string dos_json(const DosResult& r) {
      <<",\"revision\":"<<(provenance.revision?q(*provenance.revision):"null")
      <<",\"upstream_sha256\":"<<(provenance.upstream_sha256?q(*provenance.upstream_sha256):"null")
      <<",\"standard_pressure_Pa\":"<<provenance.standard_pressure_Pa;
-    if(r.job.astra_user_database || (r.job.inverse_bas_species && !r.job.ionized))o<<",\"source_standard_pressure_Pa\":101325,\"user_data_verified\":false";
+    if(r.job.astra_user_database || ((r.job.inverse_bas_species || r.job.mx_catalog) && !r.job.ionized))o<<",\"source_standard_pressure_Pa\":101325,\"user_data_verified\":false";
     if (!r.job.local_astra_catalog_source.empty()) o<<",\"local_astra_catalog_source\":"<<q(r.job.local_astra_catalog_source);
     if (r.job.local_astra_catalog_sha256) o<<",\"local_astra_catalog_sha256\":"<<q(*r.job.local_astra_catalog_sha256);
-    if ((r.job.ionized_bas_species || r.job.inverse_bas_species) && provenance.kind==ion_bas_kind)
+    if ((r.job.ionized_bas_species || r.job.inverse_bas_species || r.job.mx_catalog) && provenance.kind==ion_bas_kind)
         o<<",\"pinned_nasa\":{\"revision\":"<<(provenance.revision?q(*provenance.revision):"null")
          <<",\"sha256\":"<<(provenance.upstream_sha256?q(*provenance.upstream_sha256):"null")
          <<"},\"astra_source_standard_pressure_Pa\":101325";
@@ -3878,7 +3934,7 @@ std::string dos_report(const DosResult& r) {
      <<"\nИонизация: "<<(r.job.ionized?"включена":"отключена")
      <<"\nСтандартное давление модели, Па = "<<provenance.standard_pressure_Pa
      <<"\nРедакция: "<<(provenance.revision?*provenance.revision:"неизвестно")
-     <<(r.job.astra_overlay_database || ((r.job.ionized_bas_species || r.job.inverse_bas_species) && provenance.kind==ion_bas_kind) ?
+     <<(r.job.astra_overlay_database || ((r.job.ionized_bas_species || r.job.inverse_bas_species || r.job.mx_catalog) && provenance.kind==ion_bas_kind) ?
         "\nSHA-256 исходной базы NASA: " : "\nSHA-256 исходных данных: ")
      <<(provenance.upstream_sha256?*provenance.upstream_sha256:"неизвестно");
     if (r.job.local_astra_catalog_sha256) o<<"\nSHA-256 "<<r.job.local_astra_catalog_source<<": "<<*r.job.local_astra_catalog_sha256;

@@ -11,7 +11,8 @@ using V=std::vector<double>; using M=std::vector<V>;
 struct Species { V a; double g; };
 struct Phase { std::vector<Species> members; double target=0; };
 struct Eval { double logz; V x, mean; M cov; };
-enum class Start { zero, atoms, saturation };
+enum class Start { zero, atoms, binary, saturation };
+struct ActiveSetStall final : std::runtime_error { using std::runtime_error::runtime_error; };
 class Kernel {
  const ethermo::CalculationBudget* budget_;
  void checkpoint() const { if(budget_) budget_->checkpoint(); }
@@ -48,6 +49,54 @@ KernelResult finish(const std::vector<Phase>& p,const V& b,const std::vector<siz
   for(size_t i=0;i<m;++i)if(!std::isfinite(recomputed[i])||std::abs(recomputed[i]-b[i])>1e-9*b[i])throw std::runtime_error("returned balance failed");
   if(!std::isfinite(primal)||!std::isfinite(dual)||std::abs(primal-dual)>1e-9*(1+std::abs(primal)+std::abs(dual)))throw std::runtime_error("dual gap failed");
   return {amounts,kkt,iterations};
+}
+// A three-element inventory can sustain a binary solution together
+// with two independent pure solids. Treating the two members as pure
+// would require four constraints. Instead, use the three saturated
+// solids to start Newton with the original solution activity equation.
+std::optional<KernelResult> refine_solution(const std::vector<Phase>& phases,const V& b,
+                                            const V& n,V x,double scale,unsigned& iterations){
+ const size_t m=b.size();
+ std::vector<size_t> active;
+ for(size_t k=0;k<n.size();++k)if(n[k]>0){
+  active.push_back(k);
+  x.push_back(n[k]/scale);
+ }
+ if(active.size()!=4)return {};
+ for(int step=0;step<12 && iterations<12000;++step){
+  checkpoint();
+  for(size_t i=m;i<x.size();++i)
+   if(!(x[i]>=std::numeric_limits<double>::min()) || !std::isfinite(x[i]*scale) ||
+      x[i]*scale<std::numeric_limits<double>::min())return {};
+  ++iterations;
+  auto y=trial(phases,b,active,x);
+  const double err=norm(y.residual);
+  if(!std::isfinite(err))return {};
+  if(err<1e-12){
+   (void)linear(y.jac,V(x.size(),1));
+   for(size_t k=0;k<n.size();++k)
+    if(n[k]==0 && !(y.phases[k].logz-phases[k].target < -1e-8))return {};
+   return finish(phases,b,active,x,y,scale,iterations);
+  }
+  V rhs=y.residual;
+  for(double& v:rhs)v=-v;
+  const auto dx=linear(y.jac,rhs);
+  if(!std::isfinite(norm(dx)))return {};
+  double alpha=1;
+  for(size_t i=m;i<x.size();++i)
+   if(dx[i]<0)alpha=std::min(alpha,-.99*x[i]/dx[i]);
+  bool accepted=false;
+  for(int ls=0;ls<16;++ls){
+   V next=x;
+   for(size_t i=0;i<next.size();++i)next[i]+=alpha*dx[i];
+   if(norm(trial(phases,b,active,next).residual)<err){
+    x=std::move(next);accepted=true;break;
+   }
+   alpha*=.5;
+  }
+  if(!accepted)return {};
+ }
+ return {};
 }
 // A singular gas-only start can conceal a stable binary solution. At
 // fixed composition its two chemical potentials equal those of two pure
@@ -109,16 +158,24 @@ KernelResult saturated(const std::vector<Phase>& phases,const V& inventory,
    n[groups[j]]+=amount;
    present.push_back(solid[j]);
   }
-  if(!(n[0]>0) || !(left>0 || right>0))break;
+  if(!(n[0]>0))break;
+  const bool absent=left==0 && right==0;
   // If a pure component vanishes, lower its trial activity. A point
   // with only one component can guide the search but cannot certify MX.
-  if(left==0 || right==0){
+  if(!absent && (left==0 || right==0)){
+   if(present.size()==3 && independent_condensates(present,req.element_moles)){
+    try {
+     if(auto solution=refine_solution(phases,b,n,state->potentials,scale,iterations))return *solution;
+    } catch(const std::runtime_error&){ /* Continue the scalar search. */ }
+   }
    if(left==0)hi=ratio;else lo=ratio;
    ratio=std::isfinite(lo) && std::isfinite(hi) ? (lo+hi)*.5 : ratio+(left==0?-2.:2.);
    last_error=0;
    continue;
   }
-  const double residual=std::log(left)-std::log(right)-ratio;
+  // An absent solution has no ratio to match. Its unshifted logz must
+  // still pass the strict inactive-phase test below.
+  const double residual=absent ? 0. : std::log(left)-std::log(right)-ratio;
   if(!std::isfinite(residual))break;
   if(std::abs(residual)<2e-13){
    // Full column rank even before grouping the two components is
@@ -153,7 +210,7 @@ KernelResult saturated(const std::vector<Phase>& phases,const V& inventory,
  }
  throw ethermo::TPSingularError("singular");
 }
-KernelResult solve(const std::vector<Phase>& p,V b,bool atomic_start){
+KernelResult solve(const std::vector<Phase>& p,V b,Start start){
  // Phase I: nonnegative coordinate descent on individually scaled balances.
  // Failure is always numerical/unknown, never a proof of infeasibility.
  double scale=*std::max_element(b.begin(),b.end());
@@ -172,7 +229,7 @@ KernelResult solve(const std::vector<Phase>& p,V b,bool atomic_start){
  std::vector<size_t> active;for(size_t k=0;k<p.size();++k)if(phase_n[k]>1e-12)active.push_back(k);
  if(active.empty()||active.size()>m)throw std::runtime_error("Phase I active rank unresolved");
  V lambda(m,0);std::vector<std::vector<size_t>> history;unsigned iterations=0;
- if(atomic_start){
+ if(start==Start::atoms){
   if(active.size()!=1 || active.front()!=0)throw ethermo::TPSingularError("singular");
   // At zero potentials a refractory metal can be absent to working
   // precision in the initial gas Jacobian. Seed each atom at the partial
@@ -188,9 +245,37 @@ KernelResult solve(const std::vector<Phase>& p,V b,bool atomic_start){
   }
   if(!std::isfinite(norm(lambda)))throw ethermo::TPSingularError("singular");
   phase_n[0]=total;
+ }else if(start==Start::binary){
+  // A strongly bound dimer can overwhelm the atomic gas seed. Start
+  // with both metals in the solution and the carrier at full pressure.
+  // Every vapor species still enters the Newton equations and KKT test.
+  const auto element=[](const Species& sp){
+   auto positive=[](double n){return n>0;};
+   if(std::count_if(sp.a.begin(),sp.a.end(),positive)!=1)throw ethermo::TPSingularError("singular");
+   return size_t(std::find_if(sp.a.begin(),sp.a.end(),positive)-sp.a.begin());
+  };
+  const auto& left=p[1].members[0];
+  const auto& right=p[1].members[1];
+  const auto i=element(left),j=element(right);
+  if(i==j || left.a[i]!=1 || right.a[j]!=1)throw ethermo::TPSingularError("singular");
+  size_t carrier=m;
+  std::fill(lambda.begin(),lambda.end(),INFINITY);
+  for(const auto& gas:p[0].members){
+   checkpoint();
+   const auto e=element(gas);
+   if(gas.a[e]==2 && (e==i || e==j))continue;
+   if(gas.a[e]!=1 || std::isfinite(lambda[e]))throw ethermo::TPSingularError("singular");
+   if(e!=i && e!=j)carrier=e;
+   lambda[e]=gas.g+p[0].target;
+  }
+  if(carrier==m || !std::isfinite(norm(lambda)))throw ethermo::TPSingularError("singular");
+  active={0,1};
+  phase_n={b[carrier],b[i]+b[j]};
+  lambda[i]=left.g+std::log(b[i]/phase_n[1]);
+  lambda[j]=right.g+std::log(b[j]/phase_n[1]);
  }
  for(int outer=0;outer<500;++outer){checkpoint();
-  std::sort(active.begin(),active.end());if(std::find(history.begin(),history.end(),active)!=history.end())throw std::runtime_error("active-set cycle or unresolved progress");history.push_back(active);
+  std::sort(active.begin(),active.end());if(std::find(history.begin(),history.end(),active)!=history.end())throw ActiveSetStall("active-set cycle or unresolved progress");history.push_back(active);
   V x(m+active.size(),0);for(size_t i=0;i<m;++i)x[i]=lambda[i];for(size_t k=0;k<active.size();++k)x[m+k]=std::max(phase_n[active[k]],1e-6);
   bool success=false, remove=false;size_t remove_k=0;
   for(int iter=0;iter<200;++iter){checkpoint();++iterations;auto y=trial(p,b,active,x);double old=norm(y.residual);if(old<1e-12){success=true;break;}
@@ -199,7 +284,7 @@ KernelResult solve(const std::vector<Phase>& p,V b,bool atomic_start){
    if(boundary<1e-8){remove=true;remove_k=at;break;}
    if(boundary<INFINITY)step=std::min(step,.995*boundary);bool accept=false;
    for(int ls=0;ls<40;++ls){checkpoint();V xx=x;for(size_t i=0;i<x.size();++i)xx[i]+=step*dx[i];try{if(norm(trial(p,b,active,xx).residual)<old*(1-1e-4*step)){x=xx;accept=true;break;}}catch(const std::runtime_error&){}step*=.5;}
-   if(!accept)throw std::runtime_error("active Newton line search failed");
+   if(!accept)throw ActiveSetStall("active Newton line search failed");
   }
   for(size_t i=0;i<m;++i)lambda[i]=x[i];for(size_t k=0;k<active.size();++k)phase_n[active[k]]=x[m+k];
   if(remove){phase_n[active[remove_k]]=0;active.erase(active.begin()+remove_k);if(active.empty())throw std::runtime_error("empty active set");continue;}
@@ -267,7 +352,7 @@ static IdealTPResult solve_ideal_tp_once(const IdealTPRequest& request,const std
  req.budget=request.budget;
  auto solved=start==Start::saturation ?
     kernel.saturated(phases,inventory,req,active_elements,ordered,core) :
-    kernel.solve(phases,inventory,start==Start::atoms);
+    kernel.solve(phases,inventory,start);
  IdealTPResult out;out.phase_indices=std::move(group_indices);
  out.result.temperature_K=request.temperature_K;out.result.pressure_Pa=request.pressure_Pa;out.result.input_element_moles=request.element_moles;out.result.max_kkt_residual=solved.kkt;out.result.iterations=solved.iterations;
  double gas_n=0;std::vector<double> group_n(request.condensed_groups.size()+1,0);
@@ -294,15 +379,40 @@ static IdealTPResult solve_ideal_tp_once(const IdealTPRequest& request,const std
  }
  for(size_t e=0;e<element_count;++e){double sum=0;for(size_t i=0;i<ordered.size();++i){checkpoint();sum+=solved.amounts[i]*ordered[i]->atoms[e];}out.result.element_residuals_mol[e]=sum-request.element_moles[e];double tolerance=request.element_moles[e]>0?1e-9*request.element_moles[e]:0;if(!std::isfinite(sum)||std::abs(out.result.element_residuals_mol[e])>tolerance)throw TPNumericalError("Ideal TP balance verification failed");}
  if(!std::isfinite(prop.enthalpy_J)||!std::isfinite(prop.entropy_J_per_K)||!std::isfinite(prop.gibbs_energy_J)||!std::isfinite(prop.frozen_heat_capacity_J_per_K)||!std::isfinite(prop.ideal_gas_volume_m3))throw TPNumericalError("Ideal TP properties not representable");
+ // A Newton solve can meet the bulk tolerance while dropping an entire
+ // trace phase. Verify the projection on the reported amounts, including
+ // when the first two starts appeared to converge without a retry.
  if(start==Start::saturation)detail::verify_solution_traces(req,core,ordered,out.result);
+ else if(active_elements.size()>=4 && !request.gas_species.empty() &&
+         std::count_if(request.condensed_groups.begin(),request.condensed_groups.end(),
+                       [](const auto& g){return g.size()>1;})==1 &&
+         std::any_of(request.condensed_groups.begin(),request.condensed_groups.end(),
+                     [](const auto& g){return g.size()==2;})){
+  const auto split=ordered.begin()+request.gas_species.size();
+  std::vector<const Species*> gases(ordered.begin(),split),solids(split,ordered.end());
+  core=detail::coupled_phase_elements(req,active_elements,{gases,{}},{solids,{}});
+  if(core.size()==3){
+   try{detail::verify_solution_traces(req,core,ordered,out.result);}
+   catch(const TPNumericalError&){throw ActiveSetStall("MX trace balance failed verification");}
+  }
+ }
  checkpoint();return out;
 }
 IdealTPResult solve_ideal_tp(const IdealTPRequest& request,const std::vector<Species>& data) {
  try{return solve_ideal_tp_once(request,data,Start::zero);}
+ catch(const ActiveSetStall&){
+  if(request.gas_species.empty() || std::none_of(request.condensed_groups.begin(),request.condensed_groups.end(),
+     [](const auto& group){return group.size()==2;}))throw;
+  try{return solve_ideal_tp_once(request,data,Start::saturation);}
+  catch(const std::runtime_error&){ /* Keep the original progress diagnostic. */ }
+  throw;
+ }
  catch(const TPSingularError&){
   if(request.gas_species.empty() || std::none_of(request.condensed_groups.begin(),request.condensed_groups.end(),
      [](const auto& group){return group.size()>1;}))throw;
-  for(auto start:{Start::atoms,Start::saturation}){
+  const bool binary=request.condensed_groups.size()==1 && request.condensed_groups.front().size()==2 &&
+    std::count_if(request.element_moles.begin(),request.element_moles.end(),[](double n){return n>0;})==3;
+  for(auto start:{Start::atoms,binary ? Start::binary : Start::saturation}){
    try{return solve_ideal_tp_once(request,data,start);}
    catch(const std::runtime_error&){ /* Preserve the original failure if verification fails. */ }
   }

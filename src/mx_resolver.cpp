@@ -39,9 +39,87 @@ std::string source_formula(const std::string& name) {
 bool covers(const Species& s,double t,const CalculationBudget* budget) {
     return std::any_of(s.intervals.begin(),s.intervals.end(),[&](const Interval& v){if(budget)budget->checkpoint();return t>=v.minimum_K&&t<=v.maximum_K;});
 }
+std::string phase_kind(const std::string& name,bool pinned) {
+    // NASA uses separate identifiers for known solid polymorphs. In
+    // other databases "(c)" alone is not evidence that a phase is solid.
+    static const std::set<std::string> nasa_solids{
+        "(gr)","(a)","(b)","(c)","(I)","(II)","(III)","(IV)","(V)"};
+    const auto suffix=name.substr(name.rfind('('));
+    if(suffix=="(L)")return "liquid";
+    return suffix=="(cr)" || (pinned && nasa_solids.count(suffix)) ? "solid" : "";
+}
+
+// BAS describes a condensate without distinguishing solid and liquid.
+// Consult only the identity and temperature range of the pinned phases.
+std::string bas_phase(const Species& row,double lo,double hi,const CalculationBudget* budget) {
+    const auto formula=spelling(row.name.substr(0,row.name.find('(')));
+    std::string phase;
+    for(const auto& ref:nasa_species()){
+        if(budget)budget->checkpoint();
+        if(!ref.condensed || ref.charge || ref.atoms!=row.atoms ||
+           spelling(ref.name.substr(0,ref.name.find('(')))!=formula)continue;
+        if(std::none_of(ref.intervals.begin(),ref.intervals.end(),[&](const auto& range){
+            return range.maximum_K>=lo && range.minimum_K<=hi;
+        }))continue;
+        if(!phase.empty() || !covers(ref,lo,budget) || !covers(ref,hi,budget))return {};
+        phase=phase_kind(ref.name,true);
+        if(phase.empty())return {};
+    }
+    return phase;
+}
 bool conflict(const std::string& formula,const ElementVector& atoms,const std::string& name,const ElementVector& other,bool condensed,int charge,bool electron) {
     return condensed && charge==0 && !electron && atoms==other && source_formula(name)==formula;
 }
+}
+
+std::string mx_catalog_gap(const DosJob& job,const DosOptions& opts,const std::vector<ElementVector>& feeds,
+                           const CalculationBudget* budget) {
+    const auto& catalog=job.mx_catalog->species;
+    const auto checkpoint=[&](){if(budget)budget->checkpoint();};
+    const bool inverse=job.hp || job.uv || job.ps || job.vs;
+    std::vector<std::pair<double,double>> ranges;
+    if(inverse){
+        bool empirical=false;
+        for(const auto& group:job.mixtures)for(const auto& c:group.components)
+            if(c.coefficients)for(double x:*c.coefficients)empirical|=x!=0;
+        ranges.emplace_back(empirical?std::max(1100.,opts.t_min):opts.t_min,empirical?std::min(1300.,opts.t_max):opts.t_max);
+    } else if(job.axis=="T" || job.axis2=="T"){
+        for(double t:job.axis=="T"?job.values:job.values2)ranges.emplace_back(t,t);
+    } else ranges.emplace_back(job.temperature_K,job.temperature_K);
+    for(const auto& group:job.mixtures)for(const auto& c:group.components) {
+        checkpoint();
+        if(std::none_of(feeds.begin(),feeds.end(),[&](const auto& feed){return dos_species_compatible(c.atoms,feed);}))continue;
+        const auto formula=source_formula(c.source_name);
+        const auto found=std::find_if(catalog.begin(),catalog.end(),[&](const Species& row){
+            return row.condensed && row.atoms==c.atoms && spelling(row.name.substr(0,row.name.find('(')))==formula;
+        });
+        if(found==catalog.end())return "В ASTRA.BAS отсутствует компонент "+c.source_name+".";
+        for(const auto& [lo,hi]:ranges){
+            checkpoint();
+            if(!covers(*found,lo,budget) || !covers(*found,hi,budget))
+                return "В ASTRA.BAS нет данных для "+c.source_name+" при заданной температуре.";
+            if(bas_phase(*found,lo,hi,budget).empty())
+                return "Для "+c.source_name+" из ASTRA.BAS не удалось однозначно определить фазу.";
+        }
+    }
+    for(const auto& row:catalog) {
+        checkpoint();
+        if(std::any_of(job.exclusions.begin(),job.exclusions.end(),[&](const auto& item){
+            return row.atoms==item.atoms && row.charge==item.charge && row.condensed==item.condensed;
+        }))continue;
+        for(const auto& [lo,hi]:ranges){
+            checkpoint();
+            double covered=lo;
+            for(const auto& r:row.intervals){
+                if(inverse && row.condensed && r.minimum_K>lo && r.minimum_K<hi)
+                    return "Поиск пересекает границу таблиц ASTRA.BAS для "+row.name+".";
+                if(r.minimum_K<=covered)covered=std::max(covered,r.maximum_K);
+            }
+            if(!covers(row,lo,budget) || covered<hi)
+                return "В ASTRA.BAS не хватает температурных данных для "+row.name+".";
+        }
+    }
+    return {};
 }
 
 ResolvedDosMixtures resolve_dos_mixtures(const DosJob& job,double t,const ElementVector& active_elements,const std::vector<std::string>& candidates,const std::vector<Species>& data,const CalculationBudget* budget,bool allow_nonideal) {
@@ -100,14 +178,8 @@ ResolvedDosMixtures resolve_dos_mixtures(const DosJob& job,double t,const Elemen
             std::string kind;
             for(const auto& name:resolved.species) {
                 checkpoint();
-                const auto suffix=name.substr(name.rfind('('));
-                // In the pinned NASA subset these suffixes distinguish
-                // solid polymorphs. In other catalogs (c) can also stand
-                // for a condensate without identifying its aggregate state.
-                static const std::set<std::string> nasa_solids{
-                    "(gr)","(a)","(b)","(c)","(I)","(II)","(III)","(IV)","(V)"};
-                const bool solid=suffix=="(cr)" || (&data==&nasa_species() && nasa_solids.count(suffix));
-                const std::string current=suffix=="(L)"?"liquid":solid?"solid":"";
+                const std::string current=job.mx_catalog && &data==&job.mx_catalog->species ?
+                    bas_phase(find_species(data,name),t,t,budget) : phase_kind(name,&data==&nasa_species());
                 if(current.empty())throw std::runtime_error("MX component phase state is unknown: "+name);
                 if(!kind.empty() && kind!=current)throw std::runtime_error("MX mixes liquid and solid phases");
                 kind=current;

@@ -50,6 +50,14 @@ struct DosEnergySeriesOverride {
     std::optional<double> effective_value_kJ_kg; // N series store the energy on each composition.
 };
 struct DosStep;
+// Keep the installed MX catalog separate until the requested temperature
+// range is known. A fallback must not retain its exclusions or provenance.
+struct DosMxCatalog {
+    std::vector<Species> species, inactive_exclusions;
+    std::shared_ptr<const AstraBasIndex> index;
+    std::optional<std::string> sha256;
+    std::vector<std::string> warnings;
+};
 enum class DosPrintMode { molar, volume_fraction, partial_pressure, number_density };
 enum class DosNozzleRatioKind { area, diameter };
 struct DosJob {
@@ -107,6 +115,7 @@ struct DosJob {
     // For inverse jobs the same complete catalog is used at every trial T.
     std::shared_ptr<const std::vector<Species>> inverse_bas_species;
     std::shared_ptr<const AstraBasIndex> local_astra_index;
+    std::shared_ptr<const DosMxCatalog> mx_catalog;
 };
 bool supports_dos_job_tail(const DosJob&);
 bool ordinary_dos_mode(const DosJob&);

@@ -35,7 +35,7 @@ EmpiricalMXInverseResult solve_empirical_mx_inverse(const EmpiricalMXInverseRequ
     trace.searched_temperature_K={lo,hi};
     if(lo>=hi)throw std::runtime_error("Empirical inverse has no searchable interval within 1100–1300 K");
     const auto& base=input.base;
-    if(std::set<std::string>{base.solution_species[0],base.solution_species[1]}!=std::set<std::string>{"Na(L)","K(L)"})
+    if(!detail::empirical_sodium_potassium(base,data))
         throw std::runtime_error("Empirical inverse H/S estimates require Na/K liquid solution");
     std::vector<std::string> all=base.gas_species;
     all.insert(all.end(),base.solution_species.begin(),base.solution_species.end());
