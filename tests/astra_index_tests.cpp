@@ -623,19 +623,23 @@ void check_incomp_tables(const std::filesystem::path& path={}) {
     }
 }
 
+// Project each product first. Subtracting the final element totals
+// instead would erase trace phases next to the bulk mineral.
+struct Balance {
+    double plus{},minus{};
+    void add(double amount) {
+        if(amount>0)plus+=amount;
+        else minus-=amount;
+    }
+    bool matches() const {
+        return std::abs(plus-minus)<=1e-8*(plus>minus?plus:minus);
+    }
+    bool trace_matches() const {
+        return plus>0 && minus>0 && std::abs(std::log(plus)-std::log(minus))<1e-8;
+    }
+};
+
 void check_silicate_balances(const std::filesystem::path& path) {
-    // Project each product first. Subtracting the final element totals
-    // instead would erase trace phases next to the bulk silicate.
-    struct Balance {
-        double plus{},minus{};
-        void add(double amount) {
-            if(amount>0)plus+=amount;
-            else minus-=amount;
-        }
-        bool matches() const {
-            return std::abs(plus-minus)<=1e-8*(plus>minus?plus:minus);
-        }
-    };
     const auto ca=*element_index("Ca"),mg=*element_index("Mg"),si=*element_index("Si");
     const auto al=*element_index("Al"),o=*element_index("O");
     for(const bool magnesium:{true,false})for(const bool ion:{true,false})for(const bool volume:{false,true}) {
@@ -724,6 +728,82 @@ void check_undiluted_silicates(const std::filesystem::path& path) {
     }
 }
 
+void check_mineral_traces(const std::filesystem::path& path) {
+    const auto ca=*element_index("Ca"),ar=*element_index("Ar"),o=*element_index("O");
+    for(bool ion:{false,true}) {
+        const auto run=[&](const char* input,const char* metal,const char* center,double oxygens,
+                           const char* primary,const char* secondary=nullptr) {
+            auto job=parse_dos(std::string(ion?"<Ion>":"<Noion>")+input);
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            const auto report=execute_dos(job,{},nasa_species());
+            check(report.job.local_astra_catalog_source=="ASTRA.BAS" && report.points.size()==1,
+                  "missing installed mineral point");
+            const auto& point=report.points.front();
+            const auto& state=direct_state(point);
+            const auto& feed=job.elements;
+            check(state.input_element_moles==feed && state.ionized==ion && state.max_kkt_residual<=1e-8,
+                  "invalid mineral equilibrium or input");
+            const auto m=*element_index(metal),x=*element_index(center);
+            const bool mixed=feed[ca]>0;
+            const bool carbonate=feed[*element_index("Mg")]>0 && feed[*element_index("C")]>0;
+            ElementVector total{};
+            Balance oxygen,metals,charge;
+            // Preserve the exact input remainder even when O and r*X round to the same value.
+            oxygen.add(std::fma(oxygens,feed[x],-feed[o]));
+            std::map<std::string,double> n;
+            unsigned solids=0;
+            for(const auto& a:state.amounts) {
+                const auto& row=find_species(point.output->snapshot->thermodynamic_data,a.name);
+                const auto& b=row.atoms;
+                check(a.moles>=0 && a.charge==row.charge,"invalid mineral amount or charge");
+                n[a.name]=a.moles;
+                if(row.condensed && a.moles>0)++solids;
+                for(std::size_t e=0;e<element_count;++e)total[e]+=b[e]*a.moles;
+                charge.add(row.charge*a.moles);
+                // MgCO3 splits into two abundant products. Subtract
+                // both contributions before summing the oxygen traces.
+                oxygen.add((carbonate?b[o]-2*b[x]-b[m]:b[o]-oxygens*b[x])*a.moles);
+                metals.add((b[m]+b[ca]-(mixed || carbonate?1.:2.)*b[x])*a.moles);
+            }
+            for(std::size_t e=0;e<element_count;++e)
+                check(std::abs(total[e]-feed[e])<=1e-8*feed[e],"mineral atom balance failed");
+            check(charge.matches() && oxygen.trace_matches() && metals.trace_matches(),
+                  "unbalanced mineral traces");
+            check(n.at(primary)>1 && solids==(secondary?2u:1u) && (!secondary || n.at(secondary)>0),
+                  "unexpected active mineral phases");
+            if(carbonate) {
+                const double co=input[0]=='V'?8.59088e-9:7.93803e-9;
+                check(feed[m]==feed[x] && std::abs(n.at("CO2")-11.86044)<1e-5 &&
+                      std::abs(n.at("MgO(c)")-11.86044)<1e-5 &&
+                      std::abs(n.at("CO")/co-1)<1e-5 && std::abs(n.at("O2")*2/co-1)<1e-5,
+                      "wrong carbon dioxide, oxide or vapor traces");
+            } else if(mixed) {
+                const bool diluted=feed[ar]>0;
+                check(n.at(secondary)>1 &&
+                      std::abs(std::log(n.at("Mg")/(diluted?8.881784e-16:1.17052755e-25)))<1e-5 &&
+                      std::abs(std::log(n.at("SiO")/(diluted?8.881784e-16:1.16935277e-25)))<1e-5,
+                      "wrong Mg or SiO trace at 800 K");
+            } else if(secondary) {
+                check(std::abs(std::log(n.at(metal)/(2*n.at(secondary))))<1e-5,
+                      "wrong alkali vapor to disilicate ratio");
+            }
+        };
+        if(!ion) {
+            run("P=.1,T=800,(100%MgC1O3);","Mg","C",3,"MgO(c)");
+            run("V=1,T=800,(100%MgC1O3);","Mg","C",3,"MgO(c)");
+        }
+        run("V=1,T=800,(100%K2C1O3);","K","C",3,"K2CO3(c)");
+        if(ion)run("V=1,T=1000,(100%Na2S1O4);","Na","S",4,"Na2SO4(c)");
+        run("V=1,T=1500,(100%Mg2SiO4);","Mg","Si",4,"Mg2SiO4(c)");
+        run("V=1,T=500,(100%Na2SiO3);","Na","Si",3,"Na2SiO3(c)","Na2Si2O5(c)");
+        run("V=1,T=1000,(100%Na2SiO3);","Na","Si",3,"Na2SiO3(c)","Na2Si2O5(c)");
+        run("V=1,T=500,(100%K2SiO3);","K","Si",3,"K2SiO3(c)","K2Si2O5(c)");
+        run("V=1,T=800,(100%CaMgSi2O6);","Mg","Si",3,"CaSiO3(c)","MgSiO3(c)");
+        run("V=1,T=800,(90%CaMgSi2O6),(10%Ar);","Mg","Si",3,"CaSiO3(c)","MgSiO3(c)");
+        run("P=.1,T=800,(90%CaMgSi2O6),(10%Ar);","Mg","Si",3,"CaSiO3(c)","MgSiO3(c)");
+    }
+}
+
 void check_zirconium_hint(const std::filesystem::path& path) {
     // ASTRA EXAMPLE5. Preserve the default bracket until the user applies
     // the suggested range, then use the same BAS snapshot and electron.
@@ -788,6 +868,7 @@ void check_installed(const std::filesystem::path& path) {
         check_incomp_tables(path);
         check_silicate_balances(path);
         check_undiluted_silicates(path);
+        check_mineral_traces(path);
         check_zirconium_hint(path);
         for(const auto* state:{"P=.1,T=3000","V=1,T=3000","P=.1,I=1500","V=1,U=1500","P=.1,S=5","V=1,S=5"}) {
             for(const auto* name:{"KRb","RbK"}) {

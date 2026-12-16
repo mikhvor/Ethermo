@@ -638,7 +638,7 @@ void seed_saturated_pair(const Model& model,Vector& x,unsigned& iterations,unsig
 
 using detail::exact_centered_determinant;
 std::optional<PairedPhase> paired_phase(const Model& model,const ElementVector& feed,
-                                        const Species* fixed_ion=nullptr) {
+                                        const Species* fixed_ion=nullptr,bool vapor_projection=false) {
     if(!model.req.fixed_species.empty() && !fixed_ion)return std::nullopt;
     const auto& active=model.active_elements;
     const auto project=[&](size_t row,double target,double scale,auto difference)->std::optional<PairedPhase> {
@@ -666,27 +666,45 @@ std::optional<PairedPhase> paired_phase(const Model& model,const ElementVector& 
     };
     struct BinaryPhase { const Species* phase; size_t first,second; };
     std::vector<BinaryPhase> binary;
+    const auto add_binary=[&](const Species* species) {
+        size_t first=active.size(),second=active.size();
+        for(size_t j=0;j<active.size();++j)if(species->atoms[active[j]]>0) {
+            if(first==active.size())first=j;
+            else if(second==active.size())second=j;
+            else return false;
+        }
+        if(second==active.size())return false;
+        binary.push_back({species,first,second});
+        return true;
+    };
     for(const auto* phase:model.solids) {
         checkpoint(model.req.budget);
-        std::vector<size_t> positions;
-        for(size_t j=0;j<active.size();++j)if(phase->atoms[active[j]]>0)positions.push_back(j);
-        if(positions.size()!=2)continue;
-        const int a=active[positions[0]],b=active[positions[1]];
-        binary.push_back({phase,positions[0],positions[1]});
+        if(!add_binary(phase) || vapor_projection)continue;
+        const auto& positions=binary.back();
+        const int a=active[positions.first],b=active[positions.second];
         const double target=-centered_difference(*phase,a,b,feed[a],feed[b]);
         // Verify a saturated vapor on the full feed when one charged gas
         // has been fixed. This cancels that gas before summing traces.
         const double shift=fixed_ion ? centered_difference(*fixed_ion,a,b,phase->atoms[a],phase->atoms[b])/fixed_ion->charge : 0.;
         if(fixed_ion && (target!=0 || shift==0))continue;
-        if(auto pair=project(positions[1],target,phase->atoms[b]*feed[a],[&](const Species& s){
+        if(auto pair=project(positions.second,target,phase->atoms[b]*feed[a],[&](const Species& s){
             return centered_difference(s,a,b,phase->atoms[a],phase->atoms[b])-s.charge*shift;
         }))return pair;
     }
-    if(fixed_ion)return std::nullopt;
-    // Two salts may share an element, e.g. Cl = 2 Mg + 2 Ca. Replace only
-    // the shared element row. The determinant cancels both salts exactly
+    if(fixed_ion || binary.empty())return std::nullopt;
+    const auto solid_count=binary.size();
+    if(vapor_projection) {
+        // A carbonate can split into an oxide and CO2. Cancel both bulk
+        // carriers so the remaining oxygen balance is evaluated on traces.
+        for(const auto* gas:model.gases) {
+            checkpoint(model.req.budget);
+            if(!gas->charge)add_binary(gas);
+        }
+    }
+    // Two phases may share an element, e.g. Cl = 2 Mg + 2 Ca. Replace only
+    // the shared element row. The determinant cancels both phases exactly
     // and preserves the sign of any small excess in the input inventory.
-    for(size_t i=0;i<binary.size();++i)for(size_t j=0;j<i;++j) {
+    for(size_t i=vapor_projection?solid_count:0;i<binary.size();++i)for(size_t j=0;j<std::min(i,solid_count);++j) {
         checkpoint(model.req.budget);
         const auto& left=binary[i];
         const auto& right=binary[j];
@@ -725,6 +743,7 @@ ThreeBalances centered_three_balances(const Model& model,const Species& anchor) 
     return out;
 }
 void verify_centered_three_balances(const Model& model,const Result& result) {
+    if(model.active_elements.size()!=3)throw TPNumericalError("Invalid ternary balance dimensions");
     // Pairwise balances can all be dominated by two abundant carriers while
     // the remaining trace direction is wrong. Use the actual final amounts.
     const size_t count=model.gases.size()+model.solids.size();
@@ -1162,7 +1181,7 @@ void detail::verify_solution_traces(const Request& req,const std::vector<int>& c
     verify_centered_three_balances(model,result);
 }
 
-enum class Retry { none, saturation, fixed_charge, fixed_neutral, atomic_ion, gas_first, ternary, phase_seed, required_phase, projected };
+enum class Retry { none, saturation, fixed_charge, fixed_neutral, atomic_ion, gas_first, ternary, phase_seed, required_phase, projected, vapor_projection };
 static Result solve_equilibrium(const Request&,const std::vector<Species>&,unsigned,Retry);
 
 static Result solve_pure_groups(const Request& req,const std::vector<Species>& data,
@@ -1275,11 +1294,11 @@ Result solve(const Request& req,const std::vector<Species>& data) {
         try {return solve_equilibrium(req,data,1000,Retry::gas_first);}
         catch(const CalculationCancelled&) {throw;}
         catch(const std::runtime_error&) {}
-        // Preserve the established gas and saturation trials. Retry failed
-        // Newton steps without relaxing a stability or range check.
+        // The saturation equations can also recover a trace balance that
+        // was lost when subtracting two large amounts after Newton converged.
         const auto present=std::count_if(req.element_moles.begin(),req.element_moles.end(),[](double n){return n>0;});
         const bool retry_newton=dynamic_cast<const SingularNewton*>(&failure) || dynamic_cast<const NewtonLimit*>(&failure);
-        if(retry_newton && present==3) {
+        if(present==3) {
             try {return solve_equilibrium(req,data,1000,Retry::ternary);}
             catch(const CalculationCancelled&) {throw;}
             catch(const std::runtime_error&) {}
@@ -1289,9 +1308,13 @@ Result solve(const Request& req,const std::vector<Species>& data) {
             catch(const CalculationCancelled&) {throw;}
             catch(const TPNumericalError&) {}
         }
-        // Extend only previously unsuccessful mixtures. A carrier can
-        // leave three coupled elements even in a larger inventory. The
-        // same centered trace checks apply if an earlier trial failed them.
+        if(present==3) {
+            try {return solve_equilibrium(req,data,1000,Retry::vapor_projection);}
+            catch(const CalculationCancelled&) {throw;}
+            catch(const std::runtime_error&) {}
+        }
+        // A carrier can leave three coupled elements even in a larger
+        // inventory. Keep the same centered trace checks on each trial.
         if(present>=4) {
             for(const auto retry:{Retry::ternary,Retry::phase_seed,Retry::projected}) {
                 try {return solve_equilibrium(req,data,1000,retry);}
@@ -1548,7 +1571,8 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
             result.amounts.push_back({ion->name,false,0.,ion->charge});
         return result;
     }
-    if((retry==Retry::ternary || retry==Retry::phase_seed || retry==Retry::projected) && model.solids.empty())
+    if(model.solids.empty() && (retry==Retry::ternary || retry==Retry::phase_seed ||
+                                retry==Retry::projected || retry==Retry::vapor_projection))
         throw TPNumericalError("No solid phase for saturation");
     const bool singly_charged=std::all_of(model.gases.begin(),model.gases.end(),
         [](const Species* s){return s->charge>=-1 && s->charge<=1;});
@@ -1655,7 +1679,8 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     Vector x = linear_solve(normal, right,req.budget);
     x.push_back(std::log(model.scale));
     if(req.ionized)x.push_back(0);
-    const auto pair=paired_phase(model,req.element_moles);
+    const auto pair=paired_phase(model,req.element_moles,nullptr,retry==Retry::vapor_projection);
+    if(retry==Retry::vapor_projection && !pair)throw TPNumericalError("No matching vapor and condensed pair");
     // With several independent metal vapors a least-squares seed can
     // suppress one gas entirely before the first phase stability check.
     // Bound the starting potentials without selecting any solid up front.
@@ -2186,8 +2211,12 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
             projected.active_elements=coupled;
             verify_centered_three_balances(projected,result);
         }
-    } else if(retry==Retry::ternary || three_eligible || (dilution && dilution->reactive.size()==3 && (phases.empty() || m==3)))
-        verify_centered_three_balances(reactive_model?*reactive_model:model,result);
+    } else if(retry==Retry::ternary || retry==Retry::vapor_projection || three_eligible) {
+        // A gas-only reduction may have discarded an element which also
+        // participates in a solid. Check the full three-element system.
+        verify_centered_three_balances(model,result);
+    } else if(dilution && dilution->reactive.size()==3 && (phases.empty() || m==3))
+        verify_centered_three_balances(*reactive_model,result);
     if (result.max_kkt_residual > 1e-8) throw std::runtime_error("Phase stability failed verification");
 
     // Frozen composition: all properties are extensive for the input amounts.

@@ -175,8 +175,7 @@ struct Search {
             unit[e]=1;
             Triple normal{};
             normal[(e+2)%3]=1;
-            if(exact_centered_determinant(feed,a,unit)==0 &&
-               exact_centered_determinant(feed,a,normal)>0) {
+            if(feed_projection(a,unit)==0 && feed_projection(a,normal)>0) {
                 excess=unit;
                 break;
             }
@@ -209,8 +208,8 @@ struct Search {
         const Triple& direction=enriched ? excess : gas_atoms[anchor];
         if(exact_centered_determinant(direction,a,axis)==0) {axis={0,-1,0};d1=other;}
         const auto d2=projection(a,direction);
-        const double target1=exact_centered_determinant(feed,a,axis);
-        const double target2=exact_centered_determinant(feed,a,direction);
+        const double target1=feed_projection(a,axis);
+        const double target2=feed_projection(a,direction);
         const auto balance=[&](const Vapor& gas,double target) {
             double plus=gas.positive,minus=gas.negative;
             if(target>0)minus=log_sum(minus,std::log(target)-log_scale);
@@ -235,7 +234,7 @@ struct Search {
                 const auto lambda=point(x,y);
                 for(Index j=0;j<solid_atoms.size();++j) {
                     check();
-                    if(j!=k && !(solids.g_rt[j]-dot(lambda,solid_atoms[j])>1e-10))return {};
+                    if(j!=k && j!=eliminated && !(solids.g_rt[j]-dot(lambda,solid_atoms[j])>1e-10))return {};
                 }
                 const auto gas=vapor(lambda,d1);
                 const double log_n=gas.log_z+log_scale;
@@ -340,12 +339,13 @@ struct Search {
                 result.solids.emplace_back(c,z);
                 for(Index e=0;e<3;++e)remainder[e]-=z*solid_atoms[c][e];
             }
-            // With excess gas, the two phase quantities may differ by
-            // many orders of magnitude. Eliminate the largest independent
+            // With excess gas, even at fixed volume without an inert
+            // carrier, the two solid amounts can differ by many orders
+            // of magnitude. Eliminate the largest independent
             // vapor contribution before subtracting the gas from the feed.
             // Otherwise a rounded oxygen excess can invent a trace solid.
             Triple third=c==none ? d : solid_atoms[c];
-            if(c==none && ((!carriers.empty() && target>0) || eliminated!=none)) {
+            if(c==none && ((at_volume() && target>0) || eliminated!=none)) {
                 double largest=-infinity;
                 for(Index j=0;j<weights.size();++j)if(coefficients[j]!=0) {
                     check();
@@ -569,6 +569,9 @@ std::optional<SaturationCandidate> ternary_saturation(const Request& req,const s
                 if(search.iterations>=limit)return {};
                 if(auto result=search.pair(remaining[0],remaining[j]))return result;
             }
+            // The eliminated phase and just one more solid may account
+            // for the entire bulk inventory, leaving only vapor traces.
+            if(search.at_volume())return search.congruent(remaining[0]);
             return {};
         }
         if(search.at_volume())for(Index k=0;k<solids.species.size();++k) {

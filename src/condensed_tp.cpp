@@ -292,7 +292,7 @@ std::vector<size_t> saturation_order(const Request& req,const std::vector<int>& 
     std::vector<size_t> order(solids.species.size());
     std::iota(order.begin(),order.end(),size_t{0});
     std::stable_sort(order.begin(),order.end(),[&](size_t a,size_t b){return amounts[a]>amounts[b];});
-    if(order.size()<3 || amounts[order[1]]==0)return {};
+    if(order.size()<2 || amounts[order[1]]==0)return {};
     return order;
 }
 

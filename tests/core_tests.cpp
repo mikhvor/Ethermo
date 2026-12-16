@@ -444,6 +444,14 @@ static void ternary_saturation_tests() {
     if(i==0)near(n,2.,1e-10,"enriched bulk phase");
     else near(n/std::exp(-100.),.5,1e-9,"enriched trace phase");
   }
+  const Request undiluted{1000,0,{3,2,2},{},false,gas_constant*1000/standard_pressure};
+  const auto undiluted_trace=detail::ternary_saturation(undiluted,{0,1,2},
+      {{&x,&y,&z},{0,100,100+std::log(2.)}},{{&xyz,&zs},{0,0}},1000);
+  check(undiluted_trace && undiluted_trace->solids.size()==2,"missing trace phase without a carrier");
+  for(const auto& [i,n]:undiluted_trace->solids) {
+    if(i==0)near(n,2.,1e-10,"undiluted bulk phase");
+    else near(n/std::exp(-100.),.5,1e-9,"undiluted trace phase");
+  }
   const auto alone=detail::ternary_saturation(excess,{0,1,2,3},
       {{&x,&y,&z,&w},{0,100,100,0}},{{&xyz},{0}},1000);
   check(alone && alone->solids.size()==1,"missing single phase with excess gas");
@@ -459,6 +467,38 @@ static void ternary_saturation_tests() {
   // Three active solids and no carrier. At V = RT/(2 P0), X, Y, Z
   // have .125, .25, .375 mol of vapor. The rest is W and its ions.
   const Species ws{"W(s)",w.atoms,true};
+  // Two saturated phases, four coupled elements. After either phase
+  // is eliminated the three remaining inventories are proportional.
+  const Species wyz{"WYZ(s)",{0,1,1,1},true};
+  const Request two{1000,0,{2,5,5,3},{},false,gas_constant*1000/standard_pressure};
+  const auto only_two=detail::ternary_saturation(two,{0,1,2,3},
+      {{&x,&y,&z,&w},{std::log(8.),std::log(4.),std::log(4.),std::log(8.)}},
+      {{&xyz,&wyz},{0,0}},1000,true);
+  check(only_two && only_two->solids.size()==2,"two projected phases in a restricted catalog");
+  const auto pair=detail::ternary_saturation(two,{0,1,2,3},
+      {{&x,&y,&z,&w},{std::log(8.),std::log(4.),std::log(4.),std::log(8.)}},
+      {{&xyz,&wyz,&ws},{0,0,4}},1000,true);
+  check(pair && pair->solids.size()==2 && pair->potentials.size()==4,"two projected phases");
+  near(std::exp(pair->log_gas_moles),.75,1e-10,"projected vapor over two phases");
+  for(double mu:pair->potentials)near(mu,0.,1e-10,"two-phase potential");
+  for(const auto& [i,n]:pair->solids) {
+    check(i<2,"unexpected third phase");
+    near(n,1.875+i,1e-10,"two-phase inventory");
+  }
+  // Only H2 carries hydrogen in the vapor, but the trace balance
+  // O - 2 C - H/2 must retain hydrogen when H2O(s) is saturated.
+  const std::vector<Species> split{
+    {"C",{1},false,{},true,100,"synthetic"},
+    {"H2",{0,2},false,{},true,100-std::log(2.),"synthetic"},
+    {"O2",{0,0,2},false,{},true,100-std::log(2.),"synthetic"},
+    {"CO2",{1,0,2},false,{},true,0,"synthetic"},
+    {"H2O(s)",{0,2,1},true,{},true,0,"synthetic"}};
+  const Request feed{1000,0,{1,2,3},{"C","H2","O2","CO2","H2O(s)"},false,gas_constant*1000/standard_pressure};
+  const auto separated=solve(feed,split);
+  near(amount(separated,"CO2"),1.,1e-10,"bulk gas");
+  near(amount(separated,"H2O(s)"),1.,1e-10,"bulk solid");
+  for(const char* name:{"H2","O2"})near(amount(separated,name)/std::exp(-100.),2.,1e-8,"balanced trace gas");
+  near(amount(separated,"C")/std::exp(-100.),1.,1e-8,"balanced atomic trace");
   for(bool tv:{true,false})for(bool ion:{false,true}) {
     const double moles=ion?2.25:1.75;
     Request mix{1000,tv?0.:2*moles*standard_pressure,{2.125,9.25,3.375,1},{},ion};
