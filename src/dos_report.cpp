@@ -3184,7 +3184,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                 DosResult fallback;
                 const BasFallback bas{*prepared.elements,resolution_data};
                 resolve_dos_species(job,nasa_species(),fallback,active_selection_budget,
-                                    !job.ionized && !job.composition_points.empty() ? &bas : nullptr);
+                                    job.composition_points.empty() ? nullptr : &bas);
                 if(fallback.excluded_species!=result.excluded_species || fallback.fixed_species!=result.fixed_species)
                     throw std::runtime_error("DEL/FIX: имена веществ в ASTRA.BAS и NASA различаются. Расчёт точки остановлен.");
             }

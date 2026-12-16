@@ -915,6 +915,19 @@ def check_bas_temperature_limits(invoke, bas, data, rows, check_source):
             assert argon["status"] == "ok" and argon["candidates"] == ["Ar"]
             same_state(argon["result"], single["points"][0]["result"])
 
+        # A neutral exclusion stays inactive even when the remaining
+        # gases can ionize. The other row must still validate Xe2.
+        bas.write_bytes(add_ions(clipped, dict(rows))[0])
+        prefix = f"<Ion>{axis},T=9000,"
+        single, = invoke(prefix + "(100%Ar),DEL=Xe2;", expected=0)["points"]
+        grid = invoke(prefix + "(N0%Xe),(50%Ar),N0=50,0,DEL=Xe2;")
+        xenon, argon = grid["points"]
+        assert xenon["status"] == "error" and "DEL species is unavailable: Xe2" in xenon["error"]
+        assert argon["status"] == "ok" and argon["candidates"] == single["candidates"], argon
+        assert set(argon["candidates"]) == {"Ar", "Ar+", "e-"}
+        same_state(argon["result"], single["result"])
+        bas.write_bytes(clipped)
+
         table = ";\nAr,300,6000,50,5,0,0,0,0,0,0;\nEND"
         for t, base in ((1000, "ASTRA.BAS"), (9000, "NASA9_pinned")):
             prefix = f"<Noion<Incomp>{axis},T={t},"
