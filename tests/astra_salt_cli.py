@@ -104,11 +104,12 @@ def check_point(doc, point, t, elements, ionized, records, *, result_key=None):
     if ionized:
         expected.add("e-")
         info = point["thermodynamic_data"]
-        assert info["kind"] == "mixed_pinned_nasa_astra_unverified"
+        assert info["kind"] == "local_astra_bas_unverified"
         active = {r["species"]: r for r in info["species"]}
         assert len(info["species"]) == len(expected)
         for name, row in active.items():
-            assert row["source"] == ("NASA9_pinned" if name == "e-" else "ASTRA.BAS")
+            assert row["source"] == ("ASTRA.4/pc" if name == "e-" else "ASTRA.BAS")
+        assert (active["e-"]["minimum_K"], active["e-"]["maximum_K"]) == (1, 100000)
     else:
         intervals = point["astra_intervals"] if "astra_intervals" in point else doc["thermodynamic_data"]["astra_intervals"]
         # Inverse solves report just the rows used at the recovered temperature.
@@ -147,8 +148,16 @@ def check_point(doc, point, t, elements, ionized, records, *, result_key=None):
         log_activity = 0 if name.endswith("(c)") else math.log(amounts[name] / gas * state["pressure_Pa"] / 101325)
         mu[name] = (v[9] / t - v[2] - v[3] * math.log(t / 10000)) * 4.184 / R + log_activity
         entropy += amounts[name] * ((v[2] + v[3] * (1 + math.log(t / 10000))) * 4.184 - R * log_activity)
-    if not ionized:  # The electron uses a separate NASA polynomial.
-        close(state["properties"]["entropy_J_per_K"], entropy)
+    if ionized:
+        # ASTRA.4/pc uses Phi_e = f1 + f2 ln(x) + f4/x, x = T/10000.
+        # The last term contributes to Gibbs energy but cancels in entropy.
+        assert amounts["e-"] > 0 and amounts["Cl-"] > 0
+        log_activity = math.log(amounts["e-"] / gas * state["pressure_Pa"] / 101325)
+        x = t / 10000
+        mu["e-"] = -(17.471 + 4.9682 * math.log(x) + .1456 / x) * 4.184 / R + log_activity
+        entropy += amounts["e-"] * ((17.471 + 4.9682 * (1 + math.log(x))) * 4.184 - R * log_activity)
+        assert abs(mu["Cl-"] - mu["Cl"] - mu["e-"]) < 1e-8
+    close(state["properties"]["entropy_J_per_K"], entropy)
     if "NaCl(c)" in expected:
         residual = mu["NaCl"] - mu["NaCl(c)"]
         assert residual <= 1e-8 and (amounts["NaCl(c)"] == 0 or abs(residual) < 1e-8)
@@ -160,7 +169,6 @@ def check_point(doc, point, t, elements, ionized, records, *, result_key=None):
         else:
             assert abs(residual) < 1e-8, (name, residual)
     if ionized:
-        assert amounts["e-"] > 0 and amounts["Cl-"] > 0
         close(sum(n for name, n in amounts.items() if name.endswith("+")), amounts["Cl-"] + amounts["e-"])
         for ion in (REPEATED | {"N+", "N2+"}) & expected:
             # Balance each cation with Cl- to cancel the electron polynomial.
@@ -235,7 +243,9 @@ def check_fixed_lithium(exe, data):
     def checked_state(doc, key=None):
         info = doc["thermodynamic_data"]
         assert doc["status"] == "partial" and info["local_astra_catalog_source"] == "ASTRA.BAS"
-        assert info["kind"] == "mixed_pinned_nasa_astra_unverified"
+        assert info["kind"] == "local_astra_bas_unverified"
+        assert info["source_standard_pressure_Pa"] == 101325
+        assert info["implicit_electron"]["source"] == "ASTRA.4/pc"
         if sys.platform == "win32":
             assert info["local_astra_catalog_sha256"] == hashlib.sha256(data).hexdigest()
         fixed, = doc["fixed_species"]
@@ -246,7 +256,7 @@ def check_fixed_lithium(exe, data):
         fits = point["thermodynamic_data"]["species"]
         assert len(fits) == len(expected)
         assert {r["species"]: r["source"] for r in fits} == {
-            name: "NASA9_pinned" if name == "e-" else "ASTRA.BAS" for name in expected}
+            name: "ASTRA.4/pc" if name == "e-" else "ASTRA.BAS" for name in expected}
         state = point["result"][key] if key else point["result"]
         assert state["ionized"] and abs(state["temperature_K"] - 2000) < .0003
         amounts = {sp["name"]: sp["amount_mol"] for sp in state["species"]}
@@ -480,7 +490,7 @@ def check_install(exe):
                 info = doc["thermodynamic_data"]
                 assert doc["status"] == "partial" and info.get("local_astra_catalog_source") == "ASTRA.BAS", (
                     mode, coord, mix, info["kind"], doc["warnings"])
-                assert info["kind"] == ("mixed_pinned_nasa_astra_unverified" if ionized else "local_astra_bas_unverified")
+                assert info["kind"] == "local_astra_bas_unverified"
                 if sys.platform == "win32":
                     assert info["local_astra_catalog_sha256"] == hashlib.sha256(data).hexdigest()
                 assert len(doc["points"]) == len(temps)

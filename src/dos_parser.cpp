@@ -570,7 +570,7 @@ static bool supports_constrained_grid(const DosJob& job) {
     return std::all_of(job.fixed_species.begin(),job.fixed_species.end(),[&](const auto& entry){
                if(neutral(entry))return true;
                // The installed directory carries singly charged gases.
-               // Its electron is supplied by the pinned NASA record.
+               // Its electron is supplied separately from the ionic rows.
                return job.ionized && !entry.condensed && (entry.charge==1 || entry.charge==-1);
            }) &&
            std::all_of(job.exclusions.begin(),job.exclusions.end(),[&](const auto& entry){

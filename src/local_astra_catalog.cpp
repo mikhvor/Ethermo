@@ -93,12 +93,28 @@ std::vector<ElementVector> bas_inventories(const DosJob& job) {
     return inventories;
 }
 
+// The low-level readers also serve MX. Choose the electron for a DOS
+// equilibrium only after we know which cations the installed file supplies.
+void select_bas_electron(const DosJob& job,std::vector<Species>& rows,AstraBasIndex* index=nullptr) {
+    if(!job.ionized || !job.mixtures.empty() ||
+       std::none_of(rows.begin(),rows.end(),[](const auto& s){return s.charge>0;}))return;
+    for(auto& row:rows)if(row.name=="e-") {
+        row=astra_default_electron();
+        if(index)index->intervals.at(row.name)=row.intervals.size();
+        return;
+    }
+}
+
 std::vector<Species> select_bas_rows(DosJob& job,std::string_view bytes,
         const std::vector<ElementVector>& inventories,bool grouped) {
     // Keep the independently checked subsets usable with older or partial
     // installations. Other mixtures need the complete ASTRA.4/pc directory.
     if(std::all_of(inventories.begin(),inventories.end(),astra_bas_supports_inventory)) {
-        if(job.ionized)return read_astra_bas_ionized_mixtures(bytes,inventories);
+        if(job.ionized) {
+            auto rows=read_astra_bas_ionized_mixtures(bytes,inventories);
+            select_bas_electron(job,rows);
+            return rows;
+        }
         if(grouped)return read_astra_bas_grouped_neutral_mixtures(bytes,inventories);
         return read_astra_bas_neutral_mixtures(bytes,inventories);
     }
@@ -142,6 +158,7 @@ std::vector<Species> select_bas_rows(DosJob& job,std::string_view bytes,
         catalog.index.intervals.erase("N2H4O3(c)");
         job.warnings.push_back("Из конденсатов H2O2(c) и N2H4O3(c) ни один не участвует в расчёте. Их свойства не проверены.");
     }
+    select_bas_electron(job,catalog.species,&catalog.index);
     job.local_astra_index=std::make_shared<const AstraBasIndex>(std::move(catalog.index));
     job.warnings.push_back("Вещества подобраны по кодам состава, фазы и заряда из ASTRA.BAS. Не все сочетания проверены в DOSBox.");
     return std::move(catalog.species);

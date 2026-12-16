@@ -181,11 +181,14 @@ def same_state(first, second):
         close(first["properties"][key], second["properties"][key])
 
 
-def check_ion_source(doc, ions, nasa_doc):
+def check_ion_source(doc, ions):
     info = doc["thermodynamic_data"]
-    assert doc["status"] == "partial" and info["kind"] == "mixed_pinned_nasa_astra_unverified"
+    assert doc["status"] == "partial" and info["kind"] == "local_astra_bas_unverified"
     assert info["local_astra_catalog_source"] == "ASTRA.BAS"
-    assert info["pinned_nasa"]["sha256"] == nasa_doc["thermodynamic_data"]["upstream_sha256"]
+    assert "pinned_nasa" not in info and info["upstream_sha256"] is None
+    assert info["source_standard_pressure_Pa"] == 101325
+    assert info["implicit_electron"] == {
+        "source": "ASTRA.4/pc", "minimum_K": 1, "maximum_K": 100000, "source_standard_pressure_Pa": 101325}
     if sys.platform == "win32":
         assert info["local_astra_catalog_sha256"] == hashlib.sha256(ions).hexdigest()
 
@@ -198,12 +201,13 @@ def check_ion_point(doc, point, temperature, volume=None, *, state=None):
     expected = {name for name, formula in atoms.items() if set(formula) <= elements}
     assert set(point["candidates"]) == expected, (point["candidates"], expected)
     info = point["thermodynamic_data"]
-    assert info["kind"] == "mixed_pinned_nasa_astra_unverified"
+    assert info["kind"] == "local_astra_bas_unverified"
     records = {row["species"]: row for row in info["species"]}
     assert len(info["species"]) == len(expected) and records.keys() == expected
     for name, row in records.items():
-        assert row["source"] == ("NASA9_pinned" if name == "e-" else "ASTRA.BAS")
+        assert row["source"] == ("ASTRA.4/pc" if name == "e-" else "ASTRA.BAS")
         assert row["minimum_K"] <= temperature <= row["maximum_K"]
+    assert (records["e-"]["minimum_K"], records["e-"]["maximum_K"]) == (1, 100000)
     if state is None:
         state = point["result"]
     assert state["temperature_K"] == temperature
@@ -276,11 +280,37 @@ def check_installed_ions(invoke, bas, data, neutral_rows, nasa):
     rows = dict(neutral_rows)
     ions, slots = add_ions(data, rows)
     bas.write_bytes(ions)
+    # This supplement contains no cation. Its inactive Ar fit must leave
+    # the electron of the selected base unchanged at each temperature.
+    plain = "<Ion>P=.1,T=3000,9000,[Ar]=1;"
+    supplement = plain.replace("<Ion>", "<Ion<Incomp>") + "\nAr,800,1500,50,5,0,0,0,0,0,-20000;\n"
+    original = invoke(plain)["points"]
+    overlay = invoke(supplement + "END")
+    assert len(overlay["points"]) == len(original) == 2
+    for point, control, base, electron in zip(overlay["points"], original,
+                                              ("ASTRA.BAS", "NASA9_pinned"), ("ASTRA.4/pc", "NASA9_pinned")):
+        assert point["status"] == "ok" and point["incomp_base"] == base
+        info = point["thermodynamic_data"]
+        if base == "ASTRA.BAS":
+            assert info["kind"] == "user_supplied_astra_unverified"
+        assert {r["species"]: r["source"] for r in info["species"]} == {
+            "Ar": base, "Ar+": base, "e-": electron}
+        same_state(point["result"], control["result"])
+    explicit = invoke(supplement + "ЭЛ.ГAЗ,1,100000,15,4.9682,0,.1456,0,0,0,0;\nEND")
+    for point, control in zip(explicit["points"], original, strict=True):
+        assert point["status"] == "ok"
+        fits = point["thermodynamic_data"]["species"]
+        assert next(row for row in fits if row["species"] == "e-")["source"] == "Incomp"
+        amounts = {sp["name"]: sp["amount_mol"] for sp in point["result"]["species"]}
+        baseline = {sp["name"]: sp["amount_mol"] for sp in control["result"]["species"]}
+        assert 0 < amounts["e-"] < baseline["e-"]
+        close(amounts["Ar+"], amounts["e-"])
+
     hno = "(50%N2),(50%H2O)"
     for coord, volume in (("P=.1", None), ("V=1", 1)):
         source = f"<Ion>{coord},T=3000,{hno};"
         doc = invoke(source)
-        check_ion_source(doc, ions, nasa[source])
+        check_ion_source(doc, ions)
         amounts = check_ion_point(doc, doc["points"][0], 3000, volume)
         assert doc["points"] == invoke(source.replace("<Ion>", ""))["points"]
         for name in ("H3+", "NO2+", "NH4+"):
@@ -303,6 +333,9 @@ def check_installed_ions(invoke, bas, data, neutral_rows, nasa):
         for temperatures in ("2000,9000", "6000,9000", "9000,2000,9000"):
             result = invoke(f"<Ion>{coord},T={temperatures},(20%He),(80%Ar);")
             assert len(result["points"]) == len(temperatures.split(","))
+            info = result["thermodynamic_data"]
+            assert info["kind"] == "mixed_pinned_nasa_astra_unverified"
+            assert info["pinned_nasa"]["sha256"] == nasa[source]["thermodynamic_data"]["upstream_sha256"]
             for point in result["points"]:
                 if point["value"] == 9000:
                     assert point["candidates"] == hot["candidates"]
@@ -403,7 +436,7 @@ def check_inverse_bas(invoke, bas, data, rows, check_source):
         check_ion_point(doc, point, t, 1 if coord == "V=1" else None, state=solved)
         for item in point["thermodynamic_data"]["species"]:
             name = item["species"]
-            bounds = (1000, 6000) if name == "e-" else next(
+            bounds = (1, 100000) if name == "e-" else next(
                 v[:2] for _, v in ion_rows[name] if v[0] <= t <= v[1])
             assert (item["minimum_K"], item["maximum_K"]) == bounds, item
 
@@ -438,7 +471,7 @@ def check_inverse_bas(invoke, bas, data, rows, check_source):
                     continue
                 control_job, control = controls[mode, coord, axis]
                 if mode == "Ion":
-                    check_ion_source(doc, ions, control)
+                    check_ion_source(doc, ions)
                 else:
                     check_source(doc)
                 assert job != control_job
@@ -546,7 +579,7 @@ def check_inverse_bas(invoke, bas, data, rows, check_source):
                 between = (left + right) / 2
                 job = f"<Ion>{coord},{axis}={low:.17g},{left:.17g},{between:.17g},{high:.17g},{mix};"
                 doc = invoke(job, *args)
-                check_ion_source(doc, discontinuous, controls["Ion", coord, axis][1])
+                check_ion_source(doc, discontinuous)
                 assert len(doc["points"]) == 4
                 report = invoke(job, *args, "--dos-output")
                 assert report.count("Найденные варианты") == (2 if overlap else 0)
@@ -1013,8 +1046,8 @@ def check_ion_bas_constraints(invoke, bas, data, rows):
     assert point["status"] == "ok" and "error" not in point, point
     assert set(point["candidates"]) == {"Ar+", "e-"}
     info = point["thermodynamic_data"]
-    assert info["kind"] == "mixed_pinned_nasa_astra_unverified"
-    assert {r["species"]: r["source"] for r in info["species"]} == {"Ar+": "ASTRA.BAS", "e-": "NASA9_pinned"}
+    assert info["kind"] == "local_astra_bas_unverified"
+    assert {r["species"]: r["source"] for r in info["species"]} == {"Ar+": "ASTRA.BAS", "e-": "ASTRA.4/pc"}
     n = {s["name"]: s["amount_mol"] for s in point["result"]["species"]}
     assert n.keys() == {"Ar+", "e-"}
     close(n["Ar+"], argon["input"]["element_moles"]["Ar"])
@@ -1052,7 +1085,7 @@ def check_ion_bas_constraints(invoke, bas, data, rows):
             free = {"Xe", "Xe2", "Ar", "Xe+", "Ar+", "e-"} - excluded - fixed.keys()
             assert set(point["candidates"]) == free
             sources = {r["species"]: r["source"] for r in point["thermodynamic_data"]["species"]}
-            assert sources == {s: "NASA9_pinned" if s == "e-" else "ASTRA.BAS" for s in free | fixed.keys()}
+            assert sources == {s: "ASTRA.4/pc" if s == "e-" else "ASTRA.BAS" for s in free | fixed.keys()}
             n = {s["name"]: s["amount_mol"] for s in point["result"]["species"]}
             assert n.keys() == sources.keys() and all(n[s] == v for s, v in fixed.items())
             if "Ar+" in fixed and "e-" in fixed:
@@ -1074,7 +1107,7 @@ def check_ion_bas_constraints(invoke, bas, data, rows):
         assert point["status"] == "ok" and set(point["candidates"]) == free, point
         sources = point["thermodynamic_data"]["species"]
         assert {r["species"]: r["source"] for r in sources} == {
-            "Ar": "ASTRA.BAS", "Xe+": "ASTRA.BAS", "e-": "NASA9_pinned"}
+            "Ar": "ASTRA.BAS", "Xe+": "ASTRA.BAS", "e-": "ASTRA.4/pc"}
         state = point["result"][key] if key else point["result"]
         assert state["ionized"] and abs(state["charge_residual_mol"]) < 1e-9
         amounts = {s["name"]: s["amount_mol"] for s in state["species"]}
@@ -1092,11 +1125,24 @@ def check_ion_bas_constraints(invoke, bas, data, rows):
             energy = props["enthalpy_J"]
             if param == "U":
                 energy -= state["pressure_Pa"] * props["ideal_gas_volume_m3"]
-            # Only the entropy search crosses the Xe+ fit boundary at 1500 K.
-            for axis, target, upper in ((param, energy, "1200"), ("S", props["entropy_J_per_K"], "1700")):
+            # The ASTRA electron has no 1000 K join. Exercise both an
+            # exact midpoint and a bracket crossing the Xe+ join at 1500 K.
+            for axis, target, upper in ((param, energy, "1200"), ("S", props["entropy_J_per_K"], "1200"),
+                                        ("S", props["entropy_J_per_K"], "1700")):
                 inverse = job.replace("T=1000", f"{axis}={target/1000:.17g}")
                 solved = invoke(inverse, "--t-min", "800", "--t-max", upper)
-                same_state(depleted_state(solved, free, key), state)
+                recovered = depleted_state(solved, free, key)
+                if upper == "1200":
+                    same_state(recovered, state)
+                else:
+                    # The inverse solver stops on its scaled entropy residual.
+                    result = solved["points"][0]["result"]
+                    assert abs(result["entropy_residual_J_per_K"]) <= 1.00001e-8 * result["entropy_scale_J_per_K"]
+                    close(recovered["properties"]["entropy_J_per_K"], target)
+                    t = recovered["temperature_K"]
+                    assert abs(t-1000) < .001
+                    reference = invoke(job.replace("T=1000", f"T={t:.17g}"))
+                    same_state(recovered, depleted_state(reference, free))
 
     # No free charge carrier remains to offset even a one-ULP imbalance.
     unbalanced = invoke(f"<Ion>V=1,T=1000,{mix},FIX=+1*Xe-.01,e--.010000000000000002,DEL=+1*Ar;")
@@ -1148,7 +1194,7 @@ def check_partial_bas_compositions(invoke, bas, data, rows):
                     assert point["status"] == "ok" and set(point["candidates"]) == free, point
                     if mode == "Ion":
                         sources = {r["species"]: r["source"] for r in point["thermodynamic_data"]["species"]}
-                        assert sources == {s: "NASA9_pinned" if s == "e-" else "ASTRA.BAS" for s in expected}
+                        assert sources == {s: "ASTRA.4/pc" if s == "e-" else "ASTRA.BAS" for s in expected}
                     else:
                         assert {r["species"] for r in point["astra_intervals"] if r["active"]} == expected
                     state = point["result"]["tp_result"] if axis.startswith("I=") else point["result"]

@@ -1681,7 +1681,8 @@ public:
                     warnings.push_back(name + " пропущен. При этой температуре нет термоданных ни в дополнении, ни в базе NASA.");
                 } else {
                     (void)nasa_properties(*group.original, temperature);
-                    if(group.original->charge && group.original->reference!="local_astra_bas_unverified" && (candidates.empty() ||
+                    if(group.original->charge && group.original->reference!="local_astra_bas_unverified" &&
+                       group.original->reference!=astra_electron_reference && (candidates.empty() ||
                        std::find(candidates.begin(),candidates.end(),name)!=candidates.end()))
                         warnings.push_back("Incomp: для "+name+" вне интервала замены использованы данные NASA9. Количество частиц может существенно отличаться от DOSBox.");
                 }
@@ -1758,6 +1759,7 @@ private:
 };
 
 constexpr char ion_bas_kind[] = "mixed_pinned_nasa_astra_unverified";
+constexpr char local_bas_kind[] = "local_astra_bas_unverified";
 
 void validate_bas_snapshot(const DosJob& job, const std::vector<Species>& snapshot) {
     const bool incomp=job.incomp_base && &snapshot==&job.incomp_base->rows;
@@ -1773,6 +1775,8 @@ void validate_bas_snapshot(const DosJob& job, const std::vector<Species>& snapsh
         expected.insert(names.begin(),names.end());
     }
     if (snapshot.size()!=expected.size()) throw std::runtime_error("ASTRA.BAS: incomplete mixture snapshot");
+    const bool astra_electron=job.ionized && !job.mx_catalog &&
+        std::any_of(snapshot.begin(),snapshot.end(),[](const auto& row){return row.charge>0;});
     for (const auto& species : snapshot) {
         const auto phase_ranges=index ? index->condensed_intervals(species.name) : astra_bas_condensed_intervals(species.name);
         if (!expected.erase(species.name) || species.condensed!=(phase_ranges!=0) || species.synthetic || species.intervals.empty() ||
@@ -1788,7 +1792,7 @@ void validate_bas_snapshot(const DosJob& job, const std::vector<Species>& snapsh
         }))throw std::runtime_error("ASTRA.BAS: species outside the mixture inventory: "+species.name);
         if (species.charge!=charge || species.atoms!=atoms)
             throw std::runtime_error("ASTRA.BAS: incorrect atom count or charge for "+species.name);
-        const Species* pinned=electron ? &find_species(nasa_species(),"e-") : nullptr;
+        const Species* pinned=electron ? &(astra_electron ? astra_default_electron() : find_species(nasa_species(),"e-")) : nullptr;
         if (pinned ? (species.reference!=pinned->reference || species.intervals.size()!=pinned->intervals.size()) :
                      (species.reference!="local_astra_bas_unverified"))
             throw std::runtime_error("ASTRA.BAS: unexpected source for "+species.name);
@@ -1802,7 +1806,7 @@ void validate_bas_snapshot(const DosJob& job, const std::vector<Species>& snapsh
                 throw std::runtime_error("ASTRA.BAS: invalid interval in mixture for "+species.name);
             if (pinned && (range.minimum_K!=pinned->intervals[i].minimum_K || range.maximum_K!=pinned->intervals[i].maximum_K ||
                            range.coefficients!=pinned->intervals[i].coefficients))
-                throw std::runtime_error("ASTRA.BAS: electron data must match the pinned NASA record");
+                throw std::runtime_error("ASTRA.BAS: electron data must match the selected reference");
         }
     }
 }
@@ -2256,12 +2260,12 @@ std::vector<Species> select_ion_bas_point(const std::vector<Species>& snapshot, 
             selected.push_back(*hot_nickel);
             extend_nickel_condensate(selected.back(),temperature,point.warnings);
         } else if(hot_nickel)point.warnings.push_back(nickel_gas_warning(temperature,hot_nickel->intervals.back().maximum_K));
-        point.ion_catalog_kind=ion_bas_kind;
+        point.ion_catalog_kind=local_bas_kind;
         return selected;
     }
     std::ostringstream message;
     message.imbue(std::locale::classic());
-    message<<std::setprecision(12)<<"При "<<temperature<<" K для набора ASTRA.BAS и электрона NASA отсутствуют данные: "
+    message<<std::setprecision(12)<<"При "<<temperature<<" K в ASTRA.BAS отсутствуют данные для веществ "
            <<missing<<". Для всей точки выбрана встроенная база NASA. Результаты могут отличаться от DOSBox.";
     point.warnings.push_back(message.str());
     point.ion_catalog_kind="NASA9_pinned";
@@ -2276,7 +2280,9 @@ void record_bas_sources(DosPoint& point,const std::vector<Species>& data,double 
         const auto* range=thermo_interval_at(row,temperature);
         if(!range)throw std::runtime_error("No active source interval for "+name);
         if(ions)
-            point.ion_species_sources.push_back(ion_fit_source(row,*range,using_bas && name!="e-" ? "ASTRA.BAS" : "NASA9_pinned"));
+            point.ion_species_sources.push_back(ion_fit_source(row,*range,
+                row.reference==astra_electron_reference ? astra_electron_reference :
+                using_bas && name!="e-" ? "ASTRA.BAS" : "NASA9_pinned"));
         else point.astra_intervals.push_back({name,range->minimum_K,range->maximum_K,true,{}});
     };
     for(const auto& name:point.candidates)record(name);
@@ -2964,7 +2970,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
         if(!incomp_fallback.empty())warning+="ASTRA.BAS: "+incomp_fallback+" ";
         if(!incomp_bas)warning+="Основа дополнения — газы и конденсаты NASA. Результаты могут отличаться от DOSBox. ";
         if(job.ionized && !result.implicit_astra_electron)
-            warning+="Если строка электрона не задана, используется электрон NASA9. ";
+            warning+="Если нет строки электрона, при наличии катиона в выбранной ASTRA.BAS используется электрон ASTRA.4/pc, при переходе на NASA используется электрон NASA9. ";
         if(!job.composition_catalogs.empty())
             warning="Для составов с подходящими строками data/astra-incomp.txt действует дополнение. "+warning;
         result.warnings.push_back(warning+"Пользовательские записи не проверены. Исходное стандартное давление пользовательских данных 101325 Па. Результат частичный.");
@@ -2981,9 +2987,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
         }
         result.warnings.push_back(bas_phase_warning(data,result));
     } else if(inverse_bas && job.ionized) {
-        result.thermodynamic_data=thermodynamic_data_provenance(nasa_species());
-        result.thermodynamic_data.kind=ion_bas_kind;
-        result.warnings.push_back("Во всём поиске температуры используются вещества из ASTRA.BAS и электрон из встроенной NASA9. Полная эквивалентность DOS ASTRA не установлена.");
+        result.thermodynamic_data={local_bas_kind,std::nullopt,std::nullopt};
+        result.implicit_astra_electron=true;
+        result.warnings.push_back("Во всём поиске температуры используются вещества из ASTRA.BAS и электрон ASTRA.4/pc. Полная эквивалентность DOS ASTRA не установлена.");
         result.warnings.push_back(bas_phase_warning(*inverse_bas,result));
     } else if(inverse_bas || (job.astra_user_database && job.local_astra_catalog_source == "ASTRA.BAS")) {
         result.thermodynamic_data.kind="local_astra_bas_unverified";
@@ -2997,7 +3003,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
         result.warnings.push_back("Inbibl: пользовательские коэффициенты не проверены; полнота базы, физическая точность и эквивалентность ASTRA не установлены. Исходное стандартное давление 101325 Па; коэффициент Hf трактуется как константа интегрирования. Результат частичный.");
     }
     result.warnings.push_back("Равновесие ограничено выбранными веществами и фазами; отсутствие графита в списке не доказывает отсутствия сажи.");
-    if(result.implicit_astra_electron)
+    if(result.implicit_astra_electron && user_astra)
         result.warnings.push_back("В таблице есть положительный ион без строки электрона. Электрон добавлен по коэффициентам ASTRA.4/pc. Неидеальность плазмы не учитывается.");
     else if(job.ionized && job.astra_user_database)
         result.warnings.push_back("Для расчёта ионизации используются ионы и электрон из таблицы задания. Неидеальность плазмы не учитывается.");
@@ -3577,7 +3583,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                     point.ps_result ? point.ps_result->tp_result :
                     point.uv_result ? point.uv_result->tv_result :
                     std::get<SingleSnapshot>(point.output->snapshot->result).hp_result->tp_result;
-                if (job.ionized) point.ion_catalog_kind=ion_bas_kind;
+                if (job.ionized) point.ion_catalog_kind=local_bas_kind;
                 record_bas_sources(point,data,state.temperature_K,result,job.ionized,true,external_budget);
             }
             if (check_xe2 && (!job.astra_user_database || use_nasa) && point.output &&
@@ -3710,6 +3716,14 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                     (!p.incomp_bas || p.ion_catalog_kind==ion_bas_kind);
             });
             if(!nasa)result.thermodynamic_data={"user_supplied_astra_unverified",std::nullopt,std::nullopt};
+            // A BAS-only implicit electron must not leak into a NASA
+            // fallback point. Each point also records its own source.
+            if(!result.implicit_astra_electron && job.ionized) {
+                result.implicit_astra_electron=std::any_of(result.points.begin(),result.points.end(),[](const auto& p){
+                    return p.incomp_bas && std::any_of(p.ion_species_sources.begin(),p.ion_species_sources.end(),
+                        [](const auto& row){return row.source==astra_electron_reference;});
+                });
+            }
         } else result.job.incomp_base.reset();
     }
     if(fallback_bas && std::any_of(result.points.begin(),result.points.end(),[](const DosPoint& p){
@@ -3747,11 +3761,16 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
     }
     if (ion_bas) {
         const bool selected=std::any_of(result.points.begin(),result.points.end(),[](const DosPoint& p) {
-            return p.ion_catalog_kind==ion_bas_kind;
+            return p.ion_catalog_kind==local_bas_kind;
         });
         if (selected) {
-            result.thermodynamic_data.kind=ion_bas_kind;
-            result.warnings.push_back("Для точек со смешанным каталогом выбрана локальная ASTRA.BAS и электрон e- из встроенной NASA9. Использована модель идеального газа. Полная эквивалентность DOS ASTRA не установлена.");
+            const bool nasa=std::any_of(result.points.begin(),result.points.end(),[](const auto& p){
+                return p.ion_catalog_kind=="NASA9_pinned";
+            });
+            if(nasa)result.thermodynamic_data.kind=ion_bas_kind;
+            else result.thermodynamic_data={local_bas_kind,std::nullopt,std::nullopt};
+            result.implicit_astra_electron=true;
+            result.warnings.push_back("В точках с ASTRA.BAS используется электрон ASTRA.4/pc. Использована модель идеального газа. Полная эквивалентность DOS ASTRA не установлена.");
             result.warnings.push_back(bas_phase_warning(*ion_bas,result));
             if (result.status=="complete") result.status="partial";
         } else {
@@ -4488,7 +4507,9 @@ std::string dos_json(const DosResult& r) {
      <<",\"revision\":"<<(provenance.revision?q(*provenance.revision):"null")
      <<",\"upstream_sha256\":"<<(provenance.upstream_sha256?q(*provenance.upstream_sha256):"null")
      <<",\"standard_pressure_Pa\":"<<provenance.standard_pressure_Pa;
-    if(r.job.astra_user_database || ((r.job.inverse_bas_species || r.job.mx_catalog) && !r.job.ionized))o<<",\"source_standard_pressure_Pa\":101325,\"user_data_verified\":false";
+    if(r.job.astra_user_database || provenance.kind==local_bas_kind ||
+       ((r.job.inverse_bas_species || r.job.mx_catalog) && !r.job.ionized))
+        o<<",\"source_standard_pressure_Pa\":101325,\"user_data_verified\":false";
     if(r.implicit_astra_electron) {
         const auto& fit=astra_default_electron().intervals.front();
         o<<",\"implicit_electron\":{\"source\":"<<q(astra_electron_reference)

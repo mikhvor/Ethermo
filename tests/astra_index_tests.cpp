@@ -475,7 +475,10 @@ void check_incomp_tables(const std::filesystem::path& path={}) {
         const auto products=amounts(report);
         const auto& point=report.points.at(0);
         check(point.incomp_bas && products.at(silver?"Ag+":"Cu+")>0 && products.at("e-")>0 &&
-              report.implicit_astra_electron==silver,"missing base or overlay cation");
+              report.implicit_astra_electron,"missing base or overlay cation");
+        check(std::any_of(point.ion_species_sources.begin(),point.ion_species_sources.end(),
+              [](const auto& row){return row.species=="e-" && row.source=="ASTRA.4/pc";}),
+              "electron source lost for BAS or overlay cation");
         const auto manual=run(input,point.candidates);
         check(manual.points.at(0).incomp_bas && amounts(manual)==products,
               "manual selection lost BAS metal ions");
@@ -680,6 +683,29 @@ void check_undiluted_silicates(const std::filesystem::path& path) {
     }
 }
 
+void check_zirconium_hint(const std::filesystem::path& path) {
+    // ASTRA EXAMPLE5. Preserve the default bracket until the user applies
+    // the suggested range, then use the same BAS snapshot and electron.
+    auto job=parse_dos("<INTE<PRTE<PRFULL<PRP>V=.0583,U=0,[Zr]=1,[O]=2;");
+    apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+    const auto first=execute_dos(job,{},nasa_species());
+    const auto& hint=first.points.at(0).temperature_hint;
+    check(hint && !first.points[0].error.empty() && !hint->nasa_fallback &&
+          hint->lower_K==4000 && hint->upper_K==6000,"missing EXAMPLE5 BAS hint");
+    DosOptions options;
+    options.t_min=hint->lower_K;
+    options.t_max=hint->upper_K;
+    options.temperature_bounds_explicit=true;
+    const auto repeated=execute_dos(job,options,nasa_species());
+    const auto& point=repeated.points.at(0);
+    check(point.uv_result && point.error.empty() && repeated.implicit_astra_electron &&
+          point.ion_catalog_kind=="local_astra_bas_unverified","EXAMPLE5 BAS retry failed");
+    const auto& state=point.uv_result->tv_result;
+    check(state.amounts.size()==16 && std::abs(state.temperature_K-hint->temperature_K)<1e-6 &&
+          std::abs(state.temperature_K-5936.88)<.1 && std::abs(state.pressure_Pa/98066.5-63.3972)<.01 &&
+          std::abs(state.charge_residual_mol)<1e-8 && state.max_kkt_residual<=1e-8,"EXAMPLE5 equilibrium");
+}
+
 // Optional audit of a user-supplied catalog. Neither the file nor its
 // thermodynamic coefficients are necessary for the regular CTest suite.
 void check_installed(const std::filesystem::path& path) {
@@ -721,6 +747,7 @@ void check_installed(const std::filesystem::path& path) {
         check_incomp_tables(path);
         check_silicate_balances(path);
         check_undiluted_silicates(path);
+        check_zirconium_hint(path);
         for(const auto* state:{"P=.1,T=3000","V=1,T=3000","P=.1,I=1500","V=1,U=1500","P=.1,S=5","V=1,S=5"}) {
             for(const auto* name:{"KRb","RbK"}) {
                 auto job=parse_dos(std::string("<Noion>")+state+",(10%K1Rb),(90%Ar),DEL="+name+";");
