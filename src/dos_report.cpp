@@ -780,8 +780,14 @@ bool consecutive_phases(std::vector<std::string>& names,const std::vector<Specie
     return true;
 }
 
+struct BasFallback {
+    const ElementVector& feed;
+    const std::vector<Species>& identities;
+};
+
 // Use the same identity checks for direct calculations and segmented searches.
-void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosResult& result,const CalculationBudget* budget=nullptr) {
+void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosResult& result,
+                         const CalculationBudget* budget=nullptr,const BasFallback* fallback=nullptr) {
     const auto checkpoint=[&](){if(budget)budget->checkpoint();};checkpoint();
     const auto resolve_species=[&](const DosExclusion& excluded,const char* operation,const std::vector<Species>& catalog,
                                    bool inactive_ion=false) {
@@ -843,7 +849,11 @@ void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosR
                 return !inactive_ion || catalog_formula_matches(row.name,false,row.charge,
                     formula_spelling(excluded.source_name.substr(excluded.source_name.find('*')+1)));
             });
-        const auto resolved=resolve_species(excluded,"DEL",absent ? inactive : data,inactive_ion);
+        // A DEL verified in BAS may only apply to another N composition.
+        // Keep its name for this row without requiring a NASA counterpart.
+        const bool absent_here=fallback && !excluded.charge && !dos_species_compatible(excluded.atoms,fallback->feed);
+        const auto& catalog=absent ? inactive : absent_here ? fallback->identities : data;
+        const auto resolved=resolve_species(excluded,"DEL",catalog,inactive_ion);
         if(resolved.empty())continue;
         if(std::find(result.excluded_species.begin(),result.excluded_species.end(),resolved)!=result.excluded_species.end())
             throw std::runtime_error("Duplicate resolved DEL species: "+excluded.source_name);
@@ -3118,7 +3128,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                 // fallback must not silently reintroduce a phase under an
                 // alias, for example C(gr) in place of C(c).
                 DosResult fallback;
-                resolve_dos_species(job,nasa_species(),fallback,active_selection_budget);
+                const BasFallback bas{*prepared.elements,resolution_data};
+                resolve_dos_species(job,nasa_species(),fallback,active_selection_budget,
+                                    !job.ionized && !job.composition_points.empty() ? &bas : nullptr);
                 if(fallback.excluded_species!=result.excluded_species || fallback.fixed_species!=result.fixed_species)
                     throw std::runtime_error("DEL/FIX: имена веществ в ASTRA.BAS и NASA различаются. Расчёт точки остановлен.");
             }

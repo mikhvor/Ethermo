@@ -901,6 +901,20 @@ def check_bas_temperature_limits(invoke, bas, data, rows, check_source):
         excluded = invoke(f"<Noion>{axis},T=3501,{oxygen},DEL=O2;")
         check_source(excluded, clipped)
         assert set(excluded["points"][0]["candidates"]) == {"O", "O3", "Ar"}
+
+        # Xe2 is known only to BAS. At 9000 K the NASA fallback needs its
+        # identity for the xenon row, but neither pure argon row can form it.
+        prefix = f"<Noion>{axis},T=9000,"
+        single = invoke(prefix + "(0%Xe),(50%Ar),DEL=Xe2;", expected=0)
+        grid = invoke(prefix + "(N0%Xe),(50%Ar),N0=0,50,0,DEL=Xe2;")
+        assert grid["excluded_species"] == [{"input": "Xe2", "resolved": "Xe2"}]
+        first, xenon, last = grid["points"]
+        assert xenon["status"] == "error" and "DEL species is unavailable: Xe2" in xenon["error"]
+        for argon in (first, last):
+            assert argon["thermodynamic_data"]["kind"] == "NASA9_pinned"
+            assert argon["status"] == "ok" and argon["candidates"] == ["Ar"]
+            same_state(argon["result"], single["points"][0]["result"])
+
         for temps, mix, name in (
             ("3500,3501,3500", "(80%Xe),(20%Ar),FIX=Xe2-1", "Xe2"),
             ("3500,3501,3500", "(10%C),(90%Ar)", "C(c)"),
