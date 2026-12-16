@@ -792,6 +792,68 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
             bad = invoke(path)
             assert bad.returncode == 2 and not bad.stdout and b'NUL' in bad.stderr, (codec, bad.stderr)
 
+    # Original DOSBox rows. Min130 and PrT0 lost the minus sign of U in
+    # different units. Only the echoed input, not these values, is recalculated.
+    te_heading = ' '*18 + 'Характеристики равновесия - техн' + ' '*21
+    si_mineral = '\r\n'.join((heading,
+        '      P=0.5729e-6    T=2000         V=1            S=2.89474      I=-13352.3 ',
+        '      U=\x0013352.3     M=7.10767     Cp=1.44754      k=1          Cp"=-0.10e+13'))
+    te_salt = '\r\n'.join((te_heading,
+        '      P=1.33512      T=1800         V=1            S=1.02558      I=-847.812 ',
+        '      U=\x00879.105     M=15.4357     Cp=0.207779     k=1.09131    Cp"=-0.10e+17'))
+    # PrT6 has adjacent NULs in U and an exponential k". PrT18 and PrT23
+    # print Mu in exponential notation next to a damaged k" or Z field.
+    te_cu_ni = '\r\n'.join((te_heading,
+        '      P=0.0547568    T=2300         V=1            S=0.416389     I=335.253  ',
+        '      U=\x0033.97       M=16.3569     Cp=0.139585     k=1.00401    Cp"=-0.19e+16',
+        '     k"=\x000.69e+16    A=54.4553     Mu=0.0000106   Lt=0.0454782  Lt"=-0.935431'))
+    te_si_ar = '\r\n'.join((te_heading,
+        '      P=1.01972      T=3500         V=8.84076      S=1.77148      I=3968.49  ',
+        '      U=3757.19      M=30.3793     Cp=0.191473     k=1.46049    Cp"=1.18049  ',
+        '     k"=\x00.35462      A=1034.77     Mu=0.7062e-5   Lt=0.0700586  Lt"=-0.088362'))
+    te_z = '\r\n'.join((te_heading,
+        '      P=0.879608     T=600          V=1            S=0.77753      I=-52.7498 ',
+        '      U=-73.3664     M=19.4521     Cp=0.123777     k=1.38428    Cp"=0.123777 ',
+        '     k"=1.38428      A=345.55      Mu=0.3805e-5   Lt=0.0250573  Lt"=0.0250573',
+        '     MM=51.4084   Cp.г=0.124361   k.г=1.6667    MM.г=39.948     R.г=21.224   ',
+        '      Z=\x00.30927     Пл=0           Bm=-0.20e-16',
+        '                  Содержание компонентов - мoль/кг             '))
+
+    bad_si = (si_mineral.replace('\x0013352.3', '\x0013353.3'),
+              si_mineral.replace(heading, 'Примечание'),
+              si_mineral.replace('0.5729e-6', '0.5729e-X'),
+              si_mineral.replace('13352.3     M=', '13352.3    M='),
+              si_mineral.replace('Cp=1.44754', 'Cp=1.44\x0054'))
+    bad_te = (te_salt.replace('\x00879.105', '\x00880.105'),
+              te_salt.replace('техн', 'техх'),
+              te_salt.replace('1.33512  ', '1.33512 '),
+              te_salt.replace('M=', 'X='),
+              te_cu_ni.replace('\x0033.97', '\x0034.97'),
+              te_cu_ni.replace('0.69e+16', '0.69e+1X'),
+              te_cu_ni.replace('0.69e+16', '0.69e 16'),
+              te_cu_ni[:-1],
+              te_si_ar.replace('0.7062e-5', '0.7062e-X'),
+              te_si_ar.replace('0.7062e-5', '0.7062e+5'),
+              te_si_ar.replace('Lt=', 'Xt='),
+              te_z.replace('0.3805e-5', '0.3805e- '),
+              te_z.replace('Пл=', 'XX='),
+              te_z.replace('мoль/кг', 'моль/кг'))
+    for echo, output, damaged_rows in (
+        (source, si_mineral, bad_si),
+        (source.replace('PrSI', 'PrTE'), '\r\n'.join((te_salt, te_cu_ni, te_si_ar, te_z)), bad_te),
+    ):
+        original = parsed(job(echo), 0)
+        for codec in ('cp866', 'utf8'):
+            path.write_bytes(frame([echo], output).encode(codec))
+            restored = parsed(invoke(path, '--dos-report-input'), 0)
+            assert restored == parsed(invoke(path), 0)
+            assert restored['input']['encoding'] == codec and restored['input']['source_text'].strip() == echo
+            assert restored['points'] == original['points']
+            for damaged in damaged_rows:
+                path.write_bytes(frame([echo], damaged).encode(codec))
+                bad = invoke(path, '--dos-report-input')
+                assert bad.returncode == 2 and not bad.stdout and b'NUL' in bad.stderr, (codec, damaged, bad.stderr)
+
     # U can also have four digits and two decimals after the lost character.
     u_wide = energy.replace('12345.7 ', '\x004321.76').replace('2.34567  ', '-0.89e+15')
     p_wide = pressure.replace('I=12345.6 ', 'I=-3951.39')

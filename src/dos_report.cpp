@@ -61,13 +61,16 @@ std::string_view trim_report_line(std::string_view line) {
 bool padded_equilibrium_row(std::string_view report, std::size_t input_end, std::size_t start, std::string_view line) {
     if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
     if ((line.size() != 77 && line.size() != 49) || line[8] != '\0') return false;
-    const auto number = [](std::string_view row, std::size_t at, std::size_t limit, std::string_view label) {
+    constexpr std::string_view si_title="Характеристики равновесия - СИ";
+    constexpr std::string_view te_title="Характеристики равновесия - техн";
+    const auto number = [](std::string_view row, std::size_t at, std::size_t limit, std::string_view label,
+                           bool technical=false) {
         if (row.substr(at,label.size()) != label) return false;
         auto value = row.substr(at+label.size(),limit-at-label.size());
         while (!value.empty() && value.back() == ' ') value.remove_suffix(1);
-        // Small SI pressures occupy nine characters in ASTRA.RES, e.g.
-        // 0.1235e-5 or 0.107e-14. Accept these layouts only for P.
-        if (const auto e = value.find('e'); label == "P=" && e != value.npos) {
+        // Small pressures and technical-unit viscosities fill nine
+        // characters in ASTRA.RES, e.g. 0.1235e-5 or 0.107e-14.
+        if (const auto e = value.find('e'); (label=="P=" || (technical && label=="Mu=")) && e!=value.npos) {
             return value.size()==9 && (e==6 || e==5) && value.substr(0,2)=="0." &&
                    value[2]!='0' && value.find_first_not_of("0123456789",2)==e &&
                    value[e+1]=='-' && value[e+2]!='0' &&
@@ -87,6 +90,15 @@ bool padded_equilibrium_row(std::string_view report, std::size_t input_end, std:
         const auto dot = value.find_first_not_of("0123456789");
         return !value.empty() && (dot == value.npos ||
             (dot > 0 && value[dot] == '.' && dot+1 < value.size() && value.find_first_not_of("0123456789",dot+1) == value.npos));
+    };
+    const auto pressure_row=[&](std::string_view row) {
+        return row.size()==77 && row.substr(0,6)=="      " &&
+               number(row,6,21,"P=") && number(row,21,36,"T=") && number(row,36,51,"V=") &&
+               number(row,51,66,"S=") && number(row,66,77,"I=");
+    };
+    const auto energy_tail=[&](std::string_view row) {
+        return row.size()==77 && number(row,21,35,"M=") && number(row,35,51,"Cp=") &&
+               number(row,51,64,"k=") && number(row,64,77,"Cp\"=");
     };
     const auto read=[](std::string_view field,double& value) {
         while(!field.empty() && field.back()==' ')field.remove_suffix(1);
@@ -118,17 +130,15 @@ bool padded_equilibrium_row(std::string_view report, std::size_t input_end, std:
         if(next==report.npos || trim_report_line(report.substr(next+1,report.find('\n',next+1)-next-1))
                 !="Содержание компонентов - мoль/кг")return false;
         const auto gas=previous(), transport=previous(), energy=previous(), pressure=previous(), heading=previous();
-        const bool valid=trim_report_line(heading)=="Характеристики равновесия - СИ" &&
-               pressure.size()==77 && pressure.substr(0,6)=="      " &&
-               number(pressure,6,21,"P=") && number(pressure,21,36,"T=") && number(pressure,36,51,"V=") &&
-               number(pressure,51,66,"S=") && number(pressure,66,77,"I=") &&
-               energy.size()==77 && energy.substr(0,6)=="      " && number(energy,6,21,"U=") &&
-               number(energy,21,35,"M=") && number(energy,35,51,"Cp=") && number(energy,51,64,"k=") && number(energy,64,77,"Cp\"=") &&
+        const bool technical=trim_report_line(heading)==te_title;
+        const bool valid=(technical || trim_report_line(heading)==si_title) && pressure_row(pressure) &&
+               energy_tail(energy) && energy.substr(0,6)=="      " && number(energy,6,21,"U=") &&
                transport.size()==77 && transport.substr(0,5)=="     " && number(transport,5,21,"k\"=") &&
-               number(transport,21,35,"A=") && number(transport,35,50,"Mu=") && number(transport,50,64,"Lt=") && number(transport,64,77,"Lt\"=") &&
+               number(transport,21,35,"A=") && number(transport,35,50,"Mu=",technical) && number(transport,50,64,"Lt=") && number(transport,64,77,"Lt\"=") &&
                gas.size()==81 && gas.substr(0,5)=="     " && number(gas,5,18,"MM=") && number(gas,18,35,"Cp.г=") &&
                number(gas,35,50,"k.г=") && number(gas,50,67,"MM.г=") && number(gas,67,81,"R.г=");
         if(!valid || !one_decimal)return valid;
+        if(technical)return false;
         // A truncated Z can also leave a single digit. Check the condensed
         // mass fraction against the gas volume, allowing for printed SI data.
         double p{},t{},v{},r{};
@@ -140,26 +150,42 @@ bool padded_equilibrium_row(std::string_view report, std::size_t input_end, std:
     }
     if (line.substr(0,8) == "      U=") {
         const auto dot=line.find_first_not_of("0123456789",9);
-        // All three widths occur in ASTRA.RES. With two remaining
-        // integer digits the printed U value has three fractional digits.
-        if ((dot!=11 && dot!=12 && dot!=13) || line[dot]!='.')return false;
+        if (dot<10 || dot>14 || line[dot]!='.')return false;
         const auto end=line.find_first_not_of("0123456789",dot+1);
-        const bool one_decimal=dot==12 && end==14 && line.substr(14,7)=="       ";
-        if (!one_decimal && !(end==15 && line.substr(15,6)=="      ") &&
-            !(dot==13 && end==16 && line.substr(16,5)=="     "))return false;
+        if(end<=dot+1 || end>16 || line.find_first_not_of(' ',end)!=21)return false;
         const auto pressure=previous(), heading=previous();
-        const bool valid=trim_report_line(heading)=="Характеристики равновесия - СИ" &&
-               pressure.size()==77 && pressure.substr(0,6)=="      " &&
-               number(pressure,6,21,"P=") && number(pressure,21,36,"T=") && number(pressure,36,51,"V=") &&
-               number(pressure,51,66,"S=") && number(pressure,66,77,"I=") &&
-               number(line,21,35,"M=") && number(line,35,51,"Cp=") && number(line,51,64,"k=") && number(line,64,77,"Cp\"=");
-        if (!valid || !one_decimal) return valid;
+        const bool technical=trim_report_line(heading)==te_title;
+        if((!technical && trim_report_line(heading)!=si_title) || !pressure_row(pressure) || !energy_tail(line))
+            return false;
+        const bool wide_si=!technical && dot==14 && end==16;
+        if(technical) {
+            if(!((end==14 && (dot==10 || dot==11)) || (end==15 && dot<=12) ||
+                 (end==16 && (dot==12 || dot==13))))return false;
+        } else if(!wide_si && !(dot==12 && end==14))
+            return (end==15 && dot>=11 && dot<=13) || (dot==13 && end==16);
 
-        // A truncated field also looks like NUL + ddd.d. Compare the surviving
-        // tenths against the SI identity, without restoring any report bytes.
+        // Verify the surviving digits against I - PV. No character
+        // from the result is ever used to recover the input or its units.
         double p{},v{},h{},suffix{};
         if(!read(pressure.substr(8,13),p) || !read(pressure.substr(38,13),v) ||
-           !read(pressure.substr(68,9),h) || !read(line.substr(9,5),suffix) || p<=0 || v<=0)return false;
+           !read(pressure.substr(68,9),h) || !read(line.substr(9,end-9),suffix) || p<=0 || v<=0)return false;
+        if(technical || wide_si) {
+            const double factor=technical ? 98.0665/4.184 : 1000.;
+            const double u=std::fma(-factor*p,v,h);
+            const double place=std::pow(10.,static_cast<int>(dot)-9);
+            const double leading=std::round((u-suffix)/place);
+            const bool minus=u<0 && suffix>=place/10.;
+            if(!minus && (wide_si || !(leading>=1 && leading<=9)))return false;
+            const double printed=minus ? -suffix : leading*place+suffix;
+            // ASTRA prints at most six significant digits, sometimes
+            // dropping trailing zeroes. Small fixed-point P stops at 1e-7.
+            const auto half_unit=[](double x) {
+                return x==0 ? 0. : .5*std::pow(10.,std::floor(std::log10(std::abs(x)))-5);
+            };
+            const double tolerance=half_unit(h)+half_unit(printed)+
+                factor*(v*std::max(5e-8,half_unit(p))+p*half_unit(v));
+            return std::abs(u-printed)<=tolerance && tolerance<.5;
+        }
         const double u=std::fma(-1000*p,v,h);
         if(!(u>-1000 && u<10000))return false;
         const auto tenths=std::lround(u*10);
@@ -170,24 +196,25 @@ bool padded_equilibrium_row(std::string_view report, std::size_t input_end, std:
     // Cu and Li tables can retain two or three integer digits after
     // the missing character. Keep the field width and the A= position.
     const auto dot=line.find_first_not_of("0123456789",9);
-    if(line.substr(0,8)!="     k\"=" || (dot!=9 && dot!=11 && dot!=12) || line[dot]!='.')return false;
+    if(line.substr(0,8)!="     k\"=" || dot<9 || dot>12 || line[dot]!='.')return false;
     const auto end=line.find_first_not_of("0123456789",dot+1);
-    if ((end!=15 && !(dot==9 && end==14)) ||
-        line.find_first_not_of(' ',end)!=21 ||
-        !number(line,21,35,"A=") || !number(line,35,50,"Mu=") || !number(line,50,64,"Lt=") || !number(line,64,77,"Lt\"="))
-        return false;
     const auto energy = previous(), pressure = previous(), heading = previous();
-    if(dot!=9 && (pressure.size()!=77 || energy.size()!=77 ||
-       !number(pressure,6,21,"P=") || !number(pressure,21,36,"T=") || !number(pressure,36,51,"V=") ||
-       !number(pressure,51,66,"S=") || !number(pressure,66,77,"I=") ||
-       !number(energy,6,21,"U=") || !number(energy,21,35,"M=") || !number(energy,35,51,"Cp=") ||
-       !number(energy,51,64,"k=") || !number(energy,64,77,"Cp\"=")))return false;
+    const auto title=trim_report_line(heading);
+    const bool technical=title==te_title;
+    const bool scientific=technical && end==13 && (dot==9 || (dot==10 && line[9]=='0')) &&
+        line[dot+1]!='0' && line.substr(13,2)=="e+" && line[15]!='0' && line.find_first_not_of("0123456789",15)==17;
+    if(!scientific && (dot==10 || (end!=15 && !(dot==9 && end==14))))return false;
+    if(line.find_first_not_of(' ',scientific?17:end)!=21 ||
+       !number(line,21,35,"A=") || !number(line,35,50,"Mu=",technical) ||
+       !number(line,50,64,"Lt=") || !number(line,64,77,"Lt\"="))return false;
+    // A preceding NUL in U was already checked by validate_report_padding.
+    if((technical || dot!=9) && (!pressure_row(pressure) || !energy_tail(energy) ||
+       (!(technical && energy[8]=='\0') && !number(energy,6,21,"U="))))return false;
     // EXAMPLE3 uses this exact mix of Latin and Cyrillic letters on
     // all five rows with a missing first character in k" (NUL + dd.ddd).
-    const auto title=trim_report_line(heading);
     return energy.substr(0,8) == "      U=" && energy.find("M=") == 21 &&
            pressure.substr(0,8) == "      P=" && pressure.find("T=") == 21 &&
-           (title=="Характеристики равновесия - СИ" || (dot==11 && title=="Xapaктepиcтики paвновесия - СИ"));
+           (technical || title==si_title || (dot==11 && title=="Xapaктepиcтики paвновесия - СИ"));
 }
 void validate_report_padding(std::string_view report, std::size_t input_end) {
     for (auto pos = report.find('\0'); pos != report.npos; pos = report.find('\0',pos+1)) {
