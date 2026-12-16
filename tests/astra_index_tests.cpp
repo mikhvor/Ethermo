@@ -804,6 +804,67 @@ void check_mineral_traces(const std::filesystem::path& path) {
     }
 }
 
+void check_salt_traces(const std::filesystem::path& path) {
+    const auto f=*element_index("F"),cl=*element_index("Cl"),na=*element_index("Na");
+    const auto k=*element_index("K"),ca=*element_index("Ca"),mg=*element_index("Mg");
+    // Independent 60-digit calculation from BAS at 500 and 800 K. Saturate
+    // both salts and solve for the Cl and F potentials, admitting CaF2
+    // when the unconstrained vapor would supersaturate it.
+    struct Pair {
+        const char *first,*second;
+        std::size_t fluoride_metal;
+        double gas[2],halogen[2],third_phase[2];
+    };
+    const Pair pairs[]{
+        {"K1Cl","NaF",na,{1.92810790746e-14,4.42407794863e-6},{8.57580282950e-27,2.41256967547e-14},{}},
+        {"NaCl","CaF2",ca,{3.45243962636e-15,1.56770075894e-6},{2.33760594424e-26,4.34032900605e-14},{}},
+        {"MgF2","CaCl2",mg,{5.94133107783e-21,8.76296357959e-10},{2.87429226806e-30,2.54800920427e-16},
+         {5.80042449530e-21,7.95584761295e-10}}
+    };
+    const double temperatures[]{500,800,1000};
+    for(const auto& pair:pairs)for(bool ion:{false,true})for(bool volume:{false,true})for(bool diluted:{false,true}) {
+        if(!volume && !diluted)continue;
+        const auto portion=diluted?"(45%":"(50%";
+        const auto input=std::string(ion?"<Ion>":"<Noion>")+(volume?"V=1":"P=.1")+",T=500,800,1000,"+
+            portion+pair.first+"),"+portion+pair.second+(diluted?"),(10%Ar);":");");
+        auto job=parse_dos(input);
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        check(report.job.local_astra_catalog_source=="ASTRA.BAS" && report.points.size()==3,
+              "missing installed salt series");
+        for(std::size_t i=0;i<report.points.size();++i) {
+            const auto& point=report.points[i];
+            const auto& state=direct_state(point);
+            check(state.temperature_K==temperatures[i] && state.ionized==ion && state.max_kkt_residual<=1e-8 &&
+                  state.input_element_moles==job.elements,"invalid salt equilibrium or input");
+            Balance halogen,fluoride,charge;
+            double gas=0,caf2=0;
+            unsigned solids=0;
+            for(const auto& a:state.amounts) {
+                const auto& row=find_species(point.output->snapshot->thermodynamic_data,a.name);
+                const auto& b=row.atoms;
+                check(a.moles>=0 && a.charge==row.charge,"invalid salt amount or charge");
+                // Every neutral salt cancels in Q. Even a tiny third solid
+                // contributes to the independent fluoride exchange balance.
+                halogen.add((b[f]+b[cl]-b[na]-b[k]-2*(b[mg]+b[ca]))*a.moles);
+                fluoride.add((b[f]-(pair.fluoride_metal==na?1.:2.)*b[pair.fluoride_metal])*a.moles);
+                charge.add(row.charge*a.moles);
+                if(!row.condensed)gas+=a.moles;
+                else if(a.moles>0)++solids;
+                if(a.name=="CaF2(c)")caf2=a.moles;
+            }
+            check(halogen.trace_matches() && fluoride.trace_matches() && charge.matches(),"unbalanced salt traces");
+            if(!ion && !diluted && i<2) {
+                const double third=pair.third_phase[i];
+                check(std::abs(gas/pair.gas[i]-1)<1e-7 && std::abs(halogen.plus/pair.halogen[i]-1)<1e-7,
+                      "wrong salt vapor or halogen trace");
+                check(solids==(third>0?3u:2u) && (third==0 || std::abs(caf2/third-1)<1e-7),
+                      "wrong active salt phases or CaF2 trace");
+            }
+        }
+    }
+}
+
 void check_zirconium_hint(const std::filesystem::path& path) {
     // ASTRA EXAMPLE5. Preserve the default bracket until the user applies
     // the suggested range, then use the same BAS snapshot and electron.
@@ -869,6 +930,7 @@ void check_installed(const std::filesystem::path& path) {
         check_silicate_balances(path);
         check_undiluted_silicates(path);
         check_mineral_traces(path);
+        check_salt_traces(path);
         check_zirconium_hint(path);
         for(const auto* state:{"P=.1,T=3000","V=1,T=3000","P=.1,I=1500","V=1,U=1500","P=.1,S=5","V=1,S=5"}) {
             for(const auto* name:{"KRb","RbK"}) {

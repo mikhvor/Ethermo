@@ -165,7 +165,20 @@ struct Search {
     // in the feed can be large relative to the remaining vapor.
     std::optional<SaturationCandidate> congruent(Index k) {
         const auto& a=solid_atoms[k];
-        if(!(a[0]>0 && a[1]>0 && a[2]>0))return {};
+        // Eliminating a disjoint salt can leave an exactly zero inventory
+        // in one direction. Its signed vapor balance is still independent.
+        Index p=0;
+        if(!(a[0]>0 && a[1]>0 && a[2]>0)) {
+            if(eliminated==none)return {};
+            Index zeros=0;
+            for(Index e=0;e<3;++e) {
+                if(a[e]>0)p=e;
+                else if(a[e]==0 && feed[e]==0)++zeros;
+                else return {};
+            }
+            if(zeros!=1)return {};
+        }
+        const Index q=(p+1)%3,r=(p+2)%3;
         // A feed parallel to the solid except for one element can
         // have a macroscopic excess or only a rounding remainder. Keep
         // that element out of the other balance in both cases.
@@ -181,8 +194,9 @@ struct Search {
             }
         }
         const bool enriched=excess!=Triple{};
-        const double total=feed[0]/a[0];
-        for(Index e=1;!enriched && e<3;++e) {
+        const double total=feed[p]/a[p];
+        for(Index e=0;!enriched && e<3;++e) {
+            if(e==p || a[e]==0)continue;
             const double n=feed[e]/a[e];
             if(std::nextafter(std::nextafter(n,total),total)!=total)return {};
         }
@@ -193,9 +207,11 @@ struct Search {
             iterations+(limit-iterations)/2 : limit;
         if(stop==iterations)return {};
         double x=solids.g_rt[k]/(a[0]+a[1]+a[2]),y=x;
-        Triple axis{0,0,1};
+        Triple axis{},alternative{};
+        axis[r]=1;
+        alternative[q]=-1;
         auto d1=projection(a,axis);
-        const auto other=projection(a,Triple{0,-1,0});
+        const auto other=projection(a,alternative);
         // Eliminate the most abundant independent gas from the second
         // equation. Otherwise both balances can lose the same trace.
         vapor({x,x,x},d1);
@@ -206,7 +222,7 @@ struct Search {
         }
         if(anchor==none)return {};
         const Triple& direction=enriched ? excess : gas_atoms[anchor];
-        if(exact_centered_determinant(direction,a,axis)==0) {axis={0,-1,0};d1=other;}
+        if(exact_centered_determinant(direction,a,axis)==0) {axis=alternative;d1=other;}
         const auto d2=projection(a,direction);
         const double target1=feed_projection(a,axis);
         const double target2=feed_projection(a,direction);
@@ -217,7 +233,11 @@ struct Search {
             return plus-minus;
         };
         const auto point=[&](double x,double y) {
-            return Triple{(solids.g_rt[k]-a[1]*x-a[2]*y)/a[0],x,y};
+            Triple lambda{};
+            lambda[p]=(solids.g_rt[k]-a[q]*x-a[r]*y)/a[p];
+            lambda[q]=x;
+            lambda[r]=y;
+            return lambda;
         };
         const auto equations=[&](double x,double y) {
             const auto lambda=point(x,y);
@@ -238,7 +258,7 @@ struct Search {
                 }
                 const auto gas=vapor(lambda,d1);
                 const double log_n=gas.log_z+log_scale;
-                const double solid=total-std::exp(log_n)*gas.mean[0]/a[0];
+                const double solid=total-std::exp(log_n)*gas.mean[p]/a[p];
                 if(!(solid>0))return {};
                 return SaturationCandidate{{lambda.begin(),lambda.end()},log_n,gas.charge,{{k,solid}},iterations};
             }
@@ -254,8 +274,8 @@ struct Search {
             for(double scale=1;stop-iterations>=2;scale*=.5) {
                 const double tx=x+scale*sx,ty=y+scale*sy;
                 if((tx==x && ty==y) || !std::isfinite(tx) || !std::isfinite(ty))break;
-                const auto r=equations(tx,ty);
-                if(std::max(std::abs(r[0]),std::abs(r[1]))<norm) {
+                const auto trial=equations(tx,ty);
+                if(std::max(std::abs(trial[0]),std::abs(trial[1]))<norm) {
                     x=tx;y=ty;accepted=true;break;
                 }
             }
@@ -367,8 +387,22 @@ struct Search {
             };
             const double x=quantity(u,v),y=quantity(v,u);
             if(!(x>0 && y>0))return {};
-            for(Index e=0;e<3;++e)
-                if(!(std::abs(remainder[e]-x*u[e]-y*v[e])<=1e-11*feed[e]))return {};
+            for(Index e=0;e<3;++e) {
+                double scale=feed[e];
+                if(scale==0) {
+                    // Opposite signs after projection can give a zero
+                    // total. Compare the residual to the participating
+                    // trace amounts, never to the original bulk salt.
+                    scale=std::abs(x*u[e])+std::abs(y*v[e]);
+                    if(c!=none)scale+=std::abs(result.solids.front().second*solid_atoms[c][e]);
+                    for(Index i=0;i<weights.size();++i) {
+                        if((i&31)==0)check();
+                        scale+=std::exp(weights[i]+log_n-gas.log_z)*std::abs(gas_atoms[i][e]);
+                    }
+                    if(!std::isfinite(scale))return {};
+                }
+                if(!(std::abs(remainder[e]-x*u[e]-y*v[e])<=1e-11*scale))return {};
+            }
             result.solids.emplace_back(a,x);
             result.solids.emplace_back(b,y);
             result.potentials.assign(lambda.begin(),lambda.end());
@@ -469,14 +503,20 @@ std::optional<SaturationCandidate> ternary_saturation(const Request& req,const s
         // Eliminate one saturated phase A with a unit coefficient for p.
         // Since a_A.lambda=g_A, each remaining species i has reduced
         // column a_i - a_ip a_A and reduced cost g_i - a_ip g_A.
-        for(Index i:{remaining[0],remaining[1]}) {
-            const auto& a=solids.species[i]->atoms;
-            for(int p:coupled)if(a[p]==1 && std::all_of(coupled.begin(),coupled.end(),[&](int e){
-                return e==p || req.element_moles[e]>a[e]*req.element_moles[p];
-            })) {
-                pivot=p;
-                search.eliminated=i;
-                break;
+        // Prefer a strictly positive reduced inventory. A stoichiometric
+        // pair of disjoint salts needs one exact zero (e.g. Cl - K).
+        for(bool allow_zero:{false,true}) {
+            for(Index i:{remaining[0],remaining[1]}) {
+                const auto& a=solids.species[i]->atoms;
+                for(int p:coupled)if(a[p]==1 && std::all_of(coupled.begin(),coupled.end(),[&](int e){
+                    return e==p || req.element_moles[e]>a[e]*req.element_moles[p] ||
+                           (allow_zero && std::fma(-a[e],req.element_moles[p],req.element_moles[e])==0);
+                })) {
+                    pivot=p;
+                    search.eliminated=i;
+                    break;
+                }
+                if(pivot!=none)break;
             }
             if(pivot!=none)break;
         }

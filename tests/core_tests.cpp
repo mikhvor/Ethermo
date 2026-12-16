@@ -485,6 +485,17 @@ static void ternary_saturation_tests() {
     check(i<2,"unexpected third phase");
     near(n,1.875+i,1e-10,"two-phase inventory");
   }
+  // Both disjoint compounds have exact feed ratios. The vapor carries
+  // 1/4 mol of each exchange product and 1/8 mol of each free atom.
+  const Species zw{"ZW(s)",{0,0,1,1},true},xw{"XW",{1,0,0,1}},yz_gas{"YZ",{0,1,1}};
+  const Request salts{1000,0,{2,2,3,3},{},false,gas_constant*1000/standard_pressure};
+  const auto exchange=detail::ternary_saturation(salts,{0,1,2,3},
+      {{&x,&y,&z,&w,&xw,&yz_gas},{std::log(8.),std::log(8.),std::log(8.),std::log(8.),std::log(4.),std::log(4.)}},
+      {{&xy,&zw},{0,0}},1000,true);
+  check(exchange && exchange->solids.size()==2,"missing disjoint salt phases");
+  near(std::exp(exchange->log_gas_moles),1.,1e-10,"salt exchange vapor amount");
+  for(double mu:exchange->potentials)near(mu,0.,1e-10,"salt exchange potential");
+  for(const auto& [i,n]:exchange->solids)near(n,1.625+i,1e-10,"disjoint salt inventory");
   // Only H2 carries hydrogen in the vapor, but the trace balance
   // O - 2 C - H/2 must retain hydrogen when H2O(s) is saturated.
   const std::vector<Species> split{

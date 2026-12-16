@@ -525,10 +525,21 @@ Vector centered_pair_difference(const Model& model) {
     }
     return difference;
 }
+void verify_salt_traces(const Model&,const Result&);
 void verify_centered_balances(const Model& model,const Result& result,
                               const std::optional<PairedPhase>& pair=std::nullopt) {
     const size_t count=model.gases.size()+model.solids.size();
     if(result.amounts.size()<count)throw std::runtime_error("Missing free species in centered balance");
+    if(model.active_elements.size()>=4 && model.solids.size()>=2 && model.req.fixed_species.empty()) {
+        size_t active=0;
+        for(size_t i=model.gases.size();i<count;++i) {
+            checkpoint(model.req.budget);
+            if(result.amounts[i].moles>0 && ++active==2) {
+                verify_salt_traces(model,result);
+                break;
+            }
+        }
+    }
     if(pair) {
         // Verify the projected balance on the actual returned quantities,
         // including any non-cancelling active solid (e.g. a nitride).
@@ -637,6 +648,76 @@ void seed_saturated_pair(const Model& model,Vector& x,unsigned& iterations,unsig
 }
 
 using detail::exact_centered_determinant;
+struct BinaryPhase { const Species* phase; size_t first,second; };
+std::optional<BinaryPhase> binary_phase(const std::vector<int>& active,const Species* species) {
+    size_t first=active.size(),second=active.size();
+    for(size_t j=0;j<active.size();++j)if(species->atoms[active[j]]>0) {
+        if(first==active.size())first=j;
+        else if(second==active.size())second=j;
+        else return std::nullopt;
+    }
+    if(second==active.size())return std::nullopt;
+    return BinaryPhase{species,first,second};
+}
+
+// In a mixture of two salts, exchange products can dominate both
+// binary balances. Cancel the largest such contribution as well, e.g.
+// Cl - K and F - Na alone can hide a discrepancy in Cl + F - K - Na.
+void verify_salt_traces(const Model& model,const Result& result) {
+    const auto coupled=detail::coupled_phase_elements(model.req,model.active_elements,
+        {model.gases,model.gas_g},{model.solids,model.solid_g});
+    if(coupled.size()!=4)return;
+    std::vector<BinaryPhase> pairs;
+    const auto& feed=model.req.element_moles;
+    for(const auto* phase:model.solids) {
+        checkpoint(model.req.budget);
+        const auto pair=binary_phase(coupled,phase);
+        if(!pair)continue;
+        const int i=coupled[pair->first],j=coupled[pair->second];
+        // Only exact feed ratios cancel here. A real excess, however
+        // small, stays in the full signed balances of the phase search.
+        if(centered_difference(*phase,i,j,feed[i],feed[j])!=0)continue;
+        if(std::none_of(pairs.begin(),pairs.end(),[&](const BinaryPhase& p){
+            return p.first==pair->first && p.second==pair->second;
+        }))pairs.push_back(*pair);
+    }
+    for(const auto& a:pairs)for(const auto& b:pairs) {
+        checkpoint(model.req.budget);
+        if(a.first>=b.first || a.second==b.first || a.second==b.second)continue;
+        const auto difference=[&](const BinaryPhase& p,const Species& s){
+            const int i=coupled[p.first],j=coupled[p.second];
+            return centered_difference(s,i,j,p.phase->atoms[i],p.phase->atoms[j]);
+        };
+        using Row=std::array<double,3>;
+        std::vector<Row> rows;
+        rows.reserve(model.gases.size()+model.solids.size());
+        double largest=0;
+        Row anchor{};
+        for(size_t i=0;i<model.gases.size()+model.solids.size();++i) {
+            checkpoint(model.req.budget);
+            const auto& s=i<model.gases.size()?*model.gases[i]:*model.solids[i-model.gases.size()];
+            const Row row{difference(a,s),difference(b,s),0};
+            rows.push_back(row);
+            if((row[0]!=0 || row[1]!=0) && result.amounts[i].moles>largest) {
+                anchor=row;
+                largest=result.amounts[i].moles;
+            }
+        }
+        if(anchor[0]==0 || anchor[1]==0)continue;
+        double positive=-std::numeric_limits<double>::infinity(),negative=positive;
+        for(size_t i=0;i<rows.size();++i) {
+            checkpoint(model.req.budget);
+            if(result.amounts[i].moles==0)continue;
+            const double d=exact_centered_determinant(rows[i],anchor,Row{0,0,1});
+            if(d==0)continue;
+            auto& sum=d>0?positive:negative;
+            sum=log_add(sum,std::log(result.amounts[i].moles)+std::log(std::abs(d)));
+        }
+        if(positive==negative && positive==-std::numeric_limits<double>::infinity())continue;
+        if(!(std::abs(positive-negative)<=1e-8))
+            throw TPNumericalError("Salt vapor trace balance failed verification");
+    }
+}
 std::optional<PairedPhase> paired_phase(const Model& model,const ElementVector& feed,
                                         const Species* fixed_ion=nullptr,bool vapor_projection=false) {
     if(!model.req.fixed_species.empty() && !fixed_ion)return std::nullopt;
@@ -664,22 +745,13 @@ std::optional<PairedPhase> paired_phase(const Model& model,const ElementVector& 
         }
         return result;
     };
-    struct BinaryPhase { const Species* phase; size_t first,second; };
     std::vector<BinaryPhase> binary;
-    const auto add_binary=[&](const Species* species) {
-        size_t first=active.size(),second=active.size();
-        for(size_t j=0;j<active.size();++j)if(species->atoms[active[j]]>0) {
-            if(first==active.size())first=j;
-            else if(second==active.size())second=j;
-            else return false;
-        }
-        if(second==active.size())return false;
-        binary.push_back({species,first,second});
-        return true;
-    };
     for(const auto* phase:model.solids) {
         checkpoint(model.req.budget);
-        if(!add_binary(phase) || vapor_projection)continue;
+        const auto entry=binary_phase(active,phase);
+        if(!entry)continue;
+        binary.push_back(*entry);
+        if(vapor_projection)continue;
         const auto& positions=binary.back();
         const int a=active[positions.first],b=active[positions.second];
         const double target=-centered_difference(*phase,a,b,feed[a],feed[b]);
@@ -698,7 +770,8 @@ std::optional<PairedPhase> paired_phase(const Model& model,const ElementVector& 
         // carriers so the remaining oxygen balance is evaluated on traces.
         for(const auto* gas:model.gases) {
             checkpoint(model.req.budget);
-            if(!gas->charge)add_binary(gas);
+            if(gas->charge)continue;
+            if(auto entry=binary_phase(active,gas))binary.push_back(*entry);
         }
     }
     // Two phases may share an element, e.g. Cl = 2 Mg + 2 Ca. Replace only
