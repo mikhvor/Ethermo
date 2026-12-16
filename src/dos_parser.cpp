@@ -179,20 +179,31 @@ public:
         if(literal)*literal=std::move(token);
         return v;
     }
+    // Both feed and product formulas can lose a coefficient digit in an
+    // ASTRA report. A wrap before the next element is not a split number.
+    void formula_character(std::string& result) {
+        const char c=s[pos++];
+        result+=c;
+        const auto gap=pos;
+        ws();
+        if(!number_breaks || gap==pos || pos==s.size())return;
+        // A leading sign in DEL=-1*O belongs to the ion prefix. It is
+        // not an exponent sign within a numeric coefficient.
+        const bool sign=(c=='+' || c=='-') && result.size()>1;
+        const bool mantissa=digit(c) || c=='.';
+        const bool after_e=(c=='e' || c=='E') && result.size()>1 && digit(result[result.size()-2]);
+        const auto next=s[pos];
+        bool split=(mantissa || sign || after_e) && (digit(next) || next=='.');
+        if(mantissa && (next=='e' || next=='E')) {
+            // E can also start an element symbol, e.g. Er.
+            const auto follow=s.find_first_not_of(" \t\r\n",pos+1);
+            split=follow<s.size() && (digit(s[follow]) || s[follow]=='+' || s[follow]=='-');
+        }
+        if(split)for(size_t i=gap;i<pos;++i)if(s[i]=='\n')number_breaks->push_back(i);
+    }
     std::string formula() {
         ws(); std::string result;
-        while(pos<s.size() && s[pos]!=')' && s[pos]!='[') {
-            const char c=s[pos++];
-            result+=c;
-            const auto gap=pos;
-            ws();
-            // Report frames can clip a digit inside a coefficient. Record
-            // only numeric continuations, not a wrap before the next element.
-            if(number_breaks && gap<pos && pos<s.size() &&
-               (digit(c) || c=='.' || c=='+' || c=='-') && (digit(s[pos]) || s[pos]=='.')) {
-                for(size_t i=gap;i<pos;++i)if(s[i]=='\n')number_breaks->push_back(i);
-            }
-        }
+        while(pos<s.size() && s[pos]!=')' && s[pos]!='[')formula_character(result);
         if(result.empty()) fail("expected formula"); return result;
     }
     bool done() { ws(); return pos==s.size(); }
@@ -967,10 +978,8 @@ DosJob Parser::parse(const AstraDirective* catalog) {
                 if(!keys.insert(key).second)fail("duplicate solution assignment "+key);
                 DosMixture mixture;mixture.id=static_cast<unsigned>(key[2]-'0');mixture.technical_units=technical_units;
                 for(;;) {
-                    ws();const auto start=pos;
-                    while(pos<s.size() && s[pos]!=',' && s[pos]!=';' && s[pos]!='(') ++pos;
-                    const auto raw_name=s.substr(start,pos-start);std::string name;
-                    for(char c:raw_name)if(c!=' '&&c!='\t'&&c!='\r'&&c!='\n')name+=c;
+                    ws();std::string name;
+                    while(pos<s.size() && s[pos]!=',' && s[pos]!=';' && s[pos]!='(')formula_character(name);
                     if(name.size()<3 || (name[0]!='k' && name[0]!='K') || name[1]!='*')fail("solution component must be a condensed species k*formula");
                     ElementVector atoms{};
                     try {atoms=parse_formula(name.substr(2),DosFormulaSyntax::astra);}catch(const std::exception& e){fail(std::string("invalid solution component: ")+e.what());}
@@ -1055,8 +1064,7 @@ DosJob Parser::parse(const AstraDirective* catalog) {
                             const bool exponent_minus=pos>1 && digit(s[pos-2]) && (s[pos-1]=='e'||s[pos-1]=='E') && pos+1<s.size() && digit(s[pos+1]);
                             if(!negative_charge && !electron_minus && !exponent_minus)break;
                         }
-                        ++pos;
-                        if(c!=' ' && c!='\t' && c!='\r' && c!='\n')species_name+=c;
+                        formula_character(species_name);
                     }
                     if(species_name.empty())fail("expected FIX species");
                     const auto phase_prefix=astra_condensed_prefix(species_name);
@@ -1090,10 +1098,7 @@ DosJob Parser::parse(const AstraDirective* catalog) {
                 if(!j.exclusions.empty())repeated_constraint=true;
                 for(;;) {
                     ws(); std::string name;
-                    while(pos<s.size() && s[pos]!=',' && s[pos]!=';') {
-                        const char c=s[pos++];
-                        if(c!=' ' && c!='\t' && c!='\r' && c!='\n') name+=c;
-                    }
+                    while(pos<s.size() && s[pos]!=',' && s[pos]!=';')formula_character(name);
                     if(name.empty())fail("empty DEL species");
                     const auto phase_prefix=astra_condensed_prefix(name);
                     const bool condensed=phase_prefix!=0;

@@ -127,6 +127,8 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         for report in (split, frame([variant+"30","0,[He]=1;"]),
                        frame(["<Noion>", formula_row, "0Ar);"]),
                        frame(["<Noion>", formula_row, ".0Ar);"]),
+                       frame(["<Noion>", formula_row, "e1Ar);"]),
+                       frame(["<Noion>", "P=.1,T=1000,(100%He2e", "1Ar);"]),
                        frame(["<Noion>P=.1,T=1000,FUEL=(H2.", "0),OX=(O2),ALPHA=1;"])):
             frame_path.write_bytes(report.encode(encoding))
             for mode in ((), ("--dos-report-input",)):
@@ -135,6 +137,33 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         # A new element after a complete coefficient is not a split number.
         frame_path.write_bytes(frame(["<Noion>", formula_row, "Ar);"]).encode(encoding))
         assert parsed(invoke(frame_path),0)["input"]["components"][0]["formula"]=="He2Ar"
+        # A line break after the charge sign is valid in archived DOS jobs.
+        for sign in ("-","+"):
+            for tail in (["1*O;"], ["1 *", "O;"]):
+                charged = frame(["<Ion>", "P=.1,T=4000,5000,[O]=2,DEL="+sign, *tail])
+                frame_path.write_bytes(charged.encode(encoding))
+                d = parsed(invoke(frame_path),0)
+                assert d["excluded_species"][0]["resolved"]=="O"+sign
+        # A clipped decimal point can move a constraint from Ar2 to Ar20.
+        table = "".join("     "+name+",300,6000,35,5,0,0,0,0,0,10000;\r\n"
+                        for name in ("Ar","Ar2","Ar20"))+"     ENDEND\r\n"
+        for key,tail in (("FIX","0-.1;"), ("DEL","0;")):
+            row = ("P=.1,T=1000,[Ar]=1,"+key+"=").ljust(71)+"Ar2 "
+            for hidden,product in ((".","Ar2"), (" ","Ar20")):
+                path.write_bytes("\r\n".join(["<Noion<Inbibl>",row+hidden,tail,table]).encode(encoding))
+                result = parsed(invoke(path),3)["points"][0]["result"]
+                amounts = {a["name"]:a["amount_mol"] for a in result["species"]}
+                if key=="FIX":
+                    assert amounts[product]==.1
+                else:
+                    assert product not in amounts
+            frame_path.write_bytes(frame(["<Noion<Inbibl>",row,tail],table).encode(encoding))
+            p = invoke(frame_path)
+            assert p.returncode==2 and b".INP" in p.stderr and b"76" in p.stderr
+        mixed = frame(["<Noion>P=.1,T=850,[Al]=2,[O]=3,[Mg]=1,[Ar]=1,MX1=k*Al2O3 ", "0,k*Mg;"])
+        frame_path.write_bytes(mixed.encode(encoding))
+        p = invoke(frame_path)
+        assert p.returncode==2 and b".INP" in p.stderr and b"76" in p.stderr
         frame_path.write_bytes(frame(["<Noion>VAR=Гелий 1", "2,P=.1,T=300,[He]=1;"]).encode(encoding))
         assert len(parsed(invoke(frame_path),0)["points"])==1
         intact = frame(["<Noion>P=.1,T=300,[He]=1;"])

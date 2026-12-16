@@ -312,7 +312,7 @@ std::string extract_dos_report_block(const std::string& decoded,
                 // in column 76 was lost. Check actual tokens below so a
                 // number in a title is not mistaken for a split value.
                 if (next != report.npos && last != line.npos && last < line.size()-1 &&
-                    std::string_view("0123456789.+-").find(line[last]) != line.npos)
+                    std::string_view("0123456789.+-eE").find(line[last]) != line.npos)
                     padded_numbers.emplace_back(next-(line_end+1),number);
             }
             if (next == report.npos) break;
