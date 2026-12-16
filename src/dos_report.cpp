@@ -297,6 +297,18 @@ std::vector<ReportInputStart> report_input_starts(std::string_view report) {
     }
     return starts;
 }
+// ASTRA can print a diagnostic and repeat just the failing row inside
+// the frame. The echo may omit earlier rows or a thermodynamic table.
+bool repeated_error_row(std::string_view report, std::size_t row_end) {
+    if (row_end == report.npos) return false;
+    constexpr std::string_view error = "Ошибка:";
+    const auto message_end = report.find('\n',row_end+1);
+    if (message_end == report.npos) return false;
+    const auto message = trim_report_line(report.substr(row_end+1,message_end-row_end-1));
+    if (message.substr(0,error.size()) != error) return false;
+    const auto echo = report.substr(message_end+1,report.find('\n',message_end+1)-message_end-1);
+    return echo.find(';') != echo.npos;
+}
 std::string extract_dos_report_block(const std::string& decoded,
                                     std::size_t preceding_lines, bool require_closed_frame,
                                     bool* ignored_after_eof = nullptr) {
@@ -326,7 +338,12 @@ std::string extract_dos_report_block(const std::string& decoded,
                 end = report.npos;
                 break;
             }
-            if (line.find(';') != line.npos) break;
+            if (line.find(';') != line.npos) {
+                if (!ambiguous_line && repeated_error_row(report,next))
+                    throw std::runtime_error("ASTRA сообщила об ошибке ввода и повторила строку внутри рамки. "
+                        "Задание может быть неполным. Откройте исходный файл .INP или .DAT.");
+                break;
+            }
             // The original frame echoes four spaces and only 75 of the 76
             // source columns. Count decoded characters, including CP866 text.
             const auto columns = std::count_if(line.begin(),line.end(),[](unsigned char c) {

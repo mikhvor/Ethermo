@@ -196,6 +196,26 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert p.returncode==2 and not p.stdout and b".INP" in p.stderr
     recovered=parsed(invoke(frame_path,"--dos-report-job","2"),0)
     assert recovered["points"]==expected_variants[1] and recovered["input"]["report_input_count"]==2
+    # On a rejected input ASTRA echoes the failing line a second time
+    # inside the frame. It can leave out the start of the job or its table.
+    for codec in ("cp866", "utf8"):
+        for rows in (["P,.1,(100%N2);"], ["<Ion<Inbibl>", "P=.1,T=1000,[Ar]=1,FIX=e--1;"]):
+            rejected = frame([*rows, " Ошибка:  недопустимый символ", "   " + rows[-1]])
+            frame_path.write_bytes(rejected.encode(codec))
+            for options in ((), ("--dos-report-input",)):
+                p = invoke(frame_path, *options)
+                assert p.returncode == 2 and not p.stdout and b".INP" in p.stderr and b"ASTRA" in p.stderr
+            frame_path.write_bytes((rejected + "\r\n" + frame([variants[1]])).encode(codec))
+            p = invoke(frame_path, "--dos-report-job", "1")
+            assert p.returncode == 2 and b".INP" in p.stderr
+            assert parsed(invoke(frame_path, "--dos-report-job", "2"), 0)["points"] == expected_variants[1]
+        # A diagnostic outside the closed input frame is output text.
+        frame_path.write_bytes(frame([variants[1]], "     Ошибка:  недопустимый символ").encode(codec))
+        assert parsed(invoke(frame_path), 0)["points"] == expected_variants[1]
+        # If ASTRA also clipped a source number, preserve the line-specific warning.
+        frame_path.write_bytes(frame([clipped, "[Ar]=1;", " Ошибка:  недопустимый символ", "   [Ar]=1;"]).encode(codec))
+        p = invoke(frame_path)
+        assert p.returncode == 2 and b"76" in p.stderr and b".INP" in p.stderr
     for broken in (border+"\r\n", frame(["<Noion>P=.1,T=1000,[He]=1"]), frame(["P=\x00.1,T=1000,[He]=1;"])):
         frame_path.write_bytes((frame([variants[0]])+"\r\n"+broken).encode("utf8"))
         assert parsed(invoke(frame_path,"--dos-report-job","1"),0)["points"]==expected_variants[0]
