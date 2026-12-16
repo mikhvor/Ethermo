@@ -39,7 +39,20 @@ void gas_phase_size_tests(){
  double positive=0,negative=0;for(const auto& a:two_phase.amounts){if(a.charge>0)positive+=a.moles*a.charge;if(a.charge<0)negative-=a.moles*a.charge;}
  check(positive>0 && negative>0 && std::abs(positive-negative)<1e-9*positive,"many gas mixed phase charge");
 }
+void gas_charge_tests(){
+ // The positive terms sum to 9 exp(phi), the electron to exp(-phi).
+ const auto mono=evaluate_neutral_gas({{{1},1,-std::log(4.)},{{1},1,-std::log(5.)},
+                                       {{0},-1,0},{{1},0,0}},{0.});
+ check(std::abs(mono.potential+std::log(3.))<1e-12 && std::abs(mono.log_z-std::log(7.))<1e-12,
+       "monovalent charge potential and partition");
+ check(std::abs(std::exp(mono.log_fractions.at(2))-3./7)<1e-12,"monovalent electron fraction");
+ // 2 exp(2 phi) = exp(-phi) needs the general charge solver.
+ const auto mixed=evaluate_neutral_gas({{{1},2,0},{{0},-1,0}},{0.});
+ check(std::abs(mixed.potential+std::log(2.)/3)<1e-12 &&
+       std::abs(std::exp(mixed.log_fractions.at(1))-2./3)<1e-12,"multivalent charge balance");
+}
 int main(){try{
+ gas_charge_tests();
  gas_phase_size_tests();
  std::vector<Species> d{{"Cgas",{1,0,0,0},false,{},true,0,"",0},{"Cion",{1,0,0,0},false,{},true,0,"",1},{"e-",{},false,{},true,0,"",-1},{"Ca",{1,0,0,0},true,{},true,-5,"",0},{"Cb",{1,0,0,0},true,{},true,-5,"",0}};
  IdealTPRequest q{1000,100000,{1,0,0,0},{"Cgas","Cion","e-"},{}};
