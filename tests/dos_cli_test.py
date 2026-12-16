@@ -1268,36 +1268,6 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
             scalar = parsed(job(f"<Noion>{coords},{axis}=0,{mix},{constraint};",*energy_args),0)
             assert [pt["result"] for pt in actual["points"]] == [pt["result"] for pt in scalar["points"]]
             assert job(src.replace("1,1,500","1,1,501"),*energy_args).returncode == 2
-    # Explicit tables use the original Step grid, before component energies
-    # replace I/U. Only the two complete compositions count toward the limit.
-    step_records = ("Ar,300,6000,35,5,0,0,0,0,0,0;\n"
-                    "He,300,6000,35,5,0,0,0,0,0,0;\n"
-                    "Ar2,300,6000,35,5,0,0,0,0,0,10000;\n")
-    for mode, marker, coord, energy, value, constraint in (
-        ("Inbibl", "ENDEND", "P", "I", 2500, "DEL=Ar2"),
-        ("Incomp", "END", "V", "U", 1700, "FIX=Ar-.1"),
-    ):
-        prefix = f"<Noion<Step<{mode}>"
-        tail = (f",(N0%He[{value}]),(N1%Ar[{value}]),N0=20,30,40,N1=80,70,{constraint};\n"
-                + step_records + marker)
-        actual = parsed(job(prefix + f"{coord}=1,2,{energy}=1,1,500" + tail), 3)
-        info = actual["input"]["component_energy_override"]
-        assert info["axis"] == energy and info["requested_values"] == list(range(1,501))
-        assert [pt["value"] for pt in actual["points"]] == [1,2,1,2]
-        assert all(pt["status"] == "ok" and pt["composition"]["energy_kJ_kg"] == value
-                   for pt in actual["points"])
-        assert any("Списки N разной длины" in warning for warning in actual["warnings"])
-        # 201 energies fit the old 256-value limit, but 5 x 201 x 2 exceeds 2000.
-        oversized = job(prefix + f"{coord}=1,2,3,4,5,{energy}=1,1,201" + tail)
-        assert oversized.returncode == 2 and b"too many" in oversized.stderr
-
-    # With energy first, all 129 pressures must remain for both compositions.
-    reverse = parsed(job("<Noion<Step<Incomp>I=1,2,P=1,1,129,(N0%He[2500]),(80%Ar[2500]),N0=20,30;\n"
-                         + step_records + "ENDEND"), 3)
-    assert reverse["input"]["component_energy_override"]["requested_values"] == [1,2]
-    assert [pt["value"] for pt in reverse["points"]] == list(range(1,130))*2
-    assert all(pt["status"] == "ok" for pt in reverse["points"])
-
     collapsed=parsed(job("<Noion>P=.1,.2,I=0,100,(50%N2[200]),(50%O2[400]);",*energy_args),0)
     assert [pt["value"] for pt in collapsed["points"]]==[.1,.2]
     assert all(pt["result"]["target_enthalpy_J"]==300000 for pt in collapsed["points"])

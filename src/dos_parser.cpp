@@ -573,13 +573,10 @@ bool ordinary_dos_mode(const DosJob& job) {
            !job.fuel && !job.oxidizer && job.fuel_points.empty();
 }
 
-static bool explicit_astra_table(const DosJob& job) {
-    return (job.astra_user_database || job.astra_overlay_database) &&
-           !job.installed_astra_overlay && job.local_astra_catalog_source.empty();
-}
-
 bool ordinary_dos_conditions(const DosJob& job) {
-    return ordinary_dos_mode(job) && (explicit_astra_table(job) || (job.exclusions.empty() && job.fixed_species.empty()));
+    const bool explicit_table=(job.astra_user_database || job.astra_overlay_database) &&
+                              !job.installed_astra_overlay && job.local_astra_catalog_source.empty();
+    return ordinary_dos_mode(job) && (explicit_table || (job.exclusions.empty() && job.fixed_species.empty()));
 }
 
 // Grid layout is independent of the catalog ultimately used for a job.
@@ -794,10 +791,9 @@ static bool valid_step_series(const DosJob& job) {
         // or the independent P/V progression left after the substitution.
         const auto& replaced=*job.energy_series_override;
         if(!single || !job.values2.empty() || !ordinary_dos_mode(job) ||
+           job.astra_user_database || job.astra_overlay_database || job.astra_user_species ||
            (job.hp==job.uv) || job.tv || job.ps || job.vs || replaced.axis!=(job.hp?"I":"U") ||
            (!job.axis.empty() && job.axis!=(job.hp?"P":"V")))return false;
-        if((job.astra_user_database || job.astra_overlay_database || job.astra_user_species) &&
-           (!explicit_astra_table(job) || !supports_astra_thermo_state(job)))return false;
         if(job.step->axis==replaced.axis)
             return job.values.size()<=10 && matches_step(*job.step,replaced.requested_values_kJ_kg);
         return job.step->axis==job.axis && replaced.requested_values_kJ_kg.size()<=10 &&
@@ -1311,7 +1307,7 @@ DosJob Parser::parse(const AstraDirective* catalog) {
         try {
             second_values=expand_step(requested,(allow_continuation || component_energy)?extended_point_limit:256);
         } catch(const std::invalid_argument& error) {fail(error.what());}
-        if((allow_continuation && second_values.size()>1) || component_energy)
+        if((allow_continuation && second_values.size()>1) || (component_energy && !table_header))
             j.step=std::make_shared<const DosStep>(requested);
     }
     const auto to_si=[&](const std::string& key,double value) {
@@ -1327,6 +1323,7 @@ DosJob Parser::parse(const AstraDirective* catalog) {
         const std::string energy_axis=pi?"I":"U";
         auto& requested=state[state[0].first==energy_axis?0:1].second;
         if(requested.size()>1) {
+            if(table_header)j.step.reset();
             if(!j.step && requested.size()>256)fail("too many points");
             DosEnergySeriesOverride replaced{energy_axis,{},std::nullopt};
             for(double value:requested) {
