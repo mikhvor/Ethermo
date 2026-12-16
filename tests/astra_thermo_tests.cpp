@@ -352,23 +352,37 @@ void check_halide_exchange_traces(const std::string& halogen) {
     // Artificial fits. HX and NaOH dominate the separate element balances
     // but cancel exactly in Na - X + H - 2O, leaving 2 H2 - 4 O2.
     const auto salt="Na"+halogen,acid="H1"+halogen;
-    const auto job=parse_dos(
-        "<Noion<Inbibl>P=.1,T=1000,(10%"+salt+"),(90%H2O);\n"
-        "H2O,300,2000,12,5,0,0,0,0,0,0;\nK*"+salt+",300,2000,12,5,0,0,0,0,0,0;\n"+
-        acid+",300,2000,12,5,0,0,0,0,0,20000;\nNaO1H,300,2000,12,5,0,0,0,0,0,20000;\n"
-        "H2,300,2000,12,5,0,0,0,0,0,60000;\nO2,300,2000,12,5,0,0,0,0,0,60000;\nENDEND");
-    const auto report=execute_dos(job,{},nasa_species());
-    const auto& point=report.points.at(0);
-    check(point.error.empty() && point.output && point.output->snapshot,"halide exchange failed");
-    const auto& state=std::get<SingleSnapshot>(point.output->snapshot->result).tp_result.value();
-    std::map<std::string,double> n;
-    for(const auto& a:state.amounts)n[a.name]=a.moles;
-    const auto inventory=job.elements[*element_index(halogen)];
-    check(state.max_kkt_residual<=1e-8 && n.at(salt+"(c)")>.99*inventory &&
-          close(n.at(salt+"(c)")+n.at(acid),inventory) && n.at("H2O")>40 &&
-          n.at(acid)>1e-3 && close(n.at(acid),n.at("NaO1H")),"wrong halide equilibrium");
-    check(n.at("H2")>0 && n.at("H2")<1e-10 && n.at("O2")>0 &&
-          std::abs(std::log(n.at("H2")/(2*n.at("O2"))))<1e-8,"unbalanced H2 and O2 traces");
+    const auto run=[&](const std::string& mix,const std::string& extra) {
+        const auto job=parse_dos(
+            "<Noion<Inbibl>P=.1,T=1000,(10%"+salt+"),"+mix+";\n"+extra+
+            "H2O,300,2000,12,5,0,0,0,0,0,0;\nK*"+salt+",300,2000,12,5,0,0,0,0,0,0;\n"+
+            acid+",300,2000,12,5,0,0,0,0,0,20000;\nNaO1H,300,2000,12,5,0,0,0,0,0,20000;\n"
+            "H2,300,2000,12,5,0,0,0,0,0,60000;\nO2,300,2000,12,5,0,0,0,0,0,60000;\nENDEND");
+        const auto report=execute_dos(job,{},nasa_species());
+        const auto& point=report.points.at(0);
+        check(point.error.empty() && point.output && point.output->snapshot,"halide exchange failed");
+        const auto& state=std::get<SingleSnapshot>(point.output->snapshot->result).tp_result.value();
+        std::map<std::string,double> n;
+        for(const auto& a:state.amounts)n[a.name]=a.moles;
+        const auto inventory=job.elements[*element_index(halogen)];
+        const double vapor=n.count(salt)?n.at(salt):0;
+        const double solid=n.count(salt+"(c)")?n.at(salt+"(c)"):0;
+        check(state.max_kkt_residual<=1e-8 && solid+vapor>.99*inventory &&
+              close(solid+vapor+n.at(acid),inventory) && n.at("H2O")>40 &&
+              n.at(acid)>1e-4 && close(n.at(acid),n.at("NaO1H")),"wrong halide equilibrium");
+        check(n.at("H2")>0 && n.at("H2")<1e-10 && n.at("O2")>0 &&
+              std::abs(std::log(n.at("H2")/(2*n.at("O2"))))<1e-8,"unbalanced H2 and O2 traces");
+        return n;
+    };
+    const auto pure=run("(90%H2O)","");
+    check(pure.at(acid)>1e-3 && pure.at(salt+"(c)")>0,"missing bulk salt");
+    const auto inert=run("(86.0052%H2O),(3.9948%Ar),FIX=Ar-1","Ar,300,2000,12,5,0,0,0,0,0,0;\n");
+    check(inert.at("Ar")==1,"inert FIX changed");
+    const auto row=salt+",300,2000,12,5,0,0,0,0,0,0;\n";
+    const auto fixed=run("(90%H2O),FIX=K*"+salt+"-.1",row);
+    check(fixed.at(salt+"(c)")==.1 && fixed.at(salt)>0,"salt FIX changed");
+    const auto excluded=run("(90%H2O),DEL=K*"+salt,row);
+    check(!excluded.count(salt+"(c)") && excluded.at(salt)>0,"salt DEL changed");
 }
 
 void check_vt_catalog_states() {

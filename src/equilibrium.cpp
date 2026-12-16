@@ -425,7 +425,7 @@ void center_paired_phase(const Model& model,const std::vector<size_t>& phases,co
 // oxide with two bulk phases, e.g. graphite and calcium chloride.
 void refine_paired_trace(const Model& model,const std::vector<size_t>& phases,const PairedPhase& pair,
                          size_t phase_start,Vector& x,Evaluation& state) {
-    if(phases.size()<2 || pair.target!=0)return;
+    if(phases.empty() || pair.target!=0)return;
     size_t k=phases.size();
     for(size_t j=0;j<phases.size();++j)if(pair.solid_difference[phases[j]]!=0) {
         if(k!=phases.size())return;
@@ -691,7 +691,7 @@ std::optional<HalideExchange> halide_exchange(const Model& model) {
     const auto& feed=model.req.element_moles;
     const auto o=*element_index("O"),h=*element_index("H"),c=*element_index("C");
     const auto& active=model.active_elements;
-    if(active.size()<4 || !model.req.fixed_species.empty() || !feed[o])return {};
+    if(active.size()<4 || model.fixed_positive_charge || model.fixed_negative_charge || !feed[o])return {};
     const auto halogen=exchange_halogen(feed);
     if(!halogen)return {};
     const auto x=*halogen;
@@ -705,11 +705,22 @@ std::optional<HalideExchange> halide_exchange(const Model& model) {
     if(coupled.size()!=4)return {};
     for(int e:coupled) {
         if(e==x || e==o || e==h || e==c)continue;
-        for(const auto* phase:model.solids) {
-            checkpoint(model.req.budget);
+        const auto find_salt=[&](const auto& species)->const Species* {
+            for(const auto* phase:species) {
+                checkpoint(model.req.budget);
+                const auto& a=phase->atoms;
+                if(!phase->charge && a[e]==1 && a[x] && binary_phase(active,phase) &&
+                   centered_difference(*phase,e,x,feed[e],feed[x])==0)return phase;
+            }
+            return nullptr;
+        };
+        // FIX and DEL can both remove the condensed salt. A neutral
+        // gas of the same stoichiometry defines the same balance. Use
+        // only free candidates and the inventory left after FIX.
+        auto* phase=find_salt(model.solids);
+        if(!phase)phase=find_salt(model.gases);
+        if(phase) {
             const auto& a=phase->atoms;
-            if(a[e]!=1 || !a[x] || !binary_phase(active,phase) ||
-               centered_difference(*phase,e,x,feed[e],feed[x])!=0)continue;
             PairedPhase row{static_cast<size_t>(oxygen-active.begin()),0,{},{}};
             const auto coefficient=[&](const Species& s) {
                 return a[x]*s.atoms[e]-s.atoms[x]+(water?s.atoms[h]:carbon*s.atoms[c])-2*s.atoms[o];
@@ -794,7 +805,9 @@ void verify_salt_traces(const Model& model,const Result& result) {
 std::optional<PairedPhase> paired_phase(const Model& model,const ElementVector& feed,
                                         const Species* fixed_ion=nullptr,bool vapor_projection=false,
                                         const Species* salt=nullptr) {
-    if(!model.req.fixed_species.empty() && !fixed_ion)return std::nullopt;
+    if(!model.req.fixed_species.empty() && !fixed_ion &&
+       (model.fixed_positive_charge || model.fixed_negative_charge ||
+        !feed[*element_index("O")] || !exchange_halogen(feed)))return std::nullopt;
     const auto& active=model.active_elements;
     const auto project=[&](size_t row,double target,double scale,auto difference)->std::optional<PairedPhase> {
         // Select this formulation only near stoichiometry. Never round
@@ -820,7 +833,7 @@ std::optional<PairedPhase> paired_phase(const Model& model,const ElementVector& 
         return result;
     };
     std::vector<BinaryPhase> binary;
-    for(const auto* phase:model.solids) {
+    for(const auto* phase:(salt && !salt->condensed ? model.gases : model.solids)) {
         checkpoint(model.req.budget);
         if(salt && salt!=phase)continue;
         const auto entry=binary_phase(active,phase);
@@ -1451,14 +1464,14 @@ Result solve(const Request& req,const std::vector<Species>& data) {
                 catch(const CalculationCancelled&) {throw;}
                 catch(const std::runtime_error&) {}
             }
-            std::rethrow_exception(original);
+        } else {
+            // The saturation search requires an active solid. Above the last
+            // phase transition the vapor can be the stable state instead.
+            // Keep all solids in the model for the final stability test.
+            try {return solve_equilibrium(req,data,1000,Retry::gas_first);}
+            catch(const CalculationCancelled&) {throw;}
+            catch(const std::runtime_error&) {}
         }
-        // The saturation search requires an active solid. Above the last
-        // phase transition the vapor can be the stable state instead.
-        // Keep all solids in the model for the final stability test.
-        try {return solve_equilibrium(req,data,1000,Retry::gas_first);}
-        catch(const CalculationCancelled&) {throw;}
-        catch(const std::runtime_error&) {}
         // The saturation equations can also recover a trace balance that
         // was lost when subtracting two large amounts after Newton converged.
         const auto present=std::count_if(req.element_moles.begin(),req.element_moles.end(),[](double n){return n>0;});
@@ -1471,6 +1484,7 @@ Result solve(const Request& req,const std::vector<Species>& data) {
                 catch(const std::runtime_error&) {}
             }
         }
+        if(!req.fixed_species.empty())std::rethrow_exception(original);
         if(present==3) {
             try {return solve_equilibrium(req,data,1000,Retry::ternary);}
             catch(const CalculationCancelled&) {throw;}
@@ -2173,7 +2187,10 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
             state = evaluate(model, phases, x, pair, exchange);
             const double norm = max_abs(state.residual);
             if (norm < 1e-11) {
-                if(pair)refine_paired_trace(model,phases,*pair,phase_start,x,state);
+                // With a gas as the salt carrier the only active solid can
+                // itself be a trace product (e.g. KOH after fixing KBr).
+                if(pair && (phases.size()>1 || (exchange && !exchange->salt->condensed)))
+                    refine_paired_trace(model,phases,*pair,phase_start,x,state);
                 if(pair && max_abs(evaluate(model,phases,x).residual)>1e-8)
                     throw TPNumericalError("Paired phase full balance failed verification");
                 if(dilution && phases.empty() && !try_diluted())throw TPNumericalError("Centered diluted gas trace balance could not be verified");

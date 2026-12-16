@@ -16,6 +16,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -868,7 +869,8 @@ void check_salt_traces(const std::filesystem::path& path) {
 void check_halide_gas_traces(const std::filesystem::path& path) {
     const auto o=*element_index("O"),h=*element_index("H"),c=*element_index("C");
     const auto run=[&](bool ion,const std::string& input,const std::string& metal,int valence,
-                       const std::string& vapor,double temperature,const std::string& halogen="Cl") {
+                       const std::string& vapor,double temperature,const std::string& halogen="Cl",
+                       const std::pair<std::string,double>& fixed={}) {
         const auto m=*element_index(metal),x=*element_index(halogen);
         const auto salt_name=metal+halogen+(valence==2?"2":"");
         const auto solid=salt_name+"(c)";
@@ -883,12 +885,19 @@ void check_halide_gas_traces(const std::filesystem::path& path) {
               report.points.size()==1,"missing installed halide and gas catalog");
         const auto& point=report.points.front();
         const auto& state=direct_state(point);
-        const auto& feed=job.elements;
+        auto feed=job.elements;
+        // The mass fraction 3.9948% exhausts exactly one mole of Ar.
+        if(fixed.first=="Ar")feed[*element_index("Ar")]=1;
         check(point.catalog!=DosPoint::Catalog::nasa && (!ion || point.ion_catalog_kind=="local_astra_bas_unverified") &&
               state.temperature_K==temperature && state.ionized==ion && state.input_element_moles==feed &&
               state.max_kkt_residual<=1e-8,"invalid halide and gas equilibrium");
         auto expected=job.local_astra_index->intervals;
         if(input.find("DEL="+salt_name)!=std::string::npos)expected.erase(salt_name);
+        if(!fixed.first.empty()) {
+            check(report.fixed_species.size()==1 && report.fixed_species.front()==fixed,
+                  "wrong installed halide FIX identity or amount");
+            check(expected.erase(fixed.first)==1,"fixed species missing from installed halide catalog");
+        }
         for(const auto& name:point.candidates)check(expected.erase(name)==1,"unexpected halide candidate");
         check(expected.empty(),"missing halide candidate");
         check(valence*feed[m]==feed[x] && gas_difference(feed)==0,"wrong halide feed ratios");
@@ -909,7 +918,10 @@ void check_halide_gas_traces(const std::filesystem::path& path) {
             charge.add(row.charge*a.moles);
             n[a.name]=a.moles;
         }
-        check(n.at(solid)>.5*feed[m] && n.at(vapor)>.1*feed[o],"missing bulk halide or gas phase");
+        if(!fixed.first.empty())check(n.at(fixed.first)==fixed.second,"fixed halide or inert amount changed");
+        if(fixed.first==solid)check(n.at(salt_name)>0,"fixed condensate removed the free halide gas");
+        else check(n.at(solid)>.5*feed[m],"missing bulk halide");
+        check(n.at(vapor)>.1*feed[o],"missing bulk gas phase");
         if(vapor=="CO")check(n.at("C(c)")>1 && n.at("CO2")>1,"missing carbon or CO2 from CO");
         if(salt_name=="CaBr2")check(n.at("CaO2H2(c)")>1e-6 && n.at("HBr")>1e-5,
                                     "missing bromide hydrolysis products");
@@ -938,6 +950,14 @@ void check_halide_gas_traces(const std::filesystem::path& path) {
     }
     for(bool ion:{false,true})
         run(ion,"P=.1,T=500,(10%MgCl2),(90%H2O),DEL=MgCl2;","Mg",2,"H2O",500);
+    // At 3.9948 mass percent, one mole of Ar binds the entire inert feed.
+    // Fixed Ar and NaCl(c) each contribute zero to the exchange balance.
+    for(const std::string axis:{"P=.1","V=1"}) {
+        const auto prefix=axis+",T=500,(3.9948%Ar),(10%NaCl),";
+        run(false,prefix+"(86.0052%H2O),FIX=Ar-1;","Na",1,"H2O",500,"Cl",{"Ar",1.});
+        run(false,prefix+"(86.0052%C1O2),FIX=Ar-1;","Na",1,"CO2",500,"Cl",{"Ar",1.});
+        run(false,axis+",T=500,(10%NaCl),(90%H2O),FIX=K*NaCl-.1;","Na",1,"H2O",500,"Cl",{"NaCl(c)",.1});
+    }
     run(true,"P=.1,T=500,(10%K1Cl),(90%O2);","K",1,"O2",500);
     run(true,"V=1,T=500,(10%K1Cl),(45%O2),(45%Ar);","K",1,"O2",500);
     for(bool ion:{false,true}) {
