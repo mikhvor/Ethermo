@@ -182,9 +182,12 @@ bool padded_equilibrium_row(std::string_view report, std::size_t input_end, std:
        !number(pressure,51,66,"S=") || !number(pressure,66,77,"I=") ||
        !number(energy,6,21,"U=") || !number(energy,21,35,"M=") || !number(energy,35,51,"Cp=") ||
        !number(energy,51,64,"k=") || !number(energy,64,77,"Cp\"=")))return false;
+    // EXAMPLE3 uses this exact mix of Latin and Cyrillic letters on
+    // all five rows with a missing first character in k" (NUL + dd.ddd).
+    const auto title=trim_report_line(heading);
     return energy.substr(0,8) == "      U=" && energy.find("M=") == 21 &&
            pressure.substr(0,8) == "      P=" && pressure.find("T=") == 21 &&
-           trim_report_line(heading) == "Характеристики равновесия - СИ";
+           (title=="Характеристики равновесия - СИ" || (dot==11 && title=="Xapaктepиcтики paвновесия - СИ"));
 }
 void validate_report_padding(std::string_view report, std::size_t input_end) {
     for (auto pos = report.find('\0'); pos != report.npos; pos = report.find('\0',pos+1)) {

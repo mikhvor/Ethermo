@@ -1492,6 +1492,41 @@ void verify_small_pressure_report() {
     stray[stray.find("e-5")+2]='\0';
     reject(stray);
 
+    // ASTRA EXAMPLE3 mixes Latin and Cyrillic letters in the SI heading.
+    // Only the result table contains NUL bytes. Keep the input unchanged.
+    const std::string legacy_heading="Xapaктepиcтики paвновесия - СИ";
+    const auto legacy_report=[&](const std::string& title,const std::string& heading) {
+        std::string text=title+"\r\n"+source+"\r\n";
+        for(const auto* digits:{"37.121","85.573","49.928","24.522","06.087"}) {
+            text+=heading+"\r\n"
+                "      P=0.5586       T=1300         V=0.01         S=3.49326      I=1029.87  \r\n"
+                "      U=1024.29      M=29.4109     Cp=0.965169     k=1.00447    Cp\"=387.151  \r\n"
+                "     k\"=";
+            text+='\0';
+            text+=digits;
+            text+="      A=34.5412     Mu=0.0000221   Lt=0.0195189  Lt\"=-0.249749\r\n";
+        }
+        return text;
+    };
+    const auto legacy=legacy_report("Исходные данные",legacy_heading);
+    const auto legacy866=legacy_report("\x88\xe1\xe5\xae\xa4\xad\xeb\xa5 \xa4\xa0\xad\xad\xeb\xa5",
+        "Xapa\xaa\xe2" "ep\xa8" "c\xe2\xa8\xaa\xa8 pa\xa2\xad\xae\xa2\xa5\xe1\xa8\xef - \x91\x88");
+    for(const auto* text:{&legacy,&legacy866}) {
+        const auto input=decode_dos_document(*text);
+        check(input.from_report && input.text==source && decode_dos_report_file(*text).text==source,
+              "mixed-script SI heading with five padded k fields");
+    }
+    for(const auto* token:{"Xapa","37.121","06.087","Mu=","Cp=","T=1300"}) {
+        auto broken=legacy;
+        broken.at(broken.find(token))='?';
+        reject(broken);
+    }
+    for(const auto* digits:{".12345","123.45","01.2  "}) {
+        auto broken=legacy;
+        broken.replace(broken.find("37.121"),6,digits);
+        reject(broken);
+    }
+
     // The DOS C/O table has a missing sign on U and a one-digit
     // exponent on Cp". Preserve the strict field and row widths.
     std::string carbon="Исходные данные\r\n"+source+"\r\nХарактеристики равновесия - СИ\r\n"
