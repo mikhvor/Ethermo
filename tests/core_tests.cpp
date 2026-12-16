@@ -180,6 +180,35 @@ static void fixed_condensate_vapor_tests() {
   near(amount(r,"Ar+")*ne/(gas*amount(r,"Ar")*std::exp(-300.)),1,1e-8,"fixed solid Ar ion equilibrium");
   near((amount(r,"Ar+")+amount(r,"Cu+"))/ne,1,1e-8,"fixed solid vapor charge");
 }
+static void fixed_atomic_ion_tests() {
+  // FIX removes neutral X. Only X+ and e- can carry the remaining
+  // charge pair. At RT/V=P0 their activities equal their mole amounts.
+  for(bool volume:{false,true})for(int solid:{0,1,2}) {
+    const bool saturated=solid==2;
+    const double ion=saturated?.5:1.;
+    const double pressure=(1.25+2*ion)*standard_pressure;
+    const std::vector<Species> data{
+      {"X",{1},false,{},true,0,"synthetic"}, {"X+",{1},false,{},true,80,"synthetic",1},
+      {"Y",{0,1},false,{},true,0,"synthetic"}, {"e-",{},false,{},true,-60,"synthetic",-1},
+      {"X(s)",{1},true,{},true,saturated?20-2*std::log(2.):40,"synthetic"}};
+    Request req{1000,volume?0.:pressure,{1.25,1},{"X+","Y","e-"},true};
+    const double v=gas_constant*req.temperature_K/standard_pressure;
+    if(volume)req.volume_m3=v;
+    if(solid)req.candidates.push_back("X(s)");
+    req.fixed_species={{"X",.25}};
+    const auto r=solve(req,data);
+    near(amount(r,"X"),.25,0,"fixed neutral atom");
+    near(amount(r,"X+"),ion,1e-9,"remaining atomic ion");
+    near(amount(r,"e-"),ion,1e-9,"balancing electron");
+    near(amount(r,"Y"),1,1e-9,"neutral carrier");
+    if(solid)near(amount(r,"X(s)"),1-ion,1e-9,"equilibrium solid after FIX");
+    near(r.charge_residual_mol,0,1e-10,"atomic ion charge");
+    near(r.pressure_Pa/pressure,1,1e-9,"atomic ion pressure");
+    near(r.properties.ideal_gas_volume_m3/v,1,1e-9,"atomic ion volume");
+    check(r.ionized && r.max_kkt_residual<=1e-8,"atomic ion phase stability");
+  }
+}
+
 static void binary_condensed_tv_tests() {
   // With XY(s) and a fixed Y-, charge cancellation gives n_X + n_e = n_Y.
   // Choose potentials of zero and a vapor scale equal to the fixed amount.
@@ -856,6 +885,7 @@ int main() { try {
   paired_condensed_trace_tests();
   fixed_condensate_vapor_tests();
   required_condensate_tests();
+  fixed_atomic_ion_tests();
   binary_condensed_tv_tests();
   ternary_saturation_tests();
   paired_metal_condensate_tests();

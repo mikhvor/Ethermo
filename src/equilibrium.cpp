@@ -866,7 +866,11 @@ std::optional<Vector> atomic_ion_seed(const Model& model) {
     ng+=ne;
     const double total=ng+model.fixed_gas_moles;
     if(!(ne>0) || !std::isfinite(total))return std::nullopt;
-    const double factor=std::log(model.req.pressure_Pa)-std::log(standard_pressure)-std::log(total);
+    // a_i = n_i RT/(V P0) at fixed volume. Only the pressure form
+    // needs the total gas amount, including the prescribed vapor.
+    const double factor=model.req.volume_m3
+        ? std::log(gas_constant)+std::log(model.req.temperature_K)-std::log(*model.req.volume_m3)-std::log(standard_pressure)
+        : std::log(model.req.pressure_Pa)-std::log(standard_pressure)-std::log(total);
     const double charge=-(model.gas_g[electron]+factor+std::log(ne));
     Vector potentials;
     for(size_t j=0;j<active.size();++j) {
@@ -1158,7 +1162,7 @@ void detail::verify_solution_traces(const Request& req,const std::vector<int>& c
     verify_centered_three_balances(model,result);
 }
 
-enum class Retry { none, saturation, fixed_charge, fixed_neutral, gas_first, ternary, phase_seed, required_phase, projected };
+enum class Retry { none, saturation, fixed_charge, fixed_neutral, atomic_ion, gas_first, ternary, phase_seed, required_phase, projected };
 static Result solve_equilibrium(const Request&,const std::vector<Species>&,unsigned,Retry);
 
 static Result solve_pure_groups(const Request& req,const std::vector<Species>& data,
@@ -1252,7 +1256,13 @@ Result solve(const Request& req,const std::vector<Species>& data) {
                 catch(const CalculationCancelled&) {throw;}
                 catch(const std::runtime_error&) {}
             }
-            if(!req.ionized && dynamic_cast<const SingularNewton*>(&failure)) {
+            // Without a free neutral carrier, even the first Jacobian can
+            // be singular. Retry from balanced atoms after the usual seeds.
+            if(req.ionized) {
+                try {return solve_equilibrium(req,data,1000,Retry::atomic_ion);}
+                catch(const CalculationCancelled&) {throw;}
+                catch(const std::runtime_error&) {}
+            } else if(dynamic_cast<const SingularNewton*>(&failure)) {
                 try {return solve_equilibrium(req,data,1000,Retry::required_phase);}
                 catch(const CalculationCancelled&) {throw;}
                 catch(const std::runtime_error&) {}
@@ -1660,10 +1670,16 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
         !model.solids.empty() && std::all_of(model.solids.begin(),model.solids.end(),unary) &&
         std::all_of(model.gases.begin(),model.gases.end(),unary);
     bool unsaturated_seed=false;
-    if(retry==Retry::fixed_neutral) {
+    if(retry==Retry::fixed_neutral || retry==Retry::atomic_ion) {
         if(!req.ionized || !singly_charged || fixed_positive_charge || fixed_negative_charge || m!=2)
             throw TPNumericalError("No neutral FIX seed");
-        if(req.volume_m3 && !fixed_gas_moles && model.solids.empty()) {
+        if(retry==Retry::atomic_ion) {
+            if(!fixed_gas_moles || model.solids.size()>1)throw TPNumericalError("No atomic vapor after FIX");
+            auto seed=atomic_ion_seed(model);
+            if(!seed)throw TPNumericalError("No atomic ion seed after gas FIX");
+            x=std::move(*seed);
+            unsaturated_seed=true;
+        } else if(req.volume_m3 && !fixed_gas_moles && model.solids.empty()) {
             // The prescribed solid has already left the free inventory.
             // Bound gas potentials on the remainder and balance both signs.
             auto bounded=bounded_gas_seed(model,GasSeed::retighten);
@@ -1673,10 +1689,6 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
             // The only free carrier of a fixed gas element can be its ion.
             // Try the vapor first, retaining the solid for the stability test.
             unsaturated_seed=true;
-        } else if(!req.volume_m3 && fixed_gas_moles>0 && model.solids.empty()) {
-            auto seed=atomic_ion_seed(model);
-            if(!seed)throw TPNumericalError("No atomic ion seed after gas FIX");
-            x=std::move(*seed);
         } else throw TPNumericalError("No alternate neutral FIX seed");
     } else if(retry==Retry::fixed_charge) {
         // Equal fixed charges cancel exactly. The free carriers can then

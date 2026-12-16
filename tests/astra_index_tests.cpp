@@ -493,7 +493,7 @@ void check_incomp_tables(const std::filesystem::path& path={}) {
           std::abs(argon_ion.at("Ar+")-10.0371)<.001 && std::abs(argon_ion.at("Ni+")-.0000682)<1e-6 &&
           std::abs(argon_ion.at("Ar+")+argon_ion.at("Ni+")-argon_ion.at("e-"))<1e-8,
           "ionized nickel vapor with fixed argon");
-    for(const std::string axis:{"P=.1","V=1"})for(const std::string temperature:{"4700","5000"}) {
+    for(const std::string axis:{"P=.01","P=.1","V=1"})for(const std::string temperature:{"2500","3000","4700","5000"}) {
         const auto restricted=amounts(run("<Ion<InSI<Incomp>"+axis+",T="+temperature+
             ",[Ni]=1,[Ar]=1,FIX=Ni-.1,DEL=K*Ni;\nAr,800,1500,50,5,0,0,0,0,0,-20000;\nEND"));
         check(!restricted.count("Ni(c)") && restricted.at("Ni")==.1 &&
