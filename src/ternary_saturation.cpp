@@ -313,15 +313,18 @@ struct Search {
                 if(!(solids.g_rt[k]-dot(lambda,solid_atoms[k])>1e-10))return {};
             }
             const auto gas=vapor(lambda,coefficients);
-            if(eliminated!=none && c==none) {
-                const double required=target>0 ? std::log(target)-log_scale : -infinity;
-                if(!(std::abs(gas.positive-log_sum(gas.negative,required))<=1e-10))return {};
-            }
             double log_n=log_scale+gas.log_z;
             if(!at_volume()) {
                 if(std::abs(gas.log_z-log_scale)>1e-10 || !(gas.positive>gas.negative))return {};
                 const double excess=gas.positive+std::log(-std::expm1(gas.negative-gas.positive));
                 log_n=std::log(target)+gas.log_z-excess;
+            }
+            if(eliminated!=none && c==none) {
+                // At fixed P the gas amount determines V P0/(RT) only
+                // after the projected inventory has been balanced.
+                const double gas_scale=at_volume() ? log_scale : log_n-gas.log_z;
+                const double required=target>0 ? std::log(target)-gas_scale : -infinity;
+                if(!(std::abs(gas.positive-log_sum(gas.negative,required))<=1e-10))return {};
             }
             const double n=std::exp(log_n);
             if(!(n>0) || !std::isfinite(n))return {};
@@ -342,7 +345,7 @@ struct Search {
             // vapor contribution before subtracting the gas from the feed.
             // Otherwise a rounded oxygen excess can invent a trace solid.
             Triple third=c==none ? d : solid_atoms[c];
-            if(c==none && !carriers.empty() && (target>0 || eliminated!=none)) {
+            if(c==none && ((!carriers.empty() && target>0) || eliminated!=none)) {
                 double largest=-infinity;
                 for(Index j=0;j<weights.size();++j)if(coefficients[j]!=0) {
                     check();
@@ -461,7 +464,6 @@ std::optional<SaturationCandidate> ternary_saturation(const Request& req,const s
     Index pivot=none;
     std::vector<Index> remaining;
     if(project_solid) {
-        if(active.size()==coupled.size())return {};
         remaining=saturation_order(req,coupled,gases,solids,search.iterations,limit);
         if(remaining.empty())return {};
         // Eliminate one saturated phase A with a unit coefficient for p.
@@ -543,17 +545,19 @@ std::optional<SaturationCandidate> ternary_saturation(const Request& req,const s
         search.check();
         if(gas->charge>1 || gas->charge< -1)return {};
         const auto atoms=select(gas->atoms);
-        const double count=atoms[0]+atoms[1]+atoms[2];
+        double count=0;
+        for(int e:active)count+=gas->atoms[e];
         if(count>0)fewest=std::min(fewest,count);
         search.gas_atoms.push_back(atoms);
     }
     // The total gas cannot exceed the number of atoms divided by the
     // smallest molecular atom count, plus at most one electron per ion.
-    // Projected atom counts can be negative. A carrier fixes the volume
-    // in that case, so the pressure-only upper bound is unnecessary.
+    // Use original atom counts. A projected column may contain negative terms.
     if(!search.at_volume()) {
         if(!std::isfinite(fewest))return {};
-        search.log_max_gas=std::log(search.feed[0]+search.feed[1]+search.feed[2])-std::log(fewest)+std::log(2.);
+        double inventory=0;
+        for(int e:active)inventory+=req.element_moles[e];
+        search.log_max_gas=std::log(inventory)-std::log(fewest)+std::log(2.);
     }
     search.weights.resize(gases.species.size());
     const auto locate=[&]() -> std::optional<SaturationCandidate> {
@@ -579,13 +583,15 @@ std::optional<SaturationCandidate> ternary_saturation(const Request& req,const s
         }
         return {};
     };
-    if(search.carriers.empty())return locate();
+    // Even without a carrier the projected solution still needs its
+    // fourth potential and the amount of the eliminated solid below.
+    if(search.carriers.empty() && !project_solid)return locate();
 
     // At fixed pressure the carriers alone set a lower bound on volume.
     // Balance at fixed volume and use the actual gas amount to update it.
     // Reuse the active phases first. Each trial still checks every phase.
     const double log_p=req.volume_m3?0.:search.log_scale;
-    if(!req.volume_m3)search.log_scale=std::log(carrier_moles)-log_p;
+    if(!req.volume_m3 && !search.carriers.empty())search.log_scale=std::log(carrier_moles)-log_p;
     std::optional<SaturationCandidate> state;
     double previous=0,last_error=0;
     while(search.iterations<limit) {
@@ -601,18 +607,19 @@ std::optional<SaturationCandidate> ternary_saturation(const Request& req,const s
         if(!next)return {};
         state=std::move(next);
         const double error=state->log_gas_moles-search.log_scale-log_p;
-        if(req.volume_m3 || std::abs(error)<1e-12) {
+        if(req.volume_m3 || search.carriers.empty() || std::abs(error)<1e-12) {
             std::vector<double> potentials(active.size());
             for(Index j=0;j<3;++j)potentials[core[j]]=state->potentials[j];
             for(const auto& carrier:search.carriers)
                 potentials[carrier.position]=carrier.potential(state->charge_potential,search.log_scale);
             if(project_solid) {
                 const auto k=search.eliminated;
+                const double gas_scale=search.at_volume() ? search.log_scale : state->log_gas_moles-log_p;
                 double mu=solids.g_rt[k],amount=req.element_moles[pivot];
                 for(Index j:core)mu-=potentials[j]*solids.species[k]->atoms[active[j]];
                 for(Index i=0;i<gases.species.size();++i) {
                     search.check();
-                    amount-=std::exp(search.log_scale+search.weights[i])*gases.species[i]->atoms[pivot];
+                    amount-=std::exp(gas_scale+search.weights[i])*gases.species[i]->atoms[pivot];
                 }
                 for(const auto& phase:state->solids)amount-=phase.second*solids.species[phase.first]->atoms[pivot];
                 if(!(amount>0) || !std::isfinite(mu))return {};

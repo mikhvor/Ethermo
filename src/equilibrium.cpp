@@ -1294,7 +1294,6 @@ Result solve(const Request& req,const std::vector<Species>& data) {
         // same centered trace checks apply if an earlier trial failed them.
         if(present>=4) {
             for(const auto retry:{Retry::ternary,Retry::phase_seed,Retry::projected}) {
-                if(retry==Retry::projected && present<5)continue;
                 try {return solve_equilibrium(req,data,1000,retry);}
                 catch(const CalculationCancelled&) {throw;}
                 catch(const std::runtime_error&) {}

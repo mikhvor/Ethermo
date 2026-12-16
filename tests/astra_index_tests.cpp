@@ -614,6 +614,44 @@ void check_silicate_balances(const std::filesystem::path& path) {
     }
 }
 
+void check_undiluted_silicates(const std::filesystem::path& path) {
+    for(const std::string formula:{"CaMgSi2O6","CaAl2Si2O8","CaMgSi3O8","CaMgSi2O7"})
+    for(bool ion:{false,true})for(bool volume:{false,true}) {
+        const auto input=std::string(ion?"<Ion>":"<Noion>")+(volume?"V=1":"P=.1")+
+            ",T=500,1000,1500,2000,2500,3000,(100%"+formula+");";
+        auto job=parse_dos(input);
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        check(report.points.size()==6,"incomplete undiluted silicate series");
+        for(const auto& point:report.points) {
+            const auto& state=direct_state(point);
+            check(state.input_element_moles==job.elements && state.max_kkt_residual<=1e-8 &&
+                  std::abs(state.charge_residual_mol)<1e-8,"undiluted silicate equilibrium");
+            ElementVector total{};
+            double gas=0,forsterite=0;
+            for(const auto& a:state.amounts) {
+                const auto& row=find_species(point.output->snapshot->thermodynamic_data,a.name);
+                for(std::size_t e=0;e<element_count;++e)total[e]+=row.atoms[e]*a.moles;
+                if(!row.condensed)gas+=a.moles;
+                if(a.name=="Mg2SiO4(c)")forsterite=a.moles;
+            }
+            for(std::size_t e=0;e<element_count;++e)
+                check(std::abs(total[e]-job.elements[e])<=1e-8*job.elements[e],"undiluted silicate atom balance");
+            const auto t=state.temperature_K;
+            if(volume)check(gas>0 && std::abs(state.pressure_Pa/(gas*gas_constant*t)-1)<1e-8,
+                            "undiluted silicate vapor pressure");
+            else check(std::abs(state.pressure_Pa/1e5-1)<1e-8,"undiluted silicate pressure");
+            // The input oxygen deficit is smaller than one ulp of its total.
+            if(!ion && !volume && formula=="CaMgSi3O8" && t>=2500)
+                check(std::abs(gas/(t==2500?1.777293978e-15:1.942529378e-15)-1)<1e-7,
+                      "trace silicate vapor lost at fixed pressure");
+            if(!ion && formula=="CaMgSi2O7" && t==500)
+                check(std::abs(forsterite/(volume?4.53877642e-52:4.05692532e-53)-1)<1e-6,
+                      "excess oxygen hid the trace solid");
+        }
+    }
+}
+
 // Optional audit of a user-supplied catalog. Neither the file nor its
 // thermodynamic coefficients are necessary for the regular CTest suite.
 void check_installed(const std::filesystem::path& path) {
@@ -654,6 +692,7 @@ void check_installed(const std::filesystem::path& path) {
         check_high_temperature(path);
         check_incomp_tables(path);
         check_silicate_balances(path);
+        check_undiluted_silicates(path);
         for(const auto* state:{"P=.1,T=3000","V=1,T=3000","P=.1,I=1500","V=1,U=1500","P=.1,S=5","V=1,S=5"}) {
             for(const auto* name:{"KRb","RbK"}) {
                 auto job=parse_dos(std::string("<Noion>")+state+",(10%K1Rb),(90%Ar),DEL="+name+";");

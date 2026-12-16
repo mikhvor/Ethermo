@@ -456,6 +456,29 @@ static void ternary_saturation_tests() {
   check(seed && seed->solids.size()==3,"phase seed missing solids");
   near(std::exp(seed->log_gas_moles),5.,1e-10,"phase seed gas");
   for(const auto& [i,n]:seed->solids)near(n,i+2.,1e-10,"linear phase inventory");
+  // Three active solids and no carrier. At V = RT/(2 P0), X, Y, Z
+  // have .125, .25, .375 mol of vapor. The rest is W and its ions.
+  const Species ws{"W(s)",w.atoms,true};
+  for(bool tv:{true,false})for(bool ion:{false,true}) {
+    const double moles=ion?2.25:1.75;
+    Request mix{1000,tv?0.:2*moles*standard_pressure,{2.125,9.25,3.375,1},{},ion};
+    if(tv)mix.volume_m3=.5*gas_constant*mix.temperature_K/standard_pressure;
+    std::vector<const Species*> gases{&x,&y,&z,&w};
+    std::vector<double> g{-std::log(.25),-std::log(.5),-std::log(.75),ion?0.:-std::log(2.)};
+    if(ion) {
+      gases.push_back(&wp);g.push_back(0);
+      gases.push_back(&electron);g.push_back(0);
+    }
+    const auto state=detail::ternary_saturation(mix,{0,1,2,3},{gases,g},
+        {{&xy,&yz,&ys,&ws},{0,0,0,4}},1000,true);
+    check(state && state->potentials.size()==4 && state->solids.size()==3,"projected solids without a carrier");
+    near(std::exp(state->log_gas_moles),moles,1e-10,"projected gas without a carrier");
+    for(double mu:state->potentials)near(mu,0.,1e-10,"reconstructed potential");
+    for(const auto& [i,n]:state->solids) {
+      check(i<3,"unexpected W condensate");
+      near(n,i+2.,1e-10,"projected condensate amount");
+    }
+  }
 }
 static void paired_metal_condensate_tests() {
   // The two saturated metals alone already supply P0. Even a trace of
