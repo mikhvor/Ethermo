@@ -9,6 +9,7 @@
 #include <initializer_list>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <stdexcept>
 using namespace ethermo;
 namespace {
@@ -347,6 +348,26 @@ void check_inverse_catalog_intervals() {
     check(added.front().intervals.front().minimum_K==600 && added[2].intervals.front().maximum_K==2200,
           "inverse search modified original user rows");
 }
+void check_chloride_exchange_traces() {
+    // Artificial fits. HCl and NaOH dominate the separate element balances
+    // but cancel exactly in Na - Cl + H - 2O, leaving 2 H2 - 4 O2.
+    const auto job=parse_dos(
+        "<Noion<Inbibl>P=.1,T=1000,(10%NaCl),(90%H2O);\n"
+        "H2O,300,2000,12,5,0,0,0,0,0,0;\nK*NaCl,300,2000,12,5,0,0,0,0,0,0;\n"
+        "H1Cl,300,2000,12,5,0,0,0,0,0,20000;\nNaO1H,300,2000,12,5,0,0,0,0,0,20000;\n"
+        "H2,300,2000,12,5,0,0,0,0,0,60000;\nO2,300,2000,12,5,0,0,0,0,0,60000;\nENDEND");
+    const auto report=execute_dos(job,{},nasa_species());
+    const auto& point=report.points.at(0);
+    check(point.error.empty() && point.output && point.output->snapshot,"chloride exchange failed");
+    const auto& state=std::get<SingleSnapshot>(point.output->snapshot->result).tp_result.value();
+    std::map<std::string,double> n;
+    for(const auto& a:state.amounts)n[a.name]=a.moles;
+    check(state.max_kkt_residual<=1e-8 && n.at("NaCl(c)")>1 && n.at("H2O")>40 &&
+          n.at("H1Cl")>1e-3 && close(n.at("H1Cl"),n.at("NaO1H")),"wrong chloride equilibrium");
+    check(n.at("H2")>0 && n.at("H2")<1e-10 && n.at("O2")>0 &&
+          std::abs(std::log(n.at("H2")/(2*n.at("O2"))))<1e-8,"unbalanced H2 and O2 traces");
+}
+
 void check_vt_catalog_states() {
     // Artificial constant-Cp helium fits: a discontinuity makes wrong row selection observable.
     const std::string lower = "He,300,1000,40,5,0,0,0,0,0,1000;";
@@ -457,6 +478,7 @@ int main(){try{
  check_condensed_entropy();
  check_series_api();
  check_inverse_catalog_intervals();
+ check_chloride_exchange_traces();
  check_vt_catalog_states();
  const auto original_validator=&validate_astra_overlay;
  const auto original_resolver=&resolve_astra_overlay_species;
