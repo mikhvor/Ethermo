@@ -445,6 +445,27 @@ def check_mx_source(exe, data):
     assert not any("ASTRA.BAS" in w for w in explicit["warnings"])
 
 
+def check_incomp_inactive_del(exe):
+    # NASA has no NaCl. An unrelated DEL must not switch this row away
+    # from BAS when it is run separately from the nitrogen composition.
+    table = ";\nAr,300,6000,50,5,0,0,0,0,0,0;\nEND"
+    for axis in ("P=.1", "V=1"):
+        prefix = f"<Noion<Incomp>{axis},T=1000,"
+        grid = invoke(exe, prefix + "(N0%N2),(N1%NaCl),(80%Ar),N0=20,0,N1=0,20,DEL=N2" + table)
+        nitrogen, salt = grid["points"]
+        assert nitrogen["status"] == "ok" and "N2" not in nitrogen["candidates"]
+        single = invoke(exe, prefix + SALT + ",DEL=N2" + table)
+        assert single["excluded_species"] == grid["excluded_species"] == [{"input": "N2", "resolved": "N2"}]
+        reference, = invoke(exe, prefix + SALT + table)["points"]
+        for point in (salt, single["points"][0]):
+            assert point["status"] == "ok" and point["incomp_base"] == "ASTRA.BAS"
+            assert {"NaCl", "NaCl(c)"} <= set(point["candidates"]) == set(reference["candidates"])
+            close(point["result"]["properties"]["enthalpy_J"], reference["result"]["properties"]["enthalpy_J"])
+        argon = invoke(exe, prefix + "(100%Ar),DEL=K*NaCl" + table)
+        assert argon["excluded_species"] == [{"input": "K*NaCl", "resolved": "NaCl(c)"}]
+        assert argon["points"][0]["status"] == "ok" and argon["points"][0]["candidates"] == ["Ar"]
+
+
 def check_install(exe):
     check_trace_balance(exe)
     bas = exe.parent / "ASTRA.BAS"
@@ -466,6 +487,7 @@ def check_install(exe):
     data, records = fixture()
     check_mx_source(exe, data)
     bas.write_bytes(data)
+    check_incomp_inactive_del(exe)
     check_fixed_lithium(exe, data)
     check_fixed_charge_pair(exe)
     check_condensed_entropy(exe, records)

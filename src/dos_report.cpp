@@ -870,11 +870,15 @@ void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosR
         checkpoint();
         const auto& inactive=job.inactive_bas_exclusions;
         const bool inactive_ion=noion && excluded.charge!=0 && !excluded.electron;
-        const bool absent=(job.local_astra_catalog_source=="ASTRA.BAS" || inactive_ion) &&
+        const bool inactive_incomp=job.incomp_base && !excluded.charge && !job.installed_astra_overlay;
+        const bool absent=(job.local_astra_catalog_source=="ASTRA.BAS" || inactive_ion || inactive_incomp) &&
             std::any_of(inactive.begin(),inactive.end(),[&](const auto& row){
                 if(row.atoms!=excluded.atoms || row.condensed!=excluded.condensed || row.charge!=excluded.charge)return false;
-                return !inactive_ion || catalog_formula_matches(row.name,false,row.charge,
-                    formula_spelling(excluded.source_name.substr(excluded.source_name.find('*')+1)));
+                if(!inactive_ion && !inactive_incomp)return true;
+                const auto star=excluded.source_name.find('*');
+                const auto& name=excluded.source_name;
+                return catalog_formula_matches(row.name,row.condensed,row.charge,
+                    formula_spelling(star==std::string::npos ? name : name.substr(star+1)));
             });
         // A DEL verified in BAS may only apply to another N composition.
         // Keep its name for this row without requiring a NASA counterpart.
@@ -2592,6 +2596,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
     std::shared_ptr<const std::vector<Species>> user_snapshot;
     std::optional<AstraPointCatalog> astra_catalog;
     std::optional<AstraPointCatalog> nasa_overlay;
+    std::vector<Species> incomp_del_identities;
     bool incomp_bas=false;
     bool allow_incomp_nickel=!inverse_table &&
         std::find(opts.candidates.begin(),opts.candidates.end(),"Ni(c)")==opts.candidates.end();
@@ -2690,7 +2695,10 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
         }
         if(!incomp_bas)configure(astra_catalog,nullptr);
         if(table_del) {
-            resolve_dos_species(job,astra_catalog->identities(),result,&external_budget);
+            auto identities=astra_catalog->identities();
+            resolve_dos_species(job,identities,result,&external_budget);
+            if(incomp_bas && astra_compositions && !inverse_table)
+                incomp_del_identities=std::move(identities);
             astra_catalog->exclude(expanded_exclusions(result));
         }
         if(job.overlay_fallback) {
@@ -3130,7 +3138,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                             ". Для всей точки дополнение применяется к NASA. Результаты могут отличаться от DOSBox.");
                         if(table_del || !job.fixed_species.empty()) {
                             DosResult fallback;
-                            resolve_dos_species(job,nasa_overlay->identities(),fallback,active_selection_budget);
+                            const BasFallback bas{*prepared.elements,incomp_del_identities};
+                            resolve_dos_species(job,nasa_overlay->identities(),fallback,active_selection_budget,
+                                                incomp_del_identities.empty() ? nullptr : &bas);
                             if(fallback.excluded_species!=result.excluded_species || fallback.fixed_species!=result.fixed_species)
                                 throw std::runtime_error("Incomp: при переходе на NASA изменились имена DEL или FIX.");
                             nasa_overlay->exclude(expanded_exclusions(fallback));

@@ -915,6 +915,23 @@ def check_bas_temperature_limits(invoke, bas, data, rows, check_source):
             assert argon["status"] == "ok" and argon["candidates"] == ["Ar"]
             same_state(argon["result"], single["points"][0]["result"])
 
+        table = ";\nAr,300,6000,50,5,0,0,0,0,0,0;\nEND"
+        for t, base in ((1000, "ASTRA.BAS"), (9000, "NASA9_pinned")):
+            prefix = f"<Noion<Incomp>{axis},T={t},"
+            grid = invoke(prefix + "(N0%Xe),(50%Ar),N0=50,0,DEL=Xe2" + table)
+            xenon, argon = grid["points"]
+            if t == 1000:
+                assert xenon["status"] == "ok" and "Xe2" not in xenon["candidates"]
+            else:
+                assert xenon["status"] == "error" and "DEL species is unavailable: Xe2" in xenon["error"]
+            single = invoke(prefix + "(100%Ar),DEL=Xe2" + table)
+            assert single["excluded_species"] == grid["excluded_species"] == [{"input": "Xe2", "resolved": "Xe2"}]
+            reference, = invoke(prefix + "(100%Ar)" + table)["points"]
+            for point in (argon, single["points"][0]):
+                assert point["status"] == "ok" and point["incomp_base"] == base
+                same_state(point["result"], reference["result"])
+            invoke(prefix + "(100%Ar),DEL=Xe9" + table, expected=2, error_source=b"DEL species is unavailable: Xe9")
+
         for temps, mix, name in (
             ("3500,3501,3500", "(80%Xe),(20%Ar),FIX=Xe2-1", "Xe2"),
             ("3500,3501,3500", "(10%C),(90%Ar)", "C(c)"),
@@ -962,6 +979,8 @@ def check_inactive_phases(invoke, bas, data, rows):
     prefix = "P=.1,T=1000,(90%H2O),(10%N2)"
     bas.write_bytes(data)
     invoke(f"<Noion>{prefix},DEL=K*H2O2;", expected=2, error_source=b"DEL species is unavailable")
+    overlay = ";\nAr,300,6000,50,5,0,0,0,0,0,0;\nEND"
+    invoke(f"<Noion<Incomp>{prefix},DEL=K*H2O2" + overlay, expected=2, error_source=b"DEL species is unavailable")
     for mode, catalog in (("Noion", bytearray(data)), ("Ion", add_ions(data, dict(rows))[0])):
         put_row(catalog, 203, 101080000, 2020000, ())
         put_row(catalog, 204, 107010800, 2040300, ())
@@ -969,6 +988,17 @@ def check_inactive_phases(invoke, bas, data, rows):
         job = f"<{mode}>{prefix}"
         invoke(job + ",DEL=K*H2O;", expected=2, error_source=b"DEL species is unavailable")
         controls = [invoke(job + suffix)["points"][0] for suffix in (";", ",DEL=H2O2;")]
+        table_job = f"<{mode}<Incomp>{prefix}"
+        baseline = invoke(table_job + overlay)["points"][0]
+        assert baseline["incomp_base"] == "ASTRA.BAS"
+        for clause, name in (("K*H2O2", "H2O2(c)"), ("K*N2H4O3", "N2H4O3(c)")):
+            for table in (overlay, overlay.replace("Ar,", clause + ",")):
+                doc = invoke(table_job + ",DEL=" + clause + table)
+                assert doc["excluded_species"] == [{"input": clause, "resolved": name}]
+                point, = doc["points"]
+                assert point["incomp_base"] == "ASTRA.BAS"
+                assert point["candidates"] == baseline["candidates"] and "H2O2" in point["candidates"]
+                same_state(point["result"], baseline["result"])
         for clause, names in (
             ("K*H2O2", ["H2O2(c)"]),
             ("12*H2O2", ["H2O2(c)"]),

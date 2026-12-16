@@ -164,6 +164,41 @@ std::vector<Species> select_bas_rows(DosJob& job,std::string_view bytes,
     return std::move(catalog.species);
 }
 
+// DEL can name a species outside the feeds or an omitted phase. Read
+// just the identity. Never shadow an Incomp row with a directory entry.
+void load_inactive_exclusions(DosJob& job,std::string_view bytes,const std::vector<ElementVector>& inventories,
+                              const std::vector<Species>& active,bool neutral_only) {
+    std::vector<ElementVector> absent;
+    std::vector<const DosExclusion*> requested;
+    for(const auto& entry:job.exclusions) {
+        if(neutral_only && entry.charge)continue;
+        if(job.astra_overlay_database && job.astra_user_species &&
+           std::any_of(job.astra_user_species->begin(),job.astra_user_species->end(),[&](const auto& row){
+               return row.atoms==entry.atoms && row.condensed==entry.condensed && row.charge==entry.charge;
+           }))continue;
+        if(entry.condensed) {
+            if(std::any_of(active.begin(),active.end(),[&](const auto& row){
+                return row.condensed && row.atoms==entry.atoms;
+            }))continue;
+        } else if(std::any_of(inventories.begin(),inventories.end(),[&](const auto& feed){
+            return dos_species_compatible(entry.atoms,feed);
+        }))continue;
+        absent.push_back(entry.atoms);
+        requested.push_back(&entry);
+    }
+    if(!absent.empty()) {
+        // The directory lookup includes every phase and charge. Keep
+        // only those requested above, even for an overlapping gas and
+        // condensate with the same formula.
+        for(auto& row:astra_bas_exclusion_identities(bytes,absent)) {
+            if(std::any_of(requested.begin(),requested.end(),[&](const auto* e){
+                return e->atoms==row.atoms && e->condensed==row.condensed && e->charge==row.charge;
+            }))
+                job.inactive_bas_exclusions.push_back(std::move(row));
+        }
+    }
+}
+
 std::vector<Species> load_bas_rows(DosJob& job,std::string_view bytes,
         const std::vector<ElementVector>& inventories,bool grouped) {
     const bool noion=!job.ionized;
@@ -188,31 +223,7 @@ std::vector<Species> load_bas_rows(DosJob& job,std::string_view bytes,
             return {};
         }
     }
-    if(job.exclusions.empty())return active;
-
-    // DEL can name a species outside the feeds, an omitted phase or an
-    // ion disabled by Noion. Only its catalog identity is needed.
-    std::vector<ElementVector> absent;
-    for(const auto& entry:job.exclusions) {
-        if(noion && entry.charge)continue; // Already identified before source selection.
-        if(entry.condensed) {
-            if(std::any_of(active.begin(),active.end(),[&](const auto& row){
-                return row.condensed && row.atoms==entry.atoms;
-            }))continue;
-        } else if(std::any_of(inventories.begin(),inventories.end(),[&](const auto& feed){
-            return dos_species_compatible(entry.atoms,feed);
-        }))continue;
-        absent.push_back(entry.atoms);
-    }
-    if(!absent.empty()) {
-        // The directory lookup includes every phase and charge for a
-        // formula. Never mark the corresponding active gas as inactive.
-        for(auto& row:astra_bas_exclusion_identities(bytes,absent)) {
-            if(!(noion && row.charge) &&
-               std::none_of(active.begin(),active.end(),[&](const auto& s){return s.name==row.name;}))
-                job.inactive_bas_exclusions.push_back(std::move(row));
-        }
-    }
+    load_inactive_exclusions(job,bytes,inventories,active,noion);
     return active;
 }
 
@@ -483,6 +494,13 @@ static void load_incomp_base(DosJob& job,const fs::path& file,std::optional<std:
 #ifdef _WIN32
         base->sha256=catalog_sha256(bytes);
 #endif
+        if(!job.installed_astra_overlay && !job.exclusions.empty()) {
+            // A partial catalog can leave some rows to NASA. Their feeds
+            // still count when deciding whether DEL is inactive everywhere.
+            if(!base->supported_compositions.empty())feeds=incomp_bas_inventories(job);
+            load_inactive_exclusions(trial,bytes,feeds,base->rows,true);
+            job.inactive_bas_exclusions=std::move(trial.inactive_bas_exclusions);
+        }
         job.incomp_base=std::move(base);
         job.warnings.insert(job.warnings.end(),trial.warnings.begin(),trial.warnings.end());
     } catch(const std::runtime_error& e) {
