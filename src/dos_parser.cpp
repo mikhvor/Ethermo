@@ -1144,7 +1144,7 @@ DosJob Parser::parse(const AstraDirective* catalog) {
                     const auto value=[&]() -> std::optional<double> {
                         const char c=peek();
                         if((c>='A'&&c<='Z')||(c>='a'&&c<='z')) {
-                            if(name()!="KP")fail("nozzle condition requires a number or KP");
+                            if(name(true)!="KP")fail("nozzle condition requires a number or KP");
                             return std::nullopt;
                         }
                         const double p=number();if(key=="PA" ? !(p>0) : !(p>=1))fail(key=="PA"?"pressure must be positive":"nozzle ratio must be at least one");return p;
@@ -1155,7 +1155,7 @@ DosJob Parser::parse(const AstraDirective* catalog) {
                         const size_t save=pos++;ws();const char c=peek();
                         bool next=digit(c)||c=='+'||c=='-'||c=='.';
                         if(!next && (c=='K'||c=='k')) {
-                            const size_t start=pos;const auto token=name();ws();
+                            const size_t start=pos;const auto token=name(true);ws();
                             next=token=="KP" && (pos>=s.size() || s[pos]!='=');pos=start;
                         }
                         if(!next){pos=save;break;}

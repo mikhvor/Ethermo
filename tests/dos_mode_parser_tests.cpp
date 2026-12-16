@@ -128,6 +128,14 @@ int main(){try{
  check(tfr_fuel.axis=="ALPHA" && tfr_fuel.fuel_points.size()==2 && tfr_fuel.freeze_temperature_K && *tfr_fuel.freeze_temperature_K==3400,
        "Tfr critical fuel series");
  auto frozen_kp=parse_dos("<Frex>P=1,T=1000,PA=.1,KP,.2,[N]=2;");
+ for(const std::string key:{"PA","FOTH","DOTH"}) {
+  const auto prefix="<Noion>P=5,T=2000,"+key+"=";
+  const auto joined=parse_dos(prefix+"KP,2,KP,(100%N2);");
+  const auto wrapped=parse_dos(prefix+"K\r\n P,2,k \np,(100%N2);");
+  check(joined.nozzle_conditions_MPa==wrapped.nozzle_conditions_MPa &&
+        joined.nozzle_ratio_conditions==wrapped.nozzle_ratio_conditions,"wrapped nozzle KP");
+ }
+ reject("<Noion>P=1,T=2000,PA=.1,K\nPX,[N]=2;");
  check(frozen_kp.frozen_nozzle && frozen_kp.nozzle_conditions_MPa.size()==3 && *frozen_kp.nozzle_conditions_MPa[0]==.1 && !frozen_kp.nozzle_conditions_MPa[1] && *frozen_kp.nozzle_conditions_MPa[2]==.2,"Frex PA KP mixed order");
  auto frozen_kp_first=parse_dos("<Frex>P=1,T=1000,PA=KP,.1,[N]=2;");
  check(frozen_kp_first.frozen_nozzle && !frozen_kp_first.nozzle_conditions_MPa[0] && *frozen_kp_first.nozzle_conditions_MPa[1]==.1,"Frex KP first");
