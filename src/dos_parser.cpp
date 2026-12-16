@@ -179,6 +179,22 @@ public:
         if(literal)*literal=std::move(token);
         return v;
     }
+    // In FIX, '-' separates the amount unless it belongs to a charge or
+    // coefficient. Inspect the input before formula_character removes gaps.
+    bool fix_exponent_minus() const {
+        const auto marker=s.find_last_not_of(' ',pos-1);
+        if(marker==std::string::npos || marker==0 || (s[marker]!='e' && s[marker]!='E'))return false;
+        const auto mantissa=s.find_last_not_of(' ',marker-1);
+        const auto first=s.find_first_not_of(' ',pos+1);
+        if(mantissa==std::string::npos || !digit(s[mantissa]) || first>=s.size() || !digit(s[first]))return false;
+        // A compact exponent already allowed a wrap after its first digit.
+        // Keep that spelling, but accept new spaced exponents on one line only.
+        if(mantissa==pos-2 && first==pos+1)return true;
+        auto end=first+1;
+        while(end<s.size() && (digit(s[end]) || s[end]==' '))++end;
+        const auto next=s.find_first_not_of(" \t\r\n",end);
+        return next==std::string::npos || !digit(s[next]);
+    }
     // Both feed and product formulas can lose a coefficient digit in an
     // ASTRA report. A wrap before the next element is not a split number.
     void formula_character(std::string& result) {
@@ -1061,8 +1077,7 @@ DosJob Parser::parse(const AstraDirective* catalog) {
                             const auto next=s.find_first_not_of(" \t\r\n",pos+1);
                             const bool negative_charge=species_name.empty() && next<s.size() && digit(s[next]);
                             const bool electron_minus=(species_name=="e" || species_name=="E") && next<s.size() && s[next]=='-';
-                            const bool exponent_minus=pos>1 && digit(s[pos-2]) && (s[pos-1]=='e'||s[pos-1]=='E') && pos+1<s.size() && digit(s[pos+1]);
-                            if(!negative_charge && !electron_minus && !exponent_minus)break;
+                            if(!negative_charge && !electron_minus && !fix_exponent_minus())break;
                         }
                         formula_character(species_name);
                     }

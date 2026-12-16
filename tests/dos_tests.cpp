@@ -1278,6 +1278,21 @@ static void verify_charged_fix(const std::vector<Species>& data) {
           parsed.fixed_species[1].charge==1 && parsed.fixed_species[1].moles_per_kg==.001 &&
           parsed.fixed_species[2].electron && parsed.fixed_species[2].moles_per_kg==.002 && parsed.fixed_species[3].electron,
           "charged FIX names and exponent parsing");
+    const std::string fix_prefix="<Ion>P=.1,T=4000,[O]=2,FIX=";
+    for(const std::string formula:{"O20 e-1","O20e -1","O20e- 1","O20  E  -  1","O20e-0\r\n1"}) {
+        const auto job=parse_dos(fix_prefix+formula+" - 1 e - 3;");
+        const auto& fixed=job.fixed_species.at(0);
+        check(fixed.atoms==astra_formula_atoms("O2") && fixed.charge==0 && fixed.moles_per_kg==.001,
+              "FIX formula exponent confused with amount separator");
+    }
+    const auto charged=parse_dos(fix_prefix+"- 1 * O20 E - 1\r\n- .001,+1*O.1 e + 1 - .002,e - - .003;");
+    const auto& ions=charged.fixed_species;
+    check(ions.size()==3 && ions[0].source_name=="-1*O20E-1" && ions[0].charge==-1 && ions[0].moles_per_kg==.001 &&
+          ions[1].atoms==astra_formula_atoms("O") && ions[1].charge==1 && ions[1].moles_per_kg==.002 &&
+          ions[2].electron && ions[2].moles_per_kg==.003,"spaced FIX exponents, charges and electron");
+    for(const std::string bad:{"O20\r\ne-1-.001","O20e\r\n-1-.001","O20e-\r\n1-.001",
+                               "O20 e-0\r\n1-.001","O20e\t-1-.001","O20e - 1","O20e - -.001"})
+        rejected(fix_prefix+bad+";","wrapped or incomplete FIX formula exponent or missing amount");
     for (const std::string gap:{" ","\r\n"}) for (bool electron:{false,true}) {
         const std::string source="<Ion>P=.1,T=4000,[O]=2,FIX="+
             (electron?"e-"+gap+"- .001":"-"+gap+"1 * O - .001")+";";
