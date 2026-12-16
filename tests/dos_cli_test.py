@@ -92,6 +92,20 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         frame_path.write_bytes(frame([short, ",[He]=1;"]).encode(encoding))
         assert parsed(invoke(frame_path),0)["points"][0]["result"]["temperature_K"] == 300
 
+        # Inbibl and Incomp echo only 75 columns in the main frame too.
+        for directive, marker in (("Inbibl","ENDEND"), ("Incomp","END")):
+            header = "<Noion<InSI<PrSI<PrM<PrFull<"+directive+">"
+            records = "     Ar,300,6000,35,5,0,0,0,0,0,0;\r\n     "+marker+"\r\n"
+            for width in (72,71):
+                rows = [header, "P=.1,T=".ljust(width)+"300", ",[Ar]=1;"]
+                frame_path.write_bytes(frame(rows, records).encode(encoding))
+                for mode in ((), ("--dos-report-input",)):
+                    p = invoke(frame_path,*mode)
+                    if width==72:
+                        assert p.returncode==2 and not p.stdout and b".INP" in p.stderr and b"76" in p.stderr
+                    else:
+                        assert parsed(p,3)["points"][0]["result"]["temperature_K"]==300
+
         # These DOSBox jobs produced identical printed input frames and
         # different series. The lost comma follows a space in column 75.
         nrow = "P=.1, T=1000,1500,2000,2500,3000,3500,4000,4500,5000, (N0%He),(80%Ar),N0=2 "
@@ -101,12 +115,26 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
             path.write_bytes(raw.encode(encoding))
             points = parsed(invoke(path),0)["points"]
             assert [p["composition"]["variables"]["N0"] for p in points]==[v for v in values for _ in range(9)]
+        # A clipped digit or decimal point changes the coefficient of He.
+        formula_row = "P=.1,T=1000,".ljust(66)+"(100%He2 "
+        assert len(formula_row)==75
+        for hidden, coefficient in ((" ",20), (".",2), ("1",210)):
+            raw = "\r\n".join(["<Noion>", formula_row+hidden, "0Ar);"])
+            path.write_bytes(raw.encode(encoding))
+            moles = parsed(invoke(path),0)["input"]["element_moles"]
+            assert abs(moles["He"]/moles["Ar"]-coefficient)<1e-10
         split = frame(["<Noion>", nrow, "5;"])
-        for report in (split, frame([variant+"30","0,[He]=1;"])):
+        for report in (split, frame([variant+"30","0,[He]=1;"]),
+                       frame(["<Noion>", formula_row, "0Ar);"]),
+                       frame(["<Noion>", formula_row, ".0Ar);"]),
+                       frame(["<Noion>P=.1,T=1000,FUEL=(H2.", "0),OX=(O2),ALPHA=1;"])):
             frame_path.write_bytes(report.encode(encoding))
             for mode in ((), ("--dos-report-input",)):
                 p = invoke(frame_path,*mode)
                 assert p.returncode==2 and not p.stdout and b".INP" in p.stderr and b"76" in p.stderr
+        # A new element after a complete coefficient is not a split number.
+        frame_path.write_bytes(frame(["<Noion>", formula_row, "Ar);"]).encode(encoding))
+        assert parsed(invoke(frame_path),0)["input"]["components"][0]["formula"]=="He2Ar"
         frame_path.write_bytes(frame(["<Noion>VAR=Гелий 1", "2,P=.1,T=300,[He]=1;"]).encode(encoding))
         assert len(parsed(invoke(frame_path),0)["points"])==1
         intact = frame(["<Noion>P=.1,T=300,[He]=1;"])

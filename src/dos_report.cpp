@@ -331,6 +331,9 @@ std::string extract_dos_report_block(const std::string& decoded,
         throw std::runtime_error("ASTRA report input block has no terminating semicolon");
     }
     if(end-line_end>1024*1024) throw std::runtime_error("Extracted DOS input exceeds 1 MiB");
+    // The main input frame has the same 75-column limit with or without
+    // an Inbibl/Incomp table. The records that follow lie outside it.
+    if(ambiguous_line)throw std::runtime_error(ambiguity());
     auto input = decoded.substr(line_end+1,end-line_end);
     const auto terminator = dos_record_terminator(input);
     const auto check_number_breaks = [&](bool parse_required) {
@@ -340,7 +343,7 @@ std::string extract_dos_report_block(const std::string& decoded,
         for (const auto& [offset,number]:padded_numbers)
             if (std::binary_search(breaks.begin(),breaks.end(),offset))
                 throw std::runtime_error("ASTRA report: строка отчёта "+std::to_string(number)+
-                    ". Число продолжается на следующей строке. В 76-м столбце могла быть запятая "
+                    ". Число продолжается на следующей строке. В 76-м столбце могла быть запятая, точка "
                     "или цифра. Откройте исходный файл .INP или .DAT.");
     };
     // ASTRA can echo an input file's Ctrl+Z inside the final source row.
@@ -363,7 +366,6 @@ std::string extract_dos_report_block(const std::string& decoded,
             throw std::runtime_error("ASTRA report input frame has no closing border after the final input row");
     }
     if (!terminator) {
-        if (ambiguous_line) throw std::runtime_error(ambiguity());
         auto echo_end = end + 1;
         const auto row_end = report.find('\n',echo_end);
         if (report_top_border(header,title) && row_end != report.npos) {

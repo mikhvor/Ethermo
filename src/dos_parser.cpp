@@ -182,8 +182,16 @@ public:
     std::string formula() {
         ws(); std::string result;
         while(pos<s.size() && s[pos]!=')' && s[pos]!='[') {
-            char c=s[pos++];
-            if(c!=' ' && c!='\t' && c!='\r' && c!='\n') result+=c;
+            const char c=s[pos++];
+            result+=c;
+            const auto gap=pos;
+            ws();
+            // Report frames can clip a digit inside a coefficient. Record
+            // only numeric continuations, not a wrap before the next element.
+            if(number_breaks && gap<pos && pos<s.size() &&
+               (digit(c) || c=='.' || c=='+' || c=='-') && (digit(s[pos]) || s[pos]=='.')) {
+                for(size_t i=gap;i<pos;++i)if(s[i]=='\n')number_breaks->push_back(i);
+            }
         }
         if(result.empty()) fail("expected formula"); return result;
     }
