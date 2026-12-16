@@ -1690,14 +1690,22 @@ public:
                 throw std::runtime_error("Incomp: species " + name + " unavailable outside its temperature intervals");
             }
         }
-        if(fixed_nickel_vapor_ && !excluded_.count("Ni(c)") &&
-           (candidates.empty() || std::find(candidates.begin(),candidates.end(),"Ni(c)")!=candidates.end())) {
-            // An active user replacement has priority over the BAS fit.
-            for(auto& row:data)if(row.name=="Ni(c)" && row.reference=="local_astra_bas_unverified" &&
-                dos_species_compatible(row.atoms,composition) && temperature>row.intervals.back().maximum_K)
-                extend_nickel_condensate(row,temperature,warnings);
-        }
         for (const auto& name : candidates) (void)find_species(data, name);
+    }
+
+    // Incomp rows are selected from the full input. Only the balance after
+    // FIX tells us whether nickel is still available to form a condensate.
+    void apply_fixed_nickel(double temperature,const ElementVector& free,std::vector<Species>& data,
+                            DosPoint& point,std::vector<AstraOverlayEntry>& overlays) const {
+        if(!fixed_nickel_vapor_ || excluded_.count("Ni(c)") || free[*element_index("Ni")]<=0)return;
+        const auto& names=point.candidates;
+        if(!names.empty() && std::find(names.begin(),names.end(),"Ni(c)")==names.end())return;
+        for(auto& row:data)if(row.name=="Ni(c)" && row.reference=="local_astra_bas_unverified" &&
+                               temperature>row.intervals.back().maximum_K) {
+            extend_nickel_condensate(row,temperature,point.warnings);
+            for(auto& entry:overlays)
+                if(entry.canonical_species=="Ni(c)" && entry.kind=="omitted")entry.kind="replace";
+        }
     }
 private:
     bool omitted(const AstraSpeciesRows& group) const {
@@ -3088,6 +3096,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                                direct_bas_constraints ? &result : nullptr,allow_bas_switch ? &point.catalog : nullptr,
                                job.astra_overlay_database && !point.incomp_bas && point.catalog!=DosPoint::Catalog::bas);
             }
+            if(point.incomp_bas && !inverse_table)
+                astra_catalog->apply_fixed_nickel(t,free_elements,user_point_data,point,
+                                                   astra_series ? point.astra_overlays : result.astra_overlays);
             const bool use_nasa=point.catalog==DosPoint::Catalog::nasa;
             if(((ion_bas && local_ions.empty()) || use_nasa) && constrained_bas) {
                 // A report has a single set of resolved DEL/FIX names. A

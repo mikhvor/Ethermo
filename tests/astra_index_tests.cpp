@@ -567,8 +567,27 @@ void check_incomp_tables(const std::filesystem::path& path={}) {
                                "K*Ni,4900,5100,50,5,0,0,0,0,0,-20000;\nEND");
     check(replacement.points.size()==2 && replacement.points[0].output && replacement.points[1].output &&
           replacement.points[0].astra_overlays.at(0).active && !warned(replacement.points[0],"экстраполяц") &&
-          !replacement.points[1].astra_overlays.at(0).active && warned(replacement.points[1],"экстраполяц"),
+          !replacement.points[1].astra_overlays.at(0).active && warned(replacement.points[1],"экстраполяц") &&
+          replacement.points[1].astra_overlays[0].kind=="replace" &&
+          dos_report(replacement).find("вещество недоступно")==std::string::npos,
           "FIX Ni must prefer the active Incomp condensate");
+    for(const std::string mode:{"Ion","Noion"})for(const std::string axis:{"P=.1","V=1"}) {
+        const auto begin="<"+mode+"<InSI<Incomp>"+axis+",T=5200,";
+        const auto end="FIX=Ni-1;\nAr,800,1500,50,5,0,0,0,0,0,-20000;\nEND";
+        const auto excessive=run(begin+"(1%Ni),(99%Ar),"+end);
+        check(excessive.points.at(0).incomp_bas && !warned(excessive.points[0],"экстраполяц") &&
+              excessive.points[0].error.find("FIX exceeds")!=std::string::npos,"invalid FIX changed base");
+        const auto bound=run(begin+"(5.86934%Ni),(94.13066%Ar),"+end);
+        const auto grid=run(begin+"(N0%Ni),(94.13066%Ar),N0=5.86934,10,"+end);
+        for(const auto* report:{&bound,&grid}) {
+            const auto& pt=report->points.at(0);
+            check(pt.incomp_bas && pt.output && !warned(pt,"экстраполяц") &&
+                  std::find(pt.candidates.begin(),pt.candidates.end(),"Ni(c)")==pt.candidates.end(),
+                  "extrapolated Ni(c) after exhausting Ni");
+        }
+        check(grid.points.size()==2 && grid.points[1].output && warned(grid.points[1],"экстраполяц"),
+              "FIX Ni must use the free nickel in each composition");
+    }
     const auto nickel=run("<Noion<Incomp>P=.1,T=4000,5000,4500,[Ni]=1,[Ar]=1;\n"
                           "Ar,300,6000,50,5,0,0,0,0,0,0;\nEND");
     check(nickel.points.size()==3,"missing Incomp nickel temperatures");
