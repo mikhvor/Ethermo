@@ -502,6 +502,42 @@ void check_incomp_tables(const std::filesystem::path& path={}) {
               std::abs(restricted.at("Ni+")+restricted.at("Ar+")-restricted.at("e-"))<1e-8,
               "FIX neutral metal and DEL solid must retain the free ion and balance electrons");
     }
+    for(bool supplement:{false,true})for(const std::string axis:{"P=.1","V=1"}) {
+        const auto prefix=std::string("<Ion<InSI")+(supplement?"<Incomp>":">")+axis+",T=";
+        const auto suffix=std::string(",[Ni]=1,[Ar]=1,FIX=Ni-.1;")+
+            (supplement?"\nAr,800,1500,50,5,0,0,0,0,0,-20000;\nEND":"");
+        const auto hot=run(prefix+"5000"+suffix);
+        const auto single=amounts(hot);
+        check(warned(hot.points.at(0),"экстраполяц") && warned(hot.points.at(0),"4700") &&
+              !warned(hot.points.at(0),"не учтён") && single.at("Ni")==.1 &&
+              std::abs(single.at("Ni(c)")-(axis=="P=.1"?9.61821:9.94608))<.003 &&
+              std::abs(single.at("Ni+")+single.at("Ar+")-single.at("e-"))<1e-8,
+              "FIX Ni vapor should retain extrapolated BAS condensate");
+        const auto series=run(prefix+"4700,5000,6000,6001,4700"+suffix);
+        check(series.points.size()==5 && !series.points[3].error.empty() &&
+              !warned(series.points[3],"экстраполяц"),"Ni extrapolation beyond gas data");
+        for(const auto i:{0,1,2,4}) {
+            const auto& pt=series.points.at(i);
+            const auto& state=direct_state(pt);
+            const bool extended=i==1 || i==2;
+            check(warned(pt,"экстраполяц")==extended && state.max_kkt_residual<=1e-8 &&
+                  std::abs(state.charge_residual_mol)<1e-8,"wrong FIX Ni extrapolation or balance");
+            const auto source=std::find_if(pt.ion_species_sources.begin(),pt.ion_species_sources.end(),
+                [](const auto& row){return row.species=="Ni(c)";});
+            check(source!=pt.ion_species_sources.end() && source->source=="ASTRA.BAS" &&
+                  source->maximum_K==4700 && source->extrapolated_to_K.has_value()==extended &&
+                  (!extended || *source->extrapolated_to_K==state.temperature_K),
+                  "original Ni(c) interval or extrapolation target lost");
+            if(i==1)for(const auto& a:state.amounts)
+                check(std::abs(a.moles-single.at(a.name))<1e-9,"FIX Ni point and grid differ");
+        }
+    }
+    const auto replacement=run("<Ion<InSI<Incomp>P=.1,T=5000,5200,[Ni]=1,[Ar]=1,FIX=Ni-.1;\n"
+                               "K*Ni,4900,5100,50,5,0,0,0,0,0,-20000;\nEND");
+    check(replacement.points.size()==2 && replacement.points[0].output && replacement.points[1].output &&
+          replacement.points[0].astra_overlays.at(0).active && !warned(replacement.points[0],"экстраполяц") &&
+          !replacement.points[1].astra_overlays.at(0).active && warned(replacement.points[1],"экстраполяц"),
+          "FIX Ni must prefer the active Incomp condensate");
     const auto nickel=run("<Noion<Incomp>P=.1,T=4000,5000,4500,[Ni]=1,[Ar]=1;\n"
                           "Ar,300,6000,50,5,0,0,0,0,0,0;\nEND");
     check(nickel.points.size()==3,"missing Incomp nickel temperatures");

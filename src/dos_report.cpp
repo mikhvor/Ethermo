@@ -1317,6 +1317,23 @@ std::string nickel_gas_warning(double temperature,double maximum) {
     return message.str();
 }
 
+// A prescribed Ni vapor cannot take up the remaining nickel. Retain the
+// last BAS condensate polynomial only at this point, never in the snapshot.
+void extend_nickel_condensate(Species& phase,double t,std::vector<std::string>& warnings) {
+    auto fit=phase.intervals.back();
+    const auto limit=fit.maximum_K;
+    fit.minimum_K=fit.maximum_K=t;
+    fit.origin=IntervalOrigin::astra_polynomial_extension;
+    phase.intervals.push_back(fit);
+    validate_astra_properties(phase,t);
+    std::ostringstream message;
+    message.imbue(std::locale::classic());
+    message<<std::setprecision(12)<<"ASTRA.BAS при "<<t
+           <<" K. Из-за FIX газообразного Ni применена экстраполяция полинома Ni(c) выше "
+           <<limit<<" K. Свойства конденсата за этой границей не проверены.";
+    warnings.push_back(message.str());
+}
+
 class AstraPointCatalog {
 public:
     AstraPointCatalog(const std::vector<Species>& records, bool overlay, bool ionized, bool automatic_installed_overlay,
@@ -1399,6 +1416,11 @@ public:
         }
     }
 
+    void set_bas_overlay_constraints(const DosResult& resolved,bool direct) {
+        exclude(resolved.excluded_species);
+        fixed_nickel_vapor_=direct && fixed_product(&resolved,"Ni") && !fixed_product(&resolved,"Ni(c)");
+    }
+
     bool has_new_species() const {
         return std::any_of(groups_.begin(),groups_.end(),[&](const auto& g){return !g.original && !omitted(g);});
     }
@@ -1437,7 +1459,7 @@ public:
                 return row.name;
             }
         }
-        if(nickel_limit)direct_warnings->push_back(nickel_gas_warning(lo,nickel_limit));
+        if(nickel_limit && !fixed_nickel_vapor_)direct_warnings->push_back(nickel_gas_warning(lo,nickel_limit));
         return {};
     }
 
@@ -1655,6 +1677,12 @@ public:
                 throw std::runtime_error("Incomp: species " + name + " unavailable outside its temperature intervals");
             }
         }
+        if(fixed_nickel_vapor_ && !excluded_.count("Ni(c)")) {
+            // An active user replacement has priority over the BAS fit.
+            for(auto& row:data)if(row.name=="Ni(c)" && row.reference=="local_astra_bas_unverified" &&
+                dos_species_compatible(row.atoms,composition) && temperature>row.intervals.back().maximum_K)
+                extend_nickel_condensate(row,temperature,warnings);
+        }
         for (const auto& name : candidates) (void)find_species(data, name);
     }
 private:
@@ -1705,6 +1733,7 @@ private:
     const std::vector<Species>& rows_;
     bool overlay_;
     bool automatic_installed_overlay_;
+    bool fixed_nickel_vapor_=false;
     const CalculationBudget& budget_;
     const std::string strict_source_;
     std::vector<AstraSpeciesRows> groups_;
@@ -2035,6 +2064,14 @@ void remove_table_fixed(std::vector<std::string>& names,const std::vector<std::p
     if(names.empty())throw std::runtime_error("FIX: no free candidate species remain");
 }
 
+DosSpeciesDataSource ion_fit_source(const Species& row,const Interval& fit,const char* source) {
+    if(fit.origin==IntervalOrigin::astra_polynomial_extension) {
+        const auto& original=row.intervals.at(row.intervals.size()-2);
+        return {row.name,source,original.minimum_K,original.maximum_K,fit.maximum_K};
+    }
+    return {row.name,source,fit.minimum_K,fit.maximum_K};
+}
+
 // The ionized overlay is a mix of pinned gas data and the active input
 // rows. Report the actual fit for each product, including fixed amounts.
 void record_ion_overlay(DosPoint& point,const std::vector<Species>& table,double temperature,
@@ -2049,7 +2086,7 @@ void record_ion_overlay(DosPoint& point,const std::vector<Species>& table,double
             species.reference==astra_text_reference ? "Incomp" :
             species.reference=="user_supplied_astra_extrapolated_unverified" ? "Incomp_extrapolated" :
             species.reference=="local_astra_bas_unverified" ? "ASTRA.BAS" : "NASA9_pinned";
-        point.ion_species_sources.push_back({name,source,fit->minimum_K,fit->maximum_K});
+        point.ion_species_sources.push_back(ion_fit_source(species,*fit,source));
     };
     for(const auto& name:point.candidates)record(name);
     for(const auto& item:fixed)record(item.first);
@@ -2176,7 +2213,7 @@ std::vector<Species> select_ion_bas_point(const std::vector<Species>& snapshot, 
                                           double temperature, DosPoint& point,const DosResult& constraints) {
     std::vector<Species> selected;
     std::string missing;
-    double nickel_limit=0;
+    const Species* hot_nickel=nullptr;
     for (const auto& species : snapshot) {
         if (!bas_row_needed(species,free,constraints)) continue;
         const auto* active=thermo_interval_at(species,temperature);
@@ -2187,7 +2224,7 @@ std::vector<Species> select_ion_bas_point(const std::vector<Species>& snapshot, 
             if(species.condensed && fixed_product(&constraints,species.name))
                 throw AstraIntervalGap("ASTRA.BAS: FIX: no active data for "+species.name);
             if(species.condensed && species.name=="Ni(c)" && temperature>species.intervals.back().maximum_K) {
-                nickel_limit=species.intervals.back().maximum_K;
+                hot_nickel=&species;
                 continue;
             }
             if(species.condensed && temperature>species.intervals.front().minimum_K &&
@@ -2197,12 +2234,15 @@ std::vector<Species> select_ion_bas_point(const std::vector<Species>& snapshot, 
             missing+=species.name;
         }
     }
-    if(nickel_limit && std::none_of(selected.begin(),selected.end(),[](const Species& row){return row.name=="Ni";})) {
+    if(hot_nickel && std::none_of(selected.begin(),selected.end(),[](const Species& row){return row.name=="Ni";})) {
         if(!missing.empty())missing+=", ";
         missing+="Ni(c)";
     }
     if (missing.empty()) {
-        if(nickel_limit)point.warnings.push_back(nickel_gas_warning(temperature,nickel_limit));
+        if(hot_nickel && fixed_product(&constraints,"Ni")) {
+            selected.push_back(*hot_nickel);
+            extend_nickel_condensate(selected.back(),temperature,point.warnings);
+        } else if(hot_nickel)point.warnings.push_back(nickel_gas_warning(temperature,hot_nickel->intervals.back().maximum_K));
         point.ion_catalog_kind=ion_bas_kind;
         return selected;
     }
@@ -2219,11 +2259,11 @@ void record_bas_sources(DosPoint& point,const std::vector<Species>& data,double 
                         const DosResult& result,bool ions,bool using_bas,const CalculationBudget& budget) {
     const auto record=[&](const std::string& name){
         budget.checkpoint();
-        const auto* range=thermo_interval_at(find_species(data,name),temperature);
+        const auto& row=find_species(data,name);
+        const auto* range=thermo_interval_at(row,temperature);
         if(!range)throw std::runtime_error("No active source interval for "+name);
         if(ions)
-            point.ion_species_sources.push_back({name,using_bas && name!="e-" ? "ASTRA.BAS" : "NASA9_pinned",
-                                                range->minimum_K,range->maximum_K});
+            point.ion_species_sources.push_back(ion_fit_source(row,*range,using_bas && name!="e-" ? "ASTRA.BAS" : "NASA9_pinned"));
         else point.astra_intervals.push_back({name,range->minimum_K,range->maximum_K,true,{}});
     };
     for(const auto& name:point.candidates)record(name);
@@ -2556,7 +2596,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                     DosResult resolved;
                     resolve_dos_species(job,astra_catalog->identities(),resolved,&external_budget);
                     if(fixed_product(&resolved,"Ni(c)"))allow_incomp_nickel=false;
-                    astra_catalog->exclude(resolved.excluded_species);
+                    astra_catalog->set_bas_overlay_constraints(resolved,!inverse_table && job.ionized);
                 } catch(const CalculationCancelled&) {throw;}
                 catch(const std::runtime_error& e) {incomp_fallback=e.what();}
             }
@@ -4583,7 +4623,9 @@ std::string dos_json(const DosResult& r) {
                 if (j) o<<',';
                 const auto& row=p.ion_species_sources[j];
                 o<<"{\"species\":"<<q(row.species)<<",\"source\":"<<q(row.source)
-                 <<",\"minimum_K\":"<<row.minimum_K<<",\"maximum_K\":"<<row.maximum_K<<'}';
+                 <<",\"minimum_K\":"<<row.minimum_K<<",\"maximum_K\":"<<row.maximum_K;
+                if(row.extrapolated_to_K)o<<",\"extrapolated_to_K\":"<<*row.extrapolated_to_K;
+                o<<'}';
             }
             o<<"]}";
         }

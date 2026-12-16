@@ -28,7 +28,7 @@ inline constexpr double gas_constant = 8.31446261815324; // J/(mol K)
 inline constexpr double standard_pressure = 100000.0; // Pa
 inline constexpr std::array<char, 4> elements{'C', 'H', 'O', 'N'};
 
-enum class IntervalOrigin { source, nosol_constant_cp_extension };
+enum class IntervalOrigin { source, nosol_constant_cp_extension, astra_polynomial_extension };
 struct Interval {
     double minimum_K;
     double maximum_K;

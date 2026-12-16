@@ -48,6 +48,7 @@ struct AstraOverlayEntry { std::string species, canonical_species; double minimu
 struct DosSpeciesDataSource {
     std::string species, source;
     double minimum_K{}, maximum_K{};
+    std::optional<double> extrapolated_to_K{};
 };
 // A single pure phase fixes the composition, but without a gas the
 // requested volume cannot determine pressure in the ASTRA model.
