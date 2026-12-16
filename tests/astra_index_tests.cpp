@@ -466,6 +466,28 @@ void check_incomp_tables(const std::filesystem::path& path={}) {
                          std::abs(chloride.at("Na2Cl2")-.0003105)<1e-6,
                          "Incomp salt amounts diverged from the DOS report");
     }
+    // ASTRA.4/pc selects Ar from the base even when Noion removes the
+    // only row in the user's supplement. No placeholder gas is needed.
+    for(const std::string axis:{"P=.1","V=1"}) {
+        const auto begin="<Noion<InSI<Incomp>"+axis+",T=";
+        const std::string rows=",[Ar]=1;\n+1*Ar,300,6000,35,5,0,0,0,0,0,10000;\n";
+        const auto input=begin+"1000"+rows+"END";
+        const auto report=run(input);
+        const auto products=amounts(report);
+        check(report.job.source==input && report.points.at(0).incomp_bas==!path.empty() &&
+              products.size()==1 && std::abs(products.at("Ar")-25.0325)<.0001 &&
+              std::any_of(report.warnings.begin(),report.warnings.end(),
+                          [](const auto& w){return w.find("Noion")!=std::string::npos;}),
+              "Noion lost base Ar or input after filtering the last Incomp ion");
+        check(products==amounts(run(input,{"Ar"})) &&
+              products==amounts(run(begin+"1000"+rows+"He,300,6000,35,5,0,0,0,0,0,0;\nEND")),
+              "inactive He or manual candidates changed the base");
+        const auto grid=run(begin+"1000,1500"+rows+"END");
+        check(grid.points.size()==2,"missing Noion Incomp points");
+        for(const auto& pt:grid.points)
+            check(pt.incomp_bas==!path.empty() && pt.output && pt.candidates==std::vector<std::string>{"Ar"},
+                  "Noion grid changed source or selected ions");
+    }
     if(path.empty())return;
     for(bool silver:{false,true}) {
         const std::string input=silver ?

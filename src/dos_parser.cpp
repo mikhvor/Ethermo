@@ -1643,7 +1643,10 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax,std::vector<siz
         const auto first=std::remove_if(data.begin(),data.end(),charged);
         if(first!=data.end()) {
             data.erase(first,data.end());
-            if(data.empty())throw std::runtime_error("Noion: в таблице нет нейтральных веществ.");
+            if(data.empty() && !overlay)throw std::runtime_error("Noion: в таблице нет нейтральных веществ.");
+            // The input table has already passed the 1–128 record and
+            // coefficient checks. END still selects its underlying catalog.
+            job.astra_overlay_filtered_out=data.empty();
             job.warnings.push_back("По директиве Noion строки ионов и электрона исключены из расчёта.");
         }
     } else if(overlay) {
@@ -1660,14 +1663,16 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax,std::vector<siz
     if(overlay)check_overlay_spelling(job,data);
     // DEL is resolved against both the table and any NASA replacements
     // before requiring coverage of the remaining products.
-    if (job.exclusions.empty() && ordinary_dos_temperature_state(job) && job.values.empty() && job.composition_points.empty())
-        (void)select_astra_records(data, job.temperature_K, overlay, {}, &job.elements);
-    else if (overlay) validate_astra_overlay(data);
+    if (!data.empty()) {
+        if (job.exclusions.empty() && ordinary_dos_temperature_state(job) && job.values.empty() && job.composition_points.empty())
+            (void)select_astra_records(data, job.temperature_K, overlay, {}, &job.elements);
+        else if (overlay) validate_astra_overlay(data);
+    }
     job.source=text.substr(0,text.size()-records.size()+extent);
     job.astra_user_species=std::make_shared<const std::vector<Species>>(std::move(data));job.astra_user_database=!overlay;job.astra_overlay_database=overlay;
     if(extent < records.size()) job.warnings.push_back("Строки после конца каталога пропущены.");
-    if(overlay)job.warnings.push_back("Incomp: пользовательские термоданные не проверены; замена ограничена указанным интервалом; эквивалентность ASTRA не гарантирована.");
-    else job.warnings.push_back("Inbibl: пользовательские термоданные не проверены. Эквивалентность ASTRA не гарантирована.");
+    if(!overlay)job.warnings.push_back("Inbibl: пользовательские термоданные не проверены. Эквивалентность ASTRA не гарантирована.");
+    else if(!job.astra_overlay_filtered_out)job.warnings.push_back("Incomp: пользовательские термоданные не проверены; замена ограничена указанным интервалом; эквивалентность ASTRA не гарантирована.");
     return job;
 }
 

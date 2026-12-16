@@ -1345,8 +1345,9 @@ public:
                       const CalculationBudget& budget, const std::string& local_source,const AstraBasIndex* index,
                       bool implicit_electron=false,const std::vector<Species>* overlay_base=nullptr)
         : rows_(records), overlay_(overlay), automatic_installed_overlay_(automatic_installed_overlay), budget_(budget),
-          strict_source_(local_source.empty() ? "Inbibl" : local_source),
-          groups_(group_astra_records(rows_, overlay_, [&]{ budget_.checkpoint(); },index)) {
+          strict_source_(local_source.empty() ? "Inbibl" : local_source) {
+        if(!overlay_ || !rows_.empty())
+            groups_=group_astra_records(rows_, overlay_, [&]{ budget_.checkpoint(); },index);
         if (overlay_) {
             const auto& catalog=overlay_base ? *overlay_base : nasa_species();
             if(overlay_base) {
@@ -2591,8 +2592,14 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
         const bool overlay = job.astra_overlay_database;
         if (overlay && &supplied_data != &nasa_species())
             throw std::runtime_error("Incomp: requires the pinned NASA base catalog");
-        validate_astra_record_count(*job.astra_user_species, !overlay && job.local_astra_catalog_source=="ASTRA.BAS",
-                                    job.local_astra_index.get());
+        if(job.astra_overlay_filtered_out) {
+            if(!overlay || job.ionized || !job.astra_user_species->empty() || job.installed_astra_overlay ||
+               !job.local_astra_catalog_source.empty() || job.local_astra_index)
+                throw std::runtime_error("Incomp: inconsistent Noion overlay");
+        } else {
+            validate_astra_record_count(*job.astra_user_species, !overlay && job.local_astra_catalog_source=="ASTRA.BAS",
+                                        job.local_astra_index.get());
+        }
         user_snapshot = std::make_shared<const std::vector<Species>>(*job.astra_user_species);
         const bool charged=std::any_of(user_snapshot->begin(),user_snapshot->end(),
                                        [](const Species& s){return s.charge!=0;});
@@ -2975,7 +2982,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
         result.thermodynamic_data=thermodynamic_data_provenance(nasa_species());
         result.thermodynamic_data.kind="mixed_pinned_nasa_astra_unverified";
         const bool has_new_overlay=astra_catalog->has_new_species();
-        std::string warning="Incomp: в пределах своих интервалов записи дополнения имеют приоритет. ";
+        std::string warning=job.astra_overlay_filtered_out ?
+            "Incomp: при Noion все вещества выбираются из основной базы. " :
+            "Incomp: в пределах своих интервалов записи дополнения имеют приоритет. ";
         if(has_new_overlay)warning+="Для новых веществ за внешними температурными границами применяется крайний пользовательский полином. Во внутренних разрывах новое вещество исключается. ";
         if(!incomp_fallback.empty())warning+="ASTRA.BAS: "+incomp_fallback+" ";
         if(!incomp_bas)warning+="Основа дополнения — газы и конденсаты NASA. Результаты могут отличаться от DOSBox. ";
@@ -2983,7 +2992,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
             warning+="Если нет строки электрона, при наличии катиона в выбранной ASTRA.BAS используется электрон ASTRA.4/pc, при переходе на NASA используется электрон NASA9. ";
         if(!job.composition_catalogs.empty())
             warning="Для составов с подходящими строками data/astra-incomp.txt действует дополнение. "+warning;
-        result.warnings.push_back(warning+"Пользовательские записи не проверены. Исходное стандартное давление пользовательских данных 101325 Па. Результат частичный.");
+        if(!job.astra_overlay_filtered_out)
+            warning+="Пользовательские записи не проверены. Исходное стандартное давление пользовательских данных 101325 Па. ";
+        result.warnings.push_back(warning+"Результат частичный.");
     }
     if(job.mx_catalog) {
         result.warnings.push_back("MX: агрегатное состояние компонентов проверено по NASA. Данные ASTRA.BAS не прошли полную проверку.");

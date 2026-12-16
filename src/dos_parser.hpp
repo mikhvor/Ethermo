@@ -74,6 +74,7 @@ struct DosJob {
     std::shared_ptr<const std::vector<Species>> astra_user_species;
     bool astra_user_database{};
     bool astra_overlay_database{};
+    bool astra_overlay_filtered_out{}; // Explicit Incomp END contained only disabled carriers.
     ElementVector elements{};
     bool hp{};
     bool shock{};

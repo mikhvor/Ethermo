@@ -580,6 +580,18 @@ int main(){try{
   validate_astra_overlay(*overlay.astra_user_species);
  }
  rejects([&]{parse_dos("<Noion<Inbibl>P=.1,T=1000,[H]=2;"+record+"END");},"ENDEND");
+ {
+  const std::string ion="+1*Ar,300,6000,35,5,0,0,0,0,0,10000;";
+  const std::string base="<Noion<Incomp>P=.1,T=1000,[Ar]=1;";
+  rejects([&]{parse_dos(base+"END");},"invalid species record count");
+  rejects([&]{parse_dos(base+"+1*Ar,300,6000,35,5,0,0,0,0,10000;END");},"ten numeric fields");
+  for(const std::string table:{"Inbibl","Incomp"})
+   rejects([&]{parse_dos("<Noion<"+table+">P=.1,T=1000,[Ar]=1;"+ion+"ENDEND");},"нет нейтральных");
+  rejects([&]{parse_dos("<Noion<Incomp>P=.1,T=1000,[Ar]=1,FIX=+1*Ar-.1;"+ion+"END");},"charged FIX");
+  auto empty=parse_dos(base+record+"END");
+  empty.astra_user_species=std::make_shared<const std::vector<Species>>();
+  rejects([&]{execute_dos(empty,{},nasa_species());},"invalid species record count");
+ }
  rejects([&]{parse_dos("<Noion<Incomp<Inbibl>P=.1,T=1000,[H]=2;"+record+"END");},"invalid document");
  auto repeated=parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2;"+record+record+"END");
  check(repeated.astra_user_species->size()==2,"Incomp identical source rows lost");
