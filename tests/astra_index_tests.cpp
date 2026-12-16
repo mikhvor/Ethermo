@@ -514,6 +514,19 @@ void check_incomp_tables(const std::filesystem::path& path={}) {
               std::abs(single.at("Ni+")+single.at("Ar+")-single.at("e-"))<1e-8,
               "FIX Ni vapor should retain extrapolated BAS condensate");
         const auto series=run(prefix+"4700,5000,6000,6001,4700"+suffix);
+        if(supplement) {
+            const auto& names=hot.points.at(0).candidates;
+            const auto manual=run(prefix+"5000"+suffix,names);
+            const auto grid=run(prefix+"4700,5000"+suffix,names);
+            check(manual.points.at(0).incomp_bas && grid.points.at(1).incomp_bas &&
+                  warned(manual.points[0],"экстраполяц") && warned(grid.points[1],"экстраполяц") &&
+                  amounts(manual)==single,"manual Ni(c) replay lost the original BAS fit");
+            for(const auto& a:direct_state(grid.points[1]).amounts)
+                check(std::abs(a.moles-single.at(a.name))<1e-9,"manual FIX Ni grid differs");
+            const auto gas=run(prefix+"5000"+suffix,{"Ar","Ar+","Ni+","e-"});
+            check(!warned(gas.points.at(0),"экстраполяц") && !amounts(gas).count("Ni(c)"),
+                  "manual vapor-only calculation reported unused Ni(c)");
+        }
         check(series.points.size()==5 && !series.points[3].error.empty() &&
               !warned(series.points[3],"экстраполяц"),"Ni extrapolation beyond gas data");
         for(const auto i:{0,1,2,4}) {

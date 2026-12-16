@@ -1449,7 +1449,7 @@ public:
                 if(last>=covered) {covered=last;found=true;}
             }
             if(!found || covered<hi) {
-                if(direct_warnings && row.name=="Ni(c)" && lo>row.intervals.back().maximum_K &&
+                if((direct_warnings || fixed_nickel_vapor_) && row.name=="Ni(c)" && lo>row.intervals.back().maximum_K &&
                    !excluded_.count("Ni") && std::any_of(base_.begin(),base_.end(),[&](const auto& species) {
                        return species.name=="Ni" && thermo_interval_at(species,lo);
                    })) {
@@ -1677,7 +1677,8 @@ public:
                 throw std::runtime_error("Incomp: species " + name + " unavailable outside its temperature intervals");
             }
         }
-        if(fixed_nickel_vapor_ && !excluded_.count("Ni(c)")) {
+        if(fixed_nickel_vapor_ && !excluded_.count("Ni(c)") &&
+           (candidates.empty() || std::find(candidates.begin(),candidates.end(),"Ni(c)")!=candidates.end())) {
             // An active user replacement has priority over the BAS fit.
             for(auto& row:data)if(row.name=="Ni(c)" && row.reference=="local_astra_bas_unverified" &&
                 dos_species_compatible(row.atoms,composition) && temperature>row.intervals.back().maximum_K)
