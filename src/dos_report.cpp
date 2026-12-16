@@ -1552,7 +1552,7 @@ public:
             if (constraints ? bas_row_needed(rows_[i],composition,*constraints) :
                               dos_species_compatible(rows_[i].atoms,composition)) positions[i] = count++;
         }
-        bool omit_nickel=false;
+        bool omit_nickel=false,extend_nickel=false;
         // Check all required identities first. The order of the records must
         // not decide whether a point switches catalogs or omits Ni(c).
         if (automatic_source && !overlay_ && strict_source_=="ASTRA.BAS") {
@@ -1584,19 +1584,26 @@ public:
                 data.clear();
                 return;
             }
-            if(nickel_limit && nickel_gas) {
+            if(nickel_limit && nickel_gas && fixed_product(constraints,"Ni")) {
+                extend_nickel=true;
+            } else if(nickel_limit && nickel_gas) {
                 warnings.push_back(nickel_gas_warning(temperature,nickel_limit));
                 omit_nickel=true;
             }
         }
         const bool extend_atomic = can_extend_atomic_bas(temperature,composition,positions);
         if (overlay_) overlays.resize(count);
-        else if (series || groups_.size() < rows_.size() || extend_atomic) intervals.resize(count);
+        else if (series || groups_.size() < rows_.size() || extend_atomic || extend_nickel) intervals.resize(count);
         for (auto& group : groups_) {
             if (positions[group.rows.front()] == rows_.size()) continue;
             const auto& name = group.name;
             bool extrapolated = false;
-            if (extend_atomic && !group.active_row) {
+            if(extend_nickel && name=="Ni(c)") {
+                group.active_row=*std::max_element(group.rows.begin(),group.rows.end(),[&](auto a,auto b) {
+                    return rows_[a].intervals.front().maximum_K < rows_[b].intervals.front().maximum_K;
+                });
+                extrapolated=true;
+            } else if (extend_atomic && !group.active_row) {
                 group.active_row = group.rows.front();
                 extrapolated = true;
                 std::ostringstream warning;
@@ -1636,7 +1643,9 @@ public:
             const auto& name = group.name;
             if (group.active_row) {
                 auto selected = rows_[*group.active_row];
-                if (extend_atomic && temperature < selected.intervals.front().minimum_K) {
+                if(extend_nickel && name=="Ni(c)") {
+                    extend_nickel_condensate(selected,temperature,warnings);
+                } else if (extend_atomic && temperature < selected.intervals.front().minimum_K) {
                     // The report keeps the source interval. Only this point can evaluate the extended fit.
                     selected.intervals.front().minimum_K = selected.intervals.front().maximum_K = temperature;
                 } else if (overlay_ && !group.original && overlays[positions[*group.active_row]].kind == "extrapolated") {
@@ -2600,7 +2609,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                     DosResult resolved;
                     resolve_dos_species(job,astra_catalog->identities(),resolved,&external_budget);
                     if(fixed_product(&resolved,"Ni(c)"))allow_incomp_nickel=false;
-                    astra_catalog->set_bas_overlay_constraints(resolved,!inverse_table && job.ionized);
+                    astra_catalog->set_bas_overlay_constraints(resolved,!inverse_table);
                 } catch(const CalculationCancelled&) {throw;}
                 catch(const std::runtime_error& e) {incomp_fallback=e.what();}
             }
@@ -4377,7 +4386,8 @@ void write_astra_report(std::ostream& o, const std::vector<AstraIntervalInfo>& i
     const auto* original=incomp_bas ? "используется исходная запись ASTRA.BAS" : "используется исходная запись NASA";
     for (const auto& a : intervals) {
         o << (local_source.empty() ? "Inbibl" : local_source) << ": " << a.species << ", " << a.minimum_K << "–" << a.maximum_K << " K; ";
-        if (a.extrapolated_to_K) o << "экстраполяция до " << *a.extrapolated_to_K << " K с постоянной теплоёмкостью";
+        if (a.extrapolated_to_K) o << "экстраполяция до " << *a.extrapolated_to_K
+            << (a.species=="Ni(c)" ? " K по последнему полиному" : " K с постоянной теплоёмкостью");
         else o << (a.active ? "запись применяется" : series ? "запись не применяется" : "выбрана другая запись вещества");
         o << ".\n";
     }

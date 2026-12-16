@@ -503,6 +503,21 @@ void check_incomp_tables(const std::filesystem::path& path={}) {
               "FIX neutral metal and DEL solid must retain the free ion and balance electrons");
     }
     for(bool supplement:{false,true})for(const std::string axis:{"P=.1","V=1"}) {
+        const auto neutral=run(std::string("<Noion<InSI")+(supplement?"<Incomp>":">")+axis+
+            ",T=4700,5000,6000,6001,4700,[Ni]=1,[Ar]=1,FIX=Ni-.1;"+
+            (supplement?"\nAr,800,1500,50,5,0,0,0,0,0,-20000;\nEND":""));
+        check(neutral.points.size()==5 && !neutral.points[3].error.empty() &&
+              !warned(neutral.points[3],"экстраполяц"),"Noion Ni extrapolation beyond gas data");
+        for(const auto i:{0,1,2,4}) {
+            const auto& pt=neutral.points[i];
+            const auto& state=direct_state(pt);
+            std::map<std::string,double> neutral_moles;
+            for(const auto& item:state.amounts)neutral_moles[item.name]=item.moles;
+            check(!state.ionized && neutral_moles.at("Ni")==.1 &&
+                  std::abs(neutral_moles.at("Ni(c)")+.1-neutral_moles.at("Ar"))<1e-8 &&
+                  warned(pt,"экстраполяц")==(i==1 || i==2) && !warned(pt,"не учтён"),
+                  "Noion FIX nickel condensate or warning lost");
+        }
         const auto prefix=std::string("<Ion<InSI")+(supplement?"<Incomp>":">")+axis+",T=";
         const auto suffix=std::string(",[Ni]=1,[Ar]=1,FIX=Ni-.1;")+
             (supplement?"\nAr,800,1500,50,5,0,0,0,0,0,-20000;\nEND":"");
