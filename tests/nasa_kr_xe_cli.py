@@ -190,7 +190,8 @@ def check_ion_bas(invoke, gas_row, synthetic, bas, baseline):
             assert set(records.values()) == {"NASA9_pinned"}
             assert point["result"] == baseline["points"][i]["result"]
             continue
-        assert records == {"He": "ASTRA.BAS", "He+": "ASTRA.BAS", "e-": "NASA9_pinned"}
+        assert point["thermodynamic_data"]["kind"] == "local_astra_bas_unverified"
+        assert records == {"He": "ASTRA.BAS", "He+": "ASTRA.BAS", "e-": "ASTRA.4/pc"}
         amounts = {s["name"]: s["amount_mol"] for s in point["result"]["species"]}
         close(amounts["He+"], amounts["e-"])
         close(amounts["He"]+amounts["He+"], automatic["input"]["element_moles"]["He"])
