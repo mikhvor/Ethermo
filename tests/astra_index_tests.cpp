@@ -865,12 +865,13 @@ void check_salt_traces(const std::filesystem::path& path) {
     }
 }
 
-void check_chloride_gas_traces(const std::filesystem::path& path) {
-    const auto cl=*element_index("Cl"),o=*element_index("O"),h=*element_index("H"),c=*element_index("C");
+void check_halide_gas_traces(const std::filesystem::path& path) {
+    const auto o=*element_index("O"),h=*element_index("H"),c=*element_index("C");
     const auto run=[&](bool ion,const std::string& input,const std::string& metal,int valence,
-                       const std::string& vapor,double temperature) {
-        const auto m=*element_index(metal);
-        const auto solid=metal+(valence==2?"Cl2(c)":"Cl(c)");
+                       const std::string& vapor,double temperature,const std::string& halogen="Cl") {
+        const auto m=*element_index(metal),x=*element_index(halogen);
+        const auto salt_name=metal+halogen+(valence==2?"2":"");
+        const auto solid=salt_name+"(c)";
         const auto gas_difference=[&](const ElementVector& b) {
             if(vapor=="O2")return 0.; // No independent gas ratio in pure oxygen.
             return b[h]+(vapor=="CO"?2.:4.)*b[c]-2*b[o];
@@ -879,51 +880,52 @@ void check_chloride_gas_traces(const std::filesystem::path& path) {
         apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
         const auto report=execute_dos(job,{},nasa_species());
         check(report.job.local_astra_catalog_source=="ASTRA.BAS" && job.local_astra_index &&
-              report.points.size()==1,"missing installed chloride and gas catalog");
+              report.points.size()==1,"missing installed halide and gas catalog");
         const auto& point=report.points.front();
         const auto& state=direct_state(point);
         const auto& feed=job.elements;
         check(point.catalog!=DosPoint::Catalog::nasa && (!ion || point.ion_catalog_kind=="local_astra_bas_unverified") &&
               state.temperature_K==temperature && state.ionized==ion && state.input_element_moles==feed &&
-              state.max_kkt_residual<=1e-8,"invalid chloride and gas equilibrium");
+              state.max_kkt_residual<=1e-8,"invalid halide and gas equilibrium");
         auto expected=job.local_astra_index->intervals;
-        if(input.find("DEL=MgCl2")!=std::string::npos) {
-            expected.erase("MgCl2");
-            check(std::find(point.candidates.begin(),point.candidates.end(),"MgCl2")==point.candidates.end(),
-                  "excluded MgCl2 vapor re-entered the calculation");
-        }
-        for(const auto& name:point.candidates)check(expected.erase(name)==1,"unexpected chloride candidate");
-        check(expected.empty(),"missing chloride candidate");
-        check(valence*feed[m]==feed[cl] && gas_difference(feed)==0,"wrong chloride feed ratios");
+        if(input.find("DEL="+salt_name)!=std::string::npos)expected.erase(salt_name);
+        for(const auto& name:point.candidates)check(expected.erase(name)==1,"unexpected halide candidate");
+        check(expected.empty(),"missing halide candidate");
+        check(valence*feed[m]==feed[x] && gas_difference(feed)==0,"wrong halide feed ratios");
         ElementVector total{};
         Balance salt,gas,exchange,charge;
         std::map<std::string,double> n;
         for(const auto& a:state.amounts) {
             const auto& row=find_species(point.output->snapshot->thermodynamic_data,a.name);
             const auto& b=row.atoms;
-            check(a.moles>=0 && a.charge==row.charge,"invalid chloride amount or charge");
+            check(a.moles>=0 && a.charge==row.charge,"invalid halide amount or charge");
             for(std::size_t e=0;e<element_count;++e)total[e]+=b[e]*a.moles;
             // Combine coefficients before summing. In wet MgCl2 the HCl
             // and Mg(OH)2 terms otherwise hide a large relative error in the traces.
-            const double ds=valence*b[m]-b[cl],dg=gas_difference(b);
+            const double ds=valence*b[m]-b[x],dg=gas_difference(b);
             salt.add(ds*a.moles);
             gas.add(dg*a.moles);
             exchange.add((ds+dg)*a.moles);
             charge.add(row.charge*a.moles);
             n[a.name]=a.moles;
         }
-        check(n.at(solid)>.5*feed[m] && n.at(vapor)>.1*feed[o],"missing bulk chloride or gas phase");
-        if(metal=="Ca")check(n.at("C(c)")>1 && n.at("CO2")>1,"missing carbon or CO2 from CO");
-        if(metal=="Mg")check(n.at("MgO2H2(c)")>.1 && n.at("HCl")>.1,"missing chloride hydrolysis products");
-        if(metal=="K")check(n.at("K+")>0 && n.at("Cl-")>0,"missing KCl ions");
+        check(n.at(solid)>.5*feed[m] && n.at(vapor)>.1*feed[o],"missing bulk halide or gas phase");
+        if(vapor=="CO")check(n.at("C(c)")>1 && n.at("CO2")>1,"missing carbon or CO2 from CO");
+        if(salt_name=="CaBr2")check(n.at("CaO2H2(c)")>1e-6 && n.at("HBr")>1e-5,
+                                    "missing bromide hydrolysis products");
+        if(metal=="Mg") {
+            const double lower=halogen=="Cl"?.1:1e-8;
+            check(n.at("MgO2H2(c)")>lower && n.at("H"+halogen)>lower,"missing halide hydrolysis products");
+        }
+        if(metal=="K")check(n.at("K+")>0 && n.at(halogen+"-")>0,"missing alkali halide ions");
         for(std::size_t e=0;e<element_count;++e)
-            check(std::abs(total[e]-feed[e])<=1e-8*feed[e],"chloride atom balance failed");
-        check(salt.trace_matches(),"unbalanced metal/Cl traces");
+            check(std::abs(total[e]-feed[e])<=1e-8*feed[e],"halide atom balance failed");
+        check(salt.trace_matches(),"unbalanced metal/halogen traces");
         if(vapor!="O2") {
             check(gas.trace_matches(),vapor=="H2O"?"unbalanced H/O traces":"unbalanced C/O traces");
-            check(exchange.trace_matches(),"unbalanced chloride exchange traces");
+            check(exchange.trace_matches(),"unbalanced halide exchange traces");
         }
-        check(ion?charge.trace_matches():charge.matches(),"unbalanced chloride charge");
+        check(ion?charge.trace_matches():charge.matches(),"unbalanced halide charge");
     };
     for(bool ion:{false,true})for(const std::string axis:{"P=.1","V=1"})for(bool diluted:{true,false}) {
         const auto mix=[&](const char* gas) {
@@ -938,6 +940,19 @@ void check_chloride_gas_traces(const std::filesystem::path& path) {
         run(ion,"P=.1,T=500,(10%MgCl2),(90%H2O),DEL=MgCl2;","Mg",2,"H2O",500);
     run(true,"P=.1,T=500,(10%K1Cl),(90%O2);","K",1,"O2",500);
     run(true,"V=1,T=500,(10%K1Cl),(45%O2),(45%Ar);","K",1,"O2",500);
+    for(bool ion:{false,true}) {
+        run(ion,"P=.1,T=500,(10%LiF),(45%H2O),(45%Ar);","Li",1,"H2O",500,"F");
+        run(ion,"V=1,T=500,(10%NaF),(90%C1O2);","Na",1,"CO2",500,"F");
+        run(ion,"P=.1,T=1000,(10%CaF2),(45%C1O),(45%Ar);","Ca",2,"CO",1000,"F");
+        run(ion,"V=1,T=500,(10%MgF2),(45%H2O),(45%Ar);","Mg",2,"H2O",500,"F");
+        run(ion,"P=.1,T=500,(10%MgF2),(90%H2O),DEL=MgF2;","Mg",2,"H2O",500,"F");
+        run(ion,"P=.1,T=500,(10%CaBr2),(90%H2O),DEL=CaBr2;","Ca",2,"H2O",500,"Br");
+        for(const std::string x:{"Br","I"}) {
+            run(ion,"V=1,T=500,(10%Li"+x+"),(90%C1O2);","Li",1,"CO2",500,x);
+            run(ion,"P=.1,T=500,(10%Na"+x+"),(45%H2O),(45%Ar);","Na",1,"H2O",500,x);
+        }
+    }
+    run(true,"P=.1,T=500,(10%K1F),(90%O2);","K",1,"O2",500,"F");
     run(true,"P=.1,T=950,(89%LiCl),(1%C1O2),(10%Ar);","Li",1,"CO2",950);
 }
 
@@ -1007,7 +1022,7 @@ void check_installed(const std::filesystem::path& path) {
         check_undiluted_silicates(path);
         check_mineral_traces(path);
         check_salt_traces(path);
-        check_chloride_gas_traces(path);
+        check_halide_gas_traces(path);
         check_zirconium_hint(path);
         for(const auto* state:{"P=.1,T=3000","V=1,T=3000","P=.1,I=1500","V=1,U=1500","P=.1,S=5","V=1,S=5"}) {
             for(const auto* name:{"KRb","RbK"}) {

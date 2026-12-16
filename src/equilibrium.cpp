@@ -228,12 +228,12 @@ struct PairedPhase {
     double target;
     Vector difference,solid_difference;
 };
-struct ChlorideExchange { const Species* salt; PairedPhase balance; };
+struct HalideExchange { const Species* salt; PairedPhase balance; };
 void center_paired_phase(const Model&,const std::vector<size_t>&,const PairedPhase&,const Vector&,Evaluation&);
 
 Evaluation evaluate(const Model& model, const std::vector<size_t>& phases, const Vector& x,
                     const std::optional<PairedPhase>& pair=std::nullopt,
-                    const std::optional<ChlorideExchange>& exchange=std::nullopt) {
+                    const std::optional<HalideExchange>& exchange=std::nullopt) {
     checkpoint(model.req.budget);
     const size_t m = model.active_elements.size(), charge_index=m+1;
     const size_t phase_start=m+1+(model.req.ionized?1:0), size=phase_start+phases.size();
@@ -533,7 +533,7 @@ Vector centered_pair_difference(const Model& model) {
     return difference;
 }
 void verify_salt_traces(const Model&,const Result&);
-std::optional<ChlorideExchange> chloride_exchange(const Model&);
+std::optional<HalideExchange> halide_exchange(const Model&);
 void verify_centered_balances(const Model& model,const Result& result,
                               const std::optional<PairedPhase>& pair=std::nullopt) {
     const size_t count=model.gases.size()+model.solids.size();
@@ -565,7 +565,7 @@ void verify_centered_balances(const Model& model,const Result& result,
             throw TPNumericalError("Paired phase trace balance failed verification");
     };
     if(pair)verify_projection(*pair);
-    if(auto exchange=chloride_exchange(model))verify_projection(exchange->balance);
+    if(auto exchange=halide_exchange(model))verify_projection(exchange->balance);
     for(size_t e=0;e<element_count;++e) if(model.req.element_moles[e]>0)
     for(size_t f=e+1;f<element_count;++f) if(model.req.element_moles[f]>0) {
         double pos=-std::numeric_limits<double>::infinity(),neg=pos;
@@ -670,15 +670,31 @@ std::optional<BinaryPhase> binary_phase(const std::vector<int>& active,const Spe
     return BinaryPhase{species,first,second};
 }
 
+// A mixed salt feed needs all its halogens in the balance. Leave such
+// feeds to the multi-salt projection.
+std::optional<size_t> exchange_halogen(const ElementVector& feed) {
+    static const std::array<size_t,4> halogens{
+        *element_index("F"),*element_index("Cl"),*element_index("Br"),*element_index("I")};
+    std::optional<size_t> index;
+    for(const auto e:halogens)if(feed[e]>0) {
+        if(index)return {};
+        index=e;
+    }
+    return index;
+}
+
 // In steam, CO2 or CO the same trace products can dominate two balances.
-// Add H - 2 O, 4 C - 2 O or 2 C - 2 O to z M - Cl before summation.
+// Add H - 2 O, 4 C - 2 O or 2 C - 2 O to z M - X (X is the halogen).
 // This cancels the stoichiometric carriers and, for example, hydroxides
 // in steam or carbonates in CO2. Neither products nor amounts are fixed.
-std::optional<ChlorideExchange> chloride_exchange(const Model& model) {
+std::optional<HalideExchange> halide_exchange(const Model& model) {
     const auto& feed=model.req.element_moles;
-    const auto cl=*element_index("Cl"),o=*element_index("O"),h=*element_index("H"),c=*element_index("C");
+    const auto o=*element_index("O"),h=*element_index("H"),c=*element_index("C");
     const auto& active=model.active_elements;
-    if(active.size()<4 || !model.req.fixed_species.empty() || !feed[cl] || !feed[o])return {};
+    if(active.size()<4 || !model.req.fixed_species.empty() || !feed[o])return {};
+    const auto halogen=exchange_halogen(feed);
+    if(!halogen)return {};
+    const auto x=*halogen;
     const bool water=feed[h]>0 && feed[c]==0 && feed[h]==2*feed[o];
     const double carbon=2*feed[c]==feed[o] ? 4. : feed[c]==feed[o] ? 2. : 0.;
     if(!water && !(carbon>0 && feed[h]==0))return {};
@@ -688,15 +704,15 @@ std::optional<ChlorideExchange> chloride_exchange(const Model& model) {
         {model.gases,model.gas_g},{model.solids,model.solid_g});
     if(coupled.size()!=4)return {};
     for(int e:coupled) {
-        if(e==cl || e==o || e==h || e==c)continue;
+        if(e==x || e==o || e==h || e==c)continue;
         for(const auto* phase:model.solids) {
             checkpoint(model.req.budget);
             const auto& a=phase->atoms;
-            if(a[e]!=1 || !a[cl] || !binary_phase(active,phase) ||
-               centered_difference(*phase,e,cl,feed[e],feed[cl])!=0)continue;
+            if(a[e]!=1 || !a[x] || !binary_phase(active,phase) ||
+               centered_difference(*phase,e,x,feed[e],feed[x])!=0)continue;
             PairedPhase row{static_cast<size_t>(oxygen-active.begin()),0,{},{}};
             const auto coefficient=[&](const Species& s) {
-                return a[cl]*s.atoms[e]-s.atoms[cl]+(water?s.atoms[h]:carbon*s.atoms[c])-2*s.atoms[o];
+                return a[x]*s.atoms[e]-s.atoms[x]+(water?s.atoms[h]:carbon*s.atoms[c])-2*s.atoms[o];
             };
             bool pos=false,neg=false;
             for(const auto* gas:model.gases) {
@@ -711,7 +727,7 @@ std::optional<ChlorideExchange> chloride_exchange(const Model& model) {
                 checkpoint(model.req.budget);
                 row.solid_difference.push_back(coefficient(*solid));
             }
-            return ChlorideExchange{phase,std::move(row)};
+            return HalideExchange{phase,std::move(row)};
         }
     }
     return {};
@@ -1063,14 +1079,18 @@ std::optional<Vector> bounded_gas_seed(const Model& model, GasSeed mode=GasSeed:
     }
     if(!std::all_of(seed.begin(),seed.end(),[](double v){return std::isfinite(v);}))return std::nullopt;
     if(saturated_salt) {
-        // Keep oxygen at its pure vapor bound. Split the saturation
-        // correction equally between the two salt constituents before
-        // constraining the remaining H or C and balancing the ions.
+        // Keep oxygen and the halogen at their pure vapor bounds. Solve
+        // the saturation equation for the metal potential first. Otherwise
+        // a metal hydroxide can suppress steam in the initial guess when
+        // the salt vapor was excluded. Newton still varies every potential.
         const auto* salt=model.solids[*saturated_salt];
         const auto binary=binary_phase(active,salt);
         const double shift=solid_residual(model,*saturated_salt,seed);
         if(!binary || shift>=0)return std::nullopt;
-        for(size_t j:{binary->first,binary->second})seed[j]+=shift/(2*salt->atoms[active[j]]);
+        const auto halogen=exchange_halogen(model.req.element_moles);
+        if(!halogen || !salt->atoms[*halogen])return std::nullopt;
+        const auto metal=active[binary->first]==*halogen ? binary->second : binary->first;
+        seed[metal]+=shift/salt->atoms[active[metal]];
     }
     // At saturation the carbon potential equals the pure condensed phase
     // potential. Apply that bound before considering mixed gas carriers.
@@ -1443,7 +1463,7 @@ Result solve(const Request& req,const std::vector<Species>& data) {
         // was lost when subtracting two large amounts after Newton converged.
         const auto present=std::count_if(req.element_moles.begin(),req.element_moles.end(),[](double n){return n>0;});
         const bool retry_newton=dynamic_cast<const SingularNewton*>(&failure) || dynamic_cast<const NewtonLimit*>(&failure);
-        if(present>=3 && req.element_moles[*element_index("Cl")] && req.element_moles[*element_index("O")]) {
+        if(present>=3 && req.element_moles[*element_index("O")] && exchange_halogen(req.element_moles)) {
             for(const auto retry:{Retry::exchange,Retry::paired_seed}) {
                 if(retry==Retry::exchange && present<4)continue;
                 try {return solve_equilibrium(req,data,1000,retry);}
@@ -1833,9 +1853,9 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     x.push_back(std::log(model.scale));
     if(req.ionized)x.push_back(0);
     const bool project_exchange=retry==Retry::exchange || retry==Retry::phase_seed || retry==Retry::paired_seed;
-    const auto exchange=project_exchange ? chloride_exchange(model) : std::nullopt;
-    if(retry==Retry::exchange && !exchange)throw TPNumericalError("No chloride exchange balance");
-    // Use this same chloride for the first row even if its vapor was
+    const auto exchange=project_exchange ? halide_exchange(model) : std::nullopt;
+    if(retry==Retry::exchange && !exchange)throw TPNumericalError("No halide exchange balance");
+    // Use this same salt for the first row even if its vapor was
     // excluded. Its balance contains no oxygen, so replacing the oxygen
     // row by the combined balance always preserves independence.
     const auto pair=paired_phase(model,req.element_moles,nullptr,retry==Retry::vapor_projection,
@@ -1885,12 +1905,13 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
         x=std::move(*bounded);
         unsaturated_seed=can_try_gas_only;
     } else if(retry==Retry::paired_seed) {
-        if(!pair || pair->target!=0 || !singly_charged || (!req.ionized && !exchange))
+        const auto halogen=exchange_halogen(req.element_moles);
+        if(!halogen || !pair || pair->target!=0 || !singly_charged || (!req.ionized && !exchange))
             throw TPNumericalError("No paired phase seed");
         for(size_t i=0;i<model.solids.size();++i) {
             checkpoint(req.budget);
             const auto& a=model.solids[i]->atoms;
-            if(!a[*element_index("Cl")] || pair->solid_difference[i]!=0 || !a[model.active_elements[pair->row]])continue;
+            if(!a[*halogen] || pair->solid_difference[i]!=0 || !a[model.active_elements[pair->row]])continue;
             if(auto bounded=bounded_gas_seed(model,GasSeed::standard,i)) {
                 saturated_salt=i;
                 x=std::move(*bounded);
