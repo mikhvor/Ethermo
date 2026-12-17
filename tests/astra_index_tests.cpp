@@ -1212,6 +1212,149 @@ void check_ternary_condensates(const std::filesystem::path& path) {
           "failed to resolve the saturated cesium carbonate vapor");
 }
 
+void check_constrained_vapor(const std::filesystem::path& path) {
+    for(const bool ion:{false,true}) {
+        const auto run=[&](const std::string& input) {
+            auto job=parse_dos((ion?"<Ion>":"<Noion>")+input);
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            auto report=execute_dos(job,{},nasa_species());
+            check(report.job.local_astra_catalog_source=="ASTRA.BAS","unexpected constrained data source");
+            return report;
+        };
+        const auto composition=[&](const DosPoint& pt) {
+            const auto& state=direct_state(pt);
+            check(state.max_kkt_residual<=1e-8 && state.ionized==ion,"invalid constrained phase state");
+            std::map<std::string,double> n;
+            Balance charge;
+            for(const auto& a:state.amounts) {
+                n[a.name]=a.moles;
+                charge.add(a.charge*a.moles);
+            }
+            check(charge.matches(),"unbalanced constrained vapor");
+            return n;
+        };
+        // Oxygen is prescribed in the vapor. The saturated trial with
+        // condensed sulfur exceeds 0.1 MPa, including in the argon row.
+        const auto sulfate=run("P=.1,T=850,(N0%Mg1S1O4),(N1%Ar),N0=100,99,N1=0,1,FIX=O2-.01;");
+        for(unsigned i=0;i<2;++i) {
+            const auto n=composition(sulfate.points.at(i));
+            check(n.at("O2")==.01 && n.at("S(c)")==0 && n.at("MgSO4(c)")>8 &&
+                  std::abs(n.at("SO2")-(i?.01999959:.01311054))<1e-7,"incorrect sulfate phases");
+        }
+        const auto titanate=run("P=.1,T=2400,(100%Sr1Ti1O3),FIX=O2-.01;");
+        const auto n=composition(titanate.points.at(0));
+        check(n.at("O2")==.01 && n.at("SrTiO3(c)")>5 && std::abs(n.at("TiO(c)")-.00999454)<1e-7,
+              "wrong active oxides at fixed vapor pressure");
+        const auto diluted=run("P=.1,T=2000,(99%Sr1Ti1O3),(1%Ar),FIX=O2-.01;");
+        const auto with_argon=composition(diluted.points.at(0));
+        check(with_argon.at("O2")==.01 && with_argon.at("Ar")>.25 &&
+              std::abs(with_argon.at("TiO(c)")-.009999)<1e-7 && with_argon.at("Sr2TiO4(c)")==0,
+              "carrier pressure did not release the limiting oxide");
+
+        for(const bool volume:{false,true}) {
+            const std::string axis=volume?"V=1":"P=.1";
+            const auto fluoride=run(axis+(volume?",T=560,570":",T=850")+",(100%Mo1O2F2),DEL=O,O2;");
+            check(fluoride.points.size()==(volume?2u:1u),"missing oxyfluoride point");
+            for(const auto& pt:fluoride.points) {
+                const auto gas=composition(pt);
+                check(gas.at("MoO2F2")>6 && !gas.count("O") && !gas.count("O2"),"incorrect oxyfluoride vapor");
+                Balance oxygen,fluorine;
+                for(const auto& a:direct_state(pt).amounts) {
+                    const auto& atoms=find_species(pt.output->snapshot->thermodynamic_data,a.name).atoms;
+                    const double mo=atoms[*element_index("Mo")];
+                    oxygen.add((atoms[*element_index("O")]-2*mo)*a.moles);
+                    fluorine.add((atoms[*element_index("F")]-2*mo)*a.moles);
+                }
+                check(oxygen.trace_matches() && fluorine.trace_matches(),"unbalanced oxyfluoride traces");
+                if(!volume)check(std::abs(gas.at("F")/1.87484760e-16-1)<1e-7,"incorrect fluorine trace");
+            }
+            if(!ion)continue;
+            const auto steam=run(axis+",T=300,(20%H2O),(80%C1O2),DEL=H2O,K*H2O2;");
+            const auto gas=composition(steam.points.at(0));
+            check(!gas.count("H2O") && !gas.count("H2O2(c)") && gas.at("H2O2")>5.55 &&
+                  gas.at("OH-")>0 && gas.at("HO2-")>0 && gas.at("H3O+")>0,"lost a trace ion after DEL");
+        }
+    }
+}
+
+void check_peroxide(const std::filesystem::path& path) {
+    // At 300 K steam is excluded. Both the saturated and the gas-only
+    // case should recover the input temperature within the P,S budget.
+    for(const auto* input:{"<Ion>P=.1,S=5.347213094635675,(20%H2O),(80%C1O2),DEL=H2O,;",
+                           "<Ion>P=.1,S=6.141792968393274,(20%H2O),(80%C1O2),DEL=H2O,K*H2O2;"}) {
+        auto job=parse_dos(input);
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        DosOptions options;
+        options.t_min=299;
+        options.t_max=301.5;
+        const auto report=execute_dos(job,options,nasa_species());
+        const auto& point=report.points.at(0);
+        check(point.ps_result && std::abs(point.ps_result->tp_result.temperature_K-300)<.001,
+              "peroxide P,S did not recover 300 K");
+    }
+    for(const bool ion:{false,true}) {
+        const auto run=[&](const std::string& input) {
+            auto job=parse_dos((ion?"<Ion>":"<Noion>")+input);
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            auto report=execute_dos(job,{},nasa_species());
+            check(report.job.local_astra_catalog_source=="ASTRA.BAS","peroxide source changed");
+            return report;
+        };
+        // At fixed pressure the two peroxide phases coexist at 300 and
+        // 350 K. DOSBox no longer prints the condensate at 400 K.
+        const auto report=run("P=.1,T=300,350,400,(20%H2O),(80%C1O2),DEL=H2O;");
+        check(report.points.size()==3,"missing peroxide temperatures");
+        for(unsigned i=0;i<3;++i) {
+            const auto& state=direct_state(report.points[i]);
+            std::map<std::string,double> n;
+            for(const auto& a:state.amounts)n[a.name]=a.moles;
+            check(!n.count("H2O") && n.count("H2O2(c)") && n.count("H2O2"),"missing peroxide phase");
+            const double condensed[]={5.47737,4.14361,0};
+            const double vapor[]={.0734995,1.40725,5.55087};
+            check(std::abs(n.at("H2O2(c)")-condensed[i])<.0002 &&
+                  std::abs(n.at("H2O2")-vapor[i])<.0002,"incorrect peroxide partition");
+        }
+        // The exclusion is still meaningful for the lower-temperature
+        // point when the next one has to switch to NASA.
+        const auto hot=run("P=.1,T=300,6500,(100%H2O),DEL=K*H2O2;");
+        check(hot.points.size()==2,"lost a peroxide DEL point across the BAS boundary");
+        for(const auto& pt:hot.points) {
+            const auto& state=direct_state(pt);
+            check(std::none_of(state.amounts.begin(),state.amounts.end(),[](const auto& a){
+                return a.name=="H2O2(c)";
+            }),"excluded peroxide condensate returned");
+        }
+        const auto& data=report.points[0].output->snapshot->thermodynamic_data;
+        const auto& phase=find_species(data,"H2O2(c)");
+        for(double t:{298.15,300.,1000.,3000.,6000.}) {
+            const auto p=nasa_properties(phase,t);
+            // Separate DOS runs with one mole of fixed condensate in
+            // argon, subtracting the carrier at the same pressure.
+            check(std::abs(p.cp_J_mol_K-89.3298)<.001 &&
+                  std::abs(p.h_J_mol-(-187781.36+89.3298*(t-298.15)))<5 &&
+                  std::abs(p.s_J_mol_K-(109.5963+89.3298*std::log(t/298.15)))<.02,
+                  "unexpected condensed peroxide properties");
+        }
+        // Moving some H/O into a fixed phase releases carbon to methane.
+        for(const auto* axis:{"P=.1","V=1"}) {
+            const auto mix=run(std::string(axis)+",T=300,(20%H2O),(80%C1O2),FIX=K*H2O2-.1;");
+            const auto& state=direct_state(mix.points.at(0));
+            std::map<std::string,double> n;
+            for(const auto& a:state.amounts)n[a.name]=a.moles;
+            check(n.at("H2O2(c)")==.1 && std::abs(n.at("CH4")-.025)<.0001 &&
+                  std::abs(n.at("H2O")-10.9517)<.001 && state.max_kkt_residual<=1e-8,
+                  "incorrect gas after fixing condensed peroxide");
+        }
+        const auto fixed=run("V=1,T=300,1000,(5%H2O2),(95%Ar),FIX=K*H2O2-1;");
+        for(const auto& pt:fixed.points) {
+            const auto& state=direct_state(pt);
+            check(std::any_of(state.amounts.begin(),state.amounts.end(),[](const auto& a){
+                return a.name=="H2O2(c)" && a.moles==1;
+            }),"lost the fixed peroxide condensate at specified volume");
+        }
+    }
+}
+
 void check_salt_traces(const std::filesystem::path& path) {
     const auto f=*element_index("F"),cl=*element_index("Cl"),na=*element_index("Na");
     const auto k=*element_index("K"),ca=*element_index("Ca"),mg=*element_index("Mg");
@@ -2008,6 +2151,14 @@ void check_installed(const std::filesystem::path& path) {
     check(input.good(),"could not open ASTRA.BAS");
     const std::string bytes{std::istreambuf_iterator<char>(input),{}};
     check(matches_astra_bas_index(bytes),"unexpected ASTRA.BAS directory");
+    check(matches_astra_bas_peroxide_fit(bytes),"unexpected H2O2(c) coefficients");
+    auto changed=bytes;
+    word(changed,10,3,0x7fc00000);
+    check(matches_astra_bas_index(changed) && !matches_astra_bas_peroxide_fit(changed),
+          "directory alone must not validate the peroxide fit");
+    const auto filtered=decode_astra_bas_index(changed,{inputs({"H","O"})},false,true,{"H2O2(c)"});
+    check(!filtered.index.intervals.count("H2O2(c)") && filtered.index.intervals.count("H2O2"),
+          "excluded peroxide fit affected the remaining catalog");
     auto bad=bytes;
     word(bad,4207,18,0);
     check(!matches_astra_bas_index(bad),"missing last directory record went undetected");
@@ -2048,6 +2199,8 @@ void check_installed(const std::filesystem::path& path) {
         check_undiluted_silicates(path);
         check_mineral_traces(path);
         check_ternary_condensates(path);
+        check_constrained_vapor(path);
+        check_peroxide(path);
         check_salt_traces(path);
         check_halide_gas_traces(path);
         check_mixed_halide_traces(path);
@@ -2146,7 +2299,7 @@ void check_installed(const std::filesystem::path& path) {
             apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
             check(job.local_astra_index && job.composition_points.size()==2,"missing mixed series index");
             const auto& names=job.local_astra_index->intervals;
-            check(names.count("Cu") && names.count("H2O2") && !names.count("H2O2(c)") && !names.count("N2H4O3(c)"),
+            check(names.count("Cu") && names.count("H2O2") && names.count("H2O2(c)") && !names.count("N2H4O3(c)"),
                   "mixed series changed H/N/O phase selection");
         }
     }

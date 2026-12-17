@@ -109,7 +109,12 @@ std::vector<Species> select_bas_rows(DosJob& job,std::string_view bytes,
         const std::vector<ElementVector>& inventories,bool grouped) {
     // Keep the independently checked subsets usable with older or partial
     // installations. Other mixtures need the complete ASTRA.4/pc directory.
-    if(std::all_of(inventories.begin(),inventories.end(),astra_bas_supports_inventory)) {
+    const bool subset=std::all_of(inventories.begin(),inventories.end(),astra_bas_supports_inventory);
+    const bool hydrogen_oxygen=std::any_of(inventories.begin(),inventories.end(),[](const auto& mix){
+        return mix[*element_index("H")]>0 && mix[*element_index("O")]>0;
+    });
+    const bool complete=(!subset || hydrogen_oxygen) && matches_astra_bas_index(bytes);
+    if(subset && !complete) {
         if(job.ionized) {
             auto rows=read_astra_bas_ionized_mixtures(bytes,inventories);
             select_bas_electron(job,rows);
@@ -118,11 +123,20 @@ std::vector<Species> select_bas_rows(DosJob& job,std::string_view bytes,
         if(grouped)return read_astra_bas_grouped_neutral_mixtures(bytes,inventories);
         return read_astra_bas_neutral_mixtures(bytes,inventories);
     }
-    if(!matches_astra_bas_index(bytes)) {
+    if(!complete) {
         job.warnings.push_back("Для этого состава нужна полная таблица веществ ASTRA.4/pc. Структура установленной ASTRA.BAS отличается. Используется встроенная база NASA.");
         return {};
     }
-    auto catalog=decode_astra_bas_index(bytes,inventories,job.ionized,grouped);
+    // Apply the same exclusions to a single feed and to each N series.
+    // Do this before decoding properties, even if a fit contains NaNs.
+    std::vector<std::string> omitted;
+    if(hydrogen_oxygen) {
+        if(!matches_astra_bas_peroxide_fit(bytes))omitted.emplace_back("H2O2(c)");
+        if(std::any_of(inventories.begin(),inventories.end(),[](const auto& mix){
+            return mix[*element_index("N")]>0 && mix[*element_index("H")]>0 && mix[*element_index("O")]>0;
+        }))omitted.emplace_back("N2H4O3(c)");
+    }
+    auto catalog=decode_astra_bas_index(bytes,inventories,job.ionized,grouped,omitted);
     // Incomp can supply the only cation (e.g. Ag+). Retain the grouped
     // base and let each composition validate its own active carriers.
     const auto overlay_has_cation=[&] {
@@ -152,23 +166,12 @@ std::vector<Species> select_bas_rows(DosJob& job,std::string_view bytes,
         // carriers must be absent as well. DOS treats Ag this way even
         // with Ion. Preserve grouped intervals only for inverse searches.
         const bool inverse=job.hp || job.uv || job.ps || job.vs;
-        catalog=decode_astra_bas_index(bytes,inventories,false,inverse);
+        catalog=decode_astra_bas_index(bytes,inventories,false,inverse,omitted);
         job.ionized=false;
         job.warnings.push_back("В ASTRA.BAS нет положительных ионов для этого состава. Расчёт проведён без ионов и электронов.");
     }
-    // Keep the established C/H/N/O phase set even when a different
-    // composition in the same N series needs the complete directory.
-    // The raw directory audit still includes both unverified condensates.
-    const auto unverified=[](const Species& row){
-        return row.condensed && (row.name=="H2O2(c)" || row.name=="N2H4O3(c)");
-    };
-    const auto first=std::remove_if(catalog.species.begin(),catalog.species.end(),unverified);
-    if(first!=catalog.species.end()) {
-        catalog.species.erase(first,catalog.species.end());
-        catalog.index.intervals.erase("H2O2(c)");
-        catalog.index.intervals.erase("N2H4O3(c)");
-        job.warnings.push_back("Из конденсатов H2O2(c) и N2H4O3(c) ни один не участвует в расчёте. Их свойства не проверены.");
-    }
+    for(const auto& name:omitted)
+        job.warnings.push_back("Конденсат "+name+" пропущен. Свойства этой записи ASTRA.BAS не проверены.");
     select_bas_electron(job,catalog.species,&catalog.index);
     job.local_astra_index=std::make_shared<const AstraBasIndex>(std::move(catalog.index));
     job.warnings.push_back("Вещества подобраны по кодам состава, фазы и заряда из ASTRA.BAS. Не все сочетания проверены в DOSBox.");
@@ -189,7 +192,9 @@ void load_inactive_exclusions(DosJob& job,std::string_view bytes,const std::vect
            }))continue;
         if(entry.condensed) {
             if(std::any_of(active.begin(),active.end(),[&](const auto& row){
-                return row.condensed && row.atoms==entry.atoms;
+                // Unlike the gas, condensed peroxide has no NASA entry.
+                // Keep its BAS identity for DEL across a source change.
+                return row.condensed && row.atoms==entry.atoms && row.name!="H2O2(c)";
             }))continue;
         } else if(std::any_of(inventories.begin(),inventories.end(),[&](const auto& feed){
             return dos_species_compatible(entry.atoms,feed);

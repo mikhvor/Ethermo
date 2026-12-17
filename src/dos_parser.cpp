@@ -224,6 +224,19 @@ public:
         if(result.empty()) fail("expected formula"); return result;
     }
     bool done() { ws(); return pos==s.size(); }
+    // Called only after a complete field. Extra commas are valid before
+    // the job terminator, never between assignments or list values.
+    bool next_assignment() {
+        if(take(';'))return false;
+        expect(',');
+        const auto next=peek();
+        if(next!=',' && next!=';')return true;
+        const auto first_empty=pos;
+        while(take(',')) {}
+        if(take(';'))return false;
+        pos=first_empty;
+        fail("empty assignment or list item");
+    }
     char peek() {ws();return pos<s.size()?s[pos]:'\0';}
     void metadata() {
         ws();
@@ -1046,7 +1059,7 @@ DosJob Parser::parse(const AstraDirective* catalog) {
     std::vector<std::pair<size_t,unsigned>> mole_variables;
     bool elements_used=false, components_used=false, repeated_axis=false;
     bool repeated_component=false, zero_literal_portion=false;
-    while(true) {
+    do {
         if(take('[')) {
             elements_used=true;
             std::string key=name(true); const auto k=insensitive_element(key);if(!k)fail("unsupported element "+key);expect(']');expect('=');
@@ -1055,8 +1068,6 @@ DosJob Parser::parse(const AstraDirective* catalog) {
                 ++pos;
                 if(!digit(peek()))fail("expected N0 through N9 for element amount");
                 mole_variables.emplace_back(*k,static_cast<unsigned>(s[pos++]-'0'));
-                if(take(';'))break;
-                expect(',');
                 continue;
             }
             // In ASTRA a numeric list here overwrites a single elemental
@@ -1143,7 +1154,7 @@ DosJob Parser::parse(const AstraDirective* catalog) {
                     ++pos;
                 }
                 j.mixtures.push_back(std::move(mixture));
-                if(take(';'))break;expect(',');continue;
+                continue;
             }
             if(key.size()==2 && key[0]=='N' && digit(key[1])) {
                 const auto index=static_cast<unsigned>(key[1]-'0');
@@ -1161,12 +1172,10 @@ DosJob Parser::parse(const AstraDirective* catalog) {
                     const char c=peek();
                     if(!digit(c) && c!='+' && c!='-' && c!='.') {pos=comma;break;}
                 }
-                if(take(';'))break; expect(',');continue;
+                continue;
             }
             if(abbreviation_of(key,"VARIANT")||abbreviation_of(key,"DATA")||key=="DATE") {
                 metadata();
-                if(take(';')) break;
-                expect(',');
                 continue;
             }
             // The original ASTRA manual uses FU as the fuel keyword in a
@@ -1184,7 +1193,7 @@ DosJob Parser::parse(const AstraDirective* catalog) {
                 try {atoms=parse_formula(f,syntax);} catch(const std::exception& e){fail(e.what());}
                 DosFuelComponent component{f,atoms,energy};
                 if(key=="FUEL")j.fuel=std::make_shared<DosFuelComponent>(component);else j.oxidizer=std::make_shared<DosFuelComponent>(component);
-                if(take(';'))break; expect(',');continue;
+                continue;
             }
             if(key=="ALPHA") {
                 // ASTRA appends each assignment in input order. Count the
@@ -1197,7 +1206,7 @@ DosJob Parser::parse(const AstraDirective* catalog) {
                     const char c=peek();
                     if(!digit(c) && c!='+' && c!='-' && c!='.') {pos=comma;break;}
                 }
-                if(take(';'))break; expect(',');continue;
+                continue;
             }
             // Each assignment extends the same list. Mode restrictions and
             // species limits apply to all entries, regardless of grouping.
@@ -1241,10 +1250,10 @@ DosJob Parser::parse(const AstraDirective* catalog) {
                     const auto save=pos++; ws(); const auto start=pos;
                     while(pos<s.size() && s[pos]!=',' && s[pos]!=';') ++pos;
                     const auto next=s.substr(start,pos-start); pos=save;
-                    if(next.find('=')!=std::string::npos || (!next.empty() && (next[0]=='[' || next[0]=='(')))break;
+                    if(next.empty() || next.find('=')!=std::string::npos || next[0]=='[' || next[0]=='(')break;
                     ++pos;
                 }
-                if(take(';'))break; expect(','); continue;
+                continue;
             }
             if(key=="DEL") {
                 for(;;) {
@@ -1279,17 +1288,17 @@ DosJob Parser::parse(const AstraDirective* catalog) {
                     const auto save=pos++; ws(); const auto start=pos;
                     while(pos<s.size() && s[pos]!=',' && s[pos]!=';') ++pos;
                     const auto next=s.substr(start,pos-start); pos=save;
-                    if(next.find('=')!=std::string::npos || (!next.empty() && (next[0]=='[' || next[0]=='(')))break;
+                    if(next.empty() || next.find('=')!=std::string::npos || next[0]=='[' || next[0]=='(')break;
                     ++pos;
                 }
-                if(take(';'))break; expect(','); continue;
+                continue;
             }
             if(key=="TFR") {
                 if(!keys.insert(key).second)j.warnings.push_back("Tfr задан повторно; используется последнее значение.");
                 const double value=number();
                 if(value<0)fail("Tfr must be nonnegative");
                 j.freeze_temperature_K=value;
-                if(take(';'))break; expect(',');continue;
+                continue;
             }
             if(key=="PA" || key=="FOTH" || key=="DOTH" || key=="PS" || key=="WS") {
                 if(!keys.insert(key).second)fail("duplicate assignment "+key);
@@ -1319,7 +1328,7 @@ DosJob Parser::parse(const AstraDirective* catalog) {
                         nozzle_conditions.push_back(value());if(nozzle_conditions.size()>6)fail("nozzle condition supports at most six values");
                     }
                 }
-                if(take(';'))break; expect(',');continue;
+                continue;
             }
             if(key!="P"&&key!="T"&&key!="I"&&key!="V"&&key!="U"&&key!="S")fail("unknown assignment "+key);
             // Repeated assignments extend the named list in its original
@@ -1340,8 +1349,7 @@ DosJob Parser::parse(const AstraDirective* catalog) {
                 if(!digit(c) && c!='+' && c!='-' && c!='.') {pos=comma;break;}
             }
         }
-        if(take(';'))break; expect(',');
-    }
+    } while(next_assignment());
     const auto source_end = pos;
     const bool has_tail = !done();
     // The following table determines whether the job actually contains ions.

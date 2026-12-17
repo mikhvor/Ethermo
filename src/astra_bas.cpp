@@ -382,6 +382,19 @@ bool matches_astra_bas_index(std::string_view bytes) {
     return hash==0xfae699fa97ac0729ull;
 }
 
+bool matches_astra_bas_peroxide_fit(std::string_view bytes) {
+    if(bytes.size()!=blocks*block_bytes)return false;
+    // In the checked ASTRA.4/pc directory, slot 10 is condensed H2O2.
+    // The directory hash deliberately omits the polynomial and enthalpy.
+    const auto offset=directory_offset(10);
+    std::uint64_t hash=14695981039346656037ull;
+    for(unsigned field=2;field<10;++field)for(unsigned j=0;j<4;++j) {
+        hash^=static_cast<unsigned char>(bytes[offset+field*field_bytes+j]);
+        hash*=1099511628211ull;
+    }
+    return hash==0xfcdb95df3912396aull;
+}
+
 std::size_t AstraBasIndex::condensed_intervals(const std::string& name) const {
     if(name.size()<=3 || name.compare(name.size()-3,3,"(c)")!=0)return 0;
     const auto it=intervals.find(name);
@@ -420,7 +433,8 @@ std::vector<Species> astra_bas_exclusion_identities(std::string_view bytes,
 }
 
 IndexedBasCatalog decode_astra_bas_index(std::string_view bytes,
-        const std::vector<ElementVector>& inventories,bool ionized,bool grouped) {
+        const std::vector<ElementVector>& inventories,bool ionized,bool grouped,
+        const std::vector<std::string>& omitted) {
     if(bytes.size()!=blocks*block_bytes || inventories.empty() || (ionized && !grouped))
         throw std::runtime_error("ASTRA.BAS: invalid indexed catalog request");
     std::array<bool,element_count> required{},covered{};
@@ -459,6 +473,9 @@ IndexedBasCatalog decode_astra_bas_index(std::string_view bytes,
     for(const auto& group:groups) {
         const auto& id=group.identity;
         const auto name=id.name();
+        // Inactive phases need only their identity for DEL. Leave the raw
+        // directory audit unrestricted when no filter is supplied.
+        if(std::find(omitted.begin(),omitted.end(),name)!=omitted.end())continue;
         auto entry=result.index.intervals.emplace(name,group.offsets.size());
         if(!entry.second)throw std::runtime_error("ASTRA.BAS: conflicting indexed names for "+name);
         const auto start=result.species.size();

@@ -8,7 +8,42 @@
 using namespace ethermo;
 void check(bool x,const char* msg){if(!x)throw std::runtime_error(msg);}
 void reject(const std::string& s){try{(void)parse_dos(s);}catch(const std::runtime_error& e){check(std::string(e.what()).find("line ")!=std::string::npos,"error position missing");return;}throw std::runtime_error("invalid mode accepted: "+s);}
+static void check_trailing_commas(){
+ // Optional separators finish a complete input field. They do not add
+ // list entries, and the original text remains available in the report.
+ for(const std::string source:{"<Noion>P=.1,T=1000,(100%He)","<Noion>P=.1,T=1000,[He]=1",
+      "<Noion>P=.1,[He]=1,T=1000","<Noion>P=.1,[He]=1,T=1000,2000","<Noion<Step>P=.1,[He]=1,T=1000,500,2000",
+      "<Noion>P=.1,T=1000,(N0%He),(80%Ar),N0=20,50","P=.1,T=1000,N0=1,2,[He]=N0",
+      "<Noion>P=.1,T=1000,[Ar]=1,DEL=Ar2","<Noion>P=.1,T=1000,[Ar]=1,DEL=Ar2,+1*Ar",
+      "P=.1,T=1000,[Ar]=1,FIX=Ar-.1,+1*Ar-.01",
+      "<Noion>P=.1,T=1000,[He]=1,VAR=Гелий","<Noion<NoSol>V=1,T=1200,(100%Na)",
+      "<Noion>P=.1,T=1300,(50%NaCl),(50%K1Cl),MX1=k*NaCl,k*K1Cl",
+      "P=.1,T=1000,FUEL=(H2),OX=(O2),ALPHA=1,2","P=.1,T=1000,ALPHA=1,FUEL=(H2),OX=(O2)",
+      "P=1,T=1000,[N]=2,PA=.1,KP","<Frex>P=1,T=3000,[N]=2,PA=.1,Tfr=2000",
+      "<Shock>P=.1,I=1,V=1,[N]=2,WS=1500"}) {
+  const auto base=parse_dos(source+";");
+  for(const std::string ending:{",;",",,;",", \r\n ,\t, ;"}) {
+   const auto job=parse_dos(source+ending);
+   check(job.source==source+ending && job.elements==base.elements && job.values==base.values &&
+         job.warnings==base.warnings && job.composition_points.size()==base.composition_points.size() &&
+         job.exclusions.size()==base.exclusions.size() && job.fixed_species.size()==base.fixed_species.size() &&
+         job.mixtures.size()==base.mixtures.size() && job.fuel_points.size()==base.fuel_points.size() &&
+         job.nozzle_conditions_MPa==base.nozzle_conditions_MPa && job.freeze_temperature_K==base.freeze_temperature_K &&
+         job.shock_velocity_m_s==base.shock_velocity_m_s,"trailing comma changed the job");
+  }
+ }
+ const std::string table="<Noion<Inbibl>P=.1,T=1000,[He]=1,,;\r\nHe,300,2000,40,5,0,0,0,0,0,0;ENDEND";
+ const auto catalog=parse_dos(table);
+ check(catalog.source==table && catalog.astra_user_species && catalog.astra_user_species->size()==1,
+       "trailing commas in the header swallowed a thermodynamic table");
+ for(const std::string invalid:{"P=.1,T=1000,[He]=,;","P=.1,[He]=1,T=,,;","P=.1,[He]=1,T=1000,,2000,;",
+      "P=.1,T=1000,,[He]=1,;","P=.1,T=1000,[Ar]=1,DEL=,;","P=.1,T=1000,[Ar]=1,DEL=Ar2,,Ar3,;",
+      "P=.1,T=1000,[Ar]=1,FIX=Ar-,;","P=.1,T=1000,[Ar]=1,FIX=Ar-.1,,+1*Ar-.01,;",
+      "P=.1,T=1000,(N0%He),N0=,;","<Step>P=.1,[He]=1,T=1000,500,;","P=.1,T=1000,[He]=1,,"})
+  reject(invalid);
+}
 int main(){try{
+ check_trailing_commas();
  // A repeated N assignment continues that column independently of
  // how the chamber, nozzle sections or solutions are specified.
  for(const std::string prefix:{"<Noion>P=.2,T=2000,PA=.1,","<Noion<Frex>P=.2,T=2000,PA=.1,",
