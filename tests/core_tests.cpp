@@ -181,6 +181,30 @@ static void fixed_condensate_vapor_tests() {
   near((amount(r,"Ar+")+amount(r,"Cu+"))/ne,1,1e-8,"fixed solid vapor charge");
 }
 static void fixed_atomic_ion_tests() {
+  // At saturation with zero standard potentials p(X+)=p(e-)=P0.
+  // At P0 the solid is absent. At 10 P0 the fixed mole of gas
+  // occupies 8/10 of the gas and leaves 1/8 mol of each charge.
+  for(bool same_atom:{false,true})for(bool saturated:{false,true})for(bool volume:{false,true}) {
+    const std::vector<Species> data{
+      {"X",{1},false,{},true,0,"synthetic"}, {"Y",{0,1},false,{},true,0,"synthetic"},
+      {"X+",{1},false,{},true,0,"synthetic",1}, {"e-",{},false,{},true,0,"synthetic",-1},
+      {"X(s)",{1},true,{},true,0,"synthetic"}};
+    const double ion=saturated?.125:1.;
+    const double pressure=(saturated?10.:1.)*standard_pressure;
+    Request req{1000,volume?0.:pressure,{1},{"X(s)","X+","e-"},true};
+    req.element_moles[same_atom?0:1]+=1;
+    req.fixed_species={{same_atom?"X":"Y",1}};
+    const double v=(1+2*ion)*gas_constant*1000/pressure;
+    if(volume)req.volume_m3=v;
+    const auto r=solve(req,data);
+    near(amount(r,same_atom?"X":"Y"),1,0,"prescribed vapor");
+    near(amount(r,"X+"),ion,1e-9,"sole atomic carrier");
+    near(amount(r,"e-"),ion,1e-9,"sole carrier electron");
+    near(amount(r,"X(s)"),1-ion,1e-9,"sole carrier phase stability");
+    near(r.pressure_Pa/pressure,1,1e-9,"sole carrier pressure");
+    near(r.properties.ideal_gas_volume_m3/v,1,1e-9,"sole carrier volume");
+    check(r.ionized && r.max_kkt_residual<=1e-8,"sole carrier equilibrium");
+  }
   // FIX removes neutral X. Only X+ and e- can carry the remaining
   // charge pair. At RT/V=P0 their activities equal their mole amounts.
   for(bool volume:{false,true})for(int solid:{0,1,2}) {

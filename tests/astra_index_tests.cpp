@@ -344,10 +344,32 @@ const Result& direct_state(const DosPoint& point) {
     return std::get<SingleSnapshot>(point.output->snapshot->result).tp_result.value();
 }
 
-// With a pure condensed phase the partial pressures of the free vapor
-// are fixed by T. Compare two independent state specifications even when
-// the sum of free and prescribed gas rounds to exactly one mole.
 void check_fixed_vapor(const std::filesystem::path& path) {
+    // At low pressure or high temperature the positive ions can carry
+    // all free atoms. Keep the solid candidate on both sides of saturation.
+    struct Example { std::string metal,fixed,input; };
+    for(const auto& [metal,fixed,text]:{
+        Example{"Ni","Ni","<Ion>P=.001,T=3000,4500,(100%Ni),FIX=Ni-1;"},
+        Example{"Tm","Ar","<Ion>P=.1,T=3000,5000,(3.9948%Ar),(96.0052%Tm),FIX=Ar-1;"},
+        Example{"K","K","<Ion>P=.1,T=3000,4000,(100%K),FIX=K-1;"}}) {
+        auto job=parse_dos(text);
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        const double free_atoms=job.elements[*element_index(metal)]-(metal==fixed?1:0);
+        for(size_t i=0;i<2;++i) {
+            const auto& state=direct_state(report.points.at(i));
+            std::map<std::string,double> n;
+            for(const auto& row:state.amounts)n.emplace(row.name,row.moles);
+            const auto phase=n.at(metal+"(c)"),ion=n.at(metal+"+");
+            const auto dimer=metal=="K"?n.at("K2+"):0.;
+            check((i==0?phase>0:phase==0) && n.at(fixed)==1 &&
+                  std::abs((phase+ion+2*dimer)/free_atoms-1)<1e-8 &&
+                  std::abs(n.at("e-")/(ion+dimer)-1)<1e-8 &&
+                  state.max_kkt_residual<=1e-8,"atomic vapor must retain only stable condensate after FIX");
+        }
+    }
+    // At saturation the partial pressures of the free vapor depend
+    // only on T, even when the total gas amount rounds to one mole.
     for(const std::string metal:{"Cu","Ni"})for(bool ion:{false,true}) {
         if(!ion && metal=="Ni")continue; // No other neutral nickel gas in BAS.
         std::map<std::string,double> partial;

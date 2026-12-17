@@ -1653,13 +1653,15 @@ static Result solve_primary(const Request& req, const std::vector<Species>& data
 Result solve(const Request& req,const std::vector<Species>& data) {
     try {return solve_primary(req,data);}
     catch(const TPNumericalError& failure) {
-        if(std::count_if(req.element_moles.begin(),req.element_moles.end(),[](double n){return n>0;})<2)throw;
+        const auto present=std::count_if(req.element_moles.begin(),req.element_moles.end(),[](double n){return n>0;});
         const auto original=std::current_exception();
-        try {return solve_equilibrium(req,data,1000,Retry::saturation);}
-        catch(const CalculationCancelled&) {throw;}
-        catch(const std::runtime_error&) {}
+        if(present>=2) {
+            try {return solve_equilibrium(req,data,1000,Retry::saturation);}
+            catch(const CalculationCancelled&) {throw;}
+            catch(const std::runtime_error&) {}
+        } else if(!req.ionized || req.fixed_species.empty())throw;
         if(!req.fixed_species.empty()) {
-            if(req.ionized && dynamic_cast<const NewtonLimit*>(&failure)) {
+            if(present>=2 && req.ionized && dynamic_cast<const NewtonLimit*>(&failure)) {
                 try {return solve_equilibrium(req,data,1000,Retry::fixed_neutral);}
                 catch(const CalculationCancelled&) {throw;}
                 catch(const std::runtime_error&) {}
@@ -1685,7 +1687,6 @@ Result solve(const Request& req,const std::vector<Species>& data) {
         }
         // The saturation equations can also recover a trace balance that
         // was lost when subtracting two large amounts after Newton converged.
-        const auto present=std::count_if(req.element_moles.begin(),req.element_moles.end(),[](double n){return n>0;});
         const bool retry_newton=dynamic_cast<const SingularNewton*>(&failure) || dynamic_cast<const NewtonLimit*>(&failure);
         if(present>=3 && req.element_moles[*element_index("O")] && has_halogen(req.element_moles)) {
             // A second metal can require a different independent balance
@@ -2111,7 +2112,11 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     std::optional<double> third_amount;
     bool unsaturated_seed=false;
     if(retry==Retry::fixed_neutral || retry==Retry::atomic_ion) {
-        if(!req.ionized || !singly_charged || fixed_positive_charge || fixed_negative_charge || m!=2)
+        // A neutral gas FIX can leave one element carried solely by
+        // cations (including clusters) and a possible condensate.
+        const bool single_ion_vapor=retry==Retry::atomic_ion && m==1;
+        if(!req.ionized || !singly_charged || fixed_positive_charge || fixed_negative_charge ||
+           (m!=2 && !single_ion_vapor))
             throw TPNumericalError("No neutral FIX seed");
         if(retry==Retry::atomic_ion) {
             if(!fixed_gas_moles || model.solids.size()>1)throw TPNumericalError("No atomic vapor after FIX");
