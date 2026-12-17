@@ -34,6 +34,11 @@ int main(){try{
  const auto limit=parse_dos(nosol+";");
  check(limit.composition_points.size()==16 && dos_composition_point_limit(limit)==256,"NoSol grid limit");
  reject(nosol+",17;");
+ reject("<Noion<NoSol>P=.1,T=1200,(0%He),(0%Ar);");
+ reject("<Noion<NoSol>P=.1,T=1200,(0%He),(100%Ar),DEL=He;");
+ reject("<Noion<NoSol>P=.1,T=1200,[N]=1,(0%He),(100%Ar);");
+ reject("<Noion<NoSol>P=.1,I=1000,1200,(0%He[0]),(100%Ar[800]);");
+ reject("<Noion<NoSol>V=1,U=800,1000,(40%Ar[500]),(60%Ar[1000]);");
  const std::string spaced="<No ion>P=. 2,T=2000,P A=.1,(100%N 2);";
  const auto spaced_job=parse_dos(spaced);
  check(spaced_job.source==spaced && !spaced_job.ionized && spaced_job.pressure_MPa==.2 && spaced_job.nozzle_exit_pressures_MPa[0]==.1 && spaced_job.components[0].formula=="N2","spaced DOS tokens");

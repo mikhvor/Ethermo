@@ -3793,6 +3793,32 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     for pt,n in zip(sections,(80,70)):
         one=parsed(job(f"<Noion<NoSol>P=.2,T=2000,PA=.1,({n}%N2),({100-n}%O2);"),0)["points"][0]
         assert pt["result"]==one["result"] and pt["nozzle"]["sections"]==one["nozzle"]["sections"]
+    for mode in ("Noion","Ion"):
+        for conditions in ("P=.1,T=1200","V=1,T=1200","P=.2,T=2000,PA=.1"):
+            header=f"<{mode}<NoSol>{conditions},"
+            plain=parsed(job(header+"(N0%N2),(N1%O2),N0=20,50,N1=80,50;"),0)
+            for feed in ("(0%He),(N0%N2),(N1%O2),N0=20,50,N1=80,50;",
+                         "(0%N2),(N0%N2),(N1%O2),N0=20,50,N1=80,50;",
+                         "(N0%N2),(N0%N2),(N1%O2),N0=10,25,N1=80,50;"):
+                series=parsed(job(header+feed),0)
+                assert len(series["points"])==len(plain["points"])==2
+                assert series["no_sol"]==plain["no_sol"]
+                for pt,ref in zip(series["points"],plain["points"]):
+                    assert pt["result"]==ref["result"]
+                    if "PA=" in conditions:
+                        assert pt["nozzle"]["sections"]==ref["nozzle"]["sections"]
+    # The original zero portion still participates in energy completeness.
+    for inverse in ("P=.1,I=1000", "V=1,U=1000", "P=.2,I=1000,PA=.1"):
+        header="<Noion<NoSol>"+inverse+","
+        target="target_internal_energy_J" if "U=" in inverse else "target_enthalpy_J"
+        for feed,expected in (("(0%He),(100%Ar[800])",1000),("(0%He[0]),(100%Ar[800])",800),
+                              ("(40%Ar[500]),(60%Ar[1000])",800)):
+            current=parsed(job(header+feed+";"),0)["points"][0]
+            assert current["result"][target]==expected*1000
+        for feed,energies in (("(0%He),(N0%Ar[500]),(60%Ar[1000])",(1000,1000)),
+                              ("(0%He[0]),(N0%Ar[500]),(60%Ar[1000])",(800,750))):
+            points=parsed(job(header+feed+",N0=40,60;"),0)["points"]
+            assert [pt["result"][target] for pt in points]==[x*1000 for x in energies]
     carbon_source="<Noion<NoSol>P=.1,T=2000,(20%O2),(80%C);"
     carbon=parsed(job(carbon_source),0)
     cm=carbon["no_sol"]["carbon_model"]

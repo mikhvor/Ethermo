@@ -1381,12 +1381,16 @@ DosJob Parser::parse(const AstraDirective* catalog) {
     const bool fuel_grid=fuel_input && !j.shock && nozzle_conditions.empty() &&
                          !j.no_sol && j.mixtures.empty() && !table_header;
     if(repeated_axis && !allow_continuation && !fuel_grid)fail("duplicate state variable");
-    if(repeated_component && !ordinary_portions)fail("duplicate formula");
+    // NoSol changes phase selection after the feed has been normalized.
+    // Keep individual mass portions (and their energies) in the source.
+    const bool nosol_portions=j.no_sol && syntax==DosFormulaSyntax::astra && !table_header &&
+        !j.shock && !fuel_input && j.mixtures.empty() && j.fixed_species.empty() && j.exclusions.empty();
+    if(repeated_component && !ordinary_portions && !nosol_portions)fail("duplicate formula");
     if(zero_literal_portion && !(pt && ordinary && !j.ionized)) {
         if(syntax==DosFormulaSyntax::astra) {
             // Keep the original portions for the report and the completeness
             // checks on energies and densities. Only the feed skips zero mass.
-            if(!plain_state || !ordinary_dos_mode(j))fail("mass percentage must be positive");
+            if(!nosol_portions && (!plain_state || !ordinary_dos_mode(j)))fail("mass percentage must be positive");
         } else {
             if(!ordinary)fail("mass percentage must be positive");
             std::set<std::string> positive;
