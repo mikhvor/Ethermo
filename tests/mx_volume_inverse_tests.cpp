@@ -39,6 +39,39 @@ int main(int argc, char** argv) {
     check(std::abs(rs.tv_result.temperature_K-1300)<0.002,"MX V,S temperature");
     check(ru.tv_result.gas_only_condensed_volume_ignored && rs.tv_result.gas_only_condensed_volume_ignored,"missing volume approximation flag");
     check(ru.tv_result.amounts[5].moles+ru.tv_result.amounts[6].moles>0,"missing solution phase");
+    // Keep the original K polynomial on the side selected at 1300 K so the
+    // existing evaluator provides an independent target for both properties.
+    for (bool bas : {false,true}) {
+        std::vector<Species> split;
+        for (const auto& name : u.candidates) split.push_back(find_species(data,name));
+        auto& k=split.front();
+        auto lower=*thermo_interval_at(k,1300), upper=lower;
+        lower.maximum_K=upper.minimum_K=1300;
+        (bas ? upper : lower).coefficients[7]+=100;
+        k.intervals={lower,upper};
+        if (bas) k.reference="local_astra_bas_unverified";
+        auto energy=u; auto entropy=s;
+        energy.internal_energy_J=target.result.properties.enthalpy_J-target.result.pressure_Pa*volume;
+        entropy.entropy_J_per_K=target.result.properties.entropy_J_per_K;
+        for (bool vs : {false,true}) {
+            auto discontinuous=[&](double lo,double hi) {
+                energy.minimum_K=entropy.minimum_K=lo;
+                energy.maximum_K=entropy.maximum_K=hi;
+                try {
+                    const double t=vs ? solve_mx_vs_with_evaluator(entropy,split,gas,groups,ids,evaluate,100).tv_result.temperature_K
+                                      : solve_mx_uv_with_evaluator(energy,split,gas,groups,ids,evaluate,100).tv_result.temperature_K;
+                    check(t==1300,"MX V inverse did not recover exact endpoint");
+                } catch (const std::runtime_error& e) {
+                    if (std::string(e.what()).find("Discontinuous MX V inverse")==0) return true;
+                    throw;
+                }
+                return false;
+            };
+            check(discontinuous(1299.9,1300)==!bas,"MX V inverse jump at upper bound");
+            check(discontinuous(1300,1300.1)==bas,"MX V inverse jump at lower bound");
+            check(discontinuous(1299.9,std::nextafter(1300.,1301.)),"MX V inverse jump inside bracket");
+        }
+    }
     if(argc>3) { std::cout << "UV " << json(ru.tv_result) << '\n'; std::cout << "VS " << json(rs.tv_result) << '\n'; }
     auto shifted=evaluate(1300.037);
     auto shifted_u=u; shifted_u.internal_energy_J=shifted.result.properties.enthalpy_J-shifted.result.pressure_Pa*volume;

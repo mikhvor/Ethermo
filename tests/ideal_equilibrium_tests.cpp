@@ -125,6 +125,30 @@ void inactive_solution_test(){
  try{(void)solve_ideal_tp(q,data);}catch(const TPSingularError&){singular=true;}
  check(singular,"uncertain inactive solution accepted");
 }
+void projected_solution_test(){
+ // XY dominates the zero and monatomic starts. At equilibrium the Xs
+ // phase fixes lambda_X=-35, and lambda_Y=-35 gives one mole of XY.
+ // The equimolar solution has unit activity coefficients and x_i=1/2.
+ const double g=std::log(2.);
+ std::vector<Species> data{
+  {"X",{1},false,{},true,10,""},{"Y",{0,1},false,{},true,10,""},
+  {"Z",{0,0,1},false,{},true,std::log(8.),""},{"W",{0,0,0,1},false,{},true,std::log(8.),""},
+  {"A",{0,0,0,0,1},false,{},true,g,""},{"XY",{1,1},false,{},true,std::log(4.)-70,""},
+  {"Xs",{1},true,{},true,-35,""},{"Zs",{0,0,1},true,{},true,g,""},{"Ws",{0,0,0,1},true,{},true,g,""}};
+ IdealTPRequest q{850,standard_pressure,{2,1,1.5,1.5,2},{"X","Y","Z","W","A","XY"},{{"Xs"},{"Zs","Ws"}}};
+ const auto result=solve_ideal_tp(q,data);
+ check(result.phase_indices==std::vector<size_t>{0,0,0,0,0,0,1,2,2} && result.result.max_kkt_residual<1e-9,
+       "projected solution phase identity or KKT");
+ const std::vector<double> expected{4*std::exp(-45.),4*std::exp(-45.),.5,.5,2,1,1,1,1};
+ for(size_t i=0;i<expected.size();++i)
+  check(std::abs(result.result.amounts.at(i).moles/expected[i]-1)<1e-9,"projected solution equilibrium amount");
+ // The trial basis does not establish stability against a nearly equal solid.
+ data.push_back({"Xs2",{1},true,{},true,-35+5e-9,""});
+ q.condensed_groups.push_back({"Xs2"});
+ bool singular=false;
+ try{(void)solve_ideal_tp(q,data);}catch(const TPSingularError&){singular=true;}
+ check(singular,"uncertain phase accepted after projected start");
+}
 void gas_phase_size_tests(){
  std::vector<Species> catalog;IdealTPRequest req;req.temperature_K=1000;req.pressure_Pa=100000;req.element_moles={1,0,0,0};
  for(int i=0;i<513;++i){const auto name="many_gas_"+std::to_string(i);catalog.push_back({name,{1,0,0,0},false,{},true,0,""});req.gas_species.push_back(name);}
@@ -147,6 +171,7 @@ int main(){try{
  dimer_vapor_test();
  oxide_vapor_test();
  inactive_solution_test();
+ projected_solution_test();
  std::vector<Species> d{{"Cgas",{1,0,0,0},false,{},true,5,""},{"Ngas",{0,0,0,1},false,{},true,0,""},{"Csolid",{1,0,0,0},true,{},true,0,""},{"Nsolid",{0,0,0,1},true,{},true,2,""}};
  IdealTPRequest q;q.temperature_K=1000;q.pressure_Pa=100000;q.element_moles={1,0,0,1};q.gas_species={"Cgas","Ngas"};q.condensed_groups={{"Csolid","Nsolid"}};
  auto r=solve_ideal_tp(q,d);check(r.result.amounts.size()==4 && r.phase_indices==std::vector<size_t>({0,0,1,1}),"phase identities");

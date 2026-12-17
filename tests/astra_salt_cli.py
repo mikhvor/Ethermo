@@ -429,17 +429,28 @@ def check_mx_source(exe, data):
         if not installed:
             assert "KNa" not in doc["points"][0]["candidates"]
             assert any("NASA" in w and "DEL" in w for w in doc["warnings"])
-    # The synthetic BAS has a condensed fit boundary at 1500 K. NASA
-    # supplies a continuous phase over the requested search interval.
+    # K and Na remain liquid on both sides of the synthetic 1500 K
+    # table join. Search the installed data without a NASA substitution.
+    limits = ("--t-min", "1490", "--t-max", "1510")
+    for mode in ("Noion", "Ion"):
+        for temperature in (1495, 1500, 1505):
+            direct_job = source.replace("Noion", mode).replace("1300", str(temperature))
+            direct = invoke(exe, direct_job)["points"][0]["result"]
+            target = direct["properties"]["enthalpy_J"]/1000
+            inverse = invoke(exe, direct_job.replace(f"T={temperature}", f"I={target:.17g}"), *limits)
+            assert inverse["thermodynamic_data"]["local_astra_catalog_source"] == "ASTRA.BAS"
+            assert not any("Для всего задания" in w for w in inverse["warnings"])
+            state = inverse["points"][0]["result"]["tp_result"]
+            close(state["temperature_K"], temperature)
+            assert {a["name"] for a in state["species"] if a.get("solution_group") == "MX1"} == {"K(c)", "Na(c)"}
+    # Without the installed catalog, solutions still use the NASA data.
     bas.unlink()
     direct = invoke(exe, source.replace("1300", "1500"), expected=0)
     target = direct["points"][0]["result"]["properties"]["enthalpy_J"]/1000
-    bas.write_bytes(data)
-    inverse = invoke(exe, source.replace("T=1300", f"I={target:.15g}"),
-                     "--t-min", "1490", "--t-max", "1510", expected=0)
+    inverse = invoke(exe, source.replace("T=1300", f"I={target:.15g}"), *limits, expected=0)
     assert inverse["thermodynamic_data"]["kind"] == "NASA9_pinned"
-    assert any("NASA" in w and "границу" in w for w in inverse["warnings"])
     close(inverse["points"][0]["result"]["tp_result"]["temperature_K"], 1500)
+    bas.write_bytes(data)
     explicit = invoke(exe, source, "--candidates", "K,Na,K2,Na2,KNa,K(L),Na(L)", expected=0)
     assert explicit["thermodynamic_data"]["kind"] == "NASA9_pinned"
     assert not any("ASTRA.BAS" in w for w in explicit["warnings"])

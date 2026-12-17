@@ -2367,6 +2367,40 @@ void check_installed(const std::filesystem::path& path) {
             for(const auto& point:report.points)
                 check(point.error.empty() && point.output,"constrained catalog mixture failed");
         }
+        // With a gas made almost entirely of CO2 or K2CO3 at the first
+        // Newton step, the carrier equation can be numerically singular.
+        // Compare selected amounts against DOSBox including loss of the
+        // liquid solution at 1200 K under fixed pressure.
+        for(const auto* mode:{"<Noion>P=.1", "<Ion>P=.1", "<Noion>V=.01"}) {
+            const bool volume=std::string_view(mode).find("V=")!=std::string_view::npos;
+            for(bool binary:{false,true}) {
+                auto source=std::string(mode)+",T=850,1200,[C]=1,[O]=1,[Ar]=1,"+
+                    (binary?"[K]=1,[Na]=1,MX1=K*K,K*Na;":"MX2=K*C;");
+                auto job=parse_dos(source);
+                apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+                const auto grid=execute_dos(job,{},nasa_species());
+                check(grid.job.mx_catalog && grid.points.size()==2,"MX installed series");
+                for(unsigned i=0;i<2;++i) {
+                    const auto& state=direct_state(grid.points[i]);
+                    check(state.ideal_solution_model && state.max_kkt_residual<1e-8,"MX verification");
+                    std::map<std::string,double> solution;
+                    for(const auto& a:state.amounts)if(a.solution_group) {
+                        check(a.solution_group==(binary?1:2),"MX solution group changed");
+                        solution[a.name]=a.moles;
+                    }
+                    if(!binary) {
+                        const double carbon=volume?(i?4.82966:7.24861):(i?.134895:6.07697);
+                        check(solution.size()==1 && std::abs(solution.at("C(c)")-carbon)<.0001,"MX2 carbon amount");
+                    } else {
+                        const double potassium=volume?(i?3.40598:2.55861):(i?0:2.34765);
+                        const double sodium=volume?(i?6.60619:7.68693):(i?0:7.502);
+                        check(solution.size()==2 && std::abs(solution.at("K(c)")-potassium)<.0003 &&
+                              std::abs(solution.at("Na(c)")-sodium)<.0003,"MX1 alkali amounts");
+                        if(i && !volume)check(solution.at("K(c)")==0 && solution.at("Na(c)")==0,"unstable MX1");
+                    }
+                }
+            }
+        }
         // ZrS2 and ZrSi2 are missing from the built-in catalog. They
         // exhaust the bulk inventory and leave no stable MX solution.
         // Project out both phases before comparing the trace quantities.

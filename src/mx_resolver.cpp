@@ -78,8 +78,8 @@ std::string mx_catalog_gap(const DosJob& job,const DosOptions& opts,const std::v
     const auto checkpoint=[&](){if(budget)budget->checkpoint();};
     const bool inverse=job.hp || job.uv || job.ps || job.vs;
     std::vector<std::pair<double,double>> ranges;
+    bool empirical=false;
     if(inverse){
-        bool empirical=false;
         for(const auto& group:job.mixtures)for(const auto& c:group.components)
             if(c.coefficients)for(double x:*c.coefficients)empirical|=x!=0;
         ranges.emplace_back(empirical?std::max(1100.,opts.t_min):opts.t_min,empirical?std::min(1300.,opts.t_max):opts.t_max);
@@ -111,7 +111,8 @@ std::string mx_catalog_gap(const DosJob& job,const DosOptions& opts,const std::v
             checkpoint();
             double covered=lo;
             for(const auto& r:row.intervals){
-                if(inverse && row.condensed && r.minimum_K>lo && r.minimum_K<hi)
+                if(inverse && row.condensed && r.minimum_K>lo && r.minimum_K<hi &&
+                   (empirical || bas_phase(row,lo,hi,budget).empty()))
                     return "Поиск пересекает границу таблиц ASTRA.BAS для "+row.name+".";
                 if(r.minimum_K<=covered)covered=std::max(covered,r.maximum_K);
             }

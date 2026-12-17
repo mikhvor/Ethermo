@@ -25,6 +25,13 @@ struct TPSingularError : std::runtime_error { using std::runtime_error::runtime_
 // the normal floating point range. Do not substitute zero for that species.
 struct GasFractionUnderflow : std::runtime_error { using std::runtime_error::runtime_error; };
 
+// Only a verified target miss permits trying another temperature segment.
+struct InverseRootNotBracketed : std::runtime_error { using std::runtime_error::runtime_error; };
+enum class InverseDomain { interval, table_node };
+constexpr bool valid_inverse_domain(InverseDomain domain, double lo, double hi) {
+    return (domain==InverseDomain::interval && lo<hi) || (domain==InverseDomain::table_node && lo==hi);
+}
+
 inline constexpr double gas_constant = 8.31446261815324; // J/(mol K)
 inline constexpr double standard_pressure = 100000.0; // Pa
 inline constexpr std::array<char, 4> elements{'C', 'H', 'O', 'N'};
@@ -179,7 +186,8 @@ struct HPResult {
 HPResult solve_hp(const HPRequest& request, const std::vector<Species>& data);
 // Test-only seam: callback returns a TP result, exceptions propagate; cap is explicit.
 HPResult solve_hp_with_evaluator(const HPRequest& request, const std::vector<Species>& data,
-                                 const std::function<Result(double)>& evaluator, unsigned max_iterations);
+                                 const std::function<Result(double)>& evaluator, unsigned max_iterations,
+                                 InverseDomain domain=InverseDomain::interval);
 std::string json(const HPResult& result);
 
 struct UVRequest {

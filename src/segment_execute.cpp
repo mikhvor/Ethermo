@@ -315,7 +315,9 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
                         HPRequest r{point.input.pressure_Pa,point.input.target_energy_J,segment.first_interior_K,segment.last_interior_K,
                                     point.input.element_moles,names,"user_direct",{},point.input.ionized};
                         configure(r,input);
-                        auto result=solve_bracket(r,solve_hp_with_evaluator);
+                        auto result=solve_bracket(r,[](const auto& request,const auto& data,const auto& eval,unsigned limit) {
+                            return solve_hp_with_evaluator(request,data,eval,limit);
+                        });
                         result.warnings.push_back(model_warning(point,segment.coverage,limits.max_estimated_output_bytes));
                         charge_result(bytes,result.tp_result,limits.max_estimated_output_bytes);charge_warnings(bytes,result.warnings,limits.max_estimated_output_bytes);
                         add_string(bytes,result.enthalpy_provenance,limits.max_estimated_output_bytes);

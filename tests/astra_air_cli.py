@@ -1319,6 +1319,68 @@ def check_bas_grids(invoke, bas, data, rows):
     assert sum("DEL=Ar9" in w for w in ignored["warnings"]) == 1
 
 
+def check_mx_carbon_join(invoke, bas, data, rows):
+    # Only the carbon condensate changes polynomial at 1200 K. The BAS
+    # row below the join owns the endpoint, even for an active MX group.
+    split, _ = add_ions(bytearray(data), dict(rows))
+    for index, field in ((200, 1), (201, 0)):
+        struct.pack_into("<f", split, offset(index, field), 1200)
+    bas.write_bytes(split)
+    for prefix in ("<Noion>P=.1", "<Ion>P=.1", "<Noion>V=.01"):
+        volume = "V=" in prefix
+        for group in ("MX2=K*C", "DEL=K*C,MX1=K*SiO2,K*FeO"):
+            source = f"{prefix},T=1200,[C]=1,[Ar]=2,{group};"
+            state = invoke(source)["points"][0]["result"]
+            carbon = [x for x in state["species"] if x["name"] == "C(c)"]
+            excluded = group.startswith("DEL")
+            if excluded:
+                assert not carbon
+            else:
+                assert carbon[0]["solution_group"] == "MX2" and carbon[0]["amount_mol"] > 0
+            h = state["properties"]["enthalpy_J"]
+            energy = ("U", h - state["pressure_Pa"] * .01) if volume else ("I", h)
+            for axis, target in (energy, ("S", state["properties"]["entropy_J_per_K"])):
+                job = source.replace("T=1200", f"{axis}={target / 1000:.17g}")
+                for lower, upper in (("1199.9", "1200"), ("1200", "1200.1"), ("1199.9", "1200.1")):
+                    doc = invoke(job, "--t-min", lower, "--t-max", upper)
+                    assert doc["thermodynamic_data"]["local_astra_catalog_source"] == "ASTRA.BAS"
+                    solved = doc["points"][0]["result"]["tv_result" if volume else "tp_result"]
+                    same_state(state, solved)
+                    if not excluded:
+                        assert solved["temperature_K"] == 1200
+                        assert next(x for x in solved["species"] if x["name"] == "C(c)")["solution_group"] == "MX2"
+
+    # A downward entropy step admits two independent roots. The jump
+    # in enthalpy in the same data must not be used for interpolation.
+    limits = ("--t-min", "1100", "--t-max", "1300")
+    for prefix, target in (("P=.1", 5.025), ("V=.01", 4.048)):
+        source = f"<Noion>{prefix},S={target},[C]=1,[Ar]=2,MX2=K*C;"
+        point = invoke(source, *limits)["points"][0]
+        assert "несколько решений" in point["error"] and "result" not in point
+        left, right = point["temperature_candidates"]
+        assert left["temperature_K"] < 1200 < right["temperature_K"]
+        for candidate in (left, right):
+            close(candidate["properties"]["entropy_J_per_K"], target * 1000)
+            direct = source.replace(f"S={target}", f"T={candidate['temperature_K']:.17g}")
+            same_state(candidate, invoke(direct)["points"][0]["result"])
+    missing = invoke("<Noion>P=.1,I=1250,[C]=1,[Ar]=2,MX2=K*C;", *limits)["points"][0]
+    assert "решение не найдено" in missing["error"] and "result" not in missing
+
+    # Two temperatures below the join and the first above it all satisfy
+    # this target when the two carbon fits are identical.
+    for field in (2, 3, 9):
+        struct.pack_into("<f", split, offset(201, field), rows["C(c)"][0][1][field])
+    bas.write_bytes(split)
+    source = "<Noion>P=.1,T=1200,[C]=1,[Ar]=2,MX2=K*C;"
+    h = invoke(source)["points"][0]["result"]["properties"]["enthalpy_J"]
+    for lower, upper in (("1199.9999999999995", "1200.0000000000002"),
+                         (repr(1200 - 128 * math.ulp(1200.)), repr(1200 + 128 * math.ulp(1200.)))):
+        narrow = invoke(source.replace("T=1200", f"I={h / 1000:.17g}"),
+                        "--t-min", lower, "--t-max", upper)
+        assert narrow["points"][0]["result"]["tp_result"]["temperature_K"] == 1200
+    bas.write_bytes(data)
+
+
 def check_install(long_path=False):
     temp_root = Path(tempfile.gettempdir()).resolve()
     root = str(temp_root)
@@ -1645,6 +1707,7 @@ def check_install(long_path=False):
         assert ignored["points"] == fallback["points"] and ignored["thermodynamic_data"] == fallback["thermodynamic_data"]
         assert any("NASA" in w and "ASTRA.BAS" in w for w in ignored["warnings"])
         check_ion_fallback()
+        check_mx_carbon_join(invoke, bas, data, rows)
         check_installed_ions(invoke, bas, data, rows, ion_baselines)
         assert invoke(manual_source, "--candidates", "N2", expected=0) == manual
         assert invoke(hno_source, "--candidates", "H2O,N2", expected=0) == hno_manual

@@ -2700,10 +2700,12 @@ int main() {
         near(report_number(density_dom,"at [газ, 1/см³] = "),1e-6*6.02214076e17/2,1,"PrC exact threshold included");
         density_fixture.job.print_full_composition=true;
         const auto density_full=dos_report(density_fixture);
-        check(density_full.find("below [газ, 1/см³] = ")!=std::string::npos && report_number(density_full,"zero-solid [конденсированная, 1/см³] = ")==0,"PrC full includes below threshold and inactive solid");
-        density_fixture.job.print_full_composition=false;density_state.amounts[2].moles=std::numeric_limits<double>::denorm_min();
-        try { (void)dos_report(density_fixture);throw std::runtime_error("PrC active condensate accepted"); }
-        catch(const std::runtime_error& e){check(std::string(e.what()).find("condensed-phase volume")!=std::string::npos,"PrC rejects hidden active condensate");}
+        check(density_full.find("below [газ, 1/см³] = ")!=std::string::npos && report_number(density_full,"zero-solid [конденсированная, моль/кг] = ")==0,"PrC full includes below threshold and inactive solid");
+        density_fixture.job.print_full_composition=false;
+        density_state.amounts[2].moles=std::numeric_limits<double>::denorm_min();
+        check(dos_report(density_fixture).find("zero-solid")==std::string::npos,"PrC hides a trace condensate below the threshold");
+        density_state.amounts[2].moles=1.5;
+        near(report_number(dos_report(density_fixture),"zero-solid [конденсированная, моль/кг] = "),1.5,1e-12,"PrC keeps the condensed molar amount");
         density_fixture.job.print_full_composition=true;
         density_state.amounts={{"tiny",false,1e-300}};density_state.properties.ideal_gas_volume_m3=1e24;
         near(report_number(dos_report(density_fixture),"tiny [газ, 1/см³] = "),6.02214076e-307,1e-317,"PrC handles intermediate division underflow");

@@ -1,4 +1,5 @@
 #include "ion_ideal_equilibrium.hpp"
+#include "condensed_tv.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -152,7 +153,8 @@ Trial trial(const std::vector<Phase>& phases,const V& balance,const std::vector<
  for(size_t k=0;k<active.size();++k){const auto& e=r.phases[active[k]];r.residual[m+k]=e.logz-phases[active[k]].target;for(size_t j=0;j<m;++j)r.jac[m+k][j]=e.mean[j];}return r;
 }
 struct KernelResult{V amounts; double kkt; unsigned iterations;};
-KernelResult solve(const std::vector<Phase>& p,V b){
+KernelResult solve(const std::vector<Phase>& p,V b,const ethermo::IdealTPRequest& request,
+                   const std::vector<int>& elements,const std::vector<const ethermo::Species*>& ordered){
  // Phase I: nonnegative coordinate descent on individually scaled balances.
  // Failure is always numerical/unknown, never a proof of infeasibility.
  double scale=*std::max_element(b.begin(),b.end());
@@ -170,7 +172,36 @@ KernelResult solve(const std::vector<Phase>& p,V b){
  V phase_n(p.size(),0);for(size_t c=0;c<cols.size();++c)phase_n[cols[c].phase]+=z[c];
  std::vector<size_t> active;for(size_t k=0;k<p.size();++k)if(phase_n[k]>1e-12)active.push_back(k);
  if(active.empty()||active.size()>m)throw std::runtime_error("Phase I active rank unresolved");
- V lambda(m,0);std::vector<std::vector<size_t>> history;unsigned iterations=0;
+ try{return solve_active(p,b,scale,V(m,0),std::move(phase_n),std::move(active),0);}
+ catch(const ethermo::TPSingularError&){
+  const size_t gas_count=p.front().members.size();
+  if(m<5 || ordered.size()!=gas_count+p.size())throw;
+  std::vector<const ethermo::Species*> gas(ordered.begin(),ordered.begin()+gas_count);
+  std::vector<const ethermo::Species*> solid(ordered.begin()+gas_count,ordered.end());
+  V gas_g,solid_g;
+  std::vector<size_t> groups;
+  for(const auto& sp:p.front().members)gas_g.push_back(sp.g);
+  for(size_t k=1;k<p.size();++k)for(const auto& sp:p[k].members){
+   checkpoint();
+   groups.push_back(k);
+   solid_g.push_back(sp.g);
+  }
+  ethermo::Request req{request.temperature_K,request.pressure_Pa,request.element_moles,{},true};
+  req.budget=budget_;
+  const auto core=ethermo::detail::coupled_phase_elements(req,elements,{gas,gas_g},{solid,solid_g});
+  auto seed=ethermo::detail::projected_solution_seed(req,elements,core.size(),{gas,gas_g},{solid,solid_g},groups,scale);
+  if(!seed)throw;
+  // Every trial recomputes the charge potential with the entire ion gas.
+  try{return solve_active(p,b,scale,std::move(seed->potentials),std::move(seed->phase_amounts),
+                          std::move(seed->active),seed->iterations);}
+  catch(const std::runtime_error&){ /* Preserve the original singularity on a failed restart. */ }
+  throw;
+ }
+}
+KernelResult solve_active(const std::vector<Phase>& p,const V& b,double scale,V lambda,
+                          V phase_n,std::vector<size_t> active,unsigned iterations){
+ const size_t m=b.size();
+ std::vector<std::vector<size_t>> history;
  for(int outer=0;outer<500;++outer){checkpoint();
   std::sort(active.begin(),active.end());if(std::find(history.begin(),history.end(),active)!=history.end())throw std::runtime_error("active-set cycle or unresolved progress");history.push_back(active);
   V x(m+active.size(),0);for(size_t i=0;i<m;++i)x[i]=lambda[i];for(size_t k=0;k<active.size();++k)x[m+k]=std::max(phase_n[active[k]],1e-6);
@@ -251,8 +282,8 @@ namespace ethermo {
 IdealTPResult solve_ion_ideal_tp(const IdealTPRequest& request,const std::vector<Species>& data) {
  const auto checkpoint=[&](){if(request.budget)request.budget->checkpoint();}; checkpoint();
  if(!std::isfinite(request.temperature_K)||request.temperature_K<=0 || !std::isfinite(request.pressure_Pa)||request.pressure_Pa<=0) throw std::invalid_argument("Invalid ideal TP temperature or pressure");
- std::vector<size_t> active_elements; V inventory;
- for(size_t e=0;e<element_count;++e){double b=request.element_moles[e];if(!std::isfinite(b)||b<0)throw std::invalid_argument("Invalid element balance");if(b>0){active_elements.push_back(e);inventory.push_back(b);}}
+ std::vector<int> active_elements; V inventory;
+ for(size_t e=0;e<element_count;++e){double b=request.element_moles[e];if(!std::isfinite(b)||b<0)throw std::invalid_argument("Invalid element balance");if(b>0){active_elements.push_back(static_cast<int>(e));inventory.push_back(b);}}
  if(active_elements.empty() || request.condensed_groups.size()>(request.gas_species.empty()?200u:199u))throw std::invalid_argument("Invalid ideal TP phase count or inventory");
  std::vector<Phase> phases;std::vector<const Species*> ordered;std::vector<size_t> group_indices;std::set<std::string> seen;
  auto add_group=[&](const std::vector<std::string>& names,size_t index,bool gas){
@@ -271,7 +302,7 @@ IdealTPResult solve_ion_ideal_tp(const IdealTPRequest& request,const std::vector
  if(phases.empty()||request.gas_species.empty())throw std::invalid_argument("Ionized model needs gas candidates");
  bool pos=false,neg=false,electron=false;for(const auto* s:ordered){pos|=s->charge>0;neg|=s->charge<0;electron|=s->name=="e-" && s->charge==-1 && !s->condensed;}
  if(!pos||!neg||!electron)throw std::invalid_argument("Ionized model requires electron and both signs of charge");
- auto solved=Kernel(request.budget).solve(phases,inventory);
+ auto solved=Kernel(request.budget).solve(phases,inventory,request,active_elements,ordered);
  IdealTPResult out;out.phase_indices=std::move(group_indices);
  out.result.ionized=true;out.result.temperature_K=request.temperature_K;out.result.pressure_Pa=request.pressure_Pa;out.result.input_element_moles=request.element_moles;out.result.max_kkt_residual=solved.kkt;out.result.iterations=solved.iterations;
  double gas_n=0;std::vector<double> group_n(request.condensed_groups.size()+1,0);

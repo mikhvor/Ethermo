@@ -11,9 +11,9 @@ namespace ethermo {
 UVResult solve_mx_uv_with_evaluator(const UVRequest&, const std::vector<Species>&,
     const std::vector<std::string>& gas, const std::vector<std::vector<std::string>>& groups,
     const std::vector<unsigned>& group_ids, const std::function<IdealTPResult(double)>&,
-    unsigned max_iterations);
+    unsigned max_iterations, InverseDomain domain=InverseDomain::interval);
 VSResult solve_mx_vs_with_evaluator(const VSRequest&, const std::vector<Species>&,
     const std::vector<std::string>& gas, const std::vector<std::vector<std::string>>& groups,
     const std::vector<unsigned>& group_ids, const std::function<IdealTPResult(double)>&,
-    unsigned max_iterations);
+    unsigned max_iterations, InverseDomain domain=InverseDomain::interval);
 }

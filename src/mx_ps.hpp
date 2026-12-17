@@ -17,5 +17,6 @@ PSResult solve_mx_ps_with_evaluator(const PSRequest&, const std::vector<Species>
     const std::vector<std::string>& gas,
     const std::vector<std::vector<std::string>>& groups,
     const std::vector<unsigned>& group_ids,
-    const std::function<IdealTPResult(double)>& evaluator, unsigned max_iterations);
+    const std::function<IdealTPResult(double)>& evaluator, unsigned max_iterations,
+    InverseDomain domain=InverseDomain::interval);
 }

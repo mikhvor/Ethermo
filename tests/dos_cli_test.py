@@ -1371,6 +1371,11 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         # DEL and FIX constrain products, independently of the energies
         # associated with the incoming N2 and O2 mass fractions.
         mix = "(N0%N2[360]),(N1%O2[600]),N0=20,50,N1=80,50"
+        for modes, unit, divisor in (("PrSI<PrTE", "ккал/кг", 4.184), ("PrTE<PrSI", "кДж/кг", 1)):
+            printed = job(f"<Noion<{modes}>{condition},{axis}=0,{mix};", *energy_args, "--dos-output")
+            assert printed.returncode == 0, printed.stderr
+            values = re.findall(rf"^{axis}, {unit} = (\S+)", printed.stdout.decode("utf-8"), re.MULTILINE)
+            assert len(values) == 2 and all(abs(float(v)*divisor - k) < .001 for v,k in zip(values, (552,480)))
         coords = condition + (",.2" if axis=="I" else ",2")
         for constraint in ("DEL=N", "FIX=O-.01"):
             src = f"<Noion<Step>{coords},{axis}=1,1,500,{mix},{constraint};"
@@ -1764,13 +1769,14 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert gas_text.returncode==3 and 'невязка состава недоступны' in gas_text.stdout.decode('utf-8')
     gas_density=job(gas_source.replace('<Noion>','<Noion<PrC<PrFull>'),'--dos-output')
     assert gas_density.returncode==3
+    assert 'K(L) (MX1, раствор) [конденсированная, моль/кг] = 0' in gas_density.stdout.decode('utf-8').splitlines()
     gas_k=float(re.search(r'^K \[газ, 1/см³\] = ([^\s]+)',gas_density.stdout.decode('utf-8'),re.M).group(1))
     gas_species={item['name']:item for item in gas_result['species']}
     expected_k=gas_species['K']['amount_mol']/gas_result['gas_volume_m3']*6.02214076e17
     assert abs(gas_k/expected_k-1)<1e-9
     composition={item['name']:item for item in si_result['species']}
     gas_total=sum(item['amount_mol'] for item in composition.values() if item['phase']=='gas')
-    for mode in ('PrM','PrR','PrP','PrP<PrTE'):
+    for mode in ('PrM','PrR','PrP','PrP<PrTE','PrC'):
         formatted=job(si.replace('<Noion>',f'<Noion<{mode}<PrFull>'),'--dos-output')
         assert formatted.returncode==3,(mode,formatted.stderr)
         output=formatted.stdout.decode('utf-8')
@@ -1778,7 +1784,10 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         liquid=float(re.search(r'^K\(L\) \(MX1, раствор\) \[конденсированная[^\]]*\] = ([^\s]+)',output,re.M).group(1))
         expected_gas=composition['K']['amount_mol']
         expected_liquid=composition['K(L)']['amount_mol']
-        if mode!='PrM':
+        if mode=='PrC':
+            assert 'K [газ, 1/см³]' in output and 'K(L) (MX1, раствор) [конденсированная, моль/кг]' in output
+            expected_gas=expected_gas/si_result['gas_volume_m3']*6.02214076e17
+        elif mode!='PrM':
             expected_gas/=gas_total
             expected_liquid*=.0390983
             if mode.startswith('PrP'):expected_gas*=si_result['pressure_Pa']/(98066.5 if 'PrTE' in mode else 1e6)
@@ -1794,8 +1803,6 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         line=re.compile(r'^'+re.escape(name)+r'(?: \(MX1, раствор\))? \[(?:газ|конденсированная)\] = ',re.M)
         assert bool(line.search(full_text))
         assert bool(line.search(dominant_text))==(item['amount_mol']>=1e-6)
-    density=job(si.replace('<Noion>','<Noion<PrC>'),'--dos-output')
-    assert density.returncode==2 and b'PrC requires condensed-phase volume' in density.stderr
     # Ionized nonideal MX is still unsupported; P,I is covered above as an
     # explicitly partial inverse calculation.
     bad=job(si.replace('<Noion>','<Ion>'))
@@ -2205,8 +2212,14 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
             assert "Na(L) =" not in output
         else: assert "газ: объёмная доля" in text
         assert abs(potassium/expected-1)<1e-8,(mode,potassium,expected)
-    no_volume=job(condensed_src.replace("<Noion>","<Noion<PrC>"),*condensed_args,"--dos-output")
-    assert no_volume.returncode!=0 and not no_volume.stdout
+    density=job(condensed_src.replace("<Noion>","<Noion<PrC>"),*condensed_args,"--dos-output")
+    assert density.returncode==0,density.stderr
+    chamber_text,exit_text=density.stdout.decode("utf-8").split("СОСТАВ ВЫХОДА, газ: частиц/см³; конденсат: моль/кг")
+    assert "Na(L) [конденсированная, моль/кг]" in chamber_text
+    liquid=float(re.search(r"Na\(L\) \[конденсат, моль/кг\] = (\S+)",exit_text).group(1))
+    potassium=float(re.search(r"(?m)^K = (\S+)",exit_text).group(1))
+    assert abs(liquid/outlet_amounts["Na(L)"]-1)<1e-8
+    assert abs(potassium/(outlet_amounts["K"]/condensed_exit["properties"]["ideal_gas_volume_m3"]*6.02214076e17)-1)<1e-8
     for assignment in ("PA=KP", "FOTH=2"):
         failure=parsed(job(condensed_src.replace("PA=.099",assignment),*condensed_args),3)
         assert failure["points"][0]["status"]=="error" and "nozzle" not in failure["points"][0]
@@ -3601,9 +3614,45 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert abs(float(found.group(1)) - 6.02214076e17 / density_state["properties"]["ideal_gas_volume_m3"]) < 1e-10 * float(found.group(1))
     condensed_job = "<Noion<PrC>P=.1,T=1800,[C]=1,[H]=4;"
     condensed_args = ("--candidates", "CH4,H2,H,C(gr)")
-    assert parsed(job(condensed_job, *condensed_args), 0)["status"] == "complete"
+    condensed_doc = parsed(job(condensed_job, *condensed_args), 0)
+    assert condensed_doc["status"] == "complete"
+    condensed_state = condensed_doc["points"][0]["result"]
     condensed_text = job(condensed_job, *condensed_args, "--dos-output")
-    assert condensed_text.returncode != 0 and b"condensed-phase volume" in condensed_text.stderr
+    assert condensed_text.returncode == 0, condensed_text.stderr
+    output = condensed_text.stdout.decode("utf-8")
+    assert "СОСТАВ, газ: частиц/см³; конденсат: моль/кг" in output
+    assert "C(gr) [конденсированная, моль/кг]" in output
+    for item in condensed_state["species"]:
+        gas = item["phase"] == "gas"
+        unit = "газ, 1/см³" if gas else "конденсированная, моль/кг"
+        match = re.search(r"^" + re.escape(item["name"]) + r" \[" + unit + r"\] = (\S+)", output, re.M)
+        expected = item["amount_mol"]
+        if expected < 1e-6:
+            assert not match
+            continue
+        if gas:
+            expected = expected / condensed_state["properties"]["ideal_gas_volume_m3"] * 6.02214076e17
+        assert match and abs(float(match.group(1))/expected - 1) < 1e-9
+
+    # Two synthetic enthalpy fits produce distinct roots with the same fixed
+    # condensate. Each gas density must use that root's own volume.
+    roots_job = ("<Noion<Inbibl<PrC>P=.1,I=2100,[He]=1,[Ar]=1,FIX=K*Ar-1;\n"
+                 "He,800,2300,40,5,0,0,0,0,0,0;\n"
+                 "He,1700,4200,40,5,0,0,0,0,0,-2000;\n"
+                 "Ar,800,4200,40,5,0,0,0,0,0,0;\n"
+                 "K*Ar,800,4200,40,5,0,0,0,0,0,0;\nENDEND")
+    bounds = ("--t-min","1000","--t-max","4000")
+    roots = parsed(job(roots_job, *bounds), 3)["points"][0]["temperature_candidates"]
+    rendered = job(roots_job, *bounds, "--dos-output")
+    assert rendered.returncode == 3, rendered.stderr
+    variants = rendered.stdout.decode("utf-8").split("СОСТАВ, газ: частиц/см³; конденсат: моль/кг")[1:]
+    assert len(variants) == len(roots) == 2
+    for state, text in zip(roots, variants):
+        assert "Ar(c) [конденсированная, моль/кг] = 1" in text.splitlines()
+        he = next(s["amount_mol"] for s in state["species"] if s["name"] == "He")
+        expected = he / state["properties"]["ideal_gas_volume_m3"] * 6.02214076e17
+        actual = float(re.search(r"^He \[газ, 1/см³\] = (\S+)", text, re.M).group(1))
+        assert abs(actual / expected - 1) < 1e-9
 
     # The first point is outside the NASA interval; following valid points must
     # still be returned instead of aborting or fabricating its composition.

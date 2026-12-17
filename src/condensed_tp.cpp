@@ -386,6 +386,41 @@ std::optional<SaturationCandidate> condensed_gas_seed(const Request& req,const s
     return seed;
 }
 
+std::optional<ProjectedSolutionSeed> projected_solution_seed(
+    const Request& req,const std::vector<int>& elements,size_t coupled_count,
+    PhaseCandidates gases,PhaseCandidates solids,const std::vector<size_t>& groups,double scale) {
+    // Exactly one extra component across nonempty groups means a single
+    // binary solution. An independent monatomic carrier guarantees vapor.
+    if(coupled_count<=3 || coupled_count>=elements.size() || groups.empty() ||
+       groups.size()!=solids.species.size() || groups.back()+1!=groups.size())return {};
+    for(int e:elements) {
+        check(req.budget);
+        if(std::none_of(gases.species.begin(),gases.species.end(),[e](const Species* s) {
+            return !s->charge && s->atoms[e]==1 &&
+                std::count_if(s->atoms.begin(),s->atoms.end(),[](double n){return n>0;})==1;
+        }))return {};
+    }
+    // Only the linear estimate omits charged gases. Restore the original
+    // groups before the first full Newton step and all stability checks.
+    auto seed=condensed_gas_seed(req,elements,gases,solids,1000,SeedMode::projected);
+    if(!seed)return {};
+    ProjectedSolutionSeed out;
+    out.potentials=std::move(seed->potentials);
+    out.iterations=seed->iterations;
+    out.phase_amounts.resize(groups.back()+1);
+    out.phase_amounts[0]=std::exp(seed->log_gas_moles-std::log(scale));
+    for(const auto& [j,amount]:seed->solids) {
+        check(req.budget);
+        out.phase_amounts[groups[j]]+=amount/scale;
+    }
+    for(size_t k=0;k<out.phase_amounts.size();++k) {
+        if(!std::isfinite(out.phase_amounts[k]) || out.phase_amounts[k]<0)return {};
+        if(out.phase_amounts[k]>0)out.active.push_back(k);
+    }
+    if(!(out.phase_amounts[0]>0) || out.active.size()>elements.size())return {};
+    return out;
+}
+
 // The simplex can round a basic amount to zero even when its sign
 // determines whether a vapor is needed. Recompute the right-hand side
 // in the final basis. Dual simplex pivots repair negative basic amounts
