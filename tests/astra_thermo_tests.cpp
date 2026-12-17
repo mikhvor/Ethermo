@@ -385,6 +385,32 @@ void check_halide_exchange_traces(const std::string& halogen) {
     check(!excluded.count(salt+"(c)") && excluded.at(salt)>0,"salt DEL changed");
 }
 
+void check_mixed_salt_exchange() {
+    // All metal hydroxides and hydrogen halides cancel in the combined
+    // balance. Check the surviving traces without an installed catalog.
+    for(bool shared:{true,false}) {
+        const std::string halogen=shared?"Cl":"F";
+        const std::string feed=shared?"[Cl]=2":"[Cl]=1,[F]=1";
+        const std::string extra=shared?"":"H1F,300,2000,12,5,0,0,0,0,0,20000;\n";
+        const auto job=parse_dos(
+            "<Noion<Inbibl>P=.1,T=1000,[Na]=1,[K]=1,"+feed+",[H]=50,[O]=25;\n"
+            "H2O,300,2000,12,5,0,0,0,0,0,0;\nK*Na"+halogen+",300,2000,12,5,0,0,0,0,0,0;\n"
+            "K*K1Cl,300,2000,12,5,0,0,0,0,0,0;\nK1O1H,300,2000,12,5,0,0,0,0,0,20000;\n"
+            "H1Cl,300,2000,12,5,0,0,0,0,0,20000;\nNaO1H,300,2000,12,5,0,0,0,0,0,20000;\n"+
+            extra+"H2,300,2000,12,5,0,0,0,0,0,60000;\nO2,300,2000,12,5,0,0,0,0,0,60000;\nENDEND");
+        const auto report=execute_dos(job,{},nasa_species());
+        const auto& p=report.points.at(0);
+        check(p.error.empty() && p.output && p.output->snapshot,"two-salt equilibrium failed");
+        const auto& state=std::get<SingleSnapshot>(p.output->snapshot->result).tp_result.value();
+        std::map<std::string,double> n;
+        for(const auto& a:state.amounts)n[a.name]=a.moles;
+        check(n.at("Na"+halogen+"(c)")>1 && n.at("K1Cl(c)")>1 &&
+              n.at("H1Cl")>1e-3 && (shared || n.at("H1F")>1e-3),"missing mixed salt products");
+        check(n.at("H2")>0 && n.at("H2")<1e-10 && n.at("O2")>0 &&
+              std::abs(std::log(n.at("H2")/(2*n.at("O2"))))<1e-8,"mixed salt exchange lost traces");
+    }
+}
+
 void check_vt_catalog_states() {
     // Artificial constant-Cp helium fits: a discontinuity makes wrong row selection observable.
     const std::string lower = "He,300,1000,40,5,0,0,0,0,0,1000;";
@@ -496,6 +522,7 @@ int main(){try{
  check_series_api();
  check_inverse_catalog_intervals();
  for(const char* halogen:{"Cl","F","Br","I"})check_halide_exchange_traces(halogen);
+ check_mixed_salt_exchange();
  check_vt_catalog_states();
  const auto original_validator=&validate_astra_overlay;
  const auto original_resolver=&resolve_astra_overlay_species;

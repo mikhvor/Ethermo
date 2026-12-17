@@ -1,9 +1,11 @@
 #include "astra_bas.hpp"
 #include "astra_thermo.hpp"
+#include "centered_determinant.hpp"
 #include "dos_parser.hpp"
 #include "dos_report.hpp"
 #include "local_astra_catalog.hpp"
 
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -976,6 +978,69 @@ void check_halide_gas_traces(const std::filesystem::path& path) {
     run(true,"P=.1,T=950,(89%LiCl),(1%C1O2),(10%Ar);","Li",1,"CO2",950);
 }
 
+void check_mixed_halide_traces(const std::filesystem::path& path) {
+    const auto o=*element_index("O"),h=*element_index("H"),c=*element_index("C");
+    const auto li=*element_index("Li"),na=*element_index("Na"),k=*element_index("K"),cu=*element_index("Cu");
+    const auto mg=*element_index("Mg"),ca=*element_index("Ca"),cl=*element_index("Cl"),f=*element_index("F");
+    for(const auto* input:{
+            "<Noion>V=1,T=500,(10%LiCl),(10%NaCl),(40%H2O),(40%Ar);",
+            "<Noion>P=.1,T=500,(10%K1F),(10%NaCl),(80%H2O);",
+            "<Noion>P=.1,T=500,(10%K1F),(10%NaCl),(80%C1O2);",
+            "<Noion>V=1,T=500,(10%MgF2),(10%CaCl2),(80%H2O);",
+            "<Noion>P=.1,T=500,[Na]=1,[Cu]=1,[Cl]=2,[H]=2,[O]=1;",
+            "<Ion>V=1,T=500,(10%LiF),(10%MgF2),(40%C1O2),(40%Ar);"}) {
+        const bool ion=std::string_view(input).substr(0,5)=="<Ion>";
+        auto job=parse_dos(input);
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        check(report.job.local_astra_catalog_source=="ASTRA.BAS" && job.local_astra_index &&
+              report.points.size()==1,"missing installed mixed halide catalog");
+        const auto& point=report.points.front();
+        const auto& state=direct_state(point);
+        const auto& feed=job.elements;
+        check(point.catalog!=DosPoint::Catalog::nasa && state.temperature_K==500 && state.ionized==ion &&
+              state.input_element_moles==feed && state.max_kkt_residual<=1e-8,"invalid mixed halide equilibrium");
+        auto expected=job.local_astra_index->intervals;
+        for(const auto& name:point.candidates)check(expected.erase(name)==1,"unexpected mixed halide candidate");
+        check(expected.empty(),"missing mixed halide candidate");
+
+        // (0,1,1) x (1,0,1) = (1,1,-1). Rounding Li + Na before subtracting
+        // Cl would erase the chloride excess in the first feed.
+        using Row=std::array<double,3>;
+        const double target=detail::exact_centered_determinant(
+            Row{feed[li],feed[na],feed[cl]},Row{0.,1.,1.},Row{1.,0.,1.},
+            {Row{feed[k],feed[cu],feed[f]},Row{2*feed[mg],2*feed[ca],0.}});
+        if(feed[li]>0 && feed[cl]>0)check(target==std::ldexp(-1.,-51),"wrong mixed halide feed residual");
+        check(feed[h]+4*feed[c]==2*feed[o],"wrong mixed halide gas ratio");
+        ElementVector total{};
+        Balance salt,gas,exchange,charge;
+        salt.add(-target);
+        exchange.add(-target);
+        std::map<std::string,double> n;
+        for(const auto& a:state.amounts) {
+            const auto& row=find_species(point.output->snapshot->thermodynamic_data,a.name);
+            const auto& b=row.atoms;
+            check(a.moles>=0 && a.charge==row.charge && (ion || !a.charge),"invalid mixed halide amount");
+            charge.add(a.charge*a.moles);
+            for(std::size_t e=0;e<element_count;++e)total[e]+=b[e]*a.moles;
+            const double ds=b[li]+b[na]+b[k]+b[cu]+2*(b[mg]+b[ca])-b[f]-b[cl],dg=b[h]+4*b[c]-2*b[o];
+            salt.add(ds*a.moles);
+            gas.add(dg*a.moles);
+            exchange.add((ds+dg)*a.moles);
+            n[a.name]=a.moles;
+        }
+        for(std::size_t e=0;e<element_count;++e)
+            check(std::abs(total[e]-feed[e])<=1e-8*feed[e],"mixed halide atom balance failed");
+        check(ion?charge.trace_matches():charge.matches(),"mixed halide charge imbalance");
+        if(feed[cu]>0)check(n.at("CuO(c)")>0 && n.at("Cu2O(c)")>0,"missing copper oxide phases");
+        check(salt.trace_matches(),"unbalanced mixed metal/halogen traces");
+        check(gas.trace_matches(),"unbalanced mixed halide gas traces");
+        check(exchange.trace_matches(),"unbalanced mixed halide exchange traces");
+        check(n.at(feed[h]>0?"H2O":"CO2")>.1*feed[o],"missing mixed halide gas phase");
+        if(feed[k]>0)check(n.at("NaF(c)")>0 && n.at("KCl(c)")>0,"missing halide exchange phases");
+    }
+}
+
 void check_zirconium_hint(const std::filesystem::path& path) {
     // ASTRA EXAMPLE5. Preserve the default bracket until the user applies
     // the suggested range, then use the same BAS snapshot and electron.
@@ -1043,6 +1108,7 @@ void check_installed(const std::filesystem::path& path) {
         check_mineral_traces(path);
         check_salt_traces(path);
         check_halide_gas_traces(path);
+        check_mixed_halide_traces(path);
         check_zirconium_hint(path);
         for(const auto* state:{"P=.1,T=3000","V=1,T=3000","P=.1,I=1500","V=1,U=1500","P=.1,S=5","V=1,S=5"}) {
             for(const auto* name:{"KRb","RbK"}) {
