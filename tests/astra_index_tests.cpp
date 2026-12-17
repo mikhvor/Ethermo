@@ -368,6 +368,65 @@ void check_fixed_vapor(const std::filesystem::path& path) {
                   state.max_kkt_residual<=1e-8,"atomic vapor must retain only stable condensate after FIX");
         }
     }
+    {
+        auto job=parse_dos("<Ion>P=.001,T=500,1500,2500,3000,3500,(50%K),(50%Zn),FIX=K-1;");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        check(report.points.size()==5,"missing K/Zn temperatures");
+        for(size_t i=0;i<report.points.size();++i) {
+            const auto& state=direct_state(report.points[i]);
+            std::map<std::string,double> n;
+            for(const auto& row:state.amounts)n.emplace(row.name,row.moles);
+            check((n.at("Zn(c)")>0)==(i==0) && (n.at("K(c)")>0)==(i<2) && n.at("K")==1,
+                  "K/Zn stability after FIX");
+            const double k=n.at("K(c)")+n.at("K+")+2*n.at("K2+")+1;
+            const double zn=n.at("Zn(c)")+n.at("Zn+")+n.at("Zn");
+            const double charge=n.at("K+")+n.at("K2+")+n.at("Zn+");
+            check(std::abs(k/job.elements[*element_index("K")]-1)<1e-8 &&
+                  std::abs(zn/job.elements[*element_index("Zn")]-1)<1e-8 &&
+                  std::abs(charge/n.at("e-")-1)<1e-8 && state.max_kkt_residual<=1e-8,
+                  "K/Zn vapor or charge balance after FIX");
+        }
+    }
+    for(bool volume:{false,true}) {
+        auto job=parse_dos(std::string("<Ion>")+(volume?"V=1":"P=.1")+
+                           ",T=1500,2000,3500,(10%K),(90%Cl),FIX=K-.1;");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        check(report.points.size()==3,"missing K/Cl temperatures");
+        for(size_t i=0;i<report.points.size();++i) {
+            const auto& state=direct_state(report.points[i]);
+            std::map<std::string,double> n;
+            for(const auto& row:state.amounts)n.emplace(row.name,row.moles);
+            const double salt=n.at("KCl(c)")+n.at("KCl")+2*n.at("K2Cl2");
+            const double k=salt+n.at("K+")+2*n.at("K2+")+n.at("K");
+            const double cl=salt+n.at("Cl-")+n.at("Cl")+2*n.at("Cl2");
+            check(n.at("K")==.1 && n.at("K(c)")==0 && (n.at("KCl(c)")>0)==(volume && i==0) &&
+                  std::abs(k/job.elements[*element_index("K")]-1)<1e-8 &&
+                  std::abs(cl/job.elements[*element_index("Cl")]-1)<1e-8 &&
+                  std::abs((n.at("K+")+n.at("K2+"))/(n.at("Cl-")+n.at("e-"))-1)<1e-8 &&
+                  state.max_kkt_residual<=1e-8,"K/Cl phases and charge after neutral gas FIX");
+            if(i==0)check(std::abs(n.at("KCl")-(volume?1.38997:1.8316))<1e-4,"KCl gas differs from DOS");
+        }
+    }
+    // Cs2 and Na2 are still available after FIX. Test both a salt
+    // precipitating in excess halogen and a vapor in excess metal.
+    for(const std::string metal:{"Cs","Na"}) {
+        const auto text=metal=="Cs" ? "<Ion>P=.001,T=800,1000,(1%Cs),(99%F),FIX=Cs-.01;" :
+                                      "<Ion>P=.001,T=1500,2000,(90%Na),(10%F),FIX=Na-.01;";
+        auto job=parse_dos(text);
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        for(size_t i=0;i<2;++i) {
+            const auto& state=direct_state(report.points.at(i));
+            std::map<std::string,double> n;
+            for(const auto& row:state.amounts)n.emplace(row.name,row.moles);
+            check(n.at(metal)==.01 && n.at(metal+"2")>0 && n.at(metal+"F")>0 &&
+                  (n.at(metal+"F(c)")>0)==(metal=="Cs" && i==0) &&
+                  std::abs(n.at(metal+"+")/(n.at("F-")+n.at("e-"))-1)<1e-8 &&
+                  state.max_kkt_residual<=1e-8,"fluoride phase or charge after gas FIX");
+        }
+    }
     // At saturation the partial pressures of the free vapor depend
     // only on T, even when the total gas amount rounds to one mole.
     for(const std::string metal:{"Cu","Ni"})for(bool ion:{false,true}) {

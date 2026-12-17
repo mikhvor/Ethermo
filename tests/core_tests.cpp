@@ -205,6 +205,29 @@ static void fixed_atomic_ion_tests() {
     near(r.properties.ideal_gas_volume_m3/v,1,1e-9,"sole carrier volume");
     check(r.ionized && r.max_kkt_residual<=1e-8,"sole carrier equilibrium");
   }
+  // FIX consumes the only pure neutral vapor of X. The free atom
+  // inventories can still form XY and Y. At RT/V=P0 their amounts are
+  // one mole each up to exponentially small charge corrections.
+  for(bool volume:{false,true}) {
+    const std::vector<Species> data{
+      {"X",{1},false,{},true,0,"synthetic"}, {"Y",{0,1},false,{},true,0,"synthetic"},
+      {"XY",{1,1},false,{},true,-100,"synthetic"},
+      {"X+",{1},false,{},true,30,"synthetic",1}, {"Y-",{0,1},false,{},true,30,"synthetic",-1},
+      {"e-",{},false,{},true,30,"synthetic",-1},
+      {"X(s)",{1},true,{},true,-40,"synthetic"}, {"XY(s)",{1,1},true,{},true,50,"synthetic"}};
+    Request req{1000,volume?0.:3*standard_pressure,{2,2},{"X(s)","Y","X+","XY","XY(s)","Y-","e-"},true};
+    if(volume)req.volume_m3=gas_constant*1000/standard_pressure;
+    req.fixed_species={{"X",1}};
+    const auto r=solve(req,data);
+    near(amount(r,"X"),1,0,"fixed X with mixed carrier");
+    near(amount(r,"Y"),1,1e-8,"free Y after XY formation");
+    near(amount(r,"XY"),1,1e-8,"missing mixed vapor");
+    near(amount(r,"X(s)")+amount(r,"XY(s)"),0,0,"unstable condensed phases");
+    const double ion=std::sqrt(2.)*std::exp(-80.);
+    near(amount(r,"X+")/ion,1,1e-8,"mixed carrier cation");
+    for(const auto* name:{"Y-","e-"})near(amount(r,name)/ion,.5,1e-8,"mixed carrier anion");
+    check(r.ionized && r.max_kkt_residual<=1e-8,"mixed gas equilibrium");
+  }
   // FIX removes neutral X. Only X+ and e- can carry the remaining
   // charge pair. At RT/V=P0 their activities equal their mole amounts.
   for(bool volume:{false,true})for(int solid:{0,1,2}) {

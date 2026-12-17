@@ -1274,7 +1274,7 @@ std::optional<Vector> atomic_ion_seed(const Model& model) {
 // reduce them for mixed gases so no species alone would require more than
 // the available amount of any constituent. At fixed pressure the gas total
 // is only an estimate here. Newton still solves the original equations.
-enum class GasSeed { standard, saturated_carbon, retighten };
+enum class GasSeed { standard, saturated_carbon, retighten, mixed_carrier };
 std::optional<Vector> bounded_gas_seed(const Model& model, GasSeed mode=GasSeed::standard,
                                        const std::vector<size_t>& salts={}) {
     const auto& active=model.active_elements;
@@ -1296,6 +1296,31 @@ std::optional<Vector> bounded_gas_seed(const Model& model, GasSeed mode=GasSeed:
         }
         bounds[i]=model.gas_g[i]+maximum+scale-std::log(standard_pressure);
         if(count==1)seed[last]=std::min(seed[last],bounds[i]/atoms[active[last]]);
+    }
+    const auto constrain=[&](size_t j,double upper) {
+        for(size_t i=0;i<model.gases.size();++i) {
+            checkpoint(model.req.budget);
+            if(model.gases[i]->charge)continue;
+            const auto& atoms=model.gases[i]->atoms;
+            if(atoms[active[j]]==0)continue;
+            double available=bounds[i];
+            for(size_t k=0;k<dim;++k)if(k!=j)available-=atoms[active[k]]*seed[k];
+            upper=std::min(upper,available/atoms[active[j]]);
+        }
+        return upper;
+    };
+    if(mode==GasSeed::mixed_carrier) {
+        // FIX can remove the only pure neutral gas for an element.
+        // Bound its potential from a molecule such as KCl or K2Cl2
+        // using the other element's finite pure-vapor bound. If both
+        // pure vapors exist, keep the more abundant element at its
+        // bound first, leaving room for the mixed gas to form.
+        if(dim!=2)return std::nullopt;
+        const auto& amounts=model.req.element_moles;
+        size_t j=amounts[active[0]]<=amounts[active[1]] ? 0 : 1;
+        if(!std::isfinite(seed[1-j]))j=1-j;
+        if(!std::isfinite(seed[1-j]))return std::nullopt;
+        seed[j]=constrain(j,seed[j]);
     }
     if(!std::all_of(seed.begin(),seed.end(),[](double v){return std::isfinite(v);}))return std::nullopt;
     for(size_t index:salts) {
@@ -1320,18 +1345,6 @@ std::optional<Vector> bounded_gas_seed(const Model& model, GasSeed mode=GasSeed:
         for(size_t j=0;j<dim;++j)if(active[j]==carbon)
             seed[j]=std::min(seed[j],model.solid_g.front());
     }
-    const auto constrain=[&](size_t j,double upper) {
-        for(size_t i=0;i<model.gases.size();++i) {
-            checkpoint(model.req.budget);
-            if(model.gases[i]->charge)continue;
-            const auto& atoms=model.gases[i]->atoms;
-            if(atoms[active[j]]==0)continue;
-            double available=bounds[i];
-            for(size_t k=0;k<dim;++k)if(k!=j)available-=atoms[active[k]]*seed[k];
-            upper=std::min(upper,available/atoms[active[j]]);
-        }
-        return upper;
-    };
     for(size_t j=0;j<dim;++j) {
         if(carbon_active && active[j]==carbon)continue;
         if(!salts.empty() && active[j]!=carbon && active[j]!=*element_index("H"))continue;
@@ -1340,7 +1353,7 @@ std::optional<Vector> bounded_gas_seed(const Model& model, GasSeed mode=GasSeed:
     // Lowering a shared element later in the sweep can leave earlier
     // elements without an appreciable carrier. Retighten each upper bound
     // with all other potentials held at their new feasible values.
-    if(mode==GasSeed::retighten)
+    if(mode==GasSeed::retighten || mode==GasSeed::mixed_carrier)
         for(size_t j=0;j<dim;++j)seed[j]=constrain(j,std::numeric_limits<double>::infinity());
     if(!std::all_of(seed.begin(),seed.end(),[](double v){return std::isfinite(v);}))return std::nullopt;
     seed.push_back(std::log(model.scale));
@@ -1567,7 +1580,7 @@ void detail::verify_solution_traces(const Request& req,const std::vector<int>& c
 }
 
 enum class Retry {
-    none, saturation, fixed_charge, fixed_neutral, atomic_ion, gas_first, ternary, phase_seed,
+    none, saturation, fixed_charge, fixed_neutral, atomic_ion, mixed_carrier, gas_first, ternary, phase_seed,
     required_phase, projected, vapor_projection, exchange, paired_seed,
     other_exchange, other_seed, cross_a, cross_b
 };
@@ -1666,12 +1679,15 @@ Result solve(const Request& req,const std::vector<Species>& data) {
                 catch(const CalculationCancelled&) {throw;}
                 catch(const std::runtime_error&) {}
             }
-            // Without a free neutral carrier, even the first Jacobian can
-            // be singular. Retry from balanced atoms after the usual seeds.
+            // Without a free neutral atom the first Jacobian can be
+            // singular. Try atomic ions, then neutral molecules.
             if(req.ionized) {
-                try {return solve_equilibrium(req,data,1000,Retry::atomic_ion);}
-                catch(const CalculationCancelled&) {throw;}
-                catch(const std::runtime_error&) {}
+                for(const auto retry:{Retry::atomic_ion,Retry::mixed_carrier}) {
+                    if(retry==Retry::mixed_carrier && present<2)break;
+                    try {return solve_equilibrium(req,data,1000,retry);}
+                    catch(const CalculationCancelled&) {throw;}
+                    catch(const std::runtime_error&) {}
+                }
             } else if(dynamic_cast<const SingularNewton*>(&failure)) {
                 try {return solve_equilibrium(req,data,1000,Retry::required_phase);}
                 catch(const CalculationCancelled&) {throw;}
@@ -2111,17 +2127,20 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     std::vector<size_t> saturated_salts;
     std::optional<double> third_amount;
     bool unsaturated_seed=false;
-    if(retry==Retry::fixed_neutral || retry==Retry::atomic_ion) {
+    if(retry==Retry::fixed_neutral || retry==Retry::atomic_ion || retry==Retry::mixed_carrier) {
         // A neutral gas FIX can leave one element carried solely by
         // cations (including clusters) and a possible condensate.
         const bool single_ion_vapor=retry==Retry::atomic_ion && m==1;
         if(!req.ionized || !singly_charged || fixed_positive_charge || fixed_negative_charge ||
            (m!=2 && !single_ion_vapor))
             throw TPNumericalError("No neutral FIX seed");
-        if(retry==Retry::atomic_ion) {
-            if(!fixed_gas_moles || model.solids.size()>1)throw TPNumericalError("No atomic vapor after FIX");
-            auto seed=atomic_ion_seed(model);
-            if(!seed)throw TPNumericalError("No atomic ion seed after gas FIX");
+        if(retry==Retry::atomic_ion || retry==Retry::mixed_carrier) {
+            // The seed only estimates the free gas. All condensed
+            // candidates still enter the phase stability check.
+            if(!fixed_gas_moles)throw TPNumericalError("No fixed vapor");
+            auto seed=retry==Retry::atomic_ion ? atomic_ion_seed(model) :
+                bounded_gas_seed(model,GasSeed::mixed_carrier);
+            if(!seed)throw TPNumericalError("No compatible gas carrier after FIX");
             x=std::move(*seed);
             unsaturated_seed=true;
         } else if(req.volume_m3 && !fixed_gas_moles && model.solids.empty()) {
