@@ -20,7 +20,7 @@ struct SaturationCandidate {
 };
 std::optional<SaturationCandidate> condensed_gas_seed(const Request&,const std::vector<int>& active,
                                                     PhaseCandidates gases,PhaseCandidates solids,
-                                                    unsigned max_iterations);
+                                                    unsigned max_iterations,bool projected=false);
 
 // Rank the solids for a saturation trial using a linear Gibbs minimum.
 // The full equilibrium calculation must still certify the vapor and solids.

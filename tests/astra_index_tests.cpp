@@ -5,6 +5,7 @@
 #include "dos_report.hpp"
 #include "local_astra_catalog.hpp"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
@@ -1434,6 +1435,75 @@ void check_bromide_vapor(const std::filesystem::path& path) {
     }
 }
 
+void check_multicomponent_saturation(const std::filesystem::path& path) {
+    const auto run=[&](const std::string& input) {
+        auto job=parse_dos(input);
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        auto report=execute_dos(job,{},nasa_species());
+        check(report.job.local_astra_catalog_source=="ASTRA.BAS","missing BAS saturation data");
+        return report;
+    };
+    // Independent high-precision reference, using the normalized binary64
+    // feed. 2O - Li - Na - K - 4Si cancels all four active silicates.
+    const std::string silicates="(35%Na2SiO3),(30%K2SiO3),(35%Li2SiO3),(1%Ar);";
+    const auto report=run("<Noion>V=1,T=500,850,1000,1300,1800,"+silicates);
+    constexpr double disilicate[]={1.18963470237e-42,8.24390454109e-12,4.14014895922e-9,
+                                   1.16961521251e-5,0.0134048223838};
+    check(report.points.size()==5,"silicate grid incomplete");
+    for(size_t i=0;i<5;++i) {
+        const auto& state=direct_state(report.points[i]);
+        std::map<std::string,double> n;
+        for(const auto& item:state.amounts)n[item.name]=item.moles;
+        check(state.max_kkt_residual<=1e-8 && n.at("Li2SiO3(c)")>3 && n.at("Na2SiO3(c)")>2 &&
+              n.at("K2SiO3(c)")>1 && std::abs(n.at("K2Si2O5(c)")/disilicate[i]-1)<1e-7,
+              "incorrect trace disilicate");
+        if(i==2)check(std::abs(state.pressure_Pa-2060.71431608)<1e-6 &&
+                      std::abs(n.at("K")/7.45883995848e-9-1)<1e-7,"incorrect silicate vapor");
+    }
+    // A small positive gas amount in these two feeds can be missed
+    // by rounding the LP right-hand side in the opposite column order.
+    for(const std::string input:{"P=.7,T=1300,(35%Na2SiO3),(30%K2SiO3),(35%Li2SiO3);",
+                                 "P=.7,T=500,(35%CaC1O3),(30%MgC1O3),(35%Na2C1O3);"}) {
+        const auto automatic=run("<Noion>"+input);
+        auto names=automatic.points.at(0).candidates;
+        std::reverse(names.begin(),names.end());
+        auto job=parse_dos("<Noion<Incomp>"+input+"\nO,100,200,25,5,0,0,0,0,0,0;\nEND");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        DosOptions options;
+        options.candidates=names;
+        const auto manual=execute_dos(job,options,nasa_species());
+        const auto v=direct_state(automatic.points[0]).properties.ideal_gas_volume_m3;
+        check(v>0 && v<1e-14 &&
+              std::abs(direct_state(manual.points.at(0)).properties.ideal_gas_volume_m3/v-1)<1e-8,
+              "trace vapor depends on candidate order");
+    }
+    const auto dry=run("<Noion>P=.7,T=500,850,1000,(35%NaF),(30%LiF),(35%K1F);");
+    check(dry.points.size()==3,"missing fully condensed fluoride result");
+    for(const auto& point:dry.points)
+        check(direct_state(point).properties.ideal_gas_volume_m3==0,"spurious vapor in fluoride mixture");
+
+    const auto minerals=run("<Noion>V=1,T=1000,1737,1738,1800,(35%MgSiO3),(30%CaSiO3),(35%Al2SiO5),(1%Ar);");
+    check(minerals.points.size()==4,"mineral grid incomplete");
+    for(size_t i=0;i<4;++i) {
+        const auto& state=direct_state(minerals.points[i]);
+        std::map<std::string,double> n;
+        for(const auto& item:state.amounts)n[item.name]=item.moles;
+        check((i<2 ? n.at("MgSiO3(c)")>3 && n.at("Mg2SiO4(c)")==0
+                   : n.at("MgSiO3(c)")==0 && n.at("Mg2SiO4(c)")>1.7) &&
+              n.at("SiO2(c)")>2 && n.at("Al2O3(c)")>2 && n.at("CaSiO3(c)")>2,
+              "incorrect phase selection across magnesium silicate transition");
+    }
+    for(const bool ion:{false,true}) {
+        const auto pressure=run(std::string(ion?"<Ion>":"<Noion>")+"P=.7,T=850,1500,1700,"+silicates);
+        check(pressure.points.size()==3,"missing pressure grid");
+        for(const auto& point:pressure.points) {
+            const auto& state=direct_state(point);
+            check(state.ionized==ion && state.max_kkt_residual<=1e-8 &&
+                  state.properties.ideal_gas_volume_m3>0,"invalid silicate pressure result");
+        }
+    }
+}
+
 void check_gap_hints(const std::filesystem::path& path) {
     // At 320 and 500 K the inputs lie on opposite sides of a small hole
     // between two BAS fits. A single 300-1000 K retry cannot cover both.
@@ -1544,6 +1614,7 @@ void check_installed(const std::filesystem::path& path) {
         check_binary_vapor_excess(path);
         check_trace_condensate_in_vapor(path);
         check_bromide_vapor(path);
+        check_multicomponent_saturation(path);
         for(const auto* state:{"P=.1,T=3000","V=1,T=3000","P=.1,I=1500","V=1,U=1500","P=.1,S=5","V=1,S=5"}) {
             for(const auto* name:{"KRb","RbK"}) {
                 auto job=parse_dos(std::string("<Noion>")+state+",(10%K1Rb),(90%Ar),DEL="+name+";");

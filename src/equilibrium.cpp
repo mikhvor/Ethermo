@@ -6,6 +6,7 @@
 #include "mx_tv.hpp"
 #include "condensed_tp.hpp"
 #include "condensed_tv.hpp"
+#include "phase_balances.hpp"
 
 #include <algorithm>
 #include <array>
@@ -204,7 +205,10 @@ bool negligible_trace(const Model& model,const Evaluation& state,size_t i,
 
 double max_abs(const Vector& v) {
     double result = 0;
-    for (double x : v) result = std::max(result, std::abs(x));
+    for (double x : v) {
+        if(!std::isfinite(x))return std::numeric_limits<double>::infinity();
+        result = std::max(result, std::abs(x));
+    }
     return result;
 }
 
@@ -225,12 +229,7 @@ double exact_fixed_charge_sum(double a,double b) {
 // subtracting their totals loses the free-atom balance. For a phase A_p B_q
 // with the feed ratio, balance q*A - p*B in the gas. This cancels the phase
 // and its vapor exactly without subtracting their large amounts.
-struct PairedPhase {
-    size_t row;
-    double target;
-    Vector difference,solid_difference;
-    Vector direction{};
-};
+using detail::PairedPhase;
 struct HalideExchange {
     const Species* salt;
     PairedPhase balance;
@@ -241,7 +240,8 @@ void center_paired_phase(const Model&,const std::vector<size_t>&,const PairedPha
 
 Evaluation evaluate(const Model& model, const std::vector<size_t>& phases, const Vector& x,
                     const std::optional<PairedPhase>& pair=std::nullopt,
-                    const std::optional<HalideExchange>& exchange=std::nullopt) {
+                    const std::optional<HalideExchange>& exchange=std::nullopt,
+                    const detail::PhaseBalances* projected=nullptr) {
     checkpoint(model.req.budget);
     const size_t m = model.active_elements.size(), charge_index=m+1;
     const size_t phase_start=m+1+(model.req.ionized?1:0), size=phase_start+phases.size();
@@ -358,6 +358,7 @@ Evaluation evaluate(const Model& model, const std::vector<size_t>& phases, const
         }
         out.residual[phase_start+k] = r;
     }
+    if(projected)for(const auto& row:projected->vapor)center_paired_phase(model,phases,row,logweights,out);
     if(pair)center_paired_phase(model,phases,*pair,logweights,out);
     if(exchange) {
         if(exchange->total)center_paired_phase(model,phases,*exchange->total,logweights,out);
@@ -561,7 +562,8 @@ Vector centered_pair_difference(const Model& model) {
 void verify_salt_traces(const Model&,const Result&);
 std::optional<HalideExchange> halide_exchange(const Model&,bool reverse=false);
 void verify_centered_balances(const Model& model,const Result& result,
-                              const std::optional<PairedPhase>& pair=std::nullopt) {
+                              const std::optional<PairedPhase>& pair=std::nullopt,
+                              const detail::PhaseBalances* balances=nullptr) {
     const size_t count=model.gases.size()+model.solids.size();
     if(result.amounts.size()<count)throw std::runtime_error("Missing free species in centered balance");
     if(model.active_elements.size()>=4 && model.solids.size()>=2 && model.req.fixed_species.empty()) {
@@ -590,6 +592,10 @@ void verify_centered_balances(const Model& model,const Result& result,
         if(!std::isfinite(pos) || !std::isfinite(neg) || std::abs(pos-neg)>1e-8)
             throw TPNumericalError("Paired phase trace balance failed verification");
     };
+    if(balances) {
+        for(const auto& row:balances->vapor)verify_projection(row);
+        for(const auto& row:balances->condensed)verify_projection(row);
+    }
     if(pair)verify_projection(*pair);
     if(auto exchange=halide_exchange(model)) {
         verify_projection(exchange->balance);
@@ -1621,7 +1627,7 @@ void detail::verify_solution_traces(const Request& req,const std::vector<int>& c
 enum class Retry {
     none, saturation, fixed_charge, fixed_neutral, atomic_ion, mixed_carrier, gas_first, molecular_vapor, ternary, phase_seed,
     required_phase, projected, vapor_projection, exchange, paired_seed,
-    other_exchange, other_seed, cross_a, cross_b
+    other_exchange, other_seed, cross_a, cross_b, phase_balances
 };
 static Result solve_equilibrium(const Request&,const std::vector<Species>&,unsigned,Retry);
 
@@ -1788,6 +1794,11 @@ Result solve(const Request& req,const std::vector<Species>& data) {
         // conditioned projection cannot displace a verified solution.
         if(present>=2)for(const auto retry:{Retry::mixed_carrier,Retry::molecular_vapor}) {
             try {return solve_equilibrium(req,data,1000,retry);}
+            catch(const CalculationCancelled&) {throw;}
+            catch(const std::runtime_error&) {}
+        }
+        if(present>=4) {
+            try {return solve_equilibrium(req,data,1000,Retry::phase_balances);}
             catch(const CalculationCancelled&) {throw;}
             catch(const std::runtime_error&) {}
         }
@@ -2154,6 +2165,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     if(req.ionized)x.push_back(0);
     const bool crossing=retry==Retry::cross_a || retry==Retry::cross_b;
     const bool reverse=retry==Retry::other_exchange || retry==Retry::other_seed || retry==Retry::cross_b;
+    const bool balance_phases=retry==Retry::phase_balances;
     const bool project_exchange=retry==Retry::exchange || retry==Retry::phase_seed || retry==Retry::paired_seed || reverse || crossing;
     const auto exchange=project_exchange ? halide_exchange(model,reverse) : std::nullopt;
     if((retry==Retry::exchange || reverse || crossing) && !exchange)throw TPNumericalError("No halide exchange balance");
@@ -2164,7 +2176,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     const bool fixed_pair=retry==Retry::mixed_carrier && fixed_gas_moles>0 && m==2;
     const auto pair_mode=fixed_pair ? PairMode::fixed_vapor :
                     retry==Retry::vapor_projection ? PairMode::vapor_projection : PairMode::standard;
-    auto pair=exchange && !exchange->salt ? std::nullopt :
+    auto pair=balance_phases || (exchange && !exchange->salt) ? std::nullopt :
               paired_phase(model,req.element_moles,pair_mode,exchange ? exchange->salt : nullptr);
     // A molecular gas can bind almost the entire feed even when no
     // condensed form of that molecule exists (e.g. NbBr5). On the
@@ -2343,9 +2355,9 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
                            fixed_gas_moles==0 && model.solids.empty();
     const bool saturated_pair=free_ions && carbon_phase && !gas_first && m==3 && hydrogen>0 && oxygen>0;
     if(saturated_pair)seed_saturated_pair(model,x,iterations,max_iterations);
-    if(retry==Retry::phase_seed) {
+    if(retry==Retry::phase_seed || balance_phases) {
         const auto seed=detail::condensed_gas_seed(req,model.active_elements,
-            {model.gases,model.gas_g},{model.solids,model.solid_g},max_iterations);
+            {model.gases,model.gas_g},{model.solids,model.solid_g},max_iterations,balance_phases);
         if(!seed || !singly_charged)throw TPNumericalError("No mixed phase seed");
         iterations=seed->iterations;
         x=seed->potentials;
@@ -2487,6 +2499,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     // A negative amount at saturation calls for a gas-only trial. The
     // original phase stability check still runs after that trial.
     if(saturated_pair && x.back()<=0)restart_gases();
+    std::optional<detail::PhaseBalances> balances;
     if(retry==Retry::saturation || retry==Retry::ternary || retry==Retry::projected) {
         const detail::FixedVapor fixed_vapor{full_req.element_moles,fixed,fixed_gas_moles,fixed_net_charge};
         const auto candidate=retry!=Retry::saturation ?
@@ -2535,12 +2548,35 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
                 restart_gases();
             }
             ++iterations;
-            state = evaluate(model, phases, x, pair, exchange);
+            if(balance_phases) {
+                Vector weights;
+                for(size_t j=0;j<model.gases.size();++j) {
+                    checkpoint(req.budget);
+                    weights.push_back(gas_log_weight(model,x,j));
+                }
+                balances=detail::phase_balances(req,model.active_elements,
+                    {model.gases,model.gas_g},{model.solids,model.solid_g},phases,weights);
+            }
+            state = evaluate(model, phases, x, pair, exchange,balances?&*balances:nullptr);
+            if(balances && !req.volume_m3 && phases.size()==m) {
+                const auto [leave,amount]=balances->limiting_solid(state.fractions,phases);
+                phases.erase(phases.begin()+static_cast<std::ptrdiff_t>(leave));
+                x.erase(x.begin()+static_cast<std::ptrdiff_t>(phase_start+leave));
+                x[m]=std::log(amount);
+                continue;
+            }
             const double norm = max_abs(state.residual);
             // A small excess left by FIX can control a mixed vapor.
             // Resolve it before the independent centered balance check.
             const bool tight_balance=(exchange && exchange->total) || retry==Retry::mixed_carrier;
             if (norm < (tight_balance ? 2e-13 : 1e-11)) {
+                if(balances) {
+                    centered_residual=norm;
+                    for(const auto& row:balances->condensed)
+                        refine_paired_trace(model,phases,row,phase_start,x,state);
+                    state=evaluate(model,phases,x);
+                    if(max_abs(state.residual)>1e-10)throw TPNumericalError("Projected phase full balance failed");
+                }
                 // The only active solid may itself be a trace product
                 // when a stoichiometric gas carries almost the entire feed.
                 // Cancel that gas before computing the amount of the solid.
@@ -2563,8 +2599,8 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
                     std::sort(order.begin(),order.end(),[&](size_t a,size_t b){checkpoint(req.budget);return state.fractions[a]>state.fractions[b];});
                     bool checked=false;
                     for(size_t k=0;k<std::min<size_t>(order.size(),3);++k)try {
-                        const auto balances=centered_three_balances(model,*model.gases[order[k]]);
-                        const double residual=max_abs(evaluate_centered_three(model,x,balances).residual);
+                        const auto gas_balances=centered_three_balances(model,*model.gases[order[k]]);
+                        const double residual=max_abs(evaluate_centered_three(model,x,gas_balances).residual);
                         if(residual>=1e-11) {
                             if(!try_three())throw TPNumericalError("Centered gas trace balance failed verification");
                         } else centered_residual=residual;
@@ -2649,7 +2685,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
                 Vector candidate = x;
                 for (size_t i = 0; i < x.size(); ++i) candidate[i] += alpha*step[i];
                 try {
-                    Evaluation trial = evaluate(model, phases, candidate, pair, exchange);
+                    Evaluation trial = evaluate(model, phases, candidate, pair, exchange,balances?&*balances:nullptr);
                     if (max_abs(trial.residual) < norm*(1.0-1e-4*alpha)) {
                         x = std::move(candidate); accepted = true; break;
                     }
@@ -2712,6 +2748,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
             break;
         }
         centered_residual.reset();
+        if(balances && balances->exchange(add,phases,x,phase_start))continue;
         if(fixed_pair && pair && !req.volume_m3 && phases.empty() && pair->solid_difference[add]==0) {
             // At saturation the gas can shrink by many orders of
             // magnitude. Start from the excess or, for exact ratios,
@@ -2721,6 +2758,17 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
             x.push_back(maximum_condensate(add)/model.scale);
         } else x.push_back(0.0);
         phases.push_back(add);
+    }
+    if(balances && !req.volume_m3 && !phases.empty()) {
+        // At saturation the pressure can be independent of the amount of
+        // gas. Check both the exact span and the sensitivity of log(n_g)
+        // to a rounding error in log(P) before accepting the new trial.
+        if(!balances->determines_vapor())throw TPNumericalError("Indeterminate amount of saturated vapor");
+        auto projected=evaluate(model,phases,x,pair,exchange,&*balances);
+        Vector rhs(x.size());
+        rhs[m]=std::numeric_limits<double>::epsilon()*std::max(1.,std::abs(projected.log_partition));
+        const auto delta=linear_solve(std::move(projected.jacobian),std::move(rhs),req.budget);
+        if(std::abs(delta[m])>1e-8)throw TPNumericalError("Indeterminate amount of saturated vapor");
     }
     const double total_gas=state.gas_moles+fixed_gas_moles;
     // A saturated vapor can be smaller than half an ulp of the fixed gas.
@@ -2796,7 +2844,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     if(fixed.size()==1 && (fixed.front().first->charge==1 || fixed.front().first->charge==-1) &&
        fixed_net_charge!=0 && !phases.empty())
         verify_centered_balances(model,result,paired_phase(model,full_req.element_moles,PairMode::standard,nullptr,fixed.front().first));
-    else verify_centered_balances(model,result,pair);
+    else verify_centered_balances(model,result,pair,balances?&*balances:nullptr);
     if((retry==Retry::ternary || retry==Retry::phase_seed) && m>3) {
         const auto coupled=detail::coupled_phase_elements(req,model.active_elements,
             {model.gases,model.gas_g},{model.solids,model.solid_g});

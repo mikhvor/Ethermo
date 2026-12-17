@@ -1,0 +1,173 @@
+#include "phase_balances.hpp"
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <numeric>
+
+namespace ethermo::detail {
+namespace {
+using Vector=std::vector<double>;
+using Index=std::size_t;
+
+// The input is already rounded to a one-kilogram basis. Keep even a
+// one-ulp excess of an element when multiple large products cancel.
+double projected_feed(const Vector& direction,const Vector& feed) {
+    Vector expansion;
+    const auto add=[&](double value) {
+        Index n=0;
+        for(double term:expansion) {
+            const double sum=value+term;
+            const double v=sum-value;
+            const double error=(value-(sum-v))+(term-v);
+            if(!std::isfinite(sum) || (error && !std::isnormal(error)))
+                throw TPNumericalError("Unrepresentable phase balance");
+            if(error)expansion[n++]=error;
+            value=sum;
+        }
+        expansion.resize(n);
+        if(value)expansion.push_back(value);
+    };
+    for(Index j=0;j<feed.size();++j)if(direction[j]!=0) {
+        const double product=direction[j]*feed[j];
+        if(!std::isfinite(product) || std::abs(product)<std::numeric_limits<double>::min()/std::numeric_limits<double>::epsilon())
+            throw TPNumericalError("Unrepresentable phase balance product");
+        add(std::fma(direction[j],feed[j],-product));
+        add(product);
+    }
+    return std::accumulate(expansion.begin(),expansion.end(),0.);
+}
+
+// Restrict this retry to integral stoichiometries. Reject any intermediate
+// that could round an exact zero into a nonzero trace coefficient.
+double checked_integer(double value) {
+    if(!(std::abs(value)<0x1p52) || std::trunc(value)!=value)
+        throw TPNumericalError("Phase projection needs small integer coefficients");
+    return value;
+}
+double dot(const Vector& direction,const Species& species,const std::vector<int>& active) {
+    double sum=0;
+    for(Index j=0;j<active.size();++j)
+        sum=checked_integer(sum+checked_integer(direction[j]*checked_integer(species.atoms[active[j]])));
+    return sum;
+}
+void eliminate(Vector& dst,const Vector& src,double a,double b) {
+    long long divisor=0;
+    for(Index i=0;i<dst.size();++i) {
+        dst[i]=checked_integer(checked_integer(a*dst[i])-checked_integer(b*src[i]));
+        divisor=std::gcd(divisor,static_cast<long long>(dst[i]));
+    }
+    if(!divisor)throw TPNumericalError("Dependent phase balance");
+    for(double& x:dst)x/=static_cast<double>(divisor);
+}
+} // namespace
+
+PhaseBalances phase_balances(const Request& req,const std::vector<int>& active,
+                             PhaseCandidates gases,PhaseCandidates solids,
+                             const std::vector<Index>& phases,const Vector& weights) {
+    const auto m=active.size();
+    std::vector<Vector> rows(m,Vector(m));
+    Vector feed;
+    for(Index i=0;i<m;++i) {
+        rows[i][i]=1;
+        feed.push_back(req.element_moles[active[i]]);
+    }
+    std::vector<bool> used(m),pinned(m);
+    // Eliminate the active phases first. Then cancel the largest gas
+    // contributions in all other rows before differentiating log sums.
+    const auto pivot=[&](const Species& species,bool solid) {
+        if(req.budget)req.budget->checkpoint();
+        Index p=m;
+        Vector coefficients;
+        for(Index i=0;i<m;++i) {
+            const double d=dot(rows[i],species,active);
+            coefficients.push_back(d);
+            if(!used[i] && d!=0 && (p==m || std::abs(d)<std::abs(coefficients[p])))p=i;
+        }
+        if(p==m) {
+            if(solid)throw TPNumericalError("Dependent condensed phases");
+            return;
+        }
+        used[p]=true;
+        pinned[p]=solid;
+        for(Index i=0;i<m;++i)if(i!=p && coefficients[i]!=0)
+            eliminate(rows[i],rows[p],coefficients[p],coefficients[i]);
+    };
+    for(Index k:phases)pivot(*solids.species[k],true);
+    std::vector<Index> order(weights.size());
+    std::iota(order.begin(),order.end(),Index{0});
+    for(double w:weights)if(!std::isfinite(w))throw TPNumericalError("Invalid trial gas weight");
+    std::stable_sort(order.begin(),order.end(),[&](Index a,Index b){
+        if(req.budget)req.budget->checkpoint();
+        return weights[a]>weights[b];
+    });
+    for(Index k:order) {
+        if(std::all_of(used.begin(),used.end(),[](bool v){return v;}))break;
+        pivot(*gases.species[k],false);
+    }
+    PhaseBalances result;
+    for(Index i=0;i<m;++i) {
+        if(req.budget)req.budget->checkpoint();
+        if(!used[i] && !weights.empty())throw TPNumericalError("Incomplete phase balance basis");
+        PairedPhase balance{i,projected_feed(rows[i],feed),{},{}};
+        const auto append=[&](const auto& species,Vector& coefficients) {
+            coefficients.reserve(species.size());
+            for(const auto* s:species) {
+                if(req.budget)req.budget->checkpoint();
+                coefficients.push_back(dot(rows[i],*s,active));
+            }
+        };
+        append(gases.species,balance.difference);
+        append(solids.species,balance.solid_difference);
+        (pinned[i]?result.condensed:result.vapor).push_back(std::move(balance));
+    }
+    return result;
+}
+
+bool PhaseBalances::determines_vapor() const {
+    return std::any_of(vapor.begin(),vapor.end(),[](const auto& row){return row.target!=0;});
+}
+
+std::pair<Index,double> PhaseBalances::limiting_solid(const Vector& fractions,
+                                                      const std::vector<Index>& phases) const {
+    // All potentials are pinned, so pressure cannot be adjusted.
+    // Release the first phase consumed by the trial vapor, using the
+    // inventory before subtracting any trial gas.
+    Index leave=phases.size();
+    double amount=std::numeric_limits<double>::infinity();
+    for(const auto& row:condensed) {
+        const double projected=std::inner_product(row.difference.begin(),row.difference.end(),fractions.begin(),0.);
+        for(Index k=0;k<phases.size();++k) {
+            const double d=row.solid_difference[phases[k]];
+            if(!d || projected/d<=0)continue;
+            const double trial=row.target/projected;
+            if(trial>0 && trial<amount) {amount=trial;leave=k;}
+        }
+    }
+    if(leave==phases.size())throw TPNumericalError("No solid can supply the vapor");
+    return {leave,amount};
+}
+
+bool PhaseBalances::exchange(Index entering,std::vector<Index>& phases,Vector& state,Index start) const {
+    for(const auto& row:vapor)if(row.solid_difference[entering]!=0)return false;
+    // The new phase lies in the span of those already active. Exchange
+    // it for the first phase exhausted along that reaction instead of
+    // adding a dependent equation to the Newton system.
+    Index leave=phases.size();
+    double extent=std::numeric_limits<double>::infinity();
+    Vector reaction(phases.size());
+    for(const auto& row:condensed)for(Index k=0;k<phases.size();++k) {
+        const double current=row.solid_difference[phases[k]];
+        if(!current)continue;
+        reaction[k]=row.solid_difference[entering]/current;
+        if(reaction[k]>0 && state[start+k]/reaction[k]<extent) {
+            leave=k;
+            extent=state[start+k]/reaction[k];
+        }
+    }
+    if(leave==phases.size())throw TPNumericalError("No feasible phase exchange");
+    for(Index k=0;k<phases.size();++k)state[start+k]-=extent*reaction[k];
+    phases[leave]=entering;
+    state[start+leave]=extent;
+    return true;
+}
+} // namespace ethermo::detail

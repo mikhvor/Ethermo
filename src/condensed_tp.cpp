@@ -1,4 +1,5 @@
 #include "condensed_tp.hpp"
+#include "phase_balances.hpp"
 #include "ion_ideal_equilibrium.hpp"
 
 #include <algorithm>
@@ -63,7 +64,8 @@ bool add_equation(const Vector& a,double g,Matrix& basis,Vector& lambda) {
 // Accept a proposed basis only after checking the original balances,
 // all phase inequalities and gas stability separately.
 bool condensed_basis(const Matrix& atoms,const Vector& g,const Vector& inventory,
-                     Vector& amounts,unsigned& iterations,unsigned limit,const CalculationBudget* budget) {
+                     Vector& amounts,unsigned& iterations,unsigned limit,const CalculationBudget* budget,
+                     std::vector<size_t>* final_basis=nullptr) {
     const auto m=inventory.size(), n=g.size();
     if(m==1) {
         size_t best=0;
@@ -71,6 +73,7 @@ bool condensed_basis(const Matrix& atoms,const Vector& g,const Vector& inventory
         amounts[best]=inventory[0]/atoms[best][0];
         return true;
     }
+    const double seed_tolerance=final_basis ? eps * (*std::max_element(inventory.begin(),inventory.end())) : 0.;
     Matrix rows(m,Vector(n+m+1,0));
     std::vector<size_t> basis(m);
     for(size_t i=0;i<m;++i) {
@@ -97,6 +100,7 @@ bool condensed_basis(const Matrix& atoms,const Vector& g,const Vector& inventory
             }
         }
         if(enter==n+m) {
+            if(final_basis)*final_basis=basis;
             for(size_t i=0;i<m;++i) {
                 if(basis[i]<n)amounts[basis[i]]=rows[i].back();
                 else if(std::abs(rows[i].back())>eps*inventory[basis[i]-n])return false;
@@ -131,6 +135,10 @@ bool condensed_basis(const Matrix& atoms,const Vector& g,const Vector& inventory
             const double used=multiple*pivot.back();
             if(equal_within_roundoff(available,used))available=0;
             else available-=used;
+            // Only a trial basis may absorb a negative pivot remainder
+            // at roundoff. Its projected balances use the original feed.
+            if(available<0 && -available<=seed_tolerance)
+                available=0;
             rows[i][enter]=0;
         }
         basis[leave]=enter;
@@ -305,7 +313,7 @@ std::vector<size_t> saturation_order(const Request& req,const std::vector<int>& 
 // additional pure phases. Only the starting point uses this approximation.
 std::optional<SaturationCandidate> condensed_gas_seed(const Request& req,const std::vector<int>& active,
                                                     PhaseCandidates gases,PhaseCandidates solids,
-                                                    unsigned max_iterations) {
+                                                    unsigned max_iterations,bool projected) {
     if(active.size()<2 || solids.species.empty() || !req.fixed_species.empty())return {};
     Vector feed;
     for(int e:active)feed.push_back(req.element_moles[e]);
@@ -330,8 +338,16 @@ std::optional<SaturationCandidate> condensed_gas_seed(const Request& req,const s
     }
     SaturationCandidate seed;
     Vector amounts(atoms.size());
-    if(!condensed_basis(atoms,costs,feed,amounts,seed.iterations,max_iterations,req.budget))return {};
-    const double gas=std::accumulate(amounts.begin()+first_gas,amounts.end(),0.);
+    std::vector<size_t> lp_basis;
+    if(!condensed_basis(atoms,costs,feed,amounts,seed.iterations,max_iterations,req.budget,
+                        projected?&lp_basis:nullptr))return {};
+    // Tiny basic variables are poor initial estimates: taking their
+    // logarithms can over-saturate another vapor by many orders of
+    // magnitude. Keep their dual constraints for the initial potentials.
+    if(projected)for(double& n:amounts)if(n>=0 && n<=eps*scale)n=0;
+    double gas=std::accumulate(amounts.begin()+first_gas,amounts.end(),0.);
+    const bool gas_seeded=gas>0;
+    if(projected && gas==0)gas=scale;
     if(!(gas>0) || !std::isfinite(gas))return {};
     Matrix basis;
     seed.potentials.resize(active.size());
@@ -345,8 +361,73 @@ std::optional<SaturationCandidate> condensed_gas_seed(const Request& req,const s
         else mu+=log_pressure(gas)-log_pressure(scale)+std::log(amounts[j])-seed.log_gas_moles;
         if(!add_equation(atoms[j],mu,basis,seed.potentials))return {};
     }
+    // A stoichiometric mixture can leave multiple independent directions
+    // unspecified. Zero basic columns supply starting potentials only.
+    // They never imply the presence of the corresponding phase.
+    for(const auto j:lp_basis) {
+        check(req.budget);
+        if(j>=amounts.size() || amounts[j]!=0)continue;
+        // A zero basic gas must not start at the full mixture pressure
+        // in addition to the abundant carrier already present.
+        const double mu=j>=first_gas && !req.volume_m3 && gas_seeded ?
+            costs[j]-std::log(static_cast<double>(gases.species.size())) : costs[j];
+        if(!add_equation(atoms[j],mu,basis,seed.potentials))return {};
+    }
     if(basis.size()!=active.size() || seed.solids.empty())return {};
     return seed;
+}
+
+// The simplex can round a basic amount to zero even when its sign
+// determines whether a vapor is needed. Recompute the right-hand side
+// in the final basis. Dual simplex pivots repair negative basic amounts
+// while preserving the original reduced-cost ordering.
+static bool refine_condensed_basis(const Request& req,const std::vector<int>& active,
+                                   PhaseCandidates solids,std::vector<size_t>& columns,
+                                   Vector& amounts,unsigned& iterations,unsigned limit) {
+    const auto n=amounts.size();
+    columns.erase(std::remove_if(columns.begin(),columns.end(),[&](size_t k){return k>=n;}),columns.end());
+    while(iterations<limit) {
+        check(req.budget);
+        PhaseBalances rows;
+        try {
+            rows=phase_balances(req,active,{{},{}},solids,columns,{});
+        } catch(const TPNumericalError&) {
+            // Non-integral user tables still use the general test below.
+            return true;
+        }
+        if(rows.determines_vapor())return false;
+        size_t leave=n;
+        const PairedPhase* leaving_row=nullptr;
+        Vector trial(n);
+        for(const auto& row:rows.condensed)for(size_t k:columns) {
+            const double a=row.solid_difference[k];
+            if(!a)continue;
+            trial[k]=row.target/a;
+            if(trial[k]<0 && k<leave) {leave=k;leaving_row=&row;}
+        }
+        if(!leaving_row) {
+            amounts=std::move(trial);
+            return true;
+        }
+        double minimum=std::numeric_limits<double>::infinity();
+        size_t enter=n;
+        for(size_t j=0;j<n;++j) {
+            check(req.budget);
+            const auto& d=leaving_row->solid_difference;
+            const double step=-d[j]/d[leave];
+            if(step<=0)continue;
+            double cost=solids.g_rt[j];
+            for(const auto& row:rows.condensed)for(size_t k:columns) {
+                const double a=row.solid_difference[k];
+                if(a)cost-=solids.g_rt[k]*(row.solid_difference[j]/a);
+            }
+            if(cost/step<minimum) {minimum=cost/step;enter=j;}
+        }
+        if(enter==n)return false;
+        *std::find(columns.begin(),columns.end(),leave)=enter;
+        ++iterations;
+    }
+    return false;
 }
 
 std::optional<Result> try_condensed_tp(const Request& req,const std::vector<int>& active,
@@ -366,7 +447,11 @@ std::optional<Result> try_condensed_tp(const Request& req,const std::vector<int>
     }
     Vector amounts(atoms.size()),lambda(active.size()),totals(active.size());
     unsigned iterations=0;
-    if(!condensed_basis(atoms,solids.g_rt,inventory,amounts,iterations,max_iterations,req.budget))
+    std::vector<size_t> columns;
+    const bool project=active.size()>=4 && !gases.species.empty();
+    if(!condensed_basis(atoms,solids.g_rt,inventory,amounts,iterations,max_iterations,req.budget,
+                        project?&columns:nullptr))return std::nullopt;
+    if(project && !refine_condensed_basis(req,active,solids,columns,amounts,iterations,max_iterations))
         return std::nullopt;
     Matrix basis;
     for(size_t j=0;j<atoms.size();++j) {

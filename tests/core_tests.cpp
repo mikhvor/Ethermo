@@ -853,6 +853,36 @@ static void trace_solid_in_molecular_vapor_tests() {
     }
   }
 }
+static void multiple_solid_balance_tests() {
+  // At zero potentials, the three oxides are saturated. Their common
+  // oxygen balance must hold even when the vapor cannot change a unit
+  // inventory by a single representable increment.
+  constexpr double t=1e-30;
+  const std::vector<Species> data{
+    {"A",{1},false,{},true,-std::log(t),"synthetic"},
+    {"B",{0,1},false,{},true,-std::log(2*t),"synthetic"},
+    {"C",{0,0,1},false,{},true,-std::log(3*t),"synthetic"},
+    {"D",{0,0,0,1},false,{},true,-std::log(6*t),"synthetic"},
+    {"AD",{1,0,0,1},true,{},true,0,"synthetic"},
+    {"BD",{0,1,0,1},true,{},true,0,"synthetic"},
+    {"CD",{0,0,1,1},true,{},true,0,"synthetic"}};
+  Request req{1000,0.,{1,1,1,3},{"A","B","C","D","AD","BD","CD"}};
+  req.volume_m3=gas_constant*1000/standard_pressure;
+  for(int order=0;order<2;++order) {
+    const auto r=solve(req,data);
+    near(amount(r,"A")/t,1,1e-8,"trace A");
+    near(amount(r,"B")/t,2,1e-8,"trace B");
+    near(amount(r,"C")/t,3,1e-8,"trace C");
+    near(amount(r,"D")/t,6,1e-8,"trace D");
+    near(r.pressure_Pa/(12*t*standard_pressure),1,1e-8,"three-solid vapor pressure");
+    for(auto name:{"AD","BD","CD"})near(amount(r,name),1,1e-10,"bulk solid amount");
+    std::reverse(req.candidates.begin(),req.candidates.end());
+  }
+  // With this exact feed, P at saturation does not specify the gas amount.
+  req.volume_m3.reset();
+  req.pressure_Pa=12*t*standard_pressure;
+  rejects([&]{(void)solve(req,data);},"indeterminate gas amount at saturation");
+}
 static void no_gas_tp_tests(const std::vector<Species>& data) {
   Species gas1{"Xg",{1,0,0,0},false,{},true,0,"synthetic"};
   Species gas2{"X2g",{2,0,0,0},false,{},true,0,"synthetic"};
@@ -1108,6 +1138,7 @@ int main() { try {
   inactive_binary_condensate_tests();
   stoichiometric_trace_condensate_tests();
   trace_solid_in_molecular_vapor_tests();
+  multiple_solid_balance_tests();
   budget_tests(d);
   // ASTRA EXAMPLE1 neutral approximation: 20% CO2 / 80% O2 at 0.01 MPa.
   // Full eligible NASA set includes carbon clusters and graphite; graphite is
