@@ -1525,6 +1525,38 @@ void check_multicomponent_saturation(const std::filesystem::path& path) {
         if(i==2)check(std::abs(state.pressure_Pa-2060.71431608)<1e-6 &&
                       std::abs(n.at("K")/7.45883995848e-9-1)<1e-7,"incorrect silicate vapor");
     }
+    // At equal fixed C and O2 the inventory remaining for dissociation
+    // is still exactly stoichiometric, even in a diluted gas.
+    for(const std::string mode:{"Noion","Ion"})for(const std::string axis:{"P=.1","V=1"}) {
+        const auto start="<"+mode+">"+axis+",T=300,700,1000,1500,(1%Ar),(100%C1O2),";
+        const auto series=run(start+"FIX=C-.01,O2-.01;");
+        check(series.points.size()==4,"incomplete fixed C/O2 series");
+        for(const auto& pt:series.points) {
+            const auto& state=direct_state(pt);
+            std::map<std::string,double> n;
+            for(const auto& item:state.amounts)n[item.name]=item.moles;
+            check(n.at("C")==.01 && n.at("O2")==.01 && n.at("CO")>0 &&
+                  n.at("O")>0 && n.at("C(c)")==0 && state.max_kkt_residual<=1e-8,
+                  "fixed C/O2 changed the free gas balance");
+        }
+    }
+    // At 300 K the free vapor is smaller than half an ulp of fixed O2.
+    // Two independent condensed phases constrain the remaining inventory.
+    for(const std::string mode:{"Noion","Ion"})for(const std::string axis:{"P=.1","V=.1"}) {
+        const auto series=run("<"+mode+">"+axis+",T=300,(100%MgO),FIX=O2-.01;");
+        check(series.points.size()==1,"missing fixed oxygen point");
+        const auto& state=direct_state(series.points.front());
+        std::map<std::string,double> n;
+        for(const auto& item:state.amounts) {
+            n[item.name]=item.moles;
+            if(item.name=="O3" || item.name=="O2+")check(item.trace,"missing oxygen trace");
+        }
+        check(n.count("O3") && n.at("O2")==.01 && std::abs(n.at("Mg(c)")-.02)<1e-12 &&
+              n.at("MgO(c)")>24 && n.at("Mg")>0 && state.max_kkt_residual<=1e-8,
+              "fixed oxygen lost the Mg/MgO balance");
+        if(mode=="Ion")check(n.count("O2+") && n.at("Mg+")>0 &&
+            std::abs(n.at("e-")/n.at("Mg+")-1)<1e-8,"wrong charge above Mg/MgO");
+    }
     // A fixed carbon atom leaves an oxygen excess. With DEL instead,
     // free CO and O2 must retain the 2:1 dissociation ratio.
     for(const std::string mode:{"Noion","Ion"})for(const std::string axis:{"P=.1","V=1"}) {

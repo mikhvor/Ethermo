@@ -10,6 +10,11 @@ struct PairedPhase {
     std::vector<double> direction{};
 };
 
+// Recompute the signed balance from the original input before subtraction
+// of FIX could lose a small excess to rounding.
+bool reconcile_fixed_feed(PairedPhase&,const Request& original,const std::vector<int>& active,
+                          const std::vector<std::pair<const Species*,double>>& fixed);
+
 // Rows orthogonal to the active solids determine the gas composition.
 // Each remaining row isolates exactly one active solid for refinement.
 struct PhaseBalances {

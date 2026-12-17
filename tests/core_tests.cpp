@@ -1,6 +1,7 @@
 #include "thermo.hpp"
 #include "fixed_charge_check.hpp"
 #include "condensed_tv.hpp"
+#include "phase_balances.hpp"
 #include "command.hpp"
 #include "dos_report.hpp"
 #include "dos_parser.hpp"
@@ -1403,6 +1404,43 @@ int main() { try {
     }
     req.candidates.push_back("Xstar");
     rejects([&]{solve(req,vapor);},"rounded total hid gas underflow");
+  }
+  // Subtraction from a much larger feed can round a real excess to zero.
+  // The proposed cancellation must also hold before subtracting FIX.
+  {
+    const Species a{"A",{1},false,{},true,0,"synthetic"},b{"B2",{0,2},false,{},true,0,"synthetic"};
+    Request req{1000,standard_pressure,{20,40},{"AB2"},false};
+    detail::PairedPhase row{1,0,{},{},{2,-1}};
+    check(detail::reconcile_fixed_feed(row,req,{0,1},{{&a,.01},{&b,.01}}),"exact fixed gas cancellation");
+    const double more=std::nextafter(.01,1.);
+    check(!detail::reconcile_fixed_feed(row,req,{0,1},{{&a,.01},{&b,more}}),"hidden fixed gas excess");
+    check(!detail::reconcile_fixed_feed(row,req,{0,1},{{&b,.01},{&a,more}}),"hidden fixed gas deficit");
+  }
+  // With two independent solids, the vapor pressures are known even
+  // if adding the free gas leaves the fixed amount unchanged in double.
+  for(bool ion:{false,true})for(bool tv:{false,true}) {
+    const std::vector<Species> vapor{
+      {"A(c)",{1},true,{},true,0,"synthetic"}, {"AB(c)",{1,1},true,{},true,0,"synthetic"},
+      {"A",{1},false,{},true,50,"synthetic"}, {"B",{0,1},false,{},true,100,"synthetic"},
+      {"B2",{0,2},false,{},true,0,"synthetic"}, {"B3",{0,3},false,{},true,800,"synthetic"},
+      {"A+",{1},false,{},true,100,"synthetic",1}, {"e-",{},false,{},true,100,"synthetic",-1},
+      {"B2+",{0,2},false,{},true,800,"synthetic",1}};
+    Request req{1000,standard_pressure,{1,1},{"A(c)","AB(c)","A","B3","B"},ion};
+    req.fixed_species={{"B2",.125}};
+    if(ion)req.candidates.insert(req.candidates.end(),{"A+","e-","B2+"});
+    if(tv){req.pressure_Pa=0;req.volume_m3=.125*gas_constant*1000/standard_pressure;}
+    rejects([&]{solve(req,vapor);},"strict mode lost unrepresentable traces");
+    req.allow_negligible_traces=true;
+    const auto r=solve(req,vapor);
+    near(amount(r,"A(c)"),.25,1e-12,"minor fixed-feed solid");
+    near(amount(r,"AB(c)"),.75,1e-12,"major fixed-feed solid");
+    near(amount(r,"A")/(.125*std::exp(-50.)),1,1e-8,"fixed-feed A vapor");
+    near(amount(r,"B")/(.125*std::exp(-100.)),1,1e-8,"fixed-feed B vapor");
+    if(ion)near(amount(r,"A+")/amount(r,"e-"),1,1e-8,"fixed-feed ion balance");
+    check(std::count_if(r.amounts.begin(),r.amounts.end(),[](const auto& a){return a.trace;})==(ion?2:1),
+          "wrong number of verified traces after FIX");
+    req.candidates.erase(req.candidates.begin()+4);
+    rejects([&]{solve(req,vapor);},"accepted a trace with no resolved B carrier");
   }
   // A user-defined solid with a fractional formula unit cannot use
   // integer elimination. The full balance still has a unique solution.
