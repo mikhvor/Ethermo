@@ -207,38 +207,54 @@ static void fixed_atomic_ion_tests() {
   }
   // FIX consumes the only pure neutral vapor of X. The free atom
   // inventories can still form XY and Y. At RT/V=P0 their amounts are
-  // one mole each up to exponentially small charge corrections.
-  for(bool volume:{false,true}) {
+  // one mole each up to exponentially small charge corrections. An
+  // inert Z changes the total pressure but not these partial pressures.
+  for(bool volume:{false,true})for(bool ionized:{false,true})for(double inert:{0.,.25,4.}) {
     const std::vector<Species> data{
       {"X",{1},false,{},true,0,"synthetic"}, {"Y",{0,1},false,{},true,0,"synthetic"},
-      {"XY",{1,1},false,{},true,-100,"synthetic"},
+      {"XY",{1,1},false,{},true,-100,"synthetic"}, {"Z",{0,0,1},false,{},true,0,"synthetic"},
       {"X+",{1},false,{},true,30,"synthetic",1}, {"Y-",{0,1},false,{},true,30,"synthetic",-1},
       {"e-",{},false,{},true,30,"synthetic",-1},
       {"X(s)",{1},true,{},true,-40,"synthetic"}, {"XY(s)",{1,1},true,{},true,50,"synthetic"}};
-    Request req{1000,volume?0.:3*standard_pressure,{2,2},{"X(s)","Y","X+","XY","XY(s)","Y-","e-"},true};
-    if(volume)req.volume_m3=gas_constant*1000/standard_pressure;
+    const double pressure=(3+inert)*standard_pressure,v=gas_constant*1000/standard_pressure;
+    Request req{1000,volume?0.:pressure,{2,2,inert},{"X(s)","Y","XY","XY(s)"},ionized};
+    if(ionized)req.candidates.insert(req.candidates.end(),{"X+","Y-","e-"});
+    if(inert)req.candidates.push_back("Z");
+    if(volume)req.volume_m3=v;
     req.fixed_species={{"X",1}};
     const auto r=solve(req,data);
     near(amount(r,"X"),1,0,"fixed X with mixed carrier");
     near(amount(r,"Y"),1,1e-8,"free Y after XY formation");
     near(amount(r,"XY"),1,1e-8,"missing mixed vapor");
+    if(inert)near(amount(r,"Z"),inert,1e-9,"inert amount after FIX");
     near(amount(r,"X(s)")+amount(r,"XY(s)"),0,0,"unstable condensed phases");
-    const double ion=std::sqrt(2.)*std::exp(-80.);
-    near(amount(r,"X+")/ion,1,1e-8,"mixed carrier cation");
-    for(const auto* name:{"Y-","e-"})near(amount(r,name)/ion,.5,1e-8,"mixed carrier anion");
-    check(r.ionized && r.max_kkt_residual<=1e-8,"mixed gas equilibrium");
+    for(double residual:r.element_residuals_mol)near(residual,0,1e-10,"mixed carrier atom balance");
+    if(ionized) {
+      const double ion=std::sqrt(2.)*std::exp(-80.);
+      near(amount(r,"X+")/ion,1,1e-8,"mixed carrier cation");
+      for(const auto* name:{"Y-","e-"})near(amount(r,name)/ion,.5,1e-8,"mixed carrier anion");
+      near((amount(r,"Y-")+amount(r,"e-"))/amount(r,"X+"),1,1e-8,"mixed carrier charge");
+    }
+    near(r.pressure_Pa/pressure,1,1e-9,"mixed carrier pressure");
+    near(r.properties.ideal_gas_volume_m3/v,1,1e-9,"mixed carrier volume");
+    check(r.ionized==ionized && r.max_kkt_residual<=1e-8,"mixed gas equilibrium");
   }
   // FIX removes neutral X. Only X+ and e- can carry the remaining
   // charge pair. At RT/V=P0 their activities equal their mole amounts.
-  for(bool volume:{false,true})for(int solid:{0,1,2}) {
+  // With Y2 as the sole Y carrier, three moles of Y atoms supply 1.5
+  // moles of gas regardless of the standard potential of the dimer.
+  for(bool volume:{false,true})for(int solid:{0,1,2})for(bool dimer:{false,true}) {
     const bool saturated=solid==2;
     const double ion=saturated?.5:1.;
-    const double pressure=(1.25+2*ion)*standard_pressure;
+    const auto* carrier=dimer?"Y2":"Y";
+    const double y=dimer?1.5:1.;
+    const double pressure=(.25+y+2*ion)*standard_pressure;
     const std::vector<Species> data{
       {"X",{1},false,{},true,0,"synthetic"}, {"X+",{1},false,{},true,80,"synthetic",1},
-      {"Y",{0,1},false,{},true,0,"synthetic"}, {"e-",{},false,{},true,-60,"synthetic",-1},
+      {carrier,{0,dimer?2.:1.},false,{},true,dimer?120.:0.,"synthetic"},
+      {"e-",{},false,{},true,-60,"synthetic",-1},
       {"X(s)",{1},true,{},true,saturated?20-2*std::log(2.):40,"synthetic"}};
-    Request req{1000,volume?0.:pressure,{1.25,1},{"X+","Y","e-"},true};
+    Request req{1000,volume?0.:pressure,{1.25,dimer?3.:1.},{"X+",carrier,"e-"},true};
     const double v=gas_constant*req.temperature_K/standard_pressure;
     if(volume)req.volume_m3=v;
     if(solid)req.candidates.push_back("X(s)");
@@ -247,8 +263,9 @@ static void fixed_atomic_ion_tests() {
     near(amount(r,"X"),.25,0,"fixed neutral atom");
     near(amount(r,"X+"),ion,1e-9,"remaining atomic ion");
     near(amount(r,"e-"),ion,1e-9,"balancing electron");
-    near(amount(r,"Y"),1,1e-9,"neutral carrier");
+    near(amount(r,carrier),y,1e-9,"neutral carrier");
     if(solid)near(amount(r,"X(s)"),1-ion,1e-9,"equilibrium solid after FIX");
+    for(double residual:r.element_residuals_mol)near(residual,0,1e-10,"atomic ion and neutral carrier balance");
     near(r.charge_residual_mol,0,1e-10,"atomic ion charge");
     near(r.pressure_Pa/pressure,1,1e-9,"atomic ion pressure");
     near(r.properties.ideal_gas_volume_m3/v,1,1e-9,"atomic ion volume");

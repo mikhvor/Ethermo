@@ -457,6 +457,80 @@ void check_fixed_vapor(const std::filesystem::path& path) {
     }
 }
 
+void check_fixed_vapor_in_argon(const std::filesystem::path& path) {
+    for(bool ion:{false,true})for(const std::string metal:{"K","Cs"})for(const std::string axis:{"P=.1","V=1"}) {
+        const auto text=std::string(ion?"<Ion>":"<Noion>")+axis+
+            ",T=800,1000,1500,2500,3500,(1%"+metal+"),(89%F),(10%Ar),FIX="+metal+"-.01;";
+        auto job=parse_dos(text);
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        check(report.points.size()==5,"incomplete fluoride series with argon");
+        for(const auto& point:report.points) {
+            const auto& state=direct_state(point);
+            std::map<std::string,double> n;
+            double positive=0,negative=0;
+            for(const auto& row:state.amounts) {
+                n.emplace(row.name,row.moles);
+                if(row.charge>0)positive+=row.charge*row.moles;
+                if(row.charge<0)negative-=row.charge*row.moles;
+            }
+            // Independent calculation from the BAS coefficients for
+            // the two temperatures on opposite sides of saturation.
+            if(metal=="K" && ion && (state.temperature_K==800 || state.temperature_K==1500)) {
+                const bool low=state.temperature_K==800,pressure=axis=="P=.1";
+                const double cation=low ? (pressure?2.290425674e-20:1.328738877e-20)
+                                        : (pressure?2.043036895e-8:8.134593506e-9);
+                const double product=low ? (pressure?.24576501653:.24576525981)
+                                         : (pressure?.23820079385:.21208512133);
+                check(std::abs(n.at("K+")/cation-1)<1e-8 && (n.at("KF(c)")>0)==low &&
+                      std::abs(n.at(low?"KF(c)":"KF")/product-1)<1e-8,"KF phase or trace ion with argon");
+            }
+            const double salt=n.at(metal+"F")+2*n.at(metal+"2F2")+n.at(metal+"F(c)");
+            const double halogen=n.at("F")+2*n.at("F2")+n["F-"]+salt;
+            const double alkali=n.at(metal)+n.at(metal+"(c)")+2*n[metal+"2"]+
+                n[metal+"+"]+2*n[metal+"2+"]+salt;
+            check(n.at(metal)==.01 && std::abs(alkali/job.elements[*element_index(metal)]-1)<1e-8 &&
+                  std::abs(halogen/job.elements[*element_index("F")]-1)<1e-8 &&
+                  std::abs((n.at("Ar")+n["Ar+"])/job.elements[*element_index("Ar")]-1)<1e-8 &&
+                  (ion ? std::abs(positive/negative-1)<1e-8 : positive==0 && negative==0) &&
+                  state.max_kkt_residual<=1e-8,"fluoride balance with argon after FIX");
+        }
+    }
+}
+
+void check_fixed_salt_balances(const std::filesystem::path& path) {
+    const auto run=[&](const std::string& text) {
+        auto job=parse_dos(text);
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        const auto& state=direct_state(report.points.at(0));
+        check(state.max_kkt_residual<=1e-8,"mixed gas equilibrium after FIX");
+        std::map<std::string,double> n;
+        for(const auto& row:state.amounts)n.emplace(row.name,row.moles);
+        return n;
+    };
+    for(bool ion:{false,true}) {
+        // Count excess iodine without subtracting two large salt totals.
+        auto n=run(std::string(ion?"<Ion>":"<Noion>")+"P=.1,T=1500,(100%Li1I),FIX=Li-.00001;");
+        const double excess=n.at("I")+2*n.at("I2")+n["I-"]-2*n.at("Li2")-n["Li+"]-2*n["Li2+"]-3*n["Li3+"];
+        const double vapor=ion?4.52526220512849e-5:4.52526194542368e-5;
+        check(n.at("Li")==1e-5 && std::abs(excess/1e-5-1)<1e-9 && std::abs(n.at("LiI")/vapor-1)<1e-9 &&
+              std::abs(n.at("LiI(c)")-7.47117495413)<1e-9,"LiI saturated vapor or iodine excess after FIX");
+        if(ion)check(std::abs((n.at("Li+")+n.at("Li2+")+n.at("Li3+"))/(n.at("e-")+n.at("I-"))-1)<1e-8,
+                     "saturated LiI charge balance");
+    }
+    const auto bromide=run("<Noion>P=.001,T=2000,(100%K1Br),FIX=K-.00001;");
+    check(bromide.at("K")==1e-5 && std::abs((bromide.at("Br")+2*bromide.at("Br2"))/1e-5-1)<1e-9 &&
+          bromide.at("KBr(c)")==0,"one-sided bromine excess after FIX");
+    const auto chloride=run("<Ion>P=.001,T=1500,(99%Li1Cl),(1%Ar),FIX=Li-.01;");
+    check(chloride.at("Li")==.01 && std::abs(chloride.at("LiCl")-21.45445149)<1e-7 &&
+          std::abs(chloride.at("Cl")-.00997424407)<1e-10,"LiCl gas with argon after FIX");
+    const auto cluster=run("<Ion>P=.001,T=3000,(45%K),(45%Bi),(10%Ar),FIX=K-.1,Bi-.1;");
+    check(cluster.at("K")==.1 && cluster.at("Bi")==.1 && std::abs(cluster.at("Bi2")-1.025463107)<1e-8 &&
+          std::abs(cluster.at("K+")+cluster.at("K2+")+cluster.at("Ar+")-cluster.at("e-"))<1e-8,
+          "neutral clusters and ionized vapor after two gas FIX entries");
+}
+
 void check_high_temperature(const std::filesystem::path& path) {
     const auto run=[&](const std::string& input) {
         auto job=parse_dos(input);
@@ -1255,6 +1329,8 @@ void check_installed(const std::filesystem::path& path) {
     if(path.filename()=="ASTRA.BAS") {
         check_high_temperature(path);
         check_fixed_vapor(path);
+        check_fixed_vapor_in_argon(path);
+        check_fixed_salt_balances(path);
         check_incomp_tables(path);
         check_silicate_balances(path);
         check_undiluted_silicates(path);
