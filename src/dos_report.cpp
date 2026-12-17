@@ -43,7 +43,13 @@ void set_shock_segment_override(std::function<ShockSegmentSearch()> callback) { 
 #endif
 }
 namespace {
-bool report_bottom_border(std::string_view line) {
+// Printed frames in INSTR.DOC sections 5.4 and 6 have a distinct
+// 60-column layout. Keep the two border styles paired when reading a file
+// that contains both kinds of source block.
+constexpr std::string_view manual_heading="_____________________ Исходные данные ______________________";
+constexpr std::string_view manual_border="____________________________________________________________";
+bool report_bottom_border(std::string_view line,bool manual) {
+    if(manual)return line==manual_border;
     constexpr std::string_view left = "└", bar = "─", right = "┘";
     if (line.substr(0,left.size()) != left) return false;
     line.remove_prefix(left.size());
@@ -238,6 +244,7 @@ void validate_report_padding(std::string_view report, std::size_t input_end) {
     }
 }
 bool report_top_border(std::string_view line, std::string_view title) {
+    if(line==manual_heading)return true;
     constexpr std::string_view left = "┌", bar = "─", right = "┐";
     if (line.size() < left.size() + right.size() || line.substr(0,left.size()) != left ||
         line.substr(line.size()-right.size()) != right) return false;
@@ -257,7 +264,9 @@ std::vector<ReportInputStart> report_input_starts(std::string_view report) {
     const auto header_end = report.find('\n',first);
     if (header_end == report.npos) return starts;
     constexpr std::string_view title = "Исходные данные";
-    bool inside_frame = report_top_border(trim_report_line(report.substr(first,header_end-first)),title);
+    const auto heading=trim_report_line(report.substr(first,header_end-first));
+    bool inside_frame=report_top_border(heading,title);
+    bool manual=heading==manual_heading;
     bool inside_flat_source = !inside_frame;
     auto source_start = header_end+1;
     auto source_end = report.find(';',source_start);
@@ -284,10 +293,11 @@ std::vector<ReportInputStart> report_input_starts(std::string_view report) {
         if (frame || (line == title && !continues_source)) {
             starts.push_back({start,preceding_lines});
             inside_frame = frame;
+            manual = line==manual_heading;
             inside_flat_source = !frame;
             source_start = next == report.npos ? report.size() : next+1;
             if (source_end < source_start) source_end = report.find(';',source_start);
-        } else if (inside_frame && report_bottom_border(line)) {
+        } else if (inside_frame && report_bottom_border(line,manual)) {
             inside_frame = false;
         } else if (inside_flat_source && line.find(';') != line.npos) {
             inside_flat_source = false;
@@ -323,6 +333,12 @@ std::string extract_dos_report_block(const std::string& decoded,
     if (report_input_starts(report).size() > 1)
         throw std::runtime_error("ASTRA report contains multiple input blocks; select one with --dos-report-job N");
     const auto header = trim_report_line(report.substr(first,line_end-first));
+    const bool manual=header==manual_heading;
+    if(!manual && header.front()=='_')
+        throw std::runtime_error("ASTRA report has an incomplete input frame heading");
+    const auto closes_frame=[&](std::string_view line) {
+        return report_bottom_border(trim_report_line(line),manual);
+    };
     auto end=decoded.find(';',line_end+1);
     std::size_t ambiguous_line = 0;
     std::vector<std::pair<std::size_t,std::size_t>> padded_numbers;
@@ -333,7 +349,7 @@ std::string extract_dos_report_block(const std::string& decoded,
             const auto next = report.find('\n',start);
             auto line = report.substr(start,next-start);
             if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
-            if (report_bottom_border(trim_report_line(line))) {
+            if (closes_frame(line)) {
                 // A semicolon in the result tables cannot complete the source.
                 end = report.npos;
                 break;
@@ -401,12 +417,11 @@ std::string extract_dos_report_block(const std::string& decoded,
             throw std::runtime_error("Unexpected DOS Ctrl+Z in ASTRA report");
         if (ignored_after_eof) *ignored_after_eof = true;
     }
-    if (require_closed_frame && report_top_border(header,title)) {
+    if (manual || (require_closed_frame && report_top_border(header,title))) {
         const auto row_end = report.find('\n',end+1);
         const auto bottom = row_end == report.npos ? report.npos :
             report.find_first_not_of(" \t\r\n",row_end+1);
-        if (bottom == report.npos || !report_bottom_border(trim_report_line(
-                report.substr(bottom,report.find('\n',bottom)-bottom))))
+        if (bottom == report.npos || !closes_frame(report.substr(bottom,report.find('\n',bottom)-bottom)))
             throw std::runtime_error("ASTRA report input frame has no closing border after the final input row");
     }
     if (!terminator) {
@@ -418,8 +433,7 @@ std::string extract_dos_report_block(const std::string& decoded,
             if (last != tail.npos) {
                 // ASTRA echoes the entire physical row even after the job ends.
                 const auto bottom = report.find_first_not_of(" \t\r\n",row_end+1);
-                if (bottom == report.npos || !report_bottom_border(trim_report_line(
-                        report.substr(bottom,report.find('\n',bottom)-bottom))))
+                if (bottom == report.npos || !closes_frame(report.substr(bottom,report.find('\n',bottom)-bottom)))
                     throw std::runtime_error("ASTRA report input frame has no closing border after the final input row");
                 input.append(tail.substr(0,eof == report.npos ? last+1 : eof-echo_end));
                 echo_end = row_end;
@@ -443,7 +457,7 @@ std::string extract_dos_report_block(const std::string& decoded,
             throw std::runtime_error("Inbibl/Incomp: incomplete ASTRA report input frame");
         const auto tail = report.substr(records_start,row_end-records_start);
         const auto last = tail.find_last_not_of(" \t\r");
-        if (!report_bottom_border(trim_report_line(report.substr(border,border_end-border))) ||
+        if (!closes_frame(report.substr(border,border_end-border)) ||
             (last != tail.npos && !is_astra_catalog_header_comment(tail)))
             throw std::runtime_error("Inbibl/Incomp: unexpected data after main semicolon inside ASTRA report frame or missing bottom border");
         if (last != tail.npos) input.append(tail.substr(0,last+1));
@@ -737,10 +751,12 @@ std::vector<DosDecodedText> decode_dos_documents(const std::string& bytes,
             return {std::move(prefix)};
         }
     }
-    // Both the CP866 and UTF-8 report headings begin with a non-ASCII byte.
+    // Printed examples begin with underscores. Other CP866 and UTF-8
+    // report headings begin with a non-ASCII byte.
     // Plain DOS jobs keep their strict source checks, including NUL rejection.
     const auto first = bytes.find_first_not_of(" \t\r\n");
-    if (!require_report && (first == bytes.npos || static_cast<unsigned char>(bytes[first]) < 0x80))
+    if (!require_report && (first == bytes.npos ||
+        (bytes[first]!='_' && static_cast<unsigned char>(bytes[first]) < 0x80)))
         return {decode_dos_file(bytes,encoding)};
 
     auto decoded = decode_dos_bytes(bytes,encoding,true);

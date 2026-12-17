@@ -189,6 +189,39 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         p=invoke(frame_path,"--dos-report-job","1","--dos-report-job","2")
         assert p.returncode==2 and not p.stdout
 
+    # INSTR.DOC, sections 5.4 and 6. The printed frame has 60 columns.
+    book_top = "_"*21 + " Исходные данные " + "_"*22
+    book_bottom = "_"*60
+    def manual_frame(source, close=book_bottom):
+        return "\r\n".join([book_top, source, close, "Характеристики равновесия - СИ", ""])
+
+    for encoding in ("utf8", "cp866"):
+        for options in ((), ("--dos-report-input",)):
+            frame_path.write_bytes(manual_frame(variants[0]).encode(encoding))
+            doc=parsed(invoke(frame_path,*options),0)
+            assert doc["points"]==expected_variants[0] and doc["input"]["source_text"]==variants[0]
+            assert any("extracted from ASTRA report" in w for w in doc["warnings"])
+            for ending in ("",book_bottom[:-1],bottom):
+                frame_path.write_bytes(manual_frame(variants[0],ending).encode(encoding))
+                assert invoke(frame_path,*options).returncode==2
+        combo=manual_frame(variants[0])+manual_frame(variants[1])+frame([variants[0]])
+        frame_path.write_bytes(combo.encode(encoding))
+        p=invoke(frame_path)
+        assert p.returncode==2 and b"--dos-report-job" in p.stderr
+        for n in range(1,4):
+            doc=parsed(invoke(frame_path,"--dos-report-job",str(n)),0)
+            assert doc["points"]==expected_variants[(n-1)%2] and doc["input"]["report_input_count"]==3
+        for damaged in (manual_frame(variants[0],bottom),frame([variants[0]]).replace(bottom,book_bottom)):
+            frame_path.write_bytes((damaged+manual_frame(variants[1])).encode(encoding))
+            assert invoke(frame_path,"--dos-report-job","1").returncode==2
+            assert parsed(invoke(frame_path,"--dos-report-job","2"),0)["points"]==expected_variants[1]
+        frame_path.write_bytes(manual_frame(variants[0][:-1]).encode(encoding)+b"extra;")
+        assert invoke(frame_path).returncode==2
+        frame_path.write_bytes(manual_frame(variants[0]+"\0").encode(encoding))
+        assert invoke(frame_path).returncode==2
+    frame_path.write_bytes(bom+manual_frame(selenium.split("\n")[0]).replace("Характеристики равновесия - СИ",selenium.split("\n",1)[1]).encode("utf8"))
+    assert parsed(invoke(frame_path),3)["points"][0]["status"]=="ok"
+
     # Keep one-based numbering and allow an intact entry after a damaged frame.
     damaged = frame([clipped, ",[He]=1;"])
     frame_path.write_bytes((damaged+"\r\n"+frame([variants[1]])).encode("utf8"))
@@ -1633,6 +1666,28 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     mx_source="<Noion<Step>V=.01,T=1300,-50,1100,(100%K68.1Na31.9),MX1=k*Na(1.414$0.001125$0$0),k*K(.262$.000878$0$0);"
     mx=parsed(job(mx_source),3)
     assert mx["status"]=="partial" and len(mx["points"])==5
+    # The manual's printed asterisk belongs only to charged or condensed
+    # product prefixes. Preserve the copied input and literal metadata.
+    star = "\uf0dd"
+    pasted = mx_source.replace("*",star)
+    for source in (pasted,manual_frame(pasted)):
+        copied = parsed(job(source),3)
+        assert copied["points"]==mx["points"] and copied["input"]["source_text"]==pasted
+    for source in (
+            "<Noion>P=.1,T=1000,[C]=1,[Ar]=1,DEL=K*C;",
+            "<Noion>P=.1,T=1000,[C]=1,[Ar]=1,DEL=12*C;",
+            "<Ion>P=.1,T=1000,[Ar]=1,FIX=+1*Ar-.1;",
+            "<Noion<Incomp>P=.1,T=1000,[Ar]=1,FIX=K*Ar-.1;\nK*Ar,800,1500,50,5,0,0,0,0,0,-20000;\nEND",
+            "<Ion<Inbibl>P=.1,T=1000,[Ar]=1;\nAr,300,6000,35,5,0,0,0,0,0,0;\n+1*Ar,300,6000,35,5,0,0,0,0,0,10000;\nENDEND"):
+        plain = job(source)
+        expected = parsed(plain,plain.returncode)
+        assert expected["points"][0]["status"]=="ok"
+        copied = parsed(job(source.replace("*",star)),plain.returncode)
+        assert copied["points"]==expected["points"] and star in copied["input"]["source_text"]
+    literal = parsed(job(f"<Noion>VAR=K{star}Ar,P=.1,T=1000,[Ar]=1;"),0)
+    assert f"K{star}Ar" in literal["input"]["source_text"]
+    assert job(mx_source.replace("k*Na","k?Na")).returncode==2
+    assert job(f"<Noion>P=.1,T=1000,(100%Ar{star}2);").returncode==2
     for point in mx["points"]:
         assert point["status"]=="partial" and point["result"]["model"]=="experimental-binary-mx"
         assert "properties" not in point["result"] and abs(point["result"]["fixed_point_residual"])<1e-8

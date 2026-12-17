@@ -1107,6 +1107,7 @@ DosJob Parser::parse(const AstraDirective* catalog) {
                 for(;;) {
                     ws();std::string name;
                     while(pos<s.size() && s[pos]!=',' && s[pos]!=';' && s[pos]!='(')formula_character(name);
+                    normalize_astra_product_prefix(name);
                     if(name.size()<3 || (name[0]!='k' && name[0]!='K') || name[1]!='*')fail("solution component must be a condensed species k*formula");
                     ElementVector atoms{};
                     try {atoms=parse_formula(name.substr(2),DosFormulaSyntax::astra);}catch(const std::exception& e){fail(std::string("invalid solution component: ")+e.what());}
@@ -1119,7 +1120,10 @@ DosJob Parser::parse(const AstraDirective* catalog) {
                     if(mixture.components.size()>4096)fail("solution component limit exceeded");
                     if(peek()!=',')break;
                     const auto save=pos++;ws();bool next=false;
-                    if(pos<s.size() && (s[pos]=='k'||s[pos]=='K')) {++pos;ws();next=pos<s.size() && s[pos]=='*';}
+                    if(pos<s.size() && (s[pos]=='k'||s[pos]=='K')) {
+                        ++pos;ws();
+                        next=pos<s.size() && (s[pos]=='*' || s.compare(pos,astra_printed_star.size(),astra_printed_star)==0);
+                    }
                     pos=save;
                     if(!next)break;
                     ++pos;
@@ -1193,6 +1197,7 @@ DosJob Parser::parse(const AstraDirective* catalog) {
                         formula_character(species_name);
                     }
                     if(species_name.empty())fail("expected FIX species");
+                    normalize_astra_product_prefix(species_name);
                     const auto phase_prefix=astra_condensed_prefix(species_name);
                     const bool condensed=phase_prefix!=0;
                     const bool electron=electron_name(species_name);
@@ -1226,6 +1231,7 @@ DosJob Parser::parse(const AstraDirective* catalog) {
                     ws(); std::string name;
                     while(pos<s.size() && s[pos]!=',' && s[pos]!=';')formula_character(name);
                     if(name.empty())fail("empty DEL species");
+                    normalize_astra_product_prefix(name);
                     const auto phase_prefix=astra_condensed_prefix(name);
                     const bool condensed=phase_prefix!=0;
                     const bool electron=electron_name(name);

@@ -11,6 +11,15 @@
 #include <string_view>
 
 namespace ethermo {
+void normalize_astra_product_prefix(std::string& name) {
+    const auto at=name.find(astra_printed_star);
+    if(at==name.npos || at==0)return;
+    const bool phase=(at==1 && (name[0]=='K' || name[0]=='k')) ||
+        name.find_first_not_of("0123456789")==at;
+    const bool ion=at>1 && (name[0]=='+' || name[0]=='-') &&
+        name.find_first_not_of("0123456789",1)==at;
+    if(phase || ion)name.replace(at,astra_printed_star.size(),1,'*');
+}
 std::size_t astra_condensed_prefix(std::string_view id) {
     if(id.size()>=2 && (id[0]=='K' || id[0]=='k') && id[1]=='*')return 2;
     // Without an explicit sign DOS treats a decimal prefix as K*, not a charge.
@@ -36,6 +45,7 @@ std::string astra_field(std::string_view field, bool numeric) {
     value.erase(std::remove_if(value.begin(),value.end(),[numeric](char c) {
         return c==' ' || (numeric && (c=='\r'||c=='\n'));
     }),value.end());
+    if(!numeric)normalize_astra_product_prefix(value);
     return value;
 }
 bool electron_record(std::string_view id) {
