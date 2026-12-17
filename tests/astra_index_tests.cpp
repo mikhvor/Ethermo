@@ -918,6 +918,53 @@ void check_incomp_tables(const std::filesystem::path& path={}) {
         check(grid.points.size()==2 && grid.points[1].output && warned(grid.points[1],"экстраполяц"),
               "FIX Ni must use the free nickel in each composition");
     }
+    // Li(c) has a gap at 453.69 K. It cannot form after all Li was
+    // fixed as a gas, but a positive balance or FIX of Li(c) needs the fit.
+    for(const std::string mode:{"Ion","Noion"})for(const std::string axis:{"P=.1","V=1"}) {
+        const auto prefix="<"+mode+"<Incomp>"+axis+",T=";
+        const std::string feed=",(.6941%Li),(99.3059%Ar),FIX=Li-1;\n";
+        const std::string fit=",800,1500,50,5,0,0,0,0,0,-20000;\nEND";
+        for(const std::string row:{"Ar","Li","K*Li"}) {
+            const auto one=run(prefix+"453.69"+feed+row+fit);
+            const auto series=run(prefix+"453.68,453.69,453.70"+feed+row+fit);
+            check(one.points.at(0).incomp_bas && series.points.size()==3 && amounts(one).at("Li")==1,
+                  "exhausted Li forced Incomp to NASA");
+            for(const auto& pt:series.points)
+                check(pt.incomp_bas && pt.output && pt.candidates==one.points[0].candidates &&
+                      std::find(pt.candidates.begin(),pt.candidates.end(),"Li(c)")==pt.candidates.end(),
+                      "Incomp required a condensate without free atoms");
+            const auto replay=run(prefix+"453.69"+feed+row+fit,one.points[0].candidates);
+            check(replay.points.at(0).incomp_bas && amounts(replay)==amounts(one),
+                  "manual Incomp replay changed the base for bound Li");
+        }
+        if(mode=="Noion") {
+            const auto manual=run(prefix+"1000,(N0%Li),(99.3059%Ar),N0=.6941,.8,FIX=Li-1;\nLi3"+fit,
+                                  {"Ar","Li3","Li2"});
+            check(manual.points.at(0).output && manual.points[0].candidates==std::vector<std::string>{"Ar"} &&
+                  manual.points.at(1).output && manual.points[1].candidates.size()==3,
+                  "shared manual list required an addition after exhausting its atoms");
+        }
+        const auto grid=run(prefix+"453.69,(N0%Li),(99.3059%Ar),N0=.6941,.8,.6,FIX=Li-1;\nAr"+fit);
+        check(grid.points.size()==3 && grid.points[0].incomp_bas && grid.points[0].output &&
+              !grid.points[1].incomp_bas && !grid.points[1].output &&
+              grid.points[2].error.find("FIX exceeds")!=std::string::npos,
+              "Incomp catalog selection did not use each free inventory");
+        const auto phase=run(prefix+"453.68,453.69,(.6941%Li),(99.3059%Ar),FIX=K*Li-1;\nAr"+fit);
+        check(phase.points.at(0).incomp_bas && !phase.points.at(1).incomp_bas && !phase.points[1].output,
+              "FIX of condensate did not require its own fit");
+    }
+    {
+        auto job=parse_dos("<Noion<Incomp>V=1,U=145.36277277590818,(.6941%Li),(99.3059%Ar),FIX=Li-1;\n"
+                           "K*Li,800,1500,50,5,0,0,0,0,0,-20000;\nEND");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        DosOptions options;
+        options.t_min=450;
+        options.t_max=460;
+        const auto inverse=execute_dos(job,options,nasa_species());
+        const auto& pt=inverse.points.at(0);
+        check(pt.incomp_bas && pt.uv_result && std::abs(pt.uv_result->tv_result.temperature_K-453.69)<1e-4,
+              "an inaccessible Incomp phase interrupted the fixed-gas inverse search");
+    }
     const auto nickel=run("<Noion<Incomp>P=.1,T=4000,5000,4500,[Ni]=1,[Ar]=1;\n"
                           "Ar,300,6000,50,5,0,0,0,0,0,0;\nEND");
     check(nickel.points.size()==3,"missing Incomp nickel temperatures");
