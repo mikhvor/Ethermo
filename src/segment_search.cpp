@@ -243,9 +243,16 @@ void plan_point(SegmentPointPlan& out,double lo,double hi,const std::vector<Spec
         if(edges.size()-1>limits.max_segments_per_point)throw PlanningLimit("Segment planning interval limit exceeded; no plan produced");
     };
     for(double t:point.additional_boundaries_K)add_edge(t);
-    for(const auto& s:out.species)for(const auto& interval:s.intervals_K) {
-        add_edge(interval[0]);
-        add_edge(interval[1]);
+    for(const auto& s:out.species) {
+        for(const auto& interval:s.intervals_K) {
+            add_edge(interval[0]);
+            add_edge(interval[1]);
+        }
+        // Extra cuts are changes in the active BAS model, not table
+        // endpoints. An excluded phase or a user fit creates no such cut.
+        const auto& row=*catalog.at(s.name);
+        if(row.astra_transition_fits)
+            for(double edge:astra_transition_boundaries(row))add_edge(edge);
     }
     for(double edge:edges) {
         checkpoint(budget);ledger.add(1,2*sizeof(TemperatureBoundary));

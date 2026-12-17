@@ -5,6 +5,7 @@
 
 #include <array>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 #include <functional>
@@ -52,6 +53,9 @@ struct Species {
     // A private condensed fit may be selected at a single boundary only.
     // Keep these values separate from the positive-width search intervals.
     std::vector<Interval> astra_point_fits{};
+    // Only verified binary transition data carry this original sequence.
+    // A selected or clipped interval still needs its neighbours at a join.
+    std::shared_ptr<const std::vector<Interval>> astra_transition_fits{};
 };
 
 struct Properties {
@@ -66,6 +70,8 @@ const Species& find_species(const std::vector<Species>& data, const std::string&
 // Prepared ASTRA fits retain their endpoint selection. NASA9 uses the last match.
 const Interval* thermo_interval_at(const Species&, double temperature_K);
 bool crosses_thermo_boundary(const Species&, double boundary_K, double minimum_K, double maximum_K);
+// First temperatures of each new branch at the verified ASTRA transitions.
+std::vector<double> astra_transition_boundaries(const Species&);
 Properties nasa_properties(const Species& species, double temperature_K);
 
 struct Request {

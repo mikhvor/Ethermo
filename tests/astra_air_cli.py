@@ -906,10 +906,11 @@ def check_bas_temperature_limits(invoke, bas, data, rows, check_source):
         # identity for the xenon row, but neither pure argon row can form it.
         prefix = f"<Noion>{axis},T=9000,"
         single = invoke(prefix + "(0%Xe),(50%Ar),DEL=Xe2;", expected=0)
-        grid = invoke(prefix + "(N0%Xe),(50%Ar),N0=0,50,0,DEL=Xe2;")
+        grid = invoke(prefix + "(N0%Xe),(50%Ar),N0=0,50,0,DEL=Xe2;", expected=0)
         assert grid["excluded_species"] == [{"input": "Xe2", "resolved": "Xe2"}]
         first, xenon, last = grid["points"]
-        assert xenon["status"] == "error" and "DEL species is unavailable: Xe2" in xenon["error"]
+        assert xenon["status"] == "ok" and "Xe2" not in xenon["candidates"]
+        assert sum("DEL=Xe2" in w and "NASA" in w for w in xenon["warnings"]) == 1
         for argon in (first, last):
             assert argon["thermodynamic_data"]["kind"] == "NASA9_pinned"
             assert argon["status"] == "ok" and argon["candidates"] == ["Ar"]
@@ -920,14 +921,18 @@ def check_bas_temperature_limits(invoke, bas, data, rows, check_source):
         bas.write_bytes(add_ions(clipped, dict(rows))[0])
         prefix = f"<Ion>{axis},T=9000,"
         single, = invoke(prefix + "(100%Ar),DEL=Xe2;", expected=0)["points"]
-        grid = invoke(prefix + "(N0%Xe),(50%Ar),N0=50,0,DEL=Xe2;")
+        grid = invoke(prefix + "(N0%Xe),(50%Ar),N0=50,0,DEL=Xe2;", expected=0)
         xenon, argon = grid["points"]
-        assert xenon["status"] == "error" and "DEL species is unavailable: Xe2" in xenon["error"]
+        assert xenon["status"] == "ok" and "Xe2" not in xenon["candidates"]
+        assert sum("DEL=Xe2" in w and "NASA" in w for w in xenon["warnings"]) == 1
         assert argon["status"] == "ok" and argon["candidates"] == single["candidates"], argon
         assert set(argon["candidates"]) == {"Ar", "Ar+", "e-"}
         same_state(argon["result"], single["result"])
         bas.write_bytes(clipped)
 
+        mixed = invoke(f"<Noion>{axis},T=1000,9000,1000,(100%Xe),DEL=Xe2;")
+        assert all(p["status"] == "ok" and "Xe2" not in p["candidates"] for p in mixed["points"])
+        assert [any("DEL=Xe2" in w for w in p.get("warnings", [])) for p in mixed["points"]] == [False, True, False]
         table = ";\nAr,300,6000,50,5,0,0,0,0,0,0;\nEND"
         for t, base in ((1000, "ASTRA.BAS"), (9000, "NASA9_pinned")):
             prefix = f"<Noion<Incomp>{axis},T={t},"
@@ -936,7 +941,8 @@ def check_bas_temperature_limits(invoke, bas, data, rows, check_source):
             if t == 1000:
                 assert xenon["status"] == "ok" and "Xe2" not in xenon["candidates"]
             else:
-                assert xenon["status"] == "error" and "DEL species is unavailable: Xe2" in xenon["error"]
+                assert xenon["status"] == "ok" and "Xe2" not in xenon["candidates"]
+                assert any("DEL=Xe2" in w and "NASA" in w for w in xenon["warnings"])
             single = invoke(prefix + "(100%Ar),DEL=Xe2" + table)
             assert single["excluded_species"] == grid["excluded_species"] == [{"input": "Xe2", "resolved": "Xe2"}]
             reference, = invoke(prefix + "(100%Ar)" + table)["points"]
@@ -1741,6 +1747,89 @@ def check_install(long_path=False):
             if sys.platform == "win32":
                 assert doc["thermodynamic_data"]["incomp_bas_sha256"] == hashlib.sha256(data).hexdigest()
         assert loaded["points"][0]["result"] == supplied["points"][0]["result"]
+
+        # A skipped DEL must leave selection of the supplement and of a
+        # different base for each composition exactly as in the original job.
+        for source_job in (manual_source, "<Noion>P=.1,T=1000,1500,(N0%N2),(N1%Ar),N0=50,0,N1=50,100;"):
+            control = invoke(source_job)
+            ignored = invoke(source_job.replace(";", ",DEL=Ar2,+2*Ar,He2,Ar99;"))
+            assert ignored["points"] == control["points"]
+            assert ignored["thermodynamic_data"] == control["thermodynamic_data"]
+            assert ignored["excluded_species"] == []
+            warnings = [w for w in ignored["warnings"] if w.startswith("DEL=")]
+            assert [w.split()[0] for w in warnings] == ["DEL=Ar2", "DEL=He2", "DEL=Ar99"]
+            assert all("пропущено" in w for w in warnings)
+        retained = invoke("<Noion>V=1,T=1000,(50%N2),(50%He),DEL=He2,N2;")
+        assert retained["thermodynamic_data"]["local_astra_catalog_source"] == "ASTRA.BAS"
+        assert retained["excluded_species"] == [{"input": "N2", "resolved": "N2"}]
+        assert "N2" not in retained["points"][0]["candidates"]
+
+        # A partial catalog can use slots reserved for control words in
+        # the full layout. He is in such a slot here and must still match.
+        inactive = invoke(manual_source.replace(";", ",DEL=He;"))
+        assert inactive["thermodynamic_data"]["local_astra_catalog_source"] == "ASTRA.BAS"
+        assert inactive["excluded_species"] == [{"input": "He", "resolved": "He"}]
+        bas.write_bytes(add_ions(data, dict(rows))[0])
+        helium = invoke("<Ion>P=.1,T=3000,[He]=1,DEL=He;")
+        assert helium["thermodynamic_data"]["local_astra_catalog_source"] == "ASTRA.BAS"
+        assert set(helium["points"][0]["candidates"]) == {"He+", "e-"}
+        bas.write_bytes(data)
+
+        # A gas supplied only by the text supplement is an effective
+        # exclusion. Remove both of its fits and leave the He fit intact.
+        he = "He,300,6000,45,5,0,0,0,0,0,1000;\n"
+        dimer = "Ar2,300,1300,60,7,0,0,0,0,0,1000;\nAr2,1300,6000,60,7,0,0,0,0,0,2000;\n"
+        for source_job in ("<Noion>P=.1,T=1000,1500,[Ar]=1,[He]=1;",
+                           "<Noion>V=1,T=1000,1500,(N0%He),(80%Ar),N0=20,0;"):
+            text.write_text(he+"END", encoding="ascii")
+            control = invoke(source_job)
+            text.write_text(dimer+he+"END", encoding="ascii")
+            assert "Ar2" in invoke(source_job)["points"][0]["candidates"]
+            filtered = invoke(source_job.replace(";", ",DEL=Ar99,Ar2;"))
+            assert filtered["thermodynamic_data"]["local_astra_catalog_source"] == "data/astra-incomp.txt"
+            assert filtered["excluded_species"] == [{"input": "Ar2", "resolved": "Ar2"}]
+            assert len(filtered["points"]) == len(control["points"])
+            for p, ref in zip(filtered["points"], control["points"]):
+                assert p["status"] == "ok" and p["candidates"] == ref["candidates"]
+                assert p["result"] == ref["result"]
+                assert p.get("incomp_base") == ref.get("incomp_base")
+            applied, = [w for w in filtered["warnings"] if w.startswith("DEL=Ar2 ")]
+            assert "применено" in applied and "data/astra-incomp.txt" in applied
+            assert any("DEL=Ar99" in w and "пропущено" in w for w in filtered["warnings"])
+        text.write_text(dimer+"END", encoding="ascii")
+        removed = invoke("<Noion>P=.1,T=1000,[Ar]=1,DEL=Ar2;")
+        assert removed["thermodynamic_data"]["local_astra_catalog_source"] == "ASTRA.BAS"
+        assert removed["excluded_species"] == [{"input": "Ar2", "resolved": "Ar2"}]
+        assert removed["points"][0]["candidates"] == ["Ar"]
+        text.write_text(row + "\nEND", encoding="ascii")
+
+        # K2 is in NASA but missing in this BAS. Xe2 is the opposite.
+        # All N compositions must switch together and retain both names.
+        for mode in ("Ion", "Noion"):
+            for coord, energy in (("P=.1", "I"), ("V=1", "U")):
+                direct = f"<{mode}>{coord},T=2500,[K]=1,[Xe]=1,DEL=K2,Xe2;"
+                nasa_doc = invoke(direct, expected=0)
+                state = nasa_doc["points"][0]["result"]
+                grid = invoke(f"<{mode}>{coord},T=2500,(N0%K),(N1%Xe),N0=50,0,N1=50,100,"
+                              "DEL=Ar99,Xe2,K2;", expected=0)
+                assert [e["resolved"] for e in grid["excluded_species"]] == ["Xe2", "K2"]
+                assert all(p["status"] == "ok" and not {"K2", "Xe2"}.intersection(p["candidates"])
+                           for p in grid["points"])
+                assert ("K2+" in grid["points"][0]["candidates"]) == (mode == "Ion")
+                assert "K" not in grid["points"][1]["candidates"]
+                props = state["properties"]
+                for axis in (energy, "S"):
+                    target = props["entropy_J_per_K"] if axis == "S" else props["enthalpy_J"]
+                    if axis == "U":
+                        target -= state["pressure_Pa"] * props["ideal_gas_volume_m3"]
+                    inverse = invoke(direct.replace("T=2500", f"{axis}={target / 1000:.17g}"),
+                                     "--t-min", "2400", "--t-max", "2600", expected=0)
+                    assert [e["resolved"] for e in inverse["excluded_species"]] == ["K2", "Xe2"]
+                    same_state(inverse["points"][0]["result"]["tp_result" if energy == "I" else "tv_result"], state)
+                    for document in (grid, nasa_doc, inverse):
+                        assert document["thermodynamic_data"]["kind"] == "NASA9_pinned"
+                        assert any("NASA" in w and "K2" in w and "DEL" in w for w in document["warnings"])
+                        assert any("NASA" in w and "Xe2" in w for w in document["warnings"])
 
         # Independently reproduce the active 1000 K fits as a private table.
         # The N2 row is supplied by the user, N and N3 come from BAS.

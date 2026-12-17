@@ -153,6 +153,9 @@ struct DosResult {
     // Molar masses for condensed products, captured from the actual catalog.
     std::map<std::string, std::optional<double>> condensed_molar_mass_kg;
 };
+// A null result means the constraints did not change.
+std::unique_ptr<DosJob> skip_missing_gases(const DosJob&,const std::vector<Species>&,
+                                           const CalculationBudget*,const std::vector<Species>& identities={});
 DosResult execute_dos(const DosJob&, const DosOptions&, const std::vector<Species>&,
                       const CommandSolvers& = {solve, solve_hp},
                       std::shared_ptr<CancellationState> cancellation = {});

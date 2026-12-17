@@ -346,6 +346,37 @@ const Result& direct_state(const DosPoint& point) {
     return std::get<SingleSnapshot>(point.output->snapshot->result).tp_result.value();
 }
 
+void check_nitrate_transitions(const std::filesystem::path& path) {
+    const std::string feed=",(8.0045%N2H4O3),(91.9955%Ar),FIX=K*N2H4O3-1;";
+    for(const auto* mode:{"<Noion>","<Ion>"}) {
+        const auto run=[&](const std::string& axis,const DosOptions& opts) {
+            auto job=parse_dos(std::string(mode)+"P=.1,"+axis+feed);
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            return execute_dos(job,opts,nasa_species());
+        };
+        const auto direct=run("T=398.999,399,399.001",{});
+        // Total mixture heat capacities from the DOS reports, including Ar.
+        const double cp[]={2696.17,638.251,2696.18};
+        for(unsigned i=0;i<3;++i) {
+            const auto& state=direct_state(direct.points.at(i));
+            check(std::abs(state.properties.frozen_heat_capacity_J_per_K-cp[i])<.03,
+                  "N2H4O3(c) transition or exact table join was lost");
+        }
+        DosOptions opts;
+        opts.t_min=398;
+        opts.t_max=400;
+        const std::string entropy="S=3.9159830663449916";
+        const auto both=run(entropy,opts);
+        const auto& roots=both.points.at(0).temperature_candidates;
+        check(roots.size()==2 && roots[0].temperature_K==399 &&
+              std::abs(roots[1].temperature_K-399.777)<.002,"missed separate entropy solution");
+        opts.t_max=399.1;
+        const auto narrow=run(entropy,opts);
+        const auto& solution=narrow.points.at(0).ps_result;
+        check(solution && solution->tp_result.temperature_K==399,"failed to isolate the 399 K solution");
+    }
+}
+
 void check_fixed_vapor(const std::filesystem::path& path) {
     // At low pressure or high temperature the positive ions can carry
     // all free atoms. Keep the solid candidate on both sides of saturation.
@@ -2152,6 +2183,14 @@ void check_installed(const std::filesystem::path& path) {
     const std::string bytes{std::istreambuf_iterator<char>(input),{}};
     check(matches_astra_bas_index(bytes),"unexpected ASTRA.BAS directory");
     check(matches_astra_bas_peroxide_fit(bytes),"unexpected H2O2(c) coefficients");
+    check(matches_astra_bas_nitrate_fits(bytes),"unexpected N2H4O3(c) coefficients");
+    check_nitrate_transitions(path);
+    for(std::size_t slot=236;slot<=240;++slot) {
+        auto edited=bytes;
+        word(edited,slot,3,0x7fc00000);
+        check(matches_astra_bas_index(edited) && !matches_astra_bas_nitrate_fits(edited),
+              "directory alone must not validate the transition fits");
+    }
     auto changed=bytes;
     word(changed,10,3,0x7fc00000);
     check(matches_astra_bas_index(changed) && !matches_astra_bas_peroxide_fit(changed),
@@ -2299,7 +2338,7 @@ void check_installed(const std::filesystem::path& path) {
             apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
             check(job.local_astra_index && job.composition_points.size()==2,"missing mixed series index");
             const auto& names=job.local_astra_index->intervals;
-            check(names.count("Cu") && names.count("H2O2") && names.count("H2O2(c)") && !names.count("N2H4O3(c)"),
+            check(names.count("Cu") && names.count("H2O2") && names.count("H2O2(c)") && names.at("N2H4O3(c)")==5,
                   "mixed series changed H/N/O phase selection");
         }
     }

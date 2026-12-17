@@ -841,15 +841,17 @@ bool consecutive_phases(std::vector<std::string>& names,const std::vector<Specie
 }
 
 struct BasFallback {
-    const ElementVector& feed;
+    const ElementVector* feed;
     const std::vector<Species>& identities;
 };
+
+}
 
 // Remove only absent neutral gases from an ordinary job, before choosing
 // points and matching names. Keep the original text for export and retain
 // the order of every effective DEL for the text and JSON reports.
 std::unique_ptr<DosJob> skip_missing_gases(const DosJob& job,const std::vector<Species>& supplied,
-                                           const CalculationBudget* budget) {
+                                           const CalculationBudget* budget,const std::vector<Species>& identities) {
     if(job.exclusions.empty() || !ordinary_dos_mode(job) || job.astra_overlay_database ||
        (job.astra_user_database && job.local_astra_catalog_source!="ASTRA.BAS") ||
        &supplied!=&nasa_species())return {};
@@ -867,7 +869,7 @@ std::unique_ptr<DosJob> skip_missing_gases(const DosJob& job,const std::vector<S
             };
             const auto spelling=formula_spelling(item.source_name);
             const bool krb=item.source_name.size()==3 && (spelling=="KRB" || spelling=="RBK");
-            if(!krb && !known(supplied) && !known(job.inactive_bas_exclusions) &&
+            if(!krb && !known(supplied) && !known(identities) && !known(job.inactive_bas_exclusions) &&
                (!job.astra_user_species || !known(*job.astra_user_species)) &&
                (!job.ionized_bas_species || !known(*job.ionized_bas_species)) &&
                (!job.inverse_bas_species || !known(*job.inverse_bas_species))) {
@@ -885,6 +887,7 @@ std::unique_ptr<DosJob> skip_missing_gases(const DosJob& job,const std::vector<S
     return filtered;
 }
 
+namespace {
 // Use the same identity checks for direct calculations and segmented searches.
 void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosResult& result,
                          const CalculationBudget* budget=nullptr,const BasFallback* fallback=nullptr) {
@@ -915,11 +918,13 @@ void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosR
                     std::any_of(job.composition_points.begin(),job.composition_points.end(),[&](const auto& point){
                         return point.elements && dos_species_compatible(krb,*point.elements);
                     });
-                if(present && std::count_if(data.begin(),data.end(),[&](const Species& row){
+                const auto krb_row=[&](const Species& row){
                     checkpoint();
                     return !row.synthetic && !row.condensed && !row.charge && row.atoms==krb &&
                            catalog_formula_matches(row.name,false,0,"KRB");
-                })==1)
+                };
+                if(present && (std::count_if(data.begin(),data.end(),krb_row)==1 ||
+                    std::count_if(job.inactive_bas_exclusions.begin(),job.inactive_bas_exclusions.end(),krb_row)==1))
                     message+=". Для исключения молекулы калия и рубидия укажите DEL=K1Rb.";
             }
             throw std::runtime_error(message);
@@ -955,9 +960,27 @@ void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosR
             });
         // A DEL verified in BAS may only apply to another N composition.
         // Keep its name for this row without requiring a NASA counterpart.
-        const bool absent_here=fallback && !excluded.charge && !dos_species_compatible(excluded.atoms,fallback->feed);
-        const auto& catalog=absent ? inactive : absent_here ? fallback->identities : data;
-        const auto resolved=resolve_species(excluded,"DEL",catalog,inactive_ion);
+        const bool absent_here=fallback && fallback->feed && !excluded.charge &&
+                               !dos_species_compatible(excluded.atoms,*fallback->feed);
+        const auto* catalog=absent ? &inactive : absent_here ? &fallback->identities : &data;
+        // An excluded BAS gas need not exist in NASA. Keep its verified
+        // identity in the common report, without requiring a NASA fit.
+        const bool nasa=&data==&nasa_species();
+        if(!absent && !absent_here && !excluded.condensed && !excluded.charge && !excluded.electron &&
+           (fallback || (nasa && ordinary_dos_mode(job) && (job.inverse_bas_species || !inactive.empty())))) {
+            const auto gas=[&](const Species& row) {
+                checkpoint();
+                return !row.synthetic && !row.condensed && !row.charge && row.atoms==excluded.atoms;
+            };
+            const auto& original=fallback ? fallback->identities :
+                job.inverse_bas_species ? *job.inverse_bas_species : inactive;
+            if(std::none_of(data.begin(),data.end(),gas) && std::any_of(original.begin(),original.end(),gas)) {
+                catalog=&original;
+                result.warnings.push_back("DEL="+excluded.source_name+
+                    " пропущено при переходе на NASA. В этой базе нет такого газа.");
+            }
+        }
+        const auto resolved=resolve_species(excluded,"DEL",*catalog,inactive_ion);
         if(resolved.empty())continue;
         if(std::find(result.excluded_species.begin(),result.excluded_species.end(),resolved)!=result.excluded_species.end())
             throw std::runtime_error("Duplicate resolved DEL species: "+excluded.source_name);
@@ -2682,6 +2705,10 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                 return (fit.minimum_K>=opts.t_min && fit.minimum_K<=opts.t_max) ||
                        (fit.maximum_K>=opts.t_min && fit.maximum_K<=opts.t_max);
             }))split_species.insert(species.name);
+            if(species.astra_transition_fits) {
+                for(double cut:astra_transition_boundaries(species))
+                    if(cut>=opts.t_min && cut<=opts.t_max)split_species.insert(species.name);
+            }
             // A discontinuity requires separate searches on the two sides.
             try { validate_ps_species_intervals(species,opts.t_min,opts.t_max); }
             catch (const std::runtime_error&) { split_species.insert(species.name); }
@@ -2822,8 +2849,10 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
         if(!incomp_bas)configure(astra_catalog,nullptr);
         if(table_del) {
             auto identities=astra_catalog->identities();
-            resolve_dos_species(job,identities,result,&external_budget);
-            if(incomp_bas && astra_compositions && !inverse_table)
+            const BasFallback bas{nullptr,job.incomp_base ? job.incomp_base->rows : identities};
+            resolve_dos_species(job,identities,result,&external_budget,
+                                !incomp_bas && job.incomp_base ? &bas : nullptr);
+            if(incomp_bas && astra_series && !inverse_table)
                 incomp_del_identities=std::move(identities);
             astra_catalog->exclude(expanded_exclusions(result));
         }
@@ -3041,7 +3070,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
     const CalculationBudget* selection_budget=mx_budget ? mx_budget.get() : special_budget ? special_budget.get() : &external_budget;
     const auto pure_ps_budget=(!has_mx && job.ps && job.fixed_species.empty())
         ? std::make_unique<CalculationBudget>((std::min)(checks.deadline,CalculationBudget::Clock::now()+std::chrono::seconds(5)), CalculationBudget::Now{}, cancellation) : nullptr;
-    result.job=job; result.options=opts; result.warnings=job.warnings;
+    result.job=job; result.options=opts;
+    result.warnings.insert(result.warnings.begin(),job.warnings.begin(),job.warnings.end());
     if (!inverse_fallback.empty()) {
         result.job.inverse_bas_species.reset();
         result.job.local_astra_index.reset();
@@ -3286,11 +3316,12 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                             ". Для всей точки дополнение применяется к NASA. Результаты могут отличаться от DOSBox.");
                         if(table_del || !job.fixed_species.empty()) {
                             DosResult fallback;
-                            const BasFallback bas{*prepared.elements,incomp_del_identities};
+                            const BasFallback bas{&*prepared.elements,incomp_del_identities};
                             resolve_dos_species(job,nasa_overlay->identities(),fallback,active_selection_budget,
                                                 incomp_del_identities.empty() ? nullptr : &bas);
                             if(fallback.excluded_species!=result.excluded_species || fallback.fixed_species!=result.fixed_species)
                                 throw std::runtime_error("Incomp: при переходе на NASA изменились имена DEL или FIX.");
+                            point.warnings.insert(point.warnings.end(),fallback.warnings.begin(),fallback.warnings.end());
                             nasa_overlay->exclude(expanded_exclusions(fallback));
                         }
                     }
@@ -3319,9 +3350,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                 // fallback must not silently reintroduce a phase under an
                 // alias, for example C(gr) in place of C(c).
                 DosResult fallback;
-                const BasFallback bas{*prepared.elements,resolution_data};
-                resolve_dos_species(job,nasa_species(),fallback,active_selection_budget,
-                                    job.composition_points.empty() ? nullptr : &bas);
+                const BasFallback bas{&*prepared.elements,resolution_data};
+                resolve_dos_species(job,nasa_species(),fallback,active_selection_budget,&bas);
+                point.warnings.insert(point.warnings.end(),fallback.warnings.begin(),fallback.warnings.end());
                 if(fallback.excluded_species!=result.excluded_species || fallback.fixed_species!=result.fixed_species)
                     throw std::runtime_error("DEL/FIX: имена веществ в ASTRA.BAS и NASA различаются. Расчёт точки остановлен.");
             }
@@ -4245,15 +4276,16 @@ std::vector<SegmentPointInput> prepare_dos_segment_inputs(const DosJob& submitte
     const auto filtered=skip_missing_gases(submitted,data,budget);
     const auto& job=filtered ? *filtered : submitted;
     if(!job.mixtures.empty())throw std::runtime_error("Сегментный поиск MX1/MX2 пока не поддерживается");
-    DosResult resolved;resolve_dos_species(job,data,resolved,budget);
+    DosResult resolved;
+    const BasFallback bas{nullptr,job.incomp_base ? job.incomp_base->rows : data};
+    resolve_dos_species(job,data,resolved,budget,job.incomp_base ? &bas : nullptr);
     // A verified, inactive DEL belongs in the source report only. Check
     // the actual segment catalog, which can differ after a NASA fallback.
-    if(!job.inactive_bas_exclusions.empty()) {
+    if(!job.inactive_bas_exclusions.empty() || (job.inverse_bas_species && &data==&nasa_species()) ||
+       (job.incomp_base && job.astra_overlay_database)) {
         auto& names=resolved.excluded_species;
         names.erase(std::remove_if(names.begin(),names.end(),[&](const auto& name){
-            return std::any_of(job.inactive_bas_exclusions.begin(),job.inactive_bas_exclusions.end(),
-                               [&](const auto& row){return row.name==name;}) &&
-                   std::none_of(data.begin(),data.end(),[&](const auto& row){return row.name==name;});
+            return std::none_of(data.begin(),data.end(),[&](const auto& row){return row.name==name;});
         }),names.end());
     }
     const auto excluded=expanded_exclusions(resolved);
@@ -4871,6 +4903,12 @@ std::string dos_json(const DosResult& r) {
         write_constraint(r.job.exclusions[i].source_name,r.excluded_species[i],false);
         o<<'}';
     }
+    for(size_t i=0;i<r.job.supplement_exclusions.size();++i) {
+        if(i || !r.excluded_species.empty())o<<',';
+        const auto& [entry,name]=r.job.supplement_exclusions[i];
+        write_constraint(entry.source_name,name,false);
+        o<<'}';
+    }
     o<<"],\"candidates\":[";
     for(size_t i=0;i<r.options.candidates.size();i++){if(i)o<<',';o<<q(r.options.candidates[i]);}
     o<<"],\"warnings\":[";for(size_t i=0;i<r.warnings.size();i++){if(i)o<<',';o<<q(r.warnings[i]);}o<<']';
@@ -5025,7 +5063,13 @@ std::string dos_report(const DosResult& r) {
         print_elements(o,r.job.elements);
         if(r.job.fuel)o<<" (первая точка; составы остальных точек приведены ниже)";
     } else o<<"см. по точкам";
-    if(!r.excluded_species.empty()) { o<<"\nИсключённые вещества: "; for(size_t i=0;i<r.excluded_species.size();++i) o<<r.job.exclusions[i].source_name<<" ("<<constraint_label(r,r.excluded_species[i])<<") "; }
+    if(!r.excluded_species.empty() || !r.job.supplement_exclusions.empty()) {
+        o<<"\nИсключённые вещества: ";
+        for(size_t i=0;i<r.excluded_species.size();++i)
+            o<<r.job.exclusions[i].source_name<<" ("<<constraint_label(r,r.excluded_species[i])<<") ";
+        for(const auto& [entry,name]:r.job.supplement_exclusions)
+            o<<entry.source_name<<" ("<<name<<") ";
+    }
     if(!r.fixed_species.empty()) { o<<"\nФиксированные вещества, моль/кг: "; for(size_t i=0;i<r.fixed_species.size();++i) o<<r.job.fixed_species[i].source_name<<" ("<<constraint_label(r,r.fixed_species[i].first)<<") = "<<r.fixed_species[i].second<<" "; }
     if(r.job.fuel) {o<<"\nГорючее: "<<r.job.fuel->formula<<"; окислитель: "<<r.job.oxidizer->formula;for(const auto* c:{&*r.job.fuel,&*r.job.oxidizer})if(c->energy_kJ_kg)o<<"\nЭнергия "<<c->formula<<", кДж/кг = "<<*c->energy_kJ_kg;}
     const bool ordinary_temperature = ordinary_dos_temperature_state(r.job);

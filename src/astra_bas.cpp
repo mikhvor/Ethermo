@@ -382,17 +382,26 @@ bool matches_astra_bas_index(std::string_view bytes) {
     return hash==0xfae699fa97ac0729ull;
 }
 
-bool matches_astra_bas_peroxide_fit(std::string_view bytes) {
-    if(bytes.size()!=blocks*block_bytes)return false;
-    // In the checked ASTRA.4/pc directory, slot 10 is condensed H2O2.
-    // The directory hash deliberately omits the polynomial and enthalpy.
-    const auto offset=directory_offset(10);
+// The directory hash deliberately omits the polynomial and enthalpy.
+static std::uint64_t fit_hash(std::string_view bytes,std::size_t first,std::size_t count) {
+    if(bytes.size()!=blocks*block_bytes)return 0;
     std::uint64_t hash=14695981039346656037ull;
-    for(unsigned field=2;field<10;++field)for(unsigned j=0;j<4;++j) {
-        hash^=static_cast<unsigned char>(bytes[offset+field*field_bytes+j]);
-        hash*=1099511628211ull;
+    for(std::size_t slot=first;slot<first+count;++slot) {
+        const auto offset=directory_offset(slot);
+        for(unsigned field=2;field<10;++field)for(unsigned j=0;j<4;++j) {
+            hash^=static_cast<unsigned char>(bytes[offset+field*field_bytes+j]);
+            hash*=1099511628211ull;
+        }
     }
-    return hash==0xfcdb95df3912396aull;
+    return hash;
+}
+
+bool matches_astra_bas_peroxide_fit(std::string_view bytes) {
+    return fit_hash(bytes,10,1)==0xfcdb95df3912396aull;
+}
+
+bool matches_astra_bas_nitrate_fits(std::string_view bytes) {
+    return fit_hash(bytes,236,5)==0x5d165b6618549434ull;
 }
 
 std::size_t AstraBasIndex::condensed_intervals(const std::string& name) const {
@@ -506,6 +515,18 @@ IndexedBasCatalog decode_astra_bas_index(std::string_view bytes,
         }
         if(repeated && previous!=upper)throw std::runtime_error("ASTRA.BAS: mismatched repeated fit for "+name);
         if(grouped)entry.first->second=result.species[start].intervals.size();
+        if(name=="N2H4O3(c)" && group.offsets.size()==5 && matches_astra_bas_nitrate_fits(bytes) &&
+           matches_astra_bas_index(bytes)) {
+            // A direct calculation may later retain only one row, but
+            // reproducing a DOS transition still requires the adjacent fit.
+            std::vector<Interval> fits;
+            for(std::size_t i=start;i<result.species.size();++i) {
+                const auto& intervals=result.species[i].intervals;
+                fits.insert(fits.end(),intervals.begin(),intervals.end());
+            }
+            const auto joined=std::make_shared<const std::vector<Interval>>(std::move(fits));
+            for(std::size_t i=start;i<result.species.size();++i)result.species[i].astra_transition_fits=joined;
+        }
         if(id.phase==2 && id.atoms.size()==1 && id.atoms.front().second==1)
             covered[id.atoms.front().first]=true;
     }

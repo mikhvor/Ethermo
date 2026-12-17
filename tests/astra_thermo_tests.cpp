@@ -16,6 +16,62 @@ namespace {
 void check(bool v,const char* why){if(!v)throw std::runtime_error(why);}
 void rejects(const std::function<void()>& f,const std::string& reason){try{f();}catch(const std::exception& e){if(std::string(e.what()).find(reason)!=std::string::npos)return;throw;}throw std::runtime_error("expected rejection: "+reason);}
 bool close(double a,double b){return std::abs(a-b)<=1e-10*std::max(1.,std::abs(b));}
+void check_astra_transitions() {
+    // Artificial fits give H/R = n*T + k, S/R = n*log(T) + c. The real
+    // coefficients remain in the user's binary catalog.
+    Species phase{};
+    phase.name="N2H4O3(c)";
+    phase.reference="local_astra_bas_unverified";
+    phase.condensed=true;
+    phase.intervals={{300,399,{0,0,2,0,0,0,0,10,1}}, {399,500,{0,0,3,0,0,0,0,40,4}}};
+    check(astra_transition_boundaries(phase).empty() && thermo_interval_at(phase,399)==&phase.intervals[0] &&
+          close(nasa_properties(phase,399.25).cp_J_mol_K,3*gas_constant),
+          "same name without verified transition fits must keep standard selection");
+    phase.astra_transition_fits=std::make_shared<const std::vector<Interval>>(phase.intervals);
+    const double start=std::nextafter(398.f,400.f),resume=std::nextafter(399.f,400.f);
+    check(astra_transition_boundaries(phase)==std::vector<double>{start,399,resume,400} &&
+          thermo_interval_at(phase,399)==&phase.intervals[1],"ASTRA transition cuts and join ownership");
+    const auto blended=[](const Species& row,double t,double join) {
+        const auto p=nasa_properties(row,t);
+        const double w=(t-join+1.)/2;
+        const double h=gas_constant*(2*t+10+w*(t+30));
+        const double s=gas_constant*(2*std::log(t)+1+w*(std::log(t)+3));
+        check(close(p.h_J_mol,h) && close(p.s_J_mol_K,s) &&
+              close(p.cp_J_mol_K,gas_constant*(t+30)/2) &&
+              close(p.g_rt,(h-t*s)/(gas_constant*t)),"wrong ASTRA transition properties");
+    };
+    for(double t:{start,398.999,std::nextafter(399.,398.),resume,399.001,std::nextafter(400.,399.)})
+        blended(phase,t,399);
+    for(double t:{398.,std::nextafter(start,398.)})
+        check(close(nasa_properties(phase,t).cp_J_mol_K,2*gas_constant),"transition started below its lower cut");
+    for(double t:{399.,std::nextafter(resume,399.),400.}) {
+        const auto p=nasa_properties(phase,t);
+        check(close(p.cp_J_mol_K,3*gas_constant) && close(p.h_J_mol,(3*t+40)*gas_constant) &&
+              close(p.s_J_mol_K,(3*std::log(t)+4)*gas_constant),"expected the upper fit alone");
+    }
+    auto clipped=phase;
+    clipped.intervals.resize(1);
+    clipped.intervals[0].minimum_K=398.5;
+    blended(clipped,398.999,399);
+    rejects([&]{nasa_properties(clipped,398.25);},"outside data interval");
+    rejects([&]{nasa_properties(clipped,399.25);},"outside data interval");
+    auto replacement=phase;
+    replacement.reference="user_supplied_astra_unverified";
+    replacement.intervals[0].astra_row=0;
+    check(thermo_interval_at(replacement,399)==&replacement.intervals[0] &&
+          close(nasa_properties(replacement,399).cp_J_mol_K,2*gas_constant),
+          "an Incomp row at the join must override both source fits");
+    blended(replacement,399.5,399);
+    check(astra_transition_boundaries(replacement)==std::vector<double>{resume,400},
+          "an inactive BAS fit must not introduce false inverse roots");
+
+    // The displayed 357.25 K is already one float above the actual BAS join.
+    const double join=std::nextafter(357.25f,0.f);
+    phase.intervals[0].maximum_K=phase.intervals[1].minimum_K=join;
+    phase.astra_transition_fits=std::make_shared<const std::vector<Interval>>(phase.intervals);
+    blended(phase,356.25,join);
+    blended(phase,357.25,join);
+}
 void check_catalog_header_comments() {
     const std::string row = "He,300,2000,40,5,0,0,0,0,0,0;";
     // The catalog directive must not shift errors later on the same line.
@@ -515,6 +571,7 @@ void check_vt_catalog_states() {
 }
 }
 int main(){try{
+ check_astra_transitions();
  check_catalog_header_comments();
  check_private_table_fields();
  check_private_condensed_intervals();

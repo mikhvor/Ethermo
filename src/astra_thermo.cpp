@@ -266,6 +266,10 @@ std::optional<std::size_t> active_astra_row(const std::vector<Species>& records,
         if (t<range.minimum_K || t>range.maximum_K) continue;
         // Text condensates prefer the first strict interior. If every
         // matching row is at an endpoint, the last of those rows wins.
+        if (row.astra_transition_fits && t==range.maximum_K) {
+            endpoint=index;
+            continue;
+        }
         if (!row.condensed || row.reference!=astra_text_reference ||
             (t>range.minimum_K && t<range.maximum_K)) return index;
         endpoint=index;
@@ -299,6 +303,7 @@ Species astra_inverse_species(const std::vector<Species>& records, const AstraSp
         }
     }
     if (group.original) {
+        result.astra_transition_fits=group.original->astra_transition_fits;
         const auto& original=group.original->intervals;
         fits.insert(fits.end(),original.rbegin(),original.rend());
     } else if (overlay) {
