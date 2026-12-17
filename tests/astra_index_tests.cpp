@@ -1525,6 +1525,28 @@ void check_multicomponent_saturation(const std::filesystem::path& path) {
         if(i==2)check(std::abs(state.pressure_Pa-2060.71431608)<1e-6 &&
                       std::abs(n.at("K")/7.45883995848e-9-1)<1e-7,"incorrect silicate vapor");
     }
+    // A fixed carbon atom leaves an oxygen excess. With DEL instead,
+    // free CO and O2 must retain the 2:1 dissociation ratio.
+    for(const std::string mode:{"Noion","Ion"})for(const std::string axis:{"P=.1","V=1"}) {
+        const auto start="<"+mode+">"+axis+",T=300,450,(100%C1O2),(1%Ar)";
+        for(bool fix:{false,true}) {
+            const auto series=run(start+(fix?",FIX=C-.01;":",DEL=C;"));
+            check(series.points.size()==2,"diluted CO2 grid incomplete");
+            for(const auto& pt:series.points) {
+                const auto& state=direct_state(pt);
+                std::map<std::string,double> n;
+                bool trace=false;
+                for(const auto& item:state.amounts) {
+                    n[item.name]=item.moles;
+                    if(item.name=="C5")trace=item.trace;
+                }
+                check(state.max_kkt_residual<=1e-8 && n.at("O2")>0 && n.at("CO")>0 &&
+                      trace==(fix || state.temperature_K==300),"diluted carbon trace or equilibrium lost");
+                if(fix)check(n.at("C")==.01 && std::abs(n.at("O2")-.01)<1e-10,"fixed carbon oxygen excess");
+                else check(!n.count("C") && std::abs(n.at("CO")/n.at("O2")-2)<1e-6,"carbon exclusion balance");
+            }
+        }
+    }
     // The carrier is the only allowed source of Ar. Fixing all of it
     // must preserve even the small dissociation products in H2O and CO2.
     for(const std::string mode:{"Noion","Ion"})for(const std::string axis:{"P=.1","V=1"})

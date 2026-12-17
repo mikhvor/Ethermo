@@ -1499,7 +1499,19 @@ int main() { try {
     near(amount(r,"AB3"),.5,1e-9,"binary molecular carrier AB3");
     near(r.element_residuals_mol[0],0,1e-9,"binary molecular balance A");
     near(r.element_residuals_mol[1],0,1e-9,"binary molecular balance B");
-    check(r.max_kkt_residual<=1e-8,"binary molecular stationarity");
+    // A spectator leaves the same two independent carriers. Hold the
+    // partial pressures fixed by doubling P or keeping V unchanged.
+    auto diluted=gases;
+    diluted.push_back({"C",{0,0,1},false,{},true,0,"synthetic"});
+    req.candidates.push_back("C");
+    req.element_moles[2]=1;
+    if(!tv)req.pressure_Pa*=2;
+    const auto mix=solve(req,diluted);
+    check(mix.amounts[0].trace && mix.amounts[1].trace,"spectator blocked a verified trace");
+    near(amount(mix,"AB2"),.5,1e-9,"diluted molecular carrier AB2");
+    near(amount(mix,"AB3"),.5,1e-9,"diluted molecular carrier AB3");
+    near(amount(mix,"C"),1.,1e-9,"spectator inventory changed");
+    check(r.max_kkt_residual<=1e-8 && mix.max_kkt_residual<=1e-8,"binary molecular stationarity");
   }
   // AB and A2B2 cannot bound the A-B projection. Adding independent A2
   // and B2 is still insufficient if their amounts are themselves too small.
@@ -1518,13 +1530,23 @@ int main() { try {
       req.candidates.insert(req.candidates.end(),{"A2","B2"});
     }
     req.allow_negligible_traces=true;
-    bool unbounded=false;
-    try {(void)solve(req,gases);}
-    catch(const std::runtime_error& e) {
-      unbounded=std::string(e.what()).find("underflow in converged state for A, B")!=std::string::npos;
-      if(!unbounded)throw;
-    }
-    check(unbounded,"collinear carriers concealed a material trace");
+    const auto unbounded=[&] {
+      try {(void)solve(req,gases);}
+      catch(const std::runtime_error& e) {
+        if(std::string(e.what()).find("underflow in converged state for A, B")!=std::string::npos)return true;
+        throw;
+      }
+      return false;
+    };
+    check(unbounded(),"collinear carriers concealed a material trace");
+    // Discarding C from a carrier formula would make AB and AC look
+    // independent in A,B. Their span cannot resolve A or B alone.
+    gases.push_back({"AC",{1,0,1},false,{},true,0,"synthetic"});
+    req.candidates.push_back("AC");
+    req.element_moles[0]+=1;
+    req.element_moles[2]=1;
+    if(!tv)req.pressure_Pa*=2;
+    check(unbounded(),"third element discarded from trace carrier");
   }
   // Ar <=> Ar+ + e- with one mole of Ar. In the weak ionization limit
   // both charge groups have log(n/mol) = -(g/(RT) + log(P/P0))/2.

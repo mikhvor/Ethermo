@@ -171,16 +171,15 @@ double gas_log_weight(const Model& model,const Vector& x,size_t i) {
     return value;
 }
 
-// For two elements, two independent neutral gases u,v bound an omitted
+// For any pair of elements, two independent neutral gases u,v bound an omitted
 // composition t in *every* projected balance. In t = a u + b v, Cramer's
 // rule bounds |a| and |b| by max(t)*max_count: the denominator is a
 // nonzero integer, and each determinant subtracts nonnegative products.
 // Keep all products exact and allow a factor of two for the log comparison.
 template<class Below>
 bool bounded_by_binary_gases(const Model& model,const Evaluation& state,
-                             const ElementVector& t,double mixture_moles,const Below& below) {
-    if(model.active_elements.size()!=2)return false;
-    const size_t x=model.active_elements[0],y=model.active_elements[1];
+                             const ElementVector& t,size_t x,size_t y,double mixture_moles,const Below& below) {
+    if(x==y)return false;
     constexpr double max_count=0x1p26;
     const auto eligible=[&](const ElementVector& atoms) {
         for(size_t e=0;e<element_count;++e) {
@@ -233,7 +232,13 @@ bool negligible_trace(const Model& model,const Evaluation& state,size_t i,
     }
     for(size_t e=0;e<element_count;++e) {
         if(!species.atoms[e] || below(species.atoms[e],atoms[e]))continue;
-        if(!bounded_by_binary_gases(model,state,species.atoms,mixture_moles,below))return false;
+        // A spectator (e.g. Ar in CO2) need not participate in this bound.
+        // Each candidate pair must span the entire trace formula, including
+        // zeros outside the two selected elements.
+        const bool bounded=std::any_of(model.active_elements.begin(),model.active_elements.end(),[&](int other) {
+            return bounded_by_binary_gases(model,state,species.atoms,e,other,mixture_moles,below);
+        });
+        if(!bounded)return false;
         break;
     }
     if(species.charge && !all_charge_traces && !below(species.charge,electrons))return false;
