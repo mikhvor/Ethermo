@@ -841,10 +841,16 @@ static void trace_solid_in_molecular_vapor_tests() {
       {"X2Y(s)",{2,1},true,{},true,10,"synthetic"}};
     Request req{1000,tv?0.:standard_pressure*(1+t),{2,1},{"X","Y","X2Y","X(s)","X2Y(s)"}};
     if(tv)req.volume_m3=gas_constant*1000/standard_pressure;
-    const auto r=solve(req,data);
-    near(amount(r,"X(s)")/(3*t),1,1e-8,"single trace solid in molecular vapor");
-    near(amount(r,"X2Y"),1-2*t,1e-10,"molecular vapor amount");
-    check(amount(r,"X2Y(s)")==0 && r.max_kkt_residual<=1e-8,"molecular vapor stability");
+    // Omitting the inactive molecular solid must not change the result.
+    for(bool listed:{true,false}) {
+      if(!listed)req.candidates.pop_back();
+      const auto r=solve(req,data);
+      if(listed)near(amount(r,"X(s)")/(3*t),1,1e-8,"single trace solid in molecular vapor");
+      near((amount(r,"X(s)")+amount(r,"X"))/(2*amount(r,"Y")),1,1e-8,"molecular trace balance");
+      near(amount(r,"Y")/(2*t),1,1e-8,"molecular trace reference");
+      near(amount(r,"X2Y"),1-2*t,1e-10,"molecular vapor amount");
+      check((!listed || amount(r,"X2Y(s)")==0) && r.max_kkt_residual<=1e-8,"molecular vapor stability");
+    }
   }
 }
 static void no_gas_tp_tests(const std::vector<Species>& data) {

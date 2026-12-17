@@ -1406,6 +1406,34 @@ void check_trace_condensate_in_vapor(const std::filesystem::path& path) {
     }
 }
 
+void check_bromide_vapor(const std::filesystem::path& path) {
+    // BAS has the molecular gas, but no matching molecular solid.
+    // The FMA remainder of the normalized feed is larger than the
+    // Br and Br2 contribution for Nb and comparable to it for B.
+    for(bool nb:{true,false}) {
+        auto job=parse_dos(nb ? "<Noion>V=1,T=400,[Nb]=1,[Br]=5;" : "<Noion>V=1,T=500,[B]=1,[Br]=3;");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        const auto& point=report.points.at(0);
+        const auto& state=direct_state(point);
+        const auto metal=*element_index(nb?"Nb":"B"),br=*element_index("Br");
+        const double ratio=nb?5:3;
+        const auto& feed=state.input_element_moles;
+        Balance balance;
+        balance.add(-std::fma(-ratio,feed[metal],feed[br]));
+        double solid=0;
+        for(const auto& item:state.amounts) {
+            const auto& row=find_species(point.output->snapshot->thermodynamic_data,item.name);
+            balance.add(item.moles*(row.atoms[br]-ratio*row.atoms[metal]));
+            if(item.name==(nb?"Nb(c)":"B(c)"))solid=item.moles;
+        }
+        const double pressure=nb?6753.87262409:16594.21014868;
+        check(report.job.local_astra_catalog_source=="ASTRA.BAS" && balance.trace_matches() &&
+              solid>0 && solid<1e-13 && state.max_kkt_residual<=1e-8 &&
+              std::abs(state.pressure_Pa/pressure-1)<1e-8,"incorrect bromide vapor trace balance");
+    }
+}
+
 void check_gap_hints(const std::filesystem::path& path) {
     // At 320 and 500 K the inputs lie on opposite sides of a small hole
     // between two BAS fits. A single 300-1000 K retry cannot cover both.
@@ -1515,6 +1543,7 @@ void check_installed(const std::filesystem::path& path) {
         check_gap_hints(path);
         check_binary_vapor_excess(path);
         check_trace_condensate_in_vapor(path);
+        check_bromide_vapor(path);
         for(const auto* state:{"P=.1,T=3000","V=1,T=3000","P=.1,I=1500","V=1,U=1500","P=.1,S=5","V=1,S=5"}) {
             for(const auto* name:{"KRb","RbK"}) {
                 auto job=parse_dos(std::string("<Noion>")+state+",(10%K1Rb),(90%Ar),DEL="+name+";");

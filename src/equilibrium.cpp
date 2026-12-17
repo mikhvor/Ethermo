@@ -1619,7 +1619,7 @@ void detail::verify_solution_traces(const Request& req,const std::vector<int>& c
 }
 
 enum class Retry {
-    none, saturation, fixed_charge, fixed_neutral, atomic_ion, mixed_carrier, gas_first, ternary, phase_seed,
+    none, saturation, fixed_charge, fixed_neutral, atomic_ion, mixed_carrier, gas_first, molecular_vapor, ternary, phase_seed,
     required_phase, projected, vapor_projection, exchange, paired_seed,
     other_exchange, other_seed, cross_a, cross_b
 };
@@ -1783,10 +1783,11 @@ Result solve(const Request& req,const std::vector<Species>& data) {
                 catch(const std::runtime_error&) {}
             }
         }
-        // DEL can remove the only pure neutral vapor just as FIX
-        // does. Leave earlier solutions, including centered ones, intact.
-        if(present>=2) {
-            try {return solve_equilibrium(req,data,1000,Retry::mixed_carrier);}
+        // DEL can remove the only pure neutral vapor just as FIX does.
+        // Try the alternate molecular projection last so a poorly
+        // conditioned projection cannot displace a verified solution.
+        if(present>=2)for(const auto retry:{Retry::mixed_carrier,Retry::molecular_vapor}) {
+            try {return solve_equilibrium(req,data,1000,retry);}
             catch(const CalculationCancelled&) {throw;}
             catch(const std::runtime_error&) {}
         }
@@ -2088,7 +2089,8 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     const size_t m = model.active_elements.size();
     // A pure gas carrier for every element makes the gas-only balances
     // feasible. Without them the condensed phase may be essential.
-    const bool retry_vapor=retry==Retry::gas_first;
+    const bool molecular_vapor=retry==Retry::molecular_vapor;
+    const bool retry_vapor=retry==Retry::gas_first || molecular_vapor;
     const bool excluded_vapor=retry==Retry::mixed_carrier && full_req.fixed_species.empty();
     bool can_try_gas_only = retry_vapor ? (!model.solids.empty() || (req.ionized && m>=3 && singly_charged))
                                         : excluded_vapor || model.solids.size()==1;
@@ -2164,6 +2166,20 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
                     retry==Retry::vapor_projection ? PairMode::vapor_projection : PairMode::standard;
     auto pair=exchange && !exchange->salt ? std::nullopt :
               paired_phase(model,req.element_moles,pair_mode,exchange ? exchange->salt : nullptr);
+    // A molecular gas can bind almost the entire feed even when no
+    // condensed form of that molecule exists (e.g. NbBr5). On the
+    // final gas-first retry, cancel the matching gas using its own formula.
+    if(molecular_vapor) {
+        if(model.solids.empty() || (pair && pair->target==0))
+            throw TPNumericalError("No additional molecular vapor balance");
+        if(!pair)for(const auto* gas:model.gases) {
+            checkpoint(req.budget);
+            if(gas->charge)continue;
+            pair=paired_phase(model,req.element_moles,PairMode::standard,gas);
+            if(pair)break;
+        }
+        if(!pair)throw TPNumericalError("No matching molecular vapor");
+    }
     // A prescribed compound is absent from the free catalog. Its
     // formula still cancels the corresponding vapor and clusters
     // together, leaving the excess and the dissociation products.
@@ -2528,7 +2544,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
                 // The only active solid may itself be a trace product
                 // when a stoichiometric gas carries almost the entire feed.
                 // Cancel that gas before computing the amount of the solid.
-                if(pair && (compound_balance || (pair->target==0 &&
+                if(pair && (compound_balance || molecular_vapor || (pair->target==0 &&
                     (full_req.fixed_species.empty() || phases.size()>1 ||
                      (exchange && exchange->salt && !exchange->salt->condensed)))))
                     refine_paired_trace(model,phases,*pair,phase_start,x,state);
