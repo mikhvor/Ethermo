@@ -1697,7 +1697,7 @@ void detail::verify_solution_traces(const Request& req,const std::vector<int>& c
 enum class Retry {
     none, saturation, fixed_charge, fixed_neutral, atomic_ion, mixed_carrier, gas_first, molecular_vapor, ternary, phase_seed,
     required_phase, projected, vapor_projection, exchange, paired_seed,
-    other_exchange, other_seed, cross_a, cross_b, phase_balances, fixed_projection, trace_phase
+    other_exchange, other_seed, cross_a, cross_b, phase_balances, vapor_balances, ion_phase_seed, fixed_projection, trace_phase
 };
 static Result solve_equilibrium(const Request&,const std::vector<Species>&,unsigned,Retry);
 
@@ -1835,8 +1835,9 @@ Result solve(const Request& req,const std::vector<Species>& data) {
             }
         }
         const auto final_attempts=[&]() -> Result {
-            if(present>=4) {
-                try {return solve_equilibrium(req,data,1000,Retry::phase_balances);}
+            if(present>=3)for(const auto retry:{Retry::phase_balances,Retry::vapor_balances,Retry::ion_phase_seed}) {
+                if(retry==Retry::ion_phase_seed && (!req.ionized || req.fixed_species.empty()))continue;
+                try {return solve_equilibrium(req,data,1000,retry);}
                 catch(const CalculationCancelled&) {throw;}
                 catch(const std::runtime_error&) {}
             }
@@ -2054,16 +2055,16 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
             if(!std::isfinite(b)||b<0 || used[e]>b)throw std::runtime_error("Fixed species exceed input element balance");
             const double remainder=b-used[e];
             if(used[e]>0 && remainder==b)throw std::runtime_error("Fixed species element remainder cannot be represented");
-            // Project the unmodified inventory of the free elements only.
-            // A partial subtraction could hide a trace in another balance.
             if(used[e]>0 && remainder>0)shared_fixed_atoms=true;
-            if(retry==Retry::phase_balances && shared_fixed_atoms)
-                throw TPNumericalError("Fixed and free elements overlap");
             req.element_moles[e]=remainder;
         }
         req.candidates.erase(std::remove_if(req.candidates.begin(),req.candidates.end(),[&](const std::string& n){return names.count(n)!=0;}),req.candidates.end());
     }
-    if(retry==Retry::phase_balances && !fixed.empty() &&
+    const bool balance_phases=retry==Retry::phase_balances || retry==Retry::vapor_balances ||
+                              retry==Retry::ion_phase_seed;
+    if(retry==Retry::ion_phase_seed && !shared_fixed_atoms)
+        throw TPNumericalError("No shared inventory for ion phase seed");
+    if(balance_phases && !fixed.empty() &&
        (!fixed_gas_moles || fixed_positive_charge || fixed_negative_charge))
         throw TPNumericalError("No neutral fixed gas carrier");
     // Cancel only an exactly representable fixed charge. Keeping two large
@@ -2182,6 +2183,12 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
         double length=0;for(double v:row)length+=v*v;
         if(length<=std::max(1.0,original)*1e-24)throw std::runtime_error("Charge balance is linearly dependent on element balances");
     }
+    // Partial FIX needs every free element in the projection. Dropping
+    // a dependent row could hide an excess smaller than the bulk feed.
+    const bool full_rank=independent.size()==model.active_elements.size();
+    if(balance_phases && (shared_fixed_atoms || retry==Retry::vapor_balances) &&
+       (independent.size()<3 || !full_rank))
+        throw TPNumericalError("Independent phase balances required");
     model.active_elements = std::move(independent);
     const size_t m = model.active_elements.size();
     // A pure gas carrier for every element makes the gas-only balances
@@ -2251,7 +2258,6 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     if(req.ionized)x.push_back(0);
     const bool crossing=retry==Retry::cross_a || retry==Retry::cross_b;
     const bool reverse=retry==Retry::other_exchange || retry==Retry::other_seed || retry==Retry::cross_b;
-    const bool balance_phases=retry==Retry::phase_balances;
     const bool project_exchange=retry==Retry::exchange || retry==Retry::phase_seed || retry==Retry::paired_seed || reverse || crossing;
     const auto exchange=project_exchange ? halide_exchange(model,reverse) : std::nullopt;
     if((retry==Retry::exchange || reverse || crossing) && !exchange)throw TPNumericalError("No halide exchange balance");
@@ -2493,7 +2499,15 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
                            fixed_gas_moles==0 && model.solids.empty();
     const bool saturated_pair=free_ions && carbon_phase && !gas_first && m==3 && hydrogen>0 && oxygen>0;
     if(saturated_pair)seed_saturated_pair(model,x,iterations,max_iterations);
-    if(retry==Retry::phase_seed || balance_phases) {
+    if(retry==Retry::vapor_balances) {
+        if(!singly_charged)throw TPNumericalError("Unsupported vapor charges");
+        phases.clear();
+        x=initial_gas_guess;
+        if(auto seed=bounded_gas_seed(model,GasSeed::mixed_carrier))x=std::move(*seed);
+        else if(req.ionized) {
+            if(auto ions=atomic_ion_seed(model,true))x=std::move(*ions);
+        }
+    } else if(retry==Retry::phase_seed || balance_phases) {
         const auto seed=detail::condensed_gas_seed(req,model.active_elements,
             {model.gases,model.gas_g},{model.solids,model.solid_g},max_iterations,balance_phases);
         if(!seed || !singly_charged)throw TPNumericalError("No mixed phase seed");
@@ -2645,6 +2659,10 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     // A negative amount at saturation calls for a gas-only trial. The
     // original phase stability check still runs after that trial.
     if(saturated_pair && x.back()<=0)restart_gases();
+    const bool neutral_fix=!fixed_positive_charge && !fixed_negative_charge;
+    const bool independent_feed=!shared_fixed_atoms && neutral_fix;
+    const bool mixed_halides=full_rank && m>=3 && neutral_fix && has_halogen(req.element_moles) &&
+        !exchange_halogen(req.element_moles);
     std::optional<detail::PhaseBalances> balances;
     const auto project_phases=[&] {
         Vector weights;
@@ -2652,9 +2670,39 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
             checkpoint(req.budget);
             weights.push_back(gas_log_weight(model,x,j));
         }
-        return detail::phase_balances(req,model.active_elements,
+        auto rows=detail::phase_balances(req,model.active_elements,
             {model.gases,model.gas_g},{model.solids,model.solid_g},phases,weights);
+        // Build every Newton target from the original inventory. Rounding
+        // each element after FIX separately can invent or erase a trace.
+        if(shared_fixed_atoms && full_rank && m>=3 && (balance_phases || mixed_halides)) {
+            for(auto* group:{&rows.vapor,&rows.condensed})for(auto& row:*group)
+                row.target=detail::fixed_feed_target(row.direction,full_req,model.active_elements,fixed);
+        }
+        return rows;
     };
+    if(retry==Retry::ion_phase_seed && !phases.empty()) {
+        // A small excess can be the only source of a trace vapor. If
+        // all its neutral carriers start too dilute, move along the
+        // balance direction until the first can supply the excess.
+        // This leaves the seed solids at saturation. Rebalance charge
+        // before Newton varies all potentials and phase amounts.
+        const auto initial=project_phases();
+        for(const auto& row:initial.vapor) {
+            if(!row.target || std::abs(row.target)>1e-8*model.scale)continue;
+            const double log_scale=evaluate(model,{},x).log_partition-x[m];
+            double shift=std::numeric_limits<double>::infinity();
+            for(size_t j=0;j<model.gases.size();++j) {
+                checkpoint(req.budget);
+                const double d=row.difference[j];
+                if(model.gases[j]->charge || d*row.target<=0)continue;
+                const double deficit=std::log(std::abs(row.target/d))+log_scale-gas_log_weight(model,x,j);
+                shift=std::min(shift,deficit/std::abs(d));
+            }
+            if(!(shift>0) || !std::isfinite(shift))continue;
+            for(size_t j=0;j<m;++j)x[j]+=std::copysign(shift,row.target)*row.direction[j];
+            x[m+1]-=.5*evaluate(model,{},x).residual.back();
+        }
+    }
     if(retry==Retry::saturation || retry==Retry::ternary || retry==Retry::projected) {
         const detail::FixedVapor fixed_vapor{full_req.element_moles,fixed,fixed_gas_moles,fixed_net_charge};
         const auto candidate=retry!=Retry::saturation ?
@@ -2703,8 +2751,26 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
                 restart_gases();
             }
             ++iterations;
-            if(balance_phases)balances=project_phases();
+            if(balance_phases) {
+                balances=project_phases();
+                if(auto required=balances->required_solid()) {
+                    phases.push_back(*required);
+                    x.push_back(0.);
+                    continue;
+                }
+            }
             state = evaluate(model, phases, x, pair, exchange,balances?&*balances:nullptr);
+            // Above saturation at fixed pressure a phase can be exhausted
+            // before a stationary point exists with all seed phases. Release
+            // a negative trial amount and recheck its affinity after solving.
+            if(retry==Retry::ion_phase_seed && !req.volume_m3 && state.residual[m]>0 && !phases.empty()) {
+                const auto least=std::min_element(x.begin()+phase_start,x.end());
+                if(*least<0) {
+                    phases.erase(phases.begin()+(least-(x.begin()+phase_start)));
+                    x.erase(least);
+                    continue;
+                }
+            }
             if(balances && !req.volume_m3 && !fixed_gas_moles && phases.size()==m) {
                 const auto [leave,amount]=balances->limiting_solid(state.fractions,phases);
                 phases.erase(phases.begin()+static_cast<std::ptrdiff_t>(leave));
@@ -2914,10 +2980,9 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
         phases.push_back(add);
     }
     // Even a converged primary iteration can hide a trace excess in
-    // cancellation between several bulk phases. Verify it independently
-    // when the feed has not been altered by a partial FIX subtraction.
-    const bool independent_feed=!shared_fixed_atoms && !fixed_positive_charge && !fixed_negative_charge;
-    if(!balances && independent_feed && m>=4 && phases.size()>=2) {
+    // cancellation between several bulk phases. In a mixture of two
+    // halides, even the gas alone can contain both bulk salts.
+    if(!balances && (mixed_halides || (independent_feed && m>=4 && phases.size()>=2))) {
         // Fractional formula units cannot be eliminated in integer arithmetic.
         const auto integral=[&](const Species* species) {
             checkpoint(req.budget);
@@ -2936,6 +3001,12 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
         // P_free/P = n_free/(n_free+n_fixed), even for a stoichiometric feed.
         if(!fixed_gas_moles && !balances->determines_vapor())throw TPNumericalError("Indeterminate amount of saturated vapor");
         auto projected=evaluate(model,phases,x,std::nullopt,std::nullopt,&*balances);
+        // A small residual can still move log(n_g) appreciably near
+        // saturation. Check the remaining correction as well as one ulp.
+        if(mixed_halides || (balance_phases && shared_fixed_atoms)) {
+            const auto correction=linear_solve(projected.jacobian,projected.residual,req.budget);
+            if(std::abs(correction[m])>1e-8)throw TPNumericalError("Unresolved saturated vapor amount");
+        }
         Vector rhs(x.size());
         rhs[m]=std::numeric_limits<double>::epsilon()*std::max(1.,std::abs(projected.log_partition));
         const auto delta=linear_solve(std::move(projected.jacobian),std::move(rhs),req.budget);
@@ -2962,21 +3033,24 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     if(!range_error.empty()) {
         if(!req.allow_negligible_traces)throw GasFractionUnderflow(range_error);
         if(rounded_free_gas) {
-            // When FIX and the free mixture share elements, require a
-            // full independent set of positive condensed phases. Check
-            // each amount against the feed before FIX subtraction.
-            if(!independent_feed && (fixed_positive_charge || fixed_negative_charge ||
-                                     m<2 || phases.size()!=m))
+            // With a shared FIX, each active solid must be pinned by
+            // an independent balance. A projected solve can also use
+            // vapor rows checked on the actual amounts below.
+            const bool projected_vapor=balances && (balance_phases || mixed_halides) &&
+                m>=3 && full_rank && !phases.empty();
+            if(!independent_feed && (!neutral_fix || m<2 ||
+                                     (!projected_vapor && phases.size()!=m)))
                 throw GasFractionUnderflow(range_error);
             if(!balances)balances=project_phases();
             if(!independent_feed) {
-                if(!balances->vapor.empty() || balances->condensed.size()!=m)
+                if(balances->condensed.size()!=phases.size() ||
+                   balances->vapor.size()+balances->condensed.size()!=m)
                     throw GasFractionUnderflow(range_error);
-                for(size_t j=0;j<m;++j) {
-                    if(!(x[phase_start+j]>0) ||
-                       !detail::reconcile_fixed_feed(balances->condensed[j],full_req,model.active_elements,fixed))
+                for(size_t j=0;j<phases.size();++j)
+                    if(!(x[phase_start+j]>0))throw GasFractionUnderflow(range_error);
+                for(auto* group:{&balances->vapor,&balances->condensed})for(auto& row:*group)
+                    if(!detail::reconcile_fixed_feed(row,full_req,model.active_elements,fixed))
                         throw GasFractionUnderflow(range_error);
-                }
             }
         }
     }

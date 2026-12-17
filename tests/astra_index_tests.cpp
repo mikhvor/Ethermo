@@ -1525,6 +1525,75 @@ void check_multicomponent_saturation(const std::filesystem::path& path) {
         if(i==2)check(std::abs(state.pressure_Pa-2060.71431608)<1e-6 &&
                       std::abs(n.at("K")/7.45883995848e-9-1)<1e-7,"incorrect silicate vapor");
     }
+    // Two saturated salts compete for the same metal after a neutral FIX.
+    for(const std::string mode:{"Noion","Ion"})for(const std::string axis:{"P=.1","V=1"}) {
+        const auto series=run("<"+mode+">"+axis+",T=300,500,(50%K1F),(50%K1Cl),DEL=K,FIX=F2-.01,Cl2-.01;");
+        check(series.points.size()==2,"missing two-salt FIX points");
+        for(const auto& pt:series.points) {
+            const auto& state=direct_state(pt);
+            std::map<std::string,double> n;
+            for(const auto& item:state.amounts)n[item.name]=item.moles;
+            check(!n.count("K") && n.at("F2")==.01 && n.at("Cl2")==.01 &&
+                  std::abs(n.at("K(c)")-.04)<1e-10 && n.at("KCl(c)")>6 && n.at("KF(c)")>8 &&
+                  state.max_kkt_residual<=1e-8,"shared metal balance after FIX");
+        }
+    }
+    // F + Cl - K leaves exactly 2^-50 moles after the three FIX entries.
+    // The two active salts cancel in this projection, leaving trace vapor.
+    for(const std::string axis:{"P=.1","V=1"}) {
+        const auto series=run("<Noion>"+axis+",T=300,(50%K1F),(50%K1Cl),FIX=K-.02,F-.01,Cl-.01;");
+        const auto& state=direct_state(series.points.at(0));
+        std::map<std::string,double> n;
+        for(const auto& item:state.amounts)n[item.name]=item.moles;
+        const double excess=2*(n.at("F2")+n.at("Cl2")+n.at("ClF"))+4*n.at("ClF3")+6*n.at("ClF5");
+        const double kcl=axis.front()=='V'?1.385406479902812e-29:1.3822692465719193e-32;
+        check(n.at("K(c)")==0 && std::abs(excess/0x1p-50-1)<1e-8 &&
+              std::abs(n.at("KCl")/kcl-1)<1e-7,"trace vapor after shared FIX");
+    }
+    // The total gas rounds to FIX alone. Na2 and Cl2 remain resolvable
+    // and balance each other, even though ClF5 underflows.
+    for(const std::string axis:{"P=.1","V=1"}) {
+        const auto series=run("<Noion>"+axis+",T=300,(50%NaF),(50%NaCl),FIX=Na-.02,F-.01,Cl-.01;");
+        const auto& state=direct_state(series.points.at(0));
+        std::map<std::string,double> n;
+        bool trace=false;
+        for(const auto& item:state.amounts) {
+            n[item.name]=item.moles;
+            if(item.name=="ClF5")trace=item.trace;
+        }
+        const double cl2=axis.front()=='V'?4.75267889935e-75:4.74191652536e-78;
+        check(trace && n.at("Na(c)")==0 && std::abs(n.at("Cl2")/cl2-1)<1e-8 &&
+              std::abs(n.at("Na2")/cl2-1)<1e-8,"rounded gas lost a trace balance");
+    }
+    // With no K atom or dimer, the only carrier of the remaining
+    // potassium excess is the pure solid, even above salt saturation.
+    {
+        const auto series=run("<Noion>P=.1,T=1700,(50%K1F),(50%K1Cl),DEL=K,FIX=F2-.01,Cl2-.01;");
+        const auto& state=direct_state(series.points.at(0));
+        std::map<std::string,double> n;
+        for(const auto& item:state.amounts)n[item.name]=item.moles;
+        check(!n.count("K") && n.at("KCl(c)")==0 && n.at("KF(c)")==0 &&
+              std::abs(n.at("K(c)")-.04-n.at("F")-n.at("Cl")-2*n.at("ClF"))<1e-12,
+              "missing solid after evaporation of both salts");
+    }
+    // At 300 K the two bulk calcium salts consume all but 2^-51
+    // moles of halogen. Both the vapor and the plasma must balance.
+    for(const std::string axis:{"P=.1","V=1"}) {
+        const auto series=run("<Ion>"+axis+",T=300,(1%Ar),(50%CaBr2),(50%CaI2),DEL=Br,I,FIX=Ca-.02,Br2-.02;");
+        const auto& state=direct_state(series.points.at(0));
+        std::map<std::string,double> n;
+        for(const auto& item:state.amounts)n[item.name]=item.moles;
+        check(std::abs((n.at("I2")+n.at("IBr"))/0x1p-52-1)<1e-8 &&
+              n.at("Ca+")>0 && std::abs((n.at("I-")+n.at("Br-"))/n.at("Ca+")-1)<1e-9 &&
+              n.at("CaBr2(c)")>2 && n.at("CaI2(c)")>1,"cold ionized salt vapor");
+    }
+    {
+        const auto series=run("<Ion>P=.1,T=1500,(50%LiF),(50%LiI),DEL=F,I,FIX=Li-.01;");
+        std::map<std::string,double> n;
+        for(const auto& item:direct_state(series.points.at(0)).amounts)n[item.name]=item.moles;
+        check(n.at("LiI(c)")==0 && n.at("LiF(c)")>18 && n.at("LiI")>1 &&
+              n.at("Li")==.01 && std::abs(n.at("I2")-.005)<1e-7,"exhausted salt phase retained");
+    }
     // Without a free potassium atom or dimer, potassium condensate
     // must balance the free halogen after KX and K2X2 cancel.
     for(const std::string axis:{"P=.1","V=1"})for(const std::string carrier:{"","(1%Ar),"}) {

@@ -1001,6 +1001,26 @@ static void normalized_condensate_tests() {
   condensed(rich_x,3,rich_x-2,0);
   condensed(2,rich_y,0,rich_y-3);
 }
+static void shared_element_saturation_tests() {
+  // At P0, yX*yY = yX*yZ = exp(-10) above the two saturated salts.
+  // One ulp of X selects either a third solid or a finite vapor.
+  const std::vector<Species> data{
+    {"X",{1},false,{},true,0,"synthetic"}, {"Y",{0,1},false,{},true,0,"synthetic"},
+    {"Z",{0,0,1},false,{},true,0,"synthetic"}, {"X(s)",{1},true,{},true,-2,"synthetic"},
+    {"XY(s)",{1,1},true,{},true,-10,"synthetic"}, {"XZ(s)",{1,0,1},true,{},true,-10,"synthetic"}};
+  for(double x:{std::nextafter(2.,0.),2.,std::nextafter(2.,3.)}) {
+    Request req{1000,standard_pressure,{x,1,1},{"X","Y","Z","X(s)","XY(s)","XZ(s)"},false};
+    for(int order=0;order<2;++order) {
+      const auto r=solve(req,data);
+      const double gas=amount(r,"X")+amount(r,"Y")+amount(r,"Z");
+      if(x<2)near(gas*std::sqrt(1-8*std::exp(-10.))/(2-x),1,1e-8,"shared salt vapor");
+      else check(gas==0,"unexpected shared salt vapor");
+      check(amount(r,"X(s)")==std::max(0.,x-2),"shared salt excess");
+      std::reverse(req.candidates.begin(),req.candidates.end());
+    }
+  }
+}
+
 static void binary_no_gas_tp_tests() {
   // The only balanced mixture is XYZ. The two inactive phases impose
   // nearly opposing inequalities on the two free element potentials.
@@ -1159,6 +1179,7 @@ int main() { try {
   ionized_no_gas_tp_tests(d);
   normalized_condensate_tests();
   binary_no_gas_tp_tests();
+  shared_element_saturation_tests();
   condensed_trace_tests();
   paired_condensed_trace_tests();
   fixed_condensate_vapor_tests();
@@ -1435,6 +1456,44 @@ int main() { try {
     const double more=std::nextafter(.01,1.);
     check(!detail::reconcile_fixed_feed(row,req,{0,1},{{&a,.01},{&b,more}}),"hidden fixed gas excess");
     check(!detail::reconcile_fixed_feed(row,req,{0,1},{{&b,.01},{&a,more}}),"hidden fixed gas deficit");
+  }
+  // Independently subtracting FIX would create a spurious -2^-52
+  // in A-B-C. A newly constructed balance must target exactly zero.
+  {
+    const Species a{"A",{1},false,{},true,0,"synthetic"},b{"B",{0,1},false,{},true,0,"synthetic"},
+                  c{"C",{0,0,1},false,{},true,0,"synthetic"};
+    Request req{1000,standard_pressure,{4,3,1},{"AB","AC"},false};
+    const std::vector<std::pair<const Species*,double>> fixed{{&a,.02},{&b,.01},{&c,.01}};
+    detail::PairedPhase row{0,-0x1p-52,{},{},{1,-1,-1}};
+    check(!detail::reconcile_fixed_feed(row,req,{0,1,2},fixed),"spurious fixed gas excess accepted");
+    check(detail::fixed_feed_target(row.direction,req,{0,1,2},fixed)==0,"spurious partial FIX target");
+    req.element_moles[0]=std::nextafter(4.,5.);
+    check(detail::fixed_feed_target(row.direction,req,{0,1,2},fixed)==0x1p-50,"partial FIX trace lost");
+  }
+  // A converged primary trial with two solids and one independent gas
+  // row can also establish the tiny free vapor after a large shared FIX.
+  {
+    ElementVector a{},b{},c{};
+    a[*element_index("Na")]=b[*element_index("F")]=c[*element_index("Cl")]=1;
+    auto cluster=a;
+    cluster[*element_index("Na")]=100;
+    const std::vector<Species> vapor{
+      {"A",a,false,{},true,0,"synthetic"}, {"B",b,false,{},true,0,"synthetic"},
+      {"C",c,false,{},true,0,"synthetic"}, {"A(s)",a,true,{},true,0,"synthetic"},
+      {"B(s)",b,true,{},true,0,"synthetic"}, {"Astar",cluster,false,{},true,1000,"synthetic"},
+      {"Afix",a,false,{},true,0,"synthetic"}};
+    Request req{1000,0,{},{"A","B","C","A(s)","B(s)","Astar"},false,gas_constant*1000/standard_pressure};
+    req.element_moles[*element_index("Na")]=0x1p55+16;
+    req.element_moles[*element_index("F")]=16;
+    req.element_moles[*element_index("Cl")]=1;
+    req.fixed_species={{"Afix",0x1p55}};
+    req.allow_negligible_traces=true;
+    const auto r=solve_with_iteration_limit(req,vapor,1000);
+    for(const auto* name:{"A","B","C"})near(amount(r,name),1,1e-8,"shared FIX primary gas");
+    for(const auto* name:{"A(s)","B(s)"})near(amount(r,name),15,1e-8,"shared FIX primary solid");
+    check(std::any_of(r.amounts.begin(),r.amounts.end(),[](const auto& item){
+      return item.name=="Astar" && item.trace;
+    }),"shared FIX primary trace");
   }
   // With two independent solids, the vapor pressures are known even
   // if adding the free gas leaves the fixed amount unchanged in double.

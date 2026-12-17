@@ -373,7 +373,7 @@ std::optional<SaturationCandidate> condensed_gas_seed(const Request& req,const s
             costs[j]-std::log(static_cast<double>(gases.species.size())) : costs[j];
         if(!add_equation(atoms[j],mu,basis,seed.potentials))return {};
     }
-    if(basis.size()!=active.size() || seed.solids.empty())return {};
+    if(basis.size()!=active.size() || (!projected && seed.solids.empty()))return {};
     return seed;
 }
 
@@ -448,7 +448,7 @@ std::optional<Result> try_condensed_tp(const Request& req,const std::vector<int>
     Vector amounts(atoms.size()),lambda(active.size()),totals(active.size());
     unsigned iterations=0;
     std::vector<size_t> columns;
-    const bool project=active.size()>=4 && !gases.species.empty();
+    const bool project=active.size()>=3 && !gases.species.empty();
     if(!condensed_basis(atoms,solids.g_rt,inventory,amounts,iterations,max_iterations,req.budget,
                         project?&columns:nullptr))return std::nullopt;
     if(project && !refine_condensed_basis(req,active,solids,columns,amounts,iterations,max_iterations))

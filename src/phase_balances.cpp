@@ -61,10 +61,10 @@ void eliminate(Vector& dst,const Vector& src,double a,double b) {
 }
 } // namespace
 
-bool reconcile_fixed_feed(PairedPhase& row,const Request& original,const std::vector<int>& active,
-                          const std::vector<std::pair<const Species*,double>>& fixed) {
-    if(row.direction.size()!=active.size())return false;
-    Vector coefficients=row.direction,amounts;
+double fixed_feed_target(const Vector& direction,const Request& original,const std::vector<int>& active,
+                         const std::vector<std::pair<const Species*,double>>& fixed) {
+    if(direction.size()!=active.size())throw TPNumericalError("Missing phase balance direction");
+    Vector coefficients=direction,amounts;
     for(Index j=0;j<active.size();++j) {
         checked_integer(coefficients[j]);
         amounts.push_back(original.element_moles[active[j]]);
@@ -72,10 +72,16 @@ bool reconcile_fixed_feed(PairedPhase& row,const Request& original,const std::ve
     for(const auto& item:fixed) {
         if(original.budget)original.budget->checkpoint();
         if(!item.second)continue;
-        coefficients.push_back(-dot(row.direction,*item.first,active));
+        coefficients.push_back(-dot(direction,*item.first,active));
         amounts.push_back(item.second);
     }
-    const double excess=projected_feed(coefficients,amounts);
+    return projected_feed(coefficients,amounts);
+}
+
+bool reconcile_fixed_feed(PairedPhase& row,const Request& original,const std::vector<int>& active,
+                          const std::vector<std::pair<const Species*,double>>& fixed) {
+    if(row.direction.size()!=active.size())return false;
+    const double excess=fixed_feed_target(row.direction,original,active,fixed);
     if(std::abs(row.target-excess)>1e-10*std::abs(excess))return false;
     row.target=excess;
     return true;
@@ -138,10 +144,30 @@ PhaseBalances phase_balances(const Request& req,const std::vector<int>& active,
         };
         append(gases.species,balance.difference);
         append(solids.species,balance.solid_difference);
-        if(pinned[i])balance.direction=std::move(rows[i]);
+        balance.direction=std::move(rows[i]);
         (pinned[i]?result.condensed:result.vapor).push_back(std::move(balance));
     }
     return result;
+}
+
+std::optional<Index> PhaseBalances::required_solid() const {
+    // When all gases contribute to one side of a projected balance,
+    // a sole solid on the other side must be present. Active solids
+    // have already been eliminated from the vapor rows.
+    for(const auto& row:vapor) {
+        bool positive=row.target<0,negative=row.target>0;
+        for(double d:row.difference) {positive|=d>0;negative|=d<0;}
+        if(positive==negative)continue;
+        std::optional<Index> only;
+        for(Index i=0;i<row.solid_difference.size();++i) {
+            const double d=row.solid_difference[i];
+            if(positive ? d>=0 : d<=0)continue;
+            if(only) {only.reset();break;}
+            only=i;
+        }
+        if(only)return only;
+    }
+    return std::nullopt;
 }
 
 bool PhaseBalances::determines_vapor() const {

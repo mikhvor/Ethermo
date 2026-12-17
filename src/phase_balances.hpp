@@ -12,6 +12,12 @@ struct PairedPhase {
 
 // Recompute the signed balance from the original input before subtraction
 // of FIX could lose a small excess to rounding.
+double fixed_feed_target(const std::vector<double>& direction,const Request& original,
+                         const std::vector<int>& active,
+                         const std::vector<std::pair<const Species*,double>>& fixed);
+
+// For an already computed trial, only accept the original target when it
+// agrees with the one used to obtain that trial.
 bool reconcile_fixed_feed(PairedPhase&,const Request& original,const std::vector<int>& active,
                           const std::vector<std::pair<const Species*,double>>& fixed);
 
@@ -22,6 +28,8 @@ struct PhaseBalances {
 
     // At fixed pressure the amount of vapor must be determined by the feed.
     bool determines_vapor() const;
+    // A vapor balance can force a unique additional solid to be present.
+    std::optional<std::size_t> required_solid() const;
     std::pair<std::size_t,double> limiting_solid(const std::vector<double>& fractions,
                                                  const std::vector<std::size_t>& phases) const;
     bool exchange(std::size_t entering,std::vector<std::size_t>& phases,
