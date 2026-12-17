@@ -1381,6 +1381,39 @@ static void verify_repeated_constraints(const std::vector<Species>& data) {
         near(a[i].moles,b[i].moles,1e-12,"repeated constraints changed product amount");
     }
 
+    const auto same_exclusions=[](const DosJob& separate,const DosJob& joined) {
+        check(separate.exclusions.size()==2 && joined.exclusions.size()==2,"DEL count: "+separate.source);
+        for(size_t i=0;i<2;++i) {
+            const auto& x=separate.exclusions[i];
+            const auto& y=joined.exclusions[i];
+            check(x.source_name==y.source_name && x.atoms==y.atoms && x.condensed==y.condensed &&
+                  x.charge==y.charge && x.electron==y.electron,"DEL order or identity: "+separate.source);
+        }
+    };
+    for(const std::string prefix:{"<Noion>P=.2,T=2000,PA=.1,(80%N2),(20%O2),",
+                                  "<Noion<Shock>P=.01,I=.1,V=.085,PS=.2,(80%N2),(20%O2),",
+                                  "<Noion<Shock>P=.01,I=.1,V=.085,WS=8000,(80%N2),(20%O2),"}) {
+        same_exclusions(parse_dos(prefix+"DEL=O3,DEL=N1O;"),parse_dos(prefix+"DEL=O3,N1O;"));
+        rejected(prefix+"DEL=O3,DEL=o3;","duplicate DEL in nozzle or shock");
+        rejected(prefix+"FIX=N2-.1,FIX=O2-.2;","repeated FIX in nozzle or shock");
+        rejected(prefix+"FIX=N2-.1,O2-.2;","combined FIX in nozzle or shock");
+    }
+    const std::string mx="<Noion>P=.1,T=1300,[Na]=1,[K]=1,MX1=k*Na,k*K,";
+    same_exclusions(parse_dos(mx+"DEL=Na2,DEL=K2;"),parse_dos(mx+"DEL=Na2,K2;"));
+
+    const std::string fuel="<Noion>P=.1,T=2500,FUEL=(H2),OX=(O2),ALPHA=.5,2,";
+    const auto separate=parse_dos(fuel+"FIX=H2-.1,DEL=O1H,FIX=O2-.2,DEL=O3;");
+    const auto joined=parse_dos(fuel+"FIX=H2-.1,O2-.2,DEL=O1H,O3;");
+    same_exclusions(separate,joined);
+    check(separate.fuel_points.size()==2 && separate.fixed_species.size()==2 && joined.fixed_species.size()==2,
+          "repeated FIX changed ALPHA or fixed species count");
+    for(size_t i=0;i<2;++i) {
+        const auto& x=separate.fixed_species[i];
+        const auto& y=joined.fixed_species[i];
+        check(x.source_name==y.source_name && x.atoms==y.atoms && x.moles_per_kg==y.moles_per_kg,
+              "repeated FIX changed ALPHA species or amount");
+    }
+
     const std::string base="<Noion>P=.1,T=2000,[O]=2,";
     for(bool fix:{false,true}) {
         std::string list=base;

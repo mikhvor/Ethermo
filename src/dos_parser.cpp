@@ -1037,7 +1037,6 @@ DosJob Parser::parse(const AstraDirective* catalog) {
     std::vector<std::pair<size_t,unsigned>> mole_variables;
     bool elements_used=false, components_used=false, repeated_axis=false;
     bool repeated_component=false, zero_literal_portion=false, repeated_composition=false;
-    bool repeated_constraint=false;
     while(true) {
         if(take('[')) {
             elements_used=true;
@@ -1179,8 +1178,9 @@ DosJob Parser::parse(const AstraDirective* catalog) {
                 while(true) {ws();if(pos>=s.size()||s[pos]!=',')break;size_t save=pos++;ws();char c=peek();if(!(digit(c)||c=='+'||c=='-'||c=='.')){pos=save;break;}alphas.push_back(number());if(alphas.size()>20)fail("ALPHA supports at most 20 values");}
                 if(take(';'))break; expect(',');continue;
             }
+            // Each assignment extends the same list. Mode restrictions and
+            // species limits apply to all entries, regardless of grouping.
             if(key=="FIX") {
-                if(!j.fixed_species.empty())repeated_constraint=true;
                 for(;;) {
                     ws(); std::string species_name;
                     while(pos<s.size()) {
@@ -1226,7 +1226,6 @@ DosJob Parser::parse(const AstraDirective* catalog) {
                 if(take(';'))break; expect(','); continue;
             }
             if(key=="DEL") {
-                if(!j.exclusions.empty())repeated_constraint=true;
                 for(;;) {
                     ws(); std::string name;
                     while(pos<s.size() && s[pos]!=',' && s[pos]!=';')formula_character(name);
@@ -1341,8 +1340,6 @@ DosJob Parser::parse(const AstraDirective* catalog) {
         ordinary_dos_mode(j) && !j.exclusions.empty() &&
         std::all_of(j.exclusions.begin(),j.exclusions.end(),[](const auto& e){return e.charge!=0;});
     const bool ordinary=plain_state && (ordinary_dos_state(j) || inactive_only);
-    if(repeated_constraint && !(plain_state && ordinary_dos_mode(j)))
-        fail("repeated FIX or DEL requires an ordinary state");
     const bool allow_continuation=ordinary || (plain_state && supports_constrained_grid(j));
     // ASTRA combines the input portions before applying DEL or FIX to products.
     // Bracketed moles contribute to a single mixture, but only annotate an N series.

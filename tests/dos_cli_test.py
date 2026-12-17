@@ -3513,6 +3513,14 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     ambiguous_alpha=job("<Noion>P=.1,T=1000,FUEL=(C1H4),OX=(C1O2.0000000000000004),ALPHA=1;")
     assert ambiguous_alpha.returncode==2 and b"too close to zero" in ambiguous_alpha.stderr
 
+    for head,joined,separate in (
+        ("<Noion>P=.2,T=2000,PA=.1,(80%N2),(20%O2),","DEL=O3,N1O","DEL=O3,DEL=N1O"),
+        ("<Noion>P=.1,T=2500,FUEL=(C1H4),OX=(O2),ALPHA=1,","FIX=H2-.1,O2-.1","FIX=H2-.1,FIX=O2-.1"),
+    ):
+        expected=parsed(job(head+joined+";"),0)
+        actual=parsed(job(head+separate+";"),0)
+        assert actual["points"]==expected["points"] and actual["candidates"]==expected["candidates"]
+
     fixed_fuel = parsed(job("<Noion>P=.1,T=2500,FUEL=(C1H4),OX=(O2),ALPHA=2,.5,FIX=H2-20;"), 3)
     assert fixed_fuel["status"] == "partial"
     assert [point["status"] for point in fixed_fuel["points"]] == ["error", "ok"]
