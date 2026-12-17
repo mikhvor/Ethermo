@@ -1107,18 +1107,24 @@ DosJob Parser::parse(const AstraDirective* catalog) {
                     ws();std::string name;
                     while(pos<s.size() && s[pos]!=',' && s[pos]!=';' && s[pos]!='(')formula_character(name);
                     normalize_astra_product_prefix(name);
-                    if(name.size()<3 || (name[0]!='k' && name[0]!='K') || name[1]!='*')fail("solution component must be a condensed species k*formula");
+                    const auto prefix=astra_condensed_prefix(name);
+                    if(!prefix || prefix==name.size())fail("solution component must be a condensed species k*formula or an unsigned decimal prefix followed by *formula");
+                    const auto formula=upper(name.substr(prefix));
                     ElementVector atoms{};
-                    try {atoms=parse_formula(name.substr(2),DosFormulaSyntax::astra);}catch(const std::exception& e){fail(std::string("invalid solution component: ")+e.what());}
+                    try {atoms=parse_formula(formula,DosFormulaSyntax::astra);}catch(const std::exception& e){fail(std::string("invalid solution component: ")+e.what());}
                     std::optional<std::array<double,4>> coefficients;
                     if(take('(')) {std::array<double,4> values{};for(size_t i=0;i<values.size();++i){values[i]=number();if(i+1<values.size())expect('$');}expect(')');coefficients=values;}
-                    const auto duplicate=[&](const DosMixtureComponent& c){return upper(c.source_name)==upper(name);};
+                    const auto duplicate=[&](const DosMixtureComponent& c){
+                        return upper(c.source_name.substr(astra_condensed_prefix(c.source_name)))==formula;
+                    };
                     if(std::any_of(mixture.components.begin(),mixture.components.end(),duplicate))fail("duplicate solution component "+name);
                     for(const auto& other:j.mixtures)if(std::any_of(other.components.begin(),other.components.end(),duplicate))fail("solution component belongs to both mixtures: "+name);
                     mixture.components.push_back({name,atoms,coefficients});
                     if(mixture.components.size()>4096)fail("solution component limit exceeded");
                     if(peek()!=',')break;
-                    const auto save=pos++;ws();bool next=false;
+                    // A digit cannot start another assignment. Validate the
+                    // whole prefix with astra_condensed_prefix on the next pass.
+                    const auto save=pos++;ws();bool next=pos<s.size() && digit(s[pos]);
                     if(pos<s.size() && (s[pos]=='k'||s[pos]=='K')) {
                         ++pos;ws();
                         next=pos<s.size() && (s[pos]=='*' || s.compare(pos,astra_printed_star.size(),astra_printed_star)==0);

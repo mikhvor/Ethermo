@@ -8,7 +8,26 @@ using namespace ethermo;
 namespace {
 void check(bool value,const char* message){if(!value)throw std::runtime_error(message);}
 void reject(const std::string& input){bool bad=false;try{(void)parse_dos(input);}catch(const std::runtime_error&){bad=true;}check(bad,"invalid MX syntax accepted");}
+void check_numeric_prefixes(){
+ const std::string salts="<Noion>P=.1,T=1300,(50%NaCl),(50%K1Cl),";
+ const auto reference=parse_dos(salts+"MX1=k*NaCl,K*K1Cl;");
+ for(const std::string key:{"MX1","MX2"})for(const std::string prefix:{"0","1","12","007"}){
+  const auto source=salts+key+"="+prefix+"*NaCl,"+prefix+u8" \uF0DD K1Cl;";
+  const auto job=parse_dos(source);
+  check(job.source==source && job.mixtures.size()==1 && job.mixtures[0].id==static_cast<unsigned>(key[2]-'0'),"numeric MX source or group changed");
+  const auto& components=job.mixtures[0].components;
+  check(components.size()==2 && components[0].source_name==prefix+"*NaCl" && components[1].source_name==prefix+"*K1Cl","numeric MX labels lost");
+  for(size_t i=0;i<2;++i)check(components[i].atoms==reference.mixtures[0].components[i].atoms,"numeric MX changed formula");
+ }
+ const auto mixed=parse_dos(salts+"MX1=k*NaCl,1 2 * K1Cl(1$2$3$4);");
+ const auto& component=mixed.mixtures.at(0).components.at(1);
+ check(component.source_name=="12*K1Cl" && component.coefficients && component.coefficients->at(3)==4,"numeric MX coefficient lost");
+ for(const auto* input:{"MX1=k*NaCl,1*NaCl;","MX1=0*NaCl,12*NACL;","MX1=12*NaCl,MX2=K*NaCl;",
+                        u8"MX1=0\uF0DDNaCl,MX2=1*NaCl;","MX1=*NaCl;","MX2=+1*NaCl;","MX1=K*NaCl,-1*K1Cl;","MX2=12*;"})
+  reject(salts+input);
+}
 void run(){
+ check_numeric_prefixes();
  const auto ideal=parse_dos("<Noion>P=.1,T=2100,(50%SiO2),(30%Al2O3),(20%CaO),MX1=k*SiO2,k*Al2O3,k*CaO;");
  check(ideal.mixtures.size()==1 && ideal.mixtures[0].id==1 && ideal.mixtures[0].components.size()==3,"ideal solution not parsed");
  check(ideal.mixtures[0].components[0].source_name=="k*SiO2" && !ideal.mixtures[0].components[0].coefficients,"ideal component changed");

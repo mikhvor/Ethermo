@@ -1846,6 +1846,8 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     second = parsed(job(source.replace("MX1=", "MX2=")), 0)["points"][0]["result"]
     assert all(x.get("solution_group") == "MX2" for x in second["species"] if x["name"] in ("K(L)", "Na(L)"))
     two = parsed(job(source.replace("MX1=k*K,k*Na", "MX1=k*K,MX2=k*Na")), 0)["points"][0]["result"]
+    numeric = parsed(job(source.replace("MX1=k*K,k*Na", "MX1=0*K,MX2=12*Na")), 0)
+    assert numeric["points"][0]["result"] == two
     two_species = {x["name"]: x for x in two["species"]}
     assert two_species["K(L)"]["solution_group"] == "MX1" and two_species["Na(L)"]["solution_group"] == "MX2"
     # V approximates gas volume only; the true condensed volume is unknown.
