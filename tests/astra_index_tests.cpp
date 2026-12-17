@@ -1525,6 +1525,87 @@ void check_multicomponent_saturation(const std::filesystem::path& path) {
         if(i==2)check(std::abs(state.pressure_Pa-2060.71431608)<1e-6 &&
                       std::abs(n.at("K")/7.45883995848e-9-1)<1e-7,"incorrect silicate vapor");
     }
+    // When the simplex leaves a zero artificial variable, one extra
+    // metal phase can still be required by the original inventory.
+    for(const std::string mode:{"Noion","Ion"})for(const std::string rule:{"",",DEL=Na,Al,Cl"}) {
+        const auto series=run("<"+mode+">P=.1,T=300,(50%NaCl),(50%AlCl3)"+rule+";");
+        const auto& state=direct_state(series.points.at(0));
+        std::map<std::string,double> n;
+        for(const auto& item:state.amounts)n[item.name]=item.moles;
+        const double excess=n.at("Na(c)")+3*n.at("Al(c)");
+        check(n.at("NaCl(c)")>8 && n.at("AlCl3(c)")>3 && n.at("Cl2")==0 &&
+              std::abs(excess/0x1p-51-1)<1e-8 && state.max_kkt_residual<=1e-8,
+              "missing metal after ternary salt condensation");
+    }
+    // The excess F forms F- and Ar+ when the neutral F carriers
+    // are excluded or fixed. Mg and MgF are below the numeric range.
+    for(const std::string axis:{"P=.1","V=1"}) {
+        const auto series=run("<Ion>"+axis+",T=300,(1%Ar),(50%K1F),(50%MgF2),DEL=F,FIX=K-.02,F2-.01;");
+        const auto& state=direct_state(series.points.at(0));
+        std::map<std::string,double> n;
+        std::set<std::string> traces;
+        for(const auto& item:state.amounts) {
+            n[item.name]=item.moles;
+            if(item.trace)traces.insert(item.name);
+        }
+        check(traces.count("Mg") && traces.count("MgF") && n.at("e-")>0 &&
+              std::abs(n.at("F-")/0x1p-49-1)<1e-8 && std::abs(n.at("Ar+")/n.at("F-")-1)<1e-9 &&
+              n.at("F2")==.01 && n.at("K")==.02,"trace bound from an ion and the electron");
+    }
+    // Even without FIX, neutral salt vapor can be much larger than
+    // either side of the excess after the charge contribution cancels.
+    for(const std::string axis:{"P=.1","V=1"}) {
+        const auto series=run("<Ion>"+axis+",T=300,(1%Ar),(50%K1Cl),(50%NaCl),DEL=K,Na,Cl;");
+        std::map<std::string,double> n;
+        for(const auto& item:direct_state(series.points.at(0)).amounts)n[item.name]=item.moles;
+        const double metal=2*(n.at("Na2")+n.at("NaK"))+n.at("K2+")+n.at("e-");
+        const double halogen=2*n.at("Cl2")+n.at("Ar+");
+        check(halogen>0 && std::abs(metal/halogen-1)<1e-8,"shared chlorine trace after DEL");
+    }
+    // Fixing the entire inert gas removes Ar from the free equations.
+    // The remaining salt balance still needs all three free elements.
+    for(const std::string mode:{"Noion","Ion"}) {
+        const auto series=run("<"+mode+">P=.1,T=900,(3.9948%Ar),(48.0026%K1Cl),(48.0026%NaCl),FIX=Ar-1;");
+        std::map<std::string,double> n;
+        for(const auto& item:direct_state(series.points.at(0)).amounts)n[item.name]=item.moles;
+        const double metal=n.at("K")+n.at("Na")+2*(n.at("Na2")+n.at("NaK"))+
+                           (mode=="Ion" ? n.at("K2+")+n.at("e-") : 0.);
+        const double halogen=n.at("Cl")+2*n.at("Cl2")+0x1p-50;
+        check(n.at("Ar")==1 && std::abs(metal/halogen-1)<1e-8,"shared chlorine after inert FIX");
+    }
+    // The projected RHS includes the original FIX terms before rounding
+    // individual free inventories. Both metals share one chlorine pool.
+    {
+        const auto series=run("<Noion>P=.1,T=1100,(50%K1Cl),(50%NaCl),FIX=K-.01,Na-.01,Cl-.02;");
+        std::map<std::string,double> n;
+        for(const auto& item:direct_state(series.points.at(0)).amounts)n[item.name]=item.moles;
+        const double excess=2*(n.at("Na2")+n.at("NaK")-n.at("Cl2"));
+        check(std::abs(excess/0x1p-50-1)<1e-8,"shared chlorine excess lost after FIX");
+    }
+    {
+        const auto series=run("<Ion>P=.1,T=300,1100,2400,(1%Ar),(50%K1Cl),(50%NaCl),DEL=Cl,FIX=K-.02,Cl2-.01;");
+        check(series.points.size()==3,"missing ionized shared halide points");
+        for(const auto& point:series.points) {
+            std::map<std::string,double> n;
+            for(const auto& item:direct_state(point).amounts)n[item.name]=item.moles;
+            const double excess=n.at("Na")+2*(n.at("Na2")+n.at("NaK"))+n.at("K2+")+n.at("e-");
+            check(n.at("Ar+")>0 && std::abs(excess/n.at("Ar+")-1)<1e-8 &&
+                  n.at("K")==.02 && n.at("Cl2")==.01,"dominant K+ and Cl- masked trace imbalance");
+        }
+    }
+    for(const std::string axis:{"P=.1","V=1"}) {
+        const auto bromide=run("<Ion>"+axis+",T=300,(1%Ar),(50%NaBr),(50%AlBr3),DEL=Br,FIX=Na-.02,Br2-.01;");
+        std::map<std::string,double> n;
+        for(const auto& item:direct_state(bromide.points.at(0)).amounts)n[item.name]=item.moles;
+        check(n.at("Br2")==.01 && std::abs(n.at("Br2(c)")/(5*0x1p-53)-1)<1e-8 &&
+              n.at("NaBr(c)")>4 && n.at("AlBr3(c)")>1,"trace Br2 phase removed before refinement");
+        const auto fluoride=run("<Ion>"+axis+",T=300,(1%Ar),(50%LiF),(50%ZnF2),DEL=F,FIX=Li-.02,F2-.01;");
+        n.clear();
+        for(const auto& item:direct_state(fluoride.points.at(0)).amounts)n[item.name]=item.moles;
+        check((n.at("Zn(c)")>0)==(axis=="P=.1") &&
+              std::abs((n.at("Zn(c)")+n.at("Zn"))/0x1p-50-1)<1e-8,
+              "unresolved zinc excess with incomplete initial basis");
+    }
     // Two saturated salts compete for the same metal after a neutral FIX.
     for(const std::string mode:{"Noion","Ion"})for(const std::string axis:{"P=.1","V=1"}) {
         const auto series=run("<"+mode+">"+axis+",T=300,500,(50%K1F),(50%K1Cl),DEL=K,FIX=F2-.01,Cl2-.01;");

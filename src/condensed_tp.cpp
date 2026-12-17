@@ -313,7 +313,8 @@ std::vector<size_t> saturation_order(const Request& req,const std::vector<int>& 
 // additional pure phases. Only the starting point uses this approximation.
 std::optional<SaturationCandidate> condensed_gas_seed(const Request& req,const std::vector<int>& active,
                                                     PhaseCandidates gases,PhaseCandidates solids,
-                                                    unsigned max_iterations,bool projected) {
+                                                    unsigned max_iterations,SeedMode mode) {
+    const bool projected=mode!=SeedMode::standard;
     if(active.size()<2 || solids.species.empty() || (!projected && !req.fixed_species.empty()))return {};
     Vector feed;
     for(int e:active)feed.push_back(req.element_moles[e]);
@@ -373,6 +374,14 @@ std::optional<SaturationCandidate> condensed_gas_seed(const Request& req,const s
             costs[j]-std::log(static_cast<double>(gases.species.size())) : costs[j];
         if(!add_equation(atoms[j],mu,basis,seed.potentials))return {};
     }
+    // A zero artificial variable may leave one potential undetermined.
+    // Complete just the initial estimate using an independent column.
+    // No corresponding amount is assumed in the equilibrium solve.
+    if(mode==SeedMode::complete_basis && basis.size()+1==active.size())
+        for(size_t j=0;j<atoms.size();++j) {
+            check(req.budget);
+            if(amounts[j]==0 && add_equation(atoms[j],costs[j],basis,seed.potentials))break;
+        }
     if(basis.size()!=active.size() || (!projected && seed.solids.empty()))return {};
     return seed;
 }
@@ -395,7 +404,11 @@ static bool refine_condensed_basis(const Request& req,const std::vector<int>& ac
             // Non-integral user tables still use the general test below.
             return true;
         }
-        if(rows.determines_vapor())return false;
+        // A zero artificial basic variable can hide an excess at the
+        // scale of one input ulp. With one independent balance left,
+        // try its lowest-cost compatible solid before requiring vapor.
+        const bool incomplete=rows.determines_vapor();
+        if(incomplete && rows.vapor.size()!=1)return false;
         size_t leave=n;
         const PairedPhase* leaving_row=nullptr;
         Vector trial(n);
@@ -404,6 +417,10 @@ static bool refine_condensed_basis(const Request& req,const std::vector<int>& ac
             if(!a)continue;
             trial[k]=row.target/a;
             if(trial[k]<0 && k<leave) {leave=k;leaving_row=&row;}
+        }
+        if(incomplete) {
+            if(leaving_row)return false;
+            leaving_row=&rows.vapor.front();
         }
         if(!leaving_row) {
             amounts=std::move(trial);
@@ -414,7 +431,7 @@ static bool refine_condensed_basis(const Request& req,const std::vector<int>& ac
         for(size_t j=0;j<n;++j) {
             check(req.budget);
             const auto& d=leaving_row->solid_difference;
-            const double step=-d[j]/d[leave];
+            const double step=incomplete ? (leaving_row->target>0 ? d[j] : -d[j]) : -d[j]/d[leave];
             if(step<=0)continue;
             double cost=solids.g_rt[j];
             for(const auto& row:rows.condensed)for(size_t k:columns) {
@@ -424,7 +441,8 @@ static bool refine_condensed_basis(const Request& req,const std::vector<int>& ac
             if(cost/step<minimum) {minimum=cost/step;enter=j;}
         }
         if(enter==n)return false;
-        *std::find(columns.begin(),columns.end(),leave)=enter;
+        if(incomplete)columns.push_back(enter);
+        else *std::find(columns.begin(),columns.end(),leave)=enter;
         ++iterations;
     }
     return false;

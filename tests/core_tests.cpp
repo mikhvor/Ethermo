@@ -1665,6 +1665,59 @@ int main() { try {
     if(!tv)req.pressure_Pa*=2;
     check(unbounded(),"third element discarded from trace carrier");
   }
+  // A single ulp of metal in excess of X must enter the stable solid,
+  // even when a simplex pivot first rounds that amount to zero.
+  for(bool reverse:{false,true}) for(bool prefer_a:{false,true}) {
+    const double eps=std::numeric_limits<double>::epsilon();
+    std::vector<Species> phases{
+      {"A",{1},false,{},true,80,"synthetic"},
+      {"B",{0,1},false,{},true,80,"synthetic"},
+      {"X",{0,0,1},false,{},true,80,"synthetic"},
+      {"AX(s)",{1,0,1},true,{},true,prefer_a?-50.:-60.,"synthetic"},
+      {"BX(s)",{0,1,1},true,{},true,prefer_a?-60.:-50.,"synthetic"},
+      {"A(s)",{1},true,{},true,0,"synthetic"},
+      {"B(s)",{0,1},true,{},true,0,"synthetic"}};
+    if(reverse)std::reverse(phases.begin(),phases.end());
+    Request req{1000,standard_pressure,{1+eps,1,2},{}};
+    for(const auto& item:phases)req.candidates.push_back(item.name);
+    const auto state=solve(req,phases);
+    near(amount(state,"A(s)"),prefer_a?eps:0.,0,"incorrect A(s) excess");
+    near(amount(state,"B(s)"),prefer_a?0.:eps,0,"incorrect B(s) excess");
+    near(amount(state,"AX(s)"),prefer_a?1.:1.+eps,0,"incorrect AX(s) inventory");
+    near(amount(state,"BX(s)"),prefer_a?1.:1.-eps,0,"incorrect BX(s) inventory");
+  }
+  // AB, A+ and e- span both trace atoms and charge. The bound using A+
+  // must be refused when the electron is itself too dilute, even when
+  // a second ion keeps the total charge well resolved.
+  for(bool tv:{false,true}) for(bool weak:{false,true}) {
+    const double g=weak?710.:800.;
+    std::vector<Species> gases{
+      {"AB",{1,1},false,{},true,0,"synthetic"},
+      {"A+",{1},false,{},true,0,"synthetic",1},
+      {"e-",{},false,{},true,weak?700.:0.,"synthetic",-1},
+      {"A",{1},false,{},true,g,"synthetic"},
+      {"B",{0,1},false,{},true,g,"synthetic"}};
+    Request req{1000,tv?0.:3*standard_pressure,{weak?3.:2.,1.},{"AB","A+","e-","A","B"},true};
+    if(tv)req.volume_m3=gas_constant*req.temperature_K/standard_pressure;
+    req.allow_negligible_traces=true;
+    if(weak) {
+      gases.push_back({"A-",{1},false,{},true,0,"synthetic",-1});
+      req.candidates.push_back("A-");
+      bool refused=false;
+      try {(void)solve(req,gases);}
+      catch(const std::runtime_error& e) {
+        if(std::string(e.what()).find("underflow in converged state for A, B")==std::string::npos)throw;
+        refused=true;
+      }
+      check(refused,"weak electron incorrectly bounded trace atoms");
+    } else {
+      auto r=solve(req,gases);
+      check(r.amounts[3].trace && r.amounts[4].trace,"unmarked trace bounded by charged carrier");
+      near(amount(r,"AB"),1.,1e-9,"binary bound on B");
+      near(amount(r,"A+"),1.,1e-9,"ionic bound on A");
+      near(amount(r,"e-"),1.,1e-9,"electron in trace bound");
+    }
+  }
   // Ar <=> Ar+ + e- with one mole of Ar. In the weak ionization limit
   // both charge groups have log(n/mol) = -(g/(RT) + log(P/P0))/2.
   for(bool tv:{false,true}) for(double g:{1300.,2000.,5000.}) {
