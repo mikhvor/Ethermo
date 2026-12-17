@@ -75,7 +75,7 @@ void check_astra_transitions() {
 void check_catalog_header_comments() {
     const std::string row = "He,300,2000,40,5,0,0,0,0,0,0;";
     // The catalog directive must not shift errors later on the same line.
-    for (const std::string name : {"Inb","Inbibl","In co mp","Inc","In\tbibl"}) {
+    for (const std::string name : {"Inb","Inbibl","In co mp","Inc","In\tbibl","Inb<Inc","Incomp<Inbibl"}) {
         const auto prefix="<Noion<"+name+">VAR=He,T=";
         const auto source=prefix+"?,P=.1,[He]=1;\r\n"+row+"\r\nENDEND";
         rejects([&]{parse_dos(source);},"line 1, column "+std::to_string(prefix.size()+1)+": expected decimal number");
@@ -124,6 +124,33 @@ void check_catalog_header_comments() {
             rejects([&]{parse_dos(head+damaged+table);},"Inbibl");
         rejects([&]{parse_dos(head+" помета\r\n"+marker);},"count");
         rejects([&]{parse_dos(head+"\r\nпомета;"+table);},"fields");
+    }
+}
+void check_catalog_directives() {
+    const std::string body="P=.1,T=1000,[H]=1;\nH,300,6000,45,5,0,0,0,0,0,0;\n";
+    for(const std::string head:{"<Noion<Incomp<Inbibl>","<Noion<Inbibl<Incomp>",
+            "<Inb<Noion<Inc>","<In co mp>\r\n<Noion<\nInb\nibl>"}) {
+        for(const bool overlay:{true,false}) {
+            const auto text=head+body+(overlay?"END":"ENDEND");
+            check(dos_record_terminator(head)==AstraRecordTerminator::end &&
+                  extract_dos_report_input("Исходные данные\n"+text+"\n")==text,
+                  "combined catalog directives must accept both report markers");
+            const auto job=parse_dos(text);
+            check(job.source==text && job.astra_overlay_database==overlay &&
+                  job.astra_user_database!=overlay && !job.ionized,
+                  "combined catalog directives must select the mode by terminator");
+            const auto report=execute_dos(job,{},nasa_species());
+            const auto& point=report.points.at(0);
+            check(point.error.empty() && point.output &&
+                  (std::find(point.candidates.begin(),point.candidates.end(),"H2")!=point.candidates.end())==overlay,
+                  "only END may add molecular hydrogen to the supplied H table");
+        }
+    }
+    for(const std::string head:{"<Noion<Incomp<Inc>","<Noion<Inbibl><In b>",
+            "<Inb<Inc<Noion<INB>","<Incomp<Inbibl<Inc\r\nomp>"}) {
+        const auto text=head+body+"ENDEND";
+        rejects([&]{parse_dos(text);},"Уберите повтор");
+        rejects([&]{extract_dos_report_input("Исходные данные\n"+text+"\n");},"Уберите повтор");
     }
 }
 void check_condensed_entropy() {
@@ -573,6 +600,7 @@ void check_vt_catalog_states() {
 int main(){try{
  check_astra_transitions();
  check_catalog_header_comments();
+ check_catalog_directives();
  check_private_table_fields();
  check_private_condensed_intervals();
  check_condensed_entropy();
@@ -732,7 +760,6 @@ int main(){try{
   empty.astra_user_species=std::make_shared<const std::vector<Species>>();
   rejects([&]{execute_dos(empty,{},nasa_species());},"invalid species record count");
  }
- rejects([&]{parse_dos("<Noion<Incomp<Inbibl>P=.1,T=1000,[H]=2;"+record+"END");},"invalid document");
  auto repeated=parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2;"+record+record+"END");
  check(repeated.astra_user_species->size()==2,"Incomp identical source rows lost");
  const auto lowercase=parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2;h2,300,1200,60,7,0,0,0,0,0,2000;END");

@@ -321,6 +321,47 @@ bool prepare_noion_exclusions(DosJob& job,const fs::path& file,std::optional<std
     return true;
 }
 
+std::vector<Species> neutral_supplement(const std::string& bytes) {
+    auto block=parse_astra_thermo_block(decode_dos_file(bytes).text,AstraRecordTerminator::end);
+    if(block.terminator!=AstraRecordTerminator::end)
+        throw std::runtime_error("local supplement requires END, found ENDEND");
+    if(std::any_of(block.species.begin(),block.species.end(),[](const Species& row){return row.charge!=0;}))
+        throw std::runtime_error("local supplement requires neutral rows");
+    validate_astra_overlay(block.species);
+    return std::move(block.species);
+}
+
+// A mixed DEL must see both directories at once. Keep the original DEL
+// order and all intervals until the merged catalog has resolved each name.
+bool mixed_supplement(DosJob& job,DosJob& filtered,const fs::path& file,const std::vector<Species>& identities) {
+    if(filtered.exclusions.empty() || std::any_of(job.exclusions.begin(),job.exclusions.end(),[](const auto& item){
+        return item.charge || item.condensed || item.electron;
+    }))return false;
+    const auto path=dos_io_path(file);
+    if(!catalog_exists(path))return false;
+    std::string bytes;
+    std::vector<Species> rows;
+    try {
+        bytes=read_catalog(path);
+        rows=neutral_supplement(bytes);
+    } catch(const std::runtime_error& e) {
+        filtered.warnings.push_back(std::string("Не удалось проверить дополнительные имена DEL в data/astra-incomp.txt. ")+e.what());
+        return false;
+    }
+    DosJob merged=job;
+    merged.astra_user_species=std::make_shared<const std::vector<Species>>(std::move(rows));
+    if(auto valid=skip_missing_gases(merged,nasa_species(),nullptr,identities))merged=std::move(*valid);
+    if(merged.exclusions.size()==filtered.exclusions.size())return false;
+    merged.installed_astra_overlay=merged.astra_overlay_database=true;
+    merged.local_astra_catalog_source="data/astra-incomp.txt";
+#ifdef _WIN32
+    merged.local_astra_catalog_sha256=catalog_sha256(bytes);
+#endif
+    merged.warnings.push_back("DEL применяется к основной базе и к дополнению data/astra-incomp.txt. Остальные строки дополнения сохраняются. Значения пользователя не проверены.");
+    job=std::move(merged);
+    return true;
+}
+
 // Choose one basis for all compositions and temperatures. A missing
 // neutral gas must not turn a plain job into a constrained one and hide
 // an installed supplement. Do not mix properties from two databases.
@@ -352,7 +393,7 @@ bool prepare_gas_exclusions(DosJob& job,const fs::path& file,std::optional<std::
             pending->swap(job.exclusions);
             return false;
         }
-        job=std::move(*filtered);
+        if(!pending || !mixed_supplement(job,*filtered,file,identities))job=std::move(*filtered);
     }
     if(!snapshot)return use_nasa;
     for(const auto& entry:job.exclusions) {
@@ -456,13 +497,7 @@ void prepare_neutral_series(DosJob& job,const std::vector<Species>& supplement,
 }
 
 std::vector<Species> read_text_overlay(const std::string& bytes,DosJob& job,std::vector<DosExclusion>& pending) {
-    auto block = parse_astra_thermo_block(decode_dos_file(bytes).text, AstraRecordTerminator::end);
-    if (block.terminator != AstraRecordTerminator::end)
-        throw std::runtime_error("local supplement requires END, found ENDEND");
-    auto& rows = block.species;
-    if(std::any_of(rows.begin(),rows.end(),[](const Species& row){return row.charge!=0;}))
-        throw std::runtime_error("local supplement requires neutral rows");
-    validate_astra_overlay(rows);
+    auto rows=neutral_supplement(bytes);
     // Resolve every spelling before removing any fit. A repeated name
     // or an isomer must not become an unknown gas by changing DEL order.
     std::set<std::string> excluded;
@@ -496,7 +531,7 @@ std::vector<Species> read_text_overlay(const std::string& bytes,DosJob& job,std:
     if (rows.empty()) return {};
 
     if (job.values.empty() && job.composition_points.empty()) (void)select_astra_records(rows, job.temperature_K, true);
-    return std::move(rows);
+    return rows;
 }
 }
 
@@ -613,10 +648,9 @@ static void load_incomp_base(DosJob& job,const fs::path& file,std::optional<std:
 #ifdef _WIN32
         base->sha256=catalog_sha256(bytes);
 #endif
-        if(!job.installed_astra_overlay && !job.exclusions.empty()) {
-            // A partial catalog can leave some rows to NASA. Their feeds
-            // still count when deciding whether DEL is inactive everywhere.
-            if(!base->supported_compositions.empty())feeds=incomp_bas_inventories(job);
+        if(!job.exclusions.empty()) {
+            // Only supported compositions contributed BAS rows. A gas
+            // confined to a NASA composition still needs its BAS identity.
             load_inactive_exclusions(trial,bytes,feeds,base->rows,true);
             job.inactive_bas_exclusions=std::move(trial.inactive_bas_exclusions);
         }
@@ -759,11 +793,13 @@ void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
     std::vector<DosExclusion> pending;
     const bool allow_supplement=!job.ionized && !inverse && job.fixed_species.empty();
     std::vector<Species> identities;
-    if(!prepare_gas_exclusions(job,file,snapshot_bytes,nasa,allow_supplement?&pending:nullptr,identities))
-        load_selected_catalog(job,file,inverse,snapshot_bytes,pending);
+    if(!prepare_gas_exclusions(job,file,snapshot_bytes,nasa,allow_supplement?&pending:nullptr,identities)) {
+        if(job.installed_astra_overlay)load_incomp_base(job,file,std::move(snapshot_bytes));
+        else load_selected_catalog(job,file,inverse,snapshot_bytes,pending);
+    }
     // FIX or incomplete coverage can still select NASA during loading.
     // Keep BAS-only gas names for DEL, without mixing thermodynamic data.
-    if(!job.local_astra_catalog_source.empty() || identities.empty())return;
+    if(identities.empty() || job.incomp_base || job.local_astra_catalog_source=="ASTRA.BAS")return;
     const auto& builtin=nasa_species();
     for(auto& row:identities)if(!row.condensed && !row.charge) {
         const auto spelling=formula_spelling(row.name);

@@ -580,6 +580,52 @@ void verify_condensed_tv(Result& state,const Request& request,const std::vector<
     }
     check();state.gas_only_condensed_volume_ignored=true;
 }
+
+// No component of any MX group survived selection. The remaining
+// condensates are independent pure phases. Keep the chosen catalog and
+// the gas-first layout used to verify every MX inverse probe.
+static IdealTPResult solve_mx_pure_phases(const IdealTPRequest& input,bool ionized,
+                                          std::optional<double> volume,const std::vector<Species>& data) {
+    const auto& gas=input.gas_species;
+    const auto& phases=input.condensed_groups;
+    const auto& atoms=input.element_moles;
+    const double scale=*std::max_element(atoms.begin(),atoms.end());
+    if(!(scale>0) || phases.size()>(gas.empty()?200u:199u))
+        throw std::invalid_argument("Invalid ideal TP phase count or inventory");
+    if(gas.size()>512)throw std::invalid_argument("Invalid ideal phase size");
+    for(double n:atoms)if(n>0 && n/scale<=1e-12)throw std::runtime_error("inventory outside numerical range");
+    if(volume && gas.empty())throw std::invalid_argument("Ideal V,T requires positive temperature and gas volume, and gas candidates");
+
+    Request request{input.temperature_K,volume?0.:input.pressure_Pa,atoms,gas,ionized,volume};
+    request.budget=input.budget;
+    IdealTPResult out;
+    out.phase_indices.resize(gas.size(),0);
+    for(size_t i=0;i<phases.size();++i) {
+        if(phases[i].size()!=1)throw std::runtime_error("Invalid MX pure phase");
+        request.candidates.push_back(phases[i].front());
+        out.phase_indices.push_back(i+1);
+    }
+    out.result=solve(request,data);
+    const auto& amounts=out.result.amounts;
+    if(amounts.size()!=request.candidates.size())throw std::runtime_error("Invalid MX phase mapping");
+    double gas_moles=0;
+    for(size_t i=0;i<amounts.size();++i) {
+        if(input.budget)input.budget->checkpoint();
+        if(amounts[i].name!=request.candidates[i])throw std::runtime_error("Invalid MX phase identity");
+        if(!amounts[i].condensed)gas_moles+=amounts[i].moles;
+    }
+    if(volume) {
+        verify_condensed_tv(out.result,request,data);
+        const double eos=std::log(gas_moles)+std::log(gas_constant)+std::log(input.temperature_K)-std::log(*volume);
+        const double residual=std::log(out.result.properties.ideal_gas_volume_m3)-std::log(*volume);
+        if(!std::isfinite(residual) || std::abs(residual)>1e-10)
+            throw TPNumericalError("Ideal V,T gas volume balance failed");
+        if(!std::isfinite(eos) || std::abs(eos-std::log(out.result.pressure_Pa))>1e-10)
+            throw TPNumericalError("Ideal V,T equation of state failed");
+    }
+    return out;
+}
+
 void print_elements(std::ostream& out,const ElementVector& atoms,const ElementVector* input=nullptr) {
     for(size_t i=0;i<atoms.size();++i) if(i<4 || atoms[i]!=0 || (input && (*input)[i]!=0)) out<<element_symbols[i]<<'='<<atoms[i]<<' ';
 }
@@ -948,7 +994,7 @@ void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosR
         checkpoint();
         const auto& inactive=job.inactive_bas_exclusions;
         const bool inactive_ion=noion && excluded.charge!=0 && !excluded.electron;
-        const bool inactive_incomp=job.incomp_base && !excluded.charge && !job.installed_astra_overlay;
+        const bool inactive_incomp=job.incomp_base && !excluded.charge;
         const bool absent=(job.local_astra_catalog_source=="ASTRA.BAS" || inactive_ion || inactive_incomp) &&
             std::any_of(inactive.begin(),inactive.end(),[&](const auto& row){
                 if(row.atoms!=excluded.atoms || row.condensed!=excluded.condensed || row.charge!=excluded.charge)return false;
@@ -965,14 +1011,16 @@ void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosR
         const auto* catalog=absent ? &inactive : absent_here ? &fallback->identities : &data;
         // An excluded BAS gas need not exist in NASA. Keep its verified
         // identity in the common report, without requiring a NASA fit.
-        const bool nasa=&data==&nasa_species();
-        if(!absent && !absent_here && !excluded.condensed && !excluded.charge && !excluded.electron &&
+        const bool nasa=&data==&nasa_species() || (job.installed_astra_overlay && !job.incomp_base);
+        const bool partial_base=absent && inactive_incomp && fallback && fallback->feed;
+        if((!absent || partial_base) && !absent_here && !excluded.condensed && !excluded.charge && !excluded.electron &&
            (fallback || (nasa && ordinary_dos_mode(job) && (job.inverse_bas_species || !inactive.empty())))) {
             const auto gas=[&](const Species& row) {
                 checkpoint();
                 return !row.synthetic && !row.condensed && !row.charge && row.atoms==excluded.atoms;
             };
-            const auto& original=fallback ? fallback->identities :
+            if(partial_base)catalog=&data;
+            const auto& original=partial_base ? inactive : fallback ? fallback->identities :
                 job.inverse_bas_species ? *job.inverse_bas_species : inactive;
             if(std::none_of(data.begin(),data.end(),gas) && std::any_of(original.begin(),original.end(),gas)) {
                 catalog=&original;
@@ -2728,7 +2776,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
     }
     // Callers must not mutate the source concurrently while taking the snapshot.
     const bool astra_compositions = user_astra && !job.composition_points.empty();
-    const bool table_del=user_astra && job.local_astra_catalog_source.empty() && !job.exclusions.empty();
+    const bool table_del=user_astra && !job.exclusions.empty() &&
+                         (job.local_astra_catalog_source.empty() || job.installed_astra_overlay);
     // DEL and FIX must be resolved from all identities before selecting
     // active intervals, even when the file contains only one point.
     const bool direct_bas_constraints=user_astra && constrained_bas && !inverse_table;
@@ -3319,7 +3368,19 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                             const BasFallback bas{&*prepared.elements,incomp_del_identities};
                             resolve_dos_species(job,nasa_overlay->identities(),fallback,active_selection_budget,
                                                 incomp_del_identities.empty() ? nullptr : &bas);
-                            if(fallback.excluded_species!=result.excluded_species || fallback.fixed_species!=result.fixed_species)
+                            // Both lookups validated the elements, order and phase of
+                            // the same DEL entries. A replacement can keep a different
+                            // numerical spelling in NASA, e.g. Xe02 instead of Xe2.
+                            bool same_del=fallback.excluded_species.size()==result.excluded_species.size();
+                            for(size_t j=0;same_del && j<result.excluded_species.size();++j) {
+                                const auto& from=result.excluded_species[j];
+                                const auto& to=fallback.excluded_species[j];
+                                if(from==to)continue;
+                                const auto& entry=job.exclusions.at(j);
+                                same_del=!entry.condensed && !entry.charge && !entry.electron &&
+                                         formula_spelling(from)==formula_spelling(to);
+                            }
+                            if(!same_del || fallback.fixed_species!=result.fixed_species)
                                 throw std::runtime_error("Incomp: при переходе на NASA изменились имена DEL или FIX.");
                             point.warnings.insert(point.warnings.end(),fallback.warnings.begin(),fallback.warnings.end());
                             nasa_overlay->exclude(expanded_exclusions(fallback));
@@ -3708,8 +3769,11 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                         throw std::runtime_error(mx_mode+" phase mapping changed within the temperature interval");
                 }
                 auto input=ideal;input.temperature_K=temperature;
-                auto solved=(job.tv || job.uv || job.vs) ? solve_ideal_tv({temperature,v,point_elements,input.gas_species,input.condensed_groups,mx_budget.get()},data)
-                                   : job.ionized ? solve_ion_ideal_tp(input,data) : solve_ideal_tp(input,data);
+                const bool volume_mode=job.tv || job.uv || job.vs;
+                auto solved=resolved.mixtures.empty() ?
+                    solve_mx_pure_phases(input,job.ionized,volume_mode?std::optional<double>{v}:std::nullopt,data) :
+                    volume_mode ? solve_ideal_tv({temperature,v,point_elements,input.gas_species,input.condensed_groups,mx_budget.get()},data) :
+                    job.ionized ? solve_ion_ideal_tp(input,data) : solve_ideal_tp(input,data);
                 if(solved.phase_indices.size()!=solved.result.amounts.size())throw std::runtime_error("Invalid MX phase mapping");
                 for(size_t k=0;k<solved.phase_indices.size();++k) {
                     const auto phase=solved.phase_indices[k];

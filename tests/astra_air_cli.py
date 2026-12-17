@@ -1796,6 +1796,52 @@ def check_install(long_path=False):
             applied, = [w for w in filtered["warnings"] if w.startswith("DEL=Ar2 ")]
             assert "применено" in applied and "data/astra-incomp.txt" in applied
             assert any("DEL=Ar99" in w and "пропущено" in w for w in filtered["warnings"])
+        # A DEL spanning the supplement and the base must retain the He
+        # replacement, even across mixtures and a single hot NASA point.
+        original_text = text.read_bytes()
+        for source_job in ("<Noion>P=.1,T=1000,[He]=1,[Ar]=1,[Xe]=1,",
+                           "<Noion>V=1,T=1000,1500,9000,1200,(N0%He),(80%Ar),(N1%Xe),"
+                           "N0=20,0,20,N1=10,20,0,"):
+            reference = invoke(source_job.replace("<Noion>", "<Noion<Incomp>") + "DEL=Xe2;\n" + he + "END")
+            for names in ("Ar2,Xe2", "Xe2,Ar2,Ar99", "Ar02,Xe2"):
+                mixed = invoke(source_job + "DEL=" + names + ";")
+                assert mixed["thermodynamic_data"]["local_astra_catalog_source"] == "data/astra-incomp.txt"
+                assert [e["input"] for e in mixed["excluded_species"]] == [
+                    n for n in names.split(",") if n != "Ar99"]
+                assert {e["resolved"] for e in mixed["excluded_species"]} == {"Ar2", "Xe2"}
+                assert len(mixed["points"]) == len(reference["points"])
+                for point, expected in zip(mixed["points"], reference["points"]):
+                    assert point["status"] == "ok" and not {"Ar2", "Xe2"}.intersection(point["candidates"])
+                    assert point["result"] == expected["result"]
+                    assert point.get("incomp_base") == expected.get("incomp_base")
+                assert sum("DEL=Ar99" in w for w in mixed["warnings"]) == int("Ar99" in names)
+        assert text.read_bytes() == original_text
+        # K requires NASA in this fixture. Xe2 has no active BAS row if
+        # only that composition contains Xe. Retain its directory name.
+        for values in ("0,1", "1,0"):
+            prefix = f"<Noion>P=.1,T=1000,[He]=1,[Ar]=1,[Xe]=N0,[K]=N0,N0={values},"
+            for explicit_table in (False, True):
+                job = prefix + "DEL=Ar2,Xe2;"
+                if explicit_table:
+                    job = job.replace("<Noion>", "<Noion<Incomp>") + "\n" + dimer + he + "END"
+                partial = invoke(job)
+                assert [e["resolved"] for e in partial["excluded_species"]] == ["Ar2", "Xe2"]
+                assert len(partial["points"]) == 2
+                for flag, pt in zip(values.split(","), partial["points"]):
+                    assert pt["status"] == "ok" and not {"Ar2", "Xe2"}.intersection(pt["candidates"])
+                    assert (pt["incomp_base"] == "ASTRA.BAS") == (flag == "0")
+                    assert sum("DEL=Xe2" in w and "NASA" in w for w in pt.get("warnings", [])) == int(flag)
+        # The same DEL can resolve to Xe2 in BAS and Xe02 in the
+        # supplement over NASA. Neither spelling may reappear at 9000 K.
+        text.write_text(dimer+he+"Xe02,300,6000,60,7,0,0,0,0,0,1000;\nEND", encoding="ascii")
+        alias = invoke("<Noion>P=.1,T=1000,9000,1200,[He]=1,[Ar]=1,[Xe]=1,DEL=Ar2,Xe2;")
+        assert [x["resolved"] for x in alias["excluded_species"]] == ["Ar2", "Xe2"]
+        assert len(alias["points"]) == 3
+        assert all(p["status"] == "ok" and not {"Ar2", "Xe2", "Xe02"}.intersection(p["candidates"])
+                   for p in alias["points"])
+        text.write_bytes(original_text)
+        invoke("<Noion>P=.1,T=1000,[He]=1,[Ar]=1,[Xe]=1,DEL=Ar2,Xe2,Ar02;",
+               expected=2, error_source=b"Duplicate resolved DEL species")
         # Resolve against the full supplement before removing any intervals.
         for pair in ("Ar2,Ar02", "Ar02,Ar2"):
             invoke(f"<Noion>P=.1,T=1000,[He]=1,[Ar]=1,DEL={pair};",

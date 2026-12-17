@@ -1994,6 +1994,27 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     absent_ps=parsed(job(f"<Noion>P=.1,S={absent_s:.17g},[N]=2,MX1=k*Na;","--candidates","N,N2","--t-min","1299.9","--t-max","1300.1"),0)
     assert abs(absent_ps["points"][0]["result"]["tp_result"]["temperature_K"]-1300)<1e-3
     assert any("не осталось доступных компонентов" in w for w in absent_ps["warnings"])
+    # With all solution components absent, each condensate is a pure phase.
+    # Reuse the ordinary equilibrium at every probe, including ionized P,T.
+    for coord,feed in (("<Noion>V=.01","(100%K68.1Na31.9)"),
+                       ("<Noion>P=.1","[C]=1,[O]=1,[Ar]=1"),
+                       ("<Ion>P=.1","[C]=1,[O]=1,[Ar]=1")):
+        direct=f"{coord},T=1200,{feed}"
+        base=parsed(job(direct+";"),0)["points"][0]["result"]
+        empty_mx=",MX1=K*SiO2,K*FeO;"
+        doc=parsed(job(direct+empty_mx),0)
+        assert any("не осталось доступных компонентов" in w for w in doc["warnings"])
+        state=doc["points"][0]["result"]
+        assert state["species"]==base["species"] and state["pressure_Pa"]==base["pressure_Pa"]
+        assert all("solution_group" not in a for a in state["species"])
+        tv=coord.startswith("<Noion>V")
+        for axis,key in (("U","internal_energy_J") if tv else ("I","enthalpy_J"), ("S","entropy_J_per_K")):
+            target=base["properties"][key]/1000
+            inverse=parsed(job(f"{coord},{axis}={target:.17g},{feed}"+empty_mx,
+                               "--t-min","1199.9","--t-max","1200.1"),0)
+            recovered=inverse["points"][0]["result"]["tv_result" if tv else "tp_result"]
+            assert abs(recovered["temperature_K"]-1200)<1e-3
+            assert not any(a.get("solution_group") for a in recovered["species"])
     for bad in (mx_ps_source.replace("MX1=","FIX=K-.1,MX1="),):
         invalid=job(bad,*mx_ps_args)
         assert invalid.returncode==2 and not invalid.stdout and b"MX1/MX2" in invalid.stderr

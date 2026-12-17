@@ -92,7 +92,19 @@ std::string directive_name(const std::string& abbreviation) {
 bool abbreviation_of(const std::string& prefix,const std::string& full) {
     return prefix.size()>=3 && prefix.size()<=full.size() && full.compare(0,prefix.size(),prefix)==0;
 }
-struct AstraDirective { std::size_t begin,end; };
+struct AstraHeader {
+    struct Selector { std::size_t begin,end; };
+    std::optional<Selector> incomp,inbibl;
+    std::optional<AstraRecordTerminator> terminator;
+    bool noion{};
+
+    bool skip_selector(std::size_t& pos) const {
+        if(incomp && pos==incomp->begin)pos=incomp->end;
+        else if(inbibl && pos==inbibl->begin)pos=inbibl->end;
+        else return false;
+        return true;
+    }
+};
 // DOS recognizes a directive by at least three letters on the same
 // line. A continuation can finish that name but cannot change its prefix.
 std::string directive_token(const std::string& text,size_t& pos,size_t end) {
@@ -246,7 +258,7 @@ public:
             ++pos;
         }
     }
-    DosJob parse(const AstraDirective* catalog=nullptr);
+    DosJob parse(const AstraHeader* catalog=nullptr);
 };
 }
 
@@ -675,7 +687,13 @@ bool ordinary_dos_mode(const DosJob& job) {
 bool ordinary_dos_conditions(const DosJob& job) {
     const bool explicit_table=(job.astra_user_database || job.astra_overlay_database) &&
                               !job.installed_astra_overlay && job.local_astra_catalog_source.empty();
-    return ordinary_dos_mode(job) && (explicit_table || (job.exclusions.empty() && job.fixed_species.empty()));
+    const bool installed_del=job.installed_astra_overlay && job.astra_overlay_database &&
+        !job.ionized && !job.hp && !job.uv && !job.ps && !job.vs && job.fixed_species.empty() &&
+        std::all_of(job.exclusions.begin(),job.exclusions.end(),[](const auto& item){
+            return !item.charge && !item.condensed && !item.electron;
+        });
+    return ordinary_dos_mode(job) && (explicit_table || installed_del ||
+        (job.exclusions.empty() && job.fixed_species.empty()));
 }
 
 // Grid layout is independent of the catalog ultimately used for a job.
@@ -998,7 +1016,7 @@ ElementVector normalized_elements(const ElementVector& raw) {
     return normalized;
 }
 
-DosJob Parser::parse(const AstraDirective* catalog) {
+DosJob Parser::parse(const AstraHeader* catalog) {
     if(s.size()>dos_source_limit) fail("input exceeds 1 MiB");
     const bool table_header=catalog!=nullptr;
     DosJob j{};j.source=s;std::set<std::string> directives; bool technical_units=false, step=false, diagnostic_requested=false;size_t iteration_ranges=0;
@@ -1006,12 +1024,9 @@ DosJob Parser::parse(const AstraDirective* catalog) {
     while(peek()=='<') {
         expect('<');
         do {
-            // The catalog selector has already been validated. Keeping the
+            // The catalog selectors have already been validated. Keeping the
             // original header preserves physical lines and error columns.
-            if(catalog && pos==catalog->begin) {
-                pos=catalog->end;
-                continue;
-            }
+            if(catalog && catalog->skip_selector(pos))continue;
             if(digit(peek())) {
                 const auto integer=[&]() {ws();const size_t start=pos;while(pos<s.size()&&digit(s[pos]))++pos;if(start==pos)fail("expected iteration number");auto value=s.substr(start,pos-start);const auto first=value.find_first_not_of('0');return first==std::string::npos?std::string("0"):value.substr(first);};
                 const auto first=integer();expect('-');const auto last=integer();
@@ -1712,11 +1727,6 @@ DosJob Parser::parse(const AstraDirective* catalog) {
 }
 }
 namespace {
-struct AstraHeader {
-    AstraDirective selector{};
-    std::optional<AstraRecordTerminator> terminator;
-    bool noion{};
-};
 AstraHeader read_astra_header(const std::string& text, std::size_t end) {
     AstraHeader header;
     // Only the leading directive groups describe a catalog. A VAR/DATA
@@ -1740,12 +1750,17 @@ AstraHeader read_astra_header(const std::string& text, std::size_t end) {
         if(token=="ION")header.noion=false;
         const bool overlay = abbreviation_of(token, "INCOMP");
         if (overlay || abbreviation_of(token, "INBIBL")) {
-            if (header.terminator) throw std::runtime_error("Inbibl/Incomp: invalid document (conflicting or repeated database directive)");
-            header.terminator = overlay ? AstraRecordTerminator::end : AstraRecordTerminator::endend;
-            header.selector={begin,p};
+            auto& selector=overlay?header.incomp:header.inbibl;
+            if(selector)throw std::runtime_error(std::string("Inbibl/Incomp: Уберите повтор команды ")+
+                                                 (overlay?"Incomp.":"Inbibl."));
+            selector=AstraHeader::Selector{begin,p};
         }
         --p;
     }
+    // Incomp in either position permits both endings. The marker itself
+    // selects a supplement (END) or a private table (ENDEND).
+    if(header.incomp)header.terminator=AstraRecordTerminator::end;
+    else if(header.inbibl)header.terminator=AstraRecordTerminator::endend;
     return header;
 }
 }
@@ -1791,7 +1806,7 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax,std::vector<siz
     if(!header.terminator)return Parser(text,syntax,number_breaks).parse();
     if(semi==std::string::npos||syntax!=DosFormulaSyntax::astra)throw std::runtime_error("Inbibl/Incomp: invalid document or formula syntax");
     const auto head=text.substr(0,semi+1);
-    auto job=Parser(head,syntax,number_breaks).parse(&header.selector);
+    auto job=Parser(head,syntax,number_breaks).parse(&header);
     if(!supports_astra_thermo_state(job))
         throw std::runtime_error("Inbibl/Incomp: expected an ordinary state");
     auto records = std::string_view(text).substr(semi+1);
