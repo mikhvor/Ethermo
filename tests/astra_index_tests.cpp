@@ -529,6 +529,32 @@ void check_fixed_salt_balances(const std::filesystem::path& path) {
     check(cluster.at("K")==.1 && cluster.at("Bi")==.1 && std::abs(cluster.at("Bi2")-1.025463107)<1e-8 &&
           std::abs(cluster.at("K+")+cluster.at("K2+")+cluster.at("Ar+")-cluster.at("e-"))<1e-8,
           "neutral clusters and ionized vapor after two gas FIX entries");
+
+    // Independent high-precision solution of the partial pressures.
+    // Atomic vapor must balance even with most Na and Cl in clusters.
+    for(bool volume:{false,true})for(bool overlay:{false,true}) {
+        const auto n=run(std::string(overlay?"<Noion<Incomp>":"<Noion>")+(volume?"V=1":"P=.1")+
+                         ",T=1000,(50%NaCl),(50%Ar),FIX=K*NaCl-.5;"+
+                         (overlay?"\nAr,300,400,25,5,0,0,0,0,0,0;\nEND":""));
+        const double sodium=n.at("Na")+2*n.at("Na2"),chlorine=n.at("Cl")+2*n.at("Cl2");
+        const double gas=n.at("NaCl")+2*n.at("Na2Cl2")+3*n.at("Na3Cl3");
+        check(n.at("NaCl(c)")==.5 && n.at("Na(c)")==0 && std::abs(sodium/chlorine-1)<1e-9 &&
+              std::abs(sodium/(volume?4.17157393423e-9:5.21645907239e-9)-1)<1e-9 &&
+              std::abs(n.at("NaCl")/(volume?.05851828527:.06922449197)-1)<1e-9 &&
+              std::abs(gas+sodium-8.05537819305964)<1e-9,"NaCl vapor after condensed FIX");
+    }
+    for(const std::string ratio:{".999999999","1","1.000000001"}) {
+        const auto n=run("<Noion>P=.1,T=500,[Li]=1,[F]="+ratio+",[Ar]=1,FIX=K*Li1F-.01;");
+        const double li=n.at("Li")+2*n.at("Li2")+n.at("Li(c)");
+        const double f=n.at("F")+2*n.at("F2");
+        const double excess=(1-std::stod(ratio))*n.at("Ar");
+        check(n.at("LiF(c)")==.01 && (n.at("Li(c)")>0)==(excess>0) &&
+              (excess==0 ? std::abs(li/f-1)<1e-8 : std::abs((li-f)/excess-1)<1e-6),
+              "lost signed excess after LiF FIX");
+    }
+    const auto li=run("<Ion>P=.001,T=1200,(100%Li1Cl),FIX=Li1Cl-.00001;");
+    check(li.at("LiCl")==1e-5 && std::abs(li.at("LiCl(c)")-23.5880939024)<1e-8 &&
+          std::abs(li.at("Li2Cl2")/6.15550377328e-5-1)<1e-8,"saturation with a small fixed molecular gas");
 }
 
 void check_excluded_vapor(const std::filesystem::path& path) {

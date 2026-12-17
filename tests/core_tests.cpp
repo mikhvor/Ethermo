@@ -180,6 +180,32 @@ static void fixed_condensate_vapor_tests() {
   near(amount(r,"Ar+")*ne/(gas*amount(r,"Ar")*std::exp(-300.)),1,1e-8,"fixed solid Ar ion equilibrium");
   near((amount(r,"Ar+")+amount(r,"Cu+"))/ne,1,1e-8,"fixed solid vapor charge");
 }
+static void fixed_compound_vapor_tests() {
+  // After fixing 0.5 mol of XY(c), n_X=n_Y=t and n_XY=1-t.
+  // At RT/V=P0, t^2/(1-t)=exp(-120). The positive root rounds to
+  // exp(-60), far below one ulp of the molecular gas amount.
+  const std::vector<Species> data{
+    {"X",{1},false,{},true,20,"synthetic"}, {"Y",{0,1},false,{},true,-20,"synthetic"},
+    {"XY",{1,1},false,{},true,-120,"synthetic"}, {"XY(c)",{1,1},true,{},true,-130,"synthetic"},
+    {"Z",{0,0,1},false,{},true,0,"synthetic"}};
+  const double trace=std::exp(-60.),v=gas_constant*1000/standard_pressure;
+  for(bool volume:{false,true})for(double inert:{0.,2.}) {
+    const double p=(1+inert+trace)*standard_pressure;
+    Request req{1000,volume?0.:p,{1.5,1.5,inert},{"X","Y","XY"}};
+    if(inert)req.candidates.push_back("Z");
+    if(volume) {req.volume_m3=v;req.allow_fixed_condensate_volume=true;}
+    req.fixed_species={{"XY(c)",.5}};
+    const auto r=solve(req,data);
+    near(amount(r,"XY(c)"),.5,0,"fixed compound condensate");
+    near(amount(r,"XY"),1,1e-10,"free molecular gas");
+    if(inert)near(amount(r,"Z"),inert,1e-10,"inert gas with fixed compound");
+    for(const auto* name:{"X","Y"})near(amount(r,name)/trace,1,1e-8,"atomic trace after compound FIX");
+    for(double residual:r.element_residuals_mol)near(residual,0,1e-10,"fixed compound atom balance");
+    near(r.pressure_Pa/p,1,1e-9,"fixed compound pressure");
+    near(r.properties.ideal_gas_volume_m3/v,1,1e-9,"fixed compound gas volume");
+    check(r.max_kkt_residual<=1e-8,"fixed compound equilibrium");
+  }
+}
 static void fixed_atomic_ion_tests() {
   // At saturation with zero standard potentials p(X+)=p(e-)=P0.
   // At P0 the solid is absent. At 10 P0 the fixed mole of gas
@@ -1026,6 +1052,7 @@ int main() { try {
   condensed_trace_tests();
   paired_condensed_trace_tests();
   fixed_condensate_vapor_tests();
+  fixed_compound_vapor_tests();
   required_condensate_tests();
   fixed_atomic_ion_tests();
   binary_condensed_tv_tests();

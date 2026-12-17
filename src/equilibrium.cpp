@@ -925,23 +925,28 @@ void verify_salt_traces(const Model& model,const Result& result) {
             throw TPNumericalError("Salt vapor trace balance failed verification");
     }
 }
+enum class PairMode { standard, vapor_projection, fixed_vapor, fixed_compound };
+
 std::optional<PairedPhase> paired_phase(const Model& model,const ElementVector& feed,
-                                        const Species* fixed_ion=nullptr,bool vapor_projection=false,
-                                        const Species* salt=nullptr,bool fixed_vapor=false) {
+                                        PairMode mode=PairMode::standard,const Species* salt=nullptr,
+                                        const Species* fixed_ion=nullptr) {
+    const bool vapor_projection=mode==PairMode::vapor_projection;
+    const bool molecule=mode==PairMode::fixed_compound;
+    const bool fixed_vapor=mode==PairMode::fixed_vapor || molecule;
     if(!fixed_vapor && !model.req.fixed_species.empty() && !fixed_ion &&
        (model.fixed_positive_charge || model.fixed_negative_charge ||
         !feed[*element_index("O")] || !exchange_halogen(feed)))return std::nullopt;
     const auto& active=model.active_elements;
     const auto project=[&](size_t row,double target,double scale,auto difference)->std::optional<PairedPhase> {
-        // Select this formulation only near stoichiometry. Never round
-        // the excess to zero, even when it is below one ulp of the total.
+        // Use the ordinary projections only near stoichiometry. For a
+        // prescribed compound we know which terms cancel in the vapor.
         const bool binary_excess=target!=0 && active.size()==2 && model.solids.size()==1 && !model.req.volume_m3;
         // In the mixed-gas retry, even a small prescribed amount
         // changes the free feed ratio. Keep this excess in the gas
         // equation when the salt itself cancels from the balance.
         const double threshold=fixed_vapor ? 1e-3 :
             binary_excess ? 1e-8 : 8*std::numeric_limits<double>::epsilon();
-        if(std::abs(target)>threshold*scale)return std::nullopt;
+        if(!molecule && std::abs(target)>threshold*scale)return std::nullopt;
         PairedPhase result{row,target,{},{}};
         // The known feed excess itself supplies one sign if FIX
         // removes all free carriers on the other side of a salt.
@@ -954,33 +959,39 @@ std::optional<PairedPhase> paired_phase(const Model& model,const ElementVector& 
             negative|=d<0;
             paired|=d==0 && gas->atoms[active[row]]>0;
         }
-        if(!positive || !negative || (!paired && !binary_excess && !salt))return std::nullopt;
+        if(!positive || !negative || (!paired && (molecule || (!binary_excess && !salt))))return std::nullopt;
         for(const auto* phase:model.solids) {
             checkpoint(model.req.budget);
             result.solid_difference.push_back(difference(*phase));
         }
         return result;
     };
-    std::vector<BinaryPhase> binary;
-    for(const auto* phase:(salt && !salt->condensed ? model.gases : model.solids)) {
-        checkpoint(model.req.budget);
-        if(salt && salt!=phase)continue;
-        const auto entry=binary_phase(active,phase);
-        if(!entry)continue;
-        binary.push_back(*entry);
-        if(vapor_projection)continue;
-        const auto& positions=binary.back();
+    const auto project_binary=[&](const BinaryPhase& positions)->std::optional<PairedPhase> {
+        const auto* phase=positions.phase;
         const int a=active[positions.first],b=active[positions.second];
         const double target=-centered_difference(*phase,a,b,feed[a],feed[b]);
         // Verify a saturated vapor on the full feed when one charged gas
         // has been fixed. This cancels that gas before summing traces.
         const double shift=fixed_ion ? centered_difference(*fixed_ion,a,b,phase->atoms[a],phase->atoms[b])/fixed_ion->charge : 0.;
-        if(fixed_ion && (target!=0 || shift==0))continue;
-        if(auto pair=project(positions.second,target,phase->atoms[b]*feed[a],[&](const Species& s){
+        if(fixed_ion && (target!=0 || shift==0))return std::nullopt;
+        return project(positions.second,target,phase->atoms[b]*feed[a],[&](const Species& s){
             return centered_difference(s,a,b,phase->atoms[a],phase->atoms[b])-s.charge*shift;
-        }))return pair;
+        });
+    };
+    if(salt) {
+        const auto entry=binary_phase(active,salt);
+        return entry ? project_binary(*entry) : std::nullopt;
     }
-    if(salt || fixed_ion || binary.empty())return std::nullopt;
+    std::vector<BinaryPhase> binary;
+    for(const auto* phase:model.solids) {
+        checkpoint(model.req.budget);
+        const auto entry=binary_phase(active,phase);
+        if(!entry)continue;
+        binary.push_back(*entry);
+        if(vapor_projection)continue;
+        if(auto pair=project_binary(*entry))return pair;
+    }
+    if(fixed_ion || binary.empty())return std::nullopt;
     const auto solid_count=binary.size();
     if(vapor_projection) {
         // A carbonate can split into an oxide and CO2. Cancel both bulk
@@ -2149,9 +2160,22 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     // excluded. Its balance contains no oxygen, so replacing the oxygen
     // row by the combined balance always preserves independence.
     const bool fixed_pair=retry==Retry::mixed_carrier && fixed_gas_moles>0 && m==2;
-    const auto pair=exchange && !exchange->salt ? std::nullopt :
-                    paired_phase(model,req.element_moles,nullptr,retry==Retry::vapor_projection,
-                                 exchange ? exchange->salt : nullptr,fixed_pair);
+    const auto pair_mode=fixed_pair ? PairMode::fixed_vapor :
+                    retry==Retry::vapor_projection ? PairMode::vapor_projection : PairMode::standard;
+    auto pair=exchange && !exchange->salt ? std::nullopt :
+              paired_phase(model,req.element_moles,pair_mode,exchange ? exchange->salt : nullptr);
+    // A prescribed compound is absent from the free catalog. Its
+    // formula still cancels the corresponding vapor and clusters
+    // together, leaving the excess and the dissociation products.
+    bool compound_balance=false;
+    if(!pair && retry==Retry::mixed_carrier)for(const auto& item:fixed) {
+        checkpoint(req.budget);
+        const auto* compound=item.first;
+        if(compound->charge || std::count_if(compound->atoms.begin(),compound->atoms.end(),
+                                             [](double n){return n>0;})!=2)continue;
+        pair=paired_phase(model,req.element_moles,PairMode::fixed_compound,compound);
+        if(pair) {compound_balance=true;break;}
+    }
     if(retry==Retry::vapor_projection && !pair)throw TPNumericalError("No matching vapor and condensed pair");
     // With several independent metal vapors a least-squares seed can
     // suppress one gas entirely before the first phase stability check.
@@ -2177,7 +2201,8 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
         if(retry==Retry::atomic_ion || retry==Retry::mixed_carrier) {
             // The seed only estimates the free gas. All condensed
             // candidates still enter the phase stability check.
-            if(!fixed_gas_moles && !excluded_vapor)throw TPNumericalError("No fixed vapor");
+            if(!fixed_gas_moles && !excluded_vapor && !compound_balance)
+                throw TPNumericalError("No fixed vapor or molecular balance");
             auto seed=retry==Retry::atomic_ion ? atomic_ion_seed(model) :
                 bounded_gas_seed(model,GasSeed::mixed_carrier);
             if(!seed && retry==Retry::mixed_carrier && req.ionized)
@@ -2502,7 +2527,8 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
             if (norm < (tight_balance ? 2e-13 : 1e-11)) {
                 // With a gas as the salt carrier the only active solid can
                 // itself be a trace product (e.g. KOH after fixing KBr).
-                if(pair && pair->target==0 && (phases.size()>1 || (exchange && exchange->salt && !exchange->salt->condensed)))
+                if(pair && (compound_balance ||
+                    (pair->target==0 && (phases.size()>1 || (exchange && exchange->salt && !exchange->salt->condensed)))))
                     refine_paired_trace(model,phases,*pair,phase_start,x,state);
                 if(exchange && exchange->total) {
                     refine_paired_trace(model,phases,*exchange->total,phase_start,x,state);
@@ -2668,12 +2694,12 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
             break;
         }
         centered_residual.reset();
-        if(fixed_pair && pair && pair->target!=0 && !req.volume_m3 &&
-           phases.empty() && pair->solid_difference[add]==0) {
+        if(fixed_pair && pair && !req.volume_m3 && phases.empty() && pair->solid_difference[add]==0) {
             // At saturation the gas can shrink by many orders of
-            // magnitude. Estimate it from the excess and place the
-            // limiting element in the new condensed phase initially.
-            seed_excess_gas();
+            // magnitude. Start from the excess or, for exact ratios,
+            // the prescribed vapor. Retain all gases in the solve.
+            if(pair->target!=0)seed_excess_gas();
+            else x[m]=std::log(fixed_gas_moles);
             x.push_back(maximum_condensate(add)/model.scale);
         } else x.push_back(0.0);
         phases.push_back(add);
@@ -2751,7 +2777,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     // result's fixed entries are deliberately excluded from this free balance.
     if(fixed.size()==1 && (fixed.front().first->charge==1 || fixed.front().first->charge==-1) &&
        fixed_net_charge!=0 && !phases.empty())
-        verify_centered_balances(model,result,paired_phase(model,full_req.element_moles,fixed.front().first));
+        verify_centered_balances(model,result,paired_phase(model,full_req.element_moles,PairMode::standard,nullptr,fixed.front().first));
     else verify_centered_balances(model,result,pair);
     if((retry==Retry::ternary || retry==Retry::phase_seed) && m>3) {
         const auto coupled=detail::coupled_phase_elements(req,model.active_elements,
