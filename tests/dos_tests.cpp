@@ -331,12 +331,15 @@ static void verify_fuel_series(const std::vector<Species>& data) {
         }
         for(const auto* bad:{"<Noion>FUEL=(C1H4),OX=(O2),ALPHA=1,P=.1,I=0;",
                              "<Noion>FUEL=(C1H4),OX=(O2),ALPHA=0,P=.1,T=1000;",
-                             "<Noion>FUEL=(C1H4),OX=(O2),ALPHA=1,2,P=.1,.2,T=1000,2000;",
                              "<Noion>FUEL=(C1H4[0]),OX=(O2[0]),ALPHA=1,P=.1,I=1000,2000;",
                              "<Noion>FUEL=(S),OX=(O2),ALPHA=1,P=.1,T=1000;",
                              "<Noion>FUEL=(C1H4),OX=(O2 H8),ALPHA=1,P=.1,T=1000;"}) rejected(bad,"invalid fuel input accepted");
         const auto fuel_thermal=parse_dos("<Noion>FUEL=(C1H4),OX=(O2),ALPHA=1,2,P=.1,T=1000,2000;");
         check(fuel_thermal.fuel_points.size()==2 && fuel_thermal.fuel_thermal_axis=="T" && fuel_thermal.fuel_thermal_values.size()==2,"ALPHA and temperature parse");
+        const auto fuel_grid=parse_dos("<Noion>FUEL=(C1H4),OX=(O2),ALPHA=1,2,P=.1,.2,T=1000,2000;");
+        check(fuel_grid.axis=="ALPHA" && fuel_grid.values==std::vector<double>({1,2}) &&
+              fuel_grid.fuel_thermal_axis=="P" && fuel_grid.fuel_thermal_values==std::vector<double>({.1,.2}) &&
+              fuel_grid.axis2=="T" && fuel_grid.values2==std::vector<double>({1000,2000}),"ALPHA/P/T grid parse");
         const auto singleton_thermal=parse_dos("<Noion<List>FUEL=(C1H4),OX=(O2),ALPHA=1,P=.1,T=1000,2000;");
         check(singleton_thermal.fuel_points.size()==1 && singleton_thermal.fuel_thermal_values.size()==2,"single ALPHA and temperature parse");
 
@@ -948,9 +951,11 @@ static void verify_repeated_state_axes() {
     check(ion.ionized && ion.axis=="T" && ion.values==grid.values2,"repeat in ionized job");
     const auto ion_first=parse_dos("<Ion>P=.1,T=1000,P=.2,[He]=1;");
     check(ion_first.ionized && ion_first.axis=="P" && ion_first.values==grid.values,"first pressure list with ions");
+    const auto fuel_first=parse_dos("<Noion>P=.1,T=1000,P=.2,FUEL=(H2),OX=(O2),ALPHA=1;");
+    check(fuel_first.fuel_thermal_axis=="P" && fuel_first.fuel_thermal_values==grid.values,
+          "repeated pressure for a fuel pair");
     rejected("<Noion<NoSol>P=.1,T=1000,T=1500,[He]=1;","repeat with NoSol");
     for(const auto* input:{"<Noion<NoSol>P=.1,P=.2,T=1000,[He]=1;",
-                           "<Noion>P=.1,T=1000,P=.2,FUEL=(H2),OX=(O2),ALPHA=1;",
                            "<Noion>P=.2,P=.3,T=2000,PA=.1,[He]=1;",
                            "<Noion<Shock>P=.1,I=1,V=.1,P=.2,WS=8000,(100%N2);",
                            "<Noion>P=.1,T=1000,P=.2,[Na]=1,[K]=1,MX1=k*Na,k*K;"})
@@ -3531,6 +3536,29 @@ int main() {
             const auto& fuel_json_points=stopped_fuel_json.object.at("points").array;
             check(fuel_json_points[3].object.at("parameters").object.at("ALPHA").number==2 && fuel_json_points[3].object.at("parameters").object.at("T").number==1500,"ALPHA/T skipped JSON coordinates");
             (void)dos_report(fuel_stopped);
+            const auto fuel_grid=parse_dos("<Noion<Step>T=2000,2500,P=2,-1,1,FUEL=(H2),OX=(O2),ALPHA=1,2;");
+            fuel_token=std::make_shared<CancellationState>();fuel_calls=0;
+            const auto interrupted=execute_dos(fuel_grid,fuel_options,data,fuel_cancel,fuel_token);
+            check(interrupted.points.size()==8 && interrupted.points[0].output && !interrupted.points[7].output,
+                  "ALPHA grid cancellation lost results");
+            for(size_t n=0;n<8;++n) {
+                const auto& pt=interrupted.points[n];
+                check(pt.fuel_index==n/4 && pt.value==1+n/4 && pt.value2==2000+500*((n/2)%2) &&
+                      pt.value3==2-n%2 && pt.input_elements && pt.oxidizer_fuel_ratio,"ALPHA grid coordinates lost");
+            }
+            const auto cancelled_grid=parse(dos_json(interrupted));
+            check(cancelled_grid.object.at("points").array[7].object.at("parameters").object.at("P").number==1,
+                  "cancelled ALPHA grid JSON lost last axis");
+            for(int change=0;change<5;++change) {
+                auto invalid=fuel_grid;
+                if(change==0)invalid.axis2="T";
+                if(change==1)invalid.axis2="V";
+                if(change==2)invalid.values2[1]=0;
+                if(change==3)invalid.values2.clear();
+                if(change==4)invalid.values2.resize(65,1);
+                rejected_product=false;try{(void)execute_dos(invalid,fuel_options,data);}catch(const std::runtime_error&){rejected_product=true;}
+                check(rejected_product,"invalid nested fuel series accepted");
+            }
             auto malformed_fuel_axis=fuel_thermal;malformed_fuel_axis.fuel_thermal_axis="I";
             rejected_product=false;try{(void)execute_dos(malformed_fuel_axis,{},data);}catch(const std::runtime_error&){rejected_product=true;}
             check(rejected_product,"invalid ALPHA thermal axis accepted");

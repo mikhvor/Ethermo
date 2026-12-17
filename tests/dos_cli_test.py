@@ -1549,10 +1549,37 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         assert point["parameters"]=={"ALPHA":alpha,"P":pressure}
         assert point["result"]==one["result"]
     for bad in ("<Noion>P=.1,T=2000,2500,PA=.05,FUEL=(H2),OX=(O2),ALPHA=1,2;",
-                "<Noion>P=.1,.2,T=2000,2500,FUEL=(H2),OX=(O2),ALPHA=1,2;",
                 "<Noion>P=.1,I=1000,2000,FUEL=(H2[0]),OX=(O2[0]),ALPHA=1,2;",
-                "<Noion>V=1,T=1000,1500,FUEL=(H2),OX=(O2),ALPHA=1,2;"):
+                "<Noion>V=1,2,T=1000,0,FUEL=(H2),OX=(O2),ALPHA=1,2;"):
         assert job(bad,*fuel_nozzle_args).returncode==2
+    # DOS visits ALPHA first, then the thermodynamic axes in input order.
+    pair="FUEL=(H2),OX=(O2),ALPHA="
+    for mode,axes,outer,xs,inner,ys in (
+            ("<Noion>", "P=.1,P=.2,T=2000,2500", "P", (.1,.2), "T", (2000,2500)),
+            ("<Noion<Step>", "T=2000,2500,V=2,-1,1", "T", (2000,2500), "V", (2,1)),
+            ("<Noion>", "V=1,2,U=-8000,-7000", "V", (1,2), "U", (-8000,-7000)),
+            ("<Noion>", "P=.1,.2,S=17,18", "P", (.1,.2), "S", (17,18)),
+            ("<Noion>", "S=16,17,V=1,2", "S", (16,17), "V", (1,2))):
+        series=parsed(job(f"{mode}{axes},{pair}.8,1.2;"),0)["points"]
+        assert len(series)==8
+        for i,p in enumerate(series):
+            a,x,y=(.8,1.2)[i//4],xs[(i//2)%2],ys[i%2]
+            assert list(p["parameters"].items())==[("ALPHA",a),(outer,x),(inner,y)]
+            assert p["parameter"] is None and p["value"] is None
+            one=parsed(job(f"<Noion>{outer}={x},{inner}={y},{pair}{a};"),0)["points"][0]
+            for key in ("element_moles","oxidizer_fuel_mass_ratio","candidates","result"):
+                assert p[key]==one[key],(axes,i,key)
+    repeated=parsed(job("<Noion>P=.1,.1,.2,T=2000,2000,2500,"+pair+".8,.8,1.2;"),0)["points"]
+    assert len(repeated)==12 and [p["parameters"]["ALPHA"] for p in repeated]==[.8]*8+[1.2]*4
+    single=parsed(job("<Noion>V=1,2,T=2000,"+pair+"1;"),0)
+    assert [p["parameters"] for p in single["points"]]==[{"ALPHA":1,"V":1},{"ALPHA":1,"V":2}]
+    assert single["input"]["composition_varies_by_point"] is False
+    grid_te=job("<Noion<InTE<PrTE>T=2000,2500,P=1,2,"+pair+".8,1.2;","--dos-output")
+    assert grid_te.returncode==0
+    assert [float(v) for v in re.findall(r'T = [0-9.]+ K  P = ([0-9.]+) кгс/см²',grid_te.stdout.decode('utf-8'))]==[1,2]*4
+    partial=parsed(job("<Noion>P=.1,.2,T=2000,2500,FUEL=(C1H4),OX=(O2),ALPHA=2,.5,FIX=H2-20;"),3)["points"]
+    assert [p["status"] for p in partial]==["error"]*4+["ok"]*4
+    assert partial[3]["parameters"]=={"ALPHA":2,"P":.2,"T":2500}
     alpha_256="<Noion>P=.1,T="+','.join(str(1000+i) for i in range(16))+",FUEL=(H2),OX=(O2),ALPHA="+','.join(['1']*16)+";"
     assert len(parsed(job(alpha_256,"--candidates","H2,O2"),0)["points"])==256
     alpha_260="<Noion>P=.1,T="+','.join(str(1000+i) for i in range(13))+",FUEL=(H2),OX=(O2),ALPHA="+','.join(['1']*20)+";"

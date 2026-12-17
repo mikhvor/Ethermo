@@ -65,6 +65,7 @@ struct DosPoint {
     std::size_t fuel_index{};
     std::optional<double> value;
     std::optional<double> value2;
+    std::optional<double> value3; // ALPHA followed by two thermodynamic coordinates.
     std::optional<ElementVector> input_elements;
     std::optional<double> oxidizer_fuel_ratio;
     std::optional<CommandOutput> output;

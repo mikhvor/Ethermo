@@ -1089,11 +1089,21 @@ DosPointLayout dos_point_layout(const DosJob& job) {
         if(job.hp && std::any_of(job.fuel_points.begin(),job.fuel_points.end(),[](const DosFuelPoint& p){return !p.enthalpy_kJ_kg;}))throw std::runtime_error("FUEL/OX HP energies are incomplete");
     }
     DosPointLayout layout;layout.fuel_thermal=!job.fuel_thermal_axis.empty();
+    const bool volume_mode=job.tv || job.uv || job.vs;
+    const char* thermal_axis=job.hp?"I":job.uv?"U":(job.ps||job.vs)?"S":"T";
     if(layout.fuel_thermal || !job.fuel_thermal_values.empty()) {
-        if(!layout.fuel_thermal || job.fuel_thermal_values.size()<2 || job.fuel_points.empty() || job.axis!="ALPHA" ||
-           !job.axis2.empty() || !job.values2.empty() || job.tv || job.uv || job.ps || job.vs ||
-           (job.fuel_thermal_axis!="P" && (job.hp || job.fuel_thermal_axis!="T")) || job.fuel_points.size()>20 ||
-           std::any_of(job.fuel_thermal_values.begin(),job.fuel_thermal_values.end(),[&](double v){return !std::isfinite(v) || v<=0 || (job.fuel_thermal_axis=="P" && !std::isfinite(v*1e6));}))
+        const auto valid_series=[&](const std::string& axis,const std::vector<double>& values) {
+            if(axis!=(volume_mode?"V":"P") && (job.hp || axis!=thermal_axis))return false;
+            return values.size()>=2 && std::all_of(values.begin(),values.end(),[&](double v){
+                if(axis=="U" || axis=="S")return std::isfinite(v*1000);
+                return std::isfinite(v) && v>0 && (axis!="P" || std::isfinite(v*1e6));
+            });
+        };
+        if(job.fuel_points.empty() || job.fuel_points.size()>20 || job.axis!="ALPHA" ||
+           ((!job.mixtures.empty() || job.no_sol) && (!job.axis2.empty() || volume_mode || job.ps)) ||
+           !valid_series(job.fuel_thermal_axis,job.fuel_thermal_values) ||
+           job.axis2.empty()!=job.values2.empty() || job.axis2==job.fuel_thermal_axis ||
+           (!job.axis2.empty() && !valid_series(job.axis2,job.values2)))
             throw std::runtime_error("Invalid FUEL/OX thermodynamic series");
         for(size_t n=0;n<job.fuel_points.size();++n)
             if(!std::isfinite(job.fuel_points[n].alpha) || job.fuel_points[n].alpha<=0 || job.fuel_points[n].alpha!=job.values[n])
@@ -1101,11 +1111,10 @@ DosPointLayout dos_point_layout(const DosJob& job) {
     }
     layout.values=layout.fuel_thermal?job.fuel_thermal_values:(job.values.empty()?std::vector<double>{0}:job.values);
     layout.two_axes=!job.axis2.empty();
-    if(layout.two_axes && (job.axis.empty() || job.values.empty() || job.values2.empty() || !job.fuel_points.empty() || job.values.size()>point_limit/job.values2.size()))
+    if(layout.two_axes && (job.axis.empty() || job.values.empty() || job.values2.empty() ||
+       (!job.fuel_points.empty() && !layout.fuel_thermal) || layout.values.size()>point_limit/job.values2.size()))
         throw std::runtime_error("Invalid two-axis DOS series");
     layout.composition_varies=job.composition_points.size()>1;
-    const bool volume_mode=job.tv || job.uv || job.vs;
-    const char* thermal_axis=job.hp?"I":job.uv?"U":(job.ps||job.vs)?"S":"T";
     const bool known_axis=job.axis.empty() || job.axis==(volume_mode?"V":"P") || job.axis==thermal_axis;
     if(layout.composition_varies && (!known_axis || (job.values.empty()!=job.axis.empty()) || job.composition_points.size()>20 ||
        (layout.two_axes ? !supports_dos_composition_grid(job) : !job.values2.empty())))
@@ -1123,13 +1132,24 @@ struct DosPreparedPoint {
     std::optional<ElementVector> fuel_elements;
     std::optional<double> oxidizer_fuel_ratio;
     std::string error;
+
+    void set_coordinates(const DosJob& job,const DosPointLayout& layout,DosPoint& point) const {
+        if(layout.fuel_thermal) {
+            point.value=job.fuel_points[fuel_index].alpha;
+            point.value2=first;
+            if(layout.two_axes)point.value3=second;
+        } else {
+            if(!job.values.empty())point.value=first;
+            if(layout.two_axes)point.value2=second;
+        }
+    }
 };
 DosPreparedPoint dos_prepare_point(const DosJob& job,const DosPointLayout& layout,std::size_t i) {
     DosPreparedPoint p;p.index=i;p.composition_index=layout.composition_varies?i/layout.thermal_count:0;
     p.fuel_index=layout.fuel_thermal?i/layout.thermal_count:i;
     const auto ti=i%layout.thermal_count;
-    p.first=layout.fuel_thermal?job.fuel_points[p.fuel_index].alpha:(layout.two_axes?layout.values[ti/job.values2.size()]:layout.values[ti]);
-    p.second=layout.fuel_thermal?layout.values[ti]:(layout.two_axes?job.values2[i%job.values2.size()]:0);
+    p.first=layout.values[layout.two_axes?ti/job.values2.size():ti];
+    if(layout.two_axes)p.second=job.values2[ti%job.values2.size()];
     p.p=job.pressure_MPa;p.t=job.temperature_K;p.h=job.enthalpy_kJ_kg;p.v=job.volume_m3_kg;p.u=job.internal_energy_kJ_kg;p.s=job.entropy_kJ_kg_K;
     try {
         if(!job.composition_points.empty() && !job.composition_points[p.composition_index].error.empty())throw std::runtime_error(job.composition_points[p.composition_index].error);
@@ -1142,7 +1162,8 @@ DosPreparedPoint dos_prepare_point(const DosJob& job,const DosPointLayout& layou
         const auto apply_axis=[&](const std::string& axis,double value) {
             if(axis=="P")p.p=value;else if(axis=="T")p.t=value;else if(axis=="I")p.h=value;else if(axis=="V")p.v=value;else if(axis=="U")p.u=value;else if(axis=="S")p.s=value;
         };
-        apply_axis(job.axis,p.first);if(layout.two_axes)apply_axis(job.axis2,p.second);if(layout.fuel_thermal)apply_axis(job.fuel_thermal_axis,p.second);
+        apply_axis(layout.fuel_thermal?job.fuel_thermal_axis:job.axis,p.first);
+        if(layout.two_axes)apply_axis(job.axis2,p.second);
     } catch(const std::exception& e){p.error=e.what();}
     return p;
 }
@@ -3111,11 +3132,11 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
         const CalculationBudget* active_budget=point_budget?point_budget.get():special_budget ? special_budget.get() : &external_budget;
         const CalculationBudget* active_selection_budget=point_budget?point_budget.get():selection_budget;
         const auto prepared=dos_prepare_point(job,layout,i);
-        DosPoint point; point.index=i; point.composition_index=prepared.composition_index; point.fuel_index=prepared.fuel_index; if(!job.values.empty()) point.value=prepared.first;
+        DosPoint point; point.index=i; point.composition_index=prepared.composition_index; point.fuel_index=prepared.fuel_index;
+        prepared.set_coordinates(job,layout,point);
         if(empirical_inverse) { point.empirical_mx_inverse_trace=std::make_shared<EmpiricalMXInverseTrace>();
             point.empirical_mx_inverse_trace->requested_temperature_K={opts.t_min,opts.t_max};
             point.empirical_mx_inverse_trace->searched_temperature_K={selection_min,selection_max}; }
-        if(layout.two_axes || layout.fuel_thermal)point.value2=prepared.second;
         if(!job.composition_catalogs.empty())point.catalog=job.composition_catalogs.at(prepared.composition_index);
         point.incomp_bas=incomp_bas && (point.catalog==DosPoint::Catalog::common || point.catalog==DosPoint::Catalog::supplement);
         point.input_elements=prepared.fuel_elements;point.oxidizer_fuel_ratio=prepared.oxidizer_fuel_ratio;
@@ -3771,8 +3792,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                 const auto pending=dos_prepare_point(job,layout,j);
                 DosPoint skipped; skipped.index=j; skipped.composition_index=pending.composition_index; skipped.fuel_index=pending.fuel_index;
                 skipped.input_elements=pending.fuel_elements;skipped.oxidizer_fuel_ratio=pending.oxidizer_fuel_ratio;
-                if(!job.values.empty())skipped.value=pending.first;
-                if(layout.two_axes || layout.fuel_thermal)skipped.value2=pending.second;
+                pending.set_coordinates(job,layout,skipped);
                 skipped.error=(stop_reason && *stop_reason==CalculationCancelled::Reason::deadline)?"Calculation deadline exceeded":"Calculation cancelled";
                 if (astra_series) {
                     skipped.input_elements = pending.elements;
@@ -4131,7 +4151,8 @@ std::vector<SegmentPointInput> prepare_dos_segment_inputs(const DosJob& job,cons
             const auto axis=[&](const std::string& name,double value) {
                 if(name=="P")pressure=value;else if(name=="T")temperature=value;else if(name=="I")enthalpy=value;else if(name=="V")volume=value;else if(name=="U")internal=value;else if(name=="S")entropy=value;
             };
-            axis(job.axis,p.first);if(layout.two_axes)axis(job.axis2,p.second);if(layout.fuel_thermal)axis(job.fuel_thermal_axis,p.second);
+            axis(layout.fuel_thermal?job.fuel_thermal_axis:job.axis,p.first);
+            if(layout.two_axes)axis(job.axis2,p.second);
         }
         input.pressure_Pa=pressure*1e6;input.volume_m3=volume;
         input.target_energy_J=(job.uv?internal:enthalpy)*1000;
@@ -4724,7 +4745,12 @@ std::string dos_json(const DosResult& r) {
     }
     if(!r.segment_analysis_json.empty())o<<",\"segment_analysis_range_origin\":"<<q(r.segment_analysis_automatic_range?"catalog":"user_or_default")<<",\"segment_analysis\":"<<r.segment_analysis_json;
     o<<",\"points\":[";
-    for(size_t i=0;i<r.points.size();i++){const auto& p=r.points[i];if(i)o<<',';o<<"{\"index\":"<<p.index<<",\"parameter\":"<<(p.value && !p.value2?q(r.job.axis):"null")<<",\"value\":"; if(p.value && !p.value2)o<<*p.value;else o<<"null"; if(p.value && p.value2)o<<",\"parameters\":{"<<q(r.job.axis)<<':'<<*p.value<<','<<q(r.job.fuel_thermal_axis.empty()?r.job.axis2:r.job.fuel_thermal_axis)<<':'<<*p.value2<<'}';
+    for(size_t i=0;i<r.points.size();i++){const auto& p=r.points[i];if(i)o<<',';o<<"{\"index\":"<<p.index<<",\"parameter\":"<<(p.value && !p.value2?q(r.job.axis):"null")<<",\"value\":"; if(p.value && !p.value2)o<<*p.value;else o<<"null";
+        if(p.value && p.value2) {
+            o<<",\"parameters\":{"<<q(r.job.axis)<<':'<<*p.value<<','<<q(r.job.fuel_thermal_axis.empty()?r.job.axis2:r.job.fuel_thermal_axis)<<':'<<*p.value2;
+            if(p.value3)o<<','<<q(r.job.axis2)<<':'<<*p.value3;
+            o<<'}';
+        }
         write_astra_json(o, p.astra_intervals, std::nullopt, p.astra_overlays);
         if(!p.fixed_species.empty()) {
             o<<",\"fixed_species\":[";
@@ -4909,6 +4935,7 @@ std::string dos_report(const DosResult& r) {
         };
         if(p.value)report_axis(r.job.axis,*p.value);
         if(p.value2)report_axis(r.job.fuel_thermal_axis.empty()?r.job.axis2:r.job.fuel_thermal_axis,*p.value2);
+        if(p.value3)report_axis(r.job.axis2,*p.value3);
         o<<'\n';
         const auto source=composition_source(r.job,p);
         if(!source.kind.empty()) {

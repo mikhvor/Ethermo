@@ -99,7 +99,8 @@ struct DosJob {
     std::string axis2; // Second axis exists when both parameters vary.
     std::vector<double> values2;
     std::shared_ptr<const DosStep> step; // Original progression for validating long series.
-    // Optional thermodynamic axis nested inside each FUEL/OX ALPHA point.
+    // For FUEL/OX, axis holds ALPHA. The first nested thermodynamic
+    // series is stored here and the second, if present, in axis2/values2.
     std::string fuel_thermal_axis;
     std::vector<double> fuel_thermal_values;
     std::vector<std::string> warnings;

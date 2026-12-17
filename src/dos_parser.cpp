@@ -1288,7 +1288,9 @@ DosJob Parser::parse(const AstraDirective* catalog) {
         if(!ordinary_portions)fail("mixed element and mass inputs require an ordinary state");
         j.mixed_element_moles=raw;
     }
-    if(repeated_axis && !allow_continuation)fail("duplicate state variable");
+    const bool fuel_grid=fuel_input && !j.shock && nozzle_conditions.empty() &&
+                         !j.no_sol && j.mixtures.empty() && !table_header;
+    if(repeated_axis && !allow_continuation && !fuel_grid)fail("duplicate state variable");
     if(repeated_composition && !allow_continuation)fail("repeated composition variables require an ordinary state");
     if(repeated_component && !ordinary_portions)fail("duplicate formula");
     if(zero_literal_portion && !(pt && ordinary && !j.ionized)) {
@@ -1396,7 +1398,7 @@ DosJob Parser::parse(const AstraDirective* catalog) {
             j.warnings.push_back("Введённая серия "+energy_axis+" заменена энергией компонентов для каждого состава.");
         }
     }
-    if(allow_continuation) {
+    if(allow_continuation || fuel_grid) {
         // ASTRA visits a run of equal coordinates once, including runs
         // within one assignment. Step still uses a list for its first
         // parameter. Composition rows and replaced energies keep their order.
@@ -1410,8 +1412,10 @@ DosJob Parser::parse(const AstraDirective* catalog) {
     const bool two_axes=first_series && second_values.size()>1;
     if(two_axes && state[0].second.size()>(j.step?extended_point_limit:256)/second_values.size())fail("too many points");
     const size_t thermodynamic_count=state[0].second.size()*second_values.size();
-    if(fuel_input && thermodynamic_count>1 && (two_axes || !(pt||pi) || (pi && state[first_series?0:1].first!="P")))
-        fail("ALPHA supports one P/T axis or a P axis with P,I");
+    if(fuel_input && !fuel_grid && thermodynamic_count>1 && (two_axes || !(pt||pi)))
+        fail("ALPHA thermodynamic grids require a regular FUEL/OX calculation");
+    if(fuel_input && pi && thermodynamic_count>1 && (two_axes || state[first_series?0:1].first!="P"))
+        fail("FUEL/OX component enthalpies replace I for each ALPHA; specify one I");
     if(fuel_input && alphas.size()>256/thermodynamic_count)fail("too many ALPHA and thermodynamic points");
     // A one-point Step is a fixed state for N and ALPHA, not another axis.
     const bool retain_thermodynamic_axis=!(thermodynamic_count==1 && (composition_series || fuel_input || component_energy));
@@ -1461,7 +1465,7 @@ DosJob Parser::parse(const AstraDirective* catalog) {
         }
         j.elements=j.fuel_points.front().elements; j.axis="ALPHA";j.values=alphas;
         if(j.hp)j.warnings.push_back("FUEL/OX component enthalpies replace input I for each ALPHA; reference conditions and heat of mixing are unverified.");
-        if(j.uv)j.warnings.push_back("The directly specified V and U apply to every FUEL/OX mixture; U is not derived from component energies.");
+        if(j.uv)j.warnings.push_back("The specified V and U coordinates apply to every FUEL/OX mixture; U is not derived from component energies.");
     } else if(!mole_variables.empty()) {
         j.warnings.push_back("Переменные N в квадратных скобках задают количества элементов в молях. Это расширение Ethermo. Каждый состав приведён к 1 кг отдельно.");
         for(size_t point=0;point<composition_count;++point) {
