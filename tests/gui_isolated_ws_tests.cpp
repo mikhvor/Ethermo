@@ -373,6 +373,8 @@ int wmain(int argc, wchar_t** argv) {
         const auto& private_points = private_mix.object.at("points").array;
         require(private_mix.object.at("status").text == "partial" && private_points.size() == 2,
                 "GUI lost a composition from the private catalog job");
+        require(read_text(search.window, 2217).find(L"\u0412\u0441\u0435 \u0442\u043e\u0447\u043a\u0438 \u0440\u0430\u0441\u0441\u0447\u0438\u0442\u0430\u043d\u044b") != std::wstring::npos,
+                "catalog warning was mistaken for a point error");
         for (size_t i = 0; i < private_points.size(); ++i) {
             const auto& point = private_points[i].object;
             require(point.at("status").text == "ok" && point.at("candidates").array.size() == 2,

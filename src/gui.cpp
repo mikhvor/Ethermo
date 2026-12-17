@@ -55,7 +55,7 @@ struct StateWork {
     std::shared_ptr<ethermo::CancellationState> cancel=std::make_shared<ethermo::CancellationState>();
     std::atomic<bool> done{false};
     std::string text, json;
-    bool complete=false, error=false;
+    bool complete=false, all_points_ok=false, error=false;
     size_t generation=0;
 };
 std::shared_ptr<StateWork> state_work;
@@ -564,6 +564,9 @@ void calculate_state(HWND window) {
                     result.report_input_count=report_count;
                     work->text=ethermo::dos_report(result); work->json=ethermo::dos_json(result);
                     work->complete=result.status=="complete";
+                    work->all_points_ok=!result.points.empty() &&
+                        std::all_of(result.points.begin(),result.points.end(),
+                                    [](const auto& p){return p.has_full_result();});
                 } catch(const std::exception& e) {work->error=true;work->text=std::string("Ошибка: ")+e.what();}
                   catch(...) {work->error=true;work->text="Ошибка расчёта";}
                 work->done.store(true,std::memory_order_release);
@@ -1001,7 +1004,8 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lpar
                 SetDlgItemTextW(window,state_status_id,work->cancel->cancelled() && !work->complete?
                     (work->error?L"Расчёт отменён":L"Расчёт отменён; частичные результаты доступны в отчёте."):
                     work->error?L"Ошибка задания":work->complete?L"Расчёт завершён; ограничения указаны в отчёте.":
-                    L"Расчёт неполный: проверьте ошибки точек в отчёте.");
+                    work->all_points_ok?L"Все точки рассчитаны. Проверьте ограничения и предупреждения в отчёте.":
+                    L"Расчёт неполный. Проверьте результаты отдельных точек в отчёте.");
             }
             // Publish readiness only after the report, Save button and status agree.
             EnableWindow(GetDlgItem(window,fuel_calculate_id),TRUE);

@@ -3936,7 +3936,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
     for(const auto& p:result.points) {
         if((!p.error.empty() && !p.nozzle_condition_requests.empty() && !p.nozzle_sections.empty()) ||
            p.empirical_mx_result || p.condensate_tv)++partial;
-        else if(p.error.empty() && (p.output||p.uv_result||p.ps_result||p.vs_result||p.shock_result))++success;
+        else if(p.has_full_result())++success;
     }
     result.status=success==result.points.size()?"complete":(success||partial)?"partial":"failed";
     if(job.incomp_base) {

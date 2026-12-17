@@ -108,6 +108,12 @@ struct DosPoint {
         bool nasa_fallback;
     };
     std::optional<TemperatureHint> temperature_hint;
+
+    // The catalog can limit the report even when every point succeeded.
+    bool has_full_result() const {
+        return !skipped && error.empty() && !empirical_mx_result && !condensate_tv &&
+               (output || uv_result || ps_result || vs_result || shock_result);
+    }
 };
 struct DosResult {
     DosJob job;
