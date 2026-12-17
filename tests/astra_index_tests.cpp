@@ -375,6 +375,53 @@ void check_nitrate_transitions(const std::filesystem::path& path) {
         const auto& solution=narrow.points.at(0).ps_result;
         check(solution && solution->tp_result.temperature_K==399,"failed to isolate the 399 K solution");
     }
+
+    // The text fit owns 399 K. The BAS upper polynomial is only used
+    // between that endpoint and the next binary32 temperature.
+    for(const auto* mode:{"<Noion<Incomp>","<Ion<Incomp>"})for(bool volume:{false,true}) {
+        const auto axis=volume?"V=1,S=3.9675310591167929":"P=.1,S=3.9159830823412038";
+        const auto run=[&](double lo,double hi,const std::string& fits="K*N2H4O3,398.9,399,55,5,0,0,0,0,0,0;") {
+            auto job=parse_dos(std::string(mode)+axis+feed+"\n"+fits+"\nEND");
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            DosOptions opts;
+            opts.t_min=lo;
+            opts.t_max=hi;
+            return execute_dos(job,opts,nasa_species());
+        };
+        const auto on_upper=[](double t) {
+            return t>399 && t<std::nextafter(399.f,400.f) && std::abs(t-399.00001)<.00002;
+        };
+        for(double hi:{399.2,399.000015}) {
+            const auto one=run(398.8,hi);
+            const auto& point=one.points.at(0);
+            check(point.error.empty() && (volume?point.vs_result.has_value():point.ps_result.has_value()),
+                  "lost or duplicated an entropy root above the Incomp endpoint");
+            const auto& state=volume?point.vs_result->tv_result:point.ps_result->tp_result;
+            check(on_upper(state.temperature_K),"entropy solution used the wrong side of the Incomp endpoint");
+            const auto text=dos_report(one);
+            const std::string label="T, K = ";
+            const auto pos=text.find(label);
+            check(pos!=std::string::npos && std::stod(text.substr(pos+label.size()))==state.temperature_K,
+                  "text report rounded the solution back onto the private fit");
+        }
+        // A different species can change fits at either end of the
+        // narrow segment. Its endpoint state must not hide this branch.
+        for(const auto* fits:{"Ar,398.9,399,40,5,0,0,0,0,0,0;",
+                "K*N2H4O3,398.9,399,55,5,0,0,0,0,0,0;\nAr,399.000015,400,40,5,0,0,0,0,0,0;"}) {
+            const auto one=run(398.8,399.2,fits);
+            const auto& point=one.points.at(0);
+            check(point.error.empty() && (volume?point.vs_result.has_value():point.ps_result.has_value()),
+                  "another species hid an entropy root above the Incomp endpoint");
+            const auto& state=volume?point.vs_result->tv_result:point.ps_result->tp_result;
+            check(on_upper(state.temperature_K) && state.temperature_K<399.000015,
+                  "entropy solution did not use the exposed upper fit");
+        }
+        const auto both=run(398,400);
+        const auto& roots=both.points.at(0).temperature_candidates;
+        check(roots.size()==2 && on_upper(roots[0].temperature_K) &&
+              roots[1].temperature_K>399.7 && roots[1].temperature_K<399.9,
+              "missed a separate entropy solution after the Incomp endpoint");
+    }
 }
 
 void check_fixed_vapor(const std::filesystem::path& path) {
@@ -2185,6 +2232,17 @@ void check_installed(const std::filesystem::path& path) {
     check(matches_astra_bas_peroxide_fit(bytes),"unexpected H2O2(c) coefficients");
     check(matches_astra_bas_nitrate_fits(bytes),"unexpected N2H4O3(c) coefficients");
     check_nitrate_transitions(path);
+    {
+        auto job=parse_dos("<Ion>P=.1,T=2500,[Xe]=1,[K]=1,FIX=-1*K-.001,DEL=Xe2;");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        const auto& state=direct_state(report.points.at(0));
+        check(report.excluded_species==std::vector<std::string>{"Xe2"} &&
+              std::count_if(report.warnings.begin(),report.warnings.end(),[](const auto& warning){
+                  return warning.find("DEL=Xe2")!=std::string::npos && warning.find("NASA")!=std::string::npos;
+              })==1 && std::none_of(state.amounts.begin(),state.amounts.end(),[](const auto& a){return a.name=="Xe2";}),
+              "FIX fallback to NASA lost the BAS-only DEL identity or warning");
+    }
     for(std::size_t slot=236;slot<=240;++slot) {
         auto edited=bytes;
         word(edited,slot,3,0x7fc00000);

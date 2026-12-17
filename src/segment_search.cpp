@@ -254,6 +254,30 @@ void plan_point(SegmentPointPlan& out,double lo,double hi,const std::vector<Spec
         if(row.astra_transition_fits)
             for(double edge:astra_transition_boundaries(row))add_edge(edge);
     }
+    if(point.mode==SegmentMode::ps || point.mode==SegmentMode::vs) {
+        // Both interior endpoints of a short upper fit can meet the
+        // entropy tolerance. If neither boundary samples that same
+        // mixture, verify the first interior temperature separately.
+        const auto changes_fit=[&](double edge,double inside) {
+            return std::any_of(out.species.begin(),out.species.end(),[&](const auto& item){
+                checkpoint(budget);
+                const auto& species=*catalog.at(item.name);
+                return thermo_interval_at(species,edge)!=thermo_interval_at(species,inside);
+            });
+        };
+        for(const auto& item:out.species) {
+            const auto& row=*catalog.at(item.name);
+            if(!row.astra_transition_fits)continue;
+            for(auto left=edges.begin(),right=std::next(left);right!=edges.end();left=right,++right) {
+                checkpoint(budget);
+                const double first=std::nextafter(*left,*right);
+                if(first>=*right)continue;
+                const auto limit=astra_upper_fit_limit(row,first);
+                if(limit && changes_fit(*left,first) &&
+                   (*right>=*limit || changes_fit(*right,std::nextafter(*right,*left))))add_edge(first);
+            }
+        }
+    }
     for(double edge:edges) {
         checkpoint(budget);ledger.add(1,2*sizeof(TemperatureBoundary));
         out.boundaries.push_back({edge,classify(out,edge,edge,coverage_fixed,data,ledger,budget)});

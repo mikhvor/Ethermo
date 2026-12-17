@@ -63,6 +63,18 @@ std::vector<double> astra_transition_boundaries(const Species& species) {
     return cuts;
 }
 
+std::optional<double> astra_upper_fit_limit(const Species& species,double t) {
+    if(!species.astra_transition_fits)return {};
+    const auto& fits=*species.astra_transition_fits;
+    for(std::size_t i=1;i<fits.size();++i) {
+        const auto edges=transition_bounds(fits[i].minimum_K);
+        if(t<edges[1] || t>=edges[2])continue;
+        const auto* active=thermo_interval_at(species,t);
+        if(active && binary_fit(species,*active))return edges[2];
+    }
+    return {};
+}
+
 const Interval* thermo_interval_at(const Species& species,double t) {
     const Interval* selected=nullptr;
     for (const auto& range : species.intervals) {

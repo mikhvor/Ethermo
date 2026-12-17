@@ -1796,6 +1796,17 @@ def check_install(long_path=False):
             applied, = [w for w in filtered["warnings"] if w.startswith("DEL=Ar2 ")]
             assert "применено" in applied and "data/astra-incomp.txt" in applied
             assert any("DEL=Ar99" in w and "пропущено" in w for w in filtered["warnings"])
+        # Resolve against the full supplement before removing any intervals.
+        for pair in ("Ar2,Ar02", "Ar02,Ar2"):
+            invoke(f"<Noion>P=.1,T=1000,[He]=1,[Ar]=1,DEL={pair};",
+                   expected=2, error_source=b"Duplicate resolved DEL species")
+        text.write_text(he+"ArHe,300,6000,60,7,0,0,0,0,0,1000;\nEND", encoding="ascii")
+        for names in ("HeAr", "ArHe,HeAr", "HeAr,ArHe"):
+            invoke(f"<Noion>P=.1,T=1000,[He]=1,[Ar]=1,DEL={names};",
+                   expected=2, error_source=b"DEL species is unavailable: HeAr")
+        exact = invoke("<Noion>P=.1,T=1000,[He]=1,[Ar]=1,DEL=ArHe;")
+        assert exact["excluded_species"] == [{"input": "ArHe", "resolved": "ArHe"}]
+        assert "ArHe" not in exact["points"][0]["candidates"]
         text.write_text(dimer+"END", encoding="ascii")
         removed = invoke("<Noion>P=.1,T=1000,[Ar]=1,DEL=Ar2;")
         assert removed["thermodynamic_data"]["local_astra_catalog_source"] == "ASTRA.BAS"
@@ -1830,6 +1841,24 @@ def check_install(long_path=False):
                         assert document["thermodynamic_data"]["kind"] == "NASA9_pinned"
                         assert any("NASA" in w and "K2" in w and "DEL" in w for w in document["warnings"])
                         assert any("NASA" in w and "Xe2" in w for w in document["warnings"])
+
+        # A later switch to NASA (during catalog loading, after DEL was
+        # checked) must retain the BAS identity even without a NASA-only DEL.
+        for coord, energy in (("P=.1", "I"), ("V=1", "U")):
+            direct = f"<Ion>{coord},T=2500,[K]=1,[Xe]=1,FIX=-1*K-.001,DEL=Xe2;"
+            doc = invoke(direct, expected=0)
+            state = doc["points"][0]["result"]
+            props = state["properties"]
+            target = props["enthalpy_J"]
+            if energy == "U":
+                target -= state["pressure_Pa"] * props["ideal_gas_volume_m3"]
+            inv = invoke(direct.replace("T=2500", f"{energy}={target / 1000:.17g}"),
+                         "--t-min", "2400", "--t-max", "2600", expected=0)
+            for report in (doc, inv):
+                assert report["excluded_species"] == [{"input": "Xe2", "resolved": "Xe2"}]
+                assert sum("DEL=Xe2" in w and "NASA" in w for w in report["warnings"]) == 1
+                assert "Xe2" not in report["points"][0]["candidates"]
+            same_state(inv["points"][0]["result"]["tp_result" if energy == "I" else "tv_result"], state)
 
         # Independently reproduce the active 1000 K fits as a private table.
         # The N2 row is supplied by the user, N and N3 come from BAS.

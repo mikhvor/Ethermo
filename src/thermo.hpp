@@ -72,6 +72,8 @@ const Interval* thermo_interval_at(const Species&, double temperature_K);
 bool crosses_thermo_boundary(const Species&, double boundary_K, double minimum_K, double maximum_K);
 // First temperatures of each new branch at the verified ASTRA transitions.
 std::vector<double> astra_transition_boundaries(const Species&);
+// First temperature after the short unblended upper fit, if active.
+std::optional<double> astra_upper_fit_limit(const Species&,double temperature_K);
 Properties nasa_properties(const Species& species, double temperature_K);
 
 struct Request {

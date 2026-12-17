@@ -5008,6 +5008,15 @@ std::string dos_json(const DosResult& r) {
             write_condensate_tv_json(o,*p.condensate_tv);
         } else if(p.empirical_mx_result)o<<",\"status\":\"partial\",\"result\":"<<empirical_mx_json(*p.empirical_mx_result,r.job.mixtures.at(0).id);else if(p.shock_result)o<<",\"status\":\"ok\",\"result\":"<<dos_shock_json(*p.shock_result);else if(p.vs_result)o<<",\"status\":\"ok\",\"result\":"<<json(*p.vs_result);else if(p.ps_result) {const auto& ps=*p.ps_result;o<<",\"status\":\"ok\",\"result\":{\"tp_result\":"<<json(ps.tp_result)<<",\"target_entropy_J_per_K\":"<<ps.target_entropy_J_per_K<<",\"entropy_residual_J_per_K\":"<<ps.entropy_residual_J_per_K<<",\"entropy_scale_J_per_K\":"<<ps.entropy_scale_J_per_K<<",\"temperature_bracket_K\":["<<ps.temperature_bracket_K[0]<<','<<ps.temperature_bracket_K[1]<<"],\"iterations\":"<<ps.iterations<<",\"warnings\":[";for(size_t k=0;k<ps.warnings.size();++k){if(k)o<<',';o<<q(ps.warnings[k]);}o<<"]}";} else if(p.uv_result)o<<",\"status\":\"ok\",\"result\":"<<json(*p.uv_result);else if(p.output)o<<",\"status\":\"ok\",\"result\":"<<p.output->text;else o<<",\"status\":"<<q(p.skipped?"skipped":"error")<<",\"error\":"<<q(p.error);if(!p.nozzle_sections.empty())o<<",\"nozzle\":"<<dos_nozzle_json(p.nozzle_sections,p.freeze_temperature_info);if(!p.nozzle_condition_requests.empty()) {o<<",\"nozzle_condition_results\":[";for(size_t k=0;k<p.nozzle_condition_requests.size();++k){if(k)o<<',';o<<"{\"index\":"<<k<<",\"kind\":"<<q(p.nozzle_condition_requests[k]?"pressure":"KP");if(p.nozzle_condition_requests[k])o<<",\"pressure_MPa\":"<<*p.nozzle_condition_requests[k];if(k<p.nozzle_sections.size())o<<",\"status\":\"ok\",\"section_index\":"<<k;else if(k==p.nozzle_sections.size() && !p.error.empty())o<<",\"status\":\"error\",\"error\":"<<q(p.error);else o<<",\"status\":\"unattempted\"";o<<'}';}o<<']';}if(p.nozzle_throat_trace_condition)o<<",\"nozzle_throat_trace\":"<<throat_trace_json(p);if(p.nozzle_local_ps_failure)o<<",\"nozzle_local_ps_failure\":"<<local_ps_failure_json(p.nozzle_local_ps_failure);if(p.empirical_mx_inverse_trace)o<<",\"empirical_mx_inverse\":"<<empirical_inverse_trace_json(p);if(p.shock_pressure_trace)o<<",\"shock_pressure_trace\":"<<shock_pressure_trace_json(*p.shock_pressure_trace);if(p.shock_velocity_result)o<<",\"shock_velocity\":"<<dos_shock_velocity_json(*p.shock_velocity_result);if(p.shock_segment_search)o<<",\"shock_segment_search\":"<<dos_shock_segments_json(*p.shock_segment_search);o<<'}';}o<<"]}"; return o.str();
 }
+// A temperature one representable step from a table endpoint can select
+// different properties. Keep it reproducible when copied back into an INP.
+static std::string report_temperature(double temperature_K) {
+    char buffer[64];
+    const auto value=std::to_chars(buffer,buffer+sizeof(buffer),temperature_K,std::chars_format::general);
+    if(value.ec!=std::errc{})throw std::runtime_error("Cannot format DOS temperature");
+    return {buffer,value.ptr};
+}
+
 std::string dos_report(const DosResult& r) {
     std::ostringstream o; o.imbue(std::locale::classic()); o<<std::setprecision(12);
     const auto& provenance=r.thermodynamic_data;
@@ -5386,12 +5395,12 @@ std::string dos_report(const DosResult& r) {
         const SingleSnapshot* single=snap ? &std::get<SingleSnapshot>(snap->result) : nullptr;
         const Result& v=p.shock_result ? p.shock_result->tp_result : p.vs_result ? p.vs_result->tv_result : p.ps_result ? p.ps_result->tp_result : p.uv_result ? p.uv_result->tv_result : (single->hp_result?single->hp_result->tp_result:*single->tp_result); const auto& a=v.properties;
         if(technical) {
-            o<<"P, кгс/см² = "<<v.pressure_Pa/98066.5<<"\nT, K = "<<v.temperature_K
+            o<<"P, кгс/см² = "<<v.pressure_Pa/98066.5<<"\nT, K = "<<report_temperature(v.temperature_K)
              <<"\nH, ккал/кг = "<<a.enthalpy_J/4184<<"\nU (без объёма конденсатов), ккал/кг = "<<(a.enthalpy_J-v.pressure_Pa*a.ideal_gas_volume_m3)/4184
              <<"\nS, ккал/(кг K) = "<<a.entropy_J_per_K/4184<<"\nG, ккал/кг = "<<a.gibbs_energy_J/4184
              <<"\nCp замороженная, ккал/(кг K) = "<<a.frozen_heat_capacity_J_per_K/4184;
         } else {
-            o<<"P, МПа = "<<v.pressure_Pa/1e6<<"\nT, K = "<<v.temperature_K<<"\nH, кДж/кг = "<<a.enthalpy_J/1000;
+            o<<"P, МПа = "<<v.pressure_Pa/1e6<<"\nT, K = "<<report_temperature(v.temperature_K)<<"\nH, кДж/кг = "<<a.enthalpy_J/1000;
             if(v.gas_only_condensed_volume_ignored)
                 o<<"\nU (без объёма конденсатов), кДж/кг = "<<(a.enthalpy_J-v.pressure_Pa*a.ideal_gas_volume_m3)/1000;
             o<<"\nS, кДж/(кг K) = "<<a.entropy_J_per_K/1000<<"\nG, кДж/кг = "<<a.gibbs_energy_J/1000<<"\nCp замороженная, кДж/(кг K) = "<<a.frozen_heat_capacity_J_per_K/1000;
