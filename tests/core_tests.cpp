@@ -829,6 +829,24 @@ static void stoichiometric_trace_condensate_tests() {
     }
   }
 }
+static void trace_solid_in_molecular_vapor_tests() {
+  // At zero potentials, n_Y=2t and n_X=t. Cancelling X2Y(g)
+  // leaves n_X(s)=3t even below the precision of the bulk feed.
+  for(double t:{1e-8,1e-26})for(bool tv:{false,true}) {
+    const std::vector<Species> data{
+      {"X",{1},false,{},true,-std::log(t),"synthetic"},
+      {"Y",{0,1},false,{},true,-std::log(2*t),"synthetic"},
+      {"X2Y",{2,1},false,{},true,-std::log(1-2*t),"synthetic"},
+      {"X(s)",{1},true,{},true,0,"synthetic"},
+      {"X2Y(s)",{2,1},true,{},true,10,"synthetic"}};
+    Request req{1000,tv?0.:standard_pressure*(1+t),{2,1},{"X","Y","X2Y","X(s)","X2Y(s)"}};
+    if(tv)req.volume_m3=gas_constant*1000/standard_pressure;
+    const auto r=solve(req,data);
+    near(amount(r,"X(s)")/(3*t),1,1e-8,"single trace solid in molecular vapor");
+    near(amount(r,"X2Y"),1-2*t,1e-10,"molecular vapor amount");
+    check(amount(r,"X2Y(s)")==0 && r.max_kkt_residual<=1e-8,"molecular vapor stability");
+  }
+}
 static void no_gas_tp_tests(const std::vector<Species>& data) {
   Species gas1{"Xg",{1,0,0,0},false,{},true,0,"synthetic"};
   Species gas2{"X2g",{2,0,0,0},false,{},true,0,"synthetic"};
@@ -1083,6 +1101,7 @@ int main() { try {
   paired_metal_condensate_tests();
   inactive_binary_condensate_tests();
   stoichiometric_trace_condensate_tests();
+  trace_solid_in_molecular_vapor_tests();
   budget_tests(d);
   // ASTRA EXAMPLE1 neutral approximation: 20% CO2 / 80% O2 at 0.01 MPa.
   // Full eligible NASA set includes carbon clusters and graphite; graphite is

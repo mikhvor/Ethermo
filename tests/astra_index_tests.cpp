@@ -1375,6 +1375,37 @@ void check_binary_vapor_excess(const std::filesystem::path& path) {
     }
 }
 
+void check_trace_condensate_in_vapor(const std::filesystem::path& path) {
+    // At 0.1 MPa, the dominant gas has exactly the feed composition.
+    // Reference amounts use independent high-precision BAS balances
+    // with the active condensate fixing one chemical potential.
+    for(bool ion:{false,true})for(bool mo:{false,true}) {
+        auto job=parse_dos(std::string(ion?"<Ion>":"<Noion>")+"P=.1,T=500,850,"+
+                           (mo?"[Mo]=1,[Cl]=4;":"[Pd]=1,[F]=2;"));
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        check(report.job.local_astra_catalog_source=="ASTRA.BAS" && report.points.size()==2,
+              "missing BAS molecular vapor results");
+        const auto metal=*element_index(mo?"Mo":"Pd"),halogen=*element_index(mo?"Cl":"F");
+        for(size_t i=0;i<2;++i) {
+            const auto& point=report.points[i];
+            const auto& state=direct_state(point);
+            Balance traces;
+            double solid=0;
+            for(const auto& item:state.amounts) {
+                const auto& row=find_species(point.output->snapshot->thermodynamic_data,item.name);
+                traces.add(item.moles*(row.atoms[halogen]-(mo?4:2)*row.atoms[metal]));
+                if(!item.condensed || !item.moles)continue;
+                check(item.name==(mo?"MoCl2(c)":"Pd(c)"),"unexpected trace condensate");
+                solid+=item.moles;
+            }
+            const double expected=mo ? (i==0?4.19733504682e-8:0.) : (i==0?1.20331681038e-26:5.32724367827e-15);
+            check(traces.trace_matches() && state.max_kkt_residual<=1e-8 &&
+                  std::abs(solid-expected)<=1e-8*expected,"incorrect trace condensate in molecular vapor");
+        }
+    }
+}
+
 void check_gap_hints(const std::filesystem::path& path) {
     // At 320 and 500 K the inputs lie on opposite sides of a small hole
     // between two BAS fits. A single 300-1000 K retry cannot cover both.
@@ -1483,6 +1514,7 @@ void check_installed(const std::filesystem::path& path) {
         check_zirconium_hint(path);
         check_gap_hints(path);
         check_binary_vapor_excess(path);
+        check_trace_condensate_in_vapor(path);
         for(const auto* state:{"P=.1,T=3000","V=1,T=3000","P=.1,I=1500","V=1,U=1500","P=.1,S=5","V=1,S=5"}) {
             for(const auto* name:{"KRb","RbK"}) {
                 auto job=parse_dos(std::string("<Noion>")+state+",(10%K1Rb),(90%Ar),DEL="+name+";");

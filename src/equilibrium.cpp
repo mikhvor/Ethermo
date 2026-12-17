@@ -2525,10 +2525,12 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
             // Resolve it before the independent centered balance check.
             const bool tight_balance=(exchange && exchange->total) || retry==Retry::mixed_carrier;
             if (norm < (tight_balance ? 2e-13 : 1e-11)) {
-                // With a gas as the salt carrier the only active solid can
-                // itself be a trace product (e.g. KOH after fixing KBr).
-                if(pair && (compound_balance ||
-                    (pair->target==0 && (phases.size()>1 || (exchange && exchange->salt && !exchange->salt->condensed)))))
+                // The only active solid may itself be a trace product
+                // when a stoichiometric gas carries almost the entire feed.
+                // Cancel that gas before computing the amount of the solid.
+                if(pair && (compound_balance || (pair->target==0 &&
+                    (full_req.fixed_species.empty() || phases.size()>1 ||
+                     (exchange && exchange->salt && !exchange->salt->condensed)))))
                     refine_paired_trace(model,phases,*pair,phase_start,x,state);
                 if(exchange && exchange->total) {
                     refine_paired_trace(model,phases,*exchange->total,phase_start,x,state);
