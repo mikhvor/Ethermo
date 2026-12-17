@@ -8,6 +8,7 @@
 #include <iomanip>
 #include <limits>
 #include <locale>
+#include <numeric>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -320,6 +321,47 @@ static int astra_fuel_valence(std::string_view element) {
     };
     for(const auto& [symbol,value]:values)if(symbol==element)return value;
     throw std::runtime_error("FUEL/OX: неизвестна валентность ASTRA для "+std::string(element));
+}
+
+double dos_component_energy(const std::vector<DosComponent>& components,double percent_sum) {
+    // Keep the low parts of the rounded mass-weighted contributions. A
+    // small term may become the entire result when two large terms cancel.
+    const auto add=[](std::vector<double>& parts,double value) {
+        size_t used=0;
+        for(double term:parts) {
+            if(std::abs(value)<std::abs(term))std::swap(value,term);
+            const double sum=value+term;
+            if(!std::isfinite(sum))throw std::runtime_error("mixture energy overflow");
+            const double error=term-(sum-value);
+            if(error!=0)parts[used++]=error;
+            value=sum;
+        }
+        parts.resize(used);
+        if(value!=0)parts.push_back(value);
+    };
+    std::vector<double> parts;
+    double positive=0,negative=0;
+    for(const auto& c:components) {
+        if(!c.enthalpy_kJ_kg)throw std::runtime_error("missing component energy");
+        if(c.original_percent==0 || *c.enthalpy_kJ_kg==0)continue;
+        const double term=(c.original_percent/percent_sum)*(*c.enthalpy_kJ_kg);
+        if(!std::isfinite(term) || term==0)
+            throw std::runtime_error("component energy contribution cannot be represented");
+        add(parts,term);
+        auto& smallest=term>0 ? positive : negative;
+        if(!smallest || std::abs(term)<std::abs(smallest))smallest=term;
+    }
+    const double energy=std::accumulate(parts.begin(),parts.end(),0.);
+    // The final rounded energy must still respond to each contribution.
+    // By monotonicity only the smallest term of each sign needs testing.
+    for(double term:{positive,negative})if(term!=0) {
+        auto rest=parts;
+        add(rest,-term);
+        if(std::accumulate(rest.begin(),rest.end(),0.)==energy)
+            throw std::runtime_error("component energy contribution cannot be represented in mixture sum");
+    }
+    if(!std::isfinite(energy*1000))throw std::runtime_error("mixture energy cannot be converted to joules");
+    return energy;
 }
 
 DosFuelPoint calculate_dos_fuel_point(const DosFuelComponent& fuel,const DosFuelComponent& oxidizer,double alpha) {
@@ -1534,25 +1576,21 @@ DosJob Parser::parse(const AstraDirective* catalog) {
                 }
                 entry.percentage_sum_available=!lost_portion;
                 if(!(entry.percentage_sum>0))throw std::runtime_error("zero percentage sum");
-                ElementVector mixture_elements{}; double energy=0;
+                ElementVector mixture_elements{};
                 for(size_t c=0;c<formulas.size();++c) {
                     auto& x=entry.components[c]; if(x.original_percent==0)continue;
                     const double fraction=x.original_percent/entry.percentage_sum;
                     x.normalized_percent=fraction*100;
                     const double mol=(fraction*1000)/molar_mass(formulas[c]);
                     if(fraction==0 || x.normalized_percent==0 || mol==0 || !std::isfinite(mol))throw std::runtime_error("component amount cannot be represented");
-                    if(complete_h && (j.hp||j.uv)) {
-                        const double contribution=fraction*(*x.enthalpy_kJ_kg),sum=energy+contribution;
-                        if(!std::isfinite(sum)||(*x.enthalpy_kJ_kg!=0 && contribution==0)||(energy!=0 && contribution!=0 && (sum==energy||sum==contribution)))throw std::runtime_error("component energy contribution cannot be represented");
-                        energy=sum;
-                    }
                     for(size_t i=0;i<element_count;++i)if(formulas[c][i]>0) {
                         const double contribution=mol*formulas[c][i],sum=mixture_elements[i]+contribution;
                         if(contribution==0 || !std::isfinite(sum) || sum==mixture_elements[i] || (mixture_elements[i]>0 && sum==contribution))throw std::runtime_error("component elemental contribution cannot be represented");
                         mixture_elements[i]=sum;
                     }
                 }
-                if((j.hp||j.uv) && complete_h) {if(!std::isfinite(energy*1000))throw std::runtime_error("mixture energy cannot be converted to joules");entry.energy_kJ_kg=energy;}
+                if((j.hp||j.uv) && complete_h)
+                    entry.energy_kJ_kg=dos_component_energy(entry.components,entry.percentage_sum);
                 else if(j.hp)entry.energy_kJ_kg=j.enthalpy_kJ_kg;else if(j.uv)entry.energy_kJ_kg=j.internal_energy_kJ_kg;
                 if(j.mixed_element_moles) {
                     for(size_t i=0;i<raw.size();++i) if(raw[i]>0 && mixture_elements[i]==0)
@@ -1579,7 +1617,6 @@ DosJob Parser::parse(const AstraDirective* catalog) {
 
         const bool collapse_energy_series=complete_h && ((j.hp && j.axis=="I") || (j.uv && j.axis=="U")) && j.axis2.empty() && !step && nozzle_conditions.empty() && !j.no_sol;
         if((j.hp && (j.axis=="I" || j.axis2=="I") || j.uv && (j.axis=="U" || j.axis2=="U")) && complete_h && !collapse_energy_series)fail("component energies override I or U; the energy series is ambiguous");
-        double mixture_h=0;
         for(size_t c=0;c<formulas.size();c++) {
             auto& x=j.components[c];
             if(x.original_percent==0)continue;
@@ -1587,15 +1624,6 @@ DosJob Parser::parse(const AstraDirective* catalog) {
             if(fraction==0 || !std::isfinite(fraction))fail("mass fraction cannot be represented");
             x.normalized_percent=fraction*100; const double mol=(fraction*1000)/molar_mass(formulas[c]);
             if(x.normalized_percent==0 || mol==0 || !std::isfinite(mol))fail("component amount cannot be represented");
-            if(complete_h && (j.hp||j.uv)) {
-                const double contribution=fraction*(*x.enthalpy_kJ_kg);
-                if(!std::isfinite(contribution) || (*x.enthalpy_kJ_kg!=0 && contribution==0))fail("component energy contribution cannot be represented");
-                const double sum=mixture_h+contribution;
-                if(!std::isfinite(sum))fail("mixture energy overflow");
-                if(mixture_h!=0 && contribution!=0 && (sum==mixture_h || sum==contribution))
-                    fail("component energy contribution cannot be represented in mixture sum");
-                mixture_h=sum;
-            }
             for(size_t i=0;i<element_count;i++) if(formulas[c][i]>0) {
                 double contribution=mol*formulas[c][i]; double sum=j.elements[i]+contribution;
                 if(contribution==0 || !std::isfinite(contribution) || !std::isfinite(sum) || sum==j.elements[i] || (j.elements[i]>0 && sum==contribution))fail("component elemental contribution cannot be represented");
@@ -1606,7 +1634,9 @@ DosJob Parser::parse(const AstraDirective* catalog) {
             j.mixed_input_mass_kg=add_mixed_elements(*j.mixed_element_moles,j.elements,j.components);
         if(count_h) {
             if((j.hp||j.uv) && complete_h) {
-                if(!std::isfinite(mixture_h*1000))fail("mixture energy cannot be converted to joules");
+                double mixture_h=0;
+                try {mixture_h=dos_component_energy(j.components,j.percentage_sum);}
+                catch(const std::runtime_error& e) {fail(e.what());}
                 if(j.energy_series_override)j.energy_series_override->effective_value_kJ_kg=mixture_h;
                 if(j.uv) {
                     j.internal_energy_kJ_kg=mixture_h;

@@ -1038,7 +1038,7 @@ void validate_component_energy(const std::vector<DosComponent>& components,doubl
        !std::isfinite(target*1000))throw std::runtime_error("Invalid component energy basis");
     // Energy fractions refer to the original formula portions. Reported
     // percentages include any mass added via separately entered elements.
-    double sum=0,weights=0;
+    double weights=0;
     for(const auto& c:components) {
         const double w=c.original_percent/percent_sum;
         if(!c.enthalpy_kJ_kg || !std::isfinite(*c.enthalpy_kJ_kg) || !std::isfinite(w) || w<0 ||
@@ -1046,8 +1046,8 @@ void validate_component_energy(const std::vector<DosComponent>& components,doubl
            (c.normalized_percent==0)!=(w==0) || std::abs(c.normalized_percent*input_mass/100-w)>1e-12)
             throw std::runtime_error("Invalid component energy metadata");
         weights+=w;
-        sum+=w*(*c.enthalpy_kJ_kg);
     }
+    const double sum=dos_component_energy(components,percent_sum);
     const double scale=(std::max)({1.,std::abs(sum),std::abs(target)});
     if(!std::isfinite(sum) || std::abs(weights-1)>1e-12 || std::abs(sum/scale-target/scale)>1e-12)
         throw std::runtime_error("Inconsistent component energy series metadata");

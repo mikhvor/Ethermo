@@ -2825,6 +2825,20 @@ int main() {
             try { (void)parse_dos(input); throw std::runtime_error("unrepresentable enthalpy sum accepted"); }
             catch(const std::runtime_error& e) { check(std::string(e.what()).find("cannot be represented in mixture sum")!=std::string::npos, "wrong enthalpy sum diagnostic"); }
         }
+        for(const std::string start:{"<Noion>P=.1,I=0,1200,","<Noion>V=1,U=0,1200,"}) {
+            const auto one=parse_dos(start+"(25%He[16000]),(50%Ar[1e-13]),(25%Ne[-16000]);");
+            near(*one.energy_series_override->effective_value_kJ_kg,5e-14,0,"trace energy lost before cancellation");
+            const auto reordered=parse_dos(start+"(25%He[1e20]),(25%Ne[-1e20]),(50%Ar[4000]);");
+            const auto series=parse_dos(start+"(N0%He[1e20]),(N1%Ar[4000]),(N0%Ne[-1e20]),N0=25,20,N1=50,60;");
+            check(series.composition_points.size()==2 &&
+                  series.composition_points[0].energy_kJ_kg==reordered.energy_series_override->effective_value_kJ_kg &&
+                  series.composition_points[0].energy_kJ_kg==2000 &&
+                  series.composition_points[1].energy_kJ_kg==2400,"N energy depends on the order of the portions");
+            check(prepare_dos_segment_inputs(series,data).size()==2,"energy metadata lost a compensated sum");
+            const auto lost=parse_dos(start+"(N0%He[1e21]),(50%Ar[4000]),(N1%Ne[-1e21]),N0=25,25,N1=0,25;");
+            check(!lost.composition_points.at(0).error.empty() && lost.composition_points.at(1).energy_kJ_kg==2000,
+                  "an unrepresentable final contribution must still fail only its own row");
+        }
         check(renormalized_h.components[0].density && *renormalized_h.components[0].density == 1000, "component density retained");
         const auto incomplete_h = parse_dos("<Noion> P=.1,I=-50,(1%O2[0]),(3%H2O);");
         near(incomplete_h.enthalpy_kJ_kg, -50, 0, "incomplete component enthalpies retain I");

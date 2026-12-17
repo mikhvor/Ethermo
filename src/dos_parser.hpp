@@ -22,6 +22,7 @@ struct DosComponent {
     std::optional<double> density;
     std::optional<unsigned> variable;
 };
+double dos_component_energy(const std::vector<DosComponent>& components,double percent_sum);
 struct DosExclusion { std::string source_name; ElementVector atoms{}; bool condensed{}; int charge{}; bool electron{}; };
 struct DosFixed { std::string source_name; ElementVector atoms{}; bool condensed{}; double moles_per_kg{}; int charge{}; bool electron{}; };
 struct DosMixtureComponent {
