@@ -882,6 +882,38 @@ static void multiple_solid_balance_tests() {
   req.volume_m3.reset();
   req.pressure_Pa=12*t*standard_pressure;
   rejects([&]{(void)solve(req,data);},"indeterminate gas amount at saturation");
+  // A fixed carrier makes the free pressure depend on the amount of
+  // vapor, even when the feed could be bound entirely in the solids.
+  auto with_carrier=data;
+  with_carrier.push_back({"F",{0,0,0,0,1},false,{},true,0,"synthetic"});
+  req.pressure_Pa=standard_pressure;
+  req.element_moles[4]=1;
+  req.fixed_species={{"F",1.}};
+  req.allow_negligible_traces=true;
+  const auto pinned=solve(req,with_carrier);
+  near(amount(pinned,"F"),1.,0.,"fixed carrier amount");
+  near(amount(pinned,"A")/t,1.,1e-8,"trace A at fixed total pressure");
+  near(amount(pinned,"D")/t,6.,1e-8,"trace D at fixed total pressure");
+  for(double fraction:{.1,.4}) {
+    // At 0.4 P not all three solids can coexist. Only C remains
+    // saturated, at n_C/(1+1+2+n_C) = 0.4.
+    const std::vector<Species> phases{
+      {"A",{1},false,{},true,-std::log(fraction),"synthetic"},
+      {"B",{0,1},false,{},true,-std::log(fraction),"synthetic"},
+      {"C",{0,0,1},false,{},true,-std::log(fraction),"synthetic"},
+      {"A(s)",{1},true,{},true,0,"synthetic"},
+      {"B(s)",{0,1},true,{},true,0,"synthetic"},
+      {"C(s)",{0,0,1},true,{},true,0,"synthetic"},
+      with_carrier.back()};
+    req.element_moles={1,2,4,0,1};
+    req.candidates={"A","B","C","A(s)","B(s)","C(s)"};
+    const auto r=solve(req,phases);
+    near(amount(r,"F"),1.,0.,"carrier changed");
+    near(amount(r,"A"),fraction==.1?1./7:1.,1e-8,"wrong saturated A");
+    near(amount(r,"B"),fraction==.1?1./7:2.,1e-8,"wrong saturated B");
+    near(amount(r,"C"),fraction==.1?1./7:8./3,1e-8,"wrong saturated C");
+    near(amount(r,"C(s)"),fraction==.1?27./7:4./3,1e-8,"wrong amount of solid C");
+  }
 }
 static void no_gas_tp_tests(const std::vector<Species>& data) {
   Species gas1{"Xg",{1,0,0,0},false,{},true,0,"synthetic"};

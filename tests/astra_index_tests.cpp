@@ -1477,6 +1477,36 @@ void check_multicomponent_saturation(const std::filesystem::path& path) {
         if(i==2)check(std::abs(state.pressure_Pa-2060.71431608)<1e-6 &&
                       std::abs(n.at("K")/7.45883995848e-9-1)<1e-7,"incorrect silicate vapor");
     }
+    // Prescribing the entire neutral Ar inventory leaves the same free
+    // problem as automatic Ar with no other allowed carrier of that element.
+    for(const std::string mode:{"Noion","Ion"})for(const std::string axis:{"P=.1","V=1"}) {
+        const auto start="<"+mode+">"+axis+",T=500,850,1000,1300,1800,"+
+            silicates.substr(0,silicates.size()-1);
+        const auto free=run(start+(mode=="Ion"?",DEL=+1*Ar;":";"));
+        const auto fixed=run(start+",FIX=Ar-0.24784695351481678;");
+        check(fixed.points.size()==5 && free.points.size()==5,"incomplete fixed Ar series");
+        for(size_t i=0;i<5;++i) {
+            const auto& state=direct_state(fixed.points[i]);
+            const auto& expected=direct_state(free.points[i]);
+            std::map<std::string,double> n;
+            for(const auto& item:state.amounts)n[item.name]=item.moles;
+            check(n.at("Ar")==.24784695351481678 && n.size()==expected.amounts.size() &&
+                  state.max_kkt_residual<=1e-8 && state.ionized==(mode=="Ion"),"invalid fixed Ar equilibrium");
+            for(const auto& item:expected.amounts)
+                check(std::abs(n.at(item.name)-item.moles)<1e-8,"independent FIX changed silicates");
+        }
+    }
+    const auto carrier=run("<Noion>P=.1,T=1000,1800,(35%MgSiO3),(30%CaSiO3),(35%Al2SiO5),(1%Ar),FIX=Ar-0.24784695351481678;");
+    for(size_t i=0;i<2;++i) {
+        const auto& state=direct_state(carrier.points.at(i));
+        double vapor=0,sio=0;
+        for(const auto& item:state.amounts) {
+            if(!item.condensed && item.name!="Ar")vapor+=item.moles;
+            if(item.name=="SiO")sio=item.moles;
+        }
+        check(std::abs(vapor/(i==0?2.22628316992e-16:1.21674576217e-7)-1)<1e-8 &&
+              std::abs(sio/(i==0?3.09773786745e-22:7.1707793634e-8)-1)<1e-8,"free vapor with fixed Ar");
+    }
     // A small positive gas amount in these two feeds can be missed
     // by rounding the LP right-hand side in the opposite column order.
     for(const std::string input:{"P=.7,T=1300,(35%Na2SiO3),(30%K2SiO3),(35%Li2SiO3);",

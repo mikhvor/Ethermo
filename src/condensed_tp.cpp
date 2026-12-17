@@ -314,7 +314,7 @@ std::vector<size_t> saturation_order(const Request& req,const std::vector<int>& 
 std::optional<SaturationCandidate> condensed_gas_seed(const Request& req,const std::vector<int>& active,
                                                     PhaseCandidates gases,PhaseCandidates solids,
                                                     unsigned max_iterations,bool projected) {
-    if(active.size()<2 || solids.species.empty() || !req.fixed_species.empty())return {};
+    if(active.size()<2 || solids.species.empty() || (!projected && !req.fixed_species.empty()))return {};
     Vector feed;
     for(int e:active)feed.push_back(req.element_moles[e]);
     const double scale=*std::max_element(feed.begin(),feed.end());

@@ -566,7 +566,7 @@ void verify_centered_balances(const Model& model,const Result& result,
                               const detail::PhaseBalances* balances=nullptr) {
     const size_t count=model.gases.size()+model.solids.size();
     if(result.amounts.size()<count)throw std::runtime_error("Missing free species in centered balance");
-    if(model.active_elements.size()>=4 && model.solids.size()>=2 && model.req.fixed_species.empty()) {
+    if(model.active_elements.size()>=4 && model.solids.size()>=2 && (model.req.fixed_species.empty() || balances)) {
         size_t active=0;
         for(size_t i=model.gases.size();i<count;++i) {
             checkpoint(model.req.budget);
@@ -1764,7 +1764,14 @@ Result solve(const Request& req,const std::vector<Species>& data) {
                 catch(const std::runtime_error&) {}
             }
         }
-        if(!req.fixed_species.empty())std::rethrow_exception(original);
+        if(!req.fixed_species.empty()) {
+            if(present>=4) {
+                try {return solve_equilibrium(req,data,1000,Retry::phase_balances);}
+                catch(const CalculationCancelled&) {throw;}
+                catch(const std::runtime_error&) {}
+            }
+            std::rethrow_exception(original);
+        }
         if(present==3) {
             try {return solve_equilibrium(req,data,1000,Retry::ternary);}
             catch(const CalculationCancelled&) {throw;}
@@ -1976,10 +1983,17 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
             if(!std::isfinite(b)||b<0 || used[e]>b)throw std::runtime_error("Fixed species exceed input element balance");
             const double remainder=b-used[e];
             if(used[e]>0 && remainder==b)throw std::runtime_error("Fixed species element remainder cannot be represented");
+            // Project the unmodified inventory of the free elements only.
+            // A partial subtraction could hide a trace in another balance.
+            if(retry==Retry::phase_balances && used[e]>0 && remainder>0)
+                throw TPNumericalError("Fixed and free elements overlap");
             req.element_moles[e]=remainder;
         }
         req.candidates.erase(std::remove_if(req.candidates.begin(),req.candidates.end(),[&](const std::string& n){return names.count(n)!=0;}),req.candidates.end());
     }
+    if(retry==Retry::phase_balances && !fixed.empty() &&
+       (!fixed_gas_moles || fixed_positive_charge || fixed_negative_charge))
+        throw TPNumericalError("No neutral fixed gas carrier");
     // Cancel only an exactly representable fixed charge. Keeping two large
     // opposite fixed groups would hide an arbitrarily unbalanced trace plasma.
     const double fixed_net_charge=exact_fixed_charge_sum(fixed_positive_charge,-fixed_negative_charge);
@@ -2361,7 +2375,10 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
         if(!seed || !singly_charged)throw TPNumericalError("No mixed phase seed");
         iterations=seed->iterations;
         x=seed->potentials;
-        x.push_back(seed->log_gas_moles);
+        // At fixed pressure keep the carrier fraction appreciable in
+        // the first trial. Otherwise d(log P)/d(log n_free) nearly vanishes.
+        x.push_back(fixed_gas_moles && !req.volume_m3 ?
+            std::min(seed->log_gas_moles,std::log(fixed_gas_moles)) : seed->log_gas_moles);
         if(req.ionized) {
             x.push_back(0);
             x.back()=-.5*evaluate(model,{},x).residual.back();
@@ -2558,7 +2575,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
                     {model.gases,model.gas_g},{model.solids,model.solid_g},phases,weights);
             }
             state = evaluate(model, phases, x, pair, exchange,balances?&*balances:nullptr);
-            if(balances && !req.volume_m3 && phases.size()==m) {
+            if(balances && !req.volume_m3 && !fixed_gas_moles && phases.size()==m) {
                 const auto [leave,amount]=balances->limiting_solid(state.fractions,phases);
                 phases.erase(phases.begin()+static_cast<std::ptrdiff_t>(leave));
                 x.erase(x.begin()+static_cast<std::ptrdiff_t>(phase_start+leave));
@@ -2763,7 +2780,9 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
         // At saturation the pressure can be independent of the amount of
         // gas. Check both the exact span and the sensitivity of log(n_g)
         // to a rounding error in log(P) before accepting the new trial.
-        if(!balances->determines_vapor())throw TPNumericalError("Indeterminate amount of saturated vapor");
+        // A fixed carrier also determines the amount of free vapor via
+        // P_free/P = n_free/(n_free+n_fixed), even for a stoichiometric feed.
+        if(!fixed_gas_moles && !balances->determines_vapor())throw TPNumericalError("Indeterminate amount of saturated vapor");
         auto projected=evaluate(model,phases,x,pair,exchange,&*balances);
         Vector rhs(x.size());
         rhs[m]=std::numeric_limits<double>::epsilon()*std::max(1.,std::abs(projected.log_partition));
