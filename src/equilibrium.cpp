@@ -3099,7 +3099,10 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     // Even a converged primary iteration can hide a trace excess in
     // cancellation between several bulk phases. In a mixture of two
     // halides, even the gas alone can contain both bulk salts.
-    if(!balances && (mixed_halides || (independent_feed && m>=4 && phases.size()>=2))) {
+    // Saturated ternary phases may leave only a rounding-scale vapor.
+    // Check its sensitivity to pressure in the projected system.
+    const bool trace_vapor=retry==Retry::ternary && m==3 && !req.volume_m3 && !phases.empty();
+    if(!balances && (trace_vapor || mixed_halides || (independent_feed && m>=4 && phases.size()>=2))) {
         // Fractional formula units cannot be eliminated in integer arithmetic.
         const auto integral=[&](const Species* species) {
             checkpoint(req.budget);
@@ -3110,6 +3113,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
         if(std::all_of(model.gases.begin(),model.gases.end(),integral) &&
            std::all_of(model.solids.begin(),model.solids.end(),integral))balances=project_phases();
     }
+    if(trace_vapor && !balances)throw TPNumericalError("Trace vapor requires independent phase balances");
     if(balances && !req.volume_m3 && !phases.empty()) {
         // At saturation the pressure can be independent of the amount of
         // gas. Check both the exact span and the sensitivity of log(n_g)
@@ -3120,12 +3124,16 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
         auto projected=evaluate(model,phases,x,std::nullopt,std::nullopt,&*balances);
         // A small residual can still move log(n_g) appreciably near
         // saturation. Check the remaining correction as well as one ulp.
-        if(mixed_halides || (balance_phases && shared_fixed_atoms)) {
+        if(trace_vapor || mixed_halides || (balance_phases && shared_fixed_atoms)) {
             const auto correction=linear_solve(projected.jacobian,projected.residual,req.budget);
             if(std::abs(correction[m])>1e-8)throw TPNumericalError("Unresolved saturated vapor amount");
         }
         Vector rhs(x.size());
-        rhs[m]=std::numeric_limits<double>::epsilon()*std::max(1.,std::abs(projected.log_partition));
+        // The pressure equation subtracts two logarithms whose individual
+        // rounding errors can exceed that of log(P/P0) near P0.
+        const double magnitude=std::max({std::abs(projected.log_partition),std::abs(std::log(req.pressure_Pa)),
+                                         std::log(standard_pressure)});
+        rhs[m]=std::numeric_limits<double>::epsilon()*magnitude;
         const auto delta=linear_solve(std::move(projected.jacobian),std::move(rhs),req.budget);
         if(std::abs(delta[m])>1e-8)throw TPNumericalError("Indeterminate amount of saturated vapor");
     }

@@ -52,6 +52,23 @@ struct Carrier {
     }
 };
 
+// At fixed pressure the unknown scale is V P0/(R T). Use the current
+// gas amount to update it, accelerating only in the same direction.
+struct PressureIteration {
+    double previous{},last_error{};
+    bool advance(double& log_scale,double error) {
+        double step=error;
+        if(last_error!=0 && error!=last_error) {
+            const double secant=error*(log_scale-previous)/(last_error-error);
+            if(secant*error>0 && std::abs(secant)<2)step=secant;
+        }
+        previous=log_scale;
+        last_error=error;
+        log_scale+=step;
+        return std::isfinite(log_scale) && log_scale!=previous;
+    }
+};
+
 struct Search {
     const Request& req;
     PhaseCandidates gases,solids;
@@ -160,10 +177,20 @@ struct Search {
         return out;
     }
 
+    bool stable_single(Index k,const SaturationCandidate& state) const {
+        const auto& mu=state.potentials;
+        const Triple lambda{mu[0],mu[1],mu[2]};
+        for(Index j=0;j<solid_atoms.size();++j) {
+            check();
+            if(j!=k && j!=eliminated && !(solids.g_rt[j]-dot(lambda,solid_atoms[j])>1e-10))return false;
+        }
+        return true;
+    }
+
     // At fixed V, near the composition of a single compound, solve two
     // log balances on its saturation plane. Even a one-ULP difference
     // in the feed can be large relative to the remaining vapor.
-    std::optional<SaturationCandidate> congruent(Index k) {
+    std::optional<SaturationCandidate> congruent(Index k,const SaturationCandidate* previous=nullptr) {
         const auto& a=solid_atoms[k];
         // Eliminating a disjoint salt can leave an exactly zero inventory
         // in one direction. Its signed vapor balance is still independent.
@@ -224,6 +251,12 @@ struct Search {
         const Triple& direction=enriched ? excess : gas_atoms[anchor];
         if(exact_centered_determinant(direction,a,axis)==0) {axis=alternative;d1=other;}
         const auto d2=projection(a,direction);
+        // Keep the projection fixed but start the pressure correction
+        // from the last saturation point on this same plane.
+        if(previous) {
+            x=previous->potentials[q];
+            y=previous->potentials[r];
+        }
         const double target1=feed_projection(a,axis);
         const double target2=feed_projection(a,direction);
         const auto balance=[&](const Vapor& gas,double target) {
@@ -249,18 +282,20 @@ struct Search {
             const auto f=equations(x,y);
             if(!std::isfinite(f[0]) || !std::isfinite(f[1]))return {};
             const double norm=std::max(std::abs(f[0]),std::abs(f[1]));
-            if(norm<1e-11) {
+            // At prescribed P these balances feed a 1e-12 outer pressure
+            // iteration. A looser inner tolerance can make it oscillate.
+            if(norm<(at_volume()?1e-11:2e-13)) {
                 if(iterations==stop)return {};
                 const auto lambda=point(x,y);
-                for(Index j=0;j<solid_atoms.size();++j) {
-                    check();
-                    if(j!=k && j!=eliminated && !(solids.g_rt[j]-dot(lambda,solid_atoms[j])>1e-10))return {};
-                }
                 const auto gas=vapor(lambda,d1);
                 const double log_n=gas.log_z+log_scale;
                 const double solid=total-std::exp(log_n)*gas.mean[p]/a[p];
                 if(!(solid>0))return {};
-                return SaturationCandidate{{lambda.begin(),lambda.end()},log_n,gas.charge,{{k,solid}},iterations};
+                SaturationCandidate result{{lambda.begin(),lambda.end()},log_n,gas.charge,{{k,solid}},iterations};
+                // At fixed pressure the current volume is only a trial.
+                // Test competing phases once the pressure is reproduced.
+                if(at_volume() && !stable_single(k,result))return {};
+                return result;
             }
             if(stop-iterations<4)return {};
             const double dx=h*(1+std::abs(x)),dy=h*(1+std::abs(y));
@@ -280,6 +315,41 @@ struct Search {
                 }
             }
             if(!accepted)return {};
+        }
+        return {};
+    }
+
+    // A nearly stoichiometric ternary feed can leave just a trace of
+    // vapor over a single solid. At fixed P the bulk feed is a poor
+    // estimate of its amount. Start from the excess perpendicular to
+    // the solid, then solve the two fixed-volume balances at every step.
+    std::optional<SaturationCandidate> trace_vapor() {
+        const double log_p=log_scale;
+        for(Index k=0;k<solid_atoms.size() && iterations<limit;++k) {
+            check();
+            const auto& a=solid_atoms[k];
+            if(!(a[0]>0 && a[1]>0 && a[2]>0))continue;
+            double excess=0;
+            for(Index e=0;e<3;++e) {
+                Triple unit{};
+                unit[e]=1;
+                excess=std::max(excess,std::abs(feed_projection(a,unit)));
+            }
+            // With no independent excess, pressure alone cannot fix n_g.
+            if(excess==0)continue;
+            log_scale=std::log(excess)-log_p;
+            PressureIteration pressure;
+            std::optional<SaturationCandidate> trial;
+            while(iterations<limit) {
+                trial=congruent(k,trial?&*trial:nullptr);
+                if(!trial)break;
+                const double error=trial->log_gas_moles-log_scale-log_p;
+                if(std::abs(error)<1e-12) {
+                    if(!stable_single(k,*trial))break;
+                    return trial;
+                }
+                if(!pressure.advance(log_scale,error))break;
+            }
         }
         return {};
     }
@@ -359,13 +429,11 @@ struct Search {
                 result.solids.emplace_back(c,z);
                 for(Index e=0;e<3;++e)remainder[e]-=z*solid_atoms[c][e];
             }
-            // With excess gas, even at fixed volume without an inert
-            // carrier, the two solid amounts can differ by many orders
-            // of magnitude. Eliminate the largest independent
-            // vapor contribution before subtracting the gas from the feed.
-            // Otherwise a rounded oxygen excess can invent a trace solid.
+            // Eliminate the leading independent gas before subtracting
+            // vapor from the feed. Even at fixed P a trace solid can be
+            // much smaller than the excess carried by this gas.
             Triple third=c==none ? d : solid_atoms[c];
-            if(c==none && ((at_volume() && target>0) || eliminated!=none)) {
+            if(c==none && (target>0 || eliminated!=none)) {
                 double largest=-infinity;
                 for(Index j=0;j<weights.size();++j)if(coefficients[j]!=0) {
                     check();
@@ -628,7 +696,11 @@ std::optional<SaturationCandidate> ternary_saturation(const Request& req,const s
     };
     // Even without a carrier the projected solution still needs its
     // fourth potential and the amount of the eliminated solid below.
-    if(search.carriers.empty() && !project_solid)return locate();
+    if(search.carriers.empty() && !project_solid) {
+        auto result=locate();
+        if(result || search.at_volume())return result;
+        return search.trace_vapor();
+    }
 
     // At fixed pressure the carriers alone set a lower bound on volume.
     // Balance at fixed volume and use the actual gas amount to update it.
@@ -636,7 +708,7 @@ std::optional<SaturationCandidate> ternary_saturation(const Request& req,const s
     const double log_p=req.volume_m3?0.:search.log_scale;
     if(!req.volume_m3 && !search.carriers.empty())search.log_scale=std::log(carrier_moles)-log_p;
     std::optional<SaturationCandidate> state;
-    double previous=0,last_error=0;
+    PressureIteration pressure;
     while(search.iterations<limit) {
         search.check();
         std::optional<SaturationCandidate> next;
@@ -672,15 +744,7 @@ std::optional<SaturationCandidate> ternary_saturation(const Request& req,const s
             state->potentials=std::move(potentials);
             return state;
         }
-        const double scale=search.log_scale;
-        double step=error;
-        if(last_error!=0 && error!=last_error) {
-            const double secant=error*(scale-previous)/(last_error-error);
-            if(secant*error>0 && std::abs(secant)<2)step=secant;
-        }
-        previous=scale;last_error=error;
-        search.log_scale+=step;
-        if(!std::isfinite(search.log_scale) || scale==search.log_scale)return {};
+        if(!pressure.advance(search.log_scale,error))return {};
     }
     return {};
 }

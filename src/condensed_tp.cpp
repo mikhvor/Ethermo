@@ -418,10 +418,9 @@ static bool refine_condensed_basis(const Request& req,const std::vector<int>& ac
             trial[k]=row.target/a;
             if(trial[k]<0 && k<leave) {leave=k;leaving_row=&row;}
         }
-        if(incomplete) {
-            if(leaving_row)return false;
-            leaving_row=&rows.vapor.front();
-        }
+        // A missing column can also change the sign of a basic amount.
+        // Fill it first, then test every amount in the completed basis.
+        if(incomplete)leaving_row=&rows.vapor.front();
         if(!leaving_row) {
             amounts=std::move(trial);
             return true;

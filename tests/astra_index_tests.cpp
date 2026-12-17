@@ -1149,6 +1149,9 @@ void check_mineral_traces(const std::filesystem::path& path) {
             run("V=1,T=800,(100%MgC1O3);","Mg","C",3,"MgO(c)");
         }
         run("V=1,T=800,(100%K2C1O3);","K","C",3,"K2CO3(c)");
+        run("P=.1,T=1800,(100%Na2C1O3);","Na","C",3,"Na2CO3(c)");
+        run("P=.1,T=1800,(100%Rb2C1O3);","Rb","C",3,"Rb2CO3(c)");
+        run("P=.1,T=1800,(100%Cs2C1O3);","Cs","C",3,"Cs2CO3(c)");
         if(ion)run("V=1,T=1000,(100%Na2S1O4);","Na","S",4,"Na2SO4(c)");
         run("V=1,T=1500,(100%Mg2SiO4);","Mg","Si",4,"Mg2SiO4(c)");
         run("V=1,T=500,(100%Na2SiO3);","Na","Si",3,"Na2SiO3(c)","Na2Si2O5(c)");
@@ -1158,6 +1161,55 @@ void check_mineral_traces(const std::filesystem::path& path) {
         run("V=1,T=800,(90%CaMgSi2O6),(10%Ar);","Mg","Si",3,"CaSiO3(c)","MgSiO3(c)");
         run("P=.1,T=800,(90%CaMgSi2O6),(10%Ar);","Mg","Si",3,"CaSiO3(c)","MgSiO3(c)");
     }
+}
+
+void check_ternary_condensates(const std::filesystem::path& path) {
+    for(const std::string mode:{"Noion","Ion"}) {
+        auto job=parse_dos("<"+mode+">P=.1,T=300,1800,2400,(N0%Ca1N2O6),(N1%Ca3Ti2O7),(N2%Ba3P2O8),"
+                           "N0=100,0,0,N1=0,100,0,N2=0,0,100;");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        check(report.job.local_astra_catalog_source=="ASTRA.BAS" && report.points.size()==9,
+              "missing ternary inventory series");
+        const auto phases=[&](std::size_t i) {
+            const auto& result=direct_state(report.points.at(i));
+            check(result.max_kkt_residual<=1e-8,"unstable ternary phase");
+            std::map<std::string,double> n;
+            for(const auto& a:result.amounts)n[a.name]=a.moles;
+            return n;
+        };
+        const auto nitrate=phases(0);
+        check(nitrate.at("CaN2O6(c)")>6 && nitrate.at("CaO(c)")>0 && nitrate.at("CaO(c)")<1e-35 &&
+              std::abs(nitrate.at("O2")/0x1p-50-1)<1e-8,"lost nitrate vapor or trace oxide");
+        const auto titanate=phases(4);
+        check(titanate.at("Ca3Ti2O7(c)")>3 && titanate.at("TiO(c)")==0x1p-49 &&
+              titanate.at("CaO(c)")==0x1.cp-49 &&
+              direct_state(report.points.at(4)).properties.ideal_gas_volume_m3==0,
+              "trace oxides missing from fully condensed titanate");
+        const auto phosphate=phases(8);
+        check(phosphate.at("Ba3P2O8(c)")>1 && phosphate.at("O2")>1e-16 && phosphate.at("O2")<2e-16,
+              "missing phosphate vapor");
+    }
+    // A bisection step at 1260 + 1/1024 K used to oscillate between
+    // two pressure estimates when the inner vapor balances stopped early.
+    auto job=parse_dos("<Ion>P=.01,S=1.8886906029256185,(100%Rb2C1O3);");
+    apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+    DosOptions options;
+    options.t_min=1259;
+    options.t_max=1261.5;
+    options.temperature_bounds_explicit=true;
+    const auto report=execute_dos(job,options,nasa_species());
+    const auto& point=report.points.at(0);
+    check(point.ps_result && std::abs(point.ps_result->tp_result.temperature_K-1260)<.001,
+          "failed to invert carbonate entropy over trace vapor");
+    // Near saturation the pressure changes slowly with volume. All
+    // pressure updates must fit within the shared iteration limit.
+    auto cesium=parse_dos("<Ion>P=.1,T=2141.5,(100%Cs2C1O3);");
+    apply_local_astra_catalog(cesium,path.parent_path()/"data"/"unused-index-test.txt");
+    const auto at_limit=execute_dos(cesium,{},nasa_species());
+    const auto& state=direct_state(at_limit.points.at(0));
+    check(state.properties.ideal_gas_volume_m3>2e-15 && state.properties.ideal_gas_volume_m3<2.2e-15,
+          "failed to resolve the saturated cesium carbonate vapor");
 }
 
 void check_salt_traces(const std::filesystem::path& path) {
@@ -1995,6 +2047,7 @@ void check_installed(const std::filesystem::path& path) {
         check_silicate_balances(path);
         check_undiluted_silicates(path);
         check_mineral_traces(path);
+        check_ternary_condensates(path);
         check_salt_traces(path);
         check_halide_gas_traces(path);
         check_mixed_halide_traces(path);

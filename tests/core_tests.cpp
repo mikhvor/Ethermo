@@ -479,6 +479,25 @@ static void ternary_saturation_tests() {
   near((std::exp(lambda[1]-g)-std::exp(lambda[0]-g))/(req.element_moles[1]-1),
        1,1e-8,"congruent trace excess");
   near(lambda[2],lambda[0],1e-10,"congruent X and Z vapor");
+  // At fixed pressure the excess Y fixes the vapor amount. X and Z
+  // each have mole fraction 1/4 and Y has 1/2, so n_g = 4*(Y-X).
+  {
+    Request pressure{1000,standard_pressure,req.element_moles,{}};
+    const auto candidate=[&](unsigned limit,double other=.1) {
+      return detail::ternary_saturation(pressure,{0,1,2},
+          {{&x,&y,&z},{std::log(4.),std::log(2.),std::log(4.)}},{{&xyz,&ys},{0,other}},limit);
+    };
+    check(!candidate(1),"trace vapor ignored iteration limit");
+    const auto sat=candidate(1000);
+    check(sat && sat->solids.size()==1,"missing ternary vapor at fixed pressure");
+    near(std::exp(sat->log_gas_moles)/(pressure.element_moles[1]-1),4.,1e-8,"amount of saturated vapor");
+    for(double mu:sat->potentials)near(mu,0.,1e-9,"trace vapor potentials");
+    // Y(s) may be favored at a trial volume. It must be strictly
+    // unfavorable at the specified pressure for the single-phase answer.
+    check(!candidate(1000,-.1),"ignored a more stable condensate at the requested pressure");
+    pressure.element_moles[1]=1;
+    check(!candidate(1000),"invented a vapor amount without a projected excess");
+  }
   // Neither abundant molecule contributes to the X-2Y+Z balance.
   const Species xxy{"X2Y",{2,1}},yzz{"YZ2",{0,1,2}};
   req.element_moles={1,1,1};
@@ -547,6 +566,14 @@ static void ternary_saturation_tests() {
     if(i==0)near(n,2.,1e-10,"undiluted bulk phase");
     else near(n/std::exp(-100.),.5,1e-9,"undiluted trace phase");
   }
+  // At fixed P nearly all the gas is X. Eliminate it before resolving
+  // the Y-Z difference. The tiny Z(s) amount remains positive.
+  const Request enriched_tp{1000,standard_pressure,{std::nextafter(1.,2.),1,1},{}};
+  const auto tiny=detail::ternary_saturation(enriched_tp,{0,1,2},
+      {{&x,&y,&z},{0,100,100+std::log(2.)}},{{&xyz,&zs},{0,0}},1000);
+  check(tiny && tiny->solids.size()==2,"missing trace phase at fixed pressure");
+  for(const auto& [i,n]:tiny->solids)if(i==1)
+    near(n/((enriched_tp.element_moles[0]-1)*std::exp(-100.)),.5,1e-8,"trace phase lost to X vapor");
   const auto alone=detail::ternary_saturation(excess,{0,1,2,3},
       {{&x,&y,&z,&w},{0,100,100,0}},{{&xyz},{0}},1000);
   check(alone && alone->solids.size()==1,"missing single phase with excess gas");
