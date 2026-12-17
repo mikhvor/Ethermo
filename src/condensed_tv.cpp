@@ -158,7 +158,15 @@ class Saturation {
         for(const auto& entry:state.solids) {
             const auto v=phases[entry.first];
             if(v.x==0 && v.y==0)continue;
-            return std::abs(det(feed,v))>1e-12*std::hypot(feed.x,feed.y)*std::hypot(v.x,v.y);
+            const double excess=det(feed,v);
+            // With just two elements and a single solid, the compensated
+            // projection is the entire excess left for the vapor. There
+            // is no subtracted fixed inventory or other phase to cancel.
+            // Still require a resolved pressure crossing and verify the
+            // projected balance on the returned amounts in solve_equilibrium.
+            if(state.potentials.size()==2 && req.fixed_species.empty() && v.x>0 && v.y>0)
+                return std::isnormal(excess);
+            return std::abs(excess)>1e-12*std::hypot(feed.x,feed.y)*std::hypot(v.x,v.y);
         }
         return false;
     }
@@ -406,12 +414,21 @@ public:
                 return result;
             }
             if(error>0)lo=scale;else hi=scale;
+            // Near saturation the vapor pressure barely changes until
+            // the gas volume becomes comparable to the small excess feed.
+            // If the secant is flat, keep seeking the lower bracket on
+            // the log scale instead of repeating a tiny pressure step.
             double next=scale+error;
+            if(have_previous && error<0 && lo==absent)next=std::min(next,scale-2.);
             if(have_previous && error!=last_error) {
                 const double trial=scale-error*(scale-previous)/(error-last_error);
                 if(std::isfinite(trial) && (trial-scale)*error>0 && std::abs(trial-scale)<8)next=trial;
             }
-            if(!(next>lo && next<hi)) {
+            // After a sign change, a trial can land on the same flat
+            // branch again. Bisect if interpolation stalls there.
+            const bool stalled=have_previous && std::isfinite(lo) && std::isfinite(hi) &&
+                std::signbit(error)==std::signbit(last_error) && std::abs(error)>.5*std::abs(last_error);
+            if(stalled || !(next>lo && next<hi)) {
                 if(!std::isfinite(lo) || !std::isfinite(hi))return std::nullopt;
                 next=lo+(hi-lo)*.5;
             }

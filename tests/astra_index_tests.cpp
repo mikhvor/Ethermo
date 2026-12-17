@@ -1328,6 +1328,53 @@ void check_mixed_halide_traces(const std::filesystem::path& path) {
     }
 }
 
+void check_binary_vapor_excess(const std::filesystem::path& path) {
+    for(bool ion:{false,true}) {
+        const auto run=[&](const std::string& input) {
+            auto job=parse_dos((ion?"<Ion>":"<Noion>")+input);
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            auto report=execute_dos(job,{},nasa_species());
+            check(report.job.local_astra_catalog_source=="ASTRA.BAS" && report.points.size()==1,
+                  "missing binary BAS calculation");
+            return report;
+        };
+        // At fixed pressure the stoichiometric feed is a pure condensate.
+        // A small excess needs a vapor and selects a different gas composition
+        // depending on which side of the stoichiometric ratio it lies.
+        for(const auto* input:{"P=.05,T=3100,[Cr]=2,[O]=3;",
+                               "P=.001,T=1500,[Nb]=2,[O]=5;",
+                               "P=.001,T=1500,[Fe]=2,[O]=3;"}) {
+            const auto pure=run(input);
+            check(direct_state(pure.points[0]).properties.ideal_gas_volume_m3==0,
+                  "gas introduced by rounding in a pure oxide");
+        }
+        for(const auto* src:{"P=.05,T=3100,[Cr]=2,[O]=3.00001;",
+                             "P=.05,T=3100,[Cr]=2.00001,[O]=3;",
+                             "P=1,T=3200,[Ni]=1,[O]=1.000000000001;",
+                             "P=1,T=3200,[Ni]=1,[O]=1.00000000000001;"}) {
+            const auto report=run(src);
+            const auto& point=report.points[0];
+            const auto& state=direct_state(point);
+            const auto o=*element_index("O"),ni=*element_index("Ni");
+            const auto metal=state.input_element_moles[ni]>0 ? ni : *element_index("Cr");
+            const double a=metal==ni?1:2,b=metal==ni?1:3;
+            const auto& feed=state.input_element_moles;
+            const double excess=std::fma(-b,feed[metal],a*feed[o]);
+            double gas_excess=0,solid=0;
+            for(const auto& item:state.amounts) {
+                const auto& row=find_species(point.output->snapshot->thermodynamic_data,item.name);
+                if(item.condensed) {
+                    if(item.moles>0)check(item.name==(metal==ni?"NiO(c)":"Cr2O3(c)"),"unexpected binary solid");
+                    solid+=item.moles;
+                } else gas_excess+=item.moles*(a*row.atoms[o]-b*row.atoms[metal]);
+            }
+            check(excess!=0 && solid>0 && state.properties.ideal_gas_volume_m3>0 &&
+                  state.max_kkt_residual<=1e-8 && std::abs(gas_excess/excess-1)<1e-8,
+                  "incorrect gas excess on a BAS pressure plateau");
+        }
+    }
+}
+
 void check_gap_hints(const std::filesystem::path& path) {
     // At 320 and 500 K the inputs lie on opposite sides of a small hole
     // between two BAS fits. A single 300-1000 K retry cannot cover both.
@@ -1435,6 +1482,7 @@ void check_installed(const std::filesystem::path& path) {
         check_mixed_halide_traces(path);
         check_zirconium_hint(path);
         check_gap_hints(path);
+        check_binary_vapor_excess(path);
         for(const auto* state:{"P=.1,T=3000","V=1,T=3000","P=.1,I=1500","V=1,U=1500","P=.1,S=5","V=1,S=5"}) {
             for(const auto* name:{"KRb","RbK"}) {
                 auto job=parse_dos(std::string("<Noion>")+state+",(10%K1Rb),(90%Ar),DEL="+name+";");

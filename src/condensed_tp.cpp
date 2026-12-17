@@ -17,6 +17,11 @@ void check(const CalculationBudget* budget) {
     if(budget)budget->checkpoint();
 }
 
+bool equal_within_roundoff(double a,double b) {
+    return a>0 && b>0 && std::isfinite(a) && std::isfinite(b) &&
+           std::nextafter(std::nextafter(a,b),b)==b;
+}
+
 double dot(const Vector& a,const Vector& b) {
     return std::inner_product(a.begin(),a.end(),b.begin(),0.);
 }
@@ -124,9 +129,7 @@ bool condensed_basis(const Matrix& atoms,const Vector& g,const Vector& inventory
             // amount against a threshold based on the total feed.
             auto& available=rows[i].back();
             const double used=multiple*pivot.back();
-            if(available>0 && used>0 && std::isfinite(available) && std::isfinite(used) &&
-               std::nextafter(std::nextafter(available,used),used)==used)
-                available=0;
+            if(equal_within_roundoff(available,used))available=0;
             else available-=used;
             rows[i][enter]=0;
         }
@@ -373,8 +376,14 @@ std::optional<Result> try_condensed_tp(const Request& req,const std::vector<int>
            !add_equation(atoms[j],solids.g_rt[j],basis,lambda))return std::nullopt;
         for(size_t i=0;i<active.size();++i)totals[i]+=atoms[j][i]*amounts[j];
     }
-    for(size_t i=0;i<active.size();++i)
+    for(size_t i=0;i<active.size();++i) {
         if(!std::isfinite(totals[i]) || std::abs(totals[i]-inventory[i])>eps*inventory[i])return std::nullopt;
+        // A single binary solid cannot absorb an excess of either element.
+        // Compare with the original inventory, since intermediate pivots
+        // can amplify a harmless rounding remainder in a stoichiometric feed.
+        if(active.size()==2 && basis.size()==1 && !equal_within_roundoff(totals[i],inventory[i]))
+            return std::nullopt;
+    }
 
     std::vector<IonGasMember> members;
     for(size_t j=0;j<gases.species.size();++j) {

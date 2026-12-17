@@ -626,6 +626,29 @@ static void ternary_saturation_tests() {
   }
 }
 static void paired_metal_condensate_tests() {
+  // At equal X:Y the saturated vapor pressure is 0.98 P0. A small
+  // excess forces a nonzero gas phase at P0. Its amount is determined
+  // by nX - nY = excess and yX*yY = 0.49^2.
+  {
+    const Species x{"X",{1},false,{},true,0,"synthetic"};
+    const Species y{"Y",{0,1},false,{},true,0,"synthetic"};
+    const Species xy{"XY(s)",{1,1},true,{},true,2*std::log(.49),"synthetic"};
+    const std::vector<const Species*> gas{&x,&y},solid{&xy};
+    const std::vector<double> gas_g{0,0},solid_g{2*std::log(.49)};
+    for(bool reverse:{false,true})for(double extra:{1e-8,1e-14}) {
+      Request req{1500,standard_pressure,{1,1},{"X","Y","XY(s)"}};
+      req.element_moles[reverse?1:0]+=extra;
+      const double excess=req.element_moles[0]-req.element_moles[1];
+      const double total=std::abs(excess)/std::sqrt(1-.98*.98);
+      const auto saturated=detail::binary_saturation(req,{0,1},{gas,gas_g},{solid,solid_g},1000);
+      check(saturated && saturated->solids.size()==1,"trace excess near saturation plateau");
+      near(std::exp(saturated->log_gas_moles)/total,1,1e-8,"saturated gas inventory");
+      near(saturated->solids[0].second,1-.5*(total-std::abs(excess)),1e-12,"saturated solid inventory");
+      const auto solved=solve(req,{x,y,xy});
+      near((amount(solved,"X")-amount(solved,"Y"))/excess,1.,1e-8,"binary excess in final vapor");
+      near((amount(solved,"X")+amount(solved,"Y"))/total,1.,1e-8,"binary vapor after phase selection");
+    }
+  }
   // The two saturated metals alone already supply P0. Even a trace of
   // inert gas precludes coexistence of both solids at that pressure.
   {
