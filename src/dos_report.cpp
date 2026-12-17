@@ -3195,7 +3195,12 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                 }
                 auto& catalog=point.catalog==DosPoint::Catalog::bas && fallback_bas ? *fallback_bas :
                     nasa_overlay && !point.incomp_bas ? *nasa_overlay : *astra_catalog;
-                point.candidates = catalog.candidates_for(opts.candidates,point_elements);
+                // The list was validated against the merged catalog. A BAS-only
+                // product for a different composition need not exist on NASA.
+                if(nasa_overlay && !point.incomp_bas && !opts.candidates.empty()) {
+                    const auto compatible=astra_catalog->candidates_for(opts.candidates,point_elements);
+                    point.candidates=catalog.candidates_for(compatible,point_elements);
+                } else point.candidates=catalog.candidates_for(opts.candidates,point_elements);
                 catalog.select(t, point.candidates, true, user_point_data,
                                point.astra_intervals, point.astra_overlays, point.warnings,
                                direct_bas_constraints ? free_elements : point_elements,

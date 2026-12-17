@@ -751,6 +751,23 @@ void check_incomp_tables(const std::filesystem::path& path={}) {
                   "Noion grid changed source or selected ions");
     }
     if(path.empty())return;
+    for(const std::string axis:{"P=.1","V=1"}) {
+        const auto input="<Noion<Incomp>"+axis+
+            ",T=1000,9000,(N0%Xe),(N1%Ar),N0=100,0,N1=0,100;\nAr,600,1300,45,5,0,0,0,0,0,1000;\nEND";
+        const auto automatic=run(input);
+        const auto manual=run(input,{"Ar","Xe","Xe2"});
+        check(automatic.points.size()==4 && manual.points.size()==4,"missing Xe/Ar compositions");
+        for(const auto i:{0,2,3}) {
+            const auto& expected=automatic.points[i];
+            const auto& pt=manual.points[i];
+            check(pt.output && pt.candidates==expected.candidates && pt.incomp_bas==(i!=3) &&
+                  direct_state(pt).properties.enthalpy_J==direct_state(expected).properties.enthalpy_J,
+                  "BAS-only Xe2 must not block a pure Ar point on NASA");
+        }
+        check(warned(manual.points[3],"NASA") && !manual.points[1].output &&
+              manual.points[1].error.find("Xe2")!=std::string::npos,
+              "fallback lost the warning or silently dropped requested Xe2 for Xe");
+    }
     for(const std::string element:{"Dy","Ho","Tm","Lu"})for(const std::string mode:{"Noion","Ion"}) {
         const auto header="<"+mode+"<Incomp>V=1,T=500,1000,2000,";
         const auto table=";\nK*"+element+",800,1500,50,5,0,0,0,0,0,-20000;\nEND";
