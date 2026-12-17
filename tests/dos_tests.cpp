@@ -331,9 +331,19 @@ static void verify_fuel_series(const std::vector<Species>& data) {
         }
         for(const auto* bad:{"<Noion>FUEL=(C1H4),OX=(O2),ALPHA=1,P=.1,I=0;",
                              "<Noion>FUEL=(C1H4),OX=(O2),ALPHA=0,P=.1,T=1000;",
-                             "<Noion>FUEL=(C1H4[0]),OX=(O2[0]),ALPHA=1,P=.1,I=1000,2000;",
+                             "<Noion>FUEL=(C1H4[0]),OX=(O2[0]),ALPHA=1,P=.1,I=1000,1e308;",
                              "<Noion>FUEL=(S),OX=(O2),ALPHA=1,P=.1,T=1000;",
                              "<Noion>FUEL=(C1H4),OX=(O2 H8),ALPHA=1,P=.1,T=1000;"}) rejected(bad,"invalid fuel input accepted");
+        const auto fuels_hp=parse_dos("<Noion<Step>FUEL=(C1H4[0]),OX=(O2[0]),ALPHA=1,I=1000,2000,P=.1,.1,.3;");
+        check(fuels_hp.energy_series_override && !fuels_hp.energy_series_override->effective_value_kJ_kg &&
+              fuels_hp.energy_series_override->requested_values_kJ_kg==std::vector<double>({1000,2000}) &&
+              fuels_hp.fuel_thermal_axis=="P" && fuels_hp.fuel_thermal_values==std::vector<double>({.1,.2,.3}) &&
+              fuels_hp.fuel_points[0].enthalpy_kJ_kg==0,"FUEL enthalpies override I but retain pressure Step");
+        auto incomplete_hp=parse_dos("<Noion>FUEL=(H2[0]),OX=(O2[0]),ALPHA=1,P=.1,I=100,200;");
+        incomplete_hp.fuel.reset();
+        bool missing_fuel=false;
+        try {(void)execute_dos(incomplete_hp,{},data);}catch(const std::runtime_error&){missing_fuel=true;}
+        check(missing_fuel,"FUEL enthalpy override accepted a missing component");
         const auto fuel_thermal=parse_dos("<Noion>FUEL=(C1H4),OX=(O2),ALPHA=1,2,P=.1,T=1000,2000;");
         check(fuel_thermal.fuel_points.size()==2 && fuel_thermal.fuel_thermal_axis=="T" && fuel_thermal.fuel_thermal_values.size()==2,"ALPHA and temperature parse");
         const auto fuel_grid=parse_dos("<Noion>FUEL=(C1H4),OX=(O2),ALPHA=1,2,P=.1,.2,T=1000,2000;");

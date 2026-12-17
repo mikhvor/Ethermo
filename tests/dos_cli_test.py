@@ -1548,8 +1548,21 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         one=parsed(job(f"<Noion>P={pressure},I=0,FUEL=(H2[-2000]),OX=(O2[1000]),ALPHA={alpha};",*alpha_hp_args),0)["points"][0]
         assert point["parameters"]=={"ALPHA":alpha,"P":pressure}
         assert point["result"]==one["result"]
+    for mode,axes in (("<Noion>", "P=.1,.2,I=100,200"),
+                      ("<Noion<Step>", "I=100,200,P=.1,.1,.2"),
+                      ("<Noion<Step>", "P=.1,.2,I=100,100,200")):
+        src=mode+axes+",FUEL=(H2[-2000]),OX=(O2[1000]),ALPHA=1,2;"
+        replaced=parsed(job(src,*alpha_hp_args),0)
+        assert replaced["input"]["component_energy_override"]=={
+            "axis":"I","requested_values":[100,200],"unit":"kJ/kg","effective_value":None}
+        assert replaced["points"]==hp_series
+        txt=job(src,*alpha_hp_args,"--dos-output").stdout.decode("utf8")
+        assert "Введённая серия I" in txt and "FUEL/OX для каждого ALPHA" in txt
+    one_hp=parsed(job("<Noion<InTE>P=1,I=100,200,FUEL=(H2[0]),OX=(O2[0]),ALPHA=1;",*alpha_hp_args),0)
+    assert len(one_hp["points"])==1 and one_hp["points"][0]["value"]==1
+    assert one_hp["input"]["component_energy_override"]["requested_values"]==[100*4.184,200*4.184]
     for bad in ("<Noion>P=.1,T=2000,2500,PA=.05,FUEL=(H2),OX=(O2),ALPHA=1,2;",
-                "<Noion>P=.1,I=1000,2000,FUEL=(H2[0]),OX=(O2[0]),ALPHA=1,2;",
+                "<Noion>P=.1,I=1000,1e308,FUEL=(H2[0]),OX=(O2[0]),ALPHA=1,2;",
                 "<Noion>V=1,2,T=1000,0,FUEL=(H2),OX=(O2),ALPHA=1,2;"):
         assert job(bad,*fuel_nozzle_args).returncode==2
     # DOS visits ALPHA first, then the thermodynamic axes in input order.

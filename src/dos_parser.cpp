@@ -1381,7 +1381,8 @@ DosJob Parser::parse(const AstraDirective* catalog) {
     // ASTRA derives one I or U per composition when the energy of every
     // component is known. Keep the requested list for the report. The other
     // axis is still independent, even when it follows the energy in the file.
-    if(component_energy) {
+    const bool fuel_enthalpies=fuel_grid && pi && j.fuel->energy_kJ_kg && j.oxidizer->energy_kJ_kg;
+    if(component_energy || fuel_enthalpies) {
         const std::string energy_axis=pi?"I":"U";
         auto& requested=state[state[0].first==energy_axis?0:1].second;
         if(requested.size()>1) {

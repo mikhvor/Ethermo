@@ -1059,13 +1059,18 @@ DosPointLayout dos_point_layout(const DosJob& job) {
         throw std::runtime_error("Component energy series must be normalized by the DOS parser");
     if(job.energy_series_override) {
         const auto& m=*job.energy_series_override;
-        if(!complete_energy || job.axis.empty()!=job.values.empty() || !job.axis2.empty() || !job.values2.empty() || job.shock || job.no_sol ||
-           (!job.axis.empty() && job.axis!=(job.hp?"P":"V")) ||
-           std::any_of(job.values.begin(),job.values.end(),[&](double v){return !(v>0) || !std::isfinite(job.hp?v*1e6:v);}) ||
+        const bool fuel=!job.fuel_points.empty();
+        const bool fuel_energy=fuel && job.hp && job.fuel && job.oxidizer && job.fuel->energy_kJ_kg &&
+            job.oxidizer->energy_kJ_kg && job.components.empty() && job.mixtures.empty() &&
+            job.axis=="ALPHA" && (job.fuel_thermal_axis.empty() || job.fuel_thermal_axis=="P");
+        if(!(complete_energy || fuel_energy) || job.axis.empty()!=job.values.empty() ||
+           !job.axis2.empty() || !job.values2.empty() || job.shock || job.no_sol ||
+           (!fuel && !job.axis.empty() && job.axis!=(job.hp?"P":"V")) ||
+           std::any_of(job.values.begin(),job.values.end(),[&](double v){return !(v>0) || !std::isfinite(job.hp && !fuel?v*1e6:v);}) ||
            !job.nozzle_conditions_MPa.empty() || !job.nozzle_exit_pressures_MPa.empty() || job.nozzle_ratio_kind ||
            !((m.axis=="I" && job.hp && !job.uv && !job.tv && !job.ps && !job.vs) || (m.axis=="U" && job.uv && !job.hp && !job.tv && !job.ps && !job.vs)) ||
            m.requested_values_kJ_kg.size()<2 || !point_limit ||
-           m.effective_value_kJ_kg.has_value()!=job.composition_points.empty() ||
+           m.effective_value_kJ_kg.has_value()!=(!fuel && job.composition_points.empty()) ||
            std::any_of(m.requested_values_kJ_kg.begin(),m.requested_values_kJ_kg.end(),[](double v){return !std::isfinite(v) || !std::isfinite(v*1000);}))
             throw std::runtime_error("Invalid component energy series metadata");
         if(m.effective_value_kJ_kg) {
@@ -1085,7 +1090,11 @@ DosPointLayout dos_point_layout(const DosJob& job) {
     if(!job.composition_points.empty() && (!job.fuel_points.empty() || job.fuel || job.oxidizer))
         throw std::runtime_error("Invalid combined DOS composition and fuel input");
     if(!job.fuel_points.empty()) {
-        if(job.fuel_points.size()!=job.values.size() || !job.fuel || !job.oxidizer)throw std::runtime_error("Invalid FUEL/OX point series");
+        if(job.axis!="ALPHA" || job.fuel_points.size()>20 || job.fuel_points.size()!=job.values.size() ||
+           !job.fuel || !job.oxidizer)throw std::runtime_error("Invalid FUEL/OX point series");
+        for(size_t n=0;n<job.fuel_points.size();++n)
+            if(!std::isfinite(job.fuel_points[n].alpha) || job.fuel_points[n].alpha<=0 || job.fuel_points[n].alpha!=job.values[n])
+                throw std::runtime_error("Invalid FUEL/OX ALPHA coordinate");
         if(job.hp && std::any_of(job.fuel_points.begin(),job.fuel_points.end(),[](const DosFuelPoint& p){return !p.enthalpy_kJ_kg;}))throw std::runtime_error("FUEL/OX HP energies are incomplete");
     }
     DosPointLayout layout;layout.fuel_thermal=!job.fuel_thermal_axis.empty();
@@ -1099,15 +1108,12 @@ DosPointLayout dos_point_layout(const DosJob& job) {
                 return std::isfinite(v) && v>0 && (axis!="P" || std::isfinite(v*1e6));
             });
         };
-        if(job.fuel_points.empty() || job.fuel_points.size()>20 || job.axis!="ALPHA" ||
+        if(job.fuel_points.empty() ||
            ((!job.mixtures.empty() || job.no_sol) && (!job.axis2.empty() || volume_mode || job.ps)) ||
            !valid_series(job.fuel_thermal_axis,job.fuel_thermal_values) ||
            job.axis2.empty()!=job.values2.empty() || job.axis2==job.fuel_thermal_axis ||
            (!job.axis2.empty() && !valid_series(job.axis2,job.values2)))
             throw std::runtime_error("Invalid FUEL/OX thermodynamic series");
-        for(size_t n=0;n<job.fuel_points.size();++n)
-            if(!std::isfinite(job.fuel_points[n].alpha) || job.fuel_points[n].alpha<=0 || job.fuel_points[n].alpha!=job.values[n])
-                throw std::runtime_error("Invalid FUEL/OX ALPHA coordinate");
     }
     layout.values=layout.fuel_thermal?job.fuel_thermal_values:(job.values.empty()?std::vector<double>{0}:job.values);
     layout.two_axes=!job.axis2.empty();
@@ -2874,7 +2880,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
        nozzle_conditions.size()>6 || std::any_of(nozzle_conditions.begin(),nozzle_conditions.end(),
            [&](const auto& value){return value && (!std::isfinite(*value) || *value<=0 || *value>=job.pressure_MPa || !std::isfinite(*value*1e6));})))
         throw std::runtime_error("Сопло: неподдерживаемое сочетание входных данных");
-    if(fuel_nozzle || !job.fuel_thermal_axis.empty()) {
+    if(fuel_nozzle || !job.fuel_thermal_axis.empty() || (job.energy_series_override && !job.fuel_points.empty())) {
+        if(!job.fuel || !job.oxidizer)throw std::runtime_error("Missing FUEL/OX component");
         const auto close=[](double a,double b) {
             if(!std::isfinite(a) || !std::isfinite(b))return false;
             if(a==b)return true;
@@ -2886,9 +2893,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
             const auto expected=calculate_dos_fuel_point(*job.fuel,*job.oxidizer,point.alpha);
             if(!close(point.oxidizer_fuel_ratio,expected.oxidizer_fuel_ratio) || bool(point.enthalpy_kJ_kg)!=bool(expected.enthalpy_kJ_kg) ||
                (point.enthalpy_kJ_kg && !close(*point.enthalpy_kJ_kg,*expected.enthalpy_kJ_kg)))
-                throw std::runtime_error("Сопло: точка FUEL/OX не соответствует компонентам");
+                throw std::runtime_error("Точка FUEL/OX не соответствует компонентам");
             for(std::size_t k=0;k<element_count;++k)if((expected.elements[k]==0 && point.elements[k]!=0) || !close(point.elements[k],expected.elements[k]))
-                throw std::runtime_error("Сопло: состав FUEL/OX не соответствует компонентам");
+                throw std::runtime_error("Состав FUEL/OX не соответствует компонентам");
         }
     }
     if(job.shock || has_nozzle) {
@@ -4912,6 +4919,7 @@ std::string dos_report(const DosResult& r) {
         for(double value:m.requested_values_kJ_kg)o<<value/factor<<' ';
         if(m.effective_value_kJ_kg)
             o<<"\nПрименено "<<m.axis<<", "<<(te?"ккал/кг":"кДж/кг")<<" = "<<*m.effective_value_kJ_kg/factor<<'\n';
+        else if(!r.job.fuel_points.empty())o<<"\nПрименена энтальпия смеси FUEL/OX для каждого ALPHA.\n";
         else o<<"\nПрименено "<<m.axis<<" по энергиям компонентов каждого состава N.\n";
     }
     for(const auto& w:r.warnings)o<<"ПРЕДУПРЕЖДЕНИЕ: "<<w<<'\n';
