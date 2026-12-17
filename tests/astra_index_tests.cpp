@@ -531,6 +531,41 @@ void check_fixed_salt_balances(const std::filesystem::path& path) {
           "neutral clusters and ionized vapor after two gas FIX entries");
 }
 
+void check_excluded_vapor(const std::filesystem::path& path) {
+    // Deleting K leaves its cations, compounds and solid in the equilibrium.
+    for(const std::string input:{"P=.001,T=1000,1500,2500,4500,(1%K),(89%F),(10%Ar),DEL=K;",
+                                 "V=100,T=1000,1500,2500,4500,(1%K),(99%Cl),DEL=K;",
+                                 "P=.001,T=2500,3000,3500,4500,(45%K),(45%Bi),(10%Ar),DEL=K,Bi;"}) {
+        auto job=parse_dos("<Ion>"+input);
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        check(report.points.size()==4,"incomplete DEL vapor grid");
+        for(const auto& point:report.points) {
+            const auto& state=direct_state(point);
+            std::map<std::string,double> n;
+            for(const auto& row:state.amounts)n.emplace(row.name,row.moles);
+            const double positive=n.at("K+")+n.at("K2+")+n["Ar+"];
+            const double negative=n.at("e-")+n["F-"]+n["Cl-"];
+            double potassium=n.at("K+")+2*n.at("K2+")+n.at("K(c)");
+            if(job.elements[*element_index("Bi")]) {
+                const double bismuth=2*n.at("Bi2")+3*n.at("Bi3")+4*n.at("Bi4")+n.at("Bi(c)");
+                check(!n.count("Bi") && std::abs(bismuth/job.elements[*element_index("Bi")]-1)<1e-8,
+                      "Bi clusters after DEL=K,Bi");
+            } else {
+                const std::string h=job.elements[*element_index("F")]?"F":"Cl";
+                const double salt=n.at("K"+h)+2*n.at("K2"+h+"2")+n.at("K"+h+"(c)");
+                const double halogen=n.at(h)+2*n.at(h+"2")+n.at(h+"-")+salt;
+                potassium+=salt;
+                check(std::abs(halogen/job.elements[*element_index(h)]-1)<1e-8 &&
+                      (n.at("K"+h+"(c)")>0)==(state.temperature_K==1000),"salt phase after DEL=K");
+            }
+            check(!n.count("K") && n.at("K+")>0 && std::abs(positive/negative-1)<1e-8 &&
+                  std::abs(potassium/job.elements[*element_index("K")]-1)<1e-8 &&
+                  state.max_kkt_residual<=1e-8,"potassium balance after DEL=K");
+        }
+    }
+}
+
 void check_high_temperature(const std::filesystem::path& path) {
     const auto run=[&](const std::string& input) {
         auto job=parse_dos(input);
@@ -1331,6 +1366,7 @@ void check_installed(const std::filesystem::path& path) {
         check_fixed_vapor(path);
         check_fixed_vapor_in_argon(path);
         check_fixed_salt_balances(path);
+        check_excluded_vapor(path);
         check_incomp_tables(path);
         check_silicate_balances(path);
         check_undiluted_silicates(path);

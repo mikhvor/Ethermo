@@ -205,28 +205,32 @@ static void fixed_atomic_ion_tests() {
     near(r.properties.ideal_gas_volume_m3/v,1,1e-9,"sole carrier volume");
     check(r.ionized && r.max_kkt_residual<=1e-8,"sole carrier equilibrium");
   }
-  // FIX consumes the only pure neutral vapor of X. The free atom
+  // FIX or DEL removes the only pure neutral vapor of X. The free atom
   // inventories can still form XY and Y. At RT/V=P0 their amounts are
   // one mole each up to exponentially small charge corrections. An
   // inert Z changes the total pressure but not these partial pressures.
-  for(bool volume:{false,true})for(bool ionized:{false,true})for(double inert:{0.,.25,4.}) {
+  for(bool volume:{false,true})for(bool ionized:{false,true})
+      for(double inert:{0.,.25,4.})for(double fixed:{1.,0.}) {
     const std::vector<Species> data{
       {"X",{1},false,{},true,0,"synthetic"}, {"Y",{0,1},false,{},true,0,"synthetic"},
       {"XY",{1,1},false,{},true,-100,"synthetic"}, {"Z",{0,0,1},false,{},true,0,"synthetic"},
       {"X+",{1},false,{},true,30,"synthetic",1}, {"Y-",{0,1},false,{},true,30,"synthetic",-1},
       {"e-",{},false,{},true,30,"synthetic",-1},
       {"X(s)",{1},true,{},true,-40,"synthetic"}, {"XY(s)",{1,1},true,{},true,50,"synthetic"}};
-    const double pressure=(3+inert)*standard_pressure,v=gas_constant*1000/standard_pressure;
-    Request req{1000,volume?0.:pressure,{2,2,inert},{"X(s)","Y","XY","XY(s)"},ionized};
+    // For DEL the prescribed mole is absent from both feed and gas.
+    const double pressure=(2+fixed+inert)*standard_pressure,v=gas_constant*1000/standard_pressure;
+    Request req{1000,volume?0.:pressure,{1+fixed,2,inert},{"X(s)","Y","XY","XY(s)"},ionized};
     if(ionized)req.candidates.insert(req.candidates.end(),{"X+","Y-","e-"});
     if(inert)req.candidates.push_back("Z");
     if(volume)req.volume_m3=v;
-    req.fixed_species={{"X",1}};
+    if(fixed)req.fixed_species={{"X",fixed}};
     const auto r=solve(req,data);
-    near(amount(r,"X"),1,0,"fixed X with mixed carrier");
+    if(fixed)near(amount(r,"X"),fixed,0,"fixed X with mixed carrier");
+    else check(std::none_of(r.amounts.begin(),r.amounts.end(),[](const auto& a){return a.name=="X";}),
+               "excluded neutral vapor returned");
     near(amount(r,"Y"),1,1e-8,"free Y after XY formation");
     near(amount(r,"XY"),1,1e-8,"missing mixed vapor");
-    if(inert)near(amount(r,"Z"),inert,1e-9,"inert amount after FIX");
+    if(inert)near(amount(r,"Z"),inert,1e-9,"inert amount with mixed carrier");
     near(amount(r,"X(s)")+amount(r,"XY(s)"),0,0,"unstable condensed phases");
     for(double residual:r.element_residuals_mol)near(residual,0,1e-10,"mixed carrier atom balance");
     if(ionized) {

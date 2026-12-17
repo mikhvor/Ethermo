@@ -1331,7 +1331,7 @@ std::optional<Vector> bounded_gas_seed(const Model& model, GasSeed mode=GasSeed:
         return upper;
     };
     if(mode==GasSeed::mixed_carrier) {
-        // FIX can remove the only pure neutral gas for an element.
+        // FIX or DEL can remove the only pure neutral gas for an element.
         // Bound its potential from a molecule such as KCl or K2Cl2
         // using finite pure-vapor bounds for the other elements.
         // Adjust the least abundant elements first so an independent
@@ -1772,6 +1772,13 @@ Result solve(const Request& req,const std::vector<Species>& data) {
                 catch(const std::runtime_error&) {}
             }
         }
+        // DEL can remove the only pure neutral vapor just as FIX
+        // does. Leave earlier solutions, including centered ones, intact.
+        if(present>=2) {
+            try {return solve_equilibrium(req,data,1000,Retry::mixed_carrier);}
+            catch(const CalculationCancelled&) {throw;}
+            catch(const std::runtime_error&) {}
+        }
         std::rethrow_exception(original);
     }
 }
@@ -2071,7 +2078,9 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     // A pure gas carrier for every element makes the gas-only balances
     // feasible. Without them the condensed phase may be essential.
     const bool retry_vapor=retry==Retry::gas_first;
-    bool can_try_gas_only = retry_vapor ? (!model.solids.empty() || (req.ionized && m>=3 && singly_charged)) : model.solids.size()==1;
+    const bool excluded_vapor=retry==Retry::mixed_carrier && full_req.fixed_species.empty();
+    bool can_try_gas_only = retry_vapor ? (!model.solids.empty() || (req.ionized && m>=3 && singly_charged))
+                                        : excluded_vapor || model.solids.size()==1;
     for (size_t e=0; can_try_gas_only && e<element_count; ++e) {
         if (req.element_moles[e] == 0) continue;
         bool carrier = false;
@@ -2095,6 +2104,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     const double oxygen=req.element_moles[*element_index("O")];
     const double hydrogen=req.element_moles[*element_index("H")];
     if(retry_vapor && !can_try_gas_only)throw TPNumericalError("No independent gas carriers for vapor trial");
+    if(excluded_vapor && can_try_gas_only)throw TPNumericalError("All pure neutral carriers are available");
     const bool carbon_phase=can_try_gas_only && model.solids.size()==1 && full_req.fixed_species.empty() &&
         carbon>0 && model.solids.front()->atoms==pure_carbon;
     const bool gas_first=retry_vapor || (carbon_phase &&
@@ -2138,9 +2148,10 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     // Use this same salt for the first row even if its vapor was
     // excluded. Its balance contains no oxygen, so replacing the oxygen
     // row by the combined balance always preserves independence.
+    const bool fixed_pair=retry==Retry::mixed_carrier && fixed_gas_moles>0 && m==2;
     const auto pair=exchange && !exchange->salt ? std::nullopt :
                     paired_phase(model,req.element_moles,nullptr,retry==Retry::vapor_projection,
-                                 exchange ? exchange->salt : nullptr,retry==Retry::mixed_carrier && m==2);
+                                 exchange ? exchange->salt : nullptr,fixed_pair);
     if(retry==Retry::vapor_projection && !pair)throw TPNumericalError("No matching vapor and condensed pair");
     // With several independent metal vapors a least-squares seed can
     // suppress one gas entirely before the first phase stability check.
@@ -2158,7 +2169,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     std::optional<double> third_amount;
     bool unsaturated_seed=false;
     if(retry==Retry::fixed_neutral || retry==Retry::atomic_ion || retry==Retry::mixed_carrier) {
-        // A neutral gas FIX can leave one element carried solely by
+        // A neutral gas FIX or DEL can leave an element carried solely by
         // cations (including clusters) and a possible condensate.
         if(!singly_charged || fixed_positive_charge || fixed_negative_charge ||
            (retry!=Retry::mixed_carrier && !req.ionized) || (retry==Retry::fixed_neutral && m!=2))
@@ -2166,12 +2177,12 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
         if(retry==Retry::atomic_ion || retry==Retry::mixed_carrier) {
             // The seed only estimates the free gas. All condensed
             // candidates still enter the phase stability check.
-            if(!fixed_gas_moles)throw TPNumericalError("No fixed vapor");
+            if(!fixed_gas_moles && !excluded_vapor)throw TPNumericalError("No fixed vapor");
             auto seed=retry==Retry::atomic_ion ? atomic_ion_seed(model) :
                 bounded_gas_seed(model,GasSeed::mixed_carrier);
             if(!seed && retry==Retry::mixed_carrier && req.ionized)
                 seed=atomic_ion_seed(model,true);
-            if(!seed)throw TPNumericalError("No compatible gas carrier after FIX");
+            if(!seed)throw TPNumericalError("No compatible gas carrier after FIX or DEL");
             x=std::move(*seed);
             unsaturated_seed=true;
         } else if(req.volume_m3 && !fixed_gas_moles && model.solids.empty()) {
@@ -2657,7 +2668,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
             break;
         }
         centered_residual.reset();
-        if(retry==Retry::mixed_carrier && pair && pair->target!=0 && !req.volume_m3 &&
+        if(fixed_pair && pair && pair->target!=0 && !req.volume_m3 &&
            phases.empty() && pair->solid_difference[add]==0) {
             // At saturation the gas can shrink by many orders of
             // magnitude. Estimate it from the excess and place the
