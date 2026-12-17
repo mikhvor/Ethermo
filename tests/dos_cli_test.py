@@ -3181,7 +3181,14 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     mixed = parsed(job(ar_grid+",DEL=+2*Ar,+1*Ar,-1*Ar99,e-;"),0)
     assert mixed["excluded_species"] == ar_exclusion + [{"input":"e-", "resolved":"e-"}]
     assert mixed["points"] == no_exclusion["points"]
-    for bad in (ar_grid+",DEL=Ar99;", ar_grid+",DEL=+0*Ar;", ion_spec+",DEL=+2*Ar;",
+    for mode in ("<Noion>", "<Ion>"):
+        source = ar_grid.replace("<Noion>", mode)
+        ref = parsed(job(source+",DEL=+1*Ar;"),0)
+        gas = parsed(job(source+",DEL=Ar99,+1*Ar,He2,;"),0)
+        assert gas["points"] == ref["points"] and gas["excluded_species"] == ar_exclusion
+        for ignored in ("Ar99","He2"):
+            assert sum("DEL="+ignored in w for w in gas["warnings"]) == 1
+    for bad in (ar_grid+",DEL=+0*Ar;", ion_spec+",DEL=+2*Ar;",
                 ion_spec+",FIX=+2*Ar-.1;"):
         bad_result=job(bad)
         assert bad_result.returncode == 2 and not bad_result.stdout and bad_result.stderr

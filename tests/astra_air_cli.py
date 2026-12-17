@@ -1307,7 +1307,10 @@ def check_bas_grids(invoke, bas, data, rows):
     bas.write_bytes(damaged)
     repeat = invoke("<Noion>P=.1,T=1000,[He]=1,DEL=Ar;")
     assert repeat["points"] == helium["points"]
-    invoke("<Noion>P=.1,T=1000,[He]=1,DEL=Ar9;", expected=2, error_source=b"DEL species is unavailable: Ar9")
+    ignored = invoke("<Noion>P=.1,T=1000,[He]=1,DEL=Ar9,Ar;")
+    assert ignored["points"] == helium["points"]
+    assert ignored["excluded_species"] == helium["excluded_species"]
+    assert sum("DEL=Ar9" in w for w in ignored["warnings"]) == 1
 
 
 def check_install(long_path=False):

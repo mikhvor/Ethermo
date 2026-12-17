@@ -528,15 +528,20 @@ AstraThermoBlock parse_astra_thermo_block(const std::string& records, AstraRecor
             validate_astra_user_species(result);
             return {std::move(result), *marker};
         }
-        const auto row=std::string_view(records).substr(pos,semi-pos);pos=semi+1;
-        std::vector<std::string> fields;size_t a=0;
-        for(;;) {
-            const auto b=row.find(',',a);
-            fields.push_back(astra_field(row.substr(a,b==std::string_view::npos?b:b-a),!fields.empty()));
-            if(b==std::string_view::npos)break;
-            a=b+1;
+        auto row=std::string_view(records).substr(pos,semi-pos);pos=semi+1;
+        // Count every required field, including empty ones. Only separators
+        // following the tenth number can be ignored before the semicolon.
+        std::array<std::string,11> fields;
+        size_t count=0;
+        while(count<fields.size()) {
+            const auto comma=row.find(',');
+            fields[count]=astra_field(row.substr(0,comma),count!=0);
+            ++count;
+            if(comma==row.npos) {row={};break;}
+            row.remove_prefix(comma+1);
         }
-        if(fields.size()!=11)throw std::runtime_error("Inbibl: expected formula and ten numeric fields");
+        if(count!=fields.size() || row.find_first_not_of(", \t\r\n")!=row.npos)
+            throw std::runtime_error("Inbibl: expected formula and ten numeric fields");
         if(result.size()>=max_astra_thermo_records)throw std::runtime_error("Inbibl: too many species records");
         std::array<double,10> v{};for(size_t i=0;i<v.size();++i)v[i]=number(fields[i+1]);
         result.push_back(astra_species_from_fields(fields.front(),v,AstraRecordSource::text));

@@ -618,6 +618,23 @@ int main(){try{
   const bool overlay = mode.first == "Incomp" && mode.second == "END";
   check(si.astra_overlay_database == overlay && si.astra_user_database == !overlay,
         "catalog origin must match the directive and terminator");
+  const auto header=prefix+"<InSI>P=.0980665,T=1000,[H]=2;";
+  const auto complete=record.substr(0,record.size()-1);
+  for(const auto* suffix:{",;",",,;",", \r\n ,\t, ;"}) {
+   const auto text=header+complete+suffix+"\r\nH,300,1200,40,5,0,0,0,0,0,0,;"+mode.second;
+   const auto parsed=parse_dos(text);
+   check(parsed.source==text && parsed.astra_overlay_database==overlay && parsed.astra_user_database==!overlay &&
+         parsed.astra_user_species->size()==2 && parsed.astra_user_species->at(1).name=="H" &&
+         parsed.astra_user_species->front().intervals.front().coefficients==
+             si.astra_user_species->front().intervals.front().coefficients,
+         "trailing commas changed the table or its last coefficient");
+  }
+  for(const auto* bad:{"H2,300,1200,60,,0,0,0,0,0,2000,;","H2,300,1200,60,7,0,0,0,0,0,,;",
+                       "H2,300,1200,60,7,0,0,0,0,0,1e-,;"})
+   rejects([&]{parse_dos(header+bad+mode.second);},"numeric");
+  for(const auto* extra:{",0,;",",,2000,;",", \r\n ,bad;"})
+   rejects([&]{parse_dos(header+complete+extra+mode.second);},"ten numeric fields");
+  rejects([&]{parse_dos(header+complete+",;"+mode.second+",");},"expected END");
   const auto source = prefix+"<InSI>P=.0980665"+body;
   for(const auto& ending : {"\n", "\r", "\r\n"}) {
    const auto second = parse_dos(source+" \t"+ending+"P=.2,T=1500,[He]=1;");

@@ -845,6 +845,46 @@ struct BasFallback {
     const std::vector<Species>& identities;
 };
 
+// Remove only absent neutral gases from an ordinary job, before choosing
+// points and matching names. Keep the original text for export and retain
+// the order of every effective DEL for the text and JSON reports.
+std::unique_ptr<DosJob> skip_missing_gases(const DosJob& job,const std::vector<Species>& supplied,
+                                           const CalculationBudget* budget) {
+    if(job.exclusions.empty() || !ordinary_dos_mode(job) || job.astra_overlay_database ||
+       (job.astra_user_database && job.local_astra_catalog_source!="ASTRA.BAS") ||
+       &supplied!=&nasa_species())return {};
+    std::unique_ptr<DosJob> filtered;
+    for(size_t i=0;i<job.exclusions.size();++i) {
+        const auto& item=job.exclusions[i];
+        if(!item.condensed && !item.charge && !item.electron) {
+            // A different spelling of a known formula can identify an
+            // isomer. Let the usual resolver validate such entries.
+            const auto known=[&](const std::vector<Species>& rows) {
+                return std::any_of(rows.begin(),rows.end(),[&](const auto& row){
+                    if(budget)budget->checkpoint();
+                    return !row.synthetic && !row.condensed && !row.charge && row.atoms==item.atoms;
+                });
+            };
+            const auto spelling=formula_spelling(item.source_name);
+            const bool krb=item.source_name.size()==3 && (spelling=="KRB" || spelling=="RBK");
+            if(!krb && !known(supplied) && !known(job.inactive_bas_exclusions) &&
+               (!job.astra_user_species || !known(*job.astra_user_species)) &&
+               (!job.ionized_bas_species || !known(*job.ionized_bas_species)) &&
+               (!job.inverse_bas_species || !known(*job.inverse_bas_species))) {
+                if(!filtered) {
+                    filtered=std::make_unique<DosJob>(job);
+                    filtered->exclusions.resize(i);
+                }
+                filtered->warnings.push_back("DEL="+item.source_name+
+                    " пропущено. В доступных базах нет такого нейтрального газа.");
+                continue;
+            }
+        }
+        if(filtered)filtered->exclusions.push_back(item);
+    }
+    return filtered;
+}
+
 // Use the same identity checks for direct calculations and segmented searches.
 void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosResult& result,
                          const CalculationBudget* budget=nullptr,const BasFallback* fallback=nullptr) {
@@ -2597,7 +2637,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
             selected.warnings.push_back("MX: "+reason+" Для всего задания используется встроенная база NASA.");
         }
     }
-    const DosJob& job=selected_mx ? *selected_mx : submitted;
+    const auto filtered=skip_missing_gases(submitted,supplied_data,&external_budget);
+    const DosJob& job=selected_mx ? *selected_mx : filtered ? *filtered : submitted;
     if((job.astra_user_database && job.astra_overlay_database) ||
        ((job.astra_user_database || job.astra_overlay_database) != bool(job.astra_user_species)))
         throw std::runtime_error("Inbibl/Incomp: missing, conflicting or unexpected user data snapshot");
@@ -4199,8 +4240,10 @@ DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector
     return result;
 }
 
-std::vector<SegmentPointInput> prepare_dos_segment_inputs(const DosJob& job,const std::vector<Species>& data,const CalculationBudget* budget) {
+std::vector<SegmentPointInput> prepare_dos_segment_inputs(const DosJob& submitted,const std::vector<Species>& data,const CalculationBudget* budget) {
     if(budget)budget->checkpoint();
+    const auto filtered=skip_missing_gases(submitted,data,budget);
+    const auto& job=filtered ? *filtered : submitted;
     if(!job.mixtures.empty())throw std::runtime_error("Сегментный поиск MX1/MX2 пока не поддерживается");
     DosResult resolved;resolve_dos_species(job,data,resolved,budget);
     // A verified, inactive DEL belongs in the source report only. Check
