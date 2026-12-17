@@ -681,6 +681,32 @@ static void verify_zero_mass_portions() {
     }
 }
 
+static void verify_trace_mass_portions() {
+    // The total rounds to 100 in both rows, but the oxygen inventories
+    // are distinct. A small coefficient in a column must behave exactly
+    // like the same value substituted into an individual input.
+    const std::string prefix="<Noion>P=.1,T=2000,";
+    const std::string feed="(99.99%Ar),(.01%H2O),";
+    const std::string variable="(N0%O2),N0=1e-15,2e-15;";
+    const auto series=parse_dos(prefix+feed+variable);
+    const auto reordered=parse_dos(prefix+"(.01%H2O),(N0%O2),(99.99%Ar),N0=1e-15,2e-15;");
+    for(size_t i=0;i<2;++i) {
+        const auto single=parse_dos(prefix+feed+(i==0?"(1e-15%O2);":"(2e-15%O2);"));
+        const auto& row=series.composition_points.at(i);
+        check(row.elements && row.elements==single.elements &&
+              row.elements==reordered.composition_points.at(i).elements &&
+              row.components.back().normalized_percent==single.components.back().normalized_percent,
+              "trace mass input changed between an N row and a single input");
+    }
+    const auto oxygen=*element_index("O");
+    check(series.composition_points[0].elements->at(oxygen)<series.composition_points[1].elements->at(oxygen),
+          "trace oxygen contribution lost");
+    const auto lost=parse_dos(prefix+"(100%O2),(N0%O2),N0=1e-15,1;");
+    check(!lost.composition_points.at(0).elements &&
+          lost.composition_points.at(0).error.find("elemental contribution")!=std::string::npos &&
+          lost.composition_points.at(1).elements,"lost elemental contribution must fail only its row");
+}
+
 static void verify_he_ar_composition_grid(const std::vector<Species>& data) {
     const std::string mixture = ",(N0%He),(N1%Ar),N0=20,50,N1=80,50;";
     const std::string prefix="<Noion>P=.1,T=2000,(N0%He),(N1%Ar),";
@@ -1881,6 +1907,7 @@ int main() {
         verify_axes(data);
         verify_element_composition_series(data);
         verify_zero_mass_portions();
+        verify_trace_mass_portions();
         verify_he_ar_composition_grid(data);
         verify_segment_preparation(data);
         verify_entropy_parser();

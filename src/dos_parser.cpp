@@ -1492,10 +1492,12 @@ DosJob Parser::parse(const AstraDirective* catalog) {
             for(size_t k=0;k<variables.size();++k)if(variables[k])entry.variables[k]=(*variables[k])[point];
             for(auto& c:entry.components)if(c.variable)c.original_percent=*entry.variables[*c.variable];
             try {
+                // As in a single mixture, a trace can round out of the total
+                // while still changing its own element inventory. Check the
+                // normalized contributions below before accepting the row.
                 for(const auto& c:entry.components) {
-                    const double sum=entry.percentage_sum+c.original_percent;
-                    if(!std::isfinite(sum) || (c.original_percent>0 && entry.percentage_sum>0 && (sum==entry.percentage_sum || sum==c.original_percent)))throw std::runtime_error("mass percentage sum cannot be represented");
-                    entry.percentage_sum=sum;
+                    entry.percentage_sum+=c.original_percent;
+                    if(!std::isfinite(entry.percentage_sum))throw std::runtime_error("mass percentage sum cannot be represented");
                 }
                 entry.percentage_sum_available=true;
                 if(!(entry.percentage_sum>0))throw std::runtime_error("zero percentage sum");
