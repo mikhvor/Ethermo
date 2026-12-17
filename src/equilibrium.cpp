@@ -166,8 +166,40 @@ double gas_log_weight(const Model& model,const Vector& x,size_t i) {
     return value;
 }
 
-// Bound each omitted atom by a resolved neutral monatomic gas and each
-// omitted charge by resolved electrons unless the entire plasma has
+// For two elements, two independent neutral gases u,v bound an omitted
+// composition t in *every* projected balance. In t = a u + b v, Cramer's
+// rule bounds |a| and |b| by max(t)*max_count: the denominator is a
+// nonzero integer, and each determinant subtracts nonnegative products.
+// Keep all products exact and allow a factor of two for the log comparison.
+template<class Below>
+bool bounded_by_binary_gases(const Model& model,const Evaluation& state,
+                             const ElementVector& t,const Below& below) {
+    if(model.active_elements.size()!=2)return false;
+    const size_t x=model.active_elements[0],y=model.active_elements[1];
+    constexpr double max_count=0x1p26;
+    const auto eligible=[&](const ElementVector& atoms) {
+        for(size_t e=0;e<element_count;++e) {
+            if(!atoms[e])continue;
+            if((e!=x && e!=y) || atoms[e]>max_count || atoms[e]!=std::floor(atoms[e]))return false;
+        }
+        return true;
+    };
+    if(!eligible(t))return false;
+    const double factor=2*max_count*std::max(t[x],t[y]);
+    const ElementVector* first=nullptr;
+    for(size_t i=0;i<model.gases.size();++i) {
+        checkpoint(model.req.budget);
+        const auto& gas=*model.gases[i];
+        if(gas.charge || state.fractions[i]<std::numeric_limits<double>::min() ||
+           !below(factor,state.gas_moles*state.fractions[i]) || !eligible(gas.atoms))continue;
+        if(!first)first=&gas.atoms;
+        else if((*first)[x]*gas.atoms[y]!=(*first)[y]*gas.atoms[x])return true;
+    }
+    return false;
+}
+
+// Bound omitted atoms by resolved neutral gases and each omitted
+// charge by resolved electrons unless the entire plasma has
 // a separately verified logarithmic balance. This bounds the omitted terms
 // of any linear combination of balances, including trace projections.
 // A small absolute amount alone is insufficient in a very dilute plasma.
@@ -194,8 +226,11 @@ bool negligible_trace(const Model& model,const Evaluation& state,size_t i,
         if(first!=gas.atoms.end() && std::count(gas.atoms.begin(),gas.atoms.end(),0.)==element_count-1)
             atoms[first-gas.atoms.begin()]=n;
     }
-    for(size_t e=0;e<element_count;++e)
-        if(species.atoms[e] && !below(species.atoms[e],atoms[e]))return false;
+    for(size_t e=0;e<element_count;++e) {
+        if(!species.atoms[e] || below(species.atoms[e],atoms[e]))continue;
+        if(!bounded_by_binary_gases(model,state,species.atoms,below))return false;
+        break;
+    }
     if(species.charge && !all_charge_traces && !below(species.charge,electrons))return false;
     const auto properties=nasa_properties(species,model.req.temperature_K);
     const double entropy=properties.s_J_mol_K-gas_constant*(log_fraction+log_pressure);

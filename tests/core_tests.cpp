@@ -1439,6 +1439,52 @@ int main() { try {
     check(!numeric.amounts[1].trace,"representable trace was suppressed");
     near(amount(numeric,"Hsmall")/std::exp(-650.),1,1e-10,"representable small fraction");
   }
+  // A pair of independently resolved molecules bounds every projection
+  // of a binary gas balance even when neither monatomic gas is resolved.
+  for(bool tv:{false,true}) {
+    const std::vector<Species> gases{
+      {"A",{1,0},false,{},true,800,"synthetic"},
+      {"AB",{1,1},false,{},true,744,"synthetic"},
+      {"AB2",{1,2},false,{},true,std::log(2.),"synthetic"},
+      {"AB3",{1,3},false,{},true,std::log(2.),"synthetic"}};
+    Request req{1000,tv?0.:standard_pressure,{1,2.5},{"A","AB","AB2","AB3"}};
+    if(tv)req.volume_m3=gas_constant*req.temperature_K/standard_pressure;
+    rejects([&]{(void)solve(req,gases);},"strict mode accepted gas traces in a molecular mixture");
+    req.allow_negligible_traces=true;
+    const auto r=solve(req,gases);
+    check(r.amounts.size()==4 && r.amounts[0].trace && r.amounts[1].trace &&
+          !r.amounts[2].trace && !r.amounts[3].trace,"unresolved molecular traces");
+    near(amount(r,"AB2"),.5,1e-9,"binary molecular carrier AB2");
+    near(amount(r,"AB3"),.5,1e-9,"binary molecular carrier AB3");
+    near(r.element_residuals_mol[0],0,1e-9,"binary molecular balance A");
+    near(r.element_residuals_mol[1],0,1e-9,"binary molecular balance B");
+    check(r.max_kkt_residual<=1e-8,"binary molecular stationarity");
+  }
+  // AB and A2B2 cannot bound the A-B projection. Adding independent A2
+  // and B2 is still insufficient if their amounts are themselves too small.
+  for(bool tv:{false,true}) for(bool weak:{false,true}) {
+    const double g=weak?710.:744.;
+    std::vector<Species> gases{
+      {"AB",{1,1},false,{},true,std::log(2.),"synthetic"},
+      {"A2B2",{2,2},false,{},true,std::log(2.),"synthetic"},
+      {"A",{1,0},false,{},true,g,"synthetic"},
+      {"B",{0,1},false,{},true,g,"synthetic"}};
+    Request req{1000,tv?0.:standard_pressure,{1.5,1.5},{"AB","A2B2","A","B"}};
+    if(tv)req.volume_m3=gas_constant*req.temperature_K/standard_pressure;
+    if(weak) {
+      gases.push_back({"A2",{2,0},false,{},true,700,"synthetic"});
+      gases.push_back({"B2",{0,2},false,{},true,700,"synthetic"});
+      req.candidates.insert(req.candidates.end(),{"A2","B2"});
+    }
+    req.allow_negligible_traces=true;
+    bool unbounded=false;
+    try {(void)solve(req,gases);}
+    catch(const std::runtime_error& e) {
+      unbounded=std::string(e.what()).find("underflow in converged state for A, B")!=std::string::npos;
+      if(!unbounded)throw;
+    }
+    check(unbounded,"collinear carriers concealed a material trace");
+  }
   // Ar <=> Ar+ + e- with one mole of Ar. In the weak ionization limit
   // both charge groups have log(n/mol) = -(g/(RT) + log(P/P0))/2.
   for(bool tv:{false,true}) for(double g:{1300.,2000.,5000.}) {
