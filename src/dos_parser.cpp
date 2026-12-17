@@ -645,14 +645,18 @@ bool dos_species_compatible(const ElementVector& species_atoms, const ElementVec
     return true;
 }
 
-bool ordinary_dos_mode(const DosJob& job) {
-    return !job.shock && !job.no_sol && !job.frozen_nozzle && !job.freeze_temperature_K &&
+static bool ordinary_conditions_except_nosol(const DosJob& job) {
+    return !job.shock && !job.frozen_nozzle && !job.freeze_temperature_K &&
            !job.shock_final_pressure_MPa && !job.shock_velocity_m_s &&
            job.nozzle_exit_pressures_MPa.empty() && job.nozzle_conditions_MPa.empty() &&
            !job.nozzle_ratio_kind && job.nozzle_ratio_conditions.empty() &&
            job.fuel_thermal_axis.empty() && job.fuel_thermal_values.empty() &&
            job.mixtures.empty() &&
            !job.fuel && !job.oxidizer && job.fuel_points.empty();
+}
+
+bool ordinary_dos_mode(const DosJob& job) {
+    return !job.no_sol && ordinary_conditions_except_nosol(job);
 }
 
 bool ordinary_dos_conditions(const DosJob& job) {
@@ -867,7 +871,12 @@ static bool independent_dos_axes(const DosJob& job, bool single) {
     // Applying a DEL or FIX to each composition does not couple the two
     // axes. The same layout is checked before and after catalog loading.
     const bool constrained=supports_constrained_grid(job);
-    if (job.energy_series_override || (!ordinary_dos_conditions(job) && !constrained) ||
+    // NoSol changes phase data only. Independent P/V and thermal axes
+    // are still meaningful for an otherwise ordinary series of mixtures.
+    const bool nosol=job.no_sol && ordinary_conditions_except_nosol(job) &&
+        job.fixed_species.empty() && job.exclusions.empty() &&
+        !job.astra_user_database && !job.astra_overlay_database;
+    if (job.energy_series_override || (!ordinary_dos_conditions(job) && !constrained && !nosol) ||
         job.hp+job.uv+job.tv+job.ps+job.vs>1) return false;
     const char* coordinate = job.tv || job.uv || job.vs ? "V" : "P";
     const char* thermal = job.hp ? "I" : job.uv ? "U" : (job.ps || job.vs) ? "S" : "T";
@@ -933,7 +942,7 @@ static bool valid_step_series(const DosJob& job) {
 static std::size_t input_point_limit(const DosJob& job) {
     // Limit the full product, including all N compositions. Each point
     // echoes its formulas, so retain the same input bounds for both layouts.
-    if(job.components.size()>20)return 256;
+    if(job.no_sol || job.components.size()>20)return 256;
     const bool grid=job.values.size()<=10 && job.values2.size()<=10 && supports_dos_composition_grid(job);
     if(!grid && !valid_step_series(job))return 256;
     std::size_t formula_bytes=0;
@@ -1036,7 +1045,7 @@ DosJob Parser::parse(const AstraDirective* catalog) {
     std::array<std::optional<std::vector<double>>,10> variables{};
     std::vector<std::pair<size_t,unsigned>> mole_variables;
     bool elements_used=false, components_used=false, repeated_axis=false;
-    bool repeated_component=false, zero_literal_portion=false, repeated_composition=false;
+    bool repeated_component=false, zero_literal_portion=false;
     while(true) {
         if(take('[')) {
             elements_used=true;
@@ -1140,8 +1149,7 @@ DosJob Parser::parse(const AstraDirective* catalog) {
                 const auto index=static_cast<unsigned>(key[1]-'0');
                 // Repeated assignments extend the same column, including
                 // duplicate percentages. N columns are paired by row index.
-                if(variables[index])repeated_composition=true;
-                else variables[index].emplace();
+                if(!variables[index])variables[index].emplace();
                 auto& values=*variables[index];
                 for(;;) {
                     if(values.size()>=20)fail("composition variable supports at most 20 values");
@@ -1373,7 +1381,6 @@ DosJob Parser::parse(const AstraDirective* catalog) {
     const bool fuel_grid=fuel_input && !j.shock && nozzle_conditions.empty() &&
                          !j.no_sol && j.mixtures.empty() && !table_header;
     if(repeated_axis && !allow_continuation && !fuel_grid)fail("duplicate state variable");
-    if(repeated_composition && !allow_continuation)fail("repeated composition variables require an ordinary state");
     if(repeated_component && !ordinary_portions)fail("duplicate formula");
     if(zero_literal_portion && !(pt && ordinary && !j.ionized)) {
         if(syntax==DosFormulaSyntax::astra) {

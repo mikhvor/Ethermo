@@ -1939,7 +1939,10 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     na_h=na_point["result"]["properties"]["enthalpy_J"]/1000
     na_hp=parsed(job(f"<Noion>P=.1,I={na_h:.17g},[Na]=1,MX1=k*Na;","--candidates",alkali_names,"--t-min","500","--t-max","650"),0)
     assert abs(na_hp["points"][0]["result"]["tp_result"]["temperature_K"]-600)<1e-3
-    varying=parsed(job("<Noion>P=.1,T=600,(N1%Na),(N2%K),N1=100,0,N2=0,100,MX1=k*Na,k*K;","--candidates",alkali_names),0)
+    mx_series="<Noion>P=.1,T=600,(N1%Na),(N2%K),N1=100,0,N2=0,100,MX1=k*Na,k*K;"
+    varying=parsed(job(mx_series,"--candidates",alkali_names),0)
+    mx_rows=mx_series.replace("N1=100,0,N2=0,100","N1=100,N2=0,N1=0,N2=100")
+    assert parsed(job(mx_rows,"--candidates",alkali_names),0)["points"]==varying["points"]
     for point,prefix in zip(varying["points"],("Na","K")):
         present={item["name"] for item in point["result"]["species"]}
         assert f"{prefix}(L)" in present
@@ -2128,6 +2131,10 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         one=parsed(job(f"<Noion>P=.2,I=0,PA=.1,({n}%N2[2000]),({o}%O2[3000]);",*auto_args),0)["points"][0]
         assert point["result"]["target_enthalpy_J"]==(2200000 if i==0 else 2400000)
         assert point["result"]==one["result"] and point["nozzle"]["sections"]==one["nozzle"]["sections"]
+    for regular in (n_nozzle, energy_series, n_nozzle.replace("<Noion>", "<Noion<Frex>")):
+        split=regular.replace("N0=80,60,N1=20,40","N0=80,N1=20,\nN0=60,N1=40")
+        assert split!=regular
+        assert parsed(job(split,*auto_args),0)["points"]==parsed(job(regular,*auto_args),0)["points"]
     n_nozzle_text=job(n_nozzle,*auto_args,"--dos-output")
     assert n_nozzle_text.returncode==0 and "N0 = 80" in n_nozzle_text.stdout.decode('utf-8') and "N0 = 60" in n_nozzle_text.stdout.decode('utf-8')
     n_critical=parsed(job(n_nozzle.replace("PA=.1","PA=KP,.1"),"--candidates","N2,O2","--t-min","1000","--t-max","2200"),0)["points"]
@@ -3753,6 +3760,39 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert invalid_kp["points"][0]["nozzle_throat_trace"]["pressure_probes"][0]["status"]=="fatal"
     serial=parsed(job("<Noion<NoSol>P=.1,T=300,350,400,(100%Na);"),0)
     assert len(serial["points"])==3 and serial["no_sol"]["minimum_K"]==300
+    for mode in ("Noion","Ion"):
+        header=f"<{mode}<NoSol>P=.1,.2,T=1200,1500,"
+        source=header+"(N0%K),(N9%Na),N0=20,N9=80,N0=50,N9=50;"
+        grid=parsed(job(source),0)
+        assert grid["no_sol"]["minimum_K"]==1200 and len(grid["points"])==8
+        for row,(k,na) in enumerate(((20,80),(50,50))):
+            direct=parsed(job(header+f"({k}%K),({na}%Na);"),0)
+            assert grid["no_sol"]==direct["no_sol"]
+            for point,reference in zip(grid["points"][4*row:4*row+4],direct["points"]):
+                assert point["composition"]["variables"]=={"N0":k,"N9":na}
+                assert point["result"]==reference["result"]
+        assert job(source,"--candidates","K,Na").returncode==2
+    sparse=parsed(job("<Noion<NoSol>P=.1,T=1200,(N0%K),(N9%Na),N0=0,20,N9=0,80;"),3)
+    assert [pt["status"] for pt in sparse["points"]]==["error","ok"]
+    all_empty=parsed(job("<Noion<NoSol>P=.1,.2,T=1200,1500,(N0%K),(N9%Na),N0=0,0,N9=0,0;"),3)
+    assert all_empty["status"]=="failed" and len(all_empty["points"])==8
+    assert all(pt["status"]=="error" and "zero percentage sum" in pt["error"] for pt in all_empty["points"])
+    single=parsed(job("<Noion<NoSol>P=.1,T=1200,(20%K),(80%Na);"),0)
+    assert sparse["points"][1]["result"]==single["points"][0]["result"]
+    for mode in ("Noion","Ion"):
+        pair=f"<{mode}<NoSol>V=1,U=3000,"
+        bounds=("--t-min","1000","--t-max","1800")
+        series=parsed(job(pair+"(N0%K),(N9%Na),N0=20,50,N9=80,50;",*bounds),0)
+        assert len(series["points"])==2 and series["no_sol"]["minimum_K"]==1000
+        for pt,k in zip(series["points"],(20,50)):
+            one=parsed(job(pair+f"({k}%K),({100-k}%Na);",*bounds),0)
+            assert pt["result"]==one["points"][0]["result"]
+    with_nozzle="<Noion<NoSol>P=.2,T=2000,PA=.1,(N0%N2),(N9%O2),N0=80,70,N9=20,30;"
+    sections=parsed(job(with_nozzle),0)["points"]
+    assert len(sections)==2
+    for pt,n in zip(sections,(80,70)):
+        one=parsed(job(f"<Noion<NoSol>P=.2,T=2000,PA=.1,({n}%N2),({100-n}%O2);"),0)["points"][0]
+        assert pt["result"]==one["result"] and pt["nozzle"]["sections"]==one["nozzle"]["sections"]
     carbon_source="<Noion<NoSol>P=.1,T=2000,(20%O2),(80%C);"
     carbon=parsed(job(carbon_source),0)
     cm=carbon["no_sol"]["carbon_model"]

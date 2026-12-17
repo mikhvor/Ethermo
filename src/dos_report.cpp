@@ -2820,8 +2820,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
         // A separate snapshot is essential: the built-in source catalog must
         // remain unchanged across subsequent calculations.
         if(job.shock || !job.mixtures.empty() || !job.fixed_species.empty() || !job.exclusions.empty() ||
-           !job.composition_points.empty() || job.fuel || job.oxidizer || !opts.candidates.empty())
-            throw std::runtime_error("NoSol: это сочетание пока не поддерживается; требуется автоматический подбор без MX/FIX/DEL и переменного состава");
+           job.fuel || job.oxidizer || !opts.candidates.empty())
+            throw std::runtime_error("NoSol: требуется автоматический подбор без MX/FIX/DEL, FUEL/OX и Shock");
         using TPFunction=Result(*)(const Request&,const std::vector<Species>&);
         using HPFunction=HPResult(*)(const HPRequest&,const std::vector<Species>&);
         const auto tp=solvers.tp.target<TPFunction>(); const auto hp=solvers.hp.target<HPFunction>();
@@ -2842,7 +2842,27 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                 maximum=(std::max)(maximum,*job.freeze_temperature_K);
             }
         }
-        auto transformed=make_nosol_data(job.elements,minimum,data,NoSolCarbonOptions{&data==&nasa_species(),maximum}, &external_budget);
+        // make_nosol_data selects records by the presence of elements.
+        // For an N series the inventory lives on each row, not on the job.
+        const ElementVector* inventory=&job.elements;
+        if(!job.composition_points.empty()) {
+            (void)dos_point_layout(job);
+            inventory=nullptr;
+            for(const auto& row:job.composition_points) {
+                external_budget.checkpoint();
+                if(!row.error.empty())continue;
+                if(!row.elements)throw std::runtime_error("Missing DOS composition elements");
+                if(!inventory)inventory=&*row.elements;
+                for(size_t e=0;e<element_count;++e)
+                    if(((*inventory)[e]>0)!=((*row.elements)[e]>0))
+                        throw std::runtime_error("NoSol: для разных наборов элементов задайте составы отдельно.");
+            }
+        }
+        // No valid row needs a catalog when all compositions have input
+        // errors. Keep the point loop so it reports each original reason.
+        NoSolData transformed;
+        if(inventory)
+            transformed=make_nosol_data(*inventory,minimum,data,NoSolCarbonOptions{&data==&nasa_species(),maximum}, &external_budget);
         DosJob inner=job; inner.no_sol=false;
         DosOptions inner_opts=opts;
         const bool carbon_uv_auto_disabled=bool(transformed.carbon_model) && inner_opts.uv_temperature_auto;

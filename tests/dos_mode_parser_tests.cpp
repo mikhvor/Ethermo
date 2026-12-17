@@ -9,6 +9,31 @@ using namespace ethermo;
 void check(bool x,const char* msg){if(!x)throw std::runtime_error(msg);}
 void reject(const std::string& s){try{(void)parse_dos(s);}catch(const std::runtime_error& e){check(std::string(e.what()).find("line ")!=std::string::npos,"error position missing");return;}throw std::runtime_error("invalid mode accepted: "+s);}
 int main(){try{
+ // A repeated N assignment continues that column independently of
+ // how the chamber, nozzle sections or solutions are specified.
+ for(const std::string prefix:{"<Noion>P=.2,T=2000,PA=.1,","<Noion<Frex>P=.2,T=2000,PA=.1,",
+    "<Noion>P=.2,I=2000,FOTH=2,","<Noion>P=.2,T=2000,DOTH=1.1,",
+    "<Noion>P=.1,T=1300,MX1=k*NaCl,k*K1Cl,","<Noion>V=1,T=1300,MX2=k*NaCl,k*K1Cl,"}) {
+  const auto base=prefix+(prefix.find("MX")==std::string::npos ? "(N0%N2),(N9%O2)," : "(N0%NaCl),(N9%K1Cl),");
+  const auto combined=parse_dos(base+"N0=20,50,50,N9=80,50,50;");
+  const auto split=parse_dos(base+"N0=20,N9=80,\r\nN0=50,50,N9=50,N9=50;");
+  check(split.composition_points.size()==3 && combined.composition_points.size()==3,"continued N length");
+  for(size_t n=0;n<3;++n) {
+   const auto& point=split.composition_points[n];
+   check(point.variables==combined.composition_points[n].variables &&
+         point.elements==combined.composition_points[n].elements,"continued N assignment reordered");
+  }
+  const auto shorter=parse_dos(base+"N0=20,N9=80,N0=50;");
+  check(shorter.composition_points.size()==1 && shorter.warnings.size()>combined.warnings.size(),
+        "missing partial N warning");
+  reject(base+"N0=20,N9=80,N0=-50,N9=50;");
+  reject(base+"N0=1,2,3,4,5,6,7,8,9,10,N9=1,N0=11,12,13,14,15,16,17,18,19,20,21;");
+ }
+ const std::string nosol="<Noion<NoSol>P=.1,.2,T=1000,1200,1300,1400,1500,1600,1700,1800,"
+                         "(N0%K),(80%Na),N0=1,2,3,4,5,6,7,8,N0=9,10,11,12,13,14,15,16";
+ const auto limit=parse_dos(nosol+";");
+ check(limit.composition_points.size()==16 && dos_composition_point_limit(limit)==256,"NoSol grid limit");
+ reject(nosol+",17;");
  const std::string spaced="<No ion>P=. 2,T=2000,P A=.1,(100%N 2);";
  const auto spaced_job=parse_dos(spaced);
  check(spaced_job.source==spaced && !spaced_job.ionized && spaced_job.pressure_MPa==.2 && spaced_job.nozzle_exit_pressures_MPa[0]==.1 && spaced_job.components[0].formula=="N2","spaced DOS tokens");
