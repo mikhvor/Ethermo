@@ -977,7 +977,7 @@ ElementVector normalized_elements(const ElementVector& raw) {
 }
 
 DosJob Parser::parse(const AstraDirective* catalog) {
-    if(s.size()>1024*1024) fail("input exceeds 1 MiB");
+    if(s.size()>dos_source_limit) fail("input exceeds 1 MiB");
     const bool table_header=catalog!=nullptr;
     DosJob j{};j.source=s;std::set<std::string> directives; bool technical_units=false, step=false, diagnostic_requested=false;size_t iteration_ranges=0;
     j.astra_user_database=table_header;
@@ -1756,7 +1756,7 @@ static void check_overlay_spelling(const DosJob& job,const std::vector<Species>&
 
 DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax,std::vector<size_t>* number_breaks) {
     if(number_breaks)number_breaks->clear();
-    if(text.size()>1024*1024)throw std::runtime_error("input exceeds 1 MiB");
+    if(text.size()>dos_source_limit)throw std::runtime_error("input exceeds 1 MiB");
     const auto semi=text.find(';');
     const auto header = read_astra_header(text, (std::min)(semi,text.size()));
     if(!header.terminator)return Parser(text,syntax,number_breaks).parse();

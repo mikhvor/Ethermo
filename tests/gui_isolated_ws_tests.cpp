@@ -288,6 +288,22 @@ int wmain(int argc, wchar_t** argv) {
         check_file_imports(cleanup.desktop, search.window, report_path);
         check(search.window, 2201, false); check(search.window, 2202, true);
         set_text(search.window, 2209, L"");
+        // CRLF expansion must not produce an INP that Ethermo itself
+        // rejects. Check the decoded UTF-8 size too, before a save dialog.
+        for(const bool cyrillic:{false,true}) {
+            std::wstring input=cyrillic ? L"<Noion>VAR=\u0422,P=.1,T=1250,[He]=1;\r\n" :
+                                          L"<Noion>P=.1,T=1250,[He]=1;\r\n";
+            const std::size_t target=1024*1024+(cyrillic?0:1);
+            const auto row=std::wstring(74,L' ')+L"\r\n";
+            input.reserve(target);
+            while(input.size()+row.size()<=target)input+=row;
+            input.resize(target,L' ');
+            set_text(search.window,2210,input.c_str());
+            send(search.window,WM_COMMAND,MAKEWPARAM(2224,BN_CLICKED),
+                 reinterpret_cast<LPARAM>(control(search.window,2224)),5000);
+            require(read_text(search.window,2217).find(L"1 \u041c\u0438\u0411")!=std::wstring::npos &&
+                    read_text(search.window,2210)==input,"DOS export failed to protect an oversized job");
+        }
         check(search.window, 2222, true);
         require(!IsWindowEnabled(control(search.window, 2207)) && !IsWindowEnabled(control(search.window, 2208)), "automatic range did not disable fields");
         set_text(search.window, 2210, L"<Noion<Shock>P=.1,I=537.0950172214237,V=2.374424416358811,WS=507.264420738562,(100%N2);");

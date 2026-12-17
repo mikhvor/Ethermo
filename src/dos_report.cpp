@@ -390,7 +390,7 @@ std::string extract_dos_report_block(const std::string& decoded,
                 "завершающий ';' мог быть обрезан. " + ambiguity());
         throw std::runtime_error("ASTRA report input block has no terminating semicolon");
     }
-    if(end-line_end>1024*1024) throw std::runtime_error("Extracted DOS input exceeds 1 MiB");
+    if(end-line_end>dos_source_limit) throw std::runtime_error("Extracted DOS input exceeds 1 MiB");
     // The main input frame has the same 75-column limit with or without
     // an Inbibl/Incomp table. The records that follow lie outside it.
     if(ambiguous_line)throw std::runtime_error(ambiguity());
@@ -661,7 +661,6 @@ std::string cp866_to_utf8(std::string_view bytes) {
     return result;
 }
 
-constexpr std::size_t dos_source_limit=1024*1024;
 constexpr std::size_t dos_report_limit=16*dos_source_limit;
 
 DosDecodedText decode_dos_bytes(const std::string& bytes, const std::string& encoding, bool report = false) {

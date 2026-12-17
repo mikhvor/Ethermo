@@ -652,7 +652,10 @@ std::string dos_editor_bytes(const std::wstring& text) {
         }
     }
     if (lines.empty()) return {};
-    if (lines.size()>static_cast<size_t>(INT_MAX)) throw std::runtime_error("Задание слишком велико");
+    // The reader limits file bytes and the parser limits decoded UTF-8.
+    // CRLF expansion can push a valid editor buffer past either limit.
+    if (lines.size()>ethermo::dos_source_limit || utf8(lines).size()>ethermo::dos_source_limit)
+        throw std::runtime_error("Задание с переносами строк DOS превышает 1 МиБ. Сократите текст перед сохранением.");
     const int length=static_cast<int>(lines.size());
     std::string encoded(lines.size(),'\0'); // CP866 is a single-byte code page.
     BOOL replaced=FALSE;

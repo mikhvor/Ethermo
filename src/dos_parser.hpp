@@ -1,6 +1,7 @@
 #pragma once
 #include "command.hpp"
 #include <array>
+#include <cstddef>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -8,6 +9,7 @@
 #include <vector>
 
 namespace ethermo {
+inline constexpr std::size_t dos_source_limit=1024*1024;
 struct AstraBasIndex;
 // Only the auto-selection case where a compatible species has data for
 // part, but not all, of a requested temperature range.
