@@ -3048,6 +3048,14 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     overflow=parsed(job("<Noion>P=.1,T=2000,(N1%N2),(N2%O2),(N3%H2),N1=1e308,N2=1e308,N3=40;"),3)
     over=overflow["points"][0]["composition"]
     assert over["percentage_sum"] is None and [c["original_percent"] for c in over["components"]] == [1e308,1e308,40]
+    trace_feed="<Noion>P=.1,T=2000,(99.99%Ar),(.01%H2O),"
+    trace_rows=parsed(job(trace_feed+"(N0%O2),N0=1e-15,2e-15;"),0)["points"]
+    assert len(trace_rows)==2
+    for i,point in enumerate(trace_rows,1):
+        single=parsed(job(trace_feed+f"({i}e-15%O2);"),0)["points"][0]
+        assert point["composition"]["percentage_sum"] is None
+        assert point["composition"]["components"][-1]["normalized_percent"]>0
+        assert point["candidates"]==single["candidates"] and point["result"]==single["result"]
     lost=parsed(job("<Noion>P=.1,T=2000,(N1%N2),(N2%O2),(N3%H2),N1=1e30,N2=1,N3=40;"),3)
     assert lost["points"][0]["composition"]["percentage_sum"] is None
     assert [c["original_percent"] for c in lost["points"][0]["composition"]["components"]] == [1e30,1,40]

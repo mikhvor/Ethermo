@@ -1495,11 +1495,15 @@ DosJob Parser::parse(const AstraDirective* catalog) {
                 // As in a single mixture, a trace can round out of the total
                 // while still changing its own element inventory. Check the
                 // normalized contributions below before accepting the row.
+                bool lost_portion=false;
                 for(const auto& c:entry.components) {
-                    entry.percentage_sum+=c.original_percent;
-                    if(!std::isfinite(entry.percentage_sum))throw std::runtime_error("mass percentage sum cannot be represented");
+                    const double sum=entry.percentage_sum+c.original_percent;
+                    if(!std::isfinite(sum))throw std::runtime_error("mass percentage sum cannot be represented");
+                    if(c.original_percent>0 && entry.percentage_sum>0 &&
+                       (sum==entry.percentage_sum || sum==c.original_percent))lost_portion=true;
+                    entry.percentage_sum=sum;
                 }
-                entry.percentage_sum_available=true;
+                entry.percentage_sum_available=!lost_portion;
                 if(!(entry.percentage_sum>0))throw std::runtime_error("zero percentage sum");
                 ElementVector mixture_elements{}; double energy=0;
                 for(size_t c=0;c<formulas.size();++c) {
