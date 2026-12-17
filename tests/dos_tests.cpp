@@ -140,6 +140,20 @@ static void verify_fuel_series(const std::vector<Species>& data) {
         near(*both_zero.fuel_points[0].enthalpy_kJ_kg,0,0,"zero fuel energy contributions");
         const auto fuel_tp=parse_dos("<Noion>FUEL=(C1H4),OX=(O2),ALPHA=1,P=.1,T=1000;");
         check(!fuel_tp.fuel_points[0].enthalpy_kJ_kg,"TP fuel must not invent enthalpy");
+        const std::string alpha_head="<Noion>P=.1,T=2500,FUEL=(H2),OX=(O2),";
+        const auto merged_alpha=parse_dos(alpha_head+"ALPHA=.8,.8,1.2;");
+        const auto split_alpha=parse_dos("<Noion>ALPHA=.8,P=.1,T=2500,FU=(H2),OX=(O2),alpha=.8,1.2;");
+        check(split_alpha.values==merged_alpha.values && split_alpha.fuel_points.size()==3,
+              "repeated ALPHA lost a value or its order");
+        for(size_t i=0;i<3;++i)
+            check(split_alpha.fuel_points[i].elements==merged_alpha.fuel_points[i].elements,
+                  "repeated ALPHA changed the composition");
+        std::string alpha_limit=alpha_head+"ALPHA=.5";
+        for(int i=1;i<20;++i)alpha_limit+=",ALPHA=1";
+        check(parse_dos(alpha_limit+";").fuel_points.size()==20,"twenty ALPHA assignments refused");
+        rejected(alpha_limit+",ALPHA=2;","twenty-first ALPHA assignment");
+        rejected(alpha_limit+",2;","twenty-first ALPHA value");
+        rejected(alpha_head+"ALPHA=.8,ALPHA=;","empty repeated ALPHA");
         const auto neutral_fuel=execute_dos(parse_dos("<Noion>FUEL=(C1H4),OX=(O2),ALPHA=.8,1.2,P=.1,T=3000,DEL=C2;"),DosOptions{},data);
         check(neutral_fuel.status=="complete" && neutral_fuel.points.size()==2,"neutral fuel TP with DEL");
         for(const auto& pt:neutral_fuel.points) {

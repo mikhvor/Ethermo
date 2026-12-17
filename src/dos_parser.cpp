@@ -1173,9 +1173,16 @@ DosJob Parser::parse(const AstraDirective* catalog) {
                 if(take(';'))break; expect(',');continue;
             }
             if(key=="ALPHA") {
-                if(!keys.insert(key).second)fail("duplicate ALPHA");
-                alphas.push_back(number());
-                while(true) {ws();if(pos>=s.size()||s[pos]!=',')break;size_t save=pos++;ws();char c=peek();if(!(digit(c)||c=='+'||c=='-'||c=='.')){pos=save;break;}alphas.push_back(number());if(alphas.size()>20)fail("ALPHA supports at most 20 values");}
+                // ASTRA appends each assignment in input order. Count the
+                // first value of every assignment towards the same limit.
+                for(;;) {
+                    if(alphas.size()>=20)fail("ALPHA supports at most 20 values");
+                    alphas.push_back(number());
+                    if(peek()!=',')break;
+                    const auto comma=pos++;
+                    const char c=peek();
+                    if(!digit(c) && c!='+' && c!='-' && c!='.') {pos=comma;break;}
+                }
                 if(take(';'))break; expect(',');continue;
             }
             // Each assignment extends the same list. Mode restrictions and

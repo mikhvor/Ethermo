@@ -1617,6 +1617,9 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
                 assert p[key]==one[key],(axes,i,key)
     repeated=parsed(job("<Noion>P=.1,.1,.2,T=2000,2000,2500,"+pair+".8,.8,1.2;"),0)["points"]
     assert len(repeated)==12 and [p["parameters"]["ALPHA"] for p in repeated]==[.8]*8+[1.2]*4
+    split=parsed(job("<Noion>ALPHA=.8,P=.1,.1,.2,T=2000,2000,2500,"+pair+".8,ALPHA=1.2;"),0)
+    assert split["points"]==repeated
+    assert split["input"]["composition_varies_by_point"] is True
     single=parsed(job("<Noion>V=1,2,T=2000,"+pair+"1;"),0)
     assert [p["parameters"] for p in single["points"]]==[{"ALPHA":1,"V":1},{"ALPHA":1,"V":2}]
     assert single["input"]["composition_varies_by_point"] is False
