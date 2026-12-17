@@ -3420,13 +3420,37 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         bad = job(f"<Prdom>p=2,i=0,ox=(O2[0]),{pair},alpha=1.2;")
         assert bad.returncode == 2 and b"duplicate fuel" in bad.stderr
 
-    # User-visible CHON/Ar interpretation and each mixture's 1 kg basis.
+    # Products are selected from the elements of both formulas, including
+    # halogens and metals. Check the same inventory as an explicit feed.
+    for fuel,oxidizer,feed,product in (("S","O2","[S]=1,[O]=2","SO2"),
+                                        ("H2","F2","[H]=1,[F]=1","HF"),
+                                        ("H2","Cl2","[H]=1,[Cl]=1","HCl"),
+                                        ("Al","O2","[Al]=2,[O]=3","Al2O3(L)")):
+        for first in ("P=.1","V=1"):
+            start=f"<Noion>{first},T=3000,"
+            auto=parsed(job(start+f"FUEL=({fuel}),OX=({oxidizer}),ALPHA=1;"),0)["points"][0]
+            direct=parsed(job(start+feed+";"),0)["points"][0]
+            assert set(auto["candidates"])==set(direct["candidates"]) and product in auto["candidates"]
+            def products(point):
+                state=point["result"]
+                return {s["name"]:s["amount_mol"] for s in state.get("tv_result",state)["species"]}
+            n,ref=products(auto),products(direct)
+            assert n.keys()==ref.keys() and n[product]>0
+            assert all(abs(n[key]-ref[key])<1e-7 for key in ref)
+
+    # The formula ratio remains available when the selected catalog lacks products.
+    for element in ("Li","Th"):
+        unavailable=parsed(job(f"<Noion>P=.1,T=3000,FUEL=({element}),OX=(O2),ALPHA=1;"),3)["points"][0]
+        assert unavailable["status"]=="error" and element in unavailable["error"] and "NASA" in unavailable["error"]
+        assert unavailable["element_moles"][element]>0 and unavailable["oxidizer_fuel_mass_ratio"]>0
+
+    # User-visible ALPHA interpretation and each mixture's 1 kg basis.
     for fuel,oxidizer,ratio in (("C2H8N2","N2O4",3.062015710256127),
                                 ("N1H3","N2O4",2.026017115155615),
                                 ("C2H8N2","H1N1O3",3.3551867672840103)):
         src=f"<Noion>P=1,T=2500,FUEL=({fuel}),OX=({oxidizer}),ALPHA=.5,1,2,FIX=N2-1;"
         obj=parsed(job(src,"--candidates","N2,H2,O2,H2O,CO2,CO,NH3,NO,H,O,OH"),0)
-        assert any("not a verified ASTRA" in w for w in obj["warnings"])
+        assert any("ASTRA.4/pc" in w for w in obj["warnings"])
         for point,alpha in zip(obj["points"],(.5,1,2)):
             assert abs(point["oxidizer_fuel_mass_ratio"]-alpha*ratio)<1e-11
             assert point["status"] == "ok" and point["value"] == alpha

@@ -3010,7 +3010,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
     const auto missing_nasa_element=[&](const ElementVector& atoms,const std::vector<Species>& table) {
         if(automatic && &table==&nasa_species()) {
             for(std::size_t e=0;e<element_count;++e)
-                if(atoms[e]>0 && astra_supplemental_mass_g_mol(e) &&
+                if(atoms[e]>0 && (job.fuel || astra_supplemental_mass_g_mol(e)) &&
                    std::none_of(table.begin(),table.end(),[e](const Species& row){return row.atoms[e]>0;}))
                     return element_symbols[e];
         }
@@ -3220,6 +3220,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
             const auto& point_data=use_nasa ? nasa_species() : local_ions.empty() ? data : local_ions;
             if(const auto missing=missing_nasa_element(free_elements,point_data);!missing.empty()) {
                 missing_products=true;
+                if(job.fuel)throw std::runtime_error("FUEL/OX: во встроенной базе NASA нет веществ с элементом "+
+                    std::string(missing)+". Для расчёта по ASTRA.BAS задайте состав в молях или массовых долях.");
                 throw std::runtime_error("Во встроенной базе NASA нет веществ с элементом "+std::string(missing)+
                     ". Проверьте установку ASTRA.BAS или задайте термоданные через Inbibl.");
             }

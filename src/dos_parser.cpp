@@ -300,14 +300,33 @@ std::string astra_formula_from_conventional(const std::string& formula) {
     return encoded;
 }
 
+// Signed ASTRA.4/pc ALPHA coefficients, not the charge or phase of a product.
+// See docs/research/dos-alpha-series.md for the DOSBox checks.
+static int astra_fuel_valence(std::string_view element) {
+    static constexpr std::pair<std::string_view,int> values[]={
+        {"O",-2},
+        {"F",-1}, {"Cl",-1}, {"Br",-1}, {"I",-1},
+        {"He",0}, {"N",0}, {"Ne",0}, {"Ar",0}, {"Kr",0}, {"Xe",0}, {"Rn",0},
+        {"H",1}, {"Li",1}, {"Na",1}, {"K",1}, {"Rb",1}, {"Ag",1}, {"Cs",1}, {"Pu",1},
+        {"Be",2}, {"Mg",2}, {"Ca",2}, {"Cu",2}, {"Zn",2}, {"Sr",2}, {"Cd",2}, {"Ba",2}, {"Hg",2},
+        {"B",3}, {"Al",3}, {"Cr",3}, {"Fe",3}, {"Co",3}, {"Ni",3}, {"Ga",3}, {"Y",3}, {"In",3},
+        {"La",3}, {"Ce",3}, {"Pr",3}, {"Nd",3}, {"Pm",3}, {"Sm",3}, {"Eu",3}, {"Gd",3}, {"Tb",3},
+        {"Dy",3}, {"Ho",3}, {"Er",3}, {"Tm",3}, {"Yb",3}, {"Lu",3}, {"Tl",3}, {"Th",3}, {"U",3},
+        {"C",4}, {"Si",4}, {"S",4}, {"Sc",4}, {"Ti",4}, {"Ge",4}, {"Se",4}, {"Zr",4}, {"Pd",4},
+        {"Sn",4}, {"Sb",4}, {"Te",4}, {"Hf",4}, {"Pb",4},
+        {"P",5}, {"V",5}, {"As",5}, {"Nb",5}, {"Ta",5}, {"Bi",5},
+        {"Mo",6}, {"W",6},
+        {"Mn",7},
+    };
+    for(const auto& [symbol,value]:values)if(symbol==element)return value;
+    throw std::runtime_error("FUEL/OX: неизвестна валентность ASTRA для "+std::string(element));
+}
+
 DosFuelPoint calculate_dos_fuel_point(const DosFuelComponent& fuel,const DosFuelComponent& oxidizer,double alpha) {
     const auto fail=[](const char* message) -> void { throw std::runtime_error(message); };
-    const auto ci=*element_index("C"),hi=*element_index("H"),oi=*element_index("O"),ni=*element_index("N"),ari=*element_index("Ar");
     const auto& f=fuel.atoms;const auto& ox=oxidizer.atoms;
     for(size_t k=0;k<element_count;++k) {
         if(!std::isfinite(f[k]) || !std::isfinite(ox[k]) || f[k]<0 || ox[k]<0)fail("Invalid FUEL/OX elemental amount");
-        if(f[k]>0 && k!=ci && k!=hi && k!=oi && k!=ni && k!=ari)fail("unsupported fuel element for CHON/Ar stoichiometry");
-        if(ox[k]>0 && k!=ci && k!=hi && k!=oi && k!=ni && k!=ari)fail("unsupported oxidizer element for CHON/Ar stoichiometry");
     }
     const auto product=[&](double a,double b) {
         const double value=a*b;
@@ -319,20 +338,25 @@ DosFuelPoint calculate_dos_fuel_point(const DosFuelComponent& fuel,const DosFuel
         if(!std::isfinite(value) || (a!=0 && b!=0 && (value==a || value==b)))fail("ALPHA contribution cannot be represented in sum");
         return value;
     };
-    // The adopted balance assumes C -> CO2, H -> H2O, N -> N2 and
-    // inert Ar. Reject nearly cancelling balances rather than assigning
-    // a sign based on rounding at the boundary between fuel and oxidizer.
+    // Use oxygen equivalents to retain the original arithmetic for CHON.
+    // Sum each sign separately so near cancellation cannot change the role
+    // of a component based on the order of its elements.
     const auto oxygen_balance=[&](const ElementVector& atoms) {
-        const double required=sum(product(2,atoms[ci]),product(0.5,atoms[hi]));
-        const double balance=sum(required,-atoms[oi]);
-        const double magnitude=std::max(required,atoms[oi]);
+        double required=0,supplied=0;
+        for(size_t k=0;k<element_count;++k)if(atoms[k]>0) {
+            const int v=astra_fuel_valence(element_symbols[k]);
+            if(v>0)required=sum(required,product(0.5*v,atoms[k]));
+            if(v<0)supplied=sum(supplied,product(-0.5*v,atoms[k]));
+        }
+        const double balance=sum(required,-supplied);
+        const double magnitude=std::max(required,supplied);
         if(magnitude>0 && std::abs(balance)/magnitude<=8*std::numeric_limits<double>::epsilon())
-            fail("ALPHA oxygen balance is too close to zero to determine its sign safely");
+            fail("ALPHA valence sum is too close to zero to determine its sign safely");
         return balance;
     };
     const double demand=oxygen_balance(f), oxidizer_balance=oxygen_balance(ox);
-    if(demand<=0)fail("fuel oxygen demand must be positive");
-    if(oxidizer_balance>=0)fail("oxidizer oxygen surplus must be positive");
+    if(demand<=0)fail("FUEL must have a positive sum of ASTRA valences");
+    if(oxidizer_balance>=0)fail("OX must have a negative sum of ASTRA valences");
     const double available=-oxidizer_balance;
     const double fm=molar_mass(f),om=molar_mass(ox);
     if(!std::isfinite(alpha)||alpha<=0)fail("ALPHA must be positive");
@@ -1455,10 +1479,15 @@ DosJob Parser::parse(const AstraDirective* catalog) {
         fail("too many composition and thermodynamic points");
     if(fuel_input) {
         if(thermodynamic_count>1) {j.fuel_thermal_axis=j.axis;j.fuel_thermal_values=j.values;}
-        const auto ci=*element_index("C"),hi=*element_index("H"),ni=*element_index("N"),ari=*element_index("Ar");
         const auto& f=j.fuel->atoms;const auto& ox=j.oxidizer->atoms;
-        if(f[ni]>0 || f[ari]>0 || ox[ci]>0 || ox[hi]>0)
-            j.warnings.push_back("CHON/Ar ALPHA uses the Ethermo assumption C to CO2, H to H2O, N to N2 and inert Ar; this is not a verified ASTRA valence table.");
+        for(size_t k=0;k<element_count;++k) {
+            const auto symbol=element_symbols[k];
+            if((f[k]>0 && symbol!="C" && symbol!="H" && symbol!="O") ||
+               (ox[k]>0 && symbol!="O" && symbol!="N" && symbol!="Ar")) {
+                j.warnings.push_back("Для ALPHA использованы валентности ASTRA.4/pc. Атомные массы Ethermo могут немного отличаться от исходных масс ASTRA.");
+                break;
+            }
+        }
         if(j.hp && (!j.fuel->energy_kJ_kg || !j.oxidizer->energy_kJ_kg))fail("FUEL and OX energies are both required for P,I");
         for(double alpha:alphas) {
             try { j.fuel_points.push_back(calculate_dos_fuel_point(*j.fuel,*j.oxidizer,alpha)); }

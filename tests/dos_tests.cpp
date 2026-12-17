@@ -332,7 +332,7 @@ static void verify_fuel_series(const std::vector<Species>& data) {
         for(const auto* bad:{"<Noion>FUEL=(C1H4),OX=(O2),ALPHA=1,P=.1,I=0;",
                              "<Noion>FUEL=(C1H4),OX=(O2),ALPHA=0,P=.1,T=1000;",
                              "<Noion>FUEL=(C1H4[0]),OX=(O2[0]),ALPHA=1,P=.1,I=1000,1e308;",
-                             "<Noion>FUEL=(S),OX=(O2),ALPHA=1,P=.1,T=1000;",
+                             "<Noion>FUEL=(S1O2),OX=(O2),ALPHA=1,P=.1,T=1000;",
                              "<Noion>FUEL=(C1H4),OX=(O2 H8),ALPHA=1,P=.1,T=1000;"}) rejected(bad,"invalid fuel input accepted");
         const auto fuels_hp=parse_dos("<Noion<Step>FUEL=(C1H4[0]),OX=(O2[0]),ALPHA=1,I=1000,2000,P=.1,.1,.3;");
         check(fuels_hp.energy_series_override && !fuels_hp.energy_series_override->effective_value_kJ_kg &&
@@ -355,6 +355,57 @@ static void verify_fuel_series(const std::vector<Species>& data) {
 
 }
 
+static void verify_astra_fuel_ratios() {
+    // One printed ASTRA.4/pc stoichiometric mass ratio per supported element.
+    // The pinned NASA masses differ slightly from the original atomic masses.
+    struct Pair {const char *fuel,*oxidizer; double ratio;};
+    const Pair samples[]={
+        {"H","O2",7.937}, {"H2He","O2",2.65841}, {"Li","O2",1.15253}, {"Be","O2",1.77531},
+        {"B","O2",2.22008}, {"C","O2",2.66412}, {"H2N","O2",0.998558}, {"H2","O2",7.937},
+        {"H2","F2",18.8495}, {"H2Ne","O2",0.720863}, {"Na","O2",0.347968}, {"MgAr10","O2",0.0377536},
+        {"AlAr10","O2",0.0562749}, {"Si","O2",1.13932}, {"P","O2",1.29137}, {"S","O2",0.998091},
+        {"H2","Cl2",35.1751}, {"H2Ar","O2",0.381267}, {"K","O2",0.204606}, {"CaAr10","O2",0.0363987},
+        {"Sc","O2",0.711782}, {"Ti1Ar","O2",0.364252}, {"V","O2",0.785187}, {"CrAr10","O2",0.053157},
+        {"Mn","O2",1.01929}, {"Fe","O2",0.429729}, {"Co","O2",0.407225}, {"Ni","O2",0.408843},
+        {"Cu","O2",0.251777}, {"Zn","O2",0.244714}, {"Ga","O2",0.344221}, {"Ge","O2",0.440816},
+        {"As","O2",0.533871}, {"Se","O2",0.405253}, {"H2","Br2",79.2777}, {"H2Kr","O2",0.186439},
+        {"Rb","O2",0.093599}, {"Sr","O2",0.1826}, {"Y1Ar10","O2",0.0491396}, {"ZrAr10","O2",0.0652105},
+        {"NbAr10","O2",0.081234}, {"Mo","O2",0.500294}, {"Pd","O2",0.300741}, {"Ag","O2",0.0741619},
+        {"Cd","O2",0.142343}, {"In","O2",0.209015}, {"Sn","O2",0.2696}, {"Sb","O2",0.262824},
+        {"Te","O2",0.250774}, {"H2","I2",125.91}, {"H2Xe","O2",0.120011}, {"Cs","O2",0.0601909},
+        {"BaAr10","O2",0.029804}, {"La","O2",0.172773}, {"Ce","O2",0.171275}, {"Pr","O2",0.170318},
+        {"NdAr10","O2",0.0441387}, {"Pm","O2",0.165511}, {"SmAr10","O2",0.0436442}, {"EuAr10","O2",0.0435208},
+        {"GdAr10","O2",0.0431072}, {"TbAr10","O2",0.0429779}, {"DyAr10","O2",0.0427045}, {"Ho","O2",0.14551},
+        {"Er","O2",0.143484}, {"Tm","O2",0.142062}, {"Yb","O2",0.138691}, {"Lu","O2",0.137161},
+        {"HfAr10","O2",0.0553641}, {"Ta","O2",0.22105}, {"W","O2",0.261073}, {"Hg","O2",0.0797617},
+        {"Tl","O2",0.11743}, {"Pb","O2",0.154434}, {"Bi","O2",0.191398}, {"H2Rn","O2",0.0714209},
+        {"ThAr10","O2",0.0380022}, {"U1Ar10","O2",0.0376451}, {"PuAr10","O2",0.0124319},
+    };
+    // A component may contain both positive and negative contributions.
+    // D(AlCl)=1 and D(HF3)=-1 in oxygen equivalents.
+    const auto mixed=parse_dos("<Noion>P=.1,I=0,FUEL=(Al1Cl[200]),OX=(H1F3[-100]),ALPHA=1;");
+    const auto& mix=mixed.fuel_points.at(0);
+    const auto al=mix.elements[*element_index("Al")];
+    near(mix.elements[*element_index("Cl")],al,1e-12,"AlCl chlorine");
+    near(mix.elements[*element_index("H")],al,1e-12,"HF3 hydrogen");
+    near(mix.elements[*element_index("F")],3*al,1e-12,"HF3 fluorine");
+    const double ratio=mix.oxidizer_fuel_ratio;
+    near(mix.enthalpy_kJ_kg.value(),(200-100*ratio)/(1+ratio),1e-10,"mixed valence energy");
+    for(const auto& item:samples) {
+        const auto src=std::string("<Noion>P=.1,T=3000,FUEL=(")+item.fuel+"),OX=("+
+                       item.oxidizer+"),ALPHA=.5,1,1.25;";
+        const auto job=parse_dos(src);
+        check(job.fuel_points.size()==3,"missing ALPHA values for "+src);
+        for(const auto& mix:job.fuel_points) {
+            near(mix.oxidizer_fuel_ratio/(mix.alpha*item.ratio),1,.0007,"ASTRA mass ratio for "+src);
+            double grams=0;
+            for(size_t k=0;k<element_count;++k)
+                if(mix.elements[k]>0)grams+=mix.elements[k]*atomic_mass_g_mol(k).value();
+            near(grams,1000,1e-10,"ALPHA mass for "+src);
+        }
+    }
+}
+
 static void verify_chon_fuel(const std::vector<Species>& data) {
     const auto index=[](const char* name){return *element_index(name);};
     const auto ci=index("C"),hi=index("H"),ni=index("N"),oi=index("O");
@@ -370,7 +421,7 @@ static void verify_chon_fuel(const std::vector<Species>& data) {
     for(const auto& m:mixtures) {
         const auto src="FUEL=("+m.fuel+"),OX=("+m.oxidizer+"),ALPHA=.5,1,2";
         const auto job=parse_dos("<Noion>P=1,T=2500,"+src+",FIX=N2-1;");
-        check(job.fuel_points.size()==3 && std::any_of(job.warnings.begin(),job.warnings.end(),[](const std::string& w){return w.find("not a verified ASTRA")!=std::string::npos;}),"CHON fuel warning");
+        check(job.fuel_points.size()==3 && std::any_of(job.warnings.begin(),job.warnings.end(),[](const std::string& w){return w.find("ASTRA.4/pc")!=std::string::npos;}),"CHON fuel warning");
         const auto result=execute_dos(job,opts,data);
         check(result.status=="complete" && result.points.size()==3,"CHON fuel TP series");
         for(size_t i=0;i<3;++i) {
@@ -427,7 +478,11 @@ static void verify_chon_fuel(const std::vector<Species>& data) {
                            "<Noion>P=.1,T=1000,FUEL=(C1H4),OX=(C1O2),ALPHA=1;",
                            "<Noion>P=.1,T=1000,FUEL=(C1H4),OX=(C1O2.0000000000000004),ALPHA=1;",
                            "<Noion>P=.1,T=1000,FUEL=(C1H4),OX=(N2),ALPHA=1;",
-                           "<Noion>P=.1,T=1000,FUEL=(S),OX=(O2),ALPHA=1;"})rejected(input,"invalid generalized ALPHA");
+                           "<Noion>P=.1,T=1000,FUEL=(S),OX=(Mg),ALPHA=1;",
+                           "<Noion>P=.1,T=1000,FUEL=(H2),OX=(Na1Cl),ALPHA=1;",
+                           "<Noion>P=.1,T=1000,FUEL=(H2),OX=(Al1F3.0000000000000004),ALPHA=1;",
+                           "<Noion>P=.1,T=1000,FUEL=(Al1F2.9999999999999996),OX=(F2),ALPHA=1;",
+                           "<Noion>P=.1,T=1000,FUEL=(H2),OX=(Rn),ALPHA=1;"})rejected(input,"invalid generalized ALPHA");
     DosOptions vcs;vcs.candidates={"O2","H2","H2O","H","O","OH","CO","CO2","CH4","N2","N","NO","NO2","NH3","N2O","HNO3","N2O4","C2H5OH","C","C2","C3","O3","H2O2","HO2","CH","CH2","CH3","C2H4","C2H6","HCO","CH3OH","HCN","CN","NH","NH2","N2H4","C2H5","HNO","HNO2","N2H2","NO3","N2O3","N2O5","C4","C5"};
     const auto reference=execute_dos(parse_dos("<Noion>P=1,T=2500,FUEL=(C2H8N2),OX=(N2O4),ALPHA=1;"),vcs,data);
     check(reference.status=="complete" && reference.points[0].output,"UDMH Cantera reference");
@@ -2327,6 +2382,7 @@ int main() {
         verify_numeric_condensed_prefixes();
         verify_charged_fix(data);
         verify_fuel_series(data);
+        verify_astra_fuel_ratios();
         verify_chon_fuel(data);
 
         // DOS basis is one kg: a pure H2O gas at 1000 K has nRT/P volume.
