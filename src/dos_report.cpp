@@ -4048,17 +4048,41 @@ static void suggest_temperature_ranges(DosResult& result,const DosJob& job,const
     const std::pair<double,double> bands[]={{700,1900},{4000,6000},{300,1000},{6000,10000},
                                            {100,300},{10000,20000},{1,100},{20000,100000}};
     double minimum=0,maximum=std::numeric_limits<double>::infinity();
+    std::vector<std::pair<double,double>> gaps;
     if(result.job.inverse_bas_species) {
         for(const auto& row:*result.job.inverse_bas_species) {
             if(row.intervals.empty())continue;
             minimum=(std::max)(minimum,row.intervals.front().minimum_K);
             maximum=(std::min)(maximum,row.intervals.back().maximum_K);
+            double covered=row.intervals.front().maximum_K;
+            for(const auto& fit:row.intervals) {
+                if(fit.minimum_K>covered)gaps.emplace_back(covered,fit.minimum_K);
+                covered=(std::max)(covered,fit.maximum_K);
+            }
         }
     }
     std::vector<std::pair<double,double>> trials;
     for(const auto& [lo,hi]:bands) {
         const auto lower=(std::max)(lo,minimum), upper=(std::min)(hi,maximum);
         if(lower<upper && (lower<opts.t_min || upper>opts.t_max))trials.emplace_back(lower,upper);
+    }
+    // A broad retry can still succeed for a mixture that does not need
+    // the affected species. Preserve it, then try the covered pieces for
+    // unresolved points. Both endpoints of each open gap have data.
+    if(!gaps.empty()) {
+        std::sort(gaps.begin(),gaps.end());
+        const auto count=trials.size();
+        for(size_t i=0;i<count;++i) {
+            const auto [lo,hi]=trials[i];
+            double start=lo;
+            for(const auto& [left,right]:gaps) {
+                if(left>=hi)break;
+                if(right<=start)continue;
+                if(start<left && (start<opts.t_min || left>opts.t_max))trials.emplace_back(start,left);
+                start=right;
+            }
+            if(start>lo && start<hi && (start<opts.t_min || hi>opts.t_max))trials.emplace_back(start,hi);
+        }
     }
     // Exhaust ranges inside ASTRA.BAS before considering any manual
     // interval which would switch the entire calculation to NASA.

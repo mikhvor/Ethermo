@@ -1328,6 +1328,39 @@ void check_mixed_halide_traces(const std::filesystem::path& path) {
     }
 }
 
+void check_gap_hints(const std::filesystem::path& path) {
+    // At 320 and 500 K the inputs lie on opposite sides of a small hole
+    // between two BAS fits. A single 300-1000 K retry cannot cover both.
+    for(const bool volume:{false,true}) {
+        auto job=parse_dos(volume
+            ? "<Noion>V=1,S=3.337423183878053,3.5656040168904224,(50%Na1Cl),(50%Ar),FIX=K*Na1Cl-.5;"
+            : "<Noion>P=.1,S=4.097238191677206,4.543879019498455,(50%Li1F),(50%Ar),FIX=K*Li1F-.5;");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto first=execute_dos(job,{},nasa_species());
+        check(first.points.size()==2,"gap test lost a target");
+        for(size_t i=0;i<2;++i) {
+            const auto& original=first.points[i];
+            const auto& hint=original.temperature_hint;
+            const double expected=i==0?320:500;
+            check(!original.error.empty() && !original.ps_result && !original.vs_result &&
+                  hint && !hint->nasa_fallback && std::abs(hint->temperature_K-expected)<.001,
+                  "missing BAS hint on one side of a gap");
+            DosOptions retry;
+            retry.t_min=hint->lower_K;
+            retry.t_max=hint->upper_K;
+            retry.temperature_bounds_explicit=true;
+            const auto repeated=execute_dos(job,retry,nasa_species());
+            const auto& point=repeated.points.at(i);
+            check(point.error.empty() && !point.temperature_hint && !repeated.points.at(1-i).temperature_hint &&
+                  (volume?point.vs_result.has_value():point.ps_result.has_value()),"gap hint not reproducible");
+            const auto& state=volume?point.vs_result->tv_result:point.ps_result->tp_result;
+            check(std::abs(state.temperature_K-hint->temperature_K)<1e-6,"gap hint changed on replay");
+        }
+        check(first.points[0].temperature_hint->upper_K<first.points[1].temperature_hint->lower_K,
+              "hint spanned a gap in the BAS data");
+    }
+}
+
 void check_zirconium_hint(const std::filesystem::path& path) {
     // ASTRA EXAMPLE5. Preserve the default bracket until the user applies
     // the suggested range, then use the same BAS snapshot and electron.
@@ -1401,6 +1434,7 @@ void check_installed(const std::filesystem::path& path) {
         check_halide_gas_traces(path);
         check_mixed_halide_traces(path);
         check_zirconium_hint(path);
+        check_gap_hints(path);
         for(const auto* state:{"P=.1,T=3000","V=1,T=3000","P=.1,I=1500","V=1,U=1500","P=.1,S=5","V=1,S=5"}) {
             for(const auto* name:{"KRb","RbK"}) {
                 auto job=parse_dos(std::string("<Noion>")+state+",(10%K1Rb),(90%Ar),DEL="+name+";");
