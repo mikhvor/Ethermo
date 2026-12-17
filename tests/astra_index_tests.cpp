@@ -320,6 +320,16 @@ void check_pure_condensate_report(std::string bytes) {
               json.find("\"volume_verified\":false")!=std::string::npos,
               "unknown V,T quantities were reported as known");
     }
+    auto overlay=parse_dos("<Noion<Incomp>V=1,T=1000,[Lu]=1;\nK*Lu,800,1500,50,5,0,0,0,0,0,-20000;\nEND");
+    auto base=std::make_shared<DosOverlayFallback>();
+    base->index=index;
+    base->rows.push_back(solid);
+    overlay.incomp_base=base;
+    const auto report=execute_dos(overlay,{},nasa_species());
+    const auto& pt=report.points.at(0);
+    check(pt.incomp_bas && pt.condensate_tv && !pt.output && pt.error.empty() &&
+          std::abs(pt.condensate_tv->properties.frozen_heat_capacity_J_per_K/pt.condensate_tv->moles-5*4.184)<1e-10,
+          "V,T must use the active Incomp fit for the only indexed condensate");
 }
 
 bool warned(const DosPoint& point,std::string_view text) {
@@ -492,6 +502,35 @@ void check_incomp_tables(const std::filesystem::path& path={}) {
                   "Noion grid changed source or selected ions");
     }
     if(path.empty())return;
+    for(const std::string element:{"Dy","Ho","Tm","Lu"})for(const std::string mode:{"Noion","Ion"}) {
+        const auto header="<"+mode+"<Incomp>V=1,T=500,1000,2000,";
+        const auto table=";\nK*"+element+",800,1500,50,5,0,0,0,0,0,-20000;\nEND";
+        const auto solo=run(header+"(100%"+element+")"+table);
+        const auto grid=run(header+"(N0%"+element+"),(N1%Ar),N0=100,0,N1=0,100"+table);
+        const bool pure=mode=="Noion" || element=="Lu";
+        for(std::size_t i=0;i<3;++i) {
+            check(grid.points.at(3+i).output.has_value(),"gas row in a V,T Incomp grid was lost");
+            for(const auto* report:{&solo,&grid}) {
+                const auto& p=report->points.at(i);
+                check(p.incomp_bas && p.error.empty() && p.condensate_tv.has_value()==pure &&
+                      p.output.has_value()!=pure,"V,T Incomp base lost the only condensate or ignored a gas");
+                if(!pure)continue;
+                const auto& value=*p.condensate_tv;
+                check(value.name==element+"(c)" && value.moles==1000. / atomic_mass_g_mol(*element_index(element)).value() &&
+                      p.astra_overlays.at(0).active==(i==1),"incorrect pure V,T overlay identity");
+                if(i==1)check(std::abs(value.properties.frozen_heat_capacity_J_per_K/value.moles-5*4.184)<1e-10,
+                              "pure V,T lost the user fit");
+                else check(value.properties.enthalpy_J==value.moles*
+                           nasa_properties(find_species(report->job.incomp_base->rows,value.name),value.temperature_K).h_J_mol,
+                           "inactive V,T overlay displaced the base fit");
+                if(mode=="Ion")check(p.ion_species_sources.size()==1 &&
+                    p.ion_species_sources[0].source==(i==1?"Incomp":"ASTRA.BAS"),"wrong sole-phase source");
+            }
+        }
+    }
+    const auto lu_gas=run("<Noion<Incomp>V=1,T=1000,[Lu]=1;\nLu,800,1500,50,5,0,0,0,0,0,-20000;\nEND");
+    check(lu_gas.points.at(0).output && !lu_gas.points[0].condensate_tv,
+          "an Incomp gas must prevent a pure phase report");
     for(bool silver:{false,true}) {
         const std::string input=silver ?
             "<Ion<Incomp>P=.1,T=3000,[Ag]=1;\n+1*Ag,300,6000,50,5,0,0,0,0,0,10000;\nEND" :

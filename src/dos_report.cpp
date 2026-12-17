@@ -487,7 +487,8 @@ namespace {
 // available for a pure phase without any gas in the indexed catalog.
 std::optional<DosCondensateTV> pure_condensate_tv(const DosJob& job,const DosPoint& point,
         const ElementVector& atoms,const std::vector<Species>& data,double t,double volume) {
-    const auto* index=point.catalog==DosPoint::Catalog::bas && job.overlay_fallback ? job.overlay_fallback->index.get() :
+    const auto* index=point.incomp_bas && job.incomp_base ? job.incomp_base->index.get() :
+        point.catalog==DosPoint::Catalog::bas && job.overlay_fallback ? job.overlay_fallback->index.get() :
         job.local_astra_catalog_source=="ASTRA.BAS" ? job.local_astra_index.get() : nullptr;
     if(!index ||
        !job.fixed_species.empty() || !job.exclusions.empty() ||
@@ -3272,10 +3273,12 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
             const bool select_per_point=automatic && !inverse_table && (!(job.hp||job.uv||job.ps||job.vs) || !job.fuel_points.empty() || !job.composition_points.empty());
             // A second composition may keep Ion enabled for the whole grid.
             // An electron alone cannot form a gas in a neutral pure phase.
-            const bool electron_only=job.tv && automatic && !has_mx && job.local_astra_index &&
-                point_fixed.empty() && job.exclusions.empty() && local_ions.size()==2 &&
-                std::all_of(local_ions.begin(),local_ions.end(),[](const Species& row){
-                    return row.condensed || row.name=="e-";
+            const bool electron_only=job.tv && ionized && automatic && !has_mx &&
+                point_fixed.empty() && job.exclusions.empty() &&
+                ((job.local_astra_index && local_ions.size()==2) ||
+                 (point.incomp_bas && job.incomp_base->index)) &&
+                std::none_of(point_data.begin(),point_data.end(),[&](const Species& row){
+                    return !row.condensed && row.name!="e-" && dos_species_compatible(row.atoms,point_elements);
                 });
             if(specified) {
                 // The solver only sees the remaining electron, so validate
@@ -3390,7 +3393,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
             if(point.condensate_tv) {
                 if(electron_only) {
                     point.warnings.push_back("Для этого состава нет положительных ионов. Свободных электронов нет.");
-                    record_bas_sources(point,point_data,t,result,true,true,external_budget);
+                    if(point.incomp_bas)record_ion_overlay(point,point_data,t,point_fixed,active_selection_budget);
+                    else record_bas_sources(point,point_data,t,result,true,true,external_budget);
                 }
                 point.warnings.push_back("V,T: в каталоге есть только конденсат. Для проверки заданного объёма нет данных о плотности. Показаны табличные свойства при заданной температуре.");
             } else if(astra_root && !job.hp) {

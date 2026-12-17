@@ -133,9 +133,20 @@ std::vector<Species> select_bas_rows(DosJob& job,std::string_view bytes,
                 });
             });
     };
+    // Keep the grouped BAS snapshot when Incomp replaces a pure phase
+    // without any gas (Lu). Changing the trial to Noion here would discard
+    // the whole base before V,T can report the tabulated properties.
+    const auto phase_or_electron=[](const Species& row){return row.condensed || row.name=="e-";};
+    const bool phase_only=job.tv && job.astra_overlay_database && job.astra_user_species &&
+        job.fixed_species.empty() && job.exclusions.empty() &&
+        std::all_of(catalog.species.begin(),catalog.species.end(),phase_or_electron) &&
+        std::all_of(job.astra_user_species->begin(),job.astra_user_species->end(),[&](const Species& row) {
+            return phase_or_electron(row) || std::none_of(inventories.begin(),inventories.end(),
+                [&](const auto& feed){return dos_species_compatible(row.atoms,feed);});
+        });
     if(job.ionized && std::none_of(catalog.species.begin(),catalog.species.end(),
                                 [](const Species& row){return row.charge>0;}) &&
-       !overlay_has_cation() &&
+       !phase_only && !overlay_has_cation() &&
        std::none_of(job.fixed_species.begin(),job.fixed_species.end(),[](const DosFixed& f){return f.charge!=0;})) {
         // In a neutral feed without any compatible cations all negative
         // carriers must be absent as well. DOS treats Ag this way even
