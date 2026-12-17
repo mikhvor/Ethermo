@@ -1525,6 +1525,26 @@ void check_multicomponent_saturation(const std::filesystem::path& path) {
         if(i==2)check(std::abs(state.pressure_Pa-2060.71431608)<1e-6 &&
                       std::abs(n.at("K")/7.45883995848e-9-1)<1e-7,"incorrect silicate vapor");
     }
+    // Without a free potassium atom or dimer, potassium condensate
+    // must balance the free halogen after KX and K2X2 cancel.
+    for(const std::string axis:{"P=.1","V=1"})for(const std::string carrier:{"","(1%Ar),"}) {
+        for(const std::string halogen:{"Cl","F","Br","I"})for(const std::string rule:{
+            "DEL=K,"+halogen,"FIX=K-.01,"+halogen+"-.01","FIX=K-.02,"+halogen+"2-.01"}) {
+            const auto series=run("<Noion>"+axis+",T=2000,"+carrier+"(100%K1"+halogen+"),"+rule+";");
+            check(series.points.size()==1,"missing potassium salt point");
+            const auto& state=direct_state(series.points.front());
+            std::map<std::string,double> n;
+            for(const auto& item:state.amounts)n[item.name]=item.moles;
+            const bool atom=rule.find("K-.02")!=std::string::npos;
+            const auto excess=atom ? n.at(halogen) : 2*n.at(halogen+"2");
+            check(excess>0 && std::abs(n.at("K(c)")/excess-1)<1e-8 && n.at("K"+halogen)>0 &&
+                  n.at("K"+halogen+"(c)")==0 && state.max_kkt_residual<=1e-8,
+                  "one-sided potassium salt vapor lost its trace solid");
+            if(rule.find("DEL")==0)check(!n.count("K") && !n.count(halogen),"excluded atom returned");
+            else check(n.at("K")== (atom ? .02 : .01) && n.at(atom ? halogen+"2" : halogen)==.01,
+                       "potassium salt FIX changed");
+        }
+    }
     // At equal fixed C and O2 the inventory remaining for dissociation
     // is still exactly stoichiometric, even in a diluted gas.
     for(const std::string mode:{"Noion","Ion"})for(const std::string axis:{"P=.1","V=1"}) {

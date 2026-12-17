@@ -1405,6 +1405,26 @@ int main() { try {
     req.candidates.push_back("Xstar");
     rejects([&]{solve(req,vapor);},"rounded total hid gas underflow");
   }
+  // AB carries almost the entire free inventory. Each molecule of B2
+  // requires two A atoms in the only phase that can take them up.
+  for(bool fix:{false,true})for(bool tv:{false,true}) {
+    const std::vector<Species> vapor{
+      {"AB",{1,1},false,{},true,0,"synthetic"}, {"B2",{0,2},false,{},true,50,"synthetic"},
+      {"A(c)",{1},true,{},true,0,"synthetic"}, {"AB(c)",{1,1},true,{},true,2,"synthetic"},
+      {"A",{1},false,{},true,0,"synthetic"}, {"B",{0,1},false,{},true,0,"synthetic"}};
+    const double feed=fix?1.25:1.;
+    Request req{1000,standard_pressure,{feed,feed},{"AB(c)","AB","B2","A(c)"},false};
+    if(fix)req.fixed_species={{"A",.25},{"B",.25}};
+    if(tv){req.pressure_Pa=0;req.volume_m3=gas_constant*1000/standard_pressure;}
+    const auto r=solve(req,vapor);
+    const double expected=std::exp(-50.)/(fix && !tv ? 1.5 : 1.);
+    near(amount(r,"B2")/expected,1,1e-8,"one-sided vapor equilibrium");
+    near(amount(r,"A(c)")/(2*expected),1,1e-8,"one-sided trace solid");
+    near(amount(r,"AB"),1,1e-10,"one-sided bulk gas");
+    check(amount(r,"AB(c)")==0 && r.max_kkt_residual<=1e-8,"one-sided phase stability");
+    req.candidates.pop_back();
+    rejects([&]{solve(req,vapor);},"one-sided vapor accepted without a balancing phase");
+  }
   // Subtraction from a much larger feed can round a real excess to zero.
   // The proposed cancellation must also hold before subtracting FIX.
   {

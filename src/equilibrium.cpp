@@ -991,19 +991,21 @@ void verify_salt_traces(const Model& model,const Result& result) {
             throw TPNumericalError("Salt vapor trace balance failed verification");
     }
 }
-enum class PairMode { standard, vapor_projection, fixed_vapor, fixed_compound };
+enum class PairMode { standard, vapor_projection, fixed_vapor, fixed_compound, one_sided };
 
 std::optional<PairedPhase> paired_phase(const Model& model,const ElementVector& feed,
                                         PairMode mode=PairMode::standard,const Species* salt=nullptr,
                                         const Species* fixed_ion=nullptr) {
     const bool vapor_projection=mode==PairMode::vapor_projection;
     const bool molecule=mode==PairMode::fixed_compound;
-    const bool fixed_vapor=mode==PairMode::fixed_vapor || molecule;
+    const bool one_sided=mode==PairMode::one_sided;
+    const bool fixed_vapor=mode==PairMode::fixed_vapor || one_sided || molecule;
     if(!fixed_vapor && !model.req.fixed_species.empty() && !fixed_ion &&
        (model.fixed_positive_charge || model.fixed_negative_charge ||
         !feed[*element_index("O")] || !exchange_halogen(feed)))return std::nullopt;
     const auto& active=model.active_elements;
     const auto project=[&](size_t row,double target,double scale,auto difference)->std::optional<PairedPhase> {
+        if(one_sided && target!=0)return std::nullopt;
         // Use the ordinary projections only near stoichiometry. For a
         // prescribed compound we know which terms cancel in the vapor.
         const bool binary_excess=target!=0 && active.size()==2 && model.solids.size()==1 && !model.req.volume_m3;
@@ -1025,7 +1027,9 @@ std::optional<PairedPhase> paired_phase(const Model& model,const ElementVector& 
             negative|=d<0;
             paired|=d==0 && gas->atoms[active[row]]>0;
         }
-        if(!positive || !negative || (!paired && (molecule || (!binary_excess && !salt))))return std::nullopt;
+        if(one_sided) {
+            if(positive==negative || !paired)return std::nullopt;
+        } else if(!positive || !negative || (!paired && (molecule || (!binary_excess && !salt))))return std::nullopt;
         for(const auto* phase:model.solids) {
             checkpoint(model.req.budget);
             result.solid_difference.push_back(difference(*phase));
@@ -1693,7 +1697,7 @@ void detail::verify_solution_traces(const Request& req,const std::vector<int>& c
 enum class Retry {
     none, saturation, fixed_charge, fixed_neutral, atomic_ion, mixed_carrier, gas_first, molecular_vapor, ternary, phase_seed,
     required_phase, projected, vapor_projection, exchange, paired_seed,
-    other_exchange, other_seed, cross_a, cross_b, phase_balances, fixed_projection
+    other_exchange, other_seed, cross_a, cross_b, phase_balances, fixed_projection, trace_phase
 };
 static Result solve_equilibrium(const Request&,const std::vector<Species>&,unsigned,Retry);
 
@@ -1830,14 +1834,20 @@ Result solve(const Request& req,const std::vector<Species>& data) {
                 catch(const std::runtime_error&) {}
             }
         }
-        if(!req.fixed_species.empty()) {
+        const auto final_attempts=[&]() -> Result {
             if(present>=4) {
                 try {return solve_equilibrium(req,data,1000,Retry::phase_balances);}
                 catch(const CalculationCancelled&) {throw;}
                 catch(const std::runtime_error&) {}
             }
+            if(present>=2 && !req.ionized) {
+                try {return solve_equilibrium(req,data,1000,Retry::trace_phase);}
+                catch(const CalculationCancelled&) {throw;}
+                catch(const std::runtime_error&) {}
+            }
             std::rethrow_exception(original);
-        }
+        };
+        if(!req.fixed_species.empty())return final_attempts();
         if(present==3) {
             try {return solve_equilibrium(req,data,1000,Retry::ternary);}
             catch(const CalculationCancelled&) {throw;}
@@ -1870,12 +1880,7 @@ Result solve(const Request& req,const std::vector<Species>& data) {
             catch(const CalculationCancelled&) {throw;}
             catch(const std::runtime_error&) {}
         }
-        if(present>=4) {
-            try {return solve_equilibrium(req,data,1000,Retry::phase_balances);}
-            catch(const CalculationCancelled&) {throw;}
-            catch(const std::runtime_error&) {}
-        }
-        std::rethrow_exception(original);
+        return final_attempts();
     }
 }
 
@@ -2132,7 +2137,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
             result.amounts.push_back({ion->name,false,0.,ion->charge});
         return result;
     }
-    if(model.solids.empty() && (retry==Retry::ternary || retry==Retry::phase_seed ||
+    if(model.solids.empty() && (retry==Retry::ternary || retry==Retry::phase_seed || retry==Retry::trace_phase ||
                                 retry==Retry::projected || retry==Retry::vapor_projection))
         throw TPNumericalError("No solid phase for saturation");
     const bool singly_charged=std::all_of(model.gases.begin(),model.gases.end(),
@@ -2258,7 +2263,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     const bool fixed_pair=mixed_carrier && fixed_gas_moles>0 && m==2;
     const auto pair_mode=fixed_pair ? PairMode::fixed_vapor :
                     retry==Retry::vapor_projection ? PairMode::vapor_projection : PairMode::standard;
-    auto pair=balance_phases || (exchange && !exchange->salt) ? std::nullopt :
+    auto pair=balance_phases || retry==Retry::trace_phase || (exchange && !exchange->salt) ? std::nullopt :
               paired_phase(model,req.element_moles,pair_mode,exchange ? exchange->salt : nullptr);
     // A molecular gas can bind almost the entire feed even when no
     // condensed form of that molecule exists (e.g. NbBr5). On the
@@ -2443,6 +2448,28 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
             phases.push_back(index);
             x.push_back(n/model.scale);
         }
+    } else if(retry==Retry::trace_phase) {
+        // If every non-stoichiometric gas carries the same excess (e.g.
+        // Cl2 in KCl vapor), the sole phase carrying the opposite excess
+        // must be present. Its amount can be far below an ulp of the salt.
+        for(const auto* gas:model.gases) {
+            checkpoint(req.budget);
+            auto candidate=paired_phase(model,req.element_moles,PairMode::one_sided,gas);
+            if(!candidate)continue;
+            const auto& d=candidate->difference;
+            const bool positive=std::any_of(d.begin(),d.end(),[](double value){return value>0;});
+            const auto opposite=[positive](double value){return positive ? value<0 : value>0;};
+            const auto& solids=candidate->solid_difference;
+            const auto it=std::find_if(solids.begin(),solids.end(),opposite);
+            if(it==solids.end() || std::any_of(it+1,solids.end(),opposite))continue;
+            if(!detail::reconcile_fixed_feed(*candidate,full_req,model.active_elements,fixed))continue;
+            phases.push_back(static_cast<size_t>(it-solids.begin()));
+            x.push_back(0.);
+            pair=std::move(candidate);
+            compound_balance=true;
+            break;
+        }
+        if(phases.empty())throw TPNumericalError("No unique condensate balancing the vapor");
     } else if(retry==Retry::required_phase) {
         if(model.solids.size()<2)throw TPNumericalError("No competing condensed phases");
         const auto required=required_condensate(model);
