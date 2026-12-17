@@ -736,6 +736,26 @@ static void verify_zero_mass_portions() {
     }
 }
 
+static void verify_manual_mass_columns() {
+    // INSTR.DOC, section 4.3.2: sparse N indices, a trailing decimal
+    // point in C23. and a second mass total below 100.
+    const std::string prefix="<Noion>P=.1,T=1000,";
+    const auto series=parse_dos(prefix+"(N5%N1H4ClO4[-588.7]),\r\n"
+        "(21.32%Al[0]),(N2%C23.H48O4[-81.5]),\r\nN5 = 61.7, 62.5,\r\nN2 = 16.98, 15;");
+    check(series.composition_points.size()==2,"manual N5/N2 series lost a composition");
+    for(size_t i=0;i<2;++i) {
+        const auto& row=series.composition_points[i];
+        const auto single=parse_dos(prefix+(i==0 ?
+            "(61.7%N1H4ClO4[-588.7]),(21.32%Al[0]),(16.98%C23H48O4[-81.5]);" :
+            "(62.5%N1H4ClO4[-588.7]),(21.32%Al[0]),(15%C23H48O4[-81.5]);"));
+        check(row.variables[5]==(i==0?61.7:62.5) && row.variables[2]==(i==0?16.98:15.) &&
+              !row.variables[0] && row.percentage_sum_available && row.elements==single.elements,
+              "manual N5/N2 series changed the individual composition");
+        near(row.percentage_sum,i==0?100.:98.82,1e-12,"manual mass total before normalization");
+        near(row.components.at(1).normalized_percent,2132./row.percentage_sum,1e-12,"constant mass normalization");
+    }
+}
+
 static void verify_trace_mass_portions() {
     // The total rounds to 100 in both rows, but the oxygen inventories
     // are distinct. A small coefficient in a column must behave exactly
@@ -1962,6 +1982,7 @@ int main() {
         verify_axes(data);
         verify_element_composition_series(data);
         verify_zero_mass_portions();
+        verify_manual_mass_columns();
         verify_trace_mass_portions();
         verify_he_ar_composition_grid(data);
         verify_segment_preparation(data);
