@@ -344,6 +344,38 @@ const Result& direct_state(const DosPoint& point) {
     return std::get<SingleSnapshot>(point.output->snapshot->result).tp_result.value();
 }
 
+// With a pure condensed phase the partial pressures of the free vapor
+// are fixed by T. Compare two independent state specifications even when
+// the sum of free and prescribed gas rounds to exactly one mole.
+void check_fixed_vapor(const std::filesystem::path& path) {
+    for(const std::string metal:{"Cu","Ni"})for(bool ion:{false,true}) {
+        if(!ion && metal=="Ni")continue; // No other neutral nickel gas in BAS.
+        std::map<std::string,double> partial;
+        for(bool volume:{false,true}) {
+            auto job=parse_dos(std::string(ion?"<Ion>":"<Noion>")+(volume?"V=1":"P=.1")+
+                               ",T=1000,(100%"+metal+"),FIX="+metal+"-1;");
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            const auto report=execute_dos(job,{},nasa_species());
+            const auto& state=direct_state(report.points.at(0));
+            std::map<std::string,double> n;
+            for(const auto& row:state.amounts) {
+                check(!row.trace && row.moles>0,"representable free gas marked absent or below range");
+                n.emplace(row.name,row.moles);
+            }
+            check(n.at(metal)==1 && n.at(metal+"(c)")>0 && state.max_kkt_residual<=1e-8,
+                  "fixed vapor or phase equilibrium lost");
+            if(ion)check(std::abs(n.at(metal+"+")/n.at("e-")-1)<1e-8,"tiny vapor charge mismatch");
+            if(!volume && metal=="Cu")
+                check(std::abs(n.at("Cu2")/5.88e-17-1)<.001,"Cu2 differs from the DOS Ion result");
+            for(const auto& row:state.amounts)if(!row.condensed && row.name!=metal) {
+                const double pressure=row.moles*gas_constant*1000/state.properties.ideal_gas_volume_m3;
+                if(volume)check(std::abs(pressure/partial.at(row.name)-1)<1e-8,"inconsistent saturated vapor pressure");
+                else partial.emplace(row.name,pressure);
+            }
+        }
+    }
+}
+
 void check_high_temperature(const std::filesystem::path& path) {
     const auto run=[&](const std::string& input) {
         auto job=parse_dos(input);
@@ -1141,6 +1173,7 @@ void check_installed(const std::filesystem::path& path) {
     // phase set of the H/N/O point in the same job.
     if(path.filename()=="ASTRA.BAS") {
         check_high_temperature(path);
+        check_fixed_vapor(path);
         check_incomp_tables(path);
         check_silicate_balances(path);
         check_undiluted_silicates(path);

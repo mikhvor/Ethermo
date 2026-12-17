@@ -133,13 +133,14 @@ struct Evaluation {
 
 // Subnormal fractions can change log(n_i/n_g) by O(1). Keep the species
 // names so a failed refinement does not hide this behind a singular pivot.
-std::string gas_range_error(const Model& model,const Evaluation& state) {
+std::string gas_range_error(const Model& model,const Evaluation& state,double rounded_total=0.) {
     std::string names;
     for(size_t i=0;i<model.gases.size();++i) {
         checkpoint(model.req.budget);
         const double fraction=state.fractions[i], amount=state.gas_moles*fraction;
         if(fraction>=std::numeric_limits<double>::min() &&
-           amount>=std::numeric_limits<double>::min() && std::isfinite(amount))continue;
+           amount>=std::numeric_limits<double>::min() && std::isfinite(amount) &&
+           (rounded_total==0. || amount/rounded_total>=std::numeric_limits<double>::min()))continue;
         if(!names.empty())names+=", ";
         names+=model.gases[i]->name;
     }
@@ -2596,8 +2597,13 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
         phases.push_back(add); x.push_back(0.0);
     }
     const double total_gas=state.gas_moles+fixed_gas_moles;
+    // A saturated vapor can be smaller than half an ulp of the fixed gas.
+    // Its moles and log partial pressures still come from the separate free
+    // gas state. Require every free amount and diluted fraction to be resolved.
+    const bool rounded_free_gas=fixed_gas_moles>0 && total_gas==fixed_gas_moles;
     if(!std::isfinite(total_gas) || total_gas<=0 ||
-       (fixed_gas_moles>0 && (total_gas==fixed_gas_moles || total_gas==state.gas_moles)))
+       (fixed_gas_moles>0 && total_gas==state.gas_moles) ||
+       (rounded_free_gas && (!req.allow_negligible_traces || !(state.gas_moles>0))))
         throw std::runtime_error("Total gas amount cannot be represented");
     const double solved_pressure=mixture_pressure(req,total_gas);
     Result result{req.temperature_K, solved_pressure, {}, {}, 0.0, iterations, {}};
@@ -2605,8 +2611,8 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     result.ionized=full_req.ionized;
     const double free_fraction=model.fixed_gas_moles>0 ? std::log(state.gas_moles)-std::log(total_gas) : 0.;
     const double lp=std::log(solved_pressure)-std::log(standard_pressure)+free_fraction;
-    const auto range_error=gas_range_error(model,state);
-    if(!range_error.empty() && !req.allow_negligible_traces)throw GasFractionUnderflow(range_error);
+    const auto range_error=gas_range_error(model,state,rounded_free_gas ? total_gas : 0.);
+    if(!range_error.empty() && (!req.allow_negligible_traces || rounded_free_gas))throw GasFractionUnderflow(range_error);
     // evaluate() balances the two charge groups in logarithms, before
     // exponentiation can erase either of them from the reported fractions.
     const bool all_charge_traces=req.ionized && !range_error.empty() && fixed.empty() && model.solids.empty() &&
@@ -2634,7 +2640,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
         result.amounts.push_back({ion->name,false,0.,ion->charge});
     result.max_kkt_residual = std::max(result.max_kkt_residual, std::abs(state.residual[m]));
     if(centered_residual)result.max_kkt_residual=std::max(result.max_kkt_residual,*centered_residual);
-    if(centered_residual || !range_error.empty()) {
+    if(centered_residual || !range_error.empty() || rounded_free_gas) {
         for(size_t i=0;i<model.gases.size();++i) {
             const double log_fraction=result.amounts[i].trace ? gas_log_weight(model,x,i)-state.log_partition
                                                               : std::log(state.fractions[i]);

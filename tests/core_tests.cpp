@@ -1167,6 +1167,37 @@ int main() { try {
   charged.fixed_species.back().second=1;
   rejects([&]{solve(charged,{hp,e,graphite});},"unbalanced fixed ions above graphite");
   }
+  // X(s) fixes the element potential at zero. Each free gas has p/p0=exp(-40)
+  // by stationarity (and equal amounts of X+ and e- by charge balance).
+  for(bool ion:{false,true}) {
+    const std::vector<Species> vapor{
+      {"X",{1},false,{},true,0,"synthetic"}, {"X(s)",{1},true,{},true,0,"synthetic"},
+      {"X2",{2},false,{},true,40,"synthetic"}, {"X+",{1},false,{},true,40,"synthetic",1},
+      {"e-",{},false,{},true,40,"synthetic",-1}, {"Xstar",{1},false,{},true,1000,"synthetic"}};
+    Request req{1000,standard_pressure,{2},{"X(s)"},ion};
+    req.fixed_species={{"X",1}};
+    if(ion)req.candidates.insert(req.candidates.end(),{"X+","e-"});
+    else req.candidates.push_back("X2");
+    rejects([&]{solve(req,vapor);},"strict mode accepted a rounded gas total");
+    req.allow_negligible_traces=true;
+    const double q=std::exp(-40.),v=gas_constant*1000/standard_pressure;
+    for(bool tv:{false,true}) {
+      if(tv){req.pressure_Pa=0;req.volume_m3=v;}
+      const auto r=solve(req,vapor);
+      const double expected=tv?q:q/(1-(ion?2:1)*q);
+      near(amount(r,"X"),1,0,"rounded total changed fixed gas");
+      near(amount(r,ion?"X+":"X2")/expected,1,1e-8,"rounded total lost saturated vapor");
+      if(ion)near(amount(r,"e-")/expected,1,1e-8,"rounded total lost electrons");
+      near(amount(r,"X(s)"),1,1e-9,"rounded total solid inventory");
+      near(r.pressure_Pa/standard_pressure,1,1e-9,"rounded total pressure");
+      near(r.properties.ideal_gas_volume_m3/v,1,1e-9,"rounded total gas volume");
+      check(r.max_kkt_residual<=1e-8 && std::abs(r.charge_residual_mol)<=1e-9*expected &&
+            std::none_of(r.amounts.begin(),r.amounts.end(),[](const auto& a){return a.trace;}),
+            "rounded total stationarity, charge or trace marker");
+    }
+    req.candidates.push_back("Xstar");
+    rejects([&]{solve(req,vapor);},"rounded total hid gas underflow");
+  }
   // A genuinely unrepresentable *converged* gas fraction must still fail;
   // allowing underflow in trial iterates must never fabricate a final zero.
   Species unavailable_trace{"Hstar",{0,1,0,0},false,{},true,1000,"synthetic"};
