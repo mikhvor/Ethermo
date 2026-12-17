@@ -670,12 +670,14 @@ struct DosStep {
     double start{}, increment{}, end{};
     bool technical_units{};
     std::size_t exact_end{}; // Nonzero when start + n * increment equals end in decimal.
+    int decimal_power{};
+    std::vector<std::pair<int,int>> digits{}; // Signed start and increment, least significant first.
 };
 
 // Cancellation can move the final value many ULPs away from a small
 // endpoint (10 - 999 * .01). Check the candidate index against the input
 // digits rather than increasing the tolerance for unrelated endpoints.
-static std::size_t exact_step_end(const DosStep& step, std::array<std::string,3>& tokens) {
+static std::size_t exact_step_end(DosStep& step, std::array<std::string,3>& tokens) {
     if(step.increment==0)return 0;
     const double distance=step.end-step.start;
     const double n=std::round(std::isfinite(distance) ? distance/step.increment :
@@ -701,9 +703,17 @@ static std::size_t exact_step_end(const DosStep& step, std::array<std::string,3>
             power[k]-=static_cast<int>(digits.size()-dot-1);
             digits.erase(dot,1);
         }
+        const auto first=digits.find_first_not_of('0');
+        if(first==std::string::npos) {digits.clear();continue;}
+        digits.erase(0,first);
+        while(digits.back()=='0') {digits.pop_back();++power[k];}
         lo=(std::min)(lo,power[k]);
         hi=(std::max)(hi,power[k]+static_cast<int>(digits.size()));
     }
+    const auto signed_digit=[&](std::size_t k,int p) {
+        const auto offset=static_cast<std::size_t>(p-power[k]);
+        return offset<tokens[k].size() ? factor[k]*(tokens[k][tokens[k].size()-1-offset]-'0') : 0;
+    };
     // At a step close to one ULP, rounding the two inputs separately can
     // shift the apparent index by one. Only the exact decimal equality wins.
     for(int delta:{0,-1,1}) {
@@ -711,17 +721,46 @@ static std::size_t exact_step_end(const DosStep& step, std::array<std::string,3>
         if(index<1 || index>static_cast<int>(extended_point_limit))continue;
         int carry=0;
         for(int p=lo;p<hi;++p) {
-            for(std::size_t k=0;k<tokens.size();++k) {
-                const auto offset=static_cast<std::size_t>(p-power[k]);
-                if(offset<tokens[k].size())
-                    carry+=factor[k]*(k==1?index:1)*(tokens[k][tokens[k].size()-1-offset]-'0');
-            }
+            carry+=signed_digit(0,p)+index*signed_digit(1,p)+signed_digit(2,p);
             if(carry%10!=0)break;
             carry/=10;
         }
-        if(carry==0)return static_cast<std::size_t>(index);
+        if(carry!=0)continue;
+        // DOS fields have at most 20 positions. Bound repeated work for
+        // extended inputs with up to 1 MiB of significant digits.
+        if(index>1 && hi-lo<=2048) {
+            step.decimal_power=lo;
+            for(int p=lo;p<hi;++p)step.digits.emplace_back(signed_digit(0,p),signed_digit(1,p));
+        }
+        return static_cast<std::size_t>(index);
     }
     return 0;
+}
+
+// Round each decimal coordinate once, as if supplied in a List. Near a
+// table boundary even one ULP can change the selected thermodynamic data.
+static double decimal_step_value(const DosStep& step,int index) {
+    std::string literal(step.digits.size(),'0');
+    const auto write=[&](int sign) {
+        int carry=0;
+        auto out=literal.rbegin();
+        for(const auto& [a,d]:step.digits) {
+            carry+=sign*(a+index*d);
+            const int digit=(carry%10+10)%10;
+            *out++=static_cast<char>('0'+digit);
+            carry=(carry-digit)/10;
+        }
+        return carry;
+    };
+    // Both endpoints fit in this width, so a borrow denotes a negative result.
+    if(write(1)<0) {write(-1);literal.insert(literal.begin(),'-');}
+    literal+='e';
+    literal+=std::to_string(step.decimal_power);
+    double result{};
+    const auto end=literal.data()+literal.size();
+    const auto parsed=std::from_chars(literal.data(),end,result,std::chars_format::general);
+    if(parsed.ec!=std::errc{} || parsed.ptr!=end)throw std::invalid_argument("Step value out of range");
+    return result;
 }
 
 static double state_unit_factor(const std::string& axis, bool technical) {
@@ -739,15 +778,21 @@ static std::vector<double> expand_step(const DosStep& step, std::size_t limit) {
     const double bound=std::nextafter(std::nextafter(b,direction),direction);
     std::vector<double> values;
     for(std::size_t i=0;;++i) {
-        double v=(i && i==step.exact_end)?b:std::fma(static_cast<double>(i),d,a);
+        double v;
+        if(i==0)v=a;
+        else if(i==step.exact_end)v=b;
+        else if(!step.digits.empty())v=decimal_step_value(step,static_cast<int>(i));
+        else v=std::fma(static_cast<double>(i),d,a);
         if(!std::isfinite(v))throw std::invalid_argument("Step overflow");
-        if(d>0 ? v>bound : v<bound)break;
-        if(d>0 ? v>b : v<b)v=b; // Include a boundary rounded by at most two ULPs.
+        if(!step.exact_end) {
+            if(d>0 ? v>bound : v<bound)break;
+            if(d>0 ? v>b : v<b)v=b; // Include a boundary rounded by at most two ULPs.
+        }
         if(!values.empty() && (d>0 ? v<=values.back() : v>=values.back()))
             throw std::invalid_argument("Step does not advance at this magnitude");
         if(i>=limit)throw std::invalid_argument("too many points");
         values.push_back(v);
-        if(v==b)break;
+        if(step.exact_end ? i==step.exact_end : v==b)break;
     }
     return values;
 }

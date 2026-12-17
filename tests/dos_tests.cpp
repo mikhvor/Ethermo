@@ -1051,6 +1051,23 @@ static void verify_two_axis_step(const std::vector<Species>& data) {
           "decimal Step index shifted by rounded start and end");
     check(parse_dos("<Noion<Step>P=.1,T=2000.0000000000001,3e-13,2000.0000000000004,[Ne]=1;").values.size()==2,
           "decimal Step duplicated the final temperature");
+    // Rounding the start and increment separately used to reach the final
+    // value one point early, although all the listed coordinates are distinct.
+    const auto volume=parse_dos("<Noion<Step>T=1000,V=.99999999999999987,.00000000000000023,1.00000000000000033,[Ar]=1;");
+    check(volume.values==std::vector<double>({.99999999999999987,1.,1.00000000000000033}),
+          "decimal Step lost the intermediate volume");
+    const auto pressure=parse_dos("<Noion<Step>T=1000,P=.1,.000000000000000018,.100000000000000054,[Ar]=1;");
+    check(pressure.values==std::vector<double>({.1,.100000000000000018,.100000000000000036,.100000000000000054}),
+          "decimal Step lost an intermediate pressure");
+    const auto descending=parse_dos("<Noion<Step>T=1000,P=.100000000000000054,-1.8e-17,.1,[Ar]=1;");
+    check(descending.values==std::vector<double>(pressure.values.rbegin(),pressure.values.rend()),
+          "descending decimal Step changed interior points");
+    const auto argon=parse_dos("<Noion<Step>P=.1,T=5231.52,256.16,6256.16,[Ar]=1;");
+    check(argon.values==std::vector<double>({5231.52,5487.68,5743.84,6000,6256.16}),
+          "decimal Step crossed the 6000 K ASTRA.BAS boundary for Ar");
+    const auto signed_energy=parse_dos("<Noion<Step>V=1,U=.3,-.1,-.2,[Ne]=1;");
+    check(signed_energy.values==std::vector<double>({.3,.2,.1,0.,-.1,-.2}),
+          "descending decimal Step lost the sign or exact zero");
     const std::string grid_tail=",(N0%He),(80%Ar),N0=10,11,12,13,14,15,16,17,18,19;";
     const auto grid=parse_dos("<Noion<Step>P=.1,.2,T=1000,1,1099"+grid_tail);
     check(grid.composition_points.size()==10 && grid.values.size()==2 && grid.values2.size()==100,
