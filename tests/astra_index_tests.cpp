@@ -16,6 +16,7 @@
 #include <initializer_list>
 #include <iostream>
 #include <map>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -1523,6 +1524,76 @@ void check_multicomponent_saturation(const std::filesystem::path& path) {
               "incorrect trace disilicate");
         if(i==2)check(std::abs(state.pressure_Pa-2060.71431608)<1e-6 &&
                       std::abs(n.at("K")/7.45883995848e-9-1)<1e-7,"incorrect silicate vapor");
+    }
+    // The carrier is the only allowed source of Ar. Fixing all of it
+    // must preserve even the small dissociation products in H2O and CO2.
+    for(const std::string mode:{"Noion","Ion"})for(const std::string axis:{"P=.1","V=1"})
+    for(const std::string feed:{"H2O","C1O2"}) {
+        const auto start="<"+mode+">"+axis+",T=300,330,500,700,850,(100%"+feed+"),(1%Ar)"+
+                         (mode=="Ion"?",DEL=+1*Ar":"");
+        const auto free=run(start+";");
+        const auto fixed=run(start+",FIX=Ar-0.24784695351481678;");
+        check(fixed.points.size()==5 && free.points.size()==5,"fixed gas molecular grid incomplete");
+        for(size_t i=0;i<5;++i) {
+            const auto& state=direct_state(fixed.points.at(i));
+            const auto& expected=direct_state(free.points.at(i));
+            std::map<std::string,double> n;
+            std::set<std::string> traces;
+            for(const auto& item:state.amounts) {
+                n[item.name]=item.moles;
+                if(item.trace)traces.insert(item.name);
+            }
+            if(feed=="C1O2" && i<2)check(traces.count("C5"),"cold CO2 lost its trace marker");
+            check(n.at("Ar")==0.24784695351481678 && n.at(feed=="H2O"?"H2":"CO")>0 &&
+                  state.max_kkt_residual<=1e-8 && state.ionized==(mode=="Ion") &&
+                  std::abs(state.pressure_Pa/expected.pressure_Pa-1)<1e-8,
+                  "incorrect molecular balance with fixed Ar");
+            for(const auto& item:expected.amounts)
+                check(item.trace==(traces.count(item.name)!=0) &&
+                      (item.moles==0 ? n.at(item.name)==0 : std::abs(n.at(item.name)/item.moles-1)<1e-6),
+                      "fixed Ar changed molecular dissociation");
+        }
+    }
+    for(const std::string mode:{"Noion","Ion"}) {
+        const auto end=std::string(",(25%Ar)")+(mode=="Ion"?",DEL=+1*Ar":"");
+        for(const bool fix:{false,true}) {
+            const auto suffix=end+(fix?",FIX=Ar-5.0065084609992994;":";");
+            const auto oxides=run("<"+mode+">P=.1,T=350,(35%MgSiO3),(30%CaSiO3),(35%Al2SiO5)"+suffix);
+            const auto& state=direct_state(oxides.points.at(0));
+            // (O - Mg - Ca - 2Si - 3Al/2)/2 from the binary64 feed.
+            std::map<std::string,double> n;
+            bool trace=false;
+            for(const auto& item:state.amounts) {
+                n[item.name]=item.moles;
+                if(item.name=="Si3")trace=item.trace;
+            }
+            check(trace && std::abs(n.at("O2")/0x1.4p-50-1)<1e-8 && state.max_kkt_residual<=1e-8,
+                  "silicate excess masked by bulk phases");
+            const auto carbonates=run("<"+mode+">P=.7,T=300,450,(35%CaC1O3),(30%MgC1O3),(35%Na2C1O3)"+suffix);
+            for(const auto& pt:carbonates.points) {
+                const auto& result=direct_state(pt);
+                n.clear();
+                for(const auto& item:result.amounts)n[item.name]=item.moles;
+                check(n.at("MgO(c)")>0 && n.at("CO2")>0 &&
+                      std::abs(n.at("MgO(c)")-n.at("CO2")-0x1p-50)<1e-8*n.at("CO2") &&
+                      result.max_kkt_residual<=1e-8,"trace carbonate balance lost in phase refinement");
+            }
+        }
+    }
+    for(bool fix:{false,true}) {
+        const auto oxides=run(std::string("<Ion>P=.7,T=450,(35%MgSiO3),(30%CaSiO3),(35%Al2SiO5),(25%Ar),DEL=+1*Ar")+
+                              (fix?",FIX=Ar-5.0065084609992994;":";"));
+        const auto& state=direct_state(oxides.points.at(0));
+        check(std::any_of(state.amounts.begin(),state.amounts.end(),[](const auto& a){return a.name=="Si3" && a.trace;}),
+              "trace fraction omitted the fixed gas from the total");
+        const auto carbonates=run(std::string("<Ion>V=1,T=330,(35%CaC1O3),(30%MgC1O3),(35%Na2C1O3),(1%He),DEL=+1*He")+
+                                  (fix?",FIX=He-2.4736384229583406;":";"));
+        const auto& mix=direct_state(carbonates.points.at(0));
+        std::map<std::string,double> n;
+        for(const auto& item:mix.amounts)n[item.name]=item.moles;
+        // Exact (O - Mg - Ca - Na/2 - 2C)/2 after mass normalization.
+        check(std::abs(n.at("O2")/0x1p-50-1)<1e-8 && n.at("CO")<1e-23 && mix.max_kkt_residual<=1e-8,
+              "free carrier masked the oxygen excess in four condensed phases");
     }
     // Prescribing the entire neutral Ar inventory leaves the same free
     // problem as automatic Ar with no other allowed carrier of that element.

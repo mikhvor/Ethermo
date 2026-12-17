@@ -1404,6 +1404,47 @@ int main() { try {
     req.candidates.push_back("Xstar");
     rejects([&]{solve(req,vapor);},"rounded total hid gas underflow");
   }
+  // A user-defined solid with a fractional formula unit cannot use
+  // integer elimination. The full balance still has a unique solution.
+  {
+    const std::vector<Species> phases{
+      {"A",{1,0,0,0},false,{},true,2,"synthetic"},
+      {"B",{0,1,0,0},false,{},true,3,"synthetic"},
+      {"C",{0,0,1,0},false,{},true,0,"synthetic"},
+      {"D",{0,0,0,1},false,{},true,0,"synthetic"},
+      {"A(s)",{.5,0,0,0},true,{},true,0,"synthetic"},
+      {"B(s)",{0,1,0,0},true,{},true,0,"synthetic"}};
+    Request req{1000,0.,{1,1,1,1},{"A","B","C","D","A(s)","B(s)"}};
+    req.volume_m3=gas_constant*1000/standard_pressure;
+    const auto r=solve(req,phases);
+    near(amount(r,"A(s)"),2*(1-std::exp(-2.)),1e-8,"fractional phase balance");
+    near(amount(r,"B(s)"),1-std::exp(-3.),1e-8,"independent second phase balance");
+  }
+  // A fixed gas can be the only carrier of an independent element.
+  // Its rounded total must not suppress a resolved vapor or invent a
+  // numeric zero for a negligible trace of a different element.
+  for(bool tv:{false,true})for(double g:{707.5,1000.}) {
+    if(g==707.5 && !tv)continue;
+    const std::vector<Species> vapor{
+      {"A",{1,0},false,{},true,40,"synthetic"},
+      {"A(s)",{1,0},true,{},true,0,"synthetic"},
+      {"Astar",{1,0},false,{},true,g,"synthetic"},
+      {"B",{0,1},false,{},true,0,"synthetic"}};
+    // At fixed V with g=707.5 the amount is still normal but its
+    // fraction in the total mixture is below the normal range.
+    const double carrier=tv ? 10. : 1.;
+    Request req{1000,tv?0.:standard_pressure,{1,carrier},{"A","A(s)","Astar"}};
+    req.fixed_species={{"B",carrier}};
+    if(tv)req.volume_m3=gas_constant*1000/standard_pressure;
+    rejects([&]{(void)solve(req,vapor);},"strict mode hid an independent vapor trace");
+    req.allow_negligible_traces=true;
+    const auto r=solve(req,vapor);
+    near(amount(r,"B"),carrier,0,"independent fixed carrier changed");
+    near(amount(r,"A")/std::exp(-40.),1,1e-8,"resolved free vapor disappeared");
+    near(amount(r,"A(s)"),1,1e-9,"incorrect independent condensate");
+    check(r.amounts.size()==4 && r.amounts[1].name=="Astar" && r.amounts[1].trace &&
+          !r.amounts[0].trace && r.max_kkt_residual<=1e-8,"missing independent vapor trace certificate");
+  }
   // A genuinely unrepresentable *converged* gas fraction must still fail;
   // allowing underflow in trial iterates must never fabricate a final zero.
   Species unavailable_trace{"Hstar",{0,1,0,0},false,{},true,1000,"synthetic"};
