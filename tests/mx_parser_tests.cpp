@@ -47,7 +47,7 @@ void check_repeated_groups(){
        parts[1].coefficients==std::array<double,4>{.262,.000878,0,0},"repeated MX coefficients changed");
  for(const auto* input:{"MX1=,MX1=K*NaCl;","MX1=K*NaCl,MX1=;","MX2=K*NaCl,MX2=K*;",
                         "MX1=K*NaCl,MX1=1*NACL;","MX1=K*NaCl,MX2=K*K1Cl,MX1=K*K1Cl;",
-                        "MX2=K*NaCl,MX2=K*K1Cl(1$);"})
+                        "MX2=K*NaCl,MX2=K*K1Cl(1$$$$);"})
   reject(salts+input);
  std::string many="<Noion>P=.1,T=1000,[C]=1";
  for(int i=1;i<=4096;++i)many+=",MX1=K*C"+std::to_string(i);
@@ -84,7 +84,19 @@ void check_short_coefficients(const DosJob& example){
   const auto& both=mixed.mixtures.at(0).components;
   check(both.at(0).coefficients==std::array<double,4>{1.414,.001125,.02,0} &&
         both.at(1).coefficients==std::array<double,4>{.262,.000878,.05,-2},"mixed MX lengths changed values");
-  for(const auto* values:{"","$1","1$","1$2$","1$$3","1$2$3$","1$2$3$4$","1$2$3$4$5","1,2"})
+  const auto gaps=parse_dos(prefix+"1.414 $ $ .2),k*K(.262 $ );");
+  const auto& g=gaps.mixtures.at(0).components;
+  check(g.at(0).coefficients==std::array<double,4>{1.414,0,.2,0} &&
+        g.at(1).coefficients==std::array<double,4>{.262,0,0,0},"empty coefficient shifted a later value");
+  const auto ends=parse_dos(prefix+"$ .001 $$ -2),k*K( );");
+  const auto& e=ends.mixtures.at(0).components;
+  check(e.at(0).coefficients==std::array<double,4>{0,.001,0,-2} &&
+        e.at(1).coefficients==std::array<double,4>{},"leading or empty MX field was not zero");
+  const auto zeros=parse_dos(prefix+"$$$),k*K(1$2$3$);");
+  const auto& z=zeros.mixtures.at(0).components;
+  check(z.at(0).coefficients==std::array<double,4>{} &&
+        z.at(1).coefficients==std::array<double,4>{1,2,3,0},"trailing empty coefficient");
+  for(const auto* values:{"$$$$","1$2$3$4$","1$2$3$4$5","1,2","+","1$-","1$2$..2","1$2$abc"})
    reject(prefix+values+"),k*K;");
   reject(prefix+"1$2$3,k*K;");
  }

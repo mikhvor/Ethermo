@@ -1246,11 +1246,14 @@ DosJob Parser::parse(const AstraHeader* catalog) {
                     try {atoms=parse_formula(formula,DosFormulaSyntax::astra);}catch(const std::exception& e){fail(std::string("invalid solution component: ")+e.what());}
                     std::optional<std::array<double,4>> coefficients;
                     if(take('(')) {
-                        // ASTRA accepts a prefix of a,b,c,d. Only trailing
-                        // coefficients may be omitted, never a value after '$'.
+                        // A separator advances one position even for a blank
+                        // field. Only a, b, c and d belong to this component.
                         std::array<double,4> values{};
-                        values[0]=number();
-                        for(size_t i=1;i<values.size() && take('$');++i)values[i]=number();
+                        for(size_t i=0;i<values.size();++i) {
+                            if(i && !take('$'))break;
+                            const char first=peek();
+                            if(first!='$' && first!=')')values[i]=number();
+                        }
                         expect(')');
                         coefficients=values;
                     }
