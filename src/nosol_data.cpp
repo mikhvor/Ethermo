@@ -88,6 +88,10 @@ std::pair<Species, NoSolCarbonModel> carbon_liquid() {
 }
 }
 
+bool is_nosol_product(const Species& species) {
+    return !species.condensed || phase_of(species).liquid;
+}
+
 NoSolData make_nosol_data(const ElementVector& inventory, double minimum_K, const std::vector<Species>& catalog,
                           const NoSolCarbonOptions& carbon, const CalculationBudget* budget,
                           NoSolCoverage coverage) {

@@ -3191,6 +3191,38 @@ void check_nosol_alkali(const std::filesystem::path& path) {
                   std::abs(pt.uv_result->tv_result.temperature_K-(sodium?1365.733:1630.678))<.02,
                   "NoSol V,U did not recover the alkali temperature");
         }
+        const auto excluded=run(prepare("V=.1,T=500,6500,1000,(40%K),(60%Na),DEL=Ar9,K*Na;"));
+        check(excluded.points.size()==3 && excluded.excluded_species==std::vector<std::string>{"Na(c)"} &&
+              excluded.job.exclusions.size()==1 && excluded.job.exclusions[0].source_name=="K*Na",
+              "NoSol DEL lost its input name");
+        for(const auto& pt:excluded.points) {
+            const auto& state=direct_state(pt);
+            for(const auto& a:state.amounts)
+                check(a.name!="Na(L)" && a.name!="Na(c)","NoSol fallback restored a deleted condensate");
+        }
+        const auto pinned=run(prepare("V=.1,T=500,6500,1000,(40%K),(60%Na),FIX=K*Na-.1;"));
+        check(pinned.points.size()==3 && !pinned.points[1].error.empty() && warned(pinned.points[1],"NASA") &&
+              amount(direct_state(pinned.points[0]),"Na(c)")==.1 && amount(direct_state(pinned.points[2]),"Na(c)")==.1,
+              "NoSol FIX at an uncovered temperature displaced the rest of the series");
+        const auto direct_del=run(prepare("P=.1,T=1300,(40%K),(60%Na),DEL=NaK;"));
+        const auto direct_fix=run(prepare("V=.1,T=1300,(40%K),(60%Na),FIX=K*Na-.1;"));
+        for(bool volume:{false,true}) {
+            const auto& pt=(volume ? direct_fix : direct_del).points.at(0);
+            const auto& prop=direct_state(pt).properties;
+            const double energy=prop.enthalpy_J-(volume ? direct_state(pt).pressure_Pa*prop.ideal_gas_volume_m3 : 0.);
+            auto input=prepare((volume?"V=.1,U=":"P=.1,I=")+std::to_string(energy/1000)+
+                               ",(40%K),(60%Na),"+(volume?"FIX=K*Na-.1;":"DEL=NaK;"));
+            DosOptions limited;
+            limited.t_min=1250;limited.t_max=1350;limited.temperature_bounds_explicit=true;
+            const auto reverse=execute_dos(input,limited,nasa_species());
+            const auto& recovered=reverse.points.at(0);
+            check(recovered.error.empty() && recovered.candidates==pt.candidates,
+                  "NoSol inverse candidates include DEL or neutral FIX");
+            const auto& state=volume ? recovered.uv_result.value().tv_result :
+                std::get<SingleSnapshot>(recovered.output.value().snapshot.value().result).hp_result.value().tp_result;
+            check(std::abs(state.temperature_K-1300)<.001 && (!volume || amount(state,"Na(c)")==.1),
+                  "NoSol inverse constraint or recovered temperature");
+        }
         const auto mixed=run(prepare("V=.01,T=6500,500,6500,(40%K),(60%Na);"));
         const auto cold=run(prepare("V=.01,T=500,(40%K),(60%Na);"));
         const auto hot=execute_dos(prepare("V=.01,T=6500,(40%K),(60%Na);"),{},nasa_species());

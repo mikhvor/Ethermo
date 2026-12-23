@@ -584,8 +584,7 @@ std::vector<ElementVector> nosol_bas_inventories(const DosJob& job) {
        job.frozen_nozzle || !job.nozzle_conditions_MPa.empty() || !job.nozzle_exit_pressures_MPa.empty() ||
        job.nozzle_ratio_kind || !job.nozzle_ratio_conditions.empty() || job.fuel || job.oxidizer ||
        !job.fuel_points.empty() || !job.fuel_thermal_axis.empty() || !job.fuel_thermal_values.empty() ||
-       !job.mixtures.empty() || !job.fixed_species.empty() || !job.exclusions.empty() ||
-       job.astra_user_database || job.astra_overlay_database || job.astra_user_species ||
+       !job.mixtures.empty() || job.astra_user_database || job.astra_overlay_database || job.astra_user_species ||
        job.installed_astra_overlay || job.ionized_bas_species || job.inverse_bas_species || job.mx_catalog)return {};
     auto feeds=bas_inventories(job);
     const auto k=*element_index("K"),na=*element_index("Na");
@@ -616,9 +615,23 @@ static void load_nosol_catalog(DosJob& job,const fs::path& file,const std::vecto
         if(file.empty())return fallback("Путь к ASTRA.BAS недоступен.");
         const auto path=dos_io_path(file.parent_path().parent_path() / "ASTRA.BAS");
         if(!catalog_exists(path))return fallback("Рядом с программой нет ASTRA.BAS.");
-        const auto bytes=read_catalog(path);
+        // Resolve DEL against both directories before the liquid snapshot
+        // narrows the species list to the actual feeds. No text supplement.
         DosJob trial;
         trial.ionized=job.ionized;
+        trial.exclusions=job.exclusions;
+        trial.fixed_species=job.fixed_species;
+        std::optional<std::string> snapshot;
+        std::vector<Species> identities;
+        const bool ion_nasa=prepare_noion_exclusions(trial,file,snapshot);
+        if(prepare_gas_exclusions(trial,file,snapshot,ion_nasa,nullptr,identities))
+            return fallback("Для ограничений DEL нужны данные NASA.");
+        // A whole-range NASA fallback still reports skipped DEL names.
+        job.exclusions=trial.exclusions;
+        job.warnings.insert(job.warnings.end(),trial.warnings.begin(),trial.warnings.end());
+        trial.warnings.clear();
+        if(!snapshot)snapshot=read_catalog(path);
+        const auto& bytes=*snapshot;
         auto rows=load_bas_rows(trial,bytes,feeds,true);
         if(rows.empty() || trial.ionized!=job.ionized)
             return fallback("В ASTRA.BAS нет полного набора веществ для выбранного режима.");

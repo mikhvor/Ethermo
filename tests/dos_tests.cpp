@@ -3716,7 +3716,8 @@ int main() {
                 check(parse_dos(state+"[He]=1,(100%H2O),DEL=Ar;").elements==
                       parse_dos(state+"[He]=1,(100%H2O);").elements,
                       "DEL changed the mixed water and helium inventory");
-            rejected("<Noion<NoSol>V=1,T=1000,(40%He),(60%He),FIX=He-.1;","repeated portions in NoSol");
+            check(parse_dos("<Noion<NoSol>V=1,T=1000,(40%He),(60%He),FIX=He-.1;").components.size()==2,
+                  "NoSol FIX must retain both He portions");
             rejected("<Noion>P=.1,T=1000,PA=.05,[He]=1,(100%H2O),DEL=Ar;","mixed feed with nozzle");
 
             const auto argon_repeat=parse_dos("<Noion>P=.1,I=1000,(100%Ar),(0%Ar1);");

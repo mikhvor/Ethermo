@@ -5129,7 +5129,11 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         outside=job(f"<Noion<NoSol>T=2500,{limit},P=.1,.2,FUEL=(C),OX=(O2),ALPHA=.5,1;")
         assert outside.returncode==2 and b"200" in outside.stderr
     for constraint in (",DEL=CO",",FIX=CO-.1"):
-        assert job(f"<Noion<NoSol>P=.1,T=1000,FUEL=(C),OX=(O2),ALPHA=.5{constraint};").returncode==2
+        source=f"<Noion<NoSol>P=.1,T=1000,FUEL=(C),OX=(O2),ALPHA=.5{constraint};"
+        ambiguous=job(source)
+        assert ambiguous.returncode==2 and b"C1O" in ambiguous.stderr
+        pt=parsed(job(source.replace("=CO","=C1O")),0)["points"][0]
+        assert "CO" not in pt["candidates"] and products(pt).get("CO")==(.1 if "FIX" in constraint else None)
 
     # Gas-only feeds keep their component energy override and nozzle exits.
     for grid,field,axis in (("P=.1,.2,I=100,200","enthalpy","I"),("V=1,2,U=100,200","internal_energy","U")):
@@ -5170,11 +5174,27 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     series=parsed(job("<Noion<NoSol>P=.1,T=2000,3000,(20%O2),(80%C);"),0)
     assert len(series["points"])==2 and series["no_sol"]["minimum_K"]==2000
     assert parsed(job(sodium),0)["points"]==before["points"]
-    for unsupported in ("<Noion<NoSol>P=.1,T=300,(100%Na),DEL=k*Na;",
-                        "<Noion<NoSol>P=.1,T=300,(100%Na);"):
-        args=("--candidates","Na") if "DEL=" not in unsupported else ()
-        result=job(unsupported,*args)
-        assert result.returncode==2 and not result.stdout
+    excluded=parsed(job("<Noion<NoSol>P=.1,T=300,(100%Na),DEL=k*Na;"),0)
+    assert excluded["excluded_species"]==[{"input":"k*Na","resolved":"Na(L)"}]
+    assert all(not name.endswith("(L)") for name in excluded["points"][0]["candidates"])
+    zero=parsed(job("<Noion<NoSol>P=.1,T=1200,(0%He),(100%Ar),DEL=Ar9,He;"),0)
+    assert zero["excluded_species"]==[{"input":"He","resolved":"He"}] and any("Ar9" in w for w in zero["warnings"])
+    assert zero["points"][0]["candidates"]==["Ar"]
+    absent=parsed(job("<Noion<NoSol>V=1,T=1000,(80%K),DEL=K*Na;"),0)
+    assert absent["excluded_species"]==[{"input":"K*Na","resolved":"Na(L)"}]
+    assert "Na(L)" not in absent["points"][0]["candidates"]
+    nozzle=parsed(job("<Noion>P=.2,.3,T=2000,PA=.1,(100%Ar),DEL=Ar2;"),0)
+    assert len(nozzle["points"])==2 and not nozzle["excluded_species"] and any("Ar2" in w for w in nozzle["warnings"])
+    for mode in ("DEL=H2O","FIX=H2O-.5"):
+        gas=parsed(job(f"<Noion<NoSol>V=.1,.2,T=1000,1500,(20%H2),(80%O2),{mode};"),0)
+        assert len(gas["points"])==4
+        for pt in gas["points"]:
+            assert "H2O" not in pt["candidates"]
+            assert products(pt).get("H2O")==(.5 if mode.startswith("FIX") else None)
+    result=job("<Noion<NoSol>P=.1,T=300,(100%Na);","--candidates","Na")
+    assert result.returncode==2 and not result.stdout
+    result=job("<Noion<NoSol>P=.1,T=2000,(100%Ar),PA=.01,DEL=Ar2;")
+    assert result.returncode==2 and not result.stdout
     ion=parsed(job("<Ion<NoSol>P=.1,T=3000,[Ar]=1;"),0)
     assert ion["points"][0]["result"]["ionized"]
     gas=parsed(job("<Noion<NoSol>P=.1,T=2000,(100%N2);"),0)

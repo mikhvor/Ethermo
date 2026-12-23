@@ -136,7 +136,9 @@ int main(){try{
        nosol_fuel.fuel_points.size()==2 && dos_composition_point_limit(nosol_fuel)==256,"NoSol fuel grid");
  reject("<Noion<NoSol<Step>V=1,2,T=1000,10,1640,FUEL=(C),OX=(O2),ALPHA=.25,.5;");
  reject("<Noion<NoSol>P=.1,T=1200,(0%He),(0%Ar);");
- reject("<Noion<NoSol>P=.1,T=1200,(0%He),(100%Ar),DEL=He;");
+ const auto zero_del=parse_dos("<Noion<NoSol>P=.1,T=1200,(0%He),(100%Ar),DEL=He;");
+ check(zero_del.exclusions.at(0).source_name=="He" && zero_del.elements==parse_dos("<Noion>P=.1,T=1200,(100%Ar);").elements,
+       "NoSol DEL changed the zero-mass portion");
  reject("<Noion<NoSol>P=.1,T=1200,[N]=1,(0%He),(100%Ar);");
  const auto empty_part=parse_dos("<Noion<NoSol>P=.1,I=1000,1200,(0%He[0]),(100%Ar[800]);");
  check(empty_part.energy_series_override && empty_part.energy_series_override->effective_value_kJ_kg==800 &&

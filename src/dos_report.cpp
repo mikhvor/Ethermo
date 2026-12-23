@@ -960,7 +960,9 @@ struct BasFallback {
 std::unique_ptr<DosJob> skip_missing_gases(const DosJob& job,const std::vector<Species>& supplied,
                                            const CalculationBudget* budget,const std::vector<Species>& identities) {
     const bool shock=job.shock && !job.no_sol;
-    if(job.exclusions.empty() || (!shock && !ordinary_or_fuel_equilibrium(job)) || job.astra_overlay_database ||
+    const bool nozzle=!job.shock && !job.no_sol && job.mixtures.empty() &&
+        (job.nozzle_ratio_kind || !job.nozzle_conditions_MPa.empty() || !job.nozzle_exit_pressures_MPa.empty());
+    if(job.exclusions.empty() || (!shock && !nozzle && !ordinary_or_fuel_equilibrium(job)) || job.astra_overlay_database ||
        (job.astra_user_database && job.local_astra_catalog_source!="ASTRA.BAS") ||
        &supplied!=&nasa_species())return {};
     std::unique_ptr<DosJob> filtered;
@@ -3273,7 +3275,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
     const auto& ion_bas=job.ionized_bas_species;
     auto inverse_bas=job.inverse_bas_species;
     DosResult result;
-    const bool constrained_bas=supports_constrained_bas(job) && job.local_astra_catalog_source=="ASTRA.BAS";
+    const bool constrained_bas=!nosol_from_bas && supports_constrained_bas(job) && job.local_astra_catalog_source=="ASTRA.BAS";
     std::string inverse_fallback;
     std::set<std::string> split_species;
     if (inverse_bas) {
@@ -3510,9 +3512,12 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
     if(job.no_sol) {
         // A separate snapshot is essential: the built-in source catalog must
         // remain unchanged across subsequent calculations.
-        if(!job.mixtures.empty() || !job.fixed_species.empty() || !job.exclusions.empty() ||
-           !opts.candidates.empty())
-            throw std::runtime_error("NoSol: требуется автоматический подбор без MX/FIX/DEL");
+        const bool nozzle=!job.nozzle_conditions_MPa.empty() || !job.nozzle_exit_pressures_MPa.empty() || job.nozzle_ratio_kind;
+        const bool constrained=!job.fixed_species.empty() || !job.exclusions.empty();
+        if(!job.mixtures.empty() || !opts.candidates.empty())
+            throw std::runtime_error("NoSol: требуется автоматический подбор без MX");
+        if(constrained && (job.shock || nozzle || job.frozen_nozzle))
+            throw std::runtime_error("NoSol: DEL и FIX доступны только в равновесных заданиях без сопла и Shock");
         if(job.fuel || job.oxidizer || !job.fuel_points.empty()) {
             if(job.fuel_points.empty() || !job.components.empty() || job.shock)
                 throw std::runtime_error("Invalid NoSol FUEL/OX input");
@@ -3531,7 +3536,6 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             if(job.fuel_thermal_axis=="T")for(double t:job.fuel_thermal_values){minimum=(std::min)(minimum,t);maximum=(std::max)(maximum,t);}
             if(job.axis2=="T")for(double t:job.values2){minimum=(std::min)(minimum,t);maximum=(std::max)(maximum,t);}
         }
-        const bool nozzle=!job.nozzle_conditions_MPa.empty() || !job.nozzle_exit_pressures_MPa.empty() || job.nozzle_ratio_kind;
         if(nozzle) {
             minimum=(std::min)(minimum,opts.t_min);
             maximum=(std::max)(maximum,opts.t_max);
@@ -3560,6 +3564,22 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     if(((*inventory)[e]>0)!=((*row.elements)[e]>0))
                         varying_elements=true;
             }
+        }
+        if(constrained && inventory) {
+            // CO denotes cobalt in ASTRA. Do not silently skip an apparent
+            // carbon monoxide constraint as a missing neutral gas.
+            const auto co=*element_index("Co"),carbon=*element_index("C"),oxygen=*element_index("O");
+            bool cobalt=(*inventory)[co]>0,carbon_oxygen=(*inventory)[carbon]>0 && (*inventory)[oxygen]>0;
+            for(const auto& row:job.composition_points)if(row.elements && row.error.empty()) {
+                cobalt=cobalt || (*row.elements)[co]>0;
+                carbon_oxygen=carbon_oxygen || ((*row.elements)[carbon]>0 && (*row.elements)[oxygen]>0);
+            }
+            const auto is_cobalt=[&](const auto& entry) {
+                return !entry.charge && !entry.condensed && entry.atoms[co]==1 && formula_spelling(entry.source_name)=="CO";
+            };
+            if(!cobalt && carbon_oxygen && (std::any_of(job.exclusions.begin(),job.exclusions.end(),is_cobalt) ||
+                std::any_of(job.fixed_species.begin(),job.fixed_species.end(),is_cobalt)))
+                throw std::runtime_error("NoSol: CO обозначает кобальт. Для оксида углерода в DEL или FIX укажите C1O.");
         }
         // No valid row needs a catalog when all compositions have input
         // errors. Keep the point loop so it reports each original reason.
@@ -3596,6 +3616,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 }
             }
             if(liquids.bas) {
+                inner.local_astra_catalog_source="ASTRA.BAS";
+                inner.inactive_bas_exclusions=catalog.inactive_exclusions;
                 transformed.species=catalog.species;
                 transformed.model="NoSol K/Na по верхним полиномам конденсатов ASTRA.BAS";
                 for(auto& row:transformed.species)if(row.condensed) {
@@ -3670,6 +3692,19 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 for(auto& product:products)transformed.species.push_back(std::move(product.second));
             }
         }
+        if(!liquids.bas && !inner.exclusions.empty() && &data==&nasa_species()) {
+            if(auto valid=skip_missing_gases(inner,data,&external_budget))inner=std::move(*valid);
+            // The snapshot includes only compatible species. A DEL outside
+            // every feed still needs its verified gas or liquid name.
+            for(const auto& row:data) {
+                external_budget.checkpoint();
+                if(!std::any_of(inner.exclusions.begin(),inner.exclusions.end(),[&](const auto& entry){
+                    return entry.condensed==row.condensed && row.charge==entry.charge && row.atoms==entry.atoms;
+                }) || !is_nosol_product(row))continue;
+                if(std::none_of(transformed.species.begin(),transformed.species.end(),[&](const auto& s){return s.name==row.name;}))
+                    transformed.species.push_back(row);
+            }
+        }
         DosOptions inner_opts=opts;
         const bool carbon_uv_auto_disabled=bool(transformed.carbon_model) && inner_opts.uv_temperature_auto;
         if(carbon_uv_auto_disabled)inner_opts.uv_temperature_auto=false;
@@ -3685,7 +3720,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                                   &liquids,shock_limits);
         out.options.uv_temperature_auto=opts.uv_temperature_auto;
         if(carbon_uv_auto_disabled)out.warnings.push_back("NoSol C(L): автоматическое расширение диапазона V,U отключено; температуры вне 200–6000 K не проверены.");
+        auto effective_del=std::move(out.job.exclusions);
         out.job=job;
+        out.job.exclusions=std::move(effective_del);
         out.thermodynamic_data=thermodynamic_data_provenance(data);
         out.no_sol=DosResult::NoSolInfo{transformed.model,minimum,std::move(transformed.mappings),std::move(transformed.extrapolations),std::move(transformed.carbon_model)};
         if(plain_shock)return out;
@@ -3950,12 +3987,17 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
     bool missing_chloride = false;
     std::vector<Species> selection_data;
     const bool filter_catalog=automatic && !user_astra && (!result.excluded_species.empty() || !result.fixed_species.empty());
-    if(filter_catalog) {
-        for(const auto& species:data)
-            if(std::find(removed.begin(),removed.end(),species.name)==removed.end() &&
-               std::none_of(result.fixed_species.begin(),result.fixed_species.end(),[&](const auto& entry){return entry.first==species.name && species.charge==0;}))
-                selection_data.push_back(species);
-    }
+    const auto filtered_catalog=[](const auto& source,const auto& excluded,const auto& fixed) {
+        std::vector<Species> available;
+        for(const auto& species:source) {
+            if(std::find(excluded.begin(),excluded.end(),species.name)!=excluded.end())continue;
+            if(!species.charge && std::any_of(fixed.begin(),fixed.end(),
+                    [&](const auto& entry){return entry.first==species.name;}))continue;
+            available.push_back(species);
+        }
+        return available;
+    };
+    if(filter_catalog)selection_data=filtered_catalog(data,removed,result.fixed_species);
     const auto& selection=filter_catalog ? selection_data : data;
     const auto ws_range=[&](const ElementVector& feed,const CalculationBudget& budget) {
         double lo=std::numeric_limits<double>::infinity(),hi=0;
@@ -4238,7 +4280,6 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             if(point.incomp_bas && !inverse_table)
                 astra_catalog->apply_fixed_nickel(t,free_elements,user_point_data,point,
                                                    astra_series ? point.astra_overlays : result.astra_overlays);
-            const auto& point_fixed=point.fixed_species.empty()?result.fixed_species:point.fixed_species;
             const bool use_nasa=point.catalog==DosPoint::Catalog::nasa;
             // Without a BAS snapshot the merged DEL list has already
             // been checked against NASA and the supplement.
@@ -4258,11 +4299,23 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             // Build the fallback from this row alone. A liquid unavailable
             // in NASA cannot invalidate a neighboring point using BAS.
             std::optional<NoSolData> nasa_liquids;
+            std::vector<Species> nasa_selection;
             if(use_nasa && nosol_from_bas) {
                 nasa_liquids=make_nosol_data(point_elements,t,nasa_species(),{},active_selection_budget,NoSolCoverage::direct_points);
                 if(!nasa_liquids->extrapolations.empty())
                     point.warnings.push_back("NoSol: для жидкой фазы NASA применено продолжение с постоянной теплоёмкостью.");
+                if(filter_catalog) {
+                    // Resolve K* against the liquid snapshot, not NASA's
+                    // untransformed solid and liquid alternatives.
+                    DosResult resolved;
+                    const BasFallback bas{&point_elements,resolution_data};
+                    resolve_dos_species(job,nasa_liquids->species,resolved,active_selection_budget,&bas);
+                    point.warnings.insert(point.warnings.end(),resolved.warnings.begin(),resolved.warnings.end());
+                    nasa_selection=filtered_catalog(nasa_liquids->species,expanded_exclusions(resolved),resolved.fixed_species);
+                    if(resolved.fixed_species!=result.fixed_species)point.fixed_species=std::move(resolved.fixed_species);
+                }
             }
+            const auto& point_fixed=point.fixed_species.empty()?result.fixed_species:point.fixed_species;
             const auto& point_data=nasa_liquids ? nasa_liquids->species :
                 use_nasa ? nasa_species() : local_ions.empty() ? data : local_ions;
             if(const auto missing=missing_nasa_elements(free_elements,point_data);!missing.empty()) {
@@ -4279,7 +4332,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 throw std::runtime_error("Во встроенной базе NASA нет веществ "+element_list+
                     ". Проверьте установку ASTRA.BAS или задайте термоданные через Inbibl.");
             }
-            const auto& point_selection=use_nasa ? point_data : local_ions.empty() ? selection : local_ions;
+            const auto& point_selection=nasa_liquids && filter_catalog ? nasa_selection :
+                use_nasa ? point_data : local_ions.empty() ? selection : local_ions;
             if(direct_table_fix) {
                 for(const auto& item:point_fixed)
                     if(std::none_of(point_data.begin(),point_data.end(),[&](const Species& row){
@@ -4445,9 +4499,14 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                                             astra_inputs.at(i),opts,data,result,point,inverse_budget);
             } else if(nosol_segments) {
                 const auto at_root=[&](DosPoint& checked,double temperature){
+                    if(specified) {
+                        checked.candidates=point.candidates;
+                        return;
+                    }
                     checked.candidates=ionized ?
-                        automatic_ion_candidates(free_elements,temperature,temperature,data,{},inverse_budget,&data) :
-                        automatic_candidates(free_elements,temperature,temperature,false,data,inverse_budget);
+                        automatic_ion_candidates(free_elements,temperature,temperature,selection,removed,inverse_budget,&data,point_fixed) :
+                        automatic_candidates(free_elements,temperature,temperature,false,selection,inverse_budget);
+                    apply_exclusions(checked.candidates);
                 };
                 astra_root=solve_astra_segments(astra_inputs.at(i),opts.t_min,opts.t_max,data,inverse_budget,
                                                nosol_from_bas ? "ASTRA.BAS" : "NoSol NASA",{},point,at_root);

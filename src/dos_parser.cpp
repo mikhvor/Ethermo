@@ -1002,10 +1002,10 @@ static bool valid_grid_axes(const DosJob& job,bool single) {
 
 // MX and NoSol change how phases are selected within each point.
 static bool phase_grid_mode(const DosJob& job) {
-    if (!ordinary_conditions_except_nosol(job,true) || !job.fixed_species.empty() ||
-        job.astra_user_database || job.astra_overlay_database) return false;
-    if (job.no_sol) return job.mixtures.empty() && job.exclusions.empty();
-    return !job.mixtures.empty();
+    if (!ordinary_conditions_except_nosol(job,true) || job.astra_user_database || job.astra_overlay_database)
+        return false;
+    if (job.no_sol) return job.mixtures.empty();
+    return !job.mixtures.empty() && job.fixed_species.empty();
 }
 
 static bool independent_dos_axes(const DosJob& job, bool single) {
@@ -1533,8 +1533,10 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     // DEL can precede the fields that determine the mode. Look up absent
     // gases by their full formula, checking overflow on the known masses.
     const bool shock_gases=j.shock && !j.no_sol;
-    const bool optional_gas=!table_header && nozzle_conditions.empty() &&
-                            (ordinary_or_fuel_equilibrium(j) || shock_gases);
+    const bool liquid_equilibrium=j.no_sol && !j.shock && nozzle_conditions.empty() && j.mixtures.empty();
+    const bool optional_gas=!table_header && ((nozzle_conditions.empty() &&
+                            (ordinary_or_fuel_equilibrium(j) || shock_gases || liquid_equilibrium)) ||
+                            (!nozzle_conditions.empty() && !j.shock && !j.no_sol && j.mixtures.empty()));
     for(size_t i=0;i<j.exclusions.size();++i) {
         const auto& entry=j.exclusions[i];
         if(entry.electron)continue;
@@ -1586,7 +1588,8 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     // NoSol changes phase selection after the feed has been normalized.
     // Keep individual mass portions (and their energies) in the source.
     const bool nosol_portions=j.no_sol && syntax==DosFormulaSyntax::astra && !table_header &&
-        !j.shock && !fuel_input && j.mixtures.empty() && j.fixed_species.empty() && j.exclusions.empty();
+        !j.shock && !fuel_input && j.mixtures.empty() &&
+        (liquid_equilibrium || (j.fixed_species.empty() && j.exclusions.empty()));
     // Shock and nozzle calculations use the same normalized feed. Keep
     // separate entries for portions with distinct energies or densities.
     const bool flow_portions=syntax==DosFormulaSyntax::astra && !table_header && (j.shock || chamber_grid);
@@ -1641,7 +1644,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
         if(!j.shock && !(pt||pi))fail("PA requires P,T or P,I");
     }
     if(!table_header && !j.ionized && has_charged_fix(j))fail("charged FIX requires Ion model");
-    if((vt||vu||vs) && !ordinary_or_fuel_equilibrium(j) &&
+    if((vt||vu||vs) && !ordinary_or_fuel_equilibrium(j) && !liquid_equilibrium &&
        std::any_of(j.fixed_species.begin(),j.fixed_species.end(),[](const DosFixed& f){return f.condensed;}))
         fail(vs?"FIX condensed phases require volume data unavailable for V,S":"FIX condensed phases require volume data unavailable for V,T or V,U");
     if(fuel_input && (!j.fuel || !j.oxidizer || alphas.empty()))fail("FUEL, OX and ALPHA are all required");
