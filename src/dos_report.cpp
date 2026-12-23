@@ -3534,7 +3534,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
         result.warnings.push_back("Автоматическое расширение диапазона V,U для MX не поддерживается; используются заданные границы.");
     if(job.freeze_temperature_K && !job.frozen_nozzle && std::find(result.warnings.begin(),result.warnings.end(),"Tfr без Frex игнорируется.")==result.warnings.end())
         result.warnings.push_back("Tfr без Frex игнорируется.");
-    if(job.shock)result.warnings.push_back(job.shock_velocity_m_s?"Ударная волна: WS трактуется как перепад скоростей вещества по проверенным опытам ASTRA для одной смеси; общая эквивалентность не установлена.":"Ударная волна: газовое равновесие по заданному давлению за фронтом; соответствие трактовки PS версии ASTRA полностью не подтверждено.");
+    if(job.shock)result.warnings.push_back(job.shock_velocity_m_s?"Ударная волна: WS трактуется как перепад скоростей вещества по проверенным опытам ASTRA для одной смеси; общая эквивалентность не установлена.":"Ударная волна: равновесие по заданному давлению за фронтом; соответствие трактовки PS версии ASTRA полностью не подтверждено.");
     if(has_nozzle)result.warnings.push_back(has_tfr?"Сопло: после достижения Tfr состав замораживается; состояния между пробами и единственность не подтверждены.":job.frozen_nozzle?(has_throat?"Сопло: состав замораживается в наблюдаемом критическом сечении; выход не является равновесным. Единственность и существование течения не подтверждены.":"Сопло: состав замораживается в камере; состояние выхода не является равновесным. Горло и существование течения не подтверждены."):has_throat?"Сопло: критическое сечение определяется как локальный максимум расхода; глобальная единственность, существование течения и состояние между пробами не подтверждены.":"Сопло: равновесное расширение при заданном давлении; горло, существование течения и состояние между пробами не подтверждены.");
     if(has_mx && !empirical_mx)result.warnings.push_back(job.mx_catalog ?
         "MX1/MX2: предполагается идеальный раствор. Объём конденсата не учитывается. Время расчёта ограничено." :
@@ -3604,6 +3604,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
         if(names.empty()) throw std::runtime_error("DEL excludes all available candidate species");
     };
     const bool automatic=opts.candidates.empty();
+    const bool automatic_shock_ps=job.shock && job.shock_final_pressure_MPa && automatic;
     const bool allow_forced_zeros=automatic && !job.ionized && job.fixed_species.empty() && ordinary_or_fuel_equilibrium(job);
     // Mass data alone cannot supply products. Check the original database
     // before DEL filtering, and only when this point really uses NASA.
@@ -3646,6 +3647,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
         result.warnings.push_back("MX: проверка ограничений прервана до расчёта первой точки.");
     } else if(inverse_table) {
         result.warnings.push_back("Поиск температуры выполнен по пользовательским таблицам отдельно между границами полиномов и на самих границах. Единственность решения не подтверждена.");
+    } else if(automatic_shock_ps) {
+        // Candidate sets are selected inside each pressure-shock temperature interval.
     } else if(automatic && (job.hp||job.uv||job.ps||job.vs) && job.fuel_points.empty() && job.composition_points.empty()) {
         ElementVector selection_elements{};bool inventory_ok=true;
         // The loop below reports an invalid shared inventory for each point.
@@ -3768,6 +3771,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                 point.ps_result.reset();
                 point.vs_result.reset();
                 point.shock_result.reset();
+                point.partial_shock=false;
+                if(automatic_shock_ps)point.temperature_candidates.clear();
                 point.shock_velocity_result.reset();
                 point.empirical_mx_result.reset();
                 point.empirical_mx_inverse.reset();
@@ -4064,7 +4069,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                 point.condensate_tv=pure_condensate_tv(job,point,point_elements,point_data,t,v);
             // A private inverse search validates charge carriers within each
             // fitted interval. Its candidates are not known before the search.
-            if(ionized && !inverse_table && !point.condensate_tv) {
+            if(ionized && !inverse_table && !point.condensate_tv && !automatic_shock_ps) {
                 auto ion_candidates=point.candidates;
                 for(const auto& fixed:point_fixed)
                     if(find_species(point_data,fixed.first).charge!=0 && std::find(ion_candidates.begin(),ion_candidates.end(),fixed.first)==ion_candidates.end()) ion_candidates.push_back(fixed.first);
@@ -4114,7 +4119,35 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                     point.shock_result=std::move(point.shock_velocity_result->state);
                     if(point.shock_pressure_trace->expansion_edges)
                         point.warnings.push_back("WS: на краях сетки давлений пропущены проверенные состояния с расширением. Поиск неполный.");
-                } else point.shock_result=solve_shock_ps(request,data);
+                } else {
+                    request.allow_expansion_state=true;
+                    if(automatic_shock_ps) {
+                        const bool extend=!opts.temperature_bounds_explicit && opts.t_min==DosOptions{}.t_min &&
+                                          opts.t_max==DosOptions{}.t_max;
+                        auto scan=search_shock_ps(request,extend,removed,data,*active_budget);
+                        point.warnings.insert(point.warnings.end(),scan.warnings.begin(),scan.warnings.end());
+                        if(scan.roots.empty())throw std::runtime_error("Shock PS: решение по энергии в проверенных интервалах не найдено.");
+                        if(scan.extended)point.warnings.push_back("Shock PS: решение найдено вне стандартного интервала 1000–4000 К при дополнительном поиске.");
+                        if(scan.roots.size()>1) {
+                            for(auto& root:scan.roots)point.temperature_candidates.push_back(std::move(root.tp_result));
+                            throw std::runtime_error("Shock PS: найдено несколько решений. Уточните границы температуры.");
+                        }
+                        auto& state=scan.roots.front();
+                        for(const auto& item:state.tp_result.amounts)point.candidates.push_back(item.name);
+                        if(scan.segmented)point.warnings.push_back("Shock PS: проверены отдельные участки и границы таблиц. Единственность решения не подтверждена.");
+                        if(state.tp_result.gas_only_condensed_volume_ignored)
+                            point.warnings.push_back("Shock PS: для расчёта сжатия и внутренней энергии принят объём газа. Объём конденсата не учитывается.");
+                        if(state.used_condensate_only_probe)
+                            point.warnings.push_back("Shock PS: без газа в промежуточной пробе для поиска по энергии принят нулевой объём газа. В конечном состоянии есть газ.");
+                        point.partial_shock=scan.segmented;
+                        point.shock_result=std::move(state);
+                    } else point.shock_result=solve_shock_ps(request,data);
+                    if(point.shock_result->expansion) {
+                        point.partial_shock=true;
+                        point.warnings.push_back("Shock PS: при росте давления объём увеличился. Баланс энергии выполнен, но действительной скорости ударной волны нет.");
+                    }
+                    active_budget->checkpoint();
+                }
             } else if(job.vs && !has_mx) {
                 VSRequest request{v,s*1000,opts.t_min,opts.t_max,point_elements,point.candidates,ionized};
                 request.allow_forced_zeros=allow_forced_zeros;
@@ -4697,7 +4730,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
     else if(uses_ions && job.astra_overlay_database)
         result.warnings.push_back("Набор ионов ограничен доступными данными. Неидеальность плазмы не учитывается.");
     else if(uses_ions && !ion_bas && !inverse_bas && !job.mx_catalog) result.warnings.push_back("Ionized ideal-gas model uses a limited NASA9 ion catalog; missing ions and nonideal plasma effects are not included.");
-    if(automatic && (inverse_table || !(job.hp||job.uv||job.ps||job.vs) || !job.fuel_points.empty() || !job.composition_points.empty()) && !result.points.empty()) {
+    if(automatic && (automatic_shock_ps || inverse_table || !(job.hp||job.uv||job.ps||job.vs) || !job.fuel_points.empty() || !job.composition_points.empty()) && !result.points.empty()) {
         const auto& first=result.points.front().candidates;
         if(std::all_of(result.points.begin(),result.points.end(),[&](const DosPoint& p){return p.candidates==first;})) result.options.candidates=first;
     }
@@ -4708,7 +4741,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
     size_t success=0,partial=0;
     for(const auto& p:result.points) {
         if((!p.error.empty() && !p.nozzle_condition_requests.empty() && !p.nozzle_sections.empty()) ||
-           p.empirical_mx_result || p.condensate_tv)++partial;
+           p.empirical_mx_result || p.condensate_tv || (p.shock_result && p.partial_shock))++partial;
         else if(p.has_full_result())++success;
     }
     result.status=success==result.points.size()?"complete":(success||partial)?"partial":"failed";
@@ -5202,9 +5235,10 @@ std::string empirical_mx_json(const EmpiricalMXResult& r,unsigned group_id) {
 std::string dos_shock_json(const ShockResult& s) {
     std::ostringstream o;o.imbue(std::locale::classic());o<<std::setprecision(17)
       <<"{\"tp_result\":"<<json(s.tp_result)<<",\"internal_energy_J_kg\":"<<s.internal_energy_J_kg
-      <<",\"hugoniot_residual_J_kg\":"<<s.hugoniot_residual_J_kg<<",\"energy_scale_J_kg\":"<<s.energy_scale_J_kg
-      <<",\"particle_velocity_jump_m_s\":"<<s.particle_velocity_jump_m_s<<",\"shock_speed_relative_to_upstream_m_s\":"<<s.shock_speed_m_s
-      <<(s.used_condensate_only_probe?",\"used_condensate_only_probe\":true":"")
+      <<",\"hugoniot_residual_J_kg\":"<<s.hugoniot_residual_J_kg<<",\"energy_scale_J_kg\":"<<s.energy_scale_J_kg;
+    if(s.expansion)o<<",\"expansion\":true";
+    else o<<",\"particle_velocity_jump_m_s\":"<<s.particle_velocity_jump_m_s<<",\"shock_speed_relative_to_upstream_m_s\":"<<s.shock_speed_m_s;
+    o<<(s.used_condensate_only_probe?",\"used_condensate_only_probe\":true":"")
       <<",\"temperature_bracket_K\":["<<s.temperature_bracket_K[0]<<','<<s.temperature_bracket_K[1]<<"],\"iterations\":"<<s.iterations<<",\"warnings\":[";
     for(size_t i=0;i<s.warnings.size();++i){if(i)o<<',';o<<q(s.warnings[i]);}o<<"]}";return o.str();
 }
@@ -5858,7 +5892,7 @@ std::string dos_json(const DosResult& r) {
         else if(p.condensate_tv) {
             o<<",\"status\":\"partial\",\"result\":";
             write_condensate_tv_json(o,*p.condensate_tv);
-        } else if(p.empirical_mx_result)o<<",\"status\":\"partial\",\"result\":"<<empirical_mx_json(*p.empirical_mx_result,r.job.mixtures.at(0).id);else if(p.shock_result)o<<",\"status\":\"ok\",\"result\":"<<dos_shock_json(*p.shock_result);else if(p.vs_result)o<<",\"status\":\"ok\",\"result\":"<<json(*p.vs_result);else if(p.ps_result) {const auto& ps=*p.ps_result;o<<",\"status\":\"ok\",\"result\":{\"tp_result\":"<<json(ps.tp_result)<<",\"target_entropy_J_per_K\":"<<ps.target_entropy_J_per_K<<",\"entropy_residual_J_per_K\":"<<ps.entropy_residual_J_per_K<<",\"entropy_scale_J_per_K\":"<<ps.entropy_scale_J_per_K<<",\"temperature_bracket_K\":["<<ps.temperature_bracket_K[0]<<','<<ps.temperature_bracket_K[1]<<"],\"iterations\":"<<ps.iterations<<",\"warnings\":[";for(size_t k=0;k<ps.warnings.size();++k){if(k)o<<',';o<<q(ps.warnings[k]);}o<<"]}";} else if(p.uv_result)o<<",\"status\":\"ok\",\"result\":"<<json(*p.uv_result);else if(p.output)o<<",\"status\":\"ok\",\"result\":"<<p.output->text;else o<<",\"status\":"<<q(p.skipped?"skipped":"error")<<",\"error\":"<<q(p.error);if(!p.nozzle_sections.empty())o<<",\"nozzle\":"<<dos_nozzle_json(p.nozzle_sections,p.freeze_temperature_info);if(!p.nozzle_condition_requests.empty()) {o<<",\"nozzle_condition_results\":[";for(size_t k=0;k<p.nozzle_condition_requests.size();++k){if(k)o<<',';o<<"{\"index\":"<<k<<",\"kind\":"<<q(p.nozzle_condition_requests[k]?"pressure":"KP");if(p.nozzle_condition_requests[k])o<<",\"pressure_MPa\":"<<*p.nozzle_condition_requests[k];if(k<p.nozzle_sections.size())o<<",\"status\":\"ok\",\"section_index\":"<<k;else if(k==p.nozzle_sections.size() && !p.error.empty())o<<",\"status\":\"error\",\"error\":"<<q(p.error);else o<<",\"status\":\"unattempted\"";o<<'}';}o<<']';}if(p.nozzle_throat_trace_condition)o<<",\"nozzle_throat_trace\":"<<throat_trace_json(p);if(p.nozzle_local_ps_failure)o<<",\"nozzle_local_ps_failure\":"<<local_ps_failure_json(p.nozzle_local_ps_failure);if(p.empirical_mx_inverse_trace)o<<",\"empirical_mx_inverse\":"<<empirical_inverse_trace_json(p);if(p.shock_pressure_trace)o<<",\"shock_pressure_trace\":"<<shock_pressure_trace_json(*p.shock_pressure_trace);if(p.shock_velocity_result)o<<",\"shock_velocity\":"<<dos_shock_velocity_json(*p.shock_velocity_result);if(p.shock_segment_search)o<<",\"shock_segment_search\":"<<dos_shock_segments_json(*p.shock_segment_search);o<<'}';}o<<"]}"; return o.str();
+        } else if(p.empirical_mx_result)o<<",\"status\":\"partial\",\"result\":"<<empirical_mx_json(*p.empirical_mx_result,r.job.mixtures.at(0).id);else if(p.shock_result)o<<",\"status\":"<<q(p.partial_shock?"partial":"ok")<<",\"result\":"<<dos_shock_json(*p.shock_result);else if(p.vs_result)o<<",\"status\":\"ok\",\"result\":"<<json(*p.vs_result);else if(p.ps_result) {const auto& ps=*p.ps_result;o<<",\"status\":\"ok\",\"result\":{\"tp_result\":"<<json(ps.tp_result)<<",\"target_entropy_J_per_K\":"<<ps.target_entropy_J_per_K<<",\"entropy_residual_J_per_K\":"<<ps.entropy_residual_J_per_K<<",\"entropy_scale_J_per_K\":"<<ps.entropy_scale_J_per_K<<",\"temperature_bracket_K\":["<<ps.temperature_bracket_K[0]<<','<<ps.temperature_bracket_K[1]<<"],\"iterations\":"<<ps.iterations<<",\"warnings\":[";for(size_t k=0;k<ps.warnings.size();++k){if(k)o<<',';o<<q(ps.warnings[k]);}o<<"]}";} else if(p.uv_result)o<<",\"status\":\"ok\",\"result\":"<<json(*p.uv_result);else if(p.output)o<<",\"status\":\"ok\",\"result\":"<<p.output->text;else o<<",\"status\":"<<q(p.skipped?"skipped":"error")<<",\"error\":"<<q(p.error);if(!p.nozzle_sections.empty())o<<",\"nozzle\":"<<dos_nozzle_json(p.nozzle_sections,p.freeze_temperature_info);if(!p.nozzle_condition_requests.empty()) {o<<",\"nozzle_condition_results\":[";for(size_t k=0;k<p.nozzle_condition_requests.size();++k){if(k)o<<',';o<<"{\"index\":"<<k<<",\"kind\":"<<q(p.nozzle_condition_requests[k]?"pressure":"KP");if(p.nozzle_condition_requests[k])o<<",\"pressure_MPa\":"<<*p.nozzle_condition_requests[k];if(k<p.nozzle_sections.size())o<<",\"status\":\"ok\",\"section_index\":"<<k;else if(k==p.nozzle_sections.size() && !p.error.empty())o<<",\"status\":\"error\",\"error\":"<<q(p.error);else o<<",\"status\":\"unattempted\"";o<<'}';}o<<']';}if(p.nozzle_throat_trace_condition)o<<",\"nozzle_throat_trace\":"<<throat_trace_json(p);if(p.nozzle_local_ps_failure)o<<",\"nozzle_local_ps_failure\":"<<local_ps_failure_json(p.nozzle_local_ps_failure);if(p.empirical_mx_inverse_trace)o<<",\"empirical_mx_inverse\":"<<empirical_inverse_trace_json(p);if(p.shock_pressure_trace)o<<",\"shock_pressure_trace\":"<<shock_pressure_trace_json(*p.shock_pressure_trace);if(p.shock_velocity_result)o<<",\"shock_velocity\":"<<dos_shock_velocity_json(*p.shock_velocity_result);if(p.shock_segment_search)o<<",\"shock_segment_search\":"<<dos_shock_segments_json(*p.shock_segment_search);o<<'}';}o<<"]}"; return o.str();
 }
 // Distinct inputs can be closer than twelve significant digits. Keep
 // them distinguishable when the displayed value is copied back to an INP.
@@ -6451,8 +6485,11 @@ std::string dos_report(const DosResult& r) {
              <<"; I, "<<(technical?"ккал/кг":"кДж/кг")<<" = "<<(technical?r.job.enthalpy_kJ_kg/4.184:r.job.enthalpy_kJ_kg)<<"; V, м³/кг = "<<r.job.volume_m3_kg
              <<"\nВнутренняя энергия за фронтом, "<<(technical?"ккал/кг":"Дж/кг")<<" = "<<(technical?shock.internal_energy_J_kg/4184:shock.internal_energy_J_kg)
              <<"\nНевязка ударной адиабаты, "<<(technical?"ккал/кг":"Дж/кг")<<" = "<<(technical?shock.hugoniot_residual_J_kg/4184:shock.hugoniot_residual_J_kg)
-             <<"\nПерепад скорости вещества, м/с = "<<shock.particle_velocity_jump_m_s
-             <<"\nСкорость фронта относительно исходного газа, м/с = "<<shock.shock_speed_m_s<<'\n';
+             <<'\n';
+            if(p.partial_shock)o<<"ЧАСТИЧНЫЙ РЕЗУЛЬТАТ Shock PS\n";
+            if(shock.expansion)o<<"Расширение при повышении давления. Скорости не определены.\n";
+            else o<<"Перепад скорости вещества, м/с = "<<shock.particle_velocity_jump_m_s
+                  <<"\nСкорость фронта относительно исходного газа, м/с = "<<shock.shock_speed_m_s<<'\n';
             for(const auto& w:shock.warnings)o<<"ПРЕДУПРЕЖДЕНИЕ: "<<w<<'\n';
             if(p.shock_velocity_result) {
                 const auto& velocity=*p.shock_velocity_result;

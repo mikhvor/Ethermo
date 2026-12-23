@@ -13,6 +13,42 @@ int main(){try{
  ElementVector e{};e[1]=1;const double mol=1/(*element_basis_kg(e));e[1]=mol;
  const double p=100000,T=300,v=mol*gas_constant*T/p,I=2.5*mol*gas_constant*T,du=std::sqrt(100000*v/3);
  ShockRequest q{p,I,v,0,300,600,e,{},false};CalculationBudget budget;
+ // For prescribed pressure, check the exact fit boundary separately from
+ // both open intervals, and keep the original search limits when requested.
+ {
+  auto pressure=q;
+  pressure.final_pressure_Pa=2*p;
+  const auto main=search_shock_ps(pressure,false,{}, {h},budget);
+  check(!main.segmented && main.roots.size()==1 && !main.roots[0].expansion &&
+        std::abs(main.roots[0].tp_result.temperature_K-400)<1e-5,"PS simple compression changed");
+  auto divided=h;
+  divided.intervals={{200,400,fit.coefficients},{400,2000,fit.coefficients}};
+  const auto smooth=search_shock_ps(pressure,false,{}, {divided},budget);
+  check(!smooth.segmented && smooth.roots.size()==1,"continuous gas fits split the PS search");
+  divided.intervals[1].coefficients[8]=.5; // Entropy jumps but H remains continuous.
+  const auto boundary=search_shock_ps(pressure,false,{}, {divided},budget);
+  check(boundary.segmented && !boundary.extended && boundary.roots.size()==1 &&
+        boundary.roots[0].tp_result.temperature_K==400,"PS lost or duplicated the fit boundary root");
+  auto narrow=pressure;
+  narrow.minimum_K=std::nextafter(std::nextafter(400.,0.),0.);
+  narrow.maximum_K=std::nextafter(400.,500.);
+  const auto tiny=search_shock_ps(narrow,false,{}, {divided},budget);
+  check(tiny.roots.size()==1 && tiny.roots[0].tp_result.temperature_K==400,"PS narrow range lost its exact boundary");
+  pressure.minimum_K=500;
+  bool missed=false;
+  try{(void)search_shock_ps(pressure,false,{}, {divided},budget);}
+  catch(const ShockEnergyUnbracketed&){missed=true;}
+  check(missed,"PS widened an explicit interval");
+  const auto more=search_shock_ps(pressure,true,{}, {divided},budget);
+  check(more.extended && more.roots.size()==1 && more.roots[0].tp_result.temperature_K==400,
+        "PS omitted boundary root in an additional interval");
+  CalculationBudget stop;
+  stop.cancel();
+  bool cancelled=false;
+  try{(void)search_shock_ps(pressure,true,{}, {divided},stop);}
+  catch(const CalculationCancelled&){cancelled=true;}
+  check(cancelled,"PS cancellation hidden");
+ }
  auto manual=q;manual.candidates={"H"};bool rejected=false;
  try{(void)search_shock_segments(manual,du,{},std::vector<Species>{h},budget);}catch(const std::runtime_error&){rejected=true;}
  check(rejected,"manual candidates silently replaced");

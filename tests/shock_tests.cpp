@@ -95,6 +95,16 @@ void run(){
  const double dv=v1-v.tp_result.properties.ideal_gas_volume_m3,flux=std::sqrt((p2-p1)/dv);
  check(std::abs(v.particle_velocity_jump_m_s-flux*dv)<1e-9*flux*dv,"particle velocity");
  check(std::abs(v.shock_speed_m_s-flux*v1)<1e-9*flux*v1,"shock speed");
+ auto boundary=r;boundary.minimum_K=boundary.maximum_K=400;
+ reject([&]{solve_shock_ps(boundary,data);});
+ boundary.check_boundary=true;
+ const auto exact=solve_shock_ps(boundary,data);
+ check(!exact.expansion && exact.tp_result.temperature_K==400 &&
+       std::abs(exact.particle_velocity_jump_m_s/(flux*dv)-1)<1e-9 &&
+       std::abs(exact.hugoniot_residual_J_kg)<1e-9*exact.energy_scale_J_kg,"boundary compression");
+ boundary.minimum_K=boundary.maximum_K=395;
+ bool missed=false;try{(void)solve_shock_ps(boundary,data);}catch(const ShockEnergyUnbracketed&){missed=true;}
+ check(missed,"off-target boundary was not classified as an energy miss");
  // A near-zero pressure jump used to be accepted at the lower endpoint
  // because its residual was scaled by the absolute enthalpy reference.
  auto weak=r;weak.final_pressure_Pa=p1*(1+1e-10);weak.minimum_K=300;weak.maximum_K=301;
@@ -117,6 +127,12 @@ void run(){
     -.5*(p1+p2)*(expansion.initial_volume_m3_kg-v.tp_result.properties.ideal_gas_volume_m3);
  bool expanded=false;try{(void)solve_shock_ps(expansion,data);}catch(const ShockExpansion&){expanded=true;}
  check(expanded,"verified expansion was not classified");
+ expansion.allow_expansion_state=true;
+ const auto state=solve_shock_ps(expansion,data);
+ check(state.expansion && std::abs(state.tp_result.temperature_K-400)<1e-5 &&
+       std::abs(state.tp_result.properties.enthalpy_J/(2.5*mol*gas_constant*400)-1)<1e-8 &&
+       std::abs(state.tp_result.properties.ideal_gas_volume_m3/(2*expansion.initial_volume_m3_kg)-1)<1e-8 &&
+       std::abs(state.hugoniot_residual_J_kg)<1e-9*state.energy_scale_J_kg,"verified expansion state lost");
  bad=r;bad.initial_volume_m3_kg=.01;reject([&]{solve_shock_ps(bad,data);});
  bad=r;bad.minimum_K=500;bad.maximum_K=600;reject([&]{solve_shock_ps(bad,data);});
  bad=r;bad.element_moles[1]/=2;reject([&]{solve_shock_ps(bad,data);});

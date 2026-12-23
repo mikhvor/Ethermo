@@ -3027,6 +3027,71 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         assert "candidates" in segment and "unavailable" in segment and "omitted_condensed" in segment
     explicit=parsed(job(ws_high,"--t-min","1000","--t-max","4000"),3)
     assert "shock_segment_search" not in explicit["points"][0]
+
+    # A verified PS energy root can be useful even when V increases. Only
+    # compression provides a real velocity jump and shock front velocity.
+    def check_shock_ps(source, target, expansion, *args):
+        doc = parsed(job(source, *args), 3)
+        point, = doc["points"]
+        assert doc["status"] == point["status"] == "partial", (source, point)
+        result = point["result"]
+        tp = result["tp_result"]
+        props = tp["properties"]
+        initial = doc["input"]
+        p1, p2 = initial["initial_pressure_MPa"]*1e6, tp["pressure_Pa"]
+        v1, v2 = initial["volume_m3_kg"], props["ideal_gas_volume_m3"]
+        h1, h2 = initial["initial_enthalpy_kJ_kg"]*1000, props["enthalpy_J"]
+        assert abs(tp["temperature_K"] - target) < (.3 if expansion else 3), (source, tp)
+        assert abs(p2 - initial["shock_final_pressure_MPa"]*1e6) < 1e-6 and p2 > p1
+        assert abs(h2 - h1 - .5*(p2-p1)*(v1+v2)) < .01
+        assert abs(result["internal_energy_J_kg"] - (h2-p2*v2)) < .01
+        assert abs(result["hugoniot_residual_J_kg"]) < 1e-8*result["energy_scale_J_kg"]
+        if expansion:
+            assert v2 > v1 and result["expansion"] is True
+            assert "particle_velocity_jump_m_s" not in result
+            assert "shock_speed_relative_to_upstream_m_s" not in result
+        else:
+            assert 0 < v2 < v1 and not result.get("expansion")
+            assert result["shock_speed_relative_to_upstream_m_s"] > result["particle_velocity_jump_m_s"] > 0
+        return result
+
+    # These eight DOSBox jobs fall below the normal search range. Explicit
+    # bounds must be honored even when they match the default values.
+    for energy, feed, target in (
+        (".1", "(80%N2),(20%O2)", 353.964),
+        (".1", "(80%N2[500]),(20%O2[1000])", 990.498),
+        ("600", "(80%N2),(20%O2)", 990.498),
+        (".1", "(80%N2[500]),(20%O2)", 353.964),
+        (".1", "(80%N2[500 $ 1.25]),(20%O2[1000 $ 1.43])", 990.498),
+        (".1", "(80%N2[0]),(20%O2[.5])", 353.964),
+        (".1", "(80%N2[-10]),(20%O2[40])", 353.85),
+        ("-0.0", "(100%N2[0])", 353.718),
+    ):
+        source = f"<Shock<Noion<PrFull>P=.01,I={energy},V=.085,PS=.2,{feed};"
+        auto_ps = check_shock_ps(source, target, True)
+        low_ps = check_shock_ps(source, target, True, "--t-min", "300", "--t-max", "999.99999")
+        assert abs(auto_ps["tp_result"]["temperature_K"] - low_ps["tp_result"]["temperature_K"]) < 1e-5
+        blocked = parsed(job(source, "--t-min", "1000", "--t-max", "4000"), 3)
+        assert blocked["status"] == "failed" and blocked["points"][0]["status"] == "error"
+        assert "result" not in blocked["points"][0]
+
+    air_ps = check_shock_ps(air.replace("WS=500", "PS=.3"), 2502.14, True)
+    assert abs(air_ps["tp_result"]["pressure_Pa"] - 29419.95) < 1e-6
+    check_shock_ps("<Noion<Shock<PrFull>P=.1,I=-8000,V=2.5,PS=.3,(100%C1O2);", 1407.95, False)
+    check_shock_ps("<Noion<Shock<PrFull>P=.1,I=5000,V=2.5,PS=.3,(100%Na);", 1402.26, False)
+    graphite_ps = check_shock_ps(carbon.replace("WS=500", "PS=.3"), 2122.15, False)
+    tp = graphite_ps["tp_result"]
+    props = tp["properties"]
+    assert tp["volume_model"] == "gas_only_condensed_volume_ignored"
+    assert abs(tp["temperature_K"] - 2122.15) < .3 and abs(tp["pressure_Pa"] - 300000) < 1e-6
+    assert abs(props["ideal_gas_volume_m3"] - 1.44285) < .0003
+    assert abs(props["enthalpy_J"] - 994287) < 50
+    assert abs(props["entropy_J_per_K"] - 4645.64) < .1
+    assert abs(graphite_ps["internal_energy_J_kg"] - 561423) < 50
+    products = {x["name"]: x for x in tp["species"]}
+    assert products["Ar"]["phase"] == "gas" and abs(products["Ar"]["amount_mol"] - 24.5319) < .00005
+    assert products["C(gr)"]["phase"] == "condensed" and abs(products["C(gr)"]["amount_mol"] - 1.66514) < .00005
+
     shock_text=job(shock_input,*shock_args,"--dos-output")
     assert shock_text.returncode==0 and "относительно исходного газа" in shock_text.stdout.decode("utf-8")
     shock_technical=job(shock_input.replace("<Noion<Shock>","<Noion<Shock<PrTE>"),*shock_args,"--dos-output")

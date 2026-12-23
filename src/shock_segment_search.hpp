@@ -5,6 +5,17 @@
 
 namespace ethermo {
 
+// PS has a prescribed downstream pressure. There is no velocity scan.
+struct ShockPSSearch {
+    std::vector<ShockResult> roots;
+    std::vector<std::string> warnings;
+    bool segmented{};
+    bool extended{};
+};
+ShockPSSearch search_shock_ps(const ShockRequest& request, bool extend_if_missing,
+    const std::vector<std::string>& exclusions, const std::vector<Species>& catalog,
+    const CalculationBudget& budget);
+
 enum class ShockSegmentStatus { unsearched, found, sampled_unbracketed, failed, velocity_unbracketed };
 struct ShockSegmentAttempt {
     ShockSegmentStatus status{ShockSegmentStatus::unsearched};

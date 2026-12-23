@@ -4,6 +4,8 @@
 namespace ethermo {
 // Both validated temperature endpoints failed to bracket the energy root.
 struct ShockEnergyUnbracketed : std::runtime_error { using std::runtime_error::runtime_error; };
+// A table boundary needs separate checks on each side.
+struct ShockFitDiscontinuity : std::runtime_error { using std::runtime_error::runtime_error; };
 // A converged, independently checked energy root with v2 > v1.
 struct ShockExpansion : std::runtime_error { using std::runtime_error::runtime_error; };
 // Element inventory and all extensive properties are on a 1 kg basis.
@@ -15,8 +17,10 @@ struct ShockRequest {
     std::vector<std::string> candidates;
     bool ionized{};
     const CalculationBudget* budget{};
-    bool allow_condensed{}; // Automatic WS segments, using gas volume only.
+    bool allow_condensed{}; // Automatic shock segments, using gas volume only.
     bool allow_expansion_edges{}; // Strict automatic WS scan only.
+    bool allow_expansion_state{}; // PS diagnostic only. Never used to solve WS.
+    bool check_boundary{}; // Evaluate one temperature instead of a bracket.
 };
 struct ShockResult {
     Result tp_result;
@@ -26,6 +30,7 @@ struct ShockResult {
     unsigned iterations{};
     std::vector<std::string> warnings;
     bool used_condensate_only_probe{};
+    bool expansion{}; // Both velocities are undefined in this state.
 };
 ShockResult solve_shock_ps(const ShockRequest&, const std::vector<Species>&);
 // Test seam; callback cannot independently certify phase stability or KKT.

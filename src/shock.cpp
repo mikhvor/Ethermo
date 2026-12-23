@@ -16,7 +16,7 @@ void validate_ranges(const Species& s,double lo,double hi) {
  for(size_t i=0;i<ranges.size();++i){const auto& r=ranges[i];
   if(!std::isfinite(r.minimum_K)||!std::isfinite(r.maximum_K)||r.minimum_K<=0||r.maximum_K<=r.minimum_K||std::any_of(r.coefficients.begin(),r.coefficients.end(),[](double x){return !std::isfinite(x);}))throw std::runtime_error("Invalid shock NASA data: "+s.name);
   if(i && r.minimum_K<ranges[i-1].maximum_K && r.minimum_K<=hi && ranges[i-1].maximum_K>=lo)throw std::runtime_error("Overlapping shock NASA data: "+s.name);
-  if(i && r.minimum_K==ranges[i-1].maximum_K && r.minimum_K>lo && r.minimum_K<=hi){Species left=s,right=s;left.intervals={ranges[i-1]};right.intervals={r};auto a=nasa_properties(left,r.minimum_K),b=nasa_properties(right,r.minimum_K);double hs=std::max({gas_constant*r.minimum_K,std::abs(a.h_J_mol),std::abs(b.h_J_mol)}),ss=std::max({gas_constant,std::abs(a.s_J_mol_K),std::abs(b.s_J_mol_K)});if(!std::isfinite(hs)||!std::isfinite(ss)||std::abs(a.h_J_mol-b.h_J_mol)>1e-8*hs||std::abs(a.s_J_mol_K-b.s_J_mol_K)>1e-8*ss)throw std::runtime_error("Discontinuous shock NASA data: "+s.name);}
+  if(i && r.minimum_K==ranges[i-1].maximum_K && r.minimum_K>lo && r.minimum_K<=hi){Species left=s,right=s;left.intervals={ranges[i-1]};right.intervals={r};auto a=nasa_properties(left,r.minimum_K),b=nasa_properties(right,r.minimum_K);double hs=std::max({gas_constant*r.minimum_K,std::abs(a.h_J_mol),std::abs(b.h_J_mol)}),ss=std::max({gas_constant,std::abs(a.s_J_mol_K),std::abs(b.s_J_mol_K)});if(!std::isfinite(hs)||!std::isfinite(ss)||std::abs(a.h_J_mol-b.h_J_mol)>1e-8*hs||std::abs(a.s_J_mol_K-b.s_J_mol_K)>1e-8*ss)throw ShockFitDiscontinuity("Discontinuous shock NASA data: "+s.name);}
   if(covered>=hi||r.maximum_K<covered)continue;if(r.minimum_K>covered)throw std::runtime_error("Missing shock NASA data: "+s.name);covered=std::max(covered,r.maximum_K);
  }
  if(covered<hi)throw std::runtime_error("Shock interval outside NASA data: "+s.name);
@@ -24,7 +24,7 @@ void validate_ranges(const Species& s,double lo,double hi) {
 }
 ShockResult solve_shock_ps_with_evaluator(const ShockRequest& r,const std::vector<Species>& data,const std::function<Result(double)>& evaluator){
  CalculationBudget local(CalculationBudget::Clock::now()+std::chrono::seconds(5));const auto* budget=r.budget?r.budget:&local;checkpoint(budget);
- if(!evaluator||!std::isfinite(r.initial_pressure_Pa)||r.initial_pressure_Pa<=0||!std::isfinite(r.final_pressure_Pa)||r.final_pressure_Pa<=r.initial_pressure_Pa||!std::isfinite(r.initial_volume_m3_kg)||r.initial_volume_m3_kg<=0||!std::isfinite(r.initial_enthalpy_J_kg)||!std::isfinite(r.minimum_K)||!std::isfinite(r.maximum_K)||r.minimum_K<=0||r.maximum_K<=r.minimum_K||r.candidates.empty())throw std::runtime_error("Invalid shock input");
+ if(!evaluator||!std::isfinite(r.initial_pressure_Pa)||r.initial_pressure_Pa<=0||!std::isfinite(r.final_pressure_Pa)||r.final_pressure_Pa<=r.initial_pressure_Pa||!std::isfinite(r.initial_volume_m3_kg)||r.initial_volume_m3_kg<=0||!std::isfinite(r.initial_enthalpy_J_kg)||!std::isfinite(r.minimum_K)||!std::isfinite(r.maximum_K)||r.minimum_K<=0||(r.check_boundary?r.maximum_K!=r.minimum_K:r.maximum_K<=r.minimum_K)||r.candidates.empty())throw std::runtime_error("Invalid shock input");
  auto mass=element_basis_kg(r.element_moles);if(!mass||std::abs(*mass-1)>1e-9)throw std::runtime_error("Shock requires element inventory on a 1 kg basis");
  std::set<std::string> names;
  for(const auto& name:r.candidates){
@@ -97,31 +97,34 @@ ShockResult solve_shock_ps_with_evaluator(const ShockRequest& r,const std::vecto
   return Probe{std::move(v),u,f,scale,jump_scale};
  };
  double lo=r.minimum_K,hi=r.maximum_K;
- auto a=probe(lo),b=probe(hi);
- if(!(a.f<=0 && b.f>=0))throw ShockEnergyUnbracketed("Shock energy root is not bracketed");
  constexpr double tol=1e-10;
  auto finish=[&](Probe p,unsigned it){
   const double v=p.result.properties.ideal_gas_volume_m3;
   if(!(v>0))throw std::runtime_error("Shock final state requires a gas phase");
-  if(v>r.initial_volume_m3_kg)throw ShockExpansion("Shock compression branch required");
-  if(!(v<r.initial_volume_m3_kg))throw std::runtime_error("Shock compression branch required");
-  const double dv=r.initial_volume_m3_kg-v,dp=r.final_pressure_Pa-r.initial_pressure_Pa;
-  const double flux=std::sqrt(dp/dv);
-  if(!std::isfinite(flux)||flux<=0)throw std::runtime_error("Shock velocity unrepresentable");
   ShockResult out;
+  if(v>r.initial_volume_m3_kg) {
+   if(!r.allow_expansion_state)throw ShockExpansion("Shock compression branch required");
+   out.expansion=true;
+   out.particle_velocity_jump_m_s=out.shock_speed_m_s=std::numeric_limits<double>::quiet_NaN();
+  } else {
+   const double dv=r.initial_volume_m3_kg-v,dp=r.final_pressure_Pa-r.initial_pressure_Pa;
+   if(!(dv>0))throw std::runtime_error("Shock compression branch required");
+   const double flux=std::sqrt(dp/dv);
+   if(!std::isfinite(flux)||flux<=0)throw std::runtime_error("Shock velocity unrepresentable");
+   out.particle_velocity_jump_m_s=flux*dv;
+   out.shock_speed_m_s=flux*r.initial_volume_m3_kg;
+   if(!std::isfinite(out.shock_speed_m_s)||!std::isfinite(out.particle_velocity_jump_m_s))
+    throw std::runtime_error("Shock velocity unrepresentable");
+  }
   out.tp_result=std::move(p.result);
   out.used_condensate_only_probe=used_condensate_only_probe;
   out.internal_energy_J_kg=p.u;
   out.hugoniot_residual_J_kg=p.f;
   out.energy_scale_J_kg=p.scale;
-  out.particle_velocity_jump_m_s=flux*dv;
-  out.shock_speed_m_s=flux*r.initial_volume_m3_kg;
-  if(!std::isfinite(out.shock_speed_m_s)||!std::isfinite(out.particle_velocity_jump_m_s))
-   throw std::runtime_error("Shock velocity unrepresentable");
   out.temperature_bracket_K={lo,hi};
   out.iterations=it;
   if(r.allow_condensed) {
-   out.warnings.push_back("WS uses equilibrium of the supplied species and gas volume only. Physical condensate volume is ignored. Continuity and global uniqueness are unverified.");
+   out.warnings.push_back("Shock calculation uses equilibrium of the supplied species and gas volume only. Physical condensate volume is ignored. Continuity and global uniqueness are unverified.");
   } else {
    out.warnings.push_back("PS is interpreted using Rankine–Hugoniot conservation; equivalence to ASTRA is unverified. Only the supplied gas species are considered; phase stability, initial entropy, continuity between probes and global uniqueness are unverified.");
   }
@@ -139,7 +142,22 @@ ShockResult solve_shock_ps_with_evaluator(const ShockRequest& r,const std::vecto
    throw std::runtime_error("Shock energy jump is below numerical resolution");
   return std::abs(p.f)<=std::min(tol*p.scale,jump_tolerance);
  };
- bool am=converged(a),bm=converged(b);if(am&&bm)throw std::runtime_error("Ambiguous shock bracket");if(am)return finish(std::move(a),0);if(bm)return finish(std::move(b),0);
+ auto a=probe(lo);
+ if(r.check_boundary) {
+  if(!converged(a))throw ShockEnergyUnbracketed("Shock energy target missed at boundary");
+  return finish(std::move(a),0);
+ }
+ auto b=probe(hi);
+ // For PS the supplied temperature endpoints are inclusive even when
+ // rounding places a verified endpoint just outside a strict sign change.
+ const bool bracketed=a.f<=0 && b.f>=0;
+ if(bracketed || r.allow_expansion_state) {
+  const bool am=converged(a),bm=converged(b);
+  if(am && bm)throw std::runtime_error("Ambiguous shock bracket");
+  if(am)return finish(std::move(a),0);
+  if(bm)return finish(std::move(b),0);
+ }
+ if(!bracketed)throw ShockEnergyUnbracketed("Shock energy root is not bracketed");
  for(unsigned i=1;i<=200;++i){checkpoint(budget);double t=lo+(hi-lo)/2;if(t==lo||t==hi)throw std::runtime_error("Shock bracket exhausted");auto p=probe(t);if(p.f<a.f-tol*p.scale||p.f>b.f+tol*p.scale)throw std::runtime_error("Shock energy is not monotonic in bracket");if(converged(p))return finish(std::move(p),i);if(p.f<0){lo=t;a=std::move(p);}else{hi=t;b=std::move(p);}}
  throw std::runtime_error("Shock iteration limit reached");
 }
