@@ -1254,6 +1254,10 @@ void check_incomp_tables(const std::filesystem::path& path={}) {
         const auto excessive=run(begin+"(1%Ni),(99%Ar),"+end);
         check(excessive.points.at(0).incomp_bas && !warned(excessive.points[0],"экстраполяц") &&
               excessive.points[0].error.find("FIX exceeds")!=std::string::npos,"invalid FIX changed base");
+        check(!excessive.points[0].inventory_valid && excessive.job.incomp_base &&
+              dos_json(excessive).find("\"incomp_base\":")==std::string::npos &&
+              dos_report(excessive).find("Основа Incomp —")==std::string::npos,
+              "an invalid FIX must retain the job base without reporting point data");
         const auto bound=run(begin+"(5.86934%Ni),(94.13066%Ar),"+end);
         const auto grid=run(begin+"(N0%Ni),(94.13066%Ar),N0=5.86934,10,"+end);
         for(const auto* report:{&bound,&grid}) {

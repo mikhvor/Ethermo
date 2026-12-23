@@ -3708,9 +3708,14 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
             if(active_selection_budget)active_selection_budget->checkpoint();
             if(!prepared.error.empty())throw std::runtime_error(prepared.error);
             const double p=prepared.p,t=prepared.t,h=prepared.h,v=prepared.v,u=prepared.u,s=prepared.s;
+            // With one shared feed, Incomp already resolved the FIX names
+            // against this base. Preserve its provenance for the job even
+            // if the amount is invalid. A rejected row of N or ALPHA must
+            // never select the base for other compositions.
+            if(incomp_bas && !job.fixed_species.empty() && job.composition_points.empty() && job.fuel_points.empty())
+                point.incomp_bas=true;
             const auto inventory=inventory_for(*prepared.elements);
-            // Retain the input even for a failed FIX, but only attribute
-            // thermodynamic data once the feed passes the balance check.
+            // Only report point data after checking the feed balance.
             point.inventory_valid=true;
             if(!astra_series)point.catalog=single_source;
             else if(!job.composition_catalogs.empty())
