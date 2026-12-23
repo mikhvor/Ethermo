@@ -3126,13 +3126,14 @@ struct TemperatureChecks {
 static bool store_dos_segments(DosResult& result,const std::vector<SegmentPointInput>& inputs,
                                double lo,double hi,const std::vector<Species>& catalog,
                                const CalculationBudget& budget,const CalculationBudget& external,
-                               TemperatureChecks* auto_uv=nullptr) {
+                               TemperatureChecks* auto_uv=nullptr,
+                               const std::map<std::size_t,std::vector<Species>>* point_catalogs=nullptr) {
     SegmentExecutionLimits limits;
     limits.max_probes=512;
     limits.max_results=64;
     const bool automatic_range=auto_uv!=nullptr;
     result.segment_analysis_automatic_range=automatic_range;
-    if(inputs.size()<=64) {
+    if(inputs.size()<=64 && (!point_catalogs || point_catalogs->empty())) {
         // A short batch retains its structured plan. Allocate the same
         // per-point probe and root allowances as for streamed searches.
         limits.max_probes*=inputs.size();
@@ -3155,7 +3156,9 @@ static bool store_dos_segments(DosResult& result,const std::vector<SegmentPointI
     for(const auto& input:inputs) {
         try {
             budget.checkpoint();
-            auto part=execute_segment_search({input},lo,hi,catalog,limits,&budget);
+            const auto& source=point_catalogs && point_catalogs->count(input.index) ?
+                point_catalogs->at(input.index) : catalog;
+            auto part=execute_segment_search({input},lo,hi,source,limits,&budget);
             external.checkpoint();
             series.append(part);
             write_segment_details(details,part);
@@ -3616,21 +3619,19 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 if(!row.condensed)lower=std::max(lower,row.intervals.front().minimum_K);
                 upper=std::min(upper,row.intervals.back().maximum_K);
             }
-            if(inverse) {
-                if(opts.uv_temperature_auto)minimum=std::min(minimum,lower);
-                if(minimum>=lower && maximum<=upper)liquids.bas=&catalog;
-            } else {
+            if(inverse && opts.uv_temperature_auto)minimum=std::min(minimum,lower);
+            if(!inverse || (minimum>=lower && maximum<=upper)) {
                 const auto grid=dos_point_layout(job);
                 double first=std::numeric_limits<double>::infinity();
                 for(size_t i=0;i<grid.count;++i) {
                     external_budget.checkpoint();
                     const auto point=dos_prepare_point(job,grid,i);
-                    if(!point.error.empty())continue;
+                    if(!point.error.empty() || !point.elements)continue;
                     if(!nosol_alkali_feed(*point.elements))
                         liquids.nasa_points.emplace(i,"для этого состава нет проверенной модели K/Na по ASTRA.BAS");
-                    else if(point.t<lower || point.t>upper)
+                    else if(!inverse && (point.t<lower || point.t>upper))
                         liquids.nasa_points.emplace(i,"температура вне диапазона ASTRA.BAS");
-                    else first=std::min(first,point.t);
+                    else first=std::min(first,inverse ? minimum : point.t);
                 }
                 if(std::isfinite(first)) {
                     liquids.bas=&catalog;
@@ -4153,7 +4154,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
         for(auto& input:prepared)input.allow_forced_zeros=allow_forced_zeros;
         return prepared;
     };
-    const auto astra_inputs=!interval_selection && split_species.empty() ? std::vector<SegmentPointInput>{} :
+    std::map<std::size_t,std::vector<Species>> uv_catalogs;
+    auto astra_inputs=!interval_selection && split_species.empty() ? std::vector<SegmentPointInput>{} :
         prepare_segments();
     bool series_interrupted=false;
     for(size_t i=0;i<layout.count;++i) {
@@ -4176,6 +4178,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             point.warnings = std::move(single_point_warnings);
             if (user_astra) point.candidates = single_point_candidates;
         }
+        std::optional<NoSolData> nasa_liquids;
+        bool nasa_constraints_checked=false;
         bool calculation_cancelled=false,ws_coverage_failure=false,missing_products=false;
         std::optional<CalculationCancelled::Reason> stop_reason;
         const auto interrupted=[&](const CalculationCancelled& e) {
@@ -4330,10 +4334,10 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             }
             // Build the fallback from this row alone. A liquid unavailable
             // in NASA cannot invalidate a neighboring point using BAS.
-            std::optional<NoSolData> nasa_liquids;
             std::vector<Species> nasa_selection;
             if(use_nasa && nosol_from_bas) {
-                nasa_liquids=make_nosol_data(point_elements,t,nasa_species(),{true,t},active_selection_budget,NoSolCoverage::direct_points);
+                const double lo=nosol_segments ? opts.t_min : t,hi=nosol_segments ? opts.t_max : t;
+                nasa_liquids=make_nosol_data(point_elements,lo,nasa_species(),{true,hi},active_selection_budget,NoSolCoverage::direct_points);
                 if(job.print_mode==DosPrintMode::volume_fraction || job.print_mode==DosPrintMode::partial_pressure)
                     for(const auto& row:nasa_liquids->species)if(row.condensed)
                         result.condensed_molar_mass_kg.emplace(row.name,element_basis_kg(row.atoms));
@@ -4347,9 +4351,22 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     const BasFallback bas{&point_elements,resolution_data};
                     resolve_dos_species(job,nasa_liquids->species,resolved,active_selection_budget,&bas);
                     point.warnings.insert(point.warnings.end(),resolved.warnings.begin(),resolved.warnings.end());
-                    nasa_selection=filtered_catalog(nasa_liquids->species,expanded_exclusions(resolved),resolved.fixed_species);
+                    auto excluded=expanded_exclusions(resolved);
+                    nasa_selection=filtered_catalog(nasa_liquids->species,excluded,resolved.fixed_species);
+                    if(nosol_segments) {
+                        // Only the active liquid name belongs to the segment
+                        // planner. An inactive DEL is kept in the report.
+                        excluded.erase(std::remove_if(excluded.begin(),excluded.end(),[&](const auto& name){
+                            return std::none_of(nasa_liquids->species.begin(),nasa_liquids->species.end(),
+                                [&](const auto& row){return row.name==name;});
+                        }),excluded.end());
+                        auto& input=astra_inputs.at(i);
+                        input.excluded_species=std::move(excluded);
+                        input.fixed_species=resolved.fixed_species;
+                    }
                     if(resolved.fixed_species!=result.fixed_species)point.fixed_species=std::move(resolved.fixed_species);
                 }
+                nasa_constraints_checked=true;
             }
             const auto& point_fixed=point.fixed_species.empty()?result.fixed_species:point.fixed_species;
             const auto& point_data=nasa_liquids ? nasa_liquids->species :
@@ -4540,12 +4557,13 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                         return;
                     }
                     checked.candidates=ionized ?
-                        automatic_ion_candidates(free_elements,temperature,temperature,selection,removed,inverse_budget,&data,point_fixed) :
-                        automatic_candidates(free_elements,temperature,temperature,false,selection,inverse_budget);
+                        automatic_ion_candidates(free_elements,temperature,temperature,point_selection,astra_inputs.at(i).excluded_species,
+                                                 inverse_budget,&point_data,point_fixed) :
+                        automatic_candidates(free_elements,temperature,temperature,false,point_selection,inverse_budget);
                     apply_exclusions(checked.candidates);
                 };
-                astra_root=solve_astra_segments(astra_inputs.at(i),opts.t_min,opts.t_max,data,inverse_budget,
-                                               nosol_from_bas ? "ASTRA.BAS" : "NoSol NASA",{},point,at_root);
+                astra_root=solve_astra_segments(astra_inputs.at(i),opts.t_min,opts.t_max,point_data,inverse_budget,
+                                               nosol_from_bas && !use_nasa ? "ASTRA.BAS" : "NoSol NASA",{},point,at_root);
                 if(!astra_root)throw InverseRootNotBracketed("NoSol: решение не найдено на доступных участках и границах таблиц.");
             } else if(!astra_inputs.empty() &&
                       (std::any_of(point.candidates.begin(),point.candidates.end(),
@@ -5110,8 +5128,16 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
         if(point.empirical_mx_inverse_trace && point.empirical_mx_inverse_trace->searched_temperature_K[1]==0)
             point.empirical_mx_inverse_trace->searched_temperature_K={selection_min,selection_max};
         if(uv_auto && calculation_cancelled)uv_auto_cancelled=true;
-        if(uv_auto && !calculation_cancelled && !missing_products && !point.error.empty() && prepared.error.empty() && prepared.elements)
-            uv_auto_indices.push_back(i);
+        if(uv_auto && !calculation_cancelled && !missing_products && !point.error.empty() && prepared.error.empty() && prepared.elements) {
+            if(nosol_from_bas && liquid_source->nasa_points.count(i)) {
+                if(nasa_liquids && nasa_liquids->carbon_model)
+                    point.warnings.push_back("NoSol C(L): автоматическое расширение диапазона V,U отключено.");
+                else if(nasa_liquids && nasa_constraints_checked) {
+                    uv_catalogs.emplace(i,std::move(nasa_liquids->species));
+                    uv_auto_indices.push_back(i);
+                }
+            } else uv_auto_indices.push_back(i);
+        }
         if(ws_auto && ws_coverage_failure && !calculation_cancelled && !point.error.empty() && prepared.error.empty() && prepared.elements) {
             const auto& point_elements=*prepared.elements;
             const auto free_elements=inventory_for(point_elements).free;
@@ -5317,7 +5343,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             return result;
         }
         try {
-            const auto prepared=prepare_segments();
+            const auto prepared=nosol_segments ? std::move(astra_inputs) : prepare_segments();
             std::vector<SegmentPointInput> inputs;
             // The outer range is only an envelope. A narrow fit in one
             // composition must not remove a solution in another.
@@ -5326,16 +5352,19 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 special_budget->checkpoint();
                 const auto& input=prepared.at(i);
                 if(!input.input_error.empty())continue;
-                const auto inventory=dos_fixed_inventory(input.element_moles,input.fixed_species,data);
+                const auto alternate=uv_catalogs.find(i);
+                const bool nasa=alternate!=uv_catalogs.end();
+                const auto& source=nasa ? alternate->second : data;
+                const auto inventory=dos_fixed_inventory(input.element_moles,input.fixed_species,source);
                 const auto& free=inventory.free;
                 double lower=std::numeric_limits<double>::infinity(),upper=0;
-                if(inverse_bas || nosol_from_bas || inventory.specified()) {
+                if(inverse_bas || (nosol_from_bas && !nasa) || inventory.specified()) {
                     // A fully specified mixture has no free atomic species
                     // from which to infer the range. Intersect the actual
                     // fixed rows and any electron with the required data.
                     lower=0;
                     upper=std::numeric_limits<double>::infinity();
-                    for(const auto& species:data) {
+                    for(const auto& species:source) {
                         special_budget->checkpoint();
                         if((!input.ionized && species.charge!=0) || !bas_row_needed(species,free,result))continue;
                         if(species.intervals.empty())throw std::runtime_error("V,U: нет интервалов для "+species.name);
@@ -5343,8 +5372,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                         upper=(std::min)(upper,species.intervals.back().maximum_K);
                     }
                 } else {
-                    for(const auto& species:selection) {
+                    for(const auto& species:nasa ? source : selection) {
                         special_budget->checkpoint();
+                        if(nasa && std::find(input.excluded_species.begin(),input.excluded_species.end(),species.name)!=input.excluded_species.end())continue;
                         if(species.synthetic || species.condensed || (!input.ionized && species.charge!=0) ||
                            !dos_species_compatible(species.atoms,free))continue;
                         for(const auto& interval:species.intervals) {
@@ -5362,8 +5392,10 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 hi=(std::max)(hi,upper);
             }
             if(inputs.empty() || !std::isfinite(lo) || !(hi>lo))throw std::runtime_error("V,U: нет диапазона совместимых газовых данных");
-            const bool roots=store_dos_segments(result,inputs,lo,hi,data,*special_budget,external_budget,&checks);
-            result.warnings.push_back(inverse_bas || nosol_from_bas ?
+            const bool roots=store_dos_segments(result,inputs,lo,hi,data,*special_budget,external_budget,&checks,&uv_catalogs);
+            result.warnings.push_back(!uv_catalogs.empty() ?
+                "NoSol V,U: дополнительный поиск использует базу каждого состава. Найденные решения локальны. Другие корни и устойчивость фаз не проверены." :
+                inverse_bas || nosol_from_bas ?
                 "V,U: для каждого состава диапазон ограничен пересечением интервалов выбранных веществ ASTRA.BAS. Найденные решения локальны. Другие корни и устойчивость фаз не проверены." :
                 "V,U: автоматический диапазон определён газовыми данными каталога; область вне него, другие корни и устойчивость фаз не проверены. Результаты сегментов локальны; предел времени кооперативный.");
             result.status=(success || roots)?"partial":"failed";

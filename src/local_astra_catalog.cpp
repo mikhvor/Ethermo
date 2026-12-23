@@ -599,7 +599,6 @@ std::vector<ElementVector> nosol_bas_inventories(const DosJob& job) {
         if(!fixed.electron && !nosol_alkali_feed(fixed.atoms))return {};
     auto feeds=bas_inventories(job);
     const auto other=[](const auto& feed){return !nosol_alkali_feed(feed);};
-    if((job.hp || job.uv || job.ps || job.vs) && std::any_of(feeds.begin(),feeds.end(),other))return {};
     feeds.erase(std::remove_if(feeds.begin(),feeds.end(),other),feeds.end());
     return feeds;
 }

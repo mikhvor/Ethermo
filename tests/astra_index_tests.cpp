@@ -21,6 +21,7 @@
 #include <set>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -3190,6 +3191,42 @@ void check_nosol_alkali(const std::filesystem::path& path) {
             check(pt.uv_result && pt.error.empty() &&
                   std::abs(pt.uv_result->tv_result.temperature_K-(sodium?1365.733:1630.678))<.02,
                   "NoSol V,U did not recover the alkali temperature");
+        }
+        // The inverse search must keep a separate species table for
+        // each feed, including the additional automatic U search.
+        for(const auto& sample:std::vector<std::tuple<std::string,double,double>>{
+                {"V=.01,U=600",1099.95368,1346.41170},
+                {"P=10,I=900",1381.95930,1561.80242},
+                {"P=10,S=3.1",1222.65635,1607.57570},
+                {"V=.01,S=3.1",1169.22360,1540.39726}}) {
+            const auto& [axes,argon,potassium]=sample;
+            const auto series=prepare(axes+",(N0%Ar),(80%K),N0=20,0;");
+            DosOptions opts;
+            if(series.uv)opts.uv_temperature_auto=true;
+            else {opts.temperature_bounds_explicit=true;opts.t_min=1000;opts.t_max=1800;}
+            const auto report=execute_dos(series,opts,nasa_species());
+            check(report.points.size()==2 && report.points[0].catalog==DosPoint::Catalog::nasa &&
+                  report.points[1].catalog==DosPoint::Catalog::bas,"NoSol inverse feed changed catalog");
+            for(const auto& pt:report.points) {
+                check(pt.error.empty(),"NoSol mixed inverse point failed");
+                const auto& state=series.uv ? pt.uv_result.value().tv_result :
+                    series.vs ? pt.vs_result.value().tv_result : series.ps ? pt.ps_result.value().tp_result :
+                    std::get<SingleSnapshot>(pt.output.value().snapshot.value().result).hp_result.value().tp_result;
+                check(std::abs(state.temperature_K-(pt.index?potassium:argon))<.001,
+                      "NoSol inverse mixed feed differs from standalone");
+            }
+        }
+        if(!ion) {
+            DosOptions opts;
+            opts.uv_temperature_auto=true;
+            const auto retry=execute_dos(prepare("V=.01,U=100,(N0%Ar),(80%K),N0=20,0;"),opts,nasa_species());
+            check(!retry.segment_analysis_json.empty() && retry.points.at(0).temperature_hint &&
+                  std::abs(retry.points[0].temperature_hint->temperature_K-390.24536)<.001 &&
+                  retry.points.at(1).uv_result && !dos_report(retry).empty(),"lost mixed NoSol UV retry");
+            const auto fixed=run(prepare("V=.01,U=900,(N0%Ar),(80%K),N0=20,0,FIX=K-.1;"));
+            check(std::abs(fixed.points.at(0).uv_result.value().tv_result.temperature_K-1484.57187)<.001 &&
+                  std::abs(fixed.points.at(1).uv_result.value().tv_result.temperature_K-1557.59466)<.001,
+                  "NoSol inverse FIX changed between NASA and BAS");
         }
         // The middle feed has no atoms. Reusing the same temperature
         // must not apply the helium mixture's NASA model to pure sodium.
