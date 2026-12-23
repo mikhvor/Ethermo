@@ -713,6 +713,32 @@ void check_high_temperature(const std::filesystem::path& path) {
                 for(const auto& a:direct_state(charged.points.at(0)).amounts)amounts[a.name]=a.moles;
                 check(warned(charged.points[0],"Ni(c)") && amounts.at("Ni+")==.01 &&
                       std::abs(amounts.at("e-")-.01)<1e-10,"fixed hot Ni+ charge balance was lost");
+
+                // The verified BAS exclusion applies only to the row containing Ni.
+                // Its NASA fallback still fails, but pure Ar must remain calculable.
+                const auto argon=run(prefix+"9000,[Ar]=1,DEL=+1*Ni;");
+                const auto nickel=run(prefix+"9000,[Ar]=1,[Ni]=1,DEL=+1*Ni;");
+                const auto& expected=direct_state(argon.points.at(0));
+                for(const bool reverse:{false,true}) {
+                    const auto grid=run(prefix+"9000,5000,[Ar]=1,[Ni]=N0,N0="+
+                                        (reverse?"1,0":"0,1")+",DEL=+1*Ni;");
+                    check(grid.points.size()==4 && grid.excluded_species==std::vector<std::string>{"Ni+"},
+                          "lost Ni+ exclusion in N series");
+                    const auto& hot=grid.points[reverse?2:0];
+                    const auto& actual=direct_state(hot);
+                    check(hot.ion_catalog_kind=="NASA9_pinned" && hot.candidates==argon.points[0].candidates &&
+                          actual.properties.enthalpy_J==expected.properties.enthalpy_J &&
+                          actual.pressure_Pa==expected.pressure_Pa,"DEL=+1*Ni changed pure Ar on NASA fallback");
+                    const auto& failed=grid.points[reverse?0:2];
+                    check(!failed.output && !failed.skipped && !failed.error.empty() &&
+                          failed.error==nickel.points.at(0).error,"lost genuine NASA nickel error");
+                    const auto& bas=grid.points[reverse?1:3];
+                    const auto& state=direct_state(bas);
+                    check(bas.ion_catalog_kind=="local_astra_bas_unverified" &&
+                          std::none_of(state.amounts.begin(),state.amounts.end(),[](const auto& a){return a.name=="Ni+";}) &&
+                          std::any_of(state.amounts.begin(),state.amounts.end(),[](const auto& a){return a.name=="Ni" && a.moles>0;}),
+                          "DEL=+1*Ni lost on returning to BAS");
+                }
             }
         }
 
@@ -895,6 +921,25 @@ void check_incomp_tables(const std::filesystem::path& path={}) {
         check_alias(feed+",FIX=K*NaCl-.1"+padded,"NaCl(c)","Na01Cl(c)",.1);
         check_alias(feed+",DEL=K*NaCl"+padded,"NaCl(c)","Na01Cl(c)",0);
         if(mode=="Ion") {
+            // A BAS-only ion outside the feed must resolve in standalone
+            // Incomp too, even if the temperature requires NASA gases.
+            const std::string argon=";\nAr,800,9500,50,5,0,0,0,0,0,10000;\nEND";
+            const auto plain=run(prefix+"9000,5000,[Ar]=1"+argon);
+            const auto solo=run(prefix+"9000,5000,[Ar]=1,DEL=+1*Ni01"+argon);
+            const auto mix=run(prefix+"9000,5000,[Ar]=1,[Ni]=N0,N0=0,1,DEL=+1*Ni01"+argon);
+            check(solo.excluded_species==std::vector<std::string>{"Ni+"} &&
+                  mix.excluded_species==solo.excluded_species,"Incomp lost the verified inactive ion");
+            for(std::size_t i=0;i<2;++i) {
+                const auto& expected=plain.points.at(i);
+                for(const auto* pt:{&solo.points.at(i),&mix.points.at(i)}) {
+                    check(pt->incomp_bas==(i==1) && pt->candidates==expected.candidates &&
+                          direct_state(*pt).properties.enthalpy_J==direct_state(expected).properties.enthalpy_J,
+                          "inactive Incomp ion changed the Ar result");
+                }
+            }
+            check(!mix.points.at(2).output && mix.points[2].error.find("+1*Ni01")!=std::string::npos &&
+                  mix.points.at(3).output && mix.points[3].incomp_bas,"active Incomp ion lost its constraint");
+
             // All Cu is bound. NASA needs data for the remaining argon only.
             const std::string copper=",(6.3546%Cu),(93.6454%Ar)";
             const std::string ion="+1*Cu01,800,9500,50,5,0,0,0,0,0,10000;\nEND";

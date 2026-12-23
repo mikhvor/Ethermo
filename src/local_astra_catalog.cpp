@@ -218,7 +218,7 @@ void load_inactive_exclusions(DosJob& job,std::string_view bytes,const std::vect
     std::vector<ElementVector> absent;
     std::vector<const DosExclusion*> requested;
     for(const auto& entry:job.exclusions) {
-        if(neutral_only && entry.charge)continue;
+        if(entry.electron || (neutral_only && entry.charge))continue;
         if(job.astra_overlay_database && job.astra_user_species &&
            std::any_of(job.astra_user_species->begin(),job.astra_user_species->end(),[&](const auto& row){
                return row.atoms==entry.atoms && row.condensed==entry.condensed && row.charge==entry.charge;
@@ -656,7 +656,7 @@ static void load_incomp_base(DosJob& job,const fs::path& file,std::optional<std:
         if(!job.exclusions.empty()) {
             // Only supported compositions contributed BAS rows. A gas
             // confined to a NASA composition still needs its BAS identity.
-            load_inactive_exclusions(trial,bytes,feeds,base->rows,true);
+            load_inactive_exclusions(trial,bytes,feeds,base->rows,!trial.ionized);
             job.inactive_bas_exclusions=std::move(trial.inactive_bas_exclusions);
         }
         job.incomp_base=std::move(base);

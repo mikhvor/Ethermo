@@ -1039,7 +1039,7 @@ void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosR
         checkpoint();
         const auto& inactive=job.inactive_bas_exclusions;
         const bool inactive_ion=noion && excluded.charge!=0 && !excluded.electron;
-        const bool inactive_incomp=job.incomp_base && !excluded.charge;
+        const bool inactive_incomp=job.incomp_base && !excluded.electron;
         const bool absent=(job.local_astra_catalog_source=="ASTRA.BAS" || inactive_ion || inactive_incomp) &&
             std::any_of(inactive.begin(),inactive.end(),[&](const auto& row){
                 if(row.atoms!=excluded.atoms || row.condensed!=excluded.condensed || row.charge!=excluded.charge)return false;
@@ -1051,7 +1051,7 @@ void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosR
             });
         // A DEL verified in BAS may only apply to another N composition.
         // Keep its name for this row without requiring a NASA counterpart.
-        const bool absent_here=fallback && fallback->feed && !excluded.charge &&
+        const bool absent_here=fallback && fallback->feed && !excluded.electron &&
                                !dos_species_compatible(excluded.atoms,*fallback->feed);
         const auto* catalog=absent ? &inactive : absent_here ? &fallback->identities : &data;
         // An excluded BAS gas need not exist in NASA. Keep its verified
