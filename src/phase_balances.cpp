@@ -62,7 +62,7 @@ void eliminate(Vector& dst,const Vector& src,double a,double b) {
 } // namespace
 
 double fixed_feed_target(const Vector& direction,const Request& original,const std::vector<int>& active,
-                         const std::vector<std::pair<const Species*,double>>& fixed) {
+                         const std::vector<std::pair<const Species*,double>>& fixed,double charge_factor) {
     if(direction.size()!=active.size())throw TPNumericalError("Missing phase balance direction");
     Vector coefficients=direction,amounts;
     for(Index j=0;j<active.size();++j) {
@@ -72,10 +72,62 @@ double fixed_feed_target(const Vector& direction,const Request& original,const s
     for(const auto& item:fixed) {
         if(original.budget)original.budget->checkpoint();
         if(!item.second)continue;
-        coefficients.push_back(-dot(direction,*item.first,active));
+        coefficients.push_back(checked_integer(-dot(direction,*item.first,active)-
+                                               checked_integer(charge_factor*item.first->charge)));
         amounts.push_back(item.second);
     }
     return projected_feed(coefficients,amounts);
+}
+
+bool redundant_charge(const Request& original,const std::vector<int>& active,std::size_t rank,
+                      const std::vector<const Species*>& gases,const std::vector<const Species*>& solids,
+                      const std::vector<std::pair<const Species*,double>>& fixed,double fixed_charge) {
+    const auto m=active.size();
+    std::vector<Vector> rows(m,Vector(m+1));
+    for(Index j=0;j<m;++j)rows[j][j]=1;
+    Vector relation(m+1);
+    relation.back()=1;
+    for(const auto* group:{&gases,&solids})for(const auto* s:*group) {
+        if(original.budget)original.budget->checkpoint();
+        const double q=checked_integer(dot(relation,*s,active)+checked_integer(relation.back()*s->charge));
+        Index pivot=rows.size();
+        Vector values;
+        for(Index i=0;i<rows.size();++i) {
+            const double v=dot(rows[i],*s,active);
+            values.push_back(v);
+            if(v && (pivot==rows.size() || std::abs(v)<std::abs(values[pivot])))pivot=i;
+        }
+        if(pivot==rows.size()) {
+            if(q)return false;
+            continue;
+        }
+        if(q)eliminate(relation,rows[pivot],values[pivot],q);
+        for(Index i=0;i<rows.size();++i)if(i!=pivot && values[i])
+            eliminate(rows[i],rows[pivot],values[pivot],values[i]);
+        rows.erase(rows.begin()+pivot);
+    }
+    const double factor=relation.back();
+    relation.pop_back();
+    if(!factor || m-rows.size()!=rank)return false;
+    // Every remaining row is a separate dependency among the elements.
+    // A compatible charge equation alone cannot certify these balances.
+    for(auto& row:rows) {
+        row.pop_back();
+        if(fixed_feed_target(row,original,active,fixed)!=0)return false;
+    }
+    // relation.atoms + factor * charge = 0 for every free species.
+    // Test the same identity against the original feed minus all FIX.
+    if(fixed_feed_target(relation,original,active,fixed,factor)==0)return true;
+
+    // One element supplied entirely in a fixed charge ratio can be off
+    // by two ULPs after mass normalization, just as for an explicit FIX
+    // of its ion. Never round a difference between two charged groups.
+    if(!rows.empty() || std::count_if(relation.begin(),relation.end(),[](double c){return c!=0;})!=1)return false;
+    const auto j=std::find_if(relation.begin(),relation.end(),[](double c){return c!=0;})-relation.begin();
+    const auto e=active[j];
+    for(const auto& item:fixed)if(item.second && item.first->atoms[e])return false;
+    const double b=original.element_moles[e],expected=factor*fixed_charge/relation[j];
+    return expected>0 && std::isfinite(expected) && std::nextafter(std::nextafter(b,expected),expected)==expected;
 }
 
 bool reconcile_fixed_feed(PairedPhase& row,const Request& original,const std::vector<int>& active,

@@ -180,6 +180,55 @@ def check_excluded_neutral(path):
     assert "neutral carrier for element Ar" in point["error"]
 
 
+def check_fixed_electron_balance(path):
+    # DEL leaves the cation as the only argon carrier. The fixed electron
+    # count then repeats the element balance, including its rounding to kg.
+    rows = ("\nAr,300,6000,35,5,0,0,0,0,0,0;\nHe,300,6000,35,5,0,0,0,0,0,0;"
+            "\n+1*Ar,300,6000,35,5,0,0,0,0,0,10000;\nENDEND")
+    for mode, electron in (("Inbibl", "e-"), ("Incomp", "эл.газ")):
+        for coord, energy, key in (("P=.1", "I", "tp_result"), ("V=1", "U", "tv_result")):
+            def solve(axis, n="1", *, names=None, failed=False):
+                source = (f"<Ion<{mode}>{coord},{axis},(3.9948%Ar),(96.0052%He),"
+                          f"DEL=Ar,FIX={electron}-{n};" + rows)
+                _, point = run(path, source, "cp866", candidates=names, failed=failed)
+                if failed:
+                    assert "charge" in point["error"].lower(), point
+                    return
+                state = point["result"] if axis.startswith("T=") else point["result"][key]
+                amounts = {sp["name"]: sp["amount_mol"] for sp in state["species"]}
+                assert amounts.keys() == {"Ar+", "He", "e-"} and amounts["e-"] == 1
+                near(amounts["Ar+"], 1)
+                near(amounts["He"], 960.052 / 4.002602)
+                near(state["temperature_K"], 2500, 3e-7)
+                return state
+
+            state = solve("T=2500")
+            props = state["properties"]
+            target = props["enthalpy_J"]
+            if energy == "U":
+                target -= state["pressure_Pa"] * props["ideal_gas_volume_m3"]
+            solve(f"{energy}={target/1000:.17g}")
+            solve(f"S={props['entropy_J_per_K']/1000:.17g}", names="e-,He,Ar+")
+            solve("T=2500", "1.0000000001", failed=True)
+            solve("T=2500", ".5", failed=True)
+
+    # Both cations carry one Xe. Matching He + Ar to the electron count
+    # cannot compensate for an inconsistent Xe inventory.
+    rows = "".join(f"\n{name},300,6000,35,5,0,0,0,0,0,0;"
+                   for name in ("Ar", "He", "Xe", "+1*ArXe", "+1*HeXe"))
+    for xe, n, invalid in (("2", "6.524506329589965", False),
+                           ("2.0000000001", "6.524506329310513", True)):
+        source = (f"<Ion<Inbibl>P=.1,T=2500,[Ar]=1,[He]=1,[Xe]={xe},"
+                  f"DEL=Ar,He,Xe,FIX=e--{n};" + rows + "\nENDEND")
+        _, p = run(path, source, "cp866", failed=invalid)
+        if invalid:
+            assert "charge" in p["error"].lower()
+        else:
+            amounts = {sp["name"]: sp["amount_mol"] for sp in p["result"]["species"]}
+            near(amounts["ArXe+"], float(n) / 2)
+            near(amounts["HeXe+"], float(n) / 2)
+
+
 def check_noion_exclusions(path):
     # A disabled ion may occur in multiple fits, even with no fit at T.
     # Its DEL still removes the manual entry and appears once in the report.
@@ -247,6 +296,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-private-ions-") as directory:
     job = Path(directory) / "job.inp"
     check_shared_chloride(job)
     check_excluded_neutral(job)
+    check_fixed_electron_balance(job)
     check_noion_exclusions(job)
     for directive in ("<Ion<Inbibl>", "<Inbibl>", "<Noion<Inbibl>"):
         round_trip(job, directive, "utf8", False)

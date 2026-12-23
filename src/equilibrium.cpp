@@ -2345,7 +2345,14 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
         double original=0;for(double v:row)original+=v*v;
         for(const auto& b:basis) {double projection=0;for(size_t i=0;i<row.size();++i)projection+=row[i]*b[i];for(size_t i=0;i<row.size();++i)row[i]-=projection*b[i];}
         double length=0;for(double v:row)length+=v*v;
-        if(length<=std::max(1.0,original)*1e-24)throw std::runtime_error("Charge balance is linearly dependent on element balances");
+        if(length<=std::max(1.0,original)*1e-24) {
+            if(!fixed_electron || !detail::redundant_charge(full_req,model.active_elements,independent.size(),
+                                                            model.gases,model.solids,fixed,fixed_net_charge))
+                throw std::runtime_error("Charge balance is inconsistent with element balances or could not be verified");
+            // Only the Newton row is redundant. Keep all charged species
+            // and verify their amounts against the original ionized request.
+            req.ionized=false;
+        }
     }
     // Partial FIX needs every free element in the projection. Dropping
     // a dependent row could hide an excess smaller than the bulk feed.
@@ -3375,6 +3382,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
         result.charge_residual_mol=positive-negative;
         if(std::abs(result.charge_residual_mol)>1e-9*std::max(positive,negative))throw std::runtime_error("Charge balance failed verification");
         if(req.ionized)result.max_kkt_residual=std::max(result.max_kkt_residual,std::abs(state.residual[phase_start-1]));
+        else detail::verify_remaining_charge(result.amounts,full_req.fixed_species);
     }
     verify_elements(full_req,data,result);
     // Independent relative checks expose small missing elemental contributions

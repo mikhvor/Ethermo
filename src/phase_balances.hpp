@@ -14,7 +14,14 @@ struct PairedPhase {
 // of FIX could lose a small excess to rounding.
 double fixed_feed_target(const std::vector<double>& direction,const Request& original,
                          const std::vector<int>& active,
-                         const std::vector<std::pair<const Species*,double>>& fixed);
+                         const std::vector<std::pair<const Species*,double>>& fixed,double charge_factor=0);
+
+// A fixed electron may leave the charge row in the span of the elemental
+// rows. Prove the relation using integral stoichiometry before dropping it
+// from Newton's system. Include even the currently inactive condensates.
+bool redundant_charge(const Request& original,const std::vector<int>& active,std::size_t rank,
+                      const std::vector<const Species*>& gases,const std::vector<const Species*>& solids,
+                      const std::vector<std::pair<const Species*,double>>& fixed,double fixed_charge);
 
 // For an already computed trial, only accept the original target when it
 // agrees with the one used to obtain that trial.

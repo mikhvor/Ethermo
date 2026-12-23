@@ -83,6 +83,34 @@ int main(){try{
         check(fixed_amount(electron_result,"e-")==.25 && std::abs(fixed_amount(electron_result,"H+")-.25)<1e-9 &&
               std::abs(fixed_amount(electron_result,"H")-.75)<1e-9 && std::abs(electron_result.charge_residual_mol)<1e-9,
               "fixed electron with free positive ion");
+        // With no neutral H, each H atom must carry +1. A fixed
+        // electron repeats that equation. Retain the ions in the state.
+        auto forced=req;
+        forced.candidates={"H+","Ar","e-"};
+        forced.fixed_species={{"e-",1}};
+        const auto all_ions=solve(forced,plasma);
+        check(all_ions.ionized && fixed_amount(all_ions,"e-")==1 &&
+              std::abs(fixed_amount(all_ions,"H+")-1)<1e-9 &&
+              std::abs(all_ions.charge_residual_mol)<1e-9 && all_ions.max_kkt_residual<1e-8,
+              "fixed electron repeats H+ balance");
+        auto mismatch=forced;mismatch.fixed_species={{"e-",1+1e-10}};
+        check(rejects(mismatch),"incompatible electron passed a loose charge check");
+        // Now Q = H + 2 Ar. Neither elemental row alone implies Q.
+        Species ar2=ar;ar2.name="Ar+2";ar2.charge=2;
+        auto two_ions=plasma;two_ions.push_back(ar2);
+        forced.candidates={"Ar+2","H+"};forced.fixed_species={{"e-",3}};
+        const auto both=solve(forced,two_ions);
+        check(std::abs(fixed_amount(both,"Ar+2")-1)<1e-9 &&
+              std::abs(fixed_amount(both,"H+")-1)<1e-9 && fixed_amount(both,"e-")==3,
+              "coupled dependent charge balance");
+        // A neutral phase of H breaks that dependence and can absorb
+        // the excess even though only H+ is present in the gas.
+        auto condensed=plasma;
+        condensed.push_back({"Hs",{0,1,0,0},true,{},true,-1,"synthetic"});
+        forced.candidates={"H+","Hs","Ar"};forced.fixed_species={{"e-",.25}};
+        const auto split=solve(forced,condensed);
+        check(std::abs(fixed_amount(split,"Hs")-.75)<1e-9 &&
+              std::abs(fixed_amount(split,"H+")-.25)<1e-9,"independent charge with solid");
         // Opposite fixed charges cancel exactly; they must not mask a very
         // small imbalance of the remaining positive and negative ions.
         Species h2plus{"H2+",{0,2,0,0},false,{},true,25,"synthetic",1};
