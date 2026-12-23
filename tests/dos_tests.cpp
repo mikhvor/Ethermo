@@ -3909,7 +3909,7 @@ int main() {
             auto n2=find_species(data,"N2"),n=find_species(data,"N"),np=find_species(data,"N+"),electron=find_species(data,"e-");
             for(auto* sp:{&n2,&n,&np,&electron}){sp->intervals.resize(1);sp->intervals[0].minimum_K=300;sp->intervals[0].maximum_K=2000;}
             auto solid=n2;solid.name="N2(cr)";solid.condensed=true;solid.intervals[0].minimum_K=500.5;solid.intervals[0].maximum_K=501.5;
-            std::vector<Species> only_n2{n2,n,np,electron,solid};
+            std::vector<Species> only_n2{n2,n,np,electron};
             for(bool ionized:{false,true}) {
                 bool fallback=false;
                 testing::ScopedShockSegmentOverride segment([&]{fallback=true;return ShockSegmentSearch{};});
@@ -3917,8 +3917,14 @@ int main() {
                 DosOptions options;options.shock_temperature_auto=true;options.t_min=500;options.t_max=501;
                 const auto outcome=execute_dos(parse_dos(ionized?"<Ion<Shock>P=.1,I=1,V=.1,WS=8000,(100%N2);":"<Noion<Shock>P=.1,I=1,V=.1,WS=8000,(100%N2);"),options,only_n2);
                 testing::set_shock_pressure_hook({});
-                check(!fallback && outcome.status=="failed" && !outcome.points[0].shock_segment_search,"partial condensate or fatal WS triggered fallback");
+                check(!fallback && outcome.status=="failed" && !outcome.points[0].shock_segment_search,"fatal gas-only WS triggered fallback");
                 check(outcome.points[0].shock_pressure_trace && outcome.points[0].shock_pressure_trace->status==ShockPressureStatus::fatal && outcome.points[0].error.find("forced direct fatal")!=std::string::npos,"fatal WS trace or reason lost");
+                // With a compatible condensate, plan the segments before attempting a gas-only solve.
+                auto with_condensate=only_n2;
+                with_condensate.push_back(solid);
+                const auto mixed=execute_dos(parse_dos(ionized?"<Ion<Shock>P=.1,I=1,V=.1,WS=8000,(100%N2);":"<Noion<Shock>P=.1,I=1,V=.1,WS=8000,(100%N2);"),options,with_condensate);
+                check(fallback && mixed.points[0].shock_segment_search && !mixed.points[0].shock_pressure_trace,
+                      "compatible condensate bypassed WS segment selection");
             }
         }
         {

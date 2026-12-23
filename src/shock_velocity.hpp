@@ -13,7 +13,7 @@ class ShockSampledVelocityUnbracketed : public std::runtime_error {
 public: using std::runtime_error::runtime_error;
 };
 enum class ShockPressureStage { scan, endpoint, refinement };
-enum class ShockPressureStatus { started, ok, unbracketed, fatal, cancelled, deadline, velocity_unbracketed };
+enum class ShockPressureStatus { started, ok, unbracketed, fatal, cancelled, deadline, velocity_unbracketed, expansion };
 struct ShockPressureProbe {
     double pressure_Pa{};
     ShockPressureStage stage{};
@@ -23,13 +23,13 @@ struct ShockPressureProbe {
 };
 struct ShockPressureTrace {
     std::array<ShockPressureProbe,163> probes{};
-    std::size_t count{},dropped{};
+    std::size_t count{},dropped{},expansion_edges{};
     ShockPressureStatus status{ShockPressureStatus::started};
     std::array<char,256> error{};
     bool error_truncated{};
     bool interrupted{};
     CalculationCancelled::Reason interruption_reason{CalculationCancelled::Reason::cancelled};
-    void reset() noexcept { for(auto& p:probes)p=ShockPressureProbe{};count=0;dropped=0;status=ShockPressureStatus::started;error={};error_truncated=false;interrupted=false;interruption_reason=CalculationCancelled::Reason::cancelled; }
+    void reset() noexcept { for(auto& p:probes)p=ShockPressureProbe{};count=0;dropped=0;expansion_edges=0;status=ShockPressureStatus::started;error={};error_truncated=false;interrupted=false;interruption_reason=CalculationCancelled::Reason::cancelled; }
 };
 static_assert(sizeof(ShockPressureTrace)<=64*1024,"Shock pressure trace exceeds its per-search limit");
 // Searches one supplied pressure interval. The parameter is the material
@@ -54,7 +54,7 @@ ShockVelocityResult solve_shock_velocity(const ShockVelocityRequest&,const std::
 ShockVelocityResult solve_shock_velocity_auto(const ShockRequest&,double particle_velocity_jump_m_s,
                                               const std::vector<Species>&);
 // A caller-owned trace remains valid after failure or cancellation. Only
-// validated unbracketed energy roots may be omitted at scan edges.
+// validated energy misses and explicitly enabled expansions may be omitted at scan edges.
 ShockVelocityResult solve_shock_velocity_auto_strict(const ShockRequest&,double,
                                               const std::vector<Species>&,ShockPressureTrace&);
 #ifdef ETHERMO_SHOCK_VELOCITY_TESTING

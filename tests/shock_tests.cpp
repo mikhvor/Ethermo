@@ -1,5 +1,6 @@
 #include "shock.hpp"
 #include "command.hpp"
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -7,7 +8,82 @@ using namespace ethermo;
 namespace {
 void check(bool v,const char* s){if(!v)throw std::runtime_error(s);}
 template<class F> void reject(F f){bool failed=false;try{f();}catch(const std::runtime_error&){failed=true;}check(failed,"invalid shock accepted");}
+void check_condensed_shock(){
+ // Equal standard chemical potentials for C(g) and C(s) fix the carbon
+ // partial pressure at 1 bar. H supplies the remaining 2 bar at equilibrium.
+ Interval fit{200,2000,{}};fit.coefficients[2]=2.5;
+ Species h{"H",{0,1,0,0},false,{fit},false,0,"analytic"};
+ Species c{"C",{1,0,0,0},false,{fit},false,0,"analytic"};
+ auto solid=c;solid.name="C(s)";solid.condensed=true;
+ auto inactive=solid;inactive.name="C(s2)";inactive.intervals[0].coefficients[8]=-1;
+ const std::vector<Species> data{h,c,solid,inactive};
+ ElementVector feed{1.5,1,0,0};
+ const double n=1/(*element_basis_kg(feed));feed[0]*=n;feed[1]*=n;
+ const double t=400,p1=standard_pressure,p2=3*p1;
+ const double v2=1.5*n*gas_constant*t/p2,v1=1.5*v2;
+ const double h2=6.25*n*gas_constant*t,s2=n*gas_constant*(6.25*std::log(t)-std::log(2.));
+ const double h1=h2-p2*v2-.5*(p1+p2)*(v1-v2)+p1*v1;
+ ShockRequest q{p1,h1,v1,p2,350,450,feed,{"H","C","C(s)","C(s2)"},false};
+ reject([&]{solve_shock_ps(q,data);});
+ q.allow_condensed=true;
+ const auto wave=solve_shock_ps(q,data);
+ const auto& tp=wave.tp_result;
+ check(std::abs(tp.temperature_K-t)<1e-5 && std::abs(wave.hugoniot_residual_J_kg)<1e-9*wave.energy_scale_J_kg,
+       "mixed-phase shock energy");
+ check(std::abs(tp.properties.ideal_gas_volume_m3/v2-1)<1e-8 &&
+       std::abs(wave.particle_velocity_jump_m_s/std::sqrt((p2-p1)*(v1-v2))-1)<1e-8,"condensate counted as gas");
+ check(std::abs(tp.properties.enthalpy_J/h2-1)<1e-8 && std::abs(tp.properties.entropy_J_per_K/s2-1)<1e-8,
+       "incorrect pure condensate or gas mixing properties");
+ const auto amount=[](const Result& x,const char* name,bool condensed){
+  for(const auto& a:x.amounts)if(a.name==name && a.condensed==condensed)return a.moles;
+  throw std::runtime_error("missing shock phase");
+ };
+ check(std::abs(amount(tp,"H",false)/n-1)<1e-8 && std::abs(amount(tp,"C",false)/n-.5)<1e-8 &&
+       std::abs(amount(tp,"C(s)",true)/n-1)<1e-8 && amount(tp,"C(s2)",true)==0,"incorrect gas/solid equilibrium");
+ check(std::any_of(wave.warnings.begin(),wave.warnings.end(),[](const auto& text){
+  return text.find("gas volume")!=std::string::npos && text.find("condensate volume")!=std::string::npos;
+ }),"missing gas volume warning");
+
+ // A valid energy root at zero gas volume cannot serve as the downstream state.
+ auto liquid=q;
+ liquid.element_moles={1,0,0,0};
+ const double carbon_moles=1/(*element_basis_kg(liquid.element_moles));
+ liquid.element_moles[0]=carbon_moles;
+ liquid.candidates={"C","C(s)"};
+ liquid.initial_enthalpy_J_kg=2.5*carbon_moles*gas_constant*t
+     +.5*(p1-p2)*liquid.initial_volume_m3_kg;
+ bool gas_required=false;
+ try{(void)solve_shock_ps(liquid,data);}
+ catch(const std::runtime_error& ex){gas_required=std::string(ex.what())=="Shock final state requires a gas phase";}
+ check(gas_required,"zero gas accepted as the final shock state");
+
+ // A forged endpoint must fail validation before the energy bracket is tested.
+ const auto invalid=[&](auto mutate){
+  unsigned probes=0;
+  reject([&]{solve_shock_ps_with_evaluator(q,data,[&](double temperature){
+   auto x=solve(Request{temperature,p2,feed,q.candidates,false},data);
+   mutate(x);++probes;return x;
+  });});
+  check(probes==1,"invalid mixed-phase equilibrium passed endpoint validation");
+ };
+ invalid([](Result& x){x.max_kkt_residual=1;});
+ invalid([](Result& x){x.properties.ideal_gas_volume_m3*=5./3.;});
+ invalid([](Result& x){x.properties.enthalpy_J+=10000;});
+ invalid([](Result& x){x.properties.entropy_J_per_K+=10000;});
+ // Keep H, S and the gas volume consistent with the forged carbon surplus.
+ invalid([&](Result& x){
+  for(auto& a:x.amounts)if(a.name==solid.name)a.moles+=n;
+  x.properties.enthalpy_J+=n*2.5*gas_constant*x.temperature_K;
+  x.properties.entropy_J_per_K+=n*2.5*gas_constant*std::log(x.temperature_K);
+ });
+ // Removing or relabelling a zero-amount phase preserves every bulk balance.
+ invalid([&](Result& x){for(auto& a:x.amounts)if(a.name==inactive.name)a.condensed=false;});
+ invalid([&](Result& x){
+  x.amounts.erase(std::remove_if(x.amounts.begin(),x.amounts.end(),[&](const auto& a){return a.name==inactive.name;}),x.amounts.end());
+ });
+}
 void run(){
+ check_condensed_shock();
  Interval interval{200,2000,{}};interval.coefficients[2]=2.5;
  Species h{"H",{0,1,0,0},false,{interval},false,0,"analytic"};std::vector<Species> data{h};
  ElementVector atom{};atom[1]=1;const double mol=1/(*element_basis_kg(atom));atom[1]=mol;
@@ -35,11 +111,18 @@ void run(){
  check(std::abs(mild_result.particle_velocity_jump_m_s/(exact_flux*exact_dv)-1)<1e-6,"mild shock particle velocity");
  check(std::abs(mild_result.shock_speed_m_s/(exact_flux*v1)-1)<1e-6,"mild shock front velocity");
  auto bad=r;bad.final_pressure_Pa=p1;reject([&]{solve_shock_ps(bad,data);});
+ // A converged energy root on the expanding branch has a distinct outcome.
+ auto expansion=r;expansion.initial_volume_m3_kg=.5*v.tp_result.properties.ideal_gas_volume_m3;
+ expansion.initial_enthalpy_J_kg=v.internal_energy_J_kg+p1*expansion.initial_volume_m3_kg
+    -.5*(p1+p2)*(expansion.initial_volume_m3_kg-v.tp_result.properties.ideal_gas_volume_m3);
+ bool expanded=false;try{(void)solve_shock_ps(expansion,data);}catch(const ShockExpansion&){expanded=true;}
+ check(expanded,"verified expansion was not classified");
  bad=r;bad.initial_volume_m3_kg=.01;reject([&]{solve_shock_ps(bad,data);});
  bad=r;bad.minimum_K=500;bad.maximum_K=600;reject([&]{solve_shock_ps(bad,data);});
  bad=r;bad.element_moles[1]/=2;reject([&]{solve_shock_ps(bad,data);});
  bad=r;bad.candidates.push_back("H");reject([&]{solve_shock_ps(bad,data);});
  auto solid=h;solid.name="H(s)";solid.condensed=true;auto phases=data;phases.push_back(solid);bad=r;bad.candidates.push_back(solid.name);reject([&]{solve_shock_ps(bad,phases);});
+ bad.allow_condensed=true;bad.candidates={solid.name};reject([&]{solve_shock_ps(bad,phases);});
  auto forged=[&](double t){return solve(Request{t,p2,atom,{"H"},false},data);};
  reject([&]{solve_shock_ps_with_evaluator(r,data,[&](double t){auto x=forged(t);x.properties.ideal_gas_volume_m3*=2;return x;});});
  reject([&]{solve_shock_ps_with_evaluator(r,data,[&](double t){auto x=forged(t);x.properties.enthalpy_J+=10000;return x;});});

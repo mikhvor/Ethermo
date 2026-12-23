@@ -28,7 +28,7 @@ ShockSegmentSearch search_shock_segments(const ShockRequest& input, double jump,
         const auto& s = plan.segments[i]; auto& a = out.attempts[i];
         for (auto k : s.coverage.available) {
             const auto& v = plan.species.at(k);
-            (v.condensed ? a.omitted_condensed : a.candidates).push_back(v.name);
+            (v.condensed && !input.allow_condensed ? a.omitted_condensed : a.candidates).push_back(v.name);
         }
         for (auto k : s.coverage.unavailable) {
             const auto& v = plan.species.at(k);
@@ -40,6 +40,7 @@ ShockSegmentSearch search_shock_segments(const ShockRequest& input, double jump,
     auto scratch=std::make_unique<ShockPressureTrace>();
     for (std::size_t i = plan.segments.size(); i-- > 0;) {
         auto& attempt = out.attempts[i]; const auto& segment = plan.segments[i];
+        ShockPressureTrace* trace=nullptr;
         const auto record_scan = [&](ShockSegmentStatus status, const std::exception& e) {
             try { budget.checkpoint(); }
             catch (const CalculationCancelled& stopped) {
@@ -47,6 +48,7 @@ ShockSegmentSearch search_shock_segments(const ShockRequest& input, double jump,
                 out.stop_reason = stopped.what();
                 return false;
             }
+            if(trace)attempt.expansion_edges=trace->expansion_edges;
             attempt.status = status;
             attempt.error = e.what();
             return true;
@@ -59,18 +61,19 @@ ShockSegmentSearch search_shock_segments(const ShockRequest& input, double jump,
             if (input.ionized) {
                 validate_ion_candidates(input.element_moles,segment.first_interior_K,attempt.candidates,catalog,true,exclusions,&budget);
                 validate_ion_candidates(input.element_moles,segment.last_interior_K,attempt.candidates,catalog,true,exclusions,&budget);
-                validate_automatic_neutral_coverage(input.element_moles,attempt.candidates,catalog,exclusions,{},&budget,true);
+                validate_automatic_neutral_coverage(input.element_moles,attempt.candidates,catalog,exclusions,{},&budget,!input.allow_condensed);
             }
             auto q = input;
             q.minimum_K = segment.first_interior_K;
             q.maximum_K = segment.last_interior_K;
             q.candidates = attempt.candidates;
             q.budget = &budget;
-            ShockPressureTrace* trace=scratch.get();
+            trace=scratch.get();
             if(retained_traces<8) {attempt.pressure_trace=std::make_shared<ShockPressureTrace>();trace=attempt.pressure_trace.get();++retained_traces;}
             else attempt.pressure_trace_omitted=true;
             auto result = solve_shock_velocity_auto_strict(q, jump, catalog,*trace);
             budget.checkpoint();
+            attempt.expansion_edges=trace->expansion_edges;
             attempt.result = std::move(result);
             attempt.status = ShockSegmentStatus::found;
         } catch (const CalculationCancelled& e) {

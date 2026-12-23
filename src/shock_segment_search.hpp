@@ -14,6 +14,7 @@ struct ShockSegmentAttempt {
     std::optional<ShockVelocityResult> result;
     std::shared_ptr<ShockPressureTrace> pressure_trace;
     bool pressure_trace_omitted{};
+    std::size_t expansion_edges{};
     std::string error;
 };
 struct ShockSegmentSearch {

@@ -89,6 +89,10 @@ int main(){try {
     ws_search.attempts[0].status=ShockSegmentStatus::failed;
     ws_search.attempts[0].error="failed segment";
     ws_search.attempts[0].result=ws_search.attempts[1].result; // A failed segment must not expose stale state.
+    const auto checked_json=dos_json(ws);
+    check(checked_json.find("\"shock_velocity\":")!=std::string::npos &&
+          checked_json.find("\"shock_velocity\":")==checked_json.rfind("\"shock_velocity\":"),
+          "failed WS segment exposed stale state in JSON");
     auto& ws_tp=ws_search.attempts[1].result->state.tp_result;
     ws_tp.amounts.push_back({"trace",false,9e-7});
     const auto value=[](const std::string& text,const std::string& species){const auto start=text.find("Состав, ");check(start!=std::string::npos,"WS composition missing");const auto at=text.find(species+"=",start);check(at!=std::string::npos && at<text.find('\n',start),"WS species missing");return std::stod(text.substr(at+species.size()+1));};

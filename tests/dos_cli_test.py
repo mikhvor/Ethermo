@@ -2958,6 +2958,61 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     report = ws_miss.stdout.decode("utf-8")
     assert "ЧАСТИЧНЫЙ РЕЗУЛЬТАТ" in report and "Локально: P" in report
     assert "33 пробы давления" in report and "Между пробами поиск не проводился" in report
+    # Expansion can be set aside at scan edges only after verifying the energy root.
+    air = "<Shock<Noion<PrFull<InTE>P=.1,I=0,V=2.5,WS=500,(80%N2[500]),(20%O2[1000]);"
+    steam = "<Noion<Shock<PrFull>P=.1,I=-11000,V=2.5,WS=500,(100%H2O);"
+    for source, target in ((air, 2952.0024), (steam, 1672.0292),
+                           (steam.replace("PrFull>", "PrFull<NoSol>"), 1672.0292)):
+        doc = parsed(job(source), 3)
+        point = doc["points"][0]
+        analysis = point["shock_segment_search"]
+        assert doc["status"] == "partial" and not analysis["complete"]
+        assert any("с расширением" in w for w in point["warnings"])
+        found, = [s for s in analysis["segments"] if s["status"] == "found"]
+        assert abs(found["result"]["tp_result"]["temperature_K"] - target) < .001
+        probes = found["pressure_trace"]["probes"]
+        skipped = found["expansion_edges"]
+        assert 0 < skipped < 33 and all(p["status"] == "expansion" for p in probes[:skipped])
+        assert all(p["status"] == "ok" for p in probes[skipped:])
+        assert found["result"]["tp_result"]["properties"]["ideal_gas_volume_m3"] < 2.5
+
+    sodium = parsed(job("<Noion<Shock<PrFull>P=.1,I=5000,V=2.5,WS=500,(100%Na);"), 3)
+    point = sodium["points"][0]
+    assert sodium["status"] == "partial" and any("нулевой объём газа" in w for w in point["warnings"])
+    found, = [s for s in point["shock_segment_search"]["segments"] if s["status"] == "found"]
+    assert found["result"]["used_condensate_only_probe"] is True
+    tp = found["result"]["tp_result"]
+    assert abs(tp["temperature_K"] - 1447.7347) < .001 and 0 < tp["properties"]["ideal_gas_volume_m3"] < 2.5
+    assert {x["name"] for x in tp["species"] if x["amount_mol"] > 0} == {"Na", "Na2"}
+    assert "Na(L)" in found["candidates"]
+
+    carbon = "<Noion<Shock<PrFull>P=.1,I=600,V=2.5,WS=500,(98%Ar),(2%C);"
+    doc = parsed(job(carbon), 3)
+    point = doc["points"][0]
+    assert doc["status"] == "partial" and any("Объём конденсата" in w for w in point["warnings"])
+    found, = [s for s in point["shock_segment_search"]["segments"] if s["status"] == "found"]
+    assert not doc["candidates"] and not point["candidates"]
+    assert "C(gr)" in found["candidates"] and "C(gr)" not in found["omitted_condensed"]
+    tp = found["result"]["tp_result"]
+    assert tp["volume_model"] == "gas_only_condensed_volume_ignored"
+    assert abs(tp["temperature_K"] - 2194.88) < .4
+    assert abs(tp["pressure_Pa"] - 323768) < 30
+    solid, = [x for x in tp["species"] if x["phase"] == "condensed"]
+    assert solid["name"] == "C(gr)" and abs(solid["amount_mol"] - 1.66514) < .00005
+    for mode in ("PrM", "PrC", "PrP", "PrR"):
+        output = job(carbon.replace("PrFull>", f"PrFull<{mode}>"), "--dos-output")
+        assert output.returncode == 3
+        lines = output.stdout.decode("utf-8").splitlines()
+        gas_line, = [line for line in lines if line.startswith("Состав, ")]
+        solid_line, = [line for line in lines if line.startswith("Конденсаты, ")]
+        assert "Ar=" in gas_line and "C(gr)=" not in gas_line
+        expected = solid["amount_mol"]
+        if mode in ("PrP", "PrR"):
+            assert "массовая доля рабочего тела" in solid_line
+            expected *= .0120107
+        else:
+            assert "моль/кг" in solid_line
+        assert abs(float(solid_line.split("C(gr)=")[1]) - expected) < 1e-10
     # A high-energy case needs a broader search; local roots remain diagnostics.
     ws_high="<Shock>P=.01,I=.1,V=.085,WS=8000,(80%N2),(20%O2);"
     ws_local=parsed(job(ws_high),3)

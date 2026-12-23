@@ -13,7 +13,7 @@ import sys
 import tempfile
 
 import cantera as ct
-from scipy.optimize import brentq
+from scipy.optimize import brentq, root
 
 if len(sys.argv) != 2:
     raise SystemExit(__doc__)
@@ -183,3 +183,73 @@ astra = success('<Shock>P=.01,I=.1,V=.085,WS=1500,(80%N2),(20%O2);',
 assert abs(astra['pressure_Pa']/1e6-32.3048)<0.05
 assert abs(astra['temperature_K']-1711.21)<5
 print('Shock WS=1500: pressure and temperature agree with one original ASTRA run within stated tolerances')
+
+
+def check_graphite_shock():
+    # One kg with Ethermo's NASA atomic masses. Gas volume only in both jump laws.
+    ar, carbon = .98/.039948, .02/.0120107
+    p1, h1, v1, jump = 100000., 600000., 2.5, 500.
+    gases = ['Ar', 'C', 'C2', 'C3', 'C4', 'C5']
+    species, phases, _ = nasa.load_species(gases + ['C(gr)'])
+    gas = ct.Solution(name='gas', thermo='ideal-gas', species=[species[n] for n in gases])
+    # Cantera requires a positive molar volume. Use a negligible pressure
+    # correction to the pinned graphite enthalpy instead of the default density.
+    solid = ct.Species.from_dict({**species['C(gr)'].input_data, 'equation-of-state':
+                                  {'model': 'constant-volume', 'molar-volume': 1e-20}})
+    graphite = ct.Solution(name='graphite', thermo='fixed-stoichiometry', species=[solid])
+
+    def equilibrium(t, p):
+        gas.TPX = t, p, {'Ar': 1}
+        graphite.TP = t, p
+        mix = ct.Mixture([(gas, ar), (graphite, carbon)])
+        mix.T, mix.P = t, p
+        mix.equilibrate('TP', solver='vcs', rtol=1e-12, max_steps=10000)
+        ng, ns = mix.phase_moles(0), mix.phase_moles(1)
+        h = (ng*gas.enthalpy_mole + ns*graphite.enthalpy_mole)/1000
+        s = (ng*gas.entropy_mole + ns*graphite.entropy_mole)/1000
+        return h, s, ng*R*t/p, dict(zip(mix.species_names, mix.species_moles))
+
+    def residual(x):
+        t, p = x[0]*2200, x[1]*p1
+        h, _, v, _ = equilibrium(t, p)
+        return (h-h1-.5*(p-p1)*(v1+v))/h1, (p-p1)*(v1-v)/jump**2-1
+
+    solution = root(residual, [1., 3.2], tol=1e-12)
+    assert solution.success and max(map(abs, solution.fun)) < 1e-10, solution
+    t, p = solution.x[0]*2200, solution.x[1]*p1
+    h, s, v, amounts = equilibrium(t, p)
+    assert 0 < v < v1 and p > p1 and amounts['C(gr)'] > 0
+
+    proc = run('<Noion<Shock<PrFull>P=.1,I=600,V=2.5,WS=500,(98%Ar),(2%C);')
+    assert proc.returncode == 3, (proc.returncode, proc.stderr, proc.stdout)
+    doc = json.loads(proc.stdout)
+    point = doc['points'][0]
+    assert doc['status'] == 'partial' and point['status'] == 'error' and 'result' not in point
+    search = point['shock_segment_search']
+    assert not search['complete'] and search['unchecked_boundaries_K']
+    segment, = [seg for seg in search['segments'] if seg['status'] == 'found']
+    assert segment['range_K'][0] < t < segment['range_K'][1]
+    assert set(segment['candidates']) == set(species) and not segment['omitted_condensed']
+    result = segment['result']
+    state = result['tp_result']
+    near(state['temperature_K'], t)
+    near(state['pressure_Pa'], p)
+    near(state['properties']['ideal_gas_volume_m3'], v)
+    near(state['properties']['enthalpy_J'], h)
+    near(state['properties']['entropy_J_per_K'], s)
+    near(result['internal_energy_J_kg'], h-p*v)
+    near(result['particle_velocity_jump_m_s'], jump)
+    near(result['shock_speed_relative_to_upstream_m_s'], v1*math.sqrt((p-p1)/(v1-v)))
+    assert abs(result['hugoniot_residual_J_kg']) < 1e-8*result['energy_scale_J_kg']
+    actual = {x['name']: x for x in state['species']}
+    assert set(actual) == set(amounts) and len(actual) == len(state['species'])
+    for name, value in amounts.items():
+        assert actual[name]['phase'] == phases[name]
+        assert value > 0 and abs(actual[name]['amount_mol']/value-1) < 1e-4, (name, value, actual[name])
+    for element, target in (('Ar', ar), ('C', carbon)):
+        total = sum(row['amount_mol']*species[n].composition.get(element, 0) for n, row in actual.items())
+        near(total, target, 1e-9)
+    print('Shock WS Ar/C: gas and graphite, balances and velocities match Cantera/SciPy')
+
+
+check_graphite_shock()

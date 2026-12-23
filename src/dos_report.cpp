@@ -3669,7 +3669,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                 shared_partial=true;partial_reason=e.what();
             }
         }
-        if(!mx_selection_stop)
+        if(!mx_selection_stop && !ws_auto)
             result.warnings.push_back("Вещества автоматически выбраны из доступной базы на весь температурный интервал поиска; совместимые виды без данных в этом интервале не учитываются.");
     } else if(automatic && (job.hp||job.uv||job.ps||job.vs) && (!job.fuel_points.empty() || !job.composition_points.empty())) {
         result.warnings.push_back("Вещества автоматически выбираются для каждой смеси на весь температурный интервал поиска.");
@@ -3957,6 +3957,14 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                 if(!std::isfinite(lo) || !(hi>lo))throw std::runtime_error("WS: нет температурного диапазона газовых данных");
                 auto coverage=automatic_ws_gas_candidates(free_elements,lo,hi,job.ionized,selection,result.excluded_species,active_budget,data);
                 apply_exclusions(coverage);
+                // Even with complete gas coverage, an available condensed
+                // phase requires a separate equilibrium on each interval.
+                for(const auto& sp:selection) {
+                    active_budget->checkpoint();
+                    if(!sp.condensed || sp.synthetic || !dos_species_compatible(sp.atoms,free_elements))continue;
+                    for(const auto& range:sp.intervals)if(range.minimum_K<=hi && range.maximum_K>=lo)
+                        throw PartialCoverageError("Automatic WS cannot assume gas-only equilibrium with compatible condensed phases. See segment results.");
+                }
             }
             if(shared_partial)throw PartialCoverageError(partial_reason);
             const bool select_per_point=automatic && !inverse_table && (!(job.hp||job.uv||job.ps||job.vs) || !job.fuel_points.empty() || !job.composition_points.empty());
@@ -4100,9 +4108,12 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
             } else if(job.shock) {
                 ShockRequest request{p*1e6,h*1000,v,job.shock_final_pressure_MPa?*job.shock_final_pressure_MPa*1e6:0,opts.t_min,opts.t_max,point_elements,point.candidates,job.ionized,active_budget};
                 if(job.shock_velocity_m_s) {
+                    request.allow_expansion_edges=ws_auto;
                     point.shock_pressure_trace=std::make_shared<ShockPressureTrace>();
                     point.shock_velocity_result=solve_shock_velocity_auto_strict(request,*job.shock_velocity_m_s,data,*point.shock_pressure_trace);
                     point.shock_result=std::move(point.shock_velocity_result->state);
+                    if(point.shock_pressure_trace->expansion_edges)
+                        point.warnings.push_back("WS: на краях сетки давлений пропущены проверенные состояния с расширением. Поиск неполный.");
                 } else point.shock_result=solve_shock_ps(request,data);
             } else if(job.vs && !has_mx) {
                 VSRequest request{v,s*1000,opts.t_min,opts.t_max,point_elements,point.candidates,ionized};
@@ -4589,6 +4600,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                 }
                 if(!std::isfinite(lo) || !(hi>lo)) throw std::runtime_error("WS: нет температурного диапазона газовых данных");
                 ShockRequest request{prepared.p*1e6,prepared.h*1000,prepared.v,0,lo,hi,point_elements,{},job.ionized,active_budget};
+                request.allow_condensed=true;
+                request.allow_expansion_edges=true;
                 #ifdef ETHERMO_DOS_SHOCK_TESTING
                 auto diagnostic=testing::shock_segment_override ? testing::shock_segment_override() : search_shock_segments(request,*job.shock_velocity_m_s,result.excluded_species,data,*active_budget);
                 #else
@@ -4613,6 +4626,15 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                 if(std::any_of(diagnostic.attempts.begin(),diagnostic.attempts.end(),[](const auto& a) {
                     return a.status==ShockSegmentStatus::velocity_unbracketed;
                 })) point.warnings.push_back("WS: на части температурных участков 33 пробы давления не охватили заданный перепад скорости. Между пробами возможны другие решения.");
+                if(std::any_of(diagnostic.attempts.begin(),diagnostic.attempts.end(),[](const auto& a) {
+                    return a.expansion_edges!=0;
+                })) point.warnings.push_back("WS: на краях сетки давлений пропущены проверенные состояния с расширением. Поиск неполный.");
+                if(std::any_of(diagnostic.attempts.begin(),diagnostic.attempts.end(),[](const auto& a) {
+                    return a.status==ShockSegmentStatus::found && a.result && a.result->state.tp_result.gas_only_condensed_volume_ignored;
+                })) point.warnings.push_back("WS: равновесие учитывает конденсат. Для расчёта сжатия и внутренней энергии принят объём газа. Объём конденсата не учитывается.");
+                if(std::any_of(diagnostic.attempts.begin(),diagnostic.attempts.end(),[](const auto& a) {
+                    return a.status==ShockSegmentStatus::found && a.result && a.result->state.used_condensate_only_probe;
+                })) point.warnings.push_back("WS: в промежуточных пробах без газа для поиска по энергии принят нулевой объём газа. В конечном состоянии есть газ.");
                 point.shock_segment_search=std::move(diagnostic);
                 result.warnings.push_back("WS: локальный поиск по диапазону данных газов; точные границы и область вне базы не проверены.");
             } catch(const CalculationCancelled& e) {
@@ -4679,6 +4701,10 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
         const auto& first=result.points.front().candidates;
         if(std::all_of(result.points.begin(),result.points.end(),[&](const DosPoint& p){return p.candidates==first;})) result.options.candidates=first;
     }
+    // A WS job has one upstream state. The initial gas-only selection
+    // does not describe the candidates of its temperature segments.
+    if(ws_auto && !result.points.empty() && result.points.front().shock_segment_search)
+        result.options.candidates.clear();
     size_t success=0,partial=0;
     for(const auto& p:result.points) {
         if((!p.error.empty() && !p.nozzle_condition_requests.empty() && !p.nozzle_sections.empty()) ||
@@ -4764,8 +4790,11 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
         }
     }
     if((result.job.astra_user_database || job.astra_overlay_database || inverse_bas || job.mx_catalog || missing_xe2 || missing_chloride) && result.status=="complete")result.status="partial";
-    for(const auto& point:result.points)if(point.shock_segment_search)for(const auto& attempt:point.shock_segment_search->attempts)
-        if(attempt.result) result.status="partial";
+    for(const auto& point:result.points) {
+        if(point.shock_result && point.shock_pressure_trace && point.shock_pressure_trace->expansion_edges)result.status="partial";
+        if(point.shock_segment_search)for(const auto& attempt:point.shock_segment_search->attempts)
+            if(attempt.status==ShockSegmentStatus::found && attempt.result)result.status="partial";
+    }
     if(series_interrupted || (cancellation && cancellation->cancelled())) return result;
     if(uv_auto && !uv_auto_indices.empty() && !uv_auto_cancelled) {
         for(const auto& diagnostic:coverage_diagnostics)result.warnings.push_back(diagnostic);
@@ -5175,6 +5204,7 @@ std::string dos_shock_json(const ShockResult& s) {
       <<"{\"tp_result\":"<<json(s.tp_result)<<",\"internal_energy_J_kg\":"<<s.internal_energy_J_kg
       <<",\"hugoniot_residual_J_kg\":"<<s.hugoniot_residual_J_kg<<",\"energy_scale_J_kg\":"<<s.energy_scale_J_kg
       <<",\"particle_velocity_jump_m_s\":"<<s.particle_velocity_jump_m_s<<",\"shock_speed_relative_to_upstream_m_s\":"<<s.shock_speed_m_s
+      <<(s.used_condensate_only_probe?",\"used_condensate_only_probe\":true":"")
       <<",\"temperature_bracket_K\":["<<s.temperature_bracket_K[0]<<','<<s.temperature_bracket_K[1]<<"],\"iterations\":"<<s.iterations<<",\"warnings\":[";
     for(size_t i=0;i<s.warnings.size();++i){if(i)o<<',';o<<q(s.warnings[i]);}o<<"]}";return o.str();
 }
@@ -5190,7 +5220,39 @@ std::string dos_shock_velocity_json(const ShockVelocityResult& s) {
     for(size_t i=0;i<s.warnings.size();++i){if(i)o<<',';o<<q(s.warnings[i]);}o<<"]}";return o.str();
 }
 static const char* shock_trace_status(ShockPressureStatus s) {
-    switch(s){case ShockPressureStatus::started:return "started";case ShockPressureStatus::ok:return "ok";case ShockPressureStatus::unbracketed:return "unbracketed";case ShockPressureStatus::velocity_unbracketed:return "velocity_unbracketed";case ShockPressureStatus::fatal:return "fatal";case ShockPressureStatus::cancelled:return "cancelled";case ShockPressureStatus::deadline:return "deadline";}return "unknown";
+    switch(s) {
+    case ShockPressureStatus::started:return "started";
+    case ShockPressureStatus::ok:return "ok";
+    case ShockPressureStatus::unbracketed:return "unbracketed";
+    case ShockPressureStatus::velocity_unbracketed:return "velocity_unbracketed";
+    case ShockPressureStatus::expansion:return "expansion";
+    case ShockPressureStatus::fatal:return "fatal";
+    case ShockPressureStatus::cancelled:return "cancelled";
+    case ShockPressureStatus::deadline:return "deadline";
+    }
+    return "unknown";
+}
+static const char* shock_segment_status(ShockSegmentStatus status) {
+    switch(status) {
+    case ShockSegmentStatus::found:return "found";
+    case ShockSegmentStatus::sampled_unbracketed:return "sampled_unbracketed";
+    case ShockSegmentStatus::velocity_unbracketed:return "velocity_unbracketed";
+    case ShockSegmentStatus::failed:return "failed";
+    case ShockSegmentStatus::unsearched:return "unsearched";
+    }
+    return "unknown";
+}
+static const char* shock_segment_description(ShockSegmentStatus status) {
+    switch(status) {
+    case ShockSegmentStatus::found:return "найдено";
+    case ShockSegmentStatus::sampled_unbracketed:
+        return "на 33 пробах корень энергии не ограничен; между пробами не исследовано";
+    case ShockSegmentStatus::velocity_unbracketed:
+        return "на 33 пробах не найдена пара давлений, охватывающая заданный перепад скорости. Между пробами поиск не проводился";
+    case ShockSegmentStatus::failed:return "ошибка";
+    case ShockSegmentStatus::unsearched:return "не проверен";
+    }
+    return "неизвестный статус";
 }
 static const char* shock_trace_stage(ShockPressureStage s) {
     switch(s){case ShockPressureStage::scan:return "scan";case ShockPressureStage::endpoint:return "endpoint";case ShockPressureStage::refinement:return "refinement";}return "unknown";
@@ -5217,10 +5279,11 @@ std::string dos_shock_segments_json(const ShockSegmentSearch& s) {
         for(size_t i=0;i<s.attempted_order.size();++i){if(i)o<<',';o<<s.attempted_order[i];}o<<"],\"segments\":[";
         for(size_t i=0;i<p.segments.size();++i) {
             if(i)o<<',';const auto& segment=p.segments[i];const auto& a=s.attempts.at(i);
-            o<<"{\"range_K\":["<<segment.lower_K<<','<<segment.upper_K<<"],\"status\":"<<q(a.status==ShockSegmentStatus::found?"found":a.status==ShockSegmentStatus::sampled_unbracketed?"sampled_unbracketed":a.status==ShockSegmentStatus::velocity_unbracketed?"velocity_unbracketed":a.status==ShockSegmentStatus::failed?"failed":"unsearched")<<",\"candidates\":";
+            o<<"{\"range_K\":["<<segment.lower_K<<','<<segment.upper_K<<"],\"status\":"<<q(shock_segment_status(a.status))<<",\"candidates\":";
             names(a.candidates);o<<",\"unavailable\":";names(a.unavailable);o<<",\"omitted_condensed\":";names(a.omitted_condensed);o<<",\"error\":"<<q(a.error);
             o<<",\"pressure_trace_omitted\":"<<(a.pressure_trace_omitted?"true":"false");if(a.pressure_trace)o<<",\"pressure_trace\":"<<shock_pressure_trace_json(*a.pressure_trace);
-            if(a.result)o<<",\"result\":"<<dos_shock_json(a.result->state)<<",\"shock_velocity\":"<<dos_shock_velocity_json(*a.result);
+            if(a.expansion_edges)o<<",\"expansion_edges\":"<<a.expansion_edges;
+            if(a.status==ShockSegmentStatus::found && a.result)o<<",\"result\":"<<dos_shock_json(a.result->state)<<",\"shock_velocity\":"<<dos_shock_velocity_json(*a.result);
             o<<'}';
         }
         o<<']';
@@ -5983,7 +6046,9 @@ std::string dos_report(const DosResult& r) {
         });
     const char* candidate_label = ordinary_temperature ? "Кандидаты для расчёта — " : "Выбранные вещества и фазы: ";
     o<<'\n'<<candidate_label;
-    if (common_candidates) {
+    if (!r.points.empty() && r.points.front().shock_segment_search) {
+        o<<"см. по температурным участкам WS";
+    } else if (common_candidates) {
         for (const auto& name : r.points.front().candidates) o<<name<<' ';
     } else if (ordinary_temperature || r.options.candidates.empty()) {
         o<<"см. по точкам";
@@ -6083,7 +6148,7 @@ std::string dos_report(const DosResult& r) {
             else o<<"недоступно: "<<d.status;
             o<<'\n';
         }
-        if (!common_candidates) {
+        if (!common_candidates && !p.shock_segment_search) {
             o<<candidate_label;
             if (p.candidates.empty())
                 o << (p.temperature_candidates.empty() ? "список отсутствует" : "см. состав каждого варианта");
@@ -6099,15 +6164,16 @@ std::string dos_report(const DosResult& r) {
         if(p.shock_pressure_trace)print_shock_pressure_trace(o,*p.shock_pressure_trace);
         if(p.shock_segment_search) {
             const auto& search=*p.shock_segment_search;
-            o<<"ЧАСТИЧНЫЙ РЕЗУЛЬТАТ — ЛОКАЛЬНАЯ ДИАГНОСТИКА WS: точные границы, другие корни и область вне базы не проверены; полнота и единственность не подтверждены. Расчёт газовый; конденсат исключён, его объём не учитывается.\n";
+            o<<"ЧАСТИЧНЫЙ РЕЗУЛЬТАТ — ЛОКАЛЬНАЯ ДИАГНОСТИКА WS: точные границы, другие корни и область вне базы не проверены; полнота и единственность не подтверждены.\n";
             if(search.interrupted)o<<"Поиск прерван: "<<search.stop_reason<<'\n';
             if(search.plan) {
                 o<<"Диапазон K: "<<search.plan->minimum_K<<" — "<<search.plan->maximum_K<<"; непроверенные границы: ";
                 for(const auto& boundary:search.plan->boundaries)o<<boundary.temperature_K<<' ';o<<'\n';
                 for(size_t i=0;i<search.attempts.size();++i) {
                     const auto& a=search.attempts[i];const auto& segment=search.plan->segments[i];
-                    o<<"Участок "<<i<<" ("<<segment.lower_K<<", "<<segment.upper_K<<") K: "<<(a.status==ShockSegmentStatus::found?"найдено":a.status==ShockSegmentStatus::sampled_unbracketed?"на 33 пробах корень энергии не ограничен; между пробами не исследовано":a.status==ShockSegmentStatus::velocity_unbracketed?"на 33 пробах не найдена пара давлений, охватывающая заданный перепад скорости. Между пробами поиск не проводился":a.status==ShockSegmentStatus::failed?"ошибка":"не проверен")<<'\n';
-                    o<<"Газы: ";for(const auto& name:a.candidates)o<<name<<' ';o<<"\nНедоступны: ";for(const auto& name:a.unavailable)o<<name<<' ';o<<"\nИсключённые конденсаты: ";for(const auto& name:a.omitted_condensed)o<<name<<' ';o<<'\n';
+                    o<<"Участок "<<i<<" ("<<segment.lower_K<<", "<<segment.upper_K<<") K: "<<shock_segment_description(a.status)<<'\n';
+                    if(a.expansion_edges)o<<"Пропущено состояний с расширением на краях сетки: "<<a.expansion_edges<<'\n';
+                    o<<"Кандидаты: ";for(const auto& name:a.candidates)o<<name<<' ';o<<"\nНедоступны: ";for(const auto& name:a.unavailable)o<<name<<' ';o<<"\nИсключённые конденсаты: ";for(const auto& name:a.omitted_condensed)o<<name<<' ';o<<'\n';
                     if(!a.error.empty())o<<"Причина: "<<a.error<<'\n';
                     if(a.pressure_trace_omitted)o<<"Трасса давления пропущена из-за ограничения памяти.\n";else if(a.pressure_trace)print_shock_pressure_trace(o,*a.pressure_trace);
                     if(a.status==ShockSegmentStatus::found && a.result) {
@@ -6123,20 +6189,19 @@ std::string dos_report(const DosResult& r) {
                          <<"\nНевязка энергии, Дж/кг = "<<v.hugoniot_residual_J_kg<<"; невязка скорости, м/с = "<<a.result->velocity_residual_m_s;
                         double gas_moles=0;
                         for(const auto& amount:tp.amounts) {
-                            if(!std::isfinite(amount.moles) || amount.moles<0 || (amount.condensed && amount.moles>0))
-                                throw std::runtime_error("Invalid gas-only WS composition");
+                            if(!std::isfinite(amount.moles) || amount.moles<0)
+                                throw std::runtime_error("Invalid WS composition");
                             if(!amount.condensed)gas_moles+=amount.moles;
                         }
-                        if((r.job.print_mode==DosPrintMode::volume_fraction || r.job.print_mode==DosPrintMode::partial_pressure) &&
-                           (!(gas_moles>0) || !std::isfinite(gas_moles) || !(tp.pressure_Pa>0) || !std::isfinite(tp.pressure_Pa)))
-                            throw std::runtime_error("Cannot report WS gas fractions or partial pressures without a finite positive gas amount and pressure");
+                        if(!(gas_moles>0) || !std::isfinite(gas_moles) || !(tp.pressure_Pa>0) || !std::isfinite(tp.pressure_Pa))
+                            throw std::runtime_error("WS requires a finite positive gas amount and pressure");
                         const double volume=tp.properties.ideal_gas_volume_m3;
                         if(r.job.print_mode==DosPrintMode::number_density && (!(volume>0) || !std::isfinite(volume)))
                             throw std::runtime_error("PrC requires a finite positive gas volume");
                         const char* unit=r.job.print_mode==DosPrintMode::molar?"моль/кг":r.job.print_mode==DosPrintMode::volume_fraction?"объёмная доля":r.job.print_mode==DosPrintMode::number_density?"частиц/см³":technical?"ата":"МПа";
                         o<<"\nСостав, "<<unit<<": ";
                         for(const auto& amount:tp.amounts) {
-                            if(!r.job.print_full_composition && amount.moles<1e-6)continue;
+                            if(amount.condensed || !visible(amount))continue;
                             double value=amount.moles;
                             if(r.job.print_mode==DosPrintMode::volume_fraction || r.job.print_mode==DosPrintMode::partial_pressure)value/=gas_moles;
                             if(r.job.print_mode==DosPrintMode::partial_pressure)value*=tp.pressure_Pa/(technical?98066.5:1e6);
@@ -6152,6 +6217,24 @@ std::string dos_report(const DosResult& r) {
                             o<<amount.name<<'='<<value<<' ';
                         }
                         o<<'\n';
+                        const bool by_mass=r.job.print_mode==DosPrintMode::volume_fraction ||
+                                           r.job.print_mode==DosPrintMode::partial_pressure;
+                        bool heading=false;
+                        for(const auto& amount:tp.amounts) {
+                            if(!amount.condensed || !visible(amount))continue;
+                            if(!heading)o<<"Конденсаты, "<<(by_mass?"массовая доля рабочего тела":"моль/кг")<<": ";
+                            heading=true;
+                            double value=amount.moles;
+                            if(by_mass) {
+                                const auto mass=r.condensed_molar_mass_kg.find(amount.name);
+                                if(mass==r.condensed_molar_mass_kg.end() || !mass->second)
+                                    throw std::runtime_error("WS: неизвестна молярная масса "+amount.name);
+                                value*=*mass->second;
+                                if(!std::isfinite(value))throw std::runtime_error("Invalid WS condensate mass fraction");
+                            }
+                            o<<amount.name<<'='<<value<<' ';
+                        }
+                        if(heading)o<<'\n';
                     }
                 }
             }
