@@ -1,5 +1,6 @@
 #include "dos_parser.hpp"
 #include "dos_report.hpp"
+#include <array>
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -26,6 +27,44 @@ void check_numeric_prefixes(){
                         u8"MX1=0\uF0DDNaCl,MX2=1*NaCl;","MX1=*NaCl;","MX2=+1*NaCl;","MX1=K*NaCl,-1*K1Cl;","MX2=12*;"})
   reject(salts+input);
 }
+void check_short_coefficients(const DosJob& example){
+ const std::string source="<NOION<PR0<PRM<STEP>\r\n"
+   "Var = Energy, v = 0.01, T = 1300,-50,1100, (100 % K68.1 Na31.9),\r\n"
+   "MX1 = k*Na(1.414 $ 0.001125 $ 0.0), k*K(0.262 $ 0.000878 $ 0);";
+ const auto demo=parse_dos(source+"\r\n\r\n   Рассчитать давление пара над К-NA эвтектикой.");
+ check(demo.source==source && demo.warnings.size()==parse_dos(source).warnings.size()+1 &&
+       demo.warnings.back().find("первой точкой с запятой")!=std::string::npos,"DEMO3 lost the task boundary or tail warning");
+ const auto& components=demo.mixtures.at(0).components;
+ for(size_t i=0;i<2;++i)
+  check(components.at(i).coefficients==example.mixtures[0].components[i].coefficients,"DEMO3 differs from EXAMPLE3");
+ const auto result=execute_dos(demo,{},nasa_species());
+ const auto full=execute_dos(example,{},nasa_species());
+ check(result.status=="partial" && result.points.size()==5 && full.points.size()==5,"DEMO3 missing temperatures");
+ for(size_t i=0;i<5;++i){
+  const auto& state=result.points[i].empirical_mx_result;
+  const auto& reference=full.points[i].empirical_mx_result;
+  check(state && reference && state->temperature_K==1300.-50.*i && state->pressure_Pa==reference->pressure_Pa &&
+        state->correction_J_mol==reference->correction_J_mol,"DEMO3 changed the pressure or mixing correction");
+ }
+ const std::string base="<Noion>V=.01,T=1300,[K]=1,[Na]=1,";
+ for(const std::string key:{"MX1","MX2"}){
+  const auto prefix=base+key+"=k*Na(";
+  const auto pair=parse_dos(prefix+"1.414),k*K(.262 $ .000878);");
+  const auto& parts=pair.mixtures.at(0).components;
+  check(parts.at(0).coefficients==std::array<double,4>{1.414,0,0,0} &&
+        parts.at(1).coefficients==std::array<double,4>{.262,.000878,0,0},"missing MX zero padding");
+  const auto mixed=parse_dos(prefix+"1.414$.001125$.02),k*K(.262$.000878$.05$-2); note");
+  const auto& both=mixed.mixtures.at(0).components;
+  check(both.at(0).coefficients==std::array<double,4>{1.414,.001125,.02,0} &&
+        both.at(1).coefficients==std::array<double,4>{.262,.000878,.05,-2},"mixed MX lengths changed values");
+  for(const auto* values:{"","$1","1$","1$2$","1$$3","1$2$3$","1$2$3$4$","1$2$3$4$5","1,2"})
+   reject(prefix+values+"),k*K;");
+  reject(prefix+"1$2$3,k*K;");
+ }
+ reject(source+'\0'+"extra");
+ reject("<Noion<Incomp>P=.1,T=1300,[Na]=1,MX1=k*Na; comment");
+ reject("<Noion<Inbibl>P=.1,T=1300,[Na]=1,MX1=k*Na; comment");
+}
 void run(){
  check_numeric_prefixes();
  const auto ideal=parse_dos("<Noion>P=.1,T=2100,(50%SiO2),(30%Al2O3),(20%CaO),MX1=k*SiO2,k*Al2O3,k*CaO;");
@@ -34,9 +73,10 @@ void run(){
  const auto example=parse_dos("<Noion<Step>V=.01,T=1300,-50,1100,(100%K68.1Na31.9),MX1=k*Na(1.414$0.001125$0$0),k*K(.262$.000878$0$0);");
  check(example.mixtures.size()==1 && example.mixtures[0].components.size()==2,"EXAMPLE3 solution not parsed");
  check(example.mixtures[0].components[0].coefficients && std::abs((*example.mixtures[0].components[0].coefficients)[1]-.001125)<1e-14,"coefficient lost");
+ check_short_coefficients(example);
  const auto both=parse_dos("<Noion<InTE>P=.1,T=2100,[Si]=1,[Fe]=1,MX1=k*Si, k * Fe(1$2$3$4),MX2=k*C;");
  check(both.mixtures.size()==2 && both.mixtures[0].technical_units && both.mixtures[1].id==2,"two solutions or unit metadata lost");
- for(const auto& input:{"<Noion>P=.1,T=2100,[Si]=1,MX1=Si;","<Noion>P=.1,T=2100,[Si]=1,MX3=k*Si;","<Noion>P=.1,T=2100,[Si]=1,MX1=k*Si(1$2$3);","<Noion>P=.1,T=2100,[Si]=1,MX1=k*Si,k*Si;","<Noion>P=.1,T=2100,[Si]=1,MX1=k*Si,MX2=k*Si;","<Noion>P=.1,T=2100,[Si]=1,MX1=k*Si,MX1=k*Fe;"})reject(input);
+ for(const auto& input:{"<Noion>P=.1,T=2100,[Si]=1,MX1=Si;","<Noion>P=.1,T=2100,[Si]=1,MX3=k*Si;","<Noion>P=.1,T=2100,[Si]=1,MX1=k*Si,k*Si;","<Noion>P=.1,T=2100,[Si]=1,MX1=k*Si,MX2=k*Si;","<Noion>P=.1,T=2100,[Si]=1,MX1=k*Si,MX1=k*Fe;"})reject(input);
  const auto nonideal=parse_dos("<Noion>P=.1,T=1300,[K]=1,[Na]=1,MX1=k*Na(1$0$0$0),k*K;");
  const auto experimental=execute_dos(nonideal,{},nasa_species());
  check(experimental.status=="partial" && experimental.points.size()==1 && experimental.points[0].empirical_mx_result && experimental.points[0].empirical_mx_result->gas_only,"nonideal solution must be explicitly partial");

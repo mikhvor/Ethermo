@@ -670,14 +670,14 @@ bool dos_species_compatible(const ElementVector& species_atoms, const ElementVec
     return true;
 }
 
-static bool ordinary_conditions_except_nosol(const DosJob& job) {
+static bool ordinary_conditions_except_nosol(const DosJob& job,bool allow_mixtures=false) {
     // Tfr is retained for reporting but is effective only with Frex.
     return !job.shock && !job.frozen_nozzle &&
            !job.shock_final_pressure_MPa && !job.shock_velocity_m_s &&
            job.nozzle_exit_pressures_MPa.empty() && job.nozzle_conditions_MPa.empty() &&
            !job.nozzle_ratio_kind && job.nozzle_ratio_conditions.empty() &&
            job.fuel_thermal_axis.empty() && job.fuel_thermal_values.empty() &&
-           job.mixtures.empty() &&
+           (allow_mixtures || job.mixtures.empty()) &&
            !job.fuel && !job.oxidizer && job.fuel_points.empty();
 }
 
@@ -740,9 +740,11 @@ bool ordinary_dos_temperature_state(const DosJob& job) {
 }
 
 bool supports_dos_job_tail(const DosJob& job) {
-    // Component energies can replace a series without changing the boundary
-    // of the ordinary job. Inbibl and Incomp still need their data after it.
-    return !job.astra_user_database && !job.astra_overlay_database && ordinary_dos_conditions(job);
+    // DEMO3 appends explanatory text to an MX job. Inbibl and Incomp
+    // still need the data following the semicolon.
+    return !job.astra_user_database && !job.astra_overlay_database &&
+           !job.no_sol && ordinary_conditions_except_nosol(job,true) &&
+           job.exclusions.empty() && job.fixed_species.empty();
 }
 
 static bool has_charged_fix(const DosJob& job) {
@@ -1172,7 +1174,15 @@ DosJob Parser::parse(const AstraHeader* catalog) {
                     ElementVector atoms{};
                     try {atoms=parse_formula(formula,DosFormulaSyntax::astra);}catch(const std::exception& e){fail(std::string("invalid solution component: ")+e.what());}
                     std::optional<std::array<double,4>> coefficients;
-                    if(take('(')) {std::array<double,4> values{};for(size_t i=0;i<values.size();++i){values[i]=number();if(i+1<values.size())expect('$');}expect(')');coefficients=values;}
+                    if(take('(')) {
+                        // ASTRA accepts a prefix of a,b,c,d. Only trailing
+                        // coefficients may be omitted, never a value after '$'.
+                        std::array<double,4> values{};
+                        values[0]=number();
+                        for(size_t i=1;i<values.size() && take('$');++i)values[i]=number();
+                        expect(')');
+                        coefficients=values;
+                    }
                     const auto duplicate=[&](const DosMixtureComponent& c){
                         return upper(c.source_name.substr(astra_condensed_prefix(c.source_name)))==formula;
                     };
