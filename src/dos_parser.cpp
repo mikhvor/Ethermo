@@ -415,6 +415,9 @@ double dos_component_energy(const std::vector<DosComponent>& components,double p
 
 DosFuelPoint calculate_dos_fuel_point(const DosFuelComponent& fuel,const DosFuelComponent& oxidizer,double alpha) {
     const auto fail=[](const char* message) -> void { throw std::runtime_error(message); };
+    for(const auto* component:{&fuel,&oxidizer})
+        if(component->density && (!component->energy_kJ_kg || !std::isfinite(*component->density) || *component->density<0))
+            fail("Invalid FUEL/OX density");
     const auto& f=fuel.atoms;const auto& ox=oxidizer.atoms;
     for(size_t k=0;k<element_count;++k) {
         if(!std::isfinite(f[k]) || !std::isfinite(ox[k]) || f[k]<0 || ox[k]<0)fail("Invalid FUEL/OX elemental amount");
@@ -1288,15 +1291,20 @@ DosJob Parser::parse(const AstraHeader* catalog) {
             if(key=="AL" || abbreviation_of(key,"ALPHA"))key="ALPHA";
             if(key=="FUEL" || key=="OX") {
                 if(!keys.insert(key).second)fail("duplicate fuel or oxidizer");
-                expect('('); const std::string f=formula(); std::optional<double> energy;
+                expect('('); const std::string f=formula(); std::optional<double> energy,density;
                 if(take('[')) {
                     const double v=number(); const double converted=technical_units?v*4.184:v;
                     if(!std::isfinite(converted) || (v!=0 && converted==0))fail("fuel energy cannot be converted to SI");
-                    energy=converted; expect(']');
+                    energy=converted;
+                    if(take('$')) {
+                        density=number();
+                        if(*density<0)fail("FUEL/OX density cannot be negative");
+                    }
+                    expect(']');
                 }
                 expect(')'); ElementVector atoms{};
                 try {atoms=parse_formula(f,syntax);} catch(const std::exception& e){fail(e.what());}
-                DosFuelComponent component{f,atoms,energy};
+                DosFuelComponent component{f,atoms,energy,density};
                 if(key=="FUEL")j.fuel=std::make_shared<DosFuelComponent>(component);else j.oxidizer=std::make_shared<DosFuelComponent>(component);
                 continue;
             }
@@ -1599,6 +1607,22 @@ DosJob Parser::parse(const AstraHeader* catalog) {
         fail(vs?"FIX condensed phases require volume data unavailable for V,S":"FIX condensed phases require volume data unavailable for V,T or V,U");
     if(fuel_input && (!j.fuel || !j.oxidizer || alphas.empty()))fail("FUEL, OX and ALPHA are all required");
     if(fuel_input && (elements_used||components_used))fail("fuel input cannot be mixed with other composition inputs");
+    if(fuel_input) {
+        // The input limit counts every value. Only positive entries produce
+        // compositions and count towards the combined grid limit.
+        if(std::any_of(alphas.begin(),alphas.end(),[](double a){return a<0;}))
+            fail("ALPHA cannot be negative");
+        const auto active_end=std::remove(alphas.begin(),alphas.end(),0.);
+        if(active_end==alphas.begin())fail("Для ALPHA требуется хотя бы одно положительное значение.");
+        if(active_end!=alphas.end()) {
+            j.warnings.push_back("Нулевые значения ALPHA пропущены ("+
+                                 std::to_string(alphas.end()-active_end)+").");
+            alphas.erase(active_end,alphas.end());
+        }
+        if(j.fuel->density || j.oxidizer->density)
+            j.warnings.push_back("Плотности FUEL и OX используются только для вывода плотности исходной смеси. "
+                                 "Единицы не подтверждены. Заданное V сохраняется.");
+    }
     if(!fuel_input&&!elements_used&&!components_used)fail("missing composition");
     if(ps && (std::any_of(j.components.begin(),j.components.end(),[](const DosComponent& c){return c.enthalpy_kJ_kg.has_value();}) ||
               (j.fuel && j.fuel->energy_kJ_kg) || (j.oxidizer && j.oxidizer->energy_kJ_kg)))

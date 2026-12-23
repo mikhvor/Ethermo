@@ -1820,6 +1820,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert partial[3]["parameters"]=={"ALPHA":2,"P":.2,"T":2500}
     alpha_256="<Noion>P=.1,T="+','.join(str(1000+i) for i in range(16))+",FUEL=(H2),OX=(O2),ALPHA="+','.join(['1']*16)+";"
     assert len(parsed(job(alpha_256,"--candidates","H2,O2"),0)["points"])==256
+    assert len(parsed(job(alpha_256.replace("ALPHA=", "ALPHA=0,0,"),"--candidates","H2,O2"),0)["points"])==256
     alpha_260="<Noion>P=.1,T="+','.join(str(1000+i) for i in range(13))+",FUEL=(H2),OX=(O2),ALPHA="+','.join(['1']*20)+";"
     assert job(alpha_260,"--candidates","H2,O2").returncode==2
     fuel_nozzle_src="<Noion>P=.2,T=2000,PA=KP,.1,FUEL=(H2),OX=(O2),ALPHA=1,2;"
@@ -4187,6 +4188,51 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         assert abs(uv["target_internal_energy_J"] - 11772264.330651211) < 1e-6
         assert abs(uv["tv_result"]["properties"]["ideal_gas_volume_m3"] - 29.054749533834844) < 1e-8
         assert any(s["name"] == "H2" and s["amount_mol"] == 10 for s in uv["tv_result"]["species"])
+    # Component densities change the initial mixture density, never the
+    # energy target or product equilibrium. Each retained ALPHA has its own ratio.
+    def density_feed(fuel,oxidizer,alphas=".5,0,1,1.5"):
+        a="" if fuel is None else f"${fuel}"
+        b="" if oxidizer is None else f"${oxidizer}"
+        return f"FUEL=(H2[-1000{a}]),OX=(O2[-4000{b}]),ALPHA={alphas};"
+
+    for axes,energy in (("P=.1,T=2500",None),("V=1,U=0","fuel_internal_energy_kJ_kg")):
+        prefix=f"<Noion>{axes},"
+        fuel_reference=parsed(job(prefix+density_feed(None,None,".5,1,1.5")),0)["points"]
+        assert len(fuel_reference)==3
+        for fuel,oxidizer in ((1,2),(1,None),(None,2),(None,None),(0,2),(1,0)):
+            source=prefix+density_feed(fuel,oxidizer)
+            report=parsed(job(source),0)
+            assert report["input"]["fuel"].get("input_density")==fuel
+            assert report["input"]["oxidizer"].get("input_density")==oxidizer
+            assert [p["value"] for p in report["points"]]==[.5,1,1.5]
+            for point,ref in zip(report["points"],fuel_reference):
+                ratio=.5*point["value"]*31.9988/2.01588
+                expected=(1+ratio)/(1/fuel+ratio/oxidizer) if fuel and oxidizer else 0
+                assert abs(point["initial_mixture_density"]-expected)<1e-10
+                assert point["initial_mixture_density_status"]==("available" if expected else "incomplete")
+                assert point["result"]==ref["result"] and point["candidates"]==ref["candidates"]
+                if energy:
+                    assert point[energy]==ref[energy]
+            if not (fuel and oxidizer):
+                text=job(source,"--dos-output")
+                assert text.returncode==0
+                assert len(re.findall(r"^Плотность исходной смеси[^=\r\n]*= 0(?:\.0+)?(?:\s|$)",text.stdout.decode("utf8"),re.M))==3
+    prefix="<Noion>P=.1,T=2500,"
+    kept=parsed(job(prefix+density_feed(1,2,"0,.5,1,0")),0)
+    assert [p["value"] for p in kept["points"]]==[.5,1]
+    assert any("ALPHA" in w for w in kept["warnings"])
+    grid_density=parsed(job("<Noion<InTE>P=1,2,T=2000,2500,"+density_feed(1,2,"0,.5,1"),"--candidates","H2,O2"),0)
+    assert [round(p["initial_mixture_density"],5) for p in grid_density["points"]]==[1.66490]*4+[1.79873]*4
+    # Rounding the mass fractions must not push the mean outside its bounds.
+    for density in ("1.7976931348623157E308","1e-300","5e-324"):
+        same=parsed(job(prefix+density_feed(density,density,".5,0,1")),0)
+        assert [p["initial_mixture_density"] for p in same["points"]]==[float(density)]*2
+    single=parsed(job(prefix+density_feed(1,2,"0,1,0")),0)
+    assert not single["input"]["composition_varies_by_point"] and len(single["points"])==1
+    for alphas in ("0","0,0",".5,-1,1"):
+        invalid=job(prefix+density_feed(1,2,alphas))
+        assert invalid.returncode==2 and not invalid.stdout
+
     # Each ALPHA has its own mass-normalized U. A replaced list or Step
     # leaves the volume axis intact and retains the original energy inputs.
     uv_args=("--t-min","1000","--t-max","4000")

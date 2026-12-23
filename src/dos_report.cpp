@@ -5317,14 +5317,18 @@ struct InitialDensity {
     const char* status;
     std::optional<double> formula_component_density{};
 };
-InitialDensity density_from_components(const std::vector<DosComponent>& components, std::optional<double> input_percent_sum) {
+template<class Components>
+InitialDensity density_from_components(const Components& components, std::optional<double> input_percent_sum) {
     if(components.empty())return {{},"not_applicable"};
-    double minimum=(std::numeric_limits<double>::max)();
+    double minimum=(std::numeric_limits<double>::max)(), maximum=0;
     for(const auto& c:components) {
         if(!c.density)return {{},"incomplete"};
         if(!std::isfinite(*c.density) || *c.density<=0 || !std::isfinite(c.normalized_percent) || c.normalized_percent<0)
             return {{},"unrepresentable"};
-        if(c.normalized_percent>0)minimum=(std::min)(minimum,*c.density);
+        if(c.normalized_percent>0) {
+            minimum=(std::min)(minimum,*c.density);
+            maximum=(std::max)(maximum,*c.density);
+        }
     }
     double sum=0;
     for(const auto& c:components) if(c.normalized_percent>0) {
@@ -5337,13 +5341,25 @@ InitialDensity density_from_components(const std::vector<DosComponent>& componen
         sum+=term;
     }
     if(!(sum>0) || !std::isfinite(sum))return {{},"unrepresentable"};
-    const double value=minimum/sum;
-    if(!(value>0) || !std::isfinite(value))return {{},"unrepresentable"};
-    return {value,"available"};
+    // The harmonic mean is bounded by the positive-weight densities.
+    // Rounding their fractions can otherwise overflow at DBL_MAX.
+    if(sum<=minimum/maximum)return {maximum,"available"};
+    return {(std::max)(minimum,minimum/sum),"available"};
 }
-InitialDensity initial_density(const DosJob& job, size_t index) {
+InitialDensity initial_density(const DosJob& job, const DosPoint& point) {
+    if (!job.fuel_points.empty()) {
+        const double fuel=job.fuel->density.value_or(0), ox=job.oxidizer->density.value_or(0);
+        if(fuel==0 || ox==0)return {0.0,"incomplete"};
+        const double ratio=job.fuel_points.at(point.fuel_index).oxidizer_fuel_ratio;
+        std::array<DosComponent,2> parts{};
+        parts[0].density=fuel;
+        parts[1].density=ox;
+        parts[0].normalized_percent=100/(1+ratio);
+        parts[1].normalized_percent=100*(ratio/(1+ratio));
+        return density_from_components(parts,std::nullopt);
+    }
     if (!job.composition_points.empty()) {
-        const auto& cp = job.composition_points.at(job.composition_points.size() == 1 ? 0 : index);
+        const auto& cp = job.composition_points.at(job.composition_points.size() == 1 ? 0 : point.composition_index);
         if (!cp.elements) return {{},"invalid_composition"};
         return density_from_components(cp.components, std::nullopt);
     }
@@ -5580,7 +5596,12 @@ std::string dos_json(const DosResult& r) {
     if(r.job.ps||r.job.vs)o<<",\"entropy_unit\":\"kJ/(kg K)\",\"entropy_kJ_kg_K\":"<<r.job.entropy_kJ_kg_K;
     if(!r.job.composition_points.empty())o<<",\"composition_varies_by_point\":"<<(r.job.composition_points.size()>1?"true":"false");
     if(r.job.fuel) {
-        const auto component=[&](const char* key,const DosFuelComponent& c){o<<','<<q(key)<<":{\"formula\":"<<q(c.formula)<<",\"energy_kJ_kg\":";if(c.energy_kJ_kg)o<<*c.energy_kJ_kg;else o<<"null";o<<'}';};
+        const auto component=[&](const char* key,const DosFuelComponent& c) {
+            o<<','<<q(key)<<":{\"formula\":"<<q(c.formula)<<",\"energy_kJ_kg\":";
+            if(c.energy_kJ_kg)o<<*c.energy_kJ_kg;else o<<"null";
+            if(c.density)o<<",\"input_density\":"<<*c.density;
+            o<<'}';
+        };
         o<<",\"composition_varies_by_point\":"<<(r.job.fuel_points.size()>1?"true":"false");component("fuel",*r.job.fuel);component("oxidizer",*r.job.oxidizer);
     }
     const auto write_constraint=[&](const std::string& source,const std::string& id,bool per_point) {
@@ -5703,7 +5724,12 @@ std::string dos_json(const DosResult& r) {
         o<<",\"element_moles\":";if(cp.elements){o<<'{';first=true;for(size_t k=0;k<element_count;++k)if((*cp.elements)[k]!=0){if(!first)o<<',';first=false;o<<q(std::string(element_symbols[k]))<<':'<<(*cp.elements)[k];}o<<'}';}else o<<"null";
         const auto energy=composition_energy_at_point(r,p,cp);
         o<<",\"energy_kJ_kg\":";if(energy)o<<*energy;else o<<"null";o<<",\"energy_type\":"<<(r.job.hp?q("enthalpy"):r.job.uv?q("internal_energy"):"null")<<",\"element_unit\":\"mol/kg\"}";
-    } if(!r.job.components.empty()) {const auto d=initial_density(r.job,p.composition_index);o<<",\"initial_mixture_density\":";if(d.value)o<<*d.value;else o<<"null";o<<",\"initial_mixture_density_status\":"<<q(d.status);
+    }
+    if(!r.job.components.empty() || !r.job.fuel_points.empty()) {
+        const auto d=initial_density(r.job,p);
+        o<<",\"initial_mixture_density\":";
+        if(d.value)o<<*d.value;else o<<"null";
+        o<<",\"initial_mixture_density_status\":"<<q(d.status);
         if (d.formula_component_density) o << ",\"formula_component_density\":" << *d.formula_component_density;
     }
         if((r.job.hp || r.job.uv) && !r.job.fuel_points.empty()) {
@@ -5868,8 +5894,10 @@ std::string dos_report(const DosResult& r) {
     };
     if(r.job.fuel) {
         o<<"\nГорючее: "<<r.job.fuel->formula<<"; окислитель: "<<r.job.oxidizer->formula;
-        for(const auto* c:{&*r.job.fuel,&*r.job.oxidizer})if(c->energy_kJ_kg)
-            o<<"\nЭнергия "<<c->formula<<", "<<energy_unit<<" = "<<*c->energy_kJ_kg/energy_divisor;
+        for(const auto* c:{&*r.job.fuel,&*r.job.oxidizer}) {
+            if(c->energy_kJ_kg)o<<"\nЭнергия "<<c->formula<<", "<<energy_unit<<" = "<<*c->energy_kJ_kg/energy_divisor;
+            if(c->density)o<<"\nВведённая плотность "<<c->formula<<" = "<<*c->density;
+        }
     }
     const bool ordinary_temperature = ordinary_dos_temperature_state(r.job);
     const bool common_candidates = ordinary_temperature && !r.points.empty() && !r.points.front().candidates.empty() &&
@@ -5964,12 +5992,15 @@ std::string dos_report(const DosResult& r) {
             if(cp.elements && cp.percentage_sum_available && !r.job.mixed_element_moles && std::abs(cp.percentage_sum-100)>1e-10)o<<"ПРЕДУПРЕЖДЕНИЕ: доли нормированы к 100%.\n";
         }
         if (p.skipped) { o << "Точка пропущена: " << p.error << '\n'; continue; }
-        if(!r.job.components.empty()) {
-            const auto d=initial_density(r.job,p.composition_index);
+        if(!r.job.components.empty() || !r.job.fuel_points.empty()) {
+            const auto d=initial_density(r.job,p);
             if (d.formula_component_density)
                 o << "Плотность по формульным компонентам (Пл в DOS) = " << *d.formula_component_density << '\n';
             o<<"Плотность исходной смеси (единицы входа не подтверждены) = ";
-            if(d.value)o<<*d.value;
+            if(d.value) {
+                o<<*d.value;
+                if(*d.value==0)o<<" (неполные данные FUEL/OX)";
+            }
             else if(r.job.mixed_element_moles && std::string(d.status)=="incomplete")o<<"недоступно: недостаточно данных о плотности всей смеси";
             else if(std::string(d.status)=="incomplete")o<<"недоступно: плотности заданы не для всех компонентов (в проверенном случае ASTRA выводила 0)";
             else o<<"недоступно: "<<d.status;

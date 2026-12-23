@@ -155,6 +155,30 @@ static void verify_fuel_series(const std::vector<Species>& data) {
         check(parse_dos(alpha_limit+";").fuel_points.size()==20,"twenty ALPHA assignments refused");
         rejected(alpha_limit+",ALPHA=2;","twenty-first ALPHA assignment");
         rejected(alpha_limit+",2;","twenty-first ALPHA value");
+        rejected(alpha_limit+",0;","twenty-first ALPHA value must count even if zero");
+        const auto sparse=parse_dos(alpha_head+"ALPHA=0,.8,0,AL=.8,1.2,0;");
+        check(sparse.values==merged_alpha.values && sparse.fuel_points.size()==3 &&
+              sparse.elements==merged_alpha.elements && sparse.warnings.size()==merged_alpha.warnings.size()+1,
+              "zero ALPHAs changed list order, first feed or warning count");
+        for(size_t i=0;i<3;++i)
+            check(sparse.fuel_points[i].elements==merged_alpha.fuel_points[i].elements,
+                  "skipping zero ALPHAs shifted composition indices");
+        rejected(alpha_head+"ALPHA=0,0;","no positive ALPHA values");
+        rejected(alpha_head+"ALPHA=0,-1,.5;","negative ALPHA with zeros");
+        rejected("<Noion>P=.1,T=1000,[He]=1,ALPHA=0;","orphan ALPHA=0");
+        const auto dense=parse_dos("<Noion<InTE>P=1,T=2500,FU=(H2[-1000 $ 1]),OX=(O2[-4000 $ 2]),AL=1;");
+        check(dense.fuel->density==1 && dense.oxidizer->density==2 &&
+              dense.fuel->energy_kJ_kg==-4184 && dense.oxidizer->energy_kJ_kg==-16736,
+              "technical input must only convert fuel energy");
+        for(const auto* fields:{"-1000$-1","-1000$","$1","-1000$1$2","-1000$1e309"})
+            rejected(std::string("<Noion>P=.1,T=2500,FU=(H2[")+fields+"]),OX=(O2),AL=1;",
+                     "invalid FUEL density");
+        auto invalid=*dense.fuel;
+        invalid.density=std::numeric_limits<double>::quiet_NaN();
+        bool invalid_rejected=false;
+        try {(void)calculate_dos_fuel_point(invalid,*dense.oxidizer,1);}
+        catch(const std::runtime_error&) {invalid_rejected=true;}
+        check(invalid_rejected,"non-finite density in FUEL/OX API");
         rejected(alpha_head+"ALPHA=.8,ALPHA=;","empty repeated ALPHA");
         const auto neutral_fuel=execute_dos(parse_dos("<Noion>FUEL=(C1H4),OX=(O2),ALPHA=.8,1.2,P=.1,T=3000,DEL=C2;"),DosOptions{},data);
         check(neutral_fuel.status=="complete" && neutral_fuel.points.size()==2,"neutral fuel TP with DEL");
