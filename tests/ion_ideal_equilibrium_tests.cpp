@@ -39,6 +39,26 @@ void gas_phase_size_tests(){
  double positive=0,negative=0;for(const auto& a:two_phase.amounts){if(a.charge>0)positive+=a.moles*a.charge;if(a.charge<0)negative-=a.moles*a.charge;}
  check(positive>0 && negative>0 && std::abs(positive-negative)<1e-9*positive,"many gas mixed phase charge");
 }
+void trial_underflow_test(){
+ // At the initial potential the neutral dimer fraction is below exp(-750).
+ // At equilibrium the monomer potential shifts by 100. The dimer has a
+ // representable fraction y^4 exp(-650), where y is the electron fraction.
+ std::vector<Species> data{
+  {"X",{1},false,{},true,100,""},{"X+",{1},false,{},true,100,"",1},
+  {"e-",{},false,{},true,0,"",-1},{"X2",{2},false,{},true,850,""}};
+ IdealTPRequest q{400,standard_pressure,{1},{"X","X+","e-","X2"},{}};
+ const auto result=solve_ion_ideal_tp(q,data).result;
+ const double y=std::sqrt(2.)-1.;
+ const double expected=std::pow(y,4)*std::exp(-650.)/(1-y);
+ check(std::abs(amount(result,"X2")/expected-1)<1e-9 &&
+       std::abs(amount(result,"X+")/amount(result,"e-")-1)<1e-9 && result.max_kkt_residual<1e-9,
+       "underflow in a trial lost a representable ion gas equilibrium");
+ data.back().synthetic_g_rt=990;
+ bool rejected=false;
+ try{(void)solve_ion_ideal_tp(q,data);}
+ catch(const std::runtime_error& e){rejected=std::string(e.what())=="ion fraction unrepresentable";}
+ check(rejected,"unrepresentable final gas fraction accepted");
+}
 void gas_charge_tests(){
  // The positive terms sum to 9 exp(phi), the electron to exp(-phi).
  const auto mono=evaluate_neutral_gas({{{1},1,-std::log(4.)},{{1},1,-std::log(5.)},
@@ -78,6 +98,7 @@ void projected_solution_test(){
  check(singular,"uncertain phase accepted after an ionized projected start");
 }
 int main(){try{
+ trial_underflow_test();
  gas_charge_tests();
  gas_phase_size_tests();
  projected_solution_test();

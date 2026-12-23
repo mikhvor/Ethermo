@@ -2518,10 +2518,10 @@ void check_installed(const std::filesystem::path& path) {
     // Both alkalis are bound in carbonates apart from vapour traces.
     // Preserve the original group number and order even at zero amount.
     for(const std::string prefix:{"<Noion>P=.1","<Noion>P=1","<Ion>P=.1","<Ion>P=1","<Noion>V=.01"}) {
-        auto job=parse_dos(prefix+",T=700,750,[C]=1,[O]=3,[Ar]=1,[K]=1,[Na]=1,MX2=K*Na,K*K;");
+        auto job=parse_dos(prefix+",T=400,450,500,700,750,[C]=1,[O]=3,[Ar]=1,[K]=1,[Na]=1,MX2=K*Na,K*K;");
         apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
         const auto report=execute_dos(job,{},nasa_species());
-        check(report.job.mx_catalog && report.points.size()==2,"MX cold carbonate grid lost the catalog or a point");
+        check(report.job.mx_catalog && report.points.size()==5,"MX cold carbonate grid lost the catalog or a point");
         for(const auto& point:report.points) {
             const auto& state=direct_state(point);
             check(state.ideal_solution_model && state.max_kkt_residual<=1e-8 && state.pressure_Pa>0,
@@ -2531,17 +2531,43 @@ void check_installed(const std::filesystem::path& path) {
                        "MX cold gas pressure");
             std::map<std::string,double> n;
             double positive=0,negative=0;
+            check(warned(point,"указаны следы")== (state.temperature_K<=500),"MX cold trace warning");
+            std::set<std::string> traces;
             for(const auto& a:state.amounts) {
+                if(a.trace)traces.insert(a.name);
                 n[a.name]=a.moles;
                 check(a.solution_group==((a.name=="Na(c)" || a.name=="K(c)")?2:0),"MX cold phase mapping");
                 if(a.charge>0)positive+=a.charge*a.moles;
                 if(a.charge<0)negative-=a.charge*a.moles;
             }
+            std::set<std::string> expected;
+            if(state.temperature_K<=500)expected.insert("C5");
+            if(state.temperature_K<=450)expected.insert("C4");
+            if(job.ionized && state.temperature_K==400)expected.insert("C2+");
+            check(traces==expected,"MX changed the identity of a cold gas trace");
             if(job.ionized)check(positive>0 && std::abs(negative/positive-1)<1e-9,"MX cold charge balance");
             check(n.at("Na(c)")==0 && n.at("K(c)")==0 && n.at("Na")>0 && n.at("K")>0 &&
                   std::abs(n.at("K2CO3(c)")-3.08556)<.00002 && std::abs(n.at("Na2CO3(c)")-3.08556)<.00002,
                   "MX cold carbonate or inactive solution amount");
         }
+    }
+    for(const std::string group:{"MX1=K*C","MX1=K*Zr,K*SiS","MX1=K*K,K*Na"}) {
+        const auto run=[&](const std::string& axis) {
+            auto job=parse_dos("<Ion>P=.1,"+axis+",[C]=1,[O]=3,[Ar]=1,[K]=1,[Na]=1,"+group+";");
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            DosOptions opts;
+            opts.t_min=449.9;
+            opts.t_max=450.1;
+            opts.temperature_bounds_explicit=true;
+            const auto report=execute_dos(job,opts,nasa_species());
+            const auto& point=report.points.at(0);
+            check(point.error.empty() && warned(point,"C4, C5") && warned(point,"указаны следы"),
+                  "MX pure or binary trace diagnostic");
+            const auto& state=job.ps ? point.ps_result.value().tp_result : direct_state(point);
+            check(state.temperature_K==450 && state.max_kkt_residual<=1e-8,"MX trace state lost");
+        };
+        run("T=450");
+        run("S=2.2212801892711322");
     }
     // At an intermediate pressure the projected carbonate leaves the
     // active set. Both runs must still find the stable phases at V=.01.

@@ -133,7 +133,15 @@ Eval eval(const Phase& p,const V& lambda) {
   std::vector<ethermo::IonGasMember> members; for(const auto& s:p.members){checkpoint();members.push_back({s.a,s.z,s.g});}
   const auto q=ethermo::evaluate_neutral_gas(members,lambda,budget_);
   Eval out{q.log_z,{},q.mean_atoms,q.covariance,q.potential};
-  for(double logx:q.log_fractions){checkpoint();double x=std::exp(logx);if(!std::isfinite(x)||x<std::numeric_limits<double>::min())throw std::runtime_error("ion fraction unrepresentable");out.x.push_back(x);}
+  // A finite log fraction may underflow at a trial potential. The
+  // Newton step uses the log partition, mean and covariance above.
+  // Check all fractions again at the accepted active gas state.
+  for(double logx:q.log_fractions){
+   checkpoint();
+   double x=std::exp(logx);
+   if(!std::isfinite(logx)||!std::isfinite(x))throw std::runtime_error("ion fraction unrepresentable");
+   out.x.push_back(x);
+  }
   return out;
  }
  const auto m=lambda.size(); V w; double max=-INFINITY;
@@ -265,7 +273,13 @@ KernelResult solve_active(const std::vector<Phase>& p,const V& b,double scale,V 
   if(ambiguous)throw ethermo::MXPhaseIndeterminate();
   V amounts,recomputed(m,0);double primal=0,dual=0,kkt=norm(y.residual);for(size_t j=0;j<m;++j)dual+=b[j]*lambda[j];
   for(size_t k=0;k<p.size();++k){checkpoint();auto it=std::find(active.begin(),active.end(),k);if(it==active.end())kkt=std::max(kkt,std::max(0.0,y.phases[k].logz-p[k].target));double normalized=it==active.end()?0:x[m+(it-active.begin())];double n=normalized*scale;if(!std::isfinite(n))throw std::runtime_error("phase overflow");
-   for(size_t j=0;j<p[k].members.size();++j){double frac=y.phases[k].x[j], amount=n*frac;if(n>0&&(!std::isfinite(amount)||amount<std::numeric_limits<double>::min()))throw std::runtime_error("species amount unrepresentable");amounts.push_back(amount);
+   for(size_t j=0;j<p[k].members.size();++j){
+    double frac=y.phases[k].x[j],amount=n*frac;
+    if(n>0 && p[k].ion_gas && frac<std::numeric_limits<double>::min())
+     throw std::runtime_error("ion fraction unrepresentable");
+    if(n>0 && (!std::isfinite(amount)||amount<std::numeric_limits<double>::min()))
+     throw std::runtime_error("species amount unrepresentable");
+    amounts.push_back(amount);
     if(normalized>0){const auto& sp=p[k].members[j];double station=sp.g+std::log(frac)+p[k].target-sp.z*y.phases[k].phi;for(size_t i=0;i<m;++i){recomputed[i]+=(amount/scale)*sp.a[i];station-=sp.a[i]*lambda[i];}if(!std::isfinite(station)||std::abs(station)>1e-9)throw std::runtime_error("component KKT failed");kkt=std::max(kkt,std::abs(station));primal+=normalized*frac*(sp.g+std::log(frac)+p[k].target);}}
   }
   for(size_t i=0;i<m;++i)if(!std::isfinite(recomputed[i])||std::abs(recomputed[i]-b[i])>1e-9*b[i])throw std::runtime_error("returned balance failed");

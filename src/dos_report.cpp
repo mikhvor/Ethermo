@@ -585,7 +585,8 @@ void verify_condensed_tv(Result& state,const Request& request,const std::vector<
 // pure phases (the mixing entropy is zero). Keep the chosen catalog and
 // the gas-first layout used to verify every MX inverse probe.
 static IdealTPResult solve_mx_pure_phases(const IdealTPRequest& input,bool ionized,
-                                          std::optional<double> volume,const std::vector<Species>& data) {
+                                          std::optional<double> volume,const std::vector<Species>& data,
+                                          bool allow_traces) {
     const auto& gas=input.gas_species;
     const auto& phases=input.condensed_groups;
     const auto& atoms=input.element_moles;
@@ -598,6 +599,7 @@ static IdealTPResult solve_mx_pure_phases(const IdealTPRequest& input,bool ioniz
 
     Request request{input.temperature_K,volume?0.:input.pressure_Pa,atoms,gas,ionized,volume};
     request.budget=input.budget;
+    request.allow_negligible_traces=allow_traces;
     IdealTPResult out;
     out.phase_indices.resize(gas.size(),0);
     for(size_t i=0;i<phases.size();++i) {
@@ -653,7 +655,7 @@ static std::optional<IdealTPResult> inactive_mx_binary(const IdealTPRequest& inp
     }
     IdealTPResult out;
     try {
-        out=solve_mx_pure_phases(pure,ionized,volume,data);
+        out=solve_mx_pure_phases(pure,ionized,volume,data,true);
     } catch(const TPNumericalError&) {
         // This was only an alternative start. Preserve the original
         // singularity and never publish an unverified pure-phase state.
@@ -2116,6 +2118,12 @@ bool can_enumerate_bracket(double lo,double hi) {
     return lo==hi;
 }
 
+static void warn_candidate_traces(DosPoint& point) {
+    if(std::any_of(point.temperature_candidates.begin(),point.temperature_candidates.end(),[](const auto& state) {
+        return std::any_of(state.amounts.begin(),state.amounts.end(),[](const Amount& a){return a.trace;});
+    }))point.warnings.push_back("В вариантах решения есть следы веществ ниже численного диапазона. Их вклад в балансы и свойства смеси пренебрежимо мал.");
+}
+
 struct MXPhaseChange final : std::exception {
     const char* what() const noexcept override {return "MX bracket changes active phases";}
 };
@@ -2238,6 +2246,7 @@ static SegmentAttempt solve_mx_segments(const DosJob& job,DosPoint& point,double
 
     if(roots.size()==1)return std::move(roots.front());
     for(auto& root:roots)point.temperature_candidates.push_back(std::move(inverse_state(root)));
+    warn_candidate_traces(point);
     throw std::runtime_error("MX по ASTRA.BAS: найдено несколько решений. Уточните границы поиска температуры.");
 }
 
@@ -2449,10 +2458,8 @@ std::unique_ptr<SegmentAttempt> solve_astra_segments(const SegmentPointInput& in
             }
             alternatives.push_back(std::move(candidate.state()));
         }
-        if(std::any_of(alternatives.begin(),alternatives.end(),[](const auto& state) {
-            return std::any_of(state.amounts.begin(),state.amounts.end(),[](const Amount& a){return a.trace;});
-        }))point.warnings.push_back("В вариантах решения есть следы веществ ниже численного диапазона. Их вклад в балансы и свойства смеси пренебрежимо мал.");
         point.temperature_candidates=std::move(alternatives);
+        warn_candidate_traces(point);
         throw std::runtime_error(source+": найдено несколько решений. Уточните границы поиска температуры.");
     }
     const auto& root=distinct.front();
@@ -3522,7 +3529,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
             const auto& free_elements=inventory.free;
             const bool specified=inventory.specified();
             const bool ionized=job.ionized && (!specified || fixed_charge_present(job));
-            const bool allow_traces=ordinary_dos_mode(job);
+            const bool allow_traces=ordinary_dos_mode(job) || (job.mx_catalog && !empirical_mx);
             if(has_fixed_phases && !inverse_table) {
                 const bool inverse=job.hp || job.ps || job.uv || job.vs;
                 select_fixed_phases(point,result,resolution_data,inverse?selection_min:t,inverse?selection_max:t);
@@ -3956,7 +3963,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                 auto input=ideal;input.temperature_K=temperature;
                 const bool volume_mode=job.tv || job.uv || job.vs;
                 const auto pure_phases=[&] {
-                    return solve_mx_pure_phases(input,job.ionized,volume_mode?std::optional<double>{v}:std::nullopt,data);
+                    return solve_mx_pure_phases(input,job.ionized,volume_mode?std::optional<double>{v}:std::nullopt,data,allow_traces);
                 };
                 IdealTPResult solved;
                 if(resolved.mixtures.empty())solved=pure_phases();
@@ -3997,6 +4004,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                 // Adjacent subintervals share endpoints. Reuse only verified
                 // states at exactly the same temperature within this point.
                 // Each new interval still checks its own active phases.
+                detail::TraceProbes mx_traces;
                 std::vector<std::pair<double,IdealTPResult>> endpoints;
                 size_t replace=0;
                 const auto endpoint=[&](double temperature) {
@@ -4017,6 +4025,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                         auto value=job.mx_catalog && (temperature==lo || temperature==hi) ?
                             endpoint(temperature) : evaluate_mx(temperature);
                         if(job.mx_catalog) {
+                            if(!job.hp)mx_traces.observe(value.result);
                             std::vector<bool> current(1+ideal.condensed_groups.size());
                             for(size_t k=0;k<value.phase_indices.size();++k)
                                 if(value.result.amounts[k].moles>0)current[value.phase_indices[k]]=true;
@@ -4065,6 +4074,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                 };
                 if(inverse_mx && !job.hp) {
                     auto root=solve_mx_segments(job,point,opts.t_min,opts.t_max,data,*mx_budget,solve_interval);
+                    mx_traces.report(point.warnings,inverse_state(root));
                     point.uv_result=std::move(root.uv);
                     point.vs_result=std::move(root.vs);
                     point.ps_result=std::move(root.ps);
