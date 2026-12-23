@@ -865,6 +865,57 @@ void check_incomp_tables(const std::filesystem::path& path={}) {
                 direct_state(solo.points.front()).properties.enthalpy_J==state.properties.enthalpy_J,
                 "Incomp grid changed the fixed dimer or its properties");
         }
+        // Only the middle point switches to NASA. A padded index in the
+        // replacement row must not break FIX or reintroduce a deleted species.
+        const auto check_alias=[&](const std::string& tail,const std::string& bas_name,
+                                   const std::string& nasa_name,double fixed_amount) {
+            const auto grid=run(prefix+"1000,9000,1100"+tail);
+            check(grid.points.size()==3,"missing Incomp alias points");
+            for(std::size_t i=0;i<3;++i) {
+                const auto& pt=grid.points[i];
+                const auto& state=direct_state(pt);
+                const auto& name=i==1?nasa_name:bas_name;
+                const auto solo=run(prefix+std::to_string(int(state.temperature_K))+tail);
+                check(pt.incomp_bas==(i!=1) && state.properties.enthalpy_J==
+                      direct_state(solo.points.at(0)).properties.enthalpy_J,
+                      "Incomp alias changed the base or single-point result");
+                for(const auto& candidate:pt.candidates)
+                    check(candidate!=bas_name && candidate!=nasa_name,"free Incomp alias after DEL or FIX");
+                unsigned matches=0;
+                for(const auto& a:state.amounts)if(a.name==bas_name || a.name==nasa_name) {
+                    check(a.name==name && a.moles==fixed_amount,"wrong fixed Incomp alias or amount");
+                    ++matches;
+                }
+                check(matches==(fixed_amount>0?1u:0u),"Incomp lost FIX or ignored DEL after a base switch");
+            }
+        };
+        const std::string feed=",[Na]=1,[Cl]=1,[Ar]=1";
+        const std::string fit=",800,9500,50,5,0,0,0,0,0,-20000;\nEND";
+        const auto padded=";\nK*Na01Cl"+fit;
+        check_alias(feed+",FIX=K*NaCl-.1"+padded,"NaCl(c)","Na01Cl(c)",.1);
+        check_alias(feed+",DEL=K*NaCl"+padded,"NaCl(c)","Na01Cl(c)",0);
+        if(mode=="Ion") {
+            // All Cu is bound. NASA needs data for the remaining argon only.
+            const std::string copper=",(6.3546%Cu),(93.6454%Ar)";
+            const std::string ion="+1*Cu01,800,9500,50,5,0,0,0,0,0,10000;\nEND";
+            check_alias(copper+",FIX=+1*Cu-1;\n"+ion,"Cu+","Cu01+",1);
+            check_alias(copper+",FIX=Cu-1,DEL=+1*Cu;\nCu,800,9500,50,5,0,0,0,0,0,-20000;\n"+ion,
+                        "Cu+","Cu01+",0);
+        } else {
+            // Replay the hot automatic list under both names. The unpadded
+            // control uses exactly the same requested gas set at every point.
+            const auto start=prefix+"1000,9000,1100"+feed;
+            const auto names=run(start+padded).points.at(1).candidates;
+            check(std::find(names.begin(),names.end(),"Na01Cl(c)")!=names.end(),"missing hot Incomp alias");
+            const std::vector<std::string> exact{"Ar","Cl","Na","NaCl(c)"};
+            const auto control=run(start+";\nK*NaCl"+fit,exact);
+            for(const auto& requested:{names,exact}) {
+                const auto replay=run(start+padded,requested);
+                for(std::size_t i=0;i<3;++i)
+                    check(replay.points.at(i).incomp_bas==(i!=1) && direct_state(replay.points[i]).properties.enthalpy_J==
+                          direct_state(control.points.at(i)).properties.enthalpy_J,"manual Incomp alias changed the base or fit");
+            }
+        }
         // A BAS replacement remains a replacement even if NASA lacks
         // the corresponding phase. A very negative fit exposes reuse.
         const auto salt=prefix+"1000,9000,1100,[Na]=1,[Cl]=1,[Ar]=1";

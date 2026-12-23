@@ -1603,7 +1603,7 @@ void extend_nickel_condensate(Species& phase,double t,std::vector<std::string>& 
 // Only a row actually matched in BAS can identify the same replacement
 // after a point switches to the NASA base.
 struct IncompFallbackNames {
-    std::map<std::string,std::string> gases;
+    std::map<std::string,std::string> aliases;
     std::set<std::string> condensates;
 };
 
@@ -1633,11 +1633,11 @@ public:
                             throw std::runtime_error("Incomp: ambiguous replacement in ASTRA.BAS for "+row.name);
                         if(fallback) {
                             if(row.condensed)fallback->condensates.insert(group.name);
-                            else if(!row.charge && species.name!=group.name) {
-                                // Both names belong to this neutral row. The
-                                // atom vector and ordered formula matched above.
+                            if(species.name!=group.name) {
+                                // The same row matched by atoms, ordered
+                                // formula, charge and phase in both directions.
                                 aliases_.emplace(group.name,species.name);
-                                fallback->gases.emplace(species.name,group.name);
+                                fallback->aliases.emplace(species.name,group.name);
                             }
                         }
                         group.original=&species;
@@ -1646,7 +1646,7 @@ public:
                 }
             }
             if(!overlay_base && fallback) {
-                aliases_=fallback->gases;
+                aliases_=fallback->aliases;
                 bas_condensates_=fallback->condensates;
             }
             std::set<const Species*> replaced_phases;
@@ -3146,7 +3146,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
             fallback_bas.emplace(fallback.rows,false,false,false,external_budget,"ASTRA.BAS",fallback.index.get());
             if(table_del)fallback_bas->exclude(expanded_exclusions(result));
         }
-        if(table_del || !job.fixed_species.empty() || !fallback_names.gases.empty()) {
+        if(table_del || !job.fixed_species.empty() || !fallback_names.aliases.empty()) {
             std::set<std::string> seen;
             for(const auto& name:opts.candidates)
                 if(!seen.insert(astra_catalog->candidate_name(name)).second)
@@ -3409,6 +3409,12 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
     const auto& resolution_data=resolve_from_rows ? identities : ion_bas ? *ion_bas : data;
     if(!inverse_bas && !table_del)resolve_dos_species(job,resolution_data,result,selection_budget);
     auto removed=expanded_exclusions(result);
+    // A replacement may mask an underlying NASA phase. Keep it out
+    // of automatic selection even when the point uses its other name.
+    if(nasa_overlay)for(const auto& name:result.excluded_species) {
+        const auto& alias=nasa_overlay->candidate_name(name);
+        if(alias!=name)removed.push_back(alias);
+    }
     const bool fixed_volume=volume_with_fixed_condensate(job);
     if(fixed_volume)
         result.warnings.push_back("FIX: заданный объём относится только к газу. Собственный объём фиксированного конденсата неизвестен и не учитывается.");
@@ -3644,7 +3650,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                             for(size_t j=0;same_del && j<result.excluded_species.size();++j) {
                                 const auto& from=result.excluded_species[j];
                                 const auto& to=fallback.excluded_species[j];
-                                if(from==to)continue;
+                                if(from==to || nasa_overlay->candidate_name(from)==to)continue;
                                 const auto& entry=job.exclusions.at(j);
                                 same_del=!entry.condensed && !entry.charge && !entry.electron &&
                                          formula_spelling(from)==formula_spelling(to);
