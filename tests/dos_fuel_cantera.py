@@ -31,3 +31,44 @@ for p in j['points']:
   if delta>1e-6 or abs(error)>1 or abs(charge)>1e-8 or max(map(abs,balances.values()))>1e-8: raise AssertionError((delta,error,charge,balances))
   print('alpha',p['value'],'T',T,'delta mol',delta,'H error J',error,'E',charge)
  except Exception as e: raise RuntimeError(f"Cantera verification failed for alpha={p['value']}") from e
+
+# Independent constant-volume calculation. Set the mass scale with
+# Ethermo's elemental masses before converting to Cantera's kg basis.
+import nasa_alkali_cantera as nasa
+
+names = ['H2', 'O2', 'H2O', 'H', 'O', 'OH', 'O3', 'H2O2', 'HO2']
+species, phases, _ = nasa.load_species(names)
+assert all(phases[name] == 'gas' for name in names)
+gas = ct.Solution(thermo='ideal-gas', species=[species[name] for name in names])
+with tempfile.TemporaryDirectory() as folder:
+    source = pathlib.Path(folder)/'alpha.inp'
+    source.write_text('<Noion>V=1,2,U=0,-4000,FUEL=(H2[-1000]),OX=(O2[-4000]),ALPHA=.5,1,2;', encoding='ascii')
+    command = [str(nasa.exe), '--dos-file', str(source), '--t-min', '1000', '--t-max', '4000']
+    document = json.loads(subprocess.run(command, capture_output=True, check=True, timeout=60).stdout)
+
+assert len(document['points']) == 6
+for index, point in enumerate(document['points']):
+    alpha, volume = (.5, 1, 2)[index // 2], (1, 2)[index % 2]
+    assert point['parameters'] == {'ALPHA':alpha, 'V':volume}
+    assert set(point['candidates']) == set(names)
+    hydrogen = 1/(.00201588 + alpha*.5*.0319988)
+    oxygen = alpha*.5*hydrogen
+    energy = -1e6*hydrogen*.00201588 - 4e6*oxygen*.0319988
+    # A fully reacted starting composition places the negative energy
+    # target in range before the independent equilibrium iteration.
+    water = min(hydrogen, 2*oxygen)
+    amounts = {'H2O':water, 'H2':hydrogen-water, 'O2':oxygen-.5*water}
+    gas.TPX = 3000, 1e6, amounts
+    mass = gas.mean_molecular_weight*sum(amounts.values())/1000
+    gas.UV = energy/mass, volume/mass
+    gas.equilibrate('UV', rtol=1e-11, max_steps=10000)
+    state = point['result']['tv_result']
+    assert abs(gas.T-state['temperature_K']) < .001
+    assert abs(gas.P/state['pressure_Pa']-1) < 1e-6
+    assert abs(energy - point['fuel_internal_energy_kJ_kg']*1000) < 1e-6
+    assert abs(gas.int_energy_mass*mass-energy) < .1
+    actual = {s['name']:s['amount_mol'] for s in state['species']}
+    moles = gas.X*mass*1000/gas.mean_molecular_weight
+    assert set(actual) == set(names)
+    assert max(abs(actual[name]-n) for name,n in zip(names,moles)) < 1e-5
+print('FUEL/OX UV: all six ALPHA and volume combinations agree with Cantera')
