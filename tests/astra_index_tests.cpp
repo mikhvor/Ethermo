@@ -2637,6 +2637,37 @@ void check_dos_examples(const std::filesystem::path& path) {
         }
     }
 
+    // Composition examples in INSTR.DOC, evaluated in DOSBox at the
+    // indicated pressures or volumes. No explicit product list is supplied.
+    struct Example {
+        const char* input;
+        size_t count;
+        const char* first;
+        double low;
+        const char* second;
+        double high;
+    };
+    for(const auto& sample:std::vector<Example>{
+        {"<Ion>P=.1,T=500,4000,[NA]=1,[N]=1,[O]=5;",41,"NaNO3(c)",8.54749,"Na+",.213866},
+        {"<Noion>V=1,T=1000,3000,(1%AL2SIO5),(3%O2),(5%MGO);",28,"MgAl2O4(c)",.685676,"MgO",.0971079},
+        {"<Noion>P=.1,T=1000,3000,[N]=27.324,[CL]=75.02,[P]=.056;",15,"PCl3",.0183946,"Cl",24.1918},
+        {"<Ion>V=1,T=1200,3500,(75%N53.91O14.48AR0.3204),(25%C1H1.956);",129,"C(c)",7.209,"HCN",2.25994},
+        {"<Ion>V=1,T=3000,4000,(75%Al[0.0$2700]),(15%NaCl[-7031$2165]),\r\n"
+         "(1%MgC1O3[-13001$2960]),(3%CuS1O4[-4831.2$3600]);",153,"Al(c)",14.63,"e-",.0289114}
+    }) {
+        const auto report=run(sample.input);
+        check(report.job.local_astra_catalog_source=="ASTRA.BAS" && report.points.size()==2,
+              "manual composition series");
+        for(size_t i=0;i<2;++i) {
+            const auto& p=report.points.at(i);
+            const auto& state=direct_state(p);
+            check(p.candidates.size()==sample.count && state.max_kkt_residual<=1e-8 &&
+                  std::abs(state.charge_residual_mol)<1e-8,"manual composition automatic selection");
+            check(std::abs(amount(state,i?sample.second:sample.first)-(i?sample.high:sample.low))<.0005,
+                  "manual composition equilibrium");
+        }
+    }
+
     // EXAMPLE2 lists even the absent phases. Compare its entire candidate set
     // and gas and condensate amounts from a five-point DOSBox series.
     const auto alloy=run("<NOION<PRFULL>var=Alloy,P=.1,T=3000,3050,3100,3150,3200,"
