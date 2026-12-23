@@ -53,6 +53,15 @@ coefficients. The upper endpoint of a fit is not a claim that the corresponding
 condensed state is physically stable across the entire range. No condensed-phase
 volumes, solutions or additional Na/K ionic compounds are implied.
 
+The subset includes eight neutral alkali chloride records from NASA. Gaseous
+`KCl`, `K2Cl2`, `NaCl` and `Na2Cl2` cover 300–1000 and 1000–6000 K. For
+`KCl(cr)` the intervals are 300–500 and 500–1044 K, and `KCl(L)` covers
+1044–6000 K. For `NaCl(cr)` the intervals are 300–500 and 500–1074 K, and
+`NaCl(L)` covers 1074–6000 K. NASA phase codes 0, 1 and 2 identify the gas,
+crystal and liquid records in this group. The pinned source has a `Na3CL3`
+gas record, omitted from this subset, and lacks `NaKCl2`. Both omissions
+can affect equilibrium amounts in comparisons with ASTRA.
+
 The neutral gas `C2H5` is the unmodified NASA CEA record named `C2H5`,
 with source `Chen,1990` and intervals 300–1000 and 1000–6000 K. Its inclusion
 changes the automatic C/H candidate set and may change calculated equilibrium.

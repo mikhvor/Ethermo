@@ -723,6 +723,13 @@ bool ordinary_or_fuel_equilibrium(const DosJob& job) {
         job.mixtures.empty() && without_shock_or_nozzle(job));
 }
 
+bool direct_noion_fuel(const DosJob& job) {
+    return job.fuel && job.oxidizer && !job.fuel_points.empty() && job.axis=="ALPHA" &&
+           !job.ionized && !job.hp && !job.uv && !job.ps && !job.vs && !job.energy_series_override &&
+           job.exclusions.empty() && job.fixed_species.empty() && job.composition_points.empty() &&
+           job.components.empty() && ordinary_or_fuel_equilibrium(job);
+}
+
 bool ordinary_dos_conditions(const DosJob& job) {
     const bool explicit_table=(job.astra_user_database || job.astra_overlay_database) &&
                               !job.installed_astra_overlay && job.local_astra_catalog_source.empty();
@@ -796,6 +803,8 @@ bool supports_astra_thermo_state(const DosJob& job) {
         ordinary_or_fuel_equilibrium(job) && (job.astra_user_database || job.astra_overlay_database) &&
         !job.installed_astra_overlay && job.local_astra_catalog_source.empty() &&
         job.components.empty() && job.composition_points.empty() && job.axis=="ALPHA";
+    if(job.astra_user_database && job.local_astra_catalog_source=="ASTRA.BAS" && direct_noion_fuel(job))
+        return !job.installed_astra_overlay && job.temperature_K>0;
     if (!fuel_table && !ordinary_dos_conditions(job)) return false;
     // The parser checks the grid before the table determines ionization.
     if (job.astra_user_species && !job.ionized && has_charged_fix(job))return false;

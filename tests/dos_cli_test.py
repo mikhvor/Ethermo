@@ -4084,9 +4084,14 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
 
     for header in ("<Noion>","<Noion<NoSol>"):
         for metal in ("Na","K"):
-            missing=parsed(job(f"{header}P=.1,T=1500,FUEL=({metal}),OX=(Cl2),ALPHA=1;"),3)
-            assert missing["status"]=="partial" and missing["points"][0]["status"]=="ok"
-            assert any(metal+"Cl" in w for w in missing["points"][0]["warnings"])
+            full=parsed(job(f"{header}P=.1,T=1500,FUEL=({metal}),OX=(Cl2),ALPHA=1;"),0)
+            point,=full["points"]
+            assert full["status"]=="complete" and point["status"]=="ok"
+            assert {metal+"Cl",metal+"2Cl2",metal+"Cl(L)"} <= set(point["candidates"])
+            assert products(point)[metal+"Cl(L)"]>13
+            assert any(metal+"Cl" in w and "NASA" in w and "DOSBox" in w for w in point["warnings"])
+            if header=="<Noion>":
+                assert any("ASTRA.BAS" in w and "NASA" in w for w in full["warnings"])
     for mode in ("Noion", "Ion"):
         xenon_feed = "P=.1,T=1500,FUEL=(H2Xe),OX=(O2),ALPHA=.5,1;"
         original = parsed(job(f"<{mode}>" + xenon_feed), 3)

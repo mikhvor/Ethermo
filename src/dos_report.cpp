@@ -1918,7 +1918,7 @@ public:
                 std::vector<AstraOverlayEntry>& overlays, std::vector<std::string>& warnings,
                 const ElementVector& composition,const DosResult* constraints=nullptr,
                 DosPoint::Catalog* automatic_source=nullptr,
-                const std::set<std::string>& complete_fix={}) {
+                const std::set<std::string>& complete_fix={},bool fuel_bas=false) {
         locate_astra_intervals(rows_, temperature, groups_, [&]{ budget_.checkpoint(); });
         // Keep relevant records in source order even when their intervals are interleaved.
         std::vector<std::size_t> positions(rows_.size(),rows_.size());
@@ -1972,6 +1972,19 @@ public:
             }
         }
         const bool extend_atomic = can_extend_atomic_bas(temperature,composition,positions);
+        // For direct FUEL/OX check the whole feed before copying any
+        // coefficients. Never change catalogs after a numerical failure.
+        if(fuel_bas && automatic_source && !extend_atomic) {
+            for(const auto& group:groups_) {
+                if(positions[group.rows.front()]==rows_.size() || group.active_row ||
+                   (omit_nickel && group.name=="Ni(c)"))continue;
+                warnings.push_back("FUEL/OX: в ASTRA.BAS нет данных для "+group.name+
+                    " при этой температуре. Для всей точки выбрана встроенная база NASA. Результаты могут отличаться от DOSBox.");
+                *automatic_source=DosPoint::Catalog::nasa;
+                data.clear();
+                return;
+            }
+        }
         if (overlay_) overlays.resize(count);
         else if (series || groups_.size() < rows_.size() || extend_atomic || extend_nickel) intervals.resize(count);
         for (auto& group : groups_) {
@@ -3130,8 +3143,10 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
     const bool direct_bas_constraints=user_astra && constrained_bas && !inverse_table;
     const bool astra_series = user_astra && (!job.axis.empty() || astra_compositions || direct_bas_constraints);
     const bool single_table_fix=user_astra && !astra_series && !inverse_table && !job.fixed_species.empty();
+    const bool fuel_bas=job.astra_user_database && job.local_astra_catalog_source=="ASTRA.BAS" && direct_noion_fuel(job);
     const bool allow_bas_switch=user_astra && opts.candidates.empty() && &supplied_data==&nasa_species() &&
-        !inverse_table && !job.ionized && ordinary_dos_mode(job) && (job.local_astra_catalog_source=="ASTRA.BAS" || job.overlay_fallback);
+        !inverse_table && !job.ionized && (ordinary_dos_mode(job) || fuel_bas) &&
+        (job.local_astra_catalog_source=="ASTRA.BAS" || job.overlay_fallback);
     auto single_source=DosPoint::Catalog::common;
     std::shared_ptr<const std::vector<Species>> user_snapshot;
     std::optional<AstraPointCatalog> astra_catalog;
@@ -3855,7 +3870,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                                point.astra_intervals, point.astra_overlays, point.warnings,
                                use_free ? free_elements : point_elements,
                                use_free ? &result : nullptr,allow_bas_switch ? &point.catalog : nullptr,
-                               complete_fix);
+                               complete_fix,fuel_bas);
             }
             if(point.incomp_bas && !inverse_table)
                 astra_catalog->apply_fixed_nickel(t,free_elements,user_point_data,point,
@@ -3885,6 +3900,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                     if(e)element_list+=", ";
                     element_list+=missing[e];
                 }
+                if(direct_noion_fuel(job))throw std::runtime_error("FUEL/OX: во встроенной базе NASA нет веществ "+element_list+
+                    ". Проверьте таблицы ASTRA.BAS для этой температуры или задайте термоданные через Inbibl.");
                 if(job.fuel)throw std::runtime_error("FUEL/OX: во встроенной базе NASA нет веществ "+element_list+
                     ". Для расчёта по ASTRA.BAS задайте состав в молях или массовых долях.");
                 throw std::runtime_error("Во встроенной базе NASA нет веществ "+element_list+
@@ -4487,6 +4504,27 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                     std::get<SingleSnapshot>(point.output->snapshot->result).hp_result->tp_result;
                 if (job.ionized) point.ion_catalog_kind=local_bas_kind;
                 record_bas_sources(point,data,state.temperature_K,result,job.ionized,true,external_budget);
+            }
+            // Use the source of this point. A mixed grid may return to
+            // ASTRA.BAS after a temperature that needed the built-in fits.
+            if(point.output && (&point_data==&nasa_species() || nosol_from_nasa ||
+                (job.astra_overlay_database && !point.incomp_bas)) && point_elements[*element_index("Cl")]>0) {
+                const auto selected=[&](std::string_view salt) {
+                    const auto matches=[&](std::string_view name){return name.substr(0,name.find('('))==salt;};
+                    return std::any_of(point.candidates.begin(),point.candidates.end(),matches) ||
+                        std::any_of(point_fixed.begin(),point_fixed.end(),[&](const auto& entry){return matches(entry.first);});
+                };
+                const bool sodium=selected("NaCl") || selected("Na2Cl2") || selected("Na3Cl3");
+                const bool potassium=selected("KCl") || selected("K2Cl2");
+                if(sodium || potassium) {
+                    const std::string salts=sodium && potassium ? "NaCl и KCl" : sodium ? "NaCl" : "KCl";
+                    std::string message="Для "+salts+" используется база NASA. Состав и количества фаз могут отличаться от DOSBox.";
+                    if(sodium && !selected("Na3Cl3"))
+                        message+=" Во встроенной базе нет Na3Cl3.";
+                    if(sodium && potassium && !selected("NaKCl2"))
+                        message+=" Во встроенной базе нет NaKCl2.";
+                    point.warnings.push_back(std::move(message));
+                }
             }
             if (check_xe2 && (!job.astra_user_database || use_nasa) && point.output &&
                 std::find(point.candidates.begin(),point.candidates.end(),"Xe") != point.candidates.end()) {

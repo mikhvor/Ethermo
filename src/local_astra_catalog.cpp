@@ -186,7 +186,7 @@ std::vector<Species> select_bas_rows(DosJob& job,std::string_view bytes,
         job.warnings.push_back("Конденсат "+name+" пропущен. Свойства этой записи ASTRA.BAS не проверены.");
     select_bas_electron(job,catalog.species,&catalog.index);
     job.local_astra_index=std::make_shared<const AstraBasIndex>(std::move(catalog.index));
-    job.warnings.push_back("Вещества подобраны по кодам состава, фазы и заряда из ASTRA.BAS. Не все сочетания проверены в DOSBox.");
+    job.warnings.push_back("Из ASTRA.BAS прочитаны записи по кодам состава, фазы и заряда. Не все сочетания проверены в DOSBox.");
     return std::move(catalog.species);
 }
 
@@ -701,6 +701,25 @@ static bool install_neutral_bas(DosJob& job,const std::string& bytes,const std::
     return true;
 }
 
+// All positive ALPHAs share the same elements. Load one BAS snapshot
+// for the grid, then check the temperature coverage at each point.
+static void load_direct_fuel_catalog(DosJob& job,const fs::path& file) {
+    const auto fallback=[&](const std::string& reason) {
+        job.warnings.push_back("FUEL/OX: "+reason+" Для задания выбрана встроенная база NASA. Результаты могут отличаться от DOSBox.");
+    };
+    try {
+        const auto path=dos_io_path(file.parent_path().parent_path() / "ASTRA.BAS");
+        if(!catalog_exists(path))return fallback("Рядом с программой нет ASTRA.BAS.");
+        const auto feeds=bas_inventories(job);
+        DosJob trial=job;
+        if(feeds.empty() || !install_neutral_bas(trial,read_catalog(path),feeds))
+            return fallback("В ASTRA.BAS не хватает данных для состава.");
+        job=std::move(trial);
+    } catch(const std::runtime_error& e) {
+        fallback(std::string("Не удалось прочитать данные ASTRA.BAS. ")+e.what());
+    }
+}
+
 static void load_selected_catalog(DosJob& job,const fs::path& file,bool inverse,
                                   std::optional<std::string>& snapshot_bytes,std::vector<DosExclusion>& pending) {
     const bool constrained=supports_constrained_bas(job);
@@ -864,6 +883,7 @@ void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
     if (file.empty() || job.astra_user_database || job.astra_overlay_database ||
         job.astra_user_species || job.ionized_bas_species || job.inverse_bas_species || job.mx_catalog) return;
     if(!job.mixtures.empty())return load_mx_catalog(job,file);
+    if(direct_noion_fuel(job))return load_direct_fuel_catalog(job,file);
 
     const bool inverse=job.hp || job.uv || job.ps || job.vs;
     std::optional<std::string> snapshot_bytes;

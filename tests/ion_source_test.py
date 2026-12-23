@@ -1,4 +1,4 @@
-"""Check the pinned NASA ion records and generated charge/composition data."""
+"""Check pinned NASA ions and selected neutrals against the generated catalog."""
 import ast
 import hashlib
 import re
@@ -33,15 +33,20 @@ noble_records = []
 sf_records = []
 kr_xe_ions = []
 kr_xe_neutrals = []
-for name in [*ions, "Kr", "Xe"]:
+chlorides = {"KCL":"0", "K2CL2":"0", "NaCL":"0", "Na2CL2":"0",
+             "KCL(cr)":"1", "KCL(L)":"2", "NaCL(cr)":"1", "NaCL(L)":"2"}
+chloride_records = []
+for name in [*ions, "Kr", "Xe", *chlorides]:
     hits = [i for i, line in enumerate(lines) if line[:18].strip() == name]
     assert len(hits) == 1, (name, "duplicate or missing record")
     i = hits[0]
     metadata = lines[i+1]
     count = int(metadata[:2])
-    assert count > 0 and metadata[51:52] == "0", name
+    assert count > 0 and metadata[51:52] == chlorides.get(name, "0"), name
     record = lines[i:i+2+3*count]
-    if name in {"Kr", "Xe"}:
+    if name in chlorides:
+        chloride_records.extend(record)
+    elif name in {"Kr", "Xe"}:
         kr_xe_neutrals.extend(record)
     elif name in {"Kr+", "Xe+"}:
         kr_xe_ions.extend(record)
@@ -70,14 +75,14 @@ for name in [*ions, "Kr", "Xe"]:
             [(298.15, 1000.0), (1000.0, 6000.0), (6000.0, 20000.0)]
     if name in {"Kr", "Xe", "Kr+", "Xe+"}:
         assert atoms == {name.rstrip("+").upper(): 1}
-    if name in {"Kr", "Xe"}:
+    if name in {"Kr", "Xe"} or name in chlorides:
         assert electron is None
         charge = 0
     else:
         charge = -int(electron)
         assert charge == (1 if name.endswith("+") else -1)
     assert (not atoms) == (name == "e-")
-    ident = aliases.get(name, name)
+    ident = name.replace("CL", "Cl") if name in chlorides else aliases.get(name, name)
     prefix = '"' + ident + '", {'
     matches = [line for line in generated if line.startswith("{" + prefix)]
     assert len(matches) == 1, (name, "generated ID")
@@ -135,4 +140,7 @@ for name in ["K", "K2", "Na", "Na2", "KNa", "K(cr)", "K(L)", "Na(cr)", "Na(L)"]:
     alkali_neutral_records.extend(lines[i:i+2+3*int(lines[i+1][:2])])
 assert hashlib.sha256(("\n".join(alkali_neutral_records)+"\n").encode("utf-8")).hexdigest() == \
     "06f806622b559cda45353361f1a263e3547922722625cfd9f76c0ff4f27098f4"
+# Eight exact records in the order above from the pinned full thermo.inp.
+assert hashlib.sha256(("\n".join(chloride_records)+"\n").encode()).hexdigest() == \
+    "4053fb73b6ae789e9067417234a4a45bc585f9cc14b1e715a98a8320f2ffc9e5"
 print("NASA9 ions, electron, charge and coefficients: PASS")

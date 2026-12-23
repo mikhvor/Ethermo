@@ -322,12 +322,15 @@ def check_fixed_charge_pair(exe):
     assert "Cl+" in fallback["points"][0]["candidates"]
 
 
-def check_incomplete(doc):
-    assert doc["status"] == "partial" and doc["thermodynamic_data"]["kind"] == "NASA9_pinned"
+def check_nasa_salt(doc):
+    assert doc["status"] == "complete" and doc["thermodynamic_data"]["kind"] == "NASA9_pinned"
     assert "local_astra_catalog_source" not in doc["thermodynamic_data"]
     point, = doc["points"]
-    assert point["status"] == "ok" and "NaCl" not in point["candidates"]
-    assert any("NaCl" in w and "неполон" in w for w in point["warnings"])
+    assert point["status"] == "ok" and {"NaCl", "Na2Cl2", "NaCl(L)"} <= set(point["candidates"])
+    n = {s["name"]: s["amount_mol"] for s in point["result"]["species"]}
+    assert n["NaCl"] > 3 and n["Na2Cl2"] > 0
+    assert any("NaCl" in w and "NASA" in w and "DOSBox" in w for w in point["warnings"])
+    assert not any("неполон" in w for w in point["warnings"])
 
 
 def check_trace_balance(exe):
@@ -457,7 +460,8 @@ def check_mx_source(exe, data):
 
 
 def check_incomp_inactive_del(exe):
-    # NASA has no NaCl. An unrelated DEL must not switch this row away
+    # The installed NaCl(c) must remain distinct from NASA's phase fits.
+    # An unrelated DEL must not switch this row away
     # from BAS when it is run separately from the nitrogen composition.
     table = ";\nAr,300,6000,50,5,0,0,0,0,0,0;\nEND"
     for axis in ("P=.1", "V=1"):
@@ -483,9 +487,17 @@ def check_install(exe):
     plain = f"<Noion>P=.1,T=2500,{SALT};"
     ion = plain.replace("<Noion>", "<Ion>")
     for job in (plain, ion):
-        check_incomplete(invoke(exe, job))
-        report = invoke(exe, job, "--dos-output")
-        assert any("NaCl" in line and "неполон" in line for line in report.splitlines())
+        check_nasa_salt(invoke(exe, job, expected=0))
+        report = invoke(exe, job, "--dos-output", expected=0)
+        assert any("NaCl" in line and "NASA" in line and "DOSBox" in line for line in report.splitlines())
+
+    for coord in ("P=.1", "V=1"):
+        salts = f"<Noion>{coord},T=850,1500,(55%K1Cl),(35%NaCl),(10%Ar),DEL=K,Na,Cl,Cl2;"
+        solid, liquid = invoke(exe, salts, expected=0)["points"]
+        for point, phase in ((solid, "(cr)"), (liquid, "(L)")):
+            assert point["status"] == "ok"
+            assert {"KCl", "K2Cl2", "KCl"+phase, "NaCl", "Na2Cl2", "NaCl"+phase} <= set(point["candidates"])
+            assert any("NaKCl2" in w and "DOSBox" in w for w in point["warnings"])
 
     calcium_job = f"<Noion>P=.1,T=1500,{EARTH_SALTS[0][0]};"
     fallback = invoke(exe, calcium_job)
@@ -587,8 +599,8 @@ def check_install(exe):
     bad = bytearray(data)
     struct.pack_into("<I", bad, offset(records["N2+"][-1][0], 18), 0)
     bas.write_bytes(bad)
-    fallback = invoke(exe, f"<Ion>P=.1,T=2500,{NITROGEN_SALTS[0][0]};")
-    check_incomplete(fallback)
+    fallback = invoke(exe, f"<Ion>P=.1,T=2500,{NITROGEN_SALTS[0][0]};", expected=0)
+    check_nasa_salt(fallback)
     assert any("ASTRA.BAS" in w and "N2+" in w for w in fallback["warnings"])
     assert invoke(exe, with_n)["thermodynamic_data"]["kind"] == "local_astra_bas_unverified"
 
@@ -613,8 +625,8 @@ def check_install(exe):
     bad = bytearray(data)
     struct.pack_into("<I", bad, offset(records["Na+"][-1][0], 18), 0)
     bas.write_bytes(bad)
-    fallback = invoke(exe, ion)
-    check_incomplete(fallback)
+    fallback = invoke(exe, ion, expected=0)
+    check_nasa_salt(fallback)
     assert any("ASTRA.BAS" in w and "Na+" in w for w in fallback["warnings"])
     assert invoke(exe, plain)["thermodynamic_data"]["kind"] == "local_astra_bas_unverified"
 

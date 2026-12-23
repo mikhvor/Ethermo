@@ -2214,7 +2214,8 @@ void check_multicomponent_saturation(const std::filesystem::path& path) {
         for(size_t i=0;i<10;++i) {
             const auto n=amounts(series.points[i],true);
             const auto expected=amounts(control.points[i],true);
-            check(n.size()==expected.size() && n.at("Ar")>0,"incorrect chloride products");
+            check(series.points[i].catalog!=DosPoint::Catalog::nasa && n.at("NaKCl2")>0 &&
+                  n.size()==expected.size() && n.at("Ar")>0,"incorrect BAS chloride products");
             for(const auto& item:expected)
                 check(std::abs(n.at(item.first)-item.second)<=1e-8*item.second,"chloride amount changed after DEL");
         }
@@ -2727,6 +2728,61 @@ void check_dos_examples(const std::filesystem::path& path) {
         check(state.max_kkt_residual<=1e-8,"EXAMPLE2 equilibrium");
         for(double residual:state.element_residuals_mol)
             check(std::abs(residual)<=1e-8,"EXAMPLE2 element balance");
+    }
+
+    // Ni has no products in the built-in catalog. DOSBox at ALPHA=.5
+    // reports 2.07358 mol/kg of Ni and 0.0532665 mol/kg of NiO.
+    {
+        const auto nickel=run("<Noion>P=.1,T=3000,FUEL=(NiAr10),OX=(O2),ALPHA=0,.5,1;");
+        check(nickel.job.local_astra_catalog_source=="ASTRA.BAS" && nickel.points.size()==2 &&
+              nickel.job.fuel_points.size()==2,"missing nickel FUEL/OX series");
+        for(size_t i=0;i<2;++i) {
+            const auto& p=nickel.points[i];
+            const auto& state=direct_state(p);
+            check(p.fuel_index==i && p.catalog!=DosPoint::Catalog::nasa &&
+                  state.input_element_moles==nickel.job.fuel_points[i].elements &&
+                  amount(state,"NiO")>0,"incorrect FUEL/OX nickel feed or product source");
+            if(i==0)check(std::abs(amount(state,"Ni")-2.07358)<.0001 &&
+                          std::abs(amount(state,"NiO")-.0532665)<.00001,
+                          "nickel FUEL/OX amounts diverged from DOSBox");
+        }
+    }
+
+    // Check both ends of BAS coverage. Each ALPHA can return to
+    // BAS after the point at which the whole feed needed NASA.
+    for(const std::string temp:{"250","9000"}) {
+        const auto input="<Noion>V=1,T=1000,"+temp+",1100,FUEL=(H2),OX=(O2),ALPHA=.5,1;";
+        const auto mixed=run(input);
+        const auto nasa=execute_dos(parse_dos(input),{},nasa_species());
+        check(mixed.job.local_astra_catalog_source=="ASTRA.BAS" && mixed.points.size()==6 &&
+              nasa.points.size()==6,"incomplete FUEL/OX volume series");
+        for(size_t i=0;i<6;++i) {
+            const auto& p=mixed.points[i];
+            const auto& state=direct_state(p);
+            const bool fallback=i%3==1;
+            check(p.fuel_index==i/3 && p.catalog==(fallback?DosPoint::Catalog::nasa:DosPoint::Catalog::bas) &&
+                  warned(p,"NASA")==fallback,"FUEL/OX catalog change leaked to neighboring points");
+            if(fallback) {
+                const auto& expected=direct_state(nasa.points[i]);
+                check(p.candidates==nasa.points[i].candidates && p.astra_intervals.empty() &&
+                      state.properties.enthalpy_J==expected.properties.enthalpy_J &&
+                      state.pressure_Pa==expected.pressure_Pa,"incomplete FUEL/OX NASA fallback");
+            } else check(amount(state,"H2O")>0 && !p.astra_intervals.empty(),
+                         "FUEL/OX failed to prefer installed BAS for water");
+        }
+    }
+
+    {
+        const auto all=run("<Noion>P=.1,T=250,9000,FUEL=(H2),OX=(O2),ALPHA=1;");
+        check(all.job.local_astra_catalog_source.empty() && !all.job.local_astra_index &&
+              all.status=="complete" && all.points.size()==2,"stale BAS data after full NASA fallback");
+        for(const auto& p:all.points)
+            check(p.output && warned(p,"NASA") && p.astra_intervals.empty(),"unmarked FUEL/OX fallback");
+        const auto series=run("<Noion>P=.1,T=5000,9000,3000,FUEL=(NiAr10),OX=(O2),ALPHA=.5;");
+        check(series.points.size()==3 && series.points[0].output && warned(series.points[0],"Ni(c)") &&
+              series.points[1].error.find("Ni")!=std::string::npos && !series.points[1].output &&
+              series.points[2].output && !warned(series.points[2],"NASA"),
+              "FUEL/OX must resume BAS after missing NASA nickel");
     }
 
     // K/Na solution from a fuel pair. DOSBox, with P varying fastest,
