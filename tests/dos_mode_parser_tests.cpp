@@ -260,6 +260,14 @@ int main(){try{
  const auto component_ws=parse_dos("<Shock<InTE>P=.1,I=0,V=2.5,WS=500,(80%N2[500 $ 1.25]),(20%O2[1000 $ 1.43]);");
  check(component_ws.shock && std::abs(component_ws.enthalpy_kJ_kg-600*4.184)<1e-10 &&
        component_ws.volume_m3_kg==2.5 && component_ws.shock_velocity_m_s==500,"Shock WS component units or volume");
+ const auto portions=parse_dos("<Shock>P=.1,V=2.5,I=0,PS=.3,(40%N2[400]),(40%N2[600]),(20%O2[1000]);");
+ check(portions.enthalpy_kJ_kg==600 && portions.components.size()==3 &&
+       portions.elements==component_ps.elements,"lost separate Shock portions");
+ const auto zero=parse_dos("<Shock>P=.1,V=2.5,I=600,WS=500,(0%He),(80%N2[0]),(20%O2[0]);");
+ check(zero.enthalpy_kJ_kg==600 && zero.elements==component_ps.elements && zero.components[0].normalized_percent==0,
+       "zero portion affected the Shock feed or completeness of its energies");
+ reject("<Shock>P=.1,V=2.5,I=600,WS=500,(0%He),(0%N2);");
+ reject("P=.1,T=2000,PA=.05,(0%He);");
  auto sw=parse_dos("<Shock<Noion>WS=1500,V=.085,[N]=2,I=.1,P=.01;");
  check(sw.shock && sw.shock_velocity_m_s && *sw.shock_velocity_m_s==1500 && !sw.shock_final_pressure_MPa && sw.hp && sw.axis.empty(),"shock WS parse");
  auto swt=parse_dos("<InTE<Shock>I=1,P=2,V=.1,WS=1500,(100%N2);");
@@ -274,6 +282,11 @@ int main(){try{
     reject("P=10,T=2000,"+kind+"=2,3,4,5,6,7,"+kind+"=8,[Ar]=1;");
     const auto constant=parse_dos("<Step>P=10,T=2000,1,2000,"+kind+"=2,[Ar]=1;");
     check(constant.axis.empty() && constant.temperature_K==2000,"single chamber Step");
+    const auto variable=parse_dos("P=10,I=1800,"+kind+"=2,(0%He),(40%N2[400]),(N0%N2[600]),(20%O2[1000]),N0=40,0;");
+    check(variable.composition_points.size()==2 && variable.composition_points[0].elements==component_ps.elements &&
+          variable.composition_points[1].elements && variable.composition_points[1].components.size()==4 &&
+          variable.composition_points[0].energy_kJ_kg==1800 && variable.composition_points[1].energy_kJ_kg==1800,
+          "nozzle N grid lost the portions or explicit I");
  }
  const auto grid=parse_dos("<Noion<Step>P=.2,P=.2,.3,T=2000,250,2500,PA=.1,(N0%He),(80%Ar),N0=20,50;");
  check(grid.composition_points.size()==2 && grid.axis=="P" && grid.axis2=="T" &&

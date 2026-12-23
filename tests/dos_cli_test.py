@@ -2591,10 +2591,20 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         assert any("Component enthalpies replaced" in w for w in complete["warnings"])
         assert any("Component enthalpies are incomplete" in w for w in partial["warnings"])
         assert complete["points"][0]["initial_mixture_density_status"]=="available"
-        for variant in (complete,partial):
+        split=parsed(job(prefix+"I=0,(40%N2[400]),(40%N2[600]),(20%O2[1000]);",*args),0)
+        zero=parsed(job(prefix+"I=600,(0%He),(80%N2[0]),(20%O2[0]);",*args),0)
+        assert [c["input_energy_kJ_kg"] for c in split["input"]["components"]]==[400,600,1000]
+        assert zero["input"]["components"][0]["normalized_percent"]==0
+        assert zero["input"]["element_moles"]==direct["input"]["element_moles"]
+        for variant in (complete,partial,split,zero):
             assert variant["input"]["initial_enthalpy_kJ_kg"]==600
             assert variant["input"]["volume_m3_kg"]==2.5
             assert variant["points"][0]["result"]==direct["points"][0]["result"]
+    chamber="<Noion>P=.5,I=1800,PA=.2,"
+    base=parsed(job(chamber+"(80%N2),(20%O2);"),0)
+    split=parsed(job(chamber+"(0%He),(40%N2[0]),(40%N2[0]),(20%O2[0]);"),0)
+    assert [c["original_percent"] for c in split["input"]["components"]]==[0,40,40,20]
+    assert split["points"][0]["nozzle"]==base["points"][0]["nozzle"]
     # Default WS retains an ordinary complete result when the original range works.
     ws_default=parsed(job(ws_input),0)
     assert ws_default["status"]=="complete" and "shock_segment_search" not in ws_default["points"][0]

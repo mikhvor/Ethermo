@@ -5309,7 +5309,9 @@ std::string dos_json(const DosResult& r) {
         if (r.job.mixed_input_mass_kg) o << ",\"mixed_input_mass_kg\":" << *r.job.mixed_input_mass_kg;
     }
     // V,U writes this array with its specific_internal_energy_kJ_kg fields below.
-    if (!r.job.uv && ordinary_dos_mode(r.job) && !r.job.components.empty() && r.job.composition_points.empty()) {
+    const bool flow=r.job.shock || !r.job.nozzle_conditions_MPa.empty() ||
+                    !r.job.nozzle_exit_pressures_MPa.empty() || r.job.nozzle_ratio_kind;
+    if (!r.job.uv && (ordinary_dos_mode(r.job) || flow) && !r.job.components.empty() && r.job.composition_points.empty()) {
         o << ",\"components\":";
         write_dos_components_json(o, r.job.components, true);
     }
