@@ -4069,6 +4069,38 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         actual = float(re.search(r"^He \[газ, 1/см³\] = (\S+)", text, re.M).group(1))
         assert abs(actual / expected - 1) < 1e-9
 
+    # Unlike a fixed-pressure pair of roots, these states have distinct
+    # pressures. A shared pressure or mole-based condensate would be wrong.
+    volume_roots = roots_job.replace("P=.1,I=2100", "V=1,U=1200")
+    states = parsed(job(volume_roots, *bounds), 3)["points"][0]["temperature_candidates"]
+    assert len(states) == 2 and states[0]["pressure_Pa"] != states[1]["pressure_Pa"]
+    for directive, label, factor in (("PrP","МПа",1e6), ("PrTE<PrP","ата",98066.5), ("PrR","объёмная доля",None)):
+        source = volume_roots.replace("PrC", directive)
+        rendered = job(source, *bounds, "--dos-output")
+        assert rendered.returncode == 3 and not rendered.stderr
+        reports = rendered.stdout.decode("utf-8").split("СОСТАВ: газ — ")[1:]
+        assert len(reports) == 2
+        for state, text in zip(states, reports):
+            assert "Ar(c) [конденсированная, массовая доля] = 0.039948" in text.splitlines()
+            gases = {x["name"]: x["amount_mol"] for x in state["species"] if x["phase"] == "gas"}
+            scale = state["pressure_Pa"]/factor if factor else 1.
+            for name in ("He", "Ar"):
+                match = re.search(r"^"+name+r" \[газ, "+label+r"\] = (\S+)", text, re.M)
+                assert match and abs(float(match[1]) - scale*gases[name]/sum(gases.values())) < 1e-10
+
+    close_pressures = "<Noion<List<PrSI<PrP>P=.10000000000001,.10000000000002,T=1000,[He]=1;"
+    close = parsed(job(close_pressures), 0)["points"]
+    rendered = job(close_pressures, "--dos-output")
+    assert rendered.returncode == 0
+    close_summary = rendered.stdout.decode("utf-8")
+    for pattern in (r"^Точка \d+  P = (\S+)", r"^P, МПа = (\S+)", r"^He \[газ, МПа\] = (\S+)"):
+        readings = [float(x) for x in re.findall(pattern, close_summary, re.M)]
+        assert readings == [p["value"] for p in close] and readings[0] != readings[1]
+    expected_u = [(p["result"]["properties"]["enthalpy_J"] -
+                   p["result"]["pressure_Pa"]*p["result"]["properties"]["ideal_gas_volume_m3"])/1000 for p in close]
+    readings = [float(x) for x in re.findall(r"^U расчётная, кДж/кг = (\S+)", close_summary, re.M)]
+    assert len(readings) == 2 and all(abs(x-y) < 1e-7 for x, y in zip(expected_u, readings))
+
     # The first point is outside the NASA interval; following valid points must
     # still be returned instead of aborting or fabricating its composition.
     result = job("<Noion<List>P=.1,T=180,200,220,[H]=2,[O]=1;", "--candidates", "H2O")
