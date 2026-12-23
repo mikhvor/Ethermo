@@ -4299,6 +4299,29 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
                     assert pt["result"]==ref["result"]
                     if "PA=" in conditions:
                         assert pt["nozzle"]["sections"]==ref["nozzle"]["sections"]
+    # Massless portions must still parse, but only positive contributions
+    # require the symbol to have a known atomic mass in this installation.
+    for mode in ("Ion", "Noion"):
+        for coord in ("P=.1", "V=1"):
+            base = f"<{mode}>{coord},T=1000,2000,"
+            reference = parsed(job(base+"(100%Ar);"), 0)["points"]
+            zero = parsed(job(base+"(0%Tc),(100%Ar);"), 0)["points"]
+            series = parsed(job(base+"(N0%Ru),(100%Ar),N0=0,1,0;"), 3)["points"]
+            assert [p["status"] for p in series] == ["ok", "ok", "error", "error", "ok", "ok"]
+            for row in (zero, series[:2], series[4:]):
+                assert [p["result"] for p in row] == [p["result"] for p in reference]
+            for failed in series[2:4]:
+                assert "Atomic mass unavailable for Ru" in failed["error"] and not failed["candidates"]
+
+    zero_fix = "<Noion>P=.1,T=3000,(0%Tc),(100%H2),[Ar]=1,DEL=+1*Ar,FIX=H2-.1;"
+    assert parsed(job(zero_fix), 0)["points"] == parsed(job(zero_fix.replace("(0%Tc),", "")), 0)["points"]
+    for field, energy in (("Tc", 1000), ("Tc[0]", 800)):
+        thermal = parsed(job(f"<Noion>P=.1,I=1000,(N0%{field}),(100%Ar[800]),N0=1,0,1;"), 3)
+        assert [p["status"] for p in thermal["points"]] == ["error", "ok", "error"]
+        assert thermal["points"][1]["result"]["target_enthalpy_J"] == energy*1000
+    for bad in ("0%Xx", "0%Tc0", "1%Tc"):
+        assert job(f"<Noion>P=.1,T=2000,({bad}),(100%Ar);").returncode == 2
+
     # The original zero portion still participates in energy completeness.
     for inverse in ("P=.1,I=1000", "V=1,U=1000", "P=.2,I=1000,PA=.1"):
         header="<Noion<NoSol>"+inverse+","

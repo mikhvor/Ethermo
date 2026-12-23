@@ -270,7 +270,7 @@ public:
 };
 }
 
-static ElementVector parse_formula(const std::string& f,DosFormulaSyntax syntax) {
+static ElementVector parse_formula_composition(const std::string& f,DosFormulaSyntax syntax) {
     if(f.empty()) throw std::runtime_error("Empty formula");
     ElementVector a{}; size_t p=0;
     while(p<f.size()) {
@@ -311,7 +311,12 @@ static ElementVector parse_formula(const std::string& f,DosFormulaSyntax syntax)
         if(previous>0 && (sum==previous || sum==n))throw std::runtime_error("Formula elemental contribution cannot be represented");
         a[*k]=sum;
     }
-    molar_mass(a); return a;
+    return a;
+}
+static ElementVector parse_formula(const std::string& f,DosFormulaSyntax syntax) {
+    auto atoms=parse_formula_composition(f,syntax);
+    molar_mass(atoms);
+    return atoms;
 }
 ElementVector formula_atoms(const std::string& f) {return parse_formula(f,DosFormulaSyntax::conventional);}
 ElementVector astra_formula_atoms(const std::string& f) {return parse_formula(f,DosFormulaSyntax::astra);}
@@ -1183,7 +1188,13 @@ DosJob Parser::parse(const AstraHeader* catalog) {
             // A literal zero contributes no feed, including under DEL or FIX.
             if((variable || n>0 || syntax!=DosFormulaSyntax::astra) &&
                !keys.insert("("+f+")").second)repeated_component=true;
-            try { formulas.push_back(parse_formula(f,syntax)); } catch(const std::exception& e){fail(e.what());}
+            // Check the formula even at zero mass. An N column may need a
+            // molar mass in only some rows, so check it with each positive
+            // contribution when normalizing those rows.
+            try {
+                const bool defer_mass=syntax==DosFormulaSyntax::astra && (variable || n==0);
+                formulas.push_back(defer_mass ? parse_formula_composition(f,syntax) : parse_formula(f,syntax));
+            } catch(const std::exception& e){fail(e.what());}
             j.components.push_back({f,n,0,enthalpy,density,variable});j.percentage_sum+=n;if(!std::isfinite(j.percentage_sum))fail("percentage sum overflow");
         } else {
             std::string key=name(true);
