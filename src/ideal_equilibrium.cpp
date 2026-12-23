@@ -206,7 +206,7 @@ KernelResult solve_active(const std::vector<Phase>& p,const V& b,double scale,V 
 } // namespace
 namespace ethermo {
 static IdealTPResult solve_ideal_tp_once(const IdealTPRequest& request,const std::vector<Species>& data,Start start,
-                                        const detail::BinaryVolumeStart* seed=nullptr,double volume=0) {
+                                        const detail::BinaryVolumeStart* seed=nullptr,double volume=0,const Result* pure=nullptr) {
  const auto checkpoint=[&](){if(request.budget)request.budget->checkpoint();}; checkpoint();
  if(!std::isfinite(request.temperature_K)||request.temperature_K<=0 || !std::isfinite(request.pressure_Pa)||request.pressure_Pa<=0) throw std::invalid_argument("Invalid ideal TP temperature or pressure");
  std::vector<int> active_elements; V inventory;
@@ -232,7 +232,8 @@ static IdealTPResult solve_ideal_tp_once(const IdealTPRequest& request,const std
  if(volume){req.pressure_Pa=0;req.volume_m3=volume;}
  const bool restart=start==Start::saturation || start==Start::singular_recovery;
  if(seed && request.gas_species.empty())throw TPNumericalError("Missing gas in binary volume start");
- auto solved=seed ? detail::retry_binary_volume(kernel,phases,inventory,*seed) : restart ?
+ auto solved=pure ? detail::retry_from_pure(kernel,phases,inventory,ordered,group_indices,*pure,req,active_elements,core) :
+    seed ? detail::retry_binary_volume(kernel,phases,inventory,*seed) : restart ?
     detail::saturated_binary(kernel,phases,inventory,req,active_elements,ordered,core,start==Start::singular_recovery) :
     kernel.solve(phases,inventory,start);
  IdealTPResult out;out.phase_indices=std::move(group_indices);
@@ -328,6 +329,10 @@ IdealTPResult detail::saturated_binary_tv(const IdealTPRequest& request,const st
 IdealTPResult detail::retry_ideal_tp(const IdealTPRequest& request,const std::vector<Species>& data,
                                      const BinaryVolumeStart& seed) {
  return solve_ideal_tp_once(request,data,Start::zero,&seed);
+}
+IdealTPResult detail::retry_ideal_tp(const IdealTPRequest& request,const std::vector<Species>& data,
+                                         const Result& pure) {
+ return solve_ideal_tp_once(request,data,Start::zero,nullptr,0,&pure);
 }
 IdealTPResult solve_ideal_tp(const IdealTPRequest& request,const std::vector<Species>& data) {
  try{return solve_ideal_tp_once(request,data,Start::zero);}

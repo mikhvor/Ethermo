@@ -634,7 +634,7 @@ static IdealTPResult solve_mx_pure_phases(const IdealTPRequest& input,bool ioniz
 // When an ideal binary solution is absent, solving with its two pure
 // components is sufficient only if the resulting gas excludes the
 // solution as well. Test its full partition sum, not just each component.
-static std::optional<IdealTPResult> inactive_mx_binary(const IdealTPRequest& input,bool ionized,
+static std::optional<IdealTPResult> retry_mx_binary(const IdealTPRequest& input,bool ionized,
         std::optional<double> volume,const std::vector<Species>& data) {
     auto pure=input;
     pure.condensed_groups.clear();
@@ -664,7 +664,15 @@ static std::optional<IdealTPResult> inactive_mx_binary(const IdealTPRequest& inp
         // singularity and never publish an unverified pure-phase state.
         return {};
     }
-    if(!detail::stable_without_binary(out.result,offset,data,input.budget))return {};
+    if(!detail::stable_without_binary(out.result,offset,data,input.budget)) {
+        if(volume)return {};
+        try {
+            return ionized ? detail::retry_ion_ideal_tp(input,data,out.result) :
+                             detail::retry_ideal_tp(input,data,out.result);
+        } catch(const PhaseRefinementError&) {throw;}
+          catch(const MXPhaseIndeterminate&) {throw;}
+          catch(const std::runtime_error&) {return {};}
+    }
     // Merge the two zero amounts into their original group. Mixing does
     // not contribute to any extensive property when the group is absent.
     for(size_t i=offset+1;i<out.phase_indices.size();++i)--out.phase_indices[i];
@@ -4256,7 +4264,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                                    [](const auto& group){return group.size()==1;}))solved=pure_phases();
                     else {
                         if(!job.mx_catalog)throw;
-                        auto verified=inactive_mx_binary(input,job.ionized,
+                        auto verified=retry_mx_binary(input,job.ionized,
                             volume_mode?std::optional<double>{v}:std::nullopt,data);
                         if(!verified)throw;
                         solved=std::move(*verified);

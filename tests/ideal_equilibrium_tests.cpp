@@ -156,6 +156,36 @@ void oxide_vapor_test(){
  try{(void)solve_ideal_tp(q,conflict);}catch(const TPSingularError&){singular=true;}
  check(singular,"uncertain pure phase accepted in MX");
 }
+void pure_phase_restart_test(){
+ // At P0 all four atoms have partial pressure P0/4 in equilibrium
+ // with an equimolar solution. The pure comparison state is all gas.
+ const double g=std::log(4.),s=std::log(2.);
+ std::vector<Species> data{
+  {"X",{1},false,{},true,g,""},{"Y",{0,1},false,{},true,g,""},
+  {"Z",{0,0,1},false,{},true,g,""},{"A",{0,0,0,1},false,{},true,g,""},
+  {"Xs",{1},true,{},true,s,""},{"Ys",{0,1},true,{},true,s,""},
+  {"Zs",{0,0,1},true,{},true,2,""}};
+ IdealTPRequest q{700,standard_pressure,{2,2,1,1},{"X","Y","Z","A"},{{"Xs","Ys"},{"Zs"}}};
+ Result pure{};
+ pure.temperature_K=q.temperature_K;
+ pure.pressure_Pa=q.pressure_Pa;
+ pure.amounts={{"X",false,2},{"Y",false,2},{"Z",false,1},{"A",false,1},
+               {"Xs",true,0},{"Ys",true,0},{"Zs",true,0}};
+ const auto r=detail::retry_ideal_tp(q,data,pure);
+ check(r.result.max_kkt_residual<1e-9 && r.phase_indices==std::vector<size_t>{0,0,0,0,1,1,2},
+       "pure-phase start lost KKT or solution groups");
+ for(size_t i=0;i<7;++i)
+  check(std::abs(r.result.amounts.at(i).moles-(i==6?0.:1.))<1e-9,"pure comparison used as final MX state");
+ const auto rejected=[&]{
+  try{(void)detail::retry_ideal_tp(q,data,pure);}catch(const TPSingularError&){return true;}
+  return false;
+ };
+ pure.amounts[2].moles=0;
+ check(rejected(),"missing neutral vapor in pure-phase start");
+ q.gas_species.clear();
+ pure.amounts.erase(pure.amounts.begin(),pure.amounts.begin()+4);
+ check(rejected(),"missing gas phase in pure-phase start");
+}
 void absent_binary_margin_test(){
  // At P/P0=2 each of the four neutral vapours has unit activity
  // after including its standard-state term. All potentials are zero.
@@ -276,6 +306,7 @@ int main(){try{
  dimer_vapor_test();
  oxide_vapor_test();
  shared_element_test();
+ pure_phase_restart_test();
  absent_binary_margin_test();
  inactive_solution_test();
  projected_solution_test();

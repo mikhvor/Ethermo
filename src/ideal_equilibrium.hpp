@@ -67,6 +67,8 @@ bool start_condensed_binary(Kernel& kernel,const Phases& phases,const std::vecto
 using BinaryVolumeStart = std::array<double,3>;
 IdealTPResult retry_ideal_tp(const IdealTPRequest&,const std::vector<Species>&,const BinaryVolumeStart&);
 IdealTPResult retry_ion_ideal_tp(const IdealTPRequest&,const std::vector<Species>&,const BinaryVolumeStart&);
+IdealTPResult retry_ideal_tp(const IdealTPRequest&,const std::vector<Species>&,const Result&);
+IdealTPResult retry_ion_ideal_tp(const IdealTPRequest&,const std::vector<Species>&,const Result&);
 // A direct saturation calculation avoids inverting a pressure jump
 // when three elements are all bound in the binary solution.
 IdealTPResult saturated_binary_tv(const IdealTPRequest&,const std::vector<Species>&,double volume);

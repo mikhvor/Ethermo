@@ -119,6 +119,54 @@ std::optional<typename Kernel::KernelResult> refine_solution(
  return {};
 }
 
+// Near disappearance of a binary solution, the saturated pair may
+// cease to bracket its composition. Use neutral atomic partial pressures
+// from a pure-phase solve as initial element potentials. Active phases,
+// stability and all amounts are recomputed with the original solution.
+template<class Kernel,class Phases>
+auto retry_from_pure(Kernel& kernel,const Phases& phases,std::vector<double> b,
+        const std::vector<const Species*>& ordered,const std::vector<size_t>& groups,
+        const Result& pure,const Request& req,const std::vector<int>& elements,std::vector<int>& core){
+ const auto fail=[](){throw TPSingularError("singular");};
+ if(elements.size()<4 || phases.empty() || groups.empty() || groups.front()!=0 ||
+    groups.size()!=ordered.size() || ordered.size()!=pure.amounts.size() ||
+    pure.temperature_K!=req.temperature_K || pure.pressure_Pa!=req.pressure_Pa)fail();
+ const auto gas_count=phases.front().members.size();
+ const std::vector<const Species*> gases(ordered.begin(),ordered.begin()+gas_count);
+ const std::vector<const Species*> solids(ordered.begin()+gas_count,ordered.end());
+ core=coupled_phase_elements(req,elements,{gases,{}},{solids,{}});
+ if(core.size()!=3)fail();
+ const double scale=*std::max_element(b.begin(),b.end());
+ for(auto& n:b){n/=scale;if(!(n>1e-12))fail();}
+ std::vector<double> n(phases.size());
+ for(size_t i=0;i<ordered.size();++i){
+  if(req.budget)req.budget->checkpoint();
+  const auto& a=pure.amounts[i];
+  if(groups[i]>=n.size() || a.name!=ordered[i]->name || !std::isfinite(a.moles) || a.moles<0)fail();
+  n[groups[i]]+=a.moles;
+ }
+ if(!(n[0]>0) || !std::isfinite(n[0]))fail();
+ std::vector<double> lambda(elements.size(),INFINITY);
+ const double correction=phases.front().target-std::log(n[0]);
+ for(size_t i=0;i<gas_count;++i){
+  if(req.budget)req.budget->checkpoint();
+  const auto& atom=phases.front().members[i];
+  const auto& a=pure.amounts[i];
+  if(ordered[i]->charge || a.trace || !(a.moles>=std::numeric_limits<double>::min()))continue;
+  const auto it=std::find(atom.a.begin(),atom.a.end(),1.);
+  if(it==atom.a.end() || std::count_if(atom.a.begin(),atom.a.end(),[](double x){return x>0;})!=1)continue;
+  lambda[it-atom.a.begin()]=atom.g+std::log(a.moles)+correction;
+ }
+ if(!std::isfinite(kernel.norm(lambda)))fail();
+ std::vector<size_t> active;
+ for(size_t k=0;k<n.size();++k)if(n[k]>0){
+  n[k]/=scale;
+  if(!std::isfinite(n[k]) || !(n[k]>=std::numeric_limits<double>::min()))fail();
+  active.push_back(k);
+ }
+ return kernel.solve_active(phases,b,scale,std::move(lambda),std::move(n),std::move(active),0,true);
+}
+
 // Shared by the neutral and charge-balanced kernels. Only the gas
 // partition differs. Recompute the final state with the original costs.
 template<class Kernel,class Phases>
