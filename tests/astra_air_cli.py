@@ -1842,6 +1842,29 @@ def check_install(long_path=False):
         # exclusion. Remove both of its fits and leave the He fit intact.
         he = "He,300,6000,45,5,0,0,0,0,0,1000;\n"
         dimer = "Ar2,300,1300,60,7,0,0,0,0,0,1000;\nAr2,1300,6000,60,7,0,0,0,0,0,2000;\n"
+        # A zero N row has no composition and must not contribute a
+        # spurious BAS hash or a NASA fallback to the other row.
+        text.write_text(he+"END", encoding="ascii")
+        for temperature, base in ((1000, "ASTRA.BAS"), (9000, "NASA9_pinned")):
+            for column in ("0,1", "1,0"):
+                for explicit in (False, True):
+                    job = f"<Noion>P=.1,T={temperature},[He]=N0,N0={column};"
+                    if explicit:
+                        job = job.replace("<Noion>", "<Noion<Incomp>") + "\n" + he + "END"
+                    zero_row_report = invoke(job)
+                    active, empty = sorted(zero_row_report["points"], key=lambda p: p["status"] != "ok")
+                    assert active["status"] == "ok" and active["incomp_base"] == base
+                    assert empty["status"] == "error" and not empty["candidates"]
+                    assert "incomp_base" not in empty and "thermodynamic_data" not in empty
+                    zero_row_info = zero_row_report["thermodynamic_data"]
+                    if sys.platform == "win32":
+                        assert ("incomp_bas_sha256" in zero_row_info) == (base == "ASTRA.BAS")
+                    assert (zero_row_info["kind"] == "user_supplied_astra_unverified") == (base == "ASTRA.BAS")
+                    rendered = invoke(job, "--dos-output")
+                    assert rendered.count("Основа Incomp — ") == 1
+                    assert "Основа Incomp — " + base in rendered
+                    assert ("основа дополнения — газы и конденсаты ASTRA.BAS" in rendered) == (base == "ASTRA.BAS")
+
         for source_job in ("<Noion>P=.1,T=1000,1500,[Ar]=1,[He]=1;",
                            "<Noion>V=1,T=1000,1500,(N0%He),(80%Ar),N0=20,0;"):
             text.write_text(he+"END", encoding="ascii")

@@ -3622,8 +3622,12 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
         if(empirical_inverse) { point.empirical_mx_inverse_trace=std::make_shared<EmpiricalMXInverseTrace>();
             point.empirical_mx_inverse_trace->requested_temperature_K={opts.t_min,opts.t_max};
             point.empirical_mx_inverse_trace->searched_temperature_K={selection_min,selection_max}; }
-        if(!job.composition_catalogs.empty())point.catalog=job.composition_catalogs.at(prepared.composition_index);
-        point.incomp_bas=incomp_bas && (point.catalog==DosPoint::Catalog::common || point.catalog==DosPoint::Catalog::supplement);
+        // No catalog has been consulted for a rejected composition. Do not
+        // let that row attribute a BAS file to a NASA-only series.
+        if(prepared.elements && !job.composition_catalogs.empty())
+            point.catalog=job.composition_catalogs.at(prepared.composition_index);
+        point.incomp_bas=prepared.elements && incomp_bas &&
+            (point.catalog==DosPoint::Catalog::common || point.catalog==DosPoint::Catalog::supplement);
         point.input_elements=prepared.fuel_elements;point.oxidizer_fuel_ratio=prepared.oxidizer_fuel_ratio;
         if (astra_series) point.input_elements = prepared.elements;
         else {
@@ -4500,9 +4504,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
     if(job.incomp_base) {
         if(std::any_of(result.points.begin(),result.points.end(),[](const auto& p){return p.incomp_bas;})) {
             result.warnings.push_back("Incomp: основа дополнения — газы и конденсаты ASTRA.BAS. Полная эквивалентность DOSBox не установлена.");
-            const bool nasa=std::any_of(result.points.begin(),result.points.end(),[](const auto& p) {
-                return !p.skipped && p.catalog!=DosPoint::Catalog::bas &&
-                    (!p.incomp_bas || p.ion_catalog_kind==ion_bas_kind);
+            const bool nasa=std::any_of(result.points.begin(),result.points.end(),[&](const auto& p) {
+                return !p.skipped && (job.composition_points.empty() || p.input_elements) &&
+                    p.catalog!=DosPoint::Catalog::bas && (!p.incomp_bas || p.ion_catalog_kind==ion_bas_kind);
             });
             if(!nasa)result.thermodynamic_data={"user_supplied_astra_unverified",std::nullopt,std::nullopt};
             // A BAS-only implicit electron must not leak into a NASA
@@ -5315,6 +5319,12 @@ struct CompositionSource {
     std::optional<std::string> sha256;
 };
 
+bool report_incomp_base(const DosJob& job,const DosPoint& point) {
+    return job.astra_overlay_database && !point.skipped &&
+        (job.composition_points.empty() || point.input_elements) &&
+        (point.catalog==DosPoint::Catalog::common || point.catalog==DosPoint::Catalog::supplement);
+}
+
 CompositionSource composition_source(const DosJob& job,const DosPoint& point) {
     switch(point.catalog) {
     case DosPoint::Catalog::supplement:
@@ -5499,8 +5509,7 @@ std::string dos_json(const DosResult& r) {
             write_fixed(p.fixed_species,true);
             o<<']';
         }
-        if(r.job.astra_overlay_database && !p.skipped &&
-           (p.catalog==DosPoint::Catalog::common || p.catalog==DosPoint::Catalog::supplement))
+        if(report_incomp_base(r.job,p))
             o<<",\"incomp_base\":"<<q(p.incomp_bas ? "ASTRA.BAS" : "NASA9_pinned");
         if(p.catalog!=DosPoint::Catalog::common) {
             const auto source=composition_source(r.job,p);
@@ -5759,8 +5768,7 @@ std::string dos_report(const DosResult& r) {
             o<<"Термоданные точки — "<<(source.file.empty() ? source.kind : source.file)<<'\n';
             if(source.sha256)o<<"SHA-256 "<<source.file<<" = "<<*source.sha256<<'\n';
         }
-        if(r.job.astra_overlay_database && !p.skipped &&
-           (p.catalog==DosPoint::Catalog::common || p.catalog==DosPoint::Catalog::supplement))
+        if(report_incomp_base(r.job,p))
             o<<"Основа Incomp — "<<(p.incomp_bas ? "ASTRA.BAS" : "NASA9_pinned")<<'\n';
         write_astra_report(o, p.astra_intervals, std::nullopt, p.astra_overlays, source.file, true,p.incomp_bas);
         for(const auto& fixed:p.fixed_species)o<<"FIX "<<fixed.first<<" = "<<fixed.second<<" моль/кг\n";
