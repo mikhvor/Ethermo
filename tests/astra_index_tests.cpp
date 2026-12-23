@@ -714,6 +714,36 @@ void check_high_temperature(const std::filesystem::path& path) {
                 check(warned(charged.points[0],"Ni(c)") && amounts.at("Ni+")==.01 &&
                       std::abs(amounts.at("e-")-.01)<1e-10,"fixed hot Ni+ charge balance was lost");
 
+                // A fixed particle has one source even when NASA takes over
+                // for a single point. A full neutral FIX needs no electron.
+                for(const auto* feed:{"[Ar]=1","(100%Ar)"})for(bool neutral:{false,true}) {
+                    const auto report=run(prefix+"1000,9000,1100,"+feed+",FIX="+
+                                          (neutral?"Ar-25.032542304996493;":"+1*Ar-.1,e--.1;"));
+                    const auto text=dos_report(report);
+                    check(report.points.size()==3 && report.implicit_astra_electron==!neutral &&
+                          (dos_json(report).find("\"implicit_electron\"")!=std::string::npos)==!neutral &&
+                          (text.find("Электрон e- добавлен автоматически")!=std::string::npos)==!neutral &&
+                          (!neutral || text.find("используется электрон ASTRA.4/pc")==std::string::npos),
+                          "incorrect electron provenance for fixed argon");
+                    for(std::size_t i=0;i<report.points.size();++i) {
+                        const auto& pt=report.points[i];
+                        const auto& state=direct_state(pt);
+                        check(neutral ? pt.candidates.empty() : pt.candidates==std::vector<std::string>{"Ar"},
+                              "fixed particles reappeared as free candidates");
+                        std::set<std::string> sources;
+                        for(const auto& row:pt.ion_species_sources) {
+                            const auto expected=i==1?"NASA9_pinned":row.species=="e-"?astra_electron_reference:"ASTRA.BAS";
+                            check(sources.insert(row.species).second && row.source==expected &&
+                                  row.minimum_K<=state.temperature_K && state.temperature_K<=row.maximum_K,
+                                  "duplicate or incorrect FIX source across BAS/NASA switch");
+                        }
+                        check(sources.size()==(neutral?1u:3u) && sources.size()==state.amounts.size() &&
+                              std::all_of(state.amounts.begin(),state.amounts.end(),
+                                          [&](const auto& a){return sources.count(a.name)==1;}),
+                              "missing thermodynamic source for a fixed species");
+                    }
+                }
+
                 // The verified BAS exclusion applies only to the row containing Ni.
                 // Its NASA fallback still fails, but pure Ar must remain calculable.
                 const auto argon=run(prefix+"9000,[Ar]=1,DEL=+1*Ni;");
@@ -768,6 +798,74 @@ void check_high_temperature(const std::filesystem::path& path) {
     }
 }
 
+void check_neutral_fix_sources(const std::filesystem::path& path) {
+    for(bool volume:{false,true})for(bool overlay:{false,true}) {
+        const auto prefix=std::string(overlay?"<Ion<Incomp>":"<Ion>")+(volume?"V=1,":"P=.1,");
+        const auto tail=std::string(",[Ar]=1,FIX=Ar-25.032542304996493;")+
+                        (overlay?"\n+1*Ar,300,6000,35,5,0,0,0,0,0,0;\nEND":"");
+        const auto open=[&](const std::string& axis) {
+            auto job=parse_dos(prefix+axis+tail);
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            return job;
+        };
+        const auto direct=execute_dos(open("T=1250"),{},nasa_species());
+        auto job=open("S=1");
+        job.entropy_kJ_kg_K=direct_state(direct.points.at(0)).properties.entropy_J_per_K/1000;
+        DosOptions opts;
+        opts.t_min=1200;
+        opts.t_max=1300;
+        const auto inverse=execute_dos(job,opts,nasa_species());
+        const auto& solution=inverse.points.at(0);
+        const auto& state=volume?solution.vs_result.value().tv_result:solution.ps_result.value().tp_result;
+        check(std::abs(state.temperature_K-1250)<1.e-5,"neutral FIX lost its entropy root");
+        for(const auto* report:{&direct,&inverse}) {
+            const auto& sources=report->points.at(0).ion_species_sources;
+            check(!report->implicit_astra_electron && sources.size()==1 &&
+                  sources[0].species=="Ar" && sources[0].source=="ASTRA.BAS",
+                  "neutral FIX recorded an unused electron or lost the Ar source");
+        }
+    }
+}
+
+void check_incomp_boundaries(const std::filesystem::path& path) {
+    // All active fits at the O joins belong to BAS. The user row spans
+    // both sides, so extra adjacent solutions must not displace the node.
+    for(bool volume:{false,true})for(bool user_jump:{false,true}) {
+        const auto prefix=std::string("<Noion<Incomp>")+(volume?"V=1,":"P=.1,");
+        const auto feed=user_jump ?
+            ",[He]=1;\nHe,300,1500,35,5,0,0,0,0,0,0;\nHe,1500,6000,35,5,0,0,0,0,0,2000;\nEND" :
+            ",FUEL=(H2),OX=(O2),ALPHA=.5;\nH2,300,6000,35,5,0,0,0,0,0,0;\nEND";
+        const auto open=[&](const std::string& axis) {
+            auto job=parse_dos(prefix+axis+feed);
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            return job;
+        };
+        const auto direct=execute_dos(open("T=1500"),{},nasa_species());
+        auto job=open("S=1");
+        job.entropy_kJ_kg_K=direct_state(direct.points.at(0)).properties.entropy_J_per_K/1000;
+        for(bool narrow:{false,true}) {
+            DosOptions opts;
+            opts.t_min=narrow?std::nextafter(std::nextafter(1500.,0.),0.):1420.;
+            opts.t_max=narrow?std::nextafter(1500.,1600.):1580.;
+            const auto report=execute_dos(job,opts,nasa_species());
+            const auto& point=report.points.at(0);
+            check(point.incomp_bas,"Incomp join lost its installed base");
+            const auto& roots=point.temperature_candidates;
+            if(user_jump) {
+                // Both adjacent states match S, but the user's two fits
+                // have different enthalpies. Neither may be discarded.
+                check(!point.error.empty() && roots.size()==2 &&
+                      std::abs(roots[0].properties.enthalpy_J-roots[1].properties.enthalpy_J)>1.e6,
+                      "merged a discontinuity between user-supplied fits");
+            } else {
+                check(point.error.empty() && roots.empty() &&
+                      (volume?point.vs_result.value().tv_result:point.ps_result.value().tp_result).temperature_K==1500,
+                      "failed to select the exact BAS join in an Incomp search");
+            }
+        }
+    }
+}
+
 void check_incomp_tables(const std::filesystem::path& path={}) {
     const auto run=[&](const std::string& input,const std::vector<std::string>& names=std::vector<std::string>{}) {
         auto job=parse_dos(input);
@@ -800,6 +898,24 @@ void check_incomp_tables(const std::filesystem::path& path={}) {
         const auto gases=amounts(closed);
         check(gases.size()==2 && gases.at("NaCl")>8.5 && gases.at("Ar")>12.5,
               "Incomp ENDEND unexpectedly added catalog products");
+
+        // Changing the ALPHA feed must not change catalog precedence.
+        // The middle temperature needs NASA, the last one can use BAS again.
+        const auto fuel=std::string("<Noion<Incomp>")+(volume?"V=1":"P=.1")+
+            ",T=1000,9000,1100,FUEL=(H2),OX=(O2),ALPHA=.5,1,2;\nH2,300,6000,35,5,0,0,0,0,0,0;\nEND";
+        const auto sequence=run(fuel);
+        check(sequence.points.size()==9,"unexpected Incomp ALPHA grid size");
+        user_fit(sequence,"H2");
+        for(std::size_t i=0;i<sequence.points.size();++i) {
+            const auto& point=sequence.points.at(i);
+            check(point.output && point.error.empty() && point.fuel_index==i/3 &&
+                  point.incomp_bas==(!path.empty() && i%3!=1) &&
+                  point.astra_overlays.at(0).active==(i%3!=1),
+                  "wrong ALPHA source or user interval in Incomp grid");
+            const auto* expected=i%3==1?"OH":"H2O";
+            check(std::find(point.candidates.begin(),point.candidates.end(),expected)!=point.candidates.end(),
+                  "Incomp END lost the temperature-dependent ALPHA products");
+        }
 
         const auto carbon_input=prefix+"[C]=1,[O]=1;\nC1O,300,6000,55,5,0,0,0,0,0,0;\nEND";
         const auto carbon=run(carbon_input);
@@ -2519,6 +2635,8 @@ void check_installed(const std::filesystem::path& path) {
         check_fixed_salt_balances(path);
         check_excluded_vapor(path);
         check_incomp_tables(path);
+        check_incomp_boundaries(path);
+        check_neutral_fix_sources(path);
         check_silicate_balances(path);
         check_undiluted_silicates(path);
         check_mineral_traces(path);

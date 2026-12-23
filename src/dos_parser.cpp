@@ -763,7 +763,13 @@ static bool has_charged_fix(const DosJob& job) {
 }
 
 bool supports_astra_thermo_state(const DosJob& job) {
-    if (!ordinary_dos_conditions(job)) return false;
+    // An explicit catalog follows the FUEL/OX conditions. It determines
+    // the product source only after the parser has read END or ENDEND.
+    const bool fuel_table=job.fuel && job.oxidizer && !job.fuel_points.empty() &&
+        ordinary_or_fuel_equilibrium(job) && (job.astra_user_database || job.astra_overlay_database) &&
+        !job.installed_astra_overlay && job.local_astra_catalog_source.empty() &&
+        job.components.empty() && job.composition_points.empty() && job.axis=="ALPHA";
+    if (!fuel_table && !ordinary_dos_conditions(job)) return false;
     // The parser checks the grid before the table determines ionization.
     if (job.astra_user_species && !job.ionized && has_charged_fix(job))return false;
     if(job.ionized) {
@@ -773,6 +779,8 @@ bool supports_astra_thermo_state(const DosJob& job) {
            std::none_of(job.astra_user_species->begin(),job.astra_user_species->end(),
                         [](const Species& row){return row.charge>0;})))return false;
     }
+    if (fuel_table && !job.hp && !job.uv && !job.ps && !job.vs)
+        return !job.energy_series_override && job.temperature_K>0;
     if (ordinary_dos_temperature_state(job)) return true;
     return !job.tv && job.hp+job.uv+job.ps+job.vs==1 && job.temperature_K==0 &&
            (!job.energy_series_override || job.hp || job.uv);
@@ -1450,7 +1458,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
         if(!ordinary_portions)fail("mixed element and mass inputs require an ordinary state");
         j.mixed_element_moles=raw;
     }
-    const bool fuel_grid=fuel_input && !j.shock && j.mixtures.empty() && !table_header;
+    const bool fuel_grid=fuel_input && !j.shock && j.mixtures.empty();
     const bool chamber_grid=!nozzle_conditions.empty() && !j.shock && !table_header && (pt||pi) &&
                             (!fuel_input || fuel_grid);
     if(repeated_axis && !allow_continuation && !fuel_grid && !chamber_grid)fail("duplicate state variable");

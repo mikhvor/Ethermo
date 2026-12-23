@@ -3685,6 +3685,36 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     fixed_nh3 = [s for s in original_fix["points"][0]["result"]["tp_result"]["species"] if s["name"] == "NH3"]
     assert len(fixed_nh3) == 1 and abs(fixed_nh3[0]["amount_mol"] - 19.503) < 1e-12
 
+    # A private catalog applies to every ALPHA and both thermal axes.
+    # H2 + alpha/2 O2 is the only composition satisfying these two rows.
+    fuel_rows = "\nH2,300,6000,35,5,0,0,0,0,0,0;\nO2,300,6000,35,5,0,0,0,0,0,0;\n"
+    fuel_grid = "P=.1,.2,T=1000,2000,FUEL=(H2),OX=(O2),ALPHA=.5,1,2;"
+    private_fuel = "<Noion<Inbibl>" + fuel_grid + fuel_rows + "ENDEND"
+    private_points = parsed(job(private_fuel),3)["points"]
+    assert len(private_points) == 12
+    assert parsed(job(private_fuel.replace("Inbibl","Incomp")),3)["points"] == private_points
+    for i,point in enumerate(private_points):
+        alpha = (.5,1,2)[i//4]
+        assert point["parameters"] == {"ALPHA":alpha,"P":(.1,.2)[i//2%2],"T":(1000,2000)[i%2]}
+        assert point["status"]=="ok" and set(point["candidates"])=={"H2","O2"}
+        moles = {s["name"]:s["amount_mol"] for s in point["result"]["species"]}
+        assert abs(2*moles["O2"]/moles["H2"]-alpha)<1e-10
+    overlay_fuel = "<Noion<Incomp>" + fuel_grid + fuel_rows + "END"
+    added = parsed(job(overlay_fuel),3)["points"]
+    assert len(added)==12 and all(p["status"]=="ok" and "H2O" in p["candidates"] for p in added)
+    assert all(p["incomp_base"]=="NASA9_pinned" and all(r["active"] for r in p["astra_overlays"]) for p in added)
+
+    # Inverse calculations use the mixture energy and the same closed catalog.
+    for state,energy,expected in (("P=.1,I=0","fuel_enthalpy_kJ_kg",(1915.025,2870.503)),
+                                  ("V=1,U=0","fuel_internal_energy_kJ_kg",(3178.15,4763.85))):
+        source = "<Noion<Inbibl>" + state + ",FUEL=(H2[5000]),OX=(O2[5000]),ALPHA=.5,1;" + fuel_rows + "ENDEND"
+        recovered = parsed(job(source,"--t-min","300","--t-max","5999"),3)["points"]
+        assert len(recovered)==2
+        for point,temp in zip(recovered,expected):
+            assert point["status"]=="ok" and abs(point[energy]-5000)<1e-10
+            key = "tv_result" if state.startswith("V") else "tp_result"
+            assert abs(point["result"][key]["temperature_K"]-temp)<.05
+
     # Verbatim fuel-keyword abbreviation from the ASTRA manual, §5.4.
     original_fu = "<Prdom>p=2,i=0,ox=(O2[0]),fu=(H2[0]),alpha=1.2;"
     full_fuel = original_fu.replace("fu=", "FUEL=")

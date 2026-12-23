@@ -1559,6 +1559,14 @@ void validate_astra_axes(const DosJob& job) {
                        job.ps || job.vs ? job.entropy_kJ_kg_K : job.temperature_K});
     if ((fixed=="V" ? job.pressure_MPa : job.volume_m3_kg)!=0)
         throw std::runtime_error("Inbibl/Incomp: conflicting volume and pressure");
+    if(!job.fuel_points.empty()) {
+        // ALPHA is the outer axis. Check both thermal axes, all derived
+        // compositions and the total point limit with the shared layout.
+        (void)dos_point_layout(job);
+        if(job.elements!=job.fuel_points.front().elements)
+            throw std::runtime_error("Inbibl/Incomp: inconsistent first ALPHA composition");
+        return;
+    }
     validate(job.axis, job.values);
     validate(job.axis2, job.values2);
     if (!job.axis2.empty() && (job.axis.empty() || job.axis == job.axis2))
@@ -2344,7 +2352,8 @@ std::unique_ptr<SegmentAttempt> solve_astra_segments(const SegmentPointInput& in
         limits.planner.max_segments_per_point=2*max_astra_thermo_records+128;
     }
     std::vector<SegmentPointInput> requests{input};
-    if(source=="ASTRA.BAS" && can_enumerate_bracket(lo,hi)) {
+    const bool uses_bas=source=="ASTRA.BAS" || point.incomp_bas;
+    if(uses_bas && can_enumerate_bracket(lo,hi)) {
         for(double t=std::nextafter(lo,hi);t<hi;t=std::nextafter(t,hi))
             requests.front().additional_boundaries_K.push_back(t);
     }
@@ -2434,7 +2443,9 @@ std::unique_ptr<SegmentAttempt> solve_astra_segments(const SegmentPointInput& in
             // Adjacent binary64 temperatures can both match the target
             // even when a trace jumps between two fitted polynomials.
             // Keep the node's state intact. Private fits remain strict.
-            if(source=="ASTRA.BAS")continue;
+            // An Incomp replacement tags its own fits with a row number.
+            // Retain the BAS rule only when both sides use the base fits.
+            if(source=="ASTRA.BAS" || (point.incomp_bas && a->astra_row==~0U && b->astra_row==~0U))continue;
             // Two adjacent temperatures on continuous fits can both meet
             // the residual tolerance. Retain the exact shared boundary.
             try {validate_ps_species_intervals(species,(std::min)(first,second),(std::max)(first,second));}
@@ -2478,7 +2489,7 @@ std::unique_ptr<SegmentAttempt> solve_astra_segments(const SegmentPointInput& in
     std::size_t next_run=0;
     bool selected_node=false;
     for(std::size_t i=0;i<roots.size();) {
-        if(source=="ASTRA.BAS" && i==next_run) {
+        if(uses_bas && i==next_run) {
             // Only a consecutive run of independently verified solutions
             // with a single real table node has a preferred representative.
             next_run=i+1;
@@ -2607,7 +2618,9 @@ std::unique_ptr<SegmentAttempt> solve_table_point(AstraPointCatalog& catalog,con
     const auto& fixed=input.fixed_species;
     const auto inventory=dos_fixed_inventory(atoms,fixed,data);
     const auto& free_elements=inventory.free;
-    auto requested=catalog.candidates_for(opts.candidates,free_elements);
+    // With no free atoms, a manual list may repeat the fixed products.
+    // Validate it against the feed before dropping those bound species.
+    auto requested=catalog.candidates_for(opts.candidates,inventory.specified()?atoms:free_elements);
     if(inventory.specified())requested.clear();
     else if(!requested.empty()) {
         remove_table_fixed(requested,fixed);
@@ -2683,7 +2696,10 @@ std::unique_ptr<SegmentAttempt> solve_table_point(AstraPointCatalog& catalog,con
         };
         for(const auto& name:checked.candidates)check_fit(name);
         for(const auto& item:active_fixed)check_fit(item.first);
-        if(input.ionized_overlay)record_ion_overlay(checked,direct,t,active_fixed,budget);
+        // Fully specified neutral inventories bypass the charge solver,
+        // but the report still needs the source of each fixed species.
+        if(resolved.job.ionized && resolved.job.astra_overlay_database)
+            record_ion_overlay(checked,direct,t,active_fixed,budget);
     };
     auto root=solve_astra_segments(input,opts.t_min,opts.t_max,requested.empty() ? data : selection,budget,source,required,point,check_source);
     if(!root && opts.uv_temperature_auto && !input.allow_fixed_condensate_volume) {
@@ -3565,7 +3581,6 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
     } else if(inverse_bas && job.ionized) {
         result.thermodynamic_data={local_bas_kind,std::nullopt,std::nullopt};
         result.implicit_astra_electron=true;
-        result.warnings.push_back("Во всём поиске температуры используются вещества из ASTRA.BAS и электрон ASTRA.4/pc. Полная эквивалентность DOS ASTRA не установлена.");
         result.warnings.push_back(bas_phase_warning(*inverse_bas,result));
     } else if(inverse_bas || (job.astra_user_database && job.local_astra_catalog_source == "ASTRA.BAS")) {
         result.thermodynamic_data.kind="local_astra_bas_unverified";
@@ -3579,13 +3594,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
         result.warnings.push_back("Inbibl: пользовательские коэффициенты не проверены; полнота базы, физическая точность и эквивалентность ASTRA не установлены. Исходное стандартное давление 101325 Па; коэффициент Hf трактуется как константа интегрирования. Результат частичный.");
     }
     result.warnings.push_back("Равновесие ограничено выбранными веществами и фазами; отсутствие графита в списке не доказывает отсутствия сажи.");
-    if(result.implicit_astra_electron && user_astra)
-        result.warnings.push_back("В таблице есть положительный ион без строки электрона. Электрон добавлен по коэффициентам ASTRA.4/pc. Неидеальность плазмы не учитывается.");
-    else if(job.ionized && job.astra_user_database)
-        result.warnings.push_back("Для расчёта ионизации используются ионы и электрон из таблицы задания. Неидеальность плазмы не учитывается.");
-    else if(job.ionized && job.astra_overlay_database)
-        result.warnings.push_back("Набор ионов ограничен доступными данными. Неидеальность плазмы не учитывается.");
-    else if(job.ionized && !ion_bas && !inverse_bas && !job.mx_catalog) result.warnings.push_back("Ionized ideal-gas model uses a limited NASA9 ion catalog; missing ions and nonideal plasma effects are not included.");
+    bool uses_ions=false;
     if(job.hp) result.warnings.push_back("Условия и стандартное состояние заданной энтальпии не проверены.");
     if(job.uv) result.warnings.push_back("Условия и стандартное состояние заданной внутренней энергии не проверены.");
     if(job.ps || job.vs)result.warnings.push_back("Проверьте единицы и отсчёт заданной энтропии. Программа не проверяет их согласованность с термоданными.");
@@ -3655,6 +3664,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
             const auto& free_elements=inventory.free;
             const bool specified=inventory.specified();
             const bool ionized=job.ionized && (!specified || fixed_charge_present(job));
+            uses_ions=uses_ions || ionized;
             const bool allow_traces=ordinary_or_fuel_equilibrium(job) || (job.mx_catalog && !empirical_mx);
             if(has_fixed_phases && !inverse_table) {
                 const bool inverse=job.hp || job.ps || job.uv || job.vs;
@@ -3756,7 +3766,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                         return row.name==item.first && thermo_interval_at(row,t);
                     }))
                         throw std::runtime_error("FIX: no active data for "+item.first);
-                if(!automatic) {
+                if(!automatic && !specified) {
                     const auto& active=nasa_overlay && !point.incomp_bas ? *nasa_overlay : *astra_catalog;
                     point.candidates=active.candidates_for(opts.candidates,free_elements);
                 }
@@ -3852,7 +3862,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                 for(const auto& name:point.candidates)check_fit(name);
                 for(const auto& fixed:point_fixed)check_fit(fixed.first);
             }
-            if(!specified && (direct_table_fix || !local_ions.empty() || (inverse_bas && constrained_bas)))
+            if(!specified && (direct_table_fix || ion_bas || (inverse_bas && constrained_bas)))
                 remove_table_fixed(point.candidates,point_fixed);
             const bool neutral_nasa=automatic && !job.ionized && &point_data==&nasa_species() &&
                 ordinary_or_fuel_equilibrium(job) && !job.hp && !job.uv && !job.ps && !job.vs;
@@ -3901,6 +3911,10 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                     if(find_species(point_data,fixed.first).charge!=0 && std::find(ion_candidates.begin(),ion_candidates.end(),fixed.first)==ion_candidates.end()) ion_candidates.push_back(fixed.first);
                 validate_ion_candidates(free_elements,(job.hp||job.uv||job.ps||job.vs)?opts.t_min:t,ion_candidates,point_data,automatic,removed,active_selection_budget,point_fixed);
                 if(job.hp||job.uv||job.ps||job.vs) validate_ion_candidates(free_elements,opts.t_max,ion_candidates,data,automatic,removed,active_selection_budget,point_fixed);
+            }
+            // A complete neutral FIX does not need free charge carriers,
+            // but its thermodynamic records still belong to this point.
+            if(job.ionized && !inverse_table && !point.condensate_tv) {
                 if(job.astra_overlay_database)
                     record_ion_overlay(point,point_data,t,point_fixed,active_selection_budget);
                 if(ion_bas)record_bas_sources(point,point_data,t,result,true,!local_ions.empty(),external_budget);
@@ -4452,6 +4466,20 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
         }
     }
     if(checks.original)return result;
+    // A table can contain cations even when FIX exhausted the inventory
+    // with neutral products in every composition.
+    if(!uses_ions)result.implicit_astra_electron=false;
+    if(inverse_bas && job.ionized)
+        result.warnings.push_back(uses_ions ?
+            "Во всём поиске температуры используются вещества из ASTRA.BAS и электрон ASTRA.4/pc. Полная эквивалентность DOS ASTRA не установлена." :
+            "Во всём поиске температуры используются вещества из ASTRA.BAS. Полная эквивалентность DOS ASTRA не установлена.");
+    if(result.implicit_astra_electron && user_astra)
+        result.warnings.push_back("В таблице есть положительный ион без строки электрона. Электрон добавлен по коэффициентам ASTRA.4/pc. Неидеальность плазмы не учитывается.");
+    else if(uses_ions && job.astra_user_database)
+        result.warnings.push_back("Для расчёта ионизации используются ионы и электрон из таблицы задания. Неидеальность плазмы не учитывается.");
+    else if(uses_ions && job.astra_overlay_database)
+        result.warnings.push_back("Набор ионов ограничен доступными данными. Неидеальность плазмы не учитывается.");
+    else if(uses_ions && !ion_bas && !inverse_bas && !job.mx_catalog) result.warnings.push_back("Ionized ideal-gas model uses a limited NASA9 ion catalog; missing ions and nonideal plasma effects are not included.");
     if(automatic && (inverse_table || !(job.hp||job.uv||job.ps||job.vs) || !job.fuel_points.empty() || !job.composition_points.empty()) && !result.points.empty()) {
         const auto& first=result.points.front().candidates;
         if(std::all_of(result.points.begin(),result.points.end(),[&](const DosPoint& p){return p.candidates==first;})) result.options.candidates=first;
@@ -4524,14 +4552,21 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
             });
             if(nasa)result.thermodynamic_data.kind=ion_bas_kind;
             else result.thermodynamic_data={local_bas_kind,std::nullopt,std::nullopt};
-            result.implicit_astra_electron=true;
-            result.warnings.push_back("В точках с ASTRA.BAS используется электрон ASTRA.4/pc. Использована модель идеального газа. Полная эквивалентность DOS ASTRA не установлена.");
+            result.implicit_astra_electron=std::any_of(result.points.begin(),result.points.end(),[](const auto& p){
+                return std::any_of(p.ion_species_sources.begin(),p.ion_species_sources.end(),
+                    [](const auto& row){return row.source==astra_electron_reference;});
+            });
+            if(result.implicit_astra_electron)
+                result.warnings.push_back("Для расчёта ионизации с ASTRA.BAS используется электрон ASTRA.4/pc.");
+            result.warnings.push_back("Использована модель идеального газа. Полная эквивалентность DOS ASTRA не установлена.");
             result.warnings.push_back(bas_phase_warning(*ion_bas,result));
             if (result.status=="complete") result.status="partial";
         } else {
             result.job.local_astra_catalog_source.clear();
             result.job.local_astra_catalog_sha256.reset();
-            result.warnings.push_back("Для ионизированного идеального газа использована встроенная база NASA9. Набор заряженных веществ ограничен доступными данными.");
+            result.warnings.push_back(uses_ions ?
+                "Для ионизированного идеального газа использована встроенная база NASA9. Набор заряженных веществ ограничен доступными данными." :
+                "Для расчёта использована встроенная база NASA9.");
         }
     }
     if((result.job.astra_user_database || job.astra_overlay_database || inverse_bas || job.mx_catalog || missing_xe2 || missing_chloride) && result.status=="complete")result.status="partial";

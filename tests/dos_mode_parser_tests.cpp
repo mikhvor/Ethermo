@@ -42,8 +42,70 @@ static void check_trailing_commas(){
       "P=.1,T=1000,(N0%He),N0=,;","<Step>P=.1,[He]=1,T=1000,500,;","P=.1,T=1000,[He]=1,,"})
   reject(invalid);
 }
+static void check_fuel_tables(){
+ const std::string rows="\nH2,300,6000,40,5,0,0,0,0,0,0;\nO2,300,6000,40,5,0,0,0,0,0,0;\n";
+ const std::string grid="P=.1,.2,T=1000,1500,FUEL=(H2),OX=(O2),ALPHA=.5,2";
+ const auto reject_job=[](const DosJob& invalid,const char* message){
+  try{(void)execute_dos(invalid,{},nasa_species());}catch(const std::runtime_error&){return;}
+  throw std::runtime_error(message);
+ };
+ for(const std::string mode:{"Inbibl","Incomp"}){
+  const bool overlay=mode=="Incomp";
+  const auto prefix="<Noion<"+mode+">";
+  const auto table=rows+(overlay?"END":"ENDEND");
+  const auto job=parse_dos(prefix+grid+";"+table);
+  check(job.astra_user_database==!overlay && job.astra_overlay_database==overlay &&
+        job.astra_user_species && job.astra_user_species->size()==2 && !job.ionized &&
+        job.fuel && job.oxidizer && job.components.empty() && job.composition_points.empty() &&
+        job.fuel_points.size()==2 && job.elements==job.fuel_points.front().elements &&
+        job.elements!=job.fuel_points.back().elements,"invalid FUEL/OX table or composition");
+  check(job.axis=="ALPHA" && job.values==std::vector<double>{.5,2} &&
+        job.fuel_thermal_axis=="P" && job.fuel_thermal_values==std::vector<double>{.1,.2} &&
+        job.axis2=="T" && job.values2==std::vector<double>{1000,1500},"FUEL/OX table axes");
+  const auto result=execute_dos(job,{},nasa_species());
+  check(result.points.size()==8,"wrong FUEL/OX table grid size");
+  for(size_t i=0;i<result.points.size();++i){
+   const auto& point=result.points[i];
+   const auto& mixture=job.fuel_points[i/4];
+   check(point.fuel_index==i/4 && point.value==job.values[i/4] &&
+         point.value2==job.fuel_thermal_values[i/2%2] && point.value3==job.values2[i%2] &&
+         point.input_elements==mixture.elements && point.oxidizer_fuel_ratio==mixture.oxidizer_fuel_ratio,
+         "FUEL/OX table point lost its ALPHA, thermal coordinates or composition");
+   if(!overlay)check(point.output.has_value(),"private FUEL/OX table point failed");
+  }
+  for(const std::string extra:{"[H]=1","(100%H2)","(N0%H2),N0=20,50"})
+   reject(prefix+grid+","+extra+";"+table);
+  auto broken=job;broken.elements=job.fuel_points.back().elements;
+  reject_job(broken,"FUEL/OX table accepted incorrect initial composition");
+  broken=job;broken.fuel_points.back().elements=job.elements;
+  reject_job(broken,"FUEL/OX table accepted composition from another ALPHA");
+  broken=job;broken.values.back()=3;
+  reject_job(broken,"FUEL/OX table accepted mismatched ALPHA");
+  broken=job;broken.fuel_thermal_axis=job.axis2;
+  reject_job(broken,"FUEL/OX table accepted duplicate thermal axes");
+  broken=job;broken.components.emplace_back();
+  reject_job(broken,"FUEL/OX table accepted extra mass portion");
+ }
+ const std::string step="<Noion<Inbibl<Step>V=1,2,T=1000,10,";
+ const std::string fuel=",FUEL=(H2),OX=(O2),ALPHA=.5,2;"+rows+"ENDEND";
+ const auto limit=parse_dos(step+"1630"+fuel);
+ check(limit.fuel_thermal_axis=="V" && limit.axis2=="T" && limit.values2.size()==64 &&
+       limit.values2.back()==1630 && limit.fuel_points.size()==2,"private FUEL/OX Step grid truncated");
+ reject(step+"1640"+fuel);
+ const auto inverse=parse_dos("<Noion<Incomp>V=1,2,U=0,-4000,FUEL=(H2[-1000]),OX=(O2[-4000]),ALPHA=.5,2;"+rows+"ENDEND");
+ check(inverse.astra_user_database && !inverse.astra_overlay_database && inverse.uv &&
+       inverse.fuel_thermal_axis=="V" && inverse.fuel_thermal_values==std::vector<double>{1,2} &&
+       inverse.axis2.empty() && inverse.values2.empty() && inverse.energy_series_override &&
+       inverse.energy_series_override->axis=="U" &&
+       inverse.energy_series_override->requested_values_kJ_kg==std::vector<double>{0,-4000} &&
+       inverse.fuel_points.size()==2 && inverse.fuel_points[0].energy_kJ_kg!=inverse.fuel_points[1].energy_kJ_kg,
+       "private Incomp lost the V axis or retained U instead of per-ALPHA energies");
+ auto broken=inverse;broken.fuel_points.back().energy_kJ_kg=inverse.fuel_points.front().energy_kJ_kg;
+ reject_job(broken,"private Incomp accepted energy from another ALPHA");
+}
 int main(){try{
  check_trailing_commas();
+ check_fuel_tables();
  // A repeated N assignment continues that column independently of
  // how the chamber, nozzle sections or solutions are specified.
  for(const std::string prefix:{"<Noion>P=.2,T=2000,PA=.1,","<Noion<Frex>P=.2,T=2000,PA=.1,",

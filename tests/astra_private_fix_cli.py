@@ -388,6 +388,30 @@ def check_cold_ions(path):
             assert moles["e-"] > 0 and math.isclose(moles["Ar+"], moles["e-"], rel_tol=1e-9)
 
 
+def check_full_manual(path, directive, end):
+    # All atoms are in the fixed gas. Repeating that gas in a manual
+    # product list must not require a second, free inventory of atoms.
+    amount = 1000 / (2*1.00794 + 15.9994)
+    rows = {"H2O": (amount, 35, 0)}
+    for coord, volume, key in (("P=.1", None, "tp_result"), ("V=1", 1, "tv_result")):
+        entropy = reference(rows, 1000, volume)["S"]/1000
+        for feed in ("[H]=2,[O]=1", "FUEL=(H2),OX=(O2),ALPHA=1"):
+            mixture = f"{feed},FIX=H2O-{amount:.17g}"
+            for axis in ("T=1000", f"S={entropy:.17g}"):
+                text = source(directive, end, f"{coord},{axis}", mixture, rows)
+                auto, = run(path, text)["points"]
+                manual, = run(path, text, candidates="H2O")["points"]
+                assert manual["status"]=="ok" and not manual["candidates"]
+                assert manual["result"] == auto["result"]
+                state = manual["result"].get(key, manual["result"])
+                near(state["temperature_K"], 1000)
+                water, = state["species"]
+                assert water["name"] == "H2O"
+                near(water["amount_mol"], amount)
+    run(path, text, candidates="H2O,H2O", error=("Duplicate",))
+    run(path, text, candidates="Unknown", error=("Unknown",))
+
+
 def check_implicit_electron(path, directive, charge):
     electron = "ЭЛ.ГAЗ,300,6000,17.471,4.9682,0,0.1456,0,0,0,0;\n"
     token = f"+{charge}*Ar"
@@ -519,6 +543,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-private-fix-") as directory:
         check_dimer(job_file, mode, marker)
         check_dimer_exclusion(job_file, mode, marker)
         check_phase_exclusion(job_file, mode, marker)
+        check_full_manual(job_file, mode, marker)
     check_ion_exclusion(job_file)
     check_fixed_coverage(job_file)
     check_composition_grid(job_file)

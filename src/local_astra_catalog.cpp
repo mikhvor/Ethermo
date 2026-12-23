@@ -590,7 +590,18 @@ static void load_mx_catalog(DosJob& job,const fs::path& file) {
 }
 
 std::vector<ElementVector> incomp_bas_inventories(const DosJob& job) {
-    if(!job.astra_overlay_database || !job.astra_user_species || !ordinary_dos_mode(job))return {};
+    if(!job.astra_overlay_database || !job.astra_user_species || !ordinary_or_fuel_equilibrium(job))return {};
+    if(!job.fuel_points.empty()) {
+        // Positive ALPHAs share the same elements, but a FIX can exhaust
+        // one of them in just one composition during an inverse search.
+        std::vector<ElementVector> feeds;
+        feeds.reserve(job.fuel_points.size());
+        for(const auto& point:job.fuel_points) {
+            if(!valid_bas_composition(point.elements))return {};
+            feeds.push_back(point.elements);
+        }
+        return feeds;
+    }
     if(job.composition_points.empty())return bas_inventories(job);
     std::vector<ElementVector> feeds;
     for(std::size_t i=0;i<job.composition_points.size();++i) {
@@ -622,7 +633,8 @@ static void load_incomp_base(DosJob& job,const fs::path& file,std::optional<std:
         std::vector<Species> rows;
         try {rows=select_bas_rows(trial,bytes,feeds,true);}
         catch(const std::runtime_error&) {if(feeds.size()<2 || job.ionized)throw;}
-        if(rows.empty() && feeds.size()>1 && !job.ionized && !job.hp && !job.uv && !job.ps && !job.vs) {
+        if(rows.empty() && job.composition_points.size()>1 && feeds.size()>1 && !job.ionized &&
+           !job.hp && !job.uv && !job.ps && !job.vs) {
             // A partial BAS may cover some N rows. Keep this decision
             // independent of both the order of mixtures and the TXT rows.
             base->supported_compositions.resize(job.composition_points.size());
