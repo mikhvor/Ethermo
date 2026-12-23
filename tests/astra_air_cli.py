@@ -2158,10 +2158,14 @@ def check_install(long_path=False):
         ref, = invoke(boundary)["points"]
         assert [s["amount_mol"] for s in ref["result"]["species"] if s["name"] == "C(c)"] == [0]
         target = ref["result"]["properties"]["entropy_J_per_K"] / 1000
-        node, = invoke(boundary.replace("T=8500", f"S={target:.17g}"),
-                       "--t-min", "8000", "--t-max", "9500")["points"]
-        assert node["status"] == "ok" and node["astra_overlays"][0]["active"], node
-        same_state(node["result"]["tp_result"], ref["result"])
+        below = math.nextafter(math.nextafter(8500., 0.), 0.)
+        above = math.nextafter(8500., math.inf)
+        for lo, hi in (("8000", "9500"), (repr(below), repr(above))):
+            node, = invoke(boundary.replace("T=8500", f"S={target:.17g}"),
+                           "--t-min", lo, "--t-max", hi)["points"]
+            assert node["status"] == "ok" and node["astra_overlays"][0]["active"], node
+            assert node["result"]["tp_result"]["temperature_K"] == 8500
+            same_state(node["result"]["tp_result"], ref["result"])
 
         explicit_source = manual_source.replace("<Noion>", "<Noion<Inbibl>") + row + "ENDEND"
         explicit = invoke(explicit_source)

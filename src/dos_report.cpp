@@ -2373,8 +2373,8 @@ std::unique_ptr<SegmentAttempt> solve_astra_segments(const SegmentPointInput& in
         limits.planner.max_segments_per_point=2*max_astra_thermo_records+128;
     }
     std::vector<SegmentPointInput> requests{input};
-    const bool uses_bas=source=="ASTRA.BAS" || point.incomp_bas;
-    if(uses_bas && can_enumerate_bracket(lo,hi)) {
+    const bool prefer_table_node=source=="ASTRA.BAS" || source=="Incomp";
+    if(prefer_table_node && can_enumerate_bracket(lo,hi)) {
         for(double t=std::nextafter(lo,hi);t<hi;t=std::nextafter(t,hi))
             requests.front().additional_boundaries_K.push_back(t);
     }
@@ -2517,7 +2517,7 @@ std::unique_ptr<SegmentAttempt> solve_astra_segments(const SegmentPointInput& in
     std::size_t next_run=0;
     bool selected_node=false;
     for(std::size_t i=0;i<roots.size();) {
-        if(uses_bas && i==next_run) {
+        if(prefer_table_node && i==next_run) {
             // Only a consecutive run of independently verified solutions
             // with a single real table node has a preferred representative.
             next_run=i+1;
