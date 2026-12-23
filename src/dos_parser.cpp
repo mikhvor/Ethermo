@@ -441,7 +441,7 @@ DosFuelPoint calculate_dos_fuel_point(const DosFuelComponent& fuel,const DosFuel
         if(wf<=0 || wo<=0)fail("ALPHA mass fraction cannot be represented");
         const double hf=product(wf,*fuel.energy_kJ_kg), ho=product(wo,*oxidizer.energy_kJ_kg);
         const double h=sum(hf,ho);
-        if(!std::isfinite(h*1000))fail("ALPHA mixture energy cannot be represented");point.enthalpy_kJ_kg=h;
+        if(!std::isfinite(h*1000))fail("ALPHA mixture energy cannot be represented");point.energy_kJ_kg=h;
     }
     return point;
 }
@@ -1511,8 +1511,6 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     if(vs && (std::any_of(j.components.begin(),j.components.end(),[](const DosComponent& c){return c.enthalpy_kJ_kg.has_value();}) ||
               (j.fuel && j.fuel->energy_kJ_kg) || (j.oxidizer && j.oxidizer->energy_kJ_kg)))
         j.warnings.push_back("Component and FUEL/OX energies are not used in V,S calculations; the specified mixture entropy is used instead.");
-    if(fuel_input && vu && (j.fuel->energy_kJ_kg || j.oxidizer->energy_kJ_kg))
-        fail("FUEL/OX component energies are unsupported with V,U; specify only mixture U");
     const bool component_energy=(ordinary || nosol_portions || (chamber_grid && !fuel_input && !j.no_sol) ||
         (!table_header && plain_state && ordinary_dos_mode(j))) &&
         (pi||vu) && !j.components.empty() &&
@@ -1540,8 +1538,8 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     // ASTRA derives one I or U per composition when the energy of every
     // component is known. Keep the requested list for the report. The other
     // axis is still independent, even when it follows the energy in the file.
-    const bool fuel_enthalpies=fuel_grid && pi && j.fuel->energy_kJ_kg && j.oxidizer->energy_kJ_kg;
-    if(component_energy || fuel_enthalpies) {
+    const bool fuel_energy=fuel_grid && (pi || vu) && j.fuel->energy_kJ_kg && j.oxidizer->energy_kJ_kg;
+    if(component_energy || fuel_energy) {
         const std::string energy_axis=pi?"I":"U";
         auto& requested=state[state[0].first==energy_axis?0:1].second;
         if(requested.size()>1) {
@@ -1630,7 +1628,14 @@ DosJob Parser::parse(const AstraHeader* catalog) {
         }
         j.elements=j.fuel_points.front().elements; j.axis="ALPHA";j.values=alphas;
         if(j.hp)j.warnings.push_back("FUEL/OX component enthalpies replace input I for each ALPHA; reference conditions and heat of mixing are unverified.");
-        if(j.uv)j.warnings.push_back("The specified V and U coordinates apply to every FUEL/OX mixture; U is not derived from component energies.");
+        if(j.uv) {
+            if(j.fuel->energy_kJ_kg && j.oxidizer->energy_kJ_kg)
+                j.warnings.push_back("Для каждого ALPHA заданное U заменено внутренней энергией смеси по массовым долям FUEL и OX. Условия отсчёта и энергия смешения не проверены.");
+            else if(j.fuel->energy_kJ_kg || j.oxidizer->energy_kJ_kg)
+                j.warnings.push_back("Внутренняя энергия указана только для одного из компонентов FUEL и OX. Использовано заданное U.");
+            else
+                j.warnings.push_back("The specified V and U coordinates apply to every FUEL/OX mixture; U is not derived from component energies.");
+        }
     } else if(!mole_variables.empty()) {
         j.warnings.push_back("Переменные N в квадратных скобках задают количества элементов в молях. Это расширение Ethermo. Каждый состав приведён к 1 кг отдельно.");
         for(size_t point=0;point<composition_count;++point) {

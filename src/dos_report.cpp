@@ -1236,9 +1236,9 @@ DosPointLayout dos_point_layout(const DosJob& job) {
     if(job.energy_series_override) {
         const auto& m=*job.energy_series_override;
         const bool fuel=!job.fuel_points.empty();
-        const bool fuel_energy=fuel && job.hp && job.fuel && job.oxidizer && job.fuel->energy_kJ_kg &&
+        const bool fuel_energy=fuel && (job.hp || job.uv) && job.fuel && job.oxidizer && job.fuel->energy_kJ_kg &&
             job.oxidizer->energy_kJ_kg && job.components.empty() && job.mixtures.empty() &&
-            job.axis=="ALPHA" && (job.fuel_thermal_axis.empty() || job.fuel_thermal_axis=="P");
+            job.axis=="ALPHA" && (job.fuel_thermal_axis.empty() || job.fuel_thermal_axis==(job.hp?"P":"V"));
         if(!(complete_energy || fuel_energy) || job.axis.empty()!=job.values.empty() ||
            !job.axis2.empty() || !job.values2.empty() || job.shock ||
            (!fuel && !job.axis.empty() && job.axis!=(job.hp?"P":"V")) ||
@@ -1271,7 +1271,28 @@ DosPointLayout dos_point_layout(const DosJob& job) {
         for(size_t n=0;n<job.fuel_points.size();++n)
             if(!std::isfinite(job.fuel_points[n].alpha) || job.fuel_points[n].alpha<=0 || job.fuel_points[n].alpha!=job.values[n])
                 throw std::runtime_error("Invalid FUEL/OX ALPHA coordinate");
-        if(job.hp && std::any_of(job.fuel_points.begin(),job.fuel_points.end(),[](const DosFuelPoint& p){return !p.enthalpy_kJ_kg;}))throw std::runtime_error("FUEL/OX HP energies are incomplete");
+        if(job.hp && (!job.fuel->energy_kJ_kg || !job.oxidizer->energy_kJ_kg))
+            throw std::runtime_error("FUEL/OX HP energies are incomplete");
+        if(job.uv && job.fuel->energy_kJ_kg && job.oxidizer->energy_kJ_kg &&
+           (job.fuel_thermal_axis=="U" || job.axis2=="U"))
+            throw std::runtime_error("FUEL/OX component energies replace U for each ALPHA");
+        // Validate every derived energy and composition on both the
+        // main path and the separate temperature-interval search.
+        const auto close=[](double a,double b) {
+            if(!std::isfinite(a) || !std::isfinite(b))return false;
+            if(a==b)return true;
+            if(a==0 || b==0 || std::fpclassify(a)==FP_SUBNORMAL || std::fpclassify(b)==FP_SUBNORMAL)return false;
+            const double scale=(std::max)(std::abs(a),std::abs(b));
+            return std::abs(a/scale-b/scale)<=64*std::numeric_limits<double>::epsilon();
+        };
+        for(const auto& point:job.fuel_points) {
+            const auto expected=calculate_dos_fuel_point(*job.fuel,*job.oxidizer,point.alpha);
+            if(!close(point.oxidizer_fuel_ratio,expected.oxidizer_fuel_ratio) || bool(point.energy_kJ_kg)!=bool(expected.energy_kJ_kg) ||
+               (point.energy_kJ_kg && !close(*point.energy_kJ_kg,*expected.energy_kJ_kg)))
+                throw std::runtime_error("Точка FUEL/OX не соответствует компонентам");
+            for(std::size_t k=0;k<element_count;++k)if((expected.elements[k]==0 && point.elements[k]!=0) || !close(point.elements[k],expected.elements[k]))
+                throw std::runtime_error("Состав FUEL/OX не соответствует компонентам");
+        }
     }
     DosPointLayout layout;layout.fuel_thermal=!job.fuel_thermal_axis.empty();
     const bool volume_mode=job.tv || job.uv || job.vs;
@@ -1340,7 +1361,13 @@ DosPreparedPoint dos_prepare_point(const DosJob& job,const DosPointLayout& layou
         if(!job.composition_points.empty() && job.composition_points[p.composition_index].energy_kJ_kg) {
             if(job.hp)p.h=*job.composition_points[p.composition_index].energy_kJ_kg; if(job.uv)p.u=*job.composition_points[p.composition_index].energy_kJ_kg;
         }
-        if(!job.fuel_points.empty()) {p.fuel_elements=p.elements;p.oxidizer_fuel_ratio=job.fuel_points[p.fuel_index].oxidizer_fuel_ratio;if(job.hp)p.h=*job.fuel_points[p.fuel_index].enthalpy_kJ_kg;}
+        if(!job.fuel_points.empty()) {
+            const auto& mixture=job.fuel_points[p.fuel_index];
+            p.fuel_elements=p.elements;
+            p.oxidizer_fuel_ratio=mixture.oxidizer_fuel_ratio;
+            if(job.hp)p.h=*mixture.energy_kJ_kg;
+            if(job.uv && mixture.energy_kJ_kg)p.u=*mixture.energy_kJ_kg;
+        }
         const auto apply_axis=[&](const std::string& axis,double value) {
             if(axis=="P")p.p=value;else if(axis=="T")p.t=value;else if(axis=="I")p.h=value;else if(axis=="V")p.v=value;else if(axis=="U")p.u=value;else if(axis=="S")p.s=value;
         };
@@ -3295,7 +3322,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
         const auto& point=job.fuel_points[i];
         if(!std::isfinite(point.alpha) || point.alpha<=0 || point.alpha!=job.values[i] ||
            !std::isfinite(point.oxidizer_fuel_ratio) || point.oxidizer_fuel_ratio<=0 ||
-           (point.enthalpy_kJ_kg && !std::isfinite(*point.enthalpy_kJ_kg)))
+           (point.energy_kJ_kg && !std::isfinite(*point.energy_kJ_kg)))
             throw std::runtime_error("Сопло: некорректная точка FUEL/OX");
     }
     if(has_nozzle && (job.shock || has_mx || !job.fixed_species.empty() || job.tv || job.uv || job.ps || job.vs ||
@@ -3307,24 +3334,6 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
        nozzle_conditions.size()>6 || std::any_of(nozzle_conditions.begin(),nozzle_conditions.end(),
            [&](const auto& value){return value && (!std::isfinite(*value) || *value<=0 || *value>=minimum_chamber_pressure(job) || !std::isfinite(*value*1e6));})))
         throw std::runtime_error("Сопло: неподдерживаемое сочетание входных данных");
-    if(fuel_nozzle || !job.fuel_thermal_axis.empty() || (job.energy_series_override && !job.fuel_points.empty())) {
-        if(!job.fuel || !job.oxidizer)throw std::runtime_error("Missing FUEL/OX component");
-        const auto close=[](double a,double b) {
-            if(!std::isfinite(a) || !std::isfinite(b))return false;
-            if(a==b)return true;
-            if(a==0 || b==0 || std::fpclassify(a)==FP_SUBNORMAL || std::fpclassify(b)==FP_SUBNORMAL)return false;
-            const double scale=(std::max)(std::abs(a),std::abs(b));
-            return std::abs(a/scale-b/scale)<=64*std::numeric_limits<double>::epsilon();
-        };
-        for(const auto& point:job.fuel_points) {
-            const auto expected=calculate_dos_fuel_point(*job.fuel,*job.oxidizer,point.alpha);
-            if(!close(point.oxidizer_fuel_ratio,expected.oxidizer_fuel_ratio) || bool(point.enthalpy_kJ_kg)!=bool(expected.enthalpy_kJ_kg) ||
-               (point.enthalpy_kJ_kg && !close(*point.enthalpy_kJ_kg,*expected.enthalpy_kJ_kg)))
-                throw std::runtime_error("Точка FUEL/OX не соответствует компонентам");
-            for(std::size_t k=0;k<element_count;++k)if((expected.elements[k]==0 && point.elements[k]!=0) || !close(point.elements[k],expected.elements[k]))
-                throw std::runtime_error("Состав FUEL/OX не соответствует компонентам");
-        }
-    }
     if(job.shock || has_nozzle) {
         using TPFunction=Result(*)(const Request&,const std::vector<Species>&);
         using HPFunction=HPResult(*)(const HPRequest&,const std::vector<Species>&);
@@ -5470,7 +5479,12 @@ std::string dos_json(const DosResult& r) {
         o<<",\"energy_kJ_kg\":";if(energy)o<<*energy;else o<<"null";o<<",\"energy_type\":"<<(r.job.hp?q("enthalpy"):r.job.uv?q("internal_energy"):"null")<<",\"element_unit\":\"mol/kg\"}";
     } if(!r.job.components.empty()) {const auto d=initial_density(r.job,p.composition_index);o<<",\"initial_mixture_density\":";if(d.value)o<<*d.value;else o<<"null";o<<",\"initial_mixture_density_status\":"<<q(d.status);
         if (d.formula_component_density) o << ",\"formula_component_density\":" << *d.formula_component_density;
-    } o<<",\"candidates\":["; for(size_t j=0;j<p.candidates.size();++j){if(j)o<<',';o<<q(p.candidates[j]);} o<<']'; if(p.input_elements) {o<<",\"element_moles\":{";bool first=true;for(size_t k=0;k<element_count;++k)if((*p.input_elements)[k]!=0){if(!first)o<<',';first=false;o<<q(std::string(element_symbols[k]))<<':'<<(*p.input_elements)[k];}o<<'}'; if(p.oxidizer_fuel_ratio) o<<",\"oxidizer_fuel_mass_ratio\":"<<*p.oxidizer_fuel_ratio;} if(!p.error.empty() && p.output && !p.nozzle_condition_requests.empty() && !p.nozzle_sections.empty())o<<",\"status\":\"partial\",\"error\":"<<q(p.error)<<",\"chamber\":"<<p.output->text;
+    }
+        if(r.job.uv && !r.job.fuel_points.empty()) {
+            const auto& energy=r.job.fuel_points.at(p.fuel_index).energy_kJ_kg;
+            if(energy)o<<",\"fuel_internal_energy_kJ_kg\":"<<*energy;
+        }
+        o<<",\"candidates\":["; for(size_t j=0;j<p.candidates.size();++j){if(j)o<<',';o<<q(p.candidates[j]);} o<<']'; if(p.input_elements) {o<<",\"element_moles\":{";bool first=true;for(size_t k=0;k<element_count;++k)if((*p.input_elements)[k]!=0){if(!first)o<<',';first=false;o<<q(std::string(element_symbols[k]))<<':'<<(*p.input_elements)[k];}o<<'}'; if(p.oxidizer_fuel_ratio) o<<",\"oxidizer_fuel_mass_ratio\":"<<*p.oxidizer_fuel_ratio;} if(!p.error.empty() && p.output && !p.nozzle_condition_requests.empty() && !p.nozzle_sections.empty())o<<",\"status\":\"partial\",\"error\":"<<q(p.error)<<",\"chamber\":"<<p.output->text;
         else if(p.condensate_tv) {
             o<<",\"status\":\"partial\",\"result\":";
             write_condensate_tv_json(o,*p.condensate_tv);
@@ -5632,7 +5646,9 @@ std::string dos_report(const DosResult& r) {
         for(double value:m.requested_values_kJ_kg)o<<value/energy_divisor<<' ';
         if(m.effective_value_kJ_kg)
             o<<"\nПрименено "<<m.axis<<", "<<energy_unit<<" = "<<*m.effective_value_kJ_kg/energy_divisor<<'\n';
-        else if(!r.job.fuel_points.empty())o<<"\nПрименена энтальпия смеси FUEL/OX для каждого ALPHA.\n";
+        else if(!r.job.fuel_points.empty())o<<(r.job.uv?
+            "\nПрименена внутренняя энергия смеси FUEL/OX для каждого ALPHA.\n":
+            "\nПрименена энтальпия смеси FUEL/OX для каждого ALPHA.\n");
         else o<<"\nПрименено "<<m.axis<<" по энергиям компонентов каждого состава N.\n";
     }
     for(const auto& w:r.warnings)o<<"ПРЕДУПРЕЖДЕНИЕ: "<<w<<'\n';
@@ -5706,6 +5722,10 @@ std::string dos_report(const DosResult& r) {
             o<<'\n';
         }
         if(p.oxidizer_fuel_ratio)o<<"Окислитель/горючее по массе = "<<*p.oxidizer_fuel_ratio<<'\n';
+        if(r.job.uv && !r.job.fuel_points.empty()) {
+            const auto& energy=r.job.fuel_points.at(p.fuel_index).energy_kJ_kg;
+            if(energy)o<<"Внутренняя энергия смеси FUEL/OX, "<<energy_unit<<" = "<<*energy/energy_divisor<<'\n';
+        }
         if(p.input_elements && r.job.composition_points.empty()) {o<<"Элементы смеси, моль/кг: ";print_elements(o,*p.input_elements);o<<'\n';}
         if(p.shock_pressure_trace)print_shock_pressure_trace(o,*p.shock_pressure_trace);
         if(p.shock_segment_search) {

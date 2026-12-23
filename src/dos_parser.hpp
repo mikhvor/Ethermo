@@ -36,7 +36,7 @@ struct DosMixtureComponent {
 };
 struct DosMixture { unsigned id{}; bool technical_units{}; std::vector<DosMixtureComponent> components; };
 struct DosFuelComponent { std::string formula; ElementVector atoms{}; std::optional<double> energy_kJ_kg; };
-struct DosFuelPoint { double alpha{}, oxidizer_fuel_ratio{}; ElementVector elements{}; std::optional<double> enthalpy_kJ_kg; };
+struct DosFuelPoint { double alpha{}, oxidizer_fuel_ratio{}; ElementVector elements{}; std::optional<double> energy_kJ_kg; };
 DosFuelPoint calculate_dos_fuel_point(const DosFuelComponent&,const DosFuelComponent&,double alpha);
 struct DosCompositionPoint {
     std::array<std::optional<double>,10> variables{};

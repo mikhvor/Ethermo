@@ -1627,6 +1627,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     alpha_hp_args=("--candidates","H2,O2,H2O,H,O,OH","--t-min","1000","--t-max","5000")
     hp_series=parsed(job(alpha_hp,*alpha_hp_args),0)["points"]
     for i,point in enumerate(hp_series):
+        assert "fuel_internal_energy_kJ_kg" not in point
         alpha=(1,2)[i//2];pressure=(.1,.2)[i%2]
         one=parsed(job(f"<Noion>P={pressure},I=0,FUEL=(H2[-2000]),OX=(O2[1000]),ALPHA={alpha};",*alpha_hp_args),0)["points"][0]
         assert point["parameters"]=={"ALPHA":alpha,"P":pressure}
@@ -3750,8 +3751,43 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         assert abs(uv["target_internal_energy_J"] - 11772264.330651211) < 1e-6
         assert abs(uv["tv_result"]["properties"]["ideal_gas_volume_m3"] - 29.054749533834844) < 1e-8
         assert any(s["name"] == "H2" and s["amount_mol"] == 10 for s in uv["tv_result"]["species"])
-    ambiguous_uv = job("<Noion>V=1,U=0,FUEL=(H2[0]),OX=(O2),ALPHA=1;")
-    assert ambiguous_uv.returncode == 2 and b"component energies" in ambiguous_uv.stderr
+    # Each ALPHA has its own mass-normalized U. A replaced list or Step
+    # leaves the volume axis intact and retains the original energy inputs.
+    uv_args=("--t-min","1000","--t-max","4000")
+    uv_components=",FUEL=(H2[-1000]),OX=(O2[-4000]),ALPHA=.5,1,2;"
+    direct_uv={}
+    for header,requested in (("<Noion>V=1,2,U=0,-4000",[0,-4000]),
+                             ("<Noion<Step>V=1,2,U=0,-2000,-4000",[0,-2000,-4000]),
+                             ("<Noion<Step>U=0,-4000,V=1,1,2",[0,-4000])):
+        weighted=parsed(job(header+uv_components,*uv_args),0)
+        assert weighted["input"]["component_energy_override"]=={
+            "axis":"U","unit":"kJ/kg","requested_values":requested,"effective_value":None}
+        assert len(weighted["points"])==6
+        for i,point in enumerate(weighted["points"]):
+            alpha=(.5,1,2)[i//2]
+            volume=1+i%2
+            assert point["parameters"]=={"ALPHA":alpha,"V":volume}
+            ratio=.5*alpha*31.9988/2.01588
+            energy=point["fuel_internal_energy_kJ_kg"]
+            assert abs(energy-(-1000-4000*ratio)/(1+ratio))<1e-10
+            assert abs(point["result"]["target_internal_energy_J"]-energy*1000)<1e-6
+            if (alpha,volume) not in direct_uv:
+                single=f"<Noion>V={volume},U={energy:.17g},FUEL=(H2),OX=(O2),ALPHA={alpha};"
+                direct_uv[alpha,volume]=parsed(job(single,*uv_args),0)["points"][0]
+            direct=direct_uv[alpha,volume]
+            assert point["candidates"]==direct["candidates"] and point["result"]==direct["result"]
+            assert "fuel_internal_energy_kJ_kg" not in direct
+    technical=parsed(job("<Noion<InTE>U=-100,-200,V=1,FUEL=(H2[-250]),OX=(O2[-1000]),ALPHA=1;",*uv_args),0)
+    assert technical["input"]["component_energy_override"]["requested_values"]==[-100*4.184,-200*4.184]
+    ratio=.5*31.9988/2.01588
+    assert abs(technical["points"][0]["fuel_internal_energy_kJ_kg"]-4.184*(-250-1000*ratio)/(1+ratio))<1e-9
+    for feed in ("FUEL=(H2[0]),OX=(O2)","FUEL=(H2),OX=(O2[0])"):
+        incomplete=parsed(job(f"<Noion>V=1,U=-4000,-3500,{feed},ALPHA=1;",*uv_args),0)
+        assert "component_energy_override" not in incomplete["input"]
+        assert [p["result"]["target_internal_energy_J"] for p in incomplete["points"]]==[-4000000,-3500000]
+        assert all("fuel_internal_energy_kJ_kg" not in p for p in incomplete["points"])
+    zero=parsed(job("<Noion>V=1,U=-4000,FUEL=(H2[0]),OX=(O2[0]),ALPHA=1;",*uv_args),0)["points"][0]
+    assert zero["fuel_internal_energy_kJ_kg"]==zero["result"]["target_internal_energy_J"]==0
 
     fixed_vt = parsed(job("<Noion>V=1,T=2500,(100%H2O),FIX=H2O-1;"), 0)
     vt_state = fixed_vt["points"][0]["result"]

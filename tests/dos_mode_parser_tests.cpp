@@ -322,9 +322,13 @@ int main(){try{
  bool crossed_rejected=false;try{(void)execute_dos(crossed_fuel,{},nasa_species());}catch(const std::runtime_error&){crossed_rejected=true;}
  check(crossed_rejected,"direct nozzle accepted composition from another ALPHA");
  auto bad_energy=parse_dos("<Noion>P=.2,I=0,PA=.1,FUEL=(H2[-2000]),OX=(O2[1000]),ALPHA=1,2;");
- bad_energy.fuel_points[0].enthalpy_kJ_kg=bad_energy.fuel_points[1].enthalpy_kJ_kg;
+ bad_energy.fuel_points[0].energy_kJ_kg=bad_energy.fuel_points[1].energy_kJ_kg;
  bool bad_energy_rejected=false;try{(void)execute_dos(bad_energy,{},nasa_species());}catch(const std::runtime_error&){bad_energy_rejected=true;}
  check(bad_energy_rejected,"direct nozzle accepted enthalpy from another ALPHA");
+ auto crossed_u=parse_dos("<Noion>V=1,U=0,FUEL=(H2[-1000]),OX=(O2[-4000]),ALPHA=1,2;");
+ crossed_u.fuel_points[0].energy_kJ_kg=crossed_u.fuel_points[1].energy_kJ_kg;
+ bool crossed_u_rejected=false;try{(void)execute_dos(crossed_u,{},nasa_species());}catch(const std::runtime_error&){crossed_u_rejected=true;}
+ check(crossed_u_rejected,"direct UV accepted component energy from another ALPHA");
  auto invalid_kind=parse_dos("<Noion>P=.2,T=2000,FOTH=2,[N]=2;");
  invalid_kind.nozzle_ratio_kind=static_cast<DosNozzleRatioKind>(999);bool invalid_kind_rejected=false;
  try{(void)execute_dos(invalid_kind,{},nasa_species());}catch(const std::runtime_error&){invalid_kind_rejected=true;}

@@ -99,9 +99,9 @@ static void verify_fuel_series(const std::vector<Species>& data) {
         near(fuel.fuel_points[0].oxidizer_fuel_ratio,18.73044424938489,1e-10,"fuel mass ratio");
         near(fuel.fuel_points[0].elements[*element_index("C")],3.4566931707082142,1e-10,"fuel carbon basis");
         near(fuel.fuel_points[0].elements[*element_index("N")],51.20041398574276,1e-9,"fuel nitrogen basis");
-        near(*fuel.fuel_points[0].enthalpy_kJ_kg,-117.28663377712836,1e-9,"fuel first enthalpy");
-        near(*fuel.fuel_points[1].enthalpy_kJ_kg,-139.37859859914494,1e-9,"fuel second enthalpy");
-        near(*fuel.fuel_points[2].enthalpy_kJ_kg,-171.69753397992068,1e-9,"fuel third enthalpy");
+        near(*fuel.fuel_points[0].energy_kJ_kg,-117.28663377712836,1e-9,"fuel first enthalpy");
+        near(*fuel.fuel_points[1].energy_kJ_kg,-139.37859859914494,1e-9,"fuel second enthalpy");
+        near(*fuel.fuel_points[2].energy_kJ_kg,-171.69753397992068,1e-9,"fuel third enthalpy");
         DosOptions fuel_opts;fuel_opts.t_min=1800;fuel_opts.t_max=2600;
         const auto fuel_result=execute_dos(fuel,fuel_opts,data);
         check(fuel_result.status=="complete" && fuel_result.points.size()==3,"ionized EXAMPLE6 fuel series");
@@ -110,7 +110,7 @@ static void verify_fuel_series(const std::vector<Species>& data) {
         for(size_t n=0;n<3;++n) {
             check(fuel_result.points[n].output && fuel_result.points[n].input_elements,"fuel point composition");
             const auto& hp=*std::get<SingleSnapshot>(fuel_result.points[n].output->snapshot->result).hp_result;
-            near(hp.target_enthalpy_J,*fuel.fuel_points[n].enthalpy_kJ_kg*1000,1e-6,"fuel HP point enthalpy");
+            near(hp.target_enthalpy_J,*fuel.fuel_points[n].energy_kJ_kg*1000,1e-6,"fuel HP point enthalpy");
             check(hp.tp_result.ionized && std::abs(hp.tp_result.charge_residual_mol)<1e-8,"fuel ion charge");
             const auto& point=fuel_json.object.at("points").array[n].object;
             near(point.at("element_moles").object.at("C").number,fuel.fuel_points[n].elements[*element_index("C")],1e-10,"fuel per point JSON");
@@ -137,11 +137,11 @@ static void verify_fuel_series(const std::vector<Species>& data) {
         catch(const std::exception& e){underflow_ox=std::string(e.what()).find("cannot be represented")!=std::string::npos;}
         check(underflow_ox,"oxidizer energy underflow not rejected");
         const auto cancellation=parse_dos("<Noion>FUEL=(C[-31.9988]),OX=(O2[12.0107]),ALPHA=1,P=1,I=0;");
-        near(*cancellation.fuel_points[0].enthalpy_kJ_kg,0,1e-12,"fuel energy cancellation must be permitted");
+        near(*cancellation.fuel_points[0].energy_kJ_kg,0,1e-12,"fuel energy cancellation must be permitted");
         const auto both_zero=parse_dos("<Noion>FUEL=(C[0]),OX=(O2[0]),ALPHA=1,P=1,I=0;");
-        near(*both_zero.fuel_points[0].enthalpy_kJ_kg,0,0,"zero fuel energy contributions");
+        near(*both_zero.fuel_points[0].energy_kJ_kg,0,0,"zero fuel energy contributions");
         const auto fuel_tp=parse_dos("<Noion>FUEL=(C1H4),OX=(O2),ALPHA=1,P=.1,T=1000;");
-        check(!fuel_tp.fuel_points[0].enthalpy_kJ_kg,"TP fuel must not invent enthalpy");
+        check(!fuel_tp.fuel_points[0].energy_kJ_kg,"TP fuel must not invent enthalpy");
         const std::string alpha_head="<Noion>P=.1,T=2500,FUEL=(H2),OX=(O2),";
         const auto merged_alpha=parse_dos(alpha_head+"ALPHA=.8,.8,1.2;");
         const auto split_alpha=parse_dos("<Noion>ALPHA=.8,P=.1,T=2500,FU=(H2),OX=(O2),alpha=.8,1.2;");
@@ -199,7 +199,7 @@ static void verify_fuel_series(const std::vector<Species>& data) {
         const auto fuel_u=num((fuel_uv_tp.properties.enthalpy_J-fuel_uv_tp.pressure_Pa*fuel_uv_tp.properties.ideal_gas_volume_m3)/1000);
         for(const auto* values:{"2,.5",".5,2"}) {
             const auto fuel_uv_job=parse_dos(std::string("<Noion>V=")+fuel_v+",U="+fuel_u+",FUEL=(H2),OX=(O2),ALPHA="+values+",FIX=H2-40;");
-            check(fuel_uv_job.uv && !fuel_uv_job.fuel_points[0].enthalpy_kJ_kg && fuel_uv_job.axis=="ALPHA","fuel UV direct U parsing");
+            check(fuel_uv_job.uv && !fuel_uv_job.fuel_points[0].energy_kJ_kg && fuel_uv_job.axis=="ALPHA","fuel UV direct U parsing");
             const auto fuel_uv=execute_dos(fuel_uv_job,fuel_uv_opts,data);
             const size_t success=std::string(values)==".5,2"?0:1, failure=1-success;
             check(fuel_uv.status=="partial" && fuel_uv.points.size()==2 && !fuel_uv.points[failure].uv_result &&
@@ -291,10 +291,32 @@ static void verify_fuel_series(const std::vector<Species>& data) {
         const auto carbon_narrow=execute_dos(carbon_job,carbon_opts,data);
         check(carbon_narrow.status=="complete" && carbon_narrow.points[0].uv_result,"fuel UV gas-only bracket");
         near(carbon_narrow.points[0].uv_result->tv_result.temperature_K,2500,.05,"fuel UV gas-only target");
-        for(const auto* bad:{"<Noion>V=1,U=0,FUEL=(H2[0]),OX=(O2),ALPHA=1;",
-                             "<Noion>V=1,U=0,FUEL=(H2),OX=(O2[0]),ALPHA=1;",
-                             "<Noion>V=1,U=0,FUEL=(H2[0]),OX=(O2[0]),ALPHA=1;"})
-            rejected(bad,"fuel UV component energy ambiguity");
+        const auto fuel_energy_uv=parse_dos("<Noion>V=1,U=0,-4000,FUEL=(H2[-1000]),OX=(O2[-4000]),ALPHA=.5,1,2;");
+        check(fuel_energy_uv.energy_series_override && fuel_energy_uv.energy_series_override->axis=="U" &&
+              !fuel_energy_uv.energy_series_override->effective_value_kJ_kg &&
+              fuel_energy_uv.energy_series_override->requested_values_kJ_kg==std::vector<double>({0,-4000}) &&
+              fuel_energy_uv.fuel_thermal_axis.empty(),"fuel UV replaced list must retain both requested energies");
+        const auto weighted_uv=execute_dos(fuel_energy_uv,auto_uv_opts,data);
+        check(weighted_uv.status=="complete" && weighted_uv.points.size()==3,"fuel UV energy per ALPHA");
+        const double dos_u[]={-3396.2,-3664.32,-3822.21};
+        for(size_t i=0;i<weighted_uv.points.size();++i) {
+            const auto& fp=fuel_energy_uv.fuel_points[i];
+            const double ratio=.5*fp.alpha*31.9988/2.01588;
+            const double energy=(-1000-4000*ratio)/(1+ratio);
+            near(fp.energy_kJ_kg.value(),energy,1e-10,"fuel UV specific internal energy");
+            near(energy,dos_u[i],.03,"fuel UV DOSBox rounded mixture energy");
+            near(weighted_uv.points[i].uv_result->target_internal_energy_J,energy*1000,1e-6,
+                 "fuel UV energy did not reach inverse calculation");
+        }
+        for(const auto* feed:{"FUEL=(H2[0]),OX=(O2)","FUEL=(H2),OX=(O2[0])"}) {
+            const auto incomplete=parse_dos(std::string("<Noion>V=1,U=-4000,-3500,")+feed+",ALPHA=1;");
+            check(!incomplete.energy_series_override && !incomplete.fuel_points[0].energy_kJ_kg &&
+                  incomplete.fuel_thermal_axis=="U" && incomplete.fuel_thermal_values==std::vector<double>({-4000,-3500}),
+                  "one fuel energy must preserve the explicit UV series");
+        }
+        const auto zero_fuel=parse_dos("<Noion>V=1,U=-4000,FUEL=(H2[0]),OX=(O2[0]),ALPHA=1;");
+        check(zero_fuel.fuel_points[0].energy_kJ_kg==0,"zero fuel energies are present");
+        rejected("<Noion>V=1,U=0,1e308,FUEL=(H2[0]),OX=(O2[0]),ALPHA=1;","overflow in overridden fuel U series");
         const auto fuel_partial_reference=execute_dos(parse_dos("<Noion>P=.1,T=2500,FUEL=(C1H4),OX=(O2),ALPHA=.5,FIX=H2-20;"),DosOptions{},data);
         check(fuel_partial_reference.status=="complete" && fuel_partial_reference.points[0].output,"FIX fuel partial HP reference");
         const double partial_h=std::get<SingleSnapshot>(fuel_partial_reference.points[0].output->snapshot->result).tp_result->properties.enthalpy_J/1000;
@@ -306,7 +328,7 @@ static void verify_fuel_series(const std::vector<Species>& data) {
               partial_hp.points[0].error.find("FIX exceeds")!=std::string::npos,"FIX fuel HP partial series after failure");
         const auto& partial_hp_result=*std::get<SingleSnapshot>(partial_hp.points[1].output->snapshot->result).hp_result;
         near(partial_hp_result.tp_result.temperature_K,2500,.05,"FIX fuel HP successful point temperature");
-        near(partial_hp_result.target_enthalpy_J,*partial_hp_job.fuel_points[1].enthalpy_kJ_kg*1000,1e-6,"FIX fuel HP partial point target");
+        near(partial_hp_result.target_enthalpy_J,*partial_hp_job.fuel_points[1].energy_kJ_kg*1000,1e-6,"FIX fuel HP partial point target");
         const double fixed_h2_all=fixed_fuel_job.fuel_points[1].elements[*element_index("H")]/2;
         std::ostringstream fuel_all_h;fuel_all_h.imbue(std::locale::classic());fuel_all_h<<std::setprecision(17)<<fixed_h2_all;
         const auto exhausted_fuel=execute_dos(parse_dos("<Noion>P=.1,T=2500,FUEL=(C1H4),OX=(O2),ALPHA=.5,2,FIX=H2-"+fuel_all_h.str()+";"),DosOptions{},data);
@@ -340,7 +362,7 @@ static void verify_fuel_series(const std::vector<Species>& data) {
         for(size_t i=0;i<fixed_fuel_hp.points.size();++i) {
             const auto& pt=fixed_fuel_hp.points[i];
             const auto& hp=*std::get<SingleSnapshot>(pt.output->snapshot->result).hp_result;
-            near(hp.target_enthalpy_J,*fixed_fuel_hp_job.fuel_points[i].enthalpy_kJ_kg*1000,1e-6,"FIX fuel HP target enthalpy per ALPHA");
+            near(hp.target_enthalpy_J,*fixed_fuel_hp_job.fuel_points[i].energy_kJ_kg*1000,1e-6,"FIX fuel HP target enthalpy per ALPHA");
             check(hp.tp_result.ionized && std::abs(hp.enthalpy_residual_J)<=1.0001e-8*hp.energy_scale_J,"FIX fuel HP charge and energy");
             bool found=false;for(const auto& amount:hp.tp_result.amounts)if(amount.name=="H2"){near(amount.moles,.1,1e-12,"FIX fuel HP amount");found=true;}
             check(found && pt.input_elements && *pt.input_elements==fixed_fuel_hp_job.fuel_points[i].elements,"FIX fuel HP per-point composition");
@@ -354,7 +376,7 @@ static void verify_fuel_series(const std::vector<Species>& data) {
         check(fuels_hp.energy_series_override && !fuels_hp.energy_series_override->effective_value_kJ_kg &&
               fuels_hp.energy_series_override->requested_values_kJ_kg==std::vector<double>({1000,2000}) &&
               fuels_hp.fuel_thermal_axis=="P" && fuels_hp.fuel_thermal_values==std::vector<double>({.1,.2,.3}) &&
-              fuels_hp.fuel_points[0].enthalpy_kJ_kg==0,"FUEL enthalpies override I but retain pressure Step");
+              fuels_hp.fuel_points[0].energy_kJ_kg==0,"FUEL enthalpies override I but retain pressure Step");
         auto incomplete_hp=parse_dos("<Noion>FUEL=(H2[0]),OX=(O2[0]),ALPHA=1,P=.1,I=100,200;");
         incomplete_hp.fuel.reset();
         bool missing_fuel=false;
@@ -406,7 +428,7 @@ static void verify_astra_fuel_ratios() {
     near(mix.elements[*element_index("H")],al,1e-12,"HF3 hydrogen");
     near(mix.elements[*element_index("F")],3*al,1e-12,"HF3 fluorine");
     const double ratio=mix.oxidizer_fuel_ratio;
-    near(mix.enthalpy_kJ_kg.value(),(200-100*ratio)/(1+ratio),1e-10,"mixed valence energy");
+    near(mix.energy_kJ_kg.value(),(200-100*ratio)/(1+ratio),1e-10,"mixed valence energy");
     for(const auto& item:samples) {
         const auto src=std::string("<Noion>P=.1,T=3000,FUEL=(")+item.fuel+"),OX=("+
                        item.oxidizer+"),ALPHA=.5,1,1.25;";
@@ -476,7 +498,7 @@ static void verify_chon_fuel(const std::vector<Species>& data) {
     near(ref.fuel_points[0].oxidizer_fuel_ratio,3.062015710256127,1e-12,"UDMH independent mass ratio");
     near(ref.fuel_points[0].elements[ci],8.192681379411596,1e-10,"UDMH independent carbon");
     near(ref.fuel_points[0].elements[ni],24.578044138234787,1e-10,"UDMH independent nitrogen");
-    near(*ref.fuel_points[0].enthalpy_kJ_kg,-115.45798399739931,1e-9,"UDMH independent mixture enthalpy");
+    near(*ref.fuel_points[0].energy_kJ_kg,-115.45798399739931,1e-9,"UDMH independent mixture enthalpy");
     const auto acid=parse_dos("<Noion>P=1,T=2500,FUEL=(C2H8N2),OX=(H1N1O3),ALPHA=1;");
     near(acid.fuel_points[0].oxidizer_fuel_ratio,3.3551867672840103,1e-12,"UDMH nitric acid mass ratio");
     near(acid.fuel_points[0].elements[hi],42.79065229642454,1e-10,"UDMH nitric acid hydrogen");
@@ -1644,8 +1666,20 @@ void verify_segment_preparation(const std::vector<Species>& data) {
     check(fuel.size()==2,"prepared ALPHA count");
     for(size_t i=0;i<fuel.size();++i) {
         near(coord(fuel[i],"ALPHA"),fueljob.fuel_points[i].alpha,0,"prepared ALPHA coordinate");
-        near(fuel[i].target_energy_J,*fueljob.fuel_points[i].enthalpy_kJ_kg*1000,1e-8,"prepared ALPHA energy");
+        near(fuel[i].target_energy_J,*fueljob.fuel_points[i].energy_kJ_kg*1000,1e-8,"prepared ALPHA energy");
         check(fuel[i].element_moles==fueljob.fuel_points[i].elements,"prepared ALPHA elements");
+    }
+    auto fuel_uv=prepare_dos_segment_inputs(parse_dos(
+        "<Noion<InTE<Step>U=0,100,V=1,1,2,FUEL=(H2[-250]),OX=(O2[-1000]),ALPHA=.5,2;"),data);
+    check(fuel_uv.size()==4,"fuel UV retained V Step and collapsed U list");
+    for(size_t i=0;i<fuel_uv.size();++i) {
+        const double alpha=i<2?.5:2;
+        const double ratio=.5*alpha*31.9988/2.01588;
+        const double energy=4.184*(-250-1000*ratio)/(1+ratio);
+        near(coord(fuel_uv[i],"ALPHA"),alpha,0,"prepared UV ALPHA");
+        near(coord(fuel_uv[i],"V"),1+i%2,0,"prepared fuel V Step");
+        near(coord(fuel_uv[i],"U"),energy,1e-10,"prepared fuel U from technical units");
+        near(fuel_uv[i].target_energy_J,energy*1000,1e-6,"prepared fuel U in joules");
     }
     auto ion=prepare_dos_segment_inputs(parse_dos("<Ion>P=.1,I=1000,[O]=2,FIX=+1*O-.001,e--.001,DEL=-1*O2;"),data);
     check(ion.size()==1 && ion[0].ionized && ion[0].fixed_species.size()==2 && ion[0].excluded_species==std::vector<std::string>{"O2-"},"prepared ion FIX/DEL");
