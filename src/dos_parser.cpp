@@ -1619,9 +1619,11 @@ DosJob Parser::parse(const AstraHeader* catalog) {
                                  std::to_string(alphas.end()-active_end)+").");
             alphas.erase(active_end,alphas.end());
         }
-        if(j.fuel->density || j.oxidizer->density)
+        if(j.fuel->density || j.oxidizer->density) {
             j.warnings.push_back("Плотности FUEL и OX используются только для вывода плотности исходной смеси. "
-                                 "Единицы не подтверждены. Заданное V сохраняется.");
+                                 "Единицы не подтверждены.");
+            if(vt || vu || vs)j.warnings.back()+=" Заданное V сохраняется.";
+        }
     }
     if(!fuel_input&&!elements_used&&!components_used)fail("missing composition");
     if(ps && (std::any_of(j.components.begin(),j.components.end(),[](const DosComponent& c){return c.enthalpy_kJ_kg.has_value();}) ||

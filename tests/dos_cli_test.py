@@ -4233,6 +4233,9 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
             report=parsed(job(source),0)
             assert report["input"]["fuel"].get("input_density")==fuel
             assert report["input"]["oxidizer"].get("input_density")==oxidizer
+            has_density=fuel is not None or oxidizer is not None
+            assert any("Плотности FUEL" in w for w in report["warnings"])==has_density
+            assert any("Заданное V" in w for w in report["warnings"])==(has_density and axes.startswith("V="))
             assert [p["value"] for p in report["points"]]==[.5,1,1.5]
             for point,ref in zip(report["points"],fuel_reference):
                 ratio=.5*point["value"]*31.9988/2.01588
