@@ -672,7 +672,6 @@ static std::optional<IdealTPResult> retry_mx_binary(const IdealTPRequest& input,
             return ionized ? detail::retry_ion_ideal_tp(input,data,out.result) :
                              detail::retry_ideal_tp(input,data,out.result);
         } catch(const PhaseRefinementError&) {throw;}
-          catch(const MXPhaseIndeterminate&) {throw;}
           catch(const std::runtime_error&) {return {};}
     }
     // Merge the two zero amounts into their original group. Mixing does

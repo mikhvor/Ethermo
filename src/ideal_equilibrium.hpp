@@ -12,8 +12,8 @@ struct MXActiveSetStall : PhaseRefinementError { using PhaseRefinementError::Pha
 // A failed trace check takes different restart paths in the two solvers.
 inline constexpr char mx_trace_balance_failure[]="MX trace balance failed verification";
 // An inactive phase is too close to saturation to certify its stability.
-struct MXPhaseIndeterminate : std::runtime_error {
-    MXPhaseIndeterminate():std::runtime_error("phase stability indeterminate") {}
+struct MXPhaseIndeterminate : PhaseRefinementError {
+    MXPhaseIndeterminate():PhaseRefinementError("phase stability indeterminate") {}
 };
 // Each condensed group is an ideal solution; a one-species group is a pure phase.
 // Groups and gas may not repeat any species identity. No ions, FIX or volume input.
