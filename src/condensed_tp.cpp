@@ -235,9 +235,11 @@ bool certify(const Request& req,const Matrix& atoms,const Vector& g,const Vector
         double norm2=dot(direction,direction);
         if(basis.size()==lambda.size() || norm2<=1e-24*dot(*constraint,*constraint)) {
             if(violation>margin)return false;
-            throw TPNumericalError(constraint==&gas.gradient ?
-                "Gas phase stability is numerically indeterminate" :
-                "Condensed phase stability is numerically indeterminate");
+            if(constraint==&gas.gradient)
+                throw TPPhaseSearchError(TPPhaseSearchError::Kind::gas_stability,
+                                         "Gas phase stability is numerically indeterminate");
+            throw TPPhaseSearchError(TPPhaseSearchError::Kind::condensed_stability,
+                                     "Condensed phase stability is numerically indeterminate");
         }
         if(iterations>=limit)return false;
         // Avoid slow alternation between two almost opposing planes.

@@ -24,8 +24,12 @@ namespace {
 using Vector = std::vector<double>;
 using Matrix = std::vector<Vector>;
 struct SingularMatrix final : std::runtime_error { using std::runtime_error::runtime_error; };
-struct SingularNewton final : TPNumericalError { using TPNumericalError::TPNumericalError; };
-struct NewtonLimit final : TPNumericalError { using TPNumericalError::TPNumericalError; };
+struct SingularNewton final : TPPhaseSearchError {
+    explicit SingularNewton(const std::string& message) : TPPhaseSearchError(Kind::singular,message) {}
+};
+struct NewtonLimit final : TPPhaseSearchError {
+    explicit NewtonLimit(const std::string& message) : TPPhaseSearchError(Kind::stalled,message) {}
+};
 
 inline void checkpoint(const CalculationBudget* budget) {
     if (budget) budget->checkpoint();
@@ -3139,7 +3143,8 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
                     if(max_abs(state.residual)>1e-8)throw TPNumericalError("Centered gas full balance failed verification");
                     converged=true;break;
                 }
-                throw TPNumericalError("Equilibrium Newton iteration failed to decrease residual"+phase_hint);
+                throw TPPhaseSearchError(TPPhaseSearchError::Kind::stalled,
+                                         "Equilibrium Newton iteration failed to decrease residual"+phase_hint);
             }
         }
         if (!converged) throw NewtonLimit("Equilibrium did not converge within " +
@@ -3172,7 +3177,8 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
         }
         if (add == model.solids.size()) {
             if (phase_indeterminate)
-                throw TPNumericalError("Condensed phase stability is numerically indeterminate");
+                throw TPPhaseSearchError(TPPhaseSearchError::Kind::condensed_stability,
+                                         "Condensed phase stability is numerically indeterminate");
             break;
         }
         centered_residual.reset();

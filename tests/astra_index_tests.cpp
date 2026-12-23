@@ -2613,6 +2613,36 @@ void check_installed(const std::filesystem::path& path) {
         check(std::abs(state.temperature_K-1200)<1e-5 && state.max_kkt_residual<=1e-8,
               "MX numerical failure changed the verified solution");
     }
+    // At 1900 K the stability of the gas (Ag) or condensate (Ag/Ar) is
+    // indeterminate. Incompatible MX components leave only pure phases.
+    // Preserve roots before and after the melting point of silver.
+    for(bool carrier:{false,true})for(const double expected:{850.,1450.})for(bool entropy:{true,false}) {
+        const std::string prefix=carrier?"<Noion>P=.00576435791868,":"<Noion>P=.002882178959483827,";
+        const std::string feed=carrier?",[Ag]=1,[Ar]=1,MX1=K*Zr,K*SiS;":",[Ag]=1,MX1=K*Zr,K*SiS;";
+        const auto run=[&](DosJob job) {
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            DosOptions opts;
+            opts.t_min=550;
+            opts.t_max=1900;
+            opts.temperature_bounds_explicit=true;
+            return execute_dos(job,opts,nasa_species());
+        };
+        const auto reference=run(parse_dos(prefix+"T="+std::to_string(expected)+feed));
+        const auto& properties=direct_state(reference.points.at(0)).properties;
+        auto job=parse_dos(prefix+(entropy?"S=0":"I=0")+feed);
+        if(entropy)job.entropy_kJ_kg_K=properties.entropy_J_per_K/1000;
+        else job.enthalpy_kJ_kg=properties.enthalpy_J/1000;
+        const auto report=run(job);
+        const auto& point=report.points.at(0);
+        check(report.job.mx_catalog && point.error.empty() && !point.skipped && warned(point,"1900 К") &&
+              warned(point,carrier?"устойчивость конденсата":"устойчивость газовой фазы") && warned(point,"Поиск здесь не завершён"),
+              "MX lost the verified Ag state or its saturation warning");
+        const auto& state=entropy ? point.ps_result.value().tp_result :
+            std::get<SingleSnapshot>(point.output.value().snapshot.value().result).hp_result.value().tp_result;
+        check(std::abs(state.temperature_K-expected)<1e-4 && state.max_kkt_residual<=1e-8 &&
+              (state.properties.ideal_gas_volume_m3>0)==carrier && !state.ideal_solution_model,
+              "MX pure Ag solution changed after an indeterminate phase probe");
+    }
     // A pressure probe at 7536.40095 Pa used to cycle at 850 K.
     // Reinitialising from the solution must keep a positive vapour.
     for(const std::string mode:{"Noion","Ion"}) {

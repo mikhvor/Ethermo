@@ -2131,6 +2131,10 @@ struct MXPhaseChange final : std::exception {
     const char* what() const noexcept override {return "MX bracket changes active phases";}
 };
 
+// Keep phase-search failures distinct from the TP errors that HP can
+// discard while scanning for a bracket. MX refines the interval itself.
+struct MXPurePhaseFailure final : std::runtime_error { using std::runtime_error::runtime_error; };
+
 // The MX solvers certify composition, charge, active groups and the target
 // independently on each interval. A polynomial join belongs to its own
 // probe. In particular a jump across the target does not bracket a root.
@@ -2187,6 +2191,15 @@ static SegmentAttempt solve_mx_segments(const DosJob& job,DosPoint& point,double
     // Keep pending brackets on the heap. Recursing in an exception
     // handler exhausts the Windows thread stack at phase boundaries.
     std::vector<std::pair<double,double>> pending;
+    const auto subdivide=[&](double first,double last) {
+        const double mid=first+(last-first)/2;
+        if(last-first<=mid*1e-7 || subdivisions>=SegmentPlannerLimits{}.max_segments_per_point)return false;
+        ++subdivisions;
+        // Visit the lower half first so consecutive roots stay ordered.
+        pending.emplace_back(mid,last);
+        pending.emplace_back(first,mid);
+        return true;
+    };
     const auto probe=[&](double lower,double upper) {
         pending.emplace_back(lower,upper);
         while(!pending.empty()) {
@@ -2204,19 +2217,15 @@ static SegmentAttempt solve_mx_segments(const DosJob& job,DosPoint& point,double
                 // deadline and cancellation still terminate this point.
             } catch(const MXPhaseChange&) {
                 if(first==last)throw;
-                // Visit the lower half first so consecutive roots stay ordered.
-                const double mid=first+(last-first)/2;
-                if(last-first>mid*1e-7 && subdivisions<SegmentPlannerLimits{}.max_segments_per_point) {
-                    ++subdivisions;
-                    pending.emplace_back(mid,last);
-                    pending.emplace_back(first,mid);
-                    continue;
-                }
+                if(subdivide(first,last))continue;
                 // A change of active phases rules out interpolation. Both
                 // endpoints can still independently satisfy the target.
                 pending.emplace_back(last,last);
                 pending.emplace_back(first,first);
                 unresolved(first,last,"меняется набор активных фаз");
+            } catch(const MXPurePhaseFailure& e) {
+                if(subdivide(first,last))continue;
+                unresolved(first,last,e.what());
             } catch(const MXPressureResolutionError&) {
                 unresolved(first,last,"не удалось подобрать давление с требуемой точностью по объёму газа");
             } catch(const MXPhaseIndeterminate&) {
@@ -4001,7 +4010,23 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                 auto input=ideal;input.temperature_K=temperature;
                 const bool volume_mode=job.tv || job.uv || job.vs;
                 const auto pure_phases=[&] {
-                    return solve_mx_pure_phases(input,job.ionized,volume_mode?std::optional<double>{v}:std::nullopt,data,allow_traces);
+                    try {
+                        return solve_mx_pure_phases(input,job.ionized,volume_mode?std::optional<double>{v}:std::nullopt,data,allow_traces);
+                    } catch(const TPPhaseSearchError& e) {
+                        if(!inverse_mx || !job.mx_catalog)throw;
+                        using Kind=TPPhaseSearchError::Kind;
+                        switch(e.kind) {
+                        case Kind::gas_stability:
+                            throw MXPurePhaseFailure("устойчивость газовой фазы не подтверждена");
+                        case Kind::condensed_stability:
+                            throw MXPurePhaseFailure("устойчивость конденсата не подтверждена");
+                        case Kind::singular:
+                            throw TPSingularError(e.what());
+                        case Kind::stalled:
+                            throw MXActiveSetStall(e.what());
+                        }
+                        throw;
+                    }
                 };
                 IdealTPResult solved;
                 if(resolved.mixtures.empty())solved=pure_phases();

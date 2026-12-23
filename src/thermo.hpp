@@ -18,6 +18,14 @@ namespace ethermo {
 // Numerical failure of a validated inner equilibrium iteration; distinct
 // from invalid input, malformed data, and failed physical verification.
 struct TPNumericalError : std::runtime_error { using std::runtime_error::runtime_error; };
+// Recoverable failures of the pure-phase iteration. Other numerical
+// errors, in particular failures of final verification, remain fatal.
+struct TPPhaseSearchError : TPNumericalError {
+    enum class Kind { gas_stability, condensed_stability, singular, stalled };
+    Kind kind;
+    TPPhaseSearchError(Kind cause, const std::string& message)
+        : TPNumericalError(message), kind(cause) {}
+};
 // Singular linear system during an ideal equilibrium iteration. This is a
 // numerical failure, not a proof that the physical state cannot exist.
 struct TPSingularError : std::runtime_error { using std::runtime_error::runtime_error; };
