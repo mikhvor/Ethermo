@@ -1,4 +1,5 @@
 #include "ideal_equilibrium.hpp"
+#include "ion_ideal_equilibrium.hpp"
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -66,6 +67,51 @@ void dimer_vapor_test(){
   for(size_t i=0;i<expected.size();++i)
    check(std::abs(r.result.amounts[i].moles/expected[i]-1)<1e-9,"dimer vapor equilibrium");
  }
+}
+void shared_element_test(){
+ // A and B bind the same element X. The usual element tolerances
+ // cannot distinguish zero vapor from a signed excess of two ulps.
+ std::vector<Species> data{
+  {"A",{1},false,{},true,0,""},{"B",{0,1},false,{},true,0,""},
+  {"X",{0,0,1},false,{},true,0,""},
+  {"AX",{1,0,1},true,{},true,-2,""},{"BX",{0,1,1},true,{},true,-10,""}};
+ IdealTPRequest q{850,standard_pressure,{.5,.5,1.},{"A","B","X"},{{"AX","BX"}}};
+ data.push_back({"X+",{0,0,1},false,{},true,60,"",1});
+ data.push_back({"e-",{},false,{},true,60,"",-1});
+ for(bool ion:{false,true})for(double excess:{0.,0x1p-49,-0x1p-49}){
+  q.element_moles[2]=1+excess;
+  auto request=q;
+  if(ion)request.gas_species.insert(request.gas_species.end(),{"X+","e-"});
+  const auto r=ion ? solve_ion_ideal_tp(request,data) : solve_ideal_tp(request,data);
+  const auto& a=r.result.amounts;
+  const auto g=request.gas_species.size();
+  check(a[g].moles>0 && a[g+1].moles>0,"shared element solution absent");
+  if(excess==0)check(r.result.properties.ideal_gas_volume_m3==0,"spurious gas in stoichiometric solution");
+  else check(std::abs((a[2].moles+(ion?a[3].moles:0)-a[0].moles-a[1].moles)/excess-1)<1e-8,"wrong signed gas excess");
+ }
+ // At a given solution composition the minimum vapor pressure is
+ // 2 sqrt(x_AX exp(g_AX) + x_BX exp(g_BX)) in standard pressure units.
+ // With a 3:1 feed it is 1.015, with an equimolar start it is 1.421.
+ data[3].synthetic_g_rt=std::log(.01);
+ data[4].synthetic_g_rt=0;
+ q.element_moles={.75,.25,1.};
+ q.pressure_Pa=1.2*standard_pressure;
+ const auto dry=solve_ideal_tp(q,data);
+ check(dry.result.properties.ideal_gas_volume_m3==0 &&
+       std::abs(dry.result.amounts.at(3).moles-.75)<1e-10,"missed stable gas-free solution");
+ q.pressure_Pa=.1*standard_pressure;
+ const auto wet=solve_ideal_tp(q,data);
+ check(wet.result.properties.ideal_gas_volume_m3>0,"unstable gas-free solution");
+ // A pure solid excludes the unconstrained gas minimum. An interior
+ // point still certifies the gas and the pure solid as both inactive.
+ q.element_moles={.5,.5,1};
+ q.pressure_Pa=standard_pressure;
+ data[4].synthetic_g_rt=std::log(.01);
+ data.push_back({"As",{1},true,{},true,std::log(.025),""});
+ q.condensed_groups.insert(q.condensed_groups.begin(),{"As"});
+ const auto bounded=solve_ideal_tp(q,data);
+ check(bounded.result.properties.ideal_gas_volume_m3==0 && bounded.result.amounts.at(3).moles==0,
+       "missed gas-free solution near a competing solid");
 }
 void oxide_vapor_test(){
  const auto& data=nasa_species();
@@ -200,6 +246,7 @@ int main(){try{
  zirconium_vapor_test();
  dimer_vapor_test();
  oxide_vapor_test();
+ shared_element_test();
  absent_binary_margin_test();
  inactive_solution_test();
  projected_solution_test();

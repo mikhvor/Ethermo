@@ -24,7 +24,6 @@ static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Spec
         if(!std::isfinite(volume)||volume<0)throw TPNumericalError("Ideal V,T gas volume is invalid");
         return Probe{logp,volume==0?-std::numeric_limits<double>::infinity():std::log(volume)-std::log(r.volume_m3),std::move(value)};
     };
-    auto first=probe(std::log(standard_pressure));
     constexpr double tolerance=1e-10, step=.69314718055994530942;
     auto finish=[&](Probe p) {
         checkpoint();double gas=0;for(size_t i=0;i<p.state.result.amounts.size();++i)if(p.state.phase_indices[i]==0)gas+=p.state.result.amounts[i].moles;
@@ -34,6 +33,23 @@ static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Spec
         if(!std::isfinite(eos)||std::abs(eos-p.logp)>tolerance)throw TPNumericalError("Ideal V,T equation of state failed");
         return std::move(p.state);
     };
+    // The total gas amount can jump from zero to a macroscopic
+    // value at saturation. Balance the vapor at the requested V
+    // before attempting an inversion of the pressure curve.
+    if(std::count_if(r.element_moles.begin(),r.element_moles.end(),[](double n){return n>0;})==3 &&
+       std::any_of(r.condensed_groups.begin(),r.condensed_groups.end(),[](const auto& g){return g.size()==2;})) {
+        q.pressure_Pa=standard_pressure;
+        try {
+            auto state=ionized ? detail::saturated_ion_binary_tv(q,data,r.volume_m3)
+                               : detail::saturated_binary_tv(q,data,r.volume_m3);
+            const double volume=state.result.properties.ideal_gas_volume_m3;
+            return finish({std::log(state.result.pressure_Pa),std::log(volume)-std::log(r.volume_m3),std::move(state)});
+        } catch(const std::runtime_error&) {
+            // An unsaturated state may still be found by pressure inversion.
+            checkpoint();
+        }
+    }
+    auto first=probe(std::log(standard_pressure));
     if(std::abs(first.residual)<=tolerance)return finish(std::move(first));
     Probe lo=first,hi=first;bool bracketed=false;
     for(unsigned i=1;i<=128;++i){checkpoint();

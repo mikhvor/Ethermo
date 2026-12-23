@@ -65,6 +65,10 @@ bool start_condensed_binary(Kernel& kernel,const Phases& phases,const std::vecto
 using BinaryVolumeStart = std::array<double,3>;
 IdealTPResult retry_ideal_tp(const IdealTPRequest&,const std::vector<Species>&,const BinaryVolumeStart&);
 IdealTPResult retry_ion_ideal_tp(const IdealTPRequest&,const std::vector<Species>&,const BinaryVolumeStart&);
+// A direct saturation calculation avoids inverting a pressure jump
+// when three elements are all bound in the binary solution.
+IdealTPResult saturated_binary_tv(const IdealTPRequest&,const std::vector<Species>&,double volume);
+IdealTPResult saturated_ion_binary_tv(const IdealTPRequest&,const std::vector<Species>&,double volume);
 // The last representable pressures can straddle the requested volume.
 // Use PV/RT only as a gas amount estimate. Both kernels still check the
 // complete TP equations, phase stability, dual gap, balances and properties.

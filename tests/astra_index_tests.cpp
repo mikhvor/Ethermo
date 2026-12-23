@@ -1494,6 +1494,72 @@ void check_salt_traces(const std::filesystem::path& path) {
     }
 }
 
+void check_fluoride_solutions(const std::filesystem::path& path) {
+    const auto f=*element_index("F"),na=*element_index("Na"),k=*element_index("K"),mg=*element_index("Mg");
+    // Independent BAS equilibrium with both solution activities and the
+    // signed F - Na - K - 2 Mg balance. For undiluted NaF/MgF2 the excess
+    // is one half-ulp of the total F inventory, even though F-(Na+2 Mg)
+    // rounds to zero. At fixed pressure this is the only source of gas.
+    struct Case {
+        const char* input;
+        const char* second;
+        double pressure,naf,other,excess;
+    };
+    const Case cases[]{
+        {"P=.2,T=1300,(50%Na1F),(50%K1F),MX1=K*Na1F,K*K1F;","KF(c)",
+         2e5,11.90811511657,8.60634033361,0},
+        {"P=.2,T=1300,(45%Na1F),(45%K1F),(10%Ar),MX1=K*Na1F,K*K1F;","KF(c)",
+         2e5,10.71582335524,7.74027187598,-0x1p-50},
+        {"P=.2,T=1600,(50%Na1F),(50%Mg1F2),MX1=K*Na1F,K*Mg1F2;","MgF2(c)",
+         2e5,11.90811511657,8.02544948360,0x1p-49},
+        {"V=.01,T=1600,(50%Na1F),(50%Mg1F2),MX1=K*Na1F,K*Mg1F2;","MgF2(c)",
+         1771.32627884,11.90657657271,8.02544028400,0x1p-49},
+        {"V=.01,T=1600,(45%Na1F),(45%Mg1F2),(10%Ar),MX1=K*Na1F,K*Mg1F2;","MgF2(c)",
+         3331885.51037,10.71576507239,7.22289533556,0x1p-49}
+    };
+    for(const auto& item:cases)for(bool ion:{false,true}) {
+        auto job=parse_dos(std::string(ion?"<Ion>":"<Noion>")+item.input);
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        check(report.job.mx_catalog && report.points.size()==1,"missing MX fluoride catalog");
+        const auto& state=direct_state(report.points.front());
+        // The small vapor pressure without a carrier depends on
+        // ionization even when both solution amounts agree to 1e-9.
+        const double pressure=job.tv && !ion && !job.elements[*element_index("Ar")] ?
+                              1771.3262 : item.pressure;
+        check(state.ionized==ion && state.ideal_solution_model && state.max_kkt_residual<1e-8 &&
+              std::abs(state.pressure_Pa/pressure-1)<1e-8,"MX fluoride equilibrium");
+        Balance fluoride,charge;
+        fluoride.add(-item.excess);
+        double gas=0;
+        std::map<std::string,double> n;
+        for(const auto& a:state.amounts) {
+            const auto& b=find_species(report.job.mx_catalog->species,a.name).atoms;
+            check(a.solution_group==((a.name=="NaF(c)" || a.name==item.second)?1:0) &&
+                  a.moles>=0 && (ion || !a.charge),"invalid MX fluoride product");
+            fluoride.add((b[f]-b[na]-b[k]-2*b[mg])*a.moles);
+            charge.add(a.charge*a.moles);
+            if(!a.condensed)gas+=a.moles;
+            n[a.name]=a.moles;
+        }
+        for(double residual:state.element_residuals_mol)
+            check(std::abs(residual)<1e-8,"MX fluoride element balance");
+        check(fluoride.matches() && (ion && gas>0 ? charge.trace_matches() : charge.matches()),
+              "MX fluoride trace or charge balance");
+        check(std::abs(n.at("NaF(c)")-item.naf)<1e-8 && std::abs(n.at(item.second)-item.other)<1e-8,
+              "MX fluoride solution amounts");
+        if(job.tv)
+            check(std::abs(state.properties.ideal_gas_volume_m3/.01-1)<1e-10 &&
+                  std::abs(gas*gas_constant*state.temperature_K/(state.pressure_Pa*.01)-1)<1e-10,"MX fluoride EOS");
+        else if(item.excess==0)
+            check(gas==0 && state.properties.ideal_gas_volume_m3==0,"MX stoichiometric fluoride solution");
+        else if(job.elements[mg]>0)
+            check(std::abs(gas/1.63686899529e-15-1)<1e-7 && std::abs(n.at("F")/1.46838739819e-15-1)<1e-7 &&
+                  std::abs(n.at("F2")/1.53984720607e-16-1)<1e-7,"MX lost excess fluorine");
+        else if(ion)check(n.at("K+")>0 && n.at("F-")>0 && n.at("e-")>0,"MX fluoride missing ions");
+    }
+}
+
 void check_halide_gas_traces(const std::filesystem::path& path) {
     const auto o=*element_index("O"),h=*element_index("H"),c=*element_index("C");
     const auto run=[&](bool ion,const std::string& input,const std::string& metal,int valence,
@@ -2299,6 +2365,7 @@ void check_installed(const std::filesystem::path& path) {
         check_constrained_vapor(path);
         check_peroxide(path);
         check_salt_traces(path);
+        check_fluoride_solutions(path);
         check_halide_gas_traces(path);
         check_mixed_halide_traces(path);
         check_zirconium_hint(path);
