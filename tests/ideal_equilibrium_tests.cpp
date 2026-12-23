@@ -176,13 +176,30 @@ void pure_phase_restart_test(){
        "pure-phase start lost KKT or solution groups");
  for(size_t i=0;i<7;++i)
   check(std::abs(r.result.amounts.at(i).moles-(i==6?0.:1.))<1e-9,"pure comparison used as final MX state");
+ // A three-element ion mixture cannot use this four-element start.
+ // A failed start must not replace the original trace diagnostic
+ // with a new singularity before any Jacobian has been evaluated.
+ auto three=q;
+ three.element_moles[3]=0;
+ three.gas_species={"X","Y","Z","X+","e-"};
+ auto plasma=data;
+ plasma.push_back({"X+",{1},false,{},true,g,"",1});
+ plasma.push_back({"e-",{},false,{},true,g,"",-1});
+ auto ions=pure;
+ ions.amounts[3]={"X+",false,0};
+ ions.amounts.insert(ions.amounts.begin()+4,Amount{"e-",false,0});
+ bool unavailable=false;
+ try{(void)detail::retry_ion_ideal_tp(three,plasma,ions);}
+ catch(const TPNumericalError&){unavailable=true;}
+ check(unavailable,"inapplicable ionized MX start reported a singularity");
  const auto rejected=[&]{
-  try{(void)detail::retry_ideal_tp(q,data,pure);}catch(const TPSingularError&){return true;}
+  try{(void)detail::retry_ideal_tp(q,data,pure);}catch(const TPNumericalError&){return true;}
   return false;
  };
  pure.amounts[2].moles=0;
  check(rejected(),"missing neutral vapor in pure-phase start");
  q.gas_species.clear();
+ q.condensed_groups={{"Xs"},{"Ys","Zs"}};
  pure.amounts.erase(pure.amounts.begin(),pure.amounts.begin()+4);
  check(rejected(),"missing gas phase in pure-phase start");
 }

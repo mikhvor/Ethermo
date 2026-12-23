@@ -127,7 +127,9 @@ template<class Kernel,class Phases>
 auto retry_from_pure(Kernel& kernel,const Phases& phases,std::vector<double> b,
         const std::vector<const Species*>& ordered,const std::vector<size_t>& groups,
         const Result& pure,const Request& req,const std::vector<int>& elements,std::vector<int>& core){
- const auto fail=[](){throw TPSingularError("singular");};
+ // An unavailable initial guess says nothing about singularity. Let
+ // the caller keep the original failure until an iteration starts.
+ const auto fail=[](){throw TPNumericalError("MX pure-phase start unavailable");};
  if(elements.size()<4 || phases.empty() || groups.empty() || groups.front()!=0 ||
     groups.size()!=ordered.size() || ordered.size()!=pure.amounts.size() ||
     pure.temperature_K!=req.temperature_K || pure.pressure_Pa!=req.pressure_Pa)fail();
