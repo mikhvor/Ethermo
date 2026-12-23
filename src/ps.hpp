@@ -10,6 +10,7 @@ struct PSRequest {
     const CalculationBudget* budget{};
     bool allow_condensed{}; // Zero gas requires independent pure neutral phases without FIX.
     bool allow_negligible_traces{};
+    bool allow_forced_zeros{};
 };
 struct PSResult {
     Result tp_result;

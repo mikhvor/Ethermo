@@ -93,6 +93,50 @@ static void condensed_trace_tests() {
   for (int i=1;i<=5;++i)
     near(amount(result,req.candidates[i].c_str())/(3*std::exp(i==5?-72.:-60.)),1,1e-10,"trace carbon vapor");
 }
+static void forced_zero_tests() {
+  // The feed contains equal amounts of A and B. Among AB and A2 only
+  // A2 has a nonzero A-B coefficient, so its amount must be zero.
+  const std::vector<Species> data{
+    {"AB",{1,1},false,{},true,0,"synthetic"}, {"A2",{2},false,{},true,0,"synthetic"},
+    {"B2",{0,2},false,{},true,0,"synthetic"}, {"B(c)",{0,1},true,{},true,-2,"synthetic"},
+    {"CD",{0,0,1,1},false,{},true,0,"synthetic"}, {"D2",{0,0,0,2},false,{},true,0,"synthetic"},
+    {"CD(c)",{0,0,1,1},true,{},true,2,"synthetic"}};
+  // Pure-phase retries rebuild the species groups before evaluating
+  // their fitted properties. Apply the same proof at that stage.
+  {
+    std::vector<const Species*> gases{&data[0],&data[1],&data[4],&data[5]},solids{&data[6]};
+    const auto omitted=detail::reduce_neutral_candidates({1,1,1,1},gases,solids,nullptr);
+    check(gases.size()==2 && gases[0]->name=="AB" && gases[1]->name=="CD" &&
+          solids.size()==1 && solids[0]->name=="CD(c)" && omitted.size()==2,
+          "pure-phase retry lost the reduced candidate set");
+  }
+  for(bool tv:{false,true}) {
+    Request req{1000,standard_pressure,{1,1},{"AB","A2"}};
+    if(tv) {req.pressure_Pa=0;req.volume_m3=gas_constant*1000/standard_pressure;}
+    req.allow_forced_zeros=true;
+    const auto single=solve(req,data);
+    near(amount(single,"AB"),1,1e-10,"stoichiometric gas lost");
+    check(amount(single,"A2")==0 && single.max_kkt_residual<=1e-8,"forced gas must be zero");
+    // A competing B phase invalidates the proof, even if all gases
+    // are on the same side of the balance.
+    for(const auto* phase:{"B2","B(c)"}) {
+      auto both=req;
+      both.candidates.push_back(phase);
+      const auto r=solve(both,data);
+      check(amount(r,"A2")>0 && amount(r,phase)>0,"opposing carrier dropped");
+    }
+    req.element_moles[2]=req.element_moles[3]=1;
+    req.candidates.insert(req.candidates.end(),{"CD","CD(c)","D2"});
+    for(int reverse=0;reverse<2;++reverse) {
+      const auto r=solve(req,data);
+      check(amount(r,"A2")==0 && amount(r,"D2")==0 && r.amounts.size()==5,
+            "independent forced zeros depend on candidate order");
+      near(amount(r,"AB"),1,1e-10,"first reduced gas");
+      near(amount(r,"CD"),1,1e-10,"second reduced gas");
+      std::reverse(req.candidates.begin(),req.candidates.end());
+    }
+  }
+}
 static void paired_condensed_trace_tests() {
   const auto c=*element_index("C"),si=*element_index("Si"),ar=*element_index("Ar");
   ElementVector carbon{},silicon{},argon{},carbide{};
@@ -1208,6 +1252,7 @@ int main() { try {
   binary_no_gas_tp_tests();
   shared_element_saturation_tests();
   condensed_trace_tests();
+  forced_zero_tests();
   paired_condensed_trace_tests();
   fixed_condensate_vapor_tests();
   fixed_compound_vapor_tests();
@@ -1472,6 +1517,12 @@ int main() { try {
     check(amount(r,"AB(c)")==0 && r.max_kkt_residual<=1e-8,"one-sided phase stability");
     req.candidates.pop_back();
     rejects([&]{solve(req,vapor);},"one-sided vapor accepted without a balancing phase");
+    if(!fix) {
+      req.allow_forced_zeros=true;
+      const auto restricted=solve(req,vapor);
+      check(amount(restricted,"B2")==0 && amount(restricted,"AB(c)")==0,"automatic vapor boundary");
+      near(amount(restricted,"AB"),1,1e-10,"automatic vapor balance");
+    }
   }
   // Subtraction from a much larger feed can round a real excess to zero.
   // The proposed cancellation must also hold before subtracting FIX.

@@ -1008,14 +1008,15 @@ void verify_salt_traces(const Model& model,const Result& result) {
             throw TPNumericalError("Salt vapor trace balance failed verification");
     }
 }
-enum class PairMode { standard, vapor_projection, fixed_vapor, fixed_compound, one_sided };
+enum class PairMode { standard, vapor_projection, fixed_vapor, fixed_compound, one_sided, boundary };
 
 std::optional<PairedPhase> paired_phase(const Model& model,const ElementVector& feed,
                                         PairMode mode=PairMode::standard,const Species* salt=nullptr,
                                         const Species* fixed_ion=nullptr) {
     const bool vapor_projection=mode==PairMode::vapor_projection;
     const bool molecule=mode==PairMode::fixed_compound;
-    const bool one_sided=mode==PairMode::one_sided;
+    const bool boundary=mode==PairMode::boundary;
+    const bool one_sided=mode==PairMode::one_sided || boundary;
     const bool fixed_vapor=mode==PairMode::fixed_vapor || one_sided || molecule;
     if(!fixed_vapor && !model.req.fixed_species.empty() && !fixed_ion &&
        (model.fixed_positive_charge || model.fixed_negative_charge ||
@@ -1045,12 +1046,20 @@ std::optional<PairedPhase> paired_phase(const Model& model,const ElementVector& 
             paired|=d==0 && gas->atoms[active[row]]>0;
         }
         if(one_sided) {
-            if(positive==negative || !paired)return std::nullopt;
+            if(boundary) {
+                if(positive && negative)return std::nullopt;
+            } else if(!paired || positive==negative)return std::nullopt;
         } else if(!positive || !negative || (!paired && (molecule || (!binary_excess && !salt))))return std::nullopt;
         for(const auto* phase:model.solids) {
             checkpoint(model.req.budget);
-            result.solid_difference.push_back(difference(*phase));
+            const double d=difference(*phase);
+            result.solid_difference.push_back(d);
+            if(boundary) {
+                positive|=d>0;
+                negative|=d<0;
+            }
         }
+        if(boundary && positive==negative)return std::nullopt;
         return result;
     };
     const auto project_binary=[&](const BinaryPhase& positions)->std::optional<PairedPhase> {
@@ -1084,8 +1093,19 @@ std::optional<PairedPhase> paired_phase(const Model& model,const ElementVector& 
         if(vapor_projection)continue;
         if(auto pair=project_binary(*entry))return pair;
     }
+    if(boundary) {
+        // A stoichiometric gas can be the only carrier of the other
+        // element, including in an entirely gaseous table.
+        for(const auto* gas:model.gases) {
+            checkpoint(model.req.budget);
+            const auto entry=binary_phase(active,gas);
+            if(!entry)continue;
+            if(auto pair=project_binary(*entry))return pair;
+            binary.push_back(*entry);
+        }
+    }
     if(fixed_ion || binary.empty())return std::nullopt;
-    const auto solid_count=binary.size();
+    const auto anchor_count=binary.size();
     if(vapor_projection) {
         // A carbonate can split into an oxide and CO2. Cancel both bulk
         // carriers so the remaining oxygen balance is evaluated on traces.
@@ -1098,7 +1118,7 @@ std::optional<PairedPhase> paired_phase(const Model& model,const ElementVector& 
     // Two phases may share an element, e.g. Cl = 2 Mg + 2 Ca. Replace only
     // the shared element row. The determinant cancels both phases exactly
     // and preserves the sign of any small excess in the input inventory.
-    for(size_t i=vapor_projection?solid_count:0;i<binary.size();++i)for(size_t j=0;j<std::min(i,solid_count);++j) {
+    for(size_t i=vapor_projection?anchor_count:0;i<binary.size();++i)for(size_t j=0;j<std::min(i,anchor_count);++j) {
         checkpoint(model.req.budget);
         const auto& left=binary[i];
         const auto& right=binary[j];
@@ -1717,6 +1737,77 @@ enum class Retry {
     other_exchange, other_seed, cross_a, cross_b, phase_balances, vapor_balances, ion_phase_seed, fixed_projection, trace_phase,
     interior_vapor, release_solid
 };
+// When a signed element balance is exactly zero and all coefficients
+// have one sign, each nonzero coefficient forces a zero amount. A log
+// gas fraction cannot represent this boundary of the feasible set.
+static std::vector<const Species*> remove_forced_zeros(Model& model) {
+    std::vector<const Species*> zeros;
+    if(!model.req.allow_forced_zeros || model.req.ionized || !model.req.fixed_species.empty() ||
+       model.gases.empty() || model.active_elements.size()<2)return zeros;
+    // With a pure carrier for every element a one-sided projection
+    // cannot sum to zero. Skip the search in unrestricted catalogs.
+    std::array<bool,element_count> pure{};
+    for(const auto* gas:model.gases) {
+        checkpoint(model.req.budget);
+        int single=-1;
+        for(int e:model.active_elements)if(gas->atoms[e]>0) {
+            if(single!=-1) {single=-1;break;}
+            single=e;
+        }
+        if(single!=-1)pure[single]=true;
+    }
+    if(std::all_of(model.active_elements.begin(),model.active_elements.end(),[&](int e){return pure[e];}))
+        return zeros;
+    const auto retain=[&](auto& rows,Vector& energies,const Vector& differences) {
+        size_t kept=0;
+        for(size_t i=0;i<rows.size();++i) {
+            checkpoint(model.req.budget);
+            if(differences[i]!=0)zeros.push_back(rows[i]);
+            else {
+                rows[kept]=rows[i];
+                if(!energies.empty())energies[kept]=energies[i];
+                ++kept;
+            }
+        }
+        rows.resize(kept);
+        if(!energies.empty())energies.resize(kept);
+    };
+    // Each certificate removes at least one species. A second balance
+    // can become one-sided after the first reduction.
+    while(!model.gases.empty()) {
+        std::optional<PairedPhase> pair;
+        try {
+            pair=paired_phase(model,model.req.element_moles,PairMode::boundary);
+        } catch(const TPNumericalError&) {
+            // No reduction without an exact sign certificate.
+            break;
+        }
+        if(!pair)break;
+        retain(model.gases,model.gas_g,pair->difference);
+        retain(model.solids,model.solid_g,pair->solid_difference);
+    }
+    return zeros;
+}
+
+std::vector<const Species*> detail::reduce_neutral_candidates(const ElementVector& feed,
+        std::vector<const Species*>& gases,std::vector<const Species*>& solids,const CalculationBudget* budget) {
+    for(const auto* group:{&gases,&solids})for(const auto* row:*group) {
+        checkpoint(budget);
+        if(row->charge)return {};
+    }
+    Request request;
+    request.element_moles=feed;
+    request.allow_forced_zeros=true;
+    request.budget=budget;
+    Model model{request,{},std::move(gases),std::move(solids),{},{},0};
+    for(size_t e=0;e<element_count;++e)
+        if(feed[e]>0)model.active_elements.push_back(static_cast<int>(e));
+    auto zeros=remove_forced_zeros(model);
+    gases=std::move(model.gases);
+    solids=std::move(model.solids);
+    return zeros;
+}
+
 static Result solve_equilibrium(const Request&,const std::vector<Species>&,unsigned,Retry);
 
 static Result solve_pure_groups(const Request& req,const std::vector<Species>& data,
@@ -1739,8 +1830,12 @@ static Result solve_pure_groups(const Request& req,const std::vector<Species>& d
             if(!compatible)continue;
             if(species.synthetic || (species.charge && (!req.ionized || species.condensed)))std::rethrow_exception(original);
             (species.condensed?verification.solids:verification.gases).push_back(&species);
-            if(species.condensed)trial.condensed_groups.push_back({name});else trial.gas_species.push_back(name);
         }
+        std::vector<const Species*> zero_phases;
+        if(req.allow_forced_zeros && !req.ionized && req.fixed_species.empty())
+            zero_phases=detail::reduce_neutral_candidates(req.element_moles,verification.gases,verification.solids,budget);
+        for(const auto* phase:verification.solids)trial.condensed_groups.push_back({phase->name});
+        for(const auto* gas:verification.gases)trial.gas_species.push_back(gas->name);
         if(trial.gas_species.empty() || trial.condensed_groups.empty())std::rethrow_exception(original);
         // A singleton group is a pure phase. The ionized solver eliminates
         // the charge potential for the whole gas at every Newton step.
@@ -1776,6 +1871,7 @@ static Result solve_pure_groups(const Request& req,const std::vector<Species>& d
             std::rethrow_exception(original);
         verify_centered_balances(verification,result);
         if(verification.active_elements.size()==3)verify_centered_three_balances(verification,result);
+        for(const auto* phase:zero_phases)result.amounts.push_back({phase->name,phase->condensed,0.});
         return std::move(result);
     } catch(const CalculationCancelled&) { throw; }
       catch(const std::exception&) { std::rethrow_exception(original); }
@@ -2306,10 +2402,17 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
         throw TPNumericalError("No solid phase for saturation");
     const bool singly_charged=std::all_of(model.gases.begin(),model.gases.end(),
         [](const Species* s){return s->charge>=-1 && s->charge<=1;});
+    const auto zero_phases=remove_forced_zeros(model);
+    const auto restore_zeros=[&](Result& result) {
+        for(const auto* phase:zero_phases)result.amounts.push_back({phase->name,phase->condensed,0.});
+    };
     if(!req.volume_m3 && req.fixed_species.empty() && !model.solids.empty()) {
         auto condensed=detail::try_condensed_tp(req,model.active_elements,{model.gases,model.gas_g},
                                                 {model.solids,model.solid_g},max_iterations);
-        if(condensed)return std::move(*condensed);
+        if(condensed) {
+            restore_zeros(*condensed);
+            return std::move(*condensed);
+        }
     }
     if (model.gases.empty()) throw std::runtime_error("No compatible gas phase; fully condensed systems are not supported for these inputs");
     if(!fixed.empty() && retry==Retry::none)check_fixed_pair(model,full_req.element_moles);
@@ -2400,7 +2503,13 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     if(excluded_vapor && can_try_gas_only && !binary_vapor)throw TPNumericalError("All pure neutral carriers are available");
     const bool carbon_phase=can_try_gas_only && model.solids.size()==1 && full_req.fixed_species.empty() &&
         carbon>0 && model.solids.front()->atoms==pure_carbon;
-    const bool gas_first=retry_vapor || (carbon_phase &&
+    // With just one independent balance left, a molecular gas can
+    // carry the entire feed. Starting on its condensate at fixed P
+    // gives a singular system if the vapor is stable. The usual KKT
+    // check still tests each solid before accepting a gas-only state.
+    const bool single_balance_vapor=req.allow_forced_zeros && !full_rank && m==1 &&
+        !req.ionized && fixed.empty() && !model.solids.empty() && retry==Retry::none;
+    const bool gas_first=retry_vapor || single_balance_vapor || (carbon_phase &&
         (oxygen>=(2*carbon+hydrogen/2)*(1-16*std::numeric_limits<double>::epsilon()) ||
          (req.ionized && m==1 && !req.volume_m3)));
     // Fit initial element potentials to comparable gas weights (least squares).
@@ -3447,6 +3556,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
         result.properties.frozen_heat_capacity_J_per_K += n*p.cp_J_mol_K;
     }
     finish_mixture(req,fixed,total_gas,log_pressure,result);
+    restore_zeros(result);
     return result;
 }
 

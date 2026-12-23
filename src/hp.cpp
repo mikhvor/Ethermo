@@ -342,6 +342,7 @@ HPResult solve_hp(const HPRequest& r,const std::vector<Species>& data) {
         q.fixed_species=r.fixed_species;
         q.budget=r.budget;
         q.allow_negligible_traces=r.allow_negligible_traces;
+        q.allow_forced_zeros=r.allow_forced_zeros;
         return solve(q,data);
     },200);
 }

@@ -11,6 +11,7 @@ struct VSRequest {
     bool allow_condensed{}; // Pure phases with a positive gas amount.
     bool allow_negligible_traces{};
     bool allow_fixed_condensate_volume{}; // Fixed pure phases additionally require allow_condensed.
+    bool allow_forced_zeros{};
 };
 struct VSResult {
     Result tv_result;

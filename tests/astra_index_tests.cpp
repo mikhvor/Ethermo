@@ -2194,6 +2194,41 @@ void check_multicomponent_saturation(const std::filesystem::path& path) {
         const double halogen=2*n.at("Cl2")+n.at("Ar+");
         check(halogen>0 && std::abs(metal/halogen-1)<1e-8,"shared chlorine trace after DEL");
     }
+    // With no free Cl or Cl2, the Na + K - Cl balance forces all
+    // unpaired metals to zero only when its input is exactly zero.
+    for(const std::string axis:{"P=.1","V=1"}) {
+        const auto amounts=[](const DosPoint& point,bool exact) {
+            std::map<std::string,double> n;
+            for(const auto& item:direct_state(point).amounts) {
+                if(exact && (item.name=="Na2" || item.name=="NaK" || item.name=="Na(c)" || item.name=="K(c)"))
+                    check(item.moles==0 && !item.trace,"nonzero metal at exact chlorine balance");
+                else n[item.name]=item.moles;
+            }
+            return n;
+        };
+        const auto input="<Noion>"+axis+",T=500,850,1000,1200,1500,2000,2400,3000,3500,4000,"
+                         "(55%K1Cl),(35%NaCl),(10%Ar),DEL=K,Na,Cl,Cl2";
+        const auto series=run(input+";");
+        const auto control=run(input+",Na2,NaK,K*Na,K*K;");
+        check(series.points.size()==10 && control.points.size()==10,"incomplete neutral chloride grid");
+        for(size_t i=0;i<10;++i) {
+            const auto n=amounts(series.points[i],true);
+            const auto expected=amounts(control.points[i],true);
+            check(n.size()==expected.size() && n.at("Ar")>0,"incorrect chloride products");
+            for(const auto& item:expected)
+                check(std::abs(n.at(item.first)-item.second)<=1e-8*item.second,"chloride amount changed after DEL");
+        }
+        const auto grid=run("<Noion>"+axis+",T=1000,(N0%K1Cl),(N1%NaCl),(10%Ar),"
+                            "N0=40,55,80,N1=50,35,10,DEL=K,Na,Cl,Cl2;");
+        check(grid.points.size()==3,"incomplete chloride composition grid");
+        for(size_t i=0;i<3;++i) {
+            const auto n=amounts(grid.points[i],i==1);
+            if(i==1)continue;
+            const double excess=i==0 ? 0x1p-50 : 0x1p-51;
+            check(n.at("Na2")>0 && n.at("NaK")>0 &&
+                  std::abs(2*(n.at("Na2")+n.at("NaK"))/excess-1)<1e-8,"lost positive chloride metal excess");
+        }
+    }
     // Fixing the entire inert gas removes Ar from the free equations.
     // The remaining salt balance still needs all three free elements.
     for(const std::string mode:{"Noion","Ion"}) {

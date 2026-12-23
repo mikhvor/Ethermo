@@ -152,6 +152,7 @@ VSResult solve_vs(const VSRequest& r,const std::vector<Species>& data) {
         q.fixed_species=r.fixed_species;
         q.budget=r.budget;
         q.allow_negligible_traces=r.allow_negligible_traces;
+        q.allow_forced_zeros=r.allow_forced_zeros;
         q.allow_fixed_condensate_volume=r.allow_fixed_condensate_volume;
         return solve(q,data);
     },200);

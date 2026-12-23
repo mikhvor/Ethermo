@@ -200,6 +200,7 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
                 request.fixed_species=input.fixed_species;
                 request.budget=budget;
                 request.allow_negligible_traces=input.allow_negligible_traces;
+                request.allow_forced_zeros=input.allow_forced_zeros && !input.manual_candidates;
             };
             for(std::size_t j=0;j<point.segments.size();++j) {
                 check(budget);auto& attempt=output.points[i].segments[j];const auto& segment=point.segments[j];

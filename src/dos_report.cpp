@@ -3589,6 +3589,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
         if(names.empty()) throw std::runtime_error("DEL excludes all available candidate species");
     };
     const bool automatic=opts.candidates.empty();
+    const bool allow_forced_zeros=automatic && !job.ionized && job.fixed_species.empty() && ordinary_or_fuel_equilibrium(job);
     // Mass data alone cannot supply products. Check the original database
     // before DEL filtering, and only when this point really uses NASA.
     const auto missing_nasa_elements=[&](const ElementVector& atoms,const std::vector<Species>& table) {
@@ -3712,8 +3713,13 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
     if(job.ps || job.vs)result.warnings.push_back("Проверьте единицы и отсчёт заданной энтропии. Программа не проверяет их согласованность с термоданными.");
     const auto layout=dos_point_layout(job);
     result.points.reserve(layout.count);
+    const auto prepare_segments=[&] {
+        auto prepared=prepare_dos_segment_inputs(job,data,&external_budget);
+        for(auto& input:prepared)input.allow_forced_zeros=allow_forced_zeros;
+        return prepared;
+    };
     const auto astra_inputs=!inverse_table && split_species.empty() ? std::vector<SegmentPointInput>{} :
-        prepare_dos_segment_inputs(job,data,&external_budget);
+        prepare_segments();
     bool series_interrupted=false;
     for(size_t i=0;i<layout.count;++i) {
         bool astra_gap=false;
@@ -4083,6 +4089,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                 } else point.shock_result=solve_shock_ps(request,data);
             } else if(job.vs && !has_mx) {
                 VSRequest request{v,s*1000,opts.t_min,opts.t_max,point_elements,point.candidates,ionized};
+                request.allow_forced_zeros=allow_forced_zeros;
                 request.allow_negligible_traces=allow_traces;
                 request.fixed_species=point_fixed;
                 request.allow_fixed_condensate_volume=fixed_volume;
@@ -4091,6 +4098,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                 point.vs_result=solve_vs(request,data);
             } else if(job.ps && !has_mx) {
                 PSRequest request{p*1e6,s*1000,opts.t_min,opts.t_max,point_elements,point.candidates,ionized};
+                request.allow_forced_zeros=allow_forced_zeros;
                 request.allow_negligible_traces=allow_traces;
                 request.fixed_species=point_fixed;
                 request.allow_condensed=ordinary_or_fuel_equilibrium(job) || specified;
@@ -4109,6 +4117,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                 }
             } else if(job.uv && !has_mx) {
                 UVRequest request{v,u*1000,opts.t_min,opts.t_max,point_elements,point.candidates,ionized};
+                request.allow_forced_zeros=allow_forced_zeros;
                 request.allow_negligible_traces=allow_traces;
                 request.allow_fixed_condensate_volume=fixed_volume;
                 request.fixed_species=point_fixed;
@@ -4117,6 +4126,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                 const auto evaluate_gas_volume=[&](double temperature) {
                     Request trial{temperature,0,point_elements,point.candidates,ionized,v};
                     trial.allow_negligible_traces=allow_traces;
+                    trial.allow_forced_zeros=allow_forced_zeros;
                     trial.allow_fixed_condensate_volume=fixed_volume;
                     trial.fixed_species=point_fixed;
                     trial.budget=active_budget;
@@ -4172,13 +4182,17 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
             request.tp={t,p*1e6,point_elements,point.candidates};
             request.tp.ionized=ionized;
             request.tp.allow_negligible_traces=allow_traces;
+            request.tp.allow_forced_zeros=allow_forced_zeros;
             request.tp.allow_fixed_condensate_volume=fixed_volume;
             request.tp.fixed_species=point_fixed;
             request.tp.budget=active_budget;
             if(job.tv) request.tp.volume_m3=v; // Job basis is exactly 1 kg.
             if(job.hp) request.hp_request={p*1e6,h*1000,opts.t_min,opts.t_max,point_elements,point.candidates,"user_direct",{}};
             if(job.hp) {request.hp_request.ionized=ionized;request.hp_request.search_bracket=true;request.hp_request.fixed_species=point_fixed;request.hp_request.budget=active_budget;}
-            if(job.hp)request.hp_request.allow_negligible_traces=allow_traces;
+            if(job.hp) {
+                request.hp_request.allow_negligible_traces=allow_traces;
+                request.hp_request.allow_forced_zeros=allow_forced_zeros;
+            }
             CommandOutput output;
             if(has_mx) {
                 const bool inverse_mx=job.hp || job.ps || job.uv || job.vs;
@@ -4722,7 +4736,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
             return result;
         }
         try {
-            const auto prepared=prepare_dos_segment_inputs(job,data,&external_budget);
+            const auto prepared=prepare_segments();
             std::vector<SegmentPointInput> inputs;
             // The outer range is only an envelope. A narrow fit in one
             // composition must not remove a solution in another.
@@ -4790,7 +4804,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
         try {
             checks.start();
             CalculationBudget budget(checks.deadline, {}, cancellation);
-            const auto prepared=prepare_dos_segment_inputs(job,data,&external_budget);
+            const auto prepared=prepare_segments();
             std::vector<SegmentPointInput> inputs;inputs.reserve(partial_indices.size());
             for(const auto i:partial_indices)inputs.push_back(prepared.at(i));
             std::vector<Species> manual;

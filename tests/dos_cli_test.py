@@ -557,6 +557,35 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert cp['input']['source_text']==inbibl_cp and 'Проверка' in cp['input']['source_text']
     assert cp['points'][0]['result']==custom['points'][0]['result']
 
+    # In a closed H2O/H2 table, 2 H per O leaves exactly zero H2.
+    # An explicit candidate list keeps its own strict solver contract.
+    for table in ("Inbibl","Incomp"):
+        for axis in ("P=.1","V=1"):
+            source=(f"<Noion<{table}>\n{axis},T=1000,[H]=2,[O]=1;\n"
+                    "H2O,300,6000,35,5,0,0,0,0,0,0;\n"
+                    "H2,300,6000,35,5,0,0,0,0,0,0;\nENDEND")
+            direct=parsed(job(source),3)["points"][0]
+            assert direct["status"]=="ok"
+            expected=parsed(job(source,"--candidates","H2O"),3)["points"][0]["result"]
+            assert direct["result"]["properties"]==expected["properties"]
+            manual=parsed(job(source,"--candidates","H2O,H2"),3)["points"][0]
+            assert manual["status"]=="error"
+            props=expected["properties"]
+            targets={"S":props["entropy_J_per_K"]}
+            if axis.startswith("P"):
+                targets["I"]=props["enthalpy_J"]
+            else:
+                targets["U"]=props["enthalpy_J"]-expected["pressure_Pa"]*props["ideal_gas_volume_m3"]
+            for key,target in targets.items():
+                inverse=source.replace("T=1000",f"{key}={target/1000:.17g}")
+                point=parsed(job(inverse,"--t-min","800","--t-max","1110"),3)["points"][0]
+                assert point["status"]=="ok"
+                state=point["result"]["tp_result" if axis.startswith("P") else "tv_result"]
+                assert abs(state["temperature_K"]-1000)<.0001
+                for result in (direct["result"],state):
+                    quantities={s["name"]:s["amount_mol"] for s in result["species"]}
+                    assert quantities.get("H2",0)==0 and abs(quantities["H2O"]-1000/18.01528)<1e-10
+
     # Pure Be values from the original DOS report (docs/research/dos-astra-thermo.md).
     be_low = 'Be,298,4000,44.746,4.873,.000012,-.003,1.13,-2.617,2.74,31064;'
     be_high = 'Be,4000,12000,26.013,-20.032,.442,7.73,35.51,-10.2,1.7,31064;'

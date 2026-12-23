@@ -105,6 +105,7 @@ struct Request {
     const CalculationBudget* budget{}; // Optional, caller-owned cooperative stop context.
     bool allow_negligible_traces{}; // Only when a gas contribution is demonstrably negligible.
     bool allow_fixed_condensate_volume{}; // V is occupied by the gas alone, including when a phase is fixed.
+    bool allow_forced_zeros{}; // Automatic selection may prove zero amounts by exact elemental balances.
 };
 
 struct Amount {
@@ -181,6 +182,7 @@ struct HPRequest {
     std::vector<std::pair<std::string,double>> fixed_species{}; // Neutral species, mol on input basis.
     const CalculationBudget* budget{}; // Optional, caller-owned cooperative stop context.
     bool allow_negligible_traces{};
+    bool allow_forced_zeros{};
 };
 struct HPResult {
     Result tp_result;
@@ -210,6 +212,7 @@ struct UVRequest {
     const CalculationBudget* budget{}; // Optional, caller-owned cooperative stop context.
     bool allow_negligible_traces{};
     bool allow_fixed_condensate_volume{};
+    bool allow_forced_zeros{};
 };
 struct UVResult {
     Result tv_result;

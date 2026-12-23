@@ -3,6 +3,11 @@
 
 namespace ethermo::detail {
 
+// Reduce compatible neutral candidates for pure-phase retries. Return
+// the excluded rows so the result still accounts for every candidate.
+std::vector<const Species*> reduce_neutral_candidates(const ElementVector& feed,
+    std::vector<const Species*>& gases,std::vector<const Species*>& solids,const CalculationBudget* budget);
+
 struct PairedPhase {
     std::size_t row;
     double target;
