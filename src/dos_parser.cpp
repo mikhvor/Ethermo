@@ -1485,8 +1485,6 @@ DosJob Parser::parse(const AstraHeader* catalog) {
                              std::to_string(composition_count)+"). Лишние значения пропущены.");
     }
     if(composition_series && fuel_input)fail("composition series cannot be combined with FUEL/OX or ALPHA");
-    if(j.no_sol && j.shock)
-        fail("NoSol with Shock is not supported");
     if(j.frozen_nozzle && (j.shock || nozzle_conditions.empty()))
         fail("Frex requires nozzle conditions and does not support Shock");
     if(j.freeze_temperature_K && !j.frozen_nozzle)

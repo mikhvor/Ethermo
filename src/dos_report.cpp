@@ -3208,9 +3208,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
     if(job.no_sol) {
         // A separate snapshot is essential: the built-in source catalog must
         // remain unchanged across subsequent calculations.
-        if(job.shock || !job.mixtures.empty() || !job.fixed_species.empty() || !job.exclusions.empty() ||
+        if(!job.mixtures.empty() || !job.fixed_species.empty() || !job.exclusions.empty() ||
            job.fuel || job.oxidizer || !opts.candidates.empty())
-            throw std::runtime_error("NoSol: требуется автоматический подбор без MX/FIX/DEL, FUEL/OX и Shock");
+            throw std::runtime_error("NoSol: требуется автоматический подбор без MX/FIX/DEL и FUEL/OX");
         using TPFunction=Result(*)(const Request&,const std::vector<Species>&);
         using HPFunction=HPResult(*)(const HPRequest&,const std::vector<Species>&);
         const auto tp=solvers.tp.target<TPFunction>(); const auto hp=solvers.hp.target<HPFunction>();
@@ -3250,20 +3250,31 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
         // No valid row needs a catalog when all compositions have input
         // errors. Keep the point loop so it reports each original reason.
         NoSolData transformed;
-        if(inventory)
+        if(job.shock) {
+            // WS may search outside the initial temperature range. A gas
+            // calculation is unchanged only when no matching phase exists.
+            for(const auto& row:data) {
+                external_budget.checkpoint();
+                if(row.condensed && dos_species_compatible(row.atoms,job.elements))
+                    throw std::runtime_error("NoSol и Shock: для этого состава возможен конденсат "+row.name+
+                                             ". Расчёт ударной волны с конденсатами пока недоступен.");
+            }
+            transformed.model="Возможны только газовые компоненты. Замена фаз не требуется.";
+        } else if(inventory)
             transformed=make_nosol_data(*inventory,minimum,data,NoSolCarbonOptions{&data==&nasa_species(),maximum}, &external_budget);
         DosJob inner=job; inner.no_sol=false;
         DosOptions inner_opts=opts;
         const bool carbon_uv_auto_disabled=bool(transformed.carbon_model) && inner_opts.uv_temperature_auto;
         if(carbon_uv_auto_disabled)inner_opts.uv_temperature_auto=false;
         external_budget.checkpoint();
-        auto out=execute_dos_pass(inner,inner_opts,transformed.species,solvers,cancellation,checks);
+        auto out=execute_dos_pass(inner,inner_opts,job.shock ? data : transformed.species,solvers,cancellation,checks);
         out.options.uv_temperature_auto=opts.uv_temperature_auto;
         if(carbon_uv_auto_disabled)out.warnings.push_back("NoSol C(L): автоматическое расширение диапазона V,U отключено; температуры вне 200–6000 K не проверены.");
         out.job=job;
         out.thermodynamic_data=thermodynamic_data_provenance(data);
-        out.thermodynamic_data.kind="transformed_"+out.thermodynamic_data.kind;
         out.no_sol=DosResult::NoSolInfo{transformed.model,minimum,std::move(transformed.mappings),std::move(transformed.extrapolations),std::move(transformed.carbon_model)};
+        if(job.shock)return out;
+        out.thermodynamic_data.kind="transformed_"+out.thermodynamic_data.kind;
         out.warnings.push_back("NoSol: экспериментальное продолжение жидких фаз с постоянной Cp ниже исходного диапазона; точное соответствие ASTRA не установлено. Исходная база не изменена.");
         if(out.no_sol->carbon_model) out.warnings.push_back("C(L): экспериментальная постоянная Cp от 5000 K отличается от исходной модели CALPHAD 21He и не подтверждена как модель ASTRA; диапазон 200–6000 K. Источник и условия: docs/research/nosol-carbon-model.md.");
         return out;
@@ -5584,7 +5595,8 @@ std::string dos_report(const DosResult& r) {
     }
     o<<"\nЭлементы, моль/кг: ";
     if(r.no_sol) {
-        o<<"\nNoSol: "<<r.no_sol->model<<"; минимум продолжения, K = "<<r.no_sol->minimum_K;
+        o<<"\nNoSol: "<<r.no_sol->model;
+        if(!r.job.shock)o<<"; минимум продолжения, K = "<<r.no_sol->minimum_K;
         for(const auto& m:r.no_sol->mappings)o<<"\n  "<<m.solid_name<<" → "<<m.liquid_name;
         for(const auto& e:r.no_sol->extrapolations)o<<"\n  "<<e.liquid_name<<": "<<e.extrapolated_minimum_K<<"–"<<e.original_minimum_K<<" K, постоянная Cp";
         if(r.no_sol->carbon_model) {const auto& c=*r.no_sol->carbon_model;

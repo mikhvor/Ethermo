@@ -2606,6 +2606,19 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     split=parsed(job(chamber+"(0%He),(40%N2[0]),(40%N2[0]),(20%O2[0]);"),0)
     assert [c["original_percent"] for c in split["input"]["components"]]==[0,40,40,20]
     assert split["points"][0]["nozzle"]==base["points"][0]["nozzle"]
+    # NoSol leaves the original gas data and the automatic WS range intact.
+    for condition,args in (("PS=.3",()),("WS=500",()),("WS=500",("--t-min","1000","--t-max","3500"))):
+        plain=f"<Noion<Shock>P=.1,I=600,V=2.5,{condition},(100%N2);"
+        with_nosol=plain.replace("<Shock","<NoSol<Shock")
+        reference=parsed(job(plain,*args),0)
+        gas=parsed(job(with_nosol,*args),0)
+        assert gas["points"]==reference["points"]
+        assert gas["thermodynamic_data"]==reference["thermodynamic_data"]
+        assert not gas["no_sol"]["mappings"] and not gas["no_sol"]["extrapolations"]
+        assert "Замена фаз не требуется" in gas["no_sol"]["model"]
+    for condition in ("PS=.3","WS=500"):
+        condensed=job(f"<Noion<Shock<NoSol>P=.1,I=600,V=2.5,{condition},(98%Ar),(2%C);")
+        assert condensed.returncode==2 and "конденсат" in condensed.stderr.decode("utf-8")
     # Default WS retains an ordinary complete result when the original range works.
     ws_default=parsed(job(ws_input),0)
     assert ws_default["status"]=="complete" and "shock_segment_search" not in ws_default["points"][0]

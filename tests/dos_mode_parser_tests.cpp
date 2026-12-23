@@ -304,7 +304,9 @@ int main(){try{
  const auto n_nozzle_series=parse_dos("P=1,T=1000,PA=.1,(N1%N2),N1=100,90;");
  check(n_nozzle_series.composition_points.size()==2 && n_nozzle_series.nozzle_conditions_MPa.size()==1,"N nozzle series parse");
  check(parse_dos("<NoSol>P=1,T=1000,PA=.1,[N]=2;").no_sol,"NoSol nozzle parse");
- reject("<NoSol<Shock>P=1,I=0,V=1,WS=2,[N]=2;");
+ const auto gas_shock=parse_dos("<NoSol<Shock>P=1,I=0,V=1,WS=2,[N]=2;");
+ check(gas_shock.no_sol && gas_shock.shock && gas_shock.shock_velocity_m_s==2,"NoSol Shock parse");
+ reject("<NoSol<Shock>P=1,I=0,V=1,PS=2,WS=2,[N]=2;");
  auto old=parse_dos("<Noion>P=.1,T=1000,[N]=2;");check(!old.shock && old.nozzle_exit_pressures_MPa.empty() && !old.shock_final_pressure_MPa && !old.shock_velocity_m_s,"ordinary changed");
  auto conflict=parse_dos("<Noion>P=.2,T=2000,PA=KP,[N]=2;");
  conflict.nozzle_exit_pressures_MPa.push_back(.1);bool conflict_rejected=false;
