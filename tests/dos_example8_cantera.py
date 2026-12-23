@@ -26,11 +26,15 @@ doc = json.loads(proc.stdout)
 assert doc['status'] == 'partial' and doc['points'][0]['status'] == 'error'
 search = doc['points'][0]['shock_segment_search']
 assert not search['complete'] and search['interrupted']
-assert search['stop_reason'] == 'Equilibrium did not converge within 1000 iterations'
+# The intermediate pressure scans now finish. The pinned electron
+# first becomes available at 298.15 K, so the last (coldest) scan fails.
+assert search['stop_reason'] == 'Ionized model requires candidate e-'
 failed = [s for s in search['segments'] if s['status'] == 'failed']
-assert len(failed) == 1 and failed[0]['range_K'] == [1000,6000]
-assert failed[0]['error'] == search['stop_reason']
-assert all(s['status'] == 'unsearched' for s in search['segments'] if s['range_K'][1] <= 1000)
+assert len(failed) == 1 and failed[0]['range_K'] == [200,298.15]
+assert failed[0]['error'] == search['stop_reason'] and 'e-' not in failed[0]['candidates']
+assert [s['range_K'] for s in search['segments'] if s['status'] == 'sampled_unbracketed'] == [
+    [298.15,300], [300,1000], [1000,6000]]
+assert len(search['segments']) == 5
 segments = [s for s in search['segments'] if s.get('result')]
 assert len(segments) == 1, segments
 segment = segments[0]
