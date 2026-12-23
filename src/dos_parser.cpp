@@ -1504,12 +1504,14 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     const bool plain_state=!shock_pressure && !shock_velocity && !fuel_input && nozzle_conditions.empty();
     // DEL can precede the fields that determine the mode. Look up absent
     // gases by their full formula, checking overflow on the known masses.
-    const bool optional_gas=!table_header && nozzle_conditions.empty() && ordinary_or_fuel_equilibrium(j);
+    const bool shock_gases=j.shock && !j.no_sol;
+    const bool optional_gas=!table_header && nozzle_conditions.empty() &&
+                            (ordinary_or_fuel_equilibrium(j) || shock_gases);
     for(size_t i=0;i<j.exclusions.size();++i) {
         const auto& entry=j.exclusions[i];
         if(entry.electron)continue;
         auto checked=entry.atoms;
-        if(optional_gas && !entry.condensed && (!entry.charge || !j.ionized)) {
+        if(optional_gas && !entry.condensed && (!entry.charge || !j.ionized || shock_gases)) {
             bool any_known=false;
             for(size_t e=0;e<checked.size();++e)if(checked[e]>0) {
                 if(atomic_mass_g_mol(e))any_known=true;

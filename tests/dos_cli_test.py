@@ -2976,6 +2976,19 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         assert point["candidates"] == ["N2"]
         assert abs(point["result"]["tp_result"]["temperature_K"] - 1099.56) < .01
 
+    # The catalog can rule out a gas without knowing its molecular mass.
+    # Inspect the mode even when DEL precedes PS/WS and the feed.
+    for mode, target in (("Ion", "PS=.3"), ("Noion", "WS=500")):
+        shock = f"<Shock<{mode}>DEL=N,P=.1,I=537.0950172214,V=2.3744244164,{target},(100%N2);"
+        reference = parsed(job(shock), 0)
+        missing = parsed(job(shock.replace("DEL=N", "DEL=N,Ru9,+2*Ru")), 0)
+        assert missing["points"] == reference["points"]
+        assert missing["excluded_species"] == [{"input": "N", "resolved": "N"}]
+        for name in ("Ru9", "+2*Ru"):
+            assert sum("DEL=" + name in w for w in missing["warnings"]) == 1
+        for invalid in ("K*Ru", "+2*Ru2Ar1e308", "Ru0", "+1*Xx"):
+            assert job(shock.replace("DEL=N", "DEL=N," + invalid)).returncode == 2
+
     archived_ws = ("<Shock<Ion<PrFull>\nP=.01,I=.1,V=.085,WS=8000,(80%N2),(20%O2),\n"
                    "DEL=N3,N1O2,N2O,N2O3,N2O4,N2O5,O3,-1*O2,+1*N1O2,-1*N1O2,\n-1*N1O3,+1*N2O;")
     doc = parsed(job(archived_ws), 3)
