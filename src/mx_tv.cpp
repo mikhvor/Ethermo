@@ -49,7 +49,8 @@ static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Spec
             const size_t g=r.gas_species.size();
             if(r.condensed_groups.size()==1 && r.condensed_groups[0].size()==2 &&
                std::count_if(r.element_moles.begin(),r.element_moles.end(),[](double n){return n>0;})==2 &&
-               std::abs(lo.residual)<1e-8 && std::abs(hi.residual)<1e-8 &&
+               std::isfinite(hi.residual) &&
+               (std::min)(std::abs(lo.residual),std::abs(hi.residual))<1e-8 &&
                lo.state.result.amounts[g].moles>0 && lo.state.result.amounts[g+1].moles>0 &&
                hi.state.result.amounts[g].moles>0 && hi.state.result.amounts[g+1].moles>0) {
                 const auto& edge=std::abs(lo.residual)<std::abs(hi.residual)?lo:hi;

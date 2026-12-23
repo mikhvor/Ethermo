@@ -289,7 +289,12 @@ KernelResult solve(const std::vector<Phase>& p,V b,Start start){
   lambda[i]=left.g+std::log(b[i]/phase_n[1]);
   lambda[j]=right.g+std::log(b[j]/phase_n[1]);
  }
- return solve_active(p,b,scale,std::move(lambda),std::move(phase_n),std::move(active),0);
+ try {return solve_active(p,b,scale,std::move(lambda),std::move(phase_n),std::move(active),0);}
+ catch(const ethermo::TPSingularError&){
+  if(start!=Start::zero || !p.front().gas ||
+     !ethermo::detail::start_condensed_binary(*this,p,b,lambda,phase_n,active))throw;
+  return solve_active(p,b,scale,std::move(lambda),std::move(phase_n),std::move(active),0);
+ }
 }
 KernelResult solve_active(const std::vector<Phase>& p,const V& b,double scale,V lambda,
                           V phase_n,std::vector<size_t> active,unsigned iterations,bool volume_start=false){
@@ -299,7 +304,7 @@ KernelResult solve_active(const std::vector<Phase>& p,const V& b,double scale,V 
  for(int outer=0;outer<500;++outer){checkpoint();
   std::sort(active.begin(),active.end());
   if(std::find(history.begin(),history.end(),active)!=history.end()){
-   if(restarted || !p.front().gas || !ethermo::detail::start_condensed_binary(p,b,lambda,phase_n,active))
+   if(restarted || !p.front().gas || !ethermo::detail::start_condensed_binary(*this,p,b,lambda,phase_n,active))
     throw ActiveSetStall("active-set cycle or unresolved progress");
    restarted=true;
    history.clear();

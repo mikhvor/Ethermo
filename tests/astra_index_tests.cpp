@@ -2537,6 +2537,42 @@ void check_installed(const std::filesystem::path& path) {
                   "MX volume lost liquid or charge balance");
         }
     }
+    // At zero gas potentials the associated vapour Na3F3 can overwhelm
+    // both balance rows. A condensed Na/NaF start must still recover gas.
+    for(const std::string mode:{"Noion","Ion"})for(const std::string group:{"MX1=K*Na,K*Na1F","MX2=K*Na1F,K*Na"}) {
+        const auto run_salt=[&](const std::string& input) {
+            auto job=parse_dos("<"+mode+">"+input+","+group+";");
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            auto report=execute_dos(job,{},nasa_species());
+            check(report.job.mx_catalog && report.points.size()==1,"Na/NaF MX catalog");
+            const auto& state=direct_state(report.points.front());
+            check(state.ionized==job.ionized && state.ideal_solution_model && state.max_kkt_residual<1e-8,
+                  "Na/NaF MX equilibrium");
+            double positive=0,negative=0;
+            std::map<std::string,double> solution;
+            for(const auto& a:state.amounts) {
+                if(a.charge>0)positive+=a.charge*a.moles;
+                if(a.charge<0)negative-=a.charge*a.moles;
+                if(a.solution_group==(group[2]=='1'?1:2))solution.emplace(a.name,a.moles);
+            }
+            check(solution.size()==2 && solution.at("Na(c)")>0 && solution.at("NaF(c)")>0,"Na/NaF group");
+            if(job.ionized && state.properties.ideal_gas_volume_m3>0)
+                check(positive>0 && std::abs(negative/positive-1)<1e-9,"Na/NaF charge");
+            for(double residual:state.element_residuals_mol)
+                check(std::abs(residual)<1e-8,"Na/NaF element balance");
+            if(state.temperature_K==1400)
+                check(std::abs(solution.at("Na(c)")-3.60976)<.0001 &&
+                      std::abs(solution.at("NaF(c)")-15.3548)<.0001,"Na/NaF DOS amounts");
+            return state;
+        };
+        const auto gas=run_salt("P=.1,T=1400,[Na]=2,[F]=1");
+        check(std::abs(gas.properties.ideal_gas_volume_m3-1.33016)<.0001,"Na/NaF vapour volume");
+        const auto dense=run_salt("V=.000001,T=1300,[Na]=10,[F]=1");
+        check(std::abs(dense.properties.ideal_gas_volume_m3/1e-6-1)<1e-10 &&
+              std::abs(dense.pressure_Pa-277122)<1,"Na/NaF dense pressure");
+        const auto condensed=run_salt("P=1,T=1300,[Na]=2,[F]=1");
+        check(condensed.properties.ideal_gas_volume_m3==0,"Na/NaF unstable gas");
+    }
     // At 700 K adjacent log pressures used to straddle the requested
     // volume outside the EOS tolerance. Verify both component orders.
     for(const std::string mode:{"Noion","Ion"})for(const std::string group:{"MX1=K*K,K*Na","MX2=K*Na,K*K"}) {

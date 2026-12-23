@@ -29,25 +29,37 @@ struct IdealTPResult {
 };
 IdealTPResult solve_ideal_tp(const IdealTPRequest&, const std::vector<Species>&);
 namespace detail {
-// A vapour start can remove the condensed phase and then immediately
-// add it again near saturation. For two monatomic components, start
-// once from the all-condensed composition. The next iteration tests
-// gas stability and the full equilibrium equations as usual.
-template<class Phases>
-bool start_condensed_binary(const Phases& phases,const std::vector<double>& b,
+// A positive binary solution fixes the element potentials through
+// a_i · lambda = g_i + log(x_i) for both species, including molecules.
+template<class Kernel,class Phases>
+auto binary_potentials(Kernel& kernel,const Phases& phases,double n1,double n2) {
+    const auto& left=phases[1].members[0];
+    const auto& right=phases[1].members[1];
+    const double total=n1+n2;
+    if(!(n1>0 && n2>0 && std::isfinite(total)))throw TPSingularError("singular");
+    auto lambda=kernel.linear({left.a,right.a},
+        {left.g+std::log(n1/total),right.g+std::log(n2/total)});
+    if(!std::isfinite(lambda[0]) || !std::isfinite(lambda[1]))throw TPSingularError("singular");
+    return lambda;
+}
+
+// A strongly bound gas molecule can make the initial gas Jacobian
+// singular. Solve the two element balances for the all-condensed start.
+// The next active-set step must still test vapour stability and all KKT
+// conditions. Do not start on a missing or negative component.
+template<class Kernel,class Phases>
+bool start_condensed_binary(Kernel& kernel,const Phases& phases,const std::vector<double>& b,
         std::vector<double>& lambda,std::vector<double>& phase_n,std::vector<std::size_t>& active) {
     if(phases.size()!=2 || b.size()!=2 || phases[1].members.size()!=2)return false;
     const auto& left=phases[1].members[0].a;
     const auto& right=phases[1].members[1].a;
-    if(!((left[0]==1 && left[1]==0 && right[0]==0 && right[1]==1) ||
-         (left[0]==0 && left[1]==1 && right[0]==1 && right[1]==0)))return false;
-    active={1};
-    phase_n={0,b[0]+b[1]};
-    for(const auto& sp:phases[1].members) {
-        const auto i=sp.a[0]==1?0:1;
-        lambda[i]=sp.g+std::log(b[i]/phase_n[1]);
-    }
-    return true;
+    try {
+        const auto n=kernel.linear({{left[0],right[0]},{left[1],right[1]}},b);
+        lambda=binary_potentials(kernel,phases,n[0],n[1]);
+        phase_n={0,n[0]+n[1]};
+        active={1};
+        return true;
+    } catch(const TPSingularError&) {return false;}
 }
 // Gas moles and both solution amounts, in component order.
 using BinaryVolumeStart = std::array<double,3>;
@@ -68,13 +80,8 @@ auto retry_binary_volume(Kernel& kernel,const Phases& phases,std::vector<double>
     }
     for(double n:amounts)if(!(n/scale>0) || !std::isfinite(n/scale))
         throw TPNumericalError("Invalid binary phase amount");
-    // Each positive component imposes a_i · lambda = g_i + log(x_i).
-    // Solve with the actual stoichiometry, including molecular components.
-    const auto& left=phases[1].members[0];
-    const auto& right=phases[1].members[1];
     const double n1=amounts[1]/scale,n2=amounts[2]/scale,total=n1+n2;
-    auto lambda=kernel.linear({left.a,right.a},
-        {left.g+std::log(n1/total),right.g+std::log(n2/total)});
+    auto lambda=binary_potentials(kernel,phases,n1,n2);
     std::vector<double> phase_n{amounts[0]/scale,total};
     return kernel.solve_active(phases,b,scale,std::move(lambda),std::move(phase_n),{0,1},0,true);
 }

@@ -182,6 +182,9 @@ KernelResult solve(const std::vector<Phase>& p,V b,const ethermo::IdealTPRequest
  if(active.empty()||active.size()>m)throw std::runtime_error("Phase I active rank unresolved");
  try{return solve_active(p,b,scale,V(m,0),std::move(phase_n),std::move(active),0);}
  catch(const ethermo::TPSingularError&){
+  V lambda;
+  if(ethermo::detail::start_condensed_binary(*this,p,b,lambda,phase_n,active))
+   return solve_active(p,b,scale,std::move(lambda),std::move(phase_n),std::move(active),0);
   const size_t gas_count=p.front().members.size();
   if(m<5 || ordered.size()!=gas_count+p.size())throw;
   std::vector<const ethermo::Species*> gas(ordered.begin(),ordered.begin()+gas_count);
@@ -214,7 +217,7 @@ KernelResult solve_active(const std::vector<Phase>& p,const V& b,double scale,V 
  for(int outer=0;outer<500;++outer){checkpoint();
   std::sort(active.begin(),active.end());
   if(std::find(history.begin(),history.end(),active)!=history.end()){
-   if(restarted || !ethermo::detail::start_condensed_binary(p,b,lambda,phase_n,active))
+   if(restarted || !ethermo::detail::start_condensed_binary(*this,p,b,lambda,phase_n,active))
     throw ethermo::MXActiveSetStall("active-set cycle or unresolved progress");
    restarted=true;
    history.clear();
