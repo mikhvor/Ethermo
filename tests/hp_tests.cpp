@@ -328,6 +328,19 @@ int main(){try{
    if(t<=850.1)result.properties.enthalpy_J=edge_search.enthalpy_J;
    return result;
  },200);},"searched HP accepted flat boundary root");
+ // A numerical miss at the lower end forces an interior bracket. A
+ // later phase failure must still reach the MX interval handler by type.
+ for(const bool at_neighbor:{false,true}) {
+  bool singular=false;
+  try {
+   (void)solve_hp_with_evaluator(at_neighbor?edge_search:searchable,{h2},[&](double t){
+    if(t<(at_neighbor?850:650))throw TPNumericalError("outside range");
+    if(at_neighbor?(t>850 && t<850.1):std::abs(t-900)<.001)throw TPSingularError("singular");
+    return solve(Request{t,100000,{0,2,0,0},{"H2"}},{h2});
+   },200);
+  } catch(const TPSingularError& e){singular=std::string(e.what())=="singular";}
+  ck(singular,"searched HP lost the phase failure during refinement");
+ }
  int invalid_calls=0;
  reject([&]{solve_hp_with_evaluator(searchable,{h2},[&](double){++invalid_calls;throw std::runtime_error("invalid data");return Result{};},200);},"searched HP swallowed invalid data");
  ck(invalid_calls==1,"searched HP retried invalid data");

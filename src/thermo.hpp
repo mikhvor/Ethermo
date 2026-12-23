@@ -26,9 +26,12 @@ struct TPPhaseSearchError : TPNumericalError {
     TPPhaseSearchError(Kind cause, const std::string& message)
         : TPNumericalError(message), kind(cause) {}
 };
+// The outer phase search refines these failures by type. HP must neither
+// skip them as ordinary TP probes nor erase their type inside a bracket.
+struct PhaseRefinementError : std::runtime_error { using std::runtime_error::runtime_error; };
 // Singular linear system during an ideal equilibrium iteration. This is a
 // numerical failure, not a proof that the physical state cannot exist.
-struct TPSingularError : std::runtime_error { using std::runtime_error::runtime_error; };
+struct TPSingularError : PhaseRefinementError { using PhaseRefinementError::PhaseRefinementError; };
 // An otherwise converged gas state contains a fraction or amount below
 // the normal floating point range. Do not substitute zero for that species.
 struct GasFractionUnderflow : std::runtime_error { using std::runtime_error::runtime_error; };

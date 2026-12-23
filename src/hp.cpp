@@ -272,6 +272,7 @@ HPResult solve_hp_with_evaluator(const HPRequest& r,const std::vector<Species>& 
     auto strict_calc=[&](double t) {
         try { return calc(t); }
         catch(const CalculationCancelled&) { throw; }
+        catch(const PhaseRefinementError&) { throw; }
         catch(const std::exception& e) {
             if(!searching)throw;
             std::ostringstream message;message<<std::setprecision(17)<<"HP TP failed at "<<t<<" K within selected bracket ["<<search_bracket[0]<<", "<<search_bracket[1]<<"] K (requested ["<<r.minimum_K<<", "<<r.maximum_K<<"] K): "<<e.what();

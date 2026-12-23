@@ -2233,13 +2233,13 @@ static void warn_candidate_traces(DosPoint& point) {
     }))point.warnings.push_back("В вариантах решения есть следы веществ ниже численного диапазона. Их вклад в балансы и свойства смеси пренебрежимо мал.");
 }
 
-struct MXPhaseChange final : std::exception {
-    const char* what() const noexcept override {return "MX bracket changes active phases";}
+struct MXPhaseChange final : PhaseRefinementError {
+    MXPhaseChange() : PhaseRefinementError("MX bracket changes active phases") {}
 };
 
 // Keep phase-search failures distinct from the TP errors that HP can
 // discard while scanning for a bracket. MX refines the interval itself.
-struct MXPurePhaseFailure final : std::runtime_error { using std::runtime_error::runtime_error; };
+struct MXPurePhaseFailure final : PhaseRefinementError { using PhaseRefinementError::PhaseRefinementError; };
 
 // The MX solvers certify composition, charge, active groups and the target
 // independently on each interval. A polynomial join belongs to its own

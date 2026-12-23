@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 namespace ethermo {
-struct MXActiveSetStall : std::runtime_error { using std::runtime_error::runtime_error; };
+struct MXActiveSetStall : PhaseRefinementError { using PhaseRefinementError::PhaseRefinementError; };
 // A failed trace check takes different restart paths in the two solvers.
 inline constexpr char mx_trace_balance_failure[]="MX trace balance failed verification";
 // An inactive phase is too close to saturation to certify its stability.
