@@ -197,7 +197,8 @@ KernelResult solve(const std::vector<Phase>& p,V b){
  try{return solve_active(p,b,scale,V(m,0),std::move(phase_n),std::move(active),0);}
  catch(const ethermo::TPSingularError&){
   V lambda;
-  if(ethermo::detail::start_condensed_binary(*this,p,b,lambda,phase_n,active))
+  if(ethermo::detail::start_condensed_binary(*this,p,b,lambda,phase_n,active) ||
+     ethermo::detail::start_paired_solutions(*this,p,b,lambda,phase_n,active))
    return solve_active(p,b,scale,std::move(lambda),std::move(phase_n),std::move(active),0);
   throw;
  }

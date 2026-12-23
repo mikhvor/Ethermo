@@ -2018,6 +2018,83 @@ void check_fluoride_solutions(const std::filesystem::path& path) {
     }
 }
 
+void check_two_alkali_solutions(const std::filesystem::path& path) {
+    // DOSBox d0 and d1 print identical series with the chloride group first.
+    // Compare by species: the input order can change without renumbering MX.
+    const char* forms[]{
+        "MX2=K*NaCl,K*K1Cl,MX1=K*Na,K*K;",
+        "MX2=K*NaCl,MX1=K*Na,MX2=K*K1Cl,MX1=K*K;",
+        "MX1=K*K,K*Na,MX2=K*K1Cl,K*NaCl;"
+    };
+    struct Reference { double temperature,pressure_Pa,k,na,kcl,nacl; };
+    const Reference dos[]{
+        {1300,366425,.424124,2.67423,6.5599,5.62169},
+        {1200,173972,.610518,4.36336,6.82836,5.3732},
+        {1100,71397.9,.639206,5.41606,7.0693,5.13864}
+    };
+    for(bool ion:{false,true}) {
+        std::map<std::string,double> reference[3];
+        double pressures[3]{};
+        for(unsigned form=0;form<4;++form) {
+            const bool volume=form<3;
+            const auto header=std::string(ion?"<Ion":"<Noion")+"<InSI<PrSI<PrM<PrFull>\n";
+            auto job=parse_dos(header+(volume?"V=.1,T=1300,1200,1100,":"P=.1,T=1300,1100,")+
+                               "(40%K1Cl),(40%NaCl),(10%K),(10%Na),\n"+forms[volume?form:0]);
+            check(job.mixtures.size()==2 && job.mixtures[0].id==(form==2?1:2) &&
+                  job.mixtures[0].components.size()==2 && job.mixtures[1].components.size()==2 &&
+                  job.mixtures[0].components.front().atoms==(form==2?inputs({"K"}):inputs({"Na","Cl"})),
+                  "MX continuation changed group or component order");
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            const auto report=execute_dos(job,{},nasa_species());
+            check(report.job.mx_catalog && report.points.size()==(volume?3:2),"missing dual MX BAS series");
+            for(size_t i=0;i<report.points.size();++i) {
+                const auto& state=direct_state(report.points[i]);
+                const auto& expected=dos[volume?i:2*i];
+                check(state.temperature_K==expected.temperature && state.input_element_moles==job.elements &&
+                      state.ionized==ion && state.ideal_solution_model && state.max_kkt_residual<=1e-8,
+                      "dual MX state order or equilibrium");
+                Balance charge;
+                double gas=0;
+                ElementVector totals{};
+                std::map<std::string,double> n;
+                for(const auto& a:state.amounts) {
+                    const auto& row=find_species(report.job.mx_catalog->species,a.name);
+                    const unsigned group=(a.name=="Na(c)" || a.name=="K(c)")?1:
+                                         (a.name=="NaCl(c)" || a.name=="KCl(c)")?2:0;
+                    check(a.solution_group==group && a.moles>=0 && n.emplace(a.name,a.moles).second,
+                          "incorrect dual MX product identity");
+                    for(size_t e=0;e<element_count;++e)totals[e]+=row.atoms[e]*a.moles;
+                    charge.add(a.charge*a.moles);
+                    if(!a.condensed)gas+=a.moles;
+                }
+                for(size_t e=0;e<element_count;++e)
+                    check(std::abs(totals[e]-job.elements[e])<1e-8,"dual MX element balance");
+                check((ion && gas>0 ? charge.trace_matches() : charge.matches()) &&
+                      std::abs(gas*gas_constant*state.temperature_K/state.pressure_Pa-
+                               state.properties.ideal_gas_volume_m3)<1e-10,"dual MX charge or gas volume");
+                if(!volume) {
+                    check(state.pressure_Pa==1e5 && n.at("KCl(c)")>0 && n.at("NaCl(c)")>0 &&
+                          (n.at("K(c)")>0)==(i==1) && (n.at("Na(c)")>0)==(i==1) && (gas>0)==(i==0),
+                          "dual MX evaporation or all-condensed limit");
+                    continue;
+                }
+                check(std::abs(state.properties.ideal_gas_volume_m3-.1)<1e-10,"dual MX requested volume");
+                if(!ion)check(std::abs(state.pressure_Pa/expected.pressure_Pa-1)<3e-5 &&
+                              std::abs(n.at("K(c)")-expected.k)<.00015 && std::abs(n.at("Na(c)")-expected.na)<.00015 &&
+                              std::abs(n.at("KCl(c)")-expected.kcl)<.00015 && std::abs(n.at("NaCl(c)")-expected.nacl)<.00015,
+                              "dual MX differs from DOSBox");
+                if(!form) {reference[i]=n;pressures[i]=state.pressure_Pa;}
+                else {
+                    check(std::abs(state.pressure_Pa/pressures[i]-1)<1e-9 && n.size()==reference[i].size(),
+                          "dual MX pressure or product count depends on input order");
+                    for(const auto& item:n)
+                        check(std::abs(item.second-reference[i].at(item.first))<1e-8,"dual MX composition depends on input order");
+                }
+            }
+        }
+    }
+}
+
 void check_halide_gas_traces(const std::filesystem::path& path) {
     const auto o=*element_index("O"),h=*element_index("H"),c=*element_index("C");
     const auto run=[&](bool ion,const std::string& input,const std::string& metal,int valence,
@@ -3280,6 +3357,7 @@ void check_installed(const std::filesystem::path& path) {
         }
         check_silicon_solution(path);
         check_fluoride_solutions(path);
+        check_two_alkali_solutions(path);
         check_halide_gas_traces(path);
         check_mixed_halide_traces(path);
         check_dos_examples(path);

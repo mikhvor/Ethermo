@@ -5,6 +5,64 @@
 #include <limits>
 
 namespace ethermo::detail {
+// Two binary solutions can exchange the same pair of elements, e.g.
+// (Na,K) and (NaCl,KCl). At zero potentials a gas cluster may dominate
+// the Jacobian. Start from the gas-free partition and let solve_active
+// test vapour stability, change phases and verify the full equations.
+template<class Kernel,class Phases>
+bool start_paired_solutions(Kernel& kernel,const Phases& phases,const std::vector<double>& feed,
+        std::vector<double>& lambda,std::vector<double>& amounts,std::vector<size_t>& active) {
+ using V=std::vector<double>;
+ if(feed.size()!=3 || phases.size()!=3 || phases[1].members.size()!=2 || phases[2].members.size()!=2)
+  return false;
+ const auto& a=phases[1].members[0];
+ const auto& b=phases[1].members[1];
+ const auto& pair=phases[2].members;
+ V change(3);
+ for(size_t i=0;i<3;++i)change[i]=a.a[i]-b.a[i];
+ for(size_t j=0;j<2;++j){
+  const auto& c=pair[j];
+  const auto& d=pair[1-j];
+  std::vector<V> columns(3);
+  for(size_t i=0;i<3;++i){
+   if(change[i]!=c.a[i]-d.a[i])break;
+   columns[i]={b.a[i],d.a[i],change[i]};
+  }
+  if(columns.back().empty())continue;
+  try {
+   // The balances fix both phase totals and the combined amount of
+   // members a and c. Their split is monotone in change · lambda.
+   const auto totals=kernel.linear(columns,feed);
+   const double n=totals[0],m=totals[1],left=totals[2],right=n+m-left;
+   if(!(n>1e-10 && m>1e-10 && left>1e-10 && right>1e-10))return false;
+   const double first=a.g-b.g,second=c.g-d.g;
+   const double ratio=std::log(left)-std::log(right);
+   double lo=std::min(first,second)+ratio,hi=std::max(first,second)+ratio;
+   const auto log_fraction=[](double t){return std::min(t,0.)-std::log1p(std::exp(-std::abs(t)));};
+   for(unsigned step=0;step<64;++step){
+    const double t=lo+(hi-lo)*.5;
+    if(t==lo || t==hi)break;
+    // Compare the smaller fractions directly. Near complementary
+    // endpoints the large terms round to one and hide the split.
+    const auto fraction=[&](double s){return std::exp(log_fraction(s));};
+    const bool below=t<first ?
+        (t<second ? n*fraction(t-first)+m*fraction(t-second)<left
+                  : n*fraction(t-first)-m*fraction(second-t)<left-m) :
+        (t<second ? m*fraction(t-second)-n*fraction(first-t)<left-n
+                  : n*fraction(first-t)+m*fraction(second-t)>right);
+    if(below)lo=t;else hi=t;
+   }
+   const double t=lo+(hi-lo)*.5;
+   lambda=kernel.linear({b.a,d.a,change},{b.g+log_fraction(first-t),d.g+log_fraction(second-t),t});
+   if(!std::isfinite(kernel.norm(lambda)))return false;
+   amounts={0,n,m};
+   active={1,2};
+   return true;
+  } catch(const TPSingularError&){return false;}
+ }
+ return false;
+}
+
 inline std::array<double,3> solution_triple(const ElementVector& atoms,const std::vector<int>& core){
  return {atoms[core[0]],atoms[core[1]],atoms[core[2]]};
 }
@@ -73,7 +131,7 @@ inline double feed_log_ratio(const Request& req,const std::vector<int>& active_e
 // solids to start Newton with the original solution activity equation.
 template<class Kernel,class Phases>
 std::optional<typename Kernel::KernelResult> refine_solution(
-        Kernel& kernel,const Request& req,const Phases& phases,const std::vector<double>& b,
+        Kernel& kernel,const Request& req,Phases& phases,const std::vector<double>& b,
         const std::vector<double>& n,std::vector<double> x,double scale,unsigned& iterations){
  using V=std::vector<double>;
  const size_t m=b.size();
@@ -82,14 +140,24 @@ std::optional<typename Kernel::KernelResult> refine_solution(
   active.push_back(k);
   x.push_back(n[k]/scale);
  }
- if(active.size()!=4)return {};
+ if(req.volume_m3 ? (active.size()!=3 || active.front()!=0) : active.size()!=4)return {};
+ // At fixed V the gas equation uses P=n_g RT/V, including its
+ // derivative in the Newton system. Trial amounts are scaled.
+ const auto trial=[&](const V& point){
+  if(req.volume_m3)
+   phases.front().target=std::log(point[m])+std::log(scale)+std::log(gas_constant)+
+                         std::log(req.temperature_K)-std::log(*req.volume_m3)-std::log(standard_pressure);
+  auto y=kernel.trial(phases,b,active,point);
+  if(req.volume_m3)y.jac[m][m]-=1/point[m];
+  return y;
+ };
  for(int step=0;step<12 && iterations<12000;++step){
   if(req.budget)req.budget->checkpoint();
   for(size_t i=m;i<x.size();++i)
    if(!(x[i]>=std::numeric_limits<double>::min()) || !std::isfinite(x[i]*scale) ||
       x[i]*scale<std::numeric_limits<double>::min())return {};
   ++iterations;
-  auto y=kernel.trial(phases,b,active,x);
+  auto y=trial(x);
   const double err=kernel.norm(y.residual);
   if(!std::isfinite(err))return {};
   if(err<1e-12){
@@ -109,7 +177,7 @@ std::optional<typename Kernel::KernelResult> refine_solution(
   for(int ls=0;ls<16;++ls){
    V next=x;
    for(size_t i=0;i<next.size();++i)next[i]+=alpha*dx[i];
-   if(kernel.norm(kernel.trial(phases,b,active,next).residual)<err){
+   if(kernel.norm(trial(next).residual)<err){
     x=std::move(next);accepted=true;break;
    }
    alpha*=.5;
@@ -179,6 +247,26 @@ typename Kernel::KernelResult saturated_binary(
  using V=std::vector<double>;
  const bool pair_tv=req.volume_m3 && active_elements.size()==2 && phases.size()==2;
  if((active_elements.size()<3 && !pair_tv) || (req.volume_m3 && !(*req.volume_m3>0)))throw TPSingularError("singular");
+ const double scale=*std::max_element(inventory.begin(),inventory.end());
+ V b=inventory;
+ for(auto& n:b){n/=scale;if(!(n>1e-12))throw TPSingularError("singular");}
+ if(req.volume_m3 && active_elements.size()==3 && phases.size()==3 &&
+    phases[1].members.size()==2 && phases[2].members.size()==2){
+  // At small V, adjacent representable pressures can straddle the
+  // requested gas volume. Refine both solutions with V held fixed.
+  V lambda,n;
+  std::vector<size_t> active;
+  if(start_paired_solutions(kernel,phases,b,lambda,n,active)){
+   const auto gas=kernel.eval(phases.front(),lambda);
+   n[0]=std::exp(gas.logz+std::log(*req.volume_m3)+std::log(standard_pressure)
+                 -std::log(gas_constant)-std::log(req.temperature_K));
+   n[1]*=scale;
+   n[2]*=scale;
+   unsigned iterations=0;
+   if(auto solution=refine_solution(kernel,req,phases,b,n,lambda,scale,iterations))return *solution;
+  }
+  throw TPSingularError("singular");
+ }
  const size_t gas_count=phases.front().members.size();
  std::vector<const Species*> gas(ordered.begin(),ordered.begin()+gas_count);
  std::vector<const Species*> solid(ordered.begin()+gas_count,ordered.end());
@@ -200,9 +288,6 @@ typename Kernel::KernelResult saturated_binary(
   // fixed activity. Absolute vapor amounts then follow from the volume.
   if(!gas_count || !independent_condensates(solid,req.element_moles))throw TPSingularError("singular");
  } else core=coupled_phase_elements(req,active_elements,{gas,gas_g},{solid,solid_g});
- const double scale=*std::max_element(inventory.begin(),inventory.end());
- V b=inventory;
- for(auto& n:b){n/=scale;if(!(n>1e-12))throw TPSingularError("singular");}
  if(!pair_tv && core.size()!=3){
   if(!allow_projection || req.volume_m3 || active_elements.size()<4)throw TPSingularError("singular");
   auto seed=projected_solution_seed(req,active_elements,core.size(),{gas,gas_g},{solid,solid_g},groups,scale);
