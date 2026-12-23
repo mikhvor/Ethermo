@@ -381,7 +381,7 @@ static IdealTPResult solve_ion_ideal_tp_once(const IdealTPRequest& request,const
  try{detail::check_binary_traces(req,request,active_elements,core,ordered,out.result,gas_n);}
  catch(const TPNumericalError&){
   if(restart)throw;
-  throw TPSingularError("MX trace balance failed verification");
+  throw TPSingularError(mx_trace_balance_failure);
  }
  checkpoint();return out;
 }

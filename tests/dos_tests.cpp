@@ -1971,6 +1971,20 @@ static void verify_mx_interruption_after_root() {
     check(recovered.hp && recovered.hp->tp_result.temperature_K==lo && singular.warnings.size()==1 &&
           singular.warnings.front().find("singular")!=std::string::npos &&
           singular.warnings.front().find("на участке")!=std::string::npos,"MX lost a root after singularity");
+    for(bool ionized:{false,true}) {
+        DosPoint traces;
+        const auto unverified=[&](double first,double last,InverseDomain domain) {
+            if(first==lo)return stalled(first,last,domain);
+            if(ionized)throw TPSingularError(mx_trace_balance_failure);
+            throw MXActiveSetStall(mx_trace_balance_failure);
+        };
+        const auto earlier=testing::solve_mx_segments_for_test(job,traces,lo,std::nextafter(lo,1300.),{},
+                                                              CalculationBudget{},unverified);
+        check(earlier.hp && earlier.hp->tp_result.temperature_K==lo && traces.warnings.size()==1 &&
+              traces.warnings[0].find("баланс следовых количеств")!=std::string::npos &&
+              traces.warnings[0].find("вырожденная")==std::string::npos &&
+              traces.warnings[0].find("набор активных фаз")==std::string::npos,"MX mislabeled trace failure");
+    }
     DosPoint limited;
     const auto pressure=[&](double first,double last,InverseDomain domain) {
         if(first>lo)throw MXPressureResolutionError();

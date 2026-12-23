@@ -269,7 +269,7 @@ static IdealTPResult solve_ideal_tp_once(const IdealTPRequest& request,const std
  try{detail::check_binary_traces(req,request,active_elements,core,ordered,out.result,gas_n);}
  catch(const TPNumericalError&){
   if(restart)throw;
-  throw ActiveSetStall("MX trace balance failed verification");
+  throw ActiveSetStall(mx_trace_balance_failure);
  }
  checkpoint();return out;
 }

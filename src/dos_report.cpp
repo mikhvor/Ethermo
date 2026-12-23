@@ -2225,6 +2225,13 @@ static SegmentAttempt solve_mx_segments(const DosJob& job,DosPoint& point,double
                <<". Поиск здесь не завершён. Возможны другие решения.";
         point.warnings.push_back(warning.str());
     };
+    const auto numerical_reason=[](const char* description,const std::exception& e) {
+        // The exception class selects a retry strategy. A failed trace
+        // check does not establish a singularity or a phase cycle.
+        if(std::string_view(e.what())==mx_trace_balance_failure)
+            description="не подтверждён баланс следовых количеств";
+        return std::string(description)+" ("+e.what()+")";
+    };
     // Keep pending brackets on the heap. Recursing in an exception
     // handler exhausts the Windows thread stack at phase boundaries.
     std::vector<std::pair<double,double>> pending;
@@ -2268,9 +2275,9 @@ static SegmentAttempt solve_mx_segments(const DosJob& job,DosPoint& point,double
             } catch(const MXPhaseIndeterminate&) {
                 unresolved(first,last,"устойчивость активных фаз не подтверждена");
             } catch(const TPSingularError& e) {
-                unresolved(first,last,std::string("вырожденная система уравнений (")+e.what()+")");
+                unresolved(first,last,numerical_reason("вырожденная система уравнений",e));
             } catch(const MXActiveSetStall& e) {
-                unresolved(first,last,std::string("не удалось определить набор активных фаз (")+e.what()+")");
+                unresolved(first,last,numerical_reason("не удалось определить набор активных фаз",e));
             }
         }
     };
