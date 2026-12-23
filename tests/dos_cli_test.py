@@ -4942,6 +4942,14 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         unavailable = parsed(job(header+"(N0%Ag),(80%Ar),N0=0,20,0;"), 3)
         assert [p["status"] for p in unavailable["points"]] == ["ok", "error", "ok"]
         assert unavailable["points"][0]["result"] == unavailable["points"][2]["result"]
+        # A sparse first row must not reorder products in a later mixture.
+        # C(L) is generated after the source records in each single run.
+        for added, fixed in (("O2", "N2"), ("Ar", "C")):
+            base = f"<Noion<NoSol>{coord},T=2000,"
+            series = parsed(job(base+f"(N0%{added}),(80%{fixed}),N0=0,20;"), 0)
+            direct = parsed(job(base+f"(20%{added}),(80%{fixed});"), 0)["points"][0]
+            assert series["points"][1]["candidates"] == direct["candidates"]
+            assert series["points"][1]["result"] == direct["result"]
     sparse=parsed(job("<Noion<NoSol>P=.1,T=1200,(N0%K),(N9%Na),N0=0,20,N9=0,80;"),3)
     assert [pt["status"] for pt in sparse["points"]]==["error","ok"]
     all_empty=parsed(job("<Noion<NoSol>P=.1,.2,T=1200,1500,(N0%K),(N9%Na),N0=0,0,N9=0,0;"),3)

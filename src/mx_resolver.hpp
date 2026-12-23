@@ -2,9 +2,9 @@
 #include "dos_parser.hpp"
 
 namespace ethermo {
-// A diagnostic requests one coherent NASA calculation for the whole job.
+// Check the selected temperature, or the complete range for an inverse search.
 std::string mx_catalog_gap(const DosJob&,const DosOptions&,const std::vector<ElementVector>& feeds,
-                           const CalculationBudget*);
+                           const CalculationBudget*,std::optional<double> direct_temperature = {});
 // Resolution is only valid at the supplied temperature. Names refer to the
 // caller-owned species catalog; grouped species replace their pure phases.
 struct ResolvedDosMixture { unsigned id{}; std::vector<std::string> species; };

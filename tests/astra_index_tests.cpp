@@ -1850,6 +1850,40 @@ void check_silicon_mx_ranges() {
 }
 
 void check_silicon_solution(const std::filesystem::path& path) {
+    // At 1690 K the Si reference has both phases. Only this point needs
+    // NASA, which has no SiO2 fit there. Neither solid/solid join is lost.
+    const auto run=[&](const std::string& axis) {
+        auto job=parse_dos("<Noion>V=.01,T="+axis+",[Si]=2,[O]=1,MX1=K*Si,K*SiO2;");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        return execute_dos(job,{},nasa_species());
+    };
+    const auto mixed=run("848,1200,1690");
+    check(mixed.job.mx_catalog && mixed.points.size()==3 && mixed.status=="partial",
+          "MX silicon transition displaced the entire BAS series");
+    for(size_t i=0;i<3;++i) {
+        const auto single=run(i==0?"848":i==1?"1200":"1690");
+        const auto& expected=single.points.at(0);
+        const auto& point=mixed.points[i];
+        check(!point.skipped && point.candidates==expected.candidates,"MX silicon series changed standalone candidates");
+        if(i==2) {
+            check(point.catalog==DosPoint::Catalog::nasa && warned(point,"NASA") &&
+                  point.astra_intervals.empty() && !point.output && !expected.output &&
+                  !expected.error.empty() && point.error==expected.error,"MX ambiguous Si point lost NASA failure");
+            continue;
+        }
+        const auto& state=direct_state(point);
+        const auto& reference=direct_state(expected);
+        check(point.catalog==DosPoint::Catalog::bas && !warned(point,"NASA") && !point.astra_intervals.empty() &&
+              state.temperature_K==(i==0?848:1200) && state.pressure_Pa==reference.pressure_Pa &&
+              state.properties.enthalpy_J==reference.properties.enthalpy_J && state.amounts.size()==reference.amounts.size(),
+              "MX solid join differs from standalone BAS result");
+        for(size_t j=0;j<state.amounts.size();++j) {
+            const auto& actual=state.amounts[j];
+            const auto& wanted=reference.amounts[j];
+            check(actual.name==wanted.name && actual.solution_group==wanted.solution_group && actual.moles==wanted.moles,
+                  "MX silicon fallback affected neighboring product or phase");
+        }
+    }
     const double temperatures[]{1000,1200,1300,1400,1500};
     for(bool ion:{false,true})for(const std::string volume:{".01",".000001",".1"}) {
         auto job=parse_dos(std::string(ion?"<Ion<PrFull>":"<Noion<PrFull>")+"V="+volume+
@@ -2951,12 +2985,25 @@ void check_dos_examples(const std::filesystem::path& path) {
                                   amount(state,"Na2O(c)")>1.5,"MX solution persisted after evaporation");
         }
     }
-    // T is stored separately from ALPHA. Check the last T as well.
+    // T is stored separately from ALPHA. The cold point of every fuel
+    // composition must use BAS even after a failed hot NASA point.
     const auto fallback=run("<Noion>P=.1,T=1000,2500"+fuel);
-    check(!fallback.job.mx_catalog && fallback.points.size()==4 &&
-          std::any_of(fallback.warnings.begin(),fallback.warnings.end(),[](const auto& w){
-              return w.find("Для всего задания используется встроенная база NASA")!=std::string::npos;
-          }),"MX fuel missed the temperature outside the phase data");
+    const auto hot=run("<Noion>P=.1,T=2500"+fuel);
+    check(fallback.job.mx_catalog && fallback.points.size()==4 && fallback.status=="partial" && hot.points.size()==2,
+          "MX fuel fallback displaced the entire series");
+    for(size_t i=0;i<4;++i) {
+        const auto& point=fallback.points[i];
+        check(point.fuel_index==i/2 && !point.skipped,"MX fallback lost fuel composition or order");
+        if(i%2) {
+            const auto& single=hot.points[i/2];
+            check(point.catalog==DosPoint::Catalog::nasa && warned(point,"NASA") && point.astra_intervals.empty() &&
+                  !point.output && !single.error.empty() && point.error==single.error,"MX fuel hot point did not use NASA");
+        } else {
+            check(point.catalog==DosPoint::Catalog::bas && !warned(point,"NASA") && !point.astra_intervals.empty() &&
+                  direct_state(point).properties.enthalpy_J==direct_state(mix.points[i]).properties.enthalpy_J,
+                  "MX fuel fallback changed a neighboring BAS result");
+        }
+    }
 
     const auto grid=run("<Noion<PrFull>V=.01,.02,T=1200,1300,(N0%K),(N1%Na),N0=40,60,N1=60,40,MX1=K*K,K*Na;");
     check(grid.job.mx_catalog && grid.points.size()==8,"MX N/V/T series");

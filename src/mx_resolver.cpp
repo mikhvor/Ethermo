@@ -99,7 +99,7 @@ bool conflict(const std::string& formula,const ElementVector& atoms,const std::s
 }
 
 std::string mx_catalog_gap(const DosJob& job,const DosOptions& opts,const std::vector<ElementVector>& feeds,
-                           const CalculationBudget* budget) {
+                           const CalculationBudget* budget,std::optional<double> direct_temperature) {
     const auto& catalog=job.mx_catalog->species;
     const auto checkpoint=[&](){if(budget)budget->checkpoint();};
     const bool inverse=job.hp || job.uv || job.ps || job.vs;
@@ -109,9 +109,10 @@ std::string mx_catalog_gap(const DosJob& job,const DosOptions& opts,const std::v
         for(const auto& group:job.mixtures)for(const auto& c:group.components)
             if(c.coefficients)for(double x:*c.coefficients)empirical|=x!=0;
         ranges.emplace_back(empirical?std::max(1100.,opts.t_min):opts.t_min,empirical?std::min(1300.,opts.t_max):opts.t_max);
+    } else if(direct_temperature) {
+        ranges.emplace_back(*direct_temperature,*direct_temperature);
     } else if(job.fuel_thermal_axis=="T"){
-        // ALPHA occupies the primary axis even when a temperature list
-        // follows the fuel pair. Check every T before choosing one catalog.
+        // ALPHA occupies the primary axis even when a temperature list follows.
         for(double t:job.fuel_thermal_values)ranges.emplace_back(t,t);
     } else if(job.axis=="T" || job.axis2=="T"){
         for(double t:job.axis=="T"?job.values:job.values2)ranges.emplace_back(t,t);

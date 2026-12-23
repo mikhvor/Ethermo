@@ -414,15 +414,24 @@ def check_mx_source(exe, data):
         else:
             assert info["kind"] == "local_astra_bas_unverified"
             assert {x["species"] for x in point["astra_intervals"]} == set(point["candidates"])
-    # The uncertain phase at the second point changes the source for
-    # the whole job. The original ambiguity must still be reported.
-    series = invoke(exe, source.replace("1300", "1300,371.01"))
-    assert series["thermodynamic_data"]["kind"] == "NASA9_pinned"
-    assert "local_astra_catalog_sha256" not in series["thermodynamic_data"]
-    assert any("NASA" in w and "фазу" in w for w in series["warnings"])
-    first, last = series["points"]
-    assert "Na(L)" in first["candidates"] and "Na(c)" not in first["candidates"]
-    assert last["status"] == "error" and "ambiguous" in last["error"]
+    # The ambiguous Na phase at the second point must not displace
+    # the installed fits or their individual sources at 1300 K.
+    for mode in ("Noion", "Ion"):
+        job = source.replace("Noion", mode)
+        single, = invoke(exe, job)["points"]
+        series = invoke(exe, job.replace("1300", "1300,371.01"))
+        assert series["thermodynamic_data"]["kind"] == "mixed_pinned_nasa_astra_unverified"
+        first, last = series["points"]
+        assert first["status"] == "ok" and first["result"] == single["result"]
+        assert "Na(c)" in first["candidates"] and "Na(L)" not in first["candidates"]
+        assert first["thermodynamic_data"]["local_astra_catalog_source"] == "ASTRA.BAS"
+        if mode == "Ion":
+            assert first["thermodynamic_data"]["species"] == single["thermodynamic_data"]["species"]
+        else:
+            assert first["astra_intervals"] == single["astra_intervals"]
+        assert last["thermodynamic_data"]["kind"] == "NASA9_pinned"
+        assert any("NASA" in w and "фазу" in w for w in last["warnings"])
+        assert last["status"] == "error" and "ambiguous" in last["error"]
     # DEL names retain atom order. K1Na resolves only in the NASA catalog.
     for symbol, installed in (("K1Na", False), ("NaK", True), ("+1*K", True)):
         text = source.replace("MX1=", f"DEL={symbol},MX1=")

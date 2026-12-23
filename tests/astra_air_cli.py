@@ -1320,6 +1320,29 @@ def check_bas_grids(invoke, bas, data, rows):
 
 
 def check_mx_carbon_join(invoke, bas, data, rows):
+    # Shorten just the argon fit. The middle point requires NASA graphite,
+    # while the two surrounding points must still compute with BAS carbon.
+    limited = bytearray(data)
+    struct.pack_into("<f", limited, offset(rows["Ar"][0][0], 1), 1800)
+    bas.write_bytes(limited)
+    for axis in ("P=.1", "V=.01"):
+        job = f"<Noion>{axis},T={{}},[C]=1,[Ar]=2,MX2=K*C;"
+        cold = invoke(job.format("1200"))["points"][0]
+        hot = invoke(job.format("2000"), expected=0)["points"][0]
+        mixed = invoke(job.format("1200,2000,1200"))
+        assert mixed["status"] == "partial" and len(mixed["points"]) == 3
+        assert mixed["thermodynamic_data"]["local_astra_catalog_source"] == "ASTRA.BAS"
+        for i, point in enumerate(mixed["points"]):
+            nasa = i == 1
+            expected = hot if nasa else cold
+            assert point["status"] == "ok" and point["candidates"] == expected["candidates"]
+            assert point["thermodynamic_data"]["kind"] == ("NASA9_pinned" if nasa else "local_astra_bas_unverified")
+            assert any("NASA" in warning for warning in point.get("warnings", [])) == nasa
+            assert bool(point.get("astra_intervals")) != nasa
+            same_state(point["result"], expected["result"])
+            solution = [s["name"] for s in point["result"]["species"] if s.get("solution_group") == "MX2"]
+            assert solution == ["C(gr)" if nasa else "C(c)"]
+
     # Only the carbon condensate changes polynomial at 1200 K. The BAS
     # row below the join owns the endpoint, even for an active MX group.
     split, _ = add_ions(bytearray(data), dict(rows))
