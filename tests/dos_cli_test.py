@@ -906,7 +906,17 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     u_aluminium = '\r\n'.join((heading,
         '      P=0.9931e-5    T=1000         V=1            S=2.60053      I=-810.268 ',
         '      U=\x00810.278     M=32.0838     Cp=1.15845      k=1.00001    Cp"=-0.31e+14'))
-    u_report = frame([source], '\r\n'.join((u_table, u_second, u_silver, u_ternary, u_minus, u_aluminium)))
+    # Other placements of the decimal point in real H2O2/Ar reports.
+    u_peroxide = '\r\n'.join((heading,
+        '      P=0.1          T=1000         V=2.03591      S=4.69521      I=125.807  ',
+        '      U=\x0077.7848     M=25.4858     Cp=0.611382     k=1.49926    Cp"=-0.376e+7',
+        heading,
+        '      P=0.237794     T=1168         V=1            S=4.61388      I=228.615  ',
+        '      U=\x009.18011     M=25.4859     Cp=0.612493     k=1.4979     Cp"=-0.601e+7',
+        heading,
+        '      P=0.24207      T=1189         V=1            S=4.62117      I=241.48   ',
+        '      U=\x000.591368    M=25.4859     Cp=0.612624     k=1.49774    Cp"=-0.624e+7'))
+    u_report = frame([source], '\r\n'.join((u_table, u_second, u_silver, u_ternary, u_minus, u_aluminium, u_peroxide)))
     damaged_tables = [
         u_table.replace(heading, 'Примечание'),
         u_table.replace(' - СИ', ' - техн'),
@@ -924,6 +934,11 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         u_ternary.replace('3207.64', '3207.70'),
         u_ternary.replace('3207.64 ', '13207.64'),
         u_minus.replace('9.52   ', '-990.52'),
+        u_peroxide.replace('77.7848', '77.7948'),
+        u_peroxide.replace('9.18011', '9.19011'),
+        u_peroxide.replace('0.591368', '0.601368'),
+        u_peroxide.replace('0.591368', '0.091368'),
+        u_peroxide.replace('0.591368', '1.591368'),
         u_aluminium.replace('810.278', '810.280'),
         u_aluminium.replace('-810.268', '1810.288'),
         u_aluminium.replace('0.9931e-5', '0.9931e-4'),
@@ -1029,6 +1044,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         for damaged in (wide_table.replace('\x004321.76', '\x00432.176'),
                         wide_table.replace('\x004321.76 ', '\x004321.765'),
                         wide_table.replace('\x004321.76 ', '\x004321.76\t'),
+                        wide_table.replace('4321.76', '4321.96'),
                         wide_table.replace('M=', 'X='), wide_table.replace('I=', 'X=')):
             path.write_bytes(frame([source], damaged).encode(codec))
             bad = invoke(path, '--dos-report-input')

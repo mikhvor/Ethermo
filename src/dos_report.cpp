@@ -164,19 +164,20 @@ bool padded_equilibrium_row(std::string_view report, std::size_t input_end, std:
         const auto dot=line.find_first_not_of("0123456789",9);
         if (dot<10 || dot>14 || line[dot]!='.')return false;
         const auto end=line.find_first_not_of("0123456789",dot+1);
-        if(end<=dot+1 || end>16 || line.find_first_not_of(' ',end)!=21)return false;
+        const bool subunit=dot==10 && end==17 && line[9]=='0' && line[11]!='0';
+        if(end<=dot+1 || (end>16 && !subunit) || line.find_first_not_of(' ',end)!=21)return false;
         const auto pressure=previous(), heading=previous();
         const bool technical=trim_report_line(heading)==te_title;
         if((!technical && trim_report_line(heading)!=si_title) || !pressure_row(pressure) || !energy_tail(line))
             return false;
-        // Six significant digits in these SI layouts leave room for
-        // a missing minus sign only, e.g. U=<NUL>810.278 at 1000 K.
-        const bool signed_si=!technical && (dot==12 || dot==14) && end==16;
+        // A six-significant-digit SI value has lost its minus sign.
+        // Below 1 the leading zero occupies one more column.
+        const bool signed_si=!technical && (end==16 || subunit);
         if(technical) {
             if(!((end==14 && (dot==10 || dot==11)) || (end==15 && dot<=12) ||
                  (end==16 && (dot==12 || dot==13))))return false;
         } else if(!signed_si && !(dot==12 && end==14))
-            return (end==15 && dot>=11 && dot<=13) || (dot==13 && end==16);
+            return end==15 && dot>=11 && dot<=13;
 
         // Verify the surviving digits against I - PV. No character
         // from the result is ever used to recover the input or its units.
@@ -188,7 +189,7 @@ bool padded_equilibrium_row(std::string_view report, std::size_t input_end, std:
             const double u=std::fma(-factor*p,v,h);
             const double place=std::pow(10.,static_cast<int>(dot)-9);
             const double leading=std::round((u-suffix)/place);
-            const bool minus=u<0 && suffix>=place/10.;
+            const bool minus=u<0 && (subunit || suffix>=place/10.);
             if(!minus && (signed_si || !(leading>=1 && leading<=9)))return false;
             const double printed=minus ? -suffix : leading*place+suffix;
             // ASTRA prints at most six significant digits, sometimes
