@@ -451,6 +451,57 @@ def check_full_manual(path, directive, end):
     run(path, text, candidates="Unknown", error=("Unknown",))
 
 
+def check_full_intervals(path, directive):
+    # All H and O are bound in gaseous water. Neither free H2 nor an
+    # alternate condensed phase can participate, even if a fit is present.
+    n = 1000 / (2 * 1.00794 + 15.9994)
+    rows = {"H2O": (n, 35, 0), "H2": (0, 40, 0), "H2O(c)": (0, 52, 0)}
+    for coord, volume, key, energy in (("P=.1", None, "tp_result", "I"), ("V=1", 1, "tv_result", "U")):
+        target = reference({"H2O": rows["H2O"]}, 1000, volume)
+        for feed, count in (("[H]=2,[O]=1", 1), ("[H]=N0,[O]=N1,N0=2,4,N1=1,2", 2),
+                            ("FUEL=(H2),OX=(O2),ALPHA=1", 1)):
+            text = source(directive, "ENDEND", f"{coord},T=1000", f"{feed},FIX=H2O-{n:.17g}", rows)
+            text = text.replace("H2,300,", "H2,1300,").replace("K*H2O,300,", "K*H2O,1300,")
+            for axis in ("T=1000", "T=1500,1000,1500", f"S={target['S']/1000:.17g}", f"{energy}={target[energy]/1000:.17g}"):
+                if energy == "I" and "FUEL" in feed and axis.startswith("I="):
+                    continue  # This form requires enthalpies on both input feeds.
+                job = text.replace("T=1000", axis)
+                points = run(path, job)["points"]
+                temperatures = ([1500, 1000, 1500] if axis.count(",") else [1000]) * count
+                for point, temperature in zip(points, temperatures, strict=True):
+                    assert point["status"] == "ok" and not point["candidates"], point
+                    state = point["result"].get(key, point["result"])
+                    near(state["temperature_K"], temperature)
+                    water, = state["species"]
+                    assert water["name"] == "H2O" and water["amount_mol"] == n
+                    near(state["properties"]["enthalpy_J"], n * 5 * temperature * 4.184)
+            if count == 1:
+                manual, = run(path, text, candidates="H2O,H2")["points"]
+                assert manual["status"] == "ok" and not manual["candidates"]
+                run(path, text.replace("H2O,300,", "H2O,1300,"), error=("H2O",))
+                run(path, text.replace(f"FIX=H2O-{n:.17g}", "FIX=H2O-1"), error=("H2",))
+
+    # An unneeded charged row must not disqualify a neutral, fixed gas.
+    # A fully assigned cation still needs a covered electron fit.
+    amount = 1000 / 39.948
+    argon = {"Ar": (amount, 40, 0), "+1*Ar": (amount, 35, 0), "ЭЛ.ГAЗ": (amount, 32, 0)}
+    for fixed, missing, expected in (("Ar", "+1*Ar", {"Ar"}), ("Ar", "ЭЛ.ГAЗ", {"Ar"}),
+                                     ("+1*Ar", "Ar", {"Ar+", "e-"})):
+        text = source(directive, "ENDEND", "P=.1,T=1000", f"[Ar]=1,FIX={fixed}-{amount:.17g}", argon)
+        text = text.replace("Noion", "Ion").replace(f"\n{missing},300,", f"\n{missing},1300,")
+        direct, = run(path, text)["points"]
+        assert direct["status"] == "ok", direct
+        entropy = direct["result"]["properties"]["entropy_J_per_K"] / 1000
+        inverse, = run(path, text.replace("T=1000", f"S={entropy:.17g}"))["points"]
+        for state in (direct["result"], inverse["result"]["tp_result"]):
+            near(state["temperature_K"], 1000)
+            assert {s["name"] for s in state["species"]} == expected
+            for row in state["species"]:
+                near(row["amount_mol"], amount)
+    for field, name in (("+1*Ar", "Ar+"), ("ЭЛ.ГAЗ", "e-")):
+        run(path, text.replace(f"\n{field},300,", f"\n{field},1300,"), error=("Inbibl", name))
+
+
 def check_implicit_electron(path, directive, charge):
     electron = "ЭЛ.ГAЗ,300,6000,17.471,4.9682,0,0.1456,0,0,0,0;\n"
     token = f"+{charge}*Ar"
@@ -592,6 +643,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-private-fix-") as directory:
     check_cold_ions(job_file)
     for mode in ("Inbibl", "Incomp"):
         check_volume_condensate(job_file, mode)
+        check_full_intervals(job_file, mode)
         for charge in (1, 2):
             check_implicit_electron(job_file, mode, charge)
     for mode, marker in (("Inbibl", "ENDEND"), ("Incomp", "ENDEND"), ("Incomp", "END")):

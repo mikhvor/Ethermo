@@ -1637,6 +1637,16 @@ struct IncompFallbackNames {
     std::set<std::string> condensates;
 };
 
+// A fully assigned mixture has no free atomic species. Even when the
+// input table contains ions, only a charged FIX can still need electrons.
+std::set<std::string> complete_fix_products(const std::vector<std::pair<std::string,double>>& fixed,
+                                            bool ionized) {
+    std::set<std::string> names;
+    for(const auto& item:fixed)names.insert(item.first);
+    if(ionized)names.insert("e-");
+    return names;
+}
+
 class AstraPointCatalog {
 public:
     AstraPointCatalog(const std::vector<Species>& records, bool overlay, bool ionized, bool automatic_installed_overlay,
@@ -1819,12 +1829,14 @@ public:
     // A private table must cover every compatible gas. An Incomp addition
     // may be absent in an internal gap only with automatic product selection.
     std::vector<const Species*> required_at_solution(const std::vector<Species>& data,
-            const ElementVector& atoms,const std::vector<std::string>& requested) const {
+            const ElementVector& atoms,const std::vector<std::string>& requested,
+            const std::set<std::string>& complete_fix) const {
         std::vector<const Species*> required;
         for(const auto& group:groups_) {
             budget_.checkpoint();
             const auto& row=rows_[group.rows.front()];
             if (omitted(group) || (overlay_ && !group.original) || !dos_species_compatible(row.atoms,atoms)) continue;
+            if(!complete_fix.empty() && !complete_fix.count(group.name))continue;
             required.push_back(&find_species(data,group.name));
         }
         for (const auto& name:requested) required.push_back(&find_species(data,name));
@@ -1865,13 +1877,14 @@ public:
                 std::vector<Species>& data, std::vector<AstraIntervalInfo>& intervals,
                 std::vector<AstraOverlayEntry>& overlays, std::vector<std::string>& warnings,
                 const ElementVector& composition,const DosResult* constraints=nullptr,
-                DosPoint::Catalog* automatic_source=nullptr,bool direct_nasa_overlay=false) {
+                DosPoint::Catalog* automatic_source=nullptr,bool direct_nasa_overlay=false,
+                const std::set<std::string>& complete_fix={}) {
         locate_astra_intervals(rows_, temperature, groups_, [&]{ budget_.checkpoint(); });
         // Keep relevant records in source order even when their intervals are interleaved.
         std::vector<std::size_t> positions(rows_.size(),rows_.size());
         std::size_t count = 0;
         for(const auto& group:groups_) {
-            if(omitted(group))continue;
+            if(omitted(group) || (!complete_fix.empty() && !complete_fix.count(group.name)))continue;
             // FIX uses the canonical product name even for an aliased replacement.
             const auto& atoms=rows_[group.rows.front()].atoms;
             if(constraints ? !bas_row_needed(group.name,atoms,composition,*constraints) :
@@ -2024,6 +2037,8 @@ public:
             }
         }
         for(const auto& name:candidates) {
+            // Names were validated against all identities in candidates_for.
+            if(!complete_fix.empty() && !complete_fix.count(name))continue;
             // A shared manual list can name a valid addition that needs
             // atoms exhausted by FIX in this composition only.
             if(constraints && !constraints->fixed_species.empty() &&
@@ -2637,7 +2652,8 @@ std::unique_ptr<SegmentAttempt> solve_table_point(AstraPointCatalog& catalog,con
         if(!input.fixed_condensates.count(item.first))mandatory.push_back(item.first);
     const auto* constraints=point.incomp_bas && !fixed.empty() ? &resolved : nullptr;
     const auto& relevant=constraints ? free_elements : atoms;
-    auto required=catalog.required_at_solution(data,relevant,mandatory);
+    const auto complete_fix=inventory.specified() ? complete_fix_products(fixed,input.ionized) : std::set<std::string>{};
+    auto required=catalog.required_at_solution(data,relevant,mandatory,complete_fix);
     // The segment planner chooses exactly one phase for each FIX. Retain
     // every alternative in a manual catalog without requiring simultaneous fits.
     for(const auto& [name,phases]:input.fixed_condensates)
@@ -2666,7 +2682,8 @@ std::unique_ptr<SegmentAttempt> solve_table_point(AstraPointCatalog& catalog,con
         std::vector<Species> direct;
         // FIX alone does not turn automatic product selection into a manual list.
         catalog.select(t,requested.empty() ? requested : mandatory,true,direct,
-                       checked.astra_intervals,checked.astra_overlays,checked.warnings,relevant,constraints);
+                       checked.astra_intervals,checked.astra_overlays,checked.warnings,relevant,constraints,
+                       nullptr,false,complete_fix);
         if(!input.fixed_condensates.empty())select_fixed_phases(checked,resolved,direct,t,t);
         const auto& active_fixed=checked.fixed_species.empty()?fixed:checked.fixed_species;
         const auto at_solution=[&](const std::vector<Species>& table) {
@@ -2723,7 +2740,7 @@ std::unique_ptr<SegmentAttempt> solve_table_point(AstraPointCatalog& catalog,con
             // Automatic V,U has no manual product list. Rebuild added
             // species so their exterior fits cover the new trial range.
             selection=catalog.inverse_catalog(lo,hi);
-            required=catalog.required_at_solution(selection,relevant,mandatory);
+            required=catalog.required_at_solution(selection,relevant,mandatory,complete_fix);
             root=solve_astra_segments(input,lo,hi,selection,budget,source,required,point,check_source);
             if(root) point.warnings.push_back("V,U рассчитано при автоматическом расширении границ поиска по таблицам задания.");
         }
@@ -3061,6 +3078,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
     // active intervals, even when the file contains only one point.
     const bool direct_bas_constraints=user_astra && constrained_bas && !inverse_table;
     const bool astra_series = user_astra && (!job.axis.empty() || astra_compositions || direct_bas_constraints);
+    const bool single_table_fix=user_astra && !astra_series && !inverse_table && !job.fixed_species.empty();
     const bool allow_bas_switch=user_astra && opts.candidates.empty() && &supplied_data==&nasa_species() &&
         !inverse_table && !job.ionized && ordinary_dos_mode(job) && (job.local_astra_catalog_source=="ASTRA.BAS" || job.overlay_fallback);
     auto single_source=DosPoint::Catalog::common;
@@ -3176,14 +3194,24 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
             else if(astra_series && !inverse_table)configure(nasa_overlay,nullptr);
         }
         if(!incomp_bas)configure(astra_catalog,nullptr);
-        if(table_del) {
+        std::set<std::string> single_complete_fix;
+        if(table_del || single_table_fix) {
             auto identities=astra_catalog->identities();
             const BasFallback bas{nullptr,job.incomp_base ? job.incomp_base->rows : identities};
             resolve_dos_species(job,identities,result,&external_budget,
                                 !incomp_bas && job.incomp_base ? &bas : nullptr);
+            if(single_table_fix) {
+                try {
+                    const auto inventory=dos_fixed_inventory(job.elements,result.fixed_species,identities);
+                    if(inventory.specified())single_complete_fix=complete_fix_products(result.fixed_species,
+                        job.ionized && fixed_charge_present(job));
+                } catch(const std::runtime_error&) {
+                    // Report an invalid inventory with its point in the main loop.
+                }
+            }
             if(incomp_bas && astra_series && !inverse_table)
                 incomp_del_identities=std::move(identities);
-            astra_catalog->exclude(expanded_exclusions(result));
+            if(table_del)astra_catalog->exclude(expanded_exclusions(result));
         }
         if(job.overlay_fallback) {
             const auto& fallback=*job.overlay_fallback;
@@ -3208,7 +3236,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
             astra_catalog->select(job.temperature_K, single_point_candidates, false, user_point_data, user_intervals,
                                   overlay_entries, single_point_warnings, incomp_bas ? single_free : job.elements,
                                   incomp_bas ? &overlay_constraints : nullptr,
-                                  allow_bas_switch ? &single_source : nullptr,overlay && !incomp_bas);
+                                  allow_bas_switch ? &single_source : nullptr,overlay && !incomp_bas,single_complete_fix);
             if (overlay_entries.size() == 1 && overlay_entries.front().kind == "replace") {
                 const auto& e = overlay_entries.front();
                 overlay_info = DosResult::AstraOverlayInfo{e.species, e.minimum_K, e.maximum_K, e.active, {}};
@@ -3460,7 +3488,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
     const bool resolve_from_rows=direct_table_fix || direct_bas_constraints;
     const auto identities=resolve_from_rows ? astra_catalog->identities() : std::vector<Species>{};
     const auto& resolution_data=resolve_from_rows ? identities : ion_bas ? *ion_bas : data;
-    if(!inverse_bas && !table_del)resolve_dos_species(job,resolution_data,result,selection_budget);
+    if(!inverse_bas && !table_del && !single_table_fix)resolve_dos_species(job,resolution_data,result,selection_budget);
     auto removed=expanded_exclusions(result);
     // A replacement may mask an underlying NASA phase. Keep it out
     // of automatic selection even when the point uses its other name.
@@ -3728,11 +3756,14 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                 } else point.candidates=catalog.candidates_for(opts.candidates,point_elements);
                 const bool use_free=direct_bas_constraints || point.incomp_bas ||
                     (table_del && point.catalog==DosPoint::Catalog::bas);
+                const auto& assignments=point.fixed_species.empty()?result.fixed_species:point.fixed_species;
+                const auto complete_fix=specified ? complete_fix_products(assignments,ionized) : std::set<std::string>{};
                 catalog.select(t, point.candidates, true, user_point_data,
                                point.astra_intervals, point.astra_overlays, point.warnings,
                                use_free ? free_elements : point_elements,
                                use_free ? &result : nullptr,allow_bas_switch ? &point.catalog : nullptr,
-                               job.astra_overlay_database && !point.incomp_bas && point.catalog!=DosPoint::Catalog::bas);
+                               job.astra_overlay_database && !point.incomp_bas && point.catalog!=DosPoint::Catalog::bas,
+                               complete_fix);
             }
             if(point.incomp_bas && !inverse_table)
                 astra_catalog->apply_fixed_nickel(t,free_elements,user_point_data,point,

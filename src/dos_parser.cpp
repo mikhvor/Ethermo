@@ -1938,10 +1938,11 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax,std::vector<siz
     if(!job.ionized && has_charged_fix(job))
         throw std::runtime_error("Inbibl/Incomp: charged FIX requires Ion model and charge carriers");
     if(overlay)check_overlay_spelling(job,data);
-    // DEL is resolved against both the table and any NASA replacements
-    // before requiring coverage of the remaining products.
+    // Resolve DEL and FIX before checking intervals. Only the execution
+    // catalog knows the fixed identities and the remaining atom inventory.
     if (!data.empty()) {
-        if (job.exclusions.empty() && ordinary_dos_temperature_state(job) && job.values.empty() && job.composition_points.empty())
+        if (job.exclusions.empty() && job.fixed_species.empty() && ordinary_dos_temperature_state(job) &&
+            job.values.empty() && job.composition_points.empty())
             (void)select_astra_records(data, job.temperature_K, overlay, {}, &job.elements);
         else if (overlay) validate_astra_overlay(data);
     }
