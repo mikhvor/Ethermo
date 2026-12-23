@@ -2647,6 +2647,32 @@ void check_installed(const std::filesystem::path& path) {
         check(std::abs(state.temperature_K-1200)<1e-5 && state.max_kkt_residual<=1e-8,
               "MX numerical failure changed the verified solution");
     }
+    // Two nearby entropy roots must survive an unrelated singularity.
+    // The full output must not turn either into an unambiguous answer.
+    {
+        auto job=parse_dos("<Ion>V=.01,S=3.4379530135797096,[C]=1,[O]=1,[Ar]=1,[K]=1,[Na]=1,MX1=K*K,K*Na;");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        DosOptions opts;
+        opts.t_min=1000;
+        opts.t_max=2000;
+        opts.temperature_bounds_explicit=true;
+        const auto report=execute_dos(job,opts,nasa_species());
+        const auto& point=report.points.at(0);
+        const auto& roots=point.temperature_candidates;
+        check(!point.vs_result && !point.skipped && point.error.find("несколько решений")!=std::string::npos &&
+              roots.size()==2 && roots[0].temperature_K==1200 && roots[1].temperature_K>1200 &&
+              roots[1].temperature_K<1200.00001,"MX failed to retain both roots after a singular probe");
+        for(const auto& state:roots) {
+            check(state.max_kkt_residual<=1e-8 && std::abs(state.properties.ideal_gas_volume_m3-.01)<1e-10 &&
+                  std::abs(state.properties.entropy_J_per_K-job.entropy_kJ_kg_K*1000)<1e-4,
+                  "MX alternative failed volume or entropy verification");
+        }
+        const auto text=dos_report(report),json=dos_json(report);
+        check(warned(point,"singular") && text.find("Найденные варианты")!=std::string::npos &&
+              text.find("singular")!=std::string::npos && json.find("singular")!=std::string::npos &&
+              json.find("\"temperature_candidates\"")!=std::string::npos &&
+              json.find("\"result\":")==std::string::npos,"MX alternatives lost in text or JSON");
+    }
     // At 1900 K the stability of the gas (Ag) or condensate (Ag/Ar) is
     // indeterminate. Incompatible MX components leave only pure phases.
     // Preserve roots before and after the melting point of silver.

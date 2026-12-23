@@ -63,11 +63,26 @@ GasPartition gas_partition(const std::vector<IonGasMember>& members,
     double lo=-1,hi=1;
     for(unsigned i=0;difference(lo)>0;++i){check(budget);if(i==1024||!std::isfinite(lo*2))throw std::runtime_error("charge root not bracketed");lo*=2;}
     for(unsigned i=0;difference(hi)<0;++i){check(budget);if(i==1024||!std::isfinite(hi*2))throw std::runtime_error("charge root not bracketed");hi*=2;}
+    // For singly charged ions the two log sums shift by +phi and
+    // -phi. Use the analytic crossing only to bound the sign. Keep
+    // the same binary midpoints and tie rule near the rounded root.
+    double negative=lo,positive=hi;
+    if(std::all_of(ions.begin(),ions.end(),[](const Ion& ion){return std::abs(ion.charge)==1;})) {
+        const auto [p,n]=charge_logs(0);
+        const double center=(n-p)/2;
+        const double margin=16*std::numeric_limits<double>::epsilon()*
+                            std::max({1.,std::abs(p),std::abs(n)});
+        const double left=center-margin,right=center+margin;
+        if(left>lo && right<hi && difference(left)<0 && difference(right)>0) {
+            negative=left;
+            positive=right;
+        }
+    }
     for(unsigned i=0;i<256;++i) {
         check(budget);const double mid=lo+(hi-lo)/2;
         if(mid==lo||mid==hi)break;
-        const double f=difference(mid);
-        if(f>0)hi=mid;else lo=mid;
+        if(mid>=positive || (mid>negative && difference(mid)>0))hi=mid;
+        else lo=mid;
     }
     const double phi=lo+(hi-lo)/2;const auto q=charge_logs(phi);
     if(std::abs(q.first-q.second)>1e-10)throw std::runtime_error("charge root unresolved");

@@ -66,6 +66,21 @@ void gas_charge_tests(){
  check(std::abs(mono.potential+std::log(3.))<1e-12 && std::abs(mono.log_z-std::log(7.))<1e-12,
        "monovalent charge potential and partition");
  check(std::abs(std::exp(mono.log_fractions.at(2))-3./7)<1e-12,"monovalent electron fraction");
+ // All four ions have the same weight at phi=skew, even when
+ // their initial weights would overflow or underflow in linear units.
+ for(double shift:{-700.,0.,700.})for(double skew:{-690.,-1e-12,0.,1e-12,690.}) {
+  std::vector<IonGasMember> members{{{1},1,shift+skew},{{3},1,shift+skew},
+                                   {{2},-1,shift-skew},{{0},-1,shift-skew}};
+  for(int order=0;order<2;++order) {
+   const auto q=evaluate_neutral_gas(members,{0.});
+   check(std::abs(q.potential-skew)<1e-12 && std::abs(q.log_z+shift-std::log(4.))<1e-12,
+         "shifted monovalent gas potential");
+   check(std::abs(q.mean_atoms.at(0)-1.5)<1e-12 && std::abs(q.covariance.at(0).at(0)-1)<1e-12,
+         "shifted monovalent gas derivatives");
+   for(double logx:q.log_fractions)check(std::abs(logx+std::log(4.))<1e-12,"shifted ion fraction");
+   std::reverse(members.begin(),members.end());
+  }
+ }
  // 2 exp(2 phi) = exp(-phi) needs the general charge solver.
  const auto mixed=evaluate_neutral_gas({{{1},2,0},{{0},-1,0}},{0.});
  check(std::abs(mixed.potential+std::log(2.)/3)<1e-12 &&
