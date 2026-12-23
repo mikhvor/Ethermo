@@ -1243,7 +1243,7 @@ DosPointLayout dos_point_layout(const DosJob& job) {
            !job.axis2.empty() || !job.values2.empty() || job.shock || job.no_sol ||
            (!fuel && !job.axis.empty() && job.axis!=(job.hp?"P":"V")) ||
            std::any_of(job.values.begin(),job.values.end(),[&](double v){return !(v>0) || !std::isfinite(job.hp && !fuel?v*1e6:v);}) ||
-           !job.nozzle_conditions_MPa.empty() || !job.nozzle_exit_pressures_MPa.empty() || job.nozzle_ratio_kind ||
+           (!job.hp && (!job.nozzle_conditions_MPa.empty() || !job.nozzle_exit_pressures_MPa.empty() || job.nozzle_ratio_kind)) ||
            !((m.axis=="I" && job.hp && !job.uv && !job.tv && !job.ps && !job.vs) || (m.axis=="U" && job.uv && !job.hp && !job.tv && !job.ps && !job.vs)) ||
            m.requested_values_kJ_kg.size()<2 || !point_limit ||
            m.effective_value_kJ_kg.has_value()!=(!fuel && job.composition_points.empty()) ||
@@ -1299,7 +1299,7 @@ DosPointLayout dos_point_layout(const DosJob& job) {
     layout.composition_varies=job.composition_points.size()>1;
     const bool known_axis=job.axis.empty() || job.axis==(volume_mode?"V":"P") || job.axis==thermal_axis;
     if(layout.composition_varies && (!known_axis || (job.values.empty()!=job.axis.empty()) || job.composition_points.size()>20 ||
-       (layout.two_axes ? !supports_dos_composition_grid(job) : !job.values2.empty())))
+       (layout.two_axes ? !supports_dos_composition_grid(job) && !supports_nozzle_grid(job) : !job.values2.empty())))
         throw std::runtime_error("Invalid combined DOS composition and thermodynamic series");
     layout.thermal_count=layout.two_axes?layout.values.size()*job.values2.size():layout.values.size();
     const auto compositions=layout.fuel_thermal?job.fuel_points.size():(layout.composition_varies?job.composition_points.size():std::size_t{1});
@@ -3278,10 +3278,12 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
        (job.shock_velocity_m_s && (!std::isfinite(*job.shock_velocity_m_s) || *job.shock_velocity_m_s<=0))))
         throw std::runtime_error("Ударная волна: неподдерживаемое сочетание входных данных");
     const bool fuel_nozzle=has_nozzle && !job.fuel_points.empty();
-    if((!job.fuel_thermal_axis.empty() || !job.fuel_thermal_values.empty()) && (has_nozzle || !job.fuel || !job.oxidizer))
-        throw std::runtime_error("FUEL/OX thermodynamic series cannot be combined with nozzle or missing components");
+    if((!job.fuel_thermal_axis.empty() || !job.fuel_thermal_values.empty()) && (!job.fuel || !job.oxidizer))
+        throw std::runtime_error("FUEL/OX thermodynamic series requires both components");
     const bool n_nozzle=has_nozzle && job.composition_points.size()>1;
-    const bool series_nozzle=fuel_nozzle || n_nozzle;
+    const bool chamber_grid=has_nozzle && !fuel_nozzle &&
+        (!job.axis.empty() || !job.values.empty() || !job.axis2.empty() || !job.values2.empty());
+    const bool series_nozzle=fuel_nozzle || n_nozzle || chamber_grid;
     if(fuel_nozzle)for(std::size_t i=0;i<job.fuel_points.size() && i<job.values.size();++i) {
         const auto& point=job.fuel_points[i];
         if(!std::isfinite(point.alpha) || point.alpha<=0 || point.alpha!=job.values[i] ||
@@ -3290,12 +3292,13 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
             throw std::runtime_error("Сопло: некорректная точка FUEL/OX");
     }
     if(has_nozzle && (job.shock || has_mx || !job.fixed_species.empty() || job.tv || job.uv || job.ps || job.vs ||
-       (!fuel_nozzle && (!job.values.empty() || job.fuel || job.oxidizer)) ||
-       (fuel_nozzle && (job.axis!="ALPHA" || job.fuel_points.size()>20 || job.values.size()!=job.fuel_points.size() || !job.fuel || !job.oxidizer)) ||
-       !job.values2.empty() || !job.axis2.empty() || job.composition_points.size()>20 ||
-       (!job.composition_points.empty() && (!job.axis.empty() || !job.values.empty() || job.fuel || job.oxidizer)) ||
+       (!fuel_nozzle && (job.fuel || job.oxidizer)) || (chamber_grid && !supports_nozzle_grid(job)) ||
+       (fuel_nozzle && (job.axis!="ALPHA" || !job.composition_points.empty() ||
+                        (job.fuel_thermal_axis.empty() && (!job.axis2.empty() || !job.values2.empty())) ||
+                        job.fuel_points.size()>20 || job.values.size()!=job.fuel_points.size() || !job.fuel || !job.oxidizer)) ||
+       job.composition_points.size()>20 || job.nozzle_ratio_conditions.size()>6 ||
        nozzle_conditions.size()>6 || std::any_of(nozzle_conditions.begin(),nozzle_conditions.end(),
-           [&](const auto& value){return value && (!std::isfinite(*value) || *value<=0 || *value>=job.pressure_MPa || !std::isfinite(*value*1e6));})))
+           [&](const auto& value){return value && (!std::isfinite(*value) || *value<=0 || *value>=minimum_chamber_pressure(job) || !std::isfinite(*value*1e6));})))
         throw std::runtime_error("Сопло: неподдерживаемое сочетание входных данных");
     if(fuel_nozzle || !job.fuel_thermal_axis.empty() || (job.energy_series_override && !job.fuel_points.empty())) {
         if(!job.fuel || !job.oxidizer)throw std::runtime_error("Missing FUEL/OX component");

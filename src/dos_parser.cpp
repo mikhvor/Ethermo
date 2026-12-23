@@ -899,25 +899,12 @@ static std::vector<double> expand_step(const DosStep& step, std::size_t limit) {
     return values;
 }
 
-static bool independent_dos_axes(const DosJob& job, bool single) {
-    // Applying a DEL or FIX to each composition does not couple the two
-    // axes. The same layout is checked before and after catalog loading.
-    const bool constrained=supports_constrained_grid(job);
-    // NoSol changes phase data only. Independent P/V and thermal axes
-    // are still meaningful for an otherwise ordinary series of mixtures.
-    const bool nosol=job.no_sol && ordinary_conditions_except_nosol(job) &&
-        job.fixed_species.empty() && job.exclusions.empty() &&
-        !job.astra_user_database && !job.astra_overlay_database;
-    if (job.energy_series_override || (!ordinary_dos_conditions(job) && !constrained && !nosol) ||
-        job.hp+job.uv+job.tv+job.ps+job.vs>1) return false;
+static bool valid_grid_axes(const DosJob& job,bool single) {
     const char* coordinate = job.tv || job.uv || job.vs ? "V" : "P";
     const char* thermal = job.hp ? "I" : job.uv ? "U" : (job.ps || job.vs) ? "S" : "T";
     if(single) {
         if((job.axis!=coordinate && job.axis!=thermal) || !job.axis2.empty() || !job.values2.empty())return false;
     } else if (!((job.axis==coordinate && job.axis2==thermal) || (job.axis==thermal && job.axis2==coordinate))) return false;
-    if ((job.astra_user_species || job.astra_user_database || job.astra_overlay_database) &&
-        !(constrained && job.astra_user_database && job.local_astra_catalog_source=="ASTRA.BAS") &&
-        !supports_astra_thermo_state(job)) return false;
     if ((job.hp || job.uv) && (!single || job.axis==thermal)) {
         // A complete set of component energies replaces the mixture energy.
         // It cannot define an independent I or U axis as well.
@@ -933,8 +920,44 @@ static bool independent_dos_axes(const DosJob& job, bool single) {
     return valid_axis(job.axis,job.values) && (single || valid_axis(job.axis2,job.values2));
 }
 
+static bool independent_dos_axes(const DosJob& job, bool single) {
+    // Applying a DEL or FIX to each composition does not couple the two
+    // axes. The same layout is checked before and after catalog loading.
+    const bool constrained=supports_constrained_grid(job);
+    // NoSol changes phase data only. Independent P/V and thermal axes
+    // are still meaningful for an otherwise ordinary series of mixtures.
+    const bool nosol=job.no_sol && ordinary_conditions_except_nosol(job) &&
+        job.fixed_species.empty() && job.exclusions.empty() &&
+        !job.astra_user_database && !job.astra_overlay_database;
+    if (job.energy_series_override || (!ordinary_dos_conditions(job) && !constrained && !nosol) ||
+        job.hp+job.uv+job.tv+job.ps+job.vs>1) return false;
+    if ((job.astra_user_species || job.astra_user_database || job.astra_overlay_database) &&
+        !(constrained && job.astra_user_database && job.local_astra_catalog_source=="ASTRA.BAS") &&
+        !supports_astra_thermo_state(job)) return false;
+    return valid_grid_axes(job,single);
+}
+
 bool supports_dos_composition_grid(const DosJob& job) {
     return independent_dos_axes(job,false);
+}
+
+bool supports_nozzle_grid(const DosJob& job) {
+    // Compositions vary outside the chamber grid. Each outlet belongs
+    // to the current chamber and does not add another state axis.
+    if(job.nozzle_conditions_MPa.empty() && job.nozzle_exit_pressures_MPa.empty() && !job.nozzle_ratio_kind)return false;
+    if(job.shock || job.uv || job.tv || job.ps || job.vs || !job.mixtures.empty() ||
+       !job.fixed_species.empty() || job.fuel || job.oxidizer || !job.fuel_points.empty() ||
+       job.astra_user_species || job.astra_user_database || job.astra_overlay_database)return false;
+    if(job.energy_series_override && (!job.hp || job.axis!="P" || !job.axis2.empty()))return false;
+    return valid_grid_axes(job,job.axis2.empty());
+}
+
+double minimum_chamber_pressure(const DosJob& job) {
+    if(job.fuel_thermal_axis=="P" && !job.fuel_thermal_values.empty())
+        return *std::min_element(job.fuel_thermal_values.begin(),job.fuel_thermal_values.end());
+    if(job.axis=="P" && !job.values.empty())return *std::min_element(job.values.begin(),job.values.end());
+    if(job.axis2=="P" && !job.values2.empty())return *std::min_element(job.values2.begin(),job.values2.end());
+    return job.pressure_MPa;
 }
 
 static bool matches_step(const DosStep& step,const std::vector<double>& values) {
@@ -1317,7 +1340,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
                 continue;
             }
             if(key=="PA" || key=="FOTH" || key=="DOTH" || key=="PS" || key=="WS") {
-                if(!keys.insert(key).second)fail("duplicate assignment "+key);
+                if(!keys.insert(key).second && (key=="PS" || key=="WS"))fail("duplicate assignment "+key);
                 if(key=="PS" || key=="WS") {const double value=number();if(!(value>0))fail(key=="PS"?"pressure must be positive":"shock velocity must be positive");if(key=="PS")shock_pressure=value;else shock_velocity=value;}
                 else {
                     if(keys.count("PA")+keys.count("FOTH")+keys.count("DOTH")>1)fail("PA, FOTH and DOTH are mutually exclusive");
@@ -1331,7 +1354,11 @@ DosJob Parser::parse(const AstraHeader* catalog) {
                         }
                         const double p=number();if(key=="PA" ? !(p>0) : !(p>=1))fail(key=="PA"?"pressure must be positive":"nozzle ratio must be at least one");return p;
                     };
-                    nozzle_conditions.push_back(value());
+                    const auto append=[&]() {
+                        if(nozzle_conditions.size()>=6)fail("nozzle condition supports at most six values");
+                        nozzle_conditions.push_back(value());
+                    };
+                    append();
                     while(true) {
                         ws();if(pos>=s.size()||s[pos]!=',')break;
                         const size_t save=pos++;ws();const char c=peek();
@@ -1341,7 +1368,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
                             next=token=="KP" && (pos>=s.size() || s[pos]!='=');pos=start;
                         }
                         if(!next){pos=save;break;}
-                        nozzle_conditions.push_back(value());if(nozzle_conditions.size()>6)fail("nozzle condition supports at most six values");
+                        append();
                     }
                 }
                 continue;
@@ -1402,9 +1429,10 @@ DosJob Parser::parse(const AstraHeader* catalog) {
         if(!ordinary_portions)fail("mixed element and mass inputs require an ordinary state");
         j.mixed_element_moles=raw;
     }
-    const bool fuel_grid=fuel_input && !j.shock && nozzle_conditions.empty() &&
-                         !j.no_sol && j.mixtures.empty() && !table_header;
-    if(repeated_axis && !allow_continuation && !fuel_grid)fail("duplicate state variable");
+    const bool fuel_grid=fuel_input && !j.shock && !j.no_sol && j.mixtures.empty() && !table_header;
+    const bool chamber_grid=!nozzle_conditions.empty() && !j.shock && !table_header && (pt||pi) &&
+                            (!fuel_input || fuel_grid);
+    if(repeated_axis && !allow_continuation && !fuel_grid && !chamber_grid)fail("duplicate state variable");
     // NoSol changes phase selection after the feed has been normalized.
     // Keep individual mass portions (and their energies) in the source.
     const bool nosol_portions=j.no_sol && syntax==DosFormulaSyntax::astra && !table_header &&
@@ -1451,9 +1479,10 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     if(j.freeze_temperature_K && !j.frozen_nozzle)
         j.warnings.push_back("Tfr без Frex игнорируется.");
     if(j.shock || !nozzle_conditions.empty()) {
-        if(step || (j.shock && fuel_input) || (composition_series && j.shock) || !j.fixed_species.empty() || !j.mixtures.empty() ||
-           std::any_of(state.begin(),state.end(),[](const auto& x){return x.second.size()!=1;}))
-            fail("Shock and nozzle do not support Step, thermodynamic series, FIX or MX; Shock also excludes composition series and FUEL/OX");
+        if((j.shock && (fuel_input || composition_series)) || !j.fixed_species.empty() || !j.mixtures.empty())
+            fail("Shock and nozzle do not support FIX or MX; Shock also excludes composition series and FUEL/OX");
+        if(!chamber_grid && (step || std::any_of(state.begin(),state.end(),[](const auto& x){return x.second.size()!=1;})))
+            fail("Step and thermodynamic series require a P,T or P,I chamber without Shock");
         if(!j.shock && !(pt||pi))fail("PA requires P,T or P,I");
         if(j.shock && std::any_of(j.components.begin(),j.components.end(),[](const DosComponent& c){return c.enthalpy_kJ_kg.has_value();}))
             fail("Shock does not support component energies");
@@ -1473,7 +1502,8 @@ DosJob Parser::parse(const AstraHeader* catalog) {
         j.warnings.push_back("Component and FUEL/OX energies are not used in V,S calculations; the specified mixture entropy is used instead.");
     if(fuel_input && vu && (j.fuel->energy_kJ_kg || j.oxidizer->energy_kJ_kg))
         fail("FUEL/OX component energies are unsupported with V,U; specify only mixture U");
-    const bool component_energy=(ordinary || (!table_header && plain_state && ordinary_dos_mode(j))) &&
+    const bool component_energy=(ordinary || (chamber_grid && !fuel_input && !j.no_sol) ||
+        (!table_header && plain_state && ordinary_dos_mode(j))) &&
         (pi||vu) && !j.components.empty() &&
         std::all_of(j.components.begin(),j.components.end(),[](const DosComponent& c){return c.enthalpy_kJ_kg.has_value();});
     // Step always describes the second parameter, regardless of the size of
@@ -1484,9 +1514,9 @@ DosJob Parser::parse(const AstraHeader* catalog) {
         DosStep requested{state[1].first,second_values[0],second_values[1],second_values[2],technical_units};
         requested.exact_end=exact_step_end(requested,step_literals);
         try {
-            second_values=expand_step(requested,(allow_continuation || component_energy)?extended_point_limit:256);
+            second_values=expand_step(requested,(!chamber_grid && (allow_continuation || component_energy))?extended_point_limit:256);
         } catch(const std::invalid_argument& error) {fail(error.what());}
-        if((allow_continuation && second_values.size()>1) || (component_energy && !table_header))
+        if((allow_continuation && second_values.size()>1) || (component_energy && !table_header && !chamber_grid))
             j.step=std::make_shared<const DosStep>(requested);
     }
     const auto to_si=[&](const std::string& key,double value) {
@@ -1516,7 +1546,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
             j.warnings.push_back("Введённая серия "+energy_axis+" заменена энергией компонентов для каждого состава.");
         }
     }
-    if(allow_continuation || fuel_grid) {
+    if(allow_continuation || fuel_grid || chamber_grid) {
         // ASTRA visits a run of equal coordinates once, including runs
         // within one assignment. Step still uses a list for its first
         // parameter. Composition rows and replaced energies keep their order.
@@ -1542,7 +1572,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
         j.axis2=state[1].first;for(double v:second_values)j.values2.push_back(to_si(j.axis2,v));
     } else if(first_series) {
         j.axis=state[0].first;for(double v:state[0].second)j.values.push_back(to_si(j.axis,v));
-    } else if((step||second_values.size()>1) && retain_thermodynamic_axis) {
+    } else if(((step && !chamber_grid)||second_values.size()>1) && retain_thermodynamic_axis) {
         j.axis=state[1].first;for(double v:second_values)j.values.push_back(to_si(j.axis,v));
     }
     j.tv=vt; j.uv=vu; j.ps=ps; j.vs=vs;
@@ -1552,7 +1582,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     for(const auto& value:nozzle_conditions) {
         if(j.nozzle_ratio_kind) {j.nozzle_ratio_conditions.push_back(value);continue;}
         if(!value) {j.nozzle_conditions_MPa.push_back(std::nullopt);continue;}
-        const double converted=to_si("P",*value);if(!(converted>0 && converted<j.pressure_MPa) || !std::isfinite(converted*1e6))fail("PA requires 0<PA<P");
+        const double converted=to_si("P",*value);if(!(converted>0 && converted<minimum_chamber_pressure(j)) || !std::isfinite(converted*1e6))fail("PA requires 0<PA<P");
         j.nozzle_exit_pressures_MPa.push_back(converted);j.nozzle_conditions_MPa.push_back(converted);
     }
     if(technical_units)j.warnings.push_back("Input technical units converted to SI: P from ata to MPa, I, U and component energies from kcal/kg to kJ/kg.");
@@ -1564,7 +1594,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
         if(axis=="S")for(double v:values)if(!std::isfinite(v*1000))fail("invalid series entropy value");
     };
     validate_series(j.axis,j.values);validate_series(j.axis2,j.values2);
-    if(composition_count>1 && two_axes && !supports_dos_composition_grid(j))
+    if(composition_count>1 && two_axes && !supports_dos_composition_grid(j) && !supports_nozzle_grid(j))
         fail("two-axis composition grids require an ordinary state with independent axes");
     const auto point_limit=dos_composition_point_limit(j);
     if(thermodynamic_count>point_limit)fail("too many points");

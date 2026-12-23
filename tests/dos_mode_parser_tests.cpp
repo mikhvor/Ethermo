@@ -224,7 +224,8 @@ int main(){try{
  auto fuel_nozzle=parse_dos("<Noion>P=.2,T=2000,PA=KP,.1,FUEL=(H2),OX=(O2),ALPHA=1,2;");
  check(fuel_nozzle.axis=="ALPHA" && fuel_nozzle.fuel_points.size()==2 && fuel_nozzle.nozzle_conditions_MPa.size()==2,"fuel nozzle parse");
  reject("<Noion<Shock>P=.1,I=0,V=1,WS=1,FUEL=(H2),OX=(O2),ALPHA=1;");
- reject("<Noion<Step>P=.2,T=2000,10,2100,PA=.1,FUEL=(H2),OX=(O2),ALPHA=1,2;");
+ const auto stepped_fuel=parse_dos("<Noion<Step>P=.2,T=2000,10,2100,PA=.1,FUEL=(H2),OX=(O2),ALPHA=1,2;");
+ check(stepped_fuel.fuel_thermal_axis=="T" && stepped_fuel.fuel_thermal_values.size()==11,"fuel nozzle Step");
  check(!n.shock && n.nozzle_exit_pressures_MPa.size()==2 && n.nozzle_exit_pressures_MPa[1]==.05 && n.axis.empty(),"PA parse");
  check(n.nozzle_conditions_MPa.size()==2 && *n.nozzle_conditions_MPa[0]==.08 && *n.nozzle_conditions_MPa[1]==.05,"numeric PA order");
  auto kp=parse_dos("<Noion>PA=kP,.03,KP,P=.1,T=1000,[N]=2;");
@@ -243,7 +244,7 @@ int main(){try{
  check(area.nozzle_ratio_kind==DosNozzleRatioKind::area && area.nozzle_ratio_conditions.size()==4 && !area.nozzle_ratio_conditions[0] && *area.nozzle_ratio_conditions[1]==2 && *area.nozzle_ratio_conditions[2]==1 && !area.nozzle_ratio_conditions[3] && area.nozzle_conditions_MPa.empty(),"FOTH order and kind");
  auto diameter=parse_dos("<InTE>P=10,T=1000,DOTH=1.5,KP,[N]=2;");
  check(diameter.nozzle_ratio_kind==DosNozzleRatioKind::diameter && diameter.nozzle_ratio_conditions.size()==2 && *diameter.nozzle_ratio_conditions[0]==1.5 && !diameter.nozzle_ratio_conditions[1],"DOTH dimensionless in technical units");
- for(const auto* x:{"P=1,T=1000,FOTH=.99,[N]=2;","P=1,T=1000,DOTH=0,[N]=2;","P=1,T=1000,FOTH=1e999,[N]=2;","P=1,T=1000,FOTH=2,PA=.1,[N]=2;","P=1,T=1000,PA=.1,DOTH=2,[N]=2;","P=1,T=1000,FOTH=2,DOTH=2,[N]=2;","P=1,T=1000,FOTH=2,FOTH=3,[N]=2;","P=1,T=1000,FOTH=1,2,3,4,5,6,7,[N]=2;","<Shock>P=1,I=1,V=1,WS=2,DOTH=2,[N]=2;","<Step>P=1,T=1000,1,1000,FOTH=2,[N]=2;","P=1,T=1000,FOTH=2,FIX=N2-.1,[N]=2;","V=1,T=1000,DOTH=2,[N]=2;"})reject(x);
+ for(const auto* x:{"P=1,T=1000,FOTH=.99,[N]=2;","P=1,T=1000,DOTH=0,[N]=2;","P=1,T=1000,FOTH=1e999,[N]=2;","P=1,T=1000,FOTH=2,PA=.1,[N]=2;","P=1,T=1000,PA=.1,DOTH=2,[N]=2;","P=1,T=1000,FOTH=2,DOTH=2,[N]=2;","P=1,T=1000,FOTH=1,2,3,4,5,6,7,[N]=2;","<Shock>P=1,I=1,V=1,WS=2,DOTH=2,[N]=2;","P=1,T=1000,FOTH=2,FIX=N2-.1,[N]=2;","V=1,T=1000,DOTH=2,[N]=2;"})reject(x);
  auto s=parse_dos("<Shock<Noion>V=.085,PS=50,[N]=2,I=.1,P=.01;");
  check(s.shock && s.shock_final_pressure_MPa && *s.shock_final_pressure_MPa==50 && s.hp && s.volume_m3_kg==.085 && s.axis.empty(),"shock parse");
  auto st=parse_dos("<InTE<Shock>I=1,P=2,V=.1,PS=4,(100%N2);");
@@ -253,7 +254,27 @@ int main(){try{
  auto swt=parse_dos("<InTE<Shock>I=1,P=2,V=.1,WS=1500,(100%N2);");
  check(swt.shock && swt.shock_velocity_m_s && *swt.shock_velocity_m_s==1500 && std::abs(swt.enthalpy_kJ_kg-4.184)<1e-12 && std::abs(swt.pressure_MPa-.196133)<1e-12,"shock WS technical units");
  for(const auto* x:{"<Shock>P=1,I=0,V=1,WS=0,[N]=2;","<Shock>P=1,I=0,V=1,WS=-1,[N]=2;","<Shock>P=1,I=0,V=1,WS=1e999,[N]=2;","<Shock>P=1,I=0,V=1,WS=2,WS=3,[N]=2;","<Shock>P=1,I=0,V=0,WS=2,[N]=2;","P=1,T=1000,WS=2,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,WS=3,[N]=2;","<Shock>P=1,I=0,V=1,WS=3,PA=.1,[N]=2;","<Shock>P=1,2,I=0,V=1,WS=3,[N]=2;"})reject(x);
- for(const auto* x:{"<Shock>P=1,I=0,V=1,[N]=2;","<Shock>P=1,I=0,V=1,PS=.9,[N]=2;","<Shock>P=1,I=0,V=0,PS=2,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,WS=3,[N]=2;","P=1,T=1000,PS=2,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,PA=.1,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,PS=3,[N]=2;","<Shock>P=1,2,I=0,V=1,PS=3,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,(100%N2[1]);","P=1,T=1000,PA=KPjunk,[N]=2;","P=1,T=1000,PA=KP,,[N]=2;","P=1,T=1000,PA=KP,.1,KP,.2,KP,.3,KP,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,PA=KP,[N]=2;","P=1,T=1000,PA=KP,FIX=N2-.1,[N]=2;","<Step>P=1,T=1000,1,1000,PA=KP,[N]=2;","P=1,T=1000,PA=1,[N]=2;","P=1,T=1000,PA=0,[N]=2;","P=1,T=1000,PA=.1,.2,.3,.4,.5,.6,.7,[N]=2;","P=1,T=1000,PA=.1,PA=.2,[N]=2;","<Step>P=1,T=1000,1,1000,PA=.1,[N]=2;","P=1,T=1000,PA=.1,MX1=k*Na,[Na]=1;","P=1,T=1000,PA=.1,FIX=N2-.1,[N]=2;","P=1,T=900,1000,PA=.1,(N1%N2),N1=100,90;","<Shock>P=1,I=0,V=1,WS=2,(N1%N2),N1=100;"})reject(x);
+ for(const auto* x:{"<Shock>P=1,I=0,V=1,[N]=2;","<Shock>P=1,I=0,V=1,PS=.9,[N]=2;","<Shock>P=1,I=0,V=0,PS=2,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,WS=3,[N]=2;","P=1,T=1000,PS=2,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,PA=.1,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,PS=3,[N]=2;","<Shock>P=1,2,I=0,V=1,PS=3,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,(100%N2[1]);","P=1,T=1000,PA=KPjunk,[N]=2;","P=1,T=1000,PA=KP,,[N]=2;","P=1,T=1000,PA=KP,.1,KP,.2,KP,.3,KP,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,PA=KP,[N]=2;","P=1,T=1000,PA=KP,FIX=N2-.1,[N]=2;","P=1,T=1000,PA=1,[N]=2;","P=1,T=1000,PA=0,[N]=2;","P=1,T=1000,PA=.1,.2,.3,.4,.5,.6,.7,[N]=2;","P=1,T=1000,PA=.1,MX1=k*Na,[Na]=1;","P=1,T=1000,PA=.1,FIX=N2-.1,[N]=2;","<Shock>P=1,I=0,V=1,WS=2,(N1%N2),N1=100;"})reject(x);
+ for(const std::string kind:{"FOTH","DOTH","PA"}) {
+    const auto request="P=10,T=2000,"+kind+"=2,KP,"+kind+"=3,[Ar]=1;";
+    const auto combined=parse_dos(request);
+    const auto& conditions=kind=="PA"?combined.nozzle_conditions_MPa:combined.nozzle_ratio_conditions;
+    check(conditions==std::vector<std::optional<double>>{2,std::nullopt,3},"lost repeated nozzle condition");
+    reject("P=10,T=2000,"+kind+"=2,3,4,5,6,7,"+kind+"=8,[Ar]=1;");
+    const auto constant=parse_dos("<Step>P=10,T=2000,1,2000,"+kind+"=2,[Ar]=1;");
+    check(constant.axis.empty() && constant.temperature_K==2000,"single chamber Step");
+ }
+ const auto grid=parse_dos("<Noion<Step>P=.2,P=.2,.3,T=2000,250,2500,PA=.1,(N0%He),(80%Ar),N0=20,50;");
+ check(grid.composition_points.size()==2 && grid.axis=="P" && grid.axis2=="T" &&
+       grid.values==std::vector<double>{.2,.3} && grid.values2==std::vector<double>{2000,2250,2500},
+       "nozzle P,T,Step,N grid");
+ const auto by_energy=parse_dos("<InTE>I=200,300,P=3,4,PA=1,(100%Ar[250]);");
+ check(by_energy.energy_series_override && by_energy.energy_series_override->requested_values_kJ_kg.size()==2 &&
+       by_energy.axis=="P" && by_energy.axis2.empty() && std::abs(by_energy.enthalpy_kJ_kg-1046)<1e-10 &&
+       std::abs(by_energy.values.at(1)-.392266)<1e-12,"chamber replaced I list and InTE pressures");
+ reject("<Noion<Step>P=.2,.3,T=2000,1,2064,PA=.1,(N0%He),(80%Ar),N0=20,50;");
+ reject("<InTE>T=1500,2000,P=3,1,PA=1,[Ar]=1;");
+ reject("P=.3,.2,T=2000,PA=.21,[Ar]=1;");
  const auto n_nozzle=parse_dos("P=1,T=1000,PA=.1,(N1%N2),N1=100;");
  check(n_nozzle.composition_points.size()==1 && n_nozzle.nozzle_conditions_MPa.size()==1,"single N nozzle parse");
  const auto n_nozzle_series=parse_dos("P=1,T=1000,PA=.1,(N1%N2),N1=100,90;");

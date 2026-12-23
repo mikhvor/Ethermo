@@ -1418,7 +1418,11 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     collapsed=parsed(job("<Noion>P=.1,.2,I=0,100,(50%N2[200]),(50%O2[400]);",*energy_args),0)
     assert [pt["value"] for pt in collapsed["points"]]==[.1,.2]
     assert all(pt["result"]["target_enthalpy_J"]==300000 for pt in collapsed["points"])
-    assert job("<Noion>P=.2,I=0,100,PA=.1,(50%N2[200]),(50%O2[400]);",*energy_args).returncode==2
+    chamber_energy="<Noion>P=.2,I=0,100,PA=.1,(50%N2[200]),(50%O2[400]);"
+    from_components=parsed(job(chamber_energy,*energy_args),0)
+    override=from_components["input"]["component_energy_override"]
+    assert override["requested_values"]==[0,100] and override["effective_value"]==300
+    assert from_components["points"]==parsed(job(chamber_energy.replace("I=0,100","I=0"),*energy_args),0)["points"]
     dens_source="<Noion>P=.1,T=2000,(75%N2[0 $ 1000]),(25%O2[0 $ 2000]);"
     dp=parsed(job(dens_source,*dens_args),0)["points"][0]
     assert dp["initial_mixture_density_status"]=="available"
@@ -1626,7 +1630,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     one_hp=parsed(job("<Noion<InTE>P=1,I=100,200,FUEL=(H2[0]),OX=(O2[0]),ALPHA=1;",*alpha_hp_args),0)
     assert len(one_hp["points"])==1 and one_hp["points"][0]["value"]==1
     assert one_hp["input"]["component_energy_override"]["requested_values"]==[100*4.184,200*4.184]
-    for bad in ("<Noion>P=.1,T=2000,2500,PA=.05,FUEL=(H2),OX=(O2),ALPHA=1,2;",
+    for bad in ("<Noion>P=.1,T=2000,2500,PA=.05,FIX=H2-.01,FUEL=(H2),OX=(O2),ALPHA=1,2;",
                 "<Noion>P=.1,I=1000,1e308,FUEL=(H2[0]),OX=(O2[0]),ALPHA=1,2;",
                 "<Noion>V=1,2,T=1000,0,FUEL=(H2),OX=(O2),ALPHA=1,2;"):
         assert job(bad,*fuel_nozzle_args).returncode==2
@@ -1675,11 +1679,27 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     fuel_auto=parsed(job(fuel_nozzle_src.replace("PA=KP,.1","PA=.1"),"--t-min","1000","--t-max","3000"),0)
     assert [p["value"] for p in fuel_auto["points"]]==[1,2]
     assert all(p["candidates"] and p["nozzle"]["sections"] for p in fuel_auto["points"])
+    chamber_fuel="<Noion<Step>P=.2,.3,T=2000,300,2300,PA=.1,FUEL=(H2),OX=(O2),ALPHA=1,2;"
+    fuel_grid=parsed(job(chamber_fuel,*fuel_nozzle_args),0)["points"]
+    assert [pt["parameters"] for pt in fuel_grid]==[
+        {"ALPHA":a,"P":p,"T":t} for a in (1,2) for p in (.2,.3) for t in (2000,2300)]
+    for i,pt in enumerate(fuel_grid[:4]):
+        axes=pt["parameters"]
+        solo=f'<Noion>P={axes["P"]},T={axes["T"]},PA=.1,FUEL=(H2),OX=(O2),ALPHA=1,2;'
+        for point,one in zip((pt,fuel_grid[i+4]),parsed(job(solo,*fuel_nozzle_args),0)["points"]):
+            assert point["result"]==one["result"] and point["nozzle"]["sections"]==one["nozzle"]["sections"]
     hp_source="<Noion>P=.2,I=0,PA=.1,FUEL=(H2[-2000]),OX=(O2[1000]),ALPHA=1,2;"
     hp=parsed(job(hp_source,"--candidates","H2,O2,H2O,H,O,OH","--t-min","1000","--t-max","6000"),0)
     assert [p["value"] for p in hp["points"]]==[1,2]
     assert abs(hp["points"][0]["result"]["target_enthalpy_J"]/1000-664.317)<1
     assert abs(hp["points"][1]["result"]["target_enthalpy_J"]/1000-822.212)<1
+    nozzle_hp_grid=parsed(job(hp_source.replace("P=.2,I=0","I=0,100,P=.2,.3"),
+                              "--candidates","H2,O2,H2O,H,O,OH","--t-min","1000","--t-max","6000"),0)
+    assert nozzle_hp_grid["input"]["component_energy_override"]["requested_values"]==[0,100]
+    assert [p["parameters"] for p in nozzle_hp_grid["points"]]==[
+        {"ALPHA":a,"P":p} for a in (1,2) for p in (.2,.3)]
+    for point,one in zip(nozzle_hp_grid["points"][::2],hp["points"]):
+        assert point["result"]==one["result"] and point["nozzle"]["sections"]==one["nozzle"]["sections"]
     partial_hp=parsed(job(hp_source,"--candidates","H2,O2,H2O,H,O,OH","--t-min","1000","--t-max","3200"),3)
     assert partial_hp["status"]=="partial" and [p["status"] for p in partial_hp["points"]]==["error","ok"]
     assert "nozzle" not in partial_hp["points"][0] and partial_hp["points"][1]["nozzle"]["sections"]
@@ -2225,11 +2245,48 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert [p["status"] for p in bad_n]==["error","ok"] and len(bad_n[1]["nozzle"]["sections"])==1
     n_text=job(f"<Noion>P=.2,T=2000,PA=.1,{n_mixture};",*nozzle_args,"--dos-output")
     assert n_text.returncode==0 and "N0" in n_text.stdout.decode("utf-8")
-    for invalid in ("<Noion>P=.2,T=1900,2000,PA=.1,(N0%N2),N0=100;",
-                    "<Noion<Shock>P=.1,I=1,V=1,WS=1000,(N0%N2),N0=100;"):
-        assert job(invalid,*nozzle_args).returncode==2
-    invalid_nozzle=job("<Noion>P=.2,T=1900,2000,PA=.1,(N0%N2),N0=80,60;",*nozzle_args)
-    assert invalid_nozzle.returncode==2 and b'thermodynamic series' in invalid_nozzle.stderr and b'composition series, FIX' not in invalid_nozzle.stderr
+    assert job("<Noion<Shock>P=.1,I=1,V=1,WS=1000,(N0%N2),N0=100;",*nozzle_args).returncode==2
+
+    # Each chamber has its own expansion. ASTRA visits the second axis first.
+    chamber_src="<Noion>P=.2,.3,T=2000,2500,PA=.1,[Ar]=1;"
+    chambers=parsed(job(chamber_src,*auto_args),0)["points"]
+    chamber_axes=[(.2,2000),(.2,2500),(.3,2000),(.3,2500)]
+    assert [p["parameters"] for p in chambers]==[{"P":p,"T":t} for p,t in chamber_axes]
+    for point,(p,t),expected in zip(chambers,chamber_axes,(1515.7,1894.66,1288.78,1610.98)):
+        one=parsed(job(f"<Noion>P={p},T={t},PA=.1,[Ar]=1;",*auto_args),0)["points"][0]
+        assert point["candidates"]==["Ar"] and point["result"]==one["result"]
+        assert point["nozzle"]["sections"]==one["nozzle"]["sections"]
+        assert abs(point["nozzle"]["sections"][0]["exit_state"]["temperature_K"]-expected)<.1
+    stepped_src="<Noion<Step>P=.2,.3,T=2000,500,2500,PA=.1,[Ar]=1;"
+    assert parsed(job(stepped_src,*auto_args),0)["points"]==chambers
+    rendered=job(chamber_src,*auto_args,"--dos-output")
+    assert rendered.returncode==0
+    report=rendered.stdout.decode("utf-8")
+    assert report.count("СОПЛО: P выхода")==4
+    assert [line.split() for line in report.splitlines() if line.startswith("Точка ")]==[
+        f"Точка {i} P = {p} МПа T = {t} K".split() for i,(p,t) in enumerate(chamber_axes,1)]
+
+    hp_grid=parsed(job("<Noion<Frex>I=850,900,P=.2,.3,PA=.1,PA=.08,[Ar]=1;",*auto_args),0)["points"]
+    hp_axes=[(850,.2),(850,.3),(900,.2),(900,.3)]
+    assert [p["parameters"] for p in hp_grid]==[{"I":h,"P":p} for h,p in hp_axes]
+    for point,(h,p) in zip(hp_grid,hp_axes):
+        one=parsed(job(f"<Noion<Frex>I={h},P={p},PA=.1,.08,[Ar]=1;",*auto_args),0)["points"][0]
+        assert point["result"]==one["result"] and point["nozzle"]["sections"]==one["nozzle"]["sections"]
+
+    for column in ("100","80,60"):
+        series=parsed(job(f"<Noion>P=.2,T=1900,2000,PA=.1,(N0%N2),N0={column};",*nozzle_args),0)["points"]
+        assert [(p["composition"]["variables"]["N0"],p["value"]) for p in series]==[
+            (int(n),t) for n in column.split(",") for t in (1900,2000)]
+    mixtures=chamber_src.replace("[Ar]=1","(N0%He),(N1%Ar),N0=50,20,N1=50,80")
+    mixed=parsed(job(mixtures,*auto_args),0)["points"]
+    assert len(mixed)==8
+    for i,point in enumerate(mixed):
+        he=50 if i<4 else 20
+        p,t=chamber_axes[i%4]
+        assert point["composition"]["variables"]=={"N0":he,"N1":100-he}
+        assert point["parameters"]=={"P":p,"T":t}
+        one=parsed(job(f"<Noion>P={p},T={t},PA=.1,({he}%He),({100-he}%Ar);",*auto_args),0)["points"][0]
+        assert point["result"]==one["result"] and point["nozzle"]["sections"]==one["nozzle"]["sections"]
     condensed_args=("--candidates","K,Na,K2,Na2,KNa,K(L),Na(L)","--t-min","1008.9","--t-max","1010.1")
     condensed_src="<Noion>P=.1,T=1010,PA=.099,[K]=1,[Na]=1;"
     condensed_nozzle=parsed(job(condensed_src,*condensed_args),0)

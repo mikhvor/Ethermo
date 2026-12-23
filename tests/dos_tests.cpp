@@ -1083,7 +1083,6 @@ static void verify_repeated_state_axes() {
           "repeated pressure for a fuel pair");
     rejected("<Noion<NoSol>P=.1,T=1000,T=1500,[He]=1;","repeat with NoSol");
     for(const auto* input:{"<Noion<NoSol>P=.1,P=.2,T=1000,[He]=1;",
-                           "<Noion>P=.2,P=.3,T=2000,PA=.1,[He]=1;",
                            "<Noion<Shock>P=.1,I=1,V=.1,P=.2,WS=8000,(100%N2);",
                            "<Noion>P=.1,T=1000,P=.2,[Na]=1,[K]=1,MX1=k*Na,k*K;"})
         rejected(input,"first axis continuation in a special mode");
@@ -3773,8 +3772,8 @@ int main() {
             check(outcome.points[0].error.find("Calculation cancelled")!=std::string::npos && dos_json(outcome).find("\"pressure_trace\":{\"status\":\"ok\"")!=std::string::npos,"outer cancellation diagnostics missing");
         }
         {
-            // Direct DosJob callers cannot bypass the fixed-state / one-N
-            // restrictions enforced by the parser.
+            // Reject malformed chamber coordinates even when a caller
+            // supplies the DosJob directly.
             auto series_job=parse_dos("<Noion>P=.2,T=2000,PA=.1,(N0%N2),N0=100;");
             series_job.composition_points.resize(21,series_job.composition_points.front());
             bool rejected_series=false;
@@ -3782,9 +3781,21 @@ int main() {
             check(rejected_series,"direct nozzle accepted more than 20 N compositions");
             auto axis_job=parse_dos("<Noion>P=.2,T=2000,PA=.1,(N0%N2),N0=100;");
             axis_job.axis="T";axis_job.values={1900,2000};
-            bool rejected_axis=false;
-            try {(void)execute_dos(axis_job,{},data);}catch(const std::runtime_error&){rejected_axis=true;}
-            check(rejected_axis,"direct nozzle accepted N with temperature series");
+            const auto invalid_grid=[&](const DosJob& invalid) {
+                try {(void)execute_dos(invalid,{},data);}
+                catch(const std::runtime_error&){return true;}
+                return false;
+            };
+            axis_job.axis2="T";axis_job.values2={2000,2200};
+            check(invalid_grid(axis_job),"direct nozzle accepted duplicate axes");
+            axis_job.axis2="P";axis_job.values2={.2,std::numeric_limits<double>::quiet_NaN()};
+            check(invalid_grid(axis_job),"direct nozzle accepted invalid pressure");
+            axis_job.values2.clear();
+            check(invalid_grid(axis_job),"direct nozzle accepted missing second axis values");
+            axis_job.axis2.clear();axis_job.values2={.2,.3};
+            check(invalid_grid(axis_job),"direct nozzle accepted unnamed second axis");
+            axis_job.values2.clear();axis_job.axis="I";
+            check(invalid_grid(axis_job),"direct P,T nozzle accepted I series");
             auto nested=parse_dos("<Noion>P=.1,T=1000,1500,2000,(N0%N2),(N1%O2),N0=80,60,N1=20,40;");
             auto token=std::make_shared<CancellationState>();
             CommandSolvers cancelling{[&](const Request&,const std::vector<Species>&)->Result {

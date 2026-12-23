@@ -146,6 +146,8 @@ bool ordinary_dos_temperature_state(const DosJob&);
 bool supports_astra_thermo_state(const DosJob&);
 bool dos_species_compatible(const ElementVector& species_atoms, const ElementVector& input_elements);
 bool supports_dos_composition_grid(const DosJob&);
+bool supports_nozzle_grid(const DosJob&);
+double minimum_chamber_pressure(const DosJob&);
 // Includes both state axes, with or without a series of N compositions.
 std::size_t dos_composition_point_limit(const DosJob&);
 std::vector<std::string> dos_default_candidates();
