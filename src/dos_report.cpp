@@ -3772,7 +3772,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                 point.vs_result.reset();
                 point.shock_result.reset();
                 point.partial_shock=false;
-                if(automatic_shock_ps)point.temperature_candidates.clear();
+                if(automatic_shock_ps)point.shock_candidates.clear();
                 point.shock_velocity_result.reset();
                 point.empirical_mx_result.reset();
                 point.empirical_mx_inverse.reset();
@@ -4130,7 +4130,10 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                         if(scan.roots.empty())throw std::runtime_error("Shock PS: решение по энергии в проверенных интервалах не найдено.");
                         if(scan.extended)point.warnings.push_back("Shock PS: решение найдено вне стандартного интервала 1000–4000 К при дополнительном поиске.");
                         if(scan.roots.size()>1) {
-                            for(auto& root:scan.roots)point.temperature_candidates.push_back(std::move(root.tp_result));
+                            point.shock_candidates=std::move(scan.roots);
+                            if(std::any_of(point.shock_candidates.begin(),point.shock_candidates.end(),[](const auto& state) {
+                                return state.tp_result.gas_only_condensed_volume_ignored;
+                            }))point.warnings.push_back("Shock PS: в вариантах с конденсатом учитывается только объём газа.");
                             active_budget->checkpoint();
                             throw std::runtime_error("Shock PS: найдено несколько решений. Уточните границы температуры.");
                         }
@@ -5234,9 +5237,11 @@ std::string empirical_mx_json(const EmpiricalMXResult& r,unsigned group_id) {
     for(size_t i=0;i<r.amounts.size();++i){if(i)o<<',';const auto& a=r.amounts[i];o<<"{\"name\":"<<q(a.name)<<",\"amount_mol\":"<<a.moles<<",\"phase\":"<<q(a.condensed?"condensed":"gas");if(r.phase_indices.at(i)==1)o<<",\"solution_group\":"<<q("MX"+std::to_string(group_id));o<<'}';}
     o<<"],\"warnings\":[";for(size_t i=0;i<r.warnings.size();++i){if(i)o<<',';o<<q(r.warnings[i]);}o<<"]}";return o.str();
 }
-std::string dos_shock_json(const ShockResult& s) {
-    std::ostringstream o;o.imbue(std::locale::classic());o<<std::setprecision(17)
-      <<"{\"tp_result\":"<<json(s.tp_result)<<",\"internal_energy_J_kg\":"<<s.internal_energy_J_kg
+std::string dos_shock_json(const ShockResult& s,bool include_state=true) {
+    std::ostringstream o;o.imbue(std::locale::classic());o<<std::setprecision(17)<<'{';
+    if(include_state)o<<"\"tp_result\":"<<json(s.tp_result);
+    else o<<"\"temperature_K\":"<<s.tp_result.temperature_K;
+    o<<",\"internal_energy_J_kg\":"<<s.internal_energy_J_kg
       <<",\"hugoniot_residual_J_kg\":"<<s.hugoniot_residual_J_kg<<",\"energy_scale_J_kg\":"<<s.energy_scale_J_kg;
     if(s.expansion)o<<",\"expansion\":true";
     else o<<",\"particle_velocity_jump_m_s\":"<<s.particle_velocity_jump_m_s<<",\"shock_speed_relative_to_upstream_m_s\":"<<s.shock_speed_m_s;
@@ -5856,11 +5861,19 @@ std::string dos_json(const DosResult& r) {
             o<<",\"temperature_hint\":{\"range_K\":["<<hint.lower_K<<','<<hint.upper_K
              <<"],\"temperature_K\":"<<hint.temperature_K<<",\"nasa_fallback\":"<<(hint.nasa_fallback?"true":"false")<<"}";
         }
-        if(!p.temperature_candidates.empty()) {
+        if(p.alternative_count()) {
             o<<",\"temperature_candidates\":[";
-            for(std::size_t j=0;j<p.temperature_candidates.size();++j) {
+            for(std::size_t j=0;j<p.alternative_count();++j) {
                 if(j)o<<',';
-                o<<json(p.temperature_candidates[j]);
+                o<<json(p.alternative(j));
+            }
+            o<<']';
+        }
+        if(!p.shock_candidates.empty()) {
+            o<<",\"shock_candidates\":[";
+            for(std::size_t j=0;j<p.shock_candidates.size();++j) {
+                if(j)o<<',';
+                o<<dos_shock_json(p.shock_candidates[j],false);
             }
             o<<']';
         }
@@ -6038,6 +6051,12 @@ std::string dos_report(const DosResult& r) {
     const bool technical=r.job.print_technical_units;
     const auto energy_unit=technical?"ккал/кг":"кДж/кг";
     const double energy_divisor=technical?4.184:1.;
+    const auto print_shock_motion=[&](const ShockResult& shock) {
+        if(shock.expansion)o<<"Расширение при повышении давления. Скорости не определены.\n";
+        else o<<"Перепад скорости вещества, м/с = "<<shock.particle_velocity_jump_m_s
+              <<"\nСкорость фронта относительно исходного газа, м/с = "<<shock.shock_speed_m_s<<'\n';
+        for(const auto& w:shock.warnings)o<<"ПРЕДУПРЕЖДЕНИЕ: "<<w<<'\n';
+    };
     const auto print_gas_fractions=[&](const Result& v) {
         double gas_moles=0;
         for(const auto& x:v.amounts) if(!x.condensed) gas_moles+=x.moles;
@@ -6187,7 +6206,7 @@ std::string dos_report(const DosResult& r) {
         if (!common_candidates && !p.shock_segment_search) {
             o<<candidate_label;
             if (p.candidates.empty())
-                o << (p.temperature_candidates.empty() ? "список отсутствует" : "см. состав каждого варианта");
+                o << (!p.alternative_count() ? "список отсутствует" : "см. состав каждого варианта");
             for (const auto& name : p.candidates) o<<name<<' ';
             o<<'\n';
         }
@@ -6395,15 +6414,22 @@ std::string dos_report(const DosResult& r) {
                  <<hint.lower_K<<"–"<<hint.upper_K<<" К. При повторном расчёте найдено T = "
                  <<hint.temperature_K<<" К."<<std::setprecision(precision)<<'\n';
             }
-            if(!p.temperature_candidates.empty()) {
+            if(p.alternative_count()) {
                 o<<"Найденные варианты для уточнения диапазона."
                   <<(r.job.print_mode==DosPrintMode::molar?" Состав в моль/кг.\n":"\n");
                 const auto precision=o.precision();
-                for(const auto& candidate:p.temperature_candidates) {
+                for(std::size_t i=0;i<p.alternative_count();++i) {
+                    const auto& candidate=p.alternative(i);
                     o<<std::setprecision(std::numeric_limits<double>::max_digits10)
                      <<"T = "<<candidate.temperature_K<<" К"<<std::setprecision(precision)
                      <<", P = "<<report_coordinate(candidate.pressure_Pa/(technical?98066.5:1e6))<<(technical?" кгс/см²":" МПа")
                      <<", H = "<<candidate.properties.enthalpy_J/(technical?4184.:1000.)<<' '<<energy_unit<<'\n';
+                    if(!p.shock_candidates.empty()) {
+                        const auto& shock=p.shock_candidates.at(i);
+                        o<<"Невязка ударной адиабаты, "<<(technical?"ккал/кг":"Дж/кг")<<" = "
+                         <<shock.hugoniot_residual_J_kg/(technical?4184.:1.)<<'\n';
+                        print_shock_motion(shock);
+                    }
                     if(prc) {
                         print_prc(candidate.amounts,candidate.properties.ideal_gas_volume_m3);
                         continue;
@@ -6489,10 +6515,7 @@ std::string dos_report(const DosResult& r) {
              <<"\nНевязка ударной адиабаты, "<<(technical?"ккал/кг":"Дж/кг")<<" = "<<(technical?shock.hugoniot_residual_J_kg/4184:shock.hugoniot_residual_J_kg)
              <<'\n';
             if(p.partial_shock)o<<"ЧАСТИЧНЫЙ РЕЗУЛЬТАТ Shock PS\n";
-            if(shock.expansion)o<<"Расширение при повышении давления. Скорости не определены.\n";
-            else o<<"Перепад скорости вещества, м/с = "<<shock.particle_velocity_jump_m_s
-                  <<"\nСкорость фронта относительно исходного газа, м/с = "<<shock.shock_speed_m_s<<'\n';
-            for(const auto& w:shock.warnings)o<<"ПРЕДУПРЕЖДЕНИЕ: "<<w<<'\n';
+            print_shock_motion(shock);
             if(p.shock_velocity_result) {
                 const auto& velocity=*p.shock_velocity_result;
                 o<<"Заданный WS (перепад скорости вещества), м/с = "<<velocity.target_velocity_jump_m_s

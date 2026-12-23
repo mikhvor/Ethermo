@@ -7,6 +7,32 @@
 using namespace ethermo;
 static void check(bool x,const char* s){if(!x)throw std::runtime_error(s);}
 int main(){try {
+    {
+        // A downward jump in fitted enthalpy yields two distinct valid
+        // states. Only the colder one has a compression speed.
+        Interval low{1000,1600,{}};low.coefficients[2]=2.5;
+        auto high=low;high.minimum_K=1600;high.maximum_K=4000;
+        high.coefficients[7]=-2.25*(1900-1300);
+        Species atom{"H",{0,1},false,{low,high},false,0,"analytic"};
+        auto job=parse_dos("<Noion<Shock>P=.1,I=1,V=1,PS=.2,[H]=1;");
+        const double nr=gas_constant / *element_basis_kg(atom.atoms);
+        job.volume_m3_kg=nr*1600/200000;
+        job.enthalpy_kJ_kg=(2.25*nr*1300-50000*job.volume_m3_kg)/1000;
+        const auto report=execute_dos(job,{}, {atom});
+        const auto& point=report.points.at(0);
+        const auto text=dos_report(report),encoded=dos_json(report);
+        check(!point.shock_result && !point.error.empty() &&
+              encoded.find("\"temperature_candidates\":[")!=std::string::npos,"PS lost multiple roots");
+        const auto unique=[](const std::string& value,const char* key){
+            auto pos=value.find(key);
+            return pos!=std::string::npos && value.find(key,pos+1)==std::string::npos;
+        };
+        check(unique(encoded,"\"expansion\":true") && unique(encoded,"\"shock_speed_relative_to_upstream_m_s\":") &&
+              unique(encoded,"\"particle_velocity_jump_m_s\":") && encoded.find("nan")==std::string::npos,
+              "PS alternatives lost the direction or reported undefined speeds");
+        check(unique(text,"Скорость фронта относительно исходного газа") && unique(text,"Скорости не определены."),
+              "PS text confused expansion with compression");
+    }
     const auto base=parse_dos("<Noion<PrP>P=.1,T=1000,(100%N2);");
     const auto diagnostic=parse_dos("<Noion<PrP<Contr<Last<1-5<10-10>P=.1,T=1000,(100%N2);");
     const auto warning=[](const DosJob& job){return std::count_if(job.warnings.begin(),job.warnings.end(),[](const auto& w){return w.find("подробный вывод итераций")!=std::string::npos && w.find("недоступен")!=std::string::npos;});};

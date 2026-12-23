@@ -105,6 +105,14 @@ struct DosPoint {
     std::vector<std::pair<std::string,double>> fixed_species;
     // Alternative local states for an ambiguous ASTRA inverse point, never a selected result.
     std::vector<Result> temperature_candidates;
+    // PS needs the velocity/expansion diagnostics of each alternative.
+    std::vector<ShockResult> shock_candidates;
+    std::size_t alternative_count() const {
+        return shock_candidates.empty() ? temperature_candidates.size() : shock_candidates.size();
+    }
+    const Result& alternative(std::size_t i) const {
+        return shock_candidates.empty() ? temperature_candidates.at(i) : shock_candidates.at(i).tp_result;
+    }
     struct TemperatureHint {
         double lower_K, upper_K, temperature_K;
         bool nasa_fallback;
