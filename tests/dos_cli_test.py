@@ -3772,8 +3772,20 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
             missing=parsed(job(f"{header}P=.1,T=1500,FUEL=({metal}),OX=(Cl2),ALPHA=1;"),3)
             assert missing["status"]=="partial" and missing["points"][0]["status"]=="ok"
             assert any(metal+"Cl" in w for w in missing["points"][0]["warnings"])
-    xenon=parsed(job("<Noion>P=.1,T=1500,FUEL=(H2Xe),OX=(O2),ALPHA=1;"),3)
-    assert xenon["status"]=="partial" and any("Xe2" in w for w in xenon["points"][0]["warnings"])
+    for mode in ("Noion", "Ion"):
+        xenon_feed = "P=.1,T=1500,FUEL=(H2Xe),OX=(O2),ALPHA=.5,1;"
+        original = parsed(job(f"<{mode}>" + xenon_feed), 3)
+        nosol = parsed(job(f"<{mode}<NoSol>" + xenon_feed), 3)
+        supplemented = parsed(job(f"<{mode}<Incomp>" + xenon_feed +
+                                  "\nXe02,900,1800,40,5,0,0,0,0,0,0;\nEND"), 3)
+        for report in (original, nosol, supplemented):
+            assert report["status"] == "partial" and len(report["points"]) == 2
+        for base, transformed, added in zip(original["points"], nosol["points"], supplemented["points"]):
+            assert any("Xe2" in w and "Incomp" in w and "вместо FUEL" not in w for w in base["warnings"])
+            assert any("Xe2" in w and "NoSol" in w for w in transformed["warnings"])
+            assert transformed["result"] == base["result"]
+            assert added["status"] == "ok" and products(added)["Xe02"] > 0
+            assert not any("Xe2" in w for w in added.get("warnings", []))
     omit=parsed(job("<Noion>P=.1,T=1500,FUE=(H2),OX=(O2),AL=.5,ALPH=1,DEL=H9,H;"),0)
     assert len(omit["points"])==2 and all("H" not in p["candidates"] for p in omit["points"])
     assert any("DEL=H9" in w for w in omit["warnings"])

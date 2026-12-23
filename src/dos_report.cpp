@@ -2952,7 +2952,8 @@ static bool needs_temperature_hint(const DosPoint& p) {
 }
 
 static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts,const std::vector<Species>& supplied_data,
-        const CommandSolvers& solvers,std::shared_ptr<CancellationState> cancellation,TemperatureChecks& checks) {
+        const CommandSolvers& solvers,std::shared_ptr<CancellationState> cancellation,TemperatureChecks& checks,
+        bool nosol_from_nasa=false) {
     CalculationBudget external_budget(checks.deadline, {}, cancellation);
     external_budget.checkpoint();
     std::optional<DosJob> selected_mx;
@@ -3286,7 +3287,10 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
         const bool carbon_uv_auto_disabled=bool(transformed.carbon_model) && inner_opts.uv_temperature_auto;
         if(carbon_uv_auto_disabled)inner_opts.uv_temperature_auto=false;
         external_budget.checkpoint();
-        auto out=execute_dos_pass(inner,inner_opts,job.shock ? data : transformed.species,solvers,cancellation,checks);
+        // A NoSol snapshot copies the gases unchanged. Keep their source
+        // for completeness checks that rely on the built-in catalog.
+        auto out=execute_dos_pass(inner,inner_opts,job.shock ? data : transformed.species,solvers,cancellation,checks,
+                                  !job.shock && &data==&nasa_species());
         out.options.uv_temperature_auto=opts.uv_temperature_auto;
         if(carbon_uv_auto_disabled)out.warnings.push_back("NoSol C(L): автоматическое расширение диапазона V,U отключено; температуры вне 200–6000 K не проверены.");
         out.job=job;
@@ -3500,7 +3504,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
     const auto is_xe2 = [](const auto& species) {
         return !species.condensed && species.charge == 0 && species.atoms == xe2_atoms;
     };
-    const bool check_xe2 = automatic && &supplied_data == &nasa_species() &&
+    const bool check_xe2 = automatic && (&supplied_data == &nasa_species() || nosol_from_nasa) &&
         !job.hp && !job.tv && !job.uv && !job.ps && !job.vs && !job.shock && !has_nozzle && !has_mx &&
         std::none_of(job.exclusions.begin(),job.exclusions.end(),is_xe2) &&
         std::none_of(job.fixed_species.begin(),job.fixed_species.end(),is_xe2);
@@ -4350,9 +4354,11 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                     return is_xe2(species) && std::find(point.candidates.begin(),point.candidates.end(),species.name) != point.candidates.end();
                 });
                 if (!selected_dimer) {
-                    point.warnings.push_back(job.fuel
-                        ? "Состав неполон, поскольку для Xe2 нет термоданных при этой температуре. Для расчёта с Incomp задайте состав в молях вместо FUEL/OX."
-                        : "Состав неполон, поскольку для Xe2 нет термоданных при этой температуре. Для нейтрального расчёта P,T можно задать запись Xe2 через Incomp.");
+                    std::string warning="Состав неполон, поскольку для Xe2 нет термоданных при этой температуре. ";
+                    warning+=nosol_from_nasa
+                        ? "В режиме NoSol используется встроенная база NASA, в которой нет Xe2."
+                        : "Для расчёта P,T можно задать запись Xe2 через Incomp с подходящим интервалом температур.";
+                    point.warnings.push_back(std::move(warning));
                     missing_xe2 = true;
                 }
             }
