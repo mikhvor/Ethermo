@@ -2980,6 +2980,38 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     spaced=parsed(job("<Noion>P=.1,T=2000,(n 1%N2),N 1=1;", "--candidates", "N2"),0)
     assert spaced["points"][0]["composition"]["variables"] == {"N1":1}
     composition = parsed(job("<Noion>P=.1,T=2000,(N0%N2),(N9%O2),N0=75,50,N9=25,50;", "--candidates", "N2,O2"), 0)
+    # ASTRA 4/pc accepts the N assignments before the portions, as well
+    # as ten independent columns whose He and Ar portions add by row.
+    for mixture, expected in (
+        ("N5=20,40,N2=80,60,(N5%He),(N2%Ar)", ((20,80),(40,60))),
+        ("N0=10,20,(N0%He),N1=40,30,(N0%He),(N1%Ar),(N1%Ar)", ((20,80),(40,60))),
+        ("(N0%He),(N1%He),(N2%He),(N3%He),(N4%He),\n"
+         "(N5%Ar),(N6%Ar),(N7%Ar),(N8%Ar),(N9%Ar),\n"
+         "N0=1,10,N1=2,9,N2=3,8,N3=4,7,N4=5,6,\n"
+         "N5=6,5,N6=7,4,N7=8,3,N8=9,2,N9=10,1", ((15,40),(40,15))),
+    ):
+        points = parsed(job("<Noion>P=.1,T=1000,\n" + mixture + ";"), 0)["points"]
+        assert len(points) == len(expected)
+        for point, (he, ar) in zip(points, expected):
+            assert set(point["candidates"]) == {"Ar", "He"}
+            actual = {s["name"]: s["amount_mol"] for s in point["result"]["species"]}
+            for name, percent, mass in (("He", he, 4.002602), ("Ar", ar, 39.948)):
+                assert abs(actual[name] - 1000 * percent / ((he + ar) * mass)) < 1e-8
+
+    # Completeness of the two bracket fields is independent. A missing
+    # density does not suppress an energy, and fractions need not sum to 100.
+    for state, field in (("P=.1,I=2000", "target_enthalpy_J"), ("V=1,U=2000", "target_internal_energy_J")):
+        for ar_data in ("[1000$2]", "[1000]", ""):
+            src = f"<Noion>{state},(N5%He[5000$1]),(N2%Ar{ar_data}),\nN5=.2,.4,N2=.8,.6;"
+            points = parsed(job(src), 0)["points"]
+            assert len(points) == 2
+            for point, energy, density in zip(points, (1800, 2600), (5/3, 10/7)):
+                assert abs(point["result"][field] - (energy if ar_data else 2000) * 1000) < 1e-6
+                if "$" in ar_data:
+                    assert abs(point["initial_mixture_density"] - density) < 1e-10
+                else:
+                    assert point["initial_mixture_density"] is None
+
     # Composition varies outside the temperature loop, as observed in ASTRA.
     nested_src="<Noion>P=.1,T=1000,1500,2000,(N0%N2[0$1000]),(N1%O2[0$2000]),N0=80,60,N1=20,40;"
     nested=parsed(job(nested_src,"--candidates","N2,O2"),0)["points"]
