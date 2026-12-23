@@ -3670,16 +3670,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
         if(empirical_inverse) { point.empirical_mx_inverse_trace=std::make_shared<EmpiricalMXInverseTrace>();
             point.empirical_mx_inverse_trace->requested_temperature_K={opts.t_min,opts.t_max};
             point.empirical_mx_inverse_trace->searched_temperature_K={selection_min,selection_max}; }
-        // No catalog has been consulted for a rejected composition. Do not
-        // let that row attribute a BAS file to a NASA-only series.
-        if(prepared.elements && !job.composition_catalogs.empty())
-            point.catalog=job.composition_catalogs.at(prepared.composition_index);
-        point.incomp_bas=prepared.elements && incomp_bas &&
-            (point.catalog==DosPoint::Catalog::common || point.catalog==DosPoint::Catalog::supplement);
         point.input_elements=prepared.fuel_elements;point.oxidizer_fuel_ratio=prepared.oxidizer_fuel_ratio;
         if (astra_series) point.input_elements = prepared.elements;
         else {
-            point.catalog=single_source;
             point.warnings = std::move(single_point_warnings);
             if (user_astra) point.candidates = single_point_candidates;
         }
@@ -3716,6 +3709,14 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
             if(!prepared.error.empty())throw std::runtime_error(prepared.error);
             const double p=prepared.p,t=prepared.t,h=prepared.h,v=prepared.v,u=prepared.u,s=prepared.s;
             const auto inventory=inventory_for(*prepared.elements);
+            // Retain the input even for a failed FIX, but only attribute
+            // thermodynamic data once the feed passes the balance check.
+            point.inventory_valid=true;
+            if(!astra_series)point.catalog=single_source;
+            else if(!job.composition_catalogs.empty())
+                point.catalog=job.composition_catalogs.at(prepared.composition_index);
+            point.incomp_bas=incomp_bas &&
+                (point.catalog==DosPoint::Catalog::common || point.catalog==DosPoint::Catalog::supplement);
             const auto& point_elements=inventory.total;
             const auto& free_elements=inventory.free;
             const bool specified=inventory.specified();
@@ -4555,8 +4556,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
         if(std::any_of(result.points.begin(),result.points.end(),[](const auto& p){return p.incomp_bas;})) {
             result.warnings.push_back("Incomp: основа дополнения — газы и конденсаты ASTRA.BAS. Полная эквивалентность DOSBox не установлена.");
             const bool nasa=std::any_of(result.points.begin(),result.points.end(),[&](const auto& p) {
-                return !p.skipped && (job.composition_points.empty() || p.input_elements) &&
-                    p.catalog!=DosPoint::Catalog::bas && (!p.incomp_bas || p.ion_catalog_kind==ion_bas_kind);
+                return p.inventory_valid && p.catalog!=DosPoint::Catalog::bas && (!p.incomp_bas || p.ion_catalog_kind==ion_bas_kind);
             });
             if(!nasa)result.thermodynamic_data={"user_supplied_astra_unverified",std::nullopt,std::nullopt};
             // A BAS-only implicit electron must not leak into a NASA
@@ -4583,7 +4583,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
             result.thermodynamic_data=thermodynamic_data_provenance(nasa_species());
             bool bas=false;
             for(auto& point:result.points) {
-                if(point.catalog==DosPoint::Catalog::nasa || point.skipped || !point.input_elements)continue;
+                if(point.catalog==DosPoint::Catalog::nasa || !point.inventory_valid)continue;
                 point.catalog=DosPoint::Catalog::bas;
                 bas=true;
             }
@@ -5370,8 +5370,7 @@ struct CompositionSource {
 };
 
 bool report_incomp_base(const DosJob& job,const DosPoint& point) {
-    return job.astra_overlay_database && !point.skipped &&
-        (job.composition_points.empty() || point.input_elements) &&
+    return job.astra_overlay_database && point.inventory_valid &&
         (point.catalog==DosPoint::Catalog::common || point.catalog==DosPoint::Catalog::supplement);
 }
 

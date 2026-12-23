@@ -96,6 +96,7 @@ struct DosPoint {
     bool skipped{};
     std::vector<std::string> warnings;
     std::string ion_catalog_kind;
+    bool inventory_valid{}; // Source selection follows the composition and FIX balance checks.
     bool incomp_bas{}; // Explicit or installed supplement over the local binary catalog.
     Catalog catalog{Catalog::common};
     std::vector<DosSpeciesDataSource> ion_species_sources;

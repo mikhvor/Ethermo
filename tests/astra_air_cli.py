@@ -1838,6 +1838,29 @@ def check_install(long_path=False):
         assert set(helium["points"][0]["candidates"]) == {"He+", "e-"}
         bas.write_bytes(data)
 
+        # A nonempty mixture can fail FIX before choosing any point data.
+        # Keep the original inventory without assigning a source to that row.
+        for coord in ("P=.1", "V=1"):
+            for column in ("0,1", "1,.001"):
+                for explicit in (False, True):
+                    job = f"<Noion>{coord},T=9000,[H]=N0,[Ar]=1,N0={column},FIX=H2-.1;"
+                    if explicit:
+                        job = job.replace("<Noion>", "<Noion<Incomp>") + "\nAr,300,6000,35,5,0,0,0,0,0,0;\nEND"
+                    report = invoke(job)
+                    active, failed = sorted(report["points"], key=lambda p: p["status"] != "ok")
+                    assert failed["status"] == "error" and "FIX exceeds" in failed["error"]
+                    assert failed["element_moles"]["Ar"] > 0 and not failed["candidates"]
+                    assert "incomp_base" not in failed and "thermodynamic_data" not in failed
+                    assert active["status"] == "ok" and "H" in active["candidates"]
+                    fix_info = report["thermodynamic_data"]
+                    assert "incomp_bas_sha256" not in fix_info and "local_astra_catalog_source" not in fix_info
+                    if explicit:
+                        assert active["incomp_base"] == "NASA9_pinned"
+                    else:
+                        assert fix_info["kind"] == active["thermodynamic_data"]["kind"] == "NASA9_pinned"
+                    rendered = invoke(job, "--dos-output")
+                    assert "Основа Incomp — ASTRA.BAS" not in rendered and "Термоданные точки — ASTRA.BAS" not in rendered
+
         # A gas supplied only by the text supplement is an effective
         # exclusion. Remove both of its fits and leave the He fit intact.
         he = "He,300,6000,45,5,0,0,0,0,0,1000;\n"
