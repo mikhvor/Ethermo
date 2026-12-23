@@ -342,6 +342,11 @@ bool warned(const DosPoint& point,std::string_view text) {
     return false;
 }
 
+double amount(const Result& state,std::string_view name) {
+    for(const auto& item:state.amounts)if(item.name==name)return item.moles;
+    throw std::runtime_error("missing product "+std::string(name));
+}
+
 const Result& direct_state(const DosPoint& point) {
     check(!point.skipped && point.error.empty() && point.output && point.output->snapshot,
           "missing direct calculation");
@@ -2844,10 +2849,7 @@ void check_dos_examples(const std::filesystem::path& path) {
         apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
         return execute_dos(job,{},nasa_species());
     };
-    const auto amount=[](const Result& state,std::string_view name) {
-        for(const auto& item:state.amounts)if(item.name==name)return item.moles;
-        throw std::runtime_error("missing demonstration product "+std::string(name));
-    };
+
     // DEMO1: normalize the 106 input parts before replacing the specified I.
     const auto acetylene=run("<inSI<prte<prm<ion>\r\nvar=demo1,p=.1,I=0,(26%C2H2[226.75]),(80%O2[0]);");
     const auto& point=acetylene.points.at(0);
@@ -3659,6 +3661,29 @@ void check_installed(const std::filesystem::path& path) {
         check(std::abs(state.temperature_K-expected)<1e-4 && state.max_kkt_residual<=1e-8 &&
               (state.properties.ideal_gas_volume_m3>0)==carrier && !state.ideal_solution_model,
               "MX pure Ag solution changed after an indeterminate phase probe");
+    }
+    // The zero-potential gas is almost entirely Al2O3. Retrying from
+    // the neutral solution must still solve the charged equilibrium.
+    for(const std::string extra:{"",",MX2=K*CaO"}) {
+        auto job=parse_dos("<Ion>P=.1,T=3000,(50%SiO2),(30%Al2O3),(20%CaO),MX1=K*SiO2,K*Al2O3"+extra+";");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        const auto& state=direct_state(report.points.at(0));
+        check(report.job.mx_catalog && state.ionized && state.ideal_solution_model && state.max_kkt_residual<=1e-8 &&
+              std::abs(amount(state,"SiO2(c)")-4.7552)<.0002 &&
+              std::abs(amount(state,"Al2O3(c)")-2.94229)<.0002 &&
+              std::abs(amount(state,"CaSiO3(c)")-3.56637)<.0002 && amount(state,"CaO(c)")==0,
+              "MX oxide condensates after charged restart");
+        for(double residual:state.element_residuals_mol)
+            check(std::abs(residual)<1e-8,"MX oxide element balance");
+        double positive=0,negative=0;
+        for(const auto& a:state.amounts) {
+            if(a.charge>0)positive+=a.charge*a.moles;
+            if(a.charge<0)negative-=a.charge*a.moles;
+            if(a.name=="SiO2(c)" || a.name=="Al2O3(c)")check(a.solution_group==1,"lost MX1 oxide");
+        }
+        check(amount(state,"e-")>0 && positive>0 && std::abs(negative/positive-1)<1e-9,
+              "MX neutral start replaced the final ion balance");
     }
     // A pressure probe at 7536.40095 Pa used to cycle at 850 K.
     // Reinitialising from the solution must keep a positive vapour.

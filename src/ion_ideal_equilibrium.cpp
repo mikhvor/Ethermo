@@ -5,6 +5,7 @@
 #include <limits>
 #include <set>
 #include <stdexcept>
+#include <string_view>
 #include <utility>
 
 namespace ethermo {
@@ -290,6 +291,53 @@ KernelResult projected(const std::vector<Phase>& phases,const V& b,double scale,
  return solve_active(phases,b,scale,std::move(seed.potentials),std::move(seed.phase_amounts),
                      std::move(seed.active),seed.iterations);
 }
+KernelResult from_neutral(const std::vector<Phase>& phases,V b,
+                          const ethermo::IdealTPRequest& request,const std::vector<ethermo::Species>& data){
+ // At zero potentials a strongly bound molecule can dominate the gas
+ // Jacobian. Recover each element potential from a neutral monatomic gas
+ // in the same MX system, then restore all charged species for Newton.
+ auto neutral=request;
+ neutral.gas_species.clear();
+ const auto& gas=phases.front();
+ std::vector<size_t> atoms(b.size(),gas.members.size());
+ V lambda(b.size());
+ for(size_t j=0;j<gas.members.size();++j){
+  checkpoint();
+  const auto& s=gas.members[j];
+  if(s.z)continue;
+  const auto atom=std::find(s.a.begin(),s.a.end(),1.);
+  if(atom!=s.a.end() && std::count_if(s.a.begin(),s.a.end(),[](double n){return n>0;})==1){
+   const auto e=static_cast<size_t>(atom-s.a.begin());
+   atoms[e]=neutral.gas_species.size();
+   lambda[e]=s.g+gas.target;
+  }
+  neutral.gas_species.push_back(request.gas_species[j]);
+ }
+ if(std::find(atoms.begin(),atoms.end(),gas.members.size())!=atoms.end())
+  throw ethermo::TPSingularError("singular");
+ const auto seed=ethermo::solve_ideal_tp(neutral,data);
+ V amounts(phases.size(),0);
+ for(size_t j=0;j<seed.result.amounts.size();++j){
+  checkpoint();
+  amounts[seed.phase_indices[j]]+=seed.result.amounts[j].moles;
+ }
+ if(!(amounts[0]>0))throw ethermo::TPSingularError("singular");
+ const double scale=*std::max_element(b.begin(),b.end());
+ for(size_t e=0;e<b.size();++e){
+  const double fraction=seed.result.amounts[atoms[e]].moles/amounts[0];
+  if(!(fraction>0))throw ethermo::TPSingularError("singular");
+  lambda[e]+=std::log(fraction);
+  b[e]/=scale;
+  if(!std::isfinite(lambda[e]) || !(b[e]>1e-12))throw ethermo::TPSingularError("singular");
+ }
+ std::vector<size_t> active;
+ for(size_t k=0;k<amounts.size();++k)if(amounts[k]>0){
+  amounts[k]/=scale;
+  if(!std::isfinite(amounts[k]) || !(amounts[k]>0))throw ethermo::TPSingularError("singular");
+  active.push_back(k);
+ }
+ return solve_active(phases,b,scale,std::move(lambda),std::move(amounts),std::move(active),seed.result.iterations);
+}
 KernelResult finish(const std::vector<Phase>& p,const V& b,const std::vector<size_t>& active,
                     const V& x,const Trial& y,double scale,unsigned iterations){
   const size_t m=b.size();
@@ -312,10 +360,11 @@ KernelResult finish(const std::vector<Phase>& p,const V& b,const std::vector<siz
 
 };
 
+enum class IonStart { initial, saturation, neutral };
 } // namespace
 namespace ethermo {
 static IdealTPResult solve_ion_ideal_tp_once(const IdealTPRequest& request,const std::vector<Species>& data,
-                                            const detail::BinaryVolumeStart* seed,bool restart=false,double volume=0,const Result* pure=nullptr) {
+                                            const detail::BinaryVolumeStart* seed,IonStart start=IonStart::initial,double volume=0,const Result* pure=nullptr) {
  const auto checkpoint=[&](){if(request.budget)request.budget->checkpoint();}; checkpoint();
  if(!std::isfinite(request.temperature_K)||request.temperature_K<=0 || !std::isfinite(request.pressure_Pa)||request.pressure_Pa<=0) throw std::invalid_argument("Invalid ideal TP temperature or pressure");
  std::vector<int> active_elements; V inventory;
@@ -344,7 +393,9 @@ static IdealTPResult solve_ion_ideal_tp_once(const IdealTPRequest& request,const
  if(volume){req.pressure_Pa=0;req.volume_m3=volume;}
  std::vector<int> core;
  auto solved=pure ? detail::retry_from_pure(kernel,phases,inventory,ordered,group_indices,*pure,req,active_elements,core) :
-    seed ? detail::retry_binary_volume(kernel,phases,inventory,*seed) : restart ?
+    seed ? detail::retry_binary_volume(kernel,phases,inventory,*seed) :
+    start==IonStart::neutral ? kernel.from_neutral(phases,inventory,request,data) :
+    start==IonStart::saturation ?
     detail::saturated_binary(kernel,phases,inventory,req,active_elements,ordered,core,true) :
     kernel.solve(phases,inventory);
  IdealTPResult out;out.phase_indices=std::move(group_indices);
@@ -382,13 +433,13 @@ static IdealTPResult solve_ion_ideal_tp_once(const IdealTPRequest& request,const
  if(!std::isfinite(prop.enthalpy_J)||!std::isfinite(prop.entropy_J_per_K)||!std::isfinite(prop.gibbs_energy_J)||!std::isfinite(prop.frozen_heat_capacity_J_per_K)||!std::isfinite(prop.ideal_gas_volume_m3))throw TPNumericalError("Ideal TP properties not representable");
  try{detail::check_binary_traces(req,request,active_elements,core,ordered,out.result,gas_n);}
  catch(const TPNumericalError&){
-  if(restart)throw;
+  if(start!=IonStart::initial)throw;
   throw TPSingularError(mx_trace_balance_failure);
  }
  checkpoint();return out;
 }
 IdealTPResult detail::saturated_ion_binary_tv(const IdealTPRequest& request,const std::vector<Species>& data,double volume) {
- return solve_ion_ideal_tp_once(request,data,nullptr,true,volume);
+ return solve_ion_ideal_tp_once(request,data,nullptr,IonStart::saturation,volume);
 }
 IdealTPResult detail::retry_ion_ideal_tp(const IdealTPRequest& request,const std::vector<Species>& data,
                                          const BinaryVolumeStart& seed) {
@@ -396,15 +447,21 @@ IdealTPResult detail::retry_ion_ideal_tp(const IdealTPRequest& request,const std
 }
 IdealTPResult detail::retry_ion_ideal_tp(const IdealTPRequest& request,const std::vector<Species>& data,
                                          const Result& pure) {
- return solve_ion_ideal_tp_once(request,data,nullptr,false,0,&pure);
+ return solve_ion_ideal_tp_once(request,data,nullptr,IonStart::initial,0,&pure);
 }
 IdealTPResult solve_ion_ideal_tp(const IdealTPRequest& request,const std::vector<Species>& data) {
  try{return solve_ion_ideal_tp_once(request,data,nullptr);}
- catch(const TPSingularError&){
-  if(std::none_of(request.condensed_groups.begin(),request.condensed_groups.end(),
-                  [](const auto& group){return group.size()==2;}))throw;
-  try{return solve_ion_ideal_tp_once(request,data,nullptr,true);}
-  catch(const std::runtime_error&){ /* Preserve the original failure on an unsuccessful restart. */ }
+ catch(const TPSingularError& error){
+  const auto& groups=request.condensed_groups;
+  if(std::any_of(groups.begin(),groups.end(),[](const auto& group){return group.size()==2;})){
+   try{return solve_ion_ideal_tp_once(request,data,nullptr,IonStart::saturation);}
+   catch(const std::runtime_error&){ /* Preserve the original failure on an unsuccessful restart. */ }
+  }
+  if(std::string_view(error.what())!=mx_trace_balance_failure &&
+     std::any_of(groups.begin(),groups.end(),[](const auto& group){return group.size()>1;})){
+   try{return solve_ion_ideal_tp_once(request,data,nullptr,IonStart::neutral);}
+   catch(const std::runtime_error&){ /* Report the initial singular system if no restart verifies. */ }
+  }
   throw;
  }
 }
