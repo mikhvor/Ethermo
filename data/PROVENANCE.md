@@ -66,6 +66,12 @@ for matching. All thermodynamic properties of these solution components
 come from `ASTRA.BAS`. The solid records supply no coefficients or additional
 candidates for calculations with the embedded NASA subset.
 
+For silver in `MX`, the pinned file (lines 10982–10991, Cox 1989, p. 228)
+identifies `Ag(cr)` at 300–1235.08 K and `Ag(L)` at 1235.08–6000 K. Both
+records specify one Ag atom. Ethermo checks the formula and atom counts
+and uses the ranges as phase references only. The common endpoint is
+ambiguous. Neither record adds coefficients to the embedded NASA subset.
+
 The subset includes eight neutral alkali chloride records from NASA. Gaseous
 `KCl`, `K2Cl2`, `NaCl` and `Na2Cl2` cover 300–1000 and 1000–6000 K. For
 `KCl(cr)` the intervals are 300–500 and 500–1044 K, and `KCl(L)` covers

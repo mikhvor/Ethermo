@@ -1769,6 +1769,54 @@ void check_salt_traces(const std::filesystem::path& path) {
 }
 
 // Exercise the phase check even when no private ASTRA.BAS is installed.
+void check_silver_mx_ranges() {
+    auto job=parse_dos("<Noion>P=.1,I=100,[Ag]=1,[Ar]=1,MX1=K*Ag;");
+    auto catalog=std::make_shared<DosMxCatalog>();
+    catalog->species={{"Ag(c)",inputs({"Ag"}),true,{{200,6500,{}}},false,0,""}};
+    job.mx_catalog=catalog;
+    const auto covered=[&](double lo,double hi) {
+        DosOptions opts;
+        opts.t_min=lo;
+        opts.t_max=hi;
+        return mx_catalog_gap(job,opts,{job.elements},nullptr).empty();
+    };
+    check(covered(300,1235.079) && covered(1235.081,6000),"MX lost verified Ag phase ranges");
+    check(!covered(299,400) && !covered(1200,1235.08) && !covered(1235.08,1250) &&
+          !covered(1200,1300) && !covered(5999,6001),"MX Ag missing or ambiguous phase accepted");
+    check(std::none_of(nasa_species().begin(),nasa_species().end(),[](const auto& sp){
+        return sp.name=="Ag(cr)" || sp.name=="Ag(L)";
+    }),"MX Ag phase reference leaked into NASA products");
+}
+
+void check_silver_solution(const std::filesystem::path& path) {
+    auto job=parse_dos("<Noion<PrFull>P=.00576435791868,T=600,850,1000,1200,1400,1450,1600,1800,1899,"
+                       "[Ag]=1,[Ar]=1,MX1=K*Ag;");
+    apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+    const auto report=execute_dos(job,{},nasa_species());
+    check(report.job.mx_catalog && report.job.local_astra_catalog_source=="ASTRA.BAS" &&
+          report.status=="partial" && report.points.size()==9,"MX Ag series lost BAS");
+    // DOSBox prints rounded amounts. Near the disappearance of Ag(c)
+    // at 1899 K the vapor difference is about 0.00108 mol/kg.
+    const double temperatures[]{600,850,1000,1200,1400,1450,1600,1800,1899};
+    const double vapor[]{1.07e-16,1.840e-9,7.154e-7,.0001936,.0090474,.0198448,.156969,1.70102,6.65107};
+    for(size_t i=0;i<report.points.size();++i) {
+        const auto& point=report.points[i];
+        const auto& state=direct_state(point);
+        check(state.temperature_K==temperatures[i] && state.max_kkt_residual<=1e-8,"MX silver state");
+        std::map<std::string,double> n;
+        for(const auto& a:state.amounts) {
+            check(a.solution_group==(a.name=="Ag(c)"?1:0),"MX Ag phase mapping");
+            n[a.name]=a.moles;
+        }
+        check(n.size()==3 && n.at("Ag(c)")>0 && std::abs(n.at("Ag")/vapor[i]-1)<.003 &&
+              std::abs(n.at("Ag")-vapor[i])<.0011,"MX Ag vapor disagrees with DOSBox");
+        check(std::abs(n.at("Ag")+n.at("Ag(c)")-n.at("Ar"))<1e-8 &&
+              std::abs(n.at("Ar")-6.76517)<.00002,"MX Ag or Ar balance");
+        check(std::any_of(point.astra_intervals.begin(),point.astra_intervals.end(),
+              [](const auto& row){return row.species=="Ag(c)" && row.active;}),"MX Ag properties source");
+    }
+}
+
 void check_silicon_mx_ranges() {
     auto job=parse_dos("<Noion>P=.1,I=0,[Si]=2,[O]=1,MX1=K*Si,K*Si1O2;");
     auto catalog=std::make_shared<DosMxCatalog>();
@@ -3082,6 +3130,7 @@ void check_installed(const std::filesystem::path& path) {
         check_constrained_vapor(path);
         check_peroxide(path);
         check_salt_traces(path);
+        check_silver_solution(path);
         check_silicon_solution(path);
         check_fluoride_solutions(path);
         check_halide_gas_traces(path);
@@ -3537,6 +3586,7 @@ int main(int argc,char** argv) try {
     check_damage(bytes);
     check_pure_condensate_report(bytes);
     check_incomp_tables();
+    check_silver_mx_ranges();
     check_silicon_mx_ranges();
     if(argc==2)check_installed(std::filesystem::u8path(argv[1]));
     std::cout << "ASTRA binary catalog index checks passed\n";

@@ -53,6 +53,17 @@ std::string phase_kind(const std::string& name,bool pinned) {
 // Consult only the identity and temperature range of the pinned phases.
 std::string bas_phase(const Species& row,double lo,double hi,const CalculationBudget* budget) {
     const auto formula=spelling(row.name.substr(0,row.name.find('(')));
+    // The pinned NASA file has Ag(cr) and Ag(L) outside the embedded
+    // subset. They share the melting endpoint, so neither single-phase
+    // interval may include that point. All properties still come from BAS.
+    if(formula=="AG"){
+        ElementVector silver{};
+        silver[element_index("Ag").value()]=1;
+        if(row.atoms!=silver)return {};
+        if(lo>=300. && hi<1235.08)return "solid";
+        if(lo>1235.08 && hi<=6000.)return "liquid";
+        return {};
+    }
     std::string phase;
     for(const auto& ref:nasa_species()){
         if(budget)budget->checkpoint();
