@@ -2010,6 +2010,26 @@ def check_install(long_path=False):
             same_state(chosen["result"], reference["result"])
         invoke(inline, "--candidates", "N2,MissingGas", expected=2, error_source=b"MissingGas")
 
+        # A user gas can replace Xe2 in BAS but keep its input name over NASA.
+        xenon = ("<Noion<Incomp>P=.1,T=1000,9000,1100,[Xe]=1,[Ar]=1;\n"
+                 "Xe02,800,9500,50,5,0,0,0,0,0,-20000;\nEND")
+        bases = ["ASTRA.BAS", "NASA9_pinned", "ASTRA.BAS"]
+        fixed = invoke(xenon.replace(";", ",FIX=Xe2-.1;", 1))["points"]
+        assert [p["incomp_base"] for p in fixed] == bases
+        assert fixed[1]["fixed_species"] == [{"input": "Xe2", "resolved": "Xe02", "amount_mol_per_kg": .1}]
+        for point, name in zip(fixed, ("Xe2", "Xe02", "Xe2")):
+            assert point["status"] == "ok" and not {"Xe2", "Xe02"}.intersection(point["candidates"])
+            dimer, = [s for s in point["result"]["species"] if s["name"] in ("Xe2", "Xe02")]
+            assert dimer["name"] == name and dimer["amount_mol"] == .1
+        automatic = invoke(xenon)["points"]
+        assert [p["incomp_base"] for p in automatic] == bases
+        for names in ("Ar,Xe,Xe2", "Ar,Xe,Xe02"):
+            replay = invoke(xenon, "--candidates", names)["points"]
+            assert [p["incomp_base"] for p in replay] == bases
+            for point, ref in zip(replay, automatic):
+                assert point["status"] == ref["status"] == "ok"
+                same_state(point["result"], ref["result"])
+
         # A cold replacement must not force a hot NASA fallback to use a
         # graphite fit outside its domain. Explicitly required phases still fail.
         hot = "<Noion<Incomp>P=.1,T=6500,9000,[C]=1,[O]=1;\nK*C,800,1500,50,5,0,0,0,0,0,-20000;\nEND"

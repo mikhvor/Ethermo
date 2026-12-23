@@ -847,6 +847,40 @@ void check_incomp_tables(const std::filesystem::path& path={}) {
               manual.points[1].error.find("Xe2")!=std::string::npos,
               "fallback lost the warning or silently dropped requested Xe2 for Xe");
     }
+    for(const std::string mode:{"Noion","Ion"})for(const std::string axis:{"P=.1","V=1"}) {
+        const auto prefix="<"+mode+"<Incomp>"+axis+",T=";
+        const std::string xenon=",[Xe]=1,[Ar]=1,FIX=Xe2-.1;\nXe02,800,9500,50,5,0,0,0,0,0,-20000;\nEND";
+        const auto series=run(prefix+"1000,9000,1100"+xenon);
+        for(std::size_t i=0;i<3;++i) {
+            const auto& pt=series.points.at(i);
+            const auto& state=direct_state(pt);
+            const auto& fixed=pt.fixed_species.empty()?series.fixed_species:pt.fixed_species;
+            const std::string name=i==1?"Xe02":"Xe2";
+            check(pt.incomp_bas==(i!=1) && fixed.size()==1 && fixed.front().first==name && fixed.front().second==.1 &&
+                  std::find(pt.candidates.begin(),pt.candidates.end(),name)==pt.candidates.end(),
+                  "Incomp lost the fixed dimer identity across bases");
+            const auto solo=run(prefix+std::to_string(int(state.temperature_K))+xenon);
+            check(amounts(solo).at(name)==.1 && std::count_if(state.amounts.begin(),state.amounts.end(),
+                [&](const auto& a){return a.name==name && a.moles==.1;})==1 &&
+                direct_state(solo.points.front()).properties.enthalpy_J==state.properties.enthalpy_J,
+                "Incomp grid changed the fixed dimer or its properties");
+        }
+        // A BAS replacement remains a replacement even if NASA lacks
+        // the corresponding phase. A very negative fit exposes reuse.
+        const auto salt=prefix+"1000,9000,1100,[Na]=1,[Cl]=1,[Ar]=1";
+        const std::string table=";\nK*NaCl,800,1500,50,5,0,0,0,0,0,-2000000;\nEND";
+        const auto free=run(salt+table);
+        const auto& hot=free.points.at(1);
+        check(hot.output && !hot.incomp_bas && warned(hot,"пропущен") &&
+              hot.astra_overlays.at(0).kind=="omitted" && !hot.astra_overlays.at(0).active &&
+              std::find(hot.candidates.begin(),hot.candidates.end(),"NaCl(c)")==hot.candidates.end() &&
+              free.points.at(0).incomp_bas && free.points.at(2).incomp_bas && free.points.at(2).output,
+              "Incomp extrapolated an unavailable BAS condensate on NASA");
+        const auto bound=run(salt+",FIX=K*NaCl-.1"+table);
+        check(!bound.points.at(1).output && bound.points.at(1).error.find("NaCl(c)")!=std::string::npos &&
+              bound.points.at(0).output && bound.points.at(2).output,
+              "Incomp dropped FIX or lost valid neighbours of the missing condensate");
+    }
     for(const std::string element:{"Dy","Ho","Tm","Lu"})for(const std::string mode:{"Noion","Ion"}) {
         const auto header="<"+mode+"<Incomp>V=1,T=500,1000,2000,";
         const auto table=";\nK*"+element+",800,1500,50,5,0,0,0,0,0,-20000;\nEND";

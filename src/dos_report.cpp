@@ -1600,11 +1600,19 @@ void extend_nickel_condensate(Species& phase,double t,std::vector<std::string>& 
     warnings.push_back(message.str());
 }
 
+// Only a row actually matched in BAS can identify the same replacement
+// after a point switches to the NASA base.
+struct IncompFallbackNames {
+    std::map<std::string,std::string> gases;
+    std::set<std::string> condensates;
+};
+
 class AstraPointCatalog {
 public:
     AstraPointCatalog(const std::vector<Species>& records, bool overlay, bool ionized, bool automatic_installed_overlay,
                       const CalculationBudget& budget, const std::string& local_source,const AstraBasIndex* index,
-                      bool implicit_electron=false,const std::vector<Species>* overlay_base=nullptr)
+                      bool implicit_electron=false,const std::vector<Species>* overlay_base=nullptr,
+                      IncompFallbackNames* fallback=nullptr)
         : rows_(records), overlay_(overlay), automatic_installed_overlay_(automatic_installed_overlay), budget_(budget),
           strict_source_(local_source.empty() ? "Inbibl" : local_source) {
         if(!overlay_ || !rows_.empty())
@@ -1623,10 +1631,23 @@ public:
                            species.condensed!=row.condensed || formula_spelling(species.name)!=spelling)continue;
                         if(group.original || !replaced.insert(&species).second)
                             throw std::runtime_error("Incomp: ambiguous replacement in ASTRA.BAS for "+row.name);
+                        if(fallback) {
+                            if(row.condensed)fallback->condensates.insert(group.name);
+                            else if(!row.charge && species.name!=group.name) {
+                                // Both names belong to this neutral row. The
+                                // atom vector and ordered formula matched above.
+                                aliases_.emplace(group.name,species.name);
+                                fallback->gases.emplace(species.name,group.name);
+                            }
+                        }
                         group.original=&species;
                         group.name=species.name;
                     }
                 }
+            }
+            if(!overlay_base && fallback) {
+                aliases_=fallback->gases;
+                bas_condensates_=fallback->condensates;
             }
             std::set<const Species*> replaced_phases;
             if(!overlay_base)for(auto& group:groups_) {
@@ -1780,8 +1801,14 @@ public:
         return required;
     }
 
-    const ElementVector& candidate_atoms(const std::string& name) const {
+    const std::string& candidate_name(const std::string& name) const {
+        const auto it=aliases_.find(name);
+        return it==aliases_.end()?name:it->second;
+    }
+
+    const ElementVector& candidate_atoms(const std::string& label) const {
         budget_.checkpoint();
+        const auto& name=candidate_name(label);
         for (const auto& species : base_) if (species.name == name) return species.atoms;
         for (const auto& group : groups_) {
             const auto& row = rows_[group.rows.front()];
@@ -1792,10 +1819,12 @@ public:
 
     std::vector<std::string> candidates_for(const std::vector<std::string>& requested, const ElementVector& input_elements) const {
         std::vector<std::string> result;
-        for (const auto& name : requested)
+        for (const auto& label : requested) {
+            const auto& name=candidate_name(label);
             if (!excluded_.count(name) && dos_species_compatible(candidate_atoms(name),input_elements))result.push_back(name);
+        }
         if (!requested.empty() && result.empty()) {
-            if(std::any_of(requested.begin(),requested.end(),[&](const auto& name){return excluded_.count(name);}))
+            if(std::any_of(requested.begin(),requested.end(),[&](const auto& name){return excluded_.count(candidate_name(name));}))
                 throw std::runtime_error("DEL excludes all available candidate species");
             throw std::runtime_error("No requested species is compatible with this composition");
         }
@@ -1881,6 +1910,12 @@ public:
                         << rows_[*group.active_row].intervals.front().minimum_K
                         << " K с постоянной теплоёмкостью. Учтена только газовая фаза.";
                 warnings.push_back(warning.str());
+            } else if (overlay_ && !group.original && !group.active_row && bas_condensates_.count(name)) {
+                // A BAS replacement without a NASA counterpart is not
+                // a new substance. Never extend its fit outside the table.
+                if(std::find(candidates.begin(),candidates.end(),name)!=candidates.end())
+                    throw std::runtime_error("Incomp: no active data for "+name);
+                warnings.push_back(name+" пропущен. При этой температуре нет термоданных ни в дополнении, ни в базе NASA.");
             } else if (overlay_ && !group.original && !group.active_row) {
                 group.active_row = exterior_row(group, temperature);
                 extrapolated = group.active_row.has_value();
@@ -2037,6 +2072,8 @@ private:
     std::vector<Species> base_;
     std::map<const Species*, std::size_t> slots_;
     std::map<std::string,Species> phase_sources_;
+    std::map<std::string,std::string> aliases_;
+    std::set<std::string> bas_condensates_;
 };
 
 constexpr char ion_bas_kind[] = "mixed_pinned_nasa_astra_unverified";
@@ -3040,10 +3077,11 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
         result.implicit_astra_electron=job.ionized && cation && job.local_astra_catalog_source.empty() &&
             std::none_of(user_snapshot->begin(),user_snapshot->end(),
                          [](const Species& s){return s.name=="e-" && s.charge==-1;});
+        IncompFallbackNames fallback_names;
         const auto configure=[&](auto& catalog,const std::vector<Species>* base) {
             catalog.emplace(*user_snapshot,overlay,job.ionized,job.installed_astra_overlay && opts.candidates.empty(),
                             external_budget,job.local_astra_catalog_source,job.local_astra_index.get(),
-                            result.implicit_astra_electron,base);
+                            result.implicit_astra_electron,base,job.incomp_base && !inverse_table ? &fallback_names : nullptr);
         };
         DosResult overlay_constraints;
         auto single_free=job.elements;
@@ -3107,10 +3145,11 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                 throw std::runtime_error("Invalid installed ASTRA.BAS fallback");
             fallback_bas.emplace(fallback.rows,false,false,false,external_budget,"ASTRA.BAS",fallback.index.get());
         }
-        if(table_del || !job.fixed_species.empty()) {
+        if(table_del || !job.fixed_species.empty() || !fallback_names.gases.empty()) {
             std::set<std::string> seen;
             for(const auto& name:opts.candidates)
-                if(!seen.insert(name).second)throw std::runtime_error("Duplicate candidate: "+name);
+                if(!seen.insert(astra_catalog->candidate_name(name)).second)
+                    throw std::runtime_error("Duplicate candidate: "+name);
         }
         if (astra_series || inverse_table) {
             for (const auto& name : opts.candidates) (void)astra_catalog->candidate_atoms(name);
@@ -3581,7 +3620,6 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                 const bool inverse=job.hp || job.ps || job.uv || job.vs;
                 select_fixed_phases(point,result,resolution_data,inverse?selection_min:t,inverse?selection_max:t);
             }
-            const auto& point_fixed=point.fixed_species.empty()?result.fixed_species:point.fixed_species;
             const auto local_ions=ion_bas ? select_ion_bas_point(*ion_bas,free_elements,t,point,result) : std::vector<Species>{};
             if (astra_series && !inverse_table && point.catalog!=DosPoint::Catalog::nasa) {
                 if(point.incomp_bas) {
@@ -3610,8 +3648,13 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                                 same_del=!entry.condensed && !entry.charge && !entry.electron &&
                                          formula_spelling(from)==formula_spelling(to);
                             }
-                            if(!same_del || fallback.fixed_species!=result.fixed_species)
+                            const bool same_fix=std::equal(result.fixed_species.begin(),result.fixed_species.end(),
+                                fallback.fixed_species.begin(),fallback.fixed_species.end(),[&](const auto& from,const auto& to) {
+                                    return from.second==to.second && nasa_overlay->candidate_name(from.first)==to.first;
+                                });
+                            if(!same_del || !same_fix)
                                 throw std::runtime_error("Incomp: при переходе на NASA изменились имена DEL или FIX.");
+                            if(fallback.fixed_species!=result.fixed_species)point.fixed_species=fallback.fixed_species;
                             point.warnings.insert(point.warnings.end(),fallback.warnings.begin(),fallback.warnings.end());
                             nasa_overlay->exclude(expanded_exclusions(fallback));
                         }
@@ -3635,6 +3678,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
             if(point.incomp_bas && !inverse_table)
                 astra_catalog->apply_fixed_nickel(t,free_elements,user_point_data,point,
                                                    astra_series ? point.astra_overlays : result.astra_overlays);
+            const auto& point_fixed=point.fixed_species.empty()?result.fixed_species:point.fixed_species;
             const bool use_nasa=point.catalog==DosPoint::Catalog::nasa;
             if(((ion_bas && local_ions.empty()) || use_nasa) && constrained_bas) {
                 // A report has a single set of resolved DEL/FIX names. A
@@ -3667,7 +3711,10 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                         return row.name==item.first && thermo_interval_at(row,t);
                     }))
                         throw std::runtime_error("FIX: no active data for "+item.first);
-                if(!automatic)point.candidates=astra_catalog->candidates_for(opts.candidates,free_elements);
+                if(!automatic) {
+                    const auto& active=nasa_overlay && !point.incomp_bas ? *nasa_overlay : *astra_catalog;
+                    point.candidates=active.candidates_for(opts.candidates,free_elements);
+                }
             }
             if(automatic && ordinary_dos_conditions(job) && (!user_astra || use_nasa) && !inverse_bas &&
                local_ions.empty() && free_elements[*element_index("Cl")]>0) {
@@ -3759,7 +3806,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                 for(const auto& fixed:point_fixed)check_fit(fixed.first);
             }
             if(!specified && (direct_table_fix || !local_ions.empty() || (inverse_bas && constrained_bas)))
-                remove_table_fixed(point.candidates,result.fixed_species);
+                remove_table_fixed(point.candidates,point_fixed);
             const bool neutral_nasa=automatic && !job.ionized && &point_data==&nasa_species() &&
                 ordinary_dos_mode(job) && !job.hp && !job.uv && !job.ps && !job.vs;
             const bool constrained_overlay=point.incomp_bas && automatic && !inverse_table &&
