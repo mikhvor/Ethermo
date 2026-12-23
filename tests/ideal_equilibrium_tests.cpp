@@ -250,7 +250,26 @@ void gas_phase_size_tests(){
  CalculationBudget deadline(start+std::chrono::seconds(1),[&]{return ++calls>100?start+std::chrono::seconds(2):start;});large.budget=&deadline;rejected=false;
  try{(void)solve_ideal_tp(large,catalog);}catch(const CalculationCancelled& e){rejected=e.reason()==CalculationCancelled::Reason::deadline;}check(rejected && calls>100,"large gas deadline ignored");
 }
+void phase_pivot_test(){
+ // The stable replacement has a nonzero composition, but the Gram
+ // matrix of its scaled gradient is below the pivot threshold.
+ const std::vector<Species> data{
+  {"X",{1},false,{},true,0,""},{"Xs",{1e-8},true,{},true,-1,""},
+  {"X+",{1},false,{},true,1,"",1},{"e-",{},false,{},true,1,"",-1}};
+ IdealTPRequest q{1000,standard_pressure,{1},{"X"},{{"Xs"}}};
+ for(bool ionized:{false,true}){
+  if(ionized)q.gas_species={"X","X+","e-"};
+  try{
+   if(ionized)(void)solve_ion_ideal_tp(q,data);
+   else (void)solve_ideal_tp(q,data);
+   throw std::runtime_error("unverified phase pivot accepted");
+  }catch(const MXActiveSetStall& e){
+   check(std::string(e.what())=="no independent phase pivot","phase pivot diagnostic lost");
+  }
+ }
+}
 int main(){try{
+ phase_pivot_test();
  gas_phase_size_tests();
  trace_vapor_tests();
  zirconium_vapor_test();

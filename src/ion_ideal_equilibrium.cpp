@@ -249,7 +249,7 @@ KernelResult solve_active(const std::vector<Phase>& p,const V& b,double scale,V 
    if(!accept)throw ethermo::MXActiveSetStall("active Newton line search failed");
   }
   for(size_t i=0;i<m;++i)lambda[i]=x[i];for(size_t k=0;k<active.size();++k)phase_n[active[k]]=x[m+k];
-  if(remove){phase_n[active[remove_k]]=0;active.erase(active.begin()+remove_k);if(active.empty())throw std::runtime_error("empty active set");continue;}
+  if(remove){phase_n[active[remove_k]]=0;active.erase(active.begin()+remove_k);if(active.empty())throw ethermo::MXActiveSetStall("empty active set");continue;}
   if(!success)throw ethermo::MXActiveSetStall("active Newton iteration limit");
   checkpoint();(void)linear(y.jac,V(x.size(),1));size_t worst=p.size();double violation=1e-9;bool ambiguous=false;
   for(size_t k=0;k<p.size();++k)if(std::find(active.begin(),active.end(),k)==active.end()){checkpoint();double f=y.phases[k].logz-p[k].target;if(f>violation){violation=f;worst=k;}else if(f>=-1e-8 && f<=1e-9)ambiguous=true;}
@@ -272,7 +272,7 @@ KernelResult solve_active(const std::vector<Phase>& p,const V& b,double scale,V 
      for(size_t i=0;i<m;++i){double value=-1;for(size_t k=0;k<n;++k)value+=amounts[k]*y.phases[candidate[k]].mean[i]/b[i];err=std::max(err,std::abs(value));}
      double score=neg+err;if(std::isfinite(score)&&score<best){best=score;chosen=victim;best_n=amounts;best_candidate=candidate;}
     }
-    if(chosen==active.size())throw std::runtime_error("no independent phase pivot");
+    if(chosen==active.size())throw ethermo::MXActiveSetStall("no independent phase pivot");
     phase_n[active[chosen]]=0;active=best_candidate;
     for(size_t k=0;k<active.size();++k)phase_n[active[k]]=std::max(best_n[k],1e-6);
     continue;
