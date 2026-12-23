@@ -2151,6 +2151,18 @@ def check_install(long_path=False):
                         invoke(hot.replace(";", ",FIX=K*C-.1;", 1))):
             assert all(p["status"] == "error" and "C(c)" in p["error"] for p in blocked["points"])
 
+        # A zero phase on the last Incomp fit does not distinguish an
+        # exact node from its gas-only neighbour one binary64 step away.
+        boundary = ("<Noion<Incomp>P=.1,T=8500,[C]=1,[O]=1,[Ar]=1;\n"
+                    "K*C,800,8500,50,5,0,0,0,0,0,2000000;\nEND")
+        ref, = invoke(boundary)["points"]
+        assert [s["amount_mol"] for s in ref["result"]["species"] if s["name"] == "C(c)"] == [0]
+        target = ref["result"]["properties"]["entropy_J_per_K"] / 1000
+        node, = invoke(boundary.replace("T=8500", f"S={target:.17g}"),
+                       "--t-min", "8000", "--t-max", "9500")["points"]
+        assert node["status"] == "ok" and node["astra_overlays"][0]["active"], node
+        same_state(node["result"]["tp_result"], ref["result"])
+
         explicit_source = manual_source.replace("<Noion>", "<Noion<Inbibl>") + row + "ENDEND"
         explicit = invoke(explicit_source)
         assert explicit["points"][0]["candidates"] == ["N2"]

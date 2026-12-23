@@ -2443,22 +2443,29 @@ std::unique_ptr<SegmentAttempt> solve_astra_segments(const SegmentPointInput& in
         if(std::nextafter(first,second)!=second)return false;
         // Both probes must have passed the target and balance checks
         // independently. Preserve different phase sets even at a knot.
-        if(boundary.amounts.size()!=neighbor.amounts.size())return false;
-        std::map<std::string_view,bool> present;
-        for(const auto& item:neighbor.amounts)present.emplace(item.name,item.moles>0 || item.trace);
-        for(const auto& item:boundary.amounts) {
-            if(budget)budget->checkpoint();
-            const auto other=present.find(item.name);
-            if(other==present.end() || (item.moles>0 || item.trace)!=other->second)return false;
-        }
+        const auto activity=[&](const Result& state) {
+            std::map<std::string_view,bool> active;
+            for(const auto& item:state.amounts) {
+                if(budget)budget->checkpoint();
+                const bool present=item.moles>0 || item.trace;
+                // At the last Incomp fit a condensate may have exactly zero
+                // amount and be unavailable one representable step later.
+                if(source=="Incomp" && item.condensed && !present)continue;
+                active.emplace(item.name,present);
+            }
+            return active;
+        };
+        const auto present=activity(boundary);
+        if(present!=activity(neighbor))return false;
         for(const auto& item:plan.species) {
             if(budget)budget->checkpoint();
             const auto& species=find_species(data,item.name);
             const auto* a=thermo_interval_at(species,first);
             const auto* b=thermo_interval_at(species,second);
             if(a==b)continue;
-            if(!a || !b)return false;
             const auto n=present.find(item.name);
+            if(source=="Incomp" && species.condensed && n==present.end())continue;
+            if(!a || !b)return false;
             if(n!=present.end() && !n->second)continue;
             // The installed ASTRA tables own their exact endpoints.
             // Adjacent binary64 temperatures can both match the target
