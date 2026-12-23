@@ -4330,6 +4330,24 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         date_tp = parsed(job("<Noion>DATE=20 декабря 1990,P=.1,T=3000,(100%N2);", "--candidates", "N2"),0)
         data_tp = parsed(job("<Noion>DATA=20 декабря 1990,P=.1,T=3000,(100%N2);", "--candidates", "N2"),0)
         assert date_tp["points"] == data_tp["points"]
+    # A pasted Russian letter can look identical to a Latin element or
+    # phase prefix. Point to the original character without translating it.
+    for field, letter, latin in (
+            ("(100%Н2О)", "Н", "H"), ("[H]=2,[О]=1", "О", "O"), ("[H е]=1", "е", "e"),
+            ("FUEL=(Н2),OX=(O2),ALPHA=1", "Н", "H"), ("FUEL=(H2),OX=(О2),ALPHA=1", "О", "O"),
+            ("[C]=1,DEL=К*С", "К", "K"), ("[C]=1,DEL=K*С", "С", "C"),
+            ("(100%H2O),FIX=H2 О-.1", "О", "O"), ("[C]=1,MX1=К*C", "К", "K"),
+            ("[C]=1,MX1=K*C,К*Na", "К", "K"), ("[C]=1,DEL=Ж", "Ж", None)):
+        line = "VAR=Пример, T=1000," + field + ";"
+        source = "<Noion>P=.1,\r\n" + line
+        column = line.index(letter, line.index(field)) + 1
+        for encoding in ("utf-8-sig", "cp866"):
+            path.write_bytes(source.encode(encoding))
+            bad = invoke(path)
+            assert bad.returncode == 2 and not bad.stdout, bad
+            message = bad.stderr.decode("utf-8")
+            assert f"line 2, column {column}: Кириллическая буква «{letter}»" in message, message
+            assert (f"латинскую «{latin}»" if latin else "латинские буквы") in message, message
     cp866_error = "<Noion> VAR=Я,P=bad,T=300,[H]=2;"
     path.write_bytes(cp866_error.encode("cp866"))
     expected = f"line 1, column {cp866_error.index('bad') + 1}: expected decimal number".encode("ascii")

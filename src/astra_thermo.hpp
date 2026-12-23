@@ -16,6 +16,12 @@ inline constexpr std::size_t max_astra_thermo_records = 128;
 // INSTR.DOC uses U+F0DD (UTF-8 below) for '*' in product prefixes.
 inline constexpr std::string_view astra_printed_star="\xEF\x83\x9D";
 void normalize_astra_product_prefix(std::string& name);
+struct AstraFormulaTypo {
+    std::size_t offset; // UTF-8 byte offset within the original field.
+    std::string message;
+};
+// Call only on formula fields, after recognizing the ASTRA electron name.
+std::optional<AstraFormulaTypo> astra_formula_typo(std::string_view field);
 // Length of a K* or unsigned numeric phase marker in a DOS species name.
 std::size_t astra_condensed_prefix(std::string_view id);
 // User tables and overlays retain the text limit. A complete binary snapshot

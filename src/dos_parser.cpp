@@ -230,9 +230,17 @@ public:
         }
         if(split)for(size_t i=gap;i<pos;++i)if(s[i]=='\n')number_breaks->push_back(i);
     }
+    void check_formula_letters(size_t start,size_t end) {
+        if(const auto typo=astra_formula_typo(std::string_view(s).substr(start,end-start))) {
+            pos=start+typo->offset;
+            fail(typo->message);
+        }
+    }
     std::string formula() {
         ws(); std::string result;
+        const auto start=pos;
         while(pos<s.size() && s[pos]!=')' && s[pos]!='[')formula_character(result);
+        check_formula_letters(start,pos);
         if(result.empty()) fail("expected formula"); return result;
     }
     bool done() { ws(); return pos==s.size(); }
@@ -1122,6 +1130,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     do {
         if(take('[')) {
             elements_used=true;
+            check_formula_letters(pos,s.find_first_of("]=,;",pos));
             std::string key=name(true); const auto k=insensitive_element(key);if(!k)fail("unsupported element "+key);expect(']');expect('=');
             if(!keys.insert("["+key+"]").second)fail("duplicate element");
             if(peek()=='N' || peek()=='n') {
@@ -1185,7 +1194,9 @@ DosJob Parser::parse(const AstraHeader* catalog) {
                 DosMixture mixture;mixture.id=static_cast<unsigned>(key[2]-'0');mixture.technical_units=technical_units;
                 for(;;) {
                     ws();std::string name;
+                    const auto component_start=pos;
                     while(pos<s.size() && s[pos]!=',' && s[pos]!=';' && s[pos]!='(')formula_character(name);
+                    check_formula_letters(component_start,pos);
                     normalize_astra_product_prefix(name);
                     const auto prefix=astra_condensed_prefix(name);
                     if(!prefix || prefix==name.size())fail("solution component must be a condensed species k*formula or an unsigned decimal prefix followed by *formula");
@@ -1213,6 +1224,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
                     // A digit cannot start another assignment. Validate the
                     // whole prefix with astra_condensed_prefix on the next pass.
                     const auto save=pos++;ws();bool next=pos<s.size() && digit(s[pos]);
+                    if(pos<s.size() && static_cast<unsigned char>(s[pos])>=128)check_formula_letters(pos,pos+2);
                     if(pos<s.size() && (s[pos]=='k'||s[pos]=='K')) {
                         ++pos;ws();
                         next=pos<s.size() && (s[pos]=='*' || s.compare(pos,astra_printed_star.size(),astra_printed_star)==0);
@@ -1281,6 +1293,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
             if(key=="FIX") {
                 for(;;) {
                     ws(); std::string species_name;
+                    const auto species_start=pos;
                     while(pos<s.size()) {
                         const char c=s[pos];
                         if(c==',' || c==';')break;
@@ -1299,6 +1312,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
                     const auto phase_prefix=astra_condensed_prefix(species_name);
                     const bool condensed=phase_prefix!=0;
                     const bool electron=electron_name(species_name);
+                    if(!electron)check_formula_letters(species_start,pos);
                     int charge=electron?-1:0;size_t formula_start=phase_prefix;
                     if(!electron && (species_name[0]=='+'||species_name[0]=='-')) {
                         size_t end=1;while(end<species_name.size() && digit(species_name[end]))++end;
@@ -1326,12 +1340,14 @@ DosJob Parser::parse(const AstraHeader* catalog) {
             if(key=="DEL") {
                 for(;;) {
                     ws(); std::string name;
+                    const auto species_start=pos;
                     while(pos<s.size() && s[pos]!=',' && s[pos]!=';')formula_character(name);
                     if(name.empty())fail("empty DEL species");
                     normalize_astra_product_prefix(name);
                     const auto phase_prefix=astra_condensed_prefix(name);
                     const bool condensed=phase_prefix!=0;
                     const bool electron=electron_name(name);
+                    if(!electron)check_formula_letters(species_start,pos);
                     int charge=electron?-1:0;size_t formula_start=phase_prefix;
                     if(!electron && !name.empty() && (name[0]=='+'||name[0]=='-')) {
                         size_t end=1;while(end<name.size() && digit(name[end]))++end;

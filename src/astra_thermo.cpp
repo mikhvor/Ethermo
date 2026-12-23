@@ -9,6 +9,7 @@
 #include <set>
 #include <stdexcept>
 #include <string_view>
+#include <utility>
 
 namespace ethermo {
 void normalize_astra_product_prefix(std::string& name) {
@@ -19,6 +20,23 @@ void normalize_astra_product_prefix(std::string& name) {
     const bool ion=at>1 && (name[0]=='+' || name[0]=='-') &&
         name.find_first_not_of("0123456789",1)==at;
     if(phase || ion)name.replace(at,astra_printed_star.size(),1,'*');
+}
+std::optional<AstraFormulaTypo> astra_formula_typo(std::string_view field) {
+    // INSTR.DOC contains lookalikes, including Cyrillic К in K*Al2O3.
+    // Report the original letter and position without guessing the substance.
+    constexpr std::string_view similar="АВЕКМНОРСТУХаеорсух";
+    constexpr std::string_view latin="ABEKMHOPCTYXaeopcyx";
+    static_assert(similar.size()==2*latin.size());
+    for(auto at=field.find_first_of("\xD0\xD1");at!=field.npos;at=field.find_first_of("\xD0\xD1",at+1)) {
+        const auto letter=field.substr(at,2);
+        if(letter.size()!=2 || ((letter<"А" || letter>"я") && letter!="Ё" && letter!="ё"))continue;
+        std::string message="Кириллическая буква «"+std::string(letter)+"» в формуле. ";
+        const auto match=similar.find(letter);
+        if(match!=similar.npos)message+="Введите латинскую «"+std::string(1,latin[match/2])+"».";
+        else message+="Используйте латинские буквы.";
+        return AstraFormulaTypo{at,std::move(message)};
+    }
+    return std::nullopt;
 }
 std::size_t astra_condensed_prefix(std::string_view id) {
     if(id.size()>=2 && (id[0]=='K' || id[0]=='k') && id[1]=='*')return 2;
@@ -487,6 +505,10 @@ Species astra_species_from_fields(const std::string& raw_id, const std::array<do
     if(!electron && !valid_formula(id)) {
         if(source==AstraRecordSource::text && (id=="ЭЛ.ГАЗ" || id=="e-" || id=="E-"))
             throw std::runtime_error("Inbibl: для электрона используйте ЭЛ.ГAЗ с латинской A.");
+        if(source==AstraRecordSource::text) {
+            if(const auto typo=astra_formula_typo(raw_id))
+                throw std::runtime_error("Inbibl: "+raw_id+". "+typo->message);
+        }
         throw std::runtime_error("Inbibl: invalid formula");
     }
     const bool binary_condensed=source==AstraRecordSource::binary_condensed || source==AstraRecordSource::binary_condensed_carbon;

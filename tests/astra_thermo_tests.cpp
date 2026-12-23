@@ -286,7 +286,8 @@ void check_private_condensed_intervals() {
         };
         for (const auto* prefix:{"K","0","1","2","01","10"})
             verify(solid(prefix,"300,6000,52"),{{300,2},{1000,2},{6000,2}});
-        rejects([&]{parse_dos(head+solid("К","300,6000,52")+end);},"Inbibl"); // Cyrillic U+041A
+        rejects([&]{parse_dos(head+solid("К","300,6000,52")+end);},"Кириллическая буква «К»");
+        rejects([&]{parse_dos(head+solid("К","300,6000,52")+end);},"латинскую «K»");
 
         // DOS uses the first strict interior fit, or the last matching endpoint
         // when no interior fit covers T. Row numbers include the two gas rows.

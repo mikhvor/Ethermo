@@ -153,6 +153,14 @@ def check_dimer_exclusion(path, directive, end):
 
     text = source(directive, end, "P=.1,T=1000", mixture + ",DEL=Ar2,FIX=Ar2-1", DIMER)
     run(path, text, error=("FIX", "DEL", "Ar2"))
+    # The spelling on the active interval must not let one species be
+    # excluded and fixed at the same time.
+    for excluded, fixed in (("He", "HE1"), ("HE1", "He")):
+        for t in (1000, 1500, 2000):
+            conflict = (f"<Noion<{directive}>P=.1,T={t},[He]=1,DEL={excluded},FIX={fixed}-1;\n"
+                        "HE1,300,1500,40,5,0,0,0,0,0,0;\nHe,1500,6000,40,6,0,0,0,0,0,0;\n"
+                        f"{end}\n")
+            run(path, conflict, error=("FIX species also excluded by DEL", fixed))
     # Ar2 alone represents pure argon. Removing it must not reactivate automatic selection.
     manual = source(directive, end, "P=.1,T=1000", "(100%Ar)", DIMER)
     control, = run(path, manual, candidates="Ar2")["points"]
