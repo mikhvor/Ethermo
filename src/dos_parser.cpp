@@ -954,16 +954,19 @@ static bool valid_grid_axes(const DosJob& job,bool single) {
     return valid_axis(job.axis,job.values) && (single || valid_axis(job.axis2,job.values2));
 }
 
+// MX and NoSol change how phases are selected within each point.
+static bool phase_grid_mode(const DosJob& job) {
+    if (!ordinary_conditions_except_nosol(job,true) || !job.fixed_species.empty() ||
+        job.astra_user_database || job.astra_overlay_database) return false;
+    if (job.no_sol) return job.mixtures.empty() && job.exclusions.empty();
+    return !job.mixtures.empty();
+}
+
 static bool independent_dos_axes(const DosJob& job, bool single) {
     // Applying a DEL or FIX to each composition does not couple the two
     // axes. The same layout is checked before and after catalog loading.
     const bool constrained=supports_constrained_grid(job);
-    // NoSol changes phase data only. Independent P/V and thermal axes
-    // are still meaningful for an otherwise ordinary series of mixtures.
-    const bool nosol=job.no_sol && ordinary_conditions_except_nosol(job) &&
-        job.fixed_species.empty() && job.exclusions.empty() &&
-        !job.astra_user_database && !job.astra_overlay_database;
-    if (job.energy_series_override || (!ordinary_dos_conditions(job) && !constrained && !nosol) ||
+    if (job.energy_series_override || (!ordinary_dos_conditions(job) && !constrained && !phase_grid_mode(job)) ||
         job.hp+job.uv+job.tv+job.ps+job.vs>1) return false;
     if ((job.astra_user_species || job.astra_user_database || job.astra_overlay_database) &&
         !(constrained && job.astra_user_database && job.local_astra_catalog_source=="ASTRA.BAS") &&
@@ -1031,7 +1034,7 @@ static bool valid_step_series(const DosJob& job) {
 static std::size_t input_point_limit(const DosJob& job) {
     // Limit the full product, including all N compositions. Each point
     // echoes its formulas, so retain the same input bounds for both layouts.
-    if(job.no_sol || job.components.size()>20)return 256;
+    if(job.no_sol || !job.mixtures.empty() || job.components.size()>20)return 256;
     const bool grid=job.values.size()<=10 && job.values2.size()<=10 && supports_dos_composition_grid(job);
     if(!grid && !valid_step_series(job))return 256;
     std::size_t formula_bytes=0;
@@ -1488,7 +1491,9 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     const bool fuel_grid=fuel_input && !j.shock && j.mixtures.empty();
     const bool chamber_grid=!nozzle_conditions.empty() && !j.shock && !table_header && (pt||pi) &&
                             (!fuel_input || fuel_grid);
-    if(repeated_axis && !allow_continuation && !fuel_grid && !chamber_grid)fail("duplicate state variable");
+    const bool list_axes=allow_continuation || fuel_grid || chamber_grid ||
+        (plain_state && !table_header && phase_grid_mode(j));
+    if(repeated_axis && !list_axes)fail("duplicate state variable");
     // NoSol changes phase selection after the feed has been normalized.
     // Keep individual mass portions (and their energies) in the source.
     const bool nosol_portions=j.no_sol && syntax==DosFormulaSyntax::astra && !table_header &&
@@ -1559,7 +1564,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     if(vs && (std::any_of(j.components.begin(),j.components.end(),[](const DosComponent& c){return c.enthalpy_kJ_kg.has_value();}) ||
               (j.fuel && j.fuel->energy_kJ_kg) || (j.oxidizer && j.oxidizer->energy_kJ_kg)))
         j.warnings.push_back("Component and FUEL/OX energies are not used in V,S calculations; the specified mixture entropy is used instead.");
-    const bool component_energy=(ordinary || nosol_portions || (chamber_grid && !fuel_input && !j.no_sol) ||
+    const bool component_energy=(ordinary || nosol_portions || mx_portions || (chamber_grid && !fuel_input && !j.no_sol) ||
         (!table_header && plain_state && ordinary_dos_mode(j))) &&
         (pi||vu) && !j.components.empty() &&
         std::all_of(j.components.begin(),j.components.end(),[](const DosComponent& c){return c.enthalpy_kJ_kg.has_value();});
@@ -1567,7 +1572,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     // the first list. Expand it before checking the total number of points.
     auto& second_values=state[1].second;
     if(step) {
-        const bool extended_step=allow_continuation || (component_energy && !chamber_grid && !j.no_sol);
+        const bool extended_step=allow_continuation || (component_energy && !chamber_grid && !j.no_sol && !mx_portions);
         if(second_values.size()!=3)fail("Step needs start, step, end");
         DosStep requested{state[1].first,second_values[0],second_values[1],second_values[2],technical_units};
         requested.exact_end=exact_step_end(requested,step_literals);
@@ -1604,7 +1609,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
             j.warnings.push_back("Введённая серия "+energy_axis+" заменена энергией компонентов для каждого состава.");
         }
     }
-    if(allow_continuation || fuel_grid || chamber_grid) {
+    if(list_axes) {
         // ASTRA visits a run of equal coordinates once, including runs
         // within one assignment. Step still uses a list for its first
         // parameter. Composition rows and replaced energies keep their order.

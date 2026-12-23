@@ -1972,6 +1972,59 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         assert series[1]["result"] == actual["result"]
         assert job(feed.replace("100%","0%")).returncode != 0
 
+    # Each composition owns the full thermodynamic grid. Repeated state
+    # keys continue their named axes, whereas repeated N rows must survive.
+    for header, group in (("<Noion>", ",MX1=K*K,K*Na"), ("<Noion<NoSol>", "")):
+        for coordinate, values in (("P", (0.1, 0.2)), ("V", (0.01, 0.02))):
+            a,b = values
+            feed = ",(N0%K),(N1%Na),N0=40,60,N1=60,40" + group + ";"
+            first = f"{coordinate}={a},{b}"
+            for reverse in (False,True):
+                axes = "T=1200,1300,"+first if reverse else first+",T=1200,1300"
+                grid = parsed(job(header+axes+feed), 0)["points"]
+                assert len(grid) == 8
+                for index, pt in enumerate(grid):
+                    k = (40,60)[index//4]
+                    assert pt["composition"]["variables"] == {"N0": k, "N1": 100-k}
+                    order = (index%2,index//2%2) if reverse else (index//2%2,index%2)
+                    coord, temp = values[order[0]], (1200,1300)[order[1]]
+                    single = f"{header}{coordinate}={coord},T={temp},({k}%K),({100-k}%Na){group};"
+                    ref = parsed(job(single), 0)["points"][0]
+                    assert pt["candidates"] == ref["candidates"] and pt["result"] == ref["result"]
+                if not reverse:
+                    baseline = grid
+            for continued in (f"{coordinate}={a},{coordinate}={b},T=1200,T=1300",
+                              f"{coordinate}={a},{a},{b},T=1200,1300,1300"):
+                assert parsed(job(header+continued+feed), 0)["points"] == baseline
+            step_header = header.replace(">", "<Step>")
+            stepped = first+",T=1200,T=100,1300"
+            assert parsed(job(step_header+stepped+feed), 0)["points"] == baseline
+
+    mx_example = Path(__file__).resolve().parents[1]/"examples"/"mx-mixtures.inp"
+    mx_points = parsed(invoke(mx_example), 0)["points"]
+    assert len(mx_points)==8
+    for i,pt in enumerate(mx_points):
+        assert pt["parameters"]=={"V": (.01,.02)[i//2%2], "T": (1200,1300)[i%2]}
+        assert pt["composition"]["variables"]["N0"] == (40,60)[i//4]
+        assert any(row.get("solution_group")=="MX1" for row in pt["result"]["species"])
+
+    # Component energies replace only I/U. Both pressures or volumes
+    # remain independent for every N row, regardless of axis order.
+    for coord, energy, lo, hi in (("P=.1,.12", "I", 3700, 4250), ("V=.01,.02", "U", 1000, 1200)):
+        args = ("--t-min","1000","--t-max","1800")
+        parts = f",(N0%K[{lo}]),(N1%Na[{hi}]),N0=40,60,N1=60,40,MX1=K*K,K*Na;"
+        ref = parsed(job(f"<Noion>{coord},{energy}=0"+parts,*args), 0)["points"]
+        assert len(ref)==4
+        for line in (f"{coord},{energy}=0,100", f"{energy}=0,{energy}=100,{coord}"):
+            report = parsed(job("<Noion>"+line+parts, *args), 0)
+            assert report["input"]["component_energy_override"]["requested_values"] == [0,100]
+            assert report["points"] == ref
+        for pt,k in zip(ref,(40,40,60,60)):
+            expected = (lo*k+hi*(100-k))/100
+            assert abs(pt["composition"]["energy_kJ_kg"]-expected)<1e-8
+        retained = parsed(job(f"<Noion>{coord},{energy}=0,100"+parts.replace(",(N0%", ",(0%He),(N0%"), *args), 3)
+        assert len(retained["points"])==8 and "component_energy_override" not in retained["input"]
+
     # Ideal K-Na solution: independent NASA9 chemical-potential root at 450 kPa.
     source = "<Noion>P=.45,T=1300,[K]=1,[Na]=1,MX1=k*K,k*Na;"
     ideal = parsed(job(source), 0)

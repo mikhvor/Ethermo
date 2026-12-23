@@ -1103,11 +1103,15 @@ static void verify_repeated_state_axes() {
     const auto fuel_first=parse_dos("<Noion>P=.1,T=1000,P=.2,FUEL=(H2),OX=(O2),ALPHA=1;");
     check(fuel_first.fuel_thermal_axis=="P" && fuel_first.fuel_thermal_values==grid.values,
           "repeated pressure for a fuel pair");
-    rejected("<Noion<NoSol>P=.1,T=1000,T=1500,[He]=1;","repeat with NoSol");
-    for(const auto* input:{"<Noion<NoSol>P=.1,P=.2,T=1000,[He]=1;",
-                           "<Noion<Shock>P=.1,I=1,V=.1,P=.2,WS=8000,(100%N2);",
-                           "<Noion>P=.1,T=1000,P=.2,[Na]=1,[K]=1,MX1=k*Na,k*K;"})
-        rejected(input,"first axis continuation in a special mode");
+    for (const std::string header : {"<Noion<NoSol>", "<Noion>"}) {
+        const std::string tail = header=="<Noion>" ? ",[Na]=1,[K]=1,MX1=k*Na,k*K;" : ",[He]=1;";
+        const auto special=parse_dos(header+"P=.1,P=.2,T=1000,T=1500"+tail);
+        check(special.axis=="P" && special.axis2=="T" && special.values==grid.values && special.values2==grid.values2,
+              "continued MX or NoSol axes did not match ordinary lists");
+        rejected(header+"P=.1,T=1000,P=0"+tail,"invalid continued pressure in a phase calculation");
+        rejected(header+"P=.1,T=1000,T=-1"+tail,"invalid continued temperature in a phase calculation");
+    }
+    rejected("<Noion<Shock>P=.1,I=1,V=.1,P=.2,WS=8000,(100%N2);","repeated shock state");
     const auto volume=parse_dos("<Noion>T=1000,V=1,V=2,[He]=1;");
     check(volume.tv && volume.axis=="V" && volume.values==std::vector<double>({1,2}),"repeated volume");
     const auto thermal=parse_dos("<Noion>V=1,T=1500,1250,(100%H2O),VAR=series,T=1000;");
