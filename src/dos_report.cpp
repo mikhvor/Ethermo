@@ -4878,8 +4878,21 @@ static void suggest_temperature_ranges(DosResult& result,const DosJob& job,const
         result.warnings.push_back("Истекло время дополнительного поиска температур. Интервалы проверены не для всех точек.");
 }
 
-DosResult execute_dos(const DosJob& job,const DosOptions& opts,const std::vector<Species>& data,
+DosResult execute_dos(const DosJob& job,const DosOptions& requested,const std::vector<Species>& data,
         const CommandSolvers& solvers,std::shared_ptr<CancellationState> cancellation) {
+    // Noion removes charged rows before Inbibl/Incomp validates the manual
+    // list. Apply verified exclusions first, including on inverse retries.
+    std::optional<DosOptions> filtered;
+    if(!job.ionized && !requested.candidates.empty() && !job.supplement_exclusions.empty()) {
+        filtered=requested;
+        auto& names=filtered->candidates;
+        names.erase(std::remove_if(names.begin(),names.end(),[&](const std::string& name){
+            return std::any_of(job.supplement_exclusions.begin(),job.supplement_exclusions.end(),
+                [&](const auto& entry){return entry.first.charge && entry.second==name;});
+        }),names.end());
+        if(names.empty())throw std::runtime_error("DEL excludes all available candidate species");
+    }
+    const auto& opts=filtered ? *filtered : requested;
     TemperatureChecks checks;
     auto result=execute_dos_pass(job,opts,data,solvers,cancellation,checks);
     suggest_temperature_ranges(result,job,opts,data,solvers,cancellation,checks);

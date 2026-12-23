@@ -112,7 +112,8 @@ struct DosJob {
     std::vector<DosCompositionPoint> composition_points;
     std::optional<DosEnergySeriesOverride> energy_series_override;
     std::vector<DosExclusion> exclusions;
-    // Already removed from the installed supplement, retained for reporting.
+    // Removed before building the active catalog (installed supplement or
+    // explicitly disabled table ions). Keep verified names for DEL reports.
     std::vector<std::pair<DosExclusion,std::string>> supplement_exclusions;
     // Directory identities for DEL only, including phases outside the
     // selected model. They never supply thermodynamic data.

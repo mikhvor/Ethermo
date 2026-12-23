@@ -1924,8 +1924,27 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax,std::vector<siz
     auto& data = block.species;
     const auto charged=[](const Species& row){return row.charge!=0;};
     if(header.noion) {
-        // Disabled charge carriers do not take part in the neutral table,
-        // even if an input lists them again in DEL.
+        // Match DEL before removing disabled rows. Multiple temperature
+        // intervals of one ion describe one product. Never infer a name
+        // from the atom counts alone or restore an ion to the calculation.
+        std::set<std::string> excluded;
+        for(const auto& item:job.exclusions) {
+            if(!item.charge)continue;
+            const auto spelling=item.electron ? std::string{} :
+                formula_spelling(item.source_name.substr(item.source_name.find('*')+1));
+            const Species* match=nullptr;
+            for(const auto& row:data) {
+                if(row.charge!=item.charge || row.atoms!=item.atoms || row.condensed)continue;
+                if(item.electron ? row.name!="e-" : !catalog_formula_matches(row.name,false,row.charge,spelling))continue;
+                if(match && match->name!=row.name)
+                    throw std::runtime_error("DEL species is ambiguous in the available catalog: "+item.source_name);
+                match=&row;
+            }
+            if(!match)continue;
+            if(!excluded.insert(match->name).second)
+                throw std::runtime_error("Duplicate resolved DEL species: "+item.source_name);
+            job.supplement_exclusions.emplace_back(item,match->name);
+        }
         job.exclusions.erase(std::remove_if(job.exclusions.begin(),job.exclusions.end(),
             [](const DosExclusion& item){return item.charge!=0;}),job.exclusions.end());
         const auto first=std::remove_if(data.begin(),data.end(),charged);

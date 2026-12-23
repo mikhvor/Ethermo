@@ -125,6 +125,39 @@ def round_trip(path, header, encoding, helium, *, candidates=None, gap=None):
                 near(actual[name], n, 3e-6)
 
 
+def check_noion_exclusions(path):
+    # A disabled ion may occur in multiple fits, even with no fit at T.
+    # Its DEL still removes the manual entry and appears once in the report.
+    for directive, marker in (("Inbibl","ENDEND"), ("Incomp","ENDEND"), ("Incomp","END")):
+        rows = catalog(False, gap="Ar+").replace("ENDEND", marker)
+        for condition in ("P=.1,T=2500", "V=5,T=2000,2500", "P=.1,I=1200"):
+            header = f"<Noion<{directive}>{condition},[Ar]=1"
+
+            def read(exclusions, names):
+                path.write_bytes((header+exclusions+";\n"+rows).encode("cp866"))
+                args = [EXE, "--dos-file", path, "--dos-encoding", "cp866"]
+                if names:
+                    args.extend(["--candidates", names])
+                result = subprocess.run(args, capture_output=True, timeout=30)
+                assert result.returncode == 3, (exclusions, result.stderr)
+                return json.loads(result.stdout)
+
+            for names in ("", "Ar,Ar+,Ar+2,Ar-,e-"):
+                base = read("", "Ar" if names else "")
+                assert all(p["status"] == "ok" for p in base["points"])
+                for electron in ("e-", "эл.газ"):
+                    removed = read(",DEL=+1*Ar,+2*Ar,-1*Ar,"+electron, names)
+                    assert removed["points"] == base["points"]
+                    assert removed["excluded_species"] == [
+                        {"input": key, "resolved": name} for key, name in
+                        (("+1*Ar","Ar+"), ("+2*Ar","Ar+2"), ("-1*Ar","Ar-"), (electron,"e-"))]
+
+    head = "<Noion<Inbibl>P=.1,T=2500,[Ar]=1,DEL=+1*Ar"
+    run(path, head+";\n"+catalog(False), "utf8", candidates="Ar+", invalid=b"DEL excludes all")
+    run(path, head+",+1*Ar1;\n"+catalog(False), "utf8", invalid=b"Duplicate resolved DEL")
+    run(path, head+";\n"+catalog(False), "utf8", candidates="Ar,Ar-", invalid=b"unavailable species")
+
+
 def check_shared_chloride(path):
     # A strongly bound potassium chloride can make the initial Li carrier
     # numerically disappear. An inactive phase must not change the result.
@@ -158,6 +191,7 @@ def check_shared_chloride(path):
 with tempfile.TemporaryDirectory(prefix="ethermo-private-ions-") as directory:
     job = Path(directory) / "job.inp"
     check_shared_chloride(job)
+    check_noion_exclusions(job)
     for directive in ("<Ion<Inbibl>", "<Inbibl>", "<Noion<Inbibl>"):
         round_trip(job, directive, "utf8", False)
         round_trip(job, directive, "cp866", True)
