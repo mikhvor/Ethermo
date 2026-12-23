@@ -1904,6 +1904,34 @@ static void verify_mx_publication_budget() {
     DosOptions opts;
     opts.candidates={"K","Na","K2","Na2","KNa","K(L)","Na(L)"};
     using Reason=CalculationCancelled::Reason;
+    // The series clock starts before DEL and the shared inverse catalog are
+    // resolved. An interruption here still belongs to the first point.
+    for(const bool inverse:{false,true})for(auto reason:{Reason::deadline,Reason::cancelled}) {
+        const auto token=std::make_shared<CancellationState>();
+        const auto input=parse_dos(inverse ?
+            "<Noion>P=.45,I=300,400,500,[K]=1,[Na]=1,MX1=K*K,K*Na;" :
+            "<Noion>P=.45,T=1299,1300,1301,[K]=1,[Na]=1,MX1=K*K,K*Na,DEL=Na2;");
+        size_t ticks=0,visits=0;
+        testing::ScopedBeforeMXPublish hook([&](DosPoint&){++visits;},[&] {
+            auto now=CalculationBudget::TimePoint{};
+            if(++ticks>=(inverse?3u:2u)) {
+                if(reason==Reason::cancelled)token->cancel();
+                else now+=std::chrono::seconds(5);
+            }
+            return now;
+        });
+        const auto result=execute_dos(input,{},nasa_species(),{solve,solve_hp},token);
+        check(!visits && result.status=="failed" && result.points.size()==3 &&
+              result.points.back().value==(inverse?500.:1301.),"MX interruption before the first point");
+        for(size_t i=0;i<result.points.size();++i) {
+            const auto& point=result.points[i];
+            check(point.index==i && point.skipped==(i>0) && !point.has_full_result() &&
+                  point.error==CalculationCancelled(reason).what(),"MX initial selection lost stop reason");
+        }
+        const auto points=parse(dos_json(result)).object.at("points").array;
+        check(points.front().object.at("status").text=="error" && points.back().object.at("status").text=="skipped",
+              "MX initial selection interruption in JSON");
+    }
     // Both points fit individually. Their combined time reaches the shared
     // five-second limit exactly when publishing the second result.
     {

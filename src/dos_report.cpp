@@ -3530,7 +3530,18 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
     const bool resolve_from_rows=direct_table_fix || direct_bas_constraints;
     const auto identities=resolve_from_rows ? astra_catalog->identities() : std::vector<Species>{};
     const auto& resolution_data=resolve_from_rows ? identities : ion_bas ? *ion_bas : data;
-    if(!inverse_bas && !table_del && !single_table_fix)resolve_dos_species(job,resolution_data,result,selection_budget);
+    // MX shares one deadline across preparation and all points. Route an
+    // early interruption through the same path as an unfinished first solve.
+    std::optional<CalculationCancelled> mx_selection_stop;
+    if(!inverse_bas && !table_del && !single_table_fix) {
+        try {
+            resolve_dos_species(job,resolution_data,result,selection_budget);
+        } catch(const CalculationCancelled& e) {
+            if(!mx_budget)throw;
+            result.excluded_species.clear(); // DEL may only be partly resolved.
+            mx_selection_stop=e;
+        }
+    }
     auto removed=expanded_exclusions(result);
     // A replacement may mask an underlying NASA phase. Keep it out
     // of automatic selection even when the point uses its other name.
@@ -3595,7 +3606,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
     std::vector<std::size_t> uv_auto_indices;
     bool uv_auto_cancelled=false;
     std::vector<std::string> coverage_diagnostics;
-    if(inverse_table) {
+    if(mx_selection_stop) {
+        result.warnings.push_back("MX: проверка ограничений прервана до расчёта первой точки.");
+    } else if(inverse_table) {
         result.warnings.push_back("Поиск температуры выполнен по пользовательским таблицам отдельно между границами полиномов и на самих границах. Единственность решения не подтверждена.");
     } else if(automatic && (job.hp||job.uv||job.ps||job.vs) && job.fuel_points.empty() && job.composition_points.empty()) {
         ElementVector selection_elements{};bool inventory_ok=true;
@@ -3611,12 +3624,17 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                     : job.ionized ? automatic_ion_candidates(selection_elements,selection_min,selection_max,selection,removed,selection_budget,&data,result.fixed_species)
                                   : automatic_candidates(selection_elements,selection_min,selection_max,false,selection,selection_budget);
                 apply_exclusions(result.options.candidates);
+            } catch(const CalculationCancelled& e) {
+                if(!mx_budget)throw;
+                mx_selection_stop=e;
+                result.warnings.push_back("MX: подбор веществ прерван до расчёта первой точки.");
             } catch(const PartialCoverageError& e) {
                 if(!(job.hp||job.uv||job.ps||job.vs))throw;
                 shared_partial=true;partial_reason=e.what();
             }
         }
-        result.warnings.push_back("Вещества автоматически выбраны из доступной базы на весь температурный интервал поиска; совместимые виды без данных в этом интервале не учитываются.");
+        if(!mx_selection_stop)
+            result.warnings.push_back("Вещества автоматически выбраны из доступной базы на весь температурный интервал поиска; совместимые виды без данных в этом интервале не учитываются.");
     } else if(automatic && (job.hp||job.uv||job.ps||job.vs) && (!job.fuel_points.empty() || !job.composition_points.empty())) {
         result.warnings.push_back("Вещества автоматически выбираются для каждой смеси на весь температурный интервал поиска.");
     } else if(automatic) {
@@ -3727,6 +3745,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
             point.error=e.what();
         };
         try {
+            if(mx_selection_stop)throw *mx_selection_stop;
             if(active_selection_budget)active_selection_budget->checkpoint();
             if(!prepared.error.empty())throw std::runtime_error(prepared.error);
             const double p=prepared.p,t=prepared.t,h=prepared.h,v=prepared.v,u=prepared.u,s=prepared.s;
