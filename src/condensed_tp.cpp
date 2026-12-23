@@ -387,13 +387,13 @@ std::optional<SaturationCandidate> condensed_gas_seed(const Request& req,const s
 }
 
 std::optional<ProjectedSolutionSeed> projected_solution_seed(
-    const Request& req,const std::vector<int>& elements,size_t coupled_count,
+    const Request& req,const std::vector<int>& active_elements,size_t coupled_count,
     PhaseCandidates gases,PhaseCandidates solids,const std::vector<size_t>& groups,double scale) {
     // Exactly one extra component across nonempty groups means a single
     // binary solution. An independent monatomic carrier guarantees vapor.
-    if(coupled_count<=3 || coupled_count>=elements.size() || groups.empty() ||
+    if(coupled_count<=3 || coupled_count>=active_elements.size() || groups.empty() ||
        groups.size()!=solids.species.size() || groups.back()+1!=groups.size())return {};
-    for(int e:elements) {
+    for(int e:active_elements) {
         check(req.budget);
         if(std::none_of(gases.species.begin(),gases.species.end(),[e](const Species* s) {
             return !s->charge && s->atoms[e]==1 &&
@@ -402,7 +402,7 @@ std::optional<ProjectedSolutionSeed> projected_solution_seed(
     }
     // Only the linear estimate omits charged gases. Restore the original
     // groups before the first full Newton step and all stability checks.
-    auto seed=condensed_gas_seed(req,elements,gases,solids,1000,SeedMode::projected);
+    auto seed=condensed_gas_seed(req,active_elements,gases,solids,1000,SeedMode::projected);
     if(!seed)return {};
     ProjectedSolutionSeed out;
     out.potentials=std::move(seed->potentials);
@@ -417,7 +417,7 @@ std::optional<ProjectedSolutionSeed> projected_solution_seed(
         if(!std::isfinite(out.phase_amounts[k]) || out.phase_amounts[k]<0)return {};
         if(out.phase_amounts[k]>0)out.active.push_back(k);
     }
-    if(!(out.phase_amounts[0]>0) || out.active.size()>elements.size())return {};
+    if(!(out.phase_amounts[0]>0) || out.active.size()>active_elements.size())return {};
     return out;
 }
 

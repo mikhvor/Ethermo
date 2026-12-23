@@ -2434,6 +2434,120 @@ void check_installed(const std::filesystem::path& path) {
                   "mixed series changed H/N/O phase selection");
         }
     }
+    // At 1200 K C(c) changes fit. A change of active phases elsewhere
+    // in the search interval must not erase the verified boundary state.
+    // In the alkali mixture only K and Na belong to the solution. A
+    // separate Na2O(c) fit must not force a switch to NASA.
+    for(const std::string prefix:{"<Noion>P=.1","<Ion>P=.1","<Noion>V=.01"}) {
+        const bool volume=prefix.find("V=")!=std::string::npos;
+        for(bool alkali:{false,true}) {
+            if(alkali && prefix!="<Noion>P=.1")continue;
+            const std::string feed=alkali ? ",[C]=1,[O]=1,[Ar]=1,[K]=1,[Na]=1,MX1=K*K,K*Na;"
+                                         : ",[C]=1,[O]=1,[Ar]=1,MX1=K*C;";
+            const auto run=[&](DosJob job,const DosOptions& opts) {
+                apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+                auto result=execute_dos(job,opts,nasa_species());
+                check(result.job.mx_catalog && result.job.local_astra_catalog_source=="ASTRA.BAS" &&
+                      result.points.size()==1,"MX inverse phase search lost the BAS catalog");
+                return result;
+            };
+            const auto direct=run(parse_dos(prefix+",T=1200"+feed),{});
+            const auto& reference=direct_state(direct.points.front());
+            DosOptions opts;
+            opts.t_min=alkali?1100:1000;
+            opts.t_max=alkali?1300:4000;
+            opts.temperature_bounds_explicit=true;
+            for(bool entropy:{false,true}) {
+                if(alkali && entropy)continue;
+                auto job=parse_dos(prefix+(entropy?",S=0":volume?",U=0":",I=0")+feed);
+                // Keep the full precision of the direct calculation at the join.
+                if(entropy)job.entropy_kJ_kg_K=reference.properties.entropy_J_per_K/1000;
+                else if(volume)job.internal_energy_kJ_kg=(reference.properties.enthalpy_J-
+                                                         reference.pressure_Pa*job.volume_m3_kg)/1000;
+                else job.enthalpy_kJ_kg=reference.properties.enthalpy_J/1000;
+                const auto inverse=run(job,opts);
+                const auto& point=inverse.points.front();
+                check(point.error.empty() && !point.skipped,"MX inverse lost a verified temperature");
+                const auto& state=entropy ? (volume?point.vs_result.value().tv_result:point.ps_result.value().tp_result)
+                    : volume ? point.uv_result.value().tv_result
+                    : std::get<SingleSnapshot>(point.output.value().snapshot.value().result).hp_result.value().tp_result;
+                check(state.temperature_K==1200 && state.ideal_solution_model,"MX inverse missed the exact BAS join");
+                if(!alkali)check(warned(point,"активных фаз"),"MX inverse did not report the unverified phase interval");
+            }
+        }
+    }
+    // A numerical failure elsewhere in the bracket must be reported
+    // without discarding the independently verified solution at 1200 K.
+    for(bool volume:{false,true}) {
+        auto job=parse_dos(volume ?
+            "<Noion>V=.01,U=-2013.7933181253882,[C]=1,[O]=1,[Ar]=1,[K]=1,[Na]=1,MX1=K*K,K*Na;" :
+            "<Noion>P=.1,S=6.0980601141210489,[K]=1,[Na]=1,MX1=K*K,K*Na;");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        DosOptions opts;
+        opts.t_min=1000;
+        opts.t_max=2000;
+        opts.temperature_bounds_explicit=true;
+        const auto report=execute_dos(job,opts,nasa_species());
+        const auto& point=report.points.at(0);
+        check(point.error.empty() && !point.skipped && warned(point,"на участке") &&
+              warned(point,volume?"singular":"active-set cycle") && warned(point,"Поиск здесь не завершён"),
+              "MX numerical failure lost the root or did not identify the unverified interval");
+        const auto& state=volume ? point.uv_result.value().tv_result : point.ps_result.value().tp_result;
+        check(std::abs(state.temperature_K-1200)<1e-5 && state.max_kkt_residual<=1e-8,
+              "MX numerical failure changed the verified solution");
+    }
+    // Both alkalis are bound in carbonates apart from vapour traces.
+    // Preserve the original group number and order even at zero amount.
+    for(const std::string prefix:{"<Noion>P=.1","<Noion>P=1","<Ion>P=.1","<Ion>P=1","<Noion>V=.01"}) {
+        auto job=parse_dos(prefix+",T=700,750,[C]=1,[O]=3,[Ar]=1,[K]=1,[Na]=1,MX2=K*Na,K*K;");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        check(report.job.mx_catalog && report.points.size()==2,"MX cold carbonate grid lost the catalog or a point");
+        for(const auto& point:report.points) {
+            const auto& state=direct_state(point);
+            check(state.ideal_solution_model && state.max_kkt_residual<=1e-8 && state.pressure_Pa>0,
+                  "MX cold carbonate equilibrium");
+            if(job.tv)check(std::abs(state.properties.ideal_gas_volume_m3-.01)<1e-11,"MX cold gas volume");
+            else check(state.pressure_Pa==(prefix.find("P=1")!=std::string::npos?1e6:1e5),
+                       "MX cold gas pressure");
+            std::map<std::string,double> n;
+            double positive=0,negative=0;
+            for(const auto& a:state.amounts) {
+                n[a.name]=a.moles;
+                check(a.solution_group==((a.name=="Na(c)" || a.name=="K(c)")?2:0),"MX cold phase mapping");
+                if(a.charge>0)positive+=a.charge*a.moles;
+                if(a.charge<0)negative-=a.charge*a.moles;
+            }
+            if(job.ionized)check(positive>0 && std::abs(negative/positive-1)<1e-9,"MX cold charge balance");
+            check(n.at("Na(c)")==0 && n.at("K(c)")==0 && n.at("Na")>0 && n.at("K")>0 &&
+                  std::abs(n.at("K2CO3(c)")-3.08556)<.00002 && std::abs(n.at("Na2CO3(c)")-3.08556)<.00002,
+                  "MX cold carbonate or inactive solution amount");
+        }
+    }
+    // At an intermediate pressure the projected carbonate leaves the
+    // active set. Both runs must still find the stable phases at V=.01.
+    for(bool hot:{false,true}) {
+        auto job=parse_dos(hot ?
+            "<Noion>V=.01,T=1700,[C]=1,[O]=1,[Ar]=1,[K]=1,[Na]=2,MX1=K*K,K*Na;" :
+            "<Noion>V=.01,T=1500,[C]=1,[O]=1,[Ar]=1,[K]=2,[Na]=2,MX1=K*K,K*Na;");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        check(report.job.local_astra_catalog_source=="ASTRA.BAS" && report.points.size()==1,
+              "MX alkali volume test lost the installed catalog");
+        const auto& state=direct_state(report.points.at(0));
+        check(state.ideal_solution_model && state.max_kkt_residual<1e-8 &&
+              std::abs(state.properties.ideal_gas_volume_m3-.01)<1e-11,
+              "MX alkali volume equilibrium");
+        std::map<std::string,double> solution;
+        double carbonate=0;
+        for(const auto& a:state.amounts) {
+            if(a.solution_group==1)solution[a.name]=a.moles;
+            if(a.name==(hot?"Na2CO3(c)":"K2CO3(c)"))carbonate=a.moles;
+        }
+        check(carbonate>1 && std::abs(solution.at("K(c)")-(hot?5.45987:6.42557))<.0003 &&
+              std::abs(solution.at("Na(c)")-(hot?7.96433:9.79364))<.0003,
+              "MX alkali solution or carbonate lost after pressure search");
+    }
     std::cout << "Indexed 2521 BAS species plus the pinned electron\n";
 }
 } // namespace

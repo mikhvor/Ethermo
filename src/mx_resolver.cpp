@@ -111,8 +111,9 @@ std::string mx_catalog_gap(const DosJob& job,const DosOptions& opts,const std::v
             checkpoint();
             double covered=lo;
             for(const auto& r:row.intervals){
-                if(inverse && row.condensed && r.minimum_K>lo && r.minimum_K<hi &&
-                   (empirical || bas_phase(row,lo,hi,budget).empty()))
+                // The ideal solver searches each BAS interval separately.
+                // Only members of a solution need a NASA phase identity.
+                if(inverse && empirical && row.condensed && r.minimum_K>lo && r.minimum_K<hi)
                     return "Поиск пересекает границу таблиц ASTRA.BAS для "+row.name+".";
                 if(r.minimum_K<=covered)covered=std::max(covered,r.maximum_K);
             }

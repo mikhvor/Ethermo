@@ -18,6 +18,7 @@ struct ScopedCondensedPostHook {
     ~ScopedCondensedPostHook(){ethermo::testing::set_after_condensed_local({});}
 };
 
+#include <chrono>
 #include <cmath>
 #include <functional>
 #include <iomanip>
@@ -1860,8 +1861,45 @@ void verify_entropy_parser() {
         check(!ps_ignored(parse_dos("<Noion>P=.1,T=1000,(100%N2[50]);")),"P,T component energy behavior changed");
 }
 
+static void verify_mx_interruption_after_root() {
+    using Reason=CalculationCancelled::Reason;
+    DosJob job;
+    job.mx_catalog=std::make_shared<DosMxCatalog>();
+    constexpr double lo=1200;
+    // Interrupt either before the next representable temperature or at
+    // the final checkpoint after the only root has been collected.
+    for(double hi:{std::nextafter(lo,1300.),lo})for(auto reason:{Reason::deadline,Reason::cancelled}) {
+        DosPoint point;
+        const auto token=std::make_shared<CancellationState>();
+        const CalculationBudget::TimePoint start{};
+        const auto deadline=start+std::chrono::seconds(1);
+        unsigned probes=0;
+        CalculationBudget budget(deadline,[&] {
+            return probes && reason==Reason::deadline ? deadline : start;
+        },token);
+        const auto solve_interval=[&](double first,double last,InverseDomain domain) {
+            ++probes;
+            check(first==lo && last==lo && domain==InverseDomain::table_node,"unexpected MX probe");
+            SegmentAttempt root;
+            root.status=SegmentAttemptStatus::root;
+            root.reason.clear();
+            root.hp.emplace().tp_result.temperature_K=first;
+            if(reason==Reason::cancelled)token->cancel();
+            return root;
+        };
+        try {
+            (void)testing::solve_mx_segments_for_test(job,point,lo,hi,{},budget,solve_interval);
+            throw std::runtime_error("MX returned a root from an interrupted search");
+        } catch(const CalculationCancelled& e) {
+            check(e.reason()==reason,"MX lost the interruption reason after a root");
+        }
+        check(probes==1 && point.temperature_candidates.empty(),"interrupted MX continued or published candidates");
+    }
+}
+
 int main() {
     try {
+        verify_mx_interruption_after_root();
         const auto& data = nasa_species();
         {
             const auto custom=parse_dos("<Noion<Inbibl>P=.101325,T=1000,[H]=2;\nH,300,6000,40,5,0,0,0,0,0,0;\nH2,300,6000,60,7,0,0,0,0,0,0;\nENDEND");

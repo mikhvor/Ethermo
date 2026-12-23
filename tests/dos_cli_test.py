@@ -43,6 +43,16 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert [p['status'] for p in series['points']]==['ok','error']
     assert 'ASTRA.BAS' in series['points'][1]['error']
     assert set(series['input']['astra_atomic_masses_g_mol'])=={'Se'}
+    # The original mass table includes both metals. The built-in product
+    # catalog contains neither. Only positive entries matter in each row.
+    metals = parsed(job('<Noion>P=.1,T=3000,(N0%Cu),(N1%Ni),(100%Ar),N0=0,0,10,N1=10,0,10;'),3)
+    one, argon, both = metals["points"]
+    assert [p["status"] for p in (one, argon, both)] == ["error", "ok", "error"]
+    assert "Ni" in one["error"] and "Cu" not in one["error"]
+    assert argon["candidates"] == ["Ar"]
+    assert all(s in both["error"] for s in ("Ni", "Cu", "NASA", "ASTRA.BAS", "Inbibl"))
+    mx_missing = parsed(job("<Noion>V=.01,T=1100,1200,1300,[Cu]=1,[Ni]=1,[Ar]=1,MX1=K*SiO2,K*FeO;"),3)
+    assert len(mx_missing["points"]) == 3 and all(p["error"] == both["error"] for p in mx_missing["points"])
     selenium = '<Noion<Inbibl>P=.101325,T=1000,[Se]=1;\nSe,300,6000,40,5,0,0,0,0,0,0;\nENDEND'
     assert parsed(job(selenium),3)['points'][0]['status']=='ok'
     assert 'Атомные массы ASTRA.4/pc' in job(selenium,'--dos-output').stdout.decode('utf-8')

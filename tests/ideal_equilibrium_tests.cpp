@@ -100,6 +100,36 @@ void oxide_vapor_test(){
  try{(void)solve_ideal_tp(q,conflict);}catch(const TPSingularError&){singular=true;}
  check(singular,"uncertain pure phase accepted in MX");
 }
+void absent_binary_margin_test(){
+ // At P/P0=2 each of the four neutral vapours has unit activity
+ // after including its standard-state term. All potentials are zero.
+ const double g=std::log(2.);
+ std::vector<Species> data{
+  {"X",{1},false,{},true,g,""},{"Y",{0,1},false,{},true,g,""},
+  {"Z",{0,0,1},false,{},true,g,""},{"A",{0,0,0,1},false,{},true,g,""},
+  {"ZA",{0,0,1,1},true,{},true,0,""},{"Xs",{1},true,{},true,1,""},
+  {"Ys",{0,1},true,{},true,1,""},{"XZ",{1,0,1},true,{},true,1,""}};
+ Result state{};
+ state.temperature_K=700;
+ state.pressure_Pa=2*standard_pressure;
+ state.amounts={{"X",false,1},{"Y",false,1},{"Z",false,1},{"A",false,1},
+                {"ZA",true,1},{"Xs",true,0},{"Ys",true,0},{"XZ",true,0}};
+ const auto stable=[&]{return detail::stable_without_binary(state,5,data,nullptr);};
+ check(stable(),"stable absent solution rejected");
+ data.back().synthetic_g_rt=5e-9;
+ check(!stable(),"near-saturated pure solid accepted alongside inactive MX");
+ data.back().synthetic_g_rt=1;
+ data[4].synthetic_g_rt=1e-6;
+ check(!stable(),"unstable active pure solid accepted alongside inactive MX");
+ data[4].synthetic_g_rt=0;
+ data[5].synthetic_g_rt=data[6].synthetic_g_rt=g+5e-9;
+ check(!stable(),"ambiguous combined activity accepted");
+ data[5].synthetic_g_rt=data[6].synthetic_g_rt=.5;
+ check(!stable(),"two unsaturated pure phases concealed a stable binary solution");
+ data[5].synthetic_g_rt=data[6].synthetic_g_rt=1;
+ state.amounts[3].moles=0;
+ check(!stable(),"missing atomic vapour accepted");
+}
 void inactive_solution_test(){
  // X, Y, Z model Zr, Si, S. The three pure solids pin all three
  // potentials at zero. Z2 in the vapor leaves a trace of solid XY.
@@ -170,6 +200,7 @@ int main(){try{
  zirconium_vapor_test();
  dimer_vapor_test();
  oxide_vapor_test();
+ absent_binary_margin_test();
  inactive_solution_test();
  projected_solution_test();
  std::vector<Species> d{{"Cgas",{1,0,0,0},false,{},true,5,""},{"Ngas",{0,0,0,1},false,{},true,0,""},{"Csolid",{1,0,0,0},true,{},true,0,""},{"Nsolid",{0,0,0,1},true,{},true,2,""}};

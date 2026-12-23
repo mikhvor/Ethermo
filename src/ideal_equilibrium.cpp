@@ -12,7 +12,7 @@ struct Species { V a; double g; };
 struct Phase { std::vector<Species> members; double target=0; };
 struct Eval { double logz; V x, mean; M cov; };
 enum class Start { zero, atoms, binary, saturation, singular_recovery };
-struct ActiveSetStall final : std::runtime_error { using std::runtime_error::runtime_error; };
+struct ActiveSetStall final : ethermo::MXActiveSetStall { using MXActiveSetStall::MXActiveSetStall; };
 class Kernel {
  const ethermo::CalculationBudget* budget_;
  void checkpoint() const { if(budget_) budget_->checkpoint(); }
@@ -128,8 +128,17 @@ KernelResult saturated(const std::vector<Phase>& phases,const V& inventory,
   if(!allow_projection)throw ethermo::TPSingularError("singular");
   auto seed=projected_solution_seed(req,elements,core.size(),{gas,gas_g},{solid,solid_g},groups,scale);
   if(!seed)throw ethermo::TPSingularError("singular");
-  return solve_active(phases,b,scale,std::move(seed->potentials),std::move(seed->phase_amounts),
-                      std::move(seed->active),seed->iterations);
+  try{
+   return solve_active(phases,b,scale,seed->potentials,seed->phase_amounts,seed->active,seed->iterations);
+  }catch(const ActiveSetStall&){
+   if(seed->active.size()<=1)throw;
+   checkpoint();
+   // The projected seed can activate a carbonate too early. Keep the
+   // potentials and let the stability test select condensates again.
+   std::fill(seed->phase_amounts.begin()+1,seed->phase_amounts.end(),0.);
+   return solve_active(phases,b,scale,std::move(seed->potentials),std::move(seed->phase_amounts),
+                       {0},seed->iterations);
+  }
  }
  // Independent monatomic gases determine every potential. A carrier
  // outside all solids makes the gas independent of the solid amounts.
@@ -201,7 +210,7 @@ KernelResult saturated(const std::vector<Phase>& phases,const V& inventory,
    if(!(norm(y.residual)<1e-12))break;
    for(size_t k=1;k<phases.size();++k)
     if(n[k]==0 && !(y.phases[k].logz-phases[k].target < -1e-8))
-     throw std::runtime_error("phase stability indeterminate");
+     throw ethermo::MXPhaseIndeterminate();
    return finish(phases,b,active,x,y,scale,iterations);
   }
   double step=residual;
@@ -300,7 +309,7 @@ KernelResult solve_active(const std::vector<Phase>& p,const V& b,double scale,V 
   }
   for(size_t i=0;i<m;++i)lambda[i]=x[i];for(size_t k=0;k<active.size();++k)phase_n[active[k]]=x[m+k];
   if(remove){phase_n[active[remove_k]]=0;active.erase(active.begin()+remove_k);if(active.empty())throw std::runtime_error("empty active set");continue;}
-  if(!success)throw std::runtime_error("active Newton iteration limit");
+  if(!success)throw ethermo::MXActiveSetStall("active Newton iteration limit");
   auto y=trial(p,b,active,x);(void)linear(y.jac,V(x.size(),1));size_t worst=p.size();double violation=1e-9;bool ambiguous=false;
   for(size_t k=0;k<p.size();++k)if(std::find(active.begin(),active.end(),k)==active.end()){checkpoint();double f=y.phases[k].logz-p[k].target;if(f>violation){violation=f;worst=k;}else if(f>=-1e-8 && f<=1e-9)ambiguous=true;}
   if(worst!=p.size()){
@@ -329,10 +338,10 @@ KernelResult solve_active(const std::vector<Phase>& p,const V& b,double scale,V 
    }
    phase_n[worst]=1e-5;active.push_back(worst);continue;
   }
-  if(ambiguous)throw std::runtime_error("phase stability indeterminate");
+  if(ambiguous)throw ethermo::MXPhaseIndeterminate();
   return finish(p,b,active,x,y,scale,iterations);
  }
- throw std::runtime_error("active-set iteration limit");
+ throw ethermo::MXActiveSetStall("active-set iteration limit");
 }
 
 };
@@ -411,6 +420,55 @@ static IdealTPResult solve_ideal_tp_once(const IdealTPRequest& request,const std
   }
  }
  checkpoint();return out;
+}
+bool detail::stable_without_binary(const Result& state,std::size_t offset,
+        const std::vector<Species>& data,const CalculationBudget* budget) {
+    // The pure solver already verified the gas, charge and material balances.
+    // Recover element potentials from neutral atomic gases to recheck all
+    // condensed phases with the stricter MX stability margin.
+    const auto& amounts=state.amounts;
+    if(offset>=amounts.size() || amounts.size()-offset<2 || !(state.pressure_Pa>0))return false;
+    double gas_moles=0;
+    for(const auto& a:amounts)if(!a.condensed)gas_moles+=a.moles;
+    if(!(gas_moles>0) || !std::isfinite(gas_moles))return false;
+    const double correction=std::log(state.pressure_Pa)-std::log(standard_pressure)-std::log(gas_moles);
+    ElementVector lambda{};
+    std::array<bool,element_count> known{},coupled{};
+    for(const auto& a:amounts) {
+        if(budget)budget->checkpoint();
+        if(a.condensed || a.charge || a.trace || !(a.moles>=std::numeric_limits<double>::min()))continue;
+        const auto& gas=find_species(data,a.name);
+        const auto it=std::find(gas.atoms.begin(),gas.atoms.end(),1.);
+        if(it==gas.atoms.end() || std::count_if(gas.atoms.begin(),gas.atoms.end(),[](double x){return x!=0;})!=1)continue;
+        const auto e=it-gas.atoms.begin();
+        lambda[e]=nasa_properties(gas,state.temperature_K).g_rt+std::log(a.moles)+correction;
+        known[e]=true;
+    }
+    double sum=0;
+    for(size_t i=0;i<amounts.size();++i) {
+        if(budget)budget->checkpoint();
+        const auto& a=amounts[i];
+        const bool member=i==offset || i==offset+1;
+        if(!a.condensed) {
+            if(member)return false;
+            continue;
+        }
+        if(a.charge || a.trace || !(a.moles>=0))return false;
+        const auto& phase=find_species(data,a.name);
+        double log_activity=-nasa_properties(phase,state.temperature_K).g_rt;
+        for(size_t e=0;e<element_count;++e)if(phase.atoms[e]!=0) {
+            if(!known[e])return false;
+            coupled[e]=true;
+            log_activity+=phase.atoms[e]*lambda[e];
+        }
+        if(!std::isfinite(log_activity))return false;
+        if(member) {
+            if(a.moles!=0 || log_activity>=0)return false;
+            sum+=std::exp(log_activity);
+        } else if(a.moles>0 ? std::abs(log_activity)>1e-9 : log_activity>=-1e-8)return false;
+    }
+    // Smaller cores have their own trace projection in solve_ideal_tp.
+    return std::count(coupled.begin(),coupled.end(),true)>3 && sum<std::exp(-1e-8);
 }
 IdealTPResult solve_ideal_tp(const IdealTPRequest& request,const std::vector<Species>& data) {
  try{return solve_ideal_tp_once(request,data,Start::zero);}

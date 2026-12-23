@@ -4,6 +4,11 @@
 #include <string>
 #include <vector>
 namespace ethermo {
+struct MXActiveSetStall : std::runtime_error { using std::runtime_error::runtime_error; };
+// An inactive phase is too close to saturation to certify its stability.
+struct MXPhaseIndeterminate : std::runtime_error {
+    MXPhaseIndeterminate():std::runtime_error("phase stability indeterminate") {}
+};
 // Each condensed group is an ideal solution; a one-species group is a pure phase.
 // Groups and gas may not repeat any species identity. No ions, FIX or volume input.
 struct IdealTPRequest {
@@ -19,4 +24,10 @@ struct IdealTPResult {
     std::vector<std::size_t> phase_indices;
 };
 IdealTPResult solve_ideal_tp(const IdealTPRequest&, const std::vector<Species>&);
+namespace detail {
+// Given a verified pure-phase result, check the two consecutive condensed
+// components at offset and offset+1 as a single absent ideal solution.
+bool stable_without_binary(const Result&,std::size_t offset,const std::vector<Species>&,
+                           const CalculationBudget* budget);
+}
 }

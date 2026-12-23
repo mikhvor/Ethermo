@@ -32,7 +32,7 @@ struct ProjectedSolutionSeed {
     unsigned iterations{};
 };
 std::optional<ProjectedSolutionSeed> projected_solution_seed(
-    const Request&,const std::vector<int>& elements,std::size_t coupled_count,
+    const Request&,const std::vector<int>& active_elements,std::size_t coupled_count,
     PhaseCandidates gases,PhaseCandidates solids,const std::vector<std::size_t>& groups,double scale);
 
 // Rank the solids for a saturation trial using a linear Gibbs minimum.

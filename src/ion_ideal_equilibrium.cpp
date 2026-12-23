@@ -203,7 +203,7 @@ KernelResult solve_active(const std::vector<Phase>& p,const V& b,double scale,V 
  const size_t m=b.size();
  std::vector<std::vector<size_t>> history;
  for(int outer=0;outer<500;++outer){checkpoint();
-  std::sort(active.begin(),active.end());if(std::find(history.begin(),history.end(),active)!=history.end())throw std::runtime_error("active-set cycle or unresolved progress");history.push_back(active);
+  std::sort(active.begin(),active.end());if(std::find(history.begin(),history.end(),active)!=history.end())throw ethermo::MXActiveSetStall("active-set cycle or unresolved progress");history.push_back(active);
   V x(m+active.size(),0);for(size_t i=0;i<m;++i)x[i]=lambda[i];for(size_t k=0;k<active.size();++k)x[m+k]=std::max(phase_n[active[k]],1e-6);
   bool success=false, remove=false;size_t remove_k=0;
   // The accepted line search step already holds the phase data and
@@ -229,11 +229,11 @@ KernelResult solve_active(const std::vector<Phase>& p,const V& b,double scale,V 
     } catch(const std::runtime_error&) {}
     step*=.5;
    }
-   if(!accept)throw std::runtime_error("active Newton line search failed");
+   if(!accept)throw ethermo::MXActiveSetStall("active Newton line search failed");
   }
   for(size_t i=0;i<m;++i)lambda[i]=x[i];for(size_t k=0;k<active.size();++k)phase_n[active[k]]=x[m+k];
   if(remove){phase_n[active[remove_k]]=0;active.erase(active.begin()+remove_k);if(active.empty())throw std::runtime_error("empty active set");continue;}
-  if(!success)throw std::runtime_error("active Newton iteration limit");
+  if(!success)throw ethermo::MXActiveSetStall("active Newton iteration limit");
   checkpoint();(void)linear(y.jac,V(x.size(),1));size_t worst=p.size();double violation=1e-9;bool ambiguous=false;
   for(size_t k=0;k<p.size();++k)if(std::find(active.begin(),active.end(),k)==active.end()){checkpoint();double f=y.phases[k].logz-p[k].target;if(f>violation){violation=f;worst=k;}else if(f>=-1e-8 && f<=1e-9)ambiguous=true;}
   if(worst!=p.size()){
@@ -262,7 +262,7 @@ KernelResult solve_active(const std::vector<Phase>& p,const V& b,double scale,V 
    }
    phase_n[worst]=1e-5;active.push_back(worst);continue;
   }
-  if(ambiguous)throw std::runtime_error("phase stability indeterminate");
+  if(ambiguous)throw ethermo::MXPhaseIndeterminate();
   V amounts,recomputed(m,0);double primal=0,dual=0,kkt=norm(y.residual);for(size_t j=0;j<m;++j)dual+=b[j]*lambda[j];
   for(size_t k=0;k<p.size();++k){checkpoint();auto it=std::find(active.begin(),active.end(),k);if(it==active.end())kkt=std::max(kkt,std::max(0.0,y.phases[k].logz-p[k].target));double normalized=it==active.end()?0:x[m+(it-active.begin())];double n=normalized*scale;if(!std::isfinite(n))throw std::runtime_error("phase overflow");
    for(size_t j=0;j<p[k].members.size();++j){double frac=y.phases[k].x[j], amount=n*frac;if(n>0&&(!std::isfinite(amount)||amount<std::numeric_limits<double>::min()))throw std::runtime_error("species amount unrepresentable");amounts.push_back(amount);
@@ -272,7 +272,7 @@ KernelResult solve_active(const std::vector<Phase>& p,const V& b,double scale,V 
   if(!std::isfinite(primal)||!std::isfinite(dual)||std::abs(primal-dual)>1e-9*(1+std::abs(primal)+std::abs(dual)))throw std::runtime_error("dual gap failed");
   return {amounts,kkt,iterations};
  }
- throw std::runtime_error("active-set iteration limit");
+ throw ethermo::MXActiveSetStall("active-set iteration limit");
 }
 
 };
