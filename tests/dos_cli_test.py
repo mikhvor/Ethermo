@@ -285,6 +285,23 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         frame_path.write_bytes((title+named_source+"\n"+last_flat).encode("utf8"))
         named=parsed(invoke(frame_path,"--dos-report-job","1"),0)
         assert named["points"]==expected_variants[0] and named["input"]["report_input_count"]==2
+    # A missing semicolon before the next plain heading must not merge two
+    # jobs just because the first one requested a thermodynamic table.
+    for codec in ("cp866", "utf8"):
+        for directives, label in (("Inbibl","VAR"),("Inc","DATA"),("Incomp<Inbibl","DATE")):
+            prefix=title+"<Noion<"+directives+">"
+            conditions="P=.1,T=500,[He]=1"
+            frame_path.write_bytes((first_flat+prefix+conditions+"\n"+last_flat).encode(codec))
+            p=invoke(frame_path,"--dos-report-job","2")
+            assert p.returncode==2 and not p.stdout and b"semicolon" in p.stderr
+            selected=parsed(invoke(frame_path,"--dos-report-job","3"),0)
+            assert selected["points"]==expected_variants[1] and selected["input"]["report_input_count"]==3
+            # A matching title inside a valid header is part of the metadata.
+            table=prefix+label+"=\n"+title+","+conditions+";\nHe,300,6000,45,5,0,0,0,0,0,1000;\nENDEND\n"
+            frame_path.write_bytes((first_flat+table+last_flat).encode(codec))
+            named=parsed(invoke(frame_path,"--dos-report-job","2"),3)
+            assert named["input"]["report_input_count"]==3 and named["points"][0]["status"]=="ok"
+            assert named["points"][0]["candidates"]==["He"]
     p=job(variants[0],"--dos-report-job","1")
     assert p.returncode==2 and not p.stdout
     job(water_text.rstrip(), "--dos-encoding", "utf8")  # Restore the common input fixture.

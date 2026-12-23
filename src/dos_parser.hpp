@@ -6,6 +6,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace ethermo {
@@ -169,6 +170,9 @@ enum class DosFormulaSyntax { astra, conventional };
 enum class AstraRecordTerminator;
 // User thermodata marker required by the directives before the main semicolon.
 std::optional<AstraRecordTerminator> dos_record_terminator(const std::string& header);
+// Validate a possible report input through its first semicolon, without
+// requiring the thermodynamic rows that follow Inbibl or Incomp.
+bool valid_dos_report_conditions(std::string_view text);
 // Optional LF byte offsets inside numeric tokens, for checking a report's
 // clipped source columns. Line breaks after complete tokens are excluded.
 DosJob parse_dos(const std::string& text, DosFormulaSyntax syntax=DosFormulaSyntax::astra,

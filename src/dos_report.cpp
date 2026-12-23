@@ -276,6 +276,7 @@ std::vector<ReportInputStart> report_input_starts(std::string_view report) {
     bool inside_flat_source = !inside_frame;
     auto source_start = header_end+1;
     auto source_end = report.find(';',source_start);
+    bool validated_source = false;
     auto preceding_lines = static_cast<std::size_t>(
         std::count(report.begin(),report.begin()+header_end,'\n'))+1;
     for (auto start = header_end+1; start < report.size(); ++preceding_lines) {
@@ -285,16 +286,11 @@ std::vector<ReportInputStart> report_input_starts(std::string_view report) {
         bool continues_source = false;
         if (line == title && (inside_frame || inside_flat_source) &&
             source_end != report.npos && source_end >= start) {
-            const std::string source(report.substr(source_start,source_end+1-source_start));
-            try {
-                // Catalog headers need their separate tables before parse_dos
-                // can validate them. Retain their existing boundary handling.
-                if (!dos_record_terminator(source)) (void)parse_dos(source);
-                continues_source = true;
-            } catch (const std::runtime_error&) {
-                // The incomplete block keeps an error; this heading starts
-                // the next selectable input instead of absorbing its source.
-            }
+            // The heading can be a line of VAR or DATA. Validate the main
+            // conditions once, even when the catalog rows follow the frame.
+            if (!validated_source)
+                validated_source = valid_dos_report_conditions(report.substr(source_start,source_end+1-source_start));
+            continues_source = validated_source;
         }
         if (frame || (line == title && !continues_source)) {
             starts.push_back({start,preceding_lines});
@@ -302,6 +298,7 @@ std::vector<ReportInputStart> report_input_starts(std::string_view report) {
             manual = line==manual_heading;
             inside_flat_source = !frame;
             source_start = next == report.npos ? report.size() : next+1;
+            validated_source = false;
             if (source_end < source_start) source_end = report.find(';',source_start);
         } else if (inside_frame && report_bottom_border(line,manual)) {
             inside_frame = false;

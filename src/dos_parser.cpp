@@ -1769,6 +1769,17 @@ std::optional<AstraRecordTerminator> dos_record_terminator(const std::string& he
     const auto semi = header.find(';');
     return read_astra_header(header, (std::min)(semi,header.size())).terminator;
 }
+bool valid_dos_report_conditions(std::string_view text) {
+    if (text.empty() || text.size() > dos_source_limit || text.back() != ';') return false;
+    const std::string source(text);
+    try {
+        const auto header = read_astra_header(source, source.size()-1);
+        (void)Parser(source, DosFormulaSyntax::astra, nullptr).parse(header.terminator ? &header : nullptr);
+        return true;
+    } catch (const std::runtime_error&) {
+        return false;
+    }
+}
 // An ASTRA row such as CO means Co. Do not silently ignore that row
 // when the feed can form only the identically spelled NASA molecule.
 static void check_overlay_spelling(const DosJob& job,const std::vector<Species>& rows) {
