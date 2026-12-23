@@ -2018,6 +2018,39 @@ static double mixture_pressure(const Request& req,double total_gas) {
     return solved_pressure;
 }
 
+static double element_balance_tolerance(double moles) {
+    return moles>0 ? moles*1e-9 : 1e-15;
+}
+
+// A nonnegative mixture cannot have a higher A/B ratio than every free
+// carrier of A. Compare cross products, allowing both full-feed balance
+// tolerances and extra room for rounding when subtracting the FIX amounts.
+static void check_fixed_pair(const Model& model,const ElementVector& feed) {
+    if(model.active_elements.size()!=2)return;
+    const auto& free=model.req.element_moles;
+    for(std::size_t i=0;i<2;++i) {
+        const int a=model.active_elements[i],b=model.active_elements[1-i];
+        const double lower=free[a]-2*element_balance_tolerance(feed[a]);
+        const double upper=free[b]+2*element_balance_tolerance(feed[b]);
+        if(lower<=0)continue;
+        bool found=false;
+        const auto insufficient=[&](const Species* species) {
+            checkpoint(model.req.budget);
+            if(species->atoms[a]==0)return true;
+            found=true;
+            if(species->atoms[b]==0)return false;
+            const double required=lower*species->atoms[b];
+            const double available=upper*species->atoms[a];
+            return std::isnormal(required) && std::isnormal(available) && required>available;
+        };
+        if(std::all_of(model.gases.begin(),model.gases.end(),insufficient) &&
+           std::all_of(model.solids.begin(),model.solids.end(),insufficient) && found)
+            throw std::runtime_error("FIX: не хватает "+std::string(element_symbols[b])+
+                ", чтобы распределить остаток "+std::string(element_symbols[a])+
+                " по доступным веществам. Проверьте FIX и список продуктов.");
+    }
+}
+
 static void verify_elements(const Request& req,const std::vector<Species>& data,Result& result) {
     for (size_t e = 0; e < element_count; ++e) {
         checkpoint(req.budget);
@@ -2028,7 +2061,7 @@ static void verify_elements(const Request& req,const std::vector<Species>& data,
             total += amount.moles*find_species_with_budget(data, amount.name,req.budget).atoms[e];
         }
         result.element_residuals_mol[e] = total - req.element_moles[e];
-        const double tol = req.element_moles[e] > 0 ? req.element_moles[e]*1e-9 : 1e-15;
+        const double tol=element_balance_tolerance(req.element_moles[e]);
         if (std::abs(result.element_residuals_mol[e]) > tol) throw std::runtime_error("Element balance failed verification");
     }
 }
@@ -2272,6 +2305,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
         if(condensed)return std::move(*condensed);
     }
     if (model.gases.empty()) throw std::runtime_error("No compatible gas phase; fully condensed systems are not supported for these inputs");
+    if(!fixed.empty() && retry==Retry::none)check_fixed_pair(model,full_req.element_moles);
     // Drop linearly dependent element equations from the Newton system.  All
     // original balances are still checked after solving, so inconsistent
     // dependent balances cannot be accepted as a solution.

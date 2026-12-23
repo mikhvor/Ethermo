@@ -388,6 +388,37 @@ def check_cold_ions(path):
             assert moles["e-"] > 0 and math.isclose(moles["Ar+"], moles["e-"], rel_tol=1e-9)
 
 
+def check_fixed_pair(path):
+    # Once H2 is bound, the only free H carrier is H2O. The first
+    # composition has too little oxygen. Swap H2/O2 to test both bounds.
+    for coord in ("P=.1", "V=1"):
+        for gas, missing, alphas in (("H2", "O", ".5,1,2"), ("O2", "H", "2,1,.5")):
+            feed = f"FUEL=(H2),OX=(O2),ALPHA={alphas},FIX={gas}-.1"
+            rows = {name: (0, 35, 0) for name in ("H2", "O2", "H2O")}
+            def request(table):
+                return source("Inbibl", "ENDEND", f"{coord},T=1000", feed, table)
+            pts = run(path, request(rows))["points"]
+            assert len(pts)==3 and pts[0]["status"]=="error"
+            assert f"FIX: не хватает {missing}" in pts[0]["error"]
+            assert all(p["status"]=="ok" for p in pts[1:])
+            # A gas, a condensate or a charged particle can each make
+            # this same inventory possible. DEL removes the added gas.
+            for carrier in (gas[0], gas+"(c)", "+1*"+gas[0]):
+                text = request({**rows, carrier: (0, 35, 0)})
+                if carrier.startswith("+"):
+                    text = text.replace("Noion", "Ion")
+                pts = run(path, text)["points"]
+                assert len(pts)==3 and all(p["status"]=="ok" for p in pts)
+                for point in pts:
+                    moles = {s["name"]: s["amount_mol"] for s in point["result"]["species"]}
+                    near(moles[gas], .1)
+                if carrier == gas[0]:
+                    excluded = text.replace(feed, feed+",DEL="+carrier)
+                    first, *rest = run(path, excluded)["points"]
+                    assert f"FIX: не хватает {missing}" in first["error"]
+                    assert all(p["status"]=="ok" for p in rest)
+
+
 def check_full_manual(path, directive, end):
     # All atoms are in the fixed gas. Repeating that gas in a manual
     # product list must not require a second, free inventory of atoms.
@@ -546,6 +577,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-private-fix-") as directory:
         check_full_manual(job_file, mode, marker)
     check_ion_exclusion(job_file)
     check_fixed_coverage(job_file)
+    check_fixed_pair(job_file)
     check_composition_grid(job_file)
     check_condensed(job_file)
     check_ion_balance(job_file)
