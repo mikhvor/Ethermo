@@ -2644,10 +2644,11 @@ std::unique_ptr<SegmentAttempt> solve_table_point(AstraPointCatalog& catalog,con
     auto requested=catalog.candidates_for(opts.candidates,inventory.specified()?atoms:free_elements);
     if(inventory.specified())requested.clear();
     else if(!requested.empty()) {
-        remove_table_fixed(requested,fixed);
+        // Remove all alternatives before checking for an empty manual list.
         for(const auto& [name,phases]:input.fixed_condensates)
             for(const auto& phase:phases)
                 requested.erase(std::remove(requested.begin(),requested.end(),phase),requested.end());
+        remove_table_fixed(requested,fixed);
     }
     const bool free_electron=input.ionized &&
         std::none_of(fixed.begin(),fixed.end(),[](const auto& item){return item.first=="e-";});

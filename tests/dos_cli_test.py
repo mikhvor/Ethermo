@@ -1315,6 +1315,12 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
             for key, prop in (energy, ("S", "entropy_J_per_K")):
                 target = liquid["result"]["properties"][prop] / 1000
                 inverse = text.replace("T=340,500", f"{key}={target:.16g}")
+                # Every phase of the bound condensate is removed. An empty
+                # manual list must not turn into automatic product selection.
+                for names in ("Na(cr)", "Na(L)", "Na(cr),Na(L)"):
+                    failed, = parsed(job(inverse, "--candidates", names, "--t-min", "480",
+                                         "--t-max", "520"), 3)["points"]
+                    assert failed["status"] == "error" and "no free candidate" in failed["error"], failed
                 for args in ((), ("--candidates", ",".join(liquid["candidates"]))):
                     restored, = parsed(job(inverse, *args, "--t-min", "480", "--t-max", "520"), 3)["points"]
                     assert restored["status"] == "ok", restored.get("error")
