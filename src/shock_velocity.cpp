@@ -29,6 +29,7 @@ ShockResult pressure_probe(const ShockRequest& input,double pressure,const std::
    if(testing::shock_pressure_hook)testing::shock_pressure_hook(stage,pressure);
    if(testing::shock_pressure_request_hook)testing::shock_pressure_request_hook(stage,q);
   }catch(const ShockEnergyUnbracketed& e){throw std::runtime_error(std::string("Shock pressure test hook failed: ")+e.what());}
+   catch(const ShockSampledVelocityUnbracketed& e){throw std::runtime_error(std::string("Shock pressure test hook failed: ")+e.what());}
    catch(const ShockAllSampledEnergyUnbracketed& e){throw std::runtime_error(std::string("Shock pressure test hook failed: ")+e.what());}}
   #endif
   auto result=solve_shock_ps(q,data);budget->checkpoint();
@@ -136,7 +137,13 @@ ShockVelocityResult calculate_auto(const ShockRequest& input,double jump,const s
   if(it!=first_ok){auto prev=it-1;const double avel=*prev->velocity;if(avel<=jump&&value>=jump){if(bracket)throw std::runtime_error("Automatic shock scan has multiple brackets");bracket=std::array<double,2>{prev->pressure,it->pressure};}}
   previous=value;
  }
- if(!bracket)throw std::runtime_error("Automatic shock scan did not bracket velocity jump");
+ if(!bracket){
+  if(trace){
+   budget->checkpoint();
+   throw ShockSampledVelocityUnbracketed("Automatic shock scan did not bracket velocity jump in 33 probes; between samples is unsearched");
+  }
+  throw std::runtime_error("Automatic shock scan did not bracket velocity jump");
+ }
  auto request=input;request.budget=budget;
  auto result=calculate_manual({request,jump,(*bracket)[0],(*bracket)[1]},data,trace);
  result.scanned_pressure_range_Pa=std::array<double,2>{first,upper};
@@ -151,6 +158,7 @@ ShockVelocityResult solve_shock_velocity_auto_strict(const ShockRequest& input,d
  auto save=[&](const char* text) noexcept {if(!text)return;size_t i=0;for(;i+1<trace.error.size()&&text[i];++i){unsigned char c=static_cast<unsigned char>(text[i]);trace.error[i]=(c>=32&&c<127)?static_cast<char>(c):'?';}trace.error[i]='\0';trace.error_truncated=text[i]!='\0';};
  try{auto result=calculate_auto(input,jump,data,&trace);if(input.budget)input.budget->checkpoint();trace.status=ShockPressureStatus::ok;return result;}
  catch(const CalculationCancelled& e){trace.interrupted=true;trace.interruption_reason=e.reason();trace.status=e.reason()==CalculationCancelled::Reason::deadline?ShockPressureStatus::deadline:ShockPressureStatus::cancelled;save(e.what());throw;}
+ catch(const ShockSampledVelocityUnbracketed& e){trace.status=ShockPressureStatus::velocity_unbracketed;save(e.what());throw;}
  catch(const std::exception& e){trace.status=ShockPressureStatus::fatal;save(e.what());throw;}
  catch(...){trace.status=ShockPressureStatus::fatal;save("Non-standard exception");throw;}
 }

@@ -5,7 +5,7 @@
 
 namespace ethermo {
 
-enum class ShockSegmentStatus { unsearched, found, sampled_unbracketed, failed };
+enum class ShockSegmentStatus { unsearched, found, sampled_unbracketed, failed, velocity_unbracketed };
 struct ShockSegmentAttempt {
     ShockSegmentStatus status{ShockSegmentStatus::unsearched};
     std::vector<std::string> candidates;

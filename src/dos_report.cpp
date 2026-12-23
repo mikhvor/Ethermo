@@ -4610,6 +4610,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                     point.shock_segment_search=std::move(diagnostic);
                     throw;
                 }
+                if(std::any_of(diagnostic.attempts.begin(),diagnostic.attempts.end(),[](const auto& a) {
+                    return a.status==ShockSegmentStatus::velocity_unbracketed;
+                })) point.warnings.push_back("WS: на части температурных участков 33 пробы давления не охватили заданный перепад скорости. Между пробами возможны другие решения.");
                 point.shock_segment_search=std::move(diagnostic);
                 result.warnings.push_back("WS: локальный поиск по диапазону данных газов; точные границы и область вне базы не проверены.");
             } catch(const CalculationCancelled& e) {
@@ -5187,7 +5190,7 @@ std::string dos_shock_velocity_json(const ShockVelocityResult& s) {
     for(size_t i=0;i<s.warnings.size();++i){if(i)o<<',';o<<q(s.warnings[i]);}o<<"]}";return o.str();
 }
 static const char* shock_trace_status(ShockPressureStatus s) {
-    switch(s){case ShockPressureStatus::started:return "started";case ShockPressureStatus::ok:return "ok";case ShockPressureStatus::unbracketed:return "unbracketed";case ShockPressureStatus::fatal:return "fatal";case ShockPressureStatus::cancelled:return "cancelled";case ShockPressureStatus::deadline:return "deadline";}return "unknown";
+    switch(s){case ShockPressureStatus::started:return "started";case ShockPressureStatus::ok:return "ok";case ShockPressureStatus::unbracketed:return "unbracketed";case ShockPressureStatus::velocity_unbracketed:return "velocity_unbracketed";case ShockPressureStatus::fatal:return "fatal";case ShockPressureStatus::cancelled:return "cancelled";case ShockPressureStatus::deadline:return "deadline";}return "unknown";
 }
 static const char* shock_trace_stage(ShockPressureStage s) {
     switch(s){case ShockPressureStage::scan:return "scan";case ShockPressureStage::endpoint:return "endpoint";case ShockPressureStage::refinement:return "refinement";}return "unknown";
@@ -5214,7 +5217,7 @@ std::string dos_shock_segments_json(const ShockSegmentSearch& s) {
         for(size_t i=0;i<s.attempted_order.size();++i){if(i)o<<',';o<<s.attempted_order[i];}o<<"],\"segments\":[";
         for(size_t i=0;i<p.segments.size();++i) {
             if(i)o<<',';const auto& segment=p.segments[i];const auto& a=s.attempts.at(i);
-            o<<"{\"range_K\":["<<segment.lower_K<<','<<segment.upper_K<<"],\"status\":"<<q(a.status==ShockSegmentStatus::found?"found":a.status==ShockSegmentStatus::sampled_unbracketed?"sampled_unbracketed":a.status==ShockSegmentStatus::failed?"failed":"unsearched")<<",\"candidates\":";
+            o<<"{\"range_K\":["<<segment.lower_K<<','<<segment.upper_K<<"],\"status\":"<<q(a.status==ShockSegmentStatus::found?"found":a.status==ShockSegmentStatus::sampled_unbracketed?"sampled_unbracketed":a.status==ShockSegmentStatus::velocity_unbracketed?"velocity_unbracketed":a.status==ShockSegmentStatus::failed?"failed":"unsearched")<<",\"candidates\":";
             names(a.candidates);o<<",\"unavailable\":";names(a.unavailable);o<<",\"omitted_condensed\":";names(a.omitted_condensed);o<<",\"error\":"<<q(a.error);
             o<<",\"pressure_trace_omitted\":"<<(a.pressure_trace_omitted?"true":"false");if(a.pressure_trace)o<<",\"pressure_trace\":"<<shock_pressure_trace_json(*a.pressure_trace);
             if(a.result)o<<",\"result\":"<<dos_shock_json(a.result->state)<<",\"shock_velocity\":"<<dos_shock_velocity_json(*a.result);
@@ -6103,7 +6106,7 @@ std::string dos_report(const DosResult& r) {
                 for(const auto& boundary:search.plan->boundaries)o<<boundary.temperature_K<<' ';o<<'\n';
                 for(size_t i=0;i<search.attempts.size();++i) {
                     const auto& a=search.attempts[i];const auto& segment=search.plan->segments[i];
-                    o<<"Участок "<<i<<" ("<<segment.lower_K<<", "<<segment.upper_K<<") K: "<<(a.status==ShockSegmentStatus::found?"найдено":a.status==ShockSegmentStatus::sampled_unbracketed?"на 33 пробах корень энергии не ограничен; между пробами не исследовано":a.status==ShockSegmentStatus::failed?"ошибка":"не проверен")<<'\n';
+                    o<<"Участок "<<i<<" ("<<segment.lower_K<<", "<<segment.upper_K<<") K: "<<(a.status==ShockSegmentStatus::found?"найдено":a.status==ShockSegmentStatus::sampled_unbracketed?"на 33 пробах корень энергии не ограничен; между пробами не исследовано":a.status==ShockSegmentStatus::velocity_unbracketed?"на 33 пробах не найдена пара давлений, охватывающая заданный перепад скорости. Между пробами поиск не проводился":a.status==ShockSegmentStatus::failed?"ошибка":"не проверен")<<'\n';
                     o<<"Газы: ";for(const auto& name:a.candidates)o<<name<<' ';o<<"\nНедоступны: ";for(const auto& name:a.unavailable)o<<name<<' ';o<<"\nИсключённые конденсаты: ";for(const auto& name:a.omitted_condensed)o<<name<<' ';o<<'\n';
                     if(!a.error.empty())o<<"Причина: "<<a.error<<'\n';
                     if(a.pressure_trace_omitted)o<<"Трасса давления пропущена из-за ограничения памяти.\n";else if(a.pressure_trace)print_shock_pressure_trace(o,*a.pressure_trace);

@@ -2925,6 +2925,39 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     ws_default=parsed(job(ws_input),0)
     assert ws_default["status"]=="complete" and "shock_segment_search" not in ws_default["points"][0]
     assert abs(ws_default["points"][0]["result"]["tp_result"]["temperature_K"]-1099.5558632088332)<.1
+    # A full scan can miss WS with valid energy roots. Keep searching lower segments.
+    for feed, t_dos, p_dos in (("(80%N2),(20%O2)", 1162.1, 287783),
+                               ("(100%N2)", 1154.95, 289805),
+                               ("(100%Ar)", 2354.8, 338055)):
+        for extra in ("", "<NoSol"):
+            auto_source = f"<Shock<Ion<PrFull{extra}>\nP=.1,I=600,V=2.5,WS=500,{feed};"
+            auto_ws = parsed(job(auto_source), 3)
+            point = auto_ws["points"][0]
+            assert auto_ws["status"] == "partial" and point["status"] == "error" and "result" not in point
+            assert any("33 пробы давления" in w for w in point["warnings"])
+            search = point["shock_segment_search"]
+            assert not search["complete"] and search["interrupted"] and "e-" in search["stop_reason"]
+            segments = search["segments"]
+            high, root = segments[-1], segments[-2]
+            assert high["range_K"] == [6000, 20000] and "result" not in high
+            assert high["status"] == high["pressure_trace"]["status"] == "velocity_unbracketed"
+            probes = high["pressure_trace"]["probes"]
+            assert len(probes) == 33 and all(p["stage"] == "scan" for p in probes)
+            assert {p["status"] for p in probes} == {"unbracketed", "ok"}
+            assert root["status"] == "found" and root["range_K"] == [1000, 6000]
+            tp = root["result"]["tp_result"]
+            assert tp["ionized"] and abs(tp["temperature_K"] - t_dos) < .3
+            assert abs(tp["pressure_Pa"] - p_dos) < 30
+            assert abs(root["result"]["hugoniot_residual_J_kg"]) < 1e-8 * root["result"]["energy_scale_J_kg"]
+            assert abs(root["shock_velocity"]["velocity_residual_m_s"]) < .01
+            pos = sum(x["amount_mol"] * max(x["charge"], 0) for x in tp["species"])
+            neg = sum(x["amount_mol"] * max(-x["charge"], 0) for x in tp["species"])
+            assert pos > 0 and neg > 0 and abs(pos - neg) < 1e-9 * max(pos, neg)
+    ws_miss = job(auto_source, "--dos-output")
+    assert ws_miss.returncode == 3
+    report = ws_miss.stdout.decode("utf-8")
+    assert "ЧАСТИЧНЫЙ РЕЗУЛЬТАТ" in report and "Локально: P" in report
+    assert "33 пробы давления" in report and "Между пробами поиск не проводился" in report
     # A high-energy case needs a broader search; local roots remain diagnostics.
     ws_high="<Shock>P=.01,I=.1,V=.085,WS=8000,(80%N2),(20%O2);"
     ws_local=parsed(job(ws_high),3)

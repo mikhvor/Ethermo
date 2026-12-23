@@ -7,8 +7,13 @@ namespace ethermo {
 class ShockAllSampledEnergyUnbracketed : public std::runtime_error {
 public: using std::runtime_error::runtime_error;
 };
+// A complete scan had a contiguous, increasing set of successful probes,
+// but no adjacent pair enclosed the requested velocity jump.
+class ShockSampledVelocityUnbracketed : public std::runtime_error {
+public: using std::runtime_error::runtime_error;
+};
 enum class ShockPressureStage { scan, endpoint, refinement };
-enum class ShockPressureStatus { started, ok, unbracketed, fatal, cancelled, deadline };
+enum class ShockPressureStatus { started, ok, unbracketed, fatal, cancelled, deadline, velocity_unbracketed };
 struct ShockPressureProbe {
     double pressure_Pa{};
     ShockPressureStage stage{};

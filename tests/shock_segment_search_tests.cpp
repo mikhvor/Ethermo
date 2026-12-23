@@ -40,9 +40,47 @@ int main(){try{
  check(!missed.interrupted && missed.attempts[0].pressure_trace && missed.attempts[0].pressure_trace->count==33,"sampled diagnostic missing");
  q.minimum_K=300;q.maximum_K=600;
  // The temperature split comes from a condensed species; H remains the only gas.
- auto marker=h;marker.name="H(marker)";marker.condensed=true;marker.intervals[0].minimum_K=450;
- std::vector<Species> split{h,marker};
+ auto marker=h;marker.name="H(marker)";marker.condensed=true;marker.intervals[0].minimum_K=420;
  struct ResetHooks {~ResetHooks(){testing::set_shock_pressure_hook({});testing::set_shock_pressure_request_hook({});}} reset_hooks;
+ {
+  // The upper segment has energy roots, all above the requested velocity jump.
+  const std::vector<Species> split_at_420{h,marker};
+  const auto search=search_shock_segments(q,du,{},split_at_420,budget);
+  check(!search.interrupted && search.stop_reason.empty() && search.attempts.size()==2 &&
+        search.attempted_order==std::vector<std::size_t>({1,0}),"velocity miss stopped the segment search");
+  const auto& upper=search.attempts[1];
+  const auto& lower=search.attempts[0];
+  check(upper.status==ShockSegmentStatus::velocity_unbracketed && !upper.result && !upper.error.empty() &&
+        upper.pressure_trace && upper.pressure_trace->status==ShockPressureStatus::velocity_unbracketed &&
+        upper.pressure_trace->count==33,"velocity miss lost its distinct segment status or trace");
+  check(lower.status==ShockSegmentStatus::found && lower.result &&
+        std::abs(lower.result->state.tp_result.temperature_K-400)<.001,"lower segment lost the 400 K solution");
+
+  // An unrelated error on the last probe can have exactly the same message.
+  unsigned probes=0;
+  testing::set_shock_pressure_hook([&](ShockPressureStage stage,double){
+   if(stage==ShockPressureStage::scan && ++probes==33)throw std::runtime_error(upper.error);
+  });
+  const auto failure=search_shock_segments(q,du,{},split_at_420,budget);
+  testing::set_shock_pressure_hook({});
+  check(failure.interrupted && failure.attempts.size()==2 && failure.attempted_order==std::vector<std::size_t>{1} &&
+        failure.attempts[1].status==ShockSegmentStatus::failed && failure.stop_reason==upper.error &&
+        failure.attempts[0].status==ShockSegmentStatus::unsearched,"matched a velocity miss by error text");
+
+  auto upper_only=q;upper_only.minimum_K=420;checkpoints=0;
+  const auto measured=search_shock_segments(upper_only,du,{},{h},observe);
+  check(measured.attempts.size()==1 && measured.attempts[0].status==ShockSegmentStatus::velocity_unbracketed,
+        "single velocity miss not classified");
+  const auto publish_tick=checkpoints;checkpoints=0;
+  CalculationBudget expire(instant+std::chrono::hours(1),[&]{return ++checkpoints>=publish_tick ? instant+std::chrono::hours(2) : instant;});
+  const auto interrupted=search_shock_segments(upper_only,du,{},{h},expire);
+  check(interrupted.interrupted && interrupted.stop_reason=="Calculation deadline exceeded" && interrupted.attempts.size()==1 &&
+        interrupted.attempts[0].status==ShockSegmentStatus::unsearched && !interrupted.attempts[0].result &&
+        interrupted.attempts[0].pressure_trace && interrupted.attempts[0].pressure_trace->status==ShockPressureStatus::velocity_unbracketed,
+        "expired budget at segment publication was ignored");
+ }
+ marker.intervals[0].minimum_K=450;
+ std::vector<Species> split{h,marker};
  testing::set_shock_pressure_request_hook([](ShockPressureStage stage,ShockRequest& request){if(stage==ShockPressureStage::scan && request.minimum_K>450){request.minimum_K=200;request.maximum_K=201;}});
  auto continuation=search_shock_segments(q,du,{},split,budget);
  check(continuation.attempts.size()==2 && continuation.attempted_order==std::vector<std::size_t>({1,0}) && continuation.attempts[1].status==ShockSegmentStatus::sampled_unbracketed && continuation.attempts[0].status==ShockSegmentStatus::found,"confirmed all-unbracketed did not continue");

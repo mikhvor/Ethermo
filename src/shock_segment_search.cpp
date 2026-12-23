@@ -40,6 +40,17 @@ ShockSegmentSearch search_shock_segments(const ShockRequest& input, double jump,
     auto scratch=std::make_unique<ShockPressureTrace>();
     for (std::size_t i = plan.segments.size(); i-- > 0;) {
         auto& attempt = out.attempts[i]; const auto& segment = plan.segments[i];
+        const auto record_scan = [&](ShockSegmentStatus status, const std::exception& e) {
+            try { budget.checkpoint(); }
+            catch (const CalculationCancelled& stopped) {
+                out.interrupted = true;
+                out.stop_reason = stopped.what();
+                return false;
+            }
+            attempt.status = status;
+            attempt.error = e.what();
+            return true;
+        };
         try {
             budget.checkpoint();
             out.attempted_order.push_back(i);
@@ -65,12 +76,9 @@ ShockSegmentSearch search_shock_segments(const ShockRequest& input, double jump,
         } catch (const CalculationCancelled& e) {
             out.interrupted = true; out.stop_reason = e.what(); break;
         } catch (const ShockAllSampledEnergyUnbracketed& e) {
-            try { budget.checkpoint(); }
-            catch (const CalculationCancelled& stopped) {
-                out.interrupted=true;out.stop_reason=stopped.what();break;
-            }
-            attempt.status=ShockSegmentStatus::sampled_unbracketed;
-            attempt.error=e.what();
+            if (!record_scan(ShockSegmentStatus::sampled_unbracketed, e)) break;
+        } catch (const ShockSampledVelocityUnbracketed& e) {
+            if (!record_scan(ShockSegmentStatus::velocity_unbracketed, e)) break;
         } catch (const std::runtime_error& e) {
             attempt.status = ShockSegmentStatus::failed; attempt.error = e.what();
             out.interrupted=true;out.stop_reason=e.what();break;
