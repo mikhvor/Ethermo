@@ -1732,7 +1732,11 @@ void verify_segment_preparation(const std::vector<Species>& data) {
 void verify_small_pressure_report() {
     const std::string source="<Noion>V=1,T=1800,[Ar]=1;";
     const auto report=[&](const std::string& p,bool wide=false) {
-        const std::string pressure="      P="+p+"    T=1800         V=1            S=2.19226      I=1602.18  ";
+        // The wider U row belongs to the MgCl report at 700 K. Keep
+        // its corresponding enthalpy so the missing sign can be verified.
+        const std::string pressure="      P="+p+(wide
+            ? "    T=700          V=1            S=1.76417      I=-5038.78 "
+            : "    T=1800         V=1            S=2.19226      I=1602.18  ");
         std::string energy=wide
             ? "      U=?5038.78     M=16.7342     Cp=0.926544     k=1          Cp\"=-0.18e+14"
             : "      U=?602.18      M=14.7367     Cp=0.869684     k=1          Cp\"=-0.12e+14";
@@ -1755,6 +1759,9 @@ void verify_small_pressure_report() {
     };
     for (const auto* p:{"0.1235e+5","0.1235E-5","0.1235e- ","0.1235e-x","0.12x5e-5","0.123e-05",
                         "0.12e-123","1.1235e-5","0.123e-5 "}) reject(report(p));
+    auto wrong_energy=report("0.1003e-5",true);
+    wrong_energy.replace(wrong_energy.find("I=-5038.78"),10,"I=1602.18 ");
+    reject(wrong_energy);
     auto other_column=report("0.1235e-5");
     other_column.replace(other_column.find("T=1800 "),11,"T=0.1235e-5");
     reject(other_column);
