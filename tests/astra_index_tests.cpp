@@ -2603,6 +2603,40 @@ void check_dos_examples(const std::filesystem::path& path) {
         }
     }
 
+    // The manual uses the same feed to illustrate DEL and FIX. DEL=N2
+    // removes the neutral gas, not N2+ or the other nitrogen carriers.
+    for(const std::string mode:{"","<Ion>","<Noion>"}) {
+        const auto feed=mode+"P=2,I=1573,(100%N2H4),";
+        const auto excluded=run(feed+"DEL=N2;");
+        const auto& original=excluded.points.at(0);
+        const auto& hint=original.temperature_hint;
+        check(!original.error.empty() && hint && !hint->nasa_fallback &&
+              hint->lower_K==700 && hint->upper_K==1900,"DEL=N2 manual example lost BAS retry");
+        DosOptions opts;
+        opts.t_min=hint->lower_K;
+        opts.t_max=hint->upper_K;
+        opts.temperature_bounds_explicit=true;
+        const auto retry=execute_dos(excluded.job,opts,nasa_species());
+        const auto fixed=run(feed+"FIX=N1H3-19.503;");
+        for(const auto* report:{&retry,&fixed}) {
+            const bool del=report==&retry;
+            const auto& p=report->points.at(0);
+            check(p.error.empty() && p.output && p.output->snapshot &&
+                  report->job.local_astra_catalog_source=="ASTRA.BAS","manual DEL/FIX result missing");
+            const auto& state=std::get<SingleSnapshot>(p.output->snapshot->result).hp_result.value().tp_result;
+            const auto has=[&](const char* name) {
+                return std::find(p.candidates.begin(),p.candidates.end(),name)!=p.candidates.end();
+            };
+            check(has("N2")!=del && has("N2+")== (mode!="<Noion>") && has("HN3") &&
+                  std::abs(state.temperature_K-(del?800.655:1238.34))<.01 &&
+                  std::abs(state.charge_residual_mol)<1e-8 && state.max_kkt_residual<=1e-8,
+                  "manual DEL/FIX selection or equilibrium");
+            if(del)check(std::abs(state.temperature_K-hint->temperature_K)<1e-6 &&
+                         std::abs(amount(state,"HN3")-7.80151)<.0001,"manual DEL=N2 product");
+            else check(std::abs(amount(state,"NH3")-19.503)<1e-10,"manual FIX amount changed");
+        }
+    }
+
     // EXAMPLE2 lists even the absent phases. Compare its entire candidate set
     // and gas and condensate amounts from a five-point DOSBox series.
     const auto alloy=run("<NOION<PRFULL>var=Alloy,P=.1,T=3000,3050,3100,3150,3200,"
