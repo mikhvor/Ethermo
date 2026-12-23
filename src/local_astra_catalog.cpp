@@ -579,6 +579,13 @@ std::vector<ElementVector> mx_bas_inventories(const DosJob& job) {
     return bas_inventories(job);
 }
 
+bool nosol_alkali_feed(const ElementVector& feed) {
+    const auto k=*element_index("K"),na=*element_index("Na");
+    for(std::size_t e=0;e<feed.size();++e)
+        if(feed[e]>0 && e!=k && e!=na)return false;
+    return feed[k]>0 || feed[na]>0;
+}
+
 std::vector<ElementVector> nosol_bas_inventories(const DosJob& job) {
     if(!job.no_sol || job.shock || job.shock_final_pressure_MPa || job.shock_velocity_m_s ||
        job.frozen_nozzle || !job.nozzle_conditions_MPa.empty() || !job.nozzle_exit_pressures_MPa.empty() ||
@@ -586,11 +593,14 @@ std::vector<ElementVector> nosol_bas_inventories(const DosJob& job) {
        !job.fuel_points.empty() || !job.fuel_thermal_axis.empty() || !job.fuel_thermal_values.empty() ||
        !job.mixtures.empty() || job.astra_user_database || job.astra_overlay_database || job.astra_user_species ||
        job.installed_astra_overlay || job.ionized_bas_species || job.inverse_bas_species || job.mx_catalog)return {};
+    // A non-alkali FIX makes every alkali-only row infeasible. Keep
+    // the NASA rows available to resolve the name and check each balance.
+    for(const auto& fixed:job.fixed_species)
+        if(!fixed.electron && !nosol_alkali_feed(fixed.atoms))return {};
     auto feeds=bas_inventories(job);
-    const auto k=*element_index("K"),na=*element_index("Na");
-    for(const auto& feed:feeds)
-        for(std::size_t e=0;e<feed.size();++e)
-            if(feed[e]>0 && e!=k && e!=na)return {};
+    const auto other=[](const auto& feed){return !nosol_alkali_feed(feed);};
+    if((job.hp || job.uv || job.ps || job.vs) && std::any_of(feeds.begin(),feeds.end(),other))return {};
+    feeds.erase(std::remove_if(feeds.begin(),feeds.end(),other),feeds.end());
     return feeds;
 }
 

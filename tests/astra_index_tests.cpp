@@ -3191,6 +3191,41 @@ void check_nosol_alkali(const std::filesystem::path& path) {
                   std::abs(pt.uv_result->tv_result.temperature_K-(sodium?1365.733:1630.678))<.02,
                   "NoSol V,U did not recover the alkali temperature");
         }
+        // The middle feed has no atoms. Reusing the same temperature
+        // must not apply the helium mixture's NASA model to pure sodium.
+        for(const std::string coord:{"V=1","P=.1"}) {
+            const std::string base=coord+",T=1000,6500,";
+            auto series=prepare(base+"(N0%He),(N1%Na),N0=20,0,0,N1=80,0,80,DEL=Na2;");
+            if(series.tv)series.print_mode=DosPrintMode::volume_fraction;
+            const auto grid=run(series);
+            const auto sodium=run(prepare(base+"(80%Na),DEL=Na2;"));
+            const auto helium=parse_dos((ion?"<Ion<NoSol>":"<Noion<NoSol>")+base+"(20%He),(80%Na),DEL=Na2;");
+            const auto reference=execute_dos(helium,{},nasa_species());
+            check(grid.points.size()==6 && !grid.points[2].error.empty() && !grid.points[3].error.empty() &&
+                  grid.points[0].catalog==DosPoint::Catalog::nasa && warned(grid.points[0],"NASA") &&
+                  grid.points[4].catalog==DosPoint::Catalog::bas && !warned(grid.points[4],"NASA") &&
+                  grid.points[5].catalog==DosPoint::Catalog::nasa && warned(grid.points[5],"NASA"),
+                  "NoSol N row inherited a neighboring source");
+            for(size_t i=0;i<2;++i) {
+                for(const auto offset:{0u,4u}) {
+                    const auto& actual=grid.points[i+offset];
+                    const auto& single=(offset?sodium:reference).points[i];
+                    check(actual.candidates==single.candidates &&
+                          direct_state(actual).properties.enthalpy_J==direct_state(single).properties.enthalpy_J,
+                          "NoSol N point differs from isolated feed");
+                }
+            }
+            check(!dos_report(grid).empty() && dos_json(grid).find("transformed_NASA9_pinned")!=std::string::npos,
+                  "missing liquid molar mass or mixed NoSol source");
+        }
+        if(!ion) {
+            const auto failed=execute_dos(prepare("V=1,S=-9999,(40%K),(60%Na),FIX=K*Na-.1;"),{},nasa_species());
+            check(failed.points.size()==1 && !failed.points[0].error.empty() && !failed.points[0].temperature_hint,
+                  "NoSol entropy hint replaced the original failure");
+        }
+        const auto inactive=run(prepare("V=.1,T=1000,6500,(100%K),DEL=Xe2;"));
+        check(!warned(inactive.points[0],"DEL=Xe2") && warned(inactive.points[1],"DEL=Xe2"),
+              "NoSol lost the warning for the absent NASA gas");
         const auto excluded=run(prepare("V=.1,T=500,6500,1000,(40%K),(60%Na),DEL=Ar9,K*Na;"));
         check(excluded.points.size()==3 && excluded.excluded_species==std::vector<std::string>{"Na(c)"} &&
               excluded.job.exclusions.size()==1 && excluded.job.exclusions[0].source_name=="K*Na",

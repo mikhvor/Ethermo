@@ -12,6 +12,7 @@ std::filesystem::path local_astra_catalog_path();
 std::vector<ElementVector> ionized_bas_inventories(const DosJob& job);
 std::vector<ElementVector> inverse_bas_inventories(const DosJob& job);
 std::vector<ElementVector> mx_bas_inventories(const DosJob& job);
+bool nosol_alkali_feed(const ElementVector& feed);
 std::vector<ElementVector> nosol_bas_inventories(const DosJob& job);
 std::vector<ElementVector> incomp_bas_inventories(const DosJob& job);
 // Automatic products and explicit Incomp END jobs. An installed supplement

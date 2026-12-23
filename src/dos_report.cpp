@@ -3189,10 +3189,29 @@ static bool store_dos_segments(DosResult& result,const std::vector<SegmentPointI
     return series.totals().roots!=0;
 }
 
+static void merge_nosol_info(NoSolData& metadata,const NoSolData& point) {
+    for(const auto& m:point.mappings)
+        if(std::none_of(metadata.mappings.begin(),metadata.mappings.end(),[&](const auto& entry){
+            return entry.solid_name==m.solid_name;
+        }))metadata.mappings.push_back(m);
+    for(const auto& ext:point.extrapolations) {
+        auto& ranges=metadata.extrapolations;
+        const auto previous=std::find_if(ranges.begin(),ranges.end(),[&](const auto& entry){
+            return entry.liquid_name==ext.liquid_name;
+        });
+        if(previous==ranges.end())ranges.push_back(ext);
+        else previous->extrapolated_minimum_K=std::min(previous->extrapolated_minimum_K,ext.extrapolated_minimum_K);
+    }
+    if(point.carbon_model)metadata.carbon_model=point.carbon_model;
+}
+
 struct NoSolSource {
     bool nasa{};
     const DosPhaseCatalog* bas{};
-    std::set<double> nasa_temperatures;
+    // Two N rows at the same temperature can use different catalogs.
+    std::map<std::size_t,std::string> nasa_points;
+    std::vector<std::string> nasa_warnings;
+    NoSolData* report{};
 };
 
 static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const std::vector<Species>& supplied_data,
@@ -3607,7 +3626,10 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     external_budget.checkpoint();
                     const auto point=dos_prepare_point(job,grid,i);
                     if(!point.error.empty())continue;
-                    if(point.t<lower || point.t>upper)liquids.nasa_temperatures.insert(point.t);
+                    if(!nosol_alkali_feed(*point.elements))
+                        liquids.nasa_points.emplace(i,"для этого состава нет проверенной модели K/Na по ASTRA.BAS");
+                    else if(point.t<lower || point.t>upper)
+                        liquids.nasa_points.emplace(i,"температура вне диапазона ASTRA.BAS");
                     else first=std::min(first,point.t);
                 }
                 if(std::isfinite(first)) {
@@ -3616,6 +3638,12 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 }
             }
             if(liquids.bas) {
+                // An excluded gas outside the current feed may exist only
+                // in the BAS directory. Account for it on hot NASA points.
+                if(!liquids.nasa_points.empty() && !catalog.inactive_exclusions.empty()) {
+                    if(auto nasa_only=skip_missing_gases(inner,data,&external_budget))
+                        liquids.nasa_warnings.assign(nasa_only->warnings.begin()+inner.warnings.size(),nasa_only->warnings.end());
+                }
                 inner.local_astra_catalog_source="ASTRA.BAS";
                 inner.inactive_bas_exclusions=catalog.inactive_exclusions;
                 transformed.species=catalog.species;
@@ -3664,18 +3692,13 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 // This avoids requiring a liquid made of atoms that never coexist.
                 // The normal point loop filters the shared snapshot by each row.
                 std::map<std::string,Species> products;
-                std::set<std::string> solids, extensions;
                 for(auto& row:inner.composition_points) {
                     external_budget.checkpoint();
                     if(!row.error.empty())continue;
                     try {
                         auto selected=snapshot(*row.elements);
                         for(auto& sp:selected.species)products.try_emplace(sp.name,std::move(sp));
-                        for(auto& mapping:selected.mappings)
-                            if(solids.insert(mapping.solid_name).second)transformed.mappings.push_back(std::move(mapping));
-                        for(auto& ext:selected.extrapolations)
-                            if(extensions.insert(ext.liquid_name).second)transformed.extrapolations.push_back(std::move(ext));
-                        if(selected.carbon_model)transformed.carbon_model=std::move(selected.carbon_model);
+                        merge_nosol_info(transformed,selected);
                     } catch(const NoSolDataError& error) {
                         if(error.kind==NoSolDataErrorKind::malformed_catalog || error.kind==NoSolDataErrorKind::invalid_input)throw;
                         row.error=std::string("NoSol: ")+error.what();
@@ -3716,6 +3739,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             shock_limits=std::array<double,2>{model.minimum_K,model.maximum_K};
         }
         liquids.nasa=!plain_shock && !liquids.bas && &data==&nasa_species();
+        const bool bas_extrapolated=liquids.bas && !transformed.extrapolations.empty();
+        if(liquids.bas)liquids.report=&transformed;
         auto out=execute_dos_pass(inner,inner_opts,plain_shock ? data : transformed.species,solvers,cancellation,checks,
                                   &liquids,shock_limits);
         out.options.uv_temperature_auto=opts.uv_temperature_auto;
@@ -3726,19 +3751,23 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
         out.thermodynamic_data=thermodynamic_data_provenance(data);
         out.no_sol=DosResult::NoSolInfo{transformed.model,minimum,std::move(transformed.mappings),std::move(transformed.extrapolations),std::move(transformed.carbon_model)};
         if(plain_shock)return out;
+        if(out.no_sol->carbon_model) out.warnings.push_back("C(L): экспериментальная постоянная Cp от 5000 K отличается от исходной модели CALPHAD 21He и не подтверждена как модель ASTRA; диапазон 200–6000 K. Источник и условия: docs/research/nosol-carbon-model.md.");
         if(liquids.bas) {
             out.job.local_astra_catalog_source="ASTRA.BAS";
             out.job.local_astra_catalog_sha256=job.nosol_catalog->sha256;
-            if(liquids.nasa_temperatures.empty())out.thermodynamic_data={local_bas_kind,std::nullopt,std::nullopt};
+            const auto used_nasa=std::any_of(out.points.begin(),out.points.end(),[](const auto& point){
+                return !point.skipped && point.inventory_valid && point.catalog==DosPoint::Catalog::nasa;
+            });
+            if(!used_nasa)out.thermodynamic_data={local_bas_kind,std::nullopt,std::nullopt};
             else {
                 out.thermodynamic_data.kind=ion_bas_kind;
-                out.no_sol->model+=" с переходом на модель NASA для отдельных температур";
+                out.no_sol->model+=" с переходом на модель NASA для отдельных точек";
                 out.warnings.push_back("NoSol: источник данных указан отдельно для каждой точки. При переходе на NASA возможны отличия от DOSBox.");
             }
             out.implicit_astra_electron=job.ionized;
             if(out.status=="complete")out.status="partial";
             out.warnings.push_back("NoSol: для K и Na используются верхние таблицы ASTRA.BAS. Полная эквивалентность DOSBox не подтверждена.");
-            if(!out.no_sol->extrapolations.empty())out.warnings.push_back("NoSol: полиномы конденсатов продолжены ниже нижней границы исходных таблиц.");
+            if(bas_extrapolated)out.warnings.push_back("NoSol: полиномы конденсатов продолжены ниже нижней границы исходных таблиц.");
             return out;
         }
         out.job.nosol_catalog.reset();
@@ -3749,7 +3778,6 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
         }
         out.thermodynamic_data.kind="transformed_"+out.thermodynamic_data.kind;
         out.warnings.push_back("NoSol: экспериментальное продолжение жидких фаз с постоянной Cp ниже исходного диапазона; точное соответствие ASTRA не установлено. Исходная база не изменена.");
-        if(out.no_sol->carbon_model) out.warnings.push_back("C(L): экспериментальная постоянная Cp от 5000 K отличается от исходной модели CALPHAD 21He и не подтверждена как модель ASTRA; диапазон 200–6000 K. Источник и условия: docs/research/nosol-carbon-model.md.");
         return out;
     }
     const bool has_mx=!job.mixtures.empty();
@@ -3979,7 +4007,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
     const auto is_xe2 = [](const auto& species) {
         return !species.condensed && species.charge == 0 && species.atoms == xe2_atoms;
     };
-    const bool check_xe2 = automatic && (&supplied_data == &nasa_species() || nosol_from_nasa) &&
+    const bool check_xe2 = automatic && (&supplied_data == &nasa_species() || nosol_from_nasa || nosol_from_bas) &&
         !job.hp && !job.tv && !job.uv && !job.ps && !job.vs && !job.shock && !has_nozzle && !has_mx &&
         std::none_of(job.exclusions.begin(),job.exclusions.end(),is_xe2) &&
         std::none_of(job.fixed_species.begin(),job.fixed_species.end(),is_xe2);
@@ -4195,10 +4223,14 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             if(!astra_series)point.catalog=single_source;
             else if(!job.composition_catalogs.empty())
                 point.catalog=job.composition_catalogs.at(prepared.composition_index);
-            if(nosol_from_bas && !liquid_source->nasa_temperatures.empty()) {
-                point.catalog=liquid_source->nasa_temperatures.count(t) ? DosPoint::Catalog::nasa : DosPoint::Catalog::bas;
-                if(point.catalog==DosPoint::Catalog::nasa)
-                    point.warnings.push_back("NoSol: температура вне диапазона ASTRA.BAS. Используется NASA. Возможны отличия от DOSBox.");
+            if(nosol_from_bas && !liquid_source->nasa_points.empty()) {
+                const auto fallback=liquid_source->nasa_points.find(i);
+                point.catalog=fallback==liquid_source->nasa_points.end() ? DosPoint::Catalog::bas : DosPoint::Catalog::nasa;
+                if(point.catalog==DosPoint::Catalog::nasa) {
+                    point.warnings.push_back("NoSol: "+fallback->second+". Используется NASA. Возможны отличия от DOSBox.");
+                    const auto& warnings=liquid_source->nasa_warnings;
+                    point.warnings.insert(point.warnings.end(),warnings.begin(),warnings.end());
+                }
             }
             if(!mx_nasa_temperatures.empty()) {
                 const auto fallback=mx_nasa_temperatures.find(t);
@@ -4301,7 +4333,11 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             std::optional<NoSolData> nasa_liquids;
             std::vector<Species> nasa_selection;
             if(use_nasa && nosol_from_bas) {
-                nasa_liquids=make_nosol_data(point_elements,t,nasa_species(),{},active_selection_budget,NoSolCoverage::direct_points);
+                nasa_liquids=make_nosol_data(point_elements,t,nasa_species(),{true,t},active_selection_budget,NoSolCoverage::direct_points);
+                if(job.print_mode==DosPrintMode::volume_fraction || job.print_mode==DosPrintMode::partial_pressure)
+                    for(const auto& row:nasa_liquids->species)if(row.condensed)
+                        result.condensed_molar_mass_kg.emplace(row.name,element_basis_kg(row.atoms));
+                merge_nosol_info(*liquid_source->report,*nasa_liquids);
                 if(!nasa_liquids->extrapolations.empty())
                     point.warnings.push_back("NoSol: для жидкой фазы NASA применено продолжение с постоянной теплоёмкостью.");
                 if(filter_catalog) {
@@ -5016,7 +5052,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             }
             // Use the source of this point. A mixed grid may return to
             // ASTRA.BAS after a temperature that needed the built-in fits.
-            if(point.output && (&point_data==&nasa_species() || nosol_from_nasa ||
+            if(point.output && (&point_data==&nasa_species() || nosol_from_nasa || nasa_liquids ||
                 (job.astra_overlay_database && !point.incomp_bas)) && point_elements[*element_index("Cl")]>0) {
                 const auto selected=[&](std::string_view salt) {
                     const auto matches=[&](std::string_view name){return name.substr(0,name.find('('))==salt;};
@@ -5043,7 +5079,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 });
                 if (!selected_dimer) {
                     std::string warning="Состав неполон, поскольку для Xe2 нет термоданных при этой температуре. ";
-                    warning+=nosol_from_nasa
+                    warning+=(nosol_from_nasa || nasa_liquids)
                         ? "В режиме NoSol используется встроенная база NASA, в которой нет Xe2."
                         : "Для расчёта P,T можно задать запись Xe2 через Incomp с подходящим интервалом температур.";
                     point.warnings.push_back(std::move(warning));
@@ -5170,7 +5206,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
         result.warnings.push_back("Для расчёта ионизации используются ионы и электрон из таблицы задания. Неидеальность плазмы не учитывается.");
     else if(uses_ions && job.astra_overlay_database)
         result.warnings.push_back("Набор ионов ограничен доступными данными. Неидеальность плазмы не учитывается.");
-    else if(uses_ions && !ion_bas && !inverse_bas && !job.mx_catalog && !nosol_from_bas) result.warnings.push_back("Ionized ideal-gas model uses a limited NASA9 ion catalog; missing ions and nonideal plasma effects are not included.");
+    else if(uses_ions && !ion_bas && !inverse_bas && !job.mx_catalog &&
+            (!nosol_from_bas || !liquid_source->nasa_points.empty())) result.warnings.push_back("Ionized ideal-gas model uses a limited NASA9 ion catalog; missing ions and nonideal plasma effects are not included.");
     if(automatic && (automatic_shock_ps || interval_selection || !(job.hp||job.uv||job.ps||job.vs) || !job.fuel_points.empty() || !job.composition_points.empty()) && !result.points.empty()) {
         const auto& first=result.points.front().candidates;
         if(std::all_of(result.points.begin(),result.points.end(),[&](const DosPoint& p){return p.candidates==first;})) result.options.candidates=first;
@@ -5460,6 +5497,12 @@ static void suggest_temperature_ranges(DosResult& result,const DosJob& job,const
        !job.astra_user_database && !job.astra_overlay_database) {
         for(const auto& item:result.fixed_species) {
             if(result.condensed_phases.count(item.first))continue;
+            // A NoSol upper BAS polynomial or generated C(L) has no
+            // original NASA intervals to split. The ordinary bands below
+            // are still verified against the transformed snapshot.
+            if(nosol_equilibrium && std::none_of(data.begin(),data.end(),[&](const auto& species){
+                return species.name==item.first;
+            }))continue;
             const auto& row=find_species(data,item.first);
             if(!row.condensed)continue;
             for(const auto& fit:row.intervals)for(const auto& band:bands) {
@@ -6482,7 +6525,8 @@ std::string dos_report(const DosResult& r) {
         o<<"\nNoSol: "<<r.no_sol->model;
         if(!r.job.shock)o<<"; минимум продолжения, K = "<<r.no_sol->minimum_K;
         for(const auto& m:r.no_sol->mappings)o<<"\n  "<<m.solid_name<<" → "<<m.liquid_name;
-        for(const auto& e:r.no_sol->extrapolations)o<<"\n  "<<e.liquid_name<<": "<<e.extrapolated_minimum_K<<"–"<<e.original_minimum_K<<(r.job.nosol_catalog ? " K, продолжение верхнего полинома ASTRA.BAS" : " K, постоянная Cp");
+        for(const auto& e:r.no_sol->extrapolations)o<<"\n  "<<e.liquid_name<<": "<<e.extrapolated_minimum_K<<"–"<<e.original_minimum_K<<(r.job.nosol_catalog && (e.liquid_name=="K(c)" || e.liquid_name=="Na(c)") ?
+            " K, продолжение верхнего полинома ASTRA.BAS" : " K, постоянная Cp");
         if(r.no_sol->carbon_model) {const auto& c=*r.no_sol->carbon_model;
             o<<"\n  C(L): "<<c.source<<"; SHA-256 "<<c.source_sha256<<"; "<<c.license
              <<" (https://creativecommons.org/licenses/by/4.0/); якорь "<<c.anchor_K<<" K, диапазон "<<c.minimum_K<<"–"<<c.maximum_K<<" K"
