@@ -229,6 +229,39 @@ def check_fixed_electron_balance(path):
             near(amounts["HeXe+"], float(n) / 2)
 
 
+def check_composition_gap(path):
+    # A missing fit stops the remaining temperatures of this composition.
+    # It must not skip the helium-only rows or any later error diagnostics.
+    rows = ("\nAr,300,900,35,5,0,0,0,0,0,0;\nHe,300,6000,35,5,0,0,0,0,0,0;"
+            "\n+1*Ar,300,900,35,5,0,0,0,0,0,10000;\n+1*He,300,6000,35,5,0,0,0,0,0,15000;\nENDEND")
+    for mode in ("Inbibl", "Incomp"):
+        for ion, remove, names in (("Ion", ",DEL=Ar", "He,He+,Ar+,e-"), ("Noion", "", "He,Ar")):
+            for coord in ("P=.1", "V=1,2"):
+                size = 6 if "," in coord else 3
+                source = (f"<{ion}<{mode}>{coord},T=800,1000,700,[He]=1,[Ar]=N0,N0=1,0,1,0"
+                          + remove + ";" + rows)
+                path.write_bytes(source.encode("cp866"))
+                for args in ([], ["--candidates", names]):
+                    cmd = [EXE, "--dos-file", path] + args
+                    proc = subprocess.run(cmd, capture_output=True, timeout=30)
+                    assert proc.returncode == 3, (source, proc.stderr)
+                    points = json.loads(proc.stdout)["points"]
+                    row = ["ok", "error"] + ["skipped"] * (size - 2)
+                    assert [p["status"] for p in points] == (row + ["ok"] * size) * 2
+                    for i, p in enumerate(points):
+                        argon = (i // size) % 2 == 0
+                        assert p["index"] == i and p["composition"]["variables"]["N0"] == int(argon)
+                        assert ("Ar" in p["element_moles"]) == argon
+                        if p["status"] != "ok":
+                            assert "result" not in p
+                            assert p["candidates"] == (names.split(",") if args and p["status"] == "error" else [])
+                            if p["status"] == "error":
+                                assert ("Ar+" if ion == "Ion" else "Ar") in p["error"]
+                        elif not argon:
+                            assert set(p["candidates"]) == ({"He", "He+", "e-"} if ion == "Ion" else {"He"})
+                            assert p["result"] == points[size + (i % size)]["result"]
+
+
 def check_noion_exclusions(path):
     # A disabled ion may occur in multiple fits, even with no fit at T.
     # Its DEL still removes the manual entry and appears once in the report.
@@ -297,6 +330,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-private-ions-") as directory:
     check_shared_chloride(job)
     check_excluded_neutral(job)
     check_fixed_electron_balance(job)
+    check_composition_gap(job)
     check_noion_exclusions(job)
     for directive in ("<Ion<Inbibl>", "<Inbibl>", "<Noion<Inbibl>"):
         round_trip(job, directive, "utf8", False)

@@ -3704,8 +3704,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
     const auto astra_inputs=!inverse_table && split_species.empty() ? std::vector<SegmentPointInput>{} :
         prepare_dos_segment_inputs(job,data,&external_budget);
     bool series_interrupted=false;
-    bool astra_gap=false;
     for(size_t i=0;i<layout.count;++i) {
+        bool astra_gap=false;
         if(checks.original) {
             if(CalculationBudget::Clock::now()>=checks.deadline)break;
             if(!needs_temperature_hint(checks.original->points.at(i)))continue;
@@ -4566,9 +4566,15 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
         }
         if(!point.error.empty())point.condensate_tv.reset();
         result.points.push_back(std::move(point));
-        if(astra_gap || (cancellation && cancellation->cancelled()) || ((series_nozzle || has_mx) && stop_reason)) {
+        const bool stop_series=(cancellation && cancellation->cancelled()) || ((series_nozzle || has_mx) && stop_reason);
+        if(astra_gap || stop_series) {
             series_interrupted=series_nozzle || has_mx;
-            for(std::size_t j=i+1;j<layout.count;++j) {
+            // Each N row has its own inventory. A missing interval in an
+            // explicit private table only stops this row's thermal grid.
+            const bool row_gap=astra_gap && !stop_series && layout.composition_varies && !inverse_table &&
+                job.astra_user_database && job.local_astra_catalog_source.empty();
+            const auto end=row_gap ? (prepared.composition_index+1)*layout.thermal_count : layout.count;
+            for(std::size_t j=i+1;j<end;++j) {
                 const auto pending=dos_prepare_point(job,layout,j);
                 DosPoint skipped; skipped.index=j; skipped.composition_index=pending.composition_index; skipped.fuel_index=pending.fuel_index;
                 skipped.input_elements=pending.fuel_elements;skipped.oxidizer_fuel_ratio=pending.oxidizer_fuel_ratio;
@@ -4584,7 +4590,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                 }
                 result.points.push_back(std::move(skipped));
             }
-            break;
+            if(end==layout.count)break;
+            i=end-1;
         }
     }
     if(checks.original)return result;
