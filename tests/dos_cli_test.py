@@ -1979,6 +1979,29 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     outside_source=mx_source.replace('<Noion<Step>','<Noion>').replace('T=1300,-50,1100','T=1350')
     outside=parsed(job(outside_source),3)['points'][0]['result']
     assert 'estimated_properties' not in outside and outside['estimated_hs_unavailable_reason']
+
+    def check_mx_moles(report, state, *, dominant=False):
+        rows = [x for x in state["species"] if x.get("solution_group")]
+        lines = report.stdout.decode("utf-8").splitlines()
+        shown = [x for x in rows if not dominant or x["amount_mol"] >= 1e-6]
+        assert shown and sum(line.startswith("Мольная доля в MX") for line in lines) == len(shown)
+        for row in rows:
+            name, group, moles = row["name"], row["solution_group"], row["amount_mol"]
+            amount = f"{name} ({group}, раствор) [конденсированная] = "
+            fraction = f"Мольная доля в {group} для {name} = "
+            amounts = [line[len(amount):] for line in lines if line.startswith(amount)]
+            fractions = [line[len(fraction):] for line in lines if line.startswith(fraction)]
+            if row not in shown:
+                assert not amounts and not fractions
+                continue
+            assert len(amounts) == len(fractions) == 1, (name, lines)
+            assert abs(float(amounts[0]) - moles) < 1e-10 * max(1, moles)
+            total = sum(x["amount_mol"] for x in rows if x["solution_group"] == group)
+            if total:
+                assert abs(float(fractions[0]) - moles / total) < 1e-10, (name, fractions)
+            else:
+                assert fractions == ["не определена"]
+
     si="<Noion>P=.5,T=1300,[K]=1,[Na]=1,MX1=k*Na(1.414$0.001125$0$0),k*K(.262$.000878$0$0);"
     te=f"<Noion<InTE>P={.5/0.0980665:.17g},T=1300,[K]=1,[Na]=1,MX1=k*Na({1.414/4.184:.17g}${.001125/4.184:.17g}$0$0),k*K({.262/4.184:.17g}${.000878/4.184:.17g}$0$0);"
     si_result=parsed(job(si),3)['points'][0]['result']
@@ -1986,6 +2009,10 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert si_result['gas_only'] is False and si_result['fixed_point_residual'] is not None
     assert abs(si_result['pressure_Pa']/te_result['pressure_Pa']-1)<1e-10
     assert all(abs(a['amount_mol']-b['amount_mol'])<1e-8 for a,b in zip(si_result['species'],te_result['species']))
+    nonideal_report = job(si.replace("<Noion>", "<Noion<PrM<PrFull>"), "--dos-output")
+    assert nonideal_report.returncode == 3
+    check_mx_moles(nonideal_report, si_result)
+
     gas_source=si.replace('P=.5','P=.45')
     gas_doc=parsed(job(gas_source),3)
     gas_result=gas_doc['points'][0]['result']
@@ -2138,6 +2165,34 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         retained = parsed(job(f"<Noion>{coord},{energy}=0,100"+parts.replace(",(N0%", ",(0%He),(N0%"), *args), 3)
         assert len(retained["points"])==8 and "component_energy_override" not in retained["input"]
 
+    # PrM keeps amounts for both solutions. Each fraction uses its own group only.
+    salts = "<Noion<PrM<PrFull>V=.01,T=1300,(48%K1Cl),(48%NaCl),(4%Ar),"
+    for na_group, k_group in (("MX1", "MX1"), ("MX2", "MX2"), ("MX1", "MX2")):
+        k_clause = "K*K1Cl" if k_group == na_group else f"{k_group}=K*K1Cl"
+        salt_job = f"{salts}{na_group}=K*NaCl,{k_clause};"
+        salt_state = parsed(job(salt_job), 0)["points"][0]["result"]
+        liquids = {x["name"]: x["solution_group"] for x in salt_state["species"]
+                   if x.get("solution_group") and x["amount_mol"] > 0}
+        assert liquids == {"NaCl(L)": na_group, "KCl(L)": k_group}
+        salt_report = job(salt_job, "--dos-output")
+        assert salt_report.returncode == 0
+        check_mx_moles(salt_report, salt_state)
+
+    empty_mx = "<Noion<PrM<PrFull>P=1,T=1300,[K]=1,[Na]=1,MX1=k*K,MX2=k*Na;"
+    empty_state = parsed(job(empty_mx), 0)["points"][0]["result"]
+    assert any(x.get("solution_group") == "MX1" and x["amount_mol"] == 0 for x in empty_state["species"])
+    empty_report = job(empty_mx, "--dos-output")
+    assert empty_report.returncode == 0
+    check_mx_moles(empty_report, empty_state)
+
+    # A component hidden by PrDom still contributes to the denominator.
+    trace_mx = "<Noion<PrM<PrDom>P=.1,T=700,[K]=1,[Na]=1e-8,MX1=k*K,k*Na;"
+    trace_state = parsed(job(trace_mx), 0)["points"][0]["result"]
+    assert any(x["name"] == "Na(L)" and 0 < x["amount_mol"] < 1e-6 for x in trace_state["species"])
+    trace_report = job(trace_mx, "--dos-output")
+    assert trace_report.returncode == 0
+    check_mx_moles(trace_report, trace_state, dominant=True)
+
     # Ideal K-Na solution: independent NASA9 chemical-potential root at 450 kPa.
     source = "<Noion>P=.45,T=1300,[K]=1,[Na]=1,MX1=k*K,k*Na;"
     ideal = parsed(job(source), 0)
@@ -2229,8 +2284,10 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         assert hp_species[name].get("solution_group")==species[name].get("solution_group")
     for name in ("enthalpy_J","entropy_J_per_K","gibbs_energy_J"):
         assert abs(hp_result["properties"][name]-result["properties"][name])<1e-6*max(1,abs(result["properties"][name]))
-    hp_report=job(hp_source,"--t-min","1200","--t-max","1400","--dos-output")
-    assert hp_report.returncode==0 and "MX1, раствор" in hp_report.stdout.decode("utf-8")
+    hp_report = job(hp_source.replace("<Noion>", "<Noion<PrM<PrFull>"),
+                    "--t-min", "1200", "--t-max", "1400", "--dos-output")
+    assert hp_report.returncode == 0
+    check_mx_moles(hp_report, hp_result)
     unreachable=parsed(job(hp_source.replace(f"I={h:.17g}","I=1e9"),"--t-min","1200","--t-max","1400"),3)
     assert unreachable["points"][0]["status"]=="error"
     hp_boundary=parsed(job(hp_source,"--t-min","300","--t-max","400"),3)

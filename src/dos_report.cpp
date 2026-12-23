@@ -5809,6 +5809,28 @@ std::string dos_report(const DosResult& r) {
     const auto visible = [&](const Amount& x) {
         return x.trace || r.job.print_full_composition || x.moles >= minimum_printed_mol_kg;
     };
+    const auto print_mx_fractions=[&](const std::vector<Amount>& amounts,const EmpiricalMXResult* empirical=nullptr) {
+        if(r.job.mixtures.empty() || r.job.print_mode!=DosPrintMode::molar)return;
+        const auto group=[&](size_t i)->unsigned {
+            if(empirical)return empirical->phase_indices.at(i)==1 ? r.job.mixtures.at(0).id : 0;
+            return amounts[i].solution_group;
+        };
+        // Include hidden components in their own solution, never gas
+        // or a pure condensate. Each candidate temperature starts afresh.
+        std::array<double,3> total{};
+        for(size_t i=0;i<amounts.size();++i)
+            if(const auto id=group(i))total.at(id)+=amounts[i].moles;
+        for(size_t i=0;i<amounts.size();++i) {
+            const auto id=group(i);
+            const auto& x=amounts[i];
+            if(!id || !visible(x))continue;
+            o<<"Мольная доля в MX"<<id<<" для "<<x.name<<" = ";
+            if(total[id]==0)o<<"не определена";
+            else if(x.trace)o<<"следы";
+            else o<<x.moles/total[id];
+            o<<'\n';
+        }
+    };
     const bool prc=r.job.print_mode==DosPrintMode::number_density;
     const auto print_prc=[&](const std::vector<Amount>& amounts, double volume, bool nozzle=false,
                              const EmpiricalMXResult* empirical=nullptr) {
@@ -6238,6 +6260,7 @@ std::string dos_report(const DosResult& r) {
                     o<<" = "<<value<<'\n';
                 }
             }
+            print_mx_fractions(m.amounts,&m);
             for(const auto& warning:m.warnings)o<<"ПРЕДУПРЕЖДЕНИЕ: "<<warning<<'\n';
             continue;
         }
@@ -6276,6 +6299,7 @@ std::string dos_report(const DosResult& r) {
                         o<<"  "<<amount.name<<'='<<amount.moles;
                     }
                     o<<'\n';
+                    print_mx_fractions(candidate.amounts);
                 }
             }
             continue;
@@ -6318,6 +6342,7 @@ std::string dos_report(const DosResult& r) {
                 if(x.solution_group)o<<" (MX"<<x.solution_group<<", раствор)";
                 o<<(x.condensed?" [конденсированная]":" [газ]")<<" = "<<x.moles<<'\n';
             }
+            print_mx_fractions(v.amounts);
         } else if(prc) {
             print_prc(v.amounts,a.ideal_gas_volume_m3);
         } else {
