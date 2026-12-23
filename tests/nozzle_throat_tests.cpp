@@ -34,6 +34,32 @@ int main(){try{
  // Controlled evaluator tests only scan and derivative guards; it cannot
  // certify physical equilibrium and is not used by production.
  auto mock=[&](double p){double x=std::log(p/request.chamber.pressure_Pa);NozzleResult r{};r.exit.tp_result.pressure_Pa=p;r.exit.tp_result.properties.ideal_gas_volume_m3=request.basis_kg/p;r.velocity_m_s=1;r.mass_flux_kg_m2_s=100-(x+.6)*(x+.6);return r;};
+ // A missing low-pressure neighbour can hide the throat even when the
+ // maximum itself lies above the temperature floor.
+ const auto temperature_limited=[&](const auto& evaluator){
+  try{solve_nozzle_throat_with_evaluator(request,evaluator);}
+  catch(const NozzleThroatTemperatureLimit&){return true;}
+  catch(const std::runtime_error&){return false;}
+  throw std::runtime_error("unbracketed throat accepted");
+ };
+ const auto too_cold=[](double)->NozzleResult{throw PSEntropyBelowRange("cold probe");};
+ const auto clipped=[&](double p){
+  if(p<.5*request.chamber.pressure_Pa)return too_cold(p);
+  return mock(p);
+ };
+ check(temperature_limited(too_cold),"all cold probes lost the temperature limit");
+ check(temperature_limited(clipped),"cold prefix followed by decreasing flux did not signal the temperature limit");
+ check(!temperature_limited([&](double p){
+  if(p<.011*request.chamber.pressure_Pa)throw std::runtime_error("numerical failure");
+  return clipped(p);
+ }),"numerical failure in cold prefix triggered a temperature retry");
+ check(!temperature_limited([&](double p){
+  if(p>.65*request.chamber.pressure_Pa && p<.7*request.chamber.pressure_Pa)return too_cold(p);
+  return clipped(p);
+ }),"internal cold gap triggered a temperature retry");
+ check(!temperature_limited([&](double p){
+  auto r=clipped(p);r.mass_flux_kg_m2_s=p;return r;
+ }),"increasing flux after cold prefix triggered a temperature retry");
  const double gap=std::log(.01)+(std::log(.98)-std::log(.01))*10/24.;
  reject_reason([&]{solve_nozzle_throat_with_evaluator(request,[&](double p){if(std::abs(std::log(p/request.chamber.pressure_Pa)-gap)<.01)throw std::runtime_error("injected gap");return mock(p);});},"internal failed probe");
  reject_reason([&]{solve_nozzle_throat_with_evaluator(request,[&](double p){auto r=mock(p);r.mass_flux_kg_m2_s=100+std::cos(6*std::log(p/request.chamber.pressure_Pa));return r;});},"one interior local maximum");
@@ -46,6 +72,9 @@ int main(){try{
        trace.probes[25].stage==ThroatProbeStage::refine && trace.probes[47].stage==ThroatProbeStage::center &&
        trace.probes[51].stage==ThroatProbeStage::derivative,"strict stage trace");
  for(size_t i=0;i<trace.count;++i)check(trace.probes[i].status==ThroatProbeStatus::ok,"successful probe status");
+ bool strict_cold=false;
+ try{solve_nozzle_throat_strict(request,clipped,trace);}catch(const PSEntropyBelowRange&){strict_cold=true;}
+ check(strict_cold && trace.count==1 && trace.probes[0].status==ThroatProbeStatus::fatal,"strict scan skipped or reclassified cold probe");
  reject_reason([&]{solve_nozzle_throat_strict(request,[&](double){throw std::runtime_error("structural failure");return mock(1);},trace);},"structural failure");
  check(trace.count==1 && trace.probes[0].status==ThroatProbeStatus::fatal && std::string(trace.probes[0].error.data())=="structural failure","fatal propagated and traced");
  reject_reason([&]{solve_nozzle_throat_strict(request,[&](double p){if(std::abs(std::log(p/request.chamber.pressure_Pa)-gap)<.01)throw ThroatRecoverableError("numerical gap");return mock(p);},trace);},"internal failed probe");

@@ -1528,14 +1528,19 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                     };
                     NozzleAreasResult areas;
                     try {
+                        // Every expanded state must be colder than the chamber.
+                        // A chamber on the default floor has no admissible probe.
+                        if(chamber.temperature_K<=opts.t_min)
+                            throw NozzleThroatTemperatureLimit("The lower temperature bound must be below the chamber temperature");
                         areas=solve_areas(opts.t_min);
-                    } catch(const NozzleAreaTemperatureLimit& original) {
+                    } catch(const NozzleTemperatureLimit& original) {
                         active_budget->checkpoint();
                         // Never extend a user interval or a catalog prepared for
                         // the original lower bound (for example a NoSol snapshot).
                         if(opts.temperature_bounds_explicit || opts.t_min!=DosOptions{}.t_min ||
                            opts.t_max!=DosOptions{}.t_max || &data!=&nasa_species())throw;
                         constexpr double lower_K=300;
+                        if(chamber.temperature_K<=lower_K)throw;
                         try {
                             if(automatic)check_candidates(lower_K,job.hp?opts.t_max:chamber.temperature_K);
                             for(const auto& name:point.candidates) {
@@ -1544,7 +1549,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                             }
                             // Recompute the throat and every section together,
                             // preserving the chamber, its composition and deadline.
-                            point.warnings.push_back("FOTH/DOTH: при нижней границе 1000 К заданное отношение не достигнуто. Повторный поиск от 300 К в пределах общего времени расчёта.");
+                            point.warnings.push_back("FOTH/DOTH: нижняя граница 1000 К мешает определить критическое сечение или заданное отношение. Повторный поиск от 300 К в пределах общего времени расчёта.");
                             areas=solve_areas(lower_K);
                             active_budget->checkpoint();
                         } catch(const std::runtime_error& retry) {

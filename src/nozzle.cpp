@@ -42,6 +42,49 @@ double verify_nozzle_equilibrium(const Result& v,const Request& q,const std::vec
     throw std::runtime_error("Nozzle properties failed verification");
  return hs;
 }
+namespace {
+// At a polynomial join a small discontinuity in H or S can exceed the
+// kinetic energy error budget for a weak expansion. Bound each contribution
+// using the inventory, including the maximum charge available to electrons.
+double nozzle_join_error(const Request& chamber,double exit_K,const std::vector<Species>& data){
+ const auto mole_limit=[&](const Species& sp){
+  double n=std::numeric_limits<double>::infinity();
+  for(size_t e=0;e<element_count;++e)
+   if(sp.atoms[e]>0)n=std::min(n,chamber.element_moles[e]/sp.atoms[e]);
+  return n;
+ };
+ double error=0;
+ for(const auto& name:chamber.candidates){
+  if(chamber.budget)chamber.budget->checkpoint();
+  const auto& sp=find_species(data,name);
+  if(sp.intervals.size()<2)continue;
+  double per_mole=0;
+  for(const auto& fit:sp.intervals){
+   for(double t:{fit.minimum_K,fit.maximum_K}){
+    if(!crosses_thermo_boundary(sp,t,exit_K,chamber.temperature_K))continue;
+    if((t==exit_K && fit.maximum_K==t) || (t==chamber.temperature_K && fit.minimum_K==t))continue;
+    if(thermo_interval_at(sp,t)==&fit)continue;
+    Species side{};
+    side.name=name;
+    side.intervals={fit};
+    const auto a=nasa_properties(sp,t),b=nasa_properties(side,t);
+    per_mole+=std::abs(a.h_J_mol-b.h_J_mol)+t*std::abs(a.s_J_mol_K-b.s_J_mol_K);
+   }
+  }
+  if(per_mole==0)continue;
+  double n=mole_limit(sp);
+  if(name=="e-" && sp.charge==-1){
+   n=0;
+   for(const auto& ion:chamber.candidates){
+    const auto& positive=find_species(data,ion);
+    if(positive.charge>0)n+=positive.charge*mole_limit(positive);
+   }
+  }
+  error+=n*per_mole;
+ }
+ return error;
+}
+}
 NozzleResult solve_nozzle(const NozzleRequest& r,const std::vector<Species>& data) {
  CalculationBudget local(CalculationBudget::Clock::now()+std::chrono::seconds(5));
  const auto* budget=r.budget?r.budget:(r.chamber.budget?r.chamber.budget:&local);budget->checkpoint();
@@ -54,24 +97,38 @@ NozzleResult solve_nozzle(const NozzleRequest& r,const std::vector<Species>& dat
  if(!mass || std::abs(*mass/r.basis_kg-1)>1e-9)throw std::runtime_error("Nozzle basis does not match elemental mass");
  auto q=r.chamber;q.budget=budget;auto chamber=solve(q,data);const double chamber_hscale=verify_nozzle_equilibrium(chamber,q,data,budget);
  PSRequest search{r.exit_pressure_Pa,chamber.properties.entropy_J_per_K,r.minimum_K,r.maximum_K,q.element_moles,q.candidates,q.ionized};search.budget=budget;
- auto exit=solve_ps(search,data);auto eq=q;eq.temperature_K=exit.tp_result.temperature_K;eq.pressure_Pa=r.exit_pressure_Pa;const double exit_hscale=verify_nozzle_equilibrium(exit.tp_result,eq,data,budget);
- if(exit.tp_result.temperature_K>=chamber.temperature_K)throw std::runtime_error("Nozzle exit is not cooler than chamber");
- if(!std::isfinite(exit.entropy_residual_J_per_K)||!std::isfinite(exit.entropy_scale_J_per_K)||exit.entropy_scale_J_per_K<=0||std::abs(exit.entropy_residual_J_per_K)>2e-8*exit.entropy_scale_J_per_K)throw std::runtime_error("Nozzle entropy balance failed");
- const double delta=chamber.properties.enthalpy_J-exit.tp_result.properties.enthalpy_J;
- if(!std::isfinite(delta)||delta<=0)throw std::runtime_error("Nozzle enthalpy drop is not positive");
- // At fixed pressure dH = T dS along a smooth equilibrium branch. The P,S
- // stopping tolerance is scaled to total entropy, so it alone is insufficient
- // for a small enthalpy drop. Bound its effect using the bracket temperature,
- // an eightfold margin, and an additional floating-point roundoff allowance
- // on the absolute enthalpy contributions and entropy scale. Fail closed if
- // this estimate could exceed 1e-4 of the energy drop (~5e-5 in speed).
- // The bound is conditional on a smooth branch; continuity between probes
- // remains unverified and is explicitly reported in the result warnings.
- const double eps=std::numeric_limits<double>::epsilon();
- const double ds=std::abs(exit.entropy_residual_J_per_K)+128*eps*exit.entropy_scale_J_per_K;
- const double dh=8*r.maximum_K*ds+128*eps*(chamber_hscale+exit_hscale+std::abs(delta));
- if(!std::isfinite(ds)||!std::isfinite(dh)||dh/delta>1e-4)
-  throw std::runtime_error("Nozzle enthalpy drop is too small for verified speed precision");
+ PSResult exit;
+ double delta=0;
+ for(;;){
+  budget->checkpoint();
+  exit=solve_ps(search,data);
+  auto eq=q;
+  eq.temperature_K=exit.tp_result.temperature_K;
+  eq.pressure_Pa=r.exit_pressure_Pa;
+  const double exit_hscale=verify_nozzle_equilibrium(exit.tp_result,eq,data,budget);
+  if(exit.tp_result.temperature_K>=chamber.temperature_K)throw std::runtime_error("Nozzle exit is not cooler than chamber");
+  if(!std::isfinite(exit.entropy_residual_J_per_K)||!std::isfinite(exit.entropy_scale_J_per_K)||exit.entropy_scale_J_per_K<=0||std::abs(exit.entropy_residual_J_per_K)>2e-8*exit.entropy_scale_J_per_K)throw std::runtime_error("Nozzle entropy balance failed");
+  delta=chamber.properties.enthalpy_J-exit.tp_result.properties.enthalpy_J;
+  if(!std::isfinite(delta)||delta<=0)throw std::runtime_error("Nozzle enthalpy drop is not positive");
+  // At fixed pressure dH = T dS along a smooth equilibrium branch. The P,S
+  // stopping tolerance is scaled to total entropy, so it alone is insufficient
+  // for a small enthalpy drop. Bound its effect using the bracket temperature,
+  // an eightfold margin, and an additional floating-point roundoff allowance
+  // on the absolute enthalpy contributions and entropy scale. Fail closed if
+  // this estimate could exceed 1e-4 of the energy drop (~5e-5 in speed).
+  // The bound is conditional on a smooth branch; continuity between probes
+  // remains unverified and is explicitly reported in the result warnings.
+  const double eps=std::numeric_limits<double>::epsilon();
+  const double ds=std::abs(exit.entropy_residual_J_per_K)+128*eps*exit.entropy_scale_J_per_K;
+  const double dh=8*r.maximum_K*ds+128*eps*(chamber_hscale+exit_hscale+std::abs(delta))+
+                  nozzle_join_error(q,exit.tp_result.temperature_K,data);
+  if(std::isfinite(dh) && dh/delta<=1e-4)break;
+  if(search.refine_entropy || !std::isfinite(dh))
+   throw std::runtime_error("Nozzle enthalpy drop is too small for verified speed precision");
+  // The endpoint near chamber pressure can need a tighter P,S root even
+  // with a valid pressure drop. Retry once with the same physical checks.
+  search.refine_entropy=true;
+ }
  const double velocity=std::sqrt(2*delta/r.basis_kg), volume=exit.tp_result.properties.ideal_gas_volume_m3/r.basis_kg;
  const double area=volume/velocity, flux=1/area, vacuum=velocity+r.exit_pressure_Pa*area, isp=vacuum/9.80665;
  if(!std::isfinite(velocity)||velocity<=0||!std::isfinite(volume)||volume<=0||!std::isfinite(area)||area<=0||!std::isfinite(flux)||flux<=0||!std::isfinite(vacuum)||!std::isfinite(isp)||std::abs(r.basis_kg*velocity*velocity/(2*delta)-1)>1e-12)throw std::runtime_error("Nozzle flow properties are not representable");

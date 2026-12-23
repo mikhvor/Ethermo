@@ -87,6 +87,55 @@ void check_nozzle_area_retry() {
     explicit_range.t_min=300;
     const auto direct=execute_dos(argon,explicit_range,nasa_species());
     check(direct.status=="complete" && !warned(direct.points[0]),"unnecessary area retry");
+
+    // At 1200 K the throat is above 1000 K but its lower-pressure
+    // neighbour is below it. The initial scan fails before any area solve.
+    const Case cold_throats[]={
+        {"<Noion>P=.2,T=1200,FOTH=KP,2,4,(100%N2);",1,{0,2,4}},
+        {"<Noion>P=.2,T=1200,DOTH=1,1.3,2,(100%N2);",1,{1,1.69,4}}
+    };
+    for(const auto& item:cold_throats) {
+        const auto job=parse_dos(item.text);
+        explicit_range.t_min=1000;
+        const auto limited=execute_dos(job,explicit_range,nasa_species());
+        check(limited.status=="failed" && limited.points.size()==1 && !warned(limited.points[0]) &&
+              limited.points[0].nozzle_sections.empty(),"explicit throat temperature bound was widened");
+        explicit_range.t_min=300;
+        const auto reference=execute_dos(job,explicit_range,nasa_species());
+        const auto recovered=execute_dos(job,{},nasa_species());
+        check(reference.status=="complete" && reference.points.size()==1 && !warned(reference.points[0]) &&
+              reference.points[0].nozzle_sections.size()==item.areas.size(),"explicit 300 K throat reference failed");
+        check(recovered.status=="complete" && recovered.points.size()==1 && warned(recovered.points[0]) &&
+              recovered.points[0].nozzle_sections.size()==item.areas.size(),"cold throat retry lost sections");
+        const auto& sections=recovered.points[0].nozzle_sections;
+        check(sections[0].sound_speed_m_s && sections[0].state.exit.tp_result.temperature_K>1000 &&
+              sections.back().state.exit.tp_result.temperature_K<1000,"cold throat regression no longer straddles 1000 K");
+        for(std::size_t i=0;i<sections.size();++i) {
+            const auto& section=sections[i];
+            near(section.state.exit.tp_result.temperature_K,
+                 reference.points[0].nozzle_sections[i].state.exit.tp_result.temperature_K,.01,"cold throat retry changed exit");
+            check(bool(section.area_result)==(item.areas[i]!=0),"cold throat retry confused KP with ratio one");
+            if(section.area_result)
+                near(section.area_result->requested_area_ratio,item.areas[i],1e-12,"cold throat retry reordered areas");
+        }
+    }
+    const auto low=parse_dos("<Noion>P=.2,T=950,1000,FOTH=KP,2,(100%N2);");
+    const auto below=execute_dos(low,{},nasa_species());
+    check(below.status=="complete" && below.points.size()==2,"cold chamber temperature floor");
+    for(const auto& p:below.points)
+        check(warned(p) && p.nozzle_sections.size()==2 &&
+              p.nozzle_sections[1].state.exit.tp_result.temperature_K<1000,"missing cold outlet");
+    explicit_range.t_min=1000;
+    const auto bounded=execute_dos(low,explicit_range,nasa_species());
+    check(bounded.status=="failed" && bounded.points.size()==2 &&
+          !warned(bounded.points[0]) && !warned(bounded.points[1]),"cold chamber widened manual interval");
+    const auto series=execute_dos(parse_dos("<Noion>P=.2,T=2000,1100,2000,FOTH=KP,2,(100%N2);"),{},nasa_species());
+    check(series.status=="complete" && series.points.size()==3,"cold throat retry interrupted the chamber series");
+    for(std::size_t i=0;i<series.points.size();++i) {
+        const auto& p=series.points[i];
+        check(p.nozzle_sections.size()==2 && warned(p)==(i==1),"throat retry leaked between chambers");
+        near(p.nozzle_sections[0].state.chamber.temperature_K,i==1?1100:2000,1e-8,"throat retry changed chamber order");
+    }
 }
 void check_condensed_uv(const DosResult& result, double expected_temperature, double expected_volume) {
     check(result.status=="complete" && result.points[0].uv_result, "condensed UV did not complete");

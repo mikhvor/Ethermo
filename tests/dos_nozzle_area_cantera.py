@@ -1,8 +1,8 @@
 """Independent ideal-gas FOTH/DOTH nozzle checks against Cantera/SciPy.
 
 Usage: py -3.12 tests/dos_nozzle_area_cantera.py <ethermo.exe>
-Both solvers use the same NASA9 data. ASTRA comparisons cover one input only;
-they do not establish full equivalence or provide experimental validation.
+Both solvers use the same NASA9 data. ASTRA comparisons cover selected inputs only.
+They do not establish full equivalence or provide experimental validation.
 """
 import json
 import math
@@ -38,12 +38,16 @@ def state(p):
     return temp, volume, velocity, velocity/volume
 
 
-opt = minimize_scalar(lambda logp: -state(math.exp(logp))[3],
-                      bounds=(math.log(.25*p0), math.log(.8*p0)),
-                      method='bounded', options={'xatol': 1e-12})
-assert opt.success
-critical_pressure = math.exp(opt.x)
-critical_flux = state(critical_pressure)[3]
+def critical_state():
+    opt = minimize_scalar(lambda logp: -state(math.exp(logp))[3],
+                          bounds=(math.log(.25*p0), math.log(.8*p0)),
+                          method='bounded', options={'xatol': 1e-12})
+    assert opt.success
+    pressure = math.exp(opt.x)
+    return pressure, state(pressure)[3]
+
+
+critical_pressure, critical_flux = critical_state()
 
 
 def reference(area_ratio):
@@ -114,4 +118,27 @@ for bad in ('<Noion>P=.2,T=2000,FOTH=.9,(100%N2);',
 
 unreachable = invoke('<Noion>P=.2,T=2000,FOTH=100,(100%N2);', *args)
 assert unreachable.returncode != 0, unreachable.stdout
-print('FOTH/DOTH: N2 supersonic area ratios match Cantera/SciPy and one ASTRA case')
+# Exercise automatic candidates and the full default search, including
+# the case where the throat itself loses the colder adjacent pressure.
+for t0 in (950., 1000., 1100., 1200.):
+    gas.TPX = t0, p0, {'N2': 1}
+    entropy = gas.entropy_mass
+    h0 = gas.enthalpy_mole/1000*n_mol
+    critical_pressure, critical_flux = critical_state()
+    for directive, ratios in [('FOTH=KP,2,4', (2., 4.)), ('DOTH=1,1.3,2', (1.69, 4.))]:
+        sections = success(f'<Noion>P=.2,T={t0},{directive},(100%N2);')
+        assert len(sections) == 3 and sections[0]['critical']
+        near(sections[0]['exit_state']['pressure_Pa'], critical_pressure)
+        near(sections[0]['mass_flux_kg_m2_s'], critical_flux)
+        for section, ratio in zip(sections[1:], ratios):
+            pressure, (temperature, volume, speed, flux) = reference(ratio)
+            near(section['exit_state']['pressure_Pa'], pressure)
+            near(section['exit_state']['temperature_K'], temperature)
+            near(section['exit_state']['properties']['ideal_gas_volume_m3'], volume)
+            near(section['velocity_m_s'], speed)
+            near(section['mass_flux_kg_m2_s'], flux)
+        if t0 == 1200.:
+            middle = 658.401 if directive.startswith('FOTH') else 714.429
+            for section, astra_t in zip(sections, (1027.95, middle, 479.141)):
+                near(section['exit_state']['temperature_K'], astra_t, .002)
+print('FOTH/DOTH: N2 supersonic area ratios match Cantera/SciPy and selected ASTRA cases')

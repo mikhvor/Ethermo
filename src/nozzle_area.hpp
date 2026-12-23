@@ -3,7 +3,9 @@
 namespace ethermo {
 // Every failed low-pressure probe had entropy above the target at the
 // lower temperature bound. No sampled pair bracketed the requested ratio.
-struct NozzleAreaTemperatureLimit final : std::runtime_error { using std::runtime_error::runtime_error; };
+struct NozzleAreaTemperatureLimit final : NozzleTemperatureLimit {
+    using NozzleTemperatureLimit::NozzleTemperatureLimit;
+};
 // Searches the lower-pressure branch of the observed local throat. A finite
 // scan cannot prove continuity, supersonic flow or global uniqueness.
 struct NozzleAreaResult {

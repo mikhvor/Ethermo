@@ -13,6 +13,7 @@ struct PSRequest {
     bool allow_condensed{}; // Zero gas requires independent pure neutral phases without FIX.
     bool allow_negligible_traces{};
     bool allow_forced_zeros{};
+    bool refine_entropy{}; // Tighter root tolerance for small nozzle enthalpy drops.
 };
 struct PSResult {
     Result tp_result;
