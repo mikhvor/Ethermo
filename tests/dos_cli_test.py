@@ -861,7 +861,12 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     u_minus = '\r\n'.join((heading,
         '      P=0.13904      T=1700         V=2            S=4.02274      I=9.52     ',
         '      U=\x00268.6       M=26.7272     Cp=0.879325     k=1.10255    Cp"=2.34567  '))
-    u_report = frame([source], '\r\n'.join((u_table, u_second, u_silver, u_ternary, u_minus)))
+    # A DOSBox Al/NaCl mixture at 1000 K has lost the minus sign
+    # of a six-digit U. I - 1000*P*V gives -810.277931 kJ/kg.
+    u_aluminium = '\r\n'.join((heading,
+        '      P=0.9931e-5    T=1000         V=1            S=2.60053      I=-810.268 ',
+        '      U=\x00810.278     M=32.0838     Cp=1.15845      k=1.00001    Cp"=-0.31e+14'))
+    u_report = frame([source], '\r\n'.join((u_table, u_second, u_silver, u_ternary, u_minus, u_aluminium)))
     damaged_tables = [
         u_table.replace(heading, 'Примечание'),
         u_table.replace(' - СИ', ' - техн'),
@@ -879,6 +884,11 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         u_ternary.replace('3207.64', '3207.70'),
         u_ternary.replace('3207.64 ', '13207.64'),
         u_minus.replace('9.52   ', '-990.52'),
+        u_aluminium.replace('810.278', '810.280'),
+        u_aluminium.replace('-810.268', '1810.288'),
+        u_aluminium.replace('0.9931e-5', '0.9931e-4'),
+        u_aluminium.replace('810.278', '81\x00.278'),
+        u_aluminium.replace('      M=', '     M='),
         u_table.replace('V=1.23456', 'V=1.23x56'),
         u_table.replace('M=12.3456', 'M=       '),
         u_table.replace('Cp=1.23456', 'Cp=1.23\x0056'),

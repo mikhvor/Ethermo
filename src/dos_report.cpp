@@ -169,11 +169,13 @@ bool padded_equilibrium_row(std::string_view report, std::size_t input_end, std:
         const bool technical=trim_report_line(heading)==te_title;
         if((!technical && trim_report_line(heading)!=si_title) || !pressure_row(pressure) || !energy_tail(line))
             return false;
-        const bool wide_si=!technical && dot==14 && end==16;
+        // Six significant digits in these SI layouts leave room for
+        // a missing minus sign only, e.g. U=<NUL>810.278 at 1000 K.
+        const bool signed_si=!technical && (dot==12 || dot==14) && end==16;
         if(technical) {
             if(!((end==14 && (dot==10 || dot==11)) || (end==15 && dot<=12) ||
                  (end==16 && (dot==12 || dot==13))))return false;
-        } else if(!wide_si && !(dot==12 && end==14))
+        } else if(!signed_si && !(dot==12 && end==14))
             return (end==15 && dot>=11 && dot<=13) || (dot==13 && end==16);
 
         // Verify the surviving digits against I - PV. No character
@@ -181,13 +183,13 @@ bool padded_equilibrium_row(std::string_view report, std::size_t input_end, std:
         double p{},v{},h{},suffix{};
         if(!read(pressure.substr(8,13),p) || !read(pressure.substr(38,13),v) ||
            !read(pressure.substr(68,9),h) || !read(line.substr(9,end-9),suffix) || p<=0 || v<=0)return false;
-        if(technical || wide_si) {
+        if(technical || signed_si) {
             const double factor=technical ? 98.0665/4.184 : 1000.;
             const double u=std::fma(-factor*p,v,h);
             const double place=std::pow(10.,static_cast<int>(dot)-9);
             const double leading=std::round((u-suffix)/place);
             const bool minus=u<0 && suffix>=place/10.;
-            if(!minus && (wide_si || !(leading>=1 && leading<=9)))return false;
+            if(!minus && (signed_si || !(leading>=1 && leading<=9)))return false;
             const double printed=minus ? -suffix : leading*place+suffix;
             // ASTRA prints at most six significant digits, sometimes
             // dropping trailing zeroes. Small fixed-point P stops at 1e-7.
