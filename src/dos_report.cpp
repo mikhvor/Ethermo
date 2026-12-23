@@ -1240,7 +1240,7 @@ DosPointLayout dos_point_layout(const DosJob& job) {
             job.oxidizer->energy_kJ_kg && job.components.empty() && job.mixtures.empty() &&
             job.axis=="ALPHA" && (job.fuel_thermal_axis.empty() || job.fuel_thermal_axis=="P");
         if(!(complete_energy || fuel_energy) || job.axis.empty()!=job.values.empty() ||
-           !job.axis2.empty() || !job.values2.empty() || job.shock || job.no_sol ||
+           !job.axis2.empty() || !job.values2.empty() || job.shock ||
            (!fuel && !job.axis.empty() && job.axis!=(job.hp?"P":"V")) ||
            std::any_of(job.values.begin(),job.values.end(),[&](double v){return !(v>0) || !std::isfinite(job.hp && !fuel?v*1e6:v);}) ||
            (!job.hp && (!job.nozzle_conditions_MPa.empty() || !job.nozzle_exit_pressures_MPa.empty() || job.nozzle_ratio_kind)) ||

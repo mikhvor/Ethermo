@@ -72,8 +72,13 @@ int main(){try{
  reject("<Noion<NoSol>P=.1,T=1200,(0%He),(0%Ar);");
  reject("<Noion<NoSol>P=.1,T=1200,(0%He),(100%Ar),DEL=He;");
  reject("<Noion<NoSol>P=.1,T=1200,[N]=1,(0%He),(100%Ar);");
- reject("<Noion<NoSol>P=.1,I=1000,1200,(0%He[0]),(100%Ar[800]);");
- reject("<Noion<NoSol>V=1,U=800,1000,(40%Ar[500]),(60%Ar[1000]);");
+ const auto empty_part=parse_dos("<Noion<NoSol>P=.1,I=1000,1200,(0%He[0]),(100%Ar[800]);");
+ check(empty_part.energy_series_override && empty_part.energy_series_override->effective_value_kJ_kg==800 &&
+       empty_part.values.empty(),"NoSol replaced I with zero-mass portion");
+ const auto by_mass=parse_dos("<Noion<NoSol>V=1,U=800,1000,(40%Ar[500]),(60%Ar[1000]);");
+ check(by_mass.energy_series_override && by_mass.energy_series_override->effective_value_kJ_kg==800 &&
+       by_mass.values.empty(),"NoSol repeated portions replace U");
+ reject("<Noion<NoSol<Step>V=1,U=1,1,257,(100%Ar[800]);");
  const std::string spaced="<No ion>P=. 2,T=2000,P A=.1,(100%N 2);";
  const auto spaced_job=parse_dos(spaced);
  check(spaced_job.source==spaced && !spaced_job.ionized && spaced_job.pressure_MPa==.2 && spaced_job.nozzle_exit_pressures_MPa[0]==.1 && spaced_job.components[0].formula=="N2","spaced DOS tokens");

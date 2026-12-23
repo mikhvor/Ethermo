@@ -1423,6 +1423,20 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     override=from_components["input"]["component_energy_override"]
     assert override["requested_values"]==[0,100] and override["effective_value"]==300
     assert from_components["points"]==parsed(job(chamber_energy.replace("I=0,100","I=0"),*energy_args),0)["points"]
+    # NoSol alters phases only. Complete component energies replace
+    # the I/U list once per mixture, leaving all chamber pressures or volumes.
+    for prefix,condition,axis,nozzle in (("<Noion<NoSol<Step>","P=.2,.3","I",",PA=.1"),
+                                        ("<Noion<NoSol<Step>","V=1,2","U","")):
+        src=prefix+condition+","+axis+"=850,25,900"+nozzle+",(N0%He[900]),(N1%Ar[850]),N0=50,20,N1=50,80;"
+        args=("--t-min","300","--t-max","4000")
+        replaced=parsed(job(src,*args),0)
+        assert replaced["input"]["component_energy_override"]["requested_values"]==[850,875,900]
+        assert [p["value"] for p in replaced["points"]]==([.2,.3] if nozzle else [1,2])*2
+        plain=src.replace("<Step","").replace("850,25,900","0")
+        assert replaced["points"]==parsed(job(plain,*args),0)["points"]
+        incomplete=src.replace("He[900]","He")
+        requested=parsed(job(incomplete,*args),0)
+        assert len(requested["points"])==12 and "component_energy_override" not in requested["input"]
     dens_source="<Noion>P=.1,T=2000,(75%N2[0 $ 1000]),(25%O2[0 $ 2000]);"
     dp=parsed(job(dens_source,*dens_args),0)["points"][0]
     assert dp["initial_mixture_density_status"]=="available"

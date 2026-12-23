@@ -1502,7 +1502,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
         j.warnings.push_back("Component and FUEL/OX energies are not used in V,S calculations; the specified mixture entropy is used instead.");
     if(fuel_input && vu && (j.fuel->energy_kJ_kg || j.oxidizer->energy_kJ_kg))
         fail("FUEL/OX component energies are unsupported with V,U; specify only mixture U");
-    const bool component_energy=(ordinary || (chamber_grid && !fuel_input && !j.no_sol) ||
+    const bool component_energy=(ordinary || nosol_portions || (chamber_grid && !fuel_input && !j.no_sol) ||
         (!table_header && plain_state && ordinary_dos_mode(j))) &&
         (pi||vu) && !j.components.empty() &&
         std::all_of(j.components.begin(),j.components.end(),[](const DosComponent& c){return c.enthalpy_kJ_kg.has_value();});
@@ -1510,13 +1510,14 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     // the first list. Expand it before checking the total number of points.
     auto& second_values=state[1].second;
     if(step) {
+        const bool extended_step=allow_continuation || (component_energy && !chamber_grid && !j.no_sol);
         if(second_values.size()!=3)fail("Step needs start, step, end");
         DosStep requested{state[1].first,second_values[0],second_values[1],second_values[2],technical_units};
         requested.exact_end=exact_step_end(requested,step_literals);
         try {
-            second_values=expand_step(requested,(!chamber_grid && (allow_continuation || component_energy))?extended_point_limit:256);
+            second_values=expand_step(requested,extended_step?extended_point_limit:256);
         } catch(const std::invalid_argument& error) {fail(error.what());}
-        if((allow_continuation && second_values.size()>1) || (component_energy && !table_header && !chamber_grid))
+        if(extended_step && (second_values.size()>1 || (component_energy && !table_header)))
             j.step=std::make_shared<const DosStep>(requested);
     }
     const auto to_si=[&](const std::string& key,double value) {
