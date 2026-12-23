@@ -579,6 +579,66 @@ std::vector<ElementVector> mx_bas_inventories(const DosJob& job) {
     return bas_inventories(job);
 }
 
+std::vector<ElementVector> nosol_bas_inventories(const DosJob& job) {
+    if(!job.no_sol || job.shock || job.shock_final_pressure_MPa || job.shock_velocity_m_s ||
+       job.frozen_nozzle || !job.nozzle_conditions_MPa.empty() || !job.nozzle_exit_pressures_MPa.empty() ||
+       job.nozzle_ratio_kind || !job.nozzle_ratio_conditions.empty() || job.fuel || job.oxidizer ||
+       !job.fuel_points.empty() || !job.fuel_thermal_axis.empty() || !job.fuel_thermal_values.empty() ||
+       !job.mixtures.empty() || !job.fixed_species.empty() || !job.exclusions.empty() ||
+       job.astra_user_database || job.astra_overlay_database || job.astra_user_species ||
+       job.installed_astra_overlay || job.ionized_bas_species || job.inverse_bas_species || job.mx_catalog)return {};
+    auto feeds=bas_inventories(job);
+    const auto k=*element_index("K"),na=*element_index("Na");
+    for(const auto& feed:feeds)
+        for(std::size_t e=0;e<feed.size();++e)
+            if(feed[e]>0 && e!=k && e!=na)return {};
+    return feeds;
+}
+
+static std::shared_ptr<const DosPhaseCatalog> phase_catalog(DosJob& trial,std::vector<Species> rows,
+                                                            [[maybe_unused]] const std::string& bytes) {
+    auto catalog=std::make_shared<DosPhaseCatalog>();
+    catalog->species=std::move(rows);
+    catalog->index=std::move(trial.local_astra_index);
+    catalog->inactive_exclusions=std::move(trial.inactive_bas_exclusions);
+    catalog->warnings=std::move(trial.warnings);
+#ifdef _WIN32
+    catalog->sha256=catalog_sha256(bytes);
+#endif
+    return catalog;
+}
+
+static void load_nosol_catalog(DosJob& job,const fs::path& file,const std::vector<ElementVector>& feeds) {
+    const auto fallback=[&](const std::string& reason) {
+        job.warnings.push_back("NoSol K/Na: "+reason+" Используется встроенная база NASA. Возможны отличия от DOSBox.");
+    };
+    try {
+        if(file.empty())return fallback("Путь к ASTRA.BAS недоступен.");
+        const auto path=dos_io_path(file.parent_path().parent_path() / "ASTRA.BAS");
+        if(!catalog_exists(path))return fallback("Рядом с программой нет ASTRA.BAS.");
+        const auto bytes=read_catalog(path);
+        DosJob trial;
+        trial.ionized=job.ionized;
+        auto rows=load_bas_rows(trial,bytes,feeds,true);
+        if(rows.empty() || trial.ionized!=job.ionized)
+            return fallback("В ASTRA.BAS нет полного набора веществ для выбранного режима.");
+        for(const auto* metal:{"K","Na"}) {
+            const auto e=*element_index(metal);
+            if(std::none_of(feeds.begin(),feeds.end(),[&](const auto& feed){return feed[e]>0;}))continue;
+            const auto name=std::string(metal)+"(c)";
+            const auto& row=find_species(rows,name);
+            // The checked slot ends at 6000 K. The grouped reader enforces
+            // consecutive fits, so a later substituted row would end above it.
+            if(!matches_astra_bas_nosol_fit(bytes,name) || !row.condensed || row.intervals.empty() ||
+               row.intervals.back().maximum_K!=6000)
+                return fallback("Верхняя таблица "+name+" в ASTRA.BAS не совпадает с проверенной.");
+        }
+        job.nosol_catalog=phase_catalog(trial,std::move(rows),bytes);
+    } catch(const std::runtime_error& e) {
+        fallback(std::string("Не удалось прочитать данные ASTRA.BAS. ")+e.what());
+    }
+}
+
 static void load_mx_catalog(DosJob& job,const fs::path& file) {
     const auto fallback=[&](const std::string& reason) {
         job.warnings.push_back("MX: "+reason+" Для всего задания используется встроенная база NASA.");
@@ -597,16 +657,8 @@ static void load_mx_catalog(DosJob& job,const fs::path& file) {
         auto rows=load_bas_rows(trial,bytes,feeds,true);
         if(rows.empty() || job.ionized!=trial.ionized)
             return fallback("В ASTRA.BAS нет полного набора веществ для выбранного режима.");
-        auto catalog=std::make_shared<DosMxCatalog>();
-        catalog->species=std::move(rows);
-        catalog->index=std::move(trial.local_astra_index);
-        catalog->inactive_exclusions=std::move(trial.inactive_bas_exclusions);
-        catalog->warnings=std::move(trial.warnings);
-#ifdef _WIN32
-        catalog->sha256=catalog_sha256(bytes);
-#endif
+        job.mx_catalog=phase_catalog(trial,std::move(rows),bytes);
         job.exclusions=std::move(trial.exclusions);
-        job.mx_catalog=std::move(catalog);
     } catch(const std::runtime_error& e) {
         fallback(std::string("Не удалось прочитать данные ASTRA.BAS. ")+e.what());
     }
@@ -883,8 +935,13 @@ static void load_mixed_supplement(DosJob& job,const fs::path& file,std::optional
 void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
     if(!file.empty() && job.astra_overlay_database && !job.installed_astra_overlay)
         return load_incomp_base(job,file);
-    if (file.empty() || job.astra_user_database || job.astra_overlay_database ||
-        job.astra_user_species || job.ionized_bas_species || job.inverse_bas_species || job.mx_catalog) return;
+    if (job.astra_user_database || job.astra_overlay_database || job.astra_user_species ||
+        job.ionized_bas_species || job.inverse_bas_species || job.mx_catalog || job.nosol_catalog) return;
+    if(job.no_sol) {
+        const auto feeds=nosol_bas_inventories(job);
+        if(!feeds.empty())return load_nosol_catalog(job,file,feeds);
+    }
+    if(file.empty())return;
     if(!job.mixtures.empty())return load_mx_catalog(job,file);
     if(direct_noion_fuel(job))return load_direct_fuel_catalog(job,file);
 

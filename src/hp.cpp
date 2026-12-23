@@ -306,8 +306,8 @@ HPResult solve_hp_with_evaluator(const HPRequest& r,const std::vector<Species>& 
             out.warnings.push_back("HP used a verified subinterval after failed TP probes; excluded regions and global uniqueness were not verified.");
             out.warnings.insert(out.warnings.end(),skipped.begin(),skipped.end());
         }
-        if(out.enthalpy_provenance=="user_direct") out.warnings.push_back("Direct enthalpy conditions and reference compatibility with NASA are unverified; physical applicability is unverified.");
-        else out.warnings.push_back("User table enthalpy conditions and reference compatibility with NASA are unknown; physical applicability is unverified.");
+        if(out.enthalpy_provenance=="user_direct") out.warnings.push_back("Direct enthalpy conditions and reference compatibility with the selected thermodynamic data are unverified; physical applicability is unverified.");
+        else out.warnings.push_back("User table enthalpy conditions and reference compatibility with the selected thermodynamic data are unknown; physical applicability is unverified.");
         if(r.ionized)out.warnings.push_back("Ionized ideal-gas model uses a limited ion catalog; missing ions and nonideal plasma effects are not included.");
         checkpoint(r.budget);
         traces.report(out.warnings,out.tp_result);

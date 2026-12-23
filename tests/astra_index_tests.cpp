@@ -3090,6 +3090,83 @@ void check_zirconium_hint(const std::filesystem::path& path) {
 
 // Optional audit of a user-supplied catalog. Neither the file nor its
 // thermodynamic coefficients are necessary for the regular CTest suite.
+void check_nosol_alkali(const std::filesystem::path& path) {
+    for(bool ion:{false,true}) {
+        const auto prepare=[&](const std::string& input) {
+            auto job=parse_dos((ion?"<Ion<NoSol>":"<Noion<NoSol>")+input);
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            check(bool(job.nosol_catalog),"missing NoSol alkali catalog");
+            return job;
+        };
+        const auto run=[](const DosJob& job) {
+            auto report=execute_dos(job,{},nasa_species());
+            check(report.status=="partial" && report.job.local_astra_catalog_source=="ASTRA.BAS" &&
+                  report.no_sol && report.no_sol->model.find("ASTRA.BAS")!=std::string::npos,
+                  "NoSol alkali polynomial source lost");
+            return report;
+        };
+        for(bool sodium:{false,true}) {
+            const auto inverse=run(prepare(sodium?"V=.01,U=1120,(100%Na);":"V=.01,U=1120,(100%K);"));
+            const auto& pt=inverse.points.at(0);
+            check(pt.uv_result && pt.error.empty() &&
+                  std::abs(pt.uv_result->tv_result.temperature_K-(sodium?1365.733:1630.678))<.02,
+                  "NoSol V,U did not recover the alkali temperature");
+        }
+        const auto mixed=run(prepare("V=.01,T=6500,500,6500,(40%K),(60%Na);"));
+        const auto cold=run(prepare("V=.01,T=500,(40%K),(60%Na);"));
+        const auto hot=execute_dos(prepare("V=.01,T=6500,(40%K),(60%Na);"),{},nasa_species());
+        check(mixed.points.size()==3 && mixed.points[1].catalog==DosPoint::Catalog::bas &&
+              !warned(mixed.points[1],"NASA") &&
+              direct_state(mixed.points[1]).properties.enthalpy_J==direct_state(cold.points[0]).properties.enthalpy_J,
+              "NoSol hot NASA temperature displaced the BAS fit at 500 K");
+        for(auto index:{0,2}) {
+            const auto& pt=mixed.points[index];
+            check(pt.catalog==DosPoint::Catalog::nasa && warned(pt,"NASA") && pt.astra_intervals.empty() &&
+                  pt.ion_species_sources.empty() && pt.candidates==hot.points[0].candidates &&
+                  direct_state(pt).properties.enthalpy_J==direct_state(hot.points[0]).properties.enthalpy_J,
+                  "NoSol fallback differs from an independent NASA calculation");
+        }
+        if(!ion) {
+            DosOptions opts;
+            opts.uv_temperature_auto=true;
+            const auto below=execute_dos(prepare("V=.01,U=124.24717986609,[Na]=1;"),opts,nasa_species());
+            check(below.status=="partial" && !below.segment_analysis_json.empty() &&
+                  below.points.at(0).temperature_hint && std::abs(below.points[0].temperature_hint->temperature_K-900)<.001 &&
+                  below.no_sol && below.no_sol->minimum_K<300,
+                  "NoSol automatic V,U search lost the liquid below 1000 K");
+        }
+        const auto job=prepare("V=.0001,T=500,2201,2301,(40%K),(60%Na);");
+        const auto direct=run(job);
+        const double temperatures[]{500,2201,2301};
+        const auto& extensions=direct.no_sol->extrapolations;
+        check(direct.points.size()==3 && extensions.size()==2,"incomplete NoSol alkali series");
+        for(bool sodium:{false,true}) {
+            const std::string name=sodium?"Na(c)":"K(c)";
+            const double edge=sodium?2300:2200;
+            const auto& raw=find_species(job.nosol_catalog->species,name).intervals;
+            check(raw.size()==3 && raw.back().minimum_K==edge && raw.back().maximum_K==6000 &&
+                  std::any_of(extensions.begin(),extensions.end(),[&](const auto& fit) {
+                      return fit.liquid_name==name && fit.original_minimum_K==edge && fit.extrapolated_minimum_K==500;
+                  }),"NoSol changed a source table or omitted its continuation");
+            for(size_t i=0;i<direct.points.size();++i) {
+                const auto& pt=direct.points[i];
+                const double t=temperatures[i];
+                const auto& state=direct_state(pt);
+                const auto covers=[&](const auto& row){
+                    return row.species==name && row.minimum_K==edge && row.maximum_K==6000 &&
+                           (t<edge ? row.extrapolated_to_K==t : !row.extrapolated_to_K);
+                };
+                check(state.temperature_K==t && state.ionized==ion &&
+                      (ion ? std::any_of(pt.ion_species_sources.begin(),pt.ion_species_sources.end(),covers)
+                           : std::any_of(pt.astra_intervals.begin(),pt.astra_intervals.end(),covers)),
+                      "NoSol alkali point lost its source interval");
+                const auto* fit=thermo_interval_at(find_species(pt.output->snapshot->thermodynamic_data,name),t);
+                check(fit && fit->coefficients==raw.back().coefficients,"NoSol did not use the upper polynomial");
+            }
+        }
+    }
+}
+
 void check_installed(const std::filesystem::path& path) {
     std::ifstream input(path,std::ios::binary);
     check(input.good(),"could not open ASTRA.BAS");
@@ -3098,6 +3175,7 @@ void check_installed(const std::filesystem::path& path) {
     check(matches_astra_bas_peroxide_fit(bytes),"unexpected H2O2(c) coefficients");
     check(matches_astra_bas_nitrate_fits(bytes),"unexpected N2H4O3(c) coefficients");
     check_nitrate_transitions(path);
+    check_nosol_alkali(path);
     {
         auto job=parse_dos("<Ion>P=.1,T=2500,[Xe]=1,[K]=1,FIX=-1*K-.001,DEL=Xe2;");
         apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
@@ -3338,6 +3416,34 @@ void check_installed(const std::filesystem::path& path) {
             check(names.count("Cu") && names.count("H2O2") && names.count("H2O2(c)") && names.at("N2H4O3(c)")==5,
                   "mixed series changed H/N/O phase selection");
         }
+    }
+    // Default bounds may be limited to the range with known liquid K
+    // and Na. Explicit bounds, even if numerically identical, are binding.
+    {
+        const auto run=[&](const std::string& input,const DosOptions& opts) {
+            auto job=parse_dos(input);
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            return execute_dos(job,opts,nasa_species());
+        };
+        const std::string input="<Ion>V=.01,U=973.848,[K]=1,[Na]=1,MX1=K*K,K*Na;";
+        const auto limited=run(input,{});
+        check(limited.status=="partial" && limited.job.mx_catalog &&
+              limited.points.at(0).uv_result && std::abs(limited.points[0].uv_result->tv_result.temperature_K-1200)<.05 &&
+              std::any_of(limited.warnings.begin(),limited.warnings.end(),[](const auto& w) {
+                  return w.find("2200 < T ≤ 4000")!=std::string::npos;
+              }),"MX default range did not retain the available BAS interval");
+        DosOptions manual;
+        manual.temperature_bounds_explicit=true;
+        const auto explicit_range=run(input,manual);
+        check(!explicit_range.job.mx_catalog && explicit_range.options.t_max==4000,
+              "MX shortened explicitly requested bounds");
+        const auto gap=run("<Ion>V=1,U=-1207.51,[C]=1,[O]=1,[Ar]=1,[K]=1,[Na]=1,MX1=K*K,K*Na;",{});
+        const auto& point=gap.points.at(0);
+        check(!point.error.empty() && !point.uv_result && !point.alternative_count() &&
+              warned(point,"1200 К U = -1207.51516") && warned(point,"1200.0000000000002 К U = -1207.50788"),
+              "MX must report the verified energies across the jump, without interpolating");
+        check(dos_json(gap).find("скачок U")!=std::string::npos && dos_report(gap).find("скачок U")!=std::string::npos,
+              "MX jump missing from report");
     }
     // At 1200 K C(c) changes fit. A change of active phases elsewhere
     // in the search interval must not erase the verified boundary state.

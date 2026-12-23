@@ -476,8 +476,8 @@ std::string materials_json() {
 static std::vector<std::string> hp_input_warnings(const HPRequest& request) {
     auto warnings=request.warnings;
     warnings.push_back(request.enthalpy_provenance=="user_direct"?
-        "Direct enthalpy conditions and reference compatibility with NASA are unverified; physical applicability is unverified.":
-        "User table enthalpy conditions and reference compatibility with NASA are unknown; physical applicability is unverified.");
+        "Direct enthalpy conditions and reference compatibility with the selected thermodynamic data are unverified; physical applicability is unverified.":
+        "User table enthalpy conditions and reference compatibility with the selected thermodynamic data are unknown; physical applicability is unverified.");
     return warnings;
 }
 static CommandOutput execute_command_impl(const std::vector<std::string>& args, const std::vector<Species>& data) {

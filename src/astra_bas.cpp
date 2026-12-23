@@ -404,6 +404,20 @@ bool matches_astra_bas_nitrate_fits(std::string_view bytes) {
     return fit_hash(bytes,236,5)==0x5d165b6618549434ull;
 }
 
+bool matches_astra_bas_nosol_fit(std::string_view bytes, std::string_view condensed_name) {
+    if(bytes.size()!=blocks*block_bytes)return false;
+    // The alkali subset reader also accepts partial installations. Check just
+    // this condensed row, including its identity and bounds outside fit_hash.
+    const auto matches=[&](std::size_t slot,std::uint32_t identity,double lower,std::uint64_t hash) {
+        const auto offset=directory_offset(slot);
+        return word(bytes,offset+18*field_bytes)==identity && word(bytes,offset+19*field_bytes)==1'00'00'00 &&
+               real(bytes,offset)==lower && real(bytes,offset+field_bytes)==6000 && fit_hash(bytes,slot,1)==hash;
+    };
+    if(condensed_name=="Na(c)")return matches(4199,1'11'00'00'00,2300,0x44a365317e2f6708ull);
+    if(condensed_name=="K(c)")return matches(4201,1'19'00'00'00,2200,0xecee449a0c7a89adull);
+    return false;
+}
+
 std::size_t AstraBasIndex::condensed_intervals(const std::string& name) const {
     if(name.size()<=3 || name.compare(name.size()-3,3,"(c)")!=0)return 0;
     const auto it=intervals.find(name);

@@ -5,6 +5,8 @@ namespace ethermo {
 // Check the selected temperature, or the complete range for an inverse search.
 std::string mx_catalog_gap(const DosJob&,const DosOptions&,const std::vector<ElementVector>& feeds,
                            const CalculationBudget*,std::optional<double> direct_temperature = {});
+std::optional<double> mx_alkali_search_limit(const DosJob&,const DosOptions&,
+        const std::vector<ElementVector>& feeds,const CalculationBudget*);
 // Resolution is only valid at the supplied temperature. Names refer to the
 // caller-owned species catalog; grouped species replace their pure phases.
 struct ResolvedDosMixture { unsigned id{}; std::vector<std::string> species; };

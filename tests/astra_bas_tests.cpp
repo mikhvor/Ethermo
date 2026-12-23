@@ -980,6 +980,13 @@ int main() try {
           !astra_bas_atomic_number("S") && !astra_bas_atomic_number("XeO3"),
           "BAS element lookup must accept only supported atomic symbols");
     std::string data(422400,'\0');
+    {
+        auto imitation=data;
+        record(imitation,4199,111000000,1000000,2300,6000);
+        record(imitation,4201,119000000,1000000,2200,6000);
+        check(!matches_astra_bas_nosol_fit(imitation,"Na(c)") && !matches_astra_bas_nosol_fit(imitation,"K(c)") &&
+              !matches_astra_bas_nosol_fit({},"K(c)"), "NoSol accepted unverified upper alkali fits");
+    }
     record(data,21,202000000,1000000);           // He
     record(data,87,254080000,1040000);           // XeO4, last row of a block
     record(data,88,254080000,1030000);           // XeO3, first row of the next block

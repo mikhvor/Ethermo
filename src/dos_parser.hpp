@@ -67,14 +67,15 @@ struct DosOverlayFallback {
     std::optional<std::string> sha256;
     std::vector<bool> supported_compositions;
 };
-// Keep the installed MX catalog separate until the requested temperature
-// range is known. A fallback must not retain its exclusions or provenance.
-struct DosMxCatalog {
+// Keep the original MX or NoSol rows separate until the requested
+// temperatures are known. A fallback must not retain BAS provenance.
+struct DosPhaseCatalog {
     std::vector<Species> species, inactive_exclusions;
     std::shared_ptr<const AstraBasIndex> index;
     std::optional<std::string> sha256;
     std::vector<std::string> warnings;
 };
+using DosMxCatalog = DosPhaseCatalog;
 enum class DosPrintMode { molar, volume_fraction, partial_pressure, number_density };
 enum class DosNozzleRatioKind { area, diameter };
 struct DosJob {
@@ -143,6 +144,7 @@ struct DosJob {
     std::shared_ptr<const std::vector<Species>> inverse_bas_species;
     std::shared_ptr<const AstraBasIndex> local_astra_index;
     std::shared_ptr<const DosMxCatalog> mx_catalog;
+    std::shared_ptr<const DosPhaseCatalog> nosol_catalog;
 };
 bool supports_dos_job_tail(const DosJob&);
 bool ordinary_dos_mode(const DosJob&);

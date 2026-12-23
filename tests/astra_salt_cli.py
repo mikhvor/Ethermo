@@ -414,6 +414,16 @@ def check_mx_source(exe, data):
         else:
             assert info["kind"] == "local_astra_bas_unverified"
             assert {x["species"] for x in point["astra_intervals"]} == set(point["candidates"])
+    # Synthetic alkali rows are valid for MX but cannot be used to
+    # extrapolate the high-temperature BAS polynomial in NoSol.
+    for mode in ("Ion", "Noion"):
+        job = f"<{mode}<NoSol>V=1,U=3000,(N0%K),(N9%Na),N0=20,50,N9=80,50;"
+        fallback = invoke(exe, job, expected=0)
+        assert fallback["thermodynamic_data"]["kind"] == "transformed_NASA9_pinned"
+        assert any("ASTRA.BAS" in w and "NASA" in w for w in fallback["warnings"])
+        assert "local_astra_catalog_source" not in fallback["thermodynamic_data"]
+        for p, expected_t in zip(fallback["points"], (1214.28, 1176.62), strict=True):
+            assert p["status"] == "ok" and abs(p["result"]["tv_result"]["temperature_K"]-expected_t) < .02
     # The ambiguous Na phase at the second point must not displace
     # the installed fits or their individual sources at 1300 K.
     for mode in ("Noion", "Ion"):

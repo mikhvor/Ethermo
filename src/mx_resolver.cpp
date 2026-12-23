@@ -155,6 +155,46 @@ std::string mx_catalog_gap(const DosJob& job,const DosOptions& opts,const std::v
     return {};
 }
 
+std::optional<double> mx_alkali_search_limit(const DosJob& job,const DosOptions& opts,
+        const std::vector<ElementVector>& feeds,const CalculationBudget* budget) {
+    if(!(job.hp || job.uv || job.ps || job.vs) || opts.temperature_bounds_explicit ||
+       opts.t_min!=DosOptions{}.t_min || opts.t_max!=DosOptions{}.t_max)return {};
+    double upper=opts.t_max;
+    bool alkali=false;
+    for(const auto& group:job.mixtures)for(const auto& component:group.components) {
+        if(budget)budget->checkpoint();
+        if(component.coefficients && std::any_of(component.coefficients->begin(),component.coefficients->end(),
+                [](double x){return x!=0;}))return {};
+        if(std::none_of(feeds.begin(),feeds.end(),[&](const auto& feed){
+            return dos_species_compatible(component.atoms,feed);
+        }))continue;
+        const auto formula=source_formula(component.source_name);
+        if(formula!="K" && formula!="NA")return {};
+        // Only the pinned liquid range identifies the phase. The BAS
+        // condensate polynomial alone can extend beyond that range.
+        const auto& liquid=find_species(nasa_species(),formula=="K"?"K(L)":"Na(L)");
+        if(liquid.atoms!=component.atoms || !covers(liquid,opts.t_min,budget))return {};
+        upper=std::min(upper,liquid.intervals.back().maximum_K);
+        alkali=true;
+    }
+    if(!alkali)return {};
+    for(const auto& row:job.mx_catalog->species) {
+        if(budget)budget->checkpoint();
+        if(std::any_of(job.exclusions.begin(),job.exclusions.end(),[&](const auto& item){
+            return row.atoms==item.atoms && row.charge==item.charge && row.condensed==item.condensed;
+        }))continue;
+        if(row.intervals.empty())return {};
+        upper=std::min(upper,row.intervals.back().maximum_K);
+    }
+    // Require the same ordinary catalog and phase checks on the whole
+    // retained interval. Never search across an internal data gap.
+    if(!(upper>opts.t_min && upper<opts.t_max))return {};
+    DosOptions limited=opts;
+    limited.t_max=upper;
+    if(!mx_catalog_gap(job,limited,feeds,budget).empty())return {};
+    return upper;
+}
+
 ResolvedDosMixtures resolve_dos_mixtures(const DosJob& job,double t,const ElementVector& active_elements,const std::vector<std::string>& candidates,const std::vector<Species>& data,const CalculationBudget* budget,bool allow_nonideal) {
     const auto checkpoint=[&](){if(budget)budget->checkpoint();};checkpoint();
     if(!std::isfinite(t)||t<=0)throw std::runtime_error("Invalid MX temperature");
