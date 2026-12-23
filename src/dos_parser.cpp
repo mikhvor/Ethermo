@@ -1525,7 +1525,9 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     const bool fuel_grid=fuel_input && !j.shock && j.mixtures.empty();
     const bool chamber_grid=!nozzle_conditions.empty() && !j.shock && !table_header && (pt||pi) &&
                             (!fuel_input || fuel_grid);
-    const bool list_axes=allow_continuation || fuel_grid || chamber_grid ||
+    // MX limits the number of independent FUEL/OX axes below. Repeated
+    // assignments to one axis still extend the same list.
+    const bool list_axes=allow_continuation || (fuel_input && !j.shock) || chamber_grid ||
         (plain_state && !table_header && phase_grid_mode(j));
     if(repeated_axis && !list_axes)fail("duplicate state variable");
     // NoSol changes phase selection after the feed has been normalized.

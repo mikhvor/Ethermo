@@ -1103,6 +1103,19 @@ static void verify_repeated_state_axes() {
     const auto fuel_first=parse_dos("<Noion>P=.1,T=1000,P=.2,FUEL=(H2),OX=(O2),ALPHA=1;");
     check(fuel_first.fuel_thermal_axis=="P" && fuel_first.fuel_thermal_values==grid.values,
           "repeated pressure for a fuel pair");
+    const std::string fuel_mx=",FUEL=(K1Na),OX=(O2Ar),ALPHA=.1,.2,MX1=k*Na,k*K;";
+    const auto mx_pressure=parse_dos("<Noion>P=.1,P=.2,T=1000,1000"+fuel_mx);
+    check(mx_pressure.fuel_thermal_axis=="P" && mx_pressure.fuel_thermal_values==grid.values &&
+          mx_pressure.fuel_points.size()==2,"continued pressure with ALPHA and MX");
+    const auto mx_temperature=parse_dos("<Noion>P=.1,.1,T=1000,T=1500,T=1500,T=1000"+fuel_mx);
+    check(mx_temperature.fuel_thermal_axis=="T" &&
+          mx_temperature.fuel_thermal_values==std::vector<double>({1000,1500,1000}),
+          "continued temperature with ALPHA and MX");
+    const auto mx_step=parse_dos("<Noion<Step>T=1000,T=1000,P=.1,P=.1,P=.3"+fuel_mx);
+    check(mx_step.fuel_thermal_axis=="P" && mx_step.fuel_thermal_values==step.values,
+          "continued Step with ALPHA and MX");
+    rejected("<Noion>P=.1,P=.2,T=1000,T=1500"+fuel_mx,"two independent axes with ALPHA and MX");
+    rejected("<Noion>P=.1,P=0,T=1000"+fuel_mx,"nonpositive pressure with ALPHA and MX");
     for (const std::string header : {"<Noion<NoSol>", "<Noion>"}) {
         const std::string tail = header=="<Noion>" ? ",[Na]=1,[K]=1,MX1=k*Na,k*K;" : ",[He]=1;";
         const auto special=parse_dos(header+"P=.1,P=.2,T=1000,T=1500"+tail);
