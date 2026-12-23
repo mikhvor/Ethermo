@@ -2052,13 +2052,20 @@ static void check_fixed_pair(const Model& model,const ElementVector& feed) {
 }
 
 static void verify_elements(const Request& req,const std::vector<Species>& data,Result& result) {
+    // Resolve each product once, retaining the original summation order for every element.
+    std::vector<const Species*> products;
+    products.reserve(result.amounts.size());
+    for (const auto& amount : result.amounts) {
+        checkpoint(req.budget);
+        if (!std::isfinite(amount.moles) || amount.moles < 0) throw std::runtime_error("Invalid equilibrium amount");
+        products.push_back(&find_species_with_budget(data, amount.name, req.budget));
+    }
     for (size_t e = 0; e < element_count; ++e) {
         checkpoint(req.budget);
         double total = 0;
-        for (const auto& amount : result.amounts) {
+        for (size_t i = 0; i < products.size(); ++i) {
             checkpoint(req.budget);
-            if (!std::isfinite(amount.moles) || amount.moles < 0) throw std::runtime_error("Invalid equilibrium amount");
-            total += amount.moles*find_species_with_budget(data, amount.name,req.budget).atoms[e];
+            total += result.amounts[i].moles * products[i]->atoms[e];
         }
         result.element_residuals_mol[e] = total - req.element_moles[e];
         const double tol=element_balance_tolerance(req.element_moles[e]);

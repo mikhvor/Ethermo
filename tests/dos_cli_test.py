@@ -19,6 +19,37 @@ def parsed(result, expected):
     return json.loads(result.stdout.decode("utf-8"))
 
 
+def check_frex_hydrogen_series():
+    # The five chambers share one deadline. This also exercises automatic
+    # selection of charged products on both sides of the freeze point.
+    frex_example=Path(__file__).resolve().parents[1]/"examples"/"frex-hydrogen.inp"
+    series=parsed(invoke(frex_example),0)
+    assert series["status"]=="complete" and series["input"]["ionized"]
+    assert [p["value"] for p in series["points"]]==[20,19,18,17,16]
+    for point in series["points"]:
+        chamber=point["result"]["tp_result"]
+        hot,cold=point["nozzle"]["sections"]
+        assert chamber["pressure_Pa"]==point["value"]*1e6
+        assert [s["exit_state"]["pressure_Pa"] for s in (hot,cold)]==[100000,50000]
+        assert hot.get("model")!="frozen" and hot["exit_state"]["temperature_K"]>1500
+        frozen=point["value"]>=19
+        assert (cold.get("model")=="frozen")==frozen
+        assert (cold["exit_state"]["temperature_K"]<1500)==frozen
+        freeze=point["nozzle"]["freeze_temperature"]
+        if frozen:
+            assert 50000<freeze["pressure_Pa"]<100000 and abs(freeze["temperature_K"]-1500)<.001
+        else:
+            assert freeze["pressure_Pa"] is None
+        for state in (chamber,hot["exit_state"],cold["exit_state"]):
+            ions={x["name"]:x["charge"]*x["amount_mol"] for x in state["species"] if x["charge"]}
+            assert ions["e-"]<0 and ions["H3O+"]>0
+            assert abs(sum(ions.values()))<1e-8*sum(map(abs,ions.values()))
+    first,second=series["points"][0]["nozzle"]["sections"]
+    assert abs(first["velocity_m_s"]-4057.93)<.1 and abs(second["velocity_m_s"]-4213.02)<.1
+
+
+check_frex_hydrogen_series()
+
 with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     path = Path(temp) / "задание.txt"
 

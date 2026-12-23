@@ -60,6 +60,7 @@ examples/air.inp
 examples/air-ion.inp
 examples/steam-ion.inp
 examples/steam-helium-step.inp
+examples/frex-hydrogen.inp
 examples/carbon-argon-ion.inp
 examples/co2-steam-ion.inp
 examples/carbon-dioxide.inp
