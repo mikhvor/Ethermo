@@ -1088,6 +1088,28 @@ void check_incomp_tables(const std::filesystem::path& path={}) {
               std::find(hot.candidates.begin(),hot.candidates.end(),"NaCl(c)")==hot.candidates.end() &&
               free.points.at(0).incomp_bas && free.points.at(2).incomp_bas && free.points.at(2).output,
               "Incomp extrapolated an unavailable BAS condensate on NASA");
+        // NASA has no NaCl condensate in this catalog. Keep the table's
+        // actual interval even in the inverse catalog and with a padded name.
+        const auto inverse="<"+mode+"<Incomp>"+axis+",S=1,[Na]=1,[Cl]=1,[Ar]=1";
+        for(const auto& constraint:{std::string{},std::string{",FIX=K*NaCl-.1"}}) {
+            auto job=parse_dos(inverse+constraint+";\nK*Na01Cl,800,1500,50,5,0,0,0,0,0,-2000000;\nEND");
+            job.entropy_kJ_kg_K=direct_state(hot).properties.entropy_J_per_K/1000;
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            DosOptions opts;
+            opts.t_min=8990;
+            opts.t_max=9010;
+            const auto back=execute_dos(job,opts,nasa_species());
+            const auto& recovered=back.points.at(0);
+            if(!constraint.empty()) {
+                check(!recovered.error.empty() && !recovered.ps_result && !recovered.vs_result,
+                      "inverse Incomp extrapolated a fixed BAS replacement on NASA");
+                continue;
+            }
+            check(recovered.error.empty() && !recovered.incomp_bas && warned(recovered,"пропущен") &&
+                  recovered.astra_overlays.at(0).kind=="omitted" && recovered.candidates==hot.candidates &&
+                  (axis=="P=.1"?recovered.ps_result.value().tp_result:recovered.vs_result.value().tv_result).temperature_K==9000,
+                  "inverse Incomp extrapolated a free BAS replacement on NASA");
+        }
         const auto bound=run(salt+",FIX=K*NaCl-.1"+table);
         check(!bound.points.at(1).output && bound.points.at(1).error.find("NaCl(c)")!=std::string::npos &&
               bound.points.at(0).output && bound.points.at(2).output,

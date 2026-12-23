@@ -1819,7 +1819,10 @@ public:
                 if(!group.original)data.push_back(identity(group));
                 continue;
             }
-            auto species=astra_inverse_species(rows_,group,overlay_,lo,hi,[&]{budget_.checkpoint();});
+            // A BAS replacement without a NASA phase has only its supplied
+            // intervals. Only genuine additions may extend an exterior fit.
+            const bool overlay_fit=overlay_ && (group.original || !bas_condensates_.count(group.name));
+            auto species=astra_inverse_species(rows_,group,overlay_fit,lo,hi,[&]{budget_.checkpoint();});
             if(group.original) data[slots_.at(group.original)]=std::move(species);
             else data.push_back(std::move(species));
         }
@@ -1837,6 +1840,9 @@ public:
             const auto& row=rows_[group.rows.front()];
             if (omitted(group) || (overlay_ && !group.original) || !dos_species_compatible(row.atoms,atoms)) continue;
             if(!complete_fix.empty() && !complete_fix.count(group.name))continue;
+            // A NASA phase can be unavailable at a gas-only solution.
+            // Mandatory products are added explicitly below.
+            if(phase_sources_.count(group.name))continue;
             required.push_back(&find_species(data,group.name));
         }
         for (const auto& name:requested) required.push_back(&find_species(data,name));
@@ -1877,7 +1883,7 @@ public:
                 std::vector<Species>& data, std::vector<AstraIntervalInfo>& intervals,
                 std::vector<AstraOverlayEntry>& overlays, std::vector<std::string>& warnings,
                 const ElementVector& composition,const DosResult* constraints=nullptr,
-                DosPoint::Catalog* automatic_source=nullptr,bool direct_nasa_overlay=false,
+                DosPoint::Catalog* automatic_source=nullptr,
                 const std::set<std::string>& complete_fix={}) {
         locate_astra_intervals(rows_, temperature, groups_, [&]{ budget_.checkpoint(); });
         // Keep relevant records in source order even when their intervals are interleaved.
@@ -2018,7 +2024,7 @@ public:
                 }
                 // A manual replay of the gas list must keep the same base.
                 // FIX is checked separately against the active point data.
-                const bool optional_phase=direct_nasa_overlay && group.original->condensed &&
+                const bool optional_phase=phase_sources_.count(name) &&
                     std::find(candidates.begin(),candidates.end(),name)==candidates.end();
                 if ((automatic_installed_overlay_ || optional_phase) && std::none_of(ranges.begin(), ranges.end(), [&](const Interval& r) {
                     return r.minimum_K <= temperature && temperature <= r.maximum_K;
@@ -2683,7 +2689,7 @@ std::unique_ptr<SegmentAttempt> solve_table_point(AstraPointCatalog& catalog,con
         // FIX alone does not turn automatic product selection into a manual list.
         catalog.select(t,requested.empty() ? requested : mandatory,true,direct,
                        checked.astra_intervals,checked.astra_overlays,checked.warnings,relevant,constraints,
-                       nullptr,false,complete_fix);
+                       nullptr,complete_fix);
         if(!input.fixed_condensates.empty())select_fixed_phases(checked,resolved,direct,t,t);
         const auto& active_fixed=checked.fixed_species.empty()?fixed:checked.fixed_species;
         const auto at_solution=[&](const std::vector<Species>& table) {
@@ -3145,7 +3151,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
         const auto configure=[&](auto& catalog,const std::vector<Species>* base) {
             catalog.emplace(*user_snapshot,overlay,job.ionized,job.installed_astra_overlay && opts.candidates.empty(),
                             external_budget,job.local_astra_catalog_source,job.local_astra_index.get(),
-                            result.implicit_astra_electron,base,job.incomp_base && !inverse_table ? &fallback_names : nullptr);
+                            result.implicit_astra_electron,base,job.incomp_base ? &fallback_names : nullptr);
         };
         DosResult overlay_constraints;
         auto single_free=job.elements;
@@ -3236,7 +3242,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
             astra_catalog->select(job.temperature_K, single_point_candidates, false, user_point_data, user_intervals,
                                   overlay_entries, single_point_warnings, incomp_bas ? single_free : job.elements,
                                   incomp_bas ? &overlay_constraints : nullptr,
-                                  allow_bas_switch ? &single_source : nullptr,overlay && !incomp_bas,single_complete_fix);
+                                  allow_bas_switch ? &single_source : nullptr,single_complete_fix);
             if (overlay_entries.size() == 1 && overlay_entries.front().kind == "replace") {
                 const auto& e = overlay_entries.front();
                 overlay_info = DosResult::AstraOverlayInfo{e.species, e.minimum_K, e.maximum_K, e.active, {}};
@@ -3762,7 +3768,6 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                                point.astra_intervals, point.astra_overlays, point.warnings,
                                use_free ? free_elements : point_elements,
                                use_free ? &result : nullptr,allow_bas_switch ? &point.catalog : nullptr,
-                               job.astra_overlay_database && !point.incomp_bas && point.catalog!=DosPoint::Catalog::bas,
                                complete_fix);
             }
             if(point.incomp_bas && !inverse_table)

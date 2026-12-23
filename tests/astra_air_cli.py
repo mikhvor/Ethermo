@@ -2105,6 +2105,21 @@ def check_install(long_path=False):
                 assert point["status"] == ref["status"] == "ok"
                 same_state(point["result"], ref["result"])
 
+        # Replaying either verified name in P,S must keep the same base
+        # and fit as the direct calculation, even when FIX binds the dimer.
+        for constraint, refs in (("", automatic), (",FIX=Xe2-.1", fixed)):
+            for ref in refs[:2]:
+                t = int(ref["value"])
+                target = ref["result"]["properties"]["entropy_J_per_K"] / 1000
+                inverse = xenon.replace("T=1000,9000,1100", f"S={target:.17g}").replace(";", constraint + ";", 1)
+                bounds = ("--t-min", str(t - 10), "--t-max", str(t + 10))
+                for names in ("Ar,Xe,Xe2", "Ar,Xe,Xe02"):
+                    point, = invoke(inverse, *bounds, "--candidates", names)["points"]
+                    assert point["incomp_base"] == ref["incomp_base"], point
+                    same_state(point["result"]["tp_result"], ref["result"])
+                invoke(inverse, *bounds, "--candidates", "Ar,Xe,Xe2,Xe02",
+                       expected=2, error_source=b"Duplicate candidate")
+
         # A cold replacement must not force a hot NASA fallback to use a
         # graphite fit outside its domain. Explicitly required phases still fail.
         hot = "<Noion<Incomp>P=.1,T=6500,9000,[C]=1,[O]=1;\nK*C,800,1500,50,5,0,0,0,0,0,-20000;\nEND"
@@ -2118,6 +2133,20 @@ def check_install(long_path=False):
             single = hot.replace("6500,9000", str(int(p["value"])))
             chosen, = invoke(single, "--candidates", ",".join(p["candidates"]))["points"]
             same_state(p["result"], chosen["result"])
+            t = int(p["value"])
+            target = p["result"]["properties"]["entropy_J_per_K"] / 1000
+            inverse = single.replace(f"T={t}", f"S={target:.17g}")
+            bounds = ("--t-min", str(t - 10), "--t-max", str(t + 10))
+            for args in ((), ("--candidates", ",".join(p["candidates"]))):
+                point, = invoke(inverse, *bounds, *args)["points"]
+                assert point["status"] == "ok" and point["incomp_base"] == "NASA9_pinned", point
+                assert point["astra_overlays"][0]["kind"] == "omitted"
+                assert any("C(c)" in w and "пропущен" in w for w in point["warnings"])
+                same_state(point["result"]["tp_result"], p["result"])
+            for job, args in ((inverse, ("--candidates", "C(c),CO,O2")),
+                              (inverse.replace(";", ",FIX=K*C-.1;", 1), ())):
+                failed, = invoke(job, *bounds, *args)["points"]
+                assert failed["status"] == "error", failed
         for blocked in (invoke(hot, "--candidates", "C(c),CO,O2"),
                         invoke(hot.replace(";", ",FIX=K*C-.1;", 1))):
             assert all(p["status"] == "error" and "C(c)" in p["error"] for p in blocked["points"])
