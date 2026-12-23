@@ -2476,6 +2476,25 @@ void check_installed(const std::filesystem::path& path) {
             }
         }
     }
+    // Identical trial temperatures at a second pressure or volume need
+    // new equilibrium states, including their own active phase sets.
+    for(bool volume:{false,true}) {
+        auto job=parse_dos(volume ?
+            "<Noion>V=.01,.02,S=4.4772076291655383,[C]=1,[O]=1,[Ar]=1,MX1=K*C;" :
+            "<Ion>P=.1,.2,S=6.3977684206685597,[C]=1,[O]=1,[Ar]=1,MX1=K*C;");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        check(report.points.size()==2 && report.job.mx_catalog,"missing MX series endpoints");
+        for(size_t i=0;i<2;++i) {
+            const auto& point=report.points[i];
+            const auto& state=volume ? point.vs_result.value().tv_result : point.ps_result.value().tp_result;
+            const double expected=i==0 ? 1200 : volume ? 1105.01076 : 1448.60306;
+            check(std::abs(state.temperature_K-expected)<.001 && warned(point,"активных фаз"),
+                  "MX series reused a different point's equilibrium or lost a phase warning");
+            if(volume)check(std::abs(state.properties.ideal_gas_volume_m3-.01*(i+1))<1e-10,"MX series volume");
+            else check(state.pressure_Pa==1e5*(i+1),"MX series pressure");
+        }
+    }
     // A numerical failure elsewhere in the bracket must be reported
     // without discarding the independently verified solution at 1200 K.
     for(bool volume:{false,true}) {

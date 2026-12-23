@@ -3994,11 +3994,28 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                     throw std::runtime_error("MX enthalpy failed independent verification");
                 return solved;
                 };
+                // Adjacent subintervals share endpoints. Reuse only verified
+                // states at exactly the same temperature within this point.
+                // Each new interval still checks its own active phases.
+                std::vector<std::pair<double,IdealTPResult>> endpoints;
+                size_t replace=0;
+                const auto endpoint=[&](double temperature) {
+                    mx_budget->checkpoint();
+                    for(const auto& entry:endpoints)if(entry.first==temperature)return entry.second;
+                    auto value=evaluate_mx(temperature);
+                    if(endpoints.size()<32)endpoints.emplace_back(temperature,value);
+                    else {
+                        endpoints[replace]={temperature,value};
+                        replace=(replace+1)%endpoints.size();
+                    }
+                    return value;
+                };
                 const auto solve_interval=[&](double lo,double hi,InverseDomain domain) {
                     SegmentAttempt root;
                     std::vector<bool> active;
                     const auto probe=[&](double temperature) {
-                        auto value=evaluate_mx(temperature);
+                        auto value=job.mx_catalog && (temperature==lo || temperature==hi) ?
+                            endpoint(temperature) : evaluate_mx(temperature);
                         if(job.mx_catalog) {
                             std::vector<bool> current(1+ideal.condensed_groups.size());
                             for(size_t k=0;k<value.phase_indices.size();++k)
