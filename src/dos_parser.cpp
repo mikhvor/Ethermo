@@ -670,12 +670,16 @@ bool dos_species_compatible(const ElementVector& species_atoms, const ElementVec
     return true;
 }
 
-static bool ordinary_conditions_except_nosol(const DosJob& job,bool allow_mixtures=false) {
+static bool without_shock_or_nozzle(const DosJob& job) {
     // Tfr is retained for reporting but is effective only with Frex.
     return !job.shock && !job.frozen_nozzle &&
            !job.shock_final_pressure_MPa && !job.shock_velocity_m_s &&
            job.nozzle_exit_pressures_MPa.empty() && job.nozzle_conditions_MPa.empty() &&
-           !job.nozzle_ratio_kind && job.nozzle_ratio_conditions.empty() &&
+           !job.nozzle_ratio_kind && job.nozzle_ratio_conditions.empty();
+}
+
+static bool ordinary_conditions_except_nosol(const DosJob& job,bool allow_mixtures=false) {
+    return without_shock_or_nozzle(job) &&
            job.fuel_thermal_axis.empty() && job.fuel_thermal_values.empty() &&
            (allow_mixtures || job.mixtures.empty()) &&
            !job.fuel && !job.oxidizer && job.fuel_points.empty();
@@ -683,6 +687,13 @@ static bool ordinary_conditions_except_nosol(const DosJob& job,bool allow_mixtur
 
 bool ordinary_dos_mode(const DosJob& job) {
     return !job.no_sol && ordinary_conditions_except_nosol(job);
+}
+
+// FUEL/OX changes how the atoms and target energy are obtained, not
+// the equilibrium constraints. Keep catalog and grid eligibility separate.
+bool ordinary_or_fuel_equilibrium(const DosJob& job) {
+    return ordinary_dos_mode(job) || (job.fuel && job.oxidizer && !job.no_sol &&
+        job.mixtures.empty() && without_shock_or_nozzle(job));
 }
 
 bool ordinary_dos_conditions(const DosJob& job) {
@@ -1227,9 +1238,9 @@ DosJob Parser::parse(const AstraHeader* catalog) {
                 metadata();
                 continue;
             }
-            // The original ASTRA manual uses FU as the fuel keyword in a
-            // complete example. Do not infer other unverified abbreviations.
-            if(key=="FU")key="FUEL";
+            // Canonicalize DOS abbreviations before duplicate detection.
+            if(key=="FU" || key=="FUE")key="FUEL";
+            if(key=="AL" || abbreviation_of(key,"ALPHA"))key="ALPHA";
             if(key=="FUEL" || key=="OX") {
                 if(!keys.insert(key).second)fail("duplicate fuel or oxidizer");
                 expect('('); const std::string f=formula(); std::optional<double> energy;
@@ -1497,7 +1508,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
         if(!j.shock && !(pt||pi))fail("PA requires P,T or P,I");
     }
     if(!table_header && !j.ionized && has_charged_fix(j))fail("charged FIX requires Ion model");
-    if((vt||vu||vs) && (!plain_state || !ordinary_dos_mode(j)) &&
+    if((vt||vu||vs) && !ordinary_or_fuel_equilibrium(j) &&
        std::any_of(j.fixed_species.begin(),j.fixed_species.end(),[](const DosFixed& f){return f.condensed;}))
         fail(vs?"FIX condensed phases require volume data unavailable for V,S":"FIX condensed phases require volume data unavailable for V,T or V,U");
     if(fuel_input && (!j.fuel || !j.oxidizer || alphas.empty()))fail("FUEL, OX and ALPHA are all required");

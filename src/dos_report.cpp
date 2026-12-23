@@ -938,12 +938,12 @@ struct BasFallback {
 
 }
 
-// Remove only absent neutral gases from an ordinary job, before choosing
+// Remove absent neutral gases before selecting equilibrium
 // points and matching names. Keep the original text for export and retain
 // the order of every effective DEL for the text and JSON reports.
 std::unique_ptr<DosJob> skip_missing_gases(const DosJob& job,const std::vector<Species>& supplied,
                                            const CalculationBudget* budget,const std::vector<Species>& identities) {
-    if(job.exclusions.empty() || !ordinary_dos_mode(job) || job.astra_overlay_database ||
+    if(job.exclusions.empty() || !ordinary_or_fuel_equilibrium(job) || job.astra_overlay_database ||
        (job.astra_user_database && job.local_astra_catalog_source!="ASTRA.BAS") ||
        &supplied!=&nasa_species())return {};
     std::unique_ptr<DosJob> filtered;
@@ -1022,7 +1022,7 @@ void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosR
         }
         if(matches.size()>1 && excluded.condensed && !excluded.charge &&
            (&catalog==&nasa_species() || job.astra_overlay_database) &&
-           ordinary_dos_mode(job) && !job.astra_user_database &&
+           ordinary_or_fuel_equilibrium(job) && !job.astra_user_database &&
            !job.ionized_bas_species && consecutive_phases(matches,catalog)) {
             result.condensed_phases.emplace(matches.front(),matches);
             return matches.front();
@@ -1032,7 +1032,7 @@ void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosR
     };
     // BAS jobs have already checked both directories. With standalone
     // NASA keep the report's input names aligned with accepted DEL names.
-    const bool noion=!job.ionized && ordinary_dos_mode(job) && job.local_astra_catalog_source.empty() &&
+    const bool noion=!job.ionized && ordinary_or_fuel_equilibrium(job) && job.local_astra_catalog_source.empty() &&
                      !job.astra_user_database && !job.astra_overlay_database;
     if(noion)result.job.exclusions.clear();
     for(const auto& excluded:job.exclusions) {
@@ -1085,7 +1085,7 @@ void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosR
         if(!std::isfinite(fixed.moles_per_kg) || fixed.moles_per_kg<=0)throw std::runtime_error("FIX amount must be finite and positive");
         const auto resolved=resolve_species({fixed.source_name,fixed.atoms,fixed.condensed,fixed.charge,fixed.electron},"FIX",data);
         if(!job.ionized && fixed.charge!=0)throw std::runtime_error("Charged FIX requires Ion model");
-        if((job.tv || job.uv || job.vs) && !ordinary_dos_mode(job) && find_species(data,resolved).condensed)
+        if((job.tv || job.uv || job.vs) && !ordinary_or_fuel_equilibrium(job) && find_species(data,resolved).condensed)
             throw std::runtime_error(job.vs?"FIX condensed phases require volume data unavailable for V,S":"FIX condensed phases require volume data unavailable for V,T or V,U");
         if(std::find(result.excluded_species.begin(),result.excluded_species.end(),resolved)!=result.excluded_species.end())
             throw std::runtime_error("FIX species also excluded by DEL: "+fixed.source_name);
@@ -1151,13 +1151,8 @@ bool fixed_charge_present(const DosJob& job) {
                        [](const DosFixed& f){return f.charge!=0;});
 }
 bool volume_with_fixed_condensate(const DosJob& job) {
-    return (job.tv || job.uv || job.vs) && ordinary_dos_mode(job) &&
+    return (job.tv || job.uv || job.vs) && ordinary_or_fuel_equilibrium(job) &&
         std::any_of(job.fixed_species.begin(),job.fixed_species.end(),[](const DosFixed& f){return f.condensed;});
-}
-bool allow_entropy_condensate(const DosJob& job) {
-    return ordinary_dos_conditions(job) ||
-           (ordinary_dos_mode(job) && !job.fixed_species.empty() &&
-            std::none_of(job.fixed_species.begin(),job.fixed_species.end(),[](const DosFixed& f){return f.condensed;}));
 }
 DosFixedInventory dos_fixed_inventory(const ElementVector& input,const std::vector<std::pair<std::string,double>>& fixed_species,const std::vector<Species>& data) {
         DosFixedInventory inventory{input,input};
@@ -3491,7 +3486,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
     };
     const bool check_xe2 = automatic && &supplied_data == &nasa_species() &&
         !job.hp && !job.tv && !job.uv && !job.ps && !job.vs && !job.shock && !has_nozzle && !has_mx &&
-        !job.fuel && !job.oxidizer && std::none_of(job.exclusions.begin(),job.exclusions.end(),is_xe2) &&
+        std::none_of(job.exclusions.begin(),job.exclusions.end(),is_xe2) &&
         std::none_of(job.fixed_species.begin(),job.fixed_species.end(),is_xe2);
     bool missing_xe2 = false;
     bool missing_chloride = false;
@@ -3660,7 +3655,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
             const auto& free_elements=inventory.free;
             const bool specified=inventory.specified();
             const bool ionized=job.ionized && (!specified || fixed_charge_present(job));
-            const bool allow_traces=ordinary_dos_mode(job) || (job.mx_catalog && !empirical_mx);
+            const bool allow_traces=ordinary_or_fuel_equilibrium(job) || (job.mx_catalog && !empirical_mx);
             if(has_fixed_phases && !inverse_table) {
                 const bool inverse=job.hp || job.ps || job.uv || job.vs;
                 select_fixed_phases(point,result,resolution_data,inverse?selection_min:t,inverse?selection_max:t);
@@ -3766,7 +3761,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                     point.candidates=active.candidates_for(opts.candidates,free_elements);
                 }
             }
-            if(automatic && ordinary_dos_conditions(job) && (!user_astra || use_nasa) && !inverse_bas &&
+            const bool check_chlorides=ordinary_dos_conditions(job) ||
+                (job.fuel && ordinary_or_fuel_equilibrium(job) && job.fixed_species.empty() && job.exclusions.empty());
+            if(automatic && check_chlorides && (!user_astra || use_nasa) && !inverse_bas &&
                local_ions.empty() && free_elements[*element_index("Cl")]>0) {
                 constexpr std::pair<const char*,const char*> chlorides[]={
                     {"Li","LiCl"},{"Na","NaCl"},{"K","KCl"},{"Mg","MgCl"},{"Mg","MgCl2"},{"Ca","CaCl"},{"Ca","CaCl2"}
@@ -3858,7 +3855,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
             if(!specified && (direct_table_fix || !local_ions.empty() || (inverse_bas && constrained_bas)))
                 remove_table_fixed(point.candidates,point_fixed);
             const bool neutral_nasa=automatic && !job.ionized && &point_data==&nasa_species() &&
-                ordinary_dos_mode(job) && !job.hp && !job.uv && !job.ps && !job.vs;
+                ordinary_or_fuel_equilibrium(job) && !job.hp && !job.uv && !job.ps && !job.vs;
             const bool constrained_overlay=point.incomp_bas && automatic && !inverse_table &&
                 (direct_table_fix || table_del);
             if(neutral_nasa || constrained_overlay ||
@@ -3947,14 +3944,14 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                 request.allow_negligible_traces=allow_traces;
                 request.fixed_species=point_fixed;
                 request.allow_fixed_condensate_volume=fixed_volume;
-                request.allow_condensed=fixed_volume || allow_entropy_condensate(job) || (inverse_bas && constrained_bas);
+                request.allow_condensed=ordinary_or_fuel_equilibrium(job);
                 request.budget=active_budget;
                 point.vs_result=solve_vs(request,data);
             } else if(job.ps && !has_mx) {
                 PSRequest request{p*1e6,s*1000,opts.t_min,opts.t_max,point_elements,point.candidates,ionized};
                 request.allow_negligible_traces=allow_traces;
                 request.fixed_species=point_fixed;
-                request.allow_condensed=allow_entropy_condensate(job) || (inverse_bas && constrained_bas) || !result.condensed_phases.empty() || specified;
+                request.allow_condensed=ordinary_or_fuel_equilibrium(job) || specified;
                 request.budget=pure_ps_budget ? pure_ps_budget.get() : active_budget;
                 try { point.ps_result=solve_ps(request,data); }
                 catch(const CalculationCancelled&) { throw; }
@@ -4339,7 +4336,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                     return is_xe2(species) && std::find(point.candidates.begin(),point.candidates.end(),species.name) != point.candidates.end();
                 });
                 if (!selected_dimer) {
-                    point.warnings.push_back("Состав неполон, поскольку для Xe2 нет термоданных при этой температуре. Для нейтрального расчёта P,T можно задать запись Xe2 через Incomp.");
+                    point.warnings.push_back(job.fuel
+                        ? "Состав неполон, поскольку для Xe2 нет термоданных при этой температуре. Для расчёта с Incomp задайте состав в молях вместо FUEL/OX."
+                        : "Состав неполон, поскольку для Xe2 нет термоданных при этой температуре. Для нейтрального расчёта P,T можно задать запись Xe2 через Incomp.");
                     missing_xe2 = true;
                 }
             }
@@ -4665,7 +4664,7 @@ static double solved_temperature(const DosPoint& point) {
 static void suggest_temperature_ranges(DosResult& result,const DosJob& job,const DosOptions& opts,
         const std::vector<Species>& data,const CommandSolvers& solvers,
         const std::shared_ptr<CancellationState>& cancellation,TemperatureChecks& checks) {
-    if(!(job.hp || job.uv || job.ps || job.vs) || !ordinary_dos_mode(job) ||
+    if(!(job.hp || job.uv || job.ps || job.vs) || !ordinary_or_fuel_equilibrium(job) ||
        opts.temperature_bounds_explicit || opts.t_min!=DosOptions{}.t_min || opts.t_max!=DosOptions{}.t_max ||
        !opts.candidates.empty() || (cancellation && cancellation->cancelled()))return;
     using TPFunction=Result(*)(const Request&,const std::vector<Species>&);
@@ -4717,6 +4716,28 @@ static void suggest_temperature_ranges(DosResult& result,const DosJob& job,const
                 start=right;
             }
             if(start>lo && start<hi && (start<opts.t_min || hi>opts.t_max))trials.emplace_back(start,hi);
+        }
+    }
+    // A broad entropy trial may straddle a discontinuity of a fixed
+    // NASA condensate. Retry within its fits without extrapolating either
+    // polynomial. The original job and the shared deadline still apply.
+    if((job.ps || job.vs) && &data==&nasa_species() && !result.job.inverse_bas_species &&
+       !job.astra_user_database && !job.astra_overlay_database) {
+        for(const auto& item:result.fixed_species) {
+            if(result.condensed_phases.count(item.first))continue;
+            const auto& row=find_species(data,item.first);
+            if(!row.condensed)continue;
+            for(const auto& fit:row.intervals)for(const auto& band:bands) {
+                auto lo=(std::max)(fit.minimum_K,band.first);
+                auto hi=(std::min)(fit.maximum_K,band.second);
+                if(lo>=hi)continue;
+                if(thermo_interval_at(row,lo)!=&fit)lo=std::nextafter(lo,hi);
+                if(thermo_interval_at(row,hi)!=&fit)hi=std::nextafter(hi,lo);
+                const auto interval=std::make_pair(lo,hi);
+                if(lo<hi && (lo<opts.t_min || hi>opts.t_max) &&
+                   std::find(trials.begin(),trials.end(),interval)==trials.end())
+                    trials.push_back(interval);
+            }
         }
     }
     // Exhaust ranges inside ASTRA.BAS before considering any manual
@@ -4789,7 +4810,7 @@ std::vector<SegmentPointInput> prepare_dos_segment_inputs(const DosJob& submitte
         if(budget)budget->checkpoint();
         const auto p=dos_prepare_point(job,layout,i);
         SegmentPointInput input;input.index=i;input.mode=job.uv?SegmentMode::uv:job.ps?SegmentMode::ps:job.vs?SegmentMode::vs:SegmentMode::hp;
-        input.allow_negligible_traces=ordinary_dos_mode(job);
+        input.allow_negligible_traces=ordinary_or_fuel_equilibrium(job);
         input.allow_fixed_condensate_volume=volume_with_fixed_condensate(job);
         input.ionized=job.ionized;input.fixed_species=resolved.fixed_species;input.excluded_species=excluded;
         for(const auto& fixed:input.fixed_species) {
@@ -4797,8 +4818,7 @@ std::vector<SegmentPointInput> prepare_dos_segment_inputs(const DosJob& submitte
             if(group!=resolved.condensed_phases.end())input.fixed_condensates.insert(*group);
         }
         input.ionized_overlay=job.ionized && job.astra_overlay_database;
-        input.allow_condensed_entropy=(job.ps || job.vs) && (input.allow_fixed_condensate_volume || allow_entropy_condensate(job) || (job.ps && !resolved.condensed_phases.empty()) ||
-            (job.inverse_bas_species && job.inverse_bas_species.get()==&data && supports_constrained_bas(job)));
+        input.allow_condensed_entropy=(job.ps || job.vs) && ordinary_or_fuel_equilibrium(job);
         input.input_error=p.error;
         if(!job.hp && !job.uv && !job.ps && !job.vs) {
             if(!input.input_error.empty())input.input_error+="; ";

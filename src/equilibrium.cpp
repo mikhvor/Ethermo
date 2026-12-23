@@ -2319,6 +2319,11 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     const bool molecular_vapor=retry==Retry::molecular_vapor;
     const bool retry_vapor=retry==Retry::gas_first || molecular_vapor;
     const bool excluded_vapor=retry==Retry::mixed_carrier && full_req.fixed_species.empty();
+    // Even with a pure carrier for each element, only a mixed gas may
+    // be abundant. A prescribed solid leaves the same binary gas problem
+    // on the residual inventory. Fixed gas and charge change its equations.
+    const bool binary_vapor=retry==Retry::mixed_carrier && req.volume_m3 && full_rank && m==2 &&
+        model.solids.empty() && !fixed_gas_moles && !fixed_positive_charge && !fixed_negative_charge;
     bool can_try_gas_only = retry_vapor ? (!model.solids.empty() || (req.ionized && m>=3 && singly_charged))
                                         : excluded_vapor || model.solids.size()==1;
     for (size_t e=0; can_try_gas_only && e<element_count; ++e) {
@@ -2344,7 +2349,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     const double oxygen=req.element_moles[*element_index("O")];
     const double hydrogen=req.element_moles[*element_index("H")];
     if(retry_vapor && !can_try_gas_only)throw TPNumericalError("No independent gas carriers for vapor trial");
-    if(excluded_vapor && can_try_gas_only)throw TPNumericalError("All pure neutral carriers are available");
+    if(excluded_vapor && can_try_gas_only && !binary_vapor)throw TPNumericalError("All pure neutral carriers are available");
     const bool carbon_phase=can_try_gas_only && model.solids.size()==1 && full_req.fixed_species.empty() &&
         carbon>0 && model.solids.front()->atoms==pure_carbon;
     const bool gas_first=retry_vapor || (carbon_phase &&
@@ -2474,7 +2479,9 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
         if(retry==Retry::atomic_ion || mixed_carrier) {
             // The seed only estimates the free gas. All condensed
             // candidates still enter the phase stability check.
-            if(!fixed_gas_moles && !excluded_vapor && !compound_balance)
+            // Bounding the scarcer element first can keep both CO and C5
+            // in the initial Jacobian of a carbon-rich vapor.
+            if(!fixed_gas_moles && !excluded_vapor && !compound_balance && !binary_vapor)
                 throw TPNumericalError("No fixed vapor or molecular balance");
             auto seed=retry==Retry::atomic_ion ? atomic_ion_seed(model) :
                 bounded_gas_seed(model,GasSeed::mixed_carrier);
@@ -2689,7 +2696,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     if(retry_vapor && model.solids.empty() && !dilution)throw TPNumericalError("No coupled pair for vapor trial");
     std::optional<Model> reactive_model;
     if(dilution) {reactive_model.emplace(model);reactive_model->active_elements=dilution->reactive;}
-    const bool centered_eligible=full_req.fixed_species.empty() && refine_gas &&
+    const bool centered_eligible=(full_req.fixed_species.empty() || binary_vapor) && refine_gas &&
         model.active_elements.size()==2;
     bool three_eligible=(!req.volume_m3 || refine_gas) && !req.ionized &&
         full_req.fixed_species.empty() && model.active_elements.size()==3 && !dilution;
@@ -2938,7 +2945,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
             if(dilution->reactive.size()==3)state=evaluate(model,phases,x);
             converged=try_diluted();
         }
-        if(free_ions && phases.empty() && centered_eligible) {
+        if((free_ions || binary_vapor) && phases.empty() && centered_eligible) {
             try {
                 centered_residual=solve_centered_pair(model,x,iterations,max_iterations);
                 state=evaluate(model,phases,x);

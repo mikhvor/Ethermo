@@ -3694,10 +3694,14 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert fu_job["warnings"] == fuel_job["warnings"]
     mixed_case = parsed(job(original_fu.replace("fu=", "Fu=")), 0)
     assert mixed_case["points"] == fu_job["points"]
-    for key in ("f", "fue"):
+    for fuel in ("FU","fUe","FUEL"):
+        for coefficient in ("AL","alp","AlPh","ALPHA"):
+            short=original_fu.replace("fu=",fuel+"=").replace("alpha=",coefficient+"=")
+            assert parsed(job(short),0)["points"]==fuel_job["points"]
+    for key in ("f", "fuelx"):
         bad = job(original_fu.replace("fu=", key + "="))
         assert bad.returncode == 2 and not bad.stdout and bad.stderr
-    for pair in ("fu=(H2[0]),fuel=(H2[0])", "FUEL=(H2[0]),FU=(H2[0])"):
+    for pair in ("fu=(H2[0]),fuel=(H2[0])", "FUEL=(H2[0]),FU=(H2[0])", "FUE=(H2[0]),FU=(H2[0])"):
         bad = job(f"<Prdom>p=2,i=0,ox=(O2[0]),{pair},alpha=1.2;")
         assert bad.returncode == 2 and b"duplicate fuel" in bad.stderr
 
@@ -3719,6 +3723,97 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
             n,ref=products(auto),products(direct)
             assert n.keys()==ref.keys() and n[product]>0
             assert all(abs(n[key]-ref[key])<1e-7 for key in ref)
+
+    # The same element inventory must admit the same products and
+    # constraints whether it came from ALPHA or a direct composition.
+    for mode in ("Ion","Noion"):
+        for coord in ("P=.1","V=1"):
+            gas=parsed(job(f"<{mode}>{coord},T=1000,FUEL=(S),OX=(F2),ALPHA=2;"),0)["points"][0]
+            direct=parsed(job(f"<{mode}>{coord},T=1000,[S]=1,[F]=8;"),0)["points"][0]
+            assert gas["candidates"]==direct["candidates"]
+            assert any("S7" in w and "S8" in w and "следы" in w for w in gas["warnings"])
+            assert products(gas)["S7"] is None and products(gas)["S8"] is None
+            for name,moles in products(direct).items():
+                actual=products(gas)[name]
+                assert actual==moles or abs(actual-moles)<1e-8
+
+    for header in ("<Noion>","<Noion<NoSol>"):
+        for metal in ("Na","K"):
+            missing=parsed(job(f"{header}P=.1,T=1500,FUEL=({metal}),OX=(Cl2),ALPHA=1;"),3)
+            assert missing["status"]=="partial" and missing["points"][0]["status"]=="ok"
+            assert any(metal+"Cl" in w for w in missing["points"][0]["warnings"])
+    xenon=parsed(job("<Noion>P=.1,T=1500,FUEL=(H2Xe),OX=(O2),ALPHA=1;"),3)
+    assert xenon["status"]=="partial" and any("Xe2" in w for w in xenon["points"][0]["warnings"])
+    omit=parsed(job("<Noion>P=.1,T=1500,FUE=(H2),OX=(O2),AL=.5,ALPH=1,DEL=H9,H;"),0)
+    assert len(omit["points"])==2 and all("H" not in p["candidates"] for p in omit["points"])
+    assert any("DEL=H9" in w for w in omit["warnings"])
+
+    volume_fix="<Noion>V=1,T=1000,FUEL=(C),OX=(O2),ALPHA=.5,1,FIX=K*C-.1;"
+    states=parsed(job(volume_fix),0)
+    assert any("объём относится только к газу" in w for w in states["warnings"])
+    assert len(states["points"])==2
+    for point,pressure in zip(states["points"],(296010,188927)):
+        assert abs(point["result"]["pressure_Pa"]-pressure)<10
+        assert products(point)["C(gr)"]==.1
+    limited=parsed(job(volume_fix.replace(".5,1,FIX=K*C-.1","1,.5,FIX=K*C-30")),3)
+    assert "balance" in limited["points"][0]["error"] and products(limited["points"][1])["C(gr)"]==30
+    for coord in ("P=.1","V=1"):
+        for header,fix in (("<Noion<NoSol>",""),("<Noion>",""),("<Noion>",",DEL=C2"),
+                           ("<Noion>",",FIX=K*C-.1"),("<Ion>",",FIX=C1O-.1")):
+            feed=f"FUEL=(C),OX=(O2),ALPHA=.25{fix};"
+            prefix=f"{header}{coord},"
+            pt=parsed(job(prefix+"T=1200,"+feed),0)["points"][0]
+            state=pt["result"]
+            for key,prop in (("S","entropy_J_per_K"),("U","internal_energy_J")):
+                if key=="U" and coord.startswith("P"):
+                    continue
+                target=state["properties"][prop]/1000
+                inverse=parsed(job(prefix+f"{key}={target:.17g},"+feed,"--t-min","1150","--t-max","1250"),0)
+                recovered=inverse["points"][0]["result"]["tv_result" if coord=="V=1" else "tp_result"]
+                assert abs(recovered["temperature_K"]-1200)<1e-4
+                if "NoSol" in header:
+                    assert any(a["name"]=="C(L)" and a["amount_mol"]>0 for a in recovered["species"])
+    # Out-of-range hints use the original ALPHA index and do not replace the target.
+    hot="<Noion>P=.1,I=0,FUEL=(H2[30000]),OX=(O2[30000]),ALPHA=1,2;"
+    first,second=parsed(job(hot),3)["points"]
+    assert first["status"]=="ok" and "temperature_hint" not in first
+    assert second["status"]=="error" and second["temperature_hint"]["range_K"]==[4000,6000]
+    assert abs(second["temperature_hint"]["temperature_K"]-4238.053)<.001
+    explicit=parsed(job(hot,"--t-min","1000","--t-max","4000"),3)
+    assert all("temperature_hint" not in p for p in explicit["points"])
+
+    # A fixed condensate removes carbon but contributes no gas pressure.
+    # Check both sides of the residual C/O ratio against the same free
+    # inventory normalized separately to one kg.
+    for mode in ("Noion","Ion"):
+        for fixed in (.1,30):
+            header=f"<{mode}>V=1,T=500,550,600,"
+            feed=f"FUEL=(C),OX=(O2),ALPHA=.25,FIX=K*C-{fixed};"
+            points=parsed(job(header+feed),0)["points"]
+            atoms=points[0]["element_moles"]
+            mass=1-.0120107*fixed
+            gas_input=f"[C]={atoms['C']-fixed:.17g},[O]={atoms['O']:.17g},DEL=K*C;"
+            gas_only=parsed(job(header.replace("V=1",f"V={1/mass:.17g}")+gas_input),0)["points"]
+            assert len(points)==len(gas_only)==3
+            for total,gas in zip(points,gas_only):
+                assert total["result"]["max_kkt_residual"]<1e-8
+                assert abs(total["result"]["pressure_Pa"]/gas["result"]["pressure_Pa"]-1)<1e-8
+                assert total["result"]["volume_model"]=="gas_only_condensed_volume_ignored"
+                a,b=products(total),products(gas)
+                assert a.pop("C(gr)")==fixed and a.keys()==b.keys()
+                assert all(abs((a[k] or 0)-mass*(b[k] or 0))<1e-7 for k in a)
+    # The C(gr) coefficients change at 600 K. Replay the suggested bounds
+    # exactly and leave an explicitly requested interval unchanged.
+    low="<Noion>V=1,S=7,FUEL=(C),OX=(O2),ALPHA=.25,FIX=K*C-.1;"
+    problem=parsed(job(low),3)["points"][0]
+    assert problem["status"]=="error" and "result" not in problem
+    hint=problem["temperature_hint"]
+    lo,hi=hint["range_K"]
+    assert lo<hint["temperature_K"]<hi<600 and not hint["nasa_fallback"]
+    retry=parsed(job(low,"--t-min",repr(lo),"--t-max",repr(hi)),0)["points"][0]
+    assert abs(retry["result"]["tv_result"]["temperature_K"]-hint["temperature_K"])<1e-5
+    explicit=parsed(job(low,"--t-min","300","--t-max","1000"),3)["points"][0]
+    assert "temperature_hint" not in explicit and "discontinuous" in explicit["error"]
 
     # The formula ratio remains available when the selected catalog lacks products.
     for element in ("Li","Th"):

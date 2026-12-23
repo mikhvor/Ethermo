@@ -140,6 +140,7 @@ struct DosJob {
 };
 bool supports_dos_job_tail(const DosJob&);
 bool ordinary_dos_mode(const DosJob&);
+bool ordinary_or_fuel_equilibrium(const DosJob&);
 bool ordinary_dos_conditions(const DosJob&);
 bool supports_constrained_bas(const DosJob&);
 bool ordinary_dos_temperature_state(const DosJob&);
