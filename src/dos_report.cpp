@@ -3070,16 +3070,65 @@ static void write_segment_details(std::ostream& o,const SegmentExecution& a) {
     }
 }
 
+// A diagnostic pass uses the same input and catalog selection as a manual
+// retry. It never replaces a primary result or starts another search.
+struct TemperatureChecks {
+    CalculationBudget::TimePoint deadline=(CalculationBudget::TimePoint::max)();
+    const DosResult* original{};
+    void start() {
+        deadline=(std::min)(deadline,CalculationBudget::Clock::now()+std::chrono::seconds(5));
+    }
+    // Retain just a trial range when a V,U root is found outside the
+    // default bracket. The full search may be streamed one point at a time.
+    using Range=std::pair<double,double>;
+    std::map<size_t,Range> uv_ranges;
+    bool segment_retry{};
+    void collect(const SegmentExecution& search) {
+        const DosOptions defaults;
+        for(size_t i=0;i<search.points.size();++i) {
+            const auto& point=search.points[i];
+            const auto& plan=search.plan.points.at(i);
+            if(std::any_of(point.boundaries.begin(),point.boundaries.end(),[](const auto& a){return bool(a.state);}) ||
+               std::count_if(point.segments.begin(),point.segments.end(),[](const auto& s){return bool(s.uv);})!=1)
+                continue;
+            for(size_t j=0;j<point.segments.size();++j)if(const auto& uv=point.segments[j].uv) {
+                const auto& segment=plan.segments.at(j);
+                const double t=uv->tv_result.temperature_K;
+                double lo=segment.first_interior_K,hi=segment.last_interior_K;
+                if(t<defaults.t_min)hi=std::min(hi,defaults.t_min);
+                else if(t>defaults.t_max)lo=std::max(lo,defaults.t_max);
+                else continue;
+                // Prefer whole kelvins strictly inside the table if the
+                // proposed interval still contains the computed temperature.
+                if(std::ceil(lo)<t)lo=std::ceil(lo);
+                if(std::floor(hi)>t)hi=std::floor(hi);
+                if(lo<hi && lo<=t && t<=hi)uv_ranges.emplace(plan.input.index,Range{lo,hi});
+            }
+        }
+    }
+    bool pending(const DosPoint& p,const DosOptions* trial=nullptr) const {
+        if(p.skipped || p.temperature_hint || p.alternative_count() || p.error.empty())return false;
+        const auto band=uv_ranges.find(p.index);
+        if(band!=uv_ranges.end() && (!trial || band->second==Range{trial->t_min,trial->t_max}))return true;
+        if(trial && segment_retry)return false;
+        return p.error.find("not bracketed")!=std::string::npos ||
+               p.error.find("решение не подтверждено")!=std::string::npos ||
+               p.error.find("NoSol: решение не найдено")!=std::string::npos ||
+               p.error.find("Неполное покрытие данных")!=std::string::npos;
+    }
+};
+
 // Supplemental searches use the original point indices and the same deadline
 // throughout. For long series release each plan and its solver states as soon
 // as both report formats have consumed it.
 static bool store_dos_segments(DosResult& result,const std::vector<SegmentPointInput>& inputs,
                                double lo,double hi,const std::vector<Species>& catalog,
                                const CalculationBudget& budget,const CalculationBudget& external,
-                               bool automatic_range) {
+                               TemperatureChecks* auto_uv=nullptr) {
     SegmentExecutionLimits limits;
     limits.max_probes=512;
     limits.max_results=64;
+    const bool automatic_range=auto_uv!=nullptr;
     result.segment_analysis_automatic_range=automatic_range;
     if(inputs.size()<=64) {
         // A short batch retains its structured plan. Allocate the same
@@ -3089,6 +3138,7 @@ static bool store_dos_segments(DosResult& result,const std::vector<SegmentPointI
         auto analysis=execute_segment_search(inputs,lo,hi,catalog,limits,&budget);
         external.checkpoint();
         auto serialized=segment_report_json(analysis);
+        if(auto_uv)auto_uv->collect(analysis);
         result.segment_analysis=std::make_shared<const SegmentExecution>(std::move(analysis));
         result.segment_analysis_json=std::move(serialized);
         return result.segment_analysis->roots!=0;
@@ -3107,6 +3157,7 @@ static bool store_dos_segments(DosResult& result,const std::vector<SegmentPointI
             external.checkpoint();
             series.append(part);
             write_segment_details(details,part);
+            if(auto_uv)auto_uv->collect(part);
             ++recorded;
             if(part.stop_reason!=segment_search_finished)reason=part.stop_reason;
         } catch(const CalculationCancelled& e) {
@@ -3134,24 +3185,6 @@ static bool store_dos_segments(DosResult& result,const std::vector<SegmentPointI
     result.segment_analysis_text=header.str()+details.str();
     result.segment_analysis_json=std::move(serialized);
     return series.totals().roots!=0;
-}
-
-// A diagnostic pass uses the same input and catalog selection as a manual
-// retry. It never replaces a primary result or starts another search.
-struct TemperatureChecks {
-    CalculationBudget::TimePoint deadline=(CalculationBudget::TimePoint::max)();
-    const DosResult* original{};
-    void start() {
-        deadline=(std::min)(deadline,CalculationBudget::Clock::now()+std::chrono::seconds(5));
-    }
-};
-
-static bool needs_temperature_hint(const DosPoint& p) {
-    return !p.skipped && !p.temperature_hint && p.temperature_candidates.empty() &&
-        (p.error.find("not bracketed")!=std::string::npos ||
-         p.error.find("решение не подтверждено")!=std::string::npos ||
-         p.error.find("NoSol: решение не найдено")!=std::string::npos ||
-         p.error.find("Неполное покрытие данных")!=std::string::npos);
 }
 
 struct NoSolSource {
@@ -4056,7 +4089,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
     for(size_t i=0;i<layout.count;++i) {
         if(checks.original) {
             if(CalculationBudget::Clock::now()>=checks.deadline)break;
-            if(!needs_temperature_hint(checks.original->points.at(i)))continue;
+            if(!checks.pending(checks.original->points.at(i),&opts))continue;
         }
         const auto point_budget=series_nozzle ? std::make_unique<CalculationBudget>((std::min)(overall_deadline,CalculationBudget::Clock::now()+std::chrono::seconds((has_throat||has_tfr)?20:5)), CalculationBudget::Now{}, cancellation) : nullptr;
         const CalculationBudget* active_budget=point_budget?point_budget.get():special_budget ? special_budget.get() : &external_budget;
@@ -5233,7 +5266,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 hi=(std::max)(hi,upper);
             }
             if(inputs.empty() || !std::isfinite(lo) || !(hi>lo))throw std::runtime_error("V,U: нет диапазона совместимых газовых данных");
-            const bool roots=store_dos_segments(result,inputs,lo,hi,data,*special_budget,external_budget,true);
+            const bool roots=store_dos_segments(result,inputs,lo,hi,data,*special_budget,external_budget,&checks);
             result.warnings.push_back(inverse_bas || nosol_from_bas ?
                 "V,U: для каждого состава диапазон ограничен пересечением интервалов выбранных веществ ASTRA.BAS. Найденные решения локальны. Другие корни и устойчивость фаз не проверены." :
                 "V,U: автоматический диапазон определён газовыми данными каталога; область вне него, другие корни и устойчивость фаз не проверены. Результаты сегментов локальны; предел времени кооперативный.");
@@ -5281,7 +5314,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 }
             }
             budget.checkpoint();
-            const bool roots=store_dos_segments(result,inputs,opts.t_min,opts.t_max,automatic?data:manual,budget,external_budget,false);
+            const bool roots=store_dos_segments(result,inputs,opts.t_min,opts.t_max,automatic?data:manual,budget,external_budget);
             result.warnings.push_back("Сегментный поиск даёт только локальные решения; необследованные границы и остальные области не проверены. Предел времени кооперативный, подготовка не прерывается, а предел памяти — оценочный.");
             result.status=(success || roots)?"partial":"failed";
         } catch(const std::exception& e) {
@@ -5314,7 +5347,8 @@ static void suggest_temperature_ranges(DosResult& result,const DosJob& job,const
     const auto tp=solvers.tp.target<TPFunction>();
     const auto hp=solvers.hp.target<HPFunction>();
     if(!tp || !hp || *tp!=&solve || *hp!=&solve_hp)return;
-    const auto pending=[&] {return std::any_of(result.points.begin(),result.points.end(),needs_temperature_hint);};
+    const auto pending=[&] {return std::any_of(result.points.begin(),result.points.end(),
+        [&](const auto& p){return checks.pending(p);});};
     if(!pending())return;
     checks.start();
     checks.original=&result;
@@ -5382,18 +5416,27 @@ static void suggest_temperature_ranges(DosResult& result,const DosJob& job,const
             }
         }
     }
-    // Exhaust ranges inside ASTRA.BAS before considering any manual
-    // interval which would switch the entire calculation to NASA.
+    // Keep established hints first, then verify open V,U segments
+    // only for their own points before allowing a change of catalog.
+    const auto segment_begin=trials.size();
+    std::set<TemperatureChecks::Range> added(trials.begin(),trials.end());
+    for(const auto& item:checks.uv_ranges)
+        if(added.insert(item.second).second)trials.push_back(item.second);
+    const auto segment_end=trials.size();
     if(result.job.inverse_bas_species)
         for(const auto& band:bands)
             if(band.first<minimum || band.second>maximum)trials.push_back(band);
-    for(const auto& [lo,hi]:trials) {
+    for(size_t i=0;i<trials.size();++i) {
+        const auto [lo,hi]=trials[i];
+        checks.segment_retry=i>=segment_begin && i<segment_end;
         if(!pending() || (cancellation && cancellation->cancelled()))return;
         if(CalculationBudget::Clock::now()>=checks.deadline)break;
         DosOptions retry;
         retry.temperature_bounds_explicit=true;
         retry.t_min=lo;
         retry.t_max=hi;
+        if(std::none_of(result.points.begin(),result.points.end(),
+                        [&](const auto& p){return checks.pending(p,&retry);}))continue;
         try {
             const auto checked=execute_dos_pass(job,retry,data,solvers,cancellation,checks);
             const bool fallback=result.job.inverse_bas_species && !checked.job.inverse_bas_species &&

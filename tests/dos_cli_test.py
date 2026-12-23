@@ -3428,7 +3428,16 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert uv_state["volume_model"]=="gas_only_condensed_volume_ignored"
     assert any(a["name"]=="ZrO2(L)" and a["moles"]>0 for a in uv_state["amounts"])
     assert abs(uv_roots[0]["result"]["internal_energy_residual_J"])<.1
+    # The upper O2+ fit starts at exactly 6000 K. A manual retry must
+    # reproduce the open-segment result without crossing that boundary.
+    uv_hint=uv_auto["points"][0]["temperature_hint"]
+    assert uv_hint["range_K"]==[4000,5999] and not uv_hint["nasa_fallback"]
+    uv_repeat=parsed(job(uv_auto_source,"--t-min","4000","--t-max","5999"),0)["points"][0]
+    assert "temperature_hint" not in uv_repeat and uv_repeat["status"]=="ok"
+    assert abs(uv_repeat["result"]["tv_result"]["temperature_K"]-uv_hint["temperature_K"])<1e-5
+    assert abs(uv_state["temperature_K"]-uv_hint["temperature_K"])<.001
     uv_manual=parsed(job(uv_auto_source,"--t-min","1000","--t-max","4000"),3)
+    assert "temperature_hint" not in uv_manual["points"][0]
     assert "segment_analysis_range_origin" not in uv_manual or uv_manual["segment_analysis_range_origin"]=="user_or_default"
     uv_manual_species=parsed(job(uv_auto_source,"--candidates","Zr,O,O2"),3)
     assert uv_manual_species.get("segment_analysis_range_origin")!="catalog"
@@ -3440,6 +3449,10 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     uv_series=parsed(job("<Ion>V=.0583,U=0,1000,[Zr]=1,[O]=2,DEL=O3,FIX=O2-.1;"),3)
     assert uv_series["status"]=="partial" and uv_series["segment_analysis_range_origin"]=="catalog"
     assert [p["index"] for p in uv_series["segment_analysis"]["points"]]==[0,1]
+    for point, detail in zip(uv_series["points"],uv_series["segment_analysis"]["points"]):
+        local = [s["result"]["state"] for s in detail["segments"] if s["status"]=="root"]
+        assert len(local)==1 and point["status"]=="error" and not point.get("result")
+        assert abs(point["temperature_hint"]["temperature_K"]-local[0]["temperature_K"])<.001
     for stop,count in [("7.875",64),("8",65),("32",257)]:
         long_uv=parsed(job(f"<Noion<Step>V=1,U=0,.125,{stop},[Ar]=1;"),3)
         assert long_uv["segment_analysis_range_origin"]=="catalog"
