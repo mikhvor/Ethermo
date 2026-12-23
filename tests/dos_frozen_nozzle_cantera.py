@@ -72,7 +72,18 @@ near(exit_first['exit_state']['temperature_K'], 2474.54, .02)
 near(exit_first['velocity_m_s'], 4531.69, .02)
 text = invoke(source, '--dos-output')
 assert text.returncode == 0 and 'заморож' in text.stdout.lower()
-for unsupported in ('<Noion<Frex>P=.2,T=3500,PA=.05,Tfr=2800,(50%H2),(50%O2);',):
-    failed = invoke(unsupported)
-    assert failed.returncode != 0, (unsupported, failed.stdout)
+# The equilibrium path reaches the outlet before cooling to 2800 K.
+# A Frex request alone does not imply a frozen outlet when Tfr is set.
+delayed = invoke('<Noion<Frex>P=.2,T=3500,PA=.05,Tfr=2800,(50%H2),(50%O2);')
+assert delayed.returncode == 0, delayed.stderr
+nozzle = json.loads(delayed.stdout)['points'][0]['nozzle']
+assert nozzle['freeze_temperature']['pressure_Pa'] is None
+section, = nozzle['sections']
+assert section.get('model') != 'frozen'
+gas.SP = entropy, 50000.
+gas.equilibrate('SP', rtol=1e-11)
+assert gas.T > 2800
+near(section['exit_state']['temperature_K'], gas.T)
+near(section['velocity_m_s'], math.sqrt(2*(chamber_h-gas.enthalpy_mass)))
+assert invoke(source.replace('PA=', 'Tfr=-1,PA=')).returncode != 0
 print('Frozen nozzle: composition, entropy, energy and speed agree with Cantera and one ASTRA case')
