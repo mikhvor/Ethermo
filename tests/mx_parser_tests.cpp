@@ -27,6 +27,33 @@ void check_numeric_prefixes(){
                         u8"MX1=0\uF0DDNaCl,MX2=1*NaCl;","MX1=*NaCl;","MX2=+1*NaCl;","MX1=K*NaCl,-1*K1Cl;","MX2=12*;"})
   reject(salts+input);
 }
+void check_repeated_groups(){
+ const std::string salts="<Noion>V=.01,T=1300,1200,1100,(48%K1Cl),(48%NaCl),(4%Ar),";
+ for(const std::string key:{"MX1","MX2"}) {
+  const auto source=salts+key+"=K*NaCl,"+key+"=K*K1Cl;";
+  const auto job=parse_dos(source);
+  check(job.source==source && job.mixtures.size()==1 && job.mixtures[0].id==static_cast<unsigned>(key[2]-'0'),
+        "repeated MX assignment started another group");
+  const auto& parts=job.mixtures[0].components;
+  check(parts.size()==2 && parts[0].source_name=="K*NaCl" && parts[1].source_name=="K*K1Cl" &&
+        !parts[0].coefficients && !parts[1].coefficients,"repeated MX lost ideal components");
+ }
+ const auto split=parse_dos("<Noion<InTE>P=.1,T=1300,[Na]=1,[K]=1,[Ar]=1,"
+                            "MX2=K*Na(+1.414$+.001125$0$0),MX1=K*Ar,mx2=K*K(.262$.000878$0$0);");
+ check(split.mixtures.size()==2 && split.mixtures[0].id==2 && split.mixtures[0].technical_units &&
+       split.mixtures[1].id==1 && split.mixtures[1].components.size()==1,"interleaved MX groups lost order or units");
+ const auto& parts=split.mixtures[0].components;
+ check(parts.size()==2 && parts[0].coefficients==std::array<double,4>{1.414,.001125,0,0} &&
+       parts[1].coefficients==std::array<double,4>{.262,.000878,0,0},"repeated MX coefficients changed");
+ for(const auto* input:{"MX1=,MX1=K*NaCl;","MX1=K*NaCl,MX1=;","MX2=K*NaCl,MX2=K*;",
+                        "MX1=K*NaCl,MX1=1*NACL;","MX1=K*NaCl,MX2=K*K1Cl,MX1=K*K1Cl;",
+                        "MX2=K*NaCl,MX2=K*K1Cl(1$);"})
+  reject(salts+input);
+ std::string many="<Noion>P=.1,T=1000,[C]=1";
+ for(int i=1;i<=4096;++i)many+=",MX1=K*C"+std::to_string(i);
+ check(parse_dos(many+";").mixtures.at(0).components.size()==4096,"repeated MX rejected a full group");
+ reject(many+",MX1=K*C4097;");
+}
 void check_short_coefficients(const DosJob& example){
  const std::string source="<NOION<PR0<PRM<STEP>\r\n"
    "Var = Energy, v = 0.01, T = 1300,-50,1100, (100 % K68.1 Na31.9),\r\n"
@@ -67,6 +94,7 @@ void check_short_coefficients(const DosJob& example){
 }
 void run(){
  check_numeric_prefixes();
+ check_repeated_groups();
  const auto ideal=parse_dos("<Noion>P=.1,T=2100,(50%SiO2),(30%Al2O3),(20%CaO),MX1=k*SiO2,k*Al2O3,k*CaO;");
  check(ideal.mixtures.size()==1 && ideal.mixtures[0].id==1 && ideal.mixtures[0].components.size()==3,"ideal solution not parsed");
  check(ideal.mixtures[0].components[0].source_name=="k*SiO2" && !ideal.mixtures[0].components[0].coefficients,"ideal component changed");
@@ -76,7 +104,7 @@ void run(){
  check_short_coefficients(example);
  const auto both=parse_dos("<Noion<InTE>P=.1,T=2100,[Si]=1,[Fe]=1,MX1=k*Si, k * Fe(1$2$3$4),MX2=k*C;");
  check(both.mixtures.size()==2 && both.mixtures[0].technical_units && both.mixtures[1].id==2,"two solutions or unit metadata lost");
- for(const auto& input:{"<Noion>P=.1,T=2100,[Si]=1,MX1=Si;","<Noion>P=.1,T=2100,[Si]=1,MX3=k*Si;","<Noion>P=.1,T=2100,[Si]=1,MX1=k*Si,k*Si;","<Noion>P=.1,T=2100,[Si]=1,MX1=k*Si,MX2=k*Si;","<Noion>P=.1,T=2100,[Si]=1,MX1=k*Si,MX1=k*Fe;"})reject(input);
+ for(const auto& input:{"<Noion>P=.1,T=2100,[Si]=1,MX1=Si;","<Noion>P=.1,T=2100,[Si]=1,MX3=k*Si;","<Noion>P=.1,T=2100,[Si]=1,MX1=k*Si,k*Si;","<Noion>P=.1,T=2100,[Si]=1,MX1=k*Si,MX2=k*Si;"})reject(input);
  const auto nonideal=parse_dos("<Noion>P=.1,T=1300,[K]=1,[Na]=1,MX1=k*Na(1$0$0$0),k*K;");
  const auto experimental=execute_dos(nonideal,{},nasa_species());
  check(experimental.status=="partial" && experimental.points.size()==1 && experimental.points[0].empirical_mx_result && experimental.points[0].empirical_mx_result->gas_only,"nonideal solution must be explicitly partial");

@@ -8,6 +8,7 @@
 #include <iomanip>
 #include <limits>
 #include <locale>
+#include <map>
 #include <numeric>
 #include <set>
 #include <sstream>
@@ -1156,6 +1157,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     std::array<std::optional<std::vector<double>>,10> variables{};
     std::vector<std::pair<size_t,unsigned>> mole_variables;
     std::vector<size_t> exclusion_positions;
+    std::map<std::string,unsigned> mx_component_groups;
     bool elements_used=false, components_used=false, repeated_axis=false;
     bool repeated_component=false, zero_literal_portion=false;
     do {
@@ -1227,8 +1229,10 @@ DosJob Parser::parse(const AstraHeader* catalog) {
             if(key=="N" || key=="MX") {ws();if(pos<s.size() && digit(s[pos]))key+=s[pos++];}
             expect('=');
             if(key=="MX1" || key=="MX2") {
-                if(!keys.insert(key).second)fail("duplicate solution assignment "+key);
-                DosMixture mixture;mixture.id=static_cast<unsigned>(key[2]-'0');mixture.technical_units=technical_units;
+                // Repeated MX assignments continue the same list in input order.
+                const auto id=static_cast<unsigned>(key[2]-'0');
+                const auto group=std::find_if(j.mixtures.begin(),j.mixtures.end(),[&](const DosMixture& m){return m.id==id;});
+                auto& mixture=group==j.mixtures.end() ? j.mixtures.emplace_back(DosMixture{id,technical_units,{}}) : *group;
                 for(;;) {
                     ws();std::string name;
                     const auto component_start=pos;
@@ -1250,13 +1254,13 @@ DosJob Parser::parse(const AstraHeader* catalog) {
                         expect(')');
                         coefficients=values;
                     }
-                    const auto duplicate=[&](const DosMixtureComponent& c){
-                        return upper(c.source_name.substr(astra_condensed_prefix(c.source_name)))==formula;
-                    };
-                    if(std::any_of(mixture.components.begin(),mixture.components.end(),duplicate))fail("duplicate solution component "+name);
-                    for(const auto& other:j.mixtures)if(std::any_of(other.components.begin(),other.components.end(),duplicate))fail("solution component belongs to both mixtures: "+name);
+                    const auto [owner,inserted]=mx_component_groups.emplace(formula,id);
+                    if(!inserted) {
+                        if(owner->second==id)fail("duplicate solution component "+name);
+                        fail("solution component belongs to both mixtures: "+name);
+                    }
+                    if(mixture.components.size()>=4096)fail("solution component limit exceeded");
                     mixture.components.push_back({name,atoms,coefficients});
-                    if(mixture.components.size()>4096)fail("solution component limit exceeded");
                     if(peek()!=',')break;
                     // A digit cannot start another assignment. Validate the
                     // whole prefix with astra_condensed_prefix on the next pass.
@@ -1270,7 +1274,6 @@ DosJob Parser::parse(const AstraHeader* catalog) {
                     if(!next)break;
                     ++pos;
                 }
-                j.mixtures.push_back(std::move(mixture));
                 continue;
             }
             if(key.size()==2 && key[0]=='N' && digit(key[1])) {
