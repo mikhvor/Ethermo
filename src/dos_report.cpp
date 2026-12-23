@@ -5337,7 +5337,8 @@ void write_astra_report(std::ostream& o, const std::vector<AstraIntervalInfo>& i
          <<(a.kind=="inactive"?"выбрана другая запись вещества":a.kind=="added"?"вещество добавлено":a.kind=="extrapolated"?"экстраполяция пользовательского полинома":a.kind=="omitted"?"вещество недоступно вне интервала":a.active?"пользовательская запись применяется":original)<<".\n";
 }
 
-void write_dos_components_json(std::ostream& out, const std::vector<DosComponent>& components, bool normalized) {
+void write_dos_components_json(std::ostream& out, const std::vector<DosComponent>& components, bool normalized,
+                               bool specific_internal_energy = false) {
     out << '[';
     for (size_t i = 0; i < components.size(); ++i) {
         const auto& c = components[i];
@@ -5346,7 +5347,7 @@ void write_dos_components_json(std::ostream& out, const std::vector<DosComponent
             << ",\"variable\":" << (c.variable ? q("N" + std::to_string(*c.variable)) : "null")
             << ",\"original_percent\":" << c.original_percent << ",\"normalized_percent\":";
         if (normalized) out << c.normalized_percent; else out << "null";
-        out << ",\"input_energy_kJ_kg\":";
+        out << (specific_internal_energy ? ",\"specific_internal_energy_kJ_kg\":" : ",\"input_energy_kJ_kg\":");
         if (c.enthalpy_kJ_kg) out << *c.enthalpy_kJ_kg; else out << "null";
         out << ",\"input_density\":";
         if (c.density) out << *c.density; else out << "null";
@@ -5474,12 +5475,11 @@ std::string dos_json(const DosResult& r) {
         o << "},\"mixed_element_moles_applied\":" << (r.job.composition_points.empty() ? "true" : "false");
         if (r.job.mixed_input_mass_kg) o << ",\"mixed_input_mass_kg\":" << *r.job.mixed_input_mass_kg;
     }
-    // V,U writes this array with its specific_internal_energy_kJ_kg fields below.
-    const bool flow=r.job.shock || !r.job.nozzle_conditions_MPa.empty() ||
-                    !r.job.nozzle_exit_pressures_MPa.empty() || r.job.nozzle_ratio_kind;
-    if (!r.job.uv && (ordinary_dos_mode(r.job) || flow) && !r.job.components.empty() && r.job.composition_points.empty()) {
+    if (!r.job.components.empty() && r.job.composition_points.empty()) {
+        if (r.job.uv)
+            o << ",\"component_energy_type\":\"specific_internal_energy\",\"component_energy_unit\":\"kJ/kg\"";
         o << ",\"components\":";
-        write_dos_components_json(o, r.job.components, true);
+        write_dos_components_json(o, r.job.components, true, r.job.uv);
     }
     o<<",\"basis_kg\":1,\"pressure_unit\":\"MPa\",\"frozen_nozzle\":"<<(r.job.frozen_nozzle?"true":"false");
     if(r.job.energy_series_override) {
@@ -5508,10 +5508,6 @@ std::string dos_json(const DosResult& r) {
     if(r.job.fuel) {
         const auto component=[&](const char* key,const DosFuelComponent& c){o<<','<<q(key)<<":{\"formula\":"<<q(c.formula)<<",\"energy_kJ_kg\":";if(c.energy_kJ_kg)o<<*c.energy_kJ_kg;else o<<"null";o<<'}';};
         o<<",\"composition_varies_by_point\":"<<(r.job.fuel_points.size()>1?"true":"false");component("fuel",*r.job.fuel);component("oxidizer",*r.job.oxidizer);
-    }
-    if(r.job.uv && !r.job.components.empty() && r.job.composition_points.empty()) {
-        o<<",\"component_energy_type\":\"specific_internal_energy\",\"component_energy_unit\":\"kJ/kg\",\"components\":[";
-        for(size_t i=0;i<r.job.components.size();++i) {const auto& c=r.job.components[i];if(i)o<<',';o<<"{\"formula\":"<<q(c.formula)<<",\"original_percent\":"<<c.original_percent<<",\"normalized_percent\":"<<c.normalized_percent<<",\"specific_internal_energy_kJ_kg\":";if(c.enthalpy_kJ_kg)o<<*c.enthalpy_kJ_kg;else o<<"null";o<<'}';}o<<']';
     }
     const auto write_constraint=[&](const std::string& source,const std::string& id,bool per_point) {
         o<<"{\"input\":"<<q(source)<<",\"resolved\":"<<q(per_point?id:constraint_label(r,id));
@@ -5818,14 +5814,18 @@ std::string dos_report(const DosResult& r) {
     o << '\n';
     const char* percent_label = r.job.mixed_element_moles ? ", доля от массы всей смеси " : ", нормировано ";
     const char* sum_label = r.job.mixed_element_moles ? "Сумма процентов в записи компонентов: " : "Сумма исходных долей: ";
+    const auto print_portion = [&](const DosComponent& c, bool normalized) {
+        o << c.formula << ": исходно " << c.original_percent << '%';
+        if (normalized) o << percent_label << c.normalized_percent << '%';
+        if (c.enthalpy_kJ_kg)
+            o << (r.job.uv ? ", заданная внутренняя энергия компонента, " : ", заданная энергия компонента, ")
+              << energy_unit << " = " << *c.enthalpy_kJ_kg/energy_divisor;
+        if (c.density) o << ", введённая плотность = " << *c.density;
+        o << '\n';
+    };
     if (!r.job.components.empty() && r.job.composition_points.empty()) {
         o << sum_label << r.job.percentage_sum << "%\n";
-        for (const auto& c : r.job.components) {
-            o << c.formula << ": исходно " << c.original_percent << '%' << percent_label << c.normalized_percent << '%';
-            if (r.job.uv && c.enthalpy_kJ_kg)
-                o << ", заданная внутренняя энергия компонента, " << energy_unit << " = " << *c.enthalpy_kJ_kg/energy_divisor;
-            o << '\n';
-        }
+        for (const auto& c : r.job.components) print_portion(c, true);
     }
     if(r.job.energy_series_override) {
         const auto& m=*r.job.energy_series_override;
@@ -5883,7 +5883,7 @@ std::string dos_report(const DosResult& r) {
                 o<<'\n'<<sum_label;if(cp.percentage_sum_available)o<<cp.percentage_sum<<"%";else o<<"недоступно";o<<'\n';
             }
             if (cp.mixed_input_mass_kg) o << "Масса смеси до приведения к 1 кг = " << *cp.mixed_input_mass_kg << " кг\n";
-            for(const auto& c:cp.components){o<<c.formula<<": исходно "<<c.original_percent<<"%";if(cp.elements)o<<percent_label<<c.normalized_percent<<"%";o<<'\n';}
+            for (const auto& c : cp.components) print_portion(c, cp.elements.has_value());
             if(cp.elements){o<<"Элементы смеси, моль/кг: ";print_elements(o,*cp.elements);o<<'\n';}
             const auto energy=composition_energy_at_point(r,p,cp);
             if(energy)o<<(r.job.hp?"I":"U")<<", "<<energy_unit<<" = "<<*energy/energy_divisor<<'\n';
@@ -5903,7 +5903,8 @@ std::string dos_report(const DosResult& r) {
         }
         if (!common_candidates) {
             o<<candidate_label;
-            if (ordinary_temperature && p.candidates.empty()) o<<"список отсутствует";
+            if (p.candidates.empty())
+                o << (p.temperature_candidates.empty() ? "список отсутствует" : "см. состав каждого варианта");
             for (const auto& name : p.candidates) o<<name<<' ';
             o<<'\n';
         }

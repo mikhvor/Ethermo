@@ -1506,6 +1506,24 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
 
     # Raw elemental moles and each entered formula portion survive the
     # conversion to elemental moles per kilogram in the public report.
+    # A fixed composition must keep all entered portions and their own
+    # densities, even if phase selection or the energy axis changes.
+    for source, energies, densities in [
+        ("<Noion>V=1,U=800,(0%He[0$1]),(100%Ar[800$2]);", [0,800], [1,2]),
+        ("<Noion<NoSol>P=.1,T=1200,(0%He[0$1]),(20%K[400$2]),(80%Na[600$3]);", [0,400,600], [1,2,3]),
+        ("<Noion>P=.1,T=1200,(20%K[400$2]),(80%Na[600$3]),MX1=K*K,K*Na;", [400,600], [2,3]),
+    ]:
+        portions_input = parsed(job(source), 0)["input"]
+        parts = portions_input["components"]
+        key = "specific_internal_energy_kJ_kg" if "U=" in source else "input_energy_kJ_kg"
+        assert [c[key] for c in parts] == energies
+        assert [c["input_density"] for c in parts] == densities
+        report = job(source, "--dos-output").stdout.decode("utf-8")
+        for value in densities:
+            assert any(line.endswith(f"введённая плотность = {value}") for line in report.splitlines())
+    series = "<Noion<PrTE>V=1,U=800,(N0%He[0$1]),(100%Ar[800$2]),N0=0;"
+    report = job(series, "--dos-output").stdout.decode("utf-8")
+    assert "введённая плотность = 2" in report and "ккал/кг = 191.204" in report
     portions = "<Noion>P=.1,T=1000,(40%H2O),(60%H2O);"
     portion_input = parsed(job(portions), 0)["input"]
     assert [(c["formula"], c["original_percent"], c["normalized_percent"])
@@ -4060,6 +4078,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     roots = parsed(job(roots_job, *bounds), 3)["points"][0]["temperature_candidates"]
     rendered = job(roots_job, *bounds, "--dos-output")
     assert rendered.returncode == 3, rendered.stderr
+    assert "Выбранные вещества и фазы: см. состав каждого варианта" in rendered.stdout.decode("utf-8")
     variants = rendered.stdout.decode("utf-8").split("СОСТАВ, газ: частиц/см³; конденсат: моль/кг")[1:]
     assert len(variants) == len(roots) == 2
     for state, text in zip(roots, variants):
