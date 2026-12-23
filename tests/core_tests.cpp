@@ -1204,6 +1204,30 @@ static void ionized_no_gas_tp_tests(const std::vector<Species>& data) {
   check(amount(gas,"Xs")==0 && amount(gas,"e-")>0 && gas.properties.ideal_gas_volume_m3>0,"unstable ionized condensate retained");
   near(gas.charge_residual_mol,0,1e-9,"ionized vapor charge");
   near(gas.element_residuals_mol[0],0,1e-9,"ionized vapor balance");
+  // If the only vapor is X+ and e-, charge balance fixes both partial
+  // pressures at P/2. With zero standard potentials the transition is 2 P0.
+  {
+    std::vector<Species> ions{
+      {"X+",{1},false,{},true,0,"synthetic",1},
+      {"e-",{},false,{},true,0,"synthetic",-1},
+      {"Xs",{1},true,{},true,0,"synthetic"}};
+    Request q{1000,1.9*standard_pressure,{2},{"X+","e-","Xs"},true};
+    for(int order=0;order<2;++order) {
+      q.pressure_Pa=1.9*standard_pressure;
+      const auto vapor=solve(q,ions);
+      near(amount(vapor,"X+"),2,1e-10,"pure ionic vapor amount");
+      near(amount(vapor,"e-"),2,1e-10,"pure ionic vapor electron amount");
+      near(amount(vapor,"Xs"),0,0,"pure ionic vapor retained unstable condensate");
+      check(vapor.max_kkt_residual<=1e-8 && std::abs(vapor.charge_residual_mol)<1e-10,
+            "pure ionic vapor equilibrium");
+      q.pressure_Pa=2*standard_pressure;
+      rejects([&]{(void)solve(q,ions);},"pure ionic vapor boundary accepted");
+      q.pressure_Pa=2.1*standard_pressure;
+      near(amount(solve(q,ions),"Xs"),2,0,"pure ionic vapor displaced stable condensate");
+      std::reverse(ions.begin(),ions.end());
+      std::reverse(q.candidates.begin(),q.candidates.end());
+    }
+  }
   // A large electron weight alone cannot sustain an electroneutral vapor.
   species[1].synthetic_g_rt=-800;
   species[2].synthetic_g_rt=species[4].synthetic_g_rt=840;

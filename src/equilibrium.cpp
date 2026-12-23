@@ -2701,6 +2701,17 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
             unsaturated_seed=independent_vapors && can_try_gas_only && solid_residual(model,0,x)>0;
         }
     }
+    // With just a monatomic cation and electrons the partial pressures
+    // are both P/2. At fixed P an active condensate would require exact
+    // saturation, leaving the gas amount undetermined. Start on the gas
+    // branch only when forming condensate would raise Gibbs energy.
+    if(retry==Retry::none && req.ionized && !req.volume_m3 && full_req.fixed_species.empty() &&
+       full_rank && m==1 && model.gases.size()==2 && model.solids.size()==1) {
+        if(auto seed=atomic_ion_seed(model);seed && solid_residual(model,0,*seed)>1e-8) {
+            x=std::move(*seed);
+            unsaturated_seed=true;
+        }
+    }
     const Vector initial_gas_guess = x;
     const bool single_gas_trace=m==1 && req.allow_negligible_traces && model.solids.empty();
     const bool free_ions=req.ionized && (single_gas_trace || (m>=2 && (model.solids.empty() || retry_vapor)) || carbon_phase) &&

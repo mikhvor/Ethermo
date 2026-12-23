@@ -3131,6 +3131,28 @@ void check_installed(const std::filesystem::path& path) {
         check_peroxide(path);
         check_salt_traces(path);
         check_silver_solution(path);
+        for(const std::string element:{"Dy","Ho","Tm"}) {
+            auto job=parse_dos("<Ion>P=.1,T=4000,5000,6000,["+element+"]=1;");
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            const auto report=execute_dos(job,{},nasa_species());
+            check(report.points.size()==3 && report.job.local_astra_catalog_source=="ASTRA.BAS",
+                  "pure charged vapor data source");
+            for(size_t i=0;i<report.points.size();++i) {
+                const auto& state=direct_state(report.points[i]);
+                const bool gas=i==2 || (i==1 && element=="Tm");
+                const double inventory=1000./atomic_mass_g_mol(*element_index(element)).value();
+                std::map<std::string,double> n;
+                for(const auto& a:state.amounts)n[a.name]=a.moles;
+                check(n.size()==3 && std::abs(n.at(element+"+")-(gas?inventory:0))<1e-9 &&
+                      std::abs(n.at("e-")-n.at(element+"+"))<1e-9 &&
+                      std::abs(n.at(element+"(c)")-(gas?0:inventory))<1e-9,
+                      "pure charged vapor amounts");
+                check(state.ionized && state.max_kkt_residual<=1e-8 &&
+                      std::abs(state.properties.ideal_gas_volume_m3-
+                               2*n.at("e-")*gas_constant*state.temperature_K/100000)<1e-9,
+                      "pure charged vapor pressure and equilibrium");
+            }
+        }
         check_silicon_solution(path);
         check_fluoride_solutions(path);
         check_halide_gas_traces(path);
