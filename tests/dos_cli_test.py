@@ -1948,6 +1948,30 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     sulfur = a["S"] + a["S(L)"] + sum(i*a["S"+str(i)] for i in range(2,9)) + a["SiS2"] + a["SiS2(cr)"]
     assert 0 < si < 1e-30 and sulfur > 0 and abs(si/sulfur-1) < 1e-9
 
+    # Repeating a mass portion in an MX feed affects the component
+    # metadata, not the set of phases available from the same atoms.
+    for coord in ("P=.1", "V=.01"):
+        feed = f"<Noion>{coord},T=1200,(100%K68.1Na31.9),MX1=K*K,K*Na;"
+        reference = parsed(job(feed), 0)["points"][0]
+        for extra in ("(0%K68.1Na31.9)", "(0%He)", "(0%Tc)"):
+            pair = parsed(job(feed.replace("(100%", extra+",(100%")), 0)
+            assert pair["input"]["components"][0]["normalized_percent"] == 0
+            assert pair["points"][0]["candidates"] == reference["candidates"]
+            assert pair["points"][0]["result"] == reference["result"]
+        split_feed = feed.replace("(100%K68.1Na31.9)", "(40%K68.1Na31.9[0$1]),(60%K68.1Na31.9[1000$2])")
+        split_mx = parsed(job(split_feed), 0)
+        assert [x["input_energy_kJ_kg"] for x in split_mx["input"]["components"]] == [0,1000]
+        actual = split_mx["points"][0]
+        assert abs(actual["initial_mixture_density"] - 1/.7) < 1e-10
+        assert actual["candidates"] == reference["candidates"]
+        for a,b in zip(actual["result"]["species"], reference["result"]["species"], strict=True):
+            assert a["name"] == b["name"] and abs(a["amount_mol"]-b["amount_mol"]) < 1e-9
+        variable = split_feed.replace("40%", "N0%").replace("MX1=", "N0=0,40,MX1=")
+        series = parsed(job(variable), 0)["points"]
+        assert len(series)==2 and series[0]["result"] == reference["result"]
+        assert series[1]["result"] == actual["result"]
+        assert job(feed.replace("100%","0%")).returncode != 0
+
     # Ideal K-Na solution: independent NASA9 chemical-potential root at 450 kPa.
     source = "<Noion>P=.45,T=1300,[K]=1,[Na]=1,MX1=k*K,k*Na;"
     ideal = parsed(job(source), 0)

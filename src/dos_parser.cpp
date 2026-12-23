@@ -1496,12 +1496,16 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     // Shock and nozzle calculations use the same normalized feed. Keep
     // separate entries for portions with distinct energies or densities.
     const bool flow_portions=syntax==DosFormulaSyntax::astra && !table_header && (j.shock || chamber_grid);
-    if(repeated_component && !ordinary_portions && !nosol_portions && !flow_portions)fail("duplicate formula");
+    // MX groups describe products. As in a variable N row, combine the
+    // atoms of all positive feed portions independently of these groups.
+    const bool mx_portions=syntax==DosFormulaSyntax::astra && !table_header && plain_state && !j.mixtures.empty();
+    const bool special_portions=nosol_portions || flow_portions || mx_portions;
+    if(repeated_component && !ordinary_portions && !special_portions)fail("duplicate formula");
     if(zero_literal_portion && !(pt && ordinary && !j.ionized)) {
         if(syntax==DosFormulaSyntax::astra) {
             // Keep the original portions for the report and the completeness
             // checks on energies and densities. Only the feed skips zero mass.
-            if(!nosol_portions && !flow_portions && (!plain_state || !ordinary_dos_mode(j)))fail("mass percentage must be positive");
+            if(!special_portions && (!plain_state || !ordinary_dos_mode(j)))fail("mass percentage must be positive");
         } else {
             if(!ordinary)fail("mass percentage must be positive");
             std::set<std::string> positive;
