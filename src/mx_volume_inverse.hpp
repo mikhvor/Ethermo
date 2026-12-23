@@ -3,7 +3,7 @@
 #include "vs.hpp"
 
 namespace ethermo {
-// The evaluator must call solve_ideal_tv with the same phases and budget, then
+// The evaluator must solve V,T with the same charges, phases and budget, then
 // assign solution_group and ideal_solution_model consistently with group_ids.
 // An arbitrary callback can forge KKT values; it cannot certify equilibrium.
 // Condensed volume is unknown: V_total is approximated by V_gas, U = H - P V.

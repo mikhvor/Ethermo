@@ -9,7 +9,7 @@
 namespace {
 using V=std::vector<double>; using M=std::vector<V>;
 struct Species { V a; double g; };
-struct Phase { std::vector<Species> members; double target=0; };
+struct Phase { std::vector<Species> members; double target=0; bool gas=false; };
 struct Eval { double logz; V x, mean; M cov; };
 enum class Start { zero, atoms, binary, saturation, singular_recovery };
 struct ActiveSetStall final : ethermo::MXActiveSetStall { using MXActiveSetStall::MXActiveSetStall; };
@@ -292,12 +292,25 @@ KernelResult solve(const std::vector<Phase>& p,V b,Start start){
  return solve_active(p,b,scale,std::move(lambda),std::move(phase_n),std::move(active),0);
 }
 KernelResult solve_active(const std::vector<Phase>& p,const V& b,double scale,V lambda,
-                          V phase_n,std::vector<size_t> active,unsigned iterations){
+                          V phase_n,std::vector<size_t> active,unsigned iterations,bool volume_start=false){
  const size_t m=b.size();
+ bool restarted=false;
  std::vector<std::vector<size_t>> history;
  for(int outer=0;outer<500;++outer){checkpoint();
-  std::sort(active.begin(),active.end());if(std::find(history.begin(),history.end(),active)!=history.end())throw ActiveSetStall("active-set cycle or unresolved progress");history.push_back(active);
-  V x(m+active.size(),0);for(size_t i=0;i<m;++i)x[i]=lambda[i];for(size_t k=0;k<active.size();++k)x[m+k]=std::max(phase_n[active[k]],1e-6);
+  std::sort(active.begin(),active.end());
+  if(std::find(history.begin(),history.end(),active)!=history.end()){
+   if(restarted || !p.front().gas || !ethermo::detail::start_condensed_binary(p,b,lambda,phase_n,active))
+    throw ActiveSetStall("active-set cycle or unresolved progress");
+   restarted=true;
+   history.clear();
+  }
+  history.push_back(active);
+  V x(m+active.size(),0);
+  for(size_t i=0;i<m;++i)x[i]=lambda[i];
+  for(size_t k=0;k<active.size();++k){
+   const auto n=phase_n[active[k]];
+   x[m+k]=volume_start && outer==0 ? n : std::max(n,1e-6);
+  }
   bool success=false, remove=false;size_t remove_k=0;
   for(int iter=0;iter<200;++iter){checkpoint();++iterations;auto y=trial(p,b,active,x);double old=norm(y.residual);if(old<1e-12){success=true;break;}
    V rhs=y.residual;for(double& v:rhs)v=-v;V dx=linear(y.jac,rhs);double cap=norm(dx), step=cap>5?5/cap:1;
@@ -348,7 +361,8 @@ KernelResult solve_active(const std::vector<Phase>& p,const V& b,double scale,V 
 
 } // namespace
 namespace ethermo {
-static IdealTPResult solve_ideal_tp_once(const IdealTPRequest& request,const std::vector<Species>& data,Start start) {
+static IdealTPResult solve_ideal_tp_once(const IdealTPRequest& request,const std::vector<Species>& data,Start start,
+                                        const detail::BinaryVolumeStart* seed=nullptr) {
  const auto checkpoint=[&](){if(request.budget)request.budget->checkpoint();}; checkpoint();
  if(!std::isfinite(request.temperature_K)||request.temperature_K<=0 || !std::isfinite(request.pressure_Pa)||request.pressure_Pa<=0) throw std::invalid_argument("Invalid ideal TP temperature or pressure");
  std::vector<int> active_elements; V inventory;
@@ -356,7 +370,7 @@ static IdealTPResult solve_ideal_tp_once(const IdealTPRequest& request,const std
  if(active_elements.empty() || request.condensed_groups.size()>(request.gas_species.empty()?200u:199u))throw std::invalid_argument("Invalid ideal TP phase count or inventory");
  std::vector<Phase> phases;std::vector<const Species*> ordered;std::vector<size_t> group_indices;std::set<std::string> seen;
  auto add_group=[&](const std::vector<std::string>& names,size_t index,bool gas){
-  checkpoint();if(names.empty()||names.size()>(gas?512u:100u))throw std::invalid_argument("Invalid ideal phase size");Phase phase;phase.target=gas?std::log(request.pressure_Pa)-std::log(standard_pressure):0;
+  checkpoint();if(names.empty()||names.size()>(gas?512u:100u))throw std::invalid_argument("Invalid ideal phase size");Phase phase;phase.gas=gas;phase.target=gas?std::log(request.pressure_Pa)-std::log(standard_pressure):0;
   for(const auto& name:names){checkpoint();if(!seen.insert(name).second)throw std::invalid_argument("Duplicate ideal phase species: "+name);
    const auto& s=find_species(data,name);if(s.charge || s.condensed==gas)throw std::invalid_argument("Invalid ideal phase species: "+name);
    V a;bool has=false;for(size_t e=0;e<element_count;++e){double v=s.atoms[e];if(!std::isfinite(v)||v<0 || (v>0&&request.element_moles[e]==0))throw std::invalid_argument("Invalid or incompatible species composition: "+name);has|=v>0;}
@@ -372,7 +386,8 @@ static IdealTPResult solve_ideal_tp_once(const IdealTPRequest& request,const std
  Request req{request.temperature_K,request.pressure_Pa,request.element_moles,{}};
  req.budget=request.budget;
  const bool restart=start==Start::saturation || start==Start::singular_recovery;
- auto solved=restart ?
+ if(seed && request.gas_species.empty())throw TPNumericalError("Missing gas in binary volume start");
+ auto solved=seed ? detail::retry_binary_volume(kernel,phases,inventory,*seed) : restart ?
     kernel.saturated(phases,inventory,req,active_elements,ordered,core,start==Start::singular_recovery) :
     kernel.solve(phases,inventory,start);
  IdealTPResult out;out.phase_indices=std::move(group_indices);
@@ -469,6 +484,10 @@ bool detail::stable_without_binary(const Result& state,std::size_t offset,
     }
     // Smaller cores have their own trace projection in solve_ideal_tp.
     return std::count(coupled.begin(),coupled.end(),true)>3 && sum<std::exp(-1e-8);
+}
+IdealTPResult detail::retry_ideal_tp(const IdealTPRequest& request,const std::vector<Species>& data,
+                                     const BinaryVolumeStart& seed) {
+ return solve_ideal_tp_once(request,data,Start::zero,&seed);
 }
 IdealTPResult solve_ideal_tp(const IdealTPRequest& request,const std::vector<Species>& data) {
  try{return solve_ideal_tp_once(request,data,Start::zero);}

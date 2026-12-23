@@ -2050,6 +2050,30 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
                 assert got[entry["name"]].get("solution_group")==entry.get("solution_group")
             if pressure==1:
                 assert any("объём конденсата неизвестен" in w for w in inverse["warnings"])
+    # Rebuild the charged two-phase reference at its gas volume.
+    ion_v=ion_mx["properties"]["ideal_gas_volume_m3"]
+    ion_u=ion_mx["properties"]["enthalpy_J"]-450000*ion_v
+    for axis,target in (("T",1300),("U",ion_u/1000),("S",ion_mx["properties"]["entropy_J_per_K"]/1000)):
+        job_text=f"<Ion>V={ion_v:.17g},{axis}={target:.17g},[K]=1,[Na]=1,MX1=k*K,k*Na;"
+        doc=parsed(job(job_text,*mx_ps_args),0)
+        state=doc["points"][0]["result"]
+        if axis!="T":
+            state=state["tv_result"]
+        assert state["ionized"] and abs(state["temperature_K"]-1300)<1e-3
+        assert abs(state["pressure_Pa"]/450000-1)<1e-6
+        assert state["volume_model"]=="gas_only_condensed_volume_ignored"
+        assert abs(state["properties"]["ideal_gas_volume_m3"]/ion_v-1)<1e-9
+        assert abs(state["properties"]["internal_energy_J"]-ion_u)<.01
+        assert any("Объём конденсата не учитывается" in w for w in doc["warnings"])
+        got={x["name"]:x for x in state["species"]}
+        assert got["e-"]["amount_mol"]>0
+        for entry in ion_mx["species"]:
+            current=got[entry["name"]]
+            assert current.get("solution_group")==entry.get("solution_group")
+            assert abs(current["amount_mol"]/entry["amount_mol"]-1)<1e-5
+        pos=sum(x["amount_mol"]*max(x["charge"],0) for x in got.values())
+        neg=sum(x["amount_mol"]*max(-x["charge"],0) for x in got.values())
+        assert pos>0 and abs(neg/pos-1)<1e-9 and abs(state["charge_residual_mol"])<1e-9*pos
     for axis,key in (("U","internal_energy_J"),("S","entropy_J_per_K")):
         target=tv_result["properties"][key]/1000
         inverse=parsed(job(f"<Noion>V={mx_v:.17g},{axis}={target:.17g},[K]=1,[Na]=1,MX1=k*K,k*Na;",*mx_ps_args),0)

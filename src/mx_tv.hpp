@@ -12,6 +12,8 @@ struct IdealTVRequest {
     const CalculationBudget* budget{};
 };
 IdealTPResult solve_ideal_tv(const IdealTVRequest&, const std::vector<Species>&);
+// Each pressure probe balances the ionized gas against neutral phase groups.
+IdealTPResult solve_ion_ideal_tv(const IdealTVRequest&, const std::vector<Species>&);
 namespace detail {
 // An ionized gas in equilibrium with individual pure phases. No MX groups.
 IdealTPResult solve_ion_pure_tv(const IdealTVRequest&, const std::vector<Species>&);

@@ -856,7 +856,7 @@ void create_astra_pages(HWND window) {
     EnableWindow(box(true,0,L"Недоступно",150,166,115),FALSE);
     txt(true,L"P выхода, МПа",285,172,130);
     EnableWindow(box(true,0,L"Недоступно",420,166,115),FALSE);
-    txt(true,L"Идеальный MX: P,T/I/S; V,T/U/S (Noion).",555,172,385);
+    txt(true,L"Идеальный MX с Ion и Noion (P,T/I/S и V,T/U/S)",555,172,385);
     txt(true,L"Продукты (пусто: авто)",15,207,150);
     box(true,fuel_candidates_id,L"",165,203,775);
     txt(true,L"Энтальпии вводятся пользователем; их источник и условия не проверены.",15,237,900);

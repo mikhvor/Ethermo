@@ -45,15 +45,18 @@ def equations(z,tv,sign=1.):
     atoms=np.array([n[0]+2*n[2]+n[4]+n[5],n[1]+2*n[3]+n[4]+n[6]])/totals-1
     result=np.r_[atoms,gm[2]-2*gm[0],gm[3]-2*gm[1],gm[4]-gm[0]-gm[1],gm[0]-lm[0],gm[1]-lm[1]]
     return np.r_[result,math.log(gas*R*T/(p*.01))] if tv else result
-for mode in ('tv','tp','tv_cd','tp_cd','hard'):
+for mode in ('tv','tp','tv_cd','tp_cd','hard','tv_negative'):
     coeff=((.2,.002,.2,.0002),(.1,.001,.1,.0001)) if mode in ('tv_cd','hard') else ((.262,.000878,.01,.00001),(1.414,.001125,.01,.00001)) if mode=='tp_cd' else ((.262,.000878,0,0),(1.414,.001125,0,0))
+    if mode=='tv_negative':
+        coeff=((-50.,0,0,0),(-50.,0,0,0))
     totals=np.array([68.1/molar_mass,31.9/molar_mass])
     doc=json.loads(subprocess.run([str(fixture),mode],capture_output=True,encoding='utf-8',check=True).stdout)
     actual=np.array([doc['amounts'][n] for n in names]); pressure=doc['pressure_Pa'];tv=mode.startswith('tv')
     fixed_pressure=pressure
     if mode=='tp': assert abs(pressure/589716.4484468034-1)<1e-12
     guess=np.r_[actual,pressure] if tv else actual
-    independent=root(lambda z:equations(z,tv),np.log(guess),tol=1e-11)
+    start=[.2,.01,.01,.0001,.001,20.,9.,3e5] if mode=='tv_negative' else guess
+    independent=root(lambda z:equations(z,tv),np.log(start),tol=1e-11)
     assert max(abs(equations(independent.x,tv)))<2e-8,independent.message
     assert max(abs(np.exp(independent.x)/guess-1))<2e-7
     assert max(abs(equations(np.log(guess),tv)))<2e-8

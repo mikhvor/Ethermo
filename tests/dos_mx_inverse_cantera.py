@@ -129,10 +129,36 @@ for axis, target in (('U', energy / 1000), ('S', props['entropy_J_per_K'] * basi
     assert 'U (без объёма конденсатов)' in report.stdout
     print(f'Neutral MX V,{axis}: T, P, H/S/U and phases match independent root')
 
-# Inputs that remain unsupported must fail explicitly, without fake success.
+# The ionized reference fixes the volume through all gaseous species,
+# including electrons. It is independent of Ethermo's pressure search.
+ion_expected, err = ion['refine'](ion['reference'](T, pressure))
+assert err < 1e-11
+ion_props = ion['properties'](ion_expected, T, pressure)
+ion_v = ion_expected[:len(ion['gas_names'])].sum() * basis * neutral['R'] * T / pressure
+ion_u = ion_props['H_J'] * basis - pressure * ion_v
+for axis, target in (('T', T), ('U', ion_u / 1000), ('S', ion_props['S_J_K'] * basis / 1000)):
+    source = f'<Ion>V={ion_v:.17g},{axis}={target:.17g},[K]=1,[Na]=1,MX1=k*K,k*Na;'
+    document, result = read_success(source, *bracket)
+    state = result if axis == 'T' else result['tv_result']
+    assert state['ionized'] and state['volume_model'] == 'gas_only_condensed_volume_ignored'
+    near(state['temperature_K'], T, 1e-6)
+    near(state['pressure_Pa'], pressure, 1e-6)
+    near(state['properties']['ideal_gas_volume_m3'], ion_v, 1e-9)
+    near(state['properties']['internal_energy_J'], ion_u)
+    near(state['properties']['entropy_J_per_K'], ion_props['S_J_K'] * basis)
+    by_name = {v['name']: v for v in state['species']}
+    assert set(by_name) == set(ion['names'])
+    values = np.array([by_name[n]['amount_mol'] / basis for n in ion['names']])
+    assert np.max(np.abs(values/ion_expected - 1)) < 1e-5
+    assert all(by_name[n]['solution_group'] == 'MX1' for n in ion['liquid_names'])
+    charges = np.array([ion['species'][n].charge for n in ion['names']])
+    positive = values @ np.maximum(charges, 0)
+    assert positive > 0 and abs(values @ charges) < 1e-9 * positive
+    print(f'Ion MX V,{axis} matches Cantera/SciPy')
+
+# Inputs that remain unsupported must fail explicitly.
 for source in (f'<Noion>V={volume:.17g},U={energy/1000:.17g},[K]=1,[Na]=1,FIX=K-.1,MX1=k*K,k*Na;',
-               f'<Ion>V={volume:.17g},U={energy/1000:.17g},[K]=1,[Na]=1,MX1=k*K,k*Na;',
-               f'<Ion>V={volume:.17g},S=1,[K]=1,[Na]=1,MX1=k*K,k*Na;'):
+               f'<Ion>V={volume:.17g},T=1300,[K]=1,[Na]=1,MX1=k*K(1$0$0$0),k*Na;'):
     failed = run_job(source, *bracket)
     assert failed.returncode != 0 and ('MX' in failed.stderr or 'MX' in failed.stdout), failed
 
@@ -141,4 +167,4 @@ assert boundary.returncode == 3
 boundary_document = json.loads(boundary.stdout)
 assert boundary_document['points'][0]['status'] == 'error'
 assert any('boundar' in warning.lower() for warning in boundary_document['warnings'])
-print('Unsupported FIX, ion volume, and phase-boundary inputs fail explicitly')
+print('Unsupported FIX, nonideal ion solution and phase-boundary inputs fail explicitly')

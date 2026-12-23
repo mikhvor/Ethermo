@@ -1,11 +1,62 @@
 #include "mx_tv.hpp"
+#include "ion_ideal_equilibrium.hpp"
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
 using namespace ethermo;
 void check(bool v,const char* m){if(!v)throw std::runtime_error(m);}
+void ion_volume_test(const std::vector<Species>& data) {
+ IdealTPRequest tp;
+ tp.temperature_K=1300;
+ tp.element_moles[*element_index("K")]=1;
+ tp.element_moles[*element_index("Na")]=1;
+ tp.gas_species={"K","Na","K2","Na2","KNa","K+","Na+","K-","Na-","K2+","e-"};
+ tp.condensed_groups={{"K(L)","Na(L)"}};
+ IdealTVRequest tv{tp.temperature_K,0,tp.element_moles,tp.gas_species,tp.condensed_groups};
+ // Search on either side of the starting pressure, with and without liquid.
+ for(double pressure:{70000.,450000.}) {
+  tp.pressure_Pa=pressure;
+  const auto reference=solve_ion_ideal_tp(tp,data);
+  tv.volume_m3=reference.result.properties.ideal_gas_volume_m3;
+  const auto solved=solve_ion_ideal_tv(tv,data);
+  const auto& state=solved.result;
+  check(state.ionized && state.max_kkt_residual<1e-8 && std::abs(state.pressure_Pa/pressure-1)<1e-8,
+        "ion MX pressure recovery");
+  check(solved.phase_indices==reference.phase_indices && state.amounts.size()==reference.result.amounts.size(),
+        "ion MX phase identities");
+  double positive=0,negative=0,gas=0,liquid=0;
+  for(size_t i=0;i<state.amounts.size();++i) {
+   const auto& a=state.amounts[i];
+   const auto& expected=reference.result.amounts[i];
+   check(a.name==expected.name && a.charge==expected.charge && a.condensed==expected.condensed &&
+         (expected.moles==0 ? a.moles==0 : std::abs(a.moles/expected.moles-1)<1e-7),"ion MX amount recovery");
+   if(a.condensed)liquid+=a.moles;else gas+=a.moles;
+   if(a.charge>0)positive+=a.charge*a.moles;else negative-=a.charge*a.moles;
+  }
+  check(positive>0 && std::abs(negative/positive-1)<1e-9,"ion MX charge balance");
+  check(pressure==450000 ? std::abs(liquid-.36401612)<1e-6 : liquid==0,"ion MX solution stability");
+  check(std::abs(state.properties.ideal_gas_volume_m3/tv.volume_m3-1)<1e-10 &&
+        std::abs(gas*gas_constant*tv.temperature_K/(tv.volume_m3*state.pressure_Pa)-1)<1e-10,
+        "ion MX gas volume and pressure");
+ }
+ bool rejected=false;
+ try{(void)detail::solve_ion_pure_tv(tv,data);}catch(const std::invalid_argument&){rejected=true;}
+ check(rejected,"pure ion V,T accepted an MX group");
+ auto bad=tv;bad.gas_species.pop_back();rejected=false;
+ try{(void)solve_ion_ideal_tv(bad,data);}catch(const std::invalid_argument&){rejected=true;}
+ check(rejected,"ion MX V,T accepted a gas without electrons");
+ auto charged=data;
+ for(auto& sp:charged)if(sp.name=="K(L)")sp.charge=1;
+ rejected=false;
+ try{(void)solve_ion_ideal_tv(tv,charged);}catch(const std::invalid_argument&){rejected=true;}
+ check(rejected,"ion MX V,T accepted a charged condensate");
+ CalculationBudget budget;budget.cancel();tv.budget=&budget;rejected=false;
+ try{(void)solve_ion_ideal_tv(tv,data);}catch(const CalculationCancelled&){rejected=true;}
+ check(rejected,"ion MX V,T ignored cancellation");
+}
 int main(){try{
  const auto& data=nasa_species();
+ ion_volume_test(data);
  IdealTPRequest tp;tp.temperature_K=1300;tp.pressure_Pa=450000;
  tp.element_moles[*element_index("K")]=1;tp.element_moles[*element_index("Na")]=1;
  tp.gas_species={"K","Na","K2","Na2","KNa"};tp.condensed_groups={{"K(L)","Na(L)"}};

@@ -34,6 +34,12 @@
 namespace ethermo {
 namespace testing {
 #ifdef ETHERMO_DOS_SHOCK_TESTING
+thread_local std::function<void(DosPoint&)> before_mx_publish;
+thread_local CalculationBudget::Now mx_now;
+void set_before_mx_publish(std::function<void(DosPoint&)> callback,CalculationBudget::Now now) {
+    before_mx_publish=std::move(callback);
+    mx_now=std::move(now);
+}
 thread_local std::function<void(const CalculationBudget*)> before_nozzle;
 void set_before_nozzle(std::function<void(const CalculationBudget*)> callback) { before_nozzle=std::move(callback); }
 thread_local std::function<void(std::size_t,const CalculationBudget*)> after_nozzle_section;
@@ -3268,8 +3274,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
         if(!tp || *tp!=&solve || (has_nozzle && job.hp && (!hp || *hp!=&solve_hp)))
             throw std::runtime_error("Сопло и ударная волна недоступны для пользовательского решателя");
     }
-    if(has_mx && (!job.fixed_species.empty() || (job.ionized && (job.tv || job.uv || job.vs))))
-        throw std::runtime_error("MX1/MX2: FIX и ионизация при заданном объёме пока не поддерживаются");
+    if(has_mx && !job.fixed_species.empty())
+        throw std::runtime_error("MX1/MX2: FIX для растворов пока не поддерживается");
     bool empirical_mx=false;
     for(const auto& mixture:job.mixtures)for(const auto& component:mixture.components)
         if(component.coefficients)for(double value:*component.coefficients) {
@@ -3290,7 +3296,11 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
         const auto hp=solvers.hp.target<HPFunction>();
         if(job.hp && (!hp || *hp!=&solve_hp))throw std::runtime_error("MX1/MX2 unavailable for a custom HP solver");
     }
-    const auto mx_budget=has_mx ? std::make_unique<CalculationBudget>(CalculationBudget::Clock::now()+std::chrono::seconds(empirical_inverse?120:5), CalculationBudget::Now{}, cancellation) : nullptr;
+    CalculationBudget::Now mx_now;
+#ifdef ETHERMO_DOS_SHOCK_TESTING
+    mx_now=testing::mx_now;
+#endif
+    const auto mx_budget=has_mx ? std::make_unique<CalculationBudget>(CalculationBudget::Clock::now()+std::chrono::seconds(empirical_inverse?120:5), std::move(mx_now), cancellation) : nullptr;
     const bool extended_throat_budget=has_throat && !job.frozen_nozzle && !has_tfr && !has_ratio;
     const auto overall_deadline=CalculationBudget::Clock::now()+std::chrono::seconds(extended_throat_budget?120:series_nozzle?60:(job.shock_velocity_m_s || uv_auto)?30:(has_throat||has_tfr)?20:5);
     // Even when the main V,U pass times out before segment analysis starts,
@@ -3325,9 +3335,12 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
         "MX1/MX2: предполагается идеальный раствор; данные NASA и нулевой объём конденсата не гарантируют совпадения с ASTRA. Время расчёта ограничено.");
     if(empirical_mx)result.warnings.push_back("Экспериментальный бинарный MX: формула по ограниченным опытам DOS расходится с инструкцией; правило включения коэффициентов неизвестно. Устойчивость, другие корни и полная совместимость с ASTRA не установлены; база ограничена. H/S доступны только как ограниченные экспериментальные оценки; G/Cp не рассчитаны.");
     if(has_mx && (job.tv || job.uv || job.vs))result.warnings.push_back(empirical_mx ? "Объём конденсата не учитывается: заданный объём приближается объёмом идеального газа." : "Объём конденсата не учитывается: заданный объём приближается объёмом идеального газа; внутренняя энергия рассчитана как H−P·V в этом приближении.");
-    if(has_mx && job.hp)result.warnings.push_back("MX P,I: поиск ограничен заданным интервалом с постоянным набором фаз; другие корни и полная уникальность не проверены.");
-    if(has_mx && job.ps)result.warnings.push_back("MX P,S: поиск ограничен заданным интервалом с постоянным набором фаз; другие корни и полная уникальность не проверены.");
-    if(has_mx && (job.uv || job.vs))result.warnings.push_back("MX V,U/V,S: поиск ограничен заданным интервалом с постоянным набором фаз; другие корни и полная уникальность не проверены.");
+    if(has_mx && (job.hp || job.ps || job.uv || job.vs)) {
+        const std::string mode=job.hp?"P,I":job.ps?"P,S":job.uv?"V,U":"V,S";
+        result.warnings.push_back("MX "+mode+(job.mx_catalog && !empirical_mx ?
+            ". Программа проверяет участки с постоянным набором активных фаз и границы таблиц отдельно. Возможны другие решения." :
+            ". Поиск ограничен заданным интервалом с постоянным набором фаз. Возможны другие решения."));
+    }
     if(job.print_mode==DosPrintMode::volume_fraction || job.print_mode==DosPrintMode::partial_pressure) {
         const auto remember_condensates=[&](const std::vector<Species>& catalog) {
             for(const auto& species:catalog) if(species.condensed)
@@ -3493,7 +3506,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
     result.points.reserve(layout.count);
     const auto astra_inputs=!inverse_table && split_species.empty() ? std::vector<SegmentPointInput>{} :
         prepare_dos_segment_inputs(job,data,&external_budget);
-    bool series_nozzle_interrupted=false;
+    bool series_interrupted=false;
     bool astra_gap=false;
     for(size_t i=0;i<layout.count;++i) {
         if(checks.original) {
@@ -3520,6 +3533,32 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
         }
         bool calculation_cancelled=false,ws_coverage_failure=false,missing_products=false;
         std::optional<CalculationCancelled::Reason> stop_reason;
+        const auto interrupted=[&](const CalculationCancelled& e) {
+            calculation_cancelled=true;
+            stop_reason=e.reason();
+            if(!has_nozzle || point.nozzle_condition_requests.empty() || point.nozzle_sections.empty()) {
+                point.output.reset();
+                point.uv_result.reset();
+                point.ps_result.reset();
+                point.vs_result.reset();
+                point.shock_result.reset();
+                point.shock_velocity_result.reset();
+                point.empirical_mx_result.reset();
+                point.empirical_mx_inverse.reset();
+                point.nozzle_sections.clear();
+                point.freeze_temperature_info.reset();
+            }
+            if(has_mx) {
+                // These sources describe the solution temperature. Keep the
+                // input, interval warnings and empirical search diagnostics.
+                point.temperature_candidates.clear();
+                point.temperature_hint.reset();
+                point.astra_intervals.clear();
+                point.ion_species_sources.clear();
+                point.ion_catalog_kind.clear();
+            }
+            point.error=e.what();
+        };
         try {
             if(active_selection_budget)active_selection_budget->checkpoint();
             if(!prepared.error.empty())throw std::runtime_error(prepared.error);
@@ -3968,8 +4007,10 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                 IdealTPResult solved;
                 if(resolved.mixtures.empty())solved=pure_phases();
                 else try {
-                    solved=volume_mode ? solve_ideal_tv({temperature,v,point_elements,input.gas_species,input.condensed_groups,mx_budget.get()},data) :
-                        job.ionized ? solve_ion_ideal_tp(input,data) : solve_ideal_tp(input,data);
+                    if(volume_mode) {
+                        IdealTVRequest tv{temperature,v,point_elements,input.gas_species,input.condensed_groups,mx_budget.get()};
+                        solved=job.ionized ? solve_ion_ideal_tv(tv,data) : solve_ideal_tv(tv,data);
+                    } else solved=job.ionized ? solve_ion_ideal_tp(input,data) : solve_ideal_tp(input,data);
                 } catch(const TPSingularError&) {
                     if(std::all_of(input.condensed_groups.begin(),input.condensed_groups.end(),
                                    [](const auto& group){return group.size()==1;}))solved=pure_phases();
@@ -4035,12 +4076,14 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                         return value;
                     };
                     if(job.uv) {
-                        UVRequest uv{v,u*1000,lo,hi,point_elements,point.candidates,false};
+                        UVRequest uv{v,u*1000,lo,hi,point_elements,point.candidates,job.ionized};
                         uv.budget=mx_budget.get();
+                        uv.allow_negligible_traces=allow_traces;
                         root.uv=solve_mx_uv_with_evaluator(uv,data,ideal.gas_species,ideal.condensed_groups,group_ids,probe,200,domain);
                     } else if(job.vs) {
-                        VSRequest vs{v,s*1000,lo,hi,point_elements,point.candidates,false};
+                        VSRequest vs{v,s*1000,lo,hi,point_elements,point.candidates,job.ionized};
                         vs.budget=mx_budget.get();
+                        vs.allow_negligible_traces=allow_traces;
                         root.vs=solve_mx_vs_with_evaluator(vs,data,ideal.gas_species,ideal.condensed_groups,group_ids,probe,200,domain);
                     } else if(job.ionized) {
                         IonMXInverseRequest ion{p*1e6,(job.ps?s:h)*1000,lo,hi,point_elements,point.candidates,mx_budget.get()};
@@ -4157,7 +4200,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                 else if(point.uv_result)temperature=point.uv_result->tv_result.temperature_K;
                 else if(job.hp)temperature=std::get<SingleSnapshot>(point.output->snapshot->result).hp_result->tp_result.temperature_K;
                 if(job.ionized)point.ion_catalog_kind=ion_bas_kind;
-                record_bas_sources(point,data,temperature,result,job.ionized,true,external_budget);
+                record_bas_sources(point,data,temperature,result,job.ionized,true,*mx_budget);
             } else if (inverse_bas) {
                 // Record the fit at the solved temperature, not the initial
                 // bracket or an intermediate trial used by the root search.
@@ -4179,7 +4222,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                     missing_xe2 = true;
                 }
             }
-        } catch(const CalculationCancelled& e) {calculation_cancelled=true;stop_reason=e.reason();if(!has_nozzle || point.nozzle_condition_requests.empty() || point.nozzle_sections.empty()) {point.output.reset();point.uv_result.reset();point.ps_result.reset();point.vs_result.reset();point.shock_result.reset();point.shock_velocity_result.reset();point.empirical_mx_result.reset();point.empirical_mx_inverse.reset();point.nozzle_sections.clear();point.freeze_temperature_info.reset();}point.error=e.what();
+        } catch(const CalculationCancelled& e) {interrupted(e);
         } catch(const AstraIntervalGap& e) {
             point.error=e.what();
             // Only explicit tables stop the series. Installed data are
@@ -4255,16 +4298,27 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                 point.error+=std::string("; сегментная диагностика: ")+e.what();
             } catch(const std::exception& e) {point.error+=std::string("; сегментная диагностика: ")+e.what();}
         }
+        // Multiple MX roots are returned via an exception. Both that path
+        // and a single result must pass the shared deadline after reporting.
+        if(mx_budget && !stop_reason) {
+            try {
+#ifdef ETHERMO_DOS_SHOCK_TESTING
+                if(testing::before_mx_publish)testing::before_mx_publish(point);
+#endif
+                mx_budget->checkpoint();
+            } catch(const CalculationCancelled& e) {interrupted(e);}
+        }
         if(!point.error.empty())point.condensate_tv.reset();
         result.points.push_back(std::move(point));
-        if(astra_gap || (cancellation && cancellation->cancelled()) || (series_nozzle && stop_reason)) {
-            series_nozzle_interrupted=series_nozzle;
+        if(astra_gap || (cancellation && cancellation->cancelled()) || ((series_nozzle || has_mx) && stop_reason)) {
+            series_interrupted=series_nozzle || has_mx;
             for(std::size_t j=i+1;j<layout.count;++j) {
                 const auto pending=dos_prepare_point(job,layout,j);
                 DosPoint skipped; skipped.index=j; skipped.composition_index=pending.composition_index; skipped.fuel_index=pending.fuel_index;
                 skipped.input_elements=pending.fuel_elements;skipped.oxidizer_fuel_ratio=pending.oxidizer_fuel_ratio;
                 pending.set_coordinates(job,layout,skipped);
                 skipped.error=(stop_reason && *stop_reason==CalculationCancelled::Reason::deadline)?"Calculation deadline exceeded":"Calculation cancelled";
+                if(has_mx)skipped.skipped=true;
                 if (astra_series) {
                     skipped.input_elements = pending.elements;
                     if(!job.composition_catalogs.empty())skipped.catalog=job.composition_catalogs.at(pending.composition_index);
@@ -4363,7 +4417,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
     if((result.job.astra_user_database || job.astra_overlay_database || inverse_bas || job.mx_catalog || missing_xe2 || missing_chloride) && result.status=="complete")result.status="partial";
     for(const auto& point:result.points)if(point.shock_segment_search)for(const auto& attempt:point.shock_segment_search->attempts)
         if(attempt.result) result.status="partial";
-    if(series_nozzle_interrupted || (cancellation && cancellation->cancelled())) return result;
+    if(series_interrupted || (cancellation && cancellation->cancelled())) return result;
     if(uv_auto && !uv_auto_indices.empty() && !uv_auto_cancelled) {
         for(const auto& diagnostic:coverage_diagnostics)result.warnings.push_back(diagnostic);
         using TPFunction=Result(*)(const Request&,const std::vector<Species>&);

@@ -18,6 +18,11 @@ EmpiricalMXRequest request(bool tv=true) {
     r.gas_species={"K","Na","K2","Na2","KNa"};r.solution_species={"K(L)","Na(L)"};
     r.coefficients={{{.262,.000878,0,0},{1.414,.001125,0,0}}};return r;
 }
+EmpiricalMXRequest strong_negative() {
+    auto r=request();
+    r.coefficients={{{-50,0,0,0},{-50,0,0,0}}};
+    return r;
+}
 void dump(const EmpiricalMXResult& r) {
     std::cout<<std::setprecision(17)<<"{\"temperature_K\":"<<r.temperature_K<<",\"pressure_Pa\":"<<r.pressure_Pa<<",\"volume_m3\":"<<r.gas_volume_m3<<",\"gas_only\":"<<(r.gas_only?"true":"false")<<",\"fixed_point\":";if(r.fixed_point_residual)std::cout<<*r.fixed_point_residual;else std::cout<<"null";std::cout<<",\"amounts\":{";
     for(size_t i=0;i<r.amounts.size();++i){if(i)std::cout<<',';std::cout<<'"'<<r.amounts[i].name<<"\":"<<r.amounts[i].moles;}std::cout<<'}';
@@ -29,6 +34,10 @@ int main(int argc,char** argv) {
  const char* stage="initial";
  try {
     const auto& data=nasa_species();
+    if(argc==2 && std::string(argv[1])=="tv_negative"){
+        dump(solve_empirical_mx(strong_negative(),data));
+        return 0;
+    }
     if(argc==2){const std::string mode=argv[1];auto r=request(mode=="tv"||mode=="tv_cd"||mode=="tv_1100"||mode=="tv_ar");if(mode=="gas"||mode=="mixed"||mode=="k1"){r.element_moles=parse_dos("<Noion>V=.01,T=1300,[K]=1,[Na]=1;").elements;r.pressure_Pa=mode=="mixed"?500000.:450000.;if(mode=="k1")r.coefficients={{{1,0,0,0},{0,0,0,0}}};}if(mode=="hard"){r.pressure_Pa=589898.972233064;r.coefficients={{{.2,.002,.2,.0002},{.1,.001,.1,.0001}}};}if(mode=="tv_cd"||mode=="tv_1100")r.coefficients={{{.2,.002,.2,.0002},{.1,.001,.1,.0001}}};if(mode=="tv_1100")r.temperature_K=1100;if(mode=="tv_ar"){r.gas_species.push_back("Ar");r.element_moles[*element_index("Ar")]=1;}if(mode=="phase1199"||mode=="phase1201"||mode=="phase1210"){r.temperature_K=std::stod(mode.substr(5));r.pressure_Pa=311055.80235381279;}if(mode=="tp_cd"){r.coefficients={{{.262,.000878,.01,.00001},{1.414,.001125,.01,.00001}}};auto reference=r;reference.pressure_Pa.reset();reference.volume_m3=.01;r.pressure_Pa=solve_empirical_mx(reference,data).pressure_Pa;}dump(solve_empirical_mx(r,data));return 0;}
     auto r=request();auto result=solve_empirical_mx(r,data);
     require(result.estimated_hs && std::isfinite(result.estimated_hs->enthalpy_J) && std::isfinite(result.estimated_hs->entropy_J_per_K),"Na/K empirical H/S estimate missing");
@@ -126,7 +135,23 @@ int main(int argc,char** argv) {
     require(ideal.estimated_hs && std::abs(ideal.estimated_hs->enthalpy_J-reference.result.properties.enthalpy_J)<1e-6 && std::abs(ideal.estimated_hs->entropy_J_per_K-reference.result.properties.entropy_J_per_K)<1e-8,"zero-correction H/S against ideal solution");
     require(std::abs(ideal.pressure_Pa/reference.result.pressure_Pa-1)<1e-8,"zero coefficients pressure");
     for(size_t i=0;i<ideal.amounts.size();++i)require(ideal.amounts[i].name==reference.result.amounts[i].name && std::abs(ideal.amounts[i].moles-reference.result.amounts[i].moles)<1e-7,"zero coefficients composition");
-    stage="strong_negative";{auto strong=request();strong.coefficients={{{-50,0,0,0},{-50,0,0,0}}};bool rejected=false;try{(void)solve_empirical_mx(strong,data);}catch(const std::runtime_error& e){rejected=std::string(e.what()).find("active-set cycle")!=std::string::npos;}require(rejected,"unresolved active-set cycle must be reported");}
+    stage="strong_negative";{
+        // A vapour start alone used to cycle. Check the converged state
+        // against the independent seven-species equations in empirical_mx_cantera.py.
+        const auto value=solve_empirical_mx(strong_negative(),data);
+        require(value.fixed_point_residual && std::abs(*value.fixed_point_residual)<1e-9 &&
+                value.activity_fixed_point_residual_RT && value.candidate_brackets.size()==1,"strong negative root");
+        for(double x:*value.activity_fixed_point_residual_RT)require(std::abs(x)<1e-8,"negative activity residual");
+        for(double x:value.element_residuals_mol)require(std::abs(x)<1e-8,"negative element balance");
+        require(std::abs(value.pressure_Pa/281946.6406162-1)<1e-8 &&
+                std::abs(value.gas_volume_m3/.01-1)<1e-10,"negative V,T pressure");
+        const std::map<std::string,double> reference_moles={{"K",.238400530675},{"Na",.009528877058},
+            {"K2",.0108846262},{"Na2",.00005794478784},{"KNa",.0019771479204},
+            {"K(L)",19.79104619264},{"Na(L)",9.3818708996}};
+        require(value.amounts.size()==reference_moles.size(),"negative phase count");
+        for(const auto& item:value.amounts)
+            require(std::abs(item.moles/reference_moles.at(item.name)-1)<1e-7,"negative phase amount");
+    }
     stage="strong_positive";{auto strong=request();strong.coefficients={{{50,0,0,0},{50,0,0,0}}};auto value=solve_empirical_mx(strong,data);require(value.fixed_point_residual && std::abs(*value.fixed_point_residual)<1e-9,"strong coefficient residual");}
     stage="difficult_tp_cd";{auto hard=request(false);hard.coefficients={{{.2,.002,.2,.0002},{.1,.001,.1,.0001}}};hard.pressure_Pa=589898.972233064;
         auto value=solve_empirical_mx(hard,data);

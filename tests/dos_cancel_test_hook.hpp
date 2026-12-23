@@ -12,6 +12,16 @@ namespace ethermo::testing {
 SegmentAttempt solve_mx_segments_for_test(const DosJob& job,DosPoint& point,double lo,double hi,
         const std::vector<Species>& data,const CalculationBudget& budget,
         const std::function<SegmentAttempt(double,double,InverseDomain)>& solve_interval);
+void set_before_mx_publish(std::function<void(DosPoint&)> callback,CalculationBudget::Now now);
+class ScopedBeforeMXPublish {
+public:
+    ScopedBeforeMXPublish(std::function<void(DosPoint&)> callback,CalculationBudget::Now now) {
+        set_before_mx_publish(std::move(callback),std::move(now));
+    }
+    ~ScopedBeforeMXPublish() { set_before_mx_publish({},{}); }
+    ScopedBeforeMXPublish(const ScopedBeforeMXPublish&) = delete;
+    ScopedBeforeMXPublish& operator=(const ScopedBeforeMXPublish&) = delete;
+};
 void set_before_nozzle(std::function<void(const CalculationBudget*)> callback);
 #ifdef ETHERMO_DOS_SHOCK_TESTING
 void set_shock_segment_override(std::function<ShockSegmentSearch()> callback);

@@ -207,12 +207,25 @@ KernelResult solve(const std::vector<Phase>& p,V b,const ethermo::IdealTPRequest
  }
 }
 KernelResult solve_active(const std::vector<Phase>& p,const V& b,double scale,V lambda,
-                          V phase_n,std::vector<size_t> active,unsigned iterations){
+                          V phase_n,std::vector<size_t> active,unsigned iterations,bool volume_start=false){
  const size_t m=b.size();
+ bool restarted=false;
  std::vector<std::vector<size_t>> history;
  for(int outer=0;outer<500;++outer){checkpoint();
-  std::sort(active.begin(),active.end());if(std::find(history.begin(),history.end(),active)!=history.end())throw ethermo::MXActiveSetStall("active-set cycle or unresolved progress");history.push_back(active);
-  V x(m+active.size(),0);for(size_t i=0;i<m;++i)x[i]=lambda[i];for(size_t k=0;k<active.size();++k)x[m+k]=std::max(phase_n[active[k]],1e-6);
+  std::sort(active.begin(),active.end());
+  if(std::find(history.begin(),history.end(),active)!=history.end()){
+   if(restarted || !ethermo::detail::start_condensed_binary(p,b,lambda,phase_n,active))
+    throw ethermo::MXActiveSetStall("active-set cycle or unresolved progress");
+   restarted=true;
+   history.clear();
+  }
+  history.push_back(active);
+  V x(m+active.size(),0);
+  for(size_t i=0;i<m;++i)x[i]=lambda[i];
+  for(size_t k=0;k<active.size();++k){
+   const auto n=phase_n[active[k]];
+   x[m+k]=volume_start && outer==0 ? n : std::max(n,1e-6);
+  }
   bool success=false, remove=false;size_t remove_k=0;
   // The accepted line search step already holds the phase data and
   // Jacobian for x. Rebuild them whenever the active set changes.
@@ -293,7 +306,8 @@ KernelResult solve_active(const std::vector<Phase>& p,const V& b,double scale,V 
 
 } // namespace
 namespace ethermo {
-IdealTPResult solve_ion_ideal_tp(const IdealTPRequest& request,const std::vector<Species>& data) {
+static IdealTPResult solve_ion_ideal_tp_once(const IdealTPRequest& request,const std::vector<Species>& data,
+                                            const detail::BinaryVolumeStart* seed) {
  const auto checkpoint=[&](){if(request.budget)request.budget->checkpoint();}; checkpoint();
  if(!std::isfinite(request.temperature_K)||request.temperature_K<=0 || !std::isfinite(request.pressure_Pa)||request.pressure_Pa<=0) throw std::invalid_argument("Invalid ideal TP temperature or pressure");
  std::vector<int> active_elements; V inventory;
@@ -316,7 +330,9 @@ IdealTPResult solve_ion_ideal_tp(const IdealTPRequest& request,const std::vector
  if(phases.empty()||request.gas_species.empty())throw std::invalid_argument("Ionized model needs gas candidates");
  bool pos=false,neg=false,electron=false;for(const auto* s:ordered){pos|=s->charge>0;neg|=s->charge<0;electron|=s->name=="e-" && s->charge==-1 && !s->condensed;}
  if(!pos||!neg||!electron)throw std::invalid_argument("Ionized model requires electron and both signs of charge");
- auto solved=Kernel(request.budget).solve(phases,inventory,request,active_elements,ordered);
+ Kernel kernel(request.budget);
+ auto solved=seed ? detail::retry_binary_volume(kernel,phases,inventory,*seed) :
+                    kernel.solve(phases,inventory,request,active_elements,ordered);
  IdealTPResult out;out.phase_indices=std::move(group_indices);
  out.result.ionized=true;out.result.temperature_K=request.temperature_K;out.result.pressure_Pa=request.pressure_Pa;out.result.input_element_moles=request.element_moles;out.result.max_kkt_residual=solved.kkt;out.result.iterations=solved.iterations;
  double gas_n=0;std::vector<double> group_n(request.condensed_groups.size()+1,0);
@@ -349,5 +365,12 @@ IdealTPResult solve_ion_ideal_tp(const IdealTPRequest& request,const std::vector
  for(size_t e=0;e<element_count;++e){double sum=0;for(size_t i=0;i<ordered.size();++i){checkpoint();sum+=solved.amounts[i]*ordered[i]->atoms[e];}out.result.element_residuals_mol[e]=sum-request.element_moles[e];double tolerance=request.element_moles[e]>0?1e-9*request.element_moles[e]:0;if(!std::isfinite(sum)||std::abs(out.result.element_residuals_mol[e])>tolerance)throw TPNumericalError("Ideal TP balance verification failed");}
  if(!std::isfinite(prop.enthalpy_J)||!std::isfinite(prop.entropy_J_per_K)||!std::isfinite(prop.gibbs_energy_J)||!std::isfinite(prop.frozen_heat_capacity_J_per_K)||!std::isfinite(prop.ideal_gas_volume_m3))throw TPNumericalError("Ideal TP properties not representable");
  checkpoint();return out;
+}
+IdealTPResult detail::retry_ion_ideal_tp(const IdealTPRequest& request,const std::vector<Species>& data,
+                                         const BinaryVolumeStart& seed) {
+ return solve_ion_ideal_tp_once(request,data,&seed);
+}
+IdealTPResult solve_ion_ideal_tp(const IdealTPRequest& request,const std::vector<Species>& data) {
+ return solve_ion_ideal_tp_once(request,data,nullptr);
 }
 } // namespace ethermo

@@ -2509,11 +2509,62 @@ void check_installed(const std::filesystem::path& path) {
         const auto report=execute_dos(job,opts,nasa_species());
         const auto& point=report.points.at(0);
         check(point.error.empty() && !point.skipped && warned(point,"на участке") &&
-              warned(point,volume?"singular":"active-set cycle") && warned(point,"Поиск здесь не завершён"),
+              warned(point,volume?"singular":"меняется набор активных фаз") && warned(point,"Поиск здесь не завершён"),
               "MX numerical failure lost the root or did not identify the unverified interval");
         const auto& state=volume ? point.uv_result.value().tv_result : point.ps_result.value().tp_result;
         check(std::abs(state.temperature_K-1200)<1e-5 && state.max_kkt_residual<=1e-8,
               "MX numerical failure changed the verified solution");
+    }
+    // A pressure probe at 7536.40095 Pa used to cycle at 850 K.
+    // Reinitialising from the solution must keep a positive vapour.
+    for(const std::string mode:{"Noion","Ion"}) {
+        auto job=parse_dos("<"+mode+">V=.01,T=850,900,950,[K]=1,[Na]=1,MX1=K*K,K*Na;");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        check(report.job.mx_catalog && report.points.size()==3,"MX volume grid lost the catalog");
+        for(const auto& point:report.points) {
+            const auto& state=direct_state(point);
+            check(state.ionized==job.ionized && state.ideal_solution_model && state.max_kkt_residual<=1e-8 &&
+                  std::abs(state.properties.ideal_gas_volume_m3-.01)<1e-11,"MX volume near saturation");
+            if(state.temperature_K==850)check(std::abs(state.pressure_Pa-7536.6)<1,"MX saturation pressure");
+            double positive=0,negative=0,liquid=0;
+            for(const auto& a:state.amounts) {
+                if(a.charge>0)positive+=a.charge*a.moles;
+                if(a.charge<0)negative-=a.charge*a.moles;
+                if(a.solution_group==1)liquid+=a.moles;
+            }
+            check(liquid>30 && (!job.ionized || (positive>0 && std::abs(negative/positive-1)<1e-9)),
+                  "MX volume lost liquid or charge balance");
+        }
+    }
+    // At 700 K adjacent log pressures used to straddle the requested
+    // volume outside the EOS tolerance. Verify both component orders.
+    for(const std::string mode:{"Noion","Ion"})for(const std::string group:{"MX1=K*K,K*Na","MX2=K*Na,K*K"}) {
+        const std::map<std::string,double> pressures={
+            {"[K]=1,[Na]=1",577.78591443},{"[K]=1,[Na]=2",421.39403827},{"[K]=2,[Na]=1",733.41737967}};
+        for(const auto& [feed,pressure]:pressures) {
+            auto job=parse_dos("<"+mode+">V=.001,T=700,"+feed+","+group+";");
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            const auto report=execute_dos(job,{},nasa_species());
+            check(report.job.mx_catalog && report.points.size()==1,"MX low pressure catalog");
+            const auto& state=direct_state(report.points.front());
+            check(state.ionized==job.ionized && state.temperature_K==700 && state.ideal_solution_model &&
+                  std::abs(state.pressure_Pa/pressure-1)<1e-8 && state.max_kkt_residual<1e-9,
+                  "MX low pressure equilibrium");
+            double gas=0,positive=0,negative=0;
+            unsigned liquid=0;
+            for(const auto& a:state.amounts) {
+                if(!a.condensed)gas+=a.moles;
+                if(a.charge>0)positive+=a.charge*a.moles;
+                if(a.charge<0)negative-=a.charge*a.moles;
+                if(a.solution_group==(group[2]=='1'?1:2) && a.moles>0)++liquid;
+            }
+            check(liquid==2 && std::abs(gas*gas_constant*700/(state.pressure_Pa*.001)-1)<1e-10 &&
+                  std::abs(state.properties.ideal_gas_volume_m3/.001-1)<1e-10,"MX low pressure EOS");
+            for(double residual:state.element_residuals_mol)
+                check(std::abs(residual)<1e-9,"MX low pressure element balance");
+            if(job.ionized)check(positive>0 && std::abs(negative/positive-1)<1e-9,"MX low pressure charge");
+        }
     }
     // Both alkalis are bound in carbonates apart from vapour traces.
     // Preserve the original group number and order even at zero amount.

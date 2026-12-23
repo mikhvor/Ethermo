@@ -1,5 +1,6 @@
 #include "dos_parser.hpp"
 #include "dos_report.hpp"
+#include "ideal_equilibrium.hpp"
 #include "json_test.hpp"
 #include "test_sandbox.hpp"
 #include "dos_cancel_test_hook.hpp"
@@ -1861,6 +1862,56 @@ void verify_entropy_parser() {
         check(!ps_ignored(parse_dos("<Noion>P=.1,T=1000,(100%N2[50]);")),"P,T component energy behavior changed");
 }
 
+static void verify_mx_publication_budget() {
+    const auto job=parse_dos("<Noion>P=.45,T=1299,1300,1301,[K]=1,[Na]=1,MX1=K*K,K*Na;");
+    DosOptions opts;
+    opts.candidates={"K","Na","K2","Na2","KNa","K(L)","Na(L)"};
+    using Reason=CalculationCancelled::Reason;
+    for(bool multiple:{false,true})for(auto reason:{Reason::deadline,Reason::cancelled}) {
+        const auto token=std::make_shared<CancellationState>();
+        bool expired=false;
+        size_t visits=0;
+        testing::ScopedBeforeMXPublish hook([&](DosPoint& point) {
+            ++visits;
+            check(point.has_full_result(),"MX publication test did not reach a verified state: "+point.error);
+            if(point.index!=1)return;
+            // Reproduce the fields pending publication after source lookup
+            // or after the multiple-root exception, without a local BAS file.
+            if(multiple) {
+                const auto& state=*std::get<SingleSnapshot>(point.output->snapshot->result).tp_result;
+                point.temperature_candidates={state,state};
+                point.temperature_candidates.back().temperature_K=std::nextafter(state.temperature_K,1301.);
+                point.output.reset();
+                point.error="multiple MX roots";
+            } else {
+                point.astra_intervals.push_back({"K",1200,1400,true,{}});
+                point.ion_catalog_kind="ASTRA.BAS";
+                point.ion_species_sources.push_back({"K","ASTRA.BAS",1200,1400,{}});
+            }
+            point.warnings.push_back("MX interval diagnostic");
+            if(reason==Reason::deadline)expired=true;
+            else token->cancel();
+        },[&]{return expired ? (CalculationBudget::TimePoint::max)() : CalculationBudget::TimePoint{};});
+        const auto result=execute_dos(job,opts,nasa_species(),{solve,solve_hp},token);
+        check(visits==2 && result.status=="partial" && result.points.size()==3 &&
+              result.points.front().has_full_result(),"MX interruption lost a completed point or continued");
+        const auto& stopped=result.points.at(1);
+        const auto& pending=result.points.at(2);
+        check(!stopped.skipped && !stopped.output && stopped.temperature_candidates.empty() &&
+              stopped.astra_intervals.empty() && stopped.ion_species_sources.empty() &&
+              stopped.ion_catalog_kind.empty() && !stopped.warnings.empty() &&
+              stopped.warnings.back()=="MX interval diagnostic",
+              "interrupted MX published a result or lost search diagnostics");
+        check(stopped.error==CalculationCancelled(reason).what() && pending.skipped &&
+              pending.error==stopped.error && pending.value==1301. && !pending.output,
+              "MX lost the stop reason or the pending temperature");
+        const auto points=parse(dos_json(result)).object.at("points").array;
+        check(points.size()==3 && points[0].object.at("status").text=="ok" && points[1].object.at("status").text=="error" &&
+              !points[1].object.count("result") && !points[1].object.count("temperature_candidates") &&
+              points[2].object.at("status").text=="skipped","MX interruption JSON published an unfinished point");
+    }
+}
+
 static void verify_mx_interruption_after_root() {
     using Reason=CalculationCancelled::Reason;
     DosJob job;
@@ -1895,11 +1946,28 @@ static void verify_mx_interruption_after_root() {
         }
         check(probes==1 && point.temperature_candidates.empty(),"interrupted MX continued or published candidates");
     }
+    // The binary restart normally resolves a phase cycle. Force a
+    // persistent cycle on the second probe to keep testing this path.
+    DosPoint partial;
+    const auto stalled=[&](double first,double,InverseDomain) {
+        if(first>lo)throw MXActiveSetStall("active-set cycle or unresolved progress");
+        SegmentAttempt root;
+        root.status=SegmentAttemptStatus::root;
+        root.reason.clear();
+        root.hp.emplace().tp_result.temperature_K=first;
+        return root;
+    };
+    const auto root=testing::solve_mx_segments_for_test(job,partial,lo,std::nextafter(lo,1300.),{},
+                                                       CalculationBudget{},stalled);
+    check(root.hp && root.hp->tp_result.temperature_K==lo && partial.warnings.size()==1 &&
+          partial.warnings.front().find("active-set cycle")!=std::string::npos &&
+          partial.warnings.front().find("на участке")!=std::string::npos,"MX lost a root after a cycle");
 }
 
 int main() {
     try {
         verify_mx_interruption_after_root();
+        verify_mx_publication_budget();
         const auto& data = nasa_species();
         {
             const auto custom=parse_dos("<Noion<Inbibl>P=.101325,T=1000,[H]=2;\nH,300,6000,40,5,0,0,0,0,0,0;\nH2,300,6000,60,7,0,0,0,0,0,0;\nENDEND");
