@@ -1962,6 +1962,16 @@ static void verify_mx_interruption_after_root() {
     check(root.hp && root.hp->tp_result.temperature_K==lo && partial.warnings.size()==1 &&
           partial.warnings.front().find("active-set cycle")!=std::string::npos &&
           partial.warnings.front().find("на участке")!=std::string::npos,"MX lost a root after a cycle");
+    DosPoint singular;
+    const auto degenerate=[&](double first,double last,InverseDomain domain) {
+        if(first>lo)throw TPSingularError("singular");
+        return stalled(first,last,domain);
+    };
+    const auto recovered=testing::solve_mx_segments_for_test(job,singular,lo,std::nextafter(lo,1300.),{},
+                                                            CalculationBudget{},degenerate);
+    check(recovered.hp && recovered.hp->tp_result.temperature_K==lo && singular.warnings.size()==1 &&
+          singular.warnings.front().find("singular")!=std::string::npos &&
+          singular.warnings.front().find("на участке")!=std::string::npos,"MX lost a root after singularity");
     DosPoint limited;
     const auto pressure=[&](double first,double last,InverseDomain domain) {
         if(first>lo)throw MXPressureResolutionError();
