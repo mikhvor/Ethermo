@@ -30,9 +30,27 @@ int main(){try{
  reject([&]{solve_nozzle_areas(req,{1.000001},data);});
  reject([&]{solve_nozzle_areas(req,{std::numeric_limits<double>::quiet_NaN()},data);});
  reject([&]{solve_nozzle_areas(req,{1e9},data);});
+ auto warm=req;warm.minimum_K=1000;
+ bool thermal=false;
+ try{(void)solve_nozzle_areas(warm,{4},data);}catch(const NozzleAreaTemperatureLimit&){thermal=true;}
+ check(thermal,"cold gas branch did not report the temperature limit");
+ auto cold=solve_nozzle_areas(req,{4},data);
+ check(cold.sections[0].state.exit.tp_result.temperature_K<1000,"cooler interval did not recover the area");
  auto fake=[&](double pressure){NozzleResult r{};r.exit.tp_result.pressure_Pa=pressure;r.mass_flux_kg_m2_s=pressure;return r;};
  NozzleThroatResult mock{};mock.state=fake(100000);auto simple=req;simple.chamber.pressure_Pa=200000;
  auto a=solve_nozzle_area_with_evaluator(simple,mock,2,fake);check(std::abs(a.state.exit.tp_result.pressure_Pa/50000-1)<1e-5,"synthetic root");
+ // A failed pressure probe for a different reason must not widen the range.
+ for(bool mixed:{false,true}){
+  bool failed=false;
+  try{(void)solve_nozzle_area_with_evaluator(simple,mock,100,[&](double p){
+   if(mixed && p<3000)throw std::runtime_error("structural failure");
+   if(mixed && p<5000)throw PSEntropyBelowRange("cold");
+   return fake(p);
+  });}
+  catch(const NozzleAreaTemperatureLimit&){throw std::runtime_error("unsafe temperature retry");}
+  catch(const std::runtime_error& ex){failed=!mixed || std::string(ex.what()).find("structural failure")!=std::string::npos;}
+  check(failed,"missing lower-probe diagnostic");
+ }
  auto skipped=solve_nozzle_area_with_evaluator(simple,mock,2,[&](double p){if(p<10000)throw std::runtime_error("low gap");return fake(p);});
  check(skipped.warnings.size()==2,"failed lower probes warning");
  check(skipped.pressure_bracket_Pa[0]<=skipped.state.exit.tp_result.pressure_Pa && skipped.pressure_bracket_Pa[1]>=skipped.state.exit.tp_result.pressure_Pa,"bracket contains returned state");

@@ -21,7 +21,7 @@ def load_species(names):
     intervals={}
     i=0
     while i<len(lines):
-        name,metadata=lines[i][:18].strip(),lines[i+1]
+        name,metadata=lines[i][:18].strip().replace('CL','Cl'),lines[i+1]
         count=int(metadata[:2])
         if name in names:
             atoms={}
@@ -149,7 +149,67 @@ def run_pure_condensed(symbol, temperature):
         assert abs(result['properties'][key]-value)<1e-10*max(1,abs(value)),(symbol,temperature,key,result['properties'][key],value)
     print(f'{symbol} {temperature} K: zero gas, liquid stable, balance and H/S/G/Cp match Cantera')
 
+def run_chlorides():
+    # DEL and the exact Cl=Na+K balance leave only salts and argon.
+    # For each metal, a condensed phase bounds the monomer activity.
+    # The gas-only amount follows from the quadratic dimer balance.
+    import math
+    names={'KCl','NaCl','K2Cl2','Na2Cl2','KCl(cr)','KCl(L)','NaCl(cr)','NaCl(L)'}
+    specs,_,_=load_species(names)
+    temps=[500,850,1000,1200,1500,2000,2400,3000,3500,4000]
+    with tempfile.TemporaryDirectory() as temp:
+        path=Path(temp)/'salts.inp'
+        for axis in ('P=.1','V=1'):
+            for feed in ('(55%K1Cl),(35%NaCl),(10%Ar)','[K]=1,[Na]=1,[Cl]=2,[Ar]=1'):
+                path.write_text(f'<Noion>{axis},T='+','.join(map(str,temps))+f',{feed},DEL=K,Na,Cl,Cl2;',encoding='ascii')
+                output=json.loads(subprocess.check_output([exe,'--dos-file',path]))
+                atoms=output['input']['element_moles']
+                assert len(output['points'])==len(temps)
+                for t,point in zip(temps,output['points']):
+                    def g(name):
+                        thermo=specs[name].thermo
+                        return (thermo.h(t)-t*thermo.s(t))/(ct.gas_constant*t)
+                    fits={}
+                    for metal,switch in (('K',1044),('Na',1074)):
+                        monomer=metal+'Cl'
+                        dimer=metal+'2Cl2'
+                        phase=monomer+('(cr)' if t<switch else '(L)')
+                        fits[metal]=(monomer,dimer,phase,math.exp(g(phase)-g(monomer)),
+                                     math.exp(2*g(monomer)-g(dimer)))
+
+                    # scale = standard pressure times gas volume / RT, in mol.
+                    def inventory(scale):
+                        result={'Ar':atoms['Ar']}
+                        for metal,(monomer,dimer,phase,saturation,beta) in fits.items():
+                            total=atoms[metal]/scale
+                            activity=min(saturation,2*total/(1+math.sqrt(1+8*beta*total)))
+                            result[monomer]=scale*activity
+                            result[dimer]=scale*beta*activity**2
+                            result[phase]=max(0.,atoms[metal]-result[monomer]-2*result[dimer])
+                        return result
+
+                    def gas_moles(scale):
+                        return sum(v for name,v in inventory(scale).items() if '(' not in name)
+                    if axis=='V=1':
+                        scale=1e5/(ct.gas_constant/1000*t)
+                    else:
+                        # At one bar, gas moles equal scale.
+                        lo,hi=atoms['Ar'],atoms['Ar']+atoms['Na']+atoms['K']
+                        for _ in range(60):
+                            scale=(lo+hi)/2
+                            if gas_moles(scale)>scale: lo=scale
+                            else: hi=scale
+                    state=point['result']
+                    amounts={s['name']:s['amount_mol'] for s in state['species']}
+                    expected=inventory(scale)
+                    assert set(expected)<=set(amounts) and state['temperature_K']==t
+                    assert abs(state['pressure_Pa']*scale/(1e5*gas_moles(scale))-1)<1e-8
+                    for name,v in amounts.items():
+                        assert abs(v-expected.get(name,0.))<1e-8,(axis,t,name,v,expected)
+    print('KCl/NaCl: 40 TP/TV states match Cantera thermochemistry and independent vapor balances')
+
 if __name__=='__main__':
+    run_chlorides()
     for t,ion,pressure in [(1300,False,0.1),(1010,False,0.1),(4000,True,0.1),(2500,True,0.01)]: run_case(t,ion,pressure)
     for symbol in ('Na','K'):
         for temperature in (600,900): run_pure_condensed(symbol,temperature)

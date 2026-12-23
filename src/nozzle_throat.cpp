@@ -62,15 +62,45 @@ NozzleThroatResult calculate(const NozzleRequest& original,const std::function<N
  // Finite scan is evidence of a local maximum only. Failed points split the
  // domain; they are never interpreted as the physical boundary.
  constexpr int n=24;const double lower=std::log(.01),upper=std::log(.98);
- for(int i=0;i<=n;++i){double x=lower+(upper-lower)*i/n;try{points.push_back({x,evaluate(x,ThroatProbeStage::scan)});}catch(const CalculationCancelled&){throw;}catch(const ThroatRecoverableError&){points.push_back({x,std::nullopt});}catch(const std::runtime_error&){if(trace)throw;points.push_back({x,std::nullopt});}}
+ bool only_temperature_failures=true;
+ for(int i=0;i<=n;++i){
+  const double x=lower+(upper-lower)*i/n;
+  try{points.push_back({x,evaluate(x,ThroatProbeStage::scan)});}
+  catch(const CalculationCancelled&){throw;}
+  catch(const PSEntropyBelowRange&){
+   if(trace)throw;
+   points.push_back({x,std::nullopt});
+  }
+  catch(const ThroatRecoverableError&){
+   only_temperature_failures=false;
+   points.push_back({x,std::nullopt});
+  }
+  catch(const std::runtime_error&){
+   if(trace)throw;
+   only_temperature_failures=false;
+   points.push_back({x,std::nullopt});
+  }
+ }
+ budget->checkpoint();
  auto first=std::find_if(points.begin(),points.end(),[](const Trial& p){return bool(p.state);});
  auto last=std::find_if(points.rbegin(),points.rend(),[](const Trial& p){return bool(p.state);});
- if(first==points.end())throw std::runtime_error("Throat scan has no successful probes");
+ if(first==points.end()){
+  if(only_temperature_failures)throw NozzleThroatTemperatureLimit("Throat scan has no successful probes above the lower temperature bound");
+  throw std::runtime_error("Throat scan has no successful probes");
+ }
  for(auto it=first;it!=last.base();++it)if(!it->state)throw std::runtime_error("Throat scan has an internal failed probe");
  std::vector<size_t> maxima;
  for(size_t i=1;i+1<points.size();++i)if(points[i-1].state&&points[i].state&&points[i+1].state){
   const double a=points[i-1].state->mass_flux_kg_m2_s,b=points[i].state->mass_flux_kg_m2_s,c=points[i+1].state->mass_flux_kg_m2_s;
   if(b>a && b>c)maxima.push_back(i);
+ }
+ // A cold prefix can hide the lower-pressure neighbor of the maximum.
+ // Do not retry across a gap, a second peak or a failure at high pressure.
+ if(maxima.empty() && only_temperature_failures && first!=points.begin() && last.base()==points.end()){
+  bool decreasing=true;
+  for(auto it=first+1;it!=points.end();++it)
+   if(!(it->state->mass_flux_kg_m2_s<(it-1)->state->mass_flux_kg_m2_s))decreasing=false;
+  if(decreasing)throw NozzleThroatTemperatureLimit("Throat scan does not bracket the maximum above the lower temperature bound");
  }
  if(maxima.size()!=1)throw std::runtime_error("Throat scan does not identify one interior local maximum");
  const auto k=maxima.front();double lo=points[k-1].x,hi=points[k+1].x;

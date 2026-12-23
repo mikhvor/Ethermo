@@ -89,7 +89,8 @@ std::pair<Species, NoSolCarbonModel> carbon_liquid() {
 }
 
 NoSolData make_nosol_data(const ElementVector& inventory, double minimum_K, const std::vector<Species>& catalog,
-                          const NoSolCarbonOptions& carbon, const CalculationBudget* budget) {
+                          const NoSolCarbonOptions& carbon, const CalculationBudget* budget,
+                          NoSolCoverage coverage) {
     if(budget) budget->checkpoint();
     if (!std::isfinite(minimum_K) || minimum_K <= 0)
         fail(NoSolDataErrorKind::invalid_input, "Minimum temperature must be finite and positive");
@@ -161,7 +162,8 @@ NoSolData make_nosol_data(const ElementVector& inventory, double minimum_K, cons
         if (!phase_of(*s).liquid) continue;
         Species liquid = *s;
         validate_liquid(liquid);
-        if (minimum_K > liquid.intervals.back().maximum_K)
+        const bool above_range = minimum_K > liquid.intervals.back().maximum_K;
+        if (above_range && coverage != NoSolCoverage::direct_points)
             fail(NoSolDataErrorKind::incomplete_coverage, "Minimum temperature above liquid data: " + liquid.name);
         const double edge = liquid.intervals.front().minimum_K;
         for (std::size_t i = 0; i < liquid.intervals.size(); ++i) {
@@ -185,7 +187,7 @@ NoSolData make_nosol_data(const ElementVector& inventory, double minimum_K, cons
                     fail(NoSolDataErrorKind::incomplete_coverage, "Discontinuous liquid source data: " + liquid.name);
             }
         }
-        if (minimum_K >= edge) checked_properties(liquid, minimum_K);
+        if (!above_range && minimum_K >= edge) checked_properties(liquid, minimum_K);
         if (minimum_K < edge) {
             const auto original = checked_properties(liquid, edge);
             Interval extension{minimum_K, edge, {}};

@@ -128,7 +128,8 @@ ElementVector check_ranges(const HPRequest& r,const std::vector<Species>& data) 
             if(a.minimum_K>covered) throw std::runtime_error("HP bracket crosses missing data for "+name);
             covered=std::max(covered,a.maximum_K);
         }
-        if(covered<r.maximum_K) throw std::runtime_error("HP bracket outside data range for "+name);
+        if(covered<r.maximum_K || (r.minimum_K==r.maximum_K && !thermo_interval_at(s,r.minimum_K)))
+            throw std::runtime_error("HP bracket outside data range for "+name);
     }
     if(r.ionized && (!positive||!negative||!electron))throw std::runtime_error("Ionized HP requires electron and both signs of charge");
     return remaining;
@@ -149,9 +150,9 @@ std::string quote(const std::string& s) {
     std::ostringstream o; o<<'"'; for(unsigned char c:s) { if(c=='"'||c=='\\') o<<'\\'<<c; else if(c<32) { o<<"\\u"<<std::hex<<std::setw(4)<<std::setfill('0')<<int(c)<<std::dec; } else o<<c; } o<<'"'; return o.str();
 }
 }
-HPResult solve_hp_with_evaluator(const HPRequest& r,const std::vector<Species>& data,const std::function<Result(double)>& eval,unsigned limit) {
+HPResult solve_hp_with_evaluator(const HPRequest& r,const std::vector<Species>& data,const std::function<Result(double)>& eval,unsigned limit,InverseDomain domain) {
     checkpoint(r.budget);
-    if(!std::isfinite(r.pressure_Pa)||r.pressure_Pa<=0 || !std::isfinite(r.enthalpy_J) || !std::isfinite(r.minimum_K) || !std::isfinite(r.maximum_K) || r.minimum_K<=0 || r.maximum_K<=r.minimum_K) throw std::runtime_error("Invalid HP pressure, enthalpy or temperature bracket");
+    if(!std::isfinite(r.pressure_Pa)||r.pressure_Pa<=0 || !std::isfinite(r.enthalpy_J) || !std::isfinite(r.minimum_K) || !std::isfinite(r.maximum_K) || r.minimum_K<=0 || !valid_inverse_domain(domain,r.minimum_K,r.maximum_K)) throw std::runtime_error("Invalid HP pressure, enthalpy or temperature bracket");
     if(r.enthalpy_provenance!="user_direct" && r.enthalpy_provenance!="user_table_unverified") throw std::runtime_error("Invalid HP enthalpy provenance");
     for(const auto& w:r.warnings) if(w.empty()) throw std::runtime_error("Empty HP warning");
     if(r.candidates.empty() && r.fixed_species.empty()) throw std::runtime_error("HP requires candidate species");
@@ -233,13 +234,13 @@ HPResult solve_hp_with_evaluator(const HPRequest& r,const std::vector<Species>& 
     auto attempt=[&](double t)->std::optional<Result> {
         try { return calc(t); }
         catch(const TPNumericalError& e) {
-            if(!r.search_bracket)throw;
+            if(!r.search_bracket || domain==InverseDomain::table_node)throw;
             std::ostringstream message;message<<std::setprecision(17)<<"TP probe at "<<t<<" K failed: "<<e.what();
             skipped.push_back(message.str());return std::nullopt;
         }
     };
-    auto a0=attempt(lo), b0=attempt(hi);
-    const bool searching=!a0 || !b0;
+    auto a0=attempt(lo), b0=domain==InverseDomain::interval ? attempt(hi) : std::nullopt;
+    const bool searching=domain==InverseDomain::interval && (!a0 || !b0);
     if(searching) {
         // A bounded scan never bridges a failed probe. No TP failure inside
         // the finally selected bracket is suppressed by the HP iteration.
@@ -271,6 +272,7 @@ HPResult solve_hp_with_evaluator(const HPRequest& r,const std::vector<Species>& 
     auto strict_calc=[&](double t) {
         try { return calc(t); }
         catch(const CalculationCancelled&) { throw; }
+        catch(const PhaseRefinementError&) { throw; }
         catch(const std::exception& e) {
             if(!searching)throw;
             std::ostringstream message;message<<std::setprecision(17)<<"HP TP failed at "<<t<<" K within selected bracket ["<<search_bracket[0]<<", "<<search_bracket[1]<<"] K (requested ["<<r.minimum_K<<", "<<r.maximum_K<<"] K): "<<e.what();
@@ -278,8 +280,8 @@ HPResult solve_hp_with_evaluator(const HPRequest& r,const std::vector<Species>& 
             throw std::runtime_error(message.str());
         }
     };
-    auto a=*a0, b=*b0; double fa=a.properties.enthalpy_J-r.enthalpy_J, fb=b.properties.enthalpy_J-r.enthalpy_J;
-    if(!std::isfinite(fa)||!std::isfinite(fb)) throw std::runtime_error("Non-finite HP residual");
+    auto a=std::move(*a0); double fa=a.properties.enthalpy_J-r.enthalpy_J;
+    if(!std::isfinite(fa)) throw std::runtime_error("Non-finite HP residual");
     auto finish=[&](Result result,unsigned steps) {
         HPResult out; out.tp_result=std::move(result); out.target_enthalpy_J=r.enthalpy_J;
         out.enthalpy_residual_J=out.tp_result.properties.enthalpy_J-r.enthalpy_J; out.energy_scale_J=energy_scale(r,out.tp_result,data);
@@ -312,11 +314,17 @@ HPResult solve_hp_with_evaluator(const HPRequest& r,const std::vector<Species>& 
         return out;
     };
     const bool a_matches=std::abs(fa)<=tolerance*energy_scale(r,a,data);
+    if(domain==InverseDomain::table_node) {
+        if(!a_matches) throw InverseRootNotBracketed("HP enthalpy root is not bracketed");
+        return finish(std::move(a),0);
+    }
+    auto b=std::move(*b0); double fb=b.properties.enthalpy_J-r.enthalpy_J;
+    if(!std::isfinite(fb)) throw std::runtime_error("Non-finite HP residual");
     const bool b_matches=std::abs(fb)<=tolerance*energy_scale(r,b,data);
     if(a_matches && b_matches) throw std::runtime_error("Ambiguous HP bracket: both endpoints match within tolerance");
     if(a_matches) return finish(a,0);
     if(b_matches) return finish(b,0);
-    if((fa>0 && fb>0)||(fa<0 && fb<0)) throw std::runtime_error("HP enthalpy root is not bracketed");
+    if((fa>0 && fb>0)||(fa<0 && fb<0)) throw InverseRootNotBracketed("HP enthalpy root is not bracketed");
     for(unsigned i=1;i<=limit;i++) {
         checkpoint(r.budget);
         double mid=lo+(hi-lo)/2; if(mid==lo||mid==hi) throw std::runtime_error("HP bracket exhausted without convergence");
@@ -334,6 +342,7 @@ HPResult solve_hp(const HPRequest& r,const std::vector<Species>& data) {
         q.fixed_species=r.fixed_species;
         q.budget=r.budget;
         q.allow_negligible_traces=r.allow_negligible_traces;
+        q.allow_forced_zeros=r.allow_forced_zeros;
         return solve(q,data);
     },200);
 }

@@ -40,11 +40,16 @@ struct NoSolData {
     std::string model = "experimental constant-Cp NASA9 continuation; not verified against ASTRA; source Cp is checked only at interval endpoints and requested minimum";
 };
 
+// Direct jobs filter candidates at each temperature and may omit an
+// out-of-range liquid. Other callers require coverage at the minimum.
+enum class NoSolCoverage { require_minimum, direct_points };
+
 // Copies compatible gases and liquids, including ions and the electron. The
 // caller is responsible for filtering charged particles in Noion mode. Solids
 // are removed only if every one has exactly one matching liquid. The source
 // catalog is never modified.
 NoSolData make_nosol_data(const ElementVector& inventory, double minimum_K,
                          const std::vector<Species>& catalog,
-                         const NoSolCarbonOptions& carbon = {}, const CalculationBudget* budget = nullptr);
+                         const NoSolCarbonOptions& carbon = {}, const CalculationBudget* budget = nullptr,
+                         NoSolCoverage coverage = NoSolCoverage::require_minimum);
 }

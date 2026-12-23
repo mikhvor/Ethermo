@@ -98,6 +98,23 @@ with tempfile.TemporaryDirectory() as tmp:
         assert "Xe2" not in report(ordinary, "--candidates", symbol)
         automatic = dos(ordinary, expected=3 if has_xe else 0)["points"][0]
         assert automatic["result"] == explicit["points"][0]["result"] and missing_dimer(automatic) == has_xe
+        # NoSol changes condensed phases only. Its copied NASA gases still
+        # lack Xe2, which DOSBox lists with and without NoSol.
+        for mode in ("Noion", "Ion"):
+            source_job = f"<{mode}>P=.1,T=1000,1500,3000,[{symbol}]=1;"
+            no_sol = source_job.replace(">", "<NoSol>")
+            expected = 3 if has_xe else 0
+            reference = dos(source_job, expected=expected)
+            transformed = dos(no_sol, expected=expected)
+            assert transformed["status"] == reference["status"]
+            assert len(transformed["points"]) == 3
+            for point, original in zip(transformed["points"], reference["points"]):
+                assert point["status"] == "ok" and point["candidates"] == original["candidates"]
+                assert point["result"] == original["result"]
+                warnings = [w for w in point.get("warnings", []) if "Xe2" in w]
+                assert len(warnings) == int(has_xe)
+                assert all("NoSol" in w and "NASA" in w and "Incomp" not in w for w in warnings)
+            assert ("Xe2" in report(no_sol, expected=expected)) == has_xe
         outside = dos(f"<Noion>P=.1,T=299,300,20000,20001,[{symbol}]=1;", expected=3)
         assert [pt["status"] for pt in outside["points"]] == ["error", "ok", "ok", "error"]
         assert all("result" not in outside["points"][i] for i in (0, 3))
@@ -190,7 +207,8 @@ def check_ion_bas(invoke, gas_row, synthetic, bas, baseline):
             assert set(records.values()) == {"NASA9_pinned"}
             assert point["result"] == baseline["points"][i]["result"]
             continue
-        assert records == {"He": "ASTRA.BAS", "He+": "ASTRA.BAS", "e-": "NASA9_pinned"}
+        assert point["thermodynamic_data"]["kind"] == "local_astra_bas_unverified"
+        assert records == {"He": "ASTRA.BAS", "He+": "ASTRA.BAS", "e-": "ASTRA.4/pc"}
         amounts = {s["name"]: s["amount_mol"] for s in point["result"]["species"]}
         close(amounts["He+"], amounts["e-"])
         close(amounts["He"]+amounts["He+"], automatic["input"]["element_moles"]["He"])

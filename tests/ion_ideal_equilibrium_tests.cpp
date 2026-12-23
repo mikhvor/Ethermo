@@ -39,8 +39,84 @@ void gas_phase_size_tests(){
  double positive=0,negative=0;for(const auto& a:two_phase.amounts){if(a.charge>0)positive+=a.moles*a.charge;if(a.charge<0)negative-=a.moles*a.charge;}
  check(positive>0 && negative>0 && std::abs(positive-negative)<1e-9*positive,"many gas mixed phase charge");
 }
+void trial_underflow_test(){
+ // At the initial potential the neutral dimer fraction is below exp(-750).
+ // At equilibrium the monomer potential shifts by 100. The dimer has a
+ // representable fraction y^4 exp(-650), where y is the electron fraction.
+ std::vector<Species> data{
+  {"X",{1},false,{},true,100,""},{"X+",{1},false,{},true,100,"",1},
+  {"e-",{},false,{},true,0,"",-1},{"X2",{2},false,{},true,850,""}};
+ IdealTPRequest q{400,standard_pressure,{1},{"X","X+","e-","X2"},{}};
+ const auto result=solve_ion_ideal_tp(q,data).result;
+ const double y=std::sqrt(2.)-1.;
+ const double expected=std::pow(y,4)*std::exp(-650.)/(1-y);
+ check(std::abs(amount(result,"X2")/expected-1)<1e-9 &&
+       std::abs(amount(result,"X+")/amount(result,"e-")-1)<1e-9 && result.max_kkt_residual<1e-9,
+       "underflow in a trial lost a representable ion gas equilibrium");
+ data.back().synthetic_g_rt=990;
+ bool rejected=false;
+ try{(void)solve_ion_ideal_tp(q,data);}
+ catch(const std::runtime_error& e){rejected=std::string(e.what())=="ion fraction unrepresentable";}
+ check(rejected,"unrepresentable final gas fraction accepted");
+}
+void gas_charge_tests(){
+ // The positive terms sum to 9 exp(phi), the electron to exp(-phi).
+ const auto mono=evaluate_neutral_gas({{{1},1,-std::log(4.)},{{1},1,-std::log(5.)},
+                                       {{0},-1,0},{{1},0,0}},{0.});
+ check(std::abs(mono.potential+std::log(3.))<1e-12 && std::abs(mono.log_z-std::log(7.))<1e-12,
+       "monovalent charge potential and partition");
+ check(std::abs(std::exp(mono.log_fractions.at(2))-3./7)<1e-12,"monovalent electron fraction");
+ // All four ions have the same weight at phi=skew, even when
+ // their initial weights would overflow or underflow in linear units.
+ for(double shift:{-700.,0.,700.})for(double skew:{-690.,-1e-12,0.,1e-12,690.}) {
+  std::vector<IonGasMember> members{{{1},1,shift+skew},{{3},1,shift+skew},
+                                   {{2},-1,shift-skew},{{0},-1,shift-skew}};
+  for(int order=0;order<2;++order) {
+   const auto q=evaluate_neutral_gas(members,{0.});
+   check(std::abs(q.potential-skew)<1e-12 && std::abs(q.log_z+shift-std::log(4.))<1e-12,
+         "shifted monovalent gas potential");
+   check(std::abs(q.mean_atoms.at(0)-1.5)<1e-12 && std::abs(q.covariance.at(0).at(0)-1)<1e-12,
+         "shifted monovalent gas derivatives");
+   for(double logx:q.log_fractions)check(std::abs(logx+std::log(4.))<1e-12,"shifted ion fraction");
+   std::reverse(members.begin(),members.end());
+  }
+ }
+ // 2 exp(2 phi) = exp(-phi) needs the general charge solver.
+ const auto mixed=evaluate_neutral_gas({{{1},2,0},{{0},-1,0}},{0.});
+ check(std::abs(mixed.potential+std::log(2.)/3)<1e-12 &&
+       std::abs(std::exp(mixed.log_fractions.at(1))-2./3)<1e-12,"multivalent charge balance");
+}
+void projected_solution_test(){
+ // XY overwhelms the initial vapor. At equilibrium phi=log(2), and
+ // W- and the electron each balance half the Z+ charge.
+ const double g=std::log(2.);
+ std::vector<Species> data{
+  {"X",{1},false,{},true,10,""},{"Y",{0,1},false,{},true,10,""},
+  {"Z",{0,0,1},false,{},true,std::log(8.),""},{"W",{0,0,0,1},false,{},true,std::log(8.),""},
+  {"A",{0,0,0,0,1},false,{},true,std::log(4.),""},{"XY",{1,1},false,{},true,std::log(4.)-70,""},
+  {"Z+",{0,0,1},false,{},true,std::log(16.),"",1},{"W-",{0,0,0,1},false,{},true,std::log(8.),"",-1},
+  {"e-",{},false,{},true,std::log(8.),"",-1},
+  {"Xs",{1},true,{},true,-35,""},{"Zs",{0,0,1},true,{},true,g,""},{"Ws",{0,0,0,1},true,{},true,g,""}};
+ IdealTPRequest q{850,standard_pressure,{2,1,2,1.75,1},{"X","Y","Z","W","A","XY","Z+","W-","e-"},
+                  {{"Zs","Ws"},{"Xs"}}};
+ const auto result=solve_ion_ideal_tp(q,data);
+ check(result.phase_indices==std::vector<size_t>{0,0,0,0,0,0,0,0,0,1,1,2} && result.result.ionized &&
+       result.result.max_kkt_residual<1e-9 && std::abs(result.result.charge_residual_mol)<1e-12,
+       "ionized projected solution identity or balance");
+ const std::vector<double> expected{4*std::exp(-45.),4*std::exp(-45.),.5,.5,1,1,.5,.25,.25,1,1,1};
+ for(size_t i=0;i<expected.size();++i)
+  check(std::abs(result.result.amounts.at(i).moles/expected[i]-1)<1e-9,"ionized projected solution amount");
+ data.push_back({"Xs2",{1},true,{},true,-35+5e-9,""});
+ q.condensed_groups.push_back({"Xs2"});
+ bool singular=false;
+ try{(void)solve_ion_ideal_tp(q,data);}catch(const TPSingularError&){singular=true;}
+ check(singular,"uncertain phase accepted after an ionized projected start");
+}
 int main(){try{
+ trial_underflow_test();
+ gas_charge_tests();
  gas_phase_size_tests();
+ projected_solution_test();
  std::vector<Species> d{{"Cgas",{1,0,0,0},false,{},true,0,"",0},{"Cion",{1,0,0,0},false,{},true,0,"",1},{"e-",{},false,{},true,0,"",-1},{"Ca",{1,0,0,0},true,{},true,-5,"",0},{"Cb",{1,0,0,0},true,{},true,-5,"",0}};
  IdealTPRequest q{1000,100000,{1,0,0,0},{"Cgas","Cion","e-"},{}};
  auto g=solve_ion_ideal_tp(q,d).result;const double y=std::sqrt(2.)-1.;const double gas=1/(1-y);

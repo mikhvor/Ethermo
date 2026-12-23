@@ -104,3 +104,57 @@ for pressure in (450000.0, 1000000.0):
         got = result["properties"][key]/basis
         assert abs(got-expected) < 1e-7*max(1, abs(expected)), (pressure, key, got, expected)
     print(f"DOS MX {pressure/1e6:g} MPa: amounts max error {error:.3g}; H/S/G/Cp and balances agree")
+
+
+def check_oxide_solution(ion, alpha, pressure):
+    # The binary solution can evaporate while a separate sodium oxide
+    # phase remains. Allow VCS to choose both phases independently.
+    feed = {"K": 1., "Na": 1., "O": alpha, "Ar": alpha / 2}
+    scale = 1 / (.0390983 + .02298977 + .0159994 * alpha + .039948 * alpha / 2)
+    with tempfile.TemporaryDirectory() as temp:
+        path = Path(temp) / "fuel.inp"
+        path.write_text(f"<{ion}>P={pressure},T=1000,1050,1080,1100,1150,1200,1300,1400,"
+                        f"FUEL=(K1Na),OX=(O2Ar),ALPHA={alpha},MX1=k*Na,k*K;", encoding="ascii")
+        proc = subprocess.run([str(exe), "--dos-file", str(path)], capture_output=True, check=True)
+    points = json.loads(proc.stdout)["points"]
+    assert len(points) == 8
+    for point in points:
+        assert point["status"] == "ok"
+        result = point["result"]
+        t = result["temperature_K"]
+        ids = point["candidates"]
+        specs, kinds, _ = nasa.load_species(ids)
+        gases = [n for n in ids if kinds[n] == "gas"]
+        solids = [n for n in ids if kinds[n] == "condensed"]
+        liquids = ["K(L)", "Na(L)"]
+        # Apply the same negligible-volume limit to every condensate,
+        # including the oxides outside the solution.
+        for n in solids:
+            record = dict(specs[n].input_data)
+            record["equation-of-state"] = {"model": "constant-volume", "molar-density": "1.0e9 kmol/m^3"}
+            specs[n] = ct.Species.from_dict(record)
+        vapor = ct.Solution(name="gas", thermo="ideal-gas", species=[specs[n] for n in gases])
+        solution = ct.Solution(name="solution", thermo="ideal-condensed", species=[specs[n] for n in liquids])
+        vapor.TPX = t, pressure * 1e6, feed
+        solution.TPX = t, pressure * 1e6, {"K(L)": .5, "Na(L)": .5}
+        initial = [(vapor, sum(feed.values())), (solution, 0)]
+        for n in solids:
+            if n not in liquids:
+                oxide = ct.Solution(name=n, thermo="fixed-stoichiometry", species=[specs[n]])
+                oxide.TP = t, pressure * 1e6
+                initial.append((oxide, 0))
+        system = ct.Mixture(initial)
+        system.T, system.P = t, pressure * 1e6
+        system.equilibrate("TP", solver="vcs", rtol=1e-12, max_steps=10000)
+        expected = dict(zip(system.species_names, system.species_moles * scale))
+        actual = {a["name"]: a["amount_mol"] for a in result["species"]}
+        assert set(actual) == set(expected)
+        worst = max((abs(actual[n] - expected[n]), n) for n in ids)
+        assert worst[0] < 2e-6, (ion, alpha, pressure, t, worst)
+
+
+for mode in ("Noion", "Ion"):
+    for ratio in (.1, .2):
+        for p_mpa in (.1, .2):
+            check_oxide_solution(mode, ratio, p_mpa)
+print("DOS MX FUEL/OX: 64 states with separate oxides agree with Cantera")

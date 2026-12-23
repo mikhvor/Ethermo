@@ -101,8 +101,17 @@ result = hp['points'][0]['result']
 near(result['tp_result']['temperature_K'], 320, 1e-6)
 near(result['enthalpy_residual_J'], 0, 1e-4)
 check(result['tp_result'], 320, atoms)
-missing = run('<Noion<NoSol>P=.1,T=300,(100%C);')
-assert missing.returncode != 0 and 'C(gr)' in (missing.stderr + missing.stdout)
+# NoSol may synthesize carbon liquid within its documented interval.
+carbon = run('<Noion<NoSol>P=.1,T=300,(100%C);')
+assert carbon.returncode == 0, carbon.stderr
+doc = json.loads(carbon.stdout)
+assert doc['no_sol']['carbon_model']
+assert {'solid': 'C(gr)', 'liquid': 'C(L)'} in doc['no_sol']['mappings']
+species = {s['name']: s['amount_mol'] for s in doc['points'][0]['result']['species']}
+assert 'C(gr)' not in species
+near(species['C(L)'], doc['input']['element_moles']['C'])
+outside = run('<Noion<NoSol>P=.1,T=6001,(100%C);')
+assert outside.returncode != 0 and '6000' in outside.stderr
 after = subprocess.run([str(exe), '--catalog'], capture_output=True, check=True).stdout
 assert before == after, 'NoSol modified the original catalog'
-print('NoSol Na: NASA9/Cantera continuity, TP and inverse HP verified; missing liquid rejected')
+print('NoSol Na continuity, TP, inverse HP and carbon model limits verified')

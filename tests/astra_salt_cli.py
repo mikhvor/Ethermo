@@ -104,11 +104,12 @@ def check_point(doc, point, t, elements, ionized, records, *, result_key=None):
     if ionized:
         expected.add("e-")
         info = point["thermodynamic_data"]
-        assert info["kind"] == "mixed_pinned_nasa_astra_unverified"
+        assert info["kind"] == "local_astra_bas_unverified"
         active = {r["species"]: r for r in info["species"]}
         assert len(info["species"]) == len(expected)
         for name, row in active.items():
-            assert row["source"] == ("NASA9_pinned" if name == "e-" else "ASTRA.BAS")
+            assert row["source"] == ("ASTRA.4/pc" if name == "e-" else "ASTRA.BAS")
+        assert (active["e-"]["minimum_K"], active["e-"]["maximum_K"]) == (1, 100000)
     else:
         intervals = point["astra_intervals"] if "astra_intervals" in point else doc["thermodynamic_data"]["astra_intervals"]
         # Inverse solves report just the rows used at the recovered temperature.
@@ -147,8 +148,16 @@ def check_point(doc, point, t, elements, ionized, records, *, result_key=None):
         log_activity = 0 if name.endswith("(c)") else math.log(amounts[name] / gas * state["pressure_Pa"] / 101325)
         mu[name] = (v[9] / t - v[2] - v[3] * math.log(t / 10000)) * 4.184 / R + log_activity
         entropy += amounts[name] * ((v[2] + v[3] * (1 + math.log(t / 10000))) * 4.184 - R * log_activity)
-    if not ionized:  # The electron uses a separate NASA polynomial.
-        close(state["properties"]["entropy_J_per_K"], entropy)
+    if ionized:
+        # ASTRA.4/pc uses Phi_e = f1 + f2 ln(x) + f4/x, x = T/10000.
+        # The last term contributes to Gibbs energy but cancels in entropy.
+        assert amounts["e-"] > 0 and amounts["Cl-"] > 0
+        log_activity = math.log(amounts["e-"] / gas * state["pressure_Pa"] / 101325)
+        x = t / 10000
+        mu["e-"] = -(17.471 + 4.9682 * math.log(x) + .1456 / x) * 4.184 / R + log_activity
+        entropy += amounts["e-"] * ((17.471 + 4.9682 * (1 + math.log(x))) * 4.184 - R * log_activity)
+        assert abs(mu["Cl-"] - mu["Cl"] - mu["e-"]) < 1e-8
+    close(state["properties"]["entropy_J_per_K"], entropy)
     if "NaCl(c)" in expected:
         residual = mu["NaCl"] - mu["NaCl(c)"]
         assert residual <= 1e-8 and (amounts["NaCl(c)"] == 0 or abs(residual) < 1e-8)
@@ -160,7 +169,6 @@ def check_point(doc, point, t, elements, ionized, records, *, result_key=None):
         else:
             assert abs(residual) < 1e-8, (name, residual)
     if ionized:
-        assert amounts["e-"] > 0 and amounts["Cl-"] > 0
         close(sum(n for name, n in amounts.items() if name.endswith("+")), amounts["Cl-"] + amounts["e-"])
         for ion in (REPEATED | {"N+", "N2+"}) & expected:
             # Balance each cation with Cl- to cancel the electron polynomial.
@@ -235,7 +243,9 @@ def check_fixed_lithium(exe, data):
     def checked_state(doc, key=None):
         info = doc["thermodynamic_data"]
         assert doc["status"] == "partial" and info["local_astra_catalog_source"] == "ASTRA.BAS"
-        assert info["kind"] == "mixed_pinned_nasa_astra_unverified"
+        assert info["kind"] == "local_astra_bas_unverified"
+        assert info["source_standard_pressure_Pa"] == 101325
+        assert info["implicit_electron"]["source"] == "ASTRA.4/pc"
         if sys.platform == "win32":
             assert info["local_astra_catalog_sha256"] == hashlib.sha256(data).hexdigest()
         fixed, = doc["fixed_species"]
@@ -246,7 +256,7 @@ def check_fixed_lithium(exe, data):
         fits = point["thermodynamic_data"]["species"]
         assert len(fits) == len(expected)
         assert {r["species"]: r["source"] for r in fits} == {
-            name: "NASA9_pinned" if name == "e-" else "ASTRA.BAS" for name in expected}
+            name: "ASTRA.4/pc" if name == "e-" else "ASTRA.BAS" for name in expected}
         state = point["result"][key] if key else point["result"]
         assert state["ionized"] and abs(state["temperature_K"] - 2000) < .0003
         amounts = {sp["name"]: sp["amount_mol"] for sp in state["species"]}
@@ -312,12 +322,15 @@ def check_fixed_charge_pair(exe):
     assert "Cl+" in fallback["points"][0]["candidates"]
 
 
-def check_incomplete(doc):
-    assert doc["status"] == "partial" and doc["thermodynamic_data"]["kind"] == "NASA9_pinned"
+def check_nasa_salt(doc):
+    assert doc["status"] == "complete" and doc["thermodynamic_data"]["kind"] == "NASA9_pinned"
     assert "local_astra_catalog_source" not in doc["thermodynamic_data"]
     point, = doc["points"]
-    assert point["status"] == "ok" and "NaCl" not in point["candidates"]
-    assert any("NaCl" in w and "неполон" in w for w in point["warnings"])
+    assert point["status"] == "ok" and {"NaCl", "Na2Cl2", "NaCl(L)"} <= set(point["candidates"])
+    n = {s["name"]: s["amount_mol"] for s in point["result"]["species"]}
+    assert n["NaCl"] > 3 and n["Na2Cl2"] > 0
+    assert any("NaCl" in w and "NASA" in w and "DOSBox" in w for w in point["warnings"])
+    assert not any("неполон" in w for w in point["warnings"])
 
 
 def check_trace_balance(exe):
@@ -419,20 +432,53 @@ def check_mx_source(exe, data):
         if not installed:
             assert "KNa" not in doc["points"][0]["candidates"]
             assert any("NASA" in w and "DEL" in w for w in doc["warnings"])
-    # The synthetic BAS has a condensed fit boundary at 1500 K. NASA
-    # supplies a continuous phase over the requested search interval.
+    # K and Na remain liquid on both sides of the synthetic 1500 K
+    # table join. Search the installed data without a NASA substitution.
+    limits = ("--t-min", "1490", "--t-max", "1510")
+    for mode in ("Noion", "Ion"):
+        for temperature in (1495, 1500, 1505):
+            direct_job = source.replace("Noion", mode).replace("1300", str(temperature))
+            direct = invoke(exe, direct_job)["points"][0]["result"]
+            target = direct["properties"]["enthalpy_J"]/1000
+            inverse = invoke(exe, direct_job.replace(f"T={temperature}", f"I={target:.17g}"), *limits)
+            assert inverse["thermodynamic_data"]["local_astra_catalog_source"] == "ASTRA.BAS"
+            assert not any("Для всего задания" in w for w in inverse["warnings"])
+            state = inverse["points"][0]["result"]["tp_result"]
+            close(state["temperature_K"], temperature)
+            assert {a["name"] for a in state["species"] if a.get("solution_group") == "MX1"} == {"K(c)", "Na(c)"}
+    # Without the installed catalog, solutions still use the NASA data.
     bas.unlink()
     direct = invoke(exe, source.replace("1300", "1500"), expected=0)
     target = direct["points"][0]["result"]["properties"]["enthalpy_J"]/1000
-    bas.write_bytes(data)
-    inverse = invoke(exe, source.replace("T=1300", f"I={target:.15g}"),
-                     "--t-min", "1490", "--t-max", "1510", expected=0)
+    inverse = invoke(exe, source.replace("T=1300", f"I={target:.15g}"), *limits, expected=0)
     assert inverse["thermodynamic_data"]["kind"] == "NASA9_pinned"
-    assert any("NASA" in w and "границу" in w for w in inverse["warnings"])
     close(inverse["points"][0]["result"]["tp_result"]["temperature_K"], 1500)
+    bas.write_bytes(data)
     explicit = invoke(exe, source, "--candidates", "K,Na,K2,Na2,KNa,K(L),Na(L)", expected=0)
     assert explicit["thermodynamic_data"]["kind"] == "NASA9_pinned"
     assert not any("ASTRA.BAS" in w for w in explicit["warnings"])
+
+
+def check_incomp_inactive_del(exe):
+    # The installed NaCl(c) must remain distinct from NASA's phase fits.
+    # An unrelated DEL must not switch this row away
+    # from BAS when it is run separately from the nitrogen composition.
+    table = ";\nAr,300,6000,50,5,0,0,0,0,0,0;\nEND"
+    for axis in ("P=.1", "V=1"):
+        prefix = f"<Noion<Incomp>{axis},T=1000,"
+        grid = invoke(exe, prefix + "(N0%N2),(N1%NaCl),(80%Ar),N0=20,0,N1=0,20,DEL=N2" + table)
+        nitrogen, salt = grid["points"]
+        assert nitrogen["status"] == "ok" and "N2" not in nitrogen["candidates"]
+        single = invoke(exe, prefix + SALT + ",DEL=N2" + table)
+        assert single["excluded_species"] == grid["excluded_species"] == [{"input": "N2", "resolved": "N2"}]
+        reference, = invoke(exe, prefix + SALT + table)["points"]
+        for point in (salt, single["points"][0]):
+            assert point["status"] == "ok" and point["incomp_base"] == "ASTRA.BAS"
+            assert {"NaCl", "NaCl(c)"} <= set(point["candidates"]) == set(reference["candidates"])
+            close(point["result"]["properties"]["enthalpy_J"], reference["result"]["properties"]["enthalpy_J"])
+        argon = invoke(exe, prefix + "(100%Ar),DEL=K*NaCl" + table)
+        assert argon["excluded_species"] == [{"input": "K*NaCl", "resolved": "NaCl(c)"}]
+        assert argon["points"][0]["status"] == "ok" and argon["points"][0]["candidates"] == ["Ar"]
 
 
 def check_install(exe):
@@ -441,9 +487,17 @@ def check_install(exe):
     plain = f"<Noion>P=.1,T=2500,{SALT};"
     ion = plain.replace("<Noion>", "<Ion>")
     for job in (plain, ion):
-        check_incomplete(invoke(exe, job))
-        report = invoke(exe, job, "--dos-output")
-        assert any("NaCl" in line and "неполон" in line for line in report.splitlines())
+        check_nasa_salt(invoke(exe, job, expected=0))
+        report = invoke(exe, job, "--dos-output", expected=0)
+        assert any("NaCl" in line and "NASA" in line and "DOSBox" in line for line in report.splitlines())
+
+    for coord in ("P=.1", "V=1"):
+        salts = f"<Noion>{coord},T=850,1500,(55%K1Cl),(35%NaCl),(10%Ar),DEL=K,Na,Cl,Cl2;"
+        solid, liquid = invoke(exe, salts, expected=0)["points"]
+        for point, phase in ((solid, "(cr)"), (liquid, "(L)")):
+            assert point["status"] == "ok"
+            assert {"KCl", "K2Cl2", "KCl"+phase, "NaCl", "Na2Cl2", "NaCl"+phase} <= set(point["candidates"])
+            assert any("NaKCl2" in w and "DOSBox" in w for w in point["warnings"])
 
     calcium_job = f"<Noion>P=.1,T=1500,{EARTH_SALTS[0][0]};"
     fallback = invoke(exe, calcium_job)
@@ -456,6 +510,7 @@ def check_install(exe):
     data, records = fixture()
     check_mx_source(exe, data)
     bas.write_bytes(data)
+    check_incomp_inactive_del(exe)
     check_fixed_lithium(exe, data)
     check_fixed_charge_pair(exe)
     check_condensed_entropy(exe, records)
@@ -480,7 +535,7 @@ def check_install(exe):
                 info = doc["thermodynamic_data"]
                 assert doc["status"] == "partial" and info.get("local_astra_catalog_source") == "ASTRA.BAS", (
                     mode, coord, mix, info["kind"], doc["warnings"])
-                assert info["kind"] == ("mixed_pinned_nasa_astra_unverified" if ionized else "local_astra_bas_unverified")
+                assert info["kind"] == "local_astra_bas_unverified"
                 if sys.platform == "win32":
                     assert info["local_astra_catalog_sha256"] == hashlib.sha256(data).hexdigest()
                 assert len(doc["points"]) == len(temps)
@@ -544,8 +599,8 @@ def check_install(exe):
     bad = bytearray(data)
     struct.pack_into("<I", bad, offset(records["N2+"][-1][0], 18), 0)
     bas.write_bytes(bad)
-    fallback = invoke(exe, f"<Ion>P=.1,T=2500,{NITROGEN_SALTS[0][0]};")
-    check_incomplete(fallback)
+    fallback = invoke(exe, f"<Ion>P=.1,T=2500,{NITROGEN_SALTS[0][0]};", expected=0)
+    check_nasa_salt(fallback)
     assert any("ASTRA.BAS" in w and "N2+" in w for w in fallback["warnings"])
     assert invoke(exe, with_n)["thermodynamic_data"]["kind"] == "local_astra_bas_unverified"
 
@@ -570,8 +625,8 @@ def check_install(exe):
     bad = bytearray(data)
     struct.pack_into("<I", bad, offset(records["Na+"][-1][0], 18), 0)
     bas.write_bytes(bad)
-    fallback = invoke(exe, ion)
-    check_incomplete(fallback)
+    fallback = invoke(exe, ion, expected=0)
+    check_nasa_salt(fallback)
     assert any("ASTRA.BAS" in w and "Na+" in w for w in fallback["warnings"])
     assert invoke(exe, plain)["thermodynamic_data"]["kind"] == "local_astra_bas_unverified"
 

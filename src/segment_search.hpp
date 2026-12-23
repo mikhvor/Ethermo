@@ -42,6 +42,7 @@ struct SegmentPointInput {
     std::map<std::string,std::vector<std::string>> fixed_condensates;
     bool allow_negligible_traces{};
     bool allow_fixed_condensate_volume{};
+    bool allow_forced_zeros{};
 };
 struct SegmentPlannerLimits {
     std::size_t max_points{256};

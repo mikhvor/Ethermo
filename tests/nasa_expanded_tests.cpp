@@ -26,6 +26,7 @@ static void relative(double value,double expected,double tolerance,const char* l
 }
 int main() { try {
     const auto& data=nasa_species();
+    check(data.size()==410,"unexpected pinned NASA catalog size");
     const auto mass=[](const char* symbol) { const auto index=element_index(symbol); if(!index) throw std::runtime_error("unknown element"); const auto value=atomic_mass_g_mol(*index); if(!value) throw std::runtime_error("missing atomic mass"); return *value; };
     check(mass("C")==12.0107 && mass("H")==1.00794 && mass("O")==15.9994 && mass("N")==14.0067,"legacy CHON masses changed");
     check(mass("Fe")==55.845 && mass("Si")==28.0855 && mass("Cl")==35.453 && mass("Co")==58.9332,"NASA atomic mass mismatch");
@@ -138,6 +139,31 @@ int main() { try {
         const auto ionic=automatic_ion_candidates(elements,1300,1300,data);
         for(const auto* name:{"K+","Na+","K-","K2+","Na-","e-"})
             check(std::find(ionic.begin(),ionic.end(),name)!=ionic.end(),"alkali ion auto candidate missing");
+    }
+    {
+        // Cantera NASA9 values from the pinned source, at 800 K for crystals
+        // and 1500 K for gases and liquids. Units are J/(mol K) and J/mol.
+        struct Chloride {const char* name;const char* metal;int count;bool condensed;double low,high,cp,h;};
+        const Chloride salts[]={
+            {"KCl","K",1,false,300,6000,38.7650411408,-168960.514569},
+            {"K2Cl2","K",2,false,300,6000,83.0443247669,-516060.547697},
+            {"NaCl","Na",1,false,300,6000,38.5891112012,-136209.756063},
+            {"Na2Cl2","Na",2,false,300,6000,82.9719639235,-465490.447624},
+            {"KCl(cr)","K",1,true,300,1044,59.2042756784,-408793.798363},
+            {"KCl(L)","K",1,true,1044,6000,71.9995896973,-334505.730458},
+            {"NaCl(cr)","Na",1,true,300,1074,60.0681850879,-383771.655227},
+            {"NaCl(L)","Na",1,true,1074,6000,67.8996130582,-309172.631843}};
+        for(const auto& row:salts) {
+            const auto& sp=find_species(data,row.name);
+            ElementVector atoms{};
+            atoms[*element_index(row.metal)]=atoms[*element_index("Cl")]=row.count;
+            check(sp.atoms==atoms && sp.condensed==row.condensed && sp.charge==0,"alkali chloride identity");
+            check(!sp.intervals.empty() && sp.intervals.front().minimum_K==row.low &&
+                  sp.intervals.back().maximum_K==row.high,"alkali chloride range");
+            const auto props=nasa_properties(sp,row.high<1500?800:1500);
+            check(std::abs(props.cp_J_mol_K-row.cp)<1e-8 && std::abs(props.h_J_mol-row.h)<1e-5,
+                  "alkali chloride NASA9 properties");
+        }
     }
     {
         ElementVector atoms{}; atoms[*element_index("Na")]=1; atoms[*element_index("O")]=1; atoms[*element_index("H")]=1;

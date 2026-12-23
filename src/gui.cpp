@@ -55,7 +55,7 @@ struct StateWork {
     std::shared_ptr<ethermo::CancellationState> cancel=std::make_shared<ethermo::CancellationState>();
     std::atomic<bool> done{false};
     std::string text, json;
-    bool complete=false, error=false;
+    bool complete=false, all_points_ok=false, error=false;
     size_t generation=0;
 };
 std::shared_ptr<StateWork> state_work;
@@ -564,6 +564,9 @@ void calculate_state(HWND window) {
                     result.report_input_count=report_count;
                     work->text=ethermo::dos_report(result); work->json=ethermo::dos_json(result);
                     work->complete=result.status=="complete";
+                    work->all_points_ok=!result.points.empty() &&
+                        std::all_of(result.points.begin(),result.points.end(),
+                                    [](const auto& p){return p.has_full_result();});
                 } catch(const std::exception& e) {work->error=true;work->text=std::string("Ошибка: ")+e.what();}
                   catch(...) {work->error=true;work->text="Ошибка расчёта";}
                 work->done.store(true,std::memory_order_release);
@@ -652,7 +655,10 @@ std::string dos_editor_bytes(const std::wstring& text) {
         }
     }
     if (lines.empty()) return {};
-    if (lines.size()>static_cast<size_t>(INT_MAX)) throw std::runtime_error("Задание слишком велико");
+    // The reader limits file bytes and the parser limits decoded UTF-8.
+    // CRLF expansion can push a valid editor buffer past either limit.
+    if (lines.size()>ethermo::dos_source_limit || utf8(lines).size()>ethermo::dos_source_limit)
+        throw std::runtime_error("Задание с переносами строк DOS превышает 1 МиБ. Сократите текст перед сохранением.");
     const int length=static_cast<int>(lines.size());
     std::string encoded(lines.size(),'\0'); // CP866 is a single-byte code page.
     BOOL replaced=FALSE;
@@ -850,7 +856,7 @@ void create_astra_pages(HWND window) {
     EnableWindow(box(true,0,L"Недоступно",150,166,115),FALSE);
     txt(true,L"P выхода, МПа",285,172,130);
     EnableWindow(box(true,0,L"Недоступно",420,166,115),FALSE);
-    txt(true,L"Идеальный MX: P,T/I/S; V,T/U/S (Noion).",555,172,385);
+    txt(true,L"Идеальный MX с Ion и Noion (P,T/I/S и V,T/U/S)",555,172,385);
     txt(true,L"Продукты (пусто: авто)",15,207,150);
     box(true,fuel_candidates_id,L"",165,203,775);
     txt(true,L"Энтальпии вводятся пользователем; их источник и условия не проверены.",15,237,900);
@@ -998,7 +1004,8 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lpar
                 SetDlgItemTextW(window,state_status_id,work->cancel->cancelled() && !work->complete?
                     (work->error?L"Расчёт отменён":L"Расчёт отменён; частичные результаты доступны в отчёте."):
                     work->error?L"Ошибка задания":work->complete?L"Расчёт завершён; ограничения указаны в отчёте.":
-                    L"Расчёт неполный: проверьте ошибки точек в отчёте.");
+                    work->all_points_ok?L"Все точки рассчитаны. Проверьте ограничения и предупреждения в отчёте.":
+                    L"Расчёт неполный. Проверьте результаты отдельных точек в отчёте.");
             }
             // Publish readiness only after the report, Save button and status agree.
             EnableWindow(GetDlgItem(window,fuel_calculate_id),TRUE);

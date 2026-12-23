@@ -5,6 +5,23 @@
 using namespace ethermo;
 void check(bool x,const char* m){if(!x)throw std::runtime_error(m);}
 int main(int argc,char** argv){try{
+ // At a shared endpoint ASTRA.BAS selects the lower fit, NASA the upper.
+ for(bool bas:{false,true}){
+  Interval lower{1000,1200,{}};lower.coefficients[2]=3.5;
+  auto upper=lower;upper.minimum_K=1200;upper.maximum_K=1500;upper.coefficients[8]=1;
+  Species carbon{"C(c)",{1},true,{lower,upper},false,0,bas?"local_astra_bas_unverified":""};
+  auto discontinuous=[&](double lo,double hi){
+   try{validate_mx_ps_species_range(carbon,lo,hi);}
+   catch(const std::runtime_error& e){
+    if(std::string(e.what()).find("Discontinuous MX P,S")==0)return true;
+    throw;
+   }
+   return false;
+  };
+  check(discontinuous(1199.9,1200)==!bas,"MX P,S entropy jump at upper bound");
+  check(discontinuous(1200,1200.1)==bas,"MX P,S entropy jump at lower bound");
+  check(discontinuous(std::nextafter(1200.,0.),1200.1),"MX P,S entropy jump inside bracket");
+ }
  const auto& data=nasa_species();
  const std::vector<std::string> gas{"K","Na","K2","Na2","KNa"};
  const std::vector<std::vector<std::string>> groups{{"K(L)","Na(L)"}};

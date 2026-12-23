@@ -1,0 +1,315 @@
+#pragma once
+#include "condensed_tv.hpp"
+#include "centered_determinant.hpp"
+#include "ideal_equilibrium.hpp"
+#include <limits>
+
+namespace ethermo::detail {
+inline std::array<double,3> solution_triple(const ElementVector& atoms,const std::vector<int>& core){
+ return {atoms[core[0]],atoms[core[1]],atoms[core[2]]};
+}
+
+// The standard Newton iteration can pass all bulk tolerances with a
+// fictitious vapor, or with the wrong sign of a very small excess.
+inline void check_binary_traces(const Request& req,const IdealTPRequest& request,
+        const std::vector<int>& active_elements,const std::vector<int>& recovered_core,
+        const std::vector<const Species*>& ordered,const Result& result,double gas_moles){
+ if(active_elements.size()<3 || request.gas_species.empty())return;
+ std::vector<int> core=recovered_core;
+ if(core.empty()){
+  size_t first=ordered.size(),offset=request.gas_species.size();
+  for(const auto& group:request.condensed_groups){
+   if(group.size()>1){
+    if(first!=ordered.size() || group.size()!=2)return;
+    first=offset;
+   }
+   offset+=group.size();
+  }
+  if(first==ordered.size())return;
+  if(active_elements.size()==3 && result.amounts[first].moles==0)return;
+  const auto split=ordered.begin()+request.gas_species.size();
+  std::vector<const Species*> gases(ordered.begin(),split),solids(split,ordered.end());
+  core=coupled_phase_elements(req,active_elements,{gases,{}},{solids,{}});
+ }
+ if(core.size()!=3)return;
+ if(gas_moles==0){
+  // Two independent columns alone have no third, nontrivial trace
+  // balance. The unscaled inventory must lie exactly in their span.
+  std::vector<const Species*> present;
+  for(size_t i=0;i<ordered.size();++i)
+   if(result.amounts[i].moles>0)present.push_back(ordered[i]);
+  if(present.size()==2 && independent_condensates(present,req.element_moles)){
+   if(exact_centered_determinant(solution_triple(req.element_moles,core),solution_triple(present[0]->atoms,core),
+                                 solution_triple(present[1]->atoms,core))!=0)
+    throw TPNumericalError("Nonzero excess in gas-free MX solution");
+   return;
+  }
+ }
+ verify_solution_traces(req,core,ordered,result);
+}
+
+// In a gas-free state the feed fixes both solution amounts. Starting
+// at equal activities could predict an unstable vapor at the very first
+// trial, even though the actual mixture has a lower vapor pressure.
+inline double feed_log_ratio(const Request& req,const std::vector<int>& active_elements,
+                              const Species& left,const Species& right){
+ const auto feed=solution_triple(req.element_moles,active_elements);
+ const auto a=solution_triple(left.atoms,active_elements),b=solution_triple(right.atoms,active_elements);
+ if(exact_centered_determinant(feed,a,b)!=0)return 0;
+ for(size_t i=0;i<3;++i){
+  std::array<double,3> axis{};
+  axis[i]=1;
+  const double first=exact_centered_determinant(feed,b,axis);
+  const double second=exact_centered_determinant(a,feed,axis);
+  if(first!=0 && second!=0 && std::signbit(first)==std::signbit(second))
+   return std::log(std::abs(first))-std::log(std::abs(second));
+ }
+ return 0;
+}
+
+// A three-element inventory can sustain a binary solution together
+// with two independent pure solids. Treating the two members as pure
+// would require four constraints. Instead, use the three saturated
+// solids to start Newton with the original solution activity equation.
+template<class Kernel,class Phases>
+std::optional<typename Kernel::KernelResult> refine_solution(
+        Kernel& kernel,const Request& req,const Phases& phases,const std::vector<double>& b,
+        const std::vector<double>& n,std::vector<double> x,double scale,unsigned& iterations){
+ using V=std::vector<double>;
+ const size_t m=b.size();
+ std::vector<size_t> active;
+ for(size_t k=0;k<n.size();++k)if(n[k]>0){
+  active.push_back(k);
+  x.push_back(n[k]/scale);
+ }
+ if(active.size()!=4)return {};
+ for(int step=0;step<12 && iterations<12000;++step){
+  if(req.budget)req.budget->checkpoint();
+  for(size_t i=m;i<x.size();++i)
+   if(!(x[i]>=std::numeric_limits<double>::min()) || !std::isfinite(x[i]*scale) ||
+      x[i]*scale<std::numeric_limits<double>::min())return {};
+  ++iterations;
+  auto y=kernel.trial(phases,b,active,x);
+  const double err=kernel.norm(y.residual);
+  if(!std::isfinite(err))return {};
+  if(err<1e-12){
+   (void)kernel.linear(y.jac,V(x.size(),1));
+   for(size_t k=0;k<n.size();++k)
+    if(n[k]==0 && !(y.phases[k].logz-phases[k].target < -1e-8))return {};
+   return kernel.finish(phases,b,active,x,y,scale,iterations);
+  }
+  V rhs=y.residual;
+  for(double& v:rhs)v=-v;
+  const auto dx=kernel.linear(y.jac,rhs);
+  if(!std::isfinite(kernel.norm(dx)))return {};
+  double alpha=1;
+  for(size_t i=m;i<x.size();++i)
+   if(dx[i]<0)alpha=std::min(alpha,-.99*x[i]/dx[i]);
+  bool accepted=false;
+  for(int ls=0;ls<16;++ls){
+   V next=x;
+   for(size_t i=0;i<next.size();++i)next[i]+=alpha*dx[i];
+   if(kernel.norm(kernel.trial(phases,b,active,next).residual)<err){
+    x=std::move(next);accepted=true;break;
+   }
+   alpha*=.5;
+  }
+  if(!accepted)return {};
+ }
+ return {};
+}
+
+// Near disappearance of a binary solution, the saturated pair may
+// cease to bracket its composition. Use neutral atomic partial pressures
+// from a pure-phase solve as initial element potentials. Active phases,
+// stability and all amounts are recomputed with the original solution.
+template<class Kernel,class Phases>
+auto retry_from_pure(Kernel& kernel,const Phases& phases,std::vector<double> b,
+        const std::vector<const Species*>& ordered,const std::vector<size_t>& groups,
+        const Result& pure,const Request& req,const std::vector<int>& elements,std::vector<int>& core){
+ // An unavailable initial guess says nothing about singularity. Let
+ // the caller keep the original failure until an iteration starts.
+ const auto fail=[](){throw TPNumericalError("MX pure-phase start unavailable");};
+ if(elements.size()<4 || phases.empty() || groups.empty() || groups.front()!=0 ||
+    groups.size()!=ordered.size() || ordered.size()!=pure.amounts.size() ||
+    pure.temperature_K!=req.temperature_K || pure.pressure_Pa!=req.pressure_Pa)fail();
+ const auto gas_count=phases.front().members.size();
+ const std::vector<const Species*> gases(ordered.begin(),ordered.begin()+gas_count);
+ const std::vector<const Species*> solids(ordered.begin()+gas_count,ordered.end());
+ core=coupled_phase_elements(req,elements,{gases,{}},{solids,{}});
+ if(core.size()!=3)fail();
+ const double scale=*std::max_element(b.begin(),b.end());
+ for(auto& n:b){n/=scale;if(!(n>1e-12))fail();}
+ std::vector<double> n(phases.size());
+ for(size_t i=0;i<ordered.size();++i){
+  if(req.budget)req.budget->checkpoint();
+  const auto& a=pure.amounts[i];
+  if(groups[i]>=n.size() || a.name!=ordered[i]->name || !std::isfinite(a.moles) || a.moles<0)fail();
+  n[groups[i]]+=a.moles;
+ }
+ if(!(n[0]>0) || !std::isfinite(n[0]))fail();
+ std::vector<double> lambda(elements.size(),INFINITY);
+ const double correction=phases.front().target-std::log(n[0]);
+ for(size_t i=0;i<gas_count;++i){
+  if(req.budget)req.budget->checkpoint();
+  const auto& atom=phases.front().members[i];
+  const auto& a=pure.amounts[i];
+  if(ordered[i]->charge || a.trace || !(a.moles>=std::numeric_limits<double>::min()))continue;
+  const auto it=std::find(atom.a.begin(),atom.a.end(),1.);
+  if(it==atom.a.end() || std::count_if(atom.a.begin(),atom.a.end(),[](double x){return x>0;})!=1)continue;
+  lambda[it-atom.a.begin()]=atom.g+std::log(a.moles)+correction;
+ }
+ if(!std::isfinite(kernel.norm(lambda)))fail();
+ std::vector<size_t> active;
+ for(size_t k=0;k<n.size();++k)if(n[k]>0){
+  n[k]/=scale;
+  if(!std::isfinite(n[k]) || !(n[k]>=std::numeric_limits<double>::min()))fail();
+  active.push_back(k);
+ }
+ return kernel.solve_active(phases,b,scale,std::move(lambda),std::move(n),std::move(active),0,true);
+}
+
+// Shared by the neutral and charge-balanced kernels. Only the gas
+// partition differs. Recompute the final state with the original costs.
+template<class Kernel,class Phases>
+typename Kernel::KernelResult saturated_binary(
+        Kernel& kernel,Phases& phases,const std::vector<double>& inventory,
+        const Request& req,const std::vector<int>& active_elements,
+        const std::vector<const Species*>& ordered,std::vector<int>& core,bool allow_projection){
+ using V=std::vector<double>;
+ const bool pair_tv=req.volume_m3 && active_elements.size()==2 && phases.size()==2;
+ if((active_elements.size()<3 && !pair_tv) || (req.volume_m3 && !(*req.volume_m3>0)))throw TPSingularError("singular");
+ const size_t gas_count=phases.front().members.size();
+ std::vector<const Species*> gas(ordered.begin(),ordered.begin()+gas_count);
+ std::vector<const Species*> solid(ordered.begin()+gas_count,ordered.end());
+ V gas_g,solid_g;
+ std::vector<size_t> groups;
+ size_t first=solid.size();
+ for(const auto& sp:phases.front().members)gas_g.push_back(sp.g);
+ for(size_t k=1;k<phases.size();++k){
+  if(req.budget)req.budget->checkpoint();
+  if(phases[k].members.size()!=1){
+   if(first!=solid.size() || phases[k].members.size()!=2)throw TPSingularError("singular");
+   first=groups.size();
+  }
+  for(const auto& sp:phases[k].members){groups.push_back(k);solid_g.push_back(sp.g);}
+ }
+ if(first==solid.size())throw TPSingularError("singular");
+ if(pair_tv) {
+  // Two independent component formulas determine both potentials at
+  // fixed activity. Absolute vapor amounts then follow from the volume.
+  if(!gas_count || !independent_condensates(solid,req.element_moles))throw TPSingularError("singular");
+ } else core=coupled_phase_elements(req,active_elements,{gas,gas_g},{solid,solid_g});
+ const double scale=*std::max_element(inventory.begin(),inventory.end());
+ V b=inventory;
+ for(auto& n:b){n/=scale;if(!(n>1e-12))throw TPSingularError("singular");}
+ if(!pair_tv && core.size()!=3){
+  if(!allow_projection || req.volume_m3 || active_elements.size()<4)throw TPSingularError("singular");
+  auto seed=projected_solution_seed(req,active_elements,core.size(),{gas,gas_g},{solid,solid_g},groups,scale);
+  if(!seed)throw TPSingularError("singular");
+  return kernel.projected(phases,b,scale,*seed);
+ }
+ const PhaseCandidates gases{gas,gas_g};
+ // Monatomic gas species span the active elements. With a carrier,
+ // its inventory fixes the gas amount independently of the solution.
+ for(size_t e=0;e<active_elements.size();++e){
+  if(req.budget)req.budget->checkpoint();
+  if(std::none_of(gases.species.begin(),gases.species.end(),[&](const Species* gas){
+      return !gas->charge && gas->atoms[active_elements[e]]==1 &&
+             std::count_if(gas->atoms.begin(),gas->atoms.end(),[](double n){return n>0;})==1;
+     }))throw TPSingularError("singular");
+ }
+ // At fixed composition the two chemical potentials equal those of two
+ // pure phases shifted by log(x_i). Solve the scalar consistency equation
+ // in log(n1/n2), using the unshifted data for certification.
+ double ratio=active_elements.size()==3 && !req.volume_m3 ?
+              feed_log_ratio(req,active_elements,*solid[first],*solid[first+1]) : 0;
+ double last_ratio=0,last_error=0;
+ double lo=-INFINITY,hi=INFINITY;
+ unsigned iterations=0;
+ V shifted=solid_g;
+ for(int attempt=0;attempt<32 && iterations<12000;++attempt){
+  if(req.budget)req.budget->checkpoint();
+  const double tail=std::log1p(std::exp(-std::abs(ratio)));
+  shifted[first]=solid_g[first]+std::min(0.,ratio)-tail;
+  shifted[first+1]=solid_g[first+1]-std::max(0.,ratio)-tail;
+  const auto limit=std::min(1000u,12000-iterations);
+  auto state=pair_tv ? binary_saturation(req,active_elements,gases,{solid,shifted},limit)
+                     : ternary_saturation(req,active_elements,gases,{solid,shifted},limit,false,first);
+  if(!state)break;
+  iterations+=state->iterations;
+  V n(phases.size());
+  n[0]=std::exp(state->log_gas_moles);
+  double left=0,right=0;
+  std::vector<const Species*> present;
+  for(const auto& [j,amount]:state->solids){
+   if(j==first)left=amount;
+   if(j==first+1)right=amount;
+   n[groups[j]]+=amount;
+   present.push_back(solid[j]);
+  }
+  // A deliberately absent gas was certified on the exact feed
+  // projection. A positive vapor lost to underflow is still an error.
+  if(!(n[0]>0) && !(state->log_gas_moles==-INFINITY && left>0 && right>0))break;
+  const bool absent=left==0 && right==0;
+  // If a pure component vanishes, lower its trial activity. A point
+  // with only one component can guide the search but cannot certify MX.
+  if(!absent && (left==0 || right==0)){
+   if(!req.volume_m3 && present.size()==3 && independent_condensates(present,req.element_moles)){
+    try {
+     if(auto solution=refine_solution(kernel,req,phases,b,n,state->potentials,scale,iterations))return *solution;
+    } catch(const std::runtime_error&){ /* Continue the scalar search. */ }
+   }
+   if(left==0)hi=ratio;else lo=ratio;
+   ratio=std::isfinite(lo) && std::isfinite(hi) ? (lo+hi)*.5 : ratio+(left==0?-2.:2.);
+   last_error=0;
+   continue;
+  }
+  // An absent solution has no ratio to match. Its unshifted logz must
+  // still pass the strict inactive-phase test below.
+  const double residual=absent ? 0. : std::log(left)-std::log(right)-ratio;
+  if(!std::isfinite(residual))break;
+  if(std::abs(residual)<2e-13){
+   // If a member is near depletion the bulk residual alone cannot
+   // certify its amount. Fall back to the original pressure search.
+   if(pair_tv && std::min(left,right)<=1e-10*scale)break;
+   // Full column rank even before grouping the two components is
+   // sufficient for uniqueness. No small vapor pivot is needed here.
+   if(!independent_condensates(present,req.element_moles))break;
+   std::vector<size_t> active;
+   V x=state->potentials;
+   for(size_t k=0;k<n.size();++k)if(n[k]>0){
+    const double normalized=n[k]/scale;
+    if(!std::isfinite(normalized) || normalized<std::numeric_limits<double>::min() ||
+       !std::isfinite(normalized*scale) || normalized*scale<std::numeric_limits<double>::min())
+     throw std::runtime_error("unrepresentable active phase");
+    active.push_back(k);
+    x.push_back(normalized);
+   }
+   if(req.volume_m3){
+    const double logp=state->log_gas_moles+std::log(gas_constant)+std::log(req.temperature_K)
+                      -std::log(*req.volume_m3);
+    const double pressure=std::exp(logp);
+    if(!(pressure>=std::numeric_limits<double>::min()) || !std::isfinite(pressure))break;
+    phases.front().target=logp-std::log(standard_pressure);
+   }
+   const auto y=kernel.trial(phases,b,active,x);
+   if(!(kernel.norm(y.residual)<1e-12))break;
+   for(size_t k=0;k<phases.size();++k)
+    if(n[k]==0 && !(y.phases[k].logz-phases[k].target < -1e-8))
+     throw MXPhaseIndeterminate();
+   return kernel.finish(phases,b,active,x,y,scale,iterations);
+  }
+  double step=residual;
+  if(last_error!=0 && last_error!=residual){
+   const double secant=residual*(ratio-last_ratio)/(last_error-residual);
+   if(secant*residual>0 && std::abs(secant)<std::abs(step))step=secant;
+  }
+  last_error=residual;last_ratio=ratio;
+  if(residual>0)lo=ratio;else hi=ratio;
+  ratio+=std::clamp(step,-2.,2.);
+  if(ratio<=lo || ratio>=hi)ratio=(lo+hi)*.5;
+ }
+ throw TPSingularError("singular");
+}
+} // namespace ethermo::detail

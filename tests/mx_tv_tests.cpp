@@ -1,11 +1,134 @@
 #include "mx_tv.hpp"
+#include "ion_ideal_equilibrium.hpp"
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
 using namespace ethermo;
 void check(bool v,const char* m){if(!v)throw std::runtime_error(m);}
+void ion_volume_test(const std::vector<Species>& data) {
+ IdealTPRequest tp;
+ tp.temperature_K=1300;
+ tp.element_moles[*element_index("K")]=1;
+ tp.element_moles[*element_index("Na")]=1;
+ tp.gas_species={"K","Na","K2","Na2","KNa","K+","Na+","K-","Na-","K2+","e-"};
+ tp.condensed_groups={{"K(L)","Na(L)"}};
+ IdealTVRequest tv{tp.temperature_K,0,tp.element_moles,tp.gas_species,tp.condensed_groups};
+ // Search on either side of the starting pressure, with and without liquid.
+ for(double pressure:{70000.,450000.}) {
+  tp.pressure_Pa=pressure;
+  const auto reference=solve_ion_ideal_tp(tp,data);
+  tv.volume_m3=reference.result.properties.ideal_gas_volume_m3;
+  const auto solved=solve_ion_ideal_tv(tv,data);
+  const auto& state=solved.result;
+  check(state.ionized && state.max_kkt_residual<1e-8 && std::abs(state.pressure_Pa/pressure-1)<1e-8,
+        "ion MX pressure recovery");
+  check(solved.phase_indices==reference.phase_indices && state.amounts.size()==reference.result.amounts.size(),
+        "ion MX phase identities");
+  double positive=0,negative=0,gas=0,liquid=0;
+  for(size_t i=0;i<state.amounts.size();++i) {
+   const auto& a=state.amounts[i];
+   const auto& expected=reference.result.amounts[i];
+   check(a.name==expected.name && a.charge==expected.charge && a.condensed==expected.condensed &&
+         (expected.moles==0 ? a.moles==0 : std::abs(a.moles/expected.moles-1)<1e-7),"ion MX amount recovery");
+   if(a.condensed)liquid+=a.moles;else gas+=a.moles;
+   if(a.charge>0)positive+=a.charge*a.moles;else negative-=a.charge*a.moles;
+  }
+  check(positive>0 && std::abs(negative/positive-1)<1e-9,"ion MX charge balance");
+  check(pressure==450000 ? std::abs(liquid-.36401612)<1e-6 : liquid==0,"ion MX solution stability");
+  check(std::abs(state.properties.ideal_gas_volume_m3/tv.volume_m3-1)<1e-10 &&
+        std::abs(gas*gas_constant*tv.temperature_K/(tv.volume_m3*state.pressure_Pa)-1)<1e-10,
+        "ion MX gas volume and pressure");
+ }
+ bool rejected=false;
+ try{(void)detail::solve_ion_pure_tv(tv,data);}catch(const std::invalid_argument&){rejected=true;}
+ check(rejected,"pure ion V,T accepted an MX group");
+ auto bad=tv;bad.gas_species.pop_back();rejected=false;
+ try{(void)solve_ion_ideal_tv(bad,data);}catch(const std::invalid_argument&){rejected=true;}
+ check(rejected,"ion MX V,T accepted a gas without electrons");
+ auto charged=data;
+ for(auto& sp:charged)if(sp.name=="K(L)")sp.charge=1;
+ rejected=false;
+ try{(void)solve_ion_ideal_tv(tv,charged);}catch(const std::invalid_argument&){rejected=true;}
+ check(rejected,"ion MX V,T accepted a charged condensate");
+ CalculationBudget budget;budget.cancel();tv.budget=&budget;rejected=false;
+ try{(void)solve_ion_ideal_tv(tv,data);}catch(const CalculationCancelled&){rejected=true;}
+ check(rejected,"ion MX V,T ignored cancellation");
+}
+void molecular_volume_test() {
+ // Two monatomic vapours over an ideal solution of dimers. Both limits
+ // of the pressure search can miss the gas volume at this small V.
+ const std::vector<Species> phases{
+  {"A",{1,0,0,0},false,{},true,5,""},{"B",{0,0,0,1},false,{},true,0,""},
+  {"A2(c)",{2,0,0,0},true,{},true,0,""},{"B2(c)",{0,0,0,2},true,{},true,2,""}};
+ IdealTVRequest tv{1000,1e-7,{1,0,0,1},{"A","B"},{{"A2(c)","B2(c)"}}};
+ for(bool reverse:{false,true}) {
+  if(reverse)std::swap(tv.condensed_groups[0][0],tv.condensed_groups[0][1]);
+  const auto solved=solve_ideal_tv(tv,phases);
+  const auto& state=solved.result;
+  const auto& a=state.amounts;
+  check(a.size()==4 && solved.phase_indices==std::vector<size_t>{0,0,1,1},"molecular phase mapping");
+  const auto ga=a[0].moles,gb=a[1].moles,la=a[reverse?3:2].moles,lb=a[reverse?2:3].moles;
+  check(ga>0 && gb>0 && la>0 && lb>0 && std::abs(ga+2*la-1)<1e-9 &&
+        std::abs(gb+2*lb-1)<1e-9,"molecular element balances");
+  const double scale=gas_constant*tv.temperature_K/(tv.volume_m3*standard_pressure);
+  check(std::abs(2*(5+std::log(ga*scale))-std::log(la/(la+lb)))<1e-9 &&
+        std::abs(2*std::log(gb*scale)-2-std::log(lb/(la+lb)))<1e-9,"molecular chemical potentials");
+  check(std::abs(state.properties.ideal_gas_volume_m3/tv.volume_m3-1)<1e-10 &&
+        std::abs((ga+gb)*scale*standard_pressure/state.pressure_Pa-1)<1e-10 &&
+        state.max_kkt_residual<=1e-9,"molecular pressure verification");
+ }
+}
+void saturated_solid_volume_test() {
+ // With zero element and charge potentials, gas partial pressures are
+ // P0*exp(-g/RT). The solid activities are 3/4 and 1/4 at the same potentials.
+ const std::vector<Species> phases{
+  {"A",{1},false,{},true,32,""},{"B",{0,1},false,{},true,38,""},
+  {"AB",{1,1},false,{},true,22,""},{"A+",{1},false,{},true,34,"",1},
+  {"e-",{},false,{},true,34,"",-1},
+  {"A(cr)",{1},true,{},true,-std::log(.75),""},
+  {"AB2(cr)",{1,2},true,{},true,-std::log(.25),""}};
+ for(bool ion:{false,true})for(bool reverse:{false,true}) {
+  IdealTVRequest tv{1000,.01,{},{"A","B","AB"},{{"A(cr)","AB2(cr)"}}};
+  if(ion)tv.gas_species.insert(tv.gas_species.end(),{"A+","e-"});
+  if(reverse)std::swap(tv.condensed_groups[0][0],tv.condensed_groups[0][1]);
+  const double scale=tv.volume_m3*standard_pressure/(gas_constant*tv.temperature_K);
+  const double a=scale*std::exp(-32.),b=scale*std::exp(-38.),ab=scale*std::exp(-22.);
+  const double charged=ion ? scale*std::exp(-34.) : 0.;
+  // 1.5 mol of A(cr) and 0.5 mol of AB2(cr), plus the saturated gas.
+  tv.element_moles={2+a+ab+charged,1+b+ab};
+  const auto solved=ion ? solve_ion_ideal_tv(tv,phases) : solve_ideal_tv(tv,phases);
+  const auto& state=solved.result;
+  const auto count=tv.gas_species.size();
+  check(state.ionized==ion && state.amounts.size()==count+2 && solved.phase_indices.size()==count+2,
+        "saturated solid phase count");
+  const double expected[]={a,b,ab,charged,charged};
+  double gas=0;
+  for(size_t i=0;i<count;++i) {
+   const auto& x=state.amounts[i];
+   check(x.name==tv.gas_species[i] && !x.condensed && solved.phase_indices[i]==0 &&
+         std::abs(x.moles/expected[i]-1)<1e-9,"saturated solid vapor amount");
+   gas+=x.moles;
+  }
+  for(size_t i=0;i<2;++i) {
+   const auto& x=state.amounts[count+i];
+   check(x.name==tv.condensed_groups[0][i] && x.condensed && solved.phase_indices[count+i]==1 &&
+         std::abs(x.moles/(x.name=="A(cr)" ? 1.5 : .5)-1)<1e-9,"saturated solid component");
+  }
+  if(ion)check(state.amounts[3].charge==1 && state.amounts[4].charge==-1 &&
+               std::abs(state.amounts[3].moles/state.amounts[4].moles-1)<1e-9 &&
+               std::abs(state.charge_residual_mol/charged)<1e-9,"saturated solid charge");
+  const double pressure=standard_pressure*(a+b+ab+2*charged)/scale;
+  check(std::abs(state.pressure_Pa/pressure-1)<1e-9 &&
+        std::abs(state.properties.ideal_gas_volume_m3/tv.volume_m3-1)<1e-10 &&
+        std::abs(gas*gas_constant*tv.temperature_K/(tv.volume_m3*state.pressure_Pa)-1)<1e-10 &&
+        state.max_kkt_residual<=1e-9,"saturated solid pressure or equilibrium");
+ }
+}
 int main(){try{
+ saturated_solid_volume_test();
+ molecular_volume_test();
  const auto& data=nasa_species();
+ ion_volume_test(data);
  IdealTPRequest tp;tp.temperature_K=1300;tp.pressure_Pa=450000;
  tp.element_moles[*element_index("K")]=1;tp.element_moles[*element_index("Na")]=1;
  tp.gas_species={"K","Na","K2","Na2","KNa"};tp.condensed_groups={{"K(L)","Na(L)"}};

@@ -25,5 +25,6 @@ struct IonMXInverseResult {
 IonMXInverseResult solve_ion_mx_inverse(const IonMXInverseRequest&, IonMXProperty,
  const std::vector<Species>&, const std::vector<std::string>& gas,
  const std::vector<std::vector<std::string>>& groups, const std::vector<unsigned>& group_ids,
- const std::function<IdealTPResult(double)>& trusted_evaluator, unsigned max_iterations);
+ const std::function<IdealTPResult(double)>& trusted_evaluator, unsigned max_iterations,
+ InverseDomain domain=InverseDomain::interval);
 }

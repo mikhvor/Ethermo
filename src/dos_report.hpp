@@ -48,6 +48,7 @@ struct AstraOverlayEntry { std::string species, canonical_species; double minimu
 struct DosSpeciesDataSource {
     std::string species, source;
     double minimum_K{}, maximum_K{};
+    std::optional<double> extrapolated_to_K{};
 };
 // A single pure phase fixes the composition, but without a gas the
 // requested volume cannot determine pressure in the ASTRA model.
@@ -64,6 +65,7 @@ struct DosPoint {
     std::size_t fuel_index{};
     std::optional<double> value;
     std::optional<double> value2;
+    std::optional<double> value3; // ALPHA followed by two thermodynamic coordinates.
     std::optional<ElementVector> input_elements;
     std::optional<double> oxidizer_fuel_ratio;
     std::optional<CommandOutput> output;
@@ -72,6 +74,7 @@ struct DosPoint {
     std::optional<PSResult> ps_result;
     std::optional<VSResult> vs_result;
     std::optional<ShockResult> shock_result;
+    bool partial_shock{};
     std::optional<ShockVelocityResult> shock_velocity_result;
     std::shared_ptr<ShockPressureTrace> shock_pressure_trace;
     std::optional<EmpiricalMXResult> empirical_mx_result;
@@ -94,6 +97,7 @@ struct DosPoint {
     bool skipped{};
     std::vector<std::string> warnings;
     std::string ion_catalog_kind;
+    bool inventory_valid{}; // Source selection follows the composition and FIX balance checks.
     bool incomp_bas{}; // Explicit or installed supplement over the local binary catalog.
     Catalog catalog{Catalog::common};
     std::vector<DosSpeciesDataSource> ion_species_sources;
@@ -101,11 +105,25 @@ struct DosPoint {
     std::vector<std::pair<std::string,double>> fixed_species;
     // Alternative local states for an ambiguous ASTRA inverse point, never a selected result.
     std::vector<Result> temperature_candidates;
+    // PS needs the velocity/expansion diagnostics of each alternative.
+    std::vector<ShockResult> shock_candidates;
+    std::size_t alternative_count() const {
+        return shock_candidates.empty() ? temperature_candidates.size() : shock_candidates.size();
+    }
+    const Result& alternative(std::size_t i) const {
+        return shock_candidates.empty() ? temperature_candidates.at(i) : shock_candidates.at(i).tp_result;
+    }
     struct TemperatureHint {
         double lower_K, upper_K, temperature_K;
         bool nasa_fallback;
     };
     std::optional<TemperatureHint> temperature_hint;
+
+    // The catalog can limit the report even when every point succeeded.
+    bool has_full_result() const {
+        return !skipped && error.empty() && !empirical_mx_result && !condensate_tv && !partial_shock &&
+               (output || uv_result || ps_result || vs_result || shock_result);
+    }
 };
 struct DosResult {
     DosJob job;
@@ -145,6 +163,9 @@ struct DosResult {
     // Molar masses for condensed products, captured from the actual catalog.
     std::map<std::string, std::optional<double>> condensed_molar_mass_kg;
 };
+// A null result means the constraints did not change.
+std::unique_ptr<DosJob> skip_missing_gases(const DosJob&,const std::vector<Species>&,
+                                           const CalculationBudget*,const std::vector<Species>& identities={});
 DosResult execute_dos(const DosJob&, const DosOptions&, const std::vector<Species>&,
                       const CommandSolvers& = {solve, solve_hp},
                       std::shared_ptr<CancellationState> cancellation = {});

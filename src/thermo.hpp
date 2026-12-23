@@ -5,6 +5,7 @@
 
 #include <array>
 #include <map>
+#include <memory>
 #include <string>
 #include <vector>
 #include <functional>
@@ -17,18 +18,36 @@ namespace ethermo {
 // Numerical failure of a validated inner equilibrium iteration; distinct
 // from invalid input, malformed data, and failed physical verification.
 struct TPNumericalError : std::runtime_error { using std::runtime_error::runtime_error; };
+// Recoverable failures of the pure-phase iteration. Other numerical
+// errors, in particular failures of final verification, remain fatal.
+struct TPPhaseSearchError : TPNumericalError {
+    enum class Kind { gas_stability, condensed_stability, singular, stalled };
+    Kind kind;
+    TPPhaseSearchError(Kind cause, const std::string& message)
+        : TPNumericalError(message), kind(cause) {}
+};
+// The outer phase search refines these failures by type. HP must neither
+// skip them as ordinary TP probes nor erase their type inside a bracket.
+struct PhaseRefinementError : std::runtime_error { using std::runtime_error::runtime_error; };
 // Singular linear system during an ideal equilibrium iteration. This is a
 // numerical failure, not a proof that the physical state cannot exist.
-struct TPSingularError : std::runtime_error { using std::runtime_error::runtime_error; };
+struct TPSingularError : PhaseRefinementError { using PhaseRefinementError::PhaseRefinementError; };
 // An otherwise converged gas state contains a fraction or amount below
 // the normal floating point range. Do not substitute zero for that species.
 struct GasFractionUnderflow : std::runtime_error { using std::runtime_error::runtime_error; };
+
+// Only a verified target miss permits trying another temperature segment.
+struct InverseRootNotBracketed : std::runtime_error { using std::runtime_error::runtime_error; };
+enum class InverseDomain { interval, table_node };
+constexpr bool valid_inverse_domain(InverseDomain domain, double lo, double hi) {
+    return (domain==InverseDomain::interval && lo<hi) || (domain==InverseDomain::table_node && lo==hi);
+}
 
 inline constexpr double gas_constant = 8.31446261815324; // J/(mol K)
 inline constexpr double standard_pressure = 100000.0; // Pa
 inline constexpr std::array<char, 4> elements{'C', 'H', 'O', 'N'};
 
-enum class IntervalOrigin { source, nosol_constant_cp_extension };
+enum class IntervalOrigin { source, nosol_constant_cp_extension, astra_polynomial_extension };
 struct Interval {
     double minimum_K;
     double maximum_K;
@@ -52,6 +71,9 @@ struct Species {
     // A private condensed fit may be selected at a single boundary only.
     // Keep these values separate from the positive-width search intervals.
     std::vector<Interval> astra_point_fits{};
+    // Only verified binary transition data carry this original sequence.
+    // A selected or clipped interval still needs its neighbours at a join.
+    std::shared_ptr<const std::vector<Interval>> astra_transition_fits{};
 };
 
 struct Properties {
@@ -66,6 +88,10 @@ const Species& find_species(const std::vector<Species>& data, const std::string&
 // Prepared ASTRA fits retain their endpoint selection. NASA9 uses the last match.
 const Interval* thermo_interval_at(const Species&, double temperature_K);
 bool crosses_thermo_boundary(const Species&, double boundary_K, double minimum_K, double maximum_K);
+// First temperatures of each new branch at the verified ASTRA transitions.
+std::vector<double> astra_transition_boundaries(const Species&);
+// First temperature after the short unblended upper fit, if active.
+std::optional<double> astra_upper_fit_limit(const Species&,double temperature_K);
 Properties nasa_properties(const Species& species, double temperature_K);
 
 struct Request {
@@ -79,6 +105,7 @@ struct Request {
     const CalculationBudget* budget{}; // Optional, caller-owned cooperative stop context.
     bool allow_negligible_traces{}; // Only when a gas contribution is demonstrably negligible.
     bool allow_fixed_condensate_volume{}; // V is occupied by the gas alone, including when a phase is fixed.
+    bool allow_forced_zeros{}; // Automatic selection may prove zero amounts by exact elemental balances.
 };
 
 struct Amount {
@@ -155,6 +182,7 @@ struct HPRequest {
     std::vector<std::pair<std::string,double>> fixed_species{}; // Neutral species, mol on input basis.
     const CalculationBudget* budget{}; // Optional, caller-owned cooperative stop context.
     bool allow_negligible_traces{};
+    bool allow_forced_zeros{};
 };
 struct HPResult {
     Result tp_result;
@@ -171,7 +199,8 @@ struct HPResult {
 HPResult solve_hp(const HPRequest& request, const std::vector<Species>& data);
 // Test-only seam: callback returns a TP result, exceptions propagate; cap is explicit.
 HPResult solve_hp_with_evaluator(const HPRequest& request, const std::vector<Species>& data,
-                                 const std::function<Result(double)>& evaluator, unsigned max_iterations);
+                                 const std::function<Result(double)>& evaluator, unsigned max_iterations,
+                                 InverseDomain domain=InverseDomain::interval);
 std::string json(const HPResult& result);
 
 struct UVRequest {
@@ -183,6 +212,7 @@ struct UVRequest {
     const CalculationBudget* budget{}; // Optional, caller-owned cooperative stop context.
     bool allow_negligible_traces{};
     bool allow_fixed_condensate_volume{};
+    bool allow_forced_zeros{};
 };
 struct UVResult {
     Result tv_result;

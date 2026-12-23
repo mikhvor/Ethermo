@@ -18,12 +18,16 @@ struct IndexedBasCatalog {
     std::vector<Species> species;
 };
 bool matches_astra_bas_index(std::string_view bytes);
+// Check the fit separately from the directory's identity and temperature bounds.
+bool matches_astra_bas_peroxide_fit(std::string_view bytes);
+bool matches_astra_bas_nitrate_fits(std::string_view bytes);
 // Identity-only lookup for DEL names outside the selected catalog.
 // The returned rows have no thermodynamic intervals.
 std::vector<Species> astra_bas_exclusion_identities(std::string_view bytes,
         const std::vector<ElementVector>& formulas);
 IndexedBasCatalog decode_astra_bas_index(std::string_view bytes,
-        const std::vector<ElementVector>& inventories, bool ionized, bool grouped);
+        const std::vector<ElementVector>& inventories, bool ionized, bool grouped,
+        const std::vector<std::string>& omitted = {});
 // Return the BAS atomic number, or zero for an unsupported element symbol.
 unsigned astra_bas_atomic_number(std::string_view symbol);
 // A mixture may contain either C/H/O or Li/Na/K/Mg/Ca/Cl, plus N and noble gases.

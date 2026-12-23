@@ -171,6 +171,25 @@ void check_file_imports(HDESK desktop, HWND window, const std::filesystem::path&
         if (warning.text.find("extracted from ASTRA report") != std::string::npos) extracted = true;
     require(water.object.at("input").object.at("encoding").text == "utf8" && water_point.at("status").text == "ok" &&
             water_found && extracted, "BOM report drop failed to extract and recalculate the water job");
+    const auto selector = control(window, 2225);
+    require(send(selector, CB_GETCOUNT, 0, 0) == 3, "incomplete table hid the next report entry");
+    const auto select_entry = [&](WPARAM index) {
+        send(selector, CB_SETCURSEL, index, 0);
+        send(window, WM_COMMAND, MAKEWPARAM(2225, CBN_SELCHANGE), reinterpret_cast<LPARAM>(selector));
+    };
+    select_entry(1);
+    require(send(selector, CB_GETCURSEL, 0, 0) == 0 && read_text(window, 2210) == water_input,
+            "selecting a malformed table lost the previous report entry");
+    select_entry(2);
+    require(read_text(window, 2216).empty(), "switching report entries retained stale results");
+    calculate(window);
+    const auto argon = read_report_json(read_text(window, 2216));
+    const auto& input = argon.object.at("input").object;
+    const auto& ar_point = argon.object.at("points").array.at(0).object;
+    require(input.at("report_input_index").number == 3 && input.at("report_input_count").number == 3 &&
+            ar_point.at("status").text == "ok" && ar_point.at("candidates").array.size() == 1 &&
+            ar_point.at("candidates").array.at(0).text == "Ar", "third report entry lost its number or automatic products");
+    select_entry(0);
     check(window, 2222, false);
     set_text(window, 2209, L"H2O");
     calculate(window);
@@ -272,9 +291,11 @@ int wmain(int argc, wchar_t** argv) {
         const auto input_path = sandbox.path() / L"\u0413\u0435\u043b\u0438\u0439 01.RES";
         const auto report_path = sandbox.path() / L"\u0412\u043e\u0434\u0430 02.txt";
         write_fixture(sandbox, input_path, "<Noion>VAR=\x92\xA5\xE1\xE2,P=.1,T=300,[He]=1;\x1a");
-        write_fixture(sandbox, report_path, u8"\uFEFF\u0418\u0441\u0445\u043e\u0434\u043d\u044b\u0435 "
-                                            u8"\u0434\u0430\u043d\u043d\u044b\u0435\r\n"
-                                            "<Noion>P=.1,T=3000,[H]=2,[O]=1;\r\nOLD-RESULT\r\n");
+        const std::string heading = u8"\u0418\u0441\u0445\u043e\u0434\u043d\u044b\u0435 "
+                                    u8"\u0434\u0430\u043d\u043d\u044b\u0435\r\n";
+        write_fixture(sandbox, report_path, u8"\uFEFF" + heading + "<Noion>P=.1,T=3000,[H]=2,[O]=1;\r\nOLD-RESULT\r\n"
+                      + heading + "<Noion<Incomp>P=.1,T=500,[He]=1\r\n"
+                      + heading + "<Noion>P=.1,T=1000,[Ar]=1;\r\n");
         std::wstring command = L"\"" + std::wstring(argv[1]) + L"\" \"" + input_path.wstring() + L"\"";
         require(CreateProcessW(nullptr, command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr,
                                &startup, &cleanup.process) != FALSE, "CreateProcess failed");
@@ -288,6 +309,22 @@ int wmain(int argc, wchar_t** argv) {
         check_file_imports(cleanup.desktop, search.window, report_path);
         check(search.window, 2201, false); check(search.window, 2202, true);
         set_text(search.window, 2209, L"");
+        // CRLF expansion must not produce an INP that Ethermo itself
+        // rejects. Check the decoded UTF-8 size too, before a save dialog.
+        for(const bool cyrillic:{false,true}) {
+            std::wstring input=cyrillic ? L"<Noion>VAR=\u0422,P=.1,T=1250,[He]=1;\r\n" :
+                                          L"<Noion>P=.1,T=1250,[He]=1;\r\n";
+            const std::size_t target=1024*1024+(cyrillic?0:1);
+            const auto row=std::wstring(74,L' ')+L"\r\n";
+            input.reserve(target);
+            while(input.size()+row.size()<=target)input+=row;
+            input.resize(target,L' ');
+            set_text(search.window,2210,input.c_str());
+            send(search.window,WM_COMMAND,MAKEWPARAM(2224,BN_CLICKED),
+                 reinterpret_cast<LPARAM>(control(search.window,2224)),5000);
+            require(read_text(search.window,2217).find(L"1 \u041c\u0438\u0411")!=std::wstring::npos &&
+                    read_text(search.window,2210)==input,"DOS export failed to protect an oversized job");
+        }
         check(search.window, 2222, true);
         require(!IsWindowEnabled(control(search.window, 2207)) && !IsWindowEnabled(control(search.window, 2208)), "automatic range did not disable fields");
         set_text(search.window, 2210, L"<Noion<Shock>P=.1,I=537.0950172214237,V=2.374424416358811,WS=507.264420738562,(100%N2);");
@@ -357,6 +394,8 @@ int wmain(int argc, wchar_t** argv) {
         const auto& private_points = private_mix.object.at("points").array;
         require(private_mix.object.at("status").text == "partial" && private_points.size() == 2,
                 "GUI lost a composition from the private catalog job");
+        require(read_text(search.window, 2217).find(L"\u0412\u0441\u0435 \u0442\u043e\u0447\u043a\u0438 \u0440\u0430\u0441\u0441\u0447\u0438\u0442\u0430\u043d\u044b") != std::wstring::npos,
+                "catalog warning was mistaken for a point error");
         for (size_t i = 0; i < private_points.size(); ++i) {
             const auto& point = private_points[i].object;
             require(point.at("status").text == "ok" && point.at("candidates").array.size() == 2,

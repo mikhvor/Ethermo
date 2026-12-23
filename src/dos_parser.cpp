@@ -8,6 +8,7 @@
 #include <iomanip>
 #include <limits>
 #include <locale>
+#include <numeric>
 #include <set>
 #include <sstream>
 #include <stdexcept>
@@ -91,7 +92,19 @@ std::string directive_name(const std::string& abbreviation) {
 bool abbreviation_of(const std::string& prefix,const std::string& full) {
     return prefix.size()>=3 && prefix.size()<=full.size() && full.compare(0,prefix.size(),prefix)==0;
 }
-struct AstraDirective { std::size_t begin,end; };
+struct AstraHeader {
+    struct Selector { std::size_t begin,end; };
+    std::optional<Selector> incomp,inbibl;
+    std::optional<AstraRecordTerminator> terminator;
+    bool noion{};
+
+    bool skip_selector(std::size_t& pos) const {
+        if(incomp && pos==incomp->begin)pos=incomp->end;
+        else if(inbibl && pos==inbibl->begin)pos=inbibl->end;
+        else return false;
+        return true;
+    }
+};
 // DOS recognizes a directive by at least three letters on the same
 // line. A continuation can finish that name but cannot change its prefix.
 std::string directive_token(const std::string& text,size_t& pos,size_t end) {
@@ -102,7 +115,14 @@ std::string directive_token(const std::string& text,size_t& pos,size_t end) {
         // breaks after '<', before the three-letter prefix starts.
         const bool inside_prefix=!token.empty() && token.size()<3;
         const auto next=text.find_first_not_of(inside_prefix?" \t":" \t\r\n",pos);
-        if(next>=end || !letter(text[next]))break;
+        if(next>=end)break;
+        // The zero in Pr0 follows the same spacing and line-break
+        // rules as the third letter of the other directives.
+        if(text[next]=='0' && token.size()==2 && upper(token)=="PR") {
+            pos=next+1;
+            return "PR0";
+        }
+        if(!letter(text[next]))break;
         token+=text[next];
         pos=next+1;
     }
@@ -139,6 +159,10 @@ public:
         }
         if(result.empty()) fail("expected identifier"); return upper(result);
     }
+    void note_number_breaks(size_t begin,size_t end) {
+        if(number_breaks)
+            for(size_t i=begin;i<end;++i)if(s[i]=='\n')number_breaks->push_back(i);
+    }
     double number(std::string* literal=nullptr) {
         ws(); std::string token;
         const auto start=pos;
@@ -174,34 +198,90 @@ public:
         if(v==0) { bool nonzero=false; for(char c:token) {if(c=='e'||c=='E')break;if(c>='1'&&c<='9')nonzero=true;} if(nonzero)fail("number underflow"); }
         if(wrapped && number_breaks) {
             const auto last=s.find_last_not_of(" \r\n",pos-1);
-            for(size_t i=start;i<last;++i)if(s[i]=='\n')number_breaks->push_back(i);
+            note_number_breaks(start,last);
         }
         if(literal)*literal=std::move(token);
         return v;
     }
+    // In FIX, '-' separates the amount unless it belongs to a charge or
+    // coefficient. Inspect the input before formula_character removes gaps.
+    bool fix_exponent_minus() const {
+        const auto marker=s.find_last_not_of(' ',pos-1);
+        if(marker==std::string::npos || marker==0 || (s[marker]!='e' && s[marker]!='E'))return false;
+        const auto mantissa=s.find_last_not_of(' ',marker-1);
+        const auto first=s.find_first_not_of(' ',pos+1);
+        if(mantissa==std::string::npos || !digit(s[mantissa]) || first>=s.size() || !digit(s[first]))return false;
+        // A compact exponent already allowed a wrap after its first digit.
+        // Keep that spelling, but accept new spaced exponents on one line only.
+        if(mantissa==pos-2 && first==pos+1)return true;
+        auto end=first+1;
+        while(end<s.size() && (digit(s[end]) || s[end]==' '))++end;
+        const auto next=s.find_first_not_of(" \t\r\n",end);
+        return next==std::string::npos || !digit(s[next]);
+    }
+    // A clipped coefficient can look complete: He2 followed by Ar on
+    // the next line also prints this way when column 76 contained a zero.
+    void formula_character(std::string& result) {
+        const char c=s[pos++];
+        result+=c;
+        const auto gap=pos;
+        ws();
+        if(!number_breaks || gap==pos || pos==s.size())return;
+        const char next=s[pos];
+        // Leave the sign and the final digit of a charge prefix alone.
+        if(next=='*' || s.compare(pos,astra_printed_star.size(),astra_printed_star)==0)return;
+        const bool letter=(c>='a' && c<='z') || (c>='A' && c<='Z');
+        const bool exponent_sign=(c=='+' || c=='-') && result.size()>1;
+        const bool decimal=c=='.' && result.size()>1 && digit(result[result.size()-2]);
+        if(digit(c) || decimal || ((letter || exponent_sign) && (digit(next) || next=='.')))
+            note_number_breaks(gap,pos);
+    }
+    void check_formula_letters(size_t start,size_t end) {
+        if(const auto typo=astra_formula_typo(std::string_view(s).substr(start,end-start))) {
+            pos=start+typo->offset;
+            fail(typo->message);
+        }
+    }
     std::string formula() {
         ws(); std::string result;
-        while(pos<s.size() && s[pos]!=')' && s[pos]!='[') {
-            char c=s[pos++];
-            if(c!=' ' && c!='\t' && c!='\r' && c!='\n') result+=c;
-        }
+        const auto start=pos;
+        while(pos<s.size() && s[pos]!=')' && s[pos]!='[')formula_character(result);
+        check_formula_letters(start,pos);
         if(result.empty()) fail("expected formula"); return result;
     }
     bool done() { ws(); return pos==s.size(); }
+    // Called only after a complete field. Extra commas are valid before
+    // the job terminator, never between assignments or list values.
+    bool next_assignment() {
+        if(take(';'))return false;
+        expect(',');
+        const auto next=peek();
+        if(next!=',' && next!=';')return true;
+        const auto first_empty=pos;
+        while(take(',')) {}
+        if(take(';'))return false;
+        pos=first_empty;
+        fail("empty assignment or list item");
+    }
     char peek() {ws();return pos<s.size()?s[pos]:'\0';}
     void metadata() {
         ws();
         while (pos < s.size() && s[pos] != ',' && s[pos] != ';') {
             const auto c = static_cast<unsigned char>(s[pos]);
+            if (c == '\t') {
+                // Indentation before a field separator is outside the label.
+                const auto next = s.find_first_not_of(" \t\r\n", pos);
+                if (next < s.size() && (s[next] == ',' || s[next] == ';')) return;
+            }
             if ((c < ' ' && c != '\r' && c != '\n') || c == '=') fail("invalid metadata");
             ++pos;
         }
     }
-    DosJob parse(const AstraDirective* catalog=nullptr);
+    DosJob parse(const AstraHeader* catalog=nullptr);
 };
 }
 
-static ElementVector parse_formula(const std::string& f,DosFormulaSyntax syntax) {
+static ElementVector parse_formula_composition(const std::string& f,DosFormulaSyntax syntax) {
     if(f.empty()) throw std::runtime_error("Empty formula");
     ElementVector a{}; size_t p=0;
     while(p<f.size()) {
@@ -242,7 +322,12 @@ static ElementVector parse_formula(const std::string& f,DosFormulaSyntax syntax)
         if(previous>0 && (sum==previous || sum==n))throw std::runtime_error("Formula elemental contribution cannot be represented");
         a[*k]=sum;
     }
-    molar_mass(a); return a;
+    return a;
+}
+static ElementVector parse_formula(const std::string& f,DosFormulaSyntax syntax) {
+    auto atoms=parse_formula_composition(f,syntax);
+    molar_mass(atoms);
+    return atoms;
 }
 ElementVector formula_atoms(const std::string& f) {return parse_formula(f,DosFormulaSyntax::conventional);}
 ElementVector astra_formula_atoms(const std::string& f) {return parse_formula(f,DosFormulaSyntax::astra);}
@@ -265,14 +350,77 @@ std::string astra_formula_from_conventional(const std::string& formula) {
     return encoded;
 }
 
+// Signed ASTRA.4/pc ALPHA coefficients, not the charge or phase of a product.
+// See docs/research/dos-alpha-series.md for the DOSBox checks.
+static int astra_fuel_valence(std::string_view element) {
+    static constexpr std::pair<std::string_view,int> values[]={
+        {"O",-2},
+        {"F",-1}, {"Cl",-1}, {"Br",-1}, {"I",-1},
+        {"He",0}, {"N",0}, {"Ne",0}, {"Ar",0}, {"Kr",0}, {"Xe",0}, {"Rn",0},
+        {"H",1}, {"Li",1}, {"Na",1}, {"K",1}, {"Rb",1}, {"Ag",1}, {"Cs",1}, {"Pu",1},
+        {"Be",2}, {"Mg",2}, {"Ca",2}, {"Cu",2}, {"Zn",2}, {"Sr",2}, {"Cd",2}, {"Ba",2}, {"Hg",2},
+        {"B",3}, {"Al",3}, {"Cr",3}, {"Fe",3}, {"Co",3}, {"Ni",3}, {"Ga",3}, {"Y",3}, {"In",3},
+        {"La",3}, {"Ce",3}, {"Pr",3}, {"Nd",3}, {"Pm",3}, {"Sm",3}, {"Eu",3}, {"Gd",3}, {"Tb",3},
+        {"Dy",3}, {"Ho",3}, {"Er",3}, {"Tm",3}, {"Yb",3}, {"Lu",3}, {"Tl",3}, {"Th",3}, {"U",3},
+        {"C",4}, {"Si",4}, {"S",4}, {"Sc",4}, {"Ti",4}, {"Ge",4}, {"Se",4}, {"Zr",4}, {"Pd",4},
+        {"Sn",4}, {"Sb",4}, {"Te",4}, {"Hf",4}, {"Pb",4},
+        {"P",5}, {"V",5}, {"As",5}, {"Nb",5}, {"Ta",5}, {"Bi",5},
+        {"Mo",6}, {"W",6},
+        {"Mn",7},
+    };
+    for(const auto& [symbol,value]:values)if(symbol==element)return value;
+    throw std::runtime_error("FUEL/OX: неизвестна валентность ASTRA для "+std::string(element));
+}
+
+double dos_component_energy(const std::vector<DosComponent>& components,double percent_sum) {
+    // Keep the low parts of the rounded mass-weighted contributions. A
+    // small term may become the entire result when two large terms cancel.
+    const auto add=[](std::vector<double>& parts,double value) {
+        size_t used=0;
+        for(double term:parts) {
+            if(std::abs(value)<std::abs(term))std::swap(value,term);
+            const double sum=value+term;
+            if(!std::isfinite(sum))throw std::runtime_error("mixture energy overflow");
+            const double error=term-(sum-value);
+            if(error!=0)parts[used++]=error;
+            value=sum;
+        }
+        parts.resize(used);
+        if(value!=0)parts.push_back(value);
+    };
+    std::vector<double> parts;
+    double positive=0,negative=0;
+    for(const auto& c:components) {
+        if(!c.enthalpy_kJ_kg)throw std::runtime_error("missing component energy");
+        if(c.original_percent==0 || *c.enthalpy_kJ_kg==0)continue;
+        const double term=(c.original_percent/percent_sum)*(*c.enthalpy_kJ_kg);
+        if(!std::isfinite(term) || term==0)
+            throw std::runtime_error("component energy contribution cannot be represented");
+        add(parts,term);
+        auto& smallest=term>0 ? positive : negative;
+        if(!smallest || std::abs(term)<std::abs(smallest))smallest=term;
+    }
+    const double energy=std::accumulate(parts.begin(),parts.end(),0.);
+    // The final rounded energy must still respond to each contribution.
+    // By monotonicity only the smallest term of each sign needs testing.
+    for(double term:{positive,negative})if(term!=0) {
+        auto rest=parts;
+        add(rest,-term);
+        if(std::accumulate(rest.begin(),rest.end(),0.)==energy)
+            throw std::runtime_error("component energy contribution cannot be represented in mixture sum");
+    }
+    if(!std::isfinite(energy*1000))throw std::runtime_error("mixture energy cannot be converted to joules");
+    return energy;
+}
+
 DosFuelPoint calculate_dos_fuel_point(const DosFuelComponent& fuel,const DosFuelComponent& oxidizer,double alpha) {
     const auto fail=[](const char* message) -> void { throw std::runtime_error(message); };
-    const auto ci=*element_index("C"),hi=*element_index("H"),oi=*element_index("O"),ni=*element_index("N"),ari=*element_index("Ar");
+    for(const auto* component:{&fuel,&oxidizer})
+        if(component->density && (!component->energy_kJ_kg || !std::isfinite(*component->density) || *component->density<0))
+            fail("Invalid FUEL/OX density");
     const auto& f=fuel.atoms;const auto& ox=oxidizer.atoms;
     for(size_t k=0;k<element_count;++k) {
         if(!std::isfinite(f[k]) || !std::isfinite(ox[k]) || f[k]<0 || ox[k]<0)fail("Invalid FUEL/OX elemental amount");
-        if(f[k]>0 && k!=ci && k!=hi && k!=oi && k!=ni && k!=ari)fail("unsupported fuel element for CHON/Ar stoichiometry");
-        if(ox[k]>0 && k!=ci && k!=hi && k!=oi && k!=ni && k!=ari)fail("unsupported oxidizer element for CHON/Ar stoichiometry");
     }
     const auto product=[&](double a,double b) {
         const double value=a*b;
@@ -284,20 +432,25 @@ DosFuelPoint calculate_dos_fuel_point(const DosFuelComponent& fuel,const DosFuel
         if(!std::isfinite(value) || (a!=0 && b!=0 && (value==a || value==b)))fail("ALPHA contribution cannot be represented in sum");
         return value;
     };
-    // The adopted balance assumes C -> CO2, H -> H2O, N -> N2 and
-    // inert Ar. Reject nearly cancelling balances rather than assigning
-    // a sign based on rounding at the boundary between fuel and oxidizer.
+    // Use oxygen equivalents to retain the original arithmetic for CHON.
+    // Sum each sign separately so near cancellation cannot change the role
+    // of a component based on the order of its elements.
     const auto oxygen_balance=[&](const ElementVector& atoms) {
-        const double required=sum(product(2,atoms[ci]),product(0.5,atoms[hi]));
-        const double balance=sum(required,-atoms[oi]);
-        const double magnitude=std::max(required,atoms[oi]);
+        double required=0,supplied=0;
+        for(size_t k=0;k<element_count;++k)if(atoms[k]>0) {
+            const int v=astra_fuel_valence(element_symbols[k]);
+            if(v>0)required=sum(required,product(0.5*v,atoms[k]));
+            if(v<0)supplied=sum(supplied,product(-0.5*v,atoms[k]));
+        }
+        const double balance=sum(required,-supplied);
+        const double magnitude=std::max(required,supplied);
         if(magnitude>0 && std::abs(balance)/magnitude<=8*std::numeric_limits<double>::epsilon())
-            fail("ALPHA oxygen balance is too close to zero to determine its sign safely");
+            fail("ALPHA valence sum is too close to zero to determine its sign safely");
         return balance;
     };
     const double demand=oxygen_balance(f), oxidizer_balance=oxygen_balance(ox);
-    if(demand<=0)fail("fuel oxygen demand must be positive");
-    if(oxidizer_balance>=0)fail("oxidizer oxygen surplus must be positive");
+    if(demand<=0)fail("FUEL must have a positive sum of ASTRA valences");
+    if(oxidizer_balance>=0)fail("OX must have a negative sum of ASTRA valences");
     const double available=-oxidizer_balance;
     const double fm=molar_mass(f),om=molar_mass(ox);
     if(!std::isfinite(alpha)||alpha<=0)fail("ALPHA must be positive");
@@ -315,7 +468,7 @@ DosFuelPoint calculate_dos_fuel_point(const DosFuelComponent& fuel,const DosFuel
         if(wf<=0 || wo<=0)fail("ALPHA mass fraction cannot be represented");
         const double hf=product(wf,*fuel.energy_kJ_kg), ho=product(wo,*oxidizer.energy_kJ_kg);
         const double h=sum(hf,ho);
-        if(!std::isfinite(h*1000))fail("ALPHA mixture energy cannot be represented");point.enthalpy_kJ_kg=h;
+        if(!std::isfinite(h*1000))fail("ALPHA mixture energy cannot be represented");point.energy_kJ_kg=h;
     }
     return point;
 }
@@ -544,20 +697,49 @@ bool dos_species_compatible(const ElementVector& species_atoms, const ElementVec
     return true;
 }
 
-bool ordinary_dos_mode(const DosJob& job) {
-    return !job.shock && !job.no_sol && !job.frozen_nozzle && !job.freeze_temperature_K &&
+static bool without_shock_or_nozzle(const DosJob& job) {
+    // Tfr is retained for reporting but is effective only with Frex.
+    return !job.shock && !job.frozen_nozzle &&
            !job.shock_final_pressure_MPa && !job.shock_velocity_m_s &&
            job.nozzle_exit_pressures_MPa.empty() && job.nozzle_conditions_MPa.empty() &&
-           !job.nozzle_ratio_kind && job.nozzle_ratio_conditions.empty() &&
+           !job.nozzle_ratio_kind && job.nozzle_ratio_conditions.empty();
+}
+
+static bool ordinary_conditions_except_nosol(const DosJob& job,bool allow_mixtures=false) {
+    return without_shock_or_nozzle(job) &&
            job.fuel_thermal_axis.empty() && job.fuel_thermal_values.empty() &&
-           job.mixtures.empty() &&
+           (allow_mixtures || job.mixtures.empty()) &&
            !job.fuel && !job.oxidizer && job.fuel_points.empty();
+}
+
+bool ordinary_dos_mode(const DosJob& job) {
+    return !job.no_sol && ordinary_conditions_except_nosol(job);
+}
+
+// FUEL/OX changes how the atoms and target energy are obtained, not
+// the equilibrium constraints. Keep catalog and grid eligibility separate.
+bool ordinary_or_fuel_equilibrium(const DosJob& job) {
+    return ordinary_dos_mode(job) || (job.fuel && job.oxidizer && !job.no_sol &&
+        job.mixtures.empty() && without_shock_or_nozzle(job));
+}
+
+bool direct_noion_fuel(const DosJob& job) {
+    return job.fuel && job.oxidizer && !job.fuel_points.empty() && job.axis=="ALPHA" &&
+           !job.ionized && !job.hp && !job.uv && !job.ps && !job.vs && !job.energy_series_override &&
+           job.exclusions.empty() && job.fixed_species.empty() && job.composition_points.empty() &&
+           job.components.empty() && ordinary_or_fuel_equilibrium(job);
 }
 
 bool ordinary_dos_conditions(const DosJob& job) {
     const bool explicit_table=(job.astra_user_database || job.astra_overlay_database) &&
                               !job.installed_astra_overlay && job.local_astra_catalog_source.empty();
-    return ordinary_dos_mode(job) && (explicit_table || (job.exclusions.empty() && job.fixed_species.empty()));
+    const bool installed_del=job.installed_astra_overlay && job.astra_overlay_database &&
+        !job.ionized && !job.hp && !job.uv && !job.ps && !job.vs && job.fixed_species.empty() &&
+        std::all_of(job.exclusions.begin(),job.exclusions.end(),[](const auto& item){
+            return !item.charge && !item.condensed && !item.electron;
+        });
+    return ordinary_dos_mode(job) && (explicit_table || installed_del ||
+        (job.exclusions.empty() && job.fixed_species.empty()));
 }
 
 // Grid layout is independent of the catalog ultimately used for a job.
@@ -570,14 +752,14 @@ static bool supports_constrained_grid(const DosJob& job) {
     return std::all_of(job.fixed_species.begin(),job.fixed_species.end(),[&](const auto& entry){
                if(neutral(entry))return true;
                // The installed directory carries singly charged gases.
-               // Its electron is supplied by the pinned NASA record.
+               // Its electron is supplied separately from the ionic rows.
                return job.ionized && !entry.condensed && (entry.charge==1 || entry.charge==-1);
            }) &&
            std::all_of(job.exclusions.begin(),job.exclusions.end(),[&](const auto& entry){
                if(neutral(entry))return true;
-               // Noion already removes electrons. The aliases e- and
-               // эл.газ are resolved by NASA even with a BAS installed.
-               if(entry.electron)return !job.ionized && job.local_astra_catalog_source.empty();
+               // NASA resolves both electron aliases. Under Ion the
+               // charge check belongs to each point, after applying FIX.
+               if(entry.electron)return job.local_astra_catalog_source.empty();
                // Resolve a Noion exclusion before deciding whether it
                // names an installed ion, a NASA ion or neither.
                if(!job.ionized && job.local_astra_catalog_source.empty())return true;
@@ -603,9 +785,11 @@ bool ordinary_dos_temperature_state(const DosJob& job) {
 }
 
 bool supports_dos_job_tail(const DosJob& job) {
-    // Component energies can replace a series without changing the boundary
-    // of the ordinary job. Inbibl and Incomp still need their data after it.
-    return !job.astra_user_database && !job.astra_overlay_database && ordinary_dos_conditions(job);
+    // DEMO3 appends explanatory text to an MX job. Inbibl and Incomp
+    // still need the data following the semicolon.
+    return !job.astra_user_database && !job.astra_overlay_database &&
+           !job.no_sol && ordinary_conditions_except_nosol(job,true) &&
+           job.exclusions.empty() && job.fixed_species.empty();
 }
 
 static bool has_charged_fix(const DosJob& job) {
@@ -613,7 +797,15 @@ static bool has_charged_fix(const DosJob& job) {
 }
 
 bool supports_astra_thermo_state(const DosJob& job) {
-    if (!ordinary_dos_conditions(job)) return false;
+    // An explicit catalog follows the FUEL/OX conditions. It determines
+    // the product source only after the parser has read END or ENDEND.
+    const bool fuel_table=job.fuel && job.oxidizer && !job.fuel_points.empty() &&
+        ordinary_or_fuel_equilibrium(job) && (job.astra_user_database || job.astra_overlay_database) &&
+        !job.installed_astra_overlay && job.local_astra_catalog_source.empty() &&
+        job.components.empty() && job.composition_points.empty() && job.axis=="ALPHA";
+    if(job.astra_user_database && job.local_astra_catalog_source=="ASTRA.BAS" && direct_noion_fuel(job))
+        return !job.installed_astra_overlay && job.temperature_K>0;
+    if (!fuel_table && !ordinary_dos_conditions(job)) return false;
     // The parser checks the grid before the table determines ionization.
     if (job.astra_user_species && !job.ionized && has_charged_fix(job))return false;
     if(job.ionized) {
@@ -623,6 +815,8 @@ bool supports_astra_thermo_state(const DosJob& job) {
            std::none_of(job.astra_user_species->begin(),job.astra_user_species->end(),
                         [](const Species& row){return row.charge>0;})))return false;
     }
+    if (fuel_table && !job.hp && !job.uv && !job.ps && !job.vs)
+        return !job.energy_series_override && job.temperature_K>0;
     if (ordinary_dos_temperature_state(job)) return true;
     return !job.tv && job.hp+job.uv+job.ps+job.vs==1 && job.temperature_K==0 &&
            (!job.energy_series_override || job.hp || job.uv);
@@ -635,12 +829,14 @@ struct DosStep {
     double start{}, increment{}, end{};
     bool technical_units{};
     std::size_t exact_end{}; // Nonzero when start + n * increment equals end in decimal.
+    int decimal_power{};
+    std::vector<std::pair<int,int>> digits{}; // Signed start and increment, least significant first.
 };
 
 // Cancellation can move the final value many ULPs away from a small
 // endpoint (10 - 999 * .01). Check the candidate index against the input
 // digits rather than increasing the tolerance for unrelated endpoints.
-static std::size_t exact_step_end(const DosStep& step, std::array<std::string,3>& tokens) {
+static std::size_t exact_step_end(DosStep& step, std::array<std::string,3>& tokens) {
     if(step.increment==0)return 0;
     const double distance=step.end-step.start;
     const double n=std::round(std::isfinite(distance) ? distance/step.increment :
@@ -666,9 +862,17 @@ static std::size_t exact_step_end(const DosStep& step, std::array<std::string,3>
             power[k]-=static_cast<int>(digits.size()-dot-1);
             digits.erase(dot,1);
         }
+        const auto first=digits.find_first_not_of('0');
+        if(first==std::string::npos) {digits.clear();continue;}
+        digits.erase(0,first);
+        while(digits.back()=='0') {digits.pop_back();++power[k];}
         lo=(std::min)(lo,power[k]);
         hi=(std::max)(hi,power[k]+static_cast<int>(digits.size()));
     }
+    const auto signed_digit=[&](std::size_t k,int p) {
+        const auto offset=static_cast<std::size_t>(p-power[k]);
+        return offset<tokens[k].size() ? factor[k]*(tokens[k][tokens[k].size()-1-offset]-'0') : 0;
+    };
     // At a step close to one ULP, rounding the two inputs separately can
     // shift the apparent index by one. Only the exact decimal equality wins.
     for(int delta:{0,-1,1}) {
@@ -676,17 +880,46 @@ static std::size_t exact_step_end(const DosStep& step, std::array<std::string,3>
         if(index<1 || index>static_cast<int>(extended_point_limit))continue;
         int carry=0;
         for(int p=lo;p<hi;++p) {
-            for(std::size_t k=0;k<tokens.size();++k) {
-                const auto offset=static_cast<std::size_t>(p-power[k]);
-                if(offset<tokens[k].size())
-                    carry+=factor[k]*(k==1?index:1)*(tokens[k][tokens[k].size()-1-offset]-'0');
-            }
+            carry+=signed_digit(0,p)+index*signed_digit(1,p)+signed_digit(2,p);
             if(carry%10!=0)break;
             carry/=10;
         }
-        if(carry==0)return static_cast<std::size_t>(index);
+        if(carry!=0)continue;
+        // DOS fields have at most 20 positions. Bound repeated work for
+        // extended inputs with up to 1 MiB of significant digits.
+        if(index>1 && hi-lo<=2048) {
+            step.decimal_power=lo;
+            for(int p=lo;p<hi;++p)step.digits.emplace_back(signed_digit(0,p),signed_digit(1,p));
+        }
+        return static_cast<std::size_t>(index);
     }
     return 0;
+}
+
+// Round each decimal coordinate once, as if supplied in a List. Near a
+// table boundary even one ULP can change the selected thermodynamic data.
+static double decimal_step_value(const DosStep& step,int index) {
+    std::string literal(step.digits.size(),'0');
+    const auto write=[&](int sign) {
+        int carry=0;
+        auto out=literal.rbegin();
+        for(const auto& [a,d]:step.digits) {
+            carry+=sign*(a+index*d);
+            const int digit=(carry%10+10)%10;
+            *out++=static_cast<char>('0'+digit);
+            carry=(carry-digit)/10;
+        }
+        return carry;
+    };
+    // Both endpoints fit in this width, so a borrow denotes a negative result.
+    if(write(1)<0) {write(-1);literal.insert(literal.begin(),'-');}
+    literal+='e';
+    literal+=std::to_string(step.decimal_power);
+    double result{};
+    const auto end=literal.data()+literal.size();
+    const auto parsed=std::from_chars(literal.data(),end,result,std::chars_format::general);
+    if(parsed.ec!=std::errc{} || parsed.ptr!=end)throw std::invalid_argument("Step value out of range");
+    return result;
 }
 
 static double state_unit_factor(const std::string& axis, bool technical) {
@@ -704,33 +937,31 @@ static std::vector<double> expand_step(const DosStep& step, std::size_t limit) {
     const double bound=std::nextafter(std::nextafter(b,direction),direction);
     std::vector<double> values;
     for(std::size_t i=0;;++i) {
-        double v=(i && i==step.exact_end)?b:std::fma(static_cast<double>(i),d,a);
+        double v;
+        if(i==0)v=a;
+        else if(i==step.exact_end)v=b;
+        else if(!step.digits.empty())v=decimal_step_value(step,static_cast<int>(i));
+        else v=std::fma(static_cast<double>(i),d,a);
         if(!std::isfinite(v))throw std::invalid_argument("Step overflow");
-        if(d>0 ? v>bound : v<bound)break;
-        if(d>0 ? v>b : v<b)v=b; // Include a boundary rounded by at most two ULPs.
+        if(!step.exact_end) {
+            if(d>0 ? v>bound : v<bound)break;
+            if(d>0 ? v>b : v<b)v=b; // Include a boundary rounded by at most two ULPs.
+        }
         if(!values.empty() && (d>0 ? v<=values.back() : v>=values.back()))
             throw std::invalid_argument("Step does not advance at this magnitude");
         if(i>=limit)throw std::invalid_argument("too many points");
         values.push_back(v);
-        if(v==b)break;
+        if(step.exact_end ? i==step.exact_end : v==b)break;
     }
     return values;
 }
 
-static bool independent_dos_axes(const DosJob& job, bool single) {
-    // Applying a DEL or FIX to each composition does not couple the two
-    // axes. The same layout is checked before and after catalog loading.
-    const bool constrained=supports_constrained_grid(job);
-    if (job.energy_series_override || (!ordinary_dos_conditions(job) && !constrained) ||
-        job.hp+job.uv+job.tv+job.ps+job.vs>1) return false;
+static bool valid_grid_axes(const DosJob& job,bool single) {
     const char* coordinate = job.tv || job.uv || job.vs ? "V" : "P";
     const char* thermal = job.hp ? "I" : job.uv ? "U" : (job.ps || job.vs) ? "S" : "T";
     if(single) {
         if((job.axis!=coordinate && job.axis!=thermal) || !job.axis2.empty() || !job.values2.empty())return false;
     } else if (!((job.axis==coordinate && job.axis2==thermal) || (job.axis==thermal && job.axis2==coordinate))) return false;
-    if ((job.astra_user_species || job.astra_user_database || job.astra_overlay_database) &&
-        !(constrained && job.astra_user_database && job.local_astra_catalog_source=="ASTRA.BAS") &&
-        !supports_astra_thermo_state(job)) return false;
     if ((job.hp || job.uv) && (!single || job.axis==thermal)) {
         // A complete set of component energies replaces the mixture energy.
         // It cannot define an independent I or U axis as well.
@@ -746,8 +977,47 @@ static bool independent_dos_axes(const DosJob& job, bool single) {
     return valid_axis(job.axis,job.values) && (single || valid_axis(job.axis2,job.values2));
 }
 
+// MX and NoSol change how phases are selected within each point.
+static bool phase_grid_mode(const DosJob& job) {
+    if (!ordinary_conditions_except_nosol(job,true) || !job.fixed_species.empty() ||
+        job.astra_user_database || job.astra_overlay_database) return false;
+    if (job.no_sol) return job.mixtures.empty() && job.exclusions.empty();
+    return !job.mixtures.empty();
+}
+
+static bool independent_dos_axes(const DosJob& job, bool single) {
+    // Applying a DEL or FIX to each composition does not couple the two
+    // axes. The same layout is checked before and after catalog loading.
+    const bool constrained=supports_constrained_grid(job);
+    if (job.energy_series_override || (!ordinary_dos_conditions(job) && !constrained && !phase_grid_mode(job)) ||
+        job.hp+job.uv+job.tv+job.ps+job.vs>1) return false;
+    if ((job.astra_user_species || job.astra_user_database || job.astra_overlay_database) &&
+        !(constrained && job.astra_user_database && job.local_astra_catalog_source=="ASTRA.BAS") &&
+        !supports_astra_thermo_state(job)) return false;
+    return valid_grid_axes(job,single);
+}
+
 bool supports_dos_composition_grid(const DosJob& job) {
     return independent_dos_axes(job,false);
+}
+
+bool supports_nozzle_grid(const DosJob& job) {
+    // Compositions vary outside the chamber grid. Each outlet belongs
+    // to the current chamber and does not add another state axis.
+    if(job.nozzle_conditions_MPa.empty() && job.nozzle_exit_pressures_MPa.empty() && !job.nozzle_ratio_kind)return false;
+    if(job.shock || job.uv || job.tv || job.ps || job.vs || !job.mixtures.empty() ||
+       !job.fixed_species.empty() || job.fuel || job.oxidizer || !job.fuel_points.empty() ||
+       job.astra_user_species || job.astra_user_database || job.astra_overlay_database)return false;
+    if(job.energy_series_override && (!job.hp || job.axis!="P" || !job.axis2.empty()))return false;
+    return valid_grid_axes(job,job.axis2.empty());
+}
+
+double minimum_chamber_pressure(const DosJob& job) {
+    if(job.fuel_thermal_axis=="P" && !job.fuel_thermal_values.empty())
+        return *std::min_element(job.fuel_thermal_values.begin(),job.fuel_thermal_values.end());
+    if(job.axis=="P" && !job.values.empty())return *std::min_element(job.values.begin(),job.values.end());
+    if(job.axis2=="P" && !job.values2.empty())return *std::min_element(job.values2.begin(),job.values2.end());
+    return job.pressure_MPa;
 }
 
 static bool matches_step(const DosStep& step,const std::vector<double>& values) {
@@ -787,7 +1057,7 @@ static bool valid_step_series(const DosJob& job) {
 static std::size_t input_point_limit(const DosJob& job) {
     // Limit the full product, including all N compositions. Each point
     // echoes its formulas, so retain the same input bounds for both layouts.
-    if(job.components.size()>20)return 256;
+    if(job.no_sol || !job.mixtures.empty() || job.components.size()>20)return 256;
     const bool grid=job.values.size()<=10 && job.values2.size()<=10 && supports_dos_composition_grid(job);
     if(!grid && !valid_step_series(job))return 256;
     std::size_t formula_bytes=0;
@@ -830,20 +1100,17 @@ ElementVector normalized_elements(const ElementVector& raw) {
     return normalized;
 }
 
-DosJob Parser::parse(const AstraDirective* catalog) {
-    if(s.size()>1024*1024) fail("input exceeds 1 MiB");
+DosJob Parser::parse(const AstraHeader* catalog) {
+    if(s.size()>dos_source_limit) fail("input exceeds 1 MiB");
     const bool table_header=catalog!=nullptr;
     DosJob j{};j.source=s;std::set<std::string> directives; bool technical_units=false, step=false, diagnostic_requested=false;size_t iteration_ranges=0;
     j.astra_user_database=table_header;
     while(peek()=='<') {
         expect('<');
         do {
-            // The catalog selector has already been validated. Keeping the
+            // The catalog selectors have already been validated. Keeping the
             // original header preserves physical lines and error columns.
-            if(catalog && pos==catalog->begin) {
-                pos=catalog->end;
-                continue;
-            }
+            if(catalog && catalog->skip_selector(pos))continue;
             if(digit(peek())) {
                 const auto integer=[&]() {ws();const size_t start=pos;while(pos<s.size()&&digit(s[pos]))++pos;if(start==pos)fail("expected iteration number");auto value=s.substr(start,pos-start);const auto first=value.find_first_not_of('0');return first==std::string::npos?std::string("0"):value.substr(first);};
                 const auto first=integer();expect('-');const auto last=integer();
@@ -854,7 +1121,6 @@ DosJob Parser::parse(const AstraDirective* catalog) {
             }
             std::string n=directive_token(s,pos,s.size());
             if(n.empty())fail("expected identifier");
-            if(n=="PR") {size_t next=pos;while(next<s.size()&&s[next]==' ')++next;if(next<s.size()&&s[next]=='0'){pos=next+1;n+="0";}}
             try { n=directive_name(n); } catch(const std::exception& e){fail(e.what());}
             if(table_header && (n=="NOSOL" || n=="SHOCK" || n=="FREX"))
                 fail("Inbibl/Incomp: unsupported directive "+n);
@@ -889,20 +1155,19 @@ DosJob Parser::parse(const AstraDirective* catalog) {
     std::optional<double> shock_pressure,shock_velocity; std::vector<std::optional<double>> nozzle_conditions;
     std::array<std::optional<std::vector<double>>,10> variables{};
     std::vector<std::pair<size_t,unsigned>> mole_variables;
+    std::vector<size_t> exclusion_positions;
     bool elements_used=false, components_used=false, repeated_axis=false;
-    bool repeated_component=false, zero_literal_portion=false, repeated_composition=false;
-    bool repeated_constraint=false;
-    while(true) {
+    bool repeated_component=false, zero_literal_portion=false;
+    do {
         if(take('[')) {
             elements_used=true;
+            check_formula_letters(pos,s.find_first_of("]=,;",pos));
             std::string key=name(true); const auto k=insensitive_element(key);if(!k)fail("unsupported element "+key);expect(']');expect('=');
             if(!keys.insert("["+key+"]").second)fail("duplicate element");
             if(peek()=='N' || peek()=='n') {
                 ++pos;
                 if(!digit(peek()))fail("expected N0 through N9 for element amount");
                 mole_variables.emplace_back(*k,static_cast<unsigned>(s[pos++]-'0'));
-                if(take(';'))break;
-                expect(',');
                 continue;
             }
             // In ASTRA a numeric list here overwrites a single elemental
@@ -949,7 +1214,13 @@ DosJob Parser::parse(const AstraDirective* catalog) {
             // A literal zero contributes no feed, including under DEL or FIX.
             if((variable || n>0 || syntax!=DosFormulaSyntax::astra) &&
                !keys.insert("("+f+")").second)repeated_component=true;
-            try { formulas.push_back(parse_formula(f,syntax)); } catch(const std::exception& e){fail(e.what());}
+            // Check the formula even at zero mass. An N column may need a
+            // molar mass in only some rows, so check it with each positive
+            // contribution when normalizing those rows.
+            try {
+                const bool defer_mass=syntax==DosFormulaSyntax::astra && (variable || n==0);
+                formulas.push_back(defer_mass ? parse_formula_composition(f,syntax) : parse_formula(f,syntax));
+            } catch(const std::exception& e){fail(e.what());}
             j.components.push_back({f,n,0,enthalpy,density,variable});j.percentage_sum+=n;if(!std::isfinite(j.percentage_sum))fail("percentage sum overflow");
         } else {
             std::string key=name(true);
@@ -959,36 +1230,54 @@ DosJob Parser::parse(const AstraDirective* catalog) {
                 if(!keys.insert(key).second)fail("duplicate solution assignment "+key);
                 DosMixture mixture;mixture.id=static_cast<unsigned>(key[2]-'0');mixture.technical_units=technical_units;
                 for(;;) {
-                    ws();const auto start=pos;
-                    while(pos<s.size() && s[pos]!=',' && s[pos]!=';' && s[pos]!='(') ++pos;
-                    const auto raw_name=s.substr(start,pos-start);std::string name;
-                    for(char c:raw_name)if(c!=' '&&c!='\t'&&c!='\r'&&c!='\n')name+=c;
-                    if(name.size()<3 || (name[0]!='k' && name[0]!='K') || name[1]!='*')fail("solution component must be a condensed species k*formula");
+                    ws();std::string name;
+                    const auto component_start=pos;
+                    while(pos<s.size() && s[pos]!=',' && s[pos]!=';' && s[pos]!='(')formula_character(name);
+                    check_formula_letters(component_start,pos);
+                    normalize_astra_product_prefix(name);
+                    const auto prefix=astra_condensed_prefix(name);
+                    if(!prefix || prefix==name.size())fail("solution component must be a condensed species k*formula or an unsigned decimal prefix followed by *formula");
+                    const auto formula=upper(name.substr(prefix));
                     ElementVector atoms{};
-                    try {atoms=parse_formula(name.substr(2),DosFormulaSyntax::astra);}catch(const std::exception& e){fail(std::string("invalid solution component: ")+e.what());}
+                    try {atoms=parse_formula(formula,DosFormulaSyntax::astra);}catch(const std::exception& e){fail(std::string("invalid solution component: ")+e.what());}
                     std::optional<std::array<double,4>> coefficients;
-                    if(take('(')) {std::array<double,4> values{};for(size_t i=0;i<values.size();++i){values[i]=number();if(i+1<values.size())expect('$');}expect(')');coefficients=values;}
-                    const auto duplicate=[&](const DosMixtureComponent& c){return upper(c.source_name)==upper(name);};
+                    if(take('(')) {
+                        // ASTRA accepts a prefix of a,b,c,d. Only trailing
+                        // coefficients may be omitted, never a value after '$'.
+                        std::array<double,4> values{};
+                        values[0]=number();
+                        for(size_t i=1;i<values.size() && take('$');++i)values[i]=number();
+                        expect(')');
+                        coefficients=values;
+                    }
+                    const auto duplicate=[&](const DosMixtureComponent& c){
+                        return upper(c.source_name.substr(astra_condensed_prefix(c.source_name)))==formula;
+                    };
                     if(std::any_of(mixture.components.begin(),mixture.components.end(),duplicate))fail("duplicate solution component "+name);
                     for(const auto& other:j.mixtures)if(std::any_of(other.components.begin(),other.components.end(),duplicate))fail("solution component belongs to both mixtures: "+name);
                     mixture.components.push_back({name,atoms,coefficients});
                     if(mixture.components.size()>4096)fail("solution component limit exceeded");
                     if(peek()!=',')break;
-                    const auto save=pos++;ws();bool next=false;
-                    if(pos<s.size() && (s[pos]=='k'||s[pos]=='K')) {++pos;ws();next=pos<s.size() && s[pos]=='*';}
+                    // A digit cannot start another assignment. Validate the
+                    // whole prefix with astra_condensed_prefix on the next pass.
+                    const auto save=pos++;ws();bool next=pos<s.size() && digit(s[pos]);
+                    if(pos<s.size() && static_cast<unsigned char>(s[pos])>=128)check_formula_letters(pos,pos+2);
+                    if(pos<s.size() && (s[pos]=='k'||s[pos]=='K')) {
+                        ++pos;ws();
+                        next=pos<s.size() && (s[pos]=='*' || s.compare(pos,astra_printed_star.size(),astra_printed_star)==0);
+                    }
                     pos=save;
                     if(!next)break;
                     ++pos;
                 }
                 j.mixtures.push_back(std::move(mixture));
-                if(take(';'))break;expect(',');continue;
+                continue;
             }
             if(key.size()==2 && key[0]=='N' && digit(key[1])) {
                 const auto index=static_cast<unsigned>(key[1]-'0');
                 // Repeated assignments extend the same column, including
                 // duplicate percentages. N columns are paired by row index.
-                if(variables[index])repeated_composition=true;
-                else variables[index].emplace();
+                if(!variables[index])variables[index].emplace();
                 auto& values=*variables[index];
                 for(;;) {
                     if(values.size()>=20)fail("composition variable supports at most 20 values");
@@ -1000,41 +1289,60 @@ DosJob Parser::parse(const AstraDirective* catalog) {
                     const char c=peek();
                     if(!digit(c) && c!='+' && c!='-' && c!='.') {pos=comma;break;}
                 }
-                if(take(';'))break; expect(',');continue;
+                continue;
             }
             if(abbreviation_of(key,"VARIANT")||abbreviation_of(key,"DATA")||key=="DATE") {
                 metadata();
-                if(take(';')) break;
-                expect(',');
                 continue;
             }
-            // The original ASTRA manual uses FU as the fuel keyword in a
-            // complete example. Do not infer other unverified abbreviations.
-            if(key=="FU")key="FUEL";
+            // Canonicalize DOS abbreviations before duplicate detection.
+            if(key=="FU" || key=="FUE")key="FUEL";
+            if(key=="AL" || abbreviation_of(key,"ALPHA"))key="ALPHA";
             if(key=="FUEL" || key=="OX") {
                 if(!keys.insert(key).second)fail("duplicate fuel or oxidizer");
-                expect('('); const std::string f=formula(); std::optional<double> energy;
+                expect('('); const std::string f=formula(); std::optional<double> energy,density;
                 if(take('[')) {
                     const double v=number(); const double converted=technical_units?v*4.184:v;
                     if(!std::isfinite(converted) || (v!=0 && converted==0))fail("fuel energy cannot be converted to SI");
-                    energy=converted; expect(']');
+                    energy=converted;
+                    if(take('$')) {
+                        density=number();
+                        if(*density<0)fail("FUEL/OX density cannot be negative");
+                    }
+                    expect(']');
                 }
                 expect(')'); ElementVector atoms{};
                 try {atoms=parse_formula(f,syntax);} catch(const std::exception& e){fail(e.what());}
-                DosFuelComponent component{f,atoms,energy};
+                DosFuelComponent component{f,atoms,energy,density};
                 if(key=="FUEL")j.fuel=std::make_shared<DosFuelComponent>(component);else j.oxidizer=std::make_shared<DosFuelComponent>(component);
-                if(take(';'))break; expect(',');continue;
+                continue;
             }
             if(key=="ALPHA") {
-                if(!keys.insert(key).second)fail("duplicate ALPHA");
-                alphas.push_back(number());
-                while(true) {ws();if(pos>=s.size()||s[pos]!=',')break;size_t save=pos++;ws();char c=peek();if(!(digit(c)||c=='+'||c=='-'||c=='.')){pos=save;break;}alphas.push_back(number());if(alphas.size()>20)fail("ALPHA supports at most 20 values");}
-                if(take(';'))break; expect(',');continue;
+                // ASTRA appends each assignment in input order. Count the
+                // first value of every assignment towards the same limit.
+                // A missing digit or point can also precede or follow a
+                // visible ALPHA value. A comma before another key is safe.
+                for(size_t start=pos;;) {
+                    if(alphas.size()>=20)fail("ALPHA supports at most 20 values");
+                    ws();
+                    note_number_breaks(start,pos);
+                    alphas.push_back(number());
+                    const auto delimiter=peek();
+                    if(number_breaks)note_number_breaks(s.find_last_not_of(" \t\r\n",pos-1)+1,pos);
+                    if(delimiter!=',')break;
+                    const auto comma=pos++;
+                    const char c=peek();
+                    if(!digit(c) && c!='+' && c!='-' && c!='.') {pos=comma;break;}
+                    start=comma+1;
+                }
+                continue;
             }
+            // Each assignment extends the same list. Mode restrictions and
+            // species limits apply to all entries, regardless of grouping.
             if(key=="FIX") {
-                if(!j.fixed_species.empty())repeated_constraint=true;
                 for(;;) {
                     ws(); std::string species_name;
+                    const auto species_start=pos;
                     while(pos<s.size()) {
                         const char c=s[pos];
                         if(c==',' || c==';')break;
@@ -1044,16 +1352,16 @@ DosJob Parser::parse(const AstraDirective* catalog) {
                             const auto next=s.find_first_not_of(" \t\r\n",pos+1);
                             const bool negative_charge=species_name.empty() && next<s.size() && digit(s[next]);
                             const bool electron_minus=(species_name=="e" || species_name=="E") && next<s.size() && s[next]=='-';
-                            const bool exponent_minus=pos>1 && digit(s[pos-2]) && (s[pos-1]=='e'||s[pos-1]=='E') && pos+1<s.size() && digit(s[pos+1]);
-                            if(!negative_charge && !electron_minus && !exponent_minus)break;
+                            if(!negative_charge && !electron_minus && !fix_exponent_minus())break;
                         }
-                        ++pos;
-                        if(c!=' ' && c!='\t' && c!='\r' && c!='\n')species_name+=c;
+                        formula_character(species_name);
                     }
                     if(species_name.empty())fail("expected FIX species");
+                    normalize_astra_product_prefix(species_name);
                     const auto phase_prefix=astra_condensed_prefix(species_name);
                     const bool condensed=phase_prefix!=0;
                     const bool electron=electron_name(species_name);
+                    if(!electron)check_formula_letters(species_start,pos);
                     int charge=electron?-1:0;size_t formula_start=phase_prefix;
                     if(!electron && (species_name[0]=='+'||species_name[0]=='-')) {
                         size_t end=1;while(end<species_name.size() && digit(species_name[end]))++end;
@@ -1073,23 +1381,22 @@ DosJob Parser::parse(const AstraDirective* catalog) {
                     const auto save=pos++; ws(); const auto start=pos;
                     while(pos<s.size() && s[pos]!=',' && s[pos]!=';') ++pos;
                     const auto next=s.substr(start,pos-start); pos=save;
-                    if(next.find('=')!=std::string::npos || (!next.empty() && (next[0]=='[' || next[0]=='(')))break;
+                    if(next.empty() || next.find('=')!=std::string::npos || next[0]=='[' || next[0]=='(')break;
                     ++pos;
                 }
-                if(take(';'))break; expect(','); continue;
+                continue;
             }
             if(key=="DEL") {
-                if(!j.exclusions.empty())repeated_constraint=true;
                 for(;;) {
                     ws(); std::string name;
-                    while(pos<s.size() && s[pos]!=',' && s[pos]!=';') {
-                        const char c=s[pos++];
-                        if(c!=' ' && c!='\t' && c!='\r' && c!='\n') name+=c;
-                    }
+                    const auto species_start=pos;
+                    while(pos<s.size() && s[pos]!=',' && s[pos]!=';')formula_character(name);
                     if(name.empty())fail("empty DEL species");
+                    normalize_astra_product_prefix(name);
                     const auto phase_prefix=astra_condensed_prefix(name);
                     const bool condensed=phase_prefix!=0;
                     const bool electron=electron_name(name);
+                    if(!electron)check_formula_letters(species_start,pos);
                     int charge=electron?-1:0;size_t formula_start=phase_prefix;
                     if(!electron && !name.empty() && (name[0]=='+'||name[0]=='-')) {
                         size_t end=1;while(end<name.size() && digit(name[end]))++end;
@@ -1100,7 +1407,7 @@ DosJob Parser::parse(const AstraDirective* catalog) {
                     }
                     const auto formula=name.substr(formula_start);
                     ElementVector atoms{};
-                    try { if(!electron)atoms=parse_formula(formula,DosFormulaSyntax::astra); }
+                    try { if(!electron)atoms=parse_formula_composition(formula,DosFormulaSyntax::astra); }
                     catch(const std::exception& e){fail(std::string("invalid DEL species: ")+e.what());}
                     if(std::any_of(j.exclusions.begin(),j.exclusions.end(),[&](const DosExclusion& x){
                         if(x.condensed!=condensed || x.charge!=charge || x.electron!=electron || x.atoms!=atoms)return false;
@@ -1108,26 +1415,27 @@ DosJob Parser::parse(const AstraDirective* catalog) {
                         const auto previous_start=(x.condensed || x.charge!=0)?x.source_name.find('*')+1:0;
                         return upper(x.source_name.substr(previous_start))==upper(formula);
                     }))fail("duplicate DEL species");
+                    exclusion_positions.push_back(species_start);
                     j.exclusions.push_back({name,atoms,condensed,charge,electron});
                     if(j.exclusions.size()>20)fail("DEL supports at most 20 species");
                     if(peek()!=',')break;
                     const auto save=pos++; ws(); const auto start=pos;
                     while(pos<s.size() && s[pos]!=',' && s[pos]!=';') ++pos;
                     const auto next=s.substr(start,pos-start); pos=save;
-                    if(next.find('=')!=std::string::npos || (!next.empty() && (next[0]=='[' || next[0]=='(')))break;
+                    if(next.empty() || next.find('=')!=std::string::npos || next[0]=='[' || next[0]=='(')break;
                     ++pos;
                 }
-                if(take(';'))break; expect(','); continue;
+                continue;
             }
             if(key=="TFR") {
                 if(!keys.insert(key).second)j.warnings.push_back("Tfr задан повторно; используется последнее значение.");
                 const double value=number();
                 if(value<0)fail("Tfr must be nonnegative");
                 j.freeze_temperature_K=value;
-                if(take(';'))break; expect(',');continue;
+                continue;
             }
             if(key=="PA" || key=="FOTH" || key=="DOTH" || key=="PS" || key=="WS") {
-                if(!keys.insert(key).second)fail("duplicate assignment "+key);
+                if(!keys.insert(key).second && (key=="PS" || key=="WS"))fail("duplicate assignment "+key);
                 if(key=="PS" || key=="WS") {const double value=number();if(!(value>0))fail(key=="PS"?"pressure must be positive":"shock velocity must be positive");if(key=="PS")shock_pressure=value;else shock_velocity=value;}
                 else {
                     if(keys.count("PA")+keys.count("FOTH")+keys.count("DOTH")>1)fail("PA, FOTH and DOTH are mutually exclusive");
@@ -1136,25 +1444,29 @@ DosJob Parser::parse(const AstraDirective* catalog) {
                     const auto value=[&]() -> std::optional<double> {
                         const char c=peek();
                         if((c>='A'&&c<='Z')||(c>='a'&&c<='z')) {
-                            if(name()!="KP")fail("nozzle condition requires a number or KP");
+                            if(name(true)!="KP")fail("nozzle condition requires a number or KP");
                             return std::nullopt;
                         }
                         const double p=number();if(key=="PA" ? !(p>0) : !(p>=1))fail(key=="PA"?"pressure must be positive":"nozzle ratio must be at least one");return p;
                     };
-                    nozzle_conditions.push_back(value());
+                    const auto append=[&]() {
+                        if(nozzle_conditions.size()>=6)fail("nozzle condition supports at most six values");
+                        nozzle_conditions.push_back(value());
+                    };
+                    append();
                     while(true) {
                         ws();if(pos>=s.size()||s[pos]!=',')break;
                         const size_t save=pos++;ws();const char c=peek();
                         bool next=digit(c)||c=='+'||c=='-'||c=='.';
                         if(!next && (c=='K'||c=='k')) {
-                            const size_t start=pos;const auto token=name();ws();
+                            const size_t start=pos;const auto token=name(true);ws();
                             next=token=="KP" && (pos>=s.size() || s[pos]!='=');pos=start;
                         }
                         if(!next){pos=save;break;}
-                        nozzle_conditions.push_back(value());if(nozzle_conditions.size()>6)fail("nozzle condition supports at most six values");
+                        append();
                     }
                 }
-                if(take(';'))break; expect(',');continue;
+                continue;
             }
             if(key!="P"&&key!="T"&&key!="I"&&key!="V"&&key!="U"&&key!="S")fail("unknown assignment "+key);
             // Repeated assignments extend the named list in its original
@@ -1175,8 +1487,7 @@ DosJob Parser::parse(const AstraDirective* catalog) {
                 if(!digit(c) && c!='+' && c!='-' && c!='.') {pos=comma;break;}
             }
         }
-        if(take(';'))break; expect(',');
-    }
+    } while(next_assignment());
     const auto source_end = pos;
     const bool has_tail = !done();
     // The following table determines whether the job actually contains ions.
@@ -1191,13 +1502,34 @@ DosJob Parser::parse(const AstraDirective* catalog) {
     }
     const bool fuel_input=bool(j.fuel) || bool(j.oxidizer) || !alphas.empty();
     const bool plain_state=!shock_pressure && !shock_velocity && !fuel_input && nozzle_conditions.empty();
+    // DEL can precede the fields that determine the mode. Look up absent
+    // gases by their full formula, checking overflow on the known masses.
+    const bool shock_gases=j.shock && !j.no_sol;
+    const bool optional_gas=!table_header && nozzle_conditions.empty() &&
+                            (ordinary_or_fuel_equilibrium(j) || shock_gases);
+    for(size_t i=0;i<j.exclusions.size();++i) {
+        const auto& entry=j.exclusions[i];
+        if(entry.electron)continue;
+        auto checked=entry.atoms;
+        if(optional_gas && !entry.condensed && (!entry.charge || !j.ionized || shock_gases)) {
+            bool any_known=false;
+            for(size_t e=0;e<checked.size();++e)if(checked[e]>0) {
+                if(atomic_mass_g_mol(e))any_known=true;
+                else checked[e]=0;
+            }
+            if(!any_known)continue;
+        }
+        try {molar_mass(checked);}
+        catch(const std::exception& e) {
+            pos=exclusion_positions[i];
+            fail(std::string("invalid DEL species: ")+e.what());
+        }
+    }
     // Exclusions of already disabled ions have no effect on a feed.
     const bool inactive_only=!table_header && !j.ionized && j.fixed_species.empty() &&
         ordinary_dos_mode(j) && !j.exclusions.empty() &&
         std::all_of(j.exclusions.begin(),j.exclusions.end(),[](const auto& e){return e.charge!=0;});
     const bool ordinary=plain_state && (ordinary_dos_state(j) || inactive_only);
-    if(repeated_constraint && !(plain_state && ordinary_dos_mode(j)))
-        fail("repeated FIX or DEL requires an ordinary state");
     const bool allow_continuation=ordinary || (plain_state && supports_constrained_grid(j));
     // ASTRA combines the input portions before applying DEL or FIX to products.
     // Bracketed moles contribute to a single mixture, but only annotate an N series.
@@ -1215,14 +1547,31 @@ DosJob Parser::parse(const AstraDirective* catalog) {
         if(!ordinary_portions)fail("mixed element and mass inputs require an ordinary state");
         j.mixed_element_moles=raw;
     }
-    if(repeated_axis && !allow_continuation)fail("duplicate state variable");
-    if(repeated_composition && !allow_continuation)fail("repeated composition variables require an ordinary state");
-    if(repeated_component && !ordinary_portions)fail("duplicate formula");
+    const bool fuel_grid=fuel_input && !j.shock && j.mixtures.empty();
+    const bool chamber_grid=!nozzle_conditions.empty() && !j.shock && !table_header && (pt||pi) &&
+                            (!fuel_input || fuel_grid);
+    // MX limits the number of independent FUEL/OX axes below. Repeated
+    // assignments to one axis still extend the same list.
+    const bool list_axes=allow_continuation || (fuel_input && !j.shock) || chamber_grid ||
+        (plain_state && !table_header && phase_grid_mode(j));
+    if(repeated_axis && !list_axes)fail("duplicate state variable");
+    // NoSol changes phase selection after the feed has been normalized.
+    // Keep individual mass portions (and their energies) in the source.
+    const bool nosol_portions=j.no_sol && syntax==DosFormulaSyntax::astra && !table_header &&
+        !j.shock && !fuel_input && j.mixtures.empty() && j.fixed_species.empty() && j.exclusions.empty();
+    // Shock and nozzle calculations use the same normalized feed. Keep
+    // separate entries for portions with distinct energies or densities.
+    const bool flow_portions=syntax==DosFormulaSyntax::astra && !table_header && (j.shock || chamber_grid);
+    // MX groups describe products. As in a variable N row, combine the
+    // atoms of all positive feed portions independently of these groups.
+    const bool mx_portions=syntax==DosFormulaSyntax::astra && !table_header && plain_state && !j.mixtures.empty();
+    const bool special_portions=nosol_portions || flow_portions || mx_portions;
+    if(repeated_component && !ordinary_portions && !special_portions)fail("duplicate formula");
     if(zero_literal_portion && !(pt && ordinary && !j.ionized)) {
         if(syntax==DosFormulaSyntax::astra) {
             // Keep the original portions for the report and the completeness
             // checks on energies and densities. Only the feed skips zero mass.
-            if(!plain_state || !ordinary_dos_mode(j))fail("mass percentage must be positive");
+            if(!special_portions && (!plain_state || !ordinary_dos_mode(j)))fail("mass percentage must be positive");
         } else {
             if(!ordinary)fail("mass percentage must be positive");
             std::set<std::string> positive;
@@ -1252,26 +1601,41 @@ DosJob Parser::parse(const AstraDirective* catalog) {
                              std::to_string(composition_count)+"). Лишние значения пропущены.");
     }
     if(composition_series && fuel_input)fail("composition series cannot be combined with FUEL/OX or ALPHA");
-    if(j.no_sol && j.shock)
-        fail("NoSol with Shock is not supported");
     if(j.frozen_nozzle && (j.shock || nozzle_conditions.empty()))
         fail("Frex requires nozzle conditions and does not support Shock");
     if(j.freeze_temperature_K && !j.frozen_nozzle)
         j.warnings.push_back("Tfr без Frex игнорируется.");
     if(j.shock || !nozzle_conditions.empty()) {
-        if(step || (j.shock && fuel_input) || (composition_series && j.shock) || !j.fixed_species.empty() || !j.mixtures.empty() ||
-           std::any_of(state.begin(),state.end(),[](const auto& x){return x.second.size()!=1;}))
-            fail("Shock and nozzle do not support Step, thermodynamic series, FIX or MX; Shock also excludes composition series and FUEL/OX");
+        if((j.shock && (fuel_input || composition_series)) || !j.fixed_species.empty() || !j.mixtures.empty())
+            fail("Shock and nozzle do not support FIX or MX; Shock also excludes composition series and FUEL/OX");
+        if(!chamber_grid && (step || std::any_of(state.begin(),state.end(),[](const auto& x){return x.second.size()!=1;})))
+            fail("Step and thermodynamic series require a P,T or P,I chamber without Shock");
         if(!j.shock && !(pt||pi))fail("PA requires P,T or P,I");
-        if(j.shock && std::any_of(j.components.begin(),j.components.end(),[](const DosComponent& c){return c.enthalpy_kJ_kg.has_value();}))
-            fail("Shock does not support component energies");
     }
     if(!table_header && !j.ionized && has_charged_fix(j))fail("charged FIX requires Ion model");
-    if((vt||vu||vs) && (!plain_state || !ordinary_dos_mode(j)) &&
+    if((vt||vu||vs) && !ordinary_or_fuel_equilibrium(j) &&
        std::any_of(j.fixed_species.begin(),j.fixed_species.end(),[](const DosFixed& f){return f.condensed;}))
         fail(vs?"FIX condensed phases require volume data unavailable for V,S":"FIX condensed phases require volume data unavailable for V,T or V,U");
     if(fuel_input && (!j.fuel || !j.oxidizer || alphas.empty()))fail("FUEL, OX and ALPHA are all required");
     if(fuel_input && (elements_used||components_used))fail("fuel input cannot be mixed with other composition inputs");
+    if(fuel_input) {
+        // The input limit counts every value. Only positive entries produce
+        // compositions and count towards the combined grid limit.
+        if(std::any_of(alphas.begin(),alphas.end(),[](double a){return a<0;}))
+            fail("ALPHA cannot be negative");
+        const auto active_end=std::remove(alphas.begin(),alphas.end(),0.);
+        if(active_end==alphas.begin())fail("Для ALPHA требуется хотя бы одно положительное значение.");
+        if(active_end!=alphas.end()) {
+            j.warnings.push_back("Нулевые значения ALPHA пропущены ("+
+                                 std::to_string(alphas.end()-active_end)+").");
+            alphas.erase(active_end,alphas.end());
+        }
+        if(j.fuel->density || j.oxidizer->density) {
+            j.warnings.push_back("Плотности FUEL и OX используются только для вывода плотности исходной смеси. "
+                                 "Единицы не подтверждены.");
+            if(vt || vu || vs)j.warnings.back()+=" Заданное V сохраняется.";
+        }
+    }
     if(!fuel_input&&!elements_used&&!components_used)fail("missing composition");
     if(ps && (std::any_of(j.components.begin(),j.components.end(),[](const DosComponent& c){return c.enthalpy_kJ_kg.has_value();}) ||
               (j.fuel && j.fuel->energy_kJ_kg) || (j.oxidizer && j.oxidizer->energy_kJ_kg)))
@@ -1279,22 +1643,22 @@ DosJob Parser::parse(const AstraDirective* catalog) {
     if(vs && (std::any_of(j.components.begin(),j.components.end(),[](const DosComponent& c){return c.enthalpy_kJ_kg.has_value();}) ||
               (j.fuel && j.fuel->energy_kJ_kg) || (j.oxidizer && j.oxidizer->energy_kJ_kg)))
         j.warnings.push_back("Component and FUEL/OX energies are not used in V,S calculations; the specified mixture entropy is used instead.");
-    if(fuel_input && vu && (j.fuel->energy_kJ_kg || j.oxidizer->energy_kJ_kg))
-        fail("FUEL/OX component energies are unsupported with V,U; specify only mixture U");
-    const bool component_energy=(ordinary || (!table_header && plain_state && ordinary_dos_mode(j))) &&
+    const bool component_energy=(ordinary || nosol_portions || mx_portions || (chamber_grid && !fuel_input && !j.no_sol) ||
+        (!table_header && plain_state && ordinary_dos_mode(j))) &&
         (pi||vu) && !j.components.empty() &&
         std::all_of(j.components.begin(),j.components.end(),[](const DosComponent& c){return c.enthalpy_kJ_kg.has_value();});
     // Step always describes the second parameter, regardless of the size of
     // the first list. Expand it before checking the total number of points.
     auto& second_values=state[1].second;
     if(step) {
+        const bool extended_step=allow_continuation || (component_energy && !chamber_grid && !j.no_sol && !mx_portions);
         if(second_values.size()!=3)fail("Step needs start, step, end");
         DosStep requested{state[1].first,second_values[0],second_values[1],second_values[2],technical_units};
         requested.exact_end=exact_step_end(requested,step_literals);
         try {
-            second_values=expand_step(requested,(allow_continuation || component_energy)?extended_point_limit:256);
+            second_values=expand_step(requested,extended_step?extended_point_limit:256);
         } catch(const std::invalid_argument& error) {fail(error.what());}
-        if((allow_continuation && second_values.size()>1) || (component_energy && !table_header))
+        if(extended_step && (second_values.size()>1 || (component_energy && !table_header)))
             j.step=std::make_shared<const DosStep>(requested);
     }
     const auto to_si=[&](const std::string& key,double value) {
@@ -1306,7 +1670,8 @@ DosJob Parser::parse(const AstraDirective* catalog) {
     // ASTRA derives one I or U per composition when the energy of every
     // component is known. Keep the requested list for the report. The other
     // axis is still independent, even when it follows the energy in the file.
-    if(component_energy) {
+    const bool fuel_energy=fuel_grid && (pi || vu) && j.fuel->energy_kJ_kg && j.oxidizer->energy_kJ_kg;
+    if(component_energy || fuel_energy) {
         const std::string energy_axis=pi?"I":"U";
         auto& requested=state[state[0].first==energy_axis?0:1].second;
         if(requested.size()>1) {
@@ -1323,7 +1688,7 @@ DosJob Parser::parse(const AstraDirective* catalog) {
             j.warnings.push_back("Введённая серия "+energy_axis+" заменена энергией компонентов для каждого состава.");
         }
     }
-    if(allow_continuation) {
+    if(list_axes) {
         // ASTRA visits a run of equal coordinates once, including runs
         // within one assignment. Step still uses a list for its first
         // parameter. Composition rows and replaced energies keep their order.
@@ -1337,8 +1702,10 @@ DosJob Parser::parse(const AstraDirective* catalog) {
     const bool two_axes=first_series && second_values.size()>1;
     if(two_axes && state[0].second.size()>(j.step?extended_point_limit:256)/second_values.size())fail("too many points");
     const size_t thermodynamic_count=state[0].second.size()*second_values.size();
-    if(fuel_input && thermodynamic_count>1 && (two_axes || !(pt||pi) || (pi && state[first_series?0:1].first!="P")))
-        fail("ALPHA supports one P/T axis or a P axis with P,I");
+    if(fuel_input && !fuel_grid && thermodynamic_count>1 && (two_axes || !(pt||pi)))
+        fail("ALPHA thermodynamic grids require a regular FUEL/OX calculation");
+    if(fuel_input && pi && thermodynamic_count>1 && (two_axes || state[first_series?0:1].first!="P"))
+        fail("FUEL/OX component enthalpies replace I for each ALPHA; specify one I");
     if(fuel_input && alphas.size()>256/thermodynamic_count)fail("too many ALPHA and thermodynamic points");
     // A one-point Step is a fixed state for N and ALPHA, not another axis.
     const bool retain_thermodynamic_axis=!(thermodynamic_count==1 && (composition_series || fuel_input || component_energy));
@@ -1347,7 +1714,7 @@ DosJob Parser::parse(const AstraDirective* catalog) {
         j.axis2=state[1].first;for(double v:second_values)j.values2.push_back(to_si(j.axis2,v));
     } else if(first_series) {
         j.axis=state[0].first;for(double v:state[0].second)j.values.push_back(to_si(j.axis,v));
-    } else if((step||second_values.size()>1) && retain_thermodynamic_axis) {
+    } else if(((step && !chamber_grid)||second_values.size()>1) && retain_thermodynamic_axis) {
         j.axis=state[1].first;for(double v:second_values)j.values.push_back(to_si(j.axis,v));
     }
     j.tv=vt; j.uv=vu; j.ps=ps; j.vs=vs;
@@ -1357,7 +1724,7 @@ DosJob Parser::parse(const AstraDirective* catalog) {
     for(const auto& value:nozzle_conditions) {
         if(j.nozzle_ratio_kind) {j.nozzle_ratio_conditions.push_back(value);continue;}
         if(!value) {j.nozzle_conditions_MPa.push_back(std::nullopt);continue;}
-        const double converted=to_si("P",*value);if(!(converted>0 && converted<j.pressure_MPa) || !std::isfinite(converted*1e6))fail("PA requires 0<PA<P");
+        const double converted=to_si("P",*value);if(!(converted>0 && converted<minimum_chamber_pressure(j)) || !std::isfinite(converted*1e6))fail("PA requires 0<PA<P");
         j.nozzle_exit_pressures_MPa.push_back(converted);j.nozzle_conditions_MPa.push_back(converted);
     }
     if(technical_units)j.warnings.push_back("Input technical units converted to SI: P from ata to MPa, I, U and component energies from kcal/kg to kJ/kg.");
@@ -1369,7 +1736,7 @@ DosJob Parser::parse(const AstraDirective* catalog) {
         if(axis=="S")for(double v:values)if(!std::isfinite(v*1000))fail("invalid series entropy value");
     };
     validate_series(j.axis,j.values);validate_series(j.axis2,j.values2);
-    if(composition_count>1 && two_axes && !supports_dos_composition_grid(j))
+    if(composition_count>1 && two_axes && !supports_dos_composition_grid(j) && !supports_nozzle_grid(j))
         fail("two-axis composition grids require an ordinary state with independent axes");
     const auto point_limit=dos_composition_point_limit(j);
     if(thermodynamic_count>point_limit)fail("too many points");
@@ -1377,10 +1744,15 @@ DosJob Parser::parse(const AstraDirective* catalog) {
         fail("too many composition and thermodynamic points");
     if(fuel_input) {
         if(thermodynamic_count>1) {j.fuel_thermal_axis=j.axis;j.fuel_thermal_values=j.values;}
-        const auto ci=*element_index("C"),hi=*element_index("H"),ni=*element_index("N"),ari=*element_index("Ar");
         const auto& f=j.fuel->atoms;const auto& ox=j.oxidizer->atoms;
-        if(f[ni]>0 || f[ari]>0 || ox[ci]>0 || ox[hi]>0)
-            j.warnings.push_back("CHON/Ar ALPHA uses the Ethermo assumption C to CO2, H to H2O, N to N2 and inert Ar; this is not a verified ASTRA valence table.");
+        for(size_t k=0;k<element_count;++k) {
+            const auto symbol=element_symbols[k];
+            if((f[k]>0 && symbol!="C" && symbol!="H" && symbol!="O") ||
+               (ox[k]>0 && symbol!="O" && symbol!="N" && symbol!="Ar")) {
+                j.warnings.push_back("Для ALPHA использованы валентности ASTRA.4/pc. Атомные массы Ethermo могут немного отличаться от исходных масс ASTRA.");
+                break;
+            }
+        }
         if(j.hp && (!j.fuel->energy_kJ_kg || !j.oxidizer->energy_kJ_kg))fail("FUEL and OX energies are both required for P,I");
         for(double alpha:alphas) {
             try { j.fuel_points.push_back(calculate_dos_fuel_point(*j.fuel,*j.oxidizer,alpha)); }
@@ -1388,7 +1760,14 @@ DosJob Parser::parse(const AstraDirective* catalog) {
         }
         j.elements=j.fuel_points.front().elements; j.axis="ALPHA";j.values=alphas;
         if(j.hp)j.warnings.push_back("FUEL/OX component enthalpies replace input I for each ALPHA; reference conditions and heat of mixing are unverified.");
-        if(j.uv)j.warnings.push_back("The directly specified V and U apply to every FUEL/OX mixture; U is not derived from component energies.");
+        if(j.uv) {
+            if(j.fuel->energy_kJ_kg && j.oxidizer->energy_kJ_kg)
+                j.warnings.push_back("Для каждого ALPHA заданное U заменено внутренней энергией смеси по массовым долям FUEL и OX. Условия отсчёта и энергия смешения не проверены.");
+            else if(j.fuel->energy_kJ_kg || j.oxidizer->energy_kJ_kg)
+                j.warnings.push_back("Внутренняя энергия указана только для одного из компонентов FUEL и OX. Использовано заданное U.");
+            else
+                j.warnings.push_back("The specified V and U coordinates apply to every FUEL/OX mixture; U is not derived from component energies.");
+        }
     } else if(!mole_variables.empty()) {
         j.warnings.push_back("Переменные N в квадратных скобках задают количества элементов в молях. Это расширение Ethermo. Каждый состав приведён к 1 кг отдельно.");
         for(size_t point=0;point<composition_count;++point) {
@@ -1414,32 +1793,34 @@ DosJob Parser::parse(const AstraDirective* catalog) {
             for(size_t k=0;k<variables.size();++k)if(variables[k])entry.variables[k]=(*variables[k])[point];
             for(auto& c:entry.components)if(c.variable)c.original_percent=*entry.variables[*c.variable];
             try {
+                // As in a single mixture, a trace can round out of the total
+                // while still changing its own element inventory. Check the
+                // normalized contributions below before accepting the row.
+                bool lost_portion=false;
                 for(const auto& c:entry.components) {
                     const double sum=entry.percentage_sum+c.original_percent;
-                    if(!std::isfinite(sum) || (c.original_percent>0 && entry.percentage_sum>0 && (sum==entry.percentage_sum || sum==c.original_percent)))throw std::runtime_error("mass percentage sum cannot be represented");
+                    if(!std::isfinite(sum))throw std::runtime_error("mass percentage sum cannot be represented");
+                    if(c.original_percent>0 && entry.percentage_sum>0 &&
+                       (sum==entry.percentage_sum || sum==c.original_percent))lost_portion=true;
                     entry.percentage_sum=sum;
                 }
-                entry.percentage_sum_available=true;
+                entry.percentage_sum_available=!lost_portion;
                 if(!(entry.percentage_sum>0))throw std::runtime_error("zero percentage sum");
-                ElementVector mixture_elements{}; double energy=0;
+                ElementVector mixture_elements{};
                 for(size_t c=0;c<formulas.size();++c) {
                     auto& x=entry.components[c]; if(x.original_percent==0)continue;
                     const double fraction=x.original_percent/entry.percentage_sum;
                     x.normalized_percent=fraction*100;
                     const double mol=(fraction*1000)/molar_mass(formulas[c]);
                     if(fraction==0 || x.normalized_percent==0 || mol==0 || !std::isfinite(mol))throw std::runtime_error("component amount cannot be represented");
-                    if(complete_h && (j.hp||j.uv)) {
-                        const double contribution=fraction*(*x.enthalpy_kJ_kg),sum=energy+contribution;
-                        if(!std::isfinite(sum)||(*x.enthalpy_kJ_kg!=0 && contribution==0)||(energy!=0 && contribution!=0 && (sum==energy||sum==contribution)))throw std::runtime_error("component energy contribution cannot be represented");
-                        energy=sum;
-                    }
                     for(size_t i=0;i<element_count;++i)if(formulas[c][i]>0) {
                         const double contribution=mol*formulas[c][i],sum=mixture_elements[i]+contribution;
                         if(contribution==0 || !std::isfinite(sum) || sum==mixture_elements[i] || (mixture_elements[i]>0 && sum==contribution))throw std::runtime_error("component elemental contribution cannot be represented");
                         mixture_elements[i]=sum;
                     }
                 }
-                if((j.hp||j.uv) && complete_h) {if(!std::isfinite(energy*1000))throw std::runtime_error("mixture energy cannot be converted to joules");entry.energy_kJ_kg=energy;}
+                if((j.hp||j.uv) && complete_h)
+                    entry.energy_kJ_kg=dos_component_energy(entry.components,entry.percentage_sum);
                 else if(j.hp)entry.energy_kJ_kg=j.enthalpy_kJ_kg;else if(j.uv)entry.energy_kJ_kg=j.internal_energy_kJ_kg;
                 if(j.mixed_element_moles) {
                     for(size_t i=0;i<raw.size();++i) if(raw[i]>0 && mixture_elements[i]==0)
@@ -1466,7 +1847,6 @@ DosJob Parser::parse(const AstraDirective* catalog) {
 
         const bool collapse_energy_series=complete_h && ((j.hp && j.axis=="I") || (j.uv && j.axis=="U")) && j.axis2.empty() && !step && nozzle_conditions.empty() && !j.no_sol;
         if((j.hp && (j.axis=="I" || j.axis2=="I") || j.uv && (j.axis=="U" || j.axis2=="U")) && complete_h && !collapse_energy_series)fail("component energies override I or U; the energy series is ambiguous");
-        double mixture_h=0;
         for(size_t c=0;c<formulas.size();c++) {
             auto& x=j.components[c];
             if(x.original_percent==0)continue;
@@ -1474,15 +1854,6 @@ DosJob Parser::parse(const AstraDirective* catalog) {
             if(fraction==0 || !std::isfinite(fraction))fail("mass fraction cannot be represented");
             x.normalized_percent=fraction*100; const double mol=(fraction*1000)/molar_mass(formulas[c]);
             if(x.normalized_percent==0 || mol==0 || !std::isfinite(mol))fail("component amount cannot be represented");
-            if(complete_h && (j.hp||j.uv)) {
-                const double contribution=fraction*(*x.enthalpy_kJ_kg);
-                if(!std::isfinite(contribution) || (*x.enthalpy_kJ_kg!=0 && contribution==0))fail("component energy contribution cannot be represented");
-                const double sum=mixture_h+contribution;
-                if(!std::isfinite(sum))fail("mixture energy overflow");
-                if(mixture_h!=0 && contribution!=0 && (sum==mixture_h || sum==contribution))
-                    fail("component energy contribution cannot be represented in mixture sum");
-                mixture_h=sum;
-            }
             for(size_t i=0;i<element_count;i++) if(formulas[c][i]>0) {
                 double contribution=mol*formulas[c][i]; double sum=j.elements[i]+contribution;
                 if(contribution==0 || !std::isfinite(contribution) || !std::isfinite(sum) || sum==j.elements[i] || (j.elements[i]>0 && sum==contribution))fail("component elemental contribution cannot be represented");
@@ -1493,7 +1864,9 @@ DosJob Parser::parse(const AstraDirective* catalog) {
             j.mixed_input_mass_kg=add_mixed_elements(*j.mixed_element_moles,j.elements,j.components);
         if(count_h) {
             if((j.hp||j.uv) && complete_h) {
-                if(!std::isfinite(mixture_h*1000))fail("mixture energy cannot be converted to joules");
+                double mixture_h=0;
+                try {mixture_h=dos_component_energy(j.components,j.percentage_sum);}
+                catch(const std::runtime_error& e) {fail(e.what());}
                 if(j.energy_series_override)j.energy_series_override->effective_value_kJ_kg=mixture_h;
                 if(j.uv) {
                     j.internal_energy_kJ_kg=mixture_h;
@@ -1534,11 +1907,6 @@ DosJob Parser::parse(const AstraDirective* catalog) {
 }
 }
 namespace {
-struct AstraHeader {
-    AstraDirective selector{};
-    std::optional<AstraRecordTerminator> terminator;
-    bool noion{};
-};
 AstraHeader read_astra_header(const std::string& text, std::size_t end) {
     AstraHeader header;
     // Only the leading directive groups describe a catalog. A VAR/DATA
@@ -1562,18 +1930,34 @@ AstraHeader read_astra_header(const std::string& text, std::size_t end) {
         if(token=="ION")header.noion=false;
         const bool overlay = abbreviation_of(token, "INCOMP");
         if (overlay || abbreviation_of(token, "INBIBL")) {
-            if (header.terminator) throw std::runtime_error("Inbibl/Incomp: invalid document (conflicting or repeated database directive)");
-            header.terminator = overlay ? AstraRecordTerminator::end : AstraRecordTerminator::endend;
-            header.selector={begin,p};
+            auto& selector=overlay?header.incomp:header.inbibl;
+            if(selector)throw std::runtime_error(std::string("Inbibl/Incomp: Уберите повтор команды ")+
+                                                 (overlay?"Incomp.":"Inbibl."));
+            selector=AstraHeader::Selector{begin,p};
         }
         --p;
     }
+    // Incomp in either position permits both endings. The marker itself
+    // selects a supplement (END) or a private table (ENDEND).
+    if(header.incomp)header.terminator=AstraRecordTerminator::end;
+    else if(header.inbibl)header.terminator=AstraRecordTerminator::endend;
     return header;
 }
 }
 std::optional<AstraRecordTerminator> dos_record_terminator(const std::string& header) {
     const auto semi = header.find(';');
     return read_astra_header(header, (std::min)(semi,header.size())).terminator;
+}
+bool valid_dos_report_conditions(std::string_view text) {
+    if (text.empty() || text.size() > dos_source_limit || text.back() != ';') return false;
+    const std::string source(text);
+    try {
+        const auto header = read_astra_header(source, source.size()-1);
+        (void)Parser(source, DosFormulaSyntax::astra, nullptr).parse(header.terminator ? &header : nullptr);
+        return true;
+    } catch (const std::runtime_error&) {
+        return false;
+    }
 }
 // An ASTRA row such as CO means Co. Do not silently ignore that row
 // when the feed can form only the identically spelled NASA molecule.
@@ -1607,13 +1991,13 @@ static void check_overlay_spelling(const DosJob& job,const std::vector<Species>&
 
 DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax,std::vector<size_t>* number_breaks) {
     if(number_breaks)number_breaks->clear();
-    if(text.size()>1024*1024)throw std::runtime_error("input exceeds 1 MiB");
+    if(text.size()>dos_source_limit)throw std::runtime_error("input exceeds 1 MiB");
     const auto semi=text.find(';');
     const auto header = read_astra_header(text, (std::min)(semi,text.size()));
     if(!header.terminator)return Parser(text,syntax,number_breaks).parse();
     if(semi==std::string::npos||syntax!=DosFormulaSyntax::astra)throw std::runtime_error("Inbibl/Incomp: invalid document or formula syntax");
     const auto head=text.substr(0,semi+1);
-    auto job=Parser(head,syntax,number_breaks).parse(&header.selector);
+    auto job=Parser(head,syntax,number_breaks).parse(&header);
     if(!supports_astra_thermo_state(job))
         throw std::runtime_error("Inbibl/Incomp: expected an ordinary state");
     auto records = std::string_view(text).substr(semi+1);
@@ -1623,19 +2007,41 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax,std::vector<siz
         job.warnings.push_back("Комментарий после строки условий пропущен.");
     }
     const auto extent = astra_job_catalog_extent(records,*header.terminator);
-    auto block = parse_astra_thermo_block(std::string(records.substr(0,extent)),*header.terminator);
+    auto block = parse_astra_thermo_block(std::string(records.substr(0,extent)),*header.terminator,&job.warnings);
     const bool overlay = block.terminator == AstraRecordTerminator::end;
     auto& data = block.species;
     const auto charged=[](const Species& row){return row.charge!=0;};
     if(header.noion) {
-        // Disabled charge carriers do not take part in the neutral table,
-        // even if an input lists them again in DEL.
+        // Match DEL before removing disabled rows. Multiple temperature
+        // intervals of one ion describe one product. Never infer a name
+        // from the atom counts alone or restore an ion to the calculation.
+        std::set<std::string> excluded;
+        for(const auto& item:job.exclusions) {
+            if(!item.charge)continue;
+            const auto spelling=item.electron ? std::string{} :
+                formula_spelling(item.source_name.substr(item.source_name.find('*')+1));
+            const Species* match=nullptr;
+            for(const auto& row:data) {
+                if(row.charge!=item.charge || row.atoms!=item.atoms || row.condensed)continue;
+                if(item.electron ? row.name!="e-" : !catalog_formula_matches(row.name,false,row.charge,spelling))continue;
+                if(match && !same_astra_table_gas(*match,row))
+                    throw std::runtime_error("DEL species is ambiguous in the available catalog: "+item.source_name);
+                if(!match)match=&row;
+            }
+            if(!match)continue;
+            if(!excluded.insert(match->name).second)
+                throw std::runtime_error("Duplicate resolved DEL species: "+item.source_name);
+            job.supplement_exclusions.emplace_back(item,match->name);
+        }
         job.exclusions.erase(std::remove_if(job.exclusions.begin(),job.exclusions.end(),
             [](const DosExclusion& item){return item.charge!=0;}),job.exclusions.end());
         const auto first=std::remove_if(data.begin(),data.end(),charged);
         if(first!=data.end()) {
             data.erase(first,data.end());
-            if(data.empty())throw std::runtime_error("Noion: в таблице нет нейтральных веществ.");
+            if(data.empty() && !overlay)throw std::runtime_error("Noion: в таблице нет нейтральных веществ.");
+            // The input table has already passed the 1–128 record and
+            // coefficient checks. END still selects its underlying catalog.
+            job.astra_overlay_filtered_out=data.empty();
             job.warnings.push_back("По директиве Noion строки ионов и электрона исключены из расчёта.");
         }
     } else if(overlay) {
@@ -1650,16 +2056,19 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax,std::vector<siz
     if(!job.ionized && has_charged_fix(job))
         throw std::runtime_error("Inbibl/Incomp: charged FIX requires Ion model and charge carriers");
     if(overlay)check_overlay_spelling(job,data);
-    // DEL is resolved against both the table and any NASA replacements
-    // before requiring coverage of the remaining products.
-    if (job.exclusions.empty() && ordinary_dos_temperature_state(job) && job.values.empty() && job.composition_points.empty())
-        (void)select_astra_records(data, job.temperature_K, overlay, {}, &job.elements);
-    else if (overlay) validate_astra_overlay(data);
+    // Resolve DEL and FIX before checking intervals. Only the execution
+    // catalog knows the fixed identities and the remaining atom inventory.
+    if (!data.empty()) {
+        if (job.exclusions.empty() && job.fixed_species.empty() && ordinary_dos_temperature_state(job) &&
+            job.values.empty() && job.composition_points.empty())
+            (void)select_astra_records(data, job.temperature_K, overlay, {}, &job.elements);
+        else if (overlay) validate_astra_overlay(data);
+    }
     job.source=text.substr(0,text.size()-records.size()+extent);
     job.astra_user_species=std::make_shared<const std::vector<Species>>(std::move(data));job.astra_user_database=!overlay;job.astra_overlay_database=overlay;
     if(extent < records.size()) job.warnings.push_back("Строки после конца каталога пропущены.");
-    if(overlay)job.warnings.push_back("Incomp: пользовательские термоданные не проверены; замена ограничена указанным интервалом; эквивалентность ASTRA не гарантирована.");
-    else job.warnings.push_back("Inbibl: пользовательские термоданные не проверены. Эквивалентность ASTRA не гарантирована.");
+    if(!overlay)job.warnings.push_back("Inbibl: пользовательские термоданные не проверены. Эквивалентность ASTRA не гарантирована.");
+    else if(!job.astra_overlay_filtered_out)job.warnings.push_back("Incomp: пользовательские термоданные не проверены; замена ограничена указанным интервалом; эквивалентность ASTRA не гарантирована.");
     return job;
 }
 

@@ -14,16 +14,16 @@ static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Spec
     q.gas_species=r.gas_species;q.condensed_groups=r.condensed_groups;q.budget=r.budget;
     struct Probe {double logp, residual;IdealTPResult state;};
     const double minlog=std::log(std::numeric_limits<double>::min()),maxlog=std::log(std::numeric_limits<double>::max());
-    auto probe=[&](double logp) {
+    auto probe=[&](double logp,const detail::BinaryVolumeStart* seed=nullptr) {
         checkpoint();if(!std::isfinite(logp)||logp<minlog||logp>maxlog)throw TPNumericalError("Ideal V,T pressure is not representable");
         q.pressure_Pa=std::exp(logp);if(!std::isfinite(q.pressure_Pa)||q.pressure_Pa<std::numeric_limits<double>::min())throw TPNumericalError("Ideal V,T pressure is not representable");
-        auto value=ionized ? solve_ion_ideal_tp(q,data) : solve_ideal_tp(q,data);
+        auto value=seed ? (ionized ? detail::retry_ion_ideal_tp(q,data,*seed) : detail::retry_ideal_tp(q,data,*seed))
+                        : (ionized ? solve_ion_ideal_tp(q,data) : solve_ideal_tp(q,data));
         checkpoint();
         const double volume=value.result.properties.ideal_gas_volume_m3;
         if(!std::isfinite(volume)||volume<0)throw TPNumericalError("Ideal V,T gas volume is invalid");
         return Probe{logp,volume==0?-std::numeric_limits<double>::infinity():std::log(volume)-std::log(r.volume_m3),std::move(value)};
     };
-    auto first=probe(std::log(standard_pressure));
     constexpr double tolerance=1e-10, step=.69314718055994530942;
     auto finish=[&](Probe p) {
         checkpoint();double gas=0;for(size_t i=0;i<p.state.result.amounts.size();++i)if(p.state.phase_indices[i]==0)gas+=p.state.result.amounts[i].moles;
@@ -33,6 +33,24 @@ static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Spec
         if(!std::isfinite(eos)||std::abs(eos-p.logp)>tolerance)throw TPNumericalError("Ideal V,T equation of state failed");
         return std::move(p.state);
     };
+    // The total gas amount can jump from zero to a macroscopic
+    // value at saturation. Balance the vapor at the requested V
+    // before attempting an inversion of the pressure curve.
+    const auto active_count=std::count_if(r.element_moles.begin(),r.element_moles.end(),[](double n){return n>0;});
+    if((active_count==3 && std::any_of(r.condensed_groups.begin(),r.condensed_groups.end(),[](const auto& g){return g.size()==2;})) ||
+       (active_count==2 && r.condensed_groups.size()==1 && r.condensed_groups.front().size()==2)) {
+        q.pressure_Pa=standard_pressure;
+        try {
+            auto state=ionized ? detail::saturated_ion_binary_tv(q,data,r.volume_m3)
+                               : detail::saturated_binary_tv(q,data,r.volume_m3);
+            const double volume=state.result.properties.ideal_gas_volume_m3;
+            return finish({std::log(state.result.pressure_Pa),std::log(volume)-std::log(r.volume_m3),std::move(state)});
+        } catch(const std::runtime_error&) {
+            // An unsaturated state may still be found by pressure inversion.
+            checkpoint();
+        }
+    }
+    auto first=probe(std::log(standard_pressure));
     if(std::abs(first.residual)<=tolerance)return finish(std::move(first));
     Probe lo=first,hi=first;bool bracketed=false;
     for(unsigned i=1;i<=128;++i){checkpoint();
@@ -41,7 +59,30 @@ static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Spec
     }
     if(!bracketed)throw TPNumericalError("Ideal V,T pressure root not bracketed");
     for(unsigned i=0;i<200;++i){checkpoint();double mid=lo.logp+(hi.logp-lo.logp)/2;
-        if(mid==lo.logp||mid==hi.logp)throw TPNumericalError("Ideal V,T pressure bracket exhausted");
+        if(mid==lo.logp||mid==hi.logp) {
+            // At low vapour pressure one ulp of log(P) can change the
+            // equilibrium gas amount by more than the volume tolerance.
+            // Never use this retry across the disappearance of a phase.
+            const size_t g=r.gas_species.size();
+            if(r.condensed_groups.size()==1 && r.condensed_groups[0].size()==2 &&
+               std::count_if(r.element_moles.begin(),r.element_moles.end(),[](double n){return n>0;})==2 &&
+               std::isfinite(hi.residual) &&
+               (std::min)(std::abs(lo.residual),std::abs(hi.residual))<1e-8 &&
+               lo.state.result.amounts[g].moles>0 && lo.state.result.amounts[g+1].moles>0 &&
+               hi.state.result.amounts[g].moles>0 && hi.state.result.amounts[g+1].moles>0) {
+                const auto& edge=std::abs(lo.residual)<std::abs(hi.residual)?lo:hi;
+                const auto& state=edge.state.result;
+                const detail::BinaryVolumeStart seed{state.pressure_Pa*r.volume_m3/(gas_constant*r.temperature_K),
+                    state.amounts[g].moles,state.amounts[g+1].moles};
+                try {return finish(probe(edge.logp,&seed));}
+                catch(const std::runtime_error&) {
+                    // A failed alternative start does not invalidate either
+                    // verified endpoint or change the original diagnosis.
+                    checkpoint();
+                }
+            }
+            throw MXPressureResolutionError();
+        }
         auto p=probe(mid);
         if(std::abs(p.residual)<=tolerance)return finish(std::move(p));
         if(p.residual>0)lo=std::move(p);else hi=std::move(p);
@@ -51,11 +92,14 @@ static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Spec
 IdealTPResult solve_ideal_tv(const IdealTVRequest& r,const std::vector<Species>& data) {
     return solve_volume(r,data,false);
 }
+IdealTPResult solve_ion_ideal_tv(const IdealTVRequest& r,const std::vector<Species>& data) {
+    return solve_volume(r,data,true);
+}
 IdealTPResult detail::solve_ion_pure_tv(const IdealTVRequest& r,const std::vector<Species>& data) {
     for(const auto& group:r.condensed_groups) {
         if(r.budget)r.budget->checkpoint();
         if(group.size()!=1)throw std::invalid_argument("Ionized V,T requires pure condensed phases");
     }
-    return solve_volume(r,data,true);
+    return solve_ion_ideal_tv(r,data);
 }
 }

@@ -2,6 +2,9 @@
 #include "ideal_equilibrium.hpp"
 
 namespace ethermo {
+struct MXPressureResolutionError final : TPNumericalError {
+    MXPressureResolutionError():TPNumericalError("Ideal V,T pressure bracket exhausted") {}
+};
 // V is approximated by the ideal-gas volume; condensed volumes are unknown.
 // Finds P from Vgas(P)=V, with the same phase groups as solve_ideal_tp.
 struct IdealTVRequest {
@@ -12,6 +15,8 @@ struct IdealTVRequest {
     const CalculationBudget* budget{};
 };
 IdealTPResult solve_ideal_tv(const IdealTVRequest&, const std::vector<Species>&);
+// Each pressure probe balances the ionized gas against neutral phase groups.
+IdealTPResult solve_ion_ideal_tv(const IdealTVRequest&, const std::vector<Species>&);
 namespace detail {
 // An ionized gas in equilibrium with individual pure phases. No MX groups.
 IdealTPResult solve_ion_pure_tv(const IdealTVRequest&, const std::vector<Species>&);

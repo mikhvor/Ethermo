@@ -1,4 +1,5 @@
 #include "ideal_equilibrium.hpp"
+#include "ion_ideal_equilibrium.hpp"
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -67,6 +68,61 @@ void dimer_vapor_test(){
    check(std::abs(r.result.amounts[i].moles/expected[i]-1)<1e-9,"dimer vapor equilibrium");
  }
 }
+void shared_element_test(){
+ // A and B bind the same element X. The usual element tolerances
+ // cannot distinguish zero vapor from a signed excess of two ulps.
+ std::vector<Species> data{
+  {"A",{1},false,{},true,0,""},{"B",{0,1},false,{},true,0,""},
+  {"X",{0,0,1},false,{},true,0,""},
+  {"AX",{1,0,1},true,{},true,-2,""},{"BX",{0,1,1},true,{},true,-10,""}};
+ IdealTPRequest q{850,standard_pressure,{.5,.5,1.},{"A","B","X"},{{"AX","BX"}}};
+ data.push_back({"X+",{0,0,1},false,{},true,60,"",1});
+ data.push_back({"e-",{},false,{},true,60,"",-1});
+ for(bool ion:{false,true})for(double excess:{0.,0x1p-49,-0x1p-49}){
+  q.element_moles[2]=1+excess;
+  auto request=q;
+  if(ion)request.gas_species.insert(request.gas_species.end(),{"X+","e-"});
+  const auto r=ion ? solve_ion_ideal_tp(request,data) : solve_ideal_tp(request,data);
+  const auto& a=r.result.amounts;
+  const auto g=request.gas_species.size();
+  check(a[g].moles>0 && a[g+1].moles>0,"shared element solution absent");
+  if(excess==0)check(r.result.properties.ideal_gas_volume_m3==0,"spurious gas in stoichiometric solution");
+  else check(std::abs((a[2].moles+(ion?a[3].moles:0)-a[0].moles-a[1].moles)/excess-1)<1e-8,"wrong signed gas excess");
+ }
+ // At a given solution composition the minimum vapor pressure is
+ // 2 sqrt(x_AX exp(g_AX) + x_BX exp(g_BX)) in standard pressure units.
+ // With a 3:1 feed it is 1.015, with an equimolar start it is 1.421.
+ data[3].synthetic_g_rt=std::log(.01);
+ data[4].synthetic_g_rt=0;
+ q.element_moles={.75,.25,1.};
+ q.pressure_Pa=1.2*standard_pressure;
+ const auto dry=solve_ideal_tp(q,data);
+ check(dry.result.properties.ideal_gas_volume_m3==0 &&
+       std::abs(dry.result.amounts.at(3).moles-.75)<1e-10,"missed stable gas-free solution");
+ q.pressure_Pa=.1*standard_pressure;
+ const auto wet=solve_ideal_tp(q,data);
+ check(wet.result.properties.ideal_gas_volume_m3>0,"unstable gas-free solution");
+ // A pure solid excludes the unconstrained gas minimum. An interior
+ // point still certifies the gas and the pure solid as both inactive.
+ q.element_moles={.5,.5,1};
+ q.pressure_Pa=standard_pressure;
+ data[4].synthetic_g_rt=std::log(.01);
+ data.push_back({"As",{1},true,{},true,std::log(.025),""});
+ q.condensed_groups.insert(q.condensed_groups.begin(),{"As"});
+ const auto bounded=solve_ideal_tp(q,data);
+ check(bounded.result.properties.ideal_gas_volume_m3==0 && bounded.result.amounts.at(3).moles==0,
+       "missed gas-free solution near a competing solid");
+ // A deficit in X now leaves A in the pure solid. The same excess
+ // must instead enter the vapor, since a negative solid is impossible.
+ q.element_moles[2]=1-0x1p-49;
+ const auto solid=solve_ideal_tp(q,data);
+ check(solid.result.properties.ideal_gas_volume_m3==0 &&
+       std::abs(solid.result.amounts.at(3).moles/0x1p-49-1)<1e-10,"lost third solid in traces");
+ q.element_moles[2]=1+0x1p-49;
+ const auto vapor=solve_ideal_tp(q,data);
+ check(vapor.result.properties.ideal_gas_volume_m3>0 && vapor.result.amounts.at(3).moles==0,
+       "incorrect sign of excess at pure-solid boundary");
+}
 void oxide_vapor_test(){
  const auto& data=nasa_species();
  IdealTPRequest q{850,standard_pressure,{},
@@ -100,6 +156,83 @@ void oxide_vapor_test(){
  try{(void)solve_ideal_tp(q,conflict);}catch(const TPSingularError&){singular=true;}
  check(singular,"uncertain pure phase accepted in MX");
 }
+void pure_phase_restart_test(){
+ // At P0 all four atoms have partial pressure P0/4 in equilibrium
+ // with an equimolar solution. The pure comparison state is all gas.
+ const double g=std::log(4.),s=std::log(2.);
+ std::vector<Species> data{
+  {"X",{1},false,{},true,g,""},{"Y",{0,1},false,{},true,g,""},
+  {"Z",{0,0,1},false,{},true,g,""},{"A",{0,0,0,1},false,{},true,g,""},
+  {"Xs",{1},true,{},true,s,""},{"Ys",{0,1},true,{},true,s,""},
+  {"Zs",{0,0,1},true,{},true,2,""}};
+ IdealTPRequest q{700,standard_pressure,{2,2,1,1},{"X","Y","Z","A"},{{"Xs","Ys"},{"Zs"}}};
+ Result pure{};
+ pure.temperature_K=q.temperature_K;
+ pure.pressure_Pa=q.pressure_Pa;
+ pure.amounts={{"X",false,2},{"Y",false,2},{"Z",false,1},{"A",false,1},
+               {"Xs",true,0},{"Ys",true,0},{"Zs",true,0}};
+ const auto r=detail::retry_ideal_tp(q,data,pure);
+ check(r.result.max_kkt_residual<1e-9 && r.phase_indices==std::vector<size_t>{0,0,0,0,1,1,2},
+       "pure-phase start lost KKT or solution groups");
+ for(size_t i=0;i<7;++i)
+  check(std::abs(r.result.amounts.at(i).moles-(i==6?0.:1.))<1e-9,"pure comparison used as final MX state");
+ // A three-element ion mixture cannot use this four-element start.
+ // A failed start must not replace the original trace diagnostic
+ // with a new singularity before any Jacobian has been evaluated.
+ auto three=q;
+ three.element_moles[3]=0;
+ three.gas_species={"X","Y","Z","X+","e-"};
+ auto plasma=data;
+ plasma.push_back({"X+",{1},false,{},true,g,"",1});
+ plasma.push_back({"e-",{},false,{},true,g,"",-1});
+ auto ions=pure;
+ ions.amounts[3]={"X+",false,0};
+ ions.amounts.insert(ions.amounts.begin()+4,Amount{"e-",false,0});
+ bool unavailable=false;
+ try{(void)detail::retry_ion_ideal_tp(three,plasma,ions);}
+ catch(const TPNumericalError&){unavailable=true;}
+ check(unavailable,"inapplicable ionized MX start reported a singularity");
+ const auto rejected=[&]{
+  try{(void)detail::retry_ideal_tp(q,data,pure);}catch(const TPNumericalError&){return true;}
+  return false;
+ };
+ pure.amounts[2].moles=0;
+ check(rejected(),"missing neutral vapor in pure-phase start");
+ q.gas_species.clear();
+ q.condensed_groups={{"Xs"},{"Ys","Zs"}};
+ pure.amounts.erase(pure.amounts.begin(),pure.amounts.begin()+4);
+ check(rejected(),"missing gas phase in pure-phase start");
+}
+void absent_binary_margin_test(){
+ // At P/P0=2 each of the four neutral vapours has unit activity
+ // after including its standard-state term. All potentials are zero.
+ const double g=std::log(2.);
+ std::vector<Species> data{
+  {"X",{1},false,{},true,g,""},{"Y",{0,1},false,{},true,g,""},
+  {"Z",{0,0,1},false,{},true,g,""},{"A",{0,0,0,1},false,{},true,g,""},
+  {"ZA",{0,0,1,1},true,{},true,0,""},{"Xs",{1},true,{},true,1,""},
+  {"Ys",{0,1},true,{},true,1,""},{"XZ",{1,0,1},true,{},true,1,""}};
+ Result state{};
+ state.temperature_K=700;
+ state.pressure_Pa=2*standard_pressure;
+ state.amounts={{"X",false,1},{"Y",false,1},{"Z",false,1},{"A",false,1},
+                {"ZA",true,1},{"Xs",true,0},{"Ys",true,0},{"XZ",true,0}};
+ const auto stable=[&]{return detail::stable_without_binary(state,5,data,nullptr);};
+ check(stable(),"stable absent solution rejected");
+ data.back().synthetic_g_rt=5e-9;
+ check(!stable(),"near-saturated pure solid accepted alongside inactive MX");
+ data.back().synthetic_g_rt=1;
+ data[4].synthetic_g_rt=1e-6;
+ check(!stable(),"unstable active pure solid accepted alongside inactive MX");
+ data[4].synthetic_g_rt=0;
+ data[5].synthetic_g_rt=data[6].synthetic_g_rt=g+5e-9;
+ check(!stable(),"ambiguous combined activity accepted");
+ data[5].synthetic_g_rt=data[6].synthetic_g_rt=.5;
+ check(!stable(),"two unsaturated pure phases concealed a stable binary solution");
+ data[5].synthetic_g_rt=data[6].synthetic_g_rt=1;
+ state.amounts[3].moles=0;
+ check(!stable(),"missing atomic vapour accepted");
+}
 void inactive_solution_test(){
  // X, Y, Z model Zr, Si, S. The three pure solids pin all three
  // potentials at zero. Z2 in the vapor leaves a trace of solid XY.
@@ -125,6 +258,30 @@ void inactive_solution_test(){
  try{(void)solve_ideal_tp(q,data);}catch(const TPSingularError&){singular=true;}
  check(singular,"uncertain inactive solution accepted");
 }
+void projected_solution_test(){
+ // XY dominates the zero and monatomic starts. At equilibrium the Xs
+ // phase fixes lambda_X=-35, and lambda_Y=-35 gives one mole of XY.
+ // The equimolar solution has unit activity coefficients and x_i=1/2.
+ const double g=std::log(2.);
+ std::vector<Species> data{
+  {"X",{1},false,{},true,10,""},{"Y",{0,1},false,{},true,10,""},
+  {"Z",{0,0,1},false,{},true,std::log(8.),""},{"W",{0,0,0,1},false,{},true,std::log(8.),""},
+  {"A",{0,0,0,0,1},false,{},true,g,""},{"XY",{1,1},false,{},true,std::log(4.)-70,""},
+  {"Xs",{1},true,{},true,-35,""},{"Zs",{0,0,1},true,{},true,g,""},{"Ws",{0,0,0,1},true,{},true,g,""}};
+ IdealTPRequest q{850,standard_pressure,{2,1,1.5,1.5,2},{"X","Y","Z","W","A","XY"},{{"Xs"},{"Zs","Ws"}}};
+ const auto result=solve_ideal_tp(q,data);
+ check(result.phase_indices==std::vector<size_t>{0,0,0,0,0,0,1,2,2} && result.result.max_kkt_residual<1e-9,
+       "projected solution phase identity or KKT");
+ const std::vector<double> expected{4*std::exp(-45.),4*std::exp(-45.),.5,.5,2,1,1,1,1};
+ for(size_t i=0;i<expected.size();++i)
+  check(std::abs(result.result.amounts.at(i).moles/expected[i]-1)<1e-9,"projected solution equilibrium amount");
+ // The trial basis does not establish stability against a nearly equal solid.
+ data.push_back({"Xs2",{1},true,{},true,-35+5e-9,""});
+ q.condensed_groups.push_back({"Xs2"});
+ bool singular=false;
+ try{(void)solve_ideal_tp(q,data);}catch(const TPSingularError&){singular=true;}
+ check(singular,"uncertain phase accepted after projected start");
+}
 void gas_phase_size_tests(){
  std::vector<Species> catalog;IdealTPRequest req;req.temperature_K=1000;req.pressure_Pa=100000;req.element_moles={1,0,0,0};
  for(int i=0;i<513;++i){const auto name="many_gas_"+std::to_string(i);catalog.push_back({name,{1,0,0,0},false,{},true,0,""});req.gas_species.push_back(name);}
@@ -140,13 +297,36 @@ void gas_phase_size_tests(){
  CalculationBudget deadline(start+std::chrono::seconds(1),[&]{return ++calls>100?start+std::chrono::seconds(2):start;});large.budget=&deadline;rejected=false;
  try{(void)solve_ideal_tp(large,catalog);}catch(const CalculationCancelled& e){rejected=e.reason()==CalculationCancelled::Reason::deadline;}check(rejected && calls>100,"large gas deadline ignored");
 }
+void phase_pivot_test(){
+ // The stable replacement has a nonzero composition, but the Gram
+ // matrix of its scaled gradient is below the pivot threshold.
+ const std::vector<Species> data{
+  {"X",{1},false,{},true,0,""},{"Xs",{1e-8},true,{},true,-1,""},
+  {"X+",{1},false,{},true,1,"",1},{"e-",{},false,{},true,1,"",-1}};
+ IdealTPRequest q{1000,standard_pressure,{1},{"X"},{{"Xs"}}};
+ for(bool ionized:{false,true}){
+  if(ionized)q.gas_species={"X","X+","e-"};
+  try{
+   if(ionized)(void)solve_ion_ideal_tp(q,data);
+   else (void)solve_ideal_tp(q,data);
+   throw std::runtime_error("unverified phase pivot accepted");
+  }catch(const MXActiveSetStall& e){
+   check(std::string(e.what())=="no independent phase pivot","phase pivot diagnostic lost");
+  }
+ }
+}
 int main(){try{
+ phase_pivot_test();
  gas_phase_size_tests();
  trace_vapor_tests();
  zirconium_vapor_test();
  dimer_vapor_test();
  oxide_vapor_test();
+ shared_element_test();
+ pure_phase_restart_test();
+ absent_binary_margin_test();
  inactive_solution_test();
+ projected_solution_test();
  std::vector<Species> d{{"Cgas",{1,0,0,0},false,{},true,5,""},{"Ngas",{0,0,0,1},false,{},true,0,""},{"Csolid",{1,0,0,0},true,{},true,0,""},{"Nsolid",{0,0,0,1},true,{},true,2,""}};
  IdealTPRequest q;q.temperature_K=1000;q.pressure_Pa=100000;q.element_moles={1,0,0,1};q.gas_species={"Cgas","Ngas"};q.condensed_groups={{"Csolid","Nsolid"}};
  auto r=solve_ideal_tp(q,d);check(r.result.amounts.size()==4 && r.phase_indices==std::vector<size_t>({0,0,1,1}),"phase identities");

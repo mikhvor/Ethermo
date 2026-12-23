@@ -29,6 +29,8 @@ ShockResult pressure_probe(const ShockRequest& input,double pressure,const std::
    if(testing::shock_pressure_hook)testing::shock_pressure_hook(stage,pressure);
    if(testing::shock_pressure_request_hook)testing::shock_pressure_request_hook(stage,q);
   }catch(const ShockEnergyUnbracketed& e){throw std::runtime_error(std::string("Shock pressure test hook failed: ")+e.what());}
+   catch(const ShockExpansion& e){throw std::runtime_error(std::string("Shock pressure test hook failed: ")+e.what());}
+   catch(const ShockSampledVelocityUnbracketed& e){throw std::runtime_error(std::string("Shock pressure test hook failed: ")+e.what());}
    catch(const ShockAllSampledEnergyUnbracketed& e){throw std::runtime_error(std::string("Shock pressure test hook failed: ")+e.what());}}
   #endif
   auto result=solve_shock_ps(q,data);budget->checkpoint();
@@ -36,7 +38,14 @@ ShockResult pressure_probe(const ShockRequest& input,double pressure,const std::
   if(entry)entry->status=ShockPressureStatus::ok;return result;
  }catch(const CalculationCancelled& e){stopped(e);throw;}
  catch(const std::exception& e){if(!trace)throw;save(e.what());try{budget->checkpoint();}catch(const CalculationCancelled& x){stopped(x);throw;}
-  if(entry)entry->status=(stage==ShockPressureStage::scan && dynamic_cast<const ShockEnergyUnbracketed*>(&e))?ShockPressureStatus::unbracketed:ShockPressureStatus::fatal;throw;}
+  if(entry) {
+   entry->status=ShockPressureStatus::fatal;
+   if(stage==ShockPressureStage::scan) {
+    if(dynamic_cast<const ShockEnergyUnbracketed*>(&e))entry->status=ShockPressureStatus::unbracketed;
+    if(input.allow_expansion_edges && dynamic_cast<const ShockExpansion*>(&e))entry->status=ShockPressureStatus::expansion;
+   }
+  }
+  throw;}
  catch(...){if(!trace)throw;save("Non-standard exception");try{budget->checkpoint();}catch(const CalculationCancelled& x){stopped(x);throw;}if(entry)entry->status=ShockPressureStatus::fatal;throw;}
 }
 ShockVelocityResult calculate_manual(const ShockVelocityRequest& r,const std::vector<Species>& data,ShockPressureTrace* trace) {
@@ -88,7 +97,12 @@ ShockVelocityResult calculate_auto(const ShockRequest& input,double jump,const s
  double minimum_atoms=std::numeric_limits<double>::infinity(),max_positive_charge=0;std::set<std::string> seen;
  for(const auto& name:input.candidates){
   budget->checkpoint();if(!seen.insert(name).second)throw std::runtime_error("Duplicate shock candidate");
-  const auto& s=find_species(data,name);if(s.condensed)throw std::runtime_error("Shock requires a gas-only candidate set");
+  const auto& s=find_species(data,name);
+  if(s.condensed) {
+   if(!input.allow_condensed)throw std::runtime_error("Shock requires a gas-only candidate set");
+   if(s.charge)throw std::runtime_error("Charged condensates are unsupported in shock equilibrium");
+   continue; // Only the gas sets the upper bound on pressure.
+  }
   if(s.charge&&!input.ionized)throw std::runtime_error("Charged candidate requires ionization");
   double atoms=0;bool compatible=true;
   for(size_t e=0;e<element_count;++e){if(!std::isfinite(s.atoms[e])||s.atoms[e]<0)throw std::runtime_error("Invalid shock species atoms");atoms+=s.atoms[e];if(s.atoms[e]>0&&input.element_moles[e]==0)compatible=false;}
@@ -116,12 +130,17 @@ ShockVelocityResult calculate_auto(const ShockRequest& input,double jump,const s
  const double loglo=std::log(first),loghi=std::log(upper);
  struct Trial{double pressure;std::optional<double> velocity;};std::vector<Trial> points;
  constexpr unsigned count=32;
- unsigned strict_unbracketed=0;
+ unsigned strict_unbracketed=0,expansions=0;
  for(unsigned i=0;i<=count;++i){
   budget->checkpoint();double pressure=std::exp(loglo+(loghi-loglo)*i/count);
   if(i==0)pressure=first;if(i==count)pressure=upper;
   try{points.push_back({pressure,pressure_probe(input,pressure,data,budget,trace,ShockPressureStage::scan).particle_velocity_jump_m_s});}
   catch(const CalculationCancelled&){throw;}catch(const ShockEnergyUnbracketed&){if(trace)++strict_unbracketed;points.push_back({pressure,std::nullopt});}
+  catch(const ShockExpansion&){
+   if(trace && !input.allow_expansion_edges)throw;
+   ++expansions;
+   points.push_back({pressure,std::nullopt});
+  }
   catch(const std::runtime_error&){if(trace)throw;points.push_back({pressure,std::nullopt});}
  }
  if(trace && strict_unbracketed==count+1){budget->checkpoint();throw ShockAllSampledEnergyUnbracketed("All 33 sampled shock pressures have unbracketed energy roots; between samples is unsearched");}
@@ -129,6 +148,8 @@ ShockVelocityResult calculate_auto(const ShockRequest& input,double jump,const s
  auto last_ok=std::find_if(points.rbegin(),points.rend(),[](const Trial& t){return bool(t.velocity);});
  if(first_ok==points.end())throw std::runtime_error("Automatic shock scan has no successful probes");
  for(auto it=first_ok;it!=last_ok.base();++it)if(!it->velocity)throw std::runtime_error("Automatic shock scan has an internal failed probe");
+ // Only after excluding interior gaps do we know all expansions were at the edges.
+ if(trace)trace->expansion_edges=expansions;
  std::optional<std::array<double,2>> bracket;double previous=-1;
  for(auto it=first_ok;it!=last_ok.base();++it){
   const double value=*it->velocity;
@@ -136,10 +157,17 @@ ShockVelocityResult calculate_auto(const ShockRequest& input,double jump,const s
   if(it!=first_ok){auto prev=it-1;const double avel=*prev->velocity;if(avel<=jump&&value>=jump){if(bracket)throw std::runtime_error("Automatic shock scan has multiple brackets");bracket=std::array<double,2>{prev->pressure,it->pressure};}}
   previous=value;
  }
- if(!bracket)throw std::runtime_error("Automatic shock scan did not bracket velocity jump");
+ if(!bracket){
+  if(trace){
+   budget->checkpoint();
+   throw ShockSampledVelocityUnbracketed("Automatic shock scan did not bracket velocity jump in 33 probes; between samples is unsearched");
+  }
+  throw std::runtime_error("Automatic shock scan did not bracket velocity jump");
+ }
  auto request=input;request.budget=budget;
  auto result=calculate_manual({request,jump,(*bracket)[0],(*bracket)[1]},data,trace);
  result.scanned_pressure_range_Pa=std::array<double,2>{first,upper};
+ if(trace && expansions)result.warnings.push_back("Verified expansion states were skipped at the edges of the pressure scan.");
  result.warnings.push_back("Automatic scan uses conservative gas pressure bounds; failed endpoint regions, behavior between probes, other roots and global uniqueness remain unverified.");
  return result;
 }
@@ -151,6 +179,7 @@ ShockVelocityResult solve_shock_velocity_auto_strict(const ShockRequest& input,d
  auto save=[&](const char* text) noexcept {if(!text)return;size_t i=0;for(;i+1<trace.error.size()&&text[i];++i){unsigned char c=static_cast<unsigned char>(text[i]);trace.error[i]=(c>=32&&c<127)?static_cast<char>(c):'?';}trace.error[i]='\0';trace.error_truncated=text[i]!='\0';};
  try{auto result=calculate_auto(input,jump,data,&trace);if(input.budget)input.budget->checkpoint();trace.status=ShockPressureStatus::ok;return result;}
  catch(const CalculationCancelled& e){trace.interrupted=true;trace.interruption_reason=e.reason();trace.status=e.reason()==CalculationCancelled::Reason::deadline?ShockPressureStatus::deadline:ShockPressureStatus::cancelled;save(e.what());throw;}
+ catch(const ShockSampledVelocityUnbracketed& e){trace.status=ShockPressureStatus::velocity_unbracketed;save(e.what());throw;}
  catch(const std::exception& e){trace.status=ShockPressureStatus::fatal;save(e.what());throw;}
  catch(...){trace.status=ShockPressureStatus::fatal;save("Non-standard exception");throw;}
 }

@@ -4,6 +4,7 @@
 #include <cmath>
 #include <optional>
 #include <stdexcept>
+#include <string>
 namespace ethermo {
 namespace {
 NozzleAreaResult calculate(const NozzleRequest& req,const NozzleThroatResult& throat,double target,const std::function<NozzleResult(double)>& eval) {
@@ -31,7 +32,18 @@ NozzleAreaResult calculate(const NozzleRequest& req,const NozzleThroatResult& th
    throw std::runtime_error("Invalid area evaluator result");
   return s;};
  constexpr unsigned n=24;
- for(unsigned i=0;i<n;++i){const double x=low+(high-low)*i/n;try{samples.push_back({x,evaluate(x)});}catch(const CalculationCancelled&){throw;}catch(const std::runtime_error&){samples.push_back({x,{}});}}
+ std::optional<std::string> other_failure;
+ for(unsigned i=0;i<n;++i){
+  const double x=low+(high-low)*i/n;
+  try{samples.push_back({x,evaluate(x)});}
+  catch(const CalculationCancelled&){throw;}
+  catch(const PSEntropyBelowRange&){samples.push_back({x,{}});}
+  catch(const std::runtime_error& e){
+   if(!other_failure)other_failure=e.what();
+   samples.push_back({x,{}});
+  }
+ }
+ budget->checkpoint();
  samples.push_back({high,throat.state});
  const auto first=std::find_if(samples.begin(),samples.end(),[](const Sample& s){return bool(s.state);});
  if(first==samples.end())throw std::runtime_error("Area scan has no successful probes");
@@ -44,7 +56,12 @@ NozzleAreaResult calculate(const NozzleRequest& req,const NozzleThroatResult& th
  for(size_t i=static_cast<size_t>(first-samples.begin());i+1<samples.size();++i){
   if(f(*samples[i].state)>=0 && f(*samples[i+1].state)<=0){if(crossing)throw std::runtime_error("Area scan has multiple brackets");crossing=i;}
  }
- if(!crossing)throw std::runtime_error("Area ratio is unreachable within successful scanned pressures");
+ if(!crossing){
+  const char* message="Area ratio is unreachable within successful scanned pressures";
+  if(other_failure)throw std::runtime_error(std::string(message)+". Failed probe: "+*other_failure);
+  if(first!=samples.begin())throw NozzleAreaTemperatureLimit(message);
+  throw std::runtime_error(message);
+ }
  double lo=samples[*crossing].x,hi=samples[*crossing+1].x;
  NozzleResult best=*samples[*crossing].state;double besterr=std::abs(f(best));
  if(std::abs(f(*samples[*crossing+1].state))<besterr){best=*samples[*crossing+1].state;besterr=std::abs(f(best));}

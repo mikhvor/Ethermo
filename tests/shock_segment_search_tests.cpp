@@ -1,5 +1,6 @@
 #include "shock_segment_search.hpp"
 #include "command.hpp"
+#include "dos_parser.hpp"
 #include <algorithm>
 #include <cmath>
 #include <iostream>
@@ -13,6 +14,95 @@ int main(){try{
  ElementVector e{};e[1]=1;const double mol=1/(*element_basis_kg(e));e[1]=mol;
  const double p=100000,T=300,v=mol*gas_constant*T/p,I=2.5*mol*gas_constant*T,du=std::sqrt(100000*v/3);
  ShockRequest q{p,I,v,0,300,600,e,{},false};CalculationBudget budget;
+ // For prescribed pressure, check the exact fit boundary separately from
+ // both open intervals, and keep the original search limits when requested.
+ {
+  auto pressure=q;
+  pressure.final_pressure_Pa=2*p;
+  const auto main=search_shock_ps(pressure,false,{}, {h},budget);
+  check(!main.segmented && main.roots.size()==1 && !main.roots[0].expansion &&
+        std::abs(main.roots[0].tp_result.temperature_K-400)<1e-5,"PS simple compression changed");
+  auto divided=h;
+  divided.intervals={{200,400,fit.coefficients},{400,2000,fit.coefficients}};
+  const auto smooth=search_shock_ps(pressure,false,{}, {divided},budget);
+  check(!smooth.segmented && smooth.roots.size()==1,"continuous gas fits split the PS search");
+  divided.intervals[1].coefficients[8]=.5; // Entropy jumps but H remains continuous.
+  const auto boundary=search_shock_ps(pressure,false,{}, {divided},budget);
+  check(boundary.segmented && !boundary.extended && boundary.roots.size()==1 &&
+        boundary.roots[0].tp_result.temperature_K==400,"PS lost or duplicated the fit boundary root");
+  auto narrow=pressure;
+  narrow.minimum_K=std::nextafter(std::nextafter(400.,0.),0.);
+  narrow.maximum_K=std::nextafter(400.,500.);
+  const auto tiny=search_shock_ps(narrow,false,{}, {divided},budget);
+  check(tiny.roots.size()==1 && tiny.roots[0].tp_result.temperature_K==400,"PS narrow range lost its exact boundary");
+  pressure.minimum_K=500;
+  bool missed=false;
+  try{(void)search_shock_ps(pressure,false,{}, {divided},budget);}
+  catch(const ShockEnergyUnbracketed&){missed=true;}
+  check(missed,"PS widened an explicit interval");
+  const auto more=search_shock_ps(pressure,true,{}, {divided},budget);
+  check(more.extended && more.roots.size()==1 && more.roots[0].tp_result.temperature_K==400,
+        "PS omitted boundary root in an additional interval");
+  CalculationBudget stop;
+  stop.cancel();
+  bool cancelled=false;
+  try{(void)search_shock_ps(pressure,true,{}, {divided},stop);}
+  catch(const CalculationCancelled&){cancelled=true;}
+  check(cancelled,"PS cancellation hidden");
+  // A uniform set in the main interval can be missing an ion whose
+  // coefficients start only in the extended range. Never solve it as Noion.
+  auto plasma_request=q;
+  plasma_request.final_pressure_Pa=2*p;
+  plasma_request.ionized=true;
+  plasma_request.minimum_K=1000;
+  plasma_request.maximum_K=4000;
+  auto atom=h;
+  atom.intervals[0].maximum_K=6000;
+  auto cation=atom;
+  cation.name="H+";cation.charge=1;cation.intervals[0].minimum_K=4500;
+  auto electron=atom;
+  electron.name="e-";electron.atoms={};electron.charge=-1;
+  const std::vector<Species> plasma{atom,cation,electron};
+  const auto reference=solve(Request{5000,2*p,e,{"H","H+","e-"},true},plasma);
+  const double volume=reference.properties.ideal_gas_volume_m3;
+  plasma_request.initial_volume_m3_kg=1.5*volume;
+  plasma_request.initial_enthalpy_J_kg=reference.properties.enthalpy_J-
+      .5*p*(plasma_request.initial_volume_m3_kg+volume);
+  bool no_ion=false;
+  try{(void)search_shock_ps(plasma_request,false,{},plasma,budget);}
+  catch(const IonCoverageError&){no_ion=true;}
+  check(no_ion,"PS ignored an explicit interval missing H+");
+  const auto hot=search_shock_ps(plasma_request,true,{},plasma,budget);
+  check(hot.extended && hot.segmented && hot.roots.size()==1 && hot.roots[0].tp_result.ionized &&
+        !hot.roots[0].expansion && std::abs(hot.roots[0].tp_result.temperature_K-5000)<1e-4 &&
+        std::any_of(hot.warnings.begin(),hot.warnings.end(),[](const auto& w){return w.find("H+")!=std::string::npos;}),
+        "PS failed to find a covered ionized solution above the main interval");
+
+  // A NoSol carbon model can limit the extension independently of
+  // the gas fits. Its endpoint remains an admissible temperature.
+  const auto limited=search_shock_ps(plasma_request,true,{},plasma,budget,std::array<double,2>{200,4900});
+  check(limited.roots.empty() && !limited.extended,"PS extended beyond a model limit");
+  const auto at_limit=search_shock_ps(plasma_request,true,{},plasma,budget,std::array<double,2>{200,5000});
+  check(at_limit.roots.size()==1 && at_limit.roots[0].tp_result.temperature_K==5000,
+        "PS lost a solution on the exact upper model limit");
+
+  // A late timeout after a boundary solution has already been found must
+  // still invalidate the entire search.
+  auto count_checkpoints=[&](size_t stop_at) {
+   size_t calls=0;
+   using Clock=CalculationBudget::Clock;
+   const auto deadline=Clock::time_point{}+std::chrono::seconds(1);
+   CalculationBudget timed(deadline,[&] {return ++calls==stop_at?deadline:Clock::time_point{};});
+   auto scan=search_shock_ps(pressure,true,{}, {divided},timed);
+   check(scan.roots.size()==1,"PS timed fixture did not find the boundary");
+   return calls;
+  };
+  const auto limit=count_checkpoints(0);
+  bool expired=false;
+  try{(void)count_checkpoints(limit);}
+  catch(const CalculationCancelled& ex){expired=ex.reason()==CalculationCancelled::Reason::deadline;}
+  check(expired,"PS preserved a completed root after a late timeout");
+ }
  auto manual=q;manual.candidates={"H"};bool rejected=false;
  try{(void)search_shock_segments(manual,du,{},std::vector<Species>{h},budget);}catch(const std::runtime_error&){rejected=true;}
  check(rejected,"manual candidates silently replaced");
@@ -40,9 +130,47 @@ int main(){try{
  check(!missed.interrupted && missed.attempts[0].pressure_trace && missed.attempts[0].pressure_trace->count==33,"sampled diagnostic missing");
  q.minimum_K=300;q.maximum_K=600;
  // The temperature split comes from a condensed species; H remains the only gas.
- auto marker=h;marker.name="H(marker)";marker.condensed=true;marker.intervals[0].minimum_K=450;
- std::vector<Species> split{h,marker};
+ auto marker=h;marker.name="H(marker)";marker.condensed=true;marker.intervals[0].minimum_K=420;
  struct ResetHooks {~ResetHooks(){testing::set_shock_pressure_hook({});testing::set_shock_pressure_request_hook({});}} reset_hooks;
+ {
+  // The upper segment has energy roots, all above the requested velocity jump.
+  const std::vector<Species> split_at_420{h,marker};
+  const auto search=search_shock_segments(q,du,{},split_at_420,budget);
+  check(!search.interrupted && search.stop_reason.empty() && search.attempts.size()==2 &&
+        search.attempted_order==std::vector<std::size_t>({1,0}),"velocity miss stopped the segment search");
+  const auto& upper=search.attempts[1];
+  const auto& lower=search.attempts[0];
+  check(upper.status==ShockSegmentStatus::velocity_unbracketed && !upper.result && !upper.error.empty() &&
+        upper.pressure_trace && upper.pressure_trace->status==ShockPressureStatus::velocity_unbracketed &&
+        upper.pressure_trace->count==33,"velocity miss lost its distinct segment status or trace");
+  check(lower.status==ShockSegmentStatus::found && lower.result &&
+        std::abs(lower.result->state.tp_result.temperature_K-400)<.001,"lower segment lost the 400 K solution");
+
+  // An unrelated error on the last probe can have exactly the same message.
+  unsigned probes=0;
+  testing::set_shock_pressure_hook([&](ShockPressureStage stage,double){
+   if(stage==ShockPressureStage::scan && ++probes==33)throw std::runtime_error(upper.error);
+  });
+  const auto failure=search_shock_segments(q,du,{},split_at_420,budget);
+  testing::set_shock_pressure_hook({});
+  check(failure.interrupted && failure.attempts.size()==2 && failure.attempted_order==std::vector<std::size_t>{1} &&
+        failure.attempts[1].status==ShockSegmentStatus::failed && failure.stop_reason==upper.error &&
+        failure.attempts[0].status==ShockSegmentStatus::unsearched,"matched a velocity miss by error text");
+
+  auto upper_only=q;upper_only.minimum_K=420;checkpoints=0;
+  const auto measured=search_shock_segments(upper_only,du,{},{h},observe);
+  check(measured.attempts.size()==1 && measured.attempts[0].status==ShockSegmentStatus::velocity_unbracketed,
+        "single velocity miss not classified");
+  const auto publish_tick=checkpoints;checkpoints=0;
+  CalculationBudget expire(instant+std::chrono::hours(1),[&]{return ++checkpoints>=publish_tick ? instant+std::chrono::hours(2) : instant;});
+  const auto interrupted=search_shock_segments(upper_only,du,{},{h},expire);
+  check(interrupted.interrupted && interrupted.stop_reason=="Calculation deadline exceeded" && interrupted.attempts.size()==1 &&
+        interrupted.attempts[0].status==ShockSegmentStatus::unsearched && !interrupted.attempts[0].result &&
+        interrupted.attempts[0].pressure_trace && interrupted.attempts[0].pressure_trace->status==ShockPressureStatus::velocity_unbracketed,
+        "expired budget at segment publication was ignored");
+ }
+ marker.intervals[0].minimum_K=450;
+ std::vector<Species> split{h,marker};
  testing::set_shock_pressure_request_hook([](ShockPressureStage stage,ShockRequest& request){if(stage==ShockPressureStage::scan && request.minimum_K>450){request.minimum_K=200;request.maximum_K=201;}});
  auto continuation=search_shock_segments(q,du,{},split,budget);
  check(continuation.attempts.size()==2 && continuation.attempted_order==std::vector<std::size_t>({1,0}) && continuation.attempts[1].status==ShockSegmentStatus::sampled_unbracketed && continuation.attempts[0].status==ShockSegmentStatus::found,"confirmed all-unbracketed did not continue");

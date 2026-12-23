@@ -114,8 +114,19 @@ else:
 
 too_narrow = invoke('<Noion>P=.2,T=2000,PA=KP,(100%N2);', '--candidates', 'N2', '--t-min', '1900', '--t-max', '2200')
 assert too_narrow.returncode == 3 and json.loads(too_narrow.stdout)['status'] == 'failed'
+# Frex uses the equilibrium throat before freezing the downstream flow.
+# Each chamber in the pressure list has its own critical pressure.
+frozen = success('<Noion<Frex>P=.2,.3,T=2000,PA=KP,(100%N2);', *args)
+assert [p['value'] for p in frozen['points']] == [.2, .3]
+for point in frozen['points']:
+    throat, = point['nozzle']['sections']
+    assert throat['critical']
+    near(throat['exit_state']['pressure_Pa'], pressure * point['value'] / .2)
+    near(throat['exit_state']['temperature_K'], temperature)
+    near(throat['velocity_m_s'], velocity)
+    near(throat['sound_speed_m_s'], sound)
+
 for bad in ('<Noion<NoSol>P=.2,T=2000,PA=KP,(100%N2);',
-            '<Noion<Frex>P=.2,T=2000,PA=KP,(100%N2);',
             '<Noion>P=.2,T=2000,FOTH=2,DOTH=2,(100%N2);',
             '<Noion>P=.2,T=2000,PA=KP,FOTH=2,(100%N2);'):
     result = invoke(bad, *args)

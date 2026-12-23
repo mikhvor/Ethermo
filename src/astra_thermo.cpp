@@ -9,8 +9,35 @@
 #include <set>
 #include <stdexcept>
 #include <string_view>
+#include <utility>
 
 namespace ethermo {
+void normalize_astra_product_prefix(std::string& name) {
+    const auto at=name.find(astra_printed_star);
+    if(at==name.npos || at==0)return;
+    const bool phase=(at==1 && (name[0]=='K' || name[0]=='k')) ||
+        name.find_first_not_of("0123456789")==at;
+    const bool ion=at>1 && (name[0]=='+' || name[0]=='-') &&
+        name.find_first_not_of("0123456789",1)==at;
+    if(phase || ion)name.replace(at,astra_printed_star.size(),1,'*');
+}
+std::optional<AstraFormulaTypo> astra_formula_typo(std::string_view field) {
+    // INSTR.DOC contains lookalikes, including Cyrillic К in K*Al2O3.
+    // Report the original letter and position without guessing the substance.
+    constexpr std::string_view similar="АВЕКМНОРСТУХаеорсух";
+    constexpr std::string_view latin="ABEKMHOPCTYXaeopcyx";
+    static_assert(similar.size()==2*latin.size());
+    for(auto at=field.find_first_of("\xD0\xD1");at!=field.npos;at=field.find_first_of("\xD0\xD1",at+1)) {
+        const auto letter=field.substr(at,2);
+        if(letter.size()!=2 || ((letter<"А" || letter>"я") && letter!="Ё" && letter!="ё"))continue;
+        std::string message="Кириллическая буква «"+std::string(letter)+"» в формуле. ";
+        const auto match=similar.find(letter);
+        if(match!=similar.npos)message+="Введите латинскую «"+std::string(1,latin[match/2])+"».";
+        else message+="Используйте латинские буквы.";
+        return AstraFormulaTypo{at,std::move(message)};
+    }
+    return std::nullopt;
+}
 std::size_t astra_condensed_prefix(std::string_view id) {
     if(id.size()>=2 && (id[0]=='K' || id[0]=='k') && id[1]=='*')return 2;
     // Without an explicit sign DOS treats a decimal prefix as K*, not a charge.
@@ -36,6 +63,7 @@ std::string astra_field(std::string_view field, bool numeric) {
     value.erase(std::remove_if(value.begin(),value.end(),[numeric](char c) {
         return c==' ' || (numeric && (c=='\r'||c=='\n'));
     }),value.end());
+    if(!numeric)normalize_astra_product_prefix(value);
     return value;
 }
 bool electron_record(std::string_view id) {
@@ -78,7 +106,7 @@ std::string table_identity(const std::string& name) {
         while(pos<name.size() && name[pos]>='0' && name[pos]<='9')++pos;
         if(start==pos)key+='1';
         else {
-            // Detect padded aliases in the same group, then reject them.
+            // Leading zeroes do not change the atom count.
             while(start+1<pos && name[start]=='0')++start;
             key.append(name,start,pos-start);
         }
@@ -200,8 +228,13 @@ void validate_astra_record_count(const std::vector<Species>& rows, bool allow_bi
     }
     throw std::runtime_error("Inbibl: invalid species record count");
 }
+bool same_astra_table_gas(const Species& first, const Species& second) {
+    return !first.condensed && !second.condensed && first.charge==second.charge && first.atoms==second.atoms &&
+           table_identity(upper(first.name))==table_identity(upper(second.name));
+}
 std::vector<AstraSpeciesRows> group_astra_records(const std::vector<Species>& records, bool overlay,
-                                            const std::function<void()>& checkpoint,const AstraBasIndex* index) {
+                                            const std::function<void()>& checkpoint,const AstraBasIndex* index,
+                                            std::vector<std::string>* warnings) {
     validate_astra_record_count(records, !overlay,index);
     std::map<std::string, std::size_t> by_name;
     std::set<const Species*> replaced;
@@ -230,16 +263,22 @@ std::vector<AstraSpeciesRows> group_astra_records(const std::vector<Species>& re
             }
         }
         auto& group = groups[entry.first->second];
+        bool warned=false;
         if(text)for(auto previous:group.rows) {
             const auto& prior=records[previous];
             const auto other=upper(prior.name);
             if(other==name)continue; // Exact or case-only repeats retain source precedence.
             const auto& a=prior.intervals.front();
             const auto& b=row.intervals.front();
+            const bool same_range=a.minimum_K==b.minimum_K && a.maximum_K==b.maximum_K;
             if(prior.atoms!=row.atoms || prior.charge!=row.charge || prior.condensed!=row.condensed ||
-               padded_index(other) || padded_index(name) ||
-               (a.minimum_K==b.minimum_K && a.maximum_K==b.maximum_K))
+               (row.condensed && (padded_index(other) || padded_index(name) || same_range)))
                 throw std::runtime_error("Inbibl/Incomp: duplicate species with alternate spelling");
+            if(warnings && !warned && same_range) {
+                warnings->push_back("Inbibl/Incomp: "+prior.name+" и "+row.name+
+                    " обозначают один газ в одинаковом интервале температур. Используется первая строка.");
+                warned=true;
+            }
         }
         group.rows.push_back(i);
     }
@@ -256,6 +295,10 @@ std::optional<std::size_t> active_astra_row(const std::vector<Species>& records,
         if (t<range.minimum_K || t>range.maximum_K) continue;
         // Text condensates prefer the first strict interior. If every
         // matching row is at an endpoint, the last of those rows wins.
+        if (row.astra_transition_fits && t==range.maximum_K) {
+            endpoint=index;
+            continue;
+        }
         if (!row.condensed || row.reference!=astra_text_reference ||
             (t>range.minimum_K && t<range.maximum_K)) return index;
         endpoint=index;
@@ -289,6 +332,7 @@ Species astra_inverse_species(const std::vector<Species>& records, const AstraSp
         }
     }
     if (group.original) {
+        result.astra_transition_fits=group.original->astra_transition_fits;
         const auto& original=group.original->intervals;
         fits.insert(fits.end(),original.rbegin(),original.rend());
     } else if (overlay) {
@@ -472,6 +516,10 @@ Species astra_species_from_fields(const std::string& raw_id, const std::array<do
     if(!electron && !valid_formula(id)) {
         if(source==AstraRecordSource::text && (id=="ЭЛ.ГАЗ" || id=="e-" || id=="E-"))
             throw std::runtime_error("Inbibl: для электрона используйте ЭЛ.ГAЗ с латинской A.");
+        if(source==AstraRecordSource::text) {
+            if(const auto typo=astra_formula_typo(raw_id))
+                throw std::runtime_error("Inbibl: "+raw_id+". "+typo->message);
+        }
         throw std::runtime_error("Inbibl: invalid formula");
     }
     const bool binary_condensed=source==AstraRecordSource::binary_condensed || source==AstraRecordSource::binary_condensed_carbon;
@@ -504,7 +552,8 @@ const Species& astra_default_electron() {
     return electron;
 }
 
-AstraThermoBlock parse_astra_thermo_block(const std::string& records, AstraRecordTerminator allowed) {
+AstraThermoBlock parse_astra_thermo_block(const std::string& records, AstraRecordTerminator allowed,
+                                         std::vector<std::string>* warnings) {
     if(records.size()>1024*1024)throw std::runtime_error("Inbibl: data exceeds 1 MiB");
     if(allowed!=AstraRecordTerminator::end && allowed!=AstraRecordTerminator::endend)
         throw std::runtime_error("ASTRA thermodynamics: invalid terminator");
@@ -515,18 +564,23 @@ AstraThermoBlock parse_astra_thermo_block(const std::string& records, AstraRecor
             const auto marker = read_astra_terminator(trim(std::string_view(records).substr(pos)),allowed);
             if(!marker)
                 throw std::runtime_error(allowed==AstraRecordTerminator::end?"Incomp: expected END or ENDEND after records":"Inbibl: expected ENDEND after records");
-            validate_astra_user_species(result);
+            (void)group_astra_records(result,false,{},nullptr,warnings);
             return {std::move(result), *marker};
         }
-        const auto row=std::string_view(records).substr(pos,semi-pos);pos=semi+1;
-        std::vector<std::string> fields;size_t a=0;
-        for(;;) {
-            const auto b=row.find(',',a);
-            fields.push_back(astra_field(row.substr(a,b==std::string_view::npos?b:b-a),!fields.empty()));
-            if(b==std::string_view::npos)break;
-            a=b+1;
+        auto row=std::string_view(records).substr(pos,semi-pos);pos=semi+1;
+        // Count every required field, including empty ones. Only separators
+        // following the tenth number can be ignored before the semicolon.
+        std::array<std::string,11> fields;
+        size_t count=0;
+        while(count<fields.size()) {
+            const auto comma=row.find(',');
+            fields[count]=astra_field(row.substr(0,comma),count!=0);
+            ++count;
+            if(comma==row.npos) {row={};break;}
+            row.remove_prefix(comma+1);
         }
-        if(fields.size()!=11)throw std::runtime_error("Inbibl: expected formula and ten numeric fields");
+        if(count!=fields.size() || row.find_first_not_of(", \t\r\n")!=row.npos)
+            throw std::runtime_error("Inbibl: expected formula and ten numeric fields");
         if(result.size()>=max_astra_thermo_records)throw std::runtime_error("Inbibl: too many species records");
         std::array<double,10> v{};for(size_t i=0;i<v.size();++i)v[i]=number(fields[i+1]);
         result.push_back(astra_species_from_fields(fields.front(),v,AstraRecordSource::text));

@@ -1,4 +1,5 @@
 #include "pure_ps.hpp"
+#include "phase_balances.hpp"
 #include "mx_ps.hpp"
 #include "ion_mx_inverse.hpp"
 #include "ion_ideal_equilibrium.hpp"
@@ -155,7 +156,7 @@ static PSResult solve_pure_ps_impl(const PSRequest& request,const std::vector<Sp
     if(!request.fixed_species.empty()) throw std::runtime_error("P,S pure phase solver does not support FIX");
     std::set<std::string> seen;
     IdealTPRequest base; base.pressure_Pa=request.pressure_Pa;base.element_moles=request.element_moles;base.budget=request.budget;
-    std::vector<unsigned> ids;
+    std::vector<const Species*> gases,solids,zero_phases;
     for(const auto& name:request.candidates) {
         check();
         if(!seen.insert(name).second)throw std::runtime_error("Duplicate P,S candidate: "+name);
@@ -163,9 +164,13 @@ static PSResult solve_pure_ps_impl(const PSRequest& request,const std::vector<Sp
         bool compatible=true;
         for(size_t e=0;e<element_count;++e)if(s.atoms[e]>0 && request.element_moles[e]==0)compatible=false;
         if(!compatible)continue;
-        if(s.condensed) {base.condensed_groups.push_back({name});ids.push_back(0);}
-        else base.gas_species.push_back(name);
+        (s.condensed?solids:gases).push_back(&s);
     }
+    if(request.allow_forced_zeros && !request.ionized)
+        zero_phases=detail::reduce_neutral_candidates(request.element_moles,gases,solids,request.budget);
+    for(const auto* gas:gases)base.gas_species.push_back(gas->name);
+    for(const auto* phase:solids)base.condensed_groups.push_back({phase->name});
+    const std::vector<unsigned> ids(solids.size(),0);
     for(const auto& s:data) {
         check();
         if(!s.condensed || s.synthetic || s.charge)continue;
@@ -203,6 +208,7 @@ static PSResult solve_pure_ps_impl(const PSRequest& request,const std::vector<Sp
         result.tp_result=std::move(x.tp_result);result.target_entropy_J_per_K=x.target;result.entropy_residual_J_per_K=x.residual;
         result.entropy_scale_J_per_K=x.scale;result.temperature_bracket_K=x.temperature_bracket_K;result.iterations=x.iterations;
     } else result=solve_mx_ps_with_evaluator(filtered,data,base.gas_species,base.condensed_groups,ids,evaluate,200);
+    for(const auto* phase:zero_phases)result.tp_result.amounts.push_back({phase->name,phase->condensed,0.});
     result.warnings.clear();
     result.warnings.push_back("P,S: phase stability and continuity between evaluated points and global uniqueness are not established; condensed volume is unavailable.");
     return result;

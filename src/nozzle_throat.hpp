@@ -4,6 +4,12 @@
 #include <cstddef>
 #include <stdexcept>
 namespace ethermo {
+// A failed pressure scan may be retried only when its missing low-pressure
+// samples are accounted for by the lower temperature bound.
+struct NozzleTemperatureLimit : std::runtime_error { using std::runtime_error::runtime_error; };
+struct NozzleThroatTemperatureLimit final : NozzleTemperatureLimit {
+    using NozzleTemperatureLimit::NozzleTemperatureLimit;
+};
 // Finds and checks an observed local maximum; global uniqueness is not proven.
 // The exit pressure in request is ignored. All pressures searched are below P0.
 struct NozzleThroatResult {

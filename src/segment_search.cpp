@@ -243,9 +243,40 @@ void plan_point(SegmentPointPlan& out,double lo,double hi,const std::vector<Spec
         if(edges.size()-1>limits.max_segments_per_point)throw PlanningLimit("Segment planning interval limit exceeded; no plan produced");
     };
     for(double t:point.additional_boundaries_K)add_edge(t);
-    for(const auto& s:out.species)for(const auto& interval:s.intervals_K) {
-        add_edge(interval[0]);
-        add_edge(interval[1]);
+    for(const auto& s:out.species) {
+        for(const auto& interval:s.intervals_K) {
+            add_edge(interval[0]);
+            add_edge(interval[1]);
+        }
+        // Extra cuts are changes in the active BAS model, not table
+        // endpoints. An excluded phase or a user fit creates no such cut.
+        const auto& row=*catalog.at(s.name);
+        if(row.astra_transition_fits)
+            for(double edge:astra_transition_boundaries(row))add_edge(edge);
+    }
+    if(point.mode==SegmentMode::ps || point.mode==SegmentMode::vs) {
+        // Both interior endpoints of a short upper fit can meet the
+        // entropy tolerance. If neither boundary samples that same
+        // mixture, verify the first interior temperature separately.
+        const auto changes_fit=[&](double edge,double inside) {
+            return std::any_of(out.species.begin(),out.species.end(),[&](const auto& item){
+                checkpoint(budget);
+                const auto& species=*catalog.at(item.name);
+                return thermo_interval_at(species,edge)!=thermo_interval_at(species,inside);
+            });
+        };
+        for(const auto& item:out.species) {
+            const auto& row=*catalog.at(item.name);
+            if(!row.astra_transition_fits)continue;
+            for(auto left=edges.begin(),right=std::next(left);right!=edges.end();left=right,++right) {
+                checkpoint(budget);
+                const double first=std::nextafter(*left,*right);
+                if(first>=*right)continue;
+                const auto limit=astra_upper_fit_limit(row,first);
+                if(limit && changes_fit(*left,first) &&
+                   (*right>=*limit || changes_fit(*right,std::nextafter(*right,*left))))add_edge(first);
+            }
+        }
     }
     for(double edge:edges) {
         checkpoint(budget);ledger.add(1,2*sizeof(TemperatureBoundary));

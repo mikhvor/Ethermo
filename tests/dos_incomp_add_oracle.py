@@ -299,24 +299,31 @@ with tempfile.TemporaryDirectory(prefix='ethermo-incomp-add-oracle-') as tmp:
     assert 'result' not in points[1] and 'Non-finite thermodynamic data' in points[1]['error']
     assert points[2]['astra_overlays'][0]['kind'] == 'added'
 
-    # Alias-normalized duplicate new entries must fail instead of overriding.
+    # A second spelling of a new gas preserves the first fit on an exact tie.
     duplicate = ('<Noion<Incomp>P=.101325,T=1000,[H]=2;\n'
                  'H3,800,1200,75,9,0,0,0,0,0,500;\n'
-                 'H03,800,1200,75,9,0,0,0,0,0,500;\nEND\n')
-    proc = run(path, duplicate)
-    assert proc.returncode == 2, (proc.returncode, proc.stdout, proc.stderr)
-    assert 'duplicate' in proc.stderr.lower() or 'повтор' in proc.stderr.lower()
+                 'H03,800,1200,75,12,0,0,0,0,0,500;\nEND\n')
+    proc = run(path, duplicate, 'H3')
+    assert proc.returncode == 3, (proc.returncode, proc.stdout, proc.stderr)
+    tied = json.loads(proc.stdout)
+    assert any('H03' in w and 'первая строка' in w for w in tied['warnings'])
+    near(tied['points'][0]['result']['properties']['enthalpy_J'], ATOMS / 3 * 4.184 * (9 * 1000 + 500))
 
-    # A unit alias cannot repeat an existing interval. A padded index
-    # cannot serve as a second spelling even on a different interval.
+    # Explicit unit counts and padded indices identify the same gas.
     for mode, marker in (('Inbibl', 'ENDEND'), ('Incomp', 'ENDEND'), ('Incomp', 'END')):
         for alias, bounds in (('HE1', '300,1500'), ('He01', '1500,6000')):
-            source = (f'<Noion<{mode}>P=.1,T=1000,[He]=1;\n'
+            repeated = bounds == '300,1500'
+            t = 1000 if repeated else 2000
+            source = (f'<Noion<{mode}>P=.1,T={t},[He]=1;\n'
                       'He,300,1500,40,5,0,0,0,0,0,0;\n'
                       f'{alias},{bounds},40,6,0,0,0,0,0,0;\n{marker}\n')
-            invalid = run(path, source)
-            assert invalid.returncode == 2, (source, invalid.stderr)
-            assert 'duplicate' in invalid.stderr.lower() or 'повтор' in invalid.stderr.lower(), invalid.stderr
+            proc = run(path, source)
+            assert proc.returncode == 3, (source, proc.stderr)
+            doc = json.loads(proc.stdout)
+            assert any(alias in w and 'первая строка' in w for w in doc['warnings']) == repeated
+            state = doc['points'][0]['result']
+            assert [row['name'] for row in state['species']] == ['He']
+            near(state['properties']['enthalpy_J'], state['species'][0]['amount_mol'] * 4.184 * (5 if repeated else 6) * t)
 
     # Existing singleton metadata stays available for old consumers.
     singleton = ('<Noion<Incomp>P=.101325,T=1000,[H]=2;\n'

@@ -37,6 +37,62 @@ int main(){try{
   double inner=0;for(size_t k=1;k+1<33;++k)if(trace->probes[k-1].status==ShockPressureStatus::ok && trace->probes[k].status==ShockPressureStatus::ok && trace->probes[k+1].status==ShockPressureStatus::ok){inner=trace->probes[k].pressure_Pa;break;}
   check(inner>0,"strict scan needs three adjacent successful probes");
   struct HookReset{~HookReset(){testing::set_shock_pressure_hook({});testing::set_shock_pressure_request_hook({});}} reset;
+  {
+   // Place a real energy root at 400 K with twice the upstream volume.
+   const auto expand=[&](ShockRequest& request){
+    const double p2=request.final_pressure_Pa,v2=mol*gas_constant*400/p2,v1=.5*v2;
+    request.initial_volume_m3_kg=v1;
+    request.initial_enthalpy_J_kg=1.5*mol*gas_constant*400-.5*(p+p2)*(v1-v2)+p*v1;
+   };
+   unsigned sample=0;
+   testing::set_shock_pressure_request_hook([&](ShockPressureStage stage,ShockRequest& request){
+    if(stage!=ShockPressureStage::scan)return;
+    if(++sample==1 || sample==33)expand(request);
+    if(sample==2)request.minimum_K=590;
+   });
+   bool refused=false;
+   try{(void)solve_shock_velocity_auto_strict(q,du,d,*trace);}catch(const ShockExpansion&){refused=true;}
+   check(refused && trace->status==ShockPressureStatus::fatal && trace->count==1 && !trace->expansion_edges,
+         "expansion skipped without opt-in");
+   auto edges=q;edges.allow_expansion_edges=true;sample=0;
+   const auto result=solve_shock_velocity_auto_strict(edges,du,d,*trace);
+   check(trace->status==ShockPressureStatus::ok && trace->expansion_edges==2 &&
+         trace->probes[0].status==ShockPressureStatus::expansion && trace->probes[1].status==ShockPressureStatus::unbracketed &&
+         trace->probes[32].status==ShockPressureStatus::expansion && std::abs(result.state.tp_result.temperature_K-400)<.001,
+         "edge expansions confused with missing energy roots");
+   testing::set_shock_pressure_request_hook([&](ShockPressureStage stage,ShockRequest& request){
+    if(stage==ShockPressureStage::scan && request.final_pressure_Pa==inner)expand(request);
+   });
+   reject([&]{(void)solve_shock_velocity_auto_strict(edges,du,d,*trace);});
+   check(trace->status==ShockPressureStatus::fatal && !trace->expansion_edges &&
+         std::string(trace->error.data()).find("internal failed probe")!=std::string::npos,"interior expansion skipped");
+   sample=0;
+   testing::set_shock_pressure_request_hook([&](ShockPressureStage,ShockRequest& request){
+    if(++sample==1)expand(request);else request.minimum_K=590;
+   });
+   reject([&]{(void)solve_shock_velocity_auto_strict(edges,du,d,*trace);});
+   check(trace->status==ShockPressureStatus::fatal && trace->count==33 && !trace->expansion_edges &&
+         std::string(trace->error.data()).find("no successful probes")!=std::string::npos,
+         "one expansion and 32 energy misses classified as 33 missing energy roots");
+   for(auto stage:{ShockPressureStage::endpoint,ShockPressureStage::refinement}){
+    testing::set_shock_pressure_request_hook([&](ShockPressureStage s,ShockRequest& request){if(s==stage)expand(request);});
+    refused=false;
+    try{(void)solve_shock_velocity_auto_strict(edges,du,d,*trace);}catch(const ShockExpansion&){refused=true;}
+    check(refused && trace->status==ShockPressureStatus::fatal && !trace->expansion_edges && trace->count &&
+          trace->probes[trace->count-1].stage==stage && trace->probes[trace->count-1].status==ShockPressureStatus::fatal,
+          "expansion outside scan was skipped");
+   }
+   testing::set_shock_pressure_request_hook({});
+   for(bool request_hook:{false,true}){
+    auto spoof=[](ShockPressureStage,auto&&){throw ShockExpansion("spoofed expansion");};
+    if(request_hook)testing::set_shock_pressure_request_hook(spoof);else testing::set_shock_pressure_hook(spoof);
+    reject([&]{(void)solve_shock_velocity_auto_strict(edges,du,d,*trace);});
+    testing::set_shock_pressure_hook({});testing::set_shock_pressure_request_hook({});
+    check(trace->status==ShockPressureStatus::fatal && trace->count==1 && !trace->expansion_edges &&
+          trace->probes[0].status==ShockPressureStatus::fatal && std::string(trace->error.data()).find("test hook failed")!=std::string::npos,
+          "test hook impersonated an expansion");
+   }
+  }
   unsigned scans=0;
   testing::set_shock_pressure_request_hook([&](ShockPressureStage stage,ShockRequest& request){if(stage==ShockPressureStage::scan && scans++==0)request.minimum_K=590;});
   (void)solve_shock_velocity_auto_strict(q,du,d,*trace);
@@ -76,6 +132,50 @@ int main(){try{
   try{(void)solve_shock_velocity_auto_strict(timed,du,d,*trace);}catch(const CalculationCancelled& ex){cancelled_after=ex.reason()==CalculationCancelled::Reason::cancelled;}
   check(cancelled_after && trace->status==ShockPressureStatus::cancelled && trace->count==33,"cancellation after final sample was swallowed");
   testing::set_shock_pressure_request_hook({});
+  {
+   // With a 420 K lower bound the analytic gas has seven valid high-pressure
+   // samples. Their velocity jumps all exceed that of the 400 K solution.
+   auto upper=q;upper.minimum_K=420;upper.budget=&counting;ticks=0;
+   std::string message;
+   try{(void)solve_shock_velocity_auto_strict(upper,du,d,*trace);}
+   catch(const ShockSampledVelocityUnbracketed& ex){message=ex.what();}
+   check(!message.empty() && message==trace->error.data() && trace->status==ShockPressureStatus::velocity_unbracketed &&
+         !trace->interrupted && trace->count==33 && !trace->dropped,"typed velocity miss or trace missing");
+   for(std::size_t k=0;k<trace->count;++k){
+    check(trace->probes[k].stage==ShockPressureStage::scan &&
+          trace->probes[k].status==(k<26 ? ShockPressureStatus::unbracketed : ShockPressureStatus::ok),
+          "velocity miss misclassified an energy probe");
+   }
+   const auto classify_tick=ticks;ticks=0;
+   auto stop_token=std::make_shared<CancellationState>();
+   CalculationBudget cancel_velocity(clock_start+std::chrono::hours(1),[&]{
+    if(++ticks>=classify_tick)stop_token->cancel();
+    return clock_start;
+   },stop_token);
+   upper.budget=&cancel_velocity;bool stopped=false;
+   try{(void)solve_shock_velocity_auto_strict(upper,du,d,*trace);}
+   catch(const CalculationCancelled& ex){stopped=ex.reason()==CalculationCancelled::Reason::cancelled;}
+   check(stopped && trace->interrupted && trace->status==ShockPressureStatus::cancelled &&
+         trace->count==33 && trace->probes[32].status==ShockPressureStatus::ok,
+         "cancellation after the final valid pressure probe was swallowed");
+
+   upper.budget=nullptr;
+   for(bool request_hook:{false,true}){
+    unsigned samples=0;
+    auto spoof=[&](ShockPressureStage stage,auto&&){
+     if(stage==ShockPressureStage::scan && ++samples==33)throw ShockSampledVelocityUnbracketed(message);
+    };
+    if(request_hook)testing::set_shock_pressure_request_hook(spoof);
+    else testing::set_shock_pressure_hook(spoof);
+    bool hook_failed=false;
+    try{(void)solve_shock_velocity_auto_strict(upper,du,d,*trace);}
+    catch(const ShockSampledVelocityUnbracketed&){throw std::runtime_error("hook impersonated a velocity miss");}
+    catch(const std::runtime_error& ex){hook_failed=std::string(ex.what()).find("test hook failed")!=std::string::npos;}
+    testing::set_shock_pressure_hook({});testing::set_shock_pressure_request_hook({});
+    check(hook_failed && trace->status==ShockPressureStatus::fatal && trace->count==33 &&
+          trace->probes[32].status==ShockPressureStatus::fatal,"spoofed velocity miss must be fatal");
+   }
+  }
   testing::set_shock_pressure_hook([](ShockPressureStage,double){throw ShockEnergyUnbracketed("spoofed");});
   rejected=false;try{(void)solve_shock_velocity_auto_strict(q,du,d,*trace);}catch(const ShockEnergyUnbracketed&){throw std::runtime_error("hook exception escaped as physical failure");}catch(const std::runtime_error& ex){rejected=std::string(ex.what()).find("test hook failed")!=std::string::npos;}
   check(rejected && trace->status==ShockPressureStatus::fatal && trace->probes[0].status==ShockPressureStatus::fatal,"hook failure cannot impersonate a physical result");

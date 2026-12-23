@@ -132,6 +132,11 @@ ion_aliases = {"AL+":"Al+", "AL-":"Al-", "ALCL+":"AlCl+", "ALO+":"AlO+",
 names.extend(ions)
 # Append these neutral records to preserve all previous catalog positions.
 names.extend(["Kr", "Xe"])
+# Keep gaseous monomers and dimers separate from each pure crystal and liquid.
+alkali_chlorides = {"KCL":"0", "K2CL2":"0", "NaCL":"0", "Na2CL2":"0",
+                    "KCL(cr)":"1", "KCL(L)":"2", "NaCL(cr)":"1", "NaCL(L)":"2"}
+names.extend(alkali_chlorides)
+aliases.update({name: name.replace("CL", "Cl") for name in alkali_chlorides})
 if len(set(names)) != len(names):
     raise ValueError("Duplicate source species identifier")
 # The embedded C++ vector order is the canonical element registry.
@@ -158,7 +163,7 @@ for name in names:
     if "," in name or (name not in ions and ("+" in name or "-" in name)):
         raise ValueError(f"{name}: unsupported identifier or charged species")
     phase = metadata[51:52]
-    expected_phase = {"C(gr)":"1", "AL2O3(a)":"1", "AL2O3(L)":"3", **example2_phases, **example5_phases, **example4_phases, **alkali_phases, **alkali_ho_phases, **sf_phases}.get(name,"0")
+    expected_phase = {"C(gr)":"1", "AL2O3(a)":"1", "AL2O3(L)":"3", **example2_phases, **example5_phases, **example4_phases, **alkali_phases, **alkali_ho_phases, **sf_phases, **alkali_chlorides}.get(name,"0")
     if phase != expected_phase:
         raise ValueError(f"{name}: unexpected phase {phase!r}")
     atoms = {}
@@ -190,9 +195,9 @@ for name in names:
             expected_atoms[element.upper()] = expected_atoms.get(element.upper(), 0) + int(digits or 1)
         if atoms != expected_atoms:
             raise ValueError(f"{name}: unexpected elemental composition {atoms}")
-    if name in alkali_ho_gases or name in alkali_ho_phases:
+    if name in alkali_ho_gases or name in alkali_ho_phases or name in alkali_chlorides:
         formula = name.split('(')[0]
-        parts = re.findall(r'(Na|K|H|O)(\d*)', formula)
+        parts = re.findall(r'(Na|K|H|O|CL)(\d*)', formula)
         if ''.join(element + count for element, count in parts) != formula:
             raise ValueError(f"{name}: invalid alkali formula")
         expected_atoms = {element.upper(): float(count or 1) for element, count in parts}
@@ -243,7 +248,7 @@ for name in names:
     for j in range(count):
         row = record[2 + j * 3]
         low, high = float(row[:11]), float(row[11:22])
-        if (name in sf_gases or name in sf_phases or name in ("F+", "F-", "S+", "S-")) and not 0 < low < high:
+        if (name in sf_gases or name in sf_phases or name in alkali_chlorides or name in ("F+", "F-", "S+", "S-")) and not 0 < low < high:
             raise ValueError(f"{name}: invalid temperature interval {low}..{high}")
         coeff = re.findall(r"[+-]?\d\.\d+D[+-]\d+",
                            record[3 + j * 3] + record[4 + j * 3])

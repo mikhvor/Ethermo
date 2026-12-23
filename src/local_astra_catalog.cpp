@@ -11,6 +11,7 @@
 #include <iterator>
 #include <memory>
 #include <optional>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <system_error>
@@ -78,6 +79,16 @@ bool valid_bas_composition(const ElementVector& amounts) {
 // Disjoint N mixtures must not invent cross-compounds from their combined elements.
 std::vector<ElementVector> bas_inventories(const DosJob& job) {
     std::vector<ElementVector> inventories;
+    if(!job.fuel_points.empty()) {
+        // Positive ALPHAs share the same elements, but a FIX can exhaust
+        // one of them in just one composition during an inverse search.
+        inventories.reserve(job.fuel_points.size());
+        for(const auto& point:job.fuel_points) {
+            if(!valid_bas_composition(point.elements))return {};
+            inventories.push_back(point.elements);
+        }
+        return inventories;
+    }
     if (job.composition_points.empty()) {
         if (valid_bas_composition(job.elements)) inventories.push_back(job.elements);
         return inventories;
@@ -93,20 +104,51 @@ std::vector<ElementVector> bas_inventories(const DosJob& job) {
     return inventories;
 }
 
+// The low-level readers also serve MX. Choose the electron for a DOS
+// equilibrium only after we know which cations the installed file supplies.
+void select_bas_electron(const DosJob& job,std::vector<Species>& rows,AstraBasIndex* index=nullptr) {
+    if(!job.ionized || !job.mixtures.empty() ||
+       std::none_of(rows.begin(),rows.end(),[](const auto& s){return s.charge>0;}))return;
+    for(auto& row:rows)if(row.name=="e-") {
+        row=astra_default_electron();
+        if(index)index->intervals.at(row.name)=row.intervals.size();
+        return;
+    }
+}
+
 std::vector<Species> select_bas_rows(DosJob& job,std::string_view bytes,
         const std::vector<ElementVector>& inventories,bool grouped) {
     // Keep the independently checked subsets usable with older or partial
     // installations. Other mixtures need the complete ASTRA.4/pc directory.
-    if(std::all_of(inventories.begin(),inventories.end(),astra_bas_supports_inventory)) {
-        if(job.ionized)return read_astra_bas_ionized_mixtures(bytes,inventories);
+    const bool subset=std::all_of(inventories.begin(),inventories.end(),astra_bas_supports_inventory);
+    const bool hydrogen_oxygen=std::any_of(inventories.begin(),inventories.end(),[](const auto& mix){
+        return mix[*element_index("H")]>0 && mix[*element_index("O")]>0;
+    });
+    const bool complete=(!subset || hydrogen_oxygen) && matches_astra_bas_index(bytes);
+    if(subset && !complete) {
+        if(job.ionized) {
+            auto rows=read_astra_bas_ionized_mixtures(bytes,inventories);
+            select_bas_electron(job,rows);
+            return rows;
+        }
         if(grouped)return read_astra_bas_grouped_neutral_mixtures(bytes,inventories);
         return read_astra_bas_neutral_mixtures(bytes,inventories);
     }
-    if(!matches_astra_bas_index(bytes)) {
+    if(!complete) {
         job.warnings.push_back("Для этого состава нужна полная таблица веществ ASTRA.4/pc. Структура установленной ASTRA.BAS отличается. Используется встроенная база NASA.");
         return {};
     }
-    auto catalog=decode_astra_bas_index(bytes,inventories,job.ionized,grouped);
+    // Apply the same exclusions to a single feed and to each N series.
+    // Do this before decoding properties, even if a fit contains NaNs.
+    std::vector<std::string> omitted;
+    if(hydrogen_oxygen) {
+        if(!matches_astra_bas_peroxide_fit(bytes))omitted.emplace_back("H2O2(c)");
+        if(!matches_astra_bas_nitrate_fits(bytes) &&
+           std::any_of(inventories.begin(),inventories.end(),[](const auto& mix){
+               return mix[*element_index("N")]>0 && mix[*element_index("H")]>0 && mix[*element_index("O")]>0;
+           }))omitted.emplace_back("N2H4O3(c)");
+    }
+    auto catalog=decode_astra_bas_index(bytes,inventories,job.ionized,grouped,omitted);
     // Incomp can supply the only cation (e.g. Ag+). Retain the grouped
     // base and let each composition validate its own active carriers.
     const auto overlay_has_cation=[&] {
@@ -117,34 +159,102 @@ std::vector<Species> select_bas_rows(DosJob& job,std::string_view bytes,
                 });
             });
     };
+    // Keep the grouped BAS snapshot when Incomp replaces a pure phase
+    // without any gas (Lu). Changing the trial to Noion here would discard
+    // the whole base before V,T can report the tabulated properties.
+    const auto phase_or_electron=[](const Species& row){return row.condensed || row.name=="e-";};
+    const bool phase_only=job.tv && job.astra_overlay_database && job.astra_user_species &&
+        job.fixed_species.empty() && job.exclusions.empty() &&
+        std::all_of(catalog.species.begin(),catalog.species.end(),phase_or_electron) &&
+        std::all_of(job.astra_user_species->begin(),job.astra_user_species->end(),[&](const Species& row) {
+            return phase_or_electron(row) || std::none_of(inventories.begin(),inventories.end(),
+                [&](const auto& feed){return dos_species_compatible(row.atoms,feed);});
+        });
     if(job.ionized && std::none_of(catalog.species.begin(),catalog.species.end(),
                                 [](const Species& row){return row.charge>0;}) &&
-       !overlay_has_cation() &&
+       !phase_only && !overlay_has_cation() &&
        std::none_of(job.fixed_species.begin(),job.fixed_species.end(),[](const DosFixed& f){return f.charge!=0;})) {
         // In a neutral feed without any compatible cations all negative
         // carriers must be absent as well. DOS treats Ag this way even
         // with Ion. Preserve grouped intervals only for inverse searches.
         const bool inverse=job.hp || job.uv || job.ps || job.vs;
-        catalog=decode_astra_bas_index(bytes,inventories,false,inverse);
+        catalog=decode_astra_bas_index(bytes,inventories,false,inverse,omitted);
         job.ionized=false;
         job.warnings.push_back("В ASTRA.BAS нет положительных ионов для этого состава. Расчёт проведён без ионов и электронов.");
     }
-    // Keep the established C/H/N/O phase set even when a different
-    // composition in the same N series needs the complete directory.
-    // The raw directory audit still includes both unverified condensates.
-    const auto unverified=[](const Species& row){
-        return row.condensed && (row.name=="H2O2(c)" || row.name=="N2H4O3(c)");
-    };
-    const auto first=std::remove_if(catalog.species.begin(),catalog.species.end(),unverified);
-    if(first!=catalog.species.end()) {
-        catalog.species.erase(first,catalog.species.end());
-        catalog.index.intervals.erase("H2O2(c)");
-        catalog.index.intervals.erase("N2H4O3(c)");
-        job.warnings.push_back("Из конденсатов H2O2(c) и N2H4O3(c) ни один не участвует в расчёте. Их свойства не проверены.");
-    }
+    for(const auto& name:omitted)
+        job.warnings.push_back("Конденсат "+name+" пропущен. Свойства этой записи ASTRA.BAS не проверены.");
+    select_bas_electron(job,catalog.species,&catalog.index);
     job.local_astra_index=std::make_shared<const AstraBasIndex>(std::move(catalog.index));
-    job.warnings.push_back("Вещества подобраны по кодам состава, фазы и заряда из ASTRA.BAS. Не все сочетания проверены в DOSBox.");
+    job.warnings.push_back("Из ASTRA.BAS прочитаны записи по кодам состава, фазы и заряда. Не все сочетания проверены в DOSBox.");
     return std::move(catalog.species);
+}
+
+bool neutral_gas_matches(const Species& row,const ElementVector& atoms,const std::string& spelling) {
+    return !row.synthetic && !row.condensed && !row.charge && row.atoms==atoms &&
+           catalog_formula_matches(row.name,false,0,spelling);
+}
+
+// An older subset catalog can use slots reserved for directory control
+// in ASTRA.4/pc. Check a missing gas against the same reader as the
+// calculation, without letting unrelated fit errors select a new source.
+std::vector<Species> exclusion_identities(const DosJob& job,std::string_view bytes,
+                                          const std::vector<ElementVector>& formulas) {
+    auto identities=astra_bas_exclusion_identities(bytes,formulas);
+    if(job.astra_overlay_database || !ordinary_dos_mode(job) || matches_astra_bas_index(bytes))return identities;
+    for(const auto& item:job.exclusions) {
+        if(item.condensed || item.charge || !astra_bas_supports_inventory(item.atoms) ||
+           std::find(formulas.begin(),formulas.end(),item.atoms)==formulas.end())continue;
+        const auto spelling=formula_spelling(item.source_name);
+        const auto matches=[&](const auto& row){return neutral_gas_matches(row,item.atoms,spelling);};
+        if(std::any_of(identities.begin(),identities.end(),matches))continue;
+        std::vector<Species> rows;
+        try {rows=read_astra_bas_grouped_neutral_mixtures(bytes,{item.atoms});}
+        catch(const std::runtime_error&) {continue;}
+        for(const auto& row:rows)if(matches(row)) {
+            Species id{};
+            id.name=row.name;
+            id.atoms=row.atoms;
+            identities.push_back(std::move(id));
+        }
+    }
+    return identities;
+}
+
+// DEL can name a species outside the feeds or an omitted phase. Read
+// just the identity. Never shadow an Incomp row with a directory entry.
+void load_inactive_exclusions(DosJob& job,std::string_view bytes,const std::vector<ElementVector>& inventories,
+                              const std::vector<Species>& active,bool neutral_only) {
+    std::vector<ElementVector> absent;
+    std::vector<const DosExclusion*> requested;
+    for(const auto& entry:job.exclusions) {
+        if(entry.electron || (neutral_only && entry.charge))continue;
+        if(job.astra_overlay_database && job.astra_user_species &&
+           std::any_of(job.astra_user_species->begin(),job.astra_user_species->end(),[&](const auto& row){
+               return row.atoms==entry.atoms && row.condensed==entry.condensed && row.charge==entry.charge;
+           }))continue;
+        if(entry.condensed) {
+            if(std::any_of(active.begin(),active.end(),[&](const auto& row){
+                // Retain these BAS-only identities across a switch to NASA.
+                return row.condensed && row.atoms==entry.atoms && row.name!="H2O2(c)" && row.name!="N2H4O3(c)";
+            }))continue;
+        } else if(std::any_of(inventories.begin(),inventories.end(),[&](const auto& feed){
+            return dos_species_compatible(entry.atoms,feed);
+        }))continue;
+        absent.push_back(entry.atoms);
+        requested.push_back(&entry);
+    }
+    if(!absent.empty()) {
+        // The directory lookup includes every phase and charge. Keep
+        // only those requested above, even for an overlapping gas and
+        // condensate with the same formula.
+        for(auto& row:exclusion_identities(job,bytes,absent)) {
+            if(std::any_of(requested.begin(),requested.end(),[&](const auto* e){
+                return e->atoms==row.atoms && e->condensed==row.condensed && e->charge==row.charge;
+            }))
+                job.inactive_bas_exclusions.push_back(std::move(row));
+        }
+    }
 }
 
 std::vector<Species> load_bas_rows(DosJob& job,std::string_view bytes,
@@ -171,32 +281,13 @@ std::vector<Species> load_bas_rows(DosJob& job,std::string_view bytes,
             return {};
         }
     }
-    if(job.exclusions.empty())return active;
-
-    // DEL can name a species outside the feeds, an omitted phase or an
-    // ion disabled by Noion. Only its catalog identity is needed.
-    std::vector<ElementVector> absent;
-    for(const auto& entry:job.exclusions) {
-        if(noion && entry.charge)continue; // Already identified before source selection.
-        if(entry.condensed) {
-            if(std::any_of(active.begin(),active.end(),[&](const auto& row){
-                return row.condensed && row.atoms==entry.atoms;
-            }))continue;
-        } else if(std::any_of(inventories.begin(),inventories.end(),[&](const auto& feed){
-            return dos_species_compatible(entry.atoms,feed);
-        }))continue;
-        absent.push_back(entry.atoms);
-    }
-    if(!absent.empty()) {
-        // The directory lookup includes every phase and charge for a
-        // formula. Never mark the corresponding active gas as inactive.
-        for(auto& row:astra_bas_exclusion_identities(bytes,absent)) {
-            if(!(noion && row.charge) &&
-               std::none_of(active.begin(),active.end(),[&](const auto& s){return s.name==row.name;}))
-                job.inactive_bas_exclusions.push_back(std::move(row));
-        }
-    }
+    load_inactive_exclusions(job,bytes,inventories,active,noion);
     return active;
+}
+
+bool matches_ion(const Species& row,const DosExclusion& entry,const std::string& spelling) {
+    return !row.synthetic && !row.condensed && row.charge==entry.charge && row.atoms==entry.atoms &&
+           catalog_formula_matches(row.name,false,row.charge,spelling);
 }
 
 // Resolve disabled ions before choosing a data source. Unknown DEL
@@ -223,10 +314,7 @@ bool prepare_noion_exclusions(DosJob& job,const fs::path& file,std::optional<std
     for(const auto& entry:job.exclusions) {
         if(entry.charge && !entry.electron) {
             const auto spelling=formula_spelling(entry.source_name.substr(entry.source_name.find('*')+1));
-            const auto matches=[&](const Species& row){
-                return !row.synthetic && !row.condensed && row.charge==entry.charge && row.atoms==entry.atoms &&
-                       catalog_formula_matches(row.name,false,row.charge,spelling);
-            };
+            const auto matches=[&](const Species& row){return matches_ion(row,entry,spelling);};
             const auto found=std::find_if(identities.begin(),identities.end(),matches);
             if(found!=identities.end()) {
                 auto& inactive=job.inactive_bas_exclusions;
@@ -245,6 +333,101 @@ bool prepare_noion_exclusions(DosJob& job,const fs::path& file,std::optional<std
     return true;
 }
 
+std::vector<Species> neutral_supplement(const std::string& bytes,std::vector<std::string>& warnings) {
+    auto block=parse_astra_thermo_block(decode_dos_file(bytes).text,AstraRecordTerminator::end,&warnings);
+    if(block.terminator!=AstraRecordTerminator::end)
+        throw std::runtime_error("local supplement requires END, found ENDEND");
+    if(std::any_of(block.species.begin(),block.species.end(),[](const Species& row){return row.charge!=0;}))
+        throw std::runtime_error("local supplement requires neutral rows");
+    validate_astra_overlay(block.species);
+    return std::move(block.species);
+}
+
+// A mixed DEL must see both directories at once. Keep the original DEL
+// order and all intervals until the merged catalog has resolved each name.
+bool mixed_supplement(DosJob& job,DosJob& filtered,const fs::path& file,const std::vector<Species>& identities) {
+    if(filtered.exclusions.empty() || std::any_of(job.exclusions.begin(),job.exclusions.end(),[](const auto& item){
+        return item.charge || item.condensed || item.electron;
+    }))return false;
+    const auto path=dos_io_path(file);
+    if(!catalog_exists(path))return false;
+    std::string bytes;
+    std::vector<Species> rows;
+    std::vector<std::string> warnings;
+    try {
+        bytes=read_catalog(path);
+        rows=neutral_supplement(bytes,warnings);
+    } catch(const std::runtime_error& e) {
+        filtered.warnings.push_back(std::string("Не удалось проверить дополнительные имена DEL в data/astra-incomp.txt. ")+e.what());
+        return false;
+    }
+    DosJob merged=job;
+    merged.warnings.insert(merged.warnings.end(),warnings.begin(),warnings.end());
+    merged.astra_user_species=std::make_shared<const std::vector<Species>>(std::move(rows));
+    if(auto valid=skip_missing_gases(merged,nasa_species(),nullptr,identities))merged=std::move(*valid);
+    if(merged.exclusions.size()==filtered.exclusions.size())return false;
+    merged.installed_astra_overlay=merged.astra_overlay_database=true;
+    merged.local_astra_catalog_source="data/astra-incomp.txt";
+#ifdef _WIN32
+    merged.local_astra_catalog_sha256=catalog_sha256(bytes);
+#endif
+    merged.warnings.push_back("DEL применяется к основной базе и к дополнению data/astra-incomp.txt. Остальные строки дополнения сохраняются. Значения пользователя не проверены.");
+    job=std::move(merged);
+    return true;
+}
+
+// Choose one basis for all compositions and temperatures. A missing
+// neutral gas must not turn a plain job into a constrained one and hide
+// an installed supplement. Do not mix properties from two databases.
+bool prepare_gas_exclusions(DosJob& job,const fs::path& file,std::optional<std::string>& snapshot,
+                            bool use_nasa,std::vector<DosExclusion>* pending,std::vector<Species>& identities) {
+    if(job.exclusions.empty() || !ordinary_dos_mode(job))return use_nasa;
+    std::vector<ElementVector> formulas;
+    for(const auto& entry:job.exclusions)if(!entry.condensed && !entry.charge && !entry.electron) {
+        formulas.push_back(entry.atoms);
+        // Keep the spelling hint available even on a switch to NASA.
+        if(entry.source_name.size()==3 && formula_spelling(entry.source_name)=="KRB")
+            formulas.push_back(astra_formula_atoms("K1Rb"));
+    }
+    // A neutral DEL or a FIX can select NASA before we load any BAS
+    // products. Keep the requested ion names for feeds without their atoms.
+    if(job.ionized && (!formulas.empty() || !job.fixed_species.empty()))
+        for(const auto& entry:job.exclusions)
+            if(entry.charge && !entry.electron && !entry.condensed)formulas.push_back(entry.atoms);
+    if(formulas.empty())return use_nasa;
+    const auto path=dos_io_path(file.parent_path().parent_path()/"ASTRA.BAS");
+    if(!snapshot && catalog_exists(path))snapshot=read_catalog(path);
+    if(snapshot) {
+        try {identities=exclusion_identities(job,*snapshot,formulas);}
+        catch(const std::runtime_error&) {
+            // Let the usual reader handle a malformed installation.
+            return use_nasa;
+        }
+    }
+    const auto& nasa=nasa_species();
+    if(auto filtered=skip_missing_gases(job,nasa,nullptr,identities)) {
+        // If every DEL was absent, the ordinary supplement can still
+        // supply one of the gases. Defer warnings until it has been read.
+        if(pending && filtered->exclusions.empty() && !use_nasa) {
+            pending->swap(job.exclusions);
+            return false;
+        }
+        if(!pending || !mixed_supplement(job,*filtered,file,identities))job=std::move(*filtered);
+    }
+    if(!snapshot)return use_nasa;
+    for(const auto& entry:job.exclusions) {
+        if(entry.condensed || entry.charge || entry.electron)continue;
+        const auto spelling=formula_spelling(entry.source_name);
+        const auto matches=[&](const auto& row){return neutral_gas_matches(row,entry.atoms,spelling);};
+        if(std::none_of(identities.begin(),identities.end(),matches) && std::any_of(nasa.begin(),nasa.end(),matches)) {
+            job.warnings.push_back("В ASTRA.BAS нет записи "+entry.source_name+" для DEL. Для всего задания используется встроенная база NASA.");
+            use_nasa=true;
+            break;
+        }
+    }
+    return use_nasa;
+}
+
 void warn_gas_only_hydrogen(DosJob& job,const std::vector<ElementVector>& inventories,
         const std::vector<Species>& rows) {
     const auto hydrogen=*element_index("H");
@@ -258,6 +441,7 @@ void warn_gas_only_hydrogen(DosJob& job,const std::vector<ElementVector>& invent
 void prepare_neutral_series(DosJob& job,const std::vector<Species>& supplement,
         const fs::path& file,std::optional<std::string>& bytes) {
     using Catalog=DosPointCatalog;
+    const bool overlay=job.installed_astra_overlay || !supplement.empty();
     std::vector<Catalog> sources(job.composition_points.size(),Catalog::common);
     std::vector<ElementVector> feeds;
     for(std::size_t i=0;i<sources.size();++i) {
@@ -313,13 +497,13 @@ void prepare_neutral_series(DosJob& job,const std::vector<Species>& supplement,
         }
     }
     if(bas->rows.empty()) {
-        if(supplement.empty())return;
+        if(!overlay)return;
         std::replace(sources.begin(),sources.end(),Catalog::bas,Catalog::nasa);
     } else {
 #ifdef _WIN32
         bas->sha256=catalog_sha256(*bytes);
 #endif
-        if(!supplement.empty())job.overlay_fallback=std::move(bas);
+        if(overlay)job.overlay_fallback=std::move(bas);
         else {
             job.astra_user_species=std::make_shared<const std::vector<Species>>(std::move(bas->rows));
             job.local_astra_index=std::move(bas->index);
@@ -332,15 +516,34 @@ void prepare_neutral_series(DosJob& job,const std::vector<Species>& supplement,
     job.composition_catalogs=std::move(sources);
 }
 
-std::vector<Species> read_text_overlay(const std::string& bytes, const DosJob& job) {
-    auto block = parse_astra_thermo_block(decode_dos_file(bytes).text, AstraRecordTerminator::end);
-    if (block.terminator != AstraRecordTerminator::end)
-        throw std::runtime_error("local supplement requires END, found ENDEND");
-    auto& rows = block.species;
-    if(std::any_of(rows.begin(),rows.end(),[](const Species& row){return row.charge!=0;}))
-        throw std::runtime_error("local supplement requires neutral rows");
-    validate_astra_overlay(rows);
+std::vector<Species> read_text_overlay(const std::string& bytes,DosJob& job,std::vector<DosExclusion>& pending) {
+    auto rows=neutral_supplement(bytes,job.warnings);
+    // Resolve every spelling before removing any fit. A repeated name
+    // or an isomer must not become an unknown gas by changing DEL order.
+    std::set<std::string> excluded;
+    for(auto it=pending.begin();it!=pending.end();) {
+        const auto spelling=formula_spelling(it->source_name);
+        const auto matches=[&](const auto& row){return neutral_gas_matches(row,it->atoms,spelling);};
+        const auto first=std::find_if(rows.begin(),rows.end(),matches);
+        if(first==rows.end()) {
+            if(std::any_of(rows.begin(),rows.end(),[&](const auto& row){
+                return !row.synthetic && !row.condensed && !row.charge && row.atoms==it->atoms;
+            }))throw std::runtime_error("DEL species is unavailable: "+it->source_name);
+            ++it;
+            continue;
+        }
+        if(std::any_of(std::next(first),rows.end(),[&](const auto& row){
+            return matches(row) && !same_astra_table_gas(*first,row);
+        }))throw std::runtime_error("DEL species is ambiguous in the available catalog: "+it->source_name);
+        if(!excluded.insert(first->name).second)
+            throw std::runtime_error("Duplicate resolved DEL species: "+it->source_name);
+        for(const auto& row:rows)if(same_astra_table_gas(*first,row))excluded.insert(row.name);
+        job.supplement_exclusions.emplace_back(*it,first->name);
+        job.warnings.push_back("DEL="+it->source_name+" применено к дополнению data/astra-incomp.txt. Газ исключён во всех интервалах.");
+        it=pending.erase(it);
+    }
     rows.erase(std::remove_if(rows.begin(), rows.end(), [&](const Species& row) {
+        if(!row.condensed && excluded.count(row.name))return true;
         if (job.composition_points.empty()) return !dos_species_compatible(row.atoms,job.elements);
         return std::none_of(job.composition_points.begin(),job.composition_points.end(),[&](const DosCompositionPoint& point) {
             return point.error.empty() && point.elements && dos_species_compatible(row.atoms,*point.elements);
@@ -349,7 +552,7 @@ std::vector<Species> read_text_overlay(const std::string& bytes, const DosJob& j
     if (rows.empty()) return {};
 
     if (job.values.empty() && job.composition_points.empty()) (void)select_astra_records(rows, job.temperature_K, true);
-    return std::move(rows);
+    return rows;
 }
 }
 
@@ -369,7 +572,10 @@ std::vector<ElementVector> inverse_bas_inventories(const DosJob& job) {
 std::vector<ElementVector> mx_bas_inventories(const DosJob& job) {
     if(job.mixtures.empty() || !job.fixed_species.empty() || job.shock || job.no_sol ||
        !job.nozzle_conditions_MPa.empty() || !job.nozzle_exit_pressures_MPa.empty() ||
-       job.nozzle_ratio_kind || job.fuel || job.oxidizer || !job.fuel_points.empty())return {};
+       job.nozzle_ratio_kind)return {};
+    if(job.fuel || job.oxidizer || !job.fuel_points.empty()) {
+        if(!job.fuel || !job.oxidizer || job.fuel_points.empty() || !job.composition_points.empty())return {};
+    }
     return bas_inventories(job);
 }
 
@@ -407,13 +613,16 @@ static void load_mx_catalog(DosJob& job,const fs::path& file) {
 }
 
 std::vector<ElementVector> incomp_bas_inventories(const DosJob& job) {
-    if(!job.astra_overlay_database || !job.astra_user_species || !ordinary_dos_mode(job))return {};
+    if(!job.astra_overlay_database || !job.astra_user_species || !ordinary_or_fuel_equilibrium(job))return {};
     if(job.composition_points.empty())return bas_inventories(job);
     std::vector<ElementVector> feeds;
     for(std::size_t i=0;i<job.composition_points.size();++i) {
         const auto& cp=job.composition_points[i];
         if(!cp.elements || !cp.error.empty() || !valid_bas_composition(*cp.elements))continue;
-        if(!job.composition_catalogs.empty() && job.composition_catalogs.at(i)!=DosPointCatalog::supplement)continue;
+        // Mixed DEL names are resolved once, including gases that are
+        // present only in a feed with no surviving supplement rows.
+        if(job.exclusions.empty() && !job.composition_catalogs.empty() &&
+           job.composition_catalogs.at(i)!=DosPointCatalog::supplement)continue;
         if(job.incomp_base && !job.incomp_base->supported_compositions.empty() &&
            !job.incomp_base->supported_compositions.at(i))continue;
         feeds.push_back(*cp.elements);
@@ -436,7 +645,8 @@ static void load_incomp_base(DosJob& job,const fs::path& file,std::optional<std:
         std::vector<Species> rows;
         try {rows=select_bas_rows(trial,bytes,feeds,true);}
         catch(const std::runtime_error&) {if(feeds.size()<2 || job.ionized)throw;}
-        if(rows.empty() && feeds.size()>1 && !job.ionized && !job.hp && !job.uv && !job.ps && !job.vs) {
+        if(rows.empty() && job.composition_points.size()>1 && feeds.size()>1 && !job.ionized &&
+           !job.hp && !job.uv && !job.ps && !job.vs) {
             // A partial BAS may cover some N rows. Keep this decision
             // independent of both the order of mixtures and the TXT rows.
             base->supported_compositions.resize(job.composition_points.size());
@@ -444,7 +654,8 @@ static void load_incomp_base(DosJob& job,const fs::path& file,std::optional<std:
             for(std::size_t i=0;i<job.composition_points.size();++i) {
                 const auto& cp=job.composition_points[i];
                 if(!cp.elements || !cp.error.empty() || !valid_bas_composition(*cp.elements))continue;
-                if(!job.composition_catalogs.empty() && job.composition_catalogs.at(i)!=DosPointCatalog::supplement)continue;
+                if(job.exclusions.empty() && !job.composition_catalogs.empty() &&
+                   job.composition_catalogs.at(i)!=DosPointCatalog::supplement)continue;
                 DosJob probe;
                 probe.ionized=false;
                 try {
@@ -466,6 +677,12 @@ static void load_incomp_base(DosJob& job,const fs::path& file,std::optional<std:
 #ifdef _WIN32
         base->sha256=catalog_sha256(bytes);
 #endif
+        if(!job.exclusions.empty()) {
+            // Only supported compositions contributed BAS rows. A gas
+            // confined to a NASA composition still needs its BAS identity.
+            load_inactive_exclusions(trial,bytes,feeds,base->rows,!trial.ionized);
+            job.inactive_bas_exclusions=std::move(trial.inactive_bas_exclusions);
+        }
         job.incomp_base=std::move(base);
         job.warnings.insert(job.warnings.end(),trial.warnings.begin(),trial.warnings.end());
     } catch(const std::runtime_error& e) {
@@ -473,16 +690,41 @@ static void load_incomp_base(DosJob& job,const fs::path& file,std::optional<std:
     }
 }
 
-void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
-    if(!file.empty() && job.astra_overlay_database && !job.installed_astra_overlay)
-        return load_incomp_base(job,file);
-    if (file.empty() || job.astra_user_database || job.astra_overlay_database ||
-        job.astra_user_species || job.ionized_bas_species || job.inverse_bas_species || job.mx_catalog) return;
-    if(!job.mixtures.empty())return load_mx_catalog(job,file);
+static bool install_neutral_bas(DosJob& job,const std::string& bytes,const std::vector<ElementVector>& feeds) {
+    auto rows=load_bas_rows(job,bytes,feeds,false);
+    if(rows.empty())return false;
+    (void)group_astra_records(rows,false,{},job.local_astra_index.get());
+    warn_gas_only_hydrogen(job,feeds,rows);
+#ifdef _WIN32
+    job.local_astra_catalog_sha256=catalog_sha256(bytes);
+#endif
+    job.local_astra_catalog_source="ASTRA.BAS";
+    job.astra_user_species=std::make_shared<const std::vector<Species>>(std::move(rows));
+    job.astra_user_database=true;
+    return true;
+}
 
-    const bool inverse=job.hp || job.uv || job.ps || job.vs;
-    std::optional<std::string> snapshot_bytes;
-    if(prepare_noion_exclusions(job,file,snapshot_bytes))return;
+// All positive ALPHAs share the same elements. Load one BAS snapshot
+// for the grid, then check the temperature coverage at each point.
+static void load_direct_fuel_catalog(DosJob& job,const fs::path& file) {
+    const auto fallback=[&](const std::string& reason) {
+        job.warnings.push_back("FUEL/OX: "+reason+" Для задания выбрана встроенная база NASA. Результаты могут отличаться от DOSBox.");
+    };
+    try {
+        const auto path=dos_io_path(file.parent_path().parent_path() / "ASTRA.BAS");
+        if(!catalog_exists(path))return fallback("Рядом с программой нет ASTRA.BAS.");
+        const auto feeds=bas_inventories(job);
+        DosJob trial=job;
+        if(feeds.empty() || !install_neutral_bas(trial,read_catalog(path),feeds))
+            return fallback("В ASTRA.BAS не хватает данных для состава.");
+        job=std::move(trial);
+    } catch(const std::runtime_error& e) {
+        fallback(std::string("Не удалось прочитать данные ASTRA.BAS. ")+e.what());
+    }
+}
+
+static void load_selected_catalog(DosJob& job,const fs::path& file,bool inverse,
+                                  std::optional<std::string>& snapshot_bytes,std::vector<DosExclusion>& pending) {
     const bool constrained=supports_constrained_bas(job);
     if (!inverse && !ordinary_dos_temperature_state(job) && !constrained) return;
     std::string source = (job.ionized || inverse || constrained) ? "ASTRA.BAS" : "data/astra-incomp.txt";
@@ -515,7 +757,7 @@ void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
             if (inventories.empty()) return;
             const auto path = dos_io_path(file.parent_path().parent_path() / source);
             if (!catalog_exists(path)) return;
-            const auto bytes = read_catalog(path);
+            const auto bytes=snapshot_bytes ? std::move(*snapshot_bytes) : read_catalog(path);
             std::vector<Species> rows;
             try {
                 rows = load_bas_rows(job,bytes,inventories,true);
@@ -551,7 +793,11 @@ void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
         const auto text_path = dos_io_path(file);
         if (!constrained && catalog_exists(text_path)) {
             bytes = read_catalog(text_path);
-            rows = read_text_overlay(bytes, job);
+            rows=read_text_overlay(bytes,job,pending);
+        }
+        if(!pending.empty()) {
+            job.exclusions=std::move(pending);
+            if(auto filtered=skip_missing_gases(job,nasa_species(),nullptr))job=std::move(*filtered);
         }
         const bool overlay = !rows.empty();
         if(!constrained && !job.composition_points.empty()) {
@@ -570,29 +816,111 @@ void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
                 return;
             }
             bytes = snapshot_bytes ? std::move(*snapshot_bytes) : read_catalog(bas_path);
-            rows=load_bas_rows(job,bytes,inventories,false);
-            if(rows.empty())return;
-            if(constrained && catalog_exists(text_path))
+            if(install_neutral_bas(job,bytes,inventories) && constrained && catalog_exists(text_path))
                 job.warnings.push_back("Названия в DEL и FIX проверяются по ASTRA.BAS. Дополнение data/astra-incomp.txt не применяется.");
-            (void)group_astra_records(rows,false,{},job.local_astra_index.get());
-            warn_gas_only_hydrogen(job,inventories,rows);
-        } else {
-            job.warnings.push_back("Загружено дополнение data/astra-incomp.txt. В отчёте указано, какие записи применились при температуре расчёта. Значения пользователя не проверены.");
+            return;
         }
+        job.warnings.push_back("Загружено дополнение data/astra-incomp.txt. В отчёте указано, какие записи применились при температуре расчёта. Значения пользователя не проверены.");
         auto snapshot = std::make_shared<const std::vector<Species>>(std::move(rows));
 #ifdef _WIN32
         job.local_astra_catalog_sha256 = catalog_sha256(bytes);
 #endif
         job.local_astra_catalog_source = source;
         job.astra_user_species = std::move(snapshot);
-        job.astra_user_database = !overlay;
-        job.astra_overlay_database = overlay;
-        job.installed_astra_overlay = overlay;
-        if(overlay)load_incomp_base(job,file,std::move(snapshot_bytes));
+        job.astra_overlay_database = true;
+        job.installed_astra_overlay = true;
+        load_incomp_base(job,file,std::move(snapshot_bytes));
     } catch (const std::runtime_error& e) {
         const std::string prefix = source + ": ";
         if (std::string_view(e.what()).substr(0, prefix.size()) == prefix) throw;
         throw std::runtime_error(prefix + e.what());
+    }
+}
+
+// A DEL spanning both directories needs the original names for validation,
+// but only surviving, compatible rows can make a feed use the supplement.
+static void load_mixed_supplement(DosJob& job,const fs::path& file,std::optional<std::string>& bytes,
+                                  const std::vector<Species>& identities) {
+    const auto feeds=bas_inventories(job);
+    std::vector<Species> live,excluded;
+    for(const auto& row:*job.astra_user_species) {
+        const auto removes=[&](const auto& entry) {
+            return neutral_gas_matches(row,entry.atoms,formula_spelling(entry.source_name));
+        };
+        if(std::any_of(job.exclusions.begin(),job.exclusions.end(),removes)) {
+            const auto spelling=formula_spelling(row.name);
+            const auto matches=[&](const auto& s){return neutral_gas_matches(s,row.atoms,spelling);};
+            if(std::none_of(identities.begin(),identities.end(),matches) &&
+               std::none_of(excluded.begin(),excluded.end(),[&](const auto& s){return s.name==row.name;}))
+                excluded.push_back(row);
+        } else if(std::any_of(feeds.begin(),feeds.end(),[&](const auto& feed){
+            return dos_species_compatible(row.atoms,feed);
+        }))live.push_back(row);
+    }
+    if(live.empty() && bytes && !feeds.empty()) {
+        // With no remaining overlay use the ordinary constrained reader,
+        // including its low-temperature monatomic extension. Keep one
+        // identity per text-only gas even when it had several intervals.
+        DosJob plain=job;
+        plain.installed_astra_overlay=plain.astra_overlay_database=false;
+        plain.astra_user_species.reset();
+        plain.local_astra_catalog_source.clear();
+        plain.local_astra_catalog_sha256.reset();
+        plain.inactive_bas_exclusions.insert(plain.inactive_bas_exclusions.end(),excluded.begin(),excluded.end());
+        try {
+            if(install_neutral_bas(plain,*bytes,feeds)) {
+                job=std::move(plain);
+                return;
+            }
+        } catch(const std::runtime_error&) {
+            // Let the merged reader report a partial or malformed installation.
+        }
+    }
+    if(!job.composition_points.empty())prepare_neutral_series(job,live,file,bytes);
+    load_incomp_base(job,file,std::move(bytes));
+}
+
+void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
+    if(!file.empty() && job.astra_overlay_database && !job.installed_astra_overlay)
+        return load_incomp_base(job,file);
+    if (file.empty() || job.astra_user_database || job.astra_overlay_database ||
+        job.astra_user_species || job.ionized_bas_species || job.inverse_bas_species || job.mx_catalog) return;
+    if(!job.mixtures.empty())return load_mx_catalog(job,file);
+    if(direct_noion_fuel(job))return load_direct_fuel_catalog(job,file);
+
+    const bool inverse=job.hp || job.uv || job.ps || job.vs;
+    std::optional<std::string> snapshot_bytes;
+    const bool nasa=prepare_noion_exclusions(job,file,snapshot_bytes);
+    std::vector<DosExclusion> pending;
+    const bool allow_supplement=!job.ionized && !inverse && job.fixed_species.empty();
+    std::vector<Species> identities;
+    if(!prepare_gas_exclusions(job,file,snapshot_bytes,nasa,allow_supplement?&pending:nullptr,identities)) {
+        if(job.installed_astra_overlay)load_mixed_supplement(job,file,snapshot_bytes,identities);
+        else load_selected_catalog(job,file,inverse,snapshot_bytes,pending);
+    }
+    // FIX or incomplete coverage can still select NASA during loading.
+    // Keep BAS-only gas names for DEL, without mixing thermodynamic data.
+    if(identities.empty() || job.incomp_base || job.local_astra_catalog_source=="ASTRA.BAS")return;
+    const auto& builtin=nasa_species();
+    if(job.ionized)for(const auto& entry:job.exclusions) {
+        if(!entry.charge || entry.electron || entry.condensed)continue;
+        const auto missing=[&](const auto& atoms){return !dos_species_compatible(entry.atoms,atoms);};
+        if(job.composition_points.empty() ? !missing(job.elements) :
+           std::none_of(job.composition_points.begin(),job.composition_points.end(),[&](const auto& p){
+               return p.elements && missing(*p.elements);
+           }))continue;
+        const auto spelling=formula_spelling(entry.source_name.substr(entry.source_name.find('*')+1));
+        const auto matches=[&](const Species& row){return matches_ion(row,entry,spelling);};
+        auto& inactive=job.inactive_bas_exclusions;
+        if(std::any_of(builtin.begin(),builtin.end(),matches) || std::any_of(inactive.begin(),inactive.end(),matches))continue;
+        for(const auto& row:identities)if(matches(row))inactive.push_back(row);
+    }
+    for(auto& row:identities)if(!row.condensed && !row.charge) {
+        const auto spelling=formula_spelling(row.name);
+        const auto matches=[&](const auto& gas){return neutral_gas_matches(gas,row.atoms,spelling);};
+        auto& inactive=job.inactive_bas_exclusions;
+        if(std::none_of(builtin.begin(),builtin.end(),matches) && std::none_of(inactive.begin(),inactive.end(),matches))
+            inactive.push_back(std::move(row));
     }
 }
 }

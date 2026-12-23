@@ -1,4 +1,5 @@
 #include "ion_ideal_equilibrium.hpp"
+#include "mx_saturation.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -27,6 +28,10 @@ GasPartition gas_partition(const std::vector<IonGasMember>& members,
     if(members.empty()||potentials.empty())throw std::invalid_argument("empty gas or potentials");
     const size_t m=potentials.size();
     std::vector<double> base;bool pos=false,neg=false;
+    base.reserve(members.size());
+    struct Ion { double base,charge,log_charge; };
+    std::vector<Ion> ions;
+    ions.reserve(members.size());
     for(const auto& s:members) {
         check(budget);
         if(s.atoms.size()!=m||!std::isfinite(s.g_rt))throw std::invalid_argument("invalid gas member");
@@ -36,16 +41,21 @@ GasPartition gas_partition(const std::vector<IonGasMember>& members,
             w+=s.atoms[i]*potentials[i];
         }
         if(!std::isfinite(w))throw std::runtime_error("gas potential outside range");
-        base.push_back(w);pos|=s.charge>0;neg|=s.charge<0;
+        base.push_back(w);
+        if(s.charge) {
+            const double z=static_cast<double>(s.charge);
+            ions.push_back({w,z,std::log(std::abs(z))});
+            pos|=s.charge>0;neg|=s.charge<0;
+        }
     }
     if(!pos||!neg)throw std::invalid_argument("gas needs both charge signs");
     const auto charge_logs=[&](double phi) {
         double p=-std::numeric_limits<double>::infinity(),n=p;
-        for(size_t i=0;i<members.size();++i) {
-            check(budget);const int z=members[i].charge;if(!z)continue;
-            const double w=base[i]+static_cast<double>(z)*phi+std::log(std::abs(static_cast<double>(z)));
+        for(const auto& ion:ions) {
+            check(budget);
+            const double w=ion.base+ion.charge*phi+ion.log_charge;
             if(!std::isfinite(w))throw std::runtime_error("charge potential outside range");
-            if(z>0)p=logadd(p,w);else n=logadd(n,w);
+            if(ion.charge>0)p=logadd(p,w);else n=logadd(n,w);
         }
         return std::pair<double,double>{p,n};
     };
@@ -53,11 +63,26 @@ GasPartition gas_partition(const std::vector<IonGasMember>& members,
     double lo=-1,hi=1;
     for(unsigned i=0;difference(lo)>0;++i){check(budget);if(i==1024||!std::isfinite(lo*2))throw std::runtime_error("charge root not bracketed");lo*=2;}
     for(unsigned i=0;difference(hi)<0;++i){check(budget);if(i==1024||!std::isfinite(hi*2))throw std::runtime_error("charge root not bracketed");hi*=2;}
+    // For singly charged ions the two log sums shift by +phi and
+    // -phi. Use the analytic crossing only to bound the sign. Keep
+    // the same binary midpoints and tie rule near the rounded root.
+    double negative=lo,positive=hi;
+    if(std::all_of(ions.begin(),ions.end(),[](const Ion& ion){return std::abs(ion.charge)==1;})) {
+        const auto [p,n]=charge_logs(0);
+        const double center=(n-p)/2;
+        const double margin=16*std::numeric_limits<double>::epsilon()*
+                            std::max({1.,std::abs(p),std::abs(n)});
+        const double left=center-margin,right=center+margin;
+        if(left>lo && right<hi && difference(left)<0 && difference(right)>0) {
+            negative=left;
+            positive=right;
+        }
+    }
     for(unsigned i=0;i<256;++i) {
         check(budget);const double mid=lo+(hi-lo)/2;
         if(mid==lo||mid==hi)break;
-        const double f=difference(mid);
-        if(f>0)hi=mid;else lo=mid;
+        if(mid>=positive || (mid>negative && difference(mid)>0))hi=mid;
+        else lo=mid;
     }
     const double phi=lo+(hi-lo)/2;const auto q=charge_logs(phi);
     if(std::abs(q.first-q.second)>1e-10)throw std::runtime_error("charge root unresolved");
@@ -123,7 +148,15 @@ Eval eval(const Phase& p,const V& lambda) {
   std::vector<ethermo::IonGasMember> members; for(const auto& s:p.members){checkpoint();members.push_back({s.a,s.z,s.g});}
   const auto q=ethermo::evaluate_neutral_gas(members,lambda,budget_);
   Eval out{q.log_z,{},q.mean_atoms,q.covariance,q.potential};
-  for(double logx:q.log_fractions){checkpoint();double x=std::exp(logx);if(!std::isfinite(x)||x<std::numeric_limits<double>::min())throw std::runtime_error("ion fraction unrepresentable");out.x.push_back(x);}
+  // A finite log fraction may underflow at a trial potential. The
+  // Newton step uses the log partition, mean and covariance above.
+  // Check all fractions again at the accepted active gas state.
+  for(double logx:q.log_fractions){
+   checkpoint();
+   double x=std::exp(logx);
+   if(!std::isfinite(logx)||!std::isfinite(x))throw std::runtime_error("ion fraction unrepresentable");
+   out.x.push_back(x);
+  }
   return out;
  }
  const auto m=lambda.size(); V w; double max=-INFINITY;
@@ -161,23 +194,64 @@ KernelResult solve(const std::vector<Phase>& p,V b){
  V phase_n(p.size(),0);for(size_t c=0;c<cols.size();++c)phase_n[cols[c].phase]+=z[c];
  std::vector<size_t> active;for(size_t k=0;k<p.size();++k)if(phase_n[k]>1e-12)active.push_back(k);
  if(active.empty()||active.size()>m)throw std::runtime_error("Phase I active rank unresolved");
- V lambda(m,0);std::vector<std::vector<size_t>> history;unsigned iterations=0;
+ try{return solve_active(p,b,scale,V(m,0),std::move(phase_n),std::move(active),0);}
+ catch(const ethermo::TPSingularError&){
+  V lambda;
+  if(ethermo::detail::start_condensed_binary(*this,p,b,lambda,phase_n,active))
+   return solve_active(p,b,scale,std::move(lambda),std::move(phase_n),std::move(active),0);
+  throw;
+ }
+}
+KernelResult solve_active(const std::vector<Phase>& p,const V& b,double scale,V lambda,
+                          V phase_n,std::vector<size_t> active,unsigned iterations,bool volume_start=false){
+ const size_t m=b.size();
+ bool restarted=false;
+ std::vector<std::vector<size_t>> history;
  for(int outer=0;outer<500;++outer){checkpoint();
-  std::sort(active.begin(),active.end());if(std::find(history.begin(),history.end(),active)!=history.end())throw std::runtime_error("active-set cycle or unresolved progress");history.push_back(active);
-  V x(m+active.size(),0);for(size_t i=0;i<m;++i)x[i]=lambda[i];for(size_t k=0;k<active.size();++k)x[m+k]=std::max(phase_n[active[k]],1e-6);
+  std::sort(active.begin(),active.end());
+  if(std::find(history.begin(),history.end(),active)!=history.end()){
+   if(restarted || !ethermo::detail::start_condensed_binary(*this,p,b,lambda,phase_n,active))
+    throw ethermo::MXActiveSetStall("active-set cycle or unresolved progress");
+   restarted=true;
+   history.clear();
+  }
+  history.push_back(active);
+  V x(m+active.size(),0);
+  for(size_t i=0;i<m;++i)x[i]=lambda[i];
+  for(size_t k=0;k<active.size();++k){
+   const auto n=phase_n[active[k]];
+   x[m+k]=volume_start && outer==0 ? n : std::max(n,1e-6);
+  }
   bool success=false, remove=false;size_t remove_k=0;
-  for(int iter=0;iter<200;++iter){checkpoint();++iterations;auto y=trial(p,b,active,x);double old=norm(y.residual);if(old<1e-12){success=true;break;}
+  // The accepted line search step already holds the phase data and
+  // Jacobian for x. Rebuild them whenever the active set changes.
+  auto y=trial(p,b,active,x);
+  for(int iter=0;iter<200;++iter){checkpoint();++iterations;double old=norm(y.residual);if(old<1e-12){success=true;break;}
    V rhs=y.residual;for(double& v:rhs)v=-v;V dx=linear(y.jac,rhs);double cap=norm(dx), step=cap>5?5/cap:1;
    double boundary=INFINITY;size_t at=0;for(size_t k=0;k<active.size();++k)if(dx[m+k]<0 && -x[m+k]/dx[m+k]<boundary){boundary=-x[m+k]/dx[m+k];at=k;}
    if(boundary<1e-8){remove=true;remove_k=at;break;}
    if(boundary<INFINITY)step=std::min(step,.995*boundary);bool accept=false;
-   for(int ls=0;ls<40;++ls){checkpoint();V xx=x;for(size_t i=0;i<x.size();++i)xx[i]+=step*dx[i];try{if(norm(trial(p,b,active,xx).residual)<old*(1-1e-4*step)){x=xx;accept=true;break;}}catch(const std::runtime_error&){}step*=.5;}
-   if(!accept)throw std::runtime_error("active Newton line search failed");
+   for(int ls=0;ls<40;++ls) {
+    checkpoint();
+    V xx=x;
+    for(size_t i=0;i<x.size();++i)xx[i]+=step*dx[i];
+    try {
+     auto next=trial(p,b,active,xx);
+     if(norm(next.residual)<old*(1-1e-4*step)) {
+      x=std::move(xx);
+      y=std::move(next);
+      accept=true;
+      break;
+     }
+    } catch(const std::runtime_error&) {}
+    step*=.5;
+   }
+   if(!accept)throw ethermo::MXActiveSetStall("active Newton line search failed");
   }
   for(size_t i=0;i<m;++i)lambda[i]=x[i];for(size_t k=0;k<active.size();++k)phase_n[active[k]]=x[m+k];
-  if(remove){phase_n[active[remove_k]]=0;active.erase(active.begin()+remove_k);if(active.empty())throw std::runtime_error("empty active set");continue;}
-  if(!success)throw std::runtime_error("active Newton iteration limit");
-  auto y=trial(p,b,active,x);(void)linear(y.jac,V(x.size(),1));size_t worst=p.size();double violation=1e-9;bool ambiguous=false;
+  if(remove){phase_n[active[remove_k]]=0;active.erase(active.begin()+remove_k);if(active.empty())throw ethermo::MXActiveSetStall("empty active set");continue;}
+  if(!success)throw ethermo::MXActiveSetStall("active Newton iteration limit");
+  checkpoint();(void)linear(y.jac,V(x.size(),1));size_t worst=p.size();double violation=1e-9;bool ambiguous=false;
   for(size_t k=0;k<p.size();++k)if(std::find(active.begin(),active.end(),k)==active.end()){checkpoint();double f=y.phases[k].logz-p[k].target;if(f>violation){violation=f;worst=k;}else if(f>=-1e-8 && f<=1e-9)ambiguous=true;}
   if(worst!=p.size()){
    // Try every single replacement; retain independent phase gradients and
@@ -198,35 +272,53 @@ KernelResult solve(const std::vector<Phase>& p,V b){
      for(size_t i=0;i<m;++i){double value=-1;for(size_t k=0;k<n;++k)value+=amounts[k]*y.phases[candidate[k]].mean[i]/b[i];err=std::max(err,std::abs(value));}
      double score=neg+err;if(std::isfinite(score)&&score<best){best=score;chosen=victim;best_n=amounts;best_candidate=candidate;}
     }
-    if(chosen==active.size())throw std::runtime_error("no independent phase pivot");
+    if(chosen==active.size())throw ethermo::MXActiveSetStall("no independent phase pivot");
     phase_n[active[chosen]]=0;active=best_candidate;
     for(size_t k=0;k<active.size();++k)phase_n[active[k]]=std::max(best_n[k],1e-6);
     continue;
    }
    phase_n[worst]=1e-5;active.push_back(worst);continue;
   }
-  if(ambiguous)throw std::runtime_error("phase stability indeterminate");
+  if(ambiguous)throw ethermo::MXPhaseIndeterminate();
+  return finish(p,b,active,x,y,scale,iterations);
+ }
+ throw ethermo::MXActiveSetStall("active-set iteration limit");
+}
+KernelResult projected(const std::vector<Phase>& phases,const V& b,double scale,
+                       ethermo::detail::ProjectedSolutionSeed& seed){
+ return solve_active(phases,b,scale,std::move(seed.potentials),std::move(seed.phase_amounts),
+                     std::move(seed.active),seed.iterations);
+}
+KernelResult finish(const std::vector<Phase>& p,const V& b,const std::vector<size_t>& active,
+                    const V& x,const Trial& y,double scale,unsigned iterations){
+  const size_t m=b.size();
+  const V lambda(x.begin(),x.begin()+m);
   V amounts,recomputed(m,0);double primal=0,dual=0,kkt=norm(y.residual);for(size_t j=0;j<m;++j)dual+=b[j]*lambda[j];
   for(size_t k=0;k<p.size();++k){checkpoint();auto it=std::find(active.begin(),active.end(),k);if(it==active.end())kkt=std::max(kkt,std::max(0.0,y.phases[k].logz-p[k].target));double normalized=it==active.end()?0:x[m+(it-active.begin())];double n=normalized*scale;if(!std::isfinite(n))throw std::runtime_error("phase overflow");
-   for(size_t j=0;j<p[k].members.size();++j){double frac=y.phases[k].x[j], amount=n*frac;if(n>0&&(!std::isfinite(amount)||amount<std::numeric_limits<double>::min()))throw std::runtime_error("species amount unrepresentable");amounts.push_back(amount);
+   for(size_t j=0;j<p[k].members.size();++j){
+    double frac=y.phases[k].x[j],amount=n*frac;
+    if(n>0 && p[k].ion_gas && frac<std::numeric_limits<double>::min())
+     throw std::runtime_error("ion fraction unrepresentable");
+    if(n>0 && (!std::isfinite(amount)||amount<std::numeric_limits<double>::min()))
+     throw std::runtime_error("species amount unrepresentable");
+    amounts.push_back(amount);
     if(normalized>0){const auto& sp=p[k].members[j];double station=sp.g+std::log(frac)+p[k].target-sp.z*y.phases[k].phi;for(size_t i=0;i<m;++i){recomputed[i]+=(amount/scale)*sp.a[i];station-=sp.a[i]*lambda[i];}if(!std::isfinite(station)||std::abs(station)>1e-9)throw std::runtime_error("component KKT failed");kkt=std::max(kkt,std::abs(station));primal+=normalized*frac*(sp.g+std::log(frac)+p[k].target);}}
   }
   for(size_t i=0;i<m;++i)if(!std::isfinite(recomputed[i])||std::abs(recomputed[i]-b[i])>1e-9*b[i])throw std::runtime_error("returned balance failed");
   if(!std::isfinite(primal)||!std::isfinite(dual)||std::abs(primal-dual)>1e-9*(1+std::abs(primal)+std::abs(dual)))throw std::runtime_error("dual gap failed");
   return {amounts,kkt,iterations};
- }
- throw std::runtime_error("active-set iteration limit");
 }
 
 };
 
 } // namespace
 namespace ethermo {
-IdealTPResult solve_ion_ideal_tp(const IdealTPRequest& request,const std::vector<Species>& data) {
+static IdealTPResult solve_ion_ideal_tp_once(const IdealTPRequest& request,const std::vector<Species>& data,
+                                            const detail::BinaryVolumeStart* seed,bool restart=false,double volume=0,const Result* pure=nullptr) {
  const auto checkpoint=[&](){if(request.budget)request.budget->checkpoint();}; checkpoint();
  if(!std::isfinite(request.temperature_K)||request.temperature_K<=0 || !std::isfinite(request.pressure_Pa)||request.pressure_Pa<=0) throw std::invalid_argument("Invalid ideal TP temperature or pressure");
- std::vector<size_t> active_elements; V inventory;
- for(size_t e=0;e<element_count;++e){double b=request.element_moles[e];if(!std::isfinite(b)||b<0)throw std::invalid_argument("Invalid element balance");if(b>0){active_elements.push_back(e);inventory.push_back(b);}}
+ std::vector<int> active_elements; V inventory;
+ for(size_t e=0;e<element_count;++e){double b=request.element_moles[e];if(!std::isfinite(b)||b<0)throw std::invalid_argument("Invalid element balance");if(b>0){active_elements.push_back(static_cast<int>(e));inventory.push_back(b);}}
  if(active_elements.empty() || request.condensed_groups.size()>(request.gas_species.empty()?200u:199u))throw std::invalid_argument("Invalid ideal TP phase count or inventory");
  std::vector<Phase> phases;std::vector<const Species*> ordered;std::vector<size_t> group_indices;std::set<std::string> seen;
  auto add_group=[&](const std::vector<std::string>& names,size_t index,bool gas){
@@ -245,9 +337,19 @@ IdealTPResult solve_ion_ideal_tp(const IdealTPRequest& request,const std::vector
  if(phases.empty()||request.gas_species.empty())throw std::invalid_argument("Ionized model needs gas candidates");
  bool pos=false,neg=false,electron=false;for(const auto* s:ordered){pos|=s->charge>0;neg|=s->charge<0;electron|=s->name=="e-" && s->charge==-1 && !s->condensed;}
  if(!pos||!neg||!electron)throw std::invalid_argument("Ionized model requires electron and both signs of charge");
- auto solved=Kernel(request.budget).solve(phases,inventory);
+ Kernel kernel(request.budget);
+ Request req{request.temperature_K,request.pressure_Pa,request.element_moles,{},true};
+ req.budget=request.budget;
+ if(volume){req.pressure_Pa=0;req.volume_m3=volume;}
+ std::vector<int> core;
+ auto solved=pure ? detail::retry_from_pure(kernel,phases,inventory,ordered,group_indices,*pure,req,active_elements,core) :
+    seed ? detail::retry_binary_volume(kernel,phases,inventory,*seed) : restart ?
+    detail::saturated_binary(kernel,phases,inventory,req,active_elements,ordered,core,true) :
+    kernel.solve(phases,inventory);
  IdealTPResult out;out.phase_indices=std::move(group_indices);
- out.result.ionized=true;out.result.temperature_K=request.temperature_K;out.result.pressure_Pa=request.pressure_Pa;out.result.input_element_moles=request.element_moles;out.result.max_kkt_residual=solved.kkt;out.result.iterations=solved.iterations;
+ out.result.ionized=true;out.result.temperature_K=request.temperature_K;
+ out.result.pressure_Pa=volume ? std::exp(phases.front().target+std::log(standard_pressure)) : request.pressure_Pa;
+ out.result.input_element_moles=request.element_moles;out.result.max_kkt_residual=solved.kkt;out.result.iterations=solved.iterations;
  double gas_n=0;std::vector<double> group_n(request.condensed_groups.size()+1,0);
  for(size_t i=0;i<ordered.size();++i){checkpoint();double n=solved.amounts[i];if(!std::isfinite(n)||n<0)throw TPNumericalError("Invalid ideal species amount");out.result.amounts.push_back({ordered[i]->name,ordered[i]->condensed,n,ordered[i]->charge});group_n[out.phase_indices[i]]+=n;if(!std::isfinite(group_n[out.phase_indices[i]]))throw TPNumericalError("Ideal phase amount overflow");}
  gas_n=group_n[0];
@@ -259,7 +361,7 @@ IdealTPResult solve_ion_ideal_tp(const IdealTPRequest& request,const std::vector
  for(size_t i=0;i<ordered.size();++i){checkpoint();double n=solved.amounts[i];if(n==0)continue;double total=group_n[out.phase_indices[i]];double fraction=n/total;
   if(!std::isfinite(fraction)||fraction<std::numeric_limits<double>::min())throw TPNumericalError("Ideal mixture fraction is unrepresentable");
   const auto q=nasa_properties(*ordered[i],request.temperature_K);double correction=std::log(fraction);
-  if(out.phase_indices[i]==0)correction+=std::log(request.pressure_Pa)-std::log(standard_pressure);
+  if(out.phase_indices[i]==0)correction+=phases.front().target;
   prop.enthalpy_J+=n*q.h_J_mol;prop.entropy_J_per_K+=n*(q.s_J_mol_K-gas_constant*correction);prop.frozen_heat_capacity_J_per_K+=n*q.cp_J_mol_K;
  }
  prop.gibbs_energy_J=prop.enthalpy_J-request.temperature_K*prop.entropy_J_per_K;
@@ -267,7 +369,7 @@ IdealTPResult solve_ion_ideal_tp(const IdealTPRequest& request,const std::vector
  else {
   // Computing n/P first can underflow even if multiplication by R*T would
   // yield an ordinary representable volume. Check the final scale instead.
-  const double log_volume=std::log(gas_n)+std::log(gas_constant)+std::log(request.temperature_K)-std::log(request.pressure_Pa);
+  const double log_volume=std::log(gas_n)+std::log(gas_constant)+std::log(request.temperature_K)-std::log(out.result.pressure_Pa);
   if(!std::isfinite(log_volume) || log_volume<std::log(std::numeric_limits<double>::min()) ||
      log_volume>std::log(std::numeric_limits<double>::max()))
    throw TPNumericalError("Ideal gas volume is not representable");
@@ -277,6 +379,32 @@ IdealTPResult solve_ion_ideal_tp(const IdealTPRequest& request,const std::vector
  }
  for(size_t e=0;e<element_count;++e){double sum=0;for(size_t i=0;i<ordered.size();++i){checkpoint();sum+=solved.amounts[i]*ordered[i]->atoms[e];}out.result.element_residuals_mol[e]=sum-request.element_moles[e];double tolerance=request.element_moles[e]>0?1e-9*request.element_moles[e]:0;if(!std::isfinite(sum)||std::abs(out.result.element_residuals_mol[e])>tolerance)throw TPNumericalError("Ideal TP balance verification failed");}
  if(!std::isfinite(prop.enthalpy_J)||!std::isfinite(prop.entropy_J_per_K)||!std::isfinite(prop.gibbs_energy_J)||!std::isfinite(prop.frozen_heat_capacity_J_per_K)||!std::isfinite(prop.ideal_gas_volume_m3))throw TPNumericalError("Ideal TP properties not representable");
+ try{detail::check_binary_traces(req,request,active_elements,core,ordered,out.result,gas_n);}
+ catch(const TPNumericalError&){
+  if(restart)throw;
+  throw TPSingularError(mx_trace_balance_failure);
+ }
  checkpoint();return out;
+}
+IdealTPResult detail::saturated_ion_binary_tv(const IdealTPRequest& request,const std::vector<Species>& data,double volume) {
+ return solve_ion_ideal_tp_once(request,data,nullptr,true,volume);
+}
+IdealTPResult detail::retry_ion_ideal_tp(const IdealTPRequest& request,const std::vector<Species>& data,
+                                         const BinaryVolumeStart& seed) {
+ return solve_ion_ideal_tp_once(request,data,&seed);
+}
+IdealTPResult detail::retry_ion_ideal_tp(const IdealTPRequest& request,const std::vector<Species>& data,
+                                         const Result& pure) {
+ return solve_ion_ideal_tp_once(request,data,nullptr,false,0,&pure);
+}
+IdealTPResult solve_ion_ideal_tp(const IdealTPRequest& request,const std::vector<Species>& data) {
+ try{return solve_ion_ideal_tp_once(request,data,nullptr);}
+ catch(const TPSingularError&){
+  if(std::none_of(request.condensed_groups.begin(),request.condensed_groups.end(),
+                  [](const auto& group){return group.size()==2;}))throw;
+  try{return solve_ion_ideal_tp_once(request,data,nullptr,true);}
+  catch(const std::runtime_error&){ /* Preserve the original failure on an unsuccessful restart. */ }
+  throw;
+ }
 }
 } // namespace ethermo

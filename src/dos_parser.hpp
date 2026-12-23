@@ -1,13 +1,16 @@
 #pragma once
 #include "command.hpp"
 #include <array>
+#include <cstddef>
 #include <memory>
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace ethermo {
+inline constexpr std::size_t dos_source_limit=1024*1024;
 struct AstraBasIndex;
 // Only the auto-selection case where a compatible species has data for
 // part, but not all, of a requested temperature range.
@@ -22,6 +25,7 @@ struct DosComponent {
     std::optional<double> density;
     std::optional<unsigned> variable;
 };
+double dos_component_energy(const std::vector<DosComponent>& components,double percent_sum);
 struct DosExclusion { std::string source_name; ElementVector atoms{}; bool condensed{}; int charge{}; bool electron{}; };
 struct DosFixed { std::string source_name; ElementVector atoms{}; bool condensed{}; double moles_per_kg{}; int charge{}; bool electron{}; };
 struct DosMixtureComponent {
@@ -31,8 +35,13 @@ struct DosMixtureComponent {
     std::optional<std::array<double,4>> coefficients;
 };
 struct DosMixture { unsigned id{}; bool technical_units{}; std::vector<DosMixtureComponent> components; };
-struct DosFuelComponent { std::string formula; ElementVector atoms{}; std::optional<double> energy_kJ_kg; };
-struct DosFuelPoint { double alpha{}, oxidizer_fuel_ratio{}; ElementVector elements{}; std::optional<double> enthalpy_kJ_kg; };
+struct DosFuelComponent {
+    std::string formula;
+    ElementVector atoms{};
+    std::optional<double> energy_kJ_kg;
+    std::optional<double> density;
+};
+struct DosFuelPoint { double alpha{}, oxidizer_fuel_ratio{}; ElementVector elements{}; std::optional<double> energy_kJ_kg; };
 DosFuelPoint calculate_dos_fuel_point(const DosFuelComponent&,const DosFuelComponent&,double alpha);
 struct DosCompositionPoint {
     std::array<std::optional<double>,10> variables{};
@@ -74,6 +83,7 @@ struct DosJob {
     std::shared_ptr<const std::vector<Species>> astra_user_species;
     bool astra_user_database{};
     bool astra_overlay_database{};
+    bool astra_overlay_filtered_out{}; // Explicit Incomp END contained only disabled carriers.
     ElementVector elements{};
     bool hp{};
     bool shock{};
@@ -98,7 +108,8 @@ struct DosJob {
     std::string axis2; // Second axis exists when both parameters vary.
     std::vector<double> values2;
     std::shared_ptr<const DosStep> step; // Original progression for validating long series.
-    // Optional thermodynamic axis nested inside each FUEL/OX ALPHA point.
+    // For FUEL/OX, axis holds ALPHA. The first nested thermodynamic
+    // series is stored here and the second, if present, in axis2/values2.
     std::string fuel_thermal_axis;
     std::vector<double> fuel_thermal_values;
     std::vector<std::string> warnings;
@@ -106,6 +117,9 @@ struct DosJob {
     std::vector<DosCompositionPoint> composition_points;
     std::optional<DosEnergySeriesOverride> energy_series_override;
     std::vector<DosExclusion> exclusions;
+    // Removed before building the active catalog (installed supplement or
+    // explicitly disabled table ions). Keep verified names for DEL reports.
+    std::vector<std::pair<DosExclusion,std::string>> supplement_exclusions;
     // Directory identities for DEL only, including phases outside the
     // selected model. They never supply thermodynamic data.
     std::vector<Species> inactive_bas_exclusions;
@@ -132,12 +146,16 @@ struct DosJob {
 };
 bool supports_dos_job_tail(const DosJob&);
 bool ordinary_dos_mode(const DosJob&);
+bool ordinary_or_fuel_equilibrium(const DosJob&);
+bool direct_noion_fuel(const DosJob&);
 bool ordinary_dos_conditions(const DosJob&);
 bool supports_constrained_bas(const DosJob&);
 bool ordinary_dos_temperature_state(const DosJob&);
 bool supports_astra_thermo_state(const DosJob&);
 bool dos_species_compatible(const ElementVector& species_atoms, const ElementVector& input_elements);
 bool supports_dos_composition_grid(const DosJob&);
+bool supports_nozzle_grid(const DosJob&);
+double minimum_chamber_pressure(const DosJob&);
 // Includes both state axes, with or without a series of N compositions.
 std::size_t dos_composition_point_limit(const DosJob&);
 std::vector<std::string> dos_default_candidates();
@@ -162,8 +180,11 @@ enum class DosFormulaSyntax { astra, conventional };
 enum class AstraRecordTerminator;
 // User thermodata marker required by the directives before the main semicolon.
 std::optional<AstraRecordTerminator> dos_record_terminator(const std::string& header);
-// Optional LF byte offsets inside numeric tokens, for checking a report's
-// clipped source columns. Line breaks after complete tokens are excluded.
+// Validate a possible report input through its first semicolon, without
+// requiring the thermodynamic rows that follow Inbibl or Incomp.
+bool valid_dos_report_conditions(std::string_view text);
+// Optional LF offsets at risk of lost digits in a printed report, including
+// the edges of formula coefficients and ALPHA values.
 DosJob parse_dos(const std::string& text, DosFormulaSyntax syntax=DosFormulaSyntax::astra,
                  std::vector<std::size_t>* number_breaks=nullptr);
 ParsedCommand fuel_request(const std::string& fuel, double fuel_kg, double fuel_h_kJ_kg,

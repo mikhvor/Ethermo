@@ -42,6 +42,21 @@ int main(){try{
  {
   Interval neutral{800,1200,{}};neutral.coefficients[2]=3.5;
   Interval ion=neutral;ion.coefficients[8]=-710;
+  for(bool bas:{false,true}){
+   auto lower=ion,upper=ion;lower.maximum_K=upper.minimum_K=1000;upper.coefficients[7]=100;
+   Species cation{"Cion",{1},false,{lower,upper},false,0,bas?"local_astra_bas_unverified":"",1};
+   auto discontinuous=[&](double lo,double hi){
+    try{validate_ion_mx_species_range(cation,lo,hi);}
+    catch(const std::runtime_error& e){
+     if(std::string(e.what()).find("Discontinuous Ion MX inverse")==0)return true;
+     throw;
+    }
+    return false;
+   };
+   check(discontinuous(900,1000)==!bas,"Ion MX enthalpy jump at upper bound");
+   check(discontinuous(1000,1100)==bas,"Ion MX enthalpy jump at lower bound");
+   check(discontinuous(900,std::nextafter(1000.,1100.)),"Ion MX enthalpy jump inside bracket");
+  }
   std::vector<Species> synthetic{
    {"Cgas",{1,0,0,0},false,{neutral},false,0,"",0},
    {"Cion",{1,0,0,0},false,{ion},false,0,"",1},

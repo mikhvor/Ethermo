@@ -53,6 +53,34 @@ coefficients. The upper endpoint of a fit is not a claim that the corresponding
 condensed state is physically stable across the entire range. No condensed-phase
 volumes, solutions or additional Na/K ionic compounds are implied.
 
+For `MX` with an installed `ASTRA.BAS`, Ethermo also uses phase names,
+formulas and temperature limits from the same pinned NASA file (Gurvich,
+1991, lines 14432–14444 and 14458–14477). The second interval of `Si(cr)`
+covers 298.15–1690 K. Its first interval has reversed limits (300–298.15 K)
+and is ignored. The three solid forms `SiO2(a-qz)`, `SiO2(b-qz)` and
+`SiO2(b-crt)` cover 300–848, 848–1200 and 1200–1996 K respectively.
+At 848 and 1200 K both adjoining forms are solid. At 1690 K for Si and
+1996 K for SiO₂ the solid and liquid records overlap, so the phase is
+ambiguous. The embedded liquid records supply the formula and atom counts
+for matching. All thermodynamic properties of these solution components
+come from `ASTRA.BAS`. The solid records supply no coefficients or additional
+candidates for calculations with the embedded NASA subset.
+
+For silver in `MX`, the pinned file (lines 10982–10991, Cox 1989, p. 228)
+identifies `Ag(cr)` at 300–1235.08 K and `Ag(L)` at 1235.08–6000 K. Both
+records specify one Ag atom. Ethermo checks the formula and atom counts
+and uses the ranges as phase references only. The common endpoint is
+ambiguous. Neither record adds coefficients to the embedded NASA subset.
+
+The subset includes eight neutral alkali chloride records from NASA. Gaseous
+`KCl`, `K2Cl2`, `NaCl` and `Na2Cl2` cover 300–1000 and 1000–6000 K. For
+`KCl(cr)` the intervals are 300–500 and 500–1044 K, and `KCl(L)` covers
+1044–6000 K. For `NaCl(cr)` the intervals are 300–500 and 500–1074 K, and
+`NaCl(L)` covers 1074–6000 K. NASA phase codes 0, 1 and 2 identify the gas,
+crystal and liquid records in this group. The pinned source has a `Na3CL3`
+gas record, omitted from this subset, and lacks `NaKCl2`. Both omissions
+can affect equilibrium amounts in comparisons with ASTRA.
+
 The neutral gas `C2H5` is the unmodified NASA CEA record named `C2H5`,
 with source `Chen,1990` and intervals 300–1000 and 1000–6000 K. Its inclusion
 changes the automatic C/H candidate set and may change calculated equilibrium.

@@ -1,5 +1,6 @@
 #include "mx_volume_inverse.hpp"
 #include "mx_tv.hpp"
+#include "ion_ideal_equilibrium.hpp"
 #include <cmath>
 #include <iostream>
 #include <map>
@@ -8,10 +9,88 @@ using namespace ethermo;
 namespace {
 void check(bool x, const char* message) { if (!x) throw std::runtime_error(message); }
 template<class F> void rejects(F f, const char* message) { bool rejected=false; try { f(); } catch (const std::runtime_error&) { rejected=true; } check(rejected,message); }
+
+void check_ion_volume_inverse(const std::vector<Species>& data) {
+    const std::vector<std::string> gas{"K","Na","K2","Na2","KNa","K+","Na+","K-","Na-","K2+","e-"};
+    const std::vector<std::vector<std::string>> groups{{"K(L)","Na(L)"}};
+    const std::vector<unsigned> ids{1};
+    ElementVector elements{};
+    elements[*element_index("K")]=elements[*element_index("Na")]=1;
+    const auto reference=solve_ion_ideal_tp({1300,450000,elements,gas,groups},data).result;
+    const double volume=reference.properties.ideal_gas_volume_m3;
+    std::map<double,IdealTPResult> cache;
+    auto evaluate=[&](double t) {
+        const auto it=cache.find(t);
+        if(it!=cache.end())return it->second;
+        auto x=solve_ion_ideal_tv({t,volume,elements,gas,groups},data);
+        x.result.ideal_solution_model=true;
+        for(auto& a:x.result.amounts)if(a.condensed)a.solution_group=1;
+        cache.emplace(t,x);
+        return x;
+    };
+    const auto target=evaluate(1300).result;
+    auto candidates=gas;
+    candidates.insert(candidates.end(),groups[0].begin(),groups[0].end());
+    UVRequest u{volume,target.properties.enthalpy_J-target.pressure_Pa*volume,1299.9,1300.1,elements,candidates,true};
+    VSRequest s{volume,target.properties.entropy_J_per_K,1299.9,1300.1,elements,candidates,true};
+    const auto ru=solve_mx_uv_with_evaluator(u,data,gas,groups,ids,evaluate,100);
+    const auto rs=solve_mx_vs_with_evaluator(s,data,gas,groups,ids,evaluate,100);
+    for(const auto* state:{&ru.tv_result,&rs.tv_result}) {
+        check(state->ionized && state->ideal_solution_model && state->gas_only_condensed_volume_ignored,
+              "ion MX V inverse lost its model");
+        check(std::abs(state->temperature_K-1300)<1e-5 && std::abs(state->pressure_Pa/450000-1)<1e-8,
+              "ion MX V inverse did not recover T and P");
+        double pos=0,neg=0,liquid=0;
+        for(const auto& a:state->amounts) {
+            if(a.solution_group==1)liquid+=a.moles;
+            if(a.charge>0)pos+=a.moles*a.charge;else neg-=a.moles*a.charge;
+        }
+        check(liquid>0 && pos>0 && std::abs(pos-neg)<=1e-9*pos,"ion MX V inverse phase or charge balance");
+    }
+
+    // At this ionization level a small relative electron error leaves the
+    // element, volume and property checks within their tolerances.
+    auto imbalanced=[&](double t) {
+        auto x=evaluate(t);
+        x.result.amounts[gas.size()-1].moles*=1.0001;
+        return x;
+    };
+    rejects([&]{solve_mx_uv_with_evaluator(u,data,gas,groups,ids,imbalanced,100);},"unbalanced MX V,U accepted");
+    rejects([&]{solve_mx_vs_with_evaluator(s,data,gas,groups,ids,imbalanced,100);},"unbalanced MX V,S accepted");
+    auto wrong_charge=[&](double t){auto x=evaluate(t);x.result.amounts[0].charge=1;return x;};
+    auto wrong_residual=[&](double t){auto x=evaluate(t);x.result.charge_residual_mol=1;return x;};
+    auto neutral=[&](double t){auto x=evaluate(t);x.result.ionized=false;return x;};
+    rejects([&]{solve_mx_uv_with_evaluator(u,data,gas,groups,ids,wrong_charge,100);},"forged MX species charge accepted");
+    rejects([&]{solve_mx_vs_with_evaluator(s,data,gas,groups,ids,wrong_residual,100);},"forged MX charge residual accepted");
+    rejects([&]{solve_mx_uv_with_evaluator(u,data,gas,groups,ids,neutral,100);},"neutral MX result accepted as ionized");
+    s.ionized=false;
+    rejects([&]{solve_mx_vs_with_evaluator(s,data,gas,groups,ids,evaluate,100);},"ions accepted in neutral MX V,S");
+
+    // Invalid catalogs must fail before any equilibrium probe.
+    std::vector<Species> catalog;
+    for(const auto& name:candidates)catalog.push_back(find_species(data,name));
+    bool called=false;
+    auto unexpected=[&](double t){called=true;return evaluate(t);};
+    auto no_electron=gas;
+    no_electron.pop_back();
+    auto missing=u;
+    missing.candidates.erase(missing.candidates.begin()+no_electron.size());
+    rejects([&]{solve_mx_uv_with_evaluator(missing,data,no_electron,groups,ids,unexpected,100);},"MX ion gas without e- accepted");
+    check(!called,"missing electron reached the evaluator");
+    auto invalid=[&](const std::vector<Species>& bad) {
+        rejects([&]{solve_mx_uv_with_evaluator(u,bad,gas,groups,ids,unexpected,100);},"invalid ion MX catalog accepted");
+        check(!called,"invalid ion MX catalog reached the evaluator");
+    };
+    auto bad=catalog;bad[gas.size()-1].atoms[0]=1;invalid(bad);
+    bad=catalog;bad.back().charge=1;invalid(bad);
+    bad=catalog;for(auto& species:bad)if(species.charge>0)species.charge=0;
+    invalid(bad);
+}
 }
 int main(int argc, char** argv) {
  try {
     const auto& data = nasa_species();
+    check_ion_volume_inverse(data);
     const std::vector<std::string> gas{"K","Na","K2","Na2","KNa"};
     const std::vector<std::vector<std::string>> groups{{"K(L)","Na(L)"}};
     const std::vector<unsigned> ids{1};
@@ -39,6 +118,39 @@ int main(int argc, char** argv) {
     check(std::abs(rs.tv_result.temperature_K-1300)<0.002,"MX V,S temperature");
     check(ru.tv_result.gas_only_condensed_volume_ignored && rs.tv_result.gas_only_condensed_volume_ignored,"missing volume approximation flag");
     check(ru.tv_result.amounts[5].moles+ru.tv_result.amounts[6].moles>0,"missing solution phase");
+    // Keep the original K polynomial on the side selected at 1300 K so the
+    // existing evaluator provides an independent target for both properties.
+    for (bool bas : {false,true}) {
+        std::vector<Species> split;
+        for (const auto& name : u.candidates) split.push_back(find_species(data,name));
+        auto& k=split.front();
+        auto lower=*thermo_interval_at(k,1300), upper=lower;
+        lower.maximum_K=upper.minimum_K=1300;
+        (bas ? upper : lower).coefficients[7]+=100;
+        k.intervals={lower,upper};
+        if (bas) k.reference="local_astra_bas_unverified";
+        auto energy=u; auto entropy=s;
+        energy.internal_energy_J=target.result.properties.enthalpy_J-target.result.pressure_Pa*volume;
+        entropy.entropy_J_per_K=target.result.properties.entropy_J_per_K;
+        for (bool vs : {false,true}) {
+            auto discontinuous=[&](double lo,double hi) {
+                energy.minimum_K=entropy.minimum_K=lo;
+                energy.maximum_K=entropy.maximum_K=hi;
+                try {
+                    const double t=vs ? solve_mx_vs_with_evaluator(entropy,split,gas,groups,ids,evaluate,100).tv_result.temperature_K
+                                      : solve_mx_uv_with_evaluator(energy,split,gas,groups,ids,evaluate,100).tv_result.temperature_K;
+                    check(t==1300,"MX V inverse did not recover exact endpoint");
+                } catch (const std::runtime_error& e) {
+                    if (std::string(e.what()).find("Discontinuous MX V inverse")==0) return true;
+                    throw;
+                }
+                return false;
+            };
+            check(discontinuous(1299.9,1300)==!bas,"MX V inverse jump at upper bound");
+            check(discontinuous(1300,1300.1)==bas,"MX V inverse jump at lower bound");
+            check(discontinuous(1299.9,std::nextafter(1300.,1301.)),"MX V inverse jump inside bracket");
+        }
+    }
     if(argc>3) { std::cout << "UV " << json(ru.tv_result) << '\n'; std::cout << "VS " << json(rs.tv_result) << '\n'; }
     auto shifted=evaluate(1300.037);
     auto shifted_u=u; shifted_u.internal_energy_J=shifted.result.properties.enthalpy_J-shifted.result.pressure_Pa*volume;

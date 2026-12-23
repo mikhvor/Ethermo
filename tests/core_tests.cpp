@@ -1,6 +1,7 @@
 #include "thermo.hpp"
 #include "fixed_charge_check.hpp"
 #include "condensed_tv.hpp"
+#include "phase_balances.hpp"
 #include "command.hpp"
 #include "dos_report.hpp"
 #include "dos_parser.hpp"
@@ -92,6 +93,50 @@ static void condensed_trace_tests() {
   for (int i=1;i<=5;++i)
     near(amount(result,req.candidates[i].c_str())/(3*std::exp(i==5?-72.:-60.)),1,1e-10,"trace carbon vapor");
 }
+static void forced_zero_tests() {
+  // The feed contains equal amounts of A and B. Among AB and A2 only
+  // A2 has a nonzero A-B coefficient, so its amount must be zero.
+  const std::vector<Species> data{
+    {"AB",{1,1},false,{},true,0,"synthetic"}, {"A2",{2},false,{},true,0,"synthetic"},
+    {"B2",{0,2},false,{},true,0,"synthetic"}, {"B(c)",{0,1},true,{},true,-2,"synthetic"},
+    {"CD",{0,0,1,1},false,{},true,0,"synthetic"}, {"D2",{0,0,0,2},false,{},true,0,"synthetic"},
+    {"CD(c)",{0,0,1,1},true,{},true,2,"synthetic"}};
+  // Pure-phase retries rebuild the species groups before evaluating
+  // their fitted properties. Apply the same proof at that stage.
+  {
+    std::vector<const Species*> gases{&data[0],&data[1],&data[4],&data[5]},solids{&data[6]};
+    const auto omitted=detail::reduce_neutral_candidates({1,1,1,1},gases,solids,nullptr);
+    check(gases.size()==2 && gases[0]->name=="AB" && gases[1]->name=="CD" &&
+          solids.size()==1 && solids[0]->name=="CD(c)" && omitted.size()==2,
+          "pure-phase retry lost the reduced candidate set");
+  }
+  for(bool tv:{false,true}) {
+    Request req{1000,standard_pressure,{1,1},{"AB","A2"}};
+    if(tv) {req.pressure_Pa=0;req.volume_m3=gas_constant*1000/standard_pressure;}
+    req.allow_forced_zeros=true;
+    const auto single=solve(req,data);
+    near(amount(single,"AB"),1,1e-10,"stoichiometric gas lost");
+    check(amount(single,"A2")==0 && single.max_kkt_residual<=1e-8,"forced gas must be zero");
+    // A competing B phase invalidates the proof, even if all gases
+    // are on the same side of the balance.
+    for(const auto* phase:{"B2","B(c)"}) {
+      auto both=req;
+      both.candidates.push_back(phase);
+      const auto r=solve(both,data);
+      check(amount(r,"A2")>0 && amount(r,phase)>0,"opposing carrier dropped");
+    }
+    req.element_moles[2]=req.element_moles[3]=1;
+    req.candidates.insert(req.candidates.end(),{"CD","CD(c)","D2"});
+    for(int reverse=0;reverse<2;++reverse) {
+      const auto r=solve(req,data);
+      check(amount(r,"A2")==0 && amount(r,"D2")==0 && r.amounts.size()==5,
+            "independent forced zeros depend on candidate order");
+      near(amount(r,"AB"),1,1e-10,"first reduced gas");
+      near(amount(r,"CD"),1,1e-10,"second reduced gas");
+      std::reverse(req.candidates.begin(),req.candidates.end());
+    }
+  }
+}
 static void paired_condensed_trace_tests() {
   const auto c=*element_index("C"),si=*element_index("Si"),ar=*element_index("Ar");
   ElementVector carbon{},silicon{},argon{},carbide{};
@@ -180,6 +225,129 @@ static void fixed_condensate_vapor_tests() {
   near(amount(r,"Ar+")*ne/(gas*amount(r,"Ar")*std::exp(-300.)),1,1e-8,"fixed solid Ar ion equilibrium");
   near((amount(r,"Ar+")+amount(r,"Cu+"))/ne,1,1e-8,"fixed solid vapor charge");
 }
+static void fixed_compound_vapor_tests() {
+  // After fixing 0.5 mol of XY(c), n_X=n_Y=t and n_XY=1-t.
+  // At RT/V=P0, t^2/(1-t)=exp(-120). The positive root rounds to
+  // exp(-60), far below one ulp of the molecular gas amount.
+  const std::vector<Species> data{
+    {"X",{1},false,{},true,20,"synthetic"}, {"Y",{0,1},false,{},true,-20,"synthetic"},
+    {"XY",{1,1},false,{},true,-120,"synthetic"}, {"XY(c)",{1,1},true,{},true,-130,"synthetic"},
+    {"Z",{0,0,1},false,{},true,0,"synthetic"}};
+  const double trace=std::exp(-60.),v=gas_constant*1000/standard_pressure;
+  for(bool volume:{false,true})for(double inert:{0.,2.}) {
+    const double p=(1+inert+trace)*standard_pressure;
+    Request req{1000,volume?0.:p,{1.5,1.5,inert},{"X","Y","XY"}};
+    if(inert)req.candidates.push_back("Z");
+    if(volume) {req.volume_m3=v;req.allow_fixed_condensate_volume=true;}
+    req.fixed_species={{"XY(c)",.5}};
+    const auto r=solve(req,data);
+    near(amount(r,"XY(c)"),.5,0,"fixed compound condensate");
+    near(amount(r,"XY"),1,1e-10,"free molecular gas");
+    if(inert)near(amount(r,"Z"),inert,1e-10,"inert gas with fixed compound");
+    for(const auto* name:{"X","Y"})near(amount(r,name)/trace,1,1e-8,"atomic trace after compound FIX");
+    for(double residual:r.element_residuals_mol)near(residual,0,1e-10,"fixed compound atom balance");
+    near(r.pressure_Pa/p,1,1e-9,"fixed compound pressure");
+    near(r.properties.ideal_gas_volume_m3/v,1,1e-9,"fixed compound gas volume");
+    check(r.max_kkt_residual<=1e-8,"fixed compound equilibrium");
+  }
+}
+static void fixed_atomic_ion_tests() {
+  // At saturation with zero standard potentials p(X+)=p(e-)=P0.
+  // At P0 the solid is absent. At 10 P0 the fixed mole of gas
+  // occupies 8/10 of the gas and leaves 1/8 mol of each charge.
+  for(bool same_atom:{false,true})for(bool saturated:{false,true})for(bool volume:{false,true}) {
+    const std::vector<Species> data{
+      {"X",{1},false,{},true,0,"synthetic"}, {"Y",{0,1},false,{},true,0,"synthetic"},
+      {"X+",{1},false,{},true,0,"synthetic",1}, {"e-",{},false,{},true,0,"synthetic",-1},
+      {"X(s)",{1},true,{},true,0,"synthetic"}};
+    const double ion=saturated?.125:1.;
+    const double pressure=(saturated?10.:1.)*standard_pressure;
+    Request req{1000,volume?0.:pressure,{1},{"X(s)","X+","e-"},true};
+    req.element_moles[same_atom?0:1]+=1;
+    req.fixed_species={{same_atom?"X":"Y",1}};
+    const double v=(1+2*ion)*gas_constant*1000/pressure;
+    if(volume)req.volume_m3=v;
+    const auto r=solve(req,data);
+    near(amount(r,same_atom?"X":"Y"),1,0,"prescribed vapor");
+    near(amount(r,"X+"),ion,1e-9,"sole atomic carrier");
+    near(amount(r,"e-"),ion,1e-9,"sole carrier electron");
+    near(amount(r,"X(s)"),1-ion,1e-9,"sole carrier phase stability");
+    near(r.pressure_Pa/pressure,1,1e-9,"sole carrier pressure");
+    near(r.properties.ideal_gas_volume_m3/v,1,1e-9,"sole carrier volume");
+    check(r.ionized && r.max_kkt_residual<=1e-8,"sole carrier equilibrium");
+  }
+  // FIX or DEL removes the only pure neutral vapor of X. The free atom
+  // inventories can still form XY and Y. At RT/V=P0 their amounts are
+  // one mole each up to exponentially small charge corrections. An
+  // inert Z changes the total pressure but not these partial pressures.
+  for(bool volume:{false,true})for(bool ionized:{false,true})
+      for(double inert:{0.,.25,4.})for(double fixed:{1.,0.}) {
+    const std::vector<Species> data{
+      {"X",{1},false,{},true,0,"synthetic"}, {"Y",{0,1},false,{},true,0,"synthetic"},
+      {"XY",{1,1},false,{},true,-100,"synthetic"}, {"Z",{0,0,1},false,{},true,0,"synthetic"},
+      {"X+",{1},false,{},true,30,"synthetic",1}, {"Y-",{0,1},false,{},true,30,"synthetic",-1},
+      {"e-",{},false,{},true,30,"synthetic",-1},
+      {"X(s)",{1},true,{},true,-40,"synthetic"}, {"XY(s)",{1,1},true,{},true,50,"synthetic"}};
+    // For DEL the prescribed mole is absent from both feed and gas.
+    const double pressure=(2+fixed+inert)*standard_pressure,v=gas_constant*1000/standard_pressure;
+    Request req{1000,volume?0.:pressure,{1+fixed,2,inert},{"X(s)","Y","XY","XY(s)"},ionized};
+    if(ionized)req.candidates.insert(req.candidates.end(),{"X+","Y-","e-"});
+    if(inert)req.candidates.push_back("Z");
+    if(volume)req.volume_m3=v;
+    if(fixed)req.fixed_species={{"X",fixed}};
+    const auto r=solve(req,data);
+    if(fixed)near(amount(r,"X"),fixed,0,"fixed X with mixed carrier");
+    else check(std::none_of(r.amounts.begin(),r.amounts.end(),[](const auto& a){return a.name=="X";}),
+               "excluded neutral vapor returned");
+    near(amount(r,"Y"),1,1e-8,"free Y after XY formation");
+    near(amount(r,"XY"),1,1e-8,"missing mixed vapor");
+    if(inert)near(amount(r,"Z"),inert,1e-9,"inert amount with mixed carrier");
+    near(amount(r,"X(s)")+amount(r,"XY(s)"),0,0,"unstable condensed phases");
+    for(double residual:r.element_residuals_mol)near(residual,0,1e-10,"mixed carrier atom balance");
+    if(ionized) {
+      const double ion=std::sqrt(2.)*std::exp(-80.);
+      near(amount(r,"X+")/ion,1,1e-8,"mixed carrier cation");
+      for(const auto* name:{"Y-","e-"})near(amount(r,name)/ion,.5,1e-8,"mixed carrier anion");
+      near((amount(r,"Y-")+amount(r,"e-"))/amount(r,"X+"),1,1e-8,"mixed carrier charge");
+    }
+    near(r.pressure_Pa/pressure,1,1e-9,"mixed carrier pressure");
+    near(r.properties.ideal_gas_volume_m3/v,1,1e-9,"mixed carrier volume");
+    check(r.ionized==ionized && r.max_kkt_residual<=1e-8,"mixed gas equilibrium");
+  }
+  // FIX removes neutral X. Only X+ and e- can carry the remaining
+  // charge pair. At RT/V=P0 their activities equal their mole amounts.
+  // With Y2 as the sole Y carrier, three moles of Y atoms supply 1.5
+  // moles of gas regardless of the standard potential of the dimer.
+  for(bool volume:{false,true})for(int solid:{0,1,2})for(bool dimer:{false,true}) {
+    const bool saturated=solid==2;
+    const double ion=saturated?.5:1.;
+    const auto* carrier=dimer?"Y2":"Y";
+    const double y=dimer?1.5:1.;
+    const double pressure=(.25+y+2*ion)*standard_pressure;
+    const std::vector<Species> data{
+      {"X",{1},false,{},true,0,"synthetic"}, {"X+",{1},false,{},true,80,"synthetic",1},
+      {carrier,{0,dimer?2.:1.},false,{},true,dimer?120.:0.,"synthetic"},
+      {"e-",{},false,{},true,-60,"synthetic",-1},
+      {"X(s)",{1},true,{},true,saturated?20-2*std::log(2.):40,"synthetic"}};
+    Request req{1000,volume?0.:pressure,{1.25,dimer?3.:1.},{"X+",carrier,"e-"},true};
+    const double v=gas_constant*req.temperature_K/standard_pressure;
+    if(volume)req.volume_m3=v;
+    if(solid)req.candidates.push_back("X(s)");
+    req.fixed_species={{"X",.25}};
+    const auto r=solve(req,data);
+    near(amount(r,"X"),.25,0,"fixed neutral atom");
+    near(amount(r,"X+"),ion,1e-9,"remaining atomic ion");
+    near(amount(r,"e-"),ion,1e-9,"balancing electron");
+    near(amount(r,carrier),y,1e-9,"neutral carrier");
+    if(solid)near(amount(r,"X(s)"),1-ion,1e-9,"equilibrium solid after FIX");
+    for(double residual:r.element_residuals_mol)near(residual,0,1e-10,"atomic ion and neutral carrier balance");
+    near(r.charge_residual_mol,0,1e-10,"atomic ion charge");
+    near(r.pressure_Pa/pressure,1,1e-9,"atomic ion pressure");
+    near(r.properties.ideal_gas_volume_m3/v,1,1e-9,"atomic ion volume");
+    check(r.ionized && r.max_kkt_residual<=1e-8,"atomic ion phase stability");
+  }
+}
+
 static void binary_condensed_tv_tests() {
   // With XY(s) and a fixed Y-, charge cancellation gives n_X + n_e = n_Y.
   // Choose potentials of zero and a vapor scale equal to the fixed amount.
@@ -355,6 +523,25 @@ static void ternary_saturation_tests() {
   near((std::exp(lambda[1]-g)-std::exp(lambda[0]-g))/(req.element_moles[1]-1),
        1,1e-8,"congruent trace excess");
   near(lambda[2],lambda[0],1e-10,"congruent X and Z vapor");
+  // At fixed pressure the excess Y fixes the vapor amount. X and Z
+  // each have mole fraction 1/4 and Y has 1/2, so n_g = 4*(Y-X).
+  {
+    Request pressure{1000,standard_pressure,req.element_moles,{}};
+    const auto candidate=[&](unsigned limit,double other=.1) {
+      return detail::ternary_saturation(pressure,{0,1,2},
+          {{&x,&y,&z},{std::log(4.),std::log(2.),std::log(4.)}},{{&xyz,&ys},{0,other}},limit);
+    };
+    check(!candidate(1),"trace vapor ignored iteration limit");
+    const auto sat=candidate(1000);
+    check(sat && sat->solids.size()==1,"missing ternary vapor at fixed pressure");
+    near(std::exp(sat->log_gas_moles)/(pressure.element_moles[1]-1),4.,1e-8,"amount of saturated vapor");
+    for(double mu:sat->potentials)near(mu,0.,1e-9,"trace vapor potentials");
+    // Y(s) may be favored at a trial volume. It must be strictly
+    // unfavorable at the specified pressure for the single-phase answer.
+    check(!candidate(1000,-.1),"ignored a more stable condensate at the requested pressure");
+    pressure.element_moles[1]=1;
+    check(!candidate(1000),"invented a vapor amount without a projected excess");
+  }
   // Neither abundant molecule contributes to the X-2Y+Z balance.
   const Species xxy{"X2Y",{2,1}},yzz{"YZ2",{0,1,2}};
   req.element_moles={1,1,1};
@@ -415,6 +602,22 @@ static void ternary_saturation_tests() {
     if(i==0)near(n,2.,1e-10,"enriched bulk phase");
     else near(n/std::exp(-100.),.5,1e-9,"enriched trace phase");
   }
+  const Request undiluted{1000,0,{3,2,2},{},false,gas_constant*1000/standard_pressure};
+  const auto undiluted_trace=detail::ternary_saturation(undiluted,{0,1,2},
+      {{&x,&y,&z},{0,100,100+std::log(2.)}},{{&xyz,&zs},{0,0}},1000);
+  check(undiluted_trace && undiluted_trace->solids.size()==2,"missing trace phase without a carrier");
+  for(const auto& [i,n]:undiluted_trace->solids) {
+    if(i==0)near(n,2.,1e-10,"undiluted bulk phase");
+    else near(n/std::exp(-100.),.5,1e-9,"undiluted trace phase");
+  }
+  // At fixed P nearly all the gas is X. Eliminate it before resolving
+  // the Y-Z difference. The tiny Z(s) amount remains positive.
+  const Request enriched_tp{1000,standard_pressure,{std::nextafter(1.,2.),1,1},{}};
+  const auto tiny=detail::ternary_saturation(enriched_tp,{0,1,2},
+      {{&x,&y,&z},{0,100,100+std::log(2.)}},{{&xyz,&zs},{0,0}},1000);
+  check(tiny && tiny->solids.size()==2,"missing trace phase at fixed pressure");
+  for(const auto& [i,n]:tiny->solids)if(i==1)
+    near(n/((enriched_tp.element_moles[0]-1)*std::exp(-100.)),.5,1e-8,"trace phase lost to X vapor");
   const auto alone=detail::ternary_saturation(excess,{0,1,2,3},
       {{&x,&y,&z,&w},{0,100,100,0}},{{&xyz},{0}},1000);
   check(alone && alone->solids.size()==1,"missing single phase with excess gas");
@@ -427,8 +630,97 @@ static void ternary_saturation_tests() {
   check(seed && seed->solids.size()==3,"phase seed missing solids");
   near(std::exp(seed->log_gas_moles),5.,1e-10,"phase seed gas");
   for(const auto& [i,n]:seed->solids)near(n,i+2.,1e-10,"linear phase inventory");
+  // Three active solids and no carrier. At V = RT/(2 P0), X, Y, Z
+  // have .125, .25, .375 mol of vapor. The rest is W and its ions.
+  const Species ws{"W(s)",w.atoms,true};
+  // Two saturated phases, four coupled elements. After either phase
+  // is eliminated the three remaining inventories are proportional.
+  const Species wyz{"WYZ(s)",{0,1,1,1},true};
+  const Request two{1000,0,{2,5,5,3},{},false,gas_constant*1000/standard_pressure};
+  const auto only_two=detail::ternary_saturation(two,{0,1,2,3},
+      {{&x,&y,&z,&w},{std::log(8.),std::log(4.),std::log(4.),std::log(8.)}},
+      {{&xyz,&wyz},{0,0}},1000,true);
+  check(only_two && only_two->solids.size()==2,"two projected phases in a restricted catalog");
+  const auto pair=detail::ternary_saturation(two,{0,1,2,3},
+      {{&x,&y,&z,&w},{std::log(8.),std::log(4.),std::log(4.),std::log(8.)}},
+      {{&xyz,&wyz,&ws},{0,0,4}},1000,true);
+  check(pair && pair->solids.size()==2 && pair->potentials.size()==4,"two projected phases");
+  near(std::exp(pair->log_gas_moles),.75,1e-10,"projected vapor over two phases");
+  for(double mu:pair->potentials)near(mu,0.,1e-10,"two-phase potential");
+  for(const auto& [i,n]:pair->solids) {
+    check(i<2,"unexpected third phase");
+    near(n,1.875+i,1e-10,"two-phase inventory");
+  }
+  // Both disjoint compounds have exact feed ratios. The vapor carries
+  // 1/4 mol of each exchange product and 1/8 mol of each free atom.
+  const Species zw{"ZW(s)",{0,0,1,1},true},xw{"XW",{1,0,0,1}},yz_gas{"YZ",{0,1,1}};
+  const Request salts{1000,0,{2,2,3,3},{},false,gas_constant*1000/standard_pressure};
+  const auto exchange=detail::ternary_saturation(salts,{0,1,2,3},
+      {{&x,&y,&z,&w,&xw,&yz_gas},{std::log(8.),std::log(8.),std::log(8.),std::log(8.),std::log(4.),std::log(4.)}},
+      {{&xy,&zw},{0,0}},1000,true);
+  check(exchange && exchange->solids.size()==2,"missing disjoint salt phases");
+  near(std::exp(exchange->log_gas_moles),1.,1e-10,"salt exchange vapor amount");
+  for(double mu:exchange->potentials)near(mu,0.,1e-10,"salt exchange potential");
+  for(const auto& [i,n]:exchange->solids)near(n,1.625+i,1e-10,"disjoint salt inventory");
+  // Only H2 carries hydrogen in the vapor, but the trace balance
+  // O - 2 C - H/2 must retain hydrogen when H2O(s) is saturated.
+  const std::vector<Species> split{
+    {"C",{1},false,{},true,100,"synthetic"},
+    {"H2",{0,2},false,{},true,100-std::log(2.),"synthetic"},
+    {"O2",{0,0,2},false,{},true,100-std::log(2.),"synthetic"},
+    {"CO2",{1,0,2},false,{},true,0,"synthetic"},
+    {"H2O(s)",{0,2,1},true,{},true,0,"synthetic"}};
+  const Request feed{1000,0,{1,2,3},{"C","H2","O2","CO2","H2O(s)"},false,gas_constant*1000/standard_pressure};
+  const auto separated=solve(feed,split);
+  near(amount(separated,"CO2"),1.,1e-10,"bulk gas");
+  near(amount(separated,"H2O(s)"),1.,1e-10,"bulk solid");
+  for(const char* name:{"H2","O2"})near(amount(separated,name)/std::exp(-100.),2.,1e-8,"balanced trace gas");
+  near(amount(separated,"C")/std::exp(-100.),1.,1e-8,"balanced atomic trace");
+  for(bool tv:{true,false})for(bool ion:{false,true}) {
+    const double moles=ion?2.25:1.75;
+    Request mix{1000,tv?0.:2*moles*standard_pressure,{2.125,9.25,3.375,1},{},ion};
+    if(tv)mix.volume_m3=.5*gas_constant*mix.temperature_K/standard_pressure;
+    std::vector<const Species*> gases{&x,&y,&z,&w};
+    std::vector<double> g{-std::log(.25),-std::log(.5),-std::log(.75),ion?0.:-std::log(2.)};
+    if(ion) {
+      gases.push_back(&wp);g.push_back(0);
+      gases.push_back(&electron);g.push_back(0);
+    }
+    const auto state=detail::ternary_saturation(mix,{0,1,2,3},{gases,g},
+        {{&xy,&yz,&ys,&ws},{0,0,0,4}},1000,true);
+    check(state && state->potentials.size()==4 && state->solids.size()==3,"projected solids without a carrier");
+    near(std::exp(state->log_gas_moles),moles,1e-10,"projected gas without a carrier");
+    for(double mu:state->potentials)near(mu,0.,1e-10,"reconstructed potential");
+    for(const auto& [i,n]:state->solids) {
+      check(i<3,"unexpected W condensate");
+      near(n,i+2.,1e-10,"projected condensate amount");
+    }
+  }
 }
 static void paired_metal_condensate_tests() {
+  // At equal X:Y the saturated vapor pressure is 0.98 P0. A small
+  // excess forces a nonzero gas phase at P0. Its amount is determined
+  // by nX - nY = excess and yX*yY = 0.49^2.
+  {
+    const Species x{"X",{1},false,{},true,0,"synthetic"};
+    const Species y{"Y",{0,1},false,{},true,0,"synthetic"};
+    const Species xy{"XY(s)",{1,1},true,{},true,2*std::log(.49),"synthetic"};
+    const std::vector<const Species*> gas{&x,&y},solid{&xy};
+    const std::vector<double> gas_g{0,0},solid_g{2*std::log(.49)};
+    for(bool reverse:{false,true})for(double extra:{1e-8,1e-14}) {
+      Request req{1500,standard_pressure,{1,1},{"X","Y","XY(s)"}};
+      req.element_moles[reverse?1:0]+=extra;
+      const double excess=req.element_moles[0]-req.element_moles[1];
+      const double total=std::abs(excess)/std::sqrt(1-.98*.98);
+      const auto saturated=detail::binary_saturation(req,{0,1},{gas,gas_g},{solid,solid_g},1000);
+      check(saturated && saturated->solids.size()==1,"trace excess near saturation plateau");
+      near(std::exp(saturated->log_gas_moles)/total,1,1e-8,"saturated gas inventory");
+      near(saturated->solids[0].second,1-.5*(total-std::abs(excess)),1e-12,"saturated solid inventory");
+      const auto solved=solve(req,{x,y,xy});
+      near((amount(solved,"X")-amount(solved,"Y"))/excess,1.,1e-8,"binary excess in final vapor");
+      near((amount(solved,"X")+amount(solved,"Y"))/total,1.,1e-8,"binary vapor after phase selection");
+    }
+  }
   // The two saturated metals alone already supply P0. Even a trace of
   // inert gas precludes coexistence of both solids at that pressure.
   {
@@ -609,6 +901,92 @@ static void stoichiometric_trace_condensate_tests() {
     }
   }
 }
+static void trace_solid_in_molecular_vapor_tests() {
+  // At zero potentials, n_Y=2t and n_X=t. Cancelling X2Y(g)
+  // leaves n_X(s)=3t even below the precision of the bulk feed.
+  for(double t:{1e-8,1e-26})for(bool tv:{false,true}) {
+    const std::vector<Species> data{
+      {"X",{1},false,{},true,-std::log(t),"synthetic"},
+      {"Y",{0,1},false,{},true,-std::log(2*t),"synthetic"},
+      {"X2Y",{2,1},false,{},true,-std::log(1-2*t),"synthetic"},
+      {"X(s)",{1},true,{},true,0,"synthetic"},
+      {"X2Y(s)",{2,1},true,{},true,10,"synthetic"}};
+    Request req{1000,tv?0.:standard_pressure*(1+t),{2,1},{"X","Y","X2Y","X(s)","X2Y(s)"}};
+    if(tv)req.volume_m3=gas_constant*1000/standard_pressure;
+    // Omitting the inactive molecular solid must not change the result.
+    for(bool listed:{true,false}) {
+      if(!listed)req.candidates.pop_back();
+      const auto r=solve(req,data);
+      if(listed)near(amount(r,"X(s)")/(3*t),1,1e-8,"single trace solid in molecular vapor");
+      near((amount(r,"X(s)")+amount(r,"X"))/(2*amount(r,"Y")),1,1e-8,"molecular trace balance");
+      near(amount(r,"Y")/(2*t),1,1e-8,"molecular trace reference");
+      near(amount(r,"X2Y"),1-2*t,1e-10,"molecular vapor amount");
+      check((!listed || amount(r,"X2Y(s)")==0) && r.max_kkt_residual<=1e-8,"molecular vapor stability");
+    }
+  }
+}
+static void multiple_solid_balance_tests() {
+  // At zero potentials, the three oxides are saturated. Their common
+  // oxygen balance must hold even when the vapor cannot change a unit
+  // inventory by a single representable increment.
+  constexpr double t=1e-30;
+  const std::vector<Species> data{
+    {"A",{1},false,{},true,-std::log(t),"synthetic"},
+    {"B",{0,1},false,{},true,-std::log(2*t),"synthetic"},
+    {"C",{0,0,1},false,{},true,-std::log(3*t),"synthetic"},
+    {"D",{0,0,0,1},false,{},true,-std::log(6*t),"synthetic"},
+    {"AD",{1,0,0,1},true,{},true,0,"synthetic"},
+    {"BD",{0,1,0,1},true,{},true,0,"synthetic"},
+    {"CD",{0,0,1,1},true,{},true,0,"synthetic"}};
+  Request req{1000,0.,{1,1,1,3},{"A","B","C","D","AD","BD","CD"}};
+  req.volume_m3=gas_constant*1000/standard_pressure;
+  for(int order=0;order<2;++order) {
+    const auto r=solve(req,data);
+    near(amount(r,"A")/t,1,1e-8,"trace A");
+    near(amount(r,"B")/t,2,1e-8,"trace B");
+    near(amount(r,"C")/t,3,1e-8,"trace C");
+    near(amount(r,"D")/t,6,1e-8,"trace D");
+    near(r.pressure_Pa/(12*t*standard_pressure),1,1e-8,"three-solid vapor pressure");
+    for(auto name:{"AD","BD","CD"})near(amount(r,name),1,1e-10,"bulk solid amount");
+    std::reverse(req.candidates.begin(),req.candidates.end());
+  }
+  // With this exact feed, P at saturation does not specify the gas amount.
+  req.volume_m3.reset();
+  req.pressure_Pa=12*t*standard_pressure;
+  rejects([&]{(void)solve(req,data);},"indeterminate gas amount at saturation");
+  // A fixed carrier makes the free pressure depend on the amount of
+  // vapor, even when the feed could be bound entirely in the solids.
+  auto with_carrier=data;
+  with_carrier.push_back({"F",{0,0,0,0,1},false,{},true,0,"synthetic"});
+  req.pressure_Pa=standard_pressure;
+  req.element_moles[4]=1;
+  req.fixed_species={{"F",1.}};
+  req.allow_negligible_traces=true;
+  const auto pinned=solve(req,with_carrier);
+  near(amount(pinned,"F"),1.,0.,"fixed carrier amount");
+  near(amount(pinned,"A")/t,1.,1e-8,"trace A at fixed total pressure");
+  near(amount(pinned,"D")/t,6.,1e-8,"trace D at fixed total pressure");
+  for(double fraction:{.1,.4}) {
+    // At 0.4 P not all three solids can coexist. Only C remains
+    // saturated, at n_C/(1+1+2+n_C) = 0.4.
+    const std::vector<Species> phases{
+      {"A",{1},false,{},true,-std::log(fraction),"synthetic"},
+      {"B",{0,1},false,{},true,-std::log(fraction),"synthetic"},
+      {"C",{0,0,1},false,{},true,-std::log(fraction),"synthetic"},
+      {"A(s)",{1},true,{},true,0,"synthetic"},
+      {"B(s)",{0,1},true,{},true,0,"synthetic"},
+      {"C(s)",{0,0,1},true,{},true,0,"synthetic"},
+      with_carrier.back()};
+    req.element_moles={1,2,4,0,1};
+    req.candidates={"A","B","C","A(s)","B(s)","C(s)"};
+    const auto r=solve(req,phases);
+    near(amount(r,"F"),1.,0.,"carrier changed");
+    near(amount(r,"A"),fraction==.1?1./7:1.,1e-8,"wrong saturated A");
+    near(amount(r,"B"),fraction==.1?1./7:2.,1e-8,"wrong saturated B");
+    near(amount(r,"C"),fraction==.1?1./7:8./3,1e-8,"wrong saturated C");
+    near(amount(r,"C(s)"),fraction==.1?27./7:4./3,1e-8,"wrong amount of solid C");
+  }
+}
 static void no_gas_tp_tests(const std::vector<Species>& data) {
   Species gas1{"Xg",{1,0,0,0},false,{},true,0,"synthetic"};
   Species gas2{"X2g",{2,0,0,0},false,{},true,0,"synthetic"};
@@ -694,6 +1072,26 @@ static void normalized_condensate_tests() {
   condensed(rich_x,3,rich_x-2,0);
   condensed(2,rich_y,0,rich_y-3);
 }
+static void shared_element_saturation_tests() {
+  // At P0, yX*yY = yX*yZ = exp(-10) above the two saturated salts.
+  // One ulp of X selects either a third solid or a finite vapor.
+  const std::vector<Species> data{
+    {"X",{1},false,{},true,0,"synthetic"}, {"Y",{0,1},false,{},true,0,"synthetic"},
+    {"Z",{0,0,1},false,{},true,0,"synthetic"}, {"X(s)",{1},true,{},true,-2,"synthetic"},
+    {"XY(s)",{1,1},true,{},true,-10,"synthetic"}, {"XZ(s)",{1,0,1},true,{},true,-10,"synthetic"}};
+  for(double x:{std::nextafter(2.,0.),2.,std::nextafter(2.,3.)}) {
+    Request req{1000,standard_pressure,{x,1,1},{"X","Y","Z","X(s)","XY(s)","XZ(s)"},false};
+    for(int order=0;order<2;++order) {
+      const auto r=solve(req,data);
+      const double gas=amount(r,"X")+amount(r,"Y")+amount(r,"Z");
+      if(x<2)near(gas*std::sqrt(1-8*std::exp(-10.))/(2-x),1,1e-8,"shared salt vapor");
+      else check(gas==0,"unexpected shared salt vapor");
+      check(amount(r,"X(s)")==std::max(0.,x-2),"shared salt excess");
+      std::reverse(req.candidates.begin(),req.candidates.end());
+    }
+  }
+}
+
 static void binary_no_gas_tp_tests() {
   // The only balanced mixture is XYZ. The two inactive phases impose
   // nearly opposing inequalities on the two free element potentials.
@@ -806,6 +1204,30 @@ static void ionized_no_gas_tp_tests(const std::vector<Species>& data) {
   check(amount(gas,"Xs")==0 && amount(gas,"e-")>0 && gas.properties.ideal_gas_volume_m3>0,"unstable ionized condensate retained");
   near(gas.charge_residual_mol,0,1e-9,"ionized vapor charge");
   near(gas.element_residuals_mol[0],0,1e-9,"ionized vapor balance");
+  // If the only vapor is X+ and e-, charge balance fixes both partial
+  // pressures at P/2. With zero standard potentials the transition is 2 P0.
+  {
+    std::vector<Species> ions{
+      {"X+",{1},false,{},true,0,"synthetic",1},
+      {"e-",{},false,{},true,0,"synthetic",-1},
+      {"Xs",{1},true,{},true,0,"synthetic"}};
+    Request q{1000,1.9*standard_pressure,{2},{"X+","e-","Xs"},true};
+    for(int order=0;order<2;++order) {
+      q.pressure_Pa=1.9*standard_pressure;
+      const auto vapor=solve(q,ions);
+      near(amount(vapor,"X+"),2,1e-10,"pure ionic vapor amount");
+      near(amount(vapor,"e-"),2,1e-10,"pure ionic vapor electron amount");
+      near(amount(vapor,"Xs"),0,0,"pure ionic vapor retained unstable condensate");
+      check(vapor.max_kkt_residual<=1e-8 && std::abs(vapor.charge_residual_mol)<1e-10,
+            "pure ionic vapor equilibrium");
+      q.pressure_Pa=2*standard_pressure;
+      rejects([&]{(void)solve(q,ions);},"pure ionic vapor boundary accepted");
+      q.pressure_Pa=2.1*standard_pressure;
+      near(amount(solve(q,ions),"Xs"),2,0,"pure ionic vapor displaced stable condensate");
+      std::reverse(ions.begin(),ions.end());
+      std::reverse(q.candidates.begin(),q.candidates.end());
+    }
+  }
   // A large electron weight alone cannot sustain an electroneutral vapor.
   species[1].synthetic_g_rt=-800;
   species[2].synthetic_g_rt=species[4].synthetic_g_rt=840;
@@ -852,15 +1274,21 @@ int main() { try {
   ionized_no_gas_tp_tests(d);
   normalized_condensate_tests();
   binary_no_gas_tp_tests();
+  shared_element_saturation_tests();
   condensed_trace_tests();
+  forced_zero_tests();
   paired_condensed_trace_tests();
   fixed_condensate_vapor_tests();
+  fixed_compound_vapor_tests();
   required_condensate_tests();
+  fixed_atomic_ion_tests();
   binary_condensed_tv_tests();
   ternary_saturation_tests();
   paired_metal_condensate_tests();
   inactive_binary_condensate_tests();
   stoichiometric_trace_condensate_tests();
+  trace_solid_in_molecular_vapor_tests();
+  multiple_solid_balance_tests();
   budget_tests(d);
   // ASTRA EXAMPLE1 neutral approximation: 20% CO2 / 80% O2 at 0.01 MPa.
   // Full eligible NASA set includes carbon clusters and graphite; graphite is
@@ -1063,6 +1491,179 @@ int main() { try {
   charged.fixed_species.back().second=1;
   rejects([&]{solve(charged,{hp,e,graphite});},"unbalanced fixed ions above graphite");
   }
+  // X(s) fixes the element potential at zero. Each free gas has p/p0=exp(-40)
+  // by stationarity (and equal amounts of X+ and e- by charge balance).
+  for(bool ion:{false,true}) {
+    const std::vector<Species> vapor{
+      {"X",{1},false,{},true,0,"synthetic"}, {"X(s)",{1},true,{},true,0,"synthetic"},
+      {"X2",{2},false,{},true,40,"synthetic"}, {"X+",{1},false,{},true,40,"synthetic",1},
+      {"e-",{},false,{},true,40,"synthetic",-1}, {"Xstar",{1},false,{},true,1000,"synthetic"}};
+    Request req{1000,standard_pressure,{2},{"X(s)"},ion};
+    req.fixed_species={{"X",1}};
+    if(ion)req.candidates.insert(req.candidates.end(),{"X+","e-"});
+    else req.candidates.push_back("X2");
+    rejects([&]{solve(req,vapor);},"strict mode accepted a rounded gas total");
+    req.allow_negligible_traces=true;
+    const double q=std::exp(-40.),v=gas_constant*1000/standard_pressure;
+    for(bool tv:{false,true}) {
+      if(tv){req.pressure_Pa=0;req.volume_m3=v;}
+      const auto r=solve(req,vapor);
+      const double expected=tv?q:q/(1-(ion?2:1)*q);
+      near(amount(r,"X"),1,0,"rounded total changed fixed gas");
+      near(amount(r,ion?"X+":"X2")/expected,1,1e-8,"rounded total lost saturated vapor");
+      if(ion)near(amount(r,"e-")/expected,1,1e-8,"rounded total lost electrons");
+      near(amount(r,"X(s)"),1,1e-9,"rounded total solid inventory");
+      near(r.pressure_Pa/standard_pressure,1,1e-9,"rounded total pressure");
+      near(r.properties.ideal_gas_volume_m3/v,1,1e-9,"rounded total gas volume");
+      check(r.max_kkt_residual<=1e-8 && std::abs(r.charge_residual_mol)<=1e-9*expected &&
+            std::none_of(r.amounts.begin(),r.amounts.end(),[](const auto& a){return a.trace;}),
+            "rounded total stationarity, charge or trace marker");
+    }
+    req.candidates.push_back("Xstar");
+    rejects([&]{solve(req,vapor);},"rounded total hid gas underflow");
+  }
+  // AB carries almost the entire free inventory. Each molecule of B2
+  // requires two A atoms in the only phase that can take them up.
+  for(bool fix:{false,true})for(bool tv:{false,true}) {
+    const std::vector<Species> vapor{
+      {"AB",{1,1},false,{},true,0,"synthetic"}, {"B2",{0,2},false,{},true,50,"synthetic"},
+      {"A(c)",{1},true,{},true,0,"synthetic"}, {"AB(c)",{1,1},true,{},true,2,"synthetic"},
+      {"A",{1},false,{},true,0,"synthetic"}, {"B",{0,1},false,{},true,0,"synthetic"}};
+    const double feed=fix?1.25:1.;
+    Request req{1000,standard_pressure,{feed,feed},{"AB(c)","AB","B2","A(c)"},false};
+    if(fix)req.fixed_species={{"A",.25},{"B",.25}};
+    if(tv){req.pressure_Pa=0;req.volume_m3=gas_constant*1000/standard_pressure;}
+    const auto r=solve(req,vapor);
+    const double expected=std::exp(-50.)/(fix && !tv ? 1.5 : 1.);
+    near(amount(r,"B2")/expected,1,1e-8,"one-sided vapor equilibrium");
+    near(amount(r,"A(c)")/(2*expected),1,1e-8,"one-sided trace solid");
+    near(amount(r,"AB"),1,1e-10,"one-sided bulk gas");
+    check(amount(r,"AB(c)")==0 && r.max_kkt_residual<=1e-8,"one-sided phase stability");
+    req.candidates.pop_back();
+    rejects([&]{solve(req,vapor);},"one-sided vapor accepted without a balancing phase");
+    if(!fix) {
+      req.allow_forced_zeros=true;
+      const auto restricted=solve(req,vapor);
+      check(amount(restricted,"B2")==0 && amount(restricted,"AB(c)")==0,"automatic vapor boundary");
+      near(amount(restricted,"AB"),1,1e-10,"automatic vapor balance");
+    }
+  }
+  // Subtraction from a much larger feed can round a real excess to zero.
+  // The proposed cancellation must also hold before subtracting FIX.
+  {
+    const Species a{"A",{1},false,{},true,0,"synthetic"},b{"B2",{0,2},false,{},true,0,"synthetic"};
+    Request req{1000,standard_pressure,{20,40},{"AB2"},false};
+    detail::PairedPhase row{1,0,{},{},{2,-1}};
+    check(detail::reconcile_fixed_feed(row,req,{0,1},{{&a,.01},{&b,.01}}),"exact fixed gas cancellation");
+    const double more=std::nextafter(.01,1.);
+    check(!detail::reconcile_fixed_feed(row,req,{0,1},{{&a,.01},{&b,more}}),"hidden fixed gas excess");
+    check(!detail::reconcile_fixed_feed(row,req,{0,1},{{&b,.01},{&a,more}}),"hidden fixed gas deficit");
+  }
+  // Independently subtracting FIX would create a spurious -2^-52
+  // in A-B-C. A newly constructed balance must target exactly zero.
+  {
+    const Species a{"A",{1},false,{},true,0,"synthetic"},b{"B",{0,1},false,{},true,0,"synthetic"},
+                  c{"C",{0,0,1},false,{},true,0,"synthetic"};
+    Request req{1000,standard_pressure,{4,3,1},{"AB","AC"},false};
+    const std::vector<std::pair<const Species*,double>> fixed{{&a,.02},{&b,.01},{&c,.01}};
+    detail::PairedPhase row{0,-0x1p-52,{},{},{1,-1,-1}};
+    check(!detail::reconcile_fixed_feed(row,req,{0,1,2},fixed),"spurious fixed gas excess accepted");
+    check(detail::fixed_feed_target(row.direction,req,{0,1,2},fixed)==0,"spurious partial FIX target");
+    req.element_moles[0]=std::nextafter(4.,5.);
+    check(detail::fixed_feed_target(row.direction,req,{0,1,2},fixed)==0x1p-50,"partial FIX trace lost");
+  }
+  // A converged primary trial with two solids and one independent gas
+  // row can also establish the tiny free vapor after a large shared FIX.
+  {
+    ElementVector a{},b{},c{};
+    a[*element_index("Na")]=b[*element_index("F")]=c[*element_index("Cl")]=1;
+    auto cluster=a;
+    cluster[*element_index("Na")]=100;
+    const std::vector<Species> vapor{
+      {"A",a,false,{},true,0,"synthetic"}, {"B",b,false,{},true,0,"synthetic"},
+      {"C",c,false,{},true,0,"synthetic"}, {"A(s)",a,true,{},true,0,"synthetic"},
+      {"B(s)",b,true,{},true,0,"synthetic"}, {"Astar",cluster,false,{},true,1000,"synthetic"},
+      {"Afix",a,false,{},true,0,"synthetic"}};
+    Request req{1000,0,{},{"A","B","C","A(s)","B(s)","Astar"},false,gas_constant*1000/standard_pressure};
+    req.element_moles[*element_index("Na")]=0x1p55+16;
+    req.element_moles[*element_index("F")]=16;
+    req.element_moles[*element_index("Cl")]=1;
+    req.fixed_species={{"Afix",0x1p55}};
+    req.allow_negligible_traces=true;
+    const auto r=solve_with_iteration_limit(req,vapor,1000);
+    for(const auto* name:{"A","B","C"})near(amount(r,name),1,1e-8,"shared FIX primary gas");
+    for(const auto* name:{"A(s)","B(s)"})near(amount(r,name),15,1e-8,"shared FIX primary solid");
+    check(std::any_of(r.amounts.begin(),r.amounts.end(),[](const auto& item){
+      return item.name=="Astar" && item.trace;
+    }),"shared FIX primary trace");
+  }
+  // With two independent solids, the vapor pressures are known even
+  // if adding the free gas leaves the fixed amount unchanged in double.
+  for(bool ion:{false,true})for(bool tv:{false,true}) {
+    const std::vector<Species> vapor{
+      {"A(c)",{1},true,{},true,0,"synthetic"}, {"AB(c)",{1,1},true,{},true,0,"synthetic"},
+      {"A",{1},false,{},true,50,"synthetic"}, {"B",{0,1},false,{},true,100,"synthetic"},
+      {"B2",{0,2},false,{},true,0,"synthetic"}, {"B3",{0,3},false,{},true,800,"synthetic"},
+      {"A+",{1},false,{},true,100,"synthetic",1}, {"e-",{},false,{},true,100,"synthetic",-1},
+      {"B2+",{0,2},false,{},true,800,"synthetic",1}};
+    Request req{1000,standard_pressure,{1,1},{"A(c)","AB(c)","A","B3","B"},ion};
+    req.fixed_species={{"B2",.125}};
+    if(ion)req.candidates.insert(req.candidates.end(),{"A+","e-","B2+"});
+    if(tv){req.pressure_Pa=0;req.volume_m3=.125*gas_constant*1000/standard_pressure;}
+    rejects([&]{solve(req,vapor);},"strict mode lost unrepresentable traces");
+    req.allow_negligible_traces=true;
+    const auto r=solve(req,vapor);
+    near(amount(r,"A(c)"),.25,1e-12,"minor fixed-feed solid");
+    near(amount(r,"AB(c)"),.75,1e-12,"major fixed-feed solid");
+    near(amount(r,"A")/(.125*std::exp(-50.)),1,1e-8,"fixed-feed A vapor");
+    near(amount(r,"B")/(.125*std::exp(-100.)),1,1e-8,"fixed-feed B vapor");
+    if(ion)near(amount(r,"A+")/amount(r,"e-"),1,1e-8,"fixed-feed ion balance");
+    check(std::count_if(r.amounts.begin(),r.amounts.end(),[](const auto& a){return a.trace;})==(ion?2:1),
+          "wrong number of verified traces after FIX");
+    req.candidates.erase(req.candidates.begin()+4);
+    rejects([&]{solve(req,vapor);},"accepted a trace with no resolved B carrier");
+  }
+  // A user-defined solid with a fractional formula unit cannot use
+  // integer elimination. The full balance still has a unique solution.
+  {
+    const std::vector<Species> phases{
+      {"A",{1,0,0,0},false,{},true,2,"synthetic"},
+      {"B",{0,1,0,0},false,{},true,3,"synthetic"},
+      {"C",{0,0,1,0},false,{},true,0,"synthetic"},
+      {"D",{0,0,0,1},false,{},true,0,"synthetic"},
+      {"A(s)",{.5,0,0,0},true,{},true,0,"synthetic"},
+      {"B(s)",{0,1,0,0},true,{},true,0,"synthetic"}};
+    Request req{1000,0.,{1,1,1,1},{"A","B","C","D","A(s)","B(s)"}};
+    req.volume_m3=gas_constant*1000/standard_pressure;
+    const auto r=solve(req,phases);
+    near(amount(r,"A(s)"),2*(1-std::exp(-2.)),1e-8,"fractional phase balance");
+    near(amount(r,"B(s)"),1-std::exp(-3.),1e-8,"independent second phase balance");
+  }
+  // A fixed gas can be the only carrier of an independent element.
+  // Its rounded total must not suppress a resolved vapor or invent a
+  // numeric zero for a negligible trace of a different element.
+  for(bool tv:{false,true})for(double g:{707.5,1000.}) {
+    if(g==707.5 && !tv)continue;
+    const std::vector<Species> vapor{
+      {"A",{1,0},false,{},true,40,"synthetic"},
+      {"A(s)",{1,0},true,{},true,0,"synthetic"},
+      {"Astar",{1,0},false,{},true,g,"synthetic"},
+      {"B",{0,1},false,{},true,0,"synthetic"}};
+    // At fixed V with g=707.5 the amount is still normal but its
+    // fraction in the total mixture is below the normal range.
+    const double carrier=tv ? 10. : 1.;
+    Request req{1000,tv?0.:standard_pressure,{1,carrier},{"A","A(s)","Astar"}};
+    req.fixed_species={{"B",carrier}};
+    if(tv)req.volume_m3=gas_constant*1000/standard_pressure;
+    rejects([&]{(void)solve(req,vapor);},"strict mode hid an independent vapor trace");
+    req.allow_negligible_traces=true;
+    const auto r=solve(req,vapor);
+    near(amount(r,"B"),carrier,0,"independent fixed carrier changed");
+    near(amount(r,"A")/std::exp(-40.),1,1e-8,"resolved free vapor disappeared");
+    near(amount(r,"A(s)"),1,1e-9,"incorrect independent condensate");
+    check(r.amounts.size()==4 && r.amounts[1].name=="Astar" && r.amounts[1].trace &&
+          !r.amounts[0].trace && r.max_kkt_residual<=1e-8,"missing independent vapor trace certificate");
+  }
   // A genuinely unrepresentable *converged* gas fraction must still fail;
   // allowing underflow in trial iterates must never fabricate a final zero.
   Species unavailable_trace{"Hstar",{0,1,0,0},false,{},true,1000,"synthetic"};
@@ -1097,6 +1698,127 @@ int main() { try {
     const auto numeric=solve(req,{a,small});
     check(!numeric.amounts[1].trace,"representable trace was suppressed");
     near(amount(numeric,"Hsmall")/std::exp(-650.),1,1e-10,"representable small fraction");
+  }
+  // A pair of independently resolved molecules bounds every projection
+  // of a binary gas balance even when neither monatomic gas is resolved.
+  for(bool tv:{false,true}) {
+    const std::vector<Species> gases{
+      {"A",{1,0},false,{},true,800,"synthetic"},
+      {"AB",{1,1},false,{},true,744,"synthetic"},
+      {"AB2",{1,2},false,{},true,std::log(2.),"synthetic"},
+      {"AB3",{1,3},false,{},true,std::log(2.),"synthetic"}};
+    Request req{1000,tv?0.:standard_pressure,{1,2.5},{"A","AB","AB2","AB3"}};
+    if(tv)req.volume_m3=gas_constant*req.temperature_K/standard_pressure;
+    rejects([&]{(void)solve(req,gases);},"strict mode accepted gas traces in a molecular mixture");
+    req.allow_negligible_traces=true;
+    const auto r=solve(req,gases);
+    check(r.amounts.size()==4 && r.amounts[0].trace && r.amounts[1].trace &&
+          !r.amounts[2].trace && !r.amounts[3].trace,"unresolved molecular traces");
+    near(amount(r,"AB2"),.5,1e-9,"binary molecular carrier AB2");
+    near(amount(r,"AB3"),.5,1e-9,"binary molecular carrier AB3");
+    near(r.element_residuals_mol[0],0,1e-9,"binary molecular balance A");
+    near(r.element_residuals_mol[1],0,1e-9,"binary molecular balance B");
+    // A spectator leaves the same two independent carriers. Hold the
+    // partial pressures fixed by doubling P or keeping V unchanged.
+    auto diluted=gases;
+    diluted.push_back({"C",{0,0,1},false,{},true,0,"synthetic"});
+    req.candidates.push_back("C");
+    req.element_moles[2]=1;
+    if(!tv)req.pressure_Pa*=2;
+    const auto mix=solve(req,diluted);
+    check(mix.amounts[0].trace && mix.amounts[1].trace,"spectator blocked a verified trace");
+    near(amount(mix,"AB2"),.5,1e-9,"diluted molecular carrier AB2");
+    near(amount(mix,"AB3"),.5,1e-9,"diluted molecular carrier AB3");
+    near(amount(mix,"C"),1.,1e-9,"spectator inventory changed");
+    check(r.max_kkt_residual<=1e-8 && mix.max_kkt_residual<=1e-8,"binary molecular stationarity");
+  }
+  // AB and A2B2 cannot bound the A-B projection. Adding independent A2
+  // and B2 is still insufficient if their amounts are themselves too small.
+  for(bool tv:{false,true}) for(bool weak:{false,true}) {
+    const double g=weak?710.:744.;
+    std::vector<Species> gases{
+      {"AB",{1,1},false,{},true,std::log(2.),"synthetic"},
+      {"A2B2",{2,2},false,{},true,std::log(2.),"synthetic"},
+      {"A",{1,0},false,{},true,g,"synthetic"},
+      {"B",{0,1},false,{},true,g,"synthetic"}};
+    Request req{1000,tv?0.:standard_pressure,{1.5,1.5},{"AB","A2B2","A","B"}};
+    if(tv)req.volume_m3=gas_constant*req.temperature_K/standard_pressure;
+    if(weak) {
+      gases.push_back({"A2",{2,0},false,{},true,700,"synthetic"});
+      gases.push_back({"B2",{0,2},false,{},true,700,"synthetic"});
+      req.candidates.insert(req.candidates.end(),{"A2","B2"});
+    }
+    req.allow_negligible_traces=true;
+    const auto unbounded=[&] {
+      try {(void)solve(req,gases);}
+      catch(const std::runtime_error& e) {
+        if(std::string(e.what()).find("underflow in converged state for A, B")!=std::string::npos)return true;
+        throw;
+      }
+      return false;
+    };
+    check(unbounded(),"collinear carriers concealed a material trace");
+    // Discarding C from a carrier formula would make AB and AC look
+    // independent in A,B. Their span cannot resolve A or B alone.
+    gases.push_back({"AC",{1,0,1},false,{},true,0,"synthetic"});
+    req.candidates.push_back("AC");
+    req.element_moles[0]+=1;
+    req.element_moles[2]=1;
+    if(!tv)req.pressure_Pa*=2;
+    check(unbounded(),"third element discarded from trace carrier");
+  }
+  // A single ulp of metal in excess of X must enter the stable solid,
+  // even when a simplex pivot first rounds that amount to zero.
+  for(bool reverse:{false,true}) for(bool prefer_a:{false,true}) {
+    const double eps=std::numeric_limits<double>::epsilon();
+    std::vector<Species> phases{
+      {"A",{1},false,{},true,80,"synthetic"},
+      {"B",{0,1},false,{},true,80,"synthetic"},
+      {"X",{0,0,1},false,{},true,80,"synthetic"},
+      {"AX(s)",{1,0,1},true,{},true,prefer_a?-50.:-60.,"synthetic"},
+      {"BX(s)",{0,1,1},true,{},true,prefer_a?-60.:-50.,"synthetic"},
+      {"A(s)",{1},true,{},true,0,"synthetic"},
+      {"B(s)",{0,1},true,{},true,0,"synthetic"}};
+    if(reverse)std::reverse(phases.begin(),phases.end());
+    Request req{1000,standard_pressure,{1+eps,1,2},{}};
+    for(const auto& item:phases)req.candidates.push_back(item.name);
+    const auto state=solve(req,phases);
+    near(amount(state,"A(s)"),prefer_a?eps:0.,0,"incorrect A(s) excess");
+    near(amount(state,"B(s)"),prefer_a?0.:eps,0,"incorrect B(s) excess");
+    near(amount(state,"AX(s)"),prefer_a?1.:1.+eps,0,"incorrect AX(s) inventory");
+    near(amount(state,"BX(s)"),prefer_a?1.:1.-eps,0,"incorrect BX(s) inventory");
+  }
+  // AB, A+ and e- span both trace atoms and charge. The bound using A+
+  // must be refused when the electron is itself too dilute, even when
+  // a second ion keeps the total charge well resolved.
+  for(bool tv:{false,true}) for(bool weak:{false,true}) {
+    const double g=weak?710.:800.;
+    std::vector<Species> gases{
+      {"AB",{1,1},false,{},true,0,"synthetic"},
+      {"A+",{1},false,{},true,0,"synthetic",1},
+      {"e-",{},false,{},true,weak?700.:0.,"synthetic",-1},
+      {"A",{1},false,{},true,g,"synthetic"},
+      {"B",{0,1},false,{},true,g,"synthetic"}};
+    Request req{1000,tv?0.:3*standard_pressure,{weak?3.:2.,1.},{"AB","A+","e-","A","B"},true};
+    if(tv)req.volume_m3=gas_constant*req.temperature_K/standard_pressure;
+    req.allow_negligible_traces=true;
+    if(weak) {
+      gases.push_back({"A-",{1},false,{},true,0,"synthetic",-1});
+      req.candidates.push_back("A-");
+      bool refused=false;
+      try {(void)solve(req,gases);}
+      catch(const std::runtime_error& e) {
+        if(std::string(e.what()).find("underflow in converged state for A, B")==std::string::npos)throw;
+        refused=true;
+      }
+      check(refused,"weak electron incorrectly bounded trace atoms");
+    } else {
+      auto r=solve(req,gases);
+      check(r.amounts[3].trace && r.amounts[4].trace,"unmarked trace bounded by charged carrier");
+      near(amount(r,"AB"),1.,1e-9,"binary bound on B");
+      near(amount(r,"A+"),1.,1e-9,"ionic bound on A");
+      near(amount(r,"e-"),1.,1e-9,"electron in trace bound");
+    }
   }
   // Ar <=> Ar+ + e- with one mole of Ar. In the weak ionization limit
   // both charge groups have log(n/mol) = -(g/(RT) + log(P/P0))/2.

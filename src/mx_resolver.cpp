@@ -53,11 +53,37 @@ std::string phase_kind(const std::string& name,bool pinned) {
 // Consult only the identity and temperature range of the pinned phases.
 std::string bas_phase(const Species& row,double lo,double hi,const CalculationBudget* budget) {
     const auto formula=spelling(row.name.substr(0,row.name.find('(')));
+    // The pinned NASA file has Ag(cr) and Ag(L) outside the embedded
+    // subset. They share the melting endpoint, so neither single-phase
+    // interval may include that point. All properties still come from BAS.
+    if(formula=="AG"){
+        ElementVector silver{};
+        silver[element_index("Ag").value()]=1;
+        if(row.atoms!=silver)return {};
+        if(lo>=300. && hi<1235.08)return "solid";
+        if(lo>1235.08 && hi<=6000.)return "liquid";
+        return {};
+    }
     std::string phase;
     for(const auto& ref:nasa_species()){
         if(budget)budget->checkpoint();
         if(!ref.condensed || ref.charge || ref.atoms!=row.atoms ||
            spelling(ref.name.substr(0,ref.name.find('(')))!=formula)continue;
+        // Use the liquid record above to verify the formula and atom counts.
+        // The pinned Si(cr) record has only one valid interval. The three
+        // adjacent silica polymorphs cover one continuous solid range
+        // (joins at 848 and 1200 K). No solid coefficients enter this catalog.
+        if(ref.name=="Si(L)" || ref.name=="SiO2(L)") {
+            const bool silicon=ref.name=="Si(L)";
+            const double lower=silicon?298.15:300.;
+            const double melting=silicon?1690.:1996.;
+            if(lo<=melting) {
+                // Both solid and liquid records include the melting point.
+                if(!phase.empty() || lo<lower || hi>=melting)return {};
+                phase="solid";
+                continue;
+            }
+        }
         if(std::none_of(ref.intervals.begin(),ref.intervals.end(),[&](const auto& range){
             return range.maximum_K>=lo && range.minimum_K<=hi;
         }))continue;
@@ -78,11 +104,15 @@ std::string mx_catalog_gap(const DosJob& job,const DosOptions& opts,const std::v
     const auto checkpoint=[&](){if(budget)budget->checkpoint();};
     const bool inverse=job.hp || job.uv || job.ps || job.vs;
     std::vector<std::pair<double,double>> ranges;
+    bool empirical=false;
     if(inverse){
-        bool empirical=false;
         for(const auto& group:job.mixtures)for(const auto& c:group.components)
             if(c.coefficients)for(double x:*c.coefficients)empirical|=x!=0;
         ranges.emplace_back(empirical?std::max(1100.,opts.t_min):opts.t_min,empirical?std::min(1300.,opts.t_max):opts.t_max);
+    } else if(job.fuel_thermal_axis=="T"){
+        // ALPHA occupies the primary axis even when a temperature list
+        // follows the fuel pair. Check every T before choosing one catalog.
+        for(double t:job.fuel_thermal_values)ranges.emplace_back(t,t);
     } else if(job.axis=="T" || job.axis2=="T"){
         for(double t:job.axis=="T"?job.values:job.values2)ranges.emplace_back(t,t);
     } else ranges.emplace_back(job.temperature_K,job.temperature_K);
@@ -111,7 +141,9 @@ std::string mx_catalog_gap(const DosJob& job,const DosOptions& opts,const std::v
             checkpoint();
             double covered=lo;
             for(const auto& r:row.intervals){
-                if(inverse && row.condensed && r.minimum_K>lo && r.minimum_K<hi)
+                // The ideal solver searches each BAS interval separately.
+                // Only members of a solution need a NASA phase identity.
+                if(inverse && empirical && row.condensed && r.minimum_K>lo && r.minimum_K<hi)
                     return "Поиск пересекает границу таблиц ASTRA.BAS для "+row.name+".";
                 if(r.minimum_K<=covered)covered=std::max(covered,r.maximum_K);
             }

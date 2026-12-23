@@ -18,9 +18,22 @@ struct SaturationCandidate {
     std::vector<std::pair<std::size_t,double>> solids;
     unsigned iterations{};
 };
+enum class SeedMode { standard, projected, complete_basis };
 std::optional<SaturationCandidate> condensed_gas_seed(const Request&,const std::vector<int>& active,
                                                     PhaseCandidates gases,PhaseCandidates solids,
-                                                    unsigned max_iterations);
+                                                    unsigned max_iterations,SeedMode mode=SeedMode::standard);
+
+// Starting point for an ideal binary solution. Phase amounts use the
+// inventory scale of the Newton system. Gas is phase zero and each solid
+// component maps to its consecutive one-based group in the original problem.
+struct ProjectedSolutionSeed {
+    std::vector<double> potentials,phase_amounts;
+    std::vector<std::size_t> active;
+    unsigned iterations{};
+};
+std::optional<ProjectedSolutionSeed> projected_solution_seed(
+    const Request&,const std::vector<int>& active_elements,std::size_t coupled_count,
+    PhaseCandidates gases,PhaseCandidates solids,const std::vector<std::size_t>& groups,double scale);
 
 // Rank the solids for a saturation trial using a linear Gibbs minimum.
 // The full equilibrium calculation must still certify the vapor and solids.

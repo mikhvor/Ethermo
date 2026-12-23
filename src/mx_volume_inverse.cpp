@@ -1,4 +1,5 @@
 #include "mx_volume_inverse.hpp"
+#include "fixed_charge_check.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -21,7 +22,7 @@ void check_range(const Species& s, double lo, double hi) {
             throw std::runtime_error("Invalid MX V inverse NASA9 interval: " + s.name);
         if (i && a.minimum_K < v[i-1].maximum_K && a.minimum_K <= hi && v[i-1].maximum_K >= lo)
             throw std::runtime_error("Overlapping MX V inverse NASA9 intervals: " + s.name);
-        if (i && a.minimum_K == v[i-1].maximum_K && a.minimum_K > lo && a.minimum_K <= hi) {
+        if (i && a.minimum_K == v[i-1].maximum_K && crosses_thermo_boundary(s,a.minimum_K,lo,hi)) {
             Species left = s, right = s; left.intervals = {v[i-1]}; right.intervals = {a};
             auto p = nasa_properties(left, a.minimum_K), q = nasa_properties(right, a.minimum_K);
             const double hs = std::max({gas_constant*a.minimum_K, std::abs(p.h_J_mol), std::abs(q.h_J_mol)});
@@ -33,7 +34,7 @@ void check_range(const Species& s, double lo, double hi) {
         if (a.minimum_K > covered) throw std::runtime_error("Missing MX V inverse NASA9 data: " + s.name);
         covered = std::max(covered, a.maximum_K);
     }
-    if (covered < hi) throw std::runtime_error("MX V inverse bracket outside NASA9 data: " + s.name);
+    if (covered < hi || (lo == hi && !thermo_interval_at(s,lo))) throw std::runtime_error("MX V inverse bracket outside NASA9 data: " + s.name);
 }
 
 struct InverseRequest {
@@ -43,18 +44,18 @@ struct InverseRequest {
     bool ionized;
     const std::vector<std::pair<std::string,double>>& fixed;
     const CalculationBudget* budget;
-    bool entropy;
+    bool entropy, allow_negligible_traces;
 };
 struct Probe { Result result; double value, scale; std::vector<bool> active; };
 struct Answer { Probe probe; std::array<double,2> bracket; unsigned iterations; };
 
 Answer inverse(const InverseRequest& r, const std::vector<Species>& data,
                const std::vector<std::string>& gas, const std::vector<std::vector<std::string>>& groups,
-               const std::vector<unsigned>& ids, const std::function<IdealTPResult(double)>& eval, unsigned limit) {
+               const std::vector<unsigned>& ids, const std::function<IdealTPResult(double)>& eval, unsigned limit, InverseDomain domain) {
     checkpoint(r.budget);
-    if (r.ionized || !r.fixed.empty() || !eval || gas.empty() || groups.size() != ids.size() ||
+    if (!r.fixed.empty() || !eval || gas.empty() || groups.size() != ids.size() ||
         !std::isfinite(r.volume) || r.volume <= 0 || !std::isfinite(r.target) || !std::isfinite(r.lo) ||
-        !std::isfinite(r.hi) || r.lo <= 0 || r.hi <= r.lo) throw std::runtime_error("Invalid MX V inverse request");
+        !std::isfinite(r.hi) || r.lo <= 0 || !valid_inverse_domain(domain,r.lo,r.hi)) throw std::runtime_error("Invalid MX V inverse request");
     std::vector<std::string> ordered = gas;
     std::vector<size_t> expected(gas.size(), 0);
     std::set<std::string> unique;
@@ -65,28 +66,42 @@ Answer inverse(const InverseRequest& r, const std::vector<Species>& data,
         for (const auto& n : groups[k]) { ordered.push_back(n); expected.push_back(k+1); }
     }
     const bool solution = std::any_of(ids.begin(), ids.end(), [](unsigned id) { return id != 0; });
+    bool electron = false, cation = false;
     for (size_t i = 0; i < ordered.size(); ++i) {
         checkpoint(r.budget);
         if (!unique.insert(ordered[i]).second) throw std::runtime_error("Duplicate MX V inverse species");
         const auto& s = find_species(data, ordered[i]);
-        if (s.charge || s.condensed != (expected[i] != 0)) throw std::runtime_error("Invalid MX V inverse phase");
+        if ((s.charge && (!r.ionized || s.condensed)) || s.condensed != (expected[i] != 0))
+            throw std::runtime_error("Invalid MX V inverse phase");
+        if (s.name == "e-") {
+            if (s.charge != -1 || std::any_of(s.atoms.begin(), s.atoms.end(), [](double n) { return n != 0; }))
+                throw std::runtime_error("Invalid MX V inverse electron");
+            electron = true;
+        }
+        cation |= s.charge > 0;
         check_range(s, r.lo, r.hi);
     }
+    if (r.ionized && (!electron || !cation)) throw std::runtime_error("Ion MX V inverse requires e- and a cation");
     if (std::set<std::string>(r.candidates.begin(), r.candidates.end()) != unique || r.candidates.size() != unique.size())
         throw std::runtime_error("MX V inverse candidates do not match phase groups");
 
     auto probe = [&](double t) {
         checkpoint(r.budget); auto raw = eval(t); checkpoint(r.budget); auto& v = raw.result;
-        if (v.temperature_K != t || !std::isfinite(v.pressure_Pa) || v.pressure_Pa <= 0 || v.ionized ||
+        if (v.temperature_K != t || !std::isfinite(v.pressure_Pa) || v.pressure_Pa <= 0 || v.ionized != r.ionized ||
             v.ideal_solution_model != solution || !std::isfinite(v.max_kkt_residual) || v.max_kkt_residual < 0 ||
             v.max_kkt_residual > 1e-8 || v.amounts.size() != ordered.size() || raw.phase_indices != expected)
             throw std::runtime_error("Invalid MX V inverse equilibrium");
         std::vector<double> total(groups.size()+1, 0); ElementVector atoms{};
+        double positive = 0, negative = 0;
         for (size_t i = 0; i < ordered.size(); ++i) {
             checkpoint(r.budget); const auto& a = v.amounts[i]; const auto& s = find_species(data, ordered[i]);
-            if (a.name != ordered[i] || a.condensed != s.condensed || a.charge ||
+            if (a.name != ordered[i] || a.condensed != s.condensed || a.charge != s.charge ||
                 a.solution_group != (expected[i] ? ids[expected[i]-1] : 0) || !std::isfinite(a.moles) || a.moles < 0)
                 throw std::runtime_error("Invalid MX V inverse amount");
+            if (r.ionized && a.trace && (!r.allow_negligible_traces || a.condensed || a.moles != 0 || !std::isfinite(a.log_trace_moles)))
+                throw std::runtime_error("Invalid ion MX V inverse trace");
+            const double charge = a.moles * s.charge;
+            if (charge > 0) positive += charge; else negative -= charge;
             total[expected[i]] += a.moles;
             for (size_t e = 0; e < element_count; ++e) atoms[e] += a.moles*s.atoms[e];
         }
@@ -99,6 +114,11 @@ Answer inverse(const InverseRequest& r, const std::vector<Species>& data,
         }
         for (double n : total) if (!std::isfinite(n)) throw std::runtime_error("Invalid MX V inverse phase total");
         if (total[0] <= 0) throw std::runtime_error("MX V inverse requires positive gas amount");
+        if (r.ionized) {
+            detail::verify_ionized_charge(v, positive, negative, r.fixed, r.allow_negligible_traces,
+                                          "Ion MX V inverse charge balance failed");
+            checkpoint(r.budget);
+        }
         const double eos_log = std::log(total[0])+std::log(gas_constant)+std::log(t)-std::log(v.pressure_Pa);
         if (!std::isfinite(eos_log) || std::abs(eos_log-std::log(r.volume)) > 1e-9 ||
             !std::isfinite(v.properties.ideal_gas_volume_m3) || v.properties.ideal_gas_volume_m3 <= 0 ||
@@ -131,9 +151,7 @@ Answer inverse(const InverseRequest& r, const std::vector<Species>& data,
         v.gas_only_condensed_volume_ignored = true;
         return Probe{std::move(v), value, scale, std::move(active)};
     };
-    double lo = r.lo, hi = r.hi; auto a = probe(lo), b = probe(hi);
-    double fa = a.value-r.target, fb = b.value-r.target;
-    if (a.active != b.active) throw std::runtime_error("MX V inverse bracket changes active phases");
+    double lo = r.lo, hi = r.hi;
     auto finish = [&](Probe p, unsigned it) {
         const double t = p.result.temperature_K, delta = std::max((r.hi-r.lo)*1e-4, std::abs(t)*1e-7);
         for (double neighbor : {std::max(r.lo,t-delta), std::min(r.hi,t+delta)}) {
@@ -145,11 +163,19 @@ Answer inverse(const InverseRequest& r, const std::vector<Species>& data,
         return Answer{std::move(p), {lo,hi}, it};
     };
     constexpr double tol = 1e-10;
-    bool am = std::abs(fa) <= tol*a.scale, bm = std::abs(fb) <= tol*b.scale;
+    auto a = probe(lo); double fa = a.value-r.target;
+    const bool am = std::abs(fa) <= tol*a.scale;
+    if (domain == InverseDomain::table_node) {
+        if (!am) throw InverseRootNotBracketed("MX V inverse root not bracketed");
+        return finish(std::move(a),0);
+    }
+    auto b = probe(hi); double fb = b.value-r.target;
+    if (a.active != b.active) throw std::runtime_error("MX V inverse bracket changes active phases");
+    const bool bm = std::abs(fb) <= tol*b.scale;
     if (am && bm) throw std::runtime_error("Ambiguous MX V inverse root");
     if (am) return finish(std::move(a),0);
     if (bm) return finish(std::move(b),0);
-    if (!(fa < 0 && fb > 0)) throw std::runtime_error("MX V inverse root not bracketed");
+    if (!(fa < 0 && fb > 0)) throw InverseRootNotBracketed("MX V inverse root not bracketed");
     for (unsigned i = 1; i <= limit; ++i) {
         checkpoint(r.budget); double t = lo+(hi-lo)/2;
         if (t == lo || t == hi) throw std::runtime_error("MX V inverse bracket exhausted");
@@ -166,16 +192,16 @@ constexpr const char* warning = "MX V inverse approximates total volume by gas v
 
 UVResult solve_mx_uv_with_evaluator(const UVRequest& r, const std::vector<Species>& data,
     const std::vector<std::string>& gas, const std::vector<std::vector<std::string>>& groups,
-    const std::vector<unsigned>& ids, const std::function<IdealTPResult(double)>& eval, unsigned limit) {
-    auto a = inverse({r.volume_m3,r.internal_energy_J,r.minimum_K,r.maximum_K,r.element_moles,r.candidates,r.ionized,r.fixed_species,r.budget,false}, data, gas, groups, ids, eval, limit);
+    const std::vector<unsigned>& ids, const std::function<IdealTPResult(double)>& eval, unsigned limit, InverseDomain domain) {
+    auto a = inverse({r.volume_m3,r.internal_energy_J,r.minimum_K,r.maximum_K,r.element_moles,r.candidates,r.ionized,r.fixed_species,r.budget,false,r.allow_negligible_traces}, data, gas, groups, ids, eval, limit, domain);
     UVResult out; out.tv_result = std::move(a.probe.result); out.target_internal_energy_J = r.internal_energy_J;
     out.internal_energy_residual_J = a.probe.value-r.internal_energy_J; out.energy_scale_J = a.probe.scale;
     out.temperature_bracket_K = a.bracket; out.uv_iterations = a.iterations; out.warnings.push_back(warning); return out;
 }
 VSResult solve_mx_vs_with_evaluator(const VSRequest& r, const std::vector<Species>& data,
     const std::vector<std::string>& gas, const std::vector<std::vector<std::string>>& groups,
-    const std::vector<unsigned>& ids, const std::function<IdealTPResult(double)>& eval, unsigned limit) {
-    auto a = inverse({r.volume_m3,r.entropy_J_per_K,r.minimum_K,r.maximum_K,r.element_moles,r.candidates,r.ionized,r.fixed_species,r.budget,true}, data, gas, groups, ids, eval, limit);
+    const std::vector<unsigned>& ids, const std::function<IdealTPResult(double)>& eval, unsigned limit, InverseDomain domain) {
+    auto a = inverse({r.volume_m3,r.entropy_J_per_K,r.minimum_K,r.maximum_K,r.element_moles,r.candidates,r.ionized,r.fixed_species,r.budget,true,r.allow_negligible_traces}, data, gas, groups, ids, eval, limit, domain);
     VSResult out; out.tv_result = std::move(a.probe.result); out.target_entropy_J_per_K = r.entropy_J_per_K;
     out.entropy_residual_J_per_K = a.probe.value-r.entropy_J_per_K; out.entropy_scale_J_per_K = a.probe.scale;
     out.temperature_bracket_K = a.bracket; out.iterations = a.iterations; out.warnings.push_back(warning); return out;

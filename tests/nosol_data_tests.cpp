@@ -14,8 +14,9 @@ Species phase(const std::string& n) {
     Interval r{500, 3000, {}}; r.coefficients[2] = 3.5; r.coefficients[3] = 0.0001; r.coefficients[7] = 123; r.coefficients[8] = 4;
     return {n, carbon(), true, {r}, false, 0, "original", 0};
 }
-void expect(NoSolDataErrorKind kind, const ElementVector& atoms, double t, const std::vector<Species>& s) {
-    try { (void)make_nosol_data(atoms, t, s); }
+void expect(NoSolDataErrorKind kind, const ElementVector& atoms, double t, const std::vector<Species>& s,
+            NoSolCoverage coverage = NoSolCoverage::require_minimum) {
+    try { (void)make_nosol_data(atoms, t, s, {}, nullptr, coverage); }
     catch (const NoSolDataError& error) { require(error.kind == kind, "wrong error kind"); return; }
     throw std::runtime_error("expected failure");
 }
@@ -56,11 +57,19 @@ void synthetic_tests() {
     discontinuous.intervals[1].coefficients[8] += 1;
     expect(NoSolDataErrorKind::incomplete_coverage, carbon(), 200, {discontinuous});
     expect(NoSolDataErrorKind::incomplete_coverage, carbon(), 3001, {liquid});
+    auto hot_gas = gas; hot_gas.intervals[0].maximum_K = 4000;
+    const auto direct = NoSolCoverage::direct_points;
+    const auto hot = make_nosol_data(carbon(), 3001, {hot_gas, phase("C(gr)"), liquid}, {}, nullptr, direct);
+    require(hot.species.size() == 2 && hot.mappings.size() == 1 && hot.extrapolations.empty() &&
+            hot.species.back().intervals.back().maximum_K == 3000, "direct job changed liquid coverage");
+    expect(NoSolDataErrorKind::incomplete_coverage, carbon(), 4001, {discontinuous}, direct);
+    expect(NoSolDataErrorKind::missing_liquid, carbon(), 3001, {hot_gas, phase("C(gr)")}, direct);
     expect(NoSolDataErrorKind::invalid_input, carbon(), 0, source);
     expect(NoSolDataErrorKind::invalid_input, carbon(), std::numeric_limits<double>::infinity(), source);
     expect(NoSolDataErrorKind::incomplete_coverage, carbon(), 200, {});
     auto badcp = liquid; badcp.intervals[0].coefficients = {}; badcp.intervals[0].coefficients[2] = -1;
     expect(NoSolDataErrorKind::numerical_failure, carbon(), 200, {badcp});
+    expect(NoSolDataErrorKind::numerical_failure, carbon(), 3001, {hot_gas, badcp}, direct);
     auto overflow = liquid; overflow.intervals[0].coefficients[2] = std::numeric_limits<double>::max();
     expect(NoSolDataErrorKind::numerical_failure, carbon(), 200, {overflow});
     auto unavailable = phase("X(cr)"); unavailable.atoms[1] = 1;

@@ -34,6 +34,31 @@ void run(){
  const double moderate_t=2000*std::pow(.99,.4);
  const double moderate_speed=std::sqrt(2*2.5*gas_constant*(2000-moderate_t)/req.basis_kg);
  check(std::abs(moderate_state.velocity_m_s/moderate_speed-1)<5e-5,"moderate expansion speed precision");
+ // With the ordinary P,S tolerance this high-pressure sample could
+ // not pass the speed precision check near a cold nitrogen throat.
+ NozzleRequest cold; cold.chamber={1100,200000,{}, {"N2","N"},false};
+ cold.chamber.element_moles[3]=2; cold.basis_kg=*element_basis_kg(cold.chamber.element_moles);
+ cold.minimum_K=1000; cold.maximum_K=4000; cold.exit_pressure_Pa=.98*cold.chamber.pressure_Pa;
+ const auto precise=solve_nozzle(cold,nasa_species());
+ check(precise.velocity_m_s>0 && std::abs(precise.exit.entropy_residual_J_per_K)<=1e-11*precise.exit.entropy_scale_J_per_K,
+       "refine entropy for small nozzle energy drop");
+ // The 1000 K polynomial mismatch dominates this tiny energy drop,
+ // including when the upper endpoint falls exactly on the join.
+ auto argon=cold;
+ argon.chamber.candidates={"Ar"};
+ argon.chamber.element_moles={};
+ argon.chamber.element_moles[element_index("Ar").value()]=1;
+ argon.basis_kg=*element_basis_kg(argon.chamber.element_moles);
+ argon.minimum_K=300;argon.maximum_K=1100;argon.exit_pressure_Pa=199996;
+ for(double t:{1000.,1000.002}){
+  argon.chamber.temperature_K=t;
+  reject_weak([&]{solve_nozzle(argon,nasa_species());});
+ }
+ argon.chamber.temperature_K=1001;
+ const auto same_fit=solve_nozzle(argon,nasa_species());
+ const double drop=1001*(-std::expm1(.4*std::log(199996./200000.)));
+ check(std::abs(same_fit.velocity_m_s/std::sqrt(5*gas_constant*drop/argon.basis_kg)-1)<5e-5,
+       "weak expansion on one polynomial");
  auto bad=req;bad.exit_pressure_Pa=bad.chamber.pressure_Pa;reject([&]{solve_nozzle(bad,data);});
  bad=req;bad.basis_kg*=2;reject([&]{solve_nozzle(bad,data);});
  bad=req;bad.maximum_K=1999;reject([&]{solve_nozzle(bad,data);});
