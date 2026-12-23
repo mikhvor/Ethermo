@@ -1985,6 +1985,27 @@ static void verify_mx_interruption_after_root() {
               traces.warnings[0].find("вырожденная")==std::string::npos &&
               traces.warnings[0].find("набор активных фаз")==std::string::npos,"MX mislabeled trace failure");
     }
+    // A failed lower endpoint cannot rule out a solution to its right.
+    const double upper=std::nextafter(lo,1300.);
+    for(bool cycle:{false,true}) {
+        DosPoint later;
+        const auto initial_failure=[&](double first,double,InverseDomain) {
+            if(first==lo) {
+                if(cycle)throw MXActiveSetStall("active-set cycle");
+                throw TPSingularError("singular");
+            }
+            SegmentAttempt result;
+            result.status=SegmentAttemptStatus::root;
+            result.reason.clear();
+            result.hp.emplace().tp_result.temperature_K=first;
+            return result;
+        };
+        const auto verified=testing::solve_mx_segments_for_test(job,later,lo,upper,{},CalculationBudget{},initial_failure);
+        check(verified.hp && verified.hp->tp_result.temperature_K==upper && later.warnings.size()==1 &&
+              later.warnings.front().find("на участке 1200–1200 К")!=std::string::npos &&
+              later.warnings.front().find(cycle?"active-set cycle":"singular")!=std::string::npos,
+              "MX lost the later root or extended the failed interval to include it");
+    }
     DosPoint limited;
     const auto pressure=[&](double first,double last,InverseDomain domain) {
         if(first>lo)throw MXPressureResolutionError();
