@@ -262,6 +262,11 @@ public:
         ws();
         while (pos < s.size() && s[pos] != ',' && s[pos] != ';') {
             const auto c = static_cast<unsigned char>(s[pos]);
+            if (c == '\t') {
+                // Indentation before a field separator is outside the label.
+                const auto next = s.find_first_not_of(" \t\r\n", pos);
+                if (next < s.size() && (s[next] == ',' || s[next] == ';')) return;
+            }
             if ((c < ' ' && c != '\r' && c != '\n') || c == '=') fail("invalid metadata");
             ++pos;
         }

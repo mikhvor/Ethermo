@@ -22,7 +22,7 @@ static void check_trailing_commas(){
       "P=1,T=1000,[N]=2,PA=.1,KP","<Frex>P=1,T=3000,[N]=2,PA=.1,Tfr=2000",
       "<Shock>P=.1,I=1,V=1,[N]=2,WS=1500"}) {
   const auto base=parse_dos(source+";");
-  for(const std::string ending:{",;",",,;",", \r\n ,\t, ;"}) {
+  for(const std::string ending:{",;",",,;",", \r\n ,\t, ;","\r\n\t,;","\t ;"}) {
    const auto job=parse_dos(source+ending);
    check(job.source==source+ending && job.elements==base.elements && job.values==base.values &&
          job.warnings==base.warnings && job.composition_points.size()==base.composition_points.size() &&
@@ -187,6 +187,15 @@ int main(){try{
  reject("<St\nep>P=.1,T=1000,500,2500,[Ar]=1;");
  reject("<Noion>P=.1,T=3E\r\n2,[He]=1;");
  reject("<Noion>P=.1,T=300,[He]=1,DATA=one\r\nVAR=two;");
+ for(const std::string label:{"VAR","VARIANT","DATA","DATE"}) {
+  const auto prefix="<Noion>P=.1,"+label+"=Гелий";
+  const auto source=prefix+"\t \r\n\t, T=300,[He]=1;";
+  const auto job=parse_dos(source);
+  check(job.source==source && job.elements==helium.elements && job.temperature_K==300,
+        "indentation before a metadata separator");
+  reject(prefix+"\tстенд, T=300,[He]=1;");
+  reject(prefix+"\r\n\tT=300,[He]=1;");
+ }
  for(const std::string mode:{"<Noion>","<Ion>",""})
  for(const std::string state:{"P=.1,T=300","V=1,T=300","P=.1,I=300","V=1,U=1000","P=.1,S=11.6","V=1,S=10.65"}) {
   const std::string source=mode+state+",[He]=1,VAR=Гелий;";
