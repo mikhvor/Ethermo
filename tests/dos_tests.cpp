@@ -1900,6 +1900,22 @@ static void verify_mx_publication_budget() {
     DosOptions opts;
     opts.candidates={"K","Na","K2","Na2","KNa","K(L)","Na(L)"};
     using Reason=CalculationCancelled::Reason;
+    // Both points fit individually. Their combined time reaches the shared
+    // five-second limit exactly when publishing the second result.
+    {
+        CalculationBudget::TimePoint now{};
+        size_t visits=0;
+        testing::ScopedBeforeMXPublish hook([&](DosPoint& point) {
+            check(point.index==visits && point.has_full_result(),"MX stopped before the shared deadline");
+            now+=std::chrono::milliseconds(visits++==0?4999:1);
+        },[&]{return now;});
+        const auto result=execute_dos(job,opts,nasa_species());
+        const auto deadline=CalculationCancelled(Reason::deadline).what();
+        check(visits==2 && result.points.size()==3 && result.points[0].has_full_result() &&
+              !result.points[1].skipped && !result.points[1].has_full_result() &&
+              result.points[1].error==deadline && result.points[2].skipped && result.points[2].error==deadline,
+              "MX did not share the five-second budget across points");
+    }
     for(bool multiple:{false,true})for(auto reason:{Reason::deadline,Reason::cancelled}) {
         const auto token=std::make_shared<CancellationState>();
         bool expired=false;
@@ -2022,6 +2038,24 @@ static void verify_mx_interruption_after_root() {
     // A failed lower endpoint cannot rule out a solution to its right.
     const double upper=std::nextafter(lo,1300.);
     for(bool cycle:{false,true}) {
+        // An unresolved search without any verified state must not be
+        // reported as a successful search proving the absence of a root.
+        DosPoint failed;
+        const auto failure=[&](double,double,InverseDomain)->SegmentAttempt {
+            if(cycle)throw MXActiveSetStall("active-set cycle");
+            throw TPSingularError("singular");
+        };
+        bool unresolved=false;
+        try {
+            (void)testing::solve_mx_segments_for_test(job,failed,lo,upper,{},CalculationBudget{},failure);
+        } catch(const std::runtime_error& e) {
+            unresolved=std::string(e.what()).find("поиск не завершён")!=std::string::npos;
+        }
+        check(unresolved && !failed.has_full_result() && failed.temperature_candidates.empty() &&
+              failed.warnings.size()==2 && std::all_of(failed.warnings.begin(),failed.warnings.end(),[&](const auto& w){
+                  return w.find("на участке")!=std::string::npos &&
+                         w.find(cycle?"active-set cycle":"singular")!=std::string::npos;
+              }),"MX lost diagnostics when all probes failed");
         DosPoint later;
         const auto initial_failure=[&](double first,double,InverseDomain) {
             if(first==lo) {

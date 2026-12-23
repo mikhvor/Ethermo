@@ -3439,11 +3439,17 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
         const auto hp=solvers.hp.target<HPFunction>();
         if(job.hp && (!hp || *hp!=&solve_hp))throw std::runtime_error("MX1/MX2 unavailable for a custom HP solver");
     }
-    CalculationBudget::Now mx_now;
+    std::unique_ptr<CalculationBudget> mx_budget;
+    if(has_mx) {
+        CalculationBudget::Now mx_now;
 #ifdef ETHERMO_DOS_SHOCK_TESTING
-    mx_now=testing::mx_now;
+        mx_now=testing::mx_now;
 #endif
-    const auto mx_budget=has_mx ? std::make_unique<CalculationBudget>(CalculationBudget::Clock::now()+std::chrono::seconds(empirical_inverse?120:5), std::move(mx_now), cancellation) : nullptr;
+        // The deadline and every probe in the series must use the same clock.
+        const auto start=mx_now ? mx_now() : CalculationBudget::Clock::now();
+        mx_budget=std::make_unique<CalculationBudget>(start+std::chrono::seconds(empirical_inverse?120:5),
+                                                      std::move(mx_now),cancellation);
+    }
     const bool extended_throat_budget=has_throat && !job.frozen_nozzle && !has_tfr && !has_ratio;
     const auto overall_deadline=CalculationBudget::Clock::now()+std::chrono::seconds(extended_throat_budget?120:series_nozzle?60:(job.shock_velocity_m_s || uv_auto)?30:(has_throat||has_tfr)?20:5);
     // Even when the main V,U pass times out before segment analysis starts,
