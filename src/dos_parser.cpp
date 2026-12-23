@@ -115,7 +115,14 @@ std::string directive_token(const std::string& text,size_t& pos,size_t end) {
         // breaks after '<', before the three-letter prefix starts.
         const bool inside_prefix=!token.empty() && token.size()<3;
         const auto next=text.find_first_not_of(inside_prefix?" \t":" \t\r\n",pos);
-        if(next>=end || !letter(text[next]))break;
+        if(next>=end)break;
+        // The zero in Pr0 follows the same spacing and line-break
+        // rules as the third letter of the other directives.
+        if(text[next]=='0' && token.size()==2 && upper(token)=="PR") {
+            pos=next+1;
+            return "PR0";
+        }
+        if(!letter(text[next]))break;
         token+=text[next];
         pos=next+1;
     }
@@ -1103,7 +1110,6 @@ DosJob Parser::parse(const AstraHeader* catalog) {
             }
             std::string n=directive_token(s,pos,s.size());
             if(n.empty())fail("expected identifier");
-            if(n=="PR") {size_t next=pos;while(next<s.size()&&s[next]==' ')++next;if(next<s.size()&&s[next]=='0'){pos=next+1;n+="0";}}
             try { n=directive_name(n); } catch(const std::exception& e){fail(e.what());}
             if(table_header && (n=="NOSOL" || n=="SHOCK" || n=="FREX"))
                 fail("Inbibl/Incomp: unsupported directive "+n);

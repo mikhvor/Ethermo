@@ -229,6 +229,12 @@ int main(){try{
  bool pr0_warning=false, diagnostic_warning=false;
  for(const auto& warning:spaced_directives.warnings){pr0_warning|=warning.find("Pr0")!=std::string::npos;diagnostic_warning|=warning.find("итерац")!=std::string::npos;}
  check(pr0_warning && diagnostic_warning && !spaced_directives.ionized,"spaced PR0 and iteration range");
+ const std::string indented="<P\tr \t0<10-20<Noion>P=.2,T=2000,(100%N2);";
+ const auto tabbed=parse_dos(indented);
+ check(tabbed.source==indented && tabbed.warnings==spaced_directives.warnings &&
+       tabbed.elements==spaced_directives.elements && !tabbed.ionized,"tab before the zero in Pr0");
+ reject("<Pr\t\r\n0<Noion>P=.2,T=2000,(100%N2);");
+ reject("<Pr\t00<Noion>P=.2,T=2000,(100%N2);");
  reject("<1 0-20>P=.2,T=2000,(100%N2);");
  auto n=parse_dos("<Noion>PA=.08,.05,P=.1,T=1000,[N]=2;");
  auto frozen=parse_dos("<Noion<Frex>P=.2,T=2000,PA=.1,.05,(100%N2);");
