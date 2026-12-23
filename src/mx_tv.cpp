@@ -36,8 +36,9 @@ static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Spec
     // The total gas amount can jump from zero to a macroscopic
     // value at saturation. Balance the vapor at the requested V
     // before attempting an inversion of the pressure curve.
-    if(std::count_if(r.element_moles.begin(),r.element_moles.end(),[](double n){return n>0;})==3 &&
-       std::any_of(r.condensed_groups.begin(),r.condensed_groups.end(),[](const auto& g){return g.size()==2;})) {
+    const auto active_count=std::count_if(r.element_moles.begin(),r.element_moles.end(),[](double n){return n>0;});
+    if((active_count==3 && std::any_of(r.condensed_groups.begin(),r.condensed_groups.end(),[](const auto& g){return g.size()==2;})) ||
+       (active_count==2 && r.condensed_groups.size()==1 && r.condensed_groups.front().size()==2)) {
         q.pressure_Pa=standard_pressure;
         try {
             auto state=ionized ? detail::saturated_ion_binary_tv(q,data,r.volume_m3)

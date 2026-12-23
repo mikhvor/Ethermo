@@ -4,6 +4,7 @@
 #include "dos_parser.hpp"
 #include "dos_report.hpp"
 #include "local_astra_catalog.hpp"
+#include "mx_resolver.hpp"
 
 #include <algorithm>
 #include <array>
@@ -16,6 +17,7 @@
 #include <initializer_list>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -1766,6 +1768,87 @@ void check_salt_traces(const std::filesystem::path& path) {
     }
 }
 
+// Exercise the phase check even when no private ASTRA.BAS is installed.
+void check_silicon_mx_ranges() {
+    auto job=parse_dos("<Noion>P=.1,I=0,[Si]=2,[O]=1,MX1=K*Si,K*Si1O2;");
+    auto catalog=std::make_shared<DosMxCatalog>();
+    catalog->species={
+        {"Si(c)",inputs({"Si"}),true,{{200,2500,{}}},false,0,""},
+        {"SiO2(c)",inputs({"Si","O","O"}),true,{{200,2500,{}}},false,0,""}};
+    job.mx_catalog=catalog;
+    const auto covered=[&](double lo,double hi) {
+        DosOptions opts;
+        opts.t_min=lo;
+        opts.t_max=hi;
+        return mx_catalog_gap(job,opts,{job.elements},nullptr).empty();
+    };
+    check(covered(300,1500) && covered(1000,1500),"MX lost solid silicon or silica at a solid transition");
+    check(!covered(299,300) && !covered(1500,1690) && !covered(1690,1750) &&
+          !covered(1900,1996) && !covered(1996,2100),"MX accepted missing or ambiguous silicon phase data");
+    check(covered(2000,2100),"MX lost the existing liquid silicon phases");
+    const auto resolve=[&](double t) {
+        return resolve_dos_mixtures(job,t,job.elements,{},catalog->species);
+    };
+    for(double t:{848.,1199.,1200.,1201.,2000.})
+        check(resolve(t).source_to_catalog.size()==2,"MX failed to identify two matching phases");
+    for(double t:{299.,1690.,1800.,1996.}) {
+        bool rejected=false;
+        try {(void)resolve(t);}catch(const std::runtime_error&){rejected=true;}
+        check(rejected,"MX accepted unknown, ambiguous or mixed solid and liquid states");
+    }
+    check(std::none_of(nasa_species().begin(),nasa_species().end(),[](const auto& s) {
+        return s.name=="Si(cr)" || s.name=="SiO2(a-qz)" || s.name=="SiO2(b-qz)" || s.name=="SiO2(b-crt)";
+    }),"MX phase metadata changed the NASA product catalog");
+}
+
+void check_silicon_solution(const std::filesystem::path& path) {
+    const double temperatures[]{1000,1200,1300,1400,1500};
+    for(bool ion:{false,true})for(const std::string volume:{".01",".000001",".1"}) {
+        auto job=parse_dos(std::string(ion?"<Ion<PrFull>":"<Noion<PrFull>")+"V="+volume+
+                           ",T=1000,1200,1300,1400,1500,[Si]=2,[O]=1,MX1=K*Si,K*Si1O2;");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        check(report.job.mx_catalog && report.job.local_astra_catalog_source=="ASTRA.BAS" &&
+              report.status=="partial" && report.points.size()==5,"MX silicon series lost BAS");
+        for(size_t i=0;i<5;++i) {
+            const auto& point=report.points[i];
+            const auto& state=direct_state(point);
+            check(state.temperature_K==temperatures[i] && state.ideal_solution_model &&
+                  state.ionized==ion && state.max_kkt_residual<=1e-8,"MX silicon equilibrium");
+            double gas=0,positive=0,negative=0;
+            std::map<std::string,double> solids;
+            for(const auto& a:state.amounts) {
+                if(!a.condensed)gas+=a.moles;
+                if(a.charge>0)positive+=a.charge*a.moles;
+                if(a.charge<0)negative-=a.charge*a.moles;
+                if(a.solution_group) {
+                    check(a.solution_group==1 && a.condensed && a.moles>0,"invalid MX silicon component");
+                    solids[a.name]=a.moles;
+                }
+            }
+            check(solids.size()==2 && solids.count("Si(c)") && solids.count("SiO2(c)"),
+                  "missing MX silicon or silica");
+            for(const auto& item:solids) {
+                const bool from_bas=ion ?
+                    std::any_of(point.ion_species_sources.begin(),point.ion_species_sources.end(),
+                        [&](const auto& row){return row.species==item.first && row.source=="ASTRA.BAS";}) :
+                    std::any_of(point.astra_intervals.begin(),point.astra_intervals.end(),
+                        [&](const auto& row){return row.species==item.first && row.active;});
+                check(from_bas,"MX silicon property source changed");
+            }
+            if(i==0 && volume==".01")
+                check(std::abs(solids.at("Si(c)")-20.784144)<1e-6 &&
+                      std::abs(solids.at("SiO2(c)")-6.928048)<1e-6,"MX silicon amounts at 1000 K");
+            check(gas>0 && std::abs(state.properties.ideal_gas_volume_m3/job.volume_m3_kg-1)<1e-10 &&
+                  std::abs(gas*gas_constant*state.temperature_K/(job.volume_m3_kg*state.pressure_Pa)-1)<1e-10,
+                  "MX silicon vapor pressure");
+            if(ion)check(positive>0 && std::abs(negative/positive-1)<1e-9,"MX silicon charge");
+            for(double residual:state.element_residuals_mol)
+                check(std::abs(residual)<1e-8,"MX silicon element balance");
+        }
+    }
+}
+
 void check_fluoride_solutions(const std::filesystem::path& path) {
     const auto f=*element_index("F"),na=*element_index("Na"),k=*element_index("K"),mg=*element_index("Mg");
     // Independent BAS equilibrium with both solution activities and the
@@ -2999,6 +3082,7 @@ void check_installed(const std::filesystem::path& path) {
         check_constrained_vapor(path);
         check_peroxide(path);
         check_salt_traces(path);
+        check_silicon_solution(path);
         check_fluoride_solutions(path);
         check_halide_gas_traces(path);
         check_mixed_halide_traces(path);
@@ -3453,6 +3537,7 @@ int main(int argc,char** argv) try {
     check_damage(bytes);
     check_pure_condensate_report(bytes);
     check_incomp_tables();
+    check_silicon_mx_ranges();
     if(argc==2)check_installed(std::filesystem::u8path(argv[1]));
     std::cout << "ASTRA binary catalog index checks passed\n";
     return 0;

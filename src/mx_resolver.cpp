@@ -58,6 +58,21 @@ std::string bas_phase(const Species& row,double lo,double hi,const CalculationBu
         if(budget)budget->checkpoint();
         if(!ref.condensed || ref.charge || ref.atoms!=row.atoms ||
            spelling(ref.name.substr(0,ref.name.find('(')))!=formula)continue;
+        // Use the liquid record above to verify the formula and atom counts.
+        // The pinned Si(cr) record has only one valid interval. The three
+        // adjacent silica polymorphs cover one continuous solid range
+        // (joins at 848 and 1200 K). No solid coefficients enter this catalog.
+        if(ref.name=="Si(L)" || ref.name=="SiO2(L)") {
+            const bool silicon=ref.name=="Si(L)";
+            const double lower=silicon?298.15:300.;
+            const double melting=silicon?1690.:1996.;
+            if(lo<=melting) {
+                // Both solid and liquid records include the melting point.
+                if(!phase.empty() || lo<lower || hi>=melting)return {};
+                phase="solid";
+                continue;
+            }
+        }
         if(std::none_of(ref.intervals.begin(),ref.intervals.end(),[&](const auto& range){
             return range.maximum_K>=lo && range.minimum_K<=hi;
         }))continue;

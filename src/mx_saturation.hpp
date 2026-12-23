@@ -177,7 +177,8 @@ typename Kernel::KernelResult saturated_binary(
         const Request& req,const std::vector<int>& active_elements,
         const std::vector<const Species*>& ordered,std::vector<int>& core,bool allow_projection){
  using V=std::vector<double>;
- if(active_elements.size()<3 || (req.volume_m3 && !(*req.volume_m3>0)))throw TPSingularError("singular");
+ const bool pair_tv=req.volume_m3 && active_elements.size()==2 && phases.size()==2;
+ if((active_elements.size()<3 && !pair_tv) || (req.volume_m3 && !(*req.volume_m3>0)))throw TPSingularError("singular");
  const size_t gas_count=phases.front().members.size();
  std::vector<const Species*> gas(ordered.begin(),ordered.begin()+gas_count);
  std::vector<const Species*> solid(ordered.begin()+gas_count,ordered.end());
@@ -194,11 +195,15 @@ typename Kernel::KernelResult saturated_binary(
   for(const auto& sp:phases[k].members){groups.push_back(k);solid_g.push_back(sp.g);}
  }
  if(first==solid.size())throw TPSingularError("singular");
- core=coupled_phase_elements(req,active_elements,{gas,gas_g},{solid,solid_g});
+ if(pair_tv) {
+  // Two independent component formulas determine both potentials at
+  // fixed activity. Absolute vapor amounts then follow from the volume.
+  if(!gas_count || !independent_condensates(solid,req.element_moles))throw TPSingularError("singular");
+ } else core=coupled_phase_elements(req,active_elements,{gas,gas_g},{solid,solid_g});
  const double scale=*std::max_element(inventory.begin(),inventory.end());
  V b=inventory;
  for(auto& n:b){n/=scale;if(!(n>1e-12))throw TPSingularError("singular");}
- if(core.size()!=3){
+ if(!pair_tv && core.size()!=3){
   if(!allow_projection || req.volume_m3 || active_elements.size()<4)throw TPSingularError("singular");
   auto seed=projected_solution_seed(req,active_elements,core.size(),{gas,gas_g},{solid,solid_g},groups,scale);
   if(!seed)throw TPSingularError("singular");
@@ -228,7 +233,9 @@ typename Kernel::KernelResult saturated_binary(
   const double tail=std::log1p(std::exp(-std::abs(ratio)));
   shifted[first]=solid_g[first]+std::min(0.,ratio)-tail;
   shifted[first+1]=solid_g[first+1]-std::max(0.,ratio)-tail;
-  auto state=ternary_saturation(req,active_elements,gases,{solid,shifted},std::min(1000u,12000-iterations),false,first);
+  const auto limit=std::min(1000u,12000-iterations);
+  auto state=pair_tv ? binary_saturation(req,active_elements,gases,{solid,shifted},limit)
+                     : ternary_saturation(req,active_elements,gases,{solid,shifted},limit,false,first);
   if(!state)break;
   iterations+=state->iterations;
   V n(phases.size());
@@ -263,6 +270,9 @@ typename Kernel::KernelResult saturated_binary(
   const double residual=absent ? 0. : std::log(left)-std::log(right)-ratio;
   if(!std::isfinite(residual))break;
   if(std::abs(residual)<2e-13){
+   // If a member is near depletion the bulk residual alone cannot
+   // certify its amount. Fall back to the original pressure search.
+   if(pair_tv && std::min(left,right)<=1e-10*scale)break;
    // Full column rank even before grouping the two components is
    // sufficient for uniqueness. No small vapor pivot is needed here.
    if(!independent_condensates(present,req.element_moles))break;

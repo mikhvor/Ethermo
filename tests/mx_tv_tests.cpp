@@ -78,7 +78,54 @@ void molecular_volume_test() {
         state.max_kkt_residual<=1e-9,"molecular pressure verification");
  }
 }
+void saturated_solid_volume_test() {
+ // With zero element and charge potentials, gas partial pressures are
+ // P0*exp(-g/RT). The solid activities are 3/4 and 1/4 at the same potentials.
+ const std::vector<Species> phases{
+  {"A",{1},false,{},true,32,""},{"B",{0,1},false,{},true,38,""},
+  {"AB",{1,1},false,{},true,22,""},{"A+",{1},false,{},true,34,"",1},
+  {"e-",{},false,{},true,34,"",-1},
+  {"A(cr)",{1},true,{},true,-std::log(.75),""},
+  {"AB2(cr)",{1,2},true,{},true,-std::log(.25),""}};
+ for(bool ion:{false,true})for(bool reverse:{false,true}) {
+  IdealTVRequest tv{1000,.01,{},{"A","B","AB"},{{"A(cr)","AB2(cr)"}}};
+  if(ion)tv.gas_species.insert(tv.gas_species.end(),{"A+","e-"});
+  if(reverse)std::swap(tv.condensed_groups[0][0],tv.condensed_groups[0][1]);
+  const double scale=tv.volume_m3*standard_pressure/(gas_constant*tv.temperature_K);
+  const double a=scale*std::exp(-32.),b=scale*std::exp(-38.),ab=scale*std::exp(-22.);
+  const double charged=ion ? scale*std::exp(-34.) : 0.;
+  // 1.5 mol of A(cr) and 0.5 mol of AB2(cr), plus the saturated gas.
+  tv.element_moles={2+a+ab+charged,1+b+ab};
+  const auto solved=ion ? solve_ion_ideal_tv(tv,phases) : solve_ideal_tv(tv,phases);
+  const auto& state=solved.result;
+  const auto count=tv.gas_species.size();
+  check(state.ionized==ion && state.amounts.size()==count+2 && solved.phase_indices.size()==count+2,
+        "saturated solid phase count");
+  const double expected[]={a,b,ab,charged,charged};
+  double gas=0;
+  for(size_t i=0;i<count;++i) {
+   const auto& x=state.amounts[i];
+   check(x.name==tv.gas_species[i] && !x.condensed && solved.phase_indices[i]==0 &&
+         std::abs(x.moles/expected[i]-1)<1e-9,"saturated solid vapor amount");
+   gas+=x.moles;
+  }
+  for(size_t i=0;i<2;++i) {
+   const auto& x=state.amounts[count+i];
+   check(x.name==tv.condensed_groups[0][i] && x.condensed && solved.phase_indices[count+i]==1 &&
+         std::abs(x.moles/(x.name=="A(cr)" ? 1.5 : .5)-1)<1e-9,"saturated solid component");
+  }
+  if(ion)check(state.amounts[3].charge==1 && state.amounts[4].charge==-1 &&
+               std::abs(state.amounts[3].moles/state.amounts[4].moles-1)<1e-9 &&
+               std::abs(state.charge_residual_mol/charged)<1e-9,"saturated solid charge");
+  const double pressure=standard_pressure*(a+b+ab+2*charged)/scale;
+  check(std::abs(state.pressure_Pa/pressure-1)<1e-9 &&
+        std::abs(state.properties.ideal_gas_volume_m3/tv.volume_m3-1)<1e-10 &&
+        std::abs(gas*gas_constant*tv.temperature_K/(tv.volume_m3*state.pressure_Pa)-1)<1e-10 &&
+        state.max_kkt_residual<=1e-9,"saturated solid pressure or equilibrium");
+ }
+}
 int main(){try{
+ saturated_solid_volume_test();
  molecular_volume_test();
  const auto& data=nasa_species();
  ion_volume_test(data);
