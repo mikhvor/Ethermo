@@ -1837,6 +1837,26 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     one_hp=parsed(job("<Noion<InTE>P=1,I=100,200,FUEL=(H2[0]),OX=(O2[0]),ALPHA=1;",*alpha_hp_args),0)
     assert len(one_hp["points"])==1 and one_hp["points"][0]["value"]==1
     assert one_hp["input"]["component_energy_override"]["requested_values"]==[100*4.184,200*4.184]
+    assert one_hp["points"][0]["fuel_enthalpy_kJ_kg"]==one_hp["points"][0]["result"]["target_enthalpy_J"]==0
+    # Without a complete pair of component enthalpies, ASTRA keeps every I for each ALPHA and P.
+    for feed in ("FUEL=(H2[-2000]),OX=(O2)", "FUEL=(H2),OX=(O2[1000])", "FUEL=(H2),OX=(O2)"):
+        specified=parsed(job(f"<Noion>P=.1,.2,I=100,200,{feed},ALPHA=.8,1.2;",*alpha_hp_args),0)
+        assert "component_energy_override" not in specified["input"]
+        assert [p["parameters"] for p in specified["points"]]==[
+            {"ALPHA":a,"P":p,"I":h} for a in (.8,1.2) for p in (.1,.2) for h in (100,200)]
+        for point in specified["points"]:
+            assert "fuel_enthalpy_kJ_kg" not in point
+            assert point["result"]["target_enthalpy_J"]==point["parameters"]["I"]*1000
+    fixed_hp=parsed(job("<Noion>P=.1,I=-4000,FUEL=(H2),OX=(O2),ALPHA=1;",*alpha_hp_args),0)
+    assert fixed_hp["points"][0]["result"]["target_enthalpy_J"]==-4000000
+    signed_hp=parsed(job("<Noion>P=.1,I=-4000,0,FUEL=(H2),OX=(O2),ALPHA=1;",*alpha_hp_args),0)
+    assert [p["result"]["target_enthalpy_J"] for p in signed_hp["points"]]==[-4000000,0]
+    fuel_partial="FUEL=(H2[-2000]),OX=(O2),ALPHA=1;"
+    stepped=parsed(job("<Noion<Step>P=.1,I=-4000,2000,0,"+fuel_partial,*alpha_hp_args),0)
+    assert [p["result"]["target_enthalpy_J"] for p in stepped["points"]]==[-4000000,-2000000,0]
+    swapped=parsed(job("<Noion<InTE>I=-100,0,P=1,2,"+fuel_partial,*alpha_hp_args),0)
+    for pt, h in zip(swapped["points"], (-100,-100,0,0), strict=True):
+        assert abs(pt["result"]["target_enthalpy_J"]-4184*h)<1e-8
     for bad in ("<Noion>P=.1,T=2000,2500,PA=.05,FIX=H2-.01,FUEL=(H2),OX=(O2),ALPHA=1,2;",
                 "<Noion>P=.1,I=1000,1e308,FUEL=(H2[0]),OX=(O2[0]),ALPHA=1,2;",
                 "<Noion>V=1,2,T=1000,0,FUEL=(H2),OX=(O2),ALPHA=1,2;"):

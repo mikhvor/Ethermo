@@ -535,8 +535,11 @@ static void verify_fuel_series(const std::vector<Species>& data) {
             bool found=false;for(const auto& amount:hp.tp_result.amounts)if(amount.name=="H2"){near(amount.moles,.1,1e-12,"FIX fuel HP amount");found=true;}
             check(found && pt.input_elements && *pt.input_elements==fixed_fuel_hp_job.fuel_points[i].elements,"FIX fuel HP per-point composition");
         }
-        for(const auto* bad:{"<Noion>FUEL=(C1H4),OX=(O2),ALPHA=1,P=.1,I=0;",
-                             "<Noion>FUEL=(C1H4),OX=(O2),ALPHA=0,P=.1,T=1000;",
+        const auto explicit_hp=parse_dos("<Noion>FUEL=(C1H4),OX=(O2),ALPHA=1,P=.1,I=0;");
+        check(explicit_hp.hp && explicit_hp.enthalpy_kJ_kg==0 && !explicit_hp.energy_series_override &&
+              explicit_hp.fuel_points.size()==1 && !explicit_hp.fuel_points[0].energy_kJ_kg,
+              "FUEL without component energies must retain the specified enthalpy");
+        for(const auto* bad:{"<Noion>FUEL=(C1H4),OX=(O2),ALPHA=0,P=.1,T=1000;",
                              "<Noion>FUEL=(C1H4[0]),OX=(O2[0]),ALPHA=1,P=.1,I=1000,1e308;",
                              "<Noion>FUEL=(S1O2),OX=(O2),ALPHA=1,P=.1,T=1000;",
                              "<Noion>FUEL=(C1H4),OX=(O2 H8),ALPHA=1,P=.1,T=1000;"}) rejected(bad,"invalid fuel input accepted");

@@ -1704,7 +1704,8 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     const size_t thermodynamic_count=state[0].second.size()*second_values.size();
     if(fuel_input && !fuel_grid && thermodynamic_count>1 && (two_axes || !(pt||pi)))
         fail("ALPHA thermodynamic grids require a regular FUEL/OX calculation");
-    if(fuel_input && pi && thermodynamic_count>1 && (two_axes || state[first_series?0:1].first!="P"))
+    if(fuel_input && pi && j.fuel->energy_kJ_kg && j.oxidizer->energy_kJ_kg &&
+       thermodynamic_count>1 && (two_axes || state[first_series?0:1].first!="P"))
         fail("FUEL/OX component enthalpies replace I for each ALPHA; specify one I");
     if(fuel_input && alphas.size()>256/thermodynamic_count)fail("too many ALPHA and thermodynamic points");
     // A one-point Step is a fixed state for N and ALPHA, not another axis.
@@ -1753,13 +1754,20 @@ DosJob Parser::parse(const AstraHeader* catalog) {
                 break;
             }
         }
-        if(j.hp && (!j.fuel->energy_kJ_kg || !j.oxidizer->energy_kJ_kg))fail("FUEL and OX energies are both required for P,I");
+        if(j.hp && (chamber_grid || j.no_sol || !j.mixtures.empty()) &&
+           (!j.fuel->energy_kJ_kg || !j.oxidizer->energy_kJ_kg))
+            fail("FUEL and OX energies are both required for P,I in this mode");
         for(double alpha:alphas) {
             try { j.fuel_points.push_back(calculate_dos_fuel_point(*j.fuel,*j.oxidizer,alpha)); }
             catch(const std::runtime_error& e) { fail(e.what()); }
         }
         j.elements=j.fuel_points.front().elements; j.axis="ALPHA";j.values=alphas;
-        if(j.hp)j.warnings.push_back("FUEL/OX component enthalpies replace input I for each ALPHA; reference conditions and heat of mixing are unverified.");
+        if(j.hp) {
+            if(j.fuel->energy_kJ_kg && j.oxidizer->energy_kJ_kg)
+                j.warnings.push_back("FUEL/OX component enthalpies replace input I for each ALPHA; reference conditions and heat of mixing are unverified.");
+            else if(j.fuel->energy_kJ_kg || j.oxidizer->energy_kJ_kg)
+                j.warnings.push_back("Энтальпия указана только для одного из компонентов FUEL и OX. Использовано заданное I.");
+        }
         if(j.uv) {
             if(j.fuel->energy_kJ_kg && j.oxidizer->energy_kJ_kg)
                 j.warnings.push_back("Для каждого ALPHA заданное U заменено внутренней энергией смеси по массовым долям FUEL и OX. Условия отсчёта и энергия смешения не проверены.");

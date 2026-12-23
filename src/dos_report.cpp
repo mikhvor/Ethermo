@@ -1295,8 +1295,9 @@ DosPointLayout dos_point_layout(const DosJob& job) {
         for(size_t n=0;n<job.fuel_points.size();++n)
             if(!std::isfinite(job.fuel_points[n].alpha) || job.fuel_points[n].alpha<=0 || job.fuel_points[n].alpha!=job.values[n])
                 throw std::runtime_error("Invalid FUEL/OX ALPHA coordinate");
-        if(job.hp && (!job.fuel->energy_kJ_kg || !job.oxidizer->energy_kJ_kg))
-            throw std::runtime_error("FUEL/OX HP energies are incomplete");
+        if(job.hp && job.fuel->energy_kJ_kg && job.oxidizer->energy_kJ_kg &&
+           (job.fuel_thermal_axis=="I" || job.axis2=="I"))
+            throw std::runtime_error("FUEL/OX component enthalpies replace I for each ALPHA");
         if(job.uv && job.fuel->energy_kJ_kg && job.oxidizer->energy_kJ_kg &&
            (job.fuel_thermal_axis=="U" || job.axis2=="U"))
             throw std::runtime_error("FUEL/OX component energies replace U for each ALPHA");
@@ -1323,9 +1324,9 @@ DosPointLayout dos_point_layout(const DosJob& job) {
     const char* thermal_axis=job.hp?"I":job.uv?"U":(job.ps||job.vs)?"S":"T";
     if(layout.fuel_thermal || !job.fuel_thermal_values.empty()) {
         const auto valid_series=[&](const std::string& axis,const std::vector<double>& values) {
-            if(axis!=(volume_mode?"V":"P") && (job.hp || axis!=thermal_axis))return false;
+            if(axis!=(volume_mode?"V":"P") && axis!=thermal_axis)return false;
             return values.size()>=2 && std::all_of(values.begin(),values.end(),[&](double v){
-                if(axis=="U" || axis=="S")return std::isfinite(v*1000);
+                if(axis=="I" || axis=="U" || axis=="S")return std::isfinite(v*1000);
                 return std::isfinite(v) && v>0 && (axis!="P" || std::isfinite(v*1e6));
             });
         };
@@ -1389,7 +1390,7 @@ DosPreparedPoint dos_prepare_point(const DosJob& job,const DosPointLayout& layou
             const auto& mixture=job.fuel_points[p.fuel_index];
             p.fuel_elements=p.elements;
             p.oxidizer_fuel_ratio=mixture.oxidizer_fuel_ratio;
-            if(job.hp)p.h=*mixture.energy_kJ_kg;
+            if(job.hp && mixture.energy_kJ_kg)p.h=*mixture.energy_kJ_kg;
             if(job.uv && mixture.energy_kJ_kg)p.u=*mixture.energy_kJ_kg;
         }
         const auto apply_axis=[&](const std::string& axis,double value) {
