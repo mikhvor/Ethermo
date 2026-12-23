@@ -3146,7 +3146,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
         if(!job.nozzle_conditions_MPa.empty() || !job.nozzle_exit_pressures_MPa.empty() || job.nozzle_ratio_kind) {
             minimum=(std::min)(minimum,opts.t_min);
             maximum=(std::max)(maximum,opts.t_max);
-            if(job.freeze_temperature_K && *job.freeze_temperature_K>0) {
+            if(job.frozen_nozzle && job.freeze_temperature_K && *job.freeze_temperature_K>0) {
                 minimum=(std::min)(minimum,*job.freeze_temperature_K);
                 maximum=(std::max)(maximum,*job.freeze_temperature_K);
             }

@@ -168,6 +168,16 @@ int main(){try{
  const auto ignored_tfr=parse_dos("P=1,T=1000,Tfr=800,[N]=2;");
  bool ignored_warning=false;for(const auto& warning:ignored_tfr.warnings)ignored_warning|=warning.find("Tfr")!=std::string::npos;
  check(!ignored_tfr.frozen_nozzle && ignored_tfr.freeze_temperature_K && *ignored_tfr.freeze_temperature_K==800 && ignored_warning,"Tfr without Frex retained with warning");
+ check(ordinary_dos_mode(ignored_tfr) && !ordinary_dos_mode(tfr),"Tfr changed the calculation mode");
+ const auto tfr_pressures=parse_dos("<Noion>P=.1,P=.2,T=1000,Tfr=0,[Ar]=1;");
+ check(tfr_pressures.axis=="P" && tfr_pressures.values==std::vector<double>{.1,.2},
+       "ignored Tfr blocked repeated pressures");
+ const auto tfr_step=parse_dos("<Noion<Step>P=.1,T=500,1,756,Tfr=0,[Ar]=1;");
+ check(tfr_step.axis=="T" && tfr_step.values.size()==257 && tfr_step.values.back()==756,
+       "ignored Tfr changed the ordinary Step limit");
+ const auto tfr_zero=parse_dos("<Noion>V=1,T=2000,Tfr=800,(0%He),(100%Ar);");
+ check(tfr_zero.elements==parse_dos("<Noion>V=1,T=2000,(100%Ar);").elements,
+       "ignored Tfr blocked a zero portion");
  for(const auto* source:{"<Frex>P=1,T=1000,PA=KP,.1,Tfr=0,[N]=2;","<Frex>P=1,T=1000,FOTH=2,Tfr=0,[N]=2;","<Frex>P=1,T=1000,DOTH=2,Tfr=0,[N]=2;"}) {
   const auto zero=parse_dos(source);check(zero.freeze_temperature_K && *zero.freeze_temperature_K==0,"zero Tfr preserves Frex mode");
  }

@@ -2373,6 +2373,16 @@ void check_installed(const std::filesystem::path& path) {
     // Adding an independent metal mixture must not change the validated
     // phase set of the H/N/O point in the same job.
     if(path.filename()=="ASTRA.BAS") {
+        // A dormant Tfr must not switch ordinary jobs to NASA.
+        for(const auto* input:{"<Noion>P=.1,T=1000,Tfr=800,[Se]=1;",
+                               "<Noion>P=.1,T=1000,Tfr=800,(N0%He),(N1%Ar),N0=20,30,N1=80,70;"}) {
+            auto job=parse_dos(input);
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            const auto report=execute_dos(job,{},nasa_species());
+            check(report.job.local_astra_catalog_source=="ASTRA.BAS" &&
+                  report.points.size()==(job.composition_points.empty()?1u:2u),"Tfr disabled ASTRA.BAS");
+            for(const auto& point:report.points)(void)direct_state(point);
+        }
         check_high_temperature(path);
         check_fixed_vapor(path);
         check_fixed_vapor_in_argon(path);

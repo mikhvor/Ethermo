@@ -2304,6 +2304,18 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert any(a.get("charge",0)>0 and a["amount_mol"]>0 for a in ion_chamber["species"])
     assert abs(sum(a["charge"]*a["amount_mol"] for a in ion_frozen_exit["species"]))<1e-8
     tfr_args=("--candidates","H2,O2,H2O,H,O,OH","--t-min","1200","--t-max","4000")
+    # Without Frex the retained Tfr is only a warning. A high value
+    # must not extend the NoSol liquid-carbon temperature range.
+    for source in ("<Noion<NoSol>P=.2,T=2000,PA=.1,[O]=2,[C]=1;",
+                   "<Noion>P=.1,T=1000,[He]=1,DEL=He2;"):
+        base=parsed(job(source),0)
+        extra=parsed(job(source.replace("P=","Tfr=6001,P=")),0)
+        assert extra["input"]["freeze_temperature_K"]==6001
+        assert extra["points"]==base["points"]
+        assert extra["warnings"].count("Tfr без Frex игнорируется.")==1
+    active=job("<Noion<NoSol<Frex>P=.2,T=2000,PA=.1,Tfr=6001,[O]=2,[C]=1;")
+    assert active.returncode==2 and b"Experimental carbon liquid" in active.stderr
+
     tfr_source="<Noion<Frex>P=.2,T=3500,Tfr=3300,PA=.15,.05,(50%H2),(50%O2);"
     tfr=parsed(job(tfr_source,*tfr_args),0)
     assert tfr["input"]["freeze_temperature_K"]==3300

@@ -671,7 +671,8 @@ bool dos_species_compatible(const ElementVector& species_atoms, const ElementVec
 }
 
 static bool ordinary_conditions_except_nosol(const DosJob& job) {
-    return !job.shock && !job.frozen_nozzle && !job.freeze_temperature_K &&
+    // Tfr is retained for reporting but is effective only with Frex.
+    return !job.shock && !job.frozen_nozzle &&
            !job.shock_final_pressure_MPa && !job.shock_velocity_m_s &&
            job.nozzle_exit_pressures_MPa.empty() && job.nozzle_conditions_MPa.empty() &&
            !job.nozzle_ratio_kind && job.nozzle_ratio_conditions.empty() &&
