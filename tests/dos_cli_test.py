@@ -888,7 +888,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         u_aluminium.replace('-810.268', '1810.288'),
         u_aluminium.replace('0.9931e-5', '0.9931e-4'),
         u_aluminium.replace('810.278', '81\x00.278'),
-        u_aluminium.replace('      M=', '     M='),
+        u_aluminium.replace('810.278     M=', '810.278    M='),
         u_table.replace('V=1.23456', 'V=1.23x56'),
         u_table.replace('M=12.3456', 'M=       '),
         u_table.replace('Cp=1.23456', 'Cp=1.23\x0056'),
