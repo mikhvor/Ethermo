@@ -2220,6 +2220,8 @@ static SegmentAttempt solve_mx_segments(const DosJob& job,DosPoint& point,double
                 pending.emplace_back(last,last);
                 pending.emplace_back(first,first);
                 unresolved(first,last,"меняется набор активных фаз");
+            } catch(const MXPressureResolutionError&) {
+                unresolved(first,last,"не удалось подобрать давление с требуемой точностью по объёму газа");
             } catch(const MXPhaseIndeterminate&) {
                 unresolved(first,last,"устойчивость активных фаз не подтверждена");
             } catch(const TPSingularError& e) {

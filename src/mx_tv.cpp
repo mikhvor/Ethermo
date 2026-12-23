@@ -56,9 +56,14 @@ static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Spec
                 const auto& state=edge.state.result;
                 const detail::BinaryVolumeStart seed{state.pressure_Pa*r.volume_m3/(gas_constant*r.temperature_K),
                     state.amounts[g].moles,state.amounts[g+1].moles};
-                return finish(probe(edge.logp,&seed));
+                try {return finish(probe(edge.logp,&seed));}
+                catch(const std::runtime_error&) {
+                    // A failed alternative start does not invalidate either
+                    // verified endpoint or change the original diagnosis.
+                    checkpoint();
+                }
             }
-            throw TPNumericalError("Ideal V,T pressure bracket exhausted");
+            throw MXPressureResolutionError();
         }
         auto p=probe(mid);
         if(std::abs(p.residual)<=tolerance)return finish(std::move(p));

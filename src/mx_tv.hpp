@@ -2,6 +2,9 @@
 #include "ideal_equilibrium.hpp"
 
 namespace ethermo {
+struct MXPressureResolutionError final : TPNumericalError {
+    MXPressureResolutionError():TPNumericalError("Ideal V,T pressure bracket exhausted") {}
+};
 // V is approximated by the ideal-gas volume; condensed volumes are unknown.
 // Finds P from Vgas(P)=V, with the same phase groups as solve_ideal_tp.
 struct IdealTVRequest {

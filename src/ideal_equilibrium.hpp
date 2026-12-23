@@ -68,12 +68,14 @@ auto retry_binary_volume(Kernel& kernel,const Phases& phases,std::vector<double>
     }
     for(double n:amounts)if(!(n/scale>0) || !std::isfinite(n/scale))
         throw TPNumericalError("Invalid binary phase amount");
-    std::vector<double> liquid{amounts[1]/scale,amounts[2]/scale},lambda(2),phase_n;
-    std::vector<std::size_t> active;
-    if(phases[1].members[0].a[0]==0)std::swap(liquid[0],liquid[1]);
-    if(!start_condensed_binary(phases,liquid,lambda,phase_n,active))
-        throw TPNumericalError("Invalid binary solution composition");
-    phase_n[0]=amounts[0]/scale;
+    // Each positive component imposes a_i · lambda = g_i + log(x_i).
+    // Solve with the actual stoichiometry, including molecular components.
+    const auto& left=phases[1].members[0];
+    const auto& right=phases[1].members[1];
+    const double n1=amounts[1]/scale,n2=amounts[2]/scale,total=n1+n2;
+    auto lambda=kernel.linear({left.a,right.a},
+        {left.g+std::log(n1/total),right.g+std::log(n2/total)});
+    std::vector<double> phase_n{amounts[0]/scale,total};
     return kernel.solve_active(phases,b,scale,std::move(lambda),std::move(phase_n),{0,1},0,true);
 }
 // Given a verified pure-phase result, check the two consecutive condensed

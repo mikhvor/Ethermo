@@ -54,7 +54,32 @@ void ion_volume_test(const std::vector<Species>& data) {
  try{(void)solve_ion_ideal_tv(tv,data);}catch(const CalculationCancelled&){rejected=true;}
  check(rejected,"ion MX V,T ignored cancellation");
 }
+void molecular_volume_test() {
+ // Two monatomic vapours over an ideal solution of dimers. Both limits
+ // of the pressure search can miss the gas volume at this small V.
+ const std::vector<Species> phases{
+  {"A",{1,0,0,0},false,{},true,5,""},{"B",{0,0,0,1},false,{},true,0,""},
+  {"A2(c)",{2,0,0,0},true,{},true,0,""},{"B2(c)",{0,0,0,2},true,{},true,2,""}};
+ IdealTVRequest tv{1000,1e-7,{1,0,0,1},{"A","B"},{{"A2(c)","B2(c)"}}};
+ for(bool reverse:{false,true}) {
+  if(reverse)std::swap(tv.condensed_groups[0][0],tv.condensed_groups[0][1]);
+  const auto solved=solve_ideal_tv(tv,phases);
+  const auto& state=solved.result;
+  const auto& a=state.amounts;
+  check(a.size()==4 && solved.phase_indices==std::vector<size_t>{0,0,1,1},"molecular phase mapping");
+  const auto ga=a[0].moles,gb=a[1].moles,la=a[reverse?3:2].moles,lb=a[reverse?2:3].moles;
+  check(ga>0 && gb>0 && la>0 && lb>0 && std::abs(ga+2*la-1)<1e-9 &&
+        std::abs(gb+2*lb-1)<1e-9,"molecular element balances");
+  const double scale=gas_constant*tv.temperature_K/(tv.volume_m3*standard_pressure);
+  check(std::abs(2*(5+std::log(ga*scale))-std::log(la/(la+lb)))<1e-9 &&
+        std::abs(2*std::log(gb*scale)-2-std::log(lb/(la+lb)))<1e-9,"molecular chemical potentials");
+  check(std::abs(state.properties.ideal_gas_volume_m3/tv.volume_m3-1)<1e-10 &&
+        std::abs((ga+gb)*scale*standard_pressure/state.pressure_Pa-1)<1e-10 &&
+        state.max_kkt_residual<=1e-9,"molecular pressure verification");
+ }
+}
 int main(){try{
+ molecular_volume_test();
  const auto& data=nasa_species();
  ion_volume_test(data);
  IdealTPRequest tp;tp.temperature_K=1300;tp.pressure_Pa=450000;

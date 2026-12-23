@@ -1,6 +1,6 @@
 #include "dos_parser.hpp"
 #include "dos_report.hpp"
-#include "ideal_equilibrium.hpp"
+#include "mx_tv.hpp"
 #include "json_test.hpp"
 #include "test_sandbox.hpp"
 #include "dos_cancel_test_hook.hpp"
@@ -1962,6 +1962,16 @@ static void verify_mx_interruption_after_root() {
     check(root.hp && root.hp->tp_result.temperature_K==lo && partial.warnings.size()==1 &&
           partial.warnings.front().find("active-set cycle")!=std::string::npos &&
           partial.warnings.front().find("на участке")!=std::string::npos,"MX lost a root after a cycle");
+    DosPoint limited;
+    const auto pressure=[&](double first,double last,InverseDomain domain) {
+        if(first>lo)throw MXPressureResolutionError();
+        return stalled(first,last,domain);
+    };
+    const auto kept=testing::solve_mx_segments_for_test(job,limited,lo,std::nextafter(lo,1300.),{},
+                                                       CalculationBudget{},pressure);
+    check(kept.hp && kept.hp->tp_result.temperature_K==lo && limited.warnings.size()==1 &&
+          limited.warnings.front().find("давление")!=std::string::npos &&
+          limited.warnings.front().find("на участке")!=std::string::npos,"MX lost a root after pressure exhaustion");
 }
 
 int main() {
