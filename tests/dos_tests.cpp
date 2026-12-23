@@ -941,6 +941,16 @@ static void verify_he_ar_composition_grid(const std::vector<Species>& data) {
         }
     }
 
+    for(const std::string feed:{"(40%Ar),(60%Ar)","[He]=1,(100%Ar)","(40%Ar),(N0%Ar),N0=20,60"}) {
+        const auto src="<Ion>P=.1,T=1000,"+feed;
+        const auto control=parse_dos(src+";");
+        const auto constrained=parse_dos(src+",DEL=e-;");
+        check(constrained.elements==control.elements && constrained.components.size()==control.components.size() &&
+              constrained.mixed_element_moles==control.mixed_element_moles &&
+              constrained.composition_points.size()==control.composition_points.size(),
+              "electron exclusion changed the feed");
+    }
+
     // Product constraints must preserve the N feed, including literal zero portions.
     for(const std::string state:{"<Noion>P=.1,T=1500,2500,","<Noion>V=1,T=1500,2500,"})
     for(const std::string feed:{"[Xe]=1,(N0%Xe),(N1%Ar),N0=50,52,N1=50,48",
@@ -1100,6 +1110,19 @@ static void verify_repeated_state_axes() {
     check(ion.ionized && ion.axis=="T" && ion.values==grid.values2,"repeat in ionized job");
     const auto ion_first=parse_dos("<Ion>P=.1,T=1000,P=.2,[He]=1;");
     check(ion_first.ionized && ion_first.axis=="P" && ion_first.values==grid.values,"first pressure list with ions");
+    const std::string neutral_argon=",(100%Ar),FIX=Ar-25.032542304996495,DEL=e-;";
+    const auto excluded_electron=parse_dos("<Ion>P=.1,T=1000,P=.1,.2,T=1000,1500"+neutral_argon);
+    check(excluded_electron.axis=="P" && excluded_electron.values==grid.values &&
+          excluded_electron.axis2=="T" && excluded_electron.values2==grid.values2,
+          "electron exclusion changed continued state lists");
+    const auto excluded_step=parse_dos("<Ion<Step>T=1000,P=.1,P=.1,P=.3"+neutral_argon);
+    check(excluded_step.axis=="P" && excluded_step.values==step.values,
+          "electron exclusion changed continued Step");
+    rejected("<Ion>P=.1,T=1000,P=0"+neutral_argon,"invalid continued pressure with DEL");
+    const auto full_step=parse_dos("<Ion<Step>P=.1,P=.2,T=1000,1,1999"+neutral_argon);
+    check(full_step.values.size()==2 && full_step.values2.size()==1000 &&
+          !supports_constrained_bas(full_step),"electron DEL changed the Step limit or the catalog");
+    rejected("<Ion<Step>P=.1,P=.2,T=1000,1,2000"+neutral_argon,"electron DEL exceeded Step limit");
     const auto fuel_first=parse_dos("<Noion>P=.1,T=1000,P=.2,FUEL=(H2),OX=(O2),ALPHA=1;");
     check(fuel_first.fuel_thermal_axis=="P" && fuel_first.fuel_thermal_values==grid.values,
           "repeated pressure for a fuel pair");

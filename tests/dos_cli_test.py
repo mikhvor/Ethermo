@@ -3804,6 +3804,18 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert "charge" in unbalanced["points"][0]["error"]
     no_electrons=parsed(job(f"<Ion>P=.1,T=2700,{all_ar},DEL=e-;"),3)
     assert "requires candidate e-" in no_electrons["points"][0]["error"]
+    for electron in ("e-", "эл.газ"):
+        neutral=f"(100%Ar),FIX=Ar-{ar_moles:.17g},DEL={electron}"
+        continued="<Ion>P=.1,T=1000,P=.1,.2,T=1000,1500,"
+        points=parsed(job(continued+neutral+";"),0)["points"]
+        assert len(points)==4 and points==parsed(job(f"<Ion>P=.1,.2,T=1000,1500,{neutral};"),0)["points"]
+        series=neutral.replace("(100%Ar)", "(N0%Ar),(50%Ar),N0=20,50")
+        grid=parsed(job(continued+series+";"),0)["points"]
+        assert len(grid)==8
+        for i,p in enumerate(grid):
+            assert p["candidates"]==[] and p["result"]==points[i%4]["result"]
+        charged=parsed(job(continued+all_ar+f",DEL={electron};"),3)["points"]
+        assert len(charged)==4 and all("requires candidate e-" in p["error"] for p in charged)
 
     # Argon supplies all the gas. Graphite is the only free phase after DEL.
     remainder="(3.9948%Ar),(96.0052%C),FIX=Ar-1,DEL=C,C2,C3,C4,C5"

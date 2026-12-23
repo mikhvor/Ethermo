@@ -748,9 +748,9 @@ static bool supports_constrained_grid(const DosJob& job) {
            }) &&
            std::all_of(job.exclusions.begin(),job.exclusions.end(),[&](const auto& entry){
                if(neutral(entry))return true;
-               // Noion already removes electrons. The aliases e- and
-               // эл.газ are resolved by NASA even with a BAS installed.
-               if(entry.electron)return !job.ionized && job.local_astra_catalog_source.empty();
+               // NASA resolves both electron aliases. Under Ion the
+               // charge check belongs to each point, after applying FIX.
+               if(entry.electron)return job.local_astra_catalog_source.empty();
                // Resolve a Noion exclusion before deciding whether it
                // names an installed ion, a NASA ion or neither.
                if(!job.ionized && job.local_astra_catalog_source.empty())return true;
