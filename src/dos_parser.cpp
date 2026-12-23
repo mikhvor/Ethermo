@@ -1133,6 +1133,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     std::optional<double> shock_pressure,shock_velocity; std::vector<std::optional<double>> nozzle_conditions;
     std::array<std::optional<std::vector<double>>,10> variables{};
     std::vector<std::pair<size_t,unsigned>> mole_variables;
+    std::vector<size_t> exclusion_positions;
     bool elements_used=false, components_used=false, repeated_axis=false;
     bool repeated_component=false, zero_literal_portion=false;
     do {
@@ -1372,7 +1373,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
                     }
                     const auto formula=name.substr(formula_start);
                     ElementVector atoms{};
-                    try { if(!electron)atoms=parse_formula(formula,DosFormulaSyntax::astra); }
+                    try { if(!electron)atoms=parse_formula_composition(formula,DosFormulaSyntax::astra); }
                     catch(const std::exception& e){fail(std::string("invalid DEL species: ")+e.what());}
                     if(std::any_of(j.exclusions.begin(),j.exclusions.end(),[&](const DosExclusion& x){
                         if(x.condensed!=condensed || x.charge!=charge || x.electron!=electron || x.atoms!=atoms)return false;
@@ -1380,6 +1381,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
                         const auto previous_start=(x.condensed || x.charge!=0)?x.source_name.find('*')+1:0;
                         return upper(x.source_name.substr(previous_start))==upper(formula);
                     }))fail("duplicate DEL species");
+                    exclusion_positions.push_back(species_start);
                     j.exclusions.push_back({name,atoms,condensed,charge,electron});
                     if(j.exclusions.size()>20)fail("DEL supports at most 20 species");
                     if(peek()!=',')break;
@@ -1466,6 +1468,27 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     }
     const bool fuel_input=bool(j.fuel) || bool(j.oxidizer) || !alphas.empty();
     const bool plain_state=!shock_pressure && !shock_velocity && !fuel_input && nozzle_conditions.empty();
+    // DEL can precede the fields that determine the mode. Look up absent
+    // gases by their full formula, checking overflow on the known masses.
+    const bool optional_gas=!table_header && nozzle_conditions.empty() && ordinary_or_fuel_equilibrium(j);
+    for(size_t i=0;i<j.exclusions.size();++i) {
+        const auto& entry=j.exclusions[i];
+        if(entry.electron)continue;
+        auto checked=entry.atoms;
+        if(optional_gas && !entry.condensed && (!entry.charge || !j.ionized)) {
+            bool any_known=false;
+            for(size_t e=0;e<checked.size();++e)if(checked[e]>0) {
+                if(atomic_mass_g_mol(e))any_known=true;
+                else checked[e]=0;
+            }
+            if(!any_known)continue;
+        }
+        try {molar_mass(checked);}
+        catch(const std::exception& e) {
+            pos=exclusion_positions[i];
+            fail(std::string("invalid DEL species: ")+e.what());
+        }
+    }
     // Exclusions of already disabled ions have no effect on a feed.
     const bool inactive_only=!table_header && !j.ionized && j.fixed_species.empty() &&
         ordinary_dos_mode(j) && !j.exclusions.empty() &&

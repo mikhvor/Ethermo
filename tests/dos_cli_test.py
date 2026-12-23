@@ -3549,6 +3549,32 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         skipped = parsed(job(ar_grid+",DEL="+unknown+";"),0)
         assert skipped["excluded_species"] == [] and skipped["warnings"] == no_exclusion["warnings"]
         assert skipped["points"] == no_exclusion["points"]
+    # Missing atomic masses must not prevent a directory lookup for an
+    # ignored gas. Unknown ions under Noion are silent, unknown gases warn.
+    mole_grid = "P=.1,T=1000,[He]=N0,[Ar]=1,N0=0,1"
+    for source in (mole_grid, "V=1,T=1000,(N0%He),(80%Ar),N0=20,50"):
+        base = parsed(job("<Noion>"+source+";"), 0)
+        for text in (source+",DEL=+2*Ru", "DEL=+2*Ru,"+source):
+            skipped = parsed(job("<Noion>"+text+";"), 0)
+            assert skipped["points"] == base["points"] and skipped["warnings"] == base["warnings"]
+            assert skipped["excluded_species"] == []
+        for mode in ("<Noion>", "<Ion>"):
+            reference = parsed(job(mode+source+",DEL=+1*He;"), 0)
+            mixed = parsed(job(mode+source+",DEL=Ru9,+1*He,Tc2;"), 0)
+            assert mixed["points"] == reference["points"]
+            assert mixed["excluded_species"] == [{"input":"+1*He", "resolved":"He+"}]
+            for name in ("Ru9", "Tc2"):
+                assert sum("DEL="+name in w for w in mixed["warnings"]) == 1
+    fuel = "<Noion>P=.1,T=1600,FUEL=(H2),OX=(O2),ALPHA=1,2"
+    assert parsed(job(fuel+",DEL=+2*Ru,Ru9;"), 0)["points"] == parsed(job(fuel+";"), 0)["points"]
+    series = parsed(job("<Noion>DEL=Ru9,P=.1,T=1000,(N0%Ru),(100%Ar),N0=0,1,0;"), 3)
+    assert [p["status"] for p in series["points"]] == ["ok", "error", "ok"]
+    assert "Atomic mass unavailable for Ru" in series["points"][1]["error"]
+    assert series["points"][0]["result"] == series["points"][2]["result"]
+    for invalid in ("DEL=+2*Xx", "DEL=Ru0", "DEL=+2*Ru0", "DEL=Ru1e999", "DEL=Ru2Ar1e308",
+                    "DEL=Ar1e308", "DEL=+0*Ru", "DEL=K*Ru", "FIX=Ru-.1"):
+        assert job("<Noion>"+mole_grid+","+invalid+";").returncode == 2
+    assert job("<Ion>"+mole_grid+",DEL=+1*Ru;").returncode == 2
     mixed = parsed(job(ar_grid+",DEL=+2*Ar,+1*Ar,-1*Ar99,e-;"),0)
     assert mixed["excluded_species"] == ar_exclusion + [{"input":"e-", "resolved":"e-"}]
     assert mixed["points"] == no_exclusion["points"]
