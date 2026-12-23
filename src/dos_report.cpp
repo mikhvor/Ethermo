@@ -1052,6 +1052,19 @@ void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosR
                 if(present && (std::count_if(data.begin(),data.end(),krb_row)==1 ||
                     std::count_if(job.inactive_bas_exclusions.begin(),job.inactive_bas_exclusions.end(),krb_row)==1))
                     message+=". Для исключения молекулы калия и рубидия укажите DEL=K1Rb.";
+            } else if(!excluded.condensed && !excluded.charge && !excluded.electron) {
+                const auto grouped=grouped_astra_formula(input_name);
+                if(!grouped.empty()) {
+                    const auto candidate=formula_spelling(grouped);
+                    const auto known=[&](const Species& row){
+                        checkpoint();
+                        return !row.synthetic && !row.condensed && !row.charge && row.atoms==excluded.atoms &&
+                               catalog_formula_matches(row.name,false,0,candidate);
+                    };
+                    if(std::count_if(catalog.begin(),catalog.end(),known)==1)
+                        message+=". Для "+std::string(operation)+" проверьте запись "+grouped+
+                                 " с числовым индексом вместо повтора элемента.";
+                }
             }
             throw std::runtime_error(message);
         }

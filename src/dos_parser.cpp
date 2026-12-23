@@ -282,7 +282,8 @@ public:
 };
 }
 
-static ElementVector parse_formula_composition(const std::string& f,DosFormulaSyntax syntax) {
+static ElementVector parse_formula_composition(const std::string& f,DosFormulaSyntax syntax,
+                                                std::vector<size_t>* order=nullptr) {
     if(f.empty()) throw std::runtime_error("Empty formula");
     ElementVector a{}; size_t p=0;
     while(p<f.size()) {
@@ -318,6 +319,7 @@ static ElementVector parse_formula_composition(const std::string& f,DosFormulaSy
         if(start<p) { const char* b=f.data()+start; const char* e=f.data()+p; auto r=std::from_chars(b,e,n,std::chars_format::general); if(r.ec!=std::errc{}||r.ptr!=e||!std::isfinite(n)||n<=0)throw std::runtime_error("Invalid formula coefficient"); }
         if(syntax==DosFormulaSyntax::astra && symbol.size()==1 && start==p && p<f.size())
             throw std::runtime_error("ASTRA requires an explicit 1 after a non-final one-letter element: "+symbol);
+        if(order)order->push_back(*k);
         const double previous=a[*k], sum=previous+n;
         if(!std::isfinite(sum))throw std::runtime_error("Formula overflow");
         if(previous>0 && (sum==previous || sum==n))throw std::runtime_error("Formula elemental contribution cannot be represented");
@@ -332,6 +334,26 @@ static ElementVector parse_formula(const std::string& f,DosFormulaSyntax syntax)
 }
 ElementVector formula_atoms(const std::string& f) {return parse_formula(f,DosFormulaSyntax::conventional);}
 ElementVector astra_formula_atoms(const std::string& f) {return parse_formula(f,DosFormulaSyntax::astra);}
+
+std::string grouped_astra_formula(const std::string& formula) {
+    std::vector<size_t> order;
+    const auto atoms=parse_formula_composition(formula,DosFormulaSyntax::astra,&order);
+    const auto end=std::unique(order.begin(),order.end());
+    if(end==order.end())return {};
+    order.erase(end,order.end());
+    std::array<bool,element_count> seen{};
+    std::string result;
+    for(const auto i:order) {
+        // Keep separate runs distinct, e.g. CH3OCH3 cannot be regrouped
+        // into a formula for a different isomer.
+        if(seen[i] || atoms[i]!=std::floor(atoms[i]) || atoms[i]>std::numeric_limits<unsigned>::max())return {};
+        seen[i]=true;
+        result+=element_symbols[i];
+        if(atoms[i]!=1 || (element_symbols[i].size()==1 && i!=order.back()))
+            result+=std::to_string(static_cast<unsigned>(atoms[i]));
+    }
+    return result;
+}
 
 std::string astra_formula_from_conventional(const std::string& formula) {
     const auto atoms=formula_atoms(formula);

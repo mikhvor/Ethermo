@@ -4014,6 +4014,19 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     for duplicate in ("e-,ЭЛ.ГАЗ", "эл.газ,e-"):
         bad = job(ar_grid+",DEL="+duplicate+";")
         assert bad.returncode == 2 and not bad.stdout and b"duplicate DEL" in bad.stderr
+    # A name with repeated element symbols may refer to a different
+    # product. Only suggest a spelling that the current catalog resolves.
+    for repeated, formula in (("H1H", "H2"), ("O1O", "O2"), ("H1H1O", "H2O")):
+        for operation, suffix in (("DEL", ""), ("FIX", "-.1")):
+            prefix = f"<Noion>P=.1,T=3000,(80%{formula}),(20%Ar),{operation}="
+            bad = job(prefix + repeated + suffix + ";")
+            assert bad.returncode == 2 and not bad.stdout
+            message = bad.stderr.decode("utf-8")
+            assert f"{operation} species is unavailable: {repeated}" in message
+            assert f"проверьте запись {formula} " in message
+            assert job(prefix + formula + suffix + ";").returncode in (0, 3)
+    nonadjacent = job("<Noion>P=.1,T=3000,(100%H2O),DEL=H1O1H;")
+    assert nonadjacent.returncode == 2 and "проверьте запись" not in nonadjacent.stderr.decode("utf-8")
     ion_spec = "<Ion>P=.1,T=9000,[He]=1,[Ar]=1"
     assert "Ar+" in parsed(job(ion_spec+";"),0)["points"][0]["candidates"]
     ion_del = parsed(job(ion_spec+",DEL=+1*Ar;"),0)
