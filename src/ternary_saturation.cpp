@@ -409,7 +409,8 @@ struct Search {
             }
             const auto gas=vapor(lambda,coefficients);
             double log_n=log_scale+gas.log_z;
-            if(condensed) {
+            const bool gas_free=condensed || (!at_volume() && c!=none);
+            if(gas_free) {
                 if(!(gas.log_z<log_scale-1e-8))return {};
                 log_n=-infinity;
             } else if(!at_volume()) {
@@ -425,14 +426,14 @@ struct Search {
                 if(!(std::abs(gas.positive-log_sum(gas.negative,required))<=1e-10))return {};
             }
             const double n=std::exp(log_n);
-            if((!condensed && !(n>0)) || !std::isfinite(n))return {};
+            if((!gas_free && !(n>0)) || !std::isfinite(n))return {};
             Triple remainder{};
             for(Index e=0;e<3;++e)remainder[e]=feed[e]-n*gas.mean[e];
             SaturationCandidate result;
             if(c!=none) {
                 // Project the vapor before subtracting it from the feed.
                 // A trace can be below one ULP of each bulk quantity.
-                const double z=projected_remainder(target,gas.positive,gas.negative,log_scale)
+                const double z=(gas_free ? target : projected_remainder(target,gas.positive,gas.negative,log_scale))
                               /(exact_centered_determinant(solid_atoms[c],u,v)*(reversed?-1.:1.));
                 if(!(z>0))return {};
                 result.solids.emplace_back(c,z);
@@ -451,7 +452,7 @@ struct Search {
                 }
             }
             const auto quantity=[&](const Triple& phase,const Triple& other) {
-                if(condensed)return feed_projection(other,third)/exact_centered_determinant(phase,other,third);
+                if(gas_free)return feed_projection(other,third)/exact_centered_determinant(phase,other,third);
                 const auto projected=projection(other,third);
                 double plus=-infinity,minus=-infinity;
                 for(Index j=0;j<weights.size();++j) {
@@ -489,6 +490,11 @@ struct Search {
             result.iterations=iterations;
             return result;
         };
+        // At fixed P an excess can enter a third condensate instead
+        // of a vapor. With the projection oriented towards positive
+        // inventory, only the upper bound has the required sign.
+        if(allow_condensed && !at_volume() && target>0 && upper!=none)
+            if(auto result=candidate(hi,upper))return result;
         if(at_volume()) {
             if(lower!=none)if(auto result=candidate(lo,lower))return result;
             if(upper!=none)if(auto result=candidate(hi,upper))return result;

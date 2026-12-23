@@ -1558,6 +1558,27 @@ void check_fluoride_solutions(const std::filesystem::path& path) {
                   std::abs(n.at("F2")/1.53984720607e-16-1)<1e-7,"MX lost excess fluorine");
         else if(ion)check(n.at("K+")>0 && n.at("F-")>0 && n.at("e-")>0,"MX fluoride missing ions");
     }
+    // The small excess of alkali metal left by rounding cannot stay
+    // gaseous at these temperatures. Check the separate pure phase.
+    for(bool ion:{false,true})for(bool sodium:{false,true}) {
+        const auto feed=sodium ? "(90%Na1F),(10%K1F)" : "(10%Na1F),(90%K1F)";
+        auto job=parse_dos(std::string(ion?"<Ion>":"<Noion>")+"P=.1,T=500,900,"+feed+",MX2=K*K1F,K*Na1F;");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        check(report.points.size()==2,"MX fluoride phase count");
+        for(const auto& point:report.points) {
+            const auto& state=direct_state(point);
+            const double excess=sodium ? 0x1p-49 : 0x1.8p-50;
+            double metal=0;
+            for(const auto& a:state.amounts) {
+                if(a.name=="NaF(c)" || a.name=="KF(c)")check(a.solution_group==2 && a.moles>0,"MX2 salt identity");
+                else if(a.name==(sodium?"Na(c)":"K(c)") && !a.solution_group)metal=a.moles;
+                else check(a.moles==0,"unexpected vapor or pure solid in fluoride equilibrium");
+            }
+            check(state.max_kkt_residual<1e-9 && state.properties.ideal_gas_volume_m3==0 &&
+                  std::abs(metal/excess-1)<1e-9,"MX lost pure trace metal");
+        }
+    }
 }
 
 void check_halide_gas_traces(const std::filesystem::path& path) {

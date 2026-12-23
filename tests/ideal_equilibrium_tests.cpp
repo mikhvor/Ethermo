@@ -112,6 +112,16 @@ void shared_element_test(){
  const auto bounded=solve_ideal_tp(q,data);
  check(bounded.result.properties.ideal_gas_volume_m3==0 && bounded.result.amounts.at(3).moles==0,
        "missed gas-free solution near a competing solid");
+ // A deficit in X now leaves A in the pure solid. The same excess
+ // must instead enter the vapor, since a negative solid is impossible.
+ q.element_moles[2]=1-0x1p-49;
+ const auto solid=solve_ideal_tp(q,data);
+ check(solid.result.properties.ideal_gas_volume_m3==0 &&
+       std::abs(solid.result.amounts.at(3).moles/0x1p-49-1)<1e-10,"lost third solid in traces");
+ q.element_moles[2]=1+0x1p-49;
+ const auto vapor=solve_ideal_tp(q,data);
+ check(vapor.result.properties.ideal_gas_volume_m3>0 && vapor.result.amounts.at(3).moles==0,
+       "incorrect sign of excess at pure-solid boundary");
 }
 void oxide_vapor_test(){
  const auto& data=nasa_species();
