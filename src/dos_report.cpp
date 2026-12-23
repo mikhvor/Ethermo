@@ -979,6 +979,23 @@ std::unique_ptr<DosJob> skip_missing_gases(const DosJob& job,const std::vector<S
 }
 
 namespace {
+bool nasa_with_bas_ions(const DosJob& job) {
+    return job.ionized && !job.inactive_bas_exclusions.empty() && job.local_astra_catalog_source.empty() &&
+           !job.astra_user_database && !job.astra_overlay_database && ordinary_dos_mode(job);
+}
+
+bool inactive_del(const DosJob& job,const DosExclusion& excluded,bool check_spelling) {
+    for(const auto& row:job.inactive_bas_exclusions) {
+        if(row.atoms!=excluded.atoms || row.condensed!=excluded.condensed || row.charge!=excluded.charge)continue;
+        if(!check_spelling)return true;
+        const auto& name=excluded.source_name;
+        const auto star=name.find('*');
+        if(catalog_formula_matches(row.name,row.condensed,row.charge,
+            formula_spelling(star==std::string::npos ? name : name.substr(star+1))))return true;
+    }
+    return false;
+}
+
 // Use the same identity checks for direct calculations and segmented searches.
 void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosResult& result,
                          const CalculationBudget* budget=nullptr,const BasFallback* fallback=nullptr) {
@@ -1040,15 +1057,9 @@ void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosR
         const auto& inactive=job.inactive_bas_exclusions;
         const bool inactive_ion=noion && excluded.charge!=0 && !excluded.electron;
         const bool inactive_incomp=job.incomp_base && !excluded.electron;
-        const bool absent=(job.local_astra_catalog_source=="ASTRA.BAS" || inactive_ion || inactive_incomp) &&
-            std::any_of(inactive.begin(),inactive.end(),[&](const auto& row){
-                if(row.atoms!=excluded.atoms || row.condensed!=excluded.condensed || row.charge!=excluded.charge)return false;
-                if(!inactive_ion && !inactive_incomp)return true;
-                const auto star=excluded.source_name.find('*');
-                const auto& name=excluded.source_name;
-                return catalog_formula_matches(row.name,row.condensed,row.charge,
-                    formula_spelling(star==std::string::npos ? name : name.substr(star+1)));
-            });
+        const bool bas_ion=excluded.charge && !excluded.electron && nasa_with_bas_ions(job) && &data==&nasa_species();
+        const bool absent=(job.local_astra_catalog_source=="ASTRA.BAS" || inactive_ion || inactive_incomp || bas_ion) &&
+                          inactive_del(job,excluded,inactive_ion || inactive_incomp || bas_ion);
         // A DEL verified in BAS may only apply to another N composition.
         // Keep its name for this row without requiring a NASA counterpart.
         const bool absent_here=fallback && fallback->feed && !excluded.electron &&
@@ -1368,6 +1379,13 @@ DosPreparedPoint dos_prepare_point(const DosJob& job,const DosPointLayout& layou
         };
         apply_axis(layout.fuel_thermal?job.fuel_thermal_axis:job.axis,p.first);
         if(layout.two_axes)apply_axis(job.axis2,p.second);
+        // A job-wide NASA switch retains BAS-only ions for DEL reporting.
+        // As with a point-wise switch, fail only feeds that need the ion.
+        if(nasa_with_bas_ions(job))
+            for(const auto& excluded:job.exclusions)
+                if(excluded.charge && !excluded.electron && dos_species_compatible(excluded.atoms,*p.elements) &&
+                   inactive_del(job,excluded,true))
+                    throw std::runtime_error("DEL species is unavailable: "+excluded.source_name);
     } catch(const std::exception& e){p.error=e.what();}
     return p;
 }

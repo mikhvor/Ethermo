@@ -2616,6 +2616,53 @@ void check_dos_examples(const std::filesystem::path& path) {
     }
 }
 
+void check_nasa_job_exclusions(const std::filesystem::path& path) {
+    const auto run=[&](const std::string& input) {
+        auto job=parse_dos("<Ion>"+input+";");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        return execute_dos(job,{},nasa_species());
+    };
+    auto fixed=parse_dos("<Ion>P=.1,I=2291,[K]=1,[Ar]=1,[Ni]=N0,N0=1,0,DEL=+1*Ni,FIX=-1*K-.001;");
+    apply_local_astra_catalog(fixed,path.parent_path()/"data"/"unused-index-test.txt");
+    const auto inputs=prepare_dos_segment_inputs(fixed,nasa_species());
+    check(inputs.size()==2 && inputs[0].input_error.find("+1*Ni")!=std::string::npos &&
+          inputs[1].input_error.empty() && inputs[1].excluded_species.empty() && inputs[1].fixed_species.size()==1,
+          "segmented FIX search lost the feed-specific Ni+ check");
+    // K2 selects NASA for the entire job. Only the rows with nickel
+    // require a NASA counterpart to the ion verified in ASTRA.BAS.
+    for(const std::string axis:{"P=.1","V=1"}) {
+        const auto prefix=axis+",T=2500,3000,[K]=1,[Ar]=1,";
+        const auto reference=run(prefix+"DEL=K2");
+        const auto solo=run(prefix+"DEL=K2,+1*Ni");
+        check(solo.excluded_species==std::vector<std::string>{"K2","Ni+"} &&
+              solo.job.local_astra_catalog_source.empty(),"lost verified Ni+ on a job-wide switch to NASA");
+        for(bool reverse:{false,true}) {
+            const auto grid=run(prefix+"[Ni]=N0,N0="+(reverse?"1,0":"0,1")+",DEL=+1*Ni01,K2");
+            check(grid.points.size()==4 && grid.excluded_species==std::vector<std::string>{"Ni+","K2"},
+                  "mixed DEL order changed on NASA switch");
+            for(unsigned i=0;i<2;++i) {
+                const auto& expected=direct_state(reference.points.at(i));
+                for(const auto* p:{&solo.points.at(i),&grid.points.at((reverse?2:0)+i)}) {
+                    const auto& state=direct_state(*p);
+                    check(state.properties.enthalpy_J==expected.properties.enthalpy_J &&
+                          state.pressure_Pa==expected.pressure_Pa && p->candidates==reference.points[i].candidates &&
+                          std::find(p->candidates.begin(),p->candidates.end(),"K2")==p->candidates.end(),
+                          "inactive Ni+ changed K/Ar or re-enabled K2");
+                }
+                const auto& failed=grid.points.at((reverse?0:2)+i);
+                check(!failed.output && !failed.skipped && failed.error.find("+1*Ni01")!=std::string::npos,
+                      "active missing Ni+ did not get a row error");
+            }
+        }
+        for(const auto* del:{"K2,+2*Ni","K2,+1*Ni,+1*Ni01"}) {
+            bool rejected=false;
+            try {(void)run(prefix+"DEL="+del);}
+            catch(const std::runtime_error& e) {rejected=std::string(e.what()).find("DEL")!=std::string::npos;}
+            check(rejected,"unknown or duplicate ion accepted");
+        }
+    }
+}
+
 void check_zirconium_hint(const std::filesystem::path& path) {
     // ASTRA EXAMPLE5. Preserve the default bracket until the user applies
     // the suggested range, then use the same BAS snapshot and electron.
@@ -2732,6 +2779,7 @@ void check_installed(const std::filesystem::path& path) {
         check_halide_gas_traces(path);
         check_mixed_halide_traces(path);
         check_dos_examples(path);
+        check_nasa_job_exclusions(path);
         check_zirconium_hint(path);
         check_gap_hints(path);
         check_binary_vapor_excess(path);

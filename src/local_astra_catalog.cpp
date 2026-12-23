@@ -275,6 +275,11 @@ std::vector<Species> load_bas_rows(DosJob& job,std::string_view bytes,
     return active;
 }
 
+bool matches_ion(const Species& row,const DosExclusion& entry,const std::string& spelling) {
+    return !row.synthetic && !row.condensed && row.charge==entry.charge && row.atoms==entry.atoms &&
+           catalog_formula_matches(row.name,false,row.charge,spelling);
+}
+
 // Resolve disabled ions before choosing a data source. Unknown DEL
 // entries cannot mask a text supplement. A NASA calculation can retain
 // BAS identities in its report without using their thermodynamic data.
@@ -299,10 +304,7 @@ bool prepare_noion_exclusions(DosJob& job,const fs::path& file,std::optional<std
     for(const auto& entry:job.exclusions) {
         if(entry.charge && !entry.electron) {
             const auto spelling=formula_spelling(entry.source_name.substr(entry.source_name.find('*')+1));
-            const auto matches=[&](const Species& row){
-                return !row.synthetic && !row.condensed && row.charge==entry.charge && row.atoms==entry.atoms &&
-                       catalog_formula_matches(row.name,false,row.charge,spelling);
-            };
+            const auto matches=[&](const Species& row){return matches_ion(row,entry,spelling);};
             const auto found=std::find_if(identities.begin(),identities.end(),matches);
             if(found!=identities.end()) {
                 auto& inactive=job.inactive_bas_exclusions;
@@ -375,6 +377,11 @@ bool prepare_gas_exclusions(DosJob& job,const fs::path& file,std::optional<std::
         if(entry.source_name.size()==3 && formula_spelling(entry.source_name)=="KRB")
             formulas.push_back(astra_formula_atoms("K1Rb"));
     }
+    // A neutral DEL or a FIX can select NASA before we load any BAS
+    // products. Keep the requested ion names for feeds without their atoms.
+    if(job.ionized && (!formulas.empty() || !job.fixed_species.empty()))
+        for(const auto& entry:job.exclusions)
+            if(entry.charge && !entry.electron && !entry.condensed)formulas.push_back(entry.atoms);
     if(formulas.empty())return use_nasa;
     const auto path=dos_io_path(file.parent_path().parent_path()/"ASTRA.BAS");
     if(!snapshot && catalog_exists(path))snapshot=read_catalog(path);
@@ -870,6 +877,19 @@ void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
     // Keep BAS-only gas names for DEL, without mixing thermodynamic data.
     if(identities.empty() || job.incomp_base || job.local_astra_catalog_source=="ASTRA.BAS")return;
     const auto& builtin=nasa_species();
+    if(job.ionized)for(const auto& entry:job.exclusions) {
+        if(!entry.charge || entry.electron || entry.condensed)continue;
+        const auto missing=[&](const auto& atoms){return !dos_species_compatible(entry.atoms,atoms);};
+        if(job.composition_points.empty() ? !missing(job.elements) :
+           std::none_of(job.composition_points.begin(),job.composition_points.end(),[&](const auto& p){
+               return p.elements && missing(*p.elements);
+           }))continue;
+        const auto spelling=formula_spelling(entry.source_name.substr(entry.source_name.find('*')+1));
+        const auto matches=[&](const Species& row){return matches_ion(row,entry,spelling);};
+        auto& inactive=job.inactive_bas_exclusions;
+        if(std::any_of(builtin.begin(),builtin.end(),matches) || std::any_of(inactive.begin(),inactive.end(),matches))continue;
+        for(const auto& row:identities)if(matches(row))inactive.push_back(row);
+    }
     for(auto& row:identities)if(!row.condensed && !row.charge) {
         const auto spelling=formula_spelling(row.name);
         const auto matches=[&](const auto& gas){return neutral_gas_matches(gas,row.atoms,spelling);};
