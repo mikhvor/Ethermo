@@ -2580,6 +2580,21 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert abs(ws_state["pressure_Pa"]/300000-1)<1e-5
     assert abs(ws_doc["input"]["shock_velocity_m_s"]/jump-1)<1e-12
     assert "scanned_pressure_range_Pa" in ws_doc["points"][0]["shock_velocity"]
+    # The upstream volume is independent of the optional component densities.
+    # ASTRA uses the weighted enthalpy only when every portion has one.
+    for condition in ("PS=.3","WS=500"):
+        prefix=f"<Noion<Shock>P=.1,V=2.5,{condition},"
+        args=("--candidates","N2,O2","--t-min","800","--t-max","2000")
+        direct=parsed(job(prefix+"I=600,(80%N2),(20%O2);",*args),0)
+        complete=parsed(job(prefix+"I=0,(80%N2[500 $ 1.25]),(20%O2[1000 $ 1.43]);",*args),0)
+        partial=parsed(job(prefix+"I=600,(80%N2[500]),(20%O2);",*args),0)
+        assert any("Component enthalpies replaced" in w for w in complete["warnings"])
+        assert any("Component enthalpies are incomplete" in w for w in partial["warnings"])
+        assert complete["points"][0]["initial_mixture_density_status"]=="available"
+        for variant in (complete,partial):
+            assert variant["input"]["initial_enthalpy_kJ_kg"]==600
+            assert variant["input"]["volume_m3_kg"]==2.5
+            assert variant["points"][0]["result"]==direct["points"][0]["result"]
     # Default WS retains an ordinary complete result when the original range works.
     ws_default=parsed(job(ws_input),0)
     assert ws_default["status"]=="complete" and "shock_segment_search" not in ws_default["points"][0]

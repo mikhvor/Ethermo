@@ -254,12 +254,18 @@ int main(){try{
  check(s.shock && s.shock_final_pressure_MPa && *s.shock_final_pressure_MPa==50 && s.hp && s.volume_m3_kg==.085 && s.axis.empty(),"shock parse");
  auto st=parse_dos("<InTE<Shock>I=1,P=2,V=.1,PS=4,(100%N2);");
  check(st.shock && std::abs(st.pressure_MPa-.196133)<1e-12 && std::abs(*st.shock_final_pressure_MPa-.392266)<1e-12 && std::abs(st.enthalpy_kJ_kg-4.184)<1e-12,"shock technical units");
+ const auto component_ps=parse_dos("<Shock<Noion>P=.1,I=0,V=2.5,PS=.3,(40%N2[500]),(10%O2[1000]);");
+ check(component_ps.shock && component_ps.enthalpy_kJ_kg==600 && component_ps.volume_m3_kg==2.5 &&
+       component_ps.shock_final_pressure_MPa==.3,"Shock PS did not normalize component enthalpies");
+ const auto component_ws=parse_dos("<Shock<InTE>P=.1,I=0,V=2.5,WS=500,(80%N2[500 $ 1.25]),(20%O2[1000 $ 1.43]);");
+ check(component_ws.shock && std::abs(component_ws.enthalpy_kJ_kg-600*4.184)<1e-10 &&
+       component_ws.volume_m3_kg==2.5 && component_ws.shock_velocity_m_s==500,"Shock WS component units or volume");
  auto sw=parse_dos("<Shock<Noion>WS=1500,V=.085,[N]=2,I=.1,P=.01;");
  check(sw.shock && sw.shock_velocity_m_s && *sw.shock_velocity_m_s==1500 && !sw.shock_final_pressure_MPa && sw.hp && sw.axis.empty(),"shock WS parse");
  auto swt=parse_dos("<InTE<Shock>I=1,P=2,V=.1,WS=1500,(100%N2);");
  check(swt.shock && swt.shock_velocity_m_s && *swt.shock_velocity_m_s==1500 && std::abs(swt.enthalpy_kJ_kg-4.184)<1e-12 && std::abs(swt.pressure_MPa-.196133)<1e-12,"shock WS technical units");
  for(const auto* x:{"<Shock>P=1,I=0,V=1,WS=0,[N]=2;","<Shock>P=1,I=0,V=1,WS=-1,[N]=2;","<Shock>P=1,I=0,V=1,WS=1e999,[N]=2;","<Shock>P=1,I=0,V=1,WS=2,WS=3,[N]=2;","<Shock>P=1,I=0,V=0,WS=2,[N]=2;","P=1,T=1000,WS=2,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,WS=3,[N]=2;","<Shock>P=1,I=0,V=1,WS=3,PA=.1,[N]=2;","<Shock>P=1,2,I=0,V=1,WS=3,[N]=2;"})reject(x);
- for(const auto* x:{"<Shock>P=1,I=0,V=1,[N]=2;","<Shock>P=1,I=0,V=1,PS=.9,[N]=2;","<Shock>P=1,I=0,V=0,PS=2,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,WS=3,[N]=2;","P=1,T=1000,PS=2,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,PA=.1,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,PS=3,[N]=2;","<Shock>P=1,2,I=0,V=1,PS=3,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,(100%N2[1]);","P=1,T=1000,PA=KPjunk,[N]=2;","P=1,T=1000,PA=KP,,[N]=2;","P=1,T=1000,PA=KP,.1,KP,.2,KP,.3,KP,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,PA=KP,[N]=2;","P=1,T=1000,PA=KP,FIX=N2-.1,[N]=2;","P=1,T=1000,PA=1,[N]=2;","P=1,T=1000,PA=0,[N]=2;","P=1,T=1000,PA=.1,.2,.3,.4,.5,.6,.7,[N]=2;","P=1,T=1000,PA=.1,MX1=k*Na,[Na]=1;","P=1,T=1000,PA=.1,FIX=N2-.1,[N]=2;","<Shock>P=1,I=0,V=1,WS=2,(N1%N2),N1=100;"})reject(x);
+ for(const auto* x:{"<Shock>P=1,I=0,V=1,[N]=2;","<Shock>P=1,I=0,V=1,PS=.9,[N]=2;","<Shock>P=1,I=0,V=0,PS=2,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,WS=3,[N]=2;","P=1,T=1000,PS=2,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,PA=.1,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,PS=3,[N]=2;","<Shock>P=1,2,I=0,V=1,PS=3,[N]=2;","<Shock>P=1,V=1,PS=2,(100%N2[1]);","P=1,T=1000,PA=KPjunk,[N]=2;","P=1,T=1000,PA=KP,,[N]=2;","P=1,T=1000,PA=KP,.1,KP,.2,KP,.3,KP,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,PA=KP,[N]=2;","P=1,T=1000,PA=KP,FIX=N2-.1,[N]=2;","P=1,T=1000,PA=1,[N]=2;","P=1,T=1000,PA=0,[N]=2;","P=1,T=1000,PA=.1,.2,.3,.4,.5,.6,.7,[N]=2;","P=1,T=1000,PA=.1,MX1=k*Na,[Na]=1;","P=1,T=1000,PA=.1,FIX=N2-.1,[N]=2;","<Shock>P=1,I=0,V=1,WS=2,(N1%N2),N1=100;"})reject(x);
  for(const std::string kind:{"FOTH","DOTH","PA"}) {
     const auto request="P=10,T=2000,"+kind+"=2,KP,"+kind+"=3,[Ar]=1;";
     const auto combined=parse_dos(request);

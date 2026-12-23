@@ -1484,8 +1484,6 @@ DosJob Parser::parse(const AstraHeader* catalog) {
         if(!chamber_grid && (step || std::any_of(state.begin(),state.end(),[](const auto& x){return x.second.size()!=1;})))
             fail("Step and thermodynamic series require a P,T or P,I chamber without Shock");
         if(!j.shock && !(pt||pi))fail("PA requires P,T or P,I");
-        if(j.shock && std::any_of(j.components.begin(),j.components.end(),[](const DosComponent& c){return c.enthalpy_kJ_kg.has_value();}))
-            fail("Shock does not support component energies");
     }
     if(!table_header && !j.ionized && has_charged_fix(j))fail("charged FIX requires Ion model");
     if((vt||vu||vs) && (!plain_state || !ordinary_dos_mode(j)) &&
