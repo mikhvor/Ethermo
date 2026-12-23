@@ -38,6 +38,7 @@ struct GasFractionUnderflow : std::runtime_error { using std::runtime_error::run
 
 // Only a verified target miss permits trying another temperature segment.
 struct InverseRootNotBracketed : std::runtime_error { using std::runtime_error::runtime_error; };
+struct HPEnthalpyBelowRange final : InverseRootNotBracketed { using InverseRootNotBracketed::InverseRootNotBracketed; };
 enum class InverseDomain { interval, table_node };
 constexpr bool valid_inverse_domain(InverseDomain domain, double lo, double hi) {
     return (domain==InverseDomain::interval && lo<hi) || (domain==InverseDomain::table_node && lo==hi);

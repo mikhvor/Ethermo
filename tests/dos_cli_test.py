@@ -1538,6 +1538,19 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
             assert manual[0]["result"] == hot["result"]
             assert "Проверенный интервал" not in job(hint_series, *bounds, "--dos-output").stdout.decode("utf-8")
 
+    # NoSol with a gas-only mixture still needs a verified range for each
+    # failed energy point. Keep the requested pressure and composition order.
+    nosol_hint = "<Noion<NoSol>P=.2,.3,I=850,900,(50%Ar[850]),(50%He);"
+    cold_series = parsed(job(nosol_hint), 3)["points"]
+    explicit = parsed(job(nosol_hint, "--t-min", "1000", "--t-max", "4000"), 3)["points"]
+    reference = parsed(job(nosol_hint, "--t-min", "300", "--t-max", "1000"), 0)["points"]
+    assert len(cold_series) == len(explicit) == len(reference) == 4
+    for original, bounded, solved in zip(cold_series, explicit, reference):
+        assert original["status"] == bounded["status"] == "error" and "temperature_hint" not in bounded
+        interval = original["temperature_hint"]
+        assert interval["range_K"] == [300, 1000] and not interval["nasa_fallback"]
+        assert abs(interval["temperature_K"] - solved["result"]["tp_result"]["temperature_K"]) < 1e-4
+
     # Initial density is a separate input property, not the equilibrium volume.
     dens_args=("--candidates", "N2,O2")
     energy_args=("--candidates","N2,O2","--t-min","300","--t-max","4000")

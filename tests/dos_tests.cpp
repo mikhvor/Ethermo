@@ -144,6 +144,44 @@ void check_nozzle_area_retry() {
             return w.find("PA:")!=w.npos && w.find("300 К")!=w.npos;
         });
     };
+    // The HP inversion can fail before the pressure solver sees a
+    // chamber. Retry only a lower-bound miss under the original budget.
+    for(const std::string input:{"<Noion>P=.1,I=600,PA=.05,(80%N2),(20%O2);",
+                                "<Noion<NoSol>P=.2,.3,I=850,900,PA=.1,(50%Ar[850]),(50%He);"}) {
+        const auto job=parse_dos(input);
+        auto reference_range=explicit_range;
+        reference_range.t_min=300;
+        const auto actual=execute_dos(job,{},nasa_species());
+        const auto reference=execute_dos(job,reference_range,nasa_species());
+        const auto bounded=execute_dos(job,explicit_range,nasa_species());
+        check(actual.status=="complete" && reference.status=="complete" && bounded.status=="failed" &&
+              actual.points.size()==reference.points.size() && actual.points.size()==bounded.points.size(),
+              "cold chamber HP search lost the requested grid");
+        for(size_t i=0;i<actual.points.size();++i) {
+            const auto& point=actual.points[i];
+            check(pa_warning(point)==1 && !pa_warning(bounded.points[i]) && point.nozzle_sections.size()==1,
+                  "PA retry missing, repeated or active for explicit bounds");
+            const auto& flow=point.nozzle_sections[0].state;
+            check(flow.chamber.temperature_K<1000 && flow.exit.tp_result.temperature_K>300,
+                  "wrong chamber temperature after cold HP search");
+            near(flow.exit.tp_result.temperature_K,reference.points[i].nozzle_sections.at(0).state.exit.tp_result.temperature_K,
+                 .0001,"HP retry changed the exit temperature");
+        }
+    }
+    const auto cold_exit=parse_dos("<Noion>P=.2,I=420,FOTH=KP,4,(100%N2);");
+    const auto floor=execute_dos(cold_exit,{},nasa_species());
+    const auto& warnings=floor.points.at(0).warnings;
+    check(floor.status=="failed" && floor.points[0].nozzle_sections.empty() &&
+          std::count_if(warnings.begin(),warnings.end(),[](const auto& w){return w.find("200–4000 К")!=w.npos;})==1 &&
+          std::count_if(warnings.begin(),warnings.end(),[](const auto& w){return w.find("300 К")!=w.npos;})==1,
+          "cold HP chamber must preserve the manual 200 K suggestion without repeating the 300 K search");
+    auto manual_floor=explicit_range;
+    manual_floor.t_min=200;
+    const auto colder=execute_dos(cold_exit,manual_floor,nasa_species());
+    check(colder.status=="complete" && colder.points.at(0).nozzle_sections.size()==2,"manual HP exit reference");
+    near(colder.points[0].nozzle_sections.back().state.exit.tp_result.temperature_K,258.488,.01,"manual HP exit temperature");
+    const auto hot=execute_dos(parse_dos("<Noion>P=.1,I=1000000,PA=.05,(100%N2);"),{},nasa_species());
+    check(hot.status=="failed" && !pa_warning(hot.points.at(0)),"hot HP miss retried below the chamber floor");
     const auto critical=parse_dos("<Noion>P=.2,T=1200,PA=KP,(100%N2);");
     const auto recovered=execute_dos(critical,{},nasa_species());
     check(recovered.status=="complete" && recovered.points[0].nozzle_sections.size()==1 &&

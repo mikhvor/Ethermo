@@ -1417,7 +1417,7 @@ __declspec(noinline)
 #elif defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline))
 #endif
-static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOptions& opts,const std::vector<Species>& data,DosResult& result,
+static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOptions& opts,bool cold_chamber,const std::vector<Species>& data,DosResult& result,
     const ElementVector& point_elements,const ElementVector& free_elements,const std::vector<Species>& selection,bool automatic,
     bool has_tfr,bool has_throat,bool has_ratio,const std::vector<std::optional<double>>& nozzle_conditions,
     const CalculationBudget* active_budget,const std::function<void(std::vector<std::string>&)>& apply_exclusions) {
@@ -1436,6 +1436,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                         throw std::runtime_error("Сопло: набор веществ камеры не покрывает весь интервал температур");
                 };
                 if(automatic && !job.hp)check_candidates(opts.t_min,chamber.temperature_K);
+                const double nozzle_minimum=cold_chamber ? 300 : opts.t_min;
                 const bool default_range=!opts.temperature_bounds_explicit && opts.t_min==DosOptions{}.t_min &&
                                          opts.t_max==DosOptions{}.t_max && &data==&nasa_species();
                 const auto check_lower_bound=[&](double lower_K) {
@@ -1541,9 +1542,9 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                     try {
                         // Every expanded state must be colder than the chamber.
                         // A chamber on the default floor has no admissible probe.
-                        if(chamber.temperature_K<=opts.t_min)
+                        if(chamber.temperature_K<=nozzle_minimum)
                             throw NozzleThroatTemperatureLimit("The lower temperature bound must be below the chamber temperature");
-                        areas=solve_areas(opts.t_min);
+                        areas=solve_areas(nozzle_minimum);
                     } catch(const NozzleTemperatureLimit& original) {
                         active_budget->checkpoint();
                         // Never extend a user interval or a catalog prepared for
@@ -1564,7 +1565,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                             point.warnings.push_back("FOTH/DOTH: все сечения проверены при 200–4000 К. Для получения результата задайте эти границы вручную.");
                         };
                         constexpr double lower_K=300;
-                        if(chamber.temperature_K<=lower_K) {
+                        if(cold_chamber || chamber.temperature_K<=lower_K) {
                             suggest_colder_range();
                             throw;
                         }
@@ -1597,7 +1598,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 }
                 // PA publishes sections in input order. Keep any earlier verified
                 // sections when a later pressure needs the colder interval.
-                double pa_minimum=opts.t_min;
+                double pa_minimum=nozzle_minimum;
                 if(!has_tfr && !(job.frozen_nozzle && has_throat))for(const auto& pressure:nozzle_conditions) {
                     active_budget->checkpoint();
                     if(job.frozen_nozzle) {
@@ -4391,6 +4392,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 if(ion_bas)record_bas_sources(point,point_data,t,result,true,!local_ions.empty(),external_budget);
             }
             std::unique_ptr<SegmentAttempt> astra_root;
+            bool cold_chamber=false;
             const auto* inverse_budget=pure_ps_budget ? pure_ps_budget.get() : active_budget;
             if(inverse_table) {
                 astra_root=solve_table_point(*astra_catalog,job.astra_user_database ? "Inbibl" : "Incomp",
@@ -4797,7 +4799,32 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 else if(job.tv)checked.tp=[&](const Request& r,const std::vector<Species>& d) {
                     auto state=solvers.tp(r,d);verify_condensed_tv(state,r,d);return state;
                 };
-                output=execute_single_with_solvers(request,point_data,checked);
+                try {
+                    output=execute_single_with_solvers(request,point_data,checked);
+                } catch(const HPEnthalpyBelowRange&) {
+                    // A chamber colder than the default lower bound cannot
+                    // reach the normal PA/area retry inside the nozzle solver.
+                    if(!has_nozzle || !job.hp || job.frozen_nozzle || has_tfr ||
+                       opts.temperature_bounds_explicit || opts.t_min!=DosOptions{}.t_min ||
+                       opts.t_max!=DosOptions{}.t_max || (&point_data!=&nasa_species() && !nosol_from_nasa))
+                        throw;
+                    active_budget->checkpoint();
+                    if(automatic) {
+                        auto selected=ionized ? automatic_ion_candidates(free_elements,300,opts.t_max,selection,
+                            removed,active_budget,&point_data,point_fixed) :
+                            automatic_candidates(free_elements,300,opts.t_max,false,selection,active_budget);
+                        apply_exclusions(selected);
+                        if(selected!=point.candidates)throw;
+                    }
+                    if(std::any_of(point.candidates.begin(),point.candidates.end(),[&](const auto& name){
+                        return find_species(point_data,name).condensed;
+                    }))throw;
+                    request.hp_request.minimum_K=300;
+                    point.warnings.push_back(std::string(has_ratio?"FOTH/DOTH":"PA")+
+                        ": энтальпия камеры ниже диапазона 1000–4000 К. Повторный поиск от 300 К в пределах общего времени расчёта.");
+                    output=execute_single_with_solvers(request,point_data,checked);
+                    cold_chamber=true;
+                }
             }
             if(job.tv && !has_mx) {
                 const auto& state=*std::get<SingleSnapshot>(output.snapshot->result).tp_result;
@@ -4824,7 +4851,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
 #ifdef ETHERMO_DOS_SHOCK_TESTING
                 if(testing::before_nozzle) testing::before_nozzle(active_budget);
 #endif
-                execute_dos_nozzle(point,job,opts,data,result,point_elements,free_elements,selection,automatic,has_tfr,has_throat,has_ratio,nozzle_conditions,active_budget,apply_exclusions);
+                execute_dos_nozzle(point,job,opts,cold_chamber,data,result,point_elements,free_elements,
+                                   selection,automatic,has_tfr,has_throat,has_ratio,nozzle_conditions,active_budget,apply_exclusions);
             }
             external_budget.checkpoint();
             if(allow_traces) {
@@ -5263,7 +5291,9 @@ static double solved_temperature(const DosPoint& point) {
 static void suggest_temperature_ranges(DosResult& result,const DosJob& job,const DosOptions& opts,
         const std::vector<Species>& data,const CommandSolvers& solvers,
         const std::shared_ptr<CancellationState>& cancellation,TemperatureChecks& checks) {
-    if(!(job.hp || job.uv || job.ps || job.vs) || (!ordinary_or_fuel_equilibrium(job) && !job.nosol_catalog) ||
+    const bool nosol_equilibrium=job.no_sol && !job.shock && !job.frozen_nozzle && job.mixtures.empty() &&
+        job.nozzle_conditions_MPa.empty() && job.nozzle_exit_pressures_MPa.empty() && !job.nozzle_ratio_kind;
+    if(!(job.hp || job.uv || job.ps || job.vs) || (!ordinary_or_fuel_equilibrium(job) && !nosol_equilibrium) ||
        opts.temperature_bounds_explicit || opts.t_min!=DosOptions{}.t_min || opts.t_max!=DosOptions{}.t_max ||
        !opts.candidates.empty() || (cancellation && cancellation->cancelled()))return;
     using TPFunction=Result(*)(const Request&,const std::vector<Species>&);

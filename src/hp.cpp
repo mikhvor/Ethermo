@@ -326,6 +326,8 @@ HPResult solve_hp_with_evaluator(const HPRequest& r,const std::vector<Species>& 
     if(a_matches && b_matches) throw std::runtime_error("Ambiguous HP bracket: both endpoints match within tolerance");
     if(a_matches) return finish(a,0);
     if(b_matches) return finish(b,0);
+    if(fa>0 && fb>0 && a.temperature_K==r.minimum_K && b.temperature_K==r.maximum_K)
+        throw HPEnthalpyBelowRange("HP enthalpy root is not bracketed");
     if((fa>0 && fb>0)||(fa<0 && fb<0)) throw InverseRootNotBracketed("HP enthalpy root is not bracketed");
     for(unsigned i=1;i<=limit;i++) {
         checkpoint(r.budget);
