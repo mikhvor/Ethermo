@@ -376,9 +376,13 @@ std::string extract_dos_report_block(const std::string& decoded,
                 // Column 75 may be a space even when a comma or digit
                 // in column 76 was lost. Check actual tokens below so a
                 // number in a title is not mistaken for a split value.
-                if (next != report.npos && last != line.npos && last < line.size()-1 &&
-                    std::string_view("0123456789.+-eE").find(line[last]) != line.npos)
-                    padded_numbers.emplace_back(next-(line_end+1),number);
+                if (next != report.npos && last != line.npos && last < line.size()-1) {
+                    const auto following=report.find_first_not_of(" \t\r",next+1);
+                    constexpr std::string_view numeric="0123456789.+-";
+                    if (numeric.find(line[last])!=numeric.npos ||
+                        (following!=report.npos && numeric.find(report[following])!=numeric.npos))
+                        padded_numbers.emplace_back(next-(line_end+1),number);
+                }
             }
             if (next == report.npos) break;
             start = next+1;
@@ -408,7 +412,7 @@ std::string extract_dos_report_block(const std::string& decoded,
         for (const auto& [offset,number]:padded_numbers)
             if (std::binary_search(breaks.begin(),breaks.end(),offset))
                 throw std::runtime_error("ASTRA report: строка отчёта "+std::to_string(number)+
-                    ". Число продолжается на следующей строке. В 76-м столбце могла быть запятая, точка "
+                    ". Число у переноса допускает разные прочтения. В 76-м столбце могла быть запятая, точка "
                     "или цифра. Откройте исходный файл .INP или .DAT.");
     };
     // ASTRA can echo an input file's Ctrl+Z inside the final source row.

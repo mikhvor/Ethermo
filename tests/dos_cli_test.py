@@ -175,9 +175,49 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
             for mode in ((), ("--dos-report-input",)):
                 p = invoke(frame_path,*mode)
                 assert p.returncode==2 and not p.stdout and b".INP" in p.stderr and b"76" in p.stderr
-        # A new element after a complete coefficient is not a split number.
-        frame_path.write_bytes(frame(["<Noion>", formula_row, "Ar);"]).encode(encoding))
-        assert parsed(invoke(frame_path),0)["input"]["components"][0]["formula"]=="He2Ar"
+        # A complete-looking coefficient or ALPHA value can still lose
+        # a digit in column 76. The original INPs have distinct meanings.
+        fuel_header = "<Noion<PrFull>"
+        alpha_prefix = "P=.1,T=3000,FUEL=(C1H4),OX=(O2),ALPHA=.5,"
+        for header,row,tail,hidden,expected in (
+                ("<Noion<InSI<PrSI<PrM<PrFull>", formula_row, "Ar);", "0", ("He2Ar","He20Ar")),
+                (fuel_header, "P=.1,T=3000,FUEL=(C1H2", "),OX=(O2),ALPHA=.5,1;", "0", ("C1H2","C1H20")),
+                (fuel_header, alpha_prefix, "2;", ".", (2,.2)),
+                (fuel_header, alpha_prefix+"1", ";", "0", (1,10))):
+            printed = frame([header, row, tail])
+            for lost,value in zip((" ",hidden),expected):
+                source = [header, row.ljust(75)+lost, tail]
+                assert frame([line[:75] for line in source])==printed
+                path.write_bytes("\r\n".join(source).encode(encoding))
+                original = parsed(invoke(path),0)
+                if "ALPHA" in row:
+                    assert [pt["value"] for pt in original["points"]]==[.5,value]
+                elif "FUEL" in row:
+                    assert original["input"]["fuel"]["formula"]==value
+                else:
+                    assert original["input"]["components"][0]["formula"]==value
+                compact = "".join(source).replace(" ","")
+                path.write_bytes(compact.encode(encoding))
+                assert parsed(invoke(path),0)["points"]==original["points"]
+                frame_path.write_bytes(frame([compact]).encode(encoding))
+                assert parsed(invoke(frame_path),0)["points"]==original["points"]
+            frame_path.write_bytes(printed.encode(encoding))
+            for mode in ((), ("--dos-report-input",)):
+                p = invoke(frame_path,*mode)
+                assert p.returncode==2 and not p.stdout and b".INP" in p.stderr and b"76" in p.stderr
+        for head,tail in (("P=.1,T=1000,(100%He","2Ar);"),
+                          ("P=.1,T=3000,FU=(H2),OX=(O2","),AL=.5;"),
+                          ("P=.1,T=3000,FU=(H2),OX=(O2),ALP=",".5;"),
+                          ("P=.1,T=3000,FU=(H2),OX=(O2),AL=.5,ALPH=1",",2;"),
+                          ("P=.1,T=1000,[H]=1,DEL=H2",";"),
+                          ("P=.1,T=1000,[H]=1,FIX=H2","-.1;")):
+            frame_path.write_bytes(frame(["<Noion>", head, tail]).encode(encoding))
+            p = invoke(frame_path)
+            assert p.returncode==2 and b".INP" in p.stderr and b"76" in p.stderr, (head, p.stderr)
+        # A new parameter after a comma does not extend the ALPHA list.
+        safe = frame(["<Noion>FUEL=(H2),OX=(O2),ALPHA=.5,", "P=.1,T=2000,", "2500;"])
+        frame_path.write_bytes(safe.encode(encoding))
+        assert len(parsed(invoke(frame_path),0)["points"])==2
         # A line break after the charge sign is valid in archived DOS jobs.
         for sign in ("-","+"):
             for tail in (["1*O;"], ["1 *", "O;"]):

@@ -159,6 +159,10 @@ public:
         }
         if(result.empty()) fail("expected identifier"); return upper(result);
     }
+    void note_number_breaks(size_t begin,size_t end) {
+        if(number_breaks)
+            for(size_t i=begin;i<end;++i)if(s[i]=='\n')number_breaks->push_back(i);
+    }
     double number(std::string* literal=nullptr) {
         ws(); std::string token;
         const auto start=pos;
@@ -194,7 +198,7 @@ public:
         if(v==0) { bool nonzero=false; for(char c:token) {if(c=='e'||c=='E')break;if(c>='1'&&c<='9')nonzero=true;} if(nonzero)fail("number underflow"); }
         if(wrapped && number_breaks) {
             const auto last=s.find_last_not_of(" \r\n",pos-1);
-            for(size_t i=start;i<last;++i)if(s[i]=='\n')number_breaks->push_back(i);
+            note_number_breaks(start,last);
         }
         if(literal)*literal=std::move(token);
         return v;
@@ -215,27 +219,22 @@ public:
         const auto next=s.find_first_not_of(" \t\r\n",end);
         return next==std::string::npos || !digit(s[next]);
     }
-    // Both feed and product formulas can lose a coefficient digit in an
-    // ASTRA report. A wrap before the next element is not a split number.
+    // A clipped coefficient can look complete: He2 followed by Ar on
+    // the next line also prints this way when column 76 contained a zero.
     void formula_character(std::string& result) {
         const char c=s[pos++];
         result+=c;
         const auto gap=pos;
         ws();
         if(!number_breaks || gap==pos || pos==s.size())return;
-        // A leading sign in DEL=-1*O belongs to the ion prefix. It is
-        // not an exponent sign within a numeric coefficient.
-        const bool sign=(c=='+' || c=='-') && result.size()>1;
-        const bool mantissa=digit(c) || c=='.';
-        const bool after_e=(c=='e' || c=='E') && result.size()>1 && digit(result[result.size()-2]);
-        const auto next=s[pos];
-        bool split=(mantissa || sign || after_e) && (digit(next) || next=='.');
-        if(mantissa && (next=='e' || next=='E')) {
-            // E can also start an element symbol, e.g. Er.
-            const auto follow=s.find_first_not_of(" \t\r\n",pos+1);
-            split=follow<s.size() && (digit(s[follow]) || s[follow]=='+' || s[follow]=='-');
-        }
-        if(split)for(size_t i=gap;i<pos;++i)if(s[i]=='\n')number_breaks->push_back(i);
+        const char next=s[pos];
+        // Leave the sign and the final digit of a charge prefix alone.
+        if(next=='*' || s.compare(pos,astra_printed_star.size(),astra_printed_star)==0)return;
+        const bool letter=(c>='a' && c<='z') || (c>='A' && c<='Z');
+        const bool exponent_sign=(c=='+' || c=='-') && result.size()>1;
+        const bool decimal=c=='.' && result.size()>1 && digit(result[result.size()-2]);
+        if(digit(c) || decimal || ((letter || exponent_sign) && (digit(next) || next=='.')))
+            note_number_breaks(gap,pos);
     }
     void check_formula_letters(size_t start,size_t end) {
         if(const auto typo=astra_formula_typo(std::string_view(s).substr(start,end-start))) {
@@ -1304,13 +1303,20 @@ DosJob Parser::parse(const AstraHeader* catalog) {
             if(key=="ALPHA") {
                 // ASTRA appends each assignment in input order. Count the
                 // first value of every assignment towards the same limit.
-                for(;;) {
+                // A missing digit or point can also precede or follow a
+                // visible ALPHA value. A comma before another key is safe.
+                for(size_t start=pos;;) {
                     if(alphas.size()>=20)fail("ALPHA supports at most 20 values");
+                    ws();
+                    note_number_breaks(start,pos);
                     alphas.push_back(number());
-                    if(peek()!=',')break;
+                    const auto delimiter=peek();
+                    if(number_breaks)note_number_breaks(s.find_last_not_of(" \t\r\n",pos-1)+1,pos);
+                    if(delimiter!=',')break;
                     const auto comma=pos++;
                     const char c=peek();
                     if(!digit(c) && c!='+' && c!='-' && c!='.') {pos=comma;break;}
+                    start=comma+1;
                 }
                 continue;
             }

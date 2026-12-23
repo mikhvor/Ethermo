@@ -177,8 +177,8 @@ std::optional<AstraRecordTerminator> dos_record_terminator(const std::string& he
 // Validate a possible report input through its first semicolon, without
 // requiring the thermodynamic rows that follow Inbibl or Incomp.
 bool valid_dos_report_conditions(std::string_view text);
-// Optional LF byte offsets inside numeric tokens, for checking a report's
-// clipped source columns. Line breaks after complete tokens are excluded.
+// Optional LF offsets at risk of lost digits in a printed report, including
+// the edges of formula coefficients and ALPHA values.
 DosJob parse_dos(const std::string& text, DosFormulaSyntax syntax=DosFormulaSyntax::astra,
                  std::vector<std::size_t>* number_breaks=nullptr);
 ParsedCommand fuel_request(const std::string& fuel, double fuel_kg, double fuel_h_kJ_kg,
