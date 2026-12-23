@@ -64,6 +64,12 @@ ShockPSSearch search_shock_ps(const ShockRequest& input, bool extend_if_missing,
             return out;
         } catch(const ShockFitDiscontinuity&) {
             simple=false;
+        } catch(const IonCoverageError&) {
+            // A required ion or neutral carrier can be confined to a
+            // different temperature range. Record the gap in the same
+            // way as other segments before trying that range.
+            if(!extend_if_missing)throw;
+            simple=false;
         } catch(const ShockEnergyUnbracketed&) {
             if(!extend_if_missing)throw;
         }

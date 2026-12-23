@@ -1,5 +1,6 @@
 #include "shock_segment_search.hpp"
 #include "command.hpp"
+#include "dos_parser.hpp"
 #include <algorithm>
 #include <cmath>
 #include <iostream>
@@ -48,6 +49,51 @@ int main(){try{
   try{(void)search_shock_ps(pressure,true,{}, {divided},stop);}
   catch(const CalculationCancelled&){cancelled=true;}
   check(cancelled,"PS cancellation hidden");
+  // A uniform set in the main interval can be missing an ion whose
+  // coefficients start only in the extended range. Never solve it as Noion.
+  auto plasma_request=q;
+  plasma_request.final_pressure_Pa=2*p;
+  plasma_request.ionized=true;
+  plasma_request.minimum_K=1000;
+  plasma_request.maximum_K=4000;
+  auto atom=h;
+  atom.intervals[0].maximum_K=6000;
+  auto cation=atom;
+  cation.name="H+";cation.charge=1;cation.intervals[0].minimum_K=4500;
+  auto electron=atom;
+  electron.name="e-";electron.atoms={};electron.charge=-1;
+  const std::vector<Species> plasma{atom,cation,electron};
+  const auto reference=solve(Request{5000,2*p,e,{"H","H+","e-"},true},plasma);
+  const double volume=reference.properties.ideal_gas_volume_m3;
+  plasma_request.initial_volume_m3_kg=1.5*volume;
+  plasma_request.initial_enthalpy_J_kg=reference.properties.enthalpy_J-
+      .5*p*(plasma_request.initial_volume_m3_kg+volume);
+  bool no_ion=false;
+  try{(void)search_shock_ps(plasma_request,false,{},plasma,budget);}
+  catch(const IonCoverageError&){no_ion=true;}
+  check(no_ion,"PS ignored an explicit interval missing H+");
+  const auto hot=search_shock_ps(plasma_request,true,{},plasma,budget);
+  check(hot.extended && hot.segmented && hot.roots.size()==1 && hot.roots[0].tp_result.ionized &&
+        !hot.roots[0].expansion && std::abs(hot.roots[0].tp_result.temperature_K-5000)<1e-4 &&
+        std::any_of(hot.warnings.begin(),hot.warnings.end(),[](const auto& w){return w.find("H+")!=std::string::npos;}),
+        "PS failed to find a covered ionized solution above the main interval");
+
+  // A late timeout after a boundary solution has already been found must
+  // still invalidate the entire search.
+  auto count_checkpoints=[&](size_t stop_at) {
+   size_t calls=0;
+   using Clock=CalculationBudget::Clock;
+   const auto deadline=Clock::time_point{}+std::chrono::seconds(1);
+   CalculationBudget timed(deadline,[&] {return ++calls==stop_at?deadline:Clock::time_point{};});
+   auto scan=search_shock_ps(pressure,true,{}, {divided},timed);
+   check(scan.roots.size()==1,"PS timed fixture did not find the boundary");
+   return calls;
+  };
+  const auto limit=count_checkpoints(0);
+  bool expired=false;
+  try{(void)count_checkpoints(limit);}
+  catch(const CalculationCancelled& ex){expired=ex.reason()==CalculationCancelled::Reason::deadline;}
+  check(expired,"PS preserved a completed root after a late timeout");
  }
  auto manual=q;manual.candidates={"H"};bool rejected=false;
  try{(void)search_shock_segments(manual,du,{},std::vector<Species>{h},budget);}catch(const std::runtime_error&){rejected=true;}

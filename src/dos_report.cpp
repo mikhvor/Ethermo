@@ -4126,10 +4126,12 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                                           opts.t_max==DosOptions{}.t_max;
                         auto scan=search_shock_ps(request,extend,removed,data,*active_budget);
                         point.warnings.insert(point.warnings.end(),scan.warnings.begin(),scan.warnings.end());
+                        active_budget->checkpoint();
                         if(scan.roots.empty())throw std::runtime_error("Shock PS: решение по энергии в проверенных интервалах не найдено.");
                         if(scan.extended)point.warnings.push_back("Shock PS: решение найдено вне стандартного интервала 1000–4000 К при дополнительном поиске.");
                         if(scan.roots.size()>1) {
                             for(auto& root:scan.roots)point.temperature_candidates.push_back(std::move(root.tp_result));
+                            active_budget->checkpoint();
                             throw std::runtime_error("Shock PS: найдено несколько решений. Уточните границы температуры.");
                         }
                         auto& state=scan.roots.front();
