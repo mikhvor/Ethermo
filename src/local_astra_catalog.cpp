@@ -79,6 +79,16 @@ bool valid_bas_composition(const ElementVector& amounts) {
 // Disjoint N mixtures must not invent cross-compounds from their combined elements.
 std::vector<ElementVector> bas_inventories(const DosJob& job) {
     std::vector<ElementVector> inventories;
+    if(!job.fuel_points.empty()) {
+        // Positive ALPHAs share the same elements, but a FIX can exhaust
+        // one of them in just one composition during an inverse search.
+        inventories.reserve(job.fuel_points.size());
+        for(const auto& point:job.fuel_points) {
+            if(!valid_bas_composition(point.elements))return {};
+            inventories.push_back(point.elements);
+        }
+        return inventories;
+    }
     if (job.composition_points.empty()) {
         if (valid_bas_composition(job.elements)) inventories.push_back(job.elements);
         return inventories;
@@ -559,7 +569,10 @@ std::vector<ElementVector> inverse_bas_inventories(const DosJob& job) {
 std::vector<ElementVector> mx_bas_inventories(const DosJob& job) {
     if(job.mixtures.empty() || !job.fixed_species.empty() || job.shock || job.no_sol ||
        !job.nozzle_conditions_MPa.empty() || !job.nozzle_exit_pressures_MPa.empty() ||
-       job.nozzle_ratio_kind || job.fuel || job.oxidizer || !job.fuel_points.empty())return {};
+       job.nozzle_ratio_kind)return {};
+    if(job.fuel || job.oxidizer || !job.fuel_points.empty()) {
+        if(!job.fuel || !job.oxidizer || job.fuel_points.empty() || !job.composition_points.empty())return {};
+    }
     return bas_inventories(job);
 }
 
@@ -598,17 +611,6 @@ static void load_mx_catalog(DosJob& job,const fs::path& file) {
 
 std::vector<ElementVector> incomp_bas_inventories(const DosJob& job) {
     if(!job.astra_overlay_database || !job.astra_user_species || !ordinary_or_fuel_equilibrium(job))return {};
-    if(!job.fuel_points.empty()) {
-        // Positive ALPHAs share the same elements, but a FIX can exhaust
-        // one of them in just one composition during an inverse search.
-        std::vector<ElementVector> feeds;
-        feeds.reserve(job.fuel_points.size());
-        for(const auto& point:job.fuel_points) {
-            if(!valid_bas_composition(point.elements))return {};
-            feeds.push_back(point.elements);
-        }
-        return feeds;
-    }
     if(job.composition_points.empty())return bas_inventories(job);
     std::vector<ElementVector> feeds;
     for(std::size_t i=0;i<job.composition_points.size();++i) {

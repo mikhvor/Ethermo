@@ -2663,6 +2663,48 @@ void check_dos_examples(const std::filesystem::path& path) {
             check(std::abs(residual)<=1e-8,"EXAMPLE2 element balance");
     }
 
+    // K/Na solution from a fuel pair. DOSBox, with P varying fastest,
+    // lists NaK and Na2O(c) in addition to the two solution components.
+    const std::string fuel=",FUEL=(K1Na),OX=(O2Ar),ALPHA=.1,.2,MX1=k*Na,k*K;";
+    const auto mix=run("<Noion<PrFull>P=.1,P=.2,T=1000"+fuel);
+    check(mix.job.mx_catalog && mix.points.size()==4 && mix.status=="partial","MX ALPHA/P series lost BAS");
+    const double k[]={14.6402,15.0231,13.1343,13.9994};
+    const double na[]={12.028,12.1281,8.39453,8.57491};
+    const double gas[]={.022977,.0078399,.0444404,.0144825};
+    for(size_t i=0;i<4;++i) {
+        const auto& state=direct_state(mix.points[i]);
+        check(mix.points[i].fuel_index==i/2 && state.temperature_K==1000 &&
+              std::abs(state.pressure_Pa-100000*(1+i%2))<1e-6 &&
+              std::abs(amount(state,"K(c)")-k[i])<.0002 &&
+              std::abs(amount(state,"Na(c)")-na[i])<.0002 &&
+              std::abs(amount(state,"Na2O(c)")-(i<2?1.52242:2.88673))<.00002 &&
+              std::abs(amount(state,"NaK")-gas[i])<.00001,"MX fuel composition or series order");
+    }
+    // Around 1100 K the solution is present at ALPHA=.1 and absent at
+    // ALPHA=.2. A gas plus pure phases is only a starting approximation.
+    for(const std::string mode:{"Noion","Ion"}) {
+        const auto temps=run("<"+mode+">P=.1,T=1000,1100,1150"+fuel);
+        check(temps.job.mx_catalog && temps.points.size()==6,"MX ALPHA/T series lost BAS");
+        for(size_t i=0;i<6;++i) {
+            const auto& state=direct_state(temps.points[i]);
+            const double expected[]={1000,1100,1150};
+            check(state.temperature_K==expected[i%3] && state.max_kkt_residual<=1e-8 &&
+                  std::abs(state.charge_residual_mol)<1e-8,"MX fuel temperature or equilibrium");
+            for(double residual:state.element_residuals_mol)
+                check(std::abs(residual)<=1e-8,"MX fuel balance");
+            if(i==1)check(std::abs(amount(state,"Na(c)")-.706543)<.0001 &&
+                          std::abs(amount(state,"K(c)")-.343246)<.0001,"MX solution lost on restart");
+            if(i==2 || i>=4)check(amount(state,"Na(c)")==0 && amount(state,"K(c)")==0 &&
+                                  amount(state,"Na2O(c)")>1.5,"MX solution persisted after evaporation");
+        }
+    }
+    // T is stored separately from ALPHA. Check the last T as well.
+    const auto fallback=run("<Noion>P=.1,T=1000,2500"+fuel);
+    check(!fallback.job.mx_catalog && fallback.points.size()==4 &&
+          std::any_of(fallback.warnings.begin(),fallback.warnings.end(),[](const auto& w){
+              return w.find("Для всего задания используется встроенная база NASA")!=std::string::npos;
+          }),"MX fuel missed the temperature outside the phase data");
+
     const auto grid=run("<Noion<PrFull>V=.01,.02,T=1200,1300,(N0%K),(N1%Na),N0=40,60,N1=60,40,MX1=K*K,K*Na;");
     check(grid.job.mx_catalog && grid.points.size()==8,"MX N/V/T series");
     const double pressures[]={.207638,.414564,.207391,.413972,.245628,.474987,.245336,.474324};
