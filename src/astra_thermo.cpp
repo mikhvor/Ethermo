@@ -106,7 +106,7 @@ std::string table_identity(const std::string& name) {
         while(pos<name.size() && name[pos]>='0' && name[pos]<='9')++pos;
         if(start==pos)key+='1';
         else {
-            // Detect padded aliases in the same group, then reject them.
+            // Leading zeroes do not change the atom count.
             while(start+1<pos && name[start]=='0')++start;
             key.append(name,start,pos-start);
         }
@@ -228,8 +228,13 @@ void validate_astra_record_count(const std::vector<Species>& rows, bool allow_bi
     }
     throw std::runtime_error("Inbibl: invalid species record count");
 }
+bool same_astra_table_gas(const Species& first, const Species& second) {
+    return !first.condensed && !second.condensed && first.charge==second.charge && first.atoms==second.atoms &&
+           table_identity(upper(first.name))==table_identity(upper(second.name));
+}
 std::vector<AstraSpeciesRows> group_astra_records(const std::vector<Species>& records, bool overlay,
-                                            const std::function<void()>& checkpoint,const AstraBasIndex* index) {
+                                            const std::function<void()>& checkpoint,const AstraBasIndex* index,
+                                            std::vector<std::string>* warnings) {
     validate_astra_record_count(records, !overlay,index);
     std::map<std::string, std::size_t> by_name;
     std::set<const Species*> replaced;
@@ -258,16 +263,22 @@ std::vector<AstraSpeciesRows> group_astra_records(const std::vector<Species>& re
             }
         }
         auto& group = groups[entry.first->second];
+        bool warned=false;
         if(text)for(auto previous:group.rows) {
             const auto& prior=records[previous];
             const auto other=upper(prior.name);
             if(other==name)continue; // Exact or case-only repeats retain source precedence.
             const auto& a=prior.intervals.front();
             const auto& b=row.intervals.front();
+            const bool same_range=a.minimum_K==b.minimum_K && a.maximum_K==b.maximum_K;
             if(prior.atoms!=row.atoms || prior.charge!=row.charge || prior.condensed!=row.condensed ||
-               padded_index(other) || padded_index(name) ||
-               (a.minimum_K==b.minimum_K && a.maximum_K==b.maximum_K))
+               (row.condensed && (padded_index(other) || padded_index(name) || same_range)))
                 throw std::runtime_error("Inbibl/Incomp: duplicate species with alternate spelling");
+            if(warnings && !warned && same_range) {
+                warnings->push_back("Inbibl/Incomp: "+prior.name+" и "+row.name+
+                    " обозначают один газ в одинаковом интервале температур. Используется первая строка.");
+                warned=true;
+            }
         }
         group.rows.push_back(i);
     }
@@ -541,7 +552,8 @@ const Species& astra_default_electron() {
     return electron;
 }
 
-AstraThermoBlock parse_astra_thermo_block(const std::string& records, AstraRecordTerminator allowed) {
+AstraThermoBlock parse_astra_thermo_block(const std::string& records, AstraRecordTerminator allowed,
+                                         std::vector<std::string>* warnings) {
     if(records.size()>1024*1024)throw std::runtime_error("Inbibl: data exceeds 1 MiB");
     if(allowed!=AstraRecordTerminator::end && allowed!=AstraRecordTerminator::endend)
         throw std::runtime_error("ASTRA thermodynamics: invalid terminator");
@@ -552,7 +564,7 @@ AstraThermoBlock parse_astra_thermo_block(const std::string& records, AstraRecor
             const auto marker = read_astra_terminator(trim(std::string_view(records).substr(pos)),allowed);
             if(!marker)
                 throw std::runtime_error(allowed==AstraRecordTerminator::end?"Incomp: expected END or ENDEND after records":"Inbibl: expected ENDEND after records");
-            validate_astra_user_species(result);
+            (void)group_astra_records(result,false,{},nullptr,warnings);
             return {std::move(result), *marker};
         }
         auto row=std::string_view(records).substr(pos,semi-pos);pos=semi+1;

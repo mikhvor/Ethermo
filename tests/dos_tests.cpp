@@ -136,6 +136,56 @@ void check_nozzle_area_retry() {
         check(p.nozzle_sections.size()==2 && warned(p)==(i==1),"throat retry leaked between chambers");
         near(p.nozzle_sections[0].state.chamber.temperature_K,i==1?1100:2000,1e-8,"throat retry changed chamber order");
     }
+
+    // PA retains completed sections, reuses KP, and honors an explicit
+    // temperature floor even when it equals the default.
+    const auto pa_warning=[](const DosPoint& p) {
+        return std::count_if(p.warnings.begin(),p.warnings.end(),[](const auto& w) {
+            return w.find("PA:")!=w.npos && w.find("300 К")!=w.npos;
+        });
+    };
+    const auto critical=parse_dos("<Noion>P=.2,T=1200,PA=KP,(100%N2);");
+    const auto recovered=execute_dos(critical,{},nasa_species());
+    check(recovered.status=="complete" && recovered.points[0].nozzle_sections.size()==1 &&
+          pa_warning(recovered.points[0])==1,"PA=KP did not retry the cold throat");
+    near(recovered.points[0].nozzle_sections[0].state.exit.tp_result.temperature_K,1028.23,.02,
+         "wrong PA=KP throat temperature");
+    const auto no_retry=execute_dos(critical,explicit_range,nasa_species());
+    check(no_retry.status=="failed" && no_retry.points[0].nozzle_sections.empty() &&
+          !pa_warning(no_retry.points[0]),"PA=KP widened explicit temperature bounds");
+    const auto multi=parse_dos("<Noion>P=.2,T=1200,PA=.15,.08,KP,KP,(100%N2);");
+    const auto kept=execute_dos(multi,explicit_range,nasa_species());
+    check(kept.status=="partial" && kept.points[0].nozzle_sections.size()==1 &&
+          !pa_warning(kept.points[0]),"explicit PA did not preserve the first outlet");
+    const auto retried=execute_dos(multi,{},nasa_species());
+    const auto& outlets=retried.points[0].nozzle_sections;
+    check(retried.status=="complete" && outlets.size()==4 && pa_warning(retried.points[0])==1 &&
+          outlets[2].sound_speed_m_s && outlets[3].sound_speed_m_s,"PA retry lost or duplicated outlets");
+    near(outlets[0].state.exit.tp_result.temperature_K,kept.points[0].nozzle_sections[0].state.exit.tp_result.temperature_K,
+         1e-8,"PA retry changed an earlier outlet");
+    near(outlets[1].state.exit.tp_result.temperature_K,953.14,.02,"numeric PA did not retry below 1000 K");
+    near(outlets[2].state.exit.tp_result.temperature_K,outlets[3].state.exit.tp_result.temperature_K,
+         1e-8,"repeated KP changed the throat");
+    const auto cold_pa=execute_dos(parse_dos("<Noion>P=.2,T=950,2000,PA=.1,(100%N2);"),{},nasa_species());
+    check(cold_pa.status=="complete" && pa_warning(cold_pa.points[0])==1 &&
+          !pa_warning(cold_pa.points[1]),"PA retry leaked into the next chamber");
+
+    const auto suggested=[](const DosPoint& p) {
+        return std::any_of(p.warnings.begin(),p.warnings.end(),[](const auto& w) {
+            return w.find("200–4000 К")!=w.npos;
+        });
+    };
+    const auto cold_area=parse_dos("<Noion>P=.2,T=700,FOTH=KP,4,(100%N2);");
+    const auto hint=execute_dos(cold_area,{},nasa_species());
+    check(hint.status=="failed" && suggested(hint.points[0]) && hint.points[0].nozzle_sections.empty(),
+          "a 200 K suggestion must not publish the colder solution");
+    explicit_range.t_min=300;
+    const auto limited_area=execute_dos(cold_area,explicit_range,nasa_species());
+    check(limited_area.status=="failed" && !suggested(limited_area.points[0]),"expanded an explicit area interval");
+    explicit_range.t_min=200;
+    const auto at200=execute_dos(cold_area,explicit_range,nasa_species());
+    check(at200.status=="complete" && at200.points[0].nozzle_sections.size()==2 &&
+          at200.points[0].nozzle_sections[1].state.exit.tp_result.temperature_K<300,"unverified 200 K suggestion");
 }
 void check_condensed_uv(const DosResult& result, double expected_temperature, double expected_volume) {
     check(result.status=="complete" && result.points[0].uv_result, "condensed UV did not complete");

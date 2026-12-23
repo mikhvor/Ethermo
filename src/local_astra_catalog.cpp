@@ -333,8 +333,8 @@ bool prepare_noion_exclusions(DosJob& job,const fs::path& file,std::optional<std
     return true;
 }
 
-std::vector<Species> neutral_supplement(const std::string& bytes) {
-    auto block=parse_astra_thermo_block(decode_dos_file(bytes).text,AstraRecordTerminator::end);
+std::vector<Species> neutral_supplement(const std::string& bytes,std::vector<std::string>& warnings) {
+    auto block=parse_astra_thermo_block(decode_dos_file(bytes).text,AstraRecordTerminator::end,&warnings);
     if(block.terminator!=AstraRecordTerminator::end)
         throw std::runtime_error("local supplement requires END, found ENDEND");
     if(std::any_of(block.species.begin(),block.species.end(),[](const Species& row){return row.charge!=0;}))
@@ -353,14 +353,16 @@ bool mixed_supplement(DosJob& job,DosJob& filtered,const fs::path& file,const st
     if(!catalog_exists(path))return false;
     std::string bytes;
     std::vector<Species> rows;
+    std::vector<std::string> warnings;
     try {
         bytes=read_catalog(path);
-        rows=neutral_supplement(bytes);
+        rows=neutral_supplement(bytes,warnings);
     } catch(const std::runtime_error& e) {
         filtered.warnings.push_back(std::string("Не удалось проверить дополнительные имена DEL в data/astra-incomp.txt. ")+e.what());
         return false;
     }
     DosJob merged=job;
+    merged.warnings.insert(merged.warnings.end(),warnings.begin(),warnings.end());
     merged.astra_user_species=std::make_shared<const std::vector<Species>>(std::move(rows));
     if(auto valid=skip_missing_gases(merged,nasa_species(),nullptr,identities))merged=std::move(*valid);
     if(merged.exclusions.size()==filtered.exclusions.size())return false;
@@ -515,7 +517,7 @@ void prepare_neutral_series(DosJob& job,const std::vector<Species>& supplement,
 }
 
 std::vector<Species> read_text_overlay(const std::string& bytes,DosJob& job,std::vector<DosExclusion>& pending) {
-    auto rows=neutral_supplement(bytes);
+    auto rows=neutral_supplement(bytes,job.warnings);
     // Resolve every spelling before removing any fit. A repeated name
     // or an isomer must not become an unknown gas by changing DEL order.
     std::set<std::string> excluded;
@@ -531,10 +533,11 @@ std::vector<Species> read_text_overlay(const std::string& bytes,DosJob& job,std:
             continue;
         }
         if(std::any_of(std::next(first),rows.end(),[&](const auto& row){
-            return row.name!=first->name && matches(row);
+            return matches(row) && !same_astra_table_gas(*first,row);
         }))throw std::runtime_error("DEL species is ambiguous in the available catalog: "+it->source_name);
         if(!excluded.insert(first->name).second)
             throw std::runtime_error("Duplicate resolved DEL species: "+it->source_name);
+        for(const auto& row:rows)if(same_astra_table_gas(*first,row))excluded.insert(row.name);
         job.supplement_exclusions.emplace_back(*it,first->name);
         job.warnings.push_back("DEL="+it->source_name+" применено к дополнению data/astra-incomp.txt. Газ исключён во всех интервалах.");
         it=pending.erase(it);

@@ -2007,7 +2007,7 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax,std::vector<siz
         job.warnings.push_back("Комментарий после строки условий пропущен.");
     }
     const auto extent = astra_job_catalog_extent(records,*header.terminator);
-    auto block = parse_astra_thermo_block(std::string(records.substr(0,extent)),*header.terminator);
+    auto block = parse_astra_thermo_block(std::string(records.substr(0,extent)),*header.terminator,&job.warnings);
     const bool overlay = block.terminator == AstraRecordTerminator::end;
     auto& data = block.species;
     const auto charged=[](const Species& row){return row.charge!=0;};
@@ -2024,9 +2024,9 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax,std::vector<siz
             for(const auto& row:data) {
                 if(row.charge!=item.charge || row.atoms!=item.atoms || row.condensed)continue;
                 if(item.electron ? row.name!="e-" : !catalog_formula_matches(row.name,false,row.charge,spelling))continue;
-                if(match && match->name!=row.name)
+                if(match && !same_astra_table_gas(*match,row))
                     throw std::runtime_error("DEL species is ambiguous in the available catalog: "+item.source_name);
-                match=&row;
+                if(!match)match=&row;
             }
             if(!match)continue;
             if(!excluded.insert(match->name).second)

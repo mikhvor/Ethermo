@@ -42,7 +42,9 @@ struct AstraThermoBlock {
 enum class AstraRecordSource { text, binary_catalog, binary_condensed_carbon, binary_condensed };
 Species astra_species_from_fields(const std::string& id, const std::array<double,10>& values, AstraRecordSource source,
                                  const AstraBasIndex* index = nullptr);
-AstraThermoBlock parse_astra_thermo_block(const std::string& records, AstraRecordTerminator allowed);
+AstraThermoBlock parse_astra_thermo_block(const std::string& records, AstraRecordTerminator allowed,
+                                         std::vector<std::string>* warnings = nullptr);
+bool same_astra_table_gas(const Species& first, const Species& second);
 std::vector<Species> parse_astra_thermo_records(const std::string& records,AstraRecordTerminator terminator=AstraRecordTerminator::endend);
 void validate_astra_user_species(const std::vector<Species>& species);
 void validate_astra_overlay(const std::vector<Species>& species);
@@ -55,7 +57,8 @@ struct AstraSpeciesRows {
 };
 std::vector<AstraSpeciesRows> group_astra_records(const std::vector<Species>& records, bool overlay,
                                                   const std::function<void()>& checkpoint = {},
-                                                  const AstraBasIndex* index = nullptr);
+                                                  const AstraBasIndex* index = nullptr,
+                                                  std::vector<std::string>* warnings = nullptr);
 // Prepare a validated group for an inverse search. Keep the full source
 // domain. Only new Incomp species extend their outer fits to the search bounds.
 Species astra_inverse_species(const std::vector<Species>& records, const AstraSpeciesRows& group,

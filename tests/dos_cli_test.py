@@ -799,8 +799,9 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     supplemented = incomp_with_marker(gap_conditions, gapped, 'END')
     assert [set(p['candidates']) for p in supplemented['points']] == [{'Xe','Xe2'}, {'Xe'}, {'Xe','Xe2'}]
     restricted = incomp_with_marker(gap_conditions, gapped, 'ENDEND')
-    assert [p['status'] for p in restricted['points']] == ['ok', 'error', 'skipped']
-    assert all('result' not in p for p in restricted['points'][1:])
+    assert [p['status'] for p in restricted['points']] == ['ok', 'error', 'ok']
+    assert 'result' not in restricted['points'][1]
+    assert restricted['points'][2]['candidates'] == ['Xe2']
     invalid_markers = ('', 'EN', 'ENDE', 'ENDEN', 'ENDENDEND', 'END!', 'ENDENDextra', 'END END')
     for invalid in invalid_markers:
         bad = job(raw_prefix+invalid)
@@ -892,9 +893,9 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         for damaged in (table.replace(heading, 'Примечание'), table.replace('k"=', 'k ='),
                         table.replace(' P=', ' X='), table.replace(' T=', ' X='),
                         table.replace(' U=', ' X='), table.replace(' M=', ' X='),
-                        short_ratio.replace('\x00.3545 ', '\x00.354  '),
+                        short_ratio.replace('\x00.3545 ', '\x00.     '),
                         short_ratio.replace('\x00.3545 ', '\x00.3545x'),
-                        copper.replace('\x0016.527', '\x0016.52 '),
+                        copper.replace('\x0016.527', '\x0016..52'),
                         copper.replace(' Cp=', ' xx='),
                         lithium.replace('\x00795.89', '\x0079a.89'),
                         lithium.replace(' S=', ' X='),
@@ -909,8 +910,10 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     u_short = energy.replace('12345.7', '\x00123.45')
     u_long = energy.replace('12345.7', '\x000234.5').replace('2.34567  ', '-0.67e+13')
     assert len(u_short) == len(u_long) == 77
-    u_table = '\r\n'.join((heading, pressure, u_short, ratio.replace('\0', '1')))
-    u_second = '\r\n'.join((heading, pressure.replace('1350', '1450'), u_long, ratio))
+    p_short = pressure.replace('12345.6', '1493.82')
+    p_long = pressure.replace('12345.6', '10604.9').replace('1350', '1450')
+    u_table = '\r\n'.join((heading, p_short, u_short, ratio.replace('\0', '1')))
+    u_second = '\r\n'.join((heading, p_long, u_long, ratio))
     # A third U width occurs in a DOSBox V,T report for pure silver.
     u_silver = '\r\n'.join((heading,
         '      P=0.0065225    T=2000         V=1            S=1.03847      I=684.226  ',
@@ -949,7 +952,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     damaged_tables = [
         u_table.replace(heading, 'Примечание'),
         u_table.replace(' - СИ', ' - техн'),
-        u_table.replace(pressure, pressure[:-1]),
+        u_table.replace(p_short, p_short[:-1]),
         u_table.replace(u_short, u_short[:-1]),
         u_table.replace('\x00123.45', '1\x0023.45'),
         u_table.replace('\x00123.45', '\x001.2345'),
@@ -996,6 +999,45 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
             path.write_bytes(damaged.encode(codec))
             bad = invoke(path)
             assert bad.returncode == 2 and not bad.stdout and b'NUL' in bad.stderr, (codec, bad.stderr)
+
+    # Missing leading digits in SI tables. Keep the echoed input only,
+    # even when adjacent U and k" values were both damaged in DOSBox.
+    def damaged_si_row(p, v, h, u, k):
+        printed = f'      P={p:<13}T=1000         V={v:<13}S=2.34496      I={h:<9}'
+        damaged_u = '      U=' + ('\0'+u).ljust(13) + energy[21:]
+        damaged_k = '     k"=' + ('\0'+k).ljust(13) + ratio[21:]
+        assert len(printed) == len(damaged_u) == len(damaged_k) == 77
+        return '\r\n'.join((heading, printed, damaged_u, damaged_k))
+
+    samples = [
+        damaged_si_row('1.57062', '0.02', '1111.41', '080', '.274e+17'),
+        damaged_si_row('0.0317071', '0.01', '5.71175', '.39467', '0.31e+16'),
+        damaged_si_row('0.338363', '0.01', '794.433', '91.05', '16.52'),
+        damaged_si_row('0.1', '2.01057', '227.693', '6.6347', '0.705'),
+        damaged_si_row('0.1', '2.01057', '227.693', '6.6347', '.354'),
+        damaged_si_row('0.1', '2.01057', '227.693', '6.6347', '9.7864'),
+        damaged_si_row('0.1', '2.01057', '227.693', '6.6347', '4.4932').replace('-0.234567', '-0.117e+6'),
+    ]
+    broken = [
+        samples[0].replace('080', '081'), samples[0].replace('080', '   '),
+        samples[-1].replace('-0.117e+6', '-0.117e+X'),
+        samples[0].replace('.274e+17', '        '), samples[0].replace('.274e+17', '.274e+1X'),
+        samples[0].replace('.274e+17', '.274e 17'), samples[0].replace('Lt=', 'Xt='),
+        samples[1].replace('V=', 'X='), samples[1].replace('Cp=', 'Xp='),
+        samples[1].replace('.39467', '.39477'), samples[2].replace('91.05', '91.06'),
+        u_table.replace('1493.82', '1493.92'),
+        # Cancellation in I-PV leaves several possible leading digits.
+        damaged_si_row('1000', '1', '1000005', '.39467', '0.705'),
+    ]
+    for codec in ('cp866', 'utf8'):
+        path.write_bytes(frame([source], '\r\n'.join(samples)).encode(codec))
+        restored = parsed(invoke(path, '--dos-report-input'), 0)
+        assert restored == parsed(invoke(path), 0)
+        assert restored['points'] == expected['points'] and '\0' not in restored['input']['source_text']
+        for damaged in broken:
+            path.write_bytes(frame([source], damaged).encode(codec))
+            bad = invoke(path, '--dos-report-input')
+            assert bad.returncode == 2 and not bad.stdout and b'NUL' in bad.stderr, (codec, damaged, bad.stderr)
 
     # Original DOSBox rows. Min130 and PrT0 lost the minus sign of U in
     # different units. Only the echoed input, not these values, is recalculated.
@@ -1237,8 +1279,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     oversized = job(f'<Noion<Inbibl>P={pressure_axis},17,T={temp_axis},[Be]=1;{be_low}ENDEND')
     assert oversized.returncode == 2 and b'too many' in oversized.stderr
 
-    # The second point falls in a gap. The original Inbibl series stops here
-    # even though its last point would produce a result when run by itself.
+    # The gap only affects the second point. Check recovery against a standalone run.
     split_ranges = (be_low.replace('298,4000','298,3999'), be_high.replace('4000,12000','4001,12000'))
     gap_series = be_series('P=.101325,T=3999,4000,4001', split_ranges)
     pts = gap_series['points']
@@ -1246,15 +1287,15 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert pts[0]['status'] == 'ok' and pts[1]['status'] == 'error'
     assert 'outside' in pts[1]['error'] and 'result' not in pts[1]
     assert [row['active'] for row in pts[1]['astra_intervals']] == [False,False]
-    assert pts[2]['status'] == 'skipped' and not pts[2]['candidates'] and 'result' not in pts[2]
+    assert pts[2]['status'] == 'ok' and pts[2]['candidates'] == ['Be']
     assert all(point['element_moles'] == {'Be': gap_series['input']['element_moles']['Be']} for point in pts)
-    assert be_series('P=.101325,T=4001', split_ranges)['points'][0]['status'] == 'ok'
+    assert pts[2]['result'] == be_series('P=.101325,T=4001', split_ranges)['points'][0]['result']
     text_report = job(gap_series['input']['source_text'], '--dos-output')
     assert text_report.returncode == 3
-    header, first, missing, skipped = re.split(r'Точка [1-3]\b', text_report.stdout.decode('utf-8'))
+    header, first, missing, resumed = re.split(r'Точка [1-3]\b', text_report.stdout.decode('utf-8'))
     assert 'Inbibl: Be,' not in header and first.count('Inbibl: Be,') == 2
     assert missing.count('Inbibl: Be,') == 2 and 'outside' in missing
-    assert 'Точка пропущена' in skipped and 'Inbibl: Be,' not in skipped
+    assert 'Точка пропущена' not in resumed and resumed.count('Inbibl: Be,') == 2
 
     # An artificial argon dimer has a gap between its two intervals at 1400 K.
     # In the gap the known monomer also falls back to its base catalog entry.
@@ -1336,13 +1377,14 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
                'Ar,1600,2000,60,6,0,0,0,0,0,0;\n')
     source = '<Noion<Inbibl>P=.1,T=1000,1400,1800,(N0%He),(N1%Ar),N0=100,40,N1=0,60;\n'+records+'ENDEND'
     points = parsed(job(source), 3)['points']
-    assert [pt['status'] for pt in points] == ['ok','ok','ok','ok','error','skipped']
+    assert [pt['status'] for pt in points] == ['ok','ok','ok','ok','error','ok']
     for point in points[:3]:
         assert point['candidates'] == ['He'] and set(point['element_moles']) == {'He'}
         assert [r['species'] for r in point['astra_intervals']] == ['He']
     assert all(set(p['element_moles']) == {'He', 'Ar'} for p in points[3:])
     assert [r['active'] for r in points[4]['astra_intervals']] == [True, False, False]
-    assert 'Ar' in points[4]['error'] and all('result' not in p for p in points[4:])
+    assert 'Ar' in points[4]['error'] and 'result' not in points[4]
+    assert set(points[5]['candidates']) == {'He', 'Ar'}
 
     he_only = records.splitlines()[0] + '\n'
     for temps in ('1400', '1000,1400,1800'):
@@ -4889,6 +4931,17 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
                 assert point["composition"]["variables"]=={"N0":k,"N9":na}
                 assert point["result"]==reference["result"]
         assert job(source,"--candidates","K,Na").returncode==2
+    for coord in ("P=.1", "V=1"):
+        header = f"<Noion<NoSol>{coord},T=1200,"
+        for element in ("He", "Na"):
+            variable = parsed(job(header+f"(N0%{element}),(80%Ar),N0=20,0,20;"), 0)
+            for pt, feed in zip(variable["points"], (f"(20%{element}),", "", f"(20%{element}),")):
+                direct = parsed(job(header+feed+"(80%Ar);"), 0)["points"][0]
+                assert pt["candidates"] == direct["candidates"]
+                assert pt["result"] == direct["result"]
+        unavailable = parsed(job(header+"(N0%Ag),(80%Ar),N0=0,20,0;"), 3)
+        assert [p["status"] for p in unavailable["points"]] == ["ok", "error", "ok"]
+        assert unavailable["points"][0]["result"] == unavailable["points"][2]["result"]
     sparse=parsed(job("<Noion<NoSol>P=.1,T=1200,(N0%K),(N9%Na),N0=0,20,N9=0,80;"),3)
     assert [pt["status"] for pt in sparse["points"]]==["error","ok"]
     all_empty=parsed(job("<Noion<NoSol>P=.1,.2,T=1200,1500,(N0%K),(N9%Na),N0=0,0,N9=0,0;"),3)

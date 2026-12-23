@@ -822,7 +822,36 @@ int main(){try{
  const auto multi=parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2;H,300,1000,40,6,0,0,0,0,0,1000;H2,800,1200,60,7,0,0,0,0,0,2000;END");
  check(multi.astra_user_species && multi.astra_user_species->size()==2,"Incomp multiple records");
  validate_astra_overlay(*multi.astra_user_species);
- rejects([]{parse_dos("<Noion<Incomp>P=.1,T=1000,[H]=2;H2,300,1000,60,7,0,0,0,0,0,0;H02,1000,1200,60,7,0,0,0,0,0,0;END");},"duplicate");
+ {
+  const std::string first=",300,1000,60,7,0,0,0,0,0,0;";
+  const std::string next=",1000,1200,60,8,0,0,0,0,0,0;";
+  const std::string tie=",300,1000,60,9,0,0,0,0,0,0;";
+  for(const std::string mode:{"Inbibl","Incomp"})for(const std::string end:{"ENDEND","END"}) {
+   if(mode=="Inbibl" && end=="END")continue;
+   const auto head="<Noion<"+mode+">P=.1,T=1000,1100,[Ar]=1,[H]=2;";
+   const auto job=parse_dos(head+"Ar"+first+"Ar01"+next+"H2"+first+"H02"+next+end);
+   const auto& rows=*job.astra_user_species;
+   const bool overlay=end=="END";
+   auto groups=select_astra_records(rows,1000,overlay);
+   check(groups.size()==2 && groups[0].active_row==0 && groups[1].active_row==2,
+         "padded gas alias changed first-fit precedence at a shared boundary");
+   locate_astra_intervals(rows,1100,groups,{});
+   check(groups[0].active_row==1 && groups[1].active_row==3,"padded gas intervals not merged");
+   const auto tied=parse_dos("<Noion<"+mode+">P=.1,T=800,[He]=1;HE1"+first+"He"+tie+end);
+   const auto& tied_rows=*tied.astra_user_species;
+   const auto selected=select_astra_records(tied_rows,800,overlay);
+   check(selected.size()==1 && selected.front().active_row==0 &&
+         std::any_of(tied.warnings.begin(),tied.warnings.end(),[](const auto& w){
+          return w.find("HE1")!=w.npos && w.find("первая строка")!=w.npos;
+         }),"tied gas aliases must retain first fit and warn");
+   const auto inverse=astra_inverse_species(tied_rows,selected.front(),overlay,500,900);
+   check(close(nasa_properties(inverse,800).h_J_mol,7*4.184*800),"tied inverse fit did not use first alias");
+  }
+  const auto charged=parse_dos("<Ion<Inbibl>P=.1,T=1000,[Ar]=1;Ar"+first+"+1*Ar"+first+"+1*Ar01"+next+"ENDEND");
+  const auto groups=group_astra_records(*charged.astra_user_species,false);
+  check(groups.size()==2 && groups[1].rows.size()==2,"gas aliases lost charge distinction");
+  rejects([&]{parse_dos("<Noion<Inbibl>P=.1,T=1000,[Ar]=1;K*Ar"+first+"K*Ar01"+next+"ENDEND");},"duplicate");
+ }
  auto oversized=*multi.astra_user_species;
  while(oversized.size()<129)oversized.push_back(oversized.front());
  rejects([&]{validate_astra_overlay(oversized);},"count");

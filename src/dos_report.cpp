@@ -95,7 +95,8 @@ bool padded_equilibrium_row(std::string_view report, std::size_t input_end, std:
             // In the same nine columns ASTRA also prints -0.164e+8.
             const bool short_exponent=part.size()==2 && part[1]!='0' && exponent==5 &&
                 value.substr(0,2)=="0." && value[2]!='0' && value.find_first_not_of("0123456789",2)==exponent;
-            if (label != "Cp\"=" || (part.size()!=3 && !short_exponent) || (part.front()!='+' && part.front()!='-') ||
+            const bool transport_exponent=label=="Lt\"=" && short_exponent && part.front()=='+';
+            if ((label != "Cp\"=" && !transport_exponent) || (part.size()!=3 && !short_exponent) || (part.front()!='+' && part.front()!='-') ||
                 part.find_first_not_of("0123456789",1)!=part.npos) return false;
             value = value.substr(0,exponent);
         }
@@ -162,74 +163,73 @@ bool padded_equilibrium_row(std::string_view report, std::size_t input_end, std:
     }
     if (line.substr(0,8) == "      U=") {
         const auto dot=line.find_first_not_of("0123456789",9);
-        if (dot<10 || dot>14 || line[dot]!='.')return false;
-        const auto end=line.find_first_not_of("0123456789",dot+1);
+        if(dot>14)return false;
+        const bool decimal=line[dot]=='.';
+        const auto end=decimal ? line.find_first_not_of("0123456789",dot+1) : dot;
         const bool subunit=dot==10 && end==17 && line[9]=='0' && line[11]!='0';
-        if(end<=dot+1 || (end>16 && !subunit) || line.find_first_not_of(' ',end)!=21)return false;
+        if(end<=9 || (decimal && end==dot+1) || (end>16 && !subunit) ||
+           line.find_first_not_of(' ',end)!=21)return false;
         const auto pressure=previous(), heading=previous();
         const bool technical=trim_report_line(heading)==te_title;
         if((!technical && trim_report_line(heading)!=si_title) || !pressure_row(pressure) || !energy_tail(line))
             return false;
-        // A six-significant-digit SI value has lost its minus sign.
-        // Below 1 the leading zero occupies one more column.
-        const bool signed_si=!technical && (end==16 || subunit);
-        if(technical) {
-            if(!((end==14 && (dot==10 || dot==11)) || (end==15 && dot<=12) ||
-                 (end==16 && (dot==12 || dot==13))))return false;
-        } else if(!signed_si && !(dot==12 && end==14))
-            return end==15 && dot>=11 && dot<=13;
+        if(technical && (!decimal || dot<10 || !((end==14 && (dot==10 || dot==11)) ||
+           (end==15 && dot<=12) || (end==16 && (dot==12 || dot==13)))))return false;
 
-        // Verify the surviving digits against I - PV. No character
-        // from the result is ever used to recover the input or its units.
+        // Only a unique match to I - PV can validate a damaged U. The
+        // result table never supplies a value to the imported job.
         double p{},v{},h{},suffix{};
         if(!read(pressure.substr(8,13),p) || !read(pressure.substr(38,13),v) ||
            !read(pressure.substr(68,9),h) || !read(line.substr(9,end-9),suffix) || p<=0 || v<=0)return false;
-        if(technical || signed_si) {
-            const double factor=technical ? 98.0665/4.184 : 1000.;
-            const double u=std::fma(-factor*p,v,h);
-            const double place=std::pow(10.,static_cast<int>(dot)-9);
-            const double leading=std::round((u-suffix)/place);
-            const bool minus=u<0 && (subunit || suffix>=place/10.);
-            if(!minus && (signed_si || !(leading>=1 && leading<=9)))return false;
-            const double printed=minus ? -suffix : leading*place+suffix;
-            // ASTRA prints at most six significant digits, sometimes
-            // dropping trailing zeroes. Small fixed-point P stops at 1e-7.
-            const auto half_unit=[](double x) {
-                return x==0 ? 0. : .5*std::pow(10.,std::floor(std::log10(std::abs(x)))-5);
-            };
-            const double tolerance=half_unit(h)+half_unit(printed)+
-                factor*(v*std::max(5e-8,half_unit(p))+p*half_unit(v));
-            return std::abs(u-printed)<=tolerance && tolerance<.5;
-        }
-        const double u=std::fma(-1000*p,v,h);
-        if(!(u>-1000 && u<10000))return false;
-        const auto tenths=std::lround(u*10);
-        // The missing character is either a minus or one leading digit.
-        if(!((tenths>=-9999 && tenths<=-1000) || (tenths>=10000 && tenths<=99999)))return false;
-        return std::abs(tenths)%10000==std::lround(suffix*10);
+        const double factor=technical ? 98.0665/4.184 : 1000.;
+        const double u=std::fma(-factor*p,v,h);
+        if(!std::isfinite(u))return false;
+        // ASTRA prints at most six significant digits, sometimes
+        // dropping trailing zeroes. Small fixed-point P stops at 1e-7.
+        const auto half_unit=[](double x) {
+            return x==0 ? 0. : .5*std::pow(10.,std::floor(std::log10(std::abs(x)))-5);
+        };
+        const double uncertainty=half_unit(h)+factor*(v*std::max(5e-8,half_unit(p))+p*half_unit(v));
+        const auto matches=[&](double printed) {
+            // The original three-digit SI suffix with one decimal is
+            // rounded to tenths, including when its minus sign is lost.
+            if(!technical && dot==12 && end==14)
+                return std::round(u*10)==std::round(printed*10);
+            const double tolerance=uncertainty+half_unit(printed);
+            return std::abs(u-printed)<=tolerance;
+        };
+        const double place=std::pow(10.,static_cast<int>(dot)-9);
+        const bool can_be_negative=decimal && dot>9 && (subunit || suffix>=place/10.);
+        int count=can_be_negative && matches(-suffix) ? 1 : 0;
+        // The missing digit may also be the only one before the point.
+        // Six surviving significant digits leave room for a sign only.
+        if(technical || (decimal ? end<=15 : end<=14))
+            for(int digit=dot==9 ? 0 : 1;digit<=9;++digit)
+                if(matches(digit*place+suffix))++count;
+        return count==1;
     }
-    // Cu and Li tables can retain two or three integer digits after
-    // the missing character. Keep the field width and the A= position.
+    // Only the leading character may be missing. Require surviving
+    // digits, intact exponent (when present) and every neighboring field.
     const auto dot=line.find_first_not_of("0123456789",9);
     if(line.substr(0,8)!="     k\"=" || dot<9 || dot>12 || line[dot]!='.')return false;
     const auto end=line.find_first_not_of("0123456789",dot+1);
+    if(end<=dot+1 || end>15)return false;
     const auto energy = previous(), pressure = previous(), heading = previous();
     const auto title=trim_report_line(heading);
     const bool technical=title==te_title;
-    const bool scientific=technical && end==13 && (dot==9 || (dot==10 && line[9]=='0')) &&
+    const bool scientific=end==13 && (dot==9 || (dot==10 && line[9]=='0')) &&
         line[dot+1]!='0' && line.substr(13,2)=="e+" && line[15]!='0' && line.find_first_not_of("0123456789",15)==17;
-    if(!scientific && (dot==10 || (end!=15 && !(dot==9 && end==14))))return false;
     if(line.find_first_not_of(' ',scientific?17:end)!=21 ||
        !number(line,21,35,"A=") || !number(line,35,50,"Mu=",technical) ||
        !number(line,50,64,"Lt=") || !number(line,64,77,"Lt\"="))return false;
     // A preceding NUL in U was already checked by validate_report_padding.
-    if((technical || dot!=9) && (!pressure_row(pressure) || !energy_tail(energy) ||
-       (!(technical && energy[8]=='\0') && !number(energy,6,21,"U="))))return false;
+    if(!pressure_row(pressure) || !energy_tail(energy) ||
+       (energy[8]!='\0' && !number(energy,6,21,"U=")))return false;
     // EXAMPLE3 uses this exact mix of Latin and Cyrillic letters on
     // all five rows with a missing first character in k" (NUL + dd.ddd).
     return energy.substr(0,8) == "      U=" && energy.find("M=") == 21 &&
            pressure.substr(0,8) == "      P=" && pressure.find("T=") == 21 &&
-           (technical || title==si_title || (dot==11 && title=="Xapaктepиcтики paвновесия - СИ"));
+           (technical || title==si_title || (dot==11 && end==15 && title=="Xapaктepиcтики paвновесия - СИ"));
 }
 void validate_report_padding(std::string_view report, std::size_t input_end) {
     for (auto pos = report.find('\0'); pos != report.npos; pos = report.find('\0',pos+1)) {
@@ -1435,6 +1435,16 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                         throw std::runtime_error("Сопло: набор веществ камеры не покрывает весь интервал температур");
                 };
                 if(automatic && !job.hp)check_candidates(opts.t_min,chamber.temperature_K);
+                const bool default_range=!opts.temperature_bounds_explicit && opts.t_min==DosOptions{}.t_min &&
+                                         opts.t_max==DosOptions{}.t_max && &data==&nasa_species();
+                const auto check_lower_bound=[&](double lower_K) {
+                    active_budget->checkpoint();
+                    if(automatic)check_candidates(lower_K,job.hp?opts.t_max:chamber.temperature_K);
+                    for(const auto& name:point.candidates) {
+                        active_budget->checkpoint();
+                        validate_ps_species_intervals(find_species(data,name),lower_K,opts.t_max);
+                    }
+                };
                 Request inlet{chamber.temperature_K,chamber.pressure_Pa,point_elements,point.candidates,job.ionized};
                 inlet.budget=active_budget;
                 const bool sequential=!job.frozen_nozzle && !has_tfr && !has_ratio;
@@ -1537,21 +1547,36 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                         active_budget->checkpoint();
                         // Never extend a user interval or a catalog prepared for
                         // the original lower bound (for example a NoSol snapshot).
-                        if(opts.temperature_bounds_explicit || opts.t_min!=DosOptions{}.t_min ||
-                           opts.t_max!=DosOptions{}.t_max || &data!=&nasa_species())throw;
-                        constexpr double lower_K=300;
-                        if(chamber.temperature_K<=lower_K)throw;
-                        try {
-                            if(automatic)check_candidates(lower_K,job.hp?opts.t_max:chamber.temperature_K);
-                            for(const auto& name:point.candidates) {
+                        if(!default_range)throw;
+                        // A 200 K solve can justify a suggestion, never a published
+                        // result. Check all requested sections on the same budget.
+                        const auto suggest_colder_range=[&] {
+                            if(chamber.temperature_K<=200)return;
+                            try {
+                                check_lower_bound(200);
+                                (void)solve_areas(200);
                                 active_budget->checkpoint();
-                                validate_ps_species_intervals(find_species(data,name),lower_K,opts.t_max);
+                            } catch(const std::runtime_error&) {
+                                active_budget->checkpoint();
+                                return;
                             }
+                            point.warnings.push_back("FOTH/DOTH: все сечения проверены при 200–4000 К. Для получения результата задайте эти границы вручную.");
+                        };
+                        constexpr double lower_K=300;
+                        if(chamber.temperature_K<=lower_K) {
+                            suggest_colder_range();
+                            throw;
+                        }
+                        try {
+                            check_lower_bound(lower_K);
                             // Recompute the throat and every section together,
                             // preserving the chamber, its composition and deadline.
                             point.warnings.push_back("FOTH/DOTH: нижняя граница 1000 К мешает определить критическое сечение или заданное отношение. Повторный поиск от 300 К в пределах общего времени расчёта.");
                             areas=solve_areas(lower_K);
                             active_budget->checkpoint();
+                        } catch(const NozzleTemperatureLimit&) {
+                            suggest_colder_range();
+                            throw;
                         } catch(const std::runtime_error& retry) {
                             active_budget->checkpoint();
                             throw std::runtime_error(std::string(original.what())+". FOTH/DOTH: поиск от 300 К не завершён. "+retry.what());
@@ -1569,29 +1594,50 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                         }
                     }
                 }
+                // PA publishes sections in input order. Keep any earlier verified
+                // sections when a later pressure needs the colder interval.
+                double pa_minimum=opts.t_min;
                 if(!has_tfr && !(job.frozen_nozzle && has_throat))for(const auto& pressure:nozzle_conditions) {
                     active_budget->checkpoint();
-                    if(!pressure) {
-                        if(!throat) {
-                            if(condensed_chamber) {
-                                const auto retained=std::count_if(result.points.begin(),result.points.end(),[](const DosPoint& p){return bool(p.nozzle_throat_trace);});
-                                auto trace=std::make_shared<ThroatTrace>();
-                                point.nozzle_throat_trace_condition=point.nozzle_sections.size();
-                                if(retained<8)point.nozzle_throat_trace=trace;
-                                else point.nozzle_throat_trace_omitted=true;
-                                throat=solve_nozzle_condensed_throat_strict({inlet,0,opts.t_min,opts.t_max,1.0,active_budget},data,*trace);
-                            } else throat=solve_nozzle_throat({inlet,0,opts.t_min,opts.t_max,1.0,active_budget},data);
-                        }
-                        sections.push_back({throat->state,throat->sound_speed_m_s,throat->search_pressure_bracket_Pa,throat->warnings});
-                    } else if(job.frozen_nozzle) {
+                    if(job.frozen_nozzle) {
                         auto frozen=solve_nozzle_frozen_chamber({inlet,*pressure*1e6,opts.t_min,opts.t_max,1.0,active_budget},data);
                         sections.push_back({{},{},{},{},{},std::move(frozen)});
+                    } else if(condensed_chamber && !pressure) {
+                        if(!throat) {
+                            const auto retained=std::count_if(result.points.begin(),result.points.end(),[](const DosPoint& p){return bool(p.nozzle_throat_trace);});
+                            auto trace=std::make_shared<ThroatTrace>();
+                            point.nozzle_throat_trace_condition=point.nozzle_sections.size();
+                            if(retained<8)point.nozzle_throat_trace=trace;
+                            else point.nozzle_throat_trace_omitted=true;
+                            throat=solve_nozzle_condensed_throat_strict({inlet,0,opts.t_min,opts.t_max,1.0,active_budget},data,*trace);
+                        }
+                        sections.push_back({throat->state,throat->sound_speed_m_s,throat->search_pressure_bracket_Pa,throat->warnings});
                     } else if(condensed_chamber) {
                         NozzleRequest request{inlet,*pressure*1e6,opts.t_min,opts.t_max,1.0,active_budget};
                         request.allow_local_ps_fallback=true;
                         sections.push_back({solve_nozzle_pure_condensed(request,data),{},{},{}});
+                    } else {
+                        const bool can_retry=default_range && pa_minimum==opts.t_min && chamber.temperature_K>300;
+                        const auto solve_section=[&] {
+                            if(chamber.temperature_K<=pa_minimum)
+                                throw NozzleTemperatureLimit("The lower temperature bound must be below the chamber temperature");
+                            if(pressure) {
+                                sections.push_back({solve_nozzle({inlet,*pressure*1e6,pa_minimum,opts.t_max,1.0,active_budget},data),{},{},{}});
+                            } else {
+                                if(!throat)throat=solve_nozzle_throat({inlet,0,pa_minimum,opts.t_max,1.0,active_budget},data);
+                                sections.push_back({throat->state,throat->sound_speed_m_s,throat->search_pressure_bracket_Pa,throat->warnings});
+                            }
+                        };
+                        const auto retry_cold=[&] {
+                            check_lower_bound(300);
+                            pa_minimum=300;
+                            point.warnings.push_back("PA: нижняя граница 1000 К мешает определить сечение. Повторный поиск от 300 К в пределах общего времени расчёта.");
+                            solve_section();
+                        };
+                        try {solve_section();}
+                        catch(const NozzleTemperatureLimit&) {if(!can_retry)throw;retry_cold();}
+                        catch(const PSEntropyBelowRange&) {if(!can_retry)throw;retry_cold();}
                     }
-                    else sections.push_back({solve_nozzle({inlet,*pressure*1e6,opts.t_min,opts.t_max,1.0,active_budget},data),{},{},{}});
                     active_budget->checkpoint();
                     if(sequential) {
                         point.nozzle_sections.push_back(std::move(sections.back()));
@@ -3385,6 +3431,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
         // For an N series the inventory lives on each row, not on the job.
         // All positive ALPHAs combine the same two feeds. Use their
         // validated elements instead of relying on the job's first row.
+        DosJob inner=job;
+        inner.no_sol=false;
+        bool varying_elements=false;
         const ElementVector* inventory=job.fuel_points.empty()?&job.elements:&job.fuel_points.front().elements;
         if(!job.composition_points.empty()) {
             (void)dos_point_layout(job);
@@ -3396,7 +3445,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                 if(!inventory)inventory=&*row.elements;
                 for(size_t e=0;e<element_count;++e)
                     if(((*inventory)[e]>0)!=((*row.elements)[e]>0))
-                        throw std::runtime_error("NoSol: для разных наборов элементов задайте составы отдельно.");
+                        varying_elements=true;
             }
         }
         // No valid row needs a catalog when all compositions have input
@@ -3422,9 +3471,35 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
             }
             const bool builtin=&data==&nasa_species();
             const auto coverage=builtin && ((!inverse && !nozzle) || job.shock) ? NoSolCoverage::direct_points : NoSolCoverage::require_minimum;
-            transformed=make_nosol_data(*inventory,minimum,data,NoSolCarbonOptions{builtin,maximum},&external_budget,coverage);
+            const auto snapshot=[&](const ElementVector& atoms) {
+                return make_nosol_data(atoms,minimum,data,NoSolCarbonOptions{builtin,maximum},&external_budget,coverage);
+            };
+            if(!varying_elements) {
+                transformed=snapshot(*inventory);
+            } else {
+                // Union the records selected by actual rows, not their elements.
+                // This avoids requiring a liquid made of atoms that never coexist.
+                // The normal point loop filters the shared snapshot by each row.
+                std::set<std::string> names, solids, extensions;
+                for(auto& row:inner.composition_points) {
+                    external_budget.checkpoint();
+                    if(!row.error.empty())continue;
+                    try {
+                        auto selected=snapshot(*row.elements);
+                        for(auto& sp:selected.species)
+                            if(names.insert(sp.name).second)transformed.species.push_back(std::move(sp));
+                        for(auto& mapping:selected.mappings)
+                            if(solids.insert(mapping.solid_name).second)transformed.mappings.push_back(std::move(mapping));
+                        for(auto& ext:selected.extrapolations)
+                            if(extensions.insert(ext.liquid_name).second)transformed.extrapolations.push_back(std::move(ext));
+                        if(selected.carbon_model)transformed.carbon_model=std::move(selected.carbon_model);
+                    } catch(const NoSolDataError& error) {
+                        if(error.kind==NoSolDataErrorKind::malformed_catalog || error.kind==NoSolDataErrorKind::invalid_input)throw;
+                        row.error=std::string("NoSol: ")+error.what();
+                    }
+                }
+            }
         }
-        DosJob inner=job; inner.no_sol=false;
         DosOptions inner_opts=opts;
         const bool carbon_uv_auto_disabled=bool(transformed.carbon_model) && inner_opts.uv_temperature_auto;
         if(carbon_uv_auto_disabled)inner_opts.uv_temperature_auto=false;
@@ -3813,7 +3888,6 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
         prepare_segments();
     bool series_interrupted=false;
     for(size_t i=0;i<layout.count;++i) {
-        bool astra_gap=false;
         if(checks.original) {
             if(CalculationBudget::Clock::now()>=checks.deadline)break;
             if(!needs_temperature_hint(checks.original->points.at(i)))continue;
@@ -4653,9 +4727,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
         } catch(const CalculationCancelled& e) {interrupted(e);
         } catch(const AstraIntervalGap& e) {
             point.error=e.what();
-            // Only explicit tables stop the series. Installed data are
-            // selected afresh for every temperature and composition.
-            astra_gap=point.catalog!=DosPoint::Catalog::bas && job.local_astra_catalog_source!="ASTRA.BAS";
+            // An uncovered temperature says nothing about the next point.
         } catch(const PurePSLocalFailure& e) {
             if(has_nozzle)point.nozzle_local_ps_failure=std::current_exception();
             if(has_nozzle && (point.nozzle_condition_requests.empty() || point.nozzle_sections.empty()))point.output.reset();
@@ -4739,14 +4811,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
         if(!point.error.empty())point.condensate_tv.reset();
         result.points.push_back(std::move(point));
         const bool stop_series=(cancellation && cancellation->cancelled()) || ((series_nozzle || has_mx) && stop_reason);
-        if(astra_gap || stop_series) {
+        if(stop_series) {
             series_interrupted=series_nozzle || has_mx;
-            // Each N row has its own inventory. A missing interval in an
-            // explicit private table only stops this row's thermal grid.
-            const bool row_gap=astra_gap && !stop_series && layout.composition_varies && !inverse_table &&
-                job.astra_user_database && job.local_astra_catalog_source.empty();
-            const auto end=row_gap ? (prepared.composition_index+1)*layout.thermal_count : layout.count;
-            for(std::size_t j=i+1;j<end;++j) {
+            for(std::size_t j=i+1;j<layout.count;++j) {
                 const auto pending=dos_prepare_point(job,layout,j);
                 DosPoint skipped; skipped.index=j; skipped.composition_index=pending.composition_index; skipped.fuel_index=pending.fuel_index;
                 skipped.input_elements=pending.fuel_elements;skipped.oxidizer_fuel_ratio=pending.oxidizer_fuel_ratio;
@@ -4757,13 +4824,10 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                     skipped.input_elements = pending.elements;
                     if(!job.composition_catalogs.empty())skipped.catalog=job.composition_catalogs.at(pending.composition_index);
                     skipped.skipped = true;
-                    if (astra_gap) skipped.error = (job.local_astra_catalog_source.empty() ? "Inbibl" : job.local_astra_catalog_source) +
-                        ": skipped after a point with missing temperature coverage";
                 }
                 result.points.push_back(std::move(skipped));
             }
-            if(end==layout.count)break;
-            i=end-1;
+            break;
         }
     }
     if(checks.original)return result;

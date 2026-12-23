@@ -230,8 +230,7 @@ def check_fixed_electron_balance(path):
 
 
 def check_composition_gap(path):
-    # A missing fit stops the remaining temperatures of this composition.
-    # It must not skip the helium-only rows or any later error diagnostics.
+    # Missing data for argon at 1000 K affect only the matching grid points.
     rows = ("\nAr,300,900,35,5,0,0,0,0,0,0;\nHe,300,6000,35,5,0,0,0,0,0,0;"
             "\n+1*Ar,300,900,35,5,0,0,0,0,0,10000;\n+1*He,300,6000,35,5,0,0,0,0,0,15000;\nENDEND")
     for mode in ("Inbibl", "Incomp"):
@@ -246,7 +245,7 @@ def check_composition_gap(path):
                     proc = subprocess.run(cmd, capture_output=True, timeout=30)
                     assert proc.returncode == 3, (source, proc.stderr)
                     points = json.loads(proc.stdout)["points"]
-                    row = ["ok", "error"] + ["skipped"] * (size - 2)
+                    row = ["ok", "error", "ok"] * (size // 3)
                     assert [p["status"] for p in points] == (row + ["ok"] * size) * 2
                     for i, p in enumerate(points):
                         argon = (i // size) % 2 == 0
