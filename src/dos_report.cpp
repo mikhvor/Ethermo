@@ -2723,7 +2723,10 @@ std::unique_ptr<SegmentAttempt> solve_table_point(AstraPointCatalog& catalog,con
             // electrons. Keep their source in the inverse report as well.
             if(inventory.specified())return free_electron ?
                 std::vector<std::string>{"e-"} : std::vector<std::string>{};
-            auto names=input.ionized ? automatic_ion_candidates(free_elements,t,t,table,input.excluded_species,budget,&table,active_fixed) :
+            // The direct reconstruction drops DEL rows. The inverse catalog
+            // still knows that a neutral was deliberately excluded.
+            const auto& coverage=resolved.job.astra_user_database && !input.excluded_species.empty() ? data : table;
+            auto names=input.ionized ? automatic_ion_candidates(free_elements,t,t,table,input.excluded_species,budget,&coverage,active_fixed) :
                                        automatic_candidates(free_elements,t,t,false,table,budget);
             const auto& excluded=input.excluded_species;
             names.erase(std::remove_if(names.begin(),names.end(),[&](const auto& name){
@@ -3117,7 +3120,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
     std::shared_ptr<const std::vector<Species>> user_snapshot;
     std::optional<AstraPointCatalog> astra_catalog;
     std::optional<AstraPointCatalog> nasa_overlay;
-    std::vector<Species> incomp_del_identities;
+    const bool private_ion_del=table_del && job.astra_user_database && job.ionized;
+    std::vector<Species> table_del_identities;
     bool incomp_bas=false;
     bool allow_incomp_nickel=!inverse_table &&
         std::find(opts.candidates.begin(),opts.candidates.end(),"Ni(c)")==opts.candidates.end();
@@ -3241,8 +3245,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                     // Report an invalid inventory with its point in the main loop.
                 }
             }
-            if(incomp_bas && astra_series && !inverse_table)
-                incomp_del_identities=std::move(identities);
+            if(!inverse_table && (private_ion_del || (incomp_bas && astra_series)))
+                table_del_identities=std::move(identities);
             if(table_del)astra_catalog->exclude(expanded_exclusions(result));
         }
         if(job.overlay_fallback) {
@@ -3763,9 +3767,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                             ". Для всей точки дополнение применяется к NASA. Результаты могут отличаться от DOSBox.");
                         if(table_del || !job.fixed_species.empty()) {
                             DosResult fallback;
-                            const BasFallback bas{&*prepared.elements,incomp_del_identities};
+                            const BasFallback bas{&*prepared.elements,table_del_identities};
                             resolve_dos_species(job,nasa_overlay->identities(),fallback,active_selection_budget,
-                                                incomp_del_identities.empty() ? nullptr : &bas);
+                                                table_del_identities.empty() ? nullptr : &bas);
                             // Both lookups validated the elements, order and phase of
                             // the same DEL entries. A replacement can keep a different
                             // numerical spelling in NASA, e.g. Xe02 instead of Xe2.
@@ -3822,7 +3826,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                 // fallback must not silently reintroduce a phase under an
                 // alias, for example C(gr) in place of C(c).
                 DosResult fallback;
-                const BasFallback bas{&*prepared.elements,plain_overlay_fallback ? incomp_del_identities : resolution_data};
+                const BasFallback bas{&*prepared.elements,plain_overlay_fallback ? table_del_identities : resolution_data};
                 resolve_dos_species(job,nasa_species(),fallback,active_selection_budget,&bas);
                 point.warnings.insert(point.warnings.end(),fallback.warnings.begin(),fallback.warnings.end());
                 if(fallback.excluded_species!=result.excluded_species || fallback.fixed_species!=result.fixed_species)
@@ -3925,7 +3929,10 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                 point.warnings.push_back("Все атомы распределены по FIX. Количества веществ с этими атомами заданы во входных данных.");
             } else if(select_per_point) {
                 const double lo=(job.hp||job.uv||job.ps||job.vs)?selection_min:t, hi=(job.hp||job.uv||job.ps||job.vs)?selection_max:t;
-                const auto* complete_catalog=local_ions.empty() ? &point_data : ion_bas.get();
+                // Use grouped identities for the neutral-carrier check only.
+                // Excluded fits never enter the point's thermodynamic data.
+                const auto* complete_catalog=private_ion_del ? &table_del_identities :
+                                             local_ions.empty() ? &point_data : ion_bas.get();
                 point.candidates=job.ionized && !electron_only ? automatic_ion_candidates(free_elements,lo,hi,point_selection,removed,active_selection_budget,complete_catalog,point_fixed)
                                              : automatic_candidates(free_elements,lo,hi,false,point_selection,active_selection_budget);
                 apply_exclusions(point.candidates);

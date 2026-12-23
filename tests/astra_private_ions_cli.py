@@ -125,6 +125,61 @@ def round_trip(path, header, encoding, helium, *, candidates=None, gap=None):
                 near(actual[name], n, 3e-6)
 
 
+def check_excluded_neutral(path):
+    # The neutral's second spelling denotes another fit for the same gas.
+    # Neither fit covers 2500 K. DEL should need only the grouped identity.
+    neutral = "Ar,300,1200,35,5,0,0,0,0,0,0;\nAR1,3500,6000,35,5,0,0,0,0,0,0;\n"
+    ion = "+1*Ar,300,6000,35,5,0,0,0,0,0,10000;\n"
+    electron = "ЭЛ.ГAЗ,300,6000,25,5,0,0,0,0,0,0;\n"
+    for directive, carrier in (("Inbibl", ""), ("Incomp", electron)):
+        def solve(coord, axis, key=None):
+            source = (f"<Ion<{directive}>{coord},{axis},[Ar]=1,DEL=Ar1;\n"
+                      + neutral + ion + carrier + "ENDEND")
+            states = []
+            for names in (None, "Ar+,e-"):
+                _, p = run(path, source, "cp866", candidates=names)
+                assert set(p["candidates"]) == {"Ar+", "e-"}
+                state = p["result"][key] if key else p["result"]
+                near(state["temperature_K"], 2500, 3e-7)
+                amounts = {sp["name"]: sp["amount_mol"] for sp in state["species"]}
+                assert amounts.keys() == {"Ar+", "e-"}
+                near(amounts["Ar+"], 1000 / 39.948)
+                near(amounts["e-"], amounts["Ar+"])
+                states.append(state)
+            near(states[0]["pressure_Pa"], states[1]["pressure_Pa"])
+            near(states[0]["properties"]["enthalpy_J"], states[1]["properties"]["enthalpy_J"])
+            return states[0]
+
+        for coord, energy, key in (("P=.1", "I", "tp_result"), ("V=1", "U", "tv_result")):
+            state = solve(coord, "T=2500")
+            props = state["properties"]
+            target = props["enthalpy_J"]
+            if energy == "U":
+                target -= state["pressure_Pa"] * props["ideal_gas_volume_m3"]
+            solve(coord, f"{energy}={target/1000:.17g}", key)
+            solve(coord, f"S={props['entropy_J_per_K']/1000:.17g}", key)
+
+    # A cation in another N row must not hide a missing charge carrier
+    # here. Both rows around the error should retain the same inventory.
+    source = ("<Ion<Inbibl>V=1,T=2500,[He]=1,[Ar]=N0,N0=1,0,1,DEL=Ar;\n"
+              + neutral + ion + "He,300,6000,35,5,0,0,0,0,0,0;\nENDEND")
+    path.write_bytes(source.encode("cp866"))
+    proc = subprocess.run([EXE, "--dos-file", path], capture_output=True, timeout=30)
+    assert proc.returncode == 3, proc.stderr
+    doc = json.loads(proc.stdout)
+    assert doc["excluded_species"] == [{"input": "Ar", "resolved": "Ar"}]
+    first, middle, last = doc["points"]
+    assert first["status"] == last["status"] == "ok" and first["result"] == last["result"]
+    assert set(first["candidates"]) == {"Ar+", "e-", "He"}
+    assert middle["status"] == "error" and "положительного иона" in middle["error"]
+
+    # Deleting an unrelated neutral does not excuse a missing argon row.
+    source = ("<Ion<Inbibl>P=.1,T=2500,[Ar]=1,DEL=He;\n"
+              + "He,300,6000,35,5,0,0,0,0,0,0;\n" + ion + "ENDEND")
+    _, point = run(path, source, "utf8", failed=True)
+    assert "neutral carrier for element Ar" in point["error"]
+
+
 def check_noion_exclusions(path):
     # A disabled ion may occur in multiple fits, even with no fit at T.
     # Its DEL still removes the manual entry and appears once in the report.
@@ -191,6 +246,7 @@ def check_shared_chloride(path):
 with tempfile.TemporaryDirectory(prefix="ethermo-private-ions-") as directory:
     job = Path(directory) / "job.inp"
     check_shared_chloride(job)
+    check_excluded_neutral(job)
     check_noion_exclusions(job)
     for directive in ("<Ion<Inbibl>", "<Inbibl>", "<Noion<Inbibl>"):
         round_trip(job, directive, "utf8", False)
