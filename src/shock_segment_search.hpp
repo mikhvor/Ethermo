@@ -14,7 +14,7 @@ struct ShockPSSearch {
 };
 ShockPSSearch search_shock_ps(const ShockRequest& request, bool extend_if_missing,
     const std::vector<std::string>& exclusions, const std::vector<Species>& catalog,
-    const CalculationBudget& budget);
+    const CalculationBudget& budget, std::optional<std::array<double,2>> extension_bounds={});
 
 enum class ShockSegmentStatus { unsearched, found, sampled_unbracketed, failed, velocity_unbracketed };
 struct ShockSegmentAttempt {

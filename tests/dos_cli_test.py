@@ -2918,9 +2918,79 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         assert gas["thermodynamic_data"]==reference["thermodynamic_data"]
         assert not gas["no_sol"]["mappings"] and not gas["no_sol"]["extrapolations"]
         assert "Замена фаз не требуется" in gas["no_sol"]["model"]
-    for condition in ("PS=.3","WS=500"):
-        condensed=job(f"<Noion<Shock<NoSol>P=.1,I=600,V=2.5,{condition},(98%Ar),(2%C);")
-        assert condensed.returncode==2 and "конденсат" in condensed.stderr.decode("utf-8")
+    # NoSol Shock. The six archived jobs use the transformed liquid data.
+    # Targets come from solving the energy and velocity equations separately
+    # with NoSol TP states. In particular, DOSBox uses a different C(L) model.
+    for energy, feed, solid, liquid, ps_t, ws_t, ws_p in (
+        (-8000, "(100%C1O2)", "C(gr)", "C(L)", 1407.0585, 1366.6967, 264189),
+        (5000, "(100%Na)", "Na(cr)", "Na(L)", 1401.8108, 1447.7347, 335976),
+        (600, "(98%Ar),(2%C)", "C(gr)", "C(L)", 1723.2243, 1695.8888, 290780),
+    ):
+        for condition, target, pressure in (("PS=.3", ps_t, 300000), ("WS=500", ws_t, ws_p)):
+            source = f"<Noion<Shock<PrFull<NoSol>P=.1,I={energy},V=2.5,{condition},{feed};"
+            doc = parsed(job(source), 3)
+            point, = doc["points"]
+            assert doc["status"] == "partial"
+            assert any("NoSol" in w for w in doc["warnings"] + point.get("warnings", []))
+            assert {"solid": solid, "liquid": liquid} in doc["no_sol"]["mappings"]
+            if condition == "WS=500":
+                search = point["shock_segment_search"]
+                if liquid == "C(L)":
+                    assert search["range_K"] == [200, 6000]
+                    assert all(200 <= a < b <= 6000 for a, b in (s["range_K"] for s in search["segments"]))
+                found, = [s for s in search["segments"] if s["status"] == "found"]
+                result = found["result"]
+                assert abs(result["particle_velocity_jump_m_s"] - 500) < .01
+            else:
+                result = point["result"]
+            tp = result["tp_result"]
+            assert abs(tp["temperature_K"] - target) < .02 and abs(tp["pressure_Pa"] - pressure) < 3
+            assert abs(result["hugoniot_residual_J_kg"]) < 1e-8 * result["energy_scale_J_kg"]
+            amounts = {s["name"]: s["amount_mol"] for s in tp["species"]}
+            assert liquid in amounts and solid not in amounts
+            if liquid == "C(L)":
+                model = doc["no_sol"]["carbon_model"]
+                assert model["minimum_K"] == 200 and model["maximum_K"] == 6000
+            if "Ar" in feed:
+                assert tp["volume_model"] == "gas_only_condensed_volume_ignored"
+                assert abs(amounts["C(L)"] - 1.66518) < .00001 and abs(amounts["Ar"] - 24.53189) < .00001
+
+    liquid_ps = "<Noion<Shock<NoSol>P=.1,I=600,V=2.5,PS=.3,(98%Ar),(2%C);"
+    bounded = parsed(job(liquid_ps, "--t-min", "1500", "--t-max", "1900"), 3)
+    assert abs(bounded["points"][0]["result"]["tp_result"]["temperature_K"] - 1723.2243) < .02
+    for lo, hi in (("199", "1900"), ("1500", "6001")):
+        assert job(liquid_ps, "--t-min", lo, "--t-max", hi).returncode == 2
+    liquid_ws = liquid_ps.replace("PS=.3", "WS=500")
+    manual = job(liquid_ws, "--t-min", "1500", "--t-max", "1900")
+    assert manual.returncode == 2 and "конденсат" in manual.stderr.decode("utf-8")
+    manual = job(liquid_ws, "--candidates", "Ar,C,C2,C3,C4,C5,C(gr)")
+    assert manual.returncode == 2 and "NoSol" in manual.stderr.decode("utf-8")
+
+    # Unknown DEL entries warn individually. Keep the known gas or ion
+    # exclusions in both the direct PS solve and every automatic WS segment.
+    for exclusion in ("DEL=N,N3", "DEL=N,DEL=N3"):
+        doc = parsed(job(f"<Noion<Shock>P=.1,I=537.0950172214,V=2.3744244164,PS=.3,(100%N2),{exclusion};"), 0)
+        assert sum("DEL=N3" in w for w in doc["warnings"]) == 1
+        assert doc["excluded_species"] == [{"input": "N", "resolved": "N"}]
+        point, = doc["points"]
+        assert point["candidates"] == ["N2"]
+        assert abs(point["result"]["tp_result"]["temperature_K"] - 1099.56) < .01
+
+    archived_ws = ("<Shock<Ion<PrFull>\nP=.01,I=.1,V=.085,WS=8000,(80%N2),(20%O2),\n"
+                   "DEL=N3,N1O2,N2O,N2O3,N2O4,N2O5,O3,-1*O2,+1*N1O2,-1*N1O2,\n-1*N1O3,+1*N2O;")
+    doc = parsed(job(archived_ws), 3)
+    assert doc["status"] == "partial"
+    for missing in ("N3", "+1*N1O2"):
+        assert sum("DEL=" + missing in w for w in doc["warnings"]) == 1
+    excluded = {"NO2", "N2O", "N2O3", "N2O4", "N2O5", "O3", "O2-", "NO2-", "NO3-", "N2O+"}
+    assert {x["resolved"] for x in doc["excluded_species"]} == excluded
+    segments = doc["points"][0]["shock_segment_search"]["segments"]
+    assert all(excluded.isdisjoint(s["candidates"]) for s in segments)
+    found, = [s for s in segments if s["status"] == "found"]
+    tp = found["result"]["tp_result"]
+    assert tp["ionized"] and abs(found["result"]["particle_velocity_jump_m_s"] - 8000) < .01
+    assert excluded.isdisjoint(x["name"] for x in tp["species"])
+
     # Default WS retains an ordinary complete result when the original range works.
     ws_default=parsed(job(ws_input),0)
     assert ws_default["status"]=="complete" and "shock_segment_search" not in ws_default["points"][0]

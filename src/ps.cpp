@@ -146,7 +146,11 @@ PSResult solve_ps_with_evaluator(const PSRequest& r,const std::vector<Species>& 
     bool am=std::abs(fa)<=tolerance*a.scale,bm=std::abs(fb)<=tolerance*b.scale;
     if(am&&bm)throw std::runtime_error("Ambiguous P,S bracket");
     if(am)return finish(std::move(a),0);if(bm)return finish(std::move(b),0);
-    if(!(fa<0&&fb>0))throw std::runtime_error("P,S entropy root is not bracketed by an increasing entropy curve");
+    if(!(fa<0&&fb>0)) {
+        const char* message="P,S entropy root is not bracketed by an increasing entropy curve";
+        if(fa>0 && fb>fa && std::isfinite(fb))throw PSEntropyBelowRange(message);
+        throw std::runtime_error(message);
+    }
     for(unsigned i=1;i<=max_iterations;++i) {
         check(r.budget);const double mid=lo+(hi-lo)/2;if(mid==lo||mid==hi)throw std::runtime_error("P,S bracket exhausted without convergence");
         auto p=probe(mid);double f=p.result.properties.entropy_J_per_K-r.entropy_J_per_K;

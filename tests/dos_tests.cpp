@@ -43,6 +43,51 @@ void near(double value, double expected, double tolerance, const std::string& me
     if (!std::isfinite(value) || std::abs(value - expected) > tolerance)
         throw std::runtime_error(message + ": expected " + std::to_string(expected) + ", got " + std::to_string(value));
 }
+void check_nozzle_area_retry() {
+    struct Case { const char* text; std::size_t count; std::vector<double> areas; };
+    // A zero in the expected list denotes the requested critical section.
+    const Case jobs[]={
+        {"<Noion<PrFull>P=.2,.3,T=2000,FOTH=KP,2,[Ar]=1;",2,{0,2}},
+        {"<Noion<PrFull>P=.2,.3,T=2000,DOTH=KP,1.5,[Ar]=1;",2,{0,2.25}},
+        {"<Noion<PrFull>P=.2,T=2000,FOTH=2,FOTH=3,[Ar]=1;",1,{2,3}},
+        {"<Noion<PrFull>P=.2,T=2000,DOTH=1.5,DOTH=2,[Ar]=1;",1,{2.25,4}},
+        {"<Noion<PrFull<PrM>P=.2,T=2000,(N0%N2),(N9%O2),N0=20,50,N9=80,50,DOTH=2;",2,{4}},
+        {"<Noion<PrFull<PrM>P=.2,T=2000,(N0%N2),(N9%O2),N0=20,N9=80,N0=50,N9=50,DOTH=2;",2,{4}}
+    };
+    const auto warned=[](const DosPoint& p){
+        return std::any_of(p.warnings.begin(),p.warnings.end(),[](const std::string& w){
+            return w.find("FOTH/DOTH")!=w.npos && w.find("300 К")!=w.npos;
+        });
+    };
+    for(const auto& item:jobs) {
+        const auto result=execute_dos(parse_dos(item.text),{},nasa_species());
+        check(result.points.size()==item.count,"area retry changed the number of chambers");
+        for(const auto& p:result.points) {
+            check(p.has_full_result() && warned(p) && p.nozzle_sections.size()==item.areas.size(),
+                  std::string("area retry failed for ")+item.text+" "+p.error);
+            for(std::size_t i=0;i<item.areas.size();++i) {
+                const auto& section=p.nozzle_sections[i];
+                near(section.state.chamber.temperature_K,2000,1e-8,"area retry changed the chamber");
+                if(!item.areas[i]) {
+                    check(section.sound_speed_m_s && !section.area_result,"lost KP during area retry");
+                    continue;
+                }
+                check(section.area_result && section.state.exit.tp_result.temperature_K<1000,
+                      "area retry lost the cold exit state");
+                near(section.area_result->requested_area_ratio,item.areas[i],1e-12,"wrong repeated area or diameter");
+                near(section.area_result->relative_residual,0,2e-5,"area retry residual");
+            }
+        }
+    }
+    const auto argon=parse_dos(jobs[2].text);
+    DosOptions explicit_range;explicit_range.temperature_bounds_explicit=true;
+    const auto blocked=execute_dos(argon,explicit_range,nasa_species());
+    check(blocked.status=="failed" && blocked.points[0].nozzle_sections.empty() && !warned(blocked.points[0]),
+          "explicit 1000 K bound was widened");
+    explicit_range.t_min=300;
+    const auto direct=execute_dos(argon,explicit_range,nasa_species());
+    check(direct.status=="complete" && !warned(direct.points[0]),"unnecessary area retry");
+}
 void check_condensed_uv(const DosResult& result, double expected_temperature, double expected_volume) {
     check(result.status=="complete" && result.points[0].uv_result, "condensed UV did not complete");
     const auto& uv=*result.points[0].uv_result;
@@ -2190,6 +2235,7 @@ int main() {
         verify_mx_interruption_after_root();
         verify_mx_publication_budget();
         const auto& data = nasa_species();
+        check_nozzle_area_retry();
         {
             const auto custom=parse_dos("<Noion<Inbibl>P=.101325,T=1000,[H]=2;\nH,300,6000,40,5,0,0,0,0,0,0;\nH2,300,6000,60,7,0,0,0,0,0,0;\nENDEND");
             auto result=execute_dos(custom,DosOptions{},data);

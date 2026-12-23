@@ -78,6 +78,14 @@ int main(){try{
         std::any_of(hot.warnings.begin(),hot.warnings.end(),[](const auto& w){return w.find("H+")!=std::string::npos;}),
         "PS failed to find a covered ionized solution above the main interval");
 
+  // A NoSol carbon model can limit the extension independently of
+  // the gas fits. Its endpoint remains an admissible temperature.
+  const auto limited=search_shock_ps(plasma_request,true,{},plasma,budget,std::array<double,2>{200,4900});
+  check(limited.roots.empty() && !limited.extended,"PS extended beyond a model limit");
+  const auto at_limit=search_shock_ps(plasma_request,true,{},plasma,budget,std::array<double,2>{200,5000});
+  check(at_limit.roots.size()==1 && at_limit.roots[0].tp_result.temperature_K==5000,
+        "PS lost a solution on the exact upper model limit");
+
   // A late timeout after a boundary solution has already been found must
   // still invalidate the entire search.
   auto count_checkpoints=[&](size_t stop_at) {

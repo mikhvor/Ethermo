@@ -954,27 +954,28 @@ struct BasFallback {
 
 }
 
-// Remove absent neutral gases before selecting equilibrium
+// Remove absent neutral gases (also missing ions for Shock) before selecting equilibrium
 // points and matching names. Keep the original text for export and retain
 // the order of every effective DEL for the text and JSON reports.
 std::unique_ptr<DosJob> skip_missing_gases(const DosJob& job,const std::vector<Species>& supplied,
                                            const CalculationBudget* budget,const std::vector<Species>& identities) {
-    if(job.exclusions.empty() || !ordinary_or_fuel_equilibrium(job) || job.astra_overlay_database ||
+    const bool shock=job.shock && !job.no_sol;
+    if(job.exclusions.empty() || (!shock && !ordinary_or_fuel_equilibrium(job)) || job.astra_overlay_database ||
        (job.astra_user_database && job.local_astra_catalog_source!="ASTRA.BAS") ||
        &supplied!=&nasa_species())return {};
     std::unique_ptr<DosJob> filtered;
     for(size_t i=0;i<job.exclusions.size();++i) {
         const auto& item=job.exclusions[i];
-        if(!item.condensed && !item.charge && !item.electron) {
+        if(!item.condensed && (!item.charge || shock) && !item.electron) {
             // A different spelling of a known formula can identify an
             // isomer. Let the usual resolver validate such entries.
             const auto known=[&](const std::vector<Species>& rows) {
                 return std::any_of(rows.begin(),rows.end(),[&](const auto& row){
                     if(budget)budget->checkpoint();
-                    return !row.synthetic && !row.condensed && !row.charge && row.atoms==item.atoms;
+                    return !row.synthetic && !row.condensed && row.charge==item.charge && row.atoms==item.atoms;
                 });
             };
-            const auto spelling=formula_spelling(item.source_name);
+            const auto spelling=item.charge ? std::string{} : formula_spelling(item.source_name);
             const bool krb=item.source_name.size()==3 && (spelling=="KRB" || spelling=="RBK");
             if(!krb && !known(supplied) && !known(identities) && !known(job.inactive_bas_exclusions) &&
                (!job.astra_user_species || !known(*job.astra_user_species)) &&
@@ -984,8 +985,9 @@ std::unique_ptr<DosJob> skip_missing_gases(const DosJob& job,const std::vector<S
                     filtered=std::make_unique<DosJob>(job);
                     filtered->exclusions.resize(i);
                 }
-                filtered->warnings.push_back("DEL="+item.source_name+
-                    " пропущено. В доступных базах нет такого нейтрального газа.");
+                filtered->warnings.push_back("DEL="+item.source_name+(item.charge
+                    ? " пропущено. В базе для Shock нет такого иона."
+                    : " пропущено. В доступных базах нет такого нейтрального газа."));
                 continue;
             }
         }
@@ -1425,13 +1427,14 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 const bool condensed_chamber=std::any_of(chamber.amounts.begin(),chamber.amounts.end(),[](const auto& a){return a.condensed && a.moles>0;});
                 if(condensed_chamber && (job.frozen_nozzle || has_ratio))
                     throw std::runtime_error("Сопло с конденсатом в камере пока не поддерживает Frex, FOTH или DOTH");
-                if(automatic && !job.hp) {
-                    auto interval_candidates=job.ionized ? automatic_ion_candidates(free_elements,opts.t_min,chamber.temperature_K,selection,result.excluded_species,active_budget,&data,result.fixed_species)
-                                                         : automatic_candidates(free_elements,opts.t_min,chamber.temperature_K,false,selection,active_budget);
+                const auto check_candidates=[&](double minimum_K,double maximum_K) {
+                    auto interval_candidates=job.ionized ? automatic_ion_candidates(free_elements,minimum_K,maximum_K,selection,result.excluded_species,active_budget,&data,result.fixed_species)
+                                                         : automatic_candidates(free_elements,minimum_K,maximum_K,false,selection,active_budget);
                     apply_exclusions(interval_candidates);
                     if(std::set<std::string>(interval_candidates.begin(),interval_candidates.end())!=std::set<std::string>(point.candidates.begin(),point.candidates.end()))
                         throw std::runtime_error("Сопло: набор веществ камеры не покрывает весь интервал температур");
-                }
+                };
+                if(automatic && !job.hp)check_candidates(opts.t_min,chamber.temperature_K);
                 Request inlet{chamber.temperature_K,chamber.pressure_Pa,point_elements,point.candidates,job.ionized};
                 inlet.budget=active_budget;
                 const bool sequential=!job.frozen_nozzle && !has_tfr && !has_ratio;
@@ -1520,7 +1523,35 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                     std::vector<double> ratios;
                     for(const auto& ratio:job.nozzle_ratio_conditions)if(ratio)
                         ratios.push_back(job.nozzle_ratio_kind==DosNozzleRatioKind::diameter?*ratio * *ratio:*ratio);
-                    auto areas=solve_nozzle_areas({inlet,0,opts.t_min,opts.t_max,1.0,active_budget},ratios,data);
+                    const auto solve_areas=[&](double minimum_K) {
+                        return solve_nozzle_areas({inlet,0,minimum_K,opts.t_max,1.0,active_budget},ratios,data);
+                    };
+                    NozzleAreasResult areas;
+                    try {
+                        areas=solve_areas(opts.t_min);
+                    } catch(const NozzleAreaTemperatureLimit& original) {
+                        active_budget->checkpoint();
+                        // Never extend a user interval or a catalog prepared for
+                        // the original lower bound (for example a NoSol snapshot).
+                        if(opts.temperature_bounds_explicit || opts.t_min!=DosOptions{}.t_min ||
+                           opts.t_max!=DosOptions{}.t_max || &data!=&nasa_species())throw;
+                        constexpr double lower_K=300;
+                        try {
+                            if(automatic)check_candidates(lower_K,job.hp?opts.t_max:chamber.temperature_K);
+                            for(const auto& name:point.candidates) {
+                                active_budget->checkpoint();
+                                validate_ps_species_intervals(find_species(data,name),lower_K,opts.t_max);
+                            }
+                            // Recompute the throat and every section together,
+                            // preserving the chamber, its composition and deadline.
+                            point.warnings.push_back("FOTH/DOTH: при нижней границе 1000 К заданное отношение не достигнуто. Повторный поиск от 300 К в пределах общего времени расчёта.");
+                            areas=solve_areas(lower_K);
+                            active_budget->checkpoint();
+                        } catch(const std::runtime_error& retry) {
+                            active_budget->checkpoint();
+                            throw std::runtime_error(std::string(original.what())+". FOTH/DOTH: поиск от 300 К не завершён. "+retry.what());
+                        }
+                    }
                     throat=std::move(areas.throat);
                     std::size_t ratio_index=0;
                     for(const auto& ratio:job.nozzle_ratio_conditions) {
@@ -3034,7 +3065,7 @@ static bool needs_temperature_hint(const DosPoint& p) {
 
 static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts,const std::vector<Species>& supplied_data,
         const CommandSolvers& solvers,std::shared_ptr<CancellationState> cancellation,TemperatureChecks& checks,
-        bool nosol_from_nasa=false) {
+        bool nosol_from_nasa=false,std::optional<std::array<double,2>> shock_limits={}) {
     CalculationBudget external_budget(checks.deadline, {}, cancellation);
     external_budget.checkpoint();
     std::optional<DosJob> selected_mx;
@@ -3366,19 +3397,26 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
         // No valid row needs a catalog when all compositions have input
         // errors. Keep the point loop so it reports each original reason.
         NoSolData transformed;
-        if(job.shock) {
-            // WS may search outside the initial temperature range. A gas
-            // calculation is unchanged only when no matching phase exists.
-            for(const auto& row:data) {
-                external_budget.checkpoint();
-                if(row.condensed && dos_species_compatible(row.atoms,job.elements))
-                    throw std::runtime_error("NoSol и Shock: для этого состава возможен конденсат "+row.name+
-                                             ". Расчёт ударной волны с конденсатами пока недоступен.");
-            }
+        const bool plain_shock=job.shock && std::none_of(data.begin(),data.end(),[&](const auto& row) {
+            external_budget.checkpoint();
+            return row.condensed && dos_species_compatible(row.atoms,job.elements);
+        });
+        if(plain_shock) {
             transformed.model="Возможны только газовые компоненты. Замена фаз не требуется.";
         } else if(inventory) {
+            if(job.shock) {
+                if(job.shock_velocity_m_s && !opts.shock_temperature_auto)
+                    throw std::runtime_error("NoSol и WS: для состава с возможным конденсатом включите автоматический диапазон температур.");
+                // PS may extend beyond the default bracket. Prepare the liquid
+                // continuation for the entire automatic search, never changing
+                // the gas fits or the user's explicit PS limits.
+                if(opts.shock_temperature_auto || (!opts.temperature_bounds_explicit &&
+                   opts.t_min==DosOptions{}.t_min && opts.t_max==DosOptions{}.t_max)) {
+                    minimum=200;maximum=6000;
+                }
+            }
             const bool builtin=&data==&nasa_species();
-            const auto coverage=builtin && !inverse && !nozzle ? NoSolCoverage::direct_points : NoSolCoverage::require_minimum;
+            const auto coverage=builtin && ((!inverse && !nozzle) || job.shock) ? NoSolCoverage::direct_points : NoSolCoverage::require_minimum;
             transformed=make_nosol_data(*inventory,minimum,data,NoSolCarbonOptions{builtin,maximum},&external_budget,coverage);
         }
         DosJob inner=job; inner.no_sol=false;
@@ -3388,14 +3426,23 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
         external_budget.checkpoint();
         // A NoSol snapshot copies the gases unchanged. Keep their source
         // for completeness checks that rely on the built-in catalog.
-        auto out=execute_dos_pass(inner,inner_opts,job.shock ? data : transformed.species,solvers,cancellation,checks,
-                                  !job.shock && &data==&nasa_species());
+        if(job.shock && transformed.carbon_model) {
+            const auto& model=*transformed.carbon_model;
+            shock_limits=std::array<double,2>{model.minimum_K,model.maximum_K};
+        }
+        auto out=execute_dos_pass(inner,inner_opts,plain_shock ? data : transformed.species,solvers,cancellation,checks,
+                                  !plain_shock && &data==&nasa_species(),shock_limits);
         out.options.uv_temperature_auto=opts.uv_temperature_auto;
         if(carbon_uv_auto_disabled)out.warnings.push_back("NoSol C(L): автоматическое расширение диапазона V,U отключено; температуры вне 200–6000 K не проверены.");
         out.job=job;
         out.thermodynamic_data=thermodynamic_data_provenance(data);
         out.no_sol=DosResult::NoSolInfo{transformed.model,minimum,std::move(transformed.mappings),std::move(transformed.extrapolations),std::move(transformed.carbon_model)};
-        if(job.shock)return out;
+        if(plain_shock)return out;
+        if(job.shock) {
+            if(out.status=="complete")out.status="partial";
+            for(auto& point:out.points)if(point.shock_result)point.partial_shock=true;
+            out.warnings.push_back("NoSol и Shock: использована экспериментальная модель жидких фаз. Возможны отличия от DOSBox. Для расчёта объёма учитывается только газ.");
+        }
         out.thermodynamic_data.kind="transformed_"+out.thermodynamic_data.kind;
         out.warnings.push_back("NoSol: экспериментальное продолжение жидких фаз с постоянной Cp ниже исходного диапазона; точное соответствие ASTRA не установлено. Исходная база не изменена.");
         if(out.no_sol->carbon_model) out.warnings.push_back("C(L): экспериментальная постоянная Cp от 5000 K отличается от исходной модели CALPHAD 21He и не подтверждена как модель ASTRA; диапазон 200–6000 K. Источник и условия: docs/research/nosol-carbon-model.md.");
@@ -3637,6 +3684,27 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                 selection_data.push_back(species);
     }
     const auto& selection=filter_catalog ? selection_data : data;
+    const auto ws_range=[&](const ElementVector& feed,const CalculationBudget& budget) {
+        double lo=std::numeric_limits<double>::infinity(),hi=0;
+        for(const auto& species:selection) {
+            budget.checkpoint();
+            if(species.synthetic || species.condensed || (!job.ionized && species.charge!=0) ||
+               !dos_species_compatible(species.atoms,feed) ||
+               std::find(removed.begin(),removed.end(),species.name)!=removed.end())continue;
+            for(const auto& interval:species.intervals) {
+                if(!std::isfinite(interval.minimum_K) || !std::isfinite(interval.maximum_K) ||
+                   interval.minimum_K<=0 || interval.maximum_K<=interval.minimum_K)
+                    throw std::runtime_error("WS: неверный температурный интервал данных");
+                lo=(std::min)(lo,interval.minimum_K);hi=(std::max)(hi,interval.maximum_K);
+            }
+        }
+        if(shock_limits) {
+            lo=(std::max)(lo,shock_limits->at(0));
+            hi=(std::min)(hi,shock_limits->at(1));
+        }
+        if(!std::isfinite(lo) || !(hi>lo))throw std::runtime_error("WS: нет температурного диапазона газовых данных");
+        return std::array<double,2>{lo,hi};
+    };
     bool shared_partial=false;
     std::string partial_reason;
     std::vector<std::size_t> partial_indices;
@@ -3946,20 +4014,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                 // Decide whether the whole known gas range is covered before
                 // attempting a direct calculation. A failed direct solve must
                 // never be reinterpreted as a reason to change phase sets.
-                double lo=std::numeric_limits<double>::infinity(),hi=0;
-                for(const auto& species:selection) {
-                    active_budget->checkpoint();
-                    if(species.synthetic || species.condensed || (!job.ionized && species.charge!=0) ||
-                       std::find(result.excluded_species.begin(),result.excluded_species.end(),species.name)!=result.excluded_species.end())continue;
-                    bool compatible=true;for(size_t k=0;k<element_count;++k)if(species.atoms[k]>0 && free_elements[k]==0)compatible=false;
-                    if(!compatible)continue;
-                    for(const auto& interval:species.intervals) {
-                        if(!std::isfinite(interval.minimum_K) || !std::isfinite(interval.maximum_K) || interval.minimum_K<=0 || interval.maximum_K<=interval.minimum_K)
-                            throw std::runtime_error("WS: неверный температурный интервал данных");
-                        lo=(std::min)(lo,interval.minimum_K);hi=(std::max)(hi,interval.maximum_K);
-                    }
-                }
-                if(!std::isfinite(lo) || !(hi>lo))throw std::runtime_error("WS: нет температурного диапазона газовых данных");
+                const auto [lo,hi]=ws_range(free_elements,*active_budget);
                 auto coverage=automatic_ws_gas_candidates(free_elements,lo,hi,job.ionized,selection,result.excluded_species,active_budget,data);
                 apply_exclusions(coverage);
                 // Even with complete gas coverage, an available condensed
@@ -4124,7 +4179,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                     if(automatic_shock_ps) {
                         const bool extend=!opts.temperature_bounds_explicit && opts.t_min==DosOptions{}.t_min &&
                                           opts.t_max==DosOptions{}.t_max;
-                        auto scan=search_shock_ps(request,extend,removed,data,*active_budget);
+                        auto scan=search_shock_ps(request,extend,removed,data,*active_budget,shock_limits);
                         point.warnings.insert(point.warnings.end(),scan.warnings.begin(),scan.warnings.end());
                         active_budget->checkpoint();
                         if(scan.roots.empty())throw std::runtime_error("Shock PS: решение по энергии в проверенных интервалах не найдено.");
@@ -4622,21 +4677,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
             const auto& point_elements=*prepared.elements;
             const auto free_elements=inventory_for(point_elements).free;
             try {
-                double lo=std::numeric_limits<double>::infinity(),hi=0;
-                for(const auto& species:selection) {
-                    active_budget->checkpoint();
-                    if(species.synthetic || species.condensed || (!job.ionized && species.charge!=0) ||
-                       std::find(result.excluded_species.begin(),result.excluded_species.end(),species.name)!=result.excluded_species.end()) continue;
-                    bool compatible=true;
-                    for(size_t k=0;k<element_count;++k) if(species.atoms[k]>0 && free_elements[k]==0) compatible=false;
-                    if(!compatible) continue;
-                    for(const auto& interval:species.intervals) {
-                        if(!std::isfinite(interval.minimum_K) || !std::isfinite(interval.maximum_K) || interval.minimum_K<=0 || interval.maximum_K<=interval.minimum_K)
-                            throw std::runtime_error("WS: неверный температурный интервал данных");
-                        lo=(std::min)(lo,interval.minimum_K);hi=(std::max)(hi,interval.maximum_K);
-                    }
-                }
-                if(!std::isfinite(lo) || !(hi>lo)) throw std::runtime_error("WS: нет температурного диапазона газовых данных");
+                const auto [lo,hi]=ws_range(free_elements,*active_budget);
                 ShockRequest request{prepared.p*1e6,prepared.h*1000,prepared.v,0,lo,hi,point_elements,{},job.ionized,active_budget};
                 request.allow_condensed=true;
                 request.allow_expansion_edges=true;

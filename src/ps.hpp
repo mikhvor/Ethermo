@@ -1,6 +1,8 @@
 #pragma once
 #include "thermo.hpp"
 namespace ethermo {
+// Verified endpoint entropies increase and both exceed the requested entropy.
+struct PSEntropyBelowRange final : std::runtime_error { using std::runtime_error::runtime_error; };
 struct PSRequest {
     double pressure_Pa{}, entropy_J_per_K{}, minimum_K{}, maximum_K{};
     ElementVector element_moles{};

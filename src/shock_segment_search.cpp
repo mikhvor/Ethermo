@@ -11,9 +11,12 @@
 namespace ethermo {
 ShockPSSearch search_shock_ps(const ShockRequest& input, bool extend_if_missing,
     const std::vector<std::string>& exclusions, const std::vector<Species>& catalog,
-    const CalculationBudget& budget) {
+    const CalculationBudget& budget, std::optional<std::array<double,2>> extension_bounds) {
     if(!input.candidates.empty() || (input.budget && input.budget!=&budget))
         throw std::runtime_error("Shock PS search requires automatic selection and a shared budget");
+    if(extension_bounds && (!(extension_bounds->at(0)>0) || !std::isfinite(extension_bounds->at(1)) ||
+       extension_bounds->at(0)>input.minimum_K || extension_bounds->at(1)<input.maximum_K))
+        throw std::runtime_error("Shock PS requested interval exceeds model limits");
     ShockPSSearch out;
     const auto plan_for=[&](double lo,double hi) {
         return plan_shock_temperature_segments(input.element_moles,input.ionized,
@@ -115,6 +118,10 @@ ShockPSSearch search_shock_ps(const ShockRequest& input, bool extend_if_missing,
                 upper=std::max(upper,fit[1]);
             }
         }
+        if(extension_bounds) {
+            lower=std::max(lower,extension_bounds->at(0));
+            upper=std::min(upper,extension_bounds->at(1));
+        }
         // The default endpoints have already been checked.
         const double left=std::nextafter(input.minimum_K,lower);
         const double right=std::nextafter(input.maximum_K,upper);
@@ -127,6 +134,7 @@ ShockPSSearch search_shock_ps(const ShockRequest& input, bool extend_if_missing,
     // a change of active species, or a switch to the expanding branch.
     if(out.roots.size()>1) {
         std::set<double> edges;
+        if(extension_bounds)edges.insert(extension_bounds->begin(),extension_bounds->end());
         for(const auto& s:main.species)if(!s.synthetic)
             for(const auto& fit:s.intervals_K)edges.insert(fit.begin(),fit.end());
         const auto active=[](const ShockResult& root) {
