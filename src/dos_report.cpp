@@ -3144,6 +3144,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
             if(!overlay || !job.installed_astra_overlay || fallback.rows.empty() || !uses(DosPoint::Catalog::bas))
                 throw std::runtime_error("Invalid installed ASTRA.BAS fallback");
             fallback_bas.emplace(fallback.rows,false,false,false,external_budget,"ASTRA.BAS",fallback.index.get());
+            if(table_del)fallback_bas->exclude(expanded_exclusions(result));
         }
         if(table_del || !job.fixed_species.empty() || !fallback_names.gases.empty()) {
             std::set<std::string> seen;
@@ -3668,7 +3669,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                     const auto compatible=astra_catalog->candidates_for(opts.candidates,point_elements);
                     point.candidates=catalog.candidates_for(compatible,point_elements);
                 } else point.candidates=catalog.candidates_for(opts.candidates,point_elements);
-                const bool use_free=direct_bas_constraints || point.incomp_bas;
+                const bool use_free=direct_bas_constraints || point.incomp_bas ||
+                    (table_del && point.catalog==DosPoint::Catalog::bas);
                 catalog.select(t, point.candidates, true, user_point_data,
                                point.astra_intervals, point.astra_overlays, point.warnings,
                                use_free ? free_elements : point_elements,
@@ -3680,12 +3682,16 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                                                    astra_series ? point.astra_overlays : result.astra_overlays);
             const auto& point_fixed=point.fixed_species.empty()?result.fixed_species:point.fixed_species;
             const bool use_nasa=point.catalog==DosPoint::Catalog::nasa;
-            if(((ion_bas && local_ions.empty()) || use_nasa) && constrained_bas) {
+            // Without a BAS snapshot the merged DEL list has already
+            // been checked against NASA and the supplement.
+            const bool plain_overlay_fallback=use_nasa && table_del && incomp_bas;
+            const bool constrained_fallback=constrained_bas && (use_nasa || (ion_bas && local_ions.empty()));
+            if(constrained_fallback || plain_overlay_fallback) {
                 // A report has a single set of resolved DEL/FIX names. A
                 // fallback must not silently reintroduce a phase under an
                 // alias, for example C(gr) in place of C(c).
                 DosResult fallback;
-                const BasFallback bas{&*prepared.elements,resolution_data};
+                const BasFallback bas{&*prepared.elements,plain_overlay_fallback ? incomp_del_identities : resolution_data};
                 resolve_dos_species(job,nasa_species(),fallback,active_selection_budget,&bas);
                 point.warnings.insert(point.warnings.end(),fallback.warnings.begin(),fallback.warnings.end());
                 if(fallback.excluded_species!=result.excluded_species || fallback.fixed_species!=result.fixed_species)

@@ -1876,9 +1876,61 @@ def check_install(long_path=False):
                 for point, expected in zip(mixed["points"], reference["points"]):
                     assert point["status"] == "ok" and not {"Ar2", "Xe2"}.intersection(point["candidates"])
                     assert point["result"] == expected["result"]
-                    assert point.get("incomp_base") == expected.get("incomp_base")
+                    if "He" in point["candidates"]:
+                        assert point["incomp_base"] == expected["incomp_base"]
+                    else:
+                        assert "incomp_base" not in point
+                        expected_kind = ("local_astra_bas_unverified"
+                                         if expected["incomp_base"] == "ASTRA.BAS" else "NASA9_pinned")
+                        assert point["thermodynamic_data"]["kind"] == expected_kind
+                        assert sum("DEL=Xe2" in w and "NASA" in w for w in point.get("warnings", [])) == int(
+                            expected["incomp_base"] == "NASA9_pinned")
                 assert sum("DEL=Ar99" in w for w in mixed["warnings"]) == int("Ar99" in names)
         assert text.read_bytes() == original_text
+        # At 250 K the ordinary BAS path extends the monatomic fits. A
+        # mixed DEL must not route a composition without He through NASA.
+        cold_he = he.replace("He,300,", "He,200,")
+        for axis in ("P=.1", "V=1"):
+            prefix = f"<Noion>{axis},T=250,"
+            text.write_text(cold_he+"END", encoding="ascii")
+            controls = {gas: invoke(prefix+f"(100%{gas});")["points"][0]
+                        for gas in ("He", "Ne", "Kr", "Ar")}
+            text.write_text(dimer+cold_he+"END", encoding="ascii")
+            for gas in ("Ne", "Kr", "Ar"):
+                single = invoke(prefix+f"(100%{gas}),DEL=Ar2,Xe2;")
+                point, = single["points"]
+                assert point["status"] == "ok" and point["candidates"] == [gas]
+                origin = point.get("thermodynamic_data", single["thermodynamic_data"])
+                assert origin["kind"] == "local_astra_bas_unverified"
+                assert not any("Дополнение data/astra-incomp.txt не применяется" in w for w in single["warnings"])
+                same_state(point["result"], controls[gas]["result"])
+            plain = invoke(prefix+"[Ne]=N0,[Kr]=N1,N0=1,0,N1=0,1,DEL=Xe2,Ar02;")
+            check_source(plain)
+            assert [e["resolved"] for e in plain["excluded_species"]] == ["Xe2", "Ar2"]
+            for point, gas in zip(plain["points"], ("Ne", "Kr"), strict=True):
+                same_state(point["result"], controls[gas]["result"])
+            grid = invoke(prefix+"(N0%He),(N1%Ne),N0=100,0,N1=0,100,DEL=Ar2,Xe2;")
+            assert [e["resolved"] for e in grid["excluded_species"]] == ["Ar2", "Xe2"]
+            helium, neon = grid["points"]
+            assert helium["incomp_base"] == controls["He"]["incomp_base"]
+            assert neon["thermodynamic_data"]["kind"] == "local_astra_bas_unverified"
+            for point, gas in ((helium, "He"), (neon, "Ne")):
+                assert point["status"] == "ok" and point["candidates"] == [gas]
+                same_state(point["result"], controls[gas]["result"])
+        # K is unavailable in the partial fixture. The remaining feeds
+        # can use plain BAS, a supplement over NASA, or just NASA.
+        for other in ("Ne", "Xe", "He1K"):
+            for first, second in ((other, "K"), ("K", other)):
+                header = "<Noion>P=.1,T=1000,9000,1200,"
+                series = invoke(header + f"(N0%{first}),(N1%{second}),N0=100,0,N1=0,100,DEL=Ar2,Xe2;")
+                assert len(series["points"]) == 6
+                for index, gas in enumerate((first, second)):
+                    ref = invoke(header+f"(100%{gas}),DEL=Ar2,Xe2;")
+                    for temperature_index, expected in enumerate(ref["points"]):
+                        point = series["points"][3*index+temperature_index]
+                        assert point["status"] == "ok" and point["result"] == expected["result"]
+                        assert not {"Ar2", "Xe2"}.intersection(point["candidates"])
+        text.write_bytes(original_text)
         # K requires NASA in this fixture. Xe2 has no active BAS row if
         # only that composition contains Xe. Retain its directory name.
         for values in ("0,1", "1,0"):
