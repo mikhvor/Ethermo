@@ -2603,6 +2603,32 @@ void check_dos_examples(const std::filesystem::path& path) {
         }
     }
 
+    // EXAMPLE2 lists even the absent phases. Compare its entire candidate set
+    // and gas and condensate amounts from a five-point DOSBox series.
+    const auto alloy=run("<NOION<PRFULL>var=Alloy,P=.1,T=3000,3050,3100,3150,3200,"
+                         "(36.5%Si),(5%Ar),(63.5%Ca8 P4 O37.28 Nb2 Fe7.14 Si3.57);");
+    const std::set<std::string> products={
+        "O","O2","O3","Ar","P(c)","P","P2","P3","P4","PO","PO2","P2O3","P2O4","P2O5","P3O6",
+        "P4O6","P4O7","P4O8","P4O9","P4O10(c)","P4O10","Si(c)","Si","Si2","Si3","SiO","SiO2(c)","SiO2",
+        "Fe(c)","Fe","FeO(c)","FeO","FeO2","Fe2O3(c)","Fe3O4(c)","Fe2SiO4(c)","Nb(c)","Nb","NbO(c)",
+        "NbO","NbO2(c)","NbO2","Nb2O5(c)","Ca(c)","Ca","Ca2","CaO(c)","CaO","CaP2O6(c)","Ca2P2O7(c)",
+        "Ca3P2O8(c)","CaSiO3(c)","Ca2SiO4(c)","Ca3Si2O7(c)"};
+    const double sio[]={13.0486,13.0434,13.0366,13.0277,13.0164};
+    const double nb[]={.69804,.696466,.694108,.690638,.685623};
+    check(alloy.job.local_astra_catalog_source=="ASTRA.BAS" && alloy.points.size()==5,"EXAMPLE2 BAS series");
+    for(size_t i=0;i<5;++i) {
+        const auto& names=alloy.points[i].candidates;
+        check(names.size()==54 && std::set<std::string>(names.begin(),names.end())==products,
+              "EXAMPLE2 candidate list");
+        const auto& state=direct_state(alloy.points[i]);
+        check(state.temperature_K==3000+50*i && state.pressure_Pa==100000 &&
+              std::abs(amount(state,"SiO")-sio[i])<.0004 && std::abs(amount(state,"Nb(c)")-nb[i])<.00002,
+              "EXAMPLE2 gas or condensate amount");
+        check(state.max_kkt_residual<=1e-8,"EXAMPLE2 equilibrium");
+        for(double residual:state.element_residuals_mol)
+            check(std::abs(residual)<=1e-8,"EXAMPLE2 element balance");
+    }
+
     const auto grid=run("<Noion<PrFull>V=.01,.02,T=1200,1300,(N0%K),(N1%Na),N0=40,60,N1=60,40,MX1=K*K,K*Na;");
     check(grid.job.mx_catalog && grid.points.size()==8,"MX N/V/T series");
     const double pressures[]={.207638,.414564,.207391,.413972,.245628,.474987,.245336,.474324};

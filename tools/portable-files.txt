@@ -41,6 +41,7 @@ examples/xenon-energy-fix.inp
 examples/helium-argon-noion-del.inp
 examples/calcium-titanium-oxygen.inp
 examples/calcium-silicate-argon.inp
+examples/alloy.inp
 examples/oxide-mixture.inp
 examples/oxygen-argon-fix.inp
 examples/steam-carbon-dioxide.inp
