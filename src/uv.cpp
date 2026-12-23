@@ -200,7 +200,9 @@ UVResult solve_uv_with_evaluator(const UVRequest& r,const std::vector<Species>& 
                 throw std::runtime_error("Ambiguous UV temperature: locally flat internal energy");
         }
         out.temperature_bracket_K={lo,hi};out.uv_iterations=steps;
-        out.warnings.push_back("Direct internal energy conditions and reference compatibility with the selected thermodynamic data are unverified; physical applicability is unverified.");
+        if(std::any_of(data.begin(),data.end(),[](const Species& row){return row.reference=="local_astra_bas_unverified";}))
+            out.warnings.push_back("Internal energy reference conditions and compatibility with the selected thermodynamic data are unverified.");
+        else out.warnings.push_back("Direct internal energy conditions and reference compatibility with NASA are unverified; physical applicability is unverified.");
         if(std::any_of(out.tv_result.amounts.begin(),out.tv_result.amounts.end(),[](const Amount& x){return x.condensed && x.moles>0;})) {
             if(r.allow_fixed_condensate_volume)out.tv_result.gas_only_condensed_volume_ignored=true;
             out.warnings.push_back("Condensed phase volume is neglected; specified volume is the ideal gas volume, not verified total physical volume.");
