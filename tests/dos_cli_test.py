@@ -4505,6 +4505,30 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
                               ("(0%He[0]),(N0%Ar[500]),(60%Ar[1000])",(800,750))):
             points=parsed(job(header+feed+",N0=40,60;"),0)["points"]
             assert [pt["result"][target] for pt in points]==[x*1000 for x in energies]
+    # Each liquid retains its own upper bound. An unrelated lower
+    # temperature in the job must not be required for a valid gas state.
+    for metal,limit in (("Na",2300),("K",2200)):
+        for mode in ("Ion","Noion"):
+            for coord in ("P=.1","V=1"):
+                for feed in (f"[{metal}]=1",f"FUEL=({metal}),OX=(O2),ALPHA=.25"):
+                    def direct_nosol(temperatures):
+                        return parsed(job(f"<{mode}<NoSol>{coord},T={temperatures},{feed};"),0)
+
+                    series=direct_nosol(f"{limit},{limit+1}")
+                    assert len(series["points"])==2
+                    for t,point in zip((limit,limit+1),series["points"]):
+                        single=direct_nosol(t)
+                        assert single["no_sol"]["minimum_K"]==t
+                        only,=single["points"]
+                        assert only["candidates"]==point["candidates"]
+                        assert (metal+"(L)" in only["candidates"])==(t==limit)
+                        assert metal in only["candidates"] and only["result"]==point["result"]
+                        state=only["result"]
+                        assert state["temperature_K"]==t and state["max_kkt_residual"]<=1e-8
+                        assert max(map(abs,state["element_residuals_mol"].values()))<1e-7
+                        if mode=="Ion":
+                            assert abs(state["charge_residual_mol"])<1e-8
+
     # NoSol sees the full temperature range even when ALPHA occupies
     # the first output axis. Each fuel row agrees with its atomic feed.
     for coord,at in (("P",(.1,.2)),("V",(1,2))):

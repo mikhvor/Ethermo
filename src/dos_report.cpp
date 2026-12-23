@@ -3314,7 +3314,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
             if(job.fuel_thermal_axis=="T")for(double t:job.fuel_thermal_values){minimum=(std::min)(minimum,t);maximum=(std::max)(maximum,t);}
             if(job.axis2=="T")for(double t:job.values2){minimum=(std::min)(minimum,t);maximum=(std::max)(maximum,t);}
         }
-        if(!job.nozzle_conditions_MPa.empty() || !job.nozzle_exit_pressures_MPa.empty() || job.nozzle_ratio_kind) {
+        const bool nozzle=!job.nozzle_conditions_MPa.empty() || !job.nozzle_exit_pressures_MPa.empty() || job.nozzle_ratio_kind;
+        if(nozzle) {
             minimum=(std::min)(minimum,opts.t_min);
             maximum=(std::max)(maximum,opts.t_max);
             if(job.frozen_nozzle && job.freeze_temperature_K && *job.freeze_temperature_K>0) {
@@ -3353,8 +3354,11 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                                              ". Расчёт ударной волны с конденсатами пока недоступен.");
             }
             transformed.model="Возможны только газовые компоненты. Замена фаз не требуется.";
-        } else if(inventory)
-            transformed=make_nosol_data(*inventory,minimum,data,NoSolCarbonOptions{&data==&nasa_species(),maximum}, &external_budget);
+        } else if(inventory) {
+            const bool builtin=&data==&nasa_species();
+            const auto coverage=builtin && !inverse && !nozzle ? NoSolCoverage::direct_points : NoSolCoverage::require_minimum;
+            transformed=make_nosol_data(*inventory,minimum,data,NoSolCarbonOptions{builtin,maximum},&external_budget,coverage);
+        }
         DosJob inner=job; inner.no_sol=false;
         DosOptions inner_opts=opts;
         const bool carbon_uv_auto_disabled=bool(transformed.carbon_model) && inner_opts.uv_temperature_auto;
