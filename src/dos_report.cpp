@@ -1306,7 +1306,7 @@ DosPointLayout dos_point_layout(const DosJob& job) {
             });
         };
         if(job.fuel_points.empty() ||
-           ((!job.mixtures.empty() || job.no_sol) && (!job.axis2.empty() || volume_mode || job.ps)) ||
+           (!job.mixtures.empty() && (!job.axis2.empty() || volume_mode || job.ps)) ||
            !valid_series(job.fuel_thermal_axis,job.fuel_thermal_values) ||
            job.axis2.empty()!=job.values2.empty() || job.axis2==job.fuel_thermal_axis ||
            (!job.axis2.empty() && !valid_series(job.axis2,job.values2)))
@@ -3209,8 +3209,13 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
         // A separate snapshot is essential: the built-in source catalog must
         // remain unchanged across subsequent calculations.
         if(!job.mixtures.empty() || !job.fixed_species.empty() || !job.exclusions.empty() ||
-           job.fuel || job.oxidizer || !opts.candidates.empty())
-            throw std::runtime_error("NoSol: требуется автоматический подбор без MX/FIX/DEL и FUEL/OX");
+           !opts.candidates.empty())
+            throw std::runtime_error("NoSol: требуется автоматический подбор без MX/FIX/DEL");
+        if(job.fuel || job.oxidizer || !job.fuel_points.empty()) {
+            if(job.fuel_points.empty() || !job.components.empty() || job.shock)
+                throw std::runtime_error("Invalid NoSol FUEL/OX input");
+            (void)dos_point_layout(job);
+        }
         using TPFunction=Result(*)(const Request&,const std::vector<Species>&);
         using HPFunction=HPResult(*)(const HPRequest&,const std::vector<Species>&);
         const auto tp=solvers.tp.target<TPFunction>(); const auto hp=solvers.hp.target<HPFunction>();
@@ -3221,6 +3226,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
         double maximum=inverse ? opts.t_max : job.temperature_K;
         if(!(job.hp || job.uv || job.ps || job.vs)) {
             if(job.axis=="T")for(double t:job.values){minimum=(std::min)(minimum,t);maximum=(std::max)(maximum,t);}
+            if(job.fuel_thermal_axis=="T")for(double t:job.fuel_thermal_values){minimum=(std::min)(minimum,t);maximum=(std::max)(maximum,t);}
             if(job.axis2=="T")for(double t:job.values2){minimum=(std::min)(minimum,t);maximum=(std::max)(maximum,t);}
         }
         if(!job.nozzle_conditions_MPa.empty() || !job.nozzle_exit_pressures_MPa.empty() || job.nozzle_ratio_kind) {
@@ -3233,7 +3239,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
         }
         // make_nosol_data selects records by the presence of elements.
         // For an N series the inventory lives on each row, not on the job.
-        const ElementVector* inventory=&job.elements;
+        // All positive ALPHAs combine the same two feeds. Use their
+        // validated elements instead of relying on the job's first row.
+        const ElementVector* inventory=job.fuel_points.empty()?&job.elements:&job.fuel_points.front().elements;
         if(!job.composition_points.empty()) {
             (void)dos_point_layout(job);
             inventory=nullptr;
@@ -5491,9 +5499,9 @@ std::string dos_json(const DosResult& r) {
     } if(!r.job.components.empty()) {const auto d=initial_density(r.job,p.composition_index);o<<",\"initial_mixture_density\":";if(d.value)o<<*d.value;else o<<"null";o<<",\"initial_mixture_density_status\":"<<q(d.status);
         if (d.formula_component_density) o << ",\"formula_component_density\":" << *d.formula_component_density;
     }
-        if(r.job.uv && !r.job.fuel_points.empty()) {
+        if((r.job.hp || r.job.uv) && !r.job.fuel_points.empty()) {
             const auto& energy=r.job.fuel_points.at(p.fuel_index).energy_kJ_kg;
-            if(energy)o<<",\"fuel_internal_energy_kJ_kg\":"<<*energy;
+            if(energy)o<<(r.job.hp?",\"fuel_enthalpy_kJ_kg\":":",\"fuel_internal_energy_kJ_kg\":")<<*energy;
         }
         o<<",\"candidates\":["; for(size_t j=0;j<p.candidates.size();++j){if(j)o<<',';o<<q(p.candidates[j]);} o<<']'; if(p.input_elements) {o<<",\"element_moles\":{";bool first=true;for(size_t k=0;k<element_count;++k)if((*p.input_elements)[k]!=0){if(!first)o<<',';first=false;o<<q(std::string(element_symbols[k]))<<':'<<(*p.input_elements)[k];}o<<'}'; if(p.oxidizer_fuel_ratio) o<<",\"oxidizer_fuel_mass_ratio\":"<<*p.oxidizer_fuel_ratio;} if(!p.error.empty() && p.output && !p.nozzle_condition_requests.empty() && !p.nozzle_sections.empty())o<<",\"status\":\"partial\",\"error\":"<<q(p.error)<<",\"chamber\":"<<p.output->text;
         else if(p.condensate_tv) {
@@ -5734,9 +5742,9 @@ std::string dos_report(const DosResult& r) {
             o<<'\n';
         }
         if(p.oxidizer_fuel_ratio)o<<"Окислитель/горючее по массе = "<<*p.oxidizer_fuel_ratio<<'\n';
-        if(r.job.uv && !r.job.fuel_points.empty()) {
+        if((r.job.hp || r.job.uv) && !r.job.fuel_points.empty()) {
             const auto& energy=r.job.fuel_points.at(p.fuel_index).energy_kJ_kg;
-            if(energy)o<<"Внутренняя энергия смеси FUEL/OX, "<<energy_unit<<" = "<<*energy/energy_divisor<<'\n';
+            if(energy)o<<(r.job.hp?"Энтальпия":"Внутренняя энергия")<<" смеси FUEL/OX, "<<energy_unit<<" = "<<*energy/energy_divisor<<'\n';
         }
         if(p.input_elements && r.job.composition_points.empty()) {o<<"Элементы смеси, моль/кг: ";print_elements(o,*p.input_elements);o<<'\n';}
         if(p.shock_pressure_trace)print_shock_pressure_trace(o,*p.shock_pressure_trace);

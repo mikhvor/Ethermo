@@ -3701,6 +3701,10 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         bad = job(f"<Prdom>p=2,i=0,ox=(O2[0]),{pair},alpha=1.2;")
         assert bad.returncode == 2 and b"duplicate fuel" in bad.stderr
 
+    def products(point):
+        state=point["result"]
+        return {s["name"]:s["amount_mol"] for s in state.get("tv_result",state)["species"]}
+
     # Products are selected from the elements of both formulas, including
     # halogens and metals. Check the same inventory as an explicit feed.
     for fuel,oxidizer,feed,product in (("S","O2","[S]=1,[O]=2","SO2"),
@@ -3712,9 +3716,6 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
             auto=parsed(job(start+f"FUEL=({fuel}),OX=({oxidizer}),ALPHA=1;"),0)["points"][0]
             direct=parsed(job(start+feed+";"),0)["points"][0]
             assert set(auto["candidates"])==set(direct["candidates"]) and product in auto["candidates"]
-            def products(point):
-                state=point["result"]
-                return {s["name"]:s["amount_mol"] for s in state.get("tv_result",state)["species"]}
             n,ref=products(auto),products(direct)
             assert n.keys()==ref.keys() and n[product]>0
             assert all(abs(n[key]-ref[key])<1e-7 for key in ref)
@@ -4104,6 +4105,57 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
                               ("(0%He[0]),(N0%Ar[500]),(60%Ar[1000])",(800,750))):
             points=parsed(job(header+feed+",N0=40,60;"),0)["points"]
             assert [pt["result"][target] for pt in points]==[x*1000 for x in energies]
+    # NoSol sees the full temperature range even when ALPHA occupies
+    # the first output axis. Each fuel row agrees with its atomic feed.
+    for coord,at in (("P",(.1,.2)),("V",(1,2))):
+        for order in ("T=2500,1000,{state}","{state},T=2500,1000"):
+            grid=order.format(state=f"{coord}={at[0]},{at[1]}")
+            liquid=parsed(job(f"<Noion<NoSol>{grid},FUEL=(C),OX=(O2),ALPHA=.25,.5;"),0)
+            assert liquid["no_sol"]["minimum_K"]==1000 and len(liquid["points"])==8
+            for i,point in enumerate(liquid["points"]):
+                alpha=(.25,.5)[i//4]
+                t,v=divmod(i%4,2)
+                if not order.startswith("T"):
+                    t,v=v,t
+                temp=(2500,1000)[t]
+                assert point["parameters"]=={"ALPHA":alpha,"T":temp,coord:at[v]}
+                ref=parsed(job(f"<Noion<NoSol>{coord}={at[v]},T={temp},[C]=1,[O]={2*alpha};"),0)["points"][0]
+                assert "C(L)" in point["candidates"] and "C(gr)" not in point["candidates"]
+                assert ref["candidates"]==point["candidates"]
+                actual,expected=products(point),products(ref)
+                assert actual.keys()==expected.keys()
+                assert all(abs(n-expected[k])<1e-8 for k,n in actual.items())
+                if alpha==.25:
+                    assert actual["C(L)"]>20
+    for limit in (199,6001):
+        outside=job(f"<Noion<NoSol>T=2500,{limit},P=.1,.2,FUEL=(C),OX=(O2),ALPHA=.5,1;")
+        assert outside.returncode==2 and b"200" in outside.stderr
+    for constraint in (",DEL=CO",",FIX=CO-.1"):
+        assert job(f"<Noion<NoSol>P=.1,T=1000,FUEL=(C),OX=(O2),ALPHA=.5{constraint};").returncode==2
+
+    # Gas-only feeds keep their component energy override and nozzle exits.
+    for grid,field,axis in (("P=.1,.2,I=100,200","enthalpy","I"),("V=1,2,U=100,200","internal_energy","U")):
+        source=grid+",FUEL=(H2[-1000]),OX=(O2[-4000]),ALPHA=.5,1,2;"
+        normal=parsed(job("<Noion>"+source),0)
+        fluid=parsed(job("<Noion<NoSol>"+source),0)
+        assert normal["points"]==fluid["points"] and len(fluid["points"])==6
+        assert fluid["input"]["component_energy_override"]["axis"]==axis
+        for pt in fluid["points"]:
+            ratio=pt["oxidizer_fuel_mass_ratio"]
+            energy=pt[f"fuel_{field}_kJ_kg"]
+            assert abs(energy-(-1000-4000*ratio)/(1+ratio))<1e-10
+            assert abs(energy*1000-pt["result"][f"target_{field}_J"])<1e-6
+    nozzle_feed="P=.5,T=2500,PA=.2,FUEL=(H2),OX=(O2),ALPHA=.5,1,2;"
+    plain=parsed(job("<Noion>"+nozzle_feed),0)["points"]
+    assert plain==parsed(job("<Noion<NoSol>"+nozzle_feed),0)["points"]
+    hot_feed="<Noion>P=.1,I=12,23,FUEL=(H2[100000]),OX=(O2[30000]),ALPHA=.5,1,2;"
+    hot_points=parsed(job(hot_feed),3)["points"]
+    assert any(p["status"]=="error" for p in hot_points)
+    for pt in hot_points:
+        ratio=pt["oxidizer_fuel_mass_ratio"]
+        assert abs(pt["fuel_enthalpy_kJ_kg"]-(100000+30000*ratio)/(1+ratio))<1e-9
+    assert job(hot_feed,"--dos-output").stdout.decode("utf-8").count("Энтальпия смеси FUEL/OX")==3
+
     carbon_source="<Noion<NoSol>P=.1,T=2000,(20%O2),(80%C);"
     carbon=parsed(job(carbon_source),0)
     cm=carbon["no_sol"]["carbon_model"]

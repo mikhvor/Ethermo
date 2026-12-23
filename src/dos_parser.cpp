@@ -1439,7 +1439,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
         if(!ordinary_portions)fail("mixed element and mass inputs require an ordinary state");
         j.mixed_element_moles=raw;
     }
-    const bool fuel_grid=fuel_input && !j.shock && !j.no_sol && j.mixtures.empty() && !table_header;
+    const bool fuel_grid=fuel_input && !j.shock && j.mixtures.empty() && !table_header;
     const bool chamber_grid=!nozzle_conditions.empty() && !j.shock && !table_header && (pt||pi) &&
                             (!fuel_input || fuel_grid);
     if(repeated_axis && !allow_continuation && !fuel_grid && !chamber_grid)fail("duplicate state variable");

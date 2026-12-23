@@ -69,6 +69,10 @@ int main(){try{
  const auto limit=parse_dos(nosol+";");
  check(limit.composition_points.size()==16 && dos_composition_point_limit(limit)==256,"NoSol grid limit");
  reject(nosol+",17;");
+ const auto nosol_fuel=parse_dos("<Noion<NoSol<Step>V=1,2,T=1000,10,1630,FUEL=(C),OX=(O2),ALPHA=.25,.5;");
+ check(nosol_fuel.no_sol && nosol_fuel.fuel_thermal_axis=="V" && nosol_fuel.values2.size()==64 &&
+       nosol_fuel.fuel_points.size()==2 && dos_composition_point_limit(nosol_fuel)==256,"NoSol fuel grid");
+ reject("<Noion<NoSol<Step>V=1,2,T=1000,10,1640,FUEL=(C),OX=(O2),ALPHA=.25,.5;");
  reject("<Noion<NoSol>P=.1,T=1200,(0%He),(0%Ar);");
  reject("<Noion<NoSol>P=.1,T=1200,(0%He),(100%Ar),DEL=He;");
  reject("<Noion<NoSol>P=.1,T=1200,[N]=1,(0%He),(100%Ar);");
