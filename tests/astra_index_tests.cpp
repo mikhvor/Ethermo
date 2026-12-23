@@ -2558,6 +2558,64 @@ void check_gap_hints(const std::filesystem::path& path) {
     }
 }
 
+// Compact reference values from DOSBox runs of the demonstration inputs.
+// Use the installed catalog only. Keep the executable, BAS and reports local.
+void check_dos_examples(const std::filesystem::path& path) {
+    const auto run=[&](const std::string& input) {
+        auto job=parse_dos(input);
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        return execute_dos(job,{},nasa_species());
+    };
+    const auto amount=[](const Result& state,std::string_view name) {
+        for(const auto& item:state.amounts)if(item.name==name)return item.moles;
+        throw std::runtime_error("missing demonstration product "+std::string(name));
+    };
+    // DEMO1: normalize the 106 input parts before replacing the specified I.
+    const auto acetylene=run("<inSI<prte<prm<ion>\r\nvar=demo1,p=.1,I=0,(26%C2H2[226.75]),(80%O2[0]);");
+    const auto& point=acetylene.points.at(0);
+    check(point.output && point.output->snapshot && acetylene.implicit_astra_electron,
+          "DEMO1 missing automatic ionized BAS solution");
+    const auto& hp=std::get<SingleSnapshot>(point.output->snapshot->result).hp_result.value();
+    check(std::abs(hp.target_enthalpy_J-226750.*26/106)<1e-8 &&
+          std::abs(hp.tp_result.temperature_K-3173.24)<.02 &&
+          std::abs(amount(hp.tp_result,"CO")-11.8128)<.001 &&
+          std::abs(amount(hp.tp_result,"H2O")-5.72481)<.001 &&
+          dos_report(acetylene).find("H, ккал/кг = 13.293")!=std::string::npos,"DEMO1 composition or units");
+
+    // DEMO2 and EXAMPLE1 share the first three states. Explicit and default
+    // ionization must select the same products despite the print directives.
+    const auto full=run("<Insi<Prsi<Ion<Step<Prm<Pr0> VAR=Gas properties,p=.01,T=4000,-500,2000,(20%C1O2),(80%O2);");
+    const auto short_run=run("<Step<Prfull>VAR=Gas properties,p=.01,T=4000,-500,3000,(20%C1O2),(80%O2);");
+    check(full.points.size()==5 && short_run.points.size()==3 &&
+          full.implicit_astra_electron && short_run.implicit_astra_electron,"DEMO2/EXAMPLE1 series");
+    const double co[]={4.49076,4.1648,2.61417,.519767,.0205337};
+    for(size_t i=0;i<5;++i) {
+        const auto& state=direct_state(full.points.at(i));
+        check(state.temperature_K==4000-500*i && std::abs(amount(state,"CO")-co[i])<.001 &&
+              amount(state,"e-")>0 && std::abs(state.charge_residual_mol)<1e-8,"DEMO2 descending Step");
+        if(i==0)check(std::abs(amount(state,"e-")-.0000224)<5e-8,"EXAMPLE1 electron amount");
+        if(i<3) {
+            const auto& other=direct_state(short_run.points.at(i));
+            check(full.points[i].candidates==short_run.points[i].candidates &&
+                  state.amounts.size()==other.amounts.size(),"EXAMPLE1 candidate list");
+            for(const auto& item:state.amounts)
+                check(item.moles==amount(other,item.name),"print mode changed EXAMPLE1 equilibrium");
+        }
+    }
+
+    const auto grid=run("<Noion<PrFull>V=.01,.02,T=1200,1300,(N0%K),(N1%Na),N0=40,60,N1=60,40,MX1=K*K,K*Na;");
+    check(grid.job.mx_catalog && grid.points.size()==8,"MX N/V/T series");
+    const double pressures[]={.207638,.414564,.207391,.413972,.245628,.474987,.245336,.474324};
+    const double potassium[]={10.1238,10.0472,10.0178,9.86578,15.1731,15.0508,15.0012,14.7581};
+    for(size_t i=0;i<8;++i) {
+        const auto& state=direct_state(grid.points.at(i));
+        check(grid.points[i].composition_index==i/4 && state.temperature_K==1200+100*(i%2) &&
+              std::abs(state.properties.ideal_gas_volume_m3-.01*(1+i/2%2))<1e-10 &&
+              std::abs(state.pressure_Pa/1e6-pressures[i])<.0001 &&
+              std::abs(amount(state,"K(c)")-potassium[i])<.0002,"MX N/V/T pressure or condensate");
+    }
+}
+
 void check_zirconium_hint(const std::filesystem::path& path) {
     // ASTRA EXAMPLE5. Preserve the default bracket until the user applies
     // the suggested range, then use the same BAS snapshot and electron.
@@ -2673,6 +2731,7 @@ void check_installed(const std::filesystem::path& path) {
         check_fluoride_solutions(path);
         check_halide_gas_traces(path);
         check_mixed_halide_traces(path);
+        check_dos_examples(path);
         check_zirconium_hint(path);
         check_gap_hints(path);
         check_binary_vapor_excess(path);
