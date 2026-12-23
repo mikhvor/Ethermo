@@ -1704,6 +1704,23 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
                 "<Noion>P=.1,I=1000,1e308,FUEL=(H2[0]),OX=(O2[0]),ALPHA=1,2;",
                 "<Noion>V=1,2,T=1000,0,FUEL=(H2),OX=(O2),ALPHA=1,2;"):
         assert job(bad,*fuel_nozzle_args).returncode==2
+    # K/Na at the disappearance of a binary solution. Compare with
+    # the pinned NASA9 Cantera check in dos_mx_cantera.py.
+    for charge_mode in ("Noion","Ion"):
+        source=f"<{charge_mode}>P=.1,T=1100,T=1150,FUEL=(K1Na),OX=(O2Ar),ALPHA=.1,.2,MX1=k*Na,k*K;"
+        series=parsed(job(source),0)["points"]
+        assert len(series)==4
+        for i,point in enumerate(series):
+            assert point["status"]=="ok"
+            assert point["parameters"]=={"ALPHA":(.1,.2)[i//2],"T":(1100,1150)[i%2]}
+            state=point["result"]
+            solution={a["name"]:a["amount_mol"] for a in state["species"] if a.get("solution_group")=="MX1"}
+            assert set(solution)=={"Na(L)","K(L)"} and state["max_kkt_residual"]<1e-8
+            if i==0:
+                assert abs(solution["Na(L)"]-.631519)<2e-6 and abs(solution["K(L)"]-.292443)<2e-6
+            else:
+                assert solution["Na(L)"]==solution["K(L)"]==0
+
     # DOS visits ALPHA first, then the thermodynamic axes in input order.
     pair="FUEL=(H2),OX=(O2),ALPHA="
     for mode,axes,outer,xs,inner,ys in (

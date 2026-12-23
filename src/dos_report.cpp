@@ -664,7 +664,9 @@ static std::optional<IdealTPResult> retry_mx_binary(const IdealTPRequest& input,
         // singularity and never publish an unverified pure-phase state.
         return {};
     }
-    if(!detail::stable_without_binary(out.result,offset,data,input.budget)) {
+    // With NASA the pure state only supplies a seed. Recheck the
+    // complete solution model, even when both components disappeared.
+    if(&data==&nasa_species() || !detail::stable_without_binary(out.result,offset,data,input.budget)) {
         if(volume)return {};
         try {
             return ionized ? detail::retry_ion_ideal_tp(input,data,out.result) :
@@ -4263,7 +4265,10 @@ static DosResult execute_dos_pass(const DosJob& submitted,const DosOptions& opts
                     if(std::all_of(input.condensed_groups.begin(),input.condensed_groups.end(),
                                    [](const auto& group){return group.size()==1;}))solved=pure_phases();
                     else {
-                        if(!job.mx_catalog)throw;
+                        // The pinned NASA catalog can also seed a TP retry
+                        // for a ternary system with a gas carrier.
+                        if(!job.mx_catalog && (&data!=&nasa_species() || volume_mode ||
+                           std::count_if(point_elements.begin(),point_elements.end(),[](double n){return n>0;})<4))throw;
                         auto verified=retry_mx_binary(input,job.ionized,
                             volume_mode?std::optional<double>{v}:std::nullopt,data);
                         if(!verified)throw;
