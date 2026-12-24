@@ -62,6 +62,19 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     auto_modes = ((), ("--dos-encoding", "auto"))
     baseline = parsed(job(water_text.rstrip(), "--dos-encoding", "utf8"), 0)
     assert 'astra_atomic_masses_g_mol' not in baseline['input']
+    # Missing product data in shipped examples should point to the local
+    # catalog. An incomplete private table must keep its own diagnostics.
+    examples = Path(__file__).resolve().parents[1]/"examples"
+    for filename,species in (("xenon-fixed-dimer","Xe2"), ("xenon-compositions","Xe2"),
+                             ("xenon-energy-fix","Xe2"), ("copper-ion-fix","+1*Cu")):
+        unresolved = invoke(examples/(filename+".inp"))
+        assert unresolved.returncode==2 and not unresolved.stdout
+        assert all(w in unresolved.stderr.decode("utf8") for w in ("FIX",species,"NASA","ASTRA.BAS"))
+    unavailable = parsed(invoke(examples/"ca-mg-chlorides.inp"),3)
+    assert unavailable["status"]=="failed" and len(unavailable["points"])==7
+    assert all(all(w in p["error"] for w in ("Ca","NASA","ASTRA.BAS")) for p in unavailable["points"])
+    private_fix = job("<Noion<Inbibl>P=.1,T=1000,[Xe]=1,FIX=Xe2-.5;\nXe,300,6000,40,5,0,0,0,0,0,0;\nENDEND")
+    assert private_fix.returncode==2 and b"Xe2" in private_fix.stderr and b"ASTRA.BAS" not in private_fix.stderr
     # The standalone build has the masses but lacks thermodynamic records
     # for Se. Neither argon nor the electron should mask the missing carrier.
     for conditions in ('<Noion>P=.1,T=3000,[Se]=1', '<Ion>V=1,T=3000,(90%Se),(10%Ar)',

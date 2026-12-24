@@ -81,9 +81,10 @@ Ethermo $version — Windows x64
    В examples\water-helium.inp к двум порциям воды добавлен один моль гелия.
    Пример examples\water-volume.inp задаёт объём пара 1 м³/кг при 1000 и 3000 K.
    Пример examples\water-nitrogen.inp задаёт смесь 50% водяного пара и 50% азота по массе.
-   Для examples\salt-nitrogen.inp положите свою ASTRA.BAS рядом с программой.
-   При 1200 К образуется конденсат NaCl(c), при 2000 и 3000 К остаётся газ.
-   Для examples\ca-mg-chlorides.inp тоже нужна своя ASTRA.BAS.
+   Пример examples\salt-nitrogen.inp работает со встроенной базой NASA.
+   При 1200 К образуется жидкий NaCl(L), при 2000 и 3000 К остаётся газ.
+   С установленной ASTRA.BAS количество конденсата NaCl(c) немного отличается.
+   Для examples\ca-mg-chlorides.inp нужна своя ASTRA.BAS.
    Оставьте список продуктов пустым. При 1200 К появятся оба конденсата солей.
    В examples\cobalt-carbon-dioxide.inp со своей ASTRA.BAS при 4000 К
    в результатах отдельно видны кобальт Co и угарный газ CO.

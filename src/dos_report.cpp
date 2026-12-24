@@ -1079,6 +1079,15 @@ void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosR
                                  " с числовым индексом вместо повтора элемента.";
                 }
             }
+            if(std::string_view(operation)=="FIX" && &catalog==&nasa_species() &&
+               job.local_astra_catalog_source.empty() && !fallback && !job.inverse_bas_species &&
+               result.options.candidates.empty() && supports_constrained_bas(job) &&
+               std::none_of(catalog.begin(),catalog.end(),[&](const auto& species){
+                   return species.charge==excluded.charge && species.condensed==excluded.condensed &&
+                          species.atoms==excluded.atoms;
+               })) {
+                message+=". Во встроенной базе NASA нет такой записи. Проверьте обозначение вещества и установку ASTRA.BAS рядом с программой.";
+            }
             throw std::runtime_error(message);
         }
         if(matches.size()>1 && excluded.condensed && !excluded.charge &&
@@ -5424,7 +5433,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             }
             // Use the source of this point. A mixed grid may return to
             // ASTRA.BAS after a temperature that needed the built-in fits.
-            if(point.output && (&point_data==&nasa_species() || nosol_from_nasa || nasa_liquids ||
+            if((point.output || point.uv_result || point.ps_result || point.vs_result || point.empirical_mx_result ||
+                point.shock_result) && (&point_data==&nasa_species() || nosol_from_nasa || nasa_liquids ||
                 (job.astra_overlay_database && !point.incomp_bas)) && point_elements[*element_index("Cl")]>0) {
                 const auto selected=[&](std::string_view salt) {
                     const auto matches=[&](std::string_view name){return name.substr(0,name.find('('))==salt;};

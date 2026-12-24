@@ -675,7 +675,12 @@ void validate_ion_candidates(const ElementVector& atoms, double t, const std::ve
             }
         }
         const auto it=std::find_if(supported.begin(),supported.end(),[&](const auto& entry){return element_symbols[i]==entry.first;});
-        if(it==supported.end()) throw std::runtime_error("Ionized thermodynamic data unavailable for element "+std::string(element_symbols[i]));
+        if(it==supported.end()) {
+            std::string message="Ionized thermodynamic data unavailable for element "+std::string(element_symbols[i]);
+            if(require_atomic_ions && &data==&nasa_species())
+                message+=". Во встроенной базе NASA не хватает данных для ионизации. Для обычного расчёта проверьте установку ASTRA.BAS рядом с программой.";
+            throw std::runtime_error(message);
+        }
         // A user may intentionally exclude this individual ion via ASTRA DEL.
         // Only that exact, resolved exclusion exempts it; unknown/missing data
         // must still fail. The solver verifies charge carriers and rank.

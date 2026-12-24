@@ -500,8 +500,27 @@ def check_incomp_inactive_del(exe):
         assert argon["points"][0]["status"] == "ok" and argon["points"][0]["candidates"] == ["Ar"]
 
 
+def check_nasa_inverse_warnings(exe):
+    mix = "(45%K1Cl),(45%NaCl),(10%Ar)"
+    for mode,groups in (("", ""), ("<NoSol", ""), ("", ",MX1=K*K1Cl,K*NaCl")):
+        def source(conditions):
+            return f"<Noion{mode}>{conditions},{mix}{groups};"
+        direct, = invoke(exe,source("P=.1,T=1500"),expected=0)["points"]
+        props = direct["result"]["properties"]
+        volume = props["ideal_gas_volume_m3"]
+        h = props["enthalpy_J"]/1000
+        entropy = props["entropy_J_per_K"]/1000
+        for condition in (f"P=.1,I={h:.17g}", f"P=.1,S={entropy:.17g}",
+                          f"V={volume:.17g},U={h-100*volume:.17g}", f"V={volume:.17g},S={entropy:.17g}"):
+            point, = invoke(exe,source(condition),"--t-min","1400","--t-max","1600",expected=0)["points"]
+            assert point["status"]=="ok"
+            assert sum(all(name in w for name in ("NASA","DOSBox","NaKCl2","Na3Cl3"))
+                       for w in point.get("warnings",[]))==1, (condition,point.get("warnings",[]))
+
+
 def check_install(exe):
     check_trace_balance(exe)
+    check_nasa_inverse_warnings(exe)
     bas = exe.parent / "ASTRA.BAS"
     plain = f"<Noion>P=.1,T=2500,{SALT};"
     ion = plain.replace("<Noion>", "<Ion>")
