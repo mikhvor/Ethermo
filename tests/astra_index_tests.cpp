@@ -2190,6 +2190,65 @@ void check_closed_mx_pair(const std::filesystem::path& path) {
     }
 }
 
+void check_solution_without_atomic_gas(const std::filesystem::path& path) {
+    for(bool volume:{false,true}) {
+        const auto run=[&](const std::string& mode,const std::string& constraint) {
+            auto job=parse_dos("<"+mode+">"+(volume?"V=.1,":"P=.1,")+
+               "T=600,1100,1700,[K]=1,[Na]=1,[Cl]=2,[Ar]=1,MX1=k*K1Cl,k*NaCl,"+constraint+";");
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            auto report=execute_dos(job,{},nasa_species());
+            check(report.job.mx_catalog && report.points.size()==3,"expected three salt states in ASTRA.BAS");
+            for(const auto& pt:report.points) {
+                const auto& state=direct_state(pt);
+                check(state.max_kkt_residual<1e-9 &&
+                      (volume?std::abs(state.properties.ideal_gas_volume_m3-.1)<1e-11:state.pressure_Pa==100000.),
+                      "salt equilibrium without neutral atom failed");
+            }
+            return report;
+        };
+        // At 1100 K both chloride activities are their solution mole
+        // fractions. Balancing the remaining K, Na and Cl and the charge
+        // with those vapor pressures gives these independent values.
+        const auto argon=run("Ion","FIX=Ar-.1");
+        const auto& a=direct_state(argon.points[1]);
+        check(amount(a,"Ar")==.1 && std::abs(amount(a,"Ar+")-5.682283050041)<1e-10 &&
+              std::abs(amount(a,"e-")-(volume?5.642474557254:5.554296484897))<1e-9 &&
+              std::abs(amount(a,"Cl-")-(volume?.039808492787:.127986565144))<1e-9 &&
+              std::abs(amount(a,"NaCl(c)")-(volume?5.750185898477:5.673963937582))<1e-9 &&
+              std::abs(a.charge_residual_mol)<1e-11 &&
+              (volume?std::abs(a.pressure_Pa-1052281.506914958)<.0002:
+                      std::abs(a.properties.ideal_gas_volume_m3-1.06153984051322)<1e-10),
+              "remaining Ar must ionize and share its charge between electrons and chloride");
+        // At 600 K the nearly stoichiometric neutral solution supplies
+        // a vapor seed. The actual Ar+ inventory and fixed K+ must both
+        // enter the final ion balance.
+        const auto mixed=run("Ion","FIX=Ar-.1,+1*K-.01");
+        const auto& ions=direct_state(mixed.points[0]);
+        check(amount(ions,"Ar")==.1 && amount(ions,"K+")==.01 &&
+              std::abs(amount(ions,"Ar+")-5.682283050041)<1e-10 &&
+              std::abs(ions.charge_residual_mol)<1e-11 &&
+              amount(ions,"Cl-")>0 && amount(ions,"e-")>0,
+              "fixed and forced ions must both enter the salt balance");
+        const auto metal=run("Ion","FIX=K-.01");
+        const auto& k=direct_state(metal.points[1]);
+        check(amount(k,"K")==.01 && std::abs(amount(k,"KCl(c)")-(volume?5.771246396328:5.766780193127))<1e-9 &&
+              std::abs(amount(k,"Cl2")-(volume?.0049442666661:.00487252042713))<1e-11 &&
+              std::abs(amount(k,"e-")/(volume?1.1242963042e-22:1.3852541626e-21)-1)<1e-7 &&
+              std::abs(k.charge_residual_mol)<1e-21 &&
+              (volume?std::abs(k.pressure_Pa-530343.230767997)<.0002:
+                      std::abs(k.properties.ideal_gas_volume_m3-.53088367614693)<1e-10),
+              "prescribed K must leave a chlorine excess and an electroneutral gas");
+        for(const auto* mode:{"Noion","Ion"}) {
+            const auto salt=run(mode,"FIX=K1Cl-.3");
+            const auto& cold=direct_state(salt.points[0]);
+            check(amount(cold,"KCl")==.3 && amount(cold,"Cl")>1e-22 && amount(cold,"K")>0 &&
+                  amount(cold,"K")<1e-21,"KCl subtraction created an artificial vapor excess");
+            const auto excluded=run(mode,"DEL=K");
+            check(amount(direct_state(excluded.points[1]),"KCl(c)")>0,"excluded atom removed the salt");
+        }
+    }
+}
+
 void check_single_solution_fixed_ion(const std::filesystem::path& path) {
     for(bool volume:{false,true}) {
         const auto run=[&](const std::string& feed) {
@@ -4910,6 +4969,7 @@ void check_installed(const std::filesystem::path& path) {
         check_compound_activities(path);
         check_closed_mx_pair(path);
         check_single_solution_fixed_ion(path);
+        check_solution_without_atomic_gas(path);
         check_paired_salt_solutions(path);
         check_compound_coexistence(path);
         check_single_component_solutions(path);

@@ -154,6 +154,8 @@ KernelResult solve_active(const std::vector<Phase>& p,const V& b,double scale,V 
                           V phase_n,std::vector<size_t> active,unsigned iterations,bool preserve_initial_amounts=false,
                           const ethermo::detail::MXBalanceProjection* projection=nullptr){
  const size_t m=b.size();
+ const bool trace_entry=projection &&
+     std::count_if(p.begin()+1,p.end(),[](const auto& phase){return phase.members.size()>1;})==1;
  bool restarted=false;
  std::vector<std::vector<size_t>> history;
  for(int outer=0;outer<500;++outer){checkpoint();
@@ -169,7 +171,7 @@ KernelResult solve_active(const std::vector<Phase>& p,const V& b,double scale,V 
   for(size_t i=0;i<m;++i)x[i]=lambda[i];
   for(size_t k=0;k<active.size();++k){
    const auto n=phase_n[active[k]];
-   x[m+k]=preserve_initial_amounts && outer==0 ? n : std::max(n,1e-6);
+   x[m+k]=(trace_entry || (preserve_initial_amounts && outer==0)) ? n : std::max(n,1e-6);
   }
   std::optional<ethermo::detail::PhaseBalances> basis;
   const auto evaluate=[&](const V& point){
@@ -215,7 +217,8 @@ KernelResult solve_active(const std::vector<Phase>& p,const V& b,double scale,V 
     for(size_t k=0;k<active.size();++k)phase_n[active[k]]=std::max(best_n[k],1e-6);
     continue;
    }
-   phase_n[worst]=1e-5;active.push_back(worst);continue;
+   phase_n[worst]=trace_entry && p[worst].members.size()>1 ? 0. : 1e-5;
+   active.push_back(worst);continue;
   }
   if(ambiguous)throw ethermo::MXPhaseIndeterminate();
   return finish(p,b,active,x,y,scale,iterations);
@@ -227,6 +230,55 @@ KernelResult solve_active(const std::vector<Phase>& p,const V& b,double scale,V 
 
 } // namespace
 namespace ethermo {
+// A binary solution of compounds can retain an element only in
+// molecules or ions after DEL or FIX removes its neutral atom.
+bool detail::needs_molecular_seed(const IdealTPRequest& request,const std::vector<Species>& data,
+                                  const std::vector<const Species*>& ordered) {
+ if(request.gas_species.empty() ||
+    std::count_if(request.element_moles.begin(),request.element_moles.end(),[](double x){return x>0;})<3)return false;
+ const auto& groups=request.condensed_groups;
+ bool compound=false;
+ size_t index=request.gas_species.size();
+ for(const auto& group:groups) {
+  if(request.budget)request.budget->checkpoint();
+  if(group.size()==2)for(size_t j=0;j<group.size();++j) {
+   const auto& row=ordered.empty() ? find_species(data,group[j]) : *ordered.at(index+j);
+   if(std::count_if(row.atoms.begin(),row.atoms.end(),[](double x){return x>0;})>1)compound=true;
+  }
+  index+=group.size();
+ }
+ if(!compound)return false;
+ // Even a balanced FIX of a whole salt can leave an apparent
+ // excess in the separately rounded free element inventories.
+ if(request.pinned_feed)return true;
+ ElementVector missing=request.element_moles;
+ for(size_t i=0;i<request.gas_species.size();++i) {
+  if(request.budget)request.budget->checkpoint();
+  const auto& row=ordered.empty() ? find_species(data,request.gas_species[i]) : *ordered.at(i);
+  if(row.charge)continue;
+  const auto atom=std::find(row.atoms.begin(),row.atoms.end(),1.);
+  if(atom!=row.atoms.end() && std::count_if(row.atoms.begin(),row.atoms.end(),[](double x){return x>0;})==1)
+   missing[atom-row.atoms.begin()]=0;
+ }
+ return std::any_of(missing.begin(),missing.end(),[](double n){return n>0;});
+}
+Result detail::neutral_mx_seed(const IdealTPRequest& free,const std::vector<Species>& data,double gas_estimate) {
+ Request neutral{free.temperature_K,free.pressure_Pa,free.element_moles,{}};
+ neutral.budget=free.budget;
+ neutral.allow_negligible_traces=true;
+ for(const auto& name:free.gas_species)
+  if(!find_species(data,name).charge)neutral.candidates.push_back(name);
+ for(const auto& group:free.condensed_groups)
+  neutral.candidates.insert(neutral.candidates.end(),group.begin(),group.end());
+ // A neutral salt can be wholly condensed at the requested pressure.
+ // Estimate a volume from the charged gas to expose a vapor for the
+ // starting potentials. The final solve still uses the input pressure.
+ if(gas_estimate>0) {
+  neutral.volume_m3=gas_estimate*gas_constant*free.temperature_K/free.pressure_Pa;
+  neutral.pressure_Pa=0;
+ }
+ return solve(neutral,data);
+}
 static IdealTPResult solve_ideal_tp_once(const IdealTPRequest& request,const std::vector<Species>& data,Start start,
                                         const detail::BinaryVolumeStart* seed=nullptr,double volume=0,const Result* pure=nullptr) {
  const auto checkpoint=[&](){if(request.budget)request.budget->checkpoint();}; checkpoint();
@@ -257,7 +309,8 @@ static IdealTPResult solve_ideal_tp_once(const IdealTPRequest& request,const std
  auto closed=!pure && !seed && (start==Start::zero || volume) ?
     detail::closed_solution_pair(kernel,phases,req,active_elements,ordered,request.gas_species.size(),inventory,request.pinned_feed) :
     std::nullopt;
- auto solved=closed ? std::move(*closed) : pure ? detail::retry_from_pure(kernel,phases,inventory,ordered,group_indices,*pure,req,active_elements,core,request.pinned_feed) :
+ const bool molecular=detail::needs_molecular_seed(request,data,ordered);
+ auto solved=closed ? std::move(*closed) : pure ? detail::retry_from_pure(kernel,phases,inventory,ordered,group_indices,*pure,req,active_elements,core,request.pinned_feed,nullptr,molecular) :
     seed ? detail::retry_binary_volume(kernel,phases,inventory,*seed) : restart ?
     detail::saturated_binary(kernel,phases,inventory,req,active_elements,ordered,core,start==Start::singular_recovery) :
     kernel.solve(phases,inventory,start);
@@ -292,7 +345,7 @@ static IdealTPResult solve_ideal_tp_once(const IdealTPRequest& request,const std
  // A Newton solve can meet the bulk tolerance while dropping an entire
  // trace phase. Verify the projection on the reported amounts, including
  // when the first two starts appeared to converge without a retry.
- try{detail::check_binary_traces(req,request,active_elements,core,ordered,out.result,gas_n);}
+ try{detail::check_binary_traces(req,request,active_elements,core,ordered,out.result,gas_n,molecular);}
  catch(const TPNumericalError&){
   if(restart)throw;
   throw ActiveSetStall(mx_trace_balance_failure);
@@ -372,11 +425,23 @@ IdealTPResult detail::retry_ideal_tp(const IdealTPRequest& request,const std::ve
                                          const Result& pure) {
  return solve_ideal_tp_once(request,data,Start::zero,nullptr,0,&pure);
 }
+static std::optional<IdealTPResult> try_molecular_start(const IdealTPRequest& request,const std::vector<Species>& data) {
+ if(!detail::needs_molecular_seed(request,data))return {};
+ try {
+  const auto seed=detail::neutral_mx_seed(request,data);
+  return detail::retry_ideal_tp(request,data,seed);
+ } catch(const std::runtime_error&) {
+  // A failed seed does not supersede the original diagnostic.
+  if(request.budget)request.budget->checkpoint();
+  return {};
+ }
+}
 IdealTPResult solve_ideal_tp(const IdealTPRequest& request,const std::vector<Species>& data) {
  try{return solve_ideal_tp_once(request,data,Start::zero);}
  catch(const ActiveSetStall&){
   if(request.gas_species.empty() || std::none_of(request.condensed_groups.begin(),request.condensed_groups.end(),
      [](const auto& group){return group.size()==2;}))throw;
+  if(auto result=try_molecular_start(request,data))return std::move(*result);
   try{return solve_ideal_tp_once(request,data,Start::saturation);}
   catch(const std::runtime_error&){ /* Try the carrier start below. */ }
   if(request.condensed_groups.size()==1) {
@@ -388,6 +453,7 @@ IdealTPResult solve_ideal_tp(const IdealTPRequest& request,const std::vector<Spe
  catch(const TPSingularError&){
   if(request.gas_species.empty() || std::none_of(request.condensed_groups.begin(),request.condensed_groups.end(),
      [](const auto& group){return group.size()>1;}))throw;
+  if(auto result=try_molecular_start(request,data))return std::move(*result);
   const bool binary=request.condensed_groups.size()==1 && request.condensed_groups.front().size()==2;
   for(auto start:{Start::atoms,Start::binary,Start::singular_recovery}){
    if(start==Start::binary && !binary)continue;

@@ -29,6 +29,9 @@ struct IdealTPRequest {
     const detail::FixedPhaseFeed* pinned_feed{}; // Non-owning, for elemental projections after FIX.
 };
 namespace detail {
+bool needs_molecular_seed(const IdealTPRequest&,const std::vector<Species>&,
+                          const std::vector<const Species*>& ordered={});
+Result neutral_mx_seed(const IdealTPRequest&,const std::vector<Species>&,double gas_estimate=0);
 inline bool retry_mx_start(const PhaseRefinementError& error,const IdealTPRequest& request) {
     if(dynamic_cast<const TPSingularError*>(&error))return true;
     const auto& groups=request.condensed_groups;

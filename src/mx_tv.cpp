@@ -26,7 +26,8 @@ static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Spec
         ++solutions;
         members+=group.size();
     }
-    const bool reuse_pressure=(retry && solutions==2) || (fixed && solutions>0);
+    const bool molecular=!fixed && solutions && detail::needs_molecular_seed(q,data);
+    const bool reuse_pressure=(retry && solutions==2) || (fixed && solutions>0) || molecular;
     std::optional<Result> previous;
     auto probe=[&](double logp,const detail::BinaryVolumeStart* seed=nullptr) {
         checkpoint();if(!std::isfinite(logp)||logp<minlog||logp>maxlog)throw TPNumericalError("Ideal V,T pressure is not representable");
@@ -153,7 +154,7 @@ static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Spec
         const auto refine=[&]() -> Probe {
             try {return probe(mid);}
             catch(const MXPhaseIndeterminate&) {
-                if(!fixed)throw;
+                if(!fixed && !molecular)throw;
                 checkpoint();
                 for(double end:{hi.logp,lo.logp}) {
                     const double trial=mid+(end-mid)/2;

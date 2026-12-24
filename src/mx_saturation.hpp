@@ -115,12 +115,12 @@ inline std::array<double,3> solution_triple(const ElementVector& atoms,const std
 // fictitious vapor, or with the wrong sign of a very small excess.
 inline void check_binary_traces(const Request& req,const IdealTPRequest& request,
         const std::vector<int>& active_elements,const std::vector<int>& recovered_core,
-        const std::vector<const Species*>& ordered,const Result& result,double gas_moles,bool fixed_ions=false){
+        const std::vector<const Species*>& ordered,const Result& result,double gas_moles,bool project_balances=false){
  if(active_elements.size()<3)return;
  std::vector<int> core=recovered_core;
  // A conventional start may converge on bulk balances before resolving
  // the vapor traces. Certify the same output regardless of starting point.
- if(fixed_ions || (active_elements.size()>3 &&
+ if(project_balances || (active_elements.size()>3 &&
     std::count_if(request.condensed_groups.begin(),request.condensed_groups.end(),
         [](const auto& group){return group.size()>1;})==2)) {
   if(core.empty()) {
@@ -130,7 +130,7 @@ inline void check_binary_traces(const Request& req,const IdealTPRequest& request
   }
   // Project FIX against the original feed before rounding the
   // free inventory. Subtracting MgO must not change O - Mg - Ca.
-  if(core.size()>3 || (fixed_ions && core.size()==3 && request.pinned_feed)) {
+  if(core.size()>3 || (project_balances && core.size()==3 && request.pinned_feed)) {
    std::vector<double> amounts;
    for(const auto& item:result.amounts)amounts.push_back(item.moles);
    MXBalanceProjection{req,active_elements,ordered,request.pinned_feed}.verify(amounts);
@@ -261,7 +261,7 @@ template<class Kernel,class Phases>
 auto retry_from_pure(Kernel& kernel,const Phases& phases,std::vector<double> b,
         const std::vector<const Species*>& ordered,const std::vector<size_t>& groups,
         const Result& pure,const Request& req,const std::vector<int>& elements,std::vector<int>& core,
-        const FixedPhaseFeed* pinned_feed,const ElementVector* remaining=nullptr){
+        const FixedPhaseFeed* pinned_feed,const ElementVector* remaining=nullptr,bool molecular=false){
  // An unavailable initial guess says nothing about singularity. Let
  // the caller keep the original failure until an iteration starts.
  const auto fail=[](){throw TPNumericalError("MX pure-phase start unavailable");};
@@ -277,9 +277,10 @@ auto retry_from_pure(Kernel& kernel,const Phases& phases,std::vector<double> b,
  if(b.size()<elements.size())fail();
  const size_t fixed=b.size()-elements.size();
  if(fixed && (!req.ionized || fixed>=gas_count))fail();
- if(core.size()!=3 && !((paired || fixed) && core.size()>3))fail();
+ const bool projected=fixed || molecular;
+ if(core.size()!=3 && !((paired || projected) && core.size()>3))fail();
  const bool previous=pure.pressure_Pa!=req.pressure_Pa;
- if(previous && ((!fixed && (!paired || core.size()<=3)) || pure.input_element_moles!=req.element_moles ||
+ if(previous && ((!projected && (!paired || core.size()<=3)) || pure.input_element_moles!=req.element_moles ||
                  pure.ionized!=req.ionized))fail();
  const double scale=*std::max_element(b.begin(),b.end());
  for(auto& n:b){n/=scale;if(!(n>1e-12))fail();}
@@ -298,11 +299,14 @@ auto retry_from_pure(Kernel& kernel,const Phases& phases,std::vector<double> b,
  // electron partial pressure to remove the charge potential from
  // each prescribed ion's chemical potential.
  double phi=0;
- if(fixed) {
+ if(projected && req.ionized) {
   size_t electron=0;
   while(electron<gas_count && ordered[electron]->name!="e-")++electron;
-  if(electron==gas_count || !(pure.amounts[electron].moles>0))fail();
-  phi=-phases.front().members[electron].g-std::log(pure.amounts[electron].moles)-correction;
+  if(electron==gas_count)fail();
+  if(pure.amounts[electron].moles>0)
+   phi=-phases.front().members[electron].g-std::log(pure.amounts[electron].moles)-correction;
+  else if(fixed)fail();
+  else phi=INFINITY;
  }
  for(size_t i=0;i<gas_count;++i){
   if(req.budget)req.budget->checkpoint();
@@ -313,15 +317,19 @@ auto retry_from_pure(Kernel& kernel,const Phases& phases,std::vector<double> b,
    lambda[elements.size()+i-(gas_count-fixed)]=atom.g+std::log(a.moles)+correction-ordered[i]->charge*phi;
    continue;
   }
-  if(ordered[i]->charge || a.trace || !(a.moles>=std::numeric_limits<double>::min()))continue;
+  const int charge=ordered[i]->charge;
+  if(charge && (!projected || charge!=1 || !std::isfinite(phi)))continue;
+  if(a.trace || !(a.moles>=std::numeric_limits<double>::min()))continue;
   const auto it=std::find(atom.a.begin(),atom.a.end(),1.);
   if(it==atom.a.end() || std::count_if(atom.a.begin(),atom.a.end(),[](double x){return x>0;})!=1)continue;
-  lambda[it-atom.a.begin()]=atom.g+std::log(a.moles)+correction;
+  auto& value=lambda[it-atom.a.begin()];
+  if(!charge || !std::isfinite(value))
+   value=atom.g+std::log(a.moles)+correction-(charge ? phi : 0.);
  }
- // FIX of a monatomic gas removes its free atomic partial pressure.
+ // DEL or FIX of a monatomic gas removes its free partial pressure.
  // Recover the missing potential from the most abundant neutral
  // molecule whose other elemental potentials are already known.
- if(fixed)while(!std::isfinite(kernel.norm(lambda))) {
+ if(projected)while(!std::isfinite(kernel.norm(lambda))) {
   if(req.budget)req.budget->checkpoint();
   size_t missing=lambda.size();
   double largest=0,estimate=0;
@@ -351,7 +359,7 @@ auto retry_from_pure(Kernel& kernel,const Phases& phases,std::vector<double> b,
   if(!std::isfinite(n[k]) || !(n[k]>=std::numeric_limits<double>::min()))fail();
   active.push_back(k);
  }
- if(core.size()>3 || fixed) {
+ if(core.size()>3 || projected) {
   Request free=req;
   if(fixed) {
    if(!remaining)fail();
@@ -362,7 +370,7 @@ auto retry_from_pure(Kernel& kernel,const Phases& phases,std::vector<double> b,
   // binary solution coexisting with a more abundant compound.
   // Equilibrate the vapor over the compound first. The stability
   // test brings the solution back if either component requires it.
-  if(fixed && !paired && !previous) {
+  if(projected && !paired && !previous) {
    const auto solution=std::find_if(active.begin(),active.end(),[&](size_t k){
     return k && phases[k].members.size()>1;
    });
