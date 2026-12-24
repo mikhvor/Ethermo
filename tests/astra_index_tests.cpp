@@ -3620,6 +3620,25 @@ void check_dos_examples(const std::filesystem::path& path) {
                                   amount(state,"Na2O(c)")>1.5,"MX solution persisted after evaporation");
         }
     }
+    // DOSBox pressure and Na in the solution after DEL leaves only
+    // the two metals as condensates. Ar has its own gas balance.
+    for(const std::string mode:{"Noion","Ion"}) {
+        const auto ox=run("<"+mode+">V=1,T=1100,1150,FUEL=(K1Na),OX=(O2Ar),ALPHA=.1,.2,"
+                          "MX1=k*Na,k*K,DEL=K*Na2O,K*K2O,K*Na1O2,K*K1O2,K*Na2O2,K*K2O2;");
+        check(ox.job.mx_catalog && ox.points.size()==4,"MX carrier with oxide exclusions");
+        const double pressures[]={120138,168679,131460,178806};
+        const double sodium[]={10.2827,7.28031,8.7977,5.47152};
+        for(size_t i=0;i<4;++i) {
+            const auto& state=direct_state(ox.points[i]);
+            check(state.ionized==(mode=="Ion") && state.max_kkt_residual<1e-8 &&
+                  std::abs(state.pressure_Pa-pressures[i])<3 &&
+                  std::abs(state.properties.ideal_gas_volume_m3-1)<2e-10 &&
+                  std::abs(amount(state,"Na(c)")-sodium[i])<.0004 &&
+                  amount(state,"Na2O")>0 && amount(state,"K2O")>0,"MX carrier pressure and composition");
+            for(const auto& item:state.amounts)
+                check(!item.condensed || item.solution_group==1,"excluded oxide in MX result");
+        }
+    }
     // T is stored separately from ALPHA. The cold point of every fuel
     // composition must use BAS even after a failed hot NASA point.
     const auto fallback=run("<Noion>P=.1,.2,T=1000,2500"+fuel);

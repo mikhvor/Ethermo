@@ -5328,13 +5328,17 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                                 [](double n){return n>0;});
                             const bool coupled=element_total>=3 && input.condensed_groups.size()>=2;
                             const bool carrier=element_total>=4;
+                            // DEL may leave only the binary solution alongside
+                            // the carrier. No other condensate is required.
+                            const bool binary_carrier=carrier && input.condensed_groups.size()==1 &&
+                                input.condensed_groups.front().size()==2;
                             if(!mx_bas && (&point_data!=&nasa_species() || (!carrier && !coupled)))throw;
                             // Try a single pure-phase solve at the requested volume first.
                             // Repeating it for each pressure can exhaust the whole series.
                             auto verified=mx_bas || !probe_volume ?
                                 retry_mx_binary(input,job.ionized,probe_volume,point_data) : std::nullopt;
                             if(verified)solved=std::move(*verified);
-                            else if(probe_volume && (coupled || (carrier && !fixed_solids.empty()))) {
+                            else if(probe_volume && (coupled || binary_carrier || (carrier && !fixed_solids.empty()))) {
                                 IdealTVRequest tv{temperature,*probe_volume,free_elements,input.gas_species,input.condensed_groups,mx_budget.get()};
                                 solved=detail::solve_mx_tv_with_retry(tv,point_data,job.ionized,
                                     [&](const IdealTPRequest& probe){

@@ -58,8 +58,12 @@ static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Spec
     const auto active_count=std::count_if(r.element_moles.begin(),r.element_moles.end(),[](double n){return n>0;});
     // The binary starts assume that every balance is a physical
     // element. Prescribed cations add independent constraints.
+    // A pressure retry may also have an independent gas carrier such
+    // as Ar. The saturation solver checks that removing the carriers
+    // leaves exactly three coupled elements before accepting this start.
+    const bool binary_only=r.condensed_groups.size()==1 && r.condensed_groups.front().size()==2;
     if(!fixed && ((active_count==3 && std::any_of(r.condensed_groups.begin(),r.condensed_groups.end(),[](const auto& g){return g.size()==2;})) ||
-       (active_count==2 && r.condensed_groups.size()==1 && r.condensed_groups.front().size()==2))) {
+       (binary_only && (active_count==2 || (retry && active_count>3))))) {
         q.pressure_Pa=standard_pressure;
         try {
             auto state=ionized ? detail::saturated_ion_binary_tv(q,data,r.volume_m3)

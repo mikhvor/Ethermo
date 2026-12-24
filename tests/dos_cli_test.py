@@ -2131,6 +2131,22 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
             else:
                 assert solution["Na(L)"]==solution["K(L)"]==0
 
+    # Removing the last pure condensate must not disable the pressure
+    # retry with an independent argon balance. Check P,T and V,U as well.
+    oxides="FUEL=(K1Na),OX=(O2Ar),ALPHA=.1,MX1=k*Na,k*K,DEL=K*Na2O,K*K2O,K*Na1O2,K*K1O2,K*Na2O2,K*K2O2;"
+    for mode in ("Noion","Ion"):
+        direct=parsed(job(f"<{mode}>V=1,T=1100,{oxides}"),0)["points"][0]
+        state=direct["result"]
+        phase={a["name"]:a["amount_mol"] for a in state["species"] if a.get("solution_group")}
+        assert abs(state["pressure_Pa"]-120766.403)<.01 and state["max_kkt_residual"]<1e-8
+        assert set(phase)=={"Na(L)","K(L)"} and abs(phase["Na(L)"]-10.237188)<1e-5
+        p=state["pressure_Pa"]/1e6
+        tp=parsed(job(f"<{mode}>P={p},T=1100,{oxides}"),0)["points"][0]["result"]
+        assert abs(tp["properties"]["ideal_gas_volume_m3"]-1)<1e-8
+        u=state["properties"]["internal_energy_J"]/1000
+        uv=parsed(job(f"<{mode}>V=1,U={u},{oxides}","--t-min","1099","--t-max","1101"),0)
+        assert abs(uv["points"][0]["result"]["tv_result"]["temperature_K"]-1100)<1e-5
+
     # Two ideal solutions share the same ALPHA grid. Step applies to
     # the second thermodynamic axis, independently of the feed.
     salts="FUEL=(K1Na1Ar),OX=(Cl2),ALPHA=.5,1,MX1=K*K,K*Na,MX2=K*NaCl,K*K1Cl;"
