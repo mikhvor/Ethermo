@@ -88,9 +88,13 @@ std::pair<Species, NoSolCarbonModel> carbon_liquid() {
 }
 }
 
+bool is_nosol_product(const Species& species) {
+    return !species.condensed || phase_of(species).liquid;
+}
+
 NoSolData make_nosol_data(const ElementVector& inventory, double minimum_K, const std::vector<Species>& catalog,
                           const NoSolCarbonOptions& carbon, const CalculationBudget* budget,
-                          NoSolCoverage coverage) {
+                          NoSolCoverage coverage, const std::vector<std::string>& excluded_liquids) {
     if(budget) budget->checkpoint();
     if (!std::isfinite(minimum_K) || minimum_K <= 0)
         fail(NoSolDataErrorKind::invalid_input, "Minimum temperature must be finite and positive");
@@ -163,7 +167,9 @@ NoSolData make_nosol_data(const ElementVector& inventory, double minimum_K, cons
         Species liquid = *s;
         validate_liquid(liquid);
         const bool above_range = minimum_K > liquid.intervals.back().maximum_K;
-        if (above_range && coverage != NoSolCoverage::direct_points)
+        // Keep excluded rows for DEL identity checks. Their fits will not be evaluated.
+        if (above_range && coverage != NoSolCoverage::direct_points &&
+            std::find(excluded_liquids.begin(),excluded_liquids.end(),liquid.name)==excluded_liquids.end())
             fail(NoSolDataErrorKind::incomplete_coverage, "Minimum temperature above liquid data: " + liquid.name);
         const double edge = liquid.intervals.front().minimum_K;
         for (std::size_t i = 0; i < liquid.intervals.size(); ++i) {

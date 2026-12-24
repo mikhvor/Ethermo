@@ -16,10 +16,13 @@ expected_ions = ["AL+", "AL-", "ALCL+", "ALO+", "ALO-", "ALO2-", "AL2O+", "AL2O2
     "H2+", "H2-", "H2O+", "H3O+", "N+", "N-", "NH+", "NH4+",
     "NO+", "NO2-", "NO3-", "N2+", "N2-", "N2O+", "O+", "O-",
     "OH+", "OH-", "O2+", "O2-", "e-", "Zr+", "Zr-", "ZrO+", "Mg+", "MgCL+", "K+", "Na+", "K-", "K2+", "Na-", "He+", "Ne+", "F+", "F-", "S+", "S-", "Kr+", "Xe+"]
-assert ions == expected_ions and len(ions) == len(set(ions)) == 64
+metal_ions = {"Ti+": {"TI": 1}, "Ti-": {"TI": 1}, "TiO+": {"TI": 1, "O": 1},
+              "Ca+": {"CA": 1}, "CaO+": {"CA": 1, "O": 1}, "CaCL+": {"CA": 1, "CL": 1},
+              "Co+": {"CO": 1}, "Co-": {"CO": 1}}
+assert ions == expected_ions + list(metal_ions) and len(ions) == len(set(ions)) == 72
 assert aliases == {"AL+":"Al+", "AL-":"Al-", "ALCL+":"AlCl+", "ALO+":"AlO+",
     "ALO-":"AlO-", "ALO2-":"AlO2-", "AL2O+":"Al2O+", "AL2O2+":"Al2O2+",
-    "CL+":"Cl+", "CL-":"Cl-", "MgCL+":"MgCl+"}
+    "CL+":"Cl+", "CL-":"Cl-", "MgCL+":"MgCl+", "CaCL+":"CaCl+"}
 registry = (root / "src/elements.hpp").read_text(encoding="utf-8").split("element_symbols{", 1)[1].split("};", 1)[0]
 elements = [s.upper() for s in re.findall(r'"([A-Za-z]+)"', registry)]
 assert len(elements) == len(set(elements)) == 118
@@ -36,6 +39,20 @@ kr_xe_neutrals = []
 chlorides = {"KCL":"0", "K2CL2":"0", "NaCL":"0", "Na2CL2":"0",
              "KCL(cr)":"1", "KCL(L)":"2", "NaCL(cr)":"1", "NaCL(L)":"2"}
 chloride_records = []
+metal_ion_records = []
+
+
+def check_fits(name, line, fits):
+    matches = re.findall(r'\{([0-9.]+),([0-9.]+),\{([^}]*)\}\}', line)
+    assert len(matches) == len(fits), name
+    for k, (low, high, coefficients) in enumerate(matches):
+        source = fits[k]
+        assert float(low) == float(source[0][:11]) and float(high) == float(source[0][11:22])
+        coeff = re.findall(r"[+-]?\d\.\d+D[+-]\d+", source[1] + source[2])
+        expected = [float(v.replace("D", "E")) for v in coeff[:7] + coeff[-2:]]
+        assert [float(v) for v in coefficients.split(",")] == expected, (name, "coefficients")
+
+
 for name in [*ions, "Kr", "Xe", *chlorides]:
     hits = [i for i, line in enumerate(lines) if line[:18].strip() == name]
     assert len(hits) == 1, (name, "duplicate or missing record")
@@ -48,6 +65,8 @@ for name in [*ions, "Kr", "Xe", *chlorides]:
         chloride_records.extend(record)
     elif name in {"Kr", "Xe"}:
         kr_xe_neutrals.extend(record)
+    elif name in metal_ions:
+        metal_ion_records.extend(record)
     elif name in {"Kr+", "Xe+"}:
         kr_xe_ions.extend(record)
     else:
@@ -64,6 +83,8 @@ for name in [*ions, "Kr", "Xe", *chlorides]:
         else:
             assert element in elements and element not in atoms and amount > 0
             atoms[element] = amount
+    if name in metal_ions:
+        assert atoms == metal_ions[name]
     if name == "Mg+": assert atoms == {"MG": 1}
     if name == "MgCL+": assert atoms == {"MG": 1, "CL": 1}
     if name in {"K+", "K-", "Na+", "Na-"}: assert atoms == {name[:-1].upper(): 1}
@@ -93,14 +114,7 @@ for name in [*ions, "Kr", "Xe", *chlorides]:
     assert values == [atoms.get(e, 0) for e in elements], (name, "generated atoms")
     if charge:
         assert line.endswith(", " + str(charge) + "},") or line.endswith(", " + str(charge) + "}"), (name, "charge")
-    matches = re.findall(r'\{([0-9.]+),([0-9.]+),\{([^}]*)\}\}', line)
-    assert len(matches) == count
-    for k, (low, high, coefficients) in enumerate(matches):
-        source = record[2+3*k:5+3*k]
-        assert float(low) == float(source[0][:11]) and float(high) == float(source[0][11:22])
-        coeff = re.findall(r"[+-]?\d\.\d+D[+-]\d+", source[1] + source[2])
-        expected = [float(v.replace("D", "E")) for v in coeff[:7] + coeff[-2:]]
-        assert [float(v) for v in coefficients.split(",")] == expected, (name, "coefficients")
+    check_fits(name, line, [record[i:i+3] for i in range(2, len(record), 3)])
 
 assert hashlib.sha256(("\n".join(records)+"\n").encode("utf-8")).hexdigest() == \
     "8d6dc076d9b6adef72cd8cc4df15c6a354ce899dbaec62343e54b8672328b2e7"
@@ -143,4 +157,29 @@ assert hashlib.sha256(("\n".join(alkali_neutral_records)+"\n").encode("utf-8")).
 # Eight exact records in the order above from the pinned full thermo.inp.
 assert hashlib.sha256(("\n".join(chloride_records)+"\n").encode()).hexdigest() == \
     "4053fb73b6ae789e9067417234a4a45bc585f9cc14b1e715a98a8320f2ffc9e5"
+# Digests of the 40 original Ca/Ti/O, Ca/Cl and Co records in the pinned
+# source. Keep both Co(b) records and the two reversed rows in the raw subset.
+assert hashlib.sha256(("\n".join(metal_ion_records)+"\n").encode()).hexdigest() == \
+    "8fe799a582ebf120195715641ff1bbe043acf916530f2851e234b7d776e9f3f9"
+neutral_metals = """Ti TiO TiO2 Ca(a) Ca(b) CaO(L) Ti(a) Ti(b) Ti(L) TiO(a) TiO(b) TiO(c) TiO(L)
+TiO2(cr) TiO2(L) Ti2O3(I) Ti2O3(I') Ti2O3(L) Ti3O5(a) Ti3O5(b) Ti3O5(L) Ti4O7(cr) Ti4O7(L)
+CaCL CaCL2 CaCL2(cr) CaCL2(L) Co Co(a) Co(b) Co(L)""".split()
+neutral_records = []
+for name in neutral_metals:
+    hits = [i for i, row in enumerate(lines) if row[:18].strip() == name]
+    assert len(hits) == (2 if name == "Co(b)" else 1), name
+    fits = []
+    for i in hits:
+        record = lines[i:i+2+3*int(lines[i+1][:2])]
+        neutral_records.extend(record)
+        fits.extend(record[k:k+3] for k in range(2, len(record), 3))
+    if name in ("Ca(a)", "Ti3O5(a)"):
+        assert (float(fits[0][0][:11]), float(fits[0][0][11:22])) == (300., 298.15)
+        fits = fits[1:]
+    ident = name.replace("CL", "Cl")
+    matches = [line for line in generated if line.startswith('{"' + ident + '", {')]
+    assert len(matches) == 1, (name, "generated ID")
+    check_fits(name, matches[0], fits)
+assert hashlib.sha256(("\n".join(neutral_records)+"\n").encode()).hexdigest() == \
+    "7e3541402e5f7ba6b63c0c7938d461834e75707cfa5fe392432570ed944a3f32"
 print("NASA9 ions, electron, charge and coefficients: PASS")

@@ -58,6 +58,36 @@ void trial_underflow_test(){
  try{(void)solve_ion_ideal_tp(q,data);}
  catch(const std::runtime_error& e){rejected=std::string(e.what())=="ion fraction unrepresentable";}
  check(rejected,"unrepresentable final gas fraction accepted");
+ q.allow_negligible_traces=true;
+ const auto traced=solve_ion_ideal_tp(q,data).result;
+ const auto& dimer=traced.amounts.at(3);
+ const double log_expected=4*std::log(y)-790-std::log(1-y);
+ check(dimer.name=="X2" && dimer.trace && dimer.moles==0 && std::isfinite(dimer.log_trace_moles) &&
+       std::abs(dimer.log_trace_moles-log_expected)<1e-9,"neutral dimer trace in ion gas");
+ for(size_t i=0;i<3;++i)
+  check(!traced.amounts.at(i).trace && traced.amounts.at(i).moles>0,"representable ion gas marked as trace");
+}
+void trace_charge_test(){
+ // At standard pressure x(X+) x(e-)=x(X) exp(-1600). Charge balance
+ // requires both carriers to have log amount -800 for one mole of X.
+ std::vector<Species> data{
+  {"X",{1},false,{},true,0,""},{"X+",{1},false,{},true,1600,"",1},
+  {"e-",{},false,{},true,0,"",-1},{"Xs",{1},true,{},true,4,""}};
+ IdealTPRequest q{400,standard_pressure,{1},{"X","X+","e-"},{{"Xs"}}};
+ bool refused=false;
+ try{(void)solve_ion_ideal_tp(q,data);}catch(const MXPartitionUnderflow&){refused=true;}
+ check(refused,"ion trace pair allowed by default");
+ q.allow_negligible_traces=true;
+ const auto r=solve_ion_ideal_tp(q,data).result;
+ check(r.ionized && r.amounts.at(1).charge==1 && r.amounts.at(2).charge==-1 &&
+       std::abs(r.charge_residual_mol)<1e-12 && std::abs(r.element_residuals_mol[0])<1e-10 &&
+       r.max_kkt_residual<1e-9,"trace ion pair balance/KKT");
+ for(const auto& a:r.amounts){
+  if(a.charge)check(a.trace && a.moles==0 && std::isfinite(a.log_trace_moles) &&
+                    std::abs(a.log_trace_moles+800)<1e-9,"ion trace log amount");
+  else check(!a.trace,"neutral carrier or condensate marked as ion trace");
+ }
+ check(std::abs(amount(r,"X")-1)<1e-10 && amount(r,"Xs")==0,"trace ion pair changed neutral amounts");
 }
 void gas_charge_tests(){
  // The positive terms sum to 9 exp(phi), the electron to exp(-phi).
@@ -114,6 +144,7 @@ void projected_solution_test(){
 }
 int main(){try{
  trial_underflow_test();
+ trace_charge_test();
  gas_charge_tests();
  gas_phase_size_tests();
  projected_solution_test();

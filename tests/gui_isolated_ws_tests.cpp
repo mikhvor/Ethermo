@@ -332,6 +332,23 @@ int wmain(int argc, wchar_t** argv) {
         check(search.window, 2215, true);
         auto report = read_text(search.window, 2216);
         require(report.find(L"\"status\":\"complete\"") != std::wstring::npos, "ordinary WS not complete");
+        set_text(search.window, 2210, L"<Noion<Shock>P=.1,.15,I=600,700,V=2.5,WS=500,(100%Ar);");
+        calculate(search.window);
+        const auto shock_grid=read_report_json(read_text(search.window,2216));
+        const auto& shock_points=shock_grid.object.at("points").array;
+        require(shock_grid.object.at("status").text=="complete" && shock_points.size()==4,
+                "GUI did not calculate the four initial Shock states");
+        const double temperatures[]={2354.8,2647.86,2200.99,2476.21};
+        for(size_t i=0;i<shock_points.size();++i) {
+            const auto& fields=shock_points[i].object;
+            const auto& products=fields.at("candidates").array;
+            const auto& tp=fields.at("result").object.at("tp_result").object;
+            require(fields.at("initial_pressure_MPa").number==(i<2?.1:.15) &&
+                    fields.at("initial_enthalpy_kJ_kg").number==(i%2==0?600:700) &&
+                    products.size()==1 && products[0].text=="Ar" &&
+                    std::abs(tp.at("temperature_K").number-temperatures[i])<.05,
+                    "GUI mixed up Shock conditions or automatic products");
+        }
         set_text(search.window, 2210, L"<Shock>P=.01,I=.1,V=.085,WS=8000,(80%N2),(20%O2);");
         calculate(search.window);
         report = read_text(search.window, 2216);
@@ -345,6 +362,39 @@ int wmain(int argc, wchar_t** argv) {
                 report.find(L"\"segment_analysis\"") != std::wstring::npos &&
                 report.find(L"gas_only_condensed_volume_ignored") != std::wstring::npos,
                 "EXAMPLE5 V,U diagnostics missing");
+        // An unrepresentable PrC density must not destroy valid results in
+        // JSON. Only the format that was generated can be saved.
+        set_text(search.window, 2210, L"<Noion<PrC>V=1,1e-289,U=3000,[He]=1;");
+        calculate(search.window);
+        const auto density=read_report_json(read_text(search.window,2216));
+        require(density.object.at("status").text=="complete" && density.object.at("points").array.size()==2 &&
+                IsWindowEnabled(control(search.window,2214)), "PrC overflow destroyed the available JSON report");
+        for(const auto& item:density.object.at("points").array)
+            require(item.object.at("status").text=="ok" && item.object.at("candidates").array.at(0).text=="He",
+                    "unexpected PrC state or product list");
+        check(search.window,2215,false);
+        require(!IsWindowEnabled(control(search.window,2214)) &&
+                read_text(search.window,2216).find(L"PrC")!=std::wstring::npos &&
+                read_text(search.window,2216).find(L"JSON")!=std::wstring::npos, "unavailable PrC report can be saved");
+        check(search.window,2215,true);
+        require(IsWindowEnabled(control(search.window,2214)) &&
+                read_report_json(read_text(search.window,2216)).object.at("points").array.size()==2,
+                "switching formats lost JSON");
+        // Replace the selection as an edit. WM_SETTEXT alone does not send
+        // EN_CHANGE for a multiline input.
+        const auto editor=control(search.window,2210);
+        send(editor,EM_SETSEL,0,-1);
+        send(editor,EM_REPLACESEL,TRUE,reinterpret_cast<LPARAM>(L"<Noion>V=1,U=-9999,[Ar]=1;"));
+        require(!IsWindowEnabled(control(search.window,2214)) && read_text(search.window,2216).empty(),
+                "editing the input kept the previous JSON");
+        calculate(search.window);
+        require(read_report_json(read_text(search.window,2216)).object.at("status").text=="failed" &&
+                read_text(search.window,2217).find(L"\u041d\u0435\u0442 \u0440\u0430\u0441\u0441\u0447\u0438\u0442\u0430\u043d\u043d\u044b\u0445 \u0442\u043e\u0447\u0435\u043a")!=std::wstring::npos,
+                "failed calculation presented as partial");
+        check(search.window,2215,false);
+        require(IsWindowEnabled(control(search.window,2214)) && read_text(search.window,2216).find(L"PrC")==std::wstring::npos,
+                "next job retained the previous format error");
+        check(search.window,2215,true);
         check(search.window, 2222, false);
         require(IsWindowEnabled(control(search.window, 2207)) && IsWindowEnabled(control(search.window, 2208)), "manual range fields not restored");
         set_text(search.window,2209,L"");
@@ -513,6 +563,20 @@ int wmain(int argc, wchar_t** argv) {
                 "partial PA GUI JSON missing");
         require(read_text(search.window, 2217).find(L"\u043d\u0435\u043f\u043e\u043b\u043d\u044b\u0439") != std::wstring::npos,
                 "partial PA GUI status missing");
+        // A nonphysical pressure does not prevent later valid exits. The
+        // skipped zero has its own status and consumes no section index.
+        set_text(search.window,2209,L"");
+        set_text(search.window,2210,L"<Noion>P=.2,T=2000,PA=.1,.2,0,.05,(100%N2);");
+        calculate(search.window);
+        report=read_text(search.window,2216);
+        const auto outlets=report.find(L"\"nozzle_condition_results\":[");
+        const auto first_exit=report.find(L"\"section_index\":0",outlets);
+        const auto invalid_exit=report.find(L"\"status\":\"error\"",first_exit);
+        const auto skipped_exit=report.find(L"\"status\":\"skipped\"",invalid_exit);
+        const auto last_exit=report.find(L"\"section_index\":1",skipped_exit);
+        require(last_exit!=std::wstring::npos && report.find(L"\"status\":\"unattempted\"",outlets)==std::wstring::npos &&
+                read_text(search.window,2217).find(L"\u043d\u0435\u043f\u043e\u043b\u043d\u044b\u0439")!=std::wstring::npos,
+                "GUI lost a valid exit after a rejected or skipped PA");
         // Long request: verify the message loop stays responsive, cancellation,
         // repeated starts and edits do not publish stale output.
         set_text(search.window,2209,L"");

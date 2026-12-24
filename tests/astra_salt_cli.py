@@ -408,21 +408,44 @@ def check_mx_source(exe, data):
         assert point["status"] == "ok" and "NaK" in point["candidates"] and "KNa" not in point["candidates"]
         assert {a["name"] for a in point["result"]["species"] if a.get("solution_group") == "MX1"} == {"K(c)", "Na(c)"}
         if job.startswith("<Ion>"):
-            assert info["kind"] == "mixed_pinned_nasa_astra_unverified"
+            assert info["kind"] == "local_astra_bas_unverified"
+            assert info["implicit_electron"]["source"] == "ASTRA.4/pc"
+            assert "pinned_nasa" not in info
             entries = point["thermodynamic_data"]["species"]
-            assert all(x["source"] == ("NASA9_pinned" if x["species"] == "e-" else "ASTRA.BAS") for x in entries)
+            assert all(x["source"] == ("ASTRA.4/pc" if x["species"] == "e-" else "ASTRA.BAS") for x in entries)
         else:
             assert info["kind"] == "local_astra_bas_unverified"
             assert {x["species"] for x in point["astra_intervals"]} == set(point["candidates"])
-    # The uncertain phase at the second point changes the source for
-    # the whole job. The original ambiguity must still be reported.
-    series = invoke(exe, source.replace("1300", "1300,371.01"))
-    assert series["thermodynamic_data"]["kind"] == "NASA9_pinned"
-    assert "local_astra_catalog_sha256" not in series["thermodynamic_data"]
-    assert any("NASA" in w and "фазу" in w for w in series["warnings"])
-    first, last = series["points"]
-    assert "Na(L)" in first["candidates"] and "Na(c)" not in first["candidates"]
-    assert last["status"] == "error" and "ambiguous" in last["error"]
+    # Synthetic alkali rows are valid for MX but cannot be used to
+    # extrapolate the high-temperature BAS polynomial in NoSol.
+    for mode in ("Ion", "Noion"):
+        job = f"<{mode}<NoSol>V=1,U=3000,(N0%K),(N9%Na),N0=20,50,N9=80,50;"
+        fallback = invoke(exe, job, expected=0)
+        assert fallback["thermodynamic_data"]["kind"] == "transformed_NASA9_pinned"
+        assert any("ASTRA.BAS" in w and "NASA" in w for w in fallback["warnings"])
+        assert "local_astra_catalog_source" not in fallback["thermodynamic_data"]
+        for p, expected_t in zip(fallback["points"], (1214.28, 1176.62), strict=True):
+            assert p["status"] == "ok" and abs(p["result"]["tv_result"]["temperature_K"]-expected_t) < .02
+    # The ambiguous Na phase at the second point must not displace
+    # the installed fits or their individual sources at 1300 K.
+    for mode in ("Noion", "Ion"):
+        job = source.replace("Noion", mode)
+        single, = invoke(exe, job)["points"]
+        series = invoke(exe, job.replace("1300", "1300,371.01"))
+        assert series["thermodynamic_data"]["kind"] == "mixed_pinned_nasa_astra_unverified"
+        first, last = series["points"]
+        assert first["status"] == "ok" and first["result"] == single["result"]
+        assert "Na(c)" in first["candidates"] and "Na(L)" not in first["candidates"]
+        assert first["thermodynamic_data"]["local_astra_catalog_source"] == "ASTRA.BAS"
+        if mode == "Ion":
+            assert first["thermodynamic_data"]["kind"] == "local_astra_bas_unverified"
+            assert series["thermodynamic_data"]["implicit_electron"]["source"] == "ASTRA.4/pc"
+            assert first["thermodynamic_data"]["species"] == single["thermodynamic_data"]["species"]
+        else:
+            assert first["astra_intervals"] == single["astra_intervals"]
+        assert last["thermodynamic_data"]["kind"] == "NASA9_pinned"
+        assert any("NASA" in w and "фазу" in w for w in last["warnings"])
+        assert last["status"] == "error" and "ambiguous" in last["error"]
     # DEL names retain atom order. K1Na resolves only in the NASA catalog.
     for symbol, installed in (("K1Na", False), ("NaK", True), ("+1*K", True)):
         text = source.replace("MX1=", f"DEL={symbol},MX1=")
@@ -481,8 +504,27 @@ def check_incomp_inactive_del(exe):
         assert argon["points"][0]["status"] == "ok" and argon["points"][0]["candidates"] == ["Ar"]
 
 
+def check_nasa_inverse_warnings(exe):
+    mix = "(45%K1Cl),(45%NaCl),(10%Ar)"
+    for mode,groups in (("", ""), ("<NoSol", ""), ("", ",MX1=K*K1Cl,K*NaCl")):
+        def source(conditions):
+            return f"<Noion{mode}>{conditions},{mix}{groups};"
+        direct, = invoke(exe,source("P=.1,T=1500"),expected=0)["points"]
+        props = direct["result"]["properties"]
+        volume = props["ideal_gas_volume_m3"]
+        h = props["enthalpy_J"]/1000
+        entropy = props["entropy_J_per_K"]/1000
+        for condition in (f"P=.1,I={h:.17g}", f"P=.1,S={entropy:.17g}",
+                          f"V={volume:.17g},U={h-100*volume:.17g}", f"V={volume:.17g},S={entropy:.17g}"):
+            point, = invoke(exe,source(condition),"--t-min","1400","--t-max","1600",expected=0)["points"]
+            assert point["status"]=="ok"
+            assert sum(all(name in w for name in ("NASA","DOSBox","NaKCl2","Na3Cl3"))
+                       for w in point.get("warnings",[]))==1, (condition,point.get("warnings",[]))
+
+
 def check_install(exe):
     check_trace_balance(exe)
+    check_nasa_inverse_warnings(exe)
     bas = exe.parent / "ASTRA.BAS"
     plain = f"<Noion>P=.1,T=2500,{SALT};"
     ion = plain.replace("<Noion>", "<Ion>")
@@ -500,12 +542,11 @@ def check_install(exe):
             assert any("NaKCl2" in w and "DOSBox" in w for w in point["warnings"])
 
     calcium_job = f"<Noion>P=.1,T=1500,{EARTH_SALTS[0][0]};"
-    fallback = invoke(exe, calcium_job)
-    assert fallback["status"] == "partial" and fallback["thermodynamic_data"]["kind"] == "NASA9_pinned"
+    fallback = invoke(exe, calcium_job, expected=0)
+    assert fallback["status"] == "complete" and fallback["thermodynamic_data"]["kind"] == "NASA9_pinned"
     point, = fallback["points"]
-    assert point["status"] == "ok" and {"CaCl2", "CaCl"}.isdisjoint(point["candidates"])
-    warnings = " ".join(point["warnings"])
-    assert "неполон" in warnings and "CaCl2" in warnings and re.search(r"\bCaCl\b", warnings), warnings
+    assert point["status"] == "ok" and {"CaCl2", "CaCl", "CaCl2(L)"} <= set(point["candidates"])
+    assert any("NASA" in warning and "хлоридов кальция" in warning for warning in point["warnings"])
 
     data, records = fixture()
     check_mx_source(exe, data)
@@ -569,7 +610,7 @@ def check_install(exe):
     bad = bytearray(data)
     struct.pack_into("<I", bad, offset(records["CaCl+"][-1][0], 18), 0)
     bas.write_bytes(bad)
-    fallback = invoke(exe, calcium_job.replace("<Noion>", "<Ion>"))
+    fallback = invoke(exe, calcium_job.replace("<Noion>", "<Ion>"), expected=0)
     assert fallback["thermodynamic_data"]["kind"] == "NASA9_pinned"
     assert any("ASTRA.BAS" in w and "CaCl+" in w for w in fallback["warnings"])
     assert invoke(exe, calcium_job)["thermodynamic_data"]["kind"] == "local_astra_bas_unverified"

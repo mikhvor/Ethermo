@@ -1,10 +1,160 @@
 #include "ideal_equilibrium.hpp"
+#include "mx_tv.hpp"
+#include "mx_balance_projection.hpp"
+#include "mx_diluted_traces.hpp"
 #include "ion_ideal_equilibrium.hpp"
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
 using namespace ethermo;
 void check(bool v,const char* m){if(!v)throw std::runtime_error(m);}
+void projected_log_trace_tests(){
+ // XH cancels from X-H. The two free atoms can be compared even
+ // when neither amount can be represented as a positive double.
+ const Species xh{"XH",{1,1}},x{"X",{1}},h{"H",{0,1}};
+ const std::vector<int> active{0,1};
+ std::vector<const Species*> rows{&xh,&x,&h};
+ Request request{400,standard_pressure,{1,1},{}};
+ const detail::MXBalanceProjection projection{request,active,rows};
+ std::vector<Amount> amounts{{"XH",false,1},{"X",false,0,0,0,true,-800},{"H",false,0,0,0,true,-800}};
+ const auto reject=[&](const char* reason){
+  try{projection.verify_traces(amounts);}catch(const TPNumericalError&){return;}
+  throw std::runtime_error(reason);
+ };
+ projection.verify_traces(amounts);
+ amounts[1].log_trace_moles+=1e-5;
+ reject("unbalanced logarithmic vapor traces");
+ amounts[1].log_trace_moles=-800;
+ amounts[2].trace=false;
+ reject("one-sided logarithmic vapor trace");
+ amounts[1].trace=false;
+ projection.verify_traces(amounts);
+ amounts[1].moles=1e-30;
+ reject("ordinary vapor check bypassed without traces");
+ amounts[1]={"X",false,0,0,0,true,-800};
+ amounts[2]={"H",false,0,0,0,true,-800};
+ request.element_moles[0]=std::nextafter(1.,2.);
+ reject("trace-only projection lost the original feed excess");
+ request.element_moles[0]=1;
+ const Species x2{"X2",{2}};
+ rows[1]=&x2;
+ amounts[1].name="X2";
+ reject("logarithmic projection ignored atom count");
+ amounts[2].log_trace_moles+=std::log(2.);
+ projection.verify_traces(amounts);
+ const Species xp{"X+",{1},false,{},true,0,"",1},electron{"e-",{},false,{},true,0,"",-1};
+ request.ionized=true;
+ rows={&xh,&xp,&h,&electron};
+ amounts={{"XH",false,1},{"X+",false,0,1,0,true,-800},{"H",false,0,0,0,true,-800},{"e-",false,0,-1,0,true,-800}};
+ projection.verify_traces(amounts);
+ amounts.back().log_trace_moles-=1e-5;
+ reject("trace charge mismatch despite balanced atoms");
+}
+void projected_balance_tests(){
+ projected_log_trace_tests();
+ // In XZ and YW, X+Y-Z-W vanishes. A relative error in atomic vapor
+ // below the ULP of the solids must still be detected. With charged
+ // carriers, that direction minus the charge also cancels X+ and Z-.
+ const std::vector<Species> data{
+  {"XZ",{1,0,1},true},{"XW",{1,0,0,1},true},
+  {"YZ",{0,1,1},true},{"YW",{0,1,0,1},true},
+  {"X",{1}},{"Z",{0,0,1}},{"X+",{1},false,{},true,0,"",1},
+  {"Z-",{0,0,1},false,{},true,0,"",-1}};
+ const std::vector<int> active{0,1,2,3};
+ for(bool ion:{false,true}){
+  Request request{1100,standard_pressure,{2,2,2,2},{},ion};
+  std::vector<const Species*> rows;
+  for(const auto& a:data)if(ion || !a.charge)rows.push_back(&a);
+  const detail::MXBalanceProjection check_rows{request,active,rows};
+  std::vector<double> n{1,1,1,1,1e-30,1e-30};
+  if(ion)n.insert(n.end(),{1e-18,1e-18});
+  check_rows.verify(n);
+  // Exact cancellation with inactive vapor and both signs absent.
+  auto solids=n;
+  std::fill(solids.begin()+4,solids.end(),0.);
+  check_rows.verify(solids);
+  n[4]*=1.00001;
+  bool rejected=false;
+  try{check_rows.verify(n);}catch(const TPNumericalError&){rejected=true;}
+  check(rejected,"paired solution traces hidden behind a large carrier");
+ }
+}
+void diluted_gas_test(){
+ const double n=4*std::numeric_limits<double>::min();
+ const std::vector<Species> data{
+  {"XH",{1,1}},{"X",{1}},{"H",{0,1}},{"XHs",{1,1},true},{"X2",{2}},
+  {"X+",{1},false,{},true,0,"",1},{"X2+",{2},false,{},true,0,"",1},
+  {"e-",{},false,{},true,0,"",-1}};
+ IdealTPRequest q{450,standard_pressure,{1,1},{"XH","X","H"},{{"XHs"}}};
+ detail::FixedPhaseFeed pinned;
+ pinned.original.element_moles={1.5,1};
+ pinned.fixed={{&data[4],.25}};
+ q.pinned_feed=&pinned;
+ Result v{};
+ v.temperature_K=q.temperature_K;v.pressure_Pa=q.pressure_Pa;
+ v.amounts={{"XH",false,1},{"X",false,n},{"H",false,n},{"XHs",true,n}};
+ const auto mark=[&](Result& state,double total){
+  return detail::mark_diluted_mx_traces(state,q,data,total);
+ };
+ const auto reject=[&](Result state,const char* why){
+  try{mark(state,5);}catch(const std::runtime_error&){return;}
+  throw std::runtime_error(why);
+ };
+ check(!mark(v,5) && v.amounts[1].moles==n,"diluted traces require opt-in");
+ q.allow_negligible_traces=true;
+ check(!mark(v,4) && !v.amounts[1].trace,"normal minimum was rounded to a trace");
+ // Both atoms fall below the normal range only in the diluted gas.
+ // The X-H projection must still resolve their relative amounts.
+ auto unequal=v;
+ unequal.amounts[2].moles*=1.00001;
+ reject(unequal,"dilution hid a material mismatch");
+ pinned.fixed[0].second=std::nextafter(.25,.5);
+ reject(v,"dilution hid the original FIX imbalance");
+ pinned.fixed[0].second=.25;
+ check(mark(v,5) && !mark(v,5),"MX dilution trace detection");
+ for(size_t j:{1,2})check(v.amounts[j].trace && v.amounts[j].moles==0 &&
+                         v.amounts[j].log_trace_moles==std::log(n),"diluted logarithmic amount");
+ check(v.amounts[0].moles==1 && !v.amounts[0].trace &&
+       v.amounts[3].moles==n && !v.amounts[3].trace,"dilution affected condensate or bulk vapor");
+
+ q.element_moles={1};q.gas_species={"X","X+","X2+","e-"};
+ q.condensed_groups.clear();q.pinned_feed=nullptr;
+ v.ionized=true;
+ v.amounts={{"X",false,.75},{"X+",false,.25,1},{"X2+",false,n,1},{"e-",false,.25,-1}};
+ v.charge_residual_mol=n;
+ auto charged=v;
+ charged.amounts[3].moles*=1+2e-9;
+ reject(charged,"dilution hid an ion imbalance");
+ check(mark(v,5) && v.amounts[2].trace && v.amounts[2].log_trace_moles==std::log(n) &&
+       !v.amounts[1].trace && !v.amounts[3].trace && v.charge_residual_mol==0,
+       "diluted ion trace or reported residual");
+}
+void negligible_gas_test(){
+ std::vector<Species> data{
+  {"X",{1},false,{},true,0,""},{"X2",{2},false,{},true,800,""},
+  {"Xs",{1},true,{},true,4,""}};
+ IdealTPRequest q{400,standard_pressure,{2},{"X","X2"},{{"Xs"}}};
+ bool refused=false;
+ try{(void)solve_ideal_tp(q,data);}catch(const MXPartitionUnderflow&){refused=true;}
+ check(refused,"neutral trace allowed by default");
+
+ // At standard pressure x(X2)=x(X)^2 exp(-800). Report log moles, not log fraction.
+ q.allow_negligible_traces=true;
+ const auto r=solve_ideal_tp(q,data).result;
+ const auto& dimer=r.amounts.at(1);
+ check(dimer.name=="X2" && dimer.moles==0 && dimer.trace && std::isfinite(dimer.log_trace_moles) &&
+       std::abs(dimer.log_trace_moles-(std::log(2.)-800))<1e-9,"neutral dimer trace amount");
+ check(!r.amounts.at(0).trace && std::abs(r.amounts.at(0).moles-2)<1e-10 &&
+       !r.amounts.at(2).trace && r.amounts.at(2).condensed && r.amounts.at(2).moles==0 &&
+       std::abs(r.element_residuals_mol[0])<1e-10 && r.max_kkt_residual<1e-9,
+       "neutral trace affected a carrier or inactive condensate");
+
+ data.back().synthetic_g_rt=-1;
+ const auto solid=solve_ideal_tp(q,data).result;
+ check(std::abs(solid.amounts.at(2).moles-2)<1e-10,"neutral condensate missing");
+ for(const auto& a:solid.amounts)
+  check(!a.trace && (a.condensed || a.moles==0),"inactive vapor or condensate marked as trace");
+}
 void trace_vapor_tests(){
  // At zero potentials the vapor coexists with two moles of an equimolar
  // solution. The X vapor is too dilute to seed a gas-only solve.
@@ -176,9 +326,9 @@ void pure_phase_restart_test(){
        "pure-phase start lost KKT or solution groups");
  for(size_t i=0;i<7;++i)
   check(std::abs(r.result.amounts.at(i).moles-(i==6?0.:1.))<1e-9,"pure comparison used as final MX state");
- // A three-element ion mixture cannot use this four-element start.
- // A failed start must not replace the original trace diagnostic
- // with a new singularity before any Jacobian has been evaluated.
+ // Three physical balances also suffice for the pure-phase start.
+ // With X+ and e- both at x moles, the gas equilibrium at P0 is
+ // 4*x^2=(2-x)*(5+x). The binary phase has activity below one.
  auto three=q;
  three.element_moles[3]=0;
  three.gas_species={"X","Y","Z","X+","e-"};
@@ -188,6 +338,16 @@ void pure_phase_restart_test(){
  auto ions=pure;
  ions.amounts[3]={"X+",false,0};
  ions.amounts.insert(ions.amounts.begin()+4,Amount{"e-",false,0});
+ const auto gas=detail::retry_ion_ideal_tp(three,plasma,ions);
+ const double x=(std::sqrt(209.)-3)/10;
+ const double expected[]={2-x,2,1,x,x,0,0,0};
+ check(gas.result.max_kkt_residual<1e-9 && gas.result.amounts.size()==8,"ternary ionized MX start");
+ for(size_t i=0;i<8;++i)
+  check(std::abs(gas.result.amounts[i].moles-expected[i])<1e-9,"ternary ionized gas equilibrium");
+ // Without neutral X the start is unavailable. Preserve the original
+ // diagnostic instead of reporting a singularity before any iteration.
+ ions.amounts[0].moles=0;
+ ions.amounts[3].moles=ions.amounts[4].moles=2;
  bool unavailable=false;
  try{(void)detail::retry_ion_ideal_tp(three,plasma,ions);}
  catch(const TPNumericalError&){unavailable=true;}
@@ -232,6 +392,21 @@ void absent_binary_margin_test(){
  data[5].synthetic_g_rt=data[6].synthetic_g_rt=1;
  state.amounts[3].moles=0;
  check(!stable(),"missing atomic vapour accepted");
+ state.amounts[3].moles=1;
+ state.amounts[5].moles=1;
+ state.amounts[6].moles=3;
+ data[5].synthetic_g_rt=std::log(4.);
+ data[6].synthetic_g_rt=std::log(4./3);
+ const auto active=[&]{return detail::binary_phase_residual(state,5,data,nullptr);};
+ check(!stable() && active() && *active()<1e-12,"binary activity verification");
+ std::swap(state.amounts[5].moles,state.amounts[6].moles);
+ check(!active(),"incorrect binary fractions accepted");
+ state.amounts[5].moles=0;
+ check(!active(),"one positive member accepted");
+ state.amounts[5].moles=1;
+ state.amounts[6].moles=3;
+ data.back().synthetic_g_rt=5e-9;
+ check(!active(),"indeterminate competitor accepted at a verified binary ratio");
 }
 void inactive_solution_test(){
  // X, Y, Z model Zr, Si, S. The three pure solids pin all three
@@ -257,6 +432,56 @@ void inactive_solution_test(){
  bool singular=false;
  try{(void)solve_ideal_tp(q,data);}catch(const TPSingularError&){singular=true;}
  check(singular,"uncertain inactive solution accepted");
+}
+void compound_solution_test(){
+ // Cu2O has the sum of the two MX formulas. At the minimum of
+ // their partition the gas is unstable against condensation only
+ // after the potentials move along the free elemental direction.
+ const double g=std::log(4.);
+ std::vector<Species> data{
+  {"Cu",{1},false,{},true,-.5,""},
+  {"A",{1},true,{},true,g,""},{"B",{1,1},true,{},true,g,""},
+  {"C",{2,1},true,{},true,0,""}};
+ IdealTPRequest q{1000,standard_pressure,{2,1},{"Cu"},{{"A","B"},{"C"}}};
+ const auto result=solve_ideal_tp(q,data);
+ check(result.result.amounts[3].moles==1 && result.result.properties.ideal_gas_volume_m3==0 &&
+       result.result.max_kkt_residual<1e-10,"pure compound lost to inactive solution");
+ // At lambda=0 the activities are 3/4 and 1/4. The gas contributes
+ // one eighth of a mole and the solution two moles alongside 1 mol C.
+ data[0].synthetic_g_rt=std::log(8.);
+ data[1].synthetic_g_rt=-std::log(.75);
+ IdealTVRequest tv{1000,gas_constant*1000/standard_pressure,{4.125,1.5},{"Cu"},{{"A","B"},{"C"}}};
+ const auto state=solve_ideal_tv(tv,data).result;
+ const double expected[]={.125,1.5,.5,1};
+ for(size_t i=0;i<4;++i)
+  check(std::abs(state.amounts.at(i).moles-expected[i])<1e-10,"compound alongside a binary solution");
+ check(std::abs(state.pressure_Pa/standard_pressure-.125)<1e-12 && state.max_kkt_residual<1e-10,
+       "gas pressure over coexisting phases");
+}
+void binary_compound_volume_test(){
+ // At lambda_X=lambda_Y=0 both solution activities are 1/2.
+ // The free vapor is below the pressure grid and both extra phases
+ // must still satisfy their independent stability tests.
+ const double g=std::log(2.);
+ std::vector<Species> data{
+  {"X",{1},false,{},true,110,""},{"Y",{0,1},false,{},true,120,""},
+  {"A",{3,4},true,{},true,g,""},{"B",{2,3},true,{},true,g,""},
+  {"Xs",{1},true,{},true,3,""},{"XYs",{1,1},true,{},true,4,""}};
+ IdealTVRequest q{850,.1,{5,7},{"X","Y"},{{"Xs"},{"A","B"},{"XYs"}}};
+ const auto result=solve_ideal_tv(q,data);
+ const auto& state=result.result;
+ const double expected=standard_pressure*(std::exp(-110.)+std::exp(-120.));
+ check(std::abs(state.pressure_Pa/expected-1)<1e-10 && state.max_kkt_residual<1e-9 &&
+       std::abs(state.properties.ideal_gas_volume_m3-.1)<1e-11 &&
+       result.phase_indices==std::vector<size_t>{0,0,1,2,2,3},"binary compound vapor pressure");
+ const auto& n=state.amounts;
+ check(n[2].moles==0 && n[5].moles==0 && std::abs(n[3].moles-1)<1e-10 &&
+       std::abs(n[4].moles-1)<1e-10,"binary compound phase stability");
+ // At the same potentials Xs is now too close to saturation.
+ data[4].synthetic_g_rt=5e-9;
+ bool rejected=false;
+ try{(void)solve_ideal_tv(q,data);}catch(const std::runtime_error&){rejected=true;}
+ check(rejected,"uncertain competing solid ignored in a binary volume solve");
 }
 void projected_solution_test(){
  // XY dominates the zero and monatomic starts. At equilibrium the Xs
@@ -318,6 +543,9 @@ void phase_pivot_test(){
 int main(){try{
  phase_pivot_test();
  gas_phase_size_tests();
+ projected_balance_tests();
+ diluted_gas_test();
+ negligible_gas_test();
  trace_vapor_tests();
  zirconium_vapor_test();
  dimer_vapor_test();
@@ -327,6 +555,8 @@ int main(){try{
  absent_binary_margin_test();
  inactive_solution_test();
  projected_solution_test();
+ binary_compound_volume_test();
+ compound_solution_test();
  std::vector<Species> d{{"Cgas",{1,0,0,0},false,{},true,5,""},{"Ngas",{0,0,0,1},false,{},true,0,""},{"Csolid",{1,0,0,0},true,{},true,0,""},{"Nsolid",{0,0,0,1},true,{},true,2,""}};
  IdealTPRequest q;q.temperature_K=1000;q.pressure_Pa=100000;q.element_moles={1,0,0,1};q.gas_species={"Cgas","Ngas"};q.condensed_groups={{"Csolid","Nsolid"}};
  auto r=solve_ideal_tp(q,d);check(r.result.amounts.size()==4 && r.phase_indices==std::vector<size_t>({0,0,1,1}),"phase identities");

@@ -22,7 +22,7 @@ int main() {
             <<",\"chamber\":"<<json(result.state.chamber)
             <<",\"throat\":"<<json(result.state.exit.tp_result)
             <<",\"velocity_m_s\":"<<result.state.velocity_m_s
-            <<",\"sound_speed_m_s\":"<<result.sound_speed_m_s
+            <<",\"sound_speed_m_s\":"<<result.sound_speed_m_s.value()
             <<",\"mass_flux_kg_m2_s\":"<<result.state.mass_flux_kg_m2_s
             <<",\"warning_two_phase\":";
         bool warning=false;

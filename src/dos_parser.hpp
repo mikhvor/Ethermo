@@ -67,14 +67,15 @@ struct DosOverlayFallback {
     std::optional<std::string> sha256;
     std::vector<bool> supported_compositions;
 };
-// Keep the installed MX catalog separate until the requested temperature
-// range is known. A fallback must not retain its exclusions or provenance.
-struct DosMxCatalog {
+// Keep the original MX or NoSol rows separate until the requested
+// temperatures are known. A fallback must not retain BAS provenance.
+struct DosPhaseCatalog {
     std::vector<Species> species, inactive_exclusions;
     std::shared_ptr<const AstraBasIndex> index;
     std::optional<std::string> sha256;
     std::vector<std::string> warnings;
 };
+using DosMxCatalog = DosPhaseCatalog;
 enum class DosPrintMode { molar, volume_fraction, partial_pressure, number_density };
 enum class DosNozzleRatioKind { area, diameter };
 struct DosJob {
@@ -87,6 +88,7 @@ struct DosJob {
     ElementVector elements{};
     bool hp{};
     bool shock{};
+    bool shock_third_i{}; // Explicit initial enthalpy after P,V or V,P.
     bool no_sol{}; // Experimental liquid continuation for ASTRA NoSol.
     bool frozen_nozzle{}; // Frex: chamber for numeric PA; throat for KP/FOTH/DOTH.
     std::optional<double> freeze_temperature_K; // Tfr; 0 follows the default Frex behavior.
@@ -143,19 +145,30 @@ struct DosJob {
     std::shared_ptr<const std::vector<Species>> inverse_bas_species;
     std::shared_ptr<const AstraBasIndex> local_astra_index;
     std::shared_ptr<const DosMxCatalog> mx_catalog;
+    std::shared_ptr<const DosPhaseCatalog> nosol_catalog;
 };
 bool supports_dos_job_tail(const DosJob&);
 bool ordinary_dos_mode(const DosJob&);
 bool ordinary_or_fuel_equilibrium(const DosJob&);
+bool has_nonideal_mx(const DosJob&);
+bool direct_fuel_state(const DosJob&);
 bool direct_noion_fuel(const DosJob&);
 bool ordinary_dos_conditions(const DosJob&);
 bool supports_constrained_bas(const DosJob&);
 bool ordinary_dos_temperature_state(const DosJob&);
+bool astra_table_nozzle(const DosJob&);
 bool supports_astra_thermo_state(const DosJob&);
 bool dos_species_compatible(const ElementVector& species_atoms, const ElementVector& input_elements);
 bool supports_dos_composition_grid(const DosJob&);
 bool supports_nozzle_grid(const DosJob&);
+bool supports_shock_grid(const DosJob&);
 double minimum_chamber_pressure(const DosJob&);
+double maximum_chamber_pressure(const DosJob&);
+// Compare in the solver's units. Distinct inputs in MPa may round to
+// exactly the same pressure in Pa.
+inline bool valid_exit_pressure(double exit_MPa,double chamber_Pa) {
+    return exit_MPa>0 && exit_MPa*1e6<chamber_Pa;
+}
 // Includes both state axes, with or without a series of N compositions.
 std::size_t dos_composition_point_limit(const DosJob&);
 std::vector<std::string> dos_default_candidates();
@@ -169,10 +182,19 @@ struct DosOptions {
 std::vector<std::string> automatic_candidates(const ElementVector& atoms, double min_K, double max_K, bool gas_only, const std::vector<Species>& data, const CalculationBudget* budget=nullptr);
 std::vector<std::string> automatic_ws_gas_candidates(const ElementVector&,double,double,bool,const std::vector<Species>&,const std::vector<std::string>&,const CalculationBudget*,const std::vector<Species>&);
 std::vector<std::string> automatic_ion_candidates(const ElementVector& atoms, double min_K, double max_K, const std::vector<Species>& data, const std::vector<std::string>& explicitly_excluded={}, const CalculationBudget* budget=nullptr, const std::vector<Species>* complete_catalog=nullptr, const std::vector<std::pair<std::string,double>>& fixed_species={});
+// Union for planning only. Check actual availability and charge carriers
+// again for each continuous MX interval before evaluating a state.
+std::vector<std::string> mx_interval_union(const ElementVector&,double,double,bool,const std::vector<Species>&,
+                                           const std::vector<std::string>&,const CalculationBudget*);
 void validate_automatic_neutral_coverage(const ElementVector&,const std::vector<std::string>&,const std::vector<Species>&,const std::vector<std::string>&,const std::vector<std::pair<std::string,double>>&,const CalculationBudget* = nullptr,bool gas_only = false);
 void validate_ion_candidates(const ElementVector& atoms, double temperature_K, const std::vector<std::string>& names, const std::vector<Species>& data, bool require_atomic_ions=true, const std::vector<std::string>& explicitly_excluded={}, const CalculationBudget* budget=nullptr, const std::vector<std::pair<std::string,double>>& fixed_species={});
 ElementVector formula_atoms(const std::string& formula);
 ElementVector astra_formula_atoms(const std::string& formula);
+// Compare an ASTRA formula without a phase or charge prefix to a row
+// already selected by phase, charge and elemental inventory.
+bool dos_product_name_matches(const Species& row,const std::string& formula);
+// Diagnostic only. Do not use element counts to resolve a catalog identity.
+std::string grouped_astra_formula(const std::string& formula);
 // Preserve a conventional formula when unambiguous in ASTRA, otherwise emit
 // explicit atom counts whose ASTRA interpretation has exactly the same atoms.
 std::string astra_formula_from_conventional(const std::string& formula);
@@ -187,6 +209,9 @@ bool valid_dos_report_conditions(std::string_view text);
 // the edges of formula coefficients and ALPHA values.
 DosJob parse_dos(const std::string& text, DosFormulaSyntax syntax=DosFormulaSyntax::astra,
                  std::vector<std::size_t>* number_breaks=nullptr);
+// A continuation after a T-list comma can be checked against the printed grid.
+DosJob parse_dos(const std::string& text, DosFormulaSyntax syntax,
+                 std::vector<std::size_t>* number_breaks, std::vector<std::size_t>* temperature_breaks);
 ParsedCommand fuel_request(const std::string& fuel, double fuel_kg, double fuel_h_kJ_kg,
                            const std::string& oxidizer, double oxidizer_kg, double oxidizer_h_kJ_kg,
                            double pressure_MPa, double t_min, double t_max,

@@ -21,6 +21,8 @@ bool matches_astra_bas_index(std::string_view bytes);
 // Check the fit separately from the directory's identity and temperature bounds.
 bool matches_astra_bas_peroxide_fit(std::string_view bytes);
 bool matches_astra_bas_nitrate_fits(std::string_view bytes);
+// Only the checked upper fit of the requested Na(c) or K(c) may be extended in NoSol.
+bool matches_astra_bas_nosol_fit(std::string_view bytes, std::string_view condensed_name);
 // Identity-only lookup for DEL names outside the selected catalog.
 // The returned rows have no thermodynamic intervals.
 std::vector<Species> astra_bas_exclusion_identities(std::string_view bytes,

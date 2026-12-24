@@ -6,20 +6,62 @@
 #include <stdexcept>
 
 namespace ethermo {
-static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Species>& data,bool ionized) {
+namespace {
+struct FixedIonGas {
+    const std::vector<std::pair<std::string,double>>& species;
+    const ElementVector& total;
+};
+}
+static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Species>& data,bool ionized,
+                                  const FixedIonGas* fixed=nullptr,const detail::MXPressureRetry* retry=nullptr) {
     const auto checkpoint=[&](){if(r.budget)r.budget->checkpoint();};checkpoint();
     if(!std::isfinite(r.temperature_K)||r.temperature_K<=0||!std::isfinite(r.volume_m3)||r.volume_m3<=0||r.gas_species.empty())
         throw std::invalid_argument("Ideal V,T requires positive temperature and gas volume, and gas candidates");
     IdealTPRequest q;q.temperature_K=r.temperature_K;q.element_moles=r.element_moles;
-    q.gas_species=r.gas_species;q.condensed_groups=r.condensed_groups;q.budget=r.budget;
+    q.gas_species=r.gas_species;q.condensed_groups=r.condensed_groups;q.budget=r.budget;q.pinned_feed=r.pinned_feed;
+    q.allow_negligible_traces=r.allow_negligible_traces;
     struct Probe {double logp, residual;IdealTPResult state;};
     const double minlog=std::log(std::numeric_limits<double>::min()),maxlog=std::log(std::numeric_limits<double>::max());
+    size_t members=0,solutions=0;
+    for(const auto& group:q.condensed_groups)if(group.size()>1) {
+        ++solutions;
+        members+=group.size();
+    }
+    const bool molecular=!fixed && solutions && detail::needs_molecular_seed(q,data);
+    const bool reuse_pressure=(retry && solutions==2) || (fixed && solutions>0) || molecular;
+    std::optional<Result> previous;
     auto probe=[&](double logp,const detail::BinaryVolumeStart* seed=nullptr) {
         checkpoint();if(!std::isfinite(logp)||logp<minlog||logp>maxlog)throw TPNumericalError("Ideal V,T pressure is not representable");
         q.pressure_Pa=std::exp(logp);if(!std::isfinite(q.pressure_Pa)||q.pressure_Pa<std::numeric_limits<double>::min())throw TPNumericalError("Ideal V,T pressure is not representable");
-        auto value=seed ? (ionized ? detail::retry_ion_ideal_tp(q,data,*seed) : detail::retry_ideal_tp(q,data,*seed))
-                        : (ionized ? solve_ion_ideal_tp(q,data) : solve_ideal_tp(q,data));
+        IdealTPResult value;
+        // A verified gas from the previous pressure supplies element
+        // potentials. Recheck all phases at the new pressure and fall
+        // back to a fresh start if this active set is no longer viable.
+        if(previous && !seed)try {
+            value=fixed ? detail::retry_ion_ideal_tp(q,data,fixed->species,fixed->total,*previous) :
+                  ionized ? detail::retry_ion_ideal_tp(q,data,*previous) :
+                            detail::retry_ideal_tp(q,data,*previous);
+        } catch(const std::runtime_error&) {
+            checkpoint();
+            previous.reset();
+        }
+        if(!previous || seed) {
+            if(fixed)value=solve_ion_ideal_tp(q,data,fixed->species,fixed->total);
+            else if(seed)value=ionized ? detail::retry_ion_ideal_tp(q,data,*seed) : detail::retry_ideal_tp(q,data,*seed);
+            else try {
+                value=ionized ? solve_ion_ideal_tp(q,data) : solve_ideal_tp(q,data);
+            } catch(const PhaseRefinementError& error) {
+                if(!retry || !detail::retry_mx_start(error,q))throw;
+                checkpoint();
+                auto recovered=(*retry)(q);
+                if(!recovered || recovered->result.temperature_K!=q.temperature_K ||
+                   recovered->result.pressure_Pa!=q.pressure_Pa || recovered->result.ionized!=ionized ||
+                   recovered->phase_indices.size()!=recovered->result.amounts.size())throw;
+                value=std::move(*recovered);
+            }
+        }
         checkpoint();
+        if(reuse_pressure)previous=value.result;
         const double volume=value.result.properties.ideal_gas_volume_m3;
         if(!std::isfinite(volume)||volume<0)throw TPNumericalError("Ideal V,T gas volume is invalid");
         return Probe{logp,volume==0?-std::numeric_limits<double>::infinity():std::log(volume)-std::log(r.volume_m3),std::move(value)};
@@ -37,12 +79,28 @@ static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Spec
     // value at saturation. Balance the vapor at the requested V
     // before attempting an inversion of the pressure curve.
     const auto active_count=std::count_if(r.element_moles.begin(),r.element_moles.end(),[](double n){return n>0;});
-    if((active_count==3 && std::any_of(r.condensed_groups.begin(),r.condensed_groups.end(),[](const auto& g){return g.size()==2;})) ||
-       (active_count==2 && r.condensed_groups.size()==1 && r.condensed_groups.front().size()==2)) {
+    // Only the paired solution solver accounts for the independent
+    // amount equations of prescribed ions at a given volume.
+    // Two independent solution components can fix both elemental
+    // potentials without an extra carrier. Additional pure phases
+    // remain in the saturation calculation and stability checks.
+    const bool binary_only=r.condensed_groups.size()==1 && r.condensed_groups.front().size()==2;
+    // Two solutions with one fewer component than feed elements
+    // can leave just a trace of saturated gas carrying the remaining
+    // balance. A direct V,T trial avoids subtracting adjacent pressures.
+    // An additional element can be carried only by the gas while
+    // a pure condensate fixes the last solution-related potential.
+    const bool paired_volume=solutions==2 && members<static_cast<size_t>(active_count);
+    const bool binary_volume=!fixed &&
+        (((active_count==2 || active_count==3) &&
+          std::any_of(r.condensed_groups.begin(),r.condensed_groups.end(),[](const auto& g){return g.size()==2;})) ||
+         (binary_only && retry && active_count>3));
+    if(paired_volume || binary_volume) {
         q.pressure_Pa=standard_pressure;
         try {
-            auto state=ionized ? detail::saturated_ion_binary_tv(q,data,r.volume_m3)
-                               : detail::saturated_binary_tv(q,data,r.volume_m3);
+            auto state=fixed ? detail::saturated_ion_solution_tv(q,data,r.volume_m3,fixed->species,fixed->total) :
+                       ionized ? detail::saturated_ion_solution_tv(q,data,r.volume_m3) :
+                                 detail::saturated_solution_tv(q,data,r.volume_m3);
             const double volume=state.result.properties.ideal_gas_volume_m3;
             return finish({std::log(state.result.pressure_Pa),std::log(volume)-std::log(r.volume_m3),std::move(state)});
         } catch(const std::runtime_error&) {
@@ -64,7 +122,7 @@ static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Spec
             // equilibrium gas amount by more than the volume tolerance.
             // Never use this retry across the disappearance of a phase.
             const size_t g=r.gas_species.size();
-            if(r.condensed_groups.size()==1 && r.condensed_groups[0].size()==2 &&
+            if(!fixed && r.condensed_groups.size()==1 && r.condensed_groups[0].size()==2 &&
                std::count_if(r.element_moles.begin(),r.element_moles.end(),[](double n){return n>0;})==2 &&
                std::isfinite(hi.residual) &&
                (std::min)(std::abs(lo.residual),std::abs(hi.residual))<1e-8 &&
@@ -83,7 +141,33 @@ static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Spec
             }
             throw MXPressureResolutionError();
         }
-        auto p=probe(mid);
+        // With prescribed ions or two solutions a TP probe can require several active-set
+        // starts. Interpolate the log-volume residual inside its bracket
+        // and bisect regularly to guarantee progress even near saturation.
+        if((fixed || reuse_pressure) && i%3!=2 && std::isfinite(hi.residual)) {
+            const double weight=lo.residual/(lo.residual-hi.residual);
+            const double guess=lo.logp+weight*(hi.logp-lo.logp);
+            if(guess>lo.logp && guess<hi.logp)mid=guess;
+        }
+        // Interpolation across the loss of a solution can land in the
+        // narrow pressure band where phase stability is indeterminate.
+        // Move the trial into either half of the same bracket. Never
+        // use an unresolved state for a residual or as the final result.
+        const auto refine=[&]() -> Probe {
+            try {return probe(mid);}
+            catch(const MXPhaseIndeterminate&) {
+                if(!fixed && !molecular)throw;
+                checkpoint();
+                for(double end:{hi.logp,lo.logp}) {
+                    const double trial=mid+(end-mid)/2;
+                    if(trial==mid || trial==end)continue;
+                    try {return probe(trial);}
+                    catch(const MXPhaseIndeterminate&) {checkpoint();}
+                }
+                throw;
+            }
+        };
+        auto p=refine();
         if(std::abs(p.residual)<=tolerance)return finish(std::move(p));
         if(p.residual>0)lo=std::move(p);else hi=std::move(p);
     }
@@ -94,6 +178,16 @@ IdealTPResult solve_ideal_tv(const IdealTVRequest& r,const std::vector<Species>&
 }
 IdealTPResult solve_ion_ideal_tv(const IdealTVRequest& r,const std::vector<Species>& data) {
     return solve_volume(r,data,true);
+}
+IdealTPResult solve_ion_ideal_tv(const IdealTVRequest& r,const std::vector<Species>& data,
+                                const std::vector<std::pair<std::string,double>>& fixed,
+                                const ElementVector& total) {
+    const FixedIonGas gas{fixed,total};
+    return solve_volume(r,data,true,&gas);
+}
+IdealTPResult detail::solve_mx_tv_with_retry(const IdealTVRequest& r,const std::vector<Species>& data,
+                                             bool ionized,const MXPressureRetry& retry) {
+    return solve_volume(r,data,ionized,nullptr,&retry);
 }
 IdealTPResult detail::solve_ion_pure_tv(const IdealTVRequest& r,const std::vector<Species>& data) {
     for(const auto& group:r.condensed_groups) {

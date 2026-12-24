@@ -44,6 +44,9 @@ struct NoSolData {
 // out-of-range liquid. Other callers require coverage at the minimum.
 enum class NoSolCoverage { require_minimum, direct_points };
 
+// A DEL outside the current feed can still name a gas or liquid.
+bool is_nosol_product(const Species& species);
+
 // Copies compatible gases and liquids, including ions and the electron. The
 // caller is responsible for filtering charged particles in Noion mode. Solids
 // are removed only if every one has exactly one matching liquid. The source
@@ -51,5 +54,6 @@ enum class NoSolCoverage { require_minimum, direct_points };
 NoSolData make_nosol_data(const ElementVector& inventory, double minimum_K,
                          const std::vector<Species>& catalog,
                          const NoSolCarbonOptions& carbon = {}, const CalculationBudget* budget = nullptr,
-                         NoSolCoverage coverage = NoSolCoverage::require_minimum);
+                         NoSolCoverage coverage = NoSolCoverage::require_minimum,
+                         const std::vector<std::string>& excluded_liquids = {});
 }

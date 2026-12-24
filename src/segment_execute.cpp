@@ -1,4 +1,5 @@
 #include "segment_execute.hpp"
+#include "equilibrium_probe.hpp"
 #include "entropy_balance.hpp"
 #include "calculation_budget.hpp"
 #include "fixed_charge_check.hpp"
@@ -230,6 +231,7 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
                     std::ostringstream note;note.imbue(std::locale::classic());note<<std::setprecision(17)<<" Skipped "<<t<<" K: "<<message<<".";
                     attempt.reason+=note.str();
                 };
+                detail::EquilibriumProbe equilibrium;
                 double last_probe_K=0;
                 const auto probe=[&](double t) {
                     check(budget);if(output.probes>=limits.max_probes)throw ProbeLimit{};++output.probes;
@@ -241,7 +243,7 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
                     q.allow_fixed_condensate_volume=input.allow_fixed_condensate_volume;
                     configure(q,input);
                     Result state;
-                    try {state=solve(q,catalog);check(budget);}
+                    try {state=equilibrium(q,catalog);check(budget);}
                     catch(const TPNumericalError& e) {check(budget);if(entropy)record_skip(t,e.what());throw;}
                     catch(const CalculationCancelled&) {throw;}
                     catch(...) {check(budget);throw;}
@@ -419,7 +421,10 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
                         const auto checked=verify_entropy_scan(state,input,boundary.temperature_K,names,catalog,budget);
                         const double scale=checked.scale,residual=checked.total-point.input.target_entropy_J_per_K;
                         if(!std::isfinite(residual))throw std::runtime_error("Invalid boundary entropy state");
-                        if(std::abs(residual)>(1e-8+64*std::numeric_limits<double>::epsilon())*scale)throw std::runtime_error("Boundary entropy does not match target");
+                        if(std::abs(residual)>(1e-8+64*std::numeric_limits<double>::epsilon())*scale) {
+                            attempt.unmatched_property_SI=checked.total;
+                            throw std::runtime_error("Boundary entropy does not match target");
+                        }
                         state.gas_only_condensed_volume_ignored=volume && checked.condensed;
                         std::string reason="Local boundary match; it may duplicate a nearby interval root; other roots and zones remain unverified";
                         if(checked.condensed)reason+=" Pure condensed phases contribute to entropy. Volume includes only ideal gas.";
@@ -436,7 +441,10 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
                     const double residual=energy-point.input.target_energy_J;
                     if(!std::isfinite(energy)||!std::isfinite(scale)||scale<=0||!std::isfinite(residual))throw std::runtime_error("Invalid boundary energy");
                     constexpr double tol=1e-8+64*std::numeric_limits<double>::epsilon();
-                    if(std::abs(residual)>tol*scale)throw std::runtime_error("Boundary energy does not match target");
+                    if(std::abs(residual)>tol*scale) {
+                        attempt.unmatched_property_SI=energy;
+                        throw std::runtime_error("Boundary energy does not match target");
+                    }
                     const bool uv_condensed=point.input.mode==SegmentMode::uv && std::any_of(state.amounts.begin(),state.amounts.end(),[](const Amount& a){return a.condensed && a.moles>0;});
                     state.gas_only_condensed_volume_ignored=uv_condensed;
                     const std::string reason=uv_condensed?"Local boundary match; condensed phase volume is neglected, specified volume is the ideal gas volume; it may duplicate a nearby interval root; other roots and zones remain unverified":"Local boundary match; it may duplicate a nearby interval root; other roots and zones remain unverified";

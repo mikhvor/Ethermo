@@ -120,6 +120,47 @@ def check_dimer(path, directive, end):
     run(path, job("P=.1,I=2854.23"), candidates="Ar,He,Ar2,Ar2", error=("Duplicate", "Ar2"))
 
 
+def check_unmatched_boundaries(path):
+    for coord,axis,lower,upper in (("P=.1","I","628.41694","837.88925"),
+                                   ("V=1","U","378.65837","504.87783"),
+                                   ("P=.1","S","3.08184","3.23249"),
+                                   ("V=1","S","2.89133","2.98211")):
+        text = source("Inbibl","ENDEND",f"{coord},{axis}=99800","[Ar]=1",{"Ar":(1,35,0)})
+        run(path,text,limits=("1200","1600"),
+            error=(f"Задано {axis} = 99800",f"При 1200 К получено {axis} = {lower}",
+                   f"При 1600 К получено {axis} = {upper}", "кДж/(кг·К)" if axis=="S" else "кДж/кг"))
+    # Automatic V,U extends the interval. Report the last verified limits
+    # only, without using the DOS extrapolation above the top of the table.
+    text = source("Incomp","ENDEND","V=1,U=0",
+                  "FUEL=(H2[5000]),OX=(O2[5000]),ALPHA=.5,1,2",{"H2":(1,35,0),"O2":(1,35,0)})
+    path.write_bytes(text.encode("cp866"))
+    proc = subprocess.run([EXE, "--dos-file", path], capture_output=True, timeout=30)
+    assert proc.returncode==3
+    a,b,c = json.loads(proc.stdout)["points"]
+    assert a["status"]==b["status"]=="ok" and c["status"]=="error" and "result" not in c
+    assert "Задано U = 5000" in c["error"] and "При 6000 К получено U = 4447.09" in c["error"]
+    assert "При 4000 К" not in c["error"] and "При 300 К" in c["error"]
+
+
+def check_absent_gas(path, directive, end):
+    # NASA knows He, but a private catalog without He must not resolve
+    # the name against NASA. The remaining exclusions still take effect.
+    plain = source(directive, end, "P=.1,T=1000", "(50%C),(50%Ar)", SOLID)
+    for extra in ("", ",DEL=C", ",DEL=K*C", ",FIX=C-1"):
+        prefix = ",DEL=Ar9,Tc" if end=="END" else ",DEL=He,Ar9,Tc"
+        control = plain.replace("(50%Ar);","(50%Ar)"+extra+";")
+        filtered = plain.replace("(50%Ar);","(50%Ar)"+prefix+extra.replace(",DEL=",",")+";")
+        doc = run(path, filtered)
+        assert doc["points"]==run(path, control)["points"]
+        assert [w.split()[0] for w in doc["warnings"] if w.startswith("DEL=")] == [
+            "DEL="+name for name in prefix.split("=")[1].split(",")]
+    run(path, plain.replace("(50%Ar);","(50%Ar),FIX=Ar9-1;"), error=("FIX","Ar9"))
+    run(path, plain.replace("(50%Ar);","(50%Ar),DEL=K*Ar9;"), error=("DEL","Ar9"))
+    if end=="END":
+        he = run(path, plain.replace("(50%Ar);","(50%Ar),DEL=He;"))
+        assert he["excluded_species"]==[{"input":"He","resolved":"He"}]
+
+
 def check_dimer_exclusion(path, directive, end):
     mixture = "(50%Ar),(50%He)"
     monomers = {"Ar": (AR, 50, 0), "He": DIMER["He"]}
@@ -247,6 +288,45 @@ def check_fixed_coverage(path):
     for condition, key in (("T=1000", None), (f"I={target['I']/1000:.17g}", "tp_result")):
         text = source("Inbibl", "ENDEND", f"P=.1,{condition}", "(39.948%Ar),(60.052%He),FIX=Ar2-5", DIMER)
         check(run(path, text), exhausted, "Ar2", [target], key)
+
+
+def check_exhausted_argon(path, directive):
+    # At 3.9948% all the argon is bound. The private Ar2 data only
+    # cover 1300--1800 K and must matter solely in rows with free Ar.
+    monomers = {"He": (960.052 / 4.002602, 40, 0), "Ar": (1, 40, 0)}
+    rows = {**monomers, "Ar2": (0, 40, 0)}
+    for coord, volume in (("P=.1", None), ("V=1", 1)):
+        text = source(directive, "ENDEND", coord + ",T=1000,1500",
+                      "(3.9948%Ar),(96.0052%He),FIX=Ar-1", rows)
+        text = text.replace("Ar2,300,6000,40,5", "Ar2,1300,1800,40,6")
+        targets = [reference(monomers, t, volume) for t in (1000, 1500)]
+        single = text.replace("1000,1500", "1000")
+        for names in (None, "He,Ar,Ar2"):
+            check(run(path, text, candidates=names), monomers, "Ar", targets)
+            check(run(path, single, candidates=names), monomers, "Ar", targets[:1])
+        for axis in (("U" if volume else "I"), "S"):
+            values = ",".join(f"{row[axis]/1000:.17g}" for row in targets)
+            inverse = text.replace("T=1000,1500", f"{axis}={values}")
+            for names in (None, "He,Ar,Ar2"):
+                doc = run(path, inverse, candidates=names)
+                check(doc, monomers, "Ar", targets, "tv_result" if volume else "tp_result")
+        run(path, single.replace("FIX=Ar-1", "FIX=Ar-.999"), error=("Ar2", "interval"))
+        run(path, single.replace("Ar,300,6000", "Ar,1300,1800"), error=("Ar", "interval"))
+        run(path, single.replace("FIX=Ar-1", "FIX=Ar-1.0001"), error=("FIX exceeds",))
+        grid = text.replace("(3.9948%Ar),(96.0052%He)",
+                            "(N0%Ar),(N1%He),N0=3.9948,50,3.9948,N1=96.0052,50,96.0052")
+        points = run(path, grid)["points"]
+        assert [p["status"] for p in points] == ["ok", "ok", "error", "ok", "ok", "ok"]
+        assert "Ar2" in points[2]["error"] and "Ar2" in points[3]["candidates"]
+        for i in (0, 1, 4, 5):
+            assert points[i]["candidates"] == ["He"]
+        charged = text.replace("Noion", "Ion").replace("ENDEND",
+            "+1*Ar,1300,1800,40,6,0,0,0,0,0,0;\n+1*He,300,6000,30,6,0,0,0,0,0,0;\nENDEND")
+        for point in run(path, charged)["points"]:
+            assert point["status"] == "ok" and set(point["candidates"]) == {"He", "He+", "e-"}
+            amounts = {sp["name"]: sp["amount_mol"] for sp in point["result"]["species"]}
+            assert amounts["Ar"] == 1 and "Ar2" not in amounts and "Ar+" not in amounts
+            near(amounts["He+"], amounts["e-"])
 
 
 def check_composition_grid(path):
@@ -632,8 +712,10 @@ with tempfile.TemporaryDirectory(prefix="ethermo-private-fix-") as directory:
     for mode, marker in (("Inbibl", "ENDEND"), ("Incomp", "END"), ("Incomp", "ENDEND")):
         check_dimer(job_file, mode, marker)
         check_dimer_exclusion(job_file, mode, marker)
+        check_absent_gas(job_file, mode, marker)
         check_phase_exclusion(job_file, mode, marker)
         check_full_manual(job_file, mode, marker)
+    check_unmatched_boundaries(job_file)
     check_ion_exclusion(job_file)
     check_fixed_coverage(job_file)
     check_fixed_pair(job_file)
@@ -642,6 +724,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-private-fix-") as directory:
     check_ion_balance(job_file)
     check_cold_ions(job_file)
     for mode in ("Inbibl", "Incomp"):
+        check_exhausted_argon(job_file, mode)
         check_volume_condensate(job_file, mode)
         check_full_intervals(job_file, mode)
         for charge in (1, 2):

@@ -32,6 +32,7 @@ struct DosNozzleSection {
     bool tfr_critical{};
     std::optional<double> reference_enthalpy_J;
     std::optional<FrozenTfrCriticalSection> tfr_critical_detail;
+    std::optional<ThroatSoundLimits> sound_limits;
 };
 struct DosFreezeTemperatureInfo {
     std::optional<double> pressure_Pa, temperature_K, entropy_residual_J_per_K;
@@ -75,6 +76,7 @@ struct DosPoint {
     std::optional<VSResult> vs_result;
     std::optional<ShockResult> shock_result;
     bool partial_shock{};
+    bool partial_frozen_nozzle{};
     std::optional<ShockVelocityResult> shock_velocity_result;
     std::shared_ptr<ShockPressureTrace> shock_pressure_trace;
     std::optional<EmpiricalMXResult> empirical_mx_result;
@@ -88,8 +90,11 @@ struct DosPoint {
     std::shared_ptr<ThroatTrace> nozzle_throat_trace;
     std::optional<std::size_t> nozzle_throat_trace_condition;
     bool nozzle_throat_trace_omitted{};
-    // Sequential equilibrium PA only; each entry preserves the input order.
+    // Sequential PA and mixed lists preserve input order. With filtered
+    // conditions, each remaining request points into the compact output.
     std::vector<std::optional<double>> nozzle_condition_requests;
+    std::vector<std::optional<std::size_t>> nozzle_section_indices;
+    std::vector<std::string> nozzle_condition_errors;
     std::vector<std::string> candidates;
     std::string error;
     std::vector<AstraIntervalInfo> astra_intervals;
@@ -99,6 +104,7 @@ struct DosPoint {
     std::string ion_catalog_kind;
     bool inventory_valid{}; // Source selection follows the composition and FIX balance checks.
     bool incomp_bas{}; // Explicit or installed supplement over the local binary catalog.
+    bool has_segment_solution{}; // Local composition in the supplemental report, not a primary result.
     Catalog catalog{Catalog::common};
     std::vector<DosSpeciesDataSource> ion_species_sources;
     // Actual FIX identities for a point whose DOS name spans NASA phases.
@@ -116,12 +122,13 @@ struct DosPoint {
     struct TemperatureHint {
         double lower_K, upper_K, temperature_K;
         bool nasa_fallback;
+        std::vector<NoSolExtrapolation> extrapolations;
     };
     std::optional<TemperatureHint> temperature_hint;
 
     // The catalog can limit the report even when every point succeeded.
     bool has_full_result() const {
-        return !skipped && error.empty() && !empirical_mx_result && !condensate_tv && !partial_shock &&
+        return !skipped && error.empty() && !empirical_mx_result && !condensate_tv && !partial_shock && !partial_frozen_nozzle &&
                (output || uv_result || ps_result || vs_result || shock_result);
     }
 };
@@ -142,6 +149,8 @@ struct DosResult {
     std::vector<AstraOverlayEntry> astra_overlays;
     std::vector<std::string> warnings;
     std::vector<std::string> excluded_species;
+    // Effective BAS exclusions with no gas in the alternate NASA catalog.
+    std::vector<std::string> missing_nasa_exclusions;
     std::vector<std::pair<std::string,double>> fixed_species;
     // One entry per DOS constraint. The first phase represents an inventory
     // only, the physical phase used by a solver depends on temperature.

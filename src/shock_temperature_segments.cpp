@@ -113,6 +113,7 @@ ShockTemperaturePlan plan_shock_temperature_segments(
             throw std::runtime_error("Shock species limit exceeded");
         ledger.add(1, 2 * sizeof(ShockTemperatureSpecies)); ledger.string(s.name);
         ShockTemperatureSpecies item{s.name, s.condensed, s.charge, s.synthetic, {}};
+        for(std::size_t e=0;e<element_count;++e)if(s.atoms[e]>0)item.elements.set(e);
         for (const auto& r : s.intervals) {
             checkpoint(budget);
             if (!std::isfinite(r.minimum_K) || !std::isfinite(r.maximum_K) ||

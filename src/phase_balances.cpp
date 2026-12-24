@@ -46,8 +46,10 @@ double checked_integer(double value) {
 }
 double dot(const Vector& direction,const Species& species,const std::vector<int>& active) {
     double sum=0;
-    for(Index j=0;j<active.size();++j)
-        sum=checked_integer(sum+checked_integer(direction[j]*checked_integer(species.atoms[active[j]])));
+    for(Index j=0;j<active.size();++j) {
+        const double count=species.atoms[active[j]];
+        if(count!=0)sum=checked_integer(sum+checked_integer(direction[j]*checked_integer(count)));
+    }
     return sum;
 }
 void eliminate(Vector& dst,const Vector& src,double a,double b) {
@@ -141,14 +143,22 @@ bool reconcile_fixed_feed(PairedPhase& row,const Request& original,const std::ve
 
 PhaseBalances phase_balances(const Request& req,const std::vector<int>& active,
                              PhaseCandidates gases,PhaseCandidates solids,
-                             const std::vector<Index>& phases,const Vector& weights) {
-    const auto m=active.size();
+                             const std::vector<Index>& phases,const Vector& weights,PhaseBalanceMode mode,
+                             const FixedPhaseFeed* pinned_feed) {
+    const bool include_charge=mode==PhaseBalanceMode::verify && req.ionized;
+    const auto m=active.size()+(include_charge?1:0);
     std::vector<Vector> rows(m,Vector(m));
     Vector feed;
     for(Index i=0;i<m;++i) {
         rows[i][i]=1;
-        feed.push_back(req.element_moles[active[i]]);
+        // A final charge coordinate has a zero target for a neutral feed.
+        // projected_feed sums only the material coordinates in feed.
+        if(i<active.size())feed.push_back(req.element_moles[active[i]]);
     }
+    const auto coefficient=[&](const Vector& row,const Species& species) {
+        const double material=dot(row,species,active);
+        return include_charge ? checked_integer(material+checked_integer(row.back()*species.charge)) : material;
+    };
     std::vector<bool> used(m),pinned(m);
     // Eliminate the active phases first. Then cancel the largest gas
     // contributions in all other rows before differentiating log sums.
@@ -157,7 +167,7 @@ PhaseBalances phase_balances(const Request& req,const std::vector<int>& active,
         Index p=m;
         Vector coefficients;
         for(Index i=0;i<m;++i) {
-            const double d=dot(rows[i],species,active);
+            const double d=coefficient(rows[i],species);
             coefficients.push_back(d);
             if(!used[i] && d!=0 && (p==m || std::abs(d)<std::abs(coefficients[p])))p=i;
         }
@@ -185,17 +195,33 @@ PhaseBalances phase_balances(const Request& req,const std::vector<int>& active,
     PhaseBalances result;
     for(Index i=0;i<m;++i) {
         if(req.budget)req.budget->checkpoint();
-        if(!used[i] && !weights.empty())throw TPNumericalError("Incomplete phase balance basis");
-        PairedPhase balance{i,projected_feed(rows[i],feed),{},{}};
+        // Project the whole feed and every pinned species in one sum.
+        // Subtracting separately rounded elemental remainders can create
+        // oxygen when, for example, FIX binds Mg and O in equal amounts.
+        const double target=pinned_feed ?
+            fixed_feed_target(Vector(rows[i].begin(),rows[i].begin()+active.size()),
+                              pinned_feed->original,active,pinned_feed->fixed,include_charge?rows[i].back():0.) :
+            projected_feed(rows[i],feed);
+        PairedPhase balance{i,target,{},{}};
         const auto append=[&](const auto& species,Vector& coefficients) {
             coefficients.reserve(species.size());
             for(const auto* s:species) {
                 if(req.budget)req.budget->checkpoint();
-                coefficients.push_back(dot(rows[i],*s,active));
+                coefficients.push_back(coefficient(rows[i],*s));
             }
         };
         append(gases.species,balance.difference);
         append(solids.species,balance.solid_difference);
+        // Newton needs an independent equation for each unknown. When
+        // verifying an output after DEL, allow a redundant equation only
+        // if it reduces exactly to 0=0 for the entire candidate set.
+        if(!used[i] && !weights.empty()) {
+            const auto nonzero=[](double x){return x!=0;};
+            if(mode!=PhaseBalanceMode::verify || balance.target!=0 ||
+               std::any_of(balance.difference.begin(),balance.difference.end(),nonzero) ||
+               std::any_of(balance.solid_difference.begin(),balance.solid_difference.end(),nonzero))
+                throw TPNumericalError("Incomplete phase balance basis");
+        }
         balance.direction=std::move(rows[i]);
         (pinned[i]?result.condensed:result.vapor).push_back(std::move(balance));
     }
@@ -226,24 +252,23 @@ bool PhaseBalances::determines_vapor() const {
     return std::any_of(vapor.begin(),vapor.end(),[](const auto& row){return row.target!=0;});
 }
 
-std::pair<Index,double> PhaseBalances::limiting_solid(const Vector& fractions,
-                                                      const std::vector<Index>& phases) const {
-    // All potentials are pinned, so pressure cannot be adjusted.
-    // Release the first phase consumed by the trial vapor, using the
-    // inventory before subtracting any trial gas.
-    Index leave=phases.size();
-    double amount=std::numeric_limits<double>::infinity();
+PhaseBalances::VaporBounds PhaseBalances::vapor_bounds(const Vector& fractions,
+                                                       const std::vector<Index>& phases) const {
+    // n_solid = (target - n_vapor * projected) / d. With all potentials
+    // pinned, each solid limits either increasing or decreasing vapor.
+    VaporBounds bounds{{phases.size(),std::numeric_limits<double>::infinity()},{phases.size(),0.}};
     for(const auto& row:condensed) {
         const double projected=std::inner_product(row.difference.begin(),row.difference.end(),fractions.begin(),0.);
         for(Index k=0;k<phases.size();++k) {
             const double d=row.solid_difference[phases[k]];
-            if(!d || projected/d<=0)continue;
+            if(!d || !projected)continue;
             const double trial=row.target/projected;
-            if(trial>0 && trial<amount) {amount=trial;leave=k;}
+            if(projected/d>0 && trial>0 && trial<bounds.upper.moles)bounds.upper={k,trial};
+            if(projected/d<0 && trial>bounds.lower.moles)bounds.lower={k,trial};
         }
     }
-    if(leave==phases.size())throw TPNumericalError("No solid can supply the vapor");
-    return {leave,amount};
+    if(bounds.upper.phase_index==phases.size())throw TPNumericalError("No solid can supply the vapor");
+    return bounds;
 }
 
 bool PhaseBalances::exchange(Index entering,std::vector<Index>& phases,Vector& state,Index start) const {

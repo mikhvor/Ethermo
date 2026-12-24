@@ -1,10 +1,22 @@
 #pragma once
 #include "nozzle.hpp"
+#include "nozzle_temperature.hpp"
 #include "nozzle_throat.hpp"
 #include <optional>
+#include <functional>
 namespace ethermo {
-// Frozen gas state: composition is fixed at chamber equilibrium, not itself
-// an equilibrium result. Extensive values use the request's mass basis.
+// The frozen composition includes every phase present at the freeze point.
+// Only the gas contributes to volume. Extensive values use the request's mass basis.
+struct NozzleAreaGap;
+struct FrozenFlowOptions {
+    bool condensed{}; // Pure condensed phases share the gas velocity.
+    bool automatic_bounds{}; // Permit a colder retry within the original time limit.
+    FrozenSearch* search{}; // DOS diagnostics, owned by a single point.
+    std::vector<NozzleAreaGap>* area_gaps{}; // Opt in to independent DOS area targets.
+};
+// At an exact phase boundary the colder side need not include an
+// inactive condensate whose first data point is the chamber itself.
+bool select_frozen_cooling_phases(Request&,const Result&,const std::vector<Species>&);
 struct FrozenNozzleState {
     double temperature_K{}, pressure_Pa{};
     std::vector<Amount> amounts;
@@ -18,10 +30,11 @@ struct FrozenNozzleResult {
     std::array<double,2> temperature_bracket_K{};
     unsigned iterations{};
     std::vector<std::string> warnings;
+    bool expanded_bounds{};
 };
 // Equilibrium chamber, composition frozen immediately in the chamber.
 // The exit is not equilibrium and no exit KKT condition is asserted.
-FrozenNozzleResult solve_nozzle_frozen_chamber(const NozzleRequest&,const std::vector<Species>&);
+FrozenNozzleResult solve_nozzle_frozen_chamber(const NozzleRequest&,const std::vector<Species>&,FrozenFlowOptions = {});
 struct FrozenTemperatureSection {
     std::optional<NozzleResult> equilibrium;
     std::optional<FrozenNozzleResult> frozen;
@@ -39,7 +52,7 @@ struct FrozenTemperatureSections {
 };
 // Freeze at Tfr along the equilibrium isentrope. Computes all reference
 // states internally and preserves the caller's pressure order.
-FrozenTemperatureSections solve_nozzle_frozen_temperature(const NozzleRequest&,double,const std::vector<double>&,const std::vector<Species>&);
+FrozenTemperatureSections solve_nozzle_frozen_temperature(const NozzleRequest&,double,const std::vector<double>&,const std::vector<Species>&,FrozenFlowOptions = {});
 // Test seam for a descending pressure scan; not a physical validator.
 std::optional<std::array<double,2>> frozen_temperature_scan_for_test(double,double,const std::vector<double>&,const std::function<double(double)>&);
 enum class FrozenThroatTargetKind { pressure_Pa, area_ratio };
@@ -54,7 +67,10 @@ struct FrozenThroatSections { NozzleThroatResult throat; std::vector<FrozenThroa
 // Recomputes the throat internally. Numeric pressures must be below chamber
 // pressure and distinguishable from the throat; area ratio 1 returns the
 // equilibrium throat, not a frozen state.
-FrozenThroatSections solve_nozzle_frozen_throat_sections(const NozzleRequest&,const std::vector<FrozenThroatTarget>&,const std::vector<Species>&);
+// A gas-only estimate may need a full equilibrium check before freezing.
+using GasThroatCheck=std::function<void(const NozzleResult&,double&)>;
+FrozenThroatSections solve_nozzle_frozen_throat_sections(const NozzleRequest&,const std::vector<FrozenThroatTarget>&,
+        const std::vector<Species>&,FrozenFlowOptions = {},const GasThroatCheck& = {});
 struct FrozenTfrCriticalSection {
     std::optional<NozzleResult> equilibrium;
     std::optional<FrozenNozzleResult> frozen;
@@ -75,7 +91,7 @@ struct FrozenTfrCriticalResult {
 // Approximation inferred from ASTRA examples: the reference enthalpy comes
 // from an equilibrium throat; a frozen critical state is found at that H.
 // This does not claim a sonic state, a flow maximum, or exact ASTRA semantics.
-FrozenTfrCriticalResult solve_nozzle_frozen_tfr_critical(const NozzleRequest&, double, const std::vector<FrozenThroatTarget>&, const std::vector<Species>&);
+FrozenTfrCriticalResult solve_nozzle_frozen_tfr_critical(const NozzleRequest&, double, const std::vector<FrozenThroatTarget>&, const std::vector<Species>&,FrozenFlowOptions = {});
 // Test seam for the sampled no-freeze guard, not a physical validator.
 void frozen_tfr_equilibrium_guard_for_test(double,double,double,double);
 // Test seam for the per-species relative comparison; not a physical validator.

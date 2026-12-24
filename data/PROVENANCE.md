@@ -61,8 +61,8 @@ and is ignored. The three solid forms `SiO2(a-qz)`, `SiO2(b-qz)` and
 `SiO2(b-crt)` cover 300–848, 848–1200 and 1200–1996 K respectively.
 At 848 and 1200 K both adjoining forms are solid. At 1690 K for Si and
 1996 K for SiO₂ the solid and liquid records overlap, so the phase is
-ambiguous. The embedded liquid records supply the formula and atom counts
-for matching. All thermodynamic properties of these solution components
+ambiguous. The embedded silica liquid record and the elemental phase table
+supply the formulas and atom counts for matching. All thermodynamic properties of these solution components
 come from `ASTRA.BAS`. The solid records supply no coefficients or additional
 candidates for calculations with the embedded NASA subset.
 
@@ -72,6 +72,48 @@ records specify one Ag atom. Ethermo checks the formula and atom counts
 and uses the ranges as phase references only. The common endpoint is
 ambiguous. Neither record adds coefficients to the embedded NASA subset.
 
+Four more MX phase references use the same pinned file. Each record
+specifies one atom. The solid records cover 300 K up to the shared
+melting endpoint, and the liquid record extends from there to 6000 K.
+
+| Metal | Solid records | Internal solid joins (K) | Liquid starts (K) | Lines |
+| --- | --- | --- | --- | --- |
+| Cu | Cu(cr) | — | 1358 | 12026–12035 |
+| Fe | Fe(a), Fe(c), Fe(d) | 500, 800, 1042, 1184, 1665 | 1809 | 12180–12210 |
+| Mn | Mn(a), Mn(b), Mn(c), Mn(d) | 980, 1361, 1412 | 1519 | 13446–13470 |
+| Ni | Ni(cr) | 400, 631, 1200 | 1728 | 13942–13962 |
+
+The adjacent solid records for Fe(a) and Ni(cr) meet at 1042 and
+631 K respectively. These joins preserve the solid classification.
+The MX check excludes each shared solid/liquid endpoint, including
+1809 K where the embedded subset contains only Fe(L). The properties
+and limits of the installed BAS records remain in effect. The phase
+references add no species to the embedded subset.
+
+For the 35 elements listed in `src/nasa_element_phases.inc`, the generator
+`data/extract_nasa.py` checks the same pinned source, one-atom composition,
+condensed phase code, interval continuity and order. The table stores
+only the element identity and three temperatures in kelvin (lower bound,
+melting point and upper bound). In addition to Si, the initial 300–298.15 K
+intervals of Ca(a) and Li(cr) are reversed. Those three intervals are
+skipped. Their following records all start at 298.15 K. The liquid records
+of Cs, Hg and Rb have internal joins which preserve the liquid phase.
+The shared melting point is excluded even when the embedded subset
+contains a liquid record at that endpoint. The BAS check also requires
+an exact elemental match so Co cannot be used for C1O.
+
+For 224 compounds the pinned source supplies phase bounds for MX
+independently of the equilibrium catalog. The generator produces
+`src/nasa_compound_phases.inc` from 635 valid intervals. It checks the
+spelling, element counts and phase codes, then combines contiguous or
+overlapping records for each state of matter. Six reversed intervals
+(CrN, FeCl3, FeOCl, Fe3O4, NH4F and Ti3O5) and one zero-width interval
+(U3O8) are omitted. The phase check excludes the entire intersection of
+solid and liquid intervals, including both endpoints. These intersections
+span 525–526 K for LiNO3, 2170–2171 K for Mg2SiO4 and 3103–3105 K for SiC.
+Each range is used only to identify an MX component in the installed
+ASTRA.BAS. No coefficients from these reference records are imported.
+
 The subset includes eight neutral alkali chloride records from NASA. Gaseous
 `KCl`, `K2Cl2`, `NaCl` and `Na2Cl2` cover 300–1000 and 1000–6000 K. For
 `KCl(cr)` the intervals are 300–500 and 500–1044 K, and `KCl(L)` covers
@@ -80,6 +122,35 @@ The subset includes eight neutral alkali chloride records from NASA. Gaseous
 crystal and liquid records in this group. The pinned source has a `Na3CL3`
 gas record, omitted from this subset, and lacks `NaKCl2`. Both omissions
 can affect equilibrium amounts in comparisons with ASTRA.
+
+The Ca/Ti/O data cover gas-phase `Ti`, `TiO`, `TiO2`, `Ti+`, `Ti-`, `TiO+`,
+`Ca+` and `CaO+` alongside the existing calcium and oxygen records.
+Neutral titanium species start at 300 K and the ions at 298.15 K. The
+upper bound is 20000 K except for `TiO2`, which ends at 6000 K. The
+condensed records cover Ca, CaO, Ti, TiO, TiO2, Ti2O3, Ti3O5 and Ti4O7
+as separate solid phases and liquids. In `Ca(a)` and `Ti3O5(a)` the first
+interval runs backwards from 300 to 298.15 K. The raw subset preserves
+these lines. Only the subsequent valid intervals, starting at 298.15 K,
+enter the numerical table. The pinned source lacks the calcium titanates
+`CaTiO3` and `Ca3Ti2O7`. In the shipped Ca/Ti/O example, `ASTRA.BAS`
+predicts condensed `Ca3Ti2O7` at 2550 and 2600 K. The NASA subset instead
+predicts `CaO(cr)` alongside liquid TiO.
+
+NASA records `CaCL`, `CaCL+` and `CaCL2` supply the gases `CaCl`, `CaCl+`
+and `CaCl2` through 6000 K. Their lower bounds are 300, 298.15 and 300 K
+respectively. The two solid `CaCL2(cr)` fits cover 100–500 and 500–1048 K.
+The liquid `CaCL2(L)` covers 1048–6000 K.
+
+The cobalt subset contains `Co`, `Co+`, `Co-`, `Co(a)`, `Co(b)` and `Co(L)`.
+The NASA element field `CO` denotes cobalt. The gas identifier `CO` for
+carbon monoxide has separate C and O fields. Both original beta cobalt
+records (lines 11730–11745 of the pinned input) remain in the subset.
+They describe one beta phase below and above the lambda transition.
+The numerical table combines their four fits under `Co(b)`, with bounds
+700.1, 800, 1394, 1400 and 1768 K. The alpha phase starts at 300 K
+and the liquid extends to 6000 K. The source lacks cobalt oxides, so
+these records support automatic NASA selection only in oxygen-free
+cobalt mixtures.
 
 The neutral gas `C2H5` is the unmodified NASA CEA record named `C2H5`,
 with source `Chen,1990` and intervals 300–1000 and 1000–6000 K. Its inclusion

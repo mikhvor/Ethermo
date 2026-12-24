@@ -14,6 +14,8 @@ struct IonMXInverseRequest {
  ElementVector element_moles{};
  std::vector<std::string> candidates;
  const CalculationBudget* budget{};
+ bool allow_negligible_traces{};
+ bool refine_entropy{};
 };
 struct IonMXInverseResult {
  Result tp_result;

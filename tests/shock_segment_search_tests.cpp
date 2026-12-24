@@ -103,6 +103,54 @@ int main(){try{
   catch(const CalculationCancelled& ex){expired=ex.reason()==CalculationCancelled::Reason::deadline;}
   check(expired,"PS preserved a completed root after a late timeout");
  }
+ // Incomp can add a gas to a base containing phases in disjoint
+ // temperature intervals. Only missing gases invalidate this segment.
+ {
+  auto strict=q;
+  strict.require_complete_gases=true;
+  strict.allow_condensed=true;
+  auto pressure=strict;
+  pressure.final_pressure_Pa=2*p;
+  auto cold=h;
+  cold.name="H(cr)";cold.condensed=true;cold.intervals[0].maximum_K=250;
+  const auto ps=search_shock_ps(pressure,false,{}, {h,cold},budget);
+  check(!ps.segmented && ps.roots.size()==1 && std::abs(ps.roots[0].tp_result.temperature_K-400)<1e-5,
+        "inactive condensate blocked a complete PS gas interval");
+  const auto ws=search_shock_segments(strict,du,{}, {h,cold},budget);
+  const auto& found=ws.attempts.at(0);
+  check(!ws.interrupted && found.status==ShockSegmentStatus::found && found.result &&
+        std::abs(found.result->state.tp_result.temperature_K-400)<.001 &&
+        contains(found.unavailable,"H(cr)") && contains(found.omitted_condensed,"H(cr)"),
+        "inactive condensate blocked WS or disappeared from its diagnostics");
+  // The missing gas follows the unavailable condensate in catalog order.
+  auto dimer=cold;
+  dimer.name="H2";dimer.condensed=false;dimer.atoms[1]=2;
+  const auto blocked=search_shock_ps(pressure,false,{}, {h,cold,dimer},budget);
+  check(blocked.roots.empty() && !blocked.warnings.empty() &&
+        std::all_of(blocked.warnings.begin(),blocked.warnings.end(),[](const auto& w){return w.find("H2")!=std::string::npos;}),
+        "PS failed to identify the missing gas");
+  const auto skipped=search_shock_segments(strict,du,{}, {h,cold,dimer},budget);
+  const auto& gap=skipped.attempts.at(0);
+  check(!skipped.interrupted && gap.status==ShockSegmentStatus::failed && !gap.pressure_trace &&
+        gap.error.find("H2")!=std::string::npos && contains(gap.omitted_condensed,"H(cr)"),
+        "WS failed to identify the missing gas before scanning pressures");
+ }
+ // A missing fit can be ruled out without dispatching a pressure scan.
+ // A DEL which removes the last carrier everywhere is still an error.
+ {
+  auto limited=h;
+  limited.intervals[0].maximum_K=420;
+  const auto scan=search_shock_segments(q,du,{}, {limited},budget);
+  check(scan.skipped_missing_elements && !scan.interrupted && scan.attempts.size()==2 &&
+        scan.attempts[1].status==ShockSegmentStatus::failed && !scan.attempts[1].pressure_trace &&
+        scan.attempts[1].error.find(" H")!=std::string::npos,"missing WS carrier sent to solver");
+  check(scan.attempts[0].status==ShockSegmentStatus::found &&
+        std::abs(scan.attempts[0].result->state.tp_result.temperature_K-400)<.001,
+        "missing upper carrier blocked lower WS solution");
+  const auto removed=search_shock_segments(q,du,{"H"}, {limited},budget);
+  check(removed.interrupted && !removed.skipped_missing_elements && !removed.attempts[0].result,
+        "permanently missing carrier treated as a temperature gap");
+ }
  auto manual=q;manual.candidates={"H"};bool rejected=false;
  try{(void)search_shock_segments(manual,du,{},std::vector<Species>{h},budget);}catch(const std::runtime_error&){rejected=true;}
  check(rejected,"manual candidates silently replaced");

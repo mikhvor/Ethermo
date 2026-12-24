@@ -1,5 +1,6 @@
 #include "mx_volume_inverse.hpp"
 #include "fixed_charge_check.hpp"
+#include "mx_gas_traces.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -98,8 +99,6 @@ Answer inverse(const InverseRequest& r, const std::vector<Species>& data,
             if (a.name != ordered[i] || a.condensed != s.condensed || a.charge != s.charge ||
                 a.solution_group != (expected[i] ? ids[expected[i]-1] : 0) || !std::isfinite(a.moles) || a.moles < 0)
                 throw std::runtime_error("Invalid MX V inverse amount");
-            if (r.ionized && a.trace && (!r.allow_negligible_traces || a.condensed || a.moles != 0 || !std::isfinite(a.log_trace_moles)))
-                throw std::runtime_error("Invalid ion MX V inverse trace");
             const double charge = a.moles * s.charge;
             if (charge > 0) positive += charge; else negative -= charge;
             total[expected[i]] += a.moles;
@@ -114,6 +113,7 @@ Answer inverse(const InverseRequest& r, const std::vector<Species>& data,
         }
         for (double n : total) if (!std::isfinite(n)) throw std::runtime_error("Invalid MX V inverse phase total");
         if (total[0] <= 0) throw std::runtime_error("MX V inverse requires positive gas amount");
+        detail::verify_mx_trace_properties(v,data,r.elements,r.allow_negligible_traces);
         if (r.ionized) {
             detail::verify_ionized_charge(v, positive, negative, r.fixed, r.allow_negligible_traces,
                                           "Ion MX V inverse charge balance failed");
@@ -166,7 +166,7 @@ Answer inverse(const InverseRequest& r, const std::vector<Species>& data,
     auto a = probe(lo); double fa = a.value-r.target;
     const bool am = std::abs(fa) <= tol*a.scale;
     if (domain == InverseDomain::table_node) {
-        if (!am) throw InverseRootNotBracketed("MX V inverse root not bracketed");
+        if (!am) throw MXVolumeBracketMiss(lo,a.value,lo,a.value,r.target);
         return finish(std::move(a),0);
     }
     auto b = probe(hi); double fb = b.value-r.target;
@@ -175,7 +175,7 @@ Answer inverse(const InverseRequest& r, const std::vector<Species>& data,
     if (am && bm) throw std::runtime_error("Ambiguous MX V inverse root");
     if (am) return finish(std::move(a),0);
     if (bm) return finish(std::move(b),0);
-    if (!(fa < 0 && fb > 0)) throw InverseRootNotBracketed("MX V inverse root not bracketed");
+    if (!(fa < 0 && fb > 0)) throw MXVolumeBracketMiss(lo,a.value,hi,b.value,r.target);
     for (unsigned i = 1; i <= limit; ++i) {
         checkpoint(r.budget); double t = lo+(hi-lo)/2;
         if (t == lo || t == hi) throw std::runtime_error("MX V inverse bracket exhausted");

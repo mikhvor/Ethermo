@@ -12,6 +12,8 @@ struct AstraBasIndex;
 inline constexpr char astra_text_reference[] = "user_supplied_astra_unverified";
 inline constexpr char astra_electron_reference[] = "ASTRA.4/pc";
 const Species& astra_default_electron();
+enum class AstraElectronSpelling { other, constraint, record, mistyped_record };
+AstraElectronSpelling astra_electron_spelling(std::string_view name);
 inline constexpr std::size_t max_astra_thermo_records = 128;
 // INSTR.DOC uses U+F0DD (UTF-8 below) for '*' in product prefixes.
 inline constexpr std::string_view astra_printed_star="\xEF\x83\x9D";
@@ -28,7 +30,8 @@ std::size_t astra_condensed_prefix(std::string_view id);
 // can contain more intervals than fit in an Inbibl table.
 void validate_astra_record_count(const std::vector<Species>& rows, bool allow_binary,
                                  const AstraBasIndex* index = nullptr);
-// END supplements the base catalog. ENDEND selects the supplied catalog alone.
+// With Incomp, END supplements the base catalog. Inbibl alone is private
+// with either marker. The endend policy accepts only the long form.
 enum class AstraRecordTerminator { endend, end };
 std::optional<AstraRecordTerminator> read_astra_terminator(std::string_view token, AstraRecordTerminator allowed);
 // True for a text annotation on the same physical line as the main semicolon.
@@ -43,7 +46,7 @@ enum class AstraRecordSource { text, binary_catalog, binary_condensed_carbon, bi
 Species astra_species_from_fields(const std::string& id, const std::array<double,10>& values, AstraRecordSource source,
                                  const AstraBasIndex* index = nullptr);
 AstraThermoBlock parse_astra_thermo_block(const std::string& records, AstraRecordTerminator allowed,
-                                         std::vector<std::string>* warnings = nullptr);
+                                         std::vector<std::string>* warnings = nullptr, bool inbibl_header = false);
 bool same_astra_table_gas(const Species& first, const Species& second);
 std::vector<Species> parse_astra_thermo_records(const std::string& records,AstraRecordTerminator terminator=AstraRecordTerminator::endend);
 void validate_astra_user_species(const std::vector<Species>& species);

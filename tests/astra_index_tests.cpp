@@ -13,14 +13,17 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iterator>
 #include <initializer_list>
 #include <iostream>
 #include <map>
 #include <memory>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -221,12 +224,16 @@ void check_order(const std::string& bytes) {
           "grouping did not retain the first fit and its closed endpoint");
     const auto separate = decode_astra_bas_index(bytes, {inputs({"K"}), inputs({"Rb"})}, false, true);
     check_index(separate, {{"K", 1}, {"Rb", 1}, {"Rb2", 2}}, true);
-    for(const auto* name:{"KRb","RbK"}) {
+    for(const auto* name:{"KRb","RbK","KRb01","Rb01K01","KRb01,KRb","KRb,KRb01","Rb01K01,RbK","RbK,Rb01K01"}) {
         const auto job=parse_dos(std::string("<Noion>P=.1,T=3000,[K]=1,[Rb]=1,DEL=")+name+";");
         check_krb_error(job,grouped.species,true);
         check_krb_error(job,separate.species,false);
     }
     check_krb_error(parse_dos("<Noion>P=.1,T=3000,[Kr]=1,[B]=1,DEL=KRb;"),grouped.species,false);
+    check_krb_error(parse_dos("<Noion>P=.1,T=3000,[Kr]=1,[B]=1,DEL=KRb01;"),grouped.species,false);
+    check_krb_error(parse_dos("<Noion>P=.1,T=3000,[K]=1,[Rb]=1,DEL=K01Rb01;"),separate.species,false);
+    check_krb_error(parse_dos("<Ion>P=.1,T=3000,[K]=1,[Rb]=1,DEL=+1*Rb01K01;"),grouped.species,false);
+    check_krb_error(parse_dos("<Noion>P=.1,T=3000,[K]=1,[Rb]=1,DEL=K*Rb01K01;"),grouped.species,false);
     check_krb_error(parse_dos("<Noion>P=.1,T=3000,[K]=1,[Rb]=1,FIX=RbK-.01;"),grouped.species,false);
     check_krb_error(parse_dos("<Noion>P=.1,T=3000,[K]=1,[Rb]=1,DEL=K*RbK;"),grouped.species,false);
 }
@@ -342,10 +349,73 @@ bool warned(const DosPoint& point,std::string_view text) {
     return false;
 }
 
+double amount(const Result& state,std::string_view name) {
+    for(const auto& item:state.amounts)if(item.name==name)return item.moles;
+    throw std::runtime_error("missing product "+std::string(name));
+}
+
 const Result& direct_state(const DosPoint& point) {
-    check(!point.skipped && point.error.empty() && point.output && point.output->snapshot,
-          "missing direct calculation");
+    if(point.skipped || !point.error.empty() || !point.output || !point.output->snapshot)
+        throw std::runtime_error("missing direct calculation at point "+std::to_string(point.index+1)+
+                                 (point.skipped ? " (skipped)" : ": "+point.error));
     return std::get<SingleSnapshot>(point.output->snapshot->result).tp_result.value();
+}
+
+void check_isolated_transitions(const std::filesystem::path& path,const std::string& bytes) {
+    struct Case {
+        const char* name;
+        ElementVector feed;
+        std::size_t slot;
+        int join;
+        const char *axis,*composition;
+        std::array<double,3> cp;
+    };
+    // Frozen heat capacity of the full mixture in J/(kg K), from DOSBox.
+    for(const auto& item:{
+            Case{"Al2O3(c)",inputs({"Al","O"}),1132,2327,"2326.75,2327,2327.25","(50%Al2O3),(50%Ar)",{273393,1059,273414}},
+            Case{"Fe2O3(c)",inputs({"Fe","O"}),1470,955,"954.75,955,955.25","(50%Fe2O3),(50%Ar)",{1920.72,697.593,1889.1}},
+            Case{"Ba(c)",inputs({"Ba"}),3077,1000,"999.999,1000,1000.001","[Ba]=1,[Ar]=1",{20196.2,347.349,20196.2}}}) {
+        const auto read=[&](const std::string& data) {
+            const auto catalog=decode_astra_bas_index(data,{item.feed},false,true);
+            return find_species(catalog.species,item.name);
+        };
+        const auto phase=read(bytes);
+        check(phase.astra_transition_fits && phase.astra_transition_fits->size()==2 &&
+              phase.astra_transition_fits->back().minimum_K==item.join &&
+              astra_transition_boundaries(phase).size()==4,"wrong pair of verified BAS transition fits");
+        for(auto slot:{item.slot,item.slot+1}) {
+            auto edited=bytes;
+            word(edited,slot,3,0x40a00000); // Valid finite replacement coefficient.
+            check(matches_astra_bas_index(edited) && !read(edited).astra_transition_fits,
+                  "edited BAS polynomial enabled a DOS transition");
+        }
+        auto edited=bytes;
+        word(edited,3,1,0); // Alter an unused H bound while keeping both fits intact.
+        check(!matches_astra_bas_index(edited) && !read(edited).astra_transition_fits,
+              "unverified directory enabled a BAS transition");
+        for(const auto* mode:{"<Noion>","<Ion>"}) {
+            const auto run=[&](const std::string& condition,const DosOptions& opts) {
+                auto job=parse_dos(std::string(mode)+"P=.1,"+condition+","+item.composition+";");
+                apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+                return execute_dos(job,opts,nasa_species());
+            };
+            const auto grid=run(std::string("T=")+item.axis,{});
+            for(std::size_t i=0;i<item.cp.size();++i) {
+                const auto& state=direct_state(grid.points.at(i));
+                check(std::abs(state.properties.frozen_heat_capacity_J_per_K/item.cp[i]-1)<.0001,
+                      "incorrect BAS transition or exact upper-fit heat capacity");
+            }
+            DosOptions opts;
+            opts.t_min=item.join-.125;
+            opts.t_max=item.join+.125;
+            opts.temperature_bounds_explicit=true;
+            std::ostringstream axis;
+            axis<<std::setprecision(17)<<"S="<<direct_state(grid.points.at(1)).properties.entropy_J_per_K/1000.;
+            const auto inverse=run(axis.str(),opts);
+            const auto& root=inverse.points.at(0).ps_result;
+            check(root && root->tp_result.temperature_K==item.join,"lost exact upper-fit entropy solution");
+        }
+    }
 }
 
 void check_nitrate_transitions(const std::filesystem::path& path) {
@@ -868,6 +938,98 @@ void check_incomp_boundaries(const std::filesystem::path& path) {
     }
 }
 
+void check_incomp_mx_inverse(const std::filesystem::path& path) {
+    // ASTRA.4/pc, PrM, mol/kg. At 1200 K MX1 is exhausted only at fixed P.
+    struct Reference { double temperature,liquid_k,liquid_na,nak; };
+    const Reference pressure[]={{900,13.0903,14.5961,.060736},{1000,7.71285,11.7024,.384987},{1200,0,0,.600895}};
+    const Reference volume[]={{900,13.5633,14.7302,.046092},{1000,11.1754,13.6419,.188075},{1200,2.08302,3.93999,1.3194}};
+    const auto solution=[](const DosJob& job,const DosPoint& pt)->const Result& {
+        if(job.vs)return pt.vs_result.value().tv_result;
+        if(job.ps)return pt.ps_result.value().tp_result;
+        if(job.uv)return pt.uv_result.value().tv_result;
+        return std::get<SingleSnapshot>(pt.output.value().snapshot.value().result).hp_result.value().tp_result;
+    };
+    const auto check_hint=[&](const DosJob& job,double expected) {
+        const auto first=execute_dos(job,{},nasa_species());
+        // The default 1000–4000 K search is capped by the K liquid data.
+        // A successful cold probe must not replace the original search.
+        check(first.options.t_min==1000 && first.options.t_max==2200 && !first.options.temperature_bounds_explicit &&
+              first.points.size()==(job.astra_overlay_database?3u:1u) &&
+              std::any_of(first.warnings.begin(),first.warnings.end(),[](const auto& w) {
+                  return w.find("2200 < T ≤ 4000")!=std::string::npos;
+              }),"MX temperature hint changed the main search range");
+        const auto& miss=first.points.front();
+        const auto& hint=miss.temperature_hint;
+        check(!miss.skipped && !miss.error.empty() && !miss.output && !miss.vs_result &&
+              (job.astra_overlay_database?miss.incomp_bas:bool(first.job.mx_catalog)) &&
+              hint && !hint->nasa_fallback && std::abs(hint->temperature_K-expected)<.08 &&
+              hint->lower_K<=hint->temperature_K && hint->temperature_K<=hint->upper_K,
+              "missing cold MX hint or unexpected primary solution");
+        for(std::size_t i=1;i<first.points.size();++i) {
+            const auto& pt=first.points[i];
+            const auto& ref=job.vs?volume[i]:pressure[i];
+            check(pt.has_full_result() && pt.incomp_bas && !pt.temperature_hint &&
+                  std::abs(solution(job,pt).temperature_K-ref.temperature)<.08,
+                  "MX hint displaced another point in the original series");
+        }
+        DosOptions retry;
+        retry.temperature_bounds_explicit=true;
+        retry.t_min=hint->lower_K;
+        retry.t_max=hint->upper_K;
+        const auto replay=execute_dos(job,retry,nasa_species());
+        const auto& pt=replay.points.at(0);
+        check(pt.has_full_result() && !pt.temperature_hint &&
+              (job.astra_overlay_database?pt.incomp_bas:bool(replay.job.mx_catalog)) &&
+              solution(job,pt).ideal_solution_model &&
+              std::abs(solution(job,pt).temperature_K-hint->temperature_K)<1e-6,
+              "MX temperature hint could not be reproduced with the same database");
+    };
+    DosOptions opts;
+    opts.t_min=850;
+    opts.t_max=1250;
+    opts.temperature_bounds_explicit=true;
+    for(bool ion:{false,true})for(bool fixed_v:{false,true})for(bool entropy:{false,true}) {
+        const auto axis=fixed_v ? (entropy?"V=1,S=5.72356,6.10456,7.50173":"V=1,U=943.847,1307.14,2860.71")
+            : !entropy ? "P=.1,I=1121.73,1924.79,3846.93"
+            : ion ? "P=.1,S=5.81454,6.65165,8.48654" : "P=.1,S=5.81453,6.65165,8.48654";
+        auto job=parse_dos(std::string(ion?"<Ion":"<Noion")+"<InSI<PrSI<PrM<PrFull<Incomp>\n"+axis+
+            ",[He]=1,[K]=1,[Na]=1,MX1=K*K,K*Na;\nHe,200,6000,45,5,0,0,0,0,0,0;\nEND");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,opts,nasa_species());
+        check(report.status=="partial" && report.points.size()==3,"incomplete inverse Incomp MX series");
+        for(std::size_t i=0;i<report.points.size();++i) {
+            const auto& pt=report.points[i];
+            if(!pt.has_full_result())throw std::runtime_error(std::string("Incomp MX ")+axis+
+                " at point "+std::to_string(i+1)+": "+pt.error);
+            check(pt.incomp_bas && std::any_of(pt.astra_overlays.begin(),pt.astra_overlays.end(),[](const auto& fit){
+                return fit.species=="He" && fit.active && fit.kind=="replace";
+            }),"inverse MX lost the helium replacement or BAS");
+            const auto& state=solution(job,pt);
+            const auto& ref=fixed_v?volume[i]:pressure[i];
+            const auto& props=state.properties;
+            const double recovered=entropy ? props.entropy_J_per_K :
+                props.enthalpy_J-(fixed_v ? state.pressure_Pa*props.ideal_gas_volume_m3 : 0.);
+            check(std::abs(recovered/(1000*job.values.at(i))-1)<1e-6,"inverse Incomp MX missed its input target");
+            check(state.ideal_solution_model && state.ionized==ion && std::abs(state.temperature_K-ref.temperature)<.08 &&
+                  std::abs(amount(state,"K(c)")-ref.liquid_k)<.001 && std::abs(amount(state,"Na(c)")-ref.liquid_na)<.001 &&
+                  std::abs(amount(state,"NaK")-ref.nak)<.0004,"inverse Incomp MX differs from the DOS state");
+            for(const auto& item:state.amounts)
+                if(item.condensed)check(item.solution_group==1,"lost inverse Incomp MX1 membership");
+            if(ion) {
+                std::map<std::string,std::string> sources;
+                for(const auto& row:pt.ion_species_sources)sources.emplace(row.species,row.source);
+                check(amount(state,"e-")>0 && sources.at("He")=="Incomp" && sources.at("NaK")=="ASTRA.BAS" &&
+                      sources.at("e-")=="ASTRA.4/pc","wrong inverse Incomp MX species sources");
+            }
+        }
+        if((ion && job.hp) || (!ion && job.vs))check_hint(job,900);
+    }
+    // ASTRA.4/pc reports 554.079 kJ/kg at 850 K for Ar/K/Na without Incomp.
+    auto argon=parse_dos("<Noion>P=.1,I=554.079,[Ar]=1,[K]=1,[Na]=1,MX1=K*K,K*Na;");
+    apply_local_astra_catalog(argon,path.parent_path()/"data"/"unused-index-test.txt");
+    check_hint(argon,850);
+}
+
 void check_incomp_tables(const std::filesystem::path& path={}) {
     const auto run=[&](const std::string& input,const std::vector<std::string>& names=std::vector<std::string>{}) {
         auto job=parse_dos(input);
@@ -890,6 +1052,351 @@ void check_incomp_tables(const std::filesystem::path& path={}) {
               std::abs(nasa_properties(row,1000).cp_J_mol_K-5*4.184)<1e-10,
               "catalog displaced a user-supplied gas fit");
     };
+    {
+        const std::string mix=",[He]=1,[K]=1,[Na]=1,MX1=K*K,K*Na;";
+        const std::string helium="\nHe,200,6000,45,5,0,0,0,0,0,0;\nEND";
+        const std::string start="<Noion<Incomp>P=.1,T=";
+        const auto report=run(start+"900"+mix+helium);
+        const auto& p=report.points.at(0);
+        const auto& state=direct_state(p);
+        check(report.status=="partial" && p.incomp_bas==!path.empty() &&
+              std::abs(amount(state,path.empty()?"Na(L)":"Na(c)")-(path.empty()?14.59424:14.59607))<.0001 &&
+              std::abs(state.properties.enthalpy_J/1000-(path.empty()?1125.592:1121.706))<.01,
+              "Incomp lost the helium replacement or the MX liquid phases");
+        const auto inverse=[&](double target,double lo,double hi,const std::string& rows,
+                               const std::vector<std::string>& names=std::vector<std::string>{}) {
+            std::ostringstream input;
+            input.imbue(std::locale::classic());
+            input.precision(17);
+            input<<"<Noion<Incomp>P=.1,I="<<target<<mix<<rows;
+            auto job=parse_dos(input.str());
+            if(!path.empty())apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            DosOptions options;
+            options.temperature_bounds_explicit=true;
+            options.t_min=lo;
+            options.t_max=hi;
+            options.candidates=names;
+            return execute_dos(job,options,nasa_species());
+        };
+        const auto hp_state=[](const DosPoint& pt)->const Result& {
+            if(!pt.has_full_result())throw std::runtime_error("MX Incomp END inverse: "+pt.error);
+            return std::get<SingleSnapshot>(pt.output.value().snapshot.value().result).hp_result.value().tp_result;
+        };
+        const auto verify_temperature=[&](const DosResult& report,double t) {
+            const auto& pt=report.points.at(0);
+            const auto& sol=hp_state(pt);
+            check(pt.incomp_bas==!path.empty() && sol.ideal_solution_model &&
+                  std::abs(sol.temperature_K-t)<.001,"inverse MX lost source or temperature");
+        };
+        verify_temperature(inverse(state.properties.enthalpy_J/1000,850,950,helium,p.candidates),900);
+        const std::string continuous="\nHe,200,900,45,5,0,0,0,0,0,0;\nHe,900,6000,44.8785,5,0,0,1.35,-5,0,-36.45;\nEND";
+        verify_temperature(inverse(state.properties.enthalpy_J/1000,850,950,continuous),900);
+        auto jump=continuous;
+        jump.replace(jump.find("44.8785"),7,"45.8785");
+        const auto split=inverse(state.properties.enthalpy_J/1000,850,950,jump);
+        const auto& adjacent=split.points.front().temperature_candidates;
+        check(adjacent.size()==2 && adjacent[0].temperature_K==900 &&
+              adjacent[1].temperature_K==std::nextafter(900.,950.) &&
+              std::abs(adjacent[0].properties.entropy_J_per_K-adjacent[1].properties.entropy_J_per_K)>63,
+              "an entropy discontinuity was hidden at an Incomp MX join");
+        // With no remaining free atoms the fixed phase must be checked
+        // at the actual root, even if the bracket spans a melting point.
+        const std::string fixed=",[He]=1,[K]=1,[Na]=1,MX1=K*K,FIX=He-15.130728281897332,"
+                                "K-15.130728281897332,K*Na-15.130728281897332;";
+        const auto specified=run(start+"600"+fixed+helium);
+        std::ostringstream input;
+        input.imbue(std::locale::classic());
+        input.precision(17);
+        input<<"<Noion<Incomp>P=.1,I="<<direct_state(specified.points.front()).properties.enthalpy_J/1000<<fixed<<helium;
+        auto fixed_job=parse_dos(input.str());
+        if(!path.empty())apply_local_astra_catalog(fixed_job,path.parent_path()/"data"/"unused-index-test.txt");
+        DosOptions bounds;
+        bounds.temperature_bounds_explicit=true;
+        bounds.t_min=path.empty()?300:400;
+        bounds.t_max=800;
+        const auto reconstructed=execute_dos(fixed_job,bounds,nasa_species());
+        const auto& restored=hp_state(reconstructed.points.at(0));
+        check(std::abs(restored.temperature_K-600)<.001 &&
+              amount(restored,path.empty()?"Na(L)":"Na(c)")==15.130728281897332,
+              "full Incomp MX FIX did not recover its prescribed phase");
+        const std::string gap="\nHe2,800,900,45,5,0,0,0,0,0,0;\nHe2,1100,1300,45,5,0,0,0,0,0,0;"+helium;
+        const auto has_dimer=[](const Result& r) {
+            for(const auto& a:r.amounts)if(a.name=="He2") {
+                check(a.moles>0,"inactive He2 retained in MX products");
+                return true;
+            }
+            return false;
+        };
+        const auto manual=inverse(state.properties.enthalpy_J/1000,850,1250,gap,p.candidates);
+        verify_temperature(manual,900);
+        const auto& listed=manual.points.front();
+        check(!warned(listed,"газ He2 исключён") && !has_dimer(hp_state(listed)) &&
+              std::find(listed.candidates.begin(),listed.candidates.end(),"He2")==listed.candidates.end(),
+              "an unrequested Incomp gas changed the manual MX search");
+        if(!path.empty()) {
+            // Probe each open interval and both closed He2 endpoints. Use
+            // full-precision direct enthalpies for millijoule-scale jumps.
+            const auto forward=run(start+"875,900,1000,1100,1200"+mix+gap);
+            check(forward.points.size()==5,"incomplete direct Incomp MX gap series");
+            const auto names=forward.points.front().candidates;
+            for(size_t k:{0u,2u,4u}) {
+                const auto& direct=direct_state(forward.points.at(k));
+                const auto required=inverse(direct.properties.enthalpy_J/1000,850,1250,gap,names);
+                const auto& trial=required.points.at(0);
+                check(warned(trial,"нет данных обязательного газа He2"),"missing mandatory MX gas gap warning");
+                if(k==2)check(!trial.has_full_result() && !trial.error.empty(),"manual MX gap dropped a required gas");
+                else {
+                    verify_temperature(required,direct.temperature_K);
+                    check(has_dimer(hp_state(trial)),"manual MX search lost required gas outside the gap");
+                }
+            }
+            const auto constrained=[&](const std::string& axis,const std::string& constraint) {
+                auto selected=parse_dos("<Ion<Incomp>P=.1,"+axis+mix.substr(0,mix.size()-1)+","+constraint+";"+gap);
+                apply_local_astra_catalog(selected,path.parent_path()/"data"/"unused-index-test.txt");
+                DosOptions limits;
+                limits.temperature_bounds_explicit=true;
+                limits.t_min=850;
+                limits.t_max=1250;
+                return execute_dos(selected,limits,nasa_species());
+            };
+            for(const auto& constraint:std::vector<std::string>{"FIX=He2-.01","DEL=He","FIX=He-.01"}) {
+                const bool pinned=constraint=="FIX=He2-.01";
+                const auto forward_case=constrained(pinned?"T=875,1200":"T=1000",constraint);
+                for(const auto& pt:forward_case.points) {
+                    const auto& direct=direct_state(pt);
+                    std::ostringstream axis;
+                    axis.imbue(std::locale::classic());
+                    axis<<"I="<<std::setprecision(17)<<direct.properties.enthalpy_J/1000;
+                    const auto backward=constrained(axis.str(),constraint);
+                    verify_temperature(backward,direct.temperature_K);
+                    const auto& recovered=hp_state(backward.points.at(0));
+                    check(pinned ? amount(recovered,"He2")==.01 && warned(backward.points.at(0),"нет данных обязательного газа He2")
+                                 : !has_dimer(recovered) && amount(recovered,"He+")>15 && amount(recovered,"e-")>15,
+                          "gap lost the prescribed gas or available charge carriers");
+                }
+            }
+            for(const auto& ref:forward.points) {
+                const auto& expected=direct_state(ref);
+                const double t=ref.value.value();
+                const bool active=t<=900 || t>=1100;
+                check(expected.temperature_K==t && ref.incomp_bas && has_dimer(expected)==active,
+                      "wrong direct MX product set at the He2 gap");
+                const auto back=inverse(expected.properties.enthalpy_J/1000,850,1250,gap);
+                const auto& pt=back.points.at(0);
+                check(pt.incomp_bas && (active || warned(pt,"газ He2 исключён")),
+                      "inverse MX lost BAS or the warning inside the He2 gap");
+                // Near 1100 K a second solution without He2 can be only
+                // a few microkelvins away. Match the temperature and composition.
+                const auto matches=[&](const Result& r) {
+                    const bool boundary=t==900 || t==1100;
+                    return r.ideal_solution_model && (boundary?r.temperature_K==t:std::abs(r.temperature_K-t)<.001) &&
+                           has_dimer(r)==active && (!active || std::abs(amount(r,"He2")/amount(expected,"He2")-1)<1e-5);
+                };
+                const auto& roots=pt.temperature_candidates;
+                check(pt.has_full_result()?matches(hp_state(pt)):std::any_of(roots.begin(),roots.end(),matches),
+                      "inverse MX lost the direct state across the He2 gap");
+            }
+        }
+        const std::string sodium="\nK*Na,800,1000,40,5,0,0,0,0,0,0;\nEND";
+        for(const int temp:{900,1000,1001}) {
+            const auto forward=run(start+std::to_string(temp)+mix+sodium);
+            const auto h=direct_state(forward.points.at(0)).properties.enthalpy_J/1000;
+            const auto backward=inverse(h,850,1050,sodium);
+            verify_temperature(backward,temp);
+            const auto& overlays=backward.points.at(0).astra_overlays;
+            check(overlays.size()==1 && overlays[0].active==(temp<=1000),"wrong MX fit at solution");
+        }
+        // The jump at the lower end yields two separate, valid roots.
+        const auto boundary=run(start+"800"+mix+sodium);
+        const auto h=direct_state(boundary.points.at(0)).properties.enthalpy_J/1000;
+        const auto ambiguous=inverse(h,750,850,sodium);
+        const auto& alternatives=ambiguous.points.front().temperature_candidates;
+        check(!ambiguous.points.front().has_full_result() && alternatives.size()==2 &&
+              std::abs(alternatives[0].temperature_K-788)<.1 && alternatives[1].temperature_K==800,
+              "inverse MX lost a separate solution at an Incomp boundary");
+        const auto replay=run(start+"900"+mix+helium,p.candidates);
+        check(amounts(report)==amounts(replay),"replaying the MX products changed their source");
+        const auto grid=run("<Noion<Incomp>P=.1,.2,T=800,T=900,[He]=N0,N0=1,2,[K]=1,[Na]=1,"
+                            "MX1=K*K,K*Na;"+helium);
+        check(grid.points.size()==8,"incomplete Incomp MX grid");
+        for(const auto& item:grid.points) {
+            check(item.incomp_bas==!path.empty(),"MX grid changed its underlying database");
+            (void)direct_state(item);
+        }
+        const auto liquid=run(start+"700,900,1100,900"+mix+"\nK*Na,800,1000,40,5,0,0,0,0,0,0;\nEND");
+        check(liquid.points.size()==4 &&
+              std::abs(amount(direct_state(liquid.points[0]),"Na(c)")-(path.empty()?15.122019:15.122008))<1e-6 &&
+              std::abs(amount(direct_state(liquid.points[1]),"Na(c)")-15.12926)<.00001 &&
+              amount(direct_state(liquid.points[2]),"Na(c)")==0 &&
+              amount(direct_state(liquid.points[1]),"Na(c)")==amount(direct_state(liquid.points[3]),"Na(c)"),
+              "MX liquid replacement did not respect its interval");
+        const auto melt=run(start+"371.01,900"+mix+"\nK*Na,300,1000,40,5,0,0,0,0,0,0;\nEND");
+        check(!melt.points.at(0).error.empty() && melt.points[0].error.find("K*Na")!=std::string::npos &&
+              melt.points[1].error.empty(),"ambiguous user phase must only block the affected temperature");
+        for(const bool supplied:{false,true}) {
+            const auto cation=run("<Ion<Incomp>P=.1,T=900"+mix+"\n+1*K,200,6000,35,5,0,0,0,0,0,10000;\n"+
+                                  (supplied?"ЭЛ.ГAЗ,200,6000,35,5,0,0,0,0,0,0;\n":"")+"END");
+            const auto& pt=cation.points.at(0);
+            std::map<std::string,std::string> sources;
+            for(const auto& row:pt.ion_species_sources)sources.emplace(row.species,row.source);
+            check(amount(direct_state(pt),"e-")>0 && sources.at("K+")=="Incomp" &&
+                  sources.at("e-")==(supplied?"Incomp":"ASTRA.4/pc"),
+                  "a user cation must use the supplied electron or the ASTRA electron");
+        }
+        const auto limits=run(start+"900,2300,900"+mix+helium);
+        check(limits.points.size()==3 && !limits.points[1].incomp_bas && !limits.points[1].error.empty() &&
+              limits.points[2].incomp_bas==!path.empty() &&
+              direct_state(limits.points[2]).properties.enthalpy_J==state.properties.enthalpy_J,
+              "missing phase data must not change either neighbouring point");
+        for(const auto* coord:{"P=.1","V=1"}) {
+            const auto ion=run(std::string("<Ion<Incomp>")+coord+",T=900,1000,1200,FIX=+1*K-.1"+mix+helium);
+            check(ion.points.size()==3,"incomplete charged MX series");
+            for(const auto& item:ion.points) {
+                const auto& result=direct_state(item);
+                double charge=0;
+                for(const auto& a:result.amounts)charge+=a.moles*a.charge;
+                check(std::abs(amount(result,"K+")-.1)<1e-12 && std::abs(charge)<1e-10 &&
+                      (path.empty() || std::abs(amount(result,"e-")-.1)<1e-6),
+                      "MX overlay lost a fixed ion or charge balance");
+                std::map<std::string,std::string> sources;
+                for(const auto& row:item.ion_species_sources)sources.emplace(row.species,row.source);
+                check(sources.at("He")=="Incomp" && sources.at("e-")==
+                      (path.empty()?"NASA9_pinned":"ASTRA.4/pc"),"incorrect MX electron source");
+            }
+        }
+        const auto salts=run(start+"1685,1700,1800,[He]=1,[K]=1,[Na]=1,[Cl]=2,MX1=K*K1Cl,K*NaCl;"+helium);
+        check(salts.points.size()==3,"missing chloride MX temperatures");
+        for(const auto& item:salts.points) {
+            check(item.incomp_bas==!path.empty(),"wrong base for Incomp chloride retry");
+            (void)direct_state(item);
+        }
+    }
+    for(const bool reversed:{false,true}) {
+        const auto temps=reversed?"9000,2000,9000":"2000,9000,2000";
+        const std::string input=std::string("<Noion<Incomp>P=.2,T=")+temps+
+            ",PA=.1,[He]=1,[Ar]=1;\nHe,200,10000,45,5,0,0,0,0,0,0;\nEND";
+        const auto series=run(input);
+        check(series.points.size()==3,"hot nozzle series lost points");
+        for(size_t i=0;i<3;++i) {
+            const auto& pt=series.points.at(i);
+            const bool hot=(i==1)!=reversed;
+            check(pt.incomp_bas==(!hot && !path.empty()) && pt.nozzle_sections.size()==1 &&
+                  std::abs(pt.nozzle_sections.front().state.exit.tp_result.temperature_K-
+                           (hot?6826.408:1517.065))<.01,"nozzle changed the base of another chamber");
+            if(hot)check(warned(pt,"4000") && (path.empty() || warned(pt,"NASA")),
+                         "missing hot chamber or base warning");
+        }
+        const auto amounts=reversed?"0,100,N1=100,0":"100,0,N1=0,100";
+        const std::string grid=std::string("<Noion<Incomp>P=.2,T=9000,PA=.1,(N0%He),(N1%Ar),N0=")+amounts+
+            ";\nHe,200,10000,45,5,0,0,0,0,0,0;\nEND";
+        const auto compositions=run(grid,{"He","Ar"});
+        check(compositions.points.size()==2,"missing hot composition");
+        for(size_t i=0;i<2;++i) {
+            const auto& pt=compositions.points[i];
+            const bool helium=(i==0)!=reversed;
+            check(pt.incomp_bas==(helium && !path.empty()) && pt.nozzle_sections.size()==1 &&
+                  std::abs(pt.nozzle_sections.front().state.exit.tp_result.temperature_K-
+                           (helium?6832.834:6819.951))<.01,"Incomp base must follow composition");
+        }
+    }
+    {
+        const std::string hot="<Noion>P=.2,T=4500,9000,4500,PA=.1,(100%Ar);";
+        const auto expanded=run(hot);
+        check(expanded.points.size()==3,"missing hot gas chambers");
+        for(const auto& pt:expanded.points)
+            check(pt.nozzle_sections.size()==1 && warned(pt,"4000") &&
+                  std::abs(pt.nozzle_sections.front().state.exit.tp_result.temperature_K-
+                           (pt.index==1?6819.951:3410.362))<.01,"default upper bound not raised to chamber");
+        DosOptions options;
+        options.temperature_bounds_explicit=true;
+        const auto manual=execute_dos(parse_dos(hot),options,nasa_species());
+        check(manual.points.size()==3 && manual.options.t_max==4000,"changed explicit exit bounds");
+        for(const auto& pt:manual.points) {
+            check(warned(pt,"границы температуры относятся к выходу") && !warned(pt,"поднята"),
+                  "missing separate PA exit bounds");
+            if(pt.index==1)
+                check(!pt.error.empty() && pt.nozzle_sections.empty(),"accepted an exit above 4000 K");
+            else
+                check(pt.error.empty() && pt.nozzle_sections.size()==1 &&
+                      std::abs(pt.nozzle_sections.front().state.exit.tp_result.temperature_K-3410.362)<.01,
+                      "lost an in-range exit from a hotter chamber");
+        }
+    }
+    // The entire replacement interval sits between two of the ordinary
+    // pressure probes. A liquid before the throat rules out a gas path.
+    for(const std::string section:{"PA=KP","FOTH=1.1"}) {
+        const auto prefix="<Noion<Incomp<Frex>P=.2,T=2000,"+section+
+                          ",[Na]=1,[Ar]=10;\nK*Na,1765,1775,45,5,0,0,0,0,0,";
+        const auto blocked=run(prefix+"-50000;\nEND");
+        const auto& p=blocked.points.at(0);
+        check(p.nozzle_sections.empty() && p.error.find("Na(c)")!=std::string::npos &&
+              p.error.find("1765")!=std::string::npos,
+              "gas throat accepted despite an intermediate liquid phase");
+        const auto allowed=run(prefix+"50000;\nEND");
+        const auto& gas=allowed.points.at(0);
+        check(gas.error.empty() && gas.nozzle_sections.size()==(section=="PA=KP"?1:2) &&
+              std::abs(gas.nozzle_sections.front().state.exit.tp_result.temperature_K-1500.8)<.1,
+              "an inactive intermediate phase blocked the gas throat");
+    }
+    // In a flow the overlay follows the gas throughout the search. An
+    // unrelated join in Ar+ above the chamber must not affect expansion.
+    for(const auto* charge:{"Noion","Ion"}) {
+        const auto head=std::string("<")+charge+"<Incomp";
+        const std::string tail=",[He]=1,[Ar]=1;\nHe,200,6000,45,5,0,0,0,0,0,0;\nEND";
+        const auto nozzle=run(head+">P=.2,T=2000,PA=.1"+tail);
+        const auto& p=nozzle.points.at(0);
+        check(p.incomp_bas==!path.empty() && p.error.empty() && p.nozzle_sections.size()==1 &&
+              std::abs(p.nozzle_sections.front().state.exit.tp_result.temperature_K-1517.065)<.005,
+              "Incomp END did not merge nozzle gases from the selected base");
+        const auto shock=run(head+"<Shock>P=.1,I=600,V=2.5,PS=.3"+tail);
+        const auto& s=shock.points.at(0);
+        check(s.incomp_bas==!path.empty() && s.shock_result &&
+              std::abs(s.shock_result->tp_result.temperature_K-1204.41)<.01,
+              "Incomp END did not merge Shock gases from the selected base");
+        if(std::string(charge)=="Ion") {
+            const auto hp=run(head+">P=.2,I=1800,PA=.1"+tail);
+            check(hp.points.at(0).nozzle_sections.size()==1,"missing Incomp HP nozzle");
+            for(const auto* point:{&p,&s,&hp.points.at(0)}) {
+                std::map<std::string,std::string> sources;
+                for(const auto& item:point->ion_species_sources)sources.emplace(item.species,item.source);
+                check(sources.size()==5 && sources.at("He")=="Incomp" &&
+                      sources.at("Ar")== (path.empty()?"NASA9_pinned":"ASTRA.BAS") &&
+                      sources.at("e-")== (path.empty()?"NASA9_pinned":"ASTRA.4/pc"),
+                      "gas source must follow the actual chamber or downstream temperature");
+            }
+        }
+    }
+    if(!path.empty()) {
+        const std::string tail=",[He]=1,[H]=2,[O]=1;\nHe,200,6000,45,5,0,0,0,0,0,0;\nEND";
+        const auto report=run("<Noion<Incomp>P=.2,T=2000,PA=.1"+tail);
+        const auto& p=report.points.at(0);
+        check(p.incomp_bas && p.nozzle_sections.size()==1 &&
+              std::abs(p.nozzle_sections[0].state.exit.tp_result.temperature_K-1719.485)<.01 &&
+              std::any_of(p.warnings.begin(),p.warnings.end(),[](const auto& w){
+                  return w.find("1500")!=std::string::npos && w.find("O3")!=std::string::npos;
+              }),"O3 join below the nozzle exit should be reported, not crossed");
+        const auto frozen=run("<Noion<Incomp<Frex>P=.2,T=2000,FOTH=2"+tail);
+        const auto& fp=frozen.points.at(0);
+        check(fp.incomp_bas && fp.nozzle_sections.size()==2 && fp.nozzle_sections[1].frozen_result &&
+              warned(fp,"пренебрежимо мало"),"an insignificant ozone join blocked frozen expansion");
+        const auto& throat=fp.nozzle_sections[0].state.exit.tp_result;
+        const auto& exit=fp.nozzle_sections[1].frozen_result->exit;
+        const double ozone=amount(throat,"O3");
+        check(std::abs(exit.temperature_K-1159.1004)<.01 && ozone>0 && ozone<2e-15 &&
+              std::any_of(exit.amounts.begin(),exit.amounts.end(),[&](const auto& a){
+                  return a.name=="O3" && a.moles==ozone;
+              }),"minor species must survive a frozen polynomial join");
+        const auto colder=run("<Noion<Incomp<Frex>P=.2,T=2000,FOTH=5"+tail);
+        const auto& cold=colder.points.at(0);
+        check(cold.nozzle_sections.size()==2 && cold.nozzle_sections[1].frozen_result &&
+              std::abs(cold.nozzle_sections[1].frozen_result->exit.temperature_K-778.3572)<.01 &&
+              warned(cold,"пренебрежимо мало"),
+              "equilibrium range validation crossed a verified frozen join");
+        const auto shock=run("<Noion<Shock<Incomp>P=.1,I=600,V=2.5,PS=.3"+tail);
+        check(shock.points.at(0).incomp_bas && shock.points.at(0).shock_result &&
+              std::abs(shock.points.at(0).shock_result->tp_result.temperature_K-3054.235)<.02,
+              "an inactive peroxide phase blocked the Incomp shock");
+    }
     for(const bool volume:{false,true}) {
         const auto prefix=std::string("<Noion<Incomp>")+(volume?"V=1":"P=.1")+",T=1000,";
         const auto salt=prefix+"(50%NaCl),(50%Ar);\nNaCl,300,6000,40,5,0,0,0,0,0,1000;\n"
@@ -991,6 +1498,36 @@ void check_incomp_tables(const std::filesystem::path& path={}) {
               manual.points[1].error.find("Xe2")!=std::string::npos,
               "fallback lost the warning or silently dropped requested Xe2 for Xe");
     }
+    // K2 requires NASA. Xe2 is known only in BAS but has already been
+    // excluded. A manual list must behave like the same list without Xe2.
+    for(const std::string coords:{"P=.1,T=1500,2000","P=.1,I=400","V=.1,U=150","V=.1,S=2.8"}) {
+        const auto text="<Noion<Incomp>"+coords+
+            ",(50%Xe),(50%Ar),DEL=Xe9,Xe2,K2;\nHe,200,6000,40,5,0,0,0,0,0,0;\nEND";
+        const auto manual=run(text,{"Ar","Xe","Xe2"});
+        const auto control=run(text,{"Ar","Xe"});
+        check(manual.excluded_species==std::vector<std::string>{"Xe2","K2"} &&
+              manual.points.size()==control.points.size() && !manual.points.empty(),"mixed DEL lost BAS identities");
+        for(std::size_t i=0;i<manual.points.size();++i) {
+            const auto& pt=manual.points[i];
+            check(!pt.incomp_bas && pt.error.empty() && pt.candidates==control.points[i].candidates &&
+                  pt.candidates==std::vector<std::string>{"Ar","Xe"} && (pt.output || pt.uv_result || pt.vs_result),
+                  "excluded BAS-only gas blocked a manual Incomp calculation on NASA");
+        }
+    }
+    {
+        const auto report=run("<Noion<Incomp>P=.1,I=1500,2400,(N0%Xe),(50%Ar),N0=50,0,DEL=Xe9,Xe2;\n"
+                              "He,200,6000,40,5,0,0,0,0,0,0;\nEND");
+        check(report.points.size()==4,"lost Incomp hint grid");
+        for(std::size_t i:{0,1,3}) {
+            const auto& pt=report.points[i];
+            const auto& hint=pt.temperature_hint;
+            check(!pt.error.empty() && pt.incomp_bas && hint && hint->nasa_fallback==(i==1) &&
+                  warned(pt,"NASA")==bool(i==1) && warned(pt,"DEL=Xe2")==bool(i==1) && !warned(pt,"DEL=Xe9"),
+                  "Incomp temperature hint lost the change of base or the skipped DEL");
+        }
+        check(std::abs(report.points[1].temperature_hint->temperature_K-7370.4252)<.01 &&
+              !report.points[2].temperature_hint && report.points[2].output,"unexpected Incomp hint temperature");
+    }
     for(const std::string mode:{"Noion","Ion"})for(const std::string axis:{"P=.1","V=1"}) {
         const auto prefix="<"+mode+"<Incomp>"+axis+",T=";
         const std::string xenon=",[Xe]=1,[Ar]=1,FIX=Xe2-.1;\nXe02,800,9500,50,5,0,0,0,0,0,-20000;\nEND";
@@ -1033,6 +1570,27 @@ void check_incomp_tables(const std::filesystem::path& path={}) {
                 check(matches==(fixed_amount>0?1u:0u),"Incomp lost FIX or ignored DEL after a base switch");
             }
         };
+        // BAS uses a single (c) entry. NASA can have a different label or
+        // several consecutive phases. DEL excludes all of them, but no gas.
+        for(const std::string atom:{"C","Na","Mg"}) {
+            const auto body=",["+atom+"]=1,[Ar]=1,DEL=K*"+atom+";\nAr,300,1750,40,5,0,0,0,0,0,0;\nEND";
+            const auto grid=run(prefix+"1000,9000,1100"+body);
+            check(grid.points.size()==3 && grid.excluded_species==std::vector<std::string>{atom+"(c)"},
+                  "lost BAS condensate exclusion");
+            for(std::size_t i=0;i<3;++i) {
+                const auto& pt=grid.points[i];
+                const auto& state=direct_state(pt);
+                const auto solo=run(prefix+std::to_string(int(state.temperature_K))+body);
+                check(pt.incomp_bas==(i!=1) && (i!=1 || warned(pt,"NASA")) &&
+                      state.properties.enthalpy_J==direct_state(solo.points.at(0)).properties.enthalpy_J &&
+                      pt.candidates==solo.points.front().candidates &&
+                      std::any_of(state.amounts.begin(),state.amounts.end(),[&](const auto& a){
+                          return a.name==atom && !a.condensed && a.moles>0;
+                      }) && std::none_of(state.amounts.begin(),state.amounts.end(),[](const auto& a){
+                          return a.condensed;
+                      }),"DEL did not follow the condensed phase across Incomp bases");
+            }
+        }
         const std::string feed=",[Na]=1,[Cl]=1,[Ar]=1";
         const std::string fit=",800,9500,50,5,0,0,0,0,0,-20000;\nEND";
         const auto padded=";\nK*Na01Cl"+fit;
@@ -1436,6 +1994,199 @@ void check_undiluted_silicates(const std::filesystem::path& path) {
     }
 }
 
+void check_alkali_vapor_remainders(const std::filesystem::path& path) {
+    const auto na=*element_index("Na"),k=*element_index("K"),o=*element_index("O");
+    const auto s=*element_index("S"),si=*element_index("Si");
+    struct Sample { const char* input; double units; };
+    for(bool ion:{false,true})for(const auto& sample:{
+        Sample{"2000,(20%Na2S1O4),(80%K2S1O4);",1},
+        Sample{"2000,(50%Na2S1O4),(50%K2S1O4);",2},
+        Sample{"1200,1500,(20%Na2SiO3),(80%K2O);",-3}}) {
+        auto job=parse_dos(std::string(ion?"<Ion>":"<Noion>")+"P=.1,T="+sample.input);
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        const auto& feed=job.elements;
+        const bool silicate=feed[si]>0;
+        // Subtract the largest term first. Summing the two metal inventories
+        // before subtraction would round away the entire vapor balance.
+        const double excess=silicate ? feed[o]-.5*feed[k]-2*feed[si]-.5*feed[na] :
+            feed[s]-.5*std::max(feed[na],feed[k])-.5*std::min(feed[na],feed[k]);
+        check(excess==std::ldexp(sample.units,-52) && (silicate || feed[o]==4*feed[s]),
+              "unexpected signed alkali vapor remainder");
+        check(report.job.local_astra_catalog_source=="ASTRA.BAS" && report.points.size()==(silicate?2u:1u),
+              "missing alkali vapor series");
+        for(std::size_t i=0;i<report.points.size();++i) {
+            const auto& point=report.points[i];
+            const auto& state=direct_state(point);
+            check(state.input_element_moles==feed && state.ionized==ion && state.max_kkt_residual<=1e-8 &&
+                  state.temperature_K==(silicate?1200+300*i:2000) && std::abs(state.pressure_Pa/1e5-1)<1e-8,
+                  "alkali vapor equilibrium");
+            std::set<std::string> remaining(point.candidates.begin(),point.candidates.end());
+            check(remaining.size()==(silicate?(ion?44u:33u):(ion?57u:42u)) && remaining.size()==point.candidates.size(),
+                  "incomplete alkali vapor catalog");
+            ElementVector total{};
+            Balance remainder,oxygen,charge;
+            double gas=0;
+            unsigned phases=0;
+            for(const auto& item:state.amounts) {
+                const auto& row=find_species(point.output->snapshot->thermodynamic_data,item.name);
+                const auto& b=row.atoms;
+                check(remaining.erase(item.name)==1 && item.charge==row.charge && item.condensed==row.condensed &&
+                      item.moles>=0,"unexpected alkali vapor product");
+                for(std::size_t e=0;e<element_count;++e)total[e]+=b[e]*item.moles;
+                if(row.condensed) {
+                    if(item.moles>0)++phases;
+                    continue;
+                }
+                gas+=item.moles;
+                charge.add(row.charge*item.moles);
+                remainder.add(((silicate?b[o]-2*b[si]:b[s])-.5*(b[na]+b[k]))*item.moles);
+                if(!silicate)oxygen.add((b[o]-4*b[s])*item.moles);
+            }
+            for(std::size_t e=0;e<element_count;++e)
+                check(std::abs(total[e]-feed[e])<=1e-8*feed[e],"alkali vapor atom balance");
+            check(remaining.empty() && (silicate ?
+                  phases==3 && amount(state,"Na2O(c)")>1 && amount(state,"K2O(c)")>1 && amount(state,"K2SiO3(c)")>1 :
+                  phases==2 && amount(state,"Na2SO4(c)")>1 && amount(state,"K2SO4(c)")>1),
+                  "missing alkali vapor product or wrong active phases");
+            check(std::abs((remainder.plus-remainder.minus)/excess-1)<1e-8 && (silicate || oxygen.trace_matches()) &&
+                  (ion?charge.trace_matches():charge.matches()),"alkali vapor signed balance or charge");
+            const double expected=silicate?(i?1.33874e-15:1.32594e-15):sample.units*4.55045e-16;
+            check(std::abs(gas/expected-1)<1e-3,"lost alkali vapor");
+        }
+    }
+    // A trace condensate and a trace gas share two independent remainders.
+    // Project every product before summation, including the minor solid.
+    for(bool ion:{false,true}) {
+        auto job=parse_dos(std::string(ion?"<Ion>":"<Noion>")+
+            "P=.1,T=400,850,1500,(20%Na2SiO3),(80%K2SiO3);");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        const auto& feed=job.elements;
+        const double oxygen=std::fma(-3.,feed[si],feed[o]),metal=feed[k]-2*feed[si]+feed[na];
+        check(oxygen>0 && metal>0 && report.points.size()==3,"missing silicate trace series");
+        for(const auto& point:report.points) {
+            const auto& state=direct_state(point);
+            Balance a,b;
+            for(const auto& item:state.amounts) {
+                const auto& atoms=find_species(point.output->snapshot->thermodynamic_data,item.name).atoms;
+                a.add((atoms[o]-3*atoms[si])*item.moles);
+                b.add((atoms[k]+atoms[na]-2*atoms[si])*item.moles);
+            }
+            check(state.input_element_moles==feed && state.max_kkt_residual<=1e-8 &&
+                  std::abs((a.plus-a.minus)/oxygen-1)<1e-8 && std::abs((b.plus-b.minus)/metal-1)<1e-8 &&
+                  amount(state,"O2")>8e-16 && amount(state,"KO2(c)")>4e-16 &&
+                  amount(state,"Na2SiO3(c)")>1 && amount(state,"K2SiO3(c)")>5,
+                  "lost a gas or condensate in the silicate trace balances");
+        }
+    }
+    // The solid-only seed would require a negative K2Si4O9 amount.
+    // Keep this phase as a candidate and compare the stable pair to ASTRA.
+    for(bool ion:{false,true}) {
+        auto job=parse_dos(std::string(ion?"<Ion>":"<Noion>")+"P=.1,T=2000,(50%Na2SiO3),(50%K2O);");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        const auto& state=direct_state(report.points.at(0));
+        check(state.input_element_moles==job.elements && state.max_kkt_residual<=1e-8 &&
+              amount(state,"K2Si4O9(c)")==0 && std::abs(amount(state,"Na2SiO3(c)")-2.714)<.0001 &&
+              std::abs(amount(state,"K2SiO3(c)")-1.38222)<.0001 && std::abs(amount(state,"O2")-2.02907)<.0001,
+              "wrong active silicates at 2000 K");
+        if(ion)check(std::abs(state.properties.enthalpy_J/1000+3626.66)<.05,"ionized silicate enthalpy");
+    }
+}
+
+void check_twenty_element_feed(const std::filesystem::path& path) {
+    // All twenty elements of this ASTRA.4/pc input have nonzero feeds.
+    // The change in Ba phase must leave the mixed alkali gases available.
+    for(bool ion:{false,true}) {
+        auto job=parse_dos(std::string(ion?"<Ion>":"<Noion>")+
+            "P=.1,T=1000,2000,\r\n"
+            "[He]=1,[Ne]=1,[Ar]=1,[Kr]=1,[Xe]=1,[Li]=1,[Na]=1,[K]=1,\r\n"
+            "[Rb]=1,[Cs]=1,[Ca]=1,[Mg]=1,[Ba]=1,[Sr]=1,[Be]=1,[Cu]=1,\r\n"
+            "[Ni]=1,[Mn]=1,[Fe]=1,[Co]=1;");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        const auto& cold=direct_state(report.points.at(0));
+        const auto& hot=direct_state(report.points.at(1));
+        for(const auto* state:{&cold,&hot}) {
+            check(state->ionized==ion && state->input_element_moles==job.elements &&
+                  state->max_kkt_residual<=1e-8 && std::abs(state->charge_residual_mol)<1e-8 &&
+                  std::abs(amount(*state,"Ar")-.864339)<.00003,"large feed lost a carrier or balance");
+            for(double err:state->element_residuals_mol)
+                check(std::abs(err)<1e-8,"large feed element residual");
+        }
+        check(amount(cold,"Ba(c)")>.86 && amount(hot,"Ba(c)")==0 &&
+              std::abs(amount(hot,"Co(c)")-.861771)<.00003 &&
+              std::abs(amount(hot,"KRb")-(ion?.0003071:.0003072))<1e-7 &&
+              std::abs(amount(hot,"K")-(ion?.862226:.862247))<.00003,
+              "wrong phases or alkali products in large feed");
+        if(ion)check(std::abs(amount(hot,"e-")-.0003622)<2e-7,"wrong large feed ionization");
+    }
+}
+
+void check_competing_silicates(const std::filesystem::path& path) {
+    // ASTRA.4/pc PrFull references for the two ionization modes at 0.1 MPa.
+    // The initial solid set is infeasible. A released phase must remain
+    // eligible for the subsequent stability check.
+    struct Example {
+        const char* input;
+        const char* phase;
+        double neutral,ionized,neutral_h,ionized_h;
+    };
+    for(bool ion:{false,true})for(const auto& sample:{
+        Example{"3000,(20%K2SiO3),(80%FeO);","FeO(c)",10.9546,10.9538,-1114.49,-1108.43},
+        Example{"2000,(20%CaAl2Si2O8),(80%K2O);","KAlO2(c)",1.43776,1.43776,-1855.17,-1854.99},
+        Example{"3000,(50%CaAl2Si2O8),(50%K2O);","K2Si4O9(c)",.172821,.170518,-2958.45,-2931.47},
+        Example{"2600,(65%CaAl2Si2O8),(35%K2O);","KAlO2(c)",4.67272,4.67272,-8776.12,-8775.97},
+        Example{"3000,(90%CaAl2Si2O8),(10%K2O);","K2Si4O9(c)",.794351,.794231,-10224.4,-10223.0}}) {
+        auto job=parse_dos(std::string(ion?"<Ion>":"<Noion>")+"P=.1,T="+sample.input);
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        const auto& state=direct_state(report.points.at(0));
+        check(state.input_element_moles==job.elements && state.max_kkt_residual<=1e-8 &&
+              state.ionized==ion && std::abs(state.charge_residual_mol)<1e-8 &&
+              std::abs(amount(state,sample.phase)-(ion?sample.ionized:sample.neutral))<.0005 &&
+              std::abs(state.properties.enthalpy_J/1000-(ion?sample.ionized_h:sample.neutral_h))<.3,
+              "unverified phase change or wrong silicate equilibrium");
+    }
+    // At 10 MPa the upper vapor limit removes the just-added Na2O.
+    // The other bound releases Na2SiO3 instead. Check the three stable
+    // phases against ASTRA.4/pc (Ion, and both modes at 55%).
+    for(bool ion:{false,true})for(int percent:{35,55}) {
+        auto job=parse_dos(std::string(ion?"<Ion>":"<Noion>")+"P=10,T=2800,("+
+            std::to_string(percent)+"%Na2SiO3),("+std::to_string(100-percent)+"%K2O);");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        const auto& state=direct_state(report.points.at(0));
+        check(state.input_element_moles==job.elements && state.max_kkt_residual<=1e-8 &&
+              state.ionized==ion && std::abs(state.charge_residual_mol)<1e-8 &&
+              amount(state,"Na2SiO3(c)")==0 && amount(state,"K2O(c)")==0 &&
+              std::abs(amount(state,"Na2O(c)")-(percent==35?1.46513:4.41147))<.0001 &&
+              std::abs(amount(state,"KO2(c)")-(percent==35?(ion?1.40716:1.407406):.09471))<.0001 &&
+              std::abs(amount(state,"K2SiO3(c)")-(percent==35?2.86735:4.50584))<.0001,
+              "wrong active silicates at high pressure");
+    }
+    // The reported entropy and the exact calculated one have different
+    // solution counts at the 3000 K join. A new search seed must preserve
+    // each verified root, including the independent boundary probe.
+    const auto inverse=[&](const std::string& value) {
+        auto job=parse_dos("<Ion>P=.1,S="+value+",(20%K2SiO3),(80%FeO);");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        return execute_dos(job,{},nasa_species());
+    };
+    const auto rounded=inverse("3.43225");
+    const auto& solution=rounded.points.at(0).ps_result;
+    check(solution && std::abs(solution->tp_result.temperature_K-2999.985)<.001 &&
+          solution->tp_result.max_kkt_residual<=1e-8 && std::abs(solution->tp_result.charge_residual_mol)<1e-8 &&
+          std::abs(amount(solution->tp_result,"FeO(c)")-10.9538)<.001,
+          "silicate entropy from the DOS report did not recover the ionized state");
+    const auto exact=inverse("3.432280818415047");
+    const auto& alternatives=exact.points.at(0).temperature_candidates;
+    check(alternatives.size()==2 && alternatives[0].temperature_K==3000 &&
+          alternatives[1].temperature_K>3000.0002 && alternatives[1].temperature_K<3000.0004,
+          "lost distinct silicate entropy roots at the table boundary");
+}
+
 void check_mineral_traces(const std::filesystem::path& path) {
     const auto ca=*element_index("Ca"),ar=*element_index("Ar"),o=*element_index("O");
     for(bool ion:{false,true}) {
@@ -1652,6 +2403,22 @@ void check_peroxide(const std::filesystem::path& path) {
             check(report.job.local_astra_catalog_source=="ASTRA.BAS","peroxide source changed");
             return report;
         };
+        // Ordinary direct calculations use a BAS text snapshot in Noion
+        // and the ion catalog in Ion. Neither may lose the DEL on NASA.
+        for(const std::string atom:{"C","Na","Mg"})for(const std::string axis:{"P=.1","V=.1"}) {
+            const auto body=",["+atom+"]=1,[Ar]=1,DEL=K*"+atom+";";
+            const auto grid=run(axis+",T=1000,9000,1100"+body);
+            const auto nasa=execute_dos(parse_dos(std::string(ion?"<Ion>":"<Noion>")+axis+",T=9000"+body),
+                                        {},nasa_species());
+            check(grid.points.size()==3 && grid.excluded_species==std::vector<std::string>{atom+"(c)"} &&
+                  grid.points.front().output && grid.points.back().output && warned(grid.points[1],"NASA"),
+                  "lost BAS source or DEL across the hot point");
+            const auto& hot=direct_state(grid.points[1]);
+            check(hot.properties.enthalpy_J==direct_state(nasa.points.at(0)).properties.enthalpy_J &&
+                  grid.points[1].candidates==nasa.points[0].candidates &&
+                  std::none_of(hot.amounts.begin(),hot.amounts.end(),[](const auto& a){return a.condensed;}),
+                  "condensate DEL on NASA changed the ordinary direct calculation");
+        }
         // At fixed pressure the two peroxide phases coexist at 300 and
         // 350 K. DOSBox no longer prints the condensate at 400 K.
         const auto report=run("P=.1,T=300,350,400,(20%H2O),(80%C1O2),DEL=H2O;");
@@ -1769,23 +2536,925 @@ void check_salt_traces(const std::filesystem::path& path) {
 }
 
 // Exercise the phase check even when no private ASTRA.BAS is installed.
-void check_silver_mx_ranges() {
-    auto job=parse_dos("<Noion>P=.1,I=100,[Ag]=1,[Ar]=1,MX1=K*Ag;");
-    auto catalog=std::make_shared<DosMxCatalog>();
-    catalog->species={{"Ag(c)",inputs({"Ag"}),true,{{200,6500,{}}},false,0,""}};
-    job.mx_catalog=catalog;
-    const auto covered=[&](double lo,double hi) {
+void check_compound_mx_ranges() {
+    const auto covered=[](const std::string& formula,const std::string& name,double lo,double hi) {
+        auto job=parse_dos("<Noion>P=.1,I=100,(100%"+formula+"),MX1=K*"+formula+";");
+        const auto atoms=job.mixtures.front().components.front().atoms;
+        auto catalog=std::make_shared<DosMxCatalog>();
+        catalog->species={{name+"(c)",atoms,true,{{100,7000,{}}},false,0,""}};
+        job.mx_catalog=catalog;
         DosOptions opts;
         opts.t_min=lo;
         opts.t_max=hi;
-        return mx_catalog_gap(job,opts,{job.elements},nullptr).empty();
+        return mx_catalog_gap(job,opts,{{job.elements},{}},nullptr).empty();
     };
-    check(covered(300,1235.079) && covered(1235.081,6000),"MX lost verified Ag phase ranges");
-    check(!covered(299,400) && !covered(1200,1235.08) && !covered(1235.08,1250) &&
-          !covered(1200,1300) && !covered(5999,6001),"MX Ag missing or ambiguous phase accepted");
+    check(covered("SrCl2","SrCl2",300,1146) && covered("LiCl","LiCl",884,6000) &&
+          covered("CuO","CuO",300,1400) && covered("TiCl4","TiCl4",300,2000),
+          "MX lost a solid join, a single phase or a liquid interval");
+    check(!covered("LiCl","LiCl",882,883) && !covered("LiCl","LiCl",883,884) &&
+          !covered("LiCl","LiCl",885,6001) && !covered("CuO","CuO",1400,1401) &&
+          !covered("TiCl4","TiCl4",240,300) && !covered("U3O8","U3O8",299,400),
+          "MX extrapolated a compound phase");
+    for(const auto& [formula,name,lo,hi]:std::vector<std::tuple<std::string,std::string,double,double>>{
+            {"LiN1O3","LiNO3",525,526},{"Mg2SiO4","Mg2SiO4",2170,2171},{"SiC","SiC",3103,3105}}) {
+        check(covered(formula,name,lo-1,lo-.001) && covered(formula,name,hi+.001,hi+1) &&
+              !covered(formula,name,lo-1,lo) && !covered(formula,name,hi,hi+1) &&
+              !covered(formula,name,lo+.1,hi-.1),"MX ignored overlapping compound phases");
+    }
+}
+
+void check_single_component_solutions(const std::filesystem::path& path) {
+    // All groups are pure, but the MX label must survive, even when a
+    // different free condensate and a trace gas are present in the catalog.
+    struct Example { std::string formula,component; int t; std::string trace; };
+    const Example cases[]{
+        {"BeS1O4","BeSO4(c)",400,"S8"},{"Na5Al3F14","Na5Al3F14(c)",400,"Al2"},
+        {"CuO","CuO(c)",1200,""},{"Fe3O4","Fe3O4(c)",850,""},{"B2S3","B2S3(c)",850,""}
+    };
+    for(const auto& [formula,component,t,trace]:cases)
+    for(const std::string mode:{"Noion","Ion"})for(bool volume:{false,true}) {
+        const auto text="<"+mode+">"+(volume?"V=.1":"P=.1")+",T="+std::to_string(t)+
+                        ",(10%"+formula+"),(90%Ar)";
+        const auto run=[&](const std::string& suffix) {
+            auto job=parse_dos(text+suffix+";");
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            return execute_dos(job,{},nasa_species());
+        };
+        const auto plain=run("");
+        const auto grouped=run(",MX2=k*"+formula);
+        const auto& point=grouped.points.at(0);
+        const auto& state=direct_state(point);
+        const auto& expected=direct_state(plain.points.at(0));
+        check(grouped.job.mx_catalog && state.ideal_solution_model && state.ionized==(mode=="Ion") &&
+              state.max_kkt_residual<1e-8 && state.amounts.size()==expected.amounts.size() &&
+              std::abs(state.pressure_Pa/expected.pressure_Pa-1)<1e-9 &&
+              std::abs(state.properties.enthalpy_J-expected.properties.enthalpy_J)<.001 &&
+              amount(state,component)>0,"MX single-component equilibrium differs from pure phases");
+        check(warned(point,"указаны следы")==!trace.empty(),"MX single-component trace warning");
+        for(const auto& a:state.amounts) {
+            check(a.solution_group==(a.name==component?2:0) && a.trace==(a.name==trace),
+                  "MX single-component group or trace identity");
+            if(!a.trace)check(std::abs(a.moles-amount(expected,a.name))<1e-8,"MX single-component amount");
+        }
+        if(component=="CuO(c)")check(amount(state,"Cu2O(c)")>0 && amount(state,"O2")>0,
+                                      "MX single-component calculation lost competing phases");
+    }
+    // DOSBox at 850 K alone or after 1200 K gives 0.017959 mol/kg
+    // of BS2. Its increasing sweep from 400 K misses the vaporization.
+    for(const std::string temperatures:{"850","400,850,1200","1200,850,400"}) {
+        auto job=parse_dos("<Noion>P=.1,T="+temperatures+",(10%B2S3),(90%Ar),MX1=k*B2S3;");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        const auto& state=direct_state(report.points.at(temperatures=="850"?0:1));
+        check(state.temperature_K==850 && std::abs(amount(state,"BS2")-.017959)<.00001 &&
+              std::abs(amount(state,"B2S3")-.0046114)<.000002 &&
+              std::abs(amount(state,"B2S3(c)")-.832312)<.0002,"MX reused a previous temperature's vapor composition");
+    }
+}
+
+void check_closed_mx_pair(const std::filesystem::path& path) {
+    for(const std::string mode:{"Noion","Ion"}) {
+        const auto run=[&](const std::string& axis,const std::string& oxygen,
+                           const std::string& excluded="",const std::string& temperature="1100") {
+            auto job=parse_dos("<"+mode+">"+axis+",T="+temperature+",[Ag]=1,[Ca]=1,[Cu]=1,[Mg]=1,[O]="+oxygen+
+                ",MX1=k*MgO,k*CaO,MX2=k*Cu,k*Ag"+excluded+";");
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            auto report=execute_dos(job,{},nasa_species());
+            check(report.job.mx_catalog && report.job.local_astra_catalog_source=="ASTRA.BAS",
+                  "closed solution pair lost the installed catalog");
+            return report;
+        };
+        const auto verify=[](const Result& state) {
+            for(const auto* phase:{"MgO(c)","CaO(c)","Cu(c)","Ag(c)"})
+                check(std::abs(amount(state,phase)-3.734185723461142)<1e-10,"wrong closed solution amount");
+            for(const auto& item:state.amounts)
+                if(!item.solution_group)check(item.moles==0,"spurious phase in a closed solution pair");
+            const auto& q=state.properties;
+            check(!q.ideal_gas_volume_m3 && state.max_kkt_residual<1e-9 &&
+                  std::abs(q.enthalpy_J+4160063.187013)<1e-5 && std::abs(q.entropy_J_per_K-1339.78825304)<1e-7 &&
+                  std::abs(q.gibbs_energy_J+5633830.265355)<1e-5,"closed pair thermodynamics");
+        };
+        verify(direct_state(run("P=.1","2").points.at(0)));
+        // A sub-ulp imbalance relative to the bulk still needs its own
+        // pure phase. Calculate the difference on the actual kg basis.
+        for(const auto* oxygen:{"1.9999999999999998","2.0000000000000004"}) {
+            const auto report=run("P=.1",oxygen);
+            const auto& state=direct_state(report.points.at(0));
+            const auto& b=state.input_element_moles;
+            const double excess=b[*element_index("O")]-2*b[*element_index("Mg")];
+            check(excess!=0 && std::abs((amount(state,"Cu2O(c)")-amount(state,"Mg(c)"))/excess-1)<1e-10,
+                  "lost oxygen excess or deficit in a closed solution pair");
+        }
+        // Independent fixed-volume activities. Neighboring representable
+        // pressures straddle the requested volume by more than its tolerance.
+        const auto saturated=run("V=.1","2");
+        const auto& trace=direct_state(saturated.points.at(0));
+        check(std::abs(trace.pressure_Pa/.006525349890354-1)<1e-10 &&
+              std::abs(trace.properties.ideal_gas_volume_m3-.1)<1e-11 &&
+              std::abs(amount(trace,"Ag")/7.10213377e-8-1)<1e-8 &&
+              std::abs(amount(trace,"Cu")/3.258594073e-10-1)<1e-8 &&
+              std::abs(amount(trace,"Mg")/8.31626487e-17-1)<1e-7 &&
+              std::abs(amount(trace,"O2")/3.34594217e-17-1)<1e-7,
+              "unresolved saturated vapor above oxide and alloy solutions");
+        for(const auto* oxygen:{"1.9999999999999998","2.0000000000000004"}) {
+            const auto report=run("V=.1",oxygen);
+            const auto& state=direct_state(report.points.at(0));
+            const auto& b=state.input_element_moles;
+            const double excess=b[*element_index("O")]-2*b[*element_index("Mg")];
+            check(excess>0 ? amount(state,"O2")>8e-16 : amount(state,"Mg")>8e-16,
+                  "saturated gas lost the oxygen imbalance");
+        }
+        // Once most of the silver evaporates, the initial saturation
+        // estimate exceeds the total amount available in the feed.
+        const auto dilute=run("V=1e7","2.0000000000000004","","1200");
+        const auto& warm=direct_state(dilute.points.at(0));
+        check(std::abs(warm.pressure_Pa-.00487069302)<1e-10 &&
+              std::abs(amount(warm,"Ag(c)")-.05754625)<1e-7,"wrong silver depletion at high volume");
+        // Evaporation of traces of Mg and Ca requires a separate oxide
+        // even though the original feed has exactly O = Mg + Ca.
+        auto iron=parse_dos("<"+mode+">V=.1,T=600,1100,[Ni]=1,[Ca]=1,[Fe]=1,[Mg]=1,[O]=2,"
+                            "MX1=k*MgO,k*CaO,MX2=k*Fe,k*Ni;");
+        apply_local_astra_catalog(iron,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto oxides=execute_dos(iron,{},nasa_species());
+        const auto& cold=direct_state(oxides.points.at(0));
+        const auto& hot=direct_state(oxides.points.at(1));
+        check(amount(cold,"Fe3O4(c)")>2e-35 && !amount(cold,"FeO(c)") &&
+              amount(hot,"FeO(c)")>2e-16 && !amount(hot,"Fe3O4(c)"),"missing oxide in trace vapor");
+        // At fixed V, a trace of inert gas cannot decide which alloy
+        // components and oxide absorb the rest of the feed.
+        const auto carrier=[&](const std::string& additions) {
+            auto job=parse_dos("<"+mode+">V=1,T=1200,[Ni]=1,[Ca]=1,[Mn]=1,[Mg]=1,[O]=2,"+
+                               additions+",MX1=k*MgO,k*CaO,MX2=k*Mn,k*Ni;");
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            const auto report=execute_dos(job,{},nasa_species());
+            return direct_state(report.points.at(0));
+        };
+        const auto argon=carrier("[Ar]=1e-6");
+        check(std::abs(argon.pressure_Pa-.30453665121)<1e-10 &&
+              std::abs(amount(argon,"Mn")/2.574758632e-5-1)<1e-8 &&
+              std::abs(amount(argon,"Ar")/4.761603444e-6-1)<1e-8 &&
+              std::abs(amount(argon,"MnO(c)")/1.352616777e-8-1)<1e-8,
+              "argon trace displaced saturated manganese");
+        if(mode=="Ion")check(amount(argon,"Ar+")>0 && amount(argon,"e-")>0,
+                             "missing charge carriers in saturated vapor");
+        const auto dilute_mix=carrier("[He]=1e-8,[Ne]=1e-6");
+        check(std::abs(amount(dilute_mix,"Ne")/amount(dilute_mix,"He")-100)<1e-8 &&
+              std::abs(amount(dilute_mix,"MnO(c)")/amount(argon,"MnO(c)")-1)<1e-8,
+              "multiple trace carriers changed oxide saturation");
+        const auto xenon=carrier("[Xe]=1e-6");
+        check(amount(xenon,"Xe2")>0 && amount(xenon,"XeO3")>0 &&
+              std::abs(xenon.pressure_Pa-.30453663054)<1e-10,"xenon vapor species lost in MX");
+        // Once all gas and solid carriers on one side of O - Mg - Ca
+        // are excluded, every carrier on the other side must be absent.
+        // Keep its name in the result and retain the original gas order.
+        const std::string no_metal=",DEL=Mg,Mg2,Ca,Ca2,K*Mg,K*Ca"+
+            std::string(mode=="Ion"?",+1*Mg,+1*Ca":"");
+        // Subtracting .1 or .9 mol of MgO from O and Mg separately
+        // changes the rounded excess by one ulp in opposite directions.
+        // Projecting the original feed and FIX together always gives zero.
+        for(const auto* fixed:{".1",".9"}) {
+            const std::string constraint=",FIX=MgO-"+std::string(fixed);
+            const auto closed_fix=run("V=.1","2",constraint+no_metal);
+            const auto& limited=direct_state(closed_fix.points.at(0));
+            check(!amount(limited,"O2") && !amount(limited,"O") && !amount(limited,"AgO") &&
+                  amount(limited,"MgO")==std::stod(fixed),"FIX manufactured oxygen above two solutions");
+            const auto vapor_fix=run("V=.1","2",constraint);
+            const auto& balanced=direct_state(vapor_fix.points.at(0));
+            double positive=0,negative=0;
+            for(const auto& item:balanced.amounts) {
+                const auto& b=find_species(vapor_fix.job.mx_catalog->species,item.name).atoms;
+                const double term=item.moles*(b[*element_index("O")]-b[*element_index("Ca")]-b[*element_index("Mg")]);
+                if(term>0)positive+=term;
+                else negative-=term;
+            }
+            check(positive>0 && std::abs(negative/positive-1)<1e-8,"FIX distorted a trace gas excess");
+        }
+        // A gas-only element gives an independent material balance.
+        // Its positive amount cannot restore the missing side of O - Mg - Ca.
+        const auto diluted=run("V=.1","2,[Ar]=1,[He]=1",no_metal);
+        const auto& inert=direct_state(diluted.points.at(0));
+        check(!amount(inert,"O2") && !amount(inert,"AgO") && amount(inert,"Ar")>3 &&
+              amount(inert,"He")>3 && amount(inert,"Ag")>7e-8,"carrier hid a forced zero in oxide vapor");
+        // At fixed pressure the gas volume must include both Ar and
+        // the vapor over the two solutions. Confirm it independently with
+        // the partial pressures of Ag, Cu, Cu2, MgO and CaO.
+        for(bool tiny:{false,true}) {
+            const std::string atoms=tiny ? "2,[Ar]=1e-8" : "2,[Ar]=1";
+            const auto compressed=run("P=.1",atoms,no_metal);
+            const auto& vapor=direct_state(compressed.points.at(0));
+            const double volume=tiny ? 3.41525245452804e-9 : .297192129717270;
+            const double silver=tiny ? 2.425558001991e-15 : 2.110698212381e-7;
+            check(!amount(vapor,"O2") && !amount(vapor,"AgO") && vapor.max_kkt_residual<1e-9 &&
+                  std::abs(vapor.properties.ideal_gas_volume_m3/volume-1)<1e-10 &&
+                  std::abs(amount(vapor,"Ag")/silver-1)<1e-8,"wrong vapor volume at fixed pressure");
+            const auto unrestricted=run("P=.1",atoms);
+            const auto& natural=direct_state(unrestricted.points.at(0));
+            const double oxygen=tiny ? 1.14272372e-24 : 9.94387678e-17;
+            check(std::abs(amount(natural,"O2")/oxygen-1)<1e-6 && amount(natural,"AgO")>0,
+                  "argon erased a free oxygen trace at fixed pressure");
+        }
+        // A small carrier pressure near saturation makes a plain
+        // volume iteration too slow. The converged TV state must recover P.
+        const std::string dilute_atoms="2,[Ar]=1e-8";
+        const auto near_saturation=run("P=7e-9",dilute_atoms,no_metal);
+        const auto& edge=direct_state(near_saturation.points.at(0));
+        check(std::abs(edge.properties.ideal_gas_volume_m3-.71952989085)<1e-7 &&
+              !amount(edge,"O2"),"pressure iteration lost the saturated solution");
+        const auto back=run("V=.71952989085",dilute_atoms,no_metal);
+        const auto& recovered=direct_state(back.points.at(0));
+        check(std::abs(recovered.pressure_Pa/.007-1)<1e-9 &&
+              std::abs(amount(recovered,"Ag")/amount(edge,"Ag")-1)<1e-7,
+              "carrier vapor disagrees between pressure and volume calculations");
+        // Below the alloy stability threshold both metals evaporate.
+        // Confirm that the oxide solution and any separate oxide survive.
+        const auto evaporated=run("P=1e-10","2,[Ar]=1",no_metal);
+        const auto& dilute_gas=direct_state(evaporated.points.at(0));
+        check(!amount(dilute_gas,"Ag(c)") && !amount(dilute_gas,"Cu(c)") &&
+              amount(dilute_gas,"Ag")>3.24 && amount(dilute_gas,"Cu")>3.24 &&
+              amount(dilute_gas,"MgO(c)")>3.24 && amount(dilute_gas,"CaO(c)")>3.24 &&
+              !amount(dilute_gas,"O2") && dilute_gas.max_kkt_residual<1e-9,
+              "inactive alloy prevented a stable oxide solution");
+        if(mode=="Noion") {
+            const auto oxidized=run("V=8e8","2,[Ar]=1",",DEL=O,O2,O3,CuO,AgO");
+            const auto& gas_and_oxide=direct_state(oxidized.points.at(0));
+            check(!amount(gas_and_oxide,"Cu(c)") && amount(gas_and_oxide,"Cu2O(c)")>2e-11 &&
+                  std::abs((amount(gas_and_oxide,"Mg")+amount(gas_and_oxide,"Ca"))/
+                           amount(gas_and_oxide,"Cu2O(c)")-1)<1e-8,
+                  "alloy evaporation lost the trace Cu2O balance");
+        }
+        if(mode=="Ion") {
+            // Include Ar+ once in the gas partition and in the full
+            // balance check. O- shares the negative charge with e-.
+            for(bool by_volume:{false,true}) {
+                const auto charged=run(by_volume ? "V=.1" : "P=.1","2,[Ar]=1",",FIX=+1*Ar-.1");
+                const auto& ion=direct_state(charged.points.at(0));
+                const double silver=by_volume ? 7.10213375995e-8 : 2.17565368128e-7;
+                const double negative_oxygen=by_volume ? 3.88001497432e-15 : 6.79024177552e-15;
+                check(amount(ion,"Ar+")==.1 && std::abs(amount(ion,"Ar")-3.149454091712592)<1e-10 &&
+                      std::abs(amount(ion,"e-")-.1)<1e-12 && std::abs(ion.charge_residual_mol)<1e-12 &&
+                      std::abs(amount(ion,"O-")/negative_oxygen-1)<1e-7 &&
+                      std::abs(amount(ion,"Ag")/silver-1)<1e-8,"wrong charged equilibrium above paired solutions");
+                check(std::abs(ion.pressure_Pa/(by_volume ? 306338.02572976 : 100000.)-1)<1e-10 &&
+                      std::abs(ion.properties.ideal_gas_volume_m3/(by_volume ? .1 : .30633803919404)-1)<1e-10 &&
+                      std::abs(ion.properties.enthalpy_J+(by_volume ? 3411414.76172927 : 3411414.72056896))<1e-4 &&
+                      std::abs(ion.properties.entropy_J_per_K-(by_volume ? 1739.61496811 : 1770.79239060))<1e-6,
+                      "charged vapor pressure or thermodynamic properties");
+                // The two positive amounts do not sum exactly to a
+                // single double. Preserve both FIX values in either order.
+                for(const auto* fix:{",FIX=+1*Ar-.1,+1*Mg-.01",",FIX=+1*Mg-.01,+1*Ar-.1"}) {
+                    const auto two=run(by_volume ? "V=.1" : "P=.1","2,[Ar]=1",fix);
+                    const auto& state=direct_state(two.points.at(0));
+                    check(amount(state,"Ar+")==.1 && amount(state,"Mg+")==.01 &&
+                          amount(state,"e-")>0 && std::abs(state.charge_residual_mol)<1e-12 &&
+                          state.max_kkt_residual<1e-9,"lost cation in inexact FIX sum");
+                }
+                // Contributions of Mg and CuO(c) cancel exactly. Neither
+                // fixed amount may hide a trace in the remaining feed.
+                const auto mixed=run(by_volume ? "V=.1" : "P=.1","2,[Ar]=1",
+                                     ",FIX=+1*Ar-.1,Mg-.125,K*CuO-.125");
+                const auto& gas=direct_state(mixed.points.at(0));
+                double deficit=0,excess=0;
+                for(const auto& a:gas.amounts) {
+                    if(a.name=="Mg" || a.name=="CuO(c)")continue;
+                    const auto& b=find_species(mixed.job.mx_catalog->species,a.name).atoms;
+                    const double term=a.moles*(b[*element_index("O")]-b[*element_index("Mg")]-b[*element_index("Ca")]);
+                    if(term>0)excess+=term;
+                    else deficit-=term;
+                }
+                check(amount(gas,"Ar+")==.1 && amount(gas,"Mg")==.125 && amount(gas,"CuO(c)")==.125 &&
+                      excess>0 && excess<1e-15 && std::abs(deficit/excess-1)<1e-8,
+                      "fixed cation and condensed oxide masked a trace imbalance");
+            }
+            // The first volume estimate may favor Mg(c) although the
+            // converged pressure is just below its stability threshold.
+            const auto magnesium=run("P=.02059,.02060,.025","2,[Xe]=1",",FIX=K*CuO-.01,+1*Xe-.1","850");
+            const auto& absent=direct_state(magnesium.points.at(0));
+            const auto& onset=direct_state(magnesium.points.at(1));
+            const auto& present=direct_state(magnesium.points.at(2));
+            check(!amount(absent,"Mg(c)") && amount(absent,"Mg")>0 &&
+                  std::abs(amount(onset,"Mg(c)")-4.84563221e-6)<1e-12 &&
+                  std::abs(amount(present,"Mg(c)")-.0017697004893)<1e-10,
+                  "missed appearance of magnesium with a prescribed cation");
+            for(const auto* phase:{&absent,&onset,&present})
+                check(amount(*phase,"Xe+")==.1 && amount(*phase,"CuO(c)")==.01 &&
+                      std::abs(phase->charge_residual_mol)<1e-12 && phase->max_kkt_residual<1e-9,
+                      "pure oxide and fixed xenon ion changed at magnesium saturation");
+        }
+        const auto boundary=run("V=.1","2",no_metal);
+        const auto& base=direct_state(boundary.points.at(0));
+        check(!amount(base,"O") && !amount(base,"O2") && !amount(base,"CuO") &&
+              amount(base,"Ag")>7e-8,"one-sided oxide vapor was not reduced");
+        if(mode=="Ion")
+            check(!amount(base,"O2-") && amount(base,"e-")>0,"ionized oxide reduction lost charge carriers");
+        const auto excess=run("V=.1","2.0000000000000004",no_metal);
+        check(amount(direct_state(excess.points.at(0)),"O2")>8e-16,"incorrectly removed residual oxygen");
+        const auto deficit=run("V=.1","1.9999999999999998",no_metal);
+        check(deficit.points.at(0).error.find("DEL")!=std::string::npos,"missing incompatible oxide diagnostic");
+        const auto no_oxygen=run("V=.1","2",",DEL=O,O2,O3,CuO,AgO,K*Cu2O,K*CuO,K*Ag2O"+
+            std::string(mode=="Ion"?",+1*O,-1*O,+1*O2,-1*O2":""));
+        const auto& reverse=direct_state(no_oxygen.points.at(0));
+        check(!amount(reverse,"Ca") && !amount(reverse,"Mg") &&
+              std::abs(reverse.pressure_Pa/base.pressure_Pa-1)<1e-10,"opposite vapor constraint changed equilibrium");
+        if(mode=="Noion") {
+            const auto pinned=run("P=.1","2",",FIX=Mg-.125,K*CuO-.125,DEL=Mg2,Ca,Ca2,K*Mg,K*Ca");
+            const auto& state=direct_state(pinned.points.at(0));
+            check(amount(state,"Mg")==.125 && amount(state,"CuO(c)")==.125 && !amount(state,"CuO") &&
+                  !amount(state,"O2") && amount(state,"Ag")>0,"MX reduction changed FIX or lost the vapor");
+            const auto free_mg=run("V=.1","2",",DEL=Mg,Mg2,Ca,Ca2");
+            const auto& other=direct_state(free_mg.points.at(0));
+            check(amount(other,"Mg(c)")>1e-32 && amount(other,"O2")>0,"free solid cannot be omitted from balance");
+        }
+        if(mode=="Ion")continue;
+        // Minimizing the gas partition along the remaining potential
+        // gives 0.00652535 Pa. The middle of its feasible interval would
+        // predict 0.00652652 Pa and reject the first gas-free point.
+        verify(direct_state(run("P=6.526e-9","2").points.at(0)));
+        const auto vapor=run("P=5e-9","2");
+        const auto& gas=direct_state(vapor.points.at(0));
+        check(std::abs(amount(gas,"Ag")-1.432143188)<1e-7 && std::abs(amount(gas,"Cu")-.010628513)<1e-8,
+              "closed pair hid a stable vapor");
+        const std::string no_gas=",DEL=O,O2,Cu,Cu2,CuO,Ag,AgO,O3,Mg,Mg2,MgO,Ca,Ca2,CaO";
+        verify(direct_state(run("P=5e-9","2",no_gas).points.at(0)));
+        const auto only_mx=no_gas+",K*CuO,K*Cu2O,K*Ag2O,K*Mg,K*Ca";
+        verify(direct_state(run("P=.1","2",only_mx).points.at(0)));
+        const auto impossible=run("P=.1","2.0000000000000004",only_mx);
+        check(!impossible.points.at(0).error.empty(),"accepted an excess with no phase to absorb it");
+    }
+}
+
+void check_binary_without_carrier(const std::filesystem::path& path) {
+    const auto run=[&](const std::string& input) {
+        auto job=parse_dos(input);
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        const auto& state=direct_state(report.points.at(0));
+        check(report.job.mx_catalog && state.max_kkt_residual<1e-9 &&
+              std::abs(state.charge_residual_mol)<1e-11,"two-element solution failed equilibrium checks");
+        return state;
+    };
+    // The projected excess Cu - 2O changes sign as the vapor grows.
+    // Cu2O remains stable on both sides of solution disappearance.
+    const std::string copper="T=1200,[Cu]=2,[O]=1,MX1=K*Cu,K*CuO";
+    const auto solid=run("<Noion>P=.1,"+copper+";");
+    check(solid.properties.ideal_gas_volume_m3==0 && std::abs(amount(solid,"Cu2O(c)")-6.98854019)<1e-8 &&
+          amount(solid,"Cu(c)")==0 && amount(solid,"CuO(c)")==0,"missing pure copper oxide");
+    const auto vapor=run("<Noion>V=.1,"+copper+";");
+    check(std::abs(vapor.pressure_Pa-.007747085418)<1e-10 &&
+          std::abs(amount(vapor,"Cu(c)")-2.7168328854e-7)<1e-15 &&
+          std::abs(amount(vapor,"CuO(c)")-1.8757891526e-8)<1e-16,"copper vapor projection");
+    for(const std::string mode:{"Ion","Noion"}) {
+        const auto at=[&](const std::string& v){return run("<"+mode+">V="+v+","+copper+",FIX=Cu-.01;");};
+        const auto small=at(".08593186"),large=at(".08593187");
+        check(amount(small,"Cu(c)")>1e-11 && amount(small,"CuO(c)")>2e-10 &&
+              amount(large,"Cu(c)")==0 && amount(large,"CuO(c)")==0 &&
+              amount(large,"Cu2O(c)")>6.98 && amount(large,"Cu")==.01,"copper oxide stability boundary");
+    }
+    // Two atoms plus the independent FIX coordinate suffice here.
+    const std::string oxides="[Fe]=5,[O]=7,MX1=K*Fe3O4,K*Fe2O3,FIX=";
+    const auto ion=run("<Ion>V=.1,T=1200,"+oxides+"+1*Fe-.01;");
+    check(amount(ion,"Fe+")==.01 && std::abs(ion.pressure_Pa-1995.476783)<1e-4 &&
+          std::abs(amount(ion,"Fe3O4(c)")-2.52610155)<1e-7 &&
+          std::abs(amount(ion,"Fe2O3(c)")-2.59610095)<1e-7 &&
+          amount(ion,"O-")>0 && amount(ion,"O2-")>0 && amount(ion,"e-")<.01,
+          "fixed iron cation lost the negative oxygen carriers");
+    const auto gas=run("<Noion>V=.1,T=1200,"+oxides+"Fe-.01;");
+    check(amount(gas,"Fe")==.01 && std::abs(gas.pressure_Pa-997.74126875)<1e-6 &&
+          amount(gas,"Fe(c)")==0 && amount(gas,"FeO(c)")==0 &&
+          std::abs(amount(gas,"O2")-5.76702587e-8)<1e-15,"iron oxide vapor equilibrium");
+    const auto cold=run("<Noion>P=.1,T=400,"+oxides+"O2-.01;");
+    check(amount(cold,"O2")==.01 && std::abs(cold.properties.ideal_gas_volume_m3-.0003325785047)<1e-12 &&
+          std::abs(amount(cold,"Fe3O4(c)")-2.59610131159)<1e-9 &&
+          std::abs(amount(cold,"Fe2O3(c)")-2.49610131159)<1e-9,
+          "pressure balance over cold oxide solution");
+}
+
+void check_solution_ion_restarts(const std::filesystem::path& path) {
+    for(bool volume:{false,true}) {
+        const auto run=[&](const std::string& feed) {
+            auto job=parse_dos(std::string("<Ion>")+(volume?"V=.1,":"P=.1,")+feed+";");
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            auto report=execute_dos(job,{},nasa_species());
+            const auto& state=direct_state(report.points.at(0));
+            check(report.job.mx_catalog && state.max_kkt_residual<1e-9 &&
+                  std::abs(state.charge_residual_mol)<1e-11 &&
+                  (volume?std::abs(state.properties.ideal_gas_volume_m3-.1)<1e-11:state.pressure_Pa==100000.),
+                  "projected solution restart failed equilibrium checks");
+            return state;
+        };
+        // At the neutral seed Cl- takes nearly all negative charge.
+        // The actual solution has excess chlorine at the rounding scale.
+        const auto salt=run("T=400,(40%LiCl),(40%NaCl),(20%Ar),MX1=K*LiCl,K*NaCl,FIX=Ar-.1");
+        const auto excess=amount(salt,"Cl-")-amount(salt,"Na")-amount(salt,"Li")-2*amount(salt,"Na2")-
+                          2*amount(salt,"LiNa")-2*amount(salt,"Li2");
+        check(std::abs(amount(salt,"e-")-4.906508461)<1e-9 &&
+              std::abs(excess-std::ldexp(1.,-49))<1e-22 &&
+              amount(salt,"LiCl(c)")>9 && amount(salt,"NaCl(c)")>6,
+              "free chlorine balance lost in cold chloride solution");
+        // Both components are in the span of MgSiO3 and Mg2SiO4.
+        // The solution replaces the former, leaving the latter stable.
+        const auto silicate=run("T=1700,(40%MgO),(40%SiO2),(20%Ar),MX1=K*MgO,K*SiO2,FIX=Ar-.1");
+        check(amount(silicate,"MgSiO3(c)")==0 && std::abs(amount(silicate,"Mg2SiO4(c)")-4.82811)<1e-5 &&
+              std::abs(amount(silicate,"MgO(c)")-.268254)<1e-5 && std::abs(amount(silicate,"SiO2(c)")-1.82920)<1e-5,
+              "dependent silicate phase did not leave the active set");
+        const auto iron=run("T=400,(40%Fe3O4),(40%Fe2O3),(20%Ar),MX1=K*Fe3O4,K*Fe2O3,FIX=+1*Ar-.1");
+        check(amount(iron,"Ar+")==.1 && std::abs(amount(iron,"e-")-.1)<1e-12 &&
+              std::abs(amount(iron,"Fe3O4(c)")-1.72761848655)<1e-9 &&
+              std::abs(amount(iron,"Fe2O3(c)")-2.5048813876)<1e-9,
+              "two-element oxide solution lost its independent carrier");
+        const auto oxide=run("T=400,(40%MoO2),(40%W1O2),(20%Ar),MX1=K*MoO2,K*W1O2,FIX=Ar-.1");
+        check(amount(oxide,"MoO3-")>0 && amount(oxide,"WO3-")>0 &&
+              std::abs(amount(oxide,"MoO3-")+amount(oxide,"WO3-")-std::ldexp(1.,-51))<1e-24,
+              "trial covariance underflow concealed a resolved ionized gas");
+    }
+}
+
+void check_solution_without_atomic_gas(const std::filesystem::path& path) {
+    for(bool volume:{false,true}) {
+        const auto run=[&](const std::string& mode,const std::string& constraint) {
+            auto job=parse_dos("<"+mode+">"+(volume?"V=.1,":"P=.1,")+
+               "T=600,1100,1700,[K]=1,[Na]=1,[Cl]=2,[Ar]=1,MX1=k*K1Cl,k*NaCl,"+constraint+";");
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            auto report=execute_dos(job,{},nasa_species());
+            check(report.job.mx_catalog && report.points.size()==3,"expected three salt states in ASTRA.BAS");
+            for(const auto& pt:report.points) {
+                const auto& state=direct_state(pt);
+                check(state.max_kkt_residual<1e-9 &&
+                      (volume?std::abs(state.properties.ideal_gas_volume_m3-.1)<1e-11:state.pressure_Pa==100000.),
+                      "salt equilibrium without neutral atom failed");
+            }
+            return report;
+        };
+        // At 1100 K both chloride activities are their solution mole
+        // fractions. Balancing the remaining K, Na and Cl and the charge
+        // with those vapor pressures gives these independent values.
+        const auto argon=run("Ion","FIX=Ar-.1");
+        const auto& a=direct_state(argon.points[1]);
+        check(amount(a,"Ar")==.1 && std::abs(amount(a,"Ar+")-5.682283050041)<1e-10 &&
+              std::abs(amount(a,"e-")-(volume?5.642237109745:5.553539128671))<1e-9 &&
+              std::abs(amount(a,"Cl-")-(volume?.040045940296:.128743921370))<1e-9 &&
+              std::abs(amount(a,"NaCl(c)")-(volume?5.749998729341:5.673370033620))<1e-9 &&
+              std::abs(a.charge_residual_mol)<1e-11 &&
+              (volume?std::abs(a.pressure_Pa-1052302.962873070)<.0002:
+                      std::abs(a.properties.ideal_gas_volume_m3-1.06160894783737)<1e-10),
+              "remaining Ar must ionize and share its charge between electrons and chloride");
+        // At 600 K the nearly stoichiometric neutral solution supplies
+        // a vapor seed. The actual Ar+ inventory and fixed K+ must both
+        // enter the final ion balance.
+        const auto mixed=run("Ion","FIX=Ar-.1,+1*K-.01");
+        const auto& ions=direct_state(mixed.points[0]);
+        check(amount(ions,"Ar")==.1 && amount(ions,"K+")==.01 &&
+              std::abs(amount(ions,"Ar+")-5.682283050041)<1e-10 &&
+              std::abs(ions.charge_residual_mol)<1e-11 &&
+              amount(ions,"Cl-")>0 && amount(ions,"e-")>0,
+              "fixed and forced ions must both enter the salt balance");
+        const auto metal=run("Ion","FIX=K-.01");
+        const auto& k=direct_state(metal.points[1]);
+        check(amount(k,"K")==.01 && std::abs(amount(k,"KCl(c)")-(volume?5.771246396328:5.766780193127))<1e-9 &&
+              std::abs(amount(k,"Cl2")-(volume?.0049442666661:.00487252042713))<1e-11 &&
+              std::abs(amount(k,"e-")/(volume?1.1110281111e-22:1.3689063193e-21)-1)<1e-7 &&
+              std::abs(k.charge_residual_mol)<1e-21 &&
+              (volume?std::abs(k.pressure_Pa-530343.230767997)<.0002:
+                      std::abs(k.properties.ideal_gas_volume_m3-.53088367614693)<1e-10),
+              "prescribed K must leave a chlorine excess and an electroneutral gas");
+        for(const auto* mode:{"Noion","Ion"}) {
+            const auto salt=run(mode,"FIX=K1Cl-.3");
+            const auto& cold=direct_state(salt.points[0]);
+            check(amount(cold,"KCl")==.3 && amount(cold,"Cl")>1e-22 && amount(cold,"K")>0 &&
+                  amount(cold,"K")<1e-21,"KCl subtraction created an artificial vapor excess");
+            const auto excluded=run(mode,"DEL=K");
+            check(amount(direct_state(excluded.points[1]),"KCl(c)")>0,"excluded atom removed the salt");
+        }
+    }
+}
+
+void check_single_solution_fixed_ion(const std::filesystem::path& path) {
+    for(bool volume:{false,true}) {
+        const auto run=[&](const std::string& feed) {
+            auto job=parse_dos(std::string("<Ion>")+(volume?"V=.1,":"P=.1,")+feed+",FIX=+1*Ar-.1;");
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            auto report=execute_dos(job,{},nasa_species());
+            check(report.job.mx_catalog && report.job.local_astra_catalog_source=="ASTRA.BAS",
+                  "single solution lost the installed catalog");
+            for(const auto& pt:report.points) {
+                const auto& state=direct_state(pt);
+                check(amount(state,"Ar+")==.1 && std::abs(state.charge_residual_mol)<1e-12 &&
+                      state.max_kkt_residual<1e-9 &&
+                      (volume?std::abs(state.properties.ideal_gas_volume_m3-.1)<1e-11:state.pressure_Pa==100000.),
+                      "fixed-ion solution charge, equilibrium or volume");
+            }
+            return report;
+        };
+        // At 1100 K the chemical potentials of the neutral gases and
+        // both chlorides, together with the charge equation, give:
+        const auto salts=run("T=600,1100,1700,[K]=1,[Na]=1,[Cl]=2,[Ar]=1,MX1=k*K1Cl,k*NaCl");
+        const auto& ions=direct_state(salts.points.at(1));
+        check(std::abs(amount(ions,"e-")-(volume?.094833298090:.088416181160))<1e-10 &&
+              std::abs(amount(ions,"Cl-")-(volume?.005166701910:.011583818840))<1e-10 &&
+              std::abs(amount(ions,"KCl(c)")-(volume?5.7801471915:5.7742174250))<1e-8 &&
+              std::abs(amount(ions,"NaCl(c)")-(volume?5.7774795186:5.7691970196))<1e-8 &&
+              std::abs(ions.pressure_Pa-(volume?538584.348449674:100000.))<.0002 &&
+              (amount(direct_state(salts.points.at(2)),"NaCl(c)")>0)==volume,
+              "halide equilibrium with one solution and fixed argon ion");
+        // Stoichiometric spinel consumes almost the entire feed. At
+        // 1100 K the small solution uses the Mg-rich root of
+        // x(1-x)=exp(g_spinel-g_MgO-g_Al2O3), with energies in RT.
+        const auto oxides=run("T=600,1100,1700,[Al]=2,[O]=4,[Mg]=1,[Ar]=1,MX1=k*Al2O3,k*MgO");
+        const auto& trace=direct_state(oxides.points.at(1));
+        const auto mg=amount(trace,"MgO(c)"),al=amount(trace,"Al2O3(c)");
+        check(amount(direct_state(oxides.points.at(0)),"MgO(c)")>0 &&
+              std::abs(amount(trace,"MgAl2O4(c)")-5.488062268169)<1e-9 &&
+              std::abs(mg/(volume?1.82724314e-14:1.16699470e-14)-1)<1e-7 &&
+              std::abs(mg/(mg+al)-.94006229035)<1e-9 &&
+              (amount(direct_state(oxides.points.at(2)),"MgO(c)")>0)==volume,
+              "lost trace of oxide solution near spinel");
+        // Removing 0.3 mol of MgO cannot affect O-Mg-Ca. Separately
+        // rounded balances would swamp the entire atomic vapor here.
+        const auto pinned=run("T=600,850,1100,[Mg]=1,[Ca]=1,[O]=2,[Ar]=1,MX1=k*MgO,k*CaO,FIX=MgO-.3");
+        for(const auto& pt:pinned.points) {
+            const auto& ions=direct_state(pt);
+            double excess=0,deficit=0;
+            for(const auto& item:ions.amounts) {
+                const auto& a=find_species(pinned.job.mx_catalog->species,item.name).atoms;
+                const auto term=item.moles*(a[*element_index("O")]-a[*element_index("Mg")]-a[*element_index("Ca")]);
+                if(term>0)excess+=term;
+                else deficit-=term;
+            }
+            check(amount(ions,"MgO")==.3 && amount(ions,"O-")>0 &&
+                  std::abs(deficit/excess-1)<1e-9,"lost oxygen trace after fixing MgO");
+        }
+        if(volume) {
+            // A trial pressure is too close to saturation. The final
+            // pressure and both liquid amounts are well resolved.
+            const auto edge=run("T=2467.1219358,[Li]=1,[Na]=1,[Cl]=2,[Ar]=1,MX1=k*LiCl,k*NaCl");
+            const auto& state=direct_state(edge.points.at(0));
+            check(std::abs(state.pressure_Pa-3969145.544240)<.001 &&
+                  std::abs(amount(state,"LiCl(c)")-2.44081671e-7)<2e-9 &&
+                  std::abs(amount(state,"NaCl(c)")-3.41118929e-7)<2e-9,
+                  "lost solution during pressure refinement near evaporation");
+        }
+    }
+}
+
+void check_paired_salt_solutions(const std::filesystem::path& path) {
+    // Independent chemical-potential calculation at 1100 K. For X=F,Cl
+    // eliminate lambda_X using sum_M exp(lambda_M+lambda_X-g_MX)=1.
+    // The remaining gas balances determine even the small free atoms.
+    for(const std::string mode:{"Noion","Ion"})for(bool volume:{false,true}) {
+        const auto run=[&](const std::string& feed) {
+            auto job=parse_dos("<"+mode+">"+(volume?"V=.1,":"P=.1,")+feed);
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            auto report=execute_dos(job,{},nasa_species());
+            check(report.job.mx_catalog && report.job.local_astra_catalog_source=="ASTRA.BAS",
+                  "paired solutions lost the installed catalog");
+            return report;
+        };
+        const auto salts=run("T=600,850,1100,[K]=1,[Na]=1,[Cl]=1,[F]=1,[Ar]=1,"
+                             "MX1=k*K1F,k*NaF,MX2=k*K1Cl,k*NaCl;");
+        check(salts.points.size()==3,"missing paired solution point");
+        for(const auto& pt:salts.points) {
+            const auto& state=direct_state(pt);
+            double excess=0,deficit=0;
+            for(const auto& a:state.amounts) {
+                const auto& atoms=find_species(salts.job.mx_catalog->species,a.name).atoms;
+                const double term=a.moles*(atoms[*element_index("K")]+atoms[*element_index("Na")]-
+                                            atoms[*element_index("F")]-atoms[*element_index("Cl")]);
+                if(term>0)excess+=term;
+                else deficit-=term;
+                const bool fluoride=a.name=="KF(c)" || a.name=="NaF(c)";
+                const bool chloride=a.name=="KCl(c)" || a.name=="NaCl(c)";
+                check(a.solution_group==(fluoride?1:chloride?2:0),"paired solution group changed");
+            }
+            check(excess>0 && std::abs(deficit/excess-1)<1e-9 &&
+                  state.max_kkt_residual<=1e-9 && state.ionized==(mode=="Ion"),
+                  "salt vapor trace or equilibrium residual");
+        }
+        const auto& state=direct_state(salts.points.back());
+        check(std::abs(state.pressure_Pa-(volume?584616.7910093:100000.))<.0002 &&
+              std::abs(state.properties.ideal_gas_volume_m3-(volume?.1:.58542682152149))<1e-9 &&
+              std::abs(amount(state,"KF(c)")-(volume?1.1852990053:1.1844081269))<1e-8 &&
+              std::abs(amount(state,"NaF(c)")-(volume?5.2046575348:5.2039408202))<1e-8 &&
+              std::abs(amount(state,"KCl(c)")-(volume?5.2029362330:5.1938653724))<1e-8 &&
+              std::abs(amount(state,"NaCl(c)")-(volume?1.1852069404:1.1838675130))<1e-8,
+              "halide solution equilibrium");
+        if(mode=="Noion")
+            check(std::abs(amount(state,"K")/(volume?4.42269016e-10:2.58865010e-9)-1)<1e-8 &&
+                  std::abs(amount(state,"Cl")/(volume?8.14811388e-10:4.77052289e-9)-1)<1e-8,
+                  "lost atomic vapor over two salts");
+        if(mode=="Ion") {
+            // With fixed Ar+ the free gas has a net negative charge.
+            // Independent halide activities and the charge equation give
+            // both anions. Dropping even F- violates charge tolerance.
+            const auto pinned=run("T=600,850,1100,[K]=1,[Na]=1,[Cl]=1,[F]=1,[Ar]=1,"
+                                  "MX1=k*K1F,k*NaF,MX2=k*K1Cl,k*NaCl,FIX=+1*Ar-.1;");
+            check(pinned.points.size()==3,"missing fixed-ion salt point");
+            for(const auto& pt:pinned.points) {
+                const auto& ions=direct_state(pt);
+                check(amount(ions,"Ar+")==.1 && amount(ions,"F-")>0 &&
+                      std::abs(ions.charge_residual_mol)<1e-12 && ions.max_kkt_residual<1e-9,
+                      "invalid charge over two salt solutions");
+            }
+            const auto& ions=direct_state(pinned.points.back());
+            check(std::abs(amount(ions,"e-")-(volume?.095851117036:.090182175086))<1e-10 &&
+                  std::abs(amount(ions,"Cl-")-(volume?.0041488672067:.0098177876232))<1e-10 &&
+                  std::abs(amount(ions,"F-")/(volume?1.57569280e-8:3.72908603e-8)-1)<1e-7 &&
+                  std::abs(amount(ions,"KF(c)")-(volume?1.1858636411:1.1857240953))<1e-8 &&
+                  std::abs(amount(ions,"KCl(c)")-(volume?5.2001210532:5.1870114980))<1e-8 &&
+                  std::abs(ions.pressure_Pa-(volume?594142.01527352:100000.))<.0002 &&
+                  std::abs(ions.properties.ideal_gas_volume_m3-(volume?.1:.59548748793645))<1e-9,
+                  "fixed ion halide partition");
+            // FIX of neutral K removes the atomic partial pressure
+            // needed for its starting potential. The molecular gases
+            // must still participate in the free material balances.
+            for(const auto* extra:{"K-.01","+1*Na-.1"}) {
+                const auto mixed=run("T=600,1100,[K]=1,[Na]=1,[Cl]=1,[F]=1,[Ar]=1,"
+                    "MX1=k*K1F,k*NaF,MX2=k*K1Cl,k*NaCl,FIX=+1*Ar-.1,"+std::string(extra)+";");
+                check(mixed.points.size()==2,"missing mixed FIX temperature");
+                for(const auto& pt:mixed.points) {
+                    const auto& gas=direct_state(pt);
+                    check(amount(gas,"Ar+")==.1 && amount(gas,"KCl")>0 &&
+                          (extra[0]=='K' ? amount(gas,"K")==.01 : amount(gas,"Na+")==.1) &&
+                          std::abs(gas.charge_residual_mol)<1e-12 && gas.max_kkt_residual<1e-9,
+                          "fixed gases changed in the molecular start");
+                }
+            }
+        }
+        // Removing the metal halide gases lets the ordinary Newton
+        // start meet bulk tolerances with a spurious trace composition.
+        const auto restricted=run("T=850,[K]=1,[Na]=1,[Cl]=1,[F]=1,[Ar]=1,"
+            "MX1=k*K1F,k*NaF,MX2=k*K1Cl,k*NaCl,DEL=NaF,Na2F2,Na3F3,NaCl,Na2Cl2,Na3Cl3,"
+            "Na2F1Cl,K1F,K2F2,K1Cl,K2Cl2,K2F1Cl,NaK1F2,NaK1Cl2,NaK1F1Cl;");
+        const auto& vapor=direct_state(restricted.points.at(0));
+        check(std::abs(amount(vapor,"K")/(volume?2.4210054e-14:1.0933754e-13)-1)<1e-6 &&
+              std::abs(amount(vapor,"Cl")/(volume?3.8694382e-14:1.7475171e-13)-1)<1e-6,
+              "bulk solution hid the metal or halogen vapor excess");
+        // At 600 K both oxide activities are far from the pure-phase
+        // seed. The excess Mn in the solution accounts for the oxygen
+        // bound in Fe2O3. Subtracting bulk amounts would lose precision.
+        const auto oxide=run("T=600,850,[Si]=1,[O]=3,[Fe]=2,[Mn]=1,[Ni]=1,[Ar]=4,"
+                             "MX1=k*SiO2,k*Fe2O3,MX2=k*Mn,k*Fe,k*Ni;");
+        const auto& cold=direct_state(oxide.points.at(0));
+        check(std::abs(amount(cold,"Mn(c)")/amount(cold,"Fe2O3(c)")-3)<1e-6 &&
+              std::abs(amount(cold,"Mn(c)")-7.65e-8)<1e-10 &&
+              std::abs(amount(direct_state(oxide.points.at(1)),"Fe2O3(c)")-3.691e-6)<6e-8,
+              "metal and oxide solutions failed at low temperature");
+        // DOSBox at 600 K and 1400 K. The active nickel aluminide changes
+        // while the same two solutions remain present.
+        const auto al=run("T=600,1400,[Si]=1,[O]=3,[Fe]=2,[Mn]=1,[Ni]=1,[Ar]=4,[Al]=2,"
+                          "MX1=k*Al2O3,k*SiO2,MX2=k*Mn,k*Fe,k*Ni;");
+        const auto& low=direct_state(al.points.at(0));
+        const auto& high=direct_state(al.points.at(1));
+        check(std::abs(amount(low,"Ni(c)")-1.80295)<.00015 &&
+              std::abs(amount(low,"SiO2(c)")-.0345391)<.00001 &&
+              amount(low,"Ni3Al(c)")>.046 && !amount(low,"NiAl(c)") &&
+              amount(high,"NiAl(c)")>.057 && !amount(high,"Ni3Al(c)") &&
+              std::abs(amount(high,"SiO2(c)")-.0429055)<.00001,"oxide solution changed the alloy split");
+        const auto alloy=run("T=1100,[Fe]=1,[Ni]=1,[K]=1,[Na]=1,[Ar]=1,[Cl]=2,"
+                             "MX2=k*K1Cl,k*NaCl,MX1=k*Fe,k*Ni;");
+        const auto& mixed=direct_state(alloy.points.at(0));
+        check(std::abs(amount(mixed,"Fe(c)")-(volume?3.4784971256:3.4784970385))<1e-8 &&
+              std::abs(amount(mixed,"KCl(c)")-(volume?3.4774596900:3.4751927304))<1e-8,
+              "alloy and chloride solution equilibrium");
+    }
+}
+
+void check_compound_coexistence(const std::filesystem::path& path) {
+    // At equilibrium with spinel the two activities obey
+    // x(1-x)=exp((g_spinel-g_alumina-g_magnesia)/RT).
+    const double fractions[]={.000598693915,.006422886552,.026793255756,
+                              .075589619437,.109049622376,.160497201113};
+    const double spinel[]={3.91946,3.884,3.75313,3.38857,3.08599,2.50440};
+    for(const std::string mode:{"Noion","Ion"})for(bool volume:{false,true})for(bool reverse:{false,true}) {
+        const auto run=[&](const std::string& feed) {
+            auto job=parse_dos("<"+mode+">"+(volume?"V=.1,":"P=.1,")+"T=400,600,850,1200,1400,1700,"+feed);
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            return execute_dos(job,{},nasa_species());
+        };
+        const auto report=run(reverse?"(40%MgO),(40%Al2O3),(20%Ar),MX2=K*MgO,K*Al2O3;":
+                                     "(40%Al2O3),(40%MgO),(20%Ar),MX1=K*Al2O3,K*MgO;");
+        check(report.job.mx_catalog && report.points.size()==6,"MX spinel catalog or grid");
+        for(size_t i=0;i<6;++i) {
+            const auto& state=direct_state(report.points.at(i));
+            const double a=amount(state,"Al2O3(c)"),b=amount(state,"MgO(c)");
+            check(std::abs(a/(a+b)-fractions[i])<1e-10 &&
+                  std::abs(amount(state,"MgAl2O4(c)")-spinel[i])<.0002 &&
+                  state.max_kkt_residual<=1e-9 && state.ionized==(mode=="Ion"),"MX spinel phase split");
+            const auto& props=state.properties;
+            double h=0,s=0,cp=0;
+            ElementVector atoms{};
+            for(const auto& item:state.amounts) {
+                const auto& row=find_species(report.job.mx_catalog->species,item.name);
+                const bool member=item.name=="Al2O3(c)" || item.name=="MgO(c)";
+                check(item.solution_group==(member?(reverse?2:1):0),"MX spinel group mapping");
+                if(!item.moles)continue;
+                for(size_t e=0;e<element_count;++e)atoms[e]+=row.atoms[e]*item.moles;
+                const auto q=nasa_properties(row,state.temperature_K);
+                double log_activity=0;
+                if(member)log_activity=std::log(item.moles/(a+b));
+                else if(!item.condensed)log_activity=std::log(item.moles)+
+                    std::log(gas_constant*state.temperature_K/(props.ideal_gas_volume_m3*standard_pressure));
+                h+=item.moles*q.h_J_mol;
+                s+=item.moles*(q.s_J_mol_K-gas_constant*log_activity);
+                cp+=item.moles*q.cp_J_mol_K;
+            }
+            for(size_t e=0;e<element_count;++e)
+                check(std::abs(atoms[e]-report.job.elements[e])<1e-9,"MX spinel element balance");
+            check(std::abs(h-props.enthalpy_J)<1e-5 && std::abs(s-props.entropy_J_per_K)<1e-8 &&
+                  std::abs(cp-props.frozen_heat_capacity_J_per_K)<1e-8 &&
+                  std::abs(h-state.temperature_K*s-props.gibbs_energy_J)<1e-5,"MX spinel properties");
+        }
+    }
+    // The Mg2SiO4 column consumes two MgO per SiO2. At 400 K
+    // both silicates are stable and the solution disappears.
+    for(const std::string mode:{"Noion","Ion"})for(bool volume:{false,true}) {
+        auto job=parse_dos("<"+mode+">"+(volume?"V=.1":"P=.1")+
+            ",T=400,1700,(40%MgO),(40%SiO2),(20%Ar),MX1=K*MgO,K*SiO2;");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        const auto& cold=direct_state(report.points.at(0));
+        const auto& hot=direct_state(report.points.at(1));
+        check(amount(cold,"MgO(c)")==0 && amount(cold,"SiO2(c)")==0 &&
+              std::abs(amount(cold,"MgSiO3(c)")-3.39004)<.0002 &&
+              std::abs(amount(cold,"Mg2SiO4(c)")-3.26722)<.0002,"MX competing silicates");
+        check(std::abs(amount(hot,"MgO(c)")-.268262)<.0002 &&
+              std::abs(amount(hot,"SiO2(c)")-1.82915)<.0002 &&
+              std::abs(amount(hot,"Mg2SiO4(c)")-4.82811)<.0002 && amount(hot,"MgSiO3(c)")==0,
+              "MX 2:1 silicate split");
+    }
+}
+
+void check_compound_activities(const std::filesystem::path& path) {
+    // The neutral start supplies only the ratio. Both inverse modes
+    // must recompute even very small charges on every accepted probe.
+    for(const std::string target:{"U=-8990.5581359988246","S=2.6433949122086675"}) {
+        auto job=parse_dos("<Ion>V=.1,"+target+",(40%Na2C1O3),(40%MgC1O3),(20%Ar),MX1=K*Na2C1O3,K*MgC1O3;");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        DosOptions opts;
+        opts.t_min=599.9;
+        opts.t_max=600.1;
+        opts.temperature_bounds_explicit=true;
+        const auto report=execute_dos(job,opts,nasa_species());
+        const auto& point=report.points.at(0);
+        const auto& state=job.uv?point.uv_result.value().tv_result:point.vs_result.value().tv_result;
+        check(state.ionized && std::abs(state.temperature_K-600)<1e-5 &&
+              std::abs(amount(state,"MgCO3(c)")-2.88968973)<1e-6 &&
+              std::abs(amount(state,"MgO(c)")-1.85448650)<1e-6 &&
+              std::abs(amount(state,"Na+")/1.638435297e-34-1)<1e-5 &&
+              std::abs(amount(state,"e-")/amount(state,"Na+")-1)<1e-9,
+              "MX neutral start replaced the final ion equilibrium");
+    }
+    // At low temperature two bulk carbonates leave vapor balances far
+    // below the scale of their amounts. Check the original properties
+    // independently to catch missing or double-counted mixing entropy.
+    for(const std::string mode:{"Noion","Ion"})for(bool volume:{false,true}) {
+        const auto run=[&](const std::string& tail) {
+            auto job=parse_dos("<"+mode+">"+(volume?"V=.1,":"P=.1,")+tail);
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            return execute_dos(job,{},nasa_species());
+        };
+        const auto report=run("T=400,600,(40%Na2C1O3),(40%K2C1O3),(20%Ar),MX2=K*Na2C1O3,K*K2C1O3;");
+        check(report.job.mx_catalog && report.points.size()==2,"MX carbonate catalog");
+        for(const auto& point:report.points) {
+            const auto& state=direct_state(point);
+            const auto& props=state.properties;
+            const double na=amount(state,"Na2CO3(c)"),k=amount(state,"K2CO3(c)");
+            check(std::abs(na-3.77399)<.0001 && std::abs(k-2.89425)<.0001 &&
+                  state.max_kkt_residual<1e-9 && state.ionized==(mode=="Ion"),"MX carbonate partition");
+            double h=0,s=0;
+            for(const auto& a:state.amounts) {
+                const bool member=a.name=="Na2CO3(c)" || a.name=="K2CO3(c)";
+                check(a.solution_group==(member?2:0),"MX carbonate phase index");
+                if(!a.moles)continue;
+                const auto& row=find_species(report.job.mx_catalog->species,a.name);
+                const auto q=nasa_properties(row,state.temperature_K);
+                double log_activity=0;
+                if(member)log_activity=std::log(a.moles/(na+k));
+                else if(!a.condensed)log_activity=std::log(a.moles)+
+                    std::log(gas_constant*state.temperature_K/(props.ideal_gas_volume_m3*standard_pressure));
+                h+=a.moles*q.h_J_mol;
+                s+=a.moles*(q.s_J_mol_K-gas_constant*log_activity);
+            }
+            check(std::abs(h-props.enthalpy_J)<1e-5 && std::abs(s-props.entropy_J_per_K)<1e-8 &&
+                  std::abs(h-state.temperature_K*s-props.gibbs_energy_J)<1e-5,"MX carbonate mixing properties");
+        }
+        const auto sulfates=run("T=400,(40%BeS1O4),(40%BaS1O4),(20%Ar),MX1=K*BeS1O4,K*BaS1O4;");
+        const auto& point=sulfates.points.at(0);
+        const auto& state=direct_state(point);
+        check(amount(state,"BeSO4(c)")>3.8 && amount(state,"BaSO4(c)")>1.7 && warned(point,"S8") &&
+              std::any_of(state.amounts.begin(),state.amounts.end(),[](const auto& a){return a.trace && a.name=="S8";}),
+              "MX sulfate gas trace");
+        if(volume) {
+            const auto nitrates=run("T=1700,(40%LiN1O3),(40%NaN1O3),(20%Ar),MX1=K*LiN1O3,K*NaN1O3;");
+            const auto& vapor=direct_state(nitrates.points.at(0));
+            check(amount(vapor,"LiNO3(c)")==0 && amount(vapor,"NaNO3(c)")==0 &&
+                  amount(vapor,"Li2O(c)")>2.8 && amount(vapor,"NaO2(c)")>4.,
+                  "MX missing inactive nitrates or competing oxides");
+        }
+    }
+}
+
+void check_compound_solutions(const std::filesystem::path& path) {
+    // Independent DOSBox runs. PrM prints amounts for members of MX1.
+    struct Pair { std::string axis,x,y; int t; double n1,n2; };
+    const Pair pairs[]{
+        {"P=.1","LiCl","NaCl",700,9.4353,6.8443},
+        {"P=.1","LiCl","NaCl",1350,9.04933,6.65788},
+        {"V=.1","LiCl","NaCl",1350,9.37101,6.81354},
+        {"P=.1","CuO","Al2O3",1200,5.02103,3.92306},
+        {"V=.1","CaCl2","MgCl2",1300,3.60402,4.18843}
+    };
+    for(const auto& [axis,x,y,t,n1,n2]:pairs) {
+        auto job=parse_dos("<Noion>"+axis+",T="+std::to_string(t)+",(40%"+x+"),(40%"+y+
+                           "),(20%Ar),MX1=k*"+x+",k*"+y+";");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        const auto& point=report.points.at(0);
+        const auto& state=direct_state(point);
+        check(report.job.mx_catalog && !point.astra_intervals.empty() && state.max_kkt_residual<1e-8 &&
+              std::count_if(state.amounts.begin(),state.amounts.end(),[](const auto& a){return a.solution_group==1;})==2 &&
+              std::abs(amount(state,x+"(c)")-n1)<.001 && std::abs(amount(state,y+"(c)")-n2)<.001,
+              "MX salt or oxide solution differs from DOSBox");
+    }
+}
+
+void check_metal_mx_ranges() {
+    struct Reference { std::string symbol; double melting,lo=300,hi=6000; };
+    const Reference metals[]{
+        {"Ag",1235.08},{"Mn",1519.},{"Fe",1809.},{"Ni",1728.},{"Cu",1358.},
+        {"Al",933.61},{"Cr",2130.},{"Ti",1944.},{"Co",1768.},{"Nb",2750.},
+        {"Si",1690.,298.15},{"Ca",1115.,298.15},{"Li",453.69,298.15},
+        {"Pb",600.65,300.,3600.},{"Rb",312.47,100.,2100.},{"Ba",1000.,80.}
+    };
+    for(const auto& [symbol,melting,minimum,maximum]:metals) {
+        auto job=parse_dos("<Noion>P=.1,I=100,["+symbol+"]=1,[Ar]=1,MX1=K*"+symbol+";");
+        auto catalog=std::make_shared<DosMxCatalog>();
+        catalog->species={{symbol+"(c)",inputs({symbol}),true,{{50,6500,{}}},false,0,""}};
+        job.mx_catalog=catalog;
+        const auto covered=[&](double lo,double hi) {
+            DosOptions opts;
+            opts.t_min=lo;
+            opts.t_max=hi;
+            return mx_catalog_gap(job,opts,{{job.elements},{}},nullptr).empty();
+        };
+        check(covered(minimum,melting-.001) && covered(melting+.001,maximum),"MX lost verified metal phases");
+        check(!covered(minimum-1,minimum+1) && !covered(melting-1,melting) && !covered(melting,melting+1) &&
+              !covered(melting-1,melting+1) && !covered(maximum-1,maximum+1),"MX ambiguous metal phase accepted");
+        catalog->species.front().intervals.front().maximum_K=melting+10;
+        check(!covered(melting+1,melting+11),"MX phase reference extended BAS coverage");
+    }
     check(std::none_of(nasa_species().begin(),nasa_species().end(),[](const auto& sp){
         return sp.name=="Ag(cr)" || sp.name=="Ag(L)";
     }),"MX Ag phase reference leaked into NASA products");
+}
+
+void check_metal_solutions(const std::filesystem::path& path) {
+    // Independent DOSBox runs at 0.1 MPa. Match condensed amounts,
+    // including pairs absent from the embedded thermodynamic subset.
+    struct Pair { std::string left,right; int temperature; double n1,n2; };
+    const Pair pairs[]{
+        {"Co","Ni",2300,6.3328,6.33106},{"Ti","Cr",2400,7.14799,6.9956},
+        {"Al","Zn",1100,7.55803,5.8292},{"Li","Ca",1500,8.31471,10.121}
+    };
+    for(const auto& [x,y,t,n1,n2]:pairs) {
+        auto job=parse_dos("<Noion>P=.1,T="+std::to_string(t)+",["+x+"]=1,["+y+"]=1,[Ar]=1,MX1=k*"+x+",k*"+y+";");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        const auto& state=direct_state(report.points.at(0));
+        check(report.job.mx_catalog && state.max_kkt_residual<1e-8 &&
+              std::abs(amount(state,x+"(c)")-n1)<.002 && std::abs(amount(state,y+"(c)")-n2)<.002,
+              "MX solid/liquid reference or binary amount differs from DOSBox");
+    }
+    // Mn/Fe/Ni is the three-member MX2 example in the ASTRA manual.
+    // DOSBox prints the mole fraction of an MX2 component with PrM.
+    for(const std::string mode:{"Noion","Ion"})for(bool volume:{false,true})for(bool copper:{false,true}) {
+        const std::string metal=copper?"Cu":"Mn";
+        auto job=parse_dos("<"+mode+"<PrM>"+(volume?"V=.1":"P=.1")+",T=1200,2000,2300,"
+            "[Fe]=1,[Ni]=1,["+metal+"]=1,[Ar]=1,MX2=k*"+metal+",k*Fe,k*Ni;");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        check(report.job.mx_catalog && report.points.size()==3,"MX missing metal series");
+        const double fraction[]={.333333,copper?(volume?.333294:.333033):(volume?.332146:.323628),
+                                  copper?(volume?.332970:.330097):(volume?.327260:.270417)};
+        for(size_t i=0;i<3;++i) {
+            const auto& p=report.points[i];
+            const auto& state=direct_state(p);
+            double total=0;
+            for(const auto& a:state.amounts) {
+                if(a.condensed)check(a.solution_group==2,"MX metal assigned to wrong solution");
+                if(a.solution_group==2)total+=a.moles;
+            }
+            const auto component=metal+"(c)";
+            const bool bas=mode=="Ion" ?
+                std::any_of(p.ion_species_sources.begin(),p.ion_species_sources.end(),[&](const auto& source){
+                    return source.species==component && source.source=="ASTRA.BAS";
+                }) :
+                std::any_of(p.astra_intervals.begin(),p.astra_intervals.end(),[&](const auto& source){
+                    return source.species==component && source.active;
+                });
+            check(bas && state.ionized==(mode=="Ion") && state.max_kkt_residual<1e-8 &&
+                  total>0 && std::abs(amount(state,component)/total-fraction[i])<3e-6,
+                  "MX metal phase, catalog or mole fraction differs from DOSBox");
+        }
+    }
 }
 
 void check_silver_solution(const std::filesystem::path& path) {
@@ -1828,7 +3497,7 @@ void check_silicon_mx_ranges() {
         DosOptions opts;
         opts.t_min=lo;
         opts.t_max=hi;
-        return mx_catalog_gap(job,opts,{job.elements},nullptr).empty();
+        return mx_catalog_gap(job,opts,{{job.elements},{}},nullptr).empty();
     };
     check(covered(300,1500) && covered(1000,1500),"MX lost solid silicon or silica at a solid transition");
     check(!covered(299,300) && !covered(1500,1690) && !covered(1690,1750) &&
@@ -1850,6 +3519,54 @@ void check_silicon_mx_ranges() {
 }
 
 void check_silicon_solution(const std::filesystem::path& path) {
+    // At 1690 K the Si reference has both phases. Only this point needs
+    // NASA, which has no SiO2 fit there. Neither solid/solid join is lost.
+    const auto run=[&](const std::string& axis) {
+        auto job=parse_dos("<Noion>V=.01,T="+axis+",[Si]=2,[O]=1,MX1=K*Si,K*SiO2;");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        return execute_dos(job,{},nasa_species());
+    };
+    // When every state falls back, the phase responsible for that
+    // decision can differ by temperature even in a single composition.
+    for(const bool reversed:{false,true}) {
+        const auto all=run(reversed?"1996,1690":"1690,1996");
+        check(!all.job.mx_catalog && all.points.size()==2 && all.status=="partial",
+              "MX all-NASA fallback should preserve the series");
+        const auto& silicon=all.points[reversed?1:0];
+        const auto& silica=all.points[reversed?0:1];
+        check(!silicon.error.empty() && silica.output &&
+              warned(silicon,"K*Si ") && !warned(silicon,"K*SiO2") &&
+              warned(silica,"K*SiO2") && !warned(silica,"K*Si ") &&
+              warned(silicon,"NASA") && warned(silica,"NASA"),
+              "MX all-NASA series attributed another point's phase gap");
+    }
+    const auto mixed=run("848,1200,1690");
+    check(mixed.job.mx_catalog && mixed.points.size()==3 && mixed.status=="partial",
+          "MX silicon transition displaced the entire BAS series");
+    for(size_t i=0;i<3;++i) {
+        const auto single=run(i==0?"848":i==1?"1200":"1690");
+        const auto& expected=single.points.at(0);
+        const auto& point=mixed.points[i];
+        check(!point.skipped && point.candidates==expected.candidates,"MX silicon series changed standalone candidates");
+        if(i==2) {
+            check(point.catalog==DosPoint::Catalog::nasa && warned(point,"NASA") &&
+                  point.astra_intervals.empty() && !point.output && !expected.output &&
+                  !expected.error.empty() && point.error==expected.error,"MX ambiguous Si point lost NASA failure");
+            continue;
+        }
+        const auto& state=direct_state(point);
+        const auto& reference=direct_state(expected);
+        check(point.catalog==DosPoint::Catalog::bas && !warned(point,"NASA") && !point.astra_intervals.empty() &&
+              state.temperature_K==(i==0?848:1200) && state.pressure_Pa==reference.pressure_Pa &&
+              state.properties.enthalpy_J==reference.properties.enthalpy_J && state.amounts.size()==reference.amounts.size(),
+              "MX solid join differs from standalone BAS result");
+        for(size_t j=0;j<state.amounts.size();++j) {
+            const auto& actual=state.amounts[j];
+            const auto& wanted=reference.amounts[j];
+            check(actual.name==wanted.name && actual.solution_group==wanted.solution_group && actual.moles==wanted.moles,
+                  "MX silicon fallback affected neighboring product or phase");
+        }
+    }
     const double temperatures[]{1000,1200,1300,1400,1500};
     for(bool ion:{false,true})for(const std::string volume:{".01",".000001",".1"}) {
         auto job=parse_dos(std::string(ion?"<Ion<PrFull>":"<Noion<PrFull>")+"V="+volume+
@@ -1984,6 +3701,772 @@ void check_fluoride_solutions(const std::filesystem::path& path) {
     }
 }
 
+void check_alkali_solution_fixed_vapor(const std::filesystem::path& path) {
+    // PNoion0, PIon0, VNoion0 and VIon0 in DOSBox. The gas K is fixed,
+    // while K(c) shares the alkali solution with Na(c).
+    struct Reference { double t,p_MPa,v,k,na,vapor_na,nak; };
+    const Reference dos[]{
+        {850,.1,.70151,9.78561,9.67322,.10799,.0138722},
+        {1000,.1,.909739,9.6272,8.6232,.930064,.172283},
+        {1200,.1,1.68865,8.01011,2.51081,5.1666,1.78938},
+        {850,6.9284,.01,9.79929,9.79866,.0015483,.0001978},
+        {1000,8.16053,.01,9.79759,9.78685,.0108126,.0018995},
+        {1200,9.86206,.01,9.78491,9.71343,.0638675,.0145798}
+    };
+    const auto calculate=[&](const std::string& source) {
+        auto job=parse_dos(source);
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        auto report=execute_dos(job,{},nasa_species());
+        check(report.job.mx_catalog && report.job.local_astra_catalog_source=="ASTRA.BAS","MX gas FIX lost BAS");
+        return report;
+    };
+    for(bool ion:{false,true}) {
+        const auto run=[&](const std::string& axes) {
+            auto report=calculate(std::string(ion?"<Ion<PrFull>":"<Noion<PrFull>")+axes+
+                                  ",[Ar]=1,[K]=1,[Na]=1,MX1=K*K,K*Na,FIX=K-.001;");
+            check(report.fixed_species.size()==1 && report.fixed_species[0].first=="K" &&
+                  report.fixed_species[0].second==.001,"MX lost the BAS gas FIX");
+            return report;
+        };
+        for(bool volume:{false,true}) {
+            const auto report=run(volume?"V=.01,T=850,1000,1200":"P=.1,T=850,1000,1200");
+            check(report.points.size()==3,"missing MX gas FIX point");
+            for(size_t i=0;i<3;++i) {
+                const auto& ref=dos[(volume?3:0)+i];
+                const auto& state=direct_state(report.points[i]);
+                check(state.temperature_K==ref.t && state.ionized==ion && state.ideal_solution_model &&
+                      state.max_kkt_residual<=1e-8 && state.input_element_moles==report.job.elements,
+                      "MX gas FIX equilibrium or feed");
+                Balance charge;
+                ElementVector totals{};
+                std::map<std::string,double> n;
+                double gas=0;
+                for(const auto& a:state.amounts) {
+                    const auto& row=find_species(report.job.mx_catalog->species,a.name);
+                    check(a.moles>=0 && a.condensed==row.condensed && a.charge==row.charge &&
+                          a.solution_group==((a.name=="Na(c)" || a.name=="K(c)")?1:0) &&
+                          n.emplace(a.name,a.moles).second,"invalid or duplicate MX gas FIX product");
+                    if(!a.condensed)gas+=a.moles;
+                    for(size_t e=0;e<element_count;++e)totals[e]+=a.moles*row.atoms[e];
+                    charge.add(a.charge*a.moles);
+                }
+                for(size_t e=0;e<element_count;++e)
+                    check(std::abs(totals[e]-report.job.elements[e])<1e-8,"MX gas FIX atom balance");
+                check(n.at("K")==.001 && (ion?charge.trace_matches():charge.matches()) &&
+                      std::abs(gas*gas_constant*ref.t/state.pressure_Pa-state.properties.ideal_gas_volume_m3)<1e-9,
+                      "MX gas FIX amount, charge or volume");
+                check(std::abs(state.pressure_Pa/(ref.p_MPa*1e6)-1)<4e-5 &&
+                      std::abs(state.properties.ideal_gas_volume_m3/ref.v-1)<6e-5 &&
+                      std::abs(n.at("K(c)")-ref.k)<1e-4 && std::abs(n.at("Na(c)")-ref.na)<1e-4 &&
+                      std::abs(n.at("Na")-ref.vapor_na)<1e-4 && std::abs(n.at("NaK")-ref.nak)<1e-4,
+                      "MX gas FIX differs from DOSBox");
+                if(!ion && !volume && i==0) {
+                    // Independent BAS sums include the fixed gas and mixing entropy.
+                    const auto& p=state.properties;
+                    check(std::abs(p.enthalpy_J-500368.20792)<1e-3 &&
+                          std::abs(p.entropy_J_per_K-3756.57225266)<1e-6 &&
+                          std::abs(p.gibbs_energy_J+2692718.20684)<1e-3 &&
+                          std::abs(p.frozen_heat_capacity_J_per_K-778.79002505)<1e-6,
+                          "MX fixed vapor thermodynamic properties");
+                }
+                if(volume || i!=1)continue;
+                std::ostringstream axes;
+                axes.precision(17);
+                axes<<"V="<<state.properties.ideal_gas_volume_m3<<",T=1000";
+                const auto replay=run(axes.str());
+                const auto& tv=direct_state(replay.points.at(0));
+                check(std::abs(tv.pressure_Pa/state.pressure_Pa-1)<1e-8 &&
+                      std::abs(tv.properties.enthalpy_J/state.properties.enthalpy_J-1)<1e-8 &&
+                      std::abs(tv.properties.entropy_J_per_K/state.properties.entropy_J_per_K-1)<1e-8,
+                      "MX gas FIX P,T to V,T round trip changed pressure, H or S");
+            }
+        }
+    }
+    // These pairs of DOS spellings give identical states in DOSBox.
+    for(const std::string name:{"K*Na","12*Na","Ar9,Na2","+2*Ar,Na2","Na2"}) {
+        const auto report=calculate("<Noion>P=.1,T=850,1000,1200,[Ar]=1,[K]=1,[Na]=1,"
+                                    "MX1=K*K,FIX=K-.001,DEL="+name+";");
+        const bool condensed=name=="K*Na" || name=="12*Na";
+        check(report.excluded_species==std::vector<std::string>{condensed?"Na(c)":"Na2"} &&
+              report.points.size()==3,"MX DEL list did not retain only the active exclusion");
+        const auto ignored=std::any_of(report.warnings.begin(),report.warnings.end(),
+            [](const std::string& w){return w.find("DEL=Ar9")!=std::string::npos;});
+        check(ignored==(name=="Ar9,Na2"),"missing or spurious MX DEL warning");
+        for(size_t i=0;i<report.points.size();++i) {
+            const auto& state=direct_state(report.points[i]);
+            const double gas_del[]={516.181,927.013,1750.34};
+            const double phase_del[]={1312.52,1534.47,1731.79};
+            const auto& excluded=report.excluded_species.front();
+            check(std::none_of(state.amounts.begin(),state.amounts.end(),
+                  [&](const auto& a){return a.name==excluded;}) &&
+                  std::abs(state.properties.enthalpy_J/1000-(condensed?phase_del[i]:gas_del[i]))<.04,
+                  "MX DEL changed source or did not match DOSBox enthalpy");
+        }
+    }
+    // DOSBox P,I / V,U / P,S / V,S controls from the same feed. In
+    // particular, the entropies include K at its actual partial pressure.
+    const char* axes[]{"P=.1,I=720.784","V=.01,U=524.774","P=.1,S=3.99273","V=.01,S=3.51048"};
+    for(bool ion:{false,true})for(unsigned i=0;i<4;++i) {
+        const auto report=calculate(std::string(ion?"<Ion>":"<Noion>")+axes[i]+
+            ",[Ar]=1,[K]=1,[Na]=1,MX1=K*K,K*Na,FIX=K-.001;");
+        const auto& point=report.points.at(0);
+        check(point.error.empty() && !point.skipped,"MX with gas FIX lost an inverse state");
+        const auto& state=i==3 ? point.vs_result.value().tv_result : i==2 ? point.ps_result.value().tp_result :
+            i==1 ? point.uv_result.value().tv_result :
+            std::get<SingleSnapshot>(point.output.value().snapshot.value().result).hp_result.value().tp_result;
+        const double reference=i==3 ? 999.997 : (i==2 && !ion) ? 999.999 : 1000;
+        check(std::abs(state.temperature_K-reference)<.02 && state.ideal_solution_model &&
+              state.ionized==ion && amount(state,"K")==.001 &&
+              amount(state,"K(c)")>9 && amount(state,"Na(c)")>8 &&
+              std::find(point.candidates.begin(),point.candidates.end(),"K")==point.candidates.end(),
+              "MX inverse with fixed neutral gas differs from DOSBox");
+    }
+    // With neutral Ar fixed, the remaining Ar must be carried by Ar+.
+    {
+        const auto report=calculate("<Ion>P=.1,T=850,[Ar]=1,[K]=1,[Na]=1,MX1=K*K,K*Na,FIX=Ar-1;");
+        const auto& state=direct_state(report.points.at(0));
+        Balance charge;
+        std::map<std::string,double> n;
+        for(const auto& a:state.amounts) {
+            check(n.emplace(a.name,a.moles).second,"duplicate MX argon product");
+            charge.add(a.charge*a.moles);
+        }
+        check(state.ionized && state.ideal_solution_model && state.max_kkt_residual<=1e-8 &&
+              n.at("Ar")==1 && std::abs(n.at("Ar+")-8.80045586)<1e-8 &&
+              std::abs(n.at("e-")-8.80045586)<1e-8 && charge.trace_matches(),
+              "MX neutral Ar FIX lost the charged carrier or electron");
+    }
+    const auto fixed_gas=calculate("<Noion>P=.1,T=1000,[K]=1,MX1=K*K,DEL=K*K,FIX=K-25.576559594662683;");
+    check(amount(direct_state(fixed_gas.points.at(0)),"K")==25.576559594662683 &&
+          std::any_of(fixed_gas.warnings.begin(),fixed_gas.warnings.end(),[](const auto& w) {
+              return w.find("DEL=K*K исключает компонент")!=std::string::npos;
+          }),"full FIX lost its gas or the MX exclusion warning");
+    // DOSBox leaves a single sodium component in its original group.
+    for(const std::string mode:{"<Noion>","<Ion>"})for(const bool second:{false,true}) {
+        const auto report=calculate(mode+"P=.1,T=850,1000,1200,[Ar]=1,[K]=1,[Na]=1,"+
+            (second?"MX1=K*K,MX2=K*Na":"MX1=K*K,K*Na")+",DEL=K*K;");
+        check(report.job.mx_catalog && report.points.size()==3,"MX DEL lost the BAS series");
+        for(size_t i=0;i<3;++i) {
+            const auto& state=direct_state(report.points.at(i));
+            check(std::abs(state.properties.enthalpy_J/1000-std::array<double,3>{1345.69,1892.92,2429.41}[i])<.06 &&
+                  amount(state,"K")>8 && std::none_of(state.amounts.begin(),state.amounts.end(),[](const auto& a) {
+                      return a.name=="K(c)";
+                  }),"DEL did not remove only condensed potassium");
+            const auto sodium=std::find_if(state.amounts.begin(),state.amounts.end(),[](const auto& a){return a.name=="Na(c)";});
+            check(sodium!=state.amounts.end() && sodium->solution_group==(second?2u:1u) &&
+                  std::abs(sodium->moles-std::array<double,3>{8.89936,3.85542,0}[i])<.0005,
+                  "MX DEL changed sodium group or amount");
+        }
+    }
+    // With only Na2 and NaK left in the vapor, use the mass-action
+    // equations for their partial pressures and both atomic balances
+    // as an independent reference. The solution disappears at 1418.2674 K.
+    for(bool volume:{false,true}) {
+        const auto report=calculate(std::string(volume?"<Noion>V=.01,T=400,850,1950":"<Noion>P=.1,T=850,1418,1425")+
+            ",(3.9948%Ar),(50%K),(46.0052%Na),MX1=K*K,K*Na,FIX=Ar-1,DEL=K,Na;");
+        struct Dimer { double na2,nak; };
+        const Dimer dimers[]{
+            {.000410497447036878,.00133199763136239},
+            {3.61558671311685,12.7452194731344},
+            {3.61144084442136,12.7882797973313},
+            {1.07895242714342e-13,1.65518938068236e-12},
+            {5.79832094488474e-5,.000188145555005051},
+            {.278842901803699,.379742994019914}
+        };
+        check(report.points.size()==3,"MX molecular vapor series");
+        for(size_t i=0;i<3;++i) {
+            const auto& state=direct_state(report.points[i]);
+            const auto& ref=dimers[i+(volume?3:0)];
+            std::map<std::string,double> n;
+            for(const auto& item:state.amounts)n.emplace(item.name,item.moles);
+            const auto gas=1+n.at("Na2")+n.at("NaK");
+            check(n.size()==5 && n.at("Ar")==1 && state.max_kkt_residual<=1e-8 &&
+                  std::abs(n.at("Na2")/ref.na2-1)<1e-8 && std::abs(n.at("NaK")/ref.nak-1)<1e-8 &&
+                  std::abs(n.at("Na(c)")+2*ref.na2+ref.nak-report.job.elements[*element_index("Na")])<1e-8 &&
+                  std::abs(n.at("K(c)")+ref.nak-report.job.elements[*element_index("K")])<1e-8 &&
+                  (volume || i!=2 || (n.at("K(c)")==0 && n.at("Na(c)")==0)) &&
+                  std::abs(state.pressure_Pa/(volume ? gas*gas_constant*state.temperature_K/.01 : 1e5)-1)<1e-9,
+                  "MX molecular vapor did not match mass action with fixed Ar");
+        }
+        // Free Ar must give the same result as prescribing its inventory.
+        const auto pressure=volume?"V=.01":"P=.1";
+        const std::string base=std::string("<Noion>")+pressure+",T=1700,[Ar]=1,[K]=1,[Na]=1,MX1=K*K,K*Na,DEL=K,Na";
+        const auto free=calculate(base+";");
+        const auto pinned=calculate(base+",FIX=Ar-9.800455858403799;");
+        const auto& state=direct_state(free.points.at(0));
+        const auto& reference=direct_state(pinned.points.at(0));
+        check(state.max_kkt_residual<=1e-8 && std::abs(state.pressure_Pa/reference.pressure_Pa-1)<1e-8,
+              "free MX carrier pressure");
+        for(const auto& a:state.amounts)
+            check(std::abs(a.moles-amount(reference,a.name))<1e-8,"free MX carrier changed the solution");
+    }
+    // All gas is fixed. Only the two solution amounts remain free.
+    for(bool volume:{false,true}) {
+        const auto report=calculate(std::string(volume?"<Noion>V=.01":"<Noion>P=.1")+
+                                    ",T=1000,[K]=1,[Na]=1,MX1=K*K,K*Na,FIX=K-.001,Na-.1,DEL=NaK,Na2;");
+        const auto& state=direct_state(report.points.at(0));
+        std::map<std::string,double> n;
+        for(const auto& a:state.amounts) {
+            check(a.solution_group==(a.condensed?1:0),"wrong MX group for fully fixed vapor");
+            n.emplace(a.name,a.moles);
+        }
+        const double pv=.101*gas_constant*1000;
+        check(state.ideal_solution_model && !state.ionized && state.max_kkt_residual<=1e-8 &&
+              state.amounts.size()==4 && n.at("K")==.001 && n.at("Na")==.1 &&
+              std::abs(n.at("K(c)")+.001-report.job.elements[*element_index("K")])<1e-8 &&
+              std::abs(n.at("Na(c)")+.1-report.job.elements[*element_index("Na")])<1e-8 &&
+              std::abs(state.pressure_Pa/(volume?pv/.01:1e5)-1)<1e-9 &&
+              std::abs(state.properties.ideal_gas_volume_m3/(volume?.01:pv/1e5)-1)<1e-9,
+              "MX did not preserve the all-fixed vapor and free solution");
+    }
+}
+
+void check_alkali_solution_fixed_cations(const std::filesystem::path& path) {
+    // The corresponding DOSBox jobs hang or lose charge balance. Check the
+    // thermodynamic conditions independently from the returned amounts.
+    struct Case { const char* text; std::vector<std::pair<std::string,double>> fixed; };
+    const Case cases[]{
+        {"+1*Ar-1",{{"Ar+",1}}},
+        {"+1*K-.001",{{"K+",.001}}},
+        {"+1*Na-.1",{{"Na+",.1}}},
+        {"+1*K-.001,Ar-1",{{"K+",.001},{"Ar",1}}},
+        {"+1*Ar-1,Ar-.1",{{"Ar+",1},{"Ar",.1}}},
+        {"+1*K-.001,K-.001",{{"K+",.001},{"K",.001}}},
+        {"K-.001,+1*K-.001,Na-.001,+1*Na-.001",{{"K",.001},{"K+",.001},{"Na",.001},{"Na+",.001}}}
+    };
+    const auto mass=[](const char* symbol){return atomic_mass_g_mol(*element_index(symbol)).value();};
+    const double feed=1000/(mass("Ar")+mass("K")+mass("Na"));
+    for(bool volume:{false,true})for(const auto& test:cases) {
+        const bool both=test.fixed.size()==4;
+        auto job=parse_dos(std::string("<Ion<InSI<PrSI<PrM<PrFull>\r\n")+(volume?"V=.01":"P=.1")+
+            (both?",T=1450,1500,1800":",T=850,1000,1200")+",[Ar]=1,[K]=1,[Na]=1,\r\nMX1=K*K,K*Na,FIX="+test.text+";");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        check(report.job.mx_catalog && report.job.local_astra_catalog_source=="ASTRA.BAS" &&
+              report.fixed_species==test.fixed && report.points.size()==3,"MX cation FIX source or constraints");
+        const auto fixed=[&](const char* name) {
+            return std::any_of(test.fixed.begin(),test.fixed.end(),[&](const auto& f){return f.first==name;});
+        };
+        size_t i=0;
+        for(double t:both ? std::array<double,3>{1450,1500,1800} : std::array<double,3>{850,1000,1200}) {
+            const auto& point=report.points[i++];
+            if(fixed("Ar") && fixed("Ar+")) {
+                check(!point.skipped && !point.output && point.error.find("нет свободного вещества с элементом Ar")!=std::string::npos,
+                      "MX accepted unassigned Ar after fixing both carriers");
+                continue;
+            }
+            const auto& state=direct_state(point);
+            const auto& p=state.properties;
+            check(state.ionized && state.ideal_solution_model && state.temperature_K==t &&
+                  state.max_kkt_residual<=1e-8 && state.input_element_moles==job.elements,
+                  "MX cation FIX equilibrium or feed");
+            const double liquid=amount(state,"K(c)")+amount(state,"Na(c)");
+            std::map<std::string,double> n,mu;
+            double gas=0,h=0,s=0,cp=0;
+            for(const auto& a:state.amounts) {
+                const auto& row=find_species(report.job.mx_catalog->species,a.name);
+                check(n.emplace(a.name,a.moles).second && a.moles>=0 && a.charge==row.charge &&
+                      a.condensed==row.condensed && a.solution_group==(a.condensed?1:0),
+                      "invalid or duplicate MX cation product");
+                const auto q=nasa_properties(row,t);
+                // Dimensionless potentials from partial pressures or solution
+                // fractions. For an absent liquid retain its pure reference.
+                double log_activity=0;
+                if(!a.condensed) {
+                    gas+=a.moles;
+                    log_activity=std::log(a.moles*gas_constant*t/(p.ideal_gas_volume_m3*standard_pressure));
+                } else if(liquid>0)log_activity=std::log(a.moles/liquid);
+                const double entropy=q.s_J_mol_K-gas_constant*log_activity;
+                mu[a.name]=(q.h_J_mol/t-entropy)/gas_constant;
+                h+=a.moles*q.h_J_mol;
+                s+=a.moles*entropy;
+                cp+=a.moles*q.cp_J_mol_K;
+            }
+            for(const auto& [name,moles]:test.fixed)
+                check(n.at(name)==moles,"MX cation FIX changed a prescribed amount");
+            check(std::abs(n.at("Ar")+n.at("Ar+")-feed)<1e-8 &&
+                  std::abs(n.at("Na")+n.at("Na+")+2*n.at("Na2")+n.at("NaK")+n.at("Na(c)")-feed)<1e-8 &&
+                  std::abs(n.at("K")+n.at("K+")+2*n.at("K2+")+n.at("NaK")+n.at("K(c)")-feed)<1e-8,
+                  "MX cation FIX atom balance");
+            const double ions=n.at("Ar+")+n.at("Na+")+n.at("K+")+n.at("K2+");
+            check(n.at("e-")>0 && std::abs(ions/n.at("e-")-1)<1e-9 &&
+                  std::abs(state.charge_residual_mol)<1e-9*ions,"MX cation FIX charge balance");
+            check((volume?std::abs(p.ideal_gas_volume_m3/.01-1)<1e-9:state.pressure_Pa==1e5) &&
+                  std::abs(state.pressure_Pa*p.ideal_gas_volume_m3/(gas*gas_constant*t)-1)<1e-9,
+                  "MX cation FIX gas equation");
+            check(std::abs(h-p.enthalpy_J)<1e-5 && std::abs(s-p.entropy_J_per_K)<1e-8 &&
+                  std::abs(h-t*s-p.gibbs_energy_J)<1e-5 && std::abs(cp-p.frozen_heat_capacity_J_per_K)<1e-9,
+                  "MX cation FIX mixture properties");
+            // Only free species participate in mass action. If K is fixed,
+            // infer the K potential from NaK and Na instead of atomic K.
+            // With both neutral gases fixed the free Na2 sets the sodium potential.
+            const double na=fixed("Na")?mu.at("Na2")/2:mu.at("Na");
+            const double k=fixed("K")?mu.at("NaK")-na:mu.at("K"),e=mu.at("e-");
+            if(both && t>=1500) {
+                // Independent balance and mass-action solution for the BAS gas
+                // and liquid with the ASTRA electron. The liquid is K-rich at
+                // 0.1 MPa, but close to equimolar at the specified volume.
+                const double sodium=volume ? (t==1500 ? 9.633126474635 : 9.277120236709) :
+                                             (t==1500 ? .114493405435 : .008269195083);
+                check(std::abs(n.at("Na(c)")-sodium)<1e-8,"MX lost the active K/Na solution with fixed vapors");
+            }
+            check(std::abs(mu.at("Na2")-2*na)<1e-8 && std::abs(mu.at("NaK")-na-k)<1e-8 &&
+                  std::abs(mu.at("K2+")+e-2*k)<1e-8 &&
+                  (fixed("K+") || std::abs(mu.at("K+")+e-k)<1e-8) &&
+                  (fixed("Na+") || std::abs(mu.at("Na+")+e-na)<1e-8) &&
+                  (fixed("Ar") || fixed("Ar+") || std::abs(mu.at("Ar+")+e-mu.at("Ar"))<1e-8),
+                  "MX cation FIX gas chemical potentials");
+            const double dk=k-mu.at("K(c)"),dna=na-mu.at("Na(c)");
+            check(liquid>0 ? std::abs(dk)<1e-8 && std::abs(dna)<1e-8 :
+                  std::exp(dk)+std::exp(dna)<=1+1e-8,"MX cation FIX solution stability");
+        }
+    }
+}
+
+void check_alkali_solution_fixed_condensate(const std::filesystem::path& path) {
+    // DOSBox P,T and V,T series at 1100, 1200, 1300 K. For metals compare
+    // the vapors. In the chloride feed compare both solution components.
+    struct Reference { double v_or_p_MPa,k,na,h_kJ,s_kJ_K,cp_kJ_K; };
+    struct Series {
+        std::string feed,fixed;
+        bool chlorides;
+        Reference pressure[3],volume[3];
+    };
+    const Series cases[]{
+        {"[Ar]=1,[K]=1,[Na]=1,MX1=K*K,FIX=K*Na-1;","Na(c)",false,
+         {{2.50414,9.19329,7.36373,2246.83,5.51373,.616214},
+          {2.77349,9.43736,7.95563,2337.68,5.59288,.617301},
+          {3.02958,9.57255,8.28271,2415.66,5.65535,.618461}},
+         {{14.0181,.181232,1.34309,1307.77,3.80023,.707473},
+          {15.76,.339124,1.72607,1417.32,3.88036,.71256},
+          {17.6605,.567213,2.10268,1532.84,3.9576,.717809}}},
+        {"[Ar]=1,[K]=1,[Na]=1,MX1=K*Na,FIX=K*K-1;","K(c)",false,
+         {{2.49559,8.19754,8.17231,2258.73,5.51595,.618683},
+          {2.76792,8.43886,8.84254,2352.73,5.59785,.620681},
+          {3.02589,8.57312,9.214,2432.74,5.66195,.622825}},
+         {{17.0711,7.79272,.0575773,1416.72,3.85453,.690832},
+          {18.7045,7.50912,.128205,1502.87,3.91524,.69093},
+          {20.418,7.23153,.249112,1594.65,3.97496,.691506}}},
+        {"[Ar]=1,[K]=1,[Na]=1,[C]=.2,MX1=K*K,K*Na,FIX=K*C-1;","C(c)",false,
+         {{2.45154,8.97913,7.24408,2235.59,5.41512,.648942},
+          {2.71544,9.21862,7.82732,2329.3,5.49677,.650895},
+          {2.9663,9.3513,8.14969,2410.42,5.56174,.65249}},
+         {{8.87598,.0948744,.0274359,714.351,3.52372,.825825},
+          {9.80991,.177181,.0612223,808.637,3.59759,.840759},
+          {10.8413,.295704,.119243,910.66,3.67096,.858866}}},
+        {"(40%K1Cl),(40%NaCl),(10%K),(10%Na),MX1=K*NaCl,K*K1Cl,FIX=K*Na-1;","Na(c)",true,
+         {{.480425,6.62373,5.57738,-3596.25,3.40019,1.00602},
+          {.553099,6.49766,5.66712,-3470.7,3.50945,1.00539},
+          {.627174,6.34735,5.68639,-3340.5,3.61359,1.00205}},
+         {{2.30835,5.57781,6.63178,-3798.35,3.10371,1.01971},
+          {3.25615,6.24454,5.96441,-3641.85,3.23162,1.01138},
+          {4.25719,6.71257,5.49436,-3490.92,3.3446,1.00208}}}
+    };
+    for(const auto& test:cases)for(bool ion:{false,true})for(bool volume:{false,true}) {
+        auto job=parse_dos(std::string(ion?"<Ion":"<Noion")+"<InSI<PrSI<PrM<PrFull>\n"+
+                           (volume?"V=.01":"P=.1")+",T=1100,1200,1300,"+test.feed);
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        check(report.job.mx_catalog && report.job.local_astra_catalog_source=="ASTRA.BAS" &&
+              report.fixed_species.size()==1 && report.fixed_species.front().first==test.fixed &&
+              report.fixed_species.front().second==1 && report.points.size()==3,"MX lost fixed condensate");
+        for(size_t i=0;i<3;++i) {
+            const auto& ref=volume?test.volume[i]:test.pressure[i];
+            const auto& state=direct_state(report.points[i]);
+            const auto& p=state.properties;
+            check(state.temperature_K==1100+100*i && state.ionized==ion && state.ideal_solution_model &&
+                  state.input_element_moles==job.elements && state.max_kkt_residual<=1e-8 &&
+                  state.gas_only_condensed_volume_ignored==volume,"MX fixed condensate state");
+            Balance charge;
+            ElementVector totals{};
+            std::map<std::string,double> n;
+            double gas=0;
+            for(const auto& a:state.amounts) {
+                const auto& row=find_species(report.job.mx_catalog->species,a.name);
+                const bool member=test.chlorides ? a.name=="KCl(c)" || a.name=="NaCl(c)" :
+                    (a.name=="K(c)" || a.name=="Na(c)") && a.name!=test.fixed;
+                check(a.solution_group==(member?1:0) && a.condensed==row.condensed && a.charge==row.charge &&
+                      a.moles>=0 && n.emplace(a.name,a.moles).second,"MX condensate in wrong phase or counted twice");
+                if(!a.condensed)gas+=a.moles;
+                charge.add(a.charge*a.moles);
+                for(size_t e=0;e<element_count;++e)totals[e]+=row.atoms[e]*a.moles;
+            }
+            for(size_t e=0;e<element_count;++e)
+                check(std::abs(totals[e]-job.elements[e])<1e-8,"MX condensate element balance");
+            check(n.at(test.fixed)==1 && (ion?charge.trace_matches():charge.matches()) &&
+                  std::abs(gas*gas_constant*state.temperature_K/(state.pressure_Pa*p.ideal_gas_volume_m3)-1)<1e-9 &&
+                  (volume?std::abs(p.ideal_gas_volume_m3/.01-1)<1e-9:state.pressure_Pa==1e5),
+                  "MX fixed condensate amount, charge or gas volume");
+            check(std::abs((volume?state.pressure_Pa/1e6:p.ideal_gas_volume_m3)/ref.v_or_p_MPa-1)<4e-5 &&
+                  std::abs(n.at(test.chlorides?"KCl(c)":"K")-ref.k)<.00015 &&
+                  std::abs(n.at(test.chlorides?"NaCl(c)":"Na")-ref.na)<.00015 &&
+                  std::abs(p.enthalpy_J-1000*ref.h_kJ)<40 && std::abs(p.entropy_J_per_K-1000*ref.s_kJ_K)<.06 &&
+                  std::abs(p.frozen_heat_capacity_J_per_K-1000*ref.cp_kJ_K)<.02 &&
+                  std::abs(p.gibbs_energy_J-p.enthalpy_J+state.temperature_K*p.entropy_J_per_K)<1e-6,
+                  "MX fixed condensate differs from DOSBox or has inconsistent Gibbs energy");
+            if(test.chlorides) {
+                // Free metallic K disappears while both salts and fixed Na remain.
+                const double free_k[]{1.83918,.833063,0};
+                check(std::abs(n.at("K(c)")-(volume?free_k[i]:0))<.0002,"MX free K phase with fixed Na");
+            } else if(test.fixed=="C(c)") {
+                check(std::abs(n.at("Na2C2(c)")-.457506)<1e-5,"MX free carbide with fixed carbon");
+                const double k[]{9.47434,9.38333,9.24865},na[]{8.62388,8.57636,8.4919};
+                check(std::abs(n.at("K(c)")-(volume?k[i]:0))<1e-4 &&
+                      std::abs(n.at("Na(c)")-(volume?na[i]:0))<1e-4,"MX metal solution with fixed carbon");
+            }
+        }
+    }
+}
+
+void check_mx_carriers(const std::filesystem::path& path) {
+    for(const std::string mode:{"Ion","Noion"}) {
+        const auto run=[&](const std::string& axis,const std::string& feed) {
+            auto job=parse_dos("<"+mode+">"+axis+","+feed+";");
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            DosOptions opts;
+            opts.t_min=399.9;opts.t_max=400.1;opts.temperature_bounds_explicit=true;
+            const auto report=execute_dos(job,opts,nasa_species());
+            const auto& point=report.points.at(0);
+            check(report.job.mx_catalog && !point.skipped && point.error.empty(),"MX independent gas carrier");
+            const auto& state=job.ps ? point.ps_result.value().tp_result :
+                job.uv ? point.uv_result.value().tv_result : job.vs ? point.vs_result.value().tv_result :
+                job.hp ? std::get<SingleSnapshot>(point.output->snapshot->result).hp_result.value().tp_result :
+                direct_state(point);
+            check(state.temperature_K==400 && state.ionized==job.ionized && state.max_kkt_residual<=1e-8,
+                  "MX carrier inverse temperature or equilibrium");
+            // O - 4S cancels both sulfates. Even a 1e-12 mol error in
+            // gas species could completely swamp this independent balance.
+            const auto o=*element_index("O"),s=*element_index("S");
+            Balance oxygen,charge;
+            for(const auto& item:state.amounts) {
+                const auto& atoms=find_species(report.job.mx_catalog->species,item.name).atoms;
+                oxygen.add((atoms[o]-4*atoms[s])*item.moles);
+                charge.add(item.moles*item.charge);
+            }
+            check(oxygen.trace_matches() && (job.ionized?charge.trace_matches():charge.matches()),
+                  "MX carrier masked the sulfate vapor or charge balance");
+            return state;
+        };
+        for(const std::string axis:{"P=.1,T=400","V=.1,T=400"}) {
+            const std::string feed="(40%BaS1O4),(40%CaS1O4),(20%Ar),MX1=K*BaS1O4,K*CaS1O4,";
+            const auto fixed=run(axis,feed+"FIX=Ar-5.006508460999299");
+            const auto only=run(axis,feed+"DEL=+1*Ar");
+            check(amount(fixed,"Ar")==5.006508460999299 &&
+                  std::abs(amount(fixed,"SO2")/amount(only,"SO2")-1)<1e-8 &&
+                  std::abs(amount(fixed,"O2")/amount(only,"O2")-1)<1e-8,
+                  "MX independent carrier changed sulfate vapor");
+        }
+        for(const std::string axis:{"P=.1","V=.1"}) {
+            auto job=parse_dos("<"+mode+">"+axis+",T=1500,(40%K),(59.99999999999601%Na),"
+                               "(.0000000000039948%Ar),MX1=K*K,K*Na,FIX=Ar-.000000000001;");
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            const auto report=execute_dos(job,{},nasa_species());
+            const auto& state=direct_state(report.points.at(0));
+            check(amount(state,"Ar")==1e-12 && state.max_kkt_residual<1e-8 &&
+                  std::abs(state.pressure_Pa/(job.tv?1230886.:100000.)-1)<1e-6,
+                  "small independent FIX lost outside the joint scaling range");
+        }
+        const std::string three="(25%BeS1O4),(25%BaS1O4),(25%CaS1O4),(25%Ar),MX1=K*BeS1O4,K*BaS1O4,K*CaS1O4";
+        for(const std::string axis:{"P=.1,T=400","V=.1,T=400","P=.1,S=1.7364781986757976",
+                                    "V=.1,S=1.6983378301373209","P=.1,I=-6983.353794452303","V=.1,U=-7004.167008175523"}) {
+            const auto state=run(axis,three);
+            check(std::count_if(state.amounts.begin(),state.amounts.end(),
+                                [](const auto& a){return a.solution_group==1 && a.moles>0;})==3 &&
+                  std::abs(amount(state,"BaSO4(c)")-1.07117026637)<1e-8 && amount(state,"SO2")>0,
+                  "MX ternary sulfate composition");
+        }
+        const auto four=run("V=.1,T=400","(20%BeS1O4),(20%BaS1O4),(20%CaS1O4),(20%MgS1O4),(20%Ar),"
+                                          "MX2=K*BeS1O4,K*BaS1O4,K*CaS1O4,K*MgS1O4");
+        check(std::count_if(four.amounts.begin(),four.amounts.end(),
+                            [](const auto& a){return a.solution_group==2 && a.moles>0;})==4,
+              "MX quaternary sulfate composition");
+        if(mode=="Ion")for(const std::string axis:{"P=.1","V=.1"}) {
+            // A trial composition can underflow even though all three final fractions are normal.
+            auto job=parse_dos("<Ion>"+axis+",T=300,(25%MgO),(25%Cr2O3),(25%CuO),(25%Ar),"
+                               "MX1=K*MgO,K*Cr2O3,K*CuO,FIX=+1*Ar-.1;");
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            const auto report=execute_dos(job,{},nasa_species());
+            const auto& state=direct_state(report.points.at(0));
+            check(state.max_kkt_residual<=1e-8 && amount(state,"Ar+")==.1 && std::abs(amount(state,"e-")-.1)<1e-10 &&
+                  std::abs(amount(state,"CuO(c)")-3.142859298)<1e-8 &&
+                  std::count_if(state.amounts.begin(),state.amounts.end(),
+                                [](const auto& a){return a.solution_group==1 && a.moles>0;})==3,
+                  "MX ternary oxide with a fixed ion");
+        }
+        const std::string pair="(40%BeS1O4),(40%CaS1O4),(10%Ar),(10%He),MX1=K*BeS1O4,K*CaS1O4,"
+                               "FIX=Ar-2.5032542304996497,He-24.98374807187924";
+        for(const std::string axis:{"P=.1,T=400","V=.1,T=400","P=.1,S=4.626012395744501",
+                                    "V=.1,S=4.120292102190868","P=.1,I=-8655.25734718433","V=.1,U=-8746.673208435623"}) {
+            const auto state=run(axis,pair);
+            check(amount(state,"Ar")==2.5032542304996497 && amount(state,"He")==24.98374807187924 &&
+                  std::abs(state.pressure_Pa/(axis.front()=='V'?914158.6125128843:100000.)-1)<1e-9 &&
+                  std::abs(state.properties.enthalpy_J+8655257.34718433)<1e-4,
+                  "MX carrier FIX, pressure or enthalpy");
+        }
+    }
+}
+
+void check_mx_fixed_traces(const std::filesystem::path& path) {
+    // Si3 is normal as an amount, but its diluted fraction can still
+    // be a trace. Cover separate (NH3) and joint (N2) gas balances.
+    for(const std::string mode:{"Ion","Noion"})for(bool ammonia:{false,true}) {
+        const std::string feed=ammonia ? "448,449,(40%MgO),(40%SiO2),(20%N1H3),MX1=K*MgO,K*SiO2,FIX=N1H3-11.743622625733096;" :
+                                         "449,450,(40%MgO),(40%SiO2),(20%N2),MX1=K*MgO,K*SiO2,FIX=N2-7.139440410660613;";
+        const auto name=ammonia?"NH3":"N2";
+        auto job=parse_dos("<"+mode+">P=.1,T="+feed);
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        check(report.job.mx_catalog && report.points.size()==2,"MX dilution grid");
+        for(const auto& point:report.points) {
+            const auto& state=direct_state(point);
+            const auto trace=state.temperature_K==(ammonia?448:449);
+            check(amount(state,name)==(ammonia?11.743622625733096:7.139440410660613) && warned(point,"указаны следы")==trace &&
+                  (amount(state,"Si3")==0)==trace,"MX gas dilution threshold or prescribed gas");
+            for(const auto& a:state.amounts)if(a.name=="Si3")
+                check(a.trace==trace && (!trace || (a.log_trace_moles>std::log(std::numeric_limits<double>::min()) &&
+                      a.log_trace_moles-std::log(amount(state,name))<std::log(std::numeric_limits<double>::min()))),
+                      "MX trace underflow in fraction only");
+        }
+    }
+    const auto run=[&](const std::string& axis,const std::string& feed) {
+        auto job=parse_dos("<Ion>"+axis+","+feed+";");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        DosOptions opts;
+        opts.t_min=399.9;opts.t_max=400.1;opts.temperature_bounds_explicit=true;
+        const auto report=execute_dos(job,opts,nasa_species());
+        const auto& point=report.points.at(0);
+        check(report.job.mx_catalog && !point.skipped && point.error.empty() &&
+              warned(point,"указаны следы"),"MX gas traces lost the result or warning");
+        const auto& state=job.ps ? point.ps_result.value().tp_result :
+            job.uv ? point.uv_result.value().tv_result : job.vs ? point.vs_result.value().tv_result :
+            job.hp ? std::get<SingleSnapshot>(point.output->snapshot->result).hp_result.value().tp_result :
+            direct_state(point);
+        check(state.temperature_K==400 && state.ionized && state.max_kkt_residual<=1e-8 &&
+              std::abs(state.charge_residual_mol)<1e-10,"MX gas traces changed equilibrium");
+        const auto name=feed.find("+1*Ar")!=std::string::npos?"Ar+":"Ar";
+        check(amount(state,name)==.1,"MX gas trace changed FIX");
+        std::set<std::string> traces;
+        for(const auto& item:state.amounts)if(item.trace) {
+            check(!item.condensed && item.moles==0 && std::isfinite(item.log_trace_moles) &&
+                  item.log_trace_moles<-700 && warned(point,item.name),"invalid MX trace");
+            traces.insert(item.name);
+        }
+        check(dos_json(report).find("\"amount_mol\":null,\"trace\":true")!=std::string::npos &&
+              dos_report(report).find("следы")!=std::string::npos,"missing MX trace in output");
+        return traces;
+    };
+    const std::string salts="(40%Li2C1O3),(40%K2C1O3),(20%Ar),MX1=K*Li2C1O3,K*K2C1O3,FIX=+1*Ar-.1";
+    for(const char* axis:{"P=.1,T=400","V=.1,T=400","P=.1,I=-9646.408949946435","V=.1,U=-9663.392099429735",
+                          "P=.1,S=2.0741073634479044","V=.1,S=2.051620121585177"})
+        check(run(axis,salts)==std::set<std::string>{"C4","C5","C2+"},"MX carbonate trace identities");
+    check(run("P=.1,T=400","(40%MgO),(40%SiO2),(20%Ar),MX1=K*MgO,K*SiO2,FIX=Ar-.1")==
+          std::set<std::string>{"Si3"},"MX oxide trace identity");
+    check(run("V=.1,T=400","(40%BeS1O4),(40%BaS1O4),(20%Ar),MX1=K*BeS1O4,K*BaS1O4,FIX=Ar-.1")==
+          std::set<std::string>{"S7","S8"},"MX sulfate trace identities");
+}
+
+void check_mx_exhausted_element(const std::filesystem::path& path) {
+    const auto run=[&](const std::string& source,const DosOptions& opts=DosOptions{}) {
+        auto job=parse_dos(source);
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        return execute_dos(job,opts,nasa_species());
+    };
+    const auto check_bas=[](const DosResult& report) {
+        check(report.job.mx_catalog && report.job.local_astra_catalog_source=="ASTRA.BAS",
+              "MX lost BAS because FIX exhausted a component");
+        check(std::any_of(report.warnings.begin(),report.warnings.end(),
+              [](const auto& w){return w.find("FIX")!=std::string::npos;}),
+              "MX did not explain component removal after FIX");
+    };
+    // At 2250 K the phase of K is unavailable, but all K is fixed in the gas.
+    const std::string feed=",(3.90983%K),(96.09017%Na),FIX=";
+    const auto compare=[&](const std::string& prefix,const std::string& phase,const std::string& remaining,
+                           const std::string& fixed,size_t count) {
+        const auto reference=run(prefix+remaining);
+        const auto report=run(prefix+phase+","+remaining);
+        check_bas(report);
+        check(reference.job.mx_catalog && report.points.size()==count && reference.points.size()==count,
+              "MX exhausted component changed grid or reference catalog");
+        for(size_t i=0;i<count;++i) {
+            const auto& a=direct_state(report.points[i]);
+            const auto& b=direct_state(reference.points[i]);
+            check(a.temperature_K==b.temperature_K && amount(a,fixed)==1 &&
+                  std::abs(a.properties.enthalpy_J-b.properties.enthalpy_J)<1e-4 &&
+                  a.amounts.size()==b.amounts.size(),"MX exhausted component changed the direct state");
+            for(const auto& item:b.amounts)
+                check(std::abs(amount(a,item.name)-item.moles)<1e-8,"MX exhausted component changed products");
+        }
+    };
+    compare("<Noion>P=.1,T=2250"+feed+"K-1,MX1=","K*K","K*Na;","K",1);
+    compare("<Ion<Step>P=.1,T=2200,50,2250"+feed+"+1*K-1,MX1=","K*K","K*Na;","K+",2);
+    compare("<Noion>P=.1,T=1000,(5.86934%Ni),(50%Na),(44.13066%K),FIX=Ni-1,MX1=",
+            "K*Ni","K*K,K*Na;","Ni",1);
+    // Targets from the corresponding BAS calculations with MX1=K*Na alone.
+    DosOptions opts;
+    opts.temperature_bounds_explicit=true;
+    opts.t_min=2249.9;
+    opts.t_max=2250.1;
+    const char* axes[]{"P=.1,I=6312.533978890855","V=.1,U=5187.963765640666",
+                       "P=.1,S=8.420874551147861","V=.1,S=6.772779381532785"};
+    for(unsigned i=0;i<4;++i) {
+        const auto report=run(std::string("<Noion>")+axes[i]+feed+"K-1,MX1=K*K,K*Na;",opts);
+        check_bas(report);
+        const auto& point=report.points.at(0);
+        check(!point.skipped && point.error.empty(),"MX exhausted component blocked the inverse search");
+        const auto& state=i==3 ? point.vs_result.value().tv_result : i==2 ? point.ps_result.value().tp_result :
+            i==1 ? point.uv_result.value().tv_result :
+            std::get<SingleSnapshot>(point.output.value().snapshot.value().result).hp_result.value().tp_result;
+        check(std::abs(state.temperature_K-2250)<1e-4 && amount(state,"K")==1,
+              "MX exhausted component changed the inverse temperature or FIX");
+        const auto automatic=run(std::string("<Noion>")+axes[i]+feed+"K-1,MX1=K*K,K*Na;");
+        check_bas(automatic);
+        check(automatic.options.t_max==2300 && automatic.points.at(0).error.empty() &&
+              std::any_of(automatic.warnings.begin(),automatic.warnings.end(),[](const auto& w){
+                  return w.find("2300")!=std::string::npos && w.find("4000")!=std::string::npos;
+              }),"MX shortened the sodium search at the unavailable K phase");
+    }
+    const auto partial=run("<Noion>P=.1,T=2250"+feed+"K-.9999,MX1=K*K,K*Na;");
+    check(!partial.points.at(0).output && partial.points.at(0).error.find("K*K")!=std::string::npos,
+          "MX skipped the phase check despite free K remaining after FIX");
+}
+
+void check_two_alkali_solutions(const std::filesystem::path& path) {
+    // Independent BAS equilibrium at T=1200 K for two chlorides and
+    // two metals. With Ar the salt solution can coexist with gas alone
+    // or with both the gas and the metal solution at fixed volume.
+    const auto fuel=[&](const std::string& axis,bool argon) {
+        auto job=parse_dos("<Noion>"+axis+",T=1200,FUEL=("+std::string(argon?"K1Na1Ar":"K1Na")+
+                           "),OX=(Cl2),ALPHA=.5,1,1.1,MX1=K*K,K*Na,MX2=K*NaCl,K*K1Cl;");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        return execute_dos(job,{},nasa_species());
+    };
+    for(bool volume:{false,true})for(bool argon:{false,true}) {
+        const auto report=fuel(volume?"V=.1":"P=.1",argon);
+        check(report.job.mx_catalog && report.points.size()==3,"missing MX fuel series");
+        for(size_t i=0;i<report.points.size();++i) {
+            const auto& state=direct_state(report.points[i]);
+            check(state.max_kkt_residual<=1e-8 && state.input_element_moles==report.job.fuel_points[i].elements,
+                  "unverified MX fuel state");
+            std::map<std::string,double> n;
+            for(const auto& a:state.amounts)n.emplace(a.name,a.moles);
+            if(i==0 && argon) {
+                check(std::abs(n.at("KCl(c)")-(volume?5.260356945:4.677197819))<1e-7 &&
+                      std::abs(n.at("NaCl(c)")-(volume?2.004433495:2.475419980))<1e-7 &&
+                      std::abs(n.at("K(c)")-(volume?1.144734370:0))<1e-7 &&
+                      std::abs(n.at("Na(c)")-(volume?3.961950994:0))<1e-7,
+                      "MX returned the pure-phase seed instead of the two-solution equilibrium");
+            }
+            if(i==1) {
+                const double excess=n.at("K")+n.at("Na")+2*(n.at("NaK")+n.at("Na2"));
+                const double chlorine=n.at("Cl")+2*n.at("Cl2");
+                check(excess==0 ? chlorine==0 : std::abs(chlorine/excess-1)<1e-7,
+                      "MX gas trace imbalance at stoichiometric ALPHA");
+                if(volume)check(std::abs(state.pressure_Pa-(argon?577539.865:620.953258))<.002 &&
+                                std::abs(excess-1.44222e-8)<2e-13,"MX stoichiometric saturation pressure");
+                else check((state.properties.ideal_gas_volume_m3==0)==!argon,
+                           "MX gas-free pressure equilibrium");
+            }
+        }
+    }
+    // The total metal excess is only 1e-11 of the chlorine inventory.
+    // Independent exchange equilibrium for two liquid binaries gives
+    // these K fractions. Above saturation this tiny phase must survive.
+    for(const std::string mode:{"Noion","Ion"}) {
+        auto job=parse_dos("<"+mode+">P=.1,.2,T=1100,1150,1200,FUEL=(K1Na),OX=(Cl2),"
+                           "ALPHA=.99999999999,MX1=K*K,K*Na,MX2=K*NaCl,K*K1Cl;");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        check(report.job.mx_catalog && report.points.size()==6,"MX trace metal pressure grid");
+        const double fractions[]={.079006478913467,.089023614005799,.099177115005707};
+        constexpr double excess=1.50382817309946404e-10;
+        for(size_t i=0;i<6;++i) {
+            const auto& state=direct_state(report.points[i]);
+            std::map<std::string,double> n;
+            for(const auto& a:state.amounts)n.emplace(a.name,a.moles);
+            const double metals=n.at("K(c)")+n.at("Na(c)");
+            check(state.max_kkt_residual<1e-8 && state.ionized==(mode=="Ion"),"MX trace equilibrium");
+            if(i==1 || i==2)
+                check(metals==0 && state.properties.ideal_gas_volume_m3>0,"unstable trace metal phase");
+            else check(state.properties.ideal_gas_volume_m3==0 && std::abs(metals/excess-1)<1e-10 &&
+                       std::abs(n.at("K(c)")/metals-fractions[i%3])<1e-10,"lost trace metal solution");
+        }
+    }
+    // DOSBox d0 and d1 print identical series with the chloride group first.
+    // Compare by species: the input order can change without renumbering MX.
+    const char* forms[]{
+        "MX2=K*NaCl,K*K1Cl,MX1=K*Na,K*K;",
+        "MX2=K*NaCl,MX1=K*Na,MX2=K*K1Cl,MX1=K*K;",
+        "MX1=K*K,K*Na,MX2=K*K1Cl,K*NaCl;"
+    };
+    struct Reference { double temperature,pressure_Pa,k,na,kcl,nacl; };
+    const Reference dos[]{
+        {1300,366425,.424124,2.67423,6.5599,5.62169},
+        {1200,173972,.610518,4.36336,6.82836,5.3732},
+        {1100,71397.9,.639206,5.41606,7.0693,5.13864}
+    };
+    for(bool ion:{false,true}) {
+        std::map<std::string,double> reference[3];
+        double pressures[3]{};
+        for(unsigned form=0;form<4;++form) {
+            const bool volume=form<3;
+            const auto header=std::string(ion?"<Ion":"<Noion")+"<InSI<PrSI<PrM<PrFull>\n";
+            auto job=parse_dos(header+(volume?"V=.1,T=1300,1200,1100,":"P=.1,T=1300,1100,")+
+                               "(40%K1Cl),(40%NaCl),(10%K),(10%Na),\n"+forms[volume?form:0]);
+            check(job.mixtures.size()==2 && job.mixtures[0].id==(form==2?1:2) &&
+                  job.mixtures[0].components.size()==2 && job.mixtures[1].components.size()==2 &&
+                  job.mixtures[0].components.front().atoms==(form==2?inputs({"K"}):inputs({"Na","Cl"})),
+                  "MX continuation changed group or component order");
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            const auto report=execute_dos(job,{},nasa_species());
+            check(report.job.mx_catalog && report.points.size()==(volume?3:2),"missing dual MX BAS series");
+            for(size_t i=0;i<report.points.size();++i) {
+                const auto& state=direct_state(report.points[i]);
+                const auto& expected=dos[volume?i:2*i];
+                check(state.temperature_K==expected.temperature && state.input_element_moles==job.elements &&
+                      state.ionized==ion && state.ideal_solution_model && state.max_kkt_residual<=1e-8,
+                      "dual MX state order or equilibrium");
+                Balance charge;
+                double gas=0;
+                ElementVector totals{};
+                std::map<std::string,double> n;
+                for(const auto& a:state.amounts) {
+                    const auto& row=find_species(report.job.mx_catalog->species,a.name);
+                    const unsigned group=(a.name=="Na(c)" || a.name=="K(c)")?1:
+                                         (a.name=="NaCl(c)" || a.name=="KCl(c)")?2:0;
+                    check(a.solution_group==group && a.moles>=0 && n.emplace(a.name,a.moles).second,
+                          "incorrect dual MX product identity");
+                    for(size_t e=0;e<element_count;++e)totals[e]+=row.atoms[e]*a.moles;
+                    charge.add(a.charge*a.moles);
+                    if(!a.condensed)gas+=a.moles;
+                }
+                for(size_t e=0;e<element_count;++e)
+                    check(std::abs(totals[e]-job.elements[e])<1e-8,"dual MX element balance");
+                check((ion && gas>0 ? charge.trace_matches() : charge.matches()) &&
+                      std::abs(gas*gas_constant*state.temperature_K/state.pressure_Pa-
+                               state.properties.ideal_gas_volume_m3)<1e-10,"dual MX charge or gas volume");
+                if(!volume) {
+                    check(state.pressure_Pa==1e5 && n.at("KCl(c)")>0 && n.at("NaCl(c)")>0 &&
+                          (n.at("K(c)")>0)==(i==1) && (n.at("Na(c)")>0)==(i==1) && (gas>0)==(i==0),
+                          "dual MX evaporation or all-condensed limit");
+                    continue;
+                }
+                check(std::abs(state.properties.ideal_gas_volume_m3-.1)<1e-10,"dual MX requested volume");
+                if(!ion)check(std::abs(state.pressure_Pa/expected.pressure_Pa-1)<3e-5 &&
+                              std::abs(n.at("K(c)")-expected.k)<.00015 && std::abs(n.at("Na(c)")-expected.na)<.00015 &&
+                              std::abs(n.at("KCl(c)")-expected.kcl)<.00015 && std::abs(n.at("NaCl(c)")-expected.nacl)<.00015,
+                              "dual MX differs from DOSBox");
+                if(!form) {reference[i]=n;pressures[i]=state.pressure_Pa;}
+                else {
+                    check(std::abs(state.pressure_Pa/pressures[i]-1)<1e-9 && n.size()==reference[i].size(),
+                          "dual MX pressure or product count depends on input order");
+                    for(const auto& item:n)
+                        check(std::abs(item.second-reference[i].at(item.first))<1e-8,"dual MX composition depends on input order");
+                }
+            }
+        }
+    }
+}
+
 void check_halide_gas_traces(const std::filesystem::path& path) {
     const auto o=*element_index("O"),h=*element_index("H"),c=*element_index("C");
     const auto run=[&](bool ion,const std::string& input,const std::string& metal,int valence,
@@ -2092,6 +4575,40 @@ void check_halide_gas_traces(const std::filesystem::path& path) {
     }
     run(true,"P=.1,T=500,(10%K1F),(90%O2);","K",1,"O2",500,"F");
     run(true,"P=.1,T=950,(89%LiCl),(1%C1O2),(10%Ar);","Li",1,"CO2",950);
+}
+
+void check_halide_vapor_exchange(const std::filesystem::path& path) {
+    // At 1500 K the trial set BaBr2 + BaCl2 + LiCl would need a
+    // negative amount of BaCl2 to account for the feed without gas.
+    // The independently solved saturated vapor has two stable salts.
+    const double volumes[]={.130703959828,.141748634404,.148118700532,.155205756934,.163163173962};
+    for(const std::string mode:{"Noion","Ion"}) {
+        const auto run=[&](const std::string& state) {
+            auto job=parse_dos("<"+mode+">"+state+",(50%BaCl2),(50%LiBr);");
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            auto report=execute_dos(job,{},nasa_species());
+            check(report.job.local_astra_catalog_source=="ASTRA.BAS","missing mixed salt data");
+            return report;
+        };
+        const auto direct=run("P=.1,T=1450,1470,1480,1490,1500");
+        check(direct.points.size()==5,"incomplete salt exchange series");
+        for(size_t i=0;i<direct.points.size();++i) {
+            const auto& state=direct_state(direct.points[i]);
+            check(state.ionized==(mode=="Ion") && state.max_kkt_residual<=1e-9 &&
+                  std::abs(state.properties.ideal_gas_volume_m3-volumes[i])<1e-9 &&
+                  amount(state,"BaBr2(c)")>2 && amount(state,"LiCl(c)")>3 &&
+                  amount(state,"BaCl2(c)")==0 && amount(state,"LiBr(c)")==0,
+                  "wrong stable phases after salt exchange");
+        }
+        const auto& hot=direct_state(direct.points.back());
+        check(std::abs(amount(hot,"BaBr2(c)")-2.399177329)<1e-8 &&
+              std::abs(amount(hot,"LiCl(c)")-3.572473951)<1e-8,"wrong saturated salt amounts");
+        const auto volume=run(mode=="Ion"?"V=.16316317425988325,T=1500":"V=.16316317396182356,T=1500");
+        const auto& inverse=direct_state(volume.points.at(0));
+        check(std::abs(inverse.pressure_Pa-100000)<1e-5,"saturated salt pressure mismatch");
+        for(const auto& item:hot.amounts)
+            check(std::abs(amount(inverse,item.name)-item.moles)<1e-9,"salt exchange changed at fixed volume");
+    }
 }
 
 void check_mixed_halide_traces(const std::filesystem::path& path) {
@@ -2733,10 +5250,71 @@ void check_dos_examples(const std::filesystem::path& path) {
         apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
         return execute_dos(job,{},nasa_species());
     };
-    const auto amount=[](const Result& state,std::string_view name) {
-        for(const auto& item:state.amounts)if(item.name==name)return item.moles;
-        throw std::runtime_error("missing demonstration product "+std::string(name));
-    };
+
+    // A pressure series can alternate between zero and positive gas volume.
+    // Only the all-condensed point needs to fall back to mol/kg.
+    for(const std::string mode:{"PrC","PrR","PrP"})for(const std::string ion:{"Ion","Noion"}) {
+        const auto report=run("<"+ion+"<"+mode+">P=.1,T=500,1500,(100%Na),DEL=Na2;");
+        const auto text=dos_report(report);
+        const auto solid=text.find("Газовой фазы нет. Состав в моль/кг.");
+        const auto units=mode=="PrC"?"частиц/см³":mode=="PrR"?"объёмная доля":"парциальное давление";
+        check(report.points.size()==2 && amount(direct_state(report.points[0]),"Na(c)")>43 &&
+              amount(direct_state(report.points[1]),"Na")>43 && solid!=std::string::npos &&
+              text.find("СОСТАВ, моль/кг",solid)!=std::string::npos && text.find(units,solid)!=std::string::npos,
+              "gas-free point suppressed requested gas units in subsequent point");
+    }
+    // A missing neutral DEL cannot suppress BAS for the other ALPHA rows.
+    for(const std::string axis:{"P=.1","V=1"}) {
+        const auto source="<Noion>"+axis+",T=6500,1000,3000,FUEL=(Ni),OX=(O2),ALPHA=1,2";
+        const auto expected=run(source+";");
+        const auto report=run(source+",DEL=Ar9,He9;");
+        check(report.points.size()==6 && report.job.local_astra_catalog_source=="ASTRA.BAS" &&
+              report.excluded_species.empty() && std::count_if(report.warnings.begin(),report.warnings.end(),
+                  [](const auto& w){return w.find("пропущено.")!=std::string::npos && w.find("DEL=")!=std::string::npos;})==2,
+              "skipping unknown DEL changed the FUEL/OX catalog");
+        for(size_t i=0;i<6;++i) {
+            const auto& p=report.points[i];
+            const auto& ref=expected.points.at(i);
+            check(p.candidates==ref.candidates && p.error==ref.error && p.catalog==ref.catalog,
+                  "skipped FUEL/OX exclusion changed fallback");
+            if(i%3)check(direct_state(p).properties.enthalpy_J==direct_state(ref).properties.enthalpy_J,
+                         "valid nickel point lost after a missing fuel product");
+        }
+    }
+    // At 1690 K only the row with silicon needs NASA. Cu requires BAS.
+    for(const std::string mode:{"Ion","Noion"})for(bool reverse:{false,true}) {
+        const auto source="<"+mode+">P=.1,T=1200,1690,1750,[Ar]=1,[Si]=N0,[Cu]=N1,";
+        const auto series=run(source+(reverse?"N0=0,1,N1=1,0":"N0=1,0,N1=0,1")+",MX1=K*Si;");
+        check(series.points.size()==6 && series.job.mx_catalog,"missing Si/Cu MX series");
+        const auto& cu=series.points.at(reverse?1:4);
+        const auto& si=series.points.at(reverse?4:1);
+        check(si.catalog==DosPoint::Catalog::nasa && warned(si,"NASA") &&
+              cu.catalog==DosPoint::Catalog::bas && !warned(cu,"NASA") &&
+              (mode=="Ion"?!cu.ion_species_sources.empty():!cu.astra_intervals.empty()) &&
+              amount(direct_state(cu),"Cu(c)")>9 && std::abs(direct_state(cu).properties.enthalpy_J/1000-798.624)<.01,
+              "unrelated MX composition forced copper onto NASA");
+    }
+    // No mixing term for a singleton. Check stable gas against the BAS
+    // condensate, then reject the higher pressure at which it is present.
+    for(const std::string mode:{"Ion","Noion"})for(const std::string metal:{"K","Na"}) {
+        for(const std::string axis:{"P=.1,50,.1","V=1,.01,1"}) {
+            const auto series=run("<"+mode+">"+axis+",T="+(metal=="K"?"2250":"2301")+
+                                  ",(50%Ar),(50%"+metal+"),MX1=K*"+metal+";");
+            check(series.job.mx_catalog && series.points.size()==3,"singleton MX lost BAS");
+            const auto& p=series.points[0];
+            const auto& state=direct_state(p);
+            check(amount(state,metal+"(c)")==0 && warned(p,"чистый конденсат") &&
+                  (mode=="Ion"?!p.ion_species_sources.empty():!p.astra_intervals.empty()) &&
+                  !series.points[1].output && series.points[1].error.find("отсутствие конденсата")!=std::string::npos &&
+                  direct_state(series.points[2]).properties.enthalpy_J==state.properties.enthalpy_J,
+                  "unverified MX phase allowed or affected a later gas point");
+            if(mode=="Noion" && axis.front()=='P')
+                check(std::abs(amount(state,metal)-(metal=="K"?12.7884:21.6783))<.0002 &&
+                      std::abs(state.properties.enthalpy_J/1000-(metal=="K"?2166.22:3763.54))<.03,
+                      "pure-phase stability result differs from DOSBox");
+        }
+    }
+
     // DEMO1: normalize the 106 input parts before replacing the specified I.
     const auto acetylene=run("<inSI<prte<prm<ion>\r\nvar=demo1,p=.1,I=0,(26%C2H2[226.75]),(80%O2[0]);");
     const auto& point=acetylene.points.at(0);
@@ -2861,6 +5439,29 @@ void check_dos_examples(const std::filesystem::path& path) {
             check(std::abs(residual)<=1e-8,"EXAMPLE2 element balance");
     }
 
+    // C3O2 is absent from the bundled NASA data. Never discard an active
+    // exclusion or unfix the gas when resolving the ALPHA feed.
+    for(const std::string mode:{"<Ion>","<Noion>"})for(const std::string axis:{"P=.1","V=1"}) {
+        const auto base=mode+axis+",T=1000,2500,FUEL=(C),OX=(O2),ALPHA=.5,2,";
+        for(bool fixed:{false,true}) {
+            const auto fuel=run(base+(fixed?"FIX=C3O2-.1;":"DEL=C3O2;"));
+            check(fuel.points.size()==4 && fuel.job.local_astra_catalog_source=="ASTRA.BAS","FUEL/OX constraints lost BAS");
+            const auto& first=direct_state(fuel.points.front());
+            const double expected=axis=="P=.1" ? (fixed?-4512.98:-4535.25) : (fixed?-4926.52:-4951.62);
+            check(std::abs(first.properties.enthalpy_J/1000.-expected)<.04,"FUEL/OX constrained enthalpy");
+            for(const auto& p:fuel.points) {
+                const auto& state=direct_state(p);
+                if(fixed)check(std::abs(amount(state,"C3O2")-.1)<1e-12,"FUEL/OX fixed amount lost");
+                else check(std::none_of(state.amounts.begin(),state.amounts.end(),[](const auto& a){return a.name=="C3O2";}),
+                           "FUEL/OX excluded gas returned");
+            }
+        }
+        const auto mixed=run(mode+axis+",T=3000,6500,1000,FUEL=(C),OX=(O2),ALPHA=1;");
+        check(mixed.points.size()==3,"FUEL/OX temperature count");
+        for(size_t i=0;i<3;++i)
+            check(mixed.points[i].output && warned(mixed.points[i],"NASA")==(i==1),
+                  "FUEL/OX local fallback affected adjacent points");
+    }
     // Ni has no products in the built-in catalog. DOSBox at ALPHA=.5
     // reports 2.07358 mol/kg of Ni and 0.0532665 mol/kg of NiO.
     {
@@ -2951,12 +5552,44 @@ void check_dos_examples(const std::filesystem::path& path) {
                                   amount(state,"Na2O(c)")>1.5,"MX solution persisted after evaporation");
         }
     }
-    // T is stored separately from ALPHA. Check the last T as well.
-    const auto fallback=run("<Noion>P=.1,T=1000,2500"+fuel);
-    check(!fallback.job.mx_catalog && fallback.points.size()==4 &&
-          std::any_of(fallback.warnings.begin(),fallback.warnings.end(),[](const auto& w){
-              return w.find("Для всего задания используется встроенная база NASA")!=std::string::npos;
-          }),"MX fuel missed the temperature outside the phase data");
+    // DOSBox pressure and Na in the solution after DEL leaves only
+    // the two metals as condensates. Ar has its own gas balance.
+    for(const std::string mode:{"Noion","Ion"}) {
+        const auto ox=run("<"+mode+">V=1,T=1100,1150,FUEL=(K1Na),OX=(O2Ar),ALPHA=.1,.2,"
+                          "MX1=k*Na,k*K,DEL=K*Na2O,K*K2O,K*Na1O2,K*K1O2,K*Na2O2,K*K2O2;");
+        check(ox.job.mx_catalog && ox.points.size()==4,"MX carrier with oxide exclusions");
+        const double pressures[]={120138,168679,131460,178806};
+        const double sodium[]={10.2827,7.28031,8.7977,5.47152};
+        for(size_t i=0;i<4;++i) {
+            const auto& state=direct_state(ox.points[i]);
+            check(state.ionized==(mode=="Ion") && state.max_kkt_residual<1e-8 &&
+                  std::abs(state.pressure_Pa-pressures[i])<3 &&
+                  std::abs(state.properties.ideal_gas_volume_m3-1)<2e-10 &&
+                  std::abs(amount(state,"Na(c)")-sodium[i])<.0004 &&
+                  amount(state,"Na2O")>0 && amount(state,"K2O")>0,"MX carrier pressure and composition");
+            for(const auto& item:state.amounts)
+                check(!item.condensed || item.solution_group==1,"excluded oxide in MX result");
+        }
+    }
+    // T is stored separately from ALPHA. The cold point of every fuel
+    // composition must use BAS even after a failed hot NASA point.
+    const auto fallback=run("<Noion>P=.1,.2,T=1000,2500"+fuel);
+    const auto hot=run("<Noion>P=.1,.2,T=2500"+fuel);
+    check(fallback.job.mx_catalog && fallback.points.size()==8 && fallback.status=="partial" && hot.points.size()==4,
+          "MX fuel fallback displaced the entire series");
+    for(size_t i=0;i<8;++i) {
+        const auto& point=fallback.points[i];
+        check(point.fuel_index==i/4 && !point.skipped,"MX fallback lost fuel composition or order");
+        if(i%2) {
+            const auto& single=hot.points[i/2];
+            check(point.catalog==DosPoint::Catalog::nasa && warned(point,"NASA") && point.astra_intervals.empty() &&
+                  !point.output && !single.error.empty() && point.error==single.error,"MX fuel hot point did not use NASA");
+        } else {
+            check(point.catalog==DosPoint::Catalog::bas && !warned(point,"NASA") && !point.astra_intervals.empty() &&
+                  direct_state(point).properties.enthalpy_J==direct_state(mix.points[i/2]).properties.enthalpy_J,
+                  "MX fuel fallback changed a neighboring BAS result");
+        }
+    }
 
     const auto grid=run("<Noion<PrFull>V=.01,.02,T=1200,1300,(N0%K),(N1%Na),N0=40,60,N1=60,40,MX1=K*K,K*Na;");
     check(grid.job.mx_catalog && grid.points.size()==8,"MX N/V/T series");
@@ -3009,12 +5642,45 @@ void check_nasa_job_exclusions(const std::filesystem::path& path) {
                       "active missing Ni+ did not get a row error");
             }
         }
-        for(const auto* del:{"K2,+2*Ni","K2,+1*Ni,+1*Ni01"}) {
-            bool rejected=false;
-            try {(void)run(prefix+"DEL="+del);}
-            catch(const std::runtime_error& e) {rejected=std::string(e.what()).find("DEL")!=std::string::npos;}
-            check(rejected,"unknown or duplicate ion accepted");
-        }
+        const auto repeated=run(prefix+"DEL=K2,+1*Ni,+1*Ni01");
+        check(repeated.excluded_species==solo.excluded_species && repeated.points.size()==2 &&
+              std::any_of(repeated.warnings.begin(),repeated.warnings.end(),[](const auto& w) {
+                  return w.find("Повтор DEL=+1*Ni01")!=std::string::npos;
+              }),"repeated ion changed the exclusion list on a NASA switch");
+        bool rejected=false;
+        try {(void)run(prefix+"DEL=K2,+2*Ni");}
+        catch(const std::runtime_error& e) {rejected=std::string(e.what()).find("DEL")!=std::string::npos;}
+        check(rejected,"unknown ion accepted");
+    }
+}
+
+void check_uv_composition_hints(const std::filesystem::path& path,bool ion) {
+    // The N5/N2 example in the ASTRA manual has two hot solutions.
+    // The original errors must survive both the scan and the hint retry.
+    auto job=parse_dos(std::string(ion?"<Ion>":"<Noion>")+"V=.01,U=0,\n"
+        "(N5%N1H4ClO4[-588.7]),(21.32%Al[0]),(N2%C23.H48O4[-81.5]),\n"
+        "N5=61.7,62.5,N2=16.98,15;");
+    apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+    DosOptions options;
+    options.uv_temperature_auto=true;
+    const auto automatic=execute_dos(job,options,nasa_species());
+    options.uv_temperature_auto=false;
+    options.temperature_bounds_explicit=true;
+    options.t_min=4000;
+    options.t_max=6000;
+    const auto replay=execute_dos(job,options,nasa_species());
+    check(automatic.points.size()==2 && replay.points.size()==2 && replay.implicit_astra_electron==ion,
+          "N5/N2 composition count or BAS electron");
+    for(size_t i=0;i<2;++i) {
+        const auto& original=automatic.points[i];
+        const auto& hint=original.temperature_hint;
+        const auto& point=replay.points[i];
+        check(hint && !hint->nasa_fallback && hint->lower_K==4000 && hint->upper_K==6000 &&
+              !original.error.empty() && !original.uv_result && !original.skipped,"N5/N2 missing BAS hint");
+        const double expected=ion ? (i==0 ? 4313.30 : 4448.72) : (i==0 ? 4313.54 : 4449.01);
+        check(point.uv_result && point.error.empty() && replay.job.inverse_bas_species &&
+              std::abs(point.uv_result->tv_result.temperature_K-hint->temperature_K)<1e-6 &&
+              std::abs(hint->temperature_K-expected)<.01,"N5/N2 BAS replay");
     }
 }
 
@@ -3043,6 +5709,250 @@ void check_zirconium_hint(const std::filesystem::path& path) {
 
 // Optional audit of a user-supplied catalog. Neither the file nor its
 // thermodynamic coefficients are necessary for the regular CTest suite.
+void check_nosol_alkali(const std::filesystem::path& path) {
+    for(bool ion:{false,true}) {
+        const auto prepare=[&](const std::string& input) {
+            auto job=parse_dos((ion?"<Ion<NoSol>":"<Noion<NoSol>")+input);
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            check(bool(job.nosol_catalog),"missing NoSol alkali catalog");
+            return job;
+        };
+        const auto run=[](const DosJob& job) {
+            auto report=execute_dos(job,{},nasa_species());
+            check(report.status=="partial" && report.job.local_astra_catalog_source=="ASTRA.BAS" &&
+                  report.no_sol && report.no_sol->model.find("ASTRA.BAS")!=std::string::npos,
+                  "NoSol alkali polynomial source lost");
+            return report;
+        };
+        for(bool sodium:{false,true}) {
+            const auto inverse=run(prepare(sodium?"V=.01,U=1120,(100%Na);":"V=.01,U=1120,(100%K);"));
+            const auto& pt=inverse.points.at(0);
+            check(pt.uv_result && pt.error.empty() &&
+                  std::abs(pt.uv_result->tv_result.temperature_K-(sodium?1365.733:1630.678))<.02,
+                  "NoSol V,U did not recover the alkali temperature");
+        }
+        // The inverse search must keep a separate species table for
+        // each feed, including the additional automatic U search.
+        for(const auto& sample:std::vector<std::tuple<std::string,double,double>>{
+                {"V=.01,U=600",1099.95368,1346.41170},
+                {"P=10,I=900",1381.95930,1561.80242},
+                {"P=10,S=3.1",1222.65635,1607.57570},
+                {"V=.01,S=3.1",1169.22360,1540.39726}}) {
+            const auto& [axes,argon,potassium]=sample;
+            const auto series=prepare(axes+",(N0%Ar),(80%K),N0=20,0;");
+            DosOptions opts;
+            if(series.uv)opts.uv_temperature_auto=true;
+            else {opts.temperature_bounds_explicit=true;opts.t_min=1000;opts.t_max=1800;}
+            const auto report=execute_dos(series,opts,nasa_species());
+            check(report.points.size()==2 && report.points[0].catalog==DosPoint::Catalog::nasa &&
+                  report.points[1].catalog==DosPoint::Catalog::bas,"NoSol inverse feed changed catalog");
+            for(const auto& pt:report.points) {
+                check(pt.error.empty(),"NoSol mixed inverse point failed");
+                const auto& state=series.uv ? pt.uv_result.value().tv_result :
+                    series.vs ? pt.vs_result.value().tv_result : series.ps ? pt.ps_result.value().tp_result :
+                    std::get<SingleSnapshot>(pt.output.value().snapshot.value().result).hp_result.value().tp_result;
+                check(std::abs(state.temperature_K-(pt.index?potassium:argon))<.001,
+                      "NoSol inverse mixed feed differs from standalone");
+            }
+        }
+        if(!ion) {
+            DosOptions opts;
+            opts.uv_temperature_auto=true;
+            const auto retry=execute_dos(prepare("V=.01,U=100,(N0%Ar),(80%K),N0=20,0;"),opts,nasa_species());
+            check(!retry.segment_analysis_json.empty() && retry.points.at(0).temperature_hint &&
+                  std::abs(retry.points[0].temperature_hint->temperature_K-390.24536)<.001 &&
+                  retry.points.at(1).uv_result && !dos_report(retry).empty(),"lost mixed NoSol UV retry");
+            // The same band can include a different liquid for each feed.
+            const auto hinted=execute_dos(prepare("P=.1,I=-800,20,(N0%K),(N1%Na),(N2%Ar),N0=100,0,40,0,N1=0,100,0,0,N2=0,0,60,100;"),{},nasa_species());
+            const auto check_fit=[&](size_t index,const std::string& name,double minimum) {
+                const auto& p=hinted.points.at(index);
+                const auto& fits=p.temperature_hint.value().extrapolations;
+                check(fits.size()==1 && fits[0].liquid_name==name && fits[0].extrapolated_minimum_K==minimum &&
+                      warned(p,"экстраполяция "+name),"NoSol retry used another feed's extrapolation");
+            };
+            check_fit(0,"K(c)",300);
+            check_fit(2,"Na(c)",300);
+            check_fit(5,"K(L)",100);
+            check(hinted.points.at(7).temperature_hint.value().extrapolations.empty() &&
+                  !warned(hinted.points.at(7),"экстраполяция") && hinted.no_sol->minimum_K==1000 &&
+                  dos_report(hinted).find("экстраполяция K(L) от 336.86 до 100 К по NASA")!=std::string::npos &&
+                  dos_json(hinted).find("\"extrapolations\":[{\"liquid\":\"K(L)\"")!=std::string::npos,
+                  "NoSol retry changed the primary range or reported the wrong source");
+            // Below the BAS gas cutoff the whole retry runs on NASA, but the
+            // argon mixture was already using that model in the original grid.
+            for(size_t ar:{0u,1u}) {
+                const auto grid=prepare(std::string("V=.01,U=-14.037566234785205,(40%K),(N0%Ar),N0=")+
+                                        (ar?"0,60;":"60,0;"));
+                const auto cold=execute_dos(grid,opts,nasa_species());
+                const auto& point=cold.points.at(ar);
+                const auto& hint=point.temperature_hint;
+                const auto& other=cold.points.at(1-ar);
+                check(point.catalog==DosPoint::Catalog::nasa && hint && !hint->nasa_fallback &&
+                      hint->lower_K==100 && hint->upper_K==300 && std::abs(hint->temperature_K-298.1499)<1e-5 &&
+                      other.catalog==DosPoint::Catalog::bas && other.temperature_hint &&
+                      std::abs(other.temperature_hint->temperature_K-988.12655)<.001,
+                      "NoSol lost the verified cold NASA interval in a mixed grid");
+                DosOptions manual;
+                manual.temperature_bounds_explicit=true;
+                manual.t_min=hint->lower_K;
+                manual.t_max=hint->upper_K;
+                const auto repeated=execute_dos(grid,manual,nasa_species());
+                const auto& solved=repeated.points.at(ar);
+                check(solved.uv_result && solved.uv_result->tv_result.temperature_K==hint->temperature_K,
+                      "NoSol cold interval does not reproduce the proposed solution");
+            }
+            const auto fixed=run(prepare("V=.01,U=900,(N0%Ar),(80%K),N0=20,0,FIX=K-.1;"));
+            check(std::abs(fixed.points.at(0).uv_result.value().tv_result.temperature_K-1484.57187)<.001 &&
+                  std::abs(fixed.points.at(1).uv_result.value().tv_result.temperature_K-1557.59466)<.001,
+                  "NoSol inverse FIX changed between NASA and BAS");
+        }
+        // The middle feed has no atoms. Reusing the same temperature
+        // must not apply the helium mixture's NASA model to pure sodium.
+        for(const std::string coord:{"V=1","P=.1"}) {
+            const std::string base=coord+",T=1000,6500,";
+            auto series=prepare(base+"(N0%He),(N1%Na),N0=20,0,0,N1=80,0,80,DEL=Na2;");
+            if(series.tv)series.print_mode=DosPrintMode::volume_fraction;
+            const auto grid=run(series);
+            const auto sodium=run(prepare(base+"(80%Na),DEL=Na2;"));
+            const auto helium=parse_dos((ion?"<Ion<NoSol>":"<Noion<NoSol>")+base+"(20%He),(80%Na),DEL=Na2;");
+            const auto reference=execute_dos(helium,{},nasa_species());
+            check(grid.points.size()==6 && !grid.points[2].error.empty() && !grid.points[3].error.empty() &&
+                  grid.points[0].catalog==DosPoint::Catalog::nasa && warned(grid.points[0],"NASA") &&
+                  grid.points[4].catalog==DosPoint::Catalog::bas && !warned(grid.points[4],"NASA") &&
+                  grid.points[5].catalog==DosPoint::Catalog::nasa && warned(grid.points[5],"NASA"),
+                  "NoSol N row inherited a neighboring source");
+            for(size_t i=0;i<2;++i) {
+                for(const auto offset:{0u,4u}) {
+                    const auto& actual=grid.points[i+offset];
+                    const auto& single=(offset?sodium:reference).points[i];
+                    check(actual.candidates==single.candidates &&
+                          direct_state(actual).properties.enthalpy_J==direct_state(single).properties.enthalpy_J,
+                          "NoSol N point differs from isolated feed");
+                }
+            }
+            check(!dos_report(grid).empty() && dos_json(grid).find("transformed_NASA9_pinned")!=std::string::npos,
+                  "missing liquid molar mass or mixed NoSol source");
+        }
+        if(!ion) {
+            const auto failed=execute_dos(prepare("V=1,S=-9999,(40%K),(60%Na),FIX=K*Na-.1;"),{},nasa_species());
+            check(failed.points.size()==1 && !failed.points[0].error.empty() && !failed.points[0].temperature_hint,
+                  "NoSol entropy hint replaced the original failure");
+        }
+        const auto inactive=run(prepare("V=.1,T=1000,6500,(100%K),DEL=Xe2;"));
+        check(!warned(inactive.points[0],"DEL=Xe2") && warned(inactive.points[1],"DEL=Xe2"),
+              "NoSol lost the warning for the absent NASA gas");
+        const auto excluded=run(prepare("V=.1,T=500,6500,1000,(40%K),(60%Na),DEL=Ar9,K*Na;"));
+        check(excluded.points.size()==3 && excluded.excluded_species==std::vector<std::string>{"Na(c)"} &&
+              excluded.job.exclusions.size()==1 && excluded.job.exclusions[0].source_name=="K*Na",
+              "NoSol DEL lost its input name");
+        for(const auto& pt:excluded.points) {
+            const auto& state=direct_state(pt);
+            for(const auto& a:state.amounts)
+                check(a.name!="Na(L)" && a.name!="Na(c)","NoSol fallback restored a deleted condensate");
+        }
+        const auto pinned=run(prepare("V=.1,T=500,6500,1000,(40%K),(60%Na),FIX=K*Na-.1;"));
+        check(pinned.points.size()==3 && !pinned.points[1].error.empty() && warned(pinned.points[1],"NASA") &&
+              amount(direct_state(pinned.points[0]),"Na(c)")==.1 && amount(direct_state(pinned.points[2]),"Na(c)")==.1,
+              "NoSol FIX at an uncovered temperature displaced the rest of the series");
+        const auto direct_del=run(prepare("P=.1,T=1300,(40%K),(60%Na),DEL=NaK;"));
+        const auto direct_fix=run(prepare("V=.1,T=1300,(40%K),(60%Na),FIX=K*Na-.1;"));
+        for(bool volume:{false,true}) {
+            const auto& pt=(volume ? direct_fix : direct_del).points.at(0);
+            const auto& prop=direct_state(pt).properties;
+            const double energy=prop.enthalpy_J-(volume ? direct_state(pt).pressure_Pa*prop.ideal_gas_volume_m3 : 0.);
+            auto input=prepare((volume?"V=.1,U=":"P=.1,I=")+std::to_string(energy/1000)+
+                               ",(40%K),(60%Na),"+(volume?"FIX=K*Na-.1;":"DEL=NaK;"));
+            DosOptions limited;
+            limited.t_min=1250;limited.t_max=1350;limited.temperature_bounds_explicit=true;
+            const auto reverse=execute_dos(input,limited,nasa_species());
+            const auto& recovered=reverse.points.at(0);
+            check(recovered.error.empty() && recovered.candidates==pt.candidates,
+                  "NoSol inverse candidates include DEL or neutral FIX");
+            const auto& state=volume ? recovered.uv_result.value().tv_result :
+                std::get<SingleSnapshot>(recovered.output.value().snapshot.value().result).hp_result.value().tp_result;
+            check(std::abs(state.temperature_K-1300)<.001 && (!volume || amount(state,"Na(c)")==.1),
+                  "NoSol inverse constraint or recovered temperature");
+        }
+        const auto mixed=run(prepare("V=.01,T=6500,500,6500,(40%K),(60%Na);"));
+        const auto cold=run(prepare("V=.01,T=500,(40%K),(60%Na);"));
+        const auto hot=execute_dos(prepare("V=.01,T=6500,(40%K),(60%Na);"),{},nasa_species());
+        check(mixed.points.size()==3 && mixed.points[1].catalog==DosPoint::Catalog::bas &&
+              !warned(mixed.points[1],"NASA") &&
+              direct_state(mixed.points[1]).properties.enthalpy_J==direct_state(cold.points[0]).properties.enthalpy_J,
+              "NoSol hot NASA temperature displaced the BAS fit at 500 K");
+        for(auto index:{0,2}) {
+            const auto& pt=mixed.points[index];
+            check(pt.catalog==DosPoint::Catalog::nasa && warned(pt,"NASA") && pt.astra_intervals.empty() &&
+                  pt.ion_species_sources.empty() && pt.candidates==hot.points[0].candidates &&
+                  direct_state(pt).properties.enthalpy_J==direct_state(hot.points[0]).properties.enthalpy_J,
+                  "NoSol fallback differs from an independent NASA calculation");
+        }
+        if(!ion) {
+            DosOptions opts;
+            opts.uv_temperature_auto=true;
+            const auto below=execute_dos(prepare("V=.01,U=124.24717986609,[Na]=1;"),opts,nasa_species());
+            check(below.status=="partial" && !below.segment_analysis_json.empty() &&
+                  below.points.at(0).temperature_hint && std::abs(below.points[0].temperature_hint->temperature_K-900)<.001 &&
+                  below.no_sol && below.no_sol->minimum_K<300,
+                  "NoSol automatic V,U search lost the liquid below 1000 K");
+            const double lower=298.14996337890625;
+            for(const auto& [axes,expected]:std::vector<std::pair<std::string,double>>{
+                    {"V=.01,U=-1120.3876781722547,[K]=1;",lower},
+                    {"V=.01,S=.410676074162868,[K]=1;",299.},
+                    {"V=.01,S=1.1327897472415891,[Na]=1,DEL=Na2;",299.},
+                    {"V=.01,S=.67805799242727838,[K]=1,[Na]=1,DEL=NaK;",299.}}) {
+                const auto input=prepare(axes);
+                DosOptions automatic;
+                automatic.uv_temperature_auto=input.uv;
+                const auto hinted=execute_dos(input,automatic,nasa_species());
+                const auto& hint=hinted.points.at(0).temperature_hint;
+                check(hint && hint->lower_K==lower && hint->upper_K==300 && !hint->nasa_fallback &&
+                      !hint->extrapolations.empty() && hint->extrapolations.front().extrapolated_minimum_K==lower &&
+                      warned(hinted.points[0],"до 298.14996337890625 К по верхнему полиному ASTRA.BAS") &&
+                      std::abs(hint->temperature_K-expected)<.00001 &&
+                      dos_report(hinted).find("полиномы конденсатов продолжены")!=std::string::npos,
+                      "NoSol lost the BAS gas cutoff, verified interval or extrapolation warning");
+                DosOptions manual;
+                manual.temperature_bounds_explicit=true;
+                manual.t_min=300;manual.t_max=1000;
+                const auto bounded=execute_dos(input,manual,nasa_species());
+                const auto& point=bounded.points.at(0);
+                check(!point.temperature_hint && !point.uv_result && !point.vs_result,
+                      "NoSol ignored an explicit lower temperature bound");
+            }
+        }
+        const auto job=prepare("V=.0001,T=500,2201,2301,(40%K),(60%Na);");
+        const auto direct=run(job);
+        const double temperatures[]{500,2201,2301};
+        const auto& extensions=direct.no_sol->extrapolations;
+        check(direct.points.size()==3 && extensions.size()==2,"incomplete NoSol alkali series");
+        for(bool sodium:{false,true}) {
+            const std::string name=sodium?"Na(c)":"K(c)";
+            const double edge=sodium?2300:2200;
+            const auto& raw=find_species(job.nosol_catalog->species,name).intervals;
+            check(raw.size()==3 && raw.back().minimum_K==edge && raw.back().maximum_K==6000 &&
+                  std::any_of(extensions.begin(),extensions.end(),[&](const auto& fit) {
+                      return fit.liquid_name==name && fit.original_minimum_K==edge && fit.extrapolated_minimum_K==500;
+                  }),"NoSol changed a source table or omitted its continuation");
+            for(size_t i=0;i<direct.points.size();++i) {
+                const auto& pt=direct.points[i];
+                const double t=temperatures[i];
+                const auto& state=direct_state(pt);
+                const auto covers=[&](const auto& row){
+                    return row.species==name && row.minimum_K==edge && row.maximum_K==6000 &&
+                           (t<edge ? row.extrapolated_to_K==t : !row.extrapolated_to_K);
+                };
+                check(state.temperature_K==t && state.ionized==ion &&
+                      (ion ? std::any_of(pt.ion_species_sources.begin(),pt.ion_species_sources.end(),covers)
+                           : std::any_of(pt.astra_intervals.begin(),pt.astra_intervals.end(),covers)),
+                      "NoSol alkali point lost its source interval");
+                const auto* fit=thermo_interval_at(find_species(pt.output->snapshot->thermodynamic_data,name),t);
+                check(fit && fit->coefficients==raw.back().coefficients,"NoSol did not use the upper polynomial");
+            }
+        }
+    }
+}
+
 void check_installed(const std::filesystem::path& path) {
     std::ifstream input(path,std::ios::binary);
     check(input.good(),"could not open ASTRA.BAS");
@@ -3050,7 +5960,9 @@ void check_installed(const std::filesystem::path& path) {
     check(matches_astra_bas_index(bytes),"unexpected ASTRA.BAS directory");
     check(matches_astra_bas_peroxide_fit(bytes),"unexpected H2O2(c) coefficients");
     check(matches_astra_bas_nitrate_fits(bytes),"unexpected N2H4O3(c) coefficients");
+    check_isolated_transitions(path,bytes);
     check_nitrate_transitions(path);
+    check_nosol_alkali(path);
     {
         auto job=parse_dos("<Ion>P=.1,T=2500,[Xe]=1,[K]=1,FIX=-1*K-.001,DEL=Xe2;");
         apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
@@ -3122,15 +6034,30 @@ void check_installed(const std::filesystem::path& path) {
         check_excluded_vapor(path);
         check_incomp_tables(path);
         check_incomp_boundaries(path);
+        check_incomp_mx_inverse(path);
         check_neutral_fix_sources(path);
         check_silicate_balances(path);
         check_undiluted_silicates(path);
+        check_alkali_vapor_remainders(path);
+        check_competing_silicates(path);
+        check_twenty_element_feed(path);
         check_mineral_traces(path);
         check_ternary_condensates(path);
         check_constrained_vapor(path);
         check_peroxide(path);
         check_salt_traces(path);
         check_silver_solution(path);
+        check_metal_solutions(path);
+        check_compound_solutions(path);
+        check_compound_activities(path);
+        check_closed_mx_pair(path);
+        check_single_solution_fixed_ion(path);
+        check_solution_without_atomic_gas(path);
+        check_solution_ion_restarts(path);
+        check_binary_without_carrier(path);
+        check_paired_salt_solutions(path);
+        check_compound_coexistence(path);
+        check_single_component_solutions(path);
         for(const std::string element:{"Dy","Ho","Tm"}) {
             auto job=parse_dos("<Ion>P=.1,T=4000,5000,6000,["+element+"]=1;");
             apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
@@ -3155,29 +6082,40 @@ void check_installed(const std::filesystem::path& path) {
         }
         check_silicon_solution(path);
         check_fluoride_solutions(path);
+        check_alkali_solution_fixed_vapor(path);
+        check_alkali_solution_fixed_cations(path);
+        check_alkali_solution_fixed_condensate(path);
+        check_mx_carriers(path);
+        check_mx_fixed_traces(path);
+        check_mx_exhausted_element(path);
+        check_two_alkali_solutions(path);
         check_halide_gas_traces(path);
+        check_halide_vapor_exchange(path);
         check_mixed_halide_traces(path);
         check_dos_examples(path);
         check_nasa_job_exclusions(path);
         check_zirconium_hint(path);
+        for(bool ion:{false,true})check_uv_composition_hints(path,ion);
         check_gap_hints(path);
         check_binary_vapor_excess(path);
         check_trace_condensate_in_vapor(path);
         check_bromide_vapor(path);
         check_multicomponent_saturation(path);
         for(const auto* state:{"P=.1,T=3000","V=1,T=3000","P=.1,I=1500","V=1,U=1500","P=.1,S=5","V=1,S=5"}) {
-            for(const auto* name:{"KRb","RbK"}) {
+            for(const auto* name:{"KRb","RbK","KRb01,KRb","KRb,KRb01","Rb01K01,RbK","RbK,Rb01K01"}) {
                 auto job=parse_dos(std::string("<Noion>")+state+",(10%K1Rb),(90%Ar),DEL="+name+";");
                 apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
                 check(job.local_astra_catalog_source=="ASTRA.BAS","missing K/Rb catalog");
                 check_krb_error(job,nasa_species(),true);
             }
         }
-        auto corrected=parse_dos("<Noion>P=.1,T=3000,(10%K1Rb),(90%Ar),DEL=K1Rb;");
-        apply_local_astra_catalog(corrected,path.parent_path()/"data"/"unused-index-test.txt");
-        const auto excluded=execute_dos(corrected,{},nasa_species());
-        check(excluded.excluded_species==std::vector<std::string>{"KRb"} && excluded.points.size()==1 &&
-              excluded.points.front().output,"DEL=K1Rb did not remove the intended species");
+        for(const auto* name:{"K1Rb","K01Rb01"}) {
+            auto corrected=parse_dos(std::string("<Noion>P=.1,T=3000,(10%K1Rb),(90%Ar),DEL=")+name+";");
+            apply_local_astra_catalog(corrected,path.parent_path()/"data"/"unused-index-test.txt");
+            const auto excluded=execute_dos(corrected,{},nasa_species());
+            check(excluded.excluded_species==std::vector<std::string>{"KRb"} && excluded.points.size()==1 &&
+                  excluded.points.front().output,"DEL=K1Rb did not remove the intended species");
+        }
         for(const bool reverse:{false,true})for(const auto* axis:{"P=.1","V=1"}) {
             const auto variables=reverse ? "N0=0,100,N1=100,0;" : "N0=100,0,N1=0,100;";
             auto ion=parse_dos(std::string("<Ion>")+axis+",T=3000,(N0%Se),(N1%Cu),"+variables);
@@ -3292,6 +6230,66 @@ void check_installed(const std::filesystem::path& path) {
                   "mixed series changed H/N/O phase selection");
         }
     }
+    // Default bounds may be limited to the range with known liquid K
+    // and Na. Explicit bounds, even if numerically identical, are binding.
+    {
+        const auto run=[&](const std::string& input,const DosOptions& opts) {
+            auto job=parse_dos(input);
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            return execute_dos(job,opts,nasa_species());
+        };
+        const std::string input="<Ion>V=.01,U=973.848,[K]=1,[Na]=1,MX1=K*K,K*Na;";
+        const auto limited=run(input,{});
+        check(limited.status=="partial" && limited.job.mx_catalog &&
+              limited.points.at(0).uv_result && std::abs(limited.points[0].uv_result->tv_result.temperature_K-1200)<.05 &&
+              std::any_of(limited.warnings.begin(),limited.warnings.end(),[](const auto& w) {
+                  return w.find("2200 < T ≤ 4000")!=std::string::npos;
+              }),"MX default range did not retain the available BAS interval");
+        DosOptions manual;
+        manual.temperature_bounds_explicit=true;
+        const auto explicit_range=run(input,manual);
+        for(const std::string mode:{"<Ion>","<Noion>"})for(bool entropy:{false,true}) {
+            const auto source=mode+"P=.1,"+(entropy?"S=5.17928":"I=-5701.5")+",[Na]=2,[F]=1,MX2=K*Na1F,K*Na;";
+            const auto fluoride=run(source,{});
+            const auto& pt=fluoride.points.at(0);
+            check(fluoride.status=="partial" && fluoride.job.mx_catalog && pt.has_full_result() &&
+                  fluoride.options.t_min==std::nextafter(1269.,2300.) && fluoride.options.t_max==2300 &&
+                  std::any_of(fluoride.warnings.begin(),fluoride.warnings.end(),[](const auto& w) {
+                      return w.find("1000 ≤ T ≤ 1269")!=std::string::npos && w.find("2300 < T ≤ 4000")!=std::string::npos;
+                  }),"missing bounds or BAS data for the Na/NaF solution");
+            const auto& state=entropy?pt.ps_result->tp_result:
+                std::get<SingleSnapshot>(pt.output->snapshot->result).hp_result->tp_result;
+            check(std::abs(state.temperature_K-1400)<.006 && amount(state,"NaF(c)")>15 &&
+                  amount(state,"Na(c)")>3,"Na/NaF inversion differs from DOSBox");
+            const auto bound=run(source,manual);
+            check(bound.options.t_min==1000 && bound.options.t_max==4000 &&
+                  !bound.points.at(0).temperature_hint,"manual MX range was replaced");
+        }
+        for(const std::string mode:{"Ion","Noion"})for(bool reverse:{false,true}) {
+            const auto source="<"+mode+">P=.1,I=-5701.5,5226.4337744,[Na]=2,[F]=N0,N0="+
+                              (reverse?"0,1":"1,0")+",MX2=K*Na1F,K*Na;";
+            const auto mixed=run(source,{});
+            const auto& salt=mixed.points.at(reverse?2:0);
+            const auto& pure=mixed.points.at(reverse?1:3);
+            check(mixed.job.mx_catalog && mixed.points.size()==4 && salt.has_full_result() && pure.has_full_result() &&
+                  warned(salt,"1000 ≤ T ≤ 1269") && !warned(pure,"1269") && warned(pure,"2300 < T ≤ 4000") &&
+                  mixed.options.t_min==1000 && mixed.options.t_max==4000,"MX inverse bounds leaked to another feed");
+            const auto temperature=[](const auto& p){
+                return std::get<SingleSnapshot>(p.output->snapshot->result).hp_result->tp_result.temperature_K;
+            };
+            check(std::abs(temperature(salt)-1400)<.006 && std::abs(temperature(pure)-1200)<.001,
+                  "NaF phase transition erased a valid Na solution");
+        }
+        check(!explicit_range.job.mx_catalog && explicit_range.options.t_max==4000,
+              "MX shortened explicitly requested bounds");
+        const auto gap=run("<Ion>V=1,U=-1207.51,[C]=1,[O]=1,[Ar]=1,[K]=1,[Na]=1,MX1=K*K,K*Na;",{});
+        const auto& point=gap.points.at(0);
+        check(!point.error.empty() && !point.uv_result && !point.alternative_count() &&
+              warned(point,"1200 К U = -1207.51516") && warned(point,"1200.0000000000002 К U = -1207.50788"),
+              "MX must report the verified energies across the jump, without interpolating");
+        check(dos_json(gap).find("скачок U")!=std::string::npos && dos_report(gap).find("скачок U")!=std::string::npos,
+              "MX jump missing from report");
+    }
     // At 1200 K C(c) changes fit. A change of active phases elsewhere
     // in the search interval must not erase the verified boundary state.
     // In the alkali mixture only K and Na belong to the solution. A
@@ -3387,15 +6385,17 @@ void check_installed(const std::filesystem::path& path) {
         const auto& roots=point.temperature_candidates;
         check(!point.vs_result && !point.skipped && point.error.find("несколько решений")!=std::string::npos &&
               roots.size()==2 && roots[0].temperature_K==1200 && roots[1].temperature_K>1200 &&
-              roots[1].temperature_K<1200.00001,"MX failed to retain both roots after a singular probe");
+              roots[1].temperature_K<1200.00001,"MX failed to retain both roots across a phase change");
         for(const auto& state:roots) {
             check(state.max_kkt_residual<=1e-8 && std::abs(state.properties.ideal_gas_volume_m3-.01)<1e-10 &&
                   std::abs(state.properties.entropy_J_per_K-job.entropy_kJ_kg_K*1000)<1e-4,
                   "MX alternative failed volume or entropy verification");
         }
         const auto text=dos_report(report),json=dos_json(report);
-        check(warned(point,"singular") && text.find("Найденные варианты")!=std::string::npos &&
-              text.find("singular")!=std::string::npos && json.find("singular")!=std::string::npos &&
+        check(warned(point,"меняется набор активных фаз") && text.find("Найденные варианты")!=std::string::npos &&
+              text.find("Поиск здесь не завершён")!=std::string::npos &&
+              json.find("Поиск здесь не завершён")!=std::string::npos &&
+              report.implicit_astra_electron && json.find("\"implicit_electron\"")!=std::string::npos &&
               json.find("\"temperature_candidates\"")!=std::string::npos &&
               json.find("\"result\":")==std::string::npos,"MX alternatives lost in text or JSON");
     }
@@ -3428,6 +6428,29 @@ void check_installed(const std::filesystem::path& path) {
         check(std::abs(state.temperature_K-expected)<1e-4 && state.max_kkt_residual<=1e-8 &&
               (state.properties.ideal_gas_volume_m3>0)==carrier && !state.ideal_solution_model,
               "MX pure Ag solution changed after an indeterminate phase probe");
+    }
+    // The zero-potential gas is almost entirely Al2O3. Retrying from
+    // the neutral solution must still solve the charged equilibrium.
+    for(const std::string extra:{"",",MX2=K*CaO"}) {
+        auto job=parse_dos("<Ion>P=.1,T=3000,(50%SiO2),(30%Al2O3),(20%CaO),MX1=K*SiO2,K*Al2O3"+extra+";");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        const auto& state=direct_state(report.points.at(0));
+        check(report.job.mx_catalog && state.ionized && state.ideal_solution_model && state.max_kkt_residual<=1e-8 &&
+              std::abs(amount(state,"SiO2(c)")-4.7552)<.0002 &&
+              std::abs(amount(state,"Al2O3(c)")-2.94229)<.0002 &&
+              std::abs(amount(state,"CaSiO3(c)")-3.56637)<.0002 && amount(state,"CaO(c)")==0,
+              "MX oxide condensates after charged restart");
+        for(double residual:state.element_residuals_mol)
+            check(std::abs(residual)<1e-8,"MX oxide element balance");
+        double positive=0,negative=0;
+        for(const auto& a:state.amounts) {
+            if(a.charge>0)positive+=a.charge*a.moles;
+            if(a.charge<0)negative-=a.charge*a.moles;
+            if(a.name=="SiO2(c)" || a.name=="Al2O3(c)")check(a.solution_group==1,"lost MX1 oxide");
+        }
+        check(amount(state,"e-")>0 && positive>0 && std::abs(negative/positive-1)<1e-9,
+              "MX neutral start replaced the final ion balance");
     }
     // A pressure probe at 7536.40095 Pa used to cycle at 850 K.
     // Reinitialising from the solution must keep a positive vapour.
@@ -3608,7 +6631,8 @@ int main(int argc,char** argv) try {
     check_damage(bytes);
     check_pure_condensate_report(bytes);
     check_incomp_tables();
-    check_silver_mx_ranges();
+    check_metal_mx_ranges();
+    check_compound_mx_ranges();
     check_silicon_mx_ranges();
     if(argc==2)check_installed(std::filesystem::u8path(argv[1]));
     std::cout << "ASTRA binary catalog index checks passed\n";

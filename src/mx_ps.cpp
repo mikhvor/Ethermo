@@ -1,4 +1,5 @@
 #include "mx_ps.hpp"
+#include "mx_gas_traces.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -37,6 +38,7 @@ PSResult solve_mx_ps_with_evaluator(const PSRequest& r,const std::vector<Species
   std::vector<double> total(groups.size()+1,0);ElementVector atoms{};
   for(size_t i=0;i<ordered.size();++i){check(r.budget);const auto& a=v.amounts[i];const auto& s=find_species(data,ordered[i]);if(a.name!=ordered[i]||a.condensed!=s.condensed||a.charge||a.solution_group!=(expected[i]?ids[expected[i]-1]:0)||!std::isfinite(a.moles)||a.moles<0)throw std::runtime_error("Invalid MX P,S amount");total[expected[i]]+=a.moles;for(size_t e=0;e<element_count;++e)atoms[e]+=a.moles*s.atoms[e];}
   double atom_sum=0;for(size_t e=0;e<element_count;++e){const double b=r.element_moles[e];if(!std::isfinite(b)||b<0||!std::isfinite(atoms[e])||(b==0?atoms[e]!=0:std::abs(atoms[e]/b-1)>1e-9))throw std::runtime_error("MX P,S balance failed");atom_sum+=b;}
+  detail::verify_mx_trace_properties(v,data,r.element_moles,r.allow_negligible_traces);
   if(total[0]==0){if(v.properties.ideal_gas_volume_m3!=0)throw std::runtime_error("MX P,S gas volume failed");}else{double volume=std::exp(std::log(total[0])+std::log(gas_constant)+std::log(t)-std::log(r.pressure_Pa));if(!std::isfinite(volume)||volume<std::numeric_limits<double>::min()||!std::isfinite(v.properties.ideal_gas_volume_m3)||std::abs(v.properties.ideal_gas_volume_m3-volume)>1e-9*volume)throw std::runtime_error("MX P,S gas volume failed");}
   double entropy=0,absolute=0;for(size_t i=0;i<ordered.size();++i){check(r.budget);const auto& a=v.amounts[i];if(a.moles==0)continue;const auto phase=expected[i];if(!std::isfinite(total[phase])||total[phase]<=0)throw std::runtime_error("Invalid MX P,S phase total");const auto p=nasa_properties(find_species(data,a.name),t);double correction=0;if(phase==0 || ids[phase-1]!=0)correction=std::log(a.moles)-std::log(total[phase]);if(phase==0)correction+=std::log(r.pressure_Pa)-std::log(standard_pressure);const double part=a.moles*(p.s_J_mol_K-gas_constant*correction);if(!std::isfinite(part))throw std::runtime_error("Invalid MX P,S entropy");entropy+=part;absolute+=std::abs(part);}
   const double scale=std::max({absolute,std::abs(r.entropy_J_per_K),gas_constant*atom_sum});if(!std::isfinite(scale)||scale<=0||!std::isfinite(entropy)||!std::isfinite(v.properties.entropy_J_per_K)||std::abs(entropy-v.properties.entropy_J_per_K)>1e-9*scale)throw std::runtime_error("MX P,S entropy verification failed");
@@ -44,10 +46,11 @@ PSResult solve_mx_ps_with_evaluator(const PSRequest& r,const std::vector<Species
  };
  double lo=r.minimum_K,hi=r.maximum_K;
  auto finish=[&](Probe p,unsigned it){const double t=p.result.temperature_K,delta=std::max((r.maximum_K-r.minimum_K)*1e-4,std::abs(t)*1e-7);for(double neighbor:{std::max(r.minimum_K,t-delta),std::min(r.maximum_K,t+delta)}){if(neighbor==t)continue;auto adjacent=probe(neighbor);if(adjacent.active!=p.active || std::abs(adjacent.result.properties.entropy_J_per_K-p.result.properties.entropy_J_per_K)<=64*std::numeric_limits<double>::epsilon()*std::max(p.scale,adjacent.scale))throw std::runtime_error("MX P,S local phase or entropy ambiguity");}PSResult out;out.tp_result=std::move(p.result);out.target_entropy_J_per_K=r.entropy_J_per_K;out.entropy_residual_J_per_K=out.tp_result.properties.entropy_J_per_K-r.entropy_J_per_K;out.entropy_scale_J_per_K=p.scale;out.temperature_bracket_K={lo,hi};out.iterations=it;out.warnings.push_back("MX P,S: phase stability and continuity between evaluated points and global uniqueness are not established; condensed volume is unavailable.");return out;};
- constexpr double tol=1e-10;
+ const double tol=r.refine_entropy ? 1e-12 : 1e-10;
  auto a=probe(lo);double fa=a.result.properties.entropy_J_per_K-r.entropy_J_per_K;
  const bool am=std::abs(fa)<=tol*a.scale;
  if(domain==InverseDomain::table_node){
+  if(!am && fa>0)throw PSIntervalAboveTarget("MX P,S root not bracketed");
   if(!am)throw InverseRootNotBracketed("MX P,S root not bracketed");
   return finish(std::move(a),0);
  }
@@ -59,6 +62,7 @@ PSResult solve_mx_ps_with_evaluator(const PSRequest& r,const std::vector<Species
  if(am&&bm)throw std::runtime_error("Ambiguous MX P,S root");
  if(am)return finish(std::move(a),0);
  if(bm)return finish(std::move(b),0);
+ if(fa>0 && fb>fa && std::isfinite(fb))throw PSIntervalAboveTarget("MX P,S root not bracketed");
  if(!(fa<0&&fb>0))throw InverseRootNotBracketed("MX P,S root not bracketed");
  for(unsigned i=1;i<=limit;++i){check(r.budget);double t=lo+(hi-lo)/2;if(t==lo||t==hi)throw std::runtime_error("MX P,S bracket exhausted");auto p=probe(t);if(p.active!=a.active)throw PSPhaseMismatch("MX P,S bracket changes active phases");double f=p.result.properties.entropy_J_per_K-r.entropy_J_per_K;if(!std::isfinite(f)||f<fa-tol*p.scale||f>fb+tol*p.scale)throw std::runtime_error("MX P,S entropy is not monotonic");if(std::abs(f)<=tol*p.scale)return finish(std::move(p),i);if(f<0){lo=t;fa=f;}else{hi=t;fb=f;}}
  throw std::runtime_error("MX P,S iteration limit");

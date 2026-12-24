@@ -19,7 +19,7 @@ int main(){try{
  const double R=gas_constant/request.basis_kg,expectedP=200000*std::pow(2./2.4,3.5),T=2000*2./2.4,W=std::sqrt(1.4*R*T);
  check(std::abs(result.state.exit.tp_result.pressure_Pa/expectedP-1)<2e-3,"pressure");
  check(std::abs(result.state.exit.tp_result.temperature_K/T-1)<2e-3,"temperature");
- check(std::abs(result.state.velocity_m_s/W-1)<2e-3 && std::abs(result.sound_speed_m_s/W-1)<2e-3,"sonic velocity");
+ check(std::abs(result.state.velocity_m_s/W-1)<2e-3 && std::abs(result.sound_speed_m_s.value()/W-1)<2e-3,"sonic velocity");
  check(result.state.exit.tp_result.pressure_Pa>result.search_pressure_bracket_Pa[0]&&result.state.exit.tp_result.pressure_Pa<result.search_pressure_bracket_Pa[1],"interior");
  auto bad=request;bad.minimum_K=1900;reject([&]{solve_nozzle_throat(bad,data);});
  bad=request;bad.basis_kg*=2;reject([&]{solve_nozzle_throat(bad,data);});
@@ -27,7 +27,7 @@ int main(){try{
  auto solid=gas;solid.name="N2(s)";solid.condensed=true;solid.intervals[0].coefficients[7]=-100000;data.push_back(solid);bad=request;bad.chamber.candidates.push_back("N2(s)");reject([&]{solve_nozzle_throat(bad,data);});
  auto broken=gas;broken.intervals[0].maximum_K=1500;auto upper=interval;upper.minimum_K=1500;upper.coefficients[8]=10;broken.intervals.push_back(upper);reject([&]{solve_nozzle_throat(request,{broken});});
  const auto& nasa=nasa_species();bad=request;bad.chamber.candidates=automatic_candidates(bad.chamber.element_moles,1000,2200,false,nasa);
- const auto real=solve_nozzle_throat(bad,nasa);check(real.sound_speed_m_s>0 && std::abs(real.sound_speed_m_s/real.state.velocity_m_s-1)<.002,"NASA gas throat");
+ const auto real=solve_nozzle_throat(bad,nasa);check(real.sound_speed_m_s>0 && std::abs(real.sound_speed_m_s.value()/real.state.velocity_m_s-1)<.002,"NASA gas throat");
  CalculationBudget ion_budget(CalculationBudget::Clock::now()+std::chrono::seconds(30));bad.budget=&ion_budget;
  bad.chamber.ionized=true;bad.chamber.candidates=automatic_ion_candidates(bad.chamber.element_moles,1000,2200,nasa);
  const auto ion=solve_nozzle_throat(bad,nasa);check(ion.state.exit.tp_result.ionized && ion.sound_speed_m_s>0,"NASA ion throat");
@@ -49,6 +49,19 @@ int main(){try{
  };
  check(temperature_limited(too_cold),"all cold probes lost the temperature limit");
  check(temperature_limited(clipped),"cold prefix followed by decreasing flux did not signal the temperature limit");
+ auto edge=request;edge.refine_temperature_edge=true;
+ const auto recovered=solve_nozzle_throat_with_evaluator(edge,clipped);
+ check(std::abs(std::log(recovered.state.exit.tp_result.pressure_Pa/request.chamber.pressure_Pa)+.6)<1e-4 &&
+       recovered.search_pressure_bracket_Pa[0]>=.5*request.chamber.pressure_Pa,"lost throat within warm pressure interval");
+ reject([&]{solve_nozzle_throat_with_evaluator(edge,[&](double p){
+  if(p<.56*request.chamber.pressure_Pa)return too_cold(p);
+  return mock(p);
+ });});
+ reject_reason([&]{solve_nozzle_throat_with_evaluator(edge,[&](double p){
+  if(p>.51*request.chamber.pressure_Pa && p<.53*request.chamber.pressure_Pa)
+   throw std::runtime_error("edge solver failure");
+  return clipped(p);
+ });},"edge solver failure");
  check(!temperature_limited([&](double p){
   if(p<.011*request.chamber.pressure_Pa)throw std::runtime_error("numerical failure");
   return clipped(p);

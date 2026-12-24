@@ -6,6 +6,28 @@ namespace ethermo {
 struct NozzleAreaTemperatureLimit final : NozzleTemperatureLimit {
     using NozzleTemperatureLimit::NozzleTemperatureLimit;
 };
+struct NozzleAreaUnreachable final : std::runtime_error { using std::runtime_error::runtime_error; };
+struct NozzleAreaGap {
+    std::size_t target_index;
+    bool temperature_limited;
+    std::string cause;
+};
+// A DOS list shares the throat and deadline. Only a missing pressure
+// bracket or a known temperature limit is local to one area target.
+template<class Targets,class Calculate>
+void solve_nozzle_targets(const Targets& targets,std::vector<NozzleAreaGap>* gaps,Calculate calculate) {
+    if(gaps)gaps->clear();
+    for(std::size_t i=0;i<targets.size();++i) {
+        try {calculate(targets[i]);}
+        catch(const NozzleAreaTemperatureLimit& error) {
+            if(!gaps)throw;
+            gaps->push_back({i,true,error.what()});
+        } catch(const NozzleAreaUnreachable& error) {
+            if(!gaps)throw;
+            gaps->push_back({i,false,error.what()});
+        }
+    }
+}
 // Searches the lower-pressure branch of the observed local throat. A finite
 // scan cannot prove continuity, supersonic flow or global uniqueness.
 struct NozzleAreaResult {
@@ -20,7 +42,8 @@ struct NozzleAreasResult {
     std::vector<NozzleAreaResult> sections;
 };
 // The throat is recomputed for the request, never supplied by the caller.
-NozzleAreasResult solve_nozzle_areas(const NozzleRequest&, const std::vector<double>& area_ratios, const std::vector<Species>&);
+NozzleAreasResult solve_nozzle_areas(const NozzleRequest&, const std::vector<double>& area_ratios, const std::vector<Species>&,
+                                      std::vector<NozzleAreaGap>* gaps=nullptr);
 // Test seam: evaluator must be the verified nozzle solver in production.
 NozzleAreaResult solve_nozzle_area_with_evaluator(const NozzleRequest&, const NozzleThroatResult&, double area_ratio, const std::function<NozzleResult(double)>&);
 }

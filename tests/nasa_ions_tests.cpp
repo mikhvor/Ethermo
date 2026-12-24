@@ -139,9 +139,51 @@ int main(){try{
         check(std::abs(fixed_amount(forward,"H3+")/fixed_amount(reverse,"H3+")-1)<1e-8 &&
               std::abs(fixed_amount(forward,"H-")/fixed_amount(reverse,"H-")-1)<1e-8,
               "fixed charge order changes solution");
+        // Two opposing orders of an inexact positive group. In the
+        // fully fixed case only the balancing electron remains free.
+        auto two=req;
+        auto argon=ar;
+        argon.name="Ar+";
+        argon.charge=1;
+        auto cations=plasma;
+        cations.push_back(argon);
+        two.element_moles[*element_index("H")]=.1;
+        two.element_moles[*element_index("Ar")]=.01;
+        two.fixed_species={{"H+",.1},{"Ar+",.01}};
+        for(int i=0;i<2;++i) {
+            const auto result=solve(two,cations);
+            check(fixed_amount(result,"H+")==.1 && fixed_amount(result,"Ar+")==.01 &&
+                  fixed_amount(result,"e-")==.11 &&
+                  result.charge_residual_mol==(.1-.11)+.01,
+                  "lost low term of fixed cation charge");
+            std::reverse(two.fixed_species.begin(),two.fixed_species.end());
+        }
         order.fixed_species={{"H+",.1},{"H2+",.2},{"e-",.3}};
-        bool inexact_rejected=false;try{(void)solve(order,order_data);}catch(const std::runtime_error& x){inexact_rejected=std::string(x.what()).find("charge sum cannot be represented exactly")!=std::string::npos;}
-        check(inexact_rejected,"inexact fixed charge sum accepted");
+        // The three binary64 inputs leave +2^-55. A free anion must
+        // absorb it, even in the presence of the larger fixed charges.
+        for(int i=0;i<2;++i) {
+            const auto result=solve(order,order_data);
+            const double plus=fixed_amount(result,"H3+"),minus=fixed_amount(result,"H-");
+            const double remaining=std::ldexp(1.,-55);
+            check(plus>0 && minus>0 && std::abs((plus+remaining)/minus-1)<1e-9 &&
+                  fixed_amount(result,"H+")==.1 && fixed_amount(result,"H2+")==.2 &&
+                  fixed_amount(result,"e-")==.3,"lost residual between opposite fixed charges");
+            std::reverse(order.fixed_species.begin(),order.fixed_species.end());
+        }
+        auto unopposed=order;
+        unopposed.candidates={"H","H3+"};
+        bool rejected_charge=false;
+        try{(void)solve(unopposed,order_data);}catch(const std::runtime_error& x){
+            rejected_charge=std::string(x.what()).find("no opposite free charge")!=std::string::npos;
+        }
+        check(rejected_charge,"unopposed fixed remainder was rounded to zero");
+        auto reversed=order;
+        reversed.fixed_species={{"H+",.3},{"H-",.1},{"e-",.2}};
+        reversed.candidates={"H","H3+"};
+        const auto compensated=solve(reversed,order_data);
+        check(std::abs(fixed_amount(compensated,"H3+")*std::ldexp(1.,55)-1)<1e-9 &&
+              std::abs(compensated.charge_residual_mol)<1e-25,
+              "free positive ion did not compensate a negative fixed remainder");
         order.fixed_species={{"H+",std::numeric_limits<double>::denorm_min()}};
         check(rejects(order),"subnormal fixed charge accepted");
         Species react_h2{"H2",{0,2,0,0},false,{},true,0,"synthetic"};

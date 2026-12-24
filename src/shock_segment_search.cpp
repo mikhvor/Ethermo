@@ -7,8 +7,46 @@
 #include <sstream>
 #include <set>
 #include <stdexcept>
+#include <utility>
 
 namespace ethermo {
+namespace {
+// An Incomp base can contain several phases with disjoint intervals.
+// Keep their coverage in the diagnostics without requiring all phases at once.
+const ShockTemperatureSpecies* missing_required_gas(const ShockRequest& input,
+        const ShockTemperaturePlan& plan,const ShockTemperatureCoverage& coverage) {
+    if(!input.require_complete_gases)return nullptr;
+    for(auto k:coverage.unavailable) {
+        const auto& row=plan.species.at(k);
+        if(!row.condensed)return &row;
+    }
+    return nullptr;
+}
+
+// A temperature gap is known before any pressure trial. Do not classify a
+// permanently missing carrier, numerical failure or balance error as a gap.
+std::string missing_carriers(const ElementVector& feed,const ShockTemperaturePlan& plan,
+                             const ShockTemperatureCoverage& coverage,bool allow_condensed) {
+    if(coverage.unavailable.empty())return {};
+    std::bitset<element_count> missing,elsewhere;
+    for(std::size_t e=0;e<element_count;++e)if(feed[e]>0)missing.set(e);
+    for(auto k:coverage.available) {
+        const auto& row=plan.species.at(k);
+        if(allow_condensed || !row.condensed)missing &= ~row.elements;
+    }
+    if(missing.none())return {};
+    for(auto k:coverage.unavailable) {
+        const auto& row=plan.species.at(k);
+        if(!row.synthetic && (allow_condensed || !row.condensed))elsewhere |= row.elements;
+    }
+    if((missing & elsewhere)!=missing)return {};
+    std::string message="В этом интервале нет веществ с данными для";
+    for(std::size_t e=0;e<element_count;++e)
+        if(missing.test(e))message+=" "+std::string(element_symbols[e]);
+    return message;
+}
+}
+
 ShockPSSearch search_shock_ps(const ShockRequest& input, bool extend_if_missing,
     const std::vector<std::string>& exclusions, const std::vector<Species>& catalog,
     const CalculationBudget& budget, std::optional<std::array<double,2>> extension_bounds) {
@@ -26,6 +64,10 @@ ShockPSSearch search_shock_ps(const ShockRequest& input, bool extend_if_missing,
     auto evaluate=[&](const ShockTemperaturePlan& plan,const ShockTemperatureCoverage& coverage,
                       double lo,double hi) {
         budget.checkpoint();
+        if(const auto* gas=missing_required_gas(input,plan,coverage))
+            throw std::runtime_error("В таблице Inbibl/Incomp нет данных для "+gas->name);
+        if(auto gap=missing_carriers(input.element_moles,plan,coverage,true);!gap.empty())
+            throw std::runtime_error(gap);
         auto q=input;
         q.minimum_K=lo;q.maximum_K=hi;q.budget=&budget;
         q.check_boundary=lo==hi;
@@ -57,7 +99,9 @@ ShockPSSearch search_shock_ps(const ShockRequest& input, bool extend_if_missing,
         return lo==hi;
     };
     const auto same_set=[&](const auto& item){return item.coverage.available==ids;};
-    bool simple=!tiny(input.minimum_K,input.maximum_K) && !ids.empty() &&
+    bool simple=!missing_required_gas(input,main,first.coverage) &&
+        !tiny(input.minimum_K,input.maximum_K) && !ids.empty() &&
+        missing_carriers(input.element_moles,main,first.coverage,true).empty() &&
         std::all_of(main.boundaries.begin(),main.boundaries.end(),same_set) &&
         std::all_of(main.segments.begin(),main.segments.end(),same_set) &&
         std::none_of(ids.begin(),ids.end(),[&](auto i){return main.species[i].condensed;});
@@ -216,6 +260,19 @@ ShockSegmentSearch search_shock_segments(const ShockRequest& input, double jump,
             budget.checkpoint();
             out.attempted_order.push_back(i);
             if (!segment.has_search_interval) throw std::runtime_error("No searchable interior interval");
+            if(const auto* gas=missing_required_gas(input,plan,segment.coverage)) {
+                // Coverage is known before any pressure trial. In particular
+                // the default electron fit may extend beyond every gas.
+                attempt.status=ShockSegmentStatus::failed;
+                attempt.error="В таблице Inbibl/Incomp нет данных для "+gas->name;
+                continue;
+            }
+            if(auto gap=missing_carriers(input.element_moles,plan,segment.coverage,input.allow_condensed);!gap.empty()) {
+                attempt.status=ShockSegmentStatus::failed;
+                attempt.error=std::move(gap);
+                out.skipped_missing_elements=true;
+                continue;
+            }
             if (attempt.candidates.empty()) throw std::runtime_error("No available gas candidates");
             if (input.ionized) {
                 validate_ion_candidates(input.element_moles,segment.first_interior_K,attempt.candidates,catalog,true,exclusions,&budget);

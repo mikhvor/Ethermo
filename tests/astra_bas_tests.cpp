@@ -298,6 +298,51 @@ void check_interval_boundary() {
     }
 }
 
+void check_single_transition() {
+    std::string bytes(422400,'\0');
+    record(bytes,3077,156000000,1000000,300,1000);
+    record(bytes,3078,156000000,1000000,1000,3000);
+    record(bytes,3080,156000000,1000000,3000,6000);
+    record(bytes,3081,256000000,1000000);
+    set_word(bytes,3078,3,0x40c00000); // Distinguish the three Cp polynomials.
+    set_word(bytes,3080,3,0x40e00000);
+    auto raw=decode_astra_bas_index(bytes,{inputs({"Ba"})},false,false);
+    auto grouped=decode_astra_bas_index(bytes,{inputs({"Ba"})},false,true);
+    auto& phase=grouped.species.at(0);
+    check(!phase.astra_transition_fits && !raw.species.at(0).astra_transition_fits &&
+          thermo_interval_at(phase,1000)==&phase.intervals[0],"synthetic BAS enabled a transition by name");
+    // Test the same isolated join in a direct lookup, a grouped catalog
+    // and a search compiled from separate source rows.
+    const auto pair=std::make_shared<const std::vector<Interval>>(phase.intervals.begin(),phase.intervals.begin()+2);
+    phase.astra_transition_fits=pair;
+    for(auto& row:raw.species)if(row.condensed)row.astra_transition_fits=pair;
+    auto groups=group_astra_records(raw.species,false,{},&raw.index);
+    const auto inverse=astra_inverse_species(raw.species,groups.at(0),false,300,6000);
+    for(double t:{999.5,1000.,1000.5,2999.5,3000.,3000.5}) {
+        locate_astra_intervals(raw.species,t,groups,{});
+        const std::size_t index=t<1000 ? 0 : t<=3000 ? 1 : 2;
+        check(groups.at(0).active_row==index && thermo_interval_at(phase,t)==&phase.intervals[index] &&
+              thermo_interval_at(inverse,t)==&inverse.intervals[index],"single BAS join changed table precedence");
+        const auto cp=nasa_properties(phase,t).cp_J_mol_K;
+        check(cp==nasa_properties(raw.species.at(index),t).cp_J_mol_K &&
+              cp==nasa_properties(inverse,t).cp_J_mol_K,"transition lost in one-row or inverse selection");
+        if(t>=2999) {
+            auto plain=phase;
+            plain.astra_transition_fits.reset();
+            check(cp==nasa_properties(plain,t).cp_J_mol_K,"ordinary neighbouring join was blended");
+        }
+    }
+    check(astra_transition_boundaries(inverse)==std::vector<double>{
+        std::nextafter(999.f,1000.f),1000,std::nextafter(1000.f,1001.f),1001},
+        "inverse search added cuts for the wrong BAS join");
+    const auto overlay=parse_astra_thermo_records("K*Ba,900,1000,45,5,0,0,0,0,0,0;ENDEND");
+    const auto merged=astra_inverse_species(overlay,{{0},{},&phase,phase.name},true,300,6000);
+    check(!astra_transition_active(merged,1000) && astra_transition_active(merged,1000.5) &&
+          nasa_properties(merged,1000).cp_J_mol_K==nasa_properties(overlay.front(),1000).cp_J_mol_K &&
+          nasa_properties(merged,3000).cp_J_mol_K==nasa_properties(phase,3000).cp_J_mol_K,
+          "Incomp must own its endpoint and preserve unrelated BAS joins");
+}
+
 void check_grouped_neutral_mixtures(const std::string& data) {
     const auto verify=[&](const std::vector<ElementVector>& compositions,std::size_t count) {
         const auto rows=read_astra_bas_neutral_mixtures(data,compositions);
@@ -976,10 +1021,18 @@ void check_air_carbon_catalog(std::string data) {
 
 int main() try {
     check_interval_boundary();
+    check_single_transition();
     check(astra_bas_atomic_number("Xe")==54 && astra_bas_atomic_number("O")==8 &&
           !astra_bas_atomic_number("S") && !astra_bas_atomic_number("XeO3"),
           "BAS element lookup must accept only supported atomic symbols");
     std::string data(422400,'\0');
+    {
+        auto imitation=data;
+        record(imitation,4199,111000000,1000000,2300,6000);
+        record(imitation,4201,119000000,1000000,2200,6000);
+        check(!matches_astra_bas_nosol_fit(imitation,"Na(c)") && !matches_astra_bas_nosol_fit(imitation,"K(c)") &&
+              !matches_astra_bas_nosol_fit({},"K(c)"), "NoSol accepted unverified upper alkali fits");
+    }
     record(data,21,202000000,1000000);           // He
     record(data,87,254080000,1040000);           // XeO4, last row of a block
     record(data,88,254080000,1030000);           // XeO3, first row of the next block

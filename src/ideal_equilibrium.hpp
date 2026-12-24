@@ -9,6 +9,8 @@
 #include <vector>
 namespace ethermo {
 struct MXActiveSetStall : PhaseRefinementError { using PhaseRefinementError::PhaseRefinementError; };
+// A trial gas or solution partition can underflow before convergence.
+struct MXPartitionUnderflow : std::runtime_error { using std::runtime_error::runtime_error; };
 // A failed trace check takes different restart paths in the two solvers.
 inline constexpr char mx_trace_balance_failure[]="MX trace balance failed verification";
 // An inactive phase is too close to saturation to certify its stability.
@@ -17,13 +19,27 @@ struct MXPhaseIndeterminate : PhaseRefinementError {
 };
 // Each condensed group is an ideal solution; a one-species group is a pure phase.
 // Groups and gas may not repeat any species identity. No ions, FIX or volume input.
+namespace detail { struct FixedPhaseFeed; }
 struct IdealTPRequest {
     double temperature_K{}, pressure_Pa{};
     ElementVector element_moles{};
     std::vector<std::string> gas_species;
     std::vector<std::vector<std::string>> condensed_groups;
     const CalculationBudget* budget{};
+    const detail::FixedPhaseFeed* pinned_feed{}; // Non-owning, for elemental projections after FIX.
+    bool allow_negligible_traces{};
 };
+namespace detail {
+bool needs_molecular_seed(const IdealTPRequest&,const std::vector<Species>&,
+                          const std::vector<const Species*>& ordered={});
+Result neutral_mx_seed(const IdealTPRequest&,const std::vector<Species>&,double gas_estimate=0);
+inline bool retry_mx_start(const PhaseRefinementError& error,const IdealTPRequest& request) {
+    if(dynamic_cast<const TPSingularError*>(&error))return true;
+    const auto& groups=request.condensed_groups;
+    return dynamic_cast<const MXActiveSetStall*>(&error) &&
+           std::count_if(groups.begin(),groups.end(),[](const auto& g){return g.size()>1;})==2;
+}
+}
 struct IdealTPResult {
     Result result;
     // Parallel to result.amounts: 0 = gas, i+1 = condensed_groups[i].
@@ -70,9 +86,9 @@ IdealTPResult retry_ion_ideal_tp(const IdealTPRequest&,const std::vector<Species
 IdealTPResult retry_ideal_tp(const IdealTPRequest&,const std::vector<Species>&,const Result&);
 IdealTPResult retry_ion_ideal_tp(const IdealTPRequest&,const std::vector<Species>&,const Result&);
 // A direct saturation calculation avoids inverting a pressure jump
-// when three elements are all bound in the binary solution.
-IdealTPResult saturated_binary_tv(const IdealTPRequest&,const std::vector<Species>&,double volume);
-IdealTPResult saturated_ion_binary_tv(const IdealTPRequest&,const std::vector<Species>&,double volume);
+// or a numerically flat vapor-pressure curve above two solutions.
+IdealTPResult saturated_solution_tv(const IdealTPRequest&,const std::vector<Species>&,double volume);
+IdealTPResult saturated_ion_solution_tv(const IdealTPRequest&,const std::vector<Species>&,double volume);
 // The last representable pressures can straddle the requested volume.
 // Use PV/RT only as a gas amount estimate. Both kernels still check the
 // complete TP equations, phase stability, dual gap, balances and properties.
@@ -93,6 +109,10 @@ auto retry_binary_volume(Kernel& kernel,const Phases& phases,std::vector<double>
     std::vector<double> phase_n{amounts[0]/scale,total};
     return kernel.solve_active(phases,b,scale,std::move(lambda),std::move(phase_n),{0,1},0,true);
 }
+// Check active chemical potentials and all inactive affinities from
+// atomic gas amounts, using the original unshifted thermodynamic data.
+std::optional<double> binary_phase_residual(const Result&,std::size_t offset,
+    const std::vector<Species>&,const CalculationBudget* budget,bool projected=false);
 // Given a verified pure-phase result, check the two consecutive condensed
 // components at offset and offset+1 as a single absent ideal solution.
 bool stable_without_binary(const Result&,std::size_t offset,const std::vector<Species>&,

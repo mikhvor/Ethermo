@@ -114,7 +114,7 @@ int main() {
     check(std::abs(state.temperature_K/expected_t-1)<.002,"temperature");
     check(std::abs(state.pressure_Pa/expected_p-1)<.002,"pressure");
     check(std::abs(throat.state.velocity_m_s/expected_w-1)<.002,"velocity");
-    check(std::abs(throat.sound_speed_m_s/expected_w-1)<.002,"effective sound speed");
+    check(std::abs(throat.sound_speed_m_s.value()/expected_w-1)<.002,"effective sound speed");
     check(std::abs(throat.state.exit.entropy_residual_J_per_K)<1e-5,"entropy residual");
     check(state.gas_only_condensed_volume_ignored && throat.state.chamber.gas_only_condensed_volume_ignored,"volume model");
     check(throat.warnings.at(0).find("two-phase")!=std::string::npos && throat.warnings.at(0).find("not validated")!=std::string::npos,"warning");
@@ -160,7 +160,7 @@ int main() {
     CalculationBudget real_budget(CalculationBudget::Clock::now()+std::chrono::seconds(30));real.budget=&real_budget;
     const auto real_result=solve_nozzle_condensed_throat(real,nasa);
     check(real_result.state.exit.tp_result.temperature_K>3100 && real_result.state.exit.tp_result.temperature_K<3500,"NASA temperature");
-    check(std::abs(real_result.sound_speed_m_s/real_result.state.velocity_m_s-1)<.002,"NASA effective sound speed");
+    check(std::abs(real_result.sound_speed_m_s.value()/real_result.state.velocity_m_s-1)<.002,"NASA effective sound speed");
     bool active=false;for(const auto& amount:real_result.state.exit.tp_result.amounts)
         if(amount.name=="ZrO2(L)" && amount.moles>0)active=true;
     check(active,"NASA liquid ZrO2 missing");

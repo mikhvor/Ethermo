@@ -144,7 +144,10 @@ PSResult solve_ps_with_evaluator(const PSRequest& r,const std::vector<Species>& 
         return out;
     };
     const double root_tolerance=r.refine_entropy ? 1e-11 : tolerance;
-    bool am=std::abs(fa)<=root_tolerance*a.scale,bm=std::abs(fb)<=root_tolerance*b.scale;
+    // A small residual at a clipped endpoint is not a bracket. Apply the
+    // iteration tolerance only after verifying that the root is inside.
+    const double endpoint_tolerance=r.strict_endpoints ? 64*std::numeric_limits<double>::epsilon() : root_tolerance;
+    bool am=std::abs(fa)<=endpoint_tolerance*a.scale,bm=std::abs(fb)<=endpoint_tolerance*b.scale;
     if(am&&bm)throw std::runtime_error("Ambiguous P,S bracket");
     if(am)return finish(std::move(a),0);if(bm)return finish(std::move(b),0);
     if(!(fa<0&&fb>0)) {
@@ -152,11 +155,23 @@ PSResult solve_ps_with_evaluator(const PSRequest& r,const std::vector<Species>& 
         if(fa>0 && fb>fa && std::isfinite(fb))throw PSEntropyBelowRange(message);
         throw std::runtime_error(message);
     }
+    bool tried_secant=false,near_root=false;
     for(unsigned i=1;i<=max_iterations;++i) {
-        check(r.budget);const double mid=lo+(hi-lo)/2;if(mid==lo||mid==hi)throw std::runtime_error("P,S bracket exhausted without convergence");
+        check(r.budget);
+        double mid=lo+(hi-lo)/2;
+        // A nozzle can require a tighter root at every pressure. Once
+        // inside the usual tolerance, try one interpolation in the bracket.
+        // Fall back to bisection and retain all checks on every probe.
+        if(r.refine_entropy && !tried_secant && near_root) {
+            tried_secant=true;
+            const double trial=lo-fa/(fb-fa)*(hi-lo);
+            if(trial>lo && trial<hi)mid=trial;
+        }
+        if(mid==lo||mid==hi)throw std::runtime_error("P,S bracket exhausted without convergence");
         auto p=probe(mid);double f=p.result.properties.entropy_J_per_K-r.entropy_J_per_K;
         if(!std::isfinite(f)||f<fa-tolerance*p.scale||f>fb+tolerance*p.scale)throw std::runtime_error("P,S entropy is not monotonic in bracket");
         if(std::abs(f)<=root_tolerance*p.scale)return finish(std::move(p),i);
+        near_root=std::abs(f)<=tolerance*p.scale;
         if(f<0){lo=mid;fa=f;}else {hi=mid;fb=f;}
     }
     throw std::runtime_error("P,S iteration limit reached");

@@ -10,6 +10,17 @@ struct NozzleRequest {
     const CalculationBudget* budget{};
     bool allow_local_ps_fallback{}; // Explicit opt-in; pressure scans remain strict.
     LocalPSTrace* local_ps_trace{}; // Caller-owned; used only while solving.
+    bool refine_temperature_edge{}; // Probe within the same bounds after a cold prefix.
+    bool refine_entropy{}; // Tighten P,S during a refined throat search.
+    bool split_nasa_6000{}; // Equilibrium gas nozzle, with a verified join error.
+    // Numeric PA with known inlet T. The path still reaches maximum_K.
+    std::optional<double> exit_maximum_K;
+};
+bool nozzle_nasa_6000_join(const Request& chamber,const std::vector<Species>& data,
+                          double minimum_K,double maximum_K);
+struct NozzleTemperatureAmbiguity final : std::runtime_error {
+    using std::runtime_error::runtime_error;
+    NozzleTemperatureAmbiguity(double pressure_Pa,double low_K,double high_K);
 };
 struct NozzlePurePSLocalTrace {
     std::array<double,2> requested_temperature_K{};

@@ -8,6 +8,29 @@
 using namespace ethermo;
 void check(bool x,const char* msg){if(!x)throw std::runtime_error(msg);}
 void reject(const std::string& s){try{(void)parse_dos(s);}catch(const std::runtime_error& e){check(std::string(e.what()).find("line ")!=std::string::npos,"error position missing");return;}throw std::runtime_error("invalid mode accepted: "+s);}
+static void check_assignment_diagnostics(){
+ const auto expect=[](const std::string& source,const std::string& hint) {
+  try{(void)parse_dos(source);}
+  catch(const std::runtime_error& e) {
+   check(std::string(e.what()).find(hint)!=std::string::npos,"missing DOS field diagnostic");
+   return;
+  }
+  throw std::runtime_error("invalid DOS field accepted");
+ };
+ const std::string base="<Noion>P=.1,T=1500,";
+ const auto extended=parse_dos(base+"FUXX=(H2),OXI=(O2),ALPX=1;");
+ const auto regular=parse_dos(base+"FU=(H2),OX=(O2),AL=1;");
+ check(extended.elements==regular.elements && extended.warnings.size()==regular.warnings.size()+3,
+       "two-letter fields did not preserve the feed or warn for each extension");
+ expect(base+"FUN=(H2),FU=(H2),OX=(O2),ALPHA=1;","Повтор FUEL");
+ expect(base+"FU=(H2),FUEL=(H2),OX=(O2),ALPHA=1;","Повтор FUEL");
+ expect("<Noion<NoSol>P=.1,I=200,FUEL=(H2[400]),OX=(O2),ALPHA=1;","Не хватает данных для OX");
+ const std::string shock="<Noion<Shock>P=.1,I=600,V=2.5,";
+ expect(shock+"PS=.3,\r\n .4,(100%Ar);","line 2, column 2: В режиме Shock укажите одно значение PS");
+ expect(shock+"WS=500,600,(100%Ar);","одно значение WS");
+ expect(shock+"PS=.3,PS=.4,(100%Ar);","одно значение PS");
+ check(parse_dos(shock+"PS=.3,(100%Ar),;").shock_final_pressure_MPa==.3,"Shock field separator lost");
+}
 static void check_trailing_commas(){
  // Optional separators finish a complete input field. They do not add
  // list entries, and the original text remains available in the report.
@@ -103,7 +126,60 @@ static void check_fuel_tables(){
  auto broken=inverse;broken.fuel_points.back().energy_kJ_kg=inverse.fuel_points.front().energy_kJ_kg;
  reject_job(broken,"private Incomp accepted energy from another ALPHA");
 }
+static void check_mixed_nozzle_conditions() {
+ using Conditions=std::vector<std::optional<double>>;
+ const auto by_temperature=parse_dos("<InTE>T=1500,2000,P=3,1,PA=1,[Ar]=1;");
+ check(by_temperature.axis2=="P" && minimum_chamber_pressure(by_temperature)==.0980665 &&
+       maximum_chamber_pressure(by_temperature)==3*.0980665 &&
+       by_temperature.nozzle_conditions_MPa==Conditions{.0980665},"PA valid only for the higher pressure in InTE");
+ const auto by_pressure=parse_dos("P=.3,.2,T=2000,PA=.21,[Ar]=1;");
+ check(minimum_chamber_pressure(by_pressure)==.2 && maximum_chamber_pressure(by_pressure)==.3 &&
+       by_pressure.nozzle_conditions_MPa==Conditions{.21},"PA valid only for the first chamber");
+ const auto fuel=parse_dos("P=.2,.4,T=2000,PA=.3,FUEL=(H2),OX=(O2),ALPHA=1,2;");
+ check(fuel.fuel_thermal_axis=="P" && minimum_chamber_pressure(fuel)==.2 &&
+       maximum_chamber_pressure(fuel)==.4,"ALPHA axis must not replace the chamber pressure range");
+ const auto mixed=parse_dos("<Frex>PA=.4,.2,.1,PA=.4,KP,.1,P=.2,T=2000,[Ar]=1;");
+ check(mixed.nozzle_conditions_MPa==Conditions{.4,.2,.1,.4,std::nullopt,.1} &&
+       mixed.nozzle_exit_pressures_MPa==std::vector<double>{.4,.2,.1,.4,.1},"PA lost invalid or repeated entries");
+ check(parse_dos("P=.2,T=2000,PA=.2,KP,.3,[Ar]=1;").nozzle_conditions_MPa==Conditions{.2,std::nullopt,.3},
+       "KP alone can make a PA list usable");
+ check(parse_dos("P=.2,T=2000,PA=.2,.1,.3,[Ar]=1;").nozzle_conditions_MPa==Conditions{.2,.1,.3},
+       "mixed numeric PA list");
+ for(const std::string kind:{"FOTH","DOTH"}) {
+  const std::string prefix="<InTE>P=2,T=2000,[Ar]=1,"+kind+"=";
+  const auto ratios=parse_dos(prefix+".5,1,2,.25,.5;");
+  check(ratios.nozzle_ratio_conditions==Conditions{.5,1,2,.25,.5},"mixed ratios must stay dimensionless and unsquared");
+  check(parse_dos(prefix+".1,KP;").nozzle_ratio_conditions==Conditions{.1,std::nullopt},"KP with subunit ratio");
+  check(parse_dos(prefix+".1,1;").nozzle_ratio_conditions==Conditions{.1,1},"critical ratio with subunit ratio");
+  reject(prefix+".1,.9;");
+  check(parse_dos(prefix+"KP,0,-1e200;").nozzle_ratio_conditions==Conditions{std::nullopt,0.,-1e200},
+        "nonpositive conditions must be retained without squaring");
+  check(parse_dos(prefix+"2,-.5,0;").nozzle_ratio_conditions==Conditions{2.,-.5,0.},"nonpositive ratios with numeric outlet");
+  reject(prefix+"0;");
+  reject(prefix+"0,-2,.99;");
+ }
+ const auto signed_pa=parse_dos("<InTE>P=2,T=2000,PA=0,-1,1,0,[Ar]=1;");
+ check(signed_pa.nozzle_conditions_MPa==Conditions{0.,-.0980665,.0980665,0.} &&
+       signed_pa.nozzle_exit_pressures_MPa==std::vector<double>{0.,-.0980665,.0980665,0.},
+       "InTE lost zero or negative pressure");
+ check(parse_dos("P=.2,T=2000,PA=0,KP,-.1,[Ar]=1;").nozzle_conditions_MPa==Conditions{0.,std::nullopt,-.1},
+       "KP with no positive PA");
+ const auto tiny=parse_dos("<InTE>P=2,T=2000,PA=-1e-320,0,1e-320,[Ar]=1;");
+ check(tiny.nozzle_exit_pressures_MPa.at(0)<0 && tiny.nozzle_exit_pressures_MPa.at(2)>0,
+       "nonzero InTE pressures rounded to zero");
+ reject("<InTE>P=2,T=2000,PA=1e-323,KP,[Ar]=1;");
+ reject("<InTE>P=2,T=2000,PA=-1e-323,KP,[Ar]=1;");
+ reject("P=.2,T=2000,PA=-.1,0,.2,[Ar]=1;");
+ reject("P=.035,T=2000,PA=.034999999999999996,[Ar]=1;");
+ reject("P=.2,T=2000,PA=0,[Ar]=1;");
+ reject("P=.2,T=2000,PA=.1,1e305,[Ar]=1;");
+ reject("P=.2,T=2000,PA=.1,-1e305,[Ar]=1;");
+ reject("P=.2,T=2000,DOTH=1e200,KP,[Ar]=1;");
+ reject("P=.2,.3,T=2000,PA=.3,.4,[Ar]=1;");
+ reject("<InTE>T=1500,2000,P=3,1,PA=3,[Ar]=1;");
+}
 int main(){try{
+ check_assignment_diagnostics();
  check_trailing_commas();
  check_fuel_tables();
  // A repeated N assignment continues that column independently of
@@ -136,7 +212,9 @@ int main(){try{
        nosol_fuel.fuel_points.size()==2 && dos_composition_point_limit(nosol_fuel)==256,"NoSol fuel grid");
  reject("<Noion<NoSol<Step>V=1,2,T=1000,10,1640,FUEL=(C),OX=(O2),ALPHA=.25,.5;");
  reject("<Noion<NoSol>P=.1,T=1200,(0%He),(0%Ar);");
- reject("<Noion<NoSol>P=.1,T=1200,(0%He),(100%Ar),DEL=He;");
+ const auto zero_del=parse_dos("<Noion<NoSol>P=.1,T=1200,(0%He),(100%Ar),DEL=He;");
+ check(zero_del.exclusions.at(0).source_name=="He" && zero_del.elements==parse_dos("<Noion>P=.1,T=1200,(100%Ar);").elements,
+       "NoSol DEL changed the zero-mass portion");
  reject("<Noion<NoSol>P=.1,T=1200,[N]=1,(0%He),(100%Ar);");
  const auto empty_part=parse_dos("<Noion<NoSol>P=.1,I=1000,1200,(0%He[0]),(100%Ar[800]);");
  check(empty_part.energy_series_override && empty_part.energy_series_override->effective_value_kJ_kg==800 &&
@@ -215,10 +293,17 @@ int main(){try{
         "Ctrl+Z must preserve the complete job without a semicolon warning");
   reject(source+'\0'+"extra");
  }
- reject("<Ion>V=1,T=300,[He]=1,DEL=Ar;trailing");
- reject("P=.1,I=300,[He]=1,FIX=He-.1;trailing");
- reject("<Noion>V=1,T=1000,[He]=1,DEL=Ar;trailing");
- reject("<Noion>P=.1,T=1000,[He]=1,FIX=He-.1;trailing");
+ for(const std::string source:{"<Ion>V=1,T=300,[He]=1,DEL=Ar;","P=.1,I=300,[He]=1,FIX=He-.1;",
+                               "<Noion>V=1,T=1000,[He]=1,DEL=Ar;","<Noion>P=.1,T=1000,[He]=1,FIX=He-.1;"}) {
+  const auto tagged=parse_dos(source+"trailing");
+  check(tagged.source==source && tagged.warnings.size()==parse_dos(source).warnings.size()+1,
+        "FIX/DEL suffix changed the effective source or omitted the warning");
+  reject(source+"note"+'\0'+"extra");
+  reject(source+"note\x1aignored");
+  bool refused=false;
+  try{(void)decode_dos_document(source+"note\x1aignored");}catch(const std::runtime_error&){refused=true;}
+  check(refused,"a text note enabled a binary Ctrl+Z trailer for FIX/DEL");
+ }
  bool wrapped_error=false;
  try{(void)parse_dos("<Noion>P=.1,T=3\r\n0X,[He]=1;");}
  catch(const std::runtime_error& e){wrapped_error=std::string(e.what()).find("line 2, column 2:")!=std::string::npos;}
@@ -235,7 +320,14 @@ int main(){try{
        tabbed.elements==spaced_directives.elements && !tabbed.ionized,"tab before the zero in Pr0");
  reject("<Pr\t\r\n0<Noion>P=.2,T=2000,(100%N2);");
  reject("<Pr\t00<Noion>P=.2,T=2000,(100%N2);");
- reject("<1 0-20>P=.2,T=2000,(100%N2);");
+ for(const std::string range:{"1 0-20","010-0 1 5","0 1 0 - 0 1 5","0\n10-015"}) {
+  bool explained=false;
+  try{(void)parse_dos("<Noion<"+range+">P=.2,T=2000,(100%N2);");}
+  catch(const std::runtime_error& e){explained=std::string(e.what()).find("<010-015>")!=std::string::npos;}
+  check(explained,"split iteration number lacks a correction");
+ }
+ check(parse_dos("<Pr0<010 - 020<Noion>P=.2,T=2000,(100%N2);").warnings==spaced_directives.warnings,
+       "spacing around an iteration separator");
  auto n=parse_dos("<Noion>PA=.08,.05,P=.1,T=1000,[N]=2;");
  auto frozen=parse_dos("<Noion<Frex>P=.2,T=2000,PA=.1,.05,(100%N2);");
  check(frozen.frozen_nozzle && frozen.nozzle_conditions_MPa.size()==2 && *frozen.nozzle_conditions_MPa[1]==.05,"Frex PA parse");
@@ -309,7 +401,20 @@ int main(){try{
  for(const auto* x:{"<Frex>P=1,T=1000,[N]=2;","<Frex<Shock>P=1,I=1,V=1,PS=2,[N]=2;","<Frex>P=1,T=1000,PA=KP,.1,FOTH=2,[N]=2;","<Frex>P=1,T=1000,FOTH=.9,[N]=2;","<Frex>P=1,T=1000,DOTH=1,2,3,4,5,6,7,[N]=2;","<Frex>P=1,T=1000,PA=KP,FIX=N2-.1,[N]=2;"})reject(x);
  auto fuel_nozzle=parse_dos("<Noion>P=.2,T=2000,PA=KP,.1,FUEL=(H2),OX=(O2),ALPHA=1,2;");
  check(fuel_nozzle.axis=="ALPHA" && fuel_nozzle.fuel_points.size()==2 && fuel_nozzle.nozzle_conditions_MPa.size()==2,"fuel nozzle parse");
- reject("<Noion<Shock>P=.1,I=0,V=1,WS=1,FUEL=(H2),OX=(O2),ALPHA=1;");
+ const auto shock_fuel=parse_dos("<Noion<Shock>P=.1,I=600,V=2.5,WS=500,FUEL=(H2[900]),OX=(O2[600]),ALPHA=.5,0,1,2;");
+ check(shock_fuel.shock && shock_fuel.axis=="ALPHA" && shock_fuel.values==std::vector<double>{.5,1,2} &&
+       shock_fuel.fuel_points.size()==3 && shock_fuel.fuel_points.front().energy_kJ_kg>shock_fuel.fuel_points.back().energy_kJ_kg &&
+       shock_fuel.fuel_thermal_axis.empty() && shock_fuel.enthalpy_kJ_kg==600,"Shock must retain the input I and each fuel mixture");
+ const auto shock_n=parse_dos("<Noion<Shock>P=.1,I=600,V=2.5,PS=.3,(N0%He[900]),(N1%Ar[600]),N0=20,N1=80;");
+ check(shock_n.shock && shock_n.composition_points.size()==1 && shock_n.composition_points.front().energy_kJ_kg==660 &&
+       shock_n.composition_points.front().elements==parse_dos("P=.1,T=1000,(20%He),(80%Ar);").elements,"Shock N feed");
+ const auto alpha_grid=parse_dos("<Noion<Shock>P=.1,I=0,2,V=1,WS=1,FUEL=(H2),OX=(O2),ALPHA=1;");
+ check(alpha_grid.fuel_thermal_axis=="I" && alpha_grid.fuel_thermal_values==std::vector<double>{0,2},
+       "Shock with one ALPHA lost the enthalpy list");
+ reject("<Noion<Shock>P=.1,.3,I=0,2,V=1,PS=.3,FUEL=(H2),OX=(O2),ALPHA=1;");
+ reject("<Noion<Shock<Step>P=.1,I=1,1,129,V=1,WS=1,FUEL=(H2[900]),OX=(O2[600]),ALPHA=.5,1;");
+ reject("<Noion<Shock>P=.1,I=0,V=1,WS=1,FUEL=(H2),OX=(O2),ALPHA=1,(N0%Ar),N0=1;");
+ reject("<Noion<Shock>P=.1,I=0,V=1,WS=1,FUEL=(H2),OX=(O2),ALPHA=1,FIX=H2-.1;");
  const auto stepped_fuel=parse_dos("<Noion<Step>P=.2,T=2000,10,2100,PA=.1,FUEL=(H2),OX=(O2),ALPHA=1,2;");
  check(stepped_fuel.fuel_thermal_axis=="T" && stepped_fuel.fuel_thermal_values.size()==11,"fuel nozzle Step");
  check(!n.shock && n.nozzle_exit_pressures_MPa.size()==2 && n.nozzle_exit_pressures_MPa[1]==.05 && n.axis.empty(),"PA parse");
@@ -342,7 +447,7 @@ int main(){try{
  check(component_ws.shock && std::abs(component_ws.enthalpy_kJ_kg-600*4.184)<1e-10 &&
        component_ws.volume_m3_kg==2.5 && component_ws.shock_velocity_m_s==500,"Shock WS component units or volume");
  const auto portions=parse_dos("<Shock>P=.1,V=2.5,I=0,PS=.3,(40%N2[400]),(40%N2[600]),(20%O2[1000]);");
- check(portions.enthalpy_kJ_kg==600 && portions.components.size()==3 &&
+ check(portions.shock_third_i && portions.enthalpy_kJ_kg==0 && portions.components.size()==3 &&
        portions.elements==component_ps.elements,"lost separate Shock portions");
  const auto zero=parse_dos("<Shock>P=.1,V=2.5,I=600,WS=500,(0%He),(80%N2[0]),(20%O2[0]);");
  check(zero.enthalpy_kJ_kg==600 && zero.elements==component_ps.elements && zero.components[0].normalized_percent==0,
@@ -351,10 +456,24 @@ int main(){try{
  reject("P=.1,T=2000,PA=.05,(0%He);");
  auto sw=parse_dos("<Shock<Noion>WS=1500,V=.085,[N]=2,I=.1,P=.01;");
  check(sw.shock && sw.shock_velocity_m_s && *sw.shock_velocity_m_s==1500 && !sw.shock_final_pressure_MPa && sw.hp && sw.axis.empty(),"shock WS parse");
+ const auto pressure_grid=parse_dos("<Noion<Shock<Step>P=.1,.15,I=700,-50,600,V=2.5,PS=.3,(100%Ar);");
+ check(pressure_grid.values==std::vector<double>{.1,.15} && pressure_grid.values2==std::vector<double>{700,650,600} &&
+       pressure_grid.axis=="P" && pressure_grid.axis2=="I","Shock Step grid order");
+ const auto pressure_repeat=parse_dos("<Noion<Shock>P=.1,.1,P=.15,I=600,600,V=2.5,PS=.3,(100%Ar);");
+ check(pressure_repeat.values==std::vector<double>{.1,.15} && pressure_repeat.axis2.empty(),"Shock adjacent duplicate coordinates");
+ reject("<Shock<Noion<Step>P=.1,.15,I=1,1,129,V=2.5,PS=.3,(100%Ar[600]);");
+ const auto exact_limit=parse_dos("<Shock<Noion<Step>P=.1,.15,I=1,1,128,V=2.5,PS=.3,(100%Ar[600]);");
+ check(exact_limit.values.size()==2 && exact_limit.energy_series_override && exact_limit.energy_series_override->requested_values_kJ_kg.size()==128,"Shock source limit");
+ const auto volume_grid=parse_dos("<Noion<Shock>V=2.5,3,I=300,700,P=.1,WS=500,(100%Ar[600]);");
+ check(volume_grid.axis=="V" && volume_grid.values==std::vector<double>{2.5,3} && volume_grid.axis2.empty() &&
+       volume_grid.energy_series_override && volume_grid.enthalpy_kJ_kg==600,"Shock replaced volume with energy");
+ for(const auto* x:{"<Shock>V=2.5,0,I=0,P=.1,PS=.3,[Ar]=1;","<Shock>P=.1,I=600,1e307,V=2.5,WS=500,[Ar]=1;",
+                    "<Shock>V=2,3,P=.1,.3,I=600,PS=.3,[Ar]=1;","<Shock>P=.1,.2,I=600,V=2.5,WS=500,(N0%Ar),N0=100,50;",
+                    "<Shock<Step>P=.1,I=0,1,256,V=2.5,WS=500,[Ar]=1;"})reject(x);
  auto swt=parse_dos("<InTE<Shock>I=1,P=2,V=.1,WS=1500,(100%N2);");
  check(swt.shock && swt.shock_velocity_m_s && *swt.shock_velocity_m_s==1500 && std::abs(swt.enthalpy_kJ_kg-4.184)<1e-12 && std::abs(swt.pressure_MPa-.196133)<1e-12,"shock WS technical units");
- for(const auto* x:{"<Shock>P=1,I=0,V=1,WS=0,[N]=2;","<Shock>P=1,I=0,V=1,WS=-1,[N]=2;","<Shock>P=1,I=0,V=1,WS=1e999,[N]=2;","<Shock>P=1,I=0,V=1,WS=2,WS=3,[N]=2;","<Shock>P=1,I=0,V=0,WS=2,[N]=2;","P=1,T=1000,WS=2,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,WS=3,[N]=2;","<Shock>P=1,I=0,V=1,WS=3,PA=.1,[N]=2;","<Shock>P=1,2,I=0,V=1,WS=3,[N]=2;"})reject(x);
- for(const auto* x:{"<Shock>P=1,I=0,V=1,[N]=2;","<Shock>P=1,I=0,V=1,PS=.9,[N]=2;","<Shock>P=1,I=0,V=0,PS=2,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,WS=3,[N]=2;","P=1,T=1000,PS=2,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,PA=.1,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,PS=3,[N]=2;","<Shock>P=1,2,I=0,V=1,PS=3,[N]=2;","<Shock>P=1,V=1,PS=2,(100%N2[1]);","P=1,T=1000,PA=KPjunk,[N]=2;","P=1,T=1000,PA=KP,,[N]=2;","P=1,T=1000,PA=KP,.1,KP,.2,KP,.3,KP,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,PA=KP,[N]=2;","P=1,T=1000,PA=KP,FIX=N2-.1,[N]=2;","P=1,T=1000,PA=1,[N]=2;","P=1,T=1000,PA=0,[N]=2;","P=1,T=1000,PA=.1,.2,.3,.4,.5,.6,.7,[N]=2;","P=1,T=1000,PA=.1,MX1=k*Na,[Na]=1;","P=1,T=1000,PA=.1,FIX=N2-.1,[N]=2;","<Shock>P=1,I=0,V=1,WS=2,(N1%N2),N1=100;"})reject(x);
+ for(const auto* x:{"<Shock>P=1,I=0,V=1,WS=0,[N]=2;","<Shock>P=1,I=0,V=1,WS=-1,[N]=2;","<Shock>P=1,I=0,V=1,WS=1e999,[N]=2;","<Shock>P=1,I=0,V=1,WS=2,WS=3,[N]=2;","<Shock>P=1,I=0,V=0,WS=2,[N]=2;","P=1,T=1000,WS=2,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,WS=3,[N]=2;","<Shock>P=1,I=0,V=1,WS=3,PA=.1,[N]=2;","<Shock>P=1,2,I=0,V=1,2,WS=3,[N]=2;"})reject(x);
+ for(const auto* x:{"<Shock>P=1,I=0,V=1,[N]=2;","<Shock>P=1,I=0,V=1,PS=.9,[N]=2;","<Shock>P=1,I=0,V=0,PS=2,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,WS=3,[N]=2;","P=1,T=1000,PS=2,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,PA=.1,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,PS=3,[N]=2;","<Shock>P=1,3,I=0,V=1,PS=3,[N]=2;","<Shock>P=1,V=1,PS=2,(100%N2[1]);","P=1,T=1000,PA=KPjunk,[N]=2;","P=1,T=1000,PA=KP,,[N]=2;","P=1,T=1000,PA=KP,.1,KP,.2,KP,.3,KP,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,PA=KP,[N]=2;","P=1,T=1000,PA=KP,FIX=N2-.1,[N]=2;","P=1,T=1000,PA=1,[N]=2;","P=1,T=1000,PA=0,[N]=2;","P=1,T=1000,PA=.1,.2,.3,.4,.5,.6,.7,[N]=2;","P=1,T=1000,PA=.1,MX1=k*Na,[Na]=1;","P=1,T=1000,PA=.1,FIX=N2-.1,[N]=2;","<Shock>P=1,I=0,V=1,WS=2,(N1%N2),N1=100,50;"})reject(x);
  for(const std::string kind:{"FOTH","DOTH","PA"}) {
     const auto request="P=10,T=2000,"+kind+"=2,KP,"+kind+"=3,[Ar]=1;";
     const auto combined=parse_dos(request);
@@ -378,8 +497,7 @@ int main(){try{
        by_energy.axis=="P" && by_energy.axis2.empty() && std::abs(by_energy.enthalpy_kJ_kg-1046)<1e-10 &&
        std::abs(by_energy.values.at(1)-.392266)<1e-12,"chamber replaced I list and InTE pressures");
  reject("<Noion<Step>P=.2,.3,T=2000,1,2064,PA=.1,(N0%He),(80%Ar),N0=20,50;");
- reject("<InTE>T=1500,2000,P=3,1,PA=1,[Ar]=1;");
- reject("P=.3,.2,T=2000,PA=.21,[Ar]=1;");
+ check_mixed_nozzle_conditions();
  const auto n_nozzle=parse_dos("P=1,T=1000,PA=.1,(N1%N2),N1=100;");
  check(n_nozzle.composition_points.size()==1 && n_nozzle.nozzle_conditions_MPa.size()==1,"single N nozzle parse");
  const auto n_nozzle_series=parse_dos("P=1,T=1000,PA=.1,(N1%N2),N1=100,90;");

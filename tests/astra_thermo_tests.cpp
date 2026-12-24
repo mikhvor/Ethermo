@@ -121,29 +121,32 @@ void check_catalog_header_comments() {
         check(split.warnings == control.warnings && split.astra_user_species->front().name == "He",
               "compact formula continuing on the next line must remain data");
         for (const auto& damaged : {"He,300,ошибка;", "He,x;", "unknown,300,xx;", "P=.2,T=1500;", "He;", "END;"})
-            rejects([&]{parse_dos(head+damaged+table);},"Inbibl");
+            rejects([&]{parse_dos(head+damaged+table);},overlay ? "Incomp: запись 1" : "Inbibl: запись 1");
         rejects([&]{parse_dos(head+" помета\r\n"+marker);},"count");
         rejects([&]{parse_dos(head+"\r\nпомета;"+table);},"fields");
     }
 }
 void check_catalog_directives() {
     const std::string body="P=.1,T=1000,[H]=1;\nH,300,6000,45,5,0,0,0,0,0,0;\n";
-    for(const std::string head:{"<Noion<Incomp<Inbibl>","<Noion<Inbibl<Incomp>",
-            "<Inb<Noion<Inc>","<In co mp>\r\n<Noion<\nInb\nibl>"}) {
-        for(const bool overlay:{true,false}) {
-            const auto text=head+body+(overlay?"END":"ENDEND");
+    for(const auto& [head,incomp]:std::vector<std::pair<std::string,bool>>{
+            {"<Noion<Inbibl>",false},{"<Inb<Noion>",false},{"<Noion<Incomp>",true},
+            {"<Noion<Incomp<Inbibl>",true},{"<Noion<Inbibl<Incomp>",true},
+            {"<Inb<Noion<Inc>",true},{"<In co mp>\r\n<Noion<\nInb\nibl>",true}}) {
+        for(const std::string end:{"END","ENDEND"}) {
+            const auto text=head+body+end;
+            const bool overlay=incomp && end=="END";
             check(dos_record_terminator(head)==AstraRecordTerminator::end &&
                   extract_dos_report_input("Исходные данные\n"+text+"\n")==text,
-                  "combined catalog directives must accept both report markers");
+                  "catalog directives must accept both report markers");
             const auto job=parse_dos(text);
             check(job.source==text && job.astra_overlay_database==overlay &&
                   job.astra_user_database!=overlay && !job.ionized,
-                  "combined catalog directives must select the mode by terminator");
+                  "only Incomp with END may select a supplement");
             const auto report=execute_dos(job,{},nasa_species());
             const auto& point=report.points.at(0);
             check(point.error.empty() && point.output &&
                   (std::find(point.candidates.begin(),point.candidates.end(),"H2")!=point.candidates.end())==overlay,
-                  "only END may add molecular hydrogen to the supplied H table");
+                  "only Incomp with END may add molecular hydrogen to the supplied H table");
         }
     }
     for(const std::string head:{"<Noion<Incomp<Inc>","<Noion<Inbibl><In b>",
@@ -187,6 +190,16 @@ void check_condensed_entropy() {
 void check_private_table_fields() {
     const std::string fields=",300,6000,45.5,5,0,0,0,0,0,1000;";
     const auto helium=parse_astra_thermo_records("He"+fields+"ENDEND").front();
+    for(const std::string source:{"Inbibl","Incomp"})for(const std::string end:{"ENDEND","END"}) {
+        const auto first="<Noion<"+source+">P=.1,T=1000,[He]=1;\r\nHe,300,\r\n6000,40,5,0,0,0,0,0,0;\r\n";
+        const auto check_second=[&](const std::string& row,const std::string& reason) {
+            rejects([&]{parse_dos(first+row+"\r\n"+end);},source+": запись 2 — "+reason);
+        };
+        check_second("H\r\ne2"+fields,"запишите название вещества");
+        check_second("He2,300,6000,40,5,0,0,0,0,0,?;","invalid numeric field");
+        check_second("He2,300,6000,40;","expected formula and ten numeric fields");
+        check_second("He2,300,6000,40,5,1e308,0,0,0,0,0;","coefficient conversion overflow");
+    }
     for (bool overlay : {false,true}) {
         const std::string mode=overlay ? "<Noion<Incomp>" : "<Noion<Inbibl>";
         const std::string end=overlay ? "\r\nEND" : "\r\nENDEND";
@@ -206,7 +219,8 @@ void check_private_table_fields() {
         const auto& row=spaced.astra_user_species->at(0);
         check(row.name=="He" && row.intervals[0].minimum_K==300 && row.intervals[0].maximum_K==6000 &&
               row.intervals[0].coefficients==helium.intervals[0].coefficients,"spaces or wrapped numbers changed a fit");
-        for (const auto* invalid : {"C(c)","K*C(c)","K*","+0*C","K*+1*C","+1*K*C","H\r\ne"})
+        rejects([&]{parse_dos(head+"H\r\ne"+fields+"\r\nC"+fields+"Ar"+fields+end);},"в одной строке");
+        for (const auto* invalid : {"C(c)","K*C(c)","K*","+0*C","K*+1*C","+1*K*C"})
             rejects([&]{parse_dos(head+invalid+fields+"\r\nC"+fields+"Ar"+fields+end);},"formula");
     }
     const auto salt=parse_astra_thermo_records("k*NaCl"+fields+"ENDEND").front();
@@ -217,6 +231,14 @@ void check_private_table_fields() {
     rejects([&]{validate_astra_user_species({invalid});},"unsupported");
 
     const auto ions=parse_astra_thermo_records("+2*Ar"+fields+"-1*Ar"+fields+"ЭЛ.ГAЗ"+fields+"ENDEND");
+    const auto lower_a=parse_astra_thermo_records("+1 * Ar"+fields+"ЭЛ.ГaЗ"+fields+"ENDEND");
+    check(find_species(lower_a,"e-").charge==-1,"lowercase Latin a in the electron record");
+    for(const std::string alias:{"e-","эл.гaз","эл.газ","ЭЛ.ГАЗ","Эл.ГAз"})
+        rejects([&]{parse_astra_thermo_records("+1*Ar"+fields+alias+fields+"ENDEND");},"ЭЛ.ГAЗ");
+    for(const std::string field:{"+1*\nAr","+1\r\n*Ar"})
+        rejects([&]{parse_astra_thermo_records(field+fields+"ENDEND");},"в одной строке");
+    for(const std::string constraint:{"FIX=ЭЛ.ГAЗ-.01","DEL=эл.гaз"})
+        rejects([&]{parse_dos("<Ion>P=.1,T=3000,[Ar]=1,"+constraint+";");},"e- или эл.газ");
     const auto& cation=find_species(ions,"Ar+2");
     const auto& electron=find_species(ions,"e-");
     check(cation.charge==2 && cation.atoms==astra_formula_atoms("Ar") &&
@@ -594,14 +616,45 @@ void check_vt_catalog_states() {
         const auto fixed=parse_dos(mode+"V=.5,T=1000,[He]=1,FIX=He-.5;"+lower+upper+marker);
         check(fixed.fixed_species.size()==1 && fixed.fixed_species.front().moles_per_kg==.5,"table FIX amount");
         rejects([&]{parse_dos(mode+"V=.5,T=1000,[He]=1,FIX=+1*He-.5;"+lower+upper+marker);},"charged FIX");
-        rejects([&]{parse_dos(mode+"V=.5,T=1000,[He]=1,MX1=k*He;"+lower+upper+marker);},"");
+        const auto mx=mode+"V=.5,T=1000,[He]=1,MX1=k*He;"+lower+upper+marker;
+        if(overlay) {
+            const auto group=parse_dos(mx);
+            check(group.mixtures.size()==1 && group.astra_overlay_database && group.tv,
+                  "Incomp END must retain the MX group at fixed volume");
+        } else rejects([&]{parse_dos(mx);},"");
     }
+}
+void check_constraint_formula_order() {
+    // Dropping unit indices and case would turn both orders into COCO or CS2CS2.
+    const std::string fit=",300,6000,45,5,0,0,0,0,0,0;";
+    const auto exercise=[&](const std::string& header,const std::string& atoms,const std::string& end,
+                            const std::string& other,const std::string& target,const std::string& padded,bool ion) {
+        const std::string prefix=ion?"+1*":"",suffix=ion?"+":"";
+        for(bool fixed:{false,true}) {
+            const std::string op=fixed?"FIX":"DEL";
+            const auto input=header+op+"="+prefix+padded+(fixed?"-.1;":";")+atoms+prefix+other+fit;
+            rejects([&]{execute_dos(parse_dos(input+end),{},nasa_species());},op+" species is unavailable");
+            const auto result=execute_dos(parse_dos(input+prefix+target+fit+end),{},nasa_species());
+            const auto& point=result.points.at(0);
+            check(point.output && std::find(point.candidates.begin(),point.candidates.end(),other+suffix)!=point.candidates.end(),
+                  "constraint must leave the differently ordered formula available");
+            if(fixed)check(result.fixed_species.size()==1 && result.fixed_species.front().first==target+suffix &&
+                           result.fixed_species.front().second==.1,"FIX must respect element order and leading zeros");
+            else check(result.excluded_species==std::vector<std::string>{target+suffix},
+                       "DEL must respect element order and leading zeros");
+        }
+    };
+    const auto cobalt="C"+fit+"O"+fit+"Co"+fit;
+    exercise("<Noion<Inbibl>P=.1,T=3000,[C]=1,[O]=1,[Co]=1,",cobalt,"ENDEND","C1O1Co","CoC1O","Co01C01O01",false);
+    exercise("<Ion<Inbibl>P=.1,T=3000,[C]=1,[O]=1,[Co]=1,",cobalt+"+1*Co"+fit,"ENDEND","C1O1Co","CoC1O","Co01C01O01",true);
+    exercise("<Noion<Incomp>P=.1,T=3000,[C]=1,[S]=2,[Cs]=2,","C"+fit+"S"+fit+"Cs"+fit,"END","C1S2Cs2","Cs2C1S2","Cs02C01S02",false);
 }
 }
 int main(){try{
  check_astra_transitions();
  check_catalog_header_comments();
  check_catalog_directives();
+ check_constraint_formula_order();
  check_private_table_fields();
  check_private_condensed_intervals();
  check_condensed_entropy();
@@ -687,17 +740,18 @@ int main(){try{
  rejects([]{parse_astra_thermo_records("H,300,6000,40,5,0,1e-300,0,0,0,1e300;ENDEND");},"contribution");
  rejects([]{parse_astra_thermo_records("H,0,6000,40,5,0,0,0,0,0,0;ENDEND");},"interval");
  rejects([]{parse_astra_thermo_records("H,300,6000,40,5,0,0,0,0,0,0;ENDEND garbage");},"ENDEND");
- for (const std::string flag:{"<Inbibl>","<Ion<Inbibl>","<Inbibl<Ion>","<Noion<Ion<Inbibl>"}) {
-  const auto neutral=parse_dos(flag+"P=.1,T=1000,[H]=2;H,300,6000,40,5,0,0,0,0,0,0;ENDEND");
+ for (const std::string flag:{"<Inbibl>","<Ion<Inbibl>","<Inbibl<Ion>","<Noion<Ion<Inbibl>"})
+ for (const std::string end:{"END","ENDEND"}) {
+  const auto neutral=parse_dos(flag+"P=.1,T=1000,[H]=2;H,300,6000,40,5,0,0,0,0,0,0;"+end);
   check(!neutral.ionized && neutral.astra_user_database && neutral.astra_user_species->size()==1 &&
         std::any_of(neutral.warnings.begin(),neutral.warnings.end(),[](const auto& w){return w.find("Ion")!=w.npos;}),
-        "ENDEND must keep the private neutral catalog even with Ion");
+        "Inbibl must keep the private neutral catalog even with Ion");
  }
  rejects([]{parse_dos("<Noion<Inbibl>P=.1,T=7000,[H]=2;H,300,6000,40,5,0,0,0,0,0,0;ENDEND");},"outside");
  auto bad=*job.astra_user_species;bad[0].charge=1;rejects([&]{validate_astra_user_species(bad);},"unsupported");
  bad=*job.astra_user_species;bad[0].atoms[0]=1;rejects([&]{validate_astra_user_species(bad);},"disagree");
  const std::string record="H2,300,1200,60,7,0,0,0,0,0,2000;";
- for(const auto& mode:std::vector<std::pair<std::string,std::string>>{{"Inbibl","ENDEND"},{"Incomp","END"},{"Incomp","ENDEND"}}) {
+ for(const auto& mode:std::vector<std::pair<std::string,std::string>>{{"Inbibl","ENDEND"},{"Inbibl","END"},{"Incomp","END"},{"Incomp","ENDEND"}}) {
   const auto prefix="<Noion<"+mode.first;
   const auto body=",T=1000,[H]=2;"+record+mode.second;
   const auto si=parse_dos(prefix+"<InSI>P=.0980665"+body);
@@ -728,8 +782,7 @@ int main(){try{
          second.astra_overlay_database == overlay && second.astra_user_species->size() == 1,
          "job must stop at the catalog marker before a second input line");
   }
-  const auto allowed = mode.first == "Incomp" ? AstraRecordTerminator::end : AstraRecordTerminator::endend;
-  rejects([&]{parse_astra_thermo_block(record+mode.second+"\nnotes",allowed);},"expected END");
+  rejects([&]{parse_astra_thermo_block(record+mode.second+"\nnotes",AstraRecordTerminator::end);},"expected END");
   rejects([&]{parse_dos(source+" notes\n");},"expected END");
   rejects([&]{parse_dos(prefix+">P=.1,T=1000,[He]=1;He,300,bad,40,5,0,0,0,0,0,0;\n"+mode.second+"\nnotes");},"numeric");
   const auto te=parse_dos(prefix+"<InTE>P=1"+body);
@@ -748,7 +801,8 @@ int main(){try{
   check(overlay.astra_overlay_database&&!overlay.astra_user_database && overlay.astra_user_species && overlay.astra_user_species->size()==1 && overlay.source==text,"Incomp snapshot");
   validate_astra_overlay(*overlay.astra_user_species);
  }
- rejects([&]{parse_dos("<Noion<Inbibl>P=.1,T=1000,[H]=2;"+record+"END");},"ENDEND");
+ rejects([&]{parse_astra_thermo_records(record+"END");},"ENDEND");
+ rejects([&]{parse_dos("<Noion<Inbibl>P=.1,T=1201,[H]=2;"+record+"END");},"outside");
  {
   const std::string ion="+1*Ar,300,6000,35,5,0,0,0,0,0,10000;";
   const std::string base="<Noion<Incomp>P=.1,T=1000,[Ar]=1;";
@@ -785,7 +839,8 @@ int main(){try{
           rows[e].atoms==formula_atoms(canonical) &&
           rows[c].atoms==astra_formula_atoms(compound) &&
           rows[e].atoms!=rows[c].atoms,"Incomp lost distinct atoms or active rows");
-    check(!groups[e].original &&
+    const auto* element=groups[e].original;
+    check((canonical=="Co" ? element && element->name=="Co" && element->atoms==rows[e].atoms : !element) &&
           astra_inverse_species(rows,groups[e],true,300,1200).name==canonical,
           "Incomp element replaced NASA compound or lost canonical spelling");
     const auto* original=groups[c].original;
@@ -799,8 +854,8 @@ int main(){try{
   pair("[Hf]=1,[H]=1,[F]=1","HF","Hf","H1F","HF");
   for(const std::string symbol:{"Co","CO"}) {
    const auto result=execute_dos(parse_dos(head+"[Co]=1;"+symbol+fit+"END"),{},nasa_species());
-   const auto& entry=result.astra_overlays.at(0);
-   check(entry.active && entry.kind=="added" && entry.canonical_species=="Co",
+   check(result.astra_overlay && result.astra_overlay->active && result.astra_overlay->species==symbol &&
+         result.points.at(0).output && result.points.at(0).candidates==std::vector<std::string>{"Co","Co(b)"},
          "Incomp cobalt confused with carbon monoxide");
   }
   rejects([&]{parse_dos(head+"[C]=1,[O]=1;CO"+fit+"END");},"C1O");
@@ -827,11 +882,10 @@ int main(){try{
   const std::string next=",1000,1200,60,8,0,0,0,0,0,0;";
   const std::string tie=",300,1000,60,9,0,0,0,0,0,0;";
   for(const std::string mode:{"Inbibl","Incomp"})for(const std::string end:{"ENDEND","END"}) {
-   if(mode=="Inbibl" && end=="END")continue;
    const auto head="<Noion<"+mode+">P=.1,T=1000,1100,[Ar]=1,[H]=2;";
    const auto job=parse_dos(head+"Ar"+first+"Ar01"+next+"H2"+first+"H02"+next+end);
    const auto& rows=*job.astra_user_species;
-   const bool overlay=end=="END";
+   const bool overlay=mode=="Incomp" && end=="END";
    auto groups=select_astra_records(rows,1000,overlay);
    check(groups.size()==2 && groups[0].active_row==0 && groups[1].active_row==2,
          "padded gas alias changed first-fit precedence at a shared boundary");

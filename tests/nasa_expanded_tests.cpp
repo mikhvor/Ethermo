@@ -4,6 +4,7 @@
 #include "json_test.hpp"
 #include <algorithm>
 #include <cmath>
+#include <initializer_list>
 #include <iostream>
 #include <set>
 #include <stdexcept>
@@ -26,7 +27,7 @@ static void relative(double value,double expected,double tolerance,const char* l
 }
 int main() { try {
     const auto& data=nasa_species();
-    check(data.size()==410,"unexpected pinned NASA catalog size");
+    check(data.size()==449,"unexpected pinned NASA catalog size");
     const auto mass=[](const char* symbol) { const auto index=element_index(symbol); if(!index) throw std::runtime_error("unknown element"); const auto value=atomic_mass_g_mol(*index); if(!value) throw std::runtime_error("missing atomic mass"); return *value; };
     check(mass("C")==12.0107 && mass("H")==1.00794 && mass("O")==15.9994 && mass("N")==14.0067,"legacy CHON masses changed");
     check(mass("Fe")==55.845 && mass("Si")==28.0855 && mass("Cl")==35.453 && mass("Co")==58.9332,"NASA atomic mass mismatch");
@@ -139,6 +140,65 @@ int main() { try {
         const auto ionic=automatic_ion_candidates(elements,1300,1300,data);
         for(const auto* name:{"K+","Na+","K-","K2+","Na-","e-"})
             check(std::find(ionic.begin(),ionic.end(),name)!=ionic.end(),"alkali ion auto candidate missing");
+    }
+    {
+        // Check the formulas independently of the extractor's NASA spelling.
+        struct Record {const char* name; double low,high; int charge=0;};
+        const auto verify=[&](std::initializer_list<std::pair<const char*,int>> formula,
+                              std::initializer_list<Record> records) {
+            ElementVector atoms{};
+            for(const auto& [symbol,count]:formula)atoms[*element_index(symbol)]=count;
+            for(const auto& row:records) {
+                const auto& sp=find_species(data,row.name);
+                check(sp.atoms==atoms && sp.charge==row.charge &&
+                      sp.condensed==(sp.name.find('(')!=std::string::npos),"Ca/Ti/Co NASA identity");
+                double previous=row.low;
+                for(const auto& fit:sp.intervals) {
+                    check(fit.minimum_K==previous && fit.maximum_K>previous,"Ca/Ti/Co NASA interval");
+                    (void)nasa_properties(sp,previous);
+                    previous=fit.maximum_K;
+                }
+                check(previous==row.high,"Ca/Ti/Co NASA range");
+                (void)nasa_properties(sp,row.high);
+            }
+        };
+        verify({{"Ca",1}},{{"Ca+",298.15,20000,1},{"Ca(a)",298.15,716},{"Ca(b)",716,1115}});
+        verify({{"Ca",1},{"O",1}},{{"CaO+",298.15,20000,1},{"CaO(L)",3172,6000}});
+        verify({{"Ca",1},{"Cl",1}},{{"CaCl",300,6000},{"CaCl+",298.15,6000,1}});
+        verify({{"Ca",1},{"Cl",2}},{{"CaCl2",300,6000},{"CaCl2(cr)",100,1048},{"CaCl2(L)",1048,6000}});
+        verify({{"Ti",1}},{{"Ti",300,20000},{"Ti+",298.15,20000,1},{"Ti-",298.15,20000,-1},
+                           {"Ti(a)",300,1156},{"Ti(b)",1156,1944},{"Ti(L)",1944,6000}});
+        verify({{"Ti",1},{"O",1}},{{"TiO",300,20000},{"TiO+",298.15,20000,1},{"TiO(a)",300,1265},
+                                   {"TiO(b)",1265,1810},{"TiO(c)",1810,2030},{"TiO(L)",2030,6000}});
+        verify({{"Ti",1},{"O",2}},{{"TiO2",300,6000},{"TiO2(cr)",300,2185},{"TiO2(L)",2185,6000}});
+        verify({{"Ti",2},{"O",3}},{{"Ti2O3(I)",300,464},{"Ti2O3(I')",464,2110},{"Ti2O3(L)",2110,6000}});
+        verify({{"Ti",3},{"O",5}},{{"Ti3O5(a)",298.15,448},{"Ti3O5(b)",448,2050},{"Ti3O5(L)",2050,6000}});
+        verify({{"Ti",4},{"O",7}},{{"Ti4O7(cr)",300,1960},{"Ti4O7(L)",1960,6000}});
+        verify({{"Co",1}},{{"Co",300,20000},{"Co+",298.15,20000,1},{"Co-",298.15,20000,-1},
+                           {"Co(a)",300,700.1},{"Co(b)",700.1,1768},{"Co(L)",1768,6000}});
+        const auto& beta=find_species(data,"Co(b)").intervals;
+        check(beta.size()==4 && beta[0].maximum_K==800 && beta[1].maximum_K==1394 &&
+              beta[2].maximum_K==1400,"Co(b) must retain both fits on each side of the lambda transition");
+        check(find_species(data,"CO").atoms[*element_index("Co")]==0,"carbon monoxide interpreted as cobalt");
+        // Cantera 3.2 NASA9 evaluations using the original pinned input.
+        struct Sample {const char* name; double t,cp,h;};
+        const Sample samples[]={
+            {"Ca(a)",300,25.770403092105,47.656188910830},
+            {"CaCl+",1500,37.884104493722,511825.461120019},
+            {"CaCl2(cr)",800,81.659547140933,-756746.997055119},
+            {"CaCl2(L)",1500,99.494544115442,-661142.596515650},
+            {"Ti3O5(a)",300,154.390734088138,-2456703.629514044},
+            {"TiO+",2500,38.941586991151,765698.132789887},
+            {"TiO(L)",2500,69.999601088789,-350051.315595705},
+            {"Co(b)",750,31.503252689731,13286.599916247},
+            {"Co(b)",1250,45.632964550486,32008.795404532},
+            {"Co(b)",1397,49.601171910043,39394.989549170},
+            {"Co(b)",1500,39.732830503940,43690.834513163}};
+        for(const auto& row:samples) {
+            const auto p=nasa_properties(find_species(data,row.name),row.t);
+            check(std::abs(p.cp_J_mol_K-row.cp)<1e-8 && std::abs(p.h_J_mol-row.h)<1e-5,
+                  "Ca/Ti/Co NASA9 properties versus Cantera");
+        }
     }
     {
         // Cantera NASA9 values from the pinned source, at 800 K for crystals

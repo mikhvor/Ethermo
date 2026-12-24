@@ -33,6 +33,9 @@ struct SegmentBoundaryAttempt {
     std::optional<Result> state;
     double residual_J{}, energy_scale_J{};
     double entropy_residual_J_per_K{}, entropy_scale_J_per_K{};
+    // A verified direct state can miss the inverse target. Retain only
+    // its scalar property for diagnostics, never the state as a solution.
+    std::optional<double> unmatched_property_SI;
 };
 struct SegmentPointExecution { std::vector<SegmentAttempt> segments; std::vector<SegmentBoundaryAttempt> boundaries; };
 struct SegmentExecution {

@@ -117,6 +117,16 @@ example4_expected = {"C4":{"C":4},"C5":{"C":5},
     "Mg":{"MG":1},"Mg2":{"MG":2},"MgCL":{"MG":1,"CL":1},"MgCL2":{"MG":1,"CL":2},
     "Mg(cr)":{"MG":1},"Mg(L)":{"MG":1},"MgCL2(cr)":{"MG":1,"CL":2},"MgCL2(L)":{"MG":1,"CL":2},
     "Mg+":{"MG":1},"MgCL+":{"MG":1,"CL":1}}
+# Keep the separate solid and liquid phases for Ca/Ti/O, Ca/Cl and Co.
+# The two beta-cobalt records share one phase name across the lambda transition.
+metal_records = {
+    "Ti":"0", "TiO":"0", "TiO2":"0", "Ti+":"0", "Ti-":"0", "TiO+":"0", "Ca+":"0", "CaO+":"0",
+    "Ca(a)":"1", "Ca(b)":"2", "CaO(L)":"3", "Ti(a)":"1", "Ti(b)":"2", "Ti(L)":"3",
+    "TiO(a)":"1", "TiO(b)":"2", "TiO(c)":"3", "TiO(L)":"4", "TiO2(cr)":"1", "TiO2(L)":"2",
+    "Ti2O3(I)":"1", "Ti2O3(I')":"2", "Ti2O3(L)":"3", "Ti3O5(a)":"1", "Ti3O5(b)":"2",
+    "Ti3O5(L)":"3", "Ti4O7(cr)":"1", "Ti4O7(L)":"2",
+    "CaCL":"0", "CaCL+":"0", "CaCL2":"0", "CaCL2(cr)":"1", "CaCL2(L)":"2",
+    "Co":"0", "Co+":"0", "Co-":"0", "Co(a)":"1", "Co(b)":"2", "Co(L)":"4"}
 # Explicit NASA identifiers: the E pseudo-element denotes electron balance,
 # and the physical electric charge in elementary-charge units is minus E.
 # No isotope or multi-charge inference is performed from the name.
@@ -125,11 +135,12 @@ ions = ["AL+", "AL-", "ALCL+", "ALO+", "ALO-", "ALO2-", "AL2O+", "AL2O2+",
         "C2+", "C2-", "CL+", "CL-", "H+", "H-", "HCO+", "HO2-",
         "H2+", "H2-", "H2O+", "H3O+", "N+", "N-", "NH+", "NH4+",
         "NO+", "NO2-", "NO3-", "N2+", "N2-", "N2O+", "O+", "O-",
-        "OH+", "OH-", "O2+", "O2-", "e-", "Zr+", "Zr-", "ZrO+", "Mg+", "MgCL+", "K+", "Na+", "K-", "K2+", "Na-", "He+", "Ne+", "F+", "F-", "S+", "S-", "Kr+", "Xe+"]
+        "OH+", "OH-", "O2+", "O2-", "e-", "Zr+", "Zr-", "ZrO+", "Mg+", "MgCL+", "K+", "Na+", "K-", "K2+", "Na-", "He+", "Ne+", "F+", "F-", "S+", "S-", "Kr+", "Xe+",
+        "Ti+", "Ti-", "TiO+", "Ca+", "CaO+", "CaCL+", "Co+", "Co-"]
 ion_aliases = {"AL+":"Al+", "AL-":"Al-", "ALCL+":"AlCl+", "ALO+":"AlO+",
                "ALO-":"AlO-", "ALO2-":"AlO2-", "AL2O+":"Al2O+",
-               "AL2O2+":"Al2O2+", "CL+":"Cl+", "CL-":"Cl-", "MgCL+":"MgCl+"}
-names.extend(ions)
+               "AL2O2+":"Al2O2+", "CL+":"Cl+", "CL-":"Cl-", "MgCL+":"MgCl+", "CaCL+":"CaCl+"}
+names.extend(name for name in ions if name not in metal_records)
 # Append these neutral records to preserve all previous catalog positions.
 names.extend(["Kr", "Xe"])
 # Keep gaseous monomers and dimers separate from each pure crystal and liquid.
@@ -137,6 +148,9 @@ alkali_chlorides = {"KCL":"0", "K2CL2":"0", "NaCL":"0", "Na2CL2":"0",
                     "KCL(cr)":"1", "KCL(L)":"2", "NaCL(cr)":"1", "NaCL(L)":"2"}
 names.extend(alkali_chlorides)
 aliases.update({name: name.replace("CL", "Cl") for name in alkali_chlorides})
+# Append the new IDs together so all existing catalog indices stay stable.
+names.extend(metal_records)
+aliases.update({name: name.replace("CL", "Cl") for name in metal_records if "CL" in name})
 if len(set(names)) != len(names):
     raise ValueError("Duplicate source species identifier")
 # The embedded C++ vector order is the canonical element registry.
@@ -153,6 +167,10 @@ for name in names:
     # Curie point. Keep the high-temperature record under its original ID.
     if name == "Fe2O3(cr)":
         hits = [i for i in hits if "above Curie pt." in lines[i]]
+    if name == "Co(b)":
+        if len(hits) != 2 or [lines[i + 1][51:52] for i in hits] != ["2", "3"]:
+            raise ValueError("Expected both beta cobalt records")
+        beta_above = hits.pop()
     if len(hits) != 1:
         raise ValueError(f"{name}: expected one entry, found {len(hits)}")
     i = hits[0]
@@ -163,7 +181,7 @@ for name in names:
     if "," in name or (name not in ions and ("+" in name or "-" in name)):
         raise ValueError(f"{name}: unsupported identifier or charged species")
     phase = metadata[51:52]
-    expected_phase = {"C(gr)":"1", "AL2O3(a)":"1", "AL2O3(L)":"3", **example2_phases, **example5_phases, **example4_phases, **alkali_phases, **alkali_ho_phases, **sf_phases, **alkali_chlorides}.get(name,"0")
+    expected_phase = {"C(gr)":"1", "AL2O3(a)":"1", "AL2O3(L)":"3", **example2_phases, **example5_phases, **example4_phases, **alkali_phases, **alkali_ho_phases, **sf_phases, **alkali_chlorides, **metal_records}.get(name,"0")
     if phase != expected_phase:
         raise ValueError(f"{name}: unexpected phase {phase!r}")
     atoms = {}
@@ -181,6 +199,12 @@ for name in names:
         if symbol not in element_order or value <= 0 or symbol in atoms:
             raise ValueError(f"{name}: unsupported or invalid element {symbol!r} {value}")
         atoms[symbol] = value
+    if name in metal_records:
+        formula = name.split("(")[0].rstrip("+-")
+        parts = re.findall(r"(Ca|Ti|Co|CL|O)([0-9]*)", formula)
+        expected_atoms = {element.upper(): int(digits or 1) for element, digits in parts}
+        if "".join(element + digits for element, digits in parts) != formula or atoms != expected_atoms:
+            raise ValueError(f"{name}: unexpected elemental composition {atoms}")
     if name in example4_expected and atoms != example4_expected[name]:
         raise ValueError(f"{name}: unexpected elemental composition {atoms}")
     if name in example7_expected and atoms != example7_expected[name]:
@@ -228,7 +252,7 @@ for name in names:
             raise ValueError(f"{name}: identifier and charge disagree")
         if name == "e-" and (atoms or charge != -1):
             raise ValueError("Electron must have charge -1 and no chemical atoms")
-        if name != "e-" and (not atoms or not set(atoms).issubset({"C","H","O","N","AR","CL","AL","ZR","MG","K","NA","HE","NE","KR","XE","S","F"})):
+        if name != "e-" and (not atoms or not set(atoms).issubset({"C","H","O","N","AR","CL","AL","ZR","MG","K","NA","HE","NE","KR","XE","S","F","CA","TI","CO"})):
             raise ValueError(f"{name}: unsupported ion composition")
         if name in ("F+", "F-", "S+", "S-") and atoms != {name[0]: 1}:
             raise ValueError(f"{name}: invalid atomic ion composition")
@@ -244,10 +268,31 @@ for name in names:
     output_names.add(output_name)
     record = lines[i:i + 2 + count * 3]
     selected.extend(record)
+    reference = header[18:].strip()
+    if name == "Co(b)":
+        # Preserve both original records in the subset. Only the numerical
+        # table joins the two lists of fits for this single beta phase.
+        extra_count = int(lines[beta_above + 1][:2])
+        extra = lines[beta_above:beta_above + 2 + 3 * extra_count]
+        if (extra_count <= 0 or extra[1][10:50] != metadata[10:50] or
+                float(record[-3][11:22]) != 1394. or float(extra[2][:11]) != 1394.):
+            raise ValueError("Beta cobalt records must meet at 1394 K")
+        selected.extend(extra)
+        record += extra[2:]
+        reference += " / " + extra[0][18:].strip()
+        count += extra_count
     intervals = []
     for j in range(count):
         row = record[2 + j * 3]
         low, high = float(row[:11]), float(row[11:22])
+        if name in metal_records:
+            # The next valid fit already covers 298.15 to 300 K. Retain the
+            # reversed source row in the raw subset only.
+            if (name in ("Ca(a)", "Ti3O5(a)") and j == 0 and count > 1 and
+                    (low, high) == (300., 298.15) and float(record[5][:11]) == high):
+                continue
+            if not 0 < low < high or (j and low != float(record[2 + 3*(j-1)][11:22])):
+                raise ValueError(f"{name}: invalid or noncontiguous interval {low}..{high}")
         if (name in sf_gases or name in sf_phases or name in alkali_chlorides or name in ("F+", "F-", "S+", "S-")) and not 0 < low < high:
             raise ValueError(f"{name}: invalid temperature interval {low}..{high}")
         coeff = re.findall(r"[+-]?\d\.\d+D[+-]\d+",
@@ -262,10 +307,147 @@ for name in names:
     objects.append("{" + json.dumps(output_name) + ", {" + elements + "}, "
                    + ("true" if phase != "0" else "false") + ", {"
                    + ",".join(intervals) + "}, false, 0.0, "
-                   + json.dumps(header[18:].strip()) + (", " + str(charge) if charge else "") + "}")
+                   + json.dumps(reference) + (", " + str(charge) if charge else "") + "}")
 Path("data/thermo-subset.inp").write_text("\n".join(selected) + "\n", encoding="utf-8")
+# Each initializer list lives on the stack on MSVC. Keep the peak
+# independent of catalog growth by filling the vector in small batches.
+batch_size = 24
+batches = [
+    "[](std::vector<Species>& table) { table.insert(table.end(), {\n"
+    + ",\n".join(objects[i:i+batch_size]) + "\n}); }"
+    for i in range(0, len(objects), batch_size)
+]
 Path("src/nasa_data.inc").write_text(
     "// Generated from data/thermo-subset.inp; NASA CEA revision "
     "2f79a647e85737742fb08a127da00d1ea1d069da.\n"
-    + ",\n".join(objects) + "\n", encoding="utf-8")
+    + f"constexpr std::size_t species_count = {len(objects)};\n"
+    + "constexpr void (*append[])(std::vector<Species>&) = {\n"
+    + ",\n".join(batches) + "\n};\n", encoding="utf-8")
+
+
+# Some elements have no embedded condensate, or only a liquid record.
+# Their complete solid/liquid ranges identify a BAS solution component.
+# No NASA coefficients or extra species enter the equilibrium catalog.
+def elemental_phase_ranges():
+    symbols = ("Ag AL B Ba Be Ca Cd Co Cr Cs Cu Fe Ga Ge Hg In Li Mn Mo Nb "
+               "Ni P Pb Rb Sc Si Sn Sr Ta Th Ti U V W Zn").split()
+    records = {symbol: [] for symbol in symbols}
+    for i, line in enumerate(lines):
+        match = re.fullmatch(r"([A-Za-z]{1,2})\((cr|a|b|c|d|L)\)", line[:18].strip())
+        if not match or match[1] not in records:
+            continue
+        symbol, kind = match.groups()
+        meta = lines[i + 1]
+        fields = [(meta[j:j + 2].strip(), float(meta[j + 2:j + 8])) for j in range(10, 50, 8)]
+        if (fields != [(symbol.upper(), 1.)] + [("", 0.)] * 4 or
+                int(meta[51]) <= 0 or int(meta[:2]) <= 0):
+            raise ValueError(f"{line[:18]}: expected a one-atom condensed phase")
+        for j in range(int(meta[:2])):
+            row = lines[i + 2 + 3*j]
+            lo, hi = float(row[:11]), float(row[11:22])
+            if (lo, hi) == (300., 298.15) and symbol in ("Ca", "Li", "Si"):
+                continue  # Reversed first interval. The next valid fit starts at 298.15 K.
+            if not 0 < lo < hi:
+                raise ValueError(f"{symbol}: invalid phase interval {lo}..{hi}")
+            records[symbol].append((lo, hi, kind == "L"))
+    for symbol, ranges in records.items():
+        if symbol.upper() not in element_order:
+            raise ValueError(f"{symbol}: missing element")
+        if not ranges or ranges[0][2] or not ranges[-1][2]:
+            raise ValueError(f"{symbol}: missing solid or liquid phase")
+        for previous, current in zip(ranges, ranges[1:]):
+            if previous[1] != current[0] or (previous[2] and not current[2]):
+                raise ValueError(f"{symbol}: discontinuous or unordered phase ranges")
+        melting = next(lo for lo, _, liquid in ranges if liquid)
+        yield (f'    {{"{symbol.upper()}", "{symbol.title()}", '
+               f'{ranges[0][0]}, {melting}, {ranges[-1][1]}}},')
+
+
+phase_ranges = list(elemental_phase_ranges())
+Path("src/nasa_element_phases.inc").write_text(
+    "// Generated by data/extract_nasa.py from the pinned NASA CEA thermo.inp.\n"
+    "// DOS spelling, element, minimum, melting, maximum (K).\n"
+    + "\n".join(phase_ranges) + "\n", encoding="utf-8")
+
+
+# Condensates in the ASTRA index with a missing or incomplete phase
+# reference in the embedded NASA subset. Use conventional element case
+# to distinguish Co from C + O, Cs from C + S, etc.
+mx_compounds = """
+AlBr3 AlCl3 AlH3 AlI3 AlN Al4C3 BN B2O3 B2S3 B4C BaBr2 BaCO3 BaCl2 BaF2 BaH2
+BaI2 BaO BaS BaSO4 BeBr2 BeCO3 BeCl2 BeF2 BeI2 BeO BeS BeSO4 Be2C Be3N2
+CaBr2 CaCO3 CaCl2 CaF2 CaH2 CaI2 CaO CaS CaSO4 CrN Cr2N Cr2O3 CsBO2 CsBr
+CsCl CsF CsH CsI CsNO2 CsNO3 CsOH CsO2 Cs2CO3 Cs2O Cs2O2 Cs2SO4 CuCl CuCl2
+CuF CuF2 CuO CuS Cu2O Cu2S FeCl2 FeCl3 FeOCl FeS FeS2 Fe2O3 Fe3O4 GaCl3
+GaF3 Ga2O3 GeO2 GeS GeS2 HBO2 H2O2 H3BO3 H3PO4 HgBr2 HgO InCl InCl3 InF3
+In2O3 KAlO2 KBO2 KBr KI KNO2 KNO3 K2CO3 K2S K2SiO3 K2Si2O5 K3AlF6 LiBO2
+LiBr LiCl LiF LiH LiI LiNO2 LiNO3 LiOH Li2CO3 Li2O Li2O2 Li2SO4 Li3AlF6 Li3N
+MgAl2O4 MgBr2 MgCO3 MgH2 MgI2 MgO MgSO4 MgSiO3 MgTiO3 MgTi2O5 Mg2SiO4
+Mg2TiO4 Mg3N2 MoO2 MoO3 NH4F NaAlO2 NaBO2 NaBr NaI NaNO2 NaNO3 Na2CO3
+Na2S Na3AlF6 Na5Al3F14 NbO NbO2 Nb2O5 NiS NiS2 Ni3S2 P4O10 PbCl2 PbF2
+PbI2 PbO PbO2 PbS Pb2O3 Pb3O4 RbBO2 RbBr RbCl RbF RbH RbI RbNO2 RbNO3 RbOH
+RbO2 Rb2CO3 Rb2O Rb2O2 Sc2O3 SiC SiO2 Si3N4 SnCl2 SnCl4 SnF2 SnO SnO2 SnS
+SnS2 SrBr2 SrCO3 SrCl2 SrF2 SrH2 SrI2 SrO SrS SrSO4 TaC Ta2O5 TiB TiB2 TiC
+TiCl2 TiCl3 TiCl4 TiN TiO TiO2 Ti2O3 Ti3O5 Ti4O7 UF3 UF4 UF5 UF6 UO2 UO2F2
+UO3 U3O8 U4O9 VCl2 VCl3 VN VO V2O3 V2O4 V2O5 WC WCl6 WOCl4 WO2 WO2Cl2 WO3
+ZrC ZrN
+""".split()
+
+
+def compound_phase_ranges():
+    symbols = {formula.upper(): formula for formula in mx_compounds}
+    if len(symbols) != len(mx_compounds):
+        raise ValueError("Duplicate compound spelling")
+    solids = {"cr", "a", "b", "c", "I", "II", "III", "IV", "V", "I'", "crI", "crII",
+              "II-r", "I-y", "a-qz", "b-qz", "b-crt", "III,II"}
+    records = {formula: ([], []) for formula in mx_compounds}
+    compositions = {}
+    for formula in mx_compounds:
+        parts = re.findall(r"([A-Z][a-z]?)([0-9]*)", formula)
+        if any(s.upper() not in element_order for s, _ in parts) or not 2 <= len(parts) <= 3 or "".join(s + n for s, n in parts) != formula:
+            raise ValueError(f"{formula}: invalid compound formula")
+        compositions[formula] = [(s, int(n or 1)) for s, n in parts]
+    for i, line in enumerate(lines):
+        match = re.fullmatch(r"([A-Za-z0-9.]+)\(([^()]*)\)", line[:18].strip())
+        if not match or match[1].upper() not in symbols:
+            continue
+        formula, kind = symbols[match[1].upper()], match[2]
+        meta = lines[i + 1]
+        fields = [(meta[j:j + 2].strip(), float(meta[j + 2:j + 8])) for j in range(10, 50, 8)]
+        expected_atoms = sorted((s.upper(), n) for s, n in compositions[formula])
+        if (sorted(f for f in fields if f != ("", 0.)) != expected_atoms or int(meta[51]) <= 0 or
+                int(meta[:2]) <= 0 or (kind != "L" and kind not in solids)):
+            raise ValueError(f"{line[:18]}: unexpected condensate identity")
+        for j in range(int(meta[:2])):
+            row = lines[i + 2 + 3*j]
+            lo, hi = float(row[:11]), float(row[11:22])
+            if not 0 < lo < hi:
+                continue  # Exclude reversed and zero-width source intervals.
+            records[formula][kind == "L"].append((lo, hi))
+
+    def bounds(intervals):
+        if not intervals:
+            return 0., 0.
+        intervals = sorted(intervals)
+        lo, hi = intervals[0]
+        for start, end in intervals[1:]:
+            if start > hi:
+                raise ValueError("Gap inside a phase reference")
+            hi = max(hi, end)
+        return lo, hi
+
+    for key, formula in sorted(symbols.items()):
+        solid, liquid = records[formula]
+        if not (solid or liquid):
+            raise ValueError(f"{formula}: missing phase reference")
+        limits = (*bounds(solid), *bounds(liquid))
+        atoms = ",".join(f'{{"{s}",{n}}}' for s, n in compositions[formula])
+        yield '    {"' + key + '",{' + atoms + '},' + ','.join(map(str, limits)) + '},'
+
+
+compound_ranges = list(compound_phase_ranges())
+Path("src/nasa_compound_phases.inc").write_text(
+    "// Generated by data/extract_nasa.py from the pinned NASA CEA thermo.inp.\n"
+    "// DOS spelling, atoms, solid min/max, liquid min/max (K). Zero pair means absent.\n"
+    + "\n".join(compound_ranges) + "\n", encoding="utf-8")
 print(f"Extracted {len(objects)} species")

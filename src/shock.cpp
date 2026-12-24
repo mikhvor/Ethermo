@@ -1,5 +1,7 @@
 #include "shock.hpp"
 #include "command.hpp"
+#include "fixed_charge_check.hpp"
+#include "trace_probes.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -10,16 +12,16 @@ namespace ethermo {
 namespace {
 void checkpoint(const CalculationBudget* b){if(b)b->checkpoint();}
 void validate_ranges(const Species& s,double lo,double hi) {
- if(s.synthetic||s.intervals.empty())throw std::runtime_error("Shock requires NASA9 intervals: "+s.name);
+ if(s.synthetic||s.intervals.empty())throw std::runtime_error("Shock requires thermodynamic intervals: "+s.name);
  auto ranges=s.intervals;std::sort(ranges.begin(),ranges.end(),[](const Interval&a,const Interval&b){return a.minimum_K<b.minimum_K;});
  double covered=lo;
  for(size_t i=0;i<ranges.size();++i){const auto& r=ranges[i];
-  if(!std::isfinite(r.minimum_K)||!std::isfinite(r.maximum_K)||r.minimum_K<=0||r.maximum_K<=r.minimum_K||std::any_of(r.coefficients.begin(),r.coefficients.end(),[](double x){return !std::isfinite(x);}))throw std::runtime_error("Invalid shock NASA data: "+s.name);
-  if(i && r.minimum_K<ranges[i-1].maximum_K && r.minimum_K<=hi && ranges[i-1].maximum_K>=lo)throw std::runtime_error("Overlapping shock NASA data: "+s.name);
-  if(i && r.minimum_K==ranges[i-1].maximum_K && r.minimum_K>lo && r.minimum_K<=hi){Species left=s,right=s;left.intervals={ranges[i-1]};right.intervals={r};auto a=nasa_properties(left,r.minimum_K),b=nasa_properties(right,r.minimum_K);double hs=std::max({gas_constant*r.minimum_K,std::abs(a.h_J_mol),std::abs(b.h_J_mol)}),ss=std::max({gas_constant,std::abs(a.s_J_mol_K),std::abs(b.s_J_mol_K)});if(!std::isfinite(hs)||!std::isfinite(ss)||std::abs(a.h_J_mol-b.h_J_mol)>1e-8*hs||std::abs(a.s_J_mol_K-b.s_J_mol_K)>1e-8*ss)throw ShockFitDiscontinuity("Discontinuous shock NASA data: "+s.name);}
-  if(covered>=hi||r.maximum_K<covered)continue;if(r.minimum_K>covered)throw std::runtime_error("Missing shock NASA data: "+s.name);covered=std::max(covered,r.maximum_K);
+  if(!std::isfinite(r.minimum_K)||!std::isfinite(r.maximum_K)||r.minimum_K<=0||r.maximum_K<=r.minimum_K||std::any_of(r.coefficients.begin(),r.coefficients.end(),[](double x){return !std::isfinite(x);}))throw std::runtime_error("Invalid shock data: "+s.name);
+  if(i && r.minimum_K<ranges[i-1].maximum_K && r.minimum_K<=hi && ranges[i-1].maximum_K>=lo)throw std::runtime_error("Overlapping shock data: "+s.name);
+  if(i && r.minimum_K==ranges[i-1].maximum_K && crosses_thermo_boundary(s,r.minimum_K,lo,hi)){Species left=s,right=s;left.intervals={ranges[i-1]};right.intervals={r};auto a=nasa_properties(left,r.minimum_K),b=nasa_properties(right,r.minimum_K);double hs=std::max({gas_constant*r.minimum_K,std::abs(a.h_J_mol),std::abs(b.h_J_mol)}),ss=std::max({gas_constant,std::abs(a.s_J_mol_K),std::abs(b.s_J_mol_K)});if(!std::isfinite(hs)||!std::isfinite(ss)||std::abs(a.h_J_mol-b.h_J_mol)>1e-8*hs||std::abs(a.s_J_mol_K-b.s_J_mol_K)>1e-8*ss)throw ShockFitDiscontinuity("Discontinuous shock data: "+s.name);}
+  if(covered>=hi||r.maximum_K<covered)continue;if(r.minimum_K>covered)throw std::runtime_error("Missing shock data: "+s.name);covered=std::max(covered,r.maximum_K);
  }
- if(covered<hi)throw std::runtime_error("Shock interval outside NASA data: "+s.name);
+ if(covered<hi)throw std::runtime_error("Shock interval outside thermodynamic data: "+s.name);
 }
 }
 ShockResult solve_shock_ps_with_evaluator(const ShockRequest& r,const std::vector<Species>& data,const std::function<Result(double)>& evaluator){
@@ -43,7 +45,7 @@ ShockResult solve_shock_ps_with_evaluator(const ShockRequest& r,const std::vecto
  auto probe=[&](double t){checkpoint(budget);auto v=[&](){try{auto value=evaluator(t);checkpoint(budget);return value;}catch(const CalculationCancelled&){throw;}catch(...){checkpoint(budget);throw;}}();
   if(v.temperature_K!=t||v.pressure_Pa!=r.final_pressure_Pa||v.ionized!=r.ionized||!std::isfinite(v.max_kkt_residual)||v.max_kkt_residual<0||v.max_kkt_residual>1e-8)throw std::runtime_error("Invalid shock equilibrium");
   double gas=0,pos=0,neg=0;
-  bool electron=false,condensate=false;
+  bool condensate=false;
   ElementVector atoms{};
   std::set<std::string> seen;
   for(const auto& a:v.amounts){
@@ -57,11 +59,12 @@ ShockResult solve_shock_ps_with_evaluator(const ShockRequest& r,const std::vecto
    for(size_t k=0;k<element_count;++k)atoms[k]+=a.moles*s.atoms[k];
    const double charge=a.moles*a.charge;
    if(charge>0)pos+=charge;else neg-=charge;
-   if(a.name=="e-" && a.charge==-1 && a.moles>0)electron=true;
   }
   for(const auto& name:r.candidates){const auto& s=find_species(data,name);bool compatible=true;for(size_t k=0;k<element_count;++k)if(s.atoms[k]>0&&r.element_moles[k]==0)compatible=false;if(compatible&&!seen.count(name))throw std::runtime_error("Shock equilibrium omitted candidate");}
   for(size_t k=0;k<element_count;++k){const auto b=r.element_moles[k];if(!std::isfinite(b)||b<0||!std::isfinite(atoms[k])||(b==0?atoms[k]!=0:std::abs(atoms[k]/b-1)>1e-9))throw std::runtime_error("Shock element balance failed");}
-  if(r.ionized){if(!electron||!(pos>0&&neg>0)||!std::isfinite(pos)||!std::isfinite(neg)||std::abs(pos-neg)>1e-9*std::max(pos,neg)||!std::isfinite(v.charge_residual_mol)||std::abs(v.charge_residual_mol-(pos-neg))>1e-9*std::max(pos,neg))throw std::runtime_error("Shock charge balance failed");}else if(pos!=0||neg!=0)throw std::runtime_error("Unexpected shock charge");
+  detail::verify_gas_traces(v,gas,r.allow_negligible_traces);
+  if(r.ionized)detail::verify_ionized_charge(v,pos,neg,{},r.allow_negligible_traces,"Shock charge balance failed");
+  else if(pos!=0||neg!=0)throw std::runtime_error("Unexpected shock charge");
   const double vol=gas*gas_constant*t/r.final_pressure_Pa;
   // A condensed-only endpoint can bound the energy root. It cannot
   // supply the downstream gas state used in the jump conditions.
@@ -92,6 +95,7 @@ ShockResult solve_shock_ps_with_evaluator(const ShockRequest& r,const std::vecto
   const double jump_scale=std::max(std::abs(u-u1),std::abs(work));
   if(!std::isfinite(u)||!std::isfinite(f)||!std::isfinite(scale)||!std::isfinite(jump_scale))
    throw std::runtime_error("Shock energy is not representable");
+  if(r.trace_probes && r.allow_negligible_traces)r.trace_probes->observe(v);
   v.properties.ideal_gas_volume_m3=vol;
   v.gas_only_condensed_volume_ignored=condensate;
   return Probe{std::move(v),u,f,scale,jump_scale};
@@ -157,12 +161,12 @@ ShockResult solve_shock_ps_with_evaluator(const ShockRequest& r,const std::vecto
   if(am)return finish(std::move(a),0);
   if(bm)return finish(std::move(b),0);
  }
- if(!bracketed)throw ShockEnergyUnbracketed("Shock energy root is not bracketed");
+ if(!bracketed)throw ShockEnergyUnbracketed(a.f,b.f);
  for(unsigned i=1;i<=200;++i){checkpoint(budget);double t=lo+(hi-lo)/2;if(t==lo||t==hi)throw std::runtime_error("Shock bracket exhausted");auto p=probe(t);if(p.f<a.f-tol*p.scale||p.f>b.f+tol*p.scale)throw std::runtime_error("Shock energy is not monotonic in bracket");if(converged(p))return finish(std::move(p),i);if(p.f<0){lo=t;a=std::move(p);}else{hi=t;b=std::move(p);}}
  throw std::runtime_error("Shock iteration limit reached");
 }
 ShockResult solve_shock_ps(const ShockRequest& r,const std::vector<Species>& data){
  CalculationBudget local(CalculationBudget::Clock::now()+std::chrono::seconds(5));auto req=r;if(!req.budget)req.budget=&local;
- return solve_shock_ps_with_evaluator(req,data,[&](double t){Request q{t,req.final_pressure_Pa,req.element_moles,req.candidates,req.ionized};q.budget=req.budget;return solve(q,data);});
+ return solve_shock_ps_with_evaluator(req,data,[&](double t){Request q{t,req.final_pressure_Pa,req.element_moles,req.candidates,req.ionized};q.budget=req.budget;q.allow_negligible_traces=req.allow_negligible_traces;return solve(q,data);});
 }
 }

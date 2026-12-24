@@ -14,6 +14,7 @@ struct PSRequest {
     bool allow_negligible_traces{};
     bool allow_forced_zeros{};
     bool refine_entropy{}; // Tighter root tolerance for small nozzle enthalpy drops.
+    bool strict_endpoints{}; // A user limit can separate two nearby nozzle roots.
 };
 struct PSResult {
     Result tp_result;

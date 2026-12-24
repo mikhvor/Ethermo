@@ -124,7 +124,44 @@ void saturated_solid_volume_test() {
         state.max_kkt_residual<=1e-9,"saturated solid pressure or equilibrium");
  }
 }
+void paired_volume_test() {
+ // At zero potentials, the first liquid has ratio 3:1 and the second
+ // has ratio 1:4. Their coexisting vapour is fixed by the gas volume.
+ const std::vector<Species> phases{
+  {"A",{1},false,{},true,2,""},{"B",{0,1},false,{},true,3,""},
+  {"X",{0,0,1},false,{},true,5,""},{"A+",{1},false,{},true,4,"",1},
+  {"e-",{},false,{},true,4,"",-1},
+  {"A(c)",{1},true,{},true,-std::log(.75),""},{"B(c)",{0,1},true,{},true,-std::log(.25),""},
+  {"AX(c)",{1,0,1},true,{},true,-std::log(.2),""},{"BX(c)",{0,1,1},true,{},true,-std::log(.8),""}};
+ for(bool ion:{false,true})for(bool reverse:{false,true})for(double volume:{1e-8,.1}){
+  IdealTVRequest tv{1100,volume,{},{"A","B","X"},{{"A(c)","B(c)"},{"AX(c)","BX(c)"}}};
+  if(ion)tv.gas_species.insert(tv.gas_species.end(),{"A+","e-"});
+  if(reverse){
+   std::swap(tv.condensed_groups[0],tv.condensed_groups[1]);
+   std::swap(tv.condensed_groups[0][0],tv.condensed_groups[0][1]);
+  }
+  const double k=volume*standard_pressure/(gas_constant*tv.temperature_K);
+  const double a=k*std::exp(-2.),b=k*std::exp(-3.),x=k*std::exp(-5.),q=ion?k*std::exp(-4.):0;
+  tv.element_moles={4+a+q,5+b,5+x};
+  const auto solved=ion?solve_ion_ideal_tv(tv,phases):solve_ideal_tv(tv,phases);
+  const auto& state=solved.result;
+  const double expected[]={a,b,x,q,q};
+  for(size_t i=0;i<tv.gas_species.size();++i)
+   check(std::abs(state.amounts.at(i).moles/expected[i]-1)<1e-9,"paired vapour balance");
+  for(size_t i=0;i<4;++i){
+   const auto at=tv.gas_species.size()+i;
+   const auto& component=state.amounts.at(at);
+   const double target=component.name=="A(c)"?3:component.name=="BX(c)"?4:1;
+   check(component.name==tv.condensed_groups[i/2][i%2] && solved.phase_indices.at(at)==1+i/2 &&
+         std::abs(component.moles-target)<1e-9,"paired solution identity or amount");
+  }
+  check(std::abs(state.pressure_Pa*k/(standard_pressure*(a+b+x+2*q))-1)<1e-9 &&
+        std::abs(state.properties.ideal_gas_volume_m3/volume-1)<1e-10 &&
+        state.max_kkt_residual<1e-9,"paired pressure or KKT");
+ }
+}
 int main(){try{
+ paired_volume_test();
  saturated_solid_volume_test();
  molecular_volume_test();
  const auto& data=nasa_species();

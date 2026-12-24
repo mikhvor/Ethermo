@@ -949,7 +949,15 @@ def check_bas_temperature_limits(invoke, bas, data, rows, check_source):
             for point in (argon, single["points"][0]):
                 assert point["status"] == "ok" and point["incomp_base"] == base
                 same_state(point["result"], reference["result"])
-            invoke(prefix + "(100%Ar),DEL=Xe9" + table, expected=2, error_source=b"DEL species is unavailable: Xe9")
+            # Xe9 is missing in every source. Xe2 must still be resolved
+            # against BAS, even if this composition has no xenon.
+            unknown = invoke(prefix + "(100%Ar),DEL=Xe9" + table)
+            same_state(unknown["points"][0]["result"], reference["result"])
+            combined = invoke(prefix + "(N0%Xe),(50%Ar),N0=50,0,DEL=Xe9,Xe2" + table)
+            assert combined["points"]==grid["points"]
+            assert combined["excluded_species"]==grid["excluded_species"]
+            for doc in (unknown,combined):
+                assert sum("DEL=Xe9" in w and "пропущено" in w for w in doc["warnings"])==1
 
         for temps, mix, name in (
             ("3500,3501,3500", "(80%Xe),(20%Ar),FIX=Xe2-1", "Xe2"),
@@ -1125,10 +1133,17 @@ def check_ion_bas_constraints(invoke, bas, data, rows):
     assert grid["excluded_species"][0]["resolved"] == "C(c)"
     first, second = grid["points"]
     assert first["status"] == "ok" and "C+" in first["candidates"]
-    assert second["status"] == "error" and "DEL/FIX" in second["error"] and "result" not in second, second
+    assert second["status"] == "ok" and second["thermodynamic_data"]["kind"] == "NASA9_pinned", second
     assert any("C+" in w and "NASA" in w for w in second["warnings"])
     for point in (first, second):
         assert not {"C(c)", "C(gr)"}.intersection(point["candidates"])
+    # The excluded graphite would bind most of the carbon at this point.
+    bas.unlink()
+    with_graphite = invoke("<Ion>P=.1,T=3000,(10%C),(90%Ar);", expected=0)
+    assert any(row["name"] == "C(gr)" and row["amount_mol"] > 8
+               for row in with_graphite["points"][0]["result"]["species"])
+    reference = invoke("<Ion>P=.1,T=3000,(10%C),(90%Ar),DEL=K*C;", expected=0)
+    same_state(second["result"], reference["points"][0]["result"])
     bas.write_bytes(ionized)
     mix = "(50%Xe),(50%Ar)"
     for constraint, excluded, fixed in (
@@ -1320,6 +1335,29 @@ def check_bas_grids(invoke, bas, data, rows):
 
 
 def check_mx_carbon_join(invoke, bas, data, rows):
+    # Shorten just the argon fit. The middle point requires NASA graphite,
+    # while the two surrounding points must still compute with BAS carbon.
+    limited = bytearray(data)
+    struct.pack_into("<f", limited, offset(rows["Ar"][0][0], 1), 1800)
+    bas.write_bytes(limited)
+    for axis in ("P=.1", "V=.01"):
+        job = f"<Noion>{axis},T={{}},[C]=1,[Ar]=2,MX2=K*C;"
+        cold = invoke(job.format("1200"))["points"][0]
+        hot = invoke(job.format("2000"), expected=0)["points"][0]
+        mixed = invoke(job.format("1200,2000,1200"))
+        assert mixed["status"] == "partial" and len(mixed["points"]) == 3
+        assert mixed["thermodynamic_data"]["local_astra_catalog_source"] == "ASTRA.BAS"
+        for i, point in enumerate(mixed["points"]):
+            nasa = i == 1
+            expected = hot if nasa else cold
+            assert point["status"] == "ok" and point["candidates"] == expected["candidates"]
+            assert point["thermodynamic_data"]["kind"] == ("NASA9_pinned" if nasa else "local_astra_bas_unverified")
+            assert any("NASA" in warning for warning in point.get("warnings", [])) == nasa
+            assert bool(point.get("astra_intervals")) != nasa
+            same_state(point["result"], expected["result"])
+            solution = [s["name"] for s in point["result"]["species"] if s.get("solution_group") == "MX2"]
+            assert solution == ["C(gr)" if nasa else "C(c)"]
+
     # Only the carbon condensate changes polynomial at 1200 K. The BAS
     # row below the join owns the endpoint, even for an active MX group.
     split, _ = add_ions(bytearray(data), dict(rows))
@@ -2001,12 +2039,15 @@ def check_install(long_path=False):
         assert all(p["status"] == "ok" and not {"Ar2", "Xe2", "Xe02"}.intersection(p["candidates"])
                    for p in alias["points"])
         text.write_bytes(original_text)
-        invoke("<Noion>P=.1,T=1000,[He]=1,[Ar]=1,[Xe]=1,DEL=Ar2,Xe2,Ar02;",
-               expected=2, error_source=b"Duplicate resolved DEL species")
+        mixed_repeat = invoke("<Noion>P=.1,T=1000,[He]=1,[Ar]=1,[Xe]=1,DEL=Ar2,Xe2,Ar02;")
+        assert [x["resolved"] for x in mixed_repeat["excluded_species"]] == ["Ar2", "Xe2"]
+        assert any("Повтор DEL=Ar02" in w for w in mixed_repeat["warnings"])
         # Resolve against the full supplement before removing any intervals.
         for pair in ("Ar2,Ar02", "Ar02,Ar2"):
-            invoke(f"<Noion>P=.1,T=1000,[He]=1,[Ar]=1,DEL={pair};",
-                   expected=2, error_source=b"Duplicate resolved DEL species")
+            repeated = invoke(f"<Noion>P=.1,T=1000,[He]=1,[Ar]=1,DEL={pair};")
+            assert repeated["excluded_species"] == [{"input":pair.split(",")[0], "resolved":"Ar2"}]
+            assert "Ar2" not in repeated["points"][0]["candidates"]
+            assert any("Повтор DEL=" in w for w in repeated["warnings"])
         text.write_text(he+"ArHe,300,6000,60,7,0,0,0,0,0,1000;\nEND", encoding="ascii")
         for names in ("HeAr", "ArHe,HeAr", "HeAr,ArHe"):
             invoke(f"<Noion>P=.1,T=1000,[He]=1,[Ar]=1,DEL={names};",

@@ -290,7 +290,9 @@ def check_noion_exclusions(path):
 
     head = "<Noion<Inbibl>P=.1,T=2500,[Ar]=1,DEL=+1*Ar"
     run(path, head+";\n"+catalog(False), "utf8", candidates="Ar+", invalid=b"DEL excludes all")
-    run(path, head+",+1*Ar1;\n"+catalog(False), "utf8", invalid=b"Duplicate resolved DEL")
+    _, single = run(path, head+";\n"+catalog(False), "utf8")
+    _, repeated = run(path, head+",+1*Ar1;\n"+catalog(False), "utf8")
+    assert repeated == single
     run(path, head+";\n"+catalog(False), "utf8", candidates="Ar,Ar-", invalid=b"unavailable species")
 
 
