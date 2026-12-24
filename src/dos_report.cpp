@@ -2667,7 +2667,8 @@ static SegmentAttempt solve_mx_segments(const DosJob& job,DosPoint& point,double
 std::unique_ptr<SegmentAttempt> solve_astra_segments(const SegmentPointInput& input,double lo,double hi,
         const std::vector<Species>& data,const CalculationBudget* budget,const std::string& source,
         const std::vector<const Species*>& required,DosPoint& point,
-        const std::function<void(DosPoint&,double)>& check_source={},std::string* boundary_values=nullptr) {
+        const std::function<void(DosPoint&,double)>& check_source={},std::string* boundary_values=nullptr,
+        bool* below_target_at_max=nullptr) {
     SegmentExecutionLimits limits;
     if (source!="ASTRA.BAS") {
         // A nested replacement can split an existing interval in three.
@@ -2805,6 +2806,15 @@ std::unique_ptr<SegmentAttempt> solve_astra_segments(const SegmentPointInput& in
         roots.push_back({nullptr,&attempt});
     }
     if(roots.empty()) {
+        // Only a completed trial at the upper endpoint can prioritize
+        // a hotter range. This is a search hint, not a monotonicity test.
+        if(below_target_at_max && input.mode==SegmentMode::uv && search.stop_reason==segment_search_finished &&
+           !plan.boundaries.empty() && attempts.boundaries.size()==plan.boundaries.size() &&
+           plan.boundaries.back().temperature_K==hi && !unavailable(plan.boundaries.back().coverage) && covered(hi)) {
+            const auto& end=attempts.boundaries.back();
+            *below_target_at_max=end.status==SegmentAttemptStatus::failed && end.unmatched_property_SI &&
+                                 *end.unmatched_property_SI<input.target_energy_J;
+        }
         // Never suggest a temperature by extrapolating a private fit.
         // Show only checked values inside the common data range. An
         // automatic V,U retry replaces the values from the first pass.
@@ -3358,8 +3368,9 @@ static void write_segment_details(std::ostream& o,const SegmentExecution& a,cons
 struct TemperatureChecks {
     CalculationBudget::TimePoint deadline=(CalculationBudget::TimePoint::max)();
     const DosResult* original{};
+    CalculationBudget::Clock::duration remaining=std::chrono::seconds(5);
     void start() {
-        deadline=(std::min)(deadline,CalculationBudget::Clock::now()+std::chrono::seconds(5));
+        deadline=(std::min)(deadline,CalculationBudget::Clock::now()+remaining);
     }
     // Retain just a trial range when a V,U root is found outside the
     // default bracket. The full search may be streamed one point at a time.
@@ -3559,6 +3570,10 @@ struct NoSolSource {
     std::vector<std::string> nasa_warnings;
     NoSolData* report{};
 };
+
+static void suggest_temperature_ranges(DosResult&,const DosJob&,const DosOptions&,
+        const std::vector<Species>&,const CommandSolvers&,const std::shared_ptr<CancellationState>&,
+        TemperatureChecks&,bool hot_only=false);
 
 static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const std::vector<Species>& supplied_data,
         const CommandSolvers& solvers,std::shared_ptr<CancellationState> cancellation,TemperatureChecks& checks,
@@ -4493,6 +4508,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
     std::string partial_reason;
     std::vector<std::size_t> partial_indices;
     std::vector<std::size_t> uv_auto_indices;
+    TemperatureChecks hot;
     bool uv_auto_cancelled=false;
     std::vector<std::string> coverage_diagnostics;
     if(mx_selection_stop) {
@@ -5052,7 +5068,10 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 std::vector<const Species*> required;
                 for(const auto& name:point.candidates)required.push_back(&find_species(data,name));
                 for(const auto& fixed:result.fixed_species)required.push_back(&find_species(data,fixed.first));
-                astra_root=solve_astra_segments(astra_inputs.at(i),opts.t_min,opts.t_max,data,inverse_budget,"ASTRA.BAS",required,point);
+                bool below_target=false;
+                astra_root=solve_astra_segments(astra_inputs.at(i),opts.t_min,opts.t_max,data,inverse_budget,
+                                               "ASTRA.BAS",required,point,{},nullptr,uv_auto ? &below_target : nullptr);
+                if(below_target)hot.preferred_uv.emplace(i,TemperatureChecks::Range{opts.t_max,6000});
                 if(!astra_root)throw std::runtime_error("ASTRA.BAS: на отдельных интервалах и их границах решение не подтверждено.");
             }
             if(point.condensate_tv) {
@@ -6054,6 +6073,16 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             if(inputs.empty() || !std::isfinite(lo) || !(hi>lo))throw std::runtime_error("V,U: нет диапазона совместимых газовых данных");
             if(extended_liquids)
                 result.warnings.push_back("NoSol V,U: для дополнительного поиска жидкие фазы NASA продолжены с постоянной теплоёмкостью до нижней границы газовых данных.");
+            if(inverse_bas && !hot.preferred_uv.empty()) {
+                // Check the whole hot grid once, before a long cold scan
+                // can consume the V,U deadline. Charge only the time spent
+                // checking hints to the shared five-second allowance.
+                const auto started=CalculationBudget::Clock::now();
+                hot.deadline=checks.deadline;
+                suggest_temperature_ranges(result,submitted,opts,supplied_data,solvers,cancellation,hot,true);
+                checks.remaining-=std::min(checks.remaining,CalculationBudget::Clock::now()-started);
+                special_budget->checkpoint();
+            }
             const bool roots=store_dos_segments(result,inputs,lo,hi,nasa_uv ? *nasa_uv : data,
                                                 *special_budget,external_budget,&checks,&uv_catalogs);
             result.warnings.push_back(!uv_catalogs.empty() ?
@@ -6127,7 +6156,7 @@ static const Result* solved_inverse_state(const DosPoint& point) {
 
 static void suggest_temperature_ranges(DosResult& result,const DosJob& job,const DosOptions& opts,
         const std::vector<Species>& data,const CommandSolvers& solvers,
-        const std::shared_ptr<CancellationState>& cancellation,TemperatureChecks& checks) {
+        const std::shared_ptr<CancellationState>& cancellation,TemperatureChecks& checks,bool hot_only) {
     const bool nosol_equilibrium=job.no_sol && !job.shock && !job.frozen_nozzle && job.mixtures.empty() &&
         job.nozzle_conditions_MPa.empty() && job.nozzle_exit_pressures_MPa.empty() && !job.nozzle_ratio_kind;
     if(!(job.hp || job.uv || job.ps || job.vs) || (!ordinary_or_fuel_equilibrium(job) && !nosol_equilibrium) ||
@@ -6239,8 +6268,9 @@ static void suggest_temperature_ranges(DosResult& result,const DosJob& job,const
     if(!result.job.inverse_bas_species || nosol_equilibrium)checks.preferred_uv.clear();
     for(auto it=checks.preferred_uv.begin();it!=checks.preferred_uv.end();) {
         auto& range=it->second;
+        if(hot_only)range.second=std::min(range.second,maximum);
         const auto band=std::find_if(trials.begin(),trials.end(),[&](const auto& candidate) {
-            return candidate.first<=range.first && range.second<=candidate.second &&
+            return range.first<range.second && candidate.first<=range.first && range.second<=candidate.second &&
                    std::none_of(gaps.begin(),gaps.end(),[&](const auto& gap) {
                        return gap.first<candidate.second && gap.second>candidate.first;
                    });
@@ -6261,7 +6291,8 @@ static void suggest_temperature_ranges(DosResult& result,const DosJob& job,const
     if(result.job.inverse_bas_species)
         for(const auto& band:bands)
             if(band.first<minimum || band.second>maximum)trials.push_back(band);
-    for(size_t i=0;i<priority.size()+trials.size();++i) {
+    const auto count=priority.size()+(hot_only ? 0 : trials.size());
+    for(size_t i=0;i<count;++i) {
         checks.priority_retry=i<priority.size();
         const auto [lo,hi]=checks.priority_retry ? priority[i] : trials[i-priority.size()];
         checks.segment_retry=i>=priority.size()+segment_begin && i<priority.size()+segment_end;
@@ -6282,6 +6313,7 @@ static void suggest_temperature_ranges(DosResult& result,const DosJob& job,const
             // NASA. A row already on NASA still uses its original model.
             const bool nosol_nasa_retry=alkali && checked.job.local_astra_catalog_source.empty() &&
                 checked.thermodynamic_data.kind=="transformed_NASA9_pinned";
+            if(hot_only && (source_changed || !checked.job.inverse_bas_species))continue;
             if(source_changed && !fallback && !nosol_nasa_retry)continue;
             for(const auto& point:checked.points) {
                 if(!point.error.empty() || point.skipped || point.index>=result.points.size())continue;
@@ -6324,7 +6356,7 @@ static void suggest_temperature_ranges(DosResult& result,const DosJob& job,const
             // A band may be outside the catalog or cross a gap.
         }
     }
-    if(pending() && CalculationBudget::Clock::now()>=checks.deadline)
+    if(!hot_only && pending() && CalculationBudget::Clock::now()>=checks.deadline)
         result.warnings.push_back("Истекло время дополнительного поиска температур. Интервалы проверены не для всех точек.");
 }
 
