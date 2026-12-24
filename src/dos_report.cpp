@@ -3455,6 +3455,10 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
     const bool private_shock=job.shock && job.astra_user_database;
     const bool private_nozzle=private_astra_nozzle(job);
     const bool private_flow=private_shock || private_nozzle;
+    // Private Shock compiles one gas catalog. Positive ALPHA values keep
+    // both reactants, whereas a single N row stores its atoms on the row.
+    const auto& flow_elements=private_shock && !job.composition_points.empty() && job.composition_points.front().elements
+        ? *job.composition_points.front().elements : job.elements;
     const bool inverse_table=user_astra && !private_flow && (job.hp || job.uv || job.ps || job.vs);
     const auto& ion_bas=job.ionized_bas_species;
     auto inverse_bas=job.inverse_bas_species;
@@ -3686,10 +3690,10 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 // for a single chamber with a specified inlet temperature.
                 if(private_shock || !astra_series) {
                     for(const auto& row:user_point_data)
-                        if(row.condensed && dos_species_compatible(row.atoms,job.elements))
+                        if(row.condensed && dos_species_compatible(row.atoms,flow_elements))
                             throw std::runtime_error(std::string(private_shock?"Shock":"Сопло")+
                                 ": частная таблица содержит совместимый конденсат "+row.name+".");
-                    opts.candidates=astra_catalog->candidates_for(opts.candidates,job.elements);
+                    opts.candidates=astra_catalog->candidates_for(opts.candidates,flow_elements);
                 }
             }
         } else if (!astra_series) {
@@ -3713,12 +3717,12 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
         const bool constrained=!job.fixed_species.empty() || !job.exclusions.empty();
         if(!job.mixtures.empty() || !opts.candidates.empty())
             throw std::runtime_error("NoSol: требуется автоматический подбор без MX");
-        if(job.shock && !job.composition_points.empty())
-            throw std::runtime_error("Shock с NoSol требует постоянного состава без N.");
+        if(job.shock && job.composition_points.size()>1)
+            throw std::runtime_error("Shock: укажите один состав N.");
         if(constrained && (job.shock || nozzle || job.frozen_nozzle))
             throw std::runtime_error("NoSol: DEL и FIX доступны только в равновесных заданиях без сопла и Shock");
         if(job.fuel || job.oxidizer || !job.fuel_points.empty()) {
-            if(job.fuel_points.empty() || !job.components.empty() || job.shock)
+            if(job.fuel_points.empty() || !job.components.empty())
                 throw std::runtime_error("Invalid NoSol FUEL/OX input");
             (void)dos_point_layout(job);
         }
@@ -3836,9 +3840,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 inner.warnings.insert(inner.warnings.end(),catalog.warnings.begin(),catalog.warnings.end());
             } else inner.warnings.push_back("NoSol: диапазон выходит за границы данных ASTRA.BAS. Используется NASA. Возможны отличия от DOSBox.");
         }
-        const bool plain_shock=job.shock && std::none_of(data.begin(),data.end(),[&](const auto& row) {
+        const bool plain_shock=job.shock && inventory && std::none_of(data.begin(),data.end(),[&](const auto& row) {
             external_budget.checkpoint();
-            return row.condensed && dos_species_compatible(row.atoms,job.elements);
+            return row.condensed && dos_species_compatible(row.atoms,*inventory);
         });
         if(plain_shock) {
             transformed.model="Возможны только газовые компоненты. Замена фаз не требуется.";
@@ -4252,7 +4256,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
         // A private table can lie entirely outside the default bracket.
         // Select, validate and solve over the same gas range. Partial
         // coverage is handled by the interval planner below.
-        const auto bounds=ws_range(job.elements,*special_budget);
+        const auto bounds=ws_range(flow_elements,*special_budget);
         selection_min=opts.t_min=result.options.t_min=bounds[0];
         selection_max=opts.t_max=result.options.t_max=bounds[1];
     }
@@ -4464,7 +4468,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 select_fixed_phases(point,result,resolution_data,inverse?selection_min:t,inverse?selection_max:t);
             }
             const auto local_ions=ion_bas ? select_ion_bas_point(*ion_bas,free_elements,t,point,result) : std::vector<Species>{};
-            if (astra_series && !inverse_table && !private_nozzle && point.catalog!=DosPoint::Catalog::nasa) {
+            if (astra_series && !inverse_table && !private_flow && point.catalog!=DosPoint::Catalog::nasa) {
                 // A fixed product may use different spelling on the fallback
                 // catalog. Keep the resolved point identities through select().
                 std::optional<DosResult> overlay_fallback;
@@ -7392,8 +7396,8 @@ std::string dos_report(const DosResult& r) {
         o<<"Невязка KKT = "<<v.max_kkt_residual<<"\nНевязки элементов, моль на базис 1 кг: ";
         const auto* feed=p.input_elements?&*p.input_elements:&r.job.elements;
         if(!r.job.composition_points.empty()) {
-            const auto& elements=r.job.composition_points.at(p.composition_index).elements;
-            if(elements)feed=&*elements;
+            const auto& row_elements=r.job.composition_points.at(p.composition_index).elements;
+            if(row_elements)feed=&*row_elements;
         }
         print_elements(o,v.element_residuals_mol,feed);o<<'\n';
         if(v.ionized) o<<"Невязка заряда, моль элементарного заряда = "<<v.charge_residual_mol<<'\n';

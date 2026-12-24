@@ -846,8 +846,10 @@ bool supports_astra_thermo_state(const DosJob& job) {
         return !job.installed_astra_overlay && job.temperature_K>0;
     const bool private_shock=job.shock && job.astra_user_database && !job.astra_overlay_database &&
         !job.installed_astra_overlay && job.local_astra_catalog_source.empty() && job.hp &&
-        !job.no_sol && job.mixtures.empty() && job.fixed_species.empty() && !job.fuel && !job.oxidizer &&
-        job.composition_points.empty() && job.axis.empty() && job.axis2.empty();
+        !job.no_sol && job.mixtures.empty() && job.fixed_species.empty() && job.axis2.empty() &&
+        job.composition_points.size()<=1 && (job.fuel_points.empty() ?
+            (!job.fuel && !job.oxidizer && job.axis.empty()) :
+            (job.fuel && job.oxidizer && job.axis=="ALPHA" && job.composition_points.empty() && job.components.empty()));
     const bool private_nozzle=private_astra_nozzle(job) && !job.no_sol && !job.tv && !job.uv && !job.ps && !job.vs &&
         job.mixtures.empty() && job.fixed_species.empty();
     if (!private_shock && !private_nozzle && !fuel_table && !ordinary_dos_conditions(job)) return false;
@@ -1682,8 +1684,6 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     if(j.shock || !nozzle_conditions.empty()) {
         if(!j.fixed_species.empty() || !j.mixtures.empty())
             fail("Shock and nozzle do not support FIX or MX");
-        if(j.shock && (fuel_input || composition_series) && (table_header || j.no_sol))
-            fail("Shock с таблицей или NoSol требует постоянного состава без N и FUEL/OX.");
         if(j.shock && composition_count>1)
             fail("Shock: укажите один состав N.");
         if(!chamber_grid && (step || std::any_of(state.begin(),state.end(),[](const auto& x){return x.second.size()!=1;})))
@@ -1832,7 +1832,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
                 break;
             }
         }
-        if(j.hp && (chamber_grid || j.no_sol || !j.mixtures.empty()) &&
+        if(j.hp && !j.shock && (chamber_grid || j.no_sol || !j.mixtures.empty()) &&
            (!j.fuel->energy_kJ_kg || !j.oxidizer->energy_kJ_kg))
             fail("FUEL and OX energies are both required for P,I in this mode");
         for(double alpha:alphas) {

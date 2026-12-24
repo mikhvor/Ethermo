@@ -3353,6 +3353,32 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         else:
             assert "см. по точкам и температурным участкам WS" in output
 
+    # The independent tables use only the two supplied gases. All six
+    # ALPHA roots are below 1000 K, including the WS pressure searches.
+    for condition, targets, n_temp in (
+            ("PS=.3", (375.267,562.503,796.549),716.378),
+            ("WS=500", (379.095,568.241,804.674),736.666)):
+        header = f"<Shock<Noion<Inbibl>P=.1,I=600,V=2.5,{condition},"
+        pair = header + "FUEL=(H2),OX=(O2),ALPHA=.5,1,2;"
+        gases = "\nH2,200,6000,40,5,0,0,0,0,0,0;\nO2,200,6000,40,5,0,0,0,0,0,0;\nENDEND"
+        raw = parsed(job(pair+gases),3)
+        assert len(raw["points"])==3
+        for p, expected in zip(raw["points"],targets):
+            assert set(p["candidates"])=={"H2","O2"}
+            assert abs(shock_solution(p)["tp_result"]["temperature_K"]-expected)<.01
+        source = header + "(N0%He[900]),(80%Ar[600]),N0=20;"
+        mixture = source + gases.replace("H2,","He,").replace("O2,","Ar,")
+        for table in ("Incomp","Inbibl"):
+            point, = parsed(job(mixture.replace("Inbibl",table)),3)["points"]
+            assert set(point["candidates"])=={"He","Ar"} and point["initial_enthalpy_kJ_kg"]==660
+            assert abs(shock_solution(point)["tp_result"]["temperature_K"]-n_temp)<.01
+        assert job(mixture.replace("ENDEND","K*Ar,200,6000,40,5,0,0,0,0,0,0;\nENDEND")).returncode==2
+        assert job(pair.replace("Inbibl","Incomp")+gases.replace("ENDEND","END")).returncode==2
+        for base in (source,pair):
+            code = 0 if base==source and condition=="PS=.3" else 3
+            normal = parsed(job(base.replace("<Inbibl","")),code)
+            nosol = parsed(job(base.replace("<Inbibl","<NoSol")),code)
+            assert normal["points"]==nosol["points"]
     # NoSol leaves the original gas data and the automatic WS range intact.
     for condition,args in (("PS=.3",()),("WS=500",()),("WS=500",("--t-min","1000","--t-max","3500"))):
         plain=f"<Noion<Shock>P=.1,I=600,V=2.5,{condition},(100%N2);"

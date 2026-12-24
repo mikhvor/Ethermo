@@ -269,7 +269,9 @@ static void verify_fuel_series(const std::vector<Species>& data) {
         };
         auto upstream=parse_dos("<Noion<Shock>P=.1,I=600,V=2.5,PS=.3,(N0%C),(98%Ar),N0=2;");
         upstream.no_sol=true;
-        check(rejects_shock(upstream),"NoSol Shock accepted an unchecked composition");
+        const auto carbon=execute_dos(upstream,{},data);
+        check(carbon.no_sol && carbon.no_sol->carbon_model && carbon.points.at(0).partial_shock,
+              "NoSol Shock ignored carbon from an N row");
         upstream.no_sol=false;
         upstream.composition_points.front().energy_kJ_kg=700;
         check(rejects_shock(upstream),"Shock accepted an inconsistent N initial enthalpy");
