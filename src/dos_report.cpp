@@ -3157,17 +3157,84 @@ static std::string trace_warning(const Result& state) {
     return "Для "+names+" указаны следы. Количество или мольная доля ниже численного диапазона. Вклад в балансы и свойства смеси пренебрежимо мал.";
 }
 
-static void write_segment_amounts(std::ostream& o,const Result& state) {
-    for(const auto& amount:state.amounts) {
-        o<<amount.name<<(amount.condensed?" [конденсированная]":" [газ]")<<" = ";
-        if(amount.trace)o<<"следы";
-        else o<<amount.moles;
-        o<<'\n';
+static constexpr double minimum_printed_mol_kg=1e-6;
+static bool visible_amount(const DosJob& job,const Amount& x) {
+    return x.trace || job.print_full_composition || x.moles>=minimum_printed_mol_kg;
+}
+
+struct PrCUnavailable : std::runtime_error {using std::runtime_error::runtime_error;};
+
+static void write_prc(std::ostream& o,const DosJob& job,const std::vector<Amount>& amounts,
+                      double volume,bool nozzle=false,const EmpiricalMXResult* empirical=nullptr) {
+    double gas_moles=0;
+    bool has_condensate=false;
+    for(const auto& x:amounts) {
+        if(!std::isfinite(x.moles) || x.moles<0)throw std::runtime_error("Invalid amount in DOS composition report");
+        if(!x.condensed)gas_moles+=x.moles;
+        else if(visible_amount(job,x))has_condensate=true;
+    }
+    if(!std::isfinite(volume) || volume<=0)throw PrCUnavailable("PrC requires a finite positive gas volume");
+    if(!std::isfinite(gas_moles) || gas_moles<=0)throw PrCUnavailable("PrC requires a finite positive gas amount");
+    o<<(nozzle?"\nСОСТАВ ВЫХОДА, ":"СОСТАВ, ")
+     <<(has_condensate?"газ: частиц/см³; конденсат: моль/кг":"частиц/см³")<<'\n';
+    for(std::size_t i=0;i<amounts.size();++i) {
+        const auto& x=amounts[i];
+        if(!visible_amount(job,x))continue;
+        o<<x.name;
+        unsigned group=x.solution_group;
+        if(empirical && empirical->phase_indices.at(i)==1)group=job.mixtures.at(0).id;
+        if(group)o<<" (MX"<<group<<", раствор)";
+        if(x.trace) {o<<(x.condensed?" [конденсированная]":" [газ]")<<" = следы\n";continue;}
+        // Only gas volume is known. Keep condensed phases on the one-kilogram basis.
+        if(x.condensed) {
+            o<<(nozzle?" [конденсат, моль/кг]":" [конденсированная, моль/кг]")<<" = "<<x.moles<<'\n';
+            continue;
+        }
+        double value=0;
+        if(x.moles>0) {
+            constexpr double avogadro_per_cm3=6.02214076e17;
+            const double ratio=x.moles/volume;
+            if(std::isnormal(ratio))value=ratio*avogadro_per_cm3;
+            else if(std::isfinite(ratio))value=std::exp(std::log(x.moles)-std::log(volume)+std::log(avogadro_per_cm3));
+            else throw PrCUnavailable("PrC number density is not representable");
+            if(!std::isfinite(value) || value<=0)throw PrCUnavailable("PrC number density is not representable");
+        }
+        if(!nozzle)o<<" [газ, 1/см³]";
+        o<<" = "<<value<<'\n';
+    }
+}
+
+static void write_segment_amounts(std::ostream& o,const Result& state,const DosJob& job) {
+    const bool prc=job.print_mode==DosPrintMode::number_density;
+    bool density_written=false;
+    if(prc) {
+        // Long series render each diagnostic before releasing the solver state.
+        // Keep the entire root and its JSON if a density cannot be represented.
+        std::ostringstream density;
+        density.imbue(o.getloc());
+        density.precision(o.precision());
+        try {
+            write_prc(density,job,state.amounts,state.properties.ideal_gas_volume_m3);
+            o<<density.str();
+            density_written=true;
+        } catch(const PrCUnavailable& e) {
+            o<<"ПРЕДУПРЕЖДЕНИЕ: концентрация газа недоступна. "<<e.what()<<'\n';
+        }
+    }
+    if(!density_written) {
+        o<<"Состав, моль на базис 1 кг:\n";
+        for(const auto& amount:state.amounts) {
+            if(prc && !visible_amount(job,amount))continue;
+            o<<amount.name<<(amount.condensed?" [конденсированная]":" [газ]")<<" = ";
+            if(amount.trace)o<<"следы";
+            else o<<amount.moles;
+            o<<'\n';
+        }
     }
     if(auto warning=trace_warning(state);!warning.empty())o<<"ПРЕДУПРЕЖДЕНИЕ: "<<warning<<'\n';
 }
 
-static void write_segment_details(std::ostream& o,const SegmentExecution& a) {
+static void write_segment_details(std::ostream& o,const SegmentExecution& a,const DosJob& job) {
     for(size_t i=0;i<a.plan.points.size();++i) {
         const auto& p=a.plan.points[i];o<<"Точка "<<p.input.index+1<<'\n';
         if(p.input.temperature_range_K && !p.boundaries.empty())
@@ -3181,8 +3248,8 @@ static void write_segment_details(std::ostream& o,const SegmentExecution& a) {
             for(auto id:boundary.coverage.fixed_unavailable)o<<p.species.at(id).name<<" [FIX] ";
             o<<'\n';
             if(attempt.state) {
-                o<<"Локальное решение на границе: T = "<<attempt.state->temperature_K<<" K, P = "<<attempt.state->pressure_Pa<<" Па\nСостав, моль на базис 1 кг:\n";
-                write_segment_amounts(o,*attempt.state);
+                o<<"Локальное решение на границе: T = "<<attempt.state->temperature_K<<" K, P = "<<attempt.state->pressure_Pa<<" Па\n";
+                write_segment_amounts(o,*attempt.state,job);
                 if(p.input.mode==SegmentMode::ps || p.input.mode==SegmentMode::vs)o<<"Невязка энтропии, Дж/(кг K) = "<<attempt.entropy_residual_J_per_K<<'\n';
                 else o<<"Невязка энергии, Дж = "<<attempt.residual_J<<'\n';
             }
@@ -3195,8 +3262,8 @@ static void write_segment_details(std::ostream& o,const SegmentExecution& a) {
             for(auto id:s.coverage.fixed_unavailable)o<<p.species.at(id).name<<" [FIX] ";
             o<<'\n';
             const Result* state=attempt.hp?&attempt.hp->tp_result:attempt.uv?&attempt.uv->tv_result:attempt.ps?&attempt.ps->tp_result:attempt.vs?&attempt.vs->tv_result:nullptr;
-            if(state) {o<<"Локальное решение: T = "<<state->temperature_K<<" K, P = "<<state->pressure_Pa<<" Па\nСостав, моль на базис 1 кг:\n";
-                write_segment_amounts(o,*state);
+            if(state) {o<<"Локальное решение: T = "<<state->temperature_K<<" K, P = "<<state->pressure_Pa<<" Па\n";
+                write_segment_amounts(o,*state,job);
                 if(attempt.ps)o<<"Невязка энтропии, Дж/(кг K) = "<<attempt.ps->entropy_residual_J_per_K<<'\n';
                 else if(attempt.vs)o<<"Невязка энтропии, Дж/(кг K) = "<<attempt.vs->entropy_residual_J_per_K<<'\n';
                 if(attempt.ps)for(const auto& warning:attempt.ps->warnings)o<<"ПРЕДУПРЕЖДЕНИЕ: "<<warning<<'\n';
@@ -3304,7 +3371,7 @@ static bool store_dos_segments(DosResult& result,const std::vector<SegmentPointI
             auto part=execute_segment_search({input},lo,hi,source,limits,&budget);
             external.checkpoint();
             series.append(part);
-            write_segment_details(details,part);
+            write_segment_details(details,part,result.job);
             if(auto_uv)auto_uv->collect(part);
             if(part.roots)result.points.at(input.index).has_segment_solution=true;
             ++recorded;
@@ -6899,10 +6966,7 @@ static std::string report_coordinate(double value_in_units) {
 
 std::string dos_report(const DosResult& r) {
     std::ostringstream o; o.imbue(std::locale::classic()); o<<std::setprecision(12);
-    constexpr double minimum_printed_mol_kg = 1e-6;
-    const auto visible = [&](const Amount& x) {
-        return x.trace || r.job.print_full_composition || x.moles >= minimum_printed_mol_kg;
-    };
+    const auto visible = [&](const Amount& x) {return visible_amount(r.job,x);};
     const auto print_mx_fractions=[&](const std::vector<Amount>& amounts,const EmpiricalMXResult* empirical=nullptr) {
         if(r.job.mixtures.empty() || r.job.print_mode!=DosPrintMode::molar)return;
         const auto group=[&](size_t i)->unsigned {
@@ -6926,44 +6990,9 @@ std::string dos_report(const DosResult& r) {
         }
     };
     const bool prc=r.job.print_mode==DosPrintMode::number_density;
-    const auto print_prc=[&](const std::vector<Amount>& amounts, double volume, bool nozzle=false,
+    const auto print_prc=[&](const std::vector<Amount>& amounts,double volume,bool nozzle=false,
                              const EmpiricalMXResult* empirical=nullptr) {
-        double gas_moles=0;
-        bool has_condensate=false;
-        for(const auto& x:amounts) {
-            if(!std::isfinite(x.moles) || x.moles<0)throw std::runtime_error("Invalid amount in DOS composition report");
-            if(!x.condensed)gas_moles+=x.moles;
-            else if(visible(x))has_condensate=true;
-        }
-        if(!std::isfinite(volume) || volume<=0)throw std::runtime_error("PrC requires a finite positive gas volume");
-        if(!std::isfinite(gas_moles) || gas_moles<=0)throw std::runtime_error("PrC requires a finite positive gas amount");
-        o<<(nozzle?"\nСОСТАВ ВЫХОДА, ":"СОСТАВ, ")
-         <<(has_condensate?"газ: частиц/см³; конденсат: моль/кг":"частиц/см³")<<'\n';
-        for(std::size_t i=0;i<amounts.size();++i) {
-            const auto& x=amounts[i];
-            if(!visible(x))continue;
-            o<<x.name;
-            unsigned group=x.solution_group;
-            if(empirical && empirical->phase_indices.at(i)==1)group=r.job.mixtures.at(0).id;
-            if(group)o<<" (MX"<<group<<", раствор)";
-            if(x.trace) {o<<(x.condensed?" [конденсированная]":" [газ]")<<" = следы\n";continue;}
-            // Only gas volume is known. Keep condensed phases on the one-kilogram basis.
-            if(x.condensed) {
-                o<<(nozzle?" [конденсат, моль/кг]":" [конденсированная, моль/кг]")<<" = "<<x.moles<<'\n';
-                continue;
-            }
-            double value=0;
-            if(x.moles>0) {
-                constexpr double avogadro_per_cm3=6.02214076e17;
-                const double ratio=x.moles/volume;
-                if(std::isnormal(ratio))value=ratio*avogadro_per_cm3;
-                else if(std::isfinite(ratio))value=std::exp(std::log(x.moles)-std::log(volume)+std::log(avogadro_per_cm3));
-                else throw std::runtime_error("PrC number density is not representable");
-                if(!std::isfinite(value) || value<=0)throw std::runtime_error("PrC number density is not representable");
-            }
-            if(!nozzle)o<<" [газ, 1/см³]";
-            o<<" = "<<value<<'\n';
-        }
+        write_prc(o,r.job,amounts,volume,nozzle,empirical);
     };
     const auto& provenance=r.thermodynamic_data;
     o<<"ИСХОДНЫЕ ДАННЫЕ\n";
@@ -7620,7 +7649,7 @@ std::string dos_report(const DosResult& r) {
     }
     if(r.segment_analysis) {
         write_segment_heading(o,*r.segment_analysis,r.segment_analysis_automatic_range);
-        write_segment_details(o,*r.segment_analysis);
+        write_segment_details(o,*r.segment_analysis,r.job);
     } else o<<r.segment_analysis_text;
     o<<"\nСтатус: "<<r.status<<'\n';return o.str();
 }

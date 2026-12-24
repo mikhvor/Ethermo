@@ -3933,6 +3933,32 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert any(abs(s["result"]["state"]["temperature_K"]-3500) < .02 for s in local)
     assert all(b["coverage"]["unverified"] is True for p in analysis["points"] for b in p["boundaries"])
     assert any(s["coverage"]["free_unavailable"] for p in analysis["points"] for s in p["segments"])
+    def check_local_prc(source, analysis, *args):
+        rendered = job(source, *args, "--dos-output")
+        assert rendered.returncode == 3, rendered.stderr
+        report = rendered.stdout.decode("utf-8").split("СЕГМЕНТНЫЙ ПОИСК", 1)[1]
+        sections = re.split(r"^Локальное решение(?: на границе)?: ", report, flags=re.M)[1:]
+        roots = [r["result"]["state"] for p in analysis["points"]
+                 for r in p["boundaries"] + p["segments"] if r["status"] == "root"]
+        assert len(sections) == len(roots) > 0
+        for state, section in zip(roots, sections):
+            visible = [a for a in state["amounts"]
+                       if a.get("trace") or "<PrFull" in source or a["moles"] >= 1e-6]
+            unit = "газ: частиц/см³; конденсат: моль/кг" if any(a["condensed"] for a in visible) else "частиц/см³"
+            assert section.splitlines()[1] == "СОСТАВ, " + unit
+            lines = re.findall(r"^(\S+) \[([^\]]+)\] = (\S+)", section, re.M)
+            assert len(lines) == len(visible)
+            for item, (name, label, value) in zip(visible, lines):
+                assert name == item["name"]
+                if item.get("trace"):
+                    assert value == "следы"
+                    continue
+                assert label == ("конденсированная, моль/кг" if item["condensed"] else "газ, 1/см³")
+                expected = item["moles"]
+                if not item["condensed"]:
+                    expected = expected / state["ideal_gas_volume_m3"] * 6.02214076e17
+                assert abs(float(value) - expected) <= 1e-9 * expected, (name, value, expected)
+
     # EXAMPLE5's root lies outside the default 1000–4000 K interval.
     uv_auto_source="<Ion>V=.0583,U=0,[Zr]=1,[O]=2;"
     uv_auto=parsed(job(uv_auto_source),3)
@@ -3950,6 +3976,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     uv_state=uv_roots[0]["result"]["state"]
     assert uv_state["volume_model"]=="gas_only_condensed_volume_ignored"
     assert any(a["name"]=="ZrO2(L)" and a["moles"]>0 for a in uv_state["amounts"])
+    check_local_prc(uv_auto_source.replace("<Ion>", "<Ion<PrC<PrFull>"), uv_analysis)
     assert abs(uv_roots[0]["result"]["internal_energy_residual_J"])<.1
     # The upper O2+ fit starts at exactly 6000 K. A manual retry must
     # reproduce the open-segment result without crossing that boundary.
@@ -3983,6 +4010,8 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         assert [p["index"] for p in analysis["points"]]==list(range(count))
         assert analysis["roots"]==count
         assert all(any(s["status"]=="root" for s in p["segments"]) for p in analysis["points"])
+        if count == 65:  # Streamed results no longer retain the original states at render time.
+            check_local_prc(f"<Noion<Step<PrC>V=1,U=0,.125,{stop},[Ar]=1;", analysis)
     assert uv_series["excluded_species"][0]["resolved"]=="O3"
     assert uv_series["fixed_species"][0]["resolved"]=="O2" and uv_series["fixed_species"][0]["amount_mol_per_kg"]==.1
     carbon_uv=job("<Noion<NoSol>V=1,U=0,(20%O2),(80%C);")
@@ -3997,6 +4026,8 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     exact_boundary = next(b for b in boundary_dos["segment_analysis"]["points"][0]["boundaries"] if b["temperature_K"] == 2983)
     assert exact_boundary["status"] == "root" and exact_boundary["result"]["state"]["temperature_K"] == 2983
     assert abs(exact_boundary["result"]["energy_residual_J"]) < .1
+    check_local_prc(f"<Noion<PrC<PrFull>P=.1,I={boundary_h:.17g},[Zr]=.1,[O]=2;",
+                    boundary_dos["segment_analysis"], "--t-min", "2500", "--t-max", "4000")
     # Entropy modes also use a partial search when known species end at 6000 K.
     entropy_tp = parsed(job("<Noion>P=.1,T=5000,[Zr]=.1,[O]=2;"), 0)["points"][0]["result"]
     segment_entropy = entropy_tp["properties"]["entropy_J_per_K"] / 1000
@@ -5629,6 +5660,11 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
             assert len(roots)==1 and abs(roots[0]["temperature_K"]-expected)<1e-4
             assert any(a["name"]==metal+"(L)" and a["moles"]>2.5 for a in roots[0]["amounts"])
             assert abs(trial["points"][0]["temperature_hint"]["temperature_K"]-expected)<1e-4
+            if metal == "Na" and "N0" not in feed:
+                # The gas-phase Na amount at 471 K is below PrDom despite its large density.
+                for directive in ("PrDom", "PrFull"):
+                    check_local_prc(f"<Noion<NoSol<PrC<{directive}>V=.01,U={energy},{feed},DEL=Na2;",
+                                    trial["segment_analysis"])
             assert trial["no_sol"]["minimum_K"]==300
             assert any(e["liquid"]==metal+"(L)" and e["extrapolated_minimum_K"]==300
                        for e in trial["no_sol"]["extrapolations"])
