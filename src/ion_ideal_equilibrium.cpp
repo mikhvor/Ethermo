@@ -184,7 +184,8 @@ Trial trial(const std::vector<Phase>& phases,const V& balance,const std::vector<
  for(size_t k=0;k<active.size();++k){const auto& e=r.phases[active[k]];r.residual[m+k]=e.logz-phases[active[k]].target;for(size_t j=0;j<m;++j)r.jac[m+k][j]=e.mean[j];}return r;
 }
 struct KernelResult{V amounts; double kkt; unsigned iterations;};
-KernelResult solve(const std::vector<Phase>& p,V b){
+KernelResult solve(const std::vector<Phase>& p,const V& inventory){
+ V b=inventory;
  // Phase I: nonnegative coordinate descent on individually scaled balances.
  // Failure is always numerical/unknown, never a proof of infeasibility.
  double scale=*std::max_element(b.begin(),b.end());
@@ -205,14 +206,13 @@ KernelResult solve(const std::vector<Phase>& p,V b){
  try{return solve_active(p,b,scale,V(m,0),std::move(phase_n),std::move(active),0);}
  catch(const ethermo::TPSingularError&){
   V lambda;
-  if(ethermo::detail::start_condensed_binary(*this,p,b,lambda,phase_n,active) ||
-     ethermo::detail::start_paired_solutions(*this,p,b,lambda,phase_n,active))
-   return solve_active(p,b,scale,std::move(lambda),std::move(phase_n),std::move(active),0);
-  throw;
+  const bool paired=ethermo::detail::start_paired_solutions(*this,p,inventory,scale,lambda,phase_n,active);
+  if(!paired && !ethermo::detail::start_condensed_binary(*this,p,b,lambda,phase_n,active))throw;
+  return solve_active(p,b,scale,std::move(lambda),std::move(phase_n),std::move(active),0,paired);
  }
 }
 KernelResult solve_active(const std::vector<Phase>& p,const V& b,double scale,V lambda,
-                          V phase_n,std::vector<size_t> active,unsigned iterations,bool volume_start=false){
+                          V phase_n,std::vector<size_t> active,unsigned iterations,bool preserve_initial_amounts=false){
  const size_t m=b.size();
  bool restarted=false;
  std::vector<std::vector<size_t>> history;
@@ -229,7 +229,7 @@ KernelResult solve_active(const std::vector<Phase>& p,const V& b,double scale,V 
   for(size_t i=0;i<m;++i)x[i]=lambda[i];
   for(size_t k=0;k<active.size();++k){
    const auto n=phase_n[active[k]];
-   x[m+k]=volume_start && outer==0 ? n : std::max(n,1e-6);
+   x[m+k]=preserve_initial_amounts && outer==0 ? n : std::max(n,1e-6);
   }
   bool success=false, remove=false;size_t remove_k=0;
   // The accepted line search step already holds the phase data and

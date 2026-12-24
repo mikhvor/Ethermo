@@ -47,10 +47,10 @@ typename Kernel::KernelResult solve_atomic_binary(Kernel& kernel,const Phases& p
 // the Jacobian. Start from the gas-free partition and let solve_active
 // test vapour stability, change phases and verify the full equations.
 template<class Kernel,class Phases>
-bool start_paired_solutions(Kernel& kernel,const Phases& phases,const std::vector<double>& feed,
+bool start_paired_solutions(Kernel& kernel,const Phases& phases,const std::vector<double>& inventory,double scale,
         std::vector<double>& lambda,std::vector<double>& amounts,std::vector<size_t>& active) {
  using V=std::vector<double>;
- if(feed.size()!=3 || phases.size()!=3 || phases[1].members.size()!=2 || phases[2].members.size()!=2)
+ if(inventory.size()!=3 || phases.size()!=3 || phases[1].members.size()!=2 || phases[2].members.size()!=2)
   return false;
  const auto& a=phases[1].members[0];
  const auto& b=phases[1].members[1];
@@ -60,18 +60,24 @@ bool start_paired_solutions(Kernel& kernel,const Phases& phases,const std::vecto
  for(size_t j=0;j<2;++j){
   const auto& c=pair[j];
   const auto& d=pair[1-j];
-  std::vector<V> columns(3);
-  for(size_t i=0;i<3;++i){
-   if(change[i]!=c.a[i]-d.a[i])break;
-   columns[i]={b.a[i],d.a[i],change[i]};
-  }
-  if(columns.back().empty())continue;
+  size_t i=0;
+  while(i<3 && change[i]==c.a[i]-d.a[i])++i;
+  if(i<3)continue;
   try {
-   // The balances fix both phase totals and the combined amount of
-   // members a and c. Their split is monotone in change · lambda.
-   const auto totals=kernel.linear(columns,feed);
-   const double n=totals[0],m=totals[1],left=totals[2],right=n+m-left;
-   if(!(n>1e-10 && m>1e-10 && left>1e-10 && right>1e-10))return false;
+   // inventory = n*b + m*d + left*change. Project the unscaled input
+   // directly onto each balance. Subtracting rounded totals can erase
+   // an entire metal phase when almost all the feed is bound in salts.
+   const double det=exact_centered_determinant(b.a,d.a,change);
+   if(det==0)return false;
+   const auto project=[&](const V& l,const V& r){
+    return exact_centered_determinant(inventory,l,r)/det/scale;
+   };
+   const double n=project(d.a,change),m=project(change,b.a);
+   const double left=project(b.a,d.a),right=project(c.a,a.a);
+   for(double amount:{n,m,left,right})
+    if(!std::isfinite(amount) || amount<std::numeric_limits<double>::min())return false;
+   const double left_minus_m=project(b.a,c.a),left_minus_n=project(a.a,d.a);
+   // The split of a and c is monotone in change · lambda.
    const double first=a.g-b.g,second=c.g-d.g;
    const double ratio=std::log(left)-std::log(right);
    double lo=std::min(first,second)+ratio,hi=std::max(first,second)+ratio;
@@ -84,8 +90,8 @@ bool start_paired_solutions(Kernel& kernel,const Phases& phases,const std::vecto
     const auto fraction=[&](double s){return std::exp(log_fraction(s));};
     const bool below=t<first ?
         (t<second ? n*fraction(t-first)+m*fraction(t-second)<left
-                  : n*fraction(t-first)-m*fraction(second-t)<left-m) :
-        (t<second ? m*fraction(t-second)-n*fraction(first-t)<left-n
+                  : n*fraction(t-first)-m*fraction(second-t)<left_minus_m) :
+        (t<second ? m*fraction(t-second)-n*fraction(first-t)<left_minus_n
                   : n*fraction(first-t)+m*fraction(second-t)>right);
     if(below)lo=t;else hi=t;
    }
@@ -295,7 +301,7 @@ typename Kernel::KernelResult saturated_binary(
   // requested gas volume. Refine both solutions with V held fixed.
   V lambda,n;
   std::vector<size_t> active;
-  if(start_paired_solutions(kernel,phases,b,lambda,n,active)){
+  if(start_paired_solutions(kernel,phases,inventory,scale,lambda,n,active)){
    const auto gas=kernel.eval(phases.front(),lambda);
    n[0]=std::exp(gas.logz+std::log(*req.volume_m3)+std::log(standard_pressure)
                  -std::log(gas_constant)-std::log(req.temperature_K));

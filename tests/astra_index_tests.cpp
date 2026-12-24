@@ -2557,6 +2557,29 @@ void check_two_alkali_solutions(const std::filesystem::path& path) {
             }
         }
     }
+    // The total metal excess is only 1e-11 of the chlorine inventory.
+    // Independent exchange equilibrium for two liquid binaries gives
+    // these K fractions. Above saturation this tiny phase must survive.
+    for(const std::string mode:{"Noion","Ion"}) {
+        auto job=parse_dos("<"+mode+">P=.1,.2,T=1100,1150,1200,FUEL=(K1Na),OX=(Cl2),"
+                           "ALPHA=.99999999999,MX1=K*K,K*Na,MX2=K*NaCl,K*K1Cl;");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        check(report.job.mx_catalog && report.points.size()==6,"MX trace metal pressure grid");
+        const double fractions[]={.079006478913467,.089023614005799,.099177115005707};
+        constexpr double excess=1.50382817309946404e-10;
+        for(size_t i=0;i<6;++i) {
+            const auto& state=direct_state(report.points[i]);
+            std::map<std::string,double> n;
+            for(const auto& a:state.amounts)n.emplace(a.name,a.moles);
+            const double metals=n.at("K(c)")+n.at("Na(c)");
+            check(state.max_kkt_residual<1e-8 && state.ionized==(mode=="Ion"),"MX trace equilibrium");
+            if(i==1 || i==2)
+                check(metals==0 && state.properties.ideal_gas_volume_m3>0,"unstable trace metal phase");
+            else check(state.properties.ideal_gas_volume_m3==0 && std::abs(metals/excess-1)<1e-10 &&
+                       std::abs(n.at("K(c)")/metals-fractions[i%3])<1e-10,"lost trace metal solution");
+        }
+    }
     // DOSBox d0 and d1 print identical series with the chloride group first.
     // Compare by species: the input order can change without renumbering MX.
     const char* forms[]{

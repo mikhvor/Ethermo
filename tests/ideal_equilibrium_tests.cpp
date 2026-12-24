@@ -176,9 +176,9 @@ void pure_phase_restart_test(){
        "pure-phase start lost KKT or solution groups");
  for(size_t i=0;i<7;++i)
   check(std::abs(r.result.amounts.at(i).moles-(i==6?0.:1.))<1e-9,"pure comparison used as final MX state");
- // A three-element ion mixture cannot use this four-element start.
- // A failed start must not replace the original trace diagnostic
- // with a new singularity before any Jacobian has been evaluated.
+ // Three physical balances also suffice for the pure-phase start.
+ // With X+ and e- both at x moles, the gas equilibrium at P0 is
+ // 4*x^2=(2-x)*(5+x). The binary phase has activity below one.
  auto three=q;
  three.element_moles[3]=0;
  three.gas_species={"X","Y","Z","X+","e-"};
@@ -188,6 +188,16 @@ void pure_phase_restart_test(){
  auto ions=pure;
  ions.amounts[3]={"X+",false,0};
  ions.amounts.insert(ions.amounts.begin()+4,Amount{"e-",false,0});
+ const auto gas=detail::retry_ion_ideal_tp(three,plasma,ions);
+ const double x=(std::sqrt(209.)-3)/10;
+ const double expected[]={2-x,2,1,x,x,0,0,0};
+ check(gas.result.max_kkt_residual<1e-9 && gas.result.amounts.size()==8,"ternary ionized MX start");
+ for(size_t i=0;i<8;++i)
+  check(std::abs(gas.result.amounts[i].moles-expected[i])<1e-9,"ternary ionized gas equilibrium");
+ // Without neutral X the start is unavailable. Preserve the original
+ // diagnostic instead of reporting a singularity before any iteration.
+ ions.amounts[0].moles=0;
+ ions.amounts[3].moles=ions.amounts[4].moles=2;
  bool unavailable=false;
  try{(void)detail::retry_ion_ideal_tp(three,plasma,ions);}
  catch(const TPNumericalError&){unavailable=true;}

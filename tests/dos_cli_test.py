@@ -2146,6 +2146,22 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
             one=parsed(job(f"<Noion>{outer}={x},{inner}={y},{single}"),0)["points"][0]
             for key in ("element_moles","candidates","result"):
                 assert p[key]==one[key],(header,i,key)
+    # Reversing the groups must preserve a near-stoichiometric metal
+    # excess before scaling the balances, including with ionization.
+    for mode in ("Noion","Ion"):
+        src=(f"<{mode}>P=.2,T=1100,FUEL=(K1Na),OX=(Cl2),ALPHA=.99999999999,1,"
+             "MX2=K*NaCl,K*K1Cl,MX1=K*K,K*Na;")
+        scarce,exact=parsed(job(src),0)["points"]
+        for p in (scarce,exact):
+            n={a["name"]:a["amount_mol"] for a in p["result"]["species"]}
+            b=p["element_moles"]
+            excess=b["K"]+b["Na"]-b["Cl"]
+            assert p["result"]["properties"]["ideal_gas_volume_m3"]==0
+            assert abs(n["K(L)"]+n["Na(L)"]-excess)<1e-21
+            if p is scarce:
+                assert abs(n["K(L)"]/1.187303340615e-11-1)<1e-9
+            else:
+                assert n["K(L)"]==n["Na(L)"]==0
     mx_args=("--t-min","1109","--t-max","1111")
     mx_pair="FUEL=(K1Na),OX=(O2Ar),ALPHA=.5,1,MX2=k*Na,k*K;"
     # Diagonal targets are from direct calculations at 1110 K. Failure

@@ -64,7 +64,8 @@ KernelResult projected(const std::vector<Phase>& phases,const V& b,double scale,
                        {0},seed.iterations);
   }
 }
-KernelResult solve(const std::vector<Phase>& p,V b,Start start){
+KernelResult solve(const std::vector<Phase>& p,const V& inventory,Start start){
+ V b=inventory;
  // Phase I: nonnegative coordinate descent on individually scaled balances.
  // Failure is always numerical/unknown, never a proof of infeasibility.
  double scale=*std::max_element(b.begin(),b.end());
@@ -135,14 +136,14 @@ KernelResult solve(const std::vector<Phase>& p,V b,Start start){
  }
  try {return solve_active(p,b,scale,std::move(lambda),std::move(phase_n),std::move(active),0);}
  catch(const ethermo::TPSingularError&){
-  if(start!=Start::zero || !p.front().gas ||
-     !(ethermo::detail::start_condensed_binary(*this,p,b,lambda,phase_n,active) ||
-       ethermo::detail::start_paired_solutions(*this,p,b,lambda,phase_n,active)))throw;
-  return solve_active(p,b,scale,std::move(lambda),std::move(phase_n),std::move(active),0);
+  if(start!=Start::zero || !p.front().gas)throw;
+  const bool paired=ethermo::detail::start_paired_solutions(*this,p,inventory,scale,lambda,phase_n,active);
+  if(!paired && !ethermo::detail::start_condensed_binary(*this,p,b,lambda,phase_n,active))throw;
+  return solve_active(p,b,scale,std::move(lambda),std::move(phase_n),std::move(active),0,paired);
  }
 }
 KernelResult solve_active(const std::vector<Phase>& p,const V& b,double scale,V lambda,
-                          V phase_n,std::vector<size_t> active,unsigned iterations,bool volume_start=false){
+                          V phase_n,std::vector<size_t> active,unsigned iterations,bool preserve_initial_amounts=false){
  const size_t m=b.size();
  bool restarted=false;
  std::vector<std::vector<size_t>> history;
@@ -159,7 +160,7 @@ KernelResult solve_active(const std::vector<Phase>& p,const V& b,double scale,V 
   for(size_t i=0;i<m;++i)x[i]=lambda[i];
   for(size_t k=0;k<active.size();++k){
    const auto n=phase_n[active[k]];
-   x[m+k]=volume_start && outer==0 ? n : std::max(n,1e-6);
+   x[m+k]=preserve_initial_amounts && outer==0 ? n : std::max(n,1e-6);
   }
   bool success=false, remove=false;size_t remove_k=0;
   for(int iter=0;iter<200;++iter){checkpoint();++iterations;auto y=trial(p,b,active,x);double old=norm(y.residual);if(old<1e-12){success=true;break;}
