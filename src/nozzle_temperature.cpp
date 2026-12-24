@@ -159,7 +159,7 @@ void check_condensed_intervals(const NozzleRequest& path,const Result& inlet,con
     // Check exact table edges before nearby samples. A nonzero
     // condensate at the end of its data must not be reinterpreted as
     // continuous condensation below an otherwise valid gas throat.
-    std::vector<double> ordered(edges.rbegin(),edges.rend());
+    std::vector<double> ordered(edges.begin(),edges.end());
     for(double t:samples)if(!edges.count(t))ordered.push_back(t);
     for(double t:ordered) {
         if(t<=exit.temperature_K || t>=inlet.temperature_K)continue;
