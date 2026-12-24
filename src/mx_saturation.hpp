@@ -5,6 +5,43 @@
 #include <limits>
 
 namespace ethermo::detail {
+// Both solution members are distinct monatomic species. Optional gas
+// carriers and prescribed ions have their own balance equations.
+template<class Kernel,class Phases>
+typename Kernel::KernelResult solve_atomic_binary(Kernel& kernel,const Phases& phases,
+        const std::vector<double>& b,double scale,std::vector<double> lambda,
+        const std::vector<double>& amounts,const std::vector<size_t>& active){
+ const auto& gas=phases.front();
+ try {return kernel.solve_active(phases,b,scale,lambda,amounts,active,0);}
+ catch(const PhaseRefinementError&) {
+  // A vapor-rich initial guess can eject a stable solution from the
+  // active set. Dilute the more volatile component by the initial
+  // pressure ratio, then try the opposite orientation. Only the two
+  // starting activities change. The solution stays normalized.
+  const auto vapor=kernel.eval(gas,lambda);
+  const auto& group=phases[1].members;
+  size_t element[2];
+  for(size_t j=0;j<2;++j) {
+   const auto& atoms=group[j].a;
+   element[j]=std::find(atoms.begin(),atoms.end(),1.)-atoms.begin();
+   if(element[j]>=b.size())throw;
+  }
+  const auto loss=[&](size_t e){return vapor.mean[e]/b[e];};
+  const size_t first=loss(element[0])>=loss(element[1])?0:1;
+  const double ratio=std::exp(std::min(0.,gas.target-vapor.logz));
+  // The pressure ratio can overestimate dilution if the gas is
+  // mostly molecular. Bracket less extreme compositions as well.
+  for(double dilute:{ratio/(1+ratio),.1,.01,.001})for(size_t side:{first,1-first}) {
+   if(dilute<std::numeric_limits<double>::min())continue;
+   lambda[element[side]]=group[side].g+std::log(dilute);
+   lambda[element[1-side]]=group[1-side].g+std::log1p(-dilute);
+   try{return kernel.solve_active(phases,b,scale,lambda,amounts,active,0);}
+   catch(const PhaseRefinementError&){ /* Try the next initial activity. */ }
+  }
+  throw;
+ }
+}
+
 // Two binary solutions can exchange the same pair of elements, e.g.
 // (Na,K) and (NaCl,KCl). At zero potentials a gas cluster may dominate
 // the Jacobian. Start from the gas-free partition and let solve_active
@@ -295,9 +332,10 @@ typename Kernel::KernelResult saturated_binary(
   return kernel.projected(phases,b,scale,*seed);
  }
  const PhaseCandidates gases{gas,gas_g};
- // Monatomic gas species span the active elements. With a carrier,
- // its inventory fixes the gas amount independently of the solution.
- for(size_t e=0;e<active_elements.size();++e){
+ // At fixed V a pair of independent condensates already spans the
+ // two balances. DEL or FIX can leave only molecular vapor. A carrier
+ // start still relies on the monatomic gases of the active elements.
+ if(!pair_tv)for(size_t e=0;e<active_elements.size();++e){
   if(req.budget)req.budget->checkpoint();
   if(std::none_of(gases.species.begin(),gases.species.end(),[&](const Species* gas){
       return !gas->charge && gas->atoms[active_elements[e]]==1 &&

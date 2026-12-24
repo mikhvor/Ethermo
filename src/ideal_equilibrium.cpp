@@ -100,9 +100,7 @@ KernelResult solve(const std::vector<Phase>& p,V b,Start start){
   if(!std::isfinite(norm(lambda)))throw ethermo::TPSingularError("singular");
   phase_n[0]=total;
  }else if(start==Start::binary){
-  // A strongly bound dimer can overwhelm the atomic gas seed. Start
-  // with both metals in the solution and the carrier at full pressure.
-  // Every vapor species still enters the Newton equations and KKT test.
+  if((m!=2 && m!=3) || p.size()!=2 || p[1].members.size()!=2)throw ethermo::TPSingularError("singular");
   const auto element=[](const Species& sp){
    auto positive=[](double n){return n>0;};
    if(std::count_if(sp.a.begin(),sp.a.end(),positive)!=1)throw ethermo::TPSingularError("singular");
@@ -112,21 +110,28 @@ KernelResult solve(const std::vector<Phase>& p,V b,Start start){
   const auto& right=p[1].members[1];
   const auto i=element(left),j=element(right);
   if(i==j || left.a[i]!=1 || right.a[j]!=1)throw ethermo::TPSingularError("singular");
-  size_t carrier=m;
-  std::fill(lambda.begin(),lambda.end(),INFINITY);
-  for(const auto& gas:p[0].members){
-   checkpoint();
-   const auto e=element(gas);
-   if(gas.a[e]==2 && (e==i || e==j))continue;
-   if(gas.a[e]!=1 || std::isfinite(lambda[e]))throw ethermo::TPSingularError("singular");
-   if(e!=i && e!=j)carrier=e;
-   lambda[e]=gas.g+p[0].target;
+  // DEL or FIX can leave only molecular vapor. With no carrier,
+  // seed half the atoms in the liquid and half in dimers. With a
+  // monatomic carrier, start it at full pressure instead.
+  const double total=b[i]+b[j];
+  lambda[i]=left.g+std::log(b[i]/total);
+  lambda[j]=right.g+std::log(b[j]/total);
+  phase_n={total/4,total/2};
+  if(m==3) {
+   size_t carrier=0;
+   while(carrier==i || carrier==j)++carrier;
+   bool found=false;
+   for(const auto& gas:p[0].members){
+    checkpoint();
+    if(gas.a[carrier]==0)continue;
+    if(found || gas.a[carrier]!=1 || gas.a[i]!=0 || gas.a[j]!=0)throw ethermo::TPSingularError("singular");
+    lambda[carrier]=gas.g+p[0].target;
+    found=true;
+   }
+   if(!found)throw ethermo::TPSingularError("singular");
+   phase_n={b[carrier],total};
   }
-  if(carrier==m || !std::isfinite(norm(lambda)))throw ethermo::TPSingularError("singular");
-  active={0,1};
-  phase_n={b[carrier],b[i]+b[j]};
-  lambda[i]=left.g+std::log(b[i]/phase_n[1]);
-  lambda[j]=right.g+std::log(b[j]/phase_n[1]);
+  return ethermo::detail::solve_atomic_binary(*this,p,b,scale,std::move(lambda),phase_n,{0,1});
  }
  try {return solve_active(p,b,scale,std::move(lambda),std::move(phase_n),std::move(active),0);}
  catch(const ethermo::TPSingularError&){
@@ -341,14 +346,17 @@ IdealTPResult solve_ideal_tp(const IdealTPRequest& request,const std::vector<Spe
   if(request.gas_species.empty() || std::none_of(request.condensed_groups.begin(),request.condensed_groups.end(),
      [](const auto& group){return group.size()==2;}))throw;
   try{return solve_ideal_tp_once(request,data,Start::saturation);}
-  catch(const std::runtime_error&){ /* Keep the original progress diagnostic. */ }
+  catch(const std::runtime_error&){ /* Try the carrier start below. */ }
+  if(request.condensed_groups.size()==1) {
+   try{return solve_ideal_tp_once(request,data,Start::binary);}
+   catch(const std::runtime_error&){ /* Keep the original progress diagnostic. */ }
+  }
   throw;
  }
  catch(const TPSingularError&){
   if(request.gas_species.empty() || std::none_of(request.condensed_groups.begin(),request.condensed_groups.end(),
      [](const auto& group){return group.size()>1;}))throw;
-  const bool binary=request.condensed_groups.size()==1 && request.condensed_groups.front().size()==2 &&
-    std::count_if(request.element_moles.begin(),request.element_moles.end(),[](double n){return n>0;})==3;
+  const bool binary=request.condensed_groups.size()==1 && request.condensed_groups.front().size()==2;
   for(auto start:{Start::atoms,Start::binary,Start::singular_recovery}){
    if(start==Start::binary && !binary)continue;
    try{return solve_ideal_tp_once(request,data,start);}

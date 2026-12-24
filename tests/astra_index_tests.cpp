@@ -2164,6 +2164,48 @@ void check_alkali_solution_fixed_vapor(const std::filesystem::path& path) {
     const auto conflict=calculate("<Noion>P=.1,T=1000,[K]=1,MX1=K*K,DEL=K*K,FIX=K-25.576559594662683;");
     check(!conflict.points.at(0).output && conflict.points.at(0).error.find("conflicts with DEL")!=std::string::npos,
           "Fully fixed vapor bypassed MX exclusion checks");
+    // With only Na2 and NaK left in the vapor, use the mass-action
+    // equations for their partial pressures and both atomic balances
+    // as an independent reference. The solution disappears at 1418.2674 K.
+    for(bool volume:{false,true}) {
+        const auto report=calculate(std::string(volume?"<Noion>V=.01,T=400,850,1950":"<Noion>P=.1,T=850,1418,1425")+
+            ",(3.9948%Ar),(50%K),(46.0052%Na),MX1=K*K,K*Na,FIX=Ar-1,DEL=K,Na;");
+        struct Dimer { double na2,nak; };
+        const Dimer dimers[]{
+            {.000410497447036878,.00133199763136239},
+            {3.61558671311685,12.7452194731344},
+            {3.61144084442136,12.7882797973313},
+            {1.07895242714342e-13,1.65518938068236e-12},
+            {5.79832094488474e-5,.000188145555005051},
+            {.278842901803699,.379742994019914}
+        };
+        check(report.points.size()==3,"MX molecular vapor series");
+        for(size_t i=0;i<3;++i) {
+            const auto& state=direct_state(report.points[i]);
+            const auto& ref=dimers[i+(volume?3:0)];
+            std::map<std::string,double> n;
+            for(const auto& item:state.amounts)n.emplace(item.name,item.moles);
+            const auto gas=1+n.at("Na2")+n.at("NaK");
+            check(n.size()==5 && n.at("Ar")==1 && state.max_kkt_residual<=1e-8 &&
+                  std::abs(n.at("Na2")/ref.na2-1)<1e-8 && std::abs(n.at("NaK")/ref.nak-1)<1e-8 &&
+                  std::abs(n.at("Na(c)")+2*ref.na2+ref.nak-report.job.elements[*element_index("Na")])<1e-8 &&
+                  std::abs(n.at("K(c)")+ref.nak-report.job.elements[*element_index("K")])<1e-8 &&
+                  (volume || i!=2 || (n.at("K(c)")==0 && n.at("Na(c)")==0)) &&
+                  std::abs(state.pressure_Pa/(volume ? gas*gas_constant*state.temperature_K/.01 : 1e5)-1)<1e-9,
+                  "MX molecular vapor did not match mass action with fixed Ar");
+        }
+        // Free Ar must give the same result as prescribing its inventory.
+        const auto pressure=volume?"V=.01":"P=.1";
+        const std::string base=std::string("<Noion>")+pressure+",T=1700,[Ar]=1,[K]=1,[Na]=1,MX1=K*K,K*Na,DEL=K,Na";
+        const auto free=calculate(base+";");
+        const auto pinned=calculate(base+",FIX=Ar-9.800455858403799;");
+        const auto& state=direct_state(free.points.at(0));
+        const auto& reference=direct_state(pinned.points.at(0));
+        check(state.max_kkt_residual<=1e-8 && std::abs(state.pressure_Pa/reference.pressure_Pa-1)<1e-8,
+              "free MX carrier pressure");
+        for(const auto& a:state.amounts)
+            check(std::abs(a.moles-amount(reference,a.name))<1e-8,"free MX carrier changed the solution");
+    }
     // All gas is fixed. Only the two solution amounts remain free.
     for(bool volume:{false,true}) {
         const auto report=calculate(std::string(volume?"<Noion>V=.01":"<Noion>P=.1")+
