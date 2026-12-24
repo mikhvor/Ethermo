@@ -12,6 +12,7 @@
 #include "mx_resolver.hpp"
 #include "mx_tv.hpp"
 #include "mx_fixed_gas.hpp"
+#include "phase_balances.hpp"
 #include "mx_binary_activity.hpp"
 #include "mx_ps.hpp"
 #include "mx_volume_inverse.hpp"
@@ -5289,9 +5290,17 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 std::vector<std::pair<std::string,double>> fixed_gases,fixed_solids;
                 auto all_candidates=point.candidates;
                 auto all_gases=ideal.gas_species;
+                detail::FixedPhaseFeed pinned_feed;
+                if(resolved.mixtures.size()==2 && !point_fixed.empty()) {
+                    pinned_feed.original.element_moles=point_elements;
+                    pinned_feed.original.budget=mx_budget.get();
+                    for(const auto& [name,n]:point_fixed)
+                        pinned_feed.fixed.emplace_back(&find_species(point_data,name),n);
+                    ideal.pinned_feed=&pinned_feed;
+                }
                 std::vector<std::pair<std::size_t,Amount>> zero_gases;
                 if(automatic && resolved.mixtures.size()==2 && (!job.exclusions.empty() || !point_fixed.empty()))
-                    zero_gases=detail::reduce_mx_gases(ideal,point_elements,point_fixed,point_data);
+                    zero_gases=detail::reduce_mx_gases(ideal,point_data);
                 auto all_groups=ideal.condensed_groups;
                 for(const auto& fixed:point_fixed) {
                     mx_budget->checkpoint();
@@ -5354,7 +5363,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     IdealTPResult solved;
                     try {
                         if(probe_volume) {
-                            IdealTVRequest tv{temperature,*probe_volume,free_elements,input.gas_species,input.condensed_groups,mx_budget.get()};
+                            IdealTVRequest tv{temperature,*probe_volume,free_elements,input.gas_species,
+                                              input.condensed_groups,mx_budget.get(),input.pinned_feed};
                             solved=job.ionized ? solve_ion_ideal_tv(tv,point_data) : solve_ideal_tv(tv,point_data);
                         } else solved=job.ionized ? solve_ion_ideal_tp(input,point_data) : solve_ideal_tp(input,point_data);
                     } catch(const MXPartitionUnderflow&) {
@@ -5379,7 +5389,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                             retry_mx_binary(input,job.ionized,probe_volume,point_data) : std::nullopt;
                         if(verified)solved=std::move(*verified);
                         else if(probe_volume && (coupled || binary_carrier || (carrier && !fixed_solids.empty()))) {
-                            IdealTVRequest tv{temperature,*probe_volume,free_elements,input.gas_species,input.condensed_groups,mx_budget.get()};
+                            IdealTVRequest tv{temperature,*probe_volume,free_elements,input.gas_species,
+                                              input.condensed_groups,mx_budget.get(),input.pinned_feed};
                             solved=detail::solve_mx_tv_with_retry(tv,point_data,job.ionized,
                                 [&](const IdealTPRequest& probe){
                                     return retry_mx_binary(probe,job.ionized,std::nullopt,point_data);

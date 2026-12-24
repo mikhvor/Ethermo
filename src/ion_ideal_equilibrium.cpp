@@ -532,9 +532,9 @@ static IdealTPResult solve_ion_ideal_tp_once(const IdealTPRequest& request,const
  if(volume){req.pressure_Pa=0;req.volume_m3=volume;}
  std::vector<int> core;
  auto closed=!pure && !seed && (start==IonStart::initial || volume) && !constraints ?
-    detail::closed_solution_pair(kernel,phases,req,active_elements,ordered,request.gas_species.size(),inventory) :
+    detail::closed_solution_pair(kernel,phases,req,active_elements,ordered,request.gas_species.size(),inventory,request.pinned_feed) :
     std::nullopt;
- auto solved=closed ? std::move(*closed) : pure ? detail::retry_from_pure(kernel,phases,inventory,ordered,group_indices,*pure,req,active_elements,core) :
+ auto solved=closed ? std::move(*closed) : pure ? detail::retry_from_pure(kernel,phases,inventory,ordered,group_indices,*pure,req,active_elements,core,request.pinned_feed) :
     seed ? detail::retry_binary_volume(kernel,phases,inventory,*seed) :
     start==IonStart::atoms ? kernel.from_atoms(phases,inventory,request,data) :
     start==IonStart::saturation ?

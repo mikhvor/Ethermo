@@ -127,7 +127,6 @@ bool conflict(const std::string& formula,const ElementVector& atoms,const std::s
 // example, only nonnegative terms can remain in O - Mg - Ca. If the
 // feed has exactly zero excess every nonzero term is impossible.
 std::vector<std::pair<std::size_t,Amount>> detail::reduce_mx_gases(IdealTPRequest& input,
-        const ElementVector& feed,const std::vector<std::pair<std::string,double>>& fixed,
         const std::vector<Species>& data) {
     if(input.gas_species.empty())return {};
     std::vector<int> active;
@@ -152,7 +151,8 @@ std::vector<std::pair<std::size_t,Amount>> detail::reduce_mx_gases(IdealTPReques
     Request remainder{input.temperature_K,input.pressure_Pa,input.element_moles,{}};
     remainder.budget=input.budget;
     try {
-        const auto basis=phase_balances(remainder,active,{gases,{}},{solids,{}},components,{});
+        const auto basis=phase_balances(remainder,active,{gases,{}},{solids,{}},components,{},
+                                        PhaseBalanceMode::solve,input.pinned_feed);
         if(basis.vapor.size()!=1)return {};
         const auto& row=basis.vapor.front();
         bool positive=false,negative=false;
@@ -161,15 +161,6 @@ std::vector<std::pair<std::size_t,Amount>> detail::reduce_mx_gases(IdealTPReques
             negative|=d<0;
         }
         if(positive && negative)return {};
-        // Check the original feed before FIX subtraction as well. A
-        // rounded zero in the remaining inventory alone is insufficient.
-        if(!fixed.empty()) {
-            auto original=remainder;
-            original.element_moles=feed;
-            std::vector<std::pair<const Species*,double>> pinned;
-            for(const auto& [name,n]:fixed)pinned.emplace_back(&find_species(data,name),n);
-            if(fixed_feed_target(row.direction,original,active,pinned)!=row.target)return {};
-        }
         if((row.target>0 && !positive) || (row.target<0 && !negative))
             throw std::runtime_error("MX: после DEL или FIX оставшиеся вещества не позволяют соблюсти баланс элементов.");
         if(row.target!=0 || (!positive && !negative))return {};

@@ -132,7 +132,7 @@ inline void check_binary_traces(const Request& req,const IdealTPRequest& request
   if(core.size()>3) {
    std::vector<double> amounts;
    for(const auto& item:result.amounts)amounts.push_back(item.moles);
-   MXBalanceProjection{req,active_elements,ordered}.verify(amounts);
+   MXBalanceProjection{req,active_elements,ordered,request.pinned_feed}.verify(amounts);
    return;
   }
  }
@@ -259,7 +259,8 @@ std::optional<typename Kernel::KernelResult> refine_solution(
 template<class Kernel,class Phases>
 auto retry_from_pure(Kernel& kernel,const Phases& phases,std::vector<double> b,
         const std::vector<const Species*>& ordered,const std::vector<size_t>& groups,
-        const Result& pure,const Request& req,const std::vector<int>& elements,std::vector<int>& core){
+        const Result& pure,const Request& req,const std::vector<int>& elements,std::vector<int>& core,
+        const FixedPhaseFeed* pinned_feed){
  // An unavailable initial guess says nothing about singularity. Let
  // the caller keep the original failure until an iteration starts.
  const auto fail=[](){throw TPNumericalError("MX pure-phase start unavailable");};
@@ -306,7 +307,7 @@ auto retry_from_pure(Kernel& kernel,const Phases& phases,std::vector<double> b,
   active.push_back(k);
  }
  if(core.size()>3) {
-  const MXBalanceProjection projection{req,elements,ordered};
+  const MXBalanceProjection projection{req,elements,ordered,pinned_feed};
   return kernel.solve_active(phases,b,scale,std::move(lambda),std::move(n),std::move(active),0,true,&projection);
  }
  return kernel.solve_active(phases,b,scale,std::move(lambda),std::move(n),std::move(active),0,true);

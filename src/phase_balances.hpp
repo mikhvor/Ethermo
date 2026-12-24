@@ -48,10 +48,17 @@ struct PhaseBalances {
                   std::vector<double>& state,std::size_t start) const;
 };
 
+// For MX the equilibrium solver sees only the remaining inventory.
+// Keep the original quantities available for signed trace balances.
+struct FixedPhaseFeed {
+    Request original;
+    std::vector<std::pair<const Species*,double>> fixed;
+};
 enum class PhaseBalanceMode { solve, verify };
 PhaseBalances phase_balances(const Request&,const std::vector<int>& active,
                              PhaseCandidates gases,PhaseCandidates solids,
                              const std::vector<std::size_t>& phases,
-                             const std::vector<double>& weights,PhaseBalanceMode mode=PhaseBalanceMode::solve);
+                             const std::vector<double>& weights,PhaseBalanceMode mode=PhaseBalanceMode::solve,
+                             const FixedPhaseFeed* pinned_feed=nullptr);
 
 } // namespace ethermo::detail

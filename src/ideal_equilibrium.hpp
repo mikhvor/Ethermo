@@ -19,12 +19,14 @@ struct MXPhaseIndeterminate : PhaseRefinementError {
 };
 // Each condensed group is an ideal solution; a one-species group is a pure phase.
 // Groups and gas may not repeat any species identity. No ions, FIX or volume input.
+namespace detail { struct FixedPhaseFeed; }
 struct IdealTPRequest {
     double temperature_K{}, pressure_Pa{};
     ElementVector element_moles{};
     std::vector<std::string> gas_species;
     std::vector<std::vector<std::string>> condensed_groups;
     const CalculationBudget* budget{};
+    const detail::FixedPhaseFeed* pinned_feed{}; // Non-owning, for elemental projections after neutral FIX.
 };
 namespace detail {
 inline bool retry_mx_start(const PhaseRefinementError& error,const IdealTPRequest& request) {

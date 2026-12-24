@@ -141,7 +141,8 @@ bool reconcile_fixed_feed(PairedPhase& row,const Request& original,const std::ve
 
 PhaseBalances phase_balances(const Request& req,const std::vector<int>& active,
                              PhaseCandidates gases,PhaseCandidates solids,
-                             const std::vector<Index>& phases,const Vector& weights,PhaseBalanceMode mode) {
+                             const std::vector<Index>& phases,const Vector& weights,PhaseBalanceMode mode,
+                             const FixedPhaseFeed* pinned_feed) {
     const bool include_charge=mode==PhaseBalanceMode::verify && req.ionized;
     const auto m=active.size()+(include_charge?1:0);
     std::vector<Vector> rows(m,Vector(m));
@@ -192,7 +193,14 @@ PhaseBalances phase_balances(const Request& req,const std::vector<int>& active,
     PhaseBalances result;
     for(Index i=0;i<m;++i) {
         if(req.budget)req.budget->checkpoint();
-        PairedPhase balance{i,projected_feed(rows[i],feed),{},{}};
+        // Project the whole feed and every pinned species in one sum.
+        // Subtracting separately rounded elemental remainders can create
+        // oxygen when, for example, FIX binds Mg and O in equal amounts.
+        const double target=pinned_feed ?
+            fixed_feed_target(Vector(rows[i].begin(),rows[i].begin()+active.size()),
+                              pinned_feed->original,active,pinned_feed->fixed,include_charge?rows[i].back():0.) :
+            projected_feed(rows[i],feed);
+        PairedPhase balance{i,target,{},{}};
         const auto append=[&](const auto& species,Vector& coefficients) {
             coefficients.reserve(species.size());
             for(const auto* s:species) {

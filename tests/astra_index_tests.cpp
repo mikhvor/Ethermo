@@ -2017,6 +2017,26 @@ void check_closed_mx_pair(const std::filesystem::path& path) {
         // Keep its name in the result and retain the original gas order.
         const std::string no_metal=",DEL=Mg,Mg2,Ca,Ca2,K*Mg,K*Ca"+
             std::string(mode=="Ion"?",+1*Mg,+1*Ca":"");
+        // Subtracting .1 or .9 mol of MgO from O and Mg separately
+        // changes the rounded excess by one ulp in opposite directions.
+        // Projecting the original feed and FIX together always gives zero.
+        for(const auto* fixed:{".1",".9"}) {
+            const std::string constraint=",FIX=MgO-"+std::string(fixed);
+            const auto closed_fix=run("V=.1","2",constraint+no_metal);
+            const auto& limited=direct_state(closed_fix.points.at(0));
+            check(!amount(limited,"O2") && !amount(limited,"O") && !amount(limited,"AgO") &&
+                  amount(limited,"MgO")==std::stod(fixed),"FIX manufactured oxygen above two solutions");
+            const auto vapor_fix=run("V=.1","2",constraint);
+            const auto& balanced=direct_state(vapor_fix.points.at(0));
+            double positive=0,negative=0;
+            for(const auto& item:balanced.amounts) {
+                const auto& b=find_species(vapor_fix.job.mx_catalog->species,item.name).atoms;
+                const double term=item.moles*(b[*element_index("O")]-b[*element_index("Ca")]-b[*element_index("Mg")]);
+                if(term>0)positive+=term;
+                else negative-=term;
+            }
+            check(positive>0 && std::abs(negative/positive-1)<1e-8,"FIX distorted a trace gas excess");
+        }
         const auto boundary=run("V=.1","2",no_metal);
         const auto& base=direct_state(boundary.points.at(0));
         check(!amount(base,"O") && !amount(base,"O2") && !amount(base,"CuO") &&

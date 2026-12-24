@@ -85,7 +85,8 @@ std::optional<PairPartition> pair_partition(Kernel& kernel,const Phases& phases,
 template<class Kernel,class Phases>
 std::optional<typename Kernel::KernelResult> closed_solution_pair(
         Kernel& kernel,Phases& phases,const Request& req,const std::vector<int>& elements,
-        const std::vector<const Species*>& ordered,size_t gas_count,const std::vector<double>& feed) {
+        const std::vector<const Species*>& ordered,size_t gas_count,const std::vector<double>& feed,
+        const FixedPhaseFeed* pinned_feed) {
     using Values=std::vector<double>;
     const size_t m=elements.size(),first=gas_count?1:0;
     if(m<5 || feed.size()!=m || (req.volume_m3 && !first) || phases.size()<first+2)return {};
@@ -231,7 +232,8 @@ std::optional<typename Kernel::KernelResult> closed_solution_pair(
             }
             return {};
         };
-        const auto balances=phase_balances(req,elements,{gases,{}},{solids,{}},components,{});
+        const auto balances=phase_balances(req,elements,{gases,{}},{solids,{}},components,{},
+                                          PhaseBalanceMode::solve,pinned_feed);
         const auto* free=remaining(balances);
         if(!free)return {};
         if(req.volume_m3 || free->target==0) {
@@ -252,7 +254,8 @@ std::optional<typename Kernel::KernelResult> closed_solution_pair(
             if(!a || (!req.volume_m3 && !(free->target/a>0)))continue;
             groups.push_back(p);
             components.push_back(i);
-            const auto full=phase_balances(req,elements,{gases,{}},{solids,{}},components,{});
+            const auto full=phase_balances(req,elements,{gases,{}},{solids,{}},components,{},
+                                              PhaseBalanceMode::solve,pinned_feed);
             try {
                 if(auto result=try_basis(full))return result;
             } catch(const std::runtime_error&) {

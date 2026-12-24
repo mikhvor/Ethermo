@@ -15,6 +15,7 @@ struct MXBalanceProjection {
     const Request& request;
     const std::vector<int>& elements;
     const std::vector<const Species*>& ordered;
+    const FixedPhaseFeed* pinned_feed{};
 
     using Values=std::vector<double>;
 
@@ -36,7 +37,7 @@ struct MXBalanceProjection {
         if(weights.size()!=ordered.size())throw TPNumericalError("Invalid projected MX dimensions");
         // Keep the basis fixed during a line search. Reordering it on a
         // small trial step would compare residuals of different equations.
-        if(!cached)cached=phase_balances(request,elements,{ordered,{}},{{},{}},{},weights);
+        if(!cached)cached=phase_balances(request,elements,{ordered,{}},{{},{}},{},weights,PhaseBalanceMode::solve,pinned_feed);
         const auto& basis=*cached;
         // d(phi)/d(lambda) follows from the neutral gas equation sum(z*x)=0.
         // Scale by the largest charged fraction before taking either moment.
@@ -95,7 +96,7 @@ struct MXBalanceProjection {
     // bounds every linear combination, by the triangle inequality.
     void verify(const Values& amounts) const {
         if(amounts.size()!=ordered.size())throw TPNumericalError("Invalid projected MX result");
-        const auto basis=phase_balances(request,elements,{ordered,{}},{{},{}},{},amounts,PhaseBalanceMode::verify);
+        const auto basis=phase_balances(request,elements,{ordered,{}},{{},{}},{},amounts,PhaseBalanceMode::verify,pinned_feed);
         std::vector<size_t> nonzero(ordered.size());
         for(const auto& row:basis.vapor)
             for(size_t j=0;j<ordered.size();++j)if(row.difference[j])++nonzero[j];
