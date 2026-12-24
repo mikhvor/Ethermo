@@ -32,6 +32,7 @@ struct DosNozzleSection {
     bool tfr_critical{};
     std::optional<double> reference_enthalpy_J;
     std::optional<FrozenTfrCriticalSection> tfr_critical_detail;
+    std::optional<ThroatSoundLimits> sound_limits;
 };
 struct DosFreezeTemperatureInfo {
     std::optional<double> pressure_Pa, temperature_K, entropy_residual_J_per_K;

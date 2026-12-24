@@ -86,7 +86,8 @@ NozzleResult solve_nozzle_pure_condensed(const NozzleRequest& r,const std::vecto
  std::set<std::string> active_chamber,active_exit;
  for(const auto& a:chamber.amounts)if(a.condensed&&a.moles>0)active_chamber.insert(a.name);
  for(const auto& a:exit.tp_result.amounts)if(a.condensed&&a.moles>0)active_exit.insert(a.name);
- if(active_chamber!=active_exit)throw std::runtime_error("Nozzle active condensed phases differ between chamber and exit");
+ if(active_chamber!=active_exit && !(segments && segments->allow_condensation && active_chamber.empty()))
+  throw std::runtime_error("Nozzle active condensed phases differ between chamber and exit");
  chamber.gas_only_condensed_volume_ignored=!active_chamber.empty();
  exit.tp_result.gas_only_condensed_volume_ignored=!active_exit.empty();
  if(exit.tp_result.temperature_K>=chamber.temperature_K)throw std::runtime_error("Nozzle exit is not cooler than chamber");

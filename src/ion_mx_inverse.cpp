@@ -55,7 +55,7 @@ IonMXInverseResult solve_ion_mx_inverse(const IonMXInverseRequest& r,IonMXProper
  auto value=[&](const Probe& p){return property==IonMXProperty::entropy?p.result.properties.entropy_J_per_K:p.result.properties.enthalpy_J;};
  double lo=r.minimum_K,hi=r.maximum_K;
  auto finish=[&](Probe p,unsigned it){const double t=p.result.temperature_K,delta=std::max((r.maximum_K-r.minimum_K)*1e-4,std::abs(t)*1e-7);for(double neighbor:{std::max(r.minimum_K,t-delta),std::min(r.maximum_K,t+delta)}){if(neighbor==t)continue;auto adjacent=probe(neighbor);if(adjacent.active!=p.active || std::abs(value(adjacent)-value(p))<=64*std::numeric_limits<double>::epsilon()*std::max(p.scale,adjacent.scale))throw std::runtime_error("Ion MX inverse local phase or entropy ambiguity");}IonMXInverseResult out;out.tp_result=std::move(p.result);out.target=r.target;out.residual=(property==IonMXProperty::entropy?out.tp_result.properties.entropy_J_per_K:out.tp_result.properties.enthalpy_J)-r.target;out.scale=p.scale;out.temperature_bracket_K={lo,hi};out.iterations=it;out.warnings.push_back("Ion MX inverse: phase stability and continuity between evaluated points and global uniqueness are not established; condensed volume is unavailable.");return out;};
- constexpr double tol=1e-10;
+ const double tol=r.refine_entropy && property==IonMXProperty::entropy ? 1e-12 : 1e-10;
  auto a=probe(lo);double fa=value(a)-r.target;
  const bool am=std::abs(fa)<=tol*a.scale;
  if(domain==InverseDomain::table_node){

@@ -46,7 +46,7 @@ PSResult solve_mx_ps_with_evaluator(const PSRequest& r,const std::vector<Species
  };
  double lo=r.minimum_K,hi=r.maximum_K;
  auto finish=[&](Probe p,unsigned it){const double t=p.result.temperature_K,delta=std::max((r.maximum_K-r.minimum_K)*1e-4,std::abs(t)*1e-7);for(double neighbor:{std::max(r.minimum_K,t-delta),std::min(r.maximum_K,t+delta)}){if(neighbor==t)continue;auto adjacent=probe(neighbor);if(adjacent.active!=p.active || std::abs(adjacent.result.properties.entropy_J_per_K-p.result.properties.entropy_J_per_K)<=64*std::numeric_limits<double>::epsilon()*std::max(p.scale,adjacent.scale))throw std::runtime_error("MX P,S local phase or entropy ambiguity");}PSResult out;out.tp_result=std::move(p.result);out.target_entropy_J_per_K=r.entropy_J_per_K;out.entropy_residual_J_per_K=out.tp_result.properties.entropy_J_per_K-r.entropy_J_per_K;out.entropy_scale_J_per_K=p.scale;out.temperature_bracket_K={lo,hi};out.iterations=it;out.warnings.push_back("MX P,S: phase stability and continuity between evaluated points and global uniqueness are not established; condensed volume is unavailable.");return out;};
- constexpr double tol=1e-10;
+ const double tol=r.refine_entropy ? 1e-12 : 1e-10;
  auto a=probe(lo);double fa=a.result.properties.entropy_J_per_K-r.entropy_J_per_K;
  const bool am=std::abs(fa)<=tol*a.scale;
  if(domain==InverseDomain::table_node){

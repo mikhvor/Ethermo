@@ -3583,7 +3583,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
             assert any(x["name"]=="Na(L)" and x["amount_mol"]>0 for x in s["exit_state"]["species"])
     # The gas maximum can occur before any liquid is stable. Check
     # both the approach to the throat and the local sound speed probes.
-    for temp,throat_T,exit_T in ((1800,1509.115,764.715),(2700,2085.298,973.334)):
+    for temp,throat_T,exit_T in ((1768,1488.497,759.148),(1800,1509.226,764.676),(2700,2085.132,973.348)):
         gas=f"<Noion<Frex>P=2,T={temp},FOTH=2,(90%Na),(10%Ar);"
         p,=parsed(job(gas),3)["points"]
         assert p["status"]=="partial" and any("Между пробами" in w for w in p["warnings"])
@@ -3591,6 +3591,48 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         for section,t in ((throat,throat_T),(out,exit_T)):
             assert abs(section["exit_state"]["temperature_K"]-t)<.02
             assert {a["name"] for a in section["exit_state"]["species"]}=={"Na","Na2","Ar"}
+        assert any("Шаг проверки скорости звука" in w for w in p["warnings"])==(temp==1768)
+        assert "sound_speed_m_s" in throat and "sound_speed_lower_pressure_m_s" not in throat
+    # Condensation may set in before freezing or exactly at the local maximum.
+    for temp,target,expected_t in ((1700,"FOTH=2",1498.091),(1748,"PA=KP",1499.912),
+                                   (1750,"PA=KP,.15",1498.701),(1750,"FOTH=2",1498.701),
+                                   (1750,"DOTH=1.41421356237",1498.701)):
+        mix=f"<Noion<Frex>P=2,T={temp},{target},(90%Na),(10%Ar);"
+        p,=parsed(job(mix),3)["points"]
+        assert p["status"]=="partial" and not p.get("error")
+        critical,*rest=p["nozzle"]["sections"]
+        state=critical["exit_state"]
+        assert critical["critical"] and abs(state["temperature_K"]-expected_t)<.005
+        composition={a["name"]:a["amount_mol"] for a in state["species"]}
+        assert abs(composition["Na"]+2*composition["Na2"]+composition["Na(L)"]-900/22.98977)<.0001
+        if temp==1750:
+            assert any("началом конденсации" in w for w in p["warnings"])
+            assert "sound_speed_m_s" not in critical and composition["Na(L)"]==0
+            low,high=critical["local_pressure_bracket_Pa"]
+            assert low<state["pressure_Pa"]<=high and high/low-1<1e-5
+            assert abs(critical["sound_speed_lower_pressure_m_s"]-752.293)<.03
+            assert abs(critical["sound_speed_higher_pressure_m_s"]-799.930)<.03
+            assert abs(critical["velocity_m_s"]-756.910)<.01
+        else:
+            assert "sound_speed_m_s" in critical and "sound_speed_lower_pressure_m_s" not in critical
+            assert composition["Na(L)"]>0
+            if temp==1748:
+                assert any("Шаг проверки скорости звука" in w for w in p["warnings"])
+        assert len(rest)==(0 if target=="PA=KP" else 1)
+        for out in rest:
+            assert out["model"]=="frozen"
+            assert {a["name"]:a["amount_mol"] for a in out["exit_state"]["species"]}==composition
+    text=job("<Noion<Frex>P=2,T=1750,PA=KP,(90%Na),(10%Ar);","--dos-output")
+    assert text.returncode==3
+    report=text.stdout.decode("utf-8")
+    assert "КРИТИЧЕСКОЕ СЕЧЕНИЕ" in report and "Скорость звука по локальной изоэнтропе" not in report
+    for side in ("меньшего","большего"):
+        assert f"Скорость звука со стороны {side} давления" in report
+    # The liquid fit can end before the throat yet affect the outer sound probe.
+    p,=parsed(job("<Noion<Frex>P=300,T=3070,PA=KP,[Na]=1,[Ar]=9,DEL=Na2;"),3)["points"]
+    assert p["status"]=="partial" and any("Шаг проверки скорости звука" in w for w in p["warnings"])
+    section,=p["nozzle"]["sections"]
+    assert 2300<section["exit_state"]["temperature_K"]<2310 and section["sound_speed_m_s"]>0
     edge="<Noion<Frex>P=.01,T=1336,PA=KP,(90%Na),(10%Ar),DEL=Na2;"
     p,=parsed(job(edge),3)["points"]
     assert abs(p["nozzle"]["sections"][0]["exit_state"]["temperature_K"]-1001.8)<.5

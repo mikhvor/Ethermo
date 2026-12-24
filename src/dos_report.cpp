@@ -1800,33 +1800,59 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                         names.erase(std::remove_if(names.begin(),names.end(),[&](const auto& name){
                             return find_species(data,name).condensed;
                         }),names.end());
-                        auto estimate=solve_nozzle_frozen_throat_sections(gas,targets,data,options);
-                        gas.minimum_K=std::max(gas.minimum_K,options.search->equilibrium_floor_K);
-                        const auto& throat=estimate.throat.state;
-                        const double lo=throat.exit.tp_result.temperature_K;
-                        bool possible=false;
-                        for(const auto& species:selection) {
-                            active_budget->checkpoint();
-                            if(species.synthetic || (!job.ionized && species.charge) ||
-                               !dos_species_compatible(species.atoms,point_elements))continue;
-                            if(std::none_of(species.intervals.begin(),species.intervals.end(),[&](const auto& fit){
-                                return fit.maximum_K>=lo && fit.minimum_K<=gas.chamber.temperature_K;
-                            }))continue;
-                            if(species.condensed)possible=true;
-                            else if(std::find(names.begin(),names.end(),species.name)==names.end())
-                                throw std::runtime_error("Frex. На пути к горлу меняется набор газов. "+species.name);
-                        }
-                        if(possible) {
+                        // Resolve a near-saturation maximum accurately enough
+                        // for the smaller pressure steps used in the phase check.
+                        if(check_path)gas.refine_entropy=true;
+                        const auto verify_gas=[&](const NozzleResult& throat,double& sound) {
+                            gas.minimum_K=std::max(gas.minimum_K,options.search->equilibrium_floor_K);
+                            const double lo=throat.exit.tp_result.temperature_K;
+                            bool possible=false;
+                            double cold_end=0;
+                            for(const auto& species:selection) {
+                                active_budget->checkpoint();
+                                if(species.synthetic || (!job.ionized && species.charge) ||
+                                   !dos_species_compatible(species.atoms,point_elements))continue;
+                                if(species.condensed)for(const auto& fit:species.intervals)
+                                    if(fit.maximum_K<lo)cold_end=std::max(cold_end,fit.maximum_K);
+                                if(std::none_of(species.intervals.begin(),species.intervals.end(),[&](const auto& fit){
+                                    return fit.maximum_K>=lo && fit.minimum_K<=gas.chamber.temperature_K;
+                                }))continue;
+                                if(species.condensed)possible=true;
+                                else if(std::find(names.begin(),names.end(),species.name)==names.end())
+                                    throw std::runtime_error("Frex. На пути к горлу меняется набор газов. "+species.name);
+                            }
                             if(options.automatic_bounds && lo<=gas.minimum_K && !options.search->equilibrium_floor_K)
                                 gas.minimum_K=300;
-                            options.search->check_gas_path(gas,throat,data,select_interval,options.automatic_bounds,true);
-                            if(gas.chamber.temperature_K==chamber.temperature_K && options.search==&search) {
-                                checked_gas_path=true;
-                                point.partial_frozen_nozzle=true;
-                                search.warn("Частичный результат Frex. Равновесие с возможными конденсатами проверено в камере, в горле и в пробах давления между ними. Между пробами и после замораживания фазовое равновесие не проверено.");
+                            // The outer sound probe can cross the end of a fit
+                            // even if the whole chamber-to-throat path is gaseous.
+                            if(!possible && cold_end>=gas.minimum_K) {
+                                auto cold=gas;
+                                cold.exit_pressure_Pa=throat.exit.tp_result.pressure_Pa*std::exp(-.01);
+                                possible=solve_nozzle(cold,data).exit.tp_result.temperature_K<=cold_end;
                             }
+                            if(possible) {
+                                options.search->check_gas_path(gas,throat,data,select_interval,options.automatic_bounds,true,&sound);
+                                if(gas.chamber.temperature_K==chamber.temperature_K && options.search==&search) {
+                                    checked_gas_path=true;
+                                    point.partial_frozen_nozzle=true;
+                                    search.warn("Частичный результат Frex. Равновесие с возможными конденсатами проверено в камере, в горле и в пробах давления между ними. Между пробами и после замораживания фазовое равновесие не проверено.");
+                                }
+                            }
+                        };
+                        try {
+                            return solve_nozzle_frozen_throat_sections(gas,targets,data,options,verify_gas);
+                        } catch(const FrozenPathCondensate&) {
+                            if(!check_path)throw;
+                            active_budget->checkpoint();
+                            options.search->allow_condensation=true;
+                            options.condensed=true;
+                            auto result=solve_nozzle_frozen_throat_sections(q,targets,data,options);
+                            if(options.search==&search) {
+                                point.partial_frozen_nozzle=true;
+                                search.warn("Частичный результат Frex. До замораживания возможно образование конденсата. Равновесие проверено по участкам. Объём рассчитан по газу, скорости фаз приняты одинаковыми. Между пробами возможны другие решения.");
+                            }
+                            return result;
                         }
-                        return estimate;
                     });
                     const auto& critical=frozen.throat;
                     auto throat_state=critical.state;
@@ -1838,6 +1864,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                             warning.replace(pos,suffix.size(),"Composition freezes at this equilibrium throat.");
                     }
                     sections.push_back({std::move(throat_state),critical.sound_speed_m_s,critical.search_pressure_bracket_Pa,critical.warnings});
+                    sections.back().sound_limits=critical.sound_limits;
                     for(auto& selected:frozen.sections) {
                         if(!selected.frozen)continue;
                         auto state=std::move(*selected.frozen);selected.frozen.reset();
@@ -7124,9 +7151,12 @@ std::string dos_nozzle_json(const std::vector<DosNozzleSection>& sections,const 
          <<",\"specific_area_m2_s_kg\":"<<s.specific_area_m2_s_kg<<",\"vacuum_velocity_m_s\":"<<s.vacuum_velocity_m_s
          <<",\"vacuum_isp_s\":"<<s.vacuum_isp_s;
         if(s.pure_ps_local)o<<",\"pure_ps_local\":"<<local_ps_trace_json(s.pure_ps_local->requested_temperature_K,s.pure_ps_local->local_temperature_K,s.pure_ps_local->probes);
-        if(section.sound_speed_m_s && !section.tfr_critical)o<<",\"critical\":true,\"sound_speed_m_s\":"<<*section.sound_speed_m_s
-            <<",\"local_pressure_bracket_Pa\":["<<(*section.throat_pressure_bracket_Pa)[0]<<','<<(*section.throat_pressure_bracket_Pa)[1]<<']';
-        if(section.tfr_critical && section.sound_speed_m_s)o<<",\"sound_speed_m_s\":"<<*section.sound_speed_m_s;
+        if((section.sound_speed_m_s || section.sound_limits) && !section.tfr_critical)
+            o<<",\"critical\":true,\"local_pressure_bracket_Pa\":["<<(*section.throat_pressure_bracket_Pa)[0]<<','<<(*section.throat_pressure_bracket_Pa)[1]<<']';
+        if(section.sound_limits)
+            o<<",\"sound_speed_lower_pressure_m_s\":"<<section.sound_limits->lower_pressure_m_s
+             <<",\"sound_speed_higher_pressure_m_s\":"<<section.sound_limits->higher_pressure_m_s;
+        else if(section.sound_speed_m_s)o<<",\"sound_speed_m_s\":"<<*section.sound_speed_m_s;
         write_tfr_detail();
         if(section.area_result) {const auto& a=*section.area_result;
             o<<",\"area_ratio\":{\"requested\":"<<a.requested_area_ratio<<",\"actual\":"<<a.actual_area_ratio
@@ -8246,11 +8276,14 @@ std::string dos_report(const DosResult& r) {
             const auto& exit=section.exit.tp_result;
             if(selected.sound_speed_m_s && exit.gas_only_condensed_volume_ignored)
                 o<<"СОПЛО: ДВУХФАЗНОЕ ПРИБЛИЖЕНИЕ — объём конденсата и скольжение фаз не учитываются; расход, площадь и импульс приближённые.\n";
-            o<<((selected.sound_speed_m_s||selected.tfr_critical)?"СОПЛО: КРИТИЧЕСКОЕ СЕЧЕНИЕ; P выхода, ":"СОПЛО: P выхода, ")<<(technical?"ата":"МПа")<<" = "<<exit.pressure_Pa/(technical?98066.5:1e6)<<"; T выхода, K = "<<exit.temperature_K
+            o<<((selected.sound_speed_m_s||selected.sound_limits||selected.tfr_critical)?"СОПЛО: КРИТИЧЕСКОЕ СЕЧЕНИЕ; P выхода, ":"СОПЛО: P выхода, ")<<(technical?"ата":"МПа")<<" = "<<exit.pressure_Pa/(technical?98066.5:1e6)<<"; T выхода, K = "<<exit.temperature_K
              <<"\nСкорость выхода, м/с = "<<section.velocity_m_s<<"\nМассовый расход на площадь, кг/(м²·с) = "<<section.mass_flux_kg_m2_s
              <<"\nУдельная площадь, м²·с/кг = "<<section.specific_area_m2_s_kg<<"\nВакуумная эффективная скорость, м/с = "<<section.vacuum_velocity_m_s
              <<"\nВакуумный удельный импульс, с = "<<section.vacuum_isp_s<<"\nНевязка энтропии, "<<(technical?"ккал/(кг·K)":"Дж/(кг·K)")<<" = "<<(technical?section.exit.entropy_residual_J_per_K/4184:section.exit.entropy_residual_J_per_K);
-            if(selected.sound_speed_m_s)o<<(exit.gas_only_condensed_volume_ignored?"\nЭффективная равновесная скорость двухфазной модели, м/с = ":"\nСкорость звука по локальной изоэнтропе, м/с = ")<<*selected.sound_speed_m_s;
+            if(selected.sound_limits)
+                o<<"\nСкорость звука со стороны меньшего давления, м/с = "<<selected.sound_limits->lower_pressure_m_s
+                 <<"\nСкорость звука со стороны большего давления, м/с = "<<selected.sound_limits->higher_pressure_m_s;
+            else if(selected.sound_speed_m_s)o<<(exit.gas_only_condensed_volume_ignored?"\nЭффективная равновесная скорость двухфазной модели, м/с = ":"\nСкорость звука по локальной изоэнтропе, м/с = ")<<*selected.sound_speed_m_s;
             if(selected.reference_enthalpy_J)o<<"\nОпорная равновесная энтальпия, Дж/кг = "<<*selected.reference_enthalpy_J;
             if(selected.tfr_critical_detail && selected.tfr_critical_detail->requested_area_ratio && selected.tfr_critical_detail->actual_area_ratio)
                 o<<"\nОтношение площади к критической = "<<*selected.tfr_critical_detail->actual_area_ratio<<"; задано = "<<*selected.tfr_critical_detail->requested_area_ratio;

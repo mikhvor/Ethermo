@@ -47,7 +47,7 @@ State search(FrozenSearch& report,const Input& input,const std::vector<Species>&
     if constexpr(std::is_same_v<State,HPResult>)if(starts.size()==1)return solve(input,InverseDomain::interval);
     std::optional<State> selected;
     std::vector<Input> retry;
-    bool all_above=true;
+    bool all_above=true,indeterminate=false;
     std::array<double,2> interval{};
     for(auto it=starts.begin();it!=starts.end();++it) {
         check();
@@ -63,6 +63,7 @@ State search(FrozenSearch& report,const Input& input,const std::vector<Species>&
           catch(const InverseRootNotBracketed&) {all_above=false;continue;}
           catch(const std::runtime_error& failure) {
             all_above=false;
+            if(dynamic_cast<const MXPhaseIndeterminate*>(&failure))indeterminate=true;
             check();
             std::ostringstream text;
             text<<"Frex "<<property<<". Участок "<<q.minimum_K<<"–"<<q.maximum_K
@@ -106,6 +107,7 @@ State search(FrozenSearch& report,const Input& input,const std::vector<Species>&
               catch(const PurePSLocalFailure&) {check();}
         }
     }
+    if(!selected && indeterminate && report.allow_condensation)throw MXPhaseIndeterminate();
     if(!selected)throw InverseRootNotBracketed(std::string("Frex ")+property+
         ". На проверенных участках не найдено решение в заданных границах.");
     if constexpr(std::is_same_v<State,HPResult>) {
@@ -183,7 +185,8 @@ void check_condensed_intervals(const NozzleRequest& path,const Result& inlet,con
 
 void FrozenSearch::check_gas_path(NozzleRequest path,const NozzleResult& throat,
                                   const std::vector<Species>& data,const Selection& select,
-                                  bool automatic_bounds,bool check_sound) {
+                                  bool automatic_bounds,bool check_sound,double* frozen_sound) {
+    struct DownstreamCondensate final : std::runtime_error {using std::runtime_error::runtime_error;};
     if(!path.budget || !select)throw std::runtime_error("Missing frozen throat verification context");
     const auto& exit=throat.exit.tp_result;
     const auto verify=[&](const Result& gas) {
@@ -194,11 +197,12 @@ void FrozenSearch::check_gas_path(NozzleRequest path,const NozzleResult& throat,
         q.candidates=select(q.temperature_K,q.temperature_K);
         const auto full=solve(q,data);
         for(const auto& item:full.amounts)
-            if(item.condensed && (item.moles>0 || item.trace))
-                throw std::runtime_error(std::string(q.pressure_Pa<exit.pressure_Pa ?
-                    "Frex. В пробе скорости звука за горлом образуется " :
-                    "Frex. В горле или на пути к нему образуется ")+item.name+
-                    " при "+std::to_string(q.temperature_K)+" К. Газовое решение отклонено.");
+            if(item.condensed && (item.moles>0 || item.trace)) {
+                const auto phase=item.name+" при "+std::to_string(q.temperature_K)+" К. Газовое решение отклонено.";
+                if(q.pressure_Pa<exit.pressure_Pa)
+                    throw DownstreamCondensate("Frex. В пробе скорости звука за горлом образуется "+phase);
+                throw FrozenPathCondensate("Frex. В горле или на пути к нему образуется "+phase);
+            }
         for(const auto& item:full.amounts) {
             if(item.condensed)continue;
             const auto match=std::find_if(gas.amounts.begin(),gas.amounts.end(),
@@ -223,20 +227,42 @@ void FrozenSearch::check_gas_path(NozzleRequest path,const NozzleResult& throat,
         path.exit_pressure_Pa=pressure;
         // A throat just above 1000 K may still have a colder
         // derivative sample outside the original pressure scan.
-        try {verify(solve_nozzle(path,data).exit.tp_result);}
+        NozzleResult sample;
+        try {sample=solve_nozzle(path,data);}
         catch(const PSEntropyBelowRange&) {
             if(!automatic_bounds || path.minimum_K!=1000)throw;
             path.budget->checkpoint();
             auto cold=path;
             cold.minimum_K=300;
-            verify(solve_nozzle(cold,data).exit.tp_result);
+            sample=solve_nozzle(cold,data);
             warn("Frex. Для проверки фаз вблизи горла поиск повторён от 300 К.");
         }
+        verify(sample.exit.tp_result);
+        return sample;
     };
     const double ratio=std::log(throat.chamber.pressure_Pa/exit.pressure_Pa);
     for(int i=1;i<10;++i)probe(exit.pressure_Pa*std::exp(ratio*i/10));
-    // Include the local samples used for sound speed at the maximum.
-    if(check_sound)for(double delta:{-.01,-.005,.005,.01})probe(exit.pressure_Pa*std::exp(delta));
+    if(!check_sound)return;
+    const auto offset=[&](double delta){return probe(exit.pressure_Pa*std::exp(delta));};
+    if(!frozen_sound) {
+        for(double delta:{-.01,-.005,.005,.01})offset(delta);
+        return;
+    }
+    // Only the low-pressure side can cross saturation after freezing.
+    // Retry both estimates on a shorter gas-only interval. Never mask a
+    // phase upstream of the maximum, a failed equilibrium or cancellation.
+    for(double step=.01;;step/=2) {
+        try {
+            const double speed=detail::verify_throat_sound(throat,path.basis_kg,step,offset);
+            if(step<.01)warn("Frex. За горлом возможна конденсация. Шаг проверки скорости звука по ln(P) уменьшен до "+
+                std::to_string(step)+" и "+std::to_string(step/2)+". Обе оценки согласуются.");
+            *frozen_sound=speed;
+            return;
+        } catch(const DownstreamCondensate&) {
+            path.budget->checkpoint();
+            if(step<1e-8)throw;
+        }
+    }
 }
 
 HPResult FrozenSearch::chamber(const HPRequest& request,const std::vector<Species>& data,const Selection& select) {
@@ -246,8 +272,34 @@ HPResult FrozenSearch::chamber(const HPRequest& request,const std::vector<Specie
     },bool(select));
 }
 PSResult FrozenSearch::equilibrium(const PSRequest& request,const std::vector<Species>& data) {
-    return search<PSResult>(*this,request,data,"P,S", [&](const PSRequest& q,InverseDomain domain) {
-        return solve_pure_ps_segment(q,data,domain);
+    auto path=request;
+    if(allow_condensation)path.refine_entropy=true;
+    return search<PSResult>(*this,path,data,"P,S", [&](const PSRequest& q,InverseDomain domain) {
+        auto bracket=q;
+        for(int i=0;;++i) {
+            try {return solve_pure_ps_segment(bracket,data,domain);}
+            catch(const PSPhaseMismatch&) {
+                if(!allow_condensation || domain!=InverseDomain::interval || i>=48)throw;
+                if(q.budget)q.budget->checkpoint();
+                // Probe the same full equilibrium at a node to narrow the
+                // temperature bracket. If a probe falls on saturation, try
+                // a nearby node. Only a verified interval can supply a root.
+                for(double fraction:{.5,.375,.625,.25,.75}) {
+                    const double t=bracket.minimum_K+(bracket.maximum_K-bracket.minimum_K)*fraction;
+                    if(t==bracket.minimum_K || t==bracket.maximum_K)throw;
+                    auto probe=bracket;
+                    probe.minimum_K=probe.maximum_K=t;
+                    try {
+                        const auto mid=solve_pure_ps_segment(probe,data,InverseDomain::table_node);
+                        if(mid.entropy_residual_J_per_K>0)bracket.maximum_K=t;
+                        else bracket.minimum_K=t;
+                    } catch(const PSIntervalAboveTarget&) {bracket.maximum_K=t;}
+                      catch(const InverseRootNotBracketed&) {bracket.minimum_K=t;}
+                      catch(const MXPhaseIndeterminate&) {if(fraction==.75)throw;continue;}
+                    break;
+                }
+            }
+        }
     });
 }
 }

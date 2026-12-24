@@ -3,6 +3,7 @@
 #include "nozzle_temperature.hpp"
 #include "nozzle_throat.hpp"
 #include <optional>
+#include <functional>
 namespace ethermo {
 // The frozen composition includes every phase present at the freeze point.
 // Only the gas contributes to volume. Extensive values use the request's mass basis.
@@ -64,7 +65,10 @@ struct FrozenThroatSections { NozzleThroatResult throat; std::vector<FrozenThroa
 // Recomputes the throat internally. Numeric pressures must be below chamber
 // pressure and distinguishable from the throat; area ratio 1 returns the
 // equilibrium throat, not a frozen state.
-FrozenThroatSections solve_nozzle_frozen_throat_sections(const NozzleRequest&,const std::vector<FrozenThroatTarget>&,const std::vector<Species>&,FrozenFlowOptions = {});
+// A gas-only estimate may need a full equilibrium check before freezing.
+using GasThroatCheck=std::function<void(const NozzleResult&,double&)>;
+FrozenThroatSections solve_nozzle_frozen_throat_sections(const NozzleRequest&,const std::vector<FrozenThroatTarget>&,
+        const std::vector<Species>&,FrozenFlowOptions = {},const GasThroatCheck& = {});
 struct FrozenTfrCriticalSection {
     std::optional<NozzleResult> equilibrium;
     std::optional<FrozenNozzleResult> frozen;

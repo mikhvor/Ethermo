@@ -1,15 +1,118 @@
 #include "nozzle_throat.hpp"
+#include "ideal_equilibrium.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <limits>
 #include <optional>
+#include <set>
 #include <stdexcept>
 namespace ethermo {
+struct SoundPhaseChange final : std::runtime_error { using std::runtime_error::runtime_error; };
+static std::set<std::string> active_condensates(const NozzleResult& v) {
+ std::set<std::string> active;
+ for(const auto& item:v.exit.tp_result.amounts)
+  if(item.condensed && item.moles>0)active.insert(item.name);
+ return active;
+}
+double detail::verify_throat_sound(const NozzleResult& center,double basis_kg,double step,
+        const std::function<NozzleResult(double)>& probe) {
+ const double v=center.exit.tp_result.properties.ideal_gas_volume_m3/basis_kg;
+ auto derivative=[&](double delta){
+  auto l=probe(-delta),r=probe(delta);
+  if(active_condensates(l)!=active_condensates(center) || active_condensates(r)!=active_condensates(center))
+   throw SoundPhaseChange("Throat sound derivative crosses a phase transition");
+  const double vl=l.exit.tp_result.properties.ideal_gas_volume_m3/basis_kg,vr=r.exit.tp_result.properties.ideal_gas_volume_m3/basis_kg;
+  const double dp=r.exit.tp_result.pressure_Pa-l.exit.tp_result.pressure_Pa,dv=vr-vl;
+  if(!std::isfinite(dv)||!(dv<0)||std::abs(dv)<=1e-8*v || !std::isfinite(dp)||dp<=0)throw std::runtime_error("Throat sound derivative is not resolved");
+  const double a2=-v*v*dp/dv;if(!std::isfinite(a2)||a2<=0)throw std::runtime_error("Invalid throat sound derivative");
+  return std::array<double,3>{std::sqrt(a2),l.mass_flux_kg_m2_s,r.mass_flux_kg_m2_s};
+ };
+ const auto coarse=derivative(step),fine=derivative(step/2);
+ if(std::abs(coarse[0]/fine[0]-1)>2e-3 || std::abs(center.velocity_m_s/fine[0]-1)>2e-3 ||
+    !(center.mass_flux_kg_m2_s>fine[1] && center.mass_flux_kg_m2_s>fine[2]))
+  throw std::runtime_error("Throat maximum or sound speed is numerically indeterminate");
+ return fine[0];
+}
 namespace {
 using PressureProbe=std::function<NozzleResult(double)>;
+// The maximum can coincide with the onset of a new condensate. In
+// that case the two limits of dV/dP must be checked independently.
+std::optional<NozzleThroatResult> condensation_peak(const NozzleRequest& input,
+        const PressureProbe& evaluate,double lo,double hi,double sampled_flux) {
+ const double p0=input.chamber.pressure_Pa;
+ auto low=evaluate(lo),high=evaluate(hi);
+ const auto liquid=active_condensates(low);
+ if(liquid.size()!=1 || !active_condensates(high).empty())return {};
+ const double initial_lo=lo,initial_hi=hi;
+ for(int i=0;i<32 && hi-lo>1e-6;++i) {
+  // A probe exactly at saturation can have indeterminate phase
+  // stability. Only fully verified states may move either endpoint.
+  bool progress=false;
+  for(double fraction:{.5,.25,.75,.125,.875}) {
+   const double mid=lo+(hi-lo)*fraction;
+   NozzleResult point;
+   try {point=evaluate(mid);}
+   catch(const MXPhaseIndeterminate&) {continue;}
+   const auto phases=active_condensates(point);
+   if(phases==liquid){lo=mid;low=std::move(point);}
+   else if(phases.empty()){hi=mid;high=std::move(point);}
+   else return {};
+   progress=true;break;
+  }
+  if(!progress)break;
+ }
+ // Check that the limits coincide in state and composition. Never label
+ // a discontinuity in enthalpy, phase amount or mass flux as a maximum.
+ const auto& left=low.exit.tp_result;
+ const auto& right=high.exit.tp_result;
+ const auto near=[](double a,double b) {
+  return std::abs(a-b)<=1e-5*std::max({1.,std::abs(a),std::abs(b)});
+ };
+ if(hi-lo>7e-6 || left.amounts.size()!=right.amounts.size() || !near(left.temperature_K,right.temperature_K) ||
+    !near(left.properties.enthalpy_J,right.properties.enthalpy_J) ||
+    !near(left.properties.ideal_gas_volume_m3,right.properties.ideal_gas_volume_m3) ||
+    !near(low.mass_flux_kg_m2_s,high.mass_flux_kg_m2_s) ||
+    high.mass_flux_kg_m2_s<sampled_flux)return {};
+ double total=0;
+ for(const auto& item:right.amounts)total+=item.moles;
+ for(const auto& item:left.amounts) {
+  const auto it=std::find_if(right.amounts.begin(),right.amounts.end(),
+                             [&](const auto& a){return a.name==item.name;});
+  if(it==right.amounts.end() || std::abs(item.moles-it->moles)>1e-5*total)return {};
+ }
+ const auto limit=[&](const NozzleResult& edge,double x,double step)->std::optional<double> {
+  const double v=edge.exit.tp_result.properties.ideal_gas_volume_m3/input.basis_kg;
+  const double p=edge.exit.tp_result.pressure_Pa;
+  const auto sample=[&](double d) {
+   const auto state=evaluate(x+d);
+   if(active_condensates(state)!=active_condensates(edge) ||
+      !(state.mass_flux_kg_m2_s<edge.mass_flux_kg_m2_s && state.mass_flux_kg_m2_s<high.mass_flux_kg_m2_s))
+    return 0.;
+   return state.exit.tp_result.properties.ideal_gas_volume_m3/input.basis_kg;
+  };
+  const double a=sample(step/2),b=sample(step),c=sample(step*2);
+  if(!(a>0 && b>0 && c>0))return {};
+  // Three-point one-sided dV/dln(P) at two resolutions.
+  const double coarse=(4*b-3*v-c)/(2*step),fine=(4*a-3*v-b)/step;
+  if(!(coarse<0 && fine<0) || std::abs(coarse/fine-1)>2e-4)return {};
+  const double speed=std::sqrt(-v*v*p/fine);
+  const double other=std::sqrt(-v*v*p/coarse);
+  if(!std::isfinite(other) || !(step<0 ? std::max(speed,other)<std::min(low.velocity_m_s,high.velocity_m_s)
+                                       : std::min(speed,other)>std::max(low.velocity_m_s,high.velocity_m_s)))return {};
+  if(!std::isfinite(speed) || speed<=0)return {};
+  return speed;
+ };
+ if(lo-.002<=initial_lo || hi+.002>=initial_hi)return {};
+ const auto lower=limit(low,lo,-.001),upper=limit(high,hi,.001);
+ if(!lower || !upper)return {};
+ // Freeze at the verified gas-side limit. No single sonic speed
+ // represents this maximum at a change in the active phases.
+ return NozzleThroatResult{std::move(high),std::nullopt,{p0*std::exp(lo),p0*std::exp(hi)},
+                            {},ThroatSoundLimits{*lower,*upper}};
+}
 NozzleThroatResult calculate(const NozzleRequest& original,const PressureProbe& callback,
-                             ThroatTrace* trace=nullptr,const PressureProbe& edge_probe={}) {
+                             ThroatTrace* trace=nullptr,const PressureProbe& edge_probe={},bool condensation=false) {
  CalculationBudget local(CalculationBudget::Clock::now()+std::chrono::seconds(5));
  if(original.budget && original.chamber.budget && original.budget!=original.chamber.budget)throw std::runtime_error("Conflicting throat budgets");
  const auto* budget=original.budget?original.budget:(original.chamber.budget?original.chamber.budget:&local);
@@ -103,6 +206,11 @@ NozzleThroatResult calculate(const NozzleRequest& original,const PressureProbe& 
  if(maxima.size()==1) {
   const auto k=maxima.front();
   lo=points[k-1].x;hi=points[k+1].x;
+  if(condensation) {
+   const auto at=[&](double x){return evaluate(x,ThroatProbeStage::refine);};
+   if(auto peak=condensation_peak(original,at,lo,hi,points[k].state->mass_flux_kg_m2_s))
+    return std::move(*peak);
+  }
  } else if(maxima.empty() && only_temperature_failures && first!=points.begin() && last.base()==points.end()){
   for(auto it=first+1;it!=points.end();++it)
    if(!(it->state->mass_flux_kg_m2_s<(it-1)->state->mass_flux_kg_m2_s))
@@ -148,21 +256,24 @@ NozzleThroatResult calculate(const NozzleRequest& original,const PressureProbe& 
  for(unsigned i=0;i<20;++i){budget->checkpoint();if(a.mass_flux_kg_m2_s<b.mass_flux_kg_m2_s){lo=x1;x1=x2;a=std::move(b);x2=lo+phi*(hi-lo);b=evaluate(x2,ThroatProbeStage::refine);}else{hi=x2;x2=x1;b=std::move(a);x1=hi-phi*(hi-lo);a=evaluate(x1,ThroatProbeStage::refine);}}
  const double x=(lo+hi)/2;auto center=evaluate(x,ThroatProbeStage::center);
  if(!(x-.01>initial_lo && x+.01<initial_hi))throw std::runtime_error("Throat derivative probes exceed the verified local bracket");
- const double v=center.exit.tp_result.properties.ideal_gas_volume_m3/original.basis_kg;
- auto derivative=[&](double delta){
-  auto l=evaluate(x-delta,ThroatProbeStage::derivative),r=evaluate(x+delta,ThroatProbeStage::derivative);
-  const double vl=l.exit.tp_result.properties.ideal_gas_volume_m3/original.basis_kg,vr=r.exit.tp_result.properties.ideal_gas_volume_m3/original.basis_kg;
-  const double dp=r.exit.tp_result.pressure_Pa-l.exit.tp_result.pressure_Pa,dv=vr-vl;
-  if(!std::isfinite(dv)||!(dv<0)||std::abs(dv)<=1e-8*v || !std::isfinite(dp)||dp<=0)throw std::runtime_error("Throat sound derivative is not resolved");
-  const double a2=-v*v*dp/dv;if(!std::isfinite(a2)||a2<=0)throw std::runtime_error("Invalid throat sound derivative");
-  return std::array<double,3>{std::sqrt(a2),l.mass_flux_kg_m2_s,r.mass_flux_kg_m2_s};
- };
- const auto coarse=derivative(.01),fine=derivative(.005);
- if(std::abs(coarse[0]/fine[0]-1)>2e-3 || std::abs(center.velocity_m_s/fine[0]-1)>2e-3 ||
-    !(center.mass_flux_kg_m2_s>fine[1] && center.mass_flux_kg_m2_s>fine[2]))
-  throw std::runtime_error("Throat maximum or sound speed is numerically indeterminate");
- NozzleThroatResult out{std::move(center),fine[0],{p0*std::exp(initial_lo),p0*std::exp(initial_hi)},
+ double sound=0,step=.01;
+ for(;;step/=2) {
+  try {
+   sound=detail::verify_throat_sound(center,original.basis_kg,step,[&](double offset) {
+    return evaluate(x+offset,ThroatProbeStage::derivative);
+   });
+   break;
+  } catch(const SoundPhaseChange&) {
+   if(!condensation || step<1e-8)throw;
+   budget->checkpoint();
+  }
+ }
+ NozzleThroatResult out{std::move(center),sound,{p0*std::exp(initial_lo),p0*std::exp(initial_hi)},
   {"Observed local gas-flow maximum only. Scan covers 0.01–0.98 of chamber pressure; failed probes split the scan and are not physical boundaries. Stability, existence and uniqueness between probes and outside the reported local bracket are not established."}};
+ if(condensation) {
+  out.warnings.clear();
+  if(step<.01)out.warnings.push_back("Frex. Шаг проверки скорости звука уменьшен для сохранения фаз. Обе оценки согласуются.");
+ }
  for(auto& warning:out.state.warnings) {
   const std::string text="throat, condensed volume and freezing are not modeled";
   const auto pos=warning.find(text);
@@ -176,8 +287,8 @@ NozzleThroatResult solve_nozzle_throat_strict(const NozzleRequest& request,const
  try{return calculate(request,evaluator,&trace);}
  catch(const CalculationCancelled& e){trace.interrupted=true;trace.interruption_reason=e.reason();throw;}
 }
-NozzleThroatResult solve_nozzle_throat_with_evaluator(const NozzleRequest& request,const std::function<NozzleResult(double)>& evaluator) {
- return calculate(request,evaluator);
+NozzleThroatResult solve_nozzle_throat_with_evaluator(const NozzleRequest& request,const std::function<NozzleResult(double)>& evaluator,bool condensation) {
+ return calculate(request,evaluator,nullptr,{},condensation);
 }
 NozzleThroatResult solve_nozzle_throat(const NozzleRequest& original,const std::vector<Species>& data) {
  CalculationBudget local(CalculationBudget::Clock::now()+std::chrono::seconds(5));

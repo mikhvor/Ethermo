@@ -206,6 +206,7 @@ static PSResult solve_pure_ps_impl(const PSRequest& request,const std::vector<Sp
     PSResult result;
     if(request.ionized) {
         IonMXInverseRequest q{request.pressure_Pa,request.entropy_J_per_K,request.minimum_K,request.maximum_K,request.element_moles,filtered.candidates,request.budget};
+        q.refine_entropy=request.refine_entropy;
         auto x=solve_ion_mx_inverse(q,IonMXProperty::entropy,data,base.gas_species,base.condensed_groups,ids,evaluate,200,domain);
         result.tp_result=std::move(x.tp_result);result.target_entropy_J_per_K=x.target;result.entropy_residual_J_per_K=x.residual;
         result.entropy_scale_J_per_K=x.scale;result.temperature_bracket_K=x.temperature_bracket_K;result.iterations=x.iterations;
