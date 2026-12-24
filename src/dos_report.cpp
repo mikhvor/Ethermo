@@ -8483,7 +8483,7 @@ std::string dos_report(const DosResult& r) {
             for(size_t k=0;k<p.nozzle_condition_requests.size();++k) {
                 o<<"  "<<k+1<<": ";
                 const auto& value=p.nozzle_condition_requests[k];
-                if(value)o<<outlet_kind(r.job)<<'='<<*value<<(r.job.nozzle_ratio_kind ? "" : " МПа");
+                if(value)o<<outlet_kind(r.job)<<'='<<report_coordinate(*value)<<(r.job.nozzle_ratio_kind ? "" : " МПа");
                 else o<<"KP";
                 const auto status=outlet_status(p,r.job,k);
                 if(status.section)o<<" — рассчитано";
@@ -8712,8 +8712,8 @@ std::string dos_report(const DosResult& r) {
         }
         if(p.freeze_temperature_info) {
             const auto& info=*p.freeze_temperature_info;
-            o<<"Tfr, K = "<<*r.job.freeze_temperature_K;
-            if(info.pressure_Pa && info.temperature_K)o<<"; точка замораживания: P, "<<(technical?"ата":"МПа")<<" = "<<*info.pressure_Pa/(technical?98066.5:1e6)<<"; T, K = "<<*info.temperature_K;
+            o<<"Tfr, K = "<<report_coordinate(*r.job.freeze_temperature_K);
+            if(info.pressure_Pa && info.temperature_K)o<<"; точка замораживания: P, "<<(technical?"ата":"МПа")<<" = "<<report_coordinate(*info.pressure_Pa/(technical?98066.5:1e6))<<"; T, K = "<<report_coordinate(*info.temperature_K);
             if(info.entropy_residual_J_per_K)o<<"; невязка энтропии, "<<(technical?"ккал/(кг·K)":"Дж/(кг·K)")<<" = "<<*info.entropy_residual_J_per_K/(technical?4184:1);
             o<<'\n';
             for(const auto& warning:info.warnings)o<<"ПРЕДУПРЕЖДЕНИЕ: "<<warning<<'\n';
@@ -8724,11 +8724,11 @@ std::string dos_report(const DosResult& r) {
                 if(selected.tfr_critical)o<<"СОПЛО: КРИТИЧЕСКОЕ СЕЧЕНИЕ (ПРИБЛИЖЕНИЕ ПО ЭНТАЛЬПИИ); ";
                 if(selected.reference_enthalpy_J)o<<"Опорная равновесная энтальпия, Дж/кг = "<<*selected.reference_enthalpy_J<<'\n';
                 if(selected.tfr_critical_detail && selected.tfr_critical_detail->requested_area_ratio && selected.tfr_critical_detail->actual_area_ratio)
-                    o<<"СОПЛО: отношение площади к критической = "<<*selected.tfr_critical_detail->actual_area_ratio<<"; задано = "<<*selected.tfr_critical_detail->requested_area_ratio<<'\n';
+                    o<<"СОПЛО: отношение площади к критической = "<<*selected.tfr_critical_detail->actual_area_ratio<<"; задано = "<<report_coordinate(*selected.tfr_critical_detail->requested_area_ratio)<<'\n';
                 if(selected.frozen_throat_detail && selected.frozen_throat_detail->requested_area_ratio && selected.frozen_throat_detail->actual_area_ratio)
-                    o<<"СОПЛО: отношение площади к критической = "<<*selected.frozen_throat_detail->actual_area_ratio<<"; задано = "<<*selected.frozen_throat_detail->requested_area_ratio<<'\n';
-                o<<(selected.frozen_at_temperature?"СОПЛО: СОСТАВ ЗАМОРОЖЕН ПРИ Tfr; P выхода, ":selected.frozen_throat_detail?"СОПЛО: ЗАМОРОЖЕННЫЙ СОСТАВ ГОРЛА; P выхода, ":"СОПЛО: ЗАМОРОЖЕННЫЙ СОСТАВ КАМЕРЫ; P выхода, ")<<(technical?"ата":"МПа")<<" = "<<x.pressure_Pa/(technical?98066.5:1e6)
-                 <<"; T выхода, K = "<<x.temperature_K<<"\nЭнтальпия, "<<(technical?"ккал/кг":"кДж/кг")<<" = "<<x.enthalpy_J/(technical?4184:1000)
+                    o<<"СОПЛО: отношение площади к критической = "<<*selected.frozen_throat_detail->actual_area_ratio<<"; задано = "<<report_coordinate(*selected.frozen_throat_detail->requested_area_ratio)<<'\n';
+                o<<(selected.frozen_at_temperature?"СОПЛО: СОСТАВ ЗАМОРОЖЕН ПРИ Tfr; P выхода, ":selected.frozen_throat_detail?"СОПЛО: ЗАМОРОЖЕННЫЙ СОСТАВ ГОРЛА; P выхода, ":"СОПЛО: ЗАМОРОЖЕННЫЙ СОСТАВ КАМЕРЫ; P выхода, ")<<(technical?"ата":"МПа")<<" = "<<report_coordinate(x.pressure_Pa/(technical?98066.5:1e6))
+                 <<"; T выхода, K = "<<report_coordinate(x.temperature_K)<<"\nЭнтальпия, "<<(technical?"ккал/кг":"кДж/кг")<<" = "<<x.enthalpy_J/(technical?4184:1000)
                  <<"\nЭнтропия, "<<(technical?"ккал/(кг·K)":"Дж/(кг·K)")<<" = "<<x.entropy_J_per_K/(technical?4184:1)
                  <<"\nОбъём газа, м³/кг = "<<x.ideal_gas_volume_m3<<"\nСкорость выхода, м/с = "<<f.velocity_m_s
                  <<"\nМассовый расход на площадь, кг/(м²·с) = "<<f.mass_flux_kg_m2_s<<"\nУдельная площадь, м²·с/кг = "<<f.specific_area_m2_s_kg
@@ -8744,7 +8744,7 @@ std::string dos_report(const DosResult& r) {
             const auto& exit=section.exit.tp_result;
             if(selected.sound_speed_m_s && exit.gas_only_condensed_volume_ignored)
                 o<<"СОПЛО: ДВУХФАЗНОЕ ПРИБЛИЖЕНИЕ — объём конденсата и скольжение фаз не учитываются; расход, площадь и импульс приближённые.\n";
-            o<<((selected.sound_speed_m_s||selected.sound_limits||selected.tfr_critical)?"СОПЛО: КРИТИЧЕСКОЕ СЕЧЕНИЕ; P выхода, ":"СОПЛО: P выхода, ")<<(technical?"ата":"МПа")<<" = "<<exit.pressure_Pa/(technical?98066.5:1e6)<<"; T выхода, K = "<<exit.temperature_K
+            o<<((selected.sound_speed_m_s||selected.sound_limits||selected.tfr_critical)?"СОПЛО: КРИТИЧЕСКОЕ СЕЧЕНИЕ; P выхода, ":"СОПЛО: P выхода, ")<<(technical?"ата":"МПа")<<" = "<<report_coordinate(exit.pressure_Pa/(technical?98066.5:1e6))<<"; T выхода, K = "<<report_coordinate(exit.temperature_K)
              <<"\nСкорость выхода, м/с = "<<section.velocity_m_s<<"\nМассовый расход на площадь, кг/(м²·с) = "<<section.mass_flux_kg_m2_s
              <<"\nУдельная площадь, м²·с/кг = "<<section.specific_area_m2_s_kg<<"\nВакуумная эффективная скорость, м/с = "<<section.vacuum_velocity_m_s
              <<"\nВакуумный удельный импульс, с = "<<section.vacuum_isp_s<<"\nНевязка энтропии, "<<(technical?"ккал/(кг·K)":"Дж/(кг·K)")<<" = "<<(technical?section.exit.entropy_residual_J_per_K/4184:section.exit.entropy_residual_J_per_K);
@@ -8754,9 +8754,9 @@ std::string dos_report(const DosResult& r) {
             else if(selected.sound_speed_m_s)o<<(exit.gas_only_condensed_volume_ignored?"\nЭффективная равновесная скорость двухфазной модели, м/с = ":"\nСкорость звука по локальной изоэнтропе, м/с = ")<<*selected.sound_speed_m_s;
             if(selected.reference_enthalpy_J)o<<"\nОпорная равновесная энтальпия, Дж/кг = "<<*selected.reference_enthalpy_J;
             if(selected.tfr_critical_detail && selected.tfr_critical_detail->requested_area_ratio && selected.tfr_critical_detail->actual_area_ratio)
-                o<<"\nОтношение площади к критической = "<<*selected.tfr_critical_detail->actual_area_ratio<<"; задано = "<<*selected.tfr_critical_detail->requested_area_ratio;
+                o<<"\nОтношение площади к критической = "<<*selected.tfr_critical_detail->actual_area_ratio<<"; задано = "<<report_coordinate(*selected.tfr_critical_detail->requested_area_ratio);
             if(selected.area_result) {const auto& area=*selected.area_result;
-                o<<"\nОтношение площади к критической = "<<area.actual_area_ratio<<"; задано = "<<area.requested_area_ratio<<"; относительная невязка = "<<area.relative_residual;
+                o<<"\nОтношение площади к критической = "<<area.actual_area_ratio<<"; задано = "<<report_coordinate(area.requested_area_ratio)<<"; относительная невязка = "<<area.relative_residual;
                 for(const auto& w:area.warnings)o<<"\nПРЕДУПРЕЖДЕНИЕ: "<<w;
             }
             print_nozzle_composition(exit.amounts,exit.properties.ideal_gas_volume_m3,exit.pressure_Pa);

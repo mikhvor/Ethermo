@@ -4593,6 +4593,19 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         assert conditions[3]["kind"]=="DOTH" and conditions[3]["requested_ratio"]==-2
         report=job(mixed,"--dos-output").stdout.decode("utf-8")
         assert "DOTH=0 — ноль пропущен" in report and "DOTH=-2 — ошибка" in report and "DOTH=3 — рассчитано" in report
+    # Adjacent machine values on opposite sides of the input checks must
+    # remain distinct when copying a condition back from the text report.
+    for kind in ("FOTH","DOTH"):
+        src=f"<Noion>P=.2,T=2000,{kind}=.9999999999999999,1,2,(100%N2);"
+        report=job(src,"--dos-output").stdout.decode("utf-8")
+        assert f"{kind}=0.9999999999999999 — ошибка" in report
+        assert f"{kind}=1 — рассчитано" in report
+    for mode in ("Noion","Noion<Frex"):
+        src=f"<{mode}>P=.2,T=2000,PA=.1,.10000000000000003,.20000000000000004,[Ar]=1;"
+        report=job(src,"--dos-output").stdout.decode("utf-8")
+        assert "PA=0.20000000000000004 МПа — ошибка" in report
+        assert "PA=0.10000000000000003 МПа — рассчитано" in report
+        assert "P выхода, МПа = 0.10000000000000003;" in report
     pts=parsed(job("<Noion>P=.2,.3,T=2000,PA=.25,[Ar]=1;"),3)["points"]
     assert [p["status"] for p in pts]==["error","ok"] and "nozzle" not in pts[0]
     assert pts[0]["nozzle_condition_results"][0]["status"]=="error"
