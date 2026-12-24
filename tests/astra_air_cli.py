@@ -1133,10 +1133,17 @@ def check_ion_bas_constraints(invoke, bas, data, rows):
     assert grid["excluded_species"][0]["resolved"] == "C(c)"
     first, second = grid["points"]
     assert first["status"] == "ok" and "C+" in first["candidates"]
-    assert second["status"] == "error" and "DEL/FIX" in second["error"] and "result" not in second, second
+    assert second["status"] == "ok" and second["thermodynamic_data"]["kind"] == "NASA9_pinned", second
     assert any("C+" in w and "NASA" in w for w in second["warnings"])
     for point in (first, second):
         assert not {"C(c)", "C(gr)"}.intersection(point["candidates"])
+    # The excluded graphite would bind most of the carbon at this point.
+    bas.unlink()
+    with_graphite = invoke("<Ion>P=.1,T=3000,(10%C),(90%Ar);", expected=0)
+    assert any(row["name"] == "C(gr)" and row["amount_mol"] > 8
+               for row in with_graphite["points"][0]["result"]["species"])
+    reference = invoke("<Ion>P=.1,T=3000,(10%C),(90%Ar),DEL=K*C;", expected=0)
+    same_state(second["result"], reference["points"][0]["result"])
     bas.write_bytes(ionized)
     mix = "(50%Xe),(50%Ar)"
     for constraint, excluded, fixed in (
