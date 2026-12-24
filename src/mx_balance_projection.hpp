@@ -16,6 +16,7 @@ struct MXBalanceProjection {
     const std::vector<int>& elements;
     const std::vector<const Species*>& ordered;
     const FixedPhaseFeed* pinned_feed{};
+    size_t fixed_gases{};
 
     using Values=std::vector<double>;
 
@@ -24,8 +25,18 @@ struct MXBalanceProjection {
     template<class Trial>
     void apply(Trial& trial,const std::vector<size_t>& active,const Values& x,double scale,
                std::optional<PhaseBalances>& cached) const {
-        const size_t m=elements.size();
+        const size_t m=elements.size()+fixed_gases;
         const auto& phases=trial.phases;
+        const size_t gas_count=phases.front().x.size();
+        if(fixed_gases>gas_count || x.size()!=m+active.size())
+            throw TPNumericalError("Invalid projected MX coordinates");
+        const size_t free_gas=gas_count-fixed_gases;
+        // A pinned gas participates in the charge equation but has
+        // its own amount coordinate instead of physical atom counts.
+        const auto coefficient=[&](size_t i,size_t j) {
+            if(i>=free_gas && i<gas_count)return j==elements.size()+i-free_gas ? 1. : 0.;
+            return j<elements.size() ? ordered[i]->atoms[elements[j]] : 0.;
+        };
         std::vector<size_t> position(phases.size(),active.size());
         for(size_t k=0;k<active.size();++k)position[active[k]]=k;
         Values weights;
@@ -37,6 +48,14 @@ struct MXBalanceProjection {
         if(weights.size()!=ordered.size())throw TPNumericalError("Invalid projected MX dimensions");
         // Keep the basis fixed during a line search. Reordering it on a
         // small trial step would compare residuals of different equations.
+        if(!cached && fixed_gases) {
+            auto mobile=ordered;
+            auto amounts=weights;
+            mobile.erase(mobile.begin()+free_gas,mobile.begin()+gas_count);
+            amounts.erase(amounts.begin()+free_gas,amounts.begin()+gas_count);
+            cached=phase_balances(request,elements,{mobile,{}},{{},{}},{},amounts,PhaseBalanceMode::solve,pinned_feed);
+            for(auto& row:cached->vapor)row.difference.insert(row.difference.begin()+free_gas,fixed_gases,0.);
+        }
         if(!cached)cached=phase_balances(request,elements,{ordered,{}},{{},{}},{},weights,PhaseBalanceMode::solve,pinned_feed);
         const auto& basis=*cached;
         // d(phi)/d(lambda) follows from the neutral gas equation sum(z*x)=0.
@@ -50,7 +69,7 @@ struct MXBalanceProjection {
             for(size_t i=0;i<gas.x.size();++i)if(const double z=ordered[i]->charge) {
                 const double w=z*(gas.x[i]/largest);
                 second+=w*z;
-                for(size_t j=0;j<m;++j)charge_slope[j]-=w*ordered[i]->atoms[elements[j]];
+                for(size_t j=0;j<m;++j)charge_slope[j]-=w*coefficient(i,j);
             }
             for(auto& d:charge_slope)d/=second;
         }
@@ -83,7 +102,7 @@ struct MXBalanceProjection {
                     const double divisor=d>0 ? positive : negative;
                     gradient[m+k]+=d*fraction/divisor;
                     for(size_t j=0;j<m;++j)
-                        gradient[j]+=(term/divisor)*(ordered[a]->atoms[elements[j]]-phase.mean[j]+
+                        gradient[j]+=(term/divisor)*(coefficient(a,j)-phase.mean[j]+
                                                       ordered[a]->charge*charge_slope[j]);
                 }
             }

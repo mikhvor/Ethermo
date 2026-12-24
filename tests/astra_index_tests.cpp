@@ -2107,6 +2107,22 @@ void check_closed_mx_pair(const std::filesystem::path& path) {
                       std::abs(ion.properties.enthalpy_J+(by_volume ? 3411425.39773468 : 3411425.35657436))<1e-4 &&
                       std::abs(ion.properties.entropy_J_per_K-(by_volume ? 1739.61516954 : 1770.79259204))<1e-6,
                       "charged vapor pressure or thermodynamic properties");
+                // Contributions of Mg and CuO(c) cancel exactly. Neither
+                // fixed amount may hide a trace in the remaining feed.
+                const auto mixed=run(by_volume ? "V=.1" : "P=.1","2,[Ar]=1",
+                                     ",FIX=+1*Ar-.1,Mg-.125,K*CuO-.125");
+                const auto& gas=direct_state(mixed.points.at(0));
+                double deficit=0,excess=0;
+                for(const auto& a:gas.amounts) {
+                    if(a.name=="Mg" || a.name=="CuO(c)")continue;
+                    const auto& b=find_species(mixed.job.mx_catalog->species,a.name).atoms;
+                    const double term=a.moles*(b[*element_index("O")]-b[*element_index("Mg")]-b[*element_index("Ca")]);
+                    if(term>0)excess+=term;
+                    else deficit-=term;
+                }
+                check(amount(gas,"Ar+")==.1 && amount(gas,"Mg")==.125 && amount(gas,"CuO(c)")==.125 &&
+                      excess>0 && excess<1e-15 && std::abs(deficit/excess-1)<1e-8,
+                      "fixed cation and condensed oxide masked a trace imbalance");
             }
             // The first volume estimate may favor Mg(c) although the
             // converged pressure is just below its stability threshold.
@@ -2210,6 +2226,44 @@ void check_paired_salt_solutions(const std::filesystem::path& path) {
             check(std::abs(amount(state,"K")/(volume?4.42269016e-10:2.58865010e-9)-1)<1e-8 &&
                   std::abs(amount(state,"Cl")/(volume?8.14811388e-10:4.77052289e-9)-1)<1e-8,
                   "lost atomic vapor over two salts");
+        if(mode=="Ion") {
+            // With fixed Ar+ the free gas has a net negative charge.
+            // Independent halide activities and the charge equation give
+            // both anions. Dropping even F- violates charge tolerance.
+            const auto pinned=run("T=600,850,1100,[K]=1,[Na]=1,[Cl]=1,[F]=1,[Ar]=1,"
+                                  "MX1=k*K1F,k*NaF,MX2=k*K1Cl,k*NaCl,FIX=+1*Ar-.1;");
+            check(pinned.points.size()==3,"missing fixed-ion salt point");
+            for(const auto& pt:pinned.points) {
+                const auto& ions=direct_state(pt);
+                check(amount(ions,"Ar+")==.1 && amount(ions,"F-")>0 &&
+                      std::abs(ions.charge_residual_mol)<1e-12 && ions.max_kkt_residual<1e-9,
+                      "invalid charge over two salt solutions");
+            }
+            const auto& ions=direct_state(pinned.points.back());
+            check(std::abs(amount(ions,"e-")-(volume?.095875161181:.090237334206))<1e-10 &&
+                  std::abs(amount(ions,"Cl-")-(volume?.0041248231533:.0097626287124))<1e-10 &&
+                  std::abs(amount(ions,"F-")/(volume?1.56655780e-8:3.70811694e-8)-1)<1e-7 &&
+                  std::abs(amount(ions,"KF(c)")-(volume?1.1858603666:1.1857166057))<1e-8 &&
+                  std::abs(amount(ions,"KCl(c)")-(volume?5.2001373691:5.1870490594))<1e-8 &&
+                  std::abs(ions.pressure_Pa-(volume?594139.81786249:100000.))<.0002 &&
+                  std::abs(ions.properties.ideal_gas_volume_m3-(volume?.1:.59548243525335))<1e-9,
+                  "fixed ion halide partition");
+            // FIX of neutral K removes the atomic partial pressure
+            // needed for its starting potential. The molecular gases
+            // must still participate in the free material balances.
+            for(const auto* extra:{"K-.01","+1*Na-.1"}) {
+                const auto mixed=run("T=600,1100,[K]=1,[Na]=1,[Cl]=1,[F]=1,[Ar]=1,"
+                    "MX1=k*K1F,k*NaF,MX2=k*K1Cl,k*NaCl,FIX=+1*Ar-.1,"+std::string(extra)+";");
+                check(mixed.points.size()==2,"missing mixed FIX temperature");
+                for(const auto& pt:mixed.points) {
+                    const auto& gas=direct_state(pt);
+                    check(amount(gas,"Ar+")==.1 && amount(gas,"KCl")>0 &&
+                          (extra[0]=='K' ? amount(gas,"K")==.01 : amount(gas,"Na+")==.1) &&
+                          std::abs(gas.charge_residual_mol)<1e-12 && gas.max_kkt_residual<1e-9,
+                          "fixed gases changed in the molecular start");
+                }
+            }
+        }
         // Removing the metal halide gases lets the ordinary Newton
         // start meet bulk tolerances with a spurious trace composition.
         const auto restricted=run("T=850,[K]=1,[Na]=1,[Cl]=1,[F]=1,[Ar]=1,"

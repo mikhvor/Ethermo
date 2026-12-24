@@ -115,13 +115,12 @@ inline std::array<double,3> solution_triple(const ElementVector& atoms,const std
 // fictitious vapor, or with the wrong sign of a very small excess.
 inline void check_binary_traces(const Request& req,const IdealTPRequest& request,
         const std::vector<int>& active_elements,const std::vector<int>& recovered_core,
-        const std::vector<const Species*>& ordered,const Result& result,double gas_moles,
-        bool neutral_feed=true){
+        const std::vector<const Species*>& ordered,const Result& result,double gas_moles){
  if(active_elements.size()<3)return;
  std::vector<int> core=recovered_core;
  // A conventional start may converge on bulk balances before resolving
  // the vapor traces. Certify the same output regardless of starting point.
- if(neutral_feed && active_elements.size()>3 &&
+ if(active_elements.size()>3 &&
     std::count_if(request.condensed_groups.begin(),request.condensed_groups.end(),
         [](const auto& group){return group.size()>1;})==2) {
   if(core.empty()) {
@@ -260,7 +259,7 @@ template<class Kernel,class Phases>
 auto retry_from_pure(Kernel& kernel,const Phases& phases,std::vector<double> b,
         const std::vector<const Species*>& ordered,const std::vector<size_t>& groups,
         const Result& pure,const Request& req,const std::vector<int>& elements,std::vector<int>& core,
-        const FixedPhaseFeed* pinned_feed){
+        const FixedPhaseFeed* pinned_feed,const ElementVector* remaining=nullptr){
  // An unavailable initial guess says nothing about singularity. Let
  // the caller keep the original failure until an iteration starts.
  const auto fail=[](){throw TPNumericalError("MX pure-phase start unavailable");};
@@ -287,17 +286,61 @@ auto retry_from_pure(Kernel& kernel,const Phases& phases,std::vector<double> b,
   n[groups[i]]+=a.moles;
  }
  if(!(n[0]>0) || !std::isfinite(n[0]))fail();
- std::vector<double> lambda(elements.size(),INFINITY);
+ if(b.size()<elements.size())fail();
+ const size_t fixed=b.size()-elements.size();
+ if(fixed && (!req.ionized || fixed>=gas_count || !paired))fail();
+ std::vector<double> lambda(b.size(),INFINITY);
  const double pressure_term=previous ? std::log(pure.pressure_Pa)-std::log(standard_pressure) : phases.front().target;
  const double correction=pressure_term-std::log(n[0]);
+ // Prescribed gases have their own amount coordinates. Use the
+ // electron partial pressure to remove the charge potential from
+ // each prescribed ion's chemical potential.
+ double phi=0;
+ if(fixed) {
+  size_t electron=0;
+  while(electron<gas_count && ordered[electron]->name!="e-")++electron;
+  if(electron==gas_count || !(pure.amounts[electron].moles>0))fail();
+  phi=-phases.front().members[electron].g-std::log(pure.amounts[electron].moles)-correction;
+ }
  for(size_t i=0;i<gas_count;++i){
   if(req.budget)req.budget->checkpoint();
   const auto& atom=phases.front().members[i];
   const auto& a=pure.amounts[i];
+  if(i>=gas_count-fixed) {
+   if(!(a.moles>0))fail();
+   lambda[elements.size()+i-(gas_count-fixed)]=atom.g+std::log(a.moles)+correction-ordered[i]->charge*phi;
+   continue;
+  }
   if(ordered[i]->charge || a.trace || !(a.moles>=std::numeric_limits<double>::min()))continue;
   const auto it=std::find(atom.a.begin(),atom.a.end(),1.);
   if(it==atom.a.end() || std::count_if(atom.a.begin(),atom.a.end(),[](double x){return x>0;})!=1)continue;
   lambda[it-atom.a.begin()]=atom.g+std::log(a.moles)+correction;
+ }
+ // FIX of a monatomic gas removes its free atomic partial pressure.
+ // Recover the missing potential from the most abundant neutral
+ // molecule whose other elemental potentials are already known.
+ if(fixed)while(!std::isfinite(kernel.norm(lambda))) {
+  if(req.budget)req.budget->checkpoint();
+  size_t missing=lambda.size();
+  double largest=0,estimate=0;
+  for(size_t i=0;i<gas_count-fixed;++i) {
+   const auto& amount=pure.amounts[i];
+   if(ordered[i]->charge || amount.trace || !(amount.moles>largest))continue;
+   const auto& gas=phases.front().members[i];
+   size_t unknown=lambda.size();
+   double value=gas.g+std::log(amount.moles)+correction;
+   for(size_t j=0;j<elements.size();++j)if(gas.a[j]) {
+    if(std::isfinite(lambda[j]))value-=gas.a[j]*lambda[j];
+    else if(unknown==lambda.size())unknown=j;
+    else {unknown=lambda.size();break;}
+   }
+   if(unknown==lambda.size() || !std::isfinite(value/gas.a[unknown]))continue;
+   missing=unknown;
+   estimate=value/gas.a[unknown];
+   largest=amount.moles;
+  }
+  if(missing==lambda.size())fail();
+  lambda[missing]=estimate;
  }
  if(!std::isfinite(kernel.norm(lambda)))fail();
  std::vector<size_t> active;
@@ -306,8 +349,13 @@ auto retry_from_pure(Kernel& kernel,const Phases& phases,std::vector<double> b,
   if(!std::isfinite(n[k]) || !(n[k]>=std::numeric_limits<double>::min()))fail();
   active.push_back(k);
  }
- if(core.size()>3) {
-  const MXBalanceProjection projection{req,elements,ordered,pinned_feed};
+ if(core.size()>3 || fixed) {
+  Request free=req;
+  if(fixed) {
+   if(!remaining)fail();
+   free.element_moles=*remaining;
+  }
+  const MXBalanceProjection projection{free,elements,ordered,pinned_feed,fixed};
   return kernel.solve_active(phases,b,scale,std::move(lambda),std::move(n),std::move(active),0,true,&projection);
  }
  return kernel.solve_active(phases,b,scale,std::move(lambda),std::move(n),std::move(active),0,true);

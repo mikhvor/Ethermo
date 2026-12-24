@@ -16,6 +16,9 @@ IdealTPResult solve_ion_ideal_tp(const IdealTPRequest& free,const std::vector<Sp
                                 const std::vector<std::pair<std::string,double>>& fixed,
                                 const ElementVector& total);
 namespace detail {
+IdealTPResult retry_ion_ideal_tp(const IdealTPRequest& free,const std::vector<Species>& data,
+                                 const std::vector<std::pair<std::string,double>>& fixed,
+                                 const ElementVector& total,const Result& previous);
 IdealTPResult saturated_ion_solution_tv(const IdealTPRequest& free,const std::vector<Species>& data,
                                         double volume,const std::vector<std::pair<std::string,double>>& fixed,
                                         const ElementVector& total);

@@ -26,7 +26,7 @@ static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Spec
         ++solutions;
         members+=group.size();
     }
-    const bool paired=retry && solutions==2;
+    const bool paired=(retry || fixed) && solutions==2;
     std::optional<Result> previous;
     auto probe=[&](double logp,const detail::BinaryVolumeStart* seed=nullptr) {
         checkpoint();if(!std::isfinite(logp)||logp<minlog||logp>maxlog)throw TPNumericalError("Ideal V,T pressure is not representable");
@@ -36,7 +36,8 @@ static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Spec
         // potentials. Recheck all phases at the new pressure and fall
         // back to a fresh start if this active set is no longer viable.
         if(previous)try {
-            value=ionized ? detail::retry_ion_ideal_tp(q,data,*previous) :
+            value=fixed ? detail::retry_ion_ideal_tp(q,data,fixed->species,fixed->total,*previous) :
+                  ionized ? detail::retry_ion_ideal_tp(q,data,*previous) :
                             detail::retry_ideal_tp(q,data,*previous);
         } catch(const std::runtime_error&) {
             checkpoint();

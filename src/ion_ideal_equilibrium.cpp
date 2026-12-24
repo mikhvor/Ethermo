@@ -540,7 +540,8 @@ static IdealTPResult solve_ion_ideal_tp_once(const IdealTPRequest& request,const
                                       request.gas_species.size(),inventory,pinned);
  }
  if(volume && constraints && !closed)throw TPSingularError("No verified fixed-ion saturation at prescribed volume");
- auto solved=closed ? std::move(*closed) : pure ? detail::retry_from_pure(kernel,phases,inventory,ordered,group_indices,*pure,req,active_elements,core,request.pinned_feed) :
+ auto solved=closed ? std::move(*closed) : pure ? detail::retry_from_pure(kernel,phases,inventory,ordered,group_indices,*pure,req,active_elements,core,
+                             constraints ? constraints->free.pinned_feed : request.pinned_feed,&remaining) :
     seed ? detail::retry_binary_volume(kernel,phases,inventory,*seed) :
     start==IonStart::atoms ? kernel.from_atoms(phases,inventory,request,data) :
     start==IonStart::saturation ?
@@ -583,26 +584,31 @@ static IdealTPResult solve_ion_ideal_tp_once(const IdealTPRequest& request,const
  if(!std::isfinite(prop.enthalpy_J)||!std::isfinite(prop.entropy_J_per_K)||!std::isfinite(prop.gibbs_energy_J)||!std::isfinite(prop.frozen_heat_capacity_J_per_K)||!std::isfinite(prop.ideal_gas_volume_m3))throw TPNumericalError("Ideal TP properties not representable");
  // The trace test uses physical stoichiometry, never the independent
  // amount equations. Also check the residual feed without pinned gases.
- if(constraints){
-  Request residue=req;
-  residue.element_moles=remaining;
-  auto rows=ordered;
-  auto state=out.result;
-  const auto first=constraints->free.gas_species.size(),last=request.gas_species.size();
-  rows.erase(rows.begin()+first,rows.begin()+last);
-  state.amounts.erase(state.amounts.begin()+first,state.amounts.begin()+last);
-  state.input_element_moles=remaining;
-  double free_gas=0;
-  for(size_t j=0;j<first;++j)free_gas+=state.amounts[j].moles;
-  // The remaining gas need not be neutral. Verify the joint material
-  // and charge basis below, once the prescribed ions are included.
-  detail::check_binary_traces(residue,constraints->free,active_elements,core,rows,state,free_gas,false);
-  active_elements.clear();
-  for(size_t e=0;e<element_count;++e)if(request.element_moles[e]>0)active_elements.push_back(static_cast<int>(e));
- }
- try{detail::check_binary_traces(req,request,active_elements,core,ordered,out.result,gas_n);}
- catch(const TPNumericalError&){
-  if(start!=IonStart::initial)throw;
+ try {
+  if(constraints){
+   Request residue=req;
+   residue.element_moles=remaining;
+   residue.ionized=false; // The remaining gas need not be electrically neutral.
+   auto rows=ordered;
+   auto state=out.result;
+   const auto first=constraints->free.gas_species.size(),last=request.gas_species.size();
+   rows.erase(rows.begin()+first,rows.begin()+last);
+   state.amounts.erase(state.amounts.begin()+first,state.amounts.begin()+last);
+   state.input_element_moles=remaining;
+   double free_gas=0;
+   for(size_t j=0;j<first;++j)free_gas+=state.amounts[j].moles;
+   // Check the remaining material on its own so that a large FIX
+   // cannot conceal an imbalance between two trace species.
+   detail::check_binary_traces(residue,constraints->free,active_elements,core,rows,state,free_gas);
+   active_elements.clear();
+   for(size_t e=0;e<element_count;++e)if(request.element_moles[e]>0)active_elements.push_back(static_cast<int>(e));
+  }
+  detail::check_binary_traces(req,request,active_elements,core,ordered,out.result,gas_n);
+ } catch(const TPNumericalError&){
+  const bool retry_fixed=constraints && !pure && !volume &&
+    std::count_if(request.condensed_groups.begin(),request.condensed_groups.end(),
+        [](const auto& group){return group.size()>1;})==2;
+  if(start!=IonStart::initial && !retry_fixed)throw;
   throw TPSingularError(mx_trace_balance_failure);
  }
  checkpoint();return out;
@@ -634,9 +640,43 @@ IdealTPResult solve_ion_ideal_tp(const IdealTPRequest& request,const std::vector
   throw;
  }
 }
+// An initial guess for two solutions with a prescribed positive charge.
+// Fit pure condensates with a neutral gas before enforcing FIX. Include
+// the pinned gases and their compensating electrons only in the starting
+// vector. The ionized solve checks the actual charge and all activities.
+static Result paired_fixed_start(const IdealTPRequest& free,const std::vector<Species>& data,
+                                 const std::vector<std::pair<std::string,double>>& fixed,
+                                 double electrons) {
+ Request neutral{free.temperature_K,free.pressure_Pa,free.element_moles,{}};
+ neutral.budget=free.budget;
+ neutral.allow_negligible_traces=true;
+ for(const auto& name:free.gas_species)
+  if(!find_species(data,name).charge)neutral.candidates.push_back(name);
+ for(const auto& group:free.condensed_groups)
+  neutral.candidates.insert(neutral.candidates.end(),group.begin(),group.end());
+ const auto state=solve(neutral,data);
+ Result seed;
+ seed.temperature_K=state.temperature_K;
+ seed.pressure_Pa=state.pressure_Pa;
+ size_t next=0;
+ for(const auto& name:free.gas_species) {
+  check(free.budget);
+  const auto& row=find_species(data,name);
+  if(row.charge)seed.amounts.push_back({name,false,name=="e-"?electrons:0.,row.charge});
+  else {
+   if(next>=state.amounts.size() || state.amounts[next].name!=name)
+    throw TPNumericalError("Incomplete neutral gas seed for MX FIX");
+   seed.amounts.push_back(state.amounts[next++]);
+  }
+ }
+ for(const auto& [name,n]:fixed)
+  seed.amounts.push_back({name,false,n,find_species(data,name).charge});
+ seed.amounts.insert(seed.amounts.end(),state.amounts.begin()+next,state.amounts.end());
+ return seed;
+}
 static IdealTPResult solve_fixed_ions(const IdealTPRequest& free,const std::vector<Species>& data,
                                       const std::vector<std::pair<std::string,double>>& fixed,
-                                      const ElementVector& total,double volume) {
+                                      const ElementVector& total,double volume,const Result* previous=nullptr) {
  check(free.budget);
  if(fixed.empty() || fixed.size()>512 || free.gas_species.size()>512-fixed.size())
   throw std::invalid_argument("Invalid MX fixed gas count");
@@ -692,12 +732,36 @@ static IdealTPResult solve_fixed_ions(const IdealTPRequest& free,const std::vect
    throw std::invalid_argument("MX FIX inventory does not match the remaining elements");
  }
  const GasConstraints constraints{free,fixed};
- return solve_ion_ideal_tp_once(full,data,nullptr,IonStart::atoms,volume,nullptr,&constraints);
+ if(previous)return solve_ion_ideal_tp_once(full,data,nullptr,IonStart::atoms,0,previous,&constraints);
+ try {
+  return solve_ion_ideal_tp_once(full,data,nullptr,IonStart::atoms,volume,nullptr,&constraints);
+ } catch(const PhaseRefinementError&) {
+  check(free.budget);
+  if(volume || std::count_if(full.condensed_groups.begin(),full.condensed_groups.end(),
+        [](const auto& group){return group.size()>1;})!=2)throw;
+  // A fixed metal can leave an excess of halogen in the unbound
+  // inventory. Start near the original salt ratio first. If that
+  // estimate is unavailable, try the actual free inventory.
+  for(bool original:{true,false})try {
+   auto start=free;
+   if(original)start.element_moles=total;
+   const auto state=paired_fixed_start(start,data,fixed,charge.exact());
+   return solve_ion_ideal_tp_once(full,data,nullptr,IonStart::atoms,0,&state,&constraints);
+  } catch(const std::runtime_error&) {
+   check(free.budget);
+  }
+  throw;
+ }
 }
 IdealTPResult solve_ion_ideal_tp(const IdealTPRequest& free,const std::vector<Species>& data,
                                 const std::vector<std::pair<std::string,double>>& fixed,
                                 const ElementVector& total) {
  return solve_fixed_ions(free,data,fixed,total,0);
+}
+IdealTPResult detail::retry_ion_ideal_tp(const IdealTPRequest& free,const std::vector<Species>& data,
+                                         const std::vector<std::pair<std::string,double>>& fixed,
+                                         const ElementVector& total,const Result& previous) {
+ return solve_fixed_ions(free,data,fixed,total,0,&previous);
 }
 IdealTPResult detail::saturated_ion_solution_tv(const IdealTPRequest& free,const std::vector<Species>& data,
                                                 double volume,const std::vector<std::pair<std::string,double>>& fixed,
