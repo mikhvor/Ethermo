@@ -5306,46 +5306,41 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                             throw;
                         }
                     };
-                    IdealTPResult solved;
                     const bool pure=std::all_of(input.condensed_groups.begin(),input.condensed_groups.end(),
                                                 [](const auto& group){return group.size()==1;});
-                    // A fixed carrier or an N row can leave just one
-                    // element. At saturation V cannot be inferred from P.
-                    const bool single_element=probe_volume &&
-                        std::count_if(free_elements.begin(),free_elements.end(),[](double n){return n>0;})==1;
-                    if(resolved.mixtures.empty() || (pure && (!point_fixed.empty() || single_element)))
-                        solved=pure_phases();
-                    else try {
+                    // A one-component ideal solution has no mixing term.
+                    // Solve the pure phases directly, including at fixed volume,
+                    // and apply their original MX group numbers below.
+                    if(pure)return pure_phases();
+                    IdealTPResult solved;
+                    try {
                         if(probe_volume) {
                             IdealTVRequest tv{temperature,*probe_volume,free_elements,input.gas_species,input.condensed_groups,mx_budget.get()};
                             solved=job.ionized ? solve_ion_ideal_tv(tv,point_data) : solve_ideal_tv(tv,point_data);
                         } else solved=job.ionized ? solve_ion_ideal_tp(input,point_data) : solve_ideal_tp(input,point_data);
                     } catch(const PhaseRefinementError& error) {
                         if(!detail::retry_mx_start(error,input))throw;
-                        if(pure)solved=pure_phases();
-                        else {
-                            const auto element_total=std::count_if(free_elements.begin(),free_elements.end(),
-                                [](double n){return n>0;});
-                            const bool coupled=element_total>=3 && input.condensed_groups.size()>=2;
-                            const bool carrier=element_total>=4;
-                            // DEL may leave only the binary solution alongside
-                            // the carrier. No other condensate is required.
-                            const bool binary_carrier=carrier && input.condensed_groups.size()==1 &&
-                                input.condensed_groups.front().size()==2;
-                            if(!mx_bas && (&point_data!=&nasa_species() || (!carrier && !coupled)))throw;
-                            // Try a single pure-phase solve at the requested volume first.
-                            // Repeating it for each pressure can exhaust the whole series.
-                            auto verified=mx_bas || !probe_volume ?
-                                retry_mx_binary(input,job.ionized,probe_volume,point_data) : std::nullopt;
-                            if(verified)solved=std::move(*verified);
-                            else if(probe_volume && (coupled || binary_carrier || (carrier && !fixed_solids.empty()))) {
-                                IdealTVRequest tv{temperature,*probe_volume,free_elements,input.gas_species,input.condensed_groups,mx_budget.get()};
-                                solved=detail::solve_mx_tv_with_retry(tv,point_data,job.ionized,
-                                    [&](const IdealTPRequest& probe){
-                                        return retry_mx_binary(probe,job.ionized,std::nullopt,point_data);
-                                    });
-                            } else throw;
-                        }
+                        const auto element_total=std::count_if(free_elements.begin(),free_elements.end(),
+                            [](double n){return n>0;});
+                        const bool coupled=element_total>=3 && input.condensed_groups.size()>=2;
+                        const bool carrier=element_total>=4;
+                        // DEL may leave only the binary solution alongside
+                        // the carrier. No other condensate is required.
+                        const bool binary_carrier=carrier && input.condensed_groups.size()==1 &&
+                            input.condensed_groups.front().size()==2;
+                        if(!mx_bas && (&point_data!=&nasa_species() || (!carrier && !coupled)))throw;
+                        // Try a single pure-phase solve at the requested volume first.
+                        // Repeating it for each pressure can exhaust the whole series.
+                        auto verified=mx_bas || !probe_volume ?
+                            retry_mx_binary(input,job.ionized,probe_volume,point_data) : std::nullopt;
+                        if(verified)solved=std::move(*verified);
+                        else if(probe_volume && (coupled || binary_carrier || (carrier && !fixed_solids.empty()))) {
+                            IdealTVRequest tv{temperature,*probe_volume,free_elements,input.gas_species,input.condensed_groups,mx_budget.get()};
+                            solved=detail::solve_mx_tv_with_retry(tv,point_data,job.ionized,
+                                [&](const IdealTPRequest& probe){
+                                    return retry_mx_binary(probe,job.ionized,std::nullopt,point_data);
+                                });
+                        } else throw;
                     }
                     return solved;
                 };

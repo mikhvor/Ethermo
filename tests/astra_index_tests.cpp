@@ -1834,6 +1834,44 @@ void check_compound_mx_ranges() {
     }
 }
 
+void check_single_component_solutions(const std::filesystem::path& path) {
+    // All groups are pure, but the MX label must survive, even when a
+    // different free condensate and a trace gas are present in the catalog.
+    struct Example { std::string formula,component; int t; std::string trace; };
+    const Example cases[]{
+        {"BeS1O4","BeSO4(c)",400,"S8"},{"Na5Al3F14","Na5Al3F14(c)",400,"Al2"},
+        {"CuO","CuO(c)",1200,""},{"Fe3O4","Fe3O4(c)",850,""},{"B2S3","B2S3(c)",850,""}
+    };
+    for(const auto& [formula,component,t,trace]:cases)
+    for(const std::string mode:{"Noion","Ion"})for(bool volume:{false,true}) {
+        const auto text="<"+mode+">"+(volume?"V=.1":"P=.1")+",T="+std::to_string(t)+
+                        ",(10%"+formula+"),(90%Ar)";
+        const auto run=[&](const std::string& suffix) {
+            auto job=parse_dos(text+suffix+";");
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            return execute_dos(job,{},nasa_species());
+        };
+        const auto plain=run("");
+        const auto grouped=run(",MX2=k*"+formula);
+        const auto& point=grouped.points.at(0);
+        const auto& state=direct_state(point);
+        const auto& expected=direct_state(plain.points.at(0));
+        check(grouped.job.mx_catalog && state.ideal_solution_model && state.ionized==(mode=="Ion") &&
+              state.max_kkt_residual<1e-8 && state.amounts.size()==expected.amounts.size() &&
+              std::abs(state.pressure_Pa/expected.pressure_Pa-1)<1e-9 &&
+              std::abs(state.properties.enthalpy_J-expected.properties.enthalpy_J)<.001 &&
+              amount(state,component)>0,"MX single-component equilibrium differs from pure phases");
+        check(warned(point,"указаны следы")==!trace.empty(),"MX single-component trace warning");
+        for(const auto& a:state.amounts) {
+            check(a.solution_group==(a.name==component?2:0) && a.trace==(a.name==trace),
+                  "MX single-component group or trace identity");
+            if(!a.trace)check(std::abs(a.moles-amount(expected,a.name))<1e-8,"MX single-component amount");
+        }
+        if(component=="CuO(c)")check(amount(state,"Cu2O(c)")>0 && amount(state,"O2")>0,
+                                      "MX single-component calculation lost competing phases");
+    }
+}
+
 void check_compound_solutions(const std::filesystem::path& path) {
     // Independent DOSBox runs. PrM prints amounts for members of MX1.
     struct Pair { std::string axis,x,y; int t; double n1,n2; };
@@ -4174,6 +4212,7 @@ void check_installed(const std::filesystem::path& path) {
         check_silver_solution(path);
         check_metal_solutions(path);
         check_compound_solutions(path);
+        check_single_component_solutions(path);
         for(const std::string element:{"Dy","Ho","Tm"}) {
             auto job=parse_dos("<Ion>P=.1,T=4000,5000,6000,["+element+"]=1;");
             apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
