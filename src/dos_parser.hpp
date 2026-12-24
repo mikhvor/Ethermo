@@ -154,7 +154,7 @@ bool direct_noion_fuel(const DosJob&);
 bool ordinary_dos_conditions(const DosJob&);
 bool supports_constrained_bas(const DosJob&);
 bool ordinary_dos_temperature_state(const DosJob&);
-bool private_astra_nozzle(const DosJob&);
+bool astra_table_nozzle(const DosJob&);
 bool supports_astra_thermo_state(const DosJob&);
 bool dos_species_compatible(const ElementVector& species_atoms, const ElementVector& input_elements);
 bool supports_dos_composition_grid(const DosJob&);

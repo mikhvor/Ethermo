@@ -833,8 +833,8 @@ static bool has_charged_fix(const DosJob& job) {
     return std::any_of(job.fixed_species.begin(),job.fixed_species.end(),[](const DosFixed& f){return f.charge!=0;});
 }
 
-bool private_astra_nozzle(const DosJob& job) {
-    return job.astra_user_database && !job.astra_overlay_database && !job.installed_astra_overlay &&
+bool astra_table_nozzle(const DosJob& job) {
+    return (job.astra_user_database || job.astra_overlay_database) && !job.installed_astra_overlay &&
         job.local_astra_catalog_source.empty() && !job.shock &&
         (!job.nozzle_conditions_MPa.empty() || !job.nozzle_exit_pressures_MPa.empty() || job.nozzle_ratio_kind);
 }
@@ -848,12 +848,12 @@ bool supports_astra_thermo_state(const DosJob& job) {
         job.components.empty() && job.composition_points.empty() && job.axis=="ALPHA";
     if(job.astra_user_database && job.local_astra_catalog_source=="ASTRA.BAS" && direct_noion_fuel(job))
         return !job.installed_astra_overlay && job.temperature_K>0;
-    const bool private_shock=job.shock && job.astra_user_database && !job.astra_overlay_database &&
+    const bool table_shock=job.shock && (job.astra_user_database || job.astra_overlay_database) &&
         !job.installed_astra_overlay && job.local_astra_catalog_source.empty() && job.hp &&
         !job.no_sol && job.mixtures.empty() && job.fixed_species.empty() && supports_shock_grid(job);
-    const bool private_nozzle=private_astra_nozzle(job) && !job.no_sol && !job.tv && !job.uv && !job.ps && !job.vs &&
+    const bool table_nozzle=astra_table_nozzle(job) && !job.no_sol && !job.tv && !job.uv && !job.ps && !job.vs &&
         job.mixtures.empty() && job.fixed_species.empty();
-    if (!private_shock && !private_nozzle && !fuel_table && !ordinary_dos_conditions(job)) return false;
+    if (!table_shock && !table_nozzle && !fuel_table && !ordinary_dos_conditions(job)) return false;
     // The parser checks the grid before the table determines ionization.
     if (job.astra_user_species && !job.ionized && has_charged_fix(job))return false;
     if(job.ionized) {
@@ -863,7 +863,7 @@ bool supports_astra_thermo_state(const DosJob& job) {
            std::none_of(job.astra_user_species->begin(),job.astra_user_species->end(),
                         [](const Species& row){return row.charge>0;})))return false;
     }
-    if (private_nozzle && !job.hp)return job.temperature_K>0 && !job.energy_series_override;
+    if (table_nozzle && !job.hp)return job.temperature_K>0 && !job.energy_series_override;
     if (fuel_table && !job.hp && !job.uv && !job.ps && !job.vs)
         return !job.energy_series_override && job.temperature_K>0;
     if (ordinary_dos_temperature_state(job)) return true;
@@ -1094,7 +1094,7 @@ bool supports_nozzle_grid(const DosJob& job) {
     if(job.nozzle_conditions_MPa.empty() && job.nozzle_exit_pressures_MPa.empty() && !job.nozzle_ratio_kind)return false;
     if(job.shock || job.uv || job.tv || job.ps || job.vs || !job.mixtures.empty() ||
        !job.fixed_species.empty() || job.fuel || job.oxidizer || !job.fuel_points.empty() ||
-       ((job.astra_user_species || job.astra_user_database || job.astra_overlay_database) && !private_astra_nozzle(job)))return false;
+       ((job.astra_user_species || job.astra_user_database || job.astra_overlay_database) && !astra_table_nozzle(job)))return false;
     if(job.energy_series_override && (!job.hp || job.axis!="P" || !job.axis2.empty()))return false;
     return valid_grid_axes(job,job.axis2.empty());
 }
@@ -2197,9 +2197,6 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax,std::vector<siz
     auto block = parse_astra_thermo_block(std::string(records.substr(0,extent)),*header.terminator,&job.warnings);
     const bool overlay = block.terminator == AstraRecordTerminator::end;
     auto& data = block.species;
-    if(job.shock && overlay)throw std::runtime_error("Shock: для пользовательской таблицы требуется частная база ENDEND.");
-    if(private_astra_nozzle(job) && overlay)
-        throw std::runtime_error("Сопло: для пользовательской таблицы требуется частная база ENDEND.");
     if(header.nosol) {
         // END can add condensates from the base. For ENDEND, inspect the
         // entire private table before applying DEL, FIX or a temperature

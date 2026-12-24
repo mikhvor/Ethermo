@@ -211,6 +211,7 @@ namespace {
 // The equilibrium throat and the frozen downstream scan share the
 // caller's deadline. A gap between successful probes is never bridged.
 NozzleThroatResult frozen_throat(NozzleRequest q,const std::vector<Species>& data,FrozenFlowOptions options) {
+ if(options.search)q.minimum_K=std::max(q.minimum_K,options.search->equilibrium_floor_K);
  if(options.condensed)q.maximum_K=std::min(q.maximum_K,q.chamber.temperature_K);
  const auto estimate=[&] {
   return options.condensed ? solve_nozzle_condensed_throat(q,data,options.search)
@@ -233,6 +234,7 @@ NozzleThroatResult frozen_throat(NozzleRequest q,const std::vector<Species>& dat
 // The same equilibrium phase checks apply before freezing in a PA
 // request and while finding an area ratio along the Tfr trajectory.
 NozzleResult before_freezing(NozzleRequest q,const std::vector<Species>& data,FrozenFlowOptions options) {
+ if(options.search)q.minimum_K=std::max(q.minimum_K,options.search->equilibrium_floor_K);
  if(!options.condensed) {
   // A low-temperature equilibrium probe can fail even when the
   // requested gas exit is in the original 1000 K bracket.

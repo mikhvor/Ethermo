@@ -116,8 +116,9 @@ State search(FrozenSearch& report,const Input& input,const std::vector<Species>&
 }
 }
 
-void FrozenSearch::check_gas_throat(NozzleRequest path,const NozzleResult& throat,
-                                    const std::vector<Species>& data,const Selection& select,bool automatic_bounds) {
+void FrozenSearch::check_gas_path(NozzleRequest path,const NozzleResult& throat,
+                                  const std::vector<Species>& data,const Selection& select,
+                                  bool automatic_bounds,bool check_sound) {
     if(!path.budget || !select)throw std::runtime_error("Missing frozen throat verification context");
     const auto& exit=throat.exit.tp_result;
     const auto verify=[&](const Result& gas) {
@@ -169,7 +170,7 @@ void FrozenSearch::check_gas_throat(NozzleRequest path,const NozzleResult& throa
     const double ratio=std::log(throat.chamber.pressure_Pa/exit.pressure_Pa);
     for(int i=1;i<10;++i)probe(exit.pressure_Pa*std::exp(ratio*i/10));
     // Include the local samples used for sound speed at the maximum.
-    for(double delta:{-.01,-.005,.005,.01})probe(exit.pressure_Pa*std::exp(delta));
+    if(check_sound)for(double delta:{-.01,-.005,.005,.01})probe(exit.pressure_Pa*std::exp(delta));
 }
 
 HPResult FrozenSearch::chamber(const HPRequest& request,const std::vector<Species>& data,const Selection& select) {

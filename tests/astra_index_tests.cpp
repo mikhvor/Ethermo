@@ -898,6 +898,48 @@ void check_incomp_tables(const std::filesystem::path& path={}) {
               std::abs(nasa_properties(row,1000).cp_J_mol_K-5*4.184)<1e-10,
               "catalog displaced a user-supplied gas fit");
     };
+    // In a flow the overlay follows the gas throughout the search. An
+    // unrelated join in Ar+ above the chamber must not affect expansion.
+    for(const auto* charge:{"Noion","Ion"}) {
+        const auto head=std::string("<")+charge+"<Incomp";
+        const std::string tail=",[He]=1,[Ar]=1;\nHe,200,6000,45,5,0,0,0,0,0,0;\nEND";
+        const auto nozzle=run(head+">P=.2,T=2000,PA=.1"+tail);
+        const auto& p=nozzle.points.at(0);
+        check(p.incomp_bas==!path.empty() && p.error.empty() && p.nozzle_sections.size()==1 &&
+              std::abs(p.nozzle_sections.front().state.exit.tp_result.temperature_K-1517.065)<.005,
+              "Incomp END did not merge nozzle gases from the selected base");
+        const auto shock=run(head+"<Shock>P=.1,I=600,V=2.5,PS=.3"+tail);
+        const auto& s=shock.points.at(0);
+        check(s.incomp_bas==!path.empty() && s.shock_result &&
+              std::abs(s.shock_result->tp_result.temperature_K-1204.41)<.01,
+              "Incomp END did not merge Shock gases from the selected base");
+        if(std::string(charge)=="Ion") {
+            const auto hp=run(head+">P=.2,I=1800,PA=.1"+tail);
+            check(hp.points.at(0).nozzle_sections.size()==1,"missing Incomp HP nozzle");
+            for(const auto* point:{&p,&s,&hp.points.at(0)}) {
+                std::map<std::string,std::string> sources;
+                for(const auto& item:point->ion_species_sources)sources.emplace(item.species,item.source);
+                check(sources.size()==5 && sources.at("He")=="Incomp" &&
+                      sources.at("Ar")== (path.empty()?"NASA9_pinned":"ASTRA.BAS") &&
+                      sources.at("e-")== (path.empty()?"NASA9_pinned":"ASTRA.4/pc"),
+                      "gas source must follow the actual chamber or downstream temperature");
+            }
+        }
+    }
+    if(!path.empty()) {
+        const std::string tail=",[He]=1,[H]=2,[O]=1;\nHe,200,6000,45,5,0,0,0,0,0,0;\nEND";
+        const auto report=run("<Noion<Incomp>P=.2,T=2000,PA=.1"+tail);
+        const auto& p=report.points.at(0);
+        check(p.incomp_bas && p.nozzle_sections.size()==1 &&
+              std::abs(p.nozzle_sections[0].state.exit.tp_result.temperature_K-1719.485)<.01 &&
+              std::any_of(p.warnings.begin(),p.warnings.end(),[](const auto& w){
+                  return w.find("1500")!=std::string::npos && w.find("O3")!=std::string::npos;
+              }),"O3 join below the nozzle exit should be reported, not crossed");
+        const auto shock=run("<Noion<Shock<Incomp>P=.1,I=600,V=2.5,PS=.3"+tail);
+        check(shock.points.at(0).incomp_bas && shock.points.at(0).shock_result &&
+              std::abs(shock.points.at(0).shock_result->tp_result.temperature_K-3054.235)<.02,
+              "an inactive peroxide phase blocked the Incomp shock");
+    }
     for(const bool volume:{false,true}) {
         const auto prefix=std::string("<Noion<Incomp>")+(volume?"V=1":"P=.1")+",T=1000,";
         const auto salt=prefix+"(50%NaCl),(50%Ar);\nNaCl,300,6000,40,5,0,0,0,0,0,1000;\n"

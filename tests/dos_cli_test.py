@@ -778,7 +778,16 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
             assert rare["points"]==excluded["points"]
             assert [w.split()[0] for w in rare["warnings"] if "Tc" in w]==["DEL=Tc"]
             assert job(source.replace("ENDEND","K*Ar,200,600,50,5,0,0,0,0,0,0;\nENDEND")).returncode==2
-            assert job(source.replace("ENDEND","END")).returncode==2
+            if table=="Incomp":
+                # Both gases are replaced in the user interval. Outside
+                # their fits WS can see further segments in the base.
+                merged = parsed(job(source.replace("ENDEND","END")),3)["points"][0]
+                if "result" in merged:
+                    temperature=merged["result"]["tp_result"]["temperature_K"]
+                else:
+                    found, = [s for s in merged["shock_segment_search"]["segments"] if s["status"]=="found"]
+                    temperature=found["result"]["tp_result"]["temperature_K"]
+                assert abs(temperature-t)<.001
 
     # A private WS table can be wholly outside 1000..4000 K. Its own
     # gas range applies to selection and pressure probes in automatic mode.
@@ -888,7 +897,48 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
 
     inlet = "P=1,T=2000,PA=.2,[He]=1,[Ar]=1;"
     nozzle_table = "\n".join(["<Noion<Incomp>",inlet,*rows,"ENDEND"])
-    assert job(nozzle_table.replace("ENDEND","END")).returncode==2
+    merged = parsed(job(nozzle_table.replace("ENDEND","END")),3)["points"][0]
+    assert abs(merged["nozzle"]["sections"][0]["exit_state"]["temperature_K"]-1054.94729)<.001
+    # Incomp supplies only He. Ar must come from the base, including
+    # after extracting the input from a DOS text report.
+    for mode,conditions,expected in [
+            ("","P=.2,T=2000,PA=.1",1517.0658),("<Frex","P=.2,T=2000,FOTH=2",687.9609),
+            ("<Shock","P=.1,I=600,V=2.5,PS=.3",1204.413),("<Shock","P=.1,I=600,V=2.5,WS=500",1266.5815)]:
+        header = f"<Noion{mode}<Incomp>"
+        feed = conditions+",[He]=1,[Ar]=1;"
+        overlay = "\n".join([header,feed,rows[0],"END"])
+        report = parsed(job(overlay),3)
+        path.write_bytes(catalog_echo(header,feed,rows[:1],"END",result_tail).encode("cp866"))
+        assert parsed(invoke(path,"--dos-report-input"),3)["points"]==report["points"]
+        assert report["status"]=="partial" and any("NASA" in w for w in report["warnings"])
+        point, = report["points"]
+        assert point["incomp_base"]=="NASA9_pinned"
+        charged=parsed(job(overlay.replace("Noion","Ion")),3)["points"][0]
+        sources={s["species"]:s["source"] for s in charged["thermodynamic_data"]["species"]}
+        assert sources["He"]=="Incomp" and sources["Ar"]==sources["e-"]=="NASA9_pinned"
+        if "WS=" in feed:
+            found, = [s for s in point["shock_segment_search"]["segments"] if s["status"]=="found"]
+            state = found["result"]["tp_result"]
+        elif "PS=" in feed:
+            state = point["result"]["tp_result"]
+        else:
+            state = point["nozzle"]["sections"][-1]["exit_state"]
+        assert {s["name"] for s in state["species"]}=={"He","Ar"}
+        assert abs(state["temperature_K"]-expected)<.01
+    gas_inlet = "<Noion<Incomp>P=.2,T=2000,PA=.1,[He]=1,[Ar]=1;"
+    additive = "\n"+rows[0]+"\nAr2,200,6000,55,7,0,0,0,0,0,0;\nEND"
+    assert "Ar2" in parsed(job(gas_inlet+additive),3)["points"][0]["candidates"]
+    extrapolated=gas_inlet.replace("Noion","Noion<Frex").replace("PA=.1","FOTH=2")
+    report=parsed(job(extrapolated+additive.replace("Ar2,200,6000","Ar2,1800,2200")),3)
+    assert any("крайний" in msg for msg in report["warnings"])
+    out=report["points"][0]["nozzle"]["sections"][-1]["exit_state"]
+    assert out["temperature_K"]<700 and any(r["name"]=="Ar2" and r["amount_mol"]>0 for r in out["species"])
+    excluded = gas_inlet.replace(";",",DEL=Ar2;")+additive
+    assert set(parsed(job(excluded),3)["points"][0]["candidates"])=={"He","Ar"}
+    broken = gas_inlet+"\n"+rows[0].replace("200,6000","1800,2200")+"\nEND"
+    missed=parsed(job(broken),3)["points"][0]
+    assert missed["status"]=="error" and "nozzle" not in missed
+    assert any("discontinuous" in warning and "1800" in warning for warning in missed["warnings"])
     assert job(nozzle_table.replace("ENDEND","K*Ar,200,600,50,5,0,0,0,0,0,0;\nENDEND")).returncode==2
     for modifier in ["", "<Frex"]:
         joined = nozzle_table.replace("Incomp","Incomp"+modifier).replace(
@@ -3906,7 +3956,19 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
             assert set(point["candidates"])=={"He","Ar"} and point["initial_enthalpy_kJ_kg"]==660
             assert abs(shock_solution(point)["tp_result"]["temperature_K"]-n_temp)<.01
         assert job(mixture.replace("ENDEND","K*Ar,200,6000,40,5,0,0,0,0,0,0;\nENDEND")).returncode==2
-        assert job(pair.replace("Inbibl","Incomp")+gases.replace("ENDEND","END")).returncode==2
+        opened=parsed(job(pair.replace("Inbibl","Incomp")+gases.replace("ENDEND","END")),3)
+        assert len(opened["points"])==3
+        for p in opened["points"]:
+            state=shock_solution(p)["tp_result"]
+            assert p["incomp_base"]=="NASA9_pinned"
+            assert any(row["name"]=="H2O" and row["amount_mol"]>0 for row in state["species"])
+        # A required gas may not be missing. Different condensed phases
+        # of the same element need not all be available simultaneously.
+        case=header.replace("Inbibl","Incomp").replace("I=600","I=5000")
+        sodium=case+"(100%Na);\nHe,200,6000,45,5,0,0,0,0,0,0;\nEND"
+        p,=parsed(job(sodium),3)["points"]
+        assert abs(shock_solution(p)["tp_result"]["temperature_K"]-
+                   (1401.811 if condition=="PS=.3" else 1447.735))<.002
         for base in (source,pair):
             code = 0 if base==source and condition=="PS=.3" else 3
             normal = parsed(job(base.replace("<Inbibl","")),code)
