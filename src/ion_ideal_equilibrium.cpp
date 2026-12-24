@@ -233,9 +233,10 @@ KernelResult solve_active(const std::vector<Phase>& p,const V& b,double scale,V 
    const auto n=phase_n[active[k]];
    x[m+k]=preserve_initial_amounts && outer==0 ? n : std::max(n,1e-6);
   }
+  std::optional<ethermo::detail::PhaseBalances> basis;
   const auto evaluate=[&](const V& point){
    auto state=trial(p,b,active,point);
-   if(projection)projection->apply(state,active,point,scale);
+   if(projection)projection->apply(state,active,point,scale,basis);
    return state;
   };
   bool success=false, remove=false;size_t remove_k=0;

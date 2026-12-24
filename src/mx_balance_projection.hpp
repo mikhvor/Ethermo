@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <optional>
 
 namespace ethermo::detail {
 
@@ -20,7 +21,8 @@ struct MXBalanceProjection {
     // Replace only the material rows of an active-set Newton trial. Keep
     // all normalization and phase-stability equations of the original model.
     template<class Trial>
-    void apply(Trial& trial,const std::vector<size_t>& active,const Values& x,double scale) const {
+    void apply(Trial& trial,const std::vector<size_t>& active,const Values& x,double scale,
+               std::optional<PhaseBalances>& cached) const {
         const size_t m=elements.size();
         const auto& phases=trial.phases;
         std::vector<size_t> position(phases.size(),active.size());
@@ -32,7 +34,10 @@ struct MXBalanceProjection {
             for(double fraction:phases[i].x)weights.push_back(n*fraction);
         }
         if(weights.size()!=ordered.size())throw TPNumericalError("Invalid projected MX dimensions");
-        const auto basis=phase_balances(request,elements,{ordered,{}},{{},{}},{},weights);
+        // Keep the basis fixed during a line search. Reordering it on a
+        // small trial step would compare residuals of different equations.
+        if(!cached)cached=phase_balances(request,elements,{ordered,{}},{{},{}},{},weights);
+        const auto& basis=*cached;
         // d(phi)/d(lambda) follows from the neutral gas equation sum(z*x)=0.
         // Scale by the largest charged fraction before taking either moment.
         Values charge_slope(m);
@@ -54,6 +59,17 @@ struct MXBalanceProjection {
             std::fill(gradient.begin(),gradient.end(),0.);
             const double target=row.target/scale;
             double positive=std::max(0.,-target),negative=std::max(0.,target);
+            for(size_t j=0;j<weights.size();++j) {
+                const double term=row.difference[j]*weights[j];
+                if(term>0)positive+=term;
+                else negative-=term;
+            }
+            if(!(positive>=std::numeric_limits<double>::min() && negative>=std::numeric_limits<double>::min()) ||
+               !std::isfinite(positive) || !std::isfinite(negative))
+                throw TPSingularError("singular projected MX balance");
+            // The ratio may start many orders of magnitude away from 1.
+            // A relative difference would saturate and lose the line search.
+            trial.residual[row.row]=std::log(positive)-std::log(negative);
             size_t index=0;
             for(size_t i=0;i<phases.size();++i) {
                 const auto& phase=phases[i];
@@ -63,19 +79,13 @@ struct MXBalanceProjection {
                     const double d=row.difference[a];
                     if(k==active.size() || d==0)continue;
                     const double term=d*weights[a];
-                    if(term>0)positive+=term;
-                    else negative-=term;
-                    gradient[m+k]+=d*fraction;
+                    const double divisor=d>0 ? positive : negative;
+                    gradient[m+k]+=d*fraction/divisor;
                     for(size_t j=0;j<m;++j)
-                        gradient[j]+=term*(ordered[a]->atoms[elements[j]]-phase.mean[j]+
-                                            ordered[a]->charge*charge_slope[j]);
+                        gradient[j]+=(term/divisor)*(ordered[a]->atoms[elements[j]]-phase.mean[j]+
+                                                      ordered[a]->charge*charge_slope[j]);
                 }
             }
-            const double divisor=std::max(positive,negative);
-            if(!(divisor>=std::numeric_limits<double>::min()) || !std::isfinite(divisor))
-                throw TPSingularError("singular projected MX balance");
-            trial.residual[row.row]=(positive-negative)/divisor;
-            for(auto& value:gradient)value/=divisor;
         }
     }
 

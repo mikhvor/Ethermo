@@ -1986,6 +1986,27 @@ void check_paired_salt_solutions(const std::filesystem::path& path) {
                       "unbalanced oxide trace with all gas species excluded");
             } else check(!pt.error.empty(),"missing gas-free diagnostic");
         }
+        // At 600 K both oxide activities are far from the pure-phase
+        // seed. The excess Mn in the solution accounts for the oxygen
+        // bound in Fe2O3. Subtracting bulk amounts would lose precision.
+        const auto oxide=run("T=600,850,[Si]=1,[O]=3,[Fe]=2,[Mn]=1,[Ni]=1,[Ar]=4,"
+                             "MX1=k*SiO2,k*Fe2O3,MX2=k*Mn,k*Fe,k*Ni;");
+        const auto& cold=direct_state(oxide.points.at(0));
+        check(std::abs(amount(cold,"Mn(c)")/amount(cold,"Fe2O3(c)")-3)<1e-6 &&
+              std::abs(amount(cold,"Mn(c)")-7.65e-8)<1e-10 &&
+              std::abs(amount(direct_state(oxide.points.at(1)),"Fe2O3(c)")-3.691e-6)<6e-8,
+              "metal and oxide solutions failed at low temperature");
+        // DOSBox at 600 K and 1400 K. The active nickel aluminide changes
+        // while the same two solutions remain present.
+        const auto al=run("T=600,1400,[Si]=1,[O]=3,[Fe]=2,[Mn]=1,[Ni]=1,[Ar]=4,[Al]=2,"
+                          "MX1=k*Al2O3,k*SiO2,MX2=k*Mn,k*Fe,k*Ni;");
+        const auto& low=direct_state(al.points.at(0));
+        const auto& high=direct_state(al.points.at(1));
+        check(std::abs(amount(low,"Ni(c)")-1.80295)<.00015 &&
+              std::abs(amount(low,"SiO2(c)")-.0345391)<.00001 &&
+              amount(low,"Ni3Al(c)")>.046 && !amount(low,"NiAl(c)") &&
+              amount(high,"NiAl(c)")>.057 && !amount(high,"Ni3Al(c)") &&
+              std::abs(amount(high,"SiO2(c)")-.0429055)<.00001,"oxide solution changed the alloy split");
         const auto alloy=run("T=1100,[Fe]=1,[Ni]=1,[K]=1,[Na]=1,[Ar]=1,[Cl]=2,"
                              "MX2=k*K1Cl,k*NaCl,MX1=k*Fe,k*Ni;");
         const auto& mixed=direct_state(alloy.points.at(0));
