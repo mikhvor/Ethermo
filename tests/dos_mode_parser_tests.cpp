@@ -318,7 +318,11 @@ int main(){try{
  const auto shock_n=parse_dos("<Noion<Shock>P=.1,I=600,V=2.5,PS=.3,(N0%He[900]),(N1%Ar[600]),N0=20,N1=80;");
  check(shock_n.shock && shock_n.composition_points.size()==1 && shock_n.composition_points.front().energy_kJ_kg==660 &&
        shock_n.composition_points.front().elements==parse_dos("P=.1,T=1000,(20%He),(80%Ar);").elements,"Shock N feed");
- reject("<Noion<Shock>P=.1,I=0,2,V=1,WS=1,FUEL=(H2),OX=(O2),ALPHA=1;");
+ const auto alpha_grid=parse_dos("<Noion<Shock>P=.1,I=0,2,V=1,WS=1,FUEL=(H2),OX=(O2),ALPHA=1;");
+ check(alpha_grid.fuel_thermal_axis=="I" && alpha_grid.fuel_thermal_values==std::vector<double>{0,2},
+       "Shock with one ALPHA lost the enthalpy list");
+ reject("<Noion<Shock>P=.1,.3,I=0,2,V=1,PS=.3,FUEL=(H2),OX=(O2),ALPHA=1;");
+ reject("<Noion<Shock<Step>P=.1,I=1,1,129,V=1,WS=1,FUEL=(H2[900]),OX=(O2[600]),ALPHA=.5,1;");
  reject("<Noion<Shock>P=.1,I=0,V=1,WS=1,FUEL=(H2),OX=(O2),ALPHA=1,(N0%Ar),N0=1;");
  reject("<Noion<Shock>P=.1,I=0,V=1,WS=1,FUEL=(H2),OX=(O2),ALPHA=1,FIX=H2-.1;");
  const auto stepped_fuel=parse_dos("<Noion<Step>P=.2,T=2000,10,2100,PA=.1,FUEL=(H2),OX=(O2),ALPHA=1,2;");
@@ -374,7 +378,7 @@ int main(){try{
  check(volume_grid.axis=="V" && volume_grid.values==std::vector<double>{2.5,3} && volume_grid.axis2.empty() &&
        volume_grid.energy_series_override && volume_grid.enthalpy_kJ_kg==600,"Shock replaced volume with energy");
  for(const auto* x:{"<Shock>V=2.5,0,I=0,P=.1,PS=.3,[Ar]=1;","<Shock>P=.1,I=600,1e307,V=2.5,WS=500,[Ar]=1;",
-                    "<Shock>V=2,3,P=.1,.3,I=600,PS=.3,[Ar]=1;","<Shock>P=.1,.2,I=600,V=2.5,WS=500,(N0%Ar),N0=100;",
+                    "<Shock>V=2,3,P=.1,.3,I=600,PS=.3,[Ar]=1;","<Shock>P=.1,.2,I=600,V=2.5,WS=500,(N0%Ar),N0=100,50;",
                     "<Shock<Step>P=.1,I=0,1,256,V=2.5,WS=500,[Ar]=1;"})reject(x);
  auto swt=parse_dos("<InTE<Shock>I=1,P=2,V=.1,WS=1500,(100%N2);");
  check(swt.shock && swt.shock_velocity_m_s && *swt.shock_velocity_m_s==1500 && std::abs(swt.enthalpy_kJ_kg-4.184)<1e-12 && std::abs(swt.pressure_MPa-.196133)<1e-12,"shock WS technical units");

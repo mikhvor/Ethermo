@@ -291,6 +291,12 @@ static void verify_fuel_series(const std::vector<Species>& data) {
         upstream.no_sol=false;
         upstream.composition_points.front().energy_kJ_kg=700;
         check(rejects_shock(upstream),"Shock accepted an inconsistent N initial enthalpy");
+        auto changed_row=parse_dos("<Noion<Shock>P=.1,I=600,700,V=2.5,PS=.3,(N0%Ar),N0=100;");
+        changed_row.composition_points.front().components.front().enthalpy_kJ_kg=900;
+        check(rejects_shock(changed_row),"Shock accepted new energy metadata only on the N row");
+        auto changed_input=parse_dos("<Noion<Shock>P=.1,I=600,700,V=2.5,PS=.3,(N0%Ar[800]),N0=100;");
+        changed_input.components.front().enthalpy_kJ_kg=900;
+        check(rejects_shock(changed_input),"Shock accepted changed energy metadata after overriding I");
         auto mixed=parse_dos("<Noion<Shock>P=.1,I=600,V=2.5,WS=500,FUEL=(H2[900]),OX=(O2[600]),ALPHA=.5,1;");
         mixed.fuel_points.back().energy_kJ_kg=mixed.fuel_points.front().energy_kJ_kg;
         check(rejects_shock(mixed),"Shock accepted an inconsistent second fuel enthalpy");

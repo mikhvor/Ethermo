@@ -846,10 +846,7 @@ bool supports_astra_thermo_state(const DosJob& job) {
         return !job.installed_astra_overlay && job.temperature_K>0;
     const bool private_shock=job.shock && job.astra_user_database && !job.astra_overlay_database &&
         !job.installed_astra_overlay && job.local_astra_catalog_source.empty() && job.hp &&
-        !job.no_sol && job.mixtures.empty() && job.fixed_species.empty() &&
-        (supports_shock_grid(job) || (job.axis2.empty() && job.composition_points.size()<=1 &&
-            (job.fuel_points.empty() ? (!job.fuel && !job.oxidizer && job.axis.empty()) :
-            (job.fuel && job.oxidizer && job.axis=="ALPHA" && job.composition_points.empty() && job.components.empty()))));
+        !job.no_sol && job.mixtures.empty() && job.fixed_species.empty() && supports_shock_grid(job);
     const bool private_nozzle=private_astra_nozzle(job) && !job.no_sol && !job.tv && !job.uv && !job.ps && !job.vs &&
         job.mixtures.empty() && job.fixed_species.empty();
     if (!private_shock && !private_nozzle && !fuel_table && !ordinary_dos_conditions(job)) return false;
@@ -1053,13 +1050,21 @@ bool supports_dos_composition_grid(const DosJob& job) {
 }
 
 bool supports_shock_grid(const DosJob& job) {
-    if(!job.shock || !job.hp || job.tv || job.uv || job.ps || job.vs || job.step ||
-       !job.composition_points.empty() || job.fuel || job.oxidizer || !job.fuel_points.empty() ||
-       !job.fuel_thermal_axis.empty() || !job.fuel_thermal_values.empty() ||
-       job.axis.empty() || job.axis==job.axis2)return false;
-    if(!job.components.empty() && (!job.axis2.empty() || job.axis=="I") &&
-       std::all_of(job.components.begin(),job.components.end(),[](const auto& c){return c.enthalpy_kJ_kg.has_value();}))
-        return false;
+    if(!job.shock || !job.hp || job.tv || job.uv || job.ps || job.vs ||
+       job.step || job.composition_points.size()>1)return false;
+    const bool fuel=!job.fuel_points.empty();
+    if(fuel) {
+        if(!job.fuel || !job.oxidizer || !job.composition_points.empty() || !job.components.empty() ||
+           job.axis!="ALPHA" || job.elements!=job.fuel_points.front().elements)return false;
+    } else if(job.fuel || job.oxidizer || !job.fuel_thermal_axis.empty() || !job.fuel_thermal_values.empty())return false;
+    const auto& first=fuel?job.fuel_thermal_axis:job.axis;
+    const auto& values1=fuel?job.fuel_thermal_values:job.values;
+    if(first.empty())return values1.empty() && job.axis2.empty() && job.values2.empty();
+    if(first==job.axis2)return false;
+    const bool complete=fuel ? (job.fuel->energy_kJ_kg && job.oxidizer->energy_kJ_kg) :
+        (!job.components.empty() && std::all_of(job.components.begin(),job.components.end(),
+            [](const auto& c){return c.enthalpy_kJ_kg.has_value();}));
+    if(complete && (!job.axis2.empty() || first=="I"))return false;
     const auto valid=[&](const std::string& axis,const std::vector<double>& values) {
         if(values.size()<2 || values.size()>256)return false;
         if(axis=="P")return values.front()==job.pressure_MPa &&
@@ -1072,8 +1077,8 @@ bool supports_shock_grid(const DosJob& job) {
             std::all_of(values.begin(),values.end(),[](double v){return v>0 && std::isfinite(v);});
         return false;
     };
-    return valid(job.axis,job.values) && (job.axis2.empty() ? job.values2.empty() :
-           valid(job.axis2,job.values2) && job.values.size()<=256/job.values2.size());
+    return valid(first,values1) && (job.axis2.empty() ? job.values2.empty() :
+           valid(job.axis2,job.values2) && values1.size()<=256/job.values2.size());
 }
 
 bool supports_nozzle_grid(const DosJob& job) {
@@ -1714,9 +1719,6 @@ DosJob Parser::parse(const AstraHeader* catalog) {
         // Never silently discard earlier values of a third list.
         if(j.shock && state[2].second.size()!=1)
             fail("Shock: укажите списки в первых двух параметрах P, I, V. Для третьего задайте одно значение.");
-        if(j.shock && (fuel_input || composition_series) &&
-           (step || state[0].second.size()!=1 || state[1].second.size()!=1))
-            fail("Shock: для N и FUEL/OX задайте по одному значению P, I, V.");
         if(!j.shock && !(pt||pi))fail("PA requires P,T or P,I");
     }
     if(!table_header && !j.ionized && has_charged_fix(j))fail("charged FIX requires Ion model");
@@ -1777,7 +1779,8 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     // ASTRA derives one I or U per composition when the energy of every
     // component is known. Keep the requested list for the report. The other
     // axis is still independent, even when it follows the energy in the file.
-    const bool fuel_energy=fuel_grid && (pi || vu) && j.fuel->energy_kJ_kg && j.oxidizer->energy_kJ_kg;
+    const bool fuel_energy=(fuel_grid || (j.shock && fuel_input && state[2].first!="I")) &&
+        (pi || vu) && j.fuel->energy_kJ_kg && j.oxidizer->energy_kJ_kg;
     if(component_energy || fuel_energy) {
         const std::string energy_axis=pi?"I":"U";
         auto& requested=state[state[0].first==energy_axis?0:1].second;
@@ -1809,14 +1812,16 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     const bool two_axes=first_series && second_values.size()>1;
     if(two_axes && state[0].second.size()>(j.step?extended_point_limit:256)/second_values.size())fail("too many points");
     const size_t thermodynamic_count=state[0].second.size()*second_values.size();
-    if(fuel_input && !fuel_grid && thermodynamic_count>1 && (two_axes || !(pt||pi)))
+    if(fuel_input && !fuel_grid && !j.shock && thermodynamic_count>1 && (two_axes || !(pt||pi)))
         fail("ALPHA thermodynamic grids require a regular FUEL/OX calculation");
-    if(fuel_input && pi && j.fuel->energy_kJ_kg && j.oxidizer->energy_kJ_kg &&
+    if(fuel_input && !j.shock && pi && j.fuel->energy_kJ_kg && j.oxidizer->energy_kJ_kg &&
        thermodynamic_count>1 && (two_axes || state[first_series?0:1].first!="P"))
         fail("FUEL/OX component enthalpies replace I for each ALPHA; specify one I");
-    if(fuel_input && alphas.size()>256/thermodynamic_count)fail("too many ALPHA and thermodynamic points");
-    if(j.shock && thermodynamic_count>1 && state[2].first=="I" && !j.components.empty() &&
-       std::all_of(j.components.begin(),j.components.end(),[](const auto& c){return c.enthalpy_kJ_kg.has_value();}))
+    if(fuel_input && alphas.size()>(j.shock?dos_composition_point_limit(j):256)/thermodynamic_count)
+        fail("too many ALPHA and thermodynamic points");
+    if(j.shock && thermodynamic_count>1 && state[2].first=="I" &&
+       ((fuel_input && j.fuel->energy_kJ_kg && j.oxidizer->energy_kJ_kg) ||
+        (!j.components.empty() && std::all_of(j.components.begin(),j.components.end(),[](const auto& c){return c.enthalpy_kJ_kg.has_value();}))))
         fail("Shock: при полных энтальпиях компонентов укажите I первым или вторым параметром. В третьей позиции DOSBox может игнорировать энтальпии компонентов.");
     // A one-point Step is a fixed state for N, ALPHA and Shock.
     const bool retain_thermodynamic_axis=!(thermodynamic_count==1 && (composition_series || fuel_input || component_energy || j.shock));
@@ -1847,8 +1852,6 @@ DosJob Parser::parse(const AstraHeader* catalog) {
         if(axis=="S")for(double v:values)if(!std::isfinite(v*1000))fail("invalid series entropy value");
     };
     validate_series(j.axis,j.values);validate_series(j.axis2,j.values2);
-    if(j.shock && !j.axis.empty() && !supports_shock_grid(j))
-        fail("Shock: проверьте значения P, I, V и условие PS > P для всех давлений.");
     if(composition_count>1 && two_axes && !supports_dos_composition_grid(j) && !supports_nozzle_grid(j))
         fail("two-axis composition grids require an ordinary state with independent axes");
     const auto point_limit=dos_composition_point_limit(j);
@@ -2016,6 +2019,8 @@ DosJob Parser::parse(const AstraHeader* catalog) {
         catch(const std::runtime_error& e) {fail(e.what());}
     }
     for(double n:j.elements)if(!std::isfinite(n))fail("composition overflow");
+    if(j.shock && !supports_shock_grid(j))
+        fail("Shock: проверьте значения P, I, V и условие PS > P для всех давлений.");
     if (has_tail) {
         if (syntax != DosFormulaSyntax::astra || !supports_dos_job_tail(j)) fail("trailing text after semicolon");
         const auto control = s.find_first_of(std::string_view("\0\x1a", 2), source_end);

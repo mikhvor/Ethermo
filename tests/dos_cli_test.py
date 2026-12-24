@@ -3389,6 +3389,40 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         overridden = parsed(job(source.replace("100%Ar","100%Ar[600]")),0)
         assert overridden["input"]["component_energy_override"]["requested_values"]==[600,700]
         assert [shock_solution(p) for p in overridden["points"]]==[shock_solution(p) for p in grid["points"][::2]]
+    # The current ALPHA covers the entire pressure/enthalpy grid before
+    # the next mixture. N and ALPHA energy overrides leave pressure intact.
+    for condition, expected, weighted, n_targets in (
+            ("PS=.3",(3060.56,3067.91,3039.13,3046.73,3305.97,3311.23,3294.31,3299.64),
+             (3065.01,3043.73,3307.74,3296.11),(1018.14,1097.45,932.702,1009.07)),
+            ("WS=500",(3347.48,3356.07,3338.11,3346.81,3541.66,3548.38,3535.73,3542.49),
+             (3352.68,3343.37,3543.92,3538),(1137.11,1244.87,1065.37,1167.98))):
+        base = f"<Shock<Noion>P=.1,.15,I=600,700,V=2.5,{condition},"
+        rows = parsed(job(base+"FUEL=(H2),OX=(O2),ALPHA=.5,1;"),3)
+        assert not {"initial_pressure_MPa","input_enthalpy_kJ_kg","initial_enthalpy_kJ_kg"}.intersection(rows["input"])
+        assert [p["parameters"] for p in rows["points"]]==[
+            {"ALPHA":a,"P":pressure,"I":h} for a in (.5,1) for pressure in (.1,.15) for h in (600,700)]
+        for p,t in zip(rows["points"],expected):
+            assert p["initial_pressure_MPa"]==p["parameters"]["P"]
+            assert p["initial_enthalpy_kJ_kg"]==p["parameters"]["I"]
+            assert abs(shock_solution(p)["tp_result"]["temperature_K"]-t)<6
+        energy_rows = parsed(job(base+"FUEL=(H2[900]),OX=(O2[600]),ALPHA=.5,1;"),3)
+        assert len(energy_rows["points"])==4
+        assert "input_enthalpy_kJ_kg" not in energy_rows["input"]
+        assert energy_rows["input"]["component_energy_override"]["requested_values"]==[600,700]
+        for p,t in zip(energy_rows["points"],weighted):
+            assert p["initial_enthalpy_kJ_kg"]==p["fuel_enthalpy_kJ_kg"]
+            assert abs(shock_solution(p)["tp_result"]["temperature_K"]-t)<6
+        n_grid = parsed(job(base+"(N0%He),(80%Ar),N0=20;"),3)["points"]
+        assert len(n_grid)==4
+        for p,t in zip(n_grid,n_targets):
+            assert p["initial_enthalpy_kJ_kg"]==p["composition"]["energy_kJ_kg"]==p["parameters"]["I"]
+            assert abs(shock_solution(p)["tp_result"]["temperature_K"]-t)<.04
+        weighted_n = parsed(job(base+"(N0%He[900]),(80%Ar[600]),N0=20;"),3)
+        assert "input_enthalpy_kJ_kg" not in weighted_n["input"]
+        assert weighted_n["input"]["component_energy_override"]["requested_values"]==[600,700]
+        normalized = weighted_n["points"]
+        assert [(p["initial_pressure_MPa"],p["initial_enthalpy_kJ_kg"]) for p in normalized]==[(.1,660),(.15,660)]
+
     # The independent tables use only the two supplied gases. All six
     # ALPHA roots are below 1000 K, including the WS pressure searches.
     for condition, targets, n_temp in (

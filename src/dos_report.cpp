@@ -1290,11 +1290,11 @@ DosPointLayout dos_point_layout(const DosJob& job) {
         const bool fuel=!job.fuel_points.empty();
         const bool fuel_energy=fuel && (job.hp || job.uv) && job.fuel && job.oxidizer && job.fuel->energy_kJ_kg &&
             job.oxidizer->energy_kJ_kg && job.components.empty() && job.mixtures.empty() &&
-            job.axis=="ALPHA" && (job.fuel_thermal_axis.empty() || job.fuel_thermal_axis==(job.hp?"P":"V"));
+            job.axis=="ALPHA" && (job.fuel_thermal_axis.empty() || job.fuel_thermal_axis==(job.hp?"P":"V") ||
+                                  (job.shock && job.fuel_thermal_axis=="V"));
         if(!(complete_energy || fuel_energy) || job.axis.empty()!=job.values.empty() ||
            !job.axis2.empty() || !job.values2.empty() ||
-           (job.shock ? (fuel || !job.composition_points.empty() || (!job.axis.empty() && job.axis!="P" && job.axis!="V")) :
-                        (!fuel && !job.axis.empty() && job.axis!=(job.hp?"P":"V"))) ||
+           (!fuel && !job.axis.empty() && job.axis!=(job.hp?"P":"V") && !(job.shock && job.axis=="V")) ||
            std::any_of(job.values.begin(),job.values.end(),[&](double v){return !(v>0) || !std::isfinite(job.axis=="P"?v*1e6:v);}) ||
            (!job.hp && (!job.nozzle_conditions_MPa.empty() || !job.nozzle_exit_pressures_MPa.empty() || job.nozzle_ratio_kind)) ||
            !((m.axis=="I" && job.hp && !job.uv && !job.tv && !job.ps && !job.vs) || (m.axis=="U" && job.uv && !job.hp && !job.tv && !job.ps && !job.vs)) ||
@@ -1325,6 +1325,16 @@ DosPointLayout dos_point_layout(const DosJob& job) {
             if(!row.error.empty())continue;
             if(!ordinary_components || row.components.size()!=job.components.size() || !row.energy_kJ_kg)
                 throw std::runtime_error("Shock: incomplete composition metadata");
+            for(std::size_t k=0;k<job.components.size();++k) {
+                const auto& input=job.components[k];
+                const auto& part=row.components[k];
+                if(input.formula!=part.formula || input.variable!=part.variable ||
+                   input.enthalpy_kJ_kg!=part.enthalpy_kJ_kg || input.density!=part.density ||
+                   (input.variable ? row.variables.at(*input.variable)!=part.original_percent :
+                                     input.original_percent!=part.original_percent))
+                    throw std::runtime_error("Shock: inconsistent composition row");
+            }
+            if(job.energy_series_override)continue; // Already checked against the effective energy.
             if(complete_energy)validate_component_energy(row.components,row.percentage_sum,1.0,*row.energy_kJ_kg);
             else if(*row.energy_kJ_kg!=job.enthalpy_kJ_kg)
                 throw std::runtime_error("Shock: inconsistent initial enthalpy");
@@ -1365,7 +1375,7 @@ DosPointLayout dos_point_layout(const DosJob& job) {
     const char* thermal_axis=job.hp?"I":job.uv?"U":(job.ps||job.vs)?"S":"T";
     if(layout.fuel_thermal || !job.fuel_thermal_values.empty()) {
         const auto valid_series=[&](const std::string& axis,const std::vector<double>& values) {
-            if(axis!=(volume_mode?"V":"P") && axis!=thermal_axis)return false;
+            if(axis!=(volume_mode?"V":"P") && axis!=thermal_axis && !(job.shock && axis=="V"))return false;
             return values.size()>=2 && std::all_of(values.begin(),values.end(),[&](double v){
                 if(axis=="I" || axis=="U" || axis=="S")return std::isfinite(v*1000);
                 return std::isfinite(v) && v>0 && (axis!="P" || std::isfinite(v*1e6));
@@ -1401,14 +1411,16 @@ struct ShockInitialState {
 ShockInitialState shock_initial_state(const DosJob& job,const DosPoint& point) {
     const auto coordinate=[&](const char* axis,double value) {
         if(job.axis==axis && point.value)return *point.value;
-        if(job.axis2==axis && point.value2)return *point.value2;
+        if(job.fuel_thermal_axis==axis && point.value2)return *point.value2;
+        const auto& second=job.fuel_thermal_axis.empty()?point.value2:point.value3;
+        if(job.axis2==axis && second)return *second;
         return value;
     };
-    ShockInitialState initial{coordinate("P",job.pressure_MPa),coordinate("V",job.volume_m3_kg),
-                              coordinate("I",job.enthalpy_kJ_kg)};
-    if(!job.composition_points.empty())initial.enthalpy_kJ_kg=job.composition_points.at(point.composition_index).energy_kJ_kg;
-    if(!job.fuel_points.empty())initial.enthalpy_kJ_kg=job.fuel_points.at(point.fuel_index).energy_kJ_kg.value_or(job.enthalpy_kJ_kg);
-    return initial;
+    std::optional<double> h=job.enthalpy_kJ_kg;
+    if(!job.composition_points.empty())h=job.composition_points.at(point.composition_index).energy_kJ_kg;
+    if(!job.fuel_points.empty())h=job.fuel_points.at(point.fuel_index).energy_kJ_kg.value_or(job.enthalpy_kJ_kg);
+    if(h)h=coordinate("I",*h);
+    return {coordinate("P",job.pressure_MPa),coordinate("V",job.volume_m3_kg),h};
 }
 struct DosPreparedPoint {
     std::size_t index{},composition_index{},fuel_index{};
@@ -4032,14 +4044,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
         throw std::runtime_error("Tfr с Frex требует сопла");
     if(job.frozen_nozzle && (!has_nozzle || job.shock))
         throw std::runtime_error("Frex требует сопла и несовместим с Shock");
-    const bool fuel_shock=job.shock && !job.fuel_points.empty();
     if(job.shock && (bool(job.shock_final_pressure_MPa)==bool(job.shock_velocity_m_s) || !job.hp || job.tv || job.uv || job.ps || job.vs || has_nozzle || has_mx || !job.fixed_species.empty() ||
        !std::isfinite(job.pressure_MPa) || job.pressure_MPa<=0 || !std::isfinite(job.pressure_MPa*1e6) || !std::isfinite(job.enthalpy_kJ_kg) || !std::isfinite(job.enthalpy_kJ_kg*1000) || !std::isfinite(job.volume_m3_kg) || job.volume_m3_kg<=0 ||
-       job.step || !job.fuel_thermal_axis.empty() || !job.fuel_thermal_values.empty() || job.composition_points.size()>1 ||
-       (fuel_shock ? (!job.components.empty() || job.elements!=job.fuel_points.front().elements ||
-                      !job.axis2.empty() || !job.values2.empty()) :
-                     (job.fuel || job.oxidizer || ((!job.axis.empty() || !job.values.empty() ||
-                      !job.axis2.empty() || !job.values2.empty()) && !supports_shock_grid(job)))) ||
+       !supports_shock_grid(job) ||
        (job.shock_final_pressure_MPa && (!std::isfinite(*job.shock_final_pressure_MPa) || *job.shock_final_pressure_MPa<=job.pressure_MPa || !std::isfinite(*job.shock_final_pressure_MPa*1e6))) ||
        (job.shock_velocity_m_s && (!std::isfinite(*job.shock_velocity_m_s) || *job.shock_velocity_m_s<=0))))
         throw std::runtime_error("Ударная волна: неподдерживаемое сочетание входных данных");
@@ -6638,16 +6645,21 @@ std::string dos_json(const DosResult& r) {
     if(r.job.freeze_temperature_K)o<<",\"freeze_temperature_K\":"<<*r.job.freeze_temperature_K;
     if(!r.job.uv && !r.job.ps && !r.job.vs)o<<",\"enthalpy_unit\":\"kJ/kg\"";
     o<<",\"ionized\":"<<(r.job.ionized?"true":"false");
-    const auto shock_axis=[&](const char* axis){return r.job.shock && (r.job.axis==axis || r.job.axis2==axis);};
+    const auto shock_axis=[&](const char* axis){
+        return r.job.shock && (r.job.axis==axis || r.job.fuel_thermal_axis==axis || r.job.axis2==axis);
+    };
     if(r.job.tv||r.job.uv||r.job.vs||r.job.shock) {
         o<<",\"volume_unit\":\"m3/kg\"";
         if(!shock_axis("V"))o<<",\"volume_m3_kg\":"<<r.job.volume_m3_kg;
     }
     if(r.job.shock) {
         if(!shock_axis("P"))o<<",\"initial_pressure_MPa\":"<<r.job.pressure_MPa;
-        if(!r.job.composition_points.empty() || !r.job.fuel_points.empty())
-            o<<",\"input_enthalpy_kJ_kg\":"<<r.job.enthalpy_kJ_kg;
-        else if(!shock_axis("I"))o<<",\"initial_enthalpy_kJ_kg\":"<<r.job.enthalpy_kJ_kg;
+        if(!shock_axis("I")) {
+            if(r.job.composition_points.empty() && r.job.fuel_points.empty())
+                o<<",\"initial_enthalpy_kJ_kg\":"<<r.job.enthalpy_kJ_kg;
+            else if(!r.job.energy_series_override)
+                o<<",\"input_enthalpy_kJ_kg\":"<<r.job.enthalpy_kJ_kg;
+        }
         if(r.job.shock_final_pressure_MPa)o<<",\"shock_final_pressure_MPa\":"<<*r.job.shock_final_pressure_MPa;
         if(r.job.shock_velocity_m_s)o<<",\"shock_velocity_m_s\":"<<*r.job.shock_velocity_m_s;
     }
