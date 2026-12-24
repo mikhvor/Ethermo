@@ -7,7 +7,50 @@
 #include <stdexcept>
 using namespace ethermo;
 void check(bool v,const char* m){if(!v)throw std::runtime_error(m);}
+void projected_log_trace_tests(){
+ // XH cancels from X-H. The two free atoms can be compared even
+ // when neither amount can be represented as a positive double.
+ const Species xh{"XH",{1,1}},x{"X",{1}},h{"H",{0,1}};
+ const std::vector<int> active{0,1};
+ std::vector<const Species*> rows{&xh,&x,&h};
+ Request request{400,standard_pressure,{1,1},{}};
+ const detail::MXBalanceProjection projection{request,active,rows};
+ std::vector<Amount> amounts{{"XH",false,1},{"X",false,0,0,0,true,-800},{"H",false,0,0,0,true,-800}};
+ const auto reject=[&](const char* reason){
+  try{projection.verify_traces(amounts);}catch(const TPNumericalError&){return;}
+  throw std::runtime_error(reason);
+ };
+ projection.verify_traces(amounts);
+ amounts[1].log_trace_moles+=1e-5;
+ reject("unbalanced logarithmic vapor traces");
+ amounts[1].log_trace_moles=-800;
+ amounts[2].trace=false;
+ reject("one-sided logarithmic vapor trace");
+ amounts[1].trace=false;
+ projection.verify_traces(amounts);
+ amounts[1].moles=1e-30;
+ reject("ordinary vapor check bypassed without traces");
+ amounts[1]={"X",false,0,0,0,true,-800};
+ amounts[2]={"H",false,0,0,0,true,-800};
+ request.element_moles[0]=std::nextafter(1.,2.);
+ reject("trace-only projection lost the original feed excess");
+ request.element_moles[0]=1;
+ const Species x2{"X2",{2}};
+ rows[1]=&x2;
+ amounts[1].name="X2";
+ reject("logarithmic projection ignored atom count");
+ amounts[2].log_trace_moles+=std::log(2.);
+ projection.verify_traces(amounts);
+ const Species xp{"X+",{1},false,{},true,0,"",1},electron{"e-",{},false,{},true,0,"",-1};
+ request.ionized=true;
+ rows={&xh,&xp,&h,&electron};
+ amounts={{"XH",false,1},{"X+",false,0,1,0,true,-800},{"H",false,0,0,0,true,-800},{"e-",false,0,-1,0,true,-800}};
+ projection.verify_traces(amounts);
+ amounts.back().log_trace_moles-=1e-5;
+ reject("trace charge mismatch despite balanced atoms");
+}
 void projected_balance_tests(){
+ projected_log_trace_tests();
  // In XZ and YW, X+Y-Z-W vanishes. A relative error in atomic vapor
  // below the ULP of the solids must still be detected. With charged
  // carriers, that direction minus the charge also cancels X+ and Z-.

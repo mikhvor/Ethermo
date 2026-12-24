@@ -132,11 +132,66 @@ struct MXBalanceProjection {
             // relation (or a zero charge row) with no carriers at all.
             // Nonzero terms on only one side must still fail.
             if(positive==0 && negative==0)continue;
-            const double rounding=(amounts.size()+3)*std::numeric_limits<double>::epsilon()*(positive+negative);
-            if(!(anchor>0 && std::isfinite(anchor) &&
-                 std::abs(positive-negative)+rounding<=1e-8*anchor))
-                throw TPNumericalError("Unverified projected MX trace balance");
+            verify_row(positive,negative,anchor);
         }
+    }
+
+    // Keep the check on reported numbers. A second pass must distinguish
+    // an exact zero from two traces that cancel only after rounding.
+    void verify_traces(const std::vector<Amount>& amounts) const {
+        if(amounts.size()!=ordered.size())throw TPNumericalError("Invalid projected MX result");
+        Values weights;
+        weights.reserve(amounts.size());
+        bool traces=false;
+        for(size_t j=0;j<amounts.size();++j) {
+            const auto& item=amounts[j];
+            if(!(item.moles>=0) || !std::isfinite(item.moles) ||
+               (item.trace && (item.condensed || ordered[j]->condensed || item.moles!=0 || !std::isfinite(item.log_trace_moles))))
+                throw TPNumericalError("Invalid projected MX trace");
+            weights.push_back(item.moles);
+            traces|=item.trace;
+        }
+        verify(weights);
+        if(!traces)return;
+
+        // phase_balances uses weights only for pivot ordering. Rank traces
+        // ahead of absent species even when both have a printed zero.
+        for(size_t j=0;j<amounts.size();++j)
+            weights[j]=amounts[j].trace ? amounts[j].log_trace_moles :
+                       weights[j]>0 ? std::log(weights[j]) : std::numeric_limits<double>::lowest();
+        const auto basis=phase_balances(request,elements,{ordered,{}},{{},{}},{},weights,PhaseBalanceMode::verify,pinned_feed);
+        std::vector<size_t> nonzero(ordered.size());
+        for(const auto& row:basis.vapor)
+            for(size_t j=0;j<ordered.size();++j)if(row.difference[j])++nonzero[j];
+        for(const auto& row:basis.vapor) {
+            if(request.budget)request.budget->checkpoint();
+            bool affected=false;
+            double shift=row.target ? std::log(std::abs(row.target)) : std::numeric_limits<double>::lowest();
+            for(size_t j=0;j<ordered.size();++j)if(row.difference[j]) {
+                affected|=amounts[j].trace;
+                shift=std::max(shift,weights[j]);
+            }
+            if(!affected)continue;
+            // Shift before multiplying by the integer coefficients. Even
+            // a trace-only row must retain both signs and an isolated anchor.
+            const double target=row.target ? std::copysign(std::exp(std::log(std::abs(row.target))-shift),row.target) : 0.;
+            double positive=std::max(0.,-target),negative=std::max(0.,target),anchor=0.;
+            for(size_t j=0;j<ordered.size();++j)if(row.difference[j] && (amounts[j].trace || amounts[j].moles>0)) {
+                const double term=row.difference[j]*std::exp(weights[j]-shift);
+                if(term>0)positive+=term;
+                else negative-=term;
+                if(nonzero[j]==1)anchor=std::max(anchor,std::abs(term));
+            }
+            verify_row(positive,negative,anchor);
+        }
+    }
+
+private:
+    void verify_row(double positive,double negative,double anchor) const {
+        const double rounding=(ordered.size()+3)*std::numeric_limits<double>::epsilon()*(positive+negative);
+        if(!(anchor>0 && std::isfinite(anchor) &&
+             std::abs(positive-negative)+rounding<=1e-8*anchor))
+            throw TPNumericalError("Unverified projected MX trace balance");
     }
 };
 
