@@ -20,6 +20,19 @@ void check_numeric_prefixes(){
   check(components.size()==2 && components[0].source_name==prefix+"*NaCl" && components[1].source_name==prefix+"*K1Cl","numeric MX labels lost");
   for(size_t i=0;i<2;++i)check(components[i].atoms==reference.mixtures[0].components[i].atoms,"numeric MX changed formula");
  }
+ struct MissingPrefix {std::string input,expected;int column;};
+ for(const auto& item:std::array<MissingPrefix,4>{{
+     {"MX1=*NaCl,*K1Cl;","K*NaCl",5},{"MX2=K*NaCl,*K1Cl;","K*K1Cl",12},
+     {u8"MX1=\uF0DDNa(1.414$0$0$0);","K*Na",5},{u8"MX1=K*Na, \uF0DDK;","K*K",11}}}) {
+  bool corrected=false;
+  try{(void)parse_dos(salts+"\n"+item.input);}
+  catch(const std::runtime_error& e) {
+   const std::string message=e.what();
+   corrected=message.find("line 2, column "+std::to_string(item.column)+":")!=std::string::npos &&
+             message.find(item.input.substr(0,3))!=std::string::npos && message.find(item.expected)!=std::string::npos;
+  }
+  check(corrected,"missing MX condensate prefix hint or source location");
+ }
  const auto mixed=parse_dos(salts+"MX1=k*NaCl,1 2 * K1Cl(1$2$3$4);");
  const auto& component=mixed.mixtures.at(0).components.at(1);
  check(component.source_name=="12*K1Cl" && component.coefficients && component.coefficients->at(3)==4,"numeric MX coefficient lost");

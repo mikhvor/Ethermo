@@ -1268,7 +1268,21 @@ DosJob Parser::parse(const AstraHeader* catalog) {
                     check_formula_letters(component_start,pos);
                     normalize_astra_product_prefix(name);
                     const auto prefix=astra_condensed_prefix(name);
-                    if(!prefix || prefix==name.size())fail("solution component must be a condensed species k*formula or an unsigned decimal prefix followed by *formula");
+                    if(!prefix || prefix==name.size()) {
+                        pos=component_start;
+                        // A bare star in a legacy list can make DOSBox
+                        // silently ignore the group. Suggest a correction
+                        // only when the rest is a valid condensed formula.
+                        if(name.compare(0,astra_printed_star.size(),astra_printed_star)==0)
+                            name.replace(0,astra_printed_star.size(),1,'*');
+                        if(name.size()>1 && name.size()<=80 && name.front()=='*') {
+                            bool valid=false;
+                            try { (void)parse_formula(name.substr(1),DosFormulaSyntax::astra);valid=true; }
+                            catch(const std::runtime_error&) {}
+                            if(valid)fail("Для компонента "+key+" перед звёздочкой нужен префикс конденсата. Укажите K"+name+".");
+                        }
+                        fail("Для компонента "+key+" укажите K или целое число без знака перед звёздочкой и формулу, например K*Na или 1*Na.");
+                    }
                     const auto formula=upper(name.substr(prefix));
                     ElementVector atoms{};
                     try {atoms=parse_formula(formula,DosFormulaSyntax::astra);}catch(const std::exception& e){fail(std::string("invalid solution component: ")+e.what());}
@@ -1295,7 +1309,9 @@ DosJob Parser::parse(const AstraHeader* catalog) {
                     if(peek()!=',')break;
                     // A digit cannot start another assignment. Validate the
                     // whole prefix with astra_condensed_prefix on the next pass.
-                    const auto save=pos++;ws();bool next=pos<s.size() && digit(s[pos]);
+                    const auto save=pos++;ws();
+                    bool next=pos<s.size() && (digit(s[pos]) || s[pos]=='*' ||
+                        s.compare(pos,astra_printed_star.size(),astra_printed_star)==0);
                     if(pos<s.size() && static_cast<unsigned char>(s[pos])>=128)check_formula_letters(pos,pos+2);
                     if(pos<s.size() && (s[pos]=='k'||s[pos]=='K')) {
                         ++pos;ws();
