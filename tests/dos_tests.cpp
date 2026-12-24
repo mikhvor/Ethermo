@@ -1731,7 +1731,8 @@ static void verify_charged_fix(const std::vector<Species>& data) {
           parsed.fixed_species[2].electron && parsed.fixed_species[2].moles_per_kg==.002 && parsed.fixed_species[3].electron,
           "charged FIX names and exponent parsing");
     const std::string fix_prefix="<Ion>P=.1,T=4000,[O]=2,FIX=";
-    for(const std::string formula:{"O20 e-1","O20e -1","O20e- 1","O20  E  -  1","O20e-0\r\n1"}) {
+    for(const std::string formula:{"O20 e-1","O20e -1","O20e- 1","O20  E  -  1","O20e-0\r\n1",
+                                   "O20.E-1","O20. E - 1","O20 . E - 1"}) {
         const auto job=parse_dos(fix_prefix+formula+" - 1 e - 3;");
         const auto& fixed=job.fixed_species.at(0);
         check(fixed.atoms==astra_formula_atoms("O2") && fixed.charge==0 && fixed.moles_per_kg==.001,
@@ -1743,7 +1744,8 @@ static void verify_charged_fix(const std::vector<Species>& data) {
           ions[1].atoms==astra_formula_atoms("O") && ions[1].charge==1 && ions[1].moles_per_kg==.002 &&
           ions[2].electron && ions[2].moles_per_kg==.003,"spaced FIX exponents, charges and electron");
     for(const std::string bad:{"O20\r\ne-1-.001","O20e\r\n-1-.001","O20e-\r\n1-.001",
-                               "O20 e-0\r\n1-.001","O20e\t-1-.001","O20e - 1","O20e - -.001"})
+                               "O20 e-0\r\n1-.001","O20e\t-1-.001","O20e - 1","O20e - -.001",
+                               "O.e-1-.001","O20.\r\nE-1-.001","O20.E-1"})
         rejected(fix_prefix+bad+";","wrapped or incomplete FIX formula exponent or missing amount");
     for (const std::string gap:{" ","\r\n"}) for (bool electron:{false,true}) {
         const std::string source="<Ion>P=.1,T=4000,[O]=2,FIX="+

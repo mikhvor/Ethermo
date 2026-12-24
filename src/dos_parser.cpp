@@ -211,7 +211,10 @@ public:
         if(marker==std::string::npos || marker==0 || (s[marker]!='e' && s[marker]!='E'))return false;
         const auto mantissa=s.find_last_not_of(' ',marker-1);
         const auto first=s.find_first_not_of(' ',pos+1);
-        if(mantissa==std::string::npos || !digit(s[mantissa]) || first>=s.size() || !digit(s[first]))return false;
+        if(mantissa==std::string::npos || first>=s.size() || !digit(s[first]))return false;
+        // A trailing decimal point is legal before the exponent (K10.E-1).
+        const auto last=s[mantissa]=='.' && mantissa>0 ? s.find_last_not_of(' ',mantissa-1) : mantissa;
+        if(last==std::string::npos || !digit(s[last]))return false;
         // A compact exponent already allowed a wrap after its first digit.
         // Keep that spelling, but accept new spaced exponents on one line only.
         if(mantissa==pos-2 && first==pos+1)return true;
