@@ -1937,6 +1937,82 @@ void check_undiluted_silicates(const std::filesystem::path& path) {
     }
 }
 
+void check_alkali_vapor_remainders(const std::filesystem::path& path) {
+    const auto na=*element_index("Na"),k=*element_index("K"),o=*element_index("O");
+    const auto s=*element_index("S"),si=*element_index("Si");
+    struct Sample { const char* input; double units; };
+    for(bool ion:{false,true})for(const auto& sample:{
+        Sample{"2000,(20%Na2S1O4),(80%K2S1O4);",1},
+        Sample{"2000,(50%Na2S1O4),(50%K2S1O4);",2},
+        Sample{"1200,1500,(20%Na2SiO3),(80%K2O);",-3}}) {
+        auto job=parse_dos(std::string(ion?"<Ion>":"<Noion>")+"P=.1,T="+sample.input);
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        const auto& feed=job.elements;
+        const bool silicate=feed[si]>0;
+        // Subtract the largest term first. Summing the two metal inventories
+        // before subtraction would round away the entire vapor balance.
+        const double excess=silicate ? feed[o]-.5*feed[k]-2*feed[si]-.5*feed[na] :
+            feed[s]-.5*std::max(feed[na],feed[k])-.5*std::min(feed[na],feed[k]);
+        check(excess==std::ldexp(sample.units,-52) && (silicate || feed[o]==4*feed[s]),
+              "unexpected signed alkali vapor remainder");
+        check(report.job.local_astra_catalog_source=="ASTRA.BAS" && report.points.size()==(silicate?2u:1u),
+              "missing alkali vapor series");
+        for(std::size_t i=0;i<report.points.size();++i) {
+            const auto& point=report.points[i];
+            const auto& state=direct_state(point);
+            check(state.input_element_moles==feed && state.ionized==ion && state.max_kkt_residual<=1e-8 &&
+                  state.temperature_K==(silicate?1200+300*i:2000) && std::abs(state.pressure_Pa/1e5-1)<1e-8,
+                  "alkali vapor equilibrium");
+            std::set<std::string> remaining(point.candidates.begin(),point.candidates.end());
+            check(remaining.size()==(silicate?(ion?44u:33u):(ion?57u:42u)) && remaining.size()==point.candidates.size(),
+                  "incomplete alkali vapor catalog");
+            ElementVector total{};
+            Balance remainder,oxygen,charge;
+            double gas=0;
+            unsigned phases=0;
+            for(const auto& item:state.amounts) {
+                const auto& row=find_species(point.output->snapshot->thermodynamic_data,item.name);
+                const auto& b=row.atoms;
+                check(remaining.erase(item.name)==1 && item.charge==row.charge && item.condensed==row.condensed &&
+                      item.moles>=0,"unexpected alkali vapor product");
+                for(std::size_t e=0;e<element_count;++e)total[e]+=b[e]*item.moles;
+                if(row.condensed) {
+                    if(item.moles>0)++phases;
+                    continue;
+                }
+                gas+=item.moles;
+                charge.add(row.charge*item.moles);
+                remainder.add(((silicate?b[o]-2*b[si]:b[s])-.5*(b[na]+b[k]))*item.moles);
+                if(!silicate)oxygen.add((b[o]-4*b[s])*item.moles);
+            }
+            for(std::size_t e=0;e<element_count;++e)
+                check(std::abs(total[e]-feed[e])<=1e-8*feed[e],"alkali vapor atom balance");
+            check(remaining.empty() && (silicate ?
+                  phases==3 && amount(state,"Na2O(c)")>1 && amount(state,"K2O(c)")>1 && amount(state,"K2SiO3(c)")>1 :
+                  phases==2 && amount(state,"Na2SO4(c)")>1 && amount(state,"K2SO4(c)")>1),
+                  "missing alkali vapor product or wrong active phases");
+            check(std::abs((remainder.plus-remainder.minus)/excess-1)<1e-8 && (silicate || oxygen.trace_matches()) &&
+                  (ion?charge.trace_matches():charge.matches()),"alkali vapor signed balance or charge");
+            const double expected=silicate?(i?1.33874e-15:1.32594e-15):sample.units*4.55045e-16;
+            check(std::abs(gas/expected-1)<1e-3,"lost alkali vapor");
+        }
+    }
+    // The solid-only seed would require a negative K2Si4O9 amount.
+    // Keep this phase as a candidate and compare the stable pair to ASTRA.
+    for(bool ion:{false,true}) {
+        auto job=parse_dos(std::string(ion?"<Ion>":"<Noion>")+"P=.1,T=2000,(50%Na2SiO3),(50%K2O);");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        const auto& state=direct_state(report.points.at(0));
+        check(state.input_element_moles==job.elements && state.max_kkt_residual<=1e-8 &&
+              amount(state,"K2Si4O9(c)")==0 && std::abs(amount(state,"Na2SiO3(c)")-2.714)<.0001 &&
+              std::abs(amount(state,"K2SiO3(c)")-1.38222)<.0001 && std::abs(amount(state,"O2")-2.02907)<.0001,
+              "wrong active silicates at 2000 K");
+        if(ion)check(std::abs(state.properties.enthalpy_J/1000+3626.66)<.05,"ionized silicate enthalpy");
+    }
+}
+
 void check_mineral_traces(const std::filesystem::path& path) {
     const auto ca=*element_index("Ca"),ar=*element_index("Ar"),o=*element_index("O");
     for(bool ion:{false,true}) {
@@ -5764,6 +5840,7 @@ void check_installed(const std::filesystem::path& path) {
         check_neutral_fix_sources(path);
         check_silicate_balances(path);
         check_undiluted_silicates(path);
+        check_alkali_vapor_remainders(path);
         check_mineral_traces(path);
         check_ternary_condensates(path);
         check_constrained_vapor(path);
