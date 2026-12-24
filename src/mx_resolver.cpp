@@ -4,6 +4,7 @@
 #include <charconv>
 #include <cmath>
 #include <iomanip>
+#include <iterator>
 #include <locale>
 #include <set>
 #include <sstream>
@@ -73,19 +74,38 @@ std::string bas_phase(const Species& row,double lo,double hi,const CalculationBu
         if(lo>ref.melting_K && hi<=ref.maximum_K)return "liquid";
         return {};
     }
+    struct Atom { const char* symbol; unsigned count; };
+    struct CompoundPhase {
+        const char* formula;
+        Atom atoms[3];
+        double solid_min,solid_max,liquid_min,liquid_max;
+    };
+    static constexpr CompoundPhase compounds[]{
+#include "nasa_compound_phases.inc"
+    };
+    const auto match=std::lower_bound(std::begin(compounds),std::end(compounds),formula,
+        [](const auto& ref,const std::string& key){return ref.formula<key;});
+    if(match!=std::end(compounds) && formula==match->formula) {
+        ElementVector atoms{};
+        for(const auto& atom:match->atoms)
+            if(atom.count)atoms[element_index(atom.symbol).value()]=atom.count;
+        if(row.atoms==atoms) {
+            // A solid and liquid can overlap by more than just the
+            // melting point. Reject the entire ambiguous intersection.
+            const auto touches=[&](double first,double last){return first>0 && lo<=last && hi>=first;};
+            const auto covers_range=[&](double first,double last){return first>0 && lo>=first && hi<=last;};
+            if(covers_range(match->solid_min,match->solid_max) &&
+               !touches(match->liquid_min,match->liquid_max))return "solid";
+            if(covers_range(match->liquid_min,match->liquid_max) &&
+               !touches(match->solid_min,match->solid_max))return "liquid";
+            return {};
+        }
+    }
     std::string phase;
     for(const auto& ref:nasa_species()){
         if(budget)budget->checkpoint();
         if(!ref.condensed || ref.charge || ref.atoms!=row.atoms ||
            spelling(ref.name.substr(0,ref.name.find('(')))!=formula)continue;
-        // Three adjacent silica polymorphs cover a single solid
-        // range (joins at 848 and 1200 K). The liquid record above
-        // verifies the formula and atom counts.
-        if(ref.name=="SiO2(L)" && lo<=1996.) {
-            if(!phase.empty() || lo<300. || hi>=1996.)return {};
-            phase="solid";
-            continue;
-        }
         if(std::none_of(ref.intervals.begin(),ref.intervals.end(),[&](const auto& range){
             return range.maximum_K>=lo && range.minimum_K<=hi;
         }))continue;

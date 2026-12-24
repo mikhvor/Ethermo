@@ -1807,6 +1807,57 @@ void check_salt_traces(const std::filesystem::path& path) {
 }
 
 // Exercise the phase check even when no private ASTRA.BAS is installed.
+void check_compound_mx_ranges() {
+    const auto covered=[](const std::string& formula,const std::string& name,double lo,double hi) {
+        auto job=parse_dos("<Noion>P=.1,I=100,(100%"+formula+"),MX1=K*"+formula+";");
+        const auto atoms=job.mixtures.front().components.front().atoms;
+        auto catalog=std::make_shared<DosMxCatalog>();
+        catalog->species={{name+"(c)",atoms,true,{{100,7000,{}}},false,0,""}};
+        job.mx_catalog=catalog;
+        DosOptions opts;
+        opts.t_min=lo;
+        opts.t_max=hi;
+        return mx_catalog_gap(job,opts,{{job.elements},{}},nullptr).empty();
+    };
+    check(covered("SrCl2","SrCl2",300,1146) && covered("LiCl","LiCl",884,6000) &&
+          covered("CuO","CuO",300,1400) && covered("TiCl4","TiCl4",300,2000),
+          "MX lost a solid join, a single phase or a liquid interval");
+    check(!covered("LiCl","LiCl",882,883) && !covered("LiCl","LiCl",883,884) &&
+          !covered("LiCl","LiCl",885,6001) && !covered("CuO","CuO",1400,1401) &&
+          !covered("TiCl4","TiCl4",240,300) && !covered("U3O8","U3O8",299,400),
+          "MX extrapolated a compound phase");
+    for(const auto& [formula,name,lo,hi]:std::vector<std::tuple<std::string,std::string,double,double>>{
+            {"LiN1O3","LiNO3",525,526},{"Mg2SiO4","Mg2SiO4",2170,2171},{"SiC","SiC",3103,3105}}) {
+        check(covered(formula,name,lo-1,lo-.001) && covered(formula,name,hi+.001,hi+1) &&
+              !covered(formula,name,lo-1,lo) && !covered(formula,name,hi,hi+1) &&
+              !covered(formula,name,lo+.1,hi-.1),"MX ignored overlapping compound phases");
+    }
+}
+
+void check_compound_solutions(const std::filesystem::path& path) {
+    // Independent DOSBox runs. PrM prints amounts for members of MX1.
+    struct Pair { std::string axis,x,y; int t; double n1,n2; };
+    const Pair pairs[]{
+        {"P=.1","LiCl","NaCl",700,9.4353,6.8443},
+        {"P=.1","LiCl","NaCl",1350,9.04933,6.65788},
+        {"V=.1","LiCl","NaCl",1350,9.37101,6.81354},
+        {"P=.1","CuO","Al2O3",1200,5.02103,3.92306},
+        {"V=.1","CaCl2","MgCl2",1300,3.60402,4.18843}
+    };
+    for(const auto& [axis,x,y,t,n1,n2]:pairs) {
+        auto job=parse_dos("<Noion>"+axis+",T="+std::to_string(t)+",(40%"+x+"),(40%"+y+
+                           "),(20%Ar),MX1=k*"+x+",k*"+y+";");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        const auto& point=report.points.at(0);
+        const auto& state=direct_state(point);
+        check(report.job.mx_catalog && !point.astra_intervals.empty() && state.max_kkt_residual<1e-8 &&
+              std::count_if(state.amounts.begin(),state.amounts.end(),[](const auto& a){return a.solution_group==1;})==2 &&
+              std::abs(amount(state,x+"(c)")-n1)<.001 && std::abs(amount(state,y+"(c)")-n2)<.001,
+              "MX salt or oxide solution differs from DOSBox");
+    }
+}
+
 void check_metal_mx_ranges() {
     struct Reference { std::string symbol; double melting,lo=300,hi=6000; };
     const Reference metals[]{
@@ -4122,6 +4173,7 @@ void check_installed(const std::filesystem::path& path) {
         check_salt_traces(path);
         check_silver_solution(path);
         check_metal_solutions(path);
+        check_compound_solutions(path);
         for(const std::string element:{"Dy","Ho","Tm"}) {
             auto job=parse_dos("<Ion>P=.1,T=4000,5000,6000,["+element+"]=1;");
             apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
@@ -4656,6 +4708,7 @@ int main(int argc,char** argv) try {
     check_pure_condensate_report(bytes);
     check_incomp_tables();
     check_metal_mx_ranges();
+    check_compound_mx_ranges();
     check_silicon_mx_ranges();
     if(argc==2)check_installed(std::filesystem::u8path(argv[1]));
     std::cout << "ASTRA binary catalog index checks passed\n";

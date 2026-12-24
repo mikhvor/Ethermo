@@ -102,6 +102,18 @@ The shared melting point is excluded even when the embedded subset
 contains a liquid record at that endpoint. The BAS check also requires
 an exact elemental match so Co cannot be used for C1O.
 
+For 224 compounds the embedded subset lacks some or all of the phase
+information available in the pinned source. The generator produces
+`src/nasa_compound_phases.inc` from 635 valid intervals. It checks the
+spelling, element counts and phase codes, then combines contiguous or
+overlapping records for each state of matter. Six reversed intervals
+(CrN, FeCl3, FeOCl, Fe3O4, NH4F and Ti3O5) and one zero-width interval
+(U3O8) are omitted. The phase check excludes the entire intersection of
+solid and liquid intervals, including both endpoints. These intersections
+span 525–526 K for LiNO3, 2170–2171 K for Mg2SiO4 and 3103–3105 K for SiC.
+Each range is used only to identify an MX component in the installed
+ASTRA.BAS. No coefficients from these reference records are imported.
+
 The subset includes eight neutral alkali chloride records from NASA. Gaseous
 `KCl`, `K2Cl2`, `NaCl` and `Na2Cl2` cover 300–1000 and 1000–6000 K. For
 `KCl(cr)` the intervals are 300–500 and 500–1044 K, and `KCl(L)` covers
