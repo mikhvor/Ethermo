@@ -172,6 +172,28 @@ std::optional<IdealTPResult> binary_activity_retry(const IdealTPRequest& input,
     }
 
     double ratio=std::log(capacity[0])-std::log(capacity[1]);
+    const double inventory_ratio=ratio;
+    if(ionized) {
+        // A neutral equilibrium can give an accurate first ratio in a
+        // cold mixture. Discard its state and solve again with every ion
+        // and the electron before accepting anything.
+        auto neutral=input;
+        auto& gas=neutral.gas_species;
+        gas.erase(std::remove_if(gas.begin(),gas.end(),[&](const auto& name){
+            if(input.budget)input.budget->checkpoint();
+            return find_species(data,name).charge!=0;
+        }),gas.end());
+        try {
+            if(auto start=binary_activity_retry(neutral,data,false,volume,solve_pure)) {
+                const auto offset=first-(input.gas_species.size()-gas.size());
+                const auto& amounts=start->result.amounts;
+                const double left=amounts.at(offset).moles,right=amounts.at(offset+1).moles;
+                if(left>0 && right>0)ratio=std::log(left)-std::log(right);
+            }
+        } catch(const std::runtime_error&) {
+            // The inventory estimate remains valid without a neutral start.
+        }
+    }
     double lo=-INFINITY,hi=INFINITY,previous=0,previous_error=0;
     unsigned iterations=0;
     for(unsigned attempt=0;attempt<32 && iterations<12000;++attempt) {
@@ -186,10 +208,23 @@ std::optional<IdealTPResult> binary_activity_retry(const IdealTPRequest& input,
             for(size_t j=0;j<sp.intervals.size();++j)
                 sp.intervals[j].coefficients[8]=source.intervals[j].coefficients[8]-log_x[i];
         }
-        auto out=solve_pure(pure,ionized,volume,trial,true);
+        const bool neutral_start=attempt==0 && ratio!=inventory_ratio;
+        IdealTPResult out;
+        try {
+            out=solve_pure(pure,ionized,volume,trial,true);
+        } catch(const std::runtime_error&) {
+            if(!neutral_start)throw;
+            ratio=inventory_ratio;
+            continue;
+        }
         auto& state=out.result;
         iterations+=state.iterations;
         const double left=state.amounts.at(first).moles,right=state.amounts.at(first+1).moles;
+        if(neutral_start && (!(left>0 && right>0) ||
+           std::abs(std::log(left)-std::log(right)-ratio)>=2e-13)) {
+            ratio=inventory_ratio;
+            continue;
+        }
         if(left==0 && right==0) {
             double gas=0;
             for(const auto& item:state.amounts)if(!item.condensed)gas+=item.moles;

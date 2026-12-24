@@ -1929,9 +1929,45 @@ void check_compound_coexistence(const std::filesystem::path& path) {
                   std::abs(h-state.temperature_K*s-props.gibbs_energy_J)<1e-5,"MX spinel properties");
         }
     }
+    // The Mg2SiO4 column consumes two MgO per SiO2. At 400 K
+    // both silicates are stable and the solution disappears.
+    for(const std::string mode:{"Noion","Ion"})for(bool volume:{false,true}) {
+        auto job=parse_dos("<"+mode+">"+(volume?"V=.1":"P=.1")+
+            ",T=400,1700,(40%MgO),(40%SiO2),(20%Ar),MX1=K*MgO,K*SiO2;");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        const auto& cold=direct_state(report.points.at(0));
+        const auto& hot=direct_state(report.points.at(1));
+        check(amount(cold,"MgO(c)")==0 && amount(cold,"SiO2(c)")==0 &&
+              std::abs(amount(cold,"MgSiO3(c)")-3.39004)<.0002 &&
+              std::abs(amount(cold,"Mg2SiO4(c)")-3.26722)<.0002,"MX competing silicates");
+        check(std::abs(amount(hot,"MgO(c)")-.268262)<.0002 &&
+              std::abs(amount(hot,"SiO2(c)")-1.82915)<.0002 &&
+              std::abs(amount(hot,"Mg2SiO4(c)")-4.82811)<.0002 && amount(hot,"MgSiO3(c)")==0,
+              "MX 2:1 silicate split");
+    }
 }
 
 void check_compound_activities(const std::filesystem::path& path) {
+    // The neutral start supplies only the ratio. Both inverse modes
+    // must recompute even very small charges on every accepted probe.
+    for(const std::string target:{"U=-8990.5581359988246","S=2.6433949122086675"}) {
+        auto job=parse_dos("<Ion>V=.1,"+target+",(40%Na2C1O3),(40%MgC1O3),(20%Ar),MX1=K*Na2C1O3,K*MgC1O3;");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        DosOptions opts;
+        opts.t_min=599.9;
+        opts.t_max=600.1;
+        opts.temperature_bounds_explicit=true;
+        const auto report=execute_dos(job,opts,nasa_species());
+        const auto& point=report.points.at(0);
+        const auto& state=job.uv?point.uv_result.value().tv_result:point.vs_result.value().tv_result;
+        check(state.ionized && std::abs(state.temperature_K-600)<1e-5 &&
+              std::abs(amount(state,"MgCO3(c)")-2.88968973)<1e-6 &&
+              std::abs(amount(state,"MgO(c)")-1.85448650)<1e-6 &&
+              std::abs(amount(state,"Na+")/1.656177366e-34-1)<1e-5 &&
+              std::abs(amount(state,"e-")/amount(state,"Na+")-1)<1e-9,
+              "MX neutral start replaced the final ion equilibrium");
+    }
     // At low temperature two bulk carbonates leave vapor balances far
     // below the scale of their amounts. Check the original properties
     // independently to catch missing or double-counted mixing entropy.
