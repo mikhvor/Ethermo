@@ -19,6 +19,7 @@
 #include <map>
 #include <memory>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 #include <string>
 #include <tuple>
@@ -2024,6 +2025,126 @@ void check_fluoride_solutions(const std::filesystem::path& path) {
     }
 }
 
+void check_alkali_solution_fixed_vapor(const std::filesystem::path& path) {
+    // PNoion0, PIon0, VNoion0 and VIon0 in DOSBox. The gas K is fixed,
+    // while K(c) shares the alkali solution with Na(c).
+    struct Reference { double t,p_MPa,v,k,na,vapor_na,nak; };
+    const Reference dos[]{
+        {850,.1,.70151,9.78561,9.67322,.10799,.0138722},
+        {1000,.1,.909739,9.6272,8.6232,.930064,.172283},
+        {1200,.1,1.68865,8.01011,2.51081,5.1666,1.78938},
+        {850,6.9284,.01,9.79929,9.79866,.0015483,.0001978},
+        {1000,8.16053,.01,9.79759,9.78685,.0108126,.0018995},
+        {1200,9.86206,.01,9.78491,9.71343,.0638675,.0145798}
+    };
+    const auto calculate=[&](const std::string& source) {
+        auto job=parse_dos(source);
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        auto report=execute_dos(job,{},nasa_species());
+        check(report.job.mx_catalog && report.job.local_astra_catalog_source=="ASTRA.BAS","MX gas FIX lost BAS");
+        return report;
+    };
+    for(bool ion:{false,true}) {
+        const auto run=[&](const std::string& axes) {
+            auto report=calculate(std::string(ion?"<Ion<PrFull>":"<Noion<PrFull>")+axes+
+                                  ",[Ar]=1,[K]=1,[Na]=1,MX1=K*K,K*Na,FIX=K-.001;");
+            check(report.fixed_species.size()==1 && report.fixed_species[0].first=="K" &&
+                  report.fixed_species[0].second==.001,"MX lost the BAS gas FIX");
+            return report;
+        };
+        for(bool volume:{false,true}) {
+            const auto report=run(volume?"V=.01,T=850,1000,1200":"P=.1,T=850,1000,1200");
+            check(report.points.size()==3,"missing MX gas FIX point");
+            for(size_t i=0;i<3;++i) {
+                const auto& ref=dos[(volume?3:0)+i];
+                const auto& state=direct_state(report.points[i]);
+                check(state.temperature_K==ref.t && state.ionized==ion && state.ideal_solution_model &&
+                      state.max_kkt_residual<=1e-8 && state.input_element_moles==report.job.elements,
+                      "MX gas FIX equilibrium or feed");
+                Balance charge;
+                ElementVector totals{};
+                std::map<std::string,double> n;
+                double gas=0;
+                for(const auto& a:state.amounts) {
+                    const auto& row=find_species(report.job.mx_catalog->species,a.name);
+                    check(a.moles>=0 && a.condensed==row.condensed && a.charge==row.charge &&
+                          a.solution_group==((a.name=="Na(c)" || a.name=="K(c)")?1:0) &&
+                          n.emplace(a.name,a.moles).second,"invalid or duplicate MX gas FIX product");
+                    if(!a.condensed)gas+=a.moles;
+                    for(size_t e=0;e<element_count;++e)totals[e]+=a.moles*row.atoms[e];
+                    charge.add(a.charge*a.moles);
+                }
+                for(size_t e=0;e<element_count;++e)
+                    check(std::abs(totals[e]-report.job.elements[e])<1e-8,"MX gas FIX atom balance");
+                check(n.at("K")==.001 && (ion?charge.trace_matches():charge.matches()) &&
+                      std::abs(gas*gas_constant*ref.t/state.pressure_Pa-state.properties.ideal_gas_volume_m3)<1e-9,
+                      "MX gas FIX amount, charge or volume");
+                check(std::abs(state.pressure_Pa/(ref.p_MPa*1e6)-1)<4e-5 &&
+                      std::abs(state.properties.ideal_gas_volume_m3/ref.v-1)<6e-5 &&
+                      std::abs(n.at("K(c)")-ref.k)<1e-4 && std::abs(n.at("Na(c)")-ref.na)<1e-4 &&
+                      std::abs(n.at("Na")-ref.vapor_na)<1e-4 && std::abs(n.at("NaK")-ref.nak)<1e-4,
+                      "MX gas FIX differs from DOSBox");
+                if(!ion && !volume && i==0) {
+                    // Independent BAS sums include the fixed gas and mixing entropy.
+                    const auto& p=state.properties;
+                    check(std::abs(p.enthalpy_J-500368.20792)<1e-3 &&
+                          std::abs(p.entropy_J_per_K-3756.57225266)<1e-6 &&
+                          std::abs(p.gibbs_energy_J+2692718.20684)<1e-3 &&
+                          std::abs(p.frozen_heat_capacity_J_per_K-778.79002505)<1e-6,
+                          "MX fixed vapor thermodynamic properties");
+                }
+                if(volume || i!=1)continue;
+                std::ostringstream axes;
+                axes.precision(17);
+                axes<<"V="<<state.properties.ideal_gas_volume_m3<<",T=1000";
+                const auto replay=run(axes.str());
+                const auto& tv=direct_state(replay.points.at(0));
+                check(std::abs(tv.pressure_Pa/state.pressure_Pa-1)<1e-8 &&
+                      std::abs(tv.properties.enthalpy_J/state.properties.enthalpy_J-1)<1e-8 &&
+                      std::abs(tv.properties.entropy_J_per_K/state.properties.entropy_J_per_K-1)<1e-8,
+                      "MX gas FIX P,T to V,T round trip changed pressure, H or S");
+            }
+        }
+    }
+    // With neutral Ar fixed, the remaining Ar must be carried by Ar+.
+    {
+        const auto report=calculate("<Ion>P=.1,T=850,[Ar]=1,[K]=1,[Na]=1,MX1=K*K,K*Na,FIX=Ar-1;");
+        const auto& state=direct_state(report.points.at(0));
+        Balance charge;
+        std::map<std::string,double> n;
+        for(const auto& a:state.amounts) {
+            check(n.emplace(a.name,a.moles).second,"duplicate MX argon product");
+            charge.add(a.charge*a.moles);
+        }
+        check(state.ionized && state.ideal_solution_model && state.max_kkt_residual<=1e-8 &&
+              n.at("Ar")==1 && std::abs(n.at("Ar+")-8.80045586)<1e-8 &&
+              std::abs(n.at("e-")-8.80045586)<1e-8 && charge.trace_matches(),
+              "MX neutral Ar FIX lost the charged carrier or electron");
+    }
+    const auto conflict=calculate("<Noion>P=.1,T=1000,[K]=1,MX1=K*K,DEL=K*K,FIX=K-25.576559594662683;");
+    check(!conflict.points.at(0).output && conflict.points.at(0).error.find("conflicts with DEL")!=std::string::npos,
+          "Fully fixed vapor bypassed MX exclusion checks");
+    // All gas is fixed. Only the two solution amounts remain free.
+    for(bool volume:{false,true}) {
+        const auto report=calculate(std::string(volume?"<Noion>V=.01":"<Noion>P=.1")+
+                                    ",T=1000,[K]=1,[Na]=1,MX1=K*K,K*Na,FIX=K-.001,Na-.1,DEL=NaK,Na2;");
+        const auto& state=direct_state(report.points.at(0));
+        std::map<std::string,double> n;
+        for(const auto& a:state.amounts) {
+            check(a.solution_group==(a.condensed?1:0),"wrong MX group for fully fixed vapor");
+            n.emplace(a.name,a.moles);
+        }
+        const double pv=.101*gas_constant*1000;
+        check(state.ideal_solution_model && !state.ionized && state.max_kkt_residual<=1e-8 &&
+              state.amounts.size()==4 && n.at("K")==.001 && n.at("Na")==.1 &&
+              std::abs(n.at("K(c)")+.001-report.job.elements[*element_index("K")])<1e-8 &&
+              std::abs(n.at("Na(c)")+.1-report.job.elements[*element_index("Na")])<1e-8 &&
+              std::abs(state.pressure_Pa/(volume?pv/.01:1e5)-1)<1e-9 &&
+              std::abs(state.properties.ideal_gas_volume_m3/(volume?.01:pv/1e5)-1)<1e-9,
+              "MX did not preserve the all-fixed vapor and free solution");
+    }
+}
+
 void check_two_alkali_solutions(const std::filesystem::path& path) {
     // DOSBox d0 and d1 print identical series with the chloride group first.
     // Compare by species: the input order can change without renumbering MX.
@@ -3463,6 +3584,7 @@ void check_installed(const std::filesystem::path& path) {
         }
         check_silicon_solution(path);
         check_fluoride_solutions(path);
+        check_alkali_solution_fixed_vapor(path);
         check_two_alkali_solutions(path);
         check_halide_gas_traces(path);
         check_mixed_halide_traces(path);

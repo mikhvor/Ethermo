@@ -570,7 +570,7 @@ std::vector<ElementVector> inverse_bas_inventories(const DosJob& job) {
 }
 
 std::vector<ElementVector> mx_bas_inventories(const DosJob& job) {
-    if(job.mixtures.empty() || !job.fixed_species.empty() || job.shock || job.no_sol ||
+    if(job.mixtures.empty() || job.shock || job.no_sol ||
        !job.nozzle_conditions_MPa.empty() || !job.nozzle_exit_pressures_MPa.empty() ||
        job.nozzle_ratio_kind)return {};
     if(job.fuel || job.oxidizer || !job.fuel_points.empty()) {

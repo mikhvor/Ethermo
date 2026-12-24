@@ -291,8 +291,50 @@ KernelResult projected(const std::vector<Phase>& phases,const V& b,double scale,
  return solve_active(phases,b,scale,std::move(seed.potentials),std::move(seed.phase_amounts),
                      std::move(seed.active),seed.iterations);
 }
-KernelResult from_neutral(const std::vector<Phase>& phases,V b,
-                          const ethermo::IdealTPRequest& request,const std::vector<ethermo::Species>& data){
+KernelResult from_forced_cations(const std::vector<Phase>& phases,V b,V lambda,
+                                 const std::vector<size_t>& neutral_atoms){
+ // Removing a fixed gas can leave just its cation to carry the remaining
+ // element. Seed its full balance and the corresponding electrons together.
+ // All other atoms start neutral. Only the initial potentials use this split.
+ const auto& gas=phases.front();
+ const double scale=*std::max_element(b.begin(),b.end());
+ std::vector<int> charge(b.size(),0);
+ double electrons=0,total=0;
+ for(size_t e=0;e<b.size();++e){
+  checkpoint();
+  b[e]/=scale;
+  if(!(b[e]>1e-12))throw ethermo::TPSingularError("singular");
+  total+=b[e];
+  if(neutral_atoms[e]!=gas.members.size())continue;
+  for(const auto& phase:phases)for(const auto& s:phase.members){
+   checkpoint();
+   if(s.a[e]==0)continue;
+   if(charge[e] || !phase.ion_gas || s.z<=0 || s.a[e]!=1 ||
+      std::count_if(s.a.begin(),s.a.end(),[](double n){return n>0;})!=1)
+    throw ethermo::TPSingularError("singular");
+   charge[e]=s.z;
+   lambda[e]=s.g+gas.target;
+  }
+  if(!charge[e])throw ethermo::TPSingularError("singular");
+  electrons+=charge[e]*b[e];
+ }
+ total+=electrons;
+ const auto electron=std::find_if(gas.members.begin(),gas.members.end(),[](const auto& s){
+  return s.z==-1 && std::none_of(s.a.begin(),s.a.end(),[](double n){return n>0;});
+ });
+ if(electron==gas.members.end() || !(electrons>0) || !std::isfinite(total))
+  throw ethermo::TPSingularError("singular");
+ const double phi=-electron->g-gas.target-std::log(electrons/total);
+ for(size_t e=0;e<b.size();++e){
+  lambda[e]+=std::log(b[e]/total)-charge[e]*phi;
+  if(!std::isfinite(lambda[e]))throw ethermo::TPSingularError("singular");
+ }
+ V amounts(phases.size(),0);
+ amounts[0]=total;
+ return solve_active(phases,b,scale,std::move(lambda),std::move(amounts),{0},0);
+}
+KernelResult from_atoms(const std::vector<Phase>& phases,V b,
+                        const ethermo::IdealTPRequest& request,const std::vector<ethermo::Species>& data){
  // At zero potentials a strongly bound molecule can dominate the gas
  // Jacobian. Recover each element potential from a neutral monatomic gas
  // in the same MX system, then restore all charged species for Newton.
@@ -314,7 +356,7 @@ KernelResult from_neutral(const std::vector<Phase>& phases,V b,
   neutral.gas_species.push_back(request.gas_species[j]);
  }
  if(std::find(atoms.begin(),atoms.end(),gas.members.size())!=atoms.end())
-  throw ethermo::TPSingularError("singular");
+  return from_forced_cations(phases,std::move(b),std::move(lambda),atoms);
  const auto seed=ethermo::solve_ideal_tp(neutral,data);
  V amounts(phases.size(),0);
  for(size_t j=0;j<seed.result.amounts.size();++j){
@@ -360,7 +402,7 @@ KernelResult finish(const std::vector<Phase>& p,const V& b,const std::vector<siz
 
 };
 
-enum class IonStart { initial, saturation, neutral };
+enum class IonStart { initial, saturation, atoms };
 } // namespace
 namespace ethermo {
 static IdealTPResult solve_ion_ideal_tp_once(const IdealTPRequest& request,const std::vector<Species>& data,
@@ -394,7 +436,7 @@ static IdealTPResult solve_ion_ideal_tp_once(const IdealTPRequest& request,const
  std::vector<int> core;
  auto solved=pure ? detail::retry_from_pure(kernel,phases,inventory,ordered,group_indices,*pure,req,active_elements,core) :
     seed ? detail::retry_binary_volume(kernel,phases,inventory,*seed) :
-    start==IonStart::neutral ? kernel.from_neutral(phases,inventory,request,data) :
+    start==IonStart::atoms ? kernel.from_atoms(phases,inventory,request,data) :
     start==IonStart::saturation ?
     detail::saturated_binary(kernel,phases,inventory,req,active_elements,ordered,core,true) :
     kernel.solve(phases,inventory);
@@ -459,7 +501,7 @@ IdealTPResult solve_ion_ideal_tp(const IdealTPRequest& request,const std::vector
   }
   if(std::string_view(error.what())!=mx_trace_balance_failure &&
      std::any_of(groups.begin(),groups.end(),[](const auto& group){return group.size()>1;})){
-   try{return solve_ion_ideal_tp_once(request,data,nullptr,IonStart::neutral);}
+   try{return solve_ion_ideal_tp_once(request,data,nullptr,IonStart::atoms);}
    catch(const std::runtime_error&){ /* Report the initial singular system if no restart verifies. */ }
   }
   throw;

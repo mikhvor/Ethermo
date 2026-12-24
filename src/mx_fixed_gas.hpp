@@ -1,0 +1,124 @@
+#pragma once
+
+#include "ideal_equilibrium.hpp"
+#include "calculation_budget.hpp"
+#include <optional>
+
+namespace ethermo::detail {
+
+// Neutral fixed gases share the volume of the equilibrating gases. At
+// fixed V the free solve already has the correct partial pressures. At
+// fixed P find the free pressure that leaves exactly F*RT/V for FIX.
+// The free solver must use the remaining atoms and omit all pinned gases.
+template<class SolveFree>
+IdealTPResult solve_mx_fixed_gas(double pressure,std::optional<double> volume,bool only_fixed_gas,
+        const ElementVector& total,const std::vector<std::pair<std::string,double>>& fixed,
+        const std::vector<Species>& data,const CalculationBudget& budget,SolveFree solve_free) {
+    double fixed_moles=0;
+    for(const auto& item:fixed) {
+        const auto& row=find_species(data,item.first);
+        const auto sum=fixed_moles+item.second;
+        if(row.condensed || row.charge || !(item.second>0) || !std::isfinite(sum) ||
+           (fixed_moles>0 && (sum==fixed_moles || sum==item.second)))
+            throw TPNumericalError("MX: invalid neutral gas FIX");
+        fixed_moles=sum;
+    }
+    const auto fail=[] {throw TPNumericalError("MX: не подтверждён баланс давления свободных и фиксированных газов.");};
+    double lower=0,upper=pressure,trial=pressure;
+    // When DEL and FIX leave only condensed products to equilibrate,
+    // use their TP solution. The fixed gases alone occupy the volume.
+    std::optional<double> probe_volume=only_fixed_gas ? std::nullopt : volume;
+    if(only_fixed_gas && volume)trial=standard_pressure;
+    for(unsigned iteration=0;iteration<96;++iteration) {
+        budget.checkpoint();
+        auto solved=solve_free(trial,probe_volume);
+        auto& state=solved.result;
+        auto& props=state.properties;
+        const double t=state.temperature_K;
+        double v=props.ideal_gas_volume_m3;
+        double gas=0;
+        for(const auto& amount:state.amounts)if(!amount.condensed)gas+=amount.moles;
+        const double n=gas+fixed_moles;
+        if(!std::isfinite(n) || !std::isfinite(v) || v<0 || !(n>0))fail();
+        if(only_fixed_gas) {
+            if(gas!=0 || v!=0)fail();
+            v=volume ? *volume : fixed_moles*gas_constant*t/pressure;
+            props.ideal_gas_volume_m3=v;
+        } else if(!volume && !probe_volume && v==0) {
+            // On a saturation plateau small pressure changes can move
+            // the entire inventory between phases. Switch to volume.
+            lower=fixed_moles*gas_constant*t/pressure;
+            if(!(lower>0 && std::isfinite(lower)))fail();
+            upper=std::numeric_limits<double>::infinity();
+            probe_volume=lower;
+            continue;
+        }
+        if(!volume && probe_volume) {
+            if(!(v>0))fail();
+            const auto residual=state.pressure_Pa+fixed_moles*gas_constant*t/v-pressure;
+            if(std::abs(residual)>1e-10*pressure) {
+                if(residual>0)lower=*probe_volume;
+                else upper=*probe_volume;
+                const double next=fixed_moles*gas_constant*t/(pressure-state.pressure_Pa);
+                const double middle=std::isfinite(upper) ? lower+(upper-lower)*.5 : lower*2;
+                probe_volume=iteration<8 && next>lower && next<upper ? next : middle;
+                if(!(lower<*probe_volume && *probe_volume<upper))fail();
+                continue;
+            }
+        } else if(!volume && !only_fixed_gas) {
+            const double next=pressure*(gas/n);
+            if(!(gas>0) || !(v>0) || std::abs(next-trial)>1e-11*trial) {
+                if(trial>next)upper=trial;
+                else lower=trial;
+                const auto midpoint=lower+(upper-lower)*.5;
+                trial=iteration<8 && next>lower && next<upper ? next : midpoint;
+                if(!(lower<trial && trial<upper))fail();
+                continue;
+            }
+        }
+        if(!(only_fixed_gas || gas>0) || !(v>0) || !std::isfinite(v) || n==gas ||
+           (volume && std::abs(std::log(v)-std::log(*volume))>1e-10))fail();
+        const double log_rt_v=std::log(gas_constant)+std::log(t)-std::log(v);
+        const double log_pressure=std::log(n)+log_rt_v;
+        const double actual=volume ? std::exp(log_pressure) : pressure;
+        if(!(actual>0) || !std::isfinite(actual) || !std::isfinite(log_pressure) ||
+           std::abs(std::log(actual)-log_pressure)>1e-10 ||
+           (!only_fixed_gas && (!(state.pressure_Pa>0) ||
+             std::abs(std::log(gas)+log_rt_v-std::log(state.pressure_Pa))>1e-10)))fail();
+
+        // The free entropy is already evaluated at the same partial
+        // pressures. Add only the fixed gases, including their mixing term.
+        for(const auto& item:fixed) {
+            budget.checkpoint();
+            if(std::any_of(state.amounts.begin(),state.amounts.end(),[&](const auto& a){return a.name==item.first;}))
+                throw TPNumericalError("MX: fixed gas also selected as a free product");
+            const auto q=nasa_properties(find_species(data,item.first),t);
+            const auto correction=std::log(item.second)+log_rt_v-std::log(standard_pressure);
+            props.enthalpy_J+=item.second*q.h_J_mol;
+            props.entropy_J_per_K+=item.second*(q.s_J_mol_K-gas_constant*correction);
+            props.frozen_heat_capacity_J_per_K+=item.second*q.cp_J_mol_K;
+            state.amounts.push_back({item.first,false,item.second});
+            solved.phase_indices.push_back(0);
+        }
+        props.gibbs_energy_J=props.enthalpy_J-t*props.entropy_J_per_K;
+        if(!std::isfinite(props.enthalpy_J) || !std::isfinite(props.entropy_J_per_K) ||
+           !std::isfinite(props.gibbs_energy_J) || !std::isfinite(props.frozen_heat_capacity_J_per_K))
+            throw TPNumericalError("MX: nonfinite properties with fixed gases");
+        state.pressure_Pa=actual;
+        state.input_element_moles=total;
+        ElementVector used{};
+        for(const auto& amount:state.amounts) {
+            budget.checkpoint();
+            const auto& row=find_species(data,amount.name);
+            for(size_t e=0;e<element_count;++e)used[e]+=row.atoms[e]*amount.moles;
+        }
+        for(size_t e=0;e<element_count;++e) {
+            state.element_residuals_mol[e]=used[e]-total[e];
+            if(!std::isfinite(used[e]) || std::abs(state.element_residuals_mol[e])>1e-9*total[e])
+                throw TPNumericalError("MX: element balance failed after adding fixed gases");
+        }
+        return solved;
+    }
+    throw TPNumericalError("MX: не удалось подобрать давление свободного газа при FIX.");
+}
+}

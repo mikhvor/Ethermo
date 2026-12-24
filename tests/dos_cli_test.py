@@ -2398,6 +2398,27 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     series=parsed(job(f"<Noion>P=.45,I={low_h:.17g},{h:.17g},[K]=1,[Na]=1,MX1=k*K,k*Na;","--t-min","1200","--t-max","1400"),0)
     assert len(series["points"])==2 and all(abs(point["result"]["tp_result"]["temperature_K"]-t)<1e-3 for point,t in zip(series["points"],(1250,1300)))
 
+    # A fully pinned Ar carrier leaves one liquid and its saturated vapor.
+    # TP and TV must agree without counting Ar as a free gas a second time.
+    pinned_mix="T=1000,(3.9948%Ar),(96.0052%Na),MX1=K*Na,FIX=Ar-1;"
+    pinned_p=parsed(job("<Noion>P=.1,"+pinned_mix),0)["points"][0]
+    assert "Ar" not in pinned_p["candidates"]
+    volume_m3=pinned_p["result"]["properties"]["ideal_gas_volume_m3"]
+    pinned_v=parsed(job(f"<Noion>V={volume_m3:.17g},"+pinned_mix),0)["points"][0]
+    for point in (pinned_p,pinned_v):
+        gas=point["result"]
+        assert abs(gas["pressure_Pa"]-1e5)<1e-4
+        by_name={a["name"]:a for a in gas["species"]}
+        assert len(by_name)==len(gas["species"]) and by_name["Ar"]["amount_mol"]==1
+        assert by_name["Na(L)"]["solution_group"]=="MX1" and by_name["Na(L)"]["amount_mol"]>40
+        assert 0.22<by_name["Na"]["amount_mol"]<0.23
+        for key in ("enthalpy_J","entropy_J_per_K"):
+            assert abs(gas["properties"][key]-pinned_p["result"]["properties"][key])<1e-5
+    for invalid_mx in ("<Noion>P=.1,T=1000,[K]=1,[Na]=1,MX1=K*K,K*Na,FIX=K*K-.1;",
+                       "<Ion>P=.1,T=1000,[K]=1,[Na]=1,MX1=K*K,K*Na,FIX=+1*K-.1;"):
+        failure=job(invalid_mx)
+        assert failure.returncode==2 and b"MX1/MX2" in failure.stderr
+
     # P,S uses the same fixed phase mapping, including entropy of mixing.
     mx_s=result["properties"]["entropy_J_per_K"]/1000
     mx_ps_source=f"<Noion>P=.45,S={mx_s:.17g},[K]=1,[Na]=1,MX1=k*K,k*Na;"
