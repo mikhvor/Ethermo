@@ -107,7 +107,7 @@ std::vector<ElementVector> bas_inventories(const DosJob& job) {
 // The low-level readers also serve MX. Choose the electron for a DOS
 // equilibrium only after we know which cations the installed file supplies.
 void select_bas_electron(const DosJob& job,std::vector<Species>& rows,AstraBasIndex* index=nullptr) {
-    if(!job.ionized || !job.mixtures.empty() ||
+    if(!job.ionized ||
        std::none_of(rows.begin(),rows.end(),[](const auto& s){return s.charge>0;}))return;
     for(auto& row:rows)if(row.name=="e-") {
         row=astra_default_electron();

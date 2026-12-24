@@ -408,9 +408,11 @@ def check_mx_source(exe, data):
         assert point["status"] == "ok" and "NaK" in point["candidates"] and "KNa" not in point["candidates"]
         assert {a["name"] for a in point["result"]["species"] if a.get("solution_group") == "MX1"} == {"K(c)", "Na(c)"}
         if job.startswith("<Ion>"):
-            assert info["kind"] == "mixed_pinned_nasa_astra_unverified"
+            assert info["kind"] == "local_astra_bas_unverified"
+            assert info["implicit_electron"]["source"] == "ASTRA.4/pc"
+            assert "pinned_nasa" not in info
             entries = point["thermodynamic_data"]["species"]
-            assert all(x["source"] == ("NASA9_pinned" if x["species"] == "e-" else "ASTRA.BAS") for x in entries)
+            assert all(x["source"] == ("ASTRA.4/pc" if x["species"] == "e-" else "ASTRA.BAS") for x in entries)
         else:
             assert info["kind"] == "local_astra_bas_unverified"
             assert {x["species"] for x in point["astra_intervals"]} == set(point["candidates"])
@@ -436,6 +438,8 @@ def check_mx_source(exe, data):
         assert "Na(c)" in first["candidates"] and "Na(L)" not in first["candidates"]
         assert first["thermodynamic_data"]["local_astra_catalog_source"] == "ASTRA.BAS"
         if mode == "Ion":
+            assert first["thermodynamic_data"]["kind"] == "local_astra_bas_unverified"
+            assert series["thermodynamic_data"]["implicit_electron"]["source"] == "ASTRA.4/pc"
             assert first["thermodynamic_data"]["species"] == single["thermodynamic_data"]["species"]
         else:
             assert first["astra_intervals"] == single["astra_intervals"]

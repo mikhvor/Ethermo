@@ -2423,7 +2423,7 @@ void validate_bas_snapshot(const DosJob& job, const std::vector<Species>& snapsh
         expected.insert(names.begin(),names.end());
     }
     if (snapshot.size()!=expected.size()) throw std::runtime_error("ASTRA.BAS: incomplete mixture snapshot");
-    const bool astra_electron=job.ionized && !job.mx_catalog &&
+    const bool astra_electron=job.ionized &&
         std::any_of(snapshot.begin(),snapshot.end(),[](const auto& row){return row.charge>0;});
     for (const auto& species : snapshot) {
         const auto phase_ranges=index ? index->condensed_intervals(species.name) : astra_bas_condensed_intervals(species.name);
@@ -4559,12 +4559,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             result.thermodynamic_data=thermodynamic_data_provenance(nasa_species());
             result.thermodynamic_data.kind=ion_bas_kind;
             result.warnings.push_back("MX: база выбирается отдельно для каждой температуры. Для части точек используется NASA. Результаты могут отличаться от DOSBox.");
-        } else if(job.ionized) {
-            result.thermodynamic_data=thermodynamic_data_provenance(nasa_species());
-            result.thermodynamic_data.kind=ion_bas_kind;
-            result.warnings.push_back("MX: свойства веществ взяты из ASTRA.BAS, электрона — из встроенной NASA9.");
         } else {
-            result.thermodynamic_data.kind="local_astra_bas_unverified";
+            result.thermodynamic_data={local_bas_kind,std::nullopt,std::nullopt};
             result.warnings.push_back("MX: свойства веществ взяты из установленной ASTRA.BAS.");
         }
         result.warnings.push_back(bas_phase_warning(data,result));
@@ -5653,7 +5649,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 else if(point.ps_result)temperature=point.ps_result->tp_result.temperature_K;
                 else if(point.uv_result)temperature=point.uv_result->tv_result.temperature_K;
                 else if(job.hp)temperature=std::get<SingleSnapshot>(point.output->snapshot->result).hp_result->tp_result.temperature_K;
-                if(job.ionized)point.ion_catalog_kind=nosol_from_bas ? local_bas_kind : ion_bas_kind;
+                if(job.ionized)point.ion_catalog_kind=local_bas_kind;
                 record_bas_sources(point,data,temperature,result,job.ionized,true,mx_bas ? *mx_budget : external_budget);
                 if(nosol_from_bas) {
                     // Report the source fit, not the extended working range.
@@ -5861,7 +5857,27 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
     if(checks.original)return result;
     // A table can contain cations even when FIX exhausted the inventory
     // with neutral products in every composition.
+    const auto has_astra_electron=[&] {
+        return std::any_of(result.points.begin(),result.points.end(),[](const auto& p){
+            return std::any_of(p.ion_species_sources.begin(),p.ion_species_sources.end(),
+                [](const auto& row){return row.source==astra_electron_reference;});
+        });
+    };
     if(!uses_ions)result.implicit_astra_electron=false;
+    if(uses_ions && job.mx_catalog) {
+        // Multiple inverse solutions have individual states but no
+        // single temperature at which to record the source intervals.
+        result.implicit_astra_electron=has_astra_electron() ||
+            std::any_of(result.points.begin(),result.points.end(),[](const auto& p) {
+                return p.catalog!=DosPoint::Catalog::nasa &&
+                    std::any_of(p.temperature_candidates.begin(),p.temperature_candidates.end(),
+                        [](const auto& state){return state.ionized;});
+            });
+        if(result.implicit_astra_electron)
+            result.warnings.push_back(mx_nasa_temperatures.empty() ?
+                "MX. Для ионизации с ASTRA.BAS использован электрон ASTRA.4/pc." :
+                "MX. В точках с ASTRA.BAS используется электрон ASTRA.4/pc, в точках с NASA используется электрон NASA9.");
+    }
     if(inverse_bas && job.ionized)
         result.warnings.push_back(uses_ions ?
             "Во всём поиске температуры используются вещества из ASTRA.BAS и электрон ASTRA.4/pc. Полная эквивалентность DOS ASTRA не установлена." :
@@ -5950,10 +5966,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             });
             if(nasa)result.thermodynamic_data.kind=ion_bas_kind;
             else result.thermodynamic_data={local_bas_kind,std::nullopt,std::nullopt};
-            result.implicit_astra_electron=std::any_of(result.points.begin(),result.points.end(),[](const auto& p){
-                return std::any_of(p.ion_species_sources.begin(),p.ion_species_sources.end(),
-                    [](const auto& row){return row.source==astra_electron_reference;});
-            });
+            result.implicit_astra_electron=has_astra_electron();
             if(result.implicit_astra_electron)
                 result.warnings.push_back("Для расчёта ионизации с ASTRA.BAS используется электрон ASTRA.4/pc.");
             result.warnings.push_back("Использована модель идеального газа. Полная эквивалентность DOS ASTRA не установлена.");
@@ -6889,7 +6902,7 @@ CompositionSource composition_source(const DosJob& job,const DosPoint& point) {
         return {point.incomp_bas ? "user_supplied_astra_unverified" : ion_bas_kind,
                 job.local_astra_catalog_source,job.local_astra_catalog_sha256};
     case DosPoint::Catalog::bas:
-        return {job.mx_catalog && job.ionized ? ion_bas_kind : local_bas_kind,"ASTRA.BAS",
+        return {local_bas_kind,"ASTRA.BAS",
                 job.overlay_fallback ? job.overlay_fallback->sha256 : job.local_astra_catalog_sha256};
     case DosPoint::Catalog::nasa:
         return {job.nosol_catalog ? "transformed_NASA9_pinned" : "NASA9_pinned",{},{}};

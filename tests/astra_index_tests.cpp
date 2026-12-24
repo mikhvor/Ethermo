@@ -2097,15 +2097,15 @@ void check_closed_mx_pair(const std::filesystem::path& path) {
                 const auto charged=run(by_volume ? "V=.1" : "P=.1","2,[Ar]=1",",FIX=+1*Ar-.1");
                 const auto& ion=direct_state(charged.points.at(0));
                 const double silver=by_volume ? 7.10213375995e-8 : 2.17565368128e-7;
-                const double negative_oxygen=by_volume ? 3.85704995032e-15 : 6.75004205913e-15;
+                const double negative_oxygen=by_volume ? 3.88001497432e-15 : 6.79024177552e-15;
                 check(amount(ion,"Ar+")==.1 && std::abs(amount(ion,"Ar")-3.149454091712592)<1e-10 &&
                       std::abs(amount(ion,"e-")-.1)<1e-12 && std::abs(ion.charge_residual_mol)<1e-12 &&
                       std::abs(amount(ion,"O-")/negative_oxygen-1)<1e-7 &&
                       std::abs(amount(ion,"Ag")/silver-1)<1e-8,"wrong charged equilibrium above paired solutions");
                 check(std::abs(ion.pressure_Pa/(by_volume ? 306338.02572976 : 100000.)-1)<1e-10 &&
                       std::abs(ion.properties.ideal_gas_volume_m3/(by_volume ? .1 : .30633803919404)-1)<1e-10 &&
-                      std::abs(ion.properties.enthalpy_J+(by_volume ? 3411425.39773468 : 3411425.35657436))<1e-4 &&
-                      std::abs(ion.properties.entropy_J_per_K-(by_volume ? 1739.61516954 : 1770.79259204))<1e-6,
+                      std::abs(ion.properties.enthalpy_J+(by_volume ? 3411414.76172927 : 3411414.72056896))<1e-4 &&
+                      std::abs(ion.properties.entropy_J_per_K-(by_volume ? 1739.61496811 : 1770.79239060))<1e-6,
                       "charged vapor pressure or thermodynamic properties");
                 // The two positive amounts do not sum exactly to a
                 // single double. Preserve both FIX values in either order.
@@ -2281,12 +2281,12 @@ void check_solution_without_atomic_gas(const std::filesystem::path& path) {
         const auto argon=run("Ion","FIX=Ar-.1");
         const auto& a=direct_state(argon.points[1]);
         check(amount(a,"Ar")==.1 && std::abs(amount(a,"Ar+")-5.682283050041)<1e-10 &&
-              std::abs(amount(a,"e-")-(volume?5.642474557254:5.554296484897))<1e-9 &&
-              std::abs(amount(a,"Cl-")-(volume?.039808492787:.127986565144))<1e-9 &&
-              std::abs(amount(a,"NaCl(c)")-(volume?5.750185898477:5.673963937582))<1e-9 &&
+              std::abs(amount(a,"e-")-(volume?5.642237109745:5.553539128671))<1e-9 &&
+              std::abs(amount(a,"Cl-")-(volume?.040045940296:.128743921370))<1e-9 &&
+              std::abs(amount(a,"NaCl(c)")-(volume?5.749998729341:5.673370033620))<1e-9 &&
               std::abs(a.charge_residual_mol)<1e-11 &&
-              (volume?std::abs(a.pressure_Pa-1052281.506914958)<.0002:
-                      std::abs(a.properties.ideal_gas_volume_m3-1.06153984051322)<1e-10),
+              (volume?std::abs(a.pressure_Pa-1052302.962873070)<.0002:
+                      std::abs(a.properties.ideal_gas_volume_m3-1.06160894783737)<1e-10),
               "remaining Ar must ionize and share its charge between electrons and chloride");
         // At 600 K the nearly stoichiometric neutral solution supplies
         // a vapor seed. The actual Ar+ inventory and fixed K+ must both
@@ -2302,7 +2302,7 @@ void check_solution_without_atomic_gas(const std::filesystem::path& path) {
         const auto& k=direct_state(metal.points[1]);
         check(amount(k,"K")==.01 && std::abs(amount(k,"KCl(c)")-(volume?5.771246396328:5.766780193127))<1e-9 &&
               std::abs(amount(k,"Cl2")-(volume?.0049442666661:.00487252042713))<1e-11 &&
-              std::abs(amount(k,"e-")/(volume?1.1242963042e-22:1.3852541626e-21)-1)<1e-7 &&
+              std::abs(amount(k,"e-")/(volume?1.1110281111e-22:1.3689063193e-21)-1)<1e-7 &&
               std::abs(k.charge_residual_mol)<1e-21 &&
               (volume?std::abs(k.pressure_Pa-530343.230767997)<.0002:
                       std::abs(k.properties.ideal_gas_volume_m3-.53088367614693)<1e-10),
@@ -2339,11 +2339,11 @@ void check_single_solution_fixed_ion(const std::filesystem::path& path) {
         // both chlorides, together with the charge equation, give:
         const auto salts=run("T=600,1100,1700,[K]=1,[Na]=1,[Cl]=2,[Ar]=1,MX1=k*K1Cl,k*NaCl");
         const auto& ions=direct_state(salts.points.at(1));
-        check(std::abs(amount(ions,"e-")-(volume?.094863090464:.088480614855))<1e-10 &&
-              std::abs(amount(ions,"Cl-")-(volume?.005136909536:.011519385145))<1e-10 &&
-              std::abs(amount(ions,"KCl(c)")-(volume?5.7801535232:5.7742312159))<1e-8 &&
-              std::abs(amount(ions,"NaCl(c)")-(volume?5.7775029797:5.7692477725))<1e-8 &&
-              std::abs(ions.pressure_Pa-(volume?538581.627977673:100000.))<.0002 &&
+        check(std::abs(amount(ions,"e-")-(volume?.094833298090:.088416181160))<1e-10 &&
+              std::abs(amount(ions,"Cl-")-(volume?.005166701910:.011583818840))<1e-10 &&
+              std::abs(amount(ions,"KCl(c)")-(volume?5.7801471915:5.7742174250))<1e-8 &&
+              std::abs(amount(ions,"NaCl(c)")-(volume?5.7774795186:5.7691970196))<1e-8 &&
+              std::abs(ions.pressure_Pa-(volume?538584.348449674:100000.))<.0002 &&
               (amount(direct_state(salts.points.at(2)),"NaCl(c)")>0)==volume,
               "halide equilibrium with one solution and fixed argon ion");
         // Stoichiometric spinel consumes almost the entire feed. At
@@ -2354,7 +2354,7 @@ void check_single_solution_fixed_ion(const std::filesystem::path& path) {
         const auto mg=amount(trace,"MgO(c)"),al=amount(trace,"Al2O3(c)");
         check(amount(direct_state(oxides.points.at(0)),"MgO(c)")>0 &&
               std::abs(amount(trace,"MgAl2O4(c)")-5.488062268169)<1e-9 &&
-              std::abs(mg/(volume?1.80343227e-14:1.14493252e-14)-1)<1e-7 &&
+              std::abs(mg/(volume?1.82724314e-14:1.16699470e-14)-1)<1e-7 &&
               std::abs(mg/(mg+al)-.94006229035)<1e-9 &&
               (amount(direct_state(oxides.points.at(2)),"MgO(c)")>0)==volume,
               "lost trace of oxide solution near spinel");
@@ -2378,9 +2378,9 @@ void check_single_solution_fixed_ion(const std::filesystem::path& path) {
             // pressure and both liquid amounts are well resolved.
             const auto edge=run("T=2467.1219358,[Li]=1,[Na]=1,[Cl]=2,[Ar]=1,MX1=k*LiCl,k*NaCl");
             const auto& state=direct_state(edge.points.at(0));
-            check(std::abs(state.pressure_Pa-3969145.107986)<.001 &&
-                  std::abs(amount(state,"LiCl(c)")-1.21270317e-6)<2e-9 &&
-                  std::abs(amount(state,"NaCl(c)")-1.69482652e-6)<2e-9,
+            check(std::abs(state.pressure_Pa-3969145.544240)<.001 &&
+                  std::abs(amount(state,"LiCl(c)")-2.44081671e-7)<2e-9 &&
+                  std::abs(amount(state,"NaCl(c)")-3.41118929e-7)<2e-9,
                   "lost solution during pressure refinement near evaporation");
         }
     }
@@ -2445,13 +2445,13 @@ void check_paired_salt_solutions(const std::filesystem::path& path) {
                       "invalid charge over two salt solutions");
             }
             const auto& ions=direct_state(pinned.points.back());
-            check(std::abs(amount(ions,"e-")-(volume?.095875161181:.090237334206))<1e-10 &&
-                  std::abs(amount(ions,"Cl-")-(volume?.0041248231533:.0097626287124))<1e-10 &&
-                  std::abs(amount(ions,"F-")/(volume?1.56655780e-8:3.70811694e-8)-1)<1e-7 &&
-                  std::abs(amount(ions,"KF(c)")-(volume?1.1858603666:1.1857166057))<1e-8 &&
-                  std::abs(amount(ions,"KCl(c)")-(volume?5.2001373691:5.1870490594))<1e-8 &&
-                  std::abs(ions.pressure_Pa-(volume?594139.81786249:100000.))<.0002 &&
-                  std::abs(ions.properties.ideal_gas_volume_m3-(volume?.1:.59548243525335))<1e-9,
+            check(std::abs(amount(ions,"e-")-(volume?.095851117036:.090182175086))<1e-10 &&
+                  std::abs(amount(ions,"Cl-")-(volume?.0041488672067:.0098177876232))<1e-10 &&
+                  std::abs(amount(ions,"F-")/(volume?1.57569280e-8:3.72908603e-8)-1)<1e-7 &&
+                  std::abs(amount(ions,"KF(c)")-(volume?1.1858636411:1.1857240953))<1e-8 &&
+                  std::abs(amount(ions,"KCl(c)")-(volume?5.2001210532:5.1870114980))<1e-8 &&
+                  std::abs(ions.pressure_Pa-(volume?594142.01527352:100000.))<.0002 &&
+                  std::abs(ions.properties.ideal_gas_volume_m3-(volume?.1:.59548748793645))<1e-9,
                   "fixed ion halide partition");
             // FIX of neutral K removes the atomic partial pressure
             // needed for its starting potential. The molecular gases
@@ -2589,7 +2589,7 @@ void check_compound_activities(const std::filesystem::path& path) {
         check(state.ionized && std::abs(state.temperature_K-600)<1e-5 &&
               std::abs(amount(state,"MgCO3(c)")-2.88968973)<1e-6 &&
               std::abs(amount(state,"MgO(c)")-1.85448650)<1e-6 &&
-              std::abs(amount(state,"Na+")/1.656177366e-34-1)<1e-5 &&
+              std::abs(amount(state,"Na+")/1.638435297e-34-1)<1e-5 &&
               std::abs(amount(state,"e-")/amount(state,"Na+")-1)<1e-9,
               "MX neutral start replaced the final ion equilibrium");
     }
@@ -3262,10 +3262,10 @@ void check_alkali_solution_fixed_cations(const std::filesystem::path& path) {
             const double k=fixed("K")?mu.at("NaK")-na:mu.at("K"),e=mu.at("e-");
             if(both && t>=1500) {
                 // Independent balance and mass-action solution for the BAS gas
-                // and liquid with a NASA electron. The liquid is K-rich at
+                // and liquid with the ASTRA electron. The liquid is K-rich at
                 // 0.1 MPa, but close to equimolar at the specified volume.
                 const double sodium=volume ? (t==1500 ? 9.633126474635 : 9.277120236709) :
-                                             (t==1500 ? .114493401455 : .008268795597);
+                                             (t==1500 ? .114493405435 : .008269195083);
                 check(std::abs(n.at("Na(c)")-sodium)<1e-8,"MX lost the active K/Na solution with fixed vapors");
             }
             check(std::abs(mu.at("Na2")-2*na)<1e-8 && std::abs(mu.at("NaK")-na-k)<1e-8 &&
@@ -5364,15 +5364,17 @@ void check_installed(const std::filesystem::path& path) {
         const auto& roots=point.temperature_candidates;
         check(!point.vs_result && !point.skipped && point.error.find("несколько решений")!=std::string::npos &&
               roots.size()==2 && roots[0].temperature_K==1200 && roots[1].temperature_K>1200 &&
-              roots[1].temperature_K<1200.00001,"MX failed to retain both roots after a singular probe");
+              roots[1].temperature_K<1200.00001,"MX failed to retain both roots across a phase change");
         for(const auto& state:roots) {
             check(state.max_kkt_residual<=1e-8 && std::abs(state.properties.ideal_gas_volume_m3-.01)<1e-10 &&
                   std::abs(state.properties.entropy_J_per_K-job.entropy_kJ_kg_K*1000)<1e-4,
                   "MX alternative failed volume or entropy verification");
         }
         const auto text=dos_report(report),json=dos_json(report);
-        check(warned(point,"singular") && text.find("Найденные варианты")!=std::string::npos &&
-              text.find("singular")!=std::string::npos && json.find("singular")!=std::string::npos &&
+        check(warned(point,"меняется набор активных фаз") && text.find("Найденные варианты")!=std::string::npos &&
+              text.find("Поиск здесь не завершён")!=std::string::npos &&
+              json.find("Поиск здесь не завершён")!=std::string::npos &&
+              report.implicit_astra_electron && json.find("\"implicit_electron\"")!=std::string::npos &&
               json.find("\"temperature_candidates\"")!=std::string::npos &&
               json.find("\"result\":")==std::string::npos,"MX alternatives lost in text or JSON");
     }
