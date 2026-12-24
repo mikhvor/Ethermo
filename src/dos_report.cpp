@@ -3223,6 +3223,33 @@ static std::pair<double,double> nosol_alkali_bounds(const DosPhaseCatalog& catal
     return {lower,upper};
 }
 
+// The main inverse pass only needs liquids down to its own lower
+// limit. The supplemental UV search can start lower. Reuse the direct
+// NoSol transformation there so that it cannot find a gas-only root by
+// silently dropping a liquid that the direct calculation would include.
+static bool extend_nosol_uv(std::vector<Species>& snapshot,NoSolData& report,
+        const SegmentPointInput& input,const ElementVector& free,double lower,
+        const CalculationBudget& budget) {
+    const auto needed=[&](const Species& row){
+        return row.condensed && lower<row.intervals.front().minimum_K &&
+            dos_species_compatible(row.atoms,free) &&
+            std::find(input.excluded_species.begin(),input.excluded_species.end(),row.name)==input.excluded_species.end();
+    };
+    if(std::none_of(snapshot.begin(),snapshot.end(),needed))return false;
+    auto expanded=make_nosol_data(input.element_moles,lower,nasa_species(),{},&budget,NoSolCoverage::direct_points);
+    NoSolData applied;
+    for(auto& row:snapshot)if(needed(row)) {
+        const auto& extended=find_species(expanded.species,row.name);
+        if(extended.intervals.front().minimum_K!=lower)
+            throw std::runtime_error("NoSol: нет данных для "+row.name+" в дополнительном диапазоне V,U");
+        row=extended;
+        for(const auto& item:expanded.extrapolations)
+            if(item.liquid_name==row.name)applied.extrapolations.push_back(item);
+    }
+    merge_nosol_info(report,applied);
+    return true;
+}
+
 struct NoSolSource {
     bool nasa{};
     const DosPhaseCatalog* bas{};
@@ -3753,8 +3780,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             shock_limits=std::array<double,2>{model.minimum_K,model.maximum_K};
         }
         liquids.nasa=!plain_shock && !liquids.bas && &data==&nasa_species();
-        const bool bas_extrapolated=liquids.bas && !transformed.extrapolations.empty();
-        if(liquids.bas)liquids.report=&transformed;
+        liquids.report=&transformed;
         auto out=execute_dos_pass(inner,inner_opts,plain_shock ? data : transformed.species,solvers,cancellation,checks,
                                   &liquids,shock_limits);
         out.options.uv_temperature_auto=opts.uv_temperature_auto;
@@ -3763,6 +3789,17 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
         out.job=job;
         out.job.exclusions=std::move(effective_del);
         out.thermodynamic_data=thermodynamic_data_provenance(data);
+        auto& extensions=transformed.extrapolations;
+        extensions.erase(std::remove_if(extensions.begin(),extensions.end(),[&](const auto& fit){
+            // The BAS and NASA liquid have different names in mixed grids.
+            return std::any_of(out.excluded_species.begin(),out.excluded_species.end(),[&](const auto& name){
+                return name==fit.liquid_name || (name=="Na(c)" && fit.liquid_name=="Na(L)") ||
+                       (name=="K(c)" && fit.liquid_name=="K(L)");
+            });
+        }),extensions.end());
+        const bool bas_extrapolated=liquids.bas && std::any_of(extensions.begin(),extensions.end(),
+            [](const auto& fit){return fit.liquid_name=="K(c)" || fit.liquid_name=="Na(c)";});
+        for(const auto& fit:extensions)minimum=std::min(minimum,fit.extrapolated_minimum_K);
         out.no_sol=DosResult::NoSolInfo{transformed.model,minimum,std::move(transformed.mappings),std::move(transformed.extrapolations),std::move(transformed.carbon_model)};
         if(plain_shock)return out;
         if(out.no_sol->carbon_model) out.warnings.push_back("C(L): экспериментальная постоянная Cp от 5000 K отличается от исходной модели CALPHAD 21He и не подтверждена как модель ASTRA; диапазон 200–6000 K. Источник и условия: docs/research/nosol-carbon-model.md.");
@@ -5435,6 +5472,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             // The outer range is only an envelope. A narrow fit in one
             // composition must not remove a solution in another.
             double lo=std::numeric_limits<double>::infinity(),hi=0;
+            std::optional<std::vector<Species>> nasa_uv;
+            if(nosol_from_nasa)nasa_uv=data;
+            bool extended_liquids=false;
             for(const auto i:uv_auto_indices) {
                 special_budget->checkpoint();
                 const auto& input=prepared.at(i);
@@ -5473,13 +5513,19 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     }
                 }
                 if(!(lower>0 && upper>lower && std::isfinite(upper)))continue;
+                if(nasa || nasa_uv)
+                    extended_liquids|=extend_nosol_uv(nasa ? alternate->second : *nasa_uv,
+                        *liquid_source->report,input,free,lower,*special_budget);
                 inputs.push_back(input);
                 inputs.back().temperature_range_K=std::array<double,2>{lower,upper};
                 lo=(std::min)(lo,lower);
                 hi=(std::max)(hi,upper);
             }
             if(inputs.empty() || !std::isfinite(lo) || !(hi>lo))throw std::runtime_error("V,U: нет диапазона совместимых газовых данных");
-            const bool roots=store_dos_segments(result,inputs,lo,hi,data,*special_budget,external_budget,&checks,&uv_catalogs);
+            if(extended_liquids)
+                result.warnings.push_back("NoSol V,U: для дополнительного поиска жидкие фазы NASA продолжены с постоянной теплоёмкостью до нижней границы газовых данных.");
+            const bool roots=store_dos_segments(result,inputs,lo,hi,nasa_uv ? *nasa_uv : data,
+                                                *special_budget,external_budget,&checks,&uv_catalogs);
             result.warnings.push_back(!uv_catalogs.empty() ?
                 "NoSol V,U: дополнительный поиск использует базу каждого состава. Найденные решения локальны. Другие корни и устойчивость фаз не проверены." :
                 inverse_bas || nosol_from_bas ?

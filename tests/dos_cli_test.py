@@ -5194,6 +5194,23 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         for pt,k in zip(series["points"],(20,50)):
             one=parsed(job(pair+f"({k}%K),({100-k}%Na);",*bounds),0)
             assert pt["result"]==one["points"][0]["result"]
+    # A cold UV trial must use the same liquid as a direct calculation.
+    # Omitting it used to create a spurious gas-only root at 320 K and
+    # lose the actual 320 K root at a different energy.
+    for metal,energy,expected in (("Na",-38.129546870410678,471.074401),
+                                  ("Na",-482.47559160620114,320.),
+                                  ("K",-274.14189274601478,394.288328)):
+        for feed in (f"(90%He),(10%{metal})",f"(N0%He),(10%{metal}),N0=90,0"):
+            trial=parsed(job(f"<Noion<NoSol>V=.01,U={energy},{feed},DEL={metal}2;"),3)
+            first=trial["segment_analysis"]["points"][0]
+            roots=[r["result"]["state"] for r in first["segments"]+first["boundaries"] if r["status"]=="root"]
+            assert len(roots)==1 and abs(roots[0]["temperature_K"]-expected)<1e-4
+            assert any(a["name"]==metal+"(L)" and a["moles"]>2.5 for a in roots[0]["amounts"])
+            assert abs(trial["points"][0]["temperature_hint"]["temperature_K"]-expected)<1e-4
+            assert trial["no_sol"]["minimum_K"]==300
+            assert any(e["liquid"]==metal+"(L)" and e["extrapolated_minimum_K"]==300
+                       for e in trial["no_sol"]["extrapolations"])
+            assert any("NoSol V,U" in warning and "теплоёмкостью" in warning for warning in trial["warnings"])
     with_nozzle="<Noion<NoSol>P=.2,T=2000,PA=.1,(N0%N2),(N9%O2),N0=80,70,N9=20,30;"
     sections=parsed(job(with_nozzle),0)["points"]
     assert len(sections)==2
@@ -5346,6 +5363,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert parsed(job(sodium),0)["points"]==before["points"]
     excluded=parsed(job("<Noion<NoSol>P=.1,T=300,(100%Na),DEL=k*Na;"),0)
     assert excluded["excluded_species"]==[{"input":"k*Na","resolved":"Na(L)"}]
+    assert not excluded["no_sol"]["extrapolations"]
     assert all(not name.endswith("(L)") for name in excluded["points"][0]["candidates"])
     zero=parsed(job("<Noion<NoSol>P=.1,T=1200,(0%He),(100%Ar),DEL=Ar9,He;"),0)
     assert zero["excluded_species"]==[{"input":"He","resolved":"He"}] and any("Ar9" in w for w in zero["warnings"])
