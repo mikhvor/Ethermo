@@ -2855,8 +2855,24 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         n={a["name"]:a["amount_mol"] for a in state["species"]}
         assert n["K+"]==.001 and n.get("K")==(.001 if "DEL" not in fix else None)
         assert abs(state["charge_residual_mol"])<1e-12
-    rounded=parsed(job(ion_feed+"+1*K-.001,+1*Na-.01;"),3)
-    assert "cannot be represented exactly" in rounded["points"][0]["error"]
+    # Sum the original charges, including the low part of every
+    # addition. Rounding the two cations before subtracting e- would
+    # incorrectly report a zero residual for the fully specified gas.
+    for fixed in ("+1*K-.001,+1*Na-.01","+1*Na-.01,+1*K-.001"):
+        state=parsed(job(ion_feed+fixed+";"),0)["points"][0]["result"]
+        rows=state["species"]
+        amounts={row["name"]:row["amount_mol"] for row in rows}
+        assert amounts["K+"]==.001 and amounts["Na+"]==.01
+        assert state["charge_residual_mol"]==math.fsum(a["amount_mol"]*a["charge"] for a in rows)
+    for fixed in ("+1*Ar-.1,+1*He-.01","+1*He-.01,+1*Ar-.1"):
+        for rest in ("",",Ar-22.65281690112003,He-22.74281690112003"):
+            src="<Ion>P=.1,T=1000,[Ar]=1,[He]=1,FIX="+fixed+rest+";"
+            state=parsed(job(src),0)["points"][0]["result"]
+            amounts={row["name"]:row["amount_mol"] for row in state["species"]}
+            assert amounts["Ar+"]==.1 and amounts["He+"]==.01 and abs(amounts["e-"]-.11)<1e-12
+            assert state["charge_residual_mol"]==math.fsum([.1,.01,-amounts["e-"]])
+            if rest:
+                assert state["iterations"]==0 and state["charge_residual_mol"]==math.fsum([.1,.01,-.11])!=0
     small=parsed(job(ion_feed+"+1*K-.000000000001;"),3)
     assert "FIX" in small["points"][0]["error"] and "K+" in small["points"][0]["error"]
     for invalid_mx in ("<Ion>P=.1,T=1000,[K]=1,[Na]=1,MX1=K*K,K*Na,FIX=-1*Na-.1;",

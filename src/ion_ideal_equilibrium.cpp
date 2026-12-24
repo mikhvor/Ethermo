@@ -564,7 +564,7 @@ static IdealTPResult solve_ion_ideal_tp_once(const IdealTPRequest& request,const
  double positive=0,negative=0;
  for(const auto& a:out.result.amounts){checkpoint();const double q=a.moles*a.charge;if(!std::isfinite(q))throw TPNumericalError("Ion charge overflow");if(q>0)positive+=q;else negative-=q;}
  if(gas_n>0 && (!(positive>0)||!(negative>0)||!std::isfinite(positive)||!std::isfinite(negative)||std::abs(positive-negative)>1e-9*std::max(positive,negative)))throw TPNumericalError("Ion charge balance failed");
- out.result.charge_residual_mol=positive-negative;
+ out.result.charge_residual_mol=constraints ? detail::FixedChargeGroup::residual(out.result.amounts) : positive-negative;
  if(constraints)detail::verify_ionized_charge(out.result,positive,negative,constraints->fixed,false,
                                             "MX FIX charge balance failed");
  auto& prop=out.result.properties;
@@ -726,7 +726,8 @@ static IdealTPResult solve_fixed_ions(const IdealTPRequest& free,const std::vect
   }
   full.gas_species.push_back(name);
  }
- if(!(charge.exact()>0))throw std::invalid_argument("Ion MX FIX requires a fixed cation");
+ const double electron_seed=charge.rounded();
+ if(!(electron_seed>0))throw std::invalid_argument("Ion MX FIX requires a fixed cation");
  double scale=*std::max_element(free.element_moles.begin(),free.element_moles.end());
  for(const auto& item:fixed)scale=std::max(scale,item.second);
  for(const auto& item:fixed)if(!(item.second/scale>1e-12))
@@ -753,7 +754,7 @@ static IdealTPResult solve_fixed_ions(const IdealTPRequest& free,const std::vect
   for(bool original:{true,false})try {
    auto start=free;
    if(original)start.element_moles=total;
-   const auto state=fixed_solution_start(start,data,fixed,charge.exact());
+   const auto state=fixed_solution_start(start,data,fixed,electron_seed);
    return solve_ion_ideal_tp_once(full,data,nullptr,IonStart::atoms,0,&state,&constraints);
   } catch(const MXPhaseIndeterminate&) {
    check(free.budget);

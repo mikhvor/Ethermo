@@ -2195,7 +2195,8 @@ static void finish_mixture(const Request& req,const FixedAmounts& fixed,double t
 // neutrality. Free atoms, if any, must equilibrate among pure condensates.
 static Result specified_mixture(const Request& req,const std::vector<Species>& data,
                                 FixedAmounts& fixed,double net_charge,
-                                const Model& model,unsigned max_iterations) {
+                                const Model& model,unsigned max_iterations,
+                                const std::vector<const Species*>& zero_ions={}) {
     double gas=model.fixed_gas_moles;
     const auto& free_gases=model.gases;
     if(!(gas>0))throw std::runtime_error("Fully specified FIX requires a positive gas amount");
@@ -2205,7 +2206,9 @@ static Result specified_mixture(const Request& req,const std::vector<Species>& d
         if(free_gases.size()!=1 || free_gases.front()->name!="e-")
             throw std::runtime_error("Unexpected free species in fully specified FIX");
         const double total=gas+net_charge;
-        if(!std::isfinite(total) || (net_charge>0 && (total==gas || total==net_charge)))
+        // A trace electron can be smaller than one ulp of the gas
+        // total. It still has its own amount and its own charge check.
+        if(!std::isfinite(total) || !(total>0))
             throw std::runtime_error("Total gas amount cannot be represented");
         gas=total;
         fixed.emplace_back(free_gases.front(),net_charge);
@@ -2228,8 +2231,14 @@ static Result specified_mixture(const Request& req,const std::vector<Species>& d
     result.ionized=req.ionized;
     for(const auto& item:fixed)
         result.amounts.push_back({item.first->name,item.first->condensed,item.second,item.first->charge});
+    for(const auto* ion:zero_ions)
+        result.amounts.push_back({ion->name,false,0.,ion->charge});
     verify_elements(req,data,result);
     finish_mixture(req,fixed,gas,std::log(pressure)-std::log(standard_pressure),result);
+    if(req.ionized) {
+        result.charge_residual_mol=detail::FixedChargeGroup::residual(result.amounts);
+        detail::verify_remaining_charge(result.amounts,req.fixed_species);
+    }
     return result;
 }
 
@@ -2309,8 +2318,8 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
         }
         req.candidates.erase(std::remove_if(req.candidates.begin(),req.candidates.end(),[&](const std::string& n){return names.count(n)!=0;}),req.candidates.end());
     }
-    const auto fixed_positive_charge=fixed_positive.exact();
-    const auto fixed_negative_charge=fixed_negative.exact();
+    const bool fixed_positive_charge=!fixed_positive.empty();
+    const bool fixed_negative_charge=!fixed_negative.empty();
     const bool interior_vapor=retry==Retry::interior_vapor;
     const bool fixed_pressure_trial=retry==Retry::release_solid;
     const bool vapor_seed=retry==Retry::vapor_balances || interior_vapor;
@@ -2324,9 +2333,9 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
        ((!fixed_gas_moles && (fixed_pressure_trial || !shared_fixed_atoms)) ||
         fixed_positive_charge || fixed_negative_charge))
         throw TPNumericalError("No neutral fixed carrier for phase balances");
-    // Cancel only an exactly representable fixed charge. Keeping two large
-    // opposite fixed groups would hide an arbitrarily unbalanced trace plasma.
-    const double fixed_net_charge=detail::exact_charge_sum(fixed_positive_charge,-fixed_negative_charge);
+    // Round only the net charge. The residual may be much smaller
+    // than either sign group and still require free charge carriers.
+    const double fixed_net_charge=fixed_positive.difference(fixed_negative);
     Model model{req, {}, {}, {}, {}, {}, 0, fixed_gas_moles,
                 std::max(0.0,fixed_net_charge),std::max(0.0,-fixed_net_charge)};
     for (size_t e = 0; e < element_count; ++e) {
@@ -2359,7 +2368,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
         else { model.gases.push_back(&s); model.gas_g.push_back(g); }
     }
     if(model.active_elements.empty()) {
-        if(req.ionized && (!(fixed_positive_charge>0) || (!fixed_electron && model.gases.empty())))
+        if(req.ionized && (!fixed_positive_charge || (!fixed_electron && model.gases.empty())))
             throw std::runtime_error("Ionized model requires electron and both signs of charge");
         return specified_mixture(full_req,data,fixed,fixed_net_charge,model,max_iterations);
     }
@@ -2390,10 +2399,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     }
     if(fixed_gas_moles>0 && !model.solids.empty() &&
        (model.gases.empty() || (model.gases.size()==1 && model.gases.front()->name=="e-"))) {
-        auto result=specified_mixture(full_req,data,fixed,fixed_net_charge,model,max_iterations);
-        for(const auto* ion:zero_ions)
-            result.amounts.push_back({ion->name,false,0.,ion->charge});
-        return result;
+        return specified_mixture(full_req,data,fixed,fixed_net_charge,model,max_iterations,zero_ions);
     }
     if(model.solids.empty() && (retry==Retry::ternary || retry==Retry::phase_seed || retry==Retry::trace_phase ||
                                 retry==Retry::projected || retry==Retry::vapor_projection))
@@ -2659,7 +2665,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     } else if(retry==Retry::fixed_charge) {
         // Equal fixed charges cancel exactly. The free carriers can then
         // start at the usual neutral seed on the remaining inventory.
-        if(!singly_charged || (fixed_positive_charge==0 && fixed_negative_charge==0))
+        if(!singly_charged || (!fixed_positive_charge && !fixed_negative_charge))
             throw TPNumericalError("No fixed charge seed");
         auto bounded=bounded_gas_seed(model,GasSeed::retighten);
         if(!bounded)throw TPNumericalError("No bounded seed for fixed charge");
@@ -3279,7 +3285,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
                 // Trace ions can make the first Jacobian singular. Neutral
                 // fixed amounts change the free inventory but leave the
                 // positive and negative charge sums free to balance.
-                const bool free_charge=model.solids.empty() && fixed_positive_charge==0 && fixed_negative_charge==0;
+                const bool free_charge=model.solids.empty() && !fixed_positive_charge && !fixed_negative_charge;
                 if(!retried_ion_seed && req.ionized && singly_charged &&
                    (phases.empty() || can_try_gas_only) && (full_req.fixed_species.empty() || free_charge) &&
                    dynamic_cast<const SingularMatrix*>(&e)) {
@@ -3523,10 +3529,12 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
             if(!detail::balanced_charge_traces(result.amounts))throw GasFractionUnderflow(range_error);
         } else if(!std::isfinite(positive)||!std::isfinite(negative)||positive<=0||negative<=0)
             throw std::runtime_error("Charge balance outside numerical range");
-        result.charge_residual_mol=positive-negative;
+        result.charge_residual_mol=full_req.fixed_species.empty() ? positive-negative :
+            detail::FixedChargeGroup::residual(result.amounts);
         if(std::abs(result.charge_residual_mol)>1e-9*std::max(positive,negative))throw std::runtime_error("Charge balance failed verification");
         if(req.ionized)result.max_kkt_residual=std::max(result.max_kkt_residual,std::abs(state.residual[phase_start-1]));
-        else detail::verify_remaining_charge(result.amounts,full_req.fixed_species);
+        if(fixed_positive_charge || fixed_negative_charge)
+            detail::verify_remaining_charge(result.amounts,full_req.fixed_species);
     }
     verify_elements(full_req,data,result);
     // Independent relative checks expose small missing elemental contributions

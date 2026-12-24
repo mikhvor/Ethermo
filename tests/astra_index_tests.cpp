@@ -2107,6 +2107,15 @@ void check_closed_mx_pair(const std::filesystem::path& path) {
                       std::abs(ion.properties.enthalpy_J+(by_volume ? 3411425.39773468 : 3411425.35657436))<1e-4 &&
                       std::abs(ion.properties.entropy_J_per_K-(by_volume ? 1739.61516954 : 1770.79259204))<1e-6,
                       "charged vapor pressure or thermodynamic properties");
+                // The two positive amounts do not sum exactly to a
+                // single double. Preserve both FIX values in either order.
+                for(const auto* fix:{",FIX=+1*Ar-.1,+1*Mg-.01",",FIX=+1*Mg-.01,+1*Ar-.1"}) {
+                    const auto two=run(by_volume ? "V=.1" : "P=.1","2,[Ar]=1",fix);
+                    const auto& state=direct_state(two.points.at(0));
+                    check(amount(state,"Ar+")==.1 && amount(state,"Mg+")==.01 &&
+                          amount(state,"e-")>0 && std::abs(state.charge_residual_mol)<1e-12 &&
+                          state.max_kkt_residual<1e-9,"lost cation in inexact FIX sum");
+                }
                 // Contributions of Mg and CuO(c) cancel exactly. Neither
                 // fixed amount may hide a trace in the remaining feed.
                 const auto mixed=run(by_volume ? "V=.1" : "P=.1","2,[Ar]=1",

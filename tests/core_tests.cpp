@@ -1515,6 +1515,20 @@ int main() { try {
   near(amount(solve(charged,{hp,e,graphite}),"e-"),2,0,"explicit electrons above graphite");
   charged.fixed_species.back().second=1;
   rejects([&]{solve(charged,{hp,e,graphite});},"unbalanced fixed ions above graphite");
+  const Species anion{"O-",{0,0,1},false,{},true,0,"synthetic",-1};
+  const Species cation{"N+",{0,0,0,1},false,{},true,0,"synthetic",1};
+  charged.element_moles={1,.125,.125};
+  charged.fixed_species={{"H+",.125},{"O-",.125}};
+  const auto exact=solve(charged,{hp,anion,e,graphite});
+  check(exact.ionized && amount(exact,"e-")==0 && amount(exact,"C(gr)")==1,
+        "zero electron lost above a stable solid");
+  for(double carbon:{0.,1.}) {
+    charged.element_moles={carbon,.1,.3,.2};
+    charged.fixed_species={{"H+",.1},{"N+",.2},{"O-",.3}};
+    const auto trace=solve(charged,{hp,anion,cation,e,graphite});
+    check(amount(trace,"e-")==std::ldexp(1.,-55) && trace.charge_residual_mol==0,
+          "trace electron lost when gas amount rounds to the fixed total");
+  }
   }
   // X(s) fixes the element potential at zero. Each free gas has p/p0=exp(-40)
   // by stationarity (and equal amounts of X+ and e- by charge balance).
