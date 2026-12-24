@@ -1292,9 +1292,10 @@ DosPointLayout dos_point_layout(const DosJob& job) {
             job.oxidizer->energy_kJ_kg && job.components.empty() && job.mixtures.empty() &&
             job.axis=="ALPHA" && (job.fuel_thermal_axis.empty() || job.fuel_thermal_axis==(job.hp?"P":"V"));
         if(!(complete_energy || fuel_energy) || job.axis.empty()!=job.values.empty() ||
-           !job.axis2.empty() || !job.values2.empty() || job.shock ||
-           (!fuel && !job.axis.empty() && job.axis!=(job.hp?"P":"V")) ||
-           std::any_of(job.values.begin(),job.values.end(),[&](double v){return !(v>0) || !std::isfinite(job.hp && !fuel?v*1e6:v);}) ||
+           !job.axis2.empty() || !job.values2.empty() ||
+           (job.shock ? (fuel || !job.composition_points.empty() || (!job.axis.empty() && job.axis!="P" && job.axis!="V")) :
+                        (!fuel && !job.axis.empty() && job.axis!=(job.hp?"P":"V"))) ||
+           std::any_of(job.values.begin(),job.values.end(),[&](double v){return !(v>0) || !std::isfinite(job.axis=="P"?v*1e6:v);}) ||
            (!job.hp && (!job.nozzle_conditions_MPa.empty() || !job.nozzle_exit_pressures_MPa.empty() || job.nozzle_ratio_kind)) ||
            !((m.axis=="I" && job.hp && !job.uv && !job.tv && !job.ps && !job.vs) || (m.axis=="U" && job.uv && !job.hp && !job.tv && !job.ps && !job.vs)) ||
            m.requested_values_kJ_kg.size()<2 || !point_limit ||
@@ -1317,6 +1318,8 @@ DosPointLayout dos_point_layout(const DosJob& job) {
     }
     if(!job.composition_points.empty() && (!job.fuel_points.empty() || job.fuel || job.oxidizer))
         throw std::runtime_error("Invalid combined DOS composition and fuel input");
+    if(job.shock && complete_energy && job.composition_points.empty() && !job.energy_series_override)
+        validate_component_energy(job.components,job.percentage_sum,1.0,job.enthalpy_kJ_kg);
     if(job.shock && !job.composition_points.empty()) {
         for(const auto& row:job.composition_points) {
             if(!row.error.empty())continue;
@@ -1391,10 +1394,21 @@ DosPointLayout dos_point_layout(const DosJob& job) {
     layout.count=compositions*layout.thermal_count;
     return layout;
 }
-std::optional<double> shock_initial_enthalpy(const DosJob& job,const DosPoint& point) {
-    if(!job.composition_points.empty())return job.composition_points.at(point.composition_index).energy_kJ_kg;
-    if(!job.fuel_points.empty())return job.fuel_points.at(point.fuel_index).energy_kJ_kg.value_or(job.enthalpy_kJ_kg);
-    return job.enthalpy_kJ_kg;
+struct ShockInitialState {
+    double pressure_MPa, volume_m3_kg;
+    std::optional<double> enthalpy_kJ_kg;
+};
+ShockInitialState shock_initial_state(const DosJob& job,const DosPoint& point) {
+    const auto coordinate=[&](const char* axis,double value) {
+        if(job.axis==axis && point.value)return *point.value;
+        if(job.axis2==axis && point.value2)return *point.value2;
+        return value;
+    };
+    ShockInitialState initial{coordinate("P",job.pressure_MPa),coordinate("V",job.volume_m3_kg),
+                              coordinate("I",job.enthalpy_kJ_kg)};
+    if(!job.composition_points.empty())initial.enthalpy_kJ_kg=job.composition_points.at(point.composition_index).energy_kJ_kg;
+    if(!job.fuel_points.empty())initial.enthalpy_kJ_kg=job.fuel_points.at(point.fuel_index).energy_kJ_kg.value_or(job.enthalpy_kJ_kg);
+    return initial;
 }
 struct DosPreparedPoint {
     std::size_t index{},composition_index{},fuel_index{};
@@ -4021,10 +4035,11 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
     const bool fuel_shock=job.shock && !job.fuel_points.empty();
     if(job.shock && (bool(job.shock_final_pressure_MPa)==bool(job.shock_velocity_m_s) || !job.hp || job.tv || job.uv || job.ps || job.vs || has_nozzle || has_mx || !job.fixed_species.empty() ||
        !std::isfinite(job.pressure_MPa) || job.pressure_MPa<=0 || !std::isfinite(job.pressure_MPa*1e6) || !std::isfinite(job.enthalpy_kJ_kg) || !std::isfinite(job.enthalpy_kJ_kg*1000) || !std::isfinite(job.volume_m3_kg) || job.volume_m3_kg<=0 ||
-       job.step || job.energy_series_override || !job.axis2.empty() || !job.values2.empty() ||
-       !job.fuel_thermal_axis.empty() || !job.fuel_thermal_values.empty() || job.composition_points.size()>1 ||
-       (fuel_shock ? (!job.components.empty() || job.elements!=job.fuel_points.front().elements) :
-                     (!job.axis.empty() || !job.values.empty() || job.fuel || job.oxidizer)) ||
+       job.step || !job.fuel_thermal_axis.empty() || !job.fuel_thermal_values.empty() || job.composition_points.size()>1 ||
+       (fuel_shock ? (!job.components.empty() || job.elements!=job.fuel_points.front().elements ||
+                      !job.axis2.empty() || !job.values2.empty()) :
+                     (job.fuel || job.oxidizer || ((!job.axis.empty() || !job.values.empty() ||
+                      !job.axis2.empty() || !job.values2.empty()) && !supports_shock_grid(job)))) ||
        (job.shock_final_pressure_MPa && (!std::isfinite(*job.shock_final_pressure_MPa) || *job.shock_final_pressure_MPa<=job.pressure_MPa || !std::isfinite(*job.shock_final_pressure_MPa*1e6))) ||
        (job.shock_velocity_m_s && (!std::isfinite(*job.shock_velocity_m_s) || *job.shock_velocity_m_s<=0))))
         throw std::runtime_error("Ударная волна: неподдерживаемое сочетание входных данных");
@@ -5504,7 +5519,6 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     return a.status==ShockSegmentStatus::found && a.result && a.result->state.used_condensate_only_probe;
                 })) point.warnings.push_back("WS: в промежуточных пробах без газа для поиска по энергии принят нулевой объём газа. В конечном состоянии есть газ.");
                 point.shock_segment_search=std::move(diagnostic);
-                result.warnings.push_back("WS: локальный поиск по диапазону данных газов; точные границы и область вне базы не проверены.");
             } catch(const CalculationCancelled& e) {
                 calculation_cancelled=true;
                 stop_reason=e.reason();
@@ -5564,8 +5578,10 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
         if(std::all_of(result.points.begin(),result.points.end(),[&](const DosPoint& p){return p.candidates==first;})) result.options.candidates=first;
     }
     // A gas-only selection cannot describe the candidates of WS segments.
-    if(ws_auto && std::any_of(result.points.begin(),result.points.end(),[](const auto& p){return bool(p.shock_segment_search);}))
+    if(ws_auto && std::any_of(result.points.begin(),result.points.end(),[](const auto& p){return bool(p.shock_segment_search);})) {
         result.options.candidates.clear();
+        result.warnings.push_back("WS: локальный поиск по диапазону данных газов; точные границы и область вне базы не проверены.");
+    }
     size_t success=0,partial=0;
     for(const auto& p:result.points) {
         if((!p.error.empty() && !p.nozzle_condition_requests.empty() && !p.nozzle_sections.empty()) ||
@@ -6622,12 +6638,16 @@ std::string dos_json(const DosResult& r) {
     if(r.job.freeze_temperature_K)o<<",\"freeze_temperature_K\":"<<*r.job.freeze_temperature_K;
     if(!r.job.uv && !r.job.ps && !r.job.vs)o<<",\"enthalpy_unit\":\"kJ/kg\"";
     o<<",\"ionized\":"<<(r.job.ionized?"true":"false");
-    if(r.job.tv||r.job.uv||r.job.vs||r.job.shock)o<<",\"volume_unit\":\"m3/kg\",\"volume_m3_kg\":"<<r.job.volume_m3_kg;
+    const auto shock_axis=[&](const char* axis){return r.job.shock && (r.job.axis==axis || r.job.axis2==axis);};
+    if(r.job.tv||r.job.uv||r.job.vs||r.job.shock) {
+        o<<",\"volume_unit\":\"m3/kg\"";
+        if(!shock_axis("V"))o<<",\"volume_m3_kg\":"<<r.job.volume_m3_kg;
+    }
     if(r.job.shock) {
-        o<<",\"initial_pressure_MPa\":"<<r.job.pressure_MPa;
+        if(!shock_axis("P"))o<<",\"initial_pressure_MPa\":"<<r.job.pressure_MPa;
         if(!r.job.composition_points.empty() || !r.job.fuel_points.empty())
             o<<",\"input_enthalpy_kJ_kg\":"<<r.job.enthalpy_kJ_kg;
-        else o<<",\"initial_enthalpy_kJ_kg\":"<<r.job.enthalpy_kJ_kg;
+        else if(!shock_axis("I"))o<<",\"initial_enthalpy_kJ_kg\":"<<r.job.enthalpy_kJ_kg;
         if(r.job.shock_final_pressure_MPa)o<<",\"shock_final_pressure_MPa\":"<<*r.job.shock_final_pressure_MPa;
         if(r.job.shock_velocity_m_s)o<<",\"shock_velocity_m_s\":"<<*r.job.shock_velocity_m_s;
     }
@@ -6703,9 +6723,10 @@ std::string dos_json(const DosResult& r) {
             if(p.value3)o<<','<<q(r.job.axis2)<<':'<<*p.value3;
             o<<'}';
         }
-        if(r.job.shock && (!r.job.composition_points.empty() || !r.job.fuel_points.empty())) {
-            if(const auto h=shock_initial_enthalpy(r.job,p))
-                o<<",\"initial_enthalpy_kJ_kg\":"<<*h;
+        if(r.job.shock && (!r.job.composition_points.empty() || !r.job.axis.empty())) {
+            const auto initial=shock_initial_state(r.job,p);
+            o<<",\"initial_pressure_MPa\":"<<initial.pressure_MPa<<",\"volume_m3_kg\":"<<initial.volume_m3_kg;
+            if(initial.enthalpy_kJ_kg)o<<",\"initial_enthalpy_kJ_kg\":"<<*initial.enthalpy_kJ_kg;
         }
         write_astra_json(o, p.astra_intervals, std::nullopt, p.astra_overlays);
         if(!p.fixed_species.empty()) {
@@ -7113,6 +7134,13 @@ std::string dos_report(const DosResult& r) {
             if(energy)o<<(r.job.hp?"Энтальпия":"Внутренняя энергия")<<" смеси FUEL/OX, "<<energy_unit<<" = "<<*energy/energy_divisor<<'\n';
         }
         if(p.input_elements && r.job.composition_points.empty()) {o<<"Элементы смеси, моль/кг: ";print_elements(o,*p.input_elements);o<<'\n';}
+        if(r.job.shock) {
+            const auto initial=shock_initial_state(r.job,p);
+            if(initial.enthalpy_kJ_kg)
+                o<<"УДАРНАЯ ВОЛНА: начальное P, "<<(technical?"ата":"МПа")<<" = "<<(technical?initial.pressure_MPa/0.0980665:initial.pressure_MPa)
+                 <<"; I, "<<(technical?"ккал/кг":"кДж/кг")<<" = "<<*initial.enthalpy_kJ_kg/energy_divisor
+                 <<"; V, м³/кг = "<<initial.volume_m3_kg<<'\n';
+        }
         if(p.shock_pressure_trace)print_shock_pressure_trace(o,*p.shock_pressure_trace);
         if(p.shock_segment_search) {
             const auto& search=*p.shock_segment_search;
@@ -7411,10 +7439,7 @@ std::string dos_report(const DosResult& r) {
         }
         if(p.shock_result) {
             const auto& shock=*p.shock_result;
-            const double initial_h=shock_initial_enthalpy(r.job,p).value();
-            o<<"УДАРНАЯ ВОЛНА: начальное P, "<<(technical?"ата":"МПа")<<" = "<<(technical?r.job.pressure_MPa/0.0980665:r.job.pressure_MPa)
-             <<"; I, "<<(technical?"ккал/кг":"кДж/кг")<<" = "<<(technical?initial_h/4.184:initial_h)<<"; V, м³/кг = "<<r.job.volume_m3_kg
-             <<"\nВнутренняя энергия за фронтом, "<<(technical?"ккал/кг":"Дж/кг")<<" = "<<(technical?shock.internal_energy_J_kg/4184:shock.internal_energy_J_kg)
+            o<<"Внутренняя энергия за фронтом, "<<(technical?"ккал/кг":"Дж/кг")<<" = "<<(technical?shock.internal_energy_J_kg/4184:shock.internal_energy_J_kg)
              <<"\nНевязка ударной адиабаты, "<<(technical?"ккал/кг":"Дж/кг")<<" = "<<(technical?shock.hugoniot_residual_J_kg/4184:shock.hugoniot_residual_J_kg)
              <<'\n';
             if(p.partial_shock)o<<"ЧАСТИЧНЫЙ РЕЗУЛЬТАТ Shock PS\n";

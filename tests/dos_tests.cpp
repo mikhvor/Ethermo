@@ -267,6 +267,22 @@ static void verify_fuel_series(const std::vector<Species>& data) {
             catch(const std::runtime_error&){return true;}
             return false;
         };
+        auto grid=parse_dos("<Noion<Shock>P=.1,.15,I=600,700,V=2.5,PS=.3,(100%Ar);");
+        auto replaced=parse_dos("<Noion<Shock>P=.1,.15,I=300,V=2.5,PS=.3,(100%Ar[600]);");
+        replaced.enthalpy_kJ_kg=700;
+        check(rejects_shock(replaced),"Shock accepted a changed initial enthalpy with all component energies");
+        replaced.enthalpy_kJ_kg=600;
+        replaced.axis2="V";
+        replaced.values2={2.5,3};
+        check(rejects_shock(replaced),"Shock accepted an inconsistent grid with both P and V varying");
+        grid.values.front()=.12;
+        check(rejects_shock(grid),"Shock accepted an inconsistent initial pressure");
+        grid.values.front()=.1;
+        grid.values2.back()=std::numeric_limits<double>::quiet_NaN();
+        check(rejects_shock(grid),"Shock accepted nonfinite enthalpy in the second list");
+        grid.values2.back()=700;
+        grid.values.back()=.3;
+        check(rejects_shock(grid),"Shock accepted an initial pressure equal to PS");
         auto upstream=parse_dos("<Noion<Shock>P=.1,I=600,V=2.5,PS=.3,(N0%C),(98%Ar),N0=2;");
         upstream.no_sol=true;
         const auto carbon=execute_dos(upstream,{},data);
@@ -1377,7 +1393,9 @@ static void verify_repeated_state_axes() {
         rejected(header+"P=.1,T=1000,P=0"+tail,"invalid continued pressure in a phase calculation");
         rejected(header+"P=.1,T=1000,T=-1"+tail,"invalid continued temperature in a phase calculation");
     }
-    rejected("<Noion<Shock>P=.1,I=1,V=.1,P=.2,WS=8000,(100%N2);","repeated shock state");
+    const auto shock_pressure=parse_dos("<Noion<Shock>P=.1,I=1,V=.1,P=.2,WS=8000,(100%N2);");
+    check(shock_pressure.axis=="P" && shock_pressure.values==std::vector<double>({.1,.2}),"repeated shock pressure");
+    rejected("<Noion<Shock>P=.1,I=1,V=.1,P=.2,PS=.2,(100%N2);","invalid repeated shock pressure");
     const auto volume=parse_dos("<Noion>T=1000,V=1,V=2,[He]=1;");
     check(volume.tv && volume.axis=="V" && volume.values==std::vector<double>({1,2}),"repeated volume");
     const auto thermal=parse_dos("<Noion>V=1,T=1500,1250,(100%H2O),VAR=series,T=1000;");

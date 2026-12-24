@@ -3329,6 +3329,8 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         fuel = upstream+"FUEL=(H2[900]),OX=(O2[600]),ALPHA=.5,1,2;"
         doc = parsed(job(fuel),3)
         assert doc["input"]["input_enthalpy_kJ_kg"]==600 and doc["input"]["volume_m3_kg"]==2.5
+        if condition=="WS=500":
+            assert sum("WS: локальный поиск" in w for w in doc["warnings"])==1
         assert [(p["parameter"],p["value"]) for p in doc["points"]]==[("ALPHA",a) for a in (.5,1,2)]
         for p, reference in zip(doc["points"],alpha_temperatures):
             ratio = p["oxidizer_fuel_mass_ratio"]
@@ -3353,6 +3355,40 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         else:
             assert "см. по точкам и температурным участкам WS" in output
 
+    # The second list varies fastest in a Shock grid. All results, including
+    # WS segment results, have to use the point's actual initial state.
+    for condition, targets in (("PS=.3",(2228.92,2450.68,2012.90,2226.44)),
+                               ("WS=500",(2354.8,2647.86,2200.99,2476.21))):
+        source = f"<Shock<Noion>P=.1,.15,I=600,700,V=2.5,{condition},(100%Ar);"
+        grid = parsed(job(source),0)
+        assert "initial_pressure_MPa" not in grid["input"] and "initial_enthalpy_kJ_kg" not in grid["input"]
+        assert grid["input"]["volume_m3_kg"]==2.5 and len(grid["points"])==4
+        for i,p in enumerate(grid["points"]):
+            pressure = (.1,.15)[i//2]
+            enthalpy = (600,700)[i%2]
+            assert p["parameters"]=={"P":pressure,"I":enthalpy}
+            assert p["initial_pressure_MPa"]==pressure and p["initial_enthalpy_kJ_kg"]==enthalpy
+            assert p["volume_m3_kg"]==2.5
+            state = shock_solution(p)
+            tp = state["tp_result"]
+            assert abs(tp["temperature_K"]-targets[i])<.05
+            props = tp["properties"]
+            residual = props["enthalpy_J"]-enthalpy*1000-(tp["pressure_Pa"]-pressure*1e6)*(p["volume_m3_kg"]+props["ideal_gas_volume_m3"])/2
+            assert abs(residual)<1e-8*state["energy_scale_J_kg"]
+        step_grid = parsed(job(source.replace("<Shock","<Shock<Step").replace("I=600,700","I=600,50,700")),0)
+        assert [p["parameters"]["I"] for p in step_grid["points"]]==[600,650,700]*2
+        assert step_grid["points"][4]["initial_pressure_MPa"]==.15
+        text = job(source,"--dos-output").stdout.decode("utf8")
+        assert "начальное P, МПа = 0.15; I, кДж/кг = 700; V, м³/кг = 2.5" in text
+        volume = source.replace("P=.1,.15,I=600,700,V=2.5","V=2.5,3,P=.1,I=600")
+        doc = parsed(job(volume),0)
+        assert "volume_m3_kg" not in doc["input"]
+        assert [p["volume_m3_kg"] for p in doc["points"]]==[2.5,3]
+        assert abs(shock_solution(doc["points"][1])["tp_result"]["temperature_K"]-
+                   (2339.80 if condition=="PS=.3" else 2287.25))<.04
+        overridden = parsed(job(source.replace("100%Ar","100%Ar[600]")),0)
+        assert overridden["input"]["component_energy_override"]["requested_values"]==[600,700]
+        assert [shock_solution(p) for p in overridden["points"]]==[shock_solution(p) for p in grid["points"][::2]]
     # The independent tables use only the two supplied gases. All six
     # ALPHA roots are below 1000 K, including the WS pressure searches.
     for condition, targets, n_temp in (
