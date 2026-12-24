@@ -4556,6 +4556,86 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert "УСЛОВИЯ СОПЛА" in report and "рассчитано" in report and "ошибка:" in report and "не выполнено" in report
     assert "СОПЛО: P выхода" in report
 
+    # A bad pressure only invalidates a single pair. Frex may share one
+    # critical section across several positions in the original list.
+    for frozen in ("","<Frex"):
+        for pressures in (".2,.3",".3,.2"):
+            for exits in (".25,.1",".1,.25"):
+                src=f"<Noion{frozen}>P={pressures},T=2000,PA={exits},[Ar]=1;"
+                result=parsed(job(src),3)
+                assert result["status"]=="partial"
+                for pt,p0 in zip(result["points"],map(float,pressures.split(","))):
+                    assert pt["status"]==("partial" if p0==.2 else "ok")
+                    requested=list(map(float,exits.split(",")))
+                    sections=pt["nozzle"]["sections"]
+                    assert [s["exit_state"]["pressure_Pa"] for s in sections]==[p*1e6 for p in requested if p<p0]
+                    if p0==.2:
+                        conditions=pt["nozzle_condition_results"]
+                        assert [c["pressure_MPa"] for c in conditions]==requested
+                        assert [c["status"] for c in conditions]==["ok" if p<p0 else "error" for p in requested]
+                        assert conditions[requested.index(.1)]["section_index"]==0
+                        assert abs(sections[0]["exit_state"]["temperature_K"]-1515.717)<.01
+        mixed=f"<Noion{frozen}>P=.2,T=2000,PA=.25,.1,KP,.05,KP,(100%N2);"
+        pt=parsed(job(mixed),3)["points"][0]
+        positions=[c.get("section_index") for c in pt["nozzle_condition_results"]]
+        assert positions==([None,1,0,2,0] if frozen else [None,0,1,2,3])
+        for kind,values in (("PA",".1,0,.05"),("FOTH","2,0,3"),("DOTH","2,0,3")):
+            src=f"<Noion{frozen}>P=.2,T=2000,{kind}={values},(100%N2);"
+            pt=parsed(job(src),0)["points"][0]
+            assert pt["status"]=="ok" and any("Нулевые" in w for w in pt["warnings"])
+            assert [c["status"] for c in pt["nozzle_condition_results"]]==["ok","skipped","ok"]
+            negative=parsed(job(src.replace(",0,",",-.5,")),3)["points"][0]
+            assert [c["status"] for c in negative["nozzle_condition_results"]]==["ok","error","ok"]
+            assert negative["nozzle"]==pt["nozzle"]
+        mixed=f"<Noion{frozen}>P=.2,T=2000,DOTH=2,0,3,-2,KP,1,(100%N2);"
+        conditions=parsed(job(mixed),3)["points"][0]["nozzle_condition_results"]
+        assert [c.get("section_index") for c in conditions]==([1,None,2,None,0,0] if frozen else [0,None,1,None,2,3])
+        assert conditions[3]["kind"]=="DOTH" and conditions[3]["requested_ratio"]==-2
+        report=job(mixed,"--dos-output").stdout.decode("utf-8")
+        assert "DOTH=0 — ноль пропущен" in report and "DOTH=-2 — ошибка" in report and "DOTH=3 — рассчитано" in report
+    pts=parsed(job("<Noion>P=.2,.3,T=2000,PA=.25,[Ar]=1;"),3)["points"]
+    assert [p["status"] for p in pts]==["error","ok"] and "nozzle" not in pts[0]
+    assert pts[0]["nozzle_condition_results"][0]["status"]=="error"
+    failed=parsed(job("<Noion>P=.2,T=2000,PA=.2,.1,.19999999998,.05,(100%N2);",*nozzle_args),3)["points"][0]
+    assert [c["status"] for c in failed["nozzle_condition_results"]]==["error","ok","error","unattempted"]
+    assert failed["nozzle_condition_results"][1]["section_index"]==0
+    for spec in ("PA=.2,.3","DOTH=.9,0","FOTH=-1,0","PA=0,-1"):
+        assert job(f"<Noion>P=.2,T=2000,{spec},(100%N2);").returncode==2
+    partial=parsed(job("<Noion>P=.2,T=2000,FOTH=2,.9,3,(100%N2);"),3)["points"][0]
+    assert [c["status"] for c in partial["nozzle_condition_results"]]==["ok","error","ok"]
+    assert [s["area_ratio"]["requested"] for s in partial["nozzle"]["sections"]]==[2,3]
+
+    # The second and third exits require less than 1% of the inlet pressure.
+    for spec in ("DOTH=2,3,4","FOTH=4,9,16"):
+        src=f"<Noion>P=.2,T=2000,{spec},(100%N2);"
+        sections=parsed(job(src),0)["points"][0]["nozzle"]["sections"]
+        assert len(sections)==3
+        for sec,area,temp in zip(sections,(4,9,16),(877.9142,631.6451,498.093)):
+            assert abs(sec["exit_state"]["temperature_K"]-temp)<.001
+            assert abs(sec["area_ratio"]["actual"]-area)<.00001
+            assert any("0,1%" in w for w in sec["warnings"])==(area>4)
+            assert (sec["exit_state"]["pressure_Pa"]<2000)==(area>4)
+        assert job(src,"--dos-output").stdout.decode("utf-8").count("с 1% до 0,1%")==2
+
+    # A gas and graphite remain in equilibrium along the sampled PA path.
+    for mode in ("Noion","Ion"):
+        for feed,t0,pa,temp in (("[Ar]=10,[C]=1",2000,.1,1560.83894),("[Ar]=10,[C]=1",1500,.15,1352.76279),
+                                ("[C]=2,[O]=1,[Ar]=1",2000,.1,1736.65047),("[C]=2,[O]=1,[Ar]=1",1500,.15,1413.51278)):
+            src=f"<{mode}>P=.2,T={t0},PA={pa},{feed};"
+            point=parsed(job(src),0)["points"][0]
+            section=point["nozzle"]["sections"][0]
+            assert abs(section["exit_state"]["temperature_K"]-temp)<.001
+            assert any("активные фазы" in w for w in section["warnings"])
+            if mode=="Noion":
+                assert any("После singular" in w for w in section["warnings"])
+                probes=section["pure_ps_local"]["probes"]
+                assert len(probes)==17 and all(p["solver"]=="ordinary_tp" for p in probes)
+    across="<Noion>P=.2,T=2200,PA=.1,[Ar]=10,[C]=1;"
+    for high in ("1999","2199"):
+        section=parsed(job(across,"--t-min","1200","--t-max",high),0)["points"][0]["nozzle"]["sections"][0]
+        assert abs(section["exit_state"]["temperature_K"]-1717.6186)<.001
+    assert "nozzle" not in parsed(job(across,"--t-min","1200","--t-max","1700"),3)["points"][0]
+
     # EXAMPLE7 chamber: a singular full P,S bracket can be searched locally.
     local_source="<NoSol>P=4.5,I=-798.27,PA=4.4,(100%H23.874N14.925O24.48Cl1.277Al7.412C10.821);"
     local_doc=parsed(job(local_source),0)

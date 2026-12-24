@@ -161,6 +161,12 @@ bool supports_dos_composition_grid(const DosJob&);
 bool supports_nozzle_grid(const DosJob&);
 bool supports_shock_grid(const DosJob&);
 double minimum_chamber_pressure(const DosJob&);
+double maximum_chamber_pressure(const DosJob&);
+// Compare in the solver's units. Distinct inputs in MPa may round to
+// exactly the same pressure in Pa.
+inline bool valid_exit_pressure(double exit_MPa,double chamber_Pa) {
+    return exit_MPa>0 && exit_MPa*1e6<chamber_Pa;
+}
 // Includes both state axes, with or without a series of N compositions.
 std::size_t dos_composition_point_limit(const DosJob&);
 std::vector<std::string> dos_default_candidates();

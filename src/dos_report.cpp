@@ -1634,10 +1634,48 @@ static bool gas_only_feed(const std::vector<Species>& catalog,const ElementVecto
     });
 }
 
-static bool explicit_pa_outlet(const DosJob& job,const DosOptions& opts) {
-    return opts.temperature_bounds_explicit && !job.hp && !job.frozen_nozzle && !job.nozzle_ratio_kind &&
+static bool numeric_pa_outlet(const DosJob& job) {
+    return !job.hp && !job.frozen_nozzle && !job.nozzle_ratio_kind &&
            (!job.nozzle_conditions_MPa.empty() || !job.nozzle_exit_pressures_MPa.empty()) &&
            std::all_of(job.nozzle_conditions_MPa.begin(),job.nozzle_conditions_MPa.end(),[](const auto& p){return bool(p);});
+}
+
+static bool explicit_pa_outlet(const DosJob& job,const DosOptions& opts) {
+    return opts.temperature_bounds_explicit && numeric_pa_outlet(job);
+}
+
+static const char* invalid_outlet(bool ratio) {
+    return ratio ? "FOTH и DOTH должны быть не меньше единицы." :
+                   "Давление выхода PA должно быть положительным и ниже давления этой камеры.";
+}
+
+// Keep the original positions for diagnostics. Frex emits a single throat
+// ahead of its exits even when KP or a unit ratio was requested repeatedly.
+static std::vector<std::optional<double>> select_outlets(
+        DosPoint& point,const std::vector<std::optional<double>>& requested,
+        double chamber_Pa,bool ratio,bool frozen_throat,bool& invalid) {
+    std::vector<std::optional<double>> accepted;
+    std::vector<std::optional<std::size_t>> positions;
+    std::size_t next=frozen_throat ? 1 : 0;
+    bool skipped_zero=false;
+    for(const auto& value:requested) {
+        if(value && (ratio ? *value<1 : !valid_exit_pressure(*value,chamber_Pa))) {
+            if(*value==0)skipped_zero=true;
+            else invalid=true;
+            positions.push_back(std::nullopt);
+            continue;
+        }
+        accepted.push_back(value);
+        const bool throat=!value || (ratio && *value==1);
+        positions.push_back(frozen_throat && throat ? 0 : next++);
+    }
+    if(accepted.size()!=requested.size()) {
+        point.nozzle_condition_requests=requested;
+        point.nozzle_section_indices=std::move(positions);
+        if(skipped_zero)point.warnings.push_back("Сопло. Нулевые значения в списке сечений пропущены.");
+        if(accepted.empty())throw std::runtime_error(invalid_outlet(ratio));
+    }
+    return accepted;
 }
 
 // Keep the large nozzle-specific temporaries off execute_dos's stack frame.
@@ -1649,12 +1687,17 @@ __attribute__((noinline))
 #endif
 static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOptions& opts,bool cold_chamber,bool gas_traces,bool unchanged_gases,const std::vector<Species>& data,DosResult& result,
     const ElementVector& point_elements,const ElementVector& free_elements,const std::vector<Species>& selection,bool automatic,
-    bool has_tfr,bool has_throat,bool has_ratio,const std::vector<std::optional<double>>& nozzle_conditions,
+    bool has_tfr,bool has_throat,bool has_ratio,const std::vector<std::optional<double>>& requested_pressures,
     const CalculationBudget* active_budget,const std::function<void(std::vector<std::string>&)>& apply_exclusions) {
                 if(!point.output || !point.output->snapshot)throw std::runtime_error("Сопло: состояние камеры недоступно");
                 const auto* single=std::get_if<SingleSnapshot>(&point.output->snapshot->result);
                 if(!single || (!single->tp_result && !single->hp_result))throw std::runtime_error("Сопло: неверное состояние камеры");
                 const auto& chamber=single->hp_result?single->hp_result->tp_result:*single->tp_result;
+                bool invalid_condition=false;
+                const auto accepted=select_outlets(point,has_ratio ? job.nozzle_ratio_conditions : requested_pressures,
+                    chamber.pressure_Pa,has_ratio,job.frozen_nozzle && has_throat,invalid_condition);
+                const auto& nozzle_conditions=has_ratio ? requested_pressures : accepted;
+                const auto& ratio_conditions=has_ratio ? accepted : job.nozzle_ratio_conditions;
                 const bool condensed_chamber=std::any_of(chamber.amounts.begin(),chamber.amounts.end(),[](const auto& a){return a.condensed && a.moles>0;});
                 if(condensed_chamber && has_ratio && !job.frozen_nozzle)
                     throw std::runtime_error("Сопло с конденсатом в камере поддерживает FOTH или DOTH только с Frex");
@@ -1686,8 +1729,12 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 const bool table_nozzle=astra_table_nozzle(job);
                 // Private gas tables must still cover the whole path up to
                 // the known chamber, even when only the outlet is bounded.
-                const bool outlet_only=explicit_pa_outlet(job,opts) && !condensed_chamber;
-                const double nozzle_maximum=(hot_chamber || outlet_only) ? chamber.temperature_K :
+                // NoSol is transformed before this call and clears the input
+                // flag. Only the original NASA phases have been checked here.
+                const bool condensed_outlet=condensed_chamber && numeric_pa_outlet(job) &&
+                    &data==&nasa_species() && !table_nozzle;
+                const bool outlet_only=explicit_pa_outlet(job,opts) && (!condensed_chamber || condensed_outlet);
+                const double nozzle_maximum=(hot_chamber || outlet_only || condensed_outlet) ? chamber.temperature_K :
                     job.astra_overlay_database ? std::min(opts.t_max,chamber.temperature_K) : opts.t_max;
                 if(hot_chamber)point.warnings.push_back("Сопло. Верхняя граница поиска поднята с 4000 К до температуры камеры "+
                                                         std::to_string(chamber.temperature_K)+" К.");
@@ -1757,8 +1804,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 };
                 bool checked_gas_path=false;
                 const bool sequential=!job.frozen_nozzle && !has_tfr && !has_ratio;
-                if(sequential) point.nozzle_condition_requests=nozzle_conditions;
-                std::vector<DosNozzleSection> sections;sections.reserve(has_ratio?job.nozzle_ratio_conditions.size():nozzle_conditions.size());
+                std::vector<DosNozzleSection> sections;sections.reserve(accepted.size());
                 std::optional<NozzleThroatResult> throat;
                 const auto frozen_sections=[&](auto calculate) {
                     NozzleRequest request{inlet,0,opts.t_min,nozzle_maximum,1.0,active_budget};
@@ -1791,7 +1837,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 if(has_tfr && has_throat) {
                     std::vector<FrozenThroatTarget> targets;
                     if(has_ratio) {
-                        for(const auto& ratio:job.nozzle_ratio_conditions)if(ratio && *ratio!=1) {
+                        for(const auto& ratio:ratio_conditions)if(ratio && *ratio!=1) {
                             const double area=job.nozzle_ratio_kind==DosNozzleRatioKind::diameter?*ratio * *ratio:*ratio;
                             targets.push_back({FrozenThroatTargetKind::area_ratio,area});
                         }
@@ -1856,7 +1902,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 } else if(job.frozen_nozzle && has_throat) {
                     std::vector<FrozenThroatTarget> targets;
                     if(has_ratio) {
-                        for(const auto& ratio:job.nozzle_ratio_conditions)if(ratio && *ratio!=1) {
+                        for(const auto& ratio:ratio_conditions)if(ratio && *ratio!=1) {
                             const double area=job.nozzle_ratio_kind==DosNozzleRatioKind::diameter?*ratio * *ratio:*ratio;
                             targets.push_back({FrozenThroatTargetKind::area_ratio,area});
                         }
@@ -1944,7 +1990,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                     }
                 } else if(has_ratio) {
                     std::vector<double> ratios;
-                    for(const auto& ratio:job.nozzle_ratio_conditions)if(ratio)
+                    for(const auto& ratio:ratio_conditions)if(ratio)
                         ratios.push_back(job.nozzle_ratio_kind==DosNozzleRatioKind::diameter?*ratio * *ratio:*ratio);
                     const auto solve_areas=[&](double minimum_K) {
                         NozzleRequest request{inlet,0,minimum_K,nozzle_maximum,1.0,active_budget};
@@ -2001,7 +2047,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                     }
                     throat=std::move(areas.throat);
                     std::size_t ratio_index=0;
-                    for(const auto& ratio:job.nozzle_ratio_conditions) {
+                    for(const auto& ratio:ratio_conditions) {
                         active_budget->checkpoint();
                         if(!ratio) sections.push_back({throat->state,throat->sound_speed_m_s,throat->search_pressure_bracket_Pa,throat->warnings,{}});
                         else {
@@ -2023,7 +2069,8 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                         if(!throat) {
                             const auto retained=std::count_if(result.points.begin(),result.points.end(),[](const DosPoint& p){return bool(p.nozzle_throat_trace);});
                             auto trace=std::make_shared<ThroatTrace>();
-                            point.nozzle_throat_trace_condition=point.nozzle_sections.size();
+                            point.nozzle_throat_trace_condition=std::find(requested_pressures.begin(),
+                                requested_pressures.end(),std::nullopt)-requested_pressures.begin();
                             if(retained<8)point.nozzle_throat_trace=trace;
                             else point.nozzle_throat_trace_omitted=true;
                             throat=solve_nozzle_condensed_throat_strict({inlet,0,opts.t_min,nozzle_maximum,1.0,active_budget},data,*trace);
@@ -2032,6 +2079,8 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                     } else if(condensed_chamber) {
                         NozzleRequest request{inlet,*pressure*1e6,opts.t_min,nozzle_maximum,1.0,active_budget};
                         request.allow_local_ps_fallback=true;
+                        if(condensed_outlet)request.exit_maximum_K=outlet_only ?
+                            std::min(opts.t_max,chamber.temperature_K) : chamber.temperature_K;
                         sections.push_back({solve_nozzle_pure_condensed(request,data),{},{},{}});
                     } else {
                         const bool can_retry=default_range && pa_minimum==opts.t_min && chamber.temperature_K>300;
@@ -2127,6 +2176,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                         "Frex для PA. Поиск на замороженном участке расширен до 300 К в пределах общего времени расчёта.");
                 }
                 if(!sequential)point.nozzle_sections=std::move(sections);
+                if(invalid_condition)point.error=invalid_outlet(has_ratio);
 }
 namespace {
 class AstraIntervalGap : public std::runtime_error {
@@ -4784,8 +4834,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
         throw std::runtime_error("Сопло: неизвестный тип отношения");
     if(has_ratio != !job.nozzle_ratio_conditions.empty() || (has_ratio && !nozzle_conditions.empty()))
         throw std::runtime_error("Сопло: несогласованные условия площади или давления");
-    if(has_ratio && std::any_of(job.nozzle_ratio_conditions.begin(),job.nozzle_ratio_conditions.end(),[&](const auto& value){
-        return value && (!std::isfinite(*value) || *value<1 || (job.nozzle_ratio_kind==DosNozzleRatioKind::diameter && !std::isfinite(*value * *value)));}))
+    if(has_ratio && (std::any_of(job.nozzle_ratio_conditions.begin(),job.nozzle_ratio_conditions.end(),[&](const auto& value){
+        return value && (!std::isfinite(*value) || (job.nozzle_ratio_kind==DosNozzleRatioKind::diameter && *value>=1 && !std::isfinite(*value * *value)));}) ||
+        std::none_of(job.nozzle_ratio_conditions.begin(),job.nozzle_ratio_conditions.end(),[](const auto& value){return !value || *value>=1;})))
         throw std::runtime_error("Сопло: неверное отношение площади или диаметра");
     const bool has_nozzle=!nozzle_conditions.empty() || has_ratio;
     const bool has_throat=has_ratio || std::any_of(nozzle_conditions.begin(),nozzle_conditions.end(),[](const auto& value){return !value;});
@@ -4823,7 +4874,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                         job.fuel_points.size()>20 || job.values.size()!=job.fuel_points.size() || !job.fuel || !job.oxidizer)) ||
        job.composition_points.size()>20 || job.nozzle_ratio_conditions.size()>6 ||
        nozzle_conditions.size()>6 || std::any_of(nozzle_conditions.begin(),nozzle_conditions.end(),
-           [&](const auto& value){return value && (!std::isfinite(*value) || *value<=0 || *value>=minimum_chamber_pressure(job) || !std::isfinite(*value*1e6));})))
+           [](const auto& value){return value && !std::isfinite(*value*1e6);}) ||
+       (!nozzle_conditions.empty() && std::none_of(nozzle_conditions.begin(),nozzle_conditions.end(),
+           [upper=maximum_chamber_pressure(job)*1e6](const auto& value){return !value || valid_exit_pressure(*value,upper);}))))
         throw std::runtime_error("Сопло: неподдерживаемое сочетание входных данных");
     if(job.shock || has_nozzle) {
         using TPFunction=Result(*)(const Request&,const std::vector<Species>&);
@@ -7760,6 +7813,46 @@ static void write_nosol_extrapolations(std::ostream& o,const std::vector<NoSolEx
     }
     o<<']';
 }
+struct OutletStatus {
+    std::optional<std::size_t> section;
+    std::string error;
+    bool skipped{};
+};
+
+static OutletStatus outlet_status(const DosPoint& point,const DosJob& job,std::size_t k) {
+    const auto index=point.nozzle_section_indices.empty() ? std::optional<std::size_t>{k} :
+                     point.nozzle_section_indices.at(k);
+    if(!index && point.nozzle_condition_requests.at(k)==0.)return {{},{},true};
+    if(!index)return {{},invalid_outlet(bool(job.nozzle_ratio_kind))};
+    if(*index<point.nozzle_sections.size())return {index,{}};
+    // PA can publish a prefix. A failed atomic solve has no verified exits.
+    if(*index==point.nozzle_sections.size() && !job.frozen_nozzle && !job.nozzle_ratio_kind)
+        return {{},point.error};
+    return {};
+}
+
+static const char* outlet_kind(const DosJob& job) {
+    if(!job.nozzle_ratio_kind)return "PA";
+    return *job.nozzle_ratio_kind==DosNozzleRatioKind::area ? "FOTH" : "DOTH";
+}
+
+static void write_outlet_status(std::ostream& o,const DosPoint& point,const DosJob& job) {
+    o<<",\"nozzle_condition_results\":[";
+    for(std::size_t k=0;k<point.nozzle_condition_requests.size();++k) {
+        if(k)o<<',';
+        const auto& value=point.nozzle_condition_requests[k];
+        const auto status=outlet_status(point,job,k);
+        o<<"{\"index\":"<<k<<",\"kind\":"<<q(!value ? "KP" : job.nozzle_ratio_kind ? outlet_kind(job) : "pressure");
+        if(value)o<<(job.nozzle_ratio_kind ? ",\"requested_ratio\":" : ",\"pressure_MPa\":")<<*value;
+        if(status.section)o<<",\"status\":\"ok\",\"section_index\":"<<*status.section;
+        else if(status.skipped)o<<",\"status\":\"skipped\"";
+        else if(!status.error.empty())o<<",\"status\":\"error\",\"error\":"<<q(status.error);
+        else o<<",\"status\":\"unattempted\"";
+        o<<'}';
+    }
+    o<<']';
+}
+
 std::string dos_json(const DosResult& r) {
     std::ostringstream o; o.imbue(std::locale::classic()); o<<std::setprecision(17);
     const auto& provenance=r.thermodynamic_data;
@@ -8021,7 +8114,9 @@ std::string dos_json(const DosResult& r) {
         else if(p.condensate_tv) {
             o<<",\"status\":\"partial\",\"result\":";
             write_condensate_tv_json(o,*p.condensate_tv);
-        } else if(p.empirical_mx_result)o<<",\"status\":\"partial\",\"result\":"<<empirical_mx_json(*p.empirical_mx_result,r.job.mixtures.at(0).id);else if(p.shock_result)o<<",\"status\":"<<q(p.partial_shock?"partial":"ok")<<",\"result\":"<<dos_shock_json(*p.shock_result);else if(p.vs_result)o<<",\"status\":\"ok\",\"result\":"<<json(*p.vs_result);else if(p.ps_result) {const auto& ps=*p.ps_result;o<<",\"status\":\"ok\",\"result\":{\"tp_result\":"<<json(ps.tp_result)<<",\"target_entropy_J_per_K\":"<<ps.target_entropy_J_per_K<<",\"entropy_residual_J_per_K\":"<<ps.entropy_residual_J_per_K<<",\"entropy_scale_J_per_K\":"<<ps.entropy_scale_J_per_K<<",\"temperature_bracket_K\":["<<ps.temperature_bracket_K[0]<<','<<ps.temperature_bracket_K[1]<<"],\"iterations\":"<<ps.iterations<<",\"warnings\":[";for(size_t k=0;k<ps.warnings.size();++k){if(k)o<<',';o<<q(ps.warnings[k]);}o<<"]}";} else if(p.uv_result)o<<",\"status\":\"ok\",\"result\":"<<json(*p.uv_result);else if(p.output)o<<",\"status\":"<<q(p.partial_frozen_nozzle?"partial":"ok")<<",\"result\":"<<p.output->text;else o<<",\"status\":"<<q(p.skipped?"skipped":"error")<<",\"error\":"<<q(p.error);if(!p.nozzle_sections.empty())o<<",\"nozzle\":"<<dos_nozzle_json(p.nozzle_sections,p.freeze_temperature_info);if(!p.nozzle_condition_requests.empty()) {o<<",\"nozzle_condition_results\":[";for(size_t k=0;k<p.nozzle_condition_requests.size();++k){if(k)o<<',';o<<"{\"index\":"<<k<<",\"kind\":"<<q(p.nozzle_condition_requests[k]?"pressure":"KP");if(p.nozzle_condition_requests[k])o<<",\"pressure_MPa\":"<<*p.nozzle_condition_requests[k];if(k<p.nozzle_sections.size())o<<",\"status\":\"ok\",\"section_index\":"<<k;else if(k==p.nozzle_sections.size() && !p.error.empty())o<<",\"status\":\"error\",\"error\":"<<q(p.error);else o<<",\"status\":\"unattempted\"";o<<'}';}o<<']';}if(p.nozzle_throat_trace_condition)o<<",\"nozzle_throat_trace\":"<<throat_trace_json(p);if(p.nozzle_local_ps_failure)o<<",\"nozzle_local_ps_failure\":"<<local_ps_failure_json(p.nozzle_local_ps_failure);if(p.empirical_mx_inverse_trace)o<<",\"empirical_mx_inverse\":"<<empirical_inverse_trace_json(p);if(p.shock_pressure_trace)o<<",\"shock_pressure_trace\":"<<shock_pressure_trace_json(*p.shock_pressure_trace);if(p.shock_velocity_result)o<<",\"shock_velocity\":"<<dos_shock_velocity_json(*p.shock_velocity_result);if(p.shock_segment_search)o<<",\"shock_segment_search\":"<<dos_shock_segments_json(*p.shock_segment_search);o<<'}';}o<<"]}"; return o.str();
+        } else if(p.empirical_mx_result)o<<",\"status\":\"partial\",\"result\":"<<empirical_mx_json(*p.empirical_mx_result,r.job.mixtures.at(0).id);else if(p.shock_result)o<<",\"status\":"<<q(p.partial_shock?"partial":"ok")<<",\"result\":"<<dos_shock_json(*p.shock_result);else if(p.vs_result)o<<",\"status\":\"ok\",\"result\":"<<json(*p.vs_result);else if(p.ps_result) {const auto& ps=*p.ps_result;o<<",\"status\":\"ok\",\"result\":{\"tp_result\":"<<json(ps.tp_result)<<",\"target_entropy_J_per_K\":"<<ps.target_entropy_J_per_K<<",\"entropy_residual_J_per_K\":"<<ps.entropy_residual_J_per_K<<",\"entropy_scale_J_per_K\":"<<ps.entropy_scale_J_per_K<<",\"temperature_bracket_K\":["<<ps.temperature_bracket_K[0]<<','<<ps.temperature_bracket_K[1]<<"],\"iterations\":"<<ps.iterations<<",\"warnings\":[";for(size_t k=0;k<ps.warnings.size();++k){if(k)o<<',';o<<q(ps.warnings[k]);}o<<"]}";} else if(p.uv_result)o<<",\"status\":\"ok\",\"result\":"<<json(*p.uv_result);else if(p.output)o<<",\"status\":"<<q(p.partial_frozen_nozzle?"partial":"ok")<<",\"result\":"<<p.output->text;else o<<",\"status\":"<<q(p.skipped?"skipped":"error")<<",\"error\":"<<q(p.error);if(!p.nozzle_sections.empty())o<<",\"nozzle\":"<<dos_nozzle_json(p.nozzle_sections,p.freeze_temperature_info);
+        if(!p.nozzle_condition_requests.empty())write_outlet_status(o,p,r.job);
+        if(p.nozzle_throat_trace_condition)o<<",\"nozzle_throat_trace\":"<<throat_trace_json(p);if(p.nozzle_local_ps_failure)o<<",\"nozzle_local_ps_failure\":"<<local_ps_failure_json(p.nozzle_local_ps_failure);if(p.empirical_mx_inverse_trace)o<<",\"empirical_mx_inverse\":"<<empirical_inverse_trace_json(p);if(p.shock_pressure_trace)o<<",\"shock_pressure_trace\":"<<shock_pressure_trace_json(*p.shock_pressure_trace);if(p.shock_velocity_result)o<<",\"shock_velocity\":"<<dos_shock_velocity_json(*p.shock_velocity_result);if(p.shock_segment_search)o<<",\"shock_segment_search\":"<<dos_shock_segments_json(*p.shock_segment_search);o<<'}';}o<<"]}"; return o.str();
 }
 std::string dos_report(const DosResult& r) {
     std::ostringstream o; o.imbue(std::locale::classic()); o<<std::setprecision(12);
@@ -8381,9 +8476,13 @@ std::string dos_report(const DosResult& r) {
             o<<"УСЛОВИЯ СОПЛА:\n";
             for(size_t k=0;k<p.nozzle_condition_requests.size();++k) {
                 o<<"  "<<k+1<<": ";
-                if(p.nozzle_condition_requests[k])o<<"PA="<<*p.nozzle_condition_requests[k]<<" МПа";else o<<"KP";
-                if(k<p.nozzle_sections.size())o<<" — рассчитано";
-                else if(k==p.nozzle_sections.size() && !p.error.empty())o<<" — ошибка: "<<p.error;
+                const auto& value=p.nozzle_condition_requests[k];
+                if(value)o<<outlet_kind(r.job)<<'='<<*value<<(r.job.nozzle_ratio_kind ? "" : " МПа");
+                else o<<"KP";
+                const auto status=outlet_status(p,r.job,k);
+                if(status.section)o<<" — рассчитано";
+                else if(status.skipped)o<<" — ноль пропущен";
+                else if(!status.error.empty())o<<" — ошибка: "<<status.error;
                 else o<<" — не выполнено";
                 o<<'\n';
             }

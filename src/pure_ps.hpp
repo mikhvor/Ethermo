@@ -22,6 +22,9 @@ struct LocalPSTrace {
 // Validate coverage and phase structure on the complete requested interval.
 // This does not evaluate equilibrium or prove phase stability.
 void preflight_pure_ps(const PSRequest&, const std::vector<Species>&);
+// Numeric PA with known inlet temperature. Check the entire path first and
+// return the interior graphite joins that must be searched separately.
+std::vector<double> preflight_pa_path(const PSRequest&,const std::vector<Species>&);
 struct PurePSLocalProbe {
     double temperature_K{};
     bool successful{};
@@ -58,6 +61,10 @@ struct PurePSLocalResult {
 // phase stability between samples are not established. Cancellation propagates
 // unchanged; if a caller-owned sink is supplied it retains started probes.
 PurePSLocalResult solve_pure_ps_local(const PSRequest&, const std::vector<Species>&, LocalPSTrace* trace = nullptr);
+// Numeric PA may retry a singular ideal TP on exactly the same candidates
+// in Noion as well as Ion. The caller reports any such retry to the user.
+PurePSLocalResult solve_pa_local(const PSRequest&,const std::vector<Species>&,LocalPSTrace*,bool& alternate);
+PSResult solve_pa_segment(const PSRequest&,const std::vector<Species>&,InverseDomain,bool& alternate);
 // For no FIX and no solution phases: each condensed candidate is pure.
 // A caller must use an appropriate bounded CalculationBudget if desired.
 // Temperature coverage, selected phases and element/charge balances are

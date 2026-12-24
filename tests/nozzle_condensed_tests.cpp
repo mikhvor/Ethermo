@@ -1,6 +1,7 @@
 #include "nozzle_condensed.hpp"
 #include "command.hpp"
 #include "pure_ps_local_test_hook.hpp"
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
@@ -26,7 +27,80 @@ double mu_rt(const Result& state,const std::string& name){
  const double g=nasa_properties(find_species(nasa_species(),name),state.temperature_K).g_rt;
  return g+(condensed?0.0:std::log(amount/gas*state.pressure_Pa/standard_pressure));
 }
+void graphite_pa(bool ionized) {
+ const auto& data=nasa_species();
+ NozzleRequest req;
+ auto& q=req.chamber;
+ q.temperature_K=2200;
+ q.pressure_Pa=200000;
+ q.element_moles[*element_index("Ar")]=10;
+ q.element_moles[*element_index("C")]=1;
+ q.candidates={"C","C2","C3","Ar","C4","C5","C(gr)"};
+ q.ionized=ionized;
+ if(ionized)for(const auto* name:{"Ar+","C+","C-","C2+","C2-","e-"})q.candidates.push_back(name);
+ req.basis_kg=*element_basis_kg(q.element_moles);
+ req.exit_pressure_Pa=100000;
+ req.minimum_K=1000;
+ req.maximum_K=q.temperature_K;
+ req.allow_local_ps_fallback=true;
+ // A pressure scan without the outlet flag retains the stricter rules.
+ reject([&]{solve_nozzle_pure_condensed(req,data);});
+ req.exit_maximum_K=q.temperature_K;
+ const auto split=solve_nozzle_pure_condensed(req,data);
+ check(std::abs(split.exit.tp_result.temperature_K-1717.618596)<.001,"graphite outlet across a fit boundary");
+ req.exit_maximum_K=1718;
+ const auto limited=solve_nozzle_pure_condensed(req,data);
+ check(limited.pure_ps_local && limited.pure_ps_local->requested_temperature_K[1]==1718 &&
+       std::any_of(limited.pure_ps_local->probes.begin(),limited.pure_ps_local->probes.end(),[](const auto& p){
+        return p.successful && p.solver=="ordinary_tp" && !p.primary_error.empty();
+       }),"singular TP retry or solver provenance lost");
+ for(const auto* section:{&split,&limited}) {
+  const auto& exit=section->exit.tp_result;
+  check(exit.amounts.size()==q.candidates.size() && std::abs(exit.temperature_K-split.exit.tp_result.temperature_K)<.0001 &&
+        std::abs(exit.properties.entropy_J_per_K-section->chamber.properties.entropy_J_per_K)<1e-6,
+        "graphite PA composition, bounds or entropy");
+  check(std::any_of(exit.amounts.begin(),exit.amounts.end(),[](const auto& a){return a.name=="C(gr)" && a.moles>.999;}),
+        "graphite phase lost");
+  check(std::any_of(section->warnings.begin(),section->warnings.end(),[](const auto& w){return w.find("PA. После singular")!=w.npos;}) &&
+        std::any_of(section->warnings.begin(),section->warnings.end(),[](const auto& w){return w.find("Между пробами")!=w.npos;}),
+        "PA retry or sampling warning missing");
+ }
+ req.exit_maximum_K=1717;
+ reject([&]{solve_nozzle_pure_condensed(req,data);});
+ req.exit_maximum_K=1718;
+ // The join is above the outlet search but lies on the actual path.
+ for(int coefficient:{7,8}) {
+  auto bad=data;
+  for(auto& row:bad)if(row.name=="C(gr)")row.intervals.at(1).coefficients[coefficient]+=1.;
+  reject([&]{solve_nozzle_pure_condensed(req,bad);});
+ }
+ if(ionized)return;
+ // Dilute H is gaseous at both endpoints. A test solid with
+ // p_sat(2000 K) = 151 Pa becomes active only between those endpoints.
+ std::vector<Species> fixture;
+ for(const auto& name:q.candidates)fixture.push_back(find_species(data,name));
+ auto hydrogen=find_species(data,"H");
+ hydrogen.intervals={{1000,3000,{0,0,10,0,0,0,0,0,0}}};
+ fixture.push_back(hydrogen);
+ hydrogen.name="H(s)";
+ hydrogen.condensed=true;
+ hydrogen.intervals[0].coefficients={0,0,2,0,0,0,0,10400,
+    -8*(1-std::log(2000.))+10400./2000-std::log(151./standard_pressure)};
+ fixture.push_back(hydrogen);
+ q.element_moles[*element_index("H")]=.01;
+ q.candidates.push_back("H");
+ q.candidates.push_back("H(s)");
+ req.basis_kg=*element_basis_kg(q.element_moles);
+ req.minimum_K=1700;
+ req.exit_maximum_K=1740;
+ bool changed=false;
+ try{(void)solve_nozzle_pure_condensed(req,fixture);}
+ catch(const std::runtime_error& e){changed=std::string(e.what()).find("меняются активные фазы")!=std::string::npos;}
+ check(changed,"PA skipped an intermediate active phase above the outlet bracket");
+}
 int main(){try{
+ graphite_pa(false);
+ graphite_pa(true);
  NozzleRequest req;req.chamber.temperature_K=1010;req.chamber.pressure_Pa=100000;
  req.chamber.element_moles[*element_index("K")]=1;req.chamber.element_moles[*element_index("Na")]=1;
  req.chamber.candidates={"K","Na","K2","Na2","KNa","K(L)","Na(L)"};

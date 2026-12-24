@@ -1119,12 +1119,21 @@ bool supports_nozzle_grid(const DosJob& job) {
     return valid_grid_axes(job,job.axis2.empty());
 }
 
+static const std::vector<double>* chamber_pressure_series(const DosJob& job) {
+    if(job.fuel_thermal_axis=="P" && !job.fuel_thermal_values.empty())return &job.fuel_thermal_values;
+    if(job.axis=="P" && !job.values.empty())return &job.values;
+    if(job.axis2=="P" && !job.values2.empty())return &job.values2;
+    return nullptr;
+}
+
 double minimum_chamber_pressure(const DosJob& job) {
-    if(job.fuel_thermal_axis=="P" && !job.fuel_thermal_values.empty())
-        return *std::min_element(job.fuel_thermal_values.begin(),job.fuel_thermal_values.end());
-    if(job.axis=="P" && !job.values.empty())return *std::min_element(job.values.begin(),job.values.end());
-    if(job.axis2=="P" && !job.values2.empty())return *std::min_element(job.values2.begin(),job.values2.end());
-    return job.pressure_MPa;
+    const auto* series=chamber_pressure_series(job);
+    return series ? *std::min_element(series->begin(),series->end()) : job.pressure_MPa;
+}
+
+double maximum_chamber_pressure(const DosJob& job) {
+    const auto* series=chamber_pressure_series(job);
+    return series ? *std::max_element(series->begin(),series->end()) : job.pressure_MPa;
 }
 
 static bool matches_step(const DosStep& step,const std::vector<double>& values) {
@@ -1612,7 +1621,9 @@ DosJob Parser::parse(const AstraHeader* catalog) {
                             if(name(true)!="KP")fail("nozzle condition requires a number or KP");
                             return std::nullopt;
                         }
-                        const double p=number();if(key=="PA" ? !(p>0) : !(p>=1))fail(key=="PA"?"pressure must be positive":"nozzle ratio must be at least one");return p;
+                        const double p=number();
+                        if(key=="DOTH" && p>=1 && !std::isfinite(p*p))fail("DOTH area ratio is not representable");
+                        return p;
                     };
                     const auto append=[&]() {
                         if(nozzle_conditions.size()>=6)fail("nozzle condition supports at most six values");
@@ -1935,9 +1946,18 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     for(const auto& value:nozzle_conditions) {
         if(j.nozzle_ratio_kind) {j.nozzle_ratio_conditions.push_back(value);continue;}
         if(!value) {j.nozzle_conditions_MPa.push_back(std::nullopt);continue;}
-        const double converted=to_si("P",*value);if(!(converted>0 && converted<minimum_chamber_pressure(j)) || !std::isfinite(converted*1e6))fail("PA requires 0<PA<P");
+        const double converted=to_si("P",*value);
+        if(!std::isfinite(converted*1e6))fail("PA cannot be converted to Pa");
         j.nozzle_exit_pressures_MPa.push_back(converted);j.nozzle_conditions_MPa.push_back(converted);
     }
+    // Keep every condition in input order. The report checks each outlet
+    // against its own chamber; reject only lists with no usable pair.
+    if(!j.nozzle_conditions_MPa.empty() && std::none_of(j.nozzle_conditions_MPa.begin(),j.nozzle_conditions_MPa.end(),
+       [upper=maximum_chamber_pressure(j)*1e6](const auto& p){return !p || valid_exit_pressure(*p,upper);}))
+        fail("PA requires 0<PA<P");
+    if(j.nozzle_ratio_kind && std::none_of(j.nozzle_ratio_conditions.begin(),j.nozzle_ratio_conditions.end(),
+       [](const auto& ratio){return !ratio || *ratio>=1;}))
+        fail("nozzle ratio must be at least one");
     if(technical_units)j.warnings.push_back("Input technical units converted to SI: P from ata to MPa, I, U and component energies from kcal/kg to kJ/kg.");
     if(technical_units && (j.ps||j.vs))j.warnings.push_back("Input entropy converted from kcal/(kg K) to kJ/(kg K).");
     if((!(j.tv||j.uv||j.vs)&&(j.pressure_MPa<=0||!std::isfinite(j.pressure_MPa*1e6)))||((j.tv||j.uv||j.vs)&&j.volume_m3_kg<=0)||(!(j.hp||j.uv||j.ps||j.vs)&&j.temperature_K<=0)||(j.hp&&!std::isfinite(j.enthalpy_kJ_kg*1000))||(j.uv&&!std::isfinite(j.internal_energy_kJ_kg*1000))||((j.ps||j.vs)&&!std::isfinite(j.entropy_kJ_kg_K*1000)))fail("invalid or unrepresentable state value");

@@ -90,8 +90,10 @@ struct DosPoint {
     std::shared_ptr<ThroatTrace> nozzle_throat_trace;
     std::optional<std::size_t> nozzle_throat_trace_condition;
     bool nozzle_throat_trace_omitted{};
-    // Sequential equilibrium PA only; each entry preserves the input order.
+    // Sequential PA and mixed lists preserve input order. With filtered
+    // conditions, each remaining request points into the compact output.
     std::vector<std::optional<double>> nozzle_condition_requests;
+    std::vector<std::optional<std::size_t>> nozzle_section_indices;
     std::vector<std::string> candidates;
     std::string error;
     std::vector<AstraIntervalInfo> astra_intervals;

@@ -52,6 +52,105 @@ double verify_condensed_nozzle_equilibrium(const Result& v,const Request& q,cons
     throw std::runtime_error("Nozzle properties failed verification");
  return hs;
 }
+
+namespace {
+std::set<std::string> active_phases(const Result& state) {
+ std::set<std::string> phases;
+ for(const auto& a:state.amounts)if(a.condensed && a.moles>0)phases.insert(a.name);
+ return phases;
+}
+
+// Each shared NASA endpoint belongs to the upper polynomial. A miss in
+// one band is harmless, but never interpolate through a jump or a failure.
+PSResult split_pa_exit(PSRequest q,const std::vector<Species>& data,
+                       const std::vector<double>& joins,bool& alternate) {
+ std::optional<PSResult> selected;
+ const auto probe=[&](double upper) {
+  q.budget->checkpoint();
+  q.maximum_K=upper;
+  const auto domain=upper==q.minimum_K ? InverseDomain::table_node : InverseDomain::interval;
+  try {
+   auto state=solve_pa_segment(q,data,domain,alternate);
+   if(selected)throw NozzleTemperatureAmbiguity("PA. Найдено несколько температур выхода. Уточните границы.");
+   selected=std::move(state);
+  } catch(const InverseRootNotBracketed&) {}
+ };
+ const double high=q.maximum_K;
+ for(double t:joins) {
+  if(t>high)break;
+  probe(std::nextafter(t,q.minimum_K));
+  q.minimum_K=t;
+ }
+ probe(high);
+ if(!selected)throw InverseRootNotBracketed("PA. В заданных границах не найдено решение по энтропии.");
+ return std::move(*selected);
+}
+
+// Probe the full equilibrium on the isentrope, including every condensed
+// candidate. Sampling in T lets us check the exact join and both fits even
+// when two adjacent pressure samples would skip the entire colder band.
+void verify_pa_path(Request q,const Result& inlet,const Result& exit,const std::vector<Species>& data,
+                    const std::vector<double>& joins,const std::set<std::string>& active) {
+ const double target=inlet.properties.entropy_J_per_K;
+ double previous=exit.pressure_Pa;
+ const auto check=[&](const Result& state) {
+  verify_condensed_nozzle_equilibrium(state,q,data,q.budget);
+  if(active_phases(state)!=active)
+   throw std::runtime_error("PA. На пути от камеры до выхода меняются активные фазы.");
+ };
+ const auto sample=[&](double t,bool join) {
+  q.temperature_K=t;
+  double lo=previous,hi=inlet.pressure_Pa;
+  for(int iteration=0;iteration<64;++iteration) {
+   q.budget->checkpoint();
+   q.pressure_Pa=lo+(hi-lo)/2;
+   if(q.pressure_Pa==lo || q.pressure_Pa==hi)break;
+   const auto state=solve(q,data);
+   const double ds=state.properties.entropy_J_per_K-target;
+   if(!std::isfinite(ds))break;
+   if(std::abs(ds)<=1e-10*std::max(1.,std::abs(target))) {
+    check(state);
+    if(join) {
+     // H and S of each species were checked by preflight_pa_path. Do not
+     // accept a phase change at the same pressure on the lower polynomial.
+     q.temperature_K=std::nextafter(t,0.);
+     check(solve(q,data));
+    }
+    previous=q.pressure_Pa;
+    return;
+   }
+   if(ds>0)lo=q.pressure_Pa;else hi=q.pressure_Pa;
+  }
+  throw std::runtime_error("PA. На пути от камеры до выхода не подтверждён баланс энтропии.");
+ };
+ double start=exit.temperature_K;
+ const auto band=[&](double end) {
+  for(int i=1;i<10;++i) {
+   const double t=start+(end-start)*(i/10.);
+   if(t>start && t<end)sample(t,false);
+  }
+ };
+ for(double edge:joins)if(edge>start) {
+  band(edge);
+  sample(edge,true);
+  start=edge;
+ }
+ band(inlet.temperature_K);
+ // A chamber exactly at a join uses the upper fit. Its immediately
+ // adjacent cooling state must also keep the same phases.
+ const double below=std::nextafter(inlet.temperature_K,exit.temperature_K);
+ for(const auto& name:q.candidates) {
+  q.budget->checkpoint();
+  const auto& row=find_species(data,name);
+  if(row.condensed && thermo_interval_at(row,inlet.temperature_K)!=thermo_interval_at(row,below)) {
+   q.temperature_K=below;
+   q.pressure_Pa=inlet.pressure_Pa;
+   check(solve(q,data));
+   break;
+  }
+ }
+}
+}
 NozzleResult solve_nozzle_pure_condensed(const NozzleRequest& r,const std::vector<Species>& data,FrozenSearch* segments) {
  CalculationBudget local(CalculationBudget::Clock::now()+std::chrono::seconds(5));
  const auto* budget=r.budget?r.budget:(r.chamber.budget?r.chamber.budget:&local);budget->checkpoint();
@@ -64,17 +163,29 @@ NozzleResult solve_nozzle_pure_condensed(const NozzleRequest& r,const std::vecto
  if(!mass || std::abs(*mass/r.basis_kg-1)>1e-9)throw std::runtime_error("Nozzle basis does not match elemental mass");
  auto q=r.chamber;q.budget=budget;auto chamber=solve(q,data);const double chamber_hscale=verify_condensed_nozzle_equilibrium(chamber,q,data,budget);
  PSRequest search{r.exit_pressure_Pa,chamber.properties.entropy_J_per_K,r.minimum_K,r.maximum_K,q.element_moles,q.candidates,q.ionized};search.budget=budget;
+ const bool pa=r.exit_maximum_K && r.allow_local_ps_fallback && !segments;
+ std::vector<double> joins;
+ bool alternate=false;
+ if(pa) {
+  if(!std::isfinite(*r.exit_maximum_K) || *r.exit_maximum_K<=r.minimum_K || *r.exit_maximum_K>q.temperature_K)
+   throw std::runtime_error("Invalid condensed nozzle exit bounds");
+  search.maximum_K=q.temperature_K;
+  joins=preflight_pa_path(search,data);
+  search.maximum_K=*r.exit_maximum_K;
+  search.refine_entropy=true;
+ }
  PSResult exit;
  std::optional<NozzlePurePSLocalTrace> local_trace;
  try {
 #ifdef ETHERMO_NOZZLE_CONDENSED_TESTING
  if(testing::before_condensed_inverse)testing::before_condensed_inverse();
 #endif
- exit=segments?segments->equilibrium(search,data):solve_pure_ps(search,data); }
+ if(!joins.empty() && joins.front()<=search.maximum_K)exit=split_pa_exit(search,data,joins,alternate);
+ else exit=segments?segments->equilibrium(search,data):solve_pure_ps(search,data); }
  catch(const TPSingularError& singular) {
   if(!r.allow_local_ps_fallback)throw;
   if(r.local_ps_trace){auto& t=*r.local_ps_trace;std::size_t i=0;const char* s=singular.what();for(;i+1<t.full_error.size() && s[i];++i){const unsigned char c=static_cast<unsigned char>(s[i]);t.full_error[i]=(c>=32&&c<127)?static_cast<char>(c):'?';}t.full_error[i]=0;if(s[i])++t.truncated_strings;}
-  auto found=solve_pure_ps_local(search,data,r.local_ps_trace);
+  auto found=pa ? solve_pa_local(search,data,r.local_ps_trace,alternate) : solve_pure_ps_local(search,data,r.local_ps_trace);
   local_trace=NozzlePurePSLocalTrace{found.requested_temperature_K,found.local_temperature_K,std::move(found.probes)};
   exit=std::move(found.result);
  }
@@ -83,15 +194,20 @@ NozzleResult solve_nozzle_pure_condensed(const NozzleRequest& r,const std::vecto
  if(local_trace && testing::after_condensed_local)testing::after_condensed_local();
 #endif
  auto eq=q;eq.temperature_K=exit.tp_result.temperature_K;eq.pressure_Pa=r.exit_pressure_Pa;const double exit_hscale=verify_condensed_nozzle_equilibrium(exit.tp_result,eq,data,budget);
- std::set<std::string> active_chamber,active_exit;
- for(const auto& a:chamber.amounts)if(a.condensed&&a.moles>0)active_chamber.insert(a.name);
- for(const auto& a:exit.tp_result.amounts)if(a.condensed&&a.moles>0)active_exit.insert(a.name);
+ const auto active_chamber=active_phases(chamber),active_exit=active_phases(exit.tp_result);
  if(active_chamber!=active_exit && !(segments && segments->allow_condensation && active_chamber.empty()))
   throw std::runtime_error("Nozzle active condensed phases differ between chamber and exit");
  chamber.gas_only_condensed_volume_ignored=!active_chamber.empty();
  exit.tp_result.gas_only_condensed_volume_ignored=!active_exit.empty();
  if(exit.tp_result.temperature_K>=chamber.temperature_K)throw std::runtime_error("Nozzle exit is not cooler than chamber");
  if(!std::isfinite(exit.entropy_residual_J_per_K)||!std::isfinite(exit.entropy_scale_J_per_K)||exit.entropy_scale_J_per_K<=0||std::abs(exit.entropy_residual_J_per_K)>2e-8*exit.entropy_scale_J_per_K)throw std::runtime_error("Nozzle entropy balance failed");
+ if(pa) {
+  const auto t=exit.tp_result.temperature_K;
+  if((t==search.minimum_K || t==search.maximum_K) &&
+     std::abs(exit.entropy_residual_J_per_K)>64*std::numeric_limits<double>::epsilon()*exit.entropy_scale_J_per_K)
+   throw std::runtime_error("PA. На границе диапазона выхода не подтверждён баланс энтропии.");
+  verify_pa_path(q,chamber,exit.tp_result,data,joins,active_chamber);
+ }
  const double delta=chamber.properties.enthalpy_J-exit.tp_result.properties.enthalpy_J;
  if(!std::isfinite(delta)||delta<=0)throw std::runtime_error("Nozzle enthalpy drop is not positive");
  // At fixed pressure dH = T dS along a smooth equilibrium branch. The P,S
@@ -112,6 +228,8 @@ NozzleResult solve_nozzle_pure_condensed(const NozzleRequest& r,const std::vecto
  if(!std::isfinite(velocity)||velocity<=0||!std::isfinite(volume)||volume<=0||!std::isfinite(area)||area<=0||!std::isfinite(flux)||flux<=0||!std::isfinite(vacuum)||!std::isfinite(isp)||std::abs(r.basis_kg*velocity*velocity/(2*delta)-1)>1e-12)throw std::runtime_error("Nozzle flow properties are not representable");
  NozzleResult out{std::move(chamber),std::move(exit),velocity,flux,area,vacuum,isp,{}};
  out.pure_ps_local=local_trace;
+ if(alternate)out.warnings.push_back("PA. После singular равновесие повторно проверено обычным расчётом P,T на тех же веществах.");
+ if(pa)out.warnings.push_back("PA. От камеры до выхода проверены активные фазы и баланс энтропии в отдельных точках. Между пробами равновесие не проверено.");
  if(out.pure_ps_local)out.warnings.push_back("P,S used a sampled local temperature bracket after a singular full-range solve; failed and unexamined probes are not physical boundaries, and other roots and stability between samples remain unverified.");
  out.warnings.push_back("Equilibrium pure-phase flow: condensed volume is approximated as zero and all phases share one velocity. KKT residual is reported by the equilibrium solvers, not independently reconstructed here. Phase stability and continuity between probes and global uniqueness are not established; equivalence to ASTRA is not established. Freezing is not modeled.");
  return out;

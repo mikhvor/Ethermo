@@ -103,6 +103,58 @@ static void check_fuel_tables(){
  auto broken=inverse;broken.fuel_points.back().energy_kJ_kg=inverse.fuel_points.front().energy_kJ_kg;
  reject_job(broken,"private Incomp accepted energy from another ALPHA");
 }
+static void check_mixed_nozzle_conditions() {
+ using Conditions=std::vector<std::optional<double>>;
+ const auto by_temperature=parse_dos("<InTE>T=1500,2000,P=3,1,PA=1,[Ar]=1;");
+ check(by_temperature.axis2=="P" && minimum_chamber_pressure(by_temperature)==.0980665 &&
+       maximum_chamber_pressure(by_temperature)==3*.0980665 &&
+       by_temperature.nozzle_conditions_MPa==Conditions{.0980665},"PA valid only for the higher pressure in InTE");
+ const auto by_pressure=parse_dos("P=.3,.2,T=2000,PA=.21,[Ar]=1;");
+ check(minimum_chamber_pressure(by_pressure)==.2 && maximum_chamber_pressure(by_pressure)==.3 &&
+       by_pressure.nozzle_conditions_MPa==Conditions{.21},"PA valid only for the first chamber");
+ const auto fuel=parse_dos("P=.2,.4,T=2000,PA=.3,FUEL=(H2),OX=(O2),ALPHA=1,2;");
+ check(fuel.fuel_thermal_axis=="P" && minimum_chamber_pressure(fuel)==.2 &&
+       maximum_chamber_pressure(fuel)==.4,"ALPHA axis must not replace the chamber pressure range");
+ const auto mixed=parse_dos("<Frex>PA=.4,.2,.1,PA=.4,KP,.1,P=.2,T=2000,[Ar]=1;");
+ check(mixed.nozzle_conditions_MPa==Conditions{.4,.2,.1,.4,std::nullopt,.1} &&
+       mixed.nozzle_exit_pressures_MPa==std::vector<double>{.4,.2,.1,.4,.1},"PA lost invalid or repeated entries");
+ check(parse_dos("P=.2,T=2000,PA=.2,KP,.3,[Ar]=1;").nozzle_conditions_MPa==Conditions{.2,std::nullopt,.3},
+       "KP alone can make a PA list usable");
+ check(parse_dos("P=.2,T=2000,PA=.2,.1,.3,[Ar]=1;").nozzle_conditions_MPa==Conditions{.2,.1,.3},
+       "mixed numeric PA list");
+ for(const std::string kind:{"FOTH","DOTH"}) {
+  const std::string prefix="<InTE>P=2,T=2000,[Ar]=1,"+kind+"=";
+  const auto ratios=parse_dos(prefix+".5,1,2,.25,.5;");
+  check(ratios.nozzle_ratio_conditions==Conditions{.5,1,2,.25,.5},"mixed ratios must stay dimensionless and unsquared");
+  check(parse_dos(prefix+".1,KP;").nozzle_ratio_conditions==Conditions{.1,std::nullopt},"KP with subunit ratio");
+  check(parse_dos(prefix+".1,1;").nozzle_ratio_conditions==Conditions{.1,1},"critical ratio with subunit ratio");
+  reject(prefix+".1,.9;");
+  check(parse_dos(prefix+"KP,0,-1e200;").nozzle_ratio_conditions==Conditions{std::nullopt,0.,-1e200},
+        "nonpositive conditions must be retained without squaring");
+  check(parse_dos(prefix+"2,-.5,0;").nozzle_ratio_conditions==Conditions{2.,-.5,0.},"nonpositive ratios with numeric outlet");
+  reject(prefix+"0;");
+  reject(prefix+"0,-2,.99;");
+ }
+ const auto signed_pa=parse_dos("<InTE>P=2,T=2000,PA=0,-1,1,0,[Ar]=1;");
+ check(signed_pa.nozzle_conditions_MPa==Conditions{0.,-.0980665,.0980665,0.} &&
+       signed_pa.nozzle_exit_pressures_MPa==std::vector<double>{0.,-.0980665,.0980665,0.},
+       "InTE lost zero or negative pressure");
+ check(parse_dos("P=.2,T=2000,PA=0,KP,-.1,[Ar]=1;").nozzle_conditions_MPa==Conditions{0.,std::nullopt,-.1},
+       "KP with no positive PA");
+ const auto tiny=parse_dos("<InTE>P=2,T=2000,PA=-1e-320,0,1e-320,[Ar]=1;");
+ check(tiny.nozzle_exit_pressures_MPa.at(0)<0 && tiny.nozzle_exit_pressures_MPa.at(2)>0,
+       "nonzero InTE pressures rounded to zero");
+ reject("<InTE>P=2,T=2000,PA=1e-323,KP,[Ar]=1;");
+ reject("<InTE>P=2,T=2000,PA=-1e-323,KP,[Ar]=1;");
+ reject("P=.2,T=2000,PA=-.1,0,.2,[Ar]=1;");
+ reject("P=.035,T=2000,PA=.034999999999999996,[Ar]=1;");
+ reject("P=.2,T=2000,PA=0,[Ar]=1;");
+ reject("P=.2,T=2000,PA=.1,1e305,[Ar]=1;");
+ reject("P=.2,T=2000,PA=.1,-1e305,[Ar]=1;");
+ reject("P=.2,T=2000,DOTH=1e200,KP,[Ar]=1;");
+ reject("P=.2,.3,T=2000,PA=.3,.4,[Ar]=1;");
+ reject("<InTE>T=1500,2000,P=3,1,PA=3,[Ar]=1;");
+}
 int main(){try{
  check_trailing_commas();
  check_fuel_tables();
@@ -421,8 +473,7 @@ int main(){try{
        by_energy.axis=="P" && by_energy.axis2.empty() && std::abs(by_energy.enthalpy_kJ_kg-1046)<1e-10 &&
        std::abs(by_energy.values.at(1)-.392266)<1e-12,"chamber replaced I list and InTE pressures");
  reject("<Noion<Step>P=.2,.3,T=2000,1,2064,PA=.1,(N0%He),(80%Ar),N0=20,50;");
- reject("<InTE>T=1500,2000,P=3,1,PA=1,[Ar]=1;");
- reject("P=.3,.2,T=2000,PA=.21,[Ar]=1;");
+ check_mixed_nozzle_conditions();
  const auto n_nozzle=parse_dos("P=1,T=1000,PA=.1,(N1%N2),N1=100;");
  check(n_nozzle.composition_points.size()==1 && n_nozzle.nozzle_conditions_MPa.size()==1,"single N nozzle parse");
  const auto n_nozzle_series=parse_dos("P=1,T=1000,PA=.1,(N1%N2),N1=100,90;");

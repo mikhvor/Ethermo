@@ -95,7 +95,7 @@ IdealTPResult local_tp(const IdealTPRequest& q,bool ionized,const std::vector<Sp
     }
 }
 }
-void preflight_pure_ps(const PSRequest& request,const std::vector<Species>& data) {
+static void preflight(const PSRequest& request,const std::vector<Species>& data,std::set<double>* graphite_joins) {
     auto check=[&]{if(request.budget)request.budget->checkpoint();};
     check();
     if(!std::isfinite(request.pressure_Pa)||request.pressure_Pa<=0 ||
@@ -142,14 +142,36 @@ void preflight_pure_ps(const PSRequest& request,const std::vector<Species>& data
         for(size_t e=0;e<element_count;++e)if(s.atoms[e]>0 && request.element_moles[e]==0)compatible=false;
         if(!compatible)continue;
         for(const auto& range:s.intervals)for(double boundary:{range.minimum_K,range.maximum_K}) {
-            check();if(boundary>request.minimum_K && boundary<request.maximum_K && !verified_nosol_join(s,boundary,request.budget))
-                throw std::runtime_error("P,S interval crosses a condensed-phase data boundary: "+s.name);
+            check();
+            if(!(boundary>request.minimum_K && boundary<request.maximum_K) || verified_nosol_join(s,boundary,request.budget))continue;
+            // Both range validators above check coverage and H,S continuity
+            // across the complete requested interval, before subdivision.
+            if(graphite_joins && s.name=="C(gr)" && seen.count(s.name) &&
+               s.astra_point_fits.empty() && !s.astra_transition_fits) {
+                const auto* lo=thermo_interval_at(s,std::nextafter(boundary,request.minimum_K));
+                const auto* hi=thermo_interval_at(s,std::nextafter(boundary,request.maximum_K));
+                if(lo && hi && lo->maximum_K==boundary && hi->minimum_K==boundary &&
+                   lo->origin==IntervalOrigin::source && hi->origin==IntervalOrigin::source &&
+                   thermo_interval_at(s,boundary)==hi) {
+                    graphite_joins->insert(boundary);
+                    continue;
+                }
+            }
+            throw std::runtime_error("P,S interval crosses a condensed-phase data boundary: "+s.name);
         }
     }
     for(size_t i=0;i<condensed.size();++i)for(size_t j=i+1;j<condensed.size();++j) {
         check();if(condensed[i]->atoms==condensed[j]->atoms)
             throw std::runtime_error("P,S cannot verify latent heat between competing phases");
     }
+}
+void preflight_pure_ps(const PSRequest& request,const std::vector<Species>& data) {
+    preflight(request,data,nullptr);
+}
+std::vector<double> preflight_pa_path(const PSRequest& request,const std::vector<Species>& data) {
+    std::set<double> joins;
+    preflight(request,data,&joins);
+    return {joins.begin(),joins.end()};
 }
 static PSResult solve_pure_ps_impl(const PSRequest& request,const std::vector<Species>& data,Recovery recovery,bool* alternate_used=nullptr,
                                    InverseDomain domain=InverseDomain::interval) {
@@ -225,7 +247,11 @@ PSResult solve_pure_ps_segment(const PSRequest& request,const std::vector<Specie
     if(alternate)result.warnings.push_back("Frex P,S. Для части температур равновесие проверено повторным расчётом P,T.");
     return result;
 }
-PurePSLocalResult solve_pure_ps_local(const PSRequest& original,const std::vector<Species>& data,LocalPSTrace* trace) {
+PSResult solve_pa_segment(const PSRequest& request,const std::vector<Species>& data,InverseDomain domain,bool& alternate) {
+    return solve_pure_ps_impl(request,data,Recovery::all,&alternate,domain);
+}
+static PurePSLocalResult solve_local(const PSRequest& original,const std::vector<Species>& data,LocalPSTrace* trace,bool* pa_alternate) {
+    const auto recovery=pa_alternate ? Recovery::all : Recovery::ionized;
     CalculationBudget local(CalculationBudget::Clock::now()+std::chrono::seconds(5));
     PSRequest request=original;
     if(trace){trace->entered=true;trace->requested_temperature_K={original.minimum_K,original.maximum_K};}
@@ -257,7 +283,8 @@ PurePSLocalResult solve_pure_ps_local(const PSRequest& original,const std::vecto
             auto q=base;q.temperature_K=t;
             bool alternate=false;
             report.solver="ideal_tp";
-            auto value=local_tp(q,request.ionized,data,Recovery::ionized,&alternate,&report.primary_error,trace,entry,&ordinary_started);
+            auto value=local_tp(q,request.ionized,data,recovery,&alternate,&report.primary_error,trace,entry,&ordinary_started);
+            if(alternate && pa_alternate)*pa_alternate=true;
             report.solver=alternate?"ordinary_tp":"ideal_tp";
             if(testing::pure_ps_local_probe_hook)testing::pure_ps_local_probe_hook(t,&value.result);
             request.budget->checkpoint();const auto& state=value.result;
@@ -305,7 +332,8 @@ PurePSLocalResult solve_pure_ps_local(const PSRequest& original,const std::vecto
     try {
         if(trace)trace->inverse_started=true;
         if(testing::pure_ps_local_before_inverse_hook)testing::pure_ps_local_before_inverse_hook();
-        out.result=solve_pure_ps_impl(request,data,Recovery::ionized,&inverse_alternate);
+        out.result=solve_pure_ps_impl(request,data,recovery,&inverse_alternate);
+        if(inverse_alternate && pa_alternate)*pa_alternate=true;
         std::set<std::string> final_active;
         for(const auto& amount:out.result.tp_result.amounts)
             if(amount.condensed && amount.moles>0)final_active.insert(amount.name);
@@ -319,5 +347,11 @@ PurePSLocalResult solve_pure_ps_local(const PSRequest& original,const std::vecto
     if(inverse_alternate)out.result.warnings.push_back("A singular ideal TP probe was recomputed using the ordinary pure-phase TP solver on the same candidates.");
     request.budget->checkpoint();
     return out;
+}
+PurePSLocalResult solve_pure_ps_local(const PSRequest& request,const std::vector<Species>& data,LocalPSTrace* trace) {
+    return solve_local(request,data,trace,nullptr);
+}
+PurePSLocalResult solve_pa_local(const PSRequest& request,const std::vector<Species>& data,LocalPSTrace* trace,bool& alternate) {
+    return solve_local(request,data,trace,&alternate);
 }
 }
