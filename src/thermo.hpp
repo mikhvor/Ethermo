@@ -197,7 +197,9 @@ struct HPResult {
     std::optional<std::array<double,2>> requested_temperature_bracket_K{};
     std::optional<std::array<double,2>> searched_temperature_bracket_K{};
 };
+struct HPDataBoundary : std::runtime_error { using std::runtime_error::runtime_error; };
 HPResult solve_hp(const HPRequest& request, const std::vector<Species>& data);
+HPResult solve_hp_segment(const HPRequest&,const std::vector<Species>&,InverseDomain);
 // Test-only seam: callback returns a TP result, exceptions propagate; cap is explicit.
 HPResult solve_hp_with_evaluator(const HPRequest& request, const std::vector<Species>& data,
                                  const std::function<Result(double)>& evaluator, unsigned max_iterations,

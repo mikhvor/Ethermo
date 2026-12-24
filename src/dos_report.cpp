@@ -1550,10 +1550,8 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 if(!single || (!single->tp_result && !single->hp_result))throw std::runtime_error("Сопло: неверное состояние камеры");
                 const auto& chamber=single->hp_result?single->hp_result->tp_result:*single->tp_result;
                 const bool condensed_chamber=std::any_of(chamber.amounts.begin(),chamber.amounts.end(),[](const auto& a){return a.condensed && a.moles>0;});
-                if(condensed_chamber && has_tfr)
-                    throw std::runtime_error("Сопло с конденсатом в камере пока не поддерживает Tfr");
                 if(condensed_chamber && has_ratio && !job.frozen_nozzle)
-                    throw std::runtime_error("Сопло с конденсатом в камере поддерживает FOTH или DOTH только с Frex без Tfr");
+                    throw std::runtime_error("Сопло с конденсатом в камере поддерживает FOTH или DOTH только с Frex");
                 if(condensed_chamber && job.frozen_nozzle &&
                    std::none_of(chamber.amounts.begin(),chamber.amounts.end(),[](const auto& a){return !a.condensed && a.moles>0;}))
                     throw std::runtime_error("Frex не может рассчитать истечение, в камере нет газа");
@@ -1571,10 +1569,13 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                     if(nozzle_minimum<=upper)
                         validate_private_nozzle_data(data,point_elements,result.excluded_species,nozzle_minimum,upper,active_budget);
                 }
-                if(automatic && !job.hp && opts.t_min<chamber.temperature_K)check_candidates(opts.t_min,chamber.temperature_K);
+                const bool check_path=automatic && job.frozen_nozzle && condensed_chamber && &data==&nasa_species();
+                if(automatic && !job.hp && !check_path && opts.t_min<chamber.temperature_K)
+                    check_candidates(opts.t_min,chamber.temperature_K);
                 const bool default_range=!opts.temperature_bounds_explicit && opts.t_min==DosOptions{}.t_min &&
                                          opts.t_max==DosOptions{}.t_max && (unchanged_gases || private_nozzle);
-                const FrozenFlowOptions frozen_options{condensed_chamber,default_range};
+                FrozenSearch search{point.warnings};
+                const FrozenFlowOptions frozen_options{condensed_chamber,default_range,&search};
                 const auto check_lower_bound=[&](double lower_K) {
                     active_budget->checkpoint();
                     if(private_nozzle)
@@ -1601,7 +1602,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                         }
                     } else for(const auto& pressure:nozzle_conditions)if(pressure)
                         targets.push_back({FrozenThroatTargetKind::pressure_Pa,*pressure*1e6});
-                    auto calculated=solve_nozzle_frozen_tfr_critical({inlet,0,opts.t_min,opts.t_max,1.0,active_budget},*job.freeze_temperature_K,targets,data);
+                    auto calculated=solve_nozzle_frozen_tfr_critical({inlet,0,opts.t_min,opts.t_max,1.0,active_budget},*job.freeze_temperature_K,targets,data,frozen_options);
                     DosFreezeTemperatureInfo info;
                     if(calculated.freeze_point) {
                         info.pressure_Pa=calculated.freeze_point->state.pressure_Pa;
@@ -1615,8 +1616,13 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                         DosNozzleSection section;
                         if(selected.equilibrium) {
                             section.state=std::move(*selected.equilibrium);
-                            for(auto& warning:section.state.warnings)if(warning.find("freezing are not modeled")!=std::string::npos)
-                                warning="This section is equilibrium; the Tfr model determines any subsequent freezing. Condensed volume, continuity between pressure probes and global uniqueness are not established.";
+                            for(auto& warning:section.state.warnings) {
+                                if(warning.find("freezing are not modeled")!=std::string::npos)
+                                    warning="This section is equilibrium; the Tfr model determines any subsequent freezing. Condensed volume, continuity between pressure probes and global uniqueness are not established.";
+                                constexpr std::string_view suffix="Freezing is not modeled.";
+                                if(const auto pos=warning.find(suffix);pos!=std::string::npos)
+                                    warning.replace(pos,suffix.size(),"This section is in equilibrium. Tfr determines subsequent freezing.");
+                            }
                         }
                         else {section.frozen_result=std::move(*selected.frozen);section.frozen_at_temperature=true;}
                         selected.equilibrium.reset();selected.frozen.reset();
@@ -1635,7 +1641,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 } else if(has_tfr) {
                     std::vector<double> pressures;
                     for(const auto& pressure:nozzle_conditions)pressures.push_back(*pressure*1e6);
-                    auto calculated=solve_nozzle_frozen_temperature({inlet,0,opts.t_min,opts.t_max,1.0,active_budget},*job.freeze_temperature_K,pressures,data);
+                    auto calculated=solve_nozzle_frozen_temperature({inlet,0,opts.t_min,opts.t_max,1.0,active_budget},*job.freeze_temperature_K,pressures,data,frozen_options);
                     DosFreezeTemperatureInfo info;
                     if(calculated.freeze_point) {
                         info.pressure_Pa=calculated.freeze_point->state.pressure_Pa;
@@ -1800,16 +1806,42 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
 #endif
                     }
                 }
-                if(job.frozen_nozzle && !has_tfr) {
+                if(job.frozen_nozzle && default_range && private_nozzle) {
+                    double minimum=chamber.temperature_K;
+                    for(const auto& section:sections)
+                        minimum=std::min(minimum,section.frozen_result ? section.frozen_result->exit.temperature_K :
+                                                                  section.state.exit.tp_result.temperature_K);
+                    if(minimum<opts.t_min)
+                        validate_private_nozzle_data(data,point_elements,result.excluded_species,minimum,chamber.temperature_K,active_budget);
+                }
+                if(job.frozen_nozzle && (!has_tfr || condensed_chamber)) {
                     active_budget->checkpoint();
                     if(condensed_chamber) {
+                        // A colder equilibrium section must still admit the same
+                        // automatic candidates. Frozen exits retain their original
+                        // species regardless of possible reactions downstream.
+                        if(check_path || (automatic && default_range)) {
+                            double lowest=chamber.temperature_K;
+                            if(point.freeze_temperature_info && point.freeze_temperature_info->temperature_K)
+                                lowest=std::min(lowest,*point.freeze_temperature_info->temperature_K);
+                            for(const auto& section:sections)if(!section.frozen_result)
+                                lowest=std::min(lowest,section.state.exit.tp_result.temperature_K);
+                            if((check_path || lowest<opts.t_min) && lowest<chamber.temperature_K)
+                                check_candidates(lowest,chamber.temperature_K);
+                        }
                         point.partial_frozen_nozzle=true;
+                        if(has_tfr) {
+                            if(has_throat)point.warnings.push_back("Frex с Tfr. Горло оценено по равновесному расчёту. При замораживании до горла его энтальпия приближённо принята равной равновесной.");
+                            if(default_range)point.warnings.push_back("Frex с Tfr. Поиск выхода по участкам от 300 К в пределах общего времени расчёта.");
+                            if(has_ratio)point.warnings.push_back("Frex с Tfr. Давление выхода проверяется до 0,1% давления камеры.");
+                        }
                         point.warnings.push_back("Частичный результат Frex. Теплоёмкость, энтальпия и энтропия учитывают газ и конденсат. Объём рассчитан только по газу. Скорость обеих фаз принята одинаковой.");
                     }
                     if(std::any_of(sections.begin(),sections.end(),[](const auto& section){
                         return section.frozen_result && section.frozen_result->expanded_bounds;
-                    }))point.warnings.push_back(has_ratio ?
-                        "Frex для FOTH/DOTH. Поиск на замороженном участке расширен до 300 К и 0,1% давления камеры в пределах общего времени расчёта." :
+                    }))point.warnings.push_back(has_ratio && !default_range ?
+                        "Frex для FOTH/DOTH. Поиск расширен до 0,1% давления камеры в заданных границах температуры." :
+                        has_ratio ? "Frex для FOTH/DOTH. Поиск на замороженном участке расширен до 300 К и 0,1% давления камеры в пределах общего времени расчёта." :
                         "Frex для PA. Поиск на замороженном участке расширен до 300 К в пределах общего времени расчёта.");
                 }
                 if(!sequential)point.nozzle_sections=std::move(sections);
@@ -4527,6 +4559,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
         selection_min=opts.t_min=result.options.t_min=bounds[0];
         selection_max=opts.t_max=result.options.t_max=bounds[1];
     }
+    const bool manual_frex=job.hp && has_nozzle && job.frozen_nozzle &&
+                           opts.temperature_bounds_explicit && &data==&nasa_species();
     bool shared_partial=false;
     std::string partial_reason;
     std::vector<std::size_t> partial_indices;
@@ -4566,10 +4600,10 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 shared_partial=true;partial_reason=e.what();
             }
         }
-        if(!mx_selection_stop && !ws_auto)
+        if(!mx_selection_stop && !ws_auto && !(shared_partial && manual_frex))
             result.warnings.push_back("Вещества автоматически выбраны из доступной базы на весь температурный интервал поиска; совместимые виды без данных в этом интервале не учитываются.");
     } else if(automatic && (job.hp||job.uv||job.ps||job.vs) && (!job.fuel_points.empty() || !job.composition_points.empty())) {
-        result.warnings.push_back("Вещества автоматически выбираются для каждой смеси на весь температурный интервал поиска.");
+        if(!manual_frex)result.warnings.push_back("Вещества автоматически выбираются для каждой смеси на весь температурный интервал поиска.");
     } else if(automatic) {
         result.warnings.push_back("Вещества автоматически выбираются из доступной базы отдельно при температуре каждой точки; состав набора может меняться.");
     } else apply_exclusions(result.options.candidates);
@@ -4936,7 +4970,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                         throw PartialCoverageError("Automatic WS cannot assume gas-only equilibrium with compatible condensed phases. See segment results.");
                 }
             }
-            if(shared_partial)throw PartialCoverageError(partial_reason);
+            bool split_chamber=shared_partial && manual_frex;
+            if(shared_partial && !split_chamber)throw PartialCoverageError(partial_reason);
             const bool select_per_point=automatic && !automatic_shock_ps && !interval_selection && (!(job.hp||job.uv||job.ps||job.vs) || !job.fuel_points.empty() || !job.composition_points.empty());
             // A second composition may keep Ion enabled for the whole grid.
             // An electron alone cannot form a gas in a neutral pure phase.
@@ -4973,10 +5008,15 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 // Excluded fits never enter the point's thermodynamic data.
                 const auto* complete_catalog=private_ion_del ? &table_del_identities :
                                              local_ions.empty() ? &point_data : ion_bas.get();
-                point.candidates=ws_auto ? automatic_ws_gas_candidates(free_elements,lo,hi,job.ionized,selection,result.excluded_species,active_selection_budget,data)
-                                             : job.ionized && !electron_only ? automatic_ion_candidates(free_elements,lo,hi,point_selection,point_removed,active_selection_budget,complete_catalog,point_fixed)
-                                             : automatic_candidates(free_elements,lo,hi,false,point_selection,active_selection_budget);
-                apply_exclusions(point.candidates);
+                try {
+                    point.candidates=ws_auto ? automatic_ws_gas_candidates(free_elements,lo,hi,job.ionized,selection,result.excluded_species,active_selection_budget,data)
+                        : job.ionized && !electron_only ? automatic_ion_candidates(free_elements,lo,hi,point_selection,point_removed,active_selection_budget,complete_catalog,point_fixed)
+                        : automatic_candidates(free_elements,lo,hi,false,point_selection,active_selection_budget);
+                    apply_exclusions(point.candidates);
+                } catch(const PartialCoverageError&) {
+                    if(!manual_frex)throw;
+                    split_chamber=true;
+                }
             } else if(private_nozzle && !automatic) {
                 point.candidates=astra_catalog->candidates_for(result.options.candidates,point_elements);
             } else if (!user_astra || private_flow) point.candidates=result.options.candidates;
@@ -5044,7 +5084,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 point.condensate_tv=pure_condensate_tv(job,point,point_elements,point_data,t,v);
             // A private inverse search validates charge carriers within each
             // fitted interval. Its candidates are not known before the search.
-            if(ionized && !interval_selection && !point.condensate_tv && !automatic_shock_ps) {
+            if(ionized && !interval_selection && !point.condensate_tv && !automatic_shock_ps && !split_chamber) {
                 auto ion_candidates=point.candidates;
                 for(const auto& fixed:point_fixed)
                     if(find_species(point_data,fixed.first).charge!=0 && std::find(ion_candidates.begin(),ion_candidates.end(),fixed.first)==ion_candidates.end()) ion_candidates.push_back(fixed.first);
@@ -5280,6 +5320,25 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             if(job.hp) {
                 request.hp_request.allow_negligible_traces=allow_traces;
                 request.hp_request.allow_forced_zeros=allow_forced_zeros;
+            }
+            std::unique_ptr<HPResult> frex_chamber;
+            if(split_chamber) {
+                auto& hp=request.hp_request;
+                for(const auto& row:point_selection) {
+                    active_budget->checkpoint();
+                    if(!row.synthetic && (ionized || !row.charge) && dos_species_compatible(row.atoms,free_elements))
+                        hp.candidates.push_back(row.name);
+                }
+                const auto select=[&](double lo,double hi) {
+                    auto names=ionized ? automatic_ion_candidates(free_elements,lo,hi,point_selection,point_removed,active_budget,&point_data,point_fixed)
+                                       : automatic_candidates(free_elements,lo,hi,false,point_selection,active_budget);
+                    apply_exclusions(names);
+                    return names;
+                };
+                point.warnings.push_back("Frex P,I. Вещества камеры подобраны отдельно на каждом участке температур и на границах смены фаз.");
+                frex_chamber=std::make_unique<HPResult>(FrozenSearch{point.warnings}.chamber(hp,point_data,select));
+                const double tc=frex_chamber->tp_result.temperature_K;
+                point.candidates=request.tp.candidates=hp.candidates=select(tc,tc);
             }
             CommandOutput output;
             if(has_mx && !specified) {
@@ -5624,6 +5683,16 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 CommandSolvers checked=solvers;
                 if(astra_root)checked.hp=[&](const HPRequest&,const std::vector<Species>&) {
                     return std::move(astra_root->hp.value());
+                };
+                else if(frex_chamber)checked.hp=[&](const HPRequest&,const std::vector<Species>&) {
+                    return std::move(*frex_chamber);
+                };
+                else if(manual_frex)checked.hp=[&](const HPRequest& hp,const std::vector<Species>& d) {
+                    try {return solvers.hp(hp,d);}
+                    catch(const HPDataBoundary&) {
+                        active_budget->checkpoint();
+                        return FrozenSearch{point.warnings}.chamber(hp,d);
+                    }
                 };
                 else if(job.tv)checked.tp=[&](const Request& r,const std::vector<Species>& d) {
                     auto state=solvers.tp(r,d);verify_condensed_tv(state,r,d);return state;

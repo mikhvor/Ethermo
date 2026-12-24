@@ -3282,10 +3282,117 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         point,=bounded["points"]
         assert point.get("error") and not any("300 К" in w for w in point.get("warnings",[]))
         assert not any(s.get("model")=="frozen" for s in point.get("nozzle",{}).get("sections",[]))
-    unsupported=parsed(job(frost.format("Tfr=1500,PA=.0395")),3)
-    point,=unsupported["points"]
-    assert unsupported["status"]=="failed" and "nozzle" not in point
-    assert "Tfr" in point["error"] and "конденсат" in point["error"]
+    # Manual bounds apply to every physical state. A pressure retry
+    # never lowers an explicit temperature floor.
+    for condition,low,high,t_exit in (("PA=.0395",300,4000,608.506),("FOTH=18.318",300,1900,621.327),
+                                      ("FOTH=18.318",620,1900,621.327)):
+        manual=parsed(job(frost.format(condition).replace("<Frex>","<Noion<Frex>"),
+                          "--t-min",str(low),"--t-max",str(high)),3)
+        p,=manual["points"]
+        assert p["status"]=="partial" and not p.get("error")
+        chamber=p["result"]
+        assert chamber["requested_temperature_bracket_K"]==[low,high]
+        lo,hi=chamber["searched_temperature_bracket_K"]
+        assert 1000<=lo<=chamber["tp_result"]["temperature_K"]<=hi<=min(2000,high)
+        assert abs(p["nozzle"]["sections"][-1]["exit_state"]["temperature_K"]-t_exit)<.001
+        if condition.startswith("FOTH"):
+            assert any("0,1%" in w and "заданных границах" in w for w in p["warnings"])
+    for condition,low in (("FOTH=18.318",622),("PA=.0395",609)):
+        bounded=parsed(job(frost.format(condition).replace("<Frex>","<Noion<Frex>"),
+                           "--t-min",str(low),"--t-max","1900"),3)
+        assert bounded["status"]=="failed" and "nozzle" not in bounded["points"][0]
+    # Neighboring representable temperatures on the two sides of a
+    # table join can satisfy the residual tolerance simultaneously.
+    for temperature,enthalpy in ((600,-4677.11292),(1000,-3292.456693),(2000,2397.7311827)):
+        join=frost.format("PA=6.9").replace("I=817",f"I={enthalpy}")
+        p,=parsed(job(join,"--t-min","300","--t-max","4000"),3)["points"]
+        assert p["result"]["tp_result"]["temperature_K"]==temperature
+    for tfr in (0,200,1200,1950,2000,2100):
+        edge=f"<Noion<Frex>P=.2,T=2000,Tfr={tfr},FOTH=6,(99.99%Ar),(.01%C);"
+        p,=parsed(job(edge),3)["points"]
+        assert p["status"]=="partial"
+        assert "Freezing is not modeled" not in str(p["nozzle"])
+        assert abs(p["nozzle"]["sections"][-1]["exit_state"]["temperature_K"]-302.48729)<.001
+    # A missing peak at 1000 K triggers a retry for the throat as well
+    # as for the exit. Check the actual freeze point via gaseous carbon.
+    for tfr,carbon in ((0,1.4393e-36),(1000,8.2402e-29),(1200,6.91895e-90)):
+        cold=f"<Noion<Frex>P=.2,T=1100,Tfr={tfr},FOTH=2,(99.99%Ar),(.01%C);"
+        p,=parsed(job(cold),3)["points"]
+        assert p["status"]=="partial" and any("горла от 300 К" in w for w in p["warnings"])
+        throat,out=p["nozzle"]["sections"]
+        assert abs(throat["exit_state"]["temperature_K"]-825.1144)<.03
+        assert abs(out["exit_state"]["temperature_K"]-376.6236)<.002
+        assert (out.get("model")=="frozen")==(tfr<=1100)
+        c=next(x for x in out["exit_state"]["species"] if x["name"]=="C")
+        assert math.isclose(c["amount_mol"],carbon,rel_tol=.005)
+        fixed,=parsed(job(cold,"--t-min","1000","--t-max","4000"),3)["points"]
+        assert fixed.get("error") and not any("горла от 300 К" in w for w in fixed.get("warnings",[]))
+    # Na(s) and Na(L) share an endpoint in the requested bracket.
+    # Neither the lower phase nor a failed cold probe may enter the chamber.
+    for enthalpy,exits in ((1080.1936,(1089.891,1086.790,1060.000)),
+                           (1211.6594,(1188.597,1184.702,1150.361))):
+        for cond,temp in zip(("PA=1.2","Tfr=1190,PA=1.2","FOTH=2"),exits):
+            na=f"<Noion<Frex>P=2,I={enthalpy},{cond},(90%Na),(10%Ar);"
+            p,=parsed(job(na,"--t-min","300","--t-max","2000"),3)["points"]
+            assert p["status"]=="partial" and not p.get("error"),p
+            assert p["result"]["requested_temperature_bracket_K"]==[300,2000]
+            assert "Na(L)" in p["candidates"] and "Na(cr)" not in p["candidates"]
+            assert any("отдельно на каждом участке" in w for w in p["warnings"])
+            last=p["nozzle"]["sections"][-1]["exit_state"]
+            assert abs(last["temperature_K"]-temp)<.005
+            assert any(x["name"]=="Na(L)" and x["amount_mol"]>0 for x in last["species"])
+    for mix,code,temperature in (("(100%Ar)",0,302.25),("(99.99%Ar),(.01%C)",3,302.276)):
+        chamber=f"<Noion<Frex>P=.2,T=403,PA=KP,{mix};"
+        p,=parsed(job(chamber),code)["points"]
+        assert abs(p["nozzle"]["sections"][0]["exit_state"]["temperature_K"]-temperature)<.01
+        restricted=job(chamber,"--t-min","303","--t-max","500")
+        assert parsed(restricted,3)["points"][0].get("error")
+    # The private table remains authoritative below the original floor,
+    # including a compatible gas not listed in a manual selection.
+    private_cold=("<Noion<Inbibl<Frex>P=1,T=1100,PA=KP,[Ar]=1;\n"
+                  "Ar,200,6000,50,5,0,0,0,0,0,0;\nAr2,1000,6000,50,5,0,0,0,0,0,0;\nENDEND")
+    p,=parsed(job(private_cold,"--candidates","Ar"),3)["points"]
+    assert "Ar2" in p["error"] and "nozzle" not in p
+    p,=parsed(job(private_cold.replace("[Ar]","DEL=Ar2,[Ar]"),"--candidates","Ar"),3)["points"]
+    assert abs(p["nozzle"]["sections"][0]["exit_state"]["temperature_K"]-827.2)<.1
+    # Freeze at Tfr both upstream and downstream of the throat. If
+    # Tfr lies outside the trajectory the final section is equilibrium.
+    for tfr,condition,expected_t in ((1500,"PA=.0395",614.85630),(1000,"PA=.0395",804.16326),
+                                    (600,"PA=.0395",900.59935),(1600,"PA=.0395",900.59935),
+                                    (1300,"FOTH=18.318",654.43236),(1500,f"DOTH={math.sqrt(18.318):.17g}",614.15255),
+                                    (1600,"FOTH=18.318",920.35030)):
+        mixed=frost.format(f"Tfr={tfr},{condition}").replace("<Frex>","<Noion<Frex>")
+        doc=parsed(job(mixed),3)
+        p,=doc["points"]
+        assert p["status"]==doc["status"]=="partial" and not p.get("error")
+        nozzle=p["nozzle"]
+        sections=nozzle["sections"]
+        exit_section=sections[-1]
+        exit_state=exit_section["exit_state"]
+        assert abs(exit_state["temperature_K"]-expected_t)<.002
+        if tfr in (600,1600):
+            assert "model" not in exit_section and nozzle["freeze_temperature"]["temperature_K"] is None
+            assert any("300 К" in w for w in p["warnings"])
+        else:
+            assert exit_section["model"]=="frozen"
+            freeze=nozzle["freeze_temperature"]
+            assert freeze["temperature_K"]==tfr and abs(freeze["entropy_residual_J_per_K"])<1e-5
+            assert exit_state["pressure_Pa"]<freeze["pressure_Pa"]<7.5e6
+        if condition.startswith(("DOTH","FOTH")):
+            critical=sections[0]
+            assert critical["critical"] and any("Горло" in w for w in p["warnings"])
+            assert (critical.get("model")=="frozen")==(tfr==1500)
+            assert abs(exit_section["area_ratio"]["actual"]-18.318)<1e-4
+        assert any(a["name"]=="C(gr)" and a["amount_mol"]>0 for a in exit_state["species"])
+    # The liquid sodium fit starts above 300 K. All sampled states needed
+    # for the frozen section are inside its own data interval.
+    for tfr,expected in ((1200,1188.59745),(1190,1184.70204),(1100,1180.87824)):
+        mixed=f"<Noion<Frex>P=2,T=1200,Tfr={tfr},PA=1.2,(90%Na),(10%Ar);"
+        p,=parsed(job(mixed),3)["points"]
+        assert p["status"]=="partial" and not p.get("error")
+        s,=p["nozzle"]["sections"]
+        assert (s.get("model")=="frozen")==(tfr>=1190)
+        assert abs(s["exit_state"]["temperature_K"]-expected)<.002
     # Between the last cold pressure and the first regular probe there
     # are valid roots just above the agreed 300 K lower limit.
     argon="<Noion<Frex>P=.2,T=2000,{},(100%Ar);"

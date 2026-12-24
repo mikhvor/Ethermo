@@ -10,6 +10,8 @@ struct NozzleTemperatureLimit : std::runtime_error { using std::runtime_error::r
 struct NozzleThroatTemperatureLimit final : NozzleTemperatureLimit {
     using NozzleTemperatureLimit::NozzleTemperatureLimit;
 };
+// A failed scan with no peak is distinct from multiple maxima or an internal gap.
+struct NozzleThroatScanMiss : std::runtime_error { using std::runtime_error::runtime_error; };
 // Finds and checks an observed local maximum; global uniqueness is not proven.
 // The exit pressure in request is ignored. All pressures searched are below P0.
 struct NozzleThroatResult {

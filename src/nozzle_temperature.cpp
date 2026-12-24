@@ -1,0 +1,129 @@
+#include "nozzle_temperature.hpp"
+#include "mx_ps.hpp"
+#include <algorithm>
+#include <cmath>
+#include <iomanip>
+#include <set>
+#include <iterator>
+#include <type_traits>
+#include <sstream>
+
+namespace ethermo {
+void FrozenSearch::warn(std::string message) {
+    if(std::find(warnings.begin(),warnings.end(),message)==warnings.end())
+        warnings.push_back(std::move(message));
+}
+
+namespace {
+std::set<std::string> active_species(const Result& state) {
+    std::set<std::string> names;
+    for(const auto& item:state.amounts)
+        if(item.moles>0 || item.trace)names.insert(item.name);
+    return names;
+}
+
+// NASA selects the upper polynomial at a shared endpoint. Do not
+// interpolate across the jump, even when both endpoint residuals are small.
+template<class State,class Input,class Solve>
+State search(FrozenSearch& report,const Input& input,const std::vector<Species>& data,
+             const char* property,Solve solve,bool changing_species=false) {
+    const auto check=[&]{if(input.budget)input.budget->checkpoint();};
+    check();
+    std::set<double> starts{input.minimum_K};
+    for(const auto& name:input.candidates) {
+        check();
+        const auto& row=find_species(data,name);
+        for(const auto& fit:row.intervals) {
+            if(fit.minimum_K>input.minimum_K && fit.minimum_K<=input.maximum_K)
+                starts.insert(fit.minimum_K);
+            // The final temperature of a species still belongs to it. When
+            // two phases meet there, both are available at that point only.
+            if(changing_species && fit.maximum_K>=input.minimum_K && fit.maximum_K<input.maximum_K &&
+               !thermo_interval_at(row,std::nextafter(fit.maximum_K,input.maximum_K)))
+                starts.insert(std::nextafter(fit.maximum_K,input.maximum_K));
+        }
+    }
+    if constexpr(std::is_same_v<State,HPResult>)if(starts.size()==1)return solve(input,InverseDomain::interval);
+    std::optional<State> selected;
+    std::vector<Input> retry;
+    bool all_above=true;
+    std::array<double,2> interval{};
+    for(auto it=starts.begin();it!=starts.end();++it) {
+        check();
+        auto q=input;
+        q.minimum_K=*it;
+        if(std::next(it)!=starts.end())
+            q.maximum_K=std::nextafter(*std::next(it),q.minimum_K);
+        std::optional<State> root;
+        try {
+            root=solve(q,q.minimum_K==q.maximum_K?InverseDomain::table_node:InverseDomain::interval);
+        } catch(const CalculationCancelled&) {throw;}
+          catch(const PSIntervalAboveTarget&) {continue;}
+          catch(const InverseRootNotBracketed&) {all_above=false;continue;}
+          catch(const std::runtime_error& failure) {
+            all_above=false;
+            check();
+            std::ostringstream text;
+            text<<"Frex "<<property<<". Участок "<<q.minimum_K<<"–"<<q.maximum_K
+                <<" К проверен не полностью. "<<failure.what();
+            if((dynamic_cast<const TPSingularError*>(&failure) || dynamic_cast<const PurePSAlternateFailure*>(&failure) ||
+                dynamic_cast<const PSPhaseMismatch*>(&failure)) && q.minimum_K<q.maximum_K)
+                retry.push_back(q);
+            report.warn(text.str());
+            continue;
+        }
+        check();
+        if(selected) {
+            const auto& a=selected->tp_result;
+            const auto& b=root->tp_result;
+            if(b.temperature_K!=q.minimum_K || std::nextafter(b.temperature_K,0.)!=a.temperature_K ||
+               active_species(a)!=active_species(b)) {
+                std::ostringstream reason;
+                reason<<"Frex "<<property<<". Найдено несколько температур "
+                      <<std::setprecision(17)<<a.temperature_K<<" и "<<b.temperature_K<<" К. Уточните границы.";
+                throw std::runtime_error(reason.str());
+            }
+        }
+        interval={q.minimum_K,q.maximum_K};
+        selected=std::move(root);
+    }
+    check();
+    if constexpr(std::is_same_v<State,PSResult>) {
+        if(!selected && all_above)
+            throw PSEntropyBelowRange("Frex P,S. Заданная энтропия ниже доступного диапазона.");
+        // A singular endpoint or a phase change can hide a root. The local
+        // solver brackets only consecutive verified probes with the
+        // same active phases. Keep the warning for the rest of the band.
+        if(!selected)for(auto it=retry.rbegin();it!=retry.rend();++it) {
+            check();
+            try {
+                auto recovered=solve_pure_ps_local(*it,data);
+                if(selected)throw std::runtime_error("Frex P,S. Найдено несколько температур. Уточните границы.");
+                selected=std::move(recovered.result);
+            } catch(const CalculationCancelled&) {throw;}
+              catch(const PurePSLocalAmbiguity&) {throw;}
+              catch(const PurePSLocalFailure&) {check();}
+        }
+    }
+    if(!selected)throw InverseRootNotBracketed(std::string("Frex ")+property+
+        ". На проверенных участках не найдено решение в заданных границах.");
+    if constexpr(std::is_same_v<State,HPResult>) {
+        selected->requested_temperature_bracket_K=std::array<double,2>{input.minimum_K,input.maximum_K};
+        if(!selected->searched_temperature_bracket_K)selected->searched_temperature_bracket_K=interval;
+    }
+    return std::move(*selected);
+}
+}
+
+HPResult FrozenSearch::chamber(const HPRequest& request,const std::vector<Species>& data,const Selection& select) {
+    return search<HPResult>(*this,request,data,"P,I", [&](HPRequest q,InverseDomain domain) {
+        if(select)q.candidates=select(q.minimum_K,q.maximum_K);
+        return solve_hp_segment(q,data,domain);
+    },bool(select));
+}
+PSResult FrozenSearch::equilibrium(const PSRequest& request,const std::vector<Species>& data) {
+    return search<PSResult>(*this,request,data,"P,S", [&](const PSRequest& q,InverseDomain domain) {
+        return solve_pure_ps_segment(q,data,domain);
+    });
+}
+}

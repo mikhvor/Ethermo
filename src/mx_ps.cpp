@@ -50,6 +50,7 @@ PSResult solve_mx_ps_with_evaluator(const PSRequest& r,const std::vector<Species
  auto a=probe(lo);double fa=a.result.properties.entropy_J_per_K-r.entropy_J_per_K;
  const bool am=std::abs(fa)<=tol*a.scale;
  if(domain==InverseDomain::table_node){
+  if(!am && fa>0)throw PSIntervalAboveTarget("MX P,S root not bracketed");
   if(!am)throw InverseRootNotBracketed("MX P,S root not bracketed");
   return finish(std::move(a),0);
  }
@@ -61,6 +62,7 @@ PSResult solve_mx_ps_with_evaluator(const PSRequest& r,const std::vector<Species
  if(am&&bm)throw std::runtime_error("Ambiguous MX P,S root");
  if(am)return finish(std::move(a),0);
  if(bm)return finish(std::move(b),0);
+ if(fa>0 && fb>fa && std::isfinite(fb))throw PSIntervalAboveTarget("MX P,S root not bracketed");
  if(!(fa<0&&fb>0))throw InverseRootNotBracketed("MX P,S root not bracketed");
  for(unsigned i=1;i<=limit;++i){check(r.budget);double t=lo+(hi-lo)/2;if(t==lo||t==hi)throw std::runtime_error("MX P,S bracket exhausted");auto p=probe(t);if(p.active!=a.active)throw PSPhaseMismatch("MX P,S bracket changes active phases");double f=p.result.properties.entropy_J_per_K-r.entropy_J_per_K;if(!std::isfinite(f)||f<fa-tol*p.scale||f>fb+tol*p.scale)throw std::runtime_error("MX P,S entropy is not monotonic");if(std::abs(f)<=tol*p.scale)return finish(std::move(p),i);if(f<0){lo=t;fa=f;}else{hi=t;fb=f;}}
  throw std::runtime_error("MX P,S iteration limit");

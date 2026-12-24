@@ -1,4 +1,5 @@
 #include "ion_mx_inverse.hpp"
+#include "mx_ps.hpp"
 #include "fixed_charge_check.hpp"
 #include "mx_gas_traces.hpp"
 #include <algorithm>
@@ -58,19 +59,25 @@ IonMXInverseResult solve_ion_mx_inverse(const IonMXInverseRequest& r,IonMXProper
  auto a=probe(lo);double fa=value(a)-r.target;
  const bool am=std::abs(fa)<=tol*a.scale;
  if(domain==InverseDomain::table_node){
+  if(!am && fa>0 && property==IonMXProperty::entropy)throw PSIntervalAboveTarget("Ion MX inverse root not bracketed");
   if(!am)throw InverseRootNotBracketed("Ion MX inverse root not bracketed");
   return finish(std::move(a),0);
  }
  auto b=probe(hi);double fb=value(b)-r.target;
  // Reject changing active sets: latent heat and discontinuous phase selection
  // need a separate phase-boundary treatment, not interpolation.
- if(a.active!=b.active)throw std::runtime_error("Ion MX inverse bracket changes active phases");
+ const auto changed=[&] {
+  if(property==IonMXProperty::entropy)throw PSPhaseMismatch("Ion MX inverse bracket changes active phases");
+  throw std::runtime_error("Ion MX inverse bracket changes active phases");
+ };
+ if(a.active!=b.active)changed();
  const bool bm=std::abs(fb)<=tol*b.scale;
  if(am&&bm)throw std::runtime_error("Ambiguous Ion MX inverse root");
  if(am)return finish(std::move(a),0);
  if(bm)return finish(std::move(b),0);
+ if(fa>0 && fb>fa && std::isfinite(fb) && property==IonMXProperty::entropy)throw PSIntervalAboveTarget("Ion MX inverse root not bracketed");
  if(!(fa<0&&fb>0))throw InverseRootNotBracketed("Ion MX inverse root not bracketed");
- for(unsigned i=1;i<=limit;++i){check(r.budget);double t=lo+(hi-lo)/2;if(t==lo||t==hi)throw std::runtime_error("Ion MX inverse bracket exhausted");auto p=probe(t);if(p.active!=a.active)throw std::runtime_error("Ion MX inverse bracket changes active phases");double f=value(p)-r.target;if(!std::isfinite(f)||f<fa-tol*p.scale||f>fb+tol*p.scale)throw std::runtime_error("Ion MX inverse entropy is not monotonic");if(std::abs(f)<=tol*p.scale)return finish(std::move(p),i);if(f<0){lo=t;fa=f;}else{hi=t;fb=f;}}
+ for(unsigned i=1;i<=limit;++i){check(r.budget);double t=lo+(hi-lo)/2;if(t==lo||t==hi)throw std::runtime_error("Ion MX inverse bracket exhausted");auto p=probe(t);if(p.active!=a.active)changed();double f=value(p)-r.target;if(!std::isfinite(f)||f<fa-tol*p.scale||f>fb+tol*p.scale)throw std::runtime_error("Ion MX inverse entropy is not monotonic");if(std::abs(f)<=tol*p.scale)return finish(std::move(p),i);if(f<0){lo=t;fa=f;}else{hi=t;fb=f;}}
  throw std::runtime_error("Ion MX inverse iteration limit");
 }
 }

@@ -89,7 +89,7 @@ NozzleThroatResult calculate(const NozzleRequest& original,const PressureProbe& 
  auto last=std::find_if(points.rbegin(),points.rend(),[](const Trial& p){return bool(p.state);});
  if(first==points.end()){
   if(only_temperature_failures)throw NozzleThroatTemperatureLimit("Throat scan has no successful probes above the lower temperature bound");
-  throw std::runtime_error("Throat scan has no successful probes");
+  throw NozzleThroatScanMiss("Throat scan has no successful probes");
  }
  for(auto it=first;it!=last.base();++it)if(!it->state)throw std::runtime_error("Throat scan has an internal failed probe");
  std::vector<size_t> maxima;
@@ -139,6 +139,8 @@ NozzleThroatResult calculate(const NozzleRequest& original,const PressureProbe& 
    }
   }
   if(!peak)throw NozzleThroatTemperatureLimit("Throat scan does not bracket the maximum above the lower temperature bound");
+ } else if(maxima.empty() && first!=points.begin() && last.base()==points.end()) {
+  throw NozzleThroatScanMiss("Throat scan does not identify one interior local maximum");
  } else throw std::runtime_error("Throat scan does not identify one interior local maximum");
  const double initial_lo=lo,initial_hi=hi;
  constexpr double phi=.6180339887498948482;

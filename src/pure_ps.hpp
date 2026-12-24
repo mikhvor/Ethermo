@@ -46,6 +46,7 @@ struct PurePSLocalFailure : std::runtime_error {
                        std::vector<PurePSLocalProbe> values)
         : std::runtime_error(reason), requested_temperature_K(requested), probes(std::move(values)) {}
 };
+struct PurePSLocalAmbiguity : PurePSLocalFailure { using PurePSLocalFailure::PurePSLocalFailure; };
 struct PurePSLocalResult {
     PSResult result;
     std::array<double,2> requested_temperature_K{};
@@ -62,4 +63,5 @@ PurePSLocalResult solve_pure_ps_local(const PSRequest&, const std::vector<Specie
 // Temperature coverage, selected phases and element/charge balances are
 // validated, but uniqueness and behavior between probes are not proven.
 PSResult solve_pure_ps(const PSRequest&, const std::vector<Species>&);
+PSResult solve_pure_ps_segment(const PSRequest&,const std::vector<Species>&,InverseDomain);
 }

@@ -25,7 +25,7 @@ std::set<std::string> phases(const Result& state) {
 }
 }
 NozzleThroatResult solve_nozzle_condensed_throat(const NozzleRequest& original,
-                                                  const std::vector<Species>& data) {
+                                                  const std::vector<Species>& data,FrozenSearch* segments) {
     CalculationBudget local(CalculationBudget::Clock::now()+std::chrono::seconds(5));
     if (original.budget && original.chamber.budget && original.budget!=original.chamber.budget)
         throw std::runtime_error("Conflicting condensed throat budgets");
@@ -39,7 +39,7 @@ NozzleThroatResult solve_nozzle_condensed_throat(const NozzleRequest& original,
     auto result=solve_nozzle_throat_with_evaluator(request,[&](double pressure) {
         request.budget->checkpoint();
         auto probe=request; probe.exit_pressure_Pa=pressure;
-        auto state=solve_nozzle_pure_condensed(probe,data);
+        auto state=solve_nozzle_pure_condensed(probe,data,segments);
         if (phases(state.chamber)!=active || phases(state.exit.tp_result)!=active)
             throw std::runtime_error("Condensed throat active phases changed");
         request.budget->checkpoint();

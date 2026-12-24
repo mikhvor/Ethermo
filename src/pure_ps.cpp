@@ -60,14 +60,15 @@ template<size_t N> void trace_text(std::array<char,N>& dst,const char* text,Loca
     dst[i]=0;if(text[i] && trace)++trace->truncated_strings;
 }
 std::string bounded_error(const std::exception& e) {std::string s=e.what();if(s.size()>256)s.resize(256);return s;}
+enum class Recovery { none, ionized, all };
 IdealTPResult local_tp(const IdealTPRequest& q,bool ionized,const std::vector<Species>& data,
-                       bool allow_fallback,bool* used=nullptr,std::string* primary=nullptr,LocalPSTrace* trace=nullptr,LocalTraceProbe* probe=nullptr,bool* ordinary_started=nullptr) {
+                       Recovery recovery,bool* used=nullptr,std::string* primary=nullptr,LocalPSTrace* trace=nullptr,LocalTraceProbe* probe=nullptr,bool* ordinary_started=nullptr) {
     if(used)*used=false;
     if(ordinary_started)*ordinary_started=false;
     if(probe)probe->solver=LocalProbeSolver::ideal;
-    try {if(allow_fallback && testing::pure_ps_local_before_ideal_hook)testing::pure_ps_local_before_ideal_hook(q.temperature_K);return ionized?solve_ion_ideal_tp(q,data):solve_ideal_tp(q,data);}
+    try {if(recovery!=Recovery::none && testing::pure_ps_local_before_ideal_hook)testing::pure_ps_local_before_ideal_hook(q.temperature_K);return ionized?solve_ion_ideal_tp(q,data):solve_ideal_tp(q,data);}
     catch(const TPSingularError& e) {
-        if(!allow_fallback || !ionized)throw;
+        if(recovery==Recovery::none || (!ionized && recovery!=Recovery::all))throw;
         const auto first=bounded_error(e);
         if(probe)trace_text(probe->primary_error,e.what(),trace);
         if(primary)*primary=first;
@@ -150,7 +151,8 @@ void preflight_pure_ps(const PSRequest& request,const std::vector<Species>& data
             throw std::runtime_error("P,S cannot verify latent heat between competing phases");
     }
 }
-static PSResult solve_pure_ps_impl(const PSRequest& request,const std::vector<Species>& data,bool allow_fallback,bool* alternate_used=nullptr) {
+static PSResult solve_pure_ps_impl(const PSRequest& request,const std::vector<Species>& data,Recovery recovery,bool* alternate_used=nullptr,
+                                   InverseDomain domain=InverseDomain::interval) {
     auto check=[&]{if(request.budget)request.budget->checkpoint();};
     check();
     if(!request.fixed_species.empty()) throw std::runtime_error("P,S pure phase solver does not support FIX");
@@ -196,7 +198,7 @@ static PSResult solve_pure_ps_impl(const PSRequest& request,const std::vector<Sp
     auto evaluate=[&](double t) {
         check();auto q=base;q.temperature_K=t;
         bool alternate=false;
-        auto value=local_tp(q,request.ionized,data,allow_fallback,&alternate);
+        auto value=local_tp(q,request.ionized,data,recovery,&alternate);
         if(alternate && alternate_used)*alternate_used=true;
         value.result.ideal_solution_model=false;
         return value;
@@ -204,16 +206,24 @@ static PSResult solve_pure_ps_impl(const PSRequest& request,const std::vector<Sp
     PSResult result;
     if(request.ionized) {
         IonMXInverseRequest q{request.pressure_Pa,request.entropy_J_per_K,request.minimum_K,request.maximum_K,request.element_moles,filtered.candidates,request.budget};
-        auto x=solve_ion_mx_inverse(q,IonMXProperty::entropy,data,base.gas_species,base.condensed_groups,ids,evaluate,200);
+        auto x=solve_ion_mx_inverse(q,IonMXProperty::entropy,data,base.gas_species,base.condensed_groups,ids,evaluate,200,domain);
         result.tp_result=std::move(x.tp_result);result.target_entropy_J_per_K=x.target;result.entropy_residual_J_per_K=x.residual;
         result.entropy_scale_J_per_K=x.scale;result.temperature_bracket_K=x.temperature_bracket_K;result.iterations=x.iterations;
-    } else result=solve_mx_ps_with_evaluator(filtered,data,base.gas_species,base.condensed_groups,ids,evaluate,200);
+    } else result=solve_mx_ps_with_evaluator(filtered,data,base.gas_species,base.condensed_groups,ids,evaluate,200,domain);
     for(const auto* phase:zero_phases)result.tp_result.amounts.push_back({phase->name,phase->condensed,0.});
     result.warnings.clear();
     result.warnings.push_back("P,S: phase stability and continuity between evaluated points and global uniqueness are not established; condensed volume is unavailable.");
     return result;
 }
-PSResult solve_pure_ps(const PSRequest& request,const std::vector<Species>& data) {return solve_pure_ps_impl(request,data,false);}
+PSResult solve_pure_ps(const PSRequest& request,const std::vector<Species>& data) {return solve_pure_ps_impl(request,data,Recovery::none);}
+PSResult solve_pure_ps_segment(const PSRequest& request,const std::vector<Species>& data,InverseDomain domain) {
+    // A cold endpoint can exhaust the ideal-solution method even for
+    // pure phases. Keep the candidate and phase checks on the TP retry.
+    bool alternate=false;
+    auto result=solve_pure_ps_impl(request,data,Recovery::all,&alternate,domain);
+    if(alternate)result.warnings.push_back("Frex P,S. Для части температур равновесие проверено повторным расчётом P,T.");
+    return result;
+}
 PurePSLocalResult solve_pure_ps_local(const PSRequest& original,const std::vector<Species>& data,LocalPSTrace* trace) {
     CalculationBudget local(CalculationBudget::Clock::now()+std::chrono::seconds(5));
     PSRequest request=original;
@@ -246,7 +256,7 @@ PurePSLocalResult solve_pure_ps_local(const PSRequest& original,const std::vecto
             auto q=base;q.temperature_K=t;
             bool alternate=false;
             report.solver="ideal_tp";
-            auto value=local_tp(q,request.ionized,data,true,&alternate,&report.primary_error,trace,entry,&ordinary_started);
+            auto value=local_tp(q,request.ionized,data,Recovery::ionized,&alternate,&report.primary_error,trace,entry,&ordinary_started);
             report.solver=alternate?"ordinary_tp":"ideal_tp";
             if(testing::pure_ps_local_probe_hook)testing::pure_ps_local_probe_hook(t,&value.result);
             request.budget->checkpoint();const auto& state=value.result;
@@ -279,7 +289,7 @@ PurePSLocalResult solve_pure_ps_local(const PSRequest& original,const std::vecto
             // describe the same candidate, not two different roots.
             if(bracket) {
                 if((*bracket)[1]==a.t && a.residual==0 && bracket_active==a.active)continue;
-                throw PurePSLocalFailure("Pure P,S local search found multiple candidate brackets",out.requested_temperature_K,std::move(out.probes));
+                throw PurePSLocalAmbiguity("Pure P,S local search found multiple candidate brackets",out.requested_temperature_K,std::move(out.probes));
             }
             bracket=std::array<double,2>{a.t,b.t};
             bracket_active=a.active;
@@ -294,7 +304,7 @@ PurePSLocalResult solve_pure_ps_local(const PSRequest& original,const std::vecto
     try {
         if(trace)trace->inverse_started=true;
         if(testing::pure_ps_local_before_inverse_hook)testing::pure_ps_local_before_inverse_hook();
-        out.result=solve_pure_ps_impl(request,data,true,&inverse_alternate);
+        out.result=solve_pure_ps_impl(request,data,Recovery::ionized,&inverse_alternate);
         std::set<std::string> final_active;
         for(const auto& amount:out.result.tp_result.amounts)
             if(amount.condensed && amount.moles>0)final_active.insert(amount.name);

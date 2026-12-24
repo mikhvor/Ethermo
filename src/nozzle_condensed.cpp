@@ -1,4 +1,5 @@
 #include "nozzle_condensed.hpp"
+#include "nozzle_temperature.hpp"
 #include "pure_ps.hpp"
 #include "command.hpp"
 #include <algorithm>
@@ -16,8 +17,7 @@ thread_local std::function<void()> after_condensed_local;
 void set_after_condensed_local(std::function<void()> f) { after_condensed_local=std::move(f); }
 #endif
 }
-namespace {
-double verify(const Result& v,const Request& q,const std::vector<Species>& data,const CalculationBudget* budget) {
+double verify_condensed_nozzle_equilibrium(const Result& v,const Request& q,const std::vector<Species>& data,const CalculationBudget* budget) {
  auto check=[&]{if(budget)budget->checkpoint();};check();
  if(v.temperature_K!=q.temperature_K || v.pressure_Pa!=q.pressure_Pa || v.ionized!=q.ionized || v.ideal_solution_model ||
     !std::isfinite(v.max_kkt_residual)||v.max_kkt_residual<0||v.max_kkt_residual>1e-8)
@@ -52,8 +52,7 @@ double verify(const Result& v,const Request& q,const std::vector<Species>& data,
     throw std::runtime_error("Nozzle properties failed verification");
  return hs;
 }
-}
-NozzleResult solve_nozzle_pure_condensed(const NozzleRequest& r,const std::vector<Species>& data) {
+NozzleResult solve_nozzle_pure_condensed(const NozzleRequest& r,const std::vector<Species>& data,FrozenSearch* segments) {
  CalculationBudget local(CalculationBudget::Clock::now()+std::chrono::seconds(5));
  const auto* budget=r.budget?r.budget:(r.chamber.budget?r.chamber.budget:&local);budget->checkpoint();
  if(r.budget&&r.chamber.budget&&r.chamber.budget!=r.budget)throw std::runtime_error("Conflicting nozzle budgets");
@@ -63,7 +62,7 @@ NozzleResult solve_nozzle_pure_condensed(const NozzleRequest& r,const std::vecto
   throw std::runtime_error("Invalid nozzle pressure, temperature interval, or mass basis");
  auto mass=element_basis_kg(r.chamber.element_moles);
  if(!mass || std::abs(*mass/r.basis_kg-1)>1e-9)throw std::runtime_error("Nozzle basis does not match elemental mass");
- auto q=r.chamber;q.budget=budget;auto chamber=solve(q,data);const double chamber_hscale=verify(chamber,q,data,budget);
+ auto q=r.chamber;q.budget=budget;auto chamber=solve(q,data);const double chamber_hscale=verify_condensed_nozzle_equilibrium(chamber,q,data,budget);
  PSRequest search{r.exit_pressure_Pa,chamber.properties.entropy_J_per_K,r.minimum_K,r.maximum_K,q.element_moles,q.candidates,q.ionized};search.budget=budget;
  PSResult exit;
  std::optional<NozzlePurePSLocalTrace> local_trace;
@@ -71,7 +70,7 @@ NozzleResult solve_nozzle_pure_condensed(const NozzleRequest& r,const std::vecto
 #ifdef ETHERMO_NOZZLE_CONDENSED_TESTING
  if(testing::before_condensed_inverse)testing::before_condensed_inverse();
 #endif
- exit=solve_pure_ps(search,data); }
+ exit=segments?segments->equilibrium(search,data):solve_pure_ps(search,data); }
  catch(const TPSingularError& singular) {
   if(!r.allow_local_ps_fallback)throw;
   if(r.local_ps_trace){auto& t=*r.local_ps_trace;std::size_t i=0;const char* s=singular.what();for(;i+1<t.full_error.size() && s[i];++i){const unsigned char c=static_cast<unsigned char>(s[i]);t.full_error[i]=(c>=32&&c<127)?static_cast<char>(c):'?';}t.full_error[i]=0;if(s[i])++t.truncated_strings;}
@@ -83,7 +82,7 @@ NozzleResult solve_nozzle_pure_condensed(const NozzleRequest& r,const std::vecto
 #ifdef ETHERMO_NOZZLE_CONDENSED_TESTING
  if(local_trace && testing::after_condensed_local)testing::after_condensed_local();
 #endif
- auto eq=q;eq.temperature_K=exit.tp_result.temperature_K;eq.pressure_Pa=r.exit_pressure_Pa;const double exit_hscale=verify(exit.tp_result,eq,data,budget);
+ auto eq=q;eq.temperature_K=exit.tp_result.temperature_K;eq.pressure_Pa=r.exit_pressure_Pa;const double exit_hscale=verify_condensed_nozzle_equilibrium(exit.tp_result,eq,data,budget);
  std::set<std::string> active_chamber,active_exit;
  for(const auto& a:chamber.amounts)if(a.condensed&&a.moles>0)active_chamber.insert(a.name);
  for(const auto& a:exit.tp_result.amounts)if(a.condensed&&a.moles>0)active_exit.insert(a.name);

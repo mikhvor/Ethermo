@@ -118,7 +118,7 @@ ElementVector check_ranges(const HPRequest& r,const std::vector<Species>& data) 
                 double hs=std::max({gas_constant*a.minimum_K,std::abs(l.h_J_mol),std::abs(u.h_J_mol)});
                 double ss=std::max({gas_constant,std::abs(l.s_J_mol_K),std::abs(u.s_J_mol_K)});
                 if(std::abs(l.h_J_mol-u.h_J_mol)>tolerance*hs || std::abs(l.s_J_mol_K-u.s_J_mol_K)>tolerance*ss)
-                    throw std::runtime_error("HP bracket crosses discontinuous data for "+name);
+                    throw HPDataBoundary("HP bracket crosses discontinuous data for "+name);
             }
         }
         double covered=r.minimum_K;
@@ -341,6 +341,9 @@ HPResult solve_hp_with_evaluator(const HPRequest& r,const std::vector<Species>& 
     throw std::runtime_error("HP iteration limit reached without convergence");
 }
 HPResult solve_hp(const HPRequest& r,const std::vector<Species>& data) {
+    return solve_hp_segment(r,data,InverseDomain::interval);
+}
+HPResult solve_hp_segment(const HPRequest& r,const std::vector<Species>& data,InverseDomain domain) {
     return solve_hp_with_evaluator(r,data,[&](double t) {
         Request q{t,r.pressure_Pa,r.element_moles,r.candidates,r.ionized};
         q.fixed_species=r.fixed_species;
@@ -348,7 +351,7 @@ HPResult solve_hp(const HPRequest& r,const std::vector<Species>& data) {
         q.allow_negligible_traces=r.allow_negligible_traces;
         q.allow_forced_zeros=r.allow_forced_zeros;
         return solve(q,data);
-    },200);
+    },200,domain);
 }
 std::string json(const HPResult& r) {
     std::ostringstream o; o<<std::setprecision(17)<<"{\"tp_result\":"<<json(r.tp_result)<<",\"target_enthalpy_J\":"<<r.target_enthalpy_J<<",\"enthalpy_residual_J\":"<<r.enthalpy_residual_J<<",\"energy_scale_J\":"<<r.energy_scale_J<<",\"temperature_bracket_K\":["<<r.temperature_bracket_K[0]<<','<<r.temperature_bracket_K[1]<<']';

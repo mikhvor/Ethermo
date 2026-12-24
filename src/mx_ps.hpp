@@ -7,6 +7,8 @@ namespace ethermo {
 // Both independently verified equilibrium probes have different active sets;
 // this reports a numerical search limitation, not a phase boundary.
 struct PSPhaseMismatch : std::runtime_error { using std::runtime_error::runtime_error; };
+// A verified bracket lies entirely above the requested entropy.
+struct PSIntervalAboveTarget final : InverseRootNotBracketed { using InverseRootNotBracketed::InverseRootNotBracketed; };
 // Validate a species' entire NASA9 search interval before any local narrowing.
 void validate_mx_ps_species_range(const Species&, double minimum_K, double maximum_K);
 // The evaluator is trusted to execute solve_ideal_tp with these same phases;

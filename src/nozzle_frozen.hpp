@@ -1,5 +1,6 @@
 #pragma once
 #include "nozzle.hpp"
+#include "nozzle_temperature.hpp"
 #include "nozzle_throat.hpp"
 #include <optional>
 namespace ethermo {
@@ -7,7 +8,8 @@ namespace ethermo {
 // Only the gas contributes to volume. Extensive values use the request's mass basis.
 struct FrozenFlowOptions {
     bool condensed{}; // Pure condensed phases share the gas velocity.
-    bool automatic_bounds{}; // Permit a colder retry on the frozen branch only.
+    bool automatic_bounds{}; // Permit a colder retry within the original time limit.
+    FrozenSearch* search{}; // DOS diagnostics, owned by a single point.
 };
 struct FrozenNozzleState {
     double temperature_K{}, pressure_Pa{};
@@ -44,7 +46,7 @@ struct FrozenTemperatureSections {
 };
 // Freeze at Tfr along the equilibrium isentrope. Computes all reference
 // states internally and preserves the caller's pressure order.
-FrozenTemperatureSections solve_nozzle_frozen_temperature(const NozzleRequest&,double,const std::vector<double>&,const std::vector<Species>&);
+FrozenTemperatureSections solve_nozzle_frozen_temperature(const NozzleRequest&,double,const std::vector<double>&,const std::vector<Species>&,FrozenFlowOptions = {});
 // Test seam for a descending pressure scan; not a physical validator.
 std::optional<std::array<double,2>> frozen_temperature_scan_for_test(double,double,const std::vector<double>&,const std::function<double(double)>&);
 enum class FrozenThroatTargetKind { pressure_Pa, area_ratio };
@@ -80,7 +82,7 @@ struct FrozenTfrCriticalResult {
 // Approximation inferred from ASTRA examples: the reference enthalpy comes
 // from an equilibrium throat; a frozen critical state is found at that H.
 // This does not claim a sonic state, a flow maximum, or exact ASTRA semantics.
-FrozenTfrCriticalResult solve_nozzle_frozen_tfr_critical(const NozzleRequest&, double, const std::vector<FrozenThroatTarget>&, const std::vector<Species>&);
+FrozenTfrCriticalResult solve_nozzle_frozen_tfr_critical(const NozzleRequest&, double, const std::vector<FrozenThroatTarget>&, const std::vector<Species>&,FrozenFlowOptions = {});
 // Test seam for the sampled no-freeze guard, not a physical validator.
 void frozen_tfr_equilibrium_guard_for_test(double,double,double,double);
 // Test seam for the per-species relative comparison; not a physical validator.

@@ -40,6 +40,7 @@ $files = @(
   'src/nozzle.hpp', 'src/nozzle.cpp', 'src/shock.hpp', 'src/shock.cpp',
   'src/nozzle_throat.hpp', 'src/nozzle_throat.cpp', 'tests/nozzle_throat_tests.cpp',
   'src/nozzle_area.hpp', 'src/nozzle_area.cpp', 'tests/nozzle_area_tests.cpp',
+  'src/nozzle_temperature.hpp', 'src/nozzle_temperature.cpp',
   'src/nozzle_frozen.hpp', 'src/nozzle_frozen.cpp', 'tests/nozzle_frozen_tests.cpp',
   'tests/nozzle_frozen_throat_tests.cpp', 'tests/dos_frozen_throat_cantera.py',
   'tests/nozzle_frozen_tfr_tests.cpp', 'tests/dos_frozen_tfr_cantera.py',
