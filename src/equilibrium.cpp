@@ -424,11 +424,20 @@ Evaluation evaluate(const Model& model, const std::vector<size_t>& phases, const
     return out;
 }
 
+double solid_residual(const Model& model, size_t index, const Vector& x) {
+    double r = model.solid_g[index];
+    for (size_t i = 0; i < model.active_elements.size(); ++i)
+        r -= model.solids[index]->atoms[model.active_elements[i]]*x[i];
+    return r;
+}
+
 // If the condensed phases consume almost the entire feed, starting with
 // a bulk gas can mask the tiny signed balances that determine its amount.
 // Try one or two neutral carriers in the space orthogonal to the solids.
 // This is only an initial guess. Newton and the final checks use all rows.
-bool seed_trace_vapor(const Model& model,const detail::PhaseBalances& rows,Vector& x) {
+bool seed_trace_vapor(const Model& model,const detail::PhaseBalances& rows,Vector& x,
+                      std::vector<size_t>* seed_phases) {
+    if(seed_phases && rows.vapor.size()!=2)return false;
     if(rows.vapor.size()>2 || !rows.determines_vapor())return false;
     for(const auto& row:rows.vapor)if(std::abs(row.target)>1e-10*model.scale)return false;
     const auto& a=rows.vapor.front();
@@ -438,7 +447,9 @@ bool seed_trace_vapor(const Model& model,const detail::PhaseBalances& rows,Vecto
     for(size_t i=0;i<model.gases.size();++i)deficit[i]=lp-gas_log_weight(model,x,i);
     double best=std::numeric_limits<double>::infinity();
     Vector candidate;
-    const auto consider=[&](double cost,double log_amount,double da,double db) {
+    std::optional<size_t> phase;
+    const auto consider=[&](double cost,double log_amount,double da,double db,
+                            std::optional<size_t> solid={},double amount=0.) {
         if(!(cost<best && std::isfinite(cost) && std::isfinite(da) && std::isfinite(db)))return;
         best=cost;
         candidate=x;
@@ -447,6 +458,8 @@ bool seed_trace_vapor(const Model& model,const detail::PhaseBalances& rows,Vecto
             if(rows.vapor.size()==2)candidate[k]+=db*rows.vapor[1].direction[k];
         }
         candidate[m]=log_amount;
+        phase=solid;
+        if(phase)candidate.push_back(amount/model.scale);
     };
     for(size_t i=0;i<model.gases.size();++i)if(!model.gases[i]->charge) {
         checkpoint(model.req.budget);
@@ -459,32 +472,34 @@ bool seed_trace_vapor(const Model& model,const detail::PhaseBalances& rows,Vecto
         }
         const auto& b=rows.vapor[1];
         const double bi=b.difference[i];
-        for(size_t j=0;j<i;++j)if(!model.gases[j]->charge) {
+        // After the ordinary gas-only seed has failed, try a gas and a trace condensate.
+        // An already active solid has both projected coefficients zero.
+        const auto pair=[&](double aj,double bj,double gap,std::optional<size_t> solid={}) {
             checkpoint(model.req.budget);
-            const double aj=a.difference[j],bj=b.difference[j];
             const double det=ai*bj-aj*bi;
-            if(!det)continue;
+            if(!det)return;
             const double ni=(a.target*bj-b.target*aj)/det;
             const double nj=(b.target*ai-a.target*bi)/det;
-            if(!(ni>0 && nj>0 && std::isfinite(ni+nj)))continue;
-            // Minimize the trial Gibbs energy including ideal gas mixing.
-            const double logn=std::log(ni+nj);
-            const double di=deficit[i]+std::log(ni)-logn;
-            const double dj=deficit[j]+std::log(nj)-logn;
-            consider(ni*di+nj*dj,logn,(di*bj-dj*bi)/det,(dj*ai-di*aj)/det);
+            if(!(ni>0 && nj>0 && std::isfinite(ni+nj)))return;
+            // Only gas constituents contribute to the entropy of mixing.
+            const double logn=std::log(solid?ni:ni+nj);
+            const double di=solid?deficit[i]:deficit[i]+std::log(ni)-logn;
+            const double dj=solid?gap:gap+std::log(nj)-logn;
+            consider(ni*di+nj*dj,logn,(di*bj-dj*bi)/det,(dj*ai-di*aj)/det,solid,nj);
+        };
+        if(seed_phases) {
+            for(size_t j=0;j<model.solids.size();++j)
+                pair(a.solid_difference[j],b.solid_difference[j],solid_residual(model,j,x),j);
+        } else {
+            for(size_t j=0;j<i;++j)if(!model.gases[j]->charge)
+                pair(a.difference[j],b.difference[j],deficit[j]);
         }
     }
     if(candidate.empty())return false;
     x=std::move(candidate);
+    if(phase)seed_phases->push_back(*phase);
     if(model.req.ionized)x[m+1]-=.5*evaluate(model,{},x).residual.back();
     return true;
-}
-
-double solid_residual(const Model& model, size_t index, const Vector& x) {
-    double r = model.solid_g[index];
-    for (size_t i = 0; i < model.active_elements.size(); ++i)
-        r -= model.solids[index]->atoms[model.active_elements[i]]*x[i];
-    return r;
 }
 
 // For a two-element gas, subtract the dominant stoichiometric carrier
@@ -1855,7 +1870,7 @@ enum class Retry {
     none, saturation, fixed_charge, fixed_neutral, atomic_ion, mixed_carrier, gas_first, molecular_vapor, ternary, phase_seed,
     required_phase, projected, vapor_projection, exchange, paired_seed,
     other_exchange, other_seed, cross_a, cross_b, phase_balances, vapor_balances, ion_phase_seed, fixed_projection, trace_phase,
-    interior_vapor, release_solid, trace_vapor, release_phase
+    interior_vapor, release_solid, trace_vapor, release_phase, trace_condensate
 };
 // When a signed element balance is exactly zero and all coefficients
 // have one sign, each nonzero coefficient forces a zero amount. A log
@@ -2122,8 +2137,7 @@ Result solve(const Request& req,const std::vector<Species>& data) {
                 catch(const std::runtime_error&) {}
             }
             if(present>=4 && !req.volume_m3 && req.fixed_species.empty()) {
-                for(const auto retry:{Retry::trace_vapor,Retry::release_phase}) {
-                    if(retry==Retry::release_phase && present!=4)continue;
+                for(const auto retry:{Retry::trace_vapor,Retry::release_phase,Retry::trace_condensate}) {
                     try {return solve_equilibrium(req,data,1000,retry);}
                     catch(const CalculationCancelled&) {throw;}
                     catch(const std::runtime_error&) {}
@@ -2455,7 +2469,8 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     const bool interior_vapor=retry==Retry::interior_vapor || retry==Retry::release_phase;
     const bool fixed_pressure_trial=retry==Retry::release_solid;
     const bool vapor_seed=retry==Retry::vapor_balances || interior_vapor;
-    const bool balance_phases=retry==Retry::phase_balances || retry==Retry::trace_vapor || fixed_pressure_trial || vapor_seed ||
+    const bool trace_seed=retry==Retry::trace_vapor || retry==Retry::trace_condensate;
+    const bool balance_phases=retry==Retry::phase_balances || trace_seed || fixed_pressure_trial || vapor_seed ||
                               retry==Retry::ion_phase_seed;
     if((fixed_pressure_trial || retry==Retry::ion_phase_seed) && !shared_fixed_atoms)
         throw TPNumericalError("No shared inventory for the phase seed");
@@ -3174,8 +3189,8 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
         }
         return rows;
     };
-    if(retry==Retry::trace_vapor && (!full_rank || !singly_charged || phases.size()+2<m || phases.size()>=m ||
-       !seed_trace_vapor(model,project_phases(false),x)))
+    if(trace_seed && (!full_rank || !singly_charged || phases.size()+2<m || phases.size()>=m ||
+       !seed_trace_vapor(model,project_phases(false),x,retry==Retry::trace_condensate?&phases:nullptr)))
         throw TPNumericalError("No compatible trace vapor basis");
     if(retry==Retry::ion_phase_seed && (!phases.empty() || common_halogen)) {
         // A small excess can be the only source of a trace vapor. If
@@ -3290,30 +3305,39 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
             // Above saturation at fixed pressure a phase can be exhausted
             // before a stationary point exists with all seed phases. Release
             // a negative trial amount and recheck its affinity after solving.
-            if(retry==Retry::ion_phase_seed && !req.volume_m3 && state.residual[m]>0 && !phases.empty()) {
+            const bool release_trial=retry==Retry::release_phase && !mixed_halides &&
+                phases.size()+1==m && balances && balances->vapor.size()==1;
+            if((retry==Retry::ion_phase_seed || release_trial) && !req.volume_m3 && state.residual[m]>0 && !phases.empty()) {
                 const auto least=std::min_element(x.begin()+phase_start,x.end());
                 // A scaled trace phase may change sign by roundoff during
                 // Newton. Refine it on its own balance before removing it.
-                if(*least<(common_halogen ? -std::numeric_limits<double>::epsilon() : 0.)) {
-                    phases.erase(phases.begin()+(least-(x.begin()+phase_start)));
+                const auto k=least-(x.begin()+phase_start);
+                if(*least<(common_halogen ? -std::numeric_limits<double>::epsilon() : 0.) &&
+                   (!release_trial || released_phases.insert(phases[k]).second)) {
+                    phases.erase(phases.begin()+k);
                     x.erase(least);
                     continue;
                 }
             }
-            // A third solid can leave the vapor balance nearly homogeneous.
+            // One vapor balance can remain nearly homogeneous.
             // If exactly one active solid would need a negative amount without
             // vapor, try releasing it once. Keep the exact target in Newton
             // and recheck all solids for stability, including released phases.
             if(interior_vapor && !req.volume_m3 && full_req.fixed_species.empty() &&
-               m==4 && phases.size()==3 && balances &&
-               (mixed_halides ? released_phases.empty() && !balances->determines_vapor() :
-                retry==Retry::release_phase && balances->vapor.size()==1 &&
+               balances && (mixed_halides ?
+                m==4 && phases.size()==3 && released_phases.empty() && !balances->determines_vapor() :
+                release_trial &&
                 std::abs(balances->vapor.front().target)<=64*std::numeric_limits<double>::epsilon()*model.scale)) {
                 size_t leave=phases.size(), count=0;
                 for(const auto& row:balances->condensed)for(size_t k=0;k<phases.size();++k) {
                     const double a=row.solid_difference[phases[k]];
                     if(a!=0 && row.target/a<0) {leave=k; ++count;}
                 }
+                // A zero amount marks the entering solid. If its solid-only
+                // amount is negative, try increasing vapor until another
+                // active solid is exhausted instead of undoing the addition.
+                if(release_trial && count==1 && x[phase_start+leave]==0)
+                    leave=balances->limiting_solid(state.fractions,phases).first;
                 if(count==1 && x[phase_start+leave]>0 && released_phases.insert(phases[leave]).second) {
                     phases.erase(phases.begin()+static_cast<std::ptrdiff_t>(leave));
                     x.erase(x.begin()+static_cast<std::ptrdiff_t>(phase_start+leave));

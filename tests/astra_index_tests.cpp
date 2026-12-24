@@ -1998,6 +1998,31 @@ void check_alkali_vapor_remainders(const std::filesystem::path& path) {
             check(std::abs(gas/expected-1)<1e-3,"lost alkali vapor");
         }
     }
+    // A trace condensate and a trace gas share two independent remainders.
+    // Project every product before summation, including the minor solid.
+    for(bool ion:{false,true}) {
+        auto job=parse_dos(std::string(ion?"<Ion>":"<Noion>")+
+            "P=.1,T=400,850,1500,(20%Na2SiO3),(80%K2SiO3);");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        const auto& feed=job.elements;
+        const double oxygen=std::fma(-3.,feed[si],feed[o]),metal=feed[k]-2*feed[si]+feed[na];
+        check(oxygen>0 && metal>0 && report.points.size()==3,"missing silicate trace series");
+        for(const auto& point:report.points) {
+            const auto& state=direct_state(point);
+            Balance a,b;
+            for(const auto& item:state.amounts) {
+                const auto& atoms=find_species(point.output->snapshot->thermodynamic_data,item.name).atoms;
+                a.add((atoms[o]-3*atoms[si])*item.moles);
+                b.add((atoms[k]+atoms[na]-2*atoms[si])*item.moles);
+            }
+            check(state.input_element_moles==feed && state.max_kkt_residual<=1e-8 &&
+                  std::abs((a.plus-a.minus)/oxygen-1)<1e-8 && std::abs((b.plus-b.minus)/metal-1)<1e-8 &&
+                  amount(state,"O2")>8e-16 && amount(state,"KO2(c)")>4e-16 &&
+                  amount(state,"Na2SiO3(c)")>1 && amount(state,"K2SiO3(c)")>5,
+                  "lost a gas or condensate in the silicate trace balances");
+        }
+    }
     // The solid-only seed would require a negative K2Si4O9 amount.
     // Keep this phase as a candidate and compare the stable pair to ASTRA.
     for(bool ion:{false,true}) {
@@ -2010,6 +2035,31 @@ void check_alkali_vapor_remainders(const std::filesystem::path& path) {
               std::abs(amount(state,"K2SiO3(c)")-1.38222)<.0001 && std::abs(amount(state,"O2")-2.02907)<.0001,
               "wrong active silicates at 2000 K");
         if(ion)check(std::abs(state.properties.enthalpy_J/1000+3626.66)<.05,"ionized silicate enthalpy");
+    }
+}
+
+void check_competing_silicates(const std::filesystem::path& path) {
+    // ASTRA.4/pc PrFull references for the two ionization modes at 0.1 MPa.
+    // The initial solid set is infeasible. A released phase must remain
+    // eligible for the subsequent stability check.
+    struct Example {
+        const char* input;
+        const char* phase;
+        double neutral,ionized,neutral_h,ionized_h;
+    };
+    for(bool ion:{false,true})for(const auto& sample:{
+        Example{"3000,(20%K2SiO3),(80%FeO);","FeO(c)",10.9546,10.9538,-1114.49,-1108.43},
+        Example{"2000,(20%CaAl2Si2O8),(80%K2O);","KAlO2(c)",1.43776,1.43776,-1855.17,-1854.99},
+        Example{"3000,(50%CaAl2Si2O8),(50%K2O);","K2Si4O9(c)",.172821,.170518,-2958.45,-2931.47}}) {
+        auto job=parse_dos(std::string(ion?"<Ion>":"<Noion>")+"P=.1,T="+sample.input);
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        const auto& state=direct_state(report.points.at(0));
+        check(state.input_element_moles==job.elements && state.max_kkt_residual<=1e-8 &&
+              state.ionized==ion && std::abs(state.charge_residual_mol)<1e-8 &&
+              std::abs(amount(state,sample.phase)-(ion?sample.ionized:sample.neutral))<.0005 &&
+              std::abs(state.properties.enthalpy_J/1000-(ion?sample.ionized_h:sample.neutral_h))<.3,
+              "unverified phase change or wrong silicate equilibrium");
     }
 }
 
@@ -5841,6 +5891,7 @@ void check_installed(const std::filesystem::path& path) {
         check_silicate_balances(path);
         check_undiluted_silicates(path);
         check_alkali_vapor_remainders(path);
+        check_competing_silicates(path);
         check_mineral_traces(path);
         check_ternary_condensates(path);
         check_constrained_vapor(path);
