@@ -21,8 +21,12 @@ static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Spec
     q.gas_species=r.gas_species;q.condensed_groups=r.condensed_groups;q.budget=r.budget;
     struct Probe {double logp, residual;IdealTPResult state;};
     const double minlog=std::log(std::numeric_limits<double>::min()),maxlog=std::log(std::numeric_limits<double>::max());
-    const bool paired=retry && std::count_if(q.condensed_groups.begin(),q.condensed_groups.end(),
-        [](const auto& group){return group.size()>1;})==2;
+    size_t members=0,solutions=0;
+    for(const auto& group:q.condensed_groups)if(group.size()>1) {
+        ++solutions;
+        members+=group.size();
+    }
+    const bool paired=retry && solutions==2;
     std::optional<Result> previous;
     auto probe=[&](double logp,const detail::BinaryVolumeStart* seed=nullptr) {
         checkpoint();if(!std::isfinite(logp)||logp<minlog||logp>maxlog)throw TPNumericalError("Ideal V,T pressure is not representable");
@@ -78,12 +82,16 @@ static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Spec
     // as Ar. The saturation solver checks that removing the carriers
     // leaves exactly three coupled elements before accepting this start.
     const bool binary_only=r.condensed_groups.size()==1 && r.condensed_groups.front().size()==2;
-    if(!fixed && ((active_count==3 && std::any_of(r.condensed_groups.begin(),r.condensed_groups.end(),[](const auto& g){return g.size()==2;})) ||
+    // Two solutions with one fewer component than feed elements
+    // can leave just a trace of saturated gas carrying the remaining
+    // balance. A direct V,T trial avoids subtracting adjacent pressures.
+    const bool paired_volume=solutions==2 && members+1==static_cast<size_t>(active_count);
+    if(!fixed && (paired_volume || (active_count==3 && std::any_of(r.condensed_groups.begin(),r.condensed_groups.end(),[](const auto& g){return g.size()==2;})) ||
        (binary_only && (active_count==2 || (retry && active_count>3))))) {
         q.pressure_Pa=standard_pressure;
         try {
-            auto state=ionized ? detail::saturated_ion_binary_tv(q,data,r.volume_m3)
-                               : detail::saturated_binary_tv(q,data,r.volume_m3);
+            auto state=ionized ? detail::saturated_ion_solution_tv(q,data,r.volume_m3)
+                               : detail::saturated_solution_tv(q,data,r.volume_m3);
             const double volume=state.result.properties.ideal_gas_volume_m3;
             return finish({std::log(state.result.pressure_Pa),std::log(volume)-std::log(r.volume_m3),std::move(state)});
         } catch(const std::runtime_error&) {

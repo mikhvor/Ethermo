@@ -1922,8 +1922,9 @@ void check_single_component_solutions(const std::filesystem::path& path) {
 
 void check_closed_mx_pair(const std::filesystem::path& path) {
     for(const std::string mode:{"Noion","Ion"}) {
-        const auto run=[&](const std::string& axis,const std::string& oxygen,const std::string& excluded="") {
-            auto job=parse_dos("<"+mode+">"+axis+",T=1100,[Ag]=1,[Ca]=1,[Cu]=1,[Mg]=1,[O]="+oxygen+
+        const auto run=[&](const std::string& axis,const std::string& oxygen,
+                           const std::string& excluded="",const std::string& temperature="1100") {
+            auto job=parse_dos("<"+mode+">"+axis+",T="+temperature+",[Ag]=1,[Ca]=1,[Cu]=1,[Mg]=1,[O]="+oxygen+
                 ",MX1=k*MgO,k*CaO,MX2=k*Cu,k*Ag"+excluded+";");
             apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
             auto report=execute_dos(job,{},nasa_species());
@@ -1952,6 +1953,41 @@ void check_closed_mx_pair(const std::filesystem::path& path) {
             check(excess!=0 && std::abs((amount(state,"Cu2O(c)")-amount(state,"Mg(c)"))/excess-1)<1e-10,
                   "lost oxygen excess or deficit in a closed solution pair");
         }
+        // Independent fixed-volume activities. Neighboring representable
+        // pressures straddle the requested volume by more than its tolerance.
+        const auto saturated=run("V=.1","2");
+        const auto& trace=direct_state(saturated.points.at(0));
+        check(std::abs(trace.pressure_Pa/.006525349890354-1)<1e-10 &&
+              std::abs(trace.properties.ideal_gas_volume_m3-.1)<1e-11 &&
+              std::abs(amount(trace,"Ag")/7.10213377e-8-1)<1e-8 &&
+              std::abs(amount(trace,"Cu")/3.258594073e-10-1)<1e-8 &&
+              std::abs(amount(trace,"Mg")/8.31626487e-17-1)<1e-7 &&
+              std::abs(amount(trace,"O2")/3.34594217e-17-1)<1e-7,
+              "unresolved saturated vapor above oxide and alloy solutions");
+        for(const auto* oxygen:{"1.9999999999999998","2.0000000000000004"}) {
+            const auto report=run("V=.1",oxygen);
+            const auto& state=direct_state(report.points.at(0));
+            const auto& b=state.input_element_moles;
+            const double excess=b[*element_index("O")]-2*b[*element_index("Mg")];
+            check(excess>0 ? amount(state,"O2")>8e-16 : amount(state,"Mg")>8e-16,
+                  "saturated gas lost the oxygen imbalance");
+        }
+        // Once most of the silver evaporates, the initial saturation
+        // estimate exceeds the total amount available in the feed.
+        const auto dilute=run("V=1e7","2.0000000000000004","","1200");
+        const auto& warm=direct_state(dilute.points.at(0));
+        check(std::abs(warm.pressure_Pa-.00487069302)<1e-10 &&
+              std::abs(amount(warm,"Ag(c)")-.05754625)<1e-7,"wrong silver depletion at high volume");
+        // Evaporation of traces of Mg and Ca requires a separate oxide
+        // even though the original feed has exactly O = Mg + Ca.
+        auto iron=parse_dos("<"+mode+">V=.1,T=600,1100,[Ni]=1,[Ca]=1,[Fe]=1,[Mg]=1,[O]=2,"
+                            "MX1=k*MgO,k*CaO,MX2=k*Fe,k*Ni;");
+        apply_local_astra_catalog(iron,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto oxides=execute_dos(iron,{},nasa_species());
+        const auto& cold=direct_state(oxides.points.at(0));
+        const auto& hot=direct_state(oxides.points.at(1));
+        check(amount(cold,"Fe3O4(c)")>2e-35 && !amount(cold,"FeO(c)") &&
+              amount(hot,"FeO(c)")>2e-16 && !amount(hot,"Fe3O4(c)"),"missing oxide in trace vapor");
         if(mode=="Ion")continue;
         // Minimizing the gas partition along the remaining potential
         // gives 0.00652535 Pa. The middle of its feasible interval would

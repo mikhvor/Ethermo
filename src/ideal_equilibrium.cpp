@@ -254,7 +254,7 @@ static IdealTPResult solve_ideal_tp_once(const IdealTPRequest& request,const std
  if(volume){req.pressure_Pa=0;req.volume_m3=volume;}
  const bool restart=start==Start::saturation || start==Start::singular_recovery;
  if(seed && request.gas_species.empty())throw TPNumericalError("Missing gas in binary volume start");
- auto closed=!pure && !seed && start==Start::zero ?
+ auto closed=!pure && !seed && (start==Start::zero || volume) ?
     detail::closed_solution_pair(kernel,phases,req,active_elements,ordered,request.gas_species.size(),inventory) :
     std::nullopt;
  auto solved=closed ? std::move(*closed) : pure ? detail::retry_from_pure(kernel,phases,inventory,ordered,group_indices,*pure,req,active_elements,core) :
@@ -361,7 +361,7 @@ bool detail::stable_without_binary(const Result& state,std::size_t offset,
            state.amounts[offset].moles==0 && state.amounts[offset+1].moles==0 &&
            binary_phase_residual(state,offset,data,budget).has_value();
 }
-IdealTPResult detail::saturated_binary_tv(const IdealTPRequest& request,const std::vector<Species>& data,double volume) {
+IdealTPResult detail::saturated_solution_tv(const IdealTPRequest& request,const std::vector<Species>& data,double volume) {
  return solve_ideal_tp_once(request,data,Start::saturation,nullptr,volume);
 }
 IdealTPResult detail::retry_ideal_tp(const IdealTPRequest& request,const std::vector<Species>& data,

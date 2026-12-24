@@ -80,9 +80,9 @@ IdealTPResult retry_ion_ideal_tp(const IdealTPRequest&,const std::vector<Species
 IdealTPResult retry_ideal_tp(const IdealTPRequest&,const std::vector<Species>&,const Result&);
 IdealTPResult retry_ion_ideal_tp(const IdealTPRequest&,const std::vector<Species>&,const Result&);
 // A direct saturation calculation avoids inverting a pressure jump
-// when three elements are all bound in the binary solution.
-IdealTPResult saturated_binary_tv(const IdealTPRequest&,const std::vector<Species>&,double volume);
-IdealTPResult saturated_ion_binary_tv(const IdealTPRequest&,const std::vector<Species>&,double volume);
+// or a numerically flat vapor-pressure curve above two solutions.
+IdealTPResult saturated_solution_tv(const IdealTPRequest&,const std::vector<Species>&,double volume);
+IdealTPResult saturated_ion_solution_tv(const IdealTPRequest&,const std::vector<Species>&,double volume);
 // The last representable pressures can straddle the requested volume.
 // Use PV/RT only as a gas amount estimate. Both kernels still check the
 // complete TP equations, phase stability, dual gap, balances and properties.
