@@ -84,6 +84,24 @@ double nozzle_join_error(const Request& chamber,double exit_K,const std::vector<
  }
  return error;
 }
+
+// Near the maximum mass flux, entropy rounding can dominate the change
+// between adjacent pressure probes. With a single private polynomial and
+// no shared elements between gases the composition cannot change or switch fits.
+bool independent_private_gases(const Request& q,const std::vector<Species>& data){
+ if(q.ionized)return false;
+ std::array<bool,element_count> used{};
+ for(const auto& name:q.candidates){
+  if(q.budget)q.budget->checkpoint();
+  const auto& row=find_species(data,name);
+  if(row.condensed || row.charge || row.intervals.size()!=1 || row.intervals.front().astra_row==~0U)return false;
+  for(size_t e=0;e<element_count;++e)if(row.atoms[e]>0){
+   if(used[e])return false;
+   used[e]=true;
+  }
+ }
+ return true;
+}
 }
 NozzleResult solve_nozzle(const NozzleRequest& r,const std::vector<Species>& data) {
  CalculationBudget local(CalculationBudget::Clock::now()+std::chrono::seconds(5));
@@ -97,6 +115,7 @@ NozzleResult solve_nozzle(const NozzleRequest& r,const std::vector<Species>& dat
  if(!mass || std::abs(*mass/r.basis_kg-1)>1e-9)throw std::runtime_error("Nozzle basis does not match elemental mass");
  auto q=r.chamber;q.budget=budget;auto chamber=solve(q,data);const double chamber_hscale=verify_nozzle_equilibrium(chamber,q,data,budget);
  PSRequest search{r.exit_pressure_Pa,chamber.properties.entropy_J_per_K,r.minimum_K,r.maximum_K,q.element_moles,q.candidates,q.ionized};search.budget=budget;
+ search.refine_entropy=independent_private_gases(q,data);
  PSResult exit;
  double delta=0;
  for(;;){

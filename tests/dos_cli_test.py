@@ -798,7 +798,15 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
             point = raw["points"][0]
             assert set(point["candidates"])=={"He","Ar"} and point["status"]=="ok"
             exit_state = point["nozzle"]["sections"][-1]["exit_state"]
-            assert abs(exit_state["temperature_K"]-expected)<(.3 if "KP" in setting else .01)
+            assert abs(exit_state["temperature_K"]-expected)<.01
+            if setting.endswith("PA=KP"):
+                # The mass-flux maximum is flat enough to be displaced
+                # by pressure-dependent rounding in the entropy solve.
+                for lo,hi in (("300","4000"),("200","6000")):
+                    wide = parsed(job(source,"--t-min",lo,"--t-max",hi),3)["points"][0]
+                    throat = wide["nozzle"]["sections"][0]["exit_state"]
+                    assert abs(throat["temperature_K"]-exit_state["temperature_K"])<.001
+                    assert abs(throat["pressure_Pa"]-488142.24158)<5
             assert all(abs(s["amount_mol"]-22.75281690112)<1e-8 for s in exit_state["species"])
             if not controls and "OTH" in setting:
                 assert any("300 К" in w for w in point["warnings"])
