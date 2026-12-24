@@ -143,7 +143,7 @@ std::vector<std::pair<std::size_t,Amount>> detail::reduce_mx_gases(IdealTPReques
             solids.push_back(&find_species(data,name));
         }
     }
-    if(groups!=2 || components.size()+1!=active.size())return {};
+    if(groups!=2 || components.size()>=active.size())return {};
     for(const auto& name:input.gas_species) {
         if(input.budget)input.budget->checkpoint();
         gases.push_back(&find_species(data,name));
@@ -153,21 +153,28 @@ std::vector<std::pair<std::size_t,Amount>> detail::reduce_mx_gases(IdealTPReques
     try {
         const auto basis=phase_balances(remainder,active,{gases,{}},{solids,{}},components,{},
                                         PhaseBalanceMode::solve,input.pinned_feed);
-        if(basis.vapor.size()!=1)return {};
-        const auto& row=basis.vapor.front();
-        bool positive=false,negative=false;
-        for(const auto* values:{&row.difference,&row.solid_difference})for(double d:*values) {
-            positive|=d>0;
-            negative|=d<0;
+        // Gas-only elements such as Ar leave additional balance rows.
+        // Each one-sided zero balance independently rules out its terms.
+        std::vector<bool> excluded(gases.size());
+        for(const auto& row:basis.vapor) {
+            if(input.budget)input.budget->checkpoint();
+            bool positive=false,negative=false;
+            for(const auto* values:{&row.difference,&row.solid_difference})for(double d:*values) {
+                positive|=d>0;
+                negative|=d<0;
+            }
+            if(positive && negative)continue;
+            if((row.target>0 && !positive) || (row.target<0 && !negative))
+                throw std::runtime_error("MX: после DEL или FIX оставшиеся вещества не позволяют соблюсти баланс элементов.");
+            if(row.target!=0)continue;
+            for(std::size_t i=0;i<gases.size();++i)
+                if(row.difference[i]!=0)excluded[i]=true;
         }
-        if(positive && negative)return {};
-        if((row.target>0 && !positive) || (row.target<0 && !negative))
-            throw std::runtime_error("MX: после DEL или FIX оставшиеся вещества не позволяют соблюсти баланс элементов.");
-        if(row.target!=0 || (!positive && !negative))return {};
+        if(std::none_of(excluded.begin(),excluded.end(),[](bool v){return v;}))return {};
         std::vector<std::pair<std::size_t,Amount>> absent;
         std::vector<std::string> kept;
         for(std::size_t i=0;i<gases.size();++i) {
-            if(row.difference[i])absent.emplace_back(i,Amount{gases[i]->name,false,0,gases[i]->charge});
+            if(excluded[i])absent.emplace_back(i,Amount{gases[i]->name,false,0,gases[i]->charge});
             else kept.push_back(gases[i]->name);
         }
         input.gas_species=std::move(kept);

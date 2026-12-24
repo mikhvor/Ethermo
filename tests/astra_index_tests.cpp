@@ -2037,6 +2037,12 @@ void check_closed_mx_pair(const std::filesystem::path& path) {
             }
             check(positive>0 && std::abs(negative/positive-1)<1e-8,"FIX distorted a trace gas excess");
         }
+        // A gas-only element gives an independent material balance.
+        // Its positive amount cannot restore the missing side of O - Mg - Ca.
+        const auto diluted=run("V=.1","2,[Ar]=1,[He]=1",no_metal);
+        const auto& inert=direct_state(diluted.points.at(0));
+        check(!amount(inert,"O2") && !amount(inert,"AgO") && amount(inert,"Ar")>3 &&
+              amount(inert,"He")>3 && amount(inert,"Ag")>7e-8,"carrier hid a forced zero in oxide vapor");
         const auto boundary=run("V=.1","2",no_metal);
         const auto& base=direct_state(boundary.points.at(0));
         check(!amount(base,"O") && !amount(base,"O2") && !amount(base,"CuO") &&
