@@ -2112,6 +2112,21 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     series = "<Noion<PrTE>V=1,U=800,(N0%He[0$1]),(100%Ar[800$2]),N0=0;"
     report = job(series, "--dos-output").stdout.decode("utf-8")
     assert "введённая плотность = 2" in report and "ккал/кг = 191.204" in report
+    # Close input values must stay distinguishable in the text report.
+    n_mass = "<Noion>P=.1,T=1000,(N0%He[220.00000000000003$1.0000000000000002]),(80%Ar),N0=20,20.000000000000004;"
+    n_moles = "<Noion>P=.1,T=1000,[He]=N0,[Ar]=1,N0=.5,.5000000000000001;"
+    for source, expected in ((n_mass, [20, 20.000000000000004]), (n_moles, [.5, .5000000000000001])):
+        text = job(source, "--dos-output").stdout.decode("utf-8")
+        actual = [float(line.split("N0 = ")[1].split()[0])
+                  for line in text.splitlines() if line.startswith("Переменные состава:")]
+        assert actual == expected
+        if source == n_mass:
+            assert "He: исходно 20.000000000000004%" in text
+            assert "энергия компонента, кДж/кг = 220.00000000000003" in text
+            assert "введённая плотность = 1.0000000000000002" in text
+    ions = "<Ion>P=.1,T=3000,[He]=1,[Ar]=1,FIX=+1*Ar-.10000000000000002,+1*He-.1;"
+    report = job(ions, "--dos-output").stdout.decode("utf-8")
+    assert "+1*Ar (Ar+) = 0.10000000000000002 +1*He (He+) = 0.1" in report
     portions = "<Noion>P=.1,T=1000,(40%H2O),(60%H2O);"
     portion_input = parsed(job(portions), 0)["input"]
     assert [(c["formula"], c["original_percent"], c["normalized_percent"])
