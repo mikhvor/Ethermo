@@ -3212,6 +3212,17 @@ static void merge_nosol_info(NoSolData& metadata,const NoSolData& point) {
     if(point.carbon_model)metadata.carbon_model=point.carbon_model;
 }
 
+// The last K/Na condensate fit may continue down to the gas data,
+// never below them. Use the same closed interval for hints and solves.
+static std::pair<double,double> nosol_alkali_bounds(const DosPhaseCatalog& catalog) {
+    double lower=0,upper=std::numeric_limits<double>::infinity();
+    for(const auto& row:catalog.species) {
+        if(!row.condensed)lower=std::max(lower,row.intervals.front().minimum_K);
+        upper=std::min(upper,row.intervals.back().maximum_K);
+    }
+    return {lower,upper};
+}
+
 struct NoSolSource {
     bool nasa{};
     const DosPhaseCatalog* bas{};
@@ -3620,11 +3631,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             inner.nosol_catalog.reset();
             // The checked upper fits describe liquid continuation. Neither
             // gas intervals nor the original grouped catalog are extended.
-            double lower=0,upper=std::numeric_limits<double>::infinity();
-            for(const auto& row:catalog.species) {
-                if(!row.condensed)lower=std::max(lower,row.intervals.front().minimum_K);
-                upper=std::min(upper,row.intervals.back().maximum_K);
-            }
+            const auto [lower,upper]=nosol_alkali_bounds(catalog);
             if(inverse && opts.uv_temperature_auto)minimum=std::min(minimum,lower);
             if(!inverse || (minimum>=lower && maximum<=upper)) {
                 const auto grid=dos_point_layout(job);
@@ -5580,7 +5587,16 @@ static void suggest_temperature_ranges(DosResult& result,const DosJob& job,const
         }
     }
     std::vector<std::pair<double,double>> trials;
+    const auto alkali=nosol_equilibrium && job.nosol_catalog && result.job.local_astra_catalog_source=="ASTRA.BAS"
+        ? std::optional{nosol_alkali_bounds(*job.nosol_catalog)} : std::nullopt;
     for(const auto& [lo,hi]:bands) {
+        // A broad band crossing the gas cutoff switches the whole trial
+        // to NASA. First check its covered portion with the original BAS
+        // model. Keep the broad band for other compositions in the grid.
+        if(alkali && (lo<alkali->first || hi>alkali->second)) {
+            const double start=std::max(lo,alkali->first),end=std::min(hi,alkali->second);
+            if(start<end && (start<opts.t_min || end>opts.t_max))trials.emplace_back(start,end);
+        }
         const auto lower=(std::max)(lo,minimum), upper=(std::min)(hi,maximum);
         if(lower<upper && (lower<opts.t_min || upper>opts.t_max))trials.emplace_back(lower,upper);
     }

@@ -3662,6 +3662,29 @@ void check_nosol_alkali(const std::filesystem::path& path) {
                   below.points.at(0).temperature_hint && std::abs(below.points[0].temperature_hint->temperature_K-900)<.001 &&
                   below.no_sol && below.no_sol->minimum_K<300,
                   "NoSol automatic V,U search lost the liquid below 1000 K");
+            const double lower=298.14996337890625;
+            for(const auto& [axes,expected]:std::vector<std::pair<std::string,double>>{
+                    {"V=.01,U=-1120.3876781722547,[K]=1;",lower},
+                    {"V=.01,S=.410676074162868,[K]=1;",299.},
+                    {"V=.01,S=1.1327897472415891,[Na]=1,DEL=Na2;",299.},
+                    {"V=.01,S=.67805799242727838,[K]=1,[Na]=1,DEL=NaK;",299.}}) {
+                const auto input=prepare(axes);
+                DosOptions automatic;
+                automatic.uv_temperature_auto=input.uv;
+                const auto hinted=execute_dos(input,automatic,nasa_species());
+                const auto& hint=hinted.points.at(0).temperature_hint;
+                check(hint && hint->lower_K==lower && hint->upper_K==300 && !hint->nasa_fallback &&
+                      std::abs(hint->temperature_K-expected)<.00001 &&
+                      dos_report(hinted).find("полиномы конденсатов продолжены")!=std::string::npos,
+                      "NoSol lost the BAS gas cutoff, verified interval or extrapolation warning");
+                DosOptions manual;
+                manual.temperature_bounds_explicit=true;
+                manual.t_min=300;manual.t_max=1000;
+                const auto bounded=execute_dos(input,manual,nasa_species());
+                const auto& point=bounded.points.at(0);
+                check(!point.temperature_hint && !point.uv_result && !point.vs_result,
+                      "NoSol ignored an explicit lower temperature bound");
+            }
         }
         const auto job=prepare("V=.0001,T=500,2201,2301,(40%K),(60%Na);");
         const auto direct=run(job);
