@@ -51,11 +51,16 @@ constexpr int state_import_report_id=2218, state_ions_id=2219, state_pressure_la
 constexpr int state_shock_auto_id=2222, state_cancel_id=2223, state_save_job_id=2224;
 constexpr int state_report_variant_id=2225;
 constexpr UINT_PTR state_timer_id=31;
+struct StateReports {
+    std::string text, json, error;
+    const std::string& content(bool as_json) const { return as_json ? json : text; }
+};
+StateReports state_reports;
 struct StateWork {
     std::shared_ptr<ethermo::CancellationState> cancel=std::make_shared<ethermo::CancellationState>();
     std::atomic<bool> done{false};
-    std::string text, json;
-    bool complete=false, all_points_ok=false, error=false;
+    StateReports reports;
+    bool complete=false, failed=false, all_points_ok=false, error=false;
     size_t generation=0;
 };
 std::shared_ptr<StateWork> state_work;
@@ -66,7 +71,7 @@ bool closing=false;
 std::optional<ethermo::GridResult> current_grid;
 std::string current_payload;
 std::optional<ethermo::CommandOutput> advanced_output;
-std::string fuel_text, fuel_json, state_text, state_json;
+std::string fuel_text, fuel_json;
 std::optional<ethermo::DosDecodedText> loaded_dos_document;
 std::vector<ethermo::DosDecodedText> loaded_report_documents;
 HFONT dos_font=nullptr;
@@ -417,8 +422,11 @@ void page_layout(HWND window, const std::vector<PageControl>& controls) {
 }
 void render_simple(HWND window, bool fuel) {
     const int report=fuel?fuel_report_id:state_report_id, json=fuel?fuel_json_id:state_json_id;
-    const auto& text=fuel?fuel_text:state_text; const auto& raw=fuel?fuel_json:state_json;
-    const auto value=display_lines(IsDlgButtonChecked(window,json)==BST_CHECKED && !raw.empty()?raw:text);
+    const bool as_json=IsDlgButtonChecked(window,json)==BST_CHECKED;
+    const auto& content=fuel ? (as_json && !fuel_json.empty() ? fuel_json : fuel_text)
+                             : state_reports.content(as_json);
+    if(!fuel) EnableWindow(GetDlgItem(window,state_save_id),!content.empty());
+    const auto value=display_lines(!fuel && content.empty() ? state_reports.error : content);
     HWND edit=GetDlgItem(window,report);
     if(!SetWindowTextW(edit,value.c_str()) || GetWindowTextLengthW(edit)!=static_cast<int>(value.size())) {
         SetWindowTextW(edit,L"Ошибка отображения полного отчёта; результат сохранён в памяти.");
@@ -427,7 +435,7 @@ void render_simple(HWND window, bool fuel) {
 void invalidate_simple(HWND window, bool fuel) {
     const int report=fuel?fuel_report_id:state_report_id, save=fuel?fuel_save_id:state_save_id;
     if(!GetDlgItem(window,report)) return;
-    if(fuel) {++fuel_generation; fuel_text.clear();fuel_json.clear();} else {++state_generation; if(state_work) state_work->cancel->cancel(); state_text.clear();state_json.clear();}
+    if(fuel) {++fuel_generation; fuel_text.clear();fuel_json.clear();} else {++state_generation; if(state_work) state_work->cancel->cancel(); state_reports={};}
     render_simple(window,fuel);EnableWindow(GetDlgItem(window,save),FALSE);
     SetDlgItemTextW(window,fuel?fuel_status_id:state_status_id,L"Данные изменены — выполните расчёт заново.");
 }
@@ -518,7 +526,7 @@ void calculate_fuel(HWND window) {
 void calculate_state(HWND window) {
     if(state_work) return;
     ++state_generation;
-    state_text.clear(); state_json.clear(); render_simple(window,false);
+    state_reports={}; render_simple(window,false);
     EnableWindow(GetDlgItem(window,state_save_id),FALSE); SetDlgItemTextW(window,state_status_id,L"Выполняется расчёт…"); UpdateWindow(window);
     try {
         const bool dos=IsDlgButtonChecked(window,state_dos_radio_id)==BST_CHECKED;
@@ -562,13 +570,27 @@ void calculate_state(HWND window) {
                     if(dos) result.encoding=encoding;
                     result.report_input_index=report_index;
                     result.report_input_count=report_count;
-                    work->text=ethermo::dos_report(result); work->json=ethermo::dos_json(result);
+                    // PrC and other display conversions can fail even though
+                    // the underlying states are representable in JSON.
+                    auto& reports=work->reports;
+                    try { reports.text=ethermo::dos_report(result); }
+                    catch(const std::exception& e) {
+                        reports.error=std::string("Текстовый отчёт недоступен. ")+e.what();
+                    }
+                    try { reports.json=ethermo::dos_json(result); }
+                    catch(const std::exception& e) {
+                        if(!reports.error.empty())reports.error+="\n";
+                        reports.error+=std::string("Отчёт JSON недоступен. ")+e.what();
+                    }
+                    if(reports.text.empty() && !reports.json.empty())reports.error+="\nВыберите JSON для просмотра и сохранения.";
+                    if(reports.json.empty() && !reports.text.empty())reports.error+="\nСнимите флажок JSON для просмотра и сохранения.";
                     work->complete=result.status=="complete";
+                    work->failed=result.status=="failed";
                     work->all_points_ok=!result.points.empty() &&
                         std::all_of(result.points.begin(),result.points.end(),
                                     [](const auto& p){return p.has_full_result();});
-                } catch(const std::exception& e) {work->error=true;work->text=std::string("Ошибка: ")+e.what();}
-                  catch(...) {work->error=true;work->text="Ошибка расчёта";}
+                } catch(const std::exception& e) {work->error=true;work->reports.error=std::string("Ошибка: ")+e.what();}
+                  catch(...) {work->error=true;work->reports.error="Ошибка расчёта";}
                 work->done.store(true,std::memory_order_release);
             });
         } catch(...) {KillTimer(window,state_timer_id);throw;}
@@ -577,7 +599,7 @@ void calculate_state(HWND window) {
         EnableWindow(GetDlgItem(window,fuel_calculate_id),FALSE);
         EnableWindow(GetDlgItem(window,calculate_id),FALSE);
         EnableWindow(GetDlgItem(window,state_cancel_id),TRUE);
-    } catch(const std::exception& e) {state_text=std::string("Ошибка: ")+e.what();render_simple(window,false);SetDlgItemTextW(window,state_status_id,L"Ошибка задания");}
+    } catch(const std::exception& e) {state_reports.error=std::string("Ошибка: ")+e.what();render_simple(window,false);SetDlgItemTextW(window,state_status_id,L"Ошибка задания");}
 }
 DWORD save_file_safely(const std::filesystem::path& selected,const std::string& content) {
     auto directory=selected.parent_path(); if(directory.empty()) directory=L".";
@@ -620,7 +642,7 @@ DWORD save_file_safely(const std::filesystem::path& selected,const std::string& 
 }
 void save_simple(HWND window,bool fuel) {
     const bool as_json=IsDlgButtonChecked(window,fuel?fuel_json_id:state_json_id)==BST_CHECKED;
-    const auto content=fuel?(as_json?fuel_json:fuel_text):(as_json?state_json:state_text);
+    const auto content=fuel?(as_json?fuel_json:fuel_text):state_reports.content(as_json);
     const auto generation=fuel?fuel_generation:state_generation;
     const int status=fuel?fuel_status_id:state_status_id;
     if(content.empty()) {SetDlgItemTextW(window,status,L"Нет результата для сохранения");return;}
@@ -881,7 +903,7 @@ void create_astra_pages(HWND window) {
     // Initial edit control notifications do not represent a user's choice.
     state_temperature_bounds_edited=false;
     btn(false,state_ions_id,L"Учитывать ионы",BS_AUTOCHECKBOX,405,165,180);
-    auto solutions=btn(false,0,L"Растворы недоступны",BS_AUTOCHECKBOX,600,165,220);EnableWindow(solutions,FALSE);
+    txt(false,L"Растворы в DOS-задании — MX1 и MX2",600,170,340);
     txt(false,L"Продукты (пусто: авто)",15,200,150);box(false,state_candidates_id,L"",165,196,775);
     add(false,L"EDIT",L"<Noion>\r\nP=0.1,T=3000,[H]=2,[O]=1;",state_job_id,WS_TABSTOP|ES_MULTILINE|ES_AUTOVSCROLL|ES_AUTOHSCROLL|WS_VSCROLL|WS_HSCROLL,15,230,925,75);
     auto encoding=add(false,L"COMBOBOX",L"",state_encoding_id,WS_TABSTOP|CBS_DROPDOWNLIST,15,315,110,100);
@@ -999,11 +1021,16 @@ LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lpar
             EnableWindow(GetDlgItem(window,state_cancel_id),FALSE);
             if(closing) {DestroyWindow(window);return 0;}
             if(work->generation==state_generation) {
-                state_text=std::move(work->text);state_json=std::move(work->json);render_simple(window,false);
-                EnableWindow(GetDlgItem(window,state_save_id),!state_json.empty());
+                state_reports=std::move(work->reports);
+                render_simple(window,false);
                 SetDlgItemTextW(window,state_status_id,work->cancel->cancelled() && !work->complete?
                     (work->error?L"Расчёт отменён":L"Расчёт отменён; частичные результаты доступны в отчёте."):
-                    work->error?L"Ошибка задания":work->complete?L"Расчёт завершён; ограничения указаны в отчёте.":
+                    work->error?L"Ошибка задания":
+                    state_reports.text.empty() && state_reports.json.empty()?L"Не удалось сформировать отчёты.":
+                    state_reports.text.empty()?L"Результаты доступны только в JSON.":
+                    state_reports.json.empty()?L"Результаты доступны только в текстовом отчёте.":
+                    work->failed?L"Нет рассчитанных точек. Причины указаны в отчёте.":
+                    work->complete?L"Расчёт завершён. Ограничения указаны в отчёте.":
                     work->all_points_ok?L"Все точки рассчитаны. Проверьте ограничения и предупреждения в отчёте.":
                     L"Расчёт неполный. Проверьте результаты отдельных точек в отчёте.");
             }

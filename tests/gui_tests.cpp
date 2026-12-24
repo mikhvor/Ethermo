@@ -138,8 +138,8 @@ int wmain(int argc,wchar_t** argv) {
   SendMessageW(tabs,WM_KEYDOWN,VK_RIGHT,0);
   require(TabCtrl_GetCurSel(tabs)==1 && IsWindowVisible(GetDlgItem(win,2203)),"state page did not activate");
   HWND ions=GetDlgItem(win,2219);
-  HWND solutions=FindWindowExW(win,nullptr,L"BUTTON",L"\u0420\u0430\u0441\u0442\u0432\u043e\u0440\u044b \u043d\u0435\u0434\u043e\u0441\u0442\u0443\u043f\u043d\u044b");
-  require(ions && solutions && IsWindowEnabled(ions) && !IsWindowEnabled(solutions),"state feature availability");
+  HWND solutions=FindWindowExW(win,nullptr,L"Static",L"\u0420\u0430\u0441\u0442\u0432\u043e\u0440\u044b \u0432 DOS-\u0437\u0430\u0434\u0430\u043d\u0438\u0438 \u2014 MX1 \u0438 MX2");
+  require(ions && solutions && IsWindowEnabled(ions) && IsWindowVisible(solutions),"state feature availability");
   set_control(win,2209,L"H2,O2,H,O,OH,H2O");
   calculate_state_and_wait(win);
   auto state_report=read_control(win,2216);
