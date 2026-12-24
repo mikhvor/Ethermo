@@ -289,7 +289,7 @@ static IdealTPResult solve_ideal_tp_once(const IdealTPRequest& request,const std
  checkpoint();return out;
 }
 std::optional<double> detail::binary_phase_residual(const Result& state,std::size_t offset,
-        const std::vector<Species>& data,const CalculationBudget* budget) {
+        const std::vector<Species>& data,const CalculationBudget* budget,bool projected) {
     // The pure solver already verified the gas, charge and material balances.
     // Recover element potentials from neutral atomic gases to recheck all
     // condensed phases with the stricter MX stability margin.
@@ -341,7 +341,7 @@ std::optional<double> detail::binary_phase_residual(const Result& state,std::siz
         } else if(member || log_activity>=-1e-8)return {};
     }
     // Smaller cores have their own trace projection in solve_ideal_tp.
-    if(total==0 && (std::count(coupled.begin(),coupled.end(),true)<=3 || !(sum<std::exp(-1e-8))))return {};
+    if(total==0 && ((!projected && std::count(coupled.begin(),coupled.end(),true)<=3) || !(sum<std::exp(-1e-8))))return {};
     return residual;
 }
 bool detail::stable_without_binary(const Result& state,std::size_t offset,

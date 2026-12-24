@@ -1883,6 +1883,54 @@ void check_single_component_solutions(const std::filesystem::path& path) {
     }
 }
 
+void check_compound_coexistence(const std::filesystem::path& path) {
+    // At equilibrium with spinel the two activities obey
+    // x(1-x)=exp((g_spinel-g_alumina-g_magnesia)/RT).
+    const double fractions[]={.000598693915,.006422886552,.026793255756,
+                              .075589619437,.109049622376,.160497201113};
+    const double spinel[]={3.91946,3.884,3.75313,3.38857,3.08599,2.50440};
+    for(const std::string mode:{"Noion","Ion"})for(bool volume:{false,true})for(bool reverse:{false,true}) {
+        const auto run=[&](const std::string& feed) {
+            auto job=parse_dos("<"+mode+">"+(volume?"V=.1,":"P=.1,")+"T=400,600,850,1200,1400,1700,"+feed);
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            return execute_dos(job,{},nasa_species());
+        };
+        const auto report=run(reverse?"(40%MgO),(40%Al2O3),(20%Ar),MX2=K*MgO,K*Al2O3;":
+                                     "(40%Al2O3),(40%MgO),(20%Ar),MX1=K*Al2O3,K*MgO;");
+        check(report.job.mx_catalog && report.points.size()==6,"MX spinel catalog or grid");
+        for(size_t i=0;i<6;++i) {
+            const auto& state=direct_state(report.points.at(i));
+            const double a=amount(state,"Al2O3(c)"),b=amount(state,"MgO(c)");
+            check(std::abs(a/(a+b)-fractions[i])<1e-10 &&
+                  std::abs(amount(state,"MgAl2O4(c)")-spinel[i])<.0002 &&
+                  state.max_kkt_residual<=1e-9 && state.ionized==(mode=="Ion"),"MX spinel phase split");
+            const auto& props=state.properties;
+            double h=0,s=0,cp=0;
+            ElementVector atoms{};
+            for(const auto& item:state.amounts) {
+                const auto& row=find_species(report.job.mx_catalog->species,item.name);
+                const bool member=item.name=="Al2O3(c)" || item.name=="MgO(c)";
+                check(item.solution_group==(member?(reverse?2:1):0),"MX spinel group mapping");
+                if(!item.moles)continue;
+                for(size_t e=0;e<element_count;++e)atoms[e]+=row.atoms[e]*item.moles;
+                const auto q=nasa_properties(row,state.temperature_K);
+                double log_activity=0;
+                if(member)log_activity=std::log(item.moles/(a+b));
+                else if(!item.condensed)log_activity=std::log(item.moles)+
+                    std::log(gas_constant*state.temperature_K/(props.ideal_gas_volume_m3*standard_pressure));
+                h+=item.moles*q.h_J_mol;
+                s+=item.moles*(q.s_J_mol_K-gas_constant*log_activity);
+                cp+=item.moles*q.cp_J_mol_K;
+            }
+            for(size_t e=0;e<element_count;++e)
+                check(std::abs(atoms[e]-report.job.elements[e])<1e-9,"MX spinel element balance");
+            check(std::abs(h-props.enthalpy_J)<1e-5 && std::abs(s-props.entropy_J_per_K)<1e-8 &&
+                  std::abs(cp-props.frozen_heat_capacity_J_per_K)<1e-8 &&
+                  std::abs(h-state.temperature_K*s-props.gibbs_energy_J)<1e-5,"MX spinel properties");
+        }
+    }
+}
+
 void check_compound_activities(const std::filesystem::path& path) {
     // At low temperature two bulk carbonates leave vapor balances far
     // below the scale of their amounts. Check the original properties
@@ -4275,6 +4323,7 @@ void check_installed(const std::filesystem::path& path) {
         check_metal_solutions(path);
         check_compound_solutions(path);
         check_compound_activities(path);
+        check_compound_coexistence(path);
         check_single_component_solutions(path);
         for(const std::string element:{"Dy","Ho","Tm"}) {
             auto job=parse_dos("<Ion>P=.1,T=4000,5000,6000,["+element+"]=1;");

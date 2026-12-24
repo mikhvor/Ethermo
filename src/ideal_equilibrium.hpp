@@ -106,7 +106,7 @@ auto retry_binary_volume(Kernel& kernel,const Phases& phases,std::vector<double>
 // Check active chemical potentials and all inactive affinities from
 // atomic gas amounts, using the original unshifted thermodynamic data.
 std::optional<double> binary_phase_residual(const Result&,std::size_t offset,
-    const std::vector<Species>&,const CalculationBudget* budget);
+    const std::vector<Species>&,const CalculationBudget* budget,bool projected=false);
 // Given a verified pure-phase result, check the two consecutive condensed
 // components at offset and offset+1 as a single absent ideal solution.
 bool stable_without_binary(const Result&,std::size_t offset,const std::vector<Species>&,

@@ -5,6 +5,113 @@
 
 namespace ethermo::detail {
 
+// A competing pure phase C can have the composition a A + b B of the
+// two MX members. In coexistence their chemical potentials require
+// a log(x) + b log(1-x) = (gC - a gA - b gB)/(RT). On the branch
+// x/(1-x) < a/b, C and B form an independent basis. Solve with those
+// columns, then recover the split and verify all original activities.
+inline std::optional<std::array<double,2>> compound_coefficients(
+        const ElementVector& a,const ElementVector& b,const ElementVector& c) {
+    for(size_t i=0;i<element_count;++i)if(a[i]>0)for(size_t j=0;j<element_count;++j) {
+        const double det=a[i]*b[j]-a[j]*b[i];
+        if(det==0)continue;
+        const double p=(c[i]*b[j]-c[j]*b[i])/det,q=(a[i]*c[j]-a[j]*c[i])/det;
+        if(!(p>0 && q>0) || std::floor(p)!=p || std::floor(q)!=q)return {};
+        for(size_t e=0;e<element_count;++e)if(c[e]!=p*a[e]+q*b[e])return {};
+        return std::array<double,2>{p,q};
+    }
+    return {};
+}
+
+template<class SolvePure>
+std::optional<IdealTPResult> compound_coexistence(const IdealTPRequest& input,
+        const IdealTPRequest& pure,const std::vector<Species>& original,
+        const std::vector<const Species*>& ordered,const std::vector<int>& active,
+        size_t first,size_t omit,size_t other,double a,double b,bool ionized,
+        std::optional<double> volume,SolvePure solve_pure) {
+    const size_t keep=first+(omit==first);
+    const double t=input.temperature_K;
+    const auto left=nasa_properties(original[omit],t),right=nasa_properties(original[keep],t);
+    const auto compound=nasa_properties(original[other],t);
+    const double target=compound.g_rt-a*left.g_rt-b*right.g_rt;
+    const auto affinity=[&](double ratio){
+        const double tail=std::log1p(std::exp(-std::abs(ratio)));
+        return a*(std::min(0.,ratio)-tail)+b*(-std::max(0.,ratio)-tail)-target;
+    };
+    // Near the maximum a small error in the affinity can move the root
+    // enough to change the sign of the recovered compound amount.
+    const double margin=std::max(1e-10,128*std::numeric_limits<double>::epsilon()*
+        (1+std::abs(compound.g_rt)+a*std::abs(left.g_rt)+b*std::abs(right.g_rt)));
+    const double start=std::log(std::numeric_limits<double>::min()),peak=std::log(a/b);
+    if(!(affinity(start)<-margin && affinity(peak)>margin))return {};
+    const auto upper_ratio=[&](double level){
+        double lo=start,hi=peak;
+        for(int k=0;k<64;++k) {
+            if(input.budget)input.budget->checkpoint();
+            const double mid=(lo+hi)*.5;
+            if(affinity(mid)>level)hi=mid;else lo=mid;
+        }
+        return std::exp(hi);
+    };
+    const double ratio=upper_ratio(0),upper=upper_ratio(margin),log_keep=-std::log1p(ratio);
+    if(!(ratio>0 && upper>=ratio && 1-upper*b/a>1e-8))return {};
+    auto reduced=pure;
+    reduced.condensed_groups.erase(reduced.condensed_groups.begin()+(omit-pure.gas_species.size()));
+    auto data=original;
+    for(auto& range:data[keep].intervals)range.coefficients[8]-=log_keep;
+    data.erase(data.begin()+omit);
+    auto out=solve_pure(reduced,ionized,volume,data,true);
+    auto& state=out.result;
+    auto& n=state.amounts;
+    n.insert(n.begin()+omit,Amount{original[omit].name,true,0});
+    const double excess=n[keep].moles,bound=n[other].moles;
+    if(!(excess>0 && bound>0 && bound-excess*upper/(a-upper*b)>1e-10*bound))return {};
+    const double retained=excess/(1-ratio*b/a),restored=ratio*retained;
+    const double remaining=bound-restored/a;
+    if(!(remaining>1e-10*bound && restored>=std::numeric_limits<double>::min()))return {};
+
+    // Replace the reduced amounts and their extensive contributions.
+    // The gas and every other pure phase are unchanged.
+    n[omit].moles=restored;
+    n[keep].moles=retained;
+    n[other].moles=remaining;
+    const auto checked=binary_phase_residual(state,first,original,input.budget);
+    if(!checked)return {};
+    state.max_kkt_residual=std::max(*checked,state.max_kkt_residual);
+    if(!(state.max_kkt_residual<=1e-9))return {};
+    ElementVector totals{};
+    double gas=0;
+    std::vector<const Species*> present;
+    out.phase_indices.clear();
+    for(size_t i=0;i<n.size();++i) {
+        if(input.budget)input.budget->checkpoint();
+        if(n[i].name!=original[i].name || !std::isfinite(n[i].moles))return {};
+        if(!n[i].condensed)gas+=n[i].moles;
+        else if(i!=omit && n[i].moles>0)present.push_back(ordered[i]);
+        for(int e:active)totals[e]+=n[i].moles*original[i].atoms[e];
+        out.phase_indices.push_back(n[i].condensed ? i+1-pure.gas_species.size()-(i>first) : 0);
+    }
+    if(!(gas>0) || !independent_condensates(present,input.element_moles))return {};
+    for(int e:active) {
+        state.element_residuals_mol[e]=totals[e]-input.element_moles[e];
+        if(!(std::abs(state.element_residuals_mol[e])<=1e-9*input.element_moles[e]))return {};
+    }
+    Request req{t,volume?0.:input.pressure_Pa,input.element_moles,{},ionized,volume};
+    req.budget=input.budget;
+    check_binary_traces(req,input,active,{},ordered,state,gas);
+    const double extent=restored/a;
+    auto& props=state.properties;
+    props.enthalpy_J+=extent*(a*left.h_J_mol+b*right.h_J_mol-compound.h_J_mol);
+    props.frozen_heat_capacity_J_per_K+=extent*(a*left.cp_J_mol_K+b*right.cp_J_mol_K-compound.cp_J_mol_K);
+    props.entropy_J_per_K+=extent*(a*(left.s_J_mol_K-gas_constant*(std::log(ratio)+log_keep))+
+        b*(right.s_J_mol_K-gas_constant*log_keep)-compound.s_J_mol_K);
+    const double gibbs=props.enthalpy_J-t*props.entropy_J_per_K;
+    if(!std::isfinite(gibbs) || !std::isfinite(props.frozen_heat_capacity_J_per_K) ||
+       std::abs(gibbs-props.gibbs_energy_J)>1e-9*(1+std::abs(props.enthalpy_J)+std::abs(gibbs)))return {};
+    props.gibbs_energy_J=gibbs;
+    return out;
+}
+
 // At a specified ideal mole fraction x, the condensed member has
 // g/(RT) = g0/(RT) + log(x). A pure-phase calculation with these two
 // activities keeps the independent vapor balances even when the joint
@@ -48,6 +155,22 @@ std::optional<IdealTPResult> binary_activity_retry(const IdealTPRequest& input,
         if(!std::isfinite(capacity[i]) || !(capacity[i]>0))return {};
     }
 
+    for(size_t other=input.gas_species.size();other<trial.size();++other) {
+        if(input.budget)input.budget->checkpoint();
+        if(other==first || other==first+1)continue;
+        const auto weights=compound_coefficients(trial[first].atoms,trial[first+1].atoms,trial[other].atoms);
+        if(!weights)continue;
+        for(size_t side=0;side<2;++side) {
+            try {
+                auto split=compound_coexistence(input,pure,trial,ordered,active,first,first+side,other,
+                    (*weights)[side],(*weights)[1-side],ionized,volume,solve_pure);
+                if(split)return split;
+            } catch(const std::runtime_error&) {
+                // A failed reduced basis does not rule out the opposite branch.
+            }
+        }
+    }
+
     double ratio=std::log(capacity[0])-std::log(capacity[1]);
     double lo=-INFINITY,hi=INFINITY,previous=0,previous_error=0;
     unsigned iterations=0;
@@ -68,7 +191,16 @@ std::optional<IdealTPResult> binary_activity_retry(const IdealTPRequest& input,
         iterations+=state.iterations;
         const double left=state.amounts.at(first).moles,right=state.amounts.at(first+1).moles;
         if(left==0 && right==0) {
-            if(!stable_without_binary(state,first,data,input.budget))return {};
+            double gas=0;
+            for(const auto& item:state.amounts)if(!item.condensed)gas+=item.moles;
+            Request req{t,volume?0.:input.pressure_Pa,input.element_moles,{},ionized,volume};
+            req.budget=input.budget;
+            if(active.size()==3)verify_solution_traces(req,active,ordered,state);
+            else check_binary_traces(req,input,active,{},ordered,state,gas);
+            const auto checked=binary_phase_residual(state,first,data,input.budget,true);
+            if(!checked)return {};
+            state.max_kkt_residual=std::max(*checked,state.max_kkt_residual);
+            if(!(state.max_kkt_residual<=1e-9))return {};
             for(size_t j=first+1;j<out.phase_indices.size();++j)--out.phase_indices[j];
             state.iterations=iterations;
             return out;
