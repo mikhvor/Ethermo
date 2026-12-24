@@ -2106,6 +2106,27 @@ void check_alkali_solution_fixed_vapor(const std::filesystem::path& path) {
             }
         }
     }
+    // These pairs of DOS spellings give identical states in DOSBox.
+    for(const std::string name:{"K*Na","12*Na","Ar9,Na2","+2*Ar,Na2","Na2"}) {
+        const auto report=calculate("<Noion>P=.1,T=850,1000,1200,[Ar]=1,[K]=1,[Na]=1,"
+                                    "MX1=K*K,FIX=K-.001,DEL="+name+";");
+        const bool condensed=name=="K*Na" || name=="12*Na";
+        check(report.excluded_species==std::vector<std::string>{condensed?"Na(c)":"Na2"} &&
+              report.points.size()==3,"MX DEL list did not retain only the active exclusion");
+        const auto ignored=std::any_of(report.warnings.begin(),report.warnings.end(),
+            [](const std::string& w){return w.find("DEL=Ar9")!=std::string::npos;});
+        check(ignored==(name=="Ar9,Na2"),"missing or spurious MX DEL warning");
+        for(size_t i=0;i<report.points.size();++i) {
+            const auto& state=direct_state(report.points[i]);
+            const double gas_del[]={516.181,927.013,1750.34};
+            const double phase_del[]={1312.52,1534.47,1731.79};
+            const auto& excluded=report.excluded_species.front();
+            check(std::none_of(state.amounts.begin(),state.amounts.end(),
+                  [&](const auto& a){return a.name==excluded;}) &&
+                  std::abs(state.properties.enthalpy_J/1000-(condensed?phase_del[i]:gas_del[i]))<.04,
+                  "MX DEL changed source or did not match DOSBox enthalpy");
+        }
+    }
     // DOSBox P,I / V,U / P,S / V,S controls from the same feed. In
     // particular, the entropies include K at its actual partial pressure.
     const char* axes[]{"P=.1,I=720.784","V=.01,U=524.774","P=.1,S=3.99273","V=.01,S=3.51048"};

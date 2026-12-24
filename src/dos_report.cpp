@@ -963,7 +963,7 @@ std::unique_ptr<DosJob> skip_missing_gases(const DosJob& job,const std::vector<S
     const bool shock=job.shock && !job.no_sol;
     const bool nozzle=!job.shock && !job.no_sol && job.mixtures.empty() &&
         (job.nozzle_ratio_kind || !job.nozzle_conditions_MPa.empty() || !job.nozzle_exit_pressures_MPa.empty());
-    if(job.exclusions.empty() || (!shock && !nozzle && !ordinary_or_fuel_equilibrium(job)) || job.astra_overlay_database ||
+    if(job.exclusions.empty() || (!shock && !nozzle && job.mixtures.empty() && !ordinary_or_fuel_equilibrium(job)) || job.astra_overlay_database ||
        (job.astra_user_database && job.local_astra_catalog_source!="ASTRA.BAS") ||
        &supplied!=&nasa_species())return {};
     std::unique_ptr<DosJob> filtered;
@@ -983,7 +983,8 @@ std::unique_ptr<DosJob> skip_missing_gases(const DosJob& job,const std::vector<S
             if(!krb && !known(supplied) && !known(identities) && !known(job.inactive_bas_exclusions) &&
                (!job.astra_user_species || !known(*job.astra_user_species)) &&
                (!job.ionized_bas_species || !known(*job.ionized_bas_species)) &&
-               (!job.inverse_bas_species || !known(*job.inverse_bas_species))) {
+               (!job.inverse_bas_species || !known(*job.inverse_bas_species)) &&
+               (!job.mx_catalog || (!known(job.mx_catalog->species) && !known(job.mx_catalog->inactive_exclusions)))) {
                 if(!filtered) {
                     filtered=std::make_unique<DosJob>(job);
                     filtered->exclusions.resize(i);
@@ -1073,8 +1074,8 @@ void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosR
         }
         if(matches.size()>1 && excluded.condensed && !excluded.charge &&
            (&catalog==&nasa_species() || job.astra_overlay_database) &&
-           ordinary_or_fuel_equilibrium(job) && !job.astra_user_database &&
-           !job.ionized_bas_species && consecutive_phases(matches,catalog)) {
+           (ordinary_or_fuel_equilibrium(job) || (!job.mixtures.empty() && std::string_view(operation)=="DEL")) &&
+           !job.astra_user_database && !job.ionized_bas_species && consecutive_phases(matches,catalog)) {
             result.condensed_phases.emplace(matches.front(),matches);
             return matches.front();
         }
@@ -1083,7 +1084,8 @@ void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosR
     };
     // BAS jobs have already checked both directories. With standalone
     // NASA keep the report's input names aligned with accepted DEL names.
-    const bool noion=!job.ionized && ordinary_or_fuel_equilibrium(job) && job.local_astra_catalog_source.empty() &&
+    const bool noion=!job.ionized && (ordinary_or_fuel_equilibrium(job) || !job.mixtures.empty()) &&
+                     job.local_astra_catalog_source.empty() &&
                      !job.astra_user_database && !job.astra_overlay_database;
     if(noion)result.job.exclusions.clear();
     for(const auto& excluded:job.exclusions) {
@@ -3226,13 +3228,16 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
     const bool nosol_from_bas=liquid_source && liquid_source->bas;
     CalculationBudget external_budget(checks.deadline, {}, cancellation);
     external_budget.checkpoint();
+    // Ignore unavailable DEL gases before probing the MX catalog. An
+    // absent neutral must not switch an otherwise valid BAS job to NASA.
+    const auto filtered=skip_missing_gases(submitted,supplied_data,&external_budget);
     std::optional<DosJob> selected_mx;
     std::map<double,std::string> mx_nasa_temperatures;
     if(submitted.mx_catalog) {
         if(submitted.mixtures.empty() || submitted.astra_user_species || submitted.ionized_bas_species || submitted.inverse_bas_species ||
            submitted.installed_astra_overlay || !opts.candidates.empty() || &supplied_data!=&nasa_species())
             throw std::runtime_error("MX: conflicting catalog or manual product list");
-        selected_mx=submitted;
+        selected_mx=filtered ? *filtered : submitted;
         auto& selected=*selected_mx;
         const auto& catalog=*submitted.mx_catalog;
         selected.local_astra_index=catalog.index;
@@ -3289,7 +3294,6 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             selected.warnings.push_back("MX: "+reason+" Для всего задания используется встроенная база NASA.");
         }
     }
-    const auto filtered=skip_missing_gases(submitted,supplied_data,&external_budget);
     const DosJob& job=selected_mx ? *selected_mx : filtered ? *filtered : submitted;
     if((job.astra_user_database && job.astra_overlay_database) ||
        ((job.astra_user_database || job.astra_overlay_database) != bool(job.astra_user_species)))

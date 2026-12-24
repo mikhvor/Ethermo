@@ -2398,6 +2398,22 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     series=parsed(job(f"<Noion>P=.45,I={low_h:.17g},{h:.17g},[K]=1,[Na]=1,MX1=k*K,k*Na;","--t-min","1200","--t-max","1400"),0)
     assert len(series["points"])==2 and all(abs(point["result"]["tp_result"]["temperature_K"]-t)<1e-3 for point,t in zip(series["points"],(1250,1300)))
 
+    # Only the effective DEL entries may change the state. The missing
+    # neutral gets a warning, the disabled ion does not.
+    del_prefix="<Noion>P=.1,T=850,1000,1200,[Ar]=1,[K]=1,[Na]=1,MX1=K*K,FIX=K-.001,DEL="
+    reference=parsed(job(del_prefix+"Na2;"),0)
+    for absent in ("Ar9","+2*Ar"):
+        reduced=parsed(job(del_prefix+absent+",Na2;"),0)
+        assert reduced["points"]==reference["points"]
+        assert reduced["excluded_species"]==[{"input":"Na2","resolved":"Na2"}]
+        assert any("DEL="+absent in w for w in reduced["warnings"])==(absent=="Ar9")
+    for excluded in ("K*Na","12*Na"):
+        phase_del=parsed(job(del_prefix+excluded+";"),0)
+        assert phase_del["excluded_species"][0]["phases"]==["Na(cr)","Na(L)"]
+        for point in phase_del["points"]:
+            assert not {"Na(cr)","Na(L)"}.intersection(point["candidates"])
+            assert any(x.get("solution_group")=="MX1" for x in point["result"]["species"])
+
     # A fully pinned Ar carrier leaves one liquid and its saturated vapor.
     # TP and TV must agree without counting Ar as a free gas a second time.
     pinned_mix="T=1000,(3.9948%Ar),(96.0052%Na),MX1=K*Na,FIX=Ar-1;"

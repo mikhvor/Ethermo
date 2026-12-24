@@ -1541,7 +1541,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     const bool shock_gases=j.shock && !j.no_sol;
     const bool liquid_equilibrium=j.no_sol && !j.shock && nozzle_conditions.empty() && j.mixtures.empty();
     const bool optional_gas=!table_header && ((nozzle_conditions.empty() &&
-                            (ordinary_or_fuel_equilibrium(j) || shock_gases || liquid_equilibrium)) ||
+                            (ordinary_or_fuel_equilibrium(j) || shock_gases || liquid_equilibrium || !j.mixtures.empty())) ||
                             (!nozzle_conditions.empty() && !j.shock && !j.no_sol && j.mixtures.empty()));
     for(size_t i=0;i<j.exclusions.size();++i) {
         const auto& entry=j.exclusions[i];
