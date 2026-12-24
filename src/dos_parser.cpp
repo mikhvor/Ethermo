@@ -97,7 +97,7 @@ struct AstraHeader {
     struct Selector { std::size_t begin,end; };
     std::optional<Selector> incomp,inbibl;
     std::optional<AstraRecordTerminator> terminator;
-    bool noion{};
+    bool noion{},nosol{};
 
     bool skip_selector(std::size_t& pos) const {
         if(incomp && pos==incomp->begin)pos=incomp->end;
@@ -1151,7 +1151,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
             std::string n=directive_token(s,pos,s.size());
             if(n.empty())fail("expected identifier");
             try { n=directive_name(n); } catch(const std::exception& e){fail(e.what());}
-            if(table_header && (n=="NOSOL" || n=="SHOCK" || n=="FREX"))
+            if(table_header && (n=="SHOCK" || n=="FREX"))
                 fail("Inbibl/Incomp: unsupported directive "+n);
             const bool output_switch=n=="PRM"||n=="PRR"||n=="PRP"||n=="PRC"||n=="PRSI"||n=="PRTE"||n=="PRDOM"||n=="PRFULL"||n=="ION"||n=="NOION"||n=="STEP"||n=="LIST"||n=="INSI"||n=="INTE";
             const bool first_directive=directives.insert(n).second;
@@ -1170,7 +1170,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
             else if(n=="ION")j.ionized=true;
             else if(n=="NOION")j.ionized=false;
             else if(n=="SHOCK")j.shock=true;
-            else if(n=="NOSOL")j.no_sol=true;
+            else if(n=="NOSOL")j.no_sol=!table_header; // Validate private phases after END/ENDEND.
             else if(n=="FREX")j.frozen_nozzle=true;
             else if(n=="STEP")step=true;
             else if(n=="LIST")step=false;
@@ -1986,11 +1986,12 @@ AstraHeader read_astra_header(const std::string& text, std::size_t end) {
         in_group = true;
         const auto begin=++p;
         const auto token=directive_token(text,p,end);
-        // Only identify the table and whether to discard charged records.
+        // Identify the table and switches requiring its contents.
         // Parser::parse checks the full syntax, including Pr0 and ranges
         // whose first character is a digit.
         if(abbreviation_of(token,"NOION"))header.noion=true;
         if(token=="ION")header.noion=false;
+        if(abbreviation_of(token,"NOSOL"))header.nosol=true;
         const bool overlay = abbreviation_of(token, "INCOMP");
         if (overlay || abbreviation_of(token, "INBIBL")) {
             auto& selector=overlay?header.incomp:header.inbibl;
@@ -2073,6 +2074,26 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax,std::vector<siz
     auto block = parse_astra_thermo_block(std::string(records.substr(0,extent)),*header.terminator,&job.warnings);
     const bool overlay = block.terminator == AstraRecordTerminator::end;
     auto& data = block.species;
+    if(header.nosol) {
+        // END can add condensates from the base. For ENDEND, inspect the
+        // entire private table before applying DEL, FIX or a temperature
+        // filter. NoSol is inert only when no feed can form a condensate.
+        if(overlay)throw std::runtime_error("NoSol: для дополнения Incomp END не подтверждены фазы основной базы.");
+        const auto compatible=[&](const Species& row) {
+            if(!row.condensed)return false;
+            const auto matches=[&](const ElementVector& feed){return dos_species_compatible(row.atoms,feed);};
+            if(!job.composition_points.empty())
+                return std::any_of(job.composition_points.begin(),job.composition_points.end(),[&](const auto& p) {
+                    return p.elements && matches(*p.elements);
+                });
+            if(!job.fuel_points.empty())
+                return std::any_of(job.fuel_points.begin(),job.fuel_points.end(),[&](const auto& p){return matches(p.elements);});
+            return matches(job.elements);
+        };
+        const auto phase=std::find_if(data.begin(),data.end(),compatible);
+        if(phase!=data.end())throw std::runtime_error("NoSol: в частной таблице не подтверждена жидкая фаза для "+phase->name+".");
+        job.warnings.push_back("NoSol: в частной таблице нет подходящих конденсатов. Использованы исходные газовые данные.");
+    }
     const auto charged=[](const Species& row){return row.charge!=0;};
     if(header.noion) {
         // Match DEL before removing disabled rows. Multiple temperature

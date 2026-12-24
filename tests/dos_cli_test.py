@@ -674,10 +674,33 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
                 assert diagnostic_warnings(actual) == expected
                 assert actual['points'] == control['points']
                 assert actual['thermodynamic_data'] == control['thermodynamic_data']
+        for header in (f'<Noion<{mode}<NoSol>', f'<Noi<Nos<{mode}>'):
+            if marker == "END":
+                assert job(header + body).returncode == 2
+                continue
+            path.write_bytes(catalog_echo(header, conditions, rows, marker, result_tail).encode('cp866'))
+            echo = parsed(invoke(path, '--dos-report-input'), 3)
+            for actual in (parsed(job(header + body), 3), echo,
+                           parsed(job(header.replace("Inbibl","Incomp") + body), 3)):
+                assert actual["thermodynamic_data"] == control["thermodynamic_data"]
+                assert actual["points"] == control["points"]
+                assert any("NoSol" in w and "газовые" in w for w in actual["warnings"])
         for invalid in (f'3-1<{mode}', f'{mode}<1-', f'{mode}<1-2x',
-                        f'1-2<3-4<{mode}<5-6<7-8', f'{mode}<NoSol', f'Unknown<{mode}'):
+                        f'1-2<3-4<{mode}<5-6<7-8', f'{mode}<Nos<NoSol', f'Unknown<{mode}'):
             rejected = job(f'<Noion<{invalid}>' + body)
             assert rejected.returncode == 2 and rejected.stderr and not rejected.stdout, (mode, invalid)
+
+    # A private NoSol table must be gas-only for every feed, even if a
+    # later mixture is the first that could use a condensed row.
+    private_header = '<Noion<Incomp<Inbibl<NoSol>'
+    phases = '\n'.join(('', *rows, 'K*Ar,200,600,50,5,0,0,0,0,0,0;', 'ENDEND'))
+    inert = parsed(job(private_header + 'P=.1,T=1000,[He]=1;' + phases), 3)
+    assert [s['name'] for s in inert['points'][0]['result']['species']] == ['He']
+    for feed in ('[Ar]=1', '(N0%Ar),(50%He),N0=0,50', '[Ar]=1,DEL=K*Ar'):
+        refused = job(private_header + 'P=.1,T=1000,' + feed + ';' + phases)
+        assert refused.returncode == 2 and b'NoSol' in refused.stderr and b'Ar' in refused.stderr
+    assert job(private_header + conditions + phases.replace('ENDEND','END')).returncode == 2
+    assert job('<Noion<NoSol<Inbibl<Nos>' + conditions + phases).returncode == 2
 
     # Original ASTRA echoed the header note above the frame border and read
     # the He data below it. Only one point was calculated in both modes.
