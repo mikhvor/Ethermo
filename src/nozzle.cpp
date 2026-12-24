@@ -5,8 +5,10 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <iomanip>
 #include <limits>
 #include <set>
+#include <sstream>
 #include <stdexcept>
 namespace ethermo {
 double verify_nozzle_equilibrium(const Result& v,const Request& q,const std::vector<Species>& data,const CalculationBudget* budget) {
@@ -113,6 +115,36 @@ bool independent_gases(const Request& q,const std::vector<Species>& data,double 
  }
  return true;
 }
+constexpr double nasa_join_K=6000.;
+const double below_join_K=std::nextafter(nasa_join_K,0.);
+
+NozzleResult solve_section(const NozzleRequest& r,const std::vector<Species>& data,const Request& q,
+                           Result chamber,double chamber_hscale,PSRequest search);
+}
+bool nozzle_nasa_6000_join(const Request& chamber,const std::vector<Species>& data,
+                          double minimum_K,double maximum_K) {
+ if(&data!=&nasa_species() || chamber.temperature_K<nasa_join_K || minimum_K>nasa_join_K ||
+    maximum_K<nasa_join_K)return false;
+ bool split=false;
+ for(const auto& name:chamber.candidates) {
+  if(chamber.budget)chamber.budget->checkpoint();
+  const auto& row=find_species(data,name);
+  if(row.condensed)return false;
+  // Preserve the usual coverage checks everywhere except at this one
+  // join. NASA selects the hotter polynomial at the boundary itself.
+  try {
+   if(minimum_K<nasa_join_K)validate_ps_species_intervals(row,minimum_K,below_join_K);
+   validate_ps_species_intervals(row,nasa_join_K,maximum_K);
+  } catch(const std::runtime_error&) {return false;}
+  const auto* at=thermo_interval_at(row,nasa_join_K);
+  if(at && at->minimum_K==nasa_join_K) {
+   const auto* before=thermo_interval_at(row,below_join_K);
+   if(!before || before->maximum_K!=nasa_join_K)return false;
+   try {validate_ps_species_intervals(row,below_join_K,nasa_join_K);}
+   catch(const std::runtime_error&) {split=true;}
+  }
+ }
+ return split;
 }
 NozzleResult solve_nozzle(const NozzleRequest& r,const std::vector<Species>& data) {
  CalculationBudget local(CalculationBudget::Clock::now()+std::chrono::seconds(5));
@@ -135,12 +167,72 @@ NozzleResult solve_nozzle(const NozzleRequest& r,const std::vector<Species>& dat
  search.refine_entropy=r.refine_entropy || independent_gases(q,data,r.minimum_K,r.maximum_K) ||
      (q.allow_negligible_traces && std::any_of(chamber.amounts.begin(),chamber.amounts.end(),
                                                [](const auto& a){return a.trace;}));
+ if(!r.split_nasa_6000 || !nozzle_nasa_6000_join(q,data,r.minimum_K,r.maximum_K))
+  return solve_section(r,data,q,std::move(chamber),chamber_hscale,search);
+
+ // An explicit lower bound at the join selects only the hot side. Keep
+ // its tighter tolerance so a nearby root is not rounded onto the join.
+ search.refine_entropy=true;
+ if(search.minimum_K==nasa_join_K)
+  return solve_section(r,data,q,std::move(chamber),chamber_hscale,search);
+
+ // Test the two sides at the requested pressure. A jump down in entropy
+ // can put the same target on both curves. Never interpolate across it.
+ const auto entropy=[&](double temperature) {
+  auto probe=q;
+  probe.pressure_Pa=r.exit_pressure_Pa;
+  probe.temperature_K=temperature;
+  auto state=solve(probe,data);
+  verify_nozzle_equilibrium(state,probe,data,budget);
+  return state.properties.entropy_J_per_K;
+ };
+ const auto cold_top=entropy(below_join_K),hot_base=entropy(nasa_join_K);
+ const double target=search.entropy_J_per_K;
+ const bool cold=target<=cold_top,hot=target>=hot_base && q.temperature_K>nasa_join_K;
+ if(!cold && !hot)throw std::runtime_error("Сопло. Заданная энтропия попала в разрыв таблиц NASA при 6000 К.");
+ std::optional<NozzleResult> upper;
+ if(hot) {
+  auto interval=search;
+  interval.minimum_K=nasa_join_K;
+  upper=solve_section(r,data,q,chamber,chamber_hscale,interval);
+ }
+ if(!cold)return std::move(*upper);
+ search.maximum_K=below_join_K;
+ if(search.minimum_K==search.maximum_K && target<cold_top) {
+  if(upper)return std::move(*upper);
+  throw PSEntropyBelowRange("Сопло. Заданная энтропия ниже доступного диапазона.");
+ }
+ NozzleResult lower;
+ try {
+  lower=solve_section(r,data,q,std::move(chamber),chamber_hscale,search);
+ } catch(const PSEntropyBelowRange&) {
+  if(upper)return std::move(*upper);
+  throw;
+ }
+ if(upper) {
+  const auto a=lower.exit.tp_result.temperature_K,b=upper->exit.tp_result.temperature_K;
+  std::ostringstream message;
+  message<<std::setprecision(14)<<"Сопло. При давлении "<<r.exit_pressure_Pa
+         <<" Па найдены две температуры "<<std::setprecision(17)<<a<<" и "<<b<<" К. Уточните диапазон температур.";
+  throw NozzleTemperatureAmbiguity(message.str());
+ }
+ lower.warnings.push_back("Сопло. По обе стороны стыка таблиц NASA при 6000 К энтропия проверена отдельно. Скачки энтальпии и энтропии учтены в оценке погрешности скорости.");
+ return lower;
+}
+namespace {
+NozzleResult solve_section(const NozzleRequest& r,const std::vector<Species>& data,const Request& q,
+                           Result chamber,double chamber_hscale,PSRequest search) {
+ const auto* budget=q.budget;
  PSResult exit;
  std::vector<std::string> search_warnings;
  double delta=0;
  for(;;){
   budget->checkpoint();
-  exit=solve_ps(search,data);
+  // The user's lower limit can be the immediate predecessor of 6000 K.
+  // In that case the cold interval contains one representable temperature.
+  exit=search.minimum_K==search.maximum_K
+       ? solve_pure_ps_segment(search,data,InverseDomain::table_node)
+       : solve_ps(search,data);
   // Keep probe diagnostics even if speed precision requires a second P,S search.
   if(search.allow_negligible_traces)for(const auto& warning:exit.warnings)
    if(std::find(search_warnings.begin(),search_warnings.end(),warning)==search_warnings.end())
@@ -188,5 +280,6 @@ NozzleResult solve_nozzle(const NozzleRequest& r,const std::vector<Species>& dat
   warn("В выходном сечении",out.exit.tp_result);
  }
  return out;
+}
 }
 }

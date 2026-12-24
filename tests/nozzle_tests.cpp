@@ -10,6 +10,45 @@ namespace {
 void check(bool v,const char* s){if(!v)throw std::runtime_error(s);}
 template<class F> void reject(F f){bool caught=false;try{f();}catch(const std::runtime_error&){caught=true;}check(caught,"invalid nozzle accepted");}
 template<class F> void reject_weak(F f){try{f();}catch(const std::runtime_error& e){const std::string msg=e.what();check(msg.find("speed precision")!=std::string::npos||msg.find("not cooler")!=std::string::npos||msg.find("not positive")!=std::string::npos,"weak expansion rejected for unexpected reason");return;}throw std::runtime_error("weak expansion accepted with insufficient speed precision");}
+void check_nasa_join(NozzleRequest q) {
+ const auto& data=nasa_species();
+ q.chamber.temperature_K=q.maximum_K=9000;q.minimum_K=1000;q.exit_pressure_Pa=10000;
+ check(nozzle_nasa_6000_join(q.chamber,data,q.minimum_K,q.maximum_K),"missing NASA argon join");
+ reject([&]{solve_nozzle(q,data);});
+ q.split_nasa_6000=true;
+ const auto crossed=[](const NozzleResult& result) {
+  return std::any_of(result.warnings.begin(),result.warnings.end(),[](const auto& w){return w.find("6000 К")!=std::string::npos;});
+ };
+ // Even a copy of the NASA coefficients is not the installed NASA catalog.
+ reject([&]{solve_nozzle(q,{find_species(data,"Ar")});});
+ auto weak=q;weak.chamber.temperature_K=6000.1;weak.exit_pressure_Pa=199980;
+ reject_weak([&]{solve_nozzle(weak,data);});
+ for(bool ion:{false,true}) {
+  auto probe=q;
+  if(ion){probe.chamber.ionized=true;probe.chamber.candidates={"Ar","Ar+","e-"};}
+  const auto exit=solve_nozzle(probe,data);
+  check(crossed(exit) && std::abs(exit.exit.tp_result.temperature_K-(ion?2843.623238:2715.557949))<1e-4 &&
+        std::abs(exit.velocity_m_s-(ion?2608.43770:2557.40285))<.001 &&
+        std::abs(exit.exit.entropy_residual_J_per_K)<=1e-11*exit.exit.entropy_scale_J_per_K,
+        "incorrect nozzle expansion through 6000 K");
+  probe.exit_pressure_Pa=100000;
+  check(!crossed(solve_nozzle(probe,data)),"reported a join above the outlet path");
+  // Both intervals contain a root. Neither is the table boundary.
+  probe.exit_pressure_Pa=ion?64737.377:72565.533;
+  bool ambiguous=false;
+  try{solve_nozzle(probe,data);}catch(const NozzleTemperatureAmbiguity& e) {
+   const std::string text=e.what();
+   ambiguous=text.find("5999.999")!=std::string::npos && text.find("6000.000")!=std::string::npos;
+  }
+  check(ambiguous,"lost one of two nozzle entropy roots");
+  for(double minimum:{5999.9999,std::nextafter(6000.,0.),6000.}) {
+   probe.minimum_K=minimum;
+   const auto upper=solve_nozzle(probe,data);
+   check(!crossed(upper) && std::abs(upper.exit.tp_result.temperature_K-(ion?6000.0004073:6000.00042547))<1e-6,
+         "explicit lower bound lost the hot nozzle root");
+  }
+ }
+}
 void trace_cases(NozzleRequest req,const Species& h,const NozzleResult& reference) {
  // Identical heat capacity per H atom gives log(x_H2) = log(P/P0) - 1000
  // in the dilute limit. The analytic H expansion must remain unchanged.
@@ -109,6 +148,7 @@ void run(){
  argon.chamber.element_moles={};
  argon.chamber.element_moles[element_index("Ar").value()]=1;
  argon.basis_kg=*element_basis_kg(argon.chamber.element_moles);
+ check_nasa_join(argon);
  argon.minimum_K=300;argon.maximum_K=1100;argon.exit_pressure_Pa=199996;
  for(double t:{1000.,1000.002}){
   argon.chamber.temperature_K=t;

@@ -8,6 +8,21 @@ using namespace ethermo;
 void check(bool v,const char* m){if(!v)throw std::runtime_error(m);}
 template<class F> void reject(F f){try{f();}catch(const std::runtime_error&){return;}throw std::runtime_error("Expected rejection");}
 int main(){try{
+ // Independent NASA9 entropy and mass-flux solutions for argon. The
+ // critical section is above 6000 K and the FOTH=2 outlet is below it.
+ for(bool ion:{false,true}) {
+  NozzleRequest hot;
+  hot.chamber={9000,200000,{},{"Ar"},ion};
+  if(ion)hot.chamber.candidates={"Ar","Ar+","e-"};
+  hot.chamber.element_moles[element_index("Ar").value()]=1;
+  hot.basis_kg=*element_basis_kg(hot.chamber.element_moles);
+  hot.minimum_K=1000;hot.maximum_K=9000;hot.split_nasa_6000=true;
+  const auto found=solve_nozzle_areas(hot,{2},nasa_species());
+  const auto& exit=found.sections.at(0).state.exit.tp_result;
+  check(found.throat.state.exit.tp_result.temperature_K>6000 &&
+        std::abs(exit.temperature_K-(ion?3220.54914:3080.73977))<.02 &&
+        std::abs(exit.pressure_Pa-(ion?13650.378:13708.497))<.25,"hot argon area across NASA join");
+ }
  Interval interval{500,3000,{}};interval.coefficients[2]=3.5;
  Species gas{"N2",{0,0,0,2},false,{interval},false,0,"analytic"};std::vector<Species> data{gas};
  NozzleRequest req;req.chamber={2000,200000,{}, {"N2"},false};req.chamber.element_moles[3]=2;

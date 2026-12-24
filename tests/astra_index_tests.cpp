@@ -13,6 +13,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <iterator>
 #include <initializer_list>
 #include <iostream>
@@ -1076,6 +1077,43 @@ void check_incomp_tables(const std::filesystem::path& path={}) {
             // full-precision direct enthalpies for millijoule-scale jumps.
             const auto forward=run(start+"875,900,1000,1100,1200"+mix+gap);
             check(forward.points.size()==5,"incomplete direct Incomp MX gap series");
+            const auto names=forward.points.front().candidates;
+            for(size_t k:{0u,2u,4u}) {
+                const auto& direct=direct_state(forward.points.at(k));
+                const auto required=inverse(direct.properties.enthalpy_J/1000,850,1250,gap,names);
+                const auto& trial=required.points.at(0);
+                check(warned(trial,"нет данных обязательного газа He2"),"missing mandatory MX gas gap warning");
+                if(k==2)check(!trial.has_full_result() && !trial.error.empty(),"manual MX gap dropped a required gas");
+                else {
+                    verify_temperature(required,direct.temperature_K);
+                    check(has_dimer(hp_state(trial)),"manual MX search lost required gas outside the gap");
+                }
+            }
+            const auto constrained=[&](const std::string& axis,const std::string& constraint) {
+                auto selected=parse_dos("<Ion<Incomp>P=.1,"+axis+mix.substr(0,mix.size()-1)+","+constraint+";"+gap);
+                apply_local_astra_catalog(selected,path.parent_path()/"data"/"unused-index-test.txt");
+                DosOptions limits;
+                limits.temperature_bounds_explicit=true;
+                limits.t_min=850;
+                limits.t_max=1250;
+                return execute_dos(selected,limits,nasa_species());
+            };
+            for(const auto& constraint:std::vector<std::string>{"FIX=He2-.01","DEL=He","FIX=He-.01"}) {
+                const bool pinned=constraint=="FIX=He2-.01";
+                const auto forward_case=constrained(pinned?"T=875,1200":"T=1000",constraint);
+                for(const auto& pt:forward_case.points) {
+                    const auto& direct=direct_state(pt);
+                    std::ostringstream axis;
+                    axis.imbue(std::locale::classic());
+                    axis<<"I="<<std::setprecision(17)<<direct.properties.enthalpy_J/1000;
+                    const auto backward=constrained(axis.str(),constraint);
+                    verify_temperature(backward,direct.temperature_K);
+                    const auto& recovered=hp_state(backward.points.at(0));
+                    check(pinned ? amount(recovered,"He2")==.01 && warned(backward.points.at(0),"нет данных обязательного газа He2")
+                                 : !has_dimer(recovered) && amount(recovered,"He+")>15 && amount(recovered,"e-")>15,
+                          "gap lost the prescribed gas or available charge carriers");
+                }
+            }
             for(const auto& ref:forward.points) {
                 const auto& expected=direct_state(ref);
                 const double t=ref.value.value();
@@ -3522,9 +3560,28 @@ void check_alkali_solution_fixed_vapor(const std::filesystem::path& path) {
               std::abs(n.at("e-")-8.80045586)<1e-8 && charge.trace_matches(),
               "MX neutral Ar FIX lost the charged carrier or electron");
     }
-    const auto conflict=calculate("<Noion>P=.1,T=1000,[K]=1,MX1=K*K,DEL=K*K,FIX=K-25.576559594662683;");
-    check(!conflict.points.at(0).output && conflict.points.at(0).error.find("conflicts with DEL")!=std::string::npos,
-          "Fully fixed vapor bypassed MX exclusion checks");
+    const auto fixed_gas=calculate("<Noion>P=.1,T=1000,[K]=1,MX1=K*K,DEL=K*K,FIX=K-25.576559594662683;");
+    check(amount(direct_state(fixed_gas.points.at(0)),"K")==25.576559594662683 &&
+          std::any_of(fixed_gas.warnings.begin(),fixed_gas.warnings.end(),[](const auto& w) {
+              return w.find("DEL=K*K исключает компонент")!=std::string::npos;
+          }),"full FIX lost its gas or the MX exclusion warning");
+    // DOSBox leaves a single sodium component in its original group.
+    for(const std::string mode:{"<Noion>","<Ion>"})for(const bool second:{false,true}) {
+        const auto report=calculate(mode+"P=.1,T=850,1000,1200,[Ar]=1,[K]=1,[Na]=1,"+
+            (second?"MX1=K*K,MX2=K*Na":"MX1=K*K,K*Na")+",DEL=K*K;");
+        check(report.job.mx_catalog && report.points.size()==3,"MX DEL lost the BAS series");
+        for(size_t i=0;i<3;++i) {
+            const auto& state=direct_state(report.points.at(i));
+            check(std::abs(state.properties.enthalpy_J/1000-std::array<double,3>{1345.69,1892.92,2429.41}[i])<.06 &&
+                  amount(state,"K")>8 && std::none_of(state.amounts.begin(),state.amounts.end(),[](const auto& a) {
+                      return a.name=="K(c)";
+                  }),"DEL did not remove only condensed potassium");
+            const auto sodium=std::find_if(state.amounts.begin(),state.amounts.end(),[](const auto& a){return a.name=="Na(c)";});
+            check(sodium!=state.amounts.end() && sodium->solution_group==(second?2u:1u) &&
+                  std::abs(sodium->moles-std::array<double,3>{8.89936,3.85542,0}[i])<.0005,
+                  "MX DEL changed sodium group or amount");
+        }
+    }
     // With only Na2 and NaK left in the vapor, use the mass-action
     // equations for their partial pressures and both atomic balances
     // as an independent reference. The solution disappears at 1418.2674 K.
@@ -5819,6 +5876,23 @@ void check_installed(const std::filesystem::path& path) {
         DosOptions manual;
         manual.temperature_bounds_explicit=true;
         const auto explicit_range=run(input,manual);
+        for(const std::string mode:{"<Ion>","<Noion>"})for(bool entropy:{false,true}) {
+            const auto source=mode+"P=.1,"+(entropy?"S=5.17928":"I=-5701.5")+",[Na]=2,[F]=1,MX2=K*Na1F,K*Na;";
+            const auto fluoride=run(source,{});
+            const auto& pt=fluoride.points.at(0);
+            check(fluoride.status=="partial" && fluoride.job.mx_catalog && pt.has_full_result() &&
+                  fluoride.options.t_min==std::nextafter(1269.,2300.) && fluoride.options.t_max==2300 &&
+                  std::any_of(fluoride.warnings.begin(),fluoride.warnings.end(),[](const auto& w) {
+                      return w.find("1000 ≤ T ≤ 1269")!=std::string::npos && w.find("2300 < T ≤ 4000")!=std::string::npos;
+                  }),"missing bounds or BAS data for the Na/NaF solution");
+            const auto& state=entropy?pt.ps_result->tp_result:
+                std::get<SingleSnapshot>(pt.output->snapshot->result).hp_result->tp_result;
+            check(std::abs(state.temperature_K-1400)<.006 && amount(state,"NaF(c)")>15 &&
+                  amount(state,"Na(c)")>3,"Na/NaF inversion differs from DOSBox");
+            const auto bound=run(source,manual);
+            check(bound.options.t_min==1000 && bound.options.t_max==4000 &&
+                  !bound.points.at(0).temperature_hint,"manual MX range was replaced");
+        }
         check(!explicit_range.job.mx_catalog && explicit_range.options.t_max==4000,
               "MX shortened explicitly requested bounds");
         const auto gap=run("<Ion>V=1,U=-1207.51,[C]=1,[O]=1,[Ar]=1,[K]=1,[Na]=1,MX1=K*K,K*Na;",{});

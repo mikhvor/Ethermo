@@ -173,6 +173,7 @@ NozzleThroatResult calculate(const NozzleRequest& original,const PressureProbe& 
   const double x=lower+(upper-lower)*i/n;
   try{points.push_back({x,evaluate(x,ThroatProbeStage::scan)});}
   catch(const CalculationCancelled&){throw;}
+  catch(const NozzleTemperatureAmbiguity&){throw;}
   catch(const PSEntropyBelowRange&){
    if(trace)throw;
    points.push_back({x,std::nullopt});

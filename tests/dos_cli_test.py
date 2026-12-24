@@ -3832,6 +3832,18 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert any(a["charge"]>0 and a["amount_mol"]>0 for a in tf_ion_exit["exit_state"]["species"])
     assert abs(sum(a["charge"]*a["amount_mol"] for a in tf_ion_exit["exit_state"]["species"]))<1e-8
     assert tf_ion_exit["exit_state"]["species"]==[{"name":a["name"],"amount_mol":a["amount_mol"],"charge":a.get("charge",0),"phase":a["phase"]} for a in tf_ion_throat["exit_state"]["species"]]
+    # NASA Ar has a discontinuity at 6000 K. Its hot and cold roots
+    # are not the same state even if the ordinary tolerance accepts both.
+    for mode,temperature,pressure in (("Noion",3080.73965,".072565533"),("Ion",3220.54891,".064737377")):
+        hot=f"<{mode}>P=.2,T=9000,FOTH=2,(100%Ar);"
+        section=parsed(job(hot),0)["points"][0]["nozzle"]["sections"][0]
+        assert abs(section["exit_state"]["temperature_K"]-temperature)<.001
+        assert any("6000 К" in warning for warning in section["warnings"])
+        near=hot.replace("FOTH=2","PA="+pressure)
+        pair=parsed(job(near),3)["points"][0]
+        assert "две температуры" in pair["error"] and "5999.9995" in pair["error"] and "6000.0004" in pair["error"]
+        upper=parsed(job(near,"--t-min","6000","--t-max","9000"),0)["points"][0]["nozzle"]["sections"][0]
+        assert 6000.00039<upper["exit_state"]["temperature_K"]<6000.00044
     kp_source="<Noion>P=.2,T=2000,PA=KP,.1,KP,(100%N2);"
     kp_doc=parsed(job(kp_source,*nozzle_args),0)
     assert kp_doc["input"]["nozzle_conditions"]==["KP",.1,"KP"]

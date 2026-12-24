@@ -68,21 +68,31 @@ void run(){
  reject([&]{resolve_dos_mixtures(cross,2100,cross.elements,{},data);},"cross-group duplicate accepted");
  auto fixed=job;fixed.fixed_species.push_back({"k*Na",job.mixtures[0].components[0].atoms,true,1,0,false});
  reject([&]{resolve_dos_mixtures(fixed,1300,fixed.elements,{},data);},"FIX conflict accepted");
- auto excluded=job;excluded.exclusions.push_back({"k*Na",job.mixtures[0].components[0].atoms,true,0,false});
- reject([&]{resolve_dos_mixtures(excluded,1300,excluded.elements,{},data);},"DEL conflict accepted");
- for(const std::string op:{"FIX","DEL"}) {
-  const auto constrained=parse_dos("<Noion>P=.1,T=1300,[Na]=1,[K]=1,MX1=k*Na,k*K,"+op+"=12*Na"+(op=="FIX"?"-.1;":";"));
-  try {resolve_dos_mixtures(constrained,1300,constrained.elements,{},data);}
-  catch(const std::runtime_error& e) {
-   check(std::string(e.what()).find("conflicts with "+op)!=std::string::npos,"numeric phase marker misread in MX conflict");
-   continue;
-  }
-  throw std::runtime_error("MX conflict with numeric phase marker accepted");
+ const std::string prefix="<Noion>P=.1,T=1300,[Na]=1,[K]=1,MX1=k*Na,k*K,";
+ const auto pinned=parse_dos(prefix+"FIX=12*Na-.1;");
+ reject([&]{resolve_dos_mixtures(pinned,1300,pinned.elements,{},data);},"numeric FIX conflict accepted");
+ for(const std::string del:{"K*Na","12*Na","k*Na1"}) {
+  const auto excluded=parse_dos(prefix+"DEL="+del+";");
+  // The omitted sodium phase need not be identified even at a melting point.
+  const auto partial=resolve_dos_mixtures(excluded,371.01,job.elements,{"Na","K","Na(cr)","Na(L)","K(L)"},data);
+  check(partial.mixtures.size()==1 && partial.mixtures[0].species==std::vector<std::string>{"K(L)"} &&
+        partial.source_to_catalog.size()==1 && partial.source_to_catalog.front().second=="K(L)" &&
+        partial.pure_candidates==std::vector<std::string>{"Na","K"},"DEL retained a sodium phase or lost a gas");
+  check(std::any_of(partial.warnings.begin(),partial.warnings.end(),[&](const auto& w){
+   return w.find("DEL="+del)!=std::string::npos && w.find("MX1")!=std::string::npos;
+  }),"missing DEL warning for the solution component");
  }
+ const auto gas_del=parse_dos(prefix+"DEL=Na;");
+ check(resolve_dos_mixtures(gas_del,1300,job.elements,{},data).mixtures.at(0).species==r.mixtures[0].species,
+       "excluding a gas changed its condensate");
+ const auto repeated=parse_dos(prefix+"MX2=k*Na1,DEL=k*Na;");
+ reject([&]{resolve_dos_mixtures(repeated,1300,repeated.elements,{},data);},"DEL hid a repeated MX component");
  auto zero_coefficients=job;zero_coefficients.mixtures[0].components[0].coefficients=std::array<double,4>{0,0,0,0};
  check(resolve_dos_mixtures(zero_coefficients,1300,zero_coefficients.elements,{},data).mixtures[0].species==r.mixtures[0].species,"zero ideal coefficients rejected");
  auto nonideal=job;nonideal.mixtures[0].components[0].coefficients=std::array<double,4>{0,0,.001,0};
  reject([&]{resolve_dos_mixtures(nonideal,1300,nonideal.elements,{},data);},"nonideal coefficients ignored");
+ nonideal.exclusions=parse_dos(prefix+"DEL=k*K;").exclusions;
+ reject([&]{resolve_dos_mixtures(nonideal,1300,nonideal.elements,{},data,nullptr,true);},"DEL changed an empirical MX group");
  auto no_k=job.elements;no_k[*element_index("K")]=0;
  const auto filtered=resolve_dos_mixtures(job,1300,no_k,{"Na(L)","K(L)"},data);
  check(filtered.mixtures[0].species==std::vector<std::string>{"Na(L)"},"incompatible element not filtered");

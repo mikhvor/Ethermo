@@ -1825,6 +1825,67 @@ static void verify_nasa_condensed_constraints(const std::vector<Species>& data) 
     reject("<Noion>P=.1,T=350,[Na]=1,DEL=K*Na;",other,"ambiguous");
 }
 
+static void verify_mx_exclusions(const std::vector<Species>& data) {
+    // ASTRA.4/pc d0–d3. On NASA, compare with the same exclusions outside
+    // MX since a single surviving component has unit activity.
+    const std::string start="<Noion>P=.1,T=850,1000,1200,[Ar]=1,[K]=1,[Na]=1,";
+    const auto run=[&](const std::string& tail) {
+        return execute_dos(parse_dos(start+tail),{},data);
+    };
+    const auto pure=run("DEL=K*K;");
+    const auto gas=run("DEL=K*K,K*Na;");
+    struct Case { const char* tail; bool remove_na; unsigned sodium_group; };
+    const Case jobs[]={
+        {"MX1=K*K,K*Na,DEL=K*K,K*Na;",true,0},
+        {"MX1=K*K,DEL=K*K;",false,0},
+        {"MX1=K*K,MX2=K*Na,DEL=K*K;",false,2},
+        {"DEL=K*K,MX1=K*Na,K*K;",false,1},
+        {"MX1=K*K,K*Na,DEL=K*K;",false,1}
+    };
+    const auto state=[](const DosPoint& pt)->const Result& {
+        check(pt.has_full_result(),"missing direct MX DEL state: "+pt.error);
+        return std::get<SingleSnapshot>(pt.output.value().snapshot.value().result).tp_result.value();
+    };
+    for(const auto& job:jobs) {
+        const auto report=run(job.tail);
+        const auto& reference=job.remove_na?gas:pure;
+        const auto warned=[&](const std::string& text) {
+            return std::any_of(report.warnings.begin(),report.warnings.end(),[&](const auto& w){
+                return w.find(text)!=std::string::npos;
+            });
+        };
+        check(report.points.size()==3 && warned("DEL=K*K") && warned("DEL=K*Na")==job.remove_na &&
+              warned("Раствор MX1 исключён")==(job.sodium_group!=1),"missing or spurious MX DEL warning");
+        for(std::size_t i=0;i<report.points.size();++i) {
+            const auto& actual=state(report.points[i]);
+            const auto& expected=state(reference.points.at(i));
+            check(actual.amounts.size()==expected.amounts.size() && actual.ideal_solution_model==(job.sodium_group!=0),
+                  "DEL lost an MX group or retained an excluded phase");
+            for(const auto& a:actual.amounts) {
+                const auto ref=std::find_if(expected.amounts.begin(),expected.amounts.end(),[&](const auto& b){return b.name==a.name;});
+                check(ref!=expected.amounts.end() && a.solution_group==(a.name=="Na(L)"?job.sodium_group:0),
+                      "wrong product or MX group after DEL: "+a.name);
+                near(a.moles,ref->moles,1e-6,"single-component MX changed amount of "+a.name);
+            }
+        }
+    }
+    const std::string tail=",[Ar]=1,[K]=1,[Na]=1,MX1=K*K,MX2=K*Na,DEL=K*K;";
+    auto inverse=parse_dos("<Noion>V=1,U=0"+tail);
+    const auto direct=execute_dos(parse_dos("<Noion>V=1,T=850"+tail),{},data);
+    const auto& tv=state(direct.points.at(0));
+    inverse.internal_energy_kJ_kg=(tv.properties.enthalpy_J-tv.pressure_Pa*tv.properties.ideal_gas_volume_m3)/1000;
+    DosOptions opts;
+    opts.temperature_bounds_explicit=true;
+    opts.t_min=800;
+    opts.t_max=900;
+    const auto replay=execute_dos(inverse,opts,data);
+    const auto& recovered=replay.points.at(0).uv_result.value().tv_result;
+    near(recovered.temperature_K,850,.001,"inverse MX with DEL");
+    check(std::any_of(recovered.amounts.begin(),recovered.amounts.end(),[](const auto& a){
+        return a.name=="Na(L)" && a.solution_group==2 && a.moles>0;
+    }),"inverse DEL renumbered MX2");
+}
+
 static void verify_repeated_constraints(const std::vector<Species>& data) {
     const std::string source="<Noion>FIX=H2O-1,DEL=O1H,P=.1,T=2000,[H]=2,FIX=H2-1,[O]=1,DEL=O3;";
     const auto split=parse_dos(source);
@@ -3045,6 +3106,7 @@ int main() {
         try { (void)execute_dos(parse_dos("<Noion>P=.1,T=2000,[C]=1,[H]=1,FIX=C999H999-1;"),fixed_options,data);throw std::runtime_error("FIX unknown accepted"); }
         catch(const std::runtime_error& e){check(std::string(e.what()).find("FIX species is unavailable")!=std::string::npos,"FIX unavailable diagnostic");}
         verify_nasa_condensed_constraints(data);
+        verify_mx_exclusions(data);
         std::string too_many_fixed="<Noion>P=.1,T=2000,[H]=2,FIX=";
         for(int i=0;i<21;++i)too_many_fixed+=(i?",H2-1":"H2-1");
         rejected(too_many_fixed+";","FIX 20 species limit");

@@ -37,6 +37,7 @@ NozzleAreaResult calculate(const NozzleRequest& req,const NozzleThroatResult& th
   const double x=low+(high-low)*i/n;
   try{samples.push_back({x,evaluate(x)});}
   catch(const CalculationCancelled&){throw;}
+  catch(const NozzleTemperatureAmbiguity&){throw;}
   catch(const PSEntropyBelowRange&){samples.push_back({x,{}});}
   catch(const std::runtime_error& e){
    if(!other_failure)other_failure=e.what();

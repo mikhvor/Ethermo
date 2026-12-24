@@ -120,6 +120,15 @@ std::string bas_phase(const Species& row,double lo,double hi,const CalculationBu
 bool conflict(const std::string& formula,const ElementVector& atoms,const std::string& name,const ElementVector& other,bool condensed,int charge,bool electron) {
     return condensed && charge==0 && !electron && atoms==other && source_formula(name)==formula;
 }
+const DosExclusion* excluded_component(const DosJob& job,const DosMixtureComponent& component,
+                                      const std::string& formula,const CalculationBudget* budget) {
+    for(const auto& item:job.exclusions) {
+        if(budget)budget->checkpoint();
+        if(conflict(formula,component.atoms,item.source_name,item.atoms,item.condensed,item.charge,item.electron))
+            return &item;
+    }
+    return nullptr;
+}
 }
 
 // In a positive gas partition even a very negative chemical potential
@@ -191,6 +200,7 @@ std::string missing_mx_overlay_component(const DosJob& job,const ElementVector& 
     for(const auto& group:job.mixtures)for(const auto& c:group.components) {
         if(!dos_species_compatible(c.atoms,feed))continue;
         const auto formula=source_formula(c.source_name);
+        if(excluded_component(job,c,formula,budget) && !has_nonideal_mx(job))continue;
         const auto matches=[&](const Species& row){
             if(budget)budget->checkpoint();
             return row.condensed && row.atoms==c.atoms && covers(row,t,budget) &&
@@ -230,6 +240,7 @@ std::string mx_catalog_gap(const DosJob& job,const DosOptions& opts,const MXCata
         checkpoint();
         if(std::none_of(scope.free_feeds.begin(),scope.free_feeds.end(),[&](const auto& feed){return dos_species_compatible(c.atoms,feed);}))continue;
         const auto formula=source_formula(c.source_name);
+        if(excluded_component(job,c,formula,budget) && !has_nonideal_mx(job))continue;
         const auto found=std::find_if(catalog.begin(),catalog.end(),[&](const Species& row){
             return row.condensed && row.atoms==c.atoms && spelling(row.name.substr(0,row.name.find('(')))==formula;
         });
@@ -262,12 +273,12 @@ std::string mx_catalog_gap(const DosJob& job,const DosOptions& opts,const MXCata
     return {};
 }
 
-std::optional<double> mx_alkali_search_limit(const DosJob& job,const DosOptions& opts,
+std::optional<MXSearchRange> mx_alkali_search_limit(const DosJob& job,const DosOptions& opts,
         const MXCatalogScope& scope,const CalculationBudget* budget) {
     if(!(job.hp || job.uv || job.ps || job.vs) || opts.temperature_bounds_explicit ||
        opts.t_min!=DosOptions{}.t_min || opts.t_max!=DosOptions{}.t_max)return {};
     if(has_nonideal_mx(job))return {};
-    double upper=opts.t_max;
+    double lower=opts.t_min,upper=opts.t_max;
     bool alkali=false;
     for(const auto& group:job.mixtures)for(const auto& component:group.components) {
         if(budget)budget->checkpoint();
@@ -275,6 +286,28 @@ std::optional<double> mx_alkali_search_limit(const DosJob& job,const DosOptions&
             return dos_species_compatible(component.atoms,feed);
         }))continue;
         const auto formula=source_formula(component.source_name);
+        if(excluded_component(job,component,formula,budget))continue;
+        if(formula=="NAF") {
+            // Na is liquid throughout this part of the default interval.
+            // A joint Na/NaF solution requires liquid NaF as well. At
+            // melting both phases include the endpoint, so leave it out.
+            const auto& solid=find_species(nasa_species(),"NaF(cr)");
+            const auto& liquid=find_species(nasa_species(),"NaF(L)");
+            if(component.atoms!=liquid.atoms || solid.atoms!=liquid.atoms ||
+               std::none_of(group.components.begin(),group.components.end(),[&](const auto& other) {
+                   return source_formula(other.source_name)=="NA" &&
+                          other.atoms==find_species(nasa_species(),"Na(L)").atoms &&
+                          !excluded_component(job,other,"NA",budget);
+               }))return {};
+            // Do not truncate a distinct composition with no fluoride.
+            if(std::any_of(scope.free_feeds.begin(),scope.free_feeds.end(),[&](const auto& feed){
+                return !dos_species_compatible(component.atoms,feed);
+            }))return {};
+            const double last_solid=solid.intervals.back().maximum_K;
+            lower=std::max({lower,liquid.intervals.front().minimum_K,std::nextafter(last_solid,opts.t_max)});
+            upper=std::min(upper,liquid.intervals.back().maximum_K);
+            continue;
+        }
         if(formula!="K" && formula!="NA")return {};
         // Only the pinned liquid range identifies the phase. The BAS
         // condensate polynomial alone can extend beyond that range.
@@ -293,11 +326,12 @@ std::optional<double> mx_alkali_search_limit(const DosJob& job,const DosOptions&
     }
     // Require the same ordinary catalog and phase checks on the whole
     // retained interval. Never search across an internal data gap.
-    if(!(upper>opts.t_min && upper<opts.t_max))return {};
+    if(!(lower<upper && (lower>opts.t_min || upper<opts.t_max)))return {};
     DosOptions limited=opts;
+    limited.t_min=lower;
     limited.t_max=upper;
     if(!mx_catalog_gap(job,limited,scope,budget).empty())return {};
-    return upper;
+    return MXSearchRange{lower,upper};
 }
 
 ResolvedDosMixtures resolve_dos_mixtures(const DosJob& job,double t,const ElementVector& active_elements,const std::vector<std::string>& candidates,const std::vector<Species>& data,const CalculationBudget* budget,bool allow_nonideal,std::optional<double> phase_maximum_K) {
@@ -330,9 +364,20 @@ ResolvedDosMixtures resolve_dos_mixtures(const DosJob& job,double t,const Elemen
                 checkpoint();
                 if(conflict(formula,component.atoms,fixed.source_name,fixed.atoms,fixed.condensed,fixed.charge,fixed.electron))throw std::runtime_error("MX component conflicts with FIX: "+component.source_name);
             }
-            for(const auto& excluded:job.exclusions) {
-                checkpoint();
-                if(conflict(formula,component.atoms,excluded.source_name,excluded.atoms,excluded.condensed,excluded.charge,excluded.electron))throw std::runtime_error("MX component conflicts with DEL: "+component.source_name);
+            if(const auto* excluded=excluded_component(job,component,formula,budget)) {
+                if(has_nonideal_mx(job))throw std::runtime_error("MX component conflicts with DEL: "+component.source_name);
+                result.warnings.push_back("DEL="+excluded->source_name+" исключает компонент "+component.source_name+
+                                          " из раствора MX"+std::to_string(group.id)+".");
+                // DEL excludes the condensate in every phase. It must not
+                // reappear as a pure phase when its solution group is empty.
+                for(const auto& s:data) {
+                    checkpoint();
+                    if(s.synthetic || !s.condensed || s.charge || s.atoms!=component.atoms ||
+                       spelling(s.name.substr(0,s.name.find('(')))!=formula)continue;
+                    auto& pure=result.pure_candidates;
+                    pure.erase(std::remove(pure.begin(),pure.end(),s.name),pure.end());
+                }
+                continue;
             }
             if(incompatible) {
                 const bool exhausted=std::any_of(job.fixed_species.begin(),job.fixed_species.end(),[&](const auto& fixed){

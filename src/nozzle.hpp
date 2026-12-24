@@ -12,7 +12,11 @@ struct NozzleRequest {
     LocalPSTrace* local_ps_trace{}; // Caller-owned; used only while solving.
     bool refine_temperature_edge{}; // Probe within the same bounds after a cold prefix.
     bool refine_entropy{}; // Tighten P,S during a refined throat search.
+    bool split_nasa_6000{}; // Equilibrium gas nozzle, with a verified join error.
 };
+bool nozzle_nasa_6000_join(const Request& chamber,const std::vector<Species>& data,
+                          double minimum_K,double maximum_K);
+struct NozzleTemperatureAmbiguity final : std::runtime_error { using std::runtime_error::runtime_error; };
 struct NozzlePurePSLocalTrace {
     std::array<double,2> requested_temperature_K{};
     std::array<double,2> local_temperature_K{};

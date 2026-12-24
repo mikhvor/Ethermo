@@ -24,7 +24,10 @@ std::string missing_mx_overlay_component(const DosJob&,const ElementVector&,doub
 // Check the selected temperature, or the complete range for an inverse search.
 std::string mx_catalog_gap(const DosJob&,const DosOptions&,const MXCatalogScope&,
                            const CalculationBudget*,std::optional<double> direct_temperature = {});
-std::optional<double> mx_alkali_search_limit(const DosJob&,const DosOptions&,
+struct MXSearchRange {
+    double minimum_K,maximum_K;
+};
+std::optional<MXSearchRange> mx_alkali_search_limit(const DosJob&,const DosOptions&,
         const MXCatalogScope&,const CalculationBudget*);
 // Resolution is only valid at the supplied temperature. Names refer to the
 // caller-owned species catalog; grouped species replace their pure phases.
