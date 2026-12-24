@@ -2520,6 +2520,43 @@ void check_mx_exhausted_element(const std::filesystem::path& path) {
 }
 
 void check_two_alkali_solutions(const std::filesystem::path& path) {
+    // Independent BAS equilibrium at T=1200 K for two chlorides and
+    // two metals. With Ar the salt solution can coexist with gas alone
+    // or with both the gas and the metal solution at fixed volume.
+    const auto fuel=[&](const std::string& axis,bool argon) {
+        auto job=parse_dos("<Noion>"+axis+",T=1200,FUEL=("+std::string(argon?"K1Na1Ar":"K1Na")+
+                           "),OX=(Cl2),ALPHA=.5,1,1.1,MX1=K*K,K*Na,MX2=K*NaCl,K*K1Cl;");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        return execute_dos(job,{},nasa_species());
+    };
+    for(bool volume:{false,true})for(bool argon:{false,true}) {
+        const auto report=fuel(volume?"V=.1":"P=.1",argon);
+        check(report.job.mx_catalog && report.points.size()==3,"missing MX fuel series");
+        for(size_t i=0;i<report.points.size();++i) {
+            const auto& state=direct_state(report.points[i]);
+            check(state.max_kkt_residual<=1e-8 && state.input_element_moles==report.job.fuel_points[i].elements,
+                  "unverified MX fuel state");
+            std::map<std::string,double> n;
+            for(const auto& a:state.amounts)n.emplace(a.name,a.moles);
+            if(i==0 && argon) {
+                check(std::abs(n.at("KCl(c)")-(volume?5.260356945:4.677197819))<1e-7 &&
+                      std::abs(n.at("NaCl(c)")-(volume?2.004433495:2.475419980))<1e-7 &&
+                      std::abs(n.at("K(c)")-(volume?1.144734370:0))<1e-7 &&
+                      std::abs(n.at("Na(c)")-(volume?3.961950994:0))<1e-7,
+                      "MX returned the pure-phase seed instead of the two-solution equilibrium");
+            }
+            if(i==1) {
+                const double excess=n.at("K")+n.at("Na")+2*(n.at("NaK")+n.at("Na2"));
+                const double chlorine=n.at("Cl")+2*n.at("Cl2");
+                check(excess==0 ? chlorine==0 : std::abs(chlorine/excess-1)<1e-7,
+                      "MX gas trace imbalance at stoichiometric ALPHA");
+                if(volume)check(std::abs(state.pressure_Pa-(argon?577539.865:620.953258))<.002 &&
+                                std::abs(excess-1.44222e-8)<2e-13,"MX stoichiometric saturation pressure");
+                else check((state.properties.ideal_gas_volume_m3==0)==!argon,
+                           "MX gas-free pressure equilibrium");
+            }
+        }
+    }
     // DOSBox d0 and d1 print identical series with the chloride group first.
     // Compare by species: the input order can change without renumbering MX.
     const char* forms[]{

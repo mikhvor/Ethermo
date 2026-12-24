@@ -112,16 +112,18 @@ inline void check_binary_traces(const Request& req,const IdealTPRequest& request
  if(active_elements.size()<3 || request.gas_species.empty())return;
  std::vector<int> core=recovered_core;
  if(core.empty()){
-  size_t first=ordered.size(),offset=request.gas_species.size();
+  size_t first=ordered.size(),offset=request.gas_species.size(),pairs=0;
   for(const auto& group:request.condensed_groups){
    if(group.size()>1){
-    if(first!=ordered.size() || group.size()!=2)return;
+    if(group.size()!=2 || ++pairs>2)return;
     first=offset;
    }
    offset+=group.size();
   }
-  if(first==ordered.size())return;
-  if(active_elements.size()==3 && result.amounts[first].moles==0)return;
+  if(!pairs)return;
+  // With two solutions, a nearly stoichiometric feed can leave only
+  // a trace of excess metal in the gas even when both salts are abundant.
+  if(pairs==1 && active_elements.size()==3 && result.amounts[first].moles==0)return;
   const auto split=ordered.begin()+request.gas_species.size();
   std::vector<const Species*> gases(ordered.begin(),split),solids(split,ordered.end());
   core=coupled_phase_elements(req,active_elements,{gases,{}},{solids,{}});
@@ -235,7 +237,7 @@ auto retry_from_pure(Kernel& kernel,const Phases& phases,std::vector<double> b,
  // An unavailable initial guess says nothing about singularity. Let
  // the caller keep the original failure until an iteration starts.
  const auto fail=[](){throw TPNumericalError("MX pure-phase start unavailable");};
- if(elements.size()<4 || phases.empty() || groups.empty() || groups.front()!=0 ||
+ if(elements.size()<3 || phases.empty() || groups.empty() || groups.front()!=0 ||
     groups.size()!=ordered.size() || ordered.size()!=pure.amounts.size() ||
     pure.temperature_K!=req.temperature_K || pure.pressure_Pa!=req.pressure_Pa)fail();
  const auto gas_count=phases.front().members.size();
@@ -302,20 +304,22 @@ typename Kernel::KernelResult saturated_binary(
    unsigned iterations=0;
    if(auto solution=refine_solution(kernel,req,phases,b,n,lambda,scale,iterations))return *solution;
   }
-  throw TPSingularError("singular");
+  // The other solution may have disappeared. Try the remaining pair
+  // with the inactive solution checked against the original partition.
  }
  const size_t gas_count=phases.front().members.size();
  std::vector<const Species*> gas(ordered.begin(),ordered.begin()+gas_count);
  std::vector<const Species*> solid(ordered.begin()+gas_count,ordered.end());
  V gas_g,solid_g;
  std::vector<size_t> groups;
- size_t first=solid.size();
+ size_t first=solid.size(),other=solid.size();
  for(const auto& sp:phases.front().members)gas_g.push_back(sp.g);
  for(size_t k=1;k<phases.size();++k){
   if(req.budget)req.budget->checkpoint();
   if(phases[k].members.size()!=1){
-   if(first!=solid.size() || phases[k].members.size()!=2)throw TPSingularError("singular");
-   first=groups.size();
+   if(other!=solid.size() || phases[k].members.size()!=2)throw TPSingularError("singular");
+   if(first==solid.size())first=groups.size();
+   else other=groups.size();
   }
   for(const auto& sp:phases[k].members){groups.push_back(k);solid_g.push_back(sp.g);}
  }
@@ -325,6 +329,19 @@ typename Kernel::KernelResult saturated_binary(
   // fixed activity. Absolute vapor amounts then follow from the volume.
   if(!gas_count || !independent_condensates(solid,req.element_moles))throw TPSingularError("singular");
  } else core=coupled_phase_elements(req,active_elements,{gas,gas_g},{solid,solid_g});
+ if(other!=solid.size()) {
+  // For a metal pair and its salts, the salt pair alone spans feeds
+  // with no excess metal. The metal solution still participates in
+  // the final stability test, including when there is no gas.
+  if(core.size()!=3 || phases.size()!=3)throw TPSingularError("singular");
+  const auto covers_core=[&](size_t k){
+   return std::all_of(core.begin(),core.end(),[&](int e){
+    return solid[k]->atoms[e]>0 || solid[k+1]->atoms[e]>0;
+   });
+  };
+  if(covers_core(first)==covers_core(other))throw TPSingularError("singular");
+  if(covers_core(other))std::swap(first,other);
+ }
  if(!pair_tv && core.size()!=3){
   if(!allow_projection || req.volume_m3 || active_elements.size()<4)throw TPSingularError("singular");
   auto seed=projected_solution_seed(req,active_elements,core.size(),{gas,gas_g},{solid,solid_g},groups,scale);
@@ -371,6 +388,7 @@ typename Kernel::KernelResult saturated_binary(
    n[groups[j]]+=amount;
    present.push_back(solid[j]);
   }
+  if(other!=solid.size() && n[groups[other]]!=0)break;
   // A deliberately absent gas was certified on the exact feed
   // projection. A positive vapor lost to underflow is still an error.
   if(!(n[0]>0) && !(state->log_gas_moles==-INFINITY && left>0 && right>0))break;

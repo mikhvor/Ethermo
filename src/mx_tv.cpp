@@ -29,8 +29,8 @@ static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Spec
         else if(seed)value=ionized ? detail::retry_ion_ideal_tp(q,data,*seed) : detail::retry_ideal_tp(q,data,*seed);
         else try {
             value=ionized ? solve_ion_ideal_tp(q,data) : solve_ideal_tp(q,data);
-        } catch(const TPSingularError&) {
-            if(!retry)throw;
+        } catch(const PhaseRefinementError& error) {
+            if(!retry || !detail::retry_mx_start(error,q))throw;
             checkpoint();
             auto recovered=(*retry)(q);
             if(!recovered || recovered->result.temperature_K!=q.temperature_K ||

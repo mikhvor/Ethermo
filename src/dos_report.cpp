@@ -648,9 +648,11 @@ static std::optional<IdealTPResult> retry_mx_binary(const IdealTPRequest& input,
     pure.condensed_groups.clear();
     const auto& groups=input.condensed_groups;
     size_t binary=groups.size(),offset=0;
+    bool paired=false;
     for(size_t k=0;k<groups.size();++k) {
         if(groups[k].size()!=1) {
-            if(groups[k].size()!=2 || binary!=groups.size())return {};
+            if(groups[k].size()!=2 || paired)return {};
+            paired=binary!=groups.size();
             binary=k;
             offset=pure.gas_species.size()+pure.condensed_groups.size();
         }
@@ -660,10 +662,14 @@ static std::optional<IdealTPResult> retry_mx_binary(const IdealTPRequest& input,
     const auto& left=find_species(data,groups[binary][0]);
     const auto& right=find_species(data,groups[binary][1]);
     if(left.atoms==right.atoms)return {};
-    for(const auto* solid:{&left,&right}) {
-        if(solid->charge || std::count(solid->atoms.begin(),solid->atoms.end(),1.)!=1 ||
-           std::count_if(solid->atoms.begin(),solid->atoms.end(),[](double n){return n!=0;})!=1)return {};
-    }
+    const auto atom=[](const Species& row){
+        return !row.charge && std::count(row.atoms.begin(),row.atoms.end(),1.)==1 &&
+            std::count_if(row.atoms.begin(),row.atoms.end(),[](double n){return n!=0;})==1;
+    };
+    // Compound members and two solutions always require a fresh solve with
+    // all mixing terms. The pure state can only seed a pressure probe.
+    const bool seed_only=paired || !atom(left) || !atom(right);
+    if(seed_only && volume)return {};
     IdealTPResult out;
     try {
         out=solve_mx_pure_phases(pure,ionized,volume,data,true);
@@ -674,7 +680,7 @@ static std::optional<IdealTPResult> retry_mx_binary(const IdealTPRequest& input,
     }
     // With NASA the pure state only supplies a seed. Recheck the
     // complete solution model, even when both components disappeared.
-    if(&data==&nasa_species() || !detail::stable_without_binary(out.result,offset,data,input.budget)) {
+    if(seed_only || &data==&nasa_species() || !detail::stable_without_binary(out.result,offset,data,input.budget)) {
         if(volume)return {};
         try {
             return ionized ? detail::retry_ion_ideal_tp(input,data,out.result) :
@@ -5316,18 +5322,21 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                             IdealTVRequest tv{temperature,*probe_volume,free_elements,input.gas_species,input.condensed_groups,mx_budget.get()};
                             solved=job.ionized ? solve_ion_ideal_tv(tv,point_data) : solve_ideal_tv(tv,point_data);
                         } else solved=job.ionized ? solve_ion_ideal_tp(input,point_data) : solve_ideal_tp(input,point_data);
-                    } catch(const TPSingularError&) {
+                    } catch(const PhaseRefinementError& error) {
+                        if(!detail::retry_mx_start(error,input))throw;
                         if(pure)solved=pure_phases();
                         else {
-                            const bool carrier=std::count_if(free_elements.begin(),free_elements.end(),
-                                [](double n){return n>0;})>=4;
-                            if(!mx_bas && (&point_data!=&nasa_species() || !carrier))throw;
+                            const auto element_total=std::count_if(free_elements.begin(),free_elements.end(),
+                                [](double n){return n>0;});
+                            const bool coupled=element_total>=3 && input.condensed_groups.size()>=2;
+                            const bool carrier=element_total>=4;
+                            if(!mx_bas && (&point_data!=&nasa_species() || (!carrier && !coupled)))throw;
                             // Try a single pure-phase solve at the requested volume first.
                             // Repeating it for each pressure can exhaust the whole series.
                             auto verified=mx_bas || !probe_volume ?
                                 retry_mx_binary(input,job.ionized,probe_volume,point_data) : std::nullopt;
                             if(verified)solved=std::move(*verified);
-                            else if(probe_volume && carrier && !fixed_solids.empty()) {
+                            else if(probe_volume && (coupled || (carrier && !fixed_solids.empty()))) {
                                 IdealTVRequest tv{temperature,*probe_volume,free_elements,input.gas_species,input.condensed_groups,mx_budget.get()};
                                 solved=detail::solve_mx_tv_with_retry(tv,point_data,job.ionized,
                                     [&](const IdealTPRequest& probe){

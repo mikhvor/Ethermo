@@ -24,6 +24,14 @@ struct IdealTPRequest {
     std::vector<std::vector<std::string>> condensed_groups;
     const CalculationBudget* budget{};
 };
+namespace detail {
+inline bool retry_mx_start(const PhaseRefinementError& error,const IdealTPRequest& request) {
+    if(dynamic_cast<const TPSingularError*>(&error))return true;
+    const auto& groups=request.condensed_groups;
+    return dynamic_cast<const MXActiveSetStall*>(&error) && groups.size()==2 &&
+           groups[0].size()==2 && groups[1].size()==2;
+}
+}
 struct IdealTPResult {
     Result result;
     // Parallel to result.amounts: 0 = gas, i+1 = condensed_groups[i].
