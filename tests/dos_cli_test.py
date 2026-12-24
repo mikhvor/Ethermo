@@ -5194,6 +5194,40 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         for pt,k in zip(series["points"],(20,50)):
             one=parsed(job(pair+f"({k}%K),({100-k}%Na);",*bounds),0)
             assert pt["result"]==one["points"][0]["result"]
+    # K2 and Na2 change gas fits at 1000 K, even when the liquid covers
+    # the whole bracket. Check the cold interval and the upper knot separately.
+    for mode in ("Noion","Ion"):
+        for feed in ("(40%K),(60%Ar)","(40%Na),(60%Ar)","(20%K),(30%Na),(50%Ar)"):
+            for coord,energy,field,state in (("P=.1","I","enthalpy_J","tp_result"),
+                                             ("V=.01","U","internal_energy_J","tv_result")):
+                prefix=f"<{mode}<NoSol>{coord},"
+                direct=parsed(job(prefix+f"T=500,{feed};"),0)["points"][0]["result"]
+                for key,prop in ((energy,field),("S","entropy_J_per_K")):
+                    source=prefix+f"{key}={direct['properties'][prop]/1000:.17g},{feed};"
+                    recovered=parsed(job(source,"--t-min","300","--t-max","1000"),0)
+                    assert abs(recovered["points"][0]["result"][state]["temperature_K"]-500)<1e-4
+                    assert any("NoSol" in w and "по участкам" in w for w in recovered["warnings"])
+    cold="<Noion<NoSol>P=.1,I=151.38165709838179,(40%K),(60%Ar);"
+    hint=parsed(job(cold),3)["points"][0]["temperature_hint"]
+    assert hint["range_K"]==[300,1000] and abs(hint["temperature_K"]-500)<1e-4
+    outside=parsed(job(cold,"--t-min","600","--t-max","1000"),3)["points"][0]
+    assert outside["status"]=="error" and "temperature_hint" not in outside
+    # The 100–300 K trial starts below the NASA electron data. Hints
+    # must reproduce both roots on the covered part of that trial.
+    ion_cold="<Ion<NoSol>P=.1,I=23.19524339636531,23.740005035901078,(40%K),(60%Ar);"
+    hints=parsed(job(ion_cold),3)["points"]
+    retry=parsed(job(ion_cold,"--t-min","298.15","--t-max","300"),0)["points"]
+    assert len(hints)==len(retry)==2
+    for point,checked,t in zip(hints,retry,(298.15,299)):
+        hint=point["temperature_hint"]
+        assert hint["range_K"]==[298.15,300] and not hint["nasa_fallback"]
+        assert hint["temperature_K"]==checked["result"]["tp_result"]["temperature_K"]
+        assert abs(hint["temperature_K"]-t)<1e-4
+    # A single series can use an interval without Na2 and the exact 1000 K knot.
+    sodium_knots="<Noion<NoSol>P=.1,I=43.258891512207938,992.97420688111549,(40%Na),(60%Ar);"
+    low,edge=parsed(job(sodium_knots,"--t-min","298.15","--t-max","1000"),0)["points"]
+    assert abs(low["result"]["tp_result"]["temperature_K"]-299)<1e-4 and "Na2" not in low["candidates"]
+    assert edge["result"]["tp_result"]["temperature_K"]==1000 and "Na2" in edge["candidates"]
     # A cold UV trial must use the same liquid as a direct calculation.
     # Omitting it used to create a spurious gas-only root at 320 K and
     # lose the actual 320 K root at a different energy.

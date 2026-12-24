@@ -3859,7 +3859,14 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
     const bool nosol_segments=(job.hp || job.uv || job.ps || job.vs) && !job.shock &&
         !job.nozzle_ratio_kind && job.nozzle_conditions_MPa.empty() && job.nozzle_exit_pressures_MPa.empty() &&
         (nosol_from_bas || (nosol_from_nasa && std::any_of(data.begin(),data.end(),[&](const Species& row) {
-            return row.condensed && row.intervals.back().maximum_K<opts.t_max;
+            if(row.condensed)return row.intervals.back().maximum_K<opts.t_max;
+            if(!job.ionized && row.charge)return false;
+            // A gas fit can change or begin inside a single liquid range.
+            // At a bracket endpoint use the same side as the property evaluator.
+            return std::any_of(row.intervals.begin(),row.intervals.end(),[&](const Interval& fit) {
+                return crosses_thermo_boundary(row,fit.minimum_K,opts.t_min,opts.t_max) ||
+                       crosses_thermo_boundary(row,fit.maximum_K,opts.t_min,opts.t_max);
+            });
         })));
     const bool interval_selection=inverse_table || nosol_segments;
     const bool ws_auto=opts.shock_temperature_auto && job.shock && job.shock_velocity_m_s && opts.candidates.empty();
@@ -5665,6 +5672,11 @@ static void suggest_temperature_ranges(DosResult& result,const DosJob& job,const
     std::vector<std::pair<double,double>> trials;
     const auto alkali=nosol_equilibrium && job.nosol_catalog && result.job.local_astra_catalog_source=="ASTRA.BAS"
         ? std::optional{nosol_alkali_bounds(*job.nosol_catalog)} : std::nullopt;
+    const bool nosol_nasa_ions=nosol_equilibrium && job.ionized && &data==&nasa_species() &&
+        (!alkali || std::any_of(result.points.begin(),result.points.end(),[](const DosPoint& p) {
+            return p.catalog==DosPoint::Catalog::nasa;
+        }));
+    const double electron_minimum=nosol_nasa_ions ? find_species(data,"e-").intervals.front().minimum_K : 0;
     for(const auto& [lo,hi]:bands) {
         // A broad band crossing the gas cutoff switches the whole trial
         // to NASA. First check its covered portion with the original BAS
@@ -5673,6 +5685,10 @@ static void suggest_temperature_ranges(DosResult& result,const DosJob& job,const
             const double start=std::max(lo,alkali->first),end=std::min(hi,alkali->second);
             if(start<end && (start<opts.t_min || end>opts.t_max))trials.emplace_back(start,end);
         }
+        // A mixed NoSol grid can use both catalogs. The NASA electron fit
+        // starts just above the BAS cutoff, so verify its own covered band.
+        if(lo<electron_minimum && electron_minimum<hi && electron_minimum<opts.t_min)
+            trials.emplace_back(electron_minimum,hi);
         const auto lower=(std::max)(lo,minimum), upper=(std::min)(hi,maximum);
         if(lower<upper && (lower<opts.t_min || upper>opts.t_max))trials.emplace_back(lower,upper);
     }
