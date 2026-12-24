@@ -1569,13 +1569,13 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     const bool liquid_equilibrium=j.no_sol && !j.shock && nozzle_conditions.empty() && j.mixtures.empty();
     const bool nozzle_gases=!nozzle_conditions.empty() && !j.shock && !j.no_sol && j.mixtures.empty();
     // A private gas table can also omit a DEL formula with no known mass.
-    const bool optional_gas=shock_gases || nozzle_gases || (!table_header && nozzle_conditions.empty() &&
+    const bool optional_gas=shock_gases || nozzle_gases || (nozzle_conditions.empty() &&
                             (ordinary_or_fuel_equilibrium(j) || liquid_equilibrium || !j.mixtures.empty()));
     for(size_t i=0;i<j.exclusions.size();++i) {
         const auto& entry=j.exclusions[i];
         if(entry.electron)continue;
         auto checked=entry.atoms;
-        if(optional_gas && !entry.condensed && (!entry.charge || !j.ionized || shock_gases)) {
+        if(optional_gas && !entry.condensed && (!entry.charge || (!table_header && !j.ionized) || shock_gases)) {
             bool any_known=false;
             for(size_t e=0;e<checked.size();++e)if(checked[e]>0) {
                 if(atomic_mass_g_mol(e))any_known=true;

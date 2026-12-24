@@ -120,6 +120,25 @@ def check_dimer(path, directive, end):
     run(path, job("P=.1,I=2854.23"), candidates="Ar,He,Ar2,Ar2", error=("Duplicate", "Ar2"))
 
 
+def check_absent_gas(path, directive, end):
+    # NASA knows He, but a private catalog without He must not resolve
+    # the name against NASA. The remaining exclusions still take effect.
+    plain = source(directive, end, "P=.1,T=1000", "(50%C),(50%Ar)", SOLID)
+    for extra in ("", ",DEL=C", ",DEL=K*C", ",FIX=C-1"):
+        prefix = ",DEL=Ar9,Tc" if end=="END" else ",DEL=He,Ar9,Tc"
+        control = plain.replace("(50%Ar);","(50%Ar)"+extra+";")
+        filtered = plain.replace("(50%Ar);","(50%Ar)"+prefix+extra.replace(",DEL=",",")+";")
+        doc = run(path, filtered)
+        assert doc["points"]==run(path, control)["points"]
+        assert [w.split()[0] for w in doc["warnings"] if w.startswith("DEL=")] == [
+            "DEL="+name for name in prefix.split("=")[1].split(",")]
+    run(path, plain.replace("(50%Ar);","(50%Ar),FIX=Ar9-1;"), error=("FIX","Ar9"))
+    run(path, plain.replace("(50%Ar);","(50%Ar),DEL=K*Ar9;"), error=("DEL","Ar9"))
+    if end=="END":
+        he = run(path, plain.replace("(50%Ar);","(50%Ar),DEL=He;"))
+        assert he["excluded_species"]==[{"input":"He","resolved":"He"}]
+
+
 def check_dimer_exclusion(path, directive, end):
     mixture = "(50%Ar),(50%He)"
     monomers = {"Ar": (AR, 50, 0), "He": DIMER["He"]}
@@ -671,6 +690,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-private-fix-") as directory:
     for mode, marker in (("Inbibl", "ENDEND"), ("Incomp", "END"), ("Incomp", "ENDEND")):
         check_dimer(job_file, mode, marker)
         check_dimer_exclusion(job_file, mode, marker)
+        check_absent_gas(job_file, mode, marker)
         check_phase_exclusion(job_file, mode, marker)
         check_full_manual(job_file, mode, marker)
     check_ion_exclusion(job_file)

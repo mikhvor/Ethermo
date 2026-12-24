@@ -949,7 +949,15 @@ def check_bas_temperature_limits(invoke, bas, data, rows, check_source):
             for point in (argon, single["points"][0]):
                 assert point["status"] == "ok" and point["incomp_base"] == base
                 same_state(point["result"], reference["result"])
-            invoke(prefix + "(100%Ar),DEL=Xe9" + table, expected=2, error_source=b"DEL species is unavailable: Xe9")
+            # Xe9 is missing in every source. Xe2 must still be resolved
+            # against BAS, even if this composition has no xenon.
+            unknown = invoke(prefix + "(100%Ar),DEL=Xe9" + table)
+            same_state(unknown["points"][0]["result"], reference["result"])
+            combined = invoke(prefix + "(N0%Xe),(50%Ar),N0=50,0,DEL=Xe9,Xe2" + table)
+            assert combined["points"]==grid["points"]
+            assert combined["excluded_species"]==grid["excluded_species"]
+            for doc in (unknown,combined):
+                assert sum("DEL=Xe9" in w and "пропущено" in w for w in doc["warnings"])==1
 
         for temps, mix, name in (
             ("3500,3501,3500", "(80%Xe),(20%Ar),FIX=Xe2-1", "Xe2"),

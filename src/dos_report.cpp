@@ -961,12 +961,16 @@ struct BasFallback {
 std::unique_ptr<DosJob> skip_missing_gases(const DosJob& job,const std::vector<Species>& supplied,
                                            const CalculationBudget* budget,const std::vector<Species>& identities) {
     const bool shock=job.shock && !job.no_sol;
-    const bool private_flow=(shock || private_astra_nozzle(job)) && job.astra_user_database && job.astra_user_species &&
+    // ENDEND replaces NASA. END keeps the base identities too, including
+    // BAS-only gases that did not enter the current temperature selection.
+    const bool explicit_table=job.astra_user_species && !job.installed_astra_overlay &&
         job.local_astra_catalog_source.empty();
+    const bool private_table=explicit_table && job.astra_user_database && !job.astra_overlay_database;
     const bool nozzle=!job.shock && !job.no_sol && job.mixtures.empty() &&
         (job.nozzle_ratio_kind || !job.nozzle_conditions_MPa.empty() || !job.nozzle_exit_pressures_MPa.empty());
-    if(job.exclusions.empty() || (!shock && !nozzle && job.mixtures.empty() && !ordinary_or_fuel_equilibrium(job)) || job.astra_overlay_database ||
-       (job.astra_user_database && !private_flow && job.local_astra_catalog_source!="ASTRA.BAS") ||
+    if(job.exclusions.empty() || (!shock && !nozzle && job.mixtures.empty() && !ordinary_or_fuel_equilibrium(job)) ||
+       (job.astra_overlay_database && !explicit_table) ||
+       (job.astra_user_database && !private_table && job.local_astra_catalog_source!="ASTRA.BAS") ||
        &supplied!=&nasa_species())return {};
     std::unique_ptr<DosJob> filtered;
     for(size_t i=0;i<job.exclusions.size();++i) {
@@ -982,7 +986,8 @@ std::unique_ptr<DosJob> skip_missing_gases(const DosJob& job,const std::vector<S
             };
             const auto spelling=item.charge ? std::string{} : formula_spelling(item.source_name);
             const bool krb=item.source_name.size()==3 && (spelling=="KRB" || spelling=="RBK");
-            if(!krb && (private_flow || !known(supplied)) && !known(identities) && !known(job.inactive_bas_exclusions) &&
+            if(!krb && (private_table || !known(supplied)) && !known(identities) && !known(job.inactive_bas_exclusions) &&
+               (!job.incomp_base || !known(job.incomp_base->rows)) &&
                (!job.astra_user_species || !known(*job.astra_user_species)) &&
                (!job.ionized_bas_species || !known(*job.ionized_bas_species)) &&
                (!job.inverse_bas_species || !known(*job.inverse_bas_species)) &&
@@ -991,9 +996,9 @@ std::unique_ptr<DosJob> skip_missing_gases(const DosJob& job,const std::vector<S
                     filtered=std::make_unique<DosJob>(job);
                     filtered->exclusions.resize(i);
                 }
-                filtered->warnings.push_back("DEL="+item.source_name+(private_flow
+                filtered->warnings.push_back("DEL="+item.source_name+(private_table
                     ? (shock ? " пропущено. В частной таблице Shock нет такого газа или иона."
-                             : " пропущено. В частной таблице сопла нет такого газа.") : item.charge
+                             : " пропущено. В частной таблице нет такого нейтрального газа.") : item.charge
                     ? " пропущено. В базе для Shock нет такого иона."
                     : " пропущено. В доступных базах нет такого нейтрального газа."));
                 continue;
