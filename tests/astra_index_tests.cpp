@@ -2108,6 +2108,20 @@ void check_closed_mx_pair(const std::filesystem::path& path) {
                       std::abs(ion.properties.entropy_J_per_K-(by_volume ? 1739.61516954 : 1770.79259204))<1e-6,
                       "charged vapor pressure or thermodynamic properties");
             }
+            // The first volume estimate may favor Mg(c) although the
+            // converged pressure is just below its stability threshold.
+            const auto magnesium=run("P=.02059,.02060,.025","2,[Xe]=1",",FIX=K*CuO-.01,+1*Xe-.1","850");
+            const auto& absent=direct_state(magnesium.points.at(0));
+            const auto& onset=direct_state(magnesium.points.at(1));
+            const auto& present=direct_state(magnesium.points.at(2));
+            check(!amount(absent,"Mg(c)") && amount(absent,"Mg")>0 &&
+                  std::abs(amount(onset,"Mg(c)")-4.84563221e-6)<1e-12 &&
+                  std::abs(amount(present,"Mg(c)")-.0017697004893)<1e-10,
+                  "missed appearance of magnesium with a prescribed cation");
+            for(const auto* phase:{&absent,&onset,&present})
+                check(amount(*phase,"Xe+")==.1 && amount(*phase,"CuO(c)")==.01 &&
+                      std::abs(phase->charge_residual_mol)<1e-12 && phase->max_kkt_residual<1e-9,
+                      "pure oxide and fixed xenon ion changed at magnesium saturation");
         }
         const auto boundary=run("V=.1","2",no_metal);
         const auto& base=direct_state(boundary.points.at(0));

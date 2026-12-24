@@ -20,10 +20,10 @@ template<class Kernel,class Phases>
 std::optional<PairPartition> pair_partition(Kernel& kernel,const Phases& phases,
         const Request& req,const std::optional<double>& log_capacity,
         const PairedPhase* free,const std::vector<double>& base,
-        const std::vector<size_t>& offset,size_t first,size_t pure,unsigned& iterations) {
+        const std::vector<size_t>& offset,size_t first,size_t pure,unsigned& iterations,bool defer_stability) {
     constexpr double margin=2e-8;
     double lower=-INFINITY,upper=INFINITY;
-    if(free)for(size_t p=first;p<phases.size();++p)if(p!=pure && phases[p].members.size()==1) {
+    if(free && !defer_stability)for(size_t p=first;p<phases.size();++p)if(p!=pure && phases[p].members.size()==1) {
         if(req.budget)req.budget->checkpoint();
         const auto& member=phases[p].members.front();
         double gap=member.g-margin;
@@ -197,7 +197,7 @@ std::optional<typename Kernel::KernelResult> try_solution_phases(
                 if(std::find(carriers.begin(),carriers.end(),row.row)==carriers.end())return &row;
             return nullptr;
         };
-        const auto try_basis=[&](const PhaseBalances& balances)->std::optional<typename Kernel::KernelResult> {
+        const auto try_basis=[&](const PhaseBalances& balances,bool defer_stability=false)->std::optional<typename Kernel::KernelResult> {
             Values n(solids.size()),total(phases.size());
             std::vector<const PairedPhase*> rows(solids.size());
             for(const auto& row:balances.condensed) {
@@ -242,7 +242,7 @@ std::optional<typename Kernel::KernelResult> try_solution_phases(
                 }
                 base.insert(base.end(),pinned.begin(),pinned.end());
                 const auto pure=groups.size()>solutions ? groups.back() : phases.size();
-                auto state=pair_partition(kernel,phases,req,log_capacity,free,base,offset,first,pure,iterations);
+                auto state=pair_partition(kernel,phases,req,log_capacity,free,base,offset,first,pure,iterations,defer_stability);
                 if(!state)return {};
                 if(log_capacity) {
                     bool settled=true;
@@ -281,7 +281,10 @@ std::optional<typename Kernel::KernelResult> try_solution_phases(
                         // for the next positive split of this balance.
                         const double stock=row.target/row.solid_difference[i];
                         const double evaporated=loss/row.solid_difference[i];
-                        const double next=stock>0 && evaporated>0 && n[i]>0 ?
+                        // A pure phase has unit activity. Once there is
+                        // enough material, its balance gives n directly.
+                        const bool direct=pure<phases.size() && i==components.back() && stock>evaporated;
+                        const double next=!direct && stock>0 && evaporated>0 && n[i]>0 ?
                             stock/(1+evaporated/n[i]) : stock-evaporated;
                         if(!(next>0) || !std::isnormal(next))return {};
                         if(std::abs(next-n[i])>2e-13*n[i])settled=false;
@@ -315,8 +318,10 @@ std::optional<typename Kernel::KernelResult> try_solution_phases(
                 const auto verify=[&](const Phases& trial)->std::optional<typename Kernel::KernelResult> {
                     const auto y=kernel.trial(trial,inventory,active,x);
                     if(kernel.norm(y.residual)>1e-10)return {};
-                    for(size_t p=0;p<trial.size();++p)
-                        if(!total[p] && !(y.phases[p].logz<trial[p].target-1e-8))return {};
+                    for(size_t p=0;p<trial.size();++p)if(!total[p]) {
+                        const bool deferred_pure=defer_stability && p>=first && trial[p].members.size()==1;
+                        if(!(y.phases[p].logz<trial[p].target-(deferred_pure ? 2e-8 : 1e-8)))return {};
+                    }
                     return kernel.finish(trial,inventory,active,x,y,scale,iterations);
                 };
                 if(!req.volume_m3)return verify(phases);
@@ -364,6 +369,10 @@ std::optional<typename Kernel::KernelResult> try_solution_phases(
             components.pop_back();
             groups.pop_back();
         }
+        // A pure phase can be stable at the initial volume but unstable
+        // at the requested pressure. Retry with no pure phase and apply
+        // the same stability margin at the final volume.
+        if(initial_capacity && !req.volume_m3)return try_basis(balances,true);
     } catch(const std::runtime_error&) {
         // Unavailable rank, a missing gas partition or roundoff at a
         // phase boundary cannot establish this particular solution.
