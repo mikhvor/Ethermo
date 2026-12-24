@@ -5949,12 +5949,18 @@ static void suggest_temperature_ranges(DosResult& result,const DosJob& job,const
             const auto checked=execute_dos_pass(job,retry,data,solvers,cancellation,checks);
             const bool fallback=result.job.inverse_bas_species && !checked.job.inverse_bas_species &&
                 checked.job.local_astra_catalog_source.empty() && checked.thermodynamic_data.kind=="NASA9_pinned";
-            if(!fallback && checked.job.local_astra_catalog_source!=result.job.local_astra_catalog_source)continue;
+            const bool source_changed=checked.job.local_astra_catalog_source!=result.job.local_astra_catalog_source;
+            // A band outside BAS coverage can move the whole NoSol grid to
+            // NASA. A row already on NASA still uses its original model.
+            const bool nosol_nasa_retry=alkali && checked.job.local_astra_catalog_source.empty() &&
+                checked.thermodynamic_data.kind=="transformed_NASA9_pinned";
+            if(source_changed && !fallback && !nosol_nasa_retry)continue;
             for(const auto& point:checked.points) {
                 if(!point.error.empty() || point.skipped || point.index>=result.points.size())continue;
                 const double t=solved_temperature(point);
                 if(!(t>=retry.t_min && t<=retry.t_max) || (t>=opts.t_min && t<=opts.t_max))continue;
                 auto& original=result.points[point.index];
+                if(nosol_nasa_retry && original.catalog!=DosPoint::Catalog::nasa)continue;
                 const bool overlay_switch=result.job.astra_overlay_database && original.incomp_bas && !point.incomp_bas;
                 original.temperature_hint=DosPoint::TemperatureHint{lo,hi,t,fallback || overlay_switch};
                 if(fallback || overlay_switch) {

@@ -3718,6 +3718,29 @@ void check_nosol_alkali(const std::filesystem::path& path) {
             check(!retry.segment_analysis_json.empty() && retry.points.at(0).temperature_hint &&
                   std::abs(retry.points[0].temperature_hint->temperature_K-390.24536)<.001 &&
                   retry.points.at(1).uv_result && !dos_report(retry).empty(),"lost mixed NoSol UV retry");
+            // Below the BAS gas cutoff the whole retry runs on NASA, but the
+            // argon mixture was already using that model in the original grid.
+            for(size_t ar:{0u,1u}) {
+                const auto grid=prepare(std::string("V=.01,U=-14.037566234785205,(40%K),(N0%Ar),N0=")+
+                                        (ar?"0,60;":"60,0;"));
+                const auto cold=execute_dos(grid,opts,nasa_species());
+                const auto& point=cold.points.at(ar);
+                const auto& hint=point.temperature_hint;
+                const auto& other=cold.points.at(1-ar);
+                check(point.catalog==DosPoint::Catalog::nasa && hint && !hint->nasa_fallback &&
+                      hint->lower_K==100 && hint->upper_K==300 && std::abs(hint->temperature_K-298.1499)<1e-5 &&
+                      other.catalog==DosPoint::Catalog::bas && other.temperature_hint &&
+                      std::abs(other.temperature_hint->temperature_K-988.12655)<.001,
+                      "NoSol lost the verified cold NASA interval in a mixed grid");
+                DosOptions manual;
+                manual.temperature_bounds_explicit=true;
+                manual.t_min=hint->lower_K;
+                manual.t_max=hint->upper_K;
+                const auto repeated=execute_dos(grid,manual,nasa_species());
+                const auto& solved=repeated.points.at(ar);
+                check(solved.uv_result && solved.uv_result->tv_result.temperature_K==hint->temperature_K,
+                      "NoSol cold interval does not reproduce the proposed solution");
+            }
             const auto fixed=run(prepare("V=.01,U=900,(N0%Ar),(80%K),N0=20,0,FIX=K-.1;"));
             check(std::abs(fixed.points.at(0).uv_result.value().tv_result.temperature_K-1484.57187)<.001 &&
                   std::abs(fixed.points.at(1).uv_result.value().tv_result.temperature_K-1557.59466)<.001,
