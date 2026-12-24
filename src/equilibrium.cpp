@@ -294,7 +294,9 @@ struct HalideExchange {
     std::optional<PairedPhase> total;
     std::array<const Species*,2> saturated{};
 };
-void center_paired_phase(const Model&,const std::vector<size_t>&,const PairedPhase&,const Vector&,Evaluation&);
+struct LogGroup { double logsum; Vector mean; };
+void center_paired_phase(const Model&,const std::vector<size_t>&,const PairedPhase&,const Vector&,Evaluation&,
+                         std::optional<LogGroup>&);
 
 Evaluation evaluate(const Model& model, const std::vector<size_t>& phases, const Vector& x,
                     const std::optional<PairedPhase>& pair=std::nullopt,
@@ -317,7 +319,9 @@ Evaluation evaluate(const Model& model, const std::vector<size_t>& phases, const
     for (double value : logweights) {checkpoint(model.req.budget);sum += std::exp(value - max_log);}
     if (!std::isfinite(sum) || sum <= 0) throw std::runtime_error("Gas composition outside numerical range");
     const double logz = max_log + std::log(sum);
-    Vector fractions(logweights.size()), mean(m, 0.0); double mean_charge=0;
+    Evaluation out{Vector(size, 0), Matrix(size, Vector(size, 0)), Vector(logweights.size()), ng,logz};
+    auto& fractions=out.fractions;
+    Vector mean(m, 0.0); double mean_charge=0;
     for (size_t s = 0; s < fractions.size(); ++s) {
         checkpoint(model.req.budget);
         // Trial element/charge potentials may temporarily put a species below
@@ -325,11 +329,21 @@ Evaluation evaluate(const Model& model, const std::vector<size_t>& phases, const
         // then negligible, while the independent log-sum-exp charge equation
         // can still recover it. The converged state is checked strictly below.
         fractions[s] = std::exp(logweights[s] - logz);
-        for (size_t i = 0; i < m; ++i)
-            mean[i] += fractions[s]*model.gases[s]->atoms[model.active_elements[i]];
-        if(model.req.ionized)mean_charge+=fractions[s]*model.gases[s]->charge;
+        // Most species contain just one or two of the active elements.
+        // Accumulate the second moments in gas order, skipping zero rows.
+        const auto& gas=*model.gases[s];
+        for (size_t i = 0; i < m; ++i) {
+            if(i && (i & 15u)==0)checkpoint(model.req.budget);
+            const double atoms=gas.atoms[model.active_elements[i]];
+            if(!atoms)continue;
+            const double weight=fractions[s]*atoms;
+            mean[i]+=weight;
+            auto& row=out.jacobian[i];
+            for(size_t j=0;j<m;++j)row[j]+=weight*gas.atoms[model.active_elements[j]];
+            if(model.req.ionized)row[charge_index]+=weight*gas.charge;
+        }
+        if(model.req.ionized)mean_charge+=fractions[s]*gas.charge;
     }
-    Evaluation out{Vector(size, 0), Matrix(size, Vector(size, 0)), fractions, ng,logz};
     for (size_t i = 0; i < m; ++i) {
         checkpoint(model.req.budget);
         const int e = model.active_elements[i];
@@ -341,23 +355,9 @@ Evaluation evaluate(const Model& model, const std::vector<size_t>& phases, const
         out.jacobian[i][m] = ng*mean[i]/b;
         for (size_t k = 0; k < phases.size(); ++k)
             out.jacobian[i][phase_start+k] = model.scale*model.solids[phases[k]]->atoms[e]/b;
-        for (size_t j = 0; j < m; ++j) {
-            checkpoint(model.req.budget);
-            double moment = 0;
-            for (size_t s = 0; s < fractions.size(); ++s) {
-                if ((s & 31u)==0) checkpoint(model.req.budget);
-                moment += fractions[s]*model.gases[s]->atoms[e]*model.gases[s]->atoms[model.active_elements[j]];
-            }
-            out.jacobian[i][j] = ng*(moment-mean[i]*mean[j])/b;
-        }
-        if(model.req.ionized) {
-            double moment=0;
-            for(size_t s=0;s<fractions.size();++s) {
-                if ((s & 31u)==0) checkpoint(model.req.budget);
-                moment+=fractions[s]*model.gases[s]->atoms[e]*model.gases[s]->charge;
-            }
-            out.jacobian[i][charge_index]=ng*(moment-mean[i]*mean_charge)/b;
-        }
+        auto& row=out.jacobian[i];
+        for(size_t j=0;j<m;++j)row[j]=ng*(row[j]-mean[i]*mean[j])/b;
+        if(model.req.ionized)row[charge_index]=ng*(row[charge_index]-mean[i]*mean_charge)/b;
     }
     if(model.req.volume_m3) {
         // n_g = V*p0/(R*T) * sum(exp(A*lambda-g0/RT)).
@@ -416,11 +416,15 @@ Evaluation evaluate(const Model& model, const std::vector<size_t>& phases, const
         }
         out.residual[phase_start+k] = r;
     }
-    if(projected)for(const auto& row:projected->vapor)center_paired_phase(model,phases,row,logweights,out);
-    if(pair)center_paired_phase(model,phases,*pair,logweights,out);
+    std::optional<LogGroup> all;
+    const auto center=[&](const PairedPhase& row) {
+        center_paired_phase(model,phases,row,logweights,out,all);
+    };
+    if(projected)for(const auto& row:projected->vapor)center(row);
+    if(pair)center(*pair);
     if(exchange) {
-        if(exchange->total)center_paired_phase(model,phases,*exchange->total,logweights,out);
-        center_paired_phase(model,phases,exchange->balance,logweights,out);
+        if(exchange->total)center(*exchange->total);
+        center(exchange->balance);
     }
     return out;
 }
@@ -506,7 +510,6 @@ bool seed_trace_vapor(const Model& model,const detail::PhaseBalances& rows,Vecto
 // For a two-element gas, subtract the dominant stoichiometric carrier
 // symbolically before summing trace species. This avoids evaluating a tiny
 // covariance as the difference of two nearly equal O(1) numbers.
-struct LogGroup { double logsum; Vector mean; };
 LogGroup log_group(const Model& model,const Vector& logweights,const Vector& coefficients,int sign) {
     checkpoint(model.req.budget);
     const size_t count=model.active_elements.size(), dim=count+(model.req.ionized?1:0);
@@ -534,7 +537,7 @@ double log_add(double a,double b) {
     return high+std::log1p(std::exp(low-high));
 }
 void center_paired_phase(const Model& model,const std::vector<size_t>& phases,const PairedPhase& pair,
-                         const Vector& weights,Evaluation& out) {
+                         const Vector& weights,Evaluation& out,std::optional<LogGroup>& all) {
     // A non-cancelling solid is a Newton unknown. Keep its full balance
     // here and recover a trace amount from the projection at convergence.
     for(size_t i:phases)if(pair.solid_difference[i]!=0)return;
@@ -556,11 +559,12 @@ void center_paired_phase(const Model& model,const std::vector<size_t>& phases,co
         // gases. In weight units the constant inventory term is |b| Z / n_g.
         // Add it on the opposite side and differentiate its scale as well.
         auto& group=pair.target>0 ? minus : plus;
-        const auto all=log_group(model,weights,Vector(weights.size(),1),1);
-        const double excess=std::log(std::abs(pair.target))+all.logsum-std::log(out.gas_moles);
+        // All projected balances of this iterate have the same gas weights.
+        if(!all)all=log_group(model,weights,Vector(weights.size(),1),1);
+        const double excess=std::log(std::abs(pair.target))+all->logsum-std::log(out.gas_moles);
         const double total=log_add(group.logsum,excess);
         const double gas=std::exp(group.logsum-total),fixed=std::exp(excess-total);
-        for(size_t j=0;j<group.mean.size();++j)group.mean[j]=gas*group.mean[j]+fixed*all.mean[j];
+        for(size_t j=0;j<group.mean.size();++j)group.mean[j]=gas*group.mean[j]+fixed*all->mean[j];
         group.logsum=total;
         row[active.size()]=std::copysign(fixed,pair.target);
     }

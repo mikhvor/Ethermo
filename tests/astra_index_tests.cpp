@@ -2038,6 +2038,35 @@ void check_alkali_vapor_remainders(const std::filesystem::path& path) {
     }
 }
 
+void check_twenty_element_feed(const std::filesystem::path& path) {
+    // All twenty elements of this ASTRA.4/pc input have nonzero feeds.
+    // The change in Ba phase must leave the mixed alkali gases available.
+    for(bool ion:{false,true}) {
+        auto job=parse_dos(std::string(ion?"<Ion>":"<Noion>")+
+            "P=.1,T=1000,2000,\r\n"
+            "[He]=1,[Ne]=1,[Ar]=1,[Kr]=1,[Xe]=1,[Li]=1,[Na]=1,[K]=1,\r\n"
+            "[Rb]=1,[Cs]=1,[Ca]=1,[Mg]=1,[Ba]=1,[Sr]=1,[Be]=1,[Cu]=1,\r\n"
+            "[Ni]=1,[Mn]=1,[Fe]=1,[Co]=1;");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        const auto& cold=direct_state(report.points.at(0));
+        const auto& hot=direct_state(report.points.at(1));
+        for(const auto* state:{&cold,&hot}) {
+            check(state->ionized==ion && state->input_element_moles==job.elements &&
+                  state->max_kkt_residual<=1e-8 && std::abs(state->charge_residual_mol)<1e-8 &&
+                  std::abs(amount(*state,"Ar")-.864339)<.00003,"large feed lost a carrier or balance");
+            for(double err:state->element_residuals_mol)
+                check(std::abs(err)<1e-8,"large feed element residual");
+        }
+        check(amount(cold,"Ba(c)")>.86 && amount(hot,"Ba(c)")==0 &&
+              std::abs(amount(hot,"Co(c)")-.861771)<.00003 &&
+              std::abs(amount(hot,"KRb")-(ion?.0003071:.0003072))<1e-7 &&
+              std::abs(amount(hot,"K")-(ion?.862226:.862247))<.00003,
+              "wrong phases or alkali products in large feed");
+        if(ion)check(std::abs(amount(hot,"e-")-.0003622)<2e-7,"wrong large feed ionization");
+    }
+}
+
 void check_competing_silicates(const std::filesystem::path& path) {
     // ASTRA.4/pc PrFull references for the two ionization modes at 0.1 MPa.
     // The initial solid set is infeasible. A released phase must remain
@@ -5930,6 +5959,7 @@ void check_installed(const std::filesystem::path& path) {
         check_undiluted_silicates(path);
         check_alkali_vapor_remainders(path);
         check_competing_silicates(path);
+        check_twenty_element_feed(path);
         check_mineral_traces(path);
         check_ternary_condensates(path);
         check_constrained_vapor(path);

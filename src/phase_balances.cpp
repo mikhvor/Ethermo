@@ -46,8 +46,10 @@ double checked_integer(double value) {
 }
 double dot(const Vector& direction,const Species& species,const std::vector<int>& active) {
     double sum=0;
-    for(Index j=0;j<active.size();++j)
-        sum=checked_integer(sum+checked_integer(direction[j]*checked_integer(species.atoms[active[j]])));
+    for(Index j=0;j<active.size();++j) {
+        const double count=species.atoms[active[j]];
+        if(count!=0)sum=checked_integer(sum+checked_integer(direction[j]*checked_integer(count)));
+    }
     return sum;
 }
 void eliminate(Vector& dst,const Vector& src,double a,double b) {
