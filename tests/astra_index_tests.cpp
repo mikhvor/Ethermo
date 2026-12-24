@@ -3599,20 +3599,20 @@ void check_dos_examples(const std::filesystem::path& path) {
     }
     // T is stored separately from ALPHA. The cold point of every fuel
     // composition must use BAS even after a failed hot NASA point.
-    const auto fallback=run("<Noion>P=.1,T=1000,2500"+fuel);
-    const auto hot=run("<Noion>P=.1,T=2500"+fuel);
-    check(fallback.job.mx_catalog && fallback.points.size()==4 && fallback.status=="partial" && hot.points.size()==2,
+    const auto fallback=run("<Noion>P=.1,.2,T=1000,2500"+fuel);
+    const auto hot=run("<Noion>P=.1,.2,T=2500"+fuel);
+    check(fallback.job.mx_catalog && fallback.points.size()==8 && fallback.status=="partial" && hot.points.size()==4,
           "MX fuel fallback displaced the entire series");
-    for(size_t i=0;i<4;++i) {
+    for(size_t i=0;i<8;++i) {
         const auto& point=fallback.points[i];
-        check(point.fuel_index==i/2 && !point.skipped,"MX fallback lost fuel composition or order");
+        check(point.fuel_index==i/4 && !point.skipped,"MX fallback lost fuel composition or order");
         if(i%2) {
             const auto& single=hot.points[i/2];
             check(point.catalog==DosPoint::Catalog::nasa && warned(point,"NASA") && point.astra_intervals.empty() &&
                   !point.output && !single.error.empty() && point.error==single.error,"MX fuel hot point did not use NASA");
         } else {
             check(point.catalog==DosPoint::Catalog::bas && !warned(point,"NASA") && !point.astra_intervals.empty() &&
-                  direct_state(point).properties.enthalpy_J==direct_state(mix.points[i]).properties.enthalpy_J,
+                  direct_state(point).properties.enthalpy_J==direct_state(mix.points[i/2]).properties.enthalpy_J,
                   "MX fuel fallback changed a neighboring BAS result");
         }
     }

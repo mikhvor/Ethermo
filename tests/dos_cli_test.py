@@ -2131,6 +2131,49 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
             else:
                 assert solution["Na(L)"]==solution["K(L)"]==0
 
+    # Two ideal solutions share the same ALPHA grid. Step applies to
+    # the second thermodynamic axis, independently of the feed.
+    salts="FUEL=(K1Na1Ar),OX=(Cl2),ALPHA=.5,1,MX1=K*K,K*Na,MX2=K*NaCl,K*K1Cl;"
+    for header,outer,xs,inner,ys in (
+            ("<Noion>P=.1,.2,T=1150,1200", "P", (.1,.2), "T", (1150,1200)),
+            ("<Noion<Step>T=1150,1200,V=.1,.1,.2", "T", (1150,1200), "V", (.1,.2))):
+        series=parsed(job(header+","+salts),0)["points"]
+        assert len(series)==8
+        for i,p in enumerate(series):
+            a,x,y=(.5,1)[i//4],xs[(i//2)%2],ys[i%2]
+            assert list(p["parameters"].items())==[("ALPHA",a),(outer,x),(inner,y)]
+            single=salts.replace("ALPHA=.5,1",f"ALPHA={a}")
+            one=parsed(job(f"<Noion>{outer}={x},{inner}={y},{single}"),0)["points"][0]
+            for key in ("element_moles","candidates","result"):
+                assert p[key]==one[key],(header,i,key)
+    mx_args=("--t-min","1109","--t-max","1111")
+    mx_pair="FUEL=(K1Na),OX=(O2Ar),ALPHA=.5,1,MX2=k*Na,k*K;"
+    # Diagonal targets are from direct calculations at 1110 K. Failure
+    # off the diagonal must not suppress the second feed's valid root.
+    for axis,key,values,kind in (
+            ("P=.1","S",(4.121996489768863,3.1285447108155506),"tp_result"),
+            ("V=.2","U",(-1476.213123591133,-3015.699623880764),"tv_result"),
+            ("V=.2","S",(3.422786238854731,3.0921051678418605),"tv_result")):
+        pair_grid=f"<Noion>{axis},{key}={values[0]},{values[1]},{mx_pair}"
+        series=parsed(job(pair_grid,*mx_args),3)["points"]
+        assert [p["status"] for p in series]==["ok","error","error","ok"]
+        for i,p in enumerate(series):
+            assert p["parameters"]=={"ALPHA":(.5,1)[i//2],key:values[i%2]}
+            if i in (0,3):
+                assert abs(p["result"][kind]["temperature_K"]-1110)<1e-5
+    # Component energies chosen to reproduce the same two 1110 K states.
+    for axis,key,f,o,kind in (
+            ("P=.1","I",2669.079399846306,-12698.55422538919,"tp_result"),
+            ("V=.2","U",955.2412486184821,-9869.320767770258,"tv_result")):
+        src=f"<Noion>{axis},{key}=100,200,FUEL=(K1Na[{f}]),OX=(O2Ar[{o}]),ALPHA=.5,1,MX1=k*Na,k*K;"
+        data=parsed(job(src,*mx_args),0)
+        override=data["input"]["component_energy_override"]
+        assert override["axis"]==key and override["requested_values"]==[100,200]
+        assert [p["value"] for p in data["points"]]==[.5,1]
+        assert all(abs(p["result"][kind]["temperature_K"]-1110)<1e-5 for p in data["points"])
+    assert job("<Noion>P=.1,.2,T=1100,1150,"+mx_pair.replace("k*Na","k*Na(1$0$0$0)")).returncode==2
+    assert job("<Noion<Step>P=.1,.2,T=1100,1,1164,"+mx_pair).returncode==2
+
     # DOS visits ALPHA first, then the thermodynamic axes in input order.
     pair="FUEL=(H2),OX=(O2),ALPHA="
     for mode,axes,outer,xs,inner,ys in (

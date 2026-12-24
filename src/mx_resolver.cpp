@@ -104,10 +104,8 @@ std::string mx_catalog_gap(const DosJob& job,const DosOptions& opts,const MXCata
     const auto checkpoint=[&](){if(budget)budget->checkpoint();};
     const bool inverse=job.hp || job.uv || job.ps || job.vs;
     std::vector<std::pair<double,double>> ranges;
-    bool empirical=false;
+    const bool empirical=inverse && has_nonideal_mx(job);
     if(inverse){
-        for(const auto& group:job.mixtures)for(const auto& c:group.components)
-            if(c.coefficients)for(double x:*c.coefficients)empirical|=x!=0;
         ranges.emplace_back(empirical?std::max(1100.,opts.t_min):opts.t_min,empirical?std::min(1300.,opts.t_max):opts.t_max);
     } else if(direct_temperature) {
         ranges.emplace_back(*direct_temperature,*direct_temperature);
@@ -157,12 +155,11 @@ std::optional<double> mx_alkali_search_limit(const DosJob& job,const DosOptions&
         const MXCatalogScope& scope,const CalculationBudget* budget) {
     if(!(job.hp || job.uv || job.ps || job.vs) || opts.temperature_bounds_explicit ||
        opts.t_min!=DosOptions{}.t_min || opts.t_max!=DosOptions{}.t_max)return {};
+    if(has_nonideal_mx(job))return {};
     double upper=opts.t_max;
     bool alkali=false;
     for(const auto& group:job.mixtures)for(const auto& component:group.components) {
         if(budget)budget->checkpoint();
-        if(component.coefficients && std::any_of(component.coefficients->begin(),component.coefficients->end(),
-                [](double x){return x!=0;}))return {};
         if(std::none_of(scope.free_feeds.begin(),scope.free_feeds.end(),[&](const auto& feed){
             return dos_species_compatible(component.atoms,feed);
         }))continue;

@@ -1310,7 +1310,7 @@ DosPointLayout dos_point_layout(const DosJob& job) {
         const auto& m=*job.energy_series_override;
         const bool fuel=!job.fuel_points.empty();
         const bool fuel_energy=fuel && (job.hp || job.uv) && job.fuel && job.oxidizer && job.fuel->energy_kJ_kg &&
-            job.oxidizer->energy_kJ_kg && job.components.empty() && job.mixtures.empty() &&
+            job.oxidizer->energy_kJ_kg && job.components.empty() && !has_nonideal_mx(job) &&
             job.axis=="ALPHA" && (job.fuel_thermal_axis.empty() || job.fuel_thermal_axis==(job.hp?"P":"V") ||
                                   (job.shock && job.fuel_thermal_axis=="V"));
         if(!(complete_energy || fuel_energy) || job.axis.empty()!=job.values.empty() ||
@@ -1403,7 +1403,7 @@ DosPointLayout dos_point_layout(const DosJob& job) {
             });
         };
         if(job.fuel_points.empty() ||
-           (!job.mixtures.empty() && (!job.axis2.empty() || volume_mode || job.ps)) ||
+           (has_nonideal_mx(job) && (!job.axis2.empty() || volume_mode || job.ps)) ||
            !valid_series(job.fuel_thermal_axis,job.fuel_thermal_values) ||
            job.axis2.empty()!=job.values2.empty() || job.axis2==job.fuel_thermal_axis ||
            (!job.axis2.empty() && !valid_series(job.axis2,job.values2)))
@@ -4266,12 +4266,10 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             return entry.charge<0 || entry.electron;
         })))
         throw std::runtime_error("MX1/MX2: при автоматическом подборе можно зафиксировать нейтральный газ, отдельный конденсат или катион в режиме Ion");
-    bool empirical_mx=false;
-    for(const auto& mixture:job.mixtures)for(const auto& component:mixture.components)
-        if(component.coefficients)for(double value:*component.coefficients) {
+    const bool empirical_mx=has_nonideal_mx(job);
+    if(empirical_mx)for(const auto& mixture:job.mixtures)for(const auto& component:mixture.components)
+        if(component.coefficients)for(double value:*component.coefficients)
             if(!std::isfinite(value))throw std::runtime_error("MX: коэффициенты должны быть конечными");
-            empirical_mx |= value!=0;
-        }
     if(empirical_mx && (job.mixtures.size()!=1 || job.mixtures[0].components.size()!=2 || job.ionized || job.shock || has_nozzle || !job.fixed_species.empty()))
         throw std::runtime_error("MX1/MX2: неидеальный MX поддерживает только одну бинарную смесь с нейтральным газом");
     const bool empirical_inverse=empirical_mx && (job.hp || job.uv || job.ps || job.vs);

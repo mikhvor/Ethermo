@@ -753,6 +753,13 @@ bool ordinary_or_fuel_equilibrium(const DosJob& job) {
         job.mixtures.empty() && without_shock_or_nozzle(job));
 }
 
+bool has_nonideal_mx(const DosJob& job) {
+    for(const auto& group:job.mixtures)for(const auto& member:group.components)
+        if(member.coefficients && std::any_of(member.coefficients->begin(),member.coefficients->end(),
+                                             [](double x){return x!=0;}))return true;
+    return false;
+}
+
 bool direct_noion_fuel(const DosJob& job) {
     return job.fuel && job.oxidizer && !job.fuel_points.empty() && job.axis=="ALPHA" &&
            !job.ionized && !job.hp && !job.uv && !job.ps && !job.vs && !job.energy_series_override &&
@@ -1649,7 +1656,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
          std::all_of(variables.begin(),variables.end(),[](const auto& column){
              return !column || std::find(column->begin(),column->end(),0.0)==column->end();
          }))));
-    const bool fuel_grid=fuel_input && !j.shock && j.mixtures.empty();
+    const bool fuel_grid=fuel_input && !j.shock && !has_nonideal_mx(j);
     const bool chamber_grid=!nozzle_conditions.empty() && !j.shock && (pt||pi) &&
                             (!fuel_input || fuel_grid);
     if(!mole_variables.empty()) {
@@ -1665,8 +1672,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
         if(!ordinary_portions)fail("mixed element and mass inputs require an ordinary state");
         j.mixed_element_moles=raw;
     }
-    // MX limits the number of independent FUEL/OX axes below. Repeated
-    // assignments to one axis still extend the same list.
+    // Repeated assignments extend one axis, also for FUEL/OX with MX.
     const bool list_axes=allow_continuation || j.shock || fuel_input || chamber_grid ||
         (plain_state && !table_header && phase_grid_mode(j));
     if(repeated_axis && !list_axes)fail("duplicate state variable");
