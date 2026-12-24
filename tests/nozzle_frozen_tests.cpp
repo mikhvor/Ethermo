@@ -6,11 +6,73 @@
 using namespace ethermo;
 void check(bool v,const char* msg){if(!v)throw std::runtime_error(msg);}
 template<class F> void reject(F f){bool caught=false;try{f();}catch(const std::runtime_error&){caught=true;}check(caught,"invalid frozen request accepted");}
+
+void check_overlay_joins(NozzleRequest q,const Species& h) {
+ auto n=h;
+ n.name="N";n.atoms={};n.atoms[3]=1;
+ auto low=h.intervals[0],high=low;
+ low.maximum_K=1600;high.minimum_K=1600;
+ low.coefficients[7]=10;low.coefficients[8]=.05;
+ n.intervals={low,high};
+ q.chamber.candidates.push_back("N");
+ q.chamber.element_moles[1]=1000;
+ q.chamber.element_moles[3]=1e-12;
+ q.basis_kg=*element_basis_kg(q.chamber.element_moles);
+ std::vector<std::string> warnings;
+ FrozenSearch search{warnings};
+ const FrozenFlowOptions opts{false,false,&search};
+ const auto reject_join=[&](const std::vector<Species>& data,const char* expected="discontinuous") {
+  try { (void)solve_nozzle_frozen_chamber(q,data,opts); }
+  catch(const std::runtime_error& error) {
+   if(std::string(error.what()).find(expected)==std::string::npos)throw;
+   return;
+  }
+  throw std::runtime_error("invalid frozen join accepted");
+ };
+ reject_join({h,n});
+ search.incomp_overlay=true;
+ auto reference=n;reference.intervals=h.intervals;
+ const auto continuous=solve_nozzle_frozen_chamber(q,{h,reference},opts);
+ check(warnings.empty(),"continuous join warning");
+ const auto frozen=solve_nozzle_frozen_chamber(q,{h,n},opts);
+ check(frozen.exit.temperature_K<1600 && std::abs(frozen.exit.temperature_K-continuous.exit.temperature_K)<1e-6,
+       "negligible join changed exit temperature");
+ check(warnings.size()==1 && warnings[0].find("N.")!=std::string::npos,"missing frozen mixture warning");
+ check(frozen.chamber.amounts.size()==2 && frozen.exit.amounts.size()==2,"trace species removed");
+ for(size_t i=0;i<2;++i) {
+  const auto& a=frozen.exit.amounts[i];
+  check(a.name==frozen.chamber.amounts[i].name && a.moles==frozen.chamber.amounts[i].moles && a.moles>0,
+        "frozen amount lost at join");
+ }
+ auto bad=n;
+ bad.intervals[0].coefficients[7]=1e6;
+ reject_join({h,bad});
+ bad=n;bad.intervals[0].coefficients[8]=1e3;
+ reject_join({h,bad});
+ bad=n;bad.intervals[0].maximum_K=1599;
+ reject_join({h,bad},"gap");
+ bad=n;bad.intervals[0].maximum_K=1601;
+ reject_join({h,bad},"overlap");
+ bad=n;bad.intervals[0].minimum_K=1600;
+ reject_join({h,bad},"bounds invalid");
+ // Two opposite jumps are each below one epsilon of the mixture
+ // entropy. Their sum of absolute contributions is not.
+ n.intervals[0].coefficients[8]=2.75;
+ (void)solve_nozzle_frozen_chamber(q,{h,n},opts);
+ auto o=n;o.name="O";o.atoms={};o.atoms[2]=1;
+ o.intervals[0].coefficients[8]=-2.75;
+ q.chamber.element_moles[2]=1e-12;
+ q.chamber.candidates.push_back("O");
+ q.basis_kg=*element_basis_kg(q.chamber.element_moles);
+ reject_join({h,n,o});
+}
+
 int main(){try{
  Interval interval{500,3000,{}};interval.coefficients[2]=2.5;
  Species h{"H",{0,1,0,0},false,{interval},false,0,"analytic"};std::vector<Species> data{h};
  NozzleRequest req;req.chamber={2000,200000,{}, {"H"},false};req.chamber.element_moles[1]=1;
  req.exit_pressure_Pa=100000;req.minimum_K=1000;req.maximum_K=2200;req.basis_kg=*element_basis_kg(req.chamber.element_moles);
+ check_overlay_joins(req,h);
  auto result=solve_nozzle_frozen_chamber(req,data);const double t=2000*std::pow(.5,.4);
  check(std::abs(result.exit.temperature_K-t)<1e-6,"analytic temperature");
  check(std::abs(result.velocity_m_s/std::sqrt(2*2.5*gas_constant*(2000-t)/req.basis_kg)-1)<1e-8,"analytic speed");

@@ -966,6 +966,49 @@ void check_incomp_tables(const std::filesystem::path& path={}) {
             (void)direct_state(item);
         }
     }
+    for(const bool reversed:{false,true}) {
+        const auto temps=reversed?"9000,2000,9000":"2000,9000,2000";
+        const std::string input=std::string("<Noion<Incomp>P=.2,T=")+temps+
+            ",PA=.1,[He]=1,[Ar]=1;\nHe,200,10000,45,5,0,0,0,0,0,0;\nEND";
+        const auto series=run(input);
+        check(series.points.size()==3,"hot nozzle series lost points");
+        for(size_t i=0;i<3;++i) {
+            const auto& pt=series.points.at(i);
+            const bool hot=(i==1)!=reversed;
+            check(pt.incomp_bas==(!hot && !path.empty()) && pt.nozzle_sections.size()==1 &&
+                  std::abs(pt.nozzle_sections.front().state.exit.tp_result.temperature_K-
+                           (hot?6826.408:1517.065))<.01,"nozzle changed the base of another chamber");
+            if(hot)check(warned(pt,"4000") && (path.empty() || warned(pt,"NASA")),
+                         "missing hot chamber or base warning");
+        }
+        const auto amounts=reversed?"0,100,N1=100,0":"100,0,N1=0,100";
+        const std::string grid=std::string("<Noion<Incomp>P=.2,T=9000,PA=.1,(N0%He),(N1%Ar),N0=")+amounts+
+            ";\nHe,200,10000,45,5,0,0,0,0,0,0;\nEND";
+        const auto compositions=run(grid,{"He","Ar"});
+        check(compositions.points.size()==2,"missing hot composition");
+        for(size_t i=0;i<2;++i) {
+            const auto& pt=compositions.points[i];
+            const bool helium=(i==0)!=reversed;
+            check(pt.incomp_bas==(helium && !path.empty()) && pt.nozzle_sections.size()==1 &&
+                  std::abs(pt.nozzle_sections.front().state.exit.tp_result.temperature_K-
+                           (helium?6832.834:6819.951))<.01,"Incomp base must follow composition");
+        }
+    }
+    {
+        const std::string hot="<Noion>P=.2,T=4500,9000,4500,PA=.1,(100%Ar);";
+        const auto expanded=run(hot);
+        check(expanded.points.size()==3,"missing hot gas chambers");
+        for(const auto& pt:expanded.points)
+            check(pt.nozzle_sections.size()==1 && warned(pt,"4000") &&
+                  std::abs(pt.nozzle_sections.front().state.exit.tp_result.temperature_K-
+                           (pt.index==1?6819.951:3410.362))<.01,"default upper bound not raised to chamber");
+        DosOptions options;
+        options.temperature_bounds_explicit=true;
+        const auto manual=execute_dos(parse_dos(hot),options,nasa_species());
+        for(const auto& pt:manual.points)
+            check(!pt.error.empty() && pt.nozzle_sections.empty() && !warned(pt,"поднята"),
+                  "explicit maximum temperature must remain fixed");
+    }
     // The entire replacement interval sits between two of the ordinary
     // pressure probes. A liquid before the throat rules out a gas path.
     for(const std::string section:{"PA=KP","FOTH=1.1"}) {
@@ -1019,6 +1062,23 @@ void check_incomp_tables(const std::filesystem::path& path={}) {
               std::any_of(p.warnings.begin(),p.warnings.end(),[](const auto& w){
                   return w.find("1500")!=std::string::npos && w.find("O3")!=std::string::npos;
               }),"O3 join below the nozzle exit should be reported, not crossed");
+        const auto frozen=run("<Noion<Incomp<Frex>P=.2,T=2000,FOTH=2"+tail);
+        const auto& fp=frozen.points.at(0);
+        check(fp.incomp_bas && fp.nozzle_sections.size()==2 && fp.nozzle_sections[1].frozen_result &&
+              warned(fp,"пренебрежимо мало"),"an insignificant ozone join blocked frozen expansion");
+        const auto& throat=fp.nozzle_sections[0].state.exit.tp_result;
+        const auto& exit=fp.nozzle_sections[1].frozen_result->exit;
+        const double ozone=amount(throat,"O3");
+        check(std::abs(exit.temperature_K-1159.1004)<.01 && ozone>0 && ozone<2e-15 &&
+              std::any_of(exit.amounts.begin(),exit.amounts.end(),[&](const auto& a){
+                  return a.name=="O3" && a.moles==ozone;
+              }),"minor species must survive a frozen polynomial join");
+        const auto colder=run("<Noion<Incomp<Frex>P=.2,T=2000,FOTH=5"+tail);
+        const auto& cold=colder.points.at(0);
+        check(cold.nozzle_sections.size()==2 && cold.nozzle_sections[1].frozen_result &&
+              std::abs(cold.nozzle_sections[1].frozen_result->exit.temperature_K-778.3572)<.01 &&
+              warned(cold,"пренебрежимо мало"),
+              "equilibrium range validation crossed a verified frozen join");
         const auto shock=run("<Noion<Shock<Incomp>P=.1,I=600,V=2.5,PS=.3"+tail);
         check(shock.points.at(0).incomp_bas && shock.points.at(0).shock_result &&
               std::abs(shock.points.at(0).shock_result->tp_result.temperature_K-3054.235)<.02,

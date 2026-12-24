@@ -18,6 +18,43 @@ void frozen_tfr_exit_temperature_guard_for_test(double temperature,double tfr) {
 }
 namespace {
 struct FrozenColdLimit : std::runtime_error { using std::runtime_error::runtime_error; };
+
+// With frozen amounts, pressure and mixing terms are identical across a
+// polynomial join. Bound both extensive jumps without canceling species,
+// different joins, or an exceptional value at the boundary itself.
+struct FrozenJoinError {
+ double h{},s{};
+ std::set<std::string> species;
+
+ void observe(const Amount& amount,const Properties& left,const Properties& at,
+              const Properties& right,bool overlay) {
+  const auto discontinuous=[](double a,double b) {
+   return std::abs(a-b)>1e-5*std::max({1.,std::abs(a),std::abs(b)});
+  };
+  if(!discontinuous(left.h_J_mol,at.h_J_mol) && !discontinuous(left.h_J_mol,right.h_J_mol) &&
+     !discontinuous(left.s_J_mol_K,at.s_J_mol_K) && !discontinuous(left.s_J_mol_K,right.s_J_mol_K))return;
+  if(!overlay)throw std::runtime_error("Frozen NASA intervals are discontinuous");
+  const auto accumulate=[&](double& bound,double a,double b) {
+   if(a==b)return;
+   const auto up=[](double v){return std::nextafter(v,std::numeric_limits<double>::infinity());};
+   bound=up(bound+up(amount.moles*up(std::abs(a-b))));
+   if(!std::isfinite(bound))throw std::runtime_error("Frozen NASA intervals are discontinuous");
+  };
+  accumulate(h,left.h_J_mol,at.h_J_mol);
+  accumulate(h,at.h_J_mol,right.h_J_mol);
+  accumulate(s,left.s_J_mol_K,at.s_J_mol_K);
+  accumulate(s,at.s_J_mol_K,right.s_J_mol_K);
+  species.insert(amount.name);
+ }
+
+ void verify(double hscale,double sscale) const {
+  // Use one machine epsilon on each sum of absolute contributions.
+  // No absolute allowance: changing the mass basis scales both sides.
+  constexpr double eps=std::numeric_limits<double>::epsilon();
+  if(h>eps*hscale || s>eps*sscale)
+   throw std::runtime_error("Frozen NASA intervals are discontinuous");
+ }
+};
 // The residual is positive on the cold side of either root (area
 // or throat enthalpy). Refine only a verified temperature-limited edge.
 template<class Sample,class Evaluate>
@@ -74,6 +111,8 @@ FrozenNozzleResult solve_frozen_impl(NozzleRequest r,const std::vector<Species>&
  std::set<std::string> candidates(q.candidates.begin(),q.candidates.end()),seen;
  if(candidates.size()!=q.candidates.size())throw std::runtime_error("Duplicate chamber candidate");
  ElementVector atoms{};double total=0,pos=0,neg=0;
+ FrozenJoinError joins;
+ const bool overlay=options.search && options.search->incomp_overlay;
  for(const auto& a:chamber.amounts) {
   budget->checkpoint();const auto& sp=find_species(data,a.name);
   if(!candidates.count(a.name)||!seen.insert(a.name).second||a.condensed!=sp.condensed||a.charge!=sp.charge||a.solution_group||!std::isfinite(a.moles)||a.moles<0)throw std::runtime_error("Invalid frozen composition");
@@ -94,26 +133,21 @@ FrozenNozzleResult solve_frozen_impl(NozzleRequest r,const std::vector<Species>&
     throw std::runtime_error("Frozen NASA interval bounds invalid");
    if(i && v.minimum_K<ranges[i-1].maximum_K)
     throw std::runtime_error("Frozen NASA intervals overlap or are out of order");
-   // At the chamber temperature nasa_properties selects the upper interval
-   // on a shared boundary. Check its value against the one-sided lower
-   // limit too, even though no bisection probe lies above that temperature.
-   if(i && v.minimum_K==ranges[i-1].maximum_K && v.minimum_K>r.minimum_K && v.minimum_K<=high_temperature) {
-    const double boundary=v.minimum_K;
-    const auto left=nasa_properties(sp,std::nextafter(boundary,0.0)),right=nasa_properties(sp,boundary);
-    if(std::abs(left.h_J_mol-right.h_J_mol)>1e-5*std::max({1.0,std::abs(left.h_J_mol),std::abs(right.h_J_mol)})||
-       std::abs(left.s_J_mol_K-right.s_J_mol_K)>1e-5*std::max({1.0,std::abs(left.s_J_mol_K),std::abs(right.s_J_mol_K)}))
-     throw std::runtime_error("Frozen NASA intervals are discontinuous");
+   // A selected fit at a join may differ from either side. At the
+   // endpoints inspect only the side inside the requested interval.
+   const double boundary=v.minimum_K;
+   if(i && boundary==ranges[i-1].maximum_K && boundary<=high_temperature &&
+      (boundary>r.minimum_K || (overlay && boundary==r.minimum_K))) {
+    const auto at=nasa_properties(sp,boundary);
+    const auto left=nasa_properties(sp,std::nextafter(boundary,r.minimum_K));
+    const auto right=nasa_properties(sp,std::nextafter(boundary,high_temperature));
+    joins.observe(a,left,at,right,overlay);
    }
   }
   double covered=r.minimum_K;
   for(const auto& v:ranges) {
    if(v.maximum_K<covered)continue;
    if(v.minimum_K>covered)break;
-   if(covered>r.minimum_K&&covered<high_temperature) {
-    const auto left=nasa_properties(sp,std::nextafter(covered,0.0)),right=nasa_properties(sp,std::nextafter(covered,std::numeric_limits<double>::infinity()));
-    if(std::abs(left.h_J_mol-right.h_J_mol)>1e-5*std::max({1.0,std::abs(left.h_J_mol),std::abs(right.h_J_mol)})||
-       std::abs(left.s_J_mol_K-right.s_J_mol_K)>1e-5*std::max({1.0,std::abs(left.s_J_mol_K),std::abs(right.s_J_mol_K)}))throw std::runtime_error("Frozen NASA intervals are discontinuous");
-   }
    covered=std::max(covered,v.maximum_K);if(covered>=high_temperature)break;
   }
   if(covered<high_temperature)throw std::runtime_error("Frozen NASA interval has a gap");
@@ -136,6 +170,7 @@ FrozenNozzleResult solve_frozen_impl(NozzleRequest r,const std::vector<Species>&
   if(!std::isfinite(z.h)||!std::isfinite(z.s)||!std::isfinite(z.cp)||z.cp<=0||!std::isfinite(z.hscale)||!std::isfinite(z.sscale)||!std::isfinite(z.v)||z.v<=0)throw std::runtime_error("Frozen properties invalid");return z;
  };
  auto initial=properties(q.temperature_K,q.pressure_Pa);
+ joins.verify(initial.hscale,initial.sscale);
  if(!std::isfinite(chamber.properties.enthalpy_J)||!std::isfinite(chamber.properties.entropy_J_per_K)||!std::isfinite(chamber.properties.ideal_gas_volume_m3)||
     std::abs(initial.h-chamber.properties.enthalpy_J)>1e-9*std::max(1.0,initial.hscale)||std::abs(initial.s-chamber.properties.entropy_J_per_K)>1e-9*std::max(1.0,initial.sscale)||
     std::abs(initial.v/chamber.properties.ideal_gas_volume_m3-1)>1e-9)throw std::runtime_error("Frozen chamber properties mismatch");
@@ -146,12 +181,16 @@ FrozenNozzleResult solve_frozen_impl(NozzleRequest r,const std::vector<Species>&
  unsigned iterations=0;double t=lo;Props state=lower;
  for(;iterations<100;++iterations){budget->checkpoint();t=lo+(hi-lo)/2;state=properties(t,r.exit_pressure_Pa);if(state.s<initial.s)lo=t;else hi=t;if(hi-lo<=1e-12*std::max(1.0,t))break;}
  const double residual=state.s-initial.s,delta=(bidirectional?origin_h:initial.h)-state.h;
- if(!std::isfinite(delta)||delta<=0||std::abs(residual)>1e-10*std::max({1.0,initial.sscale,state.sscale}))throw std::runtime_error("Frozen entropy or enthalpy residual failed");
- const double eps=std::numeric_limits<double>::epsilon(),error=8*r.maximum_K*(std::abs(residual)+128*eps*std::max(initial.sscale,state.sscale))+128*eps*(initial.hscale+state.hscale+std::abs(delta));
+ joins.verify(state.hscale,state.sscale);
+ const double entropy_error=std::abs(residual)+joins.s;
+ if(!std::isfinite(delta)||delta<=0||entropy_error>1e-10*std::max({1.0,initial.sscale,state.sscale}))throw std::runtime_error("Frozen entropy or enthalpy residual failed");
+ const double eps=std::numeric_limits<double>::epsilon(),error=8*r.maximum_K*(entropy_error+128*eps*std::max(initial.sscale,state.sscale))+128*eps*(initial.hscale+state.hscale+std::abs(delta))+joins.h;
  if(!std::isfinite(error)||error/delta>1e-4)throw std::runtime_error("Frozen speed precision insufficient");
  const double speed=std::sqrt(2*delta/r.basis_kg),area=state.v/r.basis_kg/speed,flux=1/area,vacuum=speed+r.exit_pressure_Pa*area,isp=vacuum/9.80665;
  if(!std::isfinite(speed)||speed<=0||!std::isfinite(area)||area<=0||!std::isfinite(flux)||!std::isfinite(vacuum)||!std::isfinite(isp))throw std::runtime_error("Frozen flow properties invalid");
  FrozenNozzleState exit{t,r.exit_pressure_Pa,chamber.amounts,state.h,state.s,state.v};
+ for(const auto& name:joins.species)
+  options.search->warn("Frex Incomp END. "+name+". Влияние стыка таблиц на энтальпию и энтропию смеси пренебрежимо мало. Вещество сохранено в замороженном составе.");
  std::string warning=condensed?"Gas and condensed phases are frozen":"Gas composition is frozen";
  warning+=bidirectional?" at the equilibrium throat":" at chamber equilibrium";
  warning+="; exit is not an equilibrium solution. Heat capacities were checked only at sampled temperatures; monotonicity and uniqueness are not established. NASA interval continuity was checked at boundaries.";

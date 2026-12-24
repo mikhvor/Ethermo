@@ -17,5 +17,6 @@ struct FrozenSearch {
     // all compatible phases agrees on the path from the chamber.
     void check_gas_path(NozzleRequest,const NozzleResult&,const std::vector<Species>&,
                         const Selection& select,bool automatic_bounds,bool throat);
+    bool incomp_overlay{}; // Incomp END only, after the composition freezes.
 };
 }

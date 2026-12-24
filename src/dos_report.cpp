@@ -1561,7 +1561,7 @@ static double overlay_nozzle_floor(const std::vector<Species>& data,const Elemen
         catch(const CalculationCancelled&) {throw;}
         catch(const std::runtime_error& error) {
             if(covered==hi)throw;
-            search.warn("Incomp END. Равновесие ниже "+std::to_string(covered)+
+            search.warn(std::string(search.incomp_overlay ? "Incomp END. " : "Сопло. ")+"Равновесие ниже "+std::to_string(covered)+
                         " К не проверено. "+error.what());
             search.equilibrium_floor_K=covered;
             return covered;
@@ -1619,17 +1619,35 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 double nozzle_minimum=cold_chamber ? 300 : opts.t_min;
                 // The expanding equilibrium path cannot be hotter than
                 // the inlet. An unrelated fit above it must not block END.
-                const double nozzle_maximum=job.astra_overlay_database ?
-                    std::min(opts.t_max,chamber.temperature_K) : opts.t_max;
+                const bool hot_chamber=!job.hp && !opts.temperature_bounds_explicit &&
+                    opts.t_max==DosOptions{}.t_max && chamber.temperature_K>opts.t_max;
+                const double nozzle_maximum=hot_chamber ? chamber.temperature_K :
+                    job.astra_overlay_database ? std::min(opts.t_max,chamber.temperature_K) : opts.t_max;
+                if(hot_chamber)point.warnings.push_back("Сопло. Верхняя граница поиска поднята с 4000 К до температуры камеры "+
+                                                        std::to_string(chamber.temperature_K)+" К.");
                 const bool table_nozzle=astra_table_nozzle(job);
                 FrozenSearch search{point.warnings};
-                const bool overlay_path=job.astra_overlay_database && automatic;
+                search.incomp_overlay=job.astra_overlay_database;
+                const bool overlay_path=job.astra_overlay_database &&
+                    (automatic || gas_only_feed(selection,point_elements,*active_budget));
                 if(overlay_path && job.hp)
                     validate_table_nozzle_data(data,point_elements,result.excluded_species,
                                                chamber.temperature_K,chamber.temperature_K,active_budget,true);
                 if(overlay_path && condensed_chamber)
                     throw std::runtime_error("Сопло Incomp END. В камере образуется конденсат.");
-                if(overlay_path && nozzle_minimum<nozzle_maximum) {
+                if(hot_chamber && !table_nozzle && !condensed_chamber) {
+                    // A join below the requested exit cannot invalidate the
+                    // continuous, hotter part of the expansion. Restrict
+                    // the check to the gases selected for this chamber.
+                    std::vector<Species> gases;
+                    for(const auto& name:point.candidates) {
+                        active_budget->checkpoint();
+                        const auto& row=find_species(data,name);
+                        if(!row.condensed)gases.push_back(row);
+                    }
+                    nozzle_minimum=overlay_nozzle_floor(gases,point_elements,{},nozzle_minimum,nozzle_maximum,
+                                                        active_budget,search);
+                } else if(overlay_path && nozzle_minimum<nozzle_maximum) {
                     nozzle_minimum=overlay_nozzle_floor(data,point_elements,result.excluded_species,
                                                         nozzle_minimum,nozzle_maximum,active_budget,search);
                 } else if(table_nozzle && !job.hp) {
@@ -1689,6 +1707,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                             request.minimum_K=200;
                             std::vector<std::string> trial_warnings;
                             FrozenSearch trial{trial_warnings};
+                            trial.incomp_overlay=search.incomp_overlay;
                             (void)calculate(request,FrozenFlowOptions{condensed_chamber,false,&trial});
                             active_budget->checkpoint();
                             point.warnings.push_back("Frex FOTH/DOTH. Все сечения проверены при 200–4000 К. Для получения результата задайте эти границы вручную.");
@@ -1960,9 +1979,17 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 }
                 if(job.frozen_nozzle && default_range && table_nozzle) {
                     double minimum=chamber.temperature_K;
-                    for(const auto& section:sections)
+                    // Incomp joins on the frozen part were already verified
+                    // with the actual amounts. Only check the equilibrium
+                    // interval here, ending at Tfr, the throat or the chamber.
+                    if(job.astra_overlay_database && point.freeze_temperature_info &&
+                       point.freeze_temperature_info->temperature_K)
+                        minimum=std::min(minimum,*point.freeze_temperature_info->temperature_K);
+                    for(const auto& section:sections) {
+                        if(section.frozen_result && job.astra_overlay_database)continue;
                         minimum=std::min(minimum,section.frozen_result ? section.frozen_result->exit.temperature_K :
-                                                                  section.state.exit.tp_result.temperature_K);
+                                                                      section.state.exit.tp_result.temperature_K);
+                    }
                     if(minimum<opts.t_min)
                         validate_table_nozzle_data(data,point_elements,result.excluded_species,minimum,chamber.temperature_K,active_budget,overlay_path);
                 }
@@ -3895,6 +3922,10 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
     // Shock uses the supplied enthalpy upstream. It is not the HP
     // target of an ordinary private-table temperature search.
     const bool table_shock=job.shock && user_astra;
+    // Explicit WS bounds restrict the temperature search, not automatic
+    // pressure and phase selection in an Incomp END overlay.
+    const bool bounded_overlay_ws=job.shock && job.shock_velocity_m_s && job.astra_overlay_database &&
+                                  opts.temperature_bounds_explicit && opts.candidates.empty();
     const bool table_nozzle=astra_table_nozzle(job);
     const bool table_flow=table_shock || table_nozzle;
     // Private Shock compiles one gas catalog. Positive ALPHA values keep
@@ -3969,6 +4000,17 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
     // active intervals, even when the file contains only one point.
     const bool direct_bas_constraints=user_astra && constrained_bas && !inverse_table;
     const bool astra_series = user_astra && (!job.axis.empty() || astra_compositions || direct_bas_constraints);
+    const bool per_chamber=astra_series && table_nozzle && job.astra_overlay_database && !job.hp;
+    double nozzle_data_maximum=opts.t_max;
+    if(table_nozzle && !job.hp && !opts.temperature_bounds_explicit && opts.t_max==DosOptions{}.t_max) {
+        nozzle_data_maximum=std::max(nozzle_data_maximum,job.temperature_K);
+        const auto include=[&](const std::string& axis,const auto& values) {
+            if(axis=="T")for(double t:values)nozzle_data_maximum=std::max(nozzle_data_maximum,t);
+        };
+        include(job.axis,job.values);
+        include(job.axis2,job.values2);
+        include(job.fuel_thermal_axis,job.fuel_thermal_values);
+    }
     const bool single_table_fix=user_astra && !astra_series && !inverse_table && !job.fixed_species.empty();
     const bool fuel_bas=job.astra_user_database && job.local_astra_catalog_source=="ASTRA.BAS" && direct_noion_fuel(job);
     const bool allow_bas_switch=user_astra && opts.candidates.empty() && &supplied_data==&nasa_species() &&
@@ -3985,7 +4027,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
         std::find(opts.candidates.begin(),opts.candidates.end(),"Ni(c)")==opts.candidates.end();
     std::string incomp_fallback;
     std::optional<AstraPointCatalog> fallback_bas;
-    std::vector<Species> user_point_data;
+    std::vector<Species> user_point_data,nozzle_fallback_data,nozzle_fallback_selection;
     std::optional<DosResult::AstraOverlayInfo> overlay_info;
     std::vector<DosResult::AstraOverlayEntry> overlay_entries;
     std::vector<DosResult::AstraIntervalInfo> user_intervals;
@@ -4066,7 +4108,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 } catch(const CalculationCancelled&) {throw;}
                 catch(const std::runtime_error& e) {incomp_fallback=e.what();}
             }
-            if(incomp_fallback.empty() && (!astra_series || inverse_table || table_flow)) {
+            if(incomp_fallback.empty() && !per_chamber && (!astra_series || inverse_table || table_flow)) {
                 const bool direct_nozzle=table_nozzle && !job.hp;
                 const double lo=(inverse_table || table_flow) ? opts.t_min : job.temperature_K;
                 const double hi=direct_nozzle ? job.temperature_K :
@@ -4134,7 +4176,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             // user polynomial throughout the automatic flow search.
             const bool extend_flow=overlay && table_flow && !opts.temperature_bounds_explicit;
             const double flow_min=extend_flow ? (table_nozzle ? 300. : 1.) : opts.t_min;
-            const double flow_max=extend_flow && table_shock ? 100000. : opts.t_max;
+            const double flow_max=extend_flow && table_shock ? 100000. : nozzle_data_maximum;
             user_point_data=astra_catalog->inverse_catalog(flow_min,flow_max);
             if(table_flow) {
                 // Compile all fits once. Temperatures change downstream, even
@@ -4144,7 +4186,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                         if(row.condensed && dos_species_compatible(row.atoms,flow_elements) &&
                            !(overlay && table_nozzle && opts.candidates.empty()) &&
                            !(overlay && table_shock && opts.candidates.empty() &&
-                             (job.shock_final_pressure_MPa || opts.shock_temperature_auto)))
+                             (job.shock_final_pressure_MPa || opts.shock_temperature_auto || bounded_overlay_ws)))
                             throw std::runtime_error(std::string(table_shock?"Shock":"Сопло")+
                                 (overlay ? ": Incomp END" : ": частная таблица")+
                                 " содержит совместимый конденсат "+row.name+".");
@@ -4462,7 +4504,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             });
         })));
     const bool interval_selection=inverse_table || nosol_segments;
-    const bool ws_auto=opts.shock_temperature_auto && job.shock && job.shock_velocity_m_s && opts.candidates.empty();
+    const bool ws_auto=bounded_overlay_ws ||
+                       (opts.shock_temperature_auto && job.shock && job.shock_velocity_m_s && opts.candidates.empty());
     if(opts.shock_temperature_auto && !ws_auto) throw std::runtime_error("Автодиапазон доступен только для WS с автоматическим подбором веществ");
     // User tables implement their own extended search with the original
     // coverage rules, including required records and explicit replacements.
@@ -4710,6 +4753,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
     if(filter_catalog)selection_data=filtered_catalog(data,removed,result.fixed_species);
     const auto& selection=filter_catalog ? selection_data : data;
     const auto ws_range=[&](const ElementVector& feed,const CalculationBudget& budget) {
+        if(bounded_overlay_ws)return std::array<double,2>{opts.t_min,opts.t_max};
         double lo=std::numeric_limits<double>::infinity(),hi=0;
         for(const auto& species:selection) {
             budget.checkpoint();
@@ -4730,7 +4774,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
         if(!std::isfinite(lo) || !(hi>lo))throw std::runtime_error("WS: нет температурного диапазона газовых данных");
         return std::array<double,2>{lo,hi};
     };
-    if(table_shock && ws_auto) {
+    if(table_shock && ws_auto && !bounded_overlay_ws) {
         // A private table can lie entirely outside the default bracket.
         // Select, validate and solve over the same gas range. Partial
         // coverage is handled by the interval planner below.
@@ -4951,14 +4995,15 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 select_fixed_phases(point,result,resolution_data,inverse?selection_min:t,inverse?selection_max:t);
             }
             const auto local_ions=ion_bas ? select_ion_bas_point(*ion_bas,free_elements,t,point,result) : std::vector<Species>{};
-            if (astra_series && !inverse_table && !table_flow && point.catalog!=DosPoint::Catalog::nasa) {
+            if (astra_series && !inverse_table && (!table_flow || per_chamber) && point.catalog!=DosPoint::Catalog::nasa) {
                 // A fixed product may use different spelling on the fallback
                 // catalog. Keep the resolved point identities through select().
                 std::optional<DosResult> overlay_fallback;
                 if(point.incomp_bas) {
                     const auto& supported=job.incomp_base->supported_compositions;
                     auto missing=!supported.empty() && !supported.at(prepared.composition_index)
-                        ? "состава" : astra_catalog->missing_overlay_fit(free_elements,result,t,t,
+                        ? "состава" : astra_catalog->missing_overlay_fit(free_elements,result,
+                            per_chamber ? std::min(t,opts.t_min) : t,t,
                             allow_incomp_nickel ? &point.warnings : nullptr);
                     if(missing.empty() && has_mx)
                         missing=missing_mx_overlay_component(job,free_elements,t,active_selection_budget);
@@ -5011,7 +5056,15 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     (table_del && point.catalog==DosPoint::Catalog::bas);
                 const auto& assignments=point.fixed_species.empty()?result.fixed_species:point.fixed_species;
                 const auto complete_fix=specified ? complete_fix_products(assignments,ionized) : std::set<std::string>{};
-                catalog.select(t, point.candidates, true, user_point_data,
+                if(per_chamber) {
+                    // A point uses one merged catalog all the way to its exit.
+                    // Keep the BAS fits intact when the next chamber needs them.
+                    if(nasa_overlay && !point.incomp_bas && nozzle_fallback_data.empty()) {
+                        nozzle_fallback_data=catalog.inverse_catalog(opts.temperature_bounds_explicit?opts.t_min:300.,
+                                                                     nozzle_data_maximum);
+                        if(filter_catalog)nozzle_fallback_selection=filtered_catalog(nozzle_fallback_data,removed,result.fixed_species);
+                    }
+                } else catalog.select(t, point.candidates, true, user_point_data,
                                point.astra_intervals, point.astra_overlays, point.warnings,
                                use_free ? free_elements : point_elements,
                                overlay_fallback ? &*overlay_fallback : use_free ? &result : nullptr,
@@ -5089,7 +5142,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 nasa_constraints_checked=true;
             }
             const auto& point_fixed=point.fixed_species.empty()?result.fixed_species:point.fixed_species;
-            const auto& point_data=nasa_liquids ? nasa_liquids->species :
+            const bool alternate_nozzle=per_chamber && nasa_overlay && !point.incomp_bas;
+            const auto& point_data=alternate_nozzle ? nozzle_fallback_data : nasa_liquids ? nasa_liquids->species :
                 use_nasa ? nasa_species() : local_ions.empty() ? data : local_ions;
             if(table_nozzle && !(job.hp && segmented_chamber))
                 validate_table_nozzle_data(point_data,point_elements,removed,job.hp?opts.t_min:t,job.hp?opts.t_max:t,
@@ -5110,7 +5164,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     ". Проверьте установку ASTRA.BAS или задайте термоданные через Inbibl.");
             }
             const auto& point_removed=nasa_removed ? *nasa_removed : removed;
-            const auto& point_selection=nasa_removed || (use_nasa && (nasa_liquids || job.mx_catalog) && filter_catalog) ? nasa_selection :
+            const auto& point_selection=alternate_nozzle ? (filter_catalog ? nozzle_fallback_selection : point_data) :
+                nasa_removed || (use_nasa && (nasa_liquids || job.mx_catalog) && filter_catalog) ? nasa_selection :
                 use_nasa ? point_data : local_ions.empty() ? selection : local_ions;
             if(direct_table_fix) {
                 for(const auto& item:point_fixed)
@@ -5205,7 +5260,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     split_chamber=true;
                 }
             } else if(table_nozzle && !automatic) {
-                point.candidates=astra_catalog->candidates_for(result.options.candidates,point_elements);
+                if(!per_chamber)point.candidates=astra_catalog->candidates_for(result.options.candidates,point_elements);
             } else if (!user_astra || table_flow) point.candidates=result.options.candidates;
             if(phase_search) {
                 // Removing every condensed alternative can leave only gas
@@ -5952,8 +6007,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 const bool unchanged_gases=&data==&nasa_species() ||
                     (nosol_from_nasa && (gas_nozzle || (automatic && job.frozen_nozzle)) &&
                      gas_only_feed(nasa_species(),point_elements,*active_budget));
-                execute_dos_nozzle(point,job,opts,cold_chamber,gas_nozzle,unchanged_gases,data,result,point_elements,free_elements,
-                                   selection,automatic,has_tfr,has_throat,has_ratio,nozzle_conditions,active_budget,apply_exclusions);
+                execute_dos_nozzle(point,job,opts,cold_chamber,gas_nozzle,unchanged_gases,point_data,result,point_elements,free_elements,
+                                   point_selection,automatic,has_tfr,has_throat,has_ratio,nozzle_conditions,active_budget,apply_exclusions);
             }
             external_budget.checkpoint();
             // The equilibrium nozzle reports its chamber and exit separately.
@@ -6247,7 +6302,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
     // A gas-only selection cannot describe the candidates of WS segments.
     if(ws_auto && std::any_of(result.points.begin(),result.points.end(),[](const auto& p){return bool(p.shock_segment_search);})) {
         result.options.candidates.clear();
-        result.warnings.push_back("WS: локальный поиск по диапазону данных газов; точные границы и область вне базы не проверены.");
+        result.warnings.push_back(bounded_overlay_ws ?
+            "WS. Поиск ограничен заданным диапазоном температур. Точные границы участков не проверены." :
+            "WS: локальный поиск по диапазону данных газов; точные границы и область вне базы не проверены.");
     }
     size_t success=0,partial=0;
     for(const auto& p:result.points) {

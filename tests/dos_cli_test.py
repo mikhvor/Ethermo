@@ -789,6 +789,34 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
                     temperature=found["result"]["tp_result"]["temperature_K"]
                 assert abs(temperature-t)<.001
 
+    # Explicit WS limits in Incomp END still allow automatic pressure
+    # probes and phase selection, strictly inside the requested interval.
+    bounded_ws = ("<Ion<Shock<Incomp>P=.1,I=600,V=2.5,WS=500,[He]=1,[H]=2,[O]=1;\n"
+                  "He,200,6000,45,5,0,0,0,0,0,0;\nEND")
+    bounded = parsed(job(bounded_ws,"--t-min","3000","--t-max","3500"),3)
+    assert bounded["status"]=="partial"
+    state = bounded["points"][0]["result"]["tp_result"]
+    assert abs(state["temperature_K"]-3335.22503)<.001 and abs(state["pressure_Pa"]-1210067.05)<.1
+
+    phase_ws = ("<Noion<Shock<Incomp>P=.1,I=600,V=2.5,WS=500,[Ar]=1;\n"
+                "K*Ar,200,6000,-90,5,0,0,0,0,0,0;\nEND")
+    limits = ("--t-min","300","--t-max","4000")
+    bounded = parsed(job(phase_ws,*limits),3)
+    assert bounded["status"]=="partial" and bounded["points"][0]["status"]=="error"
+    search = bounded["points"][0]["shock_segment_search"]
+    assert search["range_K"]==[300,4000] and search["unchecked_boundaries_K"]==[300,1000,4000]
+    local, = [s for s in search["segments"] if s["status"]=="found"]
+    assert local["range_K"]==[1000,4000] and set(local["candidates"])=={"Ar","Ar(c)"}
+    state = local["result"]["tp_result"]
+    assert abs(state["temperature_K"]-2354.775)<.001 and abs(state["pressure_Pa"]-338049.75)<.1
+    outside = parsed(job(phase_ws,"--t-min","2400","--t-max","2900"),3)
+    search = outside["points"][0]["shock_segment_search"]
+    assert outside["status"]=="failed" and search["range_K"]==[2400,2900]
+    assert all("result" not in s for s in search["segments"])
+    assert job(phase_ws,*limits,"--candidates","Ar").returncode==2
+    private = phase_ws.replace("END","Ar,200,6000,30,7,0,0,0,0,0,0;\nENDEND")
+    assert job(private,*limits).returncode==2
+
     # A private WS table can be wholly outside 1000..4000 K. Its own
     # gas range applies to selection and pressure probes in automatic mode.
     for iv,lo,hi,t in (("100,V=1",300,800,622.02081),("100,V=1",300,6000,622.02081),
