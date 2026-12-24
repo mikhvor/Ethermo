@@ -42,8 +42,11 @@ struct PhaseBalances {
     bool determines_vapor() const;
     // A vapor balance can force a unique additional solid to be present.
     std::optional<std::size_t> required_solid() const;
-    std::pair<std::size_t,double> limiting_solid(const std::vector<double>& fractions,
-                                                 const std::vector<std::size_t>& phases) const;
+    // Each positive bound identifies the active solid exhausted there.
+    struct VaporBound { std::size_t phase_index; double moles; };
+    struct VaporBounds { VaporBound upper, lower; };
+    VaporBounds vapor_bounds(const std::vector<double>& fractions,
+                             const std::vector<std::size_t>& phases) const;
     bool exchange(std::size_t entering,std::vector<std::size_t>& phases,
                   std::vector<double>& state,std::size_t start) const;
 };

@@ -250,24 +250,23 @@ bool PhaseBalances::determines_vapor() const {
     return std::any_of(vapor.begin(),vapor.end(),[](const auto& row){return row.target!=0;});
 }
 
-std::pair<Index,double> PhaseBalances::limiting_solid(const Vector& fractions,
-                                                      const std::vector<Index>& phases) const {
-    // All potentials are pinned, so pressure cannot be adjusted.
-    // Release the first phase consumed by the trial vapor, using the
-    // inventory before subtracting any trial gas.
-    Index leave=phases.size();
-    double amount=std::numeric_limits<double>::infinity();
+PhaseBalances::VaporBounds PhaseBalances::vapor_bounds(const Vector& fractions,
+                                                       const std::vector<Index>& phases) const {
+    // n_solid = (target - n_vapor * projected) / d. With all potentials
+    // pinned, each solid limits either increasing or decreasing vapor.
+    VaporBounds bounds{{phases.size(),std::numeric_limits<double>::infinity()},{phases.size(),0.}};
     for(const auto& row:condensed) {
         const double projected=std::inner_product(row.difference.begin(),row.difference.end(),fractions.begin(),0.);
         for(Index k=0;k<phases.size();++k) {
             const double d=row.solid_difference[phases[k]];
-            if(!d || projected/d<=0)continue;
+            if(!d || !projected)continue;
             const double trial=row.target/projected;
-            if(trial>0 && trial<amount) {amount=trial;leave=k;}
+            if(projected/d>0 && trial>0 && trial<bounds.upper.moles)bounds.upper={k,trial};
+            if(projected/d<0 && trial>bounds.lower.moles)bounds.lower={k,trial};
         }
     }
-    if(leave==phases.size())throw TPNumericalError("No solid can supply the vapor");
-    return {leave,amount};
+    if(bounds.upper.phase_index==phases.size())throw TPNumericalError("No solid can supply the vapor");
+    return bounds;
 }
 
 bool PhaseBalances::exchange(Index entering,std::vector<Index>& phases,Vector& state,Index start) const {

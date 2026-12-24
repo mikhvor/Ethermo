@@ -3338,7 +3338,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
                 // amount is negative, try increasing vapor until another
                 // active solid is exhausted instead of undoing the addition.
                 if(release_trial && count==1 && x[phase_start+leave]==0)
-                    leave=balances->limiting_solid(state.fractions,phases).first;
+                    leave=balances->vapor_bounds(state.fractions,phases).upper.phase_index;
                 if(count==1 && x[phase_start+leave]>0 && released_phases.insert(phases[leave]).second) {
                     phases.erase(phases.begin()+static_cast<std::ptrdiff_t>(leave));
                     x.erase(x.begin()+static_cast<std::ptrdiff_t>(phase_start+leave));
@@ -3348,7 +3348,18 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
             if(balances && !req.volume_m3 && !phases.empty() &&
                ((!fixed_gas_moles && phases.size()==m) ||
                 (fixed_pressure_trial && phases.size()==coupled_elements.size()))) {
-                const auto [leave,amount]=balances->limiting_solid(state.fractions,phases);
+                const auto bounds=balances->vapor_bounds(state.fractions,phases);
+                auto [leave,amount]=bounds.upper;
+                // Increasing vapor can immediately undo the addition of
+                // the entering solid. On the final retry, decrease vapor
+                // to exhaust a different phase, then recheck all affinities.
+                const auto [other,lower]=bounds.lower;
+                if(retry==Retry::release_per_atom && !mixed_halides && leave+1==phases.size() &&
+                   x.back()==0 && lower>0 && lower<amount && other<leave && x[phase_start+other]>0 &&
+                   released_phases.insert(phases[other]).second) {
+                    leave=other;
+                    amount=lower;
+                }
                 if(!fixed_gas_moles || saturated_pressure(amount)>=std::log(req.pressure_Pa)-std::log(standard_pressure)) {
                     phases.erase(phases.begin()+static_cast<std::ptrdiff_t>(leave));
                     x.erase(x.begin()+static_cast<std::ptrdiff_t>(phase_start+leave));

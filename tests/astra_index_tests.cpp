@@ -2063,6 +2063,23 @@ void check_competing_silicates(const std::filesystem::path& path) {
               std::abs(state.properties.enthalpy_J/1000-(ion?sample.ionized_h:sample.neutral_h))<.3,
               "unverified phase change or wrong silicate equilibrium");
     }
+    // At 10 MPa the upper vapor limit removes the just-added Na2O.
+    // The other bound releases Na2SiO3 instead. Check the three stable
+    // phases against ASTRA.4/pc (Ion, and both modes at 55%).
+    for(bool ion:{false,true})for(int percent:{35,55}) {
+        auto job=parse_dos(std::string(ion?"<Ion>":"<Noion>")+"P=10,T=2800,("+
+            std::to_string(percent)+"%Na2SiO3),("+std::to_string(100-percent)+"%K2O);");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        const auto& state=direct_state(report.points.at(0));
+        check(state.input_element_moles==job.elements && state.max_kkt_residual<=1e-8 &&
+              state.ionized==ion && std::abs(state.charge_residual_mol)<1e-8 &&
+              amount(state,"Na2SiO3(c)")==0 && amount(state,"K2O(c)")==0 &&
+              std::abs(amount(state,"Na2O(c)")-(percent==35?1.46513:4.41147))<.0001 &&
+              std::abs(amount(state,"KO2(c)")-(percent==35?(ion?1.40716:1.407406):.09471))<.0001 &&
+              std::abs(amount(state,"K2SiO3(c)")-(percent==35?2.86735:4.50584))<.0001,
+              "wrong active silicates at high pressure");
+    }
 }
 
 void check_mineral_traces(const std::filesystem::path& path) {
