@@ -4682,6 +4682,30 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         assert point["composition"]["variable_unit"] == "mol"
         assert point["composition"]["percentage_sum"] is None
         assert point["result"] == reference["points"][0]["result"]
+    # Each nozzle expansion uses the current row's elements, including when
+    # an element disappears and later returns in a mixture.
+    nozzle_moles = "[He]=N0,[Ar]=N1,N0=0,1,1,N1=1,0,1;"
+    nozzle_gases = "\nHe,300,6000,35,5,0,0,0,0,0,0;\nAr,300,6000,40,5,0,0,0,0,0,0;\n"
+    nozzle_ions = "+1*Ar,300,6000,35,5,0,0,0,0,0,50000;\n+1*He,300,6000,35,5,0,0,0,0,0,55000;\n"
+    for inlet, table, nozzle_bounds in (
+        ("<Noion>P=.2,I=1800,PA=.1,", "", ("--t-min","300","--t-max","4000")),
+        ("<Ion>P=.2,T=2500,FOTH=1.2,", "", ()),
+        ("<Noion<Inbibl>P=.2,T=2500,DOTH=1.1,", nozzle_gases+"ENDEND", ()),
+        ("<Ion<Incomp>P=.2,T=2500,PA=.1,", nozzle_gases+nozzle_ions+"ENDEND", ()),
+    ):
+        code = 3 if table else 0
+        points = parsed(job(inlet+nozzle_moles+table,*nozzle_bounds),code)["points"]
+        assert len(points) == 3
+        for point, feed in zip(points, ("[Ar]=1;", "[He]=1;", "[He]=1,[Ar]=1;")):
+            single = parsed(job(inlet+feed+table,*nozzle_bounds),code)["points"][0]
+            assert point["status"] == "ok" and point["composition"]["variable_unit"] == "mol"
+            assert point["candidates"] == single["candidates"] and point["result"] == single["result"]
+            assert point["nozzle"]["sections"] == single["nozzle"]["sections"]
+        gap = nozzle_moles.replace("N0=0,1,1", "N0=0,0,1")
+        recovered = parsed(job(inlet+gap+table,*nozzle_bounds),3)["points"]
+        assert [p["status"] for p in recovered] == ["ok", "error", "ok"]
+        assert recovered[2]["result"] == points[2]["result"]
+        assert recovered[2]["nozzle"]["sections"] == points[2]["nozzle"]["sections"]
     # A one-component MX is a pure condensate. At fixed volume the
     # saturated vapor must match a feed without the solution directive.
     for charge in ("Ion","Noion"):

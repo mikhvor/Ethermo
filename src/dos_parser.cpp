@@ -1646,19 +1646,22 @@ DosJob Parser::parse(const AstraHeader* catalog) {
          std::all_of(variables.begin(),variables.end(),[](const auto& column){
              return !column || std::find(column->begin(),column->end(),0.0)==column->end();
          }))));
+    const bool fuel_grid=fuel_input && !j.shock && j.mixtures.empty();
+    const bool chamber_grid=!nozzle_conditions.empty() && !j.shock && (pt||pi) &&
+                            (!fuel_input || fuel_grid);
     if(!mole_variables.empty()) {
         if(components_used)fail("Выберите один способ задания серии N. Переменные количества элементов в молях нельзя смешивать с массовыми порциями.");
         const bool phase_series=syntax==DosFormulaSyntax::astra && !table_header && phase_grid_mode(j);
-        if(!plain_state || (!ordinary_dos_mode(j) && !phase_series))
-            fail("N: мольная серия доступна в обычном расчёте, MX и NoSol без сопла и ударной волны.");
+        // A nozzle consumes the same normalized chamber feed as an
+        // ordinary P,T or P,I grid, independently of the outlet list.
+        const bool nozzle_series=chamber_grid && !fuel_input;
+        if(!nozzle_series && (!plain_state || (!ordinary_dos_mode(j) && !phase_series)))
+            fail("N: мольная серия доступна в обычном расчёте, MX, NoSol и сопле с P,T или P,I.");
     }
     if(elements_used && components_used) {
         if(!ordinary_portions)fail("mixed element and mass inputs require an ordinary state");
         j.mixed_element_moles=raw;
     }
-    const bool fuel_grid=fuel_input && !j.shock && j.mixtures.empty();
-    const bool chamber_grid=!nozzle_conditions.empty() && !j.shock && (pt||pi) &&
-                            (!fuel_input || fuel_grid);
     // MX limits the number of independent FUEL/OX axes below. Repeated
     // assignments to one axis still extend the same list.
     const bool list_axes=allow_continuation || j.shock || fuel_input || chamber_grid ||
