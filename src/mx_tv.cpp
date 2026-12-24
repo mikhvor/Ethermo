@@ -85,7 +85,9 @@ static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Spec
     // Two solutions with one fewer component than feed elements
     // can leave just a trace of saturated gas carrying the remaining
     // balance. A direct V,T trial avoids subtracting adjacent pressures.
-    const bool paired_volume=solutions==2 && members+1==static_cast<size_t>(active_count);
+    // An additional element can be carried only by the gas while
+    // a pure condensate fixes the last solution-related potential.
+    const bool paired_volume=solutions==2 && members<static_cast<size_t>(active_count);
     if(!fixed && (paired_volume || (active_count==3 && std::any_of(r.condensed_groups.begin(),r.condensed_groups.end(),[](const auto& g){return g.size()==2;})) ||
        (binary_only && (active_count==2 || (retry && active_count>3))))) {
         q.pressure_Pa=standard_pressure;

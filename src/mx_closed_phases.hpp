@@ -19,10 +19,10 @@ struct PairPartition {
 template<class Kernel,class Phases>
 std::optional<PairPartition> pair_partition(Kernel& kernel,const Phases& phases,
         const Request& req,const PairedPhase* free,const std::vector<double>& base,
-        const std::vector<size_t>& offset,size_t first,unsigned& iterations) {
+        const std::vector<size_t>& offset,size_t first,size_t pure,unsigned& iterations) {
     constexpr double margin=2e-8;
     double lower=-INFINITY,upper=INFINITY;
-    if(free)for(size_t p=first;p<phases.size();++p)if(phases[p].members.size()==1) {
+    if(free)for(size_t p=first;p<phases.size();++p)if(p!=pure && phases[p].members.size()==1) {
         if(req.budget)req.budget->checkpoint();
         const auto& member=phases[p].members.front();
         double gap=member.g-margin;
@@ -99,7 +99,8 @@ std::optional<typename Kernel::KernelResult> closed_solution_pair(
         }
         offset.push_back(offset.back()+size);
     }
-    if(groups.size()!=2 || components.size()+1!=m || offset.back()+gas_count!=ordered.size())return {};
+    if(groups.size()!=2 || components.size()>=m || offset.back()+gas_count!=ordered.size())return {};
+    if(!req.volume_m3 && components.size()+1!=m)return {};
     Values inventory=feed;
     const double scale=*std::max_element(inventory.begin(),inventory.end());
     for(double& b:inventory) {
@@ -109,6 +110,36 @@ std::optional<typename Kernel::KernelResult> closed_solution_pair(
     try {
         const std::vector<const Species*> solids(ordered.begin()+gas_count,ordered.end());
         const std::vector<const Species*> gases(ordered.begin(),ordered.begin()+gas_count);
+        // For each element present in gas species only, seed the
+        // potential at its neutral atom pressure. Molecular gases such
+        // as Xe2 or XeO3 enter all balance rows during refinement.
+        Values carrier_seed(m);
+        std::vector<size_t> carriers;
+        if(components.size()+1<m) {
+            for(size_t j=0;j<m;++j) {
+                checkpoint();
+                const auto e=elements[j];
+                if(std::any_of(solids.begin(),solids.end(),[&](const auto* s){return s->atoms[e]!=0;}))continue;
+                bool atom=false;
+                for(size_t k=0;k<gas_count;++k)if(gases[k]->atoms[e]) {
+                    if(gases[k]->atoms[e]==1 && !gases[k]->charge &&
+                       std::count_if(elements.begin(),elements.end(),[&](int a){return gases[k]->atoms[a]!=0;})==1) {
+                        atom=true;
+                        carrier_seed[j]=phases.front().members[k].g+std::log(feed[j])+std::log(gas_constant)
+                            +std::log(req.temperature_K)-std::log(*req.volume_m3)-std::log(standard_pressure);
+                    }
+                }
+                if(!atom)return {};
+                carriers.push_back(j);
+            }
+            if(components.size()+carriers.size()+1!=m)return {};
+        }
+        // Elimination leaves each gas-only element row unchanged.
+        const auto remaining=[&](const PhaseBalances& balances)->const PairedPhase* {
+            for(const auto& row:balances.vapor)
+                if(std::find(carriers.begin(),carriers.end(),row.row)==carriers.end())return &row;
+            return nullptr;
+        };
         const auto try_basis=[&](const PhaseBalances& balances)->std::optional<typename Kernel::KernelResult> {
             Values n(solids.size()),total(phases.size());
             std::vector<const PairedPhase*> rows(solids.size());
@@ -125,13 +156,14 @@ std::optional<typename Kernel::KernelResult> closed_solution_pair(
                 if(req.volume_m3 && groups.size()==3 && *i==components.back())n[*i]=0;
                 else if(!(n[*i]>0) || !std::isnormal(n[*i]))return {};
             }
-            const auto* free=balances.vapor.empty() ? nullptr : &balances.vapor.front();
+            const auto* free=remaining(balances);
+            Values carrier=carrier_seed;
             unsigned iterations=0;
             // At a specified gas volume, pressures separated by one ulp
             // can imply entirely different amounts of vapor. Iterate the
             // solution activities with V held fixed, not the pressure.
             for(unsigned pass=0;pass<48;++pass) {
-                Values base(m);
+                Values base=carrier;
                 for(const auto p:groups) {
                     const size_t start=offset[p-first],end=offset[p-first+1];
                     total[p]=0;
@@ -142,10 +174,27 @@ std::optional<typename Kernel::KernelResult> closed_solution_pair(
                         for(size_t j=0;j<m;++j)base[j]+=mu*rows[i]->direction[j]/rows[i]->solid_difference[i];
                     }
                 }
-                auto state=pair_partition(kernel,phases,req,free,base,offset,first,iterations);
+                const auto pure=groups.size()==3 ? groups.back() : phases.size();
+                auto state=pair_partition(kernel,phases,req,free,base,offset,first,pure,iterations);
                 if(!state)return {};
                 if(req.volume_m3) {
                     bool settled=true;
+                    // Correct each carrier potential for molecular species
+                    // and ionization. Re-evaluate charge equilibrium and
+                    // all other activities after each correction.
+                    for(const auto j:carriers) {
+                        double used=0,moment=0;
+                        for(size_t k=0;k<gas_count;++k) {
+                            const double a=gases[k]->atoms[elements[j]];
+                            used+=a*state->gas[k];
+                            moment+=a*a*state->gas[k];
+                        }
+                        if(!(used>0) || !std::isfinite(moment))return {};
+                        if(std::abs(used-feed[j])>2e-13*feed[j]) {
+                            carrier[j]+=(std::log(feed[j])-std::log(used))*(used/moment);
+                            settled=false;
+                        }
+                    }
                     for(size_t i:components) {
                         const auto& row=*rows[i];
                         double loss=0;
@@ -183,10 +232,14 @@ std::optional<typename Kernel::KernelResult> closed_solution_pair(
             return {};
         };
         const auto balances=phase_balances(req,elements,{gases,{}},{solids,{}},components,{});
-        if(balances.vapor.size()!=1)return {};
-        const auto& free=balances.vapor.front();
-        if(req.volume_m3 || free.target==0) {
-            if(auto result=try_basis(balances))return result;
+        const auto* free=remaining(balances);
+        if(!free)return {};
+        if(req.volume_m3 || free->target==0) {
+            try {
+                if(auto result=try_basis(balances))return result;
+            } catch(const std::runtime_error&) {
+                checkpoint();
+            }
             if(!req.volume_m3)return {};
         }
         // An excess as small as one ulp may require another pure phase.
@@ -195,12 +248,18 @@ std::optional<typename Kernel::KernelResult> closed_solution_pair(
         for(size_t p=first;p<phases.size();++p)if(phases[p].members.size()==1) {
             checkpoint();
             const auto i=offset[p-first];
-            const double a=free.solid_difference[i];
-            if(!a || (!req.volume_m3 && !(free.target/a>0)))continue;
+            const double a=free->solid_difference[i];
+            if(!a || (!req.volume_m3 && !(free->target/a>0)))continue;
             groups.push_back(p);
             components.push_back(i);
             const auto full=phase_balances(req,elements,{gases,{}},{solids,{}},components,{});
-            if(auto result=try_basis(full))return result;
+            try {
+                if(auto result=try_basis(full))return result;
+            } catch(const std::runtime_error&) {
+                // A failed partition for one oxide says nothing about
+                // the other trial phases. Respect cancellation and time.
+                checkpoint();
+            }
             components.pop_back();
             groups.pop_back();
         }

@@ -1988,6 +1988,30 @@ void check_closed_mx_pair(const std::filesystem::path& path) {
         const auto& hot=direct_state(oxides.points.at(1));
         check(amount(cold,"Fe3O4(c)")>2e-35 && !amount(cold,"FeO(c)") &&
               amount(hot,"FeO(c)")>2e-16 && !amount(hot,"Fe3O4(c)"),"missing oxide in trace vapor");
+        // At fixed V, a trace of inert gas cannot decide which alloy
+        // components and oxide absorb the rest of the feed.
+        const auto carrier=[&](const std::string& additions) {
+            auto job=parse_dos("<"+mode+">V=1,T=1200,[Ni]=1,[Ca]=1,[Mn]=1,[Mg]=1,[O]=2,"+
+                               additions+",MX1=k*MgO,k*CaO,MX2=k*Mn,k*Ni;");
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            const auto report=execute_dos(job,{},nasa_species());
+            return direct_state(report.points.at(0));
+        };
+        const auto argon=carrier("[Ar]=1e-6");
+        check(std::abs(argon.pressure_Pa-.30453665121)<1e-10 &&
+              std::abs(amount(argon,"Mn")/2.574758632e-5-1)<1e-8 &&
+              std::abs(amount(argon,"Ar")/4.761603444e-6-1)<1e-8 &&
+              std::abs(amount(argon,"MnO(c)")/1.352616777e-8-1)<1e-8,
+              "argon trace displaced saturated manganese");
+        if(mode=="Ion")check(amount(argon,"Ar+")>0 && amount(argon,"e-")>0,
+                             "missing charge carriers in saturated vapor");
+        const auto dilute_mix=carrier("[He]=1e-8,[Ne]=1e-6");
+        check(std::abs(amount(dilute_mix,"Ne")/amount(dilute_mix,"He")-100)<1e-8 &&
+              std::abs(amount(dilute_mix,"MnO(c)")/amount(argon,"MnO(c)")-1)<1e-8,
+              "multiple trace carriers changed oxide saturation");
+        const auto xenon=carrier("[Xe]=1e-6");
+        check(amount(xenon,"Xe2")>0 && amount(xenon,"XeO3")>0 &&
+              std::abs(xenon.pressure_Pa-.30453663054)<1e-10,"xenon vapor species lost in MX");
         // Once all gas and solid carriers on one side of O - Mg - Ca
         // are excluded, every carrier on the other side must be absent.
         // Keep its name in the result and retain the original gas order.
