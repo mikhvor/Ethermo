@@ -7,6 +7,8 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <utility>
+#include <vector>
 
 namespace ethermo {
 // Formula atoms alone cannot distinguish isomers.  Preserve atom order and
@@ -29,6 +31,11 @@ inline std::string formula_spelling(const std::string& value) {
     }
     return out.str();
 }
+// The labels CoC1O and C1O1Co normalize to the same letters and have
+// the same atom counts. Keep their element boundaries for user input.
+using AstraFormulaIdentity=std::pair<std::string,std::vector<std::size_t>>;
+AstraFormulaIdentity astra_formula_identity(const std::string& formula);
+
 namespace detail {
 // ASTRA reads KRb as Kr + B. Removing unit indices also spells the
 // correct K1Rb as KRB, so the spelling alone cannot identify the typo.

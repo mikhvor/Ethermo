@@ -68,7 +68,30 @@ void phase_diagnostics(const std::vector<Species>& data) {
  const auto missing=missing_mx_overlay_component(job,job.elements,2400,nullptr);
  check(!missing.empty() && missing.find("Fe.947O")==std::string::npos,"missing BAS entry reported as missing NASA phase");
 }
+void ordered_components() {
+ const std::string source="<Noion<Incomp>P=.1,T=900,[C]=1,[S]=2,[Cs]=2,MX1=K*Cs02C01S02";
+ const std::string fit=",300,6000,45,5,0,0,0,0,0,0;";
+ const auto rows=";Cs"+fit+"K*C1S2Cs2"+fit;
+ const std::vector<std::string> candidates{"C1S2Cs2(c)"};
+ for(const std::string control:{"",",DEL=K*C1S2Cs2",",FIX=K*C1S2Cs2-.1"}) {
+  const auto absent=parse_dos(source+control+rows+"END");
+  const auto result=resolve_dos_mixtures(absent,900,absent.elements,candidates,*absent.astra_user_species);
+  check(result.mixtures.empty() && result.pure_candidates==candidates &&
+        std::any_of(result.warnings.begin(),result.warnings.end(),[](const auto& w){
+            return w.find("отсутствует в базе")!=std::string::npos;
+        }),"different formula order matched MX, DEL or FIX");
+  const auto present=parse_dos(source+control+rows+"K*Cs2C1S2"+fit+"END");
+  bool checked=false;
+  try {resolve_dos_mixtures(present,900,present.elements,candidates,*present.astra_user_species);}
+  catch(const std::runtime_error& e){checked=std::string(e.what()).find("NASA")!=std::string::npos;}
+  check(checked,"different formula order bypassed MX phase verification");
+ }
+ const auto both=parse_dos(source+",K*C1S2Cs2,DEL=K*Cs2C1S2,1*C01S02Cs02"+rows+"K*Cs2C1S2"+fit+"END");
+ const auto excluded=resolve_dos_mixtures(both,900,both.elements,candidates,*both.astra_user_species);
+ check(excluded.mixtures.empty() && excluded.pure_candidates.empty(),"different MX rows treated as duplicates");
+}
 void run(){
+ ordered_components();
  const auto& data=nasa_species();
  zirconium_phases(data);
  phase_diagnostics(data);

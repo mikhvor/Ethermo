@@ -3,7 +3,7 @@
 #include "phase_balances.hpp"
 #include "astra_thermo.hpp"
 #include <algorithm>
-#include <charconv>
+#include "formula_spelling.hpp"
 #include <cmath>
 #include <iomanip>
 #include <iterator>
@@ -14,30 +14,10 @@
 
 namespace ethermo {
 namespace {
-// Preserve atom order (isomers may share a formula) while normalizing numeric
-// stoichiometry exactly as the existing DOS FIX/DEL catalog resolver does.
-std::string spelling(const std::string& value) {
-    std::ostringstream out; out.imbue(std::locale::classic()); out<<std::setprecision(17);
-    for(size_t i=0;i<value.size();) {
-        char c=value[i];
-        if((c>='0'&&c<='9')||c=='.') {
-            const auto begin=i;
-            while(i<value.size()&&((value[i]>='0'&&value[i]<='9')||value[i]=='.'))++i;
-            if(i<value.size()&&(value[i]=='e'||value[i]=='E')) {
-                auto e=i+1;if(e<value.size()&&(value[e]=='+'||value[e]=='-'))++e;
-                if(e<value.size()&&value[e]>='0'&&value[e]<='9') {i=e+1;while(i<value.size()&&value[i]>='0'&&value[i]<='9')++i;}
-            }
-            double n{};const auto parsed=std::from_chars(value.data()+begin,value.data()+i,n,std::chars_format::general);
-            if(parsed.ec!=std::errc{}||parsed.ptr!=value.data()+i||!std::isfinite(n))throw std::runtime_error("Invalid MX formula spelling");
-            if(n!=1)out<<n;
-        } else {out<<static_cast<char>(c>='a'&&c<='z'?c-'a'+'A':c);++i;}
-    }
-    return out.str();
-}
 std::string source_formula(const std::string& name) {
     const auto prefix=astra_condensed_prefix(name);
     if(!prefix || prefix==name.size())throw std::runtime_error("Invalid condensed MX component: "+name);
-    return spelling(name.substr(prefix));
+    return name.substr(prefix);
 }
 bool covers(const Species& s,double t,const CalculationBudget* budget) {
     return std::any_of(s.intervals.begin(),s.intervals.end(),[&](const Interval& v){if(budget)budget->checkpoint();return t>=v.minimum_K&&t<=v.maximum_K;});
@@ -56,7 +36,7 @@ std::string phase_kind(const std::string& name,bool pinned) {
 // Consult only the identity and temperature range of the pinned phases.
 std::string bas_phase(const Species& row,double lo,double hi,const CalculationBudget* budget,
                       std::string* missing_detail=nullptr) {
-    const auto formula=spelling(row.name.substr(0,row.name.find('(')));
+    const auto formula=formula_spelling(row.name.substr(0,row.name.find('(')));
     // The full pinned NASA file has contiguous solid records up to
     // melting, including the solid/solid joins of Fe, Mn and Ni. Both
     // phases include the melting point. See data/PROVENANCE.md.
@@ -109,7 +89,7 @@ std::string bas_phase(const Species& row,double lo,double hi,const CalculationBu
     for(const auto& ref:nasa_species()){
         if(budget)budget->checkpoint();
         if(!ref.condensed || ref.charge || ref.atoms!=row.atoms ||
-           spelling(ref.name.substr(0,ref.name.find('(')))!=formula)continue;
+           formula_spelling(ref.name.substr(0,ref.name.find('(')))!=formula)continue;
         known_condensate=true;
         if(std::none_of(ref.intervals.begin(),ref.intervals.end(),[&](const auto& range){
             return range.maximum_K>=lo && range.minimum_K<=hi;
@@ -128,20 +108,21 @@ std::string bas_phase(const Species& row,double lo,double hi,const CalculationBu
 // temperature BAS can test its stability as a pure phase, but the
 // phase identity is unknown and a positive amount cannot be accepted.
 bool requires_absence(const Species& row,double t) {
-    const auto formula=spelling(row.name.substr(0,row.name.find('(')));
+    const auto formula=formula_spelling(row.name.substr(0,row.name.find('(')));
     if(formula!="K" && formula!="NA")return false;
     const auto& liquid=find_species(nasa_species(),formula=="K"?"K(L)":"Na(L)");
     return row.atoms==liquid.atoms && t>liquid.intervals.back().maximum_K;
 }
-bool conflict(const std::string& formula,const ElementVector& atoms,const std::string& name,const ElementVector& other,bool condensed,int charge,bool electron) {
-    return condensed && charge==0 && !electron && atoms==other && source_formula(name)==formula;
+template<class Constraint>
+bool conflict(const DosMixtureComponent& component,const Constraint& entry) {
+    return entry.condensed && !entry.charge && !entry.electron && component.atoms==entry.atoms &&
+           astra_formula_identity(source_formula(component.source_name))==astra_formula_identity(source_formula(entry.source_name));
 }
 const DosExclusion* excluded_component(const DosJob& job,const DosMixtureComponent& component,
-                                      const std::string& formula,const CalculationBudget* budget) {
+                                      const CalculationBudget* budget) {
     for(const auto& item:job.exclusions) {
         if(budget)budget->checkpoint();
-        if(conflict(formula,component.atoms,item.source_name,item.atoms,item.condensed,item.charge,item.electron))
-            return &item;
+        if(conflict(component,item))return &item;
     }
     return nullptr;
 }
@@ -216,11 +197,11 @@ std::string missing_mx_overlay_component(const DosJob& job,const ElementVector& 
     for(const auto& group:job.mixtures)for(const auto& c:group.components) {
         if(!dos_species_compatible(c.atoms,feed))continue;
         const auto formula=source_formula(c.source_name);
-        if(excluded_component(job,c,formula,budget) && !has_nonideal_mx(job))continue;
+        if(excluded_component(job,c,budget) && !has_nonideal_mx(job))continue;
         const auto matches=[&](const Species& row){
             if(budget)budget->checkpoint();
             return row.condensed && row.atoms==c.atoms && covers(row,t,budget) &&
-                   spelling(row.name.substr(0,row.name.find('(')))==formula;
+                   dos_product_name_matches(row,formula);
         };
         const auto locate=[&](const auto& rows)->const Species* {
             const auto found=std::find_if(rows.begin(),rows.end(),matches);
@@ -258,9 +239,9 @@ std::string mx_catalog_gap(const DosJob& job,const DosOptions& opts,const MXCata
         checkpoint();
         if(std::none_of(scope.free_feeds.begin(),scope.free_feeds.end(),[&](const auto& feed){return dos_species_compatible(c.atoms,feed);}))continue;
         const auto formula=source_formula(c.source_name);
-        if(excluded_component(job,c,formula,budget) && !has_nonideal_mx(job))continue;
+        if(excluded_component(job,c,budget) && !has_nonideal_mx(job))continue;
         const auto found=std::find_if(catalog.begin(),catalog.end(),[&](const Species& row){
-            return row.condensed && row.atoms==c.atoms && spelling(row.name.substr(0,row.name.find('(')))==formula;
+            return row.condensed && row.atoms==c.atoms && dos_product_name_matches(row,formula);
         });
         if(found==catalog.end())return "В ASTRA.BAS отсутствует компонент "+c.source_name+".";
         for(const auto& [lo,hi]:ranges){
@@ -306,8 +287,8 @@ std::optional<MXSearchRange> mx_alkali_search_limit(const DosJob& job,const DosO
         if(std::none_of(scope.free_feeds.begin(),scope.free_feeds.end(),[&](const auto& feed){
             return dos_species_compatible(component.atoms,feed);
         }))continue;
-        const auto formula=source_formula(component.source_name);
-        if(excluded_component(job,component,formula,budget))continue;
+        const auto formula=formula_spelling(source_formula(component.source_name));
+        if(excluded_component(job,component,budget))continue;
         if(formula=="NAF") {
             // Na is liquid throughout this part of the default interval.
             // A joint Na/NaF solution requires liquid NaF as well. At
@@ -316,9 +297,9 @@ std::optional<MXSearchRange> mx_alkali_search_limit(const DosJob& job,const DosO
             const auto& liquid=find_species(nasa_species(),"NaF(L)");
             if(component.atoms!=liquid.atoms || solid.atoms!=liquid.atoms ||
                std::none_of(group.components.begin(),group.components.end(),[&](const auto& other) {
-                   return source_formula(other.source_name)=="NA" &&
+                   return formula_spelling(source_formula(other.source_name))=="NA" &&
                           other.atoms==find_species(nasa_species(),"Na(L)").atoms &&
-                          !excluded_component(job,other,"NA",budget);
+                          !excluded_component(job,other,budget);
                }))return {};
             // Do not truncate a distinct composition with no fluoride.
             if(std::any_of(scope.free_feeds.begin(),scope.free_feeds.end(),[&](const auto& feed){
@@ -360,7 +341,7 @@ ResolvedDosMixtures resolve_dos_mixtures(const DosJob& job,double t,const Elemen
     if(!std::isfinite(t)||t<=0)throw std::runtime_error("Invalid MX temperature");
     for(double n:active_elements)if(!std::isfinite(n)||n<0)throw std::runtime_error("Invalid MX element inventory");
     ResolvedDosMixtures result;result.pure_candidates=candidates;
-    std::set<std::pair<std::string,ElementVector>> source_names;
+    std::set<AstraFormulaIdentity> source_names;
     std::set<std::string> resolved_names;
     std::set<unsigned> group_ids;
     for(const auto& group:job.mixtures) {
@@ -380,12 +361,12 @@ ResolvedDosMixtures resolve_dos_mixtures(const DosJob& job,double t,const Elemen
                 if(component.atoms[e]>0 && active_elements[e]==0)incompatible=true;
             }
             if(!has_atoms)throw std::runtime_error("Empty MX component composition");
-            if(!source_names.emplace(formula,component.atoms).second)throw std::runtime_error("Duplicate MX component: "+component.source_name);
+            if(!source_names.insert(astra_formula_identity(formula)).second)throw std::runtime_error("Duplicate MX component: "+component.source_name);
             for(const auto& fixed:job.fixed_species) {
                 checkpoint();
-                if(conflict(formula,component.atoms,fixed.source_name,fixed.atoms,fixed.condensed,fixed.charge,fixed.electron))throw std::runtime_error("MX component conflicts with FIX: "+component.source_name);
+                if(conflict(component,fixed))throw std::runtime_error("MX component conflicts with FIX: "+component.source_name);
             }
-            if(const auto* excluded=excluded_component(job,component,formula,budget)) {
+            if(const auto* excluded=excluded_component(job,component,budget)) {
                 if(has_nonideal_mx(job))throw std::runtime_error("MX component conflicts with DEL: "+component.source_name);
                 result.warnings.push_back("DEL="+excluded->source_name+" исключает компонент "+component.source_name+
                                           " из раствора MX"+std::to_string(group.id)+".");
@@ -394,7 +375,7 @@ ResolvedDosMixtures resolve_dos_mixtures(const DosJob& job,double t,const Elemen
                 for(const auto& s:data) {
                     checkpoint();
                     if(s.synthetic || !s.condensed || s.charge || s.atoms!=component.atoms ||
-                       spelling(s.name.substr(0,s.name.find('(')))!=formula)continue;
+                       !dos_product_name_matches(s,formula))continue;
                     auto& pure=result.pure_candidates;
                     pure.erase(std::remove(pure.begin(),pure.end(),s.name),pure.end());
                 }
@@ -415,8 +396,7 @@ ResolvedDosMixtures resolve_dos_mixtures(const DosJob& job,double t,const Elemen
             for(const auto& s:data) {
                 checkpoint();
                 if(s.synthetic||!s.condensed||s.charge||s.atoms!=component.atoms)continue;
-                const auto p=s.name.find('(');
-                if(p==std::string::npos||spelling(s.name.substr(0,p))!=formula)continue;
+                if(s.name.find('(')==std::string::npos || !dos_product_name_matches(s,formula))continue;
                 matches.push_back(&s);if(covers(s,t,budget))at_temperature.push_back(&s);
             }
             if(matches.empty()) {result.warnings.push_back("Компонент MX отсутствует в базе и исключён: "+component.source_name);continue;}

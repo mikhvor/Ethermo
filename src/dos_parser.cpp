@@ -367,6 +367,13 @@ static ElementVector parse_formula(const std::string& f,DosFormulaSyntax syntax)
 ElementVector formula_atoms(const std::string& f) {return parse_formula(f,DosFormulaSyntax::conventional);}
 ElementVector astra_formula_atoms(const std::string& f) {return parse_formula(f,DosFormulaSyntax::astra);}
 
+AstraFormulaIdentity astra_formula_identity(const std::string& formula) {
+    AstraFormulaIdentity key;
+    key.first=formula_spelling(formula);
+    parse_formula_composition(formula,DosFormulaSyntax::astra,&key.second);
+    return key;
+}
+
 bool dos_product_name_matches(const Species& row,const std::string& formula) {
     if(!catalog_formula_matches(row.name,row.condensed,row.charge,formula_spelling(formula)))return false;
     if(row.reference!=astra_text_reference)return true;
@@ -1771,14 +1778,9 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     // phase, charge and the formula spelling that distinguishes isomers.
     const auto first_only=[&](auto& entries,bool fixed) {
         const auto label=[](const auto& entry) {
-            std::pair<std::string,std::vector<size_t>> key;
-            if(entry.electron)return key;
+            if(entry.electron)return AstraFormulaIdentity{};
             const auto start=entry.condensed || entry.charge ? entry.source_name.find('*')+1 : 0;
-            const auto formula=entry.source_name.substr(start);
-            key.first=formula_spelling(formula);
-            // C1O1Co and CoC1O have the same spelling and inventory.
-            parse_formula_composition(formula,DosFormulaSyntax::astra,&key.second);
-            return key;
+            return astra_formula_identity(entry.source_name.substr(start));
         };
         for(auto it=entries.begin();it!=entries.end();) {
             const auto first=std::find_if(entries.begin(),it,[&](const auto& seen) {
