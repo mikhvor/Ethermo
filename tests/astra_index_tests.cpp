@@ -2073,6 +2073,23 @@ void check_closed_mx_pair(const std::filesystem::path& path) {
         check(std::abs(recovered.pressure_Pa/.007-1)<1e-9 &&
               std::abs(amount(recovered,"Ag")/amount(edge,"Ag")-1)<1e-7,
               "carrier vapor disagrees between pressure and volume calculations");
+        // Below the alloy stability threshold both metals evaporate.
+        // Confirm that the oxide solution and any separate oxide survive.
+        const auto evaporated=run("P=1e-10","2,[Ar]=1",no_metal);
+        const auto& dilute_gas=direct_state(evaporated.points.at(0));
+        check(!amount(dilute_gas,"Ag(c)") && !amount(dilute_gas,"Cu(c)") &&
+              amount(dilute_gas,"Ag")>3.24 && amount(dilute_gas,"Cu")>3.24 &&
+              amount(dilute_gas,"MgO(c)")>3.24 && amount(dilute_gas,"CaO(c)")>3.24 &&
+              !amount(dilute_gas,"O2") && dilute_gas.max_kkt_residual<1e-9,
+              "inactive alloy prevented a stable oxide solution");
+        if(mode=="Noion") {
+            const auto oxidized=run("V=8e8","2,[Ar]=1",",DEL=O,O2,O3,CuO,AgO");
+            const auto& gas_and_oxide=direct_state(oxidized.points.at(0));
+            check(!amount(gas_and_oxide,"Cu(c)") && amount(gas_and_oxide,"Cu2O(c)")>2e-11 &&
+                  std::abs((amount(gas_and_oxide,"Mg")+amount(gas_and_oxide,"Ca"))/
+                           amount(gas_and_oxide,"Cu2O(c)")-1)<1e-8,
+                  "alloy evaporation lost the trace Cu2O balance");
+        }
         const auto boundary=run("V=.1","2",no_metal);
         const auto& base=direct_state(boundary.points.at(0));
         check(!amount(base,"O") && !amount(base,"O2") && !amount(base,"CuO") &&
