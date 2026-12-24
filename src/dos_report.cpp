@@ -3365,7 +3365,10 @@ struct TemperatureChecks {
     // default bracket. The full search may be streamed one point at a time.
     using Range=std::pair<double,double>;
     std::map<size_t,Range> uv_ranges;
-    bool segment_retry{};
+    // A verified, fully covered local root is a better lead than a
+    // blind retry on the opposite side of the default interval.
+    std::map<size_t,Range> preferred_uv;
+    bool priority_retry{},segment_retry{};
     void collect(const SegmentExecution& search) {
         const DosOptions defaults;
         for(size_t i=0;i<search.points.size();++i) {
@@ -3385,12 +3388,24 @@ struct TemperatureChecks {
                 // proposed interval still contains the computed temperature.
                 if(std::ceil(lo)<t)lo=std::ceil(lo);
                 if(std::floor(hi)>t)hi=std::floor(hi);
-                if(lo<hi && lo<=t && t<=hi)uv_ranges.emplace(plan.input.index,Range{lo,hi});
+                if(lo<hi && lo<=t && t<=hi) {
+                    const auto id=plan.input.index;
+                    uv_ranges.emplace(id,Range{lo,hi});
+                    const auto& coverage=segment.coverage;
+                    if(coverage.free_unavailable.empty() && coverage.fixed_unavailable.empty() &&
+                       !coverage.missing_ion_coverage)preferred_uv.emplace(id,Range{lo,hi});
+                }
             }
         }
     }
     bool pending(const DosPoint& p,const DosOptions* trial=nullptr) const {
         if(p.skipped || p.temperature_hint || p.alternative_count() || p.error.empty())return false;
+        if(trial) {
+            const auto first=preferred_uv.find(p.index);
+            const bool match=first!=preferred_uv.end() && first->second==Range{trial->t_min,trial->t_max};
+            if(priority_retry)return match;
+            if(match)return false;
+        }
         const auto band=uv_ranges.find(p.index);
         if(band!=uv_ranges.end() && (!trial || band->second==Range{trial->t_min,trial->t_max}))return true;
         if(trial && segment_retry)return false;
@@ -6203,8 +6218,28 @@ static void suggest_temperature_ranges(DosResult& result,const DosJob& job,const
             }
         }
     }
-    // Keep established hints first, then verify open V,U segments
-    // only for their own points before allowing a change of catalog.
+    // A BAS grid can exhaust its entire hint budget probing cold
+    // mixtures before reaching a hot interval with an observed root.
+    // Group such retries by their usual covered band. A narrow segment
+    // remains available if a wider trial crosses a discontinuity.
+    std::vector<TemperatureChecks::Range> priority;
+    if(!result.job.inverse_bas_species || nosol_equilibrium)checks.preferred_uv.clear();
+    for(auto it=checks.preferred_uv.begin();it!=checks.preferred_uv.end();) {
+        auto& range=it->second;
+        const auto band=std::find_if(trials.begin(),trials.end(),[&](const auto& candidate) {
+            return candidate.first<=range.first && range.second<=candidate.second &&
+                   std::none_of(gaps.begin(),gaps.end(),[&](const auto& gap) {
+                       return gap.first<candidate.second && gap.second>candidate.first;
+                   });
+        });
+        if(band==trials.end()) {
+            it=checks.preferred_uv.erase(it);
+            continue;
+        }
+        range=*band;
+        ++it;
+        if(std::find(priority.begin(),priority.end(),range)==priority.end())priority.push_back(range);
+    }
     const auto segment_begin=trials.size();
     std::set<TemperatureChecks::Range> added(trials.begin(),trials.end());
     for(const auto& item:checks.uv_ranges)
@@ -6213,9 +6248,10 @@ static void suggest_temperature_ranges(DosResult& result,const DosJob& job,const
     if(result.job.inverse_bas_species)
         for(const auto& band:bands)
             if(band.first<minimum || band.second>maximum)trials.push_back(band);
-    for(size_t i=0;i<trials.size();++i) {
-        const auto [lo,hi]=trials[i];
-        checks.segment_retry=i>=segment_begin && i<segment_end;
+    for(size_t i=0;i<priority.size()+trials.size();++i) {
+        checks.priority_retry=i<priority.size();
+        const auto [lo,hi]=checks.priority_retry ? priority[i] : trials[i-priority.size()];
+        checks.segment_retry=i>=priority.size()+segment_begin && i<priority.size()+segment_end;
         if(!pending() || (cancellation && cancellation->cancelled()))return;
         if(CalculationBudget::Clock::now()>=checks.deadline)break;
         DosOptions retry;

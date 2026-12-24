@@ -4646,6 +4646,35 @@ void check_nasa_job_exclusions(const std::filesystem::path& path) {
     }
 }
 
+void check_uv_composition_hints(const std::filesystem::path& path) {
+    // The N5/N2 example in the ASTRA manual has two hot solutions.
+    // The original errors must survive both the scan and the hint retry.
+    auto job=parse_dos("<Ion>V=.01,U=0,\n"
+        "(N5%N1H4ClO4[-588.7]),(21.32%Al[0]),(N2%C23.H48O4[-81.5]),\n"
+        "N5=61.7,62.5,N2=16.98,15;");
+    apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+    DosOptions options;
+    options.uv_temperature_auto=true;
+    const auto automatic=execute_dos(job,options,nasa_species());
+    options.uv_temperature_auto=false;
+    options.temperature_bounds_explicit=true;
+    options.t_min=4000;
+    options.t_max=6000;
+    const auto replay=execute_dos(job,options,nasa_species());
+    check(automatic.points.size()==2 && replay.points.size()==2 && replay.implicit_astra_electron,
+          "N5/N2 composition count or BAS electron");
+    for(size_t i=0;i<2;++i) {
+        const auto& original=automatic.points[i];
+        const auto& hint=original.temperature_hint;
+        const auto& point=replay.points[i];
+        check(hint && !hint->nasa_fallback && hint->lower_K==4000 && hint->upper_K==6000 &&
+              !original.error.empty() && !original.uv_result && !original.skipped,"N5/N2 missing BAS hint");
+        check(point.uv_result && point.error.empty() && point.ion_catalog_kind=="local_astra_bas_unverified" &&
+              std::abs(point.uv_result->tv_result.temperature_K-hint->temperature_K)<1e-6 &&
+              std::abs(hint->temperature_K-(i==0 ? 4313.30 : 4448.72))<.01,"N5/N2 BAS replay");
+    }
+}
+
 void check_zirconium_hint(const std::filesystem::path& path) {
     // ASTRA EXAMPLE5. Preserve the default bracket until the user applies
     // the suggested range, then use the same BAS snapshot and electron.
@@ -5049,6 +5078,7 @@ void check_installed(const std::filesystem::path& path) {
         check_dos_examples(path);
         check_nasa_job_exclusions(path);
         check_zirconium_hint(path);
+        check_uv_composition_hints(path);
         check_gap_hints(path);
         check_binary_vapor_excess(path);
         check_trace_condensate_in_vapor(path);
