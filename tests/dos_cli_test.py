@@ -5949,6 +5949,17 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
             assert products(pt).get("H2O")==(.5 if mode.startswith("FIX") else None)
     result=job("<Noion<NoSol>P=.1,T=300,(100%Na);","--candidates","Na")
     assert result.returncode==2 and not result.stdout
+    # Noion also disables unknown ions in equilibrium and frozen nozzles.
+    # Dropping them must not misalign the names of subsequent exclusions.
+    for extra,condition in (("","PA=.1"),("<NoSol","FOTH=1.1"),
+                            ("<Frex","PA=.1"),("<NoSol<Frex","DOTH=1.15")):
+        source=f"<Noion{extra}>P=.2,T=3000,{condition},(N0%He),(80%Ar),N0=20,0,DEL="
+        reference=parsed(job(source+"+1*Ar,e-;"),0)
+        data=parsed(job(source+"+2*Ar,+1*Ar,-1*Ar99,+1*Ru,e-;"),0)
+        assert data["points"]==reference["points"] and data["warnings"]==reference["warnings"]
+        assert data["excluded_species"]==[{"input":"+1*Ar","resolved":"Ar+"},{"input":"e-","resolved":"e-"}]
+        assert job(source.replace("<Noion","<Ion")+"+2*Ar;").returncode==2
+        assert job(source+"+2*Xx;").returncode==2
     # A gas-only NoSol feed keeps the NASA fits across the cold retry.
     for conditions,target in (("T=2000,PA=.02",796.2144),("T=1200,PA=KP",900.0154),
                               ("T=1200,FOTH=2",410.6896),("T=1200,DOTH=1.4142135623730951",410.6896)):

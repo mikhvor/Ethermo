@@ -955,6 +955,10 @@ struct BasFallback {
 
 }
 
+static bool has_nozzle_conditions(const DosJob& job) {
+    return job.nozzle_ratio_kind || !job.nozzle_conditions_MPa.empty() || !job.nozzle_exit_pressures_MPa.empty();
+}
+
 // Remove absent neutral gases (also missing ions for Shock) before selecting equilibrium
 // points and matching names. Keep the original text for export and retain
 // the order of every effective DEL for the text and JSON reports.
@@ -966,8 +970,7 @@ std::unique_ptr<DosJob> skip_missing_gases(const DosJob& job,const std::vector<S
     const bool explicit_table=job.astra_user_species && !job.installed_astra_overlay &&
         job.local_astra_catalog_source.empty();
     const bool private_table=explicit_table && job.astra_user_database && !job.astra_overlay_database;
-    const bool nozzle=!job.shock && !job.no_sol && job.mixtures.empty() &&
-        (job.nozzle_ratio_kind || !job.nozzle_conditions_MPa.empty() || !job.nozzle_exit_pressures_MPa.empty());
+    const bool nozzle=!job.shock && !job.no_sol && job.mixtures.empty() && has_nozzle_conditions(job);
     if(job.exclusions.empty() || (!shock && !nozzle && job.mixtures.empty() && !ordinary_or_fuel_equilibrium(job)) ||
        (job.astra_overlay_database && !explicit_table) ||
        (job.astra_user_database && !private_table && job.local_astra_catalog_source!="ASTRA.BAS") ||
@@ -1104,7 +1107,8 @@ void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosR
     };
     // BAS jobs have already checked both directories. With standalone
     // NASA keep the report's input names aligned with accepted DEL names.
-    const bool noion=!job.ionized && (ordinary_or_fuel_equilibrium(job) || !job.mixtures.empty()) &&
+    const bool noion=!job.ionized && !job.shock &&
+                     (ordinary_or_fuel_equilibrium(job) || !job.mixtures.empty() || has_nozzle_conditions(job)) &&
                      job.local_astra_catalog_source.empty() &&
                      !job.astra_user_database && !job.astra_overlay_database;
     if(noion)result.job.exclusions.clear();
@@ -3883,7 +3887,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
     if(job.no_sol) {
         // A separate snapshot is essential: the built-in source catalog must
         // remain unchanged across subsequent calculations.
-        const bool nozzle=!job.nozzle_conditions_MPa.empty() || !job.nozzle_exit_pressures_MPa.empty() || job.nozzle_ratio_kind;
+        const bool nozzle=has_nozzle_conditions(job);
         const bool constrained=!job.fixed_species.empty() || !job.exclusions.empty();
         if(!job.mixtures.empty() || !opts.candidates.empty())
             throw std::runtime_error("NoSol: требуется автоматический подбор без MX");
