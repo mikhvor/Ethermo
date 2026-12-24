@@ -10,6 +10,8 @@ struct NozzleRequest {
     const CalculationBudget* budget{};
     bool allow_local_ps_fallback{}; // Explicit opt-in; pressure scans remain strict.
     LocalPSTrace* local_ps_trace{}; // Caller-owned; used only while solving.
+    bool refine_temperature_edge{}; // Probe within the same bounds after a cold prefix.
+    bool refine_entropy{}; // Tighten P,S during a refined throat search.
 };
 struct NozzlePurePSLocalTrace {
     std::array<double,2> requested_temperature_K{};

@@ -189,8 +189,45 @@ void check_nozzle_area_retry() {
     near(recovered.points[0].nozzle_sections[0].state.exit.tp_result.temperature_K,1028.23,.02,
          "wrong PA=KP throat temperature");
     const auto no_retry=execute_dos(critical,explicit_range,nasa_species());
-    check(no_retry.status=="failed" && no_retry.points[0].nozzle_sections.empty() &&
-          !pa_warning(no_retry.points[0]),"PA=KP widened explicit temperature bounds");
+    check(no_retry.status=="complete" && no_retry.points[0].nozzle_sections.size()==1 &&
+          !pa_warning(no_retry.points[0]),"PA=KP missed a peak within explicit bounds");
+    near(no_retry.points[0].nozzle_sections[0].state.exit.tp_result.temperature_K,1028.18,.01,"manual nitrogen throat");
+    const auto colder_peak=execute_dos(parse_dos("<Noion>P=.2,T=1100,PA=KP,(100%N2);"),explicit_range,nasa_species());
+    check(colder_peak.status=="failed" && colder_peak.points[0].nozzle_sections.empty() &&
+          !pa_warning(colder_peak.points[0]),"PA=KP widened explicit temperature bounds");
+    // The peak or the exit can be inside the requested temperature
+    // interval even if the previous log-pressure sample is too cold.
+    // For monatomic He, T*/T0=3/4, A/A*=(M^2+3)^2/(16 M).
+    struct Edge {const char* input;double lower_K;double exit_K;};
+    for(const auto& item:std::vector<Edge>{
+        {"P=.2,I=1500,DOTH=1.1",300,316.02511129},
+        {"P=.25,T=700,FOTH=1.5",300,305.579915},
+        {"P=.5,T=900,FOTH=2",300,308.017157},
+        {"P=.3,T=420,PA=KP",300,315},
+        {"P=.3,T=405,PA=KP",300,303.75},
+        {"P=.4,T=1400,PA=KP",1000,1050},
+        {"P=.4,T=1340,PA=KP",1000,1005},
+        {"P=.17,T=1900,DOTH=1.1",1000,1022.924167},
+        {"P=.6,T=3000,FOTH=2",1000,1026.723858}}) {
+        const auto job=parse_dos(std::string("<Noion>")+item.input+",[He]=1;");
+        DosOptions bounds;bounds.temperature_bounds_explicit=true;bounds.t_min=item.lower_K;bounds.t_max=4500;
+        for(const auto& options:{bounds,DosOptions{}}){
+            const auto solved=execute_dos(job,options,nasa_species());
+            const auto& p=solved.points.at(0);
+            check(p.has_full_result() && p.nozzle_sections.size()==1,std::string(item.input)+" "+p.error);
+            if(options.temperature_bounds_explicit)
+                check(!warned(p) && !pa_warning(p),"unexpected retry with explicit temperature range");
+            const auto& nozzle=p.nozzle_sections[0].state;
+            const auto& exit=nozzle.exit.tp_result;
+            near(exit.temperature_K,item.exit_K,.008,"helium outlet T near cold probes");
+            near(exit.pressure_Pa/nozzle.chamber.pressure_Pa,
+                 std::pow(item.exit_K/nozzle.chamber.temperature_K,2.5),2e-5,"helium outlet pressure ratio");
+        }
+    }
+    for(const std::string input:{"P=.3,T=399,PA=KP","P=.5,T=870,FOTH=2","P=.2,T=550,DOTH=1.1"}){
+        const auto outside=execute_dos(parse_dos("<Noion>"+input+",[He]=1;"),{},nasa_species());
+        check(outside.status=="failed" && outside.points.at(0).nozzle_sections.empty(),"accepted an exit below 300 K");
+    }
     const auto multi=parse_dos("<Noion>P=.2,T=1200,PA=.15,.08,KP,KP,(100%N2);");
     const auto kept=execute_dos(multi,explicit_range,nasa_species());
     check(kept.status=="partial" && kept.points[0].nozzle_sections.size()==1 &&

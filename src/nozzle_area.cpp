@@ -45,13 +45,26 @@ NozzleAreaResult calculate(const NozzleRequest& req,const NozzleThroatResult& th
  }
  budget->checkpoint();
  samples.push_back({high,throat.state});
- const auto first=std::find_if(samples.begin(),samples.end(),[](const Sample& s){return bool(s.state);});
+ auto first=std::find_if(samples.begin(),samples.end(),[](const Sample& s){return bool(s.state);});
  if(first==samples.end())throw std::runtime_error("Area scan has no successful probes");
  for(auto it=first;it!=samples.end();++it)if(!it->state)throw std::runtime_error("Area scan has internal failed probe");
+ const auto f=[&](const NozzleResult& s){return jt/s.mass_flux_kg_m2_s/target-1;};
+ // A cold probe and the first successful one can straddle a valid
+ // outlet. Only a verified warm pair may bracket the requested area.
+ if(req.refine_temperature_edge && !other_failure && first!=samples.begin() && f(*first->state)<0) {
+  double cold=(first-1)->x;
+  for(unsigned i=0;i<24 && f(*first->state)<0;++i) {
+   const double mid=(cold+first->x)/2;
+   try {
+    auto state=evaluate(mid);
+    first=samples.insert(first,Sample{mid,std::move(state)});
+   } catch(const PSEntropyBelowRange&){cold=mid;}
+  }
+  budget->checkpoint();
+ }
  // A sampled reversal prevents selecting an ambiguous branch. A small allowance
  // accounts for throat numerical resolution, not unobserved oscillations.
  for(auto it=first;it+1!=samples.end();++it)if((it+1)->state->mass_flux_kg_m2_s < it->state->mass_flux_kg_m2_s*(1-2e-6))throw std::runtime_error("Area scan is nonmonotone or ambiguous");
- auto f=[&](const NozzleResult& s){return jt/s.mass_flux_kg_m2_s/target-1;};
  std::optional<size_t> crossing;
  for(size_t i=static_cast<size_t>(first-samples.begin());i+1<samples.size();++i){
   if(f(*samples[i].state)>=0 && f(*samples[i+1].state)<=0){if(crossing)throw std::runtime_error("Area scan has multiple brackets");crossing=i;}

@@ -1639,7 +1639,9 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                     for(const auto& ratio:job.nozzle_ratio_conditions)if(ratio)
                         ratios.push_back(job.nozzle_ratio_kind==DosNozzleRatioKind::diameter?*ratio * *ratio:*ratio);
                     const auto solve_areas=[&](double minimum_K) {
-                        return solve_nozzle_areas({inlet,0,minimum_K,opts.t_max,1.0,active_budget},ratios,data);
+                        NozzleRequest request{inlet,0,minimum_K,opts.t_max,1.0,active_budget};
+                        request.refine_temperature_edge=!default_range || minimum_K!=opts.t_min;
+                        return solve_nozzle_areas(request,ratios,data);
                     };
                     NozzleAreasResult areas;
                     try {
@@ -1729,7 +1731,11 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                             if(pressure) {
                                 sections.push_back({solve_nozzle({inlet,*pressure*1e6,pa_minimum,opts.t_max,1.0,active_budget},data),{},{},{}});
                             } else {
-                                if(!throat)throat=solve_nozzle_throat({inlet,0,pa_minimum,opts.t_max,1.0,active_budget},data);
+                                if(!throat) {
+                                    NozzleRequest request{inlet,0,pa_minimum,opts.t_max,1.0,active_budget};
+                                    request.refine_temperature_edge=!default_range || pa_minimum!=opts.t_min;
+                                    throat=solve_nozzle_throat(request,data);
+                                }
                                 sections.push_back({throat->state,throat->sound_speed_m_s,throat->search_pressure_bracket_Pa,throat->warnings});
                             }
                         };

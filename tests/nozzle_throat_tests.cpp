@@ -49,6 +49,19 @@ int main(){try{
  };
  check(temperature_limited(too_cold),"all cold probes lost the temperature limit");
  check(temperature_limited(clipped),"cold prefix followed by decreasing flux did not signal the temperature limit");
+ auto edge=request;edge.refine_temperature_edge=true;
+ const auto recovered=solve_nozzle_throat_with_evaluator(edge,clipped);
+ check(std::abs(std::log(recovered.state.exit.tp_result.pressure_Pa/request.chamber.pressure_Pa)+.6)<1e-4 &&
+       recovered.search_pressure_bracket_Pa[0]>=.5*request.chamber.pressure_Pa,"lost throat within warm pressure interval");
+ reject([&]{solve_nozzle_throat_with_evaluator(edge,[&](double p){
+  if(p<.56*request.chamber.pressure_Pa)return too_cold(p);
+  return mock(p);
+ });});
+ reject_reason([&]{solve_nozzle_throat_with_evaluator(edge,[&](double p){
+  if(p>.51*request.chamber.pressure_Pa && p<.53*request.chamber.pressure_Pa)
+   throw std::runtime_error("edge solver failure");
+  return clipped(p);
+ });},"edge solver failure");
  check(!temperature_limited([&](double p){
   if(p<.011*request.chamber.pressure_Pa)throw std::runtime_error("numerical failure");
   return clipped(p);

@@ -7,7 +7,9 @@
 #include <stdexcept>
 namespace ethermo {
 namespace {
-NozzleThroatResult calculate(const NozzleRequest& original,const std::function<NozzleResult(double)>& callback,ThroatTrace* trace=nullptr) {
+using PressureProbe=std::function<NozzleResult(double)>;
+NozzleThroatResult calculate(const NozzleRequest& original,const PressureProbe& callback,
+                             ThroatTrace* trace=nullptr,const PressureProbe& edge_probe={}) {
  CalculationBudget local(CalculationBudget::Clock::now()+std::chrono::seconds(5));
  if(original.budget && original.chamber.budget && original.budget!=original.chamber.budget)throw std::runtime_error("Conflicting throat budgets");
  const auto* budget=original.budget?original.budget:(original.chamber.budget?original.chamber.budget:&local);
@@ -15,6 +17,7 @@ NozzleThroatResult calculate(const NozzleRequest& original,const std::function<N
  if(!std::isfinite(original.chamber.pressure_Pa)||original.chamber.pressure_Pa<=0)throw std::runtime_error("Invalid throat chamber pressure");
  const double p0=original.chamber.pressure_Pa;
  if(!callback)throw std::runtime_error("Missing throat evaluator");
+ bool at_edge=false;
  auto evaluate=[&](double x,ThroatProbeStage stage){
   const double pressure=p0*std::exp(x);
   ThroatProbe* entry=nullptr;
@@ -37,7 +40,7 @@ NozzleThroatResult calculate(const NozzleRequest& original,const std::function<N
    if(entry)entry->status=e.reason()==CalculationCancelled::Reason::deadline?ThroatProbeStatus::deadline:ThroatProbeStatus::cancelled;
   };
   try{
-   budget->checkpoint();auto r=callback(pressure);budget->checkpoint();
+   budget->checkpoint();auto r=(at_edge && edge_probe ? edge_probe : callback)(pressure);budget->checkpoint();
    if(entry)entry->status=ThroatProbeStatus::ok;
    return r;
   }catch(const CalculationCancelled& e){
@@ -96,14 +99,47 @@ NozzleThroatResult calculate(const NozzleRequest& original,const std::function<N
  }
  // A cold prefix can hide the lower-pressure neighbor of the maximum.
  // Do not retry across a gap, a second peak or a failure at high pressure.
- if(maxima.empty() && only_temperature_failures && first!=points.begin() && last.base()==points.end()){
-  bool decreasing=true;
+ double lo=0,hi=0;
+ if(maxima.size()==1) {
+  const auto k=maxima.front();
+  lo=points[k-1].x;hi=points[k+1].x;
+ } else if(maxima.empty() && only_temperature_failures && first!=points.begin() && last.base()==points.end()){
   for(auto it=first+1;it!=points.end();++it)
-   if(!(it->state->mass_flux_kg_m2_s<(it-1)->state->mass_flux_kg_m2_s))decreasing=false;
-  if(decreasing)throw NozzleThroatTemperatureLimit("Throat scan does not bracket the maximum above the lower temperature bound");
- }
- if(maxima.size()!=1)throw std::runtime_error("Throat scan does not identify one interior local maximum");
- const auto k=maxima.front();double lo=points[k-1].x,hi=points[k+1].x;
+   if(!(it->state->mass_flux_kg_m2_s<(it-1)->state->mass_flux_kg_m2_s))
+    throw std::runtime_error("Throat scan does not identify one interior local maximum");
+  bool peak=false;
+  if(original.refine_temperature_edge && !trace && first+1!=points.end()){
+   // Subdivide only the last cold pressure interval. Require a rise
+   // and a fall in the successful samples, with room for both sound
+   // speed probes in the verified bracket. Never use a failed endpoint.
+   at_edge=true;
+   hi=(first+1)->x;
+   double previous=first->state->mass_flux_kg_m2_s;
+   if(edge_probe) {
+    // Compare the endpoint and the new probes at the same precision.
+    previous=evaluate(first->x,ThroatProbeStage::scan).mass_flux_kg_m2_s;
+    if(!(previous>evaluate(hi,ThroatProbeStage::scan).mass_flux_kg_m2_s))
+     throw std::runtime_error("Throat edge is ambiguous at tighter entropy tolerance");
+   }
+   double cold=(first-1)->x;
+   lo=first->x;
+   const double step=(lo-cold)/n;
+   // Bisect the remaining gap near the temperature floor so the
+   // derivative at x-0.01 can still lie inside the successful samples.
+   for(int i=0;i<n+6 && lo-cold>1e-4;++i){
+    const double trial=lo-std::min(step,(lo-cold)/2);
+    double flux;
+    try{flux=evaluate(trial,ThroatProbeStage::scan).mass_flux_kg_m2_s;}
+    catch(const PSEntropyBelowRange&){budget->checkpoint();cold=trial;continue;}
+    if(!(flux>0) || !std::isfinite(flux) || flux==previous || (peak && flux>previous))
+     throw std::runtime_error("Throat edge does not identify one interior local maximum");
+    if(flux<previous)peak=true;
+    previous=flux;
+    lo=trial;
+   }
+  }
+  if(!peak)throw NozzleThroatTemperatureLimit("Throat scan does not bracket the maximum above the lower temperature bound");
+ } else throw std::runtime_error("Throat scan does not identify one interior local maximum");
  const double initial_lo=lo,initial_hi=hi;
  constexpr double phi=.6180339887498948482;
  double x1=hi-phi*(hi-lo),x2=lo+phi*(hi-lo);auto a=evaluate(x1,ThroatProbeStage::refine),b=evaluate(x2,ThroatProbeStage::refine);
@@ -145,6 +181,10 @@ NozzleThroatResult solve_nozzle_throat(const NozzleRequest& original,const std::
  CalculationBudget local(CalculationBudget::Clock::now()+std::chrono::seconds(5));
  if(original.budget && original.chamber.budget && original.budget!=original.chamber.budget)throw std::runtime_error("Conflicting throat budgets");
  auto request=original;request.budget=original.budget?original.budget:(original.chamber.budget?original.chamber.budget:&local);request.chamber.budget=request.budget;
- return calculate(request,[&](double pressure){request.exit_pressure_Pa=pressure;return solve_nozzle(request,data);});
+ const auto probe=[&](double pressure){request.exit_pressure_Pa=pressure;return solve_nozzle(request,data);};
+ return calculate(request,probe,nullptr,[&](double pressure){
+  auto edge=request;edge.refine_entropy=true;edge.exit_pressure_Pa=pressure;
+  return solve_nozzle(edge,data);
+ });
 }
 }

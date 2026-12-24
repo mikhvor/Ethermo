@@ -89,15 +89,23 @@ double nozzle_join_error(const Request& chamber,double exit_K,const std::vector<
 }
 
 // Near the maximum mass flux, entropy rounding can dominate the change
-// between adjacent pressure probes. With a single private polynomial and
-// no shared elements between gases the composition cannot change or switch fits.
-bool independent_private_gases(const Request& q,const std::vector<Species>& data){
+// between adjacent pressure probes. Independent gases keep the same
+// composition. Identical adjacent fits (e.g. He at 1000 K) also describe
+// one smooth polynomial across the requested temperature range.
+bool independent_gases(const Request& q,const std::vector<Species>& data,double minimum_K,double maximum_K){
  if(q.ionized)return false;
  std::array<bool,element_count> used{};
  for(const auto& name:q.candidates){
   if(q.budget)q.budget->checkpoint();
   const auto& row=find_species(data,name);
-  if(row.condensed || row.charge || row.intervals.size()!=1 || row.intervals.front().astra_row==~0U)return false;
+  if(row.condensed || row.charge || !row.astra_point_fits.empty() || row.astra_transition_fits)return false;
+  const Interval* first=nullptr;
+  for(const auto& fit:row.intervals){
+   if(fit.minimum_K>maximum_K || fit.maximum_K<minimum_K)continue;
+   if(first && (fit.coefficients!=first->coefficients || fit.origin!=first->origin))return false;
+   first=&fit;
+  }
+  if(!first)return false;
   for(size_t e=0;e<element_count;++e)if(row.atoms[e]>0){
    if(used[e])return false;
    used[e]=true;
@@ -121,8 +129,10 @@ NozzleResult solve_nozzle(const NozzleRequest& r,const std::vector<Species>& dat
  search.allow_negligible_traces=q.allow_negligible_traces;
  // A suppressed reaction can be indistinguishable from an independent
  // gas in the chamber. Tighten the entropy tolerance as for that case.
+ // The refined pressure grid near a cold boundary also needs a tight
+ // entropy solve to distinguish neighbouring values of the mass flux.
  // Every probe still solves the full candidate set.
- search.refine_entropy=independent_private_gases(q,data) ||
+ search.refine_entropy=r.refine_entropy || independent_gases(q,data,r.minimum_K,r.maximum_K) ||
      (q.allow_negligible_traces && std::any_of(chamber.amounts.begin(),chamber.amounts.end(),
                                                [](const auto& a){return a.trace;}));
  PSResult exit;

@@ -39,6 +39,37 @@ int main(){try{
  auto fake=[&](double pressure){NozzleResult r{};r.exit.tp_result.pressure_Pa=pressure;r.mass_flux_kg_m2_s=pressure;return r;};
  NozzleThroatResult mock{};mock.state=fake(100000);auto simple=req;simple.chamber.pressure_Pa=200000;
  auto a=solve_nozzle_area_with_evaluator(simple,mock,2,fake);check(std::abs(a.state.exit.tp_result.pressure_Pa/50000-1)<1e-5,"synthetic root");
+ // The last cold probe and the lowest successful pressure straddle
+ // the outlet. Check a narrow valid interval and the opposite side.
+ simple.refine_temperature_edge=true;
+ for(double cutoff:{47000.,49999.8}){
+  auto edge=solve_nozzle_area_with_evaluator(simple,mock,2,[&](double p){
+   if(p<cutoff)throw PSEntropyBelowRange("cold");
+   return fake(p);
+  });
+  const double outlet=edge.state.exit.tp_result.pressure_Pa;
+  check(std::abs(outlet/50000-1)<2e-6 && outlet>=cutoff && edge.pressure_bracket_Pa[0]>=cutoff &&
+        edge.warnings.size()==2,"cold-edge area bracket must contain only successful pressures");
+ }
+ thermal=false;
+ try{(void)solve_nozzle_area_with_evaluator(simple,mock,2,[&](double p){
+  if(p<50001)throw PSEntropyBelowRange("cold");
+  return fake(p);
+ });}catch(const NozzleAreaTemperatureLimit&){thermal=true;}
+ check(thermal,"cold-edge search published a state beyond the temperature range");
+ for(bool reverse:{false,true}){
+  bool failed=false;
+  try{solve_nozzle_area_with_evaluator(simple,mock,2,[&](double p){
+   if(p<46000)throw PSEntropyBelowRange("cold");
+   if(p<51000){
+    if(!reverse)throw std::runtime_error("new numerical failure");
+    auto r=fake(p);r.mass_flux_kg_m2_s+=10000;return r;
+   }
+   return fake(p);
+  });}catch(const NozzleAreaTemperatureLimit&){throw std::runtime_error("unsafe retry after edge failure");}
+  catch(const std::runtime_error& e){failed=std::string(e.what()).find(reverse?"nonmonotone":"new numerical failure")!=std::string::npos;}
+  check(failed,"cold-edge search hid a failure or a flux reversal");
+ }
  // A failed pressure probe for a different reason must not widen the range.
  for(bool mixed:{false,true}){
   bool failed=false;
