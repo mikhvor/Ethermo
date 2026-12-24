@@ -84,7 +84,8 @@ Ethermo $version — Windows x64
    Пример examples\salt-nitrogen.inp работает со встроенной базой NASA.
    При 1200 К образуется жидкий NaCl(L), при 2000 и 3000 К остаётся газ.
    С установленной ASTRA.BAS количество конденсата NaCl(c) немного отличается.
-   Для examples\ca-mg-chlorides.inp нужна своя ASTRA.BAS.
+   Пример examples\ca-mg-chlorides.inp работает со встроенной базой NASA.
+   Для более точного сравнения с DOSBox установите свою ASTRA.BAS.
    Оставьте список продуктов пустым. При 1200 К появятся оба конденсата солей.
    В examples\cobalt-carbon-dioxide.inp со своей ASTRA.BAS при 4000 К
    в результатах отдельно видны кобальт Co и угарный газ CO.
