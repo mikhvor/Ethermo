@@ -75,6 +75,7 @@ struct DosPoint {
     std::optional<VSResult> vs_result;
     std::optional<ShockResult> shock_result;
     bool partial_shock{};
+    bool partial_frozen_nozzle{};
     std::optional<ShockVelocityResult> shock_velocity_result;
     std::shared_ptr<ShockPressureTrace> shock_pressure_trace;
     std::optional<EmpiricalMXResult> empirical_mx_result;
@@ -123,7 +124,7 @@ struct DosPoint {
 
     // The catalog can limit the report even when every point succeeded.
     bool has_full_result() const {
-        return !skipped && error.empty() && !empirical_mx_result && !condensate_tv && !partial_shock &&
+        return !skipped && error.empty() && !empirical_mx_result && !condensate_tv && !partial_shock && !partial_frozen_nozzle &&
                (output || uv_result || ps_result || vs_result || shock_result);
     }
 };

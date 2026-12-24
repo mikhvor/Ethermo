@@ -51,7 +51,7 @@ $files = @(
   'src/shock_temperature_segments.hpp', 'src/shock_temperature_segments.cpp', 'tests/shock_temperature_segments_tests.cpp',
   'src/shock_segment_search.hpp', 'src/shock_segment_search.cpp', 'tests/shock_segment_search_tests.cpp',
   'tests/dos_condensed_nozzle_cantera.py',
-  'tests/dos_frozen_nozzle_cantera.py',
+  'tests/dos_frozen_nozzle_cantera.py', 'tests/dos_frozen_condensed_cantera.py',
   'tests/dos_nozzle_area_cantera.py',
   'tests/dos_nozzle_local_cantera.py',
   'tests/dos_nozzle_low_pressure_cantera.py',

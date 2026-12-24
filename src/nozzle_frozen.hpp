@@ -3,8 +3,12 @@
 #include "nozzle_throat.hpp"
 #include <optional>
 namespace ethermo {
-// Frozen gas state: composition is fixed at chamber equilibrium, not itself
-// an equilibrium result. Extensive values use the request's mass basis.
+// The frozen composition includes every phase present at the freeze point.
+// Only the gas contributes to volume. Extensive values use the request's mass basis.
+struct FrozenFlowOptions {
+    bool condensed{}; // Pure condensed phases share the gas velocity.
+    bool automatic_bounds{}; // Permit a colder retry on the frozen branch only.
+};
 struct FrozenNozzleState {
     double temperature_K{}, pressure_Pa{};
     std::vector<Amount> amounts;
@@ -18,10 +22,11 @@ struct FrozenNozzleResult {
     std::array<double,2> temperature_bracket_K{};
     unsigned iterations{};
     std::vector<std::string> warnings;
+    bool expanded_bounds{};
 };
 // Equilibrium chamber, composition frozen immediately in the chamber.
 // The exit is not equilibrium and no exit KKT condition is asserted.
-FrozenNozzleResult solve_nozzle_frozen_chamber(const NozzleRequest&,const std::vector<Species>&);
+FrozenNozzleResult solve_nozzle_frozen_chamber(const NozzleRequest&,const std::vector<Species>&,FrozenFlowOptions = {});
 struct FrozenTemperatureSection {
     std::optional<NozzleResult> equilibrium;
     std::optional<FrozenNozzleResult> frozen;
@@ -54,7 +59,7 @@ struct FrozenThroatSections { NozzleThroatResult throat; std::vector<FrozenThroa
 // Recomputes the throat internally. Numeric pressures must be below chamber
 // pressure and distinguishable from the throat; area ratio 1 returns the
 // equilibrium throat, not a frozen state.
-FrozenThroatSections solve_nozzle_frozen_throat_sections(const NozzleRequest&,const std::vector<FrozenThroatTarget>&,const std::vector<Species>&);
+FrozenThroatSections solve_nozzle_frozen_throat_sections(const NozzleRequest&,const std::vector<FrozenThroatTarget>&,const std::vector<Species>&,FrozenFlowOptions = {});
 struct FrozenTfrCriticalSection {
     std::optional<NozzleResult> equilibrium;
     std::optional<FrozenNozzleResult> frozen;

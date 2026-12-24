@@ -1,9 +1,11 @@
 #include "nozzle_frozen.hpp"
+#include "nozzle_condensed_throat.hpp"
 #include "command.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <iterator>
 #include <set>
 #include <stdexcept>
 #include <map>
@@ -13,7 +15,8 @@ void frozen_tfr_exit_temperature_guard_for_test(double temperature,double tfr) {
   throw std::runtime_error("Additional freeze-temperature crossing detected");
 }
 namespace {
-FrozenNozzleResult solve_frozen_impl(const NozzleRequest& r,const std::vector<Species>& data,bool bidirectional,double origin_h) {
+struct FrozenColdLimit : std::runtime_error { using std::runtime_error::runtime_error; };
+FrozenNozzleResult solve_frozen_impl(const NozzleRequest& r,const std::vector<Species>& data,bool bidirectional,double origin_h,bool condensed=false) {
  CalculationBudget local(CalculationBudget::Clock::now()+std::chrono::seconds(5));
  if(r.budget && r.chamber.budget && r.budget!=r.chamber.budget)throw std::runtime_error("Conflicting frozen nozzle budgets");
  const auto* budget=r.budget?r.budget:(r.chamber.budget?r.chamber.budget:&local);budget->checkpoint();
@@ -34,9 +37,10 @@ FrozenNozzleResult solve_frozen_impl(const NozzleRequest& r,const std::vector<Sp
  for(const auto& a:chamber.amounts) {
   budget->checkpoint();const auto& sp=find_species(data,a.name);
   if(!candidates.count(a.name)||!seen.insert(a.name).second||a.condensed!=sp.condensed||a.charge!=sp.charge||a.solution_group||!std::isfinite(a.moles)||a.moles<0)throw std::runtime_error("Invalid frozen composition");
-  if(a.condensed&&a.moles>0)throw std::runtime_error("Frozen nozzle requires gas-only chamber");
-  if(a.condensed||a.moles==0)continue;
-  total+=a.moles;for(size_t i=0;i<element_count;++i)atoms[i]+=a.moles*sp.atoms[i];
+  if(a.moles==0)continue;
+  if(a.condensed && !condensed)throw std::runtime_error("Frozen nozzle requires gas-only chamber");
+  if(!a.condensed)total+=a.moles;
+  for(size_t i=0;i<element_count;++i)atoms[i]+=a.moles*sp.atoms[i];
   const double charge=a.moles*a.charge;if(charge>0)pos+=charge;else neg-=charge;
   if(sp.synthetic)throw std::runtime_error("Frozen flow requires NASA data");
   // nasa_properties selects the last matching interval in the original order.
@@ -79,10 +83,11 @@ FrozenNozzleResult solve_frozen_impl(const NozzleRequest& r,const std::vector<Sp
  struct Props {double h{},s{},cp{},hscale{},sscale{},v{};};
  auto properties=[&](double t,double p) {
   budget->checkpoint();Props z;
-  for(const auto& a:chamber.amounts)if(!a.condensed&&a.moles>0) {
+  for(const auto& a:chamber.amounts)if(a.moles>0) {
    auto n=nasa_properties(find_species(data,a.name),t);
    if(!std::isfinite(n.cp_J_mol_K)||n.cp_J_mol_K<=0)throw std::runtime_error("Frozen heat capacity invalid");
-   double h=a.moles*n.h_J_mol,s=a.moles*(n.s_J_mol_K-gas_constant*(std::log(a.moles)-std::log(total)+std::log(p)-std::log(standard_pressure)));
+   const double mixing=a.condensed?0.:gas_constant*(std::log(a.moles)-std::log(total)+std::log(p)-std::log(standard_pressure));
+   const double h=a.moles*n.h_J_mol,s=a.moles*(n.s_J_mol_K-mixing);
    if(!std::isfinite(h)||!std::isfinite(s))throw std::runtime_error("Frozen properties overflow");
    z.h+=h;z.s+=s;z.cp+=a.moles*n.cp_J_mol_K;z.hscale+=std::abs(h);z.sscale+=std::abs(s);
   }
@@ -95,6 +100,7 @@ FrozenNozzleResult solve_frozen_impl(const NozzleRequest& r,const std::vector<Sp
     std::abs(initial.v/chamber.properties.ideal_gas_volume_m3-1)>1e-9)throw std::runtime_error("Frozen chamber properties mismatch");
  double lo=uphill?q.temperature_K:r.minimum_K,hi=uphill?r.maximum_K:q.temperature_K;
  auto lower=properties(lo,r.exit_pressure_Pa),upper=properties(hi,r.exit_pressure_Pa);
+ if(!uphill && lower.s>initial.s)throw FrozenColdLimit("Frozen entropy root not bracketed");
  if(lower.s>initial.s||upper.s<=initial.s)throw std::runtime_error("Frozen entropy root not bracketed");
  unsigned iterations=0;double t=lo;Props state=lower;
  for(;iterations<100;++iterations){budget->checkpoint();t=lo+(hi-lo)/2;state=properties(t,r.exit_pressure_Pa);if(state.s<initial.s)lo=t;else hi=t;if(hi-lo<=1e-12*std::max(1.0,t))break;}
@@ -105,10 +111,34 @@ FrozenNozzleResult solve_frozen_impl(const NozzleRequest& r,const std::vector<Sp
  const double speed=std::sqrt(2*delta/r.basis_kg),area=state.v/r.basis_kg/speed,flux=1/area,vacuum=speed+r.exit_pressure_Pa*area,isp=vacuum/9.80665;
  if(!std::isfinite(speed)||speed<=0||!std::isfinite(area)||area<=0||!std::isfinite(flux)||!std::isfinite(vacuum)||!std::isfinite(isp))throw std::runtime_error("Frozen flow properties invalid");
  FrozenNozzleState exit{t,r.exit_pressure_Pa,chamber.amounts,state.h,state.s,state.v};
- return {std::move(chamber),std::move(exit),residual,speed,flux,area,vacuum,isp,{lo,hi},iterations+1,{bidirectional?"Gas composition is frozen at the equilibrium throat; exit is not an equilibrium solution. Heat capacities were checked only at sampled temperatures; monotonicity and uniqueness are not established. NASA interval continuity was checked at boundaries.":"Gas composition is frozen at chamber equilibrium; exit is not an equilibrium solution. Heat capacities were checked only at sampled temperatures; monotonicity and uniqueness are not established. NASA interval continuity was checked at boundaries."}};
+ std::string warning=condensed?"Gas and condensed phases are frozen":"Gas composition is frozen";
+ warning+=bidirectional?" at the equilibrium throat":" at chamber equilibrium";
+ warning+="; exit is not an equilibrium solution. Heat capacities were checked only at sampled temperatures; monotonicity and uniqueness are not established. NASA interval continuity was checked at boundaries.";
+ return {std::move(chamber),std::move(exit),residual,speed,flux,area,vacuum,isp,{lo,hi},iterations+1,{std::move(warning)}};
+}
+// A specified pressure does not require a pressure scan. Extend only
+// when the lower endpoint excludes the entropy root on expansion.
+FrozenNozzleResult frozen_pressure(NozzleRequest r,const std::vector<Species>& data,bool from_throat,
+                                   double origin_h,FrozenFlowOptions options) {
+ const bool retry=options.automatic_bounds && r.minimum_K==1000 && r.chamber.temperature_K>300 &&
+                  r.exit_pressure_Pa<r.chamber.pressure_Pa;
+ if(!retry || r.chamber.temperature_K>r.minimum_K) {
+  try {return solve_frozen_impl(r,data,from_throat,origin_h,options.condensed);}
+  catch(const FrozenColdLimit&){if(!retry)throw;}
+ }
+ r.budget->checkpoint();
+ r.minimum_K=300;
+ auto result=solve_frozen_impl(r,data,from_throat,origin_h,options.condensed);
+ result.expanded_bounds=true;
+ return result;
 }
 }
-FrozenNozzleResult solve_nozzle_frozen_chamber(const NozzleRequest& r,const std::vector<Species>& data) {return solve_frozen_impl(r,data,false,0);}
+FrozenNozzleResult solve_nozzle_frozen_chamber(const NozzleRequest& original,const std::vector<Species>& data,FrozenFlowOptions options) {
+ CalculationBudget local(CalculationBudget::Clock::now()+std::chrono::seconds(5));
+ auto r=original;
+ if(!r.budget)r.budget=r.chamber.budget?r.chamber.budget:&local;
+ return frozen_pressure(r,data,false,0,options);
+}
 
 std::optional<std::array<double,2>> frozen_temperature_scan_for_test(double start,double initial,const std::vector<double>& probes,const std::function<double(double)>& eval) {
  if(!eval||!std::isfinite(start)||!std::isfinite(initial)||initial<=0)throw std::runtime_error("Invalid freeze scan");
@@ -384,22 +414,29 @@ FrozenTfrCriticalResult solve_nozzle_frozen_tfr_critical(const NozzleRequest& or
  return out;
 }
 
-FrozenThroatSections solve_nozzle_frozen_throat_sections(const NozzleRequest& original,const std::vector<FrozenThroatTarget>& targets,const std::vector<Species>& data) {
+FrozenThroatSections solve_nozzle_frozen_throat_sections(const NozzleRequest& original,const std::vector<FrozenThroatTarget>& targets,const std::vector<Species>& data,FrozenFlowOptions options) {
  CalculationBudget local(CalculationBudget::Clock::now()+std::chrono::seconds(20));
  if(original.budget&&original.chamber.budget&&original.budget!=original.chamber.budget)throw std::runtime_error("Conflicting frozen throat budgets");
  auto r=original;r.budget=original.budget?original.budget:(original.chamber.budget?original.chamber.budget:&local);r.chamber.budget=r.budget;
  for(const auto& t:targets)if(!std::isfinite(t.value)||t.value<=0||(t.kind!=FrozenThroatTargetKind::pressure_Pa&&t.kind!=FrozenThroatTargetKind::area_ratio)||(t.kind==FrozenThroatTargetKind::area_ratio&&t.value<1))throw std::runtime_error("Invalid frozen throat target");
- auto throat=solve_nozzle_throat(r,data);
+ // The equilibrium section only cools to the throat. A polynomial
+ // boundary above the chamber is outside that trajectory.
+ auto equilibrium=r;
+ if(options.condensed && equilibrium.maximum_K>r.chamber.temperature_K)
+  equilibrium.maximum_K=r.chamber.temperature_K;
+ auto throat=options.condensed?solve_nozzle_condensed_throat(equilibrium,data):solve_nozzle_throat(r,data);
  throat.warnings.push_back("The throat pressure is an approximate local estimate; distinguishability of pressures near it is not established.");
  const auto& eq=throat.state.exit.tp_result;const auto& chamber=throat.state.chamber;
  const double pt=eq.pressure_Pa,p0=r.chamber.pressure_Pa,jt=throat.state.mass_flux_kg_m2_s,h0=chamber.properties.enthalpy_J;
  if(!std::isfinite(pt)||pt<=.01*p0||pt>=p0||!std::isfinite(jt)||jt<=0||!std::isfinite(h0))throw std::runtime_error("Invalid frozen throat state");
  if(!std::isfinite(eq.properties.entropy_J_per_K)||!std::isfinite(chamber.properties.entropy_J_per_K)||std::abs(eq.properties.entropy_J_per_K-chamber.properties.entropy_J_per_K)>2e-8*std::max({1.0,std::abs(eq.properties.entropy_J_per_K),std::abs(chamber.properties.entropy_J_per_K)}))throw std::runtime_error("Frozen throat entropy mismatch");
- auto evaluate=[&](double p) {
+ auto evaluate=[&](double p,bool area_scan=false,bool expanded=false) {
   r.budget->checkpoint();
   if(!std::isfinite(p)||p<=0||p>=p0||std::abs(p/pt-1)<=1e-10)throw std::runtime_error("Frozen pressure is too close to throat or outside chamber pressure");
   NozzleRequest f=r;f.chamber.temperature_K=eq.temperature_K;f.chamber.pressure_Pa=pt;f.exit_pressure_Pa=p;
-  auto out=solve_frozen_impl(f,data,true,h0);
+  if(expanded)f.minimum_K=300;
+  auto out=area_scan ? solve_frozen_impl(f,data,true,h0,options.condensed)
+                     : frozen_pressure(f,data,true,h0,options);
   std::map<std::string,double> expected,actual;
   for(const auto& a:eq.amounts)expected.emplace(a.name,a.moles);
   for(const auto& a:out.chamber.amounts)actual.emplace(a.name,a.moles);
@@ -425,11 +462,55 @@ FrozenThroatSections solve_nozzle_frozen_throat_sections(const NozzleRequest& or
   const double target=t.value;
   if(target==1) {sections.push_back({{},target,1.0,std::array<double,2>{pt,pt},{}});continue;}
   if(target-1<=2e-5)throw std::runtime_error("Frozen area ratio too close to throat");
-  const double low=std::log(.01*p0),high=std::log(pt);
+  const double high=std::log(pt);
   struct Sample {double x;std::optional<FrozenNozzleResult> state;double f;};
   std::vector<Sample> samples;
   constexpr unsigned n=32;
-  for(unsigned i=0;i<n;++i){double x=low+(high-low)*i/n;try{auto s=evaluate(std::exp(x));double f=jt/s.mass_flux_kg_m2_s/target-1;samples.push_back({x,std::move(s),f});}catch(const CalculationCancelled&){throw;}catch(const std::runtime_error&){samples.push_back({x,{},0});}}
+  bool expanded=false;
+  for(;;) {
+   const double low=std::log((expanded?.001:.01)*p0);
+   samples.clear();
+   bool cold=false,failed=false,reached=false;
+   for(unsigned i=0;i<n;++i) {
+    const double x=low+(high-low)*i/n;
+    try {
+     auto s=evaluate(std::exp(x),true,expanded);
+     const double f=jt/s.mass_flux_kg_m2_s/target-1;
+     reached|=f>=0;
+     samples.push_back({x,std::move(s),f});
+     continue;
+    } catch(const CalculationCancelled&){throw;}
+      catch(const FrozenColdLimit&){cold=true;}
+      catch(const std::runtime_error&){failed=true;}
+    // An internal failure must never be bridged by a coarser retry.
+    if(!samples.empty() && samples.back().state)throw std::runtime_error("Frozen area scan has internal failed probe");
+    samples.push_back({x,{},0});
+   }
+   r.budget->checkpoint();
+   if(reached || failed)break;
+   // At the cold end the first successful pressure may already give
+   // too small an area. Refine only a bracket limited by temperature.
+   if(cold) {
+    auto first=std::find_if(samples.begin(),samples.end(),[](const Sample& s){return bool(s.state);});
+    double left=std::prev(first)->x,right=first==samples.end()?high:first->x;
+    for(unsigned i=0;i<32;++i) {
+     const double x=left+(right-left)/2;
+     if(!(left<x && x<right))break;
+     try {
+      auto s=evaluate(std::exp(x),true,expanded);
+      const double f=jt/s.mass_flux_kg_m2_s/target-1;
+      if(f>=0) {
+       samples.insert(first,{x,std::move(s),f});
+       reached=true;
+       break;
+      }
+      right=x;
+     } catch(const FrozenColdLimit&){left=x;}
+    }
+   }
+   if(reached || expanded || !options.automatic_bounds || r.minimum_K!=1000)break;
+   expanded=true;
+  }
   samples.push_back({high,{},1/target-1}); // exact, verified equilibrium throat
   auto first=std::find_if(samples.begin(),samples.end()-1,[](const Sample& s){return bool(s.state);});
   if(first==samples.end()-1)throw std::runtime_error("Frozen area scan has no successful probes");
@@ -440,11 +521,12 @@ FrozenThroatSections solve_nozzle_frozen_throat_sections(const NozzleRequest& or
   double lo=samples[crossing[0]].x,hi=samples[crossing[1]].x, flo=samples[crossing[0]].f;
   auto best=*samples[crossing[0]].state;double err=std::abs(flo);
   if(samples[crossing[1]].state&&std::abs(samples[crossing[1]].f)<err){best=*samples[crossing[1]].state;err=std::abs(samples[crossing[1]].f);}
-  for(unsigned i=0;i<32&&err>1e-7;++i){double mid=(lo+hi)/2;auto s=evaluate(std::exp(mid));double f=jt/s.mass_flux_kg_m2_s/target-1;if((flo>=0&&f>=0)||(flo<=0&&f<=0)){lo=mid;flo=f;}else hi=mid;if(std::abs(f)<err){err=std::abs(f);best=std::move(s);}}
+  for(unsigned i=0;i<32&&err>1e-7;++i){double mid=(lo+hi)/2;auto s=evaluate(std::exp(mid),true,expanded);double f=jt/s.mass_flux_kg_m2_s/target-1;if((flo>=0&&f>=0)||(flo<=0&&f<=0)){lo=mid;flo=f;}else hi=mid;if(std::abs(f)<err){err=std::abs(f);best=std::move(s);}}
   const double actual=jt/best.mass_flux_kg_m2_s,selected=best.exit.pressure_Pa;
   if(!std::isfinite(actual)||std::abs(actual/target-1)>2e-5)throw std::runtime_error("Frozen area residual not resolved");
   std::vector<std::string> warnings{"Only sampled pressures were examined; continuity, global uniqueness and supersonic flow are not established."};
   if(first!=samples.begin())warnings.push_back("Lower-pressure probes failed; failed probes are not physical boundaries.");
+  best.expanded_bounds=expanded;
   sections.push_back({std::move(best),target,actual,std::array<double,2>{std::min(std::exp(lo),selected),std::max(std::exp(hi),selected)},std::move(warnings)});
  }
  return {std::move(throat),std::move(sections)};

@@ -3207,6 +3207,88 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         assert failure["points"][0]["status"]=="error" and "nozzle" not in failure["points"][0]
     failure=parsed(job(condensed_src.replace("<Noion>","<Noion<Frex>"),*condensed_args),3)
     assert failure["points"][0]["status"]=="error" and "nozzle" not in failure["points"][0]
+    assert "entropy root not bracketed" in failure["points"][0]["error"]
+    wider=parsed(job(condensed_src.replace("<Noion>","<Noion<Frex>"),*condensed_args[:2],
+                     "--t-min","1000","--t-max","1010.1"),3)
+    mixed,=wider["points"]
+    assert mixed["status"]=="partial" and not any("300 К" in w for w in mixed["warnings"])
+    section,=mixed["nozzle"]["sections"]
+    assert abs(section["exit_state"]["temperature_K"]-1007.7633)<.001
+    # Frozen expansion retains the graphite in the energy and entropy
+    # balances. Only the gas contributes to the outlet volume.
+    frost="<Frex> Variant=FROST1, P=7.5,I=817,{},(1%C52.43 H83.888 O17.858);"
+    for condition in ("FOTH=18.318",f"DOTH={math.sqrt(18.318):.17g}","PA=.0395"):
+        document=parsed(job(frost.format(condition)),3)
+        point,=document["points"]
+        assert document["status"]==point["status"]=="partial" and not point.get("error")
+        warnings=" ".join(point["warnings"]).lower()
+        assert all(w in warnings for w in ("конденсат","объём","газ","300 к")),warnings
+        chamber=point["result"]["tp_result"]
+        assert abs(chamber["temperature_K"]-1567.24)<.01
+        sections=point["nozzle"]["sections"]
+        if condition.startswith("PA"):
+            frozen_exit,=sections
+            origin=chamber
+            expected_t,expected_p,graphite=608.506,39500,32.43322
+        else:
+            throat,frozen_exit=sections
+            assert throat["critical"] and throat.get("model")!="frozen"
+            assert "Freezing is not modeled" not in str(throat["warnings"])
+            origin=throat["exit_state"]
+            assert origin["volume_model"]=="gas_only_condensed_volume_ignored"
+            assert abs(origin["temperature_K"]-1446.385)<.01
+            assert abs(frozen_exit["area_ratio"]["requested"]-18.318)<1e-12
+            assert abs(frozen_exit["area_ratio"]["actual"]-18.318)<1e-4
+            assert "давлен" in warnings and re.search(r"0[,.]1\s*%",warnings),warnings
+            expected_t,expected_p,graphite=621.327,39422,32.77392
+        state=frozen_exit["exit_state"]
+        assert frozen_exit["model"]=="frozen" and "max_kkt_residual" not in state
+        assert abs(state["temperature_K"]-expected_t)<.01 and abs(state["pressure_Pa"]-expected_p)<1
+        assert len(state["species"])==len(origin["species"])
+        for a,b in zip(state["species"],origin["species"]):
+            assert all(a[k]==b[k] for k in ("name","phase","charge"))
+            assert math.isclose(a["amount_mol"],b["amount_mol"],rel_tol=1e-12)
+        carbon=next(a for a in state["species"] if a["name"]=="C(gr)")
+        assert carbon["phase"]=="condensed" and abs(carbon["amount_mol"]-graphite)<.001
+        gas=sum(a["amount_mol"] for a in state["species"] if a["phase"]=="gas")
+        assert math.isclose(state["ideal_gas_volume_m3"]*state["pressure_Pa"],
+                            gas*8.31446261815324*state["temperature_K"],rel_tol=1e-10)
+        assert abs(state["entropy_J_per_K"]-chamber["properties"]["entropy_J_per_K"])<.001
+        drop=chamber["properties"]["enthalpy_J"]-state["enthalpy_J"]
+        assert abs(frozen_exit["velocity_m_s"]**2/2-drop)<1e-4
+    for mode in ("PrC","PrR","PrP"):
+        rendered=job(frost.format("PA=.0395").replace("<Frex>",f"<Frex<{mode}>"),"--dos-output")
+        assert rendered.returncode==3
+        exit_text=rendered.stdout.decode("utf-8").split("СОСТАВ ВЫХОДА, газ:",1)[1]
+        unit,expected=("моль/кг",32.4332233504) if mode=="PrC" else ("массовая доля",.389545715694)
+        graphite=float(exit_text.split(f"C(gr) [конденсат, {unit}] = ",1)[1].split()[0])
+        assert abs(graphite-expected)<1e-8
+    # Entering the standard numbers explicitly still disables automatic widening.
+    for condition in ("PA=.0395","FOTH=18.318"):
+        bounded=parsed(job(frost.format(condition),"--t-min","1000","--t-max","4000"),3)
+        point,=bounded["points"]
+        assert point.get("error") and not any("300 К" in w for w in point.get("warnings",[]))
+        assert not any(s.get("model")=="frozen" for s in point.get("nozzle",{}).get("sections",[]))
+    unsupported=parsed(job(frost.format("Tfr=1500,PA=.0395")),3)
+    point,=unsupported["points"]
+    assert unsupported["status"]=="failed" and "nozzle" not in point
+    assert "Tfr" in point["error"] and "конденсат" in point["error"]
+    # Between the last cold pressure and the first regular probe there
+    # are valid roots just above the agreed 300 K lower limit.
+    argon="<Noion<Frex>P=.2,T=2000,{},(100%Ar);"
+    for target,expected in (("FOTH=5.8",309.599),("FOTH=6",302.242),("DOTH=2.4",311.124)):
+        point,=parsed(job(argon.format(target)),0)["points"]
+        throat,frozen=point["nozzle"]["sections"]
+        assert throat["critical"] and frozen["model"]=="frozen"
+        assert abs(frozen["exit_state"]["temperature_K"]-expected)<.001
+        assert any("300 К" in w and "0,1%" in w for w in point["warnings"])
+    below=parsed(job(argon.format("FOTH=6.1")),3)
+    assert below["status"]=="failed" and "nozzle" not in below["points"][0]
+    for condition in ("PA=.005","FOTH=5.8"):
+        nitrogen=f"<Noion<Frex>P=.2,T=2000,{condition},(100%N2);"
+        a,=parsed(job(nitrogen),0)["points"]
+        b,=parsed(job(nitrogen.replace("Frex>","Frex<NoSol>")),0)["points"]
+        assert a["nozzle"]==b["nozzle"] and any("300 К" in w for w in b["warnings"])
     frozen_source="<Noion<Frex>P=.2,T=2000,PA=.1,.08,(100%N2);"
     frozen=parsed(job(frozen_source,*nozzle_args),0)
     assert frozen["input"]["source_text"]==frozen_source and frozen["input"]["frozen_nozzle"]
@@ -3394,8 +3476,13 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert any("rejected edge probes are unchecked regions, not physical boundaries" in w for w in critical["warnings"])
     ckp_text=job(ckp_source,*ckp_args,"--dos-output")
     assert ckp_text.returncode==0 and "Эффективная равновесная скорость двухфазной модели" in ckp_text.stdout.decode("utf-8")
-    for rejected_source in (ckp_source.replace("<Noion>","<Noion<Frex>"),
-                            ckp_source.replace("PA=KP,.08","FOTH=2"),
+    mixed_kp=parsed(job(ckp_source.replace("<Noion>","<Noion<Frex>"),*ckp_args),3)
+    point,=mixed_kp["points"]
+    assert point["status"]=="partial" and not any("300 К" in w for w in point["warnings"])
+    critical,frozen_out=point["nozzle"]["sections"]
+    assert critical["critical"] and frozen_out["model"]=="frozen"
+    assert abs(frozen_out["exit_state"]["temperature_K"]-3489.7954)<.001
+    for rejected_source in (ckp_source.replace("PA=KP,.08","FOTH=2"),
                             ckp_source.replace("PA=KP,.08","DOTH=2")):
         rejected=parsed(job(rejected_source,*ckp_args),3)
         assert rejected["status"]=="failed" and "конденсат" in rejected["points"][0]["error"]
@@ -5763,7 +5850,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     for condition in ("PA=KP", "PA=.05"):
         frozen=parsed(job(f"<Noion<NoSol<Frex>P=.1,T=300,{condition},(100%Na);", "--t-min","400","--t-max","1000"),3)
         assert frozen["status"]=="failed" and frozen["no_sol"]["minimum_K"]==300
-        assert "конденсатом в камере" in frozen["points"][0]["error"]
+        assert "нет газа" in frozen["points"][0]["error"]
     condensed_kp=parsed(job("<Noion<NoSol>P=.1,T=300,PA=KP,(100%Na);", "--t-min","400","--t-max","1000"),3)
     assert condensed_kp["status"]=="failed" and "positive gas phase" in condensed_kp["points"][0]["error"]
     invalid_kp=parsed(job("<Noion>P=.1,T=3500,PA=KP,[Ar]=.1,[Zr]=1,[O]=2;",

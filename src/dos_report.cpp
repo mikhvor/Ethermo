@@ -1550,8 +1550,13 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 if(!single || (!single->tp_result && !single->hp_result))throw std::runtime_error("Сопло: неверное состояние камеры");
                 const auto& chamber=single->hp_result?single->hp_result->tp_result:*single->tp_result;
                 const bool condensed_chamber=std::any_of(chamber.amounts.begin(),chamber.amounts.end(),[](const auto& a){return a.condensed && a.moles>0;});
-                if(condensed_chamber && (job.frozen_nozzle || has_ratio))
-                    throw std::runtime_error("Сопло с конденсатом в камере пока не поддерживает Frex, FOTH или DOTH");
+                if(condensed_chamber && has_tfr)
+                    throw std::runtime_error("Сопло с конденсатом в камере пока не поддерживает Tfr");
+                if(condensed_chamber && has_ratio && !job.frozen_nozzle)
+                    throw std::runtime_error("Сопло с конденсатом в камере поддерживает FOTH или DOTH только с Frex без Tfr");
+                if(condensed_chamber && job.frozen_nozzle &&
+                   std::none_of(chamber.amounts.begin(),chamber.amounts.end(),[](const auto& a){return !a.condensed && a.moles>0;}))
+                    throw std::runtime_error("Frex не может рассчитать истечение, в камере нет газа");
                 const auto check_candidates=[&](double minimum_K,double maximum_K) {
                     auto interval_candidates=job.ionized ? automatic_ion_candidates(free_elements,minimum_K,maximum_K,selection,result.excluded_species,active_budget,&data,result.fixed_species)
                                                          : automatic_candidates(free_elements,minimum_K,maximum_K,false,selection,active_budget);
@@ -1569,6 +1574,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 if(automatic && !job.hp && opts.t_min<chamber.temperature_K)check_candidates(opts.t_min,chamber.temperature_K);
                 const bool default_range=!opts.temperature_bounds_explicit && opts.t_min==DosOptions{}.t_min &&
                                          opts.t_max==DosOptions{}.t_max && (unchanged_gases || private_nozzle);
+                const FrozenFlowOptions frozen_options{condensed_chamber,default_range};
                 const auto check_lower_bound=[&](double lower_K) {
                     active_budget->checkpoint();
                     if(private_nozzle)
@@ -1653,11 +1659,16 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                         }
                     } else for(const auto& pressure:nozzle_conditions)if(pressure)
                         targets.push_back({FrozenThroatTargetKind::pressure_Pa,*pressure*1e6});
-                    auto frozen=solve_nozzle_frozen_throat_sections({inlet,0,opts.t_min,opts.t_max,1.0,active_budget},targets,data);
+                    auto frozen=solve_nozzle_frozen_throat_sections({inlet,0,opts.t_min,opts.t_max,1.0,active_budget},targets,data,frozen_options);
                     const auto& critical=frozen.throat;
                     auto throat_state=critical.state;
-                    for(auto& warning:throat_state.warnings)if(warning.find("freezing are not modeled")!=std::string::npos)
-                        warning="Throat is calculated in equilibrium; composition is frozen after it. Condensed volume, stability between pressure samples and global uniqueness are not established.";
+                    for(auto& warning:throat_state.warnings) {
+                        if(warning.find("freezing are not modeled")!=std::string::npos)
+                            warning="Throat is calculated in equilibrium; composition is frozen after it. Condensed volume, stability between pressure samples and global uniqueness are not established.";
+                        constexpr std::string_view suffix="Freezing is not modeled.";
+                        if(const auto pos=warning.find(suffix);pos!=std::string::npos)
+                            warning.replace(pos,suffix.size(),"Composition freezes at this equilibrium throat.");
+                    }
                     sections.push_back({std::move(throat_state),critical.sound_speed_m_s,critical.search_pressure_bracket_Pa,critical.warnings});
                     for(auto& selected:frozen.sections) {
                         if(!selected.frozen)continue;
@@ -1737,7 +1748,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 if(!has_tfr && !(job.frozen_nozzle && has_throat))for(const auto& pressure:nozzle_conditions) {
                     active_budget->checkpoint();
                     if(job.frozen_nozzle) {
-                        auto frozen=solve_nozzle_frozen_chamber({inlet,*pressure*1e6,opts.t_min,opts.t_max,1.0,active_budget},data);
+                        auto frozen=solve_nozzle_frozen_chamber({inlet,*pressure*1e6,opts.t_min,opts.t_max,1.0,active_budget},data,frozen_options);
                         sections.push_back({{},{},{},{},{},std::move(frozen)});
                     } else if(condensed_chamber && !pressure) {
                         if(!throat) {
@@ -1788,6 +1799,18 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                             testing::after_nozzle_section(point.nozzle_sections.size()-1,active_budget);
 #endif
                     }
+                }
+                if(job.frozen_nozzle && !has_tfr) {
+                    active_budget->checkpoint();
+                    if(condensed_chamber) {
+                        point.partial_frozen_nozzle=true;
+                        point.warnings.push_back("Частичный результат Frex. Теплоёмкость, энтальпия и энтропия учитывают газ и конденсат. Объём рассчитан только по газу. Скорость обеих фаз принята одинаковой.");
+                    }
+                    if(std::any_of(sections.begin(),sections.end(),[](const auto& section){
+                        return section.frozen_result && section.frozen_result->expanded_bounds;
+                    }))point.warnings.push_back(has_ratio ?
+                        "Frex для FOTH/DOTH. Поиск на замороженном участке расширен до 300 К и 0,1% давления камеры в пределах общего времени расчёта." :
+                        "Frex для PA. Поиск на замороженном участке расширен до 300 К в пределах общего времени расчёта.");
                 }
                 if(!sequential)point.nozzle_sections=std::move(sections);
 }
@@ -4646,6 +4669,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 point.vs_result.reset();
                 point.shock_result.reset();
                 point.partial_shock=false;
+                point.partial_frozen_nozzle=false;
                 if(automatic_shock_ps)point.shock_candidates.clear();
                 point.shock_velocity_result.reset();
                 point.empirical_mx_result.reset();
@@ -5660,7 +5684,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 // NoSol copies NASA gases unchanged. Check the original feed
                 // before DEL, since a liquid snapshot cannot be extended here.
                 const bool unchanged_gases=&data==&nasa_species() ||
-                    (nosol_from_nasa && gas_nozzle && gas_only_feed(nasa_species(),point_elements,*active_budget));
+                    (nosol_from_nasa && (gas_nozzle || (automatic && job.frozen_nozzle && !has_tfr)) &&
+                     gas_only_feed(nasa_species(),point_elements,*active_budget));
                 execute_dos_nozzle(point,job,opts,cold_chamber,gas_nozzle,unchanged_gases,data,result,point_elements,free_elements,
                                    selection,automatic,has_tfr,has_throat,has_ratio,nozzle_conditions,active_budget,apply_exclusions);
             }
@@ -5950,7 +5975,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
     size_t success=0,partial=0;
     for(const auto& p:result.points) {
         if((!p.error.empty() && !p.nozzle_condition_requests.empty() && !p.nozzle_sections.empty()) ||
-           p.empirical_mx_result || p.condensate_tv || (p.shock_result && p.partial_shock))++partial;
+           p.empirical_mx_result || p.condensate_tv || (p.shock_result && p.partial_shock) || (p.output && p.partial_frozen_nozzle))++partial;
         else if(p.has_full_result())++success;
     }
     result.status=success==result.points.size()?"complete":(success||partial)?"partial":"failed";
@@ -7257,7 +7282,7 @@ std::string dos_json(const DosResult& r) {
         else if(p.condensate_tv) {
             o<<",\"status\":\"partial\",\"result\":";
             write_condensate_tv_json(o,*p.condensate_tv);
-        } else if(p.empirical_mx_result)o<<",\"status\":\"partial\",\"result\":"<<empirical_mx_json(*p.empirical_mx_result,r.job.mixtures.at(0).id);else if(p.shock_result)o<<",\"status\":"<<q(p.partial_shock?"partial":"ok")<<",\"result\":"<<dos_shock_json(*p.shock_result);else if(p.vs_result)o<<",\"status\":\"ok\",\"result\":"<<json(*p.vs_result);else if(p.ps_result) {const auto& ps=*p.ps_result;o<<",\"status\":\"ok\",\"result\":{\"tp_result\":"<<json(ps.tp_result)<<",\"target_entropy_J_per_K\":"<<ps.target_entropy_J_per_K<<",\"entropy_residual_J_per_K\":"<<ps.entropy_residual_J_per_K<<",\"entropy_scale_J_per_K\":"<<ps.entropy_scale_J_per_K<<",\"temperature_bracket_K\":["<<ps.temperature_bracket_K[0]<<','<<ps.temperature_bracket_K[1]<<"],\"iterations\":"<<ps.iterations<<",\"warnings\":[";for(size_t k=0;k<ps.warnings.size();++k){if(k)o<<',';o<<q(ps.warnings[k]);}o<<"]}";} else if(p.uv_result)o<<",\"status\":\"ok\",\"result\":"<<json(*p.uv_result);else if(p.output)o<<",\"status\":\"ok\",\"result\":"<<p.output->text;else o<<",\"status\":"<<q(p.skipped?"skipped":"error")<<",\"error\":"<<q(p.error);if(!p.nozzle_sections.empty())o<<",\"nozzle\":"<<dos_nozzle_json(p.nozzle_sections,p.freeze_temperature_info);if(!p.nozzle_condition_requests.empty()) {o<<",\"nozzle_condition_results\":[";for(size_t k=0;k<p.nozzle_condition_requests.size();++k){if(k)o<<',';o<<"{\"index\":"<<k<<",\"kind\":"<<q(p.nozzle_condition_requests[k]?"pressure":"KP");if(p.nozzle_condition_requests[k])o<<",\"pressure_MPa\":"<<*p.nozzle_condition_requests[k];if(k<p.nozzle_sections.size())o<<",\"status\":\"ok\",\"section_index\":"<<k;else if(k==p.nozzle_sections.size() && !p.error.empty())o<<",\"status\":\"error\",\"error\":"<<q(p.error);else o<<",\"status\":\"unattempted\"";o<<'}';}o<<']';}if(p.nozzle_throat_trace_condition)o<<",\"nozzle_throat_trace\":"<<throat_trace_json(p);if(p.nozzle_local_ps_failure)o<<",\"nozzle_local_ps_failure\":"<<local_ps_failure_json(p.nozzle_local_ps_failure);if(p.empirical_mx_inverse_trace)o<<",\"empirical_mx_inverse\":"<<empirical_inverse_trace_json(p);if(p.shock_pressure_trace)o<<",\"shock_pressure_trace\":"<<shock_pressure_trace_json(*p.shock_pressure_trace);if(p.shock_velocity_result)o<<",\"shock_velocity\":"<<dos_shock_velocity_json(*p.shock_velocity_result);if(p.shock_segment_search)o<<",\"shock_segment_search\":"<<dos_shock_segments_json(*p.shock_segment_search);o<<'}';}o<<"]}"; return o.str();
+        } else if(p.empirical_mx_result)o<<",\"status\":\"partial\",\"result\":"<<empirical_mx_json(*p.empirical_mx_result,r.job.mixtures.at(0).id);else if(p.shock_result)o<<",\"status\":"<<q(p.partial_shock?"partial":"ok")<<",\"result\":"<<dos_shock_json(*p.shock_result);else if(p.vs_result)o<<",\"status\":\"ok\",\"result\":"<<json(*p.vs_result);else if(p.ps_result) {const auto& ps=*p.ps_result;o<<",\"status\":\"ok\",\"result\":{\"tp_result\":"<<json(ps.tp_result)<<",\"target_entropy_J_per_K\":"<<ps.target_entropy_J_per_K<<",\"entropy_residual_J_per_K\":"<<ps.entropy_residual_J_per_K<<",\"entropy_scale_J_per_K\":"<<ps.entropy_scale_J_per_K<<",\"temperature_bracket_K\":["<<ps.temperature_bracket_K[0]<<','<<ps.temperature_bracket_K[1]<<"],\"iterations\":"<<ps.iterations<<",\"warnings\":[";for(size_t k=0;k<ps.warnings.size();++k){if(k)o<<',';o<<q(ps.warnings[k]);}o<<"]}";} else if(p.uv_result)o<<",\"status\":\"ok\",\"result\":"<<json(*p.uv_result);else if(p.output)o<<",\"status\":"<<q(p.partial_frozen_nozzle?"partial":"ok")<<",\"result\":"<<p.output->text;else o<<",\"status\":"<<q(p.skipped?"skipped":"error")<<",\"error\":"<<q(p.error);if(!p.nozzle_sections.empty())o<<",\"nozzle\":"<<dos_nozzle_json(p.nozzle_sections,p.freeze_temperature_info);if(!p.nozzle_condition_requests.empty()) {o<<",\"nozzle_condition_results\":[";for(size_t k=0;k<p.nozzle_condition_requests.size();++k){if(k)o<<',';o<<"{\"index\":"<<k<<",\"kind\":"<<q(p.nozzle_condition_requests[k]?"pressure":"KP");if(p.nozzle_condition_requests[k])o<<",\"pressure_MPa\":"<<*p.nozzle_condition_requests[k];if(k<p.nozzle_sections.size())o<<",\"status\":\"ok\",\"section_index\":"<<k;else if(k==p.nozzle_sections.size() && !p.error.empty())o<<",\"status\":\"error\",\"error\":"<<q(p.error);else o<<",\"status\":\"unattempted\"";o<<'}';}o<<']';}if(p.nozzle_throat_trace_condition)o<<",\"nozzle_throat_trace\":"<<throat_trace_json(p);if(p.nozzle_local_ps_failure)o<<",\"nozzle_local_ps_failure\":"<<local_ps_failure_json(p.nozzle_local_ps_failure);if(p.empirical_mx_inverse_trace)o<<",\"empirical_mx_inverse\":"<<empirical_inverse_trace_json(p);if(p.shock_pressure_trace)o<<",\"shock_pressure_trace\":"<<shock_pressure_trace_json(*p.shock_pressure_trace);if(p.shock_velocity_result)o<<",\"shock_velocity\":"<<dos_shock_velocity_json(*p.shock_velocity_result);if(p.shock_segment_search)o<<",\"shock_segment_search\":"<<dos_shock_segments_json(*p.shock_segment_search);o<<'}';}o<<"]}"; return o.str();
 }
 std::string dos_report(const DosResult& r) {
     std::ostringstream o; o.imbue(std::locale::classic()); o<<std::setprecision(12);
@@ -7288,6 +7313,34 @@ std::string dos_report(const DosResult& r) {
     const auto print_prc=[&](const std::vector<Amount>& amounts,double volume,bool nozzle=false,
                              const EmpiricalMXResult* empirical=nullptr) {
         write_prc(o,r.job,amounts,volume,nozzle,empirical);
+    };
+    const bool technical=r.job.print_technical_units;
+    const auto print_nozzle_composition=[&](const std::vector<Amount>& amounts,double volume,double pressure) {
+        if(prc) {
+            print_prc(amounts,volume,true);
+        } else {
+            double gas_moles=0;for(const auto& amount:amounts)if(!amount.condensed)gas_moles+=amount.moles;
+            if(!(gas_moles>0) || !std::isfinite(gas_moles) || !(volume>0))throw std::runtime_error("Сопло: объём газа недоступен для отчёта");
+            const char* composition_unit=r.job.print_mode==DosPrintMode::molar?"моль/кг":r.job.print_mode==DosPrintMode::volume_fraction?"объёмная доля":technical?"ата":"МПа";
+            const bool exit_condensed=std::any_of(amounts.begin(),amounts.end(),[](const auto& amount){return amount.condensed && amount.moles>0;});
+            if(exit_condensed && r.job.print_mode!=DosPrintMode::molar)
+                composition_unit=r.job.print_mode==DosPrintMode::volume_fraction?"газ: объёмная доля; конденсат: массовая доля":technical?"газ: парциальное давление (ата); конденсат: массовая доля":"газ: парциальное давление (МПа); конденсат: массовая доля";
+            o<<"\nСОСТАВ ВЫХОДА, "<<composition_unit<<'\n';
+            for(const auto& amount:amounts)if(visible(amount)) {
+                if(amount.trace) {o<<amount.name<<" [газ] = следы\n";continue;}
+                double value=amount.moles;
+                if(amount.condensed && (r.job.print_mode==DosPrintMode::volume_fraction || r.job.print_mode==DosPrintMode::partial_pressure)) {
+                    const auto it=r.condensed_molar_mass_kg.find(amount.name);
+                    if(amount.moles>0 && (it==r.condensed_molar_mass_kg.end() || !it->second || !std::isfinite(*it->second)))throw std::runtime_error("Сопло: молярная масса конденсата недоступна");
+                    value=amount.moles>0?amount.moles*(*it->second):0;
+                } else if(!amount.condensed && (r.job.print_mode==DosPrintMode::volume_fraction || r.job.print_mode==DosPrintMode::partial_pressure)) value=amount.moles/gas_moles;
+                if(!amount.condensed && r.job.print_mode==DosPrintMode::partial_pressure)value*=pressure/(technical?98066.5:1e6);
+                if(!std::isfinite(value))throw std::runtime_error("Сопло: состав не представим в выбранных единицах");
+                o<<amount.name;
+                if(exit_condensed && amount.condensed && r.job.print_mode!=DosPrintMode::molar)o<<" [конденсат, массовая доля]";
+                o<<" = "<<value<<'\n';
+            }
+        }
     };
     const auto& provenance=r.thermodynamic_data;
     o<<"ИСХОДНЫЕ ДАННЫЕ\n";
@@ -7352,7 +7405,6 @@ std::string dos_report(const DosResult& r) {
             o<<entry.source_name<<" ("<<name<<") ";
     }
     if(!r.fixed_species.empty()) { o<<"\nФиксированные вещества, моль/кг: "; for(size_t i=0;i<r.fixed_species.size();++i) o<<r.job.fixed_species[i].source_name<<" ("<<constraint_label(r,r.fixed_species[i].first)<<") = "<<r.fixed_species[i].second<<" "; }
-    const bool technical=r.job.print_technical_units;
     const auto energy_unit=technical?"ккал/кг":"кДж/кг";
     const double energy_divisor=technical?4.184:1.;
     const auto print_shock_motion=[&](const ShockResult& shock) {
@@ -7843,20 +7895,7 @@ std::string dos_report(const DosResult& r) {
                  <<"\nМассовый расход на площадь, кг/(м²·с) = "<<f.mass_flux_kg_m2_s<<"\nУдельная площадь, м²·с/кг = "<<f.specific_area_m2_s_kg
                  <<"\nВакуумная эффективная скорость, м/с = "<<f.vacuum_velocity_m_s<<"\nВакуумный удельный импульс, с = "<<f.vacuum_isp_s
                  <<"\nНевязка энтропии, "<<(technical?"ккал/(кг·K)":"Дж/(кг·K)")<<" = "<<f.entropy_residual_J_per_K/(technical?4184:1);
-                if(prc) {
-                    print_prc(x.amounts,x.ideal_gas_volume_m3,true);
-                } else {
-                    double gas_moles=0;for(const auto& amount:x.amounts)if(!amount.condensed)gas_moles+=amount.moles;
-                    if(!(gas_moles>0)||!std::isfinite(gas_moles)||!(x.ideal_gas_volume_m3>0))throw std::runtime_error("Сопло: объём газа недоступен для отчёта");
-                    const char* unit=r.job.print_mode==DosPrintMode::molar?"моль/кг":r.job.print_mode==DosPrintMode::volume_fraction?"объёмная доля":technical?"ата":"МПа";
-                    o<<"\nСОСТАВ ВЫХОДА, "<<unit<<'\n';
-                    for(const auto& amount:x.amounts)if(r.job.print_full_composition||amount.moles>=1e-6) {
-                        double value=amount.moles;
-                        if(r.job.print_mode==DosPrintMode::volume_fraction||r.job.print_mode==DosPrintMode::partial_pressure)value=amount.moles/gas_moles;
-                        if(r.job.print_mode==DosPrintMode::partial_pressure)value*=x.pressure_Pa/(technical?98066.5:1e6);
-                        if(!std::isfinite(value))throw std::runtime_error("Сопло: состав не представим в выбранных единицах");o<<amount.name<<" = "<<value<<'\n';
-                    }
-                }
+                print_nozzle_composition(x.amounts,x.ideal_gas_volume_m3,x.pressure_Pa);
                 for(const auto& w:f.warnings)o<<"ПРЕДУПРЕЖДЕНИЕ: "<<w<<'\n';
                 if(selected.frozen_throat_detail)for(const auto& w:selected.frozen_throat_detail->warnings)o<<"ПРЕДУПРЕЖДЕНИЕ: "<<w<<'\n';
                 if(selected.tfr_critical_detail)for(const auto& w:selected.tfr_critical_detail->warnings)o<<"ПРЕДУПРЕЖДЕНИЕ: "<<w<<'\n';
@@ -7878,31 +7917,7 @@ std::string dos_report(const DosResult& r) {
                 o<<"\nОтношение площади к критической = "<<area.actual_area_ratio<<"; задано = "<<area.requested_area_ratio<<"; относительная невязка = "<<area.relative_residual;
                 for(const auto& w:area.warnings)o<<"\nПРЕДУПРЕЖДЕНИЕ: "<<w;
             }
-            if(prc) {
-                print_prc(exit.amounts,exit.properties.ideal_gas_volume_m3,true);
-            } else {
-                double gas_moles=0;for(const auto& amount:exit.amounts)if(!amount.condensed)gas_moles+=amount.moles;
-                if(!(gas_moles>0) || !std::isfinite(gas_moles) || !(exit.properties.ideal_gas_volume_m3>0))throw std::runtime_error("Сопло: объём газа недоступен для отчёта");
-                const char* composition_unit=r.job.print_mode==DosPrintMode::molar?"моль/кг":r.job.print_mode==DosPrintMode::volume_fraction?"объёмная доля":technical?"ата":"МПа";
-                const bool exit_condensed=std::any_of(exit.amounts.begin(),exit.amounts.end(),[](const auto& amount){return amount.condensed && amount.moles>0;});
-                if(exit_condensed && r.job.print_mode!=DosPrintMode::molar)
-                    composition_unit=r.job.print_mode==DosPrintMode::volume_fraction?"газ: объёмная доля; конденсат: массовая доля":technical?"газ: парциальное давление (ата); конденсат: массовая доля":"газ: парциальное давление (МПа); конденсат: массовая доля";
-                o<<"\nСОСТАВ ВЫХОДА, "<<composition_unit<<'\n';
-                for(const auto& amount:exit.amounts)if(visible(amount)) {
-                    if(amount.trace) {o<<amount.name<<" [газ] = следы\n";continue;}
-                    double value=amount.moles;
-                    if(amount.condensed && (r.job.print_mode==DosPrintMode::volume_fraction || r.job.print_mode==DosPrintMode::partial_pressure)) {
-                        const auto it=r.condensed_molar_mass_kg.find(amount.name);
-                        if(amount.moles>0 && (it==r.condensed_molar_mass_kg.end() || !it->second || !std::isfinite(*it->second)))throw std::runtime_error("Сопло: молярная масса конденсата недоступна");
-                        value=amount.moles>0?amount.moles*(*it->second):0;
-                    } else if(!amount.condensed && (r.job.print_mode==DosPrintMode::volume_fraction || r.job.print_mode==DosPrintMode::partial_pressure)) value=amount.moles/gas_moles;
-                    if(!amount.condensed && r.job.print_mode==DosPrintMode::partial_pressure)value*=exit.pressure_Pa/(technical?98066.5:1e6);
-                    if(!std::isfinite(value))throw std::runtime_error("Сопло: состав не представим в выбранных единицах");
-                    o<<amount.name;
-                    if(exit_condensed && amount.condensed && r.job.print_mode!=DosPrintMode::molar)o<<" [конденсат, массовая доля]";
-                    o<<" = "<<value<<'\n';
-                }
-            }
+            print_nozzle_composition(exit.amounts,exit.properties.ideal_gas_volume_m3,exit.pressure_Pa);
             if(section.pure_ps_local)print_local_ps_trace(o,section.pure_ps_local->requested_temperature_K,section.pure_ps_local->local_temperature_K,section.pure_ps_local->probes);
             for(const auto& w:section.warnings)o<<"ПРЕДУПРЕЖДЕНИЕ: "<<w<<'\n';
             for(const auto& w:selected.warnings)o<<"ПРЕДУПРЕЖДЕНИЕ: "<<w<<'\n';
