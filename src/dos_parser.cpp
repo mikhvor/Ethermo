@@ -822,6 +822,12 @@ static bool has_charged_fix(const DosJob& job) {
     return std::any_of(job.fixed_species.begin(),job.fixed_species.end(),[](const DosFixed& f){return f.charge!=0;});
 }
 
+bool private_astra_nozzle(const DosJob& job) {
+    return job.astra_user_database && !job.astra_overlay_database && !job.installed_astra_overlay &&
+        job.local_astra_catalog_source.empty() && !job.shock &&
+        (!job.nozzle_conditions_MPa.empty() || !job.nozzle_exit_pressures_MPa.empty() || job.nozzle_ratio_kind);
+}
+
 bool supports_astra_thermo_state(const DosJob& job) {
     // An explicit catalog follows the FUEL/OX conditions. It determines
     // the product source only after the parser has read END or ENDEND.
@@ -835,7 +841,9 @@ bool supports_astra_thermo_state(const DosJob& job) {
         !job.installed_astra_overlay && job.local_astra_catalog_source.empty() && job.hp &&
         !job.no_sol && job.mixtures.empty() && job.fixed_species.empty() && !job.fuel && !job.oxidizer &&
         job.composition_points.empty() && job.axis.empty() && job.axis2.empty();
-    if (!private_shock && !fuel_table && !ordinary_dos_conditions(job)) return false;
+    const bool private_nozzle=private_astra_nozzle(job) && !job.no_sol && !job.tv && !job.uv && !job.ps && !job.vs &&
+        job.mixtures.empty() && job.fixed_species.empty();
+    if (!private_shock && !private_nozzle && !fuel_table && !ordinary_dos_conditions(job)) return false;
     // The parser checks the grid before the table determines ionization.
     if (job.astra_user_species && !job.ionized && has_charged_fix(job))return false;
     if(job.ionized) {
@@ -845,6 +853,7 @@ bool supports_astra_thermo_state(const DosJob& job) {
            std::none_of(job.astra_user_species->begin(),job.astra_user_species->end(),
                         [](const Species& row){return row.charge>0;})))return false;
     }
+    if (private_nozzle && !job.hp)return job.temperature_K>0 && !job.energy_series_override;
     if (fuel_table && !job.hp && !job.uv && !job.ps && !job.vs)
         return !job.energy_series_override && job.temperature_K>0;
     if (ordinary_dos_temperature_state(job)) return true;
@@ -1040,7 +1049,7 @@ bool supports_nozzle_grid(const DosJob& job) {
     if(job.nozzle_conditions_MPa.empty() && job.nozzle_exit_pressures_MPa.empty() && !job.nozzle_ratio_kind)return false;
     if(job.shock || job.uv || job.tv || job.ps || job.vs || !job.mixtures.empty() ||
        !job.fixed_species.empty() || job.fuel || job.oxidizer || !job.fuel_points.empty() ||
-       job.astra_user_species || job.astra_user_database || job.astra_overlay_database)return false;
+       ((job.astra_user_species || job.astra_user_database || job.astra_overlay_database) && !private_astra_nozzle(job)))return false;
     if(job.energy_series_override && (!job.hp || job.axis!="P" || !job.axis2.empty()))return false;
     return valid_grid_axes(job,job.axis2.empty());
 }
@@ -1155,8 +1164,6 @@ DosJob Parser::parse(const AstraHeader* catalog) {
             std::string n=directive_token(s,pos,s.size());
             if(n.empty())fail("expected identifier");
             try { n=directive_name(n); } catch(const std::exception& e){fail(e.what());}
-            if(table_header && n=="FREX")
-                fail("Inbibl/Incomp: unsupported directive "+n);
             const bool output_switch=n=="PRM"||n=="PRR"||n=="PRP"||n=="PRC"||n=="PRSI"||n=="PRTE"||n=="PRDOM"||n=="PRFULL"||n=="ION"||n=="NOION"||n=="STEP"||n=="LIST"||n=="INSI"||n=="INTE";
             const bool first_directive=directives.insert(n).second;
             if(!first_directive && !output_switch && n!="PR0" && n!="CONTR" && n!="LAST" && n!="DIF")fail("duplicate directive "+n);
@@ -1560,9 +1567,10 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     // gases by their full formula, checking overflow on the known masses.
     const bool shock_gases=j.shock && !j.no_sol;
     const bool liquid_equilibrium=j.no_sol && !j.shock && nozzle_conditions.empty() && j.mixtures.empty();
-    const bool optional_gas=!table_header && ((nozzle_conditions.empty() &&
-                            (ordinary_or_fuel_equilibrium(j) || shock_gases || liquid_equilibrium || !j.mixtures.empty())) ||
-                            (!nozzle_conditions.empty() && !j.shock && !j.no_sol && j.mixtures.empty()));
+    const bool nozzle_gases=!nozzle_conditions.empty() && !j.shock && !j.no_sol && j.mixtures.empty();
+    // A private gas table can also omit a DEL formula with no known mass.
+    const bool optional_gas=shock_gases || nozzle_gases || (!table_header && nozzle_conditions.empty() &&
+                            (ordinary_or_fuel_equilibrium(j) || liquid_equilibrium || !j.mixtures.empty()));
     for(size_t i=0;i<j.exclusions.size();++i) {
         const auto& entry=j.exclusions[i];
         if(entry.electron)continue;
@@ -1606,7 +1614,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
         j.mixed_element_moles=raw;
     }
     const bool fuel_grid=fuel_input && !j.shock && j.mixtures.empty();
-    const bool chamber_grid=!nozzle_conditions.empty() && !j.shock && !table_header && (pt||pi) &&
+    const bool chamber_grid=!nozzle_conditions.empty() && !j.shock && (pt||pi) &&
                             (!fuel_input || fuel_grid);
     // MX limits the number of independent FUEL/OX axes below. Repeated
     // assignments to one axis still extend the same list.
@@ -1620,7 +1628,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
         (liquid_equilibrium || (j.fixed_species.empty() && j.exclusions.empty()));
     // Shock and nozzle calculations use the same normalized feed. Keep
     // separate entries for portions with distinct energies or densities.
-    const bool flow_portions=syntax==DosFormulaSyntax::astra && !table_header && (j.shock || chamber_grid);
+    const bool flow_portions=syntax==DosFormulaSyntax::astra && (j.shock || chamber_grid);
     // MX groups describe products. As in a variable N row, combine the
     // atoms of all positive feed portions independently of these groups.
     const bool mx_portions=syntax==DosFormulaSyntax::astra && !table_header && plain_state && !j.mixtures.empty();
@@ -2079,6 +2087,8 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax,std::vector<siz
     const bool overlay = block.terminator == AstraRecordTerminator::end;
     auto& data = block.species;
     if(job.shock && overlay)throw std::runtime_error("Shock: для пользовательской таблицы требуется частная база ENDEND.");
+    if(private_astra_nozzle(job) && overlay)
+        throw std::runtime_error("Сопло: для пользовательской таблицы требуется частная база ENDEND.");
     if(header.nosol) {
         // END can add condensates from the base. For ENDEND, inspect the
         // entire private table before applying DEL, FIX or a temperature

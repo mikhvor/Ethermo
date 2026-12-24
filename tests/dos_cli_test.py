@@ -734,6 +734,9 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
                 assert failed["status"]=="failed" and "result" not in failed["points"][0]
             excluded = parsed(job(missing.replace("[Ar]=1;","[Ar]=1,DEL=Ar2;")),3)
             assert abs(excluded["points"][0]["result"]["tp_result"]["temperature_K"]-t)<.0001
+            rare = parsed(job(missing.replace("[Ar]=1;","[Ar]=1,DEL=Ar2,Tc,+1*Tc;")),3)
+            assert rare["points"]==excluded["points"]
+            assert [w.split()[0] for w in rare["warnings"] if "Tc" in w]==["DEL=Tc"]
             assert job(source.replace("ENDEND","K*Ar,200,600,50,5,0,0,0,0,0,0;\nENDEND")).returncode==2
             assert job(source.replace("ENDEND","END")).returncode==2
 
@@ -764,6 +767,9 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     private_ws = ("<Shock<Ion<Inbibl>P=.1,I=600,V=2.5,WS=500,[He]=1,[Ar]=1;\n"+
                   "\n".join(rows+["+1*Ar,200,6000,35,5,0,0,0,0,0,50000;","ENDEND"]))
     ion_doc = parsed(job(private_ws),3)
+    rare_ion = parsed(job(private_ws.replace("[Ar]=1;","[Ar]=1,DEL=Tc,+1*Tc;")),3)
+    assert [w.split()[0] for w in rare_ion["warnings"] if "Tc" in w]==["DEL=Tc","DEL=+1*Tc"]
+    assert rare_ion["points"]==ion_doc["points"]
     assert ion_doc["status"]=="partial"
     segments = ion_doc["points"][0]["shock_segment_search"]["segments"]
     local, = [s for s in segments if s["status"]=="found"]
@@ -771,6 +777,64 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert all("result" not in s and s["unavailable"] for s in segments if s is not local)
     charge = {s["name"]:s["amount_mol"] for s in local["result"]["tp_result"]["species"]}
     assert charge["Ar+"]>0 and abs(charge["e-"]/charge["Ar+"]-1)<1e-9
+
+    # Coverage follows each private mixture, including gases outside
+    # a manual list. A nozzle can cross a continuous join on expansion.
+    for table in ("Inbibl","Incomp"):
+        for modifier,setting,expected in (
+                ("","T=2000,PA=.2",1054.94729),("<Frex","T=2000,PA=.2",1054.94729),
+                ("","I=2000,PA=.2",1108.16365),("","T=2000,PA=KP",1503.99228),
+                ("","T=2000,FOTH=2",691.4235),("","T=2000,DOTH=1.41421356",691.4235),
+                ("<Frex","T=2000,FOTH=2",691.4235),("<Frex","T=2000,Tfr=1500,PA=.2",1054.94729)):
+            header = f"<Noion<{table}{modifier}>"
+            inlet = f"P=1,{setting},[He]=1,[Ar]=1;"
+            controls = ("--t-min","300","--t-max","4000") if modifier and "FOTH" in setting else ()
+            path.write_bytes(catalog_echo(header,inlet,rows,"ENDEND",result_tail).encode("cp866"))
+            restored = parsed(invoke(path,"--dos-report-input",*controls),3)
+            source = "\n".join([header,inlet,*rows,"ENDEND"])
+            raw = parsed(job(source,*controls),3)
+            assert raw["points"]==restored["points"] and raw["status"]=="partial"
+            assert raw["thermodynamic_data"]["kind"]=="user_supplied_astra_unverified"
+            point = raw["points"][0]
+            assert set(point["candidates"])=={"He","Ar"} and point["status"]=="ok"
+            exit_state = point["nozzle"]["sections"][-1]["exit_state"]
+            assert abs(exit_state["temperature_K"]-expected)<(.3 if "KP" in setting else .01)
+            assert all(abs(s["amount_mol"]-22.75281690112)<1e-8 for s in exit_state["species"])
+            if not controls and "OTH" in setting:
+                assert any("300 К" in w for w in point["warnings"])
+
+    inlet = "P=1,T=2000,PA=.2,[He]=1,[Ar]=1;"
+    nozzle_table = "\n".join(["<Noion<Incomp>",inlet,*rows,"ENDEND"])
+    assert job(nozzle_table.replace("ENDEND","END")).returncode==2
+    assert job(nozzle_table.replace("ENDEND","K*Ar,200,600,50,5,0,0,0,0,0,0;\nENDEND")).returncode==2
+    for modifier in ["", "<Frex"]:
+        joined = nozzle_table.replace("Incomp","Incomp"+modifier).replace(
+            rows[1],rows[1].replace("6000","1500")+"\nAr01,1500,6000,50,5,0,0,0,0,0,0;")
+        for args in [(),("--candidates","He,Ar")]:
+            p = parsed(job(joined,*args),3)["points"][0]
+            assert abs(p["nozzle"]["sections"][0]["exit_state"]["temperature_K"]-1054.94729)<.001
+            broken = joined.replace("0,0;\nENDEND","0,500;\nENDEND")
+            assert "discontinuous" in parsed(job(broken,*args),3)["points"][0]["error"]
+            missing = joined.replace("ENDEND","Ar2,200,600,50,5,0,0,0,0,0,0;\nENDEND")
+            assert "Ar2" in parsed(job(missing,*args),3)["points"][0]["error"]
+            excluded = parsed(job(missing.replace("[Ar]=1;","[Ar]=1,DEL=Ar2,Tc;"),*args),3)
+            assert excluded["points"][0]["status"]=="ok"
+            assert any("DEL=Tc" in w for w in excluded["warnings"])
+    cold = nozzle_table.replace("T=2000","I=700")
+    chamber = parsed(job(cold),3)["points"][0]
+    assert chamber["status"]=="ok" and any("300 К" in w for w in chamber["warnings"])
+    assert parsed(job(cold,"--t-min","1000","--t-max","4000"),3)["status"]=="failed"
+    sparse = nozzle_table.replace("[He]=1,[Ar]=1","(N0%He),(80%Ar),N0=20,0")
+    sparse = sparse.replace("He,200,6000","He,200,600")
+    for args in [(),("--candidates","He,Ar")]:
+        first,second = parsed(job(sparse,*args),3)["points"]
+        assert first["status"]=="error" and second["status"]=="ok" and second["candidates"]==["Ar"]
+    ion_nozzle = nozzle_table.replace("Noion","Ion").replace("ENDEND","+1*Ar,200,6000,35,5,0,0,0,0,0,50000;\nENDEND")
+    point = parsed(job(ion_nozzle),3)["points"][0]
+    assert set(point["candidates"])=={"He","Ar","Ar+","e-"}
+    for state in [point["result"],point["nozzle"]["sections"][0]["exit_state"]]:
+        charged = {s["name"]:s["amount_mol"] for s in state["species"]}
+        assert charged["Ar+"]>0 and abs(charged["e-"]/charged["Ar+"]-1)<1e-9
 
     # Original ASTRA echoed the header note above the frame border and read
     # the He data below it. Only one point was calculated in both modes.
