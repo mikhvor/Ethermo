@@ -1711,6 +1711,22 @@ void check_peroxide(const std::filesystem::path& path) {
             check(report.job.local_astra_catalog_source=="ASTRA.BAS","peroxide source changed");
             return report;
         };
+        // Ordinary direct calculations use a BAS text snapshot in Noion
+        // and the ion catalog in Ion. Neither may lose the DEL on NASA.
+        for(const std::string atom:{"C","Na","Mg"})for(const std::string axis:{"P=.1","V=.1"}) {
+            const auto body=",["+atom+"]=1,[Ar]=1,DEL=K*"+atom+";";
+            const auto grid=run(axis+",T=1000,9000,1100"+body);
+            const auto nasa=execute_dos(parse_dos(std::string(ion?"<Ion>":"<Noion>")+axis+",T=9000"+body),
+                                        {},nasa_species());
+            check(grid.points.size()==3 && grid.excluded_species==std::vector<std::string>{atom+"(c)"} &&
+                  grid.points.front().output && grid.points.back().output && warned(grid.points[1],"NASA"),
+                  "lost BAS source or DEL across the hot point");
+            const auto& hot=direct_state(grid.points[1]);
+            check(hot.properties.enthalpy_J==direct_state(nasa.points.at(0)).properties.enthalpy_J &&
+                  grid.points[1].candidates==nasa.points[0].candidates &&
+                  std::none_of(hot.amounts.begin(),hot.amounts.end(),[](const auto& a){return a.condensed;}),
+                  "condensate DEL on NASA changed the ordinary direct calculation");
+        }
         // At fixed pressure the two peroxide phases coexist at 300 and
         // 350 K. DOSBox no longer prints the condensate at 400 K.
         const auto report=run("P=.1,T=300,350,400,(20%H2O),(80%C1O2),DEL=H2O;");

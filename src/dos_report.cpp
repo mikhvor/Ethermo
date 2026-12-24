@@ -1102,10 +1102,11 @@ void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosR
             }
             throw std::runtime_error(message);
         }
+        const bool nasa_del=fallback && &catalog==&nasa_species() && std::string_view(operation)=="DEL";
         if(matches.size()>1 && excluded.condensed && !excluded.charge &&
            (&catalog==&nasa_species() || job.astra_overlay_database) &&
            (ordinary_or_fuel_equilibrium(job) || !job.mixtures.empty()) &&
-           !job.astra_user_database && !job.ionized_bas_species && consecutive_phases(matches,catalog)) {
+           (nasa_del || (!job.astra_user_database && !job.ionized_bas_species)) && consecutive_phases(matches,catalog)) {
             result.condensed_phases.emplace(matches.front(),matches);
             return matches.front();
         }
@@ -1173,6 +1174,13 @@ void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosR
         result.fixed_species.emplace_back(resolved,fixed.moles_per_kg);
     }
 }
+// Both catalogs have independently checked atoms, order, charge and
+// gas/condensate against the same DEL entry. Ignore only the phase suffix.
+bool same_condensate_exclusion(const DosExclusion& entry,const std::string& from,const std::string& to) {
+    return entry.condensed && !entry.charge && !entry.electron &&
+           catalog_formula_matches(to,true,0,formula_spelling(from.substr(0,from.find('('))));
+}
+
 std::vector<std::string> expanded_exclusions(const DosResult& resolved) {
     std::vector<std::string> names;
     for(const auto& excluded:resolved.excluded_species) {
@@ -4700,9 +4708,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                                 const auto& to=fallback.excluded_species[j];
                                 if(from==to || nasa_overlay->candidate_name(from)==to)continue;
                                 const auto& entry=job.exclusions.at(j);
-                                same_del=!entry.charge && !entry.electron &&
-                                         catalog_formula_matches(to,entry.condensed,0,formula_spelling(
-                                             entry.condensed ? from.substr(0,from.find('(')) : from));
+                                same_del=same_condensate_exclusion(entry,from,to) ||
+                                         (!entry.condensed && !entry.charge && !entry.electron &&
+                                          formula_spelling(from)==formula_spelling(to));
                             }
                             const bool same_fix=std::equal(result.fixed_species.begin(),result.fixed_species.end(),
                                 fallback.fixed_species.begin(),fallback.fixed_species.end(),[&](const auto& from,const auto& to) {
@@ -4742,6 +4750,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                                                    astra_series ? point.astra_overlays : result.astra_overlays);
             const bool use_nasa=point.catalog==DosPoint::Catalog::nasa;
             std::vector<Species> nasa_selection;
+            std::optional<std::vector<std::string>> nasa_removed;
             // Without a BAS snapshot the merged DEL list has already
             // been checked against NASA and the supplement.
             const bool plain_overlay_fallback=use_nasa && table_del && incomp_bas;
@@ -4754,9 +4763,21 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 const BasFallback bas{&*prepared.elements,plain_overlay_fallback ? table_del_identities : resolution_data};
                 resolve_dos_species(job,nasa_species(),fallback,active_selection_budget,&bas);
                 point.warnings.insert(point.warnings.end(),fallback.warnings.begin(),fallback.warnings.end());
-                if(fallback.excluded_species!=result.excluded_species || fallback.fixed_species!=result.fixed_species)
+                const auto& original=result.excluded_species;
+                const auto& alternate=fallback.excluded_species;
+                bool matched=original.size()==alternate.size();
+                for(size_t j=0;matched && j<original.size();++j)
+                    if(original[j]!=alternate[j])
+                        matched=automatic && j<job.exclusions.size() &&
+                                same_condensate_exclusion(job.exclusions[j],original[j],alternate[j]);
+                if(!matched || fallback.fixed_species!=result.fixed_species)
                     throw std::runtime_error("DEL/FIX: имена веществ в ASTRA.BAS и NASA различаются. Расчёт точки остановлен.");
-                if(job.mx_catalog && filter_catalog)
+                if(alternate!=original || !fallback.condensed_phases.empty()) {
+                    // Filter the actual NASA labels before checking coverage. Keep the
+                    // BAS names unchanged for every other point and for the report.
+                    nasa_removed=expanded_exclusions(fallback);
+                    nasa_selection=filtered_catalog(nasa_species(),*nasa_removed,fallback.fixed_species);
+                } else if(job.mx_catalog && filter_catalog)
                     nasa_selection=filtered_catalog(nasa_species(),expanded_exclusions(fallback),fallback.fixed_species);
             }
             // Build the fallback from this row alone. A liquid unavailable
@@ -4814,7 +4835,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 throw std::runtime_error("Во встроенной базе NASA нет веществ "+element_list+
                     ". Проверьте установку ASTRA.BAS или задайте термоданные через Inbibl.");
             }
-            const auto& point_selection=use_nasa && (nasa_liquids || job.mx_catalog) && filter_catalog ? nasa_selection :
+            const auto& point_removed=nasa_removed ? *nasa_removed : removed;
+            const auto& point_selection=nasa_removed || (use_nasa && (nasa_liquids || job.mx_catalog) && filter_catalog) ? nasa_selection :
                 use_nasa ? point_data : local_ions.empty() ? selection : local_ions;
             if(direct_table_fix) {
                 for(const auto& item:point_fixed)
@@ -4899,7 +4921,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 const auto* complete_catalog=private_ion_del ? &table_del_identities :
                                              local_ions.empty() ? &point_data : ion_bas.get();
                 point.candidates=ws_auto ? automatic_ws_gas_candidates(free_elements,lo,hi,job.ionized,selection,result.excluded_species,active_selection_budget,data)
-                                             : job.ionized && !electron_only ? automatic_ion_candidates(free_elements,lo,hi,point_selection,removed,active_selection_budget,complete_catalog,point_fixed)
+                                             : job.ionized && !electron_only ? automatic_ion_candidates(free_elements,lo,hi,point_selection,point_removed,active_selection_budget,complete_catalog,point_fixed)
                                              : automatic_candidates(free_elements,lo,hi,false,point_selection,active_selection_budget);
                 apply_exclusions(point.candidates);
             } else if(private_nozzle && !automatic) {
@@ -4973,7 +4995,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 auto ion_candidates=point.candidates;
                 for(const auto& fixed:point_fixed)
                     if(find_species(point_data,fixed.first).charge!=0 && std::find(ion_candidates.begin(),ion_candidates.end(),fixed.first)==ion_candidates.end()) ion_candidates.push_back(fixed.first);
-                validate_ion_candidates(free_elements,(job.hp||job.uv||job.ps||job.vs)?opts.t_min:t,ion_candidates,point_data,automatic,removed,active_selection_budget,point_fixed);
+                validate_ion_candidates(free_elements,(job.hp||job.uv||job.ps||job.vs)?opts.t_min:t,ion_candidates,point_data,automatic,point_removed,active_selection_budget,point_fixed);
                 if(job.hp||job.uv||job.ps||job.vs) validate_ion_candidates(free_elements,opts.t_max,ion_candidates,data,automatic,removed,active_selection_budget,point_fixed);
             }
             // A complete neutral FIX does not need free charge carriers,
