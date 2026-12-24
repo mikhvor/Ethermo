@@ -150,7 +150,8 @@ KernelResult solve(const std::vector<Phase>& p,const V& inventory,Start start){
  }
 }
 KernelResult solve_active(const std::vector<Phase>& p,const V& b,double scale,V lambda,
-                          V phase_n,std::vector<size_t> active,unsigned iterations,bool preserve_initial_amounts=false){
+                          V phase_n,std::vector<size_t> active,unsigned iterations,bool preserve_initial_amounts=false,
+                          const ethermo::detail::MXBalanceProjection* projection=nullptr){
  const size_t m=b.size();
  bool restarted=false;
  std::vector<std::vector<size_t>> history;
@@ -169,19 +170,24 @@ KernelResult solve_active(const std::vector<Phase>& p,const V& b,double scale,V 
    const auto n=phase_n[active[k]];
    x[m+k]=preserve_initial_amounts && outer==0 ? n : std::max(n,1e-6);
   }
+  const auto evaluate=[&](const V& point){
+   auto state=trial(p,b,active,point);
+   if(projection)projection->apply(state,active,point,scale);
+   return state;
+  };
   bool success=false, remove=false;size_t remove_k=0;
-  for(int iter=0;iter<200;++iter){checkpoint();++iterations;auto y=trial(p,b,active,x);double old=norm(y.residual);if(old<1e-12){success=true;break;}
+  for(int iter=0;iter<200;++iter){checkpoint();++iterations;auto y=evaluate(x);double old=norm(y.residual);if(old<1e-12){success=true;break;}
    V rhs=y.residual;for(double& v:rhs)v=-v;V dx=linear(y.jac,rhs);double cap=norm(dx), step=cap>5?5/cap:1;
    double boundary=INFINITY;size_t at=0;for(size_t k=0;k<active.size();++k)if(dx[m+k]<0 && -x[m+k]/dx[m+k]<boundary){boundary=-x[m+k]/dx[m+k];at=k;}
    if(boundary<1e-8){remove=true;remove_k=at;break;}
    if(boundary<INFINITY)step=std::min(step,.995*boundary);bool accept=false;
-   for(int ls=0;ls<40;++ls){checkpoint();V xx=x;for(size_t i=0;i<x.size();++i)xx[i]+=step*dx[i];try{if(norm(trial(p,b,active,xx).residual)<old*(1-1e-4*step)){x=xx;accept=true;break;}}catch(const std::runtime_error&){}step*=.5;}
+   for(int ls=0;ls<40;++ls){checkpoint();V xx=x;for(size_t i=0;i<x.size();++i)xx[i]+=step*dx[i];try{if(norm(evaluate(xx).residual)<old*(1-1e-4*step)){x=xx;accept=true;break;}}catch(const std::runtime_error&){}step*=.5;}
    if(!accept)throw ActiveSetStall("active Newton line search failed");
   }
   for(size_t i=0;i<m;++i)lambda[i]=x[i];for(size_t k=0;k<active.size();++k)phase_n[active[k]]=x[m+k];
   if(remove){phase_n[active[remove_k]]=0;active.erase(active.begin()+remove_k);if(active.empty())throw ethermo::MXActiveSetStall("empty active set");continue;}
   if(!success)throw ethermo::MXActiveSetStall("active Newton iteration limit");
-  auto y=trial(p,b,active,x);(void)linear(y.jac,V(x.size(),1));size_t worst=p.size();double violation=1e-9;bool ambiguous=false;
+  auto y=evaluate(x);(void)linear(y.jac,V(x.size(),1));size_t worst=p.size();double violation=1e-9;bool ambiguous=false;
   for(size_t k=0;k<p.size();++k)if(std::find(active.begin(),active.end(),k)==active.end()){checkpoint();double f=y.phases[k].logz-p[k].target;if(f>violation){violation=f;worst=k;}else if(f>=-1e-8 && f<=1e-9)ambiguous=true;}
   if(worst!=p.size()){
    // Try every single replacement; retain independent phase gradients and

@@ -30,8 +30,8 @@ namespace detail {
 inline bool retry_mx_start(const PhaseRefinementError& error,const IdealTPRequest& request) {
     if(dynamic_cast<const TPSingularError*>(&error))return true;
     const auto& groups=request.condensed_groups;
-    return dynamic_cast<const MXActiveSetStall*>(&error) && groups.size()==2 &&
-           groups[0].size()==2 && groups[1].size()==2;
+    return dynamic_cast<const MXActiveSetStall*>(&error) &&
+           std::count_if(groups.begin(),groups.end(),[](const auto& g){return g.size()>1;})==2;
 }
 }
 struct IdealTPResult {

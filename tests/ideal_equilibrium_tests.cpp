@@ -1,10 +1,39 @@
 #include "ideal_equilibrium.hpp"
+#include "mx_balance_projection.hpp"
 #include "ion_ideal_equilibrium.hpp"
 #include <cmath>
 #include <iostream>
 #include <stdexcept>
 using namespace ethermo;
 void check(bool v,const char* m){if(!v)throw std::runtime_error(m);}
+void projected_balance_tests(){
+ // In XZ and YW, X+Y-Z-W vanishes. A relative error in atomic vapor
+ // below the ULP of the solids must still be detected. With charged
+ // carriers, that direction minus the charge also cancels X+ and Z-.
+ const std::vector<Species> data{
+  {"XZ",{1,0,1},true},{"XW",{1,0,0,1},true},
+  {"YZ",{0,1,1},true},{"YW",{0,1,0,1},true},
+  {"X",{1}},{"Z",{0,0,1}},{"X+",{1},false,{},true,0,"",1},
+  {"Z-",{0,0,1},false,{},true,0,"",-1}};
+ const std::vector<int> active{0,1,2,3};
+ for(bool ion:{false,true}){
+  Request request{1100,standard_pressure,{2,2,2,2},{},ion};
+  std::vector<const Species*> rows;
+  for(const auto& a:data)if(ion || !a.charge)rows.push_back(&a);
+  const detail::MXBalanceProjection check_rows{request,active,rows};
+  std::vector<double> n{1,1,1,1,1e-30,1e-30};
+  if(ion)n.insert(n.end(),{1e-18,1e-18});
+  check_rows.verify(n);
+  // Exact cancellation with inactive vapor and both signs absent.
+  auto solids=n;
+  std::fill(solids.begin()+4,solids.end(),0.);
+  check_rows.verify(solids);
+  n[4]*=1.00001;
+  bool rejected=false;
+  try{check_rows.verify(n);}catch(const TPNumericalError&){rejected=true;}
+  check(rejected,"paired solution traces hidden behind a large carrier");
+ }
+}
 void trace_vapor_tests(){
  // At zero potentials the vapor coexists with two moles of an equimolar
  // solution. The X vapor is too dilute to seed a gas-only solve.
@@ -343,6 +372,7 @@ void phase_pivot_test(){
 int main(){try{
  phase_pivot_test();
  gas_phase_size_tests();
+ projected_balance_tests();
  trace_vapor_tests();
  zirconium_vapor_test();
  dimer_vapor_test();

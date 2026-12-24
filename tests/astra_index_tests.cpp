@@ -1920,6 +1920,81 @@ void check_single_component_solutions(const std::filesystem::path& path) {
     }
 }
 
+void check_paired_salt_solutions(const std::filesystem::path& path) {
+    // Independent chemical-potential calculation at 1100 K. For X=F,Cl
+    // eliminate lambda_X using sum_M exp(lambda_M+lambda_X-g_MX)=1.
+    // The remaining gas balances determine even the small free atoms.
+    for(const std::string mode:{"Noion","Ion"})for(bool volume:{false,true}) {
+        const auto run=[&](const std::string& feed) {
+            auto job=parse_dos("<"+mode+">"+(volume?"V=.1,":"P=.1,")+feed);
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            auto report=execute_dos(job,{},nasa_species());
+            check(report.job.mx_catalog && report.job.local_astra_catalog_source=="ASTRA.BAS",
+                  "paired solutions lost the installed catalog");
+            return report;
+        };
+        const auto salts=run("T=600,850,1100,[K]=1,[Na]=1,[Cl]=1,[F]=1,[Ar]=1,"
+                             "MX1=k*K1F,k*NaF,MX2=k*K1Cl,k*NaCl;");
+        check(salts.points.size()==3,"missing paired solution point");
+        for(const auto& pt:salts.points) {
+            const auto& state=direct_state(pt);
+            double excess=0,deficit=0;
+            for(const auto& a:state.amounts) {
+                const auto& atoms=find_species(salts.job.mx_catalog->species,a.name).atoms;
+                const double term=a.moles*(atoms[*element_index("K")]+atoms[*element_index("Na")]-
+                                            atoms[*element_index("F")]-atoms[*element_index("Cl")]);
+                if(term>0)excess+=term;
+                else deficit-=term;
+                const bool fluoride=a.name=="KF(c)" || a.name=="NaF(c)";
+                const bool chloride=a.name=="KCl(c)" || a.name=="NaCl(c)";
+                check(a.solution_group==(fluoride?1:chloride?2:0),"paired solution group changed");
+            }
+            check(excess>0 && std::abs(deficit/excess-1)<1e-9 &&
+                  state.max_kkt_residual<=1e-9 && state.ionized==(mode=="Ion"),
+                  "salt vapor trace or equilibrium residual");
+        }
+        const auto& state=direct_state(salts.points.back());
+        check(std::abs(state.pressure_Pa-(volume?584616.7910093:100000.))<.0002 &&
+              std::abs(state.properties.ideal_gas_volume_m3-(volume?.1:.58542682152149))<1e-9 &&
+              std::abs(amount(state,"KF(c)")-(volume?1.1852990053:1.1844081269))<1e-8 &&
+              std::abs(amount(state,"NaF(c)")-(volume?5.2046575348:5.2039408202))<1e-8 &&
+              std::abs(amount(state,"KCl(c)")-(volume?5.2029362330:5.1938653724))<1e-8 &&
+              std::abs(amount(state,"NaCl(c)")-(volume?1.1852069404:1.1838675130))<1e-8,
+              "halide solution equilibrium");
+        if(mode=="Noion")
+            check(std::abs(amount(state,"K")/(volume?4.42269016e-10:2.58865010e-9)-1)<1e-8 &&
+                  std::abs(amount(state,"Cl")/(volume?8.14811388e-10:4.77052289e-9)-1)<1e-8,
+                  "lost atomic vapor over two salts");
+        // Removing the metal halide gases lets the ordinary Newton
+        // start meet bulk tolerances with a spurious trace composition.
+        const auto restricted=run("T=850,[K]=1,[Na]=1,[Cl]=1,[F]=1,[Ar]=1,"
+            "MX1=k*K1F,k*NaF,MX2=k*K1Cl,k*NaCl,DEL=NaF,Na2F2,Na3F3,NaCl,Na2Cl2,Na3Cl3,"
+            "Na2F1Cl,K1F,K2F2,K1Cl,K2Cl2,K2F1Cl,NaK1F2,NaK1Cl2,NaK1F1Cl;");
+        const auto& vapor=direct_state(restricted.points.at(0));
+        check(std::abs(amount(vapor,"K")/(volume?2.4210054e-14:1.0933754e-13)-1)<1e-6 &&
+              std::abs(amount(vapor,"Cl")/(volume?3.8694382e-14:1.7475171e-13)-1)<1e-6,
+              "bulk solution hid the metal or halogen vapor excess");
+        if(!volume && mode=="Noion") {
+            // With no gas or oxygen excess, neither metallic Mg nor a
+            // copper oxide can appear on its own, even in trace amounts.
+            const auto closed=run("T=1100,[Ag]=1,[Ca]=1,[Cu]=1,[Mg]=1,[O]=2,"
+                "MX1=k*MgO,k*CaO,MX2=k*Cu,k*Ag,DEL=O,O2,Cu,Cu2,CuO,Ag,AgO,O3,Mg,Mg2,MgO,Ca,Ca2,CaO;");
+            const auto& pt=closed.points.at(0);
+            if(pt.output) {
+                const auto& solid=direct_state(pt);
+                check(amount(solid,"Mg(c)")==0 && amount(solid,"Cu2O(c)")==0,
+                      "unbalanced oxide trace with all gas species excluded");
+            } else check(!pt.error.empty(),"missing gas-free diagnostic");
+        }
+        const auto alloy=run("T=1100,[Fe]=1,[Ni]=1,[K]=1,[Na]=1,[Ar]=1,[Cl]=2,"
+                             "MX2=k*K1Cl,k*NaCl,MX1=k*Fe,k*Ni;");
+        const auto& mixed=direct_state(alloy.points.at(0));
+        check(std::abs(amount(mixed,"Fe(c)")-(volume?3.4784971256:3.4784970385))<1e-8 &&
+              std::abs(amount(mixed,"KCl(c)")-(volume?3.4774596900:3.4751927304))<1e-8,
+              "alloy and chloride solution equilibrium");
+    }
+}
+
 void check_compound_coexistence(const std::filesystem::path& path) {
     // At equilibrium with spinel the two activities obey
     // x(1-x)=exp((g_spinel-g_alumina-g_magnesia)/RT).
@@ -4396,6 +4471,7 @@ void check_installed(const std::filesystem::path& path) {
         check_metal_solutions(path);
         check_compound_solutions(path);
         check_compound_activities(path);
+        check_paired_salt_solutions(path);
         check_compound_coexistence(path);
         check_single_component_solutions(path);
         for(const std::string element:{"Dy","Ho","Tm"}) {

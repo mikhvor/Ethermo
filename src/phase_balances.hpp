@@ -51,6 +51,6 @@ struct PhaseBalances {
 PhaseBalances phase_balances(const Request&,const std::vector<int>& active,
                              PhaseCandidates gases,PhaseCandidates solids,
                              const std::vector<std::size_t>& phases,
-                             const std::vector<double>& weights);
+                             const std::vector<double>& weights,bool include_charge=false);
 
 } // namespace ethermo::detail

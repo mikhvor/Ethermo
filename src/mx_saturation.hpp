@@ -1,5 +1,6 @@
 #pragma once
 #include "condensed_tv.hpp"
+#include "mx_balance_projection.hpp"
 #include "centered_determinant.hpp"
 #include "ideal_equilibrium.hpp"
 #include <limits>
@@ -114,9 +115,28 @@ inline std::array<double,3> solution_triple(const ElementVector& atoms,const std
 // fictitious vapor, or with the wrong sign of a very small excess.
 inline void check_binary_traces(const Request& req,const IdealTPRequest& request,
         const std::vector<int>& active_elements,const std::vector<int>& recovered_core,
-        const std::vector<const Species*>& ordered,const Result& result,double gas_moles){
- if(active_elements.size()<3 || request.gas_species.empty())return;
+        const std::vector<const Species*>& ordered,const Result& result,double gas_moles,
+        bool neutral_feed=true){
+ if(active_elements.size()<3)return;
  std::vector<int> core=recovered_core;
+ // A conventional start may converge on bulk balances before resolving
+ // the vapor traces. Certify the same output regardless of starting point.
+ if(neutral_feed && active_elements.size()>3 &&
+    std::count_if(request.condensed_groups.begin(),request.condensed_groups.end(),
+        [](const auto& group){return group.size()>1;})==2) {
+  if(core.empty()) {
+   const auto split=ordered.begin()+request.gas_species.size();
+   std::vector<const Species*> gases(ordered.begin(),split),solids(split,ordered.end());
+   core=coupled_phase_elements(req,active_elements,{gases,{}},{solids,{}});
+  }
+  if(core.size()>3) {
+   std::vector<double> amounts;
+   for(const auto& item:result.amounts)amounts.push_back(item.moles);
+   MXBalanceProjection{req,active_elements,ordered}.verify(amounts);
+   return;
+  }
+ }
+ if(request.gas_species.empty())return;
  if(core.empty()){
   size_t first=ordered.size(),offset=request.gas_species.size(),pairs=0;
   for(const auto& group:request.condensed_groups){
@@ -245,12 +265,17 @@ auto retry_from_pure(Kernel& kernel,const Phases& phases,std::vector<double> b,
  const auto fail=[](){throw TPNumericalError("MX pure-phase start unavailable");};
  if(elements.size()<3 || phases.empty() || groups.empty() || groups.front()!=0 ||
     groups.size()!=ordered.size() || ordered.size()!=pure.amounts.size() ||
-    pure.temperature_K!=req.temperature_K || pure.pressure_Pa!=req.pressure_Pa)fail();
+    pure.temperature_K!=req.temperature_K || !(pure.pressure_Pa>0) || !std::isfinite(pure.pressure_Pa))fail();
  const auto gas_count=phases.front().members.size();
  const std::vector<const Species*> gases(ordered.begin(),ordered.begin()+gas_count);
  const std::vector<const Species*> solids(ordered.begin()+gas_count,ordered.end());
  core=coupled_phase_elements(req,elements,{gases,{}},{solids,{}});
- if(core.size()!=3)fail();
+ const bool paired=std::count_if(phases.begin()+1,phases.end(),
+     [](const auto& phase){return phase.members.size()>1;})==2;
+ if(core.size()!=3 && !(paired && core.size()>3))fail();
+ const bool previous=pure.pressure_Pa!=req.pressure_Pa;
+ if(previous && (!paired || core.size()<=3 || pure.input_element_moles!=req.element_moles ||
+                 pure.ionized!=req.ionized))fail();
  const double scale=*std::max_element(b.begin(),b.end());
  for(auto& n:b){n/=scale;if(!(n>1e-12))fail();}
  std::vector<double> n(phases.size());
@@ -262,7 +287,8 @@ auto retry_from_pure(Kernel& kernel,const Phases& phases,std::vector<double> b,
  }
  if(!(n[0]>0) || !std::isfinite(n[0]))fail();
  std::vector<double> lambda(elements.size(),INFINITY);
- const double correction=phases.front().target-std::log(n[0]);
+ const double pressure_term=previous ? std::log(pure.pressure_Pa)-std::log(standard_pressure) : phases.front().target;
+ const double correction=pressure_term-std::log(n[0]);
  for(size_t i=0;i<gas_count;++i){
   if(req.budget)req.budget->checkpoint();
   const auto& atom=phases.front().members[i];
@@ -278,6 +304,10 @@ auto retry_from_pure(Kernel& kernel,const Phases& phases,std::vector<double> b,
   n[k]/=scale;
   if(!std::isfinite(n[k]) || !(n[k]>=std::numeric_limits<double>::min()))fail();
   active.push_back(k);
+ }
+ if(core.size()>3) {
+  const MXBalanceProjection projection{req,elements,ordered};
+  return kernel.solve_active(phases,b,scale,std::move(lambda),std::move(n),std::move(active),0,true,&projection);
  }
  return kernel.solve_active(phases,b,scale,std::move(lambda),std::move(n),std::move(active),0,true);
 }

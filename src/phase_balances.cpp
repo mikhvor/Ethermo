@@ -141,14 +141,20 @@ bool reconcile_fixed_feed(PairedPhase& row,const Request& original,const std::ve
 
 PhaseBalances phase_balances(const Request& req,const std::vector<int>& active,
                              PhaseCandidates gases,PhaseCandidates solids,
-                             const std::vector<Index>& phases,const Vector& weights) {
-    const auto m=active.size();
+                             const std::vector<Index>& phases,const Vector& weights,bool include_charge) {
+    const auto m=active.size()+(include_charge?1:0);
     std::vector<Vector> rows(m,Vector(m));
     Vector feed;
     for(Index i=0;i<m;++i) {
         rows[i][i]=1;
-        feed.push_back(req.element_moles[active[i]]);
+        // A final charge coordinate has a zero target for a neutral feed.
+        // projected_feed sums only the material coordinates in feed.
+        if(i<active.size())feed.push_back(req.element_moles[active[i]]);
     }
+    const auto coefficient=[&](const Vector& row,const Species& species) {
+        const double material=dot(row,species,active);
+        return include_charge ? checked_integer(material+checked_integer(row.back()*species.charge)) : material;
+    };
     std::vector<bool> used(m),pinned(m);
     // Eliminate the active phases first. Then cancel the largest gas
     // contributions in all other rows before differentiating log sums.
@@ -157,7 +163,7 @@ PhaseBalances phase_balances(const Request& req,const std::vector<int>& active,
         Index p=m;
         Vector coefficients;
         for(Index i=0;i<m;++i) {
-            const double d=dot(rows[i],species,active);
+            const double d=coefficient(rows[i],species);
             coefficients.push_back(d);
             if(!used[i] && d!=0 && (p==m || std::abs(d)<std::abs(coefficients[p])))p=i;
         }
@@ -191,7 +197,7 @@ PhaseBalances phase_balances(const Request& req,const std::vector<int>& active,
             coefficients.reserve(species.size());
             for(const auto* s:species) {
                 if(req.budget)req.budget->checkpoint();
-                coefficients.push_back(dot(rows[i],*s,active));
+                coefficients.push_back(coefficient(rows[i],*s));
             }
         };
         append(gases.species,balance.difference);

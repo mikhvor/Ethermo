@@ -652,14 +652,15 @@ static std::optional<IdealTPResult> retry_mx_binary(const IdealTPRequest& input,
     bool paired=false;
     for(size_t k=0;k<groups.size();++k) {
         if(groups[k].size()!=1) {
-            if(groups[k].size()!=2 || paired)return {};
+            if(groups[k].empty() || paired)return {};
             paired=binary!=groups.size();
             binary=k;
             offset=pure.gas_species.size()+pure.condensed_groups.size();
         }
         for(const auto& name:groups[k])pure.condensed_groups.push_back({name});
     }
-    if(binary==groups.size() || pure.gas_species.empty() || pure.condensed_groups.size()>199)return {};
+    if(binary==groups.size() || (!paired && groups[binary].size()!=2) ||
+       pure.gas_species.empty() || pure.condensed_groups.size()>199)return {};
     const auto& left=find_species(data,groups[binary][0]);
     const auto& right=find_species(data,groups[binary][1]);
     if(left.atoms==right.atoms)return {};

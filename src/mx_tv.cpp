@@ -21,24 +21,40 @@ static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Spec
     q.gas_species=r.gas_species;q.condensed_groups=r.condensed_groups;q.budget=r.budget;
     struct Probe {double logp, residual;IdealTPResult state;};
     const double minlog=std::log(std::numeric_limits<double>::min()),maxlog=std::log(std::numeric_limits<double>::max());
+    const bool paired=retry && std::count_if(q.condensed_groups.begin(),q.condensed_groups.end(),
+        [](const auto& group){return group.size()>1;})==2;
+    std::optional<Result> previous;
     auto probe=[&](double logp,const detail::BinaryVolumeStart* seed=nullptr) {
         checkpoint();if(!std::isfinite(logp)||logp<minlog||logp>maxlog)throw TPNumericalError("Ideal V,T pressure is not representable");
         q.pressure_Pa=std::exp(logp);if(!std::isfinite(q.pressure_Pa)||q.pressure_Pa<std::numeric_limits<double>::min())throw TPNumericalError("Ideal V,T pressure is not representable");
         IdealTPResult value;
-        if(fixed)value=solve_ion_ideal_tp(q,data,fixed->species,fixed->total);
-        else if(seed)value=ionized ? detail::retry_ion_ideal_tp(q,data,*seed) : detail::retry_ideal_tp(q,data,*seed);
-        else try {
-            value=ionized ? solve_ion_ideal_tp(q,data) : solve_ideal_tp(q,data);
-        } catch(const PhaseRefinementError& error) {
-            if(!retry || !detail::retry_mx_start(error,q))throw;
+        // A verified gas from the previous pressure supplies element
+        // potentials. Recheck all phases at the new pressure and fall
+        // back to a fresh start if this active set is no longer viable.
+        if(previous)try {
+            value=ionized ? detail::retry_ion_ideal_tp(q,data,*previous) :
+                            detail::retry_ideal_tp(q,data,*previous);
+        } catch(const std::runtime_error&) {
             checkpoint();
-            auto recovered=(*retry)(q);
-            if(!recovered || recovered->result.temperature_K!=q.temperature_K ||
-               recovered->result.pressure_Pa!=q.pressure_Pa || recovered->result.ionized!=ionized ||
-               recovered->phase_indices.size()!=recovered->result.amounts.size())throw;
-            value=std::move(*recovered);
+            previous.reset();
+        }
+        if(!previous) {
+            if(fixed)value=solve_ion_ideal_tp(q,data,fixed->species,fixed->total);
+            else if(seed)value=ionized ? detail::retry_ion_ideal_tp(q,data,*seed) : detail::retry_ideal_tp(q,data,*seed);
+            else try {
+                value=ionized ? solve_ion_ideal_tp(q,data) : solve_ideal_tp(q,data);
+            } catch(const PhaseRefinementError& error) {
+                if(!retry || !detail::retry_mx_start(error,q))throw;
+                checkpoint();
+                auto recovered=(*retry)(q);
+                if(!recovered || recovered->result.temperature_K!=q.temperature_K ||
+                   recovered->result.pressure_Pa!=q.pressure_Pa || recovered->result.ionized!=ionized ||
+                   recovered->phase_indices.size()!=recovered->result.amounts.size())throw;
+                value=std::move(*recovered);
+            }
         }
         checkpoint();
+        if(paired)previous=value.result;
         const double volume=value.result.properties.ideal_gas_volume_m3;
         if(!std::isfinite(volume)||volume<0)throw TPNumericalError("Ideal V,T gas volume is invalid");
         return Probe{logp,volume==0?-std::numeric_limits<double>::infinity():std::log(volume)-std::log(r.volume_m3),std::move(value)};
@@ -108,10 +124,10 @@ static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Spec
             }
             throw MXPressureResolutionError();
         }
-        // With prescribed ions a TP probe can require several active-set
+        // With prescribed ions or two solutions a TP probe can require several active-set
         // starts. Interpolate the log-volume residual inside its bracket
         // and bisect regularly to guarantee progress even near saturation.
-        if(fixed && i%3!=2 && std::isfinite(hi.residual)) {
+        if((fixed || paired) && i%3!=2 && std::isfinite(hi.residual)) {
             const double weight=lo.residual/(lo.residual-hi.residual);
             const double guess=lo.logp+weight*(hi.logp-lo.logp);
             if(guess>lo.logp && guess<hi.logp)mid=guess;

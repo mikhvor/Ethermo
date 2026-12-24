@@ -213,7 +213,8 @@ KernelResult solve(const std::vector<Phase>& p,const V& inventory){
  }
 }
 KernelResult solve_active(const std::vector<Phase>& p,const V& b,double scale,V lambda,
-                          V phase_n,std::vector<size_t> active,unsigned iterations,bool preserve_initial_amounts=false){
+                          V phase_n,std::vector<size_t> active,unsigned iterations,bool preserve_initial_amounts=false,
+                          const ethermo::detail::MXBalanceProjection* projection=nullptr){
  const size_t m=b.size();
  bool restarted=false;
  std::vector<std::vector<size_t>> history;
@@ -232,10 +233,15 @@ KernelResult solve_active(const std::vector<Phase>& p,const V& b,double scale,V 
    const auto n=phase_n[active[k]];
    x[m+k]=preserve_initial_amounts && outer==0 ? n : std::max(n,1e-6);
   }
+  const auto evaluate=[&](const V& point){
+   auto state=trial(p,b,active,point);
+   if(projection)projection->apply(state,active,point,scale);
+   return state;
+  };
   bool success=false, remove=false;size_t remove_k=0;
   // The accepted line search step already holds the phase data and
   // Jacobian for x. Rebuild them whenever the active set changes.
-  auto y=trial(p,b,active,x);
+  auto y=evaluate(x);
   for(int iter=0;iter<200;++iter){checkpoint();++iterations;double old=norm(y.residual);if(old<1e-12){success=true;break;}
    V rhs=y.residual;for(double& v:rhs)v=-v;V dx=linear(y.jac,rhs);double cap=norm(dx), step=cap>5?5/cap:1;
    double boundary=INFINITY;size_t at=0;for(size_t k=0;k<active.size();++k)if(dx[m+k]<0 && -x[m+k]/dx[m+k]<boundary){boundary=-x[m+k]/dx[m+k];at=k;}
@@ -246,7 +252,7 @@ KernelResult solve_active(const std::vector<Phase>& p,const V& b,double scale,V 
     V xx=x;
     for(size_t i=0;i<x.size();++i)xx[i]+=step*dx[i];
     try {
-     auto next=trial(p,b,active,xx);
+     auto next=evaluate(xx);
      if(norm(next.residual)<old*(1-1e-4*step)) {
       x=std::move(xx);
       y=std::move(next);
@@ -577,7 +583,9 @@ static IdealTPResult solve_ion_ideal_tp_once(const IdealTPRequest& request,const
   state.input_element_moles=remaining;
   double free_gas=0;
   for(size_t j=0;j<first;++j)free_gas+=state.amounts[j].moles;
-  detail::check_binary_traces(residue,constraints->free,active_elements,core,rows,state,free_gas);
+  // The remaining gas need not be neutral. Verify the joint material
+  // and charge basis below, once the prescribed ions are included.
+  detail::check_binary_traces(residue,constraints->free,active_elements,core,rows,state,free_gas,false);
   active_elements.clear();
   for(size_t e=0;e<element_count;++e)if(request.element_moles[e]>0)active_elements.push_back(static_cast<int>(e));
  }
