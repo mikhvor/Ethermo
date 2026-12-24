@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 using namespace ethermo;
 namespace {
@@ -81,6 +82,47 @@ void check_condensed_shock(){
  invalid([&](Result& x){
   x.amounts.erase(std::remove_if(x.amounts.begin(),x.amounts.end(),[&](const auto& a){return a.name==inactive.name;}),x.amounts.end());
  });
+ q.allow_negligible_traces=true;
+ invalid([&](Result& x){
+  for(auto& a:x.amounts)if(a.name==inactive.name){a.trace=true;a.log_trace_moles=-1000;}
+ });
+}
+void check_trace_shock(ShockRequest q,const Species& h){
+ // At the 400 K root, entropy offsets suppress H2 or the H+/e- pair
+ // without changing the bulk enthalpy or the shock jump.
+ auto dimer=h;dimer.name="H2";dimer.atoms[1]=2;dimer.intervals[0].coefficients[8]=-1000;
+ auto ion=h;ion.name="H+";ion.charge=1;ion.intervals[0].coefficients[8]=-2000;
+ Species electron{"e-",{},false,h.intervals,false,0,"analytic",-1};
+ const std::vector<Species> data{h,dimer,ion,electron};
+ const double mu_h=2.5*(1-std::log(q.minimum_K))+std::log(q.final_pressure_Pa/standard_pressure);
+ for(bool plasma:{false,true}){
+  q.ionized=plasma;
+  q.candidates=plasma?std::vector<std::string>{"H","H+","e-"}:std::vector<std::string>{"H","H2"};
+  q.allow_negligible_traces=true;
+  const auto state=solve_shock_ps(q,data).tp_result;
+  check(state.amounts.size()==q.candidates.size() && !state.amounts[0].trace,"shock trace inventory");
+  const double log_moles=std::log(q.element_moles[1])-1000+(plasma?-.5:1.)*mu_h;
+  for(size_t i=1;i<state.amounts.size();++i){
+   const auto& a=state.amounts[i];
+   check(a.name==q.candidates[i] && a.trace && a.moles==0 &&
+         std::abs(a.log_trace_moles-log_moles)<1e-8,"incorrect shock gas trace");
+  }
+  const auto invalid=[&](Result trial){
+   reject([&]{solve_shock_ps_with_evaluator(q,data,[&](double){return trial;});});
+  };
+  q.allow_negligible_traces=false;
+  invalid(state);
+  q.allow_negligible_traces=true;
+  auto x=state;x.amounts[1].moles=1e-40;invalid(x);
+  x=state;x.amounts[1].log_trace_moles=std::numeric_limits<double>::quiet_NaN();invalid(x);
+  x=state;x.amounts[1].log_trace_moles=0;invalid(x);
+  if(plasma){
+   check(std::abs(state.amounts[1].log_trace_moles-state.amounts[2].log_trace_moles)<1e-9,
+         "shock trace charge balance");
+   x=state;x.amounts[2].log_trace_moles+=.001;invalid(x);
+   x=state;x.amounts[2].trace=false;invalid(x);
+  }
+ }
 }
 void run(){
  check_condensed_shock();
@@ -98,6 +140,7 @@ void run(){
  auto boundary=r;boundary.minimum_K=boundary.maximum_K=400;
  reject([&]{solve_shock_ps(boundary,data);});
  boundary.check_boundary=true;
+ check_trace_shock(boundary,h);
  const auto exact=solve_shock_ps(boundary,data);
  check(!exact.expansion && exact.tp_result.temperature_K==400 &&
        std::abs(exact.particle_velocity_jump_m_s/(flux*dv)-1)<1e-9 &&

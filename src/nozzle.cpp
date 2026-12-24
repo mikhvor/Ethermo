@@ -1,5 +1,7 @@
 #include "nozzle.hpp"
 #include "command.hpp"
+#include "fixed_charge_check.hpp"
+#include "trace_probes.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -26,8 +28,9 @@ double verify_nozzle_equilibrium(const Result& v,const Request& q,const std::vec
  }
  for(const auto& name:q.candidates){check();const auto& sp=find_species(data,name);bool compatible=true;for(size_t e=0;e<element_count;++e)if(sp.atoms[e]>0&&q.element_moles[e]==0)compatible=false;if(compatible&&!seen.count(name))throw std::runtime_error("Nozzle equilibrium omitted candidate");}
  if(!std::isfinite(gas)||gas<=0)throw std::runtime_error("Nozzle gas amount unavailable");
+ detail::verify_gas_traces(v,gas,q.allow_negligible_traces);
  for(size_t e=0;e<element_count;++e) {double b=q.element_moles[e];if(!std::isfinite(b)||b<0||!std::isfinite(atoms[e])||(b==0?atoms[e]!=0:std::abs(atoms[e]/b-1)>1e-9))throw std::runtime_error("Nozzle element balance failed");}
- if(q.ionized) {if(!std::isfinite(pos)||!std::isfinite(neg)||std::max(pos,neg)<=0||std::abs(pos-neg)>1e-9*std::max(pos,neg)||!std::isfinite(v.charge_residual_mol)||std::abs(v.charge_residual_mol-(pos-neg))>1e-9*std::max(pos,neg))throw std::runtime_error("Nozzle charge balance failed");}
+ if(q.ionized)detail::verify_ionized_charge(v,pos,neg,q.fixed_species,q.allow_negligible_traces,"Nozzle charge balance failed");
  else if(pos!=0||neg!=0)throw std::runtime_error("Unexpected nozzle charge");
  for(const auto& a:v.amounts)if(!a.condensed&&a.moles>0) {
   check();const auto p=nasa_properties(find_species(data,a.name),q.temperature_K);
@@ -115,12 +118,23 @@ NozzleResult solve_nozzle(const NozzleRequest& r,const std::vector<Species>& dat
  if(!mass || std::abs(*mass/r.basis_kg-1)>1e-9)throw std::runtime_error("Nozzle basis does not match elemental mass");
  auto q=r.chamber;q.budget=budget;auto chamber=solve(q,data);const double chamber_hscale=verify_nozzle_equilibrium(chamber,q,data,budget);
  PSRequest search{r.exit_pressure_Pa,chamber.properties.entropy_J_per_K,r.minimum_K,r.maximum_K,q.element_moles,q.candidates,q.ionized};search.budget=budget;
- search.refine_entropy=independent_private_gases(q,data);
+ search.allow_negligible_traces=q.allow_negligible_traces;
+ // A suppressed reaction can be indistinguishable from an independent
+ // gas in the chamber. Tighten the entropy tolerance as for that case.
+ // Every probe still solves the full candidate set.
+ search.refine_entropy=independent_private_gases(q,data) ||
+     (q.allow_negligible_traces && std::any_of(chamber.amounts.begin(),chamber.amounts.end(),
+                                               [](const auto& a){return a.trace;}));
  PSResult exit;
+ std::vector<std::string> search_warnings;
  double delta=0;
  for(;;){
   budget->checkpoint();
   exit=solve_ps(search,data);
+  // Keep probe diagnostics even if speed precision requires a second P,S search.
+  if(search.allow_negligible_traces)for(const auto& warning:exit.warnings)
+   if(std::find(search_warnings.begin(),search_warnings.end(),warning)==search_warnings.end())
+    search_warnings.push_back(warning);
   auto eq=q;
   eq.temperature_K=exit.tp_result.temperature_K;
   eq.pressure_Pa=r.exit_pressure_Pa;
@@ -153,6 +167,16 @@ NozzleResult solve_nozzle(const NozzleRequest& r,const std::vector<Species>& dat
  if(!std::isfinite(velocity)||velocity<=0||!std::isfinite(volume)||volume<=0||!std::isfinite(area)||area<=0||!std::isfinite(flux)||flux<=0||!std::isfinite(vacuum)||!std::isfinite(isp)||std::abs(r.basis_kg*velocity*velocity/(2*delta)-1)>1e-12)throw std::runtime_error("Nozzle flow properties are not representable");
  NozzleResult out{std::move(chamber),std::move(exit),velocity,flux,area,vacuum,isp,{}};
  out.warnings.push_back("Equilibrium gas-only flow at specified exit pressure; throat, condensed volume and freezing are not modeled. Stability between pressure samples and global uniqueness are not established.");
+ if(search.allow_negligible_traces) {
+  out.warnings.insert(out.warnings.end(),search_warnings.begin(),search_warnings.end());
+  const auto warn=[&](const char* where,const Result& state) {
+   const auto names=detail::trace_names(state);
+   if(!names.empty())out.warnings.push_back(std::string(where)+" обнаружены следы "+names+
+       ". Их вклад в балансы и свойства смеси пренебрежимо мал.");
+  };
+  warn("В камере",out.chamber);
+  warn("В выходном сечении",out.exit.tp_result);
+ }
  return out;
 }
 }

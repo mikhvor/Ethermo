@@ -804,6 +804,41 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     charge = {s["name"]:s["amount_mol"] for s in local["result"]["tp_result"]["species"]}
     assert charge["Ar+"]>0 and abs(charge["e-"]/charge["Ar+"]-1)<1e-9
 
+    # Extreme negative entropy suppresses Ar2 below the numeric range.
+    # It stays in the automatic product set even on a WS subinterval.
+    ar_trace_rows = "Ar,300,6000,40,5,0,0,0,0,0,0;\nAr2,300,6000,-9000,7,0,0,0,0,0,0;\nENDEND"
+    def check_ar_trace(state,temperature):
+        gas = {a["name"]:a for a in state["species"]}
+        assert abs(state["temperature_K"]-temperature)<.01
+        assert abs(gas["Ar"]["amount_mol"]-1000/39.948)<1e-8
+        assert gas["Ar2"]["amount_mol"] is None and gas["Ar2"]["trace"] is True
+    trace_shock = "<Noion<Inbibl<Shock>P=.1,I=600,V=2.5,PS=.3,[Ar]=1;\n"+ar_trace_rows
+    for cmd,t in (("PS=.3",1870.99632),("WS=500",1890.06752)):
+        point = parsed(job(trace_shock.replace("PS=.3",cmd)),3)["points"][0]
+        assert point["status"]=="ok" and set(point["candidates"])=={"Ar","Ar2"}
+        check_ar_trace(point["result"]["tp_result"],t)
+        assert any("следы" in w and "Ar2" in w for w in point["warnings"])
+    trace_kink = kink.replace("<Noion","<PrC<Noion").replace("ENDEND",ar_trace_rows.split("\n",1)[1])
+    segment_text = job(trace_kink,"--dos-output")
+    assert segment_text.returncode==3 and "Ar2=следы" in segment_text.stdout.decode("utf-8")
+    trace_nozzle = "<Noion<Inbibl>P=.1,T=2000,PA=.07,[Ar]=1;\n"+ar_trace_rows
+    for cmd,t in (("PA=.07",1735.66389),("PA=KP",1503.99228),("FOTH=1.1",1212.7926),("DOTH=1.04880884817",1212.7926)):
+        point = parsed(job(trace_nozzle.replace("PA=.07",cmd)),3)["points"][0]
+        assert point["status"]=="ok" and set(point["candidates"])=={"Ar","Ar2"}
+        check_ar_trace(point["result"],2000)
+        section = point["nozzle"]["sections"][0]
+        check_ar_trace(section["exit_state"],t)
+        assert sum("следы" in w and "Ar2" in w for w in section["warnings"])==2
+    for directive in ("PrM","PrDom","PrFull","PrC","PrR","PrP"):
+        rendered=job(trace_nozzle.replace("<Noion","<"+directive+"<Noion"),"--dos-output")
+        assert rendered.returncode==3 and rendered.stdout.decode("utf-8").count("Ar2 [газ] = следы")==2
+    interrupted=parsed(job(trace_nozzle.replace("PA=.07","PA=.07,.09999999999,.06")),3)["points"][0]
+    assert interrupted["status"]=="partial" and len(interrupted["nozzle"]["sections"])==1
+    check_ar_trace(interrupted["nozzle"]["sections"][0]["exit_state"],1735.66389)
+    # A missing interval is not a trace.
+    gap=trace_nozzle.replace("Ar2,300,6000","Ar2,300,1100")
+    assert parsed(job(gap),3)["points"][0]["status"]=="error"
+
     # Coverage follows each private mixture, including gases outside
     # a manual list. A nozzle can cross a continuous join on expansion.
     for table in ("Inbibl","Incomp"):

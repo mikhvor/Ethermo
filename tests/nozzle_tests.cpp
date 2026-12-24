@@ -3,12 +3,71 @@
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 using namespace ethermo;
 namespace {
 void check(bool v,const char* s){if(!v)throw std::runtime_error(s);}
 template<class F> void reject(F f){bool caught=false;try{f();}catch(const std::runtime_error&){caught=true;}check(caught,"invalid nozzle accepted");}
 template<class F> void reject_weak(F f){try{f();}catch(const std::runtime_error& e){const std::string msg=e.what();check(msg.find("speed precision")!=std::string::npos||msg.find("not cooler")!=std::string::npos||msg.find("not positive")!=std::string::npos,"weak expansion rejected for unexpected reason");return;}throw std::runtime_error("weak expansion accepted with insufficient speed precision");}
+void trace_cases(NozzleRequest req,const Species& h,const NozzleResult& reference) {
+ // Identical heat capacity per H atom gives log(x_H2) = log(P/P0) - 1000
+ // in the dilute limit. The analytic H expansion must remain unchanged.
+ auto h2=h;h2.name="H2";h2.atoms[1]=2;
+ h2.intervals[0].coefficients[2]=5;
+ h2.intervals[0].coefficients[8]=-1000;
+ req.chamber.candidates.push_back("H2");
+ const std::vector<Species> gases{h,h2};
+ reject([&]{solve_nozzle(req,gases);});
+ req.chamber.allow_negligible_traces=true;
+ const auto result=solve_nozzle(req,gases);
+ const auto trace=[](const Result& state,const std::string& name){
+  return std::any_of(state.amounts.begin(),state.amounts.end(),[&](const Amount& a){
+   return a.name==name && a.trace && a.moles==0 && std::isfinite(a.log_trace_moles);
+  });
+ };
+ const auto warnings=[](const NozzleResult& nozzle,const std::string& name){
+  return std::count_if(nozzle.warnings.begin(),nozzle.warnings.end(),[&](const auto& w){return w.find(name)!=std::string::npos;});
+ };
+ check(trace(result.chamber,"H2") && trace(result.exit.tp_result,"H2") && warnings(result,"H2")==2,
+       "missing chamber or exit gas trace");
+ check(std::abs(result.velocity_m_s/reference.velocity_m_s-1)<1e-6 &&
+       std::abs(result.mass_flux_kg_m2_s/reference.mass_flux_kg_m2_s-1)<1e-6 &&
+       std::abs(result.exit.entropy_residual_J_per_K)<1e-5,"neutral traces changed nozzle balances");
+ const auto verify=[&](const Result& state){verify_nozzle_equilibrium(state,req.chamber,gases,nullptr);};
+ req.chamber.allow_negligible_traces=false;
+ reject([&]{verify(result.chamber);});
+ req.chamber.allow_negligible_traces=true;
+ for(double invalid:{0.,std::numeric_limits<double>::quiet_NaN()}) {
+  auto corrupted=result.chamber;
+  for(auto& a:corrupted.amounts)if(a.trace)a.log_trace_moles=invalid;
+  reject([&]{verify(corrupted);});
+ }
+ auto corrupted=result.chamber;
+ for(auto& a:corrupted.amounts)if(a.trace)a.moles=1e-30;
+ reject([&]{verify(corrupted);});
+ // log(x_H2) near -850 at the lower P,S probe, but above -600 in
+ // the chamber and at the accepted exit. Only the search should warn.
+ h2.intervals[0].coefficients[8]=0;
+ h2.intervals[0].coefficients[7]=850000;
+ const auto probe=solve_nozzle(req,{h,h2});
+ check(!trace(probe.chamber,"H2") && !trace(probe.exit.tp_result,"H2") && warnings(probe,"H2")==1,
+       "lost or duplicated P,S trace warning");
+ // Both charges vanish on exponentiation. The separate log amounts
+ // must still cancel in the chamber and throughout the P,S search.
+ auto plus=h;plus.name="H+";plus.charge=1;plus.intervals[0].coefficients[8]=-2000;
+ auto electron=h;electron.name="e-";electron.atoms={};electron.charge=-1;
+ const std::vector<Species> ions{h,plus,electron};
+ req.chamber.candidates={"H","H+","e-"};req.chamber.ionized=true;
+ const auto ion=solve_nozzle(req,ions);
+ for(const auto* state:{&ion.chamber,&ion.exit.tp_result})
+  check(trace(*state,"H+") && trace(*state,"e-") && state->charge_residual_mol==0,"missing balanced trace charges");
+ corrupted=ion.chamber;
+ for(auto& a:corrupted.amounts)if(a.name=="e-")a.log_trace_moles+=.01;
+ reject([&]{verify_nozzle_equilibrium(corrupted,req.chamber,ions,nullptr);});
+ corrupted=ion.chamber;corrupted.ionized=false;req.chamber.ionized=false;
+ reject([&]{verify_nozzle_equilibrium(corrupted,req.chamber,ions,nullptr);});
+}
 void run(){
  Interval interval{500,3000,{}};interval.coefficients[2]=2.5;
  Species h{"H",{0,1,0,0},false,{interval},false,0,"analytic"};
@@ -25,6 +84,7 @@ void run(){
  check(std::abs(v.vacuum_velocity_m_s-(speed+req.exit_pressure_Pa*volume/speed))<.01,"vacuum velocity");
  check(std::abs(v.vacuum_isp_s*9.80665-v.vacuum_velocity_m_s)<1e-9,"isp units");
  check(std::abs(v.chamber.properties.entropy_J_per_K-v.exit.tp_result.properties.entropy_J_per_K)<1e-5,"entropy");
+ trace_cases(req,h,v);
  // The analytic speed tends to zero as P2 approaches P1. The P,S entropy
  // stopping tolerance can otherwise make this speed tens of times too large.
  auto weak=req;weak.exit_pressure_Pa=req.chamber.pressure_Pa*(1-1e-10);reject_weak([&]{solve_nozzle(weak,data);});

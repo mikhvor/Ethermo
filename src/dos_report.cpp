@@ -1502,7 +1502,7 @@ __declspec(noinline)
 #elif defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline))
 #endif
-static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOptions& opts,bool cold_chamber,const std::vector<Species>& data,DosResult& result,
+static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOptions& opts,bool cold_chamber,bool gas_traces,const std::vector<Species>& data,DosResult& result,
     const ElementVector& point_elements,const ElementVector& free_elements,const std::vector<Species>& selection,bool automatic,
     bool has_tfr,bool has_throat,bool has_ratio,const std::vector<std::optional<double>>& nozzle_conditions,
     const CalculationBudget* active_budget,const std::function<void(std::vector<std::string>&)>& apply_exclusions) {
@@ -1542,6 +1542,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 };
                 Request inlet{chamber.temperature_K,chamber.pressure_Pa,point_elements,point.candidates,job.ionized};
                 inlet.budget=active_budget;
+                inlet.allow_negligible_traces=gas_traces;
                 const bool sequential=!job.frozen_nozzle && !has_tfr && !has_ratio;
                 if(sequential) point.nozzle_condition_requests=nozzle_conditions;
                 std::vector<DosNozzleSection> sections;sections.reserve(has_ratio?job.nozzle_ratio_conditions.size():nozzle_conditions.size());
@@ -4424,6 +4425,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
         std::optional<NoSolData> nasa_liquids;
         bool nasa_constraints_checked=false;
         bool calculation_cancelled=false,ws_coverage_failure=false,missing_products=false;
+        detail::TraceProbes shock_traces;
         std::optional<CalculationCancelled::Reason> stop_reason;
         const auto interrupted=[&](const CalculationCancelled& e) {
             calculation_cancelled=true;
@@ -4493,7 +4495,6 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             const bool ionized=job.ionized && (!specified || fixed_charge_present(job));
             uses_ions=uses_ions || ionized;
             const bool mx_bas=job.mx_catalog && point.catalog!=DosPoint::Catalog::nasa;
-            const bool allow_traces=ordinary_or_fuel_equilibrium(job) || (mx_bas && !empirical_mx);
             if(has_fixed_phases && !inverse_table) {
                 const bool inverse=job.hp || job.ps || job.uv || job.vs;
                 select_fixed_phases(point,result,resolution_data,inverse?selection_min:t,inverse?selection_max:t);
@@ -4808,6 +4809,11 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     record_ion_overlay(point,point_data,t,point_fixed,active_selection_budget);
                 if(ion_bas)record_bas_sources(point,point_data,t,result,true,!local_ions.empty(),external_budget);
             }
+            const bool gas_nozzle=has_nozzle && automatic && !job.frozen_nozzle && !has_tfr &&
+                std::none_of(point.candidates.begin(),point.candidates.end(),[&](const auto& name) {
+                    return find_species(point_data,name).condensed;
+                });
+            const bool allow_traces=ordinary_or_fuel_equilibrium(job) || (mx_bas && !empirical_mx) || gas_nozzle;
             std::unique_ptr<SegmentAttempt> astra_root;
             bool cold_chamber=false;
             const auto* inverse_budget=pure_ps_budget ? pure_ps_budget.get() : active_budget;
@@ -4854,6 +4860,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             } else if(job.shock) {
                 ShockRequest request{p*1e6,h*1000,v,job.shock_final_pressure_MPa?*job.shock_final_pressure_MPa*1e6:0,opts.t_min,opts.t_max,point_elements,point.candidates,job.ionized,active_budget};
                 request.require_complete_gases=private_shock;
+                request.allow_negligible_traces=automatic;
+                request.trace_probes=&shock_traces;
                 // Manual lists can reduce the gas set but cannot extend
                 // the validity of a private table. Explicit WS bounds can
                 // also leave a required species entirely outside the range.
@@ -5355,11 +5363,12 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
 #ifdef ETHERMO_DOS_SHOCK_TESTING
                 if(testing::before_nozzle) testing::before_nozzle(active_budget);
 #endif
-                execute_dos_nozzle(point,job,opts,cold_chamber,data,result,point_elements,free_elements,
+                execute_dos_nozzle(point,job,opts,cold_chamber,gas_nozzle,data,result,point_elements,free_elements,
                                    selection,automatic,has_tfr,has_throat,has_ratio,nozzle_conditions,active_budget,apply_exclusions);
             }
             external_budget.checkpoint();
-            if(allow_traces) {
+            // The equilibrium nozzle reports its chamber and exit separately.
+            if(allow_traces && !gas_nozzle) {
                 const Result* state=point.vs_result ? &point.vs_result->tv_result :
                     point.ps_result ? &point.ps_result->tp_result :
                     point.uv_result ? &point.uv_result->tv_result : nullptr;
@@ -5498,6 +5507,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 request.allow_condensed=true;
                 request.allow_expansion_edges=true;
                 request.require_complete_gases=private_shock;
+                request.allow_negligible_traces=automatic;
+                request.trace_probes=&shock_traces;
                 #ifdef ETHERMO_DOS_SHOCK_TESTING
                 auto diagnostic=testing::shock_segment_override ? testing::shock_segment_override() : search_shock_segments(request,*job.shock_velocity_m_s,result.excluded_species,data,*active_budget);
                 #else
@@ -5540,6 +5551,23 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 stop_reason=e.reason();
                 point.error+=std::string("; сегментная диагностика: ")+e.what();
             } catch(const std::exception& e) {point.error+=std::string("; сегментная диагностика: ")+e.what();}
+        }
+        if(job.shock && automatic) {
+            const Result* first=nullptr;
+            bool final_traces=false;
+            const auto observe=[&](const ShockResult& shock) {
+                if(!first)first=&shock.tp_result;
+                auto warning=trace_warning(shock.tp_result);
+                if(warning.empty())return;
+                final_traces=true;
+                if(std::find(point.warnings.begin(),point.warnings.end(),warning)==point.warnings.end())
+                    point.warnings.push_back(std::move(warning));
+            };
+            if(point.shock_result)observe(*point.shock_result);
+            for(const auto& state:point.shock_candidates)observe(state);
+            if(point.shock_segment_search)for(const auto& attempt:point.shock_segment_search->attempts)
+                if(attempt.status==ShockSegmentStatus::found && attempt.result)observe(attempt.result->state);
+            if(first && !final_traces)shock_traces.report(point.warnings,*first);
         }
         // Multiple MX roots are returned via an exception. Both that path
         // and a single result must pass the shared deadline after reporting.
@@ -7212,6 +7240,7 @@ std::string dos_report(const DosResult& r) {
                         o<<"\nСостав, "<<unit<<": ";
                         for(const auto& amount:tp.amounts) {
                             if(amount.condensed || !visible(amount))continue;
+                            if(amount.trace) {o<<amount.name<<"=следы ";continue;}
                             double value=amount.moles;
                             if(r.job.print_mode==DosPrintMode::volume_fraction || r.job.print_mode==DosPrintMode::partial_pressure)value/=gas_moles;
                             if(r.job.print_mode==DosPrintMode::partial_pressure)value*=tp.pressure_Pa/(technical?98066.5:1e6);
@@ -7552,7 +7581,8 @@ std::string dos_report(const DosResult& r) {
                 if(exit_condensed && r.job.print_mode!=DosPrintMode::molar)
                     composition_unit=r.job.print_mode==DosPrintMode::volume_fraction?"газ: объёмная доля; конденсат: массовая доля":technical?"газ: парциальное давление (ата); конденсат: массовая доля":"газ: парциальное давление (МПа); конденсат: массовая доля";
                 o<<"\nСОСТАВ ВЫХОДА, "<<composition_unit<<'\n';
-                for(const auto& amount:exit.amounts)if(r.job.print_full_composition || amount.moles>=1e-6) {
+                for(const auto& amount:exit.amounts)if(visible(amount)) {
+                    if(amount.trace) {o<<amount.name<<" [газ] = следы\n";continue;}
                     double value=amount.moles;
                     if(amount.condensed && (r.job.print_mode==DosPrintMode::volume_fraction || r.job.print_mode==DosPrintMode::partial_pressure)) {
                         const auto it=r.condensed_molar_mass_kg.find(amount.name);
