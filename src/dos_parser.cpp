@@ -587,7 +587,12 @@ std::vector<std::string> automatic_candidates(const ElementVector& atoms, double
     return select_candidates(atoms,lo,hi,gas_only,data,false,budget);
 }
 
-void validate_ion_candidates(const ElementVector& atoms, double t, const std::vector<std::string>& names, const std::vector<Species>& data, bool require_atomic_ions, const std::vector<std::string>& explicitly_excluded,const CalculationBudget* budget,const std::vector<std::pair<std::string,double>>& fixed_species) {
+// Only selected rows may validate charge carriers. The unfiltered catalog
+// identifies the source for diagnostics when FIX or DEL removed rows.
+static void validate_selected_ions(const ElementVector& atoms,double t,const std::vector<std::string>& names,
+        const std::vector<Species>& data,const std::vector<Species>& catalog,bool require_atomic_ions,
+        const std::vector<std::string>& explicitly_excluded,const CalculationBudget* budget,
+        const std::vector<std::pair<std::string,double>>& fixed_species) {
     const auto checkpoint=[&](){if(budget)budget->checkpoint();};checkpoint();
     const std::vector<std::pair<std::string,std::string>> supported{{"C","C+"},{"H","H+"},{"O","O+"},{"N","N+"},{"Ar","Ar+"},{"Cl","Cl+"},{"Al","Al+"},{"Zr","Zr+"},{"Mg","Mg+"},{"Na","Na+"},{"K","K+"},{"He","He+"},{"Ne","Ne+"},{"F","F+"},{"S","S+"},{"Kr","Kr+"},{"Xe","Xe+"}};
     auto validate=[&](const std::string& name,int charge,std::optional<size_t> element) {
@@ -679,7 +684,7 @@ void validate_ion_candidates(const ElementVector& atoms, double t, const std::ve
         const auto it=std::find_if(supported.begin(),supported.end(),[&](const auto& entry){return element_symbols[i]==entry.first;});
         if(it==supported.end()) {
             std::string message="Ionized thermodynamic data unavailable for element "+std::string(element_symbols[i]);
-            if(require_atomic_ions && &data==&nasa_species())
+            if(require_atomic_ions && &catalog==&nasa_species())
                 message+=". Во встроенной базе NASA не хватает данных для ионизации. Для обычного расчёта проверьте установку ASTRA.BAS рядом с программой.";
             throw std::runtime_error(message);
         }
@@ -688,6 +693,10 @@ void validate_ion_candidates(const ElementVector& atoms, double t, const std::ve
         // must still fail. The solver verifies charge carriers and rank.
         if(require_atomic_ions && std::find(explicitly_excluded.begin(),explicitly_excluded.end(),it->second)==explicitly_excluded.end()) validate(it->second,1,i);
     }
+}
+
+void validate_ion_candidates(const ElementVector& atoms, double t, const std::vector<std::string>& names, const std::vector<Species>& data, bool require_atomic_ions, const std::vector<std::string>& explicitly_excluded,const CalculationBudget* budget,const std::vector<std::pair<std::string,double>>& fixed_species) {
+    validate_selected_ions(atoms,t,names,data,data,require_atomic_ions,explicitly_excluded,budget,fixed_species);
 }
 
 void validate_automatic_neutral_coverage(const ElementVector& atoms,const std::vector<std::string>& names,const std::vector<Species>& data,const std::vector<std::string>& explicitly_excluded,const std::vector<std::pair<std::string,double>>& fixed_species,const CalculationBudget* budget,bool gas_only) {
@@ -716,9 +725,10 @@ void validate_automatic_neutral_coverage(const ElementVector& atoms,const std::v
 }
 std::vector<std::string> automatic_ion_candidates(const ElementVector& atoms, double lo, double hi, const std::vector<Species>& data, const std::vector<std::string>& explicitly_excluded,const CalculationBudget* budget,const std::vector<Species>* complete_catalog,const std::vector<std::pair<std::string,double>>& fixed_species) {
     auto names=select_candidates(atoms,lo,hi,false,data,true,budget);
-    validate_automatic_neutral_coverage(atoms,names,complete_catalog?*complete_catalog:data,explicitly_excluded,fixed_species,budget);
-    validate_ion_candidates(atoms,lo,names,data,true,explicitly_excluded,budget,fixed_species);
-    if(hi!=lo) validate_ion_candidates(atoms,hi,names,data,true,explicitly_excluded,budget,fixed_species);
+    const auto& catalog=complete_catalog?*complete_catalog:data;
+    validate_automatic_neutral_coverage(atoms,names,catalog,explicitly_excluded,fixed_species,budget);
+    validate_selected_ions(atoms,lo,names,data,catalog,true,explicitly_excluded,budget,fixed_species);
+    if(hi!=lo)validate_selected_ions(atoms,hi,names,data,catalog,true,explicitly_excluded,budget,fixed_species);
     return names;
 }
 std::vector<std::string> automatic_ws_gas_candidates(const ElementVector& atoms,double lo,double hi,bool ionized,const std::vector<Species>& data,const std::vector<std::string>& excluded,const CalculationBudget* budget,const std::vector<Species>& complete_catalog) {

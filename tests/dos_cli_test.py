@@ -2112,6 +2112,14 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     series = "<Noion<PrTE>V=1,U=800,(N0%He[0$1]),(100%Ar[800$2]),N0=0;"
     report = job(series, "--dos-output").stdout.decode("utf-8")
     assert "введённая плотность = 2" in report and "ккал/кг = 191.204" in report
+    # Filtering for FIX/DEL must preserve the identity of the source catalog
+    # without letting excluded rows back into the ion coverage check.
+    for mixture in ("", "MX1=K*Fe3O4,K*Fe2O3,"):
+        for constraint in ("", "FIX=+1*Ar-.1,", "DEL=O2,"):
+            source = f"<Ion>P=.1,T=850,{mixture}{constraint}(40%Fe3O4),(40%Fe2O3),(20%Ar);"
+            pt, = parsed(job(source), 3)["points"]
+            assert pt["status"] == "error"
+            assert all(key in pt["error"] for key in ("Fe", "NASA", "ASTRA.BAS", "ионизац")), pt["error"]
     # Close input values must stay distinguishable in the text report.
     n_mass = "<Noion>P=.1,T=1000,(N0%He[220.00000000000003$1.0000000000000002]),(80%Ar),N0=20,20.000000000000004;"
     n_moles = "<Noion>P=.1,T=1000,[He]=N0,[Ar]=1,N0=.5,.5000000000000001;"
