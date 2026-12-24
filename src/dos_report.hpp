@@ -99,6 +99,7 @@ struct DosPoint {
     std::string ion_catalog_kind;
     bool inventory_valid{}; // Source selection follows the composition and FIX balance checks.
     bool incomp_bas{}; // Explicit or installed supplement over the local binary catalog.
+    bool has_segment_solution{}; // Local composition in the supplemental report, not a primary result.
     Catalog catalog{Catalog::common};
     std::vector<DosSpeciesDataSource> ion_species_sources;
     // Actual FIX identities for a point whose DOS name spans NASA phases.

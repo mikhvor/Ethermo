@@ -3269,7 +3269,15 @@ static bool store_dos_segments(DosResult& result,const std::vector<SegmentPointI
         if(auto_uv)auto_uv->collect(analysis);
         result.segment_analysis=std::make_shared<const SegmentExecution>(std::move(analysis));
         result.segment_analysis_json=std::move(serialized);
-        return result.segment_analysis->roots!=0;
+        const auto& stored=*result.segment_analysis;
+        const auto root=[](const auto& test){return test.status==SegmentAttemptStatus::root;};
+        for(size_t i=0;i<stored.points.size();++i) {
+            const auto& point=stored.points[i];
+            if(std::any_of(point.segments.begin(),point.segments.end(),root) ||
+               std::any_of(point.boundaries.begin(),point.boundaries.end(),root))
+                result.points.at(stored.plan.points.at(i).input.index).has_segment_solution=true;
+        }
+        return stored.roots!=0;
     }
     SegmentReportSeries series(lo,hi);
     std::ostringstream details;
@@ -3288,6 +3296,7 @@ static bool store_dos_segments(DosResult& result,const std::vector<SegmentPointI
             series.append(part);
             write_segment_details(details,part);
             if(auto_uv)auto_uv->collect(part);
+            if(part.roots)result.points.at(input.index).has_segment_solution=true;
             ++recorded;
             if(part.stop_reason!=segment_search_finished)reason=part.stop_reason;
         } catch(const CalculationCancelled& e) {
@@ -7141,8 +7150,11 @@ std::string dos_report(const DosResult& r) {
         }
         if (!common_candidates && !p.shock_segment_search) {
             o<<candidate_label;
-            if (p.candidates.empty())
-                o << (!p.alternative_count() ? "список отсутствует" : "см. состав каждого варианта");
+            if (p.candidates.empty()) {
+                if(p.alternative_count())o<<"см. состав каждого варианта";
+                else if(p.has_segment_solution)o<<"см. состав в разделе «Сегментный поиск» для этой точки";
+                else o<<"список отсутствует";
+            }
             for (const auto& name : p.candidates) o<<name<<' ';
             o<<'\n';
         }

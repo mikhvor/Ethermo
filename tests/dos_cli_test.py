@@ -3890,6 +3890,12 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     uv_auto=parsed(job(uv_auto_source),3)
     assert uv_auto["status"]=="partial" and uv_auto["points"][0]["status"]=="error"
     assert uv_auto["segment_analysis_range_origin"]=="catalog"
+    # A local solution can contain a composition even when the ordinary
+    # search could not select a common set of species for the entire range.
+    segment_text=job(uv_auto_source.replace("U=0,", "U=0,999999,"),"--dos-output")
+    assert segment_text.returncode==3
+    labels=[s for s in segment_text.stdout.decode("utf-8").splitlines() if s.startswith("Выбранные вещества и фазы")]
+    assert len(labels)==3 and "Сегментный поиск" in labels[1] and "список отсутствует" in labels[2]
     uv_analysis=uv_auto["segment_analysis"]
     uv_roots=[s for p in uv_analysis["points"] for s in p["segments"] if s["status"]=="root"]
     assert uv_roots and abs(uv_roots[0]["result"]["state"]["temperature_K"]-5785.9157)<.1
