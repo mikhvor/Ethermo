@@ -1,4 +1,5 @@
 #include "thermo.hpp"
+#include "equilibrium_probe.hpp"
 #include "fixed_charge_check.hpp"
 #include "centered_determinant.hpp"
 #include "ideal_equilibrium.hpp"
@@ -1866,7 +1867,8 @@ void detail::verify_solution_traces(const Request& req,const std::vector<int>& c
     verify_centered_three_balances(model,result);
 }
 
-enum class Retry {
+using Retry=detail::PhaseTrial;
+enum class detail::PhaseTrial {
     none, saturation, fixed_charge, fixed_neutral, atomic_ion, mixed_carrier, gas_first, molecular_vapor, ternary, phase_seed,
     required_phase, projected, vapor_projection, exchange, paired_seed,
     other_exchange, other_seed, cross_a, cross_b, phase_balances, vapor_balances, ion_phase_seed, fixed_projection, trace_phase,
@@ -2028,13 +2030,26 @@ static Result solve_primary(const Request& req, const std::vector<Species>& data
 }
 
 Result solve(const Request& req,const std::vector<Species>& data) {
+    return detail::EquilibriumProbe{}(req,data);
+}
+
+Result detail::EquilibriumProbe::operator()(const Request& req,const std::vector<Species>& data) {
+    const auto present=std::count_if(req.element_moles.begin(),req.element_moles.end(),[](double n){return n>0;});
+    const bool phase_trials=present>=4 && !req.volume_m3 && req.fixed_species.empty();
+    // Adjacent temperatures often exhaust several Newton attempts before
+    // reaching the same feasible phase set. Solve from scratch with the
+    // previous successful seed first. Fall back to the full search on failure.
+    if(phase_trials && preferred) {
+        try {return solve_equilibrium(req,data,1000,*preferred);}
+        catch(const CalculationCancelled&) {throw;}
+        catch(const std::runtime_error&) {preferred.reset();}
+    }
     // With steam excluded in a C/H/O plasma, an oxygen-bearing
     // condensate can set the gas balance. Start from the projected
     // phases or the interior gas seed before the carbon-only trial.
     const auto contains=[&](const char* name) {
         return std::find(req.candidates.begin(),req.candidates.end(),name)!=req.candidates.end();
     };
-    const auto present=std::count_if(req.element_moles.begin(),req.element_moles.end(),[](double n){return n>0;});
     Retry initial=Retry::none;
     if(present==3 && req.ionized && req.fixed_species.empty() && req.element_moles[*element_index("C")] &&
        req.element_moles[*element_index("H")] && req.element_moles[*element_index("O")] &&
@@ -2136,9 +2151,13 @@ Result solve(const Request& req,const std::vector<Species>& data) {
                 catch(const CalculationCancelled&) {throw;}
                 catch(const std::runtime_error&) {}
             }
-            if(present>=4 && !req.volume_m3 && req.fixed_species.empty()) {
+            if(phase_trials) {
                 for(const auto retry:{Retry::trace_vapor,Retry::release_phase,Retry::trace_condensate,Retry::release_per_atom}) {
-                    try {return solve_equilibrium(req,data,1000,retry);}
+                    try {
+                        auto state=solve_equilibrium(req,data,1000,retry);
+                        preferred=retry;
+                        return state;
+                    }
                     catch(const CalculationCancelled&) {throw;}
                     catch(const std::runtime_error&) {}
                 }

@@ -1,4 +1,5 @@
 #include "segment_execute.hpp"
+#include "equilibrium_probe.hpp"
 #include "entropy_balance.hpp"
 #include "calculation_budget.hpp"
 #include "fixed_charge_check.hpp"
@@ -230,6 +231,7 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
                     std::ostringstream note;note.imbue(std::locale::classic());note<<std::setprecision(17)<<" Skipped "<<t<<" K: "<<message<<".";
                     attempt.reason+=note.str();
                 };
+                detail::EquilibriumProbe equilibrium;
                 double last_probe_K=0;
                 const auto probe=[&](double t) {
                     check(budget);if(output.probes>=limits.max_probes)throw ProbeLimit{};++output.probes;
@@ -241,7 +243,7 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
                     q.allow_fixed_condensate_volume=input.allow_fixed_condensate_volume;
                     configure(q,input);
                     Result state;
-                    try {state=solve(q,catalog);check(budget);}
+                    try {state=equilibrium(q,catalog);check(budget);}
                     catch(const TPNumericalError& e) {check(budget);if(entropy)record_skip(t,e.what());throw;}
                     catch(const CalculationCancelled&) {throw;}
                     catch(...) {check(budget);throw;}

@@ -2080,6 +2080,25 @@ void check_competing_silicates(const std::filesystem::path& path) {
               std::abs(amount(state,"K2SiO3(c)")-(percent==35?2.86735:4.50584))<.0001,
               "wrong active silicates at high pressure");
     }
+    // The reported entropy and the exact calculated one have different
+    // solution counts at the 3000 K join. A new search seed must preserve
+    // each verified root, including the independent boundary probe.
+    const auto inverse=[&](const std::string& value) {
+        auto job=parse_dos("<Ion>P=.1,S="+value+",(20%K2SiO3),(80%FeO);");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        return execute_dos(job,{},nasa_species());
+    };
+    const auto rounded=inverse("3.43225");
+    const auto& solution=rounded.points.at(0).ps_result;
+    check(solution && std::abs(solution->tp_result.temperature_K-2999.985)<.001 &&
+          solution->tp_result.max_kkt_residual<=1e-8 && std::abs(solution->tp_result.charge_residual_mol)<1e-8 &&
+          std::abs(amount(solution->tp_result,"FeO(c)")-10.9538)<.001,
+          "silicate entropy from the DOS report did not recover the ionized state");
+    const auto exact=inverse("3.432280818415047");
+    const auto& alternatives=exact.points.at(0).temperature_candidates;
+    check(alternatives.size()==2 && alternatives[0].temperature_K==3000 &&
+          alternatives[1].temperature_K>3000.0002 && alternatives[1].temperature_K<3000.0004,
+          "lost distinct silicate entropy roots at the table boundary");
 }
 
 void check_mineral_traces(const std::filesystem::path& path) {
