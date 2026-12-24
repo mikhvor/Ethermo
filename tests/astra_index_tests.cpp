@@ -2190,6 +2190,46 @@ void check_closed_mx_pair(const std::filesystem::path& path) {
     }
 }
 
+void check_solution_ion_restarts(const std::filesystem::path& path) {
+    for(bool volume:{false,true}) {
+        const auto run=[&](const std::string& feed) {
+            auto job=parse_dos(std::string("<Ion>")+(volume?"V=.1,":"P=.1,")+feed+";");
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            auto report=execute_dos(job,{},nasa_species());
+            const auto& state=direct_state(report.points.at(0));
+            check(report.job.mx_catalog && state.max_kkt_residual<1e-9 &&
+                  std::abs(state.charge_residual_mol)<1e-11 &&
+                  (volume?std::abs(state.properties.ideal_gas_volume_m3-.1)<1e-11:state.pressure_Pa==100000.),
+                  "projected solution restart failed equilibrium checks");
+            return state;
+        };
+        // At the neutral seed Cl- takes nearly all negative charge.
+        // The actual solution has excess chlorine at the rounding scale.
+        const auto salt=run("T=400,(40%LiCl),(40%NaCl),(20%Ar),MX1=K*LiCl,K*NaCl,FIX=Ar-.1");
+        const auto excess=amount(salt,"Cl-")-amount(salt,"Na")-amount(salt,"Li")-2*amount(salt,"Na2")-
+                          2*amount(salt,"LiNa")-2*amount(salt,"Li2");
+        check(std::abs(amount(salt,"e-")-4.906508461)<1e-9 &&
+              std::abs(excess-std::ldexp(1.,-49))<1e-22 &&
+              amount(salt,"LiCl(c)")>9 && amount(salt,"NaCl(c)")>6,
+              "free chlorine balance lost in cold chloride solution");
+        // Both components are in the span of MgSiO3 and Mg2SiO4.
+        // The solution replaces the former, leaving the latter stable.
+        const auto silicate=run("T=1700,(40%MgO),(40%SiO2),(20%Ar),MX1=K*MgO,K*SiO2,FIX=Ar-.1");
+        check(amount(silicate,"MgSiO3(c)")==0 && std::abs(amount(silicate,"Mg2SiO4(c)")-4.82811)<1e-5 &&
+              std::abs(amount(silicate,"MgO(c)")-.268254)<1e-5 && std::abs(amount(silicate,"SiO2(c)")-1.82920)<1e-5,
+              "dependent silicate phase did not leave the active set");
+        const auto iron=run("T=400,(40%Fe3O4),(40%Fe2O3),(20%Ar),MX1=K*Fe3O4,K*Fe2O3,FIX=+1*Ar-.1");
+        check(amount(iron,"Ar+")==.1 && std::abs(amount(iron,"e-")-.1)<1e-12 &&
+              std::abs(amount(iron,"Fe3O4(c)")-1.72761848655)<1e-9 &&
+              std::abs(amount(iron,"Fe2O3(c)")-2.5048813876)<1e-9,
+              "two-element oxide solution lost its independent carrier");
+        const auto oxide=run("T=400,(40%MoO2),(40%W1O2),(20%Ar),MX1=K*MoO2,K*W1O2,FIX=Ar-.1");
+        check(amount(oxide,"MoO3-")>0 && amount(oxide,"WO3-")>0 &&
+              std::abs(amount(oxide,"MoO3-")+amount(oxide,"WO3-")-std::ldexp(1.,-51))<1e-24,
+              "trial covariance underflow concealed a resolved ionized gas");
+    }
+}
+
 void check_solution_without_atomic_gas(const std::filesystem::path& path) {
     for(bool volume:{false,true}) {
         const auto run=[&](const std::string& mode,const std::string& constraint) {
@@ -4970,6 +5010,7 @@ void check_installed(const std::filesystem::path& path) {
         check_closed_mx_pair(path);
         check_single_solution_fixed_ion(path);
         check_solution_without_atomic_gas(path);
+        check_solution_ion_restarts(path);
         check_paired_salt_solutions(path);
         check_compound_coexistence(path);
         check_single_component_solutions(path);

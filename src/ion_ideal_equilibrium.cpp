@@ -213,6 +213,61 @@ KernelResult solve(const std::vector<Phase>& p,const V& inventory){
   return solve_active(p,b,scale,std::move(lambda),std::move(phase_n),std::move(active),0,paired);
  }
 }
+// A row of the gas balances also gives a direction in element-potential
+// space. A zero coefficient leaves that species' log activity unchanged.
+static bool affects_solid(const ethermo::detail::PairedPhase& row,const std::vector<Phase>& phases,
+                          const std::vector<size_t>& active) {
+ size_t offset=phases.front().members.size();
+ for(size_t k=1;k<phases.size();++k) {
+  const size_t end=offset+phases[k].members.size();
+  if(std::find(active.begin(),active.end(),k)!=active.end())
+   for(size_t i=offset;i<end;++i)if(row.difference[i]!=0)return true;
+  offset=end;
+ }
+ return false;
+}
+// In a cold halide mixture, introducing a forced cation can put almost
+// all negative charge on the halogen. Its balance then has the same
+// gradient as the cation balance. Start the anion and electron at equal
+// partial pressures, preserving the leading cation and all active solids.
+bool restore_electron_seed(const std::vector<Phase>& phases,const std::vector<size_t>& active,
+                            const Eval& trial,const ethermo::detail::MXBalanceProjection& projection,
+                            const ethermo::detail::PhaseBalances& basis,V& x) {
+ const auto& gas=phases.front().members;
+ const size_t n=gas.size(),m=projection.elements.size();
+ size_t electron=n,positive=n,negative=n;
+ for(size_t i=0;i<n;++i) {
+  if(projection.ordered[i]->name=="e-")electron=i;
+  if(gas[i].z>0 && (positive==n || trial.x[i]>trial.x[positive]))positive=i;
+  if(gas[i].z==-1 && (negative==n || trial.x[i]>trial.x[negative]))negative=i;
+ }
+ if(electron==n || positive==n || negative==n || electron==negative)return false;
+ double excess=gas[electron].g-gas[negative].g;
+ for(size_t j=0;j<m;++j)excess+=gas[negative].a[j]*x[j];
+ if(!(excess>0) || !std::isfinite(excess))return false;
+ for(const auto& row:basis.vapor) {
+  checkpoint();
+  if(row.difference[positive] || !row.difference[negative] || affects_solid(row,phases,active))continue;
+  for(size_t j=0;j<m;++j)x[j]-=excess*row.direction[j]/row.difference[negative];
+  return true;
+ }
+ return false;
+}
+// Two active silicates can span both incoming solution components even
+// when an independent gas carrier leaves spare elemental coordinates.
+// Pivot instead of adding a dependent phase equation to Newton.
+bool dependent_solution(const std::vector<Phase>& p,const std::vector<size_t>& active,
+                        size_t entering,const ethermo::detail::PhaseBalances& basis) {
+ if(active.size()<3 || active.front()!=0 || p[entering].members.size()!=2)return false;
+ size_t offset=0,solid_rows=0;
+ for(size_t k=0;k<entering;++k)offset+=p[k].members.size();
+ for(const auto& row:basis.vapor) {
+  checkpoint();
+  if(affects_solid(row,p,active))++solid_rows;
+  else if(row.difference[offset] || row.difference[offset+1])return false;
+ }
+ return solid_rows==active.size()-1;
+}
 KernelResult solve_active(const std::vector<Phase>& p,const V& b,double scale,V lambda,
                           V phase_n,std::vector<size_t> active,unsigned iterations,bool preserve_initial_amounts=false,
                           const ethermo::detail::MXBalanceProjection* projection=nullptr){
@@ -250,7 +305,15 @@ KernelResult solve_active(const std::vector<Phase>& p,const V& b,double scale,V 
   // Jacobian for x. Rebuild them whenever the active set changes.
   auto y=evaluate(x);
   for(int iter=0;iter<200;++iter){checkpoint();++iterations;double old=norm(y.residual);if(old<1e-12){success=true;break;}
-   V rhs=y.residual;for(double& v:rhs)v=-v;V dx=linear(y.jac,rhs);double cap=norm(dx), step=cap>5?5/cap:1;
+   V rhs=y.residual;for(double& v:rhs)v=-v;V dx;
+   try {dx=linear(y.jac,rhs);}
+   catch(const ethermo::TPSingularError&) {
+    if(!projection || !basis || iter!=0 || outer!=0 ||
+       !restore_electron_seed(p,active,y.phases.front(),*projection,*basis,x))throw;
+    y=evaluate(x);
+    continue;
+   }
+   double cap=norm(dx), step=cap>5?5/cap:1;
    double boundary=INFINITY;size_t at=0;for(size_t k=0;k<active.size();++k)if(dx[m+k]<0 && -x[m+k]/dx[m+k]<boundary){boundary=-x[m+k]/dx[m+k];at=k;}
    if(boundary<1e-8){remove=true;remove_k=at;break;}
    if(boundary<INFINITY)step=std::min(step,.995*boundary);bool accept=false;
@@ -281,7 +344,7 @@ KernelResult solve_active(const std::vector<Phase>& p,const V& b,double scale,V 
    // prefer one whose present mean compositions admit nonnegative balances.
    // The means of solutions may change later, so this is a pivot heuristic,
    // not a feasibility proof. Full KKT validation remains mandatory.
-   if(active.size()>=m){
+   if(active.size()>=m || (trace_entry && basis && dependent_solution(p,active,worst,*basis))){
     size_t chosen=active.size();double best=INFINITY;V best_n;std::vector<size_t> best_candidate;
     for(size_t victim=0;victim<active.size();++victim){checkpoint();
      std::vector<size_t> candidate=active;candidate[victim]=worst;size_t n=candidate.size();
@@ -684,15 +747,24 @@ static Result solution_start(IdealTPRequest free,const std::vector<Species>& dat
  seed.amounts.insert(seed.amounts.end(),state.amounts.begin()+next,state.amounts.end());
  return seed;
 }
+static std::optional<IdealTPResult> try_molecular_ion_start(const IdealTPRequest& request,const std::vector<Species>& data) {
+ if(!detail::needs_molecular_seed(request,data))return {};
+ try {
+  const auto state=solution_start(request,data,{},0,true);
+  return solve_ion_ideal_tp_once(request,data,nullptr,IonStart::atoms,0,&state);
+ } catch(const std::runtime_error&) {
+  check(request.budget);
+  return {};
+ }
+}
 IdealTPResult solve_ion_ideal_tp(const IdealTPRequest& request,const std::vector<Species>& data) {
  try{return solve_ion_ideal_tp_once(request,data,nullptr);}
+ catch(const MXPartitionUnderflow&){
+  if(auto result=try_molecular_ion_start(request,data))return std::move(*result);
+  throw;
+ }
  catch(const TPSingularError& error){
-  if(detail::needs_molecular_seed(request,data))try {
-   const auto state=solution_start(request,data,{},0,true);
-   return solve_ion_ideal_tp_once(request,data,nullptr,IonStart::atoms,0,&state);
-  } catch(const std::runtime_error&) {
-   check(request.budget);
-  }
+  if(auto result=try_molecular_ion_start(request,data))return std::move(*result);
   const auto& groups=request.condensed_groups;
   if(std::any_of(groups.begin(),groups.end(),[](const auto& group){return group.size()==2;})){
    try{return solve_ion_ideal_tp_once(request,data,nullptr,IonStart::saturation);}
@@ -768,8 +840,9 @@ static IdealTPResult solve_fixed_ions(const IdealTPRequest& free,const std::vect
  if(previous)return solve_ion_ideal_tp_once(full,data,nullptr,IonStart::atoms,0,previous,&constraints);
  try {
   return solve_ion_ideal_tp_once(full,data,nullptr,IonStart::atoms,volume,nullptr,&constraints);
- } catch(const PhaseRefinementError&) {
+ } catch(const std::runtime_error& failure) {
   check(free.budget);
+  if(!dynamic_cast<const PhaseRefinementError*>(&failure) && !dynamic_cast<const MXPartitionUnderflow*>(&failure))throw;
   if(volume || std::none_of(full.condensed_groups.begin(),full.condensed_groups.end(),
         [](const auto& group){return group.size()>1;}))throw;
   // A fixed metal can leave an excess of halogen in the unbound

@@ -130,7 +130,8 @@ inline void check_binary_traces(const Request& req,const IdealTPRequest& request
   }
   // Project FIX against the original feed before rounding the
   // free inventory. Subtracting MgO must not change O - Mg - Ca.
-  if(core.size()>3 || (project_balances && core.size()==3 && request.pinned_feed)) {
+  if(core.size()>3 || (project_balances && (core.size()==2 ||
+    (core.size()==3 && request.pinned_feed)))) {
    std::vector<double> amounts;
    for(const auto& item:result.amounts)amounts.push_back(item.moles);
    MXBalanceProjection{req,active_elements,ordered,request.pinned_feed}.verify(amounts);
@@ -278,7 +279,10 @@ auto retry_from_pure(Kernel& kernel,const Phases& phases,std::vector<double> b,
  const size_t fixed=b.size()-elements.size();
  if(fixed && (!req.ionized || fixed>=gas_count))fail();
  const bool projected=fixed || molecular;
- if(core.size()!=3 && !((paired || projected) && core.size()>3))fail();
+ // Two elements can span an oxide solution (Fe3O4 and Fe2O3)
+ // while a separate carrier supplies the pressure coordinate.
+ if(core.size()<2 || (core.size()==2 && !projected) ||
+    (core.size()>3 && !paired && !projected))fail();
  const bool previous=pure.pressure_Pa!=req.pressure_Pa;
  if(previous && ((!projected && (!paired || core.size()<=3)) || pure.input_element_moles!=req.element_moles ||
                  pure.ionized!=req.ionized))fail();
