@@ -1,4 +1,6 @@
 #include "mx_resolver.hpp"
+#include "ideal_equilibrium.hpp"
+#include "phase_balances.hpp"
 #include "astra_thermo.hpp"
 #include <algorithm>
 #include <charconv>
@@ -118,6 +120,72 @@ std::string bas_phase(const Species& row,double lo,double hi,const CalculationBu
 bool conflict(const std::string& formula,const ElementVector& atoms,const std::string& name,const ElementVector& other,bool condensed,int charge,bool electron) {
     return condensed && charge==0 && !electron && atoms==other && source_formula(name)==formula;
 }
+}
+
+// In a positive gas partition even a very negative chemical potential
+// cannot represent a gas that must be exactly absent. After DEL, for
+// example, only nonnegative terms can remain in O - Mg - Ca. If the
+// feed has exactly zero excess every nonzero term is impossible.
+std::vector<std::pair<std::size_t,Amount>> detail::reduce_mx_gases(IdealTPRequest& input,
+        const ElementVector& feed,const std::vector<std::pair<std::string,double>>& fixed,
+        const std::vector<Species>& data) {
+    if(input.gas_species.empty())return {};
+    std::vector<int> active;
+    for(std::size_t i=0;i<element_count;++i)if(input.element_moles[i]>0)active.push_back(static_cast<int>(i));
+    if(active.size()<5)return {};
+    std::vector<std::size_t> components;
+    std::vector<const Species*> gases,solids;
+    std::size_t groups=0;
+    for(const auto& group:input.condensed_groups) {
+        if(group.size()>1)++groups;
+        for(const auto& name:group) {
+            if(input.budget)input.budget->checkpoint();
+            if(group.size()>1)components.push_back(solids.size());
+            solids.push_back(&find_species(data,name));
+        }
+    }
+    if(groups!=2 || components.size()+1!=active.size())return {};
+    for(const auto& name:input.gas_species) {
+        if(input.budget)input.budget->checkpoint();
+        gases.push_back(&find_species(data,name));
+    }
+    Request remainder{input.temperature_K,input.pressure_Pa,input.element_moles,{}};
+    remainder.budget=input.budget;
+    try {
+        const auto basis=phase_balances(remainder,active,{gases,{}},{solids,{}},components,{});
+        if(basis.vapor.size()!=1)return {};
+        const auto& row=basis.vapor.front();
+        bool positive=false,negative=false;
+        for(const auto* values:{&row.difference,&row.solid_difference})for(double d:*values) {
+            positive|=d>0;
+            negative|=d<0;
+        }
+        if(positive && negative)return {};
+        // Check the original feed before FIX subtraction as well. A
+        // rounded zero in the remaining inventory alone is insufficient.
+        if(!fixed.empty()) {
+            auto original=remainder;
+            original.element_moles=feed;
+            std::vector<std::pair<const Species*,double>> pinned;
+            for(const auto& [name,n]:fixed)pinned.emplace_back(&find_species(data,name),n);
+            if(fixed_feed_target(row.direction,original,active,pinned)!=row.target)return {};
+        }
+        if((row.target>0 && !positive) || (row.target<0 && !negative))
+            throw std::runtime_error("MX: после DEL или FIX оставшиеся вещества не позволяют соблюсти баланс элементов.");
+        if(row.target!=0 || (!positive && !negative))return {};
+        std::vector<std::pair<std::size_t,Amount>> absent;
+        std::vector<std::string> kept;
+        for(std::size_t i=0;i<gases.size();++i) {
+            if(row.difference[i])absent.emplace_back(i,Amount{gases[i]->name,false,0,gases[i]->charge});
+            else kept.push_back(gases[i]->name);
+        }
+        input.gas_species=std::move(kept);
+        return absent;
+    } catch(const TPNumericalError&) {
+        // Dependent components or nonintegral stoichiometry provide no
+        // certificate. The unrestricted equilibrium solver remains valid.
+        return {};
+    }
 }
 
 std::string mx_catalog_gap(const DosJob& job,const DosOptions& opts,const MXCatalogScope& scope,

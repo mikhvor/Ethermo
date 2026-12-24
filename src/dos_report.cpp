@@ -5289,6 +5289,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 std::vector<std::pair<std::string,double>> fixed_gases,fixed_solids;
                 auto all_candidates=point.candidates;
                 auto all_gases=ideal.gas_species;
+                std::vector<std::pair<std::size_t,Amount>> zero_gases;
+                if(automatic && resolved.mixtures.size()==2 && (!job.exclusions.empty() || !point_fixed.empty()))
+                    zero_gases=detail::reduce_mx_gases(ideal,point_elements,point_fixed,point_data);
                 auto all_groups=ideal.condensed_groups;
                 for(const auto& fixed:point_fixed) {
                     mx_budget->checkpoint();
@@ -5408,6 +5411,12 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                         if(amount.name!=fixed_gases[i].first || amount.moles!=fixed_gases[i].second || amount.condensed)
                             throw std::runtime_error("MX: неверное количество фиксированного газа");
                     }
+                }
+                for(const auto& [index,zero]:zero_gases) {
+                    mx_budget->checkpoint();
+                    if(index>solved.phase_indices.size())throw std::runtime_error("Invalid MX gas position");
+                    solved.result.amounts.insert(solved.result.amounts.begin()+index,zero);
+                    solved.phase_indices.insert(solved.phase_indices.begin()+index,0);
                 }
                 for(size_t k=0;k<solved.phase_indices.size();++k) {
                     const auto phase=solved.phase_indices[k];

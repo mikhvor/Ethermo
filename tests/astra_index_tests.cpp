@@ -1988,6 +1988,35 @@ void check_closed_mx_pair(const std::filesystem::path& path) {
         const auto& hot=direct_state(oxides.points.at(1));
         check(amount(cold,"Fe3O4(c)")>2e-35 && !amount(cold,"FeO(c)") &&
               amount(hot,"FeO(c)")>2e-16 && !amount(hot,"Fe3O4(c)"),"missing oxide in trace vapor");
+        // Once all gas and solid carriers on one side of O - Mg - Ca
+        // are excluded, every carrier on the other side must be absent.
+        // Keep its name in the result and retain the original gas order.
+        const std::string no_metal=",DEL=Mg,Mg2,Ca,Ca2,K*Mg,K*Ca"+
+            std::string(mode=="Ion"?",+1*Mg,+1*Ca":"");
+        const auto boundary=run("V=.1","2",no_metal);
+        const auto& base=direct_state(boundary.points.at(0));
+        check(!amount(base,"O") && !amount(base,"O2") && !amount(base,"CuO") &&
+              amount(base,"Ag")>7e-8,"one-sided oxide vapor was not reduced");
+        if(mode=="Ion")
+            check(!amount(base,"O2-") && amount(base,"e-")>0,"ionized oxide reduction lost charge carriers");
+        const auto excess=run("V=.1","2.0000000000000004",no_metal);
+        check(amount(direct_state(excess.points.at(0)),"O2")>8e-16,"incorrectly removed residual oxygen");
+        const auto deficit=run("V=.1","1.9999999999999998",no_metal);
+        check(deficit.points.at(0).error.find("DEL")!=std::string::npos,"missing incompatible oxide diagnostic");
+        const auto no_oxygen=run("V=.1","2",",DEL=O,O2,O3,CuO,AgO,K*Cu2O,K*CuO,K*Ag2O"+
+            std::string(mode=="Ion"?",+1*O,-1*O,+1*O2,-1*O2":""));
+        const auto& reverse=direct_state(no_oxygen.points.at(0));
+        check(!amount(reverse,"Ca") && !amount(reverse,"Mg") &&
+              std::abs(reverse.pressure_Pa/base.pressure_Pa-1)<1e-10,"opposite vapor constraint changed equilibrium");
+        if(mode=="Noion") {
+            const auto pinned=run("P=.1","2",",FIX=Mg-.125,K*CuO-.125,DEL=Mg2,Ca,Ca2,K*Mg,K*Ca");
+            const auto& state=direct_state(pinned.points.at(0));
+            check(amount(state,"Mg")==.125 && amount(state,"CuO(c)")==.125 && !amount(state,"CuO") &&
+                  !amount(state,"O2") && amount(state,"Ag")>0,"MX reduction changed FIX or lost the vapor");
+            const auto free_mg=run("V=.1","2",",DEL=Mg,Mg2,Ca,Ca2");
+            const auto& other=direct_state(free_mg.points.at(0));
+            check(amount(other,"Mg(c)")>1e-32 && amount(other,"O2")>0,"free solid cannot be omitted from balance");
+        }
         if(mode=="Ion")continue;
         // Minimizing the gas partition along the remaining potential
         // gives 0.00652535 Pa. The middle of its feasible interval would

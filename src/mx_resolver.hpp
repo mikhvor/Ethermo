@@ -3,6 +3,14 @@
 #include <set>
 
 namespace ethermo {
+struct IdealTPRequest;
+namespace detail {
+// Return the original positions of gases that must be zero so output
+// and inverse checks retain the full candidate list.
+std::vector<std::pair<std::size_t,Amount>> reduce_mx_gases(IdealTPRequest&,
+        const ElementVector&,const std::vector<std::pair<std::string,double>>&,
+        const std::vector<Species>&);
+}
 // Only free atoms can form a solution. Fixed species retain their own
 // thermodynamic rows even after the corresponding atoms are exhausted.
 struct MXCatalogScope {
