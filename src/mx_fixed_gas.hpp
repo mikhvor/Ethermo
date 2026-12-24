@@ -53,6 +53,84 @@ inline void append_mx_fixed_phases(IdealTPResult& solved,size_t free_groups,
     verify_mx_fixed_balance(state,total,data,budget);
 }
 
+// A single-element gas that exhausts that element is its only carrier.
+// The element balance already fixes its amount. Keeping these equations
+// in the solve avoids a singular gas-free trial at the imposed pressure.
+inline bool independent_mx_carriers(const IdealTPRequest& request,const ElementVector& total,
+        const std::vector<std::pair<std::string,double>>& fixed,const std::vector<Species>& data) {
+    if(request.gas_species.empty() || fixed.empty() ||
+       std::none_of(request.condensed_groups.begin(),request.condensed_groups.end(),
+                    [](const auto& group){return group.size()>1;}))return false;
+    // A trace carrier can be representable as a FIX even when its
+    // element would be outside the joint Newton system's scaling range.
+    const auto scale=*std::max_element(total.begin(),total.end());
+    if(request.gas_species.size()+fixed.size()>512 ||
+       std::any_of(total.begin(),total.end(),[&](double n){return n>0 && n/scale<=1e-12;}))return false;
+    auto restored=request.element_moles;
+    for(const auto& [name,n]:fixed) {
+        const auto& row=find_species(data,name);
+        if(row.charge || row.condensed || !(n>0))return false;
+        bool independent=false;
+        for(size_t e=0;e<element_count;++e)if(row.atoms[e]) {
+            if(independent || !(row.atoms[e]>0) || restored[e]!=0)return false;
+            restored[e]=n*row.atoms[e];
+            independent=true;
+        }
+        if(!independent)return false;
+    }
+    return restored==total;
+}
+
+// Restore the exact entered amounts after convergence. At fixed P the
+// change in gas moles shifts every free log activity by log(n_old/n_new).
+// At fixed V the pressure changes instead. Include both terms in S.
+inline void restore_mx_carriers(Result& state,size_t first,
+        const std::vector<std::pair<std::string,double>>& fixed,const ElementVector& total,
+        std::optional<double> volume,const std::vector<Species>& data,const CalculationBudget& budget) {
+    const auto fail=[] {throw TPNumericalError("MX: fixed carrier verification failed");};
+    double old_gas=0,gas=0;
+    for(size_t i=0;i<state.amounts.size();++i)if(!state.amounts[i].condensed) {
+        old_gas+=state.amounts[i].moles;
+        gas+=i<first ? state.amounts[i].moles : fixed.at(i-first).second;
+    }
+    const double t=state.temperature_K,old_p=state.pressure_Pa;
+    const double log_rt=std::log(gas_constant)+std::log(t);
+    const double p=volume ? std::exp(std::log(gas)+log_rt-std::log(*volume)) : old_p;
+    const double v=volume ? *volume : std::exp(std::log(gas)+log_rt-std::log(p));
+    if(!(p>0 && v>0) || !std::isfinite(p) || !std::isfinite(v))fail();
+    const double shift=std::log(p/old_p)-std::log(gas/old_gas);
+    if(!std::isfinite(shift) || std::abs(shift)>1e-10)fail();
+    auto& props=state.properties;
+    props.entropy_J_per_K-=gas_constant*gas*shift;
+    for(size_t i=0;i<fixed.size();++i) {
+        budget.checkpoint();
+        auto& carrier=state.amounts.at(first+i);
+        const auto& [name,n]=fixed[i];
+        if(carrier.name!=name || carrier.condensed || carrier.trace || carrier.charge ||
+           !(carrier.moles>0) || std::abs(carrier.moles/n-1)>1e-10)fail();
+        const auto q=nasa_properties(find_species(data,name),t);
+        const double partial=std::log(carrier.moles)-std::log(old_gas)+std::log(old_p)-std::log(standard_pressure);
+        const double delta=n-carrier.moles;
+        props.entropy_J_per_K+=delta*(q.s_J_mol_K-gas_constant*partial)-gas_constant*n*std::log1p(delta/carrier.moles);
+        props.enthalpy_J+=delta*q.h_J_mol;
+        props.frozen_heat_capacity_J_per_K+=delta*q.cp_J_mol_K;
+        carrier.moles=n;
+    }
+    props.gibbs_energy_J=props.enthalpy_J-t*props.entropy_J_per_K;
+    if(!std::isfinite(props.entropy_J_per_K) || !std::isfinite(props.enthalpy_J) ||
+       !std::isfinite(props.frozen_heat_capacity_J_per_K) || !std::isfinite(props.gibbs_energy_J))fail();
+    props.ideal_gas_volume_m3=v;
+    state.pressure_Pa=p;
+    state.max_kkt_residual+=std::abs(shift);
+    if(!(state.max_kkt_residual<=1e-8))fail();
+    // If exact restoration changed a trace classification, recompute
+    // the free gas at the correct dilution rather than relabeling it.
+    for(const auto& a:state.amounts)
+        if(!a.condensed && a.moles>0 && a.moles/gas<std::numeric_limits<double>::min())fail();
+    verify_mx_trace_properties(state,data,total,true);
+    verify_mx_fixed_balance(state,total,data,budget);
+}
+
 // Neutral fixed gases share the volume of the equilibrating gases. At
 // fixed V the free solve already has the correct partial pressures. At
 // fixed P find the free pressure that leaves exactly F*RT/V for FIX.

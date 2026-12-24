@@ -256,10 +256,15 @@ bool detail::needs_molecular_seed(const IdealTPRequest& request,const std::vecto
  size_t index=request.gas_species.size();
  for(const auto& group:groups) {
   if(request.budget)request.budget->checkpoint();
+  std::array<bool,element_count> present{};
   if(group.size()==2)for(size_t j=0;j<group.size();++j) {
    const auto& row=ordered.empty() ? find_species(data,group[j]) : *ordered.at(index+j);
    if(std::count_if(row.atoms.begin(),row.atoms.end(),[](double x){return x>0;})>1)compound=true;
+   for(size_t e=0;e<element_count;++e)if(row.atoms[e])present[e]=true;
   }
+  // With four or more elements even a single solution can leave
+  // several independent, very dilute gas balances (e.g. O - 4 S).
+  if(std::count(present.begin(),present.end(),true)>3)return true;
   index+=group.size();
  }
  if(!compound)return false;

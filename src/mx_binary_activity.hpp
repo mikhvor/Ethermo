@@ -98,7 +98,7 @@ std::optional<IdealTPResult> compound_coexistence(const IdealTPRequest& input,
     }
     Request req{t,volume?0.:input.pressure_Pa,input.element_moles,{},ionized,volume};
     req.budget=input.budget;
-    check_binary_traces(req,input,active,{},ordered,state,gas);
+    check_binary_traces(req,input,active,{},ordered,state,gas,needs_molecular_seed(input,original,ordered));
     const double extent=restored/a;
     auto& props=state.properties;
     props.enthalpy_J+=extent*(a*left.h_J_mol+b*right.h_J_mol-compound.h_J_mol);
@@ -231,7 +231,7 @@ std::optional<IdealTPResult> binary_activity_retry(const IdealTPRequest& input,
             Request req{t,volume?0.:input.pressure_Pa,input.element_moles,{},ionized,volume};
             req.budget=input.budget;
             if(active.size()==3)verify_solution_traces(req,active,ordered,state);
-            else check_binary_traces(req,input,active,{},ordered,state,gas);
+            else check_binary_traces(req,input,active,{},ordered,state,gas,needs_molecular_seed(input,data,ordered));
             const auto checked=binary_phase_residual(state,first,data,input.budget,true);
             if(!checked)return {};
             state.max_kkt_residual=std::max(*checked,state.max_kkt_residual);
@@ -274,7 +274,7 @@ std::optional<IdealTPResult> binary_activity_retry(const IdealTPRequest& input,
             if(!(state.max_kkt_residual<=1e-9))return {};
             Request req{t,volume?0.:input.pressure_Pa,input.element_moles,{},ionized,volume};
             req.budget=input.budget;
-            check_binary_traces(req,input,active,{},ordered,state,gas);
+            check_binary_traces(req,input,active,{},ordered,state,gas,needs_molecular_seed(input,data,ordered));
             for(size_t j=first+1;j<out.phase_indices.size();++j)--out.phase_indices[j];
             state.iterations=iterations;
             return out;

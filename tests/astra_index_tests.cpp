@@ -3393,23 +3393,86 @@ void check_alkali_solution_fixed_condensate(const std::filesystem::path& path) {
     }
 }
 
-void check_mx_fixed_traces(const std::filesystem::path& path) {
-    // At 449 K Si3 is normal as an amount, but its fraction falls
-    // below the normal range after adding the prescribed nitrogen.
+void check_mx_carriers(const std::filesystem::path& path) {
     for(const std::string mode:{"Ion","Noion"}) {
-        auto job=parse_dos("<"+mode+">P=.1,T=449,450,(40%MgO),(40%SiO2),(20%N2),"
-                           "MX1=K*MgO,K*SiO2,FIX=N2-7.139440410660613;");
+        const auto run=[&](const std::string& axis,const std::string& feed) {
+            auto job=parse_dos("<"+mode+">"+axis+","+feed+";");
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            DosOptions opts;
+            opts.t_min=399.9;opts.t_max=400.1;opts.temperature_bounds_explicit=true;
+            const auto report=execute_dos(job,opts,nasa_species());
+            const auto& point=report.points.at(0);
+            check(report.job.mx_catalog && !point.skipped && point.error.empty(),"MX independent gas carrier");
+            const auto& state=job.ps ? point.ps_result.value().tp_result :
+                job.uv ? point.uv_result.value().tv_result : job.vs ? point.vs_result.value().tv_result :
+                job.hp ? std::get<SingleSnapshot>(point.output->snapshot->result).hp_result.value().tp_result :
+                direct_state(point);
+            check(state.temperature_K==400 && state.ionized==job.ionized && state.max_kkt_residual<=1e-8,
+                  "MX carrier inverse temperature or equilibrium");
+            // O - 4S cancels both sulfates. Even a 1e-12 mol error in
+            // gas species could completely swamp this independent balance.
+            const auto o=*element_index("O"),s=*element_index("S");
+            Balance oxygen,charge;
+            for(const auto& item:state.amounts) {
+                const auto& atoms=find_species(report.job.mx_catalog->species,item.name).atoms;
+                oxygen.add((atoms[o]-4*atoms[s])*item.moles);
+                charge.add(item.moles*item.charge);
+            }
+            check(oxygen.trace_matches() && (job.ionized?charge.trace_matches():charge.matches()),
+                  "MX carrier masked the sulfate vapor or charge balance");
+            return state;
+        };
+        for(const std::string axis:{"P=.1,T=400","V=.1,T=400"}) {
+            const std::string feed="(40%BaS1O4),(40%CaS1O4),(20%Ar),MX1=K*BaS1O4,K*CaS1O4,";
+            const auto fixed=run(axis,feed+"FIX=Ar-5.006508460999299");
+            const auto only=run(axis,feed+"DEL=+1*Ar");
+            check(amount(fixed,"Ar")==5.006508460999299 &&
+                  std::abs(amount(fixed,"SO2")/amount(only,"SO2")-1)<1e-8 &&
+                  std::abs(amount(fixed,"O2")/amount(only,"O2")-1)<1e-8,
+                  "MX independent carrier changed sulfate vapor");
+        }
+        for(const std::string axis:{"P=.1","V=.1"}) {
+            auto job=parse_dos("<"+mode+">"+axis+",T=1500,(40%K),(59.99999999999601%Na),"
+                               "(.0000000000039948%Ar),MX1=K*K,K*Na,FIX=Ar-.000000000001;");
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            const auto report=execute_dos(job,{},nasa_species());
+            const auto& state=direct_state(report.points.at(0));
+            check(amount(state,"Ar")==1e-12 && state.max_kkt_residual<1e-8 &&
+                  std::abs(state.pressure_Pa/(job.tv?1230886.:100000.)-1)<1e-6,
+                  "small independent FIX lost outside the joint scaling range");
+        }
+        const std::string pair="(40%BeS1O4),(40%CaS1O4),(10%Ar),(10%He),MX1=K*BeS1O4,K*CaS1O4,"
+                               "FIX=Ar-2.5032542304996497,He-24.98374807187924";
+        for(const std::string axis:{"P=.1,T=400","V=.1,T=400","P=.1,S=4.626012395744501",
+                                    "V=.1,S=4.120292102190868","P=.1,I=-8655.25734718433","V=.1,U=-8746.673208435623"}) {
+            const auto state=run(axis,pair);
+            check(amount(state,"Ar")==2.5032542304996497 && amount(state,"He")==24.98374807187924 &&
+                  std::abs(state.pressure_Pa/(axis.front()=='V'?914158.6125128843:100000.)-1)<1e-9 &&
+                  std::abs(state.properties.enthalpy_J+8655257.34718433)<1e-4,
+                  "MX carrier FIX, pressure or enthalpy");
+        }
+    }
+}
+
+void check_mx_fixed_traces(const std::filesystem::path& path) {
+    // Si3 is normal as an amount, but its diluted fraction can still
+    // be a trace. Cover separate (NH3) and joint (N2) gas balances.
+    for(const std::string mode:{"Ion","Noion"})for(bool ammonia:{false,true}) {
+        const std::string feed=ammonia ? "448,449,(40%MgO),(40%SiO2),(20%N1H3),MX1=K*MgO,K*SiO2,FIX=N1H3-11.743622625733096;" :
+                                         "449,450,(40%MgO),(40%SiO2),(20%N2),MX1=K*MgO,K*SiO2,FIX=N2-7.139440410660613;";
+        const auto name=ammonia?"NH3":"N2";
+        auto job=parse_dos("<"+mode+">P=.1,T="+feed);
         apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
         const auto report=execute_dos(job,{},nasa_species());
         check(report.job.mx_catalog && report.points.size()==2,"MX dilution grid");
         for(const auto& point:report.points) {
             const auto& state=direct_state(point);
-            const auto trace=state.temperature_K==449;
-            check(amount(state,"N2")==7.139440410660613 && warned(point,"указаны следы")==trace &&
-                  (amount(state,"Si3")==0)==trace,"MX gas dilution threshold or prescribed nitrogen");
+            const auto trace=state.temperature_K==(ammonia?448:449);
+            check(amount(state,name)==(ammonia?11.743622625733096:7.139440410660613) && warned(point,"указаны следы")==trace &&
+                  (amount(state,"Si3")==0)==trace,"MX gas dilution threshold or prescribed gas");
             for(const auto& a:state.amounts)if(a.name=="Si3")
                 check(a.trace==trace && (!trace || (a.log_trace_moles>std::log(std::numeric_limits<double>::min()) &&
-                      a.log_trace_moles-std::log(amount(state,"N2"))<std::log(std::numeric_limits<double>::min()))),
+                      a.log_trace_moles-std::log(amount(state,name))<std::log(std::numeric_limits<double>::min()))),
                       "MX trace underflow in fraction only");
         }
     }
@@ -5175,6 +5238,7 @@ void check_installed(const std::filesystem::path& path) {
         check_alkali_solution_fixed_vapor(path);
         check_alkali_solution_fixed_cations(path);
         check_alkali_solution_fixed_condensate(path);
+        check_mx_carriers(path);
         check_mx_fixed_traces(path);
         check_mx_exhausted_element(path);
         check_two_alkali_solutions(path);
