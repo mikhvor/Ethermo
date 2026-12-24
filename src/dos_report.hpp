@@ -117,6 +117,7 @@ struct DosPoint {
     struct TemperatureHint {
         double lower_K, upper_K, temperature_K;
         bool nasa_fallback;
+        std::vector<NoSolExtrapolation> extrapolations;
     };
     std::optional<TemperatureHint> temperature_hint;
 

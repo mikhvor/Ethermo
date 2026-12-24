@@ -4548,6 +4548,22 @@ void check_nosol_alkali(const std::filesystem::path& path) {
             check(!retry.segment_analysis_json.empty() && retry.points.at(0).temperature_hint &&
                   std::abs(retry.points[0].temperature_hint->temperature_K-390.24536)<.001 &&
                   retry.points.at(1).uv_result && !dos_report(retry).empty(),"lost mixed NoSol UV retry");
+            // The same band can include a different liquid for each feed.
+            const auto hinted=execute_dos(prepare("P=.1,I=-800,20,(N0%K),(N1%Na),(N2%Ar),N0=100,0,40,0,N1=0,100,0,0,N2=0,0,60,100;"),{},nasa_species());
+            const auto check_fit=[&](size_t index,const std::string& name,double minimum) {
+                const auto& p=hinted.points.at(index);
+                const auto& fits=p.temperature_hint.value().extrapolations;
+                check(fits.size()==1 && fits[0].liquid_name==name && fits[0].extrapolated_minimum_K==minimum &&
+                      warned(p,"экстраполяция "+name),"NoSol retry used another feed's extrapolation");
+            };
+            check_fit(0,"K(c)",300);
+            check_fit(2,"Na(c)",300);
+            check_fit(5,"K(L)",100);
+            check(hinted.points.at(7).temperature_hint.value().extrapolations.empty() &&
+                  !warned(hinted.points.at(7),"экстраполяция") && hinted.no_sol->minimum_K==1000 &&
+                  dos_report(hinted).find("экстраполяция K(L) от 336.86 до 100 К по NASA")!=std::string::npos &&
+                  dos_json(hinted).find("\"extrapolations\":[{\"liquid\":\"K(L)\"")!=std::string::npos,
+                  "NoSol retry changed the primary range or reported the wrong source");
             // Below the BAS gas cutoff the whole retry runs on NASA, but the
             // argon mixture was already using that model in the original grid.
             for(size_t ar:{0u,1u}) {
@@ -4677,6 +4693,8 @@ void check_nosol_alkali(const std::filesystem::path& path) {
                 const auto hinted=execute_dos(input,automatic,nasa_species());
                 const auto& hint=hinted.points.at(0).temperature_hint;
                 check(hint && hint->lower_K==lower && hint->upper_K==300 && !hint->nasa_fallback &&
+                      !hint->extrapolations.empty() && hint->extrapolations.front().extrapolated_minimum_K==lower &&
+                      warned(hinted.points[0],"до 298.14996337890625 К по верхнему полиному ASTRA.BAS") &&
                       std::abs(hint->temperature_K-expected)<.00001 &&
                       dos_report(hinted).find("полиномы конденсатов продолжены")!=std::string::npos,
                       "NoSol lost the BAS gas cutoff, verified interval or extrapolation warning");

@@ -6086,15 +6086,15 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
     }
     return result;
 }
-static double solved_temperature(const DosPoint& point) {
-    if(point.uv_result)return point.uv_result->tv_result.temperature_K;
-    if(point.vs_result)return point.vs_result->tv_result.temperature_K;
-    if(point.ps_result)return point.ps_result->tp_result.temperature_K;
+static const Result* solved_inverse_state(const DosPoint& point) {
+    if(point.uv_result)return &point.uv_result->tv_result;
+    if(point.vs_result)return &point.vs_result->tv_result;
+    if(point.ps_result)return &point.ps_result->tp_result;
     if(point.output && point.output->snapshot) {
         const auto* single=std::get_if<SingleSnapshot>(&point.output->snapshot->result);
-        if(single && single->hp_result)return single->hp_result->tp_result.temperature_K;
+        if(single && single->hp_result)return &single->hp_result->tp_result;
     }
-    return 0;
+    return nullptr;
 }
 
 static void suggest_temperature_ranges(DosResult& result,const DosJob& job,const DosOptions& opts,
@@ -6236,12 +6236,29 @@ static void suggest_temperature_ranges(DosResult& result,const DosJob& job,const
             if(source_changed && !fallback && !nosol_nasa_retry)continue;
             for(const auto& point:checked.points) {
                 if(!point.error.empty() || point.skipped || point.index>=result.points.size())continue;
-                const double t=solved_temperature(point);
+                const auto* state=solved_inverse_state(point);
+                if(!state)continue;
+                const double t=state->temperature_K;
                 if(!(t>=retry.t_min && t<=retry.t_max) || (t>=opts.t_min && t<=opts.t_max))continue;
                 auto& original=result.points[point.index];
                 if(nosol_nasa_retry && original.catalog!=DosPoint::Catalog::nasa)continue;
                 const bool overlay_switch=result.job.astra_overlay_database && original.incomp_bas && !point.incomp_bas;
-                original.temperature_hint=DosPoint::TemperatureHint{lo,hi,t,fallback || overlay_switch};
+                auto& hint=original.temperature_hint.emplace(DosPoint::TemperatureHint{lo,hi,t,fallback || overlay_switch,{}});
+                // A retry can cover several compositions and both catalogs.
+                // Keep its continuation separate from the main search and
+                // only report phases evaluated at this particular solution.
+                if(checked.no_sol)for(const auto& fit:checked.no_sol->extrapolations) {
+                    if(t>=fit.original_minimum_K || t<fit.extrapolated_minimum_K ||
+                       std::none_of(state->amounts.begin(),state->amounts.end(),[&](const auto& item) {
+                           return item.condensed && item.name==fit.liquid_name;
+                       }))continue;
+                    hint.extrapolations.push_back(fit);
+                    const bool bas=checked.job.nosol_catalog && (fit.liquid_name=="K(c)" || fit.liquid_name=="Na(c)");
+                    original.warnings.push_back("NoSol. Для проверки предложенного интервала использована экстраполяция "+
+                        fit.liquid_name+" от "+report_coordinate(fit.original_minimum_K)+" до "+
+                        report_coordinate(fit.extrapolated_minimum_K)+(bas ?
+                            " К по верхнему полиному ASTRA.BAS." : " К по NASA с постоянной теплоёмкостью."));
+                }
                 if(fallback || overlay_switch) {
                     original.warnings.push_back(overlay_switch ?
                         "При повторе с предложенными границами основа Incomp меняется с ASTRA.BAS на NASA. Строки дополнения сохраняют приоритет. Состав и свойства могут отличаться." :
@@ -6859,6 +6876,16 @@ static void write_condensate_tv_json(std::ostream& o,const DosCondensateTV& stat
      <<",\"max_kkt_residual\":null}";
 }
 
+static void write_nosol_extrapolations(std::ostream& o,const std::vector<NoSolExtrapolation>& fits) {
+    o<<",\"extrapolations\":[";
+    for(size_t i=0;i<fits.size();++i) {
+        if(i)o<<',';
+        const auto& fit=fits[i];
+        o<<"{\"liquid\":"<<q(fit.liquid_name)<<",\"original_minimum_K\":"<<fit.original_minimum_K
+         <<",\"extrapolated_minimum_K\":"<<fit.extrapolated_minimum_K<<'}';
+    }
+    o<<']';
+}
 std::string dos_json(const DosResult& r) {
     std::ostringstream o; o.imbue(std::locale::classic()); o<<std::setprecision(17);
     const auto& provenance=r.thermodynamic_data;
@@ -7000,8 +7027,8 @@ std::string dos_json(const DosResult& r) {
         const auto& n=*r.no_sol;
         o<<",\"no_sol\":{\"model\":"<<q(n.model)<<",\"minimum_K\":"<<n.minimum_K<<",\"mappings\":[";
         for(size_t i=0;i<n.mappings.size();++i){if(i)o<<',';o<<"{\"solid\":"<<q(n.mappings[i].solid_name)<<",\"liquid\":"<<q(n.mappings[i].liquid_name)<<'}';}
-        o<<"],\"extrapolations\":[";
-        for(size_t i=0;i<n.extrapolations.size();++i){if(i)o<<',';const auto& e=n.extrapolations[i];o<<"{\"liquid\":"<<q(e.liquid_name)<<",\"original_minimum_K\":"<<e.original_minimum_K<<",\"extrapolated_minimum_K\":"<<e.extrapolated_minimum_K<<'}';}o<<']';
+        o<<']';
+        write_nosol_extrapolations(o,n.extrapolations);
         if(n.carbon_model) {const auto& c=*n.carbon_model;
             o<<",\"carbon_model\":{\"source\":"<<q(c.source)<<",\"source_sha256\":"<<q(c.source_sha256)<<",\"license\":"<<q(c.license)
              <<",\"source_url\":"<<q("https://orchid-project.org/data/databases/sgte-binary/AlC-21He-3g.tdb")
@@ -7070,7 +7097,9 @@ std::string dos_json(const DosResult& r) {
         if(p.temperature_hint) {
             const auto& hint=*p.temperature_hint;
             o<<",\"temperature_hint\":{\"range_K\":["<<hint.lower_K<<','<<hint.upper_K
-             <<"],\"temperature_K\":"<<hint.temperature_K<<",\"nasa_fallback\":"<<(hint.nasa_fallback?"true":"false")<<"}";
+             <<"],\"temperature_K\":"<<hint.temperature_K<<",\"nasa_fallback\":"<<(hint.nasa_fallback?"true":"false");
+            if(!hint.extrapolations.empty())write_nosol_extrapolations(o,hint.extrapolations);
+            o<<'}';
         }
         if(p.alternative_count()) {
             o<<",\"temperature_candidates\":[";
