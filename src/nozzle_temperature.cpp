@@ -148,7 +148,6 @@ void check_condensed_intervals(const NozzleRequest& path,const Result& inlet,con
         path.budget->checkpoint();
         samples.insert(previous+(t-previous)/2);
         samples.insert(std::nextafter(t,previous));
-        samples.insert(t);
         samples.insert(std::nextafter(t,inlet.temperature_K));
         previous=t;
     }
@@ -157,7 +156,12 @@ void check_condensed_intervals(const NozzleRequest& path,const Result& inlet,con
     gas.candidates.erase(std::remove_if(gas.candidates.begin(),gas.candidates.end(),
         [&](const auto& name){return find_species(data,name).condensed;}),gas.candidates.end());
     const double entropy=inlet.properties.entropy_J_per_K;
-    for(double t:samples) {
+    // Check exact table edges before nearby samples. A nonzero
+    // condensate at the end of its data must not be reinterpreted as
+    // continuous condensation below an otherwise valid gas throat.
+    std::vector<double> ordered(edges.rbegin(),edges.rend());
+    for(double t:samples)if(!edges.count(t))ordered.push_back(t);
+    for(double t:ordered) {
         if(t<=exit.temperature_K || t>=inlet.temperature_K)continue;
         gas.temperature_K=t;
         double low=exit.pressure_Pa,high=inlet.pressure_Pa;
@@ -201,6 +205,16 @@ void FrozenSearch::check_gas_path(NozzleRequest path,const NozzleResult& throat,
                 const auto phase=item.name+" при "+std::to_string(q.temperature_K)+" К. Газовое решение отклонено.";
                 if(q.pressure_Pa<exit.pressure_Pa)
                     throw DownstreamCondensate("Frex. В пробе скорости звука за горлом образуется "+phase);
+                const auto& row=find_species(data,item.name);
+                const double t=q.temperature_K;
+                if(frozen_sound && ((t<throat.chamber.temperature_K &&
+                                     !thermo_interval_at(row,std::nextafter(t,throat.chamber.temperature_K))) ||
+                                    (t>exit.temperature_K && !thermo_interval_at(row,std::nextafter(t,exit.temperature_K))))) {
+                    std::ostringstream error;
+                    error<<"Frex. На границе таблицы "<<item.name<<" при "<<std::setprecision(15)<<t
+                         <<" К количество конденсата ненулевое. Путь от камеры до горла не подтверждён.";
+                    throw std::runtime_error(error.str());
+                }
                 throw FrozenPathCondensate("Frex. В горле или на пути к нему образуется "+phase);
             }
         for(const auto& item:full.amounts) {
@@ -220,8 +234,9 @@ void FrozenSearch::check_gas_path(NozzleRequest path,const NozzleResult& throat,
             throw std::runtime_error("Frex. После проверки фаз не совпадают энтальпия или энтропия.");
     };
     verify(throat.chamber);
-    verify(exit);
+    if(!frozen_sound)verify(exit);
     check_condensed_intervals(path,throat.chamber,exit,data,verify);
+    if(frozen_sound)verify(exit);
     const auto probe=[&](double pressure) {
         path.budget->checkpoint();
         path.exit_pressure_Pa=pressure;

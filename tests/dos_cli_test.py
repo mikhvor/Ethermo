@@ -3633,6 +3633,13 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert p["status"]=="partial" and any("Шаг проверки скорости звука" in w for w in p["warnings"])
     section,=p["nozzle"]["sections"]
     assert 2300<section["exit_state"]["temperature_K"]<2310 and section["sound_speed_m_s"]>0
+    # A finite liquid amount at the edge of its table does not define
+    # a continuous onset of condensation along the expansion path.
+    edge_phase="<Noion<Frex>P=300,T=3050,PA=KP,[Na]=1,[Ar]=9,DEL=Na2;"
+    p,=parsed(job(edge_phase),3)["points"]
+    assert p["status"]=="error" and "Na(L)" in p["error"] and "2300 К" in p["error"] and "nozzle" not in p
+    p,=parsed(job(edge_phase.replace("P=300","P=100")),3)["points"]
+    assert p["status"]=="partial" and 2288<p["nozzle"]["sections"][0]["exit_state"]["temperature_K"]<2289
     edge="<Noion<Frex>P=.01,T=1336,PA=KP,(90%Na),(10%Ar),DEL=Na2;"
     p,=parsed(job(edge),3)["points"]
     assert abs(p["nozzle"]["sections"][0]["exit_state"]["temperature_K"]-1001.8)<.5
