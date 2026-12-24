@@ -1,4 +1,5 @@
 #include "mx_ps.hpp"
+#include "mx_gas_traces.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -37,6 +38,7 @@ PSResult solve_mx_ps_with_evaluator(const PSRequest& r,const std::vector<Species
   std::vector<double> total(groups.size()+1,0);ElementVector atoms{};
   for(size_t i=0;i<ordered.size();++i){check(r.budget);const auto& a=v.amounts[i];const auto& s=find_species(data,ordered[i]);if(a.name!=ordered[i]||a.condensed!=s.condensed||a.charge||a.solution_group!=(expected[i]?ids[expected[i]-1]:0)||!std::isfinite(a.moles)||a.moles<0)throw std::runtime_error("Invalid MX P,S amount");total[expected[i]]+=a.moles;for(size_t e=0;e<element_count;++e)atoms[e]+=a.moles*s.atoms[e];}
   double atom_sum=0;for(size_t e=0;e<element_count;++e){const double b=r.element_moles[e];if(!std::isfinite(b)||b<0||!std::isfinite(atoms[e])||(b==0?atoms[e]!=0:std::abs(atoms[e]/b-1)>1e-9))throw std::runtime_error("MX P,S balance failed");atom_sum+=b;}
+  detail::verify_mx_trace_properties(v,data,r.element_moles,r.allow_negligible_traces);
   if(total[0]==0){if(v.properties.ideal_gas_volume_m3!=0)throw std::runtime_error("MX P,S gas volume failed");}else{double volume=std::exp(std::log(total[0])+std::log(gas_constant)+std::log(t)-std::log(r.pressure_Pa));if(!std::isfinite(volume)||volume<std::numeric_limits<double>::min()||!std::isfinite(v.properties.ideal_gas_volume_m3)||std::abs(v.properties.ideal_gas_volume_m3-volume)>1e-9*volume)throw std::runtime_error("MX P,S gas volume failed");}
   double entropy=0,absolute=0;for(size_t i=0;i<ordered.size();++i){check(r.budget);const auto& a=v.amounts[i];if(a.moles==0)continue;const auto phase=expected[i];if(!std::isfinite(total[phase])||total[phase]<=0)throw std::runtime_error("Invalid MX P,S phase total");const auto p=nasa_properties(find_species(data,a.name),t);double correction=0;if(phase==0 || ids[phase-1]!=0)correction=std::log(a.moles)-std::log(total[phase]);if(phase==0)correction+=std::log(r.pressure_Pa)-std::log(standard_pressure);const double part=a.moles*(p.s_J_mol_K-gas_constant*correction);if(!std::isfinite(part))throw std::runtime_error("Invalid MX P,S entropy");entropy+=part;absolute+=std::abs(part);}
   const double scale=std::max({absolute,std::abs(r.entropy_J_per_K),gas_constant*atom_sum});if(!std::isfinite(scale)||scale<=0||!std::isfinite(entropy)||!std::isfinite(v.properties.entropy_J_per_K)||std::abs(entropy-v.properties.entropy_J_per_K)>1e-9*scale)throw std::runtime_error("MX P,S entropy verification failed");

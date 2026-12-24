@@ -2,6 +2,7 @@
 #include "ion_ideal_equilibrium.hpp"
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 using namespace ethermo;
 void check(bool x,const char* s){if(!x)throw std::runtime_error(s);}
@@ -81,6 +82,61 @@ int main(){try{
    try{(void)solve_ion_mx_inverse(trace,property,synthetic,trace_gas,no_groups,no_ids,broken,100);}
    catch(const std::exception& e){rejected=std::string(e.what()).find("charge balance failed")!=std::string::npos;}
    check(rejected,"trace charge imbalance accepted");
+
+   // With a larger ionization energy both carriers fall below binary64.
+   // Their logarithms follow from C <=> C+ + e- at standard pressure.
+   auto cold=synthetic;
+   cold[1].intervals[0].coefficients[8]=-1600;
+   const auto logged=[&](double t){
+    IdealTPResult x{};
+    x.phase_indices={0,0,0};
+    auto& v=x.result;
+    v.temperature_K=t;v.pressure_Pa=standard_pressure;v.ionized=true;
+    const double log_n=.5*(3.5*(std::log(t)-1)-1600);
+    v.amounts={{"Cgas",false,1},{"Cion",false,0,1,0,true,log_n},{"e-",false,0,-1,0,true,log_n}};
+    v.properties.ideal_gas_volume_m3=gas_constant*t/standard_pressure;
+    v.properties.enthalpy_J=3.5*gas_constant*t;
+    v.properties.entropy_J_per_K=3.5*gas_constant*std::log(t);
+    return x;
+   };
+   const auto reject=[&](auto damage,const char* message){
+    const auto bad=[&](double t){auto x=logged(t);damage(x.result);return x;};
+    try{(void)solve_ion_mx_inverse(trace,property,cold,trace_gas,no_groups,no_ids,bad,100);}
+    catch(const std::runtime_error&){return;}
+    throw std::runtime_error(message);
+   };
+   reject([](Result&){},"ion traces accepted without permission");
+   trace.allow_negligible_traces=true;
+   const auto solved=solve_ion_mx_inverse(trace,property,cold,trace_gas,no_groups,no_ids,logged,100);
+   check(std::abs(solved.tp_result.temperature_K-expected_temperature)<1e-5 &&
+         solved.tp_result.amounts[1].trace && solved.tp_result.amounts[2].trace,"logarithmic ion pair lost");
+   reject([](Result& v){v.amounts[2].log_trace_moles+=1e-5;},"unbalanced logarithmic ion pair");
+   reject([](Result& v){v.amounts[2].trace=false;},"unmarked zero electron");
+   reject([](Result& v){v.amounts[1].trace=v.amounts[2].trace=false;},"two unmarked zeros");
+   reject([](Result& v){v.charge_residual_mol=1e-30;},"forged charge residual for traces");
+   reject([](Result& v){v.amounts[1].log_trace_moles=v.amounts[2].log_trace_moles=-100;},"representable ion pair marked as traces");
+   reject([](Result& v){v.amounts[2].log_trace_moles=std::numeric_limits<double>::quiet_NaN();},"nonfinite electron trace");
+   reject([](Result& v){v.amounts[0].trace=true;},"positive gas marked as trace");
+   // A gas trace can be negligible compared to a mole of carrier gas
+   // while accounting for a large fraction of the charged particles.
+   auto mixed=cold;
+   mixed.push_back(cold[1]);
+   mixed.back().name="Cion2";
+   auto gas=trace_gas;gas.push_back("Cion2");
+   auto input=trace;input.candidates=gas;
+   const auto mixed_probe=[&](double t){
+    auto x=logged(t);
+    x.phase_indices.push_back(0);
+    x.result.amounts[1]={"Cion",false,1e-307,1};
+    x.result.amounts[2]={"e-",false,1e-307,-1};
+    x.result.amounts.push_back({"Cion2",false,0,1,0,true,-709.});
+    return x;
+   };
+   rejected=false;
+   try{(void)solve_ion_mx_inverse(input,property,mixed,gas,no_groups,no_ids,mixed_probe,100);}
+   catch(const std::runtime_error& e){rejected=std::string(e.what()).find("trace charge contribution")!=std::string::npos;}
+   check(rejected,"material share of charge hidden by a gas trace");
+   trace.allow_negligible_traces=false;
   }
  }
  std::cout<<"ion MX inverse: PASS\n";return 0;

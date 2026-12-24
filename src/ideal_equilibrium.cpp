@@ -11,14 +11,15 @@ namespace {
 using V=std::vector<double>; using M=std::vector<V>;
 struct Species { V a; double g; };
 struct Phase { std::vector<Species> members; double target=0; bool gas=false; };
-struct Eval { double logz; V x, mean; M cov; };
+struct Eval { double logz; V x, mean; M cov; V logx; };
 enum class Start { zero, atoms, binary, saturation, singular_recovery };
 struct ActiveSetStall final : ethermo::MXActiveSetStall { using MXActiveSetStall::MXActiveSetStall; };
 class Kernel {
  const ethermo::CalculationBudget* budget_;
+ bool traces_;
  void checkpoint() const { if(budget_) budget_->checkpoint(); }
  public:
- explicit Kernel(const ethermo::CalculationBudget* b): budget_(b) {}
+ Kernel(const ethermo::CalculationBudget* b,bool traces): budget_(b),traces_(traces) {}
 Eval eval(const Phase& p,const V& lambda) {
  checkpoint();
  const auto m=lambda.size(); V w; double max=-INFINITY;
@@ -29,7 +30,8 @@ Eval eval(const Phase& p,const V& lambda) {
   checkpoint();
   const double x=std::exp(w[j]-max)/sum;
   if(!std::isfinite(x))throw std::runtime_error("unrepresentable fraction");
-  if(x<std::numeric_limits<double>::min())throw ethermo::MXPartitionUnderflow("unrepresentable fraction");
+  if(traces_ && p.gas)r.logx.push_back(w[j]-r.logz);
+  else if(x<std::numeric_limits<double>::min())throw ethermo::MXPartitionUnderflow("unrepresentable fraction");
   r.x.push_back(x);
   for(size_t i=0;i<m;++i)r.mean[i]+=x*p.members[j].a[i];
  }
@@ -44,19 +46,32 @@ Trial trial(const std::vector<Phase>& phases,const V& balance,const std::vector<
  for(size_t i=0;i<m;++i){r.residual[i]=-1;for(size_t k=0;k<active.size();++k){const auto& e=r.phases[active[k]];double amt=x[m+k];r.residual[i]+=amt*e.mean[i]/balance[i];r.jac[i][m+k]=e.mean[i]/balance[i];for(size_t j=0;j<m;++j)r.jac[i][j]+=amt*e.cov[i][j]/balance[i];}}
  for(size_t k=0;k<active.size();++k){const auto& e=r.phases[active[k]];r.residual[m+k]=e.logz-phases[active[k]].target;for(size_t j=0;j<m;++j)r.jac[m+k][j]=e.mean[j];}return r;
 }
-struct KernelResult{V amounts; double kkt; unsigned iterations;};
+struct KernelResult{V amounts; double kkt; unsigned iterations; ethermo::detail::MXGasTraces traces;};
 KernelResult finish(const std::vector<Phase>& p,const V& b,const std::vector<size_t>& active,
                     const V& x,const Trial& y,double scale,unsigned iterations){
   const size_t m=b.size();
   const V lambda(x.begin(),x.begin()+m);
+  ethermo::detail::MXGasTraces traces;
   V amounts,recomputed(m,0);double primal=0,dual=0,kkt=norm(y.residual);for(size_t j=0;j<m;++j)dual+=b[j]*lambda[j];
   for(size_t k=0;k<p.size();++k){checkpoint();auto it=std::find(active.begin(),active.end(),k);if(it==active.end())kkt=std::max(kkt,std::max(0.0,y.phases[k].logz-p[k].target));double normalized=it==active.end()?0:x[m+(it-active.begin())];double n=normalized*scale;if(!std::isfinite(n))throw std::runtime_error("phase overflow");
-   for(size_t j=0;j<p[k].members.size();++j){double frac=y.phases[k].x[j], amount=n*frac;if(n>0&&(!std::isfinite(amount)||amount<std::numeric_limits<double>::min()))throw std::runtime_error("species amount unrepresentable");amounts.push_back(amount);
+   for(size_t j=0;j<p[k].members.size();++j){
+    double frac=y.phases[k].x[j],amount=n*frac;
+    if(traces_ && p[k].gas && n>0 &&
+       (frac<std::numeric_limits<double>::min() || amount<std::numeric_limits<double>::min())) {
+     const double logx=y.phases[k].logx.at(j);
+     const auto& sp=p[k].members[j];
+     double station=sp.g+logx+p[k].target;
+     for(size_t i=0;i<m;++i)station-=sp.a[i]*lambda[i];
+     traces.record(amounts.size(),std::log(n)+logx,station,kkt);
+     amounts.push_back(0);
+     continue;
+    }
+    if(n>0 && (!std::isfinite(amount)||amount<std::numeric_limits<double>::min()))throw std::runtime_error("species amount unrepresentable");amounts.push_back(amount);
     if(normalized>0){const auto& sp=p[k].members[j];double station=sp.g+std::log(frac)+p[k].target;for(size_t i=0;i<m;++i){recomputed[i]+=(amount/scale)*sp.a[i];station-=sp.a[i]*lambda[i];}if(!std::isfinite(station)||std::abs(station)>1e-9)throw std::runtime_error("component KKT failed");kkt=std::max(kkt,std::abs(station));primal+=normalized*frac*(sp.g+std::log(frac)+p[k].target);}}
   }
   for(size_t i=0;i<m;++i)if(!std::isfinite(recomputed[i])||std::abs(recomputed[i]-b[i])>1e-9*b[i])throw std::runtime_error("returned balance failed");
   if(!std::isfinite(primal)||!std::isfinite(dual)||std::abs(primal-dual)>1e-9*(1+std::abs(primal)+std::abs(dual)))throw std::runtime_error("dual gap failed");
-  return {amounts,kkt,iterations};
+  return {std::move(amounts),kkt,iterations,std::move(traces)};
 }
 KernelResult projected(const std::vector<Phase>& phases,const V& b,double scale,
                        ethermo::detail::ProjectedSolutionSeed& seed){
@@ -299,7 +314,7 @@ static IdealTPResult solve_ideal_tp_once(const IdealTPRequest& request,const std
  if(!request.gas_species.empty())add_group(request.gas_species,0,true);
  for(size_t i=0;i<request.condensed_groups.size();++i)add_group(request.condensed_groups[i],i+1,false);
  if(phases.empty())throw std::invalid_argument("No ideal phases");
- Kernel kernel(request.budget);
+ Kernel kernel(request.budget,request.allow_negligible_traces);
  std::vector<int> core;
  Request req{request.temperature_K,request.pressure_Pa,request.element_moles,{}};
  req.budget=request.budget;
@@ -320,6 +335,11 @@ static IdealTPResult solve_ideal_tp_once(const IdealTPRequest& request,const std
  out.result.input_element_moles=request.element_moles;out.result.max_kkt_residual=solved.kkt;out.result.iterations=solved.iterations;
  double gas_n=0;std::vector<double> group_n(request.condensed_groups.size()+1,0);
  for(size_t i=0;i<ordered.size();++i){checkpoint();double n=solved.amounts[i];if(!std::isfinite(n)||n<0)throw TPNumericalError("Invalid ideal species amount");out.result.amounts.push_back({ordered[i]->name,ordered[i]->condensed,n,0});group_n[out.phase_indices[i]]+=n;if(!std::isfinite(group_n[out.phase_indices[i]]))throw TPNumericalError("Ideal phase amount overflow");}
+ const bool traced=!solved.traces.entries.empty();
+ if(traced) {
+  solved.traces.mark(out.result);
+  detail::verify_mx_trace_properties(out.result,data,request.element_moles,request.allow_negligible_traces);
+ }
  gas_n=group_n[0];auto& prop=out.result.properties;
  for(size_t i=0;i<ordered.size();++i){checkpoint();double n=solved.amounts[i];if(n==0)continue;double total=group_n[out.phase_indices[i]];double fraction=n/total;
   if(!std::isfinite(fraction)||fraction<std::numeric_limits<double>::min())throw TPNumericalError("Ideal mixture fraction is unrepresentable");
@@ -345,7 +365,10 @@ static IdealTPResult solve_ideal_tp_once(const IdealTPRequest& request,const std
  // A Newton solve can meet the bulk tolerance while dropping an entire
  // trace phase. Verify the projection on the reported amounts, including
  // when the first two starts appeared to converge without a retry.
- try{detail::check_binary_traces(req,request,active_elements,core,ordered,out.result,gas_n,molecular);}
+ try{
+  detail::check_binary_traces(req,request,active_elements,core,ordered,out.result,gas_n,molecular);
+  if(traced)detail::MXBalanceProjection{req,active_elements,ordered,request.pinned_feed}.verify_traces(out.result.amounts);
+ }
  catch(const TPNumericalError&){
   if(restart)throw;
   throw ActiveSetStall(mx_trace_balance_failure);

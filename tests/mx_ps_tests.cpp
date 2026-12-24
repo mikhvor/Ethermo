@@ -33,6 +33,37 @@ int main(int argc,char** argv){try{
  check(std::abs(solved.tp_result.temperature_K-1300)<1e-3,"MX P,S temperature");
  check(std::abs(solved.entropy_residual_J_per_K)<1e-6,"MX P,S residual");
  if(argc>1)std::cout<<"RESULT "<<json(solved.tp_result)<<'\n';
+ {
+  // A second K gas with the same H and 800 R less entropy has a
+  // negligible amount. Its reported logarithm must still be checked.
+  auto extra=find_species(data,"K");
+  extra.name="Ktrace";
+  for(auto& fit:extra.intervals)fit.coefficients[8]-=800;
+  auto catalog=data;catalog.push_back(extra);
+  auto gases=gas;gases.push_back(extra.name);
+  auto q=r;q.candidates.push_back(extra.name);
+  const auto probe=[&](double t){
+   auto v=evaluate(t);
+   const double log_n=std::log(v.result.amounts[0].moles)-800;
+   v.result.amounts.insert(v.result.amounts.begin()+gas.size(),Amount{extra.name,false,0,0,0,true,log_n});
+   v.phase_indices.insert(v.phase_indices.begin()+gas.size(),0);
+   return v;
+  };
+  const auto reject=[&](auto damage,const char* message){
+   auto bad=[&](double t){auto v=probe(t);damage(v.result.amounts);return v;};
+   try{(void)solve_mx_ps_with_evaluator(q,catalog,gases,groups,ids,bad,100);}
+   catch(const std::runtime_error&){return;}
+   throw std::runtime_error(message);
+  };
+  reject([](auto&){},"MX P,S accepted a trace without permission");
+  q.allow_negligible_traces=true;
+  const auto found=solve_mx_ps_with_evaluator(q,catalog,gases,groups,ids,probe,100);
+  check(found.tp_result.temperature_K==solved.tp_result.temperature_K &&
+        found.tp_result.amounts[gas.size()].trace,"MX P,S lost a trace");
+  reject([&](auto& a){a[gas.size()].log_trace_moles=-100;},"MX P,S accepted representable trace");
+  reject([&](auto& a){a[gas.size()].moles=1e-50;},"MX P,S accepted positive trace");
+  reject([](auto& a){a.back().trace=true;},"MX P,S accepted condensed trace");
+ }
  r.pressure_Pa=1000000;target=evaluate(1300);r.entropy_J_per_K=argc>2?std::stod(argv[2]):target.result.properties.entropy_J_per_K;
  const auto liquid=solve_mx_ps_with_evaluator(r,data,gas,groups,ids,evaluate,100);
  check(liquid.tp_result.properties.ideal_gas_volume_m3==0,"MX P,S fully condensed");

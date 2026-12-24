@@ -1,6 +1,7 @@
 #pragma once
 #include "condensed_tv.hpp"
 #include "mx_balance_projection.hpp"
+#include "mx_gas_traces.hpp"
 #include "centered_determinant.hpp"
 #include "ideal_equilibrium.hpp"
 #include <limits>

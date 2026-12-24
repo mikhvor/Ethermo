@@ -126,7 +126,7 @@ inline void verify_remaining_charge(const std::vector<Amount>& amounts,
         for(const auto& a:amounts)if(a.charge && !is_fixed(a.name)) {
             positive|=a.charge>0;
             negative|=a.charge<0;
-            occupied|=a.moles!=0;
+            occupied|=a.moles!=0 || a.trace;
         }
         // A zero free electron is possible only if no free cation
         // remains. Opposite free carriers must still pass the trace check.
@@ -140,8 +140,12 @@ inline void verify_remaining_charge(const std::vector<Amount>& amounts,
         const double hi=std::max(current,value),lo=std::min(current,value);
         return hi+std::log1p(std::exp(lo-hi));
     };
-    for(const auto& a:amounts) if(a.charge && a.moles>0 && !is_fixed(a.name)) {
-        const double logq=std::log(a.moles)+std::log(std::abs(static_cast<double>(a.charge)));
+    for(const auto& a:amounts) if(a.charge && (a.moles>0 || a.trace) && !is_fixed(a.name)) {
+        // A displayed zero may still contribute to the free charge.
+        if(a.trace && (a.moles!=0 || a.condensed || !std::isfinite(a.log_trace_moles)))
+            throw std::runtime_error("Invalid charged trace");
+        const double logq=(a.trace?a.log_trace_moles:std::log(a.moles))+
+                          std::log(std::abs(static_cast<double>(a.charge)));
         double& group=a.charge>0?pos:neg;group=add(group,logq);
     }
     if(!std::isfinite(pos) || !std::isfinite(neg) || std::abs(pos-neg)>1e-9)

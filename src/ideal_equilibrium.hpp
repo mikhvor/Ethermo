@@ -27,6 +27,7 @@ struct IdealTPRequest {
     std::vector<std::vector<std::string>> condensed_groups;
     const CalculationBudget* budget{};
     const detail::FixedPhaseFeed* pinned_feed{}; // Non-owning, for elemental projections after FIX.
+    bool allow_negligible_traces{};
 };
 namespace detail {
 bool needs_molecular_seed(const IdealTPRequest&,const std::vector<Species>&,

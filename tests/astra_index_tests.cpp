@@ -3393,6 +3393,44 @@ void check_alkali_solution_fixed_condensate(const std::filesystem::path& path) {
     }
 }
 
+void check_mx_fixed_traces(const std::filesystem::path& path) {
+    const auto run=[&](const std::string& axis,const std::string& feed) {
+        auto job=parse_dos("<Ion>"+axis+","+feed+";");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        DosOptions opts;
+        opts.t_min=399.9;opts.t_max=400.1;opts.temperature_bounds_explicit=true;
+        const auto report=execute_dos(job,opts,nasa_species());
+        const auto& point=report.points.at(0);
+        check(report.job.mx_catalog && !point.skipped && point.error.empty() &&
+              warned(point,"указаны следы"),"MX gas traces lost the result or warning");
+        const auto& state=job.ps ? point.ps_result.value().tp_result :
+            job.uv ? point.uv_result.value().tv_result : job.vs ? point.vs_result.value().tv_result :
+            job.hp ? std::get<SingleSnapshot>(point.output->snapshot->result).hp_result.value().tp_result :
+            direct_state(point);
+        check(state.temperature_K==400 && state.ionized && state.max_kkt_residual<=1e-8 &&
+              std::abs(state.charge_residual_mol)<1e-10,"MX gas traces changed equilibrium");
+        const auto name=feed.find("+1*Ar")!=std::string::npos?"Ar+":"Ar";
+        check(amount(state,name)==.1,"MX gas trace changed FIX");
+        std::set<std::string> traces;
+        for(const auto& item:state.amounts)if(item.trace) {
+            check(!item.condensed && item.moles==0 && std::isfinite(item.log_trace_moles) &&
+                  item.log_trace_moles<-700 && warned(point,item.name),"invalid MX trace");
+            traces.insert(item.name);
+        }
+        check(dos_json(report).find("\"amount_mol\":null,\"trace\":true")!=std::string::npos &&
+              dos_report(report).find("следы")!=std::string::npos,"missing MX trace in output");
+        return traces;
+    };
+    const std::string salts="(40%Li2C1O3),(40%K2C1O3),(20%Ar),MX1=K*Li2C1O3,K*K2C1O3,FIX=+1*Ar-.1";
+    for(const char* axis:{"P=.1,T=400","V=.1,T=400","P=.1,I=-9646.408949946435","V=.1,U=-9663.392099429735",
+                          "P=.1,S=2.0741073634479044","V=.1,S=2.051620121585177"})
+        check(run(axis,salts)==std::set<std::string>{"C4","C5","C2+"},"MX carbonate trace identities");
+    check(run("P=.1,T=400","(40%MgO),(40%SiO2),(20%Ar),MX1=K*MgO,K*SiO2,FIX=Ar-.1")==
+          std::set<std::string>{"Si3"},"MX oxide trace identity");
+    check(run("V=.1,T=400","(40%BeS1O4),(40%BaS1O4),(20%Ar),MX1=K*BeS1O4,K*BaS1O4,FIX=Ar-.1")==
+          std::set<std::string>{"S7","S8"},"MX sulfate trace identities");
+}
+
 void check_mx_exhausted_element(const std::filesystem::path& path) {
     const auto run=[&](const std::string& source,const DosOptions& opts=DosOptions{}) {
         auto job=parse_dos(source);
@@ -5118,6 +5156,7 @@ void check_installed(const std::filesystem::path& path) {
         check_alkali_solution_fixed_vapor(path);
         check_alkali_solution_fixed_cations(path);
         check_alkali_solution_fixed_condensate(path);
+        check_mx_fixed_traces(path);
         check_mx_exhausted_element(path);
         check_two_alkali_solutions(path);
         check_halide_gas_traces(path);

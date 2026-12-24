@@ -103,7 +103,7 @@ double neutral_gas_log_z(const std::vector<IonGasMember>& members,
 }
 IonGasEvaluation evaluate_neutral_gas(const std::vector<IonGasMember>& members,
                                       const std::vector<double>& potentials,
-                                      const CalculationBudget* budget) {
+                                      const CalculationBudget* budget,bool allow_negligible_traces) {
     const auto [phi,logz,q,weights]=gas_partition(members,potentials,budget);
     const size_t m=potentials.size();
     IonGasEvaluation out{phi,logz,{},std::vector<double>(m,0),std::vector<std::vector<double>>(m,std::vector<double>(m,0))};
@@ -122,7 +122,10 @@ IonGasEvaluation evaluate_neutral_gas(const std::vector<IonGasMember>& members,
     }
     const double q_over_z=std::exp((q.first+q.second)/2-logz),den=positive_z-negative_z;
     if(!std::isfinite(q_over_z)||!std::isfinite(den)||den<=0)throw std::runtime_error("charge covariance unrepresentable");
-    if(q_over_z==0)throw ethermo::MXPartitionUnderflow("charge covariance unrepresentable");
+    // The charge crossing was checked in logarithms. A vanished
+    // covariance term can be ignored only on the opt-in path, where
+    // the final state also has to pass the logarithmic balance checks.
+    if(q_over_z==0 && !allow_negligible_traces)throw ethermo::MXPartitionUnderflow("charge covariance unrepresentable");
     for(size_t j=0;j<members.size();++j) {
         check(budget);const double x=std::exp(out.log_fractions[j]);
         for(size_t i=0;i<m;++i)for(size_t k=0;k<m;++k)
@@ -140,7 +143,7 @@ namespace {
 using V=std::vector<double>; using M=std::vector<V>;
 struct Species { V a; double g; int z{}; };
 struct Phase { std::vector<Species> members; double target=0; bool ion_gas=false; };
-struct Eval { double logz; V x, mean; M cov; double phi{}; };
+struct Eval { double logz; V x, mean; M cov; double phi{}; V logx; };
 struct GasConstraints {
  const ethermo::IdealTPRequest& free;
  const std::vector<std::pair<std::string,double>>& fixed;
@@ -148,15 +151,16 @@ struct GasConstraints {
 class Kernel {
  const ethermo::CalculationBudget* budget_;
  const GasConstraints* constraints_;
+ bool traces_;
  void checkpoint() const { if(budget_) budget_->checkpoint(); }
  public:
- explicit Kernel(const ethermo::CalculationBudget* b,const GasConstraints* constraints=nullptr)
-     : budget_(b),constraints_(constraints) {}
+ Kernel(const ethermo::CalculationBudget* b,const GasConstraints* constraints,bool traces)
+     : budget_(b),constraints_(constraints),traces_(traces) {}
 Eval eval(const Phase& p,const V& lambda) {
  checkpoint();
  if(p.ion_gas) {
   std::vector<ethermo::IonGasMember> members; for(const auto& s:p.members){checkpoint();members.push_back({s.a,s.z,s.g});}
-  const auto q=ethermo::evaluate_neutral_gas(members,lambda,budget_);
+  auto q=ethermo::evaluate_neutral_gas(members,lambda,budget_,traces_);
   Eval out{q.log_z,{},q.mean_atoms,q.covariance,q.potential};
   // A finite log fraction may underflow at a trial potential. The
   // Newton step uses the log partition, mean and covariance above.
@@ -167,6 +171,7 @@ Eval eval(const Phase& p,const V& lambda) {
    if(!std::isfinite(logx)||!std::isfinite(x))throw std::runtime_error("ion fraction unrepresentable");
    out.x.push_back(x);
   }
+  if(traces_)out.logx=std::move(q.log_fractions);
   return out;
  }
  const auto m=lambda.size(); V w; double max=-INFINITY;
@@ -185,7 +190,7 @@ Trial trial(const std::vector<Phase>& phases,const V& balance,const std::vector<
  for(size_t i=0;i<m;++i){r.residual[i]=-1;for(size_t k=0;k<active.size();++k){const auto& e=r.phases[active[k]];double amt=x[m+k];r.residual[i]+=amt*e.mean[i]/balance[i];r.jac[i][m+k]=e.mean[i]/balance[i];for(size_t j=0;j<m;++j)r.jac[i][j]+=amt*e.cov[i][j]/balance[i];}}
  for(size_t k=0;k<active.size();++k){const auto& e=r.phases[active[k]];r.residual[m+k]=e.logz-phases[active[k]].target;for(size_t j=0;j<m;++j)r.jac[m+k][j]=e.mean[j];}return r;
 }
-struct KernelResult{V amounts; double kkt; unsigned iterations;};
+struct KernelResult{V amounts; double kkt; unsigned iterations; ethermo::detail::MXGasTraces traces;};
 KernelResult solve(const std::vector<Phase>& p,const V& inventory){
  V b=inventory;
  // Phase I: nonnegative coordinate descent on individually scaled balances.
@@ -535,8 +540,10 @@ KernelResult finish(const std::vector<Phase>& p,const V& b,const std::vector<siz
                     const V& x,const Trial& y,double scale,unsigned iterations){
   const size_t m=b.size();
   const V lambda(x.begin(),x.begin()+m);
+  ethermo::detail::MXGasTraces traces;
   V amounts,recomputed(m,0);double primal=0,dual=0,kkt=norm(y.residual);for(size_t j=0;j<m;++j)dual+=b[j]*lambda[j];
   for(size_t k=0;k<p.size();++k){checkpoint();auto it=std::find(active.begin(),active.end(),k);if(it==active.end())kkt=std::max(kkt,std::max(0.0,y.phases[k].logz-p[k].target));double normalized=it==active.end()?0:x[m+(it-active.begin())];double n=normalized*scale;if(!std::isfinite(n))throw std::runtime_error("phase overflow");
+   const double original_n=n;
    V corrected;
    if(constraints_ && k==0){
     corrected=exact_gas(y.phases[k],n);
@@ -545,6 +552,19 @@ KernelResult finish(const std::vector<Phase>& p,const V& b,const std::vector<siz
    for(size_t j=0;j<p[k].members.size();++j){
     double frac=y.phases[k].x[j],amount=n*frac;
     if(!corrected.empty()){amount=corrected[j];frac=amount/n;}
+    if(traces_ && p[k].ion_gas && n>0 &&
+       (!constraints_ || j<constraints_->free.gas_species.size()) &&
+       (frac<std::numeric_limits<double>::min() || amount<std::numeric_limits<double>::min())) {
+     // Reapplying FIX can change the total by a rounding unit. Keep
+     // the original free amount and recheck its new gas fraction.
+     const double log_n=std::log(original_n)+y.phases[k].logx.at(j);
+     const auto& sp=p[k].members[j];
+     double station=sp.g+(log_n-std::log(n))+p[k].target-sp.z*y.phases[k].phi;
+     for(size_t i=0;i<m;++i)station-=sp.a[i]*lambda[i];
+     traces.record(amounts.size(),log_n,station,kkt);
+     amounts.push_back(0);
+     continue;
+    }
     if(n>0 && p[k].ion_gas && frac<std::numeric_limits<double>::min())
      throw std::runtime_error("ion fraction unrepresentable");
     if(n>0 && (!std::isfinite(amount)||amount<std::numeric_limits<double>::min()))
@@ -554,7 +574,7 @@ KernelResult finish(const std::vector<Phase>& p,const V& b,const std::vector<siz
   }
   for(size_t i=0;i<m;++i)if(!std::isfinite(recomputed[i])||std::abs(recomputed[i]-b[i])>1e-9*b[i])throw std::runtime_error("returned balance failed");
   if(!std::isfinite(primal)||!std::isfinite(dual)||std::abs(primal-dual)>1e-9*(1+std::abs(primal)+std::abs(dual)))throw std::runtime_error("dual gap failed");
-  return {amounts,kkt,iterations};
+  return {std::move(amounts),kkt,iterations,std::move(traces)};
 }
 
 };
@@ -596,7 +616,7 @@ static IdealTPResult solve_ion_ideal_tp_once(const IdealTPRequest& request,const
  if(phases.empty()||request.gas_species.empty())throw std::invalid_argument("Ionized model needs gas candidates");
  bool pos=false,neg=false,electron=false;for(const auto* s:ordered){pos|=s->charge>0;neg|=s->charge<0;electron|=s->name=="e-" && s->charge==-1 && !s->condensed;}
  if(!pos||!neg||!electron)throw std::invalid_argument("Ionized model requires electron and both signs of charge");
- Kernel kernel(request.budget,constraints);
+ Kernel kernel(request.budget,constraints,request.allow_negligible_traces);
  Request req{request.temperature_K,request.pressure_Pa,request.element_moles,{},true};
  req.budget=request.budget;
  if(volume){req.pressure_Pa=0;req.volume_m3=volume;}
@@ -624,12 +644,19 @@ static IdealTPResult solve_ion_ideal_tp_once(const IdealTPRequest& request,const
  out.result.input_element_moles=request.element_moles;out.result.max_kkt_residual=solved.kkt;out.result.iterations=solved.iterations;
  double gas_n=0;std::vector<double> group_n(request.condensed_groups.size()+1,0);
  for(size_t i=0;i<ordered.size();++i){checkpoint();double n=solved.amounts[i];if(!std::isfinite(n)||n<0)throw TPNumericalError("Invalid ideal species amount");out.result.amounts.push_back({ordered[i]->name,ordered[i]->condensed,n,ordered[i]->charge});group_n[out.phase_indices[i]]+=n;if(!std::isfinite(group_n[out.phase_indices[i]]))throw TPNumericalError("Ideal phase amount overflow");}
+ const bool traced=!solved.traces.entries.empty();
+ if(traced) {
+  solved.traces.mark(out.result);
+  detail::verify_mx_trace_properties(out.result,data,request.element_moles,request.allow_negligible_traces);
+ }
  gas_n=group_n[0];
  double positive=0,negative=0;
  for(const auto& a:out.result.amounts){checkpoint();const double q=a.moles*a.charge;if(!std::isfinite(q))throw TPNumericalError("Ion charge overflow");if(q>0)positive+=q;else negative-=q;}
- if(gas_n>0 && (!(positive>0)||!(negative>0)||!std::isfinite(positive)||!std::isfinite(negative)||std::abs(positive-negative)>1e-9*std::max(positive,negative)))throw TPNumericalError("Ion charge balance failed");
+ if(!traced && gas_n>0 && (!(positive>0)||!(negative>0)||!std::isfinite(positive)||!std::isfinite(negative)||std::abs(positive-negative)>1e-9*std::max(positive,negative)))throw TPNumericalError("Ion charge balance failed");
  out.result.charge_residual_mol=constraints ? detail::FixedChargeGroup::residual(out.result.amounts) : positive-negative;
- if(constraints)detail::verify_ionized_charge(out.result,positive,negative,constraints->fixed,false,
+ if(!constraints && traced)
+  detail::verify_ionized_charge(out.result,positive,negative,{},true,"MX trace charge balance failed");
+ if(constraints)detail::verify_ionized_charge(out.result,positive,negative,constraints->fixed,traced,
                                             "MX FIX charge balance failed");
  auto& prop=out.result.properties;
  for(size_t i=0;i<ordered.size();++i){checkpoint();double n=solved.amounts[i];if(n==0)continue;double total=group_n[out.phase_indices[i]];double fraction=n/total;
@@ -671,10 +698,12 @@ static IdealTPResult solve_ion_ideal_tp_once(const IdealTPRequest& request,const
    // Check the remaining material on its own so that a large FIX
    // cannot conceal an imbalance between two trace species.
    detail::check_binary_traces(residue,constraints->free,active_elements,core,rows,state,free_gas,true);
+   if(traced)detail::MXBalanceProjection{residue,active_elements,rows,constraints->free.pinned_feed}.verify_traces(state.amounts);
    active_elements.clear();
    for(size_t e=0;e<element_count;++e)if(request.element_moles[e]>0)active_elements.push_back(static_cast<int>(e));
   }
   detail::check_binary_traces(req,request,active_elements,core,ordered,out.result,gas_n,constraints || molecular);
+  if(traced)detail::MXBalanceProjection{req,active_elements,ordered,request.pinned_feed}.verify_traces(out.result.amounts);
  } catch(const TPNumericalError&){
   const bool retry_fixed=constraints && !pure && !volume &&
     std::any_of(request.condensed_groups.begin(),request.condensed_groups.end(),

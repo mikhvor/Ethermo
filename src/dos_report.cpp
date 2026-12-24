@@ -5038,7 +5038,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 std::none_of(point.candidates.begin(),point.candidates.end(),[&](const auto& name) {
                     return find_species(point_data,name).condensed;
                 });
-            const bool allow_traces=ordinary_or_fuel_equilibrium(job) || (mx_bas && !empirical_mx) || gas_nozzle;
+            const bool allow_traces=ordinary_or_fuel_equilibrium(job) || (has_mx && automatic && !empirical_mx) || gas_nozzle;
             std::unique_ptr<SegmentAttempt> astra_root;
             bool cold_chamber=false;
             const auto* inverse_budget=pure_ps_budget ? pure_ps_budget.get() : active_budget;
@@ -5303,6 +5303,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     if(std::find(result.warnings.begin(),result.warnings.end(),warning)==result.warnings.end())
                         result.warnings.push_back(warning);
                 IdealTPRequest ideal;
+                ideal.allow_negligible_traces=allow_traces;
                 ideal.temperature_K=reference_temperature;ideal.pressure_Pa=p*1e6;ideal.element_moles=free_elements;ideal.budget=mx_budget.get();
                 std::vector<unsigned> group_ids;
                 for(const auto& mixture:resolved.mixtures) {
@@ -5394,7 +5395,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     try {
                         if(probe_volume) {
                             IdealTVRequest tv{temperature,*probe_volume,free_elements,input.gas_species,
-                                              input.condensed_groups,mx_budget.get(),input.pinned_feed};
+                                              input.condensed_groups,mx_budget.get(),input.pinned_feed,allow_traces};
                             solved=job.ionized ? solve_ion_ideal_tv(tv,point_data) : solve_ideal_tv(tv,point_data);
                         } else solved=job.ionized ? solve_ion_ideal_tp(input,point_data) : solve_ideal_tp(input,point_data);
                     } catch(const MXPartitionUnderflow&) {
@@ -5420,7 +5421,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                         if(verified)solved=std::move(*verified);
                         else if(probe_volume && (coupled || binary_carrier || (carrier && !fixed_solids.empty()))) {
                             IdealTVRequest tv{temperature,*probe_volume,free_elements,input.gas_species,
-                                              input.condensed_groups,mx_budget.get(),input.pinned_feed};
+                                              input.condensed_groups,mx_budget.get(),input.pinned_feed,allow_traces};
                             solved=detail::solve_mx_tv_with_retry(tv,point_data,job.ionized,
                                 [&](const IdealTPRequest& probe){
                                     return retry_mx_binary(probe,job.ionized,std::nullopt,point_data);
@@ -5436,7 +5437,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     // charge in every equilibrium and pressure probe.
                     if(volume) {
                         IdealTVRequest tv{temperature,*volume,free_elements,ideal.gas_species,
-                                          ideal.condensed_groups,mx_budget.get(),ideal.pinned_feed};
+                                          ideal.condensed_groups,mx_budget.get(),ideal.pinned_feed,allow_traces};
                         solved=solve_ion_ideal_tv(tv,point_data,fixed_gases,mobile_elements);
                     } else solved=solve_ion_ideal_tp(input,point_data,fixed_gases,mobile_elements);
                 } else if(fixed_gases.empty())solved=solve_free(ideal.pressure_Pa,volume);
@@ -5477,6 +5478,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 }
                 if(!std::isfinite(hsum)||!std::isfinite(hscale) || std::abs(hsum-solved.result.properties.enthalpy_J)>1e-9*(std::max)({1.0,hscale,std::abs(hsum)}))
                     throw std::runtime_error("MX enthalpy failed independent verification");
+                detail::verify_mx_trace_properties(solved.result,point_data,point_elements,allow_traces);
                 return solved;
                 };
                 // Adjacent subintervals share endpoints. Reuse only verified
@@ -5502,8 +5504,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     const auto probe=[&](double temperature) {
                         auto value=mx_bas && (temperature==lo || temperature==hi) ?
                             endpoint(temperature) : evaluate_mx(temperature);
+                        if(!job.hp || job.ionized)mx_traces.observe(value.result);
                         if(mx_bas) {
-                            if(!job.hp)mx_traces.observe(value.result);
                             std::vector<bool> current(1+all_groups.size());
                             for(size_t k=0;k<value.phase_indices.size();++k)
                                 if(value.result.amounts[k].moles>0)current[value.phase_indices[k]]=true;
@@ -5524,6 +5526,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                         root.vs=solve_mx_vs_with_evaluator(vs,point_data,all_gases,all_groups,group_ids,probe,200,domain);
                     } else if(job.ionized) {
                         IonMXInverseRequest ion{p*1e6,(job.ps?s:h)*1000,lo,hi,point_elements,all_candidates,mx_budget.get()};
+                        ion.allow_negligible_traces=allow_traces;
                         auto found=solve_ion_mx_inverse(ion,job.ps?IonMXProperty::entropy:IonMXProperty::enthalpy,
                             point_data,all_gases,all_groups,group_ids,probe,200,domain);
                         if(job.ps) {
@@ -5542,6 +5545,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     } else if(job.ps) {
                         PSRequest ps{p*1e6,s*1000,lo,hi,point_elements,all_candidates,false};
                         ps.budget=mx_budget.get();
+                        ps.allow_negligible_traces=allow_traces;
                         root.ps=solve_mx_ps_with_evaluator(ps,point_data,all_gases,all_groups,group_ids,probe,200,domain);
                     } else {
                         auto hp=request.hp_request;
@@ -5563,6 +5567,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                         [&](const Request&,const std::vector<Species>&){return evaluate_mx(t).result;},
                         [&](const HPRequest& hp,const std::vector<Species>&){
                             auto root=solve_mx_segments(job,point,hp.minimum_K,hp.maximum_K,point_data,*mx_budget,solve_interval,all_candidates);
+                            if(job.ionized)mx_traces.report(point.warnings,inverse_state(root));
                             return std::move(root.hp.value());
                         }};
                     output=execute_single_with_solvers(request,point_data,mx_solvers);

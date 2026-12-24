@@ -16,6 +16,7 @@ struct IdealTVRequest {
     std::vector<std::vector<std::string>> condensed_groups;
     const CalculationBudget* budget{};
     const detail::FixedPhaseFeed* pinned_feed{};
+    bool allow_negligible_traces{};
 };
 IdealTPResult solve_ideal_tv(const IdealTVRequest&, const std::vector<Species>&);
 // Each pressure probe balances the ionized gas against neutral phase groups.

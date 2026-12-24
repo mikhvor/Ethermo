@@ -19,6 +19,7 @@ static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Spec
         throw std::invalid_argument("Ideal V,T requires positive temperature and gas volume, and gas candidates");
     IdealTPRequest q;q.temperature_K=r.temperature_K;q.element_moles=r.element_moles;
     q.gas_species=r.gas_species;q.condensed_groups=r.condensed_groups;q.budget=r.budget;q.pinned_feed=r.pinned_feed;
+    q.allow_negligible_traces=r.allow_negligible_traces;
     struct Probe {double logp, residual;IdealTPResult state;};
     const double minlog=std::log(std::numeric_limits<double>::min()),maxlog=std::log(std::numeric_limits<double>::max());
     size_t members=0,solutions=0;

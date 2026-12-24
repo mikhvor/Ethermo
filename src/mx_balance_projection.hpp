@@ -65,12 +65,20 @@ struct MXBalanceProjection {
             const auto& gas=phases.front();
             double largest=0,second=0;
             for(size_t i=0;i<gas.x.size();++i)if(ordered[i]->charge)largest=std::max(largest,gas.x[i]);
-            if(!(largest>0))throw TPNumericalError("No charged gas for projected MX balance");
+            const bool logarithmic=largest<std::numeric_limits<double>::min() && !gas.logx.empty();
+            double log_largest=-std::numeric_limits<double>::infinity();
+            if(logarithmic) {
+                for(size_t i=0;i<gas.x.size();++i)if(ordered[i]->charge)
+                    log_largest=std::max(log_largest,gas.logx.at(i));
+            }
+            if(logarithmic ? !std::isfinite(log_largest) : !(largest>0))
+                throw TPNumericalError("No charged gas for projected MX balance");
             for(size_t i=0;i<gas.x.size();++i)if(const double z=ordered[i]->charge) {
-                const double w=z*(gas.x[i]/largest);
+                const double w=z*(logarithmic ? std::exp(gas.logx[i]-log_largest) : gas.x[i]/largest);
                 second+=w*z;
                 for(size_t j=0;j<m;++j)charge_slope[j]-=w*coefficient(i,j);
             }
+            if(!(second>0) || !std::isfinite(second))throw TPNumericalError("Invalid projected MX charge moment");
             for(auto& d:charge_slope)d/=second;
         }
         for(const auto& row:basis.vapor) {

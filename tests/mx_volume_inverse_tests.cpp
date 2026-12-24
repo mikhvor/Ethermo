@@ -10,6 +10,64 @@ namespace {
 void check(bool x, const char* message) { if (!x) throw std::runtime_error(message); }
 template<class F> void rejects(F f, const char* message) { bool rejected=false; try { f(); } catch (const std::runtime_error&) { rejected=true; } check(rejected,message); }
 
+void check_volume_traces(bool ionized) {
+    // At fixed V, one mole of gas sets P = RT/V. A second neutral gas
+    // and the ion pair have no representable contribution to H, S or PV.
+    Interval base{800,1200,{}};
+    base.coefficients[2]=3.5;
+    auto rare=base; rare.coefficients[8]=-800;
+    std::vector<Species> data{{"Cgas",{1},false,{base}},{"Ctrace",{1},false,{rare}}};
+    std::vector<std::string> gas{"Cgas","Ctrace"};
+    if(ionized) {
+        auto ion=base; ion.coefficients[8]=-1600;
+        data.push_back({"Cion",{1},false,{ion},false,0,"",1});
+        data.push_back({"e-",{},false,{base},false,0,"",-1});
+        gas.insert(gas.end(),{"Cion","e-"});
+    }
+    const double volume=.1;
+    const auto probe=[&](double t) {
+        IdealTPResult x{};
+        auto& v=x.result;
+        v.ionized=ionized; v.temperature_K=t; v.pressure_Pa=gas_constant*t/volume;
+        v.amounts={{"Cgas",false,1},{"Ctrace",false,0,0,0,true,-800}};
+        const double log_p=std::log(v.pressure_Pa/standard_pressure);
+        if(ionized) {
+            const double log_n=.5*(3.5*(std::log(t)-1)-1600-log_p);
+            v.amounts.push_back({"Cion",false,0,1,0,true,log_n});
+            v.amounts.push_back({"e-",false,0,-1,0,true,log_n});
+        }
+        x.phase_indices.resize(gas.size(),0);
+        v.properties.ideal_gas_volume_m3=volume;
+        v.properties.enthalpy_J=3.5*gas_constant*t;
+        v.properties.entropy_J_per_K=gas_constant*(3.5*std::log(t)-log_p);
+        return x;
+    };
+    const auto target=probe(1000).result;
+    UVRequest u{volume,target.properties.enthalpy_J-target.pressure_Pa*volume,900,1100,{1},gas,ionized};
+    VSRequest s{volume,target.properties.entropy_J_per_K,900,1100,{1},gas,ionized};
+    const auto reject=[&](auto damage,const char* message) {
+        auto bad=[&](double t){auto x=probe(t);damage(x.result);return x;};
+        rejects([&]{solve_mx_uv_with_evaluator(u,data,gas,{},{},bad,100);},message);
+        rejects([&]{solve_mx_vs_with_evaluator(s,data,gas,{},{},bad,100);},message);
+    };
+    reject([](Result&){},"MX V inverse accepted traces without permission");
+    u.allow_negligible_traces=s.allow_negligible_traces=true;
+    const auto energy=solve_mx_uv_with_evaluator(u,data,gas,{},{},probe,100);
+    const auto entropy=solve_mx_vs_with_evaluator(s,data,gas,{},{},probe,100);
+    for(const auto* v:{&energy.tv_result,&entropy.tv_result})
+        check(v->temperature_K==1000 && v->amounts[1].trace && v->amounts.back().trace,"MX V inverse lost traces");
+    data[1].atoms={0,1};
+    reject([](Result&){},"MX V inverse accepted a trace containing an absent element");
+    data[1].atoms={1};
+    reject([](Result& v){v.amounts[1].log_trace_moles=-100;},"MX V inverse accepted representable trace");
+    reject([](Result& v){v.amounts[1].moles=1e-50;},"MX V inverse accepted positive trace");
+    if(ionized) {
+        reject([](Result& v){v.amounts.back().log_trace_moles+=1e-5;},"MX V inverse ignored logarithmic imbalance");
+        reject([](Result& v){v.amounts.back().trace=false;},"MX V inverse accepted unmarked electron");
+        reject([](Result& v){v.charge_residual_mol=1e-30;},"MX V inverse accepted forged trace charge");
+    }
+}
+
 void check_ion_volume_inverse(const std::vector<Species>& data) {
     const std::vector<std::string> gas{"K","Na","K2","Na2","KNa","K+","Na+","K-","Na-","K2+","e-"};
     const std::vector<std::vector<std::string>> groups{{"K(L)","Na(L)"}};
@@ -91,6 +149,8 @@ int main(int argc, char** argv) {
  try {
     const auto& data = nasa_species();
     check_ion_volume_inverse(data);
+    check_volume_traces(false);
+    check_volume_traces(true);
     const std::vector<std::string> gas{"K","Na","K2","Na2","KNa"};
     const std::vector<std::vector<std::string>> groups{{"K(L)","Na(L)"}};
     const std::vector<unsigned> ids{1};

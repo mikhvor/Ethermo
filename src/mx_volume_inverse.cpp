@@ -1,5 +1,6 @@
 #include "mx_volume_inverse.hpp"
 #include "fixed_charge_check.hpp"
+#include "mx_gas_traces.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -98,8 +99,6 @@ Answer inverse(const InverseRequest& r, const std::vector<Species>& data,
             if (a.name != ordered[i] || a.condensed != s.condensed || a.charge != s.charge ||
                 a.solution_group != (expected[i] ? ids[expected[i]-1] : 0) || !std::isfinite(a.moles) || a.moles < 0)
                 throw std::runtime_error("Invalid MX V inverse amount");
-            if (r.ionized && a.trace && (!r.allow_negligible_traces || a.condensed || a.moles != 0 || !std::isfinite(a.log_trace_moles)))
-                throw std::runtime_error("Invalid ion MX V inverse trace");
             const double charge = a.moles * s.charge;
             if (charge > 0) positive += charge; else negative -= charge;
             total[expected[i]] += a.moles;
@@ -114,6 +113,7 @@ Answer inverse(const InverseRequest& r, const std::vector<Species>& data,
         }
         for (double n : total) if (!std::isfinite(n)) throw std::runtime_error("Invalid MX V inverse phase total");
         if (total[0] <= 0) throw std::runtime_error("MX V inverse requires positive gas amount");
+        detail::verify_mx_trace_properties(v,data,r.elements,r.allow_negligible_traces);
         if (r.ionized) {
             detail::verify_ionized_charge(v, positive, negative, r.fixed, r.allow_negligible_traces,
                                           "Ion MX V inverse charge balance failed");

@@ -78,6 +78,32 @@ void projected_balance_tests(){
   check(rejected,"paired solution traces hidden behind a large carrier");
  }
 }
+void negligible_gas_test(){
+ std::vector<Species> data{
+  {"X",{1},false,{},true,0,""},{"X2",{2},false,{},true,800,""},
+  {"Xs",{1},true,{},true,4,""}};
+ IdealTPRequest q{400,standard_pressure,{2},{"X","X2"},{{"Xs"}}};
+ bool refused=false;
+ try{(void)solve_ideal_tp(q,data);}catch(const MXPartitionUnderflow&){refused=true;}
+ check(refused,"neutral trace allowed by default");
+
+ // At standard pressure x(X2)=x(X)^2 exp(-800). Report log moles, not log fraction.
+ q.allow_negligible_traces=true;
+ const auto r=solve_ideal_tp(q,data).result;
+ const auto& dimer=r.amounts.at(1);
+ check(dimer.name=="X2" && dimer.moles==0 && dimer.trace && std::isfinite(dimer.log_trace_moles) &&
+       std::abs(dimer.log_trace_moles-(std::log(2.)-800))<1e-9,"neutral dimer trace amount");
+ check(!r.amounts.at(0).trace && std::abs(r.amounts.at(0).moles-2)<1e-10 &&
+       !r.amounts.at(2).trace && r.amounts.at(2).condensed && r.amounts.at(2).moles==0 &&
+       std::abs(r.element_residuals_mol[0])<1e-10 && r.max_kkt_residual<1e-9,
+       "neutral trace affected a carrier or inactive condensate");
+
+ data.back().synthetic_g_rt=-1;
+ const auto solid=solve_ideal_tp(q,data).result;
+ check(std::abs(solid.amounts.at(2).moles-2)<1e-10,"neutral condensate missing");
+ for(const auto& a:solid.amounts)
+  check(!a.trace && (a.condensed || a.moles==0),"inactive vapor or condensate marked as trace");
+}
 void trace_vapor_tests(){
  // At zero potentials the vapor coexists with two moles of an equimolar
  // solution. The X vapor is too dilute to seed a gas-only solve.
@@ -467,6 +493,7 @@ int main(){try{
  phase_pivot_test();
  gas_phase_size_tests();
  projected_balance_tests();
+ negligible_gas_test();
  trace_vapor_tests();
  zirconium_vapor_test();
  dimer_vapor_test();
