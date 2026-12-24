@@ -2050,7 +2050,9 @@ void check_competing_silicates(const std::filesystem::path& path) {
     for(bool ion:{false,true})for(const auto& sample:{
         Example{"3000,(20%K2SiO3),(80%FeO);","FeO(c)",10.9546,10.9538,-1114.49,-1108.43},
         Example{"2000,(20%CaAl2Si2O8),(80%K2O);","KAlO2(c)",1.43776,1.43776,-1855.17,-1854.99},
-        Example{"3000,(50%CaAl2Si2O8),(50%K2O);","K2Si4O9(c)",.172821,.170518,-2958.45,-2931.47}}) {
+        Example{"3000,(50%CaAl2Si2O8),(50%K2O);","K2Si4O9(c)",.172821,.170518,-2958.45,-2931.47},
+        Example{"2600,(65%CaAl2Si2O8),(35%K2O);","KAlO2(c)",4.67272,4.67272,-8776.12,-8775.97},
+        Example{"3000,(90%CaAl2Si2O8),(10%K2O);","K2Si4O9(c)",.794351,.794231,-10224.4,-10223.0}}) {
         auto job=parse_dos(std::string(ion?"<Ion>":"<Noion>")+"P=.1,T="+sample.input);
         apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
         const auto report=execute_dos(job,{},nasa_species());

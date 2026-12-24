@@ -1870,7 +1870,7 @@ enum class Retry {
     none, saturation, fixed_charge, fixed_neutral, atomic_ion, mixed_carrier, gas_first, molecular_vapor, ternary, phase_seed,
     required_phase, projected, vapor_projection, exchange, paired_seed,
     other_exchange, other_seed, cross_a, cross_b, phase_balances, vapor_balances, ion_phase_seed, fixed_projection, trace_phase,
-    interior_vapor, release_solid, trace_vapor, release_phase, trace_condensate
+    interior_vapor, release_solid, trace_vapor, release_phase, trace_condensate, release_per_atom
 };
 // When a signed element balance is exactly zero and all coefficients
 // have one sign, each nonzero coefficient forces a zero amount. A log
@@ -2137,7 +2137,7 @@ Result solve(const Request& req,const std::vector<Species>& data) {
                 catch(const std::runtime_error&) {}
             }
             if(present>=4 && !req.volume_m3 && req.fixed_species.empty()) {
-                for(const auto retry:{Retry::trace_vapor,Retry::release_phase,Retry::trace_condensate}) {
+                for(const auto retry:{Retry::trace_vapor,Retry::release_phase,Retry::trace_condensate,Retry::release_per_atom}) {
                     try {return solve_equilibrium(req,data,1000,retry);}
                     catch(const CalculationCancelled&) {throw;}
                     catch(const std::runtime_error&) {}
@@ -2466,7 +2466,8 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     }
     const bool fixed_positive_charge=!fixed_positive.empty();
     const bool fixed_negative_charge=!fixed_negative.empty();
-    const bool interior_vapor=retry==Retry::interior_vapor || retry==Retry::release_phase;
+    const bool release_phase=retry==Retry::release_phase || retry==Retry::release_per_atom;
+    const bool interior_vapor=retry==Retry::interior_vapor || release_phase;
     const bool fixed_pressure_trial=retry==Retry::release_solid;
     const bool vapor_seed=retry==Retry::vapor_balances || interior_vapor;
     const bool trace_seed=retry==Retry::trace_vapor || retry==Retry::trace_condensate;
@@ -3305,7 +3306,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
             // Above saturation at fixed pressure a phase can be exhausted
             // before a stationary point exists with all seed phases. Release
             // a negative trial amount and recheck its affinity after solving.
-            const bool release_trial=retry==Retry::release_phase && !mixed_halides &&
+            const bool release_trial=release_phase && !mixed_halides &&
                 phases.size()+1==m && balances && balances->vapor.size()==1;
             if((retry==Retry::ion_phase_seed || release_trial) && !req.volume_m3 && state.residual[m]>0 && !phases.empty()) {
                 const auto least=std::min_element(x.begin()+phase_start,x.end());
@@ -3538,7 +3539,17 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
             checkpoint(req.budget);
             if (std::find(phases.begin(), phases.end(), i) != phases.end()) continue;
             const double r = solid_residual(model, i, x);
-            if (r < most_negative) { most_negative = r; add = i; }
+            if (r < -phase_affinity_margin) {
+                double rank=r;
+                if(retry==Retry::release_per_atom) {
+                    // Choose the most favorable affinity per atom. Use the
+                    // original residual above for eligibility and stability.
+                    double atoms=0.;
+                    for(auto e:model.active_elements)atoms+=model.solids[i]->atoms[e];
+                    if(atoms>0)rank/=atoms;
+                }
+                if(add==model.solids.size() || rank < most_negative) { most_negative = rank; add = i; }
+            }
             if (std::abs(r) <= phase_affinity_margin) phase_indeterminate = true;
         }
         if (add == model.solids.size()) {
