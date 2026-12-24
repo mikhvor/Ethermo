@@ -36,7 +36,7 @@ static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Spec
         // A verified gas from the previous pressure supplies element
         // potentials. Recheck all phases at the new pressure and fall
         // back to a fresh start if this active set is no longer viable.
-        if(previous)try {
+        if(previous && !seed)try {
             value=fixed ? detail::retry_ion_ideal_tp(q,data,fixed->species,fixed->total,*previous) :
                   ionized ? detail::retry_ion_ideal_tp(q,data,*previous) :
                             detail::retry_ideal_tp(q,data,*previous);
@@ -44,7 +44,7 @@ static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Spec
             checkpoint();
             previous.reset();
         }
-        if(!previous) {
+        if(!previous || seed) {
             if(fixed)value=solve_ion_ideal_tp(q,data,fixed->species,fixed->total);
             else if(seed)value=ionized ? detail::retry_ion_ideal_tp(q,data,*seed) : detail::retry_ideal_tp(q,data,*seed);
             else try {
@@ -80,9 +80,9 @@ static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Spec
     const auto active_count=std::count_if(r.element_moles.begin(),r.element_moles.end(),[](double n){return n>0;});
     // Only the paired solution solver accounts for the independent
     // amount equations of prescribed ions at a given volume.
-    // A pressure retry may also have an independent gas carrier such
-    // as Ar. The saturation solver checks that removing the carriers
-    // leaves exactly three coupled elements before accepting this start.
+    // Two independent solution components can fix both elemental
+    // potentials without an extra carrier. Additional pure phases
+    // remain in the saturation calculation and stability checks.
     const bool binary_only=r.condensed_groups.size()==1 && r.condensed_groups.front().size()==2;
     // Two solutions with one fewer component than feed elements
     // can leave just a trace of saturated gas carrying the remaining
@@ -91,8 +91,9 @@ static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Spec
     // a pure condensate fixes the last solution-related potential.
     const bool paired_volume=solutions==2 && members<static_cast<size_t>(active_count);
     const bool binary_volume=!fixed &&
-        ((active_count==3 && std::any_of(r.condensed_groups.begin(),r.condensed_groups.end(),[](const auto& g){return g.size()==2;})) ||
-         (binary_only && (active_count==2 || (retry && active_count>3))));
+        (((active_count==2 || active_count==3) &&
+          std::any_of(r.condensed_groups.begin(),r.condensed_groups.end(),[](const auto& g){return g.size()==2;})) ||
+         (binary_only && retry && active_count>3));
     if(paired_volume || binary_volume) {
         q.pressure_Pa=standard_pressure;
         try {

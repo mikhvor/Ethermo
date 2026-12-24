@@ -5425,7 +5425,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                         solved=solve_ion_ideal_tv(tv,point_data,fixed_gases,mobile_elements);
                     } else solved=solve_ion_ideal_tp(input,point_data,fixed_gases,mobile_elements);
                 } else if(fixed_gases.empty())solved=solve_free(ideal.pressure_Pa,volume);
-                else solved=detail::solve_mx_fixed_gas(ideal.pressure_Pa,volume,ideal.gas_species.empty(),
+                else solved=detail::solve_mx_fixed_gas(ideal.pressure_Pa,volume,input,
                                                       mobile_elements,fixed_gases,point_data,*mx_budget,solve_free);
                 if(!fixed_solids.empty())
                     detail::append_mx_fixed_phases(solved,ideal.condensed_groups.size(),point_elements,

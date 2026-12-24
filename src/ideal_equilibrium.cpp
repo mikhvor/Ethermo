@@ -235,7 +235,7 @@ namespace ethermo {
 bool detail::needs_molecular_seed(const IdealTPRequest& request,const std::vector<Species>& data,
                                   const std::vector<const Species*>& ordered) {
  if(request.gas_species.empty() ||
-    std::count_if(request.element_moles.begin(),request.element_moles.end(),[](double x){return x>0;})<3)return false;
+    std::count_if(request.element_moles.begin(),request.element_moles.end(),[](double x){return x>0;})<2)return false;
  const auto& groups=request.condensed_groups;
  bool compound=false;
  size_t index=request.gas_species.size();

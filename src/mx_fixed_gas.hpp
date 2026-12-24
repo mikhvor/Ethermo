@@ -56,7 +56,7 @@ inline void append_mx_fixed_phases(IdealTPResult& solved,size_t free_groups,
 // fixed P find the free pressure that leaves exactly F*RT/V for FIX.
 // The free solver must use the remaining atoms and omit all pinned gases.
 template<class SolveFree>
-IdealTPResult solve_mx_fixed_gas(double pressure,std::optional<double> volume,bool only_fixed_gas,
+IdealTPResult solve_mx_fixed_gas(double pressure,std::optional<double> volume,const IdealTPRequest& request,
         const ElementVector& total,const std::vector<std::pair<std::string,double>>& fixed,
         const std::vector<Species>& data,const CalculationBudget& budget,SolveFree solve_free) {
     double fixed_moles=0;
@@ -72,11 +72,33 @@ IdealTPResult solve_mx_fixed_gas(double pressure,std::optional<double> volume,bo
     double lower=0,upper=pressure,trial=pressure;
     // When DEL and FIX leave only condensed products to equilibrate,
     // use their TP solution. The fixed gases alone occupy the volume.
+    const bool only_fixed_gas=request.gas_species.empty();
     std::optional<double> probe_volume=only_fixed_gas ? std::nullopt : volume;
     if(only_fixed_gas && volume)trial=standard_pressure;
+    const auto start_at_fixed_volume=[&](double temperature) {
+        lower=fixed_moles*gas_constant*temperature/pressure;
+        if(!(lower>0 && std::isfinite(lower)))fail();
+        upper=std::numeric_limits<double>::infinity();
+        probe_volume=lower;
+    };
     for(unsigned iteration=0;iteration<96;++iteration) {
         budget.checkpoint();
-        auto solved=solve_free(trial,probe_volume);
+        IdealTPResult solved;
+        try {
+            solved=solve_free(trial,probe_volume);
+        } catch(const TPSingularError&) {
+            // Free gas may be absent at the imposed pressure. A neutral
+            // FIX still guarantees V >= n_fixed*RT/P. Solve at this
+            // lower bound and refine the total pressure with all phases.
+            if(iteration || only_fixed_gas || volume ||
+               std::count_if(request.element_moles.begin(),request.element_moles.end(),
+                   [](double n){return n>0;})!=2 ||
+               std::none_of(request.condensed_groups.begin(),request.condensed_groups.end(),
+                   [](const auto& group){return group.size()==2;}))throw;
+            budget.checkpoint();
+            start_at_fixed_volume(request.temperature_K);
+            continue;
+        }
         auto& state=solved.result;
         auto& props=state.properties;
         const double t=state.temperature_K;
@@ -92,10 +114,7 @@ IdealTPResult solve_mx_fixed_gas(double pressure,std::optional<double> volume,bo
         } else if(!volume && !probe_volume && v==0) {
             // On a saturation plateau small pressure changes can move
             // the entire inventory between phases. Switch to volume.
-            lower=fixed_moles*gas_constant*t/pressure;
-            if(!(lower>0 && std::isfinite(lower)))fail();
-            upper=std::numeric_limits<double>::infinity();
-            probe_volume=lower;
+            start_at_fixed_volume(t);
             continue;
         }
         if(!volume && probe_volume) {

@@ -116,7 +116,7 @@ inline std::array<double,3> solution_triple(const ElementVector& atoms,const std
 inline void check_binary_traces(const Request& req,const IdealTPRequest& request,
         const std::vector<int>& active_elements,const std::vector<int>& recovered_core,
         const std::vector<const Species*>& ordered,const Result& result,double gas_moles,bool project_balances=false){
- if(active_elements.size()<3)return;
+ if(active_elements.size()<2 || (active_elements.size()==2 && !project_balances))return;
  std::vector<int> core=recovered_core;
  // A conventional start may converge on bulk balances before resolving
  // the vapor traces. Certify the same output regardless of starting point.
@@ -266,7 +266,7 @@ auto retry_from_pure(Kernel& kernel,const Phases& phases,std::vector<double> b,
  // An unavailable initial guess says nothing about singularity. Let
  // the caller keep the original failure until an iteration starts.
  const auto fail=[](){throw TPNumericalError("MX pure-phase start unavailable");};
- if(elements.size()<3 || phases.empty() || groups.empty() || groups.front()!=0 ||
+ if(elements.size()<2 || phases.empty() || groups.empty() || groups.front()!=0 ||
     groups.size()!=ordered.size() || ordered.size()!=pure.amounts.size() ||
     pure.temperature_K!=req.temperature_K || !(pure.pressure_Pa>0) || !std::isfinite(pure.pressure_Pa))fail();
  const auto gas_count=phases.front().members.size();
@@ -279,8 +279,8 @@ auto retry_from_pure(Kernel& kernel,const Phases& phases,std::vector<double> b,
  const size_t fixed=b.size()-elements.size();
  if(fixed && (!req.ionized || fixed>=gas_count))fail();
  const bool projected=fixed || molecular;
- // Two elements can span an oxide solution (Fe3O4 and Fe2O3)
- // while a separate carrier supplies the pressure coordinate.
+ // Two elements can span an oxide solution (Fe3O4 and Fe2O3).
+ // FIX may supply the gas pressure without a third element.
  if(core.size()<2 || (core.size()==2 && !projected) ||
     (core.size()>3 && !paired && !projected))fail();
  const bool previous=pure.pressure_Pa!=req.pressure_Pa;
@@ -404,7 +404,7 @@ typename Kernel::KernelResult saturated_binary(
         const Request& req,const std::vector<int>& active_elements,
         const std::vector<const Species*>& ordered,std::vector<int>& core,bool allow_projection){
  using V=std::vector<double>;
- const bool pair_tv=req.volume_m3 && active_elements.size()==2 && phases.size()==2;
+ const bool pair_tv=req.volume_m3 && active_elements.size()==2;
  if((active_elements.size()<3 && !pair_tv) || (req.volume_m3 && !(*req.volume_m3>0)))throw TPSingularError("singular");
  const double scale=*std::max_element(inventory.begin(),inventory.end());
  V b=inventory;
@@ -447,7 +447,7 @@ typename Kernel::KernelResult saturated_binary(
  if(pair_tv) {
   // Two independent component formulas determine both potentials at
   // fixed activity. Absolute vapor amounts then follow from the volume.
-  if(!gas_count || !independent_condensates(solid,req.element_moles))throw TPSingularError("singular");
+  if(!gas_count || !independent_condensates({solid[first],solid[first+1]},req.element_moles))throw TPSingularError("singular");
  } else core=coupled_phase_elements(req,active_elements,{gas,gas_g},{solid,solid_g});
  if(other!=solid.size()) {
   // For a metal pair and its salts, the salt pair alone spans feeds

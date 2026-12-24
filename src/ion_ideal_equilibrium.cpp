@@ -759,6 +759,10 @@ static std::optional<IdealTPResult> try_molecular_ion_start(const IdealTPRequest
 }
 IdealTPResult solve_ion_ideal_tp(const IdealTPRequest& request,const std::vector<Species>& data) {
  try{return solve_ion_ideal_tp_once(request,data,nullptr);}
+ catch(const MXActiveSetStall&){
+  if(auto result=try_molecular_ion_start(request,data))return std::move(*result);
+  throw;
+ }
  catch(const MXPartitionUnderflow&){
   if(auto result=try_molecular_ion_start(request,data))return std::move(*result);
   throw;

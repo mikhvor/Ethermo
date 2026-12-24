@@ -2190,6 +2190,35 @@ void check_closed_mx_pair(const std::filesystem::path& path) {
     }
 }
 
+void check_binary_without_carrier(const std::filesystem::path& path) {
+    const auto run=[&](const std::string& input) {
+        auto job=parse_dos(input);
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        const auto& state=direct_state(report.points.at(0));
+        check(report.job.mx_catalog && state.max_kkt_residual<1e-9 &&
+              std::abs(state.charge_residual_mol)<1e-11,"two-element solution failed equilibrium checks");
+        return state;
+    };
+    // Two atoms plus the independent FIX coordinate suffice here.
+    const std::string oxides="[Fe]=5,[O]=7,MX1=K*Fe3O4,K*Fe2O3,FIX=";
+    const auto ion=run("<Ion>V=.1,T=1200,"+oxides+"+1*Fe-.01;");
+    check(amount(ion,"Fe+")==.01 && std::abs(ion.pressure_Pa-1995.476783)<1e-4 &&
+          std::abs(amount(ion,"Fe3O4(c)")-2.52610155)<1e-7 &&
+          std::abs(amount(ion,"Fe2O3(c)")-2.59610095)<1e-7 &&
+          amount(ion,"O-")>0 && amount(ion,"O2-")>0 && amount(ion,"e-")<.01,
+          "fixed iron cation lost the negative oxygen carriers");
+    const auto gas=run("<Noion>V=.1,T=1200,"+oxides+"Fe-.01;");
+    check(amount(gas,"Fe")==.01 && std::abs(gas.pressure_Pa-997.74126875)<1e-6 &&
+          amount(gas,"Fe(c)")==0 && amount(gas,"FeO(c)")==0 &&
+          std::abs(amount(gas,"O2")-5.76702587e-8)<1e-15,"iron oxide vapor equilibrium");
+    const auto cold=run("<Noion>P=.1,T=400,"+oxides+"O2-.01;");
+    check(amount(cold,"O2")==.01 && std::abs(cold.properties.ideal_gas_volume_m3-.0003325785047)<1e-12 &&
+          std::abs(amount(cold,"Fe3O4(c)")-2.59610131159)<1e-9 &&
+          std::abs(amount(cold,"Fe2O3(c)")-2.49610131159)<1e-9,
+          "pressure balance over cold oxide solution");
+}
+
 void check_solution_ion_restarts(const std::filesystem::path& path) {
     for(bool volume:{false,true}) {
         const auto run=[&](const std::string& feed) {
@@ -5040,6 +5069,7 @@ void check_installed(const std::filesystem::path& path) {
         check_single_solution_fixed_ion(path);
         check_solution_without_atomic_gas(path);
         check_solution_ion_restarts(path);
+        check_binary_without_carrier(path);
         check_paired_salt_solutions(path);
         check_compound_coexistence(path);
         check_single_component_solutions(path);

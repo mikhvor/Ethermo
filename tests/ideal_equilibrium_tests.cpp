@@ -1,4 +1,5 @@
 #include "ideal_equilibrium.hpp"
+#include "mx_tv.hpp"
 #include "mx_balance_projection.hpp"
 #include "ion_ideal_equilibrium.hpp"
 #include <cmath>
@@ -312,6 +313,31 @@ void inactive_solution_test(){
  try{(void)solve_ideal_tp(q,data);}catch(const TPSingularError&){singular=true;}
  check(singular,"uncertain inactive solution accepted");
 }
+void binary_compound_volume_test(){
+ // At lambda_X=lambda_Y=0 both solution activities are 1/2.
+ // The free vapor is below the pressure grid and both extra phases
+ // must still satisfy their independent stability tests.
+ const double g=std::log(2.);
+ std::vector<Species> data{
+  {"X",{1},false,{},true,110,""},{"Y",{0,1},false,{},true,120,""},
+  {"A",{3,4},true,{},true,g,""},{"B",{2,3},true,{},true,g,""},
+  {"Xs",{1},true,{},true,3,""},{"XYs",{1,1},true,{},true,4,""}};
+ IdealTVRequest q{850,.1,{5,7},{"X","Y"},{{"Xs"},{"A","B"},{"XYs"}}};
+ const auto result=solve_ideal_tv(q,data);
+ const auto& state=result.result;
+ const double expected=standard_pressure*(std::exp(-110.)+std::exp(-120.));
+ check(std::abs(state.pressure_Pa/expected-1)<1e-10 && state.max_kkt_residual<1e-9 &&
+       std::abs(state.properties.ideal_gas_volume_m3-.1)<1e-11 &&
+       result.phase_indices==std::vector<size_t>{0,0,1,2,2,3},"binary compound vapor pressure");
+ const auto& n=state.amounts;
+ check(n[2].moles==0 && n[5].moles==0 && std::abs(n[3].moles-1)<1e-10 &&
+       std::abs(n[4].moles-1)<1e-10,"binary compound phase stability");
+ // At the same potentials Xs is now too close to saturation.
+ data[4].synthetic_g_rt=5e-9;
+ bool rejected=false;
+ try{(void)solve_ideal_tv(q,data);}catch(const std::runtime_error&){rejected=true;}
+ check(rejected,"uncertain competing solid ignored in a binary volume solve");
+}
 void projected_solution_test(){
  // XY dominates the zero and monatomic starts. At equilibrium the Xs
  // phase fixes lambda_X=-35, and lambda_Y=-35 gives one mole of XY.
@@ -382,6 +408,7 @@ int main(){try{
  absent_binary_margin_test();
  inactive_solution_test();
  projected_solution_test();
+ binary_compound_volume_test();
  std::vector<Species> d{{"Cgas",{1,0,0,0},false,{},true,5,""},{"Ngas",{0,0,0,1},false,{},true,0,""},{"Csolid",{1,0,0,0},true,{},true,0,""},{"Nsolid",{0,0,0,1},true,{},true,2,""}};
  IdealTPRequest q;q.temperature_K=1000;q.pressure_Pa=100000;q.element_moles={1,0,0,1};q.gas_species={"Cgas","Ngas"};q.condensed_groups={{"Csolid","Nsolid"}};
  auto r=solve_ideal_tp(q,d);check(r.result.amounts.size()==4 && r.phase_indices==std::vector<size_t>({0,0,1,1}),"phase identities");
