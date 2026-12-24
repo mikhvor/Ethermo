@@ -235,6 +235,15 @@ bool negligible_trace(const Model& model,const Evaluation& state,size_t i,
         const double n=state.gas_moles*state.fractions[j];
         if(gas_trace(state,j,mixture_moles))continue;
         if(gas.name=="e-")electrons=n;
+        // A single neutral element has just one material balance. A
+        // resolved X_k molecule carries at least one atom, so n is a
+        // conservative lower bound on its contribution to that balance.
+        if(model.active_elements.size()==1 && !model.req.ionized && model.solids.empty() &&
+           model.req.fixed_species.empty()) {
+            const int e=model.active_elements.front();
+            if(gas.atoms[e]>=1)atoms[e]=std::max(atoms[e],n);
+            continue;
+        }
         const auto first=std::find(gas.atoms.begin(),gas.atoms.end(),1.);
         if(first!=gas.atoms.end() && std::count(gas.atoms.begin(),gas.atoms.end(),0.)==element_count-1) {
             const auto e=first-gas.atoms.begin();
@@ -2700,6 +2709,13 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
             x=std::move(*seed);
             unsaturated_seed=true;
         }
+    }
+    // A very unfavorable cluster can pull the least-squares potential
+    // thousands of Newton steps away from the atomic gas. For one neutral
+    // element the tightest partial-pressure bound supplies a carrier at
+    // the scale of the feed, even when the other gases are traces.
+    if(m==1 && !req.ionized && model.solids.empty() && model.gases.size()>1 && fixed.empty()) {
+        if(auto bounded=bounded_gas_seed(model))x=std::move(*bounded);
     }
     const Vector initial_gas_guess = x;
     const bool single_gas_trace=m==1 && req.allow_negligible_traces && model.solids.empty();

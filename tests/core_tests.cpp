@@ -925,6 +925,30 @@ static void trace_solid_in_molecular_vapor_tests() {
     }
   }
 }
+static void neutral_cluster_seed_tests() {
+  // At P=p0 and with one mole of X, a disfavored dimer has
+  // log(n_X2) = -g_X2/RT to within O(exp(-g_X2/RT)).
+  for(double cost:{400.,6000.})for(bool tv:{false,true}) {
+    const std::vector<Species> data{
+      {"X",{1},false,{},true,0,"synthetic"},
+      {"X2",{2},false,{},true,cost,"synthetic"}};
+    Request req{1000,standard_pressure,{1},{"X","X2"}};
+    if(tv) {req.pressure_Pa=0;req.volume_m3=gas_constant*1000/standard_pressure;}
+    req.allow_negligible_traces=true;
+    for(int order=0;order<2;++order) {
+      const auto r=solve_with_iteration_limit(req,data,20);
+      near(amount(r,"X"),1.,1e-10,"neutral cluster atom balance");
+      near(r.pressure_Pa/standard_pressure,1.,1e-10,"neutral cluster pressure");
+      check(r.max_kkt_residual<=1e-8,"neutral cluster stationarity");
+      const auto& dimer=r.amounts[order?0:1];
+      check(dimer.name=="X2" && dimer.trace==(cost==6000.),"wrong dimer trace status");
+      near(dimer.trace ? dimer.log_trace_moles : std::log(dimer.moles),-cost,1e-9,"dimer chemical potential");
+      std::reverse(req.candidates.begin(),req.candidates.end());
+    }
+    req.allow_negligible_traces=false;
+    if(cost==6000.)rejects([&]{solve(req,data);},"strict mode accepted a dimer trace");
+  }
+}
 static void multiple_solid_balance_tests() {
   // At zero potentials, the three oxides are saturated. Their common
   // oxygen balance must hold even when the vapor cannot change a unit
@@ -1288,6 +1312,7 @@ int main() { try {
   inactive_binary_condensate_tests();
   stoichiometric_trace_condensate_tests();
   trace_solid_in_molecular_vapor_tests();
+  neutral_cluster_seed_tests();
   multiple_solid_balance_tests();
   budget_tests(d);
   // ASTRA EXAMPLE1 neutral approximation: 20% CO2 / 80% O2 at 0.01 MPa.
@@ -1678,8 +1703,8 @@ int main() { try {
   try { (void)solve(Request{1000,100000,{0,1,0,0},{"H","Hnear"}},{a,rounded_trace}); }
   catch(const std::runtime_error& e) { final_subnormal=std::string(e.what()).find("underflow in converged state for Hnear")!=std::string::npos; }
   check(final_subnormal,"subnormal converged species must be rejected");
-  // DOS can explicitly retain a trace marker. A resolved monatomic gas
-  // must bound the neglected atoms even in a projected material balance.
+  // DOS can explicitly retain a trace marker. For a single element
+  // either the atom or its dimer suffices to bound the omitted amount.
   for(const auto& trace:{unavailable_trace,rounded_trace}) {
     Request req{1000,standard_pressure,{0,1},{"H",trace.name}};
     req.allow_negligible_traces=true;
@@ -1689,7 +1714,13 @@ int main() { try {
     check(json(marked).find("\"amount_mol\":null,\"trace\":true")!=std::string::npos,"trace reported as zero");
     Species dimer{"H2",{0,2},false,{},true,0,"synthetic"};
     req.candidates.front()="H2";
-    rejects([&]{(void)solve(req,{dimer,trace});},"unbounded trace was ignored");
+    const auto molecular=solve(req,{dimer,trace});
+    near(amount(molecular,"H2"),.5,1e-10,"trace changed the dimer balance");
+    check(molecular.amounts[1].trace && molecular.max_kkt_residual<=1e-8,"missing trace above a neutral dimer");
+    near(molecular.amounts[1].log_trace_moles,marked.amounts[1].log_trace_moles-std::log(2.),1e-9,
+         "trace did not use molecular gas moles");
+    req.allow_negligible_traces=false;
+    rejects([&]{(void)solve(req,{dimer,trace});},"strict mode accepted a trace above a dimer");
   }
   {
     Species small{"Hsmall",{0,1},false,{},true,650,"synthetic"};
