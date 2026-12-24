@@ -4690,17 +4690,19 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                             const BasFallback bas{&*prepared.elements,table_del_identities};
                             resolve_dos_species(job,nasa_overlay->identities(),fallback,active_selection_budget,
                                                 table_del_identities.empty() ? nullptr : &bas);
-                            // Both lookups validated the elements, order and phase of
-                            // the same DEL entries. A replacement can keep a different
-                            // numerical spelling in NASA, e.g. Xe02 instead of Xe2.
+                            // Both lookups validated the same formula, atom order, charge
+                            // and phase. A gas can have a padded index (Xe02), and NASA
+                            // can split one BAS condensate into consecutive phases.
+                            // expanded_exclusions below removes every resolved phase.
                             bool same_del=fallback.excluded_species.size()==result.excluded_species.size();
                             for(size_t j=0;same_del && j<result.excluded_species.size();++j) {
                                 const auto& from=result.excluded_species[j];
                                 const auto& to=fallback.excluded_species[j];
                                 if(from==to || nasa_overlay->candidate_name(from)==to)continue;
                                 const auto& entry=job.exclusions.at(j);
-                                same_del=!entry.condensed && !entry.charge && !entry.electron &&
-                                         formula_spelling(from)==formula_spelling(to);
+                                same_del=!entry.charge && !entry.electron &&
+                                         catalog_formula_matches(to,entry.condensed,0,formula_spelling(
+                                             entry.condensed ? from.substr(0,from.find('(')) : from));
                             }
                             const bool same_fix=std::equal(result.fixed_species.begin(),result.fixed_species.end(),
                                 fallback.fixed_species.begin(),fallback.fixed_species.end(),[&](const auto& from,const auto& to) {

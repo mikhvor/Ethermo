@@ -1071,6 +1071,27 @@ void check_incomp_tables(const std::filesystem::path& path={}) {
                 check(matches==(fixed_amount>0?1u:0u),"Incomp lost FIX or ignored DEL after a base switch");
             }
         };
+        // BAS uses a single (c) entry. NASA can have a different label or
+        // several consecutive phases. DEL excludes all of them, but no gas.
+        for(const std::string atom:{"C","Na","Mg"}) {
+            const auto body=",["+atom+"]=1,[Ar]=1,DEL=K*"+atom+";\nAr,300,1750,40,5,0,0,0,0,0,0;\nEND";
+            const auto grid=run(prefix+"1000,9000,1100"+body);
+            check(grid.points.size()==3 && grid.excluded_species==std::vector<std::string>{atom+"(c)"},
+                  "lost BAS condensate exclusion");
+            for(std::size_t i=0;i<3;++i) {
+                const auto& pt=grid.points[i];
+                const auto& state=direct_state(pt);
+                const auto solo=run(prefix+std::to_string(int(state.temperature_K))+body);
+                check(pt.incomp_bas==(i!=1) && (i!=1 || warned(pt,"NASA")) &&
+                      state.properties.enthalpy_J==direct_state(solo.points.at(0)).properties.enthalpy_J &&
+                      pt.candidates==solo.points.front().candidates &&
+                      std::any_of(state.amounts.begin(),state.amounts.end(),[&](const auto& a){
+                          return a.name==atom && !a.condensed && a.moles>0;
+                      }) && std::none_of(state.amounts.begin(),state.amounts.end(),[](const auto& a){
+                          return a.condensed;
+                      }),"DEL did not follow the condensed phase across Incomp bases");
+            }
+        }
         const std::string feed=",[Na]=1,[Cl]=1,[Ar]=1";
         const std::string fit=",800,9500,50,5,0,0,0,0,0,-20000;\nEND";
         const auto padded=";\nK*Na01Cl"+fit;
