@@ -39,6 +39,7 @@ struct ShockSegmentSearch {
     // Every exact boundary remains unsearched, irrespective of segment results.
     bool interrupted{};
     std::string stop_reason;
+    bool skipped_missing_elements{};
 };
 
 // Diagnostic only. Never certifies a complete solution or stable phases.

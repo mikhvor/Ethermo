@@ -7,8 +7,34 @@
 #include <sstream>
 #include <set>
 #include <stdexcept>
+#include <utility>
 
 namespace ethermo {
+namespace {
+// A temperature gap is known before any pressure trial. Do not classify a
+// permanently missing carrier, numerical failure or balance error as a gap.
+std::string missing_carriers(const ElementVector& feed,const ShockTemperaturePlan& plan,
+                             const ShockTemperatureCoverage& coverage,bool allow_condensed) {
+    if(coverage.unavailable.empty())return {};
+    std::bitset<element_count> missing,elsewhere;
+    for(std::size_t e=0;e<element_count;++e)if(feed[e]>0)missing.set(e);
+    for(auto k:coverage.available) {
+        const auto& row=plan.species.at(k);
+        if(allow_condensed || !row.condensed)missing &= ~row.elements;
+    }
+    if(missing.none())return {};
+    for(auto k:coverage.unavailable) {
+        const auto& row=plan.species.at(k);
+        if(!row.synthetic && (allow_condensed || !row.condensed))elsewhere |= row.elements;
+    }
+    if((missing & elsewhere)!=missing)return {};
+    std::string message="В этом интервале нет веществ с данными для";
+    for(std::size_t e=0;e<element_count;++e)
+        if(missing.test(e))message+=" "+std::string(element_symbols[e]);
+    return message;
+}
+}
+
 ShockPSSearch search_shock_ps(const ShockRequest& input, bool extend_if_missing,
     const std::vector<std::string>& exclusions, const std::vector<Species>& catalog,
     const CalculationBudget& budget, std::optional<std::array<double,2>> extension_bounds) {
@@ -28,6 +54,8 @@ ShockPSSearch search_shock_ps(const ShockRequest& input, bool extend_if_missing,
         budget.checkpoint();
         if(input.require_complete_gases && !coverage.unavailable.empty())
             throw std::runtime_error("Inbibl: нет данных для "+plan.species.at(coverage.unavailable.front()).name);
+        if(auto gap=missing_carriers(input.element_moles,plan,coverage,true);!gap.empty())
+            throw std::runtime_error(gap);
         auto q=input;
         q.minimum_K=lo;q.maximum_K=hi;q.budget=&budget;
         q.check_boundary=lo==hi;
@@ -61,6 +89,7 @@ ShockPSSearch search_shock_ps(const ShockRequest& input, bool extend_if_missing,
     const auto same_set=[&](const auto& item){return item.coverage.available==ids;};
     bool simple=(!input.require_complete_gases || first.coverage.unavailable.empty()) &&
         !tiny(input.minimum_K,input.maximum_K) && !ids.empty() &&
+        missing_carriers(input.element_moles,main,first.coverage,true).empty() &&
         std::all_of(main.boundaries.begin(),main.boundaries.end(),same_set) &&
         std::all_of(main.segments.begin(),main.segments.end(),same_set) &&
         std::none_of(ids.begin(),ids.end(),[&](auto i){return main.species[i].condensed;});
@@ -224,6 +253,12 @@ ShockSegmentSearch search_shock_segments(const ShockRequest& input, double jump,
                 // the default electron fit may extend beyond every gas.
                 attempt.status=ShockSegmentStatus::failed;
                 attempt.error="Inbibl: нет данных для "+attempt.unavailable.front();
+                continue;
+            }
+            if(auto gap=missing_carriers(input.element_moles,plan,segment.coverage,input.allow_condensed);!gap.empty()) {
+                attempt.status=ShockSegmentStatus::failed;
+                attempt.error=std::move(gap);
+                out.skipped_missing_elements=true;
                 continue;
             }
             if (attempt.candidates.empty()) throw std::runtime_error("No available gas candidates");

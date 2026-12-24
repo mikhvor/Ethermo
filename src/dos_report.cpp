@@ -5698,6 +5698,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     point.shock_segment_search=std::move(diagnostic);
                     throw;
                 }
+                if(diagnostic.skipped_missing_elements)
+                    point.warnings.push_back("WS: пропущены участки без данных для части элементов исходного состава. Поиск неполный.");
                 if(private_shock && std::any_of(diagnostic.attempts.begin(),diagnostic.attempts.end(),[](const auto& a) {
                     return !a.unavailable.empty();
                 }))point.warnings.push_back("WS: пропущены участки без данных для всех подходящих газов частной таблицы.");

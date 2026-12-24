@@ -2,6 +2,7 @@
 
 #include "thermo.hpp"
 #include <array>
+#include <bitset>
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -23,6 +24,7 @@ struct ShockTemperatureSpecies {
     int charge{};
     bool synthetic{}; // Explicitly retained but unavailable for NASA calculations.
     std::vector<std::array<double, 2>> intervals_K;
+    std::bitset<element_count> elements{};
 };
 
 // Indices refer to ShockTemperaturePlan::species. Availability means only

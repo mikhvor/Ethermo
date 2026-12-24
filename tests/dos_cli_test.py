@@ -3638,6 +3638,30 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     ws_default=parsed(job(ws_input),0)
     assert ws_default["status"]=="complete" and "shock_segment_search" not in ws_default["points"][0]
     assert abs(ws_default["points"][0]["result"]["tp_result"]["temperature_K"]-1099.5558632088332)<.1
+    # After DEL only the diatomic molecule carries Cl or Na. Its upper
+    # table ends at 6000 K. For a known gap there is no pressure scan.
+    for extra in ("", "<NoSol"):
+        for gas,element,energy,target,pressure in (("Cl2","Cl",600,2343.14553,335782.18),
+                                                ("Na","Na",750,2574.90781,353286.93)):
+            source=f"<Noion<Shock{extra}>P=.1,I={energy},V=2.5,WS=500,(98%Ar),(2%{gas}),DEL={element};"
+            doc=parsed(job(source),3)
+            point,=doc["points"]
+            assert doc["status"]=="partial" and any("части элементов" in w for w in point["warnings"])
+            search=point["shock_segment_search"]
+            assert not search["interrupted"] and not search["complete"]
+            high=search["segments"][-1]
+            assert high["status"]=="failed" and high["candidates"]==["Ar"] and "pressure_trace" not in high
+            assert high["error"].endswith(" "+element)
+            root,=[s for s in search["segments"] if s["status"]=="found"]
+            tp=root["result"]["tp_result"]
+            assert abs(tp["temperature_K"]-target)<.003 and abs(tp["pressure_Pa"]-pressure)<1
+            assert {s["name"] for s in tp["species"]}=={"Ar",element+"2"}
+            assert abs(root["result"]["particle_velocity_jump_m_s"]-500)<.01
+    ps=parsed(job("<Noion<Shock>P=.1,I=2300,V=2.5,PS=.3,(98%Ar),(2%Cl2),DEL=Cl;"),3)
+    point,=ps["points"]
+    assert abs(point["result"]["tp_result"]["temperature_K"]-5976.725)<.01
+    assert any("данными для Cl" in w for w in point["warnings"])
+    assert not any("Element balance failed" in w for w in point["warnings"])
     # A full scan can miss WS with valid energy roots. Keep searching lower segments.
     for feed, t_dos, p_dos in (("(80%N2),(20%O2)", 1162.1, 287783),
                                ("(100%N2)", 1154.95, 289805),

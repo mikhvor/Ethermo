@@ -103,6 +103,22 @@ int main(){try{
   catch(const CalculationCancelled& ex){expired=ex.reason()==CalculationCancelled::Reason::deadline;}
   check(expired,"PS preserved a completed root after a late timeout");
  }
+ // A missing fit can be ruled out without dispatching a pressure scan.
+ // A DEL which removes the last carrier everywhere is still an error.
+ {
+  auto limited=h;
+  limited.intervals[0].maximum_K=420;
+  const auto scan=search_shock_segments(q,du,{}, {limited},budget);
+  check(scan.skipped_missing_elements && !scan.interrupted && scan.attempts.size()==2 &&
+        scan.attempts[1].status==ShockSegmentStatus::failed && !scan.attempts[1].pressure_trace &&
+        scan.attempts[1].error.find(" H")!=std::string::npos,"missing WS carrier sent to solver");
+  check(scan.attempts[0].status==ShockSegmentStatus::found &&
+        std::abs(scan.attempts[0].result->state.tp_result.temperature_K-400)<.001,
+        "missing upper carrier blocked lower WS solution");
+  const auto removed=search_shock_segments(q,du,{"H"}, {limited},budget);
+  check(removed.interrupted && !removed.skipped_missing_elements && !removed.attempts[0].result,
+        "permanently missing carrier treated as a temperature gap");
+ }
  auto manual=q;manual.candidates={"H"};bool rejected=false;
  try{(void)search_shock_segments(manual,du,{},std::vector<Species>{h},budget);}catch(const std::runtime_error&){rejected=true;}
  check(rejected,"manual candidates silently replaced");
