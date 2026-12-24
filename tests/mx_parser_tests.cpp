@@ -114,6 +114,12 @@ void check_short_coefficients(const DosJob& example){
   reject(prefix+"1$2$3,k*K;");
  }
  reject(source+'\0'+"extra");
+ const std::string table="P=.1,T=900,[He]=1,[K]=1,[Na]=1,MX1=K*K,K*Na;\nHe,200,6000,45,5,0,0,0,0,0,0;\n";
+ const auto overlay=parse_dos("<Noion<Incomp>"+table+"END");
+ check(overlay.astra_overlay_database && overlay.mixtures.size()==1 && overlay.astra_user_species->size()==1,
+       "lost MX in Incomp END");
+ reject("<Noion<Incomp>"+table+"ENDEND");
+ reject("<Noion<Inbibl>"+table+"ENDEND");
  reject("<Noion<Incomp>P=.1,T=1300,[Na]=1,MX1=k*Na; comment");
  reject("<Noion<Inbibl>P=.1,T=1300,[Na]=1,MX1=k*Na; comment");
 }

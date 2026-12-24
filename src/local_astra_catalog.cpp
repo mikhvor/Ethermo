@@ -687,7 +687,9 @@ static void load_mx_catalog(DosJob& job,const fs::path& file) {
 }
 
 std::vector<ElementVector> incomp_bas_inventories(const DosJob& job) {
-    if(!job.astra_overlay_database || !job.astra_user_species || (!ordinary_or_fuel_equilibrium(job) && !job.shock && !astra_table_nozzle(job)))return {};
+    if(!job.astra_overlay_database || !job.astra_user_species)return {};
+    if(!job.mixtures.empty())return mx_bas_inventories(job);
+    if(!ordinary_or_fuel_equilibrium(job) && !job.shock && !astra_table_nozzle(job))return {};
     if(job.composition_points.empty())return bas_inventories(job);
     std::vector<ElementVector> feeds;
     for(std::size_t i=0;i<job.composition_points.size();++i) {

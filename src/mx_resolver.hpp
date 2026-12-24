@@ -16,6 +16,9 @@ struct MXCatalogScope {
     std::vector<ElementVector> free_feeds;
     std::set<std::string> inactive;
 };
+// A matching Incomp row can supply the properties of a missing BAS
+// component. The solution still needs an independently identified phase.
+std::string missing_mx_overlay_component(const DosJob&,const ElementVector&,double,const CalculationBudget*);
 // Check the selected temperature, or the complete range for an inverse search.
 std::string mx_catalog_gap(const DosJob&,const DosOptions&,const MXCatalogScope&,
                            const CalculationBudget*,std::optional<double> direct_temperature = {});

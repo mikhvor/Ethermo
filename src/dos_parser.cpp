@@ -839,6 +839,15 @@ bool astra_table_nozzle(const DosJob& job) {
         (!job.nozzle_conditions_MPa.empty() || !job.nozzle_exit_pressures_MPa.empty() || job.nozzle_ratio_kind);
 }
 
+// The conditions and grid are parsed before the END marker. The final
+// validation below requires the supplement and its underlying catalog.
+static bool direct_table_mx(const DosJob& job) {
+    return !job.mixtures.empty() && !job.no_sol && without_shock_or_nozzle(job) &&
+           !job.hp && !job.uv && !job.ps && !job.vs && !has_nonideal_mx(job) &&
+           !job.installed_astra_overlay && job.local_astra_catalog_source.empty() &&
+           (job.astra_overlay_database || (job.astra_user_database && !job.astra_user_species));
+}
+
 bool supports_astra_thermo_state(const DosJob& job) {
     // An explicit catalog follows the FUEL/OX conditions. It determines
     // the product source only after the parser has read END or ENDEND.
@@ -853,7 +862,8 @@ bool supports_astra_thermo_state(const DosJob& job) {
         !job.no_sol && job.mixtures.empty() && job.fixed_species.empty() && supports_shock_grid(job);
     const bool table_nozzle=astra_table_nozzle(job) && !job.no_sol && !job.tv && !job.uv && !job.ps && !job.vs &&
         job.mixtures.empty() && job.fixed_species.empty();
-    if (!table_shock && !table_nozzle && !fuel_table && !ordinary_dos_conditions(job)) return false;
+    const bool direct_mx=direct_table_mx(job);
+    if (!table_shock && !table_nozzle && !fuel_table && !direct_mx && !ordinary_dos_conditions(job)) return false;
     // The parser checks the grid before the table determines ionization.
     if (job.astra_user_species && !job.ionized && has_charged_fix(job))return false;
     if(job.ionized) {
@@ -863,7 +873,7 @@ bool supports_astra_thermo_state(const DosJob& job) {
            std::none_of(job.astra_user_species->begin(),job.astra_user_species->end(),
                         [](const Species& row){return row.charge>0;})))return false;
     }
-    if (table_nozzle && !job.hp)return job.temperature_K>0 && !job.energy_series_override;
+    if ((table_nozzle && !job.hp) || direct_mx)return job.temperature_K>0 && !job.energy_series_override;
     if (fuel_table && !job.hp && !job.uv && !job.ps && !job.vs)
         return !job.energy_series_override && job.temperature_K>0;
     if (ordinary_dos_temperature_state(job)) return true;
@@ -1031,8 +1041,8 @@ static bool valid_grid_axes(const DosJob& job,bool single) {
 
 // MX and NoSol change how phases are selected within each point.
 static bool phase_grid_mode(const DosJob& job) {
-    if (!ordinary_conditions_except_nosol(job,true) || job.astra_user_database || job.astra_overlay_database)
-        return false;
+    if(!ordinary_conditions_except_nosol(job,true))return false;
+    if((job.astra_user_database || job.astra_overlay_database) && !direct_table_mx(job))return false;
     if (job.no_sol) return job.mixtures.empty();
     return !job.mixtures.empty() &&
         std::all_of(job.fixed_species.begin(),job.fixed_species.end(),[](const auto& f){
@@ -1698,7 +1708,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
                             (!fuel_input || fuel_grid);
     if(!mole_variables.empty()) {
         if(components_used)fail("Выберите один способ задания серии N. Переменные количества элементов в молях нельзя смешивать с массовыми порциями.");
-        const bool phase_series=syntax==DosFormulaSyntax::astra && !table_header && phase_grid_mode(j);
+        const bool phase_series=syntax==DosFormulaSyntax::astra && phase_grid_mode(j);
         // A nozzle consumes the same normalized chamber feed as an
         // ordinary P,T or P,I grid, independently of the outlet list.
         const bool nozzle_series=chamber_grid && !fuel_input;
@@ -1711,7 +1721,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     }
     // Repeated assignments extend one axis, also for FUEL/OX with MX.
     const bool list_axes=allow_continuation || j.shock || fuel_input || chamber_grid ||
-        (plain_state && !table_header && phase_grid_mode(j));
+        (plain_state && phase_grid_mode(j));
     if(repeated_axis && !list_axes)fail("duplicate state variable");
     // NoSol changes phase selection after the feed has been normalized.
     // Keep individual mass portions (and their energies) in the source.
@@ -1723,7 +1733,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     const bool flow_portions=syntax==DosFormulaSyntax::astra && (j.shock || chamber_grid);
     // MX groups describe products. As in a variable N row, combine the
     // atoms of all positive feed portions independently of these groups.
-    const bool mx_portions=syntax==DosFormulaSyntax::astra && !table_header && plain_state && !j.mixtures.empty();
+    const bool mx_portions=syntax==DosFormulaSyntax::astra && plain_state && !j.mixtures.empty();
     const bool special_portions=nosol_portions || flow_portions || mx_portions;
     if(repeated_component && !ordinary_portions && !special_portions)fail("duplicate formula");
     if(zero_literal_portion && !(pt && ordinary && !j.ionized)) {
@@ -2196,6 +2206,7 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax,std::vector<siz
     const auto extent = astra_job_catalog_extent(records,*header.terminator);
     auto block = parse_astra_thermo_block(std::string(records.substr(0,extent)),*header.terminator,&job.warnings);
     const bool overlay = block.terminator == AstraRecordTerminator::end;
+    if(!job.mixtures.empty() && !overlay)throw std::runtime_error("MX: для определения фаз нужна основная база. Используйте Incomp с END.");
     auto& data = block.species;
     if(header.nosol) {
         // END can add condensates from the base. For ENDEND, inspect the

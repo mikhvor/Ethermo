@@ -651,7 +651,7 @@ static IdealTPResult solve_mx_pure_phases(const IdealTPRequest& input,bool ioniz
 // components is sufficient only if the resulting gas excludes the
 // solution as well. Test its full partition sum, not just each component.
 static std::optional<IdealTPResult> retry_mx_binary(const IdealTPRequest& input,bool ionized,
-        std::optional<double> volume,const std::vector<Species>& data) {
+        std::optional<double> volume,const std::vector<Species>& data,bool use_bas) {
     auto pure=input;
     pure.condensed_groups.clear();
     const auto& groups=input.condensed_groups;
@@ -689,7 +689,7 @@ static std::optional<IdealTPResult> retry_mx_binary(const IdealTPRequest& input,
     }
     // With NASA the pure state only supplies a seed. Recheck the
     // complete solution model, even when both components disappeared.
-    if(seed_only || &data==&nasa_species() || !detail::stable_without_binary(out.result,offset,data,input.budget)) {
+    if(seed_only || !use_bas || !detail::stable_without_binary(out.result,offset,data,input.budget)) {
         if(volume)return {};
         try {
             return ionized ? detail::retry_ion_ideal_tp(input,data,out.result) :
@@ -4079,8 +4079,10 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                         continue;
                     }
                     if(!inverse_table)single_free=free;
-                    const auto missing=astra_catalog->missing_overlay_fit(free,overlay_constraints,std::min(lo,hi),hi,
+                    auto missing=astra_catalog->missing_overlay_fit(free,overlay_constraints,std::min(lo,hi),hi,
                         allow_incomp_nickel ? &single_point_warnings : nullptr);
+                    if(missing.empty() && !job.mixtures.empty())
+                        missing=missing_mx_overlay_component(job,free,hi,&external_budget);
                     if(!missing.empty()) {
                         incomp_fallback="Недостаточно данных для "+missing+".";
                         break;
@@ -4597,7 +4599,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
         result.warnings.push_back("Tfr без Frex игнорируется.");
     if(job.shock)result.warnings.push_back(job.shock_velocity_m_s?"Ударная волна: WS трактуется как перепад скоростей вещества по проверенным опытам ASTRA для одной смеси; общая эквивалентность не установлена.":"Ударная волна: равновесие по заданному давлению за фронтом; соответствие трактовки PS версии ASTRA полностью не подтверждено.");
     if(has_nozzle)result.warnings.push_back(has_tfr?"Сопло: после достижения Tfr состав замораживается; состояния между пробами и единственность не подтверждены.":job.frozen_nozzle?(has_throat?"Сопло: состав замораживается в наблюдаемом критическом сечении; выход не является равновесным. Единственность и существование течения не подтверждены.":"Сопло: состав замораживается в камере; состояние выхода не является равновесным. Горло и существование течения не подтверждены."):has_throat?"Сопло: критическое сечение определяется как локальный максимум расхода; глобальная единственность, существование течения и состояние между пробами не подтверждены.":"Сопло: равновесное расширение при заданном давлении; горло, существование течения и состояние между пробами не подтверждены.");
-    if(has_mx && !empirical_mx)result.warnings.push_back(job.mx_catalog ?
+    if(has_mx && !empirical_mx)result.warnings.push_back(job.mx_catalog || job.astra_overlay_database ?
         "MX1/MX2: предполагается идеальный раствор. Объём конденсата не учитывается. Время расчёта ограничено." :
         "MX1/MX2: предполагается идеальный раствор; данные NASA и нулевой объём конденсата не гарантируют совпадения с ASTRA. Время расчёта ограничено.");
     if(empirical_mx)result.warnings.push_back("Экспериментальный бинарный MX: формула по ограниченным опытам DOS расходится с инструкцией; правило включения коэффициентов неизвестно. Устойчивость, другие корни и полная совместимость с ASTRA не установлены; база ограничена. H/S доступны только как ограниченные экспериментальные оценки; G/Cp не рассчитаны.");
@@ -4955,9 +4957,11 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 std::optional<DosResult> overlay_fallback;
                 if(point.incomp_bas) {
                     const auto& supported=job.incomp_base->supported_compositions;
-                    const auto missing=!supported.empty() && !supported.at(prepared.composition_index)
+                    auto missing=!supported.empty() && !supported.at(prepared.composition_index)
                         ? "состава" : astra_catalog->missing_overlay_fit(free_elements,result,t,t,
                             allow_incomp_nickel ? &point.warnings : nullptr);
+                    if(missing.empty() && has_mx)
+                        missing=missing_mx_overlay_component(job,free_elements,t,active_selection_budget);
                     if(!missing.empty()) {
                         point.incomp_bas=false;
                         point.warnings.push_back("Incomp: в ASTRA.BAS не хватает данных для "+missing+
@@ -5621,6 +5625,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 }
                 auto input=ideal;input.temperature_K=temperature;
                 const auto solve_free=[&](double pressure,std::optional<double> probe_volume) {
+                    const bool use_bas=mx_bas || point.incomp_bas;
                     input.pressure_Pa=pressure;
                     const auto pure_phases=[&] {
                         try {
@@ -5648,7 +5653,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     // and apply their original MX group numbers below.
                     if(pure)return pure_phases();
                     const auto activities=[&]() -> std::optional<IdealTPResult> {
-                        if(!mx_bas || input.pinned_feed)return {};
+                        if(!use_bas || input.pinned_feed)return {};
                         try {
                             return detail::binary_activity_retry(input,point_data,job.ionized,
                                                                  probe_volume,solve_mx_pure_phases);
@@ -5679,18 +5684,18 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                         // the carrier. No other condensate is required.
                         const bool binary_carrier=carrier && input.condensed_groups.size()==1 &&
                             input.condensed_groups.front().size()==2;
-                        if(!mx_bas && (&point_data!=&nasa_species() || (!carrier && !coupled)))throw;
+                        if(!use_bas && ((&point_data!=&nasa_species() && !job.astra_overlay_database) || (!carrier && !coupled)))throw;
                         // Try a single pure-phase solve at the requested volume first.
                         // Repeating it for each pressure can exhaust the whole series.
-                        auto verified=mx_bas || !probe_volume ?
-                            retry_mx_binary(input,job.ionized,probe_volume,point_data) : std::nullopt;
+                        auto verified=use_bas || !probe_volume ?
+                            retry_mx_binary(input,job.ionized,probe_volume,point_data,use_bas) : std::nullopt;
                         if(verified)solved=std::move(*verified);
                         else if(probe_volume && (coupled || binary_carrier || (carrier && !fixed_solids.empty()))) {
                             IdealTVRequest tv{temperature,*probe_volume,input.element_moles,input.gas_species,
                                               input.condensed_groups,mx_budget.get(),input.pinned_feed,allow_traces};
                             solved=detail::solve_mx_tv_with_retry(tv,point_data,job.ionized,
                                 [&](const IdealTPRequest& probe){
-                                    return retry_mx_binary(probe,job.ionized,std::nullopt,point_data);
+                                    return retry_mx_binary(probe,job.ionized,std::nullopt,point_data,use_bas);
                                 });
                         } else throw;
                     }

@@ -186,6 +186,29 @@ std::vector<std::pair<std::size_t,Amount>> detail::reduce_mx_gases(IdealTPReques
     }
 }
 
+std::string missing_mx_overlay_component(const DosJob& job,const ElementVector& feed,double t,
+                                         const CalculationBudget* budget) {
+    for(const auto& group:job.mixtures)for(const auto& c:group.components) {
+        if(!dos_species_compatible(c.atoms,feed))continue;
+        const auto formula=source_formula(c.source_name);
+        const auto matches=[&](const Species& row){
+            if(budget)budget->checkpoint();
+            return row.condensed && row.atoms==c.atoms && covers(row,t,budget) &&
+                   spelling(row.name.substr(0,row.name.find('(')))==formula;
+        };
+        const auto locate=[&](const auto& rows)->const Species* {
+            const auto found=std::find_if(rows.begin(),rows.end(),matches);
+            return found==rows.end()?nullptr:&*found;
+        };
+        // A user row keeps priority even when NASA cannot certify its
+        // phase. The point must report that ambiguity on either base.
+        if(locate(*job.astra_user_species))continue;
+        const auto* row=locate(job.incomp_base->rows);
+        if(!row || bas_phase(*row,t,t,budget).empty())return "компонента MX "+c.source_name+" или его фазы";
+    }
+    return {};
+}
+
 std::string mx_catalog_gap(const DosJob& job,const DosOptions& opts,const MXCatalogScope& scope,
                            const CalculationBudget* budget,std::optional<double> direct_temperature) {
     const auto& catalog=job.mx_catalog->species;
@@ -333,6 +356,9 @@ ResolvedDosMixtures resolve_dos_mixtures(const DosJob& job,double t,const Elemen
             if(at_temperature.empty())throw std::runtime_error("MX component has no data at requested temperature: "+component.source_name);
             if(at_temperature.size()!=1)throw std::runtime_error("MX component has ambiguous phases at requested temperature: "+component.source_name);
             const auto& chosen=*at_temperature.front();
+            if(job.astra_overlay_database && chosen.reference==astra_text_reference &&
+               bas_phase(chosen,t,t,budget).empty())
+                throw std::runtime_error("MX Incomp: по NASA не удалось однозначно определить фазу "+component.source_name+".");
             if(!resolved_names.insert(chosen.name).second)throw std::runtime_error("Duplicate resolved MX species: "+chosen.name);
             resolved.species.push_back(chosen.name);
             result.source_to_catalog.emplace_back(component.source_name,chosen.name);
@@ -342,7 +368,11 @@ ResolvedDosMixtures resolve_dos_mixtures(const DosJob& job,double t,const Elemen
             std::string kind;
             for(const auto& name:resolved.species) {
                 checkpoint();
-                const std::string current=job.mx_catalog && &data==&job.mx_catalog->species ?
+                // The merged catalog may contain a BAS condensate or a
+                // single name combining several NASA temperature ranges.
+                // Neither spelling alone distinguishes a liquid from a solid.
+                const bool lookup=job.astra_overlay_database || (job.mx_catalog && &data==&job.mx_catalog->species);
+                const std::string current=lookup ?
                     bas_phase(find_species(data,name),t,t,budget) : phase_kind(name,&data==&nasa_species());
                 if(current.empty())throw std::runtime_error("MX component phase state is unknown: "+name);
                 if(!kind.empty() && kind!=current)throw std::runtime_error("MX mixes liquid and solid phases");

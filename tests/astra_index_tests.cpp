@@ -898,6 +898,74 @@ void check_incomp_tables(const std::filesystem::path& path={}) {
               std::abs(nasa_properties(row,1000).cp_J_mol_K-5*4.184)<1e-10,
               "catalog displaced a user-supplied gas fit");
     };
+    {
+        const std::string mix=",[He]=1,[K]=1,[Na]=1,MX1=K*K,K*Na;";
+        const std::string helium="\nHe,200,6000,45,5,0,0,0,0,0,0;\nEND";
+        const std::string start="<Noion<Incomp>P=.1,T=";
+        const auto report=run(start+"900"+mix+helium);
+        const auto& p=report.points.at(0);
+        const auto& state=direct_state(p);
+        check(report.status=="partial" && p.incomp_bas==!path.empty() &&
+              std::abs(amount(state,path.empty()?"Na(L)":"Na(c)")-(path.empty()?14.59424:14.59607))<.0001 &&
+              std::abs(state.properties.enthalpy_J/1000-(path.empty()?1125.592:1121.706))<.01,
+              "Incomp lost the helium replacement or the MX liquid phases");
+        const auto replay=run(start+"900"+mix+helium,p.candidates);
+        check(amounts(report)==amounts(replay),"replaying the MX products changed their source");
+        const auto grid=run("<Noion<Incomp>P=.1,.2,T=800,T=900,[He]=N0,N0=1,2,[K]=1,[Na]=1,"
+                            "MX1=K*K,K*Na;"+helium);
+        check(grid.points.size()==8,"incomplete Incomp MX grid");
+        for(const auto& item:grid.points) {
+            check(item.incomp_bas==!path.empty(),"MX grid changed its underlying database");
+            (void)direct_state(item);
+        }
+        const auto liquid=run(start+"700,900,1100,900"+mix+"\nK*Na,800,1000,40,5,0,0,0,0,0,0;\nEND");
+        check(liquid.points.size()==4 &&
+              std::abs(amount(direct_state(liquid.points[0]),"Na(c)")-(path.empty()?15.122019:15.122008))<1e-6 &&
+              std::abs(amount(direct_state(liquid.points[1]),"Na(c)")-15.12926)<.00001 &&
+              amount(direct_state(liquid.points[2]),"Na(c)")==0 &&
+              amount(direct_state(liquid.points[1]),"Na(c)")==amount(direct_state(liquid.points[3]),"Na(c)"),
+              "MX liquid replacement did not respect its interval");
+        const auto melt=run(start+"371.01,900"+mix+"\nK*Na,300,1000,40,5,0,0,0,0,0,0;\nEND");
+        check(!melt.points.at(0).error.empty() && melt.points[0].error.find("K*Na")!=std::string::npos &&
+              melt.points[1].error.empty(),"ambiguous user phase must only block the affected temperature");
+        for(const bool supplied:{false,true}) {
+            const auto cation=run("<Ion<Incomp>P=.1,T=900"+mix+"\n+1*K,200,6000,35,5,0,0,0,0,0,10000;\n"+
+                                  (supplied?"ЭЛ.ГAЗ,200,6000,35,5,0,0,0,0,0,0;\n":"")+"END");
+            const auto& pt=cation.points.at(0);
+            std::map<std::string,std::string> sources;
+            for(const auto& row:pt.ion_species_sources)sources.emplace(row.species,row.source);
+            check(amount(direct_state(pt),"e-")>0 && sources.at("K+")=="Incomp" &&
+                  sources.at("e-")==(supplied?"Incomp":"ASTRA.4/pc"),
+                  "a user cation must use the supplied electron or the ASTRA electron");
+        }
+        const auto limits=run(start+"900,2300,900"+mix+helium);
+        check(limits.points.size()==3 && !limits.points[1].incomp_bas && !limits.points[1].error.empty() &&
+              limits.points[2].incomp_bas==!path.empty() &&
+              direct_state(limits.points[2]).properties.enthalpy_J==state.properties.enthalpy_J,
+              "missing phase data must not change either neighbouring point");
+        for(const auto* coord:{"P=.1","V=1"}) {
+            const auto ion=run(std::string("<Ion<Incomp>")+coord+",T=900,1000,1200,FIX=+1*K-.1"+mix+helium);
+            check(ion.points.size()==3,"incomplete charged MX series");
+            for(const auto& item:ion.points) {
+                const auto& result=direct_state(item);
+                double charge=0;
+                for(const auto& a:result.amounts)charge+=a.moles*a.charge;
+                check(std::abs(amount(result,"K+")-.1)<1e-12 && std::abs(charge)<1e-10 &&
+                      (path.empty() || std::abs(amount(result,"e-")-.1)<1e-6),
+                      "MX overlay lost a fixed ion or charge balance");
+                std::map<std::string,std::string> sources;
+                for(const auto& row:item.ion_species_sources)sources.emplace(row.species,row.source);
+                check(sources.at("He")=="Incomp" && sources.at("e-")==
+                      (path.empty()?"NASA9_pinned":"ASTRA.4/pc"),"incorrect MX electron source");
+            }
+        }
+        const auto salts=run(start+"1685,1700,1800,[He]=1,[K]=1,[Na]=1,[Cl]=2,MX1=K*K1Cl,K*NaCl;"+helium);
+        check(salts.points.size()==3,"missing chloride MX temperatures");
+        for(const auto& item:salts.points) {
+            check(item.incomp_bas==!path.empty(),"wrong base for Incomp chloride retry");
+            (void)direct_state(item);
+        }
+    }
     // The entire replacement interval sits between two of the ordinary
     // pressure probes. A liquid before the throat rules out a gas path.
     for(const std::string section:{"PA=KP","FOTH=1.1"}) {

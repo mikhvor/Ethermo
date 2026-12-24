@@ -614,7 +614,12 @@ void check_vt_catalog_states() {
         const auto fixed=parse_dos(mode+"V=.5,T=1000,[He]=1,FIX=He-.5;"+lower+upper+marker);
         check(fixed.fixed_species.size()==1 && fixed.fixed_species.front().moles_per_kg==.5,"table FIX amount");
         rejects([&]{parse_dos(mode+"V=.5,T=1000,[He]=1,FIX=+1*He-.5;"+lower+upper+marker);},"charged FIX");
-        rejects([&]{parse_dos(mode+"V=.5,T=1000,[He]=1,MX1=k*He;"+lower+upper+marker);},"");
+        const auto mx=mode+"V=.5,T=1000,[He]=1,MX1=k*He;"+lower+upper+marker;
+        if(overlay) {
+            const auto group=parse_dos(mx);
+            check(group.mixtures.size()==1 && group.astra_overlay_database && group.tv,
+                  "Incomp END must retain the MX group at fixed volume");
+        } else rejects([&]{parse_dos(mx);},"");
     }
 }
 }
