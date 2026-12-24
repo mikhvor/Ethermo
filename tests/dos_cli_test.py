@@ -4186,6 +4186,41 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         assert point["composition"]["variable_unit"] == "mol"
         assert point["composition"]["percentage_sum"] is None
         assert point["result"] == reference["points"][0]["result"]
+    # A one-component MX is a pure condensate. At fixed volume the
+    # saturated vapor must match a feed without the solution directive.
+    for charge in ("Ion","Noion"):
+        for exclude in ("",",DEL=Na2"):
+            pure=f"<{charge}>V=.01,T=1000,1200,[Na]=1{exclude}"
+            plain=parsed(job(pure+";"),0)
+            mx_only=parsed(job(pure+",MX1=K*K,K*Na;"),0)
+            for original,point in zip(plain["points"],mx_only["points"]):
+                ref=original["result"]
+                state=point["result"]
+                assert abs(state["pressure_Pa"]/ref["pressure_Pa"]-1)<1e-8
+                n={x["name"]:x["amount_mol"] for x in ref["species"]}
+                grouped=[x for x in state["species"] if x.get("solution_group")=="MX1"]
+                assert len(grouped)==1 and grouped[0]["name"]=="Na(L)" and grouped[0]["amount_mol"]>40
+                for item in state["species"]:
+                    assert abs(item["amount_mol"]-n[item["name"]])<1e-8
+    # Phase selection uses the normalized moles of each row. A zero K
+    # row must not reject the entire series when K is fixed in the gas.
+    for header,mx in (("<Noion>",",MX1=K*K,K*Na"),("<Noion<NoSol>","")):
+        for fix in ("",",FIX=K-.001"):
+            source=header+"P=.1,T=1000,1200,[K]=N0,[Na]=1,N0=1,0,1"+mx+fix+";"
+            by_moles=parsed(job(source),3 if fix else 0)
+            assert len(by_moles["points"])==6
+            for i,point in enumerate(by_moles["points"]):
+                k=(1,0,1)[i//2]
+                assert point["composition"]["variable_unit"]=="mol"
+                assert point["composition"]["variables"]=={"N0":k}
+                if k==0 and fix:
+                    assert point["status"]=="error" and "FIX" in point["error"]
+                    continue
+                single=header+f"P=.1,T={1000+200*(i%2)},"+("[K]=1," if k else "")+"[Na]=1"+mx+fix+";"
+                ref=parsed(job(single),0)["points"][0]
+                assert point["status"]=="ok" and point["result"]==ref["result"]
+        mixed=job(header+"P=.1,T=1000,[K]=N0,(100%Na),N0=1,2"+mx+";")
+        assert mixed.returncode==2 and "один способ" in mixed.stderr.decode("utf8")
     printed = job(mole_grid, "--dos-output").stdout.decode("utf8")
     assert "моль" in printed and "доли нормированы" not in printed
     for short in ("(N1%N2),(N2%O2)", "[N]=N1,[O]=N2"):

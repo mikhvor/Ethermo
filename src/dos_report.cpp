@@ -4851,9 +4851,12 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     IdealTPResult solved;
                     const bool pure=std::all_of(input.condensed_groups.begin(),input.condensed_groups.end(),
                                                 [](const auto& group){return group.size()==1;});
-                    // A fixed carrier can leave just a pure vapor and its
-                    // condensate. Solve their coexistence at V directly.
-                    if(resolved.mixtures.empty() || (pure && !point_fixed.empty()))solved=pure_phases();
+                    // A fixed carrier or an N row can leave just one
+                    // element. At saturation V cannot be inferred from P.
+                    const bool single_element=probe_volume &&
+                        std::count_if(free_elements.begin(),free_elements.end(),[](double n){return n>0;})==1;
+                    if(resolved.mixtures.empty() || (pure && (!point_fixed.empty() || single_element)))
+                        solved=pure_phases();
                     else try {
                         if(probe_volume) {
                             IdealTVRequest tv{temperature,*probe_volume,free_elements,input.gas_species,input.condensed_groups,mx_budget.get()};

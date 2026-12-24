@@ -1577,7 +1577,9 @@ DosJob Parser::parse(const AstraHeader* catalog) {
          }))));
     if(!mole_variables.empty()) {
         if(components_used)fail("Выберите один способ задания серии N. Переменные количества элементов в молях нельзя смешивать с массовыми порциями.");
-        if(!plain_state || !ordinary_dos_mode(j))fail("N: мольная серия доступна только в обычном расчёте.");
+        const bool phase_series=syntax==DosFormulaSyntax::astra && !table_header && phase_grid_mode(j);
+        if(!plain_state || (!ordinary_dos_mode(j) && !phase_series))
+            fail("N: мольная серия доступна в обычном расчёте, MX и NoSol без сопла и ударной волны.");
     }
     if(elements_used && components_used) {
         if(!ordinary_portions)fail("mixed element and mass inputs require an ordinary state");
