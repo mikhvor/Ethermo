@@ -1,5 +1,6 @@
 #include "nozzle_frozen.hpp"
 #include "nozzle_condensed_throat.hpp"
+#include "nozzle_area.hpp"
 #include "nozzle_condensed.hpp"
 #include "command.hpp"
 #include <algorithm>
@@ -593,7 +594,8 @@ FrozenTfrCriticalResult solve_nozzle_frozen_tfr_critical(const NozzleRequest& or
    if(!samples.empty() && samples.back().state)throw std::runtime_error("Tfr area scan has internal failed probe");
    samples.push_back({z,{},0});
   }
-  if(options.condensed && cold && !reached && !failed)refine_cold_edge(samples,xh,sample_at);
+  if(options.condensed && cold && !reached && !failed && !refine_cold_edge(samples,xh,sample_at))
+   throw NozzleAreaTemperatureLimit("Frex. Заданное отношение не достигнуто до нижней границы температуры.");
   if(chamber_frozen){auto s=eval(pt*(1-1e-7));const double f=jt/flux(s)/target.value-1;samples.push_back({std::log((pt*(1-1e-7))/p0),std::move(s),f});}
   else samples.push_back({xh,{},1/target.value-1});
   auto firstok=std::find_if(samples.begin(),samples.end()-1,[](const auto& s){return bool(s.state);});if(firstok==samples.end()-1)throw std::runtime_error("Tfr area scan has no successful probes");
@@ -686,6 +688,8 @@ FrozenThroatSections solve_nozzle_frozen_throat_sections(const NozzleRequest& or
     const double f=jt/s.mass_flux_kg_m2_s/target-1;
     return Sample{x,std::move(s),f};
    });
+   if(expanded && cold && !reached)
+    throw NozzleAreaTemperatureLimit("Frex. Заданное отношение не достигнуто до нижней границы температуры.");
    if(reached || expanded || (!options.automatic_bounds && !options.search))break;
    // The pressure scan is independent of an explicit temperature floor.
    if(cold && !options.automatic_bounds)break;

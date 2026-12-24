@@ -1595,6 +1595,33 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 if(sequential) point.nozzle_condition_requests=nozzle_conditions;
                 std::vector<DosNozzleSection> sections;sections.reserve(has_ratio?job.nozzle_ratio_conditions.size():nozzle_conditions.size());
                 std::optional<NozzleThroatResult> throat;
+                const auto frozen_sections=[&](auto calculate) {
+                    NozzleRequest request{inlet,0,opts.t_min,opts.t_max,1.0,active_budget};
+                    try {return calculate(request,frozen_options);}
+                    catch(const NozzleAreaTemperatureLimit&) {
+                        active_budget->checkpoint();
+                        if(!has_ratio || !default_range || chamber.temperature_K<=300)throw;
+                        // Verify the whole request in the suggested manual range.
+                        // A probe never adds sections to the original result.
+                        try {
+                            check_lower_bound(200);
+                            if(job.hp) {
+                                auto hp=single->request.hp_request;
+                                hp.minimum_K=200;
+                                hp.budget=active_budget;
+                                request.chamber.temperature_K=solve_hp(hp,data).tp_result.temperature_K;
+                            }
+                            request.minimum_K=200;
+                            std::vector<std::string> trial_warnings;
+                            FrozenSearch trial{trial_warnings};
+                            (void)calculate(request,FrozenFlowOptions{condensed_chamber,false,&trial});
+                            active_budget->checkpoint();
+                            point.warnings.push_back("Frex FOTH/DOTH. Все сечения проверены при 200–4000 К. Для получения результата задайте эти границы вручную.");
+                        } catch(const CalculationCancelled&) {throw;}
+                          catch(const std::runtime_error&) {active_budget->checkpoint();}
+                        throw;
+                    }
+                };
                 if(has_tfr && has_throat) {
                     std::vector<FrozenThroatTarget> targets;
                     if(has_ratio) {
@@ -1604,7 +1631,9 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                         }
                     } else for(const auto& pressure:nozzle_conditions)if(pressure)
                         targets.push_back({FrozenThroatTargetKind::pressure_Pa,*pressure*1e6});
-                    auto calculated=solve_nozzle_frozen_tfr_critical({inlet,0,opts.t_min,opts.t_max,1.0,active_budget},*job.freeze_temperature_K,targets,data,frozen_options);
+                    auto calculated=frozen_sections([&](const NozzleRequest& q,FrozenFlowOptions options) {
+                        return solve_nozzle_frozen_tfr_critical(q,*job.freeze_temperature_K,targets,data,options);
+                    });
                     DosFreezeTemperatureInfo info;
                     if(calculated.freeze_point) {
                         info.pressure_Pa=calculated.freeze_point->state.pressure_Pa;
@@ -1667,7 +1696,9 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                         }
                     } else for(const auto& pressure:nozzle_conditions)if(pressure)
                         targets.push_back({FrozenThroatTargetKind::pressure_Pa,*pressure*1e6});
-                    auto frozen=solve_nozzle_frozen_throat_sections({inlet,0,opts.t_min,opts.t_max,1.0,active_budget},targets,data,frozen_options);
+                    auto frozen=frozen_sections([&](const NozzleRequest& q,FrozenFlowOptions options) {
+                        return solve_nozzle_frozen_throat_sections(q,targets,data,options);
+                    });
                     const auto& critical=frozen.throat;
                     auto throat_state=critical.state;
                     for(auto& warning:throat_state.warnings) {

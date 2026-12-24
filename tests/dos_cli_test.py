@@ -3372,6 +3372,21 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         gas=f"<Noion<Frex>P=2,{initial},PA=1.99,(90%Na),(10%Ar);"
         p,=parsed(job(gas,"--t-min","300","--t-max","2000"),0)["points"]
         assert abs(p["nozzle"]["sections"][0]["exit_state"]["temperature_K"]-1796.634)<.01
+    # Suggest a colder range only after all requested sections have
+    # actually converged there. Never publish this extra trial as an exit.
+    for initial,cond,expected in (("T=1200","FOTH=2,4",242.5925),
+                                  ("I=469.25991805","DOTH=2",242.5925),
+                                  ("T=1100","DOTH=1.635306187",299.9591)):
+        below=f"<Noion<Frex>P=.2,{initial},{cond},(100%Ar);"
+        p,=parsed(job(below),3)["points"]
+        assert p["status"]=="error" and "nozzle" not in p
+        assert any("200–4000" in w for w in p["warnings"])
+        p,=parsed(job(below,"--t-min","300","--t-max","4000"),3)["points"]
+        assert p["status"]=="error" and not any("200–4000" in w for w in p.get("warnings",[]))
+        p,=parsed(job(below,"--t-min","200","--t-max","4000"),0)["points"]
+        assert abs(p["nozzle"]["sections"][-1]["exit_state"]["temperature_K"]-expected)<.01
+    failed,=parsed(job("<Noion<Frex>P=.2,T=1200,FOTH=4,8,(100%Ar);"),3)["points"]
+    assert failed.get("error") and not any("200–4000" in w for w in failed.get("warnings",[]))
     # The private table remains authoritative below the original floor,
     # including a compatible gas not listed in a manual selection.
     private_cold=("<Noion<Inbibl<Frex>P=1,T=1100,PA=KP,[Ar]=1;\n"
