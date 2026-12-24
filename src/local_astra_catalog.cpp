@@ -386,7 +386,8 @@ bool prepare_gas_exclusions(DosJob& job,const fs::path& file,std::optional<std::
     for(const auto& entry:job.exclusions)if(!entry.condensed && !entry.charge && !entry.electron) {
         formulas.push_back(entry.atoms);
         // Keep the spelling hint available even on a switch to NASA.
-        if(entry.source_name.size()==3 && formula_spelling(entry.source_name)=="KRB")
+        const auto spelling=formula_spelling(entry.source_name);
+        if(spelling=="KRB" && detail::krb_del_misspelling(spelling,entry.atoms))
             formulas.push_back(astra_formula_atoms("K1Rb"));
     }
     // A neutral DEL or a FIX can select NASA before we load any BAS

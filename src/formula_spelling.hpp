@@ -1,10 +1,12 @@
 #pragma once
+#include "elements.hpp"
 #include <charconv>
 #include <iomanip>
 #include <locale>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace ethermo {
 // Formula atoms alone cannot distinguish isomers.  Preserve atom order and
@@ -26,6 +28,17 @@ inline std::string formula_spelling(const std::string& value) {
         } else {out<<static_cast<char>(c>='a'&&c<='z'?c-'a'+'A':c);++i;}
     }
     return out.str();
+}
+namespace detail {
+// ASTRA reads KRb as Kr + B. Removing unit indices also spells the
+// correct K1Rb as KRB, so the spelling alone cannot identify the typo.
+inline bool krb_del_misspelling(std::string_view spelling,const ElementVector& atoms) {
+    if(spelling!="KRB" && spelling!="RBK")return false;
+    ElementVector expected{};
+    expected[element_index(spelling=="KRB" ? "Kr" : "Rb").value()]=1;
+    expected[element_index(spelling=="KRB" ? "B" : "K").value()]=1;
+    return atoms==expected;
+}
 }
 // Charge suffixes and phase labels are not part of an ASTRA formula.
 inline bool catalog_formula_matches(std::string name,bool condensed,int charge,const std::string& spelling) {

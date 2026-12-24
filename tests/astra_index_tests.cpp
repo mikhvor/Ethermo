@@ -224,12 +224,16 @@ void check_order(const std::string& bytes) {
           "grouping did not retain the first fit and its closed endpoint");
     const auto separate = decode_astra_bas_index(bytes, {inputs({"K"}), inputs({"Rb"})}, false, true);
     check_index(separate, {{"K", 1}, {"Rb", 1}, {"Rb2", 2}}, true);
-    for(const auto* name:{"KRb","RbK"}) {
+    for(const auto* name:{"KRb","RbK","KRb01","Rb01K01","KRb01,KRb","KRb,KRb01","Rb01K01,RbK","RbK,Rb01K01"}) {
         const auto job=parse_dos(std::string("<Noion>P=.1,T=3000,[K]=1,[Rb]=1,DEL=")+name+";");
         check_krb_error(job,grouped.species,true);
         check_krb_error(job,separate.species,false);
     }
     check_krb_error(parse_dos("<Noion>P=.1,T=3000,[Kr]=1,[B]=1,DEL=KRb;"),grouped.species,false);
+    check_krb_error(parse_dos("<Noion>P=.1,T=3000,[Kr]=1,[B]=1,DEL=KRb01;"),grouped.species,false);
+    check_krb_error(parse_dos("<Noion>P=.1,T=3000,[K]=1,[Rb]=1,DEL=K01Rb01;"),separate.species,false);
+    check_krb_error(parse_dos("<Ion>P=.1,T=3000,[K]=1,[Rb]=1,DEL=+1*Rb01K01;"),grouped.species,false);
+    check_krb_error(parse_dos("<Noion>P=.1,T=3000,[K]=1,[Rb]=1,DEL=K*Rb01K01;"),grouped.species,false);
     check_krb_error(parse_dos("<Noion>P=.1,T=3000,[K]=1,[Rb]=1,FIX=RbK-.01;"),grouped.species,false);
     check_krb_error(parse_dos("<Noion>P=.1,T=3000,[K]=1,[Rb]=1,DEL=K*RbK;"),grouped.species,false);
 }
@@ -5821,18 +5825,20 @@ void check_installed(const std::filesystem::path& path) {
         check_bromide_vapor(path);
         check_multicomponent_saturation(path);
         for(const auto* state:{"P=.1,T=3000","V=1,T=3000","P=.1,I=1500","V=1,U=1500","P=.1,S=5","V=1,S=5"}) {
-            for(const auto* name:{"KRb","RbK"}) {
+            for(const auto* name:{"KRb","RbK","KRb01,KRb","KRb,KRb01","Rb01K01,RbK","RbK,Rb01K01"}) {
                 auto job=parse_dos(std::string("<Noion>")+state+",(10%K1Rb),(90%Ar),DEL="+name+";");
                 apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
                 check(job.local_astra_catalog_source=="ASTRA.BAS","missing K/Rb catalog");
                 check_krb_error(job,nasa_species(),true);
             }
         }
-        auto corrected=parse_dos("<Noion>P=.1,T=3000,(10%K1Rb),(90%Ar),DEL=K1Rb;");
-        apply_local_astra_catalog(corrected,path.parent_path()/"data"/"unused-index-test.txt");
-        const auto excluded=execute_dos(corrected,{},nasa_species());
-        check(excluded.excluded_species==std::vector<std::string>{"KRb"} && excluded.points.size()==1 &&
-              excluded.points.front().output,"DEL=K1Rb did not remove the intended species");
+        for(const auto* name:{"K1Rb","K01Rb01"}) {
+            auto corrected=parse_dos(std::string("<Noion>P=.1,T=3000,(10%K1Rb),(90%Ar),DEL=")+name+";");
+            apply_local_astra_catalog(corrected,path.parent_path()/"data"/"unused-index-test.txt");
+            const auto excluded=execute_dos(corrected,{},nasa_species());
+            check(excluded.excluded_species==std::vector<std::string>{"KRb"} && excluded.points.size()==1 &&
+                  excluded.points.front().output,"DEL=K1Rb did not remove the intended species");
+        }
         for(const bool reverse:{false,true})for(const auto* axis:{"P=.1","V=1"}) {
             const auto variables=reverse ? "N0=0,100,N1=100,0;" : "N0=100,0,N1=0,100;";
             auto ion=parse_dos(std::string("<Ion>")+axis+",T=3000,(N0%Se),(N1%Cu),"+variables);

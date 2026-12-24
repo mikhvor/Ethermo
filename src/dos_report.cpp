@@ -1059,7 +1059,7 @@ std::unique_ptr<DosJob> skip_missing_gases(const DosJob& job,const std::vector<S
                 });
             };
             const auto spelling=item.charge ? std::string{} : formula_spelling(item.source_name);
-            const bool krb=item.source_name.size()==3 && (spelling=="KRB" || spelling=="RBK");
+            const bool krb=detail::krb_del_misspelling(spelling,item.atoms);
             if(!krb && (private_table || !known(supplied)) && !known(identities) && !known(job.inactive_bas_exclusions) &&
                (!job.incomp_base || !known(job.incomp_base->rows)) &&
                (!job.astra_user_species || !known(*job.astra_user_species)) &&
@@ -1127,7 +1127,7 @@ void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosR
             // ASTRA reads KRb as Kr+B, while RbK reverses the catalog order.
             // Only suggest a correction. Atom counts alone cannot identify isomers.
             if(std::string_view(operation)=="DEL" && !excluded.condensed && !excluded.charge &&
-               input_name.size()==3 && (spelling=="KRB" || spelling=="RBK")) {
+               detail::krb_del_misspelling(spelling,excluded.atoms)) {
                 const auto krb=astra_formula_atoms("K1Rb");
                 const bool present=job.composition_points.empty() ? dos_species_compatible(krb,job.elements) :
                     std::any_of(job.composition_points.begin(),job.composition_points.end(),[&](const auto& point){
