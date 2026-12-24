@@ -3511,6 +3511,43 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         assert gas["thermodynamic_data"]==reference["thermodynamic_data"]
         assert not gas["no_sol"]["mappings"] and not gas["no_sol"]["extrapolations"]
         assert "Замена фаз не требуется" in gas["no_sol"]["model"]
+    # NoSol resolves exclusions against gases and liquids. A missing gas
+    # or ion must not remove the other exclusions or alter the shock state.
+    air = "P=.1,I=600,V=2.5,PS=.3,(80%N2),(20%O2),DEL=N"
+    for mode,missing in (("Noion",["N3"]),("Ion",["N3","+1*N1O2"])):
+        source = f"<{mode}<NoSol<Shock>"+air
+        reference = parsed(job(source+";"),0)
+        data = parsed(job(source+","+",".join(missing)+";"),0)
+        assert reference["points"]==data["points"]
+        assert data["excluded_species"]==[{"input":"N","resolved":"N"}]
+        assert all(any(name in w and "пропущено" in w for w in data["warnings"]) for name in missing)
+        assert "N" not in data["points"][0]["candidates"]
+    inactive=parsed(job("<Noion<NoSol<Shock>P=.1,I=600,V=2.5,PS=.3,[Ar]=1,DEL=K*Na;"),0)
+    assert inactive["excluded_species"]==[{"input":"K*Na","resolved":"Na(L)"}]
+    assert inactive["points"][0]["candidates"]==["Ar"]
+    for removal,expected in (("C2,C3",(1723.225,1695.889)),("K*C",(1398.639,1301.537))):
+        for condition,target in zip(("PS=.3","WS=500"),expected):
+            source=f"<Noion<Shock<NoSol>P=.1,I=600,V=2.5,{condition},(98%Ar),(2%C),DEL={removal};"
+            doc=parsed(job(source),3)
+            point,=doc["points"]
+            assert doc["status"]=="partial"
+            if condition=="WS=500":
+                search=point["shock_segment_search"]
+                assert search["range_K"]==[200,6000]
+                result,=[s["result"] for s in search["segments"] if s["status"]=="found"]
+            else:
+                result=point["result"]
+            tp=result["tp_result"]
+            assert abs(tp["temperature_K"]-target)<.02
+            assert abs(result["hugoniot_residual_J_kg"])<1e-8*result["energy_scale_J_kg"]
+            names={s["name"] for s in tp["species"]}
+            assert ("C(L)" in names)==(removal=="C2,C3")
+            if removal=="C2,C3":
+                assert not names.intersection({"C2","C3"})
+            else:
+                assert any("только газы" in w for w in doc["warnings"])
+                assert not any("использована экспериментальная" in w for w in doc["warnings"])
+
     # NoSol Shock. The six archived jobs use the transformed liquid data.
     # Targets come from solving the energy and velocity equations separately
     # with NoSol TP states. In particular, DOSBox uses a different C(L) model.
@@ -5888,8 +5925,40 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
             assert products(pt).get("H2O")==(.5 if mode.startswith("FIX") else None)
     result=job("<Noion<NoSol>P=.1,T=300,(100%Na);","--candidates","Na")
     assert result.returncode==2 and not result.stdout
-    result=job("<Noion<NoSol>P=.1,T=2000,(100%Ar),PA=.01,DEL=Ar2;")
-    assert result.returncode==2 and not result.stdout
+    # A gas-only NoSol feed keeps the NASA fits across the cold retry.
+    for conditions,target in (("T=2000,PA=.02",796.2144),("T=1200,PA=KP",900.0154),
+                              ("T=1200,FOTH=2",410.6896),("T=1200,DOTH=1.4142135623730951",410.6896)):
+        source=f"<Noion<NoSol>P=.2,{conditions},(100%Ar),DEL=Ar2;"
+        data=parsed(job(source),0)
+        assert not data["excluded_species"] and any("DEL=Ar2" in w for w in data["warnings"])
+        point,=data["points"]
+        assert any("от 300 К" in w for w in point["warnings"])
+        assert abs(point["nozzle"]["sections"][-1]["exit_state"]["temperature_K"]-target)<.01
+        strict=parsed(job(source,"--t-min","1000","--t-max","4000"),3)
+        assert strict["status"]=="failed"
+    mixed=parsed(job("<Noion<NoSol>P=.1,T=2000,PA=.01,(N0%C),(80%Ar),N0=0,20,0,DEL=C2;"),3)
+    assert [p["status"] for p in mixed["points"]]==["ok","error","ok"]
+    assert not any("от 300 К" in w for w in mixed["points"][1].get("warnings",[]))
+    for mode in ("","<Frex"):
+        data=parsed(job(f"<Noion<NoSol{mode}>P=.2,T=2500,PA=.1,(80%N2),(20%O2),DEL=N,N3;"),0)
+        assert data["excluded_species"]==[{"input":"N","resolved":"N"}]
+        assert any("DEL=N3" in w for w in data["warnings"])
+        section=data["points"][0]["nozzle"]["sections"][0]
+        assert all(s["name"]!="N" for s in section["exit_state"]["species"])
+    # The upper liquid fit may end below a manual nozzle interval only
+    # when that exact liquid was removed. K and Na are checked separately.
+    hot="<Noion<NoSol>P=.2,T=3000,PA=.18,[Na]=1,DEL=Na2,K*Na;"
+    bounds=("--t-min","2400","--t-max","3500")
+    data=parsed(job(hot,*bounds),0)
+    assert data["points"][0]["candidates"]==["Na"]
+    assert abs(data["points"][0]["nozzle"]["sections"][0]["exit_state"]["temperature_K"]-2878.675)<.01
+    for bad,liquid_name in ((hot.replace(",K*Na",""),b"Na(L)"),(hot.replace("DEL=", "[K]=1,DEL="),b"K(L)")):
+        result=job(bad,*bounds)
+        assert result.returncode==2 and liquid_name in result.stderr
+    for conditions in ("<Noion<NoSol>P=.2,T=2000,PA=.1","<Noion<NoSol<Shock>P=.1,I=600,V=2.5,PS=.3"):
+        assert job(conditions+",[Ar]=1,FIX=Ar-1;").returncode==2
+    empty=parsed(job("<Noion<NoSol>P=.2,T=2000,PA=.1,(50%Ar),(50%He),DEL=Ar,He;"),3)
+    assert empty["status"]=="failed" and not empty["points"][0]["candidates"]
     ion=parsed(job("<Ion<NoSol>P=.1,T=3000,[Ar]=1;"),0)
     assert ion["points"][0]["result"]["ionized"]
     gas=parsed(job("<Noion<NoSol>P=.1,T=2000,(100%N2);"),0)

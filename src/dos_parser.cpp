@@ -1611,9 +1611,9 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     const bool plain_state=!shock_pressure && !shock_velocity && !fuel_input && nozzle_conditions.empty();
     // DEL can precede the fields that determine the mode. Look up absent
     // gases by their full formula, checking overflow on the known masses.
-    const bool shock_gases=j.shock && !j.no_sol;
+    const bool shock_gases=j.shock;
     const bool liquid_equilibrium=j.no_sol && !j.shock && nozzle_conditions.empty() && j.mixtures.empty();
-    const bool nozzle_gases=!nozzle_conditions.empty() && !j.shock && !j.no_sol && j.mixtures.empty();
+    const bool nozzle_gases=!nozzle_conditions.empty() && !j.shock && j.mixtures.empty();
     // A private gas table can also omit a DEL formula with no known mass.
     const bool optional_gas=shock_gases || nozzle_gases || (nozzle_conditions.empty() &&
                             (ordinary_or_fuel_equilibrium(j) || liquid_equilibrium || !j.mixtures.empty()));

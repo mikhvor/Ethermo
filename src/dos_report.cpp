@@ -1015,16 +1015,18 @@ bool nasa_with_bas_ions(const DosJob& job) {
            !job.astra_user_database && !job.astra_overlay_database && ordinary_dos_mode(job);
 }
 
+bool del_matches(const Species& row,const DosExclusion& excluded,bool check_spelling) {
+    if(row.atoms!=excluded.atoms || row.condensed!=excluded.condensed || row.charge!=excluded.charge)return false;
+    if(!check_spelling)return true;
+    const auto& name=excluded.source_name;
+    const auto star=name.find('*');
+    return catalog_formula_matches(row.name,row.condensed,row.charge,
+        formula_spelling(star==std::string::npos ? name : name.substr(star+1)));
+}
+
 bool inactive_del(const DosJob& job,const DosExclusion& excluded,bool check_spelling) {
-    for(const auto& row:job.inactive_bas_exclusions) {
-        if(row.atoms!=excluded.atoms || row.condensed!=excluded.condensed || row.charge!=excluded.charge)continue;
-        if(!check_spelling)return true;
-        const auto& name=excluded.source_name;
-        const auto star=name.find('*');
-        if(catalog_formula_matches(row.name,row.condensed,row.charge,
-            formula_spelling(star==std::string::npos ? name : name.substr(star+1))))return true;
-    }
-    return false;
+    return std::any_of(job.inactive_bas_exclusions.begin(),job.inactive_bas_exclusions.end(),
+        [&](const auto& row){return del_matches(row,excluded,check_spelling);});
 }
 
 // Use the same identity checks for direct calculations and segmented searches.
@@ -1504,6 +1506,13 @@ static void validate_private_nozzle_data(const std::vector<Species>& data,const 
     }
 }
 
+static bool gas_only_feed(const std::vector<Species>& catalog,const ElementVector& feed,const CalculationBudget& budget) {
+    return std::none_of(catalog.begin(),catalog.end(),[&](const auto& row) {
+        budget.checkpoint();
+        return row.condensed && dos_species_compatible(row.atoms,feed);
+    });
+}
+
 // Keep the large nozzle-specific temporaries off execute_dos's stack frame.
 // This also keeps ordinary TP/HP calls within the default Windows stack.
 #if defined(_MSC_VER)
@@ -1511,7 +1520,7 @@ __declspec(noinline)
 #elif defined(__GNUC__) || defined(__clang__)
 __attribute__((noinline))
 #endif
-static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOptions& opts,bool cold_chamber,bool gas_traces,const std::vector<Species>& data,DosResult& result,
+static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOptions& opts,bool cold_chamber,bool gas_traces,bool unchanged_gases,const std::vector<Species>& data,DosResult& result,
     const ElementVector& point_elements,const ElementVector& free_elements,const std::vector<Species>& selection,bool automatic,
     bool has_tfr,bool has_throat,bool has_ratio,const std::vector<std::optional<double>>& nozzle_conditions,
     const CalculationBudget* active_budget,const std::function<void(std::vector<std::string>&)>& apply_exclusions) {
@@ -1538,7 +1547,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 }
                 if(automatic && !job.hp && opts.t_min<chamber.temperature_K)check_candidates(opts.t_min,chamber.temperature_K);
                 const bool default_range=!opts.temperature_bounds_explicit && opts.t_min==DosOptions{}.t_min &&
-                                         opts.t_max==DosOptions{}.t_max && (&data==&nasa_species() || private_nozzle);
+                                         opts.t_max==DosOptions{}.t_max && (unchanged_gases || private_nozzle);
                 const auto check_lower_bound=[&](double lower_K) {
                     active_budget->checkpoint();
                     if(private_nozzle)
@@ -1653,7 +1662,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                     } catch(const NozzleTemperatureLimit& original) {
                         active_budget->checkpoint();
                         // Never extend a user interval or a catalog prepared for
-                        // the original lower bound (for example a NoSol snapshot).
+                        // the original lower bound (for example a NoSol liquid).
                         if(!default_range)throw;
                         // A 200 K solve can justify a suggestion, never a published
                         // result. Check all requested sections on the same budget.
@@ -3880,8 +3889,10 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             throw std::runtime_error("NoSol: требуется автоматический подбор без MX");
         if(job.shock && job.composition_points.size()>1)
             throw std::runtime_error("Shock: укажите один состав N.");
-        if(constrained && (job.shock || nozzle || job.frozen_nozzle))
-            throw std::runtime_error("NoSol: DEL и FIX доступны только в равновесных заданиях без сопла и Shock");
+        // A flow can remove candidates just as in an ordinary NoSol job.
+        // Resolve DEL after building the liquid catalog, including C(L).
+        if(!job.fixed_species.empty() && (job.shock || nozzle || job.frozen_nozzle))
+            throw std::runtime_error("NoSol: FIX доступен только в равновесных заданиях без сопла и Shock");
         if(job.fuel || job.oxidizer || !job.fuel_points.empty()) {
             if(job.fuel_points.empty() || !job.components.empty())
                 throw std::runtime_error("Invalid NoSol FUEL/OX input");
@@ -4001,10 +4012,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 inner.warnings.insert(inner.warnings.end(),catalog.warnings.begin(),catalog.warnings.end());
             } else inner.warnings.push_back("NoSol: диапазон выходит за границы данных ASTRA.BAS. Используется NASA. Возможны отличия от DOSBox.");
         }
-        const bool plain_shock=job.shock && inventory && std::none_of(data.begin(),data.end(),[&](const auto& row) {
-            external_budget.checkpoint();
-            return row.condensed && dos_species_compatible(row.atoms,*inventory);
-        });
+        const bool plain_shock=job.shock && inventory && gas_only_feed(data,*inventory,external_budget);
         if(plain_shock) {
             transformed.model="Возможны только газовые компоненты. Замена фаз не требуется.";
         } else if(inventory && !liquids.bas) {
@@ -4021,8 +4029,15 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             }
             const bool builtin=&data==&nasa_species();
             const auto coverage=builtin && (!nozzle || job.shock) ? NoSolCoverage::direct_points : NoSolCoverage::require_minimum;
+            std::vector<std::string> excluded_liquids;
+            if(builtin && nozzle && !job.exclusions.empty())for(const auto& row:data) {
+                external_budget.checkpoint();
+                if(row.condensed && is_nosol_product(row) &&
+                   std::any_of(job.exclusions.begin(),job.exclusions.end(),[&](const auto& entry){return del_matches(row,entry,true);}))
+                    excluded_liquids.push_back(row.name);
+            }
             const auto snapshot=[&](const ElementVector& atoms) {
-                return make_nosol_data(atoms,minimum,data,NoSolCarbonOptions{builtin,maximum},&external_budget,coverage);
+                return make_nosol_data(atoms,minimum,data,NoSolCarbonOptions{builtin,maximum},&external_budget,coverage,excluded_liquids);
             };
             if(!varying_elements) {
                 transformed=snapshot(*inventory);
@@ -4054,6 +4069,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 for(auto& product:products)transformed.species.push_back(std::move(product.second));
             }
         }
+        const auto feed_rows=transformed.species.size();
         if(!liquids.bas && !inner.exclusions.empty() && &data==&nasa_species()) {
             if(auto valid=skip_missing_gases(inner,data,&external_budget))inner=std::move(*valid);
             // The snapshot includes only compatible species. A DEL outside
@@ -4061,7 +4077,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             for(const auto& row:data) {
                 external_budget.checkpoint();
                 if(!std::any_of(inner.exclusions.begin(),inner.exclusions.end(),[&](const auto& entry){
-                    return entry.condensed==row.condensed && row.charge==entry.charge && row.atoms==entry.atoms;
+                    return del_matches(row,entry,false);
                 }) || !is_nosol_product(row))continue;
                 if(std::none_of(transformed.species.begin(),transformed.species.end(),[&](const auto& s){return s.name==row.name;}))
                     transformed.species.push_back(row);
@@ -4100,7 +4116,12 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
         for(const auto& fit:extensions)minimum=std::min(minimum,fit.extrapolated_minimum_K);
         out.no_sol=DosResult::NoSolInfo{transformed.model,minimum,std::move(transformed.mappings),std::move(transformed.extrapolations),std::move(transformed.carbon_model)};
         if(plain_shock)return out;
-        if(out.no_sol->carbon_model) out.warnings.push_back("C(L): экспериментальная постоянная Cp от 5000 K отличается от исходной модели CALPHAD 21He и не подтверждена как модель ASTRA; диапазон 200–6000 K. Источник и условия: docs/research/nosol-carbon-model.md.");
+        const auto removed_liquid=[&](const std::string& name){
+            return std::find(out.excluded_species.begin(),out.excluded_species.end(),name)!=out.excluded_species.end();
+        };
+        const bool carbon_removed=out.no_sol->carbon_model && removed_liquid("C(L)");
+        if(carbon_removed)out.warnings.push_back("DEL=K*C исключает C(L). Ограничение диапазона 200–6000 К сохранено.");
+        else if(out.no_sol->carbon_model) out.warnings.push_back("C(L): экспериментальная постоянная Cp от 5000 K отличается от исходной модели CALPHAD 21He и не подтверждена как модель ASTRA; диапазон 200–6000 K. Источник и условия: docs/research/nosol-carbon-model.md.");
         if(liquids.bas) {
             out.job.local_astra_catalog_source="ASTRA.BAS";
             out.job.local_astra_catalog_sha256=job.nosol_catalog->sha256;
@@ -4123,9 +4144,22 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
         if(job.shock) {
             if(out.status=="complete")out.status="partial";
             for(auto& point:out.points)if(point.shock_result)point.partial_shock=true;
-            out.warnings.push_back("NoSol и Shock: использована экспериментальная модель жидких фаз. Возможны отличия от DOSBox. Для расчёта объёма учитывается только газ.");
         }
         out.thermodynamic_data.kind="transformed_"+out.thermodynamic_data.kind;
+        if((job.shock || nozzle) && inventory) {
+            // Entries appended for DEL outside the feed do not participate.
+            const auto end=transformed.species.begin()+feed_rows;
+            if(std::none_of(transformed.species.begin(),end,[&](const Species& row){
+                return row.condensed && !removed_liquid(row.name);
+            })) {
+                const bool excluded=std::any_of(transformed.species.begin(),end,[](const auto& row){return row.condensed;});
+                out.no_sol->model=excluded ? "DEL исключает доступные конденсаты. В расчёте остались только газы." :
+                    "Возможны только газовые компоненты. Замена фаз не требуется.";
+                if(excluded)out.warnings.push_back("NoSol: "+out.no_sol->model+" Сохранены температурные ограничения модели NoSol.");
+                return out;
+            }
+        }
+        if(job.shock)out.warnings.push_back("NoSol и Shock: использована экспериментальная модель жидких фаз. Возможны отличия от DOSBox. Для расчёта объёма учитывается только газ.");
         out.warnings.push_back("NoSol: экспериментальное продолжение жидких фаз с постоянной Cp ниже исходного диапазона; точное соответствие ASTRA не установлено. Исходная база не изменена.");
         return out;
     }
@@ -4316,7 +4350,11 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
     std::optional<CalculationCancelled> mx_selection_stop;
     if(!inverse_bas && !table_del && !single_table_fix) {
         try {
-            resolve_dos_species(job,resolution_data,result,selection_budget);
+            // A gas-only NoSol shock uses the full NASA catalog for WS.
+            // Resolve DEL against the filtered rows even outside this feed,
+            // so K*Na names Na(L) and cannot also select Na(cr).
+            const bool gas_shock=job.shock && liquid_source && &data==&nasa_species();
+            resolve_dos_species(job,gas_shock ? liquid_source->report->species : resolution_data,result,selection_budget);
         } catch(const CalculationCancelled& e) {
             if(!mx_budget)throw;
             result.excluded_species.clear(); // DEL may only be partly resolved.
@@ -5488,7 +5526,11 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
 #ifdef ETHERMO_DOS_SHOCK_TESTING
                 if(testing::before_nozzle) testing::before_nozzle(active_budget);
 #endif
-                execute_dos_nozzle(point,job,opts,cold_chamber,gas_nozzle,data,result,point_elements,free_elements,
+                // NoSol copies NASA gases unchanged. Check the original feed
+                // before DEL, since a liquid snapshot cannot be extended here.
+                const bool unchanged_gases=&data==&nasa_species() ||
+                    (nosol_from_nasa && gas_nozzle && gas_only_feed(nasa_species(),point_elements,*active_budget));
+                execute_dos_nozzle(point,job,opts,cold_chamber,gas_nozzle,unchanged_gases,data,result,point_elements,free_elements,
                                    selection,automatic,has_tfr,has_throat,has_ratio,nozzle_conditions,active_budget,apply_exclusions);
             }
             external_budget.checkpoint();

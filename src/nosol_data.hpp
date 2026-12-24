@@ -54,5 +54,6 @@ bool is_nosol_product(const Species& species);
 NoSolData make_nosol_data(const ElementVector& inventory, double minimum_K,
                          const std::vector<Species>& catalog,
                          const NoSolCarbonOptions& carbon = {}, const CalculationBudget* budget = nullptr,
-                         NoSolCoverage coverage = NoSolCoverage::require_minimum);
+                         NoSolCoverage coverage = NoSolCoverage::require_minimum,
+                         const std::vector<std::string>& excluded_liquids = {});
 }
