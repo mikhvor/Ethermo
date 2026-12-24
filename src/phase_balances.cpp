@@ -141,7 +141,8 @@ bool reconcile_fixed_feed(PairedPhase& row,const Request& original,const std::ve
 
 PhaseBalances phase_balances(const Request& req,const std::vector<int>& active,
                              PhaseCandidates gases,PhaseCandidates solids,
-                             const std::vector<Index>& phases,const Vector& weights,bool include_charge) {
+                             const std::vector<Index>& phases,const Vector& weights,PhaseBalanceMode mode) {
+    const bool include_charge=mode==PhaseBalanceMode::verify && req.ionized;
     const auto m=active.size()+(include_charge?1:0);
     std::vector<Vector> rows(m,Vector(m));
     Vector feed;
@@ -191,7 +192,6 @@ PhaseBalances phase_balances(const Request& req,const std::vector<int>& active,
     PhaseBalances result;
     for(Index i=0;i<m;++i) {
         if(req.budget)req.budget->checkpoint();
-        if(!used[i] && !weights.empty())throw TPNumericalError("Incomplete phase balance basis");
         PairedPhase balance{i,projected_feed(rows[i],feed),{},{}};
         const auto append=[&](const auto& species,Vector& coefficients) {
             coefficients.reserve(species.size());
@@ -202,6 +202,16 @@ PhaseBalances phase_balances(const Request& req,const std::vector<int>& active,
         };
         append(gases.species,balance.difference);
         append(solids.species,balance.solid_difference);
+        // Newton needs an independent equation for each unknown. When
+        // verifying an output after DEL, allow a redundant equation only
+        // if it reduces exactly to 0=0 for the entire candidate set.
+        if(!used[i] && !weights.empty()) {
+            const auto nonzero=[](double x){return x!=0;};
+            if(mode!=PhaseBalanceMode::verify || balance.target!=0 ||
+               std::any_of(balance.difference.begin(),balance.difference.end(),nonzero) ||
+               std::any_of(balance.solid_difference.begin(),balance.solid_difference.end(),nonzero))
+                throw TPNumericalError("Incomplete phase balance basis");
+        }
         balance.direction=std::move(rows[i]);
         (pinned[i]?result.condensed:result.vapor).push_back(std::move(balance));
     }

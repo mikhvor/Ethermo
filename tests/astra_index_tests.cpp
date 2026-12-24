@@ -1920,6 +1920,56 @@ void check_single_component_solutions(const std::filesystem::path& path) {
     }
 }
 
+void check_closed_mx_pair(const std::filesystem::path& path) {
+    for(const std::string mode:{"Noion","Ion"}) {
+        const auto run=[&](const std::string& axis,const std::string& oxygen,const std::string& excluded="") {
+            auto job=parse_dos("<"+mode+">"+axis+",T=1100,[Ag]=1,[Ca]=1,[Cu]=1,[Mg]=1,[O]="+oxygen+
+                ",MX1=k*MgO,k*CaO,MX2=k*Cu,k*Ag"+excluded+";");
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            auto report=execute_dos(job,{},nasa_species());
+            check(report.job.mx_catalog && report.job.local_astra_catalog_source=="ASTRA.BAS",
+                  "closed solution pair lost the installed catalog");
+            return report;
+        };
+        const auto verify=[](const Result& state) {
+            for(const auto* phase:{"MgO(c)","CaO(c)","Cu(c)","Ag(c)"})
+                check(std::abs(amount(state,phase)-3.734185723461142)<1e-10,"wrong closed solution amount");
+            for(const auto& item:state.amounts)
+                if(!item.solution_group)check(item.moles==0,"spurious phase in a closed solution pair");
+            const auto& q=state.properties;
+            check(!q.ideal_gas_volume_m3 && state.max_kkt_residual<1e-9 &&
+                  std::abs(q.enthalpy_J+4160063.187013)<1e-5 && std::abs(q.entropy_J_per_K-1339.78825304)<1e-7 &&
+                  std::abs(q.gibbs_energy_J+5633830.265355)<1e-5,"closed pair thermodynamics");
+        };
+        verify(direct_state(run("P=.1","2").points.at(0)));
+        // A sub-ulp imbalance relative to the bulk still needs its own
+        // pure phase. Calculate the difference on the actual kg basis.
+        for(const auto* oxygen:{"1.9999999999999998","2.0000000000000004"}) {
+            const auto report=run("P=.1",oxygen);
+            const auto& state=direct_state(report.points.at(0));
+            const auto& b=state.input_element_moles;
+            const double excess=b[*element_index("O")]-2*b[*element_index("Mg")];
+            check(excess!=0 && std::abs((amount(state,"Cu2O(c)")-amount(state,"Mg(c)"))/excess-1)<1e-10,
+                  "lost oxygen excess or deficit in a closed solution pair");
+        }
+        if(mode=="Ion")continue;
+        // Minimizing the gas partition along the remaining potential
+        // gives 0.00652535 Pa. The middle of its feasible interval would
+        // predict 0.00652652 Pa and reject the first gas-free point.
+        verify(direct_state(run("P=6.526e-9","2").points.at(0)));
+        const auto vapor=run("P=5e-9","2");
+        const auto& gas=direct_state(vapor.points.at(0));
+        check(std::abs(amount(gas,"Ag")-1.432143188)<1e-7 && std::abs(amount(gas,"Cu")-.010628513)<1e-8,
+              "closed pair hid a stable vapor");
+        const std::string no_gas=",DEL=O,O2,Cu,Cu2,CuO,Ag,AgO,O3,Mg,Mg2,MgO,Ca,Ca2,CaO";
+        verify(direct_state(run("P=5e-9","2",no_gas).points.at(0)));
+        const auto only_mx=no_gas+",K*CuO,K*Cu2O,K*Ag2O,K*Mg,K*Ca";
+        verify(direct_state(run("P=.1","2",only_mx).points.at(0)));
+        const auto impossible=run("P=.1","2.0000000000000004",only_mx);
+        check(!impossible.points.at(0).error.empty(),"accepted an excess with no phase to absorb it");
+    }
+}
+
 void check_paired_salt_solutions(const std::filesystem::path& path) {
     // Independent chemical-potential calculation at 1100 K. For X=F,Cl
     // eliminate lambda_X using sum_M exp(lambda_M+lambda_X-g_MX)=1.
@@ -1974,18 +2024,6 @@ void check_paired_salt_solutions(const std::filesystem::path& path) {
         check(std::abs(amount(vapor,"K")/(volume?2.4210054e-14:1.0933754e-13)-1)<1e-6 &&
               std::abs(amount(vapor,"Cl")/(volume?3.8694382e-14:1.7475171e-13)-1)<1e-6,
               "bulk solution hid the metal or halogen vapor excess");
-        if(!volume && mode=="Noion") {
-            // With no gas or oxygen excess, neither metallic Mg nor a
-            // copper oxide can appear on its own, even in trace amounts.
-            const auto closed=run("T=1100,[Ag]=1,[Ca]=1,[Cu]=1,[Mg]=1,[O]=2,"
-                "MX1=k*MgO,k*CaO,MX2=k*Cu,k*Ag,DEL=O,O2,Cu,Cu2,CuO,Ag,AgO,O3,Mg,Mg2,MgO,Ca,Ca2,CaO;");
-            const auto& pt=closed.points.at(0);
-            if(pt.output) {
-                const auto& solid=direct_state(pt);
-                check(amount(solid,"Mg(c)")==0 && amount(solid,"Cu2O(c)")==0,
-                      "unbalanced oxide trace with all gas species excluded");
-            } else check(!pt.error.empty(),"missing gas-free diagnostic");
-        }
         // At 600 K both oxide activities are far from the pure-phase
         // seed. The excess Mn in the solution accounts for the oxygen
         // bound in Fe2O3. Subtracting bulk amounts would lose precision.
@@ -4492,6 +4530,7 @@ void check_installed(const std::filesystem::path& path) {
         check_metal_solutions(path);
         check_compound_solutions(path);
         check_compound_activities(path);
+        check_closed_mx_pair(path);
         check_paired_salt_solutions(path);
         check_compound_coexistence(path);
         check_single_component_solutions(path);

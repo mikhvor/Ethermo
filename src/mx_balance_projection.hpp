@@ -95,7 +95,7 @@ struct MXBalanceProjection {
     // bounds every linear combination, by the triangle inequality.
     void verify(const Values& amounts) const {
         if(amounts.size()!=ordered.size())throw TPNumericalError("Invalid projected MX result");
-        const auto basis=phase_balances(request,elements,{ordered,{}},{{},{}},{},amounts,request.ionized);
+        const auto basis=phase_balances(request,elements,{ordered,{}},{{},{}},{},amounts,PhaseBalanceMode::verify);
         std::vector<size_t> nonzero(ordered.size());
         for(const auto& row:basis.vapor)
             for(size_t j=0;j<ordered.size();++j)if(row.difference[j])++nonzero[j];

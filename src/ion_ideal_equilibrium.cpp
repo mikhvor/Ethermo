@@ -1,6 +1,7 @@
 #include "ion_ideal_equilibrium.hpp"
 #include "fixed_charge_check.hpp"
 #include "mx_saturation.hpp"
+#include "mx_closed_phases.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -530,7 +531,10 @@ static IdealTPResult solve_ion_ideal_tp_once(const IdealTPRequest& request,const
  req.budget=request.budget;
  if(volume){req.pressure_Pa=0;req.volume_m3=volume;}
  std::vector<int> core;
- auto solved=pure ? detail::retry_from_pure(kernel,phases,inventory,ordered,group_indices,*pure,req,active_elements,core) :
+ auto closed=!pure && !seed && start==IonStart::initial && !constraints ?
+    detail::closed_solution_pair(kernel,phases,req,active_elements,ordered,request.gas_species.size(),inventory) :
+    std::nullopt;
+ auto solved=closed ? std::move(*closed) : pure ? detail::retry_from_pure(kernel,phases,inventory,ordered,group_indices,*pure,req,active_elements,core) :
     seed ? detail::retry_binary_volume(kernel,phases,inventory,*seed) :
     start==IonStart::atoms ? kernel.from_atoms(phases,inventory,request,data) :
     start==IonStart::saturation ?

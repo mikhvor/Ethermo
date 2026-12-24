@@ -1,5 +1,6 @@
 #include "ideal_equilibrium.hpp"
 #include "mx_saturation.hpp"
+#include "mx_closed_phases.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -253,7 +254,10 @@ static IdealTPResult solve_ideal_tp_once(const IdealTPRequest& request,const std
  if(volume){req.pressure_Pa=0;req.volume_m3=volume;}
  const bool restart=start==Start::saturation || start==Start::singular_recovery;
  if(seed && request.gas_species.empty())throw TPNumericalError("Missing gas in binary volume start");
- auto solved=pure ? detail::retry_from_pure(kernel,phases,inventory,ordered,group_indices,*pure,req,active_elements,core) :
+ auto closed=!pure && !seed && start==Start::zero ?
+    detail::closed_solution_pair(kernel,phases,req,active_elements,ordered,request.gas_species.size(),inventory) :
+    std::nullopt;
+ auto solved=closed ? std::move(*closed) : pure ? detail::retry_from_pure(kernel,phases,inventory,ordered,group_indices,*pure,req,active_elements,core) :
     seed ? detail::retry_binary_volume(kernel,phases,inventory,*seed) : restart ?
     detail::saturated_binary(kernel,phases,inventory,req,active_elements,ordered,core,start==Start::singular_recovery) :
     kernel.solve(phases,inventory,start);

@@ -48,9 +48,10 @@ struct PhaseBalances {
                   std::vector<double>& state,std::size_t start) const;
 };
 
+enum class PhaseBalanceMode { solve, verify };
 PhaseBalances phase_balances(const Request&,const std::vector<int>& active,
                              PhaseCandidates gases,PhaseCandidates solids,
                              const std::vector<std::size_t>& phases,
-                             const std::vector<double>& weights,bool include_charge=false);
+                             const std::vector<double>& weights,PhaseBalanceMode mode=PhaseBalanceMode::solve);
 
 } // namespace ethermo::detail
