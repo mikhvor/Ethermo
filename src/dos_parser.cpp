@@ -1680,8 +1680,12 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     if(j.freeze_temperature_K && !j.frozen_nozzle)
         j.warnings.push_back("Tfr без Frex игнорируется.");
     if(j.shock || !nozzle_conditions.empty()) {
-        if((j.shock && (fuel_input || composition_series)) || !j.fixed_species.empty() || !j.mixtures.empty())
-            fail("Shock and nozzle do not support FIX or MX; Shock also excludes composition series and FUEL/OX");
+        if(!j.fixed_species.empty() || !j.mixtures.empty())
+            fail("Shock and nozzle do not support FIX or MX");
+        if(j.shock && (fuel_input || composition_series) && (table_header || j.no_sol))
+            fail("Shock с таблицей или NoSol требует постоянного состава без N и FUEL/OX.");
+        if(j.shock && composition_count>1)
+            fail("Shock: укажите один состав N.");
         if(!chamber_grid && (step || std::any_of(state.begin(),state.end(),[](const auto& x){return x.second.size()!=1;})))
             fail("Step and thermodynamic series require a P,T or P,I chamber without Shock");
         if(!j.shock && !(pt||pi))fail("PA requires P,T or P,I");

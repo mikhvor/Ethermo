@@ -262,6 +262,25 @@ double report_number(const std::string& report, const std::string& prefix) {
 }
 
 static void verify_fuel_series(const std::vector<Species>& data) {
+        const auto rejects_shock=[&](const DosJob& input) {
+            try {(void)execute_dos(input,{},data);}
+            catch(const std::runtime_error&){return true;}
+            return false;
+        };
+        auto upstream=parse_dos("<Noion<Shock>P=.1,I=600,V=2.5,PS=.3,(N0%C),(98%Ar),N0=2;");
+        upstream.no_sol=true;
+        check(rejects_shock(upstream),"NoSol Shock accepted an unchecked composition");
+        upstream.no_sol=false;
+        upstream.composition_points.front().energy_kJ_kg=700;
+        check(rejects_shock(upstream),"Shock accepted an inconsistent N initial enthalpy");
+        auto mixed=parse_dos("<Noion<Shock>P=.1,I=600,V=2.5,WS=500,FUEL=(H2[900]),OX=(O2[600]),ALPHA=.5,1;");
+        mixed.fuel_points.back().energy_kJ_kg=mixed.fuel_points.front().energy_kJ_kg;
+        check(rejects_shock(mixed),"Shock accepted an inconsistent second fuel enthalpy");
+        const auto pure_ar=parse_dos("<Noion<Shock>P=.1,I=600,V=2.5,PS=.3,(N0%Ar),N0=100;");
+        const auto report=dos_report(execute_dos(pure_ar,{},data));
+        const auto residuals=report.find("Невязки элементов");
+        check(residuals!=std::string::npos && report.find("Ar=",residuals)<report.find('\n',residuals),
+              "Shock N: omitted Ar from the element residuals");
         // A small positive component must not be rounded to zero or to a
         // different order of magnitude by direct-API consistency checks.
         auto trace=parse_dos("<Noion>P=.2,T=2000,PA=.1,FUEL=(H2N1e-20),OX=(O2),ALPHA=1;");

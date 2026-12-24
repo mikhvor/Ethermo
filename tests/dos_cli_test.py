@@ -2963,7 +2963,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert [p["status"] for p in bad_n]==["error","ok"] and len(bad_n[1]["nozzle"]["sections"])==1
     n_text=job(f"<Noion>P=.2,T=2000,PA=.1,{n_mixture};",*nozzle_args,"--dos-output")
     assert n_text.returncode==0 and "N0" in n_text.stdout.decode("utf-8")
-    assert job("<Noion<Shock>P=.1,I=1,V=1,WS=1000,(N0%N2),N0=100;",*nozzle_args).returncode==2
+    assert job("<Noion<Shock>P=.1,I=1,V=1,WS=1000,(N0%N2),N0=100,50;",*nozzle_args).returncode==2
 
     # Each chamber has its own expansion. ASTRA visits the second axis first.
     chamber_src="<Noion>P=.2,.3,T=2000,2500,PA=.1,[Ar]=1;"
@@ -3309,6 +3309,50 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     split=parsed(job(chamber+"(0%He),(40%N2[0]),(40%N2[0]),(20%O2[0]);"),0)
     assert [c["original_percent"] for c in split["input"]["components"]]==[0,40,40,20]
     assert split["points"][0]["nozzle"]==base["points"][0]["nozzle"]
+    # Each Shock feed uses the same upstream P and V, with its own energy.
+    def shock_solution(point):
+        if "result" in point:
+            return point["result"]
+        found, = [s for s in point["shock_segment_search"]["segments"] if s["status"]=="found"]
+        return found["result"]
+
+    for condition, expected, alpha_temperatures in (
+            ("PS=.3", 1065.73, (3065.01, 3307.74, 3170.49)),
+            ("WS=500", 1201.67, (3352.68, 3543.92, 3336.23))):
+        upstream = f"<Shock<Noion>P=.1,I=600,V=2.5,{condition},"
+        code = 0 if condition=="PS=.3" else 3
+        single, = parsed(job(upstream+"(N0%He[900]),(80%Ar[600]),N0=20;"),code)["points"]
+        control, = parsed(job(upstream+"(20%He[900]),(80%Ar[600]);"),code)["points"]
+        assert single["initial_enthalpy_kJ_kg"]==660 and single["composition"]["variables"]=={"N0":20}
+        assert shock_solution(single)==shock_solution(control)
+        assert abs(shock_solution(single)["tp_result"]["temperature_K"]-expected)<.04
+        fuel = upstream+"FUEL=(H2[900]),OX=(O2[600]),ALPHA=.5,1,2;"
+        doc = parsed(job(fuel),3)
+        assert doc["input"]["input_enthalpy_kJ_kg"]==600 and doc["input"]["volume_m3_kg"]==2.5
+        assert [(p["parameter"],p["value"]) for p in doc["points"]]==[("ALPHA",a) for a in (.5,1,2)]
+        for p, reference in zip(doc["points"],alpha_temperatures):
+            ratio = p["oxidizer_fuel_mass_ratio"]
+            assert abs(p["initial_enthalpy_kJ_kg"]-(900+600*ratio)/(1+ratio))<1e-10
+            assert p["initial_enthalpy_kJ_kg"]==p["fuel_enthalpy_kJ_kg"]
+            state = shock_solution(p)
+            tp = state["tp_result"]
+            assert abs(tp["temperature_K"]-reference)<7
+            assert {sp["name"] for sp in tp["species"]}=={"H","H2","O","O2","H2O","OH","HO2","H2O2","O3"}
+            assert abs(state["hugoniot_residual_J_kg"])<1e-8*state["energy_scale_J_kg"]
+            if condition=="PS=.3":
+                assert p["status"]=="partial" and set(p["candidates"])=={sp["name"] for sp in tp["species"]}
+            else:
+                assert abs(state["particle_velocity_jump_m_s"]-500)<.01
+        one, = parsed(job(fuel.replace("ALPHA=.5,1,2","ALPHA=1")),3)["points"]
+        assert shock_solution(one)==shock_solution(doc["points"][1])
+        incomplete = parsed(job(fuel.replace("O2[600]","O2")),3)
+        assert [p["initial_enthalpy_kJ_kg"] for p in incomplete["points"]]==[600]*3
+        output = job(fuel,"--dos-output").stdout.decode("utf8")
+        if condition=="PS=.3":
+            assert all(f"I, кДж/кг = {p['initial_enthalpy_kJ_kg']:.12g}" in output for p in doc["points"])
+        else:
+            assert "см. по точкам и температурным участкам WS" in output
+
     # NoSol leaves the original gas data and the automatic WS range intact.
     for condition,args in (("PS=.3",()),("WS=500",()),("WS=500",("--t-min","1000","--t-max","3500"))):
         plain=f"<Noion<Shock>P=.1,I=600,V=2.5,{condition},(100%N2);"
