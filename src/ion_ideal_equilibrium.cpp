@@ -178,7 +178,7 @@ Eval eval(const Phase& p,const V& lambda) {
  for(const auto& s:p.members){ checkpoint(); double v=-s.g;for(size_t i=0;i<m;++i)v+=s.a[i]*lambda[i];w.push_back(v);max=std::max(max,v); }
  double sum=0;for(double v:w)sum+=std::exp(v-max);if(!(sum>0) || !std::isfinite(sum))throw std::runtime_error("invalid normalization");
  Eval r{max+std::log(sum),{},V(m,0),M(m,V(m,0))};
- for(size_t j=0;j<w.size();++j){checkpoint();double x=std::exp(w[j]-max)/sum;if(!std::isfinite(x)||x<std::numeric_limits<double>::min())throw std::runtime_error("unrepresentable fraction");r.x.push_back(x);for(size_t i=0;i<m;++i)r.mean[i]+=x*p.members[j].a[i];}
+ for(size_t j=0;j<w.size();++j){checkpoint();double x=std::exp(w[j]-max)/sum;if(!std::isfinite(x))throw std::runtime_error("unrepresentable fraction");if(x<std::numeric_limits<double>::min())throw ethermo::MXPartitionUnderflow("unrepresentable fraction");r.x.push_back(x);for(size_t i=0;i<m;++i)r.mean[i]+=x*p.members[j].a[i];}
  for(size_t j=0;j<w.size();++j){checkpoint();for(size_t i=0;i<m;++i)for(size_t k=0;k<m;++k)r.cov[i][k]+=r.x[j]*(p.members[j].a[i]-r.mean[i])*(p.members[j].a[k]-r.mean[k]);}
  return r;
 }

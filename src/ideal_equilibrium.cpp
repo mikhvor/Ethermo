@@ -256,6 +256,9 @@ bool detail::needs_molecular_seed(const IdealTPRequest& request,const std::vecto
  size_t index=request.gas_species.size();
  for(const auto& group:groups) {
   if(request.budget)request.budget->checkpoint();
+  // Three or more solution members can leave several independent
+  // vapor balances even in the presence of every atomic gas.
+  if(group.size()>2)return true;
   std::array<bool,element_count> present{};
   if(group.size()==2)for(size_t j=0;j<group.size();++j) {
    const auto& row=ordered.empty() ? find_species(data,group[j]) : *ordered.at(index+j);
@@ -466,10 +469,14 @@ static std::optional<IdealTPResult> try_molecular_start(const IdealTPRequest& re
 }
 IdealTPResult solve_ideal_tp(const IdealTPRequest& request,const std::vector<Species>& data) {
  try{return solve_ideal_tp_once(request,data,Start::zero);}
+ catch(const MXPartitionUnderflow&){
+  if(auto result=try_molecular_start(request,data))return std::move(*result);
+  throw;
+ }
  catch(const ActiveSetStall&){
+  if(auto result=try_molecular_start(request,data))return std::move(*result);
   if(request.gas_species.empty() || std::none_of(request.condensed_groups.begin(),request.condensed_groups.end(),
      [](const auto& group){return group.size()==2;}))throw;
-  if(auto result=try_molecular_start(request,data))return std::move(*result);
   try{return solve_ideal_tp_once(request,data,Start::saturation);}
   catch(const std::runtime_error&){ /* Try the carrier start below. */ }
   if(request.condensed_groups.size()==1) {

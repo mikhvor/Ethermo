@@ -3441,6 +3441,33 @@ void check_mx_carriers(const std::filesystem::path& path) {
                   std::abs(state.pressure_Pa/(job.tv?1230886.:100000.)-1)<1e-6,
                   "small independent FIX lost outside the joint scaling range");
         }
+        const std::string three="(25%BeS1O4),(25%BaS1O4),(25%CaS1O4),(25%Ar),MX1=K*BeS1O4,K*BaS1O4,K*CaS1O4";
+        for(const std::string axis:{"P=.1,T=400","V=.1,T=400","P=.1,S=1.7364781986757976",
+                                    "V=.1,S=1.6983378301373209","P=.1,I=-6983.353794452303","V=.1,U=-7004.167008175523"}) {
+            const auto state=run(axis,three);
+            check(std::count_if(state.amounts.begin(),state.amounts.end(),
+                                [](const auto& a){return a.solution_group==1 && a.moles>0;})==3 &&
+                  std::abs(amount(state,"BaSO4(c)")-1.07117026637)<1e-8 && amount(state,"SO2")>0,
+                  "MX ternary sulfate composition");
+        }
+        const auto four=run("V=.1,T=400","(20%BeS1O4),(20%BaS1O4),(20%CaS1O4),(20%MgS1O4),(20%Ar),"
+                                          "MX2=K*BeS1O4,K*BaS1O4,K*CaS1O4,K*MgS1O4");
+        check(std::count_if(four.amounts.begin(),four.amounts.end(),
+                            [](const auto& a){return a.solution_group==2 && a.moles>0;})==4,
+              "MX quaternary sulfate composition");
+        if(mode=="Ion")for(const std::string axis:{"P=.1","V=.1"}) {
+            // A trial composition can underflow even though all three final fractions are normal.
+            auto job=parse_dos("<Ion>"+axis+",T=300,(25%MgO),(25%Cr2O3),(25%CuO),(25%Ar),"
+                               "MX1=K*MgO,K*Cr2O3,K*CuO,FIX=+1*Ar-.1;");
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            const auto report=execute_dos(job,{},nasa_species());
+            const auto& state=direct_state(report.points.at(0));
+            check(state.max_kkt_residual<=1e-8 && amount(state,"Ar+")==.1 && std::abs(amount(state,"e-")-.1)<1e-10 &&
+                  std::abs(amount(state,"CuO(c)")-3.142859298)<1e-8 &&
+                  std::count_if(state.amounts.begin(),state.amounts.end(),
+                                [](const auto& a){return a.solution_group==1 && a.moles>0;})==3,
+                  "MX ternary oxide with a fixed ion");
+        }
         const std::string pair="(40%BeS1O4),(40%CaS1O4),(10%Ar),(10%He),MX1=K*BeS1O4,K*CaS1O4,"
                                "FIX=Ar-2.5032542304996497,He-24.98374807187924";
         for(const std::string axis:{"P=.1,T=400","V=.1,T=400","P=.1,S=4.626012395744501",
