@@ -1,4 +1,5 @@
 #include "ion_ideal_equilibrium.hpp"
+#include "fixed_charge_check.hpp"
 #include "mx_saturation.hpp"
 #include <algorithm>
 #include <cmath>
@@ -138,11 +139,17 @@ using V=std::vector<double>; using M=std::vector<V>;
 struct Species { V a; double g; int z{}; };
 struct Phase { std::vector<Species> members; double target=0; bool ion_gas=false; };
 struct Eval { double logz; V x, mean; M cov; double phi{}; };
+struct GasConstraints {
+ const ethermo::IdealTPRequest& free;
+ const std::vector<std::pair<std::string,double>>& fixed;
+};
 class Kernel {
  const ethermo::CalculationBudget* budget_;
+ const GasConstraints* constraints_;
  void checkpoint() const { if(budget_) budget_->checkpoint(); }
  public:
- explicit Kernel(const ethermo::CalculationBudget* b): budget_(b) {}
+ explicit Kernel(const ethermo::CalculationBudget* b,const GasConstraints* constraints=nullptr)
+     : budget_(b),constraints_(constraints) {}
 Eval eval(const Phase& p,const V& lambda) {
  checkpoint();
  if(p.ion_gas) {
@@ -292,18 +299,45 @@ KernelResult projected(const std::vector<Phase>& phases,const V& b,double scale,
                      std::move(seed.active),seed.iterations);
 }
 KernelResult from_forced_cations(const std::vector<Phase>& phases,V b,V lambda,
-                                 const std::vector<size_t>& neutral_atoms){
+                                 const std::vector<size_t>& neutral_atoms,bool condensed=false){
  // Removing a fixed gas can leave just its cation to carry the remaining
  // element. Seed its full balance and the corresponding electrons together.
  // All other atoms start neutral. Only the initial potentials use this split.
  const auto& gas=phases.front();
  const double scale=*std::max_element(b.begin(),b.end());
+ // A fixed atom and its ion can both be absent from the free gas.
+ // Seed single-element condensates using their pure or solution
+ // activities. Keep every competing vapor in the Newton solve.
+ std::vector<bool> bound(b.size(),false);
+ V amounts(phases.size(),0);
+ std::vector<size_t> active{0};
+ if(condensed)for(size_t k=1;k<phases.size();++k) {
+  checkpoint();
+  const auto& group=phases[k].members;
+  std::vector<size_t> elements;
+  for(const auto& row:group){
+   const auto it=std::find(row.a.begin(),row.a.end(),1.);
+   if(it==row.a.end() || std::count_if(row.a.begin(),row.a.end(),[](double n){return n>0;})!=1)
+    throw ethermo::TPSingularError("singular");
+   const auto e=static_cast<size_t>(it-row.a.begin());
+   if(bound[e])throw ethermo::TPSingularError("singular");
+   bound[e]=true;
+   elements.push_back(e);
+   amounts[k]+=b[e]/scale;
+  }
+  for(size_t j=0;j<elements.size();++j){
+   const auto e=elements[j];
+   lambda[e]=group[j].g+std::log((b[e]/scale)/amounts[k]);
+  }
+  active.push_back(k);
+ }
  std::vector<int> charge(b.size(),0);
  double electrons=0,total=0;
  for(size_t e=0;e<b.size();++e){
   checkpoint();
   b[e]/=scale;
   if(!(b[e]>1e-12))throw ethermo::TPSingularError("singular");
+  if(bound[e])continue;
   total+=b[e];
   if(neutral_atoms[e]!=gas.members.size())continue;
   for(const auto& phase:phases)for(const auto& s:phase.members){
@@ -326,12 +360,12 @@ KernelResult from_forced_cations(const std::vector<Phase>& phases,V b,V lambda,
   throw ethermo::TPSingularError("singular");
  const double phi=-electron->g-gas.target-std::log(electrons/total);
  for(size_t e=0;e<b.size();++e){
+  if(bound[e])continue;
   lambda[e]+=std::log(b[e]/total)-charge[e]*phi;
   if(!std::isfinite(lambda[e]))throw ethermo::TPSingularError("singular");
  }
- V amounts(phases.size(),0);
  amounts[0]=total;
- return solve_active(phases,b,scale,std::move(lambda),std::move(amounts),{0},0);
+ return solve_active(phases,b,scale,std::move(lambda),std::move(amounts),std::move(active),0);
 }
 KernelResult from_atoms(const std::vector<Phase>& phases,V b,
                         const ethermo::IdealTPRequest& request,const std::vector<ethermo::Species>& data){
@@ -355,8 +389,18 @@ KernelResult from_atoms(const std::vector<Phase>& phases,V b,
   }
   neutral.gas_species.push_back(request.gas_species[j]);
  }
- if(std::find(atoms.begin(),atoms.end(),gas.members.size())!=atoms.end())
-  return from_forced_cations(phases,std::move(b),std::move(lambda),atoms);
+ if(constraints_ && phases.size()>1){
+  try{return from_forced_cations(phases,b,lambda,atoms,true);}
+  catch(const ethermo::PhaseRefinementError&){checkpoint();} // Try the gas-only seed as well.
+ }
+ if(std::find(atoms.begin(),atoms.end(),gas.members.size())!=atoms.end()){
+  if(!constraints_)return from_forced_cations(phases,std::move(b),std::move(lambda),atoms);
+  try{return from_forced_cations(phases,b,std::move(lambda),atoms);}
+  catch(const ethermo::TPSingularError&){
+   checkpoint();
+   return solve(phases,std::move(b));
+  }
+ }
  const auto seed=ethermo::solve_ideal_tp(neutral,data);
  V amounts(phases.size(),0);
  for(size_t j=0;j<seed.result.amounts.size();++j){
@@ -380,14 +424,47 @@ KernelResult from_atoms(const std::vector<Phase>& phases,V b,
  }
  return solve_active(phases,b,scale,std::move(lambda),std::move(amounts),std::move(active),seed.result.iterations);
 }
+// Certify the solved constraints before using their exact input values.
+// Recompute fractions from the returned amounts so that stationarity,
+// balances and the dual gap below all refer to the reported state.
+V exact_gas(const Eval& gas,double& total){
+ const auto first=constraints_->free.gas_species.size();
+ if(!(total>0) || gas.x.size()!=first+constraints_->fixed.size())
+  throw ethermo::TPNumericalError("MX FIX requires a positive gas phase");
+ V amounts;
+ amounts.reserve(gas.x.size());
+ double sum=0,free_moles=0;
+ for(size_t j=0;j<gas.x.size();++j){
+  checkpoint();
+  double n=total*gas.x[j];
+  if(j>=first){
+   const double target=constraints_->fixed[j-first].second;
+   if(!std::isfinite(n) || std::abs(n/target-1)>1e-12+8*std::numeric_limits<double>::epsilon())
+    throw ethermo::TPNumericalError("MX fixed gas amount failed verification");
+   n=target;
+  }else free_moles+=n;
+  sum+=n;
+  amounts.push_back(n);
+ }
+ if(!std::isfinite(sum) || !(sum>free_moles) || std::abs(sum/total-1)>1e-9)
+  throw ethermo::TPNumericalError("MX fixed gas total failed verification");
+ total=sum;
+ return amounts;
+}
 KernelResult finish(const std::vector<Phase>& p,const V& b,const std::vector<size_t>& active,
                     const V& x,const Trial& y,double scale,unsigned iterations){
   const size_t m=b.size();
   const V lambda(x.begin(),x.begin()+m);
   V amounts,recomputed(m,0);double primal=0,dual=0,kkt=norm(y.residual);for(size_t j=0;j<m;++j)dual+=b[j]*lambda[j];
   for(size_t k=0;k<p.size();++k){checkpoint();auto it=std::find(active.begin(),active.end(),k);if(it==active.end())kkt=std::max(kkt,std::max(0.0,y.phases[k].logz-p[k].target));double normalized=it==active.end()?0:x[m+(it-active.begin())];double n=normalized*scale;if(!std::isfinite(n))throw std::runtime_error("phase overflow");
+   V corrected;
+   if(constraints_ && k==0){
+    corrected=exact_gas(y.phases[k],n);
+    normalized=n/scale;
+   }
    for(size_t j=0;j<p[k].members.size();++j){
     double frac=y.phases[k].x[j],amount=n*frac;
+    if(!corrected.empty()){amount=corrected[j];frac=amount/n;}
     if(n>0 && p[k].ion_gas && frac<std::numeric_limits<double>::min())
      throw std::runtime_error("ion fraction unrepresentable");
     if(n>0 && (!std::isfinite(amount)||amount<std::numeric_limits<double>::min()))
@@ -406,22 +483,32 @@ enum class IonStart { initial, saturation, atoms };
 } // namespace
 namespace ethermo {
 static IdealTPResult solve_ion_ideal_tp_once(const IdealTPRequest& request,const std::vector<Species>& data,
-                                            const detail::BinaryVolumeStart* seed,IonStart start=IonStart::initial,double volume=0,const Result* pure=nullptr) {
+                                            const detail::BinaryVolumeStart* seed,IonStart start=IonStart::initial,double volume=0,
+                                            const Result* pure=nullptr,const GasConstraints* constraints=nullptr) {
  const auto checkpoint=[&](){if(request.budget)request.budget->checkpoint();}; checkpoint();
  if(!std::isfinite(request.temperature_K)||request.temperature_K<=0 || !std::isfinite(request.pressure_Pa)||request.pressure_Pa<=0) throw std::invalid_argument("Invalid ideal TP temperature or pressure");
  std::vector<int> active_elements; V inventory;
- for(size_t e=0;e<element_count;++e){double b=request.element_moles[e];if(!std::isfinite(b)||b<0)throw std::invalid_argument("Invalid element balance");if(b>0){active_elements.push_back(static_cast<int>(e));inventory.push_back(b);}}
- if(active_elements.empty() || request.condensed_groups.size()>(request.gas_species.empty()?200u:199u))throw std::invalid_argument("Invalid ideal TP phase count or inventory");
+ const auto& remaining=constraints ? constraints->free.element_moles : request.element_moles;
+ for(size_t e=0;e<element_count;++e){double b=remaining[e];if(!std::isfinite(b)||b<0)throw std::invalid_argument("Invalid element balance");if(b>0){active_elements.push_back(static_cast<int>(e));inventory.push_back(b);}}
+ // Each prescribed gas gets one independent amount equation. Its real
+ // atoms were already subtracted from the feed. Its actual charge and
+ // thermodynamic data stay in the gas partition, including the electron.
+ if(constraints)for(const auto& item:constraints->fixed)inventory.push_back(item.second);
+ if(inventory.empty() || request.condensed_groups.size()>(request.gas_species.empty()?200u:199u))throw std::invalid_argument("Invalid ideal TP phase count or inventory");
  std::vector<Phase> phases;std::vector<const Species*> ordered;std::vector<size_t> group_indices;std::set<std::string> seen;
  auto add_group=[&](const std::vector<std::string>& names,size_t index,bool gas){
   checkpoint();if(names.empty()||names.size()>(gas?512u:100u))throw std::invalid_argument("Invalid ideal phase size");Phase phase;phase.ion_gas=gas;phase.target=gas?std::log(request.pressure_Pa)-std::log(standard_pressure):0;
   for(const auto& name:names){checkpoint();if(!seen.insert(name).second)throw std::invalid_argument("Duplicate ideal phase species: "+name);
    const auto& s=find_species(data,name);
-   V a;bool has=false;for(size_t e=0;e<element_count;++e){double v=s.atoms[e];if(!std::isfinite(v)||v<0 || (v>0&&request.element_moles[e]==0))throw std::invalid_argument("Invalid or incompatible species composition: "+name);has|=v>0;}
+   const bool fixed=constraints && gas && ordered.size()>=constraints->free.gas_species.size();
+   V a;bool has=false;for(size_t e=0;e<element_count;++e){double v=s.atoms[e];if(!std::isfinite(v)||v<0 || (v>0 && !fixed && remaining[e]==0))throw std::invalid_argument("Invalid or incompatible species composition: "+name);has|=v>0;}
    if(name=="e-" && (has || s.charge!=-1 || s.condensed))throw std::invalid_argument("Invalid electron record");
    if((s.charge && !gas) || s.condensed==gas)throw std::invalid_argument("Invalid ideal phase species: "+name);
    if(!has && !(gas && name=="e-" && s.charge==-1))throw std::invalid_argument("Species has no element composition: "+name);
-   for(size_t e:active_elements)a.push_back(s.atoms[e]);phase.members.push_back({std::move(a),nasa_properties(s,request.temperature_K).g_rt,s.charge});ordered.push_back(&s);group_indices.push_back(index);
+   if(!fixed)for(size_t e:active_elements)a.push_back(s.atoms[e]);
+   if(constraints)a.resize(inventory.size(),0);
+   if(fixed)a[active_elements.size()+ordered.size()-constraints->free.gas_species.size()]=1;
+   phase.members.push_back({std::move(a),nasa_properties(s,request.temperature_K).g_rt,s.charge});ordered.push_back(&s);group_indices.push_back(index);
   }phases.push_back(std::move(phase));
  };
  if(!request.gas_species.empty())add_group(request.gas_species,0,true);
@@ -429,7 +516,7 @@ static IdealTPResult solve_ion_ideal_tp_once(const IdealTPRequest& request,const
  if(phases.empty()||request.gas_species.empty())throw std::invalid_argument("Ionized model needs gas candidates");
  bool pos=false,neg=false,electron=false;for(const auto* s:ordered){pos|=s->charge>0;neg|=s->charge<0;electron|=s->name=="e-" && s->charge==-1 && !s->condensed;}
  if(!pos||!neg||!electron)throw std::invalid_argument("Ionized model requires electron and both signs of charge");
- Kernel kernel(request.budget);
+ Kernel kernel(request.budget,constraints);
  Request req{request.temperature_K,request.pressure_Pa,request.element_moles,{},true};
  req.budget=request.budget;
  if(volume){req.pressure_Pa=0;req.volume_m3=volume;}
@@ -451,6 +538,8 @@ static IdealTPResult solve_ion_ideal_tp_once(const IdealTPRequest& request,const
  for(const auto& a:out.result.amounts){checkpoint();const double q=a.moles*a.charge;if(!std::isfinite(q))throw TPNumericalError("Ion charge overflow");if(q>0)positive+=q;else negative-=q;}
  if(gas_n>0 && (!(positive>0)||!(negative>0)||!std::isfinite(positive)||!std::isfinite(negative)||std::abs(positive-negative)>1e-9*std::max(positive,negative)))throw TPNumericalError("Ion charge balance failed");
  out.result.charge_residual_mol=positive-negative;
+ if(constraints)detail::verify_ionized_charge(out.result,positive,negative,constraints->fixed,false,
+                                            "MX FIX charge balance failed");
  auto& prop=out.result.properties;
  for(size_t i=0;i<ordered.size();++i){checkpoint();double n=solved.amounts[i];if(n==0)continue;double total=group_n[out.phase_indices[i]];double fraction=n/total;
   if(!std::isfinite(fraction)||fraction<std::numeric_limits<double>::min())throw TPNumericalError("Ideal mixture fraction is unrepresentable");
@@ -473,6 +562,23 @@ static IdealTPResult solve_ion_ideal_tp_once(const IdealTPRequest& request,const
  }
  for(size_t e=0;e<element_count;++e){double sum=0;for(size_t i=0;i<ordered.size();++i){checkpoint();sum+=solved.amounts[i]*ordered[i]->atoms[e];}out.result.element_residuals_mol[e]=sum-request.element_moles[e];double tolerance=request.element_moles[e]>0?1e-9*request.element_moles[e]:0;if(!std::isfinite(sum)||std::abs(out.result.element_residuals_mol[e])>tolerance)throw TPNumericalError("Ideal TP balance verification failed");}
  if(!std::isfinite(prop.enthalpy_J)||!std::isfinite(prop.entropy_J_per_K)||!std::isfinite(prop.gibbs_energy_J)||!std::isfinite(prop.frozen_heat_capacity_J_per_K)||!std::isfinite(prop.ideal_gas_volume_m3))throw TPNumericalError("Ideal TP properties not representable");
+ // The trace test uses physical stoichiometry, never the independent
+ // amount equations. Also check the residual feed without pinned gases.
+ if(constraints){
+  Request residue=req;
+  residue.element_moles=remaining;
+  auto rows=ordered;
+  auto state=out.result;
+  const auto first=constraints->free.gas_species.size(),last=request.gas_species.size();
+  rows.erase(rows.begin()+first,rows.begin()+last);
+  state.amounts.erase(state.amounts.begin()+first,state.amounts.begin()+last);
+  state.input_element_moles=remaining;
+  double free_gas=0;
+  for(size_t j=0;j<first;++j)free_gas+=state.amounts[j].moles;
+  detail::check_binary_traces(residue,constraints->free,active_elements,core,rows,state,free_gas);
+  active_elements.clear();
+  for(size_t e=0;e<element_count;++e)if(request.element_moles[e]>0)active_elements.push_back(static_cast<int>(e));
+ }
  try{detail::check_binary_traces(req,request,active_elements,core,ordered,out.result,gas_n);}
  catch(const TPNumericalError&){
   if(start!=IonStart::initial)throw;
@@ -506,5 +612,55 @@ IdealTPResult solve_ion_ideal_tp(const IdealTPRequest& request,const std::vector
   }
   throw;
  }
+}
+IdealTPResult solve_ion_ideal_tp(const IdealTPRequest& free,const std::vector<Species>& data,
+                                const std::vector<std::pair<std::string,double>>& fixed,
+                                const ElementVector& total) {
+ check(free.budget);
+ if(fixed.empty() || fixed.size()>512 || free.gas_species.size()>512-fixed.size())
+  throw std::invalid_argument("Invalid MX fixed gas count");
+ IdealTPRequest full=free;
+ full.element_moles=total;
+ ElementVector used{};
+ detail::FixedChargeGroup charge;
+ double gas=0;
+ for(const auto& [name,n]:fixed){
+  check(free.budget);
+  const auto& row=find_species(data,name);
+  if(row.condensed || row.charge<0 || name=="e-" || !std::isfinite(n) || n<std::numeric_limits<double>::min())
+   throw std::invalid_argument("MX FIX requires a positive amount of neutral gas or cation: "+name);
+  const double sum=gas+n;
+  if(!std::isfinite(sum) || (gas>0 && (sum==gas || sum==n)))
+   throw TPNumericalError("Fixed gas amount cannot be represented");
+  gas=sum;
+  if(row.charge){
+   const double z=row.charge,q=z*n;
+   if(!std::isfinite(q) || std::fma(z,n,-q)!=0)
+    throw TPNumericalError("Fixed charge amount cannot be represented exactly");
+   charge.add(q);
+  }
+  for(size_t e=0;e<element_count;++e){
+   const double a=row.atoms[e],part=a*n,next=used[e]+part;
+   if(!std::isfinite(a) || a<0 || !std::isfinite(next) || (a>0 && part==0) ||
+      (part>0 && used[e]>0 && (next==used[e] || next==part)))
+    throw TPNumericalError("Fixed species element amount cannot be represented");
+   used[e]=next;
+  }
+  full.gas_species.push_back(name);
+ }
+ if(!(charge.exact()>0))throw std::invalid_argument("Ion MX FIX requires a fixed cation");
+ double scale=*std::max_element(free.element_moles.begin(),free.element_moles.end());
+ for(const auto& item:fixed)scale=std::max(scale,item.second);
+ for(const auto& item:fixed)if(!(item.second/scale>1e-12))
+  throw TPNumericalError("MX: количество FIX для "+item.first+" слишком мало для проверки равновесия.");
+ for(size_t e=0;e<element_count;++e){
+  const double rest=total[e]-used[e],b=free.element_moles[e];
+  if(!std::isfinite(total[e]) || rest<0 || !std::isfinite(b) || b<0 ||
+     (used[e]>0 && rest==total[e]) || (rest==0)!=(b==0) ||
+     std::abs(rest-b)>4*std::numeric_limits<double>::epsilon()*rest)
+   throw std::invalid_argument("MX FIX inventory does not match the remaining elements");
+ }
+ const GasConstraints constraints{free,fixed};
+ return solve_ion_ideal_tp_once(full,data,nullptr,IonStart::atoms,0,nullptr,&constraints);
 }
 } // namespace ethermo

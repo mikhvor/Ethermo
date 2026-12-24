@@ -3866,12 +3866,13 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
         if(!tp || *tp!=&solve || (has_nozzle && job.hp && (!hp || *hp!=&solve_hp)))
             throw std::runtime_error("Сопло и ударная волна недоступны для пользовательского решателя");
     }
+    const bool mx_fixed_cation=has_mx && fixed_charge_present(job);
     if(has_mx && !job.fixed_species.empty() &&
        (!opts.candidates.empty() ||
         std::any_of(job.fixed_species.begin(),job.fixed_species.end(),[](const auto& entry){
-            return entry.condensed || entry.charge || entry.electron;
+            return entry.condensed || entry.charge<0 || entry.electron;
         })))
-        throw std::runtime_error("MX1/MX2: FIX доступен для нейтрального газа при автоматическом подборе идеального раствора");
+        throw std::runtime_error("MX1/MX2: при автоматическом подборе идеального раствора можно зафиксировать нейтральный газ или катион в режиме Ion");
     bool empirical_mx=false;
     for(const auto& mixture:job.mixtures)for(const auto& component:mixture.components)
         if(component.coefficients)for(double value:*component.coefficients) {
@@ -4087,6 +4088,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     : job.ionized ? automatic_ion_candidates(selection_elements,selection_min,selection_max,selection,removed,selection_budget,&data,result.fixed_species)
                                   : automatic_candidates(selection_elements,selection_min,selection_max,false,selection,selection_budget);
                 apply_exclusions(result.options.candidates);
+                if(mx_fixed_cation)remove_table_fixed(result.options.candidates,result.fixed_species);
             } catch(const CalculationCancelled& e) {
                 if(!mx_budget)throw;
                 mx_selection_stop=e;
@@ -4499,13 +4501,13 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 for(const auto& name:point.candidates)check_fit(name);
                 for(const auto& fixed:point_fixed)check_fit(fixed.first);
             }
-            if(!specified && (direct_table_fix || ion_bas || (inverse_bas && constrained_bas)))
+            if(!specified && (mx_fixed_cation || direct_table_fix || ion_bas || (inverse_bas && constrained_bas)))
                 remove_table_fixed(point.candidates,point_fixed);
             const bool neutral_nasa=automatic && !job.ionized && &point_data==&nasa_species() &&
                 ordinary_or_fuel_equilibrium(job) && !job.hp && !job.uv && !job.ps && !job.vs;
             const bool constrained_overlay=point.incomp_bas && automatic && !inverse_table &&
                 (direct_table_fix || table_del);
-            if(neutral_nasa || constrained_overlay ||
+            if(neutral_nasa || constrained_overlay || (has_mx && !point_fixed.empty()) ||
                (constrained_bas && (direct_bas_constraints || inverse_bas || !local_ions.empty()))) {
                 const std::set<std::string> candidates(point.candidates.begin(),point.candidates.end());
                 std::array<bool,element_count> covered{};
@@ -4523,6 +4525,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                                <<element_symbols[e]<<".";
                         throw std::runtime_error(message.str());
                     }
+                    if(has_mx)throw std::runtime_error("MX: после DEL или FIX нет свободного вещества с элементом "+
+                                                       std::string(element_symbols[e])+".");
                     throw std::runtime_error("ASTRA.BAS: после DEL или FIX нет свободного вещества с элементом "+
                                              std::string(element_symbols[e])+".");
                 }
@@ -4878,12 +4882,20 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     return solved;
                 };
                 const auto volume=(job.tv || job.uv || job.vs) ? std::optional<double>{v} : std::nullopt;
-                auto solved=point_fixed.empty() ? solve_free(ideal.pressure_Pa,volume) :
-                    detail::solve_mx_fixed_gas(ideal.pressure_Pa,volume,ideal.gas_species.empty(),
-                                               point_elements,point_fixed,point_data,*mx_budget,solve_free);
+                IdealTPResult solved;
+                if(mx_fixed_cation) {
+                    // The free ions and electron must see the prescribed
+                    // charge in every equilibrium and pressure probe.
+                    if(volume) {
+                        IdealTVRequest tv{temperature,*volume,free_elements,ideal.gas_species,ideal.condensed_groups,mx_budget.get()};
+                        solved=solve_ion_ideal_tv(tv,point_data,point_fixed,point_elements);
+                    } else solved=solve_ion_ideal_tp(input,point_data,point_fixed,point_elements);
+                } else if(point_fixed.empty())solved=solve_free(ideal.pressure_Pa,volume);
+                else solved=detail::solve_mx_fixed_gas(ideal.pressure_Pa,volume,ideal.gas_species.empty(),
+                                                      point_elements,point_fixed,point_data,*mx_budget,solve_free);
                 if(solved.phase_indices.size()!=solved.result.amounts.size())throw std::runtime_error("Invalid MX phase mapping");
-                if(inverse_mx && !point_fixed.empty()) {
-                    if(solved.result.amounts.size()<all_gases.size())throw std::runtime_error("Incomplete MX gas list");
+                if(!point_fixed.empty()) {
+                    if(solved.result.amounts.size()<ideal.gas_species.size()+point_fixed.size())throw std::runtime_error("Incomplete MX gas list");
                     for(size_t i=0;i<point_fixed.size();++i) {
                         const auto& amount=solved.result.amounts[ideal.gas_species.size()+i];
                         if(amount.name!=point_fixed[i].first || amount.moles!=point_fixed[i].second || amount.condensed)

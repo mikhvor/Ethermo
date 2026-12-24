@@ -273,19 +273,6 @@ double max_abs(const Vector& v) {
     return result;
 }
 
-// For fixed charges, an unreported rounding error can mask the entire free
-// plasma. Refuse an inexact binary64 sum or a nonzero subnormal remainder.
-double exact_fixed_charge_sum(double a,double b) {
-    const double sum=a+b;
-    if(!std::isfinite(sum) || (sum!=0 && std::abs(sum)<std::numeric_limits<double>::min()))
-        throw std::runtime_error("Fixed charge sum cannot be represented exactly");
-    const double bvirtual=sum-a;
-    const double error=(a-(sum-bvirtual))+(b-bvirtual);
-    if(!std::isfinite(error) || error!=0)
-        throw std::runtime_error("Fixed charge sum cannot be represented exactly");
-    return sum;
-}
-
 // If two elements are almost entirely bound in one stoichiometric ratio,
 // subtracting their totals loses the free-atom balance. For a phase A_p B_q
 // with the feed ratio, balance q*A - p*B in the gas. This cancels the phase
@@ -2250,7 +2237,8 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
         throw std::runtime_error("Pressure must be finite and positive");
     if (req.candidates.empty() && req.fixed_species.empty()) throw std::runtime_error("Provide at least one candidate species");
     FixedAmounts fixed;
-    double fixed_gas_moles=0,fixed_positive_charge=0,fixed_negative_charge=0;
+    double fixed_gas_moles=0;
+    detail::FixedChargeGroup fixed_positive,fixed_negative;
     bool fixed_electron=false,shared_fixed_atoms=false;
     if(!req.fixed_species.empty()) {
         std::set<std::string> candidates;
@@ -2287,13 +2275,12 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
             fixed_electron|=electron && entry.second>0;
             (void)nasa_properties(s,req.temperature_K);
             if(s.charge && entry.second>0) {
-                double& group=s.charge>0?fixed_positive_charge:fixed_negative_charge;
                 const double magnitude=std::abs(static_cast<double>(s.charge));
                 const double amount=entry.second*magnitude;
                 if(!std::isfinite(amount) || amount<std::numeric_limits<double>::min() ||
                    std::fma(entry.second,magnitude,-amount)!=0)
                     throw std::runtime_error("Fixed charge amount cannot be represented exactly");
-                group=exact_fixed_charge_sum(group,amount);
+                (s.charge>0?fixed_positive:fixed_negative).add(amount);
             }
             if(!s.condensed) {
                 const double total=fixed_gas_moles+entry.second;
@@ -2313,6 +2300,8 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
         }
         req.candidates.erase(std::remove_if(req.candidates.begin(),req.candidates.end(),[&](const std::string& n){return names.count(n)!=0;}),req.candidates.end());
     }
+    const auto fixed_positive_charge=fixed_positive.exact();
+    const auto fixed_negative_charge=fixed_negative.exact();
     const bool interior_vapor=retry==Retry::interior_vapor;
     const bool fixed_pressure_trial=retry==Retry::release_solid;
     const bool vapor_seed=retry==Retry::vapor_balances || interior_vapor;
@@ -2328,7 +2317,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
         throw TPNumericalError("No neutral fixed carrier for phase balances");
     // Cancel only an exactly representable fixed charge. Keeping two large
     // opposite fixed groups would hide an arbitrarily unbalanced trace plasma.
-    const double fixed_net_charge=exact_fixed_charge_sum(fixed_positive_charge,-fixed_negative_charge);
+    const double fixed_net_charge=detail::exact_charge_sum(fixed_positive_charge,-fixed_negative_charge);
     Model model{req, {}, {}, {}, {}, {}, 0, fixed_gas_moles,
                 std::max(0.0,fixed_net_charge),std::max(0.0,-fixed_net_charge)};
     for (size_t e = 0; e < element_count; ++e) {

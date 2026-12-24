@@ -40,23 +40,59 @@ inline double exact_charge_sum(double a,double b) {
     if(!std::isfinite(error) || error!=0)throw std::runtime_error("Fixed charge sum cannot be represented exactly");
     return sum;
 }
+// A rounded intermediate sum can lose a bit which a later term
+// restores. Keep all TwoSum residuals until the whole sign group is
+// known, then require a single exactly representable normal amount.
+class FixedChargeGroup {
+    std::vector<double> terms;
+    void append(double x) {
+        size_t used=0;
+        for(double term:terms) {
+            const double sum=x+term;
+            if(!std::isfinite(sum))throw std::runtime_error("Fixed charge sum cannot be represented exactly");
+            const double bv=sum-x;
+            const double low=(x-(sum-bv))+(term-bv);
+            if(low!=0)terms[used++]=low;
+            x=sum;
+        }
+        terms.resize(used);
+        if(x!=0)terms.push_back(x);
+    }
+public:
+    void add(double amount) {
+        if(!(amount>=std::numeric_limits<double>::min()) || !std::isfinite(amount))
+            throw std::runtime_error("Fixed charge amount cannot be represented exactly");
+        append(amount);
+    }
+    double exact() const {
+        if(terms.empty())return 0;
+        if(terms.size()==1)return terms.front();
+        double total=0;
+        for(double term:terms)total+=term;
+        auto residual=*this;
+        residual.append(-total);
+        if(!residual.terms.empty() || !(total>=std::numeric_limits<double>::min()))
+            throw std::runtime_error("Fixed charge sum cannot be represented exactly");
+        return total;
+    }
+};
 inline void verify_remaining_charge(const std::vector<Amount>& amounts,
                                     const std::vector<std::pair<std::string,double>>& fixed) {
     const auto is_fixed=[&](const std::string& n){return std::any_of(fixed.begin(),fixed.end(),[&](const auto& f){return f.first==n;});};
-    double fixed_positive=0,fixed_negative=0;
+    FixedChargeGroup fixed_positive,fixed_negative;
     for(const auto& a:amounts) if(a.charge && a.moles>0 && is_fixed(a.name)) {
         const double magnitude=std::abs(static_cast<double>(a.charge)),q=a.moles*magnitude;
         if(!std::isfinite(q) || q<std::numeric_limits<double>::min() || std::fma(a.moles,magnitude,-q)!=0)
             throw std::runtime_error("Fixed charge amount cannot be represented exactly");
-        double& group=a.charge>0?fixed_positive:fixed_negative;
-        group=exact_charge_sum(group,q);
+        (a.charge>0?fixed_positive:fixed_negative).add(q);
     }
-    const double net=exact_charge_sum(fixed_positive,-fixed_negative);
+    const double fixed_positive_amount=fixed_positive.exact();
+    const double net=exact_charge_sum(fixed_positive_amount,-fixed_negative.exact());
     const auto electron=std::find_if(amounts.begin(),amounts.end(),[](const Amount& a){
         return a.name=="e-" && a.charge==-1 && !a.condensed;
     });
     if(electron==amounts.end())throw std::runtime_error("Missing electron in ionized state");
-    if(net==0 && fixed_positive>0) {
+    if(net==0 && fixed_positive_amount>0) {
         bool positive=false,negative=false,occupied=false;
         for(const auto& a:amounts)if(a.charge && !is_fixed(a.name)) {
             positive|=a.charge>0;

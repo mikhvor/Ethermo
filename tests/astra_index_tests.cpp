@@ -2184,6 +2184,96 @@ void check_alkali_solution_fixed_vapor(const std::filesystem::path& path) {
     }
 }
 
+void check_alkali_solution_fixed_cations(const std::filesystem::path& path) {
+    // The corresponding DOSBox jobs hang or lose charge balance. Check the
+    // thermodynamic conditions independently from the returned amounts.
+    struct Case { const char* text; std::vector<std::pair<std::string,double>> fixed; };
+    const Case cases[]{
+        {"+1*Ar-1",{{"Ar+",1}}},
+        {"+1*K-.001",{{"K+",.001}}},
+        {"+1*Na-.1",{{"Na+",.1}}},
+        {"+1*K-.001,Ar-1",{{"K+",.001},{"Ar",1}}},
+        {"+1*Ar-1,Ar-.1",{{"Ar+",1},{"Ar",.1}}},
+        {"+1*K-.001,K-.001",{{"K+",.001},{"K",.001}}}
+    };
+    const auto mass=[](const char* symbol){return atomic_mass_g_mol(*element_index(symbol)).value();};
+    const double feed=1000/(mass("Ar")+mass("K")+mass("Na"));
+    for(bool volume:{false,true})for(const auto& test:cases) {
+        auto job=parse_dos(std::string("<Ion<InSI<PrSI<PrM<PrFull>\r\n")+(volume?"V=.01":"P=.1")+
+            ",T=850,1000,1200,[Ar]=1,[K]=1,[Na]=1,\r\nMX1=K*K,K*Na,FIX="+test.text+";");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        check(report.job.mx_catalog && report.job.local_astra_catalog_source=="ASTRA.BAS" &&
+              report.fixed_species==test.fixed && report.points.size()==3,"MX cation FIX source or constraints");
+        const auto fixed=[&](const char* name) {
+            return std::any_of(test.fixed.begin(),test.fixed.end(),[&](const auto& f){return f.first==name;});
+        };
+        size_t i=0;
+        for(double t:{850.,1000.,1200.}) {
+            const auto& point=report.points[i++];
+            if(fixed("Ar") && fixed("Ar+")) {
+                check(!point.skipped && !point.output && point.error.find("нет свободного вещества с элементом Ar")!=std::string::npos,
+                      "MX accepted unassigned Ar after fixing both carriers");
+                continue;
+            }
+            const auto& state=direct_state(point);
+            const auto& p=state.properties;
+            check(state.ionized && state.ideal_solution_model && state.temperature_K==t &&
+                  state.max_kkt_residual<=1e-8 && state.input_element_moles==job.elements,
+                  "MX cation FIX equilibrium or feed");
+            const double liquid=amount(state,"K(c)")+amount(state,"Na(c)");
+            std::map<std::string,double> n,mu;
+            double gas=0,h=0,s=0,cp=0;
+            for(const auto& a:state.amounts) {
+                const auto& row=find_species(report.job.mx_catalog->species,a.name);
+                check(n.emplace(a.name,a.moles).second && a.moles>=0 && a.charge==row.charge &&
+                      a.condensed==row.condensed && a.solution_group==(a.condensed?1:0),
+                      "invalid or duplicate MX cation product");
+                const auto q=nasa_properties(row,t);
+                // Dimensionless potentials from partial pressures or solution
+                // fractions. For an absent liquid retain its pure reference.
+                double log_activity=0;
+                if(!a.condensed) {
+                    gas+=a.moles;
+                    log_activity=std::log(a.moles*gas_constant*t/(p.ideal_gas_volume_m3*standard_pressure));
+                } else if(liquid>0)log_activity=std::log(a.moles/liquid);
+                const double entropy=q.s_J_mol_K-gas_constant*log_activity;
+                mu[a.name]=(q.h_J_mol/t-entropy)/gas_constant;
+                h+=a.moles*q.h_J_mol;
+                s+=a.moles*entropy;
+                cp+=a.moles*q.cp_J_mol_K;
+            }
+            for(const auto& [name,moles]:test.fixed)
+                check(n.at(name)==moles,"MX cation FIX changed a prescribed amount");
+            check(std::abs(n.at("Ar")+n.at("Ar+")-feed)<1e-8 &&
+                  std::abs(n.at("Na")+n.at("Na+")+2*n.at("Na2")+n.at("NaK")+n.at("Na(c)")-feed)<1e-8 &&
+                  std::abs(n.at("K")+n.at("K+")+2*n.at("K2+")+n.at("NaK")+n.at("K(c)")-feed)<1e-8,
+                  "MX cation FIX atom balance");
+            const double ions=n.at("Ar+")+n.at("Na+")+n.at("K+")+n.at("K2+");
+            check(n.at("e-")>0 && std::abs(ions/n.at("e-")-1)<1e-9 &&
+                  std::abs(state.charge_residual_mol)<1e-9*ions,"MX cation FIX charge balance");
+            check((volume?std::abs(p.ideal_gas_volume_m3/.01-1)<1e-9:state.pressure_Pa==1e5) &&
+                  std::abs(state.pressure_Pa*p.ideal_gas_volume_m3/(gas*gas_constant*t)-1)<1e-9,
+                  "MX cation FIX gas equation");
+            check(std::abs(h-p.enthalpy_J)<1e-5 && std::abs(s-p.entropy_J_per_K)<1e-8 &&
+                  std::abs(h-t*s-p.gibbs_energy_J)<1e-5 && std::abs(cp-p.frozen_heat_capacity_J_per_K)<1e-9,
+                  "MX cation FIX mixture properties");
+            // Only free species participate in mass action. If K is fixed,
+            // infer the K potential from NaK and Na instead of atomic K.
+            const double na=mu.at("Na"),k=fixed("K")?mu.at("NaK")-na:mu.at("K"),e=mu.at("e-");
+            check(std::abs(mu.at("Na2")-2*na)<1e-8 && std::abs(mu.at("NaK")-na-k)<1e-8 &&
+                  std::abs(mu.at("K2+")+e-2*k)<1e-8 &&
+                  (fixed("K+") || std::abs(mu.at("K+")+e-k)<1e-8) &&
+                  (fixed("Na+") || std::abs(mu.at("Na+")+e-na)<1e-8) &&
+                  (fixed("Ar") || fixed("Ar+") || std::abs(mu.at("Ar+")+e-mu.at("Ar"))<1e-8),
+                  "MX cation FIX gas chemical potentials");
+            const double dk=k-mu.at("K(c)"),dna=na-mu.at("Na(c)");
+            check(liquid>0 ? std::abs(dk)<1e-8 && std::abs(dna)<1e-8 :
+                  std::exp(dk)+std::exp(dna)<=1+1e-8,"MX cation FIX solution stability");
+        }
+    }
+}
+
 void check_two_alkali_solutions(const std::filesystem::path& path) {
     // DOSBox d0 and d1 print identical series with the chloride group first.
     // Compare by species: the input order can change without renumbering MX.
@@ -3624,6 +3714,7 @@ void check_installed(const std::filesystem::path& path) {
         check_silicon_solution(path);
         check_fluoride_solutions(path);
         check_alkali_solution_fixed_vapor(path);
+        check_alkali_solution_fixed_cations(path);
         check_two_alkali_solutions(path);
         check_halide_gas_traces(path);
         check_mixed_halide_traces(path);

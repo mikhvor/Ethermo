@@ -1010,7 +1010,7 @@ static bool phase_grid_mode(const DosJob& job) {
     if (job.no_sol) return job.mixtures.empty();
     return !job.mixtures.empty() &&
         std::all_of(job.fixed_species.begin(),job.fixed_species.end(),[](const auto& f){
-            return !f.condensed && !f.charge && !f.electron;
+            return !f.condensed && f.charge>=0 && !f.electron;
         });
 }
 

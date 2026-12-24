@@ -2451,8 +2451,54 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
                 assert "K" not in inverse["candidates"]
                 assert [a["amount_mol"] for a in recovered["species"] if a["name"]=="K"]==[
                     a["amount_mol"] for a in forward["species"] if a["name"]=="K"]
+    # The NASA model has additional anions. Requiring e- alone to
+    # balance the fixed cation would overestimate its amount.
+    for first in ("P=.1","V=.01"):
+        feed="[Ar]=1,[K]=1,[Na]=1,MX1=K*K,K*Na,FIX=+1*K-.001;"
+        direct=parsed(job(f"<Ion>{first},T=1010,{feed}"),0)["points"][0]
+        assert "K+" not in direct["candidates"]
+        state=direct["result"]
+        props=state["properties"]
+        volume=first.startswith("V")
+        energy=props["enthalpy_J"]-(state["pressure_Pa"]*props["ideal_gas_volume_m3"] if volume else 0)
+        checked=[state]
+        for axis,target in (("S",props["entropy_J_per_K"]),("U" if volume else "I",energy)):
+            document=parsed(job(f"<Ion>{first},{axis}={target/1000:.17g},{feed}",
+                                "--t-min","1008","--t-max","1011"),0)
+            inv=document["points"][0]
+            assert document["candidates"]==inv["candidates"] and "K+" not in inv["candidates"]
+            checked.append(inv["result"]["tv_result" if volume else "tp_result"])
+        for value in checked:
+            assert abs(value["temperature_K"]-1010)<1e-4
+            rows=value["species"]
+            n={a["name"]:a["amount_mol"] for a in rows}
+            assert n["K+"]==.001 and len(n)==len(rows)
+            assert 0<n["e-"]<.001 and n["K-"]>0 and n["Na-"]>0
+            assert abs(sum(a["charge"]*a["amount_mol"] for a in rows))<1e-12
+            assert value["max_kkt_residual"]<1e-8
+    # Each sign group has an exactly representable total. One order
+    # rounds its intermediate sum, which must not change the result.
+    ion_feed="<Ion>P=.1,T=1000,[Ar]=1,[K]=1,[Na]=1,MX1=K*K,K*Na,FIX="
+    first_amounts=None
+    for fixed in ("+1*K-.1,+1*Na-.03,+1*Ar-.5","+1*K-.1,+1*Ar-.5,+1*Na-.03"):
+        state=parsed(job(ion_feed+fixed+";"),0)["points"][0]["result"]
+        amounts={row["name"]:row["amount_mol"] for row in state["species"]}
+        assert amounts["K+"]==.1 and amounts["Na+"]==.03 and amounts["Ar+"]==.5
+        if first_amounts is not None:
+            assert all(abs(n-first_amounts[name])<1e-10 for name,n in amounts.items())
+        first_amounts=amounts
+    split=ion_feed.replace("MX1=K*K,K*Na","MX1=K*K,MX2=K*Na")
+    for fix in ("+1*K-.001,K-.001","+1*K-.001,DEL=K"):
+        state=parsed(job(split+fix+";"),0)["points"][0]["result"]
+        n={a["name"]:a["amount_mol"] for a in state["species"]}
+        assert n["K+"]==.001 and n.get("K")==(.001 if "DEL" not in fix else None)
+        assert abs(state["charge_residual_mol"])<1e-12
+    rounded=parsed(job(ion_feed+"+1*K-.001,+1*Na-.01;"),3)
+    assert "cannot be represented exactly" in rounded["points"][0]["error"]
+    small=parsed(job(ion_feed+"+1*K-.000000000001;"),3)
+    assert "FIX" in small["points"][0]["error"] and "K+" in small["points"][0]["error"]
     for invalid_mx in ("<Noion>P=.1,T=1000,[K]=1,[Na]=1,MX1=K*K,K*Na,FIX=K*K-.1;",
-                       "<Ion>P=.1,T=1000,[K]=1,[Na]=1,MX1=K*K,K*Na,FIX=+1*K-.1;"):
+                       "<Ion>P=.1,T=1000,[K]=1,[Na]=1,MX1=K*K,K*Na,FIX=e--.1;"):
         failure=job(invalid_mx)
         assert failure.returncode==2 and b"MX1/MX2" in failure.stderr
 
