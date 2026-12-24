@@ -2984,6 +2984,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     const bool independent_feed=!shared_fixed_atoms && neutral_fix;
     const bool mixed_halides=common_halogen || (full_rank && m>=3 && neutral_fix &&
         has_halogen(req.element_moles) && !exchange_halogen(req.element_moles));
+    bool released_halide=false;
     std::optional<detail::PhaseBalances> balances;
     const auto coupled_elements=fixed_pressure_trial ? detail::coupled_phase_elements(req,model.active_elements,
         {model.gases,model.gas_g},{model.solids,model.solid_g}) : std::vector<int>{};
@@ -3155,6 +3156,24 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
                 if(*least<(common_halogen ? -std::numeric_limits<double>::epsilon() : 0.)) {
                     phases.erase(phases.begin()+(least-(x.begin()+phase_start)));
                     x.erase(least);
+                    continue;
+                }
+            }
+            // A third salt can leave the vapor amount undetermined at fixed
+            // pressure. If the solid-only balance requires a negative amount
+            // of exactly one previously active phase, release it once. A new
+            // phase starts at zero. The final stability check still covers all salts.
+            if(interior_vapor && !released_halide && !req.volume_m3 && full_req.fixed_species.empty() &&
+               mixed_halides && m==4 && phases.size()==3 && balances && !balances->determines_vapor()) {
+                size_t leave=phases.size(), count=0;
+                for(const auto& row:balances->condensed)for(size_t k=0;k<phases.size();++k) {
+                    const double a=row.solid_difference[phases[k]];
+                    if(a!=0 && row.target/a<0) {leave=k; ++count;}
+                }
+                if(count==1 && x[phase_start+leave]>0) {
+                    released_halide=true;
+                    phases.erase(phases.begin()+static_cast<std::ptrdiff_t>(leave));
+                    x.erase(x.begin()+static_cast<std::ptrdiff_t>(phase_start+leave));
                     continue;
                 }
             }

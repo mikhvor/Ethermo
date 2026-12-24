@@ -3234,6 +3234,40 @@ void check_halide_gas_traces(const std::filesystem::path& path) {
     run(true,"P=.1,T=950,(89%LiCl),(1%C1O2),(10%Ar);","Li",1,"CO2",950);
 }
 
+void check_halide_vapor_exchange(const std::filesystem::path& path) {
+    // At 1500 K the trial set BaBr2 + BaCl2 + LiCl would need a
+    // negative amount of BaCl2 to account for the feed without gas.
+    // The independently solved saturated vapor has two stable salts.
+    const double volumes[]={.130703959828,.141748634404,.148118700532,.155205756934,.163163173962};
+    for(const std::string mode:{"Noion","Ion"}) {
+        const auto run=[&](const std::string& state) {
+            auto job=parse_dos("<"+mode+">"+state+",(50%BaCl2),(50%LiBr);");
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            auto report=execute_dos(job,{},nasa_species());
+            check(report.job.local_astra_catalog_source=="ASTRA.BAS","missing mixed salt data");
+            return report;
+        };
+        const auto direct=run("P=.1,T=1450,1470,1480,1490,1500");
+        check(direct.points.size()==5,"incomplete salt exchange series");
+        for(size_t i=0;i<direct.points.size();++i) {
+            const auto& state=direct_state(direct.points[i]);
+            check(state.ionized==(mode=="Ion") && state.max_kkt_residual<=1e-9 &&
+                  std::abs(state.properties.ideal_gas_volume_m3-volumes[i])<1e-9 &&
+                  amount(state,"BaBr2(c)")>2 && amount(state,"LiCl(c)")>3 &&
+                  amount(state,"BaCl2(c)")==0 && amount(state,"LiBr(c)")==0,
+                  "wrong stable phases after salt exchange");
+        }
+        const auto& hot=direct_state(direct.points.back());
+        check(std::abs(amount(hot,"BaBr2(c)")-2.399177329)<1e-8 &&
+              std::abs(amount(hot,"LiCl(c)")-3.572473951)<1e-8,"wrong saturated salt amounts");
+        const auto volume=run(mode=="Ion"?"V=.16316317425988325,T=1500":"V=.16316317396182356,T=1500");
+        const auto& inverse=direct_state(volume.points.at(0));
+        check(std::abs(inverse.pressure_Pa-100000)<1e-5,"saturated salt pressure mismatch");
+        for(const auto& item:hot.amounts)
+            check(std::abs(amount(inverse,item.name)-item.moles)<1e-9,"salt exchange changed at fixed volume");
+    }
+}
+
 void check_mixed_halide_traces(const std::filesystem::path& path) {
     const auto o=*element_index("O"),h=*element_index("H"),c=*element_index("C");
     const auto li=*element_index("Li"),na=*element_index("Na"),k=*element_index("K"),cu=*element_index("Cu");
@@ -4564,6 +4598,7 @@ void check_installed(const std::filesystem::path& path) {
         check_mx_exhausted_element(path);
         check_two_alkali_solutions(path);
         check_halide_gas_traces(path);
+        check_halide_vapor_exchange(path);
         check_mixed_halide_traces(path);
         check_dos_examples(path);
         check_nasa_job_exclusions(path);
