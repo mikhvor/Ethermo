@@ -18,10 +18,32 @@
 
 namespace ethermo {
 namespace {
-double molar_mass(const ElementVector& a) {
+std::string upper(std::string s) {
+    for(char& c:s) if(c>='a'&&c<='z') c=static_cast<char>(c-'a'+'A');
+    return s;
+}
+double molar_mass(const ElementVector& a,std::string_view astra_formula={}) {
     double m=0; for(size_t i=0;i<a.size();i++) if(a[i]>0) {
         const auto mass=atomic_mass_g_mol(i);
-        if(!mass) throw std::runtime_error("Atomic mass unavailable for "+std::string(element_symbols[i]));
+        if(!mass) {
+            std::string message="Atomic mass unavailable for "+std::string(element_symbols[i]);
+            if(element_symbols[i]=="No" && !astra_formula.empty()) {
+                message+=". В формуле "+std::string(astra_formula)+" сочетание No означает нобелий. "
+                         "Для азота и кислорода укажите N1O";
+                // Only suggest a complete spelling when there is a single
+                // occurrence. In MnONo, for example, the first NO spans Mn and O.
+                const auto letters=upper(std::string(astra_formula));
+                const auto pos=letters.find("NO");
+                if(pos!=std::string::npos && pos==letters.rfind("NO") && letters.size()>2) {
+                    std::string corrected(astra_formula);
+                    const bool next_symbol=pos+2<letters.size() && letters[pos+2]>='A' && letters[pos+2]<='Z';
+                    corrected.replace(pos,2,next_symbol ? "N1O1" : "N1O");
+                    message+=". Проверьте запись "+corrected;
+                }
+                message+=".";
+            }
+            throw std::runtime_error(message);
+        }
         m+=a[i]*(*mass);
     }
     if(!std::isfinite(m)||m<=0) throw std::runtime_error("Invalid or unrepresentable molar mass");
@@ -53,10 +75,6 @@ double add_mixed_elements(const ElementVector& supplied, ElementVector& inventor
     return input_mass_kg;
 }
 
-std::string upper(std::string s) {
-    for(char& c:s) if(c>='a'&&c<='z') c=static_cast<char>(c-'a'+'A');
-    return s;
-}
 std::optional<size_t> insensitive_element(const std::string& symbol) {
     const auto target=upper(symbol);
     for(size_t i=0;i<element_count;++i) if(upper(std::string(element_symbols[i]))==target) return i;
@@ -288,6 +306,8 @@ static ElementVector parse_formula_composition(const std::string& f,DosFormulaSy
                                                 std::vector<size_t>* order=nullptr) {
     if(f.empty()) throw std::runtime_error("Empty formula");
     ElementVector a{}; size_t p=0;
+    std::string corrected;
+    size_t last=0;
     while(p<f.size()) {
         std::string symbol;
         if(syntax==DosFormulaSyntax::astra) {
@@ -319,19 +339,29 @@ static ElementVector parse_formula_composition(const std::string& f,DosFormulaSy
         }
         double n=1;
         if(start<p) { const char* b=f.data()+start; const char* e=f.data()+p; auto r=std::from_chars(b,e,n,std::chars_format::general); if(r.ec!=std::errc{}||r.ptr!=e||!std::isfinite(n)||n<=0)throw std::runtime_error("Invalid formula coefficient"); }
-        if(syntax==DosFormulaSyntax::astra && symbol.size()==1 && start==p && p<f.size())
-            throw std::runtime_error("ASTRA requires an explicit 1 after a non-final one-letter element: "+symbol);
+        if(syntax==DosFormulaSyntax::astra && symbol.size()==1 && start==p && p<f.size()) {
+            // Complete the example for the diagnostic only (KOH needs two
+            // explicit ones). Never use this spelling to calculate a feed.
+            corrected.append(f,last,p-last);
+            corrected+='1';
+            last=p;
+        }
         if(order)order->push_back(*k);
         const double previous=a[*k], sum=previous+n;
         if(!std::isfinite(sum))throw std::runtime_error("Formula overflow");
         if(previous>0 && (sum==previous || sum==n))throw std::runtime_error("Formula elemental contribution cannot be represented");
         a[*k]=sum;
     }
+    if(!corrected.empty()) {
+        corrected.append(f,last);
+        throw std::runtime_error("В формуле "+f+" после однобуквенного символа перед следующим элементом "
+                                 "нужен индекс. Если атом один, укажите 1. Проверьте запись "+corrected+".");
+    }
     return a;
 }
 static ElementVector parse_formula(const std::string& f,DosFormulaSyntax syntax) {
     auto atoms=parse_formula_composition(f,syntax);
-    molar_mass(atoms);
+    molar_mass(atoms,syntax==DosFormulaSyntax::astra ? std::string_view(f) : std::string_view{});
     return atoms;
 }
 ElementVector formula_atoms(const std::string& f) {return parse_formula(f,DosFormulaSyntax::conventional);}
@@ -1708,7 +1738,8 @@ DosJob Parser::parse(const AstraHeader* catalog) {
             }
             if(!any_known)continue;
         }
-        try {molar_mass(checked);}
+        const auto start=entry.condensed || entry.charge ? entry.source_name.find('*')+1 : 0;
+        try {molar_mass(checked,std::string_view(entry.source_name).substr(start));}
         catch(const std::exception& e) {
             pos=exclusion_positions[i];
             fail(std::string("invalid DEL species: ")+e.what());
@@ -2065,7 +2096,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
                     auto& x=entry.components[c]; if(x.original_percent==0)continue;
                     const double fraction=x.original_percent/entry.percentage_sum;
                     x.normalized_percent=fraction*100;
-                    const double mol=(fraction*1000)/molar_mass(formulas[c]);
+                    const double mol=(fraction*1000)/molar_mass(formulas[c],x.formula);
                     if(fraction==0 || x.normalized_percent==0 || mol==0 || !std::isfinite(mol))throw std::runtime_error("component amount cannot be represented");
                     for(size_t i=0;i<element_count;++i)if(formulas[c][i]>0) {
                         const double contribution=mol*formulas[c][i],sum=mixture_elements[i]+contribution;

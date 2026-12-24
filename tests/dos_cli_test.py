@@ -5498,6 +5498,19 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     series = parsed(job("<Noion>DEL=Ru9,P=.1,T=1000,(N0%Ru),(100%Ar),N0=0,1,0;"), 3)
     assert [p["status"] for p in series["points"]] == ["ok", "error", "ok"]
     assert "Atomic mass unavailable for Ru" in series["points"][1]["error"]
+    # A missing unit index can refer to an entirely different element.
+    # Suggest a spelling, but require the caller to choose the composition.
+    for field,hint in (("(100%NaNO3)", "NaN1O3"), ("(100%LiNO3)", "LiN1O3"),
+                       ("FUEL=(H2),OX=(NO2),ALPHA=1", "N1O2"), ("[N]=1,[O]=1,FIX=NO-.1", "N1O"),
+                       ("[N]=1,[O]=1,DEL=K*NO2", "N1O2"), ("(100%NaOH)", "NaO1H"),
+                       ("(100%KOH)", "K1O1H"), ("(100%Na2SO4)", "Na2S1O4")):
+        bad = job("<Noion>P=.1,T=1000,"+field+";")
+        assert bad.returncode==2 and hint.encode() in bad.stderr, (field,bad.stderr)
+    nitrate = parsed(job("<Noion>P=.1,T=1000,(N0%NaNO3),(100%Ar),N0=0,1,0;"),3)
+    assert [p["status"] for p in nitrate["points"]]==["ok","error","ok"]
+    assert "NaN1O3" in nitrate["points"][1]["error"]
+    assert b"N1O" not in job("<Noion>P=.1,T=1000,[No]=1;").stderr
+    assert job("<Noion>P=.1,T=1000,(100%NaN1O3);").returncode==0
     assert series["points"][0]["result"] == series["points"][2]["result"]
     for invalid in ("DEL=+2*Xx", "DEL=Ru0", "DEL=+2*Ru0", "DEL=Ru1e999", "DEL=Ru2Ar1e308",
                     "DEL=Ar1e308", "DEL=+0*Ru", "DEL=K*Ru", "FIX=Ru-.1"):
