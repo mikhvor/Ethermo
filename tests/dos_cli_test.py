@@ -3837,6 +3837,18 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert abs(roots[0]["shock_velocity"]["velocity_residual_m_s"])<.01
     for segment in analysis["segments"]:
         assert "candidates" in segment and "unavailable" in segment and "omitted_condensed" in segment
+    # The guide's EXAMPLE8 interval must be usable without copying the
+    # list of products from the initial automatic segment search.
+    local = roots[0]
+    manual_ws = parsed(job(ws_high, "--t-min", "12000", "--t-max", "16000"), 0)
+    repeat, = manual_ws["points"]
+    assert repeat["status"] == "ok" and "shock_segment_search" not in repeat
+    assert len(repeat["candidates"]) == 14 and set(repeat["candidates"]) == set(local["candidates"])
+    assert "e-" in repeat["candidates"]
+    state = repeat["result"]["tp_result"]
+    assert abs(state["temperature_K"] - 14020.44) < .02
+    assert abs(state["temperature_K"] - local["result"]["tp_result"]["temperature_K"]) < .01
+    assert abs(repeat["result"]["particle_velocity_jump_m_s"] - 8000) < .01
     explicit=parsed(job(ws_high,"--t-min","1000","--t-max","4000"),3)
     assert "shock_segment_search" not in explicit["points"][0]
 
