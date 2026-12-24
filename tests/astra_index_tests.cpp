@@ -2200,6 +2200,23 @@ void check_binary_without_carrier(const std::filesystem::path& path) {
               std::abs(state.charge_residual_mol)<1e-11,"two-element solution failed equilibrium checks");
         return state;
     };
+    // The projected excess Cu - 2O changes sign as the vapor grows.
+    // Cu2O remains stable on both sides of solution disappearance.
+    const std::string copper="T=1200,[Cu]=2,[O]=1,MX1=K*Cu,K*CuO";
+    const auto solid=run("<Noion>P=.1,"+copper+";");
+    check(solid.properties.ideal_gas_volume_m3==0 && std::abs(amount(solid,"Cu2O(c)")-6.98854019)<1e-8 &&
+          amount(solid,"Cu(c)")==0 && amount(solid,"CuO(c)")==0,"missing pure copper oxide");
+    const auto vapor=run("<Noion>V=.1,"+copper+";");
+    check(std::abs(vapor.pressure_Pa-.007747085418)<1e-10 &&
+          std::abs(amount(vapor,"Cu(c)")-2.7168328854e-7)<1e-15 &&
+          std::abs(amount(vapor,"CuO(c)")-1.8757891526e-8)<1e-16,"copper vapor projection");
+    for(const std::string mode:{"Ion","Noion"}) {
+        const auto at=[&](const std::string& v){return run("<"+mode+">V="+v+","+copper+",FIX=Cu-.01;");};
+        const auto small=at(".08593186"),large=at(".08593187");
+        check(amount(small,"Cu(c)")>1e-11 && amount(small,"CuO(c)")>2e-10 &&
+              amount(large,"Cu(c)")==0 && amount(large,"CuO(c)")==0 &&
+              amount(large,"Cu2O(c)")>6.98 && amount(large,"Cu")==.01,"copper oxide stability boundary");
+    }
     // Two atoms plus the independent FIX coordinate suffice here.
     const std::string oxides="[Fe]=5,[O]=7,MX1=K*Fe3O4,K*Fe2O3,FIX=";
     const auto ion=run("<Ion>V=.1,T=1200,"+oxides+"+1*Fe-.01;");

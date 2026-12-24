@@ -1,5 +1,6 @@
 #pragma once
 #include "phase_balances.hpp"
+#include "mx_balance_projection.hpp"
 #include <algorithm>
 #include <cmath>
 #include <optional>
@@ -381,12 +382,159 @@ std::optional<typename Kernel::KernelResult> try_solution_phases(
     return {};
 }
 
+// A pure compound C can lie strictly between the two solution
+// components A and B in composition. At C saturation the direction
+// d perpendicular to C is the only unconstrained elemental balance.
+// The solution partition is convex along d. Its two unit-activity
+// limits bound the interval in which the solution can be absent.
+template<class Kernel,class Phases>
+std::optional<typename Kernel::KernelResult> compound_with_binary(
+        Kernel& kernel,Phases& phases,const Request& req,const std::vector<int>& elements,
+        const std::vector<const Species*>& ordered,size_t gas_count,const std::vector<double>& feed,
+        const FixedPhaseFeed* pinned_feed) {
+    using V=std::vector<double>;
+    if(elements.size()!=2 || feed.size()!=2 || !gas_count || phases.size()!=3)return {};
+    const size_t mx=phases[1].members.size()==2 ? 1 : 2,pure=3-mx;
+    if(phases[mx].members.size()!=2 || phases[pure].members.size()!=1)return {};
+    const auto& c=phases[pure].members.front();
+    const auto& a=phases[mx].members[0];
+    const auto& b=phases[mx].members[1];
+    V d{c.a[1],-c.a[0]};
+    const auto project=[&](const V& v){return d[0]*v[0]+d[1]*v[1];};
+    if(project(a.a)<0)for(auto& x:d)x=-x;
+    const double da=project(a.a),db=project(b.a);
+    if(!(da>0 && db<0))return {};
+    const auto checkpoint=[&](){if(req.budget)req.budget->checkpoint();};
+    try {
+        const double scale=std::max(feed[0],feed[1]);
+        const V inventory{feed[0]/scale,feed[1]/scale};
+        if(!(std::min(inventory[0],inventory[1])>1e-12))return {};
+        const double target=pinned_feed ?
+            fixed_feed_target(d,pinned_feed->original,elements,pinned_feed->fixed) :
+            fixed_feed_target(d,req,elements,{});
+        // At the minimum, x_A*dA + x_B*dB vanishes. The pure
+        // compound fixes the other linear combination of potentials.
+        const V delta{a.a[0]-b.a[0],a.a[1]-b.a[1]};
+        const auto center=kernel.linear({c.a,delta},{c.g,a.g-b.g+std::log(-db/da)});
+        const auto minimum=kernel.eval(phases[mx],center);
+        if(!(minimum.logz < -2e-8))return {};
+        const auto potentials=[&](double u){return V{center[0]+d[0]*u,center[1]+d[1]*u};};
+        unsigned iterations=0;
+        const auto limit=[&](size_t i,double slope) {
+            double outer=(1-minimum.logz-std::log(minimum.x[i]))/slope,inner=0;
+            for(unsigned k=0;k<64;++k) {
+                checkpoint();
+                const double mid=(inner+outer)*.5;
+                if(mid==inner || mid==outer)break;
+                ++iterations;
+                if(kernel.eval(phases[mx],potentials(mid)).logz>0)outer=mid;else inner=mid;
+            }
+            return inner;
+        };
+        double u=0,solution=0;
+        V n(3);
+        const double log_capacity=req.volume_m3 ? std::log(standard_pressure)+std::log(*req.volume_m3)
+                                      -std::log(gas_constant)-std::log(req.temperature_K) : 0.;
+        if(req.volume_m3) {
+            // At fixed V the vapor contribution along d increases
+            // monotonically with u, including after charge equilibration.
+            const auto excess=[&](double at,double* magnitude=nullptr) {
+                ++iterations;
+                const auto gas=kernel.eval(phases.front(),potentials(at));
+                const double moles=std::exp(log_capacity+gas.logz);
+                double positive=std::max(0.,target),negative=std::max(0.,-target);
+                for(size_t j=0;j<gas.x.size();++j) {
+                    const double term=moles*gas.x[j]*project(phases.front().members[j].a);
+                    if(term>0)negative+=term;else positive-=term;
+                }
+                if(magnitude)*magnitude=positive+negative;
+                return positive-negative;
+            };
+            double lo=limit(1,db),hi=limit(0,da);
+            double left_scale=0,right_scale=0;
+            const double left=excess(lo,&left_scale),right=excess(hi,&right_scale);
+            if(!std::isfinite(left) || !std::isfinite(right) || left<right)return {};
+            if(left<0 || right>0) {
+                u=left<0 ? lo : hi;
+                // The sign decides whether any solution is present.
+                // Keep physical traces, but never infer a phase from
+                // cancellation between nearly equal projected amounts.
+                const double residual=left<0 ? left : right;
+                if(std::abs(residual)<=1e-10*(left<0 ? left_scale : right_scale))return {};
+                solution=residual/project(kernel.eval(phases[mx],potentials(u)).mean);
+                if(!(solution>0))return {};
+            } else {
+                for(unsigned k=0;k<96;++k) {
+                    checkpoint();
+                    u=(lo+hi)*.5;
+                    if(u==lo || u==hi)break;
+                    const double f=excess(u);
+                    if(f==0)break;
+                    if(f>0)lo=u;else hi=u;
+                }
+            }
+        } else if(target!=0) {
+            // At specified P this trial requires the vapor to be
+            // strictly inactive. Check its stability below.
+            u=target<0 ? limit(1,db) : limit(0,da);
+            solution=target/project(kernel.eval(phases[mx],potentials(u)).mean);
+            if(!(solution>0))return {};
+        } else if(kernel.eval(phases.front(),center).logz>=phases.front().target-1e-8) {
+            // The stoichiometric compound can be the sole phase.
+            // Find an interior potential also excluding the vapor.
+            double lo=limit(1,db),hi=limit(0,da);
+            for(unsigned k=0;k<64;++k) {
+                checkpoint();
+                u=(lo+hi)*.5;
+                if(u==lo || u==hi)break;
+                ++iterations;
+                const auto gas=kernel.eval(phases.front(),potentials(u));
+                if(gas.logz<phases.front().target-1e-8 &&
+                   kernel.eval(phases[mx],potentials(u)).logz < -1e-8)break;
+                if(project(gas.mean)>0)hi=u;else lo=u;
+            }
+        }
+        auto x=potentials(u);
+        const auto gas=kernel.eval(phases.front(),x);
+        if(req.volume_m3) {
+            n[0]=std::exp(log_capacity+gas.logz);
+            if(!std::isnormal(n[0]))return {};
+        }
+        n[mx]=solution;
+        const size_t e=c.a[0]>c.a[1] ? 0 : 1;
+        const double remaining=feed[e]-n[0]*gas.mean[e]-solution*kernel.eval(phases[mx],x).mean[e];
+        if(!(remaining>1e-10*feed[e]))return {};
+        n[pure]=remaining/c.a[e];
+        std::vector<size_t> active;
+        for(size_t k=0;k<n.size();++k)if(n[k]>0) {
+            if(!std::isnormal(n[k]/scale))return {};
+            x.push_back(n[k]/scale);
+            active.push_back(k);
+        }
+        auto trial=phases;
+        if(req.volume_m3)trial.front().target=gas.logz;
+        const auto y=kernel.trial(trial,inventory,active,x);
+        if(!(kernel.norm(y.residual)<1e-12))return {};
+        for(size_t k=0;k<n.size();++k)
+            if(n[k]==0 && !(y.phases[k].logz<trial[k].target-1e-8))return {};
+        auto out=kernel.finish(trial,inventory,active,x,y,scale,iterations);
+        MXBalanceProjection{req,elements,ordered,pinned_feed}.verify(out.amounts);
+        phases.front().target=trial.front().target;
+        return out;
+    } catch(const std::runtime_error&) {
+        checkpoint();
+        return {};
+    }
+}
+
 template<class Kernel,class Phases>
 std::optional<typename Kernel::KernelResult> closed_solution_pair(
         Kernel& kernel,Phases& phases,const Request& req,const std::vector<int>& elements,
         const std::vector<const Species*>& ordered,size_t gas_count,const std::vector<double>& feed,
         const FixedPhaseFeed* pinned_feed) {
     const size_t first=gas_count?1:0;
+    if(elements.size()==2)
+        return compound_with_binary(kernel,phases,req,elements,ordered,gas_count,feed,pinned_feed);
     if(elements.size()<5 || feed.size()<elements.size() || feed.size()-elements.size()>gas_count ||
        (req.volume_m3 && !first) ||
        phases.size()<first+2)return {};

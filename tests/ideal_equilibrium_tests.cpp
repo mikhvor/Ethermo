@@ -356,6 +356,31 @@ void inactive_solution_test(){
  try{(void)solve_ideal_tp(q,data);}catch(const TPSingularError&){singular=true;}
  check(singular,"uncertain inactive solution accepted");
 }
+void compound_solution_test(){
+ // Cu2O has the sum of the two MX formulas. At the minimum of
+ // their partition the gas is unstable against condensation only
+ // after the potentials move along the free elemental direction.
+ const double g=std::log(4.);
+ std::vector<Species> data{
+  {"Cu",{1},false,{},true,-.5,""},
+  {"A",{1},true,{},true,g,""},{"B",{1,1},true,{},true,g,""},
+  {"C",{2,1},true,{},true,0,""}};
+ IdealTPRequest q{1000,standard_pressure,{2,1},{"Cu"},{{"A","B"},{"C"}}};
+ const auto result=solve_ideal_tp(q,data);
+ check(result.result.amounts[3].moles==1 && result.result.properties.ideal_gas_volume_m3==0 &&
+       result.result.max_kkt_residual<1e-10,"pure compound lost to inactive solution");
+ // At lambda=0 the activities are 3/4 and 1/4. The gas contributes
+ // one eighth of a mole and the solution two moles alongside 1 mol C.
+ data[0].synthetic_g_rt=std::log(8.);
+ data[1].synthetic_g_rt=-std::log(.75);
+ IdealTVRequest tv{1000,gas_constant*1000/standard_pressure,{4.125,1.5},{"Cu"},{{"A","B"},{"C"}}};
+ const auto state=solve_ideal_tv(tv,data).result;
+ const double expected[]={.125,1.5,.5,1};
+ for(size_t i=0;i<4;++i)
+  check(std::abs(state.amounts.at(i).moles-expected[i])<1e-10,"compound alongside a binary solution");
+ check(std::abs(state.pressure_Pa/standard_pressure-.125)<1e-12 && state.max_kkt_residual<1e-10,
+       "gas pressure over coexisting phases");
+}
 void binary_compound_volume_test(){
  // At lambda_X=lambda_Y=0 both solution activities are 1/2.
  // The free vapor is below the pressure grid and both extra phases
@@ -452,6 +477,7 @@ int main(){try{
  inactive_solution_test();
  projected_solution_test();
  binary_compound_volume_test();
+ compound_solution_test();
  std::vector<Species> d{{"Cgas",{1,0,0,0},false,{},true,5,""},{"Ngas",{0,0,0,1},false,{},true,0,""},{"Csolid",{1,0,0,0},true,{},true,0,""},{"Nsolid",{0,0,0,1},true,{},true,2,""}};
  IdealTPRequest q;q.temperature_K=1000;q.pressure_Pa=100000;q.element_moles={1,0,0,1};q.gas_species={"Cgas","Ngas"};q.condensed_groups={{"Csolid","Nsolid"}};
  auto r=solve_ideal_tp(q,d);check(r.result.amounts.size()==4 && r.phase_indices==std::vector<size_t>({0,0,1,1}),"phase identities");
