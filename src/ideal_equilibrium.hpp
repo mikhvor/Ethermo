@@ -9,6 +9,8 @@
 #include <vector>
 namespace ethermo {
 struct MXActiveSetStall : PhaseRefinementError { using PhaseRefinementError::PhaseRefinementError; };
+// A trial gas or solution partition can underflow before convergence.
+struct MXPartitionUnderflow : std::runtime_error { using std::runtime_error::runtime_error; };
 // A failed trace check takes different restart paths in the two solvers.
 inline constexpr char mx_trace_balance_failure[]="MX trace balance failed verification";
 // An inactive phase is too close to saturation to certify its stability.
@@ -101,6 +103,10 @@ auto retry_binary_volume(Kernel& kernel,const Phases& phases,std::vector<double>
     std::vector<double> phase_n{amounts[0]/scale,total};
     return kernel.solve_active(phases,b,scale,std::move(lambda),std::move(phase_n),{0,1},0,true);
 }
+// Check active chemical potentials and all inactive affinities from
+// atomic gas amounts, using the original unshifted thermodynamic data.
+std::optional<double> binary_phase_residual(const Result&,std::size_t offset,
+    const std::vector<Species>&,const CalculationBudget* budget);
 // Given a verified pure-phase result, check the two consecutive condensed
 // components at offset and offset+1 as a single absent ideal solution.
 bool stable_without_binary(const Result&,std::size_t offset,const std::vector<Species>&,

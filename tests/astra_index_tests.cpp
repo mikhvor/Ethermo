@@ -1870,6 +1870,68 @@ void check_single_component_solutions(const std::filesystem::path& path) {
         if(component=="CuO(c)")check(amount(state,"Cu2O(c)")>0 && amount(state,"O2")>0,
                                       "MX single-component calculation lost competing phases");
     }
+    // DOSBox at 850 K alone or after 1200 K gives 0.017959 mol/kg
+    // of BS2. Its increasing sweep from 400 K misses the vaporization.
+    for(const std::string temperatures:{"850","400,850,1200","1200,850,400"}) {
+        auto job=parse_dos("<Noion>P=.1,T="+temperatures+",(10%B2S3),(90%Ar),MX1=k*B2S3;");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        const auto& state=direct_state(report.points.at(temperatures=="850"?0:1));
+        check(state.temperature_K==850 && std::abs(amount(state,"BS2")-.017959)<.00001 &&
+              std::abs(amount(state,"B2S3")-.0046114)<.000002 &&
+              std::abs(amount(state,"B2S3(c)")-.832312)<.0002,"MX reused a previous temperature's vapor composition");
+    }
+}
+
+void check_compound_activities(const std::filesystem::path& path) {
+    // At low temperature two bulk carbonates leave vapor balances far
+    // below the scale of their amounts. Check the original properties
+    // independently to catch missing or double-counted mixing entropy.
+    for(const std::string mode:{"Noion","Ion"})for(bool volume:{false,true}) {
+        const auto run=[&](const std::string& tail) {
+            auto job=parse_dos("<"+mode+">"+(volume?"V=.1,":"P=.1,")+tail);
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            return execute_dos(job,{},nasa_species());
+        };
+        const auto report=run("T=400,600,(40%Na2C1O3),(40%K2C1O3),(20%Ar),MX2=K*Na2C1O3,K*K2C1O3;");
+        check(report.job.mx_catalog && report.points.size()==2,"MX carbonate catalog");
+        for(const auto& point:report.points) {
+            const auto& state=direct_state(point);
+            const auto& props=state.properties;
+            const double na=amount(state,"Na2CO3(c)"),k=amount(state,"K2CO3(c)");
+            check(std::abs(na-3.77399)<.0001 && std::abs(k-2.89425)<.0001 &&
+                  state.max_kkt_residual<1e-9 && state.ionized==(mode=="Ion"),"MX carbonate partition");
+            double h=0,s=0;
+            for(const auto& a:state.amounts) {
+                const bool member=a.name=="Na2CO3(c)" || a.name=="K2CO3(c)";
+                check(a.solution_group==(member?2:0),"MX carbonate phase index");
+                if(!a.moles)continue;
+                const auto& row=find_species(report.job.mx_catalog->species,a.name);
+                const auto q=nasa_properties(row,state.temperature_K);
+                double log_activity=0;
+                if(member)log_activity=std::log(a.moles/(na+k));
+                else if(!a.condensed)log_activity=std::log(a.moles)+
+                    std::log(gas_constant*state.temperature_K/(props.ideal_gas_volume_m3*standard_pressure));
+                h+=a.moles*q.h_J_mol;
+                s+=a.moles*(q.s_J_mol_K-gas_constant*log_activity);
+            }
+            check(std::abs(h-props.enthalpy_J)<1e-5 && std::abs(s-props.entropy_J_per_K)<1e-8 &&
+                  std::abs(h-state.temperature_K*s-props.gibbs_energy_J)<1e-5,"MX carbonate mixing properties");
+        }
+        const auto sulfates=run("T=400,(40%BeS1O4),(40%BaS1O4),(20%Ar),MX1=K*BeS1O4,K*BaS1O4;");
+        const auto& point=sulfates.points.at(0);
+        const auto& state=direct_state(point);
+        check(amount(state,"BeSO4(c)")>3.8 && amount(state,"BaSO4(c)")>1.7 && warned(point,"S8") &&
+              std::any_of(state.amounts.begin(),state.amounts.end(),[](const auto& a){return a.trace && a.name=="S8";}),
+              "MX sulfate gas trace");
+        if(volume) {
+            const auto nitrates=run("T=1700,(40%LiN1O3),(40%NaN1O3),(20%Ar),MX1=K*LiN1O3,K*NaN1O3;");
+            const auto& vapor=direct_state(nitrates.points.at(0));
+            check(amount(vapor,"LiNO3(c)")==0 && amount(vapor,"NaNO3(c)")==0 &&
+                  amount(vapor,"Li2O(c)")>2.8 && amount(vapor,"NaO2(c)")>4.,
+                  "MX missing inactive nitrates or competing oxides");
+        }
+    }
 }
 
 void check_compound_solutions(const std::filesystem::path& path) {
@@ -4212,6 +4274,7 @@ void check_installed(const std::filesystem::path& path) {
         check_silver_solution(path);
         check_metal_solutions(path);
         check_compound_solutions(path);
+        check_compound_activities(path);
         check_single_component_solutions(path);
         for(const std::string element:{"Dy","Ho","Tm"}) {
             auto job=parse_dos("<Ion>P=.1,T=4000,5000,6000,["+element+"]=1;");

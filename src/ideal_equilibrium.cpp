@@ -24,7 +24,14 @@ Eval eval(const Phase& p,const V& lambda) {
  for(const auto& s:p.members){ checkpoint(); double v=-s.g;for(size_t i=0;i<m;++i)v+=s.a[i]*lambda[i];w.push_back(v);max=std::max(max,v); }
  double sum=0;for(double v:w)sum+=std::exp(v-max);if(!(sum>0) || !std::isfinite(sum))throw std::runtime_error("invalid normalization");
  Eval r{max+std::log(sum),{},V(m,0),M(m,V(m,0))};
- for(size_t j=0;j<w.size();++j){checkpoint();double x=std::exp(w[j]-max)/sum;if(!std::isfinite(x)||x<std::numeric_limits<double>::min())throw std::runtime_error("unrepresentable fraction");r.x.push_back(x);for(size_t i=0;i<m;++i)r.mean[i]+=x*p.members[j].a[i];}
+ for(size_t j=0;j<w.size();++j){
+  checkpoint();
+  const double x=std::exp(w[j]-max)/sum;
+  if(!std::isfinite(x))throw std::runtime_error("unrepresentable fraction");
+  if(x<std::numeric_limits<double>::min())throw ethermo::MXPartitionUnderflow("unrepresentable fraction");
+  r.x.push_back(x);
+  for(size_t i=0;i<m;++i)r.mean[i]+=x*p.members[j].a[i];
+ }
  for(size_t j=0;j<w.size();++j){checkpoint();for(size_t i=0;i<m;++i)for(size_t k=0;k<m;++k)r.cov[i][k]+=r.x[j]*(p.members[j].a[i]-r.mean[i])*(p.members[j].a[k]-r.mean[k]);}
  return r;
 }
@@ -281,16 +288,16 @@ static IdealTPResult solve_ideal_tp_once(const IdealTPRequest& request,const std
  }
  checkpoint();return out;
 }
-bool detail::stable_without_binary(const Result& state,std::size_t offset,
+std::optional<double> detail::binary_phase_residual(const Result& state,std::size_t offset,
         const std::vector<Species>& data,const CalculationBudget* budget) {
     // The pure solver already verified the gas, charge and material balances.
     // Recover element potentials from neutral atomic gases to recheck all
     // condensed phases with the stricter MX stability margin.
     const auto& amounts=state.amounts;
-    if(offset>=amounts.size() || amounts.size()-offset<2 || !(state.pressure_Pa>0))return false;
+    if(offset>=amounts.size() || amounts.size()-offset<2 || !(state.pressure_Pa>0))return {};
     double gas_moles=0;
     for(const auto& a:amounts)if(!a.condensed)gas_moles+=a.moles;
-    if(!(gas_moles>0) || !std::isfinite(gas_moles))return false;
+    if(!(gas_moles>0) || !std::isfinite(gas_moles))return {};
     const double correction=std::log(state.pressure_Pa)-std::log(standard_pressure)-std::log(gas_moles);
     ElementVector lambda{};
     std::array<bool,element_count> known{},coupled{};
@@ -304,31 +311,44 @@ bool detail::stable_without_binary(const Result& state,std::size_t offset,
         lambda[e]=nasa_properties(gas,state.temperature_K).g_rt+std::log(a.moles)+correction;
         known[e]=true;
     }
-    double sum=0;
+    const double total=amounts[offset].moles+amounts[offset+1].moles;
+    if(!std::isfinite(total) || total<0)return {};
+    double sum=0,residual=0;
     for(size_t i=0;i<amounts.size();++i) {
         if(budget)budget->checkpoint();
         const auto& a=amounts[i];
         const bool member=i==offset || i==offset+1;
         if(!a.condensed) {
-            if(member)return false;
+            if(member)return {};
             continue;
         }
-        if(a.charge || a.trace || !(a.moles>=0))return false;
+        if(a.charge || a.trace || !(a.moles>=0))return {};
         const auto& phase=find_species(data,a.name);
         double log_activity=-nasa_properties(phase,state.temperature_K).g_rt;
         for(size_t e=0;e<element_count;++e)if(phase.atoms[e]!=0) {
-            if(!known[e])return false;
+            if(!known[e])return {};
             coupled[e]=true;
             log_activity+=phase.atoms[e]*lambda[e];
         }
-        if(!std::isfinite(log_activity))return false;
-        if(member) {
-            if(a.moles!=0 || log_activity>=0)return false;
+        if(!std::isfinite(log_activity))return {};
+        if(member && total==0) {
+            if(log_activity>=0)return {};
             sum+=std::exp(log_activity);
-        } else if(a.moles>0 ? std::abs(log_activity)>1e-9 : log_activity>=-1e-8)return false;
+        } else if(a.moles>0) {
+            const double expected=member ? std::log(a.moles/total) : 0.;
+            if(!std::isfinite(expected) || std::abs(log_activity-expected)>1e-9)return {};
+            residual=std::max(residual,std::abs(log_activity-expected));
+        } else if(member || log_activity>=-1e-8)return {};
     }
     // Smaller cores have their own trace projection in solve_ideal_tp.
-    return std::count(coupled.begin(),coupled.end(),true)>3 && sum<std::exp(-1e-8);
+    if(total==0 && (std::count(coupled.begin(),coupled.end(),true)<=3 || !(sum<std::exp(-1e-8))))return {};
+    return residual;
+}
+bool detail::stable_without_binary(const Result& state,std::size_t offset,
+        const std::vector<Species>& data,const CalculationBudget* budget) {
+    return offset<state.amounts.size() && state.amounts.size()-offset>=2 &&
+           state.amounts[offset].moles==0 && state.amounts[offset+1].moles==0 &&
+           binary_phase_residual(state,offset,data,budget).has_value();
 }
 IdealTPResult detail::saturated_binary_tv(const IdealTPRequest& request,const std::vector<Species>& data,double volume) {
  return solve_ideal_tp_once(request,data,Start::saturation,nullptr,volume);

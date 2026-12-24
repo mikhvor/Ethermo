@@ -12,6 +12,7 @@
 #include "mx_resolver.hpp"
 #include "mx_tv.hpp"
 #include "mx_fixed_gas.hpp"
+#include "mx_binary_activity.hpp"
 #include "mx_ps.hpp"
 #include "mx_volume_inverse.hpp"
 #include "ion_mx_inverse.hpp"
@@ -5312,13 +5313,28 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     // Solve the pure phases directly, including at fixed volume,
                     // and apply their original MX group numbers below.
                     if(pure)return pure_phases();
+                    const auto activities=[&]() -> std::optional<IdealTPResult> {
+                        if(!mx_bas || !point_fixed.empty())return {};
+                        try {
+                            return detail::binary_activity_retry(input,point_data,job.ionized,
+                                                                 probe_volume,solve_mx_pure_phases);
+                        } catch(const std::runtime_error&) {
+                            // A failed alternative cannot replace the original diagnostic.
+                            return {};
+                        }
+                    };
                     IdealTPResult solved;
                     try {
                         if(probe_volume) {
                             IdealTVRequest tv{temperature,*probe_volume,free_elements,input.gas_species,input.condensed_groups,mx_budget.get()};
                             solved=job.ionized ? solve_ion_ideal_tv(tv,point_data) : solve_ideal_tv(tv,point_data);
                         } else solved=job.ionized ? solve_ion_ideal_tp(input,point_data) : solve_ideal_tp(input,point_data);
+                    } catch(const MXPartitionUnderflow&) {
+                        if(auto recovered=activities())return *recovered;
+                        throw;
                     } catch(const PhaseRefinementError& error) {
+                        if(dynamic_cast<const TPSingularError*>(&error) || dynamic_cast<const MXActiveSetStall*>(&error))
+                            if(auto recovered=activities())return *recovered;
                         if(!detail::retry_mx_start(error,input))throw;
                         const auto element_total=std::count_if(free_elements.begin(),free_elements.end(),
                             [](double n){return n>0;});

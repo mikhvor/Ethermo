@@ -242,6 +242,21 @@ void absent_binary_margin_test(){
  data[5].synthetic_g_rt=data[6].synthetic_g_rt=1;
  state.amounts[3].moles=0;
  check(!stable(),"missing atomic vapour accepted");
+ state.amounts[3].moles=1;
+ state.amounts[5].moles=1;
+ state.amounts[6].moles=3;
+ data[5].synthetic_g_rt=std::log(4.);
+ data[6].synthetic_g_rt=std::log(4./3);
+ const auto active=[&]{return detail::binary_phase_residual(state,5,data,nullptr);};
+ check(!stable() && active() && *active()<1e-12,"binary activity verification");
+ std::swap(state.amounts[5].moles,state.amounts[6].moles);
+ check(!active(),"incorrect binary fractions accepted");
+ state.amounts[5].moles=0;
+ check(!active(),"one positive member accepted");
+ state.amounts[5].moles=1;
+ state.amounts[6].moles=3;
+ data.back().synthetic_g_rt=5e-9;
+ check(!active(),"indeterminate competitor accepted at a verified binary ratio");
 }
 void inactive_solution_test(){
  // X, Y, Z model Zr, Si, S. The three pure solids pin all three

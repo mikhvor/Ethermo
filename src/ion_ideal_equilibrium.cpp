@@ -120,7 +120,8 @@ IonGasEvaluation evaluate_neutral_gas(const std::vector<IonGasMember>& members,
         }
     }
     const double q_over_z=std::exp((q.first+q.second)/2-logz),den=positive_z-negative_z;
-    if(!std::isfinite(q_over_z)||q_over_z<=0||!std::isfinite(den)||den<=0)throw std::runtime_error("charge covariance unrepresentable");
+    if(!std::isfinite(q_over_z)||!std::isfinite(den)||den<=0)throw std::runtime_error("charge covariance unrepresentable");
+    if(q_over_z==0)throw ethermo::MXPartitionUnderflow("charge covariance unrepresentable");
     for(size_t j=0;j<members.size();++j) {
         check(budget);const double x=std::exp(out.log_fractions[j]);
         for(size_t i=0;i<m;++i)for(size_t k=0;k<m;++k)
