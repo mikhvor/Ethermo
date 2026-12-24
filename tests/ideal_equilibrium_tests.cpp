@@ -1,6 +1,7 @@
 #include "ideal_equilibrium.hpp"
 #include "mx_tv.hpp"
 #include "mx_balance_projection.hpp"
+#include "mx_diluted_traces.hpp"
 #include "ion_ideal_equilibrium.hpp"
 #include <cmath>
 #include <iostream>
@@ -77,6 +78,56 @@ void projected_balance_tests(){
   try{check_rows.verify(n);}catch(const TPNumericalError&){rejected=true;}
   check(rejected,"paired solution traces hidden behind a large carrier");
  }
+}
+void diluted_gas_test(){
+ const double n=4*std::numeric_limits<double>::min();
+ const std::vector<Species> data{
+  {"XH",{1,1}},{"X",{1}},{"H",{0,1}},{"XHs",{1,1},true},{"X2",{2}},
+  {"X+",{1},false,{},true,0,"",1},{"X2+",{2},false,{},true,0,"",1},
+  {"e-",{},false,{},true,0,"",-1}};
+ IdealTPRequest q{450,standard_pressure,{1,1},{"XH","X","H"},{{"XHs"}}};
+ detail::FixedPhaseFeed pinned;
+ pinned.original.element_moles={1.5,1};
+ pinned.fixed={{&data[4],.25}};
+ q.pinned_feed=&pinned;
+ Result v{};
+ v.temperature_K=q.temperature_K;v.pressure_Pa=q.pressure_Pa;
+ v.amounts={{"XH",false,1},{"X",false,n},{"H",false,n},{"XHs",true,n}};
+ const auto mark=[&](Result& state,double total){
+  return detail::mark_diluted_mx_traces(state,q,data,total);
+ };
+ const auto reject=[&](Result state,const char* why){
+  try{mark(state,5);}catch(const std::runtime_error&){return;}
+  throw std::runtime_error(why);
+ };
+ check(!mark(v,5) && v.amounts[1].moles==n,"diluted traces require opt-in");
+ q.allow_negligible_traces=true;
+ check(!mark(v,4) && !v.amounts[1].trace,"normal minimum was rounded to a trace");
+ // Both atoms fall below the normal range only in the diluted gas.
+ // The X-H projection must still resolve their relative amounts.
+ auto unequal=v;
+ unequal.amounts[2].moles*=1.00001;
+ reject(unequal,"dilution hid a material mismatch");
+ pinned.fixed[0].second=std::nextafter(.25,.5);
+ reject(v,"dilution hid the original FIX imbalance");
+ pinned.fixed[0].second=.25;
+ check(mark(v,5) && !mark(v,5),"MX dilution trace detection");
+ for(size_t j:{1,2})check(v.amounts[j].trace && v.amounts[j].moles==0 &&
+                         v.amounts[j].log_trace_moles==std::log(n),"diluted logarithmic amount");
+ check(v.amounts[0].moles==1 && !v.amounts[0].trace &&
+       v.amounts[3].moles==n && !v.amounts[3].trace,"dilution affected condensate or bulk vapor");
+
+ q.element_moles={1};q.gas_species={"X","X+","X2+","e-"};
+ q.condensed_groups.clear();q.pinned_feed=nullptr;
+ v.ionized=true;
+ v.amounts={{"X",false,.75},{"X+",false,.25,1},{"X2+",false,n,1},{"e-",false,.25,-1}};
+ v.charge_residual_mol=n;
+ auto charged=v;
+ charged.amounts[3].moles*=1+2e-9;
+ reject(charged,"dilution hid an ion imbalance");
+ check(mark(v,5) && v.amounts[2].trace && v.amounts[2].log_trace_moles==std::log(n) &&
+       !v.amounts[1].trace && !v.amounts[3].trace && v.charge_residual_mol==0,
+       "diluted ion trace or reported residual");
 }
 void negligible_gas_test(){
  std::vector<Species> data{
@@ -493,6 +544,7 @@ int main(){try{
  phase_pivot_test();
  gas_phase_size_tests();
  projected_balance_tests();
+ diluted_gas_test();
  negligible_gas_test();
  trace_vapor_tests();
  zirconium_vapor_test();

@@ -1,6 +1,8 @@
 #pragma once
 
 #include "ideal_equilibrium.hpp"
+#include "mx_gas_traces.hpp"
+#include "mx_diluted_traces.hpp"
 #include "calculation_budget.hpp"
 #include <algorithm>
 #include <optional>
@@ -150,6 +152,18 @@ IdealTPResult solve_mx_fixed_gas(double pressure,std::optional<double> volume,co
            (!only_fixed_gas && (!(state.pressure_Pa>0) ||
              std::abs(std::log(gas)+log_rt_v-std::log(state.pressure_Pa))>1e-10)))fail();
 
+        // A normal free fraction can become a trace in the final gas.
+        // Verify the mobile inventory before the fixed gas can mask it.
+        const bool diluted=mark_diluted_mx_traces(state,request,data,n);
+        if(diluted) {
+            verify_mx_fixed_balance(state,request.element_moles,data,budget);
+            double retained=0;
+            for(const auto& item:state.amounts)if(!item.condensed)retained+=item.moles;
+            if(!(retained>0) ||
+               std::abs(std::log(retained)+log_rt_v-std::log(state.pressure_Pa))>1e-10 ||
+               std::abs(std::log(retained+fixed_moles)+log_rt_v-std::log(actual))>1e-10)fail();
+        }
+
         // The free entropy is already evaluated at the same partial
         // pressures. Add only the fixed gases, including their mixing term.
         for(const auto& item:fixed) {
@@ -178,6 +192,7 @@ IdealTPResult solve_mx_fixed_gas(double pressure,std::optional<double> volume,co
            !std::isfinite(props.gibbs_energy_J) || !std::isfinite(props.frozen_heat_capacity_J_per_K))
             throw TPNumericalError("MX: nonfinite properties with fixed gases");
         state.pressure_Pa=actual;
+        if(diluted)verify_mx_trace_properties(state,data,request.element_moles,request.allow_negligible_traces);
         verify_mx_fixed_balance(state,total,data,budget);
         return solved;
     }

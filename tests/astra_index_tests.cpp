@@ -3394,6 +3394,25 @@ void check_alkali_solution_fixed_condensate(const std::filesystem::path& path) {
 }
 
 void check_mx_fixed_traces(const std::filesystem::path& path) {
+    // At 449 K Si3 is normal as an amount, but its fraction falls
+    // below the normal range after adding the prescribed nitrogen.
+    for(const std::string mode:{"Ion","Noion"}) {
+        auto job=parse_dos("<"+mode+">P=.1,T=449,450,(40%MgO),(40%SiO2),(20%N2),"
+                           "MX1=K*MgO,K*SiO2,FIX=N2-7.139440410660613;");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        check(report.job.mx_catalog && report.points.size()==2,"MX dilution grid");
+        for(const auto& point:report.points) {
+            const auto& state=direct_state(point);
+            const auto trace=state.temperature_K==449;
+            check(amount(state,"N2")==7.139440410660613 && warned(point,"указаны следы")==trace &&
+                  (amount(state,"Si3")==0)==trace,"MX gas dilution threshold or prescribed nitrogen");
+            for(const auto& a:state.amounts)if(a.name=="Si3")
+                check(a.trace==trace && (!trace || (a.log_trace_moles>std::log(std::numeric_limits<double>::min()) &&
+                      a.log_trace_moles-std::log(amount(state,"N2"))<std::log(std::numeric_limits<double>::min()))),
+                      "MX trace underflow in fraction only");
+        }
+    }
     const auto run=[&](const std::string& axis,const std::string& feed) {
         auto job=parse_dos("<Ion>"+axis+","+feed+";");
         apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
