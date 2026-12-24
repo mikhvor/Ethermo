@@ -402,6 +402,38 @@ bool frozen_throat_amounts_match_for_test(double a,double b) {
  return std::abs(a/scale-b/scale)<=1e-8;
 }
 
+bool select_frozen_cooling_phases(Request& inlet,const Result& chamber,const std::vector<Species>& data) {
+ const double colder=std::nextafter(inlet.temperature_K,0.);
+ std::set<std::string> absent;
+ for(const auto& a:chamber.amounts) {
+  if(inlet.budget)inlet.budget->checkpoint();
+  if(!a.condensed || a.moles!=0 || a.trace)continue;
+  const auto& row=find_species(data,a.name);
+  if(thermo_interval_at(row,inlet.temperature_K) && !thermo_interval_at(row,colder))
+   absent.insert(a.name);
+ }
+ if(absent.empty())return false;
+ // Reproduce the full chamber state with the candidates on the cold
+ // side. The original, unabridged result remains in the chamber report.
+ auto q=inlet;
+ auto& names=q.candidates;
+ names.erase(std::remove_if(names.begin(),names.end(),[&](const auto& name){return absent.count(name);}),names.end());
+ const auto state=solve(q,data);
+ const auto scale=verify_condensed_nozzle_equilibrium(state,q,data,inlet.budget);
+ for(const auto& a:chamber.amounts) {
+  if(absent.count(a.name))continue;
+  const auto same=std::find_if(state.amounts.begin(),state.amounts.end(),[&](const auto& b){return a.name==b.name;});
+  if(same==state.amounts.end() || same->trace!=a.trace || !frozen_throat_amounts_match_for_test(a.moles,same->moles))
+   throw std::runtime_error("Frex. На границе таблиц изменился состав камеры.");
+ }
+ const auto& p=chamber.properties;
+ if(std::abs(state.properties.enthalpy_J-p.enthalpy_J)>1e-9*std::max(1.,scale) ||
+    std::abs(state.properties.entropy_J_per_K-p.entropy_J_per_K)>1e-9*std::max(1.,std::abs(p.entropy_J_per_K)))
+  throw std::runtime_error("Frex. На границе таблиц изменились свойства камеры.");
+ inlet=std::move(q);
+ return true;
+}
+
 std::array<std::size_t,2> frozen_throat_bracket_for_test(const std::vector<std::optional<double>>& residuals) {
  auto first=std::find_if(residuals.begin(),residuals.end(),[](const auto& v){return bool(v);});
  if(first==residuals.end())throw std::runtime_error("Frozen area scan has no successful probes");

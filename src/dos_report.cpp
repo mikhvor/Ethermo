@@ -1555,11 +1555,17 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 if(condensed_chamber && job.frozen_nozzle &&
                    std::none_of(chamber.amounts.begin(),chamber.amounts.end(),[](const auto& a){return !a.condensed && a.moles>0;}))
                     throw std::runtime_error("Frex не может рассчитать истечение, в камере нет газа");
+                Request inlet{chamber.temperature_K,chamber.pressure_Pa,point_elements,point.candidates,job.ionized};
+                inlet.budget=active_budget;
+                inlet.allow_negligible_traces=gas_traces;
+                const bool check_path=automatic && job.frozen_nozzle && &data==&nasa_species();
+                const bool cold_side=check_path && condensed_chamber && (has_throat || has_tfr) &&
+                                     select_frozen_cooling_phases(inlet,chamber,data);
                 const auto check_candidates=[&](double minimum_K,double maximum_K) {
                     auto interval_candidates=job.ionized ? automatic_ion_candidates(free_elements,minimum_K,maximum_K,selection,result.excluded_species,active_budget,&data,result.fixed_species)
                                                          : automatic_candidates(free_elements,minimum_K,maximum_K,false,selection,active_budget);
                     apply_exclusions(interval_candidates);
-                    if(std::set<std::string>(interval_candidates.begin(),interval_candidates.end())!=std::set<std::string>(point.candidates.begin(),point.candidates.end()))
+                    if(std::set<std::string>(interval_candidates.begin(),interval_candidates.end())!=std::set<std::string>(inlet.candidates.begin(),inlet.candidates.end()))
                         throw std::runtime_error("Сопло: набор веществ камеры не покрывает весь интервал температур");
                 };
                 const double nozzle_minimum=cold_chamber ? 300 : opts.t_min;
@@ -1569,7 +1575,6 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                     if(nozzle_minimum<=upper)
                         validate_private_nozzle_data(data,point_elements,result.excluded_species,nozzle_minimum,upper,active_budget);
                 }
-                const bool check_path=automatic && job.frozen_nozzle && condensed_chamber && &data==&nasa_species();
                 if(automatic && !job.hp && !check_path && opts.t_min<chamber.temperature_K)
                     check_candidates(opts.t_min,chamber.temperature_K);
                 const bool default_range=!opts.temperature_bounds_explicit && opts.t_min==DosOptions{}.t_min &&
@@ -1586,9 +1591,6 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                         validate_ps_species_intervals(find_species(data,name),lower_K,opts.t_max);
                     }
                 };
-                Request inlet{chamber.temperature_K,chamber.pressure_Pa,point_elements,point.candidates,job.ionized};
-                inlet.budget=active_budget;
-                inlet.allow_negligible_traces=gas_traces;
                 const bool sequential=!job.frozen_nozzle && !has_tfr && !has_ratio;
                 if(sequential) point.nozzle_condition_requests=nozzle_conditions;
                 std::vector<DosNozzleSection> sections;sections.reserve(has_ratio?job.nozzle_ratio_conditions.size():nozzle_conditions.size());
@@ -1814,21 +1816,20 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                     if(minimum<opts.t_min)
                         validate_private_nozzle_data(data,point_elements,result.excluded_species,minimum,chamber.temperature_K,active_budget);
                 }
+                // Equilibrium candidates must cover the path to the freeze
+                // point. Downstream the quantities of all phases are fixed.
+                if(check_path || (job.frozen_nozzle && condensed_chamber && automatic && default_range)) {
+                    double lowest=chamber.temperature_K;
+                    if(point.freeze_temperature_info && point.freeze_temperature_info->temperature_K)
+                        lowest=std::min(lowest,*point.freeze_temperature_info->temperature_K);
+                    for(const auto& section:sections)if(!section.frozen_result)
+                        lowest=std::min(lowest,section.state.exit.tp_result.temperature_K);
+                    if((check_path || lowest<opts.t_min) && lowest<chamber.temperature_K)
+                        check_candidates(lowest,cold_side ? std::nextafter(chamber.temperature_K,0.) : chamber.temperature_K);
+                }
                 if(job.frozen_nozzle && (!has_tfr || condensed_chamber)) {
                     active_budget->checkpoint();
                     if(condensed_chamber) {
-                        // A colder equilibrium section must still admit the same
-                        // automatic candidates. Frozen exits retain their original
-                        // species regardless of possible reactions downstream.
-                        if(check_path || (automatic && default_range)) {
-                            double lowest=chamber.temperature_K;
-                            if(point.freeze_temperature_info && point.freeze_temperature_info->temperature_K)
-                                lowest=std::min(lowest,*point.freeze_temperature_info->temperature_K);
-                            for(const auto& section:sections)if(!section.frozen_result)
-                                lowest=std::min(lowest,section.state.exit.tp_result.temperature_K);
-                            if((check_path || lowest<opts.t_min) && lowest<chamber.temperature_K)
-                                check_candidates(lowest,chamber.temperature_K);
-                        }
                         point.partial_frozen_nozzle=true;
                         if(has_tfr) {
                             if(has_throat)point.warnings.push_back("Frex с Tfr. Горло оценено по равновесному расчёту. При замораживании до горла его энтальпия приближённо принята равной равновесной.");

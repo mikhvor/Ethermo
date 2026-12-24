@@ -3347,6 +3347,31 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         assert abs(p["nozzle"]["sections"][0]["exit_state"]["temperature_K"]-temperature)<.01
         restricted=job(chamber,"--t-min","303","--t-max","500")
         assert parsed(restricted,3)["points"][0].get("error")
+    # At exactly 371.01 K the chamber must consider both phases. Only
+    # the solid is active and only the solid is available while cooling.
+    for mode in ("Noion","Ion"):
+        for initial in ("T=371.01","I=88.46305603751232"):
+            case=f"<{mode}<Frex>P=2,{initial},FOTH=2,(90%Na),(10%Ar);"
+            p,=parsed(job(case,"--t-min","300","--t-max","2000"),3)["points"]
+            assert p["status"]=="partial"
+            state=p["result"].get("tp_result",p["result"])
+            assert state["temperature_K"]==371.01
+            phases={x["name"]:x["amount_mol"] for x in state["species"] if x["phase"]=="condensed"}
+            assert phases["Na(L)"]==0 and phases["Na(cr)"]>39
+            throat,out=p["nozzle"]["sections"]
+            for section,temp in ((throat,367.97363),(out,359.83717)):
+                state=section["exit_state"]
+                assert abs(state["temperature_K"]-temp)<.001
+                assert {x["name"] for x in state["species"] if x["phase"]=="condensed"}=={"Na(cr)"}
+        liquid=f"<{mode}<Frex>P=2,T=371.01000000000005,FOTH=2,(90%Na),(10%Ar);"
+        p,=parsed(job(liquid,"--t-min","300","--t-max","2000"),3)["points"]
+        assert p.get("error") and "nozzle" not in p
+    # With a frozen chamber the lower bracket need not admit every
+    # species that could have formed during equilibrium cooling.
+    for initial in ("T=1800","I=5181.7396482"):
+        gas=f"<Noion<Frex>P=2,{initial},PA=1.99,(90%Na),(10%Ar);"
+        p,=parsed(job(gas,"--t-min","300","--t-max","2000"),0)["points"]
+        assert abs(p["nozzle"]["sections"][0]["exit_state"]["temperature_K"]-1796.634)<.01
     # The private table remains authoritative below the original floor,
     # including a compatible gas not listed in a manual selection.
     private_cold=("<Noion<Inbibl<Frex>P=1,T=1100,PA=KP,[Ar]=1;\n"

@@ -11,6 +11,9 @@ struct FrozenFlowOptions {
     bool automatic_bounds{}; // Permit a colder retry within the original time limit.
     FrozenSearch* search{}; // DOS diagnostics, owned by a single point.
 };
+// At an exact phase boundary the colder side need not include an
+// inactive condensate whose first data point is the chamber itself.
+bool select_frozen_cooling_phases(Request&,const Result&,const std::vector<Species>&);
 struct FrozenNozzleState {
     double temperature_K{}, pressure_Pa{};
     std::vector<Amount> amounts;
