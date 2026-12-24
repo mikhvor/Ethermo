@@ -2414,6 +2414,27 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         assert 0.22<by_name["Na"]["amount_mol"]<0.23
         for key in ("enthalpy_J","entropy_J_per_K"):
             assert abs(gas["properties"][key]-pinned_p["result"]["properties"][key])<1e-5
+    # The inverse must validate the whole state even when all free
+    # candidates are condensed or the inventory is completely fixed.
+    for feed in ("[Ar]=1,[K]=1,[Na]=1,MX1=K*K,K*Na,FIX=K-.001",
+                 "[K]=1,[Na]=1,MX1=K*K,K*Na,FIX=K-.001,Na-.1,DEL=K1Na,Na2,K2",
+                 "[K]=1,MX1=K*K,FIX=K-25.576559594662683"):
+        for first in ("P=.1","V=.01"):
+            prefix=f"<Noion>{first},"
+            forward=parsed(job(f"{prefix}T=1010,{feed};"),0)["points"][0]["result"]
+            props=forward["properties"]
+            energy=props["enthalpy_J"]
+            tv=first.startswith("V")
+            if tv:
+                energy-=forward["pressure_Pa"]*props["ideal_gas_volume_m3"]
+            for axis,target in (("S",props["entropy_J_per_K"]),("U" if tv else "I",energy)):
+                inverse=parsed(job(f"{prefix}{axis}={target/1000:.17g},{feed};",
+                                   "--t-min","1009","--t-max","1011"),0)["points"][0]
+                recovered=inverse["result"]["tv_result" if tv else "tp_result"]
+                assert abs(recovered["temperature_K"]-1010)<1e-3
+                assert "K" not in inverse["candidates"]
+                assert [a["amount_mol"] for a in recovered["species"] if a["name"]=="K"]==[
+                    a["amount_mol"] for a in forward["species"] if a["name"]=="K"]
     for invalid_mx in ("<Noion>P=.1,T=1000,[K]=1,[Na]=1,MX1=K*K,K*Na,FIX=K*K-.1;",
                        "<Ion>P=.1,T=1000,[K]=1,[Na]=1,MX1=K*K,K*Na,FIX=+1*K-.1;"):
         failure=job(invalid_mx)
@@ -2482,7 +2503,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
             recovered=inverse["points"][0]["result"]["tv_result" if tv else "tp_result"]
             assert abs(recovered["temperature_K"]-1200)<1e-3
             assert not any(a.get("solution_group") for a in recovered["species"])
-    for bad in (mx_ps_source.replace("MX1=","FIX=K-.1,MX1="),):
+    for bad in (mx_ps_source.replace("MX1=","FIX=K*K-.1,MX1="),):
         invalid=job(bad,*mx_ps_args)
         assert invalid.returncode==2 and not invalid.stdout and b"MX1/MX2" in invalid.stderr
 

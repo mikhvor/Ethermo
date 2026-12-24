@@ -2,6 +2,7 @@
 
 #include "ideal_equilibrium.hpp"
 #include "calculation_budget.hpp"
+#include <algorithm>
 #include <optional>
 
 namespace ethermo::detail {
@@ -100,6 +101,15 @@ IdealTPResult solve_mx_fixed_gas(double pressure,std::optional<double> volume,bo
             state.amounts.push_back({item.first,false,item.second});
             solved.phase_indices.push_back(0);
         }
+        // Keep the canonical MX order for inverse probes, including
+        // states with no free gas. Both arrays describe the same species.
+        auto& phases=solved.phase_indices;
+        auto& amounts=state.amounts;
+        if(phases.size()!=amounts.size())throw std::runtime_error("Invalid MX phase mapping");
+        const auto split=phases.end()-fixed.size();
+        const auto first=std::find_if(phases.begin(),split,[](auto phase){return phase!=0;});
+        std::rotate(amounts.begin()+(first-phases.begin()),amounts.end()-fixed.size(),amounts.end());
+        std::rotate(first,split,phases.end());
         props.gibbs_energy_J=props.enthalpy_J-t*props.entropy_J_per_K;
         if(!std::isfinite(props.enthalpy_J) || !std::isfinite(props.entropy_J_per_K) ||
            !std::isfinite(props.gibbs_energy_J) || !std::isfinite(props.frozen_heat_capacity_J_per_K))

@@ -1005,11 +1005,10 @@ static bool phase_grid_mode(const DosJob& job) {
     if (!ordinary_conditions_except_nosol(job,true) || job.astra_user_database || job.astra_overlay_database)
         return false;
     if (job.no_sol) return job.mixtures.empty();
-    return !job.mixtures.empty() && (job.fixed_species.empty() ||
-        (!(job.hp || job.uv || job.ps || job.vs) &&
-         std::all_of(job.fixed_species.begin(),job.fixed_species.end(),[](const auto& f){
-             return !f.condensed && !f.charge && !f.electron;
-         })));
+    return !job.mixtures.empty() &&
+        std::all_of(job.fixed_species.begin(),job.fixed_species.end(),[](const auto& f){
+            return !f.condensed && !f.charge && !f.electron;
+        });
 }
 
 static bool independent_dos_axes(const DosJob& job, bool single) {

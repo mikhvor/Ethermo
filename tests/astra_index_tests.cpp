@@ -2106,6 +2106,24 @@ void check_alkali_solution_fixed_vapor(const std::filesystem::path& path) {
             }
         }
     }
+    // DOSBox P,I / V,U / P,S / V,S controls from the same feed. In
+    // particular, the entropies include K at its actual partial pressure.
+    const char* axes[]{"P=.1,I=720.784","V=.01,U=524.774","P=.1,S=3.99273","V=.01,S=3.51048"};
+    for(bool ion:{false,true})for(unsigned i=0;i<4;++i) {
+        const auto report=calculate(std::string(ion?"<Ion>":"<Noion>")+axes[i]+
+            ",[Ar]=1,[K]=1,[Na]=1,MX1=K*K,K*Na,FIX=K-.001;");
+        const auto& point=report.points.at(0);
+        check(point.error.empty() && !point.skipped,"MX with gas FIX lost an inverse state");
+        const auto& state=i==3 ? point.vs_result.value().tv_result : i==2 ? point.ps_result.value().tp_result :
+            i==1 ? point.uv_result.value().tv_result :
+            std::get<SingleSnapshot>(point.output.value().snapshot.value().result).hp_result.value().tp_result;
+        const double reference=i==3 ? 999.997 : (i==2 && !ion) ? 999.999 : 1000;
+        check(std::abs(state.temperature_K-reference)<.02 && state.ideal_solution_model &&
+              state.ionized==ion && amount(state,"K")==.001 &&
+              amount(state,"K(c)")>9 && amount(state,"Na(c)")>8 &&
+              std::find(point.candidates.begin(),point.candidates.end(),"K")==point.candidates.end(),
+              "MX inverse with fixed neutral gas differs from DOSBox");
+    }
     // With neutral Ar fixed, the remaining Ar must be carried by Ar+.
     {
         const auto report=calculate("<Ion>P=.1,T=850,[Ar]=1,[K]=1,[Na]=1,MX1=K*K,K*Na,FIX=Ar-1;");

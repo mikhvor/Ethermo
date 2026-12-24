@@ -157,7 +157,7 @@ for axis, target in (('T', T), ('U', ion_u / 1000), ('S', ion_props['S_J_K'] * b
     print(f'Ion MX V,{axis} matches Cantera/SciPy')
 
 # Inputs that remain unsupported must fail explicitly.
-for source in (f'<Noion>V={volume:.17g},U={energy/1000:.17g},[K]=1,[Na]=1,FIX=K-.1,MX1=k*K,k*Na;',
+for source in (f'<Ion>V={volume:.17g},U={energy/1000:.17g},[K]=1,[Na]=1,FIX=+1*K-.1,MX1=k*K,k*Na;',
                f'<Ion>V={volume:.17g},T=1300,[K]=1,[Na]=1,MX1=k*K(1$0$0$0),k*Na;'):
     failed = run_job(source, *bracket)
     assert failed.returncode != 0 and ('MX' in failed.stderr or 'MX' in failed.stdout), failed
@@ -167,4 +167,4 @@ assert boundary.returncode == 3
 boundary_document = json.loads(boundary.stdout)
 assert boundary_document['points'][0]['status'] == 'error'
 assert any('boundar' in warning.lower() for warning in boundary_document['warnings'])
-print('Unsupported FIX, nonideal ion solution and phase-boundary inputs fail explicitly')
+print('Unsupported ion FIX, nonideal ion solution and phase-boundary inputs fail explicitly')
