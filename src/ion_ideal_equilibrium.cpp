@@ -365,6 +365,36 @@ KernelResult from_forced_cations(const std::vector<Phase>& phases,V b,V lambda,
   if(!std::isfinite(lambda[e]))throw ethermo::TPSingularError("singular");
  }
  amounts[0]=total;
+ if(condensed && phases.size()==2 && phases[1].members.size()==2) {
+  try {return solve_active(phases,b,scale,lambda,amounts,active,0);}
+  catch(const ethermo::PhaseRefinementError&) {
+   // A vapor-rich initial guess can eject a stable solution from the
+   // active set. Dilute the more volatile component by the initial
+   // pressure ratio, then try the opposite orientation. Only the two
+   // starting activities change. The solution stays normalized.
+   const auto vapor=eval(gas,lambda);
+   const auto& group=phases[1].members;
+   size_t element[2];
+   for(size_t j=0;j<2;++j) {
+    const auto& atoms=group[j].a;
+    element[j]=std::find(atoms.begin(),atoms.end(),1.)-atoms.begin();
+   }
+   const auto loss=[&](size_t e){return vapor.mean[e]/b[e];};
+   const size_t first=loss(element[0])>=loss(element[1])?0:1;
+   const double ratio=std::exp(std::min(0.,gas.target-vapor.logz));
+   // The pressure ratio can overestimate dilution if the gas is
+   // mostly molecular. Bracket less extreme compositions as well.
+   for(double dilute:{ratio/(1+ratio),.1,.01,.001})for(size_t side:{first,1-first}) {
+    if(dilute<std::numeric_limits<double>::min())continue;
+    checkpoint();
+    lambda[element[side]]=group[side].g+std::log(dilute);
+    lambda[element[1-side]]=group[1-side].g+std::log1p(-dilute);
+    try{return solve_active(phases,b,scale,lambda,amounts,active,0);}
+    catch(const ethermo::PhaseRefinementError&){checkpoint();}
+   }
+   throw;
+  }
+ }
  return solve_active(phases,b,scale,std::move(lambda),std::move(amounts),std::move(active),0);
 }
 KernelResult from_atoms(const std::vector<Phase>& phases,V b,

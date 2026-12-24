@@ -104,6 +104,14 @@ static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Spec
             }
             throw MXPressureResolutionError();
         }
+        // With prescribed ions a TP probe can require several active-set
+        // starts. Interpolate the log-volume residual inside its bracket
+        // and bisect regularly to guarantee progress even near saturation.
+        if(fixed && i%3!=2 && std::isfinite(hi.residual)) {
+            const double weight=lo.residual/(lo.residual-hi.residual);
+            const double guess=lo.logp+weight*(hi.logp-lo.logp);
+            if(guess>lo.logp && guess<hi.logp)mid=guess;
+        }
         auto p=probe(mid);
         if(std::abs(p.residual)<=tolerance)return finish(std::move(p));
         if(p.residual>0)lo=std::move(p);else hi=std::move(p);

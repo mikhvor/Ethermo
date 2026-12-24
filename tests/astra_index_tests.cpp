@@ -2195,13 +2195,15 @@ void check_alkali_solution_fixed_cations(const std::filesystem::path& path) {
         {"+1*Na-.1",{{"Na+",.1}}},
         {"+1*K-.001,Ar-1",{{"K+",.001},{"Ar",1}}},
         {"+1*Ar-1,Ar-.1",{{"Ar+",1},{"Ar",.1}}},
-        {"+1*K-.001,K-.001",{{"K+",.001},{"K",.001}}}
+        {"+1*K-.001,K-.001",{{"K+",.001},{"K",.001}}},
+        {"K-.001,+1*K-.001,Na-.001,+1*Na-.001",{{"K",.001},{"K+",.001},{"Na",.001},{"Na+",.001}}}
     };
     const auto mass=[](const char* symbol){return atomic_mass_g_mol(*element_index(symbol)).value();};
     const double feed=1000/(mass("Ar")+mass("K")+mass("Na"));
     for(bool volume:{false,true})for(const auto& test:cases) {
+        const bool both=test.fixed.size()==4;
         auto job=parse_dos(std::string("<Ion<InSI<PrSI<PrM<PrFull>\r\n")+(volume?"V=.01":"P=.1")+
-            ",T=850,1000,1200,[Ar]=1,[K]=1,[Na]=1,\r\nMX1=K*K,K*Na,FIX="+test.text+";");
+            (both?",T=1450,1500,1800":",T=850,1000,1200")+",[Ar]=1,[K]=1,[Na]=1,\r\nMX1=K*K,K*Na,FIX="+test.text+";");
         apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
         const auto report=execute_dos(job,{},nasa_species());
         check(report.job.mx_catalog && report.job.local_astra_catalog_source=="ASTRA.BAS" &&
@@ -2210,7 +2212,7 @@ void check_alkali_solution_fixed_cations(const std::filesystem::path& path) {
             return std::any_of(test.fixed.begin(),test.fixed.end(),[&](const auto& f){return f.first==name;});
         };
         size_t i=0;
-        for(double t:{850.,1000.,1200.}) {
+        for(double t:both ? std::array<double,3>{1450,1500,1800} : std::array<double,3>{850,1000,1200}) {
             const auto& point=report.points[i++];
             if(fixed("Ar") && fixed("Ar+")) {
                 check(!point.skipped && !point.output && point.error.find("нет свободного вещества с элементом Ar")!=std::string::npos,
@@ -2261,7 +2263,17 @@ void check_alkali_solution_fixed_cations(const std::filesystem::path& path) {
                   "MX cation FIX mixture properties");
             // Only free species participate in mass action. If K is fixed,
             // infer the K potential from NaK and Na instead of atomic K.
-            const double na=mu.at("Na"),k=fixed("K")?mu.at("NaK")-na:mu.at("K"),e=mu.at("e-");
+            // With both neutral gases fixed the free Na2 sets the sodium potential.
+            const double na=fixed("Na")?mu.at("Na2")/2:mu.at("Na");
+            const double k=fixed("K")?mu.at("NaK")-na:mu.at("K"),e=mu.at("e-");
+            if(both && t>=1500) {
+                // Independent balance and mass-action solution for the BAS gas
+                // and liquid with a NASA electron. The liquid is K-rich at
+                // 0.1 MPa, but close to equimolar at the specified volume.
+                const double sodium=volume ? (t==1500 ? 9.633126474635 : 9.277120236709) :
+                                             (t==1500 ? .114493401455 : .008268795597);
+                check(std::abs(n.at("Na(c)")-sodium)<1e-8,"MX lost the active K/Na solution with fixed vapors");
+            }
             check(std::abs(mu.at("Na2")-2*na)<1e-8 && std::abs(mu.at("NaK")-na-k)<1e-8 &&
                   std::abs(mu.at("K2+")+e-2*k)<1e-8 &&
                   (fixed("K+") || std::abs(mu.at("K+")+e-k)<1e-8) &&
