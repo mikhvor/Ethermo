@@ -3282,33 +3282,51 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
         validate_bas_snapshot(selected,catalog.species);
         selected.local_astra_catalog_source="ASTRA.BAS";
         selected.inactive_bas_exclusions=catalog.inactive_exclusions;
-        const auto feeds=mx_bas_inventories(submitted);
         const auto* temperatures=selected.fuel_thermal_axis=="T" ? &selected.fuel_thermal_values :
             selected.axis=="T" ? &selected.values : selected.axis2=="T" ? &selected.values2 : nullptr;
         std::string reason;
-        if(temperatures && temperatures->size()>1 && !selected.hp && !selected.uv && !selected.ps && !selected.vs) {
-            (void)dos_point_layout(selected);
-            bool bas_available=false;
-            std::set<double> checked;
-            for(double t:*temperatures) {
-                external_budget.checkpoint();
-                if(!checked.insert(t).second)continue;
-                auto gap=mx_catalog_gap(selected,opts,feeds,&external_budget,t);
-                if(gap.empty())bas_available=true;
-                else mx_nasa_temperatures.emplace(t,std::move(gap));
-            }
-            if(!bas_available)reason=mx_nasa_temperatures.at(temperatures->front());
-        } else reason=mx_catalog_gap(selected,opts,feeds,&external_budget);
-        std::optional<double> mx_limit;
-        if(!reason.empty() && (selected.hp || selected.uv || selected.ps || selected.vs)) {
-            mx_limit=mx_alkali_search_limit(selected,opts,feeds,&external_budget);
-            if(mx_limit)reason.clear();
-        }
-        if(reason.empty() && (!selected.exclusions.empty() || !selected.fixed_species.empty())){
-            // Atom counts alone cannot distinguish DEL=NaK from DEL=KNa.
-            DosResult probe;
+        DosResult probe;
+        if(!selected.exclusions.empty() || !selected.fixed_species.empty()) {
+            // Resolve exact identities before checking phase support. Atom
+            // counts alone cannot distinguish DEL=NaK from DEL=KNa.
             try {resolve_dos_species(selected,catalog.species,probe,&external_budget);}
+            catch(const CalculationCancelled&) {throw;}
             catch(const std::runtime_error& e){reason=std::string("В ASTRA.BAS не удалось применить DEL/FIX. ")+e.what();}
+        }
+        std::optional<double> mx_limit;
+        if(reason.empty()) {
+            MXCatalogScope scope;
+            for(const auto& feed:mx_bas_inventories(submitted)) {
+                external_budget.checkpoint();
+                try {scope.free_feeds.push_back(dos_fixed_inventory(feed,probe.fixed_species,catalog.species).free);}
+                catch(const std::runtime_error&) {
+                    // The point loop reports an invalid FIX balance. This
+                    // row must not change the model used by valid rows.
+                }
+            }
+            for(const auto& row:catalog.species) {
+                external_budget.checkpoint();
+                if(std::none_of(scope.free_feeds.begin(),scope.free_feeds.end(),[&](const auto& free){
+                    return bas_row_needed(row,free,probe);
+                }))scope.inactive.insert(row.name);
+            }
+            if(temperatures && temperatures->size()>1 && !selected.hp && !selected.uv && !selected.ps && !selected.vs) {
+                (void)dos_point_layout(selected);
+                bool bas_available=false;
+                std::set<double> checked;
+                for(double t:*temperatures) {
+                    external_budget.checkpoint();
+                    if(!checked.insert(t).second)continue;
+                    auto gap=mx_catalog_gap(selected,opts,scope,&external_budget,t);
+                    if(gap.empty())bas_available=true;
+                    else mx_nasa_temperatures.emplace(t,std::move(gap));
+                }
+                if(!bas_available)reason=mx_nasa_temperatures.at(temperatures->front());
+            } else reason=mx_catalog_gap(selected,opts,scope,&external_budget);
+            if(!reason.empty() && (selected.hp || selected.uv || selected.ps || selected.vs)) {
+                mx_limit=mx_alkali_search_limit(selected,opts,scope,&external_budget);
+                if(mx_limit)reason.clear();
+            }
         }
         if(reason.empty()) {
             if(mx_limit) {

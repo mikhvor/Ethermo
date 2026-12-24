@@ -1785,7 +1785,7 @@ void check_silver_mx_ranges() {
         DosOptions opts;
         opts.t_min=lo;
         opts.t_max=hi;
-        return mx_catalog_gap(job,opts,{job.elements},nullptr).empty();
+        return mx_catalog_gap(job,opts,{{job.elements},{}},nullptr).empty();
     };
     check(covered(300,1235.079) && covered(1235.081,6000),"MX lost verified Ag phase ranges");
     check(!covered(299,400) && !covered(1200,1235.08) && !covered(1235.08,1250) &&
@@ -1835,7 +1835,7 @@ void check_silicon_mx_ranges() {
         DosOptions opts;
         opts.t_min=lo;
         opts.t_max=hi;
-        return mx_catalog_gap(job,opts,{job.elements},nullptr).empty();
+        return mx_catalog_gap(job,opts,{{job.elements},{}},nullptr).empty();
     };
     check(covered(300,1500) && covered(1000,1500),"MX lost solid silicon or silica at a solid transition");
     check(!covered(299,300) && !covered(1500,1690) && !covered(1690,1750) &&
@@ -2367,6 +2367,71 @@ void check_alkali_solution_fixed_condensate(const std::filesystem::path& path) {
             }
         }
     }
+}
+
+void check_mx_exhausted_element(const std::filesystem::path& path) {
+    const auto run=[&](const std::string& source,const DosOptions& opts=DosOptions{}) {
+        auto job=parse_dos(source);
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        return execute_dos(job,opts,nasa_species());
+    };
+    const auto check_bas=[](const DosResult& report) {
+        check(report.job.mx_catalog && report.job.local_astra_catalog_source=="ASTRA.BAS",
+              "MX lost BAS because FIX exhausted a component");
+        check(std::any_of(report.warnings.begin(),report.warnings.end(),
+              [](const auto& w){return w.find("FIX")!=std::string::npos;}),
+              "MX did not explain component removal after FIX");
+    };
+    // At 2250 K the phase of K is unavailable, but all K is fixed in the gas.
+    const std::string feed=",(3.90983%K),(96.09017%Na),FIX=";
+    const auto compare=[&](const std::string& prefix,const std::string& phase,const std::string& remaining,
+                           const std::string& fixed,size_t count) {
+        const auto reference=run(prefix+remaining);
+        const auto report=run(prefix+phase+","+remaining);
+        check_bas(report);
+        check(reference.job.mx_catalog && report.points.size()==count && reference.points.size()==count,
+              "MX exhausted component changed grid or reference catalog");
+        for(size_t i=0;i<count;++i) {
+            const auto& a=direct_state(report.points[i]);
+            const auto& b=direct_state(reference.points[i]);
+            check(a.temperature_K==b.temperature_K && amount(a,fixed)==1 &&
+                  std::abs(a.properties.enthalpy_J-b.properties.enthalpy_J)<1e-4 &&
+                  a.amounts.size()==b.amounts.size(),"MX exhausted component changed the direct state");
+            for(const auto& item:b.amounts)
+                check(std::abs(amount(a,item.name)-item.moles)<1e-8,"MX exhausted component changed products");
+        }
+    };
+    compare("<Noion>P=.1,T=2250"+feed+"K-1,MX1=","K*K","K*Na;","K",1);
+    compare("<Ion<Step>P=.1,T=2200,50,2250"+feed+"+1*K-1,MX1=","K*K","K*Na;","K+",2);
+    compare("<Noion>P=.1,T=1000,(5.86934%Ni),(50%Na),(44.13066%K),FIX=Ni-1,MX1=",
+            "K*Ni","K*K,K*Na;","Ni",1);
+    // Targets from the corresponding BAS calculations with MX1=K*Na alone.
+    DosOptions opts;
+    opts.temperature_bounds_explicit=true;
+    opts.t_min=2249.9;
+    opts.t_max=2250.1;
+    const char* axes[]{"P=.1,I=6312.533978890855","V=.1,U=5187.963765640666",
+                       "P=.1,S=8.420874551147861","V=.1,S=6.772779381532785"};
+    for(unsigned i=0;i<4;++i) {
+        const auto report=run(std::string("<Noion>")+axes[i]+feed+"K-1,MX1=K*K,K*Na;",opts);
+        check_bas(report);
+        const auto& point=report.points.at(0);
+        check(!point.skipped && point.error.empty(),"MX exhausted component blocked the inverse search");
+        const auto& state=i==3 ? point.vs_result.value().tv_result : i==2 ? point.ps_result.value().tp_result :
+            i==1 ? point.uv_result.value().tv_result :
+            std::get<SingleSnapshot>(point.output.value().snapshot.value().result).hp_result.value().tp_result;
+        check(std::abs(state.temperature_K-2250)<1e-4 && amount(state,"K")==1,
+              "MX exhausted component changed the inverse temperature or FIX");
+        const auto automatic=run(std::string("<Noion>")+axes[i]+feed+"K-1,MX1=K*K,K*Na;");
+        check_bas(automatic);
+        check(automatic.options.t_max==2300 && automatic.points.at(0).error.empty() &&
+              std::any_of(automatic.warnings.begin(),automatic.warnings.end(),[](const auto& w){
+                  return w.find("2300")!=std::string::npos && w.find("4000")!=std::string::npos;
+              }),"MX shortened the sodium search at the unavailable K phase");
+    }
+    const auto partial=run("<Noion>P=.1,T=2250"+feed+"K-.9999,MX1=K*K,K*Na;");
+    check(!partial.points.at(0).output && partial.points.at(0).error.find("K*K")!=std::string::npos,
+          "MX skipped the phase check despite free K remaining after FIX");
 }
 
 void check_two_alkali_solutions(const std::filesystem::path& path) {
@@ -3834,6 +3899,7 @@ void check_installed(const std::filesystem::path& path) {
         check_alkali_solution_fixed_vapor(path);
         check_alkali_solution_fixed_cations(path);
         check_alkali_solution_fixed_condensate(path);
+        check_mx_exhausted_element(path);
         check_two_alkali_solutions(path);
         check_halide_gas_traces(path);
         check_mixed_halide_traces(path);

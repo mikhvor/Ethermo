@@ -98,7 +98,7 @@ bool conflict(const std::string& formula,const ElementVector& atoms,const std::s
 }
 }
 
-std::string mx_catalog_gap(const DosJob& job,const DosOptions& opts,const std::vector<ElementVector>& feeds,
+std::string mx_catalog_gap(const DosJob& job,const DosOptions& opts,const MXCatalogScope& scope,
                            const CalculationBudget* budget,std::optional<double> direct_temperature) {
     const auto& catalog=job.mx_catalog->species;
     const auto checkpoint=[&](){if(budget)budget->checkpoint();};
@@ -119,7 +119,7 @@ std::string mx_catalog_gap(const DosJob& job,const DosOptions& opts,const std::v
     } else ranges.emplace_back(job.temperature_K,job.temperature_K);
     for(const auto& group:job.mixtures)for(const auto& c:group.components) {
         checkpoint();
-        if(std::none_of(feeds.begin(),feeds.end(),[&](const auto& feed){return dos_species_compatible(c.atoms,feed);}))continue;
+        if(std::none_of(scope.free_feeds.begin(),scope.free_feeds.end(),[&](const auto& feed){return dos_species_compatible(c.atoms,feed);}))continue;
         const auto formula=source_formula(c.source_name);
         const auto found=std::find_if(catalog.begin(),catalog.end(),[&](const Species& row){
             return row.condensed && row.atoms==c.atoms && spelling(row.name.substr(0,row.name.find('(')))==formula;
@@ -135,9 +135,7 @@ std::string mx_catalog_gap(const DosJob& job,const DosOptions& opts,const std::v
     }
     for(const auto& row:catalog) {
         checkpoint();
-        if(std::any_of(job.exclusions.begin(),job.exclusions.end(),[&](const auto& item){
-            return row.atoms==item.atoms && row.charge==item.charge && row.condensed==item.condensed;
-        }))continue;
+        if(scope.inactive.count(row.name))continue;
         for(const auto& [lo,hi]:ranges){
             checkpoint();
             double covered=lo;
@@ -156,7 +154,7 @@ std::string mx_catalog_gap(const DosJob& job,const DosOptions& opts,const std::v
 }
 
 std::optional<double> mx_alkali_search_limit(const DosJob& job,const DosOptions& opts,
-        const std::vector<ElementVector>& feeds,const CalculationBudget* budget) {
+        const MXCatalogScope& scope,const CalculationBudget* budget) {
     if(!(job.hp || job.uv || job.ps || job.vs) || opts.temperature_bounds_explicit ||
        opts.t_min!=DosOptions{}.t_min || opts.t_max!=DosOptions{}.t_max)return {};
     double upper=opts.t_max;
@@ -165,7 +163,7 @@ std::optional<double> mx_alkali_search_limit(const DosJob& job,const DosOptions&
         if(budget)budget->checkpoint();
         if(component.coefficients && std::any_of(component.coefficients->begin(),component.coefficients->end(),
                 [](double x){return x!=0;}))return {};
-        if(std::none_of(feeds.begin(),feeds.end(),[&](const auto& feed){
+        if(std::none_of(scope.free_feeds.begin(),scope.free_feeds.end(),[&](const auto& feed){
             return dos_species_compatible(component.atoms,feed);
         }))continue;
         const auto formula=source_formula(component.source_name);
@@ -180,9 +178,7 @@ std::optional<double> mx_alkali_search_limit(const DosJob& job,const DosOptions&
     if(!alkali)return {};
     for(const auto& row:job.mx_catalog->species) {
         if(budget)budget->checkpoint();
-        if(std::any_of(job.exclusions.begin(),job.exclusions.end(),[&](const auto& item){
-            return row.atoms==item.atoms && row.charge==item.charge && row.condensed==item.condensed;
-        }))continue;
+        if(scope.inactive.count(row.name))continue;
         if(row.intervals.empty())return {};
         upper=std::min(upper,row.intervals.back().maximum_K);
     }
@@ -191,7 +187,7 @@ std::optional<double> mx_alkali_search_limit(const DosJob& job,const DosOptions&
     if(!(upper>opts.t_min && upper<opts.t_max))return {};
     DosOptions limited=opts;
     limited.t_max=upper;
-    if(!mx_catalog_gap(job,limited,feeds,budget).empty())return {};
+    if(!mx_catalog_gap(job,limited,scope,budget).empty())return {};
     return upper;
 }
 
@@ -229,7 +225,17 @@ ResolvedDosMixtures resolve_dos_mixtures(const DosJob& job,double t,const Elemen
                 checkpoint();
                 if(conflict(formula,component.atoms,excluded.source_name,excluded.atoms,excluded.condensed,excluded.charge,excluded.electron))throw std::runtime_error("MX component conflicts with DEL: "+component.source_name);
             }
-            if(incompatible) {result.warnings.push_back("Компонент MX исключён: входной состав не содержит его элементов: "+component.source_name);continue;}
+            if(incompatible) {
+                const bool exhausted=std::any_of(job.fixed_species.begin(),job.fixed_species.end(),[&](const auto& fixed){
+                    for(size_t e=0;e<element_count;++e)
+                        if(component.atoms[e]>0 && active_elements[e]==0 && fixed.atoms[e]>0)return true;
+                    return false;
+                });
+                result.warnings.push_back(exhausted ?
+                    "Компонент MX исключён после FIX. Для него не осталось свободных атомов: "+component.source_name :
+                    "Компонент MX исключён: входной состав не содержит его элементов: "+component.source_name);
+                continue;
+            }
             std::vector<const Species*> matches,at_temperature;
             for(const auto& s:data) {
                 checkpoint();
