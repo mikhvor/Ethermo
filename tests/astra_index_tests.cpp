@@ -2090,6 +2090,25 @@ void check_closed_mx_pair(const std::filesystem::path& path) {
                            amount(gas_and_oxide,"Cu2O(c)")-1)<1e-8,
                   "alloy evaporation lost the trace Cu2O balance");
         }
+        if(mode=="Ion") {
+            // Include Ar+ once in the gas partition and in the full
+            // balance check. O- shares the negative charge with e-.
+            for(bool by_volume:{false,true}) {
+                const auto charged=run(by_volume ? "V=.1" : "P=.1","2,[Ar]=1",",FIX=+1*Ar-.1");
+                const auto& ion=direct_state(charged.points.at(0));
+                const double silver=by_volume ? 7.10213375995e-8 : 2.17565368128e-7;
+                const double negative_oxygen=by_volume ? 3.85704995032e-15 : 6.75004205913e-15;
+                check(amount(ion,"Ar+")==.1 && std::abs(amount(ion,"Ar")-3.149454091712592)<1e-10 &&
+                      std::abs(amount(ion,"e-")-.1)<1e-12 && std::abs(ion.charge_residual_mol)<1e-12 &&
+                      std::abs(amount(ion,"O-")/negative_oxygen-1)<1e-7 &&
+                      std::abs(amount(ion,"Ag")/silver-1)<1e-8,"wrong charged equilibrium above paired solutions");
+                check(std::abs(ion.pressure_Pa/(by_volume ? 306338.02572976 : 100000.)-1)<1e-10 &&
+                      std::abs(ion.properties.ideal_gas_volume_m3/(by_volume ? .1 : .30633803919404)-1)<1e-10 &&
+                      std::abs(ion.properties.enthalpy_J+(by_volume ? 3411425.39773468 : 3411425.35657436))<1e-4 &&
+                      std::abs(ion.properties.entropy_J_per_K-(by_volume ? 1739.61516954 : 1770.79259204))<1e-6,
+                      "charged vapor pressure or thermodynamic properties");
+            }
+        }
         const auto boundary=run("V=.1","2",no_metal);
         const auto& base=direct_state(boundary.points.at(0));
         check(!amount(base,"O") && !amount(base,"O2") && !amount(base,"CuO") &&

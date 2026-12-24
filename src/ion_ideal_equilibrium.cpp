@@ -531,9 +531,15 @@ static IdealTPResult solve_ion_ideal_tp_once(const IdealTPRequest& request,const
  req.budget=request.budget;
  if(volume){req.pressure_Pa=0;req.volume_m3=volume;}
  std::vector<int> core;
- auto closed=!pure && !seed && (start==IonStart::initial || volume) && !constraints ?
-    detail::closed_solution_pair(kernel,phases,req,active_elements,ordered,request.gas_species.size(),inventory,request.pinned_feed) :
-    std::nullopt;
+ std::optional<Kernel::KernelResult> closed;
+ if(!pure && !seed && (start==IonStart::initial || volume || constraints)) {
+  Request residue=req;
+  residue.element_moles=remaining;
+  const auto* pinned=constraints ? constraints->free.pinned_feed : request.pinned_feed;
+  closed=detail::closed_solution_pair(kernel,phases,residue,active_elements,ordered,
+                                      request.gas_species.size(),inventory,pinned);
+ }
+ if(volume && constraints && !closed)throw TPSingularError("No verified fixed-ion saturation at prescribed volume");
  auto solved=closed ? std::move(*closed) : pure ? detail::retry_from_pure(kernel,phases,inventory,ordered,group_indices,*pure,req,active_elements,core,request.pinned_feed) :
     seed ? detail::retry_binary_volume(kernel,phases,inventory,*seed) :
     start==IonStart::atoms ? kernel.from_atoms(phases,inventory,request,data) :
@@ -628,14 +634,24 @@ IdealTPResult solve_ion_ideal_tp(const IdealTPRequest& request,const std::vector
   throw;
  }
 }
-IdealTPResult solve_ion_ideal_tp(const IdealTPRequest& free,const std::vector<Species>& data,
-                                const std::vector<std::pair<std::string,double>>& fixed,
-                                const ElementVector& total) {
+static IdealTPResult solve_fixed_ions(const IdealTPRequest& free,const std::vector<Species>& data,
+                                      const std::vector<std::pair<std::string,double>>& fixed,
+                                      const ElementVector& total,double volume) {
  check(free.budget);
  if(fixed.empty() || fixed.size()>512 || free.gas_species.size()>512-fixed.size())
   throw std::invalid_argument("Invalid MX fixed gas count");
  IdealTPRequest full=free;
  full.element_moles=total;
+ // The gas partition and its final joint charge check include every
+ // prescribed gas. Only the pinned solids are outside this full state.
+ detail::FixedPhaseFeed mobile;
+ full.pinned_feed=nullptr;
+ if(free.pinned_feed) {
+  mobile.original=free.pinned_feed->original;
+  for(const auto& item:free.pinned_feed->fixed)
+   if(item.first->condensed)mobile.fixed.push_back(item);
+  if(!mobile.fixed.empty())full.pinned_feed=&mobile;
+ }
  ElementVector used{};
  detail::FixedChargeGroup charge;
  double gas=0;
@@ -676,6 +692,16 @@ IdealTPResult solve_ion_ideal_tp(const IdealTPRequest& free,const std::vector<Sp
    throw std::invalid_argument("MX FIX inventory does not match the remaining elements");
  }
  const GasConstraints constraints{free,fixed};
- return solve_ion_ideal_tp_once(full,data,nullptr,IonStart::atoms,0,nullptr,&constraints);
+ return solve_ion_ideal_tp_once(full,data,nullptr,IonStart::atoms,volume,nullptr,&constraints);
+}
+IdealTPResult solve_ion_ideal_tp(const IdealTPRequest& free,const std::vector<Species>& data,
+                                const std::vector<std::pair<std::string,double>>& fixed,
+                                const ElementVector& total) {
+ return solve_fixed_ions(free,data,fixed,total,0);
+}
+IdealTPResult detail::saturated_ion_solution_tv(const IdealTPRequest& free,const std::vector<Species>& data,
+                                                double volume,const std::vector<std::pair<std::string,double>>& fixed,
+                                                const ElementVector& total) {
+ return solve_fixed_ions(free,data,fixed,total,volume);
 }
 } // namespace ethermo

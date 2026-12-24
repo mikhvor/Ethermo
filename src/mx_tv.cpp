@@ -76,8 +76,8 @@ static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Spec
     // value at saturation. Balance the vapor at the requested V
     // before attempting an inversion of the pressure curve.
     const auto active_count=std::count_if(r.element_moles.begin(),r.element_moles.end(),[](double n){return n>0;});
-    // The binary starts assume that every balance is a physical
-    // element. Prescribed cations add independent constraints.
+    // Only the paired solution solver accounts for the independent
+    // amount equations of prescribed ions at a given volume.
     // A pressure retry may also have an independent gas carrier such
     // as Ar. The saturation solver checks that removing the carriers
     // leaves exactly three coupled elements before accepting this start.
@@ -88,12 +88,15 @@ static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Spec
     // An additional element can be carried only by the gas while
     // a pure condensate fixes the last solution-related potential.
     const bool paired_volume=solutions==2 && members<static_cast<size_t>(active_count);
-    if(!fixed && (paired_volume || (active_count==3 && std::any_of(r.condensed_groups.begin(),r.condensed_groups.end(),[](const auto& g){return g.size()==2;})) ||
-       (binary_only && (active_count==2 || (retry && active_count>3))))) {
+    const bool binary_volume=!fixed &&
+        ((active_count==3 && std::any_of(r.condensed_groups.begin(),r.condensed_groups.end(),[](const auto& g){return g.size()==2;})) ||
+         (binary_only && (active_count==2 || (retry && active_count>3))));
+    if(paired_volume || binary_volume) {
         q.pressure_Pa=standard_pressure;
         try {
-            auto state=ionized ? detail::saturated_ion_solution_tv(q,data,r.volume_m3)
-                               : detail::saturated_solution_tv(q,data,r.volume_m3);
+            auto state=fixed ? detail::saturated_ion_solution_tv(q,data,r.volume_m3,fixed->species,fixed->total) :
+                       ionized ? detail::saturated_ion_solution_tv(q,data,r.volume_m3) :
+                                 detail::saturated_solution_tv(q,data,r.volume_m3);
             const double volume=state.result.properties.ideal_gas_volume_m3;
             return finish({std::log(state.result.pressure_Pa),std::log(volume)-std::log(r.volume_m3),std::move(state)});
         } catch(const std::runtime_error&) {

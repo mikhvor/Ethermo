@@ -26,7 +26,7 @@ struct IdealTPRequest {
     std::vector<std::string> gas_species;
     std::vector<std::vector<std::string>> condensed_groups;
     const CalculationBudget* budget{};
-    const detail::FixedPhaseFeed* pinned_feed{}; // Non-owning, for elemental projections after neutral FIX.
+    const detail::FixedPhaseFeed* pinned_feed{}; // Non-owning, for elemental projections after FIX.
 };
 namespace detail {
 inline bool retry_mx_start(const PhaseRefinementError& error,const IdealTPRequest& request) {

@@ -15,4 +15,9 @@ IdealTPResult solve_ion_ideal_tp(const IdealTPRequest&,const std::vector<Species
 IdealTPResult solve_ion_ideal_tp(const IdealTPRequest& free,const std::vector<Species>& data,
                                 const std::vector<std::pair<std::string,double>>& fixed,
                                 const ElementVector& total);
+namespace detail {
+IdealTPResult saturated_ion_solution_tv(const IdealTPRequest& free,const std::vector<Species>& data,
+                                        double volume,const std::vector<std::pair<std::string,double>>& fixed,
+                                        const ElementVector& total);
 }
+} // namespace ethermo

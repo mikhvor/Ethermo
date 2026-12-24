@@ -5405,7 +5405,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     // The free ions and electron must see the prescribed
                     // charge in every equilibrium and pressure probe.
                     if(volume) {
-                        IdealTVRequest tv{temperature,*volume,free_elements,ideal.gas_species,ideal.condensed_groups,mx_budget.get()};
+                        IdealTVRequest tv{temperature,*volume,free_elements,ideal.gas_species,
+                                          ideal.condensed_groups,mx_budget.get(),ideal.pinned_feed};
                         solved=solve_ion_ideal_tv(tv,point_data,fixed_gases,mobile_elements);
                     } else solved=solve_ion_ideal_tp(input,point_data,fixed_gases,mobile_elements);
                 } else if(fixed_gases.empty())solved=solve_free(ideal.pressure_Pa,volume);
