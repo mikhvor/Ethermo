@@ -4,7 +4,14 @@
 namespace ethermo {
 namespace detail { class TraceProbes; }
 // Both validated temperature endpoints failed to bracket the energy root.
-struct ShockEnergyUnbracketed : std::runtime_error { using std::runtime_error::runtime_error; };
+struct ShockEnergyUnbracketed : std::runtime_error {
+    using std::runtime_error::runtime_error;
+    enum class Sign { unknown, positive, negative };
+    Sign sign{Sign::unknown};
+    ShockEnergyUnbracketed(double low, double high)
+        : std::runtime_error("Shock energy root is not bracketed"),
+          sign(low>0 && high>0 ? Sign::positive : low<0 && high<0 ? Sign::negative : Sign::unknown) {}
+};
 // A table boundary needs separate checks on each side.
 struct ShockFitDiscontinuity : std::runtime_error { using std::runtime_error::runtime_error; };
 // A converged, independently checked energy root with v2 > v1.
@@ -24,6 +31,7 @@ struct ShockRequest {
     bool check_boundary{}; // Evaluate one temperature instead of a bracket.
     bool require_complete_gases{}; // ENDEND: no missing compatible gas on a segment.
     bool allow_negligible_traces{};
+    bool refine_energy_edges{}; // Bounded Incomp END WS with automatic pressure and phases.
     detail::TraceProbes* trace_probes{}; // Caller-owned across the pressure and temperature scans.
 };
 struct ShockResult {

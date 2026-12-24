@@ -809,10 +809,29 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert local["range_K"]==[1000,4000] and set(local["candidates"])=={"Ar","Ar(c)"}
     state = local["result"]["tp_result"]
     assert abs(state["temperature_K"]-2354.775)<.001 and abs(state["pressure_Pa"]-338049.75)<.1
+    # Only one initial compression (above or below WS), or none at all.
+    # Energy signs alone can never serve as velocity-bracket endpoints.
+    for mode,lo,successes in (("Noion",2350,1),("Ion",2310,1),("Ion",2350,0)):
+        narrow = parsed(job(phase_ws.replace("Noion",mode),"--t-min",str(lo),"--t-max","2360"),3)
+        search = narrow["points"][0]["shock_segment_search"]
+        part, = search["segments"]
+        assert narrow["status"]=="partial" and part["range_K"]==[lo,2360] and part["status"]=="found"
+        trace = part["pressure_trace"]
+        assert trace["dropped"]==0 and len(trace["probes"])<=163
+        scans = [q for q in trace["probes"] if q["stage"]=="scan"]
+        assert len(scans)>33 and sum(q["status"]=="ok" for q in scans[:33])==successes
+        left,right = part["shock_velocity"]["requested_pressure_bracket_Pa"]
+        assert [q["status"] for q in scans if left<=q["pressure_Pa"]<=right]==["ok","ok"]
+        state = part["result"]["tp_result"]
+        assert abs(state["temperature_K"]-2354.775)<.001 and abs(state["pressure_Pa"]-338049.75)<.1
     outside = parsed(job(phase_ws,"--t-min","2400","--t-max","2900"),3)
     search = outside["points"][0]["shock_segment_search"]
     assert outside["status"]=="failed" and search["range_K"]==[2400,2900]
     assert all("result" not in s for s in search["segments"])
+    missed = job(phase_ws,"--t-min","2350","--t-max","2354","--dos-output")
+    text = missed.stdout.decode("utf-8")
+    assert missed.returncode==3 and "Между пробами возможны другие решения" in text
+    assert "Между пробами поиск не проводился" not in text
     assert job(phase_ws,*limits,"--candidates","Ar").returncode==2
     private = phase_ws.replace("END","Ar,200,6000,30,7,0,0,0,0,0,0;\nENDEND")
     assert job(private,*limits).returncode==2

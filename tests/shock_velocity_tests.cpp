@@ -59,6 +59,38 @@ int main(){try{
   check(inner>0,"strict scan needs three adjacent successful probes");
   struct HookReset{~HookReset(){testing::set_shock_pressure_hook({});testing::set_shock_pressure_request_hook({});}} reset;
   {
+   // Only the last initial pressure compresses the gas inside 399..401 K.
+   auto narrow=q;narrow.minimum_K=399;narrow.maximum_K=401;narrow.allow_expansion_edges=true;
+   reject([&]{(void)solve_shock_velocity_auto_strict(narrow,du,d,*trace);});
+   check(trace->count==33 && trace->status==ShockPressureStatus::velocity_unbracketed,
+         "energy edge refinement without opt-in");
+   narrow.refine_energy_edges=true;
+   const auto root=solve_shock_velocity_auto_strict(narrow,du,d,*trace);
+   check(trace->probes[31].status==ShockPressureStatus::unbracketed &&
+         trace->probes[32].status==ShockPressureStatus::ok &&
+         trace->probes[33].stage==ShockPressureStage::scan && !trace->dropped &&
+         std::abs(root.state.tp_result.temperature_K-400)<.001 &&
+         std::abs(root.state.tp_result.pressure_Pa-200000)<.1,"missed narrow energy edge");
+   for(auto reason:{CalculationCancelled::Reason::cancelled,CalculationCancelled::Reason::deadline}) {
+    unsigned n=0;
+    testing::set_shock_pressure_hook([&](ShockPressureStage,double){if(++n==34)throw CalculationCancelled(reason);});
+    bool stopped=false;
+    try{(void)solve_shock_velocity_auto_strict(narrow,du,d,*trace);}
+    catch(const CalculationCancelled& e){stopped=e.reason()==reason;}
+    check(stopped && trace->interrupted && trace->count==34 && trace->interruption_reason==reason,
+          "interruption during energy edge search was lost");
+    testing::set_shock_pressure_hook({});
+   }
+   // A new pressure bracket still has to pass every interior probe.
+   testing::set_shock_pressure_request_hook([](ShockPressureStage stage,ShockRequest& request){
+    if(stage==ShockPressureStage::refinement){request.minimum_K=590;request.maximum_K=600;}
+   });
+   reject([&]{(void)solve_shock_velocity_auto_strict(narrow,du,d,*trace);});
+   check(trace->status==ShockPressureStatus::fatal && trace->probes[trace->count-1].stage==ShockPressureStage::refinement,
+         "refined pressure bracket crossed a missing energy root");
+   testing::set_shock_pressure_request_hook({});
+  }
+  {
    // Place a real energy root at 400 K with twice the upstream volume.
    const auto expand=[&](ShockRequest& request){
     const double p2=request.final_pressure_Pa,v2=mol*gas_constant*400/p2,v1=.5*v2;

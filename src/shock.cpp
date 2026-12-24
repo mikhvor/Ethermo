@@ -161,7 +161,7 @@ ShockResult solve_shock_ps_with_evaluator(const ShockRequest& r,const std::vecto
   if(am)return finish(std::move(a),0);
   if(bm)return finish(std::move(b),0);
  }
- if(!bracketed)throw ShockEnergyUnbracketed("Shock energy root is not bracketed");
+ if(!bracketed)throw ShockEnergyUnbracketed(a.f,b.f);
  for(unsigned i=1;i<=200;++i){checkpoint(budget);double t=lo+(hi-lo)/2;if(t==lo||t==hi)throw std::runtime_error("Shock bracket exhausted");auto p=probe(t);if(p.f<a.f-tol*p.scale||p.f>b.f+tol*p.scale)throw std::runtime_error("Shock energy is not monotonic in bracket");if(converged(p))return finish(std::move(p),i);if(p.f<0){lo=t;a=std::move(p);}else{hi=t;b=std::move(p);}}
  throw std::runtime_error("Shock iteration limit reached");
 }

@@ -5411,6 +5411,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 };
                 if(job.shock_velocity_m_s) {
                     request.allow_expansion_edges=ws_auto;
+                    request.refine_energy_edges=bounded_overlay_ws;
                     point.shock_pressure_trace=std::make_shared<ShockPressureTrace>();
                     auto velocity=solve_shock_velocity_auto_strict(request,*job.shock_velocity_m_s,data,*point.shock_pressure_trace);
                     verify_private(velocity.state);
@@ -6151,6 +6152,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 ShockRequest request{prepared.p*1e6,prepared.h*1000,prepared.v,0,lo,hi,point_elements,{},job.ionized,active_budget};
                 request.allow_condensed=true;
                 request.allow_expansion_edges=true;
+                request.refine_energy_edges=bounded_overlay_ws;
                 request.require_complete_gases=table_shock;
                 request.allow_negligible_traces=automatic;
                 request.trace_probes=&shock_traces;
@@ -6184,7 +6186,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 }))point.warnings.push_back("WS: пропущены участки, где нет данных для части подходящих газов таблицы.");
                 if(std::any_of(diagnostic.attempts.begin(),diagnostic.attempts.end(),[](const auto& a) {
                     return a.status==ShockSegmentStatus::velocity_unbracketed;
-                })) point.warnings.push_back("WS: на части температурных участков 33 пробы давления не охватили заданный перепад скорости. Между пробами возможны другие решения.");
+                })) point.warnings.push_back(bounded_overlay_ws ?
+                    "WS. На части температурных участков пробы давления не охватили заданный перепад скорости. Между пробами возможны другие решения." :
+                    "WS: на части температурных участков 33 пробы давления не охватили заданный перепад скорости. Между пробами возможны другие решения.");
                 if(std::any_of(diagnostic.attempts.begin(),diagnostic.attempts.end(),[](const auto& a) {
                     return a.expansion_edges!=0;
                 })) point.warnings.push_back("WS: на краях сетки давлений пропущены проверенные состояния с расширением. Поиск неполный.");
@@ -6957,12 +6961,14 @@ static const char* shock_segment_status(ShockSegmentStatus status) {
     }
     return "unknown";
 }
-static const char* shock_segment_description(ShockSegmentStatus status) {
+static const char* shock_segment_description(ShockSegmentStatus status,bool bounded_overlay_ws) {
     switch(status) {
     case ShockSegmentStatus::found:return "найдено";
     case ShockSegmentStatus::sampled_unbracketed:
+        if(bounded_overlay_ws)return "для проверенных давлений не найден интервал решения по энергии";
         return "на 33 пробах корень энергии не ограничен; между пробами не исследовано";
     case ShockSegmentStatus::velocity_unbracketed:
+        if(bounded_overlay_ws)return "не найдена пара давлений, охватывающая заданный перепад скорости. Между пробами возможны другие решения";
         return "на 33 пробах не найдена пара давлений, охватывающая заданный перепад скорости. Между пробами поиск не проводился";
     case ShockSegmentStatus::failed:return "ошибка";
     case ShockSegmentStatus::unsearched:return "не проверен";
@@ -7902,7 +7908,8 @@ std::string dos_report(const DosResult& r) {
                 for(const auto& boundary:search.plan->boundaries)o<<boundary.temperature_K<<' ';o<<'\n';
                 for(size_t i=0;i<search.attempts.size();++i) {
                     const auto& a=search.attempts[i];const auto& segment=search.plan->segments[i];
-                    o<<"Участок "<<i<<" ("<<segment.lower_K<<", "<<segment.upper_K<<") K: "<<shock_segment_description(a.status)<<'\n';
+                    o<<"Участок "<<i<<" ("<<segment.lower_K<<", "<<segment.upper_K<<") K: "
+                     <<shock_segment_description(a.status,r.options.temperature_bounds_explicit && r.job.astra_overlay_database)<<'\n';
                     if(a.expansion_edges)o<<"Пропущено состояний с расширением на краях сетки: "<<a.expansion_edges<<'\n';
                     o<<"Кандидаты: ";for(const auto& name:a.candidates)o<<name<<' ';o<<"\nНедоступны: ";for(const auto& name:a.unavailable)o<<name<<' ';o<<"\nИсключённые конденсаты: ";for(const auto& name:a.omitted_condensed)o<<name<<' ';o<<'\n';
                     if(!a.error.empty())o<<"Причина: "<<a.error<<'\n';

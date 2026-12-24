@@ -130,39 +130,82 @@ ShockVelocityResult calculate_auto(const ShockRequest& input,double jump,const s
  const double first=std::nextafter(lower,std::numeric_limits<double>::infinity());
  if(!(first<upper))throw std::runtime_error("Automatic shock pressure interval exhausted");
  const double loglo=std::log(first),loghi=std::log(upper);
- struct Trial{double pressure;std::optional<double> velocity;bool expansion{};};std::vector<Trial> points;
+ using Sign=ShockEnergyUnbracketed::Sign;
+ struct Trial{double pressure;std::optional<double> velocity;bool expansion;Sign energy;};
+ std::vector<Trial> points;
  constexpr unsigned count=32;
  unsigned strict_unbracketed=0,expansions=0;
- for(unsigned i=0;i<=count;++i){
-  budget->checkpoint();double pressure=std::exp(loglo+(loghi-loglo)*i/count);
-  if(i==0)pressure=first;if(i==count)pressure=upper;
-  try{points.push_back({pressure,pressure_probe(input,pressure,data,budget,trace,ShockPressureStage::scan).particle_velocity_jump_m_s});}
-  catch(const CalculationCancelled&){throw;}catch(const ShockEnergyUnbracketed&){if(trace)++strict_unbracketed;points.push_back({pressure,std::nullopt});}
+ auto sample=[&](double pressure)->Trial {
+  try{return {pressure,pressure_probe(input,pressure,data,budget,trace,ShockPressureStage::scan).particle_velocity_jump_m_s,false,Sign::unknown};}
+  catch(const CalculationCancelled&){throw;}
+  catch(const ShockEnergyUnbracketed& e){if(trace)++strict_unbracketed;return {pressure,std::nullopt,false,e.sign};}
   catch(const ShockExpansion&){
    if(trace && !input.allow_expansion_edges)throw;
    ++expansions;
-   points.push_back({pressure,std::nullopt,true});
+   return {pressure,std::nullopt,true,Sign::unknown};
   }
-  catch(const std::runtime_error&){if(trace)throw;points.push_back({pressure,std::nullopt});}
+  catch(const std::runtime_error&){if(trace)throw;return {pressure,std::nullopt,false,Sign::unknown};}
+ };
+ for(unsigned i=0;i<=count;++i){
+  budget->checkpoint();double pressure=std::exp(loglo+(loghi-loglo)*i/count);
+  if(i==0)pressure=first;if(i==count)pressure=upper;
+  points.push_back(sample(pressure));
  }
- if(trace && strict_unbracketed==count+1){budget->checkpoint();throw ShockAllSampledEnergyUnbracketed("All 33 sampled shock pressures have unbracketed energy roots; between samples is unsearched");}
- auto first_ok=std::find_if(points.begin(),points.end(),[](const Trial& t){return bool(t.velocity);});
- auto last_ok=std::find_if(points.rbegin(),points.rend(),[](const Trial& t){return bool(t.velocity);});
- if(first_ok==points.end())throw std::runtime_error("Automatic shock scan has no successful probes");
- for(auto it=first_ok;it!=last_ok.base();++it)if(!it->velocity)throw std::runtime_error("Automatic shock scan has an internal failed probe");
+ unsigned remaining=pressure_iterations;
+ const auto compressed=[](const Trial& t){return bool(t.velocity);};
+ auto first_ok=points.end();
+ std::optional<std::array<double,2>> bracket;
+ for(;;) {
+  first_ok=std::find_if(points.begin(),points.end(),compressed);
+  const auto end_ok=std::find_if(points.rbegin(),points.rend(),compressed).base();
+  auto right=points.end();
+  const bool refine=trace && input.refine_energy_edges && remaining>pressure_iterations-32;
+  if(first_ok==points.end()) {
+   if(!trace || strict_unbracketed!=points.size())throw std::runtime_error("Automatic shock scan has no successful probes");
+   budget->checkpoint();
+   // A narrow temperature interval may fit entirely between two pressure
+   // samples. Endpoint residuals guide sampling only, never a velocity.
+   if(refine)for(auto it=points.begin()+1;it!=points.end();++it) {
+    if((it-1)->energy==Sign::unknown || it->energy==Sign::unknown){right=points.end();break;}
+    if((it-1)->energy==it->energy)continue;
+    if(right!=points.end()){right=points.end();break;} // Multiple possible branches.
+    right=it;
+   }
+  } else {
+   // Recheck the ordered scan after every insertion. Neither a missing
+   // energy root nor an expansion may separate two compressed states.
+   double previous=-1;
+   for(auto it=first_ok;it!=end_ok;++it) {
+    if(!it->velocity)throw std::runtime_error("Automatic shock scan has an internal failed probe");
+    const double value=*it->velocity;
+    if(!std::isfinite(value)||value<=0 || value<=previous)throw std::runtime_error("Automatic shock scan is not strictly increasing");
+    if(it!=first_ok && previous<=jump && value>=jump) {
+     if(bracket)throw std::runtime_error("Automatic shock scan has multiple brackets");
+     bracket=std::array<double,2>{(it-1)->pressure,it->pressure};
+    }
+    previous=value;
+   }
+   if(!refine || bracket)break;
+   if(*first_ok->velocity>=jump && first_ok!=points.begin() && (first_ok-1)->energy!=Sign::unknown)
+    right=first_ok;
+   else if(previous<=jump && end_ok!=points.end() && end_ok->energy!=Sign::unknown)
+    right=end_ok;
+  }
+  if(right==points.end())break;
+  const double lo=(right-1)->pressure,hi=right->pressure,mid=lo+(hi-lo)/2;
+  if(!(mid>lo && mid<hi))break;
+  --remaining;
+  points.insert(right,sample(mid));
+ }
+ if(first_ok==points.end())throw ShockAllSampledEnergyUnbracketed(remaining==pressure_iterations ?
+  "All 33 sampled shock pressures have unbracketed energy roots; between samples is unsearched" :
+  "Shock pressure scan did not bracket energy after additional pressure samples");
  // Only after excluding interior gaps do we know all expansions were at the edges.
  if(trace)trace->expansion_edges=expansions;
- std::optional<std::array<double,2>> bracket;double previous=-1;
- for(auto it=first_ok;it!=last_ok.base();++it){
-  const double value=*it->velocity;
-  if(!std::isfinite(value)||value<=0 || (previous>0 && value<=previous))throw std::runtime_error("Automatic shock scan is not strictly increasing");
-  if(it!=first_ok){auto prev=it-1;const double avel=*prev->velocity;if(avel<=jump&&value>=jump){if(bracket)throw std::runtime_error("Automatic shock scan has multiple brackets");bracket=std::array<double,2>{prev->pressure,it->pressure};}}
-  previous=value;
- }
  // The first compressed sample can already exceed WS. Approach it from
  // the adjacent verified expansion, without assigning that state a speed.
  // Share the refinement budget so the fixed-size pressure trace still fits.
- unsigned remaining=pressure_iterations;
+ const bool refined_energy=remaining<pressure_iterations;
  if(!bracket && trace && input.allow_expansion_edges && first_ok!=points.begin() &&
     (first_ok-1)->expansion && *first_ok->velocity>=jump) {
   double lo=(first_ok-1)->pressure,hi=first_ok->pressure,fast=*first_ok->velocity;
@@ -186,6 +229,8 @@ ShockVelocityResult calculate_auto(const ShockRequest& input,double jump,const s
  if(!bracket){
   if(trace){
    budget->checkpoint();
+   if(refined_energy)
+    throw ShockSampledVelocityUnbracketed("Automatic shock scan did not bracket velocity after additional pressure samples");
    if(remaining<pressure_iterations)
     throw ShockSampledVelocityUnbracketed("Automatic shock scan could not bracket velocity on the compression side of the expansion edge");
    throw ShockSampledVelocityUnbracketed("Automatic shock scan did not bracket velocity jump in 33 probes; between samples is unsearched");
