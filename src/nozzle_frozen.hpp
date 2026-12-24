@@ -7,10 +7,12 @@
 namespace ethermo {
 // The frozen composition includes every phase present at the freeze point.
 // Only the gas contributes to volume. Extensive values use the request's mass basis.
+struct NozzleAreaGap;
 struct FrozenFlowOptions {
     bool condensed{}; // Pure condensed phases share the gas velocity.
     bool automatic_bounds{}; // Permit a colder retry within the original time limit.
     FrozenSearch* search{}; // DOS diagnostics, owned by a single point.
+    std::vector<NozzleAreaGap>* area_gaps{}; // Opt in to independent DOS area targets.
 };
 // At an exact phase boundary the colder side need not include an
 // inactive condensate whose first data point is the chamber itself.

@@ -94,6 +94,7 @@ struct DosPoint {
     // conditions, each remaining request points into the compact output.
     std::vector<std::optional<double>> nozzle_condition_requests;
     std::vector<std::optional<std::size_t>> nozzle_section_indices;
+    std::vector<std::string> nozzle_condition_errors;
     std::vector<std::string> candidates;
     std::string error;
     std::vector<AstraIntervalInfo> astra_intervals;

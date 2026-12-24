@@ -72,8 +72,8 @@ struct Species {
     // A private condensed fit may be selected at a single boundary only.
     // Keep these values separate from the positive-width search intervals.
     std::vector<Interval> astra_point_fits{};
-    // Only verified binary transition data carry this original sequence.
-    // A selected or clipped interval still needs its neighbours at a join.
+    // Only the verified sequence of adjacent BAS fits, which can be a
+    // subset of the full table. Survives selection and interval clipping.
     std::shared_ptr<const std::vector<Interval>> astra_transition_fits{};
 };
 
@@ -89,6 +89,10 @@ const Species& find_species(const std::vector<Species>& data, const std::string&
 // Prepared ASTRA fits retain their endpoint selection. NASA9 uses the last match.
 const Interval* thermo_interval_at(const Species&, double temperature_K);
 bool crosses_thermo_boundary(const Species&, double boundary_K, double minimum_K, double maximum_K);
+// Only these exact joins select the upper BAS fit instead of the lower one.
+bool astra_transition_join(const Species&,double temperature_K);
+// True where the property evaluator reads the adjacent original fits.
+bool astra_transition_active(const Species&,double temperature_K);
 // First temperatures of each new branch at the verified ASTRA transitions.
 std::vector<double> astra_transition_boundaries(const Species&);
 // First temperature after the short unblended upper fit, if active.

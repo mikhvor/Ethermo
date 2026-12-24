@@ -89,6 +89,26 @@ void graphite_pa(bool ionized) {
   reject([&]{solve_nozzle_pure_condensed(req,bad);});
  }
  if(ionized)return;
+ // At 600 K only the pinned NASA graphite data may defer the individual
+ // fit check to the equilibrium mixture. A manual exit bound below the
+ // join must not remove it from the path between the inlet and the exit.
+ auto cold=req;
+ cold.chamber.temperature_K=cold.maximum_K=2000;
+ cold.chamber.pressure_Pa=100000;
+ cold.exit_pressure_Pa=2000;
+ cold.minimum_K=300;
+ cold.exit_maximum_K=550;
+ const auto crossing=solve_nozzle_pure_condensed(cold,data);
+ check(std::abs(crossing.exit.tp_result.temperature_K-482.317507)<.001 &&
+       std::abs(crossing.exit.entropy_residual_J_per_K)<1e-6 &&
+       std::any_of(crossing.warnings.begin(),crossing.warnings.end(),[](const auto& w){
+        return w.find("стыка C(gr) при 600 К")!=w.npos;
+       }),"600 K graphite mixture check or exit temperature missing");
+ auto altered=data;
+ for(auto& row:altered)if(row.name=="C(gr)")row.intervals.front().coefficients[7]+=1.;
+ reject([&]{solve_nozzle_pure_condensed(cold,altered);});
+ cold.exit_maximum_K.reset();
+ reject([&]{solve_nozzle_pure_condensed(cold,data);});
  // Dilute H is gaseous at both endpoints. A test solid with
  // p_sat(2000 K) = 151 Pa becomes active only between those endpoints.
  std::vector<Species> fixture;

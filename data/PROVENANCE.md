@@ -102,8 +102,8 @@ The shared melting point is excluded even when the embedded subset
 contains a liquid record at that endpoint. The BAS check also requires
 an exact elemental match so Co cannot be used for C1O.
 
-For 224 compounds the embedded subset lacks some or all of the phase
-information available in the pinned source. The generator produces
+For 224 compounds the pinned source supplies phase bounds for MX
+independently of the equilibrium catalog. The generator produces
 `src/nasa_compound_phases.inc` from 635 valid intervals. It checks the
 spelling, element counts and phase codes, then combines contiguous or
 overlapping records for each state of matter. Six reversed intervals
@@ -122,6 +122,35 @@ The subset includes eight neutral alkali chloride records from NASA. Gaseous
 crystal and liquid records in this group. The pinned source has a `Na3CL3`
 gas record, omitted from this subset, and lacks `NaKCl2`. Both omissions
 can affect equilibrium amounts in comparisons with ASTRA.
+
+The Ca/Ti/O data cover gas-phase `Ti`, `TiO`, `TiO2`, `Ti+`, `Ti-`, `TiO+`,
+`Ca+` and `CaO+` alongside the existing calcium and oxygen records.
+Neutral titanium species start at 300 K and the ions at 298.15 K. The
+upper bound is 20000 K except for `TiO2`, which ends at 6000 K. The
+condensed records cover Ca, CaO, Ti, TiO, TiO2, Ti2O3, Ti3O5 and Ti4O7
+as separate solid phases and liquids. In `Ca(a)` and `Ti3O5(a)` the first
+interval runs backwards from 300 to 298.15 K. The raw subset preserves
+these lines. Only the subsequent valid intervals, starting at 298.15 K,
+enter the numerical table. The pinned source lacks the calcium titanates
+`CaTiO3` and `Ca3Ti2O7`. In the shipped Ca/Ti/O example, `ASTRA.BAS`
+predicts condensed `Ca3Ti2O7` at 2550 and 2600 K. The NASA subset instead
+predicts `CaO(cr)` alongside liquid TiO.
+
+NASA records `CaCL`, `CaCL+` and `CaCL2` supply the gases `CaCl`, `CaCl+`
+and `CaCl2` through 6000 K. Their lower bounds are 300, 298.15 and 300 K
+respectively. The two solid `CaCL2(cr)` fits cover 100–500 and 500–1048 K.
+The liquid `CaCL2(L)` covers 1048–6000 K.
+
+The cobalt subset contains `Co`, `Co+`, `Co-`, `Co(a)`, `Co(b)` and `Co(L)`.
+The NASA element field `CO` denotes cobalt. The gas identifier `CO` for
+carbon monoxide has separate C and O fields. Both original beta cobalt
+records (lines 11730–11745 of the pinned input) remain in the subset.
+They describe one beta phase below and above the lambda transition.
+The numerical table combines their four fits under `Co(b)`, with bounds
+700.1, 800, 1394, 1400 and 1768 K. The alpha phase starts at 300 K
+and the liquid extends to 6000 K. The source lacks cobalt oxides, so
+these records support automatic NASA selection only in oxygen-free
+cobalt mixtures.
 
 The neutral gas `C2H5` is the unmodified NASA CEA record named `C2H5`,
 with source `Chen,1990` and intervals 300–1000 and 1000–6000 K. Its inclusion

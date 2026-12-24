@@ -101,7 +101,7 @@ NozzleAreaResult calculate(const NozzleRequest& req,const NozzleThroatResult& th
   const char* message="Area ratio is unreachable within successful scanned pressures";
   if(other_failure)throw std::runtime_error(std::string(message)+". Failed probe: "+*other_failure);
   if(first!=samples.begin())throw NozzleAreaTemperatureLimit(message);
-  throw std::runtime_error(message);
+  throw NozzleAreaUnreachable(message);
  }
  double lo=samples[*crossing].x,hi=samples[*crossing+1].x;
  NozzleResult best=*samples[*crossing].state;double besterr=std::abs(f(best));
@@ -118,14 +118,16 @@ NozzleAreaResult calculate(const NozzleRequest& req,const NozzleThroatResult& th
 }
 }
 NozzleAreaResult solve_nozzle_area_with_evaluator(const NozzleRequest& r,const NozzleThroatResult& t,double a,const std::function<NozzleResult(double)>& e){return calculate(r,t,a,e);}
-NozzleAreasResult solve_nozzle_areas(const NozzleRequest& original,const std::vector<double>& ratios,const std::vector<Species>& data){
+NozzleAreasResult solve_nozzle_areas(const NozzleRequest& original,const std::vector<double>& ratios,const std::vector<Species>& data,std::vector<NozzleAreaGap>* gaps){
  CalculationBudget local(CalculationBudget::Clock::now()+std::chrono::seconds(5));
  if(original.budget&&original.chamber.budget&&original.budget!=original.chamber.budget)throw std::runtime_error("Conflicting area budgets");
  auto r=original;r.budget=original.budget?original.budget:(original.chamber.budget?original.chamber.budget:&local);r.chamber.budget=r.budget;
  for(double ratio:ratios)if(!std::isfinite(ratio)||ratio<1)throw std::runtime_error("Invalid nozzle area ratio");
  auto throat=solve_nozzle_throat(r,data);
  std::vector<NozzleAreaResult> sections;sections.reserve(ratios.size());
- for(double ratio:ratios)sections.push_back(calculate(r,throat,ratio,[&](double p){r.exit_pressure_Pa=p;return solve_nozzle(r,data);}));
+ solve_nozzle_targets(ratios,gaps,[&](double ratio){
+  sections.push_back(calculate(r,throat,ratio,[&](double p){r.exit_pressure_Pa=p;return solve_nozzle(r,data);}));
+ });
  return {std::move(throat),std::move(sections)};
 }
 }

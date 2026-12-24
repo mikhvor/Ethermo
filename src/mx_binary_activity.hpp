@@ -147,7 +147,10 @@ std::optional<IdealTPResult> binary_activity_retry(const IdealTPRequest& input,
     std::array<Properties,2> original;
     for(size_t i=0;i<2;++i) {
         const auto& member=trial[first+i];
-        if(member.synthetic || member.astra_transition_fits || !member.astra_point_fits.empty() ||
+        // The entropy shift below edits the ordinary intervals only. For
+        // a single verified join keep this retry outside its transition.
+        if(member.synthetic || (member.astra_transition_fits &&
+           (member.astra_transition_fits->size()!=2 || astra_transition_active(member,t))) || !member.astra_point_fits.empty() ||
            std::count_if(member.atoms.begin(),member.atoms.end(),[](double v){return v>0;})<2)return {};
         original[i]=nasa_properties(member,t);
         for(int e:active)if(member.atoms[e]>0)

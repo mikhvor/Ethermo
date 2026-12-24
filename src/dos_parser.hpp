@@ -88,6 +88,7 @@ struct DosJob {
     ElementVector elements{};
     bool hp{};
     bool shock{};
+    bool shock_third_i{}; // Explicit initial enthalpy after P,V or V,P.
     bool no_sol{}; // Experimental liquid continuation for ASTRA NoSol.
     bool frozen_nozzle{}; // Frex: chamber for numeric PA; throat for KP/FOTH/DOTH.
     std::optional<double> freeze_temperature_K; // Tfr; 0 follows the default Frex behavior.
@@ -150,6 +151,7 @@ bool supports_dos_job_tail(const DosJob&);
 bool ordinary_dos_mode(const DosJob&);
 bool ordinary_or_fuel_equilibrium(const DosJob&);
 bool has_nonideal_mx(const DosJob&);
+bool direct_fuel_state(const DosJob&);
 bool direct_noion_fuel(const DosJob&);
 bool ordinary_dos_conditions(const DosJob&);
 bool supports_constrained_bas(const DosJob&);
@@ -207,6 +209,9 @@ bool valid_dos_report_conditions(std::string_view text);
 // the edges of formula coefficients and ALPHA values.
 DosJob parse_dos(const std::string& text, DosFormulaSyntax syntax=DosFormulaSyntax::astra,
                  std::vector<std::size_t>* number_breaks=nullptr);
+// A continuation after a T-list comma can be checked against the printed grid.
+DosJob parse_dos(const std::string& text, DosFormulaSyntax syntax,
+                 std::vector<std::size_t>* number_breaks, std::vector<std::size_t>* temperature_breaks);
 ParsedCommand fuel_request(const std::string& fuel, double fuel_kg, double fuel_h_kJ_kg,
                            const std::string& oxidizer, double oxidizer_kg, double oxidizer_h_kJ_kg,
                            double pressure_MPa, double t_min, double t_max,

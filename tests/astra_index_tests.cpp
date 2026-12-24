@@ -361,6 +361,63 @@ const Result& direct_state(const DosPoint& point) {
     return std::get<SingleSnapshot>(point.output->snapshot->result).tp_result.value();
 }
 
+void check_isolated_transitions(const std::filesystem::path& path,const std::string& bytes) {
+    struct Case {
+        const char* name;
+        ElementVector feed;
+        std::size_t slot;
+        int join;
+        const char *axis,*composition;
+        std::array<double,3> cp;
+    };
+    // Frozen heat capacity of the full mixture in J/(kg K), from DOSBox.
+    for(const auto& item:{
+            Case{"Al2O3(c)",inputs({"Al","O"}),1132,2327,"2326.75,2327,2327.25","(50%Al2O3),(50%Ar)",{273393,1059,273414}},
+            Case{"Fe2O3(c)",inputs({"Fe","O"}),1470,955,"954.75,955,955.25","(50%Fe2O3),(50%Ar)",{1920.72,697.593,1889.1}},
+            Case{"Ba(c)",inputs({"Ba"}),3077,1000,"999.999,1000,1000.001","[Ba]=1,[Ar]=1",{20196.2,347.349,20196.2}}}) {
+        const auto read=[&](const std::string& data) {
+            const auto catalog=decode_astra_bas_index(data,{item.feed},false,true);
+            return find_species(catalog.species,item.name);
+        };
+        const auto phase=read(bytes);
+        check(phase.astra_transition_fits && phase.astra_transition_fits->size()==2 &&
+              phase.astra_transition_fits->back().minimum_K==item.join &&
+              astra_transition_boundaries(phase).size()==4,"wrong pair of verified BAS transition fits");
+        for(auto slot:{item.slot,item.slot+1}) {
+            auto edited=bytes;
+            word(edited,slot,3,0x40a00000); // Valid finite replacement coefficient.
+            check(matches_astra_bas_index(edited) && !read(edited).astra_transition_fits,
+                  "edited BAS polynomial enabled a DOS transition");
+        }
+        auto edited=bytes;
+        word(edited,3,1,0); // Alter an unused H bound while keeping both fits intact.
+        check(!matches_astra_bas_index(edited) && !read(edited).astra_transition_fits,
+              "unverified directory enabled a BAS transition");
+        for(const auto* mode:{"<Noion>","<Ion>"}) {
+            const auto run=[&](const std::string& condition,const DosOptions& opts) {
+                auto job=parse_dos(std::string(mode)+"P=.1,"+condition+","+item.composition+";");
+                apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+                return execute_dos(job,opts,nasa_species());
+            };
+            const auto grid=run(std::string("T=")+item.axis,{});
+            for(std::size_t i=0;i<item.cp.size();++i) {
+                const auto& state=direct_state(grid.points.at(i));
+                check(std::abs(state.properties.frozen_heat_capacity_J_per_K/item.cp[i]-1)<.0001,
+                      "incorrect BAS transition or exact upper-fit heat capacity");
+            }
+            DosOptions opts;
+            opts.t_min=item.join-.125;
+            opts.t_max=item.join+.125;
+            opts.temperature_bounds_explicit=true;
+            std::ostringstream axis;
+            axis<<std::setprecision(17)<<"S="<<direct_state(grid.points.at(1)).properties.entropy_J_per_K/1000.;
+            const auto inverse=run(axis.str(),opts);
+            const auto& root=inverse.points.at(0).ps_result;
+            check(root && root->tp_result.temperature_K==item.join,"lost exact upper-fit entropy solution");
+        }
+    }
+}
+
 void check_nitrate_transitions(const std::filesystem::path& path) {
     const std::string feed=",(8.0045%N2H4O3),(91.9955%Ar),FIX=K*N2H4O3-1;";
     for(const auto* mode:{"<Noion>","<Ion>"}) {
@@ -5382,6 +5439,29 @@ void check_dos_examples(const std::filesystem::path& path) {
             check(std::abs(residual)<=1e-8,"EXAMPLE2 element balance");
     }
 
+    // C3O2 is absent from the bundled NASA data. Never discard an active
+    // exclusion or unfix the gas when resolving the ALPHA feed.
+    for(const std::string mode:{"<Ion>","<Noion>"})for(const std::string axis:{"P=.1","V=1"}) {
+        const auto base=mode+axis+",T=1000,2500,FUEL=(C),OX=(O2),ALPHA=.5,2,";
+        for(bool fixed:{false,true}) {
+            const auto fuel=run(base+(fixed?"FIX=C3O2-.1;":"DEL=C3O2;"));
+            check(fuel.points.size()==4 && fuel.job.local_astra_catalog_source=="ASTRA.BAS","FUEL/OX constraints lost BAS");
+            const auto& first=direct_state(fuel.points.front());
+            const double expected=axis=="P=.1" ? (fixed?-4512.98:-4535.25) : (fixed?-4926.52:-4951.62);
+            check(std::abs(first.properties.enthalpy_J/1000.-expected)<.04,"FUEL/OX constrained enthalpy");
+            for(const auto& p:fuel.points) {
+                const auto& state=direct_state(p);
+                if(fixed)check(std::abs(amount(state,"C3O2")-.1)<1e-12,"FUEL/OX fixed amount lost");
+                else check(std::none_of(state.amounts.begin(),state.amounts.end(),[](const auto& a){return a.name=="C3O2";}),
+                           "FUEL/OX excluded gas returned");
+            }
+        }
+        const auto mixed=run(mode+axis+",T=3000,6500,1000,FUEL=(C),OX=(O2),ALPHA=1;");
+        check(mixed.points.size()==3,"FUEL/OX temperature count");
+        for(size_t i=0;i<3;++i)
+            check(mixed.points[i].output && warned(mixed.points[i],"NASA")==(i==1),
+                  "FUEL/OX local fallback affected adjacent points");
+    }
     // Ni has no products in the built-in catalog. DOSBox at ALPHA=.5
     // reports 2.07358 mol/kg of Ni and 0.0532665 mol/kg of NiO.
     {
@@ -5880,6 +5960,7 @@ void check_installed(const std::filesystem::path& path) {
     check(matches_astra_bas_index(bytes),"unexpected ASTRA.BAS directory");
     check(matches_astra_bas_peroxide_fit(bytes),"unexpected H2O2(c) coefficients");
     check(matches_astra_bas_nitrate_fits(bytes),"unexpected N2H4O3(c) coefficients");
+    check_isolated_transitions(path,bytes);
     check_nitrate_transitions(path);
     check_nosol_alkali(path);
     {

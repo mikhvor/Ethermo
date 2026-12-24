@@ -839,7 +839,8 @@ int main(){try{
           rows[e].atoms==formula_atoms(canonical) &&
           rows[c].atoms==astra_formula_atoms(compound) &&
           rows[e].atoms!=rows[c].atoms,"Incomp lost distinct atoms or active rows");
-    check(!groups[e].original &&
+    const auto* element=groups[e].original;
+    check((canonical=="Co" ? element && element->name=="Co" && element->atoms==rows[e].atoms : !element) &&
           astra_inverse_species(rows,groups[e],true,300,1200).name==canonical,
           "Incomp element replaced NASA compound or lost canonical spelling");
     const auto* original=groups[c].original;
@@ -853,8 +854,8 @@ int main(){try{
   pair("[Hf]=1,[H]=1,[F]=1","HF","Hf","H1F","HF");
   for(const std::string symbol:{"Co","CO"}) {
    const auto result=execute_dos(parse_dos(head+"[Co]=1;"+symbol+fit+"END"),{},nasa_species());
-   const auto& entry=result.astra_overlays.at(0);
-   check(entry.active && entry.kind=="added" && entry.canonical_species=="Co",
+   check(result.astra_overlay && result.astra_overlay->active && result.astra_overlay->species==symbol &&
+         result.points.at(0).output && result.points.at(0).candidates==std::vector<std::string>{"Co","Co(b)"},
          "Incomp cobalt confused with carbon monoxide");
   }
   rejects([&]{parse_dos(head+"[C]=1,[O]=1;CO"+fit+"END");},"C1O");

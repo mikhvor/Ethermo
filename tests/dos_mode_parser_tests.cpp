@@ -18,9 +18,11 @@ static void check_assignment_diagnostics(){
   throw std::runtime_error("invalid DOS field accepted");
  };
  const std::string base="<Noion>P=.1,T=1500,";
- expect(base+"FUXX=(H2),OX=(O2),ALPHA=1;","FUXX. Проверьте написание FUEL");
- expect(base+"FUEL=(H2),OXI=(O2),ALPHA=1;","OXI. Проверьте написание OX");
- expect(base+"FUEL=(H2),OX=(O2),ALPX=1;","ALPX. Проверьте написание ALPHA");
+ const auto extended=parse_dos(base+"FUXX=(H2),OXI=(O2),ALPX=1;");
+ const auto regular=parse_dos(base+"FU=(H2),OX=(O2),AL=1;");
+ check(extended.elements==regular.elements && extended.warnings.size()==regular.warnings.size()+3,
+       "two-letter fields did not preserve the feed or warn for each extension");
+ expect(base+"FUN=(H2),FU=(H2),OX=(O2),ALPHA=1;","Повтор FUEL");
  expect(base+"FU=(H2),FUEL=(H2),OX=(O2),ALPHA=1;","Повтор FUEL");
  expect("<Noion<NoSol>P=.1,I=200,FUEL=(H2[400]),OX=(O2),ALPHA=1;","Не хватает данных для OX");
  const std::string shock="<Noion<Shock>P=.1,I=600,V=2.5,";
@@ -445,7 +447,7 @@ int main(){try{
  check(component_ws.shock && std::abs(component_ws.enthalpy_kJ_kg-600*4.184)<1e-10 &&
        component_ws.volume_m3_kg==2.5 && component_ws.shock_velocity_m_s==500,"Shock WS component units or volume");
  const auto portions=parse_dos("<Shock>P=.1,V=2.5,I=0,PS=.3,(40%N2[400]),(40%N2[600]),(20%O2[1000]);");
- check(portions.enthalpy_kJ_kg==600 && portions.components.size()==3 &&
+ check(portions.shock_third_i && portions.enthalpy_kJ_kg==0 && portions.components.size()==3 &&
        portions.elements==component_ps.elements,"lost separate Shock portions");
  const auto zero=parse_dos("<Shock>P=.1,V=2.5,I=600,WS=500,(0%He),(80%N2[0]),(20%O2[0]);");
  check(zero.enthalpy_kJ_kg==600 && zero.elements==component_ps.elements && zero.components[0].normalized_percent==0,

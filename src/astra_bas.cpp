@@ -396,12 +396,29 @@ static std::uint64_t fit_hash(std::string_view bytes,std::size_t first,std::size
     return hash;
 }
 
+namespace {
+// These are sequences of adjacent polynomials verified against DOSBox.
+// The directory identifies their names, order and exact temperature bounds.
+struct TransitionFits {
+    std::string_view name;
+    std::size_t first_slot,count;
+    std::uint64_t hash;
+};
+constexpr TransitionFits nitrate{"N2H4O3(c)",236,5,0x5d165b6618549434ull};
+constexpr TransitionFits transitions[]{
+    nitrate,
+    {"Al2O3(c)",1132,2,0x83395178547b6273ull}, // 2327 K
+    {"Fe2O3(c)",1470,2,0xeecb41454de4f1e8ull}, // 955 K
+    {"Ba(c)",3077,2,0x7ec07f892ee6a10aull} // 1000 K
+};
+}
+
 bool matches_astra_bas_peroxide_fit(std::string_view bytes) {
     return fit_hash(bytes,10,1)==0xfcdb95df3912396aull;
 }
 
 bool matches_astra_bas_nitrate_fits(std::string_view bytes) {
-    return fit_hash(bytes,236,5)==0x5d165b6618549434ull;
+    return fit_hash(bytes,nitrate.first_slot,nitrate.count)==nitrate.hash;
 }
 
 bool matches_astra_bas_nosol_fit(std::string_view bytes, std::string_view condensed_name) {
@@ -493,6 +510,11 @@ IndexedBasCatalog decode_astra_bas_index(std::string_view bytes,
         if(entry.first->second!=directory_end)groups[entry.first->second].offsets.push_back(offset);
     }
     IndexedBasCatalog result;
+    std::optional<bool> complete;
+    const auto original_directory=[&] {
+        if(!complete)complete=matches_astra_bas_index(bytes);
+        return *complete;
+    };
     for(const auto& group:groups) {
         const auto& id=group.identity;
         const auto name=id.name();
@@ -529,17 +551,21 @@ IndexedBasCatalog decode_astra_bas_index(std::string_view bytes,
         }
         if(repeated && previous!=upper)throw std::runtime_error("ASTRA.BAS: mismatched repeated fit for "+name);
         if(grouped)entry.first->second=result.species[start].intervals.size();
-        if(name=="N2H4O3(c)" && group.offsets.size()==5 && matches_astra_bas_nitrate_fits(bytes) &&
-           matches_astra_bas_index(bytes)) {
-            // A direct calculation may later retain only one row, but
-            // reproducing a DOS transition still requires the adjacent fit.
+        if(id.phase==1)for(const auto& transition:transitions) {
+            if(name!=transition.name || fit_hash(bytes,transition.first_slot,transition.count)!=transition.hash ||
+               !original_directory())continue;
+            // Direct selection can retain just one row. Keep its verified
+            // neighbours, but never activate an unrelated join of this phase.
             std::vector<Interval> fits;
-            for(std::size_t i=start;i<result.species.size();++i) {
-                const auto& intervals=result.species[i].intervals;
-                fits.insert(fits.end(),intervals.begin(),intervals.end());
+            for(std::size_t i=0;i<group.offsets.size();++i) {
+                if(group.offsets[i]!=directory_offset(transition.first_slot+fits.size()))continue;
+                fits.push_back(grouped ? result.species[start].intervals.at(i) : result.species[start+i].intervals.front());
+                if(fits.size()==transition.count)break;
             }
+            if(fits.size()!=transition.count)throw std::runtime_error("ASTRA.BAS: missing transition fits for "+name);
             const auto joined=std::make_shared<const std::vector<Interval>>(std::move(fits));
             for(std::size_t i=start;i<result.species.size();++i)result.species[i].astra_transition_fits=joined;
+            break;
         }
         if(id.phase==2 && id.atoms.size()==1 && id.atoms.front().second==1)
             covered[id.atoms.front().first]=true;
@@ -547,12 +573,10 @@ IndexedBasCatalog decode_astra_bas_index(std::string_view bytes,
     // Five elements in the complete ASTRA.4/pc directory have no neutral
     // monatomic gas. Their pure condensate is a carrier, and As also has
     // molecular vapor. Never accept a missing atom in a damaged directory.
-    std::optional<bool> complete;
     for(std::size_t e=0;e<required.size();++e)if(required[e] && !covered[e]) {
         const auto symbol=element_symbols[e];
         if(symbol=="As" || symbol=="Dy" || symbol=="Ho" || symbol=="Tm" || symbol=="Lu") {
-            if(!complete)complete=matches_astra_bas_index(bytes);
-            if(*complete && result.index.condensed_intervals(std::string(symbol)+"(c)")!=0)continue;
+            if(original_directory() && result.index.condensed_intervals(std::string(symbol)+"(c)")!=0)continue;
         }
         throw std::runtime_error("ASTRA.BAS: missing neutral atom "+std::string(element_symbols[e]));
     }

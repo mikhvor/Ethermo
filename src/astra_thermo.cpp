@@ -310,7 +310,7 @@ std::optional<std::size_t> active_astra_row(const std::vector<Species>& records,
         if (t<range.minimum_K || t>range.maximum_K) continue;
         // Text condensates prefer the first strict interior. If every
         // matching row is at an endpoint, the last of those rows wins.
-        if (row.astra_transition_fits && t==range.maximum_K) {
+        if (t==range.maximum_K && astra_transition_join(row,t)) {
             endpoint=index;
             continue;
         }

@@ -525,7 +525,10 @@ std::array<std::size_t,2> frozen_throat_bracket_for_test(const std::vector<std::
   if(a==0)record({i,i});
   else if(i+1<residuals.size()) {const double b=*residuals[i+1];if((a<0&&b>0)||(a>0&&b<0))record({i,i+1});}
  }
- if(!found)throw std::runtime_error("Frozen area ratio unreachable within scanned pressures");
+ if(!found) {
+  if(start!=0)throw std::runtime_error("Frozen area ratio unreachable after failed probes");
+  throw NozzleAreaUnreachable("Frozen area ratio unreachable within scanned pressures");
+ }
  return *found;
 }
 
@@ -560,7 +563,13 @@ FrozenTfrCriticalResult solve_nozzle_frozen_tfr_critical(const NozzleRequest& or
     r.minimum_K==1000 && t0>1000 && tfr!=r.minimum_K) {
   auto standard=options;
   standard.automatic_bounds=false;
-  try {return solve_nozzle_frozen_tfr_critical(r,tfr,targets,data,standard);}
+  try {
+   auto warm=solve_nozzle_frozen_tfr_critical(r,tfr,targets,data,standard);
+   if(!standard.area_gaps || std::none_of(standard.area_gaps->begin(),standard.area_gaps->end(),
+      [](const auto& issue){return issue.temperature_limited;}))return warm;
+   // A cold exit still needs the ordinary 300 K retry. Recompute the
+   // shared throat and all targets in the same interval.
+  }
   catch(const NozzleTemperatureLimit&){}
   catch(const NozzleThroatScanMiss&){}
   catch(const PSEntropyBelowRange&){}
@@ -705,8 +714,10 @@ FrozenTfrCriticalResult solve_nozzle_frozen_tfr_critical(const NozzleRequest& or
   if(targets.size()>1)area_samples.emplace(p,state);
   return state;
  };
- for(const auto& target:targets){r.budget->checkpoint();if(target.kind==FrozenThroatTargetKind::pressure_Pa){out.sections.push_back(eval(target.value));continue;}
-  if(target.value==1){auto c=out.throat;c.requested_area_ratio=1;c.actual_area_ratio=1;c.pressure_bracket_Pa=std::array<double,2>{pt,pt};out.sections.push_back(std::move(c));continue;}
+ solve_nozzle_targets(targets,options.area_gaps,[&](const auto& target) {
+  r.budget->checkpoint();
+  if(target.kind==FrozenThroatTargetKind::pressure_Pa){out.sections.push_back(eval(target.value));return;}
+  if(target.value==1){auto c=out.throat;c.requested_area_ratio=1;c.actual_area_ratio=1;c.pressure_bracket_Pa=std::array<double,2>{pt,pt};out.sections.push_back(std::move(c));return;}
   if(target.value-1<=2e-5)throw std::runtime_error("Tfr area ratio too close to throat");
   const double xl=std::log(low_ratio),xh=std::log(pt/p0);
   const auto sample_at=[&](double z) {
@@ -725,7 +736,7 @@ FrozenTfrCriticalResult solve_nozzle_frozen_tfr_critical(const NozzleRequest& or
   const double actual=jt/flux(best);if(!std::isfinite(actual)||std::abs(actual/target.value-1)>2e-5)throw std::runtime_error("Tfr area residual unresolved");
   const double selected=best.frozen?best.frozen->exit.pressure_Pa:best.equilibrium->exit.tp_result.pressure_Pa;best.requested_area_ratio=target.value;best.actual_area_ratio=actual;best.pressure_bracket_Pa=std::array<double,2>{std::min(p0*std::exp(l),selected),std::max(p0*std::exp(h),selected)};
   best.warnings.push_back("Only sampled pressures were examined; continuity, global uniqueness and supersonic flow are not established.");if(firstok!=samples.begin())best.warnings.push_back("Lower-pressure probes failed and are not physical boundaries.");out.sections.push_back(std::move(best));
- }
+ });
  return out;
 }
 
@@ -779,11 +790,11 @@ FrozenThroatSections solve_nozzle_frozen_throat_sections(const NozzleRequest& or
   return out;
  };
  std::vector<FrozenThroatSection> sections;sections.reserve(targets.size());
- for(const auto& t:targets) {
+ solve_nozzle_targets(targets,options.area_gaps,[&](const auto& t) {
   r.budget->checkpoint();
-  if(t.kind==FrozenThroatTargetKind::pressure_Pa) {sections.push_back({evaluate(t.value),{},{},{},{}});continue;}
+  if(t.kind==FrozenThroatTargetKind::pressure_Pa) {sections.push_back({evaluate(t.value),{},{},{},{}});return;}
   const double target=t.value;
-  if(target==1) {sections.push_back({{},target,1.0,std::array<double,2>{pt,pt},{}});continue;}
+  if(target==1) {sections.push_back({{},target,1.0,std::array<double,2>{pt,pt},{}});return;}
   if(target-1<=2e-5)throw std::runtime_error("Frozen area ratio too close to throat");
   const double high=std::log(pt);
   struct Sample {double x;std::optional<FrozenNozzleResult> state;double f;};
@@ -818,7 +829,7 @@ FrozenThroatSections solve_nozzle_frozen_throat_sections(const NozzleRequest& or
     const double f=jt/s.mass_flux_kg_m2_s/target-1;
     return Sample{x,std::move(s),f};
    });
-   if(expanded && cold && !reached)
+   if((expanded || !options.automatic_bounds) && cold && !reached)
     throw NozzleAreaTemperatureLimit("Frex. Заданное отношение не достигнуто до нижней границы температуры.");
    if(reached || expanded || (!options.automatic_bounds && !options.search))break;
    // The pressure scan is independent of an explicit temperature floor.
@@ -842,7 +853,7 @@ FrozenThroatSections solve_nozzle_frozen_throat_sections(const NozzleRequest& or
   if(first!=samples.begin())warnings.push_back("Lower-pressure probes failed; failed probes are not physical boundaries.");
   best.expanded_bounds=expanded;
   sections.push_back({std::move(best),target,actual,std::array<double,2>{std::min(std::exp(lo),selected),std::max(std::exp(hi),selected)},std::move(warnings)});
- }
+ });
  return {std::move(throat),std::move(sections)};
 }
 }

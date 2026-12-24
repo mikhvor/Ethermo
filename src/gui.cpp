@@ -553,8 +553,10 @@ void calculate_state(HWND window) {
         }
         opts.shock_temperature_auto=auto_range && job.shock && bool(job.shock_velocity_m_s);
         opts.uv_temperature_auto=auto_range && job.uv && !job.shock;
-        if(auto_range && ((!opts.shock_temperature_auto && !opts.uv_temperature_auto) || !opts.candidates.empty()))
-            throw std::runtime_error("Автодиапазон требует задания Shock с WS либо V,U и пустого списка продуктов");
+        const bool manual_overlay=opts.uv_temperature_auto && job.astra_overlay_database && job.mixtures.empty();
+        if(auto_range && ((!opts.shock_temperature_auto && !opts.uv_temperature_auto) ||
+                          (!opts.candidates.empty() && !manual_overlay)))
+            throw std::runtime_error("Автодиапазон доступен для Shock с WS либо V,U. Ручной список продуктов разрешён только для V,U с Incomp END без MX.");
         if(document.from_report) job.warnings.push_back("Input extracted from ASTRA report; its previous calculated results were not imported.");
         if(document.ignored_after_eof) job.warnings.emplace_back(ethermo::dos_eof_tail_warning);
         const std::string encoding=document.encoding;

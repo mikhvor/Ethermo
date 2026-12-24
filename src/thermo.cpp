@@ -8,13 +8,14 @@
 namespace ethermo {
 
 namespace {
-// MSVC reserves the entire initializer list on the stack, including
-// when the local static has already been initialized. Keep that storage
-// out of repeated catalog lookups from inside the equilibrium solver.
+// Build one batch at a time. A single initializer for the complete
+// catalog can exhaust the default Windows stack before the first solve.
 std::vector<Species> make_nasa_table() {
-    return {
 #include "nasa_data.inc"
-    };
+    std::vector<Species> table;
+    table.reserve(species_count);
+    for(auto add:append)add(table);
+    return table;
 }
 } // namespace
 
@@ -48,6 +49,27 @@ std::array<double,4> transition_bounds(double join) {
 }
 } // namespace
 
+bool astra_transition_join(const Species& species,double t) {
+    if(!species.astra_transition_fits)return false;
+    const auto& fits=*species.astra_transition_fits;
+    for(std::size_t i=1;i<fits.size();++i)
+        if(fits[i].minimum_K==t)return true;
+    return false;
+}
+
+bool astra_transition_active(const Species& species,double t) {
+    if(!species.astra_transition_fits)return false;
+    const auto& fits=*species.astra_transition_fits;
+    for(std::size_t i=1;i<fits.size();++i) {
+        const auto edges=transition_bounds(fits[i].minimum_K);
+        if(t>=edges[0] && t<edges[3]) {
+            const auto* active=thermo_interval_at(species,t);
+            return active && binary_fit(species,*active);
+        }
+    }
+    return false;
+}
+
 std::vector<double> astra_transition_boundaries(const Species& species) {
     std::vector<double> cuts;
     if(species.astra_transition_fits) {
@@ -79,12 +101,15 @@ const Interval* thermo_interval_at(const Species& species,double t) {
     const Interval* selected=nullptr;
     for (const auto& range : species.intervals) {
         if (t>=range.minimum_K && t<=range.maximum_K) {
-            const bool upper=species.astra_transition_fits && selected &&
+            const bool upper=selected && astra_transition_join(species,t) &&
                 selected->maximum_K==t && range.minimum_K==t &&
                 binary_fit(species,*selected) && binary_fit(species,range);
-            if (!selected || upper || range.astra_row<=selected->astra_row) selected=&range;
+            // In an Incomp overlay the untagged BAS rows share the same
+            // precedence. Retain the lower fit at every other BAS join.
+            if (!selected || upper || range.astra_row<selected->astra_row ||
+                (range.astra_row==selected->astra_row && !species.astra_transition_fits)) selected=&range;
             if (species.reference=="local_astra_bas_unverified" &&
-                (!species.astra_transition_fits || t!=range.maximum_K)) break;
+                (t!=range.maximum_K || !astra_transition_join(species,t))) break;
         }
     }
     if(selected && (t==selected->minimum_K || t==selected->maximum_K)) {

@@ -23,7 +23,8 @@ struct LocalPSTrace {
 // This does not evaluate equilibrium or prove phase stability.
 void preflight_pure_ps(const PSRequest&, const std::vector<Species>&);
 // Numeric PA with known inlet temperature. Check the entire path first and
-// return the interior graphite joins that must be searched separately.
+// return graphite joins that must be searched separately. The original
+// NASA 600 K join also requires H,S checks in the mixture on crossing.
 std::vector<double> preflight_pa_path(const PSRequest&,const std::vector<Species>&);
 struct PurePSLocalProbe {
     double temperature_K{};
@@ -50,6 +51,8 @@ struct PurePSLocalFailure : std::runtime_error {
         : std::runtime_error(reason), requested_temperature_K(requested), probes(std::move(values)) {}
 };
 struct PurePSLocalAmbiguity : PurePSLocalFailure { using PurePSLocalFailure::PurePSLocalFailure; };
+// Every numeric PA probe succeeded and exceeded the requested entropy.
+struct PurePSLocalBelowRange : PurePSLocalFailure { using PurePSLocalFailure::PurePSLocalFailure; };
 struct PurePSLocalResult {
     PSResult result;
     std::array<double,2> requested_temperature_K{};

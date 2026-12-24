@@ -88,8 +88,8 @@ void check_nozzle_area_retry() {
     const auto direct=execute_dos(argon,explicit_range,nasa_species());
     check(direct.status=="complete" && !warned(direct.points[0]),"unnecessary area retry");
 
-    // At 1200 K the throat is above 1000 K but its lower-pressure
-    // neighbour is below it. The initial scan fails before any area solve.
+    // The verified throat is above 1000 K. Keep it even when the
+    // other outlets are below the explicit floor.
     const Case cold_throats[]={
         {"<Noion>P=.2,T=1200,FOTH=KP,2,4,(100%N2);",1,{0,2,4}},
         {"<Noion>P=.2,T=1200,DOTH=1,1.3,2,(100%N2);",1,{1,1.69,4}}
@@ -98,8 +98,11 @@ void check_nozzle_area_retry() {
         const auto job=parse_dos(item.text);
         explicit_range.t_min=1000;
         const auto limited=execute_dos(job,explicit_range,nasa_species());
-        check(limited.status=="failed" && limited.points.size()==1 && !warned(limited.points[0]) &&
-              limited.points[0].nozzle_sections.empty(),"explicit throat temperature bound was widened");
+        check(limited.status=="partial" && limited.points.size()==1 && !warned(limited.points[0]) &&
+              limited.points[0].nozzle_sections.size()==1 &&
+              limited.points[0].nozzle_sections[0].state.exit.tp_result.temperature_K>1000 &&
+              limited.points[0].nozzle_section_indices==std::vector<std::optional<size_t>>{0,std::nullopt,std::nullopt},
+              "explicit bound widened or verified throat lost");
         explicit_range.t_min=300;
         const auto reference=execute_dos(job,explicit_range,nasa_species());
         const auto recovered=execute_dos(job,{},nasa_species());
@@ -171,7 +174,8 @@ void check_nozzle_area_retry() {
     const auto cold_exit=parse_dos("<Noion>P=.2,I=420,FOTH=KP,4,(100%N2);");
     const auto floor=execute_dos(cold_exit,{},nasa_species());
     const auto& warnings=floor.points.at(0).warnings;
-    check(floor.status=="failed" && floor.points[0].nozzle_sections.empty() &&
+    check(floor.status=="partial" && floor.points[0].nozzle_sections.size()==1 &&
+          floor.points[0].nozzle_sections[0].state.exit.tp_result.temperature_K>300 &&
           std::count_if(warnings.begin(),warnings.end(),[](const auto& w){return w.find("200–4000 К")!=w.npos;})==1 &&
           std::count_if(warnings.begin(),warnings.end(),[](const auto& w){return w.find("300 К")!=w.npos;})==1,
           "cold HP chamber must preserve the manual 200 K suggestion without repeating the 300 K search");
@@ -252,11 +256,13 @@ void check_nozzle_area_retry() {
     };
     const auto cold_area=parse_dos("<Noion>P=.2,T=700,FOTH=KP,4,(100%N2);");
     const auto hint=execute_dos(cold_area,{},nasa_species());
-    check(hint.status=="failed" && suggested(hint.points[0]) && hint.points[0].nozzle_sections.empty(),
+    check(hint.status=="partial" && suggested(hint.points[0]) && hint.points[0].nozzle_sections.size()==1 &&
+          hint.points[0].nozzle_sections[0].state.exit.tp_result.temperature_K>300,
           "a 200 K suggestion must not publish the colder solution");
     explicit_range.t_min=300;
     const auto limited_area=execute_dos(cold_area,explicit_range,nasa_species());
-    check(limited_area.status=="failed" && !suggested(limited_area.points[0]),"expanded an explicit area interval");
+    check(limited_area.status=="partial" && limited_area.points[0].nozzle_sections.size()==1 &&
+          !suggested(limited_area.points[0]),"expanded an explicit area interval");
     explicit_range.t_min=200;
     const auto at200=execute_dos(cold_area,explicit_range,nasa_species());
     check(at200.status=="complete" && at200.points[0].nozzle_sections.size()==2 &&

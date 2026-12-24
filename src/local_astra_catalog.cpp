@@ -206,7 +206,7 @@ bool neutral_gas_matches(const Species& row,const DosExclusion& entry) {
 std::vector<Species> exclusion_identities(const DosJob& job,std::string_view bytes,
                                           const std::vector<ElementVector>& formulas) {
     auto identities=astra_bas_exclusion_identities(bytes,formulas);
-    if(job.astra_overlay_database || !ordinary_dos_mode(job) || matches_astra_bas_index(bytes))return identities;
+    if(job.astra_overlay_database || (!ordinary_dos_mode(job) && !direct_fuel_state(job)) || matches_astra_bas_index(bytes))return identities;
     for(const auto& item:job.exclusions) {
         if(item.condensed || item.charge || !astra_bas_supports_inventory(item.atoms) ||
            std::find(formulas.begin(),formulas.end(),item.atoms)==formulas.end())continue;
@@ -299,7 +299,7 @@ bool matches_ion(const Species& row,const DosExclusion& entry,const std::string&
 // entries cannot mask a text supplement. A NASA calculation can retain
 // BAS identities in its report without using their thermodynamic data.
 bool prepare_noion_exclusions(DosJob& job,const fs::path& file,std::optional<std::string>& snapshot) {
-    if(job.ionized || (!ordinary_dos_mode(job) && job.mixtures.empty()) || job.exclusions.empty())return false;
+    if(job.ionized || (!ordinary_dos_mode(job) && !direct_fuel_state(job) && job.mixtures.empty()) || job.exclusions.empty())return false;
     std::vector<ElementVector> formulas;
     bool electron=false;
     for(const auto& entry:job.exclusions) {
@@ -386,7 +386,7 @@ bool mixed_supplement(DosJob& job,DosJob& filtered,const fs::path& file,const st
 // an installed supplement. Do not mix properties from two databases.
 bool prepare_gas_exclusions(DosJob& job,const fs::path& file,std::optional<std::string>& snapshot,
                             bool use_nasa,std::vector<DosExclusion>* pending,std::vector<Species>& identities) {
-    if(job.exclusions.empty() || !ordinary_dos_mode(job))return use_nasa;
+    if(job.exclusions.empty() || (!ordinary_dos_mode(job) && !direct_fuel_state(job)))return use_nasa;
     std::vector<ElementVector> formulas;
     for(const auto& entry:job.exclusions)if(!entry.condensed && !entry.charge && !entry.electron) {
         formulas.push_back(entry.atoms);
@@ -564,7 +564,7 @@ std::vector<Species> read_text_overlay(const std::string& bytes,DosJob& job,std:
 
 std::vector<ElementVector> ionized_bas_inventories(const DosJob& job) {
     if (!job.ionized || job.hp || job.uv || job.ps || job.vs ||
-        (!ordinary_dos_temperature_state(job) && !supports_constrained_bas(job))) return {};
+        (!ordinary_dos_temperature_state(job) && !direct_fuel_state(job) && !supports_constrained_bas(job))) return {};
     return bas_inventories(job);
 }
 
@@ -787,25 +787,15 @@ static bool install_neutral_bas(DosJob& job,const std::string& bytes,const std::
 
 // All positive ALPHAs share the same elements. Load one BAS snapshot
 // for the grid, then check the temperature coverage at each point.
-static void load_direct_fuel_catalog(DosJob& job,const fs::path& file) {
+static void load_direct_fuel_catalog(DosJob& job,const fs::path& file,std::optional<std::string>& snapshot) {
     const auto fallback=[&](const std::string& reason) {
         job.warnings.push_back("FUEL/OX: "+reason+" Для задания выбрана встроенная база NASA. Результаты могут отличаться от DOSBox.");
     };
     try {
         const auto path=dos_io_path(file.parent_path().parent_path() / "ASTRA.BAS");
         if(!catalog_exists(path))return fallback("Рядом с программой нет ASTRA.BAS.");
-        const auto bytes=read_catalog(path);
+        const auto bytes=snapshot ? std::move(*snapshot) : read_catalog(path);
         DosJob trial=job;
-        if(!job.exclusions.empty()) {
-            // A name unknown to NASA can still be a real BAS gas. Only
-            // use the unconstrained FUEL path if every DEL is absent.
-            std::vector<ElementVector> formulas;
-            for(const auto& entry:job.exclusions)formulas.push_back(entry.atoms);
-            const auto identities=exclusion_identities(job,bytes,formulas);
-            auto checked=skip_missing_gases(job,nasa_species(),nullptr,identities);
-            if(!checked || !direct_noion_fuel(*checked))return;
-            trial=std::move(*checked);
-        }
         const auto feeds=bas_inventories(trial);
         if(feeds.empty() || !install_neutral_bas(trial,bytes,feeds))
             return fallback("В ASTRA.BAS не хватает данных для состава.");
@@ -818,7 +808,7 @@ static void load_direct_fuel_catalog(DosJob& job,const fs::path& file) {
 static void load_selected_catalog(DosJob& job,const fs::path& file,bool inverse,
                                   std::optional<std::string>& snapshot_bytes,std::vector<DosExclusion>& pending) {
     const bool constrained=supports_constrained_bas(job);
-    if (!inverse && !ordinary_dos_temperature_state(job) && !constrained) return;
+    if (!inverse && !ordinary_dos_temperature_state(job) && !constrained && !(job.ionized && direct_fuel_state(job))) return;
     std::string source = (job.ionized || inverse || constrained) ? "ASTRA.BAS" : "data/astra-incomp.txt";
     try {
         if (inverse) {
@@ -983,22 +973,20 @@ void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
     }
     if(file.empty())return;
     if(!job.mixtures.empty())return load_mx_catalog(job,file);
-    if(direct_noion_fuel(job))return load_direct_fuel_catalog(job,file);
-    if(job.fuel && !job.exclusions.empty()) {
-        auto filtered=skip_missing_gases(job,nasa_species(),nullptr);
-        if(filtered && direct_noion_fuel(*filtered))return load_direct_fuel_catalog(job,file);
-    }
 
     const bool inverse=job.hp || job.uv || job.ps || job.vs;
     std::optional<std::string> snapshot_bytes;
     const bool nasa=prepare_noion_exclusions(job,file,snapshot_bytes);
     std::vector<DosExclusion> pending;
-    const bool allow_supplement=!job.ionized && !inverse && job.fixed_species.empty();
+    const bool allow_supplement=!job.fuel && !job.ionized && !inverse && job.fixed_species.empty();
     std::vector<Species> identities;
     if(!prepare_gas_exclusions(job,file,snapshot_bytes,nasa,allow_supplement?&pending:nullptr,identities)) {
+        if(direct_noion_fuel(job))return load_direct_fuel_catalog(job,file,snapshot_bytes);
         if(job.installed_astra_overlay)load_mixed_supplement(job,file,snapshot_bytes,identities);
         else load_selected_catalog(job,file,inverse,snapshot_bytes,pending);
     }
+    if(direct_fuel_state(job) && job.local_astra_catalog_source.empty())
+        job.warnings.push_back("FUEL/OX: для заданного состава и ограничений не удалось применить ASTRA.BAS. Используется встроенная база NASA. Результаты могут отличаться от DOSBox.");
     // FIX or incomplete coverage can still select NASA during loading.
     // Keep BAS-only gas names for DEL, without mixing thermodynamic data.
     if(identities.empty() || job.incomp_base || job.local_astra_catalog_source=="ASTRA.BAS")return;

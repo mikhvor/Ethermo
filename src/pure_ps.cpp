@@ -125,8 +125,18 @@ static void preflight(const PSRequest& request,const std::vector<Species>& data,
         if(!request.ionized && s.charge)throw std::runtime_error("Charged P,S candidate requires ionization");
         if(s.intervals.size()>128)throw std::runtime_error("Pure P,S local preflight interval limit exceeded: "+s.name);
         check();
-        if(request.ionized)validate_ion_mx_species_range(s,request.minimum_K,request.maximum_K);
-        else validate_mx_ps_species_range(s,request.minimum_K,request.maximum_K);
+        const auto validate=[&](double low,double high) {
+            if(request.ionized)validate_ion_mx_species_range(s,low,high);
+            else validate_mx_ps_species_range(s,low,high);
+        };
+        // Only the original NASA graphite fits may defer the 600 K join
+        // to the mixture check on the actual numeric PA expansion path.
+        if(graphite_joins && &data==&nasa_species() && name=="C(gr)" &&
+           request.minimum_K<600 && request.maximum_K>=600) {
+            validate(request.minimum_K,std::nextafter(600.,0.));
+            validate(600.,request.maximum_K);
+            graphite_joins->insert(600.);
+        } else validate(request.minimum_K,request.maximum_K);
         check();
     }
     if(!gas)throw std::runtime_error("P,S requires a gas candidate");
@@ -144,8 +154,7 @@ static void preflight(const PSRequest& request,const std::vector<Species>& data,
         for(const auto& range:s.intervals)for(double boundary:{range.minimum_K,range.maximum_K}) {
             check();
             if(!(boundary>request.minimum_K && boundary<request.maximum_K) || verified_nosol_join(s,boundary,request.budget))continue;
-            // Both range validators above check coverage and H,S continuity
-            // across the complete requested interval, before subdivision.
+            // Both sides must be covered even for the deferred 600 K check.
             if(graphite_joins && s.name=="C(gr)" && seen.count(s.name) &&
                s.astra_point_fits.empty() && !s.astra_transition_fits) {
                 const auto* lo=thermo_interval_at(s,std::nextafter(boundary,request.minimum_K));
@@ -323,7 +332,12 @@ static PurePSLocalResult solve_local(const PSRequest& original,const std::vector
             bracket_active=a.active;
         }
     }
-    if(!bracket)throw PurePSLocalFailure("Pure P,S local search found no candidate bracket",out.requested_temperature_K,std::move(out.probes));
+    if(!bracket) {
+        const char* reason="Pure P,S local search found no candidate bracket";
+        if(pa_alternate && std::all_of(samples.begin(),samples.end(),[](const Probe& p){return p.ok && p.residual>0;}))
+            throw PurePSLocalBelowRange(reason,out.requested_temperature_K,std::move(out.probes));
+        throw PurePSLocalFailure(reason,out.requested_temperature_K,std::move(out.probes));
+    }
     request.minimum_K=(*bracket)[0];request.maximum_K=(*bracket)[1];
     out.local_temperature_K=*bracket;
     if(trace){trace->bracket_found=true;trace->bracket_K=*bracket;

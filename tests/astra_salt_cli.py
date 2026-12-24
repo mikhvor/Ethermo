@@ -542,12 +542,11 @@ def check_install(exe):
             assert any("NaKCl2" in w and "DOSBox" in w for w in point["warnings"])
 
     calcium_job = f"<Noion>P=.1,T=1500,{EARTH_SALTS[0][0]};"
-    fallback = invoke(exe, calcium_job)
-    assert fallback["status"] == "partial" and fallback["thermodynamic_data"]["kind"] == "NASA9_pinned"
+    fallback = invoke(exe, calcium_job, expected=0)
+    assert fallback["status"] == "complete" and fallback["thermodynamic_data"]["kind"] == "NASA9_pinned"
     point, = fallback["points"]
-    assert point["status"] == "ok" and {"CaCl2", "CaCl"}.isdisjoint(point["candidates"])
-    warnings = " ".join(point["warnings"])
-    assert "неполон" in warnings and "CaCl2" in warnings and re.search(r"\bCaCl\b", warnings), warnings
+    assert point["status"] == "ok" and {"CaCl2", "CaCl", "CaCl2(L)"} <= set(point["candidates"])
+    assert any("NASA" in warning and "хлоридов кальция" in warning for warning in point["warnings"])
 
     data, records = fixture()
     check_mx_source(exe, data)
@@ -611,7 +610,7 @@ def check_install(exe):
     bad = bytearray(data)
     struct.pack_into("<I", bad, offset(records["CaCl+"][-1][0], 18), 0)
     bas.write_bytes(bad)
-    fallback = invoke(exe, calcium_job.replace("<Noion>", "<Ion>"))
+    fallback = invoke(exe, calcium_job.replace("<Noion>", "<Ion>"), expected=0)
     assert fallback["thermodynamic_data"]["kind"] == "NASA9_pinned"
     assert any("ASTRA.BAS" in w and "CaCl+" in w for w in fallback["warnings"])
     assert invoke(exe, calcium_job)["thermodynamic_data"]["kind"] == "local_astra_bas_unverified"

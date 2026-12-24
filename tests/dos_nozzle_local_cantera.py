@@ -28,8 +28,11 @@ def check_nozzle(exe, pa_mpa, expected_temperature):
     lookup={n.upper():n for n in names if n!='C(L)'}; species={}; phases={}; i=0
     while i<len(lines):
         raw=lines[i][:18].strip(); metadata=lines[i+1]; count=int(metadata[:2]); normalized=alias.get(raw,raw)
-        name=lookup.get(normalized.upper())
+        # NASA uses both CO (carbon monoxide) and Co (cobalt). Keep
+        # cobalt out of this carbon/oxygen reference calculation.
+        name=None if raw in ("Co","Co+","Co-") else lookup.get(normalized.upper())
         if name:
+            assert name not in species, (name,raw)
             comp={}
             for offset in range(10,50,8):
                 symbol=metadata[offset:offset+2].strip(); val=float(metadata[offset+2:offset+8])
