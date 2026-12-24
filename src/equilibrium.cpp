@@ -553,8 +553,12 @@ void refine_paired_trace(const Model& model,const std::vector<size_t>& phases,co
 }
 
 struct CenteredEvaluation { Vector residual; Matrix jacobian; Vector logweights; double logz; };
-void set_centered_state_equation(const Model& model,const LogGroup& all,CenteredEvaluation& out,
-                                 int reference_element=-1) {
+double centered_volume_target(const Model& model,int element) {
+    return std::log(model.req.element_moles[element])-std::log(*model.req.volume_m3)-
+        std::log(standard_pressure)+std::log(gas_constant)+std::log(model.req.temperature_K);
+}
+
+void set_centered_state_equation(const Model& model,const LogGroup& all,CenteredEvaluation& out) {
     if (!model.req.volume_m3) {
         out.residual[0]=all.logsum-(std::log(model.req.pressure_Pa)-std::log(standard_pressure));
         out.jacobian[0]=all.mean;
@@ -563,7 +567,7 @@ void set_centered_state_equation(const Model& model,const LogGroup& all,Centered
     // At fixed V,T, n_s = V*p0/(R*T) * exp(A_s*lambda-g_s).
     // One absolute elemental balance fixes the scale; centered balances
     // determine the relative trace composition without subtracting its carrier.
-    const auto element=reference_element<0?model.active_elements.front():reference_element;
+    const auto element=model.active_elements.front();
     Vector atoms;
     atoms.reserve(model.gases.size());
     for (const auto* species : model.gases) {
@@ -571,9 +575,7 @@ void set_centered_state_equation(const Model& model,const LogGroup& all,Centered
         atoms.push_back(species->atoms[element]);
     }
     auto amount=log_group(model,out.logweights,atoms,1);
-    const double target=std::log(model.req.element_moles[element])-std::log(*model.req.volume_m3)-
-        std::log(standard_pressure)+std::log(gas_constant)+std::log(model.req.temperature_K);
-    out.residual[0]=amount.logsum-target;
+    out.residual[0]=amount.logsum-centered_volume_target(model,element);
     out.jacobian[0]=std::move(amount.mean);
 }
 CenteredEvaluation evaluate_centered(const Model& model,const Vector& x,const Vector& difference) {
@@ -1634,11 +1636,68 @@ std::optional<CenteredDilution> centered_dilution(const Model& model,bool retry_
     return out;
 }
 
+// The sign and log coefficient of each gas are independent of the Newton
+// step. Keep terms in catalog order, including all mixed species.
+using DilutionGroup=std::vector<std::pair<size_t,double>>;
+struct DilutionGroups {
+    DilutionGroup all,reference;
+    std::vector<std::pair<DilutionGroup,DilutionGroup>> balances;
+    std::vector<DilutionGroup> carriers;
+
+    DilutionGroups(const Model& model,const CenteredDilution& dilution,const std::vector<Vector>& rows) {
+        const auto prepare=[&](auto coefficient,int sign) {
+            DilutionGroup terms;
+            for(size_t i=0;i<model.gases.size();++i) {
+                checkpoint(model.req.budget);
+                const double c=coefficient(i);
+                if(sign*c>0)terms.emplace_back(i,std::log(std::abs(c)));
+            }
+            return terms;
+        };
+        const auto element=[&](int e) {
+            return prepare([&](size_t i){return model.gases[i]->atoms[e];},1);
+        };
+        all=prepare([](size_t){return 1.;},1);
+        reference=element(dilution.reactive.front());
+        for(const auto& row:rows) {
+            const auto coefficient=[&](size_t i){return row[i];};
+            balances.push_back({prepare(coefficient,1),prepare(coefficient,-1)});
+        }
+        for(int e:dilution.carriers)carriers.push_back(element(e));
+    }
+};
+
+LogGroup log_group(const Model& model,const Vector& logweights,const DilutionGroup& terms) {
+    checkpoint(model.req.budget);
+    const size_t count=model.active_elements.size(),dim=count+(model.req.ionized?1:0);
+    double maximum=-std::numeric_limits<double>::infinity();
+    // Bound the work between cancellation checks without reading the clock
+    // for every coefficient of every Newton trial.
+    for(size_t k=0;k<terms.size();++k) {
+        if((k&15u)==0)checkpoint(model.req.budget);
+        const auto& [i,offset]=terms[k];
+        maximum=std::max(maximum,logweights[i]+offset);
+    }
+    if(!std::isfinite(maximum))throw TPNumericalError("Centered balance lacks a finite sign group");
+    double sum=0;Vector mean(dim,0);
+    for(size_t k=0;k<terms.size();++k) {
+        if((k&15u)==0)checkpoint(model.req.budget);
+        const auto& [i,offset]=terms[k];
+        const double w=std::exp(logweights[i]+offset-maximum);
+        sum+=w;
+        for(size_t j=0;j<count;++j)mean[j]+=w*model.gases[i]->atoms[model.active_elements[j]];
+        if(model.req.ionized)mean[count]+=w*model.gases[i]->charge;
+    }
+    if(!std::isfinite(sum)||sum<=0)throw TPNumericalError("Centered balance is outside numerical range");
+    for(double& v:mean)v/=sum;
+    checkpoint(model.req.budget);
+    return {maximum+std::log(sum),std::move(mean)};
+}
+
 CenteredEvaluation evaluate_centered_dilution(const Model& model,const Vector& x,
-                                             const CenteredDilution& dilution,
-                                             const std::vector<Vector>& balances) {
+                                             const CenteredDilution& dilution,const DilutionGroups& groups) {
     const size_t count=model.active_elements.size(), dim=count+(model.req.ionized?1:0);
-    Vector weights(model.gases.size()),ones(model.gases.size(),1);
+    Vector weights(model.gases.size());
     for(size_t i=0;i<weights.size();++i) {
         checkpoint(model.req.budget);
         weights[i]=-model.gas_g[i];
@@ -1648,25 +1707,28 @@ CenteredEvaluation evaluate_centered_dilution(const Model& model,const Vector& x
     }
     // Only the symbolic reactive coefficients use a reduced element view.
     // Every log group retains the full element moments for the full Jacobian.
-    const auto all=log_group(model,weights,ones,1);
+    const auto all=log_group(model,weights,groups.all);
     CenteredEvaluation out{Vector(dim),Matrix(dim,Vector(dim)),std::move(weights),all.logsum};
     const int reference=dilution.reactive.front();
-    set_centered_state_equation(model,all,out,reference);
+    LogGroup reference_amount;
+    if(model.req.volume_m3) {
+        reference_amount=log_group(model,out.logweights,groups.reference);
+        out.residual[0]=reference_amount.logsum-centered_volume_target(model,reference);
+        out.jacobian[0]=reference_amount.mean;
+    } else set_centered_state_equation(model,all,out);
     size_t row=1;
-    for(const auto& coefficients:balances) {
-        const auto positive=log_group(model,out.logweights,coefficients,1);
-        const auto negative=log_group(model,out.logweights,coefficients,-1);
+    for(const auto& [plus,minus]:groups.balances) {
+        const auto positive=log_group(model,out.logweights,plus);
+        const auto negative=log_group(model,out.logweights,minus);
         out.residual[row]=positive.logsum-negative.logsum;
         for(size_t j=0;j<dim;++j)out.jacobian[row][j]=positive.mean[j]-negative.mean[j];
         ++row;
     }
-    Vector atoms;atoms.reserve(model.gases.size());
-    for(const auto* gas:model.gases)atoms.push_back(gas->atoms[reference]);
-    const auto reference_amount=log_group(model,out.logweights,atoms,1);
-    for(int carrier:dilution.carriers) {
+    if(!model.req.volume_m3)reference_amount=log_group(model,out.logweights,groups.reference);
+    for(size_t i=0;i<dilution.carriers.size();++i) {
         checkpoint(model.req.budget);
-        for(size_t i=0;i<atoms.size();++i)atoms[i]=model.gases[i]->atoms[carrier];
-        const auto amount=log_group(model,out.logweights,atoms,1);
+        const int carrier=dilution.carriers[i];
+        const auto amount=log_group(model,out.logweights,groups.carriers[i]);
         out.residual[row]=amount.logsum-reference_amount.logsum-
             (std::log(model.req.element_moles[carrier])-std::log(model.req.element_moles[reference]));
         for(size_t j=0;j<dim;++j)out.jacobian[row][j]=amount.mean[j]-reference_amount.mean[j];
@@ -1679,23 +1741,26 @@ double solve_centered_dilution(const Model& model,Vector& x,const CenteredDiluti
                               const std::vector<Vector>& balances,unsigned& iterations,unsigned limit) {
     const size_t count=model.active_elements.size(), dim=count+(model.req.ionized?1:0);
     const int reference=dilution.reactive.front();
+    if(iterations>=limit)throw TPNumericalError("Centered gas iteration limit reached");
+    const DilutionGroups groups(model,dilution,balances);
+    std::optional<CenteredEvaluation> state;
     while(iterations<limit) {
         checkpoint(model.req.budget);
         ++iterations;
-        const auto state=evaluate_centered_dilution(model,x,dilution,balances);
-        const double norm=max_abs(state.residual);
+        if(!state)state=evaluate_centered_dilution(model,x,dilution,groups);
+        const double norm=max_abs(state->residual);
         if(norm<1e-11) {
             double mean=0;
             for(size_t i=0;i<model.gases.size();++i)
-                mean+=std::exp(state.logweights[i]-state.logz)*model.gases[i]->atoms[reference];
+                mean+=std::exp(state->logweights[i]-state->logz)*model.gases[i]->atoms[reference];
             if(!std::isfinite(mean)||mean<=0)throw TPNumericalError("Centered gas amount is unrepresentable");
             x[count]=std::log(model.req.element_moles[reference])-std::log(mean);
             if(!std::isfinite(x[count]))throw TPNumericalError("Centered gas amount is unrepresentable");
             return norm;
         }
-        Vector rhs=state.residual;for(double& value:rhs)value=-value;
+        Vector rhs=std::move(state->residual);for(double& value:rhs)value=-value;
         Vector step;
-        try {step=linear_solve(state.jacobian,rhs,model.req.budget);}
+        try {step=linear_solve(std::move(state->jacobian),std::move(rhs),model.req.budget);}
         catch(const std::runtime_error& e) {throw TPNumericalError(std::string("Centered gas: ")+e.what());}
         const double largest=max_abs(step);
         double alpha=largest>2?2/largest:1;
@@ -1705,7 +1770,10 @@ double solve_centered_dilution(const Model& model,Vector& x,const CenteredDiluti
             checkpoint(model.req.budget);
             Vector trial=x;for(size_t j=0;j<dim;++j)trial[j<count?j:count+1]+=alpha*step[j];
             try {
-                if(max_abs(evaluate_centered_dilution(model,trial,dilution,balances).residual)<norm*(1-1e-4*alpha)) {
+                auto next=evaluate_centered_dilution(model,trial,dilution,groups);
+                if(max_abs(next.residual)<norm*(1-1e-4*alpha)) {
+                    // This evaluation already contains the full Jacobian at the accepted point.
+                    state=std::move(next);
                     x=std::move(trial);accepted=true;break;
                 }
             } catch(const TPNumericalError&) {}
