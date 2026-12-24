@@ -217,10 +217,17 @@ int main(){try{
         "Ctrl+Z must preserve the complete job without a semicolon warning");
   reject(source+'\0'+"extra");
  }
- reject("<Ion>V=1,T=300,[He]=1,DEL=Ar;trailing");
- reject("P=.1,I=300,[He]=1,FIX=He-.1;trailing");
- reject("<Noion>V=1,T=1000,[He]=1,DEL=Ar;trailing");
- reject("<Noion>P=.1,T=1000,[He]=1,FIX=He-.1;trailing");
+ for(const std::string source:{"<Ion>V=1,T=300,[He]=1,DEL=Ar;","P=.1,I=300,[He]=1,FIX=He-.1;",
+                               "<Noion>V=1,T=1000,[He]=1,DEL=Ar;","<Noion>P=.1,T=1000,[He]=1,FIX=He-.1;"}) {
+  const auto tagged=parse_dos(source+"trailing");
+  check(tagged.source==source && tagged.warnings.size()==parse_dos(source).warnings.size()+1,
+        "FIX/DEL suffix changed the effective source or omitted the warning");
+  reject(source+"note"+'\0'+"extra");
+  reject(source+"note\x1aignored");
+  bool refused=false;
+  try{(void)decode_dos_document(source+"note\x1aignored");}catch(const std::runtime_error&){refused=true;}
+  check(refused,"a text note enabled a binary Ctrl+Z trailer for FIX/DEL");
+ }
  bool wrapped_error=false;
  try{(void)parse_dos("<Noion>P=.1,T=3\r\n0X,[He]=1;");}
  catch(const std::runtime_error& e){wrapped_error=std::string(e.what()).find("line 2, column 2:")!=std::string::npos;}

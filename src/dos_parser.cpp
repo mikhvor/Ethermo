@@ -822,8 +822,8 @@ bool ordinary_dos_temperature_state(const DosJob& job) {
 }
 
 bool supports_dos_job_tail(const DosJob& job) {
-    // DEMO3 appends explanatory text to an MX job. Inbibl and Incomp
-    // still need the data following the semicolon.
+    // A physical trailer after DOS Ctrl+Z may contain arbitrary bytes.
+    // Keep its eligibility separate from a decoded note after ';'.
     return !job.astra_user_database && !job.astra_overlay_database &&
            !job.no_sol && ordinary_conditions_except_nosol(job,true) &&
            job.exclusions.empty() && job.fixed_species.empty();
@@ -2039,7 +2039,9 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     if(j.shock && !supports_shock_grid(j))
         fail("Shock: проверьте значения P, I, V и условие PS > P для всех давлений.");
     if (has_tail) {
-        if (syntax != DosFormulaSyntax::astra || !supports_dos_job_tail(j)) fail("trailing text after semicolon");
+        // A text note belongs to the first complete ASTRA job in any
+        // mode. Inbibl/Incomp records are parsed separately by parse_dos.
+        if (syntax != DosFormulaSyntax::astra || table_header) fail("trailing text after semicolon");
         const auto control = s.find_first_of(std::string_view("\0\x1a", 2), source_end);
         if (control != s.npos) fail("unexpected control byte after semicolon");
         j.source.resize(source_end);

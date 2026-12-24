@@ -288,6 +288,46 @@ void rejected(const std::string& input, const std::string& message) {
     }
     throw std::runtime_error(message + ": accepted");
 }
+void check_special_job_notes() {
+    for(const std::string source:{
+            "<Noion>P=.1,T=1000,[He]=1,FIX=He-.1;",
+            "<Ion>V=1,T=1000,[He]=1,DEL=Ar;",
+            "<Noion<NoSol>V=1,T=1200,(100%Na);",
+            "P=.1,T=1000,FUEL=(H2),OX=(O2),ALPHA=1,2;",
+            "<Noion>P=.1,T=1300,(50%NaCl),(50%K1Cl),MX1=k*NaCl,k*K1Cl,DEL=K;",
+            "<Shock>P=.1,I=1,V=1,[N]=2,WS=1500;",
+            "<Noion>P=.2,T=2000,[N]=2,PA=KP,.1;",
+            "<Frex>P=1,T=3000,[N]=2,FOTH=2;"}) {
+        const auto clean=parse_dos(source);
+        auto warnings=clean.warnings;
+        warnings.push_back("Задание заканчивается первой точкой с запятой. Следующий за ней текст пропущен.");
+        for(const auto* note:{" примечание", "\r\nCALCULATION NOTES\r\nP=9,T=10; <Incomp>"}) {
+            const auto annotated=parse_dos(source+note);
+            check(annotated.source==source && annotated.warnings==warnings &&
+                  annotated.elements==clean.elements && annotated.values==clean.values &&
+                  annotated.fixed_species.size()==clean.fixed_species.size() &&
+                  annotated.exclusions.size()==clean.exclusions.size() &&
+                  annotated.mixtures.size()==clean.mixtures.size() && annotated.no_sol==clean.no_sol &&
+                  annotated.fuel_points.size()==clean.fuel_points.size() &&
+                  annotated.shock_velocity_m_s==clean.shock_velocity_m_s &&
+                  annotated.nozzle_conditions_MPa==clean.nozzle_conditions_MPa &&
+                  annotated.nozzle_ratio_conditions==clean.nozzle_ratio_conditions &&
+                  annotated.frozen_nozzle==clean.frozen_nozzle,"text after ';' changed a DOS job: "+source);
+        }
+        check(parse_dos(source+" \t\r\n").warnings==clean.warnings,"padding reported as a note");
+    }
+    rejected("<Noion>P=.1,T=1000,[He]=1,FIX=He-; .1","incomplete FIX before a note");
+    for(const auto* directive:{"Inbibl","Incomp"}) {
+        bool missing_table=false;
+        try{(void)parse_dos(std::string("<Noion<")+directive+">P=.1,T=1000,[He]=1;\r\nCALCULATION NOTES");}
+        catch(const std::runtime_error&){missing_table=true;}
+        check(missing_table,"text after ';' replaced an ASTRA table");
+    }
+    bool strict=false;
+    try{(void)parse_dos("<Noion>P=.1,T=1000,[He]=1; note",DosFormulaSyntax::conventional);}
+    catch(const std::runtime_error& e){strict=std::string(e.what()).find("trailing text")!=std::string::npos;}
+    check(strict,"non-ASTRA syntax accepted a trailing note");
+}
 double report_number(const std::string& report, const std::string& prefix) {
     const auto offset = report.find(prefix);
     check(offset != std::string::npos, "report field missing: " + prefix);
@@ -4046,6 +4086,7 @@ int main() {
         check(formula_atoms("CH3CH3")[0] == 2 && formula_atoms("CH3CH3")[1] == 6, "representable repeated ethane");
         check(formula_atoms("C1e-300")[0] == 1e-300, "single small representable coefficient");
 
+        check_special_job_notes();
         const std::string first_job = "<Noion>P=.1,T=1000,[He]=1;";
         const auto first_only = parse_dos(first_job);
         const auto with_tail = parse_dos(first_job + "\r\nP=.2,T=3000,[He]=1;");

@@ -1418,6 +1418,19 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
             path.write_bytes((clean + suffix).encode("ascii"))
             check_ordinary_tail(parsed(invoke(path), 0), clean, expected, suffix.startswith("\x1a"))
 
+    for clean in ("<Ion>V=1,T=1000,[He]=1,DEL=Ar;",
+                  "<Noion<Frex>P=.2,T=2000,PA=.1,.05,(100%N2);",
+                  "<Noion<NoSol>P=.1,T=1200,(40%K),(60%Na);",
+                  "<Noion>P=.1,T=2000,FUEL=(H2),OX=(O2),ALPHA=1;",
+                  "<Noion<Shock>P=.1,V=2.5,I=600,PS=.3,(100%N2);"):
+        expected=parsed(job(clean),0)
+        for suffix in ("extra","\r\nCALCULATION NOTES"," Примечание;"):
+            check_ordinary_tail(parsed(job(clean+suffix),0),clean,expected,False)
+        path.write_bytes(frame([clean+" примечание"],result_tail).encode("cp866"))
+        check_ordinary_tail(parsed(invoke(path,"--dos-report-input"),0),clean,expected,False)
+        assert job(clean+"\x00tail").returncode==2
+        assert job(clean+"\x1atail").returncode==2
+
     complete = "<Noion>V=1,T=1000,[He]=1;"
     catalog = catalog_echo("<Noion<Incomp>", "P=.1,T=1000,[He]=1;",
                            ["He,300,2000,40,5,0,0,0,0,0,0;"], "END", result_tail)
@@ -5774,7 +5787,6 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
 
     invalid = [
         "<Noion>P=.1,T=3000,[H]=2,[O]=1",
-        "<Ion>V=1,T=1000,[He]=1,DEL=Ar;extra",
         "<Noion>P=.1,T=3000,(1e-300%H2),(1e300%O2);",
         "<Noion>P=.1,T=300,(100%C1e300C1);",
         "<Noion>P=.1,T=300,(100%C1C1e300);",
