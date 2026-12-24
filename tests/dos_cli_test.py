@@ -3361,6 +3361,9 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
                                ("WS=500",(2354.8,2647.86,2200.99,2476.21))):
         source = f"<Shock<Noion>P=.1,.15,I=600,700,V=2.5,{condition},(100%Ar);"
         grid = parsed(job(source),0)
+        if condition=="PS=.3":
+            example = Path(__file__).resolve().parents[1]/"examples"/"shock-argon.inp"
+            assert parsed(invoke(example),0)["points"]==grid["points"]
         assert "initial_pressure_MPa" not in grid["input"] and "initial_enthalpy_kJ_kg" not in grid["input"]
         assert grid["input"]["volume_m3_kg"]==2.5 and len(grid["points"])==4
         for i,p in enumerate(grid["points"]):

@@ -332,6 +332,23 @@ int wmain(int argc, wchar_t** argv) {
         check(search.window, 2215, true);
         auto report = read_text(search.window, 2216);
         require(report.find(L"\"status\":\"complete\"") != std::wstring::npos, "ordinary WS not complete");
+        set_text(search.window, 2210, L"<Noion<Shock>P=.1,.15,I=600,700,V=2.5,WS=500,(100%Ar);");
+        calculate(search.window);
+        const auto shock_grid=read_report_json(read_text(search.window,2216));
+        const auto& shock_points=shock_grid.object.at("points").array;
+        require(shock_grid.object.at("status").text=="complete" && shock_points.size()==4,
+                "GUI did not calculate the four initial Shock states");
+        const double temperatures[]={2354.8,2647.86,2200.99,2476.21};
+        for(size_t i=0;i<shock_points.size();++i) {
+            const auto& fields=shock_points[i].object;
+            const auto& products=fields.at("candidates").array;
+            const auto& tp=fields.at("result").object.at("tp_result").object;
+            require(fields.at("initial_pressure_MPa").number==(i<2?.1:.15) &&
+                    fields.at("initial_enthalpy_kJ_kg").number==(i%2==0?600:700) &&
+                    products.size()==1 && products[0].text=="Ar" &&
+                    std::abs(tp.at("temperature_K").number-temperatures[i])<.05,
+                    "GUI mixed up Shock conditions or automatic products");
+        }
         set_text(search.window, 2210, L"<Shock>P=.01,I=.1,V=.085,WS=8000,(80%N2),(20%O2);");
         calculate(search.window);
         report = read_text(search.window, 2216);
