@@ -72,6 +72,24 @@ records specify one Ag atom. Ethermo checks the formula and atom counts
 and uses the ranges as phase references only. The common endpoint is
 ambiguous. Neither record adds coefficients to the embedded NASA subset.
 
+Four more MX phase references use the same pinned file. Each record
+specifies one atom. The solid records cover 300 K up to the shared
+melting endpoint, and the liquid record extends from there to 6000 K.
+
+| Metal | Solid records | Internal solid joins (K) | Liquid starts (K) | Lines |
+| --- | --- | --- | --- | --- |
+| Cu | Cu(cr) | — | 1358 | 12026–12035 |
+| Fe | Fe(a), Fe(c), Fe(d) | 500, 800, 1042, 1184, 1665 | 1809 | 12180–12210 |
+| Mn | Mn(a), Mn(b), Mn(c), Mn(d) | 980, 1361, 1412 | 1519 | 13446–13470 |
+| Ni | Ni(cr) | 400, 631, 1200 | 1728 | 13942–13962 |
+
+The adjacent solid records for Fe(a) and Ni(cr) meet at 1042 and
+631 K respectively. These joins preserve the solid classification.
+The MX check excludes each shared solid/liquid endpoint, including
+1809 K where the embedded subset contains only Fe(L). The properties
+and limits of the installed BAS records remain in effect. The phase
+references add no species to the embedded subset.
+
 The subset includes eight neutral alkali chloride records from NASA. Gaseous
 `KCl`, `K2Cl2`, `NaCl` and `Na2Cl2` cover 300–1000 and 1000–6000 K. For
 `KCl(cr)` the intervals are 300–500 and 500–1044 K, and `KCl(L)` covers

@@ -53,15 +53,21 @@ std::string phase_kind(const std::string& name,bool pinned) {
 // Consult only the identity and temperature range of the pinned phases.
 std::string bas_phase(const Species& row,double lo,double hi,const CalculationBudget* budget) {
     const auto formula=spelling(row.name.substr(0,row.name.find('(')));
-    // The pinned NASA file has Ag(cr) and Ag(L) outside the embedded
-    // subset. They share the melting endpoint, so neither single-phase
-    // interval may include that point. All properties still come from BAS.
-    if(formula=="AG"){
-        ElementVector silver{};
-        silver[element_index("Ag").value()]=1;
-        if(row.atoms!=silver)return {};
-        if(lo>=300. && hi<1235.08)return "solid";
-        if(lo>1235.08 && hi<=6000.)return "liquid";
+    // The full pinned NASA file has contiguous solid records up to
+    // melting, including the solid/solid joins of Fe, Mn and Ni. Both
+    // phases include the melting point. See data/PROVENANCE.md.
+    struct Metal { const char* formula; const char* symbol; double melting_K; };
+    static constexpr Metal metals[]{
+        {"AG","Ag",1235.08},{"CU","Cu",1358.},{"FE","Fe",1809.},
+        {"MN","Mn",1519.},{"NI","Ni",1728.}
+    };
+    for(const auto& metal:metals) {
+        if(formula!=metal.formula)continue;
+        ElementVector atoms{};
+        atoms[element_index(metal.symbol).value()]=1;
+        if(row.atoms!=atoms)return {};
+        if(lo>=300. && hi<metal.melting_K)return "solid";
+        if(lo>metal.melting_K && hi<=6000.)return "liquid";
         return {};
     }
     std::string phase;
