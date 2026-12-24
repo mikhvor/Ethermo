@@ -597,11 +597,22 @@ AstraThermoBlock parse_astra_thermo_block(const std::string& records, AstraRecor
             if(comma==row.npos) {row={};break;}
             row.remove_prefix(comma+1);
         }
-        if(count!=fields.size() || row.find_first_not_of(", \t\r\n")!=row.npos)
-            throw std::runtime_error("Inbibl: expected formula and ten numeric fields");
-        if(result.size()>=max_astra_thermo_records)throw std::runtime_error("Inbibl: too many species records");
-        std::array<double,10> v{};for(size_t i=0;i<v.size();++i)v[i]=number(fields[i+1]);
-        result.push_back(astra_species_from_fields(fields.front(),v,AstraRecordSource::text));
+        try {
+            if(count!=fields.size() || row.find_first_not_of(", \t\r\n")!=row.npos)
+                throw std::runtime_error("expected formula and ten numeric fields");
+            if(result.size()>=max_astra_thermo_records)throw std::runtime_error("too many species records");
+            std::array<double,10> v{};
+            for(size_t i=0;i<v.size();++i)v[i]=number(fields[i+1]);
+            result.push_back(astra_species_from_fields(fields.front(),v,AstraRecordSource::text));
+        } catch(const std::runtime_error& error) {
+            // Incomp permits both END and ENDEND. The header identifies the
+            // source even before the marker is read, and a fit may span lines.
+            const std::string source=allowed==AstraRecordTerminator::end ? "Incomp" : "Inbibl";
+            std::string_view detail=error.what();
+            constexpr std::string_view prefix="Inbibl: ";
+            if(detail.substr(0,prefix.size())==prefix)detail.remove_prefix(prefix.size());
+            throw std::runtime_error(source+": запись "+std::to_string(result.size()+1)+" — "+std::string(detail));
+        }
     }
 }
 std::vector<Species> parse_astra_thermo_records(const std::string& records, AstraRecordTerminator terminator) {

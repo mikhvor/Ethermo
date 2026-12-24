@@ -121,7 +121,7 @@ void check_catalog_header_comments() {
         check(split.warnings == control.warnings && split.astra_user_species->front().name == "He",
               "compact formula continuing on the next line must remain data");
         for (const auto& damaged : {"He,300,ошибка;", "He,x;", "unknown,300,xx;", "P=.2,T=1500;", "He;", "END;"})
-            rejects([&]{parse_dos(head+damaged+table);},"Inbibl");
+            rejects([&]{parse_dos(head+damaged+table);},overlay ? "Incomp: запись 1" : "Inbibl: запись 1");
         rejects([&]{parse_dos(head+" помета\r\n"+marker);},"count");
         rejects([&]{parse_dos(head+"\r\nпомета;"+table);},"fields");
     }
@@ -187,6 +187,17 @@ void check_condensed_entropy() {
 void check_private_table_fields() {
     const std::string fields=",300,6000,45.5,5,0,0,0,0,0,1000;";
     const auto helium=parse_astra_thermo_records("He"+fields+"ENDEND").front();
+    for(const std::string source:{"Inbibl","Incomp"})for(const std::string end:{"ENDEND","END"}) {
+        if(source=="Inbibl" && end=="END")continue;
+        const auto first="<Noion<"+source+">P=.1,T=1000,[He]=1;\r\nHe,300,\r\n6000,40,5,0,0,0,0,0,0;\r\n";
+        const auto check_second=[&](const std::string& row,const std::string& reason) {
+            rejects([&]{parse_dos(first+row+"\r\n"+end);},source+": запись 2 — "+reason);
+        };
+        check_second("H\r\ne2"+fields,"запишите название вещества");
+        check_second("He2,300,6000,40,5,0,0,0,0,0,?;","invalid numeric field");
+        check_second("He2,300,6000,40;","expected formula and ten numeric fields");
+        check_second("He2,300,6000,40,5,1e308,0,0,0,0,0;","coefficient conversion overflow");
+    }
     for (bool overlay : {false,true}) {
         const std::string mode=overlay ? "<Noion<Incomp>" : "<Noion<Inbibl>";
         const std::string end=overlay ? "\r\nEND" : "\r\nENDEND";
