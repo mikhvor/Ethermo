@@ -195,6 +195,11 @@ bool neutral_gas_matches(const Species& row,const ElementVector& atoms,const std
            catalog_formula_matches(row.name,false,0,spelling);
 }
 
+bool neutral_gas_matches(const Species& row,const DosExclusion& entry) {
+    return !row.synthetic && !row.condensed && !row.charge && row.atoms==entry.atoms &&
+           dos_product_name_matches(row,entry.source_name);
+}
+
 // An older subset catalog can use slots reserved for directory control
 // in ASTRA.4/pc. Check a missing gas against the same reader as the
 // calculation, without letting unrelated fit errors select a new source.
@@ -523,8 +528,7 @@ std::vector<Species> read_text_overlay(const std::string& bytes,DosJob& job,std:
     // or an isomer must not become an unknown gas by changing DEL order.
     std::set<std::string> excluded;
     for(auto it=pending.begin();it!=pending.end();) {
-        const auto spelling=formula_spelling(it->source_name);
-        const auto matches=[&](const auto& row){return neutral_gas_matches(row,it->atoms,spelling);};
+        const auto matches=[&](const auto& row){return neutral_gas_matches(row,*it);};
         const auto first=std::find_if(rows.begin(),rows.end(),matches);
         if(first==rows.end()) {
             if(std::any_of(rows.begin(),rows.end(),[&](const auto& row){
@@ -933,7 +937,7 @@ static void load_mixed_supplement(DosJob& job,const fs::path& file,std::optional
     std::vector<Species> live,excluded;
     for(const auto& row:*job.astra_user_species) {
         const auto removes=[&](const auto& entry) {
-            return neutral_gas_matches(row,entry.atoms,formula_spelling(entry.source_name));
+            return neutral_gas_matches(row,entry);
         };
         if(std::any_of(job.exclusions.begin(),job.exclusions.end(),removes)) {
             const auto spelling=formula_spelling(row.name);

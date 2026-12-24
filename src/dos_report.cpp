@@ -1094,8 +1094,7 @@ bool del_matches(const Species& row,const DosExclusion& excluded,bool check_spel
     if(!check_spelling)return true;
     const auto& name=excluded.source_name;
     const auto star=name.find('*');
-    return catalog_formula_matches(row.name,row.condensed,row.charge,
-        formula_spelling(star==std::string::npos ? name : name.substr(star+1)));
+    return dos_product_name_matches(row,star==std::string::npos ? name : name.substr(star+1));
 }
 
 bool inactive_del(const DosJob& job,const DosExclusion& excluded,bool check_spelling) {
@@ -1118,8 +1117,7 @@ void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosR
             checkpoint();
             if(species.synthetic || species.charge!=excluded.charge || species.condensed!=excluded.condensed || species.atoms!=excluded.atoms)continue;
             if(excluded.electron) {if(species.name=="e-" && species.charge==-1 && !species.condensed)matches.push_back(species.name);continue;}
-            if(catalog_formula_matches(species.name,species.condensed,species.charge,spelling))
-                matches.push_back(species.name);
+            if(dos_product_name_matches(species,input_name))matches.push_back(species.name);
         }
         if(matches.empty() && inactive_ion)return std::string{};
         if(matches.empty()) {
@@ -1144,11 +1142,10 @@ void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosR
             } else if(!excluded.condensed && !excluded.charge && !excluded.electron) {
                 const auto grouped=grouped_astra_formula(input_name);
                 if(!grouped.empty()) {
-                    const auto candidate=formula_spelling(grouped);
                     const auto known=[&](const Species& row){
                         checkpoint();
                         return !row.synthetic && !row.condensed && !row.charge && row.atoms==excluded.atoms &&
-                               catalog_formula_matches(row.name,false,0,candidate);
+                               dos_product_name_matches(row,grouped);
                     };
                     if(std::count_if(catalog.begin(),catalog.end(),known)==1)
                         message+=". Для "+std::string(operation)+" проверьте запись "+grouped+

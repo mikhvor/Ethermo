@@ -188,6 +188,9 @@ void validate_automatic_neutral_coverage(const ElementVector&,const std::vector<
 void validate_ion_candidates(const ElementVector& atoms, double temperature_K, const std::vector<std::string>& names, const std::vector<Species>& data, bool require_atomic_ions=true, const std::vector<std::string>& explicitly_excluded={}, const CalculationBudget* budget=nullptr, const std::vector<std::pair<std::string,double>>& fixed_species={});
 ElementVector formula_atoms(const std::string& formula);
 ElementVector astra_formula_atoms(const std::string& formula);
+// Compare an ASTRA formula without a phase or charge prefix to a row
+// already selected by phase, charge and elemental inventory.
+bool dos_product_name_matches(const Species& row,const std::string& formula);
 // Diagnostic only. Do not use element counts to resolve a catalog identity.
 std::string grouped_astra_formula(const std::string& formula);
 // Preserve a conventional formula when unambiguous in ASTRA, otherwise emit

@@ -624,11 +624,37 @@ void check_vt_catalog_states() {
         } else rejects([&]{parse_dos(mx);},"");
     }
 }
+void check_constraint_formula_order() {
+    // Dropping unit indices and case would turn both orders into COCO or CS2CS2.
+    const std::string fit=",300,6000,45,5,0,0,0,0,0,0;";
+    const auto exercise=[&](const std::string& header,const std::string& atoms,const std::string& end,
+                            const std::string& other,const std::string& target,const std::string& padded,bool ion) {
+        const std::string prefix=ion?"+1*":"",suffix=ion?"+":"";
+        for(bool fixed:{false,true}) {
+            const std::string op=fixed?"FIX":"DEL";
+            const auto input=header+op+"="+prefix+padded+(fixed?"-.1;":";")+atoms+prefix+other+fit;
+            rejects([&]{execute_dos(parse_dos(input+end),{},nasa_species());},op+" species is unavailable");
+            const auto result=execute_dos(parse_dos(input+prefix+target+fit+end),{},nasa_species());
+            const auto& point=result.points.at(0);
+            check(point.output && std::find(point.candidates.begin(),point.candidates.end(),other+suffix)!=point.candidates.end(),
+                  "constraint must leave the differently ordered formula available");
+            if(fixed)check(result.fixed_species.size()==1 && result.fixed_species.front().first==target+suffix &&
+                           result.fixed_species.front().second==.1,"FIX must respect element order and leading zeros");
+            else check(result.excluded_species==std::vector<std::string>{target+suffix},
+                       "DEL must respect element order and leading zeros");
+        }
+    };
+    const auto cobalt="C"+fit+"O"+fit+"Co"+fit;
+    exercise("<Noion<Inbibl>P=.1,T=3000,[C]=1,[O]=1,[Co]=1,",cobalt,"ENDEND","C1O1Co","CoC1O","Co01C01O01",false);
+    exercise("<Ion<Inbibl>P=.1,T=3000,[C]=1,[O]=1,[Co]=1,",cobalt+"+1*Co"+fit,"ENDEND","C1O1Co","CoC1O","Co01C01O01",true);
+    exercise("<Noion<Incomp>P=.1,T=3000,[C]=1,[S]=2,[Cs]=2,","C"+fit+"S"+fit+"Cs"+fit,"END","C1S2Cs2","Cs2C1S2","Cs02C01S02",false);
+}
 }
 int main(){try{
  check_astra_transitions();
  check_catalog_header_comments();
  check_catalog_directives();
+ check_constraint_formula_order();
  check_private_table_fields();
  check_private_condensed_intervals();
  check_condensed_entropy();

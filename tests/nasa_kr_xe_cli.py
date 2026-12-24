@@ -545,6 +545,18 @@ def check_local_catalog(long_install=False):
 
         bas = install / "ASTRA.BAS"
         local.parent.mkdir()
+        # The same element counts and letters can hide different token
+        # boundaries. Resolve the name before discarding supplement rows.
+        fit = ",300,6000,45,5,0,0,0,0,0,0;\n"
+        source_del = "<Noion>P=.1,T=3000,[C]=1,[S]=2,[Cs]=2,DEL=Cs02C01S02;"
+        rows = "Cs" + fit + "C1S2Cs2" + fit
+        local.write_text(rows + "END", encoding="ascii")
+        assert b"DEL species is unavailable" in invoke(source_del, expected=2)
+        local.write_text(rows + "Cs2C1S2" + fit + "END", encoding="ascii")
+        filtered = invoke(source_del, expected=3)
+        assert filtered["excluded_species"] == [{"input": "Cs02C01S02", "resolved": "Cs2C1S2"}]
+        point, = filtered["points"]
+        assert point["status"] == "ok" and "C1S2Cs2" in point["candidates"] and "Cs2C1S2" not in point["candidates"]
         local.write_text(row + "\nEND", encoding="ascii")
         loaded = invoke(xe_job, expected=3)
         assert loaded["input"]["source_text"] == xe_job and loaded["status"] == "partial"

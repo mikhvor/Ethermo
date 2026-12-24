@@ -367,6 +367,27 @@ static ElementVector parse_formula(const std::string& f,DosFormulaSyntax syntax)
 ElementVector formula_atoms(const std::string& f) {return parse_formula(f,DosFormulaSyntax::conventional);}
 ElementVector astra_formula_atoms(const std::string& f) {return parse_formula(f,DosFormulaSyntax::astra);}
 
+bool dos_product_name_matches(const Species& row,const std::string& formula) {
+    if(!catalog_formula_matches(row.name,row.condensed,row.charge,formula_spelling(formula)))return false;
+    if(row.reference!=astra_text_reference)return true;
+    const auto name=row.name.substr(0,row.name.find_first_of("(+-"));
+    if(name==formula)return true;
+    // Removing unit indices erases the difference between CoC1O and
+    // C1O1Co, even though these rows have exactly the same inventory.
+    // The catalog can also rename a replacement to its NASA or BAS label.
+    std::vector<size_t> expected,actual;
+    parse_formula_composition(formula,DosFormulaSyntax::astra,&expected);
+    for(const auto syntax:{DosFormulaSyntax::astra,DosFormulaSyntax::conventional}) {
+        actual.clear();
+        try {
+            if(parse_formula_composition(name,syntax,&actual)==row.atoms)return expected==actual;
+        } catch(const std::runtime_error&) {
+            // A catalog label such as CH4 needs conventional tokenization.
+        }
+    }
+    return false;
+}
+
 std::string grouped_astra_formula(const std::string& formula) {
     std::vector<size_t> order;
     const auto atoms=parse_formula_composition(formula,DosFormulaSyntax::astra,&order);
@@ -2328,12 +2349,11 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax,std::vector<siz
         std::set<std::string> excluded;
         for(const auto& item:job.exclusions) {
             if(!item.charge)continue;
-            const auto spelling=item.electron ? std::string{} :
-                formula_spelling(item.source_name.substr(item.source_name.find('*')+1));
+            const auto formula=item.electron ? std::string{} : item.source_name.substr(item.source_name.find('*')+1);
             const Species* match=nullptr;
             for(const auto& row:data) {
                 if(row.charge!=item.charge || row.atoms!=item.atoms || row.condensed)continue;
-                if(item.electron ? row.name!="e-" : !catalog_formula_matches(row.name,false,row.charge,spelling))continue;
+                if(item.electron ? row.name!="e-" : !dos_product_name_matches(row,formula))continue;
                 if(match && !same_astra_table_gas(*match,row))
                     throw std::runtime_error("DEL species is ambiguous in the available catalog: "+item.source_name);
                 if(!match)match=&row;
