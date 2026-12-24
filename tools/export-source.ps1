@@ -11,7 +11,7 @@ $files = @(
   'src/condensed_tp.hpp', 'src/condensed_tp.cpp',
   'src/condensed_tv.hpp', 'src/condensed_tv.cpp', 'src/ternary_saturation.cpp', 'src/centered_determinant.hpp',
   'src/phase_balances.hpp', 'src/phase_balances.cpp',
-  'src/dos_parser.hpp', 'src/dos_report.cpp', 'src/dos_report.hpp', 'src/elements.hpp', 'src/equilibrium.cpp',
+  'src/dos_parser.hpp', 'src/dos_report.cpp', 'src/dos_report.hpp', 'src/elements.hpp', 'src/equilibrium.cpp', 'src/equilibrium_probe.hpp',
   'src/entropy_balance.hpp', 'src/fixed_charge_check.hpp', 'src/trace_probes.hpp', 'src/grid_view.hpp', 'src/gui.cpp', 'src/hp.cpp', 'src/material.cpp', 'src/material.hpp',
   'src/nasa_data.inc', 'src/nasa_element_phases.inc', 'src/nasa_compound_phases.inc', 'src/atomic_masses.inc', 'src/astra_atomic_masses.inc', 'src/phase_grid.cpp', 'src/phase_grid.hpp', 'src/ps.cpp', 'src/ps.hpp', 'src/relaxation.cpp',
   'src/relaxation.hpp', 'src/segment_search.cpp', 'src/segment_search.hpp', 'src/segment_execute.cpp', 'src/segment_execute.hpp', 'src/segment_report.cpp', 'src/segment_report.hpp', 'src/series.cpp', 'src/species_catalog.cpp', 'src/species_catalog.hpp',
