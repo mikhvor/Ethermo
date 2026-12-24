@@ -91,7 +91,7 @@ bool padded_equilibrium_row(std::string_view report, std::size_t input_end, std:
         while (!value.empty() && value.back() == ' ') value.remove_suffix(1);
         // Small pressures and technical-unit viscosities fill nine
         // characters in ASTRA.RES, e.g. 0.1235e-5 or 0.107e-14.
-        if (const auto e = value.find('e'); (label=="P=" || (technical && label=="Mu=")) && e!=value.npos) {
+        if (const auto e = value.find('e'); (label=="P=" || label=="Bm=" || (technical && label=="Mu=")) && e!=value.npos) {
             return value.size()==9 && (e==6 || e==5) && value.substr(0,2)=="0." &&
                    value[2]!='0' && value.find_first_not_of("0123456789",2)==e &&
                    value[e+1]=='-' && value[e+2]!='0' &&
@@ -117,6 +117,16 @@ bool padded_equilibrium_row(std::string_view report, std::size_t input_end, std:
         return row.size()==77 && row.substr(0,6)=="      " &&
                number(row,6,21,"P=") && number(row,21,36,"T=") && number(row,36,51,"V=") &&
                number(row,51,66,"S=") && number(row,66,77,"I=");
+    };
+    const auto transport_row=[&](std::string_view row,bool technical) {
+        return row.size()==77 && row.substr(0,5)=="     " && number(row,5,21,"k\"=") &&
+               number(row,21,35,"A=") && number(row,35,50,"Mu=",technical) &&
+               number(row,50,64,"Lt=") && number(row,64,77,"Lt\"=");
+    };
+    const auto gas_row=[&](std::string_view row) {
+        return row.size()==81 && row.substr(0,5)=="     " && number(row,5,18,"MM=") &&
+               number(row,18,35,"Cp.г=") && number(row,35,50,"k.г=") &&
+               number(row,50,67,"MM.г=") && number(row,67,81,"R.г=");
     };
     const auto energy_tail=[&](std::string_view row) {
         return row.size()==77 && number(row,21,35,"M=") && number(row,35,51,"Cp=") &&
@@ -155,10 +165,7 @@ bool padded_equilibrium_row(std::string_view report, std::size_t input_end, std:
         const bool technical=trim_report_line(heading)==te_title;
         const bool valid=(technical || trim_report_line(heading)==si_title) && pressure_row(pressure) &&
                energy_tail(energy) && energy.substr(0,6)=="      " && number(energy,6,21,"U=") &&
-               transport.size()==77 && transport.substr(0,5)=="     " && number(transport,5,21,"k\"=") &&
-               number(transport,21,35,"A=") && number(transport,35,50,"Mu=",technical) && number(transport,50,64,"Lt=") && number(transport,64,77,"Lt\"=") &&
-               gas.size()==81 && gas.substr(0,5)=="     " && number(gas,5,18,"MM=") && number(gas,18,35,"Cp.г=") &&
-               number(gas,35,50,"k.г=") && number(gas,50,67,"MM.г=") && number(gas,67,81,"R.г=");
+               transport_row(transport,technical) && gas_row(gas);
         if(!valid || !one_decimal)return valid;
         if(technical)return false;
         // A truncated Z can also leave a single digit. Check the condensed
@@ -178,6 +185,7 @@ bool padded_equilibrium_row(std::string_view report, std::size_t input_end, std:
         const bool subunit=dot==10 && end==17 && line[9]=='0' && line[11]!='0';
         if(end<=9 || (decimal && end==dot+1) || (end>16 && !subunit) ||
            line.find_first_not_of(' ',end)!=21)return false;
+        const auto energy_start=start;
         const auto pressure=previous(), heading=previous();
         const bool technical=trim_report_line(heading)==te_title;
         if((!technical && !si_heading(heading)) || !pressure_row(pressure) || !energy_tail(line))
@@ -209,13 +217,61 @@ bool padded_equilibrium_row(std::string_view report, std::size_t input_end, std:
         };
         const double place=std::pow(10.,static_cast<int>(dot)-9);
         const bool can_be_negative=decimal && dot>9 && (subunit || suffix>=place/10.);
-        int count=can_be_negative && matches(-suffix) ? 1 : 0;
-        // The missing digit may also be the only one before the point.
-        // Six surviving significant digits leave room for a sign only.
-        if(technical || (decimal ? end<=15 : end<=14))
-            for(int digit=dot==9 ? 0 : 1;digit<=9;++digit)
-                if(matches(digit*place+suffix))++count;
-        return count==1;
+        const auto count_matches=[&](const auto& accept) {
+            int count=can_be_negative && accept(-suffix) ? 1 : 0;
+            // Six surviving significant digits leave room for a sign only.
+            if(technical || (decimal ? end<=15 : end<=14))
+                for(int digit=dot==9 ? 0 : 1;digit<=9;++digit)
+                    if(accept(digit*place+suffix))++count;
+            return count;
+        };
+        const auto count=count_matches(matches);
+        if(count || trim_report_line(heading)!=si_title)return count==1;
+
+        // Some SI tables with condensate print a slightly different V.
+        // Use the independent gas fields only in the complete DOS layout.
+        // They are cross-checks, never inputs to the new calculation.
+        auto pos=energy_start;
+        const auto next_row=[&]() -> std::string_view {
+            if(pos==report.npos)return {};
+            pos=report.find('\n',pos);
+            if(pos==report.npos)return {};
+            ++pos;
+            auto view=report.substr(pos,report.find('\n',pos)-pos);
+            if(!view.empty() && view.back()=='\r')view.remove_suffix(1);
+            return view;
+        };
+        const auto transport=next_row(),gas=next_row(),fraction=next_row();
+        if(!transport_row(transport,false) || !gas_row(gas) ||
+           fraction.size()!=49 || fraction.substr(0,6)!="      " || !number(fraction,6,20,"Z=") ||
+           fraction.substr(20,17)!="Пл=0           " || !number(fraction,37,49,"Bm=") ||
+           trim_report_line(next_row())!="Содержание компонентов - мoль/кг")return false;
+        // In this layout a numeric field occupies at most nine columns.
+        // Padding up to the next label cannot supply extra digits.
+        for(auto row:{pressure,line.substr(21),transport,gas,fraction}) {
+            for(auto at=row.find('=');at!=row.npos;at=row.find('=',at+1)) {
+                auto field=row.substr(at+1);
+                field=field.substr(0,field.find(' '));
+                if(field.empty() || field.size()>9)return false;
+                if(field.front()=='-')field.remove_prefix(1);
+                if(field.size()>1 && field.front()=='0' && field[1]!='.')return false;
+                const auto digits=field.substr(0,field.find('e'));
+                const auto first=digits.find_first_not_of("0.");
+                if(first!=digits.npos && digits.size()-first>std::size_t{6}+(digits.find('.',first)!=digits.npos))return false;
+            }
+        }
+        double t{},r{},z{};
+        if(!read(pressure.substr(23,13),t) || !read(gas.substr(72,9),r) || !read(fraction.substr(8,12),z) ||
+           t<=0 || r<=0 || z<=0 || z>=1)return false;
+        // Check the gas volume relatively, even for an almost all-solid state.
+        if(std::abs(1e6*p*v/(r*t)-(1-z))>1e-4*(1-z))return false;
+        const double dr=half_unit(r),dt=half_unit(t),dz=half_unit(z);
+        const double lo=h-half_unit(h)-(r+dr)*(t+dt)*(1-z+dz)/1000.;
+        const double hi=h+half_unit(h)-(r-dr)*(t-dt)*(1-z-dz)/1000.;
+        if(!std::isfinite(lo) || !std::isfinite(hi))return false;
+        return count_matches([&](double candidate){
+            return candidate+half_unit(candidate)>=lo && candidate-half_unit(candidate)<=hi;
+        })==1;
     }
     // Only the leading character may be missing. Require surviving
     // digits, intact exponent (when present) and every neighboring field.

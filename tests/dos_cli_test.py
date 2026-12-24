@@ -1322,8 +1322,45 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         heading,
         '      P=0.24207      T=1189         V=1            S=4.62117      I=241.48   ',
         '      U=\x000.591368    M=25.4859     Cp=0.612624     k=1.49774    Cp"=-0.624e+7'))
-    u_report = frame([source], '\r\n'.join((u_table, u_second, u_silver, u_ternary, u_minus, u_aluminium, u_peroxide)))
+    # For these SI rows the printed V alone cannot identify U.
+    # I - R.g*T*(1-Z)/1000 gives -157.880515 and +176.48 kJ/kg.
+    composition_title = '                  Содержание компонентов - мoль/кг             '
+    u_condensate = '\r\n'.join((heading,
+        '      P=0.1          T=2500         V=3.40784      S=3.9497       I=182.914  ',
+        '      U=\x00157.881     M=16.8949     Cp=0.445575     k=1.44079    Cp"=-0.975e+7',
+        '     k"=1            A=582.122     Mu=0.0000914   Lt=0.062743   Lt"=0.089854 ',
+        '     MM=59.1896   Cp.г=0.436816   k.г=1.49659   MM.г=57.3655    R.г=144.942  ',
+        '      Z=0.059501    Пл=0           Bm=0        ',
+        composition_title, heading,
+        '      P=0.1          T=2500         V=2.94572      S=3.21701      I=471.058  ',
+        '      U=\x0076.48       M=14.6715     Cp=0.355025     k=1.49677    Cp"=-0.733e+7',
+        '     k"=1            A=540.712     Mu=0.0000955   Lt=0.0613165  Lt"=0.0805967',
+        '     MM=68.1594   Cp.г=0.36723    k.г=1.58421   MM.г=61.3976    R.г=135.423  ',
+        '      Z=0.129905    Пл=0           Bm=0        ',
+        composition_title, heading,
+        '      P=0.1          T=303.38       V=0.580886     S=3.72748      I=26.5276  ',
+        '      U=\x0031.5629     M=24.0289     Cp=0.619345     k=1.44752    Cp"=-0.181e+6',
+        '     k"=0.999999     A=241.016     Mu=0.0000231   Lt=0.0180064  Lt"=0.0180064',
+        '     MM=41.6166   Cp.г=0.520329   k.г=1.6667    MM.г=39.9479    R.г=208.137  ',
+        '      Z=0.0800432   Пл=0           Bm=0.6731e-6',
+        composition_title))
+    u_report = frame([source], '\r\n'.join((u_table, u_second, u_silver, u_ternary, u_minus, u_aluminium,
+                                            u_peroxide, u_condensate)))
     damaged_tables = [
+        u_condensate.replace('157.881', '157.899'),
+        u_condensate.replace('3.40784', '0.0003 ').replace('0.059501', '0.999999').replace('157.881', '82.914 '),
+        u_condensate.replace('582.122     ', '582.12200000'),
+        u_condensate.replace('144.942  ', '144.94201'),
+        u_condensate.replace('P=0.1 ', 'P=00.1'),
+        u_condensate.replace('76.48 ', '76.47 '),
+        u_condensate.replace('3.40784', '3.41784'),
+        u_condensate.replace('0.059501', '0.059601'),
+        u_condensate.replace('144.942', '144.947'),
+        u_condensate.replace('582.122', '       '),
+        u_condensate.replace('Cp.г=', 'Cp.x='),
+        u_condensate.replace('Пл=0', 'Пл=1'),
+        u_condensate.replace('0.6731e-6', '0.6731e- '),
+        u_condensate.replace(composition_title, 'Примечание'),
         u_table.replace(heading, 'Примечание'),
         u_table.replace(' - СИ', ' - техн'),
         u_table.replace(p_short, p_short[:-1]),
