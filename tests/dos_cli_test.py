@@ -1874,13 +1874,27 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     dn=parsed(job(dens_source.replace("75%","30%").replace("25%","20%"),*dens_args),0)["points"][0]
     assert abs(dn["initial_mixture_density"]-1250)<1e-8
     missing=parsed(job(dens_source.replace("O2[0 $ 2000]","O2[0]"),*dens_args),0)["points"][0]
-    assert missing["initial_mixture_density"] is None and missing["initial_mixture_density_status"]=="incomplete"
+    for incomplete in (missing,no_density):
+        assert incomplete["initial_mixture_density"]==0 and incomplete["initial_mixture_density_status"]=="incomplete"
+    # DOSBox reports the same Пл for $0 and a missing density. Keep
+    # these inputs distinct even though both yield the incomplete flag.
+    for state in ("P=.1,T=1000","V=1,T=1000"):
+        source=f"<Noion>{state},(50%He[2000$0]),(50%Ar[2000$3]);"
+        explicit=parsed(job(source),0)
+        omitted=parsed(job(source.replace("$0","")),0)
+        assert explicit["input"]["components"][0]["input_density"]==0
+        assert omitted["input"]["components"][0]["input_density"] is None
+        assert explicit["points"]==omitted["points"]
+        point=explicit["points"][0]
+        assert point["initial_mixture_density"]==0 and point["initial_mixture_density_status"]=="incomplete"
+        text=job(source,"--dos-output")
+        assert text.returncode==0 and "= 0 (неполные данные)" in text.stdout.decode("utf8")
     density_text=job(dens_source,*dens_args,"--dos-output")
     assert density_text.returncode==0 and "Плотность исходной смеси" in density_text.stdout.decode("utf-8")
     dseries=parsed(job("<Noion>P=.1,T=2000,(N1%N2[0 $ 1000]),(N2%O2[0 $ 2000]),N1=75,50,N2=25,50;",*dens_args),0)
     assert abs(dseries["points"][1]["initial_mixture_density"]-4000/3)<1e-8
     zero=parsed(job("<Noion>P=.1,T=2000,(N1%N2[0 $ 1000]),(N2%O2[0]),N1=100,50,N2=0,50;",*dens_args),0)
-    assert all(p["initial_mixture_density_status"]=="incomplete" for p in zero["points"])
+    assert all(p["initial_mixture_density"]==0 and p["initial_mixture_density_status"]=="incomplete" for p in zero["points"])
     invalid_src="<Noion>P=.1,T=2000,(N1%N2[0 $ 1000]),(N2%O2[0 $ 2000]),N1=0,50,N2=0,50;"
     invalid=parsed(job(invalid_src,*dens_args),3)["points"][0]
     assert invalid["initial_mixture_density"] is None and invalid["initial_mixture_density_status"]=="invalid_composition"
@@ -1954,8 +1968,10 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     split_density = "<Noion>P=.1,T=1000,[He]=1,(20%H2O[0 $ 1000]),(30%H2O[0 $ 2000]);"
     split = parsed(job(split_density), 0)["points"][0]
     assert split["initial_mixture_density"] is None and abs(split["formula_component_density"] - 1000/.7) < 1e-10
-    missing_density = parsed(job(mixed.replace("[0 $ 1000]", "")), 0)["points"][0]
-    assert "formula_component_density" not in missing_density
+    for data in ("","[0$0]"):
+        missing_density = parsed(job(mixed.replace("[0 $ 1000]", data)), 0)["points"][0]
+        assert missing_density["formula_component_density"] == 0
+        assert missing_density["initial_mixture_density"] is None and missing_density["initial_mixture_density_status"] == "incomplete"
     mixed_report = job(mixed, "--dos-output")
     assert mixed_report.returncode == 0
     readable = mixed_report.stdout.decode("utf-8")
@@ -4324,16 +4340,16 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     # Completeness of the two bracket fields is independent. A missing
     # density does not suppress an energy, and fractions need not sum to 100.
     for state, field in (("P=.1,I=2000", "target_enthalpy_J"), ("V=1,U=2000", "target_internal_energy_J")):
-        for ar_data in ("[1000$2]", "[1000]", ""):
+        for ar_data in ("[1000$2]", "[1000$0]", "[1000]", ""):
             src = f"<Noion>{state},(N5%He[5000$1]),(N2%Ar{ar_data}),\nN5=.2,.4,N2=.8,.6;"
             points = parsed(job(src), 0)["points"]
             assert len(points) == 2
             for point, energy, density in zip(points, (1800, 2600), (5/3, 10/7)):
                 assert abs(point["result"][field] - (energy if ar_data else 2000) * 1000) < 1e-6
-                if "$" in ar_data:
+                if ar_data == "[1000$2]":
                     assert abs(point["initial_mixture_density"] - density) < 1e-10
                 else:
-                    assert point["initial_mixture_density"] is None
+                    assert point["initial_mixture_density"] == 0 and point["initial_mixture_density_status"] == "incomplete"
 
     # Composition varies outside the temperature loop, as observed in ASTRA.
     nested_src="<Noion>P=.1,T=1000,1500,2000,(N0%N2[0$1000]),(N1%O2[0$2000]),N0=80,60,N1=20,40;"

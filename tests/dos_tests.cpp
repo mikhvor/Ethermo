@@ -3525,7 +3525,11 @@ int main() {
         check(water_step.axis.empty() && water_step.energy_series_override &&
               water_step.energy_series_override->requested_values_kJ_kg.size()==5 &&
               water_step.energy_series_override->effective_value_kJ_kg==-13400,"Step enthalpy override");
+        const auto zero_density=parse_dos("<Noion>P=.1,I=0,(50%He[2000$0]),(50%Ar[2000$3]);");
+        check(zero_density.components.at(0).density==0 && zero_density.enthalpy_kJ_kg==2000,
+              "zero input density must preserve the component energy");
         rejected("<Noion> P=.1,I=0,(100%H2O[-13400 $ -1]);", "invalid component density");
+        rejected("<Noion> P=.1,I=0,(100%H2O[-13400 $ NaN]);", "non-finite component density");
         rejected("<Noion> P=.1,I=0,(100%H2O[-13400 $ ]);", "missing component density");
         rejected("<Noion> P=.1,I=0,(100%H2O[1e308]);", "component enthalpy conversion overflow");
 

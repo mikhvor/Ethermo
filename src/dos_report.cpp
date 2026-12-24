@@ -6686,8 +6686,10 @@ InitialDensity density_from_components(const Components& components, std::option
     if(components.empty())return {{},"not_applicable"};
     double minimum=(std::numeric_limits<double>::max)(), maximum=0;
     for(const auto& c:components) {
-        if(!c.density)return {{},"incomplete"};
-        if(!std::isfinite(*c.density) || *c.density<=0 || !std::isfinite(c.normalized_percent) || c.normalized_percent<0)
+        // A missing density on a zero-mass portion also counts as
+        // incomplete. The reported zero must never enter the mean.
+        if(!c.density || *c.density==0)return {0.0,"incomplete"};
+        if(!std::isfinite(*c.density) || *c.density<0 || !std::isfinite(c.normalized_percent) || c.normalized_percent<0)
             return {{},"unrepresentable"};
         if(c.normalized_percent>0) {
             minimum=(std::min)(minimum,*c.density);
@@ -6712,12 +6714,10 @@ InitialDensity density_from_components(const Components& components, std::option
 }
 InitialDensity initial_density(const DosJob& job, const DosPoint& point) {
     if (!job.fuel_points.empty()) {
-        const double fuel=job.fuel->density.value_or(0), ox=job.oxidizer->density.value_or(0);
-        if(fuel==0 || ox==0)return {0.0,"incomplete"};
         const double ratio=job.fuel_points.at(point.fuel_index).oxidizer_fuel_ratio;
         std::array<DosComponent,2> parts{};
-        parts[0].density=fuel;
-        parts[1].density=ox;
+        parts[0].density=job.fuel->density;
+        parts[1].density=job.oxidizer->density;
         parts[0].normalized_percent=100/(1+ratio);
         parts[1].normalized_percent=100*(ratio/(1+ratio));
         return density_from_components(parts,std::nullopt);
@@ -7359,15 +7359,17 @@ std::string dos_report(const DosResult& r) {
         if (p.skipped) { o << "Точка пропущена: " << p.error << '\n'; continue; }
         if(!r.job.components.empty() || !r.job.fuel_points.empty()) {
             const auto d=initial_density(r.job,p);
-            if (d.formula_component_density)
-                o << "Плотность по формульным компонентам (Пл в DOS) = " << *d.formula_component_density << '\n';
+            if (d.formula_component_density) {
+                o << "Плотность по формульным компонентам (Пл в DOS) = " << *d.formula_component_density;
+                if(*d.formula_component_density==0)o<<" (неполные данные)";
+                o<<'\n';
+            }
             o<<"Плотность исходной смеси (единицы входа не подтверждены) = ";
             if(d.value) {
                 o<<*d.value;
-                if(*d.value==0)o<<" (неполные данные FUEL/OX)";
+                if(*d.value==0)o<<(r.job.fuel_points.empty()?" (неполные данные)":" (неполные данные FUEL/OX)");
             }
             else if(r.job.mixed_element_moles && std::string(d.status)=="incomplete")o<<"недоступно: недостаточно данных о плотности всей смеси";
-            else if(std::string(d.status)=="incomplete")o<<"недоступно: плотности заданы не для всех компонентов (в проверенном случае ASTRA выводила 0)";
             else o<<"недоступно: "<<d.status;
             o<<'\n';
         }

@@ -1301,7 +1301,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
                     if(!std::isfinite(converted) || (*enthalpy!=0 && converted==0))fail("component energy cannot be converted to SI");
                     enthalpy=converted;
                 }
-                if(take('$')) { density=number(); if(*density<=0)fail("component density must be positive"); }
+                if(take('$')) { density=number(); if(*density<0)fail("component density cannot be negative"); }
                 expect(']');
             }
             expect(')');
