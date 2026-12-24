@@ -1,5 +1,6 @@
 """End-user DOS CLI contract; fixtures are not a physical validation dataset."""
 import json
+import math
 import os
 import re
 from pathlib import Path
@@ -5689,6 +5690,30 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
                 for directive in ("PrDom", "PrFull"):
                     check_local_prc(f"<Noion<NoSol<PrC<{directive}>V=.01,U={energy},{feed},DEL=Na2;",
                                     trial["segment_analysis"])
+                state = roots[0]
+                gas = sum(a["moles"] for a in state["amounts"] if not a["condensed"])
+                for fmt, unit, scale in (("PrM", "газ", None), ("PrR", "газ, объёмная доля", 1.),
+                                         ("PrP", "газ, МПа", state["pressure_Pa"]/1e6),
+                                         ("PrP<PrTE", "газ, ата", state["pressure_Pa"]/98066.5)):
+                    for detail in ("PrFull", "PrDom"):
+                        text = job(f"<Noion<NoSol<{fmt}<{detail}>V=.01,U={energy},{feed},DEL=Na2;", "--dos-output")
+                        assert text.returncode == 3, text.stderr
+                        section = text.stdout.decode("utf8").split("Локальное решение: ", 1)[1]
+                        lines = re.findall(r"^(\S+) \[([^\]]+)\] = (\S+)", section, re.M)
+                        printed_amounts = [a for a in state["amounts"] if detail=="PrFull" or a["moles"]>=1e-6]
+                        assert len(lines)==len(printed_amounts)
+                        for (name, label, value), a in zip(lines, printed_amounts):
+                            assert a["name"]==name
+                            target = a["moles"]
+                            if a["condensed"]:
+                                assert label == ("конденсированная" if scale is None else "конденсированная, массовая доля")
+                                if scale is not None:
+                                    target *= 0.02298977
+                            else:
+                                assert label == unit
+                                if scale is not None:
+                                    target *= scale/gas
+                            assert math.isclose(float(value), target, rel_tol=1e-10)
             assert trial["no_sol"]["minimum_K"]==300
             assert any(e["liquid"]==metal+"(L)" and e["extrapolated_minimum_K"]==300
                        for e in trial["no_sol"]["extrapolations"])
