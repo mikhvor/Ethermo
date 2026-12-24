@@ -26,7 +26,7 @@ static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Spec
         ++solutions;
         members+=group.size();
     }
-    const bool paired=(retry || fixed) && solutions==2;
+    const bool reuse_pressure=(retry && solutions==2) || (fixed && solutions>0);
     std::optional<Result> previous;
     auto probe=[&](double logp,const detail::BinaryVolumeStart* seed=nullptr) {
         checkpoint();if(!std::isfinite(logp)||logp<minlog||logp>maxlog)throw TPNumericalError("Ideal V,T pressure is not representable");
@@ -59,7 +59,7 @@ static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Spec
             }
         }
         checkpoint();
-        if(paired)previous=value.result;
+        if(reuse_pressure)previous=value.result;
         const double volume=value.result.properties.ideal_gas_volume_m3;
         if(!std::isfinite(volume)||volume<0)throw TPNumericalError("Ideal V,T gas volume is invalid");
         return Probe{logp,volume==0?-std::numeric_limits<double>::infinity():std::log(volume)-std::log(r.volume_m3),std::move(value)};
@@ -141,12 +141,30 @@ static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Spec
         // With prescribed ions or two solutions a TP probe can require several active-set
         // starts. Interpolate the log-volume residual inside its bracket
         // and bisect regularly to guarantee progress even near saturation.
-        if((fixed || paired) && i%3!=2 && std::isfinite(hi.residual)) {
+        if((fixed || reuse_pressure) && i%3!=2 && std::isfinite(hi.residual)) {
             const double weight=lo.residual/(lo.residual-hi.residual);
             const double guess=lo.logp+weight*(hi.logp-lo.logp);
             if(guess>lo.logp && guess<hi.logp)mid=guess;
         }
-        auto p=probe(mid);
+        // Interpolation across the loss of a solution can land in the
+        // narrow pressure band where phase stability is indeterminate.
+        // Move the trial into either half of the same bracket. Never
+        // use an unresolved state for a residual or as the final result.
+        const auto refine=[&]() -> Probe {
+            try {return probe(mid);}
+            catch(const MXPhaseIndeterminate&) {
+                if(!fixed)throw;
+                checkpoint();
+                for(double end:{hi.logp,lo.logp}) {
+                    const double trial=mid+(end-mid)/2;
+                    if(trial==mid || trial==end)continue;
+                    try {return probe(trial);}
+                    catch(const MXPhaseIndeterminate&) {checkpoint();}
+                }
+                throw;
+            }
+        };
+        auto p=refine();
         if(std::abs(p.residual)<=tolerance)return finish(std::move(p));
         if(p.residual>0)lo=std::move(p);else hi=std::move(p);
     }

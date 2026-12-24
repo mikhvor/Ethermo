@@ -115,20 +115,22 @@ inline std::array<double,3> solution_triple(const ElementVector& atoms,const std
 // fictitious vapor, or with the wrong sign of a very small excess.
 inline void check_binary_traces(const Request& req,const IdealTPRequest& request,
         const std::vector<int>& active_elements,const std::vector<int>& recovered_core,
-        const std::vector<const Species*>& ordered,const Result& result,double gas_moles){
+        const std::vector<const Species*>& ordered,const Result& result,double gas_moles,bool fixed_ions=false){
  if(active_elements.size()<3)return;
  std::vector<int> core=recovered_core;
  // A conventional start may converge on bulk balances before resolving
  // the vapor traces. Certify the same output regardless of starting point.
- if(active_elements.size()>3 &&
+ if(fixed_ions || (active_elements.size()>3 &&
     std::count_if(request.condensed_groups.begin(),request.condensed_groups.end(),
-        [](const auto& group){return group.size()>1;})==2) {
+        [](const auto& group){return group.size()>1;})==2)) {
   if(core.empty()) {
    const auto split=ordered.begin()+request.gas_species.size();
    std::vector<const Species*> gases(ordered.begin(),split),solids(split,ordered.end());
    core=coupled_phase_elements(req,active_elements,{gases,{}},{solids,{}});
   }
-  if(core.size()>3) {
+  // Project FIX against the original feed before rounding the
+  // free inventory. Subtracting MgO must not change O - Mg - Ca.
+  if(core.size()>3 || (fixed_ions && core.size()==3 && request.pinned_feed)) {
    std::vector<double> amounts;
    for(const auto& item:result.amounts)amounts.push_back(item.moles);
    MXBalanceProjection{req,active_elements,ordered,request.pinned_feed}.verify(amounts);
@@ -272,9 +274,12 @@ auto retry_from_pure(Kernel& kernel,const Phases& phases,std::vector<double> b,
  core=coupled_phase_elements(req,elements,{gases,{}},{solids,{}});
  const bool paired=std::count_if(phases.begin()+1,phases.end(),
      [](const auto& phase){return phase.members.size()>1;})==2;
- if(core.size()!=3 && !(paired && core.size()>3))fail();
+ if(b.size()<elements.size())fail();
+ const size_t fixed=b.size()-elements.size();
+ if(fixed && (!req.ionized || fixed>=gas_count))fail();
+ if(core.size()!=3 && !((paired || fixed) && core.size()>3))fail();
  const bool previous=pure.pressure_Pa!=req.pressure_Pa;
- if(previous && (!paired || core.size()<=3 || pure.input_element_moles!=req.element_moles ||
+ if(previous && ((!fixed && (!paired || core.size()<=3)) || pure.input_element_moles!=req.element_moles ||
                  pure.ionized!=req.ionized))fail();
  const double scale=*std::max_element(b.begin(),b.end());
  for(auto& n:b){n/=scale;if(!(n>1e-12))fail();}
@@ -286,9 +291,6 @@ auto retry_from_pure(Kernel& kernel,const Phases& phases,std::vector<double> b,
   n[groups[i]]+=a.moles;
  }
  if(!(n[0]>0) || !std::isfinite(n[0]))fail();
- if(b.size()<elements.size())fail();
- const size_t fixed=b.size()-elements.size();
- if(fixed && (!req.ionized || fixed>=gas_count || !paired))fail();
  std::vector<double> lambda(b.size(),INFINITY);
  const double pressure_term=previous ? std::log(pure.pressure_Pa)-std::log(standard_pressure) : phases.front().target;
  const double correction=pressure_term-std::log(n[0]);
@@ -356,6 +358,27 @@ auto retry_from_pure(Kernel& kernel,const Phases& phases,std::vector<double> b,
    free.element_moles=*remaining;
   }
   const MXBalanceProjection projection{free,elements,ordered,pinned_feed,fixed};
+  // The neutral pure-phase seed can favor the wrong end of a
+  // binary solution coexisting with a more abundant compound.
+  // Equilibrate the vapor over the compound first. The stability
+  // test brings the solution back if either component requires it.
+  if(fixed && !paired && !previous) {
+   const auto solution=std::find_if(active.begin(),active.end(),[&](size_t k){
+    return k && phases[k].members.size()>1;
+   });
+   if(solution!=active.end() && std::any_of(active.begin(),active.end(),[&](size_t k){
+       return k && phases[k].members.size()==1 && n[k]>n[*solution];
+   })) {
+    auto reduced=active;
+    reduced.erase(reduced.begin()+(solution-active.begin()));
+    try {return kernel.solve_active(phases,b,scale,lambda,n,std::move(reduced),0,true,&projection);}
+    catch(const std::runtime_error&) {
+     // This was an optional seed. Let the original set of phases
+     // try to converge unless the shared budget is exhausted.
+     if(req.budget)req.budget->checkpoint();
+    }
+   }
+  }
   return kernel.solve_active(phases,b,scale,std::move(lambda),std::move(n),std::move(active),0,true,&projection);
  }
  return kernel.solve_active(phases,b,scale,std::move(lambda),std::move(n),std::move(active),0,true);

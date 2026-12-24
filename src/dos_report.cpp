@@ -5291,7 +5291,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 auto all_candidates=point.candidates;
                 auto all_gases=ideal.gas_species;
                 detail::FixedPhaseFeed pinned_feed;
-                if(resolved.mixtures.size()==2 && !point_fixed.empty()) {
+                if((resolved.mixtures.size()==2 || mx_fixed_cation) && !point_fixed.empty()) {
                     pinned_feed.original.element_moles=point_elements;
                     pinned_feed.original.budget=mx_budget.get();
                     for(const auto& [name,n]:point_fixed)

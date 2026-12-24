@@ -217,6 +217,11 @@ KernelResult solve_active(const std::vector<Phase>& p,const V& b,double scale,V 
                           V phase_n,std::vector<size_t> active,unsigned iterations,bool preserve_initial_amounts=false,
                           const ethermo::detail::MXBalanceProjection* projection=nullptr){
  const size_t m=b.size();
+ // A pure solid can leave less than a machine epsilon of the feed
+ // for the solution. Let the projected equations determine how much
+ // enters, without assigning a macroscopic initial amount.
+ const bool trace_entry=projection && constraints_ &&
+     std::count_if(p.begin()+1,p.end(),[](const auto& phase){return phase.members.size()>1;})==1;
  bool restarted=false;
  std::vector<std::vector<size_t>> history;
  for(int outer=0;outer<500;++outer){checkpoint();
@@ -232,7 +237,7 @@ KernelResult solve_active(const std::vector<Phase>& p,const V& b,double scale,V 
   for(size_t i=0;i<m;++i)x[i]=lambda[i];
   for(size_t k=0;k<active.size();++k){
    const auto n=phase_n[active[k]];
-   x[m+k]=preserve_initial_amounts && outer==0 ? n : std::max(n,1e-6);
+   x[m+k]=(trace_entry || (preserve_initial_amounts && outer==0)) ? n : std::max(n,1e-6);
   }
   std::optional<ethermo::detail::PhaseBalances> basis;
   const auto evaluate=[&](const V& point){
@@ -295,7 +300,9 @@ KernelResult solve_active(const std::vector<Phase>& p,const V& b,double scale,V 
     for(size_t k=0;k<active.size();++k)phase_n[active[k]]=std::max(best_n[k],1e-6);
     continue;
    }
-   phase_n[worst]=1e-5;active.push_back(worst);continue;
+   phase_n[worst]=trace_entry && p[worst].members.size()>1 ? 0. : 1e-5;
+   active.push_back(worst);
+   continue;
   }
   if(ambiguous)throw ethermo::MXPhaseIndeterminate();
   return finish(p,b,active,x,y,scale,iterations);
@@ -599,15 +606,15 @@ static IdealTPResult solve_ion_ideal_tp_once(const IdealTPRequest& request,const
    for(size_t j=0;j<first;++j)free_gas+=state.amounts[j].moles;
    // Check the remaining material on its own so that a large FIX
    // cannot conceal an imbalance between two trace species.
-   detail::check_binary_traces(residue,constraints->free,active_elements,core,rows,state,free_gas);
+   detail::check_binary_traces(residue,constraints->free,active_elements,core,rows,state,free_gas,true);
    active_elements.clear();
    for(size_t e=0;e<element_count;++e)if(request.element_moles[e]>0)active_elements.push_back(static_cast<int>(e));
   }
-  detail::check_binary_traces(req,request,active_elements,core,ordered,out.result,gas_n);
+  detail::check_binary_traces(req,request,active_elements,core,ordered,out.result,gas_n,constraints!=nullptr);
  } catch(const TPNumericalError&){
   const bool retry_fixed=constraints && !pure && !volume &&
-    std::count_if(request.condensed_groups.begin(),request.condensed_groups.end(),
-        [](const auto& group){return group.size()>1;})==2;
+    std::any_of(request.condensed_groups.begin(),request.condensed_groups.end(),
+        [](const auto& group){return group.size()>1;});
   if(start!=IonStart::initial && !retry_fixed)throw;
   throw TPSingularError(mx_trace_balance_failure);
  }
@@ -640,11 +647,11 @@ IdealTPResult solve_ion_ideal_tp(const IdealTPRequest& request,const std::vector
   throw;
  }
 }
-// An initial guess for two solutions with a prescribed positive charge.
+// An initial guess for solutions with a prescribed positive charge.
 // Fit pure condensates with a neutral gas before enforcing FIX. Include
 // the pinned gases and their compensating electrons only in the starting
 // vector. The ionized solve checks the actual charge and all activities.
-static Result paired_fixed_start(const IdealTPRequest& free,const std::vector<Species>& data,
+static Result fixed_solution_start(const IdealTPRequest& free,const std::vector<Species>& data,
                                  const std::vector<std::pair<std::string,double>>& fixed,
                                  double electrons) {
  Request neutral{free.temperature_K,free.pressure_Pa,free.element_moles,{}};
@@ -737,19 +744,26 @@ static IdealTPResult solve_fixed_ions(const IdealTPRequest& free,const std::vect
   return solve_ion_ideal_tp_once(full,data,nullptr,IonStart::atoms,volume,nullptr,&constraints);
  } catch(const PhaseRefinementError&) {
   check(free.budget);
-  if(volume || std::count_if(full.condensed_groups.begin(),full.condensed_groups.end(),
-        [](const auto& group){return group.size()>1;})!=2)throw;
+  if(volume || std::none_of(full.condensed_groups.begin(),full.condensed_groups.end(),
+        [](const auto& group){return group.size()>1;}))throw;
   // A fixed metal can leave an excess of halogen in the unbound
   // inventory. Start near the original salt ratio first. If that
   // estimate is unavailable, try the actual free inventory.
+  bool indeterminate=false;
   for(bool original:{true,false})try {
    auto start=free;
    if(original)start.element_moles=total;
-   const auto state=paired_fixed_start(start,data,fixed,charge.exact());
+   const auto state=fixed_solution_start(start,data,fixed,charge.exact());
    return solve_ion_ideal_tp_once(full,data,nullptr,IonStart::atoms,0,&state,&constraints);
+  } catch(const MXPhaseIndeterminate&) {
+   check(free.budget);
+   indeterminate=true;
   } catch(const std::runtime_error&) {
    check(free.budget);
   }
+  // An equilibrated trial at the limit of phase stability is more
+  // informative to the pressure search than an earlier singular start.
+  if(indeterminate)throw MXPhaseIndeterminate();
   throw;
  }
 }

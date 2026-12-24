@@ -2181,6 +2181,74 @@ void check_closed_mx_pair(const std::filesystem::path& path) {
     }
 }
 
+void check_single_solution_fixed_ion(const std::filesystem::path& path) {
+    for(bool volume:{false,true}) {
+        const auto run=[&](const std::string& feed) {
+            auto job=parse_dos(std::string("<Ion>")+(volume?"V=.1,":"P=.1,")+feed+",FIX=+1*Ar-.1;");
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            auto report=execute_dos(job,{},nasa_species());
+            check(report.job.mx_catalog && report.job.local_astra_catalog_source=="ASTRA.BAS",
+                  "single solution lost the installed catalog");
+            for(const auto& pt:report.points) {
+                const auto& state=direct_state(pt);
+                check(amount(state,"Ar+")==.1 && std::abs(state.charge_residual_mol)<1e-12 &&
+                      state.max_kkt_residual<1e-9 &&
+                      (volume?std::abs(state.properties.ideal_gas_volume_m3-.1)<1e-11:state.pressure_Pa==100000.),
+                      "fixed-ion solution charge, equilibrium or volume");
+            }
+            return report;
+        };
+        // At 1100 K the chemical potentials of the neutral gases and
+        // both chlorides, together with the charge equation, give:
+        const auto salts=run("T=600,1100,1700,[K]=1,[Na]=1,[Cl]=2,[Ar]=1,MX1=k*K1Cl,k*NaCl");
+        const auto& ions=direct_state(salts.points.at(1));
+        check(std::abs(amount(ions,"e-")-(volume?.094863090464:.088480614855))<1e-10 &&
+              std::abs(amount(ions,"Cl-")-(volume?.005136909536:.011519385145))<1e-10 &&
+              std::abs(amount(ions,"KCl(c)")-(volume?5.7801535232:5.7742312159))<1e-8 &&
+              std::abs(amount(ions,"NaCl(c)")-(volume?5.7775029797:5.7692477725))<1e-8 &&
+              std::abs(ions.pressure_Pa-(volume?538581.627977673:100000.))<.0002 &&
+              (amount(direct_state(salts.points.at(2)),"NaCl(c)")>0)==volume,
+              "halide equilibrium with one solution and fixed argon ion");
+        // Stoichiometric spinel consumes almost the entire feed. At
+        // 1100 K the small solution uses the Mg-rich root of
+        // x(1-x)=exp(g_spinel-g_MgO-g_Al2O3), with energies in RT.
+        const auto oxides=run("T=600,1100,1700,[Al]=2,[O]=4,[Mg]=1,[Ar]=1,MX1=k*Al2O3,k*MgO");
+        const auto& trace=direct_state(oxides.points.at(1));
+        const auto mg=amount(trace,"MgO(c)"),al=amount(trace,"Al2O3(c)");
+        check(amount(direct_state(oxides.points.at(0)),"MgO(c)")>0 &&
+              std::abs(amount(trace,"MgAl2O4(c)")-5.488062268169)<1e-9 &&
+              std::abs(mg/(volume?1.80343227e-14:1.14493252e-14)-1)<1e-7 &&
+              std::abs(mg/(mg+al)-.94006229035)<1e-9 &&
+              (amount(direct_state(oxides.points.at(2)),"MgO(c)")>0)==volume,
+              "lost trace of oxide solution near spinel");
+        // Removing 0.3 mol of MgO cannot affect O-Mg-Ca. Separately
+        // rounded balances would swamp the entire atomic vapor here.
+        const auto pinned=run("T=600,850,1100,[Mg]=1,[Ca]=1,[O]=2,[Ar]=1,MX1=k*MgO,k*CaO,FIX=MgO-.3");
+        for(const auto& pt:pinned.points) {
+            const auto& ions=direct_state(pt);
+            double excess=0,deficit=0;
+            for(const auto& item:ions.amounts) {
+                const auto& a=find_species(pinned.job.mx_catalog->species,item.name).atoms;
+                const auto term=item.moles*(a[*element_index("O")]-a[*element_index("Mg")]-a[*element_index("Ca")]);
+                if(term>0)excess+=term;
+                else deficit-=term;
+            }
+            check(amount(ions,"MgO")==.3 && amount(ions,"O-")>0 &&
+                  std::abs(deficit/excess-1)<1e-9,"lost oxygen trace after fixing MgO");
+        }
+        if(volume) {
+            // A trial pressure is too close to saturation. The final
+            // pressure and both liquid amounts are well resolved.
+            const auto edge=run("T=2467.1219358,[Li]=1,[Na]=1,[Cl]=2,[Ar]=1,MX1=k*LiCl,k*NaCl");
+            const auto& state=direct_state(edge.points.at(0));
+            check(std::abs(state.pressure_Pa-3969145.107986)<.001 &&
+                  std::abs(amount(state,"LiCl(c)")-1.21270317e-6)<2e-9 &&
+                  std::abs(amount(state,"NaCl(c)")-1.69482652e-6)<2e-9,
+                  "lost solution during pressure refinement near evaporation");
+        }
+    }
+}
+
 void check_paired_salt_solutions(const std::filesystem::path& path) {
     // Independent chemical-potential calculation at 1100 K. For X=F,Cl
     // eliminate lambda_X using sum_M exp(lambda_M+lambda_X-g_MX)=1.
@@ -4832,6 +4900,7 @@ void check_installed(const std::filesystem::path& path) {
         check_compound_solutions(path);
         check_compound_activities(path);
         check_closed_mx_pair(path);
+        check_single_solution_fixed_ion(path);
         check_paired_salt_solutions(path);
         check_compound_coexistence(path);
         check_single_component_solutions(path);
