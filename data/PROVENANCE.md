@@ -61,8 +61,8 @@ and is ignored. The three solid forms `SiO2(a-qz)`, `SiO2(b-qz)` and
 `SiO2(b-crt)` cover 300–848, 848–1200 and 1200–1996 K respectively.
 At 848 and 1200 K both adjoining forms are solid. At 1690 K for Si and
 1996 K for SiO₂ the solid and liquid records overlap, so the phase is
-ambiguous. The embedded liquid records supply the formula and atom counts
-for matching. All thermodynamic properties of these solution components
+ambiguous. The embedded silica liquid record and the elemental phase table
+supply the formulas and atom counts for matching. All thermodynamic properties of these solution components
 come from `ASTRA.BAS`. The solid records supply no coefficients or additional
 candidates for calculations with the embedded NASA subset.
 
@@ -89,6 +89,18 @@ The MX check excludes each shared solid/liquid endpoint, including
 1809 K where the embedded subset contains only Fe(L). The properties
 and limits of the installed BAS records remain in effect. The phase
 references add no species to the embedded subset.
+
+For the 35 elements listed in `src/nasa_element_phases.inc`, the generator
+`data/extract_nasa.py` checks the same pinned source, one-atom composition,
+condensed phase code, interval continuity and order. The table stores
+only the element identity and three temperatures in kelvin (lower bound,
+melting point and upper bound). In addition to Si, the initial 300–298.15 K
+intervals of Ca(a) and Li(cr) are reversed. Those three intervals are
+skipped. Their following records all start at 298.15 K. The liquid records
+of Cs, Hg and Rb have internal joins which preserve the liquid phase.
+The shared melting point is excluded even when the embedded subset
+contains a liquid record at that endpoint. The BAS check also requires
+an exact elemental match so Co cannot be used for C1O.
 
 The subset includes eight neutral alkali chloride records from NASA. Gaseous
 `KCl`, `K2Cl2`, `NaCl` and `Na2Cl2` cover 300–1000 and 1000–6000 K. For

@@ -1808,13 +1808,17 @@ void check_salt_traces(const std::filesystem::path& path) {
 
 // Exercise the phase check even when no private ASTRA.BAS is installed.
 void check_metal_mx_ranges() {
-    const std::pair<std::string,double> metals[]{
-        {"Ag",1235.08},{"Mn",1519.},{"Fe",1809.},{"Ni",1728.},{"Cu",1358.}
+    struct Reference { std::string symbol; double melting,lo=300,hi=6000; };
+    const Reference metals[]{
+        {"Ag",1235.08},{"Mn",1519.},{"Fe",1809.},{"Ni",1728.},{"Cu",1358.},
+        {"Al",933.61},{"Cr",2130.},{"Ti",1944.},{"Co",1768.},{"Nb",2750.},
+        {"Si",1690.,298.15},{"Ca",1115.,298.15},{"Li",453.69,298.15},
+        {"Pb",600.65,300.,3600.},{"Rb",312.47,100.,2100.},{"Ba",1000.,80.}
     };
-    for(const auto& [symbol,melting]:metals) {
+    for(const auto& [symbol,melting,minimum,maximum]:metals) {
         auto job=parse_dos("<Noion>P=.1,I=100,["+symbol+"]=1,[Ar]=1,MX1=K*"+symbol+";");
         auto catalog=std::make_shared<DosMxCatalog>();
-        catalog->species={{symbol+"(c)",inputs({symbol}),true,{{200,6500,{}}},false,0,""}};
+        catalog->species={{symbol+"(c)",inputs({symbol}),true,{{50,6500,{}}},false,0,""}};
         job.mx_catalog=catalog;
         const auto covered=[&](double lo,double hi) {
             DosOptions opts;
@@ -1822,9 +1826,9 @@ void check_metal_mx_ranges() {
             opts.t_max=hi;
             return mx_catalog_gap(job,opts,{{job.elements},{}},nullptr).empty();
         };
-        check(covered(300,melting-.001) && covered(melting+.001,6000),"MX lost verified metal phases");
-        check(!covered(299,400) && !covered(melting-1,melting) && !covered(melting,melting+1) &&
-              !covered(melting-1,melting+1) && !covered(5999,6001),"MX ambiguous metal phase accepted");
+        check(covered(minimum,melting-.001) && covered(melting+.001,maximum),"MX lost verified metal phases");
+        check(!covered(minimum-1,minimum+1) && !covered(melting-1,melting) && !covered(melting,melting+1) &&
+              !covered(melting-1,melting+1) && !covered(maximum-1,maximum+1),"MX ambiguous metal phase accepted");
         catalog->species.front().intervals.front().maximum_K=melting+10;
         check(!covered(melting+1,melting+11),"MX phase reference extended BAS coverage");
     }
@@ -1834,6 +1838,22 @@ void check_metal_mx_ranges() {
 }
 
 void check_metal_solutions(const std::filesystem::path& path) {
+    // Independent DOSBox runs at 0.1 MPa. Match condensed amounts,
+    // including pairs absent from the embedded thermodynamic subset.
+    struct Pair { std::string left,right; int temperature; double n1,n2; };
+    const Pair pairs[]{
+        {"Co","Ni",2300,6.3328,6.33106},{"Ti","Cr",2400,7.14799,6.9956},
+        {"Al","Zn",1100,7.55803,5.8292},{"Li","Ca",1500,8.31471,10.121}
+    };
+    for(const auto& [x,y,t,n1,n2]:pairs) {
+        auto job=parse_dos("<Noion>P=.1,T="+std::to_string(t)+",["+x+"]=1,["+y+"]=1,[Ar]=1,MX1=k*"+x+",k*"+y+";");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        const auto& state=direct_state(report.points.at(0));
+        check(report.job.mx_catalog && state.max_kkt_residual<1e-8 &&
+              std::abs(amount(state,x+"(c)")-n1)<.002 && std::abs(amount(state,y+"(c)")-n2)<.002,
+              "MX solid/liquid reference or binary amount differs from DOSBox");
+    }
     // Mn/Fe/Ni is the three-member MX2 example in the ASTRA manual.
     // DOSBox prints the mole fraction of an MX2 component with PrM.
     for(const std::string mode:{"Noion","Ion"})for(bool volume:{false,true})for(bool copper:{false,true}) {

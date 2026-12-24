@@ -56,18 +56,21 @@ std::string bas_phase(const Species& row,double lo,double hi,const CalculationBu
     // The full pinned NASA file has contiguous solid records up to
     // melting, including the solid/solid joins of Fe, Mn and Ni. Both
     // phases include the melting point. See data/PROVENANCE.md.
-    struct Metal { const char* formula; const char* symbol; double melting_K; };
-    static constexpr Metal metals[]{
-        {"AG","Ag",1235.08},{"CU","Cu",1358.},{"FE","Fe",1809.},
-        {"MN","Mn",1519.},{"NI","Ni",1728.}
+    struct ElementPhase {
+        const char* formula;
+        const char* symbol;
+        double minimum_K,melting_K,maximum_K;
     };
-    for(const auto& metal:metals) {
-        if(formula!=metal.formula)continue;
+    static constexpr ElementPhase limits[]{
+#include "nasa_element_phases.inc"
+    };
+    for(const auto& ref:limits) {
+        if(formula!=ref.formula)continue;
         ElementVector atoms{};
-        atoms[element_index(metal.symbol).value()]=1;
-        if(row.atoms!=atoms)return {};
-        if(lo>=300. && hi<metal.melting_K)return "solid";
-        if(lo>metal.melting_K && hi<=6000.)return "liquid";
+        atoms[element_index(ref.symbol).value()]=1;
+        if(row.atoms!=atoms)continue; // Co and C1O have the same normalized spelling.
+        if(lo>=ref.minimum_K && hi<ref.melting_K)return "solid";
+        if(lo>ref.melting_K && hi<=ref.maximum_K)return "liquid";
         return {};
     }
     std::string phase;
@@ -75,20 +78,13 @@ std::string bas_phase(const Species& row,double lo,double hi,const CalculationBu
         if(budget)budget->checkpoint();
         if(!ref.condensed || ref.charge || ref.atoms!=row.atoms ||
            spelling(ref.name.substr(0,ref.name.find('(')))!=formula)continue;
-        // Use the liquid record above to verify the formula and atom counts.
-        // The pinned Si(cr) record has only one valid interval. The three
-        // adjacent silica polymorphs cover one continuous solid range
-        // (joins at 848 and 1200 K). No solid coefficients enter this catalog.
-        if(ref.name=="Si(L)" || ref.name=="SiO2(L)") {
-            const bool silicon=ref.name=="Si(L)";
-            const double lower=silicon?298.15:300.;
-            const double melting=silicon?1690.:1996.;
-            if(lo<=melting) {
-                // Both solid and liquid records include the melting point.
-                if(!phase.empty() || lo<lower || hi>=melting)return {};
-                phase="solid";
-                continue;
-            }
+        // Three adjacent silica polymorphs cover a single solid
+        // range (joins at 848 and 1200 K). The liquid record above
+        // verifies the formula and atom counts.
+        if(ref.name=="SiO2(L)" && lo<=1996.) {
+            if(!phase.empty() || lo<300. || hi>=1996.)return {};
+            phase="solid";
+            continue;
         }
         if(std::none_of(ref.intervals.begin(),ref.intervals.end(),[&](const auto& range){
             return range.maximum_K>=lo && range.minimum_K<=hi;

@@ -13,9 +13,9 @@ $files = @(
   'src/phase_balances.hpp', 'src/phase_balances.cpp',
   'src/dos_parser.hpp', 'src/dos_report.cpp', 'src/dos_report.hpp', 'src/elements.hpp', 'src/equilibrium.cpp',
   'src/entropy_balance.hpp', 'src/fixed_charge_check.hpp', 'src/trace_probes.hpp', 'src/grid_view.hpp', 'src/gui.cpp', 'src/hp.cpp', 'src/material.cpp', 'src/material.hpp',
-  'src/nasa_data.inc', 'src/atomic_masses.inc', 'src/astra_atomic_masses.inc', 'src/phase_grid.cpp', 'src/phase_grid.hpp', 'src/ps.cpp', 'src/ps.hpp', 'src/relaxation.cpp',
+  'src/nasa_data.inc', 'src/nasa_element_phases.inc', 'src/atomic_masses.inc', 'src/astra_atomic_masses.inc', 'src/phase_grid.cpp', 'src/phase_grid.hpp', 'src/ps.cpp', 'src/ps.hpp', 'src/relaxation.cpp',
   'src/relaxation.hpp', 'src/segment_search.cpp', 'src/segment_search.hpp', 'src/segment_execute.cpp', 'src/segment_execute.hpp', 'src/segment_report.cpp', 'src/segment_report.hpp', 'src/series.cpp', 'src/species_catalog.cpp', 'src/species_catalog.hpp',
-  'src/thermo.cpp', 'src/thermo.hpp', 'src/uv.cpp', 'src/vs.cpp', 'src/vs.hpp', 'src/transport.cpp', 'src/transport.hpp', 'src/ideal_equilibrium.cpp', 'src/ideal_equilibrium.hpp', 'src/ion_ideal_equilibrium.cpp', 'src/ion_ideal_equilibrium.hpp', 'src/mx_saturation.hpp', 'src/mx_resolver.cpp', 'src/mx_resolver.hpp', 'src/mx_ps.cpp', 'src/mx_ps.hpp', 'src/mx_tv.cpp', 'src/mx_tv.hpp',
+  'src/thermo.cpp', 'src/thermo.hpp', 'src/uv.cpp', 'src/vs.cpp', 'src/vs.hpp', 'src/transport.cpp', 'src/transport.hpp', 'src/ideal_equilibrium.cpp', 'src/ideal_equilibrium.hpp', 'src/ion_ideal_equilibrium.cpp', 'src/ion_ideal_equilibrium.hpp', 'src/mx_saturation.hpp', 'src/mx_fixed_gas.hpp', 'src/mx_resolver.cpp', 'src/mx_resolver.hpp', 'src/mx_ps.cpp', 'src/mx_ps.hpp', 'src/mx_tv.cpp', 'src/mx_tv.hpp',
   'src/transport_data.cpp', 'src/transport_data.hpp', 'src/transport_data.inc',
   'src/empirical_mx.hpp', 'src/empirical_mx.cpp', 'tests/empirical_mx_tests.cpp', 'tests/empirical_mx_test_hook.hpp', 'tests/empirical_mx_cantera.py',
   'src/empirical_mx_inverse.hpp', 'src/empirical_mx_inverse.cpp', 'tests/empirical_mx_inverse_tests.cpp', 'tests/empirical_mx_inverse_test_hook.hpp', 'tests/empirical_mx_inverse_cantera.py',
@@ -93,6 +93,19 @@ foreach ($relative in $files) {
     $current = Join-Path $current $part
     if ((Get-Item -LiteralPath $current -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
       throw "Links are not accepted in the source export: $relative"
+    }
+  }
+}
+# Check local C++ dependencies against the reviewed list. Never add
+# unlisted files to the archive automatically.
+foreach ($relative in $files) {
+  if ($relative -notmatch '^(src|tests)/[^/]+\.(cpp|hpp|inc)$') { continue }
+  $folder = $Matches[1]
+  $source = [IO.File]::ReadAllText((Join-Path $root $relative))
+  foreach ($include in [regex]::Matches($source, '(?m)^\s*#\s*include\s+"([\w.-]+)"')) {
+    $name = $include.Groups[1].Value
+    if (-not $seen.Contains("$folder/$name") -and -not $seen.Contains("src/$name")) {
+      throw "Source export is missing $name included by $relative"
     }
   }
 }
