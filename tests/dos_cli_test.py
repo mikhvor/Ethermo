@@ -3449,13 +3449,47 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         assert any(a["name"]=="C(gr)" and a["amount_mol"]>0 for a in exit_state["species"])
     # The liquid sodium fit starts above 300 K. All sampled states needed
     # for the frozen section are inside its own data interval.
-    for tfr,expected in ((1200,1188.59745),(1190,1184.70204),(1100,1180.87824)):
+    for tfr,expected in ((1200,1188.59745),(1190,1184.70204),(1100,1180.87824),(350,1180.87824)):
         mixed=f"<Noion<Frex>P=2,T=1200,Tfr={tfr},PA=1.2,(90%Na),(10%Ar);"
         p,=parsed(job(mixed),3)["points"]
         assert p["status"]=="partial" and not p.get("error")
         s,=p["nozzle"]["sections"]
         assert (s.get("model")=="frozen")==(tfr>=1190)
         assert abs(s["exit_state"]["temperature_K"]-expected)<.002
+        if tfr==350:
+            assert p["nozzle"]["freeze_temperature"]["temperature_K"] is None
+            assert any("Na(L)" in w and "Tfr" in w for w in p["warnings"])
+            assert any(x["name"]=="Na(L)" and x["amount_mol"]>0 for x in s["exit_state"]["species"])
+    # The gas maximum can occur before any liquid is stable. Check
+    # both the approach to the throat and the local sound speed probes.
+    for temp,throat_T,exit_T in ((1800,1509.115,764.715),(2700,2085.298,973.334)):
+        gas=f"<Noion<Frex>P=2,T={temp},FOTH=2,(90%Na),(10%Ar);"
+        p,=parsed(job(gas),3)["points"]
+        assert p["status"]=="partial" and any("Между пробами" in w for w in p["warnings"])
+        throat,out=p["nozzle"]["sections"]
+        for section,t in ((throat,throat_T),(out,exit_T)):
+            assert abs(section["exit_state"]["temperature_K"]-t)<.02
+            assert {a["name"] for a in section["exit_state"]["species"]}=={"Na","Na2","Ar"}
+    edge="<Noion<Frex>P=.01,T=1336,PA=KP,(90%Na),(10%Ar),DEL=Na2;"
+    p,=parsed(job(edge),3)["points"]
+    assert abs(p["nozzle"]["sections"][0]["exit_state"]["temperature_K"]-1001.8)<.5
+    assert any("300 К" in w for w in p["warnings"])
+    # For gas-only Tfr the lower pressure samples share the throat
+    # deadline. A 300 K freeze need not actually occur by the exit.
+    cold_gas="<Noion<Frex>P=.2,T=1100,Tfr=1000,FOTH=2,(100%Ar);"
+    p,=parsed(job(cold_gas),0)["points"]
+    assert abs(p["nozzle"]["sections"][-1]["exit_state"]["temperature_K"]-376.465)<.01
+    assert all(any(marker in w for w in p["warnings"]) for marker in ("300 К","0,1%"))
+    assert parsed(job(cold_gas,"--t-min","1000","--t-max","4000"),3)["status"]=="failed"
+    for src,expected in (("T=1360,Tfr=1030,PA=KP,(100%Ar)",1019.997),
+                         ("T=2000,Tfr=300,FOTH=6,(100%Ar)",302.242),
+                         ("T=2000,Tfr=2500,FOTH=2,(50%H2),(50%O2)",1156.702)):
+        p,=parsed(job("<Noion<Frex>P=.2,"+src+";"),0)["points"]
+        assert abs(p["nozzle"]["sections"][-1]["exit_state"]["temperature_K"]-expected)<.02
+    for extra in ("", "<NoSol"):
+        gas=f"<Noion<Frex{extra}>P=.2,T=2000,Tfr=1500,PA=.005,(100%Ar);"
+        p,=parsed(job(gas),0)["points"]
+        assert abs(p["nozzle"]["sections"][0]["exit_state"]["temperature_K"]-457.305)<.01
     # Between the last cold pressure and the first regular probe there
     # are valid roots just above the agreed 300 K lower limit.
     argon="<Noion<Frex>P=.2,T=2000,{},(100%Ar);"

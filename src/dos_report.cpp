@@ -1567,10 +1567,14 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 const bool check_path=automatic && job.frozen_nozzle && &data==&nasa_species();
                 const bool cold_side=check_path && condensed_chamber && (has_throat || has_tfr) &&
                                      select_frozen_cooling_phases(inlet,chamber,data);
-                const auto check_candidates=[&](double minimum_K,double maximum_K) {
+                const auto select_interval=[&](double minimum_K,double maximum_K) {
                     auto interval_candidates=job.ionized ? automatic_ion_candidates(free_elements,minimum_K,maximum_K,selection,result.excluded_species,active_budget,&data,result.fixed_species)
                                                          : automatic_candidates(free_elements,minimum_K,maximum_K,false,selection,active_budget);
                     apply_exclusions(interval_candidates);
+                    return interval_candidates;
+                };
+                const auto check_candidates=[&](double minimum_K,double maximum_K) {
+                    const auto interval_candidates=select_interval(minimum_K,maximum_K);
                     if(std::set<std::string>(interval_candidates.begin(),interval_candidates.end())!=std::set<std::string>(inlet.candidates.begin(),inlet.candidates.end()))
                         throw std::runtime_error("Сопло: набор веществ камеры не покрывает весь интервал температур");
                 };
@@ -1597,6 +1601,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                         validate_ps_species_intervals(find_species(data,name),lower_K,opts.t_max);
                     }
                 };
+                bool checked_gas_path=false;
                 const bool sequential=!job.frozen_nozzle && !has_tfr && !has_ratio;
                 if(sequential) point.nozzle_condition_requests=nozzle_conditions;
                 std::vector<DosNozzleSection> sections;sections.reserve(has_ratio?job.nozzle_ratio_conditions.size():nozzle_conditions.size());
@@ -1703,7 +1708,40 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                     } else for(const auto& pressure:nozzle_conditions)if(pressure)
                         targets.push_back({FrozenThroatTargetKind::pressure_Pa,*pressure*1e6});
                     auto frozen=frozen_sections([&](const NozzleRequest& q,FrozenFlowOptions options) {
-                        return solve_nozzle_frozen_throat_sections(q,targets,data,options);
+                        if(!check_path || condensed_chamber || gas_only_feed(selection,point_elements,*active_budget))
+                            return solve_nozzle_frozen_throat_sections(q,targets,data,options);
+                        // The cold end of the pressure scan can condense even
+                        // though the composition freezes before that point.
+                        auto gas=q;
+                        auto& names=gas.chamber.candidates;
+                        names.erase(std::remove_if(names.begin(),names.end(),[&](const auto& name){
+                            return find_species(data,name).condensed;
+                        }),names.end());
+                        auto estimate=solve_nozzle_frozen_throat_sections(gas,targets,data,options);
+                        const auto& throat=estimate.throat.state;
+                        const double lo=throat.exit.tp_result.temperature_K;
+                        bool possible=false;
+                        for(const auto& species:selection) {
+                            active_budget->checkpoint();
+                            if(species.synthetic || (!job.ionized && species.charge) ||
+                               !dos_species_compatible(species.atoms,point_elements))continue;
+                            if(std::none_of(species.intervals.begin(),species.intervals.end(),[&](const auto& fit){
+                                return fit.maximum_K>=lo && fit.minimum_K<=gas.chamber.temperature_K;
+                            }))continue;
+                            if(species.condensed)possible=true;
+                            else if(std::find(names.begin(),names.end(),species.name)==names.end())
+                                throw std::runtime_error("Frex. На пути к горлу меняется набор газов. "+species.name);
+                        }
+                        if(possible) {
+                            if(options.automatic_bounds && lo<=gas.minimum_K)gas.minimum_K=300;
+                            options.search->check_gas_throat(gas,throat,data,select_interval,options.automatic_bounds);
+                            if(gas.chamber.temperature_K==chamber.temperature_K && options.search==&search) {
+                                checked_gas_path=true;
+                                point.partial_frozen_nozzle=true;
+                                search.warn("Частичный результат Frex. Равновесие с возможными конденсатами проверено в камере, в горле и в пробах давления между ними. Между пробами и после замораживания фазовое равновесие не проверено.");
+                            }
+                        }
+                        return estimate;
                     });
                     const auto& critical=frozen.throat;
                     auto throat_state=critical.state;
@@ -1855,7 +1893,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 }
                 // Equilibrium candidates must cover the path to the freeze
                 // point. Downstream the quantities of all phases are fixed.
-                if(check_path || (job.frozen_nozzle && condensed_chamber && automatic && default_range)) {
+                if((check_path && !checked_gas_path) || (job.frozen_nozzle && condensed_chamber && automatic && default_range)) {
                     double lowest=chamber.temperature_K;
                     if(point.freeze_temperature_info && point.freeze_temperature_info->temperature_K)
                         lowest=std::min(lowest,*point.freeze_temperature_info->temperature_K);
@@ -5791,7 +5829,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 // NoSol copies NASA gases unchanged. Check the original feed
                 // before DEL, since a liquid snapshot cannot be extended here.
                 const bool unchanged_gases=&data==&nasa_species() ||
-                    (nosol_from_nasa && (gas_nozzle || (automatic && job.frozen_nozzle && !has_tfr)) &&
+                    (nosol_from_nasa && (gas_nozzle || (automatic && job.frozen_nozzle)) &&
                      gas_only_feed(nasa_species(),point_elements,*active_budget));
                 execute_dos_nozzle(point,job,opts,cold_chamber,gas_nozzle,unchanged_gases,data,result,point_elements,free_elements,
                                    selection,automatic,has_tfr,has_throat,has_ratio,nozzle_conditions,active_budget,apply_exclusions);

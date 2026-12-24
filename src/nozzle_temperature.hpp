@@ -10,5 +10,9 @@ struct FrozenSearch {
     using Selection=std::function<std::vector<std::string>(double,double)>;
     HPResult chamber(const HPRequest&,const std::vector<Species>&,const Selection& select={});
     PSResult equilibrium(const PSRequest&,const std::vector<Species>&);
+    // A gas-only estimate is provisional until the equilibrium including
+    // all compatible phases agrees on the path from the chamber.
+    void check_gas_throat(NozzleRequest,const NozzleResult&,const std::vector<Species>&,
+                          const Selection& select,bool automatic_bounds);
 };
 }
