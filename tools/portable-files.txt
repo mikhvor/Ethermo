@@ -34,6 +34,7 @@ examples/sodium-ion.inp
 examples/sodium-potassium.inp
 examples/sodium-potassium-fix.inp
 examples/magnesium-nickel-aluminum.inp
+examples/twenty-elements.inp
 examples/copper-ion-fix.inp
 examples/argon-helium-ion-fix.inp
 examples/silicon-oxygen-traces.inp
