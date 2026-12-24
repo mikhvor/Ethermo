@@ -999,6 +999,36 @@ void check_incomp_tables(const std::filesystem::path& path={}) {
               manual.points[1].error.find("Xe2")!=std::string::npos,
               "fallback lost the warning or silently dropped requested Xe2 for Xe");
     }
+    // K2 requires NASA. Xe2 is known only in BAS but has already been
+    // excluded. A manual list must behave like the same list without Xe2.
+    for(const std::string coords:{"P=.1,T=1500,2000","P=.1,I=400","V=.1,U=150","V=.1,S=2.8"}) {
+        const auto text="<Noion<Incomp>"+coords+
+            ",(50%Xe),(50%Ar),DEL=Xe9,Xe2,K2;\nHe,200,6000,40,5,0,0,0,0,0,0;\nEND";
+        const auto manual=run(text,{"Ar","Xe","Xe2"});
+        const auto control=run(text,{"Ar","Xe"});
+        check(manual.excluded_species==std::vector<std::string>{"Xe2","K2"} &&
+              manual.points.size()==control.points.size() && !manual.points.empty(),"mixed DEL lost BAS identities");
+        for(std::size_t i=0;i<manual.points.size();++i) {
+            const auto& pt=manual.points[i];
+            check(!pt.incomp_bas && pt.error.empty() && pt.candidates==control.points[i].candidates &&
+                  pt.candidates==std::vector<std::string>{"Ar","Xe"} && (pt.output || pt.uv_result || pt.vs_result),
+                  "excluded BAS-only gas blocked a manual Incomp calculation on NASA");
+        }
+    }
+    {
+        const auto report=run("<Noion<Incomp>P=.1,I=1500,2400,(N0%Xe),(50%Ar),N0=50,0,DEL=Xe9,Xe2;\n"
+                              "He,200,6000,40,5,0,0,0,0,0,0;\nEND");
+        check(report.points.size()==4,"lost Incomp hint grid");
+        for(std::size_t i:{0,1,3}) {
+            const auto& pt=report.points[i];
+            const auto& hint=pt.temperature_hint;
+            check(!pt.error.empty() && pt.incomp_bas && hint && hint->nasa_fallback==(i==1) &&
+                  warned(pt,"NASA")==bool(i==1) && warned(pt,"DEL=Xe2")==bool(i==1) && !warned(pt,"DEL=Xe9"),
+                  "Incomp temperature hint lost the change of base or the skipped DEL");
+        }
+        check(std::abs(report.points[1].temperature_hint->temperature_K-7370.4252)<.01 &&
+              !report.points[2].temperature_hint && report.points[2].output,"unexpected Incomp hint temperature");
+    }
     for(const std::string mode:{"Noion","Ion"})for(const std::string axis:{"P=.1","V=1"}) {
         const auto prefix="<"+mode+"<Incomp>"+axis+",T=";
         const std::string xenon=",[Xe]=1,[Ar]=1,FIX=Xe2-.1;\nXe02,800,9500,50,5,0,0,0,0,0,-20000;\nEND";

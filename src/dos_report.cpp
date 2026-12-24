@@ -1125,6 +1125,7 @@ void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosR
                 job.inverse_bas_species ? *job.inverse_bas_species : inactive;
             if(std::none_of(data.begin(),data.end(),gas) && std::any_of(original.begin(),original.end(),gas)) {
                 catalog=&original;
+                result.missing_nasa_exclusions.push_back(excluded.source_name);
                 result.warnings.push_back("DEL="+excluded.source_name+
                     " пропущено при переходе на NASA. В этой базе нет такого газа.");
             }
@@ -2034,6 +2035,13 @@ public:
         throw std::runtime_error("Unknown or unavailable species: " + name);
     }
 
+    void validate_candidates(const std::vector<std::string>& requested) const {
+        // An effective DEL can refer to a BAS-only gas on a NASA fallback.
+        // Validate every surviving name, just as candidates_for does per feed.
+        for(const auto& label:requested)
+            if(!excluded_.count(candidate_name(label)))(void)candidate_atoms(label);
+    }
+
     std::vector<std::string> candidates_for(const std::vector<std::string>& requested, const ElementVector& input_elements) const {
         std::vector<std::string> result;
         for (const auto& label : requested) {
@@ -2572,7 +2580,7 @@ static SegmentAttempt solve_mx_segments(const DosJob& job,DosPoint& point,double
 std::unique_ptr<SegmentAttempt> solve_astra_segments(const SegmentPointInput& input,double lo,double hi,
         const std::vector<Species>& data,const CalculationBudget* budget,const std::string& source,
         const std::vector<const Species*>& required,DosPoint& point,
-        const std::function<void(DosPoint&,double)>& check_source={}) {
+        const std::function<void(DosPoint&,double)>& check_source={},std::string* boundary_values=nullptr) {
     SegmentExecutionLimits limits;
     if (source!="ASTRA.BAS") {
         // A nested replacement can split an existing interval in three.
@@ -2709,7 +2717,40 @@ std::unique_ptr<SegmentAttempt> solve_astra_segments(const SegmentPointInput& in
         if(attempt.status!=SegmentAttemptStatus::root || !covered(inverse_state(attempt).temperature_K))continue;
         roots.push_back({nullptr,&attempt});
     }
-    if(roots.empty())return {};
+    if(roots.empty()) {
+        // Never suggest a temperature by extrapolating a private fit.
+        // Show only checked values inside the common data range. An
+        // automatic V,U retry replaces the values from the first pass.
+        if(boundary_values)boundary_values->clear();
+        if(boundary_values && search.stop_reason==segment_search_finished && attempts.boundaries.size()>=plan.boundaries.size()) {
+            const auto n=plan.boundaries.size();
+            std::size_t first=n,last=n;
+            for(std::size_t i=0;i<n;++i) {
+                if(budget)budget->checkpoint();
+                const auto& attempt=attempts.boundaries.at(i);
+                if(attempt.status!=SegmentAttemptStatus::failed || !attempt.unmatched_property_SI ||
+                   !covered(plan.boundaries[i].temperature_K))continue;
+                if(first==n)first=i;
+                last=i;
+            }
+            if(first!=n) {
+                const bool entropy=input.mode==SegmentMode::ps || input.mode==SegmentMode::vs;
+                const char* symbol=entropy?"S":input.mode==SegmentMode::uv?"U":"I";
+                const char* unit=entropy?" кДж/(кг·К)":" кДж/кг";
+                std::ostringstream details;
+                details.imbue(std::locale::classic());
+                details<<std::setprecision(12)<<" Задано "<<symbol<<" = "
+                       <<(entropy?input.target_entropy_J_per_K:input.target_energy_J)/1000<<unit<<".";
+                for(const auto i:{first,last}) {
+                    details<<" При "<<plan.boundaries[i].temperature_K<<" К получено "<<symbol<<" = "
+                           <<*attempts.boundaries[i].unmatched_property_SI/1000<<unit<<".";
+                    if(first==last)break;
+                }
+                *boundary_values=details.str();
+            }
+        }
+        return {};
+    }
     std::sort(roots.begin(),roots.end(),[](const auto& a,const auto& b){return a.temperature()<b.temperature();});
     const auto table_edge=[&](const LocalRoot& root) {
         if(!root.edge)return false;
@@ -2945,7 +2986,9 @@ std::unique_ptr<SegmentAttempt> solve_table_point(AstraPointCatalog& catalog,con
         if(resolved.job.ionized && resolved.job.astra_overlay_database)
             record_ion_overlay(checked,direct,t,active_fixed,budget);
     };
-    auto root=solve_astra_segments(input,opts.t_min,opts.t_max,requested.empty() ? data : selection,budget,source,required,point,check_source);
+    std::string boundary_values;
+    auto* diagnostic=resolved.job.astra_user_database ? &boundary_values : nullptr;
+    auto root=solve_astra_segments(input,opts.t_min,opts.t_max,requested.empty() ? data : selection,budget,source,required,point,check_source,diagnostic);
     if(!root && opts.uv_temperature_auto && !input.allow_fixed_condensate_volume) {
         // The extra V,U pass must follow the same rows and gap rules.
         double lo=std::numeric_limits<double>::infinity(),hi=0;
@@ -2968,11 +3011,12 @@ std::unique_ptr<SegmentAttempt> solve_table_point(AstraPointCatalog& catalog,con
             // species so their exterior fits cover the new trial range.
             selection=catalog.inverse_catalog(lo,hi);
             required=catalog.required_at_solution(selection,relevant,mandatory,complete_fix);
-            root=solve_astra_segments(input,lo,hi,selection,budget,source,required,point,check_source);
+            root=solve_astra_segments(input,lo,hi,selection,budget,source,required,point,check_source,diagnostic);
             if(root) point.warnings.push_back("V,U рассчитано при автоматическом расширении границ поиска по таблицам задания.");
         }
     }
-    if(!root)throw std::runtime_error(source+": в доступных интервалах и на их границах решение не подтверждено. Проверьте диапазон температур и данные веществ.");
+    if(!root)throw std::runtime_error(source+": в доступных интервалах и на их границах решение не подтверждено."+
+        boundary_values+" Проверьте диапазон температур и данные веществ.");
     return root;
 }
 
@@ -3619,15 +3663,12 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 if(!seen.insert(astra_catalog->candidate_name(name)).second)
                     throw std::runtime_error("Duplicate candidate: "+name);
         }
-        if (astra_series || inverse_table) {
-            for (const auto& name : opts.candidates) (void)astra_catalog->candidate_atoms(name);
-        }
+        if(astra_series || inverse_table || private_flow)astra_catalog->validate_candidates(opts.candidates);
         if (inverse_table || private_flow) {
             user_point_data=astra_catalog->inverse_catalog(opts.t_min,opts.t_max);
             if(private_flow) {
                 // Compile all fits once. Temperatures change downstream, even
                 // for a single chamber with a specified inlet temperature.
-                for(const auto& name:opts.candidates)(void)astra_catalog->candidate_atoms(name);
                 if(private_shock || !astra_series) {
                     for(const auto& row:user_point_data)
                         if(row.condensed && dos_species_compatible(row.atoms,job.elements))
@@ -5864,9 +5905,15 @@ static void suggest_temperature_ranges(DosResult& result,const DosJob& job,const
                 const double t=solved_temperature(point);
                 if(!(t>=retry.t_min && t<=retry.t_max) || (t>=opts.t_min && t<=opts.t_max))continue;
                 auto& original=result.points[point.index];
-                original.temperature_hint=DosPoint::TemperatureHint{lo,hi,t,fallback};
-                if(fallback)
-                    original.warnings.push_back("При повторе с предложенными границами вместо ASTRA.BAS используется NASA для всего задания. Состав и свойства могут отличаться.");
+                const bool overlay_switch=result.job.astra_overlay_database && original.incomp_bas && !point.incomp_bas;
+                original.temperature_hint=DosPoint::TemperatureHint{lo,hi,t,fallback || overlay_switch};
+                if(fallback || overlay_switch) {
+                    original.warnings.push_back(overlay_switch ?
+                        "При повторе с предложенными границами основа Incomp меняется с ASTRA.BAS на NASA. Строки дополнения сохраняют приоритет. Состав и свойства могут отличаться." :
+                        "При повторе с предложенными границами вместо ASTRA.BAS используется NASA для всего задания. Состав и свойства могут отличаться.");
+                    for(const auto& name:checked.missing_nasa_exclusions)
+                        original.warnings.push_back("При повторе с предложенными границами DEL="+name+" будет пропущено. В NASA нет такого газа.");
+                }
                 if(volume_with_fixed_condensate(job) && lo==700 && hi==1900)
                     original.error+=" При округлении исходных данных решение может оказаться ниже 1000 К. Проверен диапазон 700–1900 К.";
             }

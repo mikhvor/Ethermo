@@ -120,6 +120,28 @@ def check_dimer(path, directive, end):
     run(path, job("P=.1,I=2854.23"), candidates="Ar,He,Ar2,Ar2", error=("Duplicate", "Ar2"))
 
 
+def check_unmatched_boundaries(path):
+    for coord,axis,lower,upper in (("P=.1","I","628.41694","837.88925"),
+                                   ("V=1","U","378.65837","504.87783"),
+                                   ("P=.1","S","3.08184","3.23249"),
+                                   ("V=1","S","2.89133","2.98211")):
+        text = source("Inbibl","ENDEND",f"{coord},{axis}=99800","[Ar]=1",{"Ar":(1,35,0)})
+        run(path,text,limits=("1200","1600"),
+            error=(f"Задано {axis} = 99800",f"При 1200 К получено {axis} = {lower}",
+                   f"При 1600 К получено {axis} = {upper}", "кДж/(кг·К)" if axis=="S" else "кДж/кг"))
+    # Automatic V,U extends the interval. Report the last verified limits
+    # only, without using the DOS extrapolation above the top of the table.
+    text = source("Incomp","ENDEND","V=1,U=0",
+                  "FUEL=(H2[5000]),OX=(O2[5000]),ALPHA=.5,1,2",{"H2":(1,35,0),"O2":(1,35,0)})
+    path.write_bytes(text.encode("cp866"))
+    proc = subprocess.run([EXE, "--dos-file", path], capture_output=True, timeout=30)
+    assert proc.returncode==3
+    a,b,c = json.loads(proc.stdout)["points"]
+    assert a["status"]==b["status"]=="ok" and c["status"]=="error" and "result" not in c
+    assert "Задано U = 5000" in c["error"] and "При 6000 К получено U = 4447.09" in c["error"]
+    assert "При 4000 К" not in c["error"] and "При 300 К" in c["error"]
+
+
 def check_absent_gas(path, directive, end):
     # NASA knows He, but a private catalog without He must not resolve
     # the name against NASA. The remaining exclusions still take effect.
@@ -693,6 +715,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-private-fix-") as directory:
         check_absent_gas(job_file, mode, marker)
         check_phase_exclusion(job_file, mode, marker)
         check_full_manual(job_file, mode, marker)
+    check_unmatched_boundaries(job_file)
     check_ion_exclusion(job_file)
     check_fixed_coverage(job_file)
     check_fixed_pair(job_file)

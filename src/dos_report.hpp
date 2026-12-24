@@ -142,6 +142,8 @@ struct DosResult {
     std::vector<AstraOverlayEntry> astra_overlays;
     std::vector<std::string> warnings;
     std::vector<std::string> excluded_species;
+    // Effective BAS exclusions with no gas in the alternate NASA catalog.
+    std::vector<std::string> missing_nasa_exclusions;
     std::vector<std::pair<std::string,double>> fixed_species;
     // One entry per DOS constraint. The first phase represents an inventory
     // only, the physical phase used by a solver depends on temperature.
