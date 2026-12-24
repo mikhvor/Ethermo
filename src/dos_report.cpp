@@ -78,6 +78,12 @@ bool padded_equilibrium_row(std::string_view report, std::size_t input_end, std:
     if ((line.size() != 77 && line.size() != 49) || line[8] != '\0') return false;
     constexpr std::string_view si_title="Характеристики равновесия - СИ";
     constexpr std::string_view te_title="Характеристики равновесия - техн";
+    // The SI heading for a nozzle carries a fixed mixed-script suffix.
+    const auto si_heading=[&](std::string_view row) {
+        const auto title=trim_report_line(row);
+        return title==si_title || title=="Характеристики равновесия - СИ       (кp.ceчeниe)" ||
+               title=="Характеристики равновесия - СИ       (выx.ceчeниe)";
+    };
     const auto number = [](std::string_view row, std::size_t at, std::size_t limit, std::string_view label,
                            bool technical=false) {
         if (row.substr(at,label.size()) != label) return false;
@@ -174,7 +180,7 @@ bool padded_equilibrium_row(std::string_view report, std::size_t input_end, std:
            line.find_first_not_of(' ',end)!=21)return false;
         const auto pressure=previous(), heading=previous();
         const bool technical=trim_report_line(heading)==te_title;
-        if((!technical && trim_report_line(heading)!=si_title) || !pressure_row(pressure) || !energy_tail(line))
+        if((!technical && !si_heading(heading)) || !pressure_row(pressure) || !energy_tail(line))
             return false;
         if(technical && (!decimal || dot<10 || !((end==14 && (dot==10 || dot==11)) ||
            (end==15 && dot<=12) || (end==16 && (dot==12 || dot==13)))))return false;
@@ -232,7 +238,7 @@ bool padded_equilibrium_row(std::string_view report, std::size_t input_end, std:
     // all five rows with a missing first character in k" (NUL + dd.ddd).
     return energy.substr(0,8) == "      U=" && energy.find("M=") == 21 &&
            pressure.substr(0,8) == "      P=" && pressure.find("T=") == 21 &&
-           (technical || title==si_title || (dot==11 && end==15 && title=="Xapaктepиcтики paвновесия - СИ"));
+           (technical || si_heading(heading) || (dot==11 && end==15 && title=="Xapaктepиcтики paвновесия - СИ"));
 }
 void validate_report_padding(std::string_view report, std::size_t input_end) {
     for (auto pos = report.find('\0'); pos != report.npos; pos = report.find('\0',pos+1)) {

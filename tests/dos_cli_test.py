@@ -1130,7 +1130,13 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         restored = parsed(invoke(path, '--dos-report-input'), 0)
         assert restored == parsed(invoke(path), 0)
         assert restored['points'] == expected['points'] and '\0' not in restored['input']['source_text']
-        for damaged in (table.replace(heading, 'Примечание'), table.replace('k"=', 'k ='),
+        for label in ('кp.ceчeниe','выx.ceчeниe'):
+            nozzle_title=heading.rstrip()+'       ('+label+')   '
+            section=table.replace(heading,nozzle_title)
+            path.write_bytes(frame([source],section).encode(codec))
+            assert parsed(invoke(path),0)["points"]==expected["points"]
+        for damaged in (section.replace("выx.","xxx."),section.replace(" Mu="," XX="),
+                        table.replace(heading, 'Примечание'), table.replace('k"=', 'k ='),
                         table.replace(' P=', ' X='), table.replace(' T=', ' X='),
                         table.replace(' U=', ' X='), table.replace(' M=', ' X='),
                         short_ratio.replace('\x00.3545 ', '\x00.     '),
