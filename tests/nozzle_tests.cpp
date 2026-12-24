@@ -41,6 +41,30 @@ void check_nasa_join(NozzleRequest q) {
    ambiguous=text.find("5999.999")!=std::string::npos && text.find("6000.000")!=std::string::npos;
   }
   check(ambiguous,"lost one of two nozzle entropy roots");
+  auto limited=probe;
+  limited.minimum_K=5999.9994;
+  const double cold=ion?5999.99956355:5999.99957479;
+  const double hot=ion?6000.00040730:6000.00042547;
+  for(double maximum:{cold+2e-7,5999.9999,6000.,hot-2e-7}) {
+   limited.exit_maximum_K=maximum;
+   const auto lower=solve_nozzle(limited,data);
+   check(crossed(lower) && lower.chamber.temperature_K==9000 &&
+         std::abs(lower.exit.tp_result.temperature_K-cold)<1e-6 &&
+         lower.exit.tp_result.temperature_K<=maximum,"separate outlet interval lost the cold root");
+  }
+  limited.exit_maximum_K=cold-2e-7;
+  reject([&]{solve_nozzle(limited,data);});
+  limited.exit_maximum_K=hot+2e-7;
+  ambiguous=false;
+  try{solve_nozzle(limited,data);}catch(const NozzleTemperatureAmbiguity&){ambiguous=true;}
+  check(ambiguous,"upper outlet limit hid an admissible second root");
+  limited.minimum_K=cold+2e-7;
+  limited.exit_maximum_K=hot-2e-7;
+  reject([&]{solve_nozzle(limited,data);});
+  limited.exit_maximum_K=hot+2e-7;
+  const auto selected=solve_nozzle(limited,data);
+  check(!crossed(selected) && std::abs(selected.exit.tp_result.temperature_K-hot)<1e-6,
+        "explicit outlet interval lost the hot root");
   for(double minimum:{ion?5999.9995637:5999.9995749,5999.9999,std::nextafter(6000.,0.),6000.,6000.00001}) {
    probe.minimum_K=minimum;
    const auto upper=solve_nozzle(probe,data);
@@ -174,6 +198,12 @@ void run(){
  CalculationBudget other;bad=req;bad.budget=&other;bad.chamber.budget=&budget;reject([&]{solve_nozzle(bad,data);});
  auto solid=h;solid.name="H(s)";solid.condensed=true;solid.intervals[0].coefficients[7]=-100000;data.push_back(solid);bad=req;bad.chamber.candidates.push_back("H(s)");reject([&]{solve_nozzle(bad,data);});
  auto broken=h;broken.intervals[0].maximum_K=1500;auto upper=interval;upper.minimum_K=1500;upper.coefficients[8]=10;broken.intervals.push_back(upper);data={broken};reject([&]{solve_nozzle(req,data);});
+ // Restricting PA to the colder fit cannot bypass an unchecked join
+ // between that fit and the known chamber.
+ auto outlet=req;outlet.exit_maximum_K=1490;
+ reject([&]{solve_nozzle(outlet,data);});
+ outlet.exit_maximum_K=std::numeric_limits<double>::quiet_NaN();
+ reject([&]{solve_nozzle(outlet,{h});});
  data={h};auto plus=h;plus.name="H+";plus.charge=1;Species electron{"e-",{},false,{interval},false,0,"analytic",-1};data.push_back(plus);data.push_back(electron);
  bad=req;bad.chamber.ionized=true;bad.chamber.candidates={"H","H+","e-"};
  const auto ion=solve_nozzle(bad,data);check(ion.chamber.ionized&&ion.exit.tp_result.ionized&&std::abs(ion.exit.entropy_residual_J_per_K)<1e-5,"ion expansion");

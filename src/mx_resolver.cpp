@@ -117,6 +117,15 @@ std::string bas_phase(const Species& row,double lo,double hi,const CalculationBu
     }
     return phase;
 }
+// A singleton has no mixing term. Above the last known liquid
+// temperature BAS can test its stability as a pure phase, but the
+// phase identity is unknown and a positive amount cannot be accepted.
+bool requires_absence(const Species& row,double t) {
+    const auto formula=spelling(row.name.substr(0,row.name.find('(')));
+    if(formula!="K" && formula!="NA")return false;
+    const auto& liquid=find_species(nasa_species(),formula=="K"?"K(L)":"Na(L)");
+    return row.atoms==liquid.atoms && t>liquid.intervals.back().maximum_K;
+}
 bool conflict(const std::string& formula,const ElementVector& atoms,const std::string& name,const ElementVector& other,bool condensed,int charge,bool electron) {
     return condensed && charge==0 && !electron && atoms==other && source_formula(name)==formula;
 }
@@ -249,6 +258,8 @@ std::string mx_catalog_gap(const DosJob& job,const DosOptions& opts,const MXCata
             checkpoint();
             if(!covers(*found,lo,budget) || !covers(*found,hi,budget))
                 return "В ASTRA.BAS нет данных для "+c.source_name+" при заданной температуре.";
+            if(!inverse && !scope.overlay && !job.astra_overlay_database && group.components.size()==1 &&
+               !has_nonideal_mx(job) && requires_absence(*found,lo))continue;
             if(bas_phase(*found,lo,hi,budget).empty())
                 return "Для "+c.source_name+" из ASTRA.BAS не удалось однозначно определить фазу.";
         }
@@ -406,6 +417,10 @@ ResolvedDosMixtures resolve_dos_mixtures(const DosJob& job,double t,const Elemen
                bas_phase(chosen,t,phase_maximum_K.value_or(t),budget).empty())
                 throw std::runtime_error("MX Incomp: по NASA не удалось однозначно определить фазу "+component.source_name+".");
             if(!resolved_names.insert(chosen.name).second)throw std::runtime_error("Duplicate resolved MX species: "+chosen.name);
+            if(job.mx_catalog && &data==&job.mx_catalog->species && !job.astra_overlay_database &&
+               !job.hp && !job.uv && !job.ps && !job.vs && group.components.size()==1 &&
+               !has_nonideal_mx(job) && requires_absence(chosen,t))
+                result.require_absent.push_back(chosen.name);
             resolved.species.push_back(chosen.name);
             result.source_to_catalog.emplace_back(component.source_name,chosen.name);
             result.pure_candidates.erase(std::remove_if(result.pure_candidates.begin(),result.pure_candidates.end(),[&](const std::string& n){checkpoint();return n==chosen.name;}),result.pure_candidates.end());

@@ -789,9 +789,20 @@ static void load_direct_fuel_catalog(DosJob& job,const fs::path& file) {
     try {
         const auto path=dos_io_path(file.parent_path().parent_path() / "ASTRA.BAS");
         if(!catalog_exists(path))return fallback("Рядом с программой нет ASTRA.BAS.");
-        const auto feeds=bas_inventories(job);
+        const auto bytes=read_catalog(path);
         DosJob trial=job;
-        if(feeds.empty() || !install_neutral_bas(trial,read_catalog(path),feeds))
+        if(!job.exclusions.empty()) {
+            // A name unknown to NASA can still be a real BAS gas. Only
+            // use the unconstrained FUEL path if every DEL is absent.
+            std::vector<ElementVector> formulas;
+            for(const auto& entry:job.exclusions)formulas.push_back(entry.atoms);
+            const auto identities=exclusion_identities(job,bytes,formulas);
+            auto checked=skip_missing_gases(job,nasa_species(),nullptr,identities);
+            if(!checked || !direct_noion_fuel(*checked))return;
+            trial=std::move(*checked);
+        }
+        const auto feeds=bas_inventories(trial);
+        if(feeds.empty() || !install_neutral_bas(trial,bytes,feeds))
             return fallback("В ASTRA.BAS не хватает данных для состава.");
         job=std::move(trial);
     } catch(const std::runtime_error& e) {
@@ -968,6 +979,10 @@ void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
     if(file.empty())return;
     if(!job.mixtures.empty())return load_mx_catalog(job,file);
     if(direct_noion_fuel(job))return load_direct_fuel_catalog(job,file);
+    if(job.fuel && !job.exclusions.empty()) {
+        auto filtered=skip_missing_gases(job,nasa_species(),nullptr);
+        if(filtered && direct_noion_fuel(*filtered))return load_direct_fuel_catalog(job,file);
+    }
 
     const bool inverse=job.hp || job.uv || job.ps || job.vs;
     std::optional<std::string> snapshot_bytes;

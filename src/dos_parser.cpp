@@ -1580,12 +1580,6 @@ DosJob Parser::parse(const AstraHeader* catalog) {
                     ElementVector atoms{};
                     try { if(!electron)atoms=parse_formula_composition(formula,DosFormulaSyntax::astra); }
                     catch(const std::exception& e){fail(std::string("invalid DEL species: ")+e.what());}
-                    if(std::any_of(j.exclusions.begin(),j.exclusions.end(),[&](const DosExclusion& x){
-                        if(x.condensed!=condensed || x.charge!=charge || x.electron!=electron || x.atoms!=atoms)return false;
-                        if(electron)return true;
-                        const auto previous_start=(x.condensed || x.charge!=0)?x.source_name.find('*')+1:0;
-                        return upper(x.source_name.substr(previous_start))==upper(formula);
-                    }))fail("duplicate DEL species");
                     exclusion_positions.push_back(species_start);
                     j.exclusions.push_back({name,atoms,condensed,charge,electron});
                     if(j.exclusions.size()>20)fail("DEL supports at most 20 species");
@@ -1699,6 +1693,34 @@ DosJob Parser::parse(const AstraHeader* catalog) {
             fail(std::string("invalid DEL species: ")+e.what());
         }
     }
+    // Do this after validating every input field and its source position,
+    // before catalog selection or filtering disabled ions. Preserve order,
+    // phase, charge and the formula spelling that distinguishes isomers.
+    const auto first_only=[&](auto& entries,bool fixed) {
+        const auto label=[](const auto& entry) {
+            std::pair<std::string,std::vector<size_t>> key;
+            if(entry.electron)return key;
+            const auto start=entry.condensed || entry.charge ? entry.source_name.find('*')+1 : 0;
+            const auto formula=entry.source_name.substr(start);
+            key.first=formula_spelling(formula);
+            // C1O1Co and CoC1O have the same spelling and inventory.
+            parse_formula_composition(formula,DosFormulaSyntax::astra,&key.second);
+            return key;
+        };
+        for(auto it=entries.begin();it!=entries.end();) {
+            const auto first=std::find_if(entries.begin(),it,[&](const auto& seen) {
+                return seen.condensed==it->condensed && seen.charge==it->charge &&
+                       seen.electron==it->electron && seen.atoms==it->atoms && label(seen)==label(*it);
+            });
+            if(first==it) {++it;continue;}
+            j.warnings.push_back(std::string("Повтор ")+(fixed?"FIX=":"DEL=")+it->source_name+
+                " пропущен. Для "+first->source_name+
+                (fixed?" сохранено первое заданное количество.":" в списке DEL оставлена первая запись."));
+            it=entries.erase(it);
+        }
+    };
+    first_only(j.exclusions,false);
+    first_only(j.fixed_species,true);
     // Exclusions of already disabled ions have no effect on a feed.
     const bool inactive_only=!table_header && !j.ionized && j.fixed_species.empty() &&
         ordinary_dos_mode(j) && !j.exclusions.empty() &&
@@ -2144,10 +2166,9 @@ AstraHeader read_astra_header(const std::string& text, std::size_t end) {
         }
         --p;
     }
-    // Incomp in either position permits both endings. The marker itself
-    // selects a supplement (END) or a private table (ENDEND).
-    if(header.incomp)header.terminator=AstraRecordTerminator::end;
-    else if(header.inbibl)header.terminator=AstraRecordTerminator::endend;
+    // Both endings terminate Inbibl. Only an explicit Incomp directive
+    // allows END to turn the table into a supplement.
+    if(header.incomp || header.inbibl)header.terminator=AstraRecordTerminator::end;
     return header;
 }
 }
@@ -2214,8 +2235,8 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax,std::vector<siz
         job.warnings.push_back("Комментарий после строки условий пропущен.");
     }
     const auto extent = astra_job_catalog_extent(records,*header.terminator);
-    auto block = parse_astra_thermo_block(std::string(records.substr(0,extent)),*header.terminator,&job.warnings);
-    const bool overlay = block.terminator == AstraRecordTerminator::end;
+    auto block = parse_astra_thermo_block(std::string(records.substr(0,extent)),*header.terminator,&job.warnings,!header.incomp);
+    const bool overlay = header.incomp && block.terminator == AstraRecordTerminator::end;
     if(!job.mixtures.empty() && !overlay)throw std::runtime_error("MX: для определения фаз нужна основная база. Используйте Incomp с END.");
     auto& data = block.species;
     if(header.nosol) {
@@ -2279,7 +2300,8 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax,std::vector<siz
             throw std::runtime_error("Inbibl: для ионизации нужен положительный ион.");
         job.ionized=true;
     } else {
-        job.warnings.push_back("В частной базе ENDEND есть только нейтральные вещества. Ion не добавляет ионы и электроны из других баз.");
+        job.warnings.push_back(std::string("В частной базе ")+(block.terminator==AstraRecordTerminator::end?"END":"ENDEND")+
+            " есть только нейтральные вещества. Ion не добавляет ионы и электроны из других баз.");
     }
     if(!job.ionized && has_charged_fix(job))
         throw std::runtime_error("Inbibl/Incomp: charged FIX requires Ion model and charge carriers");

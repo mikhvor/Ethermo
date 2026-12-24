@@ -585,7 +585,10 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         assert neutral['input']['ionized'] is False
         assert neutral['points'] == custom['points'] and neutral['thermodynamic_data'] == custom['thermodynamic_data']
         assert any('ENDEND' in w and 'Ion' in w for w in neutral['warnings'])
-    assert job(inbibl.replace('ENDEND','END')).returncode==2
+    short_private=parsed(job(inbibl.replace('ENDEND','END')),3)
+    assert short_private['points']==custom['points'] and short_private['thermodynamic_data']==custom['thermodynamic_data']
+    hydrogen_only=parsed(job(inbibl.split('\nH2,')[0]+'\nEND'),3)
+    assert hydrogen_only['points'][0]['candidates']==['H']
     assert job(inbibl,'--dos-report-input').returncode==2
     extracted=parsed(job('Исходные данные\n'+inbibl,'--dos-report-input'),3)
     assert extracted['points'] == custom['points'] and extracted['thermodynamic_data'] == custom['thermodynamic_data']
@@ -1096,9 +1099,13 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         assert tampered['points'] == expected['points']
         abbreviated = parsed(job(echo.replace('<'+mode, '<'+mode[:3]), '--dos-report-input'), 3)
         assert abbreviated['points'] == expected['points']
+        if mode == 'Inbibl':
+            short_echo = catalog_echo(directives, conditions, rows, 'END', result_tail)
+            short = parsed(job(short_echo, '--dos-report-input'), 3)
+            assert short['points'] == expected['points'] and short['thermodynamic_data'] == expected['thermodynamic_data']
         for invalid in (
             catalog_echo(directives, conditions, [], end_marker, result_tail),
-            catalog_echo(directives, conditions, rows, 'END' if mode == 'Inbibl' else 'ENDE', result_tail),
+            catalog_echo(directives, conditions, rows, 'ENDE', result_tail),
             catalog_echo(directives, conditions, rows, '', result_tail),
             catalog_echo(directives, conditions, [rows[0].rsplit(',', 1)[0]], end_marker, result_tail),
             catalog_echo(directives, conditions, [], '', result_tail + '\r\n' + '\r\n'.join([*rows, end_marker])),
@@ -3844,6 +3851,26 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         assert "две температуры" in pair["error"] and "5999.9995" in pair["error"] and "6000.0004" in pair["error"]
         upper=parsed(job(near,"--t-min","6000","--t-max","9000"),0)["points"][0]["nozzle"]["sections"][0]
         assert 6000.00039<upper["exit_state"]["temperature_K"]<6000.00044
+        for limit in ("5999.9999","6000","6000.0002"):
+            cold=parsed(job(near,"--t-min","1000","--t-max",limit),0)["points"][0]
+            assert 5999.99955<cold["nozzle"]["sections"][0]["exit_state"]["temperature_K"]<5999.99959
+            assert any("границы температуры относятся к выходу" in w for w in cold["warnings"])
+        for lo,hi in (("1000","5999"),("5999.9998","6000.0002"),("6000.0006","9000")):
+            miss=parsed(job(near,"--t-min",lo,"--t-max",hi),3)["points"][0]
+            assert miss["status"]=="error" and "две температуры" not in miss["error"] and "nozzle" not in miss
+    he_pa="<Noion<Incomp>P=.2,T=2000,PA=.1,[He]=1;\nHe,200,6000,45,5,0,0,0,0,0,0;\nEND"
+    pa_bounds=("--t-min","700","--t-max","1600")
+    nozzle=parsed(job(he_pa,*pa_bounds),3)["points"][0]["nozzle"]
+    assert abs(nozzle["sections"][0]["exit_state"]["temperature_K"]-1518.407631)<.001
+    for directive,marker in (("Inbibl","END"),("Inbibl","ENDEND"),("Incomp","ENDEND")):
+        private_pa=he_pa.replace("Incomp",directive).replace("END",marker)
+        section=parsed(job(private_pa,*pa_bounds),3)["points"][0]["nozzle"]["sections"][0]
+        assert abs(section["exit_state"]["temperature_K"]-1518.407631)<.001
+        gap=private_pa.replace("200,6000","200,1700").replace(";\n"+marker,";\nHe,1800,6000,45,5,0,0,0,0,0,0;\n"+marker)
+        missing=job(gap,*pa_bounds)
+        assert missing.returncode==2 or parsed(missing,3)["points"][0]["status"]=="error"
+    clipped=job(he_pa.replace("6000","1700"),*pa_bounds)
+    assert clipped.returncode==2 or parsed(clipped,3)["points"][0]["status"]=="error"
     kp_source="<Noion>P=.2,T=2000,PA=KP,.1,KP,(100%N2);"
     kp_doc=parsed(job(kp_source,*nozzle_args),0)
     assert kp_doc["input"]["nozzle_conditions"]==["KP",.1,"KP"]
@@ -5258,8 +5285,16 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
             assert no_e["excluded_species"] == [{"input":alias, "resolved":"e-"}]
             assert no_e["points"] == control["points"]
     for duplicate in ("e-,ЭЛ.ГАЗ", "эл.газ,e-"):
-        bad = job(ar_grid+",DEL="+duplicate+";")
-        assert bad.returncode == 2 and not bad.stdout and b"duplicate DEL" in bad.stderr
+        once = parsed(job(ar_grid+",DEL="+duplicate.split(",")[0]+";"), 0)
+        twice = parsed(job(ar_grid+",DEL="+duplicate+";"), 0)
+        assert twice["points"] == once["points"] and twice["excluded_species"] == once["excluded_species"]
+        assert any("Повтор DEL=" in w for w in twice["warnings"])
+    fixed_base="<Noion>P=.1,T=3000,[H]=2,[O]=1,FIX=H-.1,"
+    once=parsed(job(fixed_base+"O-.3;"),0)
+    twice=parsed(job(fixed_base+"H01-.2,O-.3;"),0)
+    assert twice["points"]==once["points"] and twice["fixed_species"]==once["fixed_species"]
+    assert any("Повтор FIX=H01" in w for w in twice["warnings"])
+    assert "Повтор FIX=H01" in job(fixed_base+"H01-.2,O-.3;","--dos-output").stdout.decode("utf8")
     # A name with repeated element symbols may refer to a different
     # product. Only suggest a spelling that the current catalog resolves.
     for repeated, formula in (("H1H", "H2"), ("O1O", "O2"), ("H1H1O", "H2O")):

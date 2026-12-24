@@ -154,6 +154,9 @@ NozzleResult solve_nozzle(const NozzleRequest& r,const std::vector<Species>& dat
  if(!std::isfinite(r.basis_kg)||r.basis_kg<=0||!std::isfinite(r.exit_pressure_Pa)||r.exit_pressure_Pa<=0||!std::isfinite(r.chamber.pressure_Pa)||r.exit_pressure_Pa>=r.chamber.pressure_Pa||
     !std::isfinite(r.minimum_K)||!std::isfinite(r.maximum_K)||r.minimum_K<=0||r.maximum_K<r.chamber.temperature_K||r.minimum_K>=r.chamber.temperature_K)
   throw std::runtime_error("Invalid nozzle pressure, temperature interval, or mass basis");
+ if(r.exit_maximum_K && (!std::isfinite(*r.exit_maximum_K) || *r.exit_maximum_K<r.minimum_K ||
+                         *r.exit_maximum_K>r.maximum_K))
+  throw std::runtime_error("PA. Доступный участок пути от камеры не пересекается с заданным диапазоном температуры выхода.");
  auto mass=element_basis_kg(r.chamber.element_moles);
  if(!mass || std::abs(*mass/r.basis_kg-1)>1e-9)throw std::runtime_error("Nozzle basis does not match elemental mass");
  auto q=r.chamber;q.budget=budget;auto chamber=solve(q,data);const double chamber_hscale=verify_nozzle_equilibrium(chamber,q,data,budget);
@@ -169,11 +172,21 @@ NozzleResult solve_nozzle(const NozzleRequest& r,const std::vector<Species>& dat
                                                [](const auto& a){return a.trace;}));
  // A lower limit just above the join no longer intersects it, but it
  // can still exclude the hotter of two closely spaced solutions.
- if(&data==&nasa_species() && (r.split_nasa_6000 || r.minimum_K>=nasa_join_K)) {
+ if(r.exit_maximum_K || (&data==&nasa_species() && (r.split_nasa_6000 || r.minimum_K>=nasa_join_K))) {
   search.refine_entropy=true;
   search.strict_endpoints=true;
  }
- if(!r.split_nasa_6000 || !nozzle_nasa_6000_join(q,data,r.minimum_K,r.maximum_K))
+ const bool split=r.split_nasa_6000 && nozzle_nasa_6000_join(q,data,r.minimum_K,r.maximum_K);
+ if(r.exit_maximum_K) {
+  // The outlet interval cannot mask a missing fit or a discontinuity
+  // between its upper limit and the separately specified chamber.
+  if(!split && *r.exit_maximum_K<q.temperature_K)for(const auto& name:q.candidates) {
+   budget->checkpoint();
+   validate_ps_species_intervals(find_species(data,name),r.minimum_K,q.temperature_K);
+  }
+  search.maximum_K=*r.exit_maximum_K;
+ }
+ if(!split)
   return solve_section(r,data,q,std::move(chamber),chamber_hscale,search);
 
  // An explicit lower bound at the join selects only the hot side.
@@ -190,10 +203,18 @@ NozzleResult solve_nozzle(const NozzleRequest& r,const std::vector<Species>& dat
   verify_nozzle_equilibrium(state,probe,data,budget);
   return state.properties.entropy_J_per_K;
  };
- const auto cold_top=entropy(below_join_K),hot_base=entropy(nasa_join_K);
  const double target=search.entropy_J_per_K;
- const bool cold=target<=cold_top,hot=target>=hot_base && q.temperature_K>nasa_join_K;
- if(!cold && !hot)throw std::runtime_error("Сопло. Заданная энтропия попала в разрыв таблиц NASA при 6000 К.");
+ const double cold_end=std::min(below_join_K,search.maximum_K);
+ const double left=entropy(below_join_K),right=entropy(nasa_join_K);
+ const double cold_top=cold_end==below_join_K ? left : entropy(cold_end);
+ const bool cold=target<=cold_top;
+ const bool hot=search.maximum_K>=nasa_join_K && q.temperature_K>nasa_join_K &&
+                target>=right &&
+                (search.maximum_K>=q.temperature_K || target<=entropy(search.maximum_K));
+ if(!cold && !hot) {
+  if(r.exit_maximum_K)throw std::runtime_error("PA. В заданном диапазоне температуры выхода решение не найдено.");
+  throw std::runtime_error("Сопло. Заданная энтропия попала в разрыв таблиц NASA при 6000 К.");
+ }
  std::optional<NozzleResult> upper;
  if(hot) {
   auto interval=search;
@@ -201,7 +222,7 @@ NozzleResult solve_nozzle(const NozzleRequest& r,const std::vector<Species>& dat
   upper=solve_section(r,data,q,chamber,chamber_hscale,interval);
  }
  if(!cold)return std::move(*upper);
- search.maximum_K=below_join_K;
+ search.maximum_K=cold_end;
  if(search.minimum_K==search.maximum_K && target<cold_top) {
   if(upper)return std::move(*upper);
   throw PSEntropyBelowRange("Сопло. Заданная энтропия ниже доступного диапазона.");
@@ -237,6 +258,9 @@ NozzleResult solve_section(const NozzleRequest& r,const std::vector<Species>& da
   exit=search.minimum_K==search.maximum_K
        ? solve_pure_ps_segment(search,data,InverseDomain::table_node)
        : solve_ps(search,data);
+  if(search.minimum_K==search.maximum_K && search.strict_endpoints &&
+     std::abs(exit.entropy_residual_J_per_K)>64*std::numeric_limits<double>::epsilon()*exit.entropy_scale_J_per_K)
+   throw std::runtime_error("PA. На границе диапазона выхода не подтверждён баланс энтропии.");
   // Keep probe diagnostics even if speed precision requires a second P,S search.
   if(search.allow_negligible_traces)for(const auto& warning:exit.warnings)
    if(std::find(search_warnings.begin(),search_warnings.end(),warning)==search_warnings.end())

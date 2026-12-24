@@ -571,8 +571,10 @@ const Species& astra_default_electron() {
 }
 
 AstraThermoBlock parse_astra_thermo_block(const std::string& records, AstraRecordTerminator allowed,
-                                         std::vector<std::string>* warnings) {
-    if(records.size()>1024*1024)throw std::runtime_error("Inbibl: data exceeds 1 MiB");
+                                         std::vector<std::string>* warnings, bool inbibl_header) {
+    // The marker is not known when reporting a malformed record.
+    const std::string source=inbibl_header || allowed==AstraRecordTerminator::endend ? "Inbibl" : "Incomp";
+    if(records.size()>1024*1024)throw std::runtime_error(source+": data exceeds 1 MiB");
     if(allowed!=AstraRecordTerminator::end && allowed!=AstraRecordTerminator::endend)
         throw std::runtime_error("ASTRA thermodynamics: invalid terminator");
     std::vector<Species> result;size_t pos=0;
@@ -581,7 +583,7 @@ AstraThermoBlock parse_astra_thermo_block(const std::string& records, AstraRecor
         if(semi==std::string::npos) {
             const auto marker = read_astra_terminator(trim(std::string_view(records).substr(pos)),allowed);
             if(!marker)
-                throw std::runtime_error(allowed==AstraRecordTerminator::end?"Incomp: expected END or ENDEND after records":"Inbibl: expected ENDEND after records");
+                throw std::runtime_error(source+(allowed==AstraRecordTerminator::end?": expected END or ENDEND after records":": expected ENDEND after records"));
             (void)group_astra_records(result,false,{},nullptr,warnings);
             return {std::move(result), *marker};
         }
@@ -605,9 +607,6 @@ AstraThermoBlock parse_astra_thermo_block(const std::string& records, AstraRecor
             for(size_t i=0;i<v.size();++i)v[i]=number(fields[i+1]);
             result.push_back(astra_species_from_fields(fields.front(),v,AstraRecordSource::text));
         } catch(const std::runtime_error& error) {
-            // Incomp permits both END and ENDEND. The header identifies the
-            // source even before the marker is read, and a fit may span lines.
-            const std::string source=allowed==AstraRecordTerminator::end ? "Incomp" : "Inbibl";
             std::string_view detail=error.what();
             constexpr std::string_view prefix="Inbibl: ";
             if(detail.substr(0,prefix.size())==prefix)detail.remove_prefix(prefix.size());

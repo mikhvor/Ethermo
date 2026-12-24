@@ -2039,12 +2039,15 @@ def check_install(long_path=False):
         assert all(p["status"] == "ok" and not {"Ar2", "Xe2", "Xe02"}.intersection(p["candidates"])
                    for p in alias["points"])
         text.write_bytes(original_text)
-        invoke("<Noion>P=.1,T=1000,[He]=1,[Ar]=1,[Xe]=1,DEL=Ar2,Xe2,Ar02;",
-               expected=2, error_source=b"Duplicate resolved DEL species")
+        mixed_repeat = invoke("<Noion>P=.1,T=1000,[He]=1,[Ar]=1,[Xe]=1,DEL=Ar2,Xe2,Ar02;")
+        assert [x["resolved"] for x in mixed_repeat["excluded_species"]] == ["Ar2", "Xe2"]
+        assert any("Повтор DEL=Ar02" in w for w in mixed_repeat["warnings"])
         # Resolve against the full supplement before removing any intervals.
         for pair in ("Ar2,Ar02", "Ar02,Ar2"):
-            invoke(f"<Noion>P=.1,T=1000,[He]=1,[Ar]=1,DEL={pair};",
-                   expected=2, error_source=b"Duplicate resolved DEL species")
+            repeated = invoke(f"<Noion>P=.1,T=1000,[He]=1,[Ar]=1,DEL={pair};")
+            assert repeated["excluded_species"] == [{"input":pair.split(",")[0], "resolved":"Ar2"}]
+            assert "Ar2" not in repeated["points"][0]["candidates"]
+            assert any("Повтор DEL=" in w for w in repeated["warnings"])
         text.write_text(he+"ArHe,300,6000,60,7,0,0,0,0,0,1000;\nEND", encoding="ascii")
         for names in ("HeAr", "ArHe,HeAr", "HeAr,ArHe"):
             invoke(f"<Noion>P=.1,T=1000,[He]=1,[Ar]=1,DEL={names};",

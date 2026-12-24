@@ -128,22 +128,25 @@ void check_catalog_header_comments() {
 }
 void check_catalog_directives() {
     const std::string body="P=.1,T=1000,[H]=1;\nH,300,6000,45,5,0,0,0,0,0,0;\n";
-    for(const std::string head:{"<Noion<Incomp<Inbibl>","<Noion<Inbibl<Incomp>",
-            "<Inb<Noion<Inc>","<In co mp>\r\n<Noion<\nInb\nibl>"}) {
-        for(const bool overlay:{true,false}) {
-            const auto text=head+body+(overlay?"END":"ENDEND");
+    for(const auto& [head,incomp]:std::vector<std::pair<std::string,bool>>{
+            {"<Noion<Inbibl>",false},{"<Inb<Noion>",false},{"<Noion<Incomp>",true},
+            {"<Noion<Incomp<Inbibl>",true},{"<Noion<Inbibl<Incomp>",true},
+            {"<Inb<Noion<Inc>",true},{"<In co mp>\r\n<Noion<\nInb\nibl>",true}}) {
+        for(const std::string end:{"END","ENDEND"}) {
+            const auto text=head+body+end;
+            const bool overlay=incomp && end=="END";
             check(dos_record_terminator(head)==AstraRecordTerminator::end &&
                   extract_dos_report_input("Исходные данные\n"+text+"\n")==text,
-                  "combined catalog directives must accept both report markers");
+                  "catalog directives must accept both report markers");
             const auto job=parse_dos(text);
             check(job.source==text && job.astra_overlay_database==overlay &&
                   job.astra_user_database!=overlay && !job.ionized,
-                  "combined catalog directives must select the mode by terminator");
+                  "only Incomp with END may select a supplement");
             const auto report=execute_dos(job,{},nasa_species());
             const auto& point=report.points.at(0);
             check(point.error.empty() && point.output &&
                   (std::find(point.candidates.begin(),point.candidates.end(),"H2")!=point.candidates.end())==overlay,
-                  "only END may add molecular hydrogen to the supplied H table");
+                  "only Incomp with END may add molecular hydrogen to the supplied H table");
         }
     }
     for(const std::string head:{"<Noion<Incomp<Inc>","<Noion<Inbibl><In b>",
@@ -188,7 +191,6 @@ void check_private_table_fields() {
     const std::string fields=",300,6000,45.5,5,0,0,0,0,0,1000;";
     const auto helium=parse_astra_thermo_records("He"+fields+"ENDEND").front();
     for(const std::string source:{"Inbibl","Incomp"})for(const std::string end:{"ENDEND","END"}) {
-        if(source=="Inbibl" && end=="END")continue;
         const auto first="<Noion<"+source+">P=.1,T=1000,[He]=1;\r\nHe,300,\r\n6000,40,5,0,0,0,0,0,0;\r\n";
         const auto check_second=[&](const std::string& row,const std::string& reason) {
             rejects([&]{parse_dos(first+row+"\r\n"+end);},source+": запись 2 — "+reason);
@@ -712,17 +714,18 @@ int main(){try{
  rejects([]{parse_astra_thermo_records("H,300,6000,40,5,0,1e-300,0,0,0,1e300;ENDEND");},"contribution");
  rejects([]{parse_astra_thermo_records("H,0,6000,40,5,0,0,0,0,0,0;ENDEND");},"interval");
  rejects([]{parse_astra_thermo_records("H,300,6000,40,5,0,0,0,0,0,0;ENDEND garbage");},"ENDEND");
- for (const std::string flag:{"<Inbibl>","<Ion<Inbibl>","<Inbibl<Ion>","<Noion<Ion<Inbibl>"}) {
-  const auto neutral=parse_dos(flag+"P=.1,T=1000,[H]=2;H,300,6000,40,5,0,0,0,0,0,0;ENDEND");
+ for (const std::string flag:{"<Inbibl>","<Ion<Inbibl>","<Inbibl<Ion>","<Noion<Ion<Inbibl>"})
+ for (const std::string end:{"END","ENDEND"}) {
+  const auto neutral=parse_dos(flag+"P=.1,T=1000,[H]=2;H,300,6000,40,5,0,0,0,0,0,0;"+end);
   check(!neutral.ionized && neutral.astra_user_database && neutral.astra_user_species->size()==1 &&
         std::any_of(neutral.warnings.begin(),neutral.warnings.end(),[](const auto& w){return w.find("Ion")!=w.npos;}),
-        "ENDEND must keep the private neutral catalog even with Ion");
+        "Inbibl must keep the private neutral catalog even with Ion");
  }
  rejects([]{parse_dos("<Noion<Inbibl>P=.1,T=7000,[H]=2;H,300,6000,40,5,0,0,0,0,0,0;ENDEND");},"outside");
  auto bad=*job.astra_user_species;bad[0].charge=1;rejects([&]{validate_astra_user_species(bad);},"unsupported");
  bad=*job.astra_user_species;bad[0].atoms[0]=1;rejects([&]{validate_astra_user_species(bad);},"disagree");
  const std::string record="H2,300,1200,60,7,0,0,0,0,0,2000;";
- for(const auto& mode:std::vector<std::pair<std::string,std::string>>{{"Inbibl","ENDEND"},{"Incomp","END"},{"Incomp","ENDEND"}}) {
+ for(const auto& mode:std::vector<std::pair<std::string,std::string>>{{"Inbibl","ENDEND"},{"Inbibl","END"},{"Incomp","END"},{"Incomp","ENDEND"}}) {
   const auto prefix="<Noion<"+mode.first;
   const auto body=",T=1000,[H]=2;"+record+mode.second;
   const auto si=parse_dos(prefix+"<InSI>P=.0980665"+body);
@@ -753,8 +756,7 @@ int main(){try{
          second.astra_overlay_database == overlay && second.astra_user_species->size() == 1,
          "job must stop at the catalog marker before a second input line");
   }
-  const auto allowed = mode.first == "Incomp" ? AstraRecordTerminator::end : AstraRecordTerminator::endend;
-  rejects([&]{parse_astra_thermo_block(record+mode.second+"\nnotes",allowed);},"expected END");
+  rejects([&]{parse_astra_thermo_block(record+mode.second+"\nnotes",AstraRecordTerminator::end);},"expected END");
   rejects([&]{parse_dos(source+" notes\n");},"expected END");
   rejects([&]{parse_dos(prefix+">P=.1,T=1000,[He]=1;He,300,bad,40,5,0,0,0,0,0,0;\n"+mode.second+"\nnotes");},"numeric");
   const auto te=parse_dos(prefix+"<InTE>P=1"+body);
@@ -773,7 +775,8 @@ int main(){try{
   check(overlay.astra_overlay_database&&!overlay.astra_user_database && overlay.astra_user_species && overlay.astra_user_species->size()==1 && overlay.source==text,"Incomp snapshot");
   validate_astra_overlay(*overlay.astra_user_species);
  }
- rejects([&]{parse_dos("<Noion<Inbibl>P=.1,T=1000,[H]=2;"+record+"END");},"ENDEND");
+ rejects([&]{parse_astra_thermo_records(record+"END");},"ENDEND");
+ rejects([&]{parse_dos("<Noion<Inbibl>P=.1,T=1201,[H]=2;"+record+"END");},"outside");
  {
   const std::string ion="+1*Ar,300,6000,35,5,0,0,0,0,0,10000;";
   const std::string base="<Noion<Incomp>P=.1,T=1000,[Ar]=1;";
@@ -852,11 +855,10 @@ int main(){try{
   const std::string next=",1000,1200,60,8,0,0,0,0,0,0;";
   const std::string tie=",300,1000,60,9,0,0,0,0,0,0;";
   for(const std::string mode:{"Inbibl","Incomp"})for(const std::string end:{"ENDEND","END"}) {
-   if(mode=="Inbibl" && end=="END")continue;
    const auto head="<Noion<"+mode+">P=.1,T=1000,1100,[Ar]=1,[H]=2;";
    const auto job=parse_dos(head+"Ar"+first+"Ar01"+next+"H2"+first+"H02"+next+end);
    const auto& rows=*job.astra_user_species;
-   const bool overlay=end=="END";
+   const bool overlay=mode=="Incomp" && end=="END";
    auto groups=select_astra_records(rows,1000,overlay);
    check(groups.size()==2 && groups[0].active_row==0 && groups[1].active_row==2,
          "padded gas alias changed first-fit precedence at a shared boundary");

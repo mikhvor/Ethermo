@@ -1701,6 +1701,12 @@ static void verify_two_axis_step(const std::vector<Species>& data) {
     }
 }
 
+static void check_repeat_warning(const std::vector<std::string>& warnings,const std::string& field) {
+    check(std::count_if(warnings.begin(),warnings.end(),[&](const auto& w) {
+        return w.find("Повтор "+field)!=std::string::npos;
+    })==1,"missing or repeated warning for "+field);
+}
+
 static void verify_numeric_condensed_prefixes() {
     const auto silver=formula_atoms("Ag");
     const auto zero=parse_dos("<Noion>P=.1,T=3000,[Ag]=1,DEL=0*Ag;");
@@ -1711,7 +1717,10 @@ static void verify_numeric_condensed_prefixes() {
     check(del.size()==2 && del[0].source_name=="1*Ag" && del[0].condensed && del[0].charge==0 &&
           del[1].source_name=="+1*Ag" && !del[1].condensed && del[1].charge==1 &&
           del[0].atoms==silver && del[1].atoms==silver,"DEL distinguishes condensed Ag from Ag+");
-    rejected("<Noion>P=.1,T=3000,[Ag]=1,DEL=K*Ag,1*Ag;","duplicate condensed DEL aliases");
+    const auto repeated=parse_dos("<Noion>P=.1,T=3000,[Ag]=1,DEL=K*Ag,1*Ag;");
+    check(repeated.exclusions.size()==1 && repeated.exclusions.front().source_name=="K*Ag",
+          "condensed DEL aliases must preserve the first spelling");
+    check_repeat_warning(repeated.warnings,"DEL=1*Ag");
     const auto fixed=parse_dos("<Noion>P=.1,T=3000,[Ag]=1,FIX=12*Ag-.25;");
     check(fixed.fixed_species.size()==1,"one fixed Ag phase");
     const auto& ag=fixed.fixed_species.front();
@@ -1817,7 +1826,9 @@ static void verify_nasa_condensed_constraints(const std::vector<Species>& data) 
         }
         throw std::runtime_error("accepted conflicting phase selection: "+source);
     };
-    reject("<Noion>P=.1,T=600,[Na]=1,FIX=K*Na-.25,FIX=1*Na-.25;",data,"Duplicate resolved FIX");
+    const auto repeated=execute_dos(parse_dos("<Noion>P=.1,T=600,[Na]=1,FIX=K*Na-.25,FIX=1*Na-.5;"),{},data);
+    check_repeat_warning(repeated.warnings,"FIX=1*Na");
+    fixed_phase(repeated.points.at(0),"Na(L)",.25);
     reject("<Noion>P=.1,T=600,[Na]=1,DEL=1*Na,FIX=K*Na-.25;",data,"also excluded");
     auto other=data;
     auto copy=find_species(data,"Na(cr)");copy.name="Na(copy)";other.push_back(copy);
@@ -1921,7 +1932,10 @@ static void verify_repeated_constraints(const std::vector<Species>& data) {
                                   "<Noion<Shock>P=.01,I=.1,V=.085,PS=.2,(80%N2),(20%O2),",
                                   "<Noion<Shock>P=.01,I=.1,V=.085,WS=8000,(80%N2),(20%O2),"}) {
         same_exclusions(parse_dos(prefix+"DEL=O3,DEL=N1O;"),parse_dos(prefix+"DEL=O3,N1O;"));
-        rejected(prefix+"DEL=O3,DEL=o3;","duplicate DEL in nozzle or shock");
+        const auto repeated=parse_dos(prefix+"DEL=O3,DEL=o3;");
+        check(repeated.exclusions.size()==1 && repeated.exclusions.front().source_name=="O3",
+              "duplicate DEL in nozzle or shock");
+        check_repeat_warning(repeated.warnings,"DEL=o3");
         rejected(prefix+"FIX=N2-.1,FIX=O2-.2;","repeated FIX in nozzle or shock");
         rejected(prefix+"FIX=N2-.1,O2-.2;","combined FIX in nozzle or shock");
     }
@@ -1953,24 +1967,37 @@ static void verify_repeated_constraints(const std::vector<Species>& data) {
         const auto limit=parse_dos(list+";");
         check((fix?limit.fixed_species.size():limit.exclusions.size())==20,assignment+"combined limit");
         rejected(list+","+assignment+"O21"+(fix?"-.01;":";"),assignment+"combined overflow");
+        rejected(list+","+assignment+"O02"+(fix?"-.01;":";"),assignment+"repeated 21st name");
     }
-    rejected(base+"DEL=O2,DEL=o2;","duplicate across DEL assignments");
+    const auto repeated=execute_dos(parse_dos(base+"DEL=O2,DEL=o2,FIX=O-1,FIX=O01-2;"),{},data);
+    check(repeated.status=="complete" && repeated.excluded_species==std::vector<std::string>{"O2"} &&
+          repeated.fixed_species==std::vector<std::pair<std::string,double>>{{"O",1}},
+          "duplicate constraints across assignments changed first quantity or exclusion");
+    check_repeat_warning(repeated.warnings,"DEL=o2");
+    check_repeat_warning(repeated.warnings,"FIX=O01");
+    const auto distinct=parse_dos("<Noion>P=.1,T=2000,[C]=1,[O]=1,[Co]=1,[H]=3,"
+                                  "DEL=C1O1Co,CoC1O,FIX=C2H5O1H-.1,C2H6O-.2;");
+    check(distinct.exclusions.size()==2 && distinct.exclusions[0].atoms==distinct.exclusions[1].atoms &&
+          distinct.fixed_species.size()==2 && distinct.fixed_species[0].atoms==distinct.fixed_species[1].atoms,
+          "equal atom totals must not merge distinct element order or isomers");
+    rejected(base+"FIX=O2-1,O02-0;","invalid quantity on repeated FIX");
     const auto conflict=[&](const std::string& tail,const std::string& diagnostic) {
         const auto job=parse_dos(base+tail);
         try { (void)execute_dos(job,DosOptions{},data); }
         catch(const std::runtime_error& e) {check(std::string(e.what()).find(diagnostic)!=std::string::npos,"unexpected constraint diagnostic");return;}
         throw std::runtime_error("accepted conflicting constraints: "+tail);
     };
-    conflict("FIX=O2-1,FIX=O2-2;","Duplicate resolved FIX");
+    conflict("FIX=O2-1,FIX=O02-2,DEL=O2,O02;","also excluded");
     conflict("DEL=O3,FIX=O-1,DEL=O2,FIX=O2-1;","also excluded");
 }
 
 static void verify_charged_fix(const std::vector<Species>& data) {
     const auto parsed=parse_dos("<Ion>P=.1,T=4000,[O]=2,FIX=-1*O-0.1,+1*O-1e-3,e--2e-3,эл.газ-3e-3;");
-    check(parsed.fixed_species.size()==4 && parsed.fixed_species[0].charge==-1 && parsed.fixed_species[0].source_name=="-1*O" &&
+    check(parsed.fixed_species.size()==3 && parsed.fixed_species[0].charge==-1 && parsed.fixed_species[0].source_name=="-1*O" &&
           parsed.fixed_species[1].charge==1 && parsed.fixed_species[1].moles_per_kg==.001 &&
-          parsed.fixed_species[2].electron && parsed.fixed_species[2].moles_per_kg==.002 && parsed.fixed_species[3].electron,
+          parsed.fixed_species[2].electron && parsed.fixed_species[2].moles_per_kg==.002 && parsed.fixed_species[2].source_name=="e-",
           "charged FIX names and exponent parsing");
+    check_repeat_warning(parsed.warnings,"FIX=эл.газ");
     const std::string fix_prefix="<Ion>P=.1,T=4000,[O]=2,FIX=";
     for(const std::string formula:{"O20 e-1","O20e -1","O20e- 1","O20  E  -  1","O20e-0\r\n1",
                                    "O20.E-1","O20. E - 1","O20 . E - 1"}) {
@@ -2023,11 +2050,12 @@ static void verify_charged_fix(const std::vector<Species>& data) {
         throw std::runtime_error(message);
     };
     reject_execution("<Ion>P=.1,T=4000,[O]=2,FIX=+1*O-.001,DEL=+01*O;","charged FIX DEL conflict");
-    reject_execution("<Ion>P=.1,T=4000,[O]=2,FIX=e--.001,эл.газ-.001;","electron FIX aliases duplicate");
     reject_execution("<Ion>P=.1,T=4000,[O]=2,FIX=+2*O-.001;","missing charged FIX");
-    const auto job=parse_dos("<Ion>P=.1,.2,T=4000,[O]=2,FIX=+1*O-.001,e--.001;");
+    const auto job=parse_dos("<Ion>P=.1,.2,T=4000,[O]=2,FIX=+1*O-.001,e--.001,+01*O-.002,эл.газ-.003;");
     const auto result=execute_dos(job,opts,data);
     check(result.status=="complete" && result.points.size()==2,"charged FIX TP series");
+    check_repeat_warning(result.warnings,"FIX=+01*O");
+    check_repeat_warning(result.warnings,"FIX=эл.газ");
     const auto json=parse(dos_json(result));
     check(json.object.at("fixed_species").array[0].object.at("resolved").text=="O+" &&
           json.object.at("fixed_species").array[1].object.at("resolved").text=="e-","charged FIX JSON names");
@@ -2048,7 +2076,6 @@ static void verify_charged_fix(const std::vector<Species>& data) {
         check(std::abs(v.charge_residual_mol)<1e-9,"separately fixed charged carrier neutrality");
     }
     reject_execution("<Ion>P=.1,T=4000,[O]=2,FIX=e--.001,DEL=эл.газ;","electron FIX DEL alias conflict");
-    reject_execution("<Ion>P=.1,T=4000,[O]=2,FIX=+1*O-.001,+01*O-.002;","cation FIX alias duplicate");
     const auto automatic=execute_dos(parse_dos("<Ion>P=.1,T=4000,[O]=2,FIX=+1*O-.001,e--.001;"),DosOptions{},data);
     check(automatic.status=="complete" && automatic.points[0].output,"automatic charged FIX TP");
     // At low T the fixed charge is much larger than the ionization of
@@ -2830,7 +2857,6 @@ int main() {
         for(const auto& name:del_auto.points[0].candidates)check(name!="NH3" && name!="N2","automatic DEL candidate removal");
         const auto del_condensed=execute_dos(parse_dos("<Noion>P=.1,T=3000,[C]=1,[O]=2,DEL=k*C;"),DosOptions{},data);
         check(del_condensed.excluded_species==std::vector<std::string>{"C(gr)"},"DEL condensed phase mapping");
-        rejected("<Noion>P=.1,T=3000,[N]=2,DEL=N2,n2;","duplicate DEL names");
         auto no_n2=data; no_n2.erase(std::remove_if(no_n2.begin(),no_n2.end(),[&](const Species& s){return !s.condensed && s.atoms==del_job.exclusions[0].atoms;}),no_n2.end());
         try { execute_dos(del_job,DosOptions{},no_n2); throw std::runtime_error("unknown DEL accepted"); }
         catch(const std::runtime_error& e){check(std::string(e.what()).find("DEL species is unavailable")!=std::string::npos,"unknown DEL diagnostic");}
@@ -2849,9 +2875,14 @@ int main() {
         const auto two_isomers=parse_dos("<Noion>P=.1,T=3000,[N]=2,DEL=C2H5O1H,C2H6O;");
         const auto two_isomers_result=execute_dos(two_isomers,del_opts,isomer_catalog);
         check(two_isomers_result.excluded_species==std::vector<std::string>({"C2H5OH","C2H6O"}),"distinct isomer exclusions must not be collapsed");
-        const auto same_spelling=parse_dos("<Noion>P=.1,T=3000,[N]=2,DEL=N2,N02;");
-        try { execute_dos(same_spelling,del_opts,data);throw std::runtime_error("resolved duplicate accepted"); }
-        catch(const std::runtime_error& e){check(std::string(e.what()).find("Duplicate resolved DEL")!=std::string::npos,"resolved duplicate diagnostic");}
+        for(const std::string alias:{"n2","N02"}) {
+            const auto same_spelling=parse_dos("<Noion>P=.1,T=3000,[N]=2,DEL=N2,"+alias+";");
+            const auto once=execute_dos(same_spelling,del_opts,data);
+            check(once.status=="complete" && once.excluded_species==del_result.excluded_species &&
+                  once.points.at(0).candidates==del_result.points.at(0).candidates,
+                  "repeated DEL changed the selection");
+            check_repeat_warning(once.warnings,"DEL="+alias);
+        }
         const auto ionic_del=parse_dos("<Ion>P=.01,T=4000,[O]=2,DEL=+1*O,-1*O;");
         DosOptions ionic_del_options;ionic_del_options.candidates={"O","O2","O+","O-","O2+","e-"};
         const auto ionic_del_result=execute_dos(ionic_del,ionic_del_options,data);
@@ -2885,7 +2916,10 @@ int main() {
         catch(const std::runtime_error& e){check(std::string(e.what()).find("DEL species is ambiguous")!=std::string::npos,"ambiguous ion DEL diagnostic");}
         try { execute_dos(parse_dos("<Ion>P=.01,T=4000,[O]=2,DEL=+2*O;"),ionic_del_options,data);throw std::runtime_error("unknown ion DEL accepted"); }
         catch(const std::runtime_error& e){check(std::string(e.what()).find("DEL species is unavailable")!=std::string::npos,"unknown ion DEL diagnostic");}
-        rejected("<Ion>P=.01,T=4000,[O]=2,DEL=+1*O,+01*O;","duplicate charged DEL names");
+        const auto repeated_ion=parse_dos("<Ion>P=.01,T=4000,[O]=2,DEL=+1*O,+01*O;");
+        check(repeated_ion.exclusions.size()==1 && repeated_ion.exclusions[0].source_name=="+1*O",
+              "padded ion charge changed the first DEL name");
+        check_repeat_warning(repeated_ion.warnings,"DEL=+01*O");
         rejected("<Ion>P=.01,T=4000,[O]=2,DEL=+0*O;","zero DEL ion charge");
         rejected("<Ion>P=.01,T=4000,[O]=2,DEL=+999999999999*O;","overflow DEL ion charge");
         const auto spaced = parse_dos("<Noion> P=.1,T=3000,(80 % N2 ),(20 % H 2 O );");
@@ -3101,8 +3135,13 @@ int main() {
         check(too_much.status=="failed" && !too_much.points[0].output,"FIX beyond element balance rejected");
         try { (void)execute_dos(parse_dos("<Noion>P=.1,T=2000,[H]=2,[O]=1,FIX=H2O-1,DEL=H2O;"),fixed_options,data);throw std::runtime_error("FIX DEL accepted"); }
         catch(const std::runtime_error& e){check(std::string(e.what()).find("also excluded")!=std::string::npos,"FIX DEL conflict diagnostic");}
-        try { (void)execute_dos(parse_dos("<Noion>P=.1,T=2000,[H]=2,[O]=1,FIX=H2O-1,H2O-2;"),fixed_options,data);throw std::runtime_error("FIX duplicate accepted"); }
-        catch(const std::runtime_error& e){check(std::string(e.what()).find("Duplicate resolved FIX")!=std::string::npos,"FIX duplicate diagnostic");}
+        const auto repeated_water=execute_dos(parse_dos("<Noion>P=.1,T=2000,[H]=2,[O]=1,FIX=H2O-1,H2O-2;"),fixed_options,data);
+        check(repeated_water.status=="complete" && repeated_water.fixed_species==fixed_result.fixed_species,
+              "repeated FIX must keep the first water amount");
+        check_repeat_warning(repeated_water.warnings,"FIX=H2O");
+        const auto excess_first=execute_dos(parse_dos("<Noion>P=.1,T=2000,[H]=2,[O]=1,FIX=H2O-1000,H2O-1;"),fixed_options,data);
+        check(excess_first.status=="failed" && !excess_first.points.at(0).output,
+              "a later FIX must not hide an excessive first amount");
         try { (void)execute_dos(parse_dos("<Noion>P=.1,T=2000,[C]=1,[H]=1,FIX=C999H999-1;"),fixed_options,data);throw std::runtime_error("FIX unknown accepted"); }
         catch(const std::runtime_error& e){check(std::string(e.what()).find("FIX species is unavailable")!=std::string::npos,"FIX unavailable diagnostic");}
         verify_nasa_condensed_constraints(data);

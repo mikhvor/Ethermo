@@ -37,6 +37,7 @@ struct ResolvedDosMixtures {
     std::vector<std::string> pure_candidates;
     std::vector<std::string> warnings;
     std::vector<std::pair<std::string,std::string>> source_to_catalog;
+    std::vector<std::string> require_absent;
 };
 ResolvedDosMixtures resolve_dos_mixtures(const DosJob& job, double temperature_K,
     const ElementVector& active_elements, const std::vector<std::string>& candidates,

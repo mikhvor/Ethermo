@@ -1249,9 +1249,17 @@ void check_incomp_tables(const std::filesystem::path& path={}) {
         DosOptions options;
         options.temperature_bounds_explicit=true;
         const auto manual=execute_dos(parse_dos(hot),options,nasa_species());
-        for(const auto& pt:manual.points)
-            check(!pt.error.empty() && pt.nozzle_sections.empty() && !warned(pt,"поднята"),
-                  "explicit maximum temperature must remain fixed");
+        check(manual.points.size()==3 && manual.options.t_max==4000,"changed explicit exit bounds");
+        for(const auto& pt:manual.points) {
+            check(warned(pt,"границы температуры относятся к выходу") && !warned(pt,"поднята"),
+                  "missing separate PA exit bounds");
+            if(pt.index==1)
+                check(!pt.error.empty() && pt.nozzle_sections.empty(),"accepted an exit above 4000 K");
+            else
+                check(pt.error.empty() && pt.nozzle_sections.size()==1 &&
+                      std::abs(pt.nozzle_sections.front().state.exit.tp_result.temperature_K-3410.362)<.01,
+                      "lost an in-range exit from a hotter chamber");
+        }
     }
     // The entire replacement interval sits between two of the ordinary
     // pressure probes. A liquid before the throat rules out a gas path.
@@ -4975,6 +4983,70 @@ void check_dos_examples(const std::filesystem::path& path) {
         return execute_dos(job,{},nasa_species());
     };
 
+    // A pressure series can alternate between zero and positive gas volume.
+    // Only the all-condensed point needs to fall back to mol/kg.
+    for(const std::string mode:{"PrC","PrR","PrP"})for(const std::string ion:{"Ion","Noion"}) {
+        const auto report=run("<"+ion+"<"+mode+">P=.1,T=500,1500,(100%Na),DEL=Na2;");
+        const auto text=dos_report(report);
+        const auto solid=text.find("Газовой фазы нет. Состав в моль/кг.");
+        const auto units=mode=="PrC"?"частиц/см³":mode=="PrR"?"объёмная доля":"парциальное давление";
+        check(report.points.size()==2 && amount(direct_state(report.points[0]),"Na(c)")>43 &&
+              amount(direct_state(report.points[1]),"Na")>43 && solid!=std::string::npos &&
+              text.find("СОСТАВ, моль/кг",solid)!=std::string::npos && text.find(units,solid)!=std::string::npos,
+              "gas-free point suppressed requested gas units in subsequent point");
+    }
+    // A missing neutral DEL cannot suppress BAS for the other ALPHA rows.
+    for(const std::string axis:{"P=.1","V=1"}) {
+        const auto source="<Noion>"+axis+",T=6500,1000,3000,FUEL=(Ni),OX=(O2),ALPHA=1,2";
+        const auto expected=run(source+";");
+        const auto report=run(source+",DEL=Ar9,He9;");
+        check(report.points.size()==6 && report.job.local_astra_catalog_source=="ASTRA.BAS" &&
+              report.excluded_species.empty() && std::count_if(report.warnings.begin(),report.warnings.end(),
+                  [](const auto& w){return w.find("пропущено.")!=std::string::npos && w.find("DEL=")!=std::string::npos;})==2,
+              "skipping unknown DEL changed the FUEL/OX catalog");
+        for(size_t i=0;i<6;++i) {
+            const auto& p=report.points[i];
+            const auto& ref=expected.points.at(i);
+            check(p.candidates==ref.candidates && p.error==ref.error && p.catalog==ref.catalog,
+                  "skipped FUEL/OX exclusion changed fallback");
+            if(i%3)check(direct_state(p).properties.enthalpy_J==direct_state(ref).properties.enthalpy_J,
+                         "valid nickel point lost after a missing fuel product");
+        }
+    }
+    // At 1690 K only the row with silicon needs NASA. Cu requires BAS.
+    for(const std::string mode:{"Ion","Noion"})for(bool reverse:{false,true}) {
+        const auto source="<"+mode+">P=.1,T=1200,1690,1750,[Ar]=1,[Si]=N0,[Cu]=N1,";
+        const auto series=run(source+(reverse?"N0=0,1,N1=1,0":"N0=1,0,N1=0,1")+",MX1=K*Si;");
+        check(series.points.size()==6 && series.job.mx_catalog,"missing Si/Cu MX series");
+        const auto& cu=series.points.at(reverse?1:4);
+        const auto& si=series.points.at(reverse?4:1);
+        check(si.catalog==DosPoint::Catalog::nasa && warned(si,"NASA") &&
+              cu.catalog==DosPoint::Catalog::bas && !warned(cu,"NASA") &&
+              (mode=="Ion"?!cu.ion_species_sources.empty():!cu.astra_intervals.empty()) &&
+              amount(direct_state(cu),"Cu(c)")>9 && std::abs(direct_state(cu).properties.enthalpy_J/1000-798.624)<.01,
+              "unrelated MX composition forced copper onto NASA");
+    }
+    // No mixing term for a singleton. Check stable gas against the BAS
+    // condensate, then reject the higher pressure at which it is present.
+    for(const std::string mode:{"Ion","Noion"})for(const std::string metal:{"K","Na"}) {
+        for(const std::string axis:{"P=.1,50,.1","V=1,.01,1"}) {
+            const auto series=run("<"+mode+">"+axis+",T="+(metal=="K"?"2250":"2301")+
+                                  ",(50%Ar),(50%"+metal+"),MX1=K*"+metal+";");
+            check(series.job.mx_catalog && series.points.size()==3,"singleton MX lost BAS");
+            const auto& p=series.points[0];
+            const auto& state=direct_state(p);
+            check(amount(state,metal+"(c)")==0 && warned(p,"чистый конденсат") &&
+                  (mode=="Ion"?!p.ion_species_sources.empty():!p.astra_intervals.empty()) &&
+                  !series.points[1].output && series.points[1].error.find("отсутствие конденсата")!=std::string::npos &&
+                  direct_state(series.points[2]).properties.enthalpy_J==state.properties.enthalpy_J,
+                  "unverified MX phase allowed or affected a later gas point");
+            if(mode=="Noion" && axis.front()=='P')
+                check(std::abs(amount(state,metal)-(metal=="K"?12.7884:21.6783))<.0002 &&
+                      std::abs(state.properties.enthalpy_J/1000-(metal=="K"?2166.22:3763.54))<.03,
+                      "pure-phase stability result differs from DOSBox");
+        }
+    }
+
     // DEMO1: normalize the 106 input parts before replacing the specified I.
     const auto acetylene=run("<inSI<prte<prm<ion>\r\nvar=demo1,p=.1,I=0,(26%C2H2[226.75]),(80%O2[0]);");
     const auto& point=acetylene.points.at(0);
@@ -5279,12 +5351,15 @@ void check_nasa_job_exclusions(const std::filesystem::path& path) {
                       "active missing Ni+ did not get a row error");
             }
         }
-        for(const auto* del:{"K2,+2*Ni","K2,+1*Ni,+1*Ni01"}) {
-            bool rejected=false;
-            try {(void)run(prefix+"DEL="+del);}
-            catch(const std::runtime_error& e) {rejected=std::string(e.what()).find("DEL")!=std::string::npos;}
-            check(rejected,"unknown or duplicate ion accepted");
-        }
+        const auto repeated=run(prefix+"DEL=K2,+1*Ni,+1*Ni01");
+        check(repeated.excluded_species==solo.excluded_species && repeated.points.size()==2 &&
+              std::any_of(repeated.warnings.begin(),repeated.warnings.end(),[](const auto& w) {
+                  return w.find("Повтор DEL=+1*Ni01")!=std::string::npos;
+              }),"repeated ion changed the exclusion list on a NASA switch");
+        bool rejected=false;
+        try {(void)run(prefix+"DEL=K2,+2*Ni");}
+        catch(const std::runtime_error& e) {rejected=std::string(e.what()).find("DEL")!=std::string::npos;}
+        check(rejected,"unknown ion accepted");
     }
 }
 
@@ -5892,6 +5967,21 @@ void check_installed(const std::filesystem::path& path) {
             const auto bound=run(source,manual);
             check(bound.options.t_min==1000 && bound.options.t_max==4000 &&
                   !bound.points.at(0).temperature_hint,"manual MX range was replaced");
+        }
+        for(const std::string mode:{"Ion","Noion"})for(bool reverse:{false,true}) {
+            const auto source="<"+mode+">P=.1,I=-5701.5,5226.4337744,[Na]=2,[F]=N0,N0="+
+                              (reverse?"0,1":"1,0")+",MX2=K*Na1F,K*Na;";
+            const auto mixed=run(source,{});
+            const auto& salt=mixed.points.at(reverse?2:0);
+            const auto& pure=mixed.points.at(reverse?1:3);
+            check(mixed.job.mx_catalog && mixed.points.size()==4 && salt.has_full_result() && pure.has_full_result() &&
+                  warned(salt,"1000 ≤ T ≤ 1269") && !warned(pure,"1269") && warned(pure,"2300 < T ≤ 4000") &&
+                  mixed.options.t_min==1000 && mixed.options.t_max==4000,"MX inverse bounds leaked to another feed");
+            const auto temperature=[](const auto& p){
+                return std::get<SingleSnapshot>(p.output->snapshot->result).hp_result->tp_result.temperature_K;
+            };
+            check(std::abs(temperature(salt)-1400)<.006 && std::abs(temperature(pure)-1200)<.001,
+                  "NaF phase transition erased a valid Na solution");
         }
         check(!explicit_range.job.mx_catalog && explicit_range.options.t_max==4000,
               "MX shortened explicitly requested bounds");
