@@ -131,7 +131,8 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         assert p.returncode == 2 and not p.stdout and b".INP" in p.stderr
         short = variant.ljust(71)+"300"
         frame_path.write_bytes(frame([short, ",[He]=1;"]).encode(encoding))
-        assert parsed(invoke(frame_path),0)["points"][0]["result"]["temperature_K"] == 300
+        p = invoke(frame_path)
+        assert p.returncode==2 and b".INP" in p.stderr and b"76" in p.stderr
 
         # Inbibl and Incomp echo only 75 columns in the main frame too.
         for directive, marker in (("Inbibl","ENDEND"), ("Incomp","END")):
@@ -142,10 +143,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
                 frame_path.write_bytes(frame(rows, records).encode(encoding))
                 for mode in ((), ("--dos-report-input",)):
                     p = invoke(frame_path,*mode)
-                    if width==72:
-                        assert p.returncode==2 and not p.stdout and b".INP" in p.stderr and b"76" in p.stderr
-                    else:
-                        assert parsed(p,3)["points"][0]["result"]["temperature_K"]==300
+                    assert p.returncode==2 and not p.stdout and b".INP" in p.stderr and b"76" in p.stderr
 
         # These DOSBox jobs produced identical printed input frames and
         # different series. The lost comma follows a space in column 75.
@@ -225,6 +223,34 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
                 frame_path.write_bytes(charged.encode(encoding))
                 d = parsed(invoke(frame_path),0)
                 assert d["excluded_species"][0]["resolved"]=="O"+sign
+        # A blank final visible column does not preserve the decimal
+        # point before a number, nor the last digit before a delimiter.
+        for head,tail,hidden in (("P=","1,T=1000,[Ar]=1;","."),
+                                 ("P=.1,T=","500,[Ar]=1;","1"),
+                                 ("P=.1,T=300",",[Ar]=1;","0"),
+                                 ("P=.1,T=1000,[Ar]=","1,[He]=1;","."),
+                                 ("P=.1,T=1000,[Ar]=1",",[He]=1;","0"),
+                                 ("P=.1,T=1000,(10","%He),(80%Ar);","0"),
+                                 ("P=.1,T=3000,[H]=1,FIX=H2-","5;",".")):
+            printed = frame(["<Noion>",head,tail])
+            originals = []
+            for mark in (" ",hidden):
+                raw_rows = ["<Noion>",head.ljust(75)+mark,tail]
+                assert frame([s[:75] for s in raw_rows])==printed
+                path.write_bytes("\r\n".join(raw_rows).encode(encoding))
+                originals.append(parsed(invoke(path),0)["points"])
+            assert originals[0]!=originals[1]
+            frame_path.write_bytes(printed.encode(encoding))
+            for mode in ((),("--dos-report-input",)):
+                p = invoke(frame_path,*mode)
+                assert p.returncode==2 and not p.stdout and b"76" in p.stderr and b".INP" in p.stderr
+        for directive in ("Inbibl","Incomp"):
+            records = "".join("     "+name+",300,6000,35,5,0,0,0,0,0,10000;\r\n"
+                              for name in ("Ar","Ar2"))+"     ENDEND\r\n"
+            job_rows = ["<Noion<"+directive+">","P=.1,T=1000,[Ar]=1,FIX=Ar-","5;"]
+            frame_path.write_bytes(frame(job_rows,records).encode(encoding))
+            p = invoke(frame_path)
+            assert p.returncode==2 and b"76" in p.stderr and b".INP" in p.stderr
         # A clipped decimal point can move a constraint from Ar2 to Ar20.
         table = "".join("     "+name+",300,6000,35,5,0,0,0,0,0,10000;\r\n"
                         for name in ("Ar","Ar2","Ar20"))+"     ENDEND\r\n"

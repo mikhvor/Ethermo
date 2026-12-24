@@ -162,7 +162,8 @@ public:
     }
     void note_number_breaks(size_t begin,size_t end) {
         if(number_breaks)
-            for(size_t i=begin;i<end;++i)if(s[i]=='\n')number_breaks->push_back(i);
+            for(size_t i=begin;i<end;++i)
+                if(s[i]=='\n' && (number_breaks->empty() || number_breaks->back()<i))number_breaks->push_back(i);
     }
     double number(std::string* literal=nullptr) {
         ws(); std::string token;
@@ -197,9 +198,15 @@ public:
         auto result=std::from_chars(b,e,v,std::chars_format::general);
         if(result.ec!=std::errc{}||result.ptr!=e||!std::isfinite(v)) fail("number out of range");
         if(v==0) { bool nonzero=false; for(char c:token) {if(c=='e'||c=='E')break;if(c>='1'&&c<='9')nonzero=true;} if(nonzero)fail("number underflow"); }
-        if(wrapped && number_breaks) {
-            const auto last=s.find_last_not_of(" \r\n",pos-1);
-            note_number_breaks(start,last);
+        if(number_breaks) {
+            // Column 76 can hide the first or last digit even if the
+            // remaining token is a valid number. peek() may already have
+            // consumed the gap after '=' or the amount separator in FIX.
+            const auto before=start ? s.find_last_not_of(" \t\r\n",start-1) : std::string::npos;
+            if(before!=std::string::npos && s[before]!=',' && (digit(s[start]) || s[start]=='.'))
+                note_number_breaks(before+1,start);
+            const auto next=s.find_first_not_of(" \t\r\n",pos);
+            note_number_breaks(start,next==std::string::npos?s.size():next);
         }
         if(literal)*literal=std::move(token);
         return v;
