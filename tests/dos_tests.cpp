@@ -1521,6 +1521,60 @@ static void verify_repeated_state_axes() {
     }
 }
 
+static void verify_fuel_grid_limits(const std::vector<Species>& data) {
+    const std::string pair=",FUEL=(H2),OX=(O2),ALPHA=";
+    const std::string ten="1,2,3,4,5,6,7,8,9,10";
+    const auto listed=parse_dos("<Noion>P="+ten+",T=1000,1100,1200,1300,1400,1500,1600,1700,1800,1900"+pair+ten+","+ten+";");
+    check(listed.fuel_points.size()==20 && listed.fuel_thermal_values.size()==10 &&
+          listed.values2.size()==10 && dos_composition_point_limit(listed)==2000,
+          "ALPHA grid of twenty compositions and two ten-value lists");
+    rejected("<Noion>P="+ten+",11,T="+ten+pair+"1,2,3;","ALPHA first list longer than ten");
+    rejected("<Noion>P="+ten+",T="+ten+",11"+pair+"1,2,3;","ALPHA second list longer than ten");
+    rejected("<Noion<Step>P="+ten+",11,T=1000,1,1024"+pair+"1;","long ALPHA Step with eleven first values");
+
+    auto single=parse_dos("<Noion<Step>P=.1,T=300,1,2299"+pair+"1;");
+    check(single.fuel_thermal_axis=="T" && single.fuel_thermal_values.size()==2000 &&
+          single.fuel_thermal_values.back()==2299 && dos_composition_point_limit(single)==2000,
+          "single ALPHA Step at 2000 points");
+    rejected("<Noion<Step>P=.1,T=300,1,2300"+pair+"1;","ALPHA Step above 2000 points");
+    rejected("<Noion<Step>P=.1,T=300,1,556,DEL=H"+pair+"1;","extended ALPHA Step with DEL");
+    rejected("<Noion<Step>P=.1,T=300,1,556,FIX=H2-.1"+pair+"1;","extended ALPHA Step with FIX");
+    auto nested=parse_dos("<Noion<InTE<Step>T=1200,P=5,-.01,T=1300,P=.01"+pair+"0,.5,1.5;");
+    check(nested.values==std::vector<double>({.5,1.5}) && nested.fuel_thermal_axis=="T" &&
+          nested.fuel_thermal_values.size()==2 && nested.axis2=="P" && nested.values2.size()==500 &&
+          nested.values2.back()==.01*.0980665 && dos_composition_point_limit(nested)==2000,
+          "descending technical Step with interleaved ALPHA axes");
+    rejected("<Noion<Step>P=.1,.2,T=1000,1,1500"+pair+".5,1.5;","ALPHA Step product above 2000");
+
+    const std::string energies=",FUEL=(H2[0]),OX=(O2[0]),ALPHA=.5,1.5;";
+    auto hp=parse_dos("<Noion<Step>P=.1,.2,I=1000,1,1499"+energies);
+    check(hp.energy_series_override && hp.energy_series_override->requested_values_kJ_kg.size()==500 &&
+          dos_composition_point_limit(hp)==4 && prepare_dos_segment_inputs(hp,data).size()==4,
+          "replaced ALPHA Step counted before collapsing I");
+    rejected("<Noion<Step>P=.1,.2,I=1000,1,1500"+energies,"replaced ALPHA Step product above 2000");
+    auto uv=parse_dos("<Noion<Step>U=0,100,V=1,1,500"+energies);
+    check(uv.energy_series_override && uv.fuel_thermal_axis=="V" &&
+          dos_composition_point_limit(uv)==1000 && prepare_dos_segment_inputs(uv,data).size()==1000,
+          "ALPHA volume Step counted with replaced U list");
+    rejected("<Noion<Step>U=0,100,V=1,1,501"+energies,"ALPHA Step above 2000 with replaced first axis");
+    rejected("<Noion<Step>I="+ten+",11,12,13,P=.1,1,.1,FUEL=(H2[0]),OX=(O2[0]),ALPHA="+ten+","+ten+";",
+             "one-point ALPHA Step must still count the replaced energy list");
+
+    const auto invalid=[&](const DosJob& job) {
+        try { (void)execute_dos(job,{},data); }
+        catch(const std::runtime_error&) {return;}
+        throw std::runtime_error("modified ALPHA progression still received the extended limit");
+    };
+    single.fuel_thermal_values[100]+=.5;
+    invalid(single);
+    nested.values2[100]*=.999;
+    invalid(nested);
+    hp.energy_series_override->requested_values_kJ_kg[100]+=.5;
+    invalid(hp);
+    uv.fuel_thermal_values[100]+=.5;
+    invalid(uv);
+}
+
 static void verify_two_axis_step(const std::vector<Species>& data) {
     DosOptions opts;opts.candidates={"N2"};
     const auto compare=[&](const std::string& step_source,const std::string& list_source) {
@@ -1610,7 +1664,7 @@ static void verify_two_axis_step(const std::vector<Species>& data) {
     rejected("<Noion<Step>P=.1,I=1,1,2001,(100%N2[0]);","replaced Step energy list above 2000");
     rejected("<Noion<Inbibl<Step>P=.1,I=1,1,257,(100%He[0]);He,300,2000,40,5,0,0,0,0,0,0;ENDEND",
              "extended replacement in a private table");
-    rejected("<Noion<Step>P=.1,T=300,1,556,FUEL=(H2),OX=(O2),ALPHA=1;","extended Step with ALPHA");
+    verify_fuel_grid_limits(data);
     auto tampered=long_step;
     tampered.values[100]=400.5;
     bool refused=false;

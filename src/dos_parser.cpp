@@ -1008,12 +1008,15 @@ static std::vector<double> expand_step(const DosStep& step, std::size_t limit) {
 static bool valid_grid_axes(const DosJob& job,bool single) {
     const char* coordinate = job.tv || job.uv || job.vs ? "V" : "P";
     const char* thermal = job.hp ? "I" : job.uv ? "U" : (job.ps || job.vs) ? "S" : "T";
+    const auto& first=job.axis=="ALPHA"?job.fuel_thermal_axis:job.axis;
+    const auto& first_values=job.axis=="ALPHA"?job.fuel_thermal_values:job.values;
     if(single) {
-        if((job.axis!=coordinate && job.axis!=thermal) || !job.axis2.empty() || !job.values2.empty())return false;
-    } else if (!((job.axis==coordinate && job.axis2==thermal) || (job.axis==thermal && job.axis2==coordinate))) return false;
-    if ((job.hp || job.uv) && (!single || job.axis==thermal)) {
+        if((first!=coordinate && first!=thermal) || !job.axis2.empty() || !job.values2.empty())return false;
+    } else if (!((first==coordinate && job.axis2==thermal) || (first==thermal && job.axis2==coordinate))) return false;
+    if ((job.hp || job.uv) && (!single || first==thermal)) {
         // A complete set of component energies replaces the mixture energy.
         // It cannot define an independent I or U axis as well.
+        if(job.fuel && job.oxidizer && job.fuel->energy_kJ_kg && job.oxidizer->energy_kJ_kg)return false;
         if (!job.components.empty() && std::all_of(job.components.begin(),job.components.end(),
                 [](const DosComponent& c){return c.enthalpy_kJ_kg.has_value();})) return false;
     }
@@ -1023,7 +1026,7 @@ static bool valid_grid_axes(const DosJob& job,bool single) {
             return std::isfinite(value) && value > 0 && (axis!="P" || std::isfinite(value*1e6));
         });
     };
-    return valid_axis(job.axis,job.values) && (single || valid_axis(job.axis2,job.values2));
+    return valid_axis(first,first_values) && (single || valid_axis(job.axis2,job.values2));
 }
 
 // MX and NoSol change how phases are selected within each point.
@@ -1138,7 +1141,41 @@ static bool valid_step_series(const DosJob& job) {
            independent_dos_axes(job,single) && matches_step(*job.step,single?job.values:job.values2);
 }
 
+static bool extended_fuel_mode(const DosJob& job) {
+    // An installed ASTRA.BAS also sets astra_user_database. It does not
+    // turn the original fuel grid into an Inbibl or Incomp request.
+    return job.fuel && job.oxidizer && ordinary_or_fuel_equilibrium(job) &&
+           job.components.empty() && job.composition_points.empty() &&
+           job.exclusions.empty() && job.fixed_species.empty() &&
+           !job.astra_overlay_database && !job.installed_astra_overlay &&
+           ((!job.astra_user_database && !job.astra_user_species) ||
+            (job.local_astra_catalog_source=="ASTRA.BAS" && direct_noion_fuel(job)));
+}
+
+static bool extended_fuel_grid(const DosJob& job) {
+    if(job.axis!="ALPHA" || !extended_fuel_mode(job) || job.hp+job.uv+job.tv+job.ps+job.vs>1)return false;
+    const auto& first=job.fuel_thermal_axis;
+    const auto& values=job.fuel_thermal_values;
+    if(job.energy_series_override) {
+        // Either the replaced energy or the remaining P/V axis can be
+        // the progression. Count the original grid in both orientations.
+        const auto& replaced=*job.energy_series_override;
+        if(!job.step || !job.axis2.empty() || !job.values2.empty() || !(job.hp || job.uv) ||
+           replaced.axis!=(job.hp?"I":"U") || (!first.empty() && first!=(job.hp?"P":"V")) ||
+           !job.fuel->energy_kJ_kg || !job.oxidizer->energy_kJ_kg)return false;
+        if(job.step->axis==replaced.axis)
+            return values.size()<=10 && matches_step(*job.step,replaced.requested_values_kJ_kg);
+        return job.step->axis==first && replaced.requested_values_kJ_kg.size()<=10 &&
+               matches_step(*job.step,values);
+    }
+    const bool single=job.axis2.empty();
+    if(!valid_grid_axes(job,single) || (!single && values.size()>10))return false;
+    if(!job.step)return !single && job.values2.size()<=10;
+    return job.step->axis==(single?first:job.axis2) && matches_step(*job.step,single?values:job.values2);
+}
+
 static std::size_t input_point_limit(const DosJob& job) {
+    if(extended_fuel_grid(job))return extended_point_limit;
     // Limit the full product, including all N compositions. Each point
     // echoes its formulas, so retain the same input bounds for both layouts.
     if(job.no_sol || !job.mixtures.empty() || job.components.size()>20)return 256;
@@ -1773,18 +1810,21 @@ DosJob Parser::parse(const AstraHeader* catalog) {
         (!table_header && plain_state && ordinary_dos_mode(j))) &&
         (pi||vu) && !j.components.empty() &&
         std::all_of(j.components.begin(),j.components.end(),[](const DosComponent& c){return c.enthalpy_kJ_kg.has_value();});
+    const bool fuel_energy=(fuel_grid || (j.shock && fuel_input && state[2].first!="I")) &&
+        (pi || vu) && j.fuel->energy_kJ_kg && j.oxidizer->energy_kJ_kg;
     // Step always describes the second parameter, regardless of the size of
     // the first list. Expand it before checking the total number of points.
     auto& second_values=state[1].second;
     if(step) {
-        const bool extended_step=allow_continuation || (component_energy && !j.shock && !chamber_grid && !j.no_sol && !mx_portions);
+        const bool extended_step=allow_continuation || (nozzle_conditions.empty() && extended_fuel_mode(j)) ||
+                                 (component_energy && !j.shock && !chamber_grid && !j.no_sol && !mx_portions);
         if(second_values.size()!=3)fail("Step needs start, step, end");
         DosStep requested{state[1].first,second_values[0],second_values[1],second_values[2],technical_units};
         requested.exact_end=exact_step_end(requested,step_literals);
         try {
             second_values=expand_step(requested,extended_step?extended_point_limit:256);
         } catch(const std::invalid_argument& error) {fail(error.what());}
-        if(extended_step && (second_values.size()>1 || (component_energy && !table_header)))
+        if(extended_step && (second_values.size()>1 || ((component_energy || fuel_energy) && !table_header)))
             j.step=std::make_shared<const DosStep>(requested);
     }
     const auto to_si=[&](const std::string& key,double value) {
@@ -1796,8 +1836,6 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     // ASTRA derives one I or U per composition when the energy of every
     // component is known. Keep the requested list for the report. The other
     // axis is still independent, even when it follows the energy in the file.
-    const bool fuel_energy=(fuel_grid || (j.shock && fuel_input && state[2].first!="I")) &&
-        (pi || vu) && j.fuel->energy_kJ_kg && j.oxidizer->energy_kJ_kg;
     if(component_energy || fuel_energy) {
         const std::string energy_axis=pi?"I":"U";
         auto& requested=state[state[0].first==energy_axis?0:1].second;
@@ -1834,8 +1872,6 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     if(fuel_input && !j.shock && pi && j.fuel->energy_kJ_kg && j.oxidizer->energy_kJ_kg &&
        thermodynamic_count>1 && (two_axes || state[first_series?0:1].first!="P"))
         fail("FUEL/OX component enthalpies replace I for each ALPHA; specify one I");
-    if(fuel_input && alphas.size()>(j.shock?dos_composition_point_limit(j):256)/thermodynamic_count)
-        fail("too many ALPHA and thermodynamic points");
     if(j.shock && thermodynamic_count>1 && state[2].first=="I" &&
        ((fuel_input && j.fuel->energy_kJ_kg && j.oxidizer->energy_kJ_kg) ||
         (!j.components.empty() && std::all_of(j.components.begin(),j.components.end(),[](const auto& c){return c.enthalpy_kJ_kg.has_value();}))))
@@ -1871,12 +1907,18 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     validate_series(j.axis,j.values);validate_series(j.axis2,j.values2);
     if(composition_count>1 && two_axes && !supports_dos_composition_grid(j) && !supports_nozzle_grid(j))
         fail("two-axis composition grids require an ordinary state with independent axes");
+    // Check exactly the same nested axes here and in execute_dos.
+    if(fuel_input) {
+        if(thermodynamic_count>1) {j.fuel_thermal_axis=j.axis;j.fuel_thermal_values=std::move(j.values);}
+        j.axis="ALPHA";j.values=std::move(alphas);
+    }
     const auto point_limit=dos_composition_point_limit(j);
     if(thermodynamic_count>point_limit)fail("too many points");
+    if(fuel_input && j.values.size()>point_limit/thermodynamic_count)
+        fail("too many ALPHA and thermodynamic points");
     if(composition_series && composition_count>point_limit/thermodynamic_count)
         fail("too many composition and thermodynamic points");
     if(fuel_input) {
-        if(thermodynamic_count>1) {j.fuel_thermal_axis=j.axis;j.fuel_thermal_values=j.values;}
         const auto& f=j.fuel->atoms;const auto& ox=j.oxidizer->atoms;
         for(size_t k=0;k<element_count;++k) {
             const auto symbol=element_symbols[k];
@@ -1889,11 +1931,11 @@ DosJob Parser::parse(const AstraHeader* catalog) {
         if(j.hp && !j.shock && (chamber_grid || j.no_sol || !j.mixtures.empty()) &&
            (!j.fuel->energy_kJ_kg || !j.oxidizer->energy_kJ_kg))
             fail("FUEL and OX energies are both required for P,I in this mode");
-        for(double alpha:alphas) {
+        for(double alpha:j.values) {
             try { j.fuel_points.push_back(calculate_dos_fuel_point(*j.fuel,*j.oxidizer,alpha)); }
             catch(const std::runtime_error& e) { fail(e.what()); }
         }
-        j.elements=j.fuel_points.front().elements; j.axis="ALPHA";j.values=alphas;
+        j.elements=j.fuel_points.front().elements;
         if(j.hp) {
             if(j.fuel->energy_kJ_kg && j.oxidizer->energy_kJ_kg)
                 j.warnings.push_back("FUEL/OX component enthalpies replace input I for each ALPHA; reference conditions and heat of mixing are unverified.");

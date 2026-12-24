@@ -2271,6 +2271,23 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert len(parsed(job(alpha_256.replace("ALPHA=", "ALPHA=0,0,"),"--candidates","H2,O2"),0)["points"])==256
     alpha_260="<Noion>P=.1,T="+','.join(str(1000+i) for i in range(13))+",FUEL=(H2),OX=(O2),ALPHA="+','.join(['1']*20)+";"
     assert job(alpha_260,"--candidates","H2,O2").returncode==2
+    # The same nine mixtures and 30 thermodynamic states can be supplied
+    # as a list or progression. A DOS report may stop after 103 points.
+    fuel_grid="FUEL=(H2),OX=(O2),ALPHA="+",".join(str(i/10) for i in range(1,10))+";"
+    axes="P=.1,.2,.3,\nT="
+    full_grid="<Noion>\n"+axes+','.join(str(t) for t in range(1000,2000,100))+",\n"+fuel_grid
+    full_step="<Noion<Step>\n"+axes+"1000,100,1900,\n"+fuel_grid
+    listed=parsed(job(full_grid),0)["points"]
+    assert len(listed)==270 and all(p["status"]=="ok" for p in listed)
+    assert listed[-1]["parameters"]=={"ALPHA":.9,"P":.3,"T":1900}
+    assert [p["parameters"] for p in listed]==[p["parameters"] for p in parsed(job(full_step),0)["points"]]
+    report=job(full_step,"--dos-output")
+    assert report.returncode==0 and report.stdout.count(b"\nT, K = ")==270
+    maximum="<Noion<Step>\nP=.1,.2,T=1000,2,1198,\n"+fuel_grid[:-1]+",1;"
+    last=parsed(job(maximum,"--candidates","H2,O2"),0)["points"]
+    assert len(last)==2000 and last[-1]["parameters"]=={"ALPHA":1,"P":.2,"T":1198}
+    assert job(maximum.replace("1198","1200")).returncode==2
+    del listed, last
     fuel_nozzle_src="<Noion>P=.2,T=2000,PA=KP,.1,FUEL=(H2),OX=(O2),ALPHA=1,2;"
     fuel_nozzle=parsed(job(fuel_nozzle_src,*fuel_nozzle_args),0)
     assert [p["value"] for p in fuel_nozzle["points"]]==[1,2]
