@@ -63,20 +63,6 @@ std::optional<size_t> insensitive_element(const std::string& symbol) {
     return std::nullopt;
 }
 bool digit(char c) { return c>='0'&&c<='9'; }
-// Match the ASTRA electron name in either Cyrillic case without locale state.
-bool electron_name(const std::string& value) {
-    std::string lowered;
-    for(size_t i=0;i<value.size();++i) {
-        const auto c=static_cast<unsigned char>(value[i]);
-        if(c==0xd0 && i+1<value.size()) {
-            const auto next=static_cast<unsigned char>(value[i+1]);
-            if(next>=0x90 && next<=0x9f) { lowered.push_back(static_cast<char>(0xd0));lowered.push_back(static_cast<char>(next+0x20));++i;continue; }
-            if(next>=0xa0 && next<=0xaf) { lowered.push_back(static_cast<char>(0xd1));lowered.push_back(static_cast<char>(next-0x20));++i;continue; }
-        }
-        lowered.push_back(static_cast<char>(c>='A'&&c<='Z'?c-'A'+'a':c));
-    }
-    return lowered=="эл.газ" || lowered=="e-";
-}
 std::string directive_name(const std::string& abbreviation) {
     static const std::set<std::string> known={"INSI","INTE","LIST","STEP","PRSI","PRTE","PRFULL","PRDOM","ION","NOION","PRM","PRP","PRR","PRC","PR0","DIF","INBIBL","INCOMP","NOSOL","FREX","SHOCK","CONTR","LAST"};
     static const std::set<std::string> supported={"ION","NOION","INSI","INTE","PRSI","PRTE","PRM","PRR","PRP","PRC","PR0","PRFULL","PRDOM","STEP","LIST","CONTR","LAST","DIF","SHOCK","FREX","NOSOL"};
@@ -146,6 +132,12 @@ public:
             else if((byte&0xC0)!=0x80) ++col;
         }
         throw std::runtime_error("line "+std::to_string(line)+", column "+std::to_string(col)+": "+msg);
+    }
+    bool electron_name(std::string_view value) const {
+        const auto spelling=astra_electron_spelling(value);
+        if(spelling==AstraElectronSpelling::record || spelling==AstraElectronSpelling::mistyped_record)
+            fail("Для DEL и FIX укажите e- или эл.газ с русской «а». Имя ЭЛ.ГAЗ с латинской A используется в таблице.");
+        return spelling==AstraElectronSpelling::constraint;
     }
     void ws() { while(pos<s.size()&&(s[pos]==' '||s[pos]=='\t'||s[pos]=='\r'||s[pos]=='\n')) ++pos; }
     bool take(char c) { ws(); if(pos<s.size()&&s[pos]==c){++pos;return true;} return false; }
@@ -1197,7 +1189,18 @@ DosJob Parser::parse(const AstraHeader* catalog) {
             // original header preserves physical lines and error columns.
             if(catalog && catalog->skip_selector(pos))continue;
             if(digit(peek())) {
-                const auto integer=[&]() {ws();const size_t start=pos;while(pos<s.size()&&digit(s[pos]))++pos;if(start==pos)fail("expected iteration number");auto value=s.substr(start,pos-start);const auto first=value.find_first_not_of('0');return first==std::string::npos?std::string("0"):value.substr(first);};
+                const auto integer=[&]() {
+                    ws();
+                    const size_t start=pos;
+                    while(pos<s.size() && digit(s[pos]))++pos;
+                    if(start==pos)fail("expected iteration number");
+                    const auto value=s.substr(start,pos-start);
+                    ws();
+                    if(pos<s.size() && digit(s[pos]))
+                        fail("Запишите каждый номер итерации без пробелов и переносов, например <010-015>.");
+                    const auto first=value.find_first_not_of('0');
+                    return first==std::string::npos?std::string("0"):value.substr(first);
+                };
                 const auto first=integer();expect('-');const auto last=integer();
                 if(first.size()>last.size() || (first.size()==last.size() && first>last))fail("iteration range start exceeds end");
                 if(++iteration_ranges>3)fail("at most three iteration ranges are supported");

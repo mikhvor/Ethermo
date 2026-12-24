@@ -12,6 +12,8 @@ struct AstraBasIndex;
 inline constexpr char astra_text_reference[] = "user_supplied_astra_unverified";
 inline constexpr char astra_electron_reference[] = "ASTRA.4/pc";
 const Species& astra_default_electron();
+enum class AstraElectronSpelling { other, constraint, record, mistyped_record };
+AstraElectronSpelling astra_electron_spelling(std::string_view name);
 inline constexpr std::size_t max_astra_thermo_records = 128;
 // INSTR.DOC uses U+F0DD (UTF-8 below) for '*' in product prefixes.
 inline constexpr std::string_view astra_printed_star="\xEF\x83\x9D";

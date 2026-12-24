@@ -206,7 +206,8 @@ void check_private_table_fields() {
         const auto& row=spaced.astra_user_species->at(0);
         check(row.name=="He" && row.intervals[0].minimum_K==300 && row.intervals[0].maximum_K==6000 &&
               row.intervals[0].coefficients==helium.intervals[0].coefficients,"spaces or wrapped numbers changed a fit");
-        for (const auto* invalid : {"C(c)","K*C(c)","K*","+0*C","K*+1*C","+1*K*C","H\r\ne"})
+        rejects([&]{parse_dos(head+"H\r\ne"+fields+"\r\nC"+fields+"Ar"+fields+end);},"в одной строке");
+        for (const auto* invalid : {"C(c)","K*C(c)","K*","+0*C","K*+1*C","+1*K*C"})
             rejects([&]{parse_dos(head+invalid+fields+"\r\nC"+fields+"Ar"+fields+end);},"formula");
     }
     const auto salt=parse_astra_thermo_records("k*NaCl"+fields+"ENDEND").front();
@@ -217,6 +218,14 @@ void check_private_table_fields() {
     rejects([&]{validate_astra_user_species({invalid});},"unsupported");
 
     const auto ions=parse_astra_thermo_records("+2*Ar"+fields+"-1*Ar"+fields+"ЭЛ.ГAЗ"+fields+"ENDEND");
+    const auto lower_a=parse_astra_thermo_records("+1 * Ar"+fields+"ЭЛ.ГaЗ"+fields+"ENDEND");
+    check(find_species(lower_a,"e-").charge==-1,"lowercase Latin a in the electron record");
+    for(const std::string alias:{"e-","эл.гaз","эл.газ","ЭЛ.ГАЗ","Эл.ГAз"})
+        rejects([&]{parse_astra_thermo_records("+1*Ar"+fields+alias+fields+"ENDEND");},"ЭЛ.ГAЗ");
+    for(const std::string field:{"+1*\nAr","+1\r\n*Ar"})
+        rejects([&]{parse_astra_thermo_records(field+fields+"ENDEND");},"в одной строке");
+    for(const std::string constraint:{"FIX=ЭЛ.ГAЗ-.01","DEL=эл.гaз"})
+        rejects([&]{parse_dos("<Ion>P=.1,T=3000,[Ar]=1,"+constraint+";");},"e- или эл.газ");
     const auto& cation=find_species(ions,"Ar+2");
     const auto& electron=find_species(ions,"e-");
     check(cation.charge==2 && cation.atoms==astra_formula_atoms("Ar") &&

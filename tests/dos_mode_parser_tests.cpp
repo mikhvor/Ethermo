@@ -237,7 +237,14 @@ int main(){try{
        tabbed.elements==spaced_directives.elements && !tabbed.ionized,"tab before the zero in Pr0");
  reject("<Pr\t\r\n0<Noion>P=.2,T=2000,(100%N2);");
  reject("<Pr\t00<Noion>P=.2,T=2000,(100%N2);");
- reject("<1 0-20>P=.2,T=2000,(100%N2);");
+ for(const std::string range:{"1 0-20","010-0 1 5","0 1 0 - 0 1 5","0\n10-015"}) {
+  bool explained=false;
+  try{(void)parse_dos("<Noion<"+range+">P=.2,T=2000,(100%N2);");}
+  catch(const std::runtime_error& e){explained=std::string(e.what()).find("<010-015>")!=std::string::npos;}
+  check(explained,"split iteration number lacks a correction");
+ }
+ check(parse_dos("<Pr0<010 - 020<Noion>P=.2,T=2000,(100%N2);").warnings==spaced_directives.warnings,
+       "spacing around an iteration separator");
  auto n=parse_dos("<Noion>PA=.08,.05,P=.1,T=1000,[N]=2;");
  auto frozen=parse_dos("<Noion<Frex>P=.2,T=2000,PA=.1,.05,(100%N2);");
  check(frozen.frozen_nozzle && frozen.nozzle_conditions_MPa.size()==2 && *frozen.nozzle_conditions_MPa[1]==.05,"Frex PA parse");

@@ -12,6 +12,25 @@
 #include <utility>
 
 namespace ethermo {
+// Match the ASTRA electron name in either Cyrillic case without locale state.
+AstraElectronSpelling astra_electron_spelling(std::string_view value) {
+    // The original CP866 thermodynamic record has a Latin A.
+    if(value=="ЭЛ.ГAЗ" || value=="ЭЛ.ГaЗ")return AstraElectronSpelling::record;
+    if(value.size()>std::string_view("эл.газ").size())return AstraElectronSpelling::other;
+    std::string lowered;
+    for(size_t i=0;i<value.size();++i) {
+        const auto c=static_cast<unsigned char>(value[i]);
+        if(c==0xd0 && i+1<value.size()) {
+            const auto next=static_cast<unsigned char>(value[i+1]);
+            if(next>=0x90 && next<=0x9f) { lowered.push_back(static_cast<char>(0xd0));lowered.push_back(static_cast<char>(next+0x20));++i;continue; }
+            if(next>=0xa0 && next<=0xaf) { lowered.push_back(static_cast<char>(0xd1));lowered.push_back(static_cast<char>(next-0x20));++i;continue; }
+        }
+        lowered.push_back(static_cast<char>(c>='A'&&c<='Z'?c-'A'+'a':c));
+    }
+    if(lowered=="эл.газ" || lowered=="e-")return AstraElectronSpelling::constraint;
+    if(lowered=="эл.гaз")return AstraElectronSpelling::mistyped_record;
+    return AstraElectronSpelling::other;
+}
 void normalize_astra_product_prefix(std::string& name) {
     const auto at=name.find(astra_printed_star);
     if(at==name.npos || at==0)return;
@@ -65,10 +84,6 @@ std::string astra_field(std::string_view field, bool numeric) {
     }),value.end());
     if(!numeric)normalize_astra_product_prefix(value);
     return value;
-}
-bool electron_record(std::string_view id) {
-    // The original CP866 name uses Latin A and Cyrillic letters elsewhere.
-    return id=="ЭЛ.ГAЗ" || id=="ЭЛ.ГaЗ";
 }
 std::string ion_suffix(int charge) {
     const auto magnitude=charge>0 ? static_cast<long long>(charge) : -static_cast<long long>(charge);
@@ -460,7 +475,7 @@ bool is_astra_catalog_header_comment(std::string_view tail) {
         // Never discard a complete row with a malformed phase or ion prefix.
         if (std::count(field.begin(),field.end(),',') >= 10) return true;
         const auto name = sep!=field.npos && field[sep]=='=' ? trim(field.substr(0,sep)) : astra_field(field.substr(0,sep),false);
-        if (astra_condensed_prefix(name) || electron_record(name) ||
+        if (astra_condensed_prefix(name) || astra_electron_spelling(name)==AstraElectronSpelling::record ||
             (!name.empty() && (name.front()=='+' || name.front()=='-') && name.find('*')!=std::string::npos)) return true;
         if (!valid_formula(name)) return false;
         if (sep != field.npos) {
@@ -510,12 +525,15 @@ Species astra_species_from_fields(const std::string& raw_id, const std::array<do
                                  const AstraBasIndex* index) {
     const auto prefix=source==AstraRecordSource::text ? astra_condensed_prefix(raw_id) : 0;
     const bool text_condensed=prefix!=0;
-    const bool electron=source==AstraRecordSource::text && electron_record(raw_id);
+    const auto spelling=source==AstraRecordSource::text ? astra_electron_spelling(raw_id) : AstraElectronSpelling::other;
+    const bool electron=spelling==AstraElectronSpelling::record;
+    if(source==AstraRecordSource::text && raw_id.find_first_of("\r\n")!=raw_id.npos)
+        throw std::runtime_error("Inbibl: запишите название вещества вместе с зарядом и формулой в одной строке.");
     auto id=raw_id.substr(prefix);
     const int charge=electron ? -1 : source==AstraRecordSource::text && !text_condensed ? parse_charge(id) : 0;
     if(!electron && !valid_formula(id)) {
-        if(source==AstraRecordSource::text && (id=="ЭЛ.ГАЗ" || id=="e-" || id=="E-"))
-            throw std::runtime_error("Inbibl: для электрона используйте ЭЛ.ГAЗ с латинской A.");
+        if(spelling==AstraElectronSpelling::constraint || spelling==AstraElectronSpelling::mistyped_record)
+            throw std::runtime_error("Inbibl: для электрона используйте ЭЛ.ГAЗ с латинской A. Остальные буквы должны быть заглавными русскими.");
         if(source==AstraRecordSource::text) {
             if(const auto typo=astra_formula_typo(raw_id))
                 throw std::runtime_error("Inbibl: "+raw_id+". "+typo->message);
