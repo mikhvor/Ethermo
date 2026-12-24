@@ -167,12 +167,16 @@ NozzleResult solve_nozzle(const NozzleRequest& r,const std::vector<Species>& dat
  search.refine_entropy=r.refine_entropy || independent_gases(q,data,r.minimum_K,r.maximum_K) ||
      (q.allow_negligible_traces && std::any_of(chamber.amounts.begin(),chamber.amounts.end(),
                                                [](const auto& a){return a.trace;}));
+ // A lower limit just above the join no longer intersects it, but it
+ // can still exclude the hotter of two closely spaced solutions.
+ if(&data==&nasa_species() && (r.split_nasa_6000 || r.minimum_K>=nasa_join_K)) {
+  search.refine_entropy=true;
+  search.strict_endpoints=true;
+ }
  if(!r.split_nasa_6000 || !nozzle_nasa_6000_join(q,data,r.minimum_K,r.maximum_K))
   return solve_section(r,data,q,std::move(chamber),chamber_hscale,search);
 
- // An explicit lower bound at the join selects only the hot side. Keep
- // its tighter tolerance so a nearby root is not rounded onto the join.
- search.refine_entropy=true;
+ // An explicit lower bound at the join selects only the hot side.
  if(search.minimum_K==nasa_join_K)
   return solve_section(r,data,q,std::move(chamber),chamber_hscale,search);
 

@@ -41,12 +41,16 @@ void check_nasa_join(NozzleRequest q) {
    ambiguous=text.find("5999.999")!=std::string::npos && text.find("6000.000")!=std::string::npos;
   }
   check(ambiguous,"lost one of two nozzle entropy roots");
-  for(double minimum:{5999.9999,std::nextafter(6000.,0.),6000.}) {
+  for(double minimum:{ion?5999.9995637:5999.9995749,5999.9999,std::nextafter(6000.,0.),6000.,6000.00001}) {
    probe.minimum_K=minimum;
    const auto upper=solve_nozzle(probe,data);
    check(!crossed(upper) && std::abs(upper.exit.tp_result.temperature_K-(ion?6000.0004073:6000.00042547))<1e-6,
          "explicit lower bound lost the hot nozzle root");
   }
+  probe.minimum_K=ion?6000.0004075:6000.0004257;
+  reject([&]{solve_nozzle(probe,data);});
+  probe.minimum_K=6000.0006;
+  reject([&]{solve_nozzle(probe,data);});
  }
 }
 void trace_cases(NozzleRequest req,const Species& h,const NozzleResult& reference) {

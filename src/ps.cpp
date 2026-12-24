@@ -144,7 +144,10 @@ PSResult solve_ps_with_evaluator(const PSRequest& r,const std::vector<Species>& 
         return out;
     };
     const double root_tolerance=r.refine_entropy ? 1e-11 : tolerance;
-    bool am=std::abs(fa)<=root_tolerance*a.scale,bm=std::abs(fb)<=root_tolerance*b.scale;
+    // A small residual at a clipped endpoint is not a bracket. Apply the
+    // iteration tolerance only after verifying that the root is inside.
+    const double endpoint_tolerance=r.strict_endpoints ? 64*std::numeric_limits<double>::epsilon() : root_tolerance;
+    bool am=std::abs(fa)<=endpoint_tolerance*a.scale,bm=std::abs(fb)<=endpoint_tolerance*b.scale;
     if(am&&bm)throw std::runtime_error("Ambiguous P,S bracket");
     if(am)return finish(std::move(a),0);if(bm)return finish(std::move(b),0);
     if(!(fa<0&&fb>0)) {
