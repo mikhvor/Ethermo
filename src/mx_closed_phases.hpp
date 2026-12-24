@@ -18,7 +18,8 @@ struct PairPartition {
 
 template<class Kernel,class Phases>
 std::optional<PairPartition> pair_partition(Kernel& kernel,const Phases& phases,
-        const Request& req,const PairedPhase* free,const std::vector<double>& base,
+        const Request& req,const std::optional<double>& log_capacity,
+        const PairedPhase* free,const std::vector<double>& base,
         const std::vector<size_t>& offset,size_t first,size_t pure,unsigned& iterations) {
     constexpr double margin=2e-8;
     double lower=-INFINITY,upper=INFINITY;
@@ -33,8 +34,6 @@ std::optional<PairPartition> pair_partition(Kernel& kernel,const Phases& phases,
         else if(!(gap>0))return {};
     }
     if(!(lower<upper))return {};
-    const double factor=req.volume_m3 ? std::log(standard_pressure)+std::log(*req.volume_m3)
-        -std::log(gas_constant)-std::log(req.temperature_K) : 0.;
     double step=1;
     for(unsigned attempt=0;attempt<96;++attempt) {
         if(req.budget)req.budget->checkpoint();
@@ -48,10 +47,10 @@ std::optional<PairPartition> pair_partition(Kernel& kernel,const Phases& phases,
             result.potentials[j]+=u*free->direction[j];
         if(!first)return result;
         const auto gas=kernel.eval(phases.front(),result.potentials);
-        if(!req.volume_m3 && gas.logz<phases.front().target-margin)return result;
-        if(req.volume_m3) {
+        if(!log_capacity && gas.logz<phases.front().target-margin)return result;
+        if(log_capacity) {
             result.logz=gas.logz;
-            result.moles=std::exp(gas.logz+factor);
+            result.moles=std::exp(gas.logz+*log_capacity);
             if(!(result.moles>0) || !std::isnormal(result.moles))return {};
             for(double fraction:gas.x)result.gas.push_back(fraction*result.moles);
             if(!free)return result;
@@ -61,14 +60,14 @@ std::optional<PairPartition> pair_partition(Kernel& kernel,const Phases& phases,
         // Its derivative is proportional to the projected gas amount.
         // Form signed sums from the individual species so that the trace
         // does not disappear in a subtraction of two bulk balances.
-        const auto& weights=req.volume_m3 ? result.gas : gas.x;
+        const auto& weights=log_capacity ? result.gas : gas.x;
         double positive=std::max(0.,-free->target),negative=std::max(0.,free->target);
         for(size_t i=0;i<weights.size();++i) {
             const double term=free->difference[i]*weights[i];
             if(term>0)positive+=term;
             else negative-=term;
         }
-        if(req.volume_m3 && std::abs(positive-negative)<=1e-12*std::max(positive,negative))
+        if(log_capacity && std::abs(positive-negative)<=1e-12*std::max(positive,negative))
             return result;
         if(positive>negative)upper=u;
         else if(positive<negative)lower=u;
@@ -77,6 +76,34 @@ std::optional<PairPartition> pair_partition(Kernel& kernel,const Phases& phases,
     }
     return {};
 }
+
+// At fixed temperature the equilibrium pressure decreases as the gas
+// volume increases. Near saturation the slope can be almost zero. Use
+// converged volumes only, and keep both sides of any bracket found.
+struct VaporPressureSearch {
+    struct Sample { double log_volume,gap; };
+    std::optional<Sample> lower,upper,previous;
+    unsigned count=0;
+
+    double next(double x,double gap) {
+        ++count;
+        if(gap>0)lower=Sample{x,gap};
+        else upper=Sample{x,gap};
+        double trial=x+gap;
+        if(previous && (previous->log_volume-x)*(previous->gap-gap)<0)
+            trial=x-gap*(previous->log_volume-x)/(previous->gap-gap);
+        previous=Sample{x,gap};
+        if(lower && upper) {
+            if(count%3==0 || !(lower->log_volume<trial && trial<upper->log_volume))
+                trial=(lower->log_volume+upper->log_volume)/2;
+        } else {
+            // Limit an extrapolation along a nearly flat saturation
+            // curve. The next trial must still contain both solutions.
+            trial=x+std::clamp(trial-x,-2.,2.);
+        }
+        return trial;
+    }
+};
 
 // Two solutions can exhaust the feed exactly while leaving one element
 // potential undetermined. A singular Newton matrix is then expected. The
@@ -101,7 +128,6 @@ std::optional<typename Kernel::KernelResult> closed_solution_pair(
         offset.push_back(offset.back()+size);
     }
     if(groups.size()!=2 || components.size()>=m || offset.back()+gas_count!=ordered.size())return {};
-    if(!req.volume_m3 && components.size()+1!=m)return {};
     Values inventory=feed;
     const double scale=*std::max_element(inventory.begin(),inventory.end());
     for(double& b:inventory) {
@@ -126,8 +152,7 @@ std::optional<typename Kernel::KernelResult> closed_solution_pair(
                     if(gases[k]->atoms[e]==1 && !gases[k]->charge &&
                        std::count_if(elements.begin(),elements.end(),[&](int a){return gases[k]->atoms[a]!=0;})==1) {
                         atom=true;
-                        carrier_seed[j]=phases.front().members[k].g+std::log(feed[j])+std::log(gas_constant)
-                            +std::log(req.temperature_K)-std::log(*req.volume_m3)-std::log(standard_pressure);
+                        carrier_seed[j]=phases.front().members[k].g+std::log(feed[j]);
                     }
                 }
                 if(!atom)return {};
@@ -135,6 +160,21 @@ std::optional<typename Kernel::KernelResult> closed_solution_pair(
             }
             if(components.size()+carriers.size()+1!=m)return {};
         }
+        // V * Pstd / (RT) converts dimensionless partial pressures to
+        // moles. At specified P a gas-only element forces a vapor phase.
+        // Start with just the carrier atoms and solve for V along with
+        // their potentials. A prescribed V is never adjusted.
+        std::optional<double> initial_capacity;
+        if(req.volume_m3) {
+            initial_capacity=std::log(standard_pressure)+std::log(*req.volume_m3)
+                -std::log(gas_constant)-std::log(req.temperature_K);
+        } else if(!carriers.empty()) {
+            double atoms=0;
+            for(const auto j:carriers)atoms+=feed[j];
+            if(!std::isfinite(atoms))return {};
+            initial_capacity=std::log(atoms)-phases.front().target;
+        }
+        for(const auto j:carriers)carrier_seed[j]-=*initial_capacity;
         // Elimination leaves each gas-only element row unchanged.
         const auto remaining=[&](const PhaseBalances& balances)->const PairedPhase* {
             for(const auto& row:balances.vapor)
@@ -154,16 +194,19 @@ std::optional<typename Kernel::KernelResult> closed_solution_pair(
                 n[*i]=row.target/row.solid_difference[*i];
                 // The extra pure phase has unit activity even when
                 // only the loss to the gas makes its amount positive.
-                if(req.volume_m3 && groups.size()==3 && *i==components.back())n[*i]=0;
+                if(initial_capacity && groups.size()==3 && *i==components.back())n[*i]=0;
                 else if(!(n[*i]>0) || !std::isnormal(n[*i]))return {};
             }
             const auto* free=remaining(balances);
             Values carrier=carrier_seed;
+            auto log_capacity=initial_capacity;
             unsigned iterations=0;
+            VaporPressureSearch pressure;
             // At a specified gas volume, pressures separated by one ulp
             // can imply entirely different amounts of vapor. Iterate the
             // solution activities with V held fixed, not the pressure.
-            for(unsigned pass=0;pass<48;++pass) {
+            unsigned passes=0;
+            while(++passes<=48) {
                 Values base=carrier;
                 for(const auto p:groups) {
                     const size_t start=offset[p-first],end=offset[p-first+1];
@@ -176,9 +219,9 @@ std::optional<typename Kernel::KernelResult> closed_solution_pair(
                     }
                 }
                 const auto pure=groups.size()==3 ? groups.back() : phases.size();
-                auto state=pair_partition(kernel,phases,req,free,base,offset,first,pure,iterations);
+                auto state=pair_partition(kernel,phases,req,log_capacity,free,base,offset,first,pure,iterations);
                 if(!state)return {};
-                if(req.volume_m3) {
+                if(log_capacity) {
                     bool settled=true;
                     // Correct each carrier potential for molecular species
                     // and ionization. Re-evaluate charge equilibrium and
@@ -213,22 +256,43 @@ std::optional<typename Kernel::KernelResult> closed_solution_pair(
                         n[i]=next;
                     }
                     if(!settled)continue;
-                    phases.front().target=state->logz;
+                    if(!req.volume_m3) {
+                        const double gap=state->logz-phases.front().target;
+                        if(std::abs(gap)>2e-13) {
+                            if(pressure.count>=64)return {};
+                            const double next=pressure.next(*log_capacity,gap);
+                            if(next==*log_capacity || !std::isfinite(next))return {};
+                            for(const auto j:carriers)carrier[j]+=*log_capacity-next;
+                            *log_capacity=next;
+                            passes=0;
+                            continue;
+                        }
+                    }
                     total.front()=state->moles;
                 }
                 auto active=groups;
-                if(req.volume_m3)active.push_back(0);
+                if(log_capacity)active.push_back(0);
                 auto& x=state->potentials;
                 for(size_t p:active) {
                     const double normalized=total[p]/scale;
                     if(!std::isnormal(normalized))return {};
                     x.push_back(normalized);
                 }
-                const auto y=kernel.trial(phases,inventory,active,x);
-                if(kernel.norm(y.residual)>1e-10)return {};
-                for(size_t p=0;p<phases.size();++p)
-                    if(!total[p] && !(y.phases[p].logz<phases[p].target-1e-8))return {};
-                return kernel.finish(phases,inventory,active,x,y,scale,iterations);
+                const auto verify=[&](const Phases& trial)->std::optional<typename Kernel::KernelResult> {
+                    const auto y=kernel.trial(trial,inventory,active,x);
+                    if(kernel.norm(y.residual)>1e-10)return {};
+                    for(size_t p=0;p<trial.size();++p)
+                        if(!total[p] && !(y.phases[p].logz<trial[p].target-1e-8))return {};
+                    return kernel.finish(trial,inventory,active,x,y,scale,iterations);
+                };
+                if(!req.volume_m3)return verify(phases);
+                // Failed TV trials must not seed another phase set with
+                // the pressure of an unverified state.
+                auto trial=phases;
+                trial.front().target=state->logz;
+                auto result=verify(trial);
+                if(result)phases.front().target=state->logz;
+                return result;
             }
             return {};
         };
@@ -236,13 +300,13 @@ std::optional<typename Kernel::KernelResult> closed_solution_pair(
                                           PhaseBalanceMode::solve,pinned_feed);
         const auto* free=remaining(balances);
         if(!free)return {};
-        if(req.volume_m3 || free->target==0) {
+        if(initial_capacity || free->target==0) {
             try {
                 if(auto result=try_basis(balances))return result;
             } catch(const std::runtime_error&) {
                 checkpoint();
             }
-            if(!req.volume_m3)return {};
+            if(!initial_capacity)return {};
         }
         // An excess as small as one ulp may require another pure phase.
         // Pivot on it too, so no small amount comes from subtracting two
@@ -251,7 +315,7 @@ std::optional<typename Kernel::KernelResult> closed_solution_pair(
             checkpoint();
             const auto i=offset[p-first];
             const double a=free->solid_difference[i];
-            if(!a || (!req.volume_m3 && !(free->target/a>0)))continue;
+            if(!a || (!initial_capacity && !(free->target/a>0)))continue;
             groups.push_back(p);
             components.push_back(i);
             const auto full=phase_balances(req,elements,{gases,{}},{solids,{}},components,{},

@@ -2043,6 +2043,36 @@ void check_closed_mx_pair(const std::filesystem::path& path) {
         const auto& inert=direct_state(diluted.points.at(0));
         check(!amount(inert,"O2") && !amount(inert,"AgO") && amount(inert,"Ar")>3 &&
               amount(inert,"He")>3 && amount(inert,"Ag")>7e-8,"carrier hid a forced zero in oxide vapor");
+        // At fixed pressure the gas volume must include both Ar and
+        // the vapor over the two solutions. Confirm it independently with
+        // the partial pressures of Ag, Cu, Cu2, MgO and CaO.
+        for(bool tiny:{false,true}) {
+            const std::string atoms=tiny ? "2,[Ar]=1e-8" : "2,[Ar]=1";
+            const auto compressed=run("P=.1",atoms,no_metal);
+            const auto& vapor=direct_state(compressed.points.at(0));
+            const double volume=tiny ? 3.41525245452804e-9 : .297192129717270;
+            const double silver=tiny ? 2.425558001991e-15 : 2.110698212381e-7;
+            check(!amount(vapor,"O2") && !amount(vapor,"AgO") && vapor.max_kkt_residual<1e-9 &&
+                  std::abs(vapor.properties.ideal_gas_volume_m3/volume-1)<1e-10 &&
+                  std::abs(amount(vapor,"Ag")/silver-1)<1e-8,"wrong vapor volume at fixed pressure");
+            const auto unrestricted=run("P=.1",atoms);
+            const auto& natural=direct_state(unrestricted.points.at(0));
+            const double oxygen=tiny ? 1.14272372e-24 : 9.94387678e-17;
+            check(std::abs(amount(natural,"O2")/oxygen-1)<1e-6 && amount(natural,"AgO")>0,
+                  "argon erased a free oxygen trace at fixed pressure");
+        }
+        // A small carrier pressure near saturation makes a plain
+        // volume iteration too slow. The converged TV state must recover P.
+        const std::string dilute_atoms="2,[Ar]=1e-8";
+        const auto near_saturation=run("P=7e-9",dilute_atoms,no_metal);
+        const auto& edge=direct_state(near_saturation.points.at(0));
+        check(std::abs(edge.properties.ideal_gas_volume_m3-.71952989085)<1e-7 &&
+              !amount(edge,"O2"),"pressure iteration lost the saturated solution");
+        const auto back=run("V=.71952989085",dilute_atoms,no_metal);
+        const auto& recovered=direct_state(back.points.at(0));
+        check(std::abs(recovered.pressure_Pa/.007-1)<1e-9 &&
+              std::abs(amount(recovered,"Ag")/amount(edge,"Ag")-1)<1e-7,
+              "carrier vapor disagrees between pressure and volume calculations");
         const auto boundary=run("V=.1","2",no_metal);
         const auto& base=direct_state(boundary.points.at(0));
         check(!amount(base,"O") && !amount(base,"O2") && !amount(base,"CuO") &&
