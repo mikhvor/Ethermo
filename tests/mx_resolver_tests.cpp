@@ -37,9 +37,41 @@ void zirconium_phases(const std::vector<Species>& data) {
   reject([&]{resolve_dos_mixtures(metals,850,metals.elements,{},other);},"unrelated polymorph accepted as solid");
  }
 }
+void phase_diagnostics(const std::vector<Species>& data) {
+ const auto mixed=parse_dos("<Noion>P=.1,T=2100,[Si]=1,[Ca]=1,[O]=6,[Al]=2,MX1=k*CaO,MX2=k*SiO2,k*Al2O3;");
+ std::string error;
+ try {resolve_dos_mixtures(mixed,2100,mixed.elements,{},data);}
+ catch(const std::runtime_error& e) {error=e.what();}
+ check(error.find("MX mixes liquid and solid phases")!=std::string::npos &&
+       error.find("MX2")!=std::string::npos && error.find("2100")!=std::string::npos &&
+       error.find("k*SiO2 (жидкость)")!=std::string::npos &&
+       error.find("k*Al2O3 (твёрдая фаза)")!=std::string::npos &&
+       error.find("CaO")==std::string::npos,"wrong group, components or temperature in mixed phase diagnostic");
+
+ auto job=parse_dos("<Noion>P=.1,T=2400,[Fe]=1,[O]=1,[Ar]=1,MX1=K*FeO;");
+ auto catalog=std::make_shared<DosMxCatalog>();
+ auto oxide=find_species(data,"FeO");
+ oxide.name="FeO(c)";
+ oxide.condensed=true;
+ catalog->species.push_back(oxide);
+ job.mx_catalog=catalog;
+ const auto gap=mx_catalog_gap(job,{},{{job.elements},{}},nullptr,2400.);
+ check(gap.find("K*FeO")!=std::string::npos && gap.find("NASA")!=std::string::npos &&
+       gap.find("Fe.947O")!=std::string::npos,"missing FeO phase reference not explained");
+ auto base=std::make_shared<DosOverlayFallback>();
+ base->rows=catalog->species;
+ job.incomp_base=base;
+ job.astra_user_species=std::make_shared<const std::vector<Species>>();
+ check(missing_mx_overlay_component(job,job.elements,2400,nullptr).find("Fe.947O")!=std::string::npos,
+       "Incomp lost the FeO phase diagnostic");
+ base->rows.clear();
+ const auto missing=missing_mx_overlay_component(job,job.elements,2400,nullptr);
+ check(!missing.empty() && missing.find("Fe.947O")==std::string::npos,"missing BAS entry reported as missing NASA phase");
+}
 void run(){
  const auto& data=nasa_species();
  zirconium_phases(data);
+ phase_diagnostics(data);
  const auto job=parse_dos("<Noion>P=.1,T=1300,[Na]=1,[K]=1,MX1=k*Na,k*K;");
  const auto r=resolve_dos_mixtures(job,1300,job.elements,{"Na","K","Na(L)","K(L)","KNa"},data);
  check(r.mixtures.size()==1 && r.mixtures[0].species==std::vector<std::string>{"Na(L)","K(L)"},"liquid resolution failed");

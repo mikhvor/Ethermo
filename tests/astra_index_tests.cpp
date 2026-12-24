@@ -3272,6 +3272,20 @@ void check_silicon_solution(const std::filesystem::path& path) {
         apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
         return execute_dos(job,{},nasa_species());
     };
+    // When every state falls back, the phase responsible for that
+    // decision can differ by temperature even in a single composition.
+    for(const bool reversed:{false,true}) {
+        const auto all=run(reversed?"1996,1690":"1690,1996");
+        check(!all.job.mx_catalog && all.points.size()==2 && all.status=="partial",
+              "MX all-NASA fallback should preserve the series");
+        const auto& silicon=all.points[reversed?1:0];
+        const auto& silica=all.points[reversed?0:1];
+        check(!silicon.error.empty() && silica.output &&
+              warned(silicon,"K*Si ") && !warned(silicon,"K*SiO2") &&
+              warned(silica,"K*SiO2") && !warned(silica,"K*Si ") &&
+              warned(silicon,"NASA") && warned(silica,"NASA"),
+              "MX all-NASA series attributed another point's phase gap");
+    }
     const auto mixed=run("848,1200,1690");
     check(mixed.job.mx_catalog && mixed.points.size()==3 && mixed.status=="partial",
           "MX silicon transition displaced the entire BAS series");

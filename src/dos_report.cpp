@@ -4184,7 +4184,12 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             selected.local_astra_catalog_sha256=catalog.sha256;
             selected.warnings.insert(selected.warnings.end(),catalog.warnings.begin(),catalog.warnings.end());
         } else {
-            mx_nasa_points.clear();
+            // If all points use NASA, a single global explanation is valid
+            // only when every point failed the same BAS coverage check.
+            if(std::any_of(mx_nasa_points.begin(),mx_nasa_points.end(),
+                           [&](const auto& entry){return entry.second!=reason;}))
+                reason="Причина перехода на NASA указана для каждой точки.";
+            else mx_nasa_points.clear();
             mx_point_limits.clear();
             selected.mx_catalog.reset();
             selected.local_astra_index.reset();
@@ -4970,7 +4975,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
         // A series can use different catalogs at different points.
         if(ion_bas)remember_condensates(*ion_bas);
         if(astra_series)remember_condensates(*user_snapshot);
-        if(job.astra_overlay_database || !mx_nasa_points.empty())remember_condensates(nasa_species());
+        if(job.astra_overlay_database || (job.mx_catalog && !mx_nasa_points.empty()))remember_condensates(nasa_species());
         if(incomp_bas)remember_condensates(job.incomp_base->rows);
         if(fallback_bas)remember_condensates(job.overlay_fallback->rows);
         if(uses(DosPoint::Catalog::nasa) || allow_bas_switch)remember_condensates(nasa_species());
@@ -5290,7 +5295,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             }
             if(!mx_nasa_points.empty()) {
                 const auto fallback=mx_nasa_points.find(i);
-                point.catalog=fallback==mx_nasa_points.end()?DosPoint::Catalog::bas:DosPoint::Catalog::nasa;
+                if(job.mx_catalog)
+                    point.catalog=fallback==mx_nasa_points.end()?DosPoint::Catalog::bas:DosPoint::Catalog::nasa;
                 if(fallback!=mx_nasa_points.end())
                     point.warnings.push_back("MX: "+fallback->second+" Для этой точки используется встроенная база NASA. Возможны отличия от DOSBox.");
             }

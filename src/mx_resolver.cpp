@@ -54,7 +54,8 @@ std::string phase_kind(const std::string& name,bool pinned) {
 
 // BAS describes a condensate without distinguishing solid and liquid.
 // Consult only the identity and temperature range of the pinned phases.
-std::string bas_phase(const Species& row,double lo,double hi,const CalculationBudget* budget) {
+std::string bas_phase(const Species& row,double lo,double hi,const CalculationBudget* budget,
+                      std::string* missing_detail=nullptr) {
     const auto formula=spelling(row.name.substr(0,row.name.find('(')));
     // The full pinned NASA file has contiguous solid records up to
     // melting, including the solid/solid joins of Fe, Mn and Ni. Both
@@ -104,16 +105,22 @@ std::string bas_phase(const Species& row,double lo,double hi,const CalculationBu
         }
     }
     std::string phase;
+    bool known_condensate=false;
     for(const auto& ref:nasa_species()){
         if(budget)budget->checkpoint();
         if(!ref.condensed || ref.charge || ref.atoms!=row.atoms ||
            spelling(ref.name.substr(0,ref.name.find('(')))!=formula)continue;
+        known_condensate=true;
         if(std::none_of(ref.intervals.begin(),ref.intervals.end(),[&](const auto& range){
             return range.maximum_K>=lo && range.minimum_K<=hi;
         }))continue;
         if(!phase.empty() || !covers(ref,lo,budget) || !covers(ref,hi,budget))return {};
         phase=phase_kind(ref.name,true);
         if(phase.empty())return {};
+    }
+    if(missing_detail && !known_condensate) {
+        *missing_detail=". В справочнике NASA нет конденсата с такой формулой и составом";
+        if(formula=="FEO")*missing_detail+=". У Fe.947O другой состав";
     }
     return phase;
 }
@@ -223,7 +230,9 @@ std::string missing_mx_overlay_component(const DosJob& job,const ElementVector& 
         // phase. The point must report that ambiguity on either base.
         if(locate(*job.astra_user_species))continue;
         const auto* row=locate(job.incomp_base->rows);
-        if(!row || bas_phase(*row,t,t,budget).empty())return "компонента MX "+c.source_name+" или его фазы";
+        std::string detail;
+        if(!row || bas_phase(*row,t,t,budget,&detail).empty())
+            return "компонента MX "+c.source_name+" или его фазы"+detail;
     }
     return {};
 }
@@ -260,8 +269,9 @@ std::string mx_catalog_gap(const DosJob& job,const DosOptions& opts,const MXCata
                 return "В ASTRA.BAS нет данных для "+c.source_name+" при заданной температуре.";
             if(!inverse && !scope.overlay && !job.astra_overlay_database && group.components.size()==1 &&
                !has_nonideal_mx(job) && requires_absence(*found,lo))continue;
-            if(bas_phase(*found,lo,hi,budget).empty())
-                return "Для "+c.source_name+" из ASTRA.BAS не удалось однозначно определить фазу.";
+            std::string detail;
+            if(bas_phase(*found,lo,hi,budget,&detail).empty())
+                return "Для "+c.source_name+" из ASTRA.BAS не удалось однозначно определить фазу"+detail+".";
         }
     }
     for(const auto& row:catalog) {
@@ -427,8 +437,10 @@ ResolvedDosMixtures resolve_dos_mixtures(const DosJob& job,double t,const Elemen
         }
         if(resolved.species.size()>1) {
             std::string kind;
-            for(const auto& name:resolved.species) {
+            const auto group_start=result.source_to_catalog.size()-resolved.species.size();
+            for(size_t i=0;i<resolved.species.size();++i) {
                 checkpoint();
+                const auto& name=resolved.species[i];
                 // The merged catalog may contain a BAS condensate or a
                 // single name combining several NASA temperature ranges.
                 // Neither spelling alone distinguishes a liquid from a solid.
@@ -436,7 +448,18 @@ ResolvedDosMixtures resolve_dos_mixtures(const DosJob& job,double t,const Elemen
                 const std::string current=lookup ?
                     bas_phase(find_species(data,name),t,t,budget) : phase_kind(name,&data==&nasa_species());
                 if(current.empty())throw std::runtime_error("MX component phase state is unknown: "+name);
-                if(!kind.empty() && kind!=current)throw std::runtime_error("MX mixes liquid and solid phases");
+                if(!kind.empty() && kind!=current) {
+                    std::ostringstream message;
+                    message.imbue(std::locale::classic());
+                    message<<"MX mixes liquid and solid phases. В MX"<<group.id<<" при T="<<std::setprecision(12)
+                           <<t<<" К несовместимы ";
+                    for(size_t j=0;j<=i;++j) {
+                        if(j)message<<(j==i ? " и " : ", ");
+                        message<<result.source_to_catalog[group_start+j].first
+                               <<((j==i ? current : kind)=="liquid" ? " (жидкость)" : " (твёрдая фаза)");
+                    }
+                    throw std::runtime_error(message.str()+".");
+                }
                 kind=current;
             }
             result.warnings.push_back(allow_nonideal ? "Физическая смешиваемость компонентов MX не подтверждена; модель экспериментальная." : "Физическая смешиваемость компонентов MX не подтверждена; предполагается идеальный раствор.");
