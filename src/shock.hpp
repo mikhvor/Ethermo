@@ -21,6 +21,7 @@ struct ShockRequest {
     bool allow_expansion_edges{}; // Strict automatic WS scan only.
     bool allow_expansion_state{}; // PS diagnostic only. Never used to solve WS.
     bool check_boundary{}; // Evaluate one temperature instead of a bracket.
+    bool require_complete_gases{}; // ENDEND: no missing compatible gas on a segment.
 };
 struct ShockResult {
     Result tp_result;

@@ -26,6 +26,8 @@ ShockPSSearch search_shock_ps(const ShockRequest& input, bool extend_if_missing,
     auto evaluate=[&](const ShockTemperaturePlan& plan,const ShockTemperatureCoverage& coverage,
                       double lo,double hi) {
         budget.checkpoint();
+        if(input.require_complete_gases && !coverage.unavailable.empty())
+            throw std::runtime_error("Inbibl: нет данных для "+plan.species.at(coverage.unavailable.front()).name);
         auto q=input;
         q.minimum_K=lo;q.maximum_K=hi;q.budget=&budget;
         q.check_boundary=lo==hi;
@@ -57,7 +59,8 @@ ShockPSSearch search_shock_ps(const ShockRequest& input, bool extend_if_missing,
         return lo==hi;
     };
     const auto same_set=[&](const auto& item){return item.coverage.available==ids;};
-    bool simple=!tiny(input.minimum_K,input.maximum_K) && !ids.empty() &&
+    bool simple=(!input.require_complete_gases || first.coverage.unavailable.empty()) &&
+        !tiny(input.minimum_K,input.maximum_K) && !ids.empty() &&
         std::all_of(main.boundaries.begin(),main.boundaries.end(),same_set) &&
         std::all_of(main.segments.begin(),main.segments.end(),same_set) &&
         std::none_of(ids.begin(),ids.end(),[&](auto i){return main.species[i].condensed;});
@@ -216,6 +219,13 @@ ShockSegmentSearch search_shock_segments(const ShockRequest& input, double jump,
             budget.checkpoint();
             out.attempted_order.push_back(i);
             if (!segment.has_search_interval) throw std::runtime_error("No searchable interior interval");
+            if(input.require_complete_gases && !attempt.unavailable.empty()) {
+                // Coverage is known before any pressure trial. In particular
+                // the default electron fit may extend beyond every gas.
+                attempt.status=ShockSegmentStatus::failed;
+                attempt.error="Inbibl: нет данных для "+attempt.unavailable.front();
+                continue;
+            }
             if (attempt.candidates.empty()) throw std::runtime_error("No available gas candidates");
             if (input.ionized) {
                 validate_ion_candidates(input.element_moles,segment.first_interior_K,attempt.candidates,catalog,true,exclusions,&budget);

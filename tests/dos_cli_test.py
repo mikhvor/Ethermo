@@ -702,6 +702,76 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert job(private_header + conditions + phases.replace('ENDEND','END')).returncode == 2
     assert job('<Noion<NoSol<Inbibl<Nos>' + conditions + phases).returncode == 2
 
+    # In a private Shock job I fixes the upstream enthalpy, not the
+    # final enthalpy. The gas never comes from the built-in catalog.
+    for table in ("Inbibl","Incomp"):
+        header = f"<Shock<Noion<{table}>"
+        for axis,t,p in (("PS=.3",1029.23068160741,300000),
+                         ("WS=500",1039.72170211513,305916.816033574),
+                         ("PS=.2",845.59037,200000)):
+            upstream = f"P=.1,I=600,V=2.5,{axis},[He]=1,[Ar]=1;"
+            source = "\n".join([header,upstream,*rows,"ENDEND"])
+            raw = parsed(job(source),3)
+            path.write_bytes(catalog_echo(header,upstream,rows,"ENDEND",result_tail).encode("cp866"))
+            restored = parsed(invoke(path,"--dos-report-input"),3)
+            assert raw["points"] == restored["points"] and raw["status"] == "partial"
+            assert raw["thermodynamic_data"]["kind"] == "user_supplied_astra_unverified"
+            point = raw["points"][0]
+            assert set(point["candidates"]) == {"He","Ar"}
+            state = point["result"]
+            tp = state["tp_result"]
+            assert abs(tp["temperature_K"]-t)<.0001 and abs(tp["pressure_Pa"]-p)<.05
+            assert abs(state["hugoniot_residual_J_kg"]) < 1e-8*state["energy_scale_J_kg"]
+            assert abs(tp["properties"]["enthalpy_J"]/tp["temperature_K"]-951.9778591428621)<1e-6
+            assert (point["status"]=="partial") == (axis=="PS=.2")
+            if axis=="PS=.2":
+                outside = parsed(job(source,"--t-min","1000","--t-max","4000"),3)
+                assert outside["status"]=="failed" and "result" not in outside["points"][0]
+                continue
+            missing = source.replace("ENDEND","Ar2,200,600,50,5,0,0,0,0,0,0;\nENDEND")
+            for args in ((),("--candidates","He,Ar"),("--t-min","1000","--t-max","1100")):
+                failed = parsed(job(missing,*args),3)
+                assert failed["status"]=="failed" and "result" not in failed["points"][0]
+            excluded = parsed(job(missing.replace("[Ar]=1;","[Ar]=1,DEL=Ar2;")),3)
+            assert abs(excluded["points"][0]["result"]["tp_result"]["temperature_K"]-t)<.0001
+            assert job(source.replace("ENDEND","K*Ar,200,600,50,5,0,0,0,0,0,0;\nENDEND")).returncode==2
+            assert job(source.replace("ENDEND","END")).returncode==2
+
+    # A private WS table can be wholly outside 1000..4000 K. Its own
+    # gas range applies to selection and pressure probes in automatic mode.
+    for iv,lo,hi,t in (("100,V=1",300,800,622.02081),("100,V=1",300,6000,622.02081),
+                       ("2300,V=9",4700,9000,5708.41235),("2300,V=9",300,9000,5708.41235)):
+        source = (f"<Noion<Shock<Inbibl>P=.1,I={iv},WS=500,[Ar]=1;\n"
+                  f"Ar,{lo},{hi},40,5,0,0,0,0,0,0;\nENDEND")
+        ws = parsed(job(source),3)["points"][0]
+        assert abs(ws["result"]["tp_result"]["temperature_K"]-t)<.001
+    kink = ("<Noion<Shock<Inbibl>P=.1,I=600,V=2.5,WS=500,[Ar]=1;\n"
+            "Ar,300,1500,40,5,0,0,0,0,0,0;\nAr,1500,6000,40,5,0,0,0,0,0,500;\nENDEND")
+    split = parsed(job(kink),3)["points"][0]
+    upper, = [s for s in split["shock_segment_search"]["segments"] if s["status"]=="found"]
+    assert abs(upper["result"]["tp_result"]["temperature_K"]-1743.31928)<.001
+    assert "NASA" not in split["error"]
+    extra = kink.replace("Noion","Ion").replace("WS=500","PS=.3").replace(
+        "[Ar]=1;","[Ar]=1,DEL=Ar2,He,+1*Ar;").replace("ENDEND","Ar2,300,6000,40,5,0,0,0,0,0,0;\nENDEND")
+    private_del = parsed(job(extra),3)
+    assert private_del["excluded_species"] == [{"input":"Ar2","resolved":"Ar2"}]
+    assert all(any("DEL="+name+" " in w and "пропущено" in w for w in private_del["warnings"])
+               for name in ("He","+1*Ar"))
+    assert private_del["points"][0]["candidates"] == ["Ar"]
+
+    # The implicit electron spans 1..100000 K. Only the segment covered
+    # by the complete private gas table is a valid WS search region.
+    private_ws = ("<Shock<Ion<Inbibl>P=.1,I=600,V=2.5,WS=500,[He]=1,[Ar]=1;\n"+
+                  "\n".join(rows+["+1*Ar,200,6000,35,5,0,0,0,0,0,50000;","ENDEND"]))
+    ion_doc = parsed(job(private_ws),3)
+    assert ion_doc["status"]=="partial"
+    segments = ion_doc["points"][0]["shock_segment_search"]["segments"]
+    local, = [s for s in segments if s["status"]=="found"]
+    assert local["range_K"]==[200,6000] and set(local["candidates"])=={"He","Ar","Ar+","e-"}
+    assert all("result" not in s and s["unavailable"] for s in segments if s is not local)
+    charge = {s["name"]:s["amount_mol"] for s in local["result"]["tp_result"]["species"]}
+    assert charge["Ar+"]>0 and abs(charge["e-"]/charge["Ar+"]-1)<1e-9
+
     # Original ASTRA echoed the header note above the frame border and read
     # the He data below it. Only one point was calculated in both modes.
     for mode, marker in (('Inbibl', 'ENDEND'), ('Incomp', 'END')):

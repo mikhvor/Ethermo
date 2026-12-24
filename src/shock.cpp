@@ -10,16 +10,16 @@ namespace ethermo {
 namespace {
 void checkpoint(const CalculationBudget* b){if(b)b->checkpoint();}
 void validate_ranges(const Species& s,double lo,double hi) {
- if(s.synthetic||s.intervals.empty())throw std::runtime_error("Shock requires NASA9 intervals: "+s.name);
+ if(s.synthetic||s.intervals.empty())throw std::runtime_error("Shock requires thermodynamic intervals: "+s.name);
  auto ranges=s.intervals;std::sort(ranges.begin(),ranges.end(),[](const Interval&a,const Interval&b){return a.minimum_K<b.minimum_K;});
  double covered=lo;
  for(size_t i=0;i<ranges.size();++i){const auto& r=ranges[i];
-  if(!std::isfinite(r.minimum_K)||!std::isfinite(r.maximum_K)||r.minimum_K<=0||r.maximum_K<=r.minimum_K||std::any_of(r.coefficients.begin(),r.coefficients.end(),[](double x){return !std::isfinite(x);}))throw std::runtime_error("Invalid shock NASA data: "+s.name);
-  if(i && r.minimum_K<ranges[i-1].maximum_K && r.minimum_K<=hi && ranges[i-1].maximum_K>=lo)throw std::runtime_error("Overlapping shock NASA data: "+s.name);
-  if(i && r.minimum_K==ranges[i-1].maximum_K && r.minimum_K>lo && r.minimum_K<=hi){Species left=s,right=s;left.intervals={ranges[i-1]};right.intervals={r};auto a=nasa_properties(left,r.minimum_K),b=nasa_properties(right,r.minimum_K);double hs=std::max({gas_constant*r.minimum_K,std::abs(a.h_J_mol),std::abs(b.h_J_mol)}),ss=std::max({gas_constant,std::abs(a.s_J_mol_K),std::abs(b.s_J_mol_K)});if(!std::isfinite(hs)||!std::isfinite(ss)||std::abs(a.h_J_mol-b.h_J_mol)>1e-8*hs||std::abs(a.s_J_mol_K-b.s_J_mol_K)>1e-8*ss)throw ShockFitDiscontinuity("Discontinuous shock NASA data: "+s.name);}
-  if(covered>=hi||r.maximum_K<covered)continue;if(r.minimum_K>covered)throw std::runtime_error("Missing shock NASA data: "+s.name);covered=std::max(covered,r.maximum_K);
+  if(!std::isfinite(r.minimum_K)||!std::isfinite(r.maximum_K)||r.minimum_K<=0||r.maximum_K<=r.minimum_K||std::any_of(r.coefficients.begin(),r.coefficients.end(),[](double x){return !std::isfinite(x);}))throw std::runtime_error("Invalid shock data: "+s.name);
+  if(i && r.minimum_K<ranges[i-1].maximum_K && r.minimum_K<=hi && ranges[i-1].maximum_K>=lo)throw std::runtime_error("Overlapping shock data: "+s.name);
+  if(i && r.minimum_K==ranges[i-1].maximum_K && crosses_thermo_boundary(s,r.minimum_K,lo,hi)){Species left=s,right=s;left.intervals={ranges[i-1]};right.intervals={r};auto a=nasa_properties(left,r.minimum_K),b=nasa_properties(right,r.minimum_K);double hs=std::max({gas_constant*r.minimum_K,std::abs(a.h_J_mol),std::abs(b.h_J_mol)}),ss=std::max({gas_constant,std::abs(a.s_J_mol_K),std::abs(b.s_J_mol_K)});if(!std::isfinite(hs)||!std::isfinite(ss)||std::abs(a.h_J_mol-b.h_J_mol)>1e-8*hs||std::abs(a.s_J_mol_K-b.s_J_mol_K)>1e-8*ss)throw ShockFitDiscontinuity("Discontinuous shock data: "+s.name);}
+  if(covered>=hi||r.maximum_K<covered)continue;if(r.minimum_K>covered)throw std::runtime_error("Missing shock data: "+s.name);covered=std::max(covered,r.maximum_K);
  }
- if(covered<hi)throw std::runtime_error("Shock interval outside NASA data: "+s.name);
+ if(covered<hi)throw std::runtime_error("Shock interval outside thermodynamic data: "+s.name);
 }
 }
 ShockResult solve_shock_ps_with_evaluator(const ShockRequest& r,const std::vector<Species>& data,const std::function<Result(double)>& evaluator){

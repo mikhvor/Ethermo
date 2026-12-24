@@ -831,7 +831,11 @@ bool supports_astra_thermo_state(const DosJob& job) {
         job.components.empty() && job.composition_points.empty() && job.axis=="ALPHA";
     if(job.astra_user_database && job.local_astra_catalog_source=="ASTRA.BAS" && direct_noion_fuel(job))
         return !job.installed_astra_overlay && job.temperature_K>0;
-    if (!fuel_table && !ordinary_dos_conditions(job)) return false;
+    const bool private_shock=job.shock && job.astra_user_database && !job.astra_overlay_database &&
+        !job.installed_astra_overlay && job.local_astra_catalog_source.empty() && job.hp &&
+        !job.no_sol && job.mixtures.empty() && job.fixed_species.empty() && !job.fuel && !job.oxidizer &&
+        job.composition_points.empty() && job.axis.empty() && job.axis2.empty();
+    if (!private_shock && !fuel_table && !ordinary_dos_conditions(job)) return false;
     // The parser checks the grid before the table determines ionization.
     if (job.astra_user_species && !job.ionized && has_charged_fix(job))return false;
     if(job.ionized) {
@@ -1151,7 +1155,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
             std::string n=directive_token(s,pos,s.size());
             if(n.empty())fail("expected identifier");
             try { n=directive_name(n); } catch(const std::exception& e){fail(e.what());}
-            if(table_header && (n=="SHOCK" || n=="FREX"))
+            if(table_header && n=="FREX")
                 fail("Inbibl/Incomp: unsupported directive "+n);
             const bool output_switch=n=="PRM"||n=="PRR"||n=="PRP"||n=="PRC"||n=="PRSI"||n=="PRTE"||n=="PRDOM"||n=="PRFULL"||n=="ION"||n=="NOION"||n=="STEP"||n=="LIST"||n=="INSI"||n=="INTE";
             const bool first_directive=directives.insert(n).second;
@@ -2074,6 +2078,7 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax,std::vector<siz
     auto block = parse_astra_thermo_block(std::string(records.substr(0,extent)),*header.terminator,&job.warnings);
     const bool overlay = block.terminator == AstraRecordTerminator::end;
     auto& data = block.species;
+    if(job.shock && overlay)throw std::runtime_error("Shock: для пользовательской таблицы требуется частная база ENDEND.");
     if(header.nosol) {
         // END can add condensates from the base. For ENDEND, inspect the
         // entire private table before applying DEL, FIX or a temperature
