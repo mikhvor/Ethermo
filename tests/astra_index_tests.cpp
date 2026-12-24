@@ -2274,6 +2274,101 @@ void check_alkali_solution_fixed_cations(const std::filesystem::path& path) {
     }
 }
 
+void check_alkali_solution_fixed_condensate(const std::filesystem::path& path) {
+    // DOSBox P,T and V,T series at 1100, 1200, 1300 K. For metals compare
+    // the vapors. In the chloride feed compare both solution components.
+    struct Reference { double v_or_p_MPa,k,na,h_kJ,s_kJ_K,cp_kJ_K; };
+    struct Series {
+        std::string feed,fixed;
+        bool chlorides;
+        Reference pressure[3],volume[3];
+    };
+    const Series cases[]{
+        {"[Ar]=1,[K]=1,[Na]=1,MX1=K*K,FIX=K*Na-1;","Na(c)",false,
+         {{2.50414,9.19329,7.36373,2246.83,5.51373,.616214},
+          {2.77349,9.43736,7.95563,2337.68,5.59288,.617301},
+          {3.02958,9.57255,8.28271,2415.66,5.65535,.618461}},
+         {{14.0181,.181232,1.34309,1307.77,3.80023,.707473},
+          {15.76,.339124,1.72607,1417.32,3.88036,.71256},
+          {17.6605,.567213,2.10268,1532.84,3.9576,.717809}}},
+        {"[Ar]=1,[K]=1,[Na]=1,MX1=K*Na,FIX=K*K-1;","K(c)",false,
+         {{2.49559,8.19754,8.17231,2258.73,5.51595,.618683},
+          {2.76792,8.43886,8.84254,2352.73,5.59785,.620681},
+          {3.02589,8.57312,9.214,2432.74,5.66195,.622825}},
+         {{17.0711,7.79272,.0575773,1416.72,3.85453,.690832},
+          {18.7045,7.50912,.128205,1502.87,3.91524,.69093},
+          {20.418,7.23153,.249112,1594.65,3.97496,.691506}}},
+        {"[Ar]=1,[K]=1,[Na]=1,[C]=.2,MX1=K*K,K*Na,FIX=K*C-1;","C(c)",false,
+         {{2.45154,8.97913,7.24408,2235.59,5.41512,.648942},
+          {2.71544,9.21862,7.82732,2329.3,5.49677,.650895},
+          {2.9663,9.3513,8.14969,2410.42,5.56174,.65249}},
+         {{8.87598,.0948744,.0274359,714.351,3.52372,.825825},
+          {9.80991,.177181,.0612223,808.637,3.59759,.840759},
+          {10.8413,.295704,.119243,910.66,3.67096,.858866}}},
+        {"(40%K1Cl),(40%NaCl),(10%K),(10%Na),MX1=K*NaCl,K*K1Cl,FIX=K*Na-1;","Na(c)",true,
+         {{.480425,6.62373,5.57738,-3596.25,3.40019,1.00602},
+          {.553099,6.49766,5.66712,-3470.7,3.50945,1.00539},
+          {.627174,6.34735,5.68639,-3340.5,3.61359,1.00205}},
+         {{2.30835,5.57781,6.63178,-3798.35,3.10371,1.01971},
+          {3.25615,6.24454,5.96441,-3641.85,3.23162,1.01138},
+          {4.25719,6.71257,5.49436,-3490.92,3.3446,1.00208}}}
+    };
+    for(const auto& test:cases)for(bool ion:{false,true})for(bool volume:{false,true}) {
+        auto job=parse_dos(std::string(ion?"<Ion":"<Noion")+"<InSI<PrSI<PrM<PrFull>\n"+
+                           (volume?"V=.01":"P=.1")+",T=1100,1200,1300,"+test.feed);
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        check(report.job.mx_catalog && report.job.local_astra_catalog_source=="ASTRA.BAS" &&
+              report.fixed_species.size()==1 && report.fixed_species.front().first==test.fixed &&
+              report.fixed_species.front().second==1 && report.points.size()==3,"MX lost fixed condensate");
+        for(size_t i=0;i<3;++i) {
+            const auto& ref=volume?test.volume[i]:test.pressure[i];
+            const auto& state=direct_state(report.points[i]);
+            const auto& p=state.properties;
+            check(state.temperature_K==1100+100*i && state.ionized==ion && state.ideal_solution_model &&
+                  state.input_element_moles==job.elements && state.max_kkt_residual<=1e-8 &&
+                  state.gas_only_condensed_volume_ignored==volume,"MX fixed condensate state");
+            Balance charge;
+            ElementVector totals{};
+            std::map<std::string,double> n;
+            double gas=0;
+            for(const auto& a:state.amounts) {
+                const auto& row=find_species(report.job.mx_catalog->species,a.name);
+                const bool member=test.chlorides ? a.name=="KCl(c)" || a.name=="NaCl(c)" :
+                    (a.name=="K(c)" || a.name=="Na(c)") && a.name!=test.fixed;
+                check(a.solution_group==(member?1:0) && a.condensed==row.condensed && a.charge==row.charge &&
+                      a.moles>=0 && n.emplace(a.name,a.moles).second,"MX condensate in wrong phase or counted twice");
+                if(!a.condensed)gas+=a.moles;
+                charge.add(a.charge*a.moles);
+                for(size_t e=0;e<element_count;++e)totals[e]+=row.atoms[e]*a.moles;
+            }
+            for(size_t e=0;e<element_count;++e)
+                check(std::abs(totals[e]-job.elements[e])<1e-8,"MX condensate element balance");
+            check(n.at(test.fixed)==1 && (ion?charge.trace_matches():charge.matches()) &&
+                  std::abs(gas*gas_constant*state.temperature_K/(state.pressure_Pa*p.ideal_gas_volume_m3)-1)<1e-9 &&
+                  (volume?std::abs(p.ideal_gas_volume_m3/.01-1)<1e-9:state.pressure_Pa==1e5),
+                  "MX fixed condensate amount, charge or gas volume");
+            check(std::abs((volume?state.pressure_Pa/1e6:p.ideal_gas_volume_m3)/ref.v_or_p_MPa-1)<4e-5 &&
+                  std::abs(n.at(test.chlorides?"KCl(c)":"K")-ref.k)<.00015 &&
+                  std::abs(n.at(test.chlorides?"NaCl(c)":"Na")-ref.na)<.00015 &&
+                  std::abs(p.enthalpy_J-1000*ref.h_kJ)<40 && std::abs(p.entropy_J_per_K-1000*ref.s_kJ_K)<.06 &&
+                  std::abs(p.frozen_heat_capacity_J_per_K-1000*ref.cp_kJ_K)<.02 &&
+                  std::abs(p.gibbs_energy_J-p.enthalpy_J+state.temperature_K*p.entropy_J_per_K)<1e-6,
+                  "MX fixed condensate differs from DOSBox or has inconsistent Gibbs energy");
+            if(test.chlorides) {
+                // Free metallic K disappears while both salts and fixed Na remain.
+                const double free_k[]{1.83918,.833063,0};
+                check(std::abs(n.at("K(c)")-(volume?free_k[i]:0))<.0002,"MX free K phase with fixed Na");
+            } else if(test.fixed=="C(c)") {
+                check(std::abs(n.at("Na2C2(c)")-.457506)<1e-5,"MX free carbide with fixed carbon");
+                const double k[]{9.47434,9.38333,9.24865},na[]{8.62388,8.57636,8.4919};
+                check(std::abs(n.at("K(c)")-(volume?k[i]:0))<1e-4 &&
+                      std::abs(n.at("Na(c)")-(volume?na[i]:0))<1e-4,"MX metal solution with fixed carbon");
+            }
+        }
+    }
+}
+
 void check_two_alkali_solutions(const std::filesystem::path& path) {
     // DOSBox d0 and d1 print identical series with the chloride group first.
     // Compare by species: the input order can change without renumbering MX.
@@ -3715,6 +3810,7 @@ void check_installed(const std::filesystem::path& path) {
         check_fluoride_solutions(path);
         check_alkali_solution_fixed_vapor(path);
         check_alkali_solution_fixed_cations(path);
+        check_alkali_solution_fixed_condensate(path);
         check_two_alkali_solutions(path);
         check_halide_gas_traces(path);
         check_mixed_halide_traces(path);

@@ -13,7 +13,7 @@ struct FixedIonGas {
 };
 }
 static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Species>& data,bool ionized,
-                                  const FixedIonGas* fixed=nullptr) {
+                                  const FixedIonGas* fixed=nullptr,const detail::MXPressureRetry* retry=nullptr) {
     const auto checkpoint=[&](){if(r.budget)r.budget->checkpoint();};checkpoint();
     if(!std::isfinite(r.temperature_K)||r.temperature_K<=0||!std::isfinite(r.volume_m3)||r.volume_m3<=0||r.gas_species.empty())
         throw std::invalid_argument("Ideal V,T requires positive temperature and gas volume, and gas candidates");
@@ -24,9 +24,20 @@ static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Spec
     auto probe=[&](double logp,const detail::BinaryVolumeStart* seed=nullptr) {
         checkpoint();if(!std::isfinite(logp)||logp<minlog||logp>maxlog)throw TPNumericalError("Ideal V,T pressure is not representable");
         q.pressure_Pa=std::exp(logp);if(!std::isfinite(q.pressure_Pa)||q.pressure_Pa<std::numeric_limits<double>::min())throw TPNumericalError("Ideal V,T pressure is not representable");
-        auto value=fixed ? solve_ion_ideal_tp(q,data,fixed->species,fixed->total)
-                        : seed ? (ionized ? detail::retry_ion_ideal_tp(q,data,*seed) : detail::retry_ideal_tp(q,data,*seed))
-                        : (ionized ? solve_ion_ideal_tp(q,data) : solve_ideal_tp(q,data));
+        IdealTPResult value;
+        if(fixed)value=solve_ion_ideal_tp(q,data,fixed->species,fixed->total);
+        else if(seed)value=ionized ? detail::retry_ion_ideal_tp(q,data,*seed) : detail::retry_ideal_tp(q,data,*seed);
+        else try {
+            value=ionized ? solve_ion_ideal_tp(q,data) : solve_ideal_tp(q,data);
+        } catch(const TPSingularError&) {
+            if(!retry)throw;
+            checkpoint();
+            auto recovered=(*retry)(q);
+            if(!recovered || recovered->result.temperature_K!=q.temperature_K ||
+               recovered->result.pressure_Pa!=q.pressure_Pa || recovered->result.ionized!=ionized ||
+               recovered->phase_indices.size()!=recovered->result.amounts.size())throw;
+            value=std::move(*recovered);
+        }
         checkpoint();
         const double volume=value.result.properties.ideal_gas_volume_m3;
         if(!std::isfinite(volume)||volume<0)throw TPNumericalError("Ideal V,T gas volume is invalid");
@@ -110,6 +121,10 @@ IdealTPResult solve_ion_ideal_tv(const IdealTVRequest& r,const std::vector<Speci
                                 const ElementVector& total) {
     const FixedIonGas gas{fixed,total};
     return solve_volume(r,data,true,&gas);
+}
+IdealTPResult detail::solve_mx_tv_with_retry(const IdealTVRequest& r,const std::vector<Species>& data,
+                                             bool ionized,const MXPressureRetry& retry) {
+    return solve_volume(r,data,ionized,nullptr,&retry);
 }
 IdealTPResult detail::solve_ion_pure_tv(const IdealTVRequest& r,const std::vector<Species>& data) {
     for(const auto& group:r.condensed_groups) {

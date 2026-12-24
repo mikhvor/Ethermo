@@ -1010,7 +1010,7 @@ static bool phase_grid_mode(const DosJob& job) {
     if (job.no_sol) return job.mixtures.empty();
     return !job.mixtures.empty() &&
         std::all_of(job.fixed_species.begin(),job.fixed_species.end(),[](const auto& f){
-            return !f.condensed && f.charge>=0 && !f.electron;
+            return f.charge>=0 && !f.electron;
         });
 }
 
@@ -1652,7 +1652,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
         if(!j.shock && !(pt||pi))fail("PA requires P,T or P,I");
     }
     if(!table_header && !j.ionized && has_charged_fix(j))fail("charged FIX requires Ion model");
-    if((vt||vu||vs) && !ordinary_or_fuel_equilibrium(j) && !liquid_equilibrium &&
+    if((vt||vu||vs) && !ordinary_or_fuel_equilibrium(j) && !liquid_equilibrium && j.mixtures.empty() &&
        std::any_of(j.fixed_species.begin(),j.fixed_species.end(),[](const DosFixed& f){return f.condensed;}))
         fail(vs?"FIX condensed phases require volume data unavailable for V,S":"FIX condensed phases require volume data unavailable for V,T or V,U");
     if(fuel_input && (!j.fuel || !j.oxidizer || alphas.empty()))fail("FUEL, OX and ALPHA are all required");

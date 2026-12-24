@@ -7,6 +7,50 @@
 
 namespace ethermo::detail {
 
+inline void verify_mx_fixed_balance(Result& state,const ElementVector& total,
+        const std::vector<Species>& data,const CalculationBudget& budget) {
+    state.input_element_moles=total;
+    ElementVector used{};
+    for(const auto& amount:state.amounts) {
+        budget.checkpoint();
+        const auto& row=find_species(data,amount.name);
+        for(size_t e=0;e<element_count;++e)used[e]+=row.atoms[e]*amount.moles;
+    }
+    for(size_t e=0;e<element_count;++e) {
+        state.element_residuals_mol[e]=used[e]-total[e];
+        if(!std::isfinite(used[e]) || std::abs(state.element_residuals_mol[e])>1e-9*total[e])
+            throw TPNumericalError("MX: element balance failed after adding fixed products");
+    }
+}
+
+// A fixed pure condensate consumes atoms but contributes neither gas
+// pressure nor mixing entropy. It is not a variable of the solution
+// kernel. Expose one distinct phase per fixed species to inverse probes.
+inline void append_mx_fixed_phases(IdealTPResult& solved,size_t free_groups,
+        const ElementVector& total,const std::vector<std::pair<std::string,double>>& fixed,
+        const std::vector<Species>& data,const CalculationBudget& budget) {
+    auto& state=solved.result;
+    auto& props=state.properties;
+    for(const auto& item:fixed) {
+        budget.checkpoint();
+        const auto& row=find_species(data,item.first);
+        if(!row.condensed || row.charge || !(item.second>0) || !std::isfinite(item.second) ||
+           std::any_of(state.amounts.begin(),state.amounts.end(),[&](const auto& a){return a.name==item.first;}))
+            throw TPNumericalError("MX: invalid fixed condensate");
+        const auto q=nasa_properties(row,state.temperature_K);
+        props.enthalpy_J+=item.second*q.h_J_mol;
+        props.entropy_J_per_K+=item.second*q.s_J_mol_K;
+        props.frozen_heat_capacity_J_per_K+=item.second*q.cp_J_mol_K;
+        state.amounts.push_back({item.first,true,item.second});
+        solved.phase_indices.push_back(++free_groups);
+    }
+    props.gibbs_energy_J=props.enthalpy_J-state.temperature_K*props.entropy_J_per_K;
+    if(!std::isfinite(props.enthalpy_J) || !std::isfinite(props.entropy_J_per_K) ||
+       !std::isfinite(props.gibbs_energy_J) || !std::isfinite(props.frozen_heat_capacity_J_per_K))
+        throw TPNumericalError("MX: nonfinite properties with fixed condensates");
+    verify_mx_fixed_balance(state,total,data,budget);
+}
+
 // Neutral fixed gases share the volume of the equilibrating gases. At
 // fixed V the free solve already has the correct partial pressures. At
 // fixed P find the free pressure that leaves exactly F*RT/V for FIX.
@@ -115,18 +159,7 @@ IdealTPResult solve_mx_fixed_gas(double pressure,std::optional<double> volume,bo
            !std::isfinite(props.gibbs_energy_J) || !std::isfinite(props.frozen_heat_capacity_J_per_K))
             throw TPNumericalError("MX: nonfinite properties with fixed gases");
         state.pressure_Pa=actual;
-        state.input_element_moles=total;
-        ElementVector used{};
-        for(const auto& amount:state.amounts) {
-            budget.checkpoint();
-            const auto& row=find_species(data,amount.name);
-            for(size_t e=0;e<element_count;++e)used[e]+=row.atoms[e]*amount.moles;
-        }
-        for(size_t e=0;e<element_count;++e) {
-            state.element_residuals_mol[e]=used[e]-total[e];
-            if(!std::isfinite(used[e]) || std::abs(state.element_residuals_mol[e])>1e-9*total[e])
-                throw TPNumericalError("MX: element balance failed after adding fixed gases");
-        }
+        verify_mx_fixed_balance(state,total,data,budget);
         return solved;
     }
     throw TPNumericalError("MX: не удалось подобрать давление свободного газа при FIX.");

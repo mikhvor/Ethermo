@@ -2451,6 +2451,37 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
                 assert "K" not in inverse["candidates"]
                 assert [a["amount_mol"] for a in recovered["species"] if a["name"]=="K"]==[
                     a["amount_mol"] for a in forward["species"] if a["name"]=="K"]
+    # A prescribed pure phase is outside MX and contributes no gas
+    # volume. Its H and S must still enter all four inverse targets.
+    for first in ("P=.1","V=.01"):
+        for mode,extra in (("Noion",""),("Ion",",+1*K-.001")):
+            prefix=f"<{mode}>{first},"
+            feed=f"[K]=1,[Na]=1,[Ar]=1,MX1=K*K,FIX=K*Na-1{extra};"
+            doc=parsed(job(prefix+"T=1150,"+feed),0)
+            point=doc["points"][0]
+            assert point["fixed_species"][0]["resolved"]=="Na(L)"
+            assert not {"Na(cr)","Na(L)"}.intersection(point["candidates"])
+            volume=first.startswith("V")
+            if volume:
+                assert any("объём" in w.lower() and "FIX" in w for w in doc["warnings"])
+            state=point["result"]
+            props=state["properties"]
+            energy=props["enthalpy_J"]-(state["pressure_Pa"]*props["ideal_gas_volume_m3"] if volume else 0)
+            checked=[state]
+            for axis,target in (("S",props["entropy_J_per_K"]),("U" if volume else "I",energy)):
+                inverse=parsed(job(prefix+f"{axis}={target/1000:.17g},"+feed,
+                                   "--t-min","1147","--t-max","1152"),0)["points"][0]
+                checked.append(inverse["result"]["tv_result" if volume else "tp_result"])
+            for state in checked:
+                assert abs(state["temperature_K"]-1150)<1e-3
+                rows={a["name"]:a for a in state["species"]}
+                assert len(rows)==len(state["species"])
+                assert rows["Na(L)"]["amount_mol"]==1 and not rows["Na(L)"].get("solution_group")
+                assert rows["K(L)"]["solution_group"]=="MX1"
+                if extra:
+                    assert rows["K+"]["amount_mol"]==.001
+    conflict=parsed(job("<Noion>P=.1,T=1000,[K]=1,[Na]=1,MX1=K*K,K*Na,FIX=K*K-.1;"),3)
+    assert "conflicts with FIX" in conflict["points"][0]["error"]
     # The NASA model has additional anions. Requiring e- alone to
     # balance the fixed cation would overestimate its amount.
     for first in ("P=.1","V=.01"):
@@ -2497,7 +2528,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert "cannot be represented exactly" in rounded["points"][0]["error"]
     small=parsed(job(ion_feed+"+1*K-.000000000001;"),3)
     assert "FIX" in small["points"][0]["error"] and "K+" in small["points"][0]["error"]
-    for invalid_mx in ("<Noion>P=.1,T=1000,[K]=1,[Na]=1,MX1=K*K,K*Na,FIX=K*K-.1;",
+    for invalid_mx in ("<Ion>P=.1,T=1000,[K]=1,[Na]=1,MX1=K*K,K*Na,FIX=-1*Na-.1;",
                        "<Ion>P=.1,T=1000,[K]=1,[Na]=1,MX1=K*K,K*Na,FIX=e--.1;"):
         failure=job(invalid_mx)
         assert failure.returncode==2 and b"MX1/MX2" in failure.stderr
@@ -2565,7 +2596,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
             recovered=inverse["points"][0]["result"]["tv_result" if tv else "tp_result"]
             assert abs(recovered["temperature_K"]-1200)<1e-3
             assert not any(a.get("solution_group") for a in recovered["species"])
-    for bad in (mx_ps_source.replace("MX1=","FIX=K*K-.1,MX1="),):
+    for bad in (mx_ps_source.replace("Noion","Ion").replace("MX1=","FIX=e--.1,MX1="),):
         invalid=job(bad,*mx_ps_args)
         assert invalid.returncode==2 and not invalid.stdout and b"MX1/MX2" in invalid.stderr
 

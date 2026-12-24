@@ -1074,7 +1074,7 @@ void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosR
         }
         if(matches.size()>1 && excluded.condensed && !excluded.charge &&
            (&catalog==&nasa_species() || job.astra_overlay_database) &&
-           (ordinary_or_fuel_equilibrium(job) || (!job.mixtures.empty() && std::string_view(operation)=="DEL")) &&
+           (ordinary_or_fuel_equilibrium(job) || !job.mixtures.empty()) &&
            !job.astra_user_database && !job.ionized_bas_species && consecutive_phases(matches,catalog)) {
             result.condensed_phases.emplace(matches.front(),matches);
             return matches.front();
@@ -1132,7 +1132,7 @@ void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosR
         if(!std::isfinite(fixed.moles_per_kg) || fixed.moles_per_kg<=0)throw std::runtime_error("FIX amount must be finite and positive");
         const auto resolved=resolve_species({fixed.source_name,fixed.atoms,fixed.condensed,fixed.charge,fixed.electron},"FIX",data);
         if(!job.ionized && fixed.charge!=0)throw std::runtime_error("Charged FIX requires Ion model");
-        if((job.tv || job.uv || job.vs) && !ordinary_or_fuel_equilibrium(job) && find_species(data,resolved).condensed)
+        if((job.tv || job.uv || job.vs) && !ordinary_or_fuel_equilibrium(job) && job.mixtures.empty() && find_species(data,resolved).condensed)
             throw std::runtime_error(job.vs?"FIX condensed phases require volume data unavailable for V,S":"FIX condensed phases require volume data unavailable for V,T or V,U");
         if(std::find(result.excluded_species.begin(),result.excluded_species.end(),resolved)!=result.excluded_species.end())
             throw std::runtime_error("FIX species also excluded by DEL: "+fixed.source_name);
@@ -1198,7 +1198,7 @@ bool fixed_charge_present(const DosJob& job) {
                        [](const DosFixed& f){return f.charge!=0;});
 }
 bool volume_with_fixed_condensate(const DosJob& job) {
-    return (job.tv || job.uv || job.vs) && ordinary_or_fuel_equilibrium(job) &&
+    return (job.tv || job.uv || job.vs) && (ordinary_or_fuel_equilibrium(job) || !job.mixtures.empty()) &&
         std::any_of(job.fixed_species.begin(),job.fixed_species.end(),[](const DosFixed& f){return f.condensed;});
 }
 DosFixedInventory dos_fixed_inventory(const ElementVector& input,const std::vector<std::pair<std::string,double>>& fixed_species,const std::vector<Species>& data) {
@@ -3870,9 +3870,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
     if(has_mx && !job.fixed_species.empty() &&
        (!opts.candidates.empty() ||
         std::any_of(job.fixed_species.begin(),job.fixed_species.end(),[](const auto& entry){
-            return entry.condensed || entry.charge<0 || entry.electron;
+            return entry.charge<0 || entry.electron;
         })))
-        throw std::runtime_error("MX1/MX2: при автоматическом подборе идеального раствора можно зафиксировать нейтральный газ или катион в режиме Ion");
+        throw std::runtime_error("MX1/MX2: при автоматическом подборе можно зафиксировать нейтральный газ, отдельный конденсат или катион в режиме Ion");
     bool empirical_mx=false;
     for(const auto& mixture:job.mixtures)for(const auto& component:mixture.components)
         if(component.coefficients)for(double value:*component.coefficients) {
@@ -4815,15 +4815,26 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     if(find_species(point_data,name).condensed) {ideal.condensed_groups.push_back({name});group_ids.push_back(0);}
                     else ideal.gas_species.push_back(name);
                 }
-                // The equilibrium kernel sees only free atoms. The inverse
-                // validators and BAS interval scan must see the entire state,
-                // including the fixed gases and their polynomial boundaries.
+                // The solver only varies the free products. Inverse
+                // validation and the BAS interval scan see all products.
+                std::vector<std::pair<std::string,double>> fixed_gases,fixed_solids;
                 auto all_candidates=point.candidates;
                 auto all_gases=ideal.gas_species;
-                if(inverse_mx)for(const auto& fixed:point_fixed) {
+                auto all_groups=ideal.condensed_groups;
+                for(const auto& fixed:point_fixed) {
+                    mx_budget->checkpoint();
                     all_candidates.push_back(fixed.first);
-                    all_gases.push_back(fixed.first);
+                    if(find_species(point_data,fixed.first).condensed) {
+                        fixed_solids.push_back(fixed);
+                        all_groups.push_back({fixed.first});
+                        group_ids.push_back(0);
+                    } else {
+                        fixed_gases.push_back(fixed);
+                        all_gases.push_back(fixed.first);
+                    }
                 }
+                const auto mobile_elements=fixed_solids.empty() ? point_elements :
+                    dos_fixed_inventory(point_elements,fixed_solids,point_data).free;
                 const auto evaluate_mx=[&](double temperature) {
                 if(inverse_mx) {
                     const auto current=resolve_dos_mixtures(job,temperature,free_elements,point.candidates,point_data,mx_budget.get());
@@ -4869,14 +4880,21 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     } catch(const TPSingularError&) {
                         if(pure)solved=pure_phases();
                         else {
-                            // The pinned NASA catalog can also seed a TP retry
-                            // for a ternary system with a gas carrier.
-                            if(!mx_bas && (&point_data!=&nasa_species() || probe_volume ||
-                               std::count_if(free_elements.begin(),free_elements.end(),[](double n){return n>0;})<4))throw;
-                            auto verified=retry_mx_binary(input,job.ionized,
-                                probe_volume,point_data);
-                            if(!verified)throw;
-                            solved=std::move(*verified);
+                            const bool carrier=std::count_if(free_elements.begin(),free_elements.end(),
+                                [](double n){return n>0;})>=4;
+                            if(!mx_bas && (&point_data!=&nasa_species() || !carrier))throw;
+                            // Try a single pure-phase solve at the requested volume first.
+                            // Repeating it for each pressure can exhaust the whole series.
+                            auto verified=mx_bas || !probe_volume ?
+                                retry_mx_binary(input,job.ionized,probe_volume,point_data) : std::nullopt;
+                            if(verified)solved=std::move(*verified);
+                            else if(probe_volume && carrier && !fixed_solids.empty()) {
+                                IdealTVRequest tv{temperature,*probe_volume,free_elements,input.gas_species,input.condensed_groups,mx_budget.get()};
+                                solved=detail::solve_mx_tv_with_retry(tv,point_data,job.ionized,
+                                    [&](const IdealTPRequest& probe){
+                                        return retry_mx_binary(probe,job.ionized,std::nullopt,point_data);
+                                    });
+                            } else throw;
                         }
                     }
                     return solved;
@@ -4888,17 +4906,20 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     // charge in every equilibrium and pressure probe.
                     if(volume) {
                         IdealTVRequest tv{temperature,*volume,free_elements,ideal.gas_species,ideal.condensed_groups,mx_budget.get()};
-                        solved=solve_ion_ideal_tv(tv,point_data,point_fixed,point_elements);
-                    } else solved=solve_ion_ideal_tp(input,point_data,point_fixed,point_elements);
-                } else if(point_fixed.empty())solved=solve_free(ideal.pressure_Pa,volume);
+                        solved=solve_ion_ideal_tv(tv,point_data,fixed_gases,mobile_elements);
+                    } else solved=solve_ion_ideal_tp(input,point_data,fixed_gases,mobile_elements);
+                } else if(fixed_gases.empty())solved=solve_free(ideal.pressure_Pa,volume);
                 else solved=detail::solve_mx_fixed_gas(ideal.pressure_Pa,volume,ideal.gas_species.empty(),
-                                                      point_elements,point_fixed,point_data,*mx_budget,solve_free);
+                                                      mobile_elements,fixed_gases,point_data,*mx_budget,solve_free);
+                if(!fixed_solids.empty())
+                    detail::append_mx_fixed_phases(solved,ideal.condensed_groups.size(),point_elements,
+                                                   fixed_solids,point_data,*mx_budget);
                 if(solved.phase_indices.size()!=solved.result.amounts.size())throw std::runtime_error("Invalid MX phase mapping");
-                if(!point_fixed.empty()) {
-                    if(solved.result.amounts.size()<ideal.gas_species.size()+point_fixed.size())throw std::runtime_error("Incomplete MX gas list");
-                    for(size_t i=0;i<point_fixed.size();++i) {
+                if(!fixed_gases.empty()) {
+                    if(solved.result.amounts.size()<ideal.gas_species.size()+fixed_gases.size())throw std::runtime_error("Incomplete MX gas list");
+                    for(size_t i=0;i<fixed_gases.size();++i) {
                         const auto& amount=solved.result.amounts[ideal.gas_species.size()+i];
-                        if(amount.name!=point_fixed[i].first || amount.moles!=point_fixed[i].second || amount.condensed)
+                        if(amount.name!=fixed_gases[i].first || amount.moles!=fixed_gases[i].second || amount.condensed)
                             throw std::runtime_error("MX: неверное количество фиксированного газа");
                     }
                 }
@@ -4946,7 +4967,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                             endpoint(temperature) : evaluate_mx(temperature);
                         if(mx_bas) {
                             if(!job.hp)mx_traces.observe(value.result);
-                            std::vector<bool> current(1+ideal.condensed_groups.size());
+                            std::vector<bool> current(1+all_groups.size());
                             for(size_t k=0;k<value.phase_indices.size();++k)
                                 if(value.result.amounts[k].moles>0)current[value.phase_indices[k]]=true;
                             if(active.empty())active=std::move(current);
@@ -4958,16 +4979,16 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                         UVRequest uv{v,u*1000,lo,hi,point_elements,all_candidates,job.ionized};
                         uv.budget=mx_budget.get();
                         uv.allow_negligible_traces=allow_traces;
-                        root.uv=solve_mx_uv_with_evaluator(uv,point_data,all_gases,ideal.condensed_groups,group_ids,probe,200,domain);
+                        root.uv=solve_mx_uv_with_evaluator(uv,point_data,all_gases,all_groups,group_ids,probe,200,domain);
                     } else if(job.vs) {
                         VSRequest vs{v,s*1000,lo,hi,point_elements,all_candidates,job.ionized};
                         vs.budget=mx_budget.get();
                         vs.allow_negligible_traces=allow_traces;
-                        root.vs=solve_mx_vs_with_evaluator(vs,point_data,all_gases,ideal.condensed_groups,group_ids,probe,200,domain);
+                        root.vs=solve_mx_vs_with_evaluator(vs,point_data,all_gases,all_groups,group_ids,probe,200,domain);
                     } else if(job.ionized) {
                         IonMXInverseRequest ion{p*1e6,(job.ps?s:h)*1000,lo,hi,point_elements,all_candidates,mx_budget.get()};
                         auto found=solve_ion_mx_inverse(ion,job.ps?IonMXProperty::entropy:IonMXProperty::enthalpy,
-                            point_data,all_gases,ideal.condensed_groups,group_ids,probe,200,domain);
+                            point_data,all_gases,all_groups,group_ids,probe,200,domain);
                         if(job.ps) {
                             auto& value=root.ps.emplace();
                             value.tp_result=std::move(found.tp_result);value.target_entropy_J_per_K=found.target;
@@ -4984,7 +5005,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     } else if(job.ps) {
                         PSRequest ps{p*1e6,s*1000,lo,hi,point_elements,all_candidates,false};
                         ps.budget=mx_budget.get();
-                        root.ps=solve_mx_ps_with_evaluator(ps,point_data,all_gases,ideal.condensed_groups,group_ids,probe,200,domain);
+                        root.ps=solve_mx_ps_with_evaluator(ps,point_data,all_gases,all_groups,group_ids,probe,200,domain);
                     } else {
                         auto hp=request.hp_request;
                         hp.minimum_K=lo;hp.maximum_K=hi;hp.budget=mx_budget.get();

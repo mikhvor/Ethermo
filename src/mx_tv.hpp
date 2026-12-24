@@ -1,5 +1,7 @@
 #pragma once
 #include "ideal_equilibrium.hpp"
+#include <functional>
+#include <optional>
 
 namespace ethermo {
 struct MXPressureResolutionError final : TPNumericalError {
@@ -23,6 +25,11 @@ IdealTPResult solve_ion_ideal_tv(const IdealTVRequest&,const std::vector<Species
                                 const std::vector<std::pair<std::string,double>>& fixed,
                                 const ElementVector& total);
 namespace detail {
+// Recover a singular pressure probe with a separately verified TP
+// state at that same pressure. All volume and EOS checks still apply.
+using MXPressureRetry=std::function<std::optional<IdealTPResult>(const IdealTPRequest&)>;
+IdealTPResult solve_mx_tv_with_retry(const IdealTVRequest&,const std::vector<Species>&,
+                                     bool ionized,const MXPressureRetry&);
 // An ionized gas in equilibrium with individual pure phases. No MX groups.
 IdealTPResult solve_ion_pure_tv(const IdealTVRequest&, const std::vector<Species>&);
 }
