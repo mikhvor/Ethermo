@@ -1,5 +1,6 @@
 #include "shock_velocity.hpp"
 #include "command.hpp"
+#include "dos_report.hpp"
 #include <cmath>
 #include <iostream>
 #include <memory>
@@ -7,7 +8,27 @@
 using namespace ethermo;
 void check(bool v,const char* m){if(!v)throw std::runtime_error(m);}
 template<class F> void reject(F f){bool ok=false;try{f();}catch(const std::runtime_error&){ok=true;}check(ok,"invalid case accepted");}
+void check_ionized_overlay() {
+ const auto job=parse_dos("<Ion<Shock<Incomp>P=.1,I=600,V=2.5,WS=500,[He]=1,[H]=2,[O]=1;\n"
+                          "He,200,6000,45,5,0,0,0,0,0,0;\nEND");
+ DosOptions options;options.shock_temperature_auto=true;
+ const auto report=execute_dos(job,options,nasa_species());
+ const auto& point=report.points.at(0);
+ check(bool(point.shock_segment_search),"missing automatic Incomp WS segments");
+ unsigned found=0;
+ for(const auto& part:point.shock_segment_search->attempts)if(part.status==ShockSegmentStatus::found) {
+  ++found;
+  const auto& state=part.result.value().state;
+  // Independent PS scan solving (P-P0)*(V0-V)=500^2 on the compression side.
+  check(part.expansion_edges && state.tp_result.ionized && !state.expansion &&
+        std::abs(state.tp_result.pressure_Pa-1210067.068)<.1 &&
+        std::abs(state.tp_result.temperature_K-3335.225033)<.001 &&
+        std::abs(state.particle_velocity_jump_m_s-500)<.0001,"He/H/O Incomp WS compression branch");
+ }
+ check(found==1,"lost or duplicated He/H/O Incomp WS root");
+}
 int main(){try{
+ check_ionized_overlay();
  Interval i{200,2000,{}};i.coefficients[2]=2.5;Species h{"H",{0,1,0,0},false,{i},false,0,"analytic"};std::vector<Species>d{h};ElementVector e{};e[1]=1;const double mol=1/(*element_basis_kg(e));e[1]=mol;
  const double p=100000,T=300,v=mol*gas_constant*T/p,I=2.5*mol*gas_constant*T,du=std::sqrt(100000*v/3);
  ShockRequest q{p,I,v,0,300,600,e,{"H"},false};ShockVelocityRequest r{q,du,150000,260000};auto x=solve_shock_velocity(r,d);
@@ -92,6 +113,36 @@ int main(){try{
           trace->probes[0].status==ShockPressureStatus::fatal && std::string(trace->error.data()).find("test hook failed")!=std::string::npos,
           "test hook impersonated an expansion");
    }
+  }
+  {
+   // For this monatomic gas, z=P2/P1 gives V2/V1=(z+5.5)/(4z+1).
+   // Compression starts at 1.5, just before the first positive grid sample.
+   auto edge=q;edge.allow_expansion_edges=true;edge.initial_enthalpy_J_kg=3.25*p*v;
+   constexpr double z=1.503;
+   const double target=std::sqrt(p*v*(z-1)*(3*z-4.5)/(4*z+1));
+   const auto root=solve_shock_velocity_auto_strict(edge,target,d,*trace);
+   check(trace->expansion_edges && !trace->dropped && trace->probes[33].stage==ShockPressureStage::scan &&
+         root.requested_pressure_bracket_Pa[0]>1.5*p && root.requested_pressure_bracket_Pa[0]<=z*p &&
+         root.requested_pressure_bracket_Pa[1]>=z*p && std::abs(root.state.tp_result.pressure_Pa/(z*p)-1)<1e-7 &&
+         std::abs(root.velocity_residual_m_s)<1e-7*target,"missed compression at the expansion edge");
+   for(auto reason:{CalculationCancelled::Reason::cancelled,CalculationCancelled::Reason::deadline}) {
+    unsigned n=0;
+    testing::set_shock_pressure_hook([&](ShockPressureStage,double){if(++n==34)throw CalculationCancelled(reason);});
+    bool stopped=false;
+    try{(void)solve_shock_velocity_auto_strict(edge,target,d,*trace);}
+    catch(const CalculationCancelled& e){stopped=e.reason()==reason;}
+    check(stopped && trace->interrupted && trace->count==34 && trace->interruption_reason==reason,
+          "interruption during expansion edge search was lost");
+    testing::set_shock_pressure_hook({});
+   }
+   unsigned n=0;
+   testing::set_shock_pressure_request_hook([&](ShockPressureStage,ShockRequest& request){
+    if(++n==34)request.minimum_K=590;
+   });
+   reject([&]{(void)solve_shock_velocity_auto_strict(edge,target,d,*trace);});
+   check(trace->count==34 && trace->probes[33].status==ShockPressureStatus::unbracketed,
+         "expansion edge search crossed an unresolved energy probe");
+   testing::set_shock_pressure_request_hook({});
   }
   unsigned scans=0;
   testing::set_shock_pressure_request_hook([&](ShockPressureStage stage,ShockRequest& request){if(stage==ShockPressureStage::scan && scans++==0)request.minimum_K=590;});

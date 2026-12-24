@@ -898,6 +898,22 @@ void check_incomp_tables(const std::filesystem::path& path={}) {
               std::abs(nasa_properties(row,1000).cp_J_mol_K-5*4.184)<1e-10,
               "catalog displaced a user-supplied gas fit");
     };
+    // The entire replacement interval sits between two of the ordinary
+    // pressure probes. A liquid before the throat rules out a gas path.
+    for(const std::string section:{"PA=KP","FOTH=1.1"}) {
+        const auto prefix="<Noion<Incomp<Frex>P=.2,T=2000,"+section+
+                          ",[Na]=1,[Ar]=10;\nK*Na,1765,1775,45,5,0,0,0,0,0,";
+        const auto blocked=run(prefix+"-50000;\nEND");
+        const auto& p=blocked.points.at(0);
+        check(p.nozzle_sections.empty() && p.error.find("Na(c)")!=std::string::npos &&
+              p.error.find("1765")!=std::string::npos,
+              "gas throat accepted despite an intermediate liquid phase");
+        const auto allowed=run(prefix+"50000;\nEND");
+        const auto& gas=allowed.points.at(0);
+        check(gas.error.empty() && gas.nozzle_sections.size()==(section=="PA=KP"?1:2) &&
+              std::abs(gas.nozzle_sections.front().state.exit.tp_result.temperature_K-1500.8)<.1,
+              "an inactive intermediate phase blocked the gas throat");
+    }
     // In a flow the overlay follows the gas throughout the search. An
     // unrelated join in Ar+ above the chamber must not affect expansion.
     for(const auto* charge:{"Noion","Ion"}) {

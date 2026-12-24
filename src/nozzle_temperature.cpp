@@ -114,6 +114,71 @@ State search(FrozenSearch& report,const Input& input,const std::vector<Species>&
     }
     return std::move(*selected);
 }
+
+// A short condensed fit can fall between consecutive pressure samples.
+// Locate each change of the available fits on the gas isentrope before
+// comparing against the full equilibrium at that exact temperature.
+template<class Verify>
+void check_condensed_intervals(const NozzleRequest& path,const Result& inlet,const Result& exit,
+                               const std::vector<Species>& data,const Verify& verify) {
+    std::set<double> edges;
+    const auto add=[&](double t) {
+        if(t>exit.temperature_K && t<inlet.temperature_K)edges.insert(t);
+    };
+    for(const auto& row:data) {
+        path.budget->checkpoint();
+        if(!row.condensed || row.synthetic)continue;
+        bool compatible=true;
+        for(std::size_t e=0;e<element_count;++e)
+            if(row.atoms[e]>0 && !path.chamber.element_moles[e])compatible=false;
+        if(!compatible)continue;
+        for(const auto& fit:row.intervals) {
+            add(fit.minimum_K);
+            add(fit.maximum_K);
+        }
+        for(const auto& fit:row.astra_point_fits)add(fit.minimum_K);
+        for(double t:astra_transition_boundaries(row))add(t);
+    }
+    if(edges.empty())return;
+    std::set<double> samples;
+    double previous=exit.temperature_K;
+    for(double t:edges) {
+        path.budget->checkpoint();
+        samples.insert(previous+(t-previous)/2);
+        samples.insert(std::nextafter(t,previous));
+        samples.insert(t);
+        samples.insert(std::nextafter(t,inlet.temperature_K));
+        previous=t;
+    }
+    samples.insert(previous+(inlet.temperature_K-previous)/2);
+    auto gas=path.chamber;
+    gas.candidates.erase(std::remove_if(gas.candidates.begin(),gas.candidates.end(),
+        [&](const auto& name){return find_species(data,name).condensed;}),gas.candidates.end());
+    const double entropy=inlet.properties.entropy_J_per_K;
+    for(double t:samples) {
+        if(t<=exit.temperature_K || t>=inlet.temperature_K)continue;
+        gas.temperature_K=t;
+        double low=exit.pressure_Pa,high=inlet.pressure_Pa;
+        bool found=false;
+        for(int i=0;i<64;++i) {
+            path.budget->checkpoint();
+            gas.pressure_Pa=low+(high-low)/2;
+            const auto state=solve(gas,data);
+            const double residual=state.properties.entropy_J_per_K-entropy;
+            if(std::abs(residual)<=1e-10*std::max(1.,std::abs(entropy))) {
+                verify_nozzle_equilibrium(state,gas,data,path.budget);
+                verify(state);
+                found=true;
+                break;
+            }
+            if(gas.pressure_Pa==low || gas.pressure_Pa==high)break;
+            if(residual>0)low=gas.pressure_Pa;
+            else high=gas.pressure_Pa;
+        }
+        if(!found)throw std::runtime_error("Сопло. Не удалось проверить фазовый состав при "+
+                                          std::to_string(t)+" К на изоэнтропе.");
+    }
+}
 }
 
 void FrozenSearch::check_gas_path(NozzleRequest path,const NozzleResult& throat,
@@ -152,6 +217,7 @@ void FrozenSearch::check_gas_path(NozzleRequest path,const NozzleResult& throat,
     };
     verify(throat.chamber);
     verify(exit);
+    check_condensed_intervals(path,throat.chamber,exit,data,verify);
     const auto probe=[&](double pressure) {
         path.budget->checkpoint();
         path.exit_pressure_Pa=pressure;

@@ -939,6 +939,30 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     missed=parsed(job(broken),3)["points"][0]
     assert missed["status"]=="error" and "nozzle" not in missed
     assert any("discontinuous" in warning and "1800" in warning for warning in missed["warnings"])
+    # The automatic retry must stop at the same Incomp discontinuity
+    # as a manual search starting at 300 K. All these exits are warmer.
+    clipped = "<Noion<Incomp>P=.2,T=1200,{},[He]=1;\nHe,600,3000,45,5,0,0,0,0,0,0;\nEND"
+    for condition,expected in (("PA=.09",873.68274),("PA=KP",902.62470),
+                               ("FOTH=1.1",727.67529),("DOTH=1.05",725.47245)):
+        text=clipped.format(condition)
+        automatic=parsed(job(text),3)["points"][0]
+        manual=parsed(job(text,"--t-min","300","--t-max","1600"),3)["points"][0]
+        for result in (automatic,manual):
+            assert result["status"]=="ok",result
+            assert abs(result["nozzle"]["sections"][0]["exit_state"]["temperature_K"]-expected)<.01
+            assert any("600" in w and "discontinuous" in w for w in result["warnings"])
+        assert any("Повторный поиск от 600 К" in w for w in automatic["warnings"])
+        assert not any("Повторный поиск" in w for w in manual["warnings"])
+    too_cold=parsed(job(clipped.format("FOTH=2")),3)["points"][0]
+    assert too_cold["status"]=="error" and "nozzle" not in too_cold
+    assert any("600" in w and "discontinuous" in w for w in too_cold["warnings"])
+    mixed=parsed(job(clipped.format("PA=.18,KP,.09,.02")),3)["points"][0]
+    assert mixed["status"]=="partial"
+    assert [r["status"] for r in mixed["nozzle_condition_results"]]==["ok","ok","ok","error"]
+    assert sum("Повторный поиск от 600 К" in w for w in mixed["warnings"])==1
+    restricted=parsed(job(clipped.format("PA=.09"),"--t-min","1000","--t-max","4000"),3)["points"][0]
+    assert restricted["status"]=="error" and "nozzle" not in restricted
+    assert not any("Повторный поиск" in w for w in restricted.get("warnings",[]))
     assert job(nozzle_table.replace("ENDEND","K*Ar,200,600,50,5,0,0,0,0,0,0;\nENDEND")).returncode==2
     for modifier in ["", "<Frex"]:
         joined = nozzle_table.replace("Incomp","Incomp"+modifier).replace(

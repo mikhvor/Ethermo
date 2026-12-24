@@ -1646,11 +1646,24 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                     active_budget->checkpoint();
                     if(table_nozzle)
                         validate_table_nozzle_data(data,point_elements,result.excluded_species,lower_K,nozzle_maximum,active_budget,overlay_path);
-                    if(automatic)check_candidates(lower_K,job.hp?opts.t_max:chamber.temperature_K);
+                    if(automatic)check_candidates(lower_K,job.hp && !overlay_path ? opts.t_max : chamber.temperature_K);
                     for(const auto& name:point.candidates) {
                         active_budget->checkpoint();
                         validate_ps_species_intervals(find_species(data,name),lower_K,nozzle_maximum);
                     }
+                };
+                // A colder equilibrium retry must stay on the same continuous
+                // fits as the chamber. A 200 K suggestion still needs the
+                // entire requested interval to pass check_lower_bound.
+                const auto retry_floor=[&] {
+                    if(!overlay_path)return 300.;
+                    return overlay_nozzle_floor(data,point_elements,result.excluded_species,
+                                                300.,nozzle_maximum,active_budget,search);
+                };
+                const auto floor_label=[](double minimum_K) {
+                    std::ostringstream text;
+                    text<<std::setprecision(15)<<minimum_K<<" К";
+                    return text.str();
                 };
                 bool checked_gas_path=false;
                 const bool sequential=!job.frozen_nozzle && !has_tfr && !has_ratio;
@@ -1846,16 +1859,17 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                             }
                             point.warnings.push_back("FOTH/DOTH: все сечения проверены при 200–4000 К. Для получения результата задайте эти границы вручную.");
                         };
-                        constexpr double lower_K=300;
-                        if(cold_chamber || chamber.temperature_K<=lower_K) {
+                        if(cold_chamber || chamber.temperature_K<=300) {
                             suggest_colder_range();
                             throw;
                         }
+                        const double lower_K=retry_floor();
+                        if(lower_K>=nozzle_minimum)throw;
                         try {
                             check_lower_bound(lower_K);
                             // Recompute the throat and every section together,
                             // preserving the chamber, its composition and deadline.
-                            point.warnings.push_back("FOTH/DOTH: нижняя граница 1000 К мешает определить критическое сечение или заданное отношение. Повторный поиск от 300 К в пределах общего времени расчёта.");
+                            point.warnings.push_back("FOTH/DOTH: нижняя граница 1000 К мешает определить критическое сечение или заданное отношение. Повторный поиск от "+floor_label(lower_K)+" в пределах общего времени расчёта.");
                             areas=solve_areas(lower_K);
                             active_budget->checkpoint();
                         } catch(const NozzleTemperatureLimit&) {
@@ -1863,7 +1877,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                             throw;
                         } catch(const std::runtime_error& retry) {
                             active_budget->checkpoint();
-                            throw std::runtime_error(std::string(original.what())+". FOTH/DOTH: поиск от 300 К не завершён. "+retry.what());
+                            throw std::runtime_error(std::string(original.what())+". FOTH/DOTH: поиск от "+floor_label(lower_K)+" не завершён. "+retry.what());
                         }
                     }
                     throat=std::move(areas.throat);
@@ -1917,9 +1931,11 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                             }
                         };
                         const auto retry_cold=[&] {
-                            check_lower_bound(300);
-                            pa_minimum=300;
-                            point.warnings.push_back("PA: нижняя граница 1000 К мешает определить сечение. Повторный поиск от 300 К в пределах общего времени расчёта.");
+                            const double lower_K=retry_floor();
+                            if(lower_K>=pa_minimum)throw;
+                            check_lower_bound(lower_K);
+                            pa_minimum=lower_K;
+                            point.warnings.push_back("PA: нижняя граница 1000 К мешает определить сечение. Повторный поиск от "+floor_label(pa_minimum)+" в пределах общего времени расчёта.");
                             solve_section();
                         };
                         try {solve_section();}
