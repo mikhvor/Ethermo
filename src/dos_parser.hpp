@@ -174,6 +174,10 @@ struct DosOptions {
 std::vector<std::string> automatic_candidates(const ElementVector& atoms, double min_K, double max_K, bool gas_only, const std::vector<Species>& data, const CalculationBudget* budget=nullptr);
 std::vector<std::string> automatic_ws_gas_candidates(const ElementVector&,double,double,bool,const std::vector<Species>&,const std::vector<std::string>&,const CalculationBudget*,const std::vector<Species>&);
 std::vector<std::string> automatic_ion_candidates(const ElementVector& atoms, double min_K, double max_K, const std::vector<Species>& data, const std::vector<std::string>& explicitly_excluded={}, const CalculationBudget* budget=nullptr, const std::vector<Species>* complete_catalog=nullptr, const std::vector<std::pair<std::string,double>>& fixed_species={});
+// Union for planning only. Check actual availability and charge carriers
+// again for each continuous MX interval before evaluating a state.
+std::vector<std::string> mx_interval_union(const ElementVector&,double,double,bool,const std::vector<Species>&,
+                                           const std::vector<std::string>&,const CalculationBudget*);
 void validate_automatic_neutral_coverage(const ElementVector&,const std::vector<std::string>&,const std::vector<Species>&,const std::vector<std::string>&,const std::vector<std::pair<std::string,double>>&,const CalculationBudget* = nullptr,bool gas_only = false);
 void validate_ion_candidates(const ElementVector& atoms, double temperature_K, const std::vector<std::string>& names, const std::vector<Species>& data, bool require_atomic_ions=true, const std::vector<std::string>& explicitly_excluded={}, const CalculationBudget* budget=nullptr, const std::vector<std::pair<std::string,double>>& fixed_species={});
 ElementVector formula_atoms(const std::string& formula);

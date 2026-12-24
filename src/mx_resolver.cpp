@@ -211,7 +211,7 @@ std::string missing_mx_overlay_component(const DosJob& job,const ElementVector& 
 
 std::string mx_catalog_gap(const DosJob& job,const DosOptions& opts,const MXCatalogScope& scope,
                            const CalculationBudget* budget,std::optional<double> direct_temperature) {
-    const auto& catalog=job.mx_catalog->species;
+    const auto& catalog=scope.overlay ? *scope.overlay : job.mx_catalog->species;
     const auto checkpoint=[&](){if(budget)budget->checkpoint();};
     const bool inverse=job.hp || job.uv || job.ps || job.vs;
     std::vector<std::pair<double,double>> ranges;
@@ -284,7 +284,8 @@ std::optional<double> mx_alkali_search_limit(const DosJob& job,const DosOptions&
         alkali=true;
     }
     if(!alkali)return {};
-    for(const auto& row:job.mx_catalog->species) {
+    const auto& catalog=scope.overlay ? *scope.overlay : job.mx_catalog->species;
+    for(const auto& row:catalog) {
         if(budget)budget->checkpoint();
         if(scope.inactive.count(row.name))continue;
         if(row.intervals.empty())return {};
@@ -299,7 +300,7 @@ std::optional<double> mx_alkali_search_limit(const DosJob& job,const DosOptions&
     return upper;
 }
 
-ResolvedDosMixtures resolve_dos_mixtures(const DosJob& job,double t,const ElementVector& active_elements,const std::vector<std::string>& candidates,const std::vector<Species>& data,const CalculationBudget* budget,bool allow_nonideal) {
+ResolvedDosMixtures resolve_dos_mixtures(const DosJob& job,double t,const ElementVector& active_elements,const std::vector<std::string>& candidates,const std::vector<Species>& data,const CalculationBudget* budget,bool allow_nonideal,std::optional<double> phase_maximum_K) {
     const auto checkpoint=[&](){if(budget)budget->checkpoint();};checkpoint();
     if(!std::isfinite(t)||t<=0)throw std::runtime_error("Invalid MX temperature");
     for(double n:active_elements)if(!std::isfinite(n)||n<0)throw std::runtime_error("Invalid MX element inventory");
@@ -357,7 +358,7 @@ ResolvedDosMixtures resolve_dos_mixtures(const DosJob& job,double t,const Elemen
             if(at_temperature.size()!=1)throw std::runtime_error("MX component has ambiguous phases at requested temperature: "+component.source_name);
             const auto& chosen=*at_temperature.front();
             if(job.astra_overlay_database && chosen.reference==astra_text_reference &&
-               bas_phase(chosen,t,t,budget).empty())
+               bas_phase(chosen,t,phase_maximum_K.value_or(t),budget).empty())
                 throw std::runtime_error("MX Incomp: по NASA не удалось однозначно определить фазу "+component.source_name+".");
             if(!resolved_names.insert(chosen.name).second)throw std::runtime_error("Duplicate resolved MX species: "+chosen.name);
             resolved.species.push_back(chosen.name);

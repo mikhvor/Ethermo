@@ -876,6 +876,98 @@ void check_incomp_boundaries(const std::filesystem::path& path) {
     }
 }
 
+void check_incomp_mx_inverse(const std::filesystem::path& path) {
+    // ASTRA.4/pc, PrM, mol/kg. At 1200 K MX1 is exhausted only at fixed P.
+    struct Reference { double temperature,liquid_k,liquid_na,nak; };
+    const Reference pressure[]={{900,13.0903,14.5961,.060736},{1000,7.71285,11.7024,.384987},{1200,0,0,.600895}};
+    const Reference volume[]={{900,13.5633,14.7302,.046092},{1000,11.1754,13.6419,.188075},{1200,2.08302,3.93999,1.3194}};
+    const auto solution=[](const DosJob& job,const DosPoint& pt)->const Result& {
+        if(job.vs)return pt.vs_result.value().tv_result;
+        if(job.ps)return pt.ps_result.value().tp_result;
+        if(job.uv)return pt.uv_result.value().tv_result;
+        return std::get<SingleSnapshot>(pt.output.value().snapshot.value().result).hp_result.value().tp_result;
+    };
+    const auto check_hint=[&](const DosJob& job,double expected) {
+        const auto first=execute_dos(job,{},nasa_species());
+        // The default 1000–4000 K search is capped by the K liquid data.
+        // A successful cold probe must not replace the original search.
+        check(first.options.t_min==1000 && first.options.t_max==2200 && !first.options.temperature_bounds_explicit &&
+              first.points.size()==(job.astra_overlay_database?3u:1u) &&
+              std::any_of(first.warnings.begin(),first.warnings.end(),[](const auto& w) {
+                  return w.find("2200 < T ≤ 4000")!=std::string::npos;
+              }),"MX temperature hint changed the main search range");
+        const auto& miss=first.points.front();
+        const auto& hint=miss.temperature_hint;
+        check(!miss.skipped && !miss.error.empty() && !miss.output && !miss.vs_result &&
+              (job.astra_overlay_database?miss.incomp_bas:bool(first.job.mx_catalog)) &&
+              hint && !hint->nasa_fallback && std::abs(hint->temperature_K-expected)<.08 &&
+              hint->lower_K<=hint->temperature_K && hint->temperature_K<=hint->upper_K,
+              "missing cold MX hint or unexpected primary solution");
+        for(std::size_t i=1;i<first.points.size();++i) {
+            const auto& pt=first.points[i];
+            const auto& ref=job.vs?volume[i]:pressure[i];
+            check(pt.has_full_result() && pt.incomp_bas && !pt.temperature_hint &&
+                  std::abs(solution(job,pt).temperature_K-ref.temperature)<.08,
+                  "MX hint displaced another point in the original series");
+        }
+        DosOptions retry;
+        retry.temperature_bounds_explicit=true;
+        retry.t_min=hint->lower_K;
+        retry.t_max=hint->upper_K;
+        const auto replay=execute_dos(job,retry,nasa_species());
+        const auto& pt=replay.points.at(0);
+        check(pt.has_full_result() && !pt.temperature_hint &&
+              (job.astra_overlay_database?pt.incomp_bas:bool(replay.job.mx_catalog)) &&
+              solution(job,pt).ideal_solution_model &&
+              std::abs(solution(job,pt).temperature_K-hint->temperature_K)<1e-6,
+              "MX temperature hint could not be reproduced with the same database");
+    };
+    DosOptions opts;
+    opts.t_min=850;
+    opts.t_max=1250;
+    opts.temperature_bounds_explicit=true;
+    for(bool ion:{false,true})for(bool fixed_v:{false,true})for(bool entropy:{false,true}) {
+        const auto axis=fixed_v ? (entropy?"V=1,S=5.72356,6.10456,7.50173":"V=1,U=943.847,1307.14,2860.71")
+            : !entropy ? "P=.1,I=1121.73,1924.79,3846.93"
+            : ion ? "P=.1,S=5.81454,6.65165,8.48654" : "P=.1,S=5.81453,6.65165,8.48654";
+        auto job=parse_dos(std::string(ion?"<Ion":"<Noion")+"<InSI<PrSI<PrM<PrFull<Incomp>\n"+axis+
+            ",[He]=1,[K]=1,[Na]=1,MX1=K*K,K*Na;\nHe,200,6000,45,5,0,0,0,0,0,0;\nEND");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,opts,nasa_species());
+        check(report.status=="partial" && report.points.size()==3,"incomplete inverse Incomp MX series");
+        for(std::size_t i=0;i<report.points.size();++i) {
+            const auto& pt=report.points[i];
+            if(!pt.has_full_result())throw std::runtime_error(std::string("Incomp MX ")+axis+
+                " at point "+std::to_string(i+1)+": "+pt.error);
+            check(pt.incomp_bas && std::any_of(pt.astra_overlays.begin(),pt.astra_overlays.end(),[](const auto& fit){
+                return fit.species=="He" && fit.active && fit.kind=="replace";
+            }),"inverse MX lost the helium replacement or BAS");
+            const auto& state=solution(job,pt);
+            const auto& ref=fixed_v?volume[i]:pressure[i];
+            const auto& props=state.properties;
+            const double recovered=entropy ? props.entropy_J_per_K :
+                props.enthalpy_J-(fixed_v ? state.pressure_Pa*props.ideal_gas_volume_m3 : 0.);
+            check(std::abs(recovered/(1000*job.values.at(i))-1)<1e-6,"inverse Incomp MX missed its input target");
+            check(state.ideal_solution_model && state.ionized==ion && std::abs(state.temperature_K-ref.temperature)<.08 &&
+                  std::abs(amount(state,"K(c)")-ref.liquid_k)<.001 && std::abs(amount(state,"Na(c)")-ref.liquid_na)<.001 &&
+                  std::abs(amount(state,"NaK")-ref.nak)<.0004,"inverse Incomp MX differs from the DOS state");
+            for(const auto& item:state.amounts)
+                if(item.condensed)check(item.solution_group==1,"lost inverse Incomp MX1 membership");
+            if(ion) {
+                std::map<std::string,std::string> sources;
+                for(const auto& row:pt.ion_species_sources)sources.emplace(row.species,row.source);
+                check(amount(state,"e-")>0 && sources.at("He")=="Incomp" && sources.at("NaK")=="ASTRA.BAS" &&
+                      sources.at("e-")=="ASTRA.4/pc","wrong inverse Incomp MX species sources");
+            }
+        }
+        if((ion && job.hp) || (!ion && job.vs))check_hint(job,900);
+    }
+    // ASTRA.4/pc reports 554.079 kJ/kg at 850 K for Ar/K/Na without Incomp.
+    auto argon=parse_dos("<Noion>P=.1,I=554.079,[Ar]=1,[K]=1,[Na]=1,MX1=K*K,K*Na;");
+    apply_local_astra_catalog(argon,path.parent_path()/"data"/"unused-index-test.txt");
+    check_hint(argon,850);
+}
+
 void check_incomp_tables(const std::filesystem::path& path={}) {
     const auto run=[&](const std::string& input,const std::vector<std::string>& names=std::vector<std::string>{}) {
         auto job=parse_dos(input);
@@ -909,6 +1001,120 @@ void check_incomp_tables(const std::filesystem::path& path={}) {
               std::abs(amount(state,path.empty()?"Na(L)":"Na(c)")-(path.empty()?14.59424:14.59607))<.0001 &&
               std::abs(state.properties.enthalpy_J/1000-(path.empty()?1125.592:1121.706))<.01,
               "Incomp lost the helium replacement or the MX liquid phases");
+        const auto inverse=[&](double target,double lo,double hi,const std::string& rows,
+                               const std::vector<std::string>& names=std::vector<std::string>{}) {
+            std::ostringstream input;
+            input.imbue(std::locale::classic());
+            input.precision(17);
+            input<<"<Noion<Incomp>P=.1,I="<<target<<mix<<rows;
+            auto job=parse_dos(input.str());
+            if(!path.empty())apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            DosOptions options;
+            options.temperature_bounds_explicit=true;
+            options.t_min=lo;
+            options.t_max=hi;
+            options.candidates=names;
+            return execute_dos(job,options,nasa_species());
+        };
+        const auto hp_state=[](const DosPoint& pt)->const Result& {
+            if(!pt.has_full_result())throw std::runtime_error("MX Incomp END inverse: "+pt.error);
+            return std::get<SingleSnapshot>(pt.output.value().snapshot.value().result).hp_result.value().tp_result;
+        };
+        const auto verify_temperature=[&](const DosResult& report,double t) {
+            const auto& pt=report.points.at(0);
+            const auto& sol=hp_state(pt);
+            check(pt.incomp_bas==!path.empty() && sol.ideal_solution_model &&
+                  std::abs(sol.temperature_K-t)<.001,"inverse MX lost source or temperature");
+        };
+        verify_temperature(inverse(state.properties.enthalpy_J/1000,850,950,helium,p.candidates),900);
+        const std::string continuous="\nHe,200,900,45,5,0,0,0,0,0,0;\nHe,900,6000,44.8785,5,0,0,1.35,-5,0,-36.45;\nEND";
+        verify_temperature(inverse(state.properties.enthalpy_J/1000,850,950,continuous),900);
+        auto jump=continuous;
+        jump.replace(jump.find("44.8785"),7,"45.8785");
+        const auto split=inverse(state.properties.enthalpy_J/1000,850,950,jump);
+        const auto& adjacent=split.points.front().temperature_candidates;
+        check(adjacent.size()==2 && adjacent[0].temperature_K==900 &&
+              adjacent[1].temperature_K==std::nextafter(900.,950.) &&
+              std::abs(adjacent[0].properties.entropy_J_per_K-adjacent[1].properties.entropy_J_per_K)>63,
+              "an entropy discontinuity was hidden at an Incomp MX join");
+        // With no remaining free atoms the fixed phase must be checked
+        // at the actual root, even if the bracket spans a melting point.
+        const std::string fixed=",[He]=1,[K]=1,[Na]=1,MX1=K*K,FIX=He-15.130728281897332,"
+                                "K-15.130728281897332,K*Na-15.130728281897332;";
+        const auto specified=run(start+"600"+fixed+helium);
+        std::ostringstream input;
+        input.imbue(std::locale::classic());
+        input.precision(17);
+        input<<"<Noion<Incomp>P=.1,I="<<direct_state(specified.points.front()).properties.enthalpy_J/1000<<fixed<<helium;
+        auto fixed_job=parse_dos(input.str());
+        if(!path.empty())apply_local_astra_catalog(fixed_job,path.parent_path()/"data"/"unused-index-test.txt");
+        DosOptions bounds;
+        bounds.temperature_bounds_explicit=true;
+        bounds.t_min=path.empty()?300:400;
+        bounds.t_max=800;
+        const auto reconstructed=execute_dos(fixed_job,bounds,nasa_species());
+        const auto& restored=hp_state(reconstructed.points.at(0));
+        check(std::abs(restored.temperature_K-600)<.001 &&
+              amount(restored,path.empty()?"Na(L)":"Na(c)")==15.130728281897332,
+              "full Incomp MX FIX did not recover its prescribed phase");
+        const std::string gap="\nHe2,800,900,45,5,0,0,0,0,0,0;\nHe2,1100,1300,45,5,0,0,0,0,0,0;"+helium;
+        const auto has_dimer=[](const Result& r) {
+            for(const auto& a:r.amounts)if(a.name=="He2") {
+                check(a.moles>0,"inactive He2 retained in MX products");
+                return true;
+            }
+            return false;
+        };
+        const auto manual=inverse(state.properties.enthalpy_J/1000,850,1250,gap,p.candidates);
+        verify_temperature(manual,900);
+        const auto& listed=manual.points.front();
+        check(!warned(listed,"газ He2 исключён") && !has_dimer(hp_state(listed)) &&
+              std::find(listed.candidates.begin(),listed.candidates.end(),"He2")==listed.candidates.end(),
+              "an unrequested Incomp gas changed the manual MX search");
+        if(!path.empty()) {
+            // Probe each open interval and both closed He2 endpoints. Use
+            // full-precision direct enthalpies for millijoule-scale jumps.
+            const auto forward=run(start+"875,900,1000,1100,1200"+mix+gap);
+            check(forward.points.size()==5,"incomplete direct Incomp MX gap series");
+            for(const auto& ref:forward.points) {
+                const auto& expected=direct_state(ref);
+                const double t=ref.value.value();
+                const bool active=t<=900 || t>=1100;
+                check(expected.temperature_K==t && ref.incomp_bas && has_dimer(expected)==active,
+                      "wrong direct MX product set at the He2 gap");
+                const auto back=inverse(expected.properties.enthalpy_J/1000,850,1250,gap);
+                const auto& pt=back.points.at(0);
+                check(pt.incomp_bas && (active || warned(pt,"газ He2 исключён")),
+                      "inverse MX lost BAS or the warning inside the He2 gap");
+                // Near 1100 K a second solution without He2 can be only
+                // a few microkelvins away. Match the temperature and composition.
+                const auto matches=[&](const Result& r) {
+                    const bool boundary=t==900 || t==1100;
+                    return r.ideal_solution_model && (boundary?r.temperature_K==t:std::abs(r.temperature_K-t)<.001) &&
+                           has_dimer(r)==active && (!active || std::abs(amount(r,"He2")/amount(expected,"He2")-1)<1e-5);
+                };
+                const auto& roots=pt.temperature_candidates;
+                check(pt.has_full_result()?matches(hp_state(pt)):std::any_of(roots.begin(),roots.end(),matches),
+                      "inverse MX lost the direct state across the He2 gap");
+            }
+        }
+        const std::string sodium="\nK*Na,800,1000,40,5,0,0,0,0,0,0;\nEND";
+        for(const int temp:{900,1000,1001}) {
+            const auto forward=run(start+std::to_string(temp)+mix+sodium);
+            const auto h=direct_state(forward.points.at(0)).properties.enthalpy_J/1000;
+            const auto backward=inverse(h,850,1050,sodium);
+            verify_temperature(backward,temp);
+            const auto& overlays=backward.points.at(0).astra_overlays;
+            check(overlays.size()==1 && overlays[0].active==(temp<=1000),"wrong MX fit at solution");
+        }
+        // The jump at the lower end yields two separate, valid roots.
+        const auto boundary=run(start+"800"+mix+sodium);
+        const auto h=direct_state(boundary.points.at(0)).properties.enthalpy_J/1000;
+        const auto ambiguous=inverse(h,750,850,sodium);
+        const auto& alternatives=ambiguous.points.front().temperature_candidates;
+        check(!ambiguous.points.front().has_full_result() && alternatives.size()==2 &&
+              std::abs(alternatives[0].temperature_K-788)<.1 && alternatives[1].temperature_K==800,
+              "inverse MX lost a separate solution at an Incomp boundary");
         const auto replay=run(start+"900"+mix+helium,p.candidates);
         check(amounts(report)==amounts(replay),"replaying the MX products changed their source");
         const auto grid=run("<Noion<Incomp>P=.1,.2,T=800,T=900,[He]=N0,N0=1,2,[K]=1,[Na]=1,"
@@ -5404,6 +5610,7 @@ void check_installed(const std::filesystem::path& path) {
         check_excluded_vapor(path);
         check_incomp_tables(path);
         check_incomp_boundaries(path);
+        check_incomp_mx_inverse(path);
         check_neutral_fix_sources(path);
         check_silicate_balances(path);
         check_undiluted_silicates(path);

@@ -15,6 +15,8 @@ std::vector<std::pair<std::size_t,Amount>> reduce_mx_gases(IdealTPRequest&,
 struct MXCatalogScope {
     std::vector<ElementVector> free_feeds;
     std::set<std::string> inactive;
+    // The merged BAS and Incomp rows, owned by the caller.
+    const std::vector<Species>* overlay{};
 };
 // A matching Incomp row can supply the properties of a missing BAS
 // component. The solution still needs an independently identified phase.
@@ -36,5 +38,5 @@ struct ResolvedDosMixtures {
 ResolvedDosMixtures resolve_dos_mixtures(const DosJob& job, double temperature_K,
     const ElementVector& active_elements, const std::vector<std::string>& candidates,
     const std::vector<Species>& data, const CalculationBudget* budget=nullptr,
-    bool allow_nonideal=false);
+    bool allow_nonideal=false,std::optional<double> phase_maximum_K={});
 }

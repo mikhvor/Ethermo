@@ -2346,6 +2346,28 @@ public:
         return data;
     }
 
+    // Only a new, freely selected gas may disappear inside its own
+    // table gap. Replacements, fixed amounts and condensates retain
+    // their normal data requirements.
+    std::vector<std::string> segmented_gases(const std::vector<Species>& data,const DosResult& constraints,
+                                             double lo,double hi) const {
+        std::vector<std::string> names;
+        for(const auto& group:groups_) {
+            budget_.checkpoint();
+            if(group.original || omitted(group) || rows_[group.rows.front()].condensed ||
+               group.rows.size()<2 || fixed_product(&constraints,group.name))continue;
+            const auto& fits=find_species(data,group.name).intervals;
+            for(size_t i=1;i<fits.size();++i) {
+                const double left=fits[i-1].maximum_K,right=fits[i].minimum_K;
+                if(left<hi && right>lo && left<right) {
+                    names.push_back(group.name);
+                    break;
+                }
+            }
+        }
+        return names;
+    }
+
     // A private table must cover every compatible gas. An Incomp addition
     // may be absent in an internal gap only with automatic product selection.
     std::vector<const Species*> required_at_solution(const std::vector<Species>& data,
@@ -2754,6 +2776,40 @@ static void warn_candidate_traces(DosPoint& point) {
     }))point.warnings.push_back("В вариантах решения есть следы веществ ниже численного диапазона. Их вклад в балансы и свойства смеси пренебрежимо мал.");
 }
 
+static MXCatalogScope mx_scope(const std::vector<ElementVector>& feeds,const std::vector<Species>& data,
+        const DosResult& constraints,const CalculationBudget& budget) {
+    MXCatalogScope scope;
+    for(const auto& feed:feeds) {
+        budget.checkpoint();
+        try {scope.free_feeds.push_back(dos_fixed_inventory(feed,constraints.fixed_species,data).free);}
+        catch(const std::runtime_error&) {
+            // The point loop reports an invalid FIX balance. This
+            // row must not change the model used by valid rows.
+        }
+    }
+    for(const auto& row:data) {
+        budget.checkpoint();
+        if(std::none_of(scope.free_feeds.begin(),scope.free_feeds.end(),[&](const auto& free){
+            return bas_row_needed(row,free,constraints);
+        }))scope.inactive.insert(row.name);
+    }
+    return scope;
+}
+
+static void limit_mx_range(std::optional<double> mx_limit,DosOptions& opts,std::vector<std::string>& warnings) {
+    if(mx_limit) {
+        std::ostringstream warning;
+        warning.imbue(std::locale::classic());
+        warning<<std::setprecision(15)<<"MX: поиск по ASTRA.BAS ограничен диапазоном "
+               <<opts.t_min<<"–"<<*mx_limit<<" К. Участок "<<*mx_limit<<" < T ≤ "<<opts.t_max
+               <<" К не проверен из-за границ термоданных. Возможны другие решения.";
+        warnings.push_back(warning.str());
+        opts.t_max=*mx_limit;
+    }
+}
+
+struct MXIncompleteSearch final : std::runtime_error { using std::runtime_error::runtime_error; };
+struct MXMissingCarrier final : std::runtime_error { using std::runtime_error::runtime_error; };
 struct MXPhaseChange final : PhaseRefinementError {
     MXPhaseChange() : PhaseRefinementError("MX bracket changes active phases") {}
 };
@@ -2768,14 +2824,27 @@ struct MXPurePhaseFailure final : PhaseRefinementError { using PhaseRefinementEr
 static SegmentAttempt solve_mx_segments(const DosJob& job,DosPoint& point,double lo,double hi,
         const std::vector<Species>& data,const CalculationBudget& budget,
         const std::function<SegmentAttempt(double,double,InverseDomain)>& solve_interval,
-        const std::vector<std::string>& candidates) {
+        const std::vector<std::string>& candidates,
+        const std::function<void(const Result&,DosPoint&)>& check_source={}) {
     std::set<double> nodes;
-    if(!job.mx_catalog)return solve_interval(lo,hi,InverseDomain::interval);
+    if(!job.mx_catalog && !job.astra_overlay_database)return solve_interval(lo,hi,InverseDomain::interval);
     for(const auto& name:candidates) {
         budget.checkpoint();
         const auto& row=find_species(data,name);
-        if(row.reference!="local_astra_bas_unverified")continue;
-        for(size_t i=1;i<row.intervals.size();++i) {
+        if(job.astra_overlay_database) {
+            // Include the ends of the requested range when the exact
+            // endpoint uses different coefficients than its neighbour.
+            const auto add=[&](double t) {
+                if(t<lo || t>hi)return;
+                budget.checkpoint();
+                const auto* at=thermo_interval_at(row,t);
+                if((t>lo && at!=thermo_interval_at(row,std::nextafter(t,lo))) ||
+                   (t<hi && at!=thermo_interval_at(row,std::nextafter(t,hi))))nodes.insert(t);
+            };
+            for(const auto& fit:row.intervals) {add(fit.minimum_K);add(fit.maximum_K);}
+            for(const auto& fit:row.astra_point_fits)add(fit.minimum_K);
+        } else if(row.reference!="local_astra_bas_unverified")continue;
+        if(!job.astra_overlay_database)for(size_t i=1;i<row.intervals.size();++i) {
             const double t=row.intervals[i].minimum_K;
             if(t>=lo && t<=hi && row.intervals[i-1].maximum_K==t)nodes.insert(t);
         }
@@ -2783,11 +2852,26 @@ static SegmentAttempt solve_mx_segments(const DosJob& job,DosPoint& point,double
             if(t>=lo && t<=hi)nodes.insert(t);
     }
 
+    const std::string source=job.astra_overlay_database ? "Incomp END" : "ASTRA.BAS";
     // A group cannot change its species mapping in evaluate_mx. Preserve
     // distinct temperatures unless every intervening binary64 value also
     // met the target with the same active species and there is a single node.
-    const auto adjacent=[](const Result& a,const Result& b) {
+    const auto adjacent=[&](const Result& a,const Result& b) {
         if(std::nextafter(a.temperature_K,b.temperature_K)!=b.temperature_K)return false;
+        if(job.astra_overlay_database)for(const auto& item:a.amounts) {
+            if(item.moles==0 && !item.trace)continue;
+            budget.checkpoint();
+            const auto& row=find_species(data,item.name);
+            const auto* left=thermo_interval_at(row,a.temperature_K);
+            const auto* right=thermo_interval_at(row,b.temperature_K);
+            if(!left || !right)return false;
+            // Adjacent fits in the same underlying catalog share the
+            // exact table node. Keep discontinuous user fits distinct.
+            if(left==right || (left->astra_row==~0U && right->astra_row==~0U))continue;
+            if(left->coefficients==right->coefficients)continue;
+            try {validate_ps_species_intervals(row,a.temperature_K,b.temperature_K);}
+            catch(const std::runtime_error&) {return false;}
+        }
         return std::equal(a.amounts.begin(),a.amounts.end(),b.amounts.begin(),b.amounts.end(),
                 [](const Amount& x,const Amount& y) {
                     return x.name==y.name && x.solution_group==y.solution_group &&
@@ -2861,7 +2945,7 @@ static SegmentAttempt solve_mx_segments(const DosJob& job,DosPoint& point,double
                         std::ostringstream warning;
                         warning.imbue(std::locale::classic());
                         warning<<std::setprecision(std::numeric_limits<double>::max_digits10)
-                               <<"MX: скачок U на стыке таблиц ASTRA.BAS. При "<<t<<" К U = "<<a/1000
+                               <<"MX: скачок U на стыке таблиц "<<source<<". При "<<t<<" К U = "<<a/1000
                                <<" кДж/кг, при "<<other<<" К U = "<<b/1000
                                <<" кДж/кг. Заданная энергия находится между этими значениями.";
                         energy_jumps.push_back(warning.str());
@@ -2871,6 +2955,8 @@ static SegmentAttempt solve_mx_segments(const DosJob& job,DosPoint& point,double
             } catch(const InverseRootNotBracketed&) {
                 // A verified target miss. Invalid data, failed verification,
                 // deadline and cancellation still terminate this point.
+            } catch(const MXMissingCarrier& e) {
+                unresolved(first,last,e.what());
             } catch(const MXPhaseChange&) {
                 if(first==last)throw;
                 if(subdivide(first,last))continue;
@@ -2912,13 +2998,18 @@ static SegmentAttempt solve_mx_segments(const DosJob& job,DosPoint& point,double
     budget.checkpoint();
     if(roots.empty())point.warnings.insert(point.warnings.end(),energy_jumps.begin(),energy_jumps.end());
     if(roots.empty() && unverified)
-        throw std::runtime_error("MX: поиск не завершён, решение не подтверждено. Уточните границы с учётом предупреждений.");
-    if(roots.empty())throw InverseRootNotBracketed("MX: на участках ASTRA.BAS и их границах решение не найдено.");
+        throw MXIncompleteSearch("MX: поиск не завершён, решение не подтверждено. Уточните границы с учётом предупреждений.");
+    if(roots.empty())throw InverseRootNotBracketed("MX: на участках "+source+" и их границах решение не найдено.");
 
+    if(check_source)for(auto& root:roots) {
+        DosPoint diagnostic;
+        diagnostic.incomp_bas=point.incomp_bas;
+        check_source(inverse_state(root),roots.size()==1 ? point : diagnostic);
+    }
     if(roots.size()==1)return std::move(roots.front());
     for(auto& root:roots)point.temperature_candidates.push_back(std::move(inverse_state(root)));
     warn_candidate_traces(point);
-    throw std::runtime_error("MX по ASTRA.BAS: найдено несколько решений. Уточните границы поиска температуры.");
+    throw std::runtime_error("MX по "+source+": найдено несколько решений. Уточните границы поиска температуры.");
 }
 
 // The polynomials on opposite sides of an ASTRA join can have different H or
@@ -3654,6 +3745,8 @@ struct TemperatureChecks {
     // A verified, fully covered local root is a better lead than a
     // blind retry on the opposite side of the default interval.
     std::map<size_t,Range> preferred_uv;
+    // A pressure or charge bracket failure is not a temperature miss.
+    std::set<size_t> mx_temperature_misses;
     bool priority_retry{},segment_retry{};
     void collect(const SegmentExecution& search) {
         const DosOptions defaults;
@@ -3692,6 +3785,7 @@ struct TemperatureChecks {
             if(priority_retry)return match;
             if(match)return false;
         }
+        if(original && !original->job.mixtures.empty())return mx_temperature_misses.count(p.index)!=0;
         const auto band=uv_ranges.find(p.index);
         if(band!=uv_ranges.end() && (!trial || band->second==Range{trial->t_min,trial->t_max}))return true;
         if(trial && segment_retry)return false;
@@ -3886,21 +3980,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
         }
         std::optional<double> mx_limit;
         if(reason.empty()) {
-            MXCatalogScope scope;
-            for(const auto& feed:mx_bas_inventories(submitted)) {
-                external_budget.checkpoint();
-                try {scope.free_feeds.push_back(dos_fixed_inventory(feed,probe.fixed_species,catalog.species).free);}
-                catch(const std::runtime_error&) {
-                    // The point loop reports an invalid FIX balance. This
-                    // row must not change the model used by valid rows.
-                }
-            }
-            for(const auto& row:catalog.species) {
-                external_budget.checkpoint();
-                if(std::none_of(scope.free_feeds.begin(),scope.free_feeds.end(),[&](const auto& free){
-                    return bas_row_needed(row,free,probe);
-                }))scope.inactive.insert(row.name);
-            }
+            const auto scope=mx_scope(mx_bas_inventories(submitted),catalog.species,probe,external_budget);
             if(temperatures && temperatures->size()>1 && !selected.hp && !selected.uv && !selected.ps && !selected.vs) {
                 (void)dos_point_layout(selected);
                 bool bas_available=false;
@@ -3920,15 +4000,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             }
         }
         if(reason.empty()) {
-            if(mx_limit) {
-                std::ostringstream warning;
-                warning.imbue(std::locale::classic());
-                warning<<std::setprecision(15)<<"MX: поиск по ASTRA.BAS ограничен диапазоном "
-                       <<opts.t_min<<"–"<<*mx_limit<<" К. Участок "<<*mx_limit<<" < T ≤ "<<opts.t_max
-                       <<" К не проверен из-за границ термоданных. Возможны другие решения.";
-                selected.warnings.push_back(warning.str());
-                opts.t_max=*mx_limit;
-            }
+            limit_mx_range(mx_limit,opts,selected.warnings);
             selected.local_astra_catalog_sha256=catalog.sha256;
             selected.warnings.insert(selected.warnings.end(),catalog.warnings.begin(),catalog.warnings.end());
         } else {
@@ -3960,6 +4032,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
     const auto& flow_elements=table_shock && !job.composition_points.empty() && job.composition_points.front().elements
         ? *job.composition_points.front().elements : job.elements;
     const bool inverse_table=user_astra && !table_flow && (job.hp || job.uv || job.ps || job.vs);
+    const bool inverse_overlay_mx=inverse_table && job.astra_overlay_database && !job.mixtures.empty();
     const auto& ion_bas=job.ionized_bas_species;
     auto inverse_bas=job.inverse_bas_species;
     DosResult result;
@@ -4140,7 +4213,29 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 const double lo=(inverse_table || table_flow) ? opts.t_min : job.temperature_K;
                 const double hi=direct_nozzle ? job.temperature_K :
                     (inverse_table || table_flow) ? opts.t_max : job.temperature_K;
-                for(const auto& atoms:incomp_bas_inventories(job)) {
+                if(inverse_overlay_mx) {
+                    // Establish phase identity and continuous coverage on the
+                    // actual merged catalog before falling back to NASA.
+                    const auto merged=astra_catalog->inverse_catalog(lo,hi);
+                    auto scope=mx_scope(incomp_bas_inventories(job),merged,overlay_constraints,external_budget);
+                    // An internal gap in a new gas is independent of the
+                    // underlying database. It cannot be filled by replacing BAS.
+                    for(const auto& row:merged) {
+                        external_budget.checkpoint();
+                        if(row.condensed || row.reference!=astra_text_reference)continue;
+                        if(std::none_of(job.incomp_base->rows.begin(),job.incomp_base->rows.end(),
+                            [&](const auto& original){return original.name==row.name;}))
+                            scope.inactive.insert(row.name);
+                    }
+                    scope.overlay=&merged;
+                    incomp_fallback=mx_catalog_gap(job,opts,scope,&external_budget);
+                    if(!incomp_fallback.empty()) {
+                        if(const auto limit=mx_alkali_search_limit(job,opts,scope,&external_budget)) {
+                            limit_mx_range(limit,opts,result.warnings);
+                            incomp_fallback.clear();
+                        }
+                    }
+                } else for(const auto& atoms:incomp_bas_inventories(job)) {
                     ElementVector free;
                     try {free=dos_fixed_inventory(atoms,overlay_constraints.fixed_species,overlay_identities).free;}
                     catch(const std::runtime_error&) {
@@ -4203,7 +4298,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             // user polynomial throughout the automatic flow search.
             const bool extend_flow=overlay && table_flow && !opts.temperature_bounds_explicit;
             const double flow_min=extend_flow ? (table_nozzle ? 300. : 1.) : opts.t_min;
-            const double flow_max=extend_flow && table_shock ? 100000. : nozzle_data_maximum;
+            const double flow_max=inverse_overlay_mx ? opts.t_max : extend_flow && table_shock ? 100000. : nozzle_data_maximum;
             user_point_data=astra_catalog->inverse_catalog(flow_min,flow_max);
             if(table_flow) {
                 // Compile all fits once. Temperatures change downstream, even
@@ -4530,7 +4625,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                        crosses_thermo_boundary(row,fit.maximum_K,opts.t_min,opts.t_max);
             });
         })));
-    const bool interval_selection=inverse_table || nosol_segments;
+    const bool interval_selection=(inverse_table && !inverse_overlay_mx) || nosol_segments;
     const bool ws_auto=bounded_overlay_ws ||
                        (opts.shock_temperature_auto && job.shock && job.shock_velocity_m_s && opts.candidates.empty());
     if(opts.shock_temperature_auto && !ws_auto) throw std::runtime_error("Автодиапазон доступен только для WS с автоматическим подбором веществ");
@@ -4637,8 +4732,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
 #endif
         // The deadline and every probe in the series must use the same clock.
         const auto start=mx_now ? mx_now() : CalculationBudget::Clock::now();
-        mx_budget=std::make_unique<CalculationBudget>(start+std::chrono::seconds(empirical_inverse?120:5),
-                                                      std::move(mx_now),cancellation);
+        const auto deadline=start+std::chrono::seconds(empirical_inverse?120:5);
+        mx_budget=std::make_unique<CalculationBudget>((std::min)(checks.deadline,deadline),std::move(mx_now),cancellation);
     }
     const bool extended_throat_budget=has_throat && !job.frozen_nozzle && !has_tfr && !has_ratio;
     const auto overall_deadline=CalculationBudget::Clock::now()+std::chrono::seconds(extended_throat_budget?120:series_nozzle?60:(job.shock_velocity_m_s || uv_auto)?30:(has_throat||has_tfr)?20:5);
@@ -4676,7 +4771,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
     if(has_mx && (job.tv || job.uv || job.vs))result.warnings.push_back(empirical_mx ? "Объём конденсата не учитывается: заданный объём приближается объёмом идеального газа." : "Объём конденсата не учитывается: заданный объём приближается объёмом идеального газа; внутренняя энергия рассчитана как H−P·V в этом приближении.");
     if(has_mx && (job.hp || job.ps || job.uv || job.vs)) {
         const std::string mode=job.hp?"P,I":job.ps?"P,S":job.uv?"V,U":"V,S";
-        result.warnings.push_back("MX "+mode+(job.mx_catalog && !empirical_mx ?
+        result.warnings.push_back("MX "+mode+((job.mx_catalog || inverse_overlay_mx) && !empirical_mx ?
             ". Программа проверяет участки с постоянным набором активных фаз и границы таблиц отдельно. Возможны другие решения." :
             ". Поиск ограничен заданным интервалом с постоянным набором фаз. Возможны другие решения."));
     }
@@ -4724,7 +4819,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
     const bool fixed_volume=volume_with_fixed_condensate(job);
     if(fixed_volume)
         result.warnings.push_back("FIX: заданный объём относится только к газу. Собственный объём фиксированного конденсата неизвестен и не учитывается.");
-    const bool phase_search=!interval_selection && (job.hp || job.ps || (fixed_volume && (job.uv || job.vs))) && !result.condensed_phases.empty();
+    const bool phase_search=!interval_selection && !inverse_overlay_mx && (job.hp || job.ps || (fixed_volume && (job.uv || job.vs))) && !result.condensed_phases.empty();
     // FIX consumes its amount once, but no other phase of that condensate
     // may re-enter the free inventory during a temperature sweep.
     bool has_fixed_phases=false;
@@ -4766,7 +4861,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
     bool missing_xe2 = false;
     bool missing_chloride = false;
     std::vector<Species> selection_data;
-    const bool filter_catalog=automatic && (!user_astra || table_flow) && (!result.excluded_species.empty() || !result.fixed_species.empty());
+    const bool filter_catalog=automatic && (!user_astra || table_flow || inverse_overlay_mx) && (!result.excluded_species.empty() || !result.fixed_species.empty());
     const auto filtered_catalog=[](const auto& source,const auto& excluded,const auto& fixed) {
         std::vector<Species> available;
         for(const auto& species:source) {
@@ -4779,6 +4874,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
     };
     if(filter_catalog)selection_data=filtered_catalog(data,removed,result.fixed_species);
     const auto& selection=filter_catalog ? selection_data : data;
+    const auto mx_variable_gases=automatic && inverse_overlay_mx ?
+        astra_catalog->segmented_gases(data,result,selection_min,selection_max) : std::vector<std::string>{};
     const auto ws_range=[&](const ElementVector& feed,const CalculationBudget& budget) {
         if(bounded_overlay_ws)return std::array<double,2>{opts.t_min,opts.t_max};
         double lo=std::numeric_limits<double>::infinity(),hi=0;
@@ -4821,7 +4918,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
     std::vector<std::string> coverage_diagnostics;
     if(mx_selection_stop) {
         result.warnings.push_back("MX: проверка ограничений прервана до расчёта первой точки.");
-    } else if(inverse_table) {
+    } else if(inverse_table && !inverse_overlay_mx) {
         result.warnings.push_back("Поиск температуры выполнен по пользовательским таблицам отдельно между границами полиномов и на самих границах. Единственность решения не подтверждена.");
     } else if(nosol_segments) {
         result.warnings.push_back("NoSol: поиск ведётся по участкам с доступными фазами и отдельно на границах таблиц.");
@@ -4837,7 +4934,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
         } catch(const std::runtime_error&) {inventory_ok=false;}
         if(inventory_ok && missing_nasa_elements(selection_elements,data).empty()) {
             try {
-                result.options.candidates=ws_auto ? automatic_ws_gas_candidates(selection_elements,selection_min,selection_max,job.ionized,selection,result.excluded_species,selection_budget,data)
+                result.options.candidates=!mx_variable_gases.empty() ?
+                    mx_interval_union(selection_elements,selection_min,selection_max,job.ionized,selection,mx_variable_gases,selection_budget)
+                    : ws_auto ? automatic_ws_gas_candidates(selection_elements,selection_min,selection_max,job.ionized,selection,result.excluded_species,selection_budget,data)
                     : job.ionized ? automatic_ion_candidates(selection_elements,selection_min,selection_max,selection,removed,selection_budget,&data,result.fixed_species)
                                   : automatic_candidates(selection_elements,selection_min,selection_max,false,selection,selection_budget);
                 apply_exclusions(result.options.candidates);
@@ -4851,10 +4950,10 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 shared_partial=true;partial_reason=e.what();
             }
         }
-        if(!mx_selection_stop && !ws_auto && !(shared_partial && segmented_chamber))
+        if(mx_variable_gases.empty() && !mx_selection_stop && !ws_auto && !(shared_partial && segmented_chamber))
             result.warnings.push_back("Вещества автоматически выбраны из доступной базы на весь температурный интервал поиска; совместимые виды без данных в этом интервале не учитываются.");
     } else if(automatic && (job.hp||job.uv||job.ps||job.vs) && (!job.fuel_points.empty() || !job.composition_points.empty())) {
-        if(!segmented_chamber)result.warnings.push_back("Вещества автоматически выбираются для каждой смеси на весь температурный интервал поиска.");
+        if(mx_variable_gases.empty() && !segmented_chamber)result.warnings.push_back("Вещества автоматически выбираются для каждой смеси на весь температурный интервал поиска.");
     } else if(automatic) {
         result.warnings.push_back("Вещества автоматически выбираются из доступной базы отдельно при температуре каждой точки; состав набора может меняться.");
     } else apply_exclusions(result.options.candidates);
@@ -5017,7 +5116,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             const bool ionized=job.ionized && (!specified || fixed_charge_present(job));
             uses_ions=uses_ions || ionized;
             const bool mx_bas=job.mx_catalog && point.catalog!=DosPoint::Catalog::nasa;
-            if(has_fixed_phases && !inverse_table) {
+            if(has_fixed_phases && (!inverse_table || (inverse_overlay_mx && !specified))) {
                 const bool inverse=job.hp || job.ps || job.uv || job.vs;
                 select_fixed_phases(point,result,resolution_data,inverse?selection_min:t,inverse?selection_max:t);
             }
@@ -5278,7 +5377,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 const auto* complete_catalog=private_ion_del ? &table_del_identities :
                                              local_ions.empty() ? &point_data : ion_bas.get();
                 try {
-                    point.candidates=ws_auto ? automatic_ws_gas_candidates(free_elements,lo,hi,job.ionized,selection,result.excluded_species,active_selection_budget,data)
+                    point.candidates=!mx_variable_gases.empty() ?
+                        mx_interval_union(free_elements,lo,hi,job.ionized,point_selection,mx_variable_gases,active_selection_budget)
+                        : ws_auto ? automatic_ws_gas_candidates(free_elements,lo,hi,job.ionized,selection,result.excluded_species,active_selection_budget,data)
                         : job.ionized && !electron_only ? automatic_ion_candidates(free_elements,lo,hi,point_selection,point_removed,active_selection_budget,complete_catalog,point_fixed)
                         : automatic_candidates(free_elements,lo,hi,false,point_selection,active_selection_budget);
                     apply_exclusions(point.candidates);
@@ -5286,9 +5387,11 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     if(!segmented_chamber)throw;
                     split_chamber=true;
                 }
+            } else if(inverse_overlay_mx && !automatic) {
+                point.candidates=astra_catalog->candidates_for(result.options.candidates,point_elements);
             } else if(table_nozzle && !automatic) {
                 if(!per_chamber)point.candidates=astra_catalog->candidates_for(result.options.candidates,point_elements);
-            } else if (!user_astra || table_flow) point.candidates=result.options.candidates;
+            } else if (!user_astra || table_flow || inverse_overlay_mx) point.candidates=result.options.candidates;
             if(phase_search) {
                 // Removing every condensed alternative can leave only gas
                 // fits with a jump inside the bracket. Split before probing.
@@ -5353,7 +5456,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 point.condensate_tv=pure_condensate_tv(job,point,point_elements,point_data,t,v);
             // A private inverse search validates charge carriers within each
             // fitted interval. Its candidates are not known before the search.
-            if(ionized && !interval_selection && !point.condensate_tv && !automatic_shock_ps && !split_chamber) {
+            if(ionized && !interval_selection && !point.condensate_tv && !automatic_shock_ps && !split_chamber && mx_variable_gases.empty()) {
                 auto ion_candidates=point.candidates;
                 for(const auto& fixed:point_fixed)
                     if(find_species(point_data,fixed.first).charge!=0 && std::find(ion_candidates.begin(),ion_candidates.end(),fixed.first)==ion_candidates.end()) ion_candidates.push_back(fixed.first);
@@ -5374,8 +5477,16 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             const bool allow_traces=ordinary_or_fuel_equilibrium(job) || (has_mx && automatic && !empirical_mx) || gas_nozzle;
             std::unique_ptr<SegmentAttempt> astra_root;
             bool cold_chamber=false;
-            const auto* inverse_budget=pure_ps_budget ? pure_ps_budget.get() : active_budget;
-            if(inverse_table) {
+            const auto* inverse_budget=inverse_overlay_mx ? mx_budget.get() :
+                                       pure_ps_budget ? pure_ps_budget.get() : active_budget;
+            if(inverse_table && (!inverse_overlay_mx || specified)) {
+                if(inverse_overlay_mx && astra_inputs.empty()) {
+                    // With no free atoms the groups were validated above
+                    // and cannot form. Use the fixed-composition search.
+                    auto fixed_job=job;
+                    fixed_job.mixtures.clear();
+                    astra_inputs=prepare_dos_segment_inputs(fixed_job,data,inverse_budget);
+                }
                 astra_root=solve_table_point(*astra_catalog,job.astra_user_database ? "Inbibl" : "Incomp",
                                             astra_inputs.at(i),opts,data,result,point,inverse_budget);
             } else if(nosol_segments) {
@@ -5626,7 +5737,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                         if(!compatible)continue;
                         // mx_catalog_gap verifies continuous BAS coverage and
                         // phase identity. We probe its polynomial joins below.
-                        if(mx_bas)continue;
+                        if(mx_bas || inverse_overlay_mx)continue;
                         for(const auto& range:species.intervals) {
                             mx_budget->checkpoint();
                             for(double boundary:{range.minimum_K,range.maximum_K})
@@ -5646,7 +5757,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     }
                 }
                 const double reference_temperature=inverse_mx?opts.t_min:t;
-                auto resolved=resolve_dos_mixtures(job,reference_temperature,free_elements,point.candidates,point_data,mx_budget.get());
+                auto resolved=resolve_dos_mixtures(job,reference_temperature,free_elements,point.candidates,point_data,mx_budget.get(),
+                    false,inverse_overlay_mx ? std::optional<double>{opts.t_max} : std::nullopt);
                 if(inverse_mx) {
                     const auto end=resolve_dos_mixtures(job,opts.t_max,free_elements,point.candidates,point_data,mx_budget.get());
                     if(end.source_to_catalog!=resolved.source_to_catalog || end.pure_candidates!=resolved.pure_candidates)
@@ -5655,52 +5767,103 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 for(const auto& warning:resolved.warnings)
                     if(std::find(result.warnings.begin(),result.warnings.end(),warning)==result.warnings.end())
                         result.warnings.push_back(warning);
-                IdealTPRequest ideal;
-                ideal.allow_negligible_traces=allow_traces;
-                ideal.temperature_K=reference_temperature;ideal.pressure_Pa=p*1e6;ideal.element_moles=free_elements;ideal.budget=mx_budget.get();
+                IdealTPRequest base_ideal;
+                base_ideal.allow_negligible_traces=allow_traces;
+                base_ideal.temperature_K=reference_temperature;base_ideal.pressure_Pa=p*1e6;base_ideal.element_moles=free_elements;base_ideal.budget=mx_budget.get();
                 std::vector<unsigned> group_ids;
                 for(const auto& mixture:resolved.mixtures) {
                     for(const auto& name:mixture.species)
                         if(std::find(point.candidates.begin(),point.candidates.end(),name)==point.candidates.end())
                             throw std::runtime_error("MX component is absent from the candidate list: "+name);
-                    ideal.condensed_groups.push_back(mixture.species);group_ids.push_back(mixture.id);
+                    base_ideal.condensed_groups.push_back(mixture.species);group_ids.push_back(mixture.id);
                 }
                 for(const auto& name:resolved.pure_candidates) {
-                    if(find_species(point_data,name).condensed) {ideal.condensed_groups.push_back({name});group_ids.push_back(0);}
-                    else ideal.gas_species.push_back(name);
+                    if(find_species(point_data,name).condensed) {base_ideal.condensed_groups.push_back({name});group_ids.push_back(0);}
+                    else base_ideal.gas_species.push_back(name);
                 }
                 // The solver only varies the free products. Inverse
                 // validation and the BAS interval scan see all products.
                 std::vector<std::pair<std::string,double>> fixed_gases,fixed_solids;
-                auto all_candidates=point.candidates;
-                auto all_gases=ideal.gas_species;
+                auto mx_candidates=point.candidates;
+                auto mx_gases=base_ideal.gas_species;
                 detail::FixedPhaseFeed pinned_feed;
                 if(!point_fixed.empty()) {
                     pinned_feed.original.element_moles=point_elements;
                     pinned_feed.original.budget=mx_budget.get();
                     for(const auto& [name,n]:point_fixed)
                         pinned_feed.fixed.emplace_back(&find_species(point_data,name),n);
-                    ideal.pinned_feed=&pinned_feed;
+                    base_ideal.pinned_feed=&pinned_feed;
                 }
-                std::vector<std::pair<std::size_t,Amount>> zero_gases;
-                if(automatic && resolved.mixtures.size()==2 && (!job.exclusions.empty() || !point_fixed.empty()))
-                    zero_gases=detail::reduce_mx_gases(ideal,point_data);
-                auto all_groups=ideal.condensed_groups;
+                auto all_groups=base_ideal.condensed_groups;
                 for(const auto& fixed:point_fixed) {
                     mx_budget->checkpoint();
-                    all_candidates.push_back(fixed.first);
+                    mx_candidates.push_back(fixed.first);
                     if(find_species(point_data,fixed.first).condensed) {
                         fixed_solids.push_back(fixed);
                         all_groups.push_back({fixed.first});
                         group_ids.push_back(0);
                     } else {
                         fixed_gases.push_back(fixed);
-                        all_gases.push_back(fixed.first);
+                        mx_gases.push_back(fixed.first);
                     }
                 }
                 const auto mobile_elements=fixed_solids.empty() ? point_elements :
                     dos_fixed_inventory(point_elements,fixed_solids,point_data).free;
-                const auto evaluate_mx=[&](double temperature) {
+                std::vector<const Species*> variable_gases;
+                for(const auto& name:mx_variable_gases) {
+                    mx_budget->checkpoint();
+                    if(std::find(mx_gases.begin(),mx_gases.end(),name)==mx_gases.end())continue;
+                    const auto& row=find_species(point_data,name);
+                    variable_gases.push_back(&row);
+                    for(size_t k=1;k<row.intervals.size();++k) {
+                        const double a=row.intervals[k-1].maximum_K,b=row.intervals[k].minimum_K;
+                        if(a>=b || a>=opts.t_max || b<=opts.t_min)continue;
+                        std::ostringstream message;
+                        message.imbue(std::locale::classic());
+                        message<<std::setprecision(15)<<"MX Incomp. В разрыве таблиц "<<a<<"–"<<b<<" К газ "
+                               <<name<<" исключён. На обеих границах он учитывается.";
+                        point.warnings.push_back(message.str());
+                    }
+                }
+                struct MXProducts {
+                    IdealTPRequest model;
+                    std::vector<std::string> free,candidates,gases;
+                    std::vector<std::pair<std::size_t,Amount>> zero;
+                };
+                const auto products_for=[&](double lo,double hi) {
+                    MXProducts products{base_ideal,point.candidates,mx_candidates,mx_gases,{}};
+                    if(!mx_variable_gases.empty()) {
+                        auto excluded=point_removed;
+                        for(const auto* row:variable_gases) {
+                            mx_budget->checkpoint();
+                            const bool available=thermo_interval_at(*row,lo)!=nullptr;
+                            if(available!=(thermo_interval_at(*row,hi)!=nullptr))
+                                throw std::runtime_error("MX Incomp. Не разделены интервалы для "+row->name);
+                            if(available)continue;
+                            excluded.push_back(row->name);
+                            for(auto* names:{&products.model.gas_species,&products.free,&products.candidates,&products.gases})
+                                names->erase(std::remove(names->begin(),names->end(),row->name),names->end());
+                        }
+                        for(size_t e=0;e<element_count;++e)
+                            if(free_elements[e]>0 && std::none_of(products.free.begin(),products.free.end(),[&](const auto& name) {
+                                return find_species(point_data,name).atoms[e]>0;
+                            }))throw MXMissingCarrier("нет вещества с элементом "+std::string(element_symbols[e]));
+                        if(ionized)try {
+                            validate_automatic_neutral_coverage(free_elements,products.free,point_data,point_removed,point_fixed,mx_budget.get());
+                            auto carriers=products.free;
+                            for(const auto& fixed:point_fixed)if(find_species(point_data,fixed.first).charge)
+                                carriers.push_back(fixed.first);
+                            for(double temperature:{lo,hi})
+                                validate_ion_candidates(free_elements,temperature,carriers,point_data,true,excluded,mx_budget.get(),point_fixed);
+                        } catch(const IonCoverageError& error) {throw MXMissingCarrier(error.what());}
+                    }
+                    if(automatic && resolved.mixtures.size()==2 && (!job.exclusions.empty() || !point_fixed.empty()))
+                        products.zero=detail::reduce_mx_gases(products.model,point_data);
+                    return products;
+                };
+                const auto evaluate_mx=[&](double temperature,const MXProducts& products) {
+                const auto& ideal=products.model;
+                const auto& zero_gases=products.zero;
                 if(inverse_mx) {
                     const auto current=resolve_dos_mixtures(job,temperature,free_elements,point.candidates,point_data,mx_budget.get());
                     if(current.source_to_catalog!=resolved.source_to_catalog || current.pure_candidates!=resolved.pure_candidates)
@@ -5714,7 +5877,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                         try {
                             return solve_mx_pure_phases(input,job.ionized,probe_volume,point_data,allow_traces);
                         } catch(const TPPhaseSearchError& e) {
-                            if(!inverse_mx || !mx_bas)throw;
+                            if(!inverse_mx || (!mx_bas && !inverse_overlay_mx))throw;
                             using Kind=TPPhaseSearchError::Kind;
                             switch(e.kind) {
                             case Kind::gas_stability:
@@ -5865,10 +6028,10 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 detail::TraceProbes mx_traces;
                 std::vector<std::pair<double,IdealTPResult>> endpoints;
                 size_t replace=0;
-                const auto endpoint=[&](double temperature) {
+                const auto endpoint=[&](double temperature,const MXProducts& products) {
                     mx_budget->checkpoint();
                     for(const auto& entry:endpoints)if(entry.first==temperature)return entry.second;
-                    auto value=evaluate_mx(temperature);
+                    auto value=evaluate_mx(temperature,products);
                     if(endpoints.size()<32)endpoints.emplace_back(temperature,value);
                     else {
                         endpoints[replace]={temperature,value};
@@ -5877,13 +6040,16 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     return value;
                 };
                 const auto solve_interval=[&](double lo,double hi,InverseDomain domain) {
+                    const auto products=products_for(lo,hi);
+                    const auto& all_candidates=products.candidates;
+                    const auto& all_gases=products.gases;
                     SegmentAttempt root;
                     std::vector<bool> active;
                     const auto probe=[&](double temperature) {
-                        auto value=mx_bas && (temperature==lo || temperature==hi) ?
-                            endpoint(temperature) : evaluate_mx(temperature);
+                        auto value=(mx_bas || inverse_overlay_mx) && (temperature==lo || temperature==hi) ?
+                            endpoint(temperature,products) : evaluate_mx(temperature,products);
                         if(!job.hp || job.ionized)mx_traces.observe(value.result);
-                        if(mx_bas) {
+                        if(mx_bas || inverse_overlay_mx) {
                             std::vector<bool> current(1+all_groups.size());
                             for(size_t k=0;k<value.phase_indices.size();++k)
                                 if(value.result.amounts[k].moles>0)current[value.phase_indices[k]]=true;
@@ -5927,6 +6093,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                         root.ps=solve_mx_ps_with_evaluator(ps,point_data,all_gases,all_groups,group_ids,probe,200,domain);
                     } else {
                         auto hp=request.hp_request;
+                        hp.candidates=products.free;
                         hp.minimum_K=lo;hp.maximum_K=hi;hp.budget=mx_budget.get();
                         root.hp=solve_hp_with_evaluator(hp,point_data,[&](double temperature){return probe(temperature).result;},200,domain);
                     }
@@ -5934,17 +6101,50 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     root.reason.clear();
                     return root;
                 };
+                const auto check_overlay=[&](const Result& state,DosPoint& checked) {
+                    if(!inverse_overlay_mx)return;
+                    const double temperature=state.temperature_K;
+                    // Reconstruct source-order priority exactly as for a
+                    // direct MX state, including FIX and the electron.
+                    std::vector<Species> direct;
+                    const auto products=products_for(temperature,temperature);
+                    astra_catalog->select(temperature,automatic ? opts.candidates : products.candidates,true,direct,
+                        checked.astra_intervals,checked.astra_overlays,checked.warnings,free_elements,&result);
+                    if(automatic) {
+                        auto expected=ionized ? automatic_ion_candidates(free_elements,temperature,temperature,
+                            direct,point_removed,mx_budget.get(),&point_data,point_fixed) :
+                            automatic_candidates(free_elements,temperature,temperature,false,direct,mx_budget.get());
+                        apply_exclusions(expected);
+                        remove_table_fixed(expected,point_fixed);
+                        if(std::set<std::string>(expected.begin(),expected.end())!=
+                           std::set<std::string>(products.free.begin(),products.free.end()))
+                            throw std::runtime_error("MX Incomp. При найденной температуре изменился набор веществ.");
+                    }
+                    checked.candidates=products.free;
+                    for(const auto& name:products.candidates) {
+                        mx_budget->checkpoint();
+                        const auto& original=find_species(direct,name);
+                        const auto& merged=find_species(point_data,name);
+                        const auto* expected=thermo_interval_at(original,temperature);
+                        const auto* used=thermo_interval_at(merged,temperature);
+                        if(!expected || !used || expected->coefficients!=used->coefficients ||
+                           original.charge!=merged.charge || original.atoms!=merged.atoms ||
+                           original.condensed!=merged.condensed)
+                            throw std::runtime_error("MX Incomp. Не совпадают термоданные для "+name+".");
+                    }
+                    if(job.ionized)record_ion_overlay(checked,direct,temperature,point_fixed,mx_budget.get(),nullptr,&state);
+                };
                 if(inverse_mx && !job.hp) {
-                    auto root=solve_mx_segments(job,point,opts.t_min,opts.t_max,point_data,*mx_budget,solve_interval,all_candidates);
+                    auto root=solve_mx_segments(job,point,opts.t_min,opts.t_max,point_data,*mx_budget,solve_interval,mx_candidates,check_overlay);
                     mx_traces.report(point.warnings,inverse_state(root));
                     point.uv_result=std::move(root.uv);
                     point.vs_result=std::move(root.vs);
                     point.ps_result=std::move(root.ps);
                 } else {
                     CommandSolvers mx_solvers{
-                        [&](const Request&,const std::vector<Species>&){return evaluate_mx(t).result;},
+                        [&](const Request&,const std::vector<Species>&){return evaluate_mx(t,products_for(t,t)).result;},
                         [&](const HPRequest& hp,const std::vector<Species>&){
-                            auto root=solve_mx_segments(job,point,hp.minimum_K,hp.maximum_K,point_data,*mx_budget,solve_interval,all_candidates);
+                            auto root=solve_mx_segments(job,point,hp.minimum_K,hp.maximum_K,point_data,*mx_budget,solve_interval,mx_candidates,check_overlay);
                             if(job.ionized)mx_traces.report(point.warnings,inverse_state(root));
                             return std::move(root.hp.value());
                         }};
@@ -6151,13 +6351,20 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             point.error=e.what();
         } catch(const PartialCoverageError& e) {
             ws_coverage_failure=ws_auto;
+            if(has_mx && !checks.original)checks.mx_temperature_misses.insert(i);
             if(has_nozzle && (point.nozzle_condition_requests.empty() || point.nozzle_sections.empty()))point.output.reset();
             if(phase_search || (automatic && (job.hp||job.uv||job.ps||job.vs))) {
                 point.error=(ws_auto || uv_auto || empirical_inverse)?e.what():"Неполное покрытие данных; подробности в предупреждениях.";
                 if(!ws_auto && !uv_auto && !empirical_inverse)partial_indices.push_back(i);
                 if(std::find(coverage_diagnostics.begin(),coverage_diagnostics.end(),e.what())==coverage_diagnostics.end())coverage_diagnostics.push_back(e.what());
             } else point.error=e.what();
-        } catch(const std::exception& e) {if(has_nozzle && (point.nozzle_condition_requests.empty() || point.nozzle_sections.empty()))point.output.reset();point.error=e.what();}
+        } catch(const std::exception& e) {
+            if(has_nozzle && (point.nozzle_condition_requests.empty() || point.nozzle_sections.empty()))point.output.reset();
+            if(has_mx && !checks.original &&
+               (dynamic_cast<const InverseRootNotBracketed*>(&e) || dynamic_cast<const MXIncompleteSearch*>(&e)))
+                checks.mx_temperature_misses.insert(i);
+            point.error=e.what();
+        }
         if(point.empirical_mx_inverse_trace && point.empirical_mx_inverse_trace->searched_temperature_K[1]==0)
             point.empirical_mx_inverse_trace->searched_temperature_K={selection_min,selection_max};
         if(uv_auto && calculation_cancelled)uv_auto_cancelled=true;
@@ -6578,7 +6785,8 @@ static void suggest_temperature_ranges(DosResult& result,const DosJob& job,const
         const std::shared_ptr<CancellationState>& cancellation,TemperatureChecks& checks,bool hot_only) {
     const bool nosol_equilibrium=job.no_sol && !job.shock && !job.frozen_nozzle && job.mixtures.empty() &&
         job.nozzle_conditions_MPa.empty() && job.nozzle_exit_pressures_MPa.empty() && !job.nozzle_ratio_kind;
-    if(!(job.hp || job.uv || job.ps || job.vs) || (!ordinary_or_fuel_equilibrium(job) && !nosol_equilibrium) ||
+    const bool ideal_mx=!job.mixtures.empty() && !has_nonideal_mx(job);
+    if(!(job.hp || job.uv || job.ps || job.vs) || (!ordinary_or_fuel_equilibrium(job) && !nosol_equilibrium && !ideal_mx) ||
        opts.temperature_bounds_explicit || opts.t_min!=DosOptions{}.t_min || opts.t_max!=DosOptions{}.t_max ||
        !opts.candidates.empty() || (cancellation && cancellation->cancelled()))return;
     using TPFunction=Result(*)(const Request&,const std::vector<Species>&);
@@ -6588,9 +6796,9 @@ static void suggest_temperature_ranges(DosResult& result,const DosJob& job,const
     if(!tp || !hp || *tp!=&solve || *hp!=&solve_hp)return;
     const auto pending=[&] {return std::any_of(result.points.begin(),result.points.end(),
         [&](const auto& p){return checks.pending(p);});};
+    checks.original=&result;
     if(!pending())return;
     checks.start();
-    checks.original=&result;
     // Keep requests grouped by range, so a grid shares the preparation and
     // the same five-second budget. A band is only offered after a successful
     // run of that point with these exact bounds and the original constraints.
@@ -6654,7 +6862,7 @@ static void suggest_temperature_ranges(DosResult& result,const DosJob& job,const
     // A broad entropy trial may straddle a discontinuity of a fixed
     // NASA condensate. Retry within its fits without extrapolating either
     // polynomial. The original job and the shared deadline still apply.
-    if((job.ps || job.vs) && &data==&nasa_species() && !result.job.inverse_bas_species &&
+    if(!ideal_mx && (job.ps || job.vs) && &data==&nasa_species() && !result.job.inverse_bas_species &&
        !job.astra_user_database && !job.astra_overlay_database) {
         for(const auto& item:result.fixed_species) {
             if(result.condensed_phases.count(item.first))continue;
@@ -6725,7 +6933,9 @@ static void suggest_temperature_ranges(DosResult& result,const DosJob& job,const
                         [&](const auto& p){return checks.pending(p,&retry);}))continue;
         try {
             const auto checked=execute_dos_pass(job,retry,data,solvers,cancellation,checks);
-            const bool fallback=result.job.inverse_bas_species && !checked.job.inverse_bas_species &&
+            const bool mx_fallback=ideal_mx && result.job.mx_catalog && !checked.job.mx_catalog;
+            const bool mx_to_bas=ideal_mx && !result.job.mx_catalog && checked.job.mx_catalog;
+            const bool fallback=(mx_fallback || (result.job.inverse_bas_species && !checked.job.inverse_bas_species)) &&
                 checked.job.local_astra_catalog_source.empty() && checked.thermodynamic_data.kind=="NASA9_pinned";
             const bool source_changed=checked.job.local_astra_catalog_source!=result.job.local_astra_catalog_source;
             // A band outside BAS coverage can move the whole NoSol grid to
@@ -6733,7 +6943,7 @@ static void suggest_temperature_ranges(DosResult& result,const DosJob& job,const
             const bool nosol_nasa_retry=alkali && checked.job.local_astra_catalog_source.empty() &&
                 checked.thermodynamic_data.kind=="transformed_NASA9_pinned";
             if(hot_only && (source_changed || !checked.job.inverse_bas_species))continue;
-            if(source_changed && !fallback && !nosol_nasa_retry)continue;
+            if(source_changed && !fallback && !nosol_nasa_retry && !mx_to_bas)continue;
             for(const auto& point:checked.points) {
                 if(!point.error.empty() || point.skipped || point.index>=result.points.size())continue;
                 const auto* state=solved_inverse_state(point);
@@ -6759,6 +6969,8 @@ static void suggest_temperature_ranges(DosResult& result,const DosJob& job,const
                         report_coordinate(fit.extrapolated_minimum_K)+(bas ?
                             " К по верхнему полиному ASTRA.BAS." : " К по NASA с постоянной теплоёмкостью."));
                 }
+                if(mx_to_bas || (ideal_mx && result.job.astra_overlay_database && !original.incomp_bas && point.incomp_bas))
+                    original.warnings.push_back("MX. При повторе с предложенными границами вместо NASA используется ASTRA.BAS. Состав и свойства могут отличаться.");
                 if(fallback || overlay_switch) {
                     original.warnings.push_back(overlay_switch ?
                         "При повторе с предложенными границами основа Incomp меняется с ASTRA.BAS на NASA. Строки дополнения сохраняют приоритет. Состав и свойства могут отличаться." :

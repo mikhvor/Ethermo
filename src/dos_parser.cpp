@@ -501,7 +501,7 @@ DosFuelPoint calculate_dos_fuel_point(const DosFuelComponent& fuel,const DosFuel
 
 std::vector<std::string> dos_default_candidates() {return {"O2","H2","H2O","H","O","OH","CO","CO2","CH4","N2","N","NO","NO2","NH3"};}
 
-static std::vector<std::string> select_candidates(const ElementVector& atoms, double lo, double hi, bool gas_only, const std::vector<Species>& data, bool ionized, const CalculationBudget* budget=nullptr, bool strict_gas_coverage=false,const std::vector<std::string>* excluded=nullptr) {
+static std::vector<std::string> select_candidates(const ElementVector& atoms, double lo, double hi, bool gas_only, const std::vector<Species>& data, bool ionized, const CalculationBudget* budget=nullptr, bool strict_gas_coverage=false,const std::vector<std::string>* excluded=nullptr,const std::vector<std::string>* segmented_gases=nullptr) {
     const auto checkpoint=[&](){if(budget)budget->checkpoint();};checkpoint();
     std::vector<std::string> names;
     std::vector<const Species*> partial;
@@ -511,6 +511,11 @@ static std::vector<std::string> select_candidates(const ElementVector& atoms, do
         if (species.synthetic || (!ionized && species.charge!=0) || (gas_only && species.condensed) || (excluded && std::find(excluded->begin(),excluded->end(),species.name)!=excluded->end())) continue;
         if (!dos_species_compatible(species.atoms,atoms)) continue;
         if(species.charge!=0 && species.condensed) throw std::runtime_error("Ionized condensed phases are unsupported: "+species.name);
+        if(segmented_gases && !species.condensed &&
+           std::find(segmented_gases->begin(),segmented_gases->end(),species.name)!=segmented_gases->end()) {
+            names.push_back(species.name);
+            continue;
+        }
         auto ranges=species.intervals;
         std::sort(ranges.begin(),ranges.end(),[](const Interval& a,const Interval& b){return a.minimum_K<b.minimum_K;});
         if(lo<hi && (!gas_only || strict_gas_coverage))for(const auto& range:ranges) {
@@ -571,6 +576,11 @@ static std::vector<std::string> select_candidates(const ElementVector& atoms, do
     }
     if(names.empty()) throw std::runtime_error("No compatible species with data across the temperature range");
     return names;
+}
+
+std::vector<std::string> mx_interval_union(const ElementVector& atoms,double lo,double hi,bool ionized,
+        const std::vector<Species>& data,const std::vector<std::string>& gases,const CalculationBudget* budget) {
+    return select_candidates(atoms,lo,hi,false,data,ionized,budget,false,nullptr,&gases);
 }
 
 std::vector<std::string> automatic_candidates(const ElementVector& atoms, double lo, double hi, bool gas_only, const std::vector<Species>& data,const CalculationBudget* budget) {
@@ -841,9 +851,9 @@ bool astra_table_nozzle(const DosJob& job) {
 
 // The conditions and grid are parsed before the END marker. The final
 // validation below requires the supplement and its underlying catalog.
-static bool direct_table_mx(const DosJob& job) {
+static bool ideal_table_mx(const DosJob& job) {
     return !job.mixtures.empty() && !job.no_sol && without_shock_or_nozzle(job) &&
-           !job.hp && !job.uv && !job.ps && !job.vs && !has_nonideal_mx(job) &&
+           !has_nonideal_mx(job) &&
            !job.installed_astra_overlay && job.local_astra_catalog_source.empty() &&
            (job.astra_overlay_database || (job.astra_user_database && !job.astra_user_species));
 }
@@ -862,8 +872,8 @@ bool supports_astra_thermo_state(const DosJob& job) {
         !job.no_sol && job.mixtures.empty() && job.fixed_species.empty() && supports_shock_grid(job);
     const bool table_nozzle=astra_table_nozzle(job) && !job.no_sol && !job.tv && !job.uv && !job.ps && !job.vs &&
         job.mixtures.empty() && job.fixed_species.empty();
-    const bool direct_mx=direct_table_mx(job);
-    if (!table_shock && !table_nozzle && !fuel_table && !direct_mx && !ordinary_dos_conditions(job)) return false;
+    const bool table_mx=ideal_table_mx(job);
+    if (!table_shock && !table_nozzle && !fuel_table && !table_mx && !ordinary_dos_conditions(job)) return false;
     // The parser checks the grid before the table determines ionization.
     if (job.astra_user_species && !job.ionized && has_charged_fix(job))return false;
     if(job.ionized) {
@@ -873,7 +883,7 @@ bool supports_astra_thermo_state(const DosJob& job) {
            std::none_of(job.astra_user_species->begin(),job.astra_user_species->end(),
                         [](const Species& row){return row.charge>0;})))return false;
     }
-    if ((table_nozzle && !job.hp) || direct_mx)return job.temperature_K>0 && !job.energy_series_override;
+    if ((table_nozzle && !job.hp) || (table_mx && !job.hp && !job.uv && !job.ps && !job.vs))return job.temperature_K>0 && !job.energy_series_override;
     if (fuel_table && !job.hp && !job.uv && !job.ps && !job.vs)
         return !job.energy_series_override && job.temperature_K>0;
     if (ordinary_dos_temperature_state(job)) return true;
@@ -1042,7 +1052,7 @@ static bool valid_grid_axes(const DosJob& job,bool single) {
 // MX and NoSol change how phases are selected within each point.
 static bool phase_grid_mode(const DosJob& job) {
     if(!ordinary_conditions_except_nosol(job,true))return false;
-    if((job.astra_user_database || job.astra_overlay_database) && !direct_table_mx(job))return false;
+    if((job.astra_user_database || job.astra_overlay_database) && !ideal_table_mx(job))return false;
     if (job.no_sol) return job.mixtures.empty();
     return !job.mixtures.empty() &&
         std::all_of(job.fixed_species.begin(),job.fixed_species.end(),[](const auto& f){
