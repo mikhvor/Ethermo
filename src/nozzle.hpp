@@ -18,7 +18,10 @@ struct NozzleRequest {
 };
 bool nozzle_nasa_6000_join(const Request& chamber,const std::vector<Species>& data,
                           double minimum_K,double maximum_K);
-struct NozzleTemperatureAmbiguity final : std::runtime_error { using std::runtime_error::runtime_error; };
+struct NozzleTemperatureAmbiguity final : std::runtime_error {
+    using std::runtime_error::runtime_error;
+    NozzleTemperatureAmbiguity(double pressure_Pa,double low_K,double high_K);
+};
 struct NozzlePurePSLocalTrace {
     std::array<double,2> requested_temperature_K{};
     std::array<double,2> local_temperature_K{};

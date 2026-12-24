@@ -563,6 +563,20 @@ int wmain(int argc, wchar_t** argv) {
                 "partial PA GUI JSON missing");
         require(read_text(search.window, 2217).find(L"\u043d\u0435\u043f\u043e\u043b\u043d\u044b\u0439") != std::wstring::npos,
                 "partial PA GUI status missing");
+        // A nonphysical pressure does not prevent later valid exits. The
+        // skipped zero has its own status and consumes no section index.
+        set_text(search.window,2209,L"");
+        set_text(search.window,2210,L"<Noion>P=.2,T=2000,PA=.1,.2,0,.05,(100%N2);");
+        calculate(search.window);
+        report=read_text(search.window,2216);
+        const auto outlets=report.find(L"\"nozzle_condition_results\":[");
+        const auto first_exit=report.find(L"\"section_index\":0",outlets);
+        const auto invalid_exit=report.find(L"\"status\":\"error\"",first_exit);
+        const auto skipped_exit=report.find(L"\"status\":\"skipped\"",invalid_exit);
+        const auto last_exit=report.find(L"\"section_index\":1",skipped_exit);
+        require(last_exit!=std::wstring::npos && report.find(L"\"status\":\"unattempted\"",outlets)==std::wstring::npos &&
+                read_text(search.window,2217).find(L"\u043d\u0435\u043f\u043e\u043b\u043d\u044b\u0439")!=std::wstring::npos,
+                "GUI lost a valid exit after a rejected or skipped PA");
         // Long request: verify the message loop stays responsive, cancellation,
         // repeated starts and edits do not publish stale output.
         set_text(search.window,2209,L"");

@@ -71,7 +71,8 @@ PSResult split_pa_exit(PSRequest q,const std::vector<Species>& data,
   const auto domain=upper==q.minimum_K ? InverseDomain::table_node : InverseDomain::interval;
   try {
    auto state=solve_pa_segment(q,data,domain,alternate);
-   if(selected)throw NozzleTemperatureAmbiguity("PA. Найдено несколько температур выхода. Уточните границы.");
+   if(selected)throw NozzleTemperatureAmbiguity(q.pressure_Pa,selected->tp_result.temperature_K,
+                                                state.tp_result.temperature_K);
    selected=std::move(state);
   } catch(const InverseRootNotBracketed&) {}
  };

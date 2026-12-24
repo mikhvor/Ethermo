@@ -68,6 +68,20 @@ void graphite_pa(bool ionized) {
  req.exit_maximum_K=1717;
  reject([&]{solve_nozzle_pure_condensed(req,data);});
  req.exit_maximum_K=1718;
+ // A small entropy overlap inside the allowed fit tolerance gives
+ // distinct roots on the two sides. Report both without rounding to 2000.
+ auto overlap=data;
+ for(auto& row:overlap)if(row.name=="C(gr)")row.intervals.at(1).coefficients[8]+=4.5e-8;
+ auto near=req;
+ near.exit_pressure_Pa=153097.43868;
+ near.exit_maximum_K=q.temperature_K;
+ bool ambiguous=false;
+ try{(void)solve_nozzle_pure_condensed(near,overlap);}
+ catch(const NozzleTemperatureAmbiguity& e) {
+  const std::string message=e.what();
+  ambiguous=message.find("1999.999")!=message.npos && message.find("2000.000")!=message.npos;
+ }
+ check(ambiguous,"both PA roots should be printed at full precision");
  // The join is above the outlet search but lies on the actual path.
  for(int coefficient:{7,8}) {
   auto bad=data;

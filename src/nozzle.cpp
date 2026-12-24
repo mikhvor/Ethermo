@@ -11,6 +11,13 @@
 #include <sstream>
 #include <stdexcept>
 namespace ethermo {
+NozzleTemperatureAmbiguity::NozzleTemperatureAmbiguity(double pressure_Pa,double low_K,double high_K)
+ : std::runtime_error([&]{
+  std::ostringstream message;
+  message<<std::setprecision(14)<<"Сопло. При давлении "<<pressure_Pa
+         <<" Па найдены две температуры "<<std::setprecision(17)<<low_K<<" и "<<high_K<<" К. Уточните диапазон температур.";
+  return message.str();
+ }()) {}
 double verify_nozzle_equilibrium(const Result& v,const Request& q,const std::vector<Species>& data,const CalculationBudget* budget) {
  auto check=[&]{if(budget)budget->checkpoint();};check();
  if(v.temperature_K!=q.temperature_K || v.pressure_Pa!=q.pressure_Pa || v.ionized!=q.ionized || v.ideal_solution_model ||
@@ -236,10 +243,7 @@ NozzleResult solve_nozzle(const NozzleRequest& r,const std::vector<Species>& dat
  }
  if(upper) {
   const auto a=lower.exit.tp_result.temperature_K,b=upper->exit.tp_result.temperature_K;
-  std::ostringstream message;
-  message<<std::setprecision(14)<<"Сопло. При давлении "<<r.exit_pressure_Pa
-         <<" Па найдены две температуры "<<std::setprecision(17)<<a<<" и "<<b<<" К. Уточните диапазон температур.";
-  throw NozzleTemperatureAmbiguity(message.str());
+  throw NozzleTemperatureAmbiguity(r.exit_pressure_Pa,a,b);
  }
  lower.warnings.push_back("Сопло. По обе стороны стыка таблиц NASA при 6000 К энтропия проверена отдельно. Скачки энтальпии и энтропии учтены в оценке погрешности скорости.");
  return lower;

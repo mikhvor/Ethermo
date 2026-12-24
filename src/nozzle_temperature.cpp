@@ -46,6 +46,12 @@ State search(FrozenSearch& report,const Input& input,const std::vector<Species>&
     }
     if constexpr(std::is_same_v<State,HPResult>)if(starts.size()==1)return solve(input,InverseDomain::interval);
     std::optional<State> selected;
+    const auto ambiguity=[&](double a,double b) {
+        std::ostringstream reason;
+        reason<<"Frex "<<property<<". Найдено несколько температур "
+              <<std::setprecision(17)<<std::min(a,b)<<" и "<<std::max(a,b)<<" К. Уточните границы.";
+        return std::runtime_error(reason.str());
+    };
     std::vector<Input> retry;
     bool all_above=true,indeterminate=false;
     std::array<double,2> interval{};
@@ -80,10 +86,7 @@ State search(FrozenSearch& report,const Input& input,const std::vector<Species>&
             const auto& b=root->tp_result;
             if(b.temperature_K!=q.minimum_K || std::nextafter(b.temperature_K,0.)!=a.temperature_K ||
                active_species(a)!=active_species(b)) {
-                std::ostringstream reason;
-                reason<<"Frex "<<property<<". Найдено несколько температур "
-                      <<std::setprecision(17)<<a.temperature_K<<" и "<<b.temperature_K<<" К. Уточните границы.";
-                throw std::runtime_error(reason.str());
+                throw ambiguity(a.temperature_K,b.temperature_K);
             }
         }
         interval={q.minimum_K,q.maximum_K};
@@ -100,7 +103,7 @@ State search(FrozenSearch& report,const Input& input,const std::vector<Species>&
             check();
             try {
                 auto recovered=solve_pure_ps_local(*it,data);
-                if(selected)throw std::runtime_error("Frex P,S. Найдено несколько температур. Уточните границы.");
+                if(selected)throw ambiguity(selected->tp_result.temperature_K,recovered.result.tp_result.temperature_K);
                 selected=std::move(recovered.result);
             } catch(const CalculationCancelled&) {throw;}
               catch(const PurePSLocalAmbiguity&) {throw;}
