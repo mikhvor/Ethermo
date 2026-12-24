@@ -1451,6 +1451,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
             } catch(const std::exception& e){fail(e.what());}
             j.components.push_back({f,n,0,enthalpy,density,variable});j.percentage_sum+=n;if(!std::isfinite(j.percentage_sum))fail("percentage sum overflow");
         } else {
+            const auto key_start=pos;
             std::string key=name(true);
             if(key=="N" || key=="MX") {ws();if(pos<s.size() && digit(s[pos]))key+=s[pos++];}
             expect('=');
@@ -1547,7 +1548,10 @@ DosJob Parser::parse(const AstraHeader* catalog) {
             if(key=="FU" || key=="FUE")key="FUEL";
             if(key=="AL" || abbreviation_of(key,"ALPHA"))key="ALPHA";
             if(key=="FUEL" || key=="OX") {
-                if(!keys.insert(key).second)fail("duplicate fuel or oxidizer");
+                if(!keys.insert(key).second) {
+                    pos=key_start;
+                    fail("Повтор "+key+". Оставьте одну формулу топлива FUEL и одну формулу окислителя OX.");
+                }
                 expect('('); const std::string f=formula(); std::optional<double> energy,density;
                 if(take('[')) {
                     const double v=number(); const double converted=technical_units?v*4.184:v;
@@ -1677,9 +1681,22 @@ DosJob Parser::parse(const AstraHeader* catalog) {
                 continue;
             }
             if(key=="PA" || key=="FOTH" || key=="DOTH" || key=="PS" || key=="WS") {
-                if(!keys.insert(key).second && (key=="PS" || key=="WS"))fail("duplicate assignment "+key);
-                if(key=="PS" || key=="WS") {const double value=number();if(!(value>0))fail(key=="PS"?"pressure must be positive":"shock velocity must be positive");if(key=="PS")shock_pressure=value;else shock_velocity=value;}
-                else {
+                const bool first=keys.insert(key).second;
+                if(key=="PS" || key=="WS") {
+                    const auto single=[&](){fail("В режиме Shock укажите одно значение "+key+
+                        ". Для следующего значения используйте отдельное задание.");};
+                    if(!first) {pos=key_start;single();}
+                    const double value=number();
+                    if(!(value>0))fail(key=="PS"?"pressure must be positive":"shock velocity must be positive");
+                    if(peek()==',') {
+                        const auto comma=pos++;
+                        const char c=peek();
+                        if(digit(c) || c=='+' || c=='-' || c=='.')single();
+                        pos=comma;
+                    }
+                    if(key=="PS")shock_pressure=value;
+                    else shock_velocity=value;
+                } else {
                     if(keys.count("PA")+keys.count("FOTH")+keys.count("DOTH")>1)fail("PA, FOTH and DOTH are mutually exclusive");
                     if(key=="FOTH")j.nozzle_ratio_kind=DosNozzleRatioKind::area;
                     if(key=="DOTH")j.nozzle_ratio_kind=DosNozzleRatioKind::diameter;
@@ -1712,7 +1729,13 @@ DosJob Parser::parse(const AstraHeader* catalog) {
                 }
                 continue;
             }
-            if(key!="P"&&key!="T"&&key!="I"&&key!="V"&&key!="U"&&key!="S")fail("unknown assignment "+key);
+            if(key!="P"&&key!="T"&&key!="I"&&key!="V"&&key!="U"&&key!="S") {
+                pos=key_start;
+                for(const std::string field:{"FUEL","OX","ALPHA"})
+                    if(key.compare(0,2,field,0,2)==0)
+                        fail("Неизвестный параметр "+key+". Проверьте написание "+field+".");
+                fail("unknown assignment "+key);
+            }
             // Repeated assignments extend the named list in its original
             // position. Step always belongs to the second distinct key.
             if(keys.insert(key).second) {
@@ -2056,7 +2079,9 @@ DosJob Parser::parse(const AstraHeader* catalog) {
         }
         if(j.hp && !j.shock && (chamber_grid || j.no_sol || !j.mixtures.empty()) &&
            (!j.fuel->energy_kJ_kg || !j.oxidizer->energy_kJ_kg))
-            fail("FUEL and OX energies are both required for P,I in this mode");
+            fail("Для P,I в этом режиме укажите энтальпии обоих компонентов в квадратных скобках. "
+                 "Не хватает данных для "+std::string(j.fuel->energy_kJ_kg ? "OX" :
+                     j.oxidizer->energy_kJ_kg ? "FUEL" : "FUEL и OX")+".");
         for(double alpha:j.values) {
             try { j.fuel_points.push_back(calculate_dos_fuel_point(*j.fuel,*j.oxidizer,alpha)); }
             catch(const std::runtime_error& e) { fail(e.what()); }

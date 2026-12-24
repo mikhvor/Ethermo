@@ -8,6 +8,27 @@
 using namespace ethermo;
 void check(bool x,const char* msg){if(!x)throw std::runtime_error(msg);}
 void reject(const std::string& s){try{(void)parse_dos(s);}catch(const std::runtime_error& e){check(std::string(e.what()).find("line ")!=std::string::npos,"error position missing");return;}throw std::runtime_error("invalid mode accepted: "+s);}
+static void check_assignment_diagnostics(){
+ const auto expect=[](const std::string& source,const std::string& hint) {
+  try{(void)parse_dos(source);}
+  catch(const std::runtime_error& e) {
+   check(std::string(e.what()).find(hint)!=std::string::npos,"missing DOS field diagnostic");
+   return;
+  }
+  throw std::runtime_error("invalid DOS field accepted");
+ };
+ const std::string base="<Noion>P=.1,T=1500,";
+ expect(base+"FUXX=(H2),OX=(O2),ALPHA=1;","FUXX. Проверьте написание FUEL");
+ expect(base+"FUEL=(H2),OXI=(O2),ALPHA=1;","OXI. Проверьте написание OX");
+ expect(base+"FUEL=(H2),OX=(O2),ALPX=1;","ALPX. Проверьте написание ALPHA");
+ expect(base+"FU=(H2),FUEL=(H2),OX=(O2),ALPHA=1;","Повтор FUEL");
+ expect("<Noion<NoSol>P=.1,I=200,FUEL=(H2[400]),OX=(O2),ALPHA=1;","Не хватает данных для OX");
+ const std::string shock="<Noion<Shock>P=.1,I=600,V=2.5,";
+ expect(shock+"PS=.3,\r\n .4,(100%Ar);","line 2, column 2: В режиме Shock укажите одно значение PS");
+ expect(shock+"WS=500,600,(100%Ar);","одно значение WS");
+ expect(shock+"PS=.3,PS=.4,(100%Ar);","одно значение PS");
+ check(parse_dos(shock+"PS=.3,(100%Ar),;").shock_final_pressure_MPa==.3,"Shock field separator lost");
+}
 static void check_trailing_commas(){
  // Optional separators finish a complete input field. They do not add
  // list entries, and the original text remains available in the report.
@@ -156,6 +177,7 @@ static void check_mixed_nozzle_conditions() {
  reject("<InTE>T=1500,2000,P=3,1,PA=3,[Ar]=1;");
 }
 int main(){try{
+ check_assignment_diagnostics();
  check_trailing_commas();
  check_fuel_tables();
  // A repeated N assignment continues that column independently of

@@ -305,16 +305,25 @@ void validate_report_padding(std::string_view report, std::size_t input_end) {
         const auto after = report.substr(pos+1,end-pos-1);
         if (start >= input_end && pos-start == 8 && padded_equilibrium_row(report,input_end,start,report.substr(start,end-start)))
             continue;
+        const auto invalid=[&]() {
+            const auto line=1+std::count(report.begin(),report.begin()+start,'\n');
+            const bool empty_ratio=start>=input_end && before=="     k\"=" &&
+                after.substr(0,14)=="            A=";
+            const std::string cause=empty_ratio ? "В поле k″ после NUL не осталось цифр." :
+                                                  "Обнаружен неожиданный байт NUL.";
+            return std::runtime_error("ASTRA, строка "+std::to_string(line)+" отчёта. "+cause+
+                                      " Откройте исходное задание INP.");
+        };
         // Some original result tables print a NUL in place of the leading
         // zero in a pressure such as "P=0.1          T=300".
         if (pos < input_end || before.size() < 2 || before.substr(before.size()-2) != "P=" ||
             before.find_first_not_of(" \t") != before.size()-2 || after.empty() || after.front() != '.')
-            throw std::runtime_error("ASTRA report contains an unexpected NUL byte");
+            throw invalid();
         const auto separator = after.find_first_not_of("0123456789",1);
         const auto temperature = after.find_first_not_of(" \t",separator);
         if (separator <= 1 || temperature == after.npos || temperature == separator || after.substr(temperature,2) != "T=" ||
             temperature+2 >= after.size() || after[temperature+2] < '0' || after[temperature+2] > '9')
-            throw std::runtime_error("ASTRA report contains an unexpected NUL byte");
+            throw invalid();
     }
 }
 bool report_top_border(std::string_view line, std::string_view title) {

@@ -1258,6 +1258,16 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         restored = parsed(invoke(path, '--dos-report-input'), 0)
         assert restored == parsed(invoke(path), 0)
         assert restored['points'] == expected['points'] and '\0' not in restored['input']['source_text']
+        # DOSBox can erase the entire k" value. With no remaining
+        # digits, identify the row and direct the caller to the source.
+        empty_ratio = frame([source], table.replace('\x00.34567', '\x00' + ' '*6))
+        path.write_bytes(empty_ratio.encode(codec))
+        number = empty_ratio[:empty_ratio.index('\x00')].count('\n') + 1
+        for args in ((), ('--dos-report-input',)):
+            bad = invoke(path, *args)
+            assert bad.returncode == 2 and not bad.stdout
+            message = bad.stderr.decode('utf-8')
+            assert all(x in message for x in (f"строка {number}", "k″", "NUL", "INP")), message
         for label in ('кp.ceчeниe','выx.ceчeниe'):
             nozzle_title=heading.rstrip()+'       ('+label+')   '
             section=table.replace(heading,nozzle_title)
@@ -5935,7 +5945,9 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         assert bad.returncode == 2 and not bad.stdout and bad.stderr
     for pair in ("fu=(H2[0]),fuel=(H2[0])", "FUEL=(H2[0]),FU=(H2[0])", "FUE=(H2[0]),FU=(H2[0])"):
         bad = job(f"<Prdom>p=2,i=0,ox=(O2[0]),{pair},alpha=1.2;")
-        assert bad.returncode == 2 and b"duplicate fuel" in bad.stderr
+        assert bad.returncode == 2 and not bad.stdout and "Повтор FUEL" in bad.stderr.decode("utf-8")
+    bad = job(original_fu.replace("ox=", "ox=(O2[0]),OX="))
+    assert bad.returncode == 2 and not bad.stdout and "Повтор OX" in bad.stderr.decode("utf-8")
 
     def products(point):
         state=point["result"]
