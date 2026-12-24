@@ -350,8 +350,9 @@ double amount(const Result& state,std::string_view name) {
 }
 
 const Result& direct_state(const DosPoint& point) {
-    check(!point.skipped && point.error.empty() && point.output && point.output->snapshot,
-          "missing direct calculation");
+    if(point.skipped || !point.error.empty() || !point.output || !point.output->snapshot)
+        throw std::runtime_error("missing direct calculation at point "+std::to_string(point.index+1)+
+                                 (point.skipped ? " (skipped)" : ": "+point.error));
     return std::get<SingleSnapshot>(point.output->snapshot->result).tp_result.value();
 }
 

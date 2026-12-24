@@ -249,6 +249,45 @@ def check_fixed_coverage(path):
         check(run(path, text), exhausted, "Ar2", [target], key)
 
 
+def check_exhausted_argon(path, directive):
+    # At 3.9948% all the argon is bound. The private Ar2 data only
+    # cover 1300--1800 K and must matter solely in rows with free Ar.
+    monomers = {"He": (960.052 / 4.002602, 40, 0), "Ar": (1, 40, 0)}
+    rows = {**monomers, "Ar2": (0, 40, 0)}
+    for coord, volume in (("P=.1", None), ("V=1", 1)):
+        text = source(directive, "ENDEND", coord + ",T=1000,1500",
+                      "(3.9948%Ar),(96.0052%He),FIX=Ar-1", rows)
+        text = text.replace("Ar2,300,6000,40,5", "Ar2,1300,1800,40,6")
+        targets = [reference(monomers, t, volume) for t in (1000, 1500)]
+        single = text.replace("1000,1500", "1000")
+        for names in (None, "He,Ar,Ar2"):
+            check(run(path, text, candidates=names), monomers, "Ar", targets)
+            check(run(path, single, candidates=names), monomers, "Ar", targets[:1])
+        for axis in (("U" if volume else "I"), "S"):
+            values = ",".join(f"{row[axis]/1000:.17g}" for row in targets)
+            inverse = text.replace("T=1000,1500", f"{axis}={values}")
+            for names in (None, "He,Ar,Ar2"):
+                doc = run(path, inverse, candidates=names)
+                check(doc, monomers, "Ar", targets, "tv_result" if volume else "tp_result")
+        run(path, single.replace("FIX=Ar-1", "FIX=Ar-.999"), error=("Ar2", "interval"))
+        run(path, single.replace("Ar,300,6000", "Ar,1300,1800"), error=("Ar", "interval"))
+        run(path, single.replace("FIX=Ar-1", "FIX=Ar-1.0001"), error=("FIX exceeds",))
+        grid = text.replace("(3.9948%Ar),(96.0052%He)",
+                            "(N0%Ar),(N1%He),N0=3.9948,50,3.9948,N1=96.0052,50,96.0052")
+        points = run(path, grid)["points"]
+        assert [p["status"] for p in points] == ["ok", "ok", "error", "ok", "ok", "ok"]
+        assert "Ar2" in points[2]["error"] and "Ar2" in points[3]["candidates"]
+        for i in (0, 1, 4, 5):
+            assert points[i]["candidates"] == ["He"]
+        charged = text.replace("Noion", "Ion").replace("ENDEND",
+            "+1*Ar,1300,1800,40,6,0,0,0,0,0,0;\n+1*He,300,6000,30,6,0,0,0,0,0,0;\nENDEND")
+        for point in run(path, charged)["points"]:
+            assert point["status"] == "ok" and set(point["candidates"]) == {"He", "He+", "e-"}
+            amounts = {sp["name"]: sp["amount_mol"] for sp in point["result"]["species"]}
+            assert amounts["Ar"] == 1 and "Ar2" not in amounts and "Ar+" not in amounts
+            near(amounts["He+"], amounts["e-"])
+
+
 def check_composition_grid(path):
     mixture = "(N0%Ar),(N1%He),N0=4,50,45,N1=96,50,55,FIX=Ar2-1"
     for thermal, key in (("T=1000,1200", None), ("I=2854.23,3000", "tp_result")):
@@ -642,6 +681,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-private-fix-") as directory:
     check_ion_balance(job_file)
     check_cold_ions(job_file)
     for mode in ("Inbibl", "Incomp"):
+        check_exhausted_argon(job_file, mode)
         check_volume_condensate(job_file, mode)
         check_full_intervals(job_file, mode)
         for charge in (1, 2):

@@ -2838,8 +2838,11 @@ std::unique_ptr<SegmentAttempt> solve_table_point(AstraPointCatalog& catalog,con
     auto mandatory=requested;
     for(const auto& item:fixed)
         if(!input.fixed_condensates.count(item.first))mandatory.push_back(item.first);
-    const auto* constraints=point.incomp_bas && !fixed.empty() ? &resolved : nullptr;
-    const auto& relevant=constraints ? free_elements : atoms;
+    // Require FIX itself and products of the remaining atoms, exactly as
+    // in the direct reconstruction. An inactive dimer must not cut a gap
+    // in the inverse search after its element has been bound completely.
+    const auto* constraints=fixed.empty() ? nullptr : &resolved;
+    const auto& relevant=free_elements;
     const auto complete_fix=inventory.specified() ? complete_fix_products(fixed,input.ionized) : std::set<std::string>{};
     auto required=catalog.required_at_solution(data,relevant,mandatory,complete_fix);
     // The segment planner chooses exactly one phase for each FIX. Retain
@@ -3551,10 +3554,13 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             if(single_table_fix) {
                 try {
                     const auto inventory=dos_fixed_inventory(job.elements,result.fixed_species,identities);
+                    single_free=inventory.free;
                     if(inventory.specified())single_complete_fix=complete_fix_products(result.fixed_species,
                         job.ionized && fixed_charge_present(job));
                 } catch(const std::runtime_error&) {
                     // Report an invalid inventory with its point in the main loop.
+                    // An unrelated inactive row must not mask this error.
+                    single_free={};
                 }
             }
             if(!inverse_table && (private_ion_del || (incomp_bas && astra_series)))
@@ -3582,8 +3588,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
         } else if (!astra_series) {
             single_point_candidates = astra_catalog->candidates_for(opts.candidates,job.elements);
             astra_catalog->select(job.temperature_K, single_point_candidates, false, user_point_data, user_intervals,
-                                  overlay_entries, single_point_warnings, incomp_bas ? single_free : job.elements,
-                                  incomp_bas ? &overlay_constraints : nullptr,
+                                  overlay_entries, single_point_warnings, single_free,
+                                  incomp_bas ? &overlay_constraints : single_table_fix ? &result : nullptr,
                                   allow_bas_switch ? &single_source : nullptr,single_complete_fix);
             if (overlay_entries.size() == 1 && overlay_entries.front().kind == "replace") {
                 const auto& e = overlay_entries.front();
@@ -4331,6 +4337,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             }
             const auto local_ions=ion_bas ? select_ion_bas_point(*ion_bas,free_elements,t,point,result) : std::vector<Species>{};
             if (astra_series && !inverse_table && point.catalog!=DosPoint::Catalog::nasa) {
+                // A fixed product may use different spelling on the fallback
+                // catalog. Keep the resolved point identities through select().
+                std::optional<DosResult> overlay_fallback;
                 if(point.incomp_bas) {
                     const auto& supported=job.incomp_base->supported_compositions;
                     const auto missing=!supported.empty() && !supported.at(prepared.composition_index)
@@ -4341,7 +4350,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                         point.warnings.push_back("Incomp: в ASTRA.BAS не хватает данных для "+missing+
                             ". Для всей точки дополнение применяется к NASA. Результаты могут отличаться от DOSBox.");
                         if(table_del || !job.fixed_species.empty()) {
-                            DosResult fallback;
+                            auto& fallback=overlay_fallback.emplace();
                             const BasFallback bas{&*prepared.elements,table_del_identities};
                             resolve_dos_species(job,nasa_overlay->identities(),fallback,active_selection_budget,
                                                 table_del_identities.empty() ? nullptr : &bas);
@@ -4377,14 +4386,17 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     const auto compatible=astra_catalog->candidates_for(opts.candidates,point_elements);
                     point.candidates=catalog.candidates_for(compatible,point_elements);
                 } else point.candidates=catalog.candidates_for(opts.candidates,point_elements);
-                const bool use_free=direct_bas_constraints || point.incomp_bas ||
+                // Fixed products need their own data. A different product
+                // requiring an exhausted element cannot form at any T.
+                const bool use_free=direct_table_fix || direct_bas_constraints || point.incomp_bas ||
                     (table_del && point.catalog==DosPoint::Catalog::bas);
                 const auto& assignments=point.fixed_species.empty()?result.fixed_species:point.fixed_species;
                 const auto complete_fix=specified ? complete_fix_products(assignments,ionized) : std::set<std::string>{};
                 catalog.select(t, point.candidates, true, user_point_data,
                                point.astra_intervals, point.astra_overlays, point.warnings,
                                use_free ? free_elements : point_elements,
-                               use_free ? &result : nullptr,allow_bas_switch ? &point.catalog : nullptr,
+                               overlay_fallback ? &*overlay_fallback : use_free ? &result : nullptr,
+                               allow_bas_switch ? &point.catalog : nullptr,
                                complete_fix,fuel_bas);
             }
             if(point.incomp_bas && !inverse_table)
