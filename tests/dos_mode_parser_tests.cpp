@@ -19,6 +19,11 @@ static void check_assignment_diagnostics(){
   throw std::runtime_error("invalid DOS field accepted");
  };
  const std::string base="<Noion>P=.1,T=1500,";
+ expect(base+"[He]=1,[Ar]=1,[He]=1;","Элемент [He] задан повторно");
+ expect(base+"[HE]=1,[Ar]=1,\r\n  [he]=2;","line 2, column 3: Элемент [He] задан повторно");
+ expect(base+"[He]=N0,[Ar]=1,[HE]=0,N0=1,2;","[He]=N0");
+ expect("<Noion<Inbibl>P=.1,I=300,[Ar]=1,[ar]=2;\nAr,250,450,50,5,0,0,0,0,0,-20000;\nEND",
+        "Элемент [Ar] задан повторно");
  const auto extended=parse_dos(base+"FUXX=(H2),OXI=(O2),ALPX=1;");
  const auto regular=parse_dos(base+"FU=(H2),OX=(O2),AL=1;");
  check(extended.elements==regular.elements && extended.warnings.size()==regular.warnings.size()+3,

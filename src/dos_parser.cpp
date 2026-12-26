@@ -1441,10 +1441,15 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     bool repeated_component=false, zero_literal_portion=false;
     do {
         if(take('[')) {
+            const size_t element_start=pos-1;
             elements_used=true;
             check_formula_letters(pos,s.find_first_of("]=,;",pos));
             std::string key=name(true); const auto k=insensitive_element(key);if(!k)fail("unsupported element "+key);expect(']');expect('=');
-            if(!keys.insert("["+key+"]").second)fail("duplicate element");
+            if(!keys.insert("["+key+"]").second) {
+                pos=element_start;
+                const auto label="["+std::string(element_symbols[*k])+"]";
+                fail("Элемент "+label+" задан повторно. Оставьте одну запись. Для серии составов задайте переменную, например "+label+"=N0 и N0=1,2.");
+            }
             if(peek()=='N' || peek()=='n') {
                 ++pos;
                 if(!digit(peek()))fail("expected N0 through N9 for element amount");
