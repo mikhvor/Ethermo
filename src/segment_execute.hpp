@@ -26,6 +26,7 @@ struct SegmentAttempt {
     std::optional<UVResult> uv;
     std::optional<PSResult> ps;
     std::optional<VSResult> vs;
+    bool decreasing_entropy{};
 };
 struct SegmentBoundaryAttempt {
     SegmentAttemptStatus status{SegmentAttemptStatus::unverified};

@@ -446,6 +446,17 @@ void check_isolated_transitions(const std::filesystem::path& path,const std::str
 }
 
 void check_condensed_transitions(const std::filesystem::path& path,const std::string& bytes) {
+    {
+        auto job=parse_dos("<Noion>P=.1,T=1235.07995605,1235.0799560546875,1235.07999,1235.08,[Ag]=1,[Ar]=1;");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto report=execute_dos(job,{},nasa_species());
+        for(std::size_t i=0;i<4;++i) {
+            const auto& state=direct_state(report.points.at(i));
+            check(std::abs(state.properties.frozen_heat_capacity_J_per_K-(i==0 ? 37351.56 : 366.576))<.02,
+                  "Ag must switch to the upper fit at the exact BAS join");
+        }
+    }
+
     // DOSBox P,T series at the join and 0.25 K to either side. The Ag
     // middle input is the decimal just below its binary32 join.
     struct Case {
@@ -493,6 +504,46 @@ void check_condensed_transitions(const std::filesystem::path& path,const std::st
         const auto changed=decode_astra_bas_index(edited,{job.elements},false,true);
         check(matches_astra_bas_index(edited) && !find_species(changed.species,formula+"(c)").astra_transition_fits,
               "unverified transition coefficients activated");
+    }
+}
+
+void check_nickel_entropy(const std::filesystem::path& path) {
+    for(const auto* mode:{"<Noion>","<Ion>"})for(bool volume:{false,true}) {
+        const auto run=[&](const std::string& axis,const DosOptions& opts) {
+            auto job=parse_dos(std::string(mode)+(volume?"V=1,":"P=.1,")+axis+",[Ni]=1,[Ar]=1;");
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            return execute_dos(job,opts,nasa_species());
+        };
+        const auto direct=run("T=699.75,700.25,700",{});
+        for(std::size_t i=0;i<3;++i) {
+            const auto& state=direct_state(direct.points.at(i));
+            const double t=state.temperature_K;
+            std::ostringstream target;
+            target<<std::setprecision(17)<<"S="<<state.properties.entropy_J_per_K/1000;
+            DosOptions opts;
+            opts.t_min=t-.1;
+            opts.t_max=t+.125;
+            const auto inverse=run(target.str(),opts);
+            const auto& point=inverse.points.at(0);
+            check(point.error.empty() && (volume ? bool(point.vs_result) : bool(point.ps_result)),
+                  "Ni transition entropy was not recovered");
+            const auto& result=volume ? point.vs_result->tv_result : point.ps_result->tp_result;
+            check(std::abs(result.temperature_K-t)<.00001 && amount(result,"Ni(c)")>0 &&
+                  std::abs(result.properties.entropy_J_per_K-state.properties.entropy_J_per_K)<.00001,
+                  "Ni transition direct entropy mismatch");
+            if(i==2) {
+                check(!point.partial_entropy && !warned(point,"убывает"),"upper Ni fit mislabeled as decreasing");
+                continue;
+            }
+            check(inverse.status=="partial" && !point.has_full_result() && point.partial_entropy &&
+                  warned(point,"прямым расчётом") && dos_report(inverse).find("ЧАСТИЧНЫЙ РЕЗУЛЬТАТ")!=std::string::npos &&
+                  dos_json(inverse).find("\"status\":\"partial\",\"result\":")!=std::string::npos,
+                  "missing partial result on a declining Ni entropy branch");
+            opts.t_min=t;
+            const auto edge=run(target.str(),opts);
+            check(edge.points.at(0).partial_entropy && warned(edge.points.at(0),"убывает"),
+                  "Ni entropy warning lost at manual endpoint");
+        }
     }
 }
 
@@ -6148,6 +6199,7 @@ void check_installed_catalog(const std::filesystem::path& path) {
     check(matches_astra_bas_nitrate_fits(bytes),"unexpected N2H4O3(c) coefficients");
     check_isolated_transitions(path,bytes);
     check_condensed_transitions(path,bytes);
+    check_nickel_entropy(path);
     check_nitrate_transitions(path);
     check_nosol_alkali(path);
     check_shock_bas(path);

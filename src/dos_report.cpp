@@ -3722,6 +3722,12 @@ std::unique_ptr<SegmentAttempt> solve_astra_segments(const SegmentPointInput& in
             else distinct.push_back(first);
         } else distinct.push_back(first);
     }
+    // A verified boundary can replace its immediate neighbour during
+    // deduplication. Retain the declining-branch warning in that case.
+    const bool decreasing=std::any_of(roots.begin(),roots.end(),[](const auto& candidate) {
+        return candidate.segment && candidate.segment->decreasing_entropy;
+    });
+    if(decreasing)point.warnings.push_back("Ni(c) около 700 К. Энтропия смеси убывает с ростом температуры при положительной табличной теплоёмкости. Решение на убывающем участке подтверждено прямым расчётом. Объём учитывает только газ.");
     if(source=="ASTRA.BAS" && (distinct.size()>1 || !selected_node))
         point.warnings.push_back("Поиск по ASTRA.BAS выполнен отдельно на участках между границами полиномов и на самих границах. Единственность решения не подтверждена.");
     if(distinct.size()>1) {
@@ -3747,6 +3753,7 @@ std::unique_ptr<SegmentAttempt> solve_astra_segments(const SegmentPointInput& in
     auto out=std::make_unique<SegmentAttempt>();
     out->status=SegmentAttemptStatus::root;
     out->reason=edge->reason;
+    out->decreasing_entropy=decreasing;
     if(input.mode==SegmentMode::hp)
         out->hp=HPResult{std::move(*edge->state),input.target_energy_J,edge->residual_J,edge->energy_scale_J,{t,t},0,"user_direct",{}};
     else if(input.mode==SegmentMode::uv)
@@ -4646,6 +4653,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                        (fit.maximum_K>=opts.t_min && fit.maximum_K<=opts.t_max);
             }))split_species.insert(species.name);
             if(species.astra_transition_fits) {
+                // A manual bracket can lie wholly inside one declining branch.
+                if((job.ps || job.vs) && species.name=="Ni(c)" && astra_transition_join(species,700) &&
+                   opts.t_min>699 && opts.t_max<701)split_species.insert(species.name);
                 for(double cut:astra_transition_boundaries(species))
                     if(cut>=opts.t_min && cut<=opts.t_max)split_species.insert(species.name);
             }
@@ -5663,6 +5673,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 point.vs_result.reset();
                 point.shock_result.reset();
                 point.partial_shock=false;
+                point.partial_entropy=false;
                 point.partial_frozen_nozzle=false;
                 if(automatic_shock_ps)point.shock_candidates.clear();
                 point.shock_velocity_result.reset();
@@ -6185,6 +6196,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 point.warnings.push_back("V,T: в каталоге есть только конденсат. Для проверки заданного объёма нет данных о плотности. Показаны табличные свойства при заданной температуре.");
             } else if(astra_root && !job.hp) {
                 point.uv_result=std::move(astra_root->uv);
+                point.partial_entropy=astra_root->decreasing_entropy;
                 point.ps_result=std::move(astra_root->ps);
                 point.vs_result=std::move(astra_root->vs);
             } else if(job.shock) {
@@ -7251,7 +7263,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
     size_t success=0,partial=0;
     for(const auto& p:result.points) {
         if((!p.error.empty() && !p.nozzle_condition_requests.empty() && !p.nozzle_sections.empty()) ||
-           p.empirical_mx_result || p.condensate_tv || (p.shock_result && p.partial_shock) || (p.output && p.partial_frozen_nozzle))++partial;
+           p.empirical_mx_result || p.condensate_tv || (p.partial_entropy && (p.ps_result || p.vs_result)) || (p.shock_result && p.partial_shock) || (p.output && p.partial_frozen_nozzle))++partial;
         else if(p.has_full_result())++success;
     }
     result.status=success==result.points.size()?"complete":(success||partial)?"partial":"failed";
@@ -8749,7 +8761,7 @@ std::string dos_json(const DosResult& r) {
         else if(p.condensate_tv) {
             o<<",\"status\":\"partial\",\"result\":";
             write_condensate_tv_json(o,*p.condensate_tv);
-        } else if(p.empirical_mx_result)o<<",\"status\":\"partial\",\"result\":"<<empirical_mx_json(*p.empirical_mx_result,r.job.mixtures.at(0).id);else if(p.shock_result)o<<",\"status\":"<<q(p.partial_shock?"partial":"ok")<<",\"result\":"<<dos_shock_json(*p.shock_result);else if(p.vs_result)o<<",\"status\":\"ok\",\"result\":"<<json(*p.vs_result);else if(p.ps_result) {const auto& ps=*p.ps_result;o<<",\"status\":\"ok\",\"result\":{\"tp_result\":"<<json(ps.tp_result)<<",\"target_entropy_J_per_K\":"<<ps.target_entropy_J_per_K<<",\"entropy_residual_J_per_K\":"<<ps.entropy_residual_J_per_K<<",\"entropy_scale_J_per_K\":"<<ps.entropy_scale_J_per_K<<",\"temperature_bracket_K\":["<<ps.temperature_bracket_K[0]<<','<<ps.temperature_bracket_K[1]<<"],\"iterations\":"<<ps.iterations<<",\"warnings\":[";for(size_t k=0;k<ps.warnings.size();++k){if(k)o<<',';o<<q(ps.warnings[k]);}o<<"]}";} else if(p.uv_result)o<<",\"status\":\"ok\",\"result\":"<<json(*p.uv_result);else if(p.output)o<<",\"status\":"<<q(p.partial_frozen_nozzle?"partial":"ok")<<",\"result\":"<<p.output->text;else o<<",\"status\":"<<q(p.skipped?"skipped":"error")<<",\"error\":"<<q(p.error);if(!p.nozzle_sections.empty())o<<",\"nozzle\":"<<dos_nozzle_json(p.nozzle_sections,p.freeze_temperature_info);
+        } else if(p.empirical_mx_result)o<<",\"status\":\"partial\",\"result\":"<<empirical_mx_json(*p.empirical_mx_result,r.job.mixtures.at(0).id);else if(p.shock_result)o<<",\"status\":"<<q(p.partial_shock?"partial":"ok")<<",\"result\":"<<dos_shock_json(*p.shock_result);else if(p.vs_result)o<<",\"status\":"<<q(p.partial_entropy?"partial":"ok")<<",\"result\":"<<json(*p.vs_result);else if(p.ps_result) {const auto& ps=*p.ps_result;o<<",\"status\":"<<q(p.partial_entropy?"partial":"ok")<<",\"result\":{\"tp_result\":"<<json(ps.tp_result)<<",\"target_entropy_J_per_K\":"<<ps.target_entropy_J_per_K<<",\"entropy_residual_J_per_K\":"<<ps.entropy_residual_J_per_K<<",\"entropy_scale_J_per_K\":"<<ps.entropy_scale_J_per_K<<",\"temperature_bracket_K\":["<<ps.temperature_bracket_K[0]<<','<<ps.temperature_bracket_K[1]<<"],\"iterations\":"<<ps.iterations<<",\"warnings\":[";for(size_t k=0;k<ps.warnings.size();++k){if(k)o<<',';o<<q(ps.warnings[k]);}o<<"]}";} else if(p.uv_result)o<<",\"status\":\"ok\",\"result\":"<<json(*p.uv_result);else if(p.output)o<<",\"status\":"<<q(p.partial_frozen_nozzle?"partial":"ok")<<",\"result\":"<<p.output->text;else o<<",\"status\":"<<q(p.skipped?"skipped":"error")<<",\"error\":"<<q(p.error);if(!p.nozzle_sections.empty())o<<",\"nozzle\":"<<dos_nozzle_json(p.nozzle_sections,p.freeze_temperature_info);
         if(!p.nozzle_condition_requests.empty())write_outlet_status(o,p,r.job);
         if(p.nozzle_throat_trace_condition)o<<",\"nozzle_throat_trace\":"<<throat_trace_json(p);if(p.nozzle_local_ps_failure)o<<",\"nozzle_local_ps_failure\":"<<local_ps_failure_json(p.nozzle_local_ps_failure);if(p.empirical_mx_inverse_trace)o<<",\"empirical_mx_inverse\":"<<empirical_inverse_trace_json(p);if(p.shock_pressure_trace)o<<",\"shock_pressure_trace\":"<<shock_pressure_trace_json(*p.shock_pressure_trace);if(p.shock_velocity_result)o<<",\"shock_velocity\":"<<dos_shock_velocity_json(*p.shock_velocity_result);if(p.shock_segment_search)o<<",\"shock_segment_search\":"<<dos_shock_segments_json(*p.shock_segment_search);o<<'}';}o<<"]}"; return o.str();
 }
@@ -9399,6 +9411,7 @@ std::string dos_report(const DosResult& r) {
             if(selected.tfr_critical_detail)for(const auto& w:selected.tfr_critical_detail->warnings)o<<"ПРЕДУПРЕЖДЕНИЕ: "<<w<<'\n';
         }
         if(p.uv_result) {o<<"Целевая внутренняя энергия, Дж на базис 1 кг = "<<p.uv_result->target_internal_energy_J<<"\nНевязка внутренней энергии, Дж = "<<p.uv_result->internal_energy_residual_J<<'\n'; for(const auto& w:p.uv_result->warnings)o<<"ПРЕДУПРЕЖДЕНИЕ: "<<w<<'\n';}
+        if(p.partial_entropy)o<<"ЧАСТИЧНЫЙ РЕЗУЛЬТАТ. Убывающий участок энтропии Ni(c).\n";
         if(p.ps_result) {o<<"Целевая энтропия, Дж/(кг K) = "<<p.ps_result->target_entropy_J_per_K<<"\nНевязка энтропии, Дж/(кг K) = "<<p.ps_result->entropy_residual_J_per_K<<'\n';for(const auto& w:p.ps_result->warnings)o<<"ПРЕДУПРЕЖДЕНИЕ: "<<w<<'\n';}
         if(p.vs_result) {o<<"Целевая энтропия, Дж/(кг K) = "<<p.vs_result->target_entropy_J_per_K<<"\nНевязка энтропии, Дж/(кг K) = "<<p.vs_result->entropy_residual_J_per_K<<'\n';for(const auto& w:p.vs_result->warnings)o<<"ПРЕДУПРЕЖДЕНИЕ: "<<w<<'\n';}
         if(snap) for(const auto& w:snap->warnings)
