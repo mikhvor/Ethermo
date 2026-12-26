@@ -86,6 +86,12 @@ def check_pressures(point, status, pressures, rejected=()):
 
 
 def check_nosol_carbon_grid():
+    # The gas-only snapshot uses NASA on both sides of the 6000 K join.
+    for request in ("PA=KP,.1", "FOTH=1.5"):
+        normal, = run("P=.2,T=6500", request)
+        nosol, = run("P=.2,T=6500", request, "<NoSol")
+        assert nosol["nozzle"]["sections"] == normal["nozzle"]["sections"]
+
     # An out-of-range carbon chamber cannot change the pressure or composition
     # of another chamber. In the N grid the second feed is pure argon.
     for mode in ("<NoSol", "<NoSol<Frex"):

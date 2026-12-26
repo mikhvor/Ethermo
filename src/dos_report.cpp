@@ -7421,15 +7421,16 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 const bool unchanged_gases=&data==&nasa_species() ||
                     (nosol_from_nasa && (gas_nozzle || (automatic && job.frozen_nozzle)) &&
                      gas_only_feed(nasa_species(),point_elements,*active_budget));
+                const auto* chamber=dos_chamber_state(point);
                 if(split_chamber && !job.hp) {
-                    const auto* chamber=dos_chamber_state(point);
                     if(!chamber)throw std::runtime_error("Сопло. Состояние камеры недоступно.");
                     point.candidates=select_chamber(chamber->temperature_K,chamber->temperature_K);
                 }
                 // A gas-only NoSol row uses the original NASA polynomials,
                 // including the checked join at 6000 K. Never restore phases
                 // for a feed that could have a liquid before DEL.
-                const bool original_gases=nosol_from_nasa && gas_nozzle && unchanged_gases;
+                const bool original_gases=nosol_from_nasa && gas_nozzle && unchanged_gases &&
+                    chamber && chamber->temperature_K>=6000 && opts.t_min<=6000;
                 const auto& nozzle_data=original_gases ? nasa_species() : point_data;
                 execute_dos_nozzle(point,job,opts,v,cold_chamber,gas_nozzle,unchanged_gases,nosol_from_nasa,nozzle_data,result,point_elements,free_elements,
                                    point_selection,automatic,split_chamber,has_tfr,has_throat,has_ratio,nozzle_conditions,active_budget,apply_exclusions);
