@@ -87,13 +87,13 @@ bool padded_equilibrium_row(std::string_view report, std::size_t input_end, std:
                title=="Характеристики равновесия - СИ       (выx.ceчeниe)";
     };
     const auto number = [](std::string_view row, std::size_t at, std::size_t limit, std::string_view label,
-                           bool technical=false) {
+                           bool exponential_mu=false) {
         if (row.substr(at,label.size()) != label) return false;
         auto value = row.substr(at+label.size(),limit-at-label.size());
         while (!value.empty() && value.back() == ' ') value.remove_suffix(1);
-        // Small pressures and technical-unit viscosities fill nine
+        // Small pressures and viscosities in some DOS tables fill nine
         // characters in ASTRA.RES, e.g. 0.1235e-5 or 0.107e-14.
-        if (const auto e = value.find('e'); (label=="P=" || label=="Bm=" || (technical && label=="Mu=")) && e!=value.npos) {
+        if (const auto e = value.find('e'); (label=="P=" || label=="Bm=" || (exponential_mu && label=="Mu=")) && e!=value.npos) {
             return value.size()==9 && (e==6 || e==5) && value.substr(0,2)=="0." &&
                    value[2]!='0' && value.find_first_not_of("0123456789",2)==e &&
                    value[e+1]=='-' && value[e+2]!='0' &&
@@ -286,8 +286,11 @@ bool padded_equilibrium_row(std::string_view report, std::size_t input_end, std:
     const bool technical=title==te_title;
     const bool scientific=end==13 && (dot==9 || (dot==10 && line[9]=='0')) &&
         line[dot+1]!='0' && line.substr(13,2)=="e+" && line[15]!='0' && line.find_first_not_of("0123456789",15)==17;
+    // SI nozzle sections also use all nine columns for Mu (0.9169e-5).
+    // Only the two original section headings allow that form here.
+    const bool nozzle_si=title!=si_title && si_heading(heading);
     if(line.find_first_not_of(' ',scientific?17:end)!=21 ||
-       !number(line,21,35,"A=") || !number(line,35,50,"Mu=",technical) ||
+       !number(line,21,35,"A=") || !number(line,35,50,"Mu=",technical || nozzle_si) ||
        !number(line,50,64,"Lt=") || !number(line,64,77,"Lt\"="))return false;
     // A preceding NUL in U was already checked by validate_report_padding.
     if(!pressure_row(pressure) || !energy_tail(energy) ||

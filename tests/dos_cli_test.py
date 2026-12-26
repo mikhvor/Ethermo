@@ -1748,6 +1748,24 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         '      Z=\x00.30927     Пл=0           Bm=-0.20e-16',
         '                  Содержание компонентов - мoль/кг             '))
 
+    # SI nozzle exit rows from Frex. Mu occupies nine columns beside
+    # a damaged k" in either fixed or scientific notation.
+    si_exit = ' '*18 + 'Характеристики равновесия - СИ       (выx.ceчeниe)   '
+    si_frex = '\r\n'.join((si_exit,
+        '      P=0.0129092    T=534.669      V=13.154       S=7.54833      I=4473.9   ',
+        '      U=4304.09      M=39.1016     Cp=0.897154     k=1.54801    Cp"=0.332e+19',
+        '     k"=\x00.198e+17    A=427.601     Mu=0.9169e-5   Lt=0.0121786  Lt"=-0.03036 '))
+    si_frex_fixed = '\r\n'.join((si_exit,
+        '      P=0.0150083    T=555.043      V=12.3484      S=7.71198      I=4662.52  ',
+        '      U=4477.18      M=40.159      Cp=0.89195      k=1.59836    Cp"=6.40544  ',
+        '     k"=\x00.25448      A=467.233     Mu=0.9466e-5   Lt=0.0126418  Lt"=-0.018581'))
+    bad_frex = (si_frex.replace('0.9169e-5', '0.9169e-X'),
+                si_frex.replace('0.9169e-5', '0.9169e+5'),
+                si_frex.replace('0.9169e-5', '0.9169e- '),
+                si_frex.replace('Lt=', 'Xt='),
+                si_frex_fixed.replace('.25448', '      '),
+                si_frex_fixed.replace('0.9466', '0.9\x0066'),
+                si_frex_fixed.replace('выx.', 'выX.'))
     bad_si = (si_mineral.replace('\x0013352.3', '\x0013353.3'),
               si_mineral.replace(heading, 'Примечание'),
               si_mineral.replace('0.5729e-6', '0.5729e-X'),
@@ -1769,6 +1787,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
               te_z.replace('мoль/кг', 'моль/кг'))
     for echo, output, damaged_rows in (
         (source, si_mineral, bad_si),
+        (source, si_frex + '\r\n' + si_frex_fixed, bad_frex),
         (source.replace('PrSI', 'PrTE'), '\r\n'.join((te_salt, te_cu_ni, te_si_ar, te_z)), bad_te),
     ):
         original = parsed(job(echo), 0)
