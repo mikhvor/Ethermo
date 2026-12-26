@@ -74,7 +74,7 @@ std::pair<Species, NoSolCarbonModel> carbon_liquid() {
     const double h=g-t*gp, s=-gp, cp=-t*gpp;
     if (!std::isfinite(g) || !std::isfinite(h) || !std::isfinite(s) || !std::isfinite(cp) || cp<=0)
         fail(NoSolDataErrorKind::numerical_failure, "Invalid SGTE carbon liquid anchor");
-    Interval interval{t,6000.0,{}};
+    Interval interval{t,nosol_carbon_maximum_K,{}};
     interval.coefficients[2]=cp/gas_constant;
     interval.coefficients[7]=h/gas_constant-interval.coefficients[2]*t;
     interval.coefficients[8]=s/gas_constant-interval.coefficients[2]*std::log(t);
@@ -83,7 +83,7 @@ std::pair<Species, NoSolCarbonModel> carbon_liquid() {
         "Hallstedt SGTE 21He: experimental constant Cp from 5000 K; CC BY 4.0",0};
     NoSolCarbonModel info{"Hallstedt SGTE binary collection, He et al. 2021: AlC-21He-3g.tdb",
         "d59c8ca38ae9ee7e75726152d92e71935fc0c5d6aad8a1f4600a2374b490ae0e",
-        "CC BY 4.0",t,200.0,6000.0,h,s,cp};
+        "CC BY 4.0",t,nosol_carbon_minimum_K,nosol_carbon_maximum_K,h,s,cp};
     return {std::move(liquid),std::move(info)};
 }
 }
@@ -137,7 +137,8 @@ NoSolData make_nosol_data(const ElementVector& inventory, double minimum_K, cons
     const bool has_graphite=std::any_of(solids.begin(),solids.end(),[](const Species* s){return s->name=="C(gr)";});
     const bool has_carbon_liquid=std::any_of(liquids.begin(),liquids.end(),[](const Species* s){return phase_of(*s).base=="C";});
     if (carbon.enable_builtin_carbon_liquid && has_graphite && !has_carbon_liquid) {
-        if (!std::isfinite(carbon.maximum_K) || carbon.maximum_K < minimum_K || minimum_K < 200.0 || carbon.maximum_K > 6000.0)
+        if (!std::isfinite(carbon.maximum_K) || carbon.maximum_K < minimum_K || minimum_K < nosol_carbon_minimum_K ||
+            carbon.maximum_K > nosol_carbon_maximum_K)
             fail(NoSolDataErrorKind::incomplete_coverage,"Experimental carbon liquid requires the complete requested range within 200–6000 K");
         if (names.count("C(L)")) fail(NoSolDataErrorKind::malformed_catalog,"Carbon liquid name conflict");
         auto created=carbon_liquid(); extra_carbon=std::move(created.first); result.carbon_model=std::move(created.second);

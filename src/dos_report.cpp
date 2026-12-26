@@ -5143,11 +5143,36 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                    std::any_of(job.exclusions.begin(),job.exclusions.end(),[&](const auto& entry){return del_matches(row,entry,true);}))
                     excluded_liquids.push_back(row.name);
             }
+            // Build the C(L) snapshot only over temperatures used by eligible
+            // direct points. The point loop rejects every other carbon state
+            // before selecting products, including when DEL removed C(L).
+            double carbon_lo=minimum,carbon_hi=maximum;
+            const auto carbon=*element_index("C");
+            if(builtin && !inverse && !nozzle && !job.shock &&
+               (minimum<nosol_carbon_minimum_K || maximum>nosol_carbon_maximum_K)) {
+                const auto grid=dos_point_layout(job);
+                double first=std::numeric_limits<double>::infinity(),last=0;
+                for(size_t i=0;i<grid.count;++i) {
+                    external_budget.checkpoint();
+                    const auto point=dos_prepare_point(job,grid,i);
+                    if(!point.error.empty() || !point.elements || !(*point.elements)[carbon] ||
+                       point.t<nosol_carbon_minimum_K || point.t>nosol_carbon_maximum_K)continue;
+                    first=std::min(first,point.t);
+                    last=std::max(last,point.t);
+                }
+                if(first<=last) {
+                    carbon_lo=first;
+                    carbon_hi=last;
+                    if(!varying_elements)minimum=first;
+                }
+            }
             const auto snapshot=[&](const ElementVector& atoms) {
                 const bool cold_pa=builtin && numeric_pa_outlet(job) && atoms[*element_index("C")]>0 &&
                     !opts.temperature_bounds_explicit && opts.t_min==DosOptions{}.t_min && opts.t_max==DosOptions{}.t_max;
-                return make_nosol_data(atoms,cold_pa ? std::min(minimum,300.) : minimum,data,
-                    NoSolCarbonOptions{builtin,maximum},&external_budget,coverage,excluded_liquids);
+                const auto lo=atoms[carbon]>0 ? carbon_lo : minimum;
+                const auto hi=atoms[carbon]>0 ? carbon_hi : maximum;
+                return make_nosol_data(atoms,cold_pa ? std::min(lo,300.) : lo,data,
+                    NoSolCarbonOptions{builtin,hi},&external_budget,coverage,excluded_liquids);
             };
             if(!varying_elements) {
                 transformed=snapshot(*inventory);
@@ -5787,6 +5812,15 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             }
             point.incomp_bas=incomp_bas && uses_incomp_base(job,point);
             const auto& point_elements=inventory.total;
+            if((nosol_from_nasa || nosol_from_bas) && !has_nozzle && !job.shock &&
+               !job.hp && !job.uv && !job.ps && !job.vs && point_elements[*element_index("C")]>0 &&
+               (t<nosol_carbon_minimum_K || t>nosol_carbon_maximum_K)) {
+                std::ostringstream message;
+                message.imbue(std::locale::classic());
+                message<<"NoSol. Температура "<<std::setprecision(17)<<t
+                       <<" К вне диапазона модели C(L) 200–6000 К.";
+                throw std::runtime_error(message.str());
+            }
             const auto& free_elements=inventory.free;
             const bool specified=inventory.specified();
             const bool ionized=job.ionized && (!specified || fixed_charge_present(job));

@@ -6925,6 +6925,32 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     result = job("<Noion>P=.1,T=3000,[H]=2,[O]=1;", "--temperature", "3000")
     assert result.returncode == 2 and not result.stdout and result.stderr
 
+    # The C(L) domain applies to each direct state with carbon. Neither
+    # a colder nor a hotter point may hide an otherwise valid composition.
+    for axis in ("P=.1", "V=.1"):
+        for mode, feed, carbon_rows in (
+                ("Noion", "(20%C),(80%Ar)", (True,)),
+                ("Ion", "FUEL=(C),OX=(O2),ALPHA=.25,.5", (True,True)),
+                ("Noion", "(N0%C),(N1%He),(80%Ar),N0=20,0,N1=0,20", (True,False)),
+                ("Ion", "[C]=N0,[Ar]=1,N0=0,1,0", (False,True,False)),
+                ("Noion", "(20%C),(80%Ar),DEL=K*C", (True,))):
+            source = f"<{mode}<NoSol>{axis},T={{temps}},{feed};"
+            mixed = parsed(job(source.format(temps="1200,6500,1500")),3)
+            expected = parsed(job(source.format(temps="1200,1500")),0)
+            assert mixed["status"]=="partial" and len(mixed["points"])==3*len(carbon_rows)
+            for i, carbon in enumerate(carbon_rows):
+                first, hot, last = mixed["points"][3*i:3*i+3]
+                for point, ref in zip((first,last),expected["points"][2*i:2*i+2]):
+                    assert point["status"]=="ok" and point["result"]==ref["result"]
+                    assert point["candidates"]==ref["candidates"]
+                if carbon:
+                    assert hot["status"]=="error" and "result" not in hot
+                    assert all(s in hot["error"] for s in ("C(L)","6500","200–6000"))
+                else:
+                    assert hot["status"]=="ok" and "C(L)" not in hot["candidates"]
+    endpoints = parsed(job("<Noion<NoSol>P=.1,T=199,200,6000,6001,(20%C),(80%Ar);"),3)["points"]
+    assert [pt["status"] for pt in endpoints]==["error","ok","ok","error"]
+    assert all("C(L)" in endpoints[i]["error"] for i in (0,3))
     # All uncovered elements belong to this composition only.
     missing = "В базе NASA нет подходящих газов или жидкостей с элементами As, Se."
     no_model = job("<Noion<NoSol>P=.1,T=1000,(20%Se),(20%As),(60%Ar);")
@@ -7205,8 +7231,14 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
                 if alpha==.25:
                     assert actual["C(L)"]>20
     for limit in (199,6001):
-        outside=job(f"<Noion<NoSol>T=2500,{limit},P=.1,.2,FUEL=(C),OX=(O2),ALPHA=.5,1;")
-        assert outside.returncode==2 and b"200" in outside.stderr
+        outside=parsed(job(f"<Noion<NoSol>T=2500,{limit},P=.1,.2,FUEL=(C),OX=(O2),ALPHA=.5,1;"),3)
+        assert outside["status"]=="partial" and outside["no_sol"]["minimum_K"]==2500
+        assert len(outside["points"])==8
+        for pt in outside["points"]:
+            if pt["parameters"]["T"]==limit:
+                assert pt["status"]=="error" and "200–6000" in pt["error"] and "result" not in pt
+            else:
+                assert pt["status"]=="ok" and "C(L)" in pt["candidates"]
     for constraint in (",DEL=CO",",FIX=CO-.1"):
         source=f"<Noion<NoSol>P=.1,T=1000,FUEL=(C),OX=(O2),ALPHA=.5{constraint};"
         ambiguous=job(source)
