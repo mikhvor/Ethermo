@@ -59,7 +59,7 @@ NozzleThroatResult solve_nozzle_condensed_throat(const NozzleRequest& original,
     return result;
 }
 NozzleThroatResult solve_nozzle_condensed_throat_strict(const NozzleRequest& original,
-                                                  const std::vector<Species>& data,ThroatTrace& trace) {
+                                                  const std::vector<Species>& data,ThroatTrace& trace,FrozenSearch* segments) {
     trace.reset();
     try {
     CalculationBudget local(CalculationBudget::Clock::now()+std::chrono::seconds(5));
@@ -77,10 +77,15 @@ NozzleThroatResult solve_nozzle_condensed_throat_strict(const NozzleRequest& ori
         auto probe=request;probe.exit_pressure_Pa=pressure;probe.allow_local_ps_fallback=true;
         probe.local_ps_trace=trace.count && !trace.dropped?&trace.local_ps[trace.count-1]:nullptr;
         try {
-            auto state=solve_nozzle_pure_condensed(probe,data);
+            auto state=solve_nozzle_pure_condensed(probe,data,segments);
             if(phases(state.chamber)!=active || phases(state.exit.tp_result)!=active)
                 throw std::runtime_error("Condensed throat active phases changed");
             request.budget->checkpoint();return state;
+        } catch(const PSEntropyBelowRange&) {
+            // Only a verified cold edge of the segmented search may be
+            // skipped. The strict scan still rejects any interior gap.
+            if(!segments)throw;
+            std::throw_with_nested(ThroatRecoverableError("Target entropy below the verified temperature range"));
         } catch(const PSPhaseMismatch& e) {
             std::throw_with_nested(ThroatRecoverableError(e.what()));
         } catch(const ThroatRecoverableError& e) {

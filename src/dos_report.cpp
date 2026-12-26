@@ -1866,7 +1866,7 @@ static void record_area_gaps(DosPoint& point,const DosJob& job,const std::vector
 // A colder solid/liquid transition cannot invalidate an outlet reached
 // entirely on the warm side. Check complete candidate sets, including
 // the two sides of a shared endpoint, never just the chamber products.
-static double condensed_area_floor(double low,double chamber,
+static double condensed_section_floor(double low,double chamber,
         const std::function<void(double,double)>& check,const std::vector<Species>& selection,
         const ElementVector& feed,const std::vector<std::string>& excluded,
         std::string& limit,const CalculationBudget& budget) {
@@ -1904,6 +1904,26 @@ static double condensed_area_floor(double low,double chamber,
         }
         throw;
     }
+}
+
+// PA has no implicit throat in equilibrium mode. Map a known failed
+// section back to its original position, keeping earlier results and
+// the order of subsequent requests (including repeated pressures).
+static void record_pa_gap(DosPoint& point,const std::vector<std::optional<double>>& requested,
+                          const std::string& reason) {
+    if(point.nozzle_section_indices.empty()) {
+        point.nozzle_condition_requests=requested;
+        for(std::size_t i=0;i<requested.size();++i)point.nozzle_section_indices.push_back(i);
+    }
+    point.nozzle_condition_errors.resize(requested.size());
+    const auto next=point.nozzle_sections.size();
+    auto& indices=point.nozzle_section_indices;
+    const auto gap=std::find(indices.begin(),indices.end(),next);
+    if(gap==indices.end())throw std::runtime_error("PA. Не найден номер сечения.");
+    point.nozzle_condition_errors[gap-indices.begin()]=reason;
+    gap->reset();
+    for(auto it=std::next(gap);it!=indices.end();++it)if(*it)--**it;
+    point.error=reason;
 }
 
 // Match only final PA requests, never pressure probes used to find the
@@ -1991,6 +2011,11 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                     });
                 };
                 const bool liquid_carbon=nosol_from_nasa && active_phase("C(L)");
+                const bool segmented_pa=condensed_chamber && !job.frozen_nozzle && !has_ratio && !has_tfr &&
+                    &data==&nasa_species() && !table_nozzle &&
+                    ((has_throat && !inlet.fixed_species.empty()) ||
+                     (automatic && point_elements[*element_index("Ar")]>0 &&
+                      (active_phase("Na(L)") || active_phase("Mg(L)") || active_phase("Al2O3(L)"))));
                 const bool nosol_retry=nosol_from_nasa && job.hp && !job.ionized && condensed_chamber &&
                                        !job.frozen_nozzle && !has_ratio && !table_nozzle;
                 const auto verify_retry=[&](const NozzleResult& section) {
@@ -2013,6 +2038,8 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 FrozenSearch search{point.warnings};
                 search.incomp_overlay=job.astra_overlay_database;
                 if(condensed_areas)search.mode_label="FOTH/DOTH";
+                if(segmented_pa)search.mode_label="PA";
+                search.narrow_phase_brackets=segmented_pa || condensed_areas;
                 const bool overlay_path=job.astra_overlay_database &&
                     (automatic || gas_only_feed(selection,free_elements,*active_budget));
                 if(overlay_path && job.hp)
@@ -2044,7 +2071,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                         validate_table_nozzle_data(data,free_elements,inlet.fixed_species,result.excluded_species,nozzle_minimum,upper,active_budget);
                 }
             try {
-                if(automatic && !job.hp && !check_path && !condensed_areas && nozzle_minimum<chamber.temperature_K)
+                if(automatic && !job.hp && !check_path && !condensed_areas && !segmented_pa && nozzle_minimum<chamber.temperature_K)
                     check_candidates(nozzle_minimum,chamber.temperature_K);
                 const bool default_range=!opts.temperature_bounds_explicit && opts.t_min==DosOptions{}.t_min &&
                                          opts.t_max==DosOptions{}.t_max && (unchanged_gases || table_nozzle);
@@ -2290,9 +2317,10 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                         FrozenSearch trial{trial_warnings};
                         trial.mode_label=search.mode_label;
                         trial.incomp_overlay=search.incomp_overlay;
+                        trial.narrow_phase_brackets=search.narrow_phase_brackets;
                         auto& path=hint ? trial : search;
                         if(condensed_areas && automatic && minimum_K<chamber.temperature_K) {
-                            minimum_K=condensed_area_floor(minimum_K,chamber.temperature_K,check_candidates,
+                            minimum_K=condensed_section_floor(minimum_K,chamber.temperature_K,check_candidates,
                                                           selection,free_elements,result.excluded_species,limit,*active_budget);
                             if(!hint && !limit.empty()) {
                                 phase_limit=limit;
@@ -2362,6 +2390,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                             throw;
                         } catch(const std::runtime_error& retry) {
                             active_budget->checkpoint();
+                            if(!phase_limit.empty())throw;
                             throw std::runtime_error(std::string(original.what())+". FOTH/DOTH: поиск от "+floor_label(lower_K)+" не завершён. "+retry.what());
                         }
                     }
@@ -2388,6 +2417,15 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 }
                 // PA publishes sections in input order. Keep any earlier verified
                 // sections when a later pressure needs the colder interval.
+                const auto start_throat_trace=[&] {
+                    const auto retained=std::count_if(result.points.begin(),result.points.end(),[](const DosPoint& p){return bool(p.nozzle_throat_trace);});
+                    auto trace=std::make_shared<ThroatTrace>();
+                    point.nozzle_throat_trace_condition=std::find(requested_pressures.begin(),
+                        requested_pressures.end(),std::nullopt)-requested_pressures.begin();
+                    if(retained<8)point.nozzle_throat_trace=trace;
+                    else point.nozzle_throat_trace_omitted=true;
+                    return trace;
+                };
                 double pa_minimum=nozzle_minimum;
                 if(!has_tfr && !(job.frozen_nozzle && has_throat))for(const auto& pressure:nozzle_conditions) {
                     active_budget->checkpoint();
@@ -2396,14 +2434,64 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                             auto frozen=solve_nozzle_frozen_chamber({inlet,*pressure*1e6,opts.t_min,nozzle_maximum,1.0,active_budget},data,frozen_options);
                             sections.push_back({{},{},{},{},{},std::move(frozen)});
                         });
+                    } else if(segmented_pa) {
+                        // Only the hot side connected to this chamber is
+                        // eligible. Never interpolate through a phase change.
+                        phase_limit.clear();
+                        const bool expand=default_range && chamber.temperature_K>300.;
+                        const auto solve_pressure=[&](double minimum_K) {
+                            if(!pressure && throat) {
+                                sections.push_back({throat->state,throat->sound_speed_m_s,throat->search_pressure_bracket_Pa,throat->warnings});
+                                return;
+                            }
+                            if(minimum_K>=chamber.temperature_K)
+                                throw NozzleTemperatureLimit("PA. Интервал поиска должен захватывать температуры ниже температуры камеры.");
+                            if(automatic) {
+                                minimum_K=condensed_section_floor(minimum_K,chamber.temperature_K,check_candidates,
+                                                                 selection,free_elements,result.excluded_species,phase_limit,*active_budget);
+                                if(!phase_limit.empty())search.warn("PA. "+phase_limit);
+                            }
+                            NozzleRequest request{inlet,pressure.value_or(0.)*1e6,minimum_K,chamber.temperature_K,1.,active_budget};
+                            if(pressure) {
+                                if(outlet_only)request.exit_maximum_K=std::min(opts.t_max,chamber.temperature_K);
+                                auto state=solve_nozzle_pure_condensed(request,data,&search);
+                                verify_condensed_section_path(inlet,state,data,"PA");
+                                sections.push_back({std::move(state),{},{},{}});
+                            } else {
+                                auto trace=start_throat_trace();
+                                auto found=solve_nozzle_condensed_throat_strict(request,data,*trace,&search);
+                                verify_condensed_section_path(inlet,found.state,data,"PA=KP");
+                                throat=std::move(found);
+                                sections.push_back({throat->state,throat->sound_speed_m_s,throat->search_pressure_bracket_Pa,throat->warnings});
+                            }
+                        };
+                        const auto limited=[](const std::runtime_error& e) {
+                            return dynamic_cast<const InverseBracketError*>(&e) ||
+                                   dynamic_cast<const NozzleTemperatureLimit*>(&e) ||
+                                   dynamic_cast<const NozzleThroatScanMiss*>(&e);
+                        };
+                        try {
+                            try {solve_pressure(nozzle_minimum);}
+                            catch(const std::runtime_error& e) {
+                                if(!expand || !phase_limit.empty() || nozzle_minimum<=300. || !limited(e))throw;
+                                active_budget->checkpoint();
+                                search.warn("PA. Поиск расширен до 300 К в пределах общего времени расчёта.");
+                                solve_pressure(300.);
+                            }
+                        } catch(const std::runtime_error& e) {
+                            active_budget->checkpoint();
+                            if(phase_limit.empty() || !limited(e))throw;
+                            const auto message=phase_limit+(pressure ? " До этой границы выход не подтверждён." :
+                                                                     " До этой границы горло не подтверждено.");
+                            if(nozzle_conditions.size()==1)throw std::runtime_error(message);
+                            record_pa_gap(point,requested_pressures,message);
+                            continue;
+                        }
+                        point.partial_nozzle=true;
+                        search.warn("PA. Частичный результат для равновесного сопла с конденсатом. Объём учитывает только газ. Фазы и балансы проверены в отдельных точках пути до каждого показанного сечения.");
                     } else if(condensed_chamber && !pressure) {
                         if(!throat) {
-                            const auto retained=std::count_if(result.points.begin(),result.points.end(),[](const DosPoint& p){return bool(p.nozzle_throat_trace);});
-                            auto trace=std::make_shared<ThroatTrace>();
-                            point.nozzle_throat_trace_condition=std::find(requested_pressures.begin(),
-                                requested_pressures.end(),std::nullopt)-requested_pressures.begin();
-                            if(retained<8)point.nozzle_throat_trace=trace;
-                            else point.nozzle_throat_trace_omitted=true;
+                            auto trace=start_throat_trace();
                             NozzleRequest request{inlet,0,opts.t_min,nozzle_maximum,1.0,active_budget};
                             bool retried=false;
                             if(nosol_retry)request.nosol_tp_retry=&retried;
@@ -2493,6 +2581,8 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
 #endif
                     }
                 }
+                if(segmented_pa && !point.error.empty() && point.nozzle_sections.empty())
+                    throw std::runtime_error(point.error);
                 if(job.frozen_nozzle && default_range && table_nozzle) {
                     double minimum=chamber.temperature_K;
                     // Incomp joins on the frozen part were already verified

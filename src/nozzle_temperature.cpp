@@ -305,14 +305,16 @@ HPResult FrozenSearch::chamber(const HPRequest& request,const std::vector<Specie
 }
 PSResult FrozenSearch::equilibrium(const PSRequest& request,const std::vector<Species>& data) {
     auto path=request;
-    if(allow_condensation)path.refine_entropy=true;
+    if(allow_condensation || narrow_phase_brackets)path.refine_entropy=true;
     return search<PSResult>(*this,path,data,"P,S", [&](const PSRequest& q,InverseDomain domain) {
         if(!q.fixed_species.empty())return solve_fixed_nozzle_ps(q,data,domain);
         auto bracket=q;
         for(int i=0;;++i) {
             try {return solve_pure_ps_segment(bracket,data,domain);}
             catch(const PSPhaseMismatch&) {
-                if(!allow_condensation || domain!=InverseDomain::interval || i>=48)throw;
+                if(!(allow_condensation || narrow_phase_brackets) || domain!=InverseDomain::interval || i>=48)throw;
+                if(narrow_phase_brackets)warn(std::string(mode_label)+
+                    ". В пробах P,S менялись активные фазы. Интервалы уточнены по равновесным состояниям. Проверены только участки до выбранных сечений.");
                 if(q.budget)q.budget->checkpoint();
                 // Probe the same full equilibrium at a node to narrow the
                 // temperature bracket. If a probe falls on saturation, try

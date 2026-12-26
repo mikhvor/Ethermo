@@ -25,5 +25,6 @@ struct FrozenSearch {
     bool allow_condensation{}; // Equilibrium up to a Frex throat with gas at the inlet.
     bool incomp_overlay{}; // Incomp END only, after the composition freezes.
     const char* mode_label{"Frex"};
+    bool narrow_phase_brackets{}; // Require unchanged phases on the selected condensed path.
 };
 }

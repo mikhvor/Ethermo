@@ -4349,6 +4349,41 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert "Na2 при 1000 К" in job(sodium,"--dos-output").stdout.decode("utf8")
     rendered = job(area_carbon, "--dos-output")
     assert rendered.returncode == 3 and "Объём учитывает только газ" in rendered.stdout.decode("utf8")
+
+    sodium_pa = sodium.replace("FOTH=KP,1.05,1.5,2", "PA=KP,.02")
+    for mode in ("Ion", "Noion"):
+        sections = condensed_area(sodium_pa.replace("Noion",mode), "Na(L)", 719.024)
+        assert abs(sections[0]["exit_state"]["temperature_K"]-930.794) < .02
+        assert all(any("Na2 при 1000 К" in w for w in s["warnings"]) for s in sections)
+        fixed_pa = fixed_carbon.replace("FOTH=KP,2", "PA=KP,.02").replace("Noion",mode)
+        sections = condensed_area(fixed_pa, "C(gr)", 1356.475)
+        assert abs(sections[0]["exit_state"]["temperature_K"]-1819.458) < .02
+        for section in sections:
+            fixed_n, = [a for a in section["exit_state"]["species"] if a["name"]=="N"]
+            assert fixed_n["amount_mol"] == .1
+    # Leave the known chamber outside the explicitly bounded numeric outlet.
+    narrow = sodium_pa.replace("KP,.02", ".02")
+    condensed_area(narrow,"Na(L)",719.024,"--t-min","680","--t-max","800")
+    outside = parsed(job(narrow,"--t-min","725","--t-max","800"),3)["points"][0]
+    assert outside["status"]=="error" and "nozzle" not in outside
+    # The first and third requests require cooling below the phase boundary.
+    # Preserve the second, fourth and duplicate fifth requests in input order.
+    mixed_pa = "<Noion>P=.2,T=1000,PA=.02,.15,KP,.19,.15,0,(90%Ar),(10%Mg);"
+    mg, = parsed(job(mixed_pa),3)["points"]
+    assert mg["status"] == "partial"
+    conditions = mg["nozzle_condition_results"]
+    assert [s.get("section_index",s["status"]) for s in conditions] == ["error",0,"error",1,2,"skipped"]
+    for issue in (conditions[0],conditions[2]):
+        assert all(x in issue["error"] for x in ("923 К", "Mg(cr)", "Mg(L)"))
+    assert [s["exit_state"]["pressure_Pa"] for s in mg["nozzle"]["sections"]] == [150000,190000,150000]
+    all_cold = parsed(job(mixed_pa.replace(".02,.15,KP,.19,.15,0","KP,.02")),3)["points"][0]
+    assert all_cold["status"]=="error" and "nozzle" not in all_cold
+    assert "923 К" in all_cold["error"]
+    # A probe pressure may straddle a phase change on the wrong side
+    # of a search bracket, even though the entire selected path is liquid.
+    warm_sections = condensed_area(sodium_pa.replace("1000","1020"),"Na(L)",765.556)
+    assert abs(warm_sections[0]["exit_state"]["temperature_K"]-953.263) < .02
+    assert "923 К" in job(mixed_pa,"--dos-output").stdout.decode("utf8")
     ckp_boundary=parsed(job(ckp_source,"--candidates","Ar,Zr,O,O2,ZrO2,ZrO2(L)","--t-min","2900","--t-max","3600"),3)
     assert ckp_boundary["status"]=="failed" and ckp_boundary["points"][0]["error"]
     nozzle_text=job(nozzle_input,*nozzle_args,"--dos-output")
