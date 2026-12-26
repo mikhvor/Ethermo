@@ -1006,7 +1006,7 @@ bool supports_astra_thermo_state(const DosJob& job) {
     const bool table_shock=job.shock && (job.astra_user_database || job.astra_overlay_database) &&
         !job.installed_astra_overlay && job.local_astra_catalog_source.empty() && job.hp &&
         !job.no_sol && job.mixtures.empty() && neutral_gas_fixes(job) && supports_shock_grid(job);
-    const bool table_nozzle=astra_table_nozzle(job) && !job.no_sol && !job.tv && !job.uv && !job.ps && !job.vs &&
+    const bool table_nozzle=astra_table_nozzle(job) && !job.no_sol &&
         job.mixtures.empty() && neutral_gas_fixes(job);
     const bool table_mx=ideal_table_mx(job);
     if (!table_shock && !table_nozzle && !fuel_table && !table_mx && !ordinary_dos_conditions(job)) return false;
@@ -1019,7 +1019,7 @@ bool supports_astra_thermo_state(const DosJob& job) {
            std::none_of(job.astra_user_species->begin(),job.astra_user_species->end(),
                         [](const Species& row){return row.charge>0;})))return false;
     }
-    if ((table_nozzle && !job.hp) || (table_mx && !job.hp && !job.uv && !job.ps && !job.vs))return job.temperature_K>0 && !job.energy_series_override;
+    if ((table_nozzle || table_mx) && !job.hp && !job.uv && !job.ps && !job.vs)return job.temperature_K>0 && !job.energy_series_override;
     if (fuel_table && !job.hp && !job.uv && !job.ps && !job.vs)
         return !job.energy_series_override && job.temperature_K>0;
     if (ordinary_dos_temperature_state(job)) return true;
@@ -1277,7 +1277,7 @@ bool supports_nozzle_grid(const DosJob& job) {
     // Compositions vary outside the chamber grid. Each outlet belongs
     // to the current chamber and does not add another state axis.
     if(job.nozzle_conditions_MPa.empty() && job.nozzle_exit_pressures_MPa.empty() && !job.nozzle_ratio_kind)return false;
-    if(job.shock || job.uv || job.tv || job.ps || job.vs || !job.mixtures.empty() ||
+    if(job.shock || job.hp+job.tv+job.ps+job.uv+job.vs>1 || !job.mixtures.empty() ||
        !neutral_gas_fixes(job) || job.fuel || job.oxidizer || !job.fuel_points.empty() ||
        ((job.astra_user_species || job.astra_user_database || job.astra_overlay_database) && !astra_table_nozzle(job)))return false;
     if(job.energy_series_override && (!job.hp || job.axis!="P" || !job.axis2.empty()))return false;
@@ -1299,6 +1299,13 @@ double minimum_chamber_pressure(const DosJob& job) {
 double maximum_chamber_pressure(const DosJob& job) {
     const auto* series=chamber_pressure_series(job);
     return series ? *std::max_element(series->begin(),series->end()) : job.pressure_MPa;
+}
+
+double nozzle_pressure_bound_Pa(const DosJob& job) {
+    // At fixed V the chamber solver determines P for each composition.
+    // select_outlets checks the actual bound after the solve.
+    return (job.tv || job.uv || job.vs) ? std::numeric_limits<double>::infinity() :
+                                          maximum_chamber_pressure(job)*1e6;
 }
 
 static bool matches_step(const DosStep& step,const std::vector<double>& values) {
@@ -1969,16 +1976,16 @@ DosJob Parser::parse(const AstraHeader* catalog) {
              return !column || std::find(column->begin(),column->end(),0.0)==column->end();
          }))));
     const bool fuel_grid=fuel_input && !j.shock && !has_nonideal_mx(j);
-    const bool chamber_grid=!nozzle_conditions.empty() && !j.shock && (pt||pi) &&
+    const bool chamber_grid=!nozzle_conditions.empty() && !j.shock &&
                             (!fuel_input || fuel_grid);
     if(!mole_variables.empty()) {
         if(components_used)fail("Выберите один способ задания серии N. Переменные количества элементов в молях нельзя смешивать с массовыми порциями.");
         const bool phase_series=syntax==DosFormulaSyntax::astra && phase_grid_mode(j);
         // A nozzle consumes the same normalized chamber feed as an
-        // ordinary P,T or P,I grid, independently of the outlet list.
+        // ordinary state grid, independently of the outlet list.
         const bool nozzle_series=chamber_grid && !fuel_input;
         if(!j.shock && !nozzle_series && (!plain_state || (!ordinary_dos_mode(j) && !phase_series)))
-            fail("N: мольная серия доступна в обычном расчёте, MX, NoSol, Shock и сопле с P,T или P,I.");
+            fail("N: мольная серия доступна в обычном расчёте, MX, NoSol, Shock и сопле.");
     }
     if(elements_used && components_used) {
         if(!ordinary_portions)fail("mixed element and mass inputs require an ordinary state");
@@ -2059,7 +2066,6 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     if(j.shock || !nozzle_conditions.empty()) {
         if(!j.mixtures.empty())fail("Shock and nozzle do not support MX");
         if(!neutral_gas_fixes(j))fail("В Shock и сопле через FIX можно задать только нейтральный газ.");
-        if(!j.shock && !(pt||pi))fail("PA requires P,T or P,I");
     }
     if(!table_header && !j.ionized && has_charged_fix(j))fail("charged FIX requires Ion model");
     if((vt||vu||vs) && !ordinary_or_fuel_equilibrium(j) && !liquid_equilibrium && j.mixtures.empty() &&
@@ -2202,7 +2208,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     // Keep every condition in input order. The report checks each outlet
     // against its own chamber; reject only lists with no usable pair.
     if(!j.nozzle_conditions_MPa.empty() && std::none_of(j.nozzle_conditions_MPa.begin(),j.nozzle_conditions_MPa.end(),
-       [upper=maximum_chamber_pressure(j)*1e6](const auto& p){return !p || valid_exit_pressure(*p,upper);}))
+       [upper=nozzle_pressure_bound_Pa(j)](const auto& p){return !p || valid_exit_pressure(*p,upper);}))
         fail("PA requires 0<PA<P");
     if(j.nozzle_ratio_kind && std::none_of(j.nozzle_ratio_conditions.begin(),j.nozzle_ratio_conditions.end(),
        [](const auto& ratio){return !ratio || *ratio>=1;}))

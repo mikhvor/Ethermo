@@ -187,6 +187,7 @@ bool supports_shock_grid(const DosJob&);
 bool valid_shock_target(const DosJob&,double initial_MPa,double target);
 double minimum_chamber_pressure(const DosJob&);
 double maximum_chamber_pressure(const DosJob&);
+double nozzle_pressure_bound_Pa(const DosJob&);
 // Compare in the solver's units. Distinct inputs in MPa may round to
 // exactly the same pressure in Pa.
 inline bool valid_exit_pressure(double exit_MPa,double chamber_Pa) {
