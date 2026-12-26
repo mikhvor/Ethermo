@@ -4440,6 +4440,37 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         for state in [point["chamber"],*(s["exit_state"] for s in sections)]:
             assert next(a["amount_mol"] for a in state["species"] if a["name"]=="Na")==.1
 
+    # Na(L) is unavailable in a 2301 K chamber. At low pressure it is
+    # inactive at the 2300 K table edge, then appears along the cold leg.
+    hot = gas_inlet.replace("1200","2301")
+    for target, temperature in (("PA=KP,.02",929.811),("FOTH=KP,2",848.696),("DOTH=KP,2",782.547)):
+        point, = parsed(job(hot.replace("PA=KP,.02",target)),3)["points"]
+        assert point["status"]=="partial" and not point.get("error")
+        assert any("Na(L)" in w and "2300 К" in w and "равно нулю" in w for w in point["warnings"])
+        assert all(a["name"]!="Na(L)" for a in point["result"]["species"])
+        critical, outlet = point["nozzle"]["sections"]
+        assert abs(critical["exit_state"]["temperature_K"]-1726.634)<.003
+        assert abs(outlet["exit_state"]["temperature_K"]-temperature)<.003
+        assert next(a["amount_mol"] for a in critical["exit_state"]["species"] if a["name"]=="Na(L)")==0
+        liquid=next(a["amount_mol"] for a in outlet["exit_state"]["species"] if a["name"]=="Na(L)")
+        assert (liquid>0)==(temperature<853)
+    bounded_hot = hot.replace("PA=KP,.02","PA=.19")
+    out, = parsed(job(bounded_hot, "--t-min","2250","--t-max","2280"),3)["points"]
+    assert abs(out["nozzle"]["sections"][0]["exit_state"]["temperature_K"]-2254.312)<.003
+    out, = parsed(job(bounded_hot, "--t-min","2000","--t-max","2250"),3)["points"]
+    assert out["status"]=="error" and "nozzle" not in out
+    # At high pressure the liquid has a finite amount at the edge.
+    # Neither a pressure scan nor an area scan may cross it.
+    high = hot.replace("P=.2,","P=146,")
+    for target in ("PA=KP", "FOTH=2", "DOTH=2"):
+        point, = parsed(job(high.replace("PA=KP,.02",target)),3)["points"]
+        assert point["status"]=="error" and "nozzle" not in point
+        assert "2300 К" in point["error"] and "Na(L)" in point["error"] and "ненулевое" in point["error"]
+    point, = parsed(job(high.replace("KP,.02","KP,145.9,140,145.95")),3)["points"]
+    assert [r.get("section_index") for r in point["nozzle_condition_results"]]==[None,0,None,1]
+    assert [s["exit_state"]["pressure_Pa"] for s in point["nozzle"]["sections"]]==[145900000,145950000]
+    assert all(2300<s["exit_state"]["temperature_K"]<2301 for s in point["nozzle"]["sections"])
+
     ckp_boundary=parsed(job(ckp_source,"--candidates","Ar,Zr,O,O2,ZrO2,ZrO2(L)","--t-min","2900","--t-max","3600"),3)
     assert ckp_boundary["status"]=="failed" and ckp_boundary["points"][0]["error"]
     nozzle_text=job(nozzle_input,*nozzle_args,"--dos-output")

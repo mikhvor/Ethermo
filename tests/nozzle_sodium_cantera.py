@@ -35,13 +35,17 @@ def equilibrium(t, p):
     k = (p/1.e5)*math.exp(2*g("Na")-g("Na2"))
     r = sodium/argon
     gas = 2*r/(1+r+math.sqrt((1+r)**2+4*(2+r)*k*r))
-    saturation = (1.e5/p)*math.exp(g("Na(L)")-g("Na"))
+    # Never extrapolate the liquid fit into the hotter chamber.
+    available = t <= species["Na(L)"].thermo.max_temp
+    saturation = (1.e5/p)*math.exp(g("Na(L)")-g("Na")) if available else math.inf
     x = min(gas, saturation)
     y = k*x*x
     total = argon/(1-x-y)
     liquid = sodium-total*(x+2*y)
     assert liquid >= -1.e-11
-    amounts = {"Ar": argon, "Na": total*x, "Na2": total*y, "Na(L)": max(liquid, 0.)}
+    amounts = {"Ar": argon, "Na": total*x, "Na2": total*y}
+    if available:
+        amounts["Na(L)"] = max(liquid, 0.)
     h = sum(n*species[name].thermo.h(t)/1000 for name, n in amounts.items())
     s = sum(n*species[name].thermo.s(t)/1000 for name, n in amounts.items())
     s -= R*sum(n*math.log(n*p/(total*1.e5)) for name, n in amounts.items() if name != "Na(L)")
@@ -120,6 +124,6 @@ def check(inlet):
 
 
 if __name__ == "__main__":
-    for inlet in (1000, 1010, 1020, 1030, 1050, 1100, 1200, 1220, 1300):
+    for inlet in (1000, 1010, 1020, 1030, 1050, 1100, 1200, 1220, 1300, 2301, 3500):
         check(inlet)
     print("Ar/Na equilibrium nozzle agrees with analytic vapor balances and Cantera thermochemistry")

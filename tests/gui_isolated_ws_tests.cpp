@@ -159,6 +159,17 @@ void check_condensed_outlets(HWND window) {
     require(wet.at("volume_model").text=="gas_only_condensed_volume_ignored" &&
             std::abs(wet.at("temperature_K").number-962.429)<.01,
             "GUI failed to retain the outlet after condensation");
+    const auto hot=run(L"<Noion>P=.2,T=2301,DOTH=KP,2,(90%Ar),(10%Na);");
+    const auto& hot_sections=hot.object.at("nozzle").object.at("sections").array;
+    require(hot_sections.size()==2 &&
+            std::abs(hot_sections[1].object.at("exit_state").object.at("temperature_K").number-782.547)<.01,
+            "GUI lost the cold solution after the inactive liquid table edge");
+    const auto dense=run(L"<Noion>P=146,T=2301,PA=145.9,140,145.95,(90%Ar),(10%Na);");
+    const auto& high_p=dense.object.at("nozzle_condition_results").array;
+    require(high_p.size()==3 && high_p[0].object.at("section_index").number==0 &&
+            high_p[1].object.at("error").text.find("2300")!=std::string::npos &&
+            high_p[2].object.at("section_index").number==1,
+            "GUI lost the warm sections at a finite phase jump");
 }
 
 void write_fixture(TestSandbox& sandbox, const std::filesystem::path& path, const std::string& bytes) {

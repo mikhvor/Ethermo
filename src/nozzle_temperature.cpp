@@ -1,4 +1,5 @@
 #include "nozzle_temperature.hpp"
+#include "nozzle_condensed.hpp"
 #include "flow_fixed.hpp"
 #include "nozzle_frozen.hpp"
 #include "mx_ps.hpp"
@@ -45,7 +46,13 @@ State search(FrozenSearch& report,const Input& input,const std::vector<Species>&
     const auto check=[&]{if(input.budget)input.budget->checkpoint();};
     check();
     std::set<double> starts{input.minimum_K};
-    for(const auto& name:detail::flow_products(input.candidates,input.fixed_species,data)) {
+    const NozzlePhaseEdge* cooling=nullptr;
+    if constexpr(std::is_same_v<State,PSResult>) {
+        cooling=report.cooling_edge;
+        if(cooling && input.minimum_K>cooling->state.temperature_K)cooling=nullptr;
+    }
+    const auto& products=cooling ? cooling->candidates : input.candidates;
+    for(const auto& name:detail::flow_products(products,input.fixed_species,data)) {
         check();
         const auto& row=find_species(data,name);
         for(const auto& fit:row.intervals) {
@@ -53,7 +60,7 @@ State search(FrozenSearch& report,const Input& input,const std::vector<Species>&
                 starts.insert(fit.minimum_K);
             // The final temperature of a species still belongs to it. When
             // two phases meet there, both are available at that point only.
-            if(changing_species && fit.maximum_K>=input.minimum_K && fit.maximum_K<input.maximum_K &&
+            if((changing_species || cooling) && fit.maximum_K>=input.minimum_K && fit.maximum_K<input.maximum_K &&
                !thermo_interval_at(row,std::nextafter(fit.maximum_K,input.maximum_K)))
                 starts.insert(std::nextafter(fit.maximum_K,input.maximum_K));
         }
@@ -73,6 +80,7 @@ State search(FrozenSearch& report,const Input& input,const std::vector<Species>&
         check();
         auto q=input;
         q.minimum_K=*it;
+        if(cooling && q.minimum_K<=cooling->state.temperature_K)q.candidates=cooling->candidates;
         if(std::next(it)!=starts.end())
             q.maximum_K=std::nextafter(*std::next(it),q.minimum_K);
         std::optional<State> root;

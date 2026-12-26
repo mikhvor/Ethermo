@@ -5,6 +5,7 @@
 namespace ethermo {
 // The ordinary P,S solver retains fixed gases in every equilibrium probe.
 PSResult solve_fixed_nozzle_ps(PSRequest,const std::vector<Species>&,InverseDomain);
+struct NozzlePhaseEdge;
 struct FrozenPathCondensate final : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
@@ -22,6 +23,7 @@ struct FrozenSearch {
     // all compatible phases agrees on the path from the chamber.
     void check_gas_path(NozzleRequest,const NozzleResult&,const std::vector<Species>&,
                         const Selection& select,bool automatic_bounds,bool throat,double* frozen_sound=nullptr);
+    const NozzlePhaseEdge* cooling_edge{}; // Valid for this chamber and all its pressure probes.
     bool allow_condensation{}; // A gas inlet may reach saturation before the selected section.
     bool incomp_overlay{}; // Incomp END only, after the composition freezes.
     const char* mode_label{"Frex"};
