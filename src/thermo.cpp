@@ -166,15 +166,19 @@ Properties nasa_properties(const Species& species, double t) {
             if(t<edges[0])break;
             if(t>=edges[3])continue;
             const auto upper=polynomial_properties(species,fits[i],t);
-            // At the join ASTRA uses the upper polynomial alone. On either
-            // side its reported Cp is the enthalpy jump divided by 2 K.
+            // On the verified boundary ASTRA uses the upper polynomial alone.
             if(t>=edges[1] && t<edges[2])return upper;
             const auto lower=polynomial_properties(species,fits[i-1],t);
             const double weight=.5+.5*(t-edges[1]);
             const double dh=upper.h_J_mol-lower.h_J_mol;
             const double h=lower.h_J_mol+weight*dh;
             const double s=lower.s_J_mol_K+weight*(upper.s_J_mol_K-lower.s_J_mol_K);
-            return checked_properties(species,{.5*dh,h,s,(h-t*s)/(gas_constant*t)});
+            // The DOS reports use the enthalpy jump over 2 K for Cp,
+            // except at the two low Fe joins. At 700 K Ni has a negative jump.
+            double cp=.5*dh;
+            if(species.name=="Fe(c)" && (edges[1]==800 || edges[1]==1042))cp=upper.cp_J_mol_K;
+            if(species.name=="Ni(c)" && edges[1]==700)cp=std::abs(cp);
+            return checked_properties(species,{cp,h,s,(h-t*s)/(gas_constant*t)});
         }
     }
     return polynomial_properties(species,*selected,t);

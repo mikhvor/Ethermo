@@ -445,6 +445,57 @@ void check_isolated_transitions(const std::filesystem::path& path,const std::str
     }
 }
 
+void check_condensed_transitions(const std::filesystem::path& path,const std::string& bytes) {
+    // DOSBox P,T series at the join and 0.25 K to either side. The Ag
+    // middle input is the decimal just below its binary32 join.
+    struct Case {
+        const char* formula;
+        std::size_t slot;
+        double t;
+        std::array<double,3> cp;
+    };
+    for(const auto& item:{
+            Case{"Cu",1398,1358,{63685.9,517.77,63685.8}},
+            Case{"Ni",569,631,{942.763,594.347,945.263}},
+            Case{"Ni",570,700,{1307.55,523.651,1310.35}},
+            Case{"Ni",1579,1728,{87136.7,606.055,87137.7}},
+            Case{"Fe",1458,800,{613.999,614.021,614.057}},
+            Case{"Fe",1459,1042,{873.482,872.079,870.683}},
+            Case{"Fe",1460,1184,{4902.29,572.696,4884.45}},
+            Case{"Fe",1461,1665,{4600,646.161,4607.95}},
+            Case{"Fe",1462,1809,{72242.3,697.17,72251.3}},
+            Case{"SiO2",803,848,{1986.08,821.426,1953.71}},
+            Case{"SiO2",804,1200,{9666.62,852.654,9667.43}},
+            Case{"SiO2",805,1996,{40195.1,955.014,40211.7}},
+            Case{"Mn",1621,1000,{11815.6,616.638,11809.3}},
+            Case{"Mn",1622,1360,{11805,693.287,11820.3}},
+            Case{"Mn",1623,1410,{10225.8,714.32,10231}},
+            Case{"Mn",1624,1517,{74419.4,724.556,74421.4}},
+            Case{"Ag",1442,1235.07995605,{37349.9,37351.7,37353.5}}}) {
+        const std::string formula=item.formula;
+        std::ostringstream input;
+        input<<std::setprecision(17)<<"<Noion>P=.1,T="<<item.t-.25<<','<<item.t<<','<<item.t+.25
+             <<(formula=="SiO2" ? ",(50%SiO2),(50%Ar);" : ",["+formula+"]=1,[Ar]=1;");
+        auto job=parse_dos(input.str());
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto grid=execute_dos(job,{},nasa_species());
+        for(std::size_t i=0;i<item.cp.size();++i) {
+            const auto& state=direct_state(grid.points.at(i));
+            // Small enthalpy jumps amplify rounding of the BAS fits in Cp.
+            const bool small_jump=(formula=="Ni" && item.t<=700) || (formula=="Fe" && item.t==1184);
+            const double tolerance=small_jump && i!=1 ? .002 : .00015;
+            check(std::abs(state.properties.frozen_heat_capacity_J_per_K/item.cp[i]-1)<tolerance,
+                  ("DOSBox condensed transition Cp mismatch at "+formula+" "+std::to_string(item.t)).c_str());
+        }
+        // The two Ni ranges occupy separate parts of the binary directory.
+        auto edited=bytes;
+        word(edited,item.slot,3,0x40a00000);
+        const auto changed=decode_astra_bas_index(edited,{job.elements},false,true);
+        check(matches_astra_bas_index(edited) && !find_species(changed.species,formula+"(c)").astra_transition_fits,
+              "unverified transition coefficients activated");
+    }
+}
+
 void check_nitrate_transitions(const std::filesystem::path& path) {
     const std::string feed=",(8.0045%N2H4O3),(91.9955%Ar),FIX=K*N2H4O3-1;";
     for(const auto* mode:{"<Noion>","<Ion>"}) {
@@ -6096,6 +6147,7 @@ void check_installed_catalog(const std::filesystem::path& path) {
     check(matches_astra_bas_peroxide_fit(bytes),"unexpected H2O2(c) coefficients");
     check(matches_astra_bas_nitrate_fits(bytes),"unexpected N2H4O3(c) coefficients");
     check_isolated_transitions(path,bytes);
+    check_condensed_transitions(path,bytes);
     check_nitrate_transitions(path);
     check_nosol_alkali(path);
     check_shock_bas(path);
