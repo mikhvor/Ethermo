@@ -63,6 +63,8 @@ examples/air-ion.inp
 examples/steam-ion.inp
 examples/steam-helium-step.inp
 examples/frex-hydrogen.inp
+examples/nozzle-argon-sodium.inp
+examples/frex-saturated-sodium.inp
 examples/shock-argon.inp
 examples/mx-mixtures.inp
 examples/carbon-argon-ion.inp
