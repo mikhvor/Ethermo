@@ -216,10 +216,20 @@ NoSolData make_nosol_data(const ElementVector& inventory, double minimum_K, cons
         }
         result.species.push_back(std::move(liquid));
     }
+    std::string missing;
+    std::size_t count = 0;
     for (std::size_t i = 0; i < element_count; ++i) {
         if (inventory[i] > 0 && std::none_of(result.species.begin(), result.species.end(),
-                [i](const Species& s) { return s.atoms[i] > 0; }))
-            fail(NoSolDataErrorKind::incomplete_coverage, "No remaining species for inventory element " + std::string(element_symbols[i]));
+                [i](const Species& s) { return s.atoms[i] > 0; })) {
+            if (count) missing += ", ";
+            ++count;
+            missing += element_symbols[i];
+        }
+    }
+    if (count) {
+        const std::string source = is_nasa_catalog(catalog) ? "В базе NASA" : "В выбранной базе";
+        fail(NoSolDataErrorKind::incomplete_coverage, source + " нет подходящих газов или жидкостей " +
+             (count == 1 ? "с элементом " : "с элементами ") + missing + ".");
     }
     return result;
 }

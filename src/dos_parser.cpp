@@ -761,9 +761,10 @@ static void validate_selected_ions(const ElementVector& atoms,double t,const std
         }
         const auto it=std::find_if(supported.begin(),supported.end(),[&](const auto& entry){return element_symbols[i]==entry.first;});
         if(it==supported.end()) {
-            std::string message="Ionized thermodynamic data unavailable for element "+std::string(element_symbols[i]);
-            if(require_atomic_ions && is_nasa_catalog(catalog))
-                message+=". Во встроенной базе NASA не хватает данных для ионизации. Для обычного расчёта проверьте установку ASTRA.BAS рядом с программой.";
+            const bool nasa=require_atomic_ions && is_nasa_catalog(catalog);
+            std::string message=nasa ? "Во встроенной базе NASA не хватает" : "Не хватает";
+            message+=" данных для ионизации элемента "+std::string(element_symbols[i])+".";
+            if(nasa)message+=" Для обычного расчёта проверьте установку ASTRA.BAS рядом с программой.";
             throw std::runtime_error(message);
         }
         // A user may intentionally exclude this individual ion via ASTRA DEL.

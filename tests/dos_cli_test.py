@@ -6925,6 +6925,16 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     result = job("<Noion>P=.1,T=3000,[H]=2,[O]=1;", "--temperature", "3000")
     assert result.returncode == 2 and not result.stdout and result.stderr
 
+    # All uncovered elements belong to this composition only.
+    missing = "В базе NASA нет подходящих газов или жидкостей с элементами As, Se."
+    no_model = job("<Noion<NoSol>P=.1,T=1000,(20%Se),(20%As),(60%Ar);")
+    assert no_model.returncode == 2 and missing in no_model.stderr.decode("utf-8")
+    grid = parsed(job("<Noion<NoSol>P=.1,T=1000,(N0%Se),(N0%As),(N1%He),(60%Ar),N0=20,0,N1=0,40;"), 3)
+    bad_row, good_row = grid["points"]
+    assert bad_row["status"] == "error" and missing in bad_row["error"]
+    assert good_row["status"] == "ok" and set(good_row["candidates"]) == {"He", "Ar"}
+    no_cation = parsed(job("<Ion<NoSol>P=.1,T=1000,(20%Fe),(80%Ar);"), 3)
+    assert "для ионизации элемента Fe" in no_cation["points"][0]["error"]
     # NoSol transforms a private catalog; the next ordinary calculation still
     # uses the original solid data. NASA has no matching C(L).
     sodium="<Noion>P=.1,T=300,(100%Na);"
