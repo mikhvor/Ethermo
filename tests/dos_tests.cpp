@@ -1642,6 +1642,17 @@ static void verify_two_axis_step(const std::vector<Species>& data) {
     const auto exact=parse_dos("<Noion<InTE<Step>T=1200,1300,P=10,-.01,.01,[Ne]=1;");
     check(exact.values2.size()==1000 && exact.values2.back()==.01*.0980665 &&
           dos_composition_point_limit(exact)==2000,"exact decimal pressure endpoint before unit conversion");
+    // DOS ASTRA stops after 20 characters. Ethermo keeps the complete
+    // literal without adding a warning or losing the last digit.
+    const auto normal=parse_dos("<Noion>P=.1,T=3000,[Ar]=1;");
+    for(const int zeros:{16,17}) {
+        const auto padded=parse_dos("<Noion>P=.1,T="+std::string(zeros,'0')+"3000,[Ar]=1;");
+        check(padded.temperature_K==3000 && padded.values==normal.values && padded.warnings==normal.warnings,
+              "long temperature was truncated or produced an extra warning");
+    }
+    const auto list=parse_dos("<Noion>P=.1,T=500,600,700,800,900,1000,1100,1200,1300,1400,1500,[Ar]=1;");
+    check(list.values.size()==11 && list.values.front()==500 && list.values.back()==1500,
+          "eleventh temperature in a DOS list was dropped");
     // Resuming T after the P increment must not replace the exact step literal.
     const auto alternating=parse_dos("<Noion<InTE<Step>T=1200,P=10,-.01,T=1300,P=.01,[Ne]=1;");
     check(alternating.axis=="T" && alternating.values==exact.values && alternating.axis2=="P" &&
