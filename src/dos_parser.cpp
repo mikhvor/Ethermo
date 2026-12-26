@@ -1153,9 +1153,14 @@ bool supports_dos_composition_grid(const DosJob& job) {
     return independent_dos_axes(job,false);
 }
 
+bool valid_shock_target(const DosJob& job,double initial_MPa,double target) {
+    return job.shock_final_pressure_MPa ? target*1e6>initial_MPa*1e6 && std::isfinite(target*1e6)
+                                        : target>0 && std::isfinite(target);
+}
 bool supports_shock_grid(const DosJob& job) {
     if(!job.shock || !job.hp || job.tv || job.uv || job.ps || job.vs ||
-       job.step || job.composition_points.size()>1)return false;
+       job.step || job.composition_points.size()>20 ||
+       bool(job.shock_final_pressure_MPa)==bool(job.shock_velocity_m_s))return false;
     const bool fuel=!job.fuel_points.empty();
     if(fuel) {
         if(!job.fuel || !job.oxidizer || !job.composition_points.empty() || !job.components.empty() ||
@@ -1163,27 +1168,44 @@ bool supports_shock_grid(const DosJob& job) {
     } else if(job.fuel || job.oxidizer || !job.fuel_thermal_axis.empty() || !job.fuel_thermal_values.empty())return false;
     const auto& first=fuel?job.fuel_thermal_axis:job.axis;
     const auto& values1=fuel?job.fuel_thermal_values:job.values;
-    if(first.empty())return values1.empty() && job.axis2.empty() && job.values2.empty();
-    if(first==job.axis2)return false;
+    if(first.empty() ? !job.axis2.empty() : first==job.axis2)return false;
+    if(!job.shock_third_axis.empty() && (job.shock_third_axis==first || job.shock_third_axis==job.axis2 ||
+       (job.shock_third_axis=="I")!=job.shock_third_i))return false;
     const bool complete=fuel ? (job.fuel->energy_kJ_kg && job.oxidizer->energy_kJ_kg) :
         (!job.components.empty() && std::all_of(job.components.begin(),job.components.end(),
             [](const auto& c){return c.enthalpy_kJ_kg.has_value();}));
     if(job.shock_third_i && (first=="I" || job.axis2=="I"))return false;
     if(complete && !job.shock_third_i && (!job.axis2.empty() || first=="I"))return false;
+    double minimum_pressure=job.pressure_MPa;
     const auto valid=[&](const std::string& axis,const std::vector<double>& values) {
+        if(axis.empty())return values.empty();
         if(values.size()<2 || values.size()>256)return false;
-        if(axis=="P")return values.front()==job.pressure_MPa &&
-            std::all_of(values.begin(),values.end(),[&](double v){
-                return v>0 && std::isfinite(v*1e6) && (!job.shock_final_pressure_MPa || v<*job.shock_final_pressure_MPa);
-            });
+        if(axis=="P") {
+            minimum_pressure=*(std::min_element)(values.begin(),values.end());
+            return values.front()==job.pressure_MPa && std::all_of(values.begin(),values.end(),
+                [](double v){return v>0 && std::isfinite(v*1e6);});
+        }
         if(axis=="I")return values.front()==job.enthalpy_kJ_kg &&
             std::all_of(values.begin(),values.end(),[](double v){return std::isfinite(v*1000);});
         if(axis=="V")return values.front()==job.volume_m3_kg &&
             std::all_of(values.begin(),values.end(),[](double v){return v>0 && std::isfinite(v);});
         return false;
     };
-    return valid(first,values1) && (job.axis2.empty() ? job.values2.empty() :
-           valid(job.axis2,job.values2) && values1.size()<=256/job.values2.size());
+    if(!valid(first,values1) || !valid(job.axis2,job.values2) || !valid(job.shock_third_axis,job.shock_third_values))return false;
+    auto remaining=dos_composition_point_limit(job);
+    for(const auto count:{values1.size(),job.values2.size(),job.composition_points.size(),job.fuel_points.size()})
+        if(count)remaining/=count;
+    if(!remaining)return false;
+    const double target=job.shock_final_pressure_MPa?*job.shock_final_pressure_MPa:*job.shock_velocity_m_s;
+    if(job.shock_targets.empty())return valid_shock_target(job,minimum_pressure,target);
+    // A bad pair is a point error. Reject the job only when no combination
+    // of the independent lists can satisfy the shock condition.
+    return job.shock_targets.size()>=2 && job.shock_targets.front()==target &&
+        std::all_of(job.shock_targets.begin(),job.shock_targets.end(),[&](double value){
+            return std::isfinite(job.shock_final_pressure_MPa ? value*1e6 : value);
+        }) && std::any_of(job.shock_targets.begin(),job.shock_targets.end(),[&](double value){
+            return valid_shock_target(job,minimum_pressure,value);
+        });
 }
 
 bool supports_nozzle_grid(const DosJob& job) {
@@ -1296,7 +1318,14 @@ static std::size_t input_point_limit(const DosJob& job) {
 }
 
 std::size_t dos_composition_point_limit(const DosJob& job) {
-    const auto limit=input_point_limit(job);
+    auto limit=input_point_limit(job);
+    if(job.shock) {
+        // Reserve both inner dimensions before expanding compositions,
+        // primary axes and any replaced input energy. Divide to avoid overflow.
+        limit=256;
+        if(!job.shock_third_values.empty())limit/=job.shock_third_values.size();
+        if(!job.shock_targets.empty())limit/=job.shock_targets.size();
+    }
     if(!job.energy_series_override)return limit;
     const auto energies=job.energy_series_override->requested_values_kJ_kg.size();
     // Step counts the full input grid, even though the solver visits only
@@ -1391,7 +1420,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     std::set<std::string> keys; std::vector<std::pair<std::string,std::vector<double>>> state;
     std::array<std::string,3> step_literals;
     ElementVector raw{}; std::vector<ElementVector> formulas; std::vector<double> alphas;
-    std::optional<double> shock_pressure,shock_velocity; std::vector<std::optional<double>> nozzle_conditions;
+    std::vector<std::optional<double>> nozzle_conditions;
     std::array<std::optional<std::vector<double>>,10> variables{};
     std::vector<std::pair<size_t,unsigned>> mole_variables;
     std::vector<size_t> exclusion_positions;
@@ -1698,21 +1727,17 @@ DosJob Parser::parse(const AstraHeader* catalog) {
                 continue;
             }
             if(key=="PA" || key=="FOTH" || key=="DOTH" || key=="PS" || key=="WS") {
-                const bool first=keys.insert(key).second;
+                keys.insert(key);
                 if(key=="PS" || key=="WS") {
-                    const auto single=[&](){fail("В режиме Shock укажите одно значение "+key+
-                        ". Для следующего значения используйте отдельное задание.");};
-                    if(!first) {pos=key_start;single();}
-                    const double value=number();
-                    if(!(value>0))fail(key=="PS"?"pressure must be positive":"shock velocity must be positive");
-                    if(peek()==',') {
+                    if(keys.count("PS") && keys.count("WS"))fail("Shock requires exactly one of PS or WS");
+                    for(;;) {
+                        if(j.shock_targets.size()>=256)fail("too many shock targets");
+                        j.shock_targets.push_back(number());
+                        if(peek()!=',')break;
                         const auto comma=pos++;
                         const char c=peek();
-                        if(digit(c) || c=='+' || c=='-' || c=='.')single();
-                        pos=comma;
+                        if(!digit(c) && c!='+' && c!='-' && c!='.') {pos=comma;break;}
                     }
-                    if(key=="PS")shock_pressure=value;
-                    else shock_velocity=value;
                 } else {
                     if(keys.count("PA")+keys.count("FOTH")+keys.count("DOTH")>1)fail("PA, FOTH and DOTH are mutually exclusive");
                     if(key=="FOTH")j.nozzle_ratio_kind=DosNozzleRatioKind::area;
@@ -1777,6 +1802,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     // The following table determines whether the job actually contains ions.
     if(table_header)j.ionized=false;
     const bool pt=keys.count("P")&&keys.count("T"), pi=keys.count("P")&&keys.count("I"), vt=keys.count("V")&&keys.count("T"), vu=keys.count("V")&&keys.count("U"), ps=keys.count("P")&&keys.count("S"), vs=keys.count("V")&&keys.count("S");
+    const bool shock_pressure=keys.count("PS")!=0,shock_velocity=keys.count("WS")!=0;
     if(j.shock) {
         if(state.size()!=3 || !keys.count("P") || !keys.count("I") || !keys.count("V") || (bool(shock_pressure)==bool(shock_velocity)) || !nozzle_conditions.empty())
             fail("Shock requires P,I,V and exactly one of PS or WS");
@@ -1859,8 +1885,8 @@ DosJob Parser::parse(const AstraHeader* catalog) {
         // A nozzle consumes the same normalized chamber feed as an
         // ordinary P,T or P,I grid, independently of the outlet list.
         const bool nozzle_series=chamber_grid && !fuel_input;
-        if(!nozzle_series && (!plain_state || (!ordinary_dos_mode(j) && !phase_series)))
-            fail("N: мольная серия доступна в обычном расчёте, MX, NoSol и сопле с P,T или P,I.");
+        if(!j.shock && !nozzle_series && (!plain_state || (!ordinary_dos_mode(j) && !phase_series)))
+            fail("N: мольная серия доступна в обычном расчёте, MX, NoSol, Shock и сопле с P,T или P,I.");
     }
     if(elements_used && components_used) {
         if(!ordinary_portions)fail("mixed element and mass inputs require an ordinary state");
@@ -1924,12 +1950,6 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     if(j.shock || !nozzle_conditions.empty()) {
         if(!j.fixed_species.empty() || !j.mixtures.empty())
             fail("Shock and nozzle do not support FIX or MX");
-        if(j.shock && composition_count>1)
-            fail("Shock: укажите один состав N.");
-        // In Shock the first two initial coordinates are independent lists.
-        // Never silently discard earlier values of a third list.
-        if(j.shock && state[2].second.size()!=1)
-            fail("Shock: укажите списки в первых двух параметрах P, I, V. Для третьего задайте одно значение.");
         if(!j.shock && !(pt||pi))fail("PA requires P,T or P,I");
     }
     if(!table_header && !j.ionized && has_charged_fix(j))fail("charged FIX requires Ion model");
@@ -2046,8 +2066,23 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     }
     j.tv=vt; j.uv=vu; j.ps=ps; j.vs=vs;
     for(const auto& x:state){double v=to_si(x.first,x.second.front());if(x.first=="P")j.pressure_MPa=v;else if(x.first=="T")j.temperature_K=v;else if(x.first=="V")j.volume_m3_kg=v;else if(x.first=="I"){j.hp=true;j.enthalpy_kJ_kg=v;}else if(x.first=="U")j.internal_energy_kJ_kg=v;else if(x.first=="S")j.entropy_kJ_kg_K=v;}
-    if(shock_pressure) {const double converted=to_si("P",*shock_pressure);if(!(converted>j.pressure_MPa) || !(j.volume_m3_kg>0) || !std::isfinite(converted*1e6))fail("Shock requires PS>P>0 and V>0");j.shock_final_pressure_MPa=converted;}
-    if(shock_velocity) {if(!(j.volume_m3_kg>0))fail("Shock requires V>0");j.shock_velocity_m_s=*shock_velocity;}
+    if(j.shock) {
+        if(!(j.volume_m3_kg>0))fail("Shock requires V>0");
+        if(state[2].second.size()>1) {
+            j.shock_third_axis=state[2].first;
+            for(double value:state[2].second)j.shock_third_values.push_back(to_si(j.shock_third_axis,value));
+        }
+        if(shock_pressure) {
+            for(auto& value:j.shock_targets) {
+                value=to_si("P",value);
+                if(!std::isfinite(value*1e6))fail("PS cannot be converted to Pa");
+            }
+            j.shock_final_pressure_MPa=j.shock_targets.front();
+        } else j.shock_velocity_m_s=j.shock_targets.front();
+        if(j.shock_targets.size()==1)j.shock_targets.clear();
+        if(!j.shock_targets.empty() || !j.shock_third_values.empty() || composition_count>1)
+            j.warnings.push_back("Shock. Ethermo перебирает все сочетания значений и составы N. DOSBox может вывести только часть из них.");
+    }
     for(const auto& value:nozzle_conditions) {
         if(j.nozzle_ratio_kind) {j.nozzle_ratio_conditions.push_back(value);continue;}
         if(!value) {j.nozzle_conditions_MPa.push_back(std::nullopt);continue;}
@@ -2072,7 +2107,8 @@ DosJob Parser::parse(const AstraHeader* catalog) {
         if(axis=="S")for(double v:values)if(!std::isfinite(v*1000))fail("invalid series entropy value");
     };
     validate_series(j.axis,j.values);validate_series(j.axis2,j.values2);
-    if(composition_count>1 && two_axes && !supports_dos_composition_grid(j) && !supports_nozzle_grid(j))
+    if(j.shock)validate_series(j.shock_third_axis,j.shock_third_values);
+    if(!j.shock && composition_count>1 && two_axes && !supports_dos_composition_grid(j) && !supports_nozzle_grid(j))
         fail("two-axis composition grids require an ordinary state with independent axes");
     // Check exactly the same nested axes here and in execute_dos.
     if(fuel_input) {
@@ -2243,7 +2279,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     }
     for(double n:j.elements)if(!std::isfinite(n))fail("composition overflow");
     if(j.shock && !supports_shock_grid(j))
-        fail("Shock: проверьте значения P, I, V и условие PS > P для всех давлений.");
+        fail("Shock: проверьте P, I, V. Требуется хотя бы одна пара с PS > P или одно положительное WS.");
     if (has_tail) {
         // A text note belongs to the first complete ASTRA job in any
         // mode. Inbibl/Incomp records are parsed separately by parse_dos.

@@ -365,7 +365,16 @@ static void verify_fuel_series(const std::vector<Species>& data) {
         check(rejects_shock(grid),"Shock accepted nonfinite enthalpy in the second list");
         grid.values2.back()=700;
         grid.values.back()=.3;
-        check(rejects_shock(grid),"Shock accepted an initial pressure equal to PS");
+        const auto mixed_ps=execute_dos(grid,{},data);
+        check(mixed_ps.points.size()==4 && mixed_ps.points[0].shock_result && mixed_ps.points[1].shock_result &&
+              mixed_ps.points[2].shock_input_error && mixed_ps.points[3].shock_input_error,
+              "an invalid PS pair affected the wrong grid points");
+        auto invalid_target=parse_dos("<Noion<Shock>P=.1,I=600,V=2.5,3,PS=.3,.4,(100%Ar);");
+        invalid_target.shock_targets[1]=std::numeric_limits<double>::quiet_NaN();
+        check(rejects_shock(invalid_target),"Shock accepted nonfinite PS in a list");
+        invalid_target.shock_targets[1]=.4;
+        invalid_target.shock_third_values.front()=1.5;
+        check(rejects_shock(invalid_target),"Shock accepted an inconsistent V in the third list");
         auto upstream=parse_dos("<Noion<Shock>P=.1,I=600,V=2.5,PS=.3,(N0%C),(98%Ar),N0=2;");
         upstream.no_sol=true;
         const auto carbon=execute_dos(upstream,{},data);
@@ -1488,7 +1497,7 @@ static void verify_repeated_state_axes() {
     }
     const auto shock_pressure=parse_dos("<Noion<Shock>P=.1,I=1,V=.1,P=.2,WS=8000,(100%N2);");
     check(shock_pressure.axis=="P" && shock_pressure.values==std::vector<double>({.1,.2}),"repeated shock pressure");
-    rejected("<Noion<Shock>P=.1,I=1,V=.1,P=.2,PS=.2,(100%N2);","invalid repeated shock pressure");
+    rejected("<Noion<Shock>P=.3,I=1,V=.1,P=.2,PS=.2,(100%N2);","no valid repeated shock pressure");
     const auto volume=parse_dos("<Noion>T=1000,V=1,V=2,[He]=1;");
     check(volume.tv && volume.axis=="V" && volume.values==std::vector<double>({1,2}),"repeated volume");
     const auto thermal=parse_dos("<Noion>V=1,T=1500,1250,(100%H2O),VAR=series,T=1000;");

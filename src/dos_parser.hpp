@@ -99,6 +99,11 @@ struct DosJob {
     std::optional<double> freeze_temperature_K; // Tfr; 0 follows the default Frex behavior.
     std::optional<double> shock_final_pressure_MPa;
     std::optional<double> shock_velocity_m_s;
+    // Varying third initial coordinate and innermost PS (MPa) or WS (m/s).
+    // For a list the corresponding scalar above is its first value.
+    std::string shock_third_axis;
+    std::vector<double> shock_third_values;
+    std::vector<double> shock_targets;
     std::vector<double> nozzle_exit_pressures_MPa;
     std::vector<std::optional<double>> nozzle_conditions_MPa; // nullopt = KP, preserves input order.
     std::optional<DosNozzleRatioKind> nozzle_ratio_kind;
@@ -169,6 +174,7 @@ bool dos_species_compatible(const ElementVector& species_atoms, const ElementVec
 bool supports_dos_composition_grid(const DosJob&);
 bool supports_nozzle_grid(const DosJob&);
 bool supports_shock_grid(const DosJob&);
+bool valid_shock_target(const DosJob&,double initial_MPa,double target);
 double minimum_chamber_pressure(const DosJob&);
 double maximum_chamber_pressure(const DosJob&);
 // Compare in the solver's units. Distinct inputs in MPa may round to

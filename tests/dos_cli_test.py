@@ -3506,7 +3506,13 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert [p["status"] for p in bad_n]==["error","ok"] and len(bad_n[1]["nozzle"]["sections"])==1
     n_text=job(f"<Noion>P=.2,T=2000,PA=.1,{n_mixture};",*nozzle_args,"--dos-output")
     assert n_text.returncode==0 and "N0" in n_text.stdout.decode("utf-8")
-    assert job("<Noion<Shock>P=.1,I=1,V=1,WS=1000,(N0%N2),N0=100,50;",*nozzle_args).returncode==2
+    shock_n = "<Noion<Shock>P=.1,I=600,V=2.5,PS=.3,(N0%He),(80%Ar),N0=20,0,50;"
+    rows = parsed(job(shock_n), 3)["points"]
+    assert [p["composition"]["variables"]["N0"] for p in rows] == [20,0,50]
+    assert [set(p["candidates"]) for p in rows] == [{"Ar","He"},{"Ar"},{"Ar","He"}]
+    for n,p in zip([20,0,50], rows):
+        single = parsed(job(shock_n.replace("20,0,50",str(n))), 3 if n==50 else 0)["points"][0]
+        assert p["status"]==single["status"] and p["result"]==single["result"]
 
     # Each chamber has its own expansion. ASTRA visits the second axis first.
     chamber_src="<Noion>P=.2,.3,T=2000,2500,PA=.1,[Ar]=1;"
@@ -4303,6 +4309,44 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         overridden = parsed(job(source.replace("100%Ar","100%Ar[600]")),0)
         assert overridden["input"]["component_energy_override"]["requested_values"]==[600,700]
         assert [shock_solution(p) for p in overridden["points"]]==[shock_solution(p) for p in grid["points"][::2]]
+    # Third input and target vary inside the existing thermal grid.
+    # An invalid pressure pair or velocity is local to that combination.
+    for key, values, field in (("PS",(.3,.4),"shock_final_pressure_MPa"),("WS",(500,650),"shock_velocity_m_s")):
+        shock = f"<Shock<Noion>P=.1,I=600,V=2.5,3,{key}={values[0]},{key}={values[1]},(100%Ar);"
+        report = parsed(job(shock),0)
+        assert field not in report["input"] and "volume_m3_kg" not in report["input"]
+        assert len(report["points"])==4
+        for i,p in enumerate(report["points"]):
+            v, target = (2.5,3)[i//2],values[i%2]
+            assert p["parameters"] == {"V":v,key:target} and p[field]==target and p["volume_m3_kg"]==v
+            single = f"<Shock<Noion>P=.1,I=600,V={v},{key}={target},(100%Ar);"
+            assert p["result"] == parsed(job(single),0)["points"][0]["result"]
+        text = job(shock,"--dos-output").stdout.decode("utf8")
+        assert text.count("  "+key+" = ")==4 and text.count("  V = ")>=4
+        bad = f"<Shock<Noion>P=.1,I=600,V=2.5,{key}=0,{values[0]},-1,{values[1]},(100%Ar);"
+        mixed = parsed(job(bad),3)["points"]
+        assert [p["value"] for p in mixed] == [0,values[0],-1,values[1]]
+        assert [p["status"] for p in mixed] == ["error","ok","error","ok"]
+        assert [p.get("result") for p in mixed[1::2]] == [p["result"] for p in report["points"][:2]]
+    pairs = parsed(job("<Shock<Noion>P=.1,.3,I=600,V=2.5,PS=.2,.4,(100%Ar);"),3)["points"]
+    assert [p["status"] for p in pairs]==["ok","ok","error","ok"] and "PS" in pairs[2]["error"]
+    assert pairs[3]["parameters"]=={"P":.3,"PS":.4}
+    given_i = parsed(job("<Noion<Shock>P=.1,V=2.5,I=300,600,PS=.3,.4,(100%Ar[600]);"),0)["points"]
+    assert [p["initial_enthalpy_kJ_kg"] for p in given_i]==[300,300,600,600]
+    assert abs(given_i[0]["result"]["tp_result"]["temperature_K"]-1563.66)<.02
+    # A row without C must neither disable C(L) for later rows nor
+    # inherit their model limits. Check both direct and segmented WS.
+    for target in ("PS=.3","WS=500"):
+        source=f"<Noion<Shock<NoSol>P=.1,I=600,V=2.5,{target},(N0%C),(80%Ar),N0=0,2;"
+        plain, carbon=parsed(job(source),3)["points"]
+        assert plain["status"]=="ok" and plain["candidates"]==["Ar"]
+        assert carbon["status"]=="partial" and "C(L)" in carbon["candidates"] and "C(gr)" not in carbon["candidates"]
+        assert carbon["result"]==parsed(job(source.replace("N0=0,2","N0=2")),3)["points"][0]["result"]
+        table=(f"<Noion<Shock<Inbibl>P=.1,I=600,V=2.5,{target},(N0%He),(80%Ar),N0=0,2;\n"
+               "He,200,6000,40,5,0,0,0,0,0,0;\nAr,200,6000,40,5,0,0,0,0,0,0;\nENDEND")
+        plain, blend=parsed(job(table,"--candidates","He,Ar"),3)["points"]
+        assert plain["candidates"]==["Ar"] and set(blend["candidates"])=={"He","Ar"}
+        assert plain["status"]==blend["status"]=="ok"
     # The current ALPHA covers the entire pressure/enthalpy grid before
     # the next mixture. N and ALPHA energy overrides leave pressure intact.
     for condition, expected, weighted, n_targets in (

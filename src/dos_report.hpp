@@ -67,6 +67,8 @@ struct DosPoint {
     std::optional<double> value;
     std::optional<double> value2;
     std::optional<double> value3; // ALPHA followed by two thermodynamic coordinates.
+    std::optional<double> shock_third,shock_target; // Only for varying coordinates.
+    bool shock_input_error{}; // Changing the catalog cannot repair an invalid combination.
     std::optional<ElementVector> input_elements;
     std::optional<double> oxidizer_fuel_ratio;
     std::optional<CommandOutput> output;

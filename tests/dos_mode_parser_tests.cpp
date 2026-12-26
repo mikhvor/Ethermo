@@ -31,9 +31,11 @@ static void check_assignment_diagnostics(){
        std::any_of(missing.warnings.begin(),missing.warnings.end(),[](const auto& w){return w.find("Использовано заданное I")!=std::string::npos;}),
        "incomplete NoSol enthalpies lost the requested I values or warning");
  const std::string shock="<Noion<Shock>P=.1,I=600,V=2.5,";
- expect(shock+"PS=.3,\r\n .4,(100%Ar);","line 2, column 2: В режиме Shock укажите одно значение PS");
- expect(shock+"WS=500,600,(100%Ar);","одно значение WS");
- expect(shock+"PS=.3,PS=.4,(100%Ar);","одно значение PS");
+ for(const auto* values:{"PS=.3,\r\n .4,","PS=.3,PS=.4,"})
+    check(parse_dos(shock+values+"(100%Ar);").shock_targets==std::vector<double>({.3,.4}),"Shock PS list lost");
+ check(parse_dos(shock+"WS=500,600,WS=700,(100%Ar);").shock_targets==std::vector<double>({500,600,700}),"Shock WS list lost");
+ expect(shock+"WS=0,-1,(100%Ar);","положительное WS");
+ expect(shock+"PS=0,.1,(100%Ar);","PS > P");
  check(parse_dos(shock+"PS=.3,(100%Ar),;").shock_final_pressure_MPa==.3,"Shock field separator lost");
 }
 static void check_trailing_commas(){
@@ -416,7 +418,8 @@ int main(){try{
  const auto alpha_grid=parse_dos("<Noion<Shock>P=.1,I=0,2,V=1,WS=1,FUEL=(H2),OX=(O2),ALPHA=1;");
  check(alpha_grid.fuel_thermal_axis=="I" && alpha_grid.fuel_thermal_values==std::vector<double>{0,2},
        "Shock with one ALPHA lost the enthalpy list");
- reject("<Noion<Shock>P=.1,.3,I=0,2,V=1,PS=.3,FUEL=(H2),OX=(O2),ALPHA=1;");
+ check(supports_shock_grid(parse_dos("<Noion<Shock>P=.1,.3,I=0,2,V=1,PS=.3,FUEL=(H2),OX=(O2),ALPHA=1;")),
+       "a bad PS pair blocked the valid ALPHA states");
  reject("<Noion<Shock<Step>P=.1,I=1,1,129,V=1,WS=1,FUEL=(H2[900]),OX=(O2[600]),ALPHA=.5,1;");
  reject("<Noion<Shock>P=.1,I=0,V=1,WS=1,FUEL=(H2),OX=(O2),ALPHA=1,(N0%Ar),N0=1;");
  reject("<Noion<Shock>P=.1,I=0,V=1,WS=1,FUEL=(H2),OX=(O2),ALPHA=1,FIX=H2-.1;");
@@ -473,12 +476,24 @@ int main(){try{
  check(volume_grid.axis=="V" && volume_grid.values==std::vector<double>{2.5,3} && volume_grid.axis2.empty() &&
        volume_grid.energy_series_override && volume_grid.enthalpy_kJ_kg==600,"Shock replaced volume with energy");
  for(const auto* x:{"<Shock>V=2.5,0,I=0,P=.1,PS=.3,[Ar]=1;","<Shock>P=.1,I=600,1e307,V=2.5,WS=500,[Ar]=1;",
-                    "<Shock>V=2,3,P=.1,.3,I=600,PS=.3,[Ar]=1;","<Shock>P=.1,.2,I=600,V=2.5,WS=500,(N0%Ar),N0=100,50;",
+                    "<Shock>V=2,3,P=.3,.4,I=600,PS=.3,[Ar]=1;","<Shock>P=.1,.2,I=600,V=2.5,0,WS=500,(N0%Ar),N0=100,50;",
                     "<Shock<Step>P=.1,I=0,1,256,V=2.5,WS=500,[Ar]=1;"})reject(x);
+ // 2 pressures x 4 energies x 2 volumes x 4 targets x 4 compositions.
+ const std::string shock_limits="<Noion<Shock<Step>P=.1,.2,I=100,100,400,V=2,3,PS=.3,.4,.5,.6,";
+ for(const auto* tail:{"(N0%Ar),N0=10,20,30,40;","(N0%Ar[600]),N0=10,20,30,40;",
+                       "FUEL=(H2),OX=(O2),ALPHA=.5,1,1.5,2;"}) {
+    const auto full=parse_dos(shock_limits+tail);
+    check(supports_shock_grid(full) && full.shock_third_axis=="V" &&
+          full.shock_third_values==std::vector<double>({2,3}) && full.shock_targets.size()==4,
+          "Shock lost a dimension at the 256-point limit");
+ }
+ reject(shock_limits+"(N0%Ar),N0=10,20,30,40,50;");
+ reject(shock_limits+"(N0%Ar[600]),N0=10,20,30,40,50;");
+ reject(shock_limits+"FUEL=(H2),OX=(O2),ALPHA=.5,1,1.5,2,2.5;");
  auto swt=parse_dos("<InTE<Shock>I=1,P=2,V=.1,WS=1500,(100%N2);");
  check(swt.shock && swt.shock_velocity_m_s && *swt.shock_velocity_m_s==1500 && std::abs(swt.enthalpy_kJ_kg-4.184)<1e-12 && std::abs(swt.pressure_MPa-.196133)<1e-12,"shock WS technical units");
- for(const auto* x:{"<Shock>P=1,I=0,V=1,WS=0,[N]=2;","<Shock>P=1,I=0,V=1,WS=-1,[N]=2;","<Shock>P=1,I=0,V=1,WS=1e999,[N]=2;","<Shock>P=1,I=0,V=1,WS=2,WS=3,[N]=2;","<Shock>P=1,I=0,V=0,WS=2,[N]=2;","P=1,T=1000,WS=2,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,WS=3,[N]=2;","<Shock>P=1,I=0,V=1,WS=3,PA=.1,[N]=2;","<Shock>P=1,2,I=0,V=1,2,WS=3,[N]=2;"})reject(x);
- for(const auto* x:{"<Shock>P=1,I=0,V=1,[N]=2;","<Shock>P=1,I=0,V=1,PS=.9,[N]=2;","<Shock>P=1,I=0,V=0,PS=2,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,WS=3,[N]=2;","P=1,T=1000,PS=2,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,PA=.1,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,PS=3,[N]=2;","<Shock>P=1,3,I=0,V=1,PS=3,[N]=2;","<Shock>P=1,V=1,PS=2,(100%N2[1]);","P=1,T=1000,PA=KPjunk,[N]=2;","P=1,T=1000,PA=KP,,[N]=2;","P=1,T=1000,PA=KP,.1,KP,.2,KP,.3,KP,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,PA=KP,[N]=2;","P=1,T=1000,PA=KP,FIX=N2-.1,[N]=2;","P=1,T=1000,PA=1,[N]=2;","P=1,T=1000,PA=0,[N]=2;","P=1,T=1000,PA=.1,.2,.3,.4,.5,.6,.7,[N]=2;","P=1,T=1000,PA=.1,MX1=k*Na,[Na]=1;","P=1,T=1000,PA=.1,FIX=N2-.1,[N]=2;","<Shock>P=1,I=0,V=1,WS=2,(N1%N2),N1=100,50;"})reject(x);
+ for(const auto* x:{"<Shock>P=1,I=0,V=1,WS=0,[N]=2;","<Shock>P=1,I=0,V=1,WS=-1,[N]=2;","<Shock>P=1,I=0,V=1,WS=1e999,[N]=2;","<Shock>P=1,I=0,V=1,WS=2,WS=,[N]=2;","<Shock>P=1,I=0,V=0,WS=2,[N]=2;","P=1,T=1000,WS=2,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,WS=3,[N]=2;","<Shock>P=1,I=0,V=1,WS=3,PA=.1,[N]=2;","<Shock>P=1,2,I=0,V=1,-2,WS=3,[N]=2;"})reject(x);
+ for(const auto* x:{"<Shock>P=1,I=0,V=1,[N]=2;","<Shock>P=1,I=0,V=1,PS=.9,[N]=2;","<Shock>P=1,I=0,V=0,PS=2,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,WS=3,[N]=2;","P=1,T=1000,PS=2,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,PA=.1,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,PS=,[N]=2;","<Shock>P=3,4,I=0,V=1,PS=3,[N]=2;","<Shock>P=1,V=1,PS=2,(100%N2[1]);","P=1,T=1000,PA=KPjunk,[N]=2;","P=1,T=1000,PA=KP,,[N]=2;","P=1,T=1000,PA=KP,.1,KP,.2,KP,.3,KP,[N]=2;","<Shock>P=1,I=0,V=1,PS=2,PA=KP,[N]=2;","P=1,T=1000,PA=KP,FIX=N2-.1,[N]=2;","P=1,T=1000,PA=1,[N]=2;","P=1,T=1000,PA=0,[N]=2;","P=1,T=1000,PA=.1,.2,.3,.4,.5,.6,.7,[N]=2;","P=1,T=1000,PA=.1,MX1=k*Na,[Na]=1;","P=1,T=1000,PA=.1,FIX=N2-.1,[N]=2;","<Shock>P=1,I=0,V=1,WS=2,(N1%N2),N0=100,50;"})reject(x);
  for(const std::string kind:{"FOTH","DOTH","PA"}) {
     const auto request="P=10,T=2000,"+kind+"=2,KP,"+kind+"=3,[Ar]=1;";
     const auto combined=parse_dos(request);
