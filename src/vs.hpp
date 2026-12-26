@@ -23,6 +23,7 @@ struct VSResult {
 // Gas-only by default. Ordinary DOS jobs may include pure condensed phases.
 // Volume always refers to the ideal gas. Input entropy reference must match.
 VSResult solve_vs(const VSRequest&, const std::vector<Species>&);
+VSResult solve_vs_segment(const VSRequest&,const std::vector<Species>&,InverseDomain);
 // Test/internal seam for a trusted built-in solver. Every probe uses evaluator.
 // An untrusted evaluator can forge KKT residuals; it is not independently
 // authenticated and must not be used to certify equilibrium.

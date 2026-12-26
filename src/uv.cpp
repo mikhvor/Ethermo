@@ -99,7 +99,8 @@ ElementVector check_ranges(const UVRequest& r,const std::vector<Species>& data) 
             if(range.minimum_K>covered)throw std::runtime_error("UV bracket crosses missing data for "+name);
             covered=std::max(covered,range.maximum_K);
         }
-        if(covered<r.maximum_K)throw std::runtime_error("UV bracket outside data range for "+name);
+        if(covered<r.maximum_K || (r.minimum_K==r.maximum_K && !thermo_interval_at(s,r.minimum_K)))
+            throw std::runtime_error("UV bracket outside data range for "+name);
     }
     return remaining;
 }
@@ -165,10 +166,11 @@ std::string quote(const std::string& value) {
     std::ostringstream o;o<<'"';for(unsigned char c:value) {if(c=='"'||c=='\\')o<<'\\'<<c;else if(c<32)o<<"\\u"<<std::hex<<std::setw(4)<<std::setfill('0')<<int(c)<<std::dec;else o<<c;}o<<'"';return o.str();
 }
 }
-UVResult solve_uv_with_evaluator(const UVRequest& r,const std::vector<Species>& data,const std::function<Result(double)>& eval,unsigned limit) {
+static UVResult solve_uv_impl(const UVRequest& r,const std::vector<Species>& data,const std::function<Result(double)>& eval,
+                              unsigned limit,InverseDomain domain) {
     checkpoint(r.budget);
     if(!std::isfinite(r.volume_m3)||r.volume_m3<=0 || !std::isfinite(r.internal_energy_J) ||
-       !std::isfinite(r.minimum_K)||!std::isfinite(r.maximum_K)||r.minimum_K<=0||r.maximum_K<=r.minimum_K)
+       !std::isfinite(r.minimum_K)||!std::isfinite(r.maximum_K)||r.minimum_K<=0||!valid_inverse_domain(domain,r.minimum_K,r.maximum_K))
         throw std::runtime_error("Invalid UV volume, internal energy or temperature bracket");
     if(!eval)throw std::runtime_error("UV requires TV evaluator");
     const auto remaining=check_ranges(r,data);
@@ -186,8 +188,6 @@ UVResult solve_uv_with_evaluator(const UVRequest& r,const std::vector<Species>& 
         checkpoint(r.budget);
         return checked;
     };
-    auto a=calc(lo),b=calc(hi);double fa=a.energy-r.internal_energy_J,fb=b.energy-r.internal_energy_J;
-    if(!std::isfinite(fa)||!std::isfinite(fb))throw std::runtime_error("Non-finite UV residual");
     auto finish=[&](Checked state,unsigned steps) {
         UVResult out;out.target_internal_energy_J=r.internal_energy_J;out.internal_energy_residual_J=state.energy-r.internal_energy_J;
         out.energy_scale_J=state.scale;out.tv_result=std::move(state.state);
@@ -212,12 +212,23 @@ UVResult solve_uv_with_evaluator(const UVRequest& r,const std::vector<Species>& 
         traces.report(out.warnings,out.tv_result);
         return out;
     };
-    const bool am=std::abs(fa)<=energy_tolerance*a.scale,bm=std::abs(fb)<=energy_tolerance*b.scale;
+    auto a=calc(lo);
+    double fa=a.energy-r.internal_energy_J;
+    if(!std::isfinite(fa))throw std::runtime_error("Non-finite UV residual");
+    const bool am=std::abs(fa)<=energy_tolerance*a.scale;
+    if(domain==InverseDomain::table_node) {
+        if(!am)throw InverseRootNotBracketed("UV internal energy root is not bracketed",{lo,hi,a.energy,a.energy});
+        return finish(std::move(a),0);
+    }
+    auto b=calc(hi);
+    double fb=b.energy-r.internal_energy_J;
+    if(!std::isfinite(fb))throw std::runtime_error("Non-finite UV residual");
+    const bool bm=std::abs(fb)<=energy_tolerance*b.scale;
     if(am&&bm)throw std::runtime_error("Ambiguous UV bracket: both endpoints match within tolerance");
     if(am)return finish(std::move(a),0);
     if(bm)return finish(std::move(b),0);
     if((fa>0&&fb>0)||(fa<0&&fb<0))
-        throw InverseBracketError("UV internal energy root is not bracketed",{lo,hi,a.energy,b.energy});
+        throw InverseRootNotBracketed("UV internal energy root is not bracketed",{lo,hi,a.energy,b.energy});
     for(unsigned i=1;i<=limit;++i) {
         checkpoint(r.budget);
         const double mid=lo+(hi-lo)/2;if(mid==lo||mid==hi)throw std::runtime_error("UV bracket exhausted without convergence");
@@ -228,8 +239,14 @@ UVResult solve_uv_with_evaluator(const UVRequest& r,const std::vector<Species>& 
     }
     throw std::runtime_error("UV iteration limit reached without convergence");
 }
+UVResult solve_uv_with_evaluator(const UVRequest& r,const std::vector<Species>& data,const std::function<Result(double)>& eval,unsigned limit) {
+    return solve_uv_impl(r,data,eval,limit,InverseDomain::interval);
+}
 UVResult solve_uv(const UVRequest& r,const std::vector<Species>& data) {
-    return solve_uv_with_evaluator(r,data,[&](double t) {
+    return solve_uv_segment(r,data,InverseDomain::interval);
+}
+UVResult solve_uv_segment(const UVRequest& r,const std::vector<Species>& data,InverseDomain domain) {
+    return solve_uv_impl(r,data,[&](double t) {
         Request q{t,0,r.element_moles,r.candidates,r.ionized,r.volume_m3};
         q.fixed_species=r.fixed_species;
         q.budget=r.budget;
@@ -237,7 +254,7 @@ UVResult solve_uv(const UVRequest& r,const std::vector<Species>& data) {
         q.allow_forced_zeros=r.allow_forced_zeros;
         q.allow_fixed_condensate_volume=r.allow_fixed_condensate_volume;
         return solve(q,data);
-    },200);
+    },200,domain);
 }
 std::string json(const UVResult& r) {
     std::ostringstream o;o<<std::setprecision(17)<<"{\"tv_result\":"<<json(r.tv_result)<<",\"target_internal_energy_J\":"<<r.target_internal_energy_J

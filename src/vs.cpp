@@ -42,14 +42,16 @@ void ranges(const Species& s,double lo,double hi) {
         if(a.minimum_K>covered)throw std::runtime_error("V,S bracket crosses missing data: "+s.name);
         covered=std::max(covered,a.maximum_K);
     }
-    if(covered<hi)throw std::runtime_error("V,S bracket outside data range: "+s.name);
+    if(covered<hi || (lo==hi && !thermo_interval_at(s,lo)))
+        throw std::runtime_error("V,S bracket outside data range: "+s.name);
 }
 struct Probe {Result result;double scale;};
 }
-VSResult solve_vs_with_evaluator(const VSRequest& r,const std::vector<Species>& data,const std::function<Result(double)>& evaluator,unsigned max_iterations) {
+static VSResult solve_vs_impl(const VSRequest& r,const std::vector<Species>& data,const std::function<Result(double)>& evaluator,
+                              unsigned max_iterations,InverseDomain domain) {
     check(r.budget);
     if(!std::isfinite(r.volume_m3)||r.volume_m3<=0||!std::isfinite(r.entropy_J_per_K)||
-       !std::isfinite(r.minimum_K)||!std::isfinite(r.maximum_K)||r.minimum_K<=0||r.maximum_K<=r.minimum_K||!evaluator)
+       !std::isfinite(r.minimum_K)||!std::isfinite(r.maximum_K)||r.minimum_K<=0||!valid_inverse_domain(domain,r.minimum_K,r.maximum_K)||!evaluator)
         throw std::runtime_error("Invalid V,S input");
     std::set<std::string> names;
     for(const auto& n:r.candidates) {check(r.budget);if(!names.insert(n).second)throw std::runtime_error("Duplicate V,S candidate: "+n);ranges(find_species(data,n),r.minimum_K,r.maximum_K);}
@@ -114,8 +116,7 @@ VSResult solve_vs_with_evaluator(const VSRequest& r,const std::vector<Species>& 
             throw std::runtime_error("V,S inner entropy verification failed");
         return Probe{std::move(value),scale};
     };
-    double lo=r.minimum_K,hi=r.maximum_K;auto a=probe(lo),b=probe(hi);
-    double fa=a.result.properties.entropy_J_per_K-r.entropy_J_per_K,fb=b.result.properties.entropy_J_per_K-r.entropy_J_per_K;
+    double lo=r.minimum_K,hi=r.maximum_K;
     auto finish=[&](Probe p,unsigned iterations) {
         const double t=p.result.temperature_K;
         const double delta=std::max((r.maximum_K-r.minimum_K)*1e-4,std::abs(t)*1e-7);
@@ -133,12 +134,28 @@ VSResult solve_vs_with_evaluator(const VSRequest& r,const std::vector<Species>& 
         traces.report(out.warnings,out.tv_result);
         return out;
     };
-    bool am=std::abs(fa)<=tolerance*a.scale,bm=std::abs(fb)<=tolerance*b.scale;
+    auto a=probe(lo);
+    const double sa=a.result.properties.entropy_J_per_K;
+    double fa=sa-r.entropy_J_per_K;
+    const bool am=std::abs(fa)<=tolerance*a.scale;
+    if(domain==InverseDomain::table_node) {
+        if(!std::isfinite(fa))throw std::runtime_error("Non-finite V,S residual");
+        if(!am)throw InverseRootNotBracketed("V,S entropy root is not bracketed",{lo,hi,sa,sa});
+        return finish(std::move(a),0);
+    }
+    auto b=probe(hi);
+    const double sb=b.result.properties.entropy_J_per_K;
+    double fb=sb-r.entropy_J_per_K;
+    const bool bm=std::abs(fb)<=tolerance*b.scale;
     if(am&&bm)throw std::runtime_error("Ambiguous V,S bracket");
     if(am)return finish(std::move(a),0);if(bm)return finish(std::move(b),0);
-    if(!(fa<0&&fb>0))
-        throw InverseBracketError("V,S entropy root is not bracketed by an increasing entropy curve",
-                                  {lo,hi,a.result.properties.entropy_J_per_K,b.result.properties.entropy_J_per_K});
+    if(!(fa<0&&fb>0)) {
+        const char* message="V,S entropy root is not bracketed by an increasing entropy curve";
+        const InverseEndpointValues ends{lo,hi,sa,sb};
+        if(std::isfinite(fa) && std::isfinite(fb) && ((fa>0&&fb>0)||(fa<0&&fb<0)))
+            throw InverseRootNotBracketed(message,ends);
+        throw InverseBracketError(message,ends);
+    }
     for(unsigned i=1;i<=max_iterations;++i) {
         check(r.budget);const double mid=lo+(hi-lo)/2;if(mid==lo||mid==hi)throw std::runtime_error("V,S bracket exhausted without convergence");
         auto p=probe(mid);double f=p.result.properties.entropy_J_per_K-r.entropy_J_per_K;
@@ -148,8 +165,14 @@ VSResult solve_vs_with_evaluator(const VSRequest& r,const std::vector<Species>& 
     }
     throw std::runtime_error("V,S iteration limit reached");
 }
+VSResult solve_vs_with_evaluator(const VSRequest& r,const std::vector<Species>& data,const std::function<Result(double)>& evaluator,unsigned max_iterations) {
+    return solve_vs_impl(r,data,evaluator,max_iterations,InverseDomain::interval);
+}
 VSResult solve_vs(const VSRequest& r,const std::vector<Species>& data) {
-    return solve_vs_with_evaluator(r,data,[&](double t) {
+    return solve_vs_segment(r,data,InverseDomain::interval);
+}
+VSResult solve_vs_segment(const VSRequest& r,const std::vector<Species>& data,InverseDomain domain) {
+    return solve_vs_impl(r,data,[&](double t) {
         Request q{t,0,r.element_moles,r.candidates,r.ionized,r.volume_m3};
         q.fixed_species=r.fixed_species;
         q.budget=r.budget;
@@ -157,7 +180,7 @@ VSResult solve_vs(const VSRequest& r,const std::vector<Species>& data) {
         q.allow_forced_zeros=r.allow_forced_zeros;
         q.allow_fixed_condensate_volume=r.allow_fixed_condensate_volume;
         return solve(q,data);
-    },200);
+    },200,domain);
 }
 std::string json(const VSResult& r) {
     std::ostringstream o;o.imbue(std::locale::classic());o<<std::setprecision(17)

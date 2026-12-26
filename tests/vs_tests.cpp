@@ -19,7 +19,11 @@ void run() {
     require(std::abs(got.entropy_residual_J_per_K)<1e-5,"V,S residual differs");
     ps.entropy_J_per_K=solve(Request{1500,0,tp.element_moles,tp.candidates,false,tp.volume_m3},data).properties.entropy_J_per_K;
     got=solve_vs(ps,data);require(got.tv_result.temperature_K==1500,"V,S lower endpoint");
-    ps.entropy_J_per_K=-1e9;reject([&]{solve_vs(ps,data);});
+    ps.entropy_J_per_K=-1e9;
+    bool interval_miss=false;
+    try {solve_vs(ps,data);}
+    catch(const InverseRootNotBracketed& e) {interval_miss=e.endpoints && e.endpoints->lower_SI>ps.entropy_J_per_K;}
+    require(interval_miss,"V,S did not report a verified interval miss");
     ps.entropy_J_per_K=expected.properties.entropy_J_per_K;ps.candidates.push_back("H2");reject([&]{solve_vs(ps,data);});ps.candidates.pop_back();
     ps.minimum_K=500;ps.maximum_K=7000;reject([&]{solve_vs(ps,data);});
     ps.minimum_K=1500;ps.maximum_K=2500;
@@ -94,6 +98,31 @@ void run() {
     require(std::any_of(fixed_mixed.warnings.begin(),fixed_mixed.warnings.end(),
             [](const auto& w){return w.find("Volume includes only ideal gas")!=std::string::npos;}),
             "V,S fixed condensate volume warning missing");
+    {
+        reject_with([&]{solve_vs_segment(full,{h,solid},InverseDomain::table_node);},"Invalid V,S input");
+        auto node=full;node.minimum_K=node.maximum_K=1200;
+        auto tabulated=solid;tabulated.intervals.front().minimum_K=1200;
+        auto point=tabulated.intervals.front();point.maximum_K=1200;point.coefficients[8]=10;
+        tabulated.astra_point_fits={point};
+        const std::vector<Species> table{h,tabulated};
+        // Only the tabulated point adds 10 R to the entropy of the fixed solid.
+        node.entropy_J_per_K+=10*gas_constant;
+        const auto result=solve_vs_segment(node,table,InverseDomain::table_node);
+        require(result.tv_result.temperature_K==1200 && result.temperature_bracket_K==std::array<double,2>{1200,1200} &&
+                result.iterations==0 && std::abs(result.entropy_residual_J_per_K)<1e-5 &&
+                result.tv_result.gas_only_condensed_volume_ignored,"V,S fixed condensate table node");
+        reject_with([&]{solve_vs(node,table);},"Invalid V,S input");
+        reject_with([&]{solve_vs_segment(node,table,InverseDomain::interval);},"Invalid V,S input");
+        reject_with([&]{solve_vs_with_evaluator(node,table,evaluate,200);},"Invalid V,S input");
+        node.entropy_J_per_K=full.entropy_J_per_K;
+        bool missed=false;
+        try {solve_vs_segment(node,table,InverseDomain::table_node);}
+        catch(const InverseRootNotBracketed& e) {
+            missed=e.endpoints && e.endpoints->lower_K==1200 && e.endpoints->upper_K==1200 &&
+                   e.endpoints->lower_SI==e.endpoints->upper_SI && e.endpoints->lower_SI>node.entropy_J_per_K;
+        }
+        require(missed,"V,S did not report a verified table node miss");
+    }
     auto inert=h;inert.name="N";inert.atoms={0,0,0,1};ideal={h,solid,inert};
     analytic.candidates={"H","H(s)","N"};analytic.ionized=false;analytic.element_moles[3]=1;
     Request condensed_tp{analytic.minimum_K,0,analytic.element_moles,analytic.candidates,false,analytic.volume_m3};

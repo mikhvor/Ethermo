@@ -94,6 +94,33 @@ int main(){try{
               std::abs(mixed.internal_energy_residual_J)<=1.00001e-8*mixed.energy_scale_J &&
               std::any_of(mixed.warnings.begin(),mixed.warnings.end(),[](const auto& w){return w.find("volume is neglected")!=std::string::npos;}),
               "fully fixed UV condensate volume model or energy");
+        {
+            reject([&]{solve_uv_segment(gas_volume,condensed,InverseDomain::table_node);},"UV node accepted an interval");
+            auto node=gas_volume;node.minimum_K=node.maximum_K=1000;
+            auto table=condensed;
+            auto& solid=table[1];solid.intervals.front().minimum_K=1000;
+            auto point=solid.intervals.front();point.maximum_K=1000;point.coefficients[7]=100;
+            solid.astra_point_fits={point};
+            // Only the tabulated point adds 100 R to the energy of the fixed solid.
+            node.internal_energy_J+=100*gas_constant;
+            const auto at_node=solve_uv_segment(node,table,InverseDomain::table_node);
+            check(at_node.tv_result.temperature_K==1000 && at_node.temperature_bracket_K==std::array<double,2>{1000,1000} &&
+                  at_node.uv_iterations==0 && std::abs(at_node.internal_energy_residual_J)<=1.00001e-8*at_node.energy_scale_J &&
+                  at_node.tv_result.gas_only_condensed_volume_ignored,"UV fixed condensate table node");
+            reject([&]{solve_uv(node,table);},"ordinary UV accepted a zero-width interval");
+            reject([&]{solve_uv_segment(node,table,InverseDomain::interval);},"UV interval accepted a node");
+            bool probed=false;
+            reject([&]{solve_uv_with_evaluator(node,table,[&](double){probed=true;return Result{};},200);},"UV evaluator accepted a node");
+            check(!probed,"UV evaluated a zero-width interval");
+            node.internal_energy_J=gas_volume.internal_energy_J;
+            bool missed=false;
+            try {solve_uv_segment(node,table,InverseDomain::table_node);}
+            catch(const InverseRootNotBracketed& e) {
+                missed=e.endpoints && e.endpoints->lower_K==1000 && e.endpoints->upper_K==1000 &&
+                       e.endpoints->lower_SI==e.endpoints->upper_SI && e.endpoints->lower_SI>node.internal_energy_J;
+            }
+            check(missed,"UV did not report a verified table node miss");
+        }
         auto without_gas=gas_volume;
         without_gas.fixed_species={{"H2",1}};
         without_gas.element_moles[*element_index("Ar")]=0;
@@ -197,7 +224,11 @@ int main(){try{
     UVRequest r{.1,1.5*gas_constant*1000,500,1500,{0,1,0,0},{"H"},false};
     auto invalid=r;invalid.volume_m3=0;reject([&]{solve_uv(invalid,ideal);},"zero volume accepted");
     invalid=r;invalid.volume_m3=std::numeric_limits<double>::quiet_NaN();reject([&]{solve_uv(invalid,ideal);},"NaN volume accepted");
-    invalid=r;invalid.internal_energy_J=1e15;reject([&]{solve_uv(invalid,ideal);},"unbracketed energy accepted");
+    invalid=r;invalid.internal_energy_J=1e15;
+    bool interval_miss=false;
+    try {solve_uv(invalid,ideal);}
+    catch(const InverseRootNotBracketed& e) {interval_miss=e.endpoints && e.endpoints->upper_SI<invalid.internal_energy_J;}
+    check(interval_miss,"UV did not report a verified interval miss");
     invalid=r;invalid.maximum_K=1600;reject([&]{solve_uv(invalid,ideal);},"uncovered NASA range accepted");
     auto jump=h;auto first=range,second=range;first.maximum_K=1000;second.minimum_K=1000;second.coefficients[7]=100;
     jump.intervals={first,second};reject([&]{solve_uv(r,{jump});},"discontinuous NASA enthalpy accepted");
