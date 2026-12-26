@@ -1078,7 +1078,10 @@ std::unique_ptr<DosJob> skip_missing_gases(const DosJob& job,const std::vector<S
             };
             const auto spelling=item.charge ? std::string{} : formula_spelling(item.source_name);
             const bool krb=detail::krb_del_misspelling(spelling,item.atoms);
-            if(!krb && (private_table || !known(supplied)) && !known(identities) && !known(job.inactive_bas_exclusions) &&
+            // Keep a repeated symbol for the resolver even when the
+            // indexed spelling is also absent (e.g. XeXe without BAS).
+            const bool repeated=!item.charge && !grouped_astra_formula(item.source_name).empty();
+            if(!krb && !repeated && (private_table || !known(supplied)) && !known(identities) && !known(job.inactive_bas_exclusions) &&
                (!job.incomp_base || !known(job.incomp_base->rows)) &&
                (!job.astra_user_species || !known(*job.astra_user_species)) &&
                (!job.ionized_bas_species || !known(*job.ionized_bas_species)) &&
@@ -1165,9 +1168,14 @@ void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosR
                         return !row.synthetic && !row.condensed && !row.charge && row.atoms==excluded.atoms &&
                                dos_product_name_matches(row,grouped);
                     };
-                    if(std::count_if(catalog.begin(),catalog.end(),known)==1)
+                    const bool absent=std::none_of(catalog.begin(),catalog.end(),[&](const Species& row){
+                        checkpoint();
+                        return !row.synthetic && !row.condensed && !row.charge && row.atoms==excluded.atoms;
+                    });
+                    if(absent || std::count_if(catalog.begin(),catalog.end(),known)==1)
                         message+=". Для "+std::string(operation)+" проверьте запись "+grouped+
                                  " с числовым индексом вместо повтора элемента.";
+                    if(absent)message+=" В выбранной базе нет газа с таким составом.";
                 }
             }
             if(std::string_view(operation)=="FIX" && &catalog==&nasa_species() &&

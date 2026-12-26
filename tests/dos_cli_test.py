@@ -5732,7 +5732,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert any("Повтор FIX=H01" in w for w in twice["warnings"])
     assert "Повтор FIX=H01" in job(fixed_base+"H01-.2,O-.3;","--dos-output").stdout.decode("utf8")
     # A name with repeated element symbols may refer to a different
-    # product. Only suggest a spelling that the current catalog resolves.
+    # product. Suggest the indexed spelling without changing the product.
     for repeated, formula in (("H1H", "H2"), ("O1O", "O2"), ("H1H1O", "H2O")):
         for operation, suffix in (("DEL", ""), ("FIX", "-.1")):
             prefix = f"<Noion>P=.1,T=3000,(80%{formula}),(20%Ar),{operation}="
@@ -5742,6 +5742,16 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
             assert f"{operation} species is unavailable: {repeated}" in message
             assert f"проверьте запись {formula} " in message
             assert job(prefix + formula + suffix + ";").returncode in (0, 3)
+    # Xe2 is absent in NASA. Do not silently drop a misspelled DEL as
+    # an unknown neutral gas. The indexed spelling still uses that rule.
+    for field in ("DEL=XeXe","FIX=XeXe-.1"):
+        bad=job("<Noion>P=.1,T=1500,(100%Xe),"+field+";")
+        message=bad.stderr.decode("utf-8")
+        assert bad.returncode==2 and not bad.stdout and "проверьте запись Xe2 " in message
+        assert "нет газа с таким составом" in message
+    xe2=parsed(job("<Noion>P=.1,T=1500,(100%Xe),DEL=Xe2;"),3)
+    assert xe2["points"][0]["status"]=="ok"
+    assert any("DEL=Xe2 пропущено" in w for w in xe2["warnings"])
     nonadjacent = job("<Noion>P=.1,T=3000,(100%H2O),DEL=H1O1H;")
     assert nonadjacent.returncode == 2 and "проверьте запись" not in nonadjacent.stderr.decode("utf-8")
     ion_spec = "<Ion>P=.1,T=9000,[He]=1,[Ar]=1"
