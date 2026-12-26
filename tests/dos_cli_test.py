@@ -2539,7 +2539,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     swapped=parsed(job("<Noion<InTE>I=-100,0,P=1,2,"+fuel_partial,*alpha_hp_args),0)
     for pt, h in zip(swapped["points"], (-100,-100,0,0), strict=True):
         assert abs(pt["result"]["target_enthalpy_J"]-4184*h)<1e-8
-    for bad in ("<Noion>P=.1,T=2000,2500,PA=.05,FIX=H2-.01,FUEL=(H2),OX=(O2),ALPHA=1,2;",
+    for bad in ("<Noion>P=.1,T=2000,2500,PA=.05,FIX=+1*H2-.01,FUEL=(H2),OX=(O2),ALPHA=1,2;",
                 "<Noion>P=.1,I=1000,1e308,FUEL=(H2[0]),OX=(O2[0]),ALPHA=1,2;",
                 "<Noion>V=1,2,T=1000,0,FUEL=(H2),OX=(O2),ALPHA=1,2;"):
         assert job(bad,*fuel_nozzle_args).returncode==2
@@ -4318,6 +4318,67 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert abs(ws_state["pressure_Pa"]/300000-1)<1e-5
     assert abs(ws_doc["input"]["shock_velocity_m_s"]/jump-1)<1e-12
     assert "scanned_pressure_range_Pa" in ws_doc["points"][0]["shock_velocity"]
+    # Keep neutral FIX independent of the point where free reactions stop.
+    # O, NO and the other free species must still react up to that point.
+    def fixed_nozzle(start, outlet, freeze="", feed="(80%N2),(20%O2)", args=()):
+        source = f"{start},{outlet}{freeze},{feed},FIX=N-.1;"
+        point = parsed(job(source, *args), 0)["points"][0]
+        sections = point["nozzle"]["sections"]
+        assert "N" not in point["candidates"]
+        amounts = [{a["name"]: a["amount_mol"] for a in s["species"]}
+                   for s in [point["result"].get("tp_result", point["result"]),
+                             *(section["exit_state"] for section in sections)]]
+        assert all(mix["N"] == .1 for mix in amounts)
+        return point, amounts
+
+    base = "<Noion>P=.2,T=2000"
+    frex = base.replace("<Noion>", "<Noion<Frex>")
+    equilibrium, reacting = fixed_nozzle(base, "PA=KP,.02")
+    assert reacting[0]["NO"] > reacting[1]["NO"] > reacting[2]["NO"]
+    assert abs(equilibrium["nozzle"]["sections"][-1]["exit_state"]["temperature_K"]-1173.58) < .02
+    _, chamber = fixed_nozzle(frex, "PA=.02")
+    assert chamber[0] == chamber[1] == reacting[0]
+    _, throat = fixed_nozzle(frex, "PA=KP,.02")
+    assert throat[0] == reacting[0] and throat[1] == throat[2]
+    assert math.isclose(throat[1]["NO"], reacting[1]["NO"], rel_tol=1e-5)
+    # A numeric exit without a throat must use the exact Tfr as well.
+    point, early = fixed_nozzle(frex, "PA=.02", ",Tfr=1850")
+    assert point["nozzle"]["freeze_temperature"]["temperature_K"] == 1850
+    assert reacting[0]["NO"] > early[-1]["NO"] > reacting[1]["NO"]
+    for condition in ("PA=KP,.02", "FOTH=2", "DOTH=1.5"):
+        point, frozen = fixed_nozzle(frex, condition, ",Tfr=1500")
+        freeze = point["nozzle"]["freeze_temperature"]
+        assert freeze["temperature_K"] == 1500 and len(frozen) == 3
+        assert frozen[1]["NO"] > frozen[2]["NO"] > reacting[2]["NO"]
+        check = parsed(job(f'<Noion>P={freeze["pressure_Pa"]/1e6:.17g},T=1500,(80%N2),(20%O2),FIX=N-.1;'), 0)
+        ref = {s["name"]: s["amount_mol"] for s in check["points"][0]["result"]["species"]}
+        assert ref.keys() == frozen[-1].keys()
+        assert all(math.isclose(ref[k], v, rel_tol=1e-8, abs_tol=1e-14) for k,v in frozen[-1].items())
+    for start in (base, frex, frex.replace("T=2000", "I=1900"), base.replace("Noion", "Ion")):
+        point, nitrogen = fixed_nozzle(start, "PA=.1", feed="(100%N2)")
+        assert all(abs(mix["N2"]-35.64720205) < 1e-6 for mix in nitrogen)
+    _, replay = fixed_nozzle(base, "PA=KP,.02", args=("--candidates", ",".join(equilibrium["candidates"])))
+    assert replay == reacting
+    for start in (base, frex):
+        mixed = parsed(job(start + ",PA=.1,(N0%N2),(N1%Ar),N0=50,0,50,N1=50,100,50,FIX=N-.1;"), 3)
+        rows = mixed["points"]
+        assert [p["status"] for p in rows] == ["ok", "error", "ok"]
+        assert "FIX" in rows[1]["error"]
+        assert rows[0]["nozzle"]["sections"] == rows[2]["nozzle"]["sections"]
+        assert job(start+",PA=.1,(100%N2),FIX=K*N2-.1;").returncode == 2
+        missing = parsed(job(start+",PA=.1,(80%Ar),(20%C),FIX=Ar-.1;"), 3)["points"][0]
+        assert "FIX" in missing["error"] and "Ar" in missing["error"] and "моль/кг" in missing["error"]
+        table = (start.replace(">", "<Inbibl>") + ",PA=.1,(3.9948%Ar),(96.0052%N2),FIX=Ar-1,N-.1;\n"
+                 "N,300,6000,45,5,0,0,0,0,0,0;N2,300,6000,45,5,0,0,0,0,0,0;"
+                 "Ar,300,6000,45,5,0,0,0,0,0,0;ENDEND")
+        fixed = parsed(job(table), 3)["points"][0]
+        assert fixed["status"] == "ok" and fixed["candidates"] == ["N2"]
+        for state in (fixed["result"], fixed["nozzle"]["sections"][0]["exit_state"]):
+            mol = {s["name"]: s["amount_mol"] for s in state["species"]}
+            assert mol["N"] == .1 and mol["Ar"] == 1
+        gap = parsed(job(table.replace("Ar,300,", "Ar,1900,")), 3)["points"][0]
+        assert gap["status"] == "error" and "Ar" in gap["error"]
+
     # Free candidates and fixed gases participate in the same energy balance.
     for target, temp in (("PS=.3", 1125.16402), ("WS=500", 1105.87672)):
         start = f"<Noion<Shock>P=.1,I=600,V=2.5,{target},"

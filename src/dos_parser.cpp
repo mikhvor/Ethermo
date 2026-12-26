@@ -1007,7 +1007,7 @@ bool supports_astra_thermo_state(const DosJob& job) {
         !job.installed_astra_overlay && job.local_astra_catalog_source.empty() && job.hp &&
         !job.no_sol && job.mixtures.empty() && neutral_gas_fixes(job) && supports_shock_grid(job);
     const bool table_nozzle=astra_table_nozzle(job) && !job.no_sol && !job.tv && !job.uv && !job.ps && !job.vs &&
-        job.mixtures.empty() && job.fixed_species.empty();
+        job.mixtures.empty() && neutral_gas_fixes(job);
     const bool table_mx=ideal_table_mx(job);
     if (!table_shock && !table_nozzle && !fuel_table && !table_mx && !ordinary_dos_conditions(job)) return false;
     // The parser checks the grid before the table determines ionization.
@@ -1278,7 +1278,7 @@ bool supports_nozzle_grid(const DosJob& job) {
     // to the current chamber and does not add another state axis.
     if(job.nozzle_conditions_MPa.empty() && job.nozzle_exit_pressures_MPa.empty() && !job.nozzle_ratio_kind)return false;
     if(job.shock || job.uv || job.tv || job.ps || job.vs || !job.mixtures.empty() ||
-       !job.fixed_species.empty() || job.fuel || job.oxidizer || !job.fuel_points.empty() ||
+       !neutral_gas_fixes(job) || job.fuel || job.oxidizer || !job.fuel_points.empty() ||
        ((job.astra_user_species || job.astra_user_database || job.astra_overlay_database) && !astra_table_nozzle(job)))return false;
     if(job.energy_series_override && (!job.hp || job.axis!="P" || !job.axis2.empty()))return false;
     return valid_grid_axes(job,job.axis2.empty());
@@ -2059,7 +2059,6 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     if(j.shock || !nozzle_conditions.empty()) {
         if(!j.mixtures.empty())fail("Shock and nozzle do not support MX");
         if(!neutral_gas_fixes(j))fail("В Shock и сопле через FIX можно задать только нейтральный газ.");
-        if(!j.shock && !j.fixed_species.empty())fail("Nozzle does not support FIX");
         if(!j.shock && !(pt||pi))fail("PA requires P,T or P,I");
     }
     if(!table_header && !j.ionized && has_charged_fix(j))fail("charged FIX requires Ion model");

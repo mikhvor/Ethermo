@@ -1,4 +1,5 @@
 #include "nozzle_temperature.hpp"
+#include "flow_fixed.hpp"
 #include "nozzle_frozen.hpp"
 #include "mx_ps.hpp"
 #include <algorithm>
@@ -10,6 +11,19 @@
 #include <sstream>
 
 namespace ethermo {
+PSResult solve_fixed_nozzle_ps(PSRequest q,const std::vector<Species>& data,InverseDomain domain) {
+    q.allow_condensed=true;
+    q.refine_entropy=true;
+    try {return solve_ps_segment(q,data,domain);}
+    catch(const PSEntropyBelowRange& e) {throw PSIntervalAboveTarget(e.what());}
+    catch(const InverseBracketError& e) {
+        // Only a verified target miss can be skipped during a segmented search.
+        if(e.endpoints && e.endpoints->lower_SI<e.endpoints->upper_SI &&
+           e.endpoints->upper_SI<q.entropy_J_per_K)
+            throw InverseRootNotBracketed(e.what());
+        throw;
+    }
+}
 void FrozenSearch::warn(std::string message) {
     if(std::find(warnings.begin(),warnings.end(),message)==warnings.end())
         warnings.push_back(std::move(message));
@@ -31,7 +45,7 @@ State search(FrozenSearch& report,const Input& input,const std::vector<Species>&
     const auto check=[&]{if(input.budget)input.budget->checkpoint();};
     check();
     std::set<double> starts{input.minimum_K};
-    for(const auto& name:input.candidates) {
+    for(const auto& name:detail::flow_products(input.candidates,input.fixed_species,data)) {
         check();
         const auto& row=find_species(data,name);
         for(const auto& fit:row.intervals) {
@@ -99,7 +113,7 @@ State search(FrozenSearch& report,const Input& input,const std::vector<Species>&
         // A singular endpoint or a phase change can hide a root. The local
         // solver brackets only consecutive verified probes with the
         // same active phases. Keep the warning for the rest of the band.
-        if(!selected)for(auto it=retry.rbegin();it!=retry.rend();++it) {
+        if(!selected && input.fixed_species.empty())for(auto it=retry.rbegin();it!=retry.rend();++it) {
             check();
             try {
                 auto recovered=solve_pure_ps_local(*it,data);
@@ -293,6 +307,7 @@ PSResult FrozenSearch::equilibrium(const PSRequest& request,const std::vector<Sp
     auto path=request;
     if(allow_condensation)path.refine_entropy=true;
     return search<PSResult>(*this,path,data,"P,S", [&](const PSRequest& q,InverseDomain domain) {
+        if(!q.fixed_species.empty())return solve_fixed_nozzle_ps(q,data,domain);
         auto bracket=q;
         for(int i=0;;++i) {
             try {return solve_pure_ps_segment(bracket,data,domain);}

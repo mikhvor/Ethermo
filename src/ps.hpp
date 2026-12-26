@@ -37,6 +37,7 @@ void validate_ps_species_intervals(const Species&,double minimum_K,double maximu
 // Gas-only by default. Ordinary DOS jobs may include pure condensed phases.
 // Volume always refers to the ideal gas. Input entropy reference must match.
 PSResult solve_ps(const PSRequest&, const std::vector<Species>&);
+PSResult solve_ps_segment(const PSRequest&,const std::vector<Species>&,InverseDomain);
 // Test/internal seam for a trusted built-in solver. Every probe uses evaluator.
 // An untrusted evaluator can forge KKT residuals; it is not independently
 // authenticated and must not be used to certify equilibrium.

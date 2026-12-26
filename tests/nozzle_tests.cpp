@@ -145,6 +145,15 @@ void run(){
  const double t=2000*std::pow(.5,.4),speed=std::sqrt(2*2.5*gas_constant*(2000-t)/req.basis_kg);
  check(std::abs(v.exit.tp_result.temperature_K-t)<.001,"analytic isentropic temperature");
  check(std::abs(v.velocity_m_s/speed-1)<1e-6,"analytic velocity");
+ auto fixed=req;
+ fixed.chamber.candidates.clear();
+ fixed.chamber.fixed_species={{"H",1}};
+ const auto constrained=solve_nozzle(fixed,data);
+ check(std::abs(constrained.exit.tp_result.temperature_K-t)<.001 &&
+       constrained.chamber.amounts.at(0).moles==1 && constrained.exit.tp_result.amounts.at(0).moles==1,
+       "fully specified nozzle gas");
+ fixed.chamber.fixed_species.front().second=std::nextafter(1.,0.);
+ reject([&]{verify_nozzle_equilibrium(constrained.chamber,fixed.chamber,data,nullptr);});
  const double volume=gas_constant*t/req.exit_pressure_Pa/req.basis_kg;
  check(std::abs(v.specific_area_m2_s_kg/(volume/speed)-1)<1e-6,"specific area");
  check(std::abs(v.mass_flux_kg_m2_s*v.specific_area_m2_s_kg-1)<1e-12,"mass flux");

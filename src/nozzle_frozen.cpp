@@ -1,4 +1,5 @@
 #include "nozzle_frozen.hpp"
+#include "flow_fixed.hpp"
 #include "nozzle_condensed_throat.hpp"
 #include "nozzle_area.hpp"
 #include "nozzle_condensed.hpp"
@@ -127,7 +128,7 @@ FrozenNozzleResult solve_frozen_impl(NozzleRequest r,const std::vector<Species>&
  if(r.budget && r.chamber.budget && r.budget!=r.chamber.budget)throw std::runtime_error("Conflicting frozen nozzle budgets");
  const auto* budget=r.budget?r.budget:(r.chamber.budget?r.chamber.budget:&local);budget->checkpoint();
  const auto& q=r.chamber;
- if(q.volume_m3||!q.fixed_species.empty()||!std::isfinite(q.temperature_K)||!std::isfinite(q.pressure_Pa)||!std::isfinite(r.exit_pressure_Pa)||
+ if(q.volume_m3||!std::isfinite(q.temperature_K)||!std::isfinite(q.pressure_Pa)||!std::isfinite(r.exit_pressure_Pa)||
     q.pressure_Pa<=0||r.exit_pressure_Pa<=0||(!bidirectional&&r.exit_pressure_Pa>=q.pressure_Pa)||r.exit_pressure_Pa==q.pressure_Pa||!std::isfinite(r.minimum_K)||!std::isfinite(r.maximum_K)||
     r.minimum_K<=0||r.minimum_K>=q.temperature_K||r.maximum_K<q.temperature_K||!std::isfinite(r.basis_kg)||r.basis_kg<=0)
   throw std::runtime_error("Invalid frozen nozzle request");
@@ -154,8 +155,10 @@ FrozenNozzleResult solve_frozen_impl(NozzleRequest r,const std::vector<Species>&
    options.search->warn("Frex. Нижняя граница замороженного участка ограничена данными активных веществ до "+
                         std::to_string(r.minimum_K)+" К.");
  }
- std::set<std::string> candidates(q.candidates.begin(),q.candidates.end()),seen;
- if(candidates.size()!=q.candidates.size())throw std::runtime_error("Duplicate chamber candidate");
+ const auto products=detail::flow_products(q.candidates,q.fixed_species,data);
+ std::set<std::string> candidates(products.begin(),products.end()),seen;
+ if(candidates.size()!=products.size())throw std::runtime_error("Duplicate chamber candidate");
+ detail::verify_flow_fixed(q.fixed_species,chamber);
  ElementVector atoms{};double total=0,pos=0,neg=0;
  FrozenJoinError joins;
  CoolingJoins cooling;
@@ -446,9 +449,12 @@ FrozenTemperatureSections temperature_sections(const NozzleRequest& original,dou
  // Close to the chamber, the velocity at the freeze point is not resolved
  // accurately enough for solve_nozzle. Find its equilibrium TP state from
  // entropy directly; no velocity or mass flux is invented for this point.
- if(options.condensed || locate_only || (t0-tfr)/t0<=1e-4) {
+ // With FIX, solve for pressure at the requested Tfr directly. The
+ // remaining reactions must freeze at Tfr even if a nearby equilibrium
+ // temperature already satisfies the outlet iteration tolerance.
+ if(options.condensed || locate_only || !r.chamber.fixed_species.empty() || (t0-tfr)/t0<=1e-4) {
   auto chamber_request=r.chamber;chamber_request.budget=r.budget;
-  if(chamber_request.volume_m3||!chamber_request.fixed_species.empty())throw std::runtime_error("Freeze temperature requires TP without FIX");
+  if(chamber_request.volume_m3)throw std::runtime_error("Freeze temperature requires TP");
   auto chamber=solve(chamber_request,data);
   checked_freeze_state(chamber,chamber_request,data,options);
   auto mass=element_basis_kg(chamber_request.element_moles);
@@ -457,7 +463,7 @@ FrozenTemperatureSections temperature_sections(const NozzleRequest& original,dou
   // Endpoint TP probes cannot detect a hidden NASA gap or discontinuity.
   // Apply exactly the P,S candidate-interval validation over the entire
   // intervening temperature range, including inactive compatible phases.
-  if(!options.condensed)for(const auto& name:chamber_request.candidates){r.budget->checkpoint();validate_ps_species_intervals(find_species(data,name),tfr,t0);}
+  if(!options.condensed)for(const auto& name:detail::flow_products(chamber_request.candidates,chamber_request.fixed_species,data)){r.budget->checkpoint();validate_ps_species_intervals(find_species(data,name),tfr,t0);}
   auto trial=[&](double p){r.budget->checkpoint();auto q=chamber_request;q.temperature_K=tfr;q.pressure_Pa=p;auto v=solve(q,data);checked_freeze_state(v,q,data,options,&chamber);return v;};
   auto hi_state=trial(p0);double fhi=hi_state.properties.entropy_J_per_K-chamber.properties.entropy_J_per_K;
   if(!std::isfinite(fhi)||fhi>=0)throw std::runtime_error("Freeze temperature upper entropy sign unresolved");

@@ -1,5 +1,6 @@
 #include "nozzle.hpp"
 #include "command.hpp"
+#include "flow_fixed.hpp"
 #include "fixed_charge_check.hpp"
 #include "trace_probes.hpp"
 #include <algorithm>
@@ -23,8 +24,10 @@ double verify_nozzle_equilibrium(const Result& v,const Request& q,const std::vec
  if(v.temperature_K!=q.temperature_K || v.pressure_Pa!=q.pressure_Pa || v.ionized!=q.ionized || v.ideal_solution_model ||
     !std::isfinite(v.max_kkt_residual)||v.max_kkt_residual<0||v.max_kkt_residual>1e-8)
     throw std::runtime_error("Invalid nozzle equilibrium state");
- std::set<std::string> names(q.candidates.begin(),q.candidates.end()),seen;
- if(names.size()!=q.candidates.size())throw std::runtime_error("Duplicate nozzle candidate");
+ const auto products=detail::flow_products(q.candidates,q.fixed_species,data);
+ std::set<std::string> names(products.begin(),products.end()),seen;
+ if(names.size()!=products.size())throw std::runtime_error("Duplicate nozzle candidate");
+ detail::verify_flow_fixed(q.fixed_species,v);
  ElementVector atoms{};double gas=0,pos=0,neg=0,h=0,hs=0,s=0,ss=0;
  for(const auto& a:v.amounts) {
   check();const auto& sp=find_species(data,a.name);
@@ -66,7 +69,7 @@ double nozzle_join_error(const Request& chamber,double exit_K,const std::vector<
   return n;
  };
  double error=0;
- for(const auto& name:chamber.candidates){
+ for(const auto& name:detail::flow_products(chamber.candidates,chamber.fixed_species,data)){
   if(chamber.budget)chamber.budget->checkpoint();
   const auto& sp=find_species(data,name);
   if(sp.intervals.size()<2)continue;
@@ -84,7 +87,9 @@ double nozzle_join_error(const Request& chamber,double exit_K,const std::vector<
    }
   }
   if(per_mole==0)continue;
-  double n=mole_limit(sp);
+  const auto fixed=std::find_if(chamber.fixed_species.begin(),chamber.fixed_species.end(),
+                                [&](const auto& f){return f.first==name;});
+  double n=fixed!=chamber.fixed_species.end()?fixed->second:mole_limit(sp);
   if(name=="e-" && sp.charge==-1){
    n=0;
    for(const auto& ion:chamber.candidates){
@@ -133,7 +138,7 @@ bool nozzle_nasa_6000_join(const Request& chamber,const std::vector<Species>& da
  if(&data!=&nasa_species() || chamber.temperature_K<nasa_join_K || minimum_K>nasa_join_K ||
     maximum_K<nasa_join_K)return false;
  bool split=false;
- for(const auto& name:chamber.candidates) {
+ for(const auto& name:detail::flow_products(chamber.candidates,chamber.fixed_species,data)) {
   if(chamber.budget)chamber.budget->checkpoint();
   const auto& row=find_species(data,name);
   if(row.condensed)return false;
@@ -157,7 +162,7 @@ NozzleResult solve_nozzle(const NozzleRequest& r,const std::vector<Species>& dat
  CalculationBudget local(CalculationBudget::Clock::now()+std::chrono::seconds(5));
  const auto* budget=r.budget?r.budget:(r.chamber.budget?r.chamber.budget:&local);budget->checkpoint();
  if(r.budget&&r.chamber.budget&&r.chamber.budget!=r.budget)throw std::runtime_error("Conflicting nozzle budgets");
- if(r.chamber.volume_m3||!r.chamber.fixed_species.empty())throw std::runtime_error("Nozzle requires TP without FIX");
+ if(r.chamber.volume_m3)throw std::runtime_error("Nozzle requires TP");
  if(!std::isfinite(r.basis_kg)||r.basis_kg<=0||!std::isfinite(r.exit_pressure_Pa)||r.exit_pressure_Pa<=0||!std::isfinite(r.chamber.pressure_Pa)||r.exit_pressure_Pa>=r.chamber.pressure_Pa||
     !std::isfinite(r.minimum_K)||!std::isfinite(r.maximum_K)||r.minimum_K<=0||r.maximum_K<r.chamber.temperature_K||r.minimum_K>=r.chamber.temperature_K)
   throw std::runtime_error("Invalid nozzle pressure, temperature interval, or mass basis");
@@ -168,13 +173,14 @@ NozzleResult solve_nozzle(const NozzleRequest& r,const std::vector<Species>& dat
  if(!mass || std::abs(*mass/r.basis_kg-1)>1e-9)throw std::runtime_error("Nozzle basis does not match elemental mass");
  auto q=r.chamber;q.budget=budget;auto chamber=solve(q,data);const double chamber_hscale=verify_nozzle_equilibrium(chamber,q,data,budget);
  PSRequest search{r.exit_pressure_Pa,chamber.properties.entropy_J_per_K,r.minimum_K,r.maximum_K,q.element_moles,q.candidates,q.ionized};search.budget=budget;
+ search.fixed_species=q.fixed_species;
  search.allow_negligible_traces=q.allow_negligible_traces;
  // A suppressed reaction can be indistinguishable from an independent
  // gas in the chamber. Tighten the entropy tolerance as for that case.
  // The refined pressure grid near a cold boundary also needs a tight
  // entropy solve to distinguish neighbouring values of the mass flux.
  // Every probe still solves the full candidate set.
- search.refine_entropy=r.refine_entropy || independent_gases(q,data,r.minimum_K,r.maximum_K) ||
+ search.refine_entropy=r.refine_entropy || !q.fixed_species.empty() || independent_gases(q,data,r.minimum_K,r.maximum_K) ||
      (q.allow_negligible_traces && std::any_of(chamber.amounts.begin(),chamber.amounts.end(),
                                                [](const auto& a){return a.trace;}));
  // A lower limit just above the join no longer intersects it, but it
@@ -187,7 +193,7 @@ NozzleResult solve_nozzle(const NozzleRequest& r,const std::vector<Species>& dat
  if(r.exit_maximum_K) {
   // The outlet interval cannot mask a missing fit or a discontinuity
   // between its upper limit and the separately specified chamber.
-  if(!split && *r.exit_maximum_K<q.temperature_K)for(const auto& name:q.candidates) {
+  if(!split && *r.exit_maximum_K<q.temperature_K)for(const auto& name:detail::flow_products(q.candidates,q.fixed_species,data)) {
    budget->checkpoint();
    validate_ps_species_intervals(find_species(data,name),r.minimum_K,q.temperature_K);
   }
@@ -260,7 +266,8 @@ NozzleResult solve_section(const NozzleRequest& r,const std::vector<Species>& da
   // The user's lower limit can be the immediate predecessor of 6000 K.
   // In that case the cold interval contains one representable temperature.
   exit=search.minimum_K==search.maximum_K
-       ? solve_pure_ps_segment(search,data,InverseDomain::table_node)
+       ? (search.fixed_species.empty()?solve_pure_ps_segment(search,data,InverseDomain::table_node)
+                                      :solve_ps_segment(search,data,InverseDomain::table_node))
        : solve_ps(search,data);
   if(search.minimum_K==search.maximum_K && search.strict_endpoints &&
      std::abs(exit.entropy_residual_J_per_K)>64*std::numeric_limits<double>::epsilon()*exit.entropy_scale_J_per_K)

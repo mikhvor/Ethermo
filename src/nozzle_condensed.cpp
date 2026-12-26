@@ -2,6 +2,7 @@
 #include "nozzle_temperature.hpp"
 #include "pure_ps.hpp"
 #include "command.hpp"
+#include "flow_fixed.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -22,8 +23,10 @@ double verify_condensed_nozzle_equilibrium(const Result& v,const Request& q,cons
  if(v.temperature_K!=q.temperature_K || v.pressure_Pa!=q.pressure_Pa || v.ionized!=q.ionized || v.ideal_solution_model ||
     !std::isfinite(v.max_kkt_residual)||v.max_kkt_residual<0||v.max_kkt_residual>1e-8)
     throw std::runtime_error("Invalid nozzle equilibrium state");
- std::set<std::string> names(q.candidates.begin(),q.candidates.end()),seen;
- if(names.size()!=q.candidates.size())throw std::runtime_error("Duplicate nozzle candidate");
+ const auto products=detail::flow_products(q.candidates,q.fixed_species,data);
+ std::set<std::string> names(products.begin(),products.end()),seen;
+ if(names.size()!=products.size())throw std::runtime_error("Duplicate nozzle candidate");
+ detail::verify_flow_fixed(q.fixed_species,v);
  ElementVector atoms{};double gas=0,pos=0,neg=0,h=0,hs=0,s=0,ss=0;
  for(const auto& a:v.amounts) {
   check();const auto& sp=find_species(data,a.name);
@@ -70,7 +73,7 @@ PSResult split_pa_exit(PSRequest q,const std::vector<Species>& data,
   q.maximum_K=upper;
   const auto domain=upper==q.minimum_K ? InverseDomain::table_node : InverseDomain::interval;
   try {
-   auto state=solve_pa_segment(q,data,domain,alternate);
+   auto state=q.fixed_species.empty()?solve_pa_segment(q,data,domain,alternate):solve_fixed_nozzle_ps(q,data,domain);
    if(selected)throw NozzleTemperatureAmbiguity(q.pressure_Pa,selected->tp_result.temperature_K,
                                                 state.tp_result.temperature_K);
    selected=std::move(state);
@@ -176,7 +179,7 @@ NozzleResult solve_nozzle_pure_condensed(const NozzleRequest& r,const std::vecto
  CalculationBudget local(CalculationBudget::Clock::now()+std::chrono::seconds(5));
  const auto* budget=r.budget?r.budget:(r.chamber.budget?r.chamber.budget:&local);budget->checkpoint();
  if(r.budget&&r.chamber.budget&&r.chamber.budget!=r.budget)throw std::runtime_error("Conflicting nozzle budgets");
- if(r.chamber.volume_m3||!r.chamber.fixed_species.empty())throw std::runtime_error("Nozzle requires TP without FIX");
+ if(r.chamber.volume_m3)throw std::runtime_error("Nozzle requires TP");
  if(!std::isfinite(r.basis_kg)||r.basis_kg<=0||!std::isfinite(r.exit_pressure_Pa)||r.exit_pressure_Pa<=0||!std::isfinite(r.chamber.pressure_Pa)||r.exit_pressure_Pa>=r.chamber.pressure_Pa||
     !std::isfinite(r.minimum_K)||!std::isfinite(r.maximum_K)||r.minimum_K<=0||r.maximum_K<r.chamber.temperature_K||r.minimum_K>=r.chamber.temperature_K)
   throw std::runtime_error("Invalid nozzle pressure, temperature interval, or mass basis");
@@ -184,6 +187,7 @@ NozzleResult solve_nozzle_pure_condensed(const NozzleRequest& r,const std::vecto
  if(!mass || std::abs(*mass/r.basis_kg-1)>1e-9)throw std::runtime_error("Nozzle basis does not match elemental mass");
  auto q=r.chamber;q.budget=budget;auto chamber=solve(q,data);const double chamber_hscale=verify_condensed_nozzle_equilibrium(chamber,q,data,budget);
  PSRequest search{r.exit_pressure_Pa,chamber.properties.entropy_J_per_K,r.minimum_K,r.maximum_K,q.element_moles,q.candidates,q.ionized};search.budget=budget;
+ search.fixed_species=q.fixed_species;
  const bool pa=r.exit_maximum_K && r.allow_local_ps_fallback && !segments;
  std::vector<double> joins;
  bool alternate=false;
@@ -191,7 +195,12 @@ NozzleResult solve_nozzle_pure_condensed(const NozzleRequest& r,const std::vecto
   if(!std::isfinite(*r.exit_maximum_K) || *r.exit_maximum_K<=r.minimum_K || *r.exit_maximum_K>q.temperature_K)
    throw std::runtime_error("Invalid condensed nozzle exit bounds");
   search.maximum_K=q.temperature_K;
-  joins=preflight_pa_path(search,data);
+  // Coverage and phase checks include the fixed gas. Keep its amount
+  // separate when solving the constrained equilibrium below.
+  auto coverage=search;
+  coverage.candidates=detail::flow_products(search.candidates,search.fixed_species,data);
+  coverage.fixed_species.clear();
+  joins=preflight_pa_path(coverage,data);
   search.maximum_K=*r.exit_maximum_K;
   search.refine_entropy=true;
  }
@@ -202,9 +211,16 @@ NozzleResult solve_nozzle_pure_condensed(const NozzleRequest& r,const std::vecto
  if(testing::before_condensed_inverse)testing::before_condensed_inverse();
 #endif
  if(!joins.empty() && joins.front()<=search.maximum_K)exit=split_pa_exit(search,data,joins,alternate);
- else exit=segments?segments->equilibrium(search,data):solve_pure_ps(search,data); }
+ else if(segments)exit=segments->equilibrium(search,data);
+ else if(search.fixed_species.empty())exit=solve_pure_ps(search,data);
+ else {
+  search.allow_condensed=true;
+  search.refine_entropy=true;
+  exit=solve_ps(search,data);
+ }
+ }
  catch(const TPSingularError& singular) {
-  if(!r.allow_local_ps_fallback)throw;
+  if(!r.allow_local_ps_fallback || !q.fixed_species.empty())throw;
   if(r.local_ps_trace){auto& t=*r.local_ps_trace;std::size_t i=0;const char* s=singular.what();for(;i+1<t.full_error.size() && s[i];++i){const unsigned char c=static_cast<unsigned char>(s[i]);t.full_error[i]=(c>=32&&c<127)?static_cast<char>(c):'?';}t.full_error[i]=0;if(s[i])++t.truncated_strings;}
   const bool retry_nosol=r.nosol_tp_retry && !q.ionized && !segments;
   // A small entropy error in a pressure probe shifts the apparent

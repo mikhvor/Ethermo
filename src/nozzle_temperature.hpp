@@ -3,6 +3,8 @@
 #include <functional>
 
 namespace ethermo {
+// The ordinary P,S solver retains fixed gases in every equilibrium probe.
+PSResult solve_fixed_nozzle_ps(PSRequest,const std::vector<Species>&,InverseDomain);
 struct FrozenPathCondensate final : std::runtime_error {
     using std::runtime_error::runtime_error;
 };

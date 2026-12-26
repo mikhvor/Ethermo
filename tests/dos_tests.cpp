@@ -1964,9 +1964,9 @@ static void verify_repeated_constraints(const std::vector<Species>& data) {
         check_repeat_warning(repeated.warnings,"DEL=o3");
         rejected(prefix+"FIX=N2-.1,FIX=K*O2-.2;","condensate FIX in nozzle or shock");
         rejected(prefix+"FIX=+1*N-.1,O2-.2;","ion FIX in nozzle or shock");
-        if(repeated.shock)for(const auto* values:{"FIX=N2-.1,FIX=O2-.2;","FIX=N2-.1,O2-.2;"}) {
+        for(const auto* values:{"FIX=N2-.1,FIX=O2-.2;","FIX=N2-.1,O2-.2;"}) {
             const auto fixes=parse_dos(prefix+values).fixed_species;
-            check(fixes.size()==2 && fixes[0].moles_per_kg==.1 && fixes[1].moles_per_kg==.2,"multiple Shock gases");
+            check(fixes.size()==2 && fixes[0].moles_per_kg==.1 && fixes[1].moles_per_kg==.2,"multiple fixed flow gases");
         }
     }
     const std::string mx="<Noion>P=.1,T=1300,[Na]=1,[K]=1,MX1=k*Na,k*K,";
