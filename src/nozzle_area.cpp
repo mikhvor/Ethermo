@@ -129,7 +129,7 @@ NozzleAreasResult solve_nozzle_areas(const NozzleRequest& original,const std::ve
  for(double ratio:ratios)if(!std::isfinite(ratio)||ratio<1)throw std::runtime_error("Invalid nozzle area ratio");
  if(condensed)r.maximum_K=std::min(r.maximum_K,r.chamber.temperature_K);
  auto throat=condensed ? solve_nozzle_condensed_throat(r,data,condensed) : solve_nozzle_throat(r,data);
- if(condensed)verify_condensed_section_path(r.chamber,throat.state,data,condensed->mode_label,condensed->cooling_edge);
+ if(condensed)verify_condensed_section_path(r.chamber,throat.state,data,condensed->mode_label,*condensed);
  // Only verified pressure probes can be reused across ratios of the
  // same chamber. A failure, bounds retry or new feed starts a new path.
  std::map<double,NozzleResult> cache;
@@ -146,7 +146,7 @@ NozzleAreasResult solve_nozzle_areas(const NozzleRequest& original,const std::ve
  std::vector<NozzleAreaResult> sections;sections.reserve(ratios.size());
  solve_nozzle_targets(ratios,gaps,[&](double ratio){
   auto area=calculate(r,throat,ratio,evaluate);
-  if(condensed && ratio!=1)verify_condensed_section_path(r.chamber,area.state,data,condensed->mode_label,condensed->cooling_edge);
+  if(condensed && ratio!=1)verify_condensed_section_path(r.chamber,area.state,data,condensed->mode_label,*condensed);
   sections.push_back(std::move(area));
  });
  return {std::move(throat),std::move(sections)};

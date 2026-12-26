@@ -1910,25 +1910,42 @@ static double condensed_section_floor(double low,double chamber,
     }
 }
 
-// Inspect only the first newly available phase on cooling. The gas
-// inventory must remain unchanged from the chamber through this edge.
-static std::optional<NozzlePhaseEdge> gas_table_edge(const Request& inlet,const Result& chamber,
+// On cooling, add newly available condensates only after checking a
+// gas state at every edge. A change of gas inventory or a replacement of
+// an existing phase still limits the usable part to the chamber side.
+static std::string gas_table_edges(FrozenSearch& search,Request inlet,const Result& chamber,
         const FrozenSearch::Selection& select,const PartialCoverageError& error,double low,
         const std::vector<Species>& data) {
-    const std::set<std::string> gases(inlet.candidates.begin(),inlet.candidates.end());
     auto edges=error.interior_K;
     edges.insert(edges.begin(),low);
+    double high=chamber.temperature_K;
     for(auto it=edges.rbegin();it!=edges.rend();++it) {
         inlet.budget->checkpoint();
-        const double edge=*it;
-        const auto all=select(edge,edge);
-        std::set<std::string> at_edge;
-        for(const auto& name:all)if(!find_species(data,name).condensed)at_edge.insert(name);
-        if(at_edge!=gases)return {};
-        if(at_edge.size()==all.size())continue;
-        const auto warm=select(std::nextafter(edge,chamber.temperature_K),chamber.temperature_K);
-        if(std::set<std::string>(warm.begin(),warm.end())!=gases)return {};
-        return nozzle_phase_edge(inlet,chamber,edge,all,data);
+        const double t=*it;
+        const std::set<std::string> previous(inlet.candidates.begin(),inlet.candidates.end());
+        const auto all=select(t,t);
+        const std::set<std::string> next(all.begin(),all.end());
+        if(next==previous)continue;
+        if(!std::includes(next.begin(),next.end(),previous.begin(),previous.end()))break;
+        for(const auto& name:next)
+            if(!previous.count(name) && !find_species(data,name).condensed)return {};
+        const auto warm=select(std::nextafter(t,high),high);
+        if(std::set<std::string>(warm.begin(),warm.end())!=previous)break;
+        // A shared endpoint of two modifications is not a new,
+        // continuously available phase on the colder side.
+        if(t>low) {
+            const double below=std::nextafter(t,0.);
+            const auto cold=select(below,below);
+            if(std::set<std::string>(cold.begin(),cold.end())!=next)break;
+        }
+        auto edge=nozzle_phase_edge(inlet,chamber,t,all,data);
+        if(!edge)break;
+        const auto label="На границе таблицы "+edge->phases+" при "+report_coordinate(t)+" К ";
+        if(edge->active)return label+"количество конденсата ненулевое. Путь ниже границы не подтверждён.";
+        search.warn(label+"количество конденсата равно нулю. Ниже границы фаза учитывается по доступным данным.");
+        search.cooling_edges.push_back(std::move(*edge));
+        inlet.candidates=all;
+        high=t;
     }
     return {};
 }
@@ -2110,19 +2127,13 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 }
             try {
                 std::string barrier;
-                std::optional<NozzlePhaseEdge> edge;
-                if(automatic && !job.hp && !check_path && !condensed_areas && !segmented_pa && nozzle_minimum<chamber.temperature_K) {
+                if(automatic && !job.hp && !check_path && nozzle_minimum<chamber.temperature_K &&
+                   (condensation_path || (!condensed_areas && !segmented_pa))) {
                     try {check_candidates(nozzle_minimum,chamber.temperature_K);}
                     catch(const PartialCoverageError& error) {
                         if(!nasa_path || condensed_chamber)throw;
-                        edge=gas_table_edge(inlet,chamber,select_interval,error,nozzle_minimum,data);
-                        if(!edge)throw;
-                        const auto label="На границе таблицы "+edge->phases+" при "+report_coordinate(edge->state.temperature_K)+" К ";
-                        if(edge->active)barrier=label+"количество конденсата ненулевое. Путь ниже границы не подтверждён.";
-                        else {
-                            search.cooling_edge=&*edge;
-                            search.warn(label+"количество конденсата равно нулю. Ниже границы фаза учитывается по доступным данным.");
-                        }
+                        barrier=gas_table_edges(search,inlet,chamber,select_interval,error,nozzle_minimum,data);
+                        if(!condensation_path && search.cooling_edges.empty() && barrier.empty())throw;
                         condensed_areas=has_ratio;
                         segmented_pa=!has_ratio;
                         search.allow_condensation=true;
@@ -2131,11 +2142,12 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                     }
                 }
                 const auto check_section=[&](double low,double high) {
-                    if(!search.cooling_edge || low>edge->state.temperature_K) {
+                    const auto* edge=search.edge_at(low);
+                    if(!edge) {
                         check_candidates(low,high);
                         return;
                     }
-                    // Warm gases have already been checked up to the chamber.
+                    // Warmer intervals have already been checked up to the chamber.
                     const auto cold=select_interval(low,edge->state.temperature_K);
                     if(std::set<std::string>(cold.begin(),cold.end())!=
                        std::set<std::string>(edge->candidates.begin(),edge->candidates.end()))
@@ -2392,7 +2404,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                         trial.incomp_overlay=search.incomp_overlay;
                         trial.narrow_phase_brackets=search.narrow_phase_brackets;
                         trial.allow_condensation=search.allow_condensation;
-                        trial.cooling_edge=search.cooling_edge;
+                        if(hint)trial.cooling_edges=search.cooling_edges;
                         auto& path=hint ? trial : search;
                         if(condensed_areas && automatic && minimum_K<chamber.temperature_K) {
                             minimum_K=condensed_section_floor(minimum_K,chamber.temperature_K,check_section,
@@ -2534,12 +2546,12 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                             if(pressure) {
                                 if(outlet_only)request.exit_maximum_K=std::min(opts.t_max,chamber.temperature_K);
                                 auto state=solve_nozzle_pure_condensed(request,data,&search);
-                                verify_condensed_section_path(inlet,state,data,"PA",search.cooling_edge);
+                                verify_condensed_section_path(inlet,state,data,"PA",search);
                                 sections.push_back({std::move(state),{},{},{}});
                             } else {
                                 auto trace=start_throat_trace();
                                 auto found=solve_nozzle_condensed_throat_strict(request,data,*trace,&search);
-                                verify_condensed_section_path(inlet,found.state,data,"PA=KP",search.cooling_edge);
+                                verify_condensed_section_path(inlet,found.state,data,"PA=KP",search);
                                 throat=std::move(found);
                                 append_throat();
                             }

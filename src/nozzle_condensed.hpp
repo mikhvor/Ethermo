@@ -18,7 +18,7 @@ std::optional<NozzlePhaseEdge> nozzle_phase_edge(Request,const Result&,double,
         const std::vector<std::string>&,const std::vector<Species>&);
 // Check the selected isentrope, including phase continuity and fit joins.
 void verify_condensed_section_path(Request,NozzleResult&,const std::vector<Species>&,const char* mode,
-                                    const NozzlePhaseEdge* edge=nullptr);
+                                    const FrozenSearch&);
 // The continuous fits have passed preflight_pure_ps. Only run this for
 // the selected throat or outlet, not for every trial pressure.
 void verify_nosol_nozzle_path(const Request&,const NozzleResult&,const std::vector<Species>&);

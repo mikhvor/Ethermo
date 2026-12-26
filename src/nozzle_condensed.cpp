@@ -279,13 +279,20 @@ std::optional<NozzlePhaseEdge> nozzle_phase_edge(Request gas,const Result& inlet
    continue;
   }
   verify_condensed_nozzle_equilibrium(hot,gas,data,gas.budget);
+  // A pre-existing condensate would require a two-phase comparison
+  // at this edge. Only advance through verified gas states here.
+  if(std::any_of(hot.amounts.begin(),hot.amounts.end(),[](const auto& a){
+       return a.condensed && (a.moles>0 || a.trace);
+     }))return {};
   gas.candidates=candidates;
   NozzlePhaseEdge out{solve(gas,data),candidates,{}};
   const auto& full=out.state;
   verify_condensed_nozzle_equilibrium(full,gas,data,gas.budget);
   for(const auto& item:full.amounts)if(item.condensed) {
-   if(!out.phases.empty())out.phases+=", ";
-   out.phases+=item.name;
+   if(std::none_of(hot.amounts.begin(),hot.amounts.end(),[&](const auto& a){return a.name==item.name;})) {
+    if(!out.phases.empty())out.phases+=", ";
+    out.phases+=item.name;
+   }
    if(item.moles>0 || item.trace)out.active=true;
   }
   if(out.phases.empty())return {};
@@ -307,7 +314,7 @@ std::optional<NozzlePhaseEdge> nozzle_phase_edge(Request gas,const Result& inlet
 }
 
 void verify_condensed_section_path(Request inlet,NozzleResult& result,const std::vector<Species>& data,const char* mode,
-                                    const NozzlePhaseEdge* edge) {
+                                    const FrozenSearch& search) {
  if(!inlet.budget)throw std::runtime_error("Missing condensed nozzle path budget");
  inlet.budget->checkpoint();
  const auto& chamber=result.chamber;
@@ -326,18 +333,22 @@ void verify_condensed_section_path(Request inlet,NozzleResult& result,const std:
  };
  const auto hs=verify_condensed_nozzle_equilibrium(chamber,inlet,data,inlet.budget);
  std::optional<double> error;
- if(edge && exit.temperature_K<=edge->state.temperature_K) {
-  if(edge->active || !active.empty() || !active_phases(edge->state).empty())
+ const Result* from=&chamber;
+ for(const auto& edge:search.cooling_edges) {
+  const auto& at=edge.state;
+  if(exit.temperature_K>at.temperature_K)break;
+  if(edge.active || !active.empty() || !active_phases(at).empty())
    throw NozzlePhaseLimit(std::string(mode)+". Не подтверждено нулевое количество конденсата на границе таблицы.");
-  const auto& at=edge->state;
-  error=leg(chamber,at).value_or(0.)+edge->error_J;
-  inlet.candidates=edge->candidates;
-  if(exit.temperature_K<at.temperature_K) {
-   if(exit.pressure_Pa>=at.pressure_Pa)throw NozzlePhaseLimit(std::string(mode)+". Не подтверждено снижение давления на границе таблицы.");
-   *error+=leg(at,exit).value_or(0.);
-  } else if(!active_phases(exit).empty())
-   throw NozzlePhaseLimit(std::string(mode)+". Ненулевой конденсат на границе таблицы.");
- } else error=leg(chamber,exit);
+  if(at.pressure_Pa>=from->pressure_Pa || (exit.temperature_K<at.temperature_K && exit.pressure_Pa>=at.pressure_Pa))
+   throw NozzlePhaseLimit(std::string(mode)+". Не подтверждено снижение давления на границе таблицы.");
+  error=error.value_or(0.)+leg(*from,at).value_or(0.)+edge.error_J;
+  inlet.candidates=edge.candidates;
+  from=&at;
+ }
+ if(from->temperature_K>exit.temperature_K) {
+  if(const auto last=leg(*from,exit))error=error.value_or(0.)+*last;
+ } else if(!active_phases(exit).empty())
+  throw NozzlePhaseLimit(std::string(mode)+". Ненулевой конденсат на границе таблицы.");
  if(error) {
   inlet.temperature_K=exit.temperature_K;
   inlet.pressure_Pa=exit.pressure_Pa;
@@ -423,8 +434,7 @@ NozzleResult solve_nozzle_pure_condensed(const NozzleRequest& r,const std::vecto
  if(local_trace && testing::after_condensed_local)testing::after_condensed_local();
 #endif
  auto eq=q;eq.temperature_K=exit.tp_result.temperature_K;eq.pressure_Pa=r.exit_pressure_Pa;
- if(segments && segments->cooling_edge && eq.temperature_K<=segments->cooling_edge->state.temperature_K)
-  eq.candidates=segments->cooling_edge->candidates;
+ if(segments)if(const auto* edge=segments->edge_at(eq.temperature_K))eq.candidates=edge->candidates;
  const double exit_hscale=verify_condensed_nozzle_equilibrium(exit.tp_result,eq,data,budget);
  const auto active_chamber=active_phases(chamber),active_exit=active_phases(exit.tp_result);
  if(active_chamber!=active_exit && !(segments && segments->allow_condensation && active_chamber.empty()))

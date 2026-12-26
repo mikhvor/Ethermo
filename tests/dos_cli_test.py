@@ -4471,6 +4471,35 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert [s["exit_state"]["pressure_Pa"] for s in point["nozzle"]["sections"]]==[145900000,145950000]
     assert all(2300<s["exit_state"]["temperature_K"]<2301 for s in point["nozzle"]["sections"])
 
+    # Independent upper limits for two new phases. The inlet inventory
+    # and each outlet's candidate set must be checked on its own side.
+    metals = "<Noion>P=.2,T=2301,PA=.19999,.19,.15,(90%Ar),(5%K),(5%Na);"
+    point, = parsed(job(metals),3)["points"]
+    assert not point.get("error")
+    warnings=point["warnings"]
+    for phase, boundary in (("Na(L)","2300 К"),("K(L)","2200 К")):
+        assert any(phase in w and boundary in w and "равно нулю" in w for w in warnings)
+    def phases(section):
+        return {a["name"] for a in section["exit_state"]["species"] if a["phase"]!="gas"}
+    assert [phases(s) for s in point["nozzle"]["sections"]]==[set(),{"Na(L)"},{"K(L)","Na(L)"}]
+    for inlet, expected in ((2301,1726.416),(2250,1688.161),(2100,1575.767)):
+        source = metals.replace("2301",str(inlet)).replace("PA=.19999,.19,.15","FOTH=KP,1.05")
+        point, = parsed(job(source),3)["points"]
+        assert not point.get("error")
+        critical, outlet = point["nozzle"]["sections"]
+        assert abs(critical["exit_state"]["temperature_K"]-expected)<.006
+        assert phases(outlet)=={"K(L)","Na(L)"}
+        assert sum("равно нулю" in w for w in point["warnings"])==int(inlet>2300)+int(inlet>2200)
+    # Both liquid tables begin with zero amounts. At a lower pressure
+    # sodium condenses, and the original gas-only inlet remains unchanged.
+    high_mix=metals.replace("P=.2","P=180").replace(".19999,.19,.15","126,171,179.982")
+    point, = parsed(job(high_mix),3)["points"]
+    assert not point.get("error")
+    cold, middle, hottest=point["nozzle"]["sections"]
+    assert abs(cold["exit_state"]["temperature_K"]-2017.1544)<.003
+    assert any("начало конденсации Na(L)" in w for w in cold["warnings"])
+    assert phases(middle)=={"Na(L)"} and not phases(hottest)
+
     ckp_boundary=parsed(job(ckp_source,"--candidates","Ar,Zr,O,O2,ZrO2,ZrO2(L)","--t-min","2900","--t-max","3600"),3)
     assert ckp_boundary["status"]=="failed" and ckp_boundary["points"][0]["error"]
     nozzle_text=job(nozzle_input,*nozzle_args,"--dos-output")

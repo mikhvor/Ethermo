@@ -1,5 +1,4 @@
 #include "nozzle_temperature.hpp"
-#include "nozzle_condensed.hpp"
 #include "flow_fixed.hpp"
 #include "nozzle_frozen.hpp"
 #include "mx_ps.hpp"
@@ -46,11 +45,7 @@ State search(FrozenSearch& report,const Input& input,const std::vector<Species>&
     const auto check=[&]{if(input.budget)input.budget->checkpoint();};
     check();
     std::set<double> starts{input.minimum_K};
-    const NozzlePhaseEdge* cooling=nullptr;
-    if constexpr(std::is_same_v<State,PSResult>) {
-        cooling=report.cooling_edge;
-        if(cooling && input.minimum_K>cooling->state.temperature_K)cooling=nullptr;
-    }
+    const auto* cooling=std::is_same_v<State,PSResult> ? report.edge_at(input.minimum_K) : nullptr;
     const auto& products=cooling ? cooling->candidates : input.candidates;
     for(const auto& name:detail::flow_products(products,input.fixed_species,data)) {
         check();
@@ -80,7 +75,7 @@ State search(FrozenSearch& report,const Input& input,const std::vector<Species>&
         check();
         auto q=input;
         q.minimum_K=*it;
-        if(cooling && q.minimum_K<=cooling->state.temperature_K)q.candidates=cooling->candidates;
+        if(cooling)if(const auto* edge=report.edge_at(q.minimum_K))q.candidates=edge->candidates;
         if(std::next(it)!=starts.end())
             q.maximum_K=std::nextafter(*std::next(it),q.minimum_K);
         std::optional<State> root;
