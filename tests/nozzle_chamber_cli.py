@@ -261,6 +261,18 @@ with tempfile.TemporaryDirectory() as directory:
     saturation("PA=.015,.01,.003", expected=[978.7363, 947.6728, 866.2046])
     one, two = saturation("PA=.015,.01", "<Frex", [991.5692, 978.6956])
     assert one == two
+    # The NASA vapor contains K2. DEL must remove it before the chamber,
+    # throat and exit are solved, including the frozen part of the path.
+    for mode, temperatures, single_atom in (("", [826.7987], [824.7265]),
+                                              ("<Frex", [945.6816, 630.0620], [944.7474, 656.8748])):
+        vapor = saturation("FOTH=2", mode, temperatures, feed="K")
+        atoms_only = saturation("FOTH=2,DEL=K2", mode, single_atom, feed="K")
+        assert all(state["K2"] > 0 for state in vapor)
+        assert all("K2" not in state for state in atoms_only)
+        if mode:
+            assert vapor[0] == vapor[1] and atoms_only[0] == atoms_only[1]
+    saturation("PA=.003", "<Frex", [454.3645], feed="K")
+    saturation("PA=.003,DEL=K2", "<Frex", [491.0007], feed="K")
     # The two NASA fits at 1000 K leave a narrow gap in saturation pressure.
     saturation("PA=.0195079984")
     # Both ends can contain liquid K while it vanishes in between.
