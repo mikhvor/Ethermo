@@ -239,6 +239,52 @@ std::vector<std::pair<std::size_t,Amount>> detail::reduce_mx_gases(IdealTPReques
     }
 }
 
+std::unique_ptr<DosJob> filter_binary_mx(const DosJob& job,const CalculationBudget& budget) {
+    if((job.mixtures.size()==1 && job.mixtures.front().components.size()==2) ||
+       job.hp || job.uv || job.ps || job.vs || job.ionized || job.shock || job.no_sol ||
+       !job.fixed_species.empty() || job.astra_user_species || !job.composition_points.empty() ||
+       !job.fuel_points.empty() || !has_nonideal_mx(job))return {};
+    // In Noion a disabled ion may already have been removed while
+    // loading BAS. Keep remaining ion names for normal DEL resolution.
+    if(std::any_of(job.exclusions.begin(),job.exclusions.end(),[](const auto& item) {
+        return item.condensed || !item.charge;
+    }))return {};
+
+    // A missing fit at the requested T or a different spelling of a known
+    // phase is not an absent condensate. BAS is filtered by feed, so only
+    // consider components whose elements are all present in this feed.
+    const auto known=[&](const auto& rows,const ElementVector& atoms) {
+        return std::any_of(rows.begin(),rows.end(),[&](const Species& row){
+            budget.checkpoint();
+            return row.condensed && row.atoms==atoms;
+        });
+    };
+    auto selected=std::make_unique<DosJob>(job);
+    std::set<AstraFormulaIdentity> names;
+    std::set<unsigned> ids;
+    for(auto& group:selected->mixtures) {
+        if((group.id!=1 && group.id!=2) || !ids.insert(group.id).second || group.components.empty())return {};
+        const auto missing=[&](const DosMixtureComponent& c) {
+            budget.checkpoint();
+            const auto formula=source_formula(c.source_name);
+            if(!names.insert(astra_formula_identity(formula)).second)
+                throw std::runtime_error("Duplicate MX component: "+c.source_name);
+            if(c.coefficients || !dos_species_compatible(c.atoms,job.elements) ||
+               known(nasa_species(),c.atoms) || (job.mx_catalog && known(job.mx_catalog->species,c.atoms)))return false;
+            selected->warnings.push_back("Компонент MX отсутствует в базе и исключён: "+c.source_name);
+            return true;
+        };
+        auto& members=group.components;
+        members.erase(std::remove_if(members.begin(),members.end(),missing),members.end());
+    }
+    auto& groups=selected->mixtures;
+    groups.erase(std::remove_if(groups.begin(),groups.end(),[](const auto& group) {
+        return group.components.empty();
+    }),groups.end());
+    if(groups.size()!=1 || groups.front().components.size()!=2)return {};
+    return selected;
+}
+
 std::string missing_mx_overlay_component(const DosJob& job,const ElementVector& feed,double t,
                                          const CalculationBudget* budget) {
     for(const auto& group:job.mixtures)for(const auto& c:group.components) {

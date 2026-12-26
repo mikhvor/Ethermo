@@ -4887,7 +4887,11 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
     external_budget.checkpoint();
     // Ignore unavailable DEL gases before probing the MX catalog. An
     // absent neutral must not switch an otherwise valid BAS job to NASA.
-    const auto filtered=skip_missing_gases(submitted,supplied_data,&external_budget);
+    auto filtered=skip_missing_gases(submitted,supplied_data,&external_budget);
+    if(!submitted.mixtures.empty() && opts.candidates.empty() && &supplied_data==&nasa_species()) {
+        if(auto binary=filter_binary_mx(filtered ? *filtered : submitted,external_budget))
+            filtered=std::move(binary);
+    }
     std::optional<DosJob> selected_mx;
     std::map<size_t,std::string> mx_nasa_points, mx_manual_gaps;
     std::map<size_t,MXSearchRange> mx_point_limits;

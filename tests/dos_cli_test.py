@@ -2913,6 +2913,35 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     mx_source="<Noion<Step>V=.01,T=1300,-50,1100,(100%K68.1Na31.9),MX1=k*Na(1.414$0.001125$0$0),k*K(.262$.000878$0$0);"
     mx=parsed(job(mx_source),3)
     assert mx["status"]=="partial" and len(mx["points"])==5
+    # Only an unparameterized component missing from the catalog may be
+    # dropped. Do not assign coefficients by position in the original list.
+    binary = mx_source.replace("<Step", "").replace("1300,-50,1100", "1300").replace(
+        "(100%K68.1Na31.9)", "(99%K68.1Na31.9),(1%Ar)")
+    for group in ("MX1", "MX2"):
+        control = binary.replace("MX1", group)
+        baseline = parsed(job(control), 3)
+        for extra in (control.replace(",k*K", ",K*Ar2,k*K"),
+                      control.replace(group+"=", ("MX2=" if group=="MX1" else "MX1=")+"K*Ar2,"+group+"=")):
+            calc = parsed(job(extra), 3)
+            assert calc["input"]["source_text"] == extra
+            assert calc["points"] == baseline["points"]
+            assert sum("K*Ar2" in w and "отсутствует" in w for w in calc["warnings"]) == 1
+            phases = [s for s in calc["points"][0]["result"]["species"] if s["phase"] == "condensed"]
+            assert len(phases) == 2 and all(s["solution_group"] == group for s in phases)
+    text = job(binary.replace("MX1=", "MX1=K*Ar2,MX2="), "--dos-output")
+    assert text.returncode == 3
+    report_text = text.stdout.decode("utf-8")
+    assert report_text.count("отсутствует в базе и исключён: K*Ar2") == 1
+    assert report_text.count("(MX2, раствор)") == 2
+    for inactive in ("+2*Ar", "+1*Ar", "Ar2"):
+        reference = parsed(job(binary.replace(";", ",DEL="+inactive+";")), 3)
+        source = binary.replace(";", ",K*Ar2,DEL="+inactive+";")
+        calc = parsed(job(source), 3)
+        assert calc["points"] == reference["points"]
+        assert calc["excluded_species"] == reference["excluded_species"]
+        assert [w for w in calc["warnings"] if "K*Ar2" not in w] == reference["warnings"]
+    for extra in (",K*Ar2,K*Ar02", ",K*Ar2(.1)", ",K*Na1", ",K*Ar2,DEL=K*Ar2"):
+        assert job(binary.replace(";", extra+";")).returncode == 2
     # The manual's printed asterisk belongs only to charged or condensed
     # product prefixes. Preserve the copied input and literal metadata.
     star = "\uf0dd"

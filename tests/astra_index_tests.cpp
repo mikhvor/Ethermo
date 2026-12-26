@@ -5631,6 +5631,38 @@ void check_unknown_mx_condensate(const std::filesystem::path& path) {
         apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
         return execute_dos(job,{},nasa_species());
     };
+    const std::string feed="<Noion>V=.01,T=1300,(99%K68.1Na31.9),(1%Ar),";
+    const std::string na="K*Na(1.414$0.001125$0$0)",k="K*K(.262$.000878$0$0)";
+    // Ni(c) exists in the installed catalog. It must not be dropped
+    // because NASA lacks that record or a phase check could fail later.
+    auto third=parse_dos("<Noion>V=.01,T=1300,(98%K68.1Na31.9),(1%Ar),(1%Ni),MX1="+na+","+k+",K*Ni;");
+    apply_local_astra_catalog(third,path.parent_path()/"data"/"unused-index-test.txt");
+    check(third.mx_catalog && find_species(third.mx_catalog->species,"Ni(c)").condensed,
+          "empirical third component missing from test catalog");
+    bool refused=false;
+    try {(void)execute_dos(third,{},nasa_species());}
+    catch(const std::runtime_error& error) {
+        refused=std::string(error.what()).find("неидеальный MX")!=std::string::npos;
+    }
+    check(refused,"known third component dropped from empirical MX");
+    const auto control=run(feed+"MX1="+na+","+k+";");
+    check(control.job.mx_catalog && control.points.size()==1 && control.points[0].empirical_mx_result,
+          "empirical MX control missing");
+    const auto& reference=*control.points[0].empirical_mx_result;
+    for(const auto& mx:{"MX1="+na+",K*Ar2,"+k, "MX1="+na+","+k+",MX2=K*Ar2",
+                        "MX1="+na+","+k+",K*Ar2,DEL=+2*Ar"}) {
+        const auto test=run(feed+mx+";");
+        check(test.job.mx_catalog && test.points.size()==1 && test.points[0].empirical_mx_result &&
+              std::count_if(test.warnings.begin(),test.warnings.end(),[](const auto& w) {
+                  return w.find("отсутствует в базе")!=std::string::npos && w.find("K*Ar2")!=std::string::npos;
+              })==1,"missing empirical MX component changed the catalog or lost its warning");
+        const auto& state=*test.points[0].empirical_mx_result;
+        check(state.pressure_Pa==reference.pressure_Pa && state.correction_J_mol==reference.correction_J_mol &&
+              state.amounts.size()==reference.amounts.size(),"empirical MX correction changed");
+        for(std::size_t i=0;i<state.amounts.size();++i)
+            check(state.amounts[i].name==reference.amounts[i].name && state.amounts[i].moles==reference.amounts[i].moles,
+                  "missing empirical component changed composition");
+    }
     for(const std::string axis:{"P=.1","V=.1"}) {
         const auto start="<Noion>"+axis+",T=850,1200,2400,[Mn]=1,[Ni]=1,[Fe]=1,[Ar]=2,MX1=K*Mn,K*Fe,K*Ni";
         const auto plain=run(start+";");
