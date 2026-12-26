@@ -3939,7 +3939,7 @@ std::unique_ptr<SegmentAttempt> solve_table_point(AstraPointCatalog& catalog,con
             if(requested.empty()) {
                 selection=expanded.empty() ? catalog.inverse_catalog(lo,hi) : std::move(expanded);
                 required=catalog.required_at_solution(selection,relevant,mandatory,complete_fix);
-            } else restrict_products(expanded);
+            } else restrict_products(resolved.job.astra_overlay_database ? expanded : data);
             root=solve_astra_segments(input,lo,hi,selection,budget,source,required,point,check_source,diagnostic);
             if(root) point.warnings.push_back("V,U рассчитано при автоматическом расширении границ поиска по таблицам задания.");
         }
@@ -5216,10 +5216,10 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
     // coverage rules, including required records and explicit replacements.
     const bool uv_auto=opts.uv_temperature_auto && job.uv && !job.shock && opts.candidates.empty() && !has_mx &&
                        !inverse_table && !volume_with_fixed_condensate(job);
-    const bool manual_overlay_uv=inverse_table && job.astra_overlay_database && !has_mx &&
+    const bool manual_table_uv=inverse_table && !has_mx &&
                                  !opts.temperature_bounds_explicit;
-    if(opts.uv_temperature_auto && (!job.uv || job.shock || (!opts.candidates.empty() && !manual_overlay_uv)))
-        throw std::runtime_error("Автодиапазон V,U с ручным списком веществ доступен только для Incomp END без MX");
+    if(opts.uv_temperature_auto && (!job.uv || job.shock || (!opts.candidates.empty() && !manual_table_uv)))
+        throw std::runtime_error("Автодиапазон V,U с ручным списком веществ доступен только для Inbibl или Incomp без MX");
     if(job.nozzle_conditions_MPa.size()>6 || job.nozzle_exit_pressures_MPa.size()>6 || job.nozzle_ratio_conditions.size()>6)
         throw std::runtime_error("Сопло: слишком много сечений");
     if(!job.shock && (job.shock_final_pressure_MPa || job.shock_velocity_m_s || !job.shock_targets.empty() ||

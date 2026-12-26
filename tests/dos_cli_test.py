@@ -3236,6 +3236,28 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert subset["candidates"]==["Ar","He"]
     assert abs(subset["result"]["tv_result"]["temperature_K"]-992.71423)<.001
 
+    # A closed table has no NASA fallback. Rebuild only the requested
+    # gases and the mandatory FIX row on either side of the default range.
+    for directive in ("Inbibl","Incomp"):
+        private_rows=uv_rows.replace("1500,2000","300,6000")+"END"
+        private=uv_mix.replace("Incomp",directive).replace("1719.82","1719.82,3095.67,8000")
+        private+=",FIX=Ar2-1;"+private_rows
+        listed=("--candidates","Ar,He")
+        automatic_points=parsed(job(private),3)["points"]
+        manual_points=parsed(job(private,*listed),3)["points"]
+        bounded=parsed(job(private,*listed,"--t-min","1000","--t-max","4000"),3)["points"]
+        assert len(manual_points)==len(automatic_points)==len(bounded)==3
+        for i,point in enumerate(manual_points):
+            assert point["candidates"]==["Ar","He"] and point["status"]=="ok"
+            assert point["result"]==automatic_points[i]["result"]
+            t=point["result"]["tv_result"]["temperature_K"]
+            assert (t<1000 if i==0 else t>4000 if i==2 else 1000<t<4000)
+            assert any("расширении границ" in w for w in point.get("warnings",[]))==(i!=1)
+            assert bounded[i]["status"]==("ok" if i==1 else "error")
+        restricted=parsed(job(uv_mix.replace("Incomp",directive)+";"+private_rows,*listed),3)["points"][0]
+        assert restricted["candidates"]==["Ar","He"]
+        assert abs(restricted["result"]["tv_result"]["temperature_K"]-992.71423)<.001
+
     # MX uses only the listed free products. FIX is accounted for once,
     # whether its species was copied into the list or not.
     for mode,fixed,product,extra in (("Noion","K","K",""),("Ion","+1*K","K+",",K,e-")):

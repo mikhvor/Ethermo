@@ -451,6 +451,17 @@ int wmain(int argc, wchar_t** argv) {
         require(IsWindowEnabled(control(search.window,2214)) && read_text(search.window,2216).find(L"PrC")==std::wstring::npos,
                 "next job retained the previous format error");
         check(search.window,2215,true);
+        set_text(search.window, 2209, L"Ar,He");
+        set_text(search.window, 2210, L"<Noion<Inbibl>V=1,U=1719.82,(50%Ar),(50%He),FIX=Ar2-1;\r\n"
+                                      L"Ar,300,6000,50,5,0,0,0,0,0,0;\r\nAr2,300,6000,100,5,0,0,0,0,0,0;\r\n"
+                                      L"He,300,6000,45,5,0,0,0,0,0,0;\r\nENDEND");
+        calculate(search.window);
+        const auto private_uv = read_report_json(read_text(search.window, 2216));
+        const auto& recovered = private_uv.object.at("points").array.at(0).object;
+        require(recovered.at("status").text == "ok" && recovered.at("candidates").array.size() == 2 &&
+                !recovered.at("warnings").array.empty() &&
+                std::abs(recovered.at("result").object.at("tv_result").object.at("temperature_K").number -
+                         999.99032) < .001, "GUI dropped a private V,U product on automatic range expansion");
         check(search.window, 2222, false);
         require(IsWindowEnabled(control(search.window, 2207)) && IsWindowEnabled(control(search.window, 2208)), "manual range fields not restored");
         set_text(search.window,2209,L"");
