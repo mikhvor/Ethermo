@@ -1246,19 +1246,21 @@ static bool valid_step_series(const DosJob& job) {
            independent_dos_axes(job,single) && matches_step(*job.step,single?job.values:job.values2);
 }
 
-static bool extended_fuel_mode(const DosJob& job) {
+// While expanding Step the axes have been parsed, but the DosJob flags
+// and fuel_points have not yet been populated.
+static bool extended_fuel_mode(const DosJob& job,bool direct) {
     // An installed ASTRA.BAS also sets astra_user_database. It does not
     // turn the original fuel grid into an Inbibl or Incomp request.
     return job.fuel && job.oxidizer && ordinary_or_fuel_equilibrium(job) &&
            job.components.empty() && job.composition_points.empty() &&
-           job.exclusions.empty() && job.fixed_species.empty() &&
+           (direct || (job.exclusions.empty() && job.fixed_species.empty())) &&
            !job.astra_overlay_database && !job.installed_astra_overlay &&
            ((!job.astra_user_database && !job.astra_user_species) ||
-            (job.local_astra_catalog_source=="ASTRA.BAS" && direct_noion_fuel(job)));
+            (job.local_astra_catalog_source=="ASTRA.BAS" && direct));
 }
 
 static bool extended_fuel_grid(const DosJob& job) {
-    if(job.axis!="ALPHA" || !extended_fuel_mode(job) || job.hp+job.uv+job.tv+job.ps+job.vs>1)return false;
+    if(job.axis!="ALPHA" || !extended_fuel_mode(job,!job.hp && !job.uv && !job.ps && !job.vs) || job.hp+job.uv+job.tv+job.ps+job.vs>1)return false;
     const auto& first=job.fuel_thermal_axis;
     const auto& values=job.fuel_thermal_values;
     if(job.energy_series_override) {
@@ -1969,7 +1971,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     // the first list. Expand it before checking the total number of points.
     auto& second_values=state[1].second;
     if(step) {
-        const bool extended_step=allow_continuation || (nozzle_conditions.empty() && extended_fuel_mode(j)) ||
+        const bool extended_step=allow_continuation || (nozzle_conditions.empty() && extended_fuel_mode(j,pt || vt)) ||
                                  (component_energy && !j.shock && !chamber_grid && !j.no_sol && !mx_portions);
         if(second_values.size()!=3)fail("Step needs start, step, end");
         DosStep requested{state[1].first,second_values[0],second_values[1],second_values[2],technical_units};

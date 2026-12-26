@@ -5275,7 +5275,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
         selection_max=opts.t_max=result.options.t_max=bounds[1];
     }
     const bool segmented_chamber=job.hp && has_nozzle &&
-        ((job.frozen_nozzle && opts.temperature_bounds_explicit && &data==&nasa_species()) ||
+        ((job.frozen_nozzle && (automatic || opts.temperature_bounds_explicit) && &data==&nasa_species()) ||
          (job.astra_overlay_database && automatic));
     bool shared_partial=false;
     std::string partial_reason;
@@ -8263,7 +8263,7 @@ std::string dos_json(const DosResult& r) {
         if(p.temperature_hint) {
             const auto& hint=*p.temperature_hint;
             o<<",\"temperature_hint\":{\"range_K\":["<<hint.lower_K<<','<<hint.upper_K
-             <<"],\"temperature_K\":"<<hint.temperature_K<<",\"nasa_fallback\":"<<(hint.nasa_fallback?"true":"false");
+             <<"],\"scope\":\"point\",\"temperature_K\":"<<hint.temperature_K<<",\"nasa_fallback\":"<<(hint.nasa_fallback?"true":"false");
             if(!hint.extrapolations.empty())write_nosol_extrapolations(o,hint.extrapolations);
             o<<'}';
         }
@@ -8791,7 +8791,7 @@ std::string dos_report(const DosResult& r) {
             if(p.temperature_hint) {
                 const auto& hint=*p.temperature_hint;
                 const auto precision=o.precision();
-                o<<"Проверенный интервал для этой точки "<<std::setprecision(std::numeric_limits<double>::max_digits10)
+                o<<"Проверенный интервал только для этой точки "<<std::setprecision(std::numeric_limits<double>::max_digits10)
                  <<hint.lower_K<<"–"<<hint.upper_K<<" К. При повторном расчёте найдено T = "
                  <<hint.temperature_K<<" К."<<std::setprecision(precision)<<'\n';
             }

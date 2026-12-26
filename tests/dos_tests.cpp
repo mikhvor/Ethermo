@@ -1543,8 +1543,19 @@ static void verify_fuel_grid_limits(const std::vector<Species>& data) {
           single.fuel_thermal_values.back()==2299 && dos_composition_point_limit(single)==2000,
           "single ALPHA Step at 2000 points");
     rejected("<Noion<Step>P=.1,T=300,1,2300"+pair+"1;","ALPHA Step above 2000 points");
-    rejected("<Noion<Step>P=.1,T=300,1,556,DEL=H"+pair+"1;","extended ALPHA Step with DEL");
-    rejected("<Noion<Step>P=.1,T=300,1,556,FIX=H2-.1"+pair+"1;","extended ALPHA Step with FIX");
+    for(const std::string constraint:{",DEL=H",",FIX=H2-.1"}) {
+        const auto limit=parse_dos("<Ion<Step>V=1,2,T=1000,1,1499"+constraint+pair+"1,2;");
+        check(limit.values2.size()==500 && limit.fuel_thermal_values.size()==2 &&
+              limit.fuel_points.size()==2 && dos_composition_point_limit(limit)==2000,
+              "constrained V,T ALPHA Step at 2000 points");
+        const auto grid=parse_dos("<Noion>P=.1,.2,.3,T="+ten+constraint+pair+"1,2,3,4,5,6,7,8,9;");
+        check(grid.fuel_points.size()==9 && grid.values2.size()==10 &&
+              grid.fuel_thermal_values.size()==3 && dos_composition_point_limit(grid)==2000,
+              "constrained P,T ALPHA grid of 270 points");
+        rejected("<Noion<Step>P=.1,T=300,1,2300"+constraint+pair+"1;","constrained ALPHA Step above 2000");
+        rejected("<Noion<Step>V=1,2,T=1000,1,1500"+constraint+pair+"1,2;","constrained ALPHA product above 2000");
+        rejected("<Noion<Step>P=.1,I=300,1,556"+constraint+pair+"1;","inverse constrained ALPHA Step above 256");
+    }
     auto nested=parse_dos("<Noion<InTE<Step>T=1200,P=5,-.01,T=1300,P=.01"+pair+"0,.5,1.5;");
     check(nested.values==std::vector<double>({.5,1.5}) && nested.fuel_thermal_axis=="T" &&
           nested.fuel_thermal_values.size()==2 && nested.axis2=="P" && nested.values2.size()==500 &&

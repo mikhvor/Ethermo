@@ -2000,6 +2000,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert hot["status"] == "ok" and "temperature_hint" not in hot
     assert cold["status"] == "error" and cold["error"] and not cold.get("result")
     hint = cold["temperature_hint"]
+    assert hint["scope"] == "point"
     lo, hi = hint["range_K"]
     assert 0 < lo < hi and lo <= hint["temperature_K"] <= hi and hint["temperature_K"] < 1000
     assert hint["nasa_fallback"] is False
@@ -2007,7 +2008,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert retry["status"] == "ok" and "temperature_hint" not in retry
     assert abs(retry["result"]["tp_result"]["temperature_K"] - hint["temperature_K"]) < 1e-4
     text_hint = job(hint_series, "--dos-output")
-    assert text_hint.returncode == 3 and text_hint.stdout.decode("utf-8").count("Проверенный интервал") == 1
+    assert text_hint.returncode == 3 and text_hint.stdout.decode("utf-8").count("Проверенный интервал только для этой точки") == 1
     for lower in ("1000", "900"):
         bounds = ("--t-min", lower, "--t-max", "4000")
         manual = parsed(job(hint_series, *bounds), 3)["points"]
@@ -3650,14 +3651,15 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
                            (1211.6594,(1188.597,1184.702,1150.361))):
         for cond,temp in zip(("PA=1.2","Tfr=1190,PA=1.2","FOTH=2"),exits):
             na=f"<Noion<Frex>P=2,I={enthalpy},{cond},(90%Na),(10%Ar);"
-            p,=parsed(job(na,"--t-min","300","--t-max","2000"),3)["points"]
-            assert p["status"]=="partial" and not p.get("error"),p
-            assert p["result"]["requested_temperature_bracket_K"]==[300,2000]
-            assert "Na(L)" in p["candidates"] and "Na(cr)" not in p["candidates"]
-            assert any("отдельно на каждом участке" in w for w in p["warnings"])
-            last=p["nozzle"]["sections"][-1]["exit_state"]
-            assert abs(last["temperature_K"]-temp)<.005
-            assert any(x["name"]=="Na(L)" and x["amount_mol"]>0 for x in last["species"])
+            for bounds,expected in (((),[1000,4000]),(("--t-min","300","--t-max","2000"),[300,2000])):
+                p,=parsed(job(na,*bounds),3)["points"]
+                assert p["status"]=="partial" and not p.get("error"),p
+                assert p["result"]["requested_temperature_bracket_K"]==expected
+                assert "Na(L)" in p["candidates"] and "Na(cr)" not in p["candidates"]
+                assert any("отдельно на каждом участке" in w for w in p["warnings"])
+                last=p["nozzle"]["sections"][-1]["exit_state"]
+                assert abs(last["temperature_K"]-temp)<.005
+                assert any(x["name"]=="Na(L)" and x["amount_mol"]>0 for x in last["species"])
     for mix,code,temperature in (("(100%Ar)",0,302.25),("(99.99%Ar),(.01%C)",3,302.276)):
         chamber=f"<Noion<Frex>P=.2,T=403,PA=KP,{mix};"
         p,=parsed(job(chamber),code)["points"]
