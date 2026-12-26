@@ -5520,6 +5520,31 @@ void check_remaining_alkali(const std::filesystem::path& path) {
           warned(p,"чистый конденсат"),"fully fixed Na still counted as a component of MX1");
 }
 
+void check_unknown_mx_condensate(const std::filesystem::path& path) {
+    const auto run=[&](const std::string& input) {
+        auto job=parse_dos(input);
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        return execute_dos(job,{},nasa_species());
+    };
+    for(const std::string axis:{"P=.1","V=.1"}) {
+        const auto start="<Noion>"+axis+",T=850,1200,2400,[Mn]=1,[Ni]=1,[Fe]=1,[Ar]=2,MX1=K*Mn,K*Fe,K*Ni";
+        const auto plain=run(start+";");
+        const auto extra=run(start+",K*Ar2;");
+        check(extra.job.mx_catalog && extra.points.size()==3 && plain.points.size()==3 &&
+              std::count_if(extra.warnings.begin(),extra.warnings.end(),[](const auto& w) {
+                  return w.find("отсутствует в базе")!=std::string::npos && w.find("K*Ar2")!=std::string::npos;
+              })==1,"missing MX component switched the base or lost its warning");
+        for(std::size_t i=0;i<3;++i) {
+            const auto& expected=direct_state(plain.points[i]);
+            const auto& actual=direct_state(extra.points[i]);
+            check(expected.properties.enthalpy_J==actual.properties.enthalpy_J &&
+                  expected.amounts.size()==actual.amounts.size(),"unknown MX component changed the state");
+            for(const auto& item:expected.amounts)
+                check(item.moles==amount(actual,item.name),"unknown MX component changed equilibrium");
+        }
+    }
+}
+
 void check_dos_examples(const std::filesystem::path& path) {
     const auto run=[&](const std::string& input) {
         auto job=parse_dos(input);
@@ -6495,6 +6520,7 @@ void check_installed_series(const std::filesystem::path& path) {
         check_halide_vapor_exchange(path);
         check_mixed_halide_traces(path);
         check_remaining_alkali(path);
+        check_unknown_mx_condensate(path);
         check_dos_examples(path);
         check_nasa_job_exclusions(path);
         check_zirconium_hint(path);

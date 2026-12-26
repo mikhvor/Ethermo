@@ -65,8 +65,23 @@ void phase_diagnostics(const std::vector<Species>& data) {
  check(missing_mx_overlay_component(job,job.elements,2400,nullptr).find("Fe.947O")!=std::string::npos,
        "Incomp lost the FeO phase diagnostic");
  base->rows.clear();
- const auto missing=missing_mx_overlay_component(job,job.elements,2400,nullptr);
- check(!missing.empty() && missing.find("Fe.947O")==std::string::npos,"missing BAS entry reported as missing NASA phase");
+ job.mx_catalog.reset();
+ check(missing_mx_overlay_component(job,job.elements,2400,nullptr).empty(),
+       "Fe.947O or gaseous FeO mistaken for an available FeO condensate");
+ auto sodium=parse_dos("<Noion>P=.1,T=900,[Na]=1,MX1=K*Na;");
+ sodium.mx_catalog=catalog;
+ sodium.incomp_base=base;
+ sodium.astra_user_species=job.astra_user_species;
+ const auto missing=missing_mx_overlay_component(sodium,sodium.elements,900,nullptr);
+ check(missing.find("K*Na")!=std::string::npos && missing.find("Fe.947O")==std::string::npos &&
+       !mx_catalog_gap(sodium,{},{{sodium.elements},{}},nullptr,900.).empty(),
+       "missing BAS component did not request the available NASA condensate");
+ // A known component outside its interval is not absent from both catalogs.
+ oxide.intervals={oxide.intervals.back()};
+ oxide.intervals.front().minimum_K=2500;
+ base->rows.push_back(oxide);
+ check(!missing_mx_overlay_component(job,job.elements,900,nullptr).empty(),
+       "inactive FeO row mistaken for a missing component");
 }
 void remaining_alkali(const std::vector<Species>& data) {
  auto catalog=std::make_shared<DosMxCatalog>();
@@ -77,7 +92,7 @@ void remaining_alkali(const std::vector<Species>& data) {
   catalog->species.push_back(row);
  }
  const std::string start="<Noion>P=.1,T=2250,[K]=1,[Ar]=1,";
- for(const auto& end:{"MX1=K*K,K*Na;","[Na]=1,MX1=K*Na,K*K,DEL=K*Na;"}) {
+ for(const auto& end:{"MX1=K*K,K*Na;","[Na]=1,MX1=K*Na,K*K,DEL=K*Na;","MX1=K*Ar2,K*K;"}) {
   auto job=parse_dos(start+end);
   job.mx_catalog=catalog;
   check(mx_catalog_gap(job,{},{{job.elements},{}},nullptr,2250.).empty(),"inactive Na blocked a pure K stability check");
