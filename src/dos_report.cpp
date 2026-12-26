@@ -1699,9 +1699,9 @@ static void validate_table_nozzle_data(const std::vector<Species>& data,const El
     for(const auto& row:data) {
         if(budget)budget->checkpoint();
         if(!dos_species_compatible(row.atoms,feed) && !detail::is_fixed_gas(fixed,row.name))continue;
+        if(std::find(excluded.begin(),excluded.end(),row.name)!=excluded.end())continue;
         if(row.condensed && check_phases)continue;
         if(row.condensed)throw std::runtime_error("Сопло: частная таблица содержит совместимый конденсат "+row.name+".");
-        if(std::find(excluded.begin(),excluded.end(),row.name)!=excluded.end())continue;
         if(lo==hi) {
             if(!thermo_interval_at(row,lo))
                 throw std::runtime_error("Сопло: в частной таблице нет данных для "+row.name+" при температуре камеры.");
@@ -5196,8 +5196,12 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 // Compile all fits once. Temperatures change downstream, even
                 // for a single chamber with a specified inlet temperature.
                 if((table_shock && !shock_rows) || !astra_series) {
+                    // inverse_catalog retains DEL identities for name validation.
+                    // Excluded phases are never candidates for the flow path.
+                    const auto excluded=expanded_exclusions(result);
                     for(const auto& row:user_point_data)
                         if(row.condensed && dos_species_compatible(row.atoms,flow_elements) &&
+                           std::find(excluded.begin(),excluded.end(),row.name)==excluded.end() &&
                            !(overlay && table_nozzle && opts.candidates.empty()) &&
                            !(overlay && table_shock && opts.candidates.empty() &&
                              (job.shock_final_pressure_MPa || opts.shock_temperature_auto || bounded_catalog_ws)))
@@ -6269,7 +6273,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             if(table_shock && shock_rows && !(job.astra_overlay_database && automatic &&
                (job.shock_final_pressure_MPa || opts.shock_temperature_auto || bounded_catalog_ws))) {
                 for(const auto& row:point_data)
-                    if(row.condensed && dos_species_compatible(row.atoms,point_elements))
+                    if(row.condensed && dos_species_compatible(row.atoms,point_elements) &&
+                       std::find(removed.begin(),removed.end(),row.name)==removed.end())
                         throw std::runtime_error(std::string("Shock: ")+(job.astra_overlay_database?"Incomp END":"частная таблица")+
                             " содержит совместимый конденсат "+row.name+".");
             }

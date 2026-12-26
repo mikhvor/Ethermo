@@ -20,6 +20,37 @@ def parsed(result, expected):
     return json.loads(result.stdout.decode("utf-8"))
 
 
+def check_private_flow_del(job):
+    # A private flow table may contain a compatible condensate only if DEL removes it.
+    gas = "Ar,300,6000,50,5,0,0,0,0,0,0;\n"
+    solid = "K*Ar,300,6000,52,5,0,0,0,0,0,0;\n"
+    for table in ("Inbibl", "Incomp"):
+        for mode, conditions, count in (
+                ("", "P=.2,T=2000,PA=.1", 1),
+                ("", "P=.2,.3,T=2000,PA=.1", 2),
+                ("<Frex", "P=.2,T=2000,PA=.1", 1),
+                ("<Shock", "P=.1,I=600,V=2.5,PS=.3", 1),
+                ("<Shock", "P=.1,I=600,V=2.5,WS=500", 1)):
+            head = f"<Noion{mode}<{table}>{conditions},[Ar]=1"
+            phases = ";\n" + gas + solid + "ENDEND"
+            rejected = job(head + phases)
+            if count == 1:
+                assert rejected.returncode == 2 and b"Ar(c)" in rejected.stderr and not rejected.stdout
+            else:
+                failed = parsed(rejected, 3)["points"]
+                assert len(failed) == count
+                assert all(p["status"] == "error" and "Ar(c)" in p["error"] for p in failed)
+            reference = parsed(job(head + ";\n" + gas + "ENDEND"), 3)["points"]
+            actual = parsed(job(head + ",DEL=K*Ar" + phases), 3)
+            assert actual["excluded_species"] == [{"input": "K*Ar", "resolved": "Ar(c)"}]
+            assert len(reference) == count and actual["points"] == reference
+            for point in actual["points"]:
+                assert point["status"] == "ok" and point["candidates"] == ["Ar"] and point["result"]
+                if mode != "<Shock":
+                    section, = point["nozzle"]["sections"]
+                    assert (section.get("model") == "frozen") == (mode == "<Frex")
+
+
 def check_graphite_throat(job):
     for gas,expected in (("Ar",1776.8675),("N2",1819.763)):
         def solve(section):
@@ -923,6 +954,8 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert [s['name'] for s in only_he['points'][0]['result']['species']] == ['He']
     assert any("NoSol" in w and "газовые" in w for w in only_he["warnings"])
     assert job('<Noion<NoSol<Inbibl<Nos>' + conditions + phases).returncode == 2
+
+    check_private_flow_del(job)
 
     # In a private Shock job I fixes the upstream enthalpy, not the
     # final enthalpy. The gas never comes from the built-in catalog.
