@@ -1,5 +1,6 @@
 #include "dos_parser.hpp"
 #include "dos_report.hpp"
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <limits>
@@ -24,7 +25,11 @@ static void check_assignment_diagnostics(){
        "two-letter fields did not preserve the feed or warn for each extension");
  expect(base+"FUN=(H2),FU=(H2),OX=(O2),ALPHA=1;","Повтор FUEL");
  expect(base+"FU=(H2),FUEL=(H2),OX=(O2),ALPHA=1;","Повтор FUEL");
- expect("<Noion<NoSol>P=.1,I=200,FUEL=(H2[400]),OX=(O2),ALPHA=1;","Не хватает данных для OX");
+ const auto missing=parse_dos("<Noion<NoSol>P=.1,I=100,200,FUEL=(H2[400]),OX=(O2),ALPHA=1;");
+ check(!missing.energy_series_override && !missing.fuel_points.at(0).energy_kJ_kg &&
+       missing.fuel_thermal_axis=="I" && missing.fuel_thermal_values==std::vector<double>({100,200}) &&
+       std::any_of(missing.warnings.begin(),missing.warnings.end(),[](const auto& w){return w.find("Использовано заданное I")!=std::string::npos;}),
+       "incomplete NoSol enthalpies lost the requested I values or warning");
  const std::string shock="<Noion<Shock>P=.1,I=600,V=2.5,";
  expect(shock+"PS=.3,\r\n .4,(100%Ar);","line 2, column 2: В режиме Shock укажите одно значение PS");
  expect(shock+"WS=500,600,(100%Ar);","одно значение WS");

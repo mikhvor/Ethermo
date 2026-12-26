@@ -2093,11 +2093,6 @@ DosJob Parser::parse(const AstraHeader* catalog) {
                 break;
             }
         }
-        if(j.hp && !j.shock && (chamber_grid || j.no_sol || !j.mixtures.empty()) &&
-           (!j.fuel->energy_kJ_kg || !j.oxidizer->energy_kJ_kg))
-            fail("Для P,I в этом режиме укажите энтальпии обоих компонентов в квадратных скобках. "
-                 "Не хватает данных для "+std::string(j.fuel->energy_kJ_kg ? "OX" :
-                     j.oxidizer->energy_kJ_kg ? "FUEL" : "FUEL и OX")+".");
         for(double alpha:j.values) {
             try { j.fuel_points.push_back(calculate_dos_fuel_point(*j.fuel,*j.oxidizer,alpha)); }
             catch(const std::runtime_error& e) { fail(e.what()); }

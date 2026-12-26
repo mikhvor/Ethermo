@@ -2565,6 +2565,23 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         solo=f'<Noion>P={axes["P"]},T={axes["T"]},PA=.1,FUEL=(H2),OX=(O2),ALPHA=1,2;'
         for point,one in zip((pt,fuel_grid[i+4]),parsed(job(solo,*fuel_nozzle_args),0)["points"]):
             assert point["result"]==one["result"] and point["nozzle"]["sections"]==one["nozzle"]["sections"]
+    # Component enthalpies override I only as a pair, including for
+    # nozzle chambers and NoSol. A single zero is still a supplied value.
+    for header,outlet in (("<Noion<NoSol>",""),("<Noion>",",PA=.1"),("<Noion<Frex>",",PA=.1")):
+        baseline = None
+        for fuel,ox in (("",""),("[-2000]",""),("","[0]")):
+            source = f"{header}P=.2,I=100,200{outlet},FUEL=(H2{fuel}),OX=(O2{ox}),ALPHA=.8,1.2;"
+            doc = parsed(job(source), 0)
+            assert "component_energy_override" not in doc["input"]
+            assert any("Использовано заданное I" in w for w in doc["warnings"]) == bool(fuel or ox)
+            assert [p["parameters"] for p in doc["points"]] == [
+                {"ALPHA":a,"I":h} for a in (.8,1.2) for h in (100,200)]
+            assert all("fuel_enthalpy_kJ_kg" not in p and
+                       p["result"]["target_enthalpy_J"] == p["parameters"]["I"]*1000 for p in doc["points"])
+            states = [(p["result"], p.get("nozzle")) for p in doc["points"]]
+            if baseline is None:
+                baseline = states
+            assert states == baseline
     hp_source="<Noion>P=.2,I=0,PA=.1,FUEL=(H2[-2000]),OX=(O2[1000]),ALPHA=1,2;"
     hp=parsed(job(hp_source,"--candidates","H2,O2,H2O,H,O,OH","--t-min","1000","--t-max","6000"),0)
     assert [p["value"] for p in hp["points"]]==[1,2]
