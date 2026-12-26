@@ -24,6 +24,16 @@ std::set<std::string> phases(const Result& state) {
     if (!std::isfinite(gas) || gas<=0) throw std::runtime_error("Condensed throat requires a positive gas phase");
     return solids;
 }
+void phase_warnings(FrozenSearch& search,const NozzleThroatResult& result) {
+    if(result.sound_limits) {
+        const std::string mode=search.mode_label;
+        search.warn(mode+". Максимум расхода совпадает с началом конденсации в пределах точности поиска. "+
+                    (search.narrow_phase_brackets ? "Показано состояние со стороны газа. " :
+                                                    "Для замораживания взят проверенный состав со стороны газа. ")+
+                    "Показаны две односторонние оценки скорости звука.");
+    }
+    for(const auto& message:result.warnings)search.warn(std::string(search.mode_label)+". "+message);
+}
 }
 NozzleThroatResult solve_nozzle_condensed_throat(const NozzleRequest& original,
                                                   const std::vector<Species>& data,FrozenSearch* segments) {
@@ -48,13 +58,10 @@ NozzleThroatResult solve_nozzle_condensed_throat(const NozzleRequest& original,
         request.budget->checkpoint();
         return state;
     },phase_change);
-    if(result.sound_limits) {
-        segments->warn("Frex. Максимум расхода совпадает с началом конденсации в пределах точности поиска. Для замораживания взят проверенный состав со стороны газа. Показаны две односторонние оценки скорости звука.");
-    }
     // The generic search is also used for gas-only flow; avoid presenting its
     // gas-specific label for this homogeneous two-phase approximation.
     if(!phase_change)result.warnings.clear();
-    else for(const auto& message:result.warnings)segments->warn(message);
+    else phase_warnings(*segments,result);
     result.warnings.push_back("Observed local homogeneous two-phase flow maximum only. Condensed volume and phase slip are neglected. The phases share one velocity. Acoustic estimates use equilibrium volume derivatives and are not validated for real two-phase flow. Mass flux, specific area and vacuum impulse are model approximations. Scan covers 0.01–0.98 of chamber pressure. Failed probes are not physical boundaries. Stability, existence and uniqueness between probes and outside the local bracket are not established.");
     return result;
 }
@@ -71,14 +78,15 @@ NozzleThroatResult solve_nozzle_condensed_throat_strict(const NozzleRequest& ori
     request.budget->checkpoint();
     const auto chamber=solve(request.chamber,data);
     const auto active=phases(chamber);
-    if(active.empty())throw std::runtime_error("Condensed throat requires an active condensed phase");
+    const bool phase_change=segments && segments->allow_condensation && active.empty();
+    if(active.empty() && !phase_change)throw std::runtime_error("Condensed throat requires an active condensed phase");
     auto result=solve_nozzle_throat_strict(request,[&](double pressure) {
         request.budget->checkpoint();
         auto probe=request;probe.exit_pressure_Pa=pressure;probe.allow_local_ps_fallback=true;
         probe.local_ps_trace=trace.count && !trace.dropped?&trace.local_ps[trace.count-1]:nullptr;
         try {
             auto state=solve_nozzle_pure_condensed(probe,data,segments);
-            if(phases(state.chamber)!=active || phases(state.exit.tp_result)!=active)
+            if(phases(state.chamber)!=active || (!phase_change && phases(state.exit.tp_result)!=active))
                 throw std::runtime_error("Condensed throat active phases changed");
             request.budget->checkpoint();return state;
         } catch(const PSEntropyBelowRange&) {
@@ -91,8 +99,9 @@ NozzleThroatResult solve_nozzle_condensed_throat_strict(const NozzleRequest& ori
         } catch(const ThroatRecoverableError& e) {
             std::throw_with_nested(std::runtime_error(e.what()));
         }
-    },trace);
-    result.warnings.clear();
+    },trace,phase_change);
+    if(phase_change)phase_warnings(*segments,result);
+    else result.warnings.clear();
     result.warnings.push_back("Observed local homogeneous two-phase flow maximum only. Condensed volume and phase slip are neglected; phases share one velocity. Sound speed is the effective equilibrium derivative in this model, not validated real two-phase acoustics. Scan covers 0.01–0.98 of chamber pressure; rejected edge probes are unchecked regions, not physical boundaries. Stability, existence and uniqueness between probes and outside the local bracket are not established.");
     return result;
     } catch(const CalculationCancelled& e) {trace.interrupted=true;trace.interruption_reason=e.reason();throw;}

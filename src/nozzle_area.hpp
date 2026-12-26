@@ -11,9 +11,10 @@ struct NozzleAreaGap {
     std::size_t target_index;
     bool temperature_limited;
     std::string cause;
+    bool phase_limited{};
 };
 // A DOS list shares the throat and deadline. Only a missing pressure
-// bracket or a known temperature limit is local to one area target.
+// bracket or a verified temperature or phase limit is local to one target.
 template<class Targets,class Calculate>
 void solve_nozzle_targets(const Targets& targets,std::vector<NozzleAreaGap>* gaps,Calculate calculate) {
     if(gaps)gaps->clear();
@@ -25,6 +26,9 @@ void solve_nozzle_targets(const Targets& targets,std::vector<NozzleAreaGap>* gap
         } catch(const NozzleAreaUnreachable& error) {
             if(!gaps)throw;
             gaps->push_back({i,false,error.what()});
+        } catch(const NozzlePhaseLimit& error) {
+            if(!gaps)throw;
+            gaps->push_back({i,false,error.what(),true});
         }
     }
 }

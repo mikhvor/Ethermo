@@ -3,6 +3,7 @@
 #include "pure_ps.hpp"
 #include "command.hpp"
 #include "flow_fixed.hpp"
+#include "ideal_equilibrium.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -90,6 +91,50 @@ PSResult split_pa_exit(PSRequest q,const std::vector<Species>& data,
  return std::move(*selected);
 }
 
+// Follow the isentrope from the colder section back to the gas inlet.
+// A condensate may vanish continuously in that direction. Replacing an
+// active phase, or losing a finite amount at a fit limit, is not an onset.
+template<class Evaluate>
+void check_onset(const Result& cold,const Result& hot,const Evaluate& at_entropy,
+                 std::vector<std::string>& warnings,const std::string& mode,int depth=0) {
+ const auto liquid=active_phases(cold),vapor=active_phases(hot);
+ if(liquid==vapor)return;
+ if(!std::includes(liquid.begin(),liquid.end(),vapor.begin(),vapor.end()))
+  throw NozzlePhaseLimit(mode+". На пути к выходу конденсат исчезает или сменяет фазу в интервале "+
+                         std::to_string(cold.temperature_K)+"–"+std::to_string(hot.temperature_K)+" К.");
+ if(hot.temperature_K-cold.temperature_K>1e-7*hot.temperature_K) {
+  if(depth>=48)throw std::runtime_error(mode+". Не удалось локализовать начало конденсации.");
+  std::optional<Result> mid;
+  for(double fraction:{.5,.25,.75}) {
+   const double t=cold.temperature_K+(hot.temperature_K-cold.temperature_K)*fraction;
+   try {mid=at_entropy(t,cold.pressure_Pa,hot.pressure_Pa);break;}
+   catch(const MXPhaseIndeterminate&) {}
+  }
+  if(!mid)throw MXPhaseIndeterminate();
+  check_onset(cold,*mid,at_entropy,warnings,mode,depth+1);
+  check_onset(*mid,hot,at_entropy,warnings,mode,depth+1);
+  return;
+ }
+ double n=0,formed=0;
+ std::string phases;
+ for(const auto& row:cold.amounts) {
+  n+=row.moles;
+  if(row.condensed && row.moles>0 && !vapor.count(row.name)) {
+   if(!phases.empty())phases+=", ";
+   phases+=row.name;
+   formed+=row.moles;
+  }
+ }
+ const auto& a=cold.properties;
+ const auto& b=hot.properties;
+ const auto range=std::to_string(cold.temperature_K)+"–"+std::to_string(hot.temperature_K)+" К";
+ if(!std::isfinite(n) || formed>1e-5*n ||
+    std::abs(a.enthalpy_J-b.enthalpy_J)>1e-5*std::max(n*gas_constant*hot.temperature_K,std::abs(a.enthalpy_J)) ||
+    std::abs(a.ideal_gas_volume_m3/b.ideal_gas_volume_m3-1)>1e-5)
+  throw NozzlePhaseLimit(mode+". Не подтверждена непрерывность появления "+phases+" в интервале "+range+".");
+ warnings.push_back(mode+". Проверено начало конденсации "+phases+" в интервале "+range+".");
+}
+
 // Probe the full equilibrium on the isentrope, including every condensed
 // candidate. Sampling in T lets us check the exact join and both fits even
 // when two adjacent pressure samples would skip the entire colder band.
@@ -103,9 +148,10 @@ std::optional<double> verify_pa_path(Request q,const Result& inlet,const Result&
     std::find(joins.begin(),joins.end(),1000.)!=joins.end() &&
     (std::find(q.candidates.begin(),q.candidates.end(),"Na2")!=q.candidates.end() ||
      std::any_of(q.fixed_species.begin(),q.fixed_species.end(),[](const auto& item){return item.first=="Na2";}));
+ const bool allow_onset=section_warnings && active.empty();
  const auto check=[&](const Result& state) {
   verify_condensed_nozzle_equilibrium(state,q,data,q.budget);
-  if(active_phases(state)!=active)
+  if(!allow_onset && active_phases(state)!=active)
    throw std::runtime_error(std::string(mode)+". На пути от камеры до выхода меняются активные фазы.");
  };
  const auto check_below=[&](const Result& upper) {
@@ -113,8 +159,10 @@ std::optional<double> verify_pa_path(Request q,const Result& inlet,const Result&
   q.pressure_Pa=upper.pressure_Pa;
   const auto lower=solve(q,data);
   check(lower);
+  if(allow_onset && active_phases(lower)!=active_phases(upper))
+   throw NozzlePhaseLimit(std::string(mode)+". На стыке при "+std::to_string(upper.temperature_K)+" К меняются активные фазы.");
   const bool sodium=sodium_join && upper.temperature_K==1000;
-  if(!sodium && (upper.temperature_K!=600 || &data!=&nasa_species() || !active.count("C(gr)")))return;
+  if(!sodium && (upper.temperature_K!=600 || &data!=&nasa_species() || !active_phases(upper).count("C(gr)")))return;
   // Compare equilibrated mixtures at the same pressure, including any
   // compositional change. Bound the effect on the velocity estimate too.
   const auto& a=upper.properties;
@@ -130,15 +178,14 @@ std::optional<double> verify_pa_path(Request q,const Result& inlet,const Result&
   if(!std::isfinite(n) || !std::isfinite(dh) || !std::isfinite(ds) || !std::isfinite(scale) ||
      dh>(sodium ? 2e-8 : 1e-8)*scale ||
      ds>1e-8*std::max({n*gas_constant,std::abs(a.entropy_J_per_K),std::abs(b.entropy_J_per_K)}))
-   throw std::runtime_error(std::string(mode)+". На стыке "+where+
+   throw NozzlePhaseLimit(std::string(mode)+". На стыке "+where+
                             " не подтверждена непрерывность энтальпии и энтропии смеси.");
   join_error_J=join_error_J.value_or(0.)+dh+inlet.temperature_K*ds;
   if(section_warnings) section_warnings->push_back(std::string(mode)+". По обе стороны стыка "+where+
                                            " проверены энтальпия и энтропия смеси.");
  };
- const auto sample=[&](double t,bool join) {
+ const auto at_entropy=[&](double t,double lo,double hi) {
   q.temperature_K=t;
-  double lo=previous,hi=inlet.pressure_Pa;
   for(int iteration=0;iteration<64;++iteration) {
    q.budget->checkpoint();
    q.pressure_Pa=lo+(hi-lo)/2;
@@ -148,13 +195,22 @@ std::optional<double> verify_pa_path(Request q,const Result& inlet,const Result&
    if(!std::isfinite(ds))break;
    if(std::abs(ds)<=1e-10*std::max(1.,std::abs(target))) {
     check(state);
-    if(join)check_below(state);
-    previous=q.pressure_Pa;
-    return;
+    return state;
    }
    if(ds>0)lo=q.pressure_Pa;else hi=q.pressure_Pa;
   }
   throw std::runtime_error(std::string(mode)+". На пути от камеры до выхода не подтверждён баланс энтропии.");
+ };
+ std::optional<Result> colder;
+ const auto continue_path=[&](const Result& state) {
+  if(allow_onset)check_onset(colder ? *colder : exit,state,at_entropy,*section_warnings,mode);
+ };
+ const auto sample=[&](double t,bool join) {
+  auto state=at_entropy(t,previous,inlet.pressure_Pa);
+  continue_path(state);
+  if(join)check_below(state);
+  previous=state.pressure_Pa;
+  if(allow_onset)colder=std::move(state);
  };
  double start=exit.temperature_K;
  const auto band=[&](double end) {
@@ -169,6 +225,7 @@ std::optional<double> verify_pa_path(Request q,const Result& inlet,const Result&
   start=edge;
  }
  band(inlet.temperature_K);
+ continue_path(inlet);
  // A chamber exactly at a join uses the upper fit. Its immediately
  // adjacent cooling state must also keep the same phases.
  const double below=std::nextafter(inlet.temperature_K,exit.temperature_K);
@@ -208,7 +265,7 @@ void verify_condensed_section_path(Request inlet,NozzleResult& result,const std:
  const auto& chamber=result.chamber;
  const auto& exit=result.exit.tp_result;
  const auto active=active_phases(chamber);
- if(active.empty() || active!=active_phases(exit))
+ if(!active.empty() && active!=active_phases(exit))
   throw std::runtime_error(std::string(mode)+". Не подтверждено сохранение конденсатов от камеры до сечения.");
  // The search can sample colder fits. Require continuous data and
  // verified equilibria on the path actually traversed by this section.

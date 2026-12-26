@@ -22,9 +22,9 @@ struct FrozenSearch {
     // all compatible phases agrees on the path from the chamber.
     void check_gas_path(NozzleRequest,const NozzleResult&,const std::vector<Species>&,
                         const Selection& select,bool automatic_bounds,bool throat,double* frozen_sound=nullptr);
-    bool allow_condensation{}; // Equilibrium up to a Frex throat with gas at the inlet.
+    bool allow_condensation{}; // A gas inlet may reach saturation before the selected section.
     bool incomp_overlay{}; // Incomp END only, after the composition freezes.
     const char* mode_label{"Frex"};
-    bool narrow_phase_brackets{}; // Require unchanged phases on the selected condensed path.
+    bool narrow_phase_brackets{}; // Refine P,S near phase changes before checking the selected path.
 };
 }

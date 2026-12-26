@@ -2,6 +2,9 @@
 #include "ps.hpp"
 #include "pure_ps.hpp"
 namespace ethermo {
+// A verified phase or polynomial boundary on one requested path.
+// This does not cover numerical failures, cancellation or timeouts.
+struct NozzlePhaseLimit final : std::runtime_error { using std::runtime_error::runtime_error; };
 // Gas-only equilibrium expansion for a specified exit pressure. This does not
 // model the throat, frozen flow, delayed crystallization, or condensed volume.
 struct NozzleRequest {

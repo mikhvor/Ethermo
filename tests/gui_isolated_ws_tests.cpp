@@ -144,6 +144,21 @@ void check_condensed_outlets(HWND window) {
     require(std::any_of(warnings.begin(),warnings.end(),[](const auto& w) {
         return w.text.find("Na2")!=std::string::npos && w.text.find("1000")!=std::string::npos;
     }), "GUI omitted the verified Na2 join");
+    const auto onset=run(L"<Noion>P=.2,T=1220,FOTH=KP,1,1.05,(90%Ar),(10%Na);");
+    const auto& path=onset.object.at("nozzle").object.at("sections").array;
+    require(path.size()==3,"GUI lost a section when a gas inlet reached saturation");
+    for(unsigned i=0;i<2;++i) {
+        const auto& throat=path[i].object;
+        const double velocity=throat.at("velocity_m_s").number;
+        require(!throat.count("sound_speed_m_s") &&
+                throat.at("sound_speed_lower_pressure_m_s").number<velocity &&
+                throat.at("sound_speed_higher_pressure_m_s").number>velocity,
+                "GUI lost the one-sided sound speeds at saturation");
+    }
+    const auto& wet=path.back().object.at("exit_state").object;
+    require(wet.at("volume_model").text=="gas_only_condensed_volume_ignored" &&
+            std::abs(wet.at("temperature_K").number-962.429)<.01,
+            "GUI failed to retain the outlet after condensation");
 }
 
 void write_fixture(TestSandbox& sandbox, const std::filesystem::path& path, const std::string& bytes) {

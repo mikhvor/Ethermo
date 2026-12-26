@@ -67,11 +67,23 @@ def reference(inlet):
         targets[area] = brentq(lambda t: peak/state(t)[2]-area, 400., throat)
     for pressure in (20000, 150000, 190000):
         targets[pressure] = brentq(lambda t: state(t)[0]-pressure, 400., inlet-.01)
-    return {key: (t, *state(t)) for key, t in targets.items()}
+    # Estimate dP/dV on each side of the flux maximum, using samples
+    # strictly inside one phase regime. Ethermo differentiates in ln(P).
+    def sound(step):
+        def pv(offset):
+            p, w, flux, _ = state(throat+offset*step)
+            return p, w/flux
+        p1, v1 = pv(1)
+        p2, v2 = pv(2)
+        p3, v3 = pv(3)
+        return (3*v1-3*v2+v3)*math.sqrt(-(5*p1-8*p2+3*p3)/(5*v1-8*v2+3*v3))
+
+    return ({key: (t, *state(t)) for key, t in targets.items()},
+            sound(-.01), sound(.01))
 
 
 def check(inlet):
-    expected = reference(inlet)
+    expected, low, high = reference(inlet)
     cases = {
         "PA=KP,.19,.15,.02": ("KP", 190000, 150000, 20000),
         "FOTH=KP,1.05,1.5,2": ("KP", 1.05, 1.5, 2.),
@@ -98,11 +110,16 @@ def check(inlet):
             assert math.isclose(section["mass_flux_kg_m2_s"], flux, rel_tol=1.e-6)
             for name, value in amounts.items():
                 assert abs(actual[name]-value) < 1.e-4, (request, key, name, actual[name], value)
+            if key == "KP" and inlet == 1220:
+                assert "sound_speed_m_s" not in section
+                assert math.isclose(section["sound_speed_lower_pressure_m_s"], low, rel_tol=2.e-5)
+                assert math.isclose(section["sound_speed_higher_pressure_m_s"], high, rel_tol=2.e-5)
+                assert low < w < high
             if t < 1000:
                 assert any("Na2" in text and "1000" in text for text in section["warnings"])
 
 
 if __name__ == "__main__":
-    for inlet in (1000, 1010, 1020, 1030):
+    for inlet in (1000, 1010, 1020, 1030, 1050, 1100, 1200, 1220, 1300):
         check(inlet)
     print("Ar/Na equilibrium nozzle agrees with analytic vapor balances and Cantera thermochemistry")

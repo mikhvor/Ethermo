@@ -4387,6 +4387,59 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert abs(warm_sections[0]["exit_state"]["temperature_K"]-964.168) < .02
     assert all(any("Na2 при 1000 К" in w for w in s["warnings"]) for s in warm_sections)
     assert "923 К" in job(mixed_pa,"--dos-output").stdout.decode("utf8")
+
+    # A gas inlet may reach saturation before the throat or only in the
+    # diverging branch. The PA list need not be sorted in pressure order.
+    gas_inlet = sodium_pa.replace("1000","1200")
+    for mode in ("Noion","Ion"):
+        sections = condensed_area(gas_inlet.replace("Noion",mode),"Na(L)",821.289)
+        assert abs(sections[0]["exit_state"]["temperature_K"]-991.471) < .003
+        assert all(any("начало конденсации Na(L)" in w for w in s["warnings"]) for s in sections)
+    for param, temperature in (("FOTH",842.048), ("DOTH",751.387)):
+        sections = condensed_area(gas_inlet.replace("PA=KP,.02",param+"=KP,2"), "Na(L)",temperature)
+        assert abs(sections[0]["exit_state"]["temperature_K"]-991.471) < .003
+    ordered = gas_inlet.replace("KP,.02",".02,.19,.15")
+    point, = parsed(job(ordered),3)["points"]
+    assert not point.get("error") and not point["result"].get("volume_model")
+    assert all(a["amount_mol"]==0 for a in point["result"]["species"] if a["phase"]!="gas")
+    sections = point["nozzle"]["sections"]
+    assert [s["exit_state"]["pressure_Pa"] for s in sections]==[20000,190000,150000]
+    for s, expected in zip(sections, (821.289,1177.258,1080.272)):
+        assert abs(s["exit_state"]["temperature_K"]-expected)<.003
+        wet = expected < 900
+        assert any("начало конденсации Na(L)" in w for w in s["warnings"])==wet
+        assert (s["exit_state"].get("volume_model")=="gas_only_condensed_volume_ignored")==wet
+    # At a cusp the pressure derivatives are different. A unit area
+    # ratio must preserve the same pair of sound speeds as KP.
+    cusp = gas_inlet.replace("1200","1220")
+    for target in ("PA=KP", "FOTH=KP,1", "DOTH=KP,1"):
+        point, = parsed(job(cusp.replace("PA=KP,.02",target)),3)["points"]
+        assert any("началом конденсации" in w for w in point["warnings"])
+        assert len(point["nozzle"]["sections"])==target.count(",")+1
+        for s in point["nozzle"]["sections"]:
+            assert abs(s["exit_state"]["temperature_K"]-988.152)<.003
+            assert "sound_speed_m_s" not in s
+            assert s["sound_speed_lower_pressure_m_s"]<s["velocity_m_s"]<s["sound_speed_higher_pressure_m_s"]
+    text=job(cusp, "--dos-output").stdout.decode("utf8")
+    assert "со стороны меньшего давления" in text and "со стороны большего давления" in text
+    assert "начало конденсации Na(L)" in text
+
+    # A finite jump can invalidate just one requested path. Do not lose
+    # a warmer section that follows the rejected one in the input.
+    for target, missing, expected in (("PA=.02,.19,.15",0,1154.743),
+                                      ("FOTH=KP,2,1.05",1,1066.638),
+                                      ("DOTH=KP,2,1.05",1,1044.854)):
+        source = gas_inlet.replace("PA=KP,.02",target+",FIX=Na-.1")
+        point, = parsed(job(source),3)["points"]
+        assert point["status"]=="partial"
+        conditions=point["nozzle_condition_results"]
+        assert [c.get("section_index") for c in conditions]==([None,0,1] if missing==0 else [0,None,1])
+        assert "Na2 при 1000 К" in conditions[missing]["error"]
+        sections=point["nozzle"]["sections"]
+        assert abs(sections[-1]["exit_state"]["temperature_K"]-expected)<.003
+        for state in [point["chamber"],*(s["exit_state"] for s in sections)]:
+            assert next(a["amount_mol"] for a in state["species"] if a["name"]=="Na")==.1
+
     ckp_boundary=parsed(job(ckp_source,"--candidates","Ar,Zr,O,O2,ZrO2,ZrO2(L)","--t-min","2900","--t-max","3600"),3)
     assert ckp_boundary["status"]=="failed" and ckp_boundary["points"][0]["error"]
     nozzle_text=job(nozzle_input,*nozzle_args,"--dos-output")

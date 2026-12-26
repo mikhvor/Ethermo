@@ -1850,6 +1850,10 @@ static void record_area_gaps(DosPoint& point,const DosJob& job,const std::vector
             continue;
         }
         auto& error=point.nozzle_condition_errors[i];
+        if(issue->phase_limited) {
+            error=issue->cause;
+            continue;
+        }
         error=issue->temperature_limited ? "Заданное отношение не достигнуто до нижней границы температуры." :
                                          "Заданное отношение не достигнуто в проверенном диапазоне давлений.";
         if(!phase_limit.empty())error+=" "+phase_limit;
@@ -1860,7 +1864,7 @@ static void record_area_gaps(DosPoint& point,const DosJob& job,const std::vector
         }
     }
     point.error=kind+". Не все заданные сечения достижимы в пределах поиска.";
-    if(!any)throw std::runtime_error(phase_limit.empty() ? gaps.front().cause : phase_limit+" "+gaps.front().cause);
+    if(!any)throw std::runtime_error(phase_limit.empty() || gaps.front().phase_limited ? gaps.front().cause : phase_limit+" "+gaps.front().cause);
 }
 
 // A colder solid/liquid transition cannot invalidate an outlet reached
@@ -1970,7 +1974,13 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 const auto& nozzle_conditions=has_ratio ? requested_pressures : accepted;
                 const auto& ratio_conditions=has_ratio ? accepted : job.nozzle_ratio_conditions;
                 const bool condensed_chamber=std::any_of(chamber.amounts.begin(),chamber.amounts.end(),[](const auto& a){return a.condensed && a.moles>0;});
-                const bool condensed_areas=condensed_chamber && has_ratio && !job.frozen_nozzle;
+                const bool table_nozzle=astra_table_nozzle(job);
+                const bool nasa_path=&data==&nasa_species() && !table_nozzle && !job.frozen_nozzle && !has_tfr;
+                // Keep the full set of possible condensates in a gas inlet.
+                // A zero amount there says nothing about a colder section.
+                const bool condensation_path=nasa_path && automatic && !condensed_chamber &&
+                    std::any_of(chamber.amounts.begin(),chamber.amounts.end(),[](const auto& a){return a.condensed;});
+                const bool condensed_areas=(condensed_chamber || condensation_path) && has_ratio && !job.frozen_nozzle;
                 if(condensed_chamber && job.frozen_nozzle &&
                    std::none_of(chamber.amounts.begin(),chamber.amounts.end(),[](const auto& a){return !a.condensed && a.moles>0;}))
                     throw std::runtime_error("Frex не может рассчитать истечение, в камере нет газа");
@@ -2000,7 +2010,6 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 // the inlet. An unrelated fit above it must not block END.
                 const bool hot_chamber=!job.hp && !opts.temperature_bounds_explicit &&
                     opts.t_max==DosOptions{}.t_max && chamber.temperature_K>opts.t_max;
-                const bool table_nozzle=astra_table_nozzle(job);
                 // Private gas tables must still cover the whole path up to
                 // the known chamber, even when only the outlet is bounded.
                 // NoSol clears the input flag during transformation. Only
@@ -2011,11 +2020,16 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                     });
                 };
                 const bool liquid_carbon=nosol_from_nasa && active_phase("C(L)");
-                const bool segmented_pa=condensed_chamber && !job.frozen_nozzle && !has_ratio && !has_tfr &&
-                    &data==&nasa_species() && !table_nozzle &&
-                    ((has_throat && !inlet.fixed_species.empty()) ||
-                     (automatic && point_elements[*element_index("Ar")]>0 &&
-                      (active_phase("Na(L)") || active_phase("Mg(L)") || active_phase("Al2O3(L)"))));
+                const bool clipped_phase=nasa_path && !has_ratio && condensed_chamber && automatic &&
+                    !opts.temperature_bounds_explicit && !job.hp &&
+                    std::any_of(chamber.amounts.begin(),chamber.amounts.end(),[&](const auto& a) {
+                        return a.condensed && a.moles>0 && !thermo_interval_at(find_species(data,a.name),opts.t_min);
+                    });
+                const bool segmented_pa=nasa_path && !has_ratio &&
+                    (condensation_path || clipped_phase || (condensed_chamber &&
+                     ((has_throat && !inlet.fixed_species.empty()) ||
+                      (automatic && point_elements[*element_index("Ar")]>0 &&
+                       (active_phase("Na(L)") || active_phase("Mg(L)") || active_phase("Al2O3(L)"))))));
                 const bool nosol_retry=nosol_from_nasa && job.hp && !job.ionized && condensed_chamber &&
                                        !job.frozen_nozzle && !has_ratio && !table_nozzle;
                 const auto verify_retry=[&](const NozzleResult& section) {
@@ -2040,6 +2054,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 if(condensed_areas)search.mode_label="FOTH/DOTH";
                 if(segmented_pa)search.mode_label="PA";
                 search.narrow_phase_brackets=segmented_pa || condensed_areas;
+                search.allow_condensation=condensation_path;
                 const bool overlay_path=job.astra_overlay_database &&
                     (automatic || gas_only_feed(selection,free_elements,*active_budget));
                 if(overlay_path && job.hp)
@@ -2113,6 +2128,11 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 const bool sequential=!job.frozen_nozzle && !has_tfr && !has_ratio;
                 std::vector<DosNozzleSection> sections;sections.reserve(accepted.size());
                 std::optional<NozzleThroatResult> throat;
+                const auto append_throat=[&](std::optional<NozzleAreaResult> ratio={}) {
+                    sections.push_back({throat->state,throat->sound_speed_m_s,throat->search_pressure_bracket_Pa,
+                                        throat->warnings,std::move(ratio)});
+                    sections.back().sound_limits=throat->sound_limits;
+                };
                 std::vector<NozzleAreaGap> area_gaps;
                 std::string phase_limit;
                 std::optional<std::vector<NozzleAreaGap>> manual_gaps;
@@ -2318,6 +2338,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                         trial.mode_label=search.mode_label;
                         trial.incomp_overlay=search.incomp_overlay;
                         trial.narrow_phase_brackets=search.narrow_phase_brackets;
+                        trial.allow_condensation=search.allow_condensation;
                         auto& path=hint ? trial : search;
                         if(condensed_areas && automatic && minimum_K<chamber.temperature_K) {
                             minimum_K=condensed_section_floor(minimum_K,chamber.temperature_K,check_candidates,
@@ -2337,7 +2358,8 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                             if(condensed_areas && default_range && minimum_K==opts.t_min)
                                 throw NozzleThroatTemperatureLimit(error.what());
                             throw;
-                        } catch(const std::runtime_error& error) {
+                        } catch(const NozzlePhaseLimit&) {throw;}
+                          catch(const std::runtime_error& error) {
                             if(limit.empty())throw;
                             throw std::runtime_error(limit+" "+error.what());
                         }
@@ -2397,20 +2419,21 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                     if(phase_limit.empty())check_manual_range([&](auto& gaps){(void)solve_areas(200.,gaps,true);});
                     if(condensed_areas) {
                         point.partial_nozzle=true;
-                        search.warn("FOTH/DOTH. Частичный результат для равновесного сопла с конденсатом. Объём учитывает только газ. Фазы движутся вместе. От камеры до горла и выхода проверены активные фазы и балансы в отдельных точках. Между пробами равновесие не проверено.");
+                        if(condensation_path)search.warn("FOTH/DOTH. Частичный результат для газовой камеры с возможной конденсацией. Объём учитывает только газ. Фазы движутся вместе. Балансы и фазы проверены в отдельных точках пути до горла и выхода. Между пробами равновесие не проверено.");
+                        else search.warn("FOTH/DOTH. Частичный результат для равновесного сопла с конденсатом. Объём учитывает только газ. Фазы движутся вместе. От камеры до горла и выхода проверены активные фазы и балансы в отдельных точках. Между пробами равновесие не проверено.");
                     }
                     throat=std::move(areas.throat);
                     std::size_t ratio_index=0,section_index=0;
                     for(const auto& ratio:ratio_conditions) {
                         active_budget->checkpoint();
-                        if(!ratio) sections.push_back({throat->state,throat->sound_speed_m_s,throat->search_pressure_bracket_Pa,throat->warnings,{}});
+                        if(!ratio)append_throat();
                         else {
                             const auto index=ratio_index++;
                             if(std::any_of(area_gaps.begin(),area_gaps.end(),[&](const auto& issue){
                                 return issue.target_index==index;
                             }))continue;
                             auto area=std::move(areas.sections.at(section_index++));
-                            if(area.requested_area_ratio==1)sections.push_back({area.state,throat->sound_speed_m_s,throat->search_pressure_bracket_Pa,throat->warnings,std::move(area)});
+                            if(area.requested_area_ratio==1)append_throat(std::move(area));
                             else sections.push_back({area.state,{},{},{},std::move(area)});
                         }
                     }
@@ -2436,12 +2459,12 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                         });
                     } else if(segmented_pa) {
                         // Only the hot side connected to this chamber is
-                        // eligible. Never interpolate through a phase change.
+                        // eligible. Check any onset of condensation on that path.
                         phase_limit.clear();
                         const bool expand=default_range && chamber.temperature_K>300.;
                         const auto solve_pressure=[&](double minimum_K) {
                             if(!pressure && throat) {
-                                sections.push_back({throat->state,throat->sound_speed_m_s,throat->search_pressure_bracket_Pa,throat->warnings});
+                                append_throat();
                                 return;
                             }
                             if(minimum_K>=chamber.temperature_K)
@@ -2462,7 +2485,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                                 auto found=solve_nozzle_condensed_throat_strict(request,data,*trace,&search);
                                 verify_condensed_section_path(inlet,found.state,data,"PA=KP");
                                 throat=std::move(found);
-                                sections.push_back({throat->state,throat->sound_speed_m_s,throat->search_pressure_bracket_Pa,throat->warnings});
+                                append_throat();
                             }
                         };
                         const auto limited=[](const std::runtime_error& e) {
@@ -2478,6 +2501,11 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                                 search.warn("PA. Поиск расширен до 300 К в пределах общего времени расчёта.");
                                 solve_pressure(300.);
                             }
+                        } catch(const NozzlePhaseLimit& e) {
+                            active_budget->checkpoint();
+                            if(nozzle_conditions.size()==1)throw;
+                            record_pa_gap(point,requested_pressures,e.what());
+                            continue;
                         } catch(const std::runtime_error& e) {
                             active_budget->checkpoint();
                             if(phase_limit.empty() || !limited(e))throw;
@@ -2488,7 +2516,8 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                             continue;
                         }
                         point.partial_nozzle=true;
-                        search.warn("PA. Частичный результат для равновесного сопла с конденсатом. Объём учитывает только газ. Фазы и балансы проверены в отдельных точках пути до каждого показанного сечения.");
+                        if(condensation_path)search.warn("PA. Частичный результат для газовой камеры с возможной конденсацией. Объём учитывает только газ. Балансы и фазы проверены в отдельных точках пути до каждого показанного сечения. Между пробами равновесие не проверено.");
+                        else search.warn("PA. Частичный результат для равновесного сопла с конденсатом. Объём учитывает только газ. Фазы и балансы проверены в отдельных точках пути до каждого показанного сечения.");
                     } else if(condensed_chamber && !pressure) {
                         if(!throat) {
                             auto trace=start_throat_trace();

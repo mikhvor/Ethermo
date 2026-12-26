@@ -106,7 +106,7 @@ std::optional<NozzleThroatResult> condensation_peak(const NozzleRequest& input,
  if(lo-.002<=initial_lo || hi+.002>=initial_hi)return {};
  const auto lower=limit(low,lo,-.001),upper=limit(high,hi,.001);
  if(!lower || !upper)return {};
- // Freeze at the verified gas-side limit. No single sonic speed
+ // Report the verified gas-side limit. No single sonic speed
  // represents this maximum at a change in the active phases.
  return NozzleThroatResult{std::move(high),std::nullopt,{p0*std::exp(lo),p0*std::exp(hi)},
                             {},ThroatSoundLimits{*lower,*upper}};
@@ -273,7 +273,7 @@ NozzleThroatResult calculate(const NozzleRequest& original,const PressureProbe& 
   {"Observed local gas-flow maximum only. Scan covers 0.01–0.98 of chamber pressure; failed probes split the scan and are not physical boundaries. Stability, existence and uniqueness between probes and outside the reported local bracket are not established."}};
  if(condensation) {
   out.warnings.clear();
-  if(step<.01)out.warnings.push_back("Frex. Шаг проверки скорости звука уменьшен для сохранения фаз. Обе оценки согласуются.");
+  if(step<.01)out.warnings.push_back("Шаг проверки скорости звука уменьшен для сохранения фаз. Обе оценки согласуются.");
  }
  for(auto& warning:out.state.warnings) {
   const std::string text="throat, condensed volume and freezing are not modeled";
@@ -283,9 +283,9 @@ NozzleThroatResult calculate(const NozzleRequest& original,const PressureProbe& 
  return out;
 }
 }
-NozzleThroatResult solve_nozzle_throat_strict(const NozzleRequest& request,const std::function<NozzleResult(double)>& evaluator,ThroatTrace& trace) {
+NozzleThroatResult solve_nozzle_throat_strict(const NozzleRequest& request,const std::function<NozzleResult(double)>& evaluator,ThroatTrace& trace,bool condensation) {
  trace.reset();
- try{return calculate(request,evaluator,&trace);}
+ try{return calculate(request,evaluator,&trace,{},condensation);}
  catch(const CalculationCancelled& e){trace.interrupted=true;trace.interruption_reason=e.reason();throw;}
 }
 NozzleThroatResult solve_nozzle_throat_with_evaluator(const NozzleRequest& request,const std::function<NozzleResult(double)>& evaluator,bool condensation) {
