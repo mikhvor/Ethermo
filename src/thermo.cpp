@@ -10,18 +10,28 @@ namespace ethermo {
 namespace {
 // Build one batch at a time. A single initializer for the complete
 // catalog can exhaust the default Windows stack before the first solve.
-std::vector<Species> make_nasa_table() {
+std::vector<Species> make_nasa_table(bool del_n2) {
 #include "nasa_data.inc"
     std::vector<Species> table;
     table.reserve(species_count);
     for(auto add:append)add(table);
+    if(del_n2)append_del_n2(table);
     return table;
 }
 } // namespace
 
 const std::vector<Species>& nasa_species() {
-    static const std::vector<Species> table=make_nasa_table();
+    static const std::vector<Species> table=make_nasa_table(false);
     return table;
+}
+
+const std::vector<Species>& nasa_species_with_del_n2() {
+    static const std::vector<Species> table=make_nasa_table(true);
+    return table;
+}
+
+bool is_nasa_catalog(const std::vector<Species>& data) {
+    return &data==&nasa_species() || &data==&nasa_species_with_del_n2();
 }
 
 const Species& find_species(const std::vector<Species>& data, const std::string& name) {

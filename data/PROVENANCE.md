@@ -42,9 +42,18 @@ Inclusion does not establish physical accuracy or equivalence to ASTRA.
 
 Neutral gas `C2O` is selected from the same pinned source; its NASA record
 covers 300–1000 and 1000–6000 K. It appears in a local ASTRA example, but its
-inclusion does not establish model equivalence. `C3O2` and `N3` also appear in
-ASTRA examples but are not included: with their NASA records, existing CHO and
-wide-temperature N/H/O calculations encountered numerical failures.
+inclusion does not establish model equivalence. The NASA `C3O2` record remains
+excluded because existing CHO calculations encountered numerical failures.
+
+The default NASA table contains 449 records. For DOS equilibrium jobs with
+neutral `DEL=N2`, the NASA fallback also contains the original gas records
+`N3` and `N3H` (Gurvich 1989). Ethermo labels the latter `HN3` to match ASTRA.
+Both records cover 300–1000 and 1000–6000 K. They are kept separate because
+adding N3 to all jobs caused numerical failures in wide-temperature N/H/O
+calculations. The SHA-256 of these two raw records in that order, with LF
+line endings and a final newline, is
+`f78ae68e6c492894fc88f4a940d2b45092ca0c14940b055f14413120fb737e90`.
+The original ASTRA.BAS remains preferable when available.
 
 Twelve neutral Na/K/H/O gases and 29 distinct pure condensed phase records are
 included from this same pinned source. The extractor checks their composition

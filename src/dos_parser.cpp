@@ -747,7 +747,7 @@ static void validate_selected_ions(const ElementVector& atoms,double t,const std
         const auto it=std::find_if(supported.begin(),supported.end(),[&](const auto& entry){return element_symbols[i]==entry.first;});
         if(it==supported.end()) {
             std::string message="Ionized thermodynamic data unavailable for element "+std::string(element_symbols[i]);
-            if(require_atomic_ions && &catalog==&nasa_species())
+            if(require_atomic_ions && is_nasa_catalog(catalog))
                 message+=". Во встроенной базе NASA не хватает данных для ионизации. Для обычного расчёта проверьте установку ASTRA.BAS рядом с программой.";
             throw std::runtime_error(message);
         }
@@ -834,6 +834,18 @@ bool ordinary_dos_mode(const DosJob& job) {
 bool ordinary_or_fuel_equilibrium(const DosJob& job) {
     return ordinary_dos_mode(job) || (job.fuel && job.oxidizer && !job.no_sol &&
         job.mixtures.empty() && without_shock_or_nozzle(job));
+}
+
+const std::vector<Species>& dos_nasa_species(const DosJob& job) {
+    if(!job.exclusions.empty() && ordinary_or_fuel_equilibrium(job) &&
+       !job.installed_astra_overlay && !job.astra_overlay_database &&
+       (!job.astra_user_database || job.local_astra_catalog_source=="ASTRA.BAS")) {
+        static const auto nitrogen=formula_atoms("N2");
+        for(const auto& item:job.exclusions)
+            if(!item.charge && !item.condensed && !item.electron && item.atoms==nitrogen &&
+               formula_spelling(item.source_name)=="N2")return nasa_species_with_del_n2();
+    }
+    return nasa_species();
 }
 
 bool has_nonideal_mx(const DosJob& job) {

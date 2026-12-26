@@ -85,6 +85,9 @@ struct Properties {
 };
 
 const std::vector<Species>& nasa_species();
+// The two additional neutral gases are opt-in only for DOS DEL=N2.
+const std::vector<Species>& nasa_species_with_del_n2();
+bool is_nasa_catalog(const std::vector<Species>&);
 const Species& find_species(const std::vector<Species>& data, const std::string& name);
 // Prepared ASTRA fits retain their endpoint selection. NASA9 uses the last match.
 const Interval* thermo_interval_at(const Species&, double temperature_K);

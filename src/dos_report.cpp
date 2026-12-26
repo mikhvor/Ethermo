@@ -1064,7 +1064,8 @@ std::unique_ptr<DosJob> skip_missing_gases(const DosJob& job,const std::vector<S
     if(job.exclusions.empty() || (!shock && !nozzle && job.mixtures.empty() && !ordinary_or_fuel_equilibrium(job)) ||
        (job.astra_overlay_database && !explicit_table) ||
        (job.astra_user_database && !private_table && job.local_astra_catalog_source!="ASTRA.BAS") ||
-       &supplied!=&nasa_species())return {};
+       !is_nasa_catalog(supplied))return {};
+    const auto& builtin=dos_nasa_species(job);
     std::unique_ptr<DosJob> filtered;
     for(size_t i=0;i<job.exclusions.size();++i) {
         const auto& item=job.exclusions[i];
@@ -1082,7 +1083,7 @@ std::unique_ptr<DosJob> skip_missing_gases(const DosJob& job,const std::vector<S
             // Keep a repeated symbol for the resolver even when the
             // indexed spelling is also absent (e.g. XeXe without BAS).
             const bool repeated=!item.charge && !grouped_astra_formula(item.source_name).empty();
-            if(!krb && !repeated && (private_table || !known(supplied)) && !known(identities) && !known(job.inactive_bas_exclusions) &&
+            if(!krb && !repeated && (private_table || !known(builtin)) && !known(identities) && !known(job.inactive_bas_exclusions) &&
                (!job.incomp_base || !known(job.incomp_base->rows)) &&
                (!job.astra_user_species || !known(*job.astra_user_species)) &&
                (!job.ionized_bas_species || !known(*job.ionized_bas_species)) &&
@@ -1188,7 +1189,7 @@ void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosR
                     if(absent)message+=" В выбранной базе нет газа с таким составом.";
                 }
             }
-            if(std::string_view(operation)=="FIX" && &catalog==&nasa_species() &&
+            if(std::string_view(operation)=="FIX" && is_nasa_catalog(catalog) &&
                job.local_astra_catalog_source.empty() && !fallback && !job.inverse_bas_species &&
                result.options.candidates.empty() && supports_constrained_bas(job) &&
                std::none_of(catalog.begin(),catalog.end(),[&](const auto& species){
@@ -1199,9 +1200,9 @@ void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosR
             }
             throw std::runtime_error(message);
         }
-        const bool nasa_del=fallback && &catalog==&nasa_species() && std::string_view(operation)=="DEL";
+        const bool nasa_del=fallback && is_nasa_catalog(catalog) && std::string_view(operation)=="DEL";
         if(matches.size()>1 && excluded.condensed && !excluded.charge &&
-           (&catalog==&nasa_species() || job.astra_overlay_database) &&
+           (is_nasa_catalog(catalog) || job.astra_overlay_database) &&
            (ordinary_or_fuel_equilibrium(job) || !job.mixtures.empty()) &&
            (nasa_del || (!job.astra_user_database && !job.ionized_bas_species)) && consecutive_phases(matches,catalog)) {
             result.condensed_phases.emplace(matches.front(),matches);
@@ -1222,7 +1223,7 @@ void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosR
         const auto& inactive=job.inactive_bas_exclusions;
         const bool inactive_ion=noion && excluded.charge!=0 && !excluded.electron;
         const bool inactive_incomp=job.incomp_base && !excluded.electron;
-        const bool bas_ion=excluded.charge && !excluded.electron && nasa_with_bas_ions(job) && &data==&nasa_species();
+        const bool bas_ion=excluded.charge && !excluded.electron && nasa_with_bas_ions(job) && is_nasa_catalog(data);
         const bool absent=(job.local_astra_catalog_source=="ASTRA.BAS" || inactive_ion || inactive_incomp || bas_ion) &&
                           inactive_del(job,excluded,inactive_ion || inactive_incomp || bas_ion);
         // A DEL verified in BAS may only apply to another N composition.
@@ -1232,10 +1233,10 @@ void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosR
         const auto* catalog=absent ? &inactive : absent_here ? &fallback->identities : &data;
         // An excluded BAS gas need not exist in NASA. Keep its verified
         // identity in the common report, without requiring a NASA fit.
-        const bool nasa=&data==&nasa_species() || (job.installed_astra_overlay && !job.incomp_base);
+        const bool nasa=is_nasa_catalog(data) || (job.installed_astra_overlay && !job.incomp_base);
         const bool partial_base=absent && inactive_incomp && fallback && fallback->feed;
         const bool regular=ordinary_dos_mode(job) || direct_fuel_state(job);
-        const bool ion_switch=excluded.charge && job.ionized && regular && &data==&nasa_species() &&
+        const bool ion_switch=excluded.charge && job.ionized && regular && is_nasa_catalog(data) &&
                               !job.astra_user_database && !job.astra_overlay_database;
         if((!absent || partial_base || bas_ion) && !absent_here && !excluded.condensed && !excluded.electron &&
            (!excluded.charge || ion_switch) &&
@@ -4933,8 +4934,11 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             }
         }
     }
+    // Resolve DEL and select/evaluate candidates against the same snapshot.
+    // The pinned extension never displaces a local, private or caller catalog.
+    const auto& equilibrium_nasa=dos_nasa_species(job);
     const auto& data = user_astra ? user_point_data : inverse_bas ? *inverse_bas :
-        job.mx_catalog ? job.mx_catalog->species : supplied_data;
+        job.mx_catalog ? job.mx_catalog->species : &supplied_data==&nasa_species() ? equilibrium_nasa : supplied_data;
     if(job.no_sol) {
         // A separate snapshot is essential: the built-in source catalog must
         // remain unchanged across subsequent calculations.
@@ -5468,7 +5472,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
     const auto missing_nasa_elements=[&](const ElementVector& atoms,const std::vector<Species>& table,
                                          bool supplemented=false) {
         std::vector<std::string_view> missing;
-        if(automatic && (&table==&nasa_species() || supplemented)) {
+        if(automatic && (is_nasa_catalog(table) || supplemented)) {
             for(std::size_t e=0;e<element_count;++e) {
                 if(atoms[e]<=0 || nasa_contains_element(e))continue;
                 if(supplemented && std::any_of(table.begin(),table.end(),[&](const Species& row){
@@ -5864,7 +5868,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 // alias, for example C(gr) in place of C(c).
                 DosResult fallback;
                 const BasFallback bas{&*prepared.elements,plain_overlay_fallback ? table_del_identities : resolution_data};
-                resolve_dos_species(job,nasa_species(),fallback,active_selection_budget,&bas);
+                resolve_dos_species(job,equilibrium_nasa,fallback,active_selection_budget,&bas);
                 point.warnings.insert(point.warnings.end(),fallback.warnings.begin(),fallback.warnings.end());
                 const auto& original=result.excluded_species;
                 const auto& alternate=fallback.excluded_species;
@@ -5879,7 +5883,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     // Filter the actual NASA labels before checking coverage. Keep the
                     // BAS names unchanged for every other point and for the report.
                     nasa_removed=expanded_exclusions(fallback);
-                    nasa_selection=filtered_catalog(nasa_species(),*nasa_removed,fallback.fixed_species);
+                    nasa_selection=filtered_catalog(equilibrium_nasa,*nasa_removed,fallback.fixed_species);
                 } else if(job.mx_catalog && filter_catalog)
                     nasa_selection=filtered_catalog(nasa_species(),expanded_exclusions(fallback),fallback.fixed_species);
             }
@@ -5921,9 +5925,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             const auto& point_fixed=point.fixed_species.empty()?result.fixed_species:point.fixed_species;
             const bool alternate_nozzle=per_chamber && nasa_overlay && !point.incomp_bas;
             const auto& point_data=alternate_nozzle ? nozzle_fallback_data : nasa_liquids ? nasa_liquids->species :
-                use_nasa ? nasa_species() : local_ions.empty() ? data : local_ions;
+                use_nasa ? equilibrium_nasa : local_ions.empty() ? data : local_ions;
             const bool nasa_incomp=uses_incomp_base(job,point) && !point.incomp_bas;
-            const bool nasa_point=&point_data==&nasa_species() || nosol_from_nasa || nasa_liquids || nasa_incomp;
+            const bool nasa_point=is_nasa_catalog(point_data) || nosol_from_nasa || nasa_liquids || nasa_incomp;
             const auto contains=[&](const char* element){return point_elements[*element_index(element)]>0;};
             if(nasa_point && contains("Co") && contains("O"))
                 throw std::runtime_error("Для смесей кобальта с кислородом нужна ASTRA.BAS. Во встроенной базе NASA нет оксидов кобальта.");
@@ -6086,7 +6090,19 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             }
             if(!specified && (manual_mx_fix || mx_fixed_cation || direct_table_fix || ion_bas || (inverse_bas && constrained_bas)))
                 remove_table_fixed(point.candidates,point_fixed);
-            const bool neutral_nasa=automatic && !job.ionized && &point_data==&nasa_species() &&
+            if(&point_data==&equilibrium_nasa && &equilibrium_nasa!=&nasa_species()) {
+                const auto included=[&](const char* name) {
+                    return std::find(point.candidates.begin(),point.candidates.end(),name)!=point.candidates.end() ||
+                           std::any_of(point_fixed.begin(),point_fixed.end(),[&](const auto& entry){return entry.first==name;});
+                };
+                const bool n3=included("N3"),hn3=included("HN3");
+                if(n3 || hn3) {
+                    const std::string gases=n3 && hn3 ? "N3 и HN3" : n3 ? "N3" : "HN3";
+                    point.warnings.push_back("DEL=N2. Использованы дополнительные данные NASA для "+gases+
+                        " в пределах 300–6000 К. Состав и энтальпия могут заметно отличаться от DOSBox.");
+                }
+            }
+            const bool neutral_nasa=automatic && !job.ionized && is_nasa_catalog(point_data) &&
                 ordinary_or_fuel_equilibrium(job) && !job.hp && !job.uv && !job.ps && !job.vs;
             const bool constrained_overlay=point.incomp_bas && automatic && !inverse_table && !table_flow &&
                 (direct_table_fix || table_del);
@@ -7887,7 +7903,7 @@ std::vector<SegmentPointInput> prepare_dos_segment_inputs(const DosJob& submitte
     resolve_dos_species(job,data,resolved,budget,job.incomp_base ? &bas : nullptr);
     // A verified, inactive DEL belongs in the source report only. Check
     // the actual segment catalog, which can differ after a NASA fallback.
-    if(!job.inactive_bas_exclusions.empty() || (job.inverse_bas_species && &data==&nasa_species()) ||
+    if(!job.inactive_bas_exclusions.empty() || (job.inverse_bas_species && is_nasa_catalog(data)) ||
        (job.incomp_base && job.astra_overlay_database)) {
         auto& names=resolved.excluded_species;
         names.erase(std::remove_if(names.begin(),names.end(),[&](const auto& name){

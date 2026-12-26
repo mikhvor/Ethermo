@@ -151,6 +151,11 @@ aliases.update({name: name.replace("CL", "Cl") for name in alkali_chlorides})
 # Append the new IDs together so all existing catalog indices stay stable.
 names.extend(metal_records)
 aliases.update({name: name.replace("CL", "Cl") for name in metal_records if "CL" in name})
+# Only the DOS equilibrium fallback with DEL=N2 uses these extra gases.
+# Keep the raw NASA spelling N3H in the source subset and HN3 in reports.
+del_n2_gases = ["N3", "N3H"]
+names.extend(del_n2_gases)
+aliases["N3H"] = "HN3"
 if len(set(names)) != len(names):
     raise ValueError("Duplicate source species identifier")
 # The embedded C++ vector order is the canonical element registry.
@@ -230,7 +235,8 @@ for name in names:
     hydrocarbon_expected = {"C2H5": {"C": 2.0, "H": 5.0}}
     if name in hydrocarbon_expected and atoms != hydrocarbon_expected[name]:
         raise ValueError(f"{name}: unexpected elemental composition {atoms}")
-    nitrogen_expected = {"HNO": {"H": 1.0, "N": 1.0, "O": 1.0},
+    nitrogen_expected = {"N3": {"N": 3.0}, "N3H": {"N": 3.0, "H": 1.0},
+                         "HNO": {"H": 1.0, "N": 1.0, "O": 1.0},
                          "HNO2": {"H": 1.0, "N": 1.0, "O": 2.0},
                          "N2H2": {"N": 2.0, "H": 2.0},
                          "NO3": {"N": 1.0, "O": 3.0},
@@ -311,18 +317,23 @@ for name in names:
 Path("data/thermo-subset.inp").write_text("\n".join(selected) + "\n", encoding="utf-8")
 # Each initializer list lives on the stack on MSVC. Keep the peak
 # independent of catalog growth by filling the vector in small batches.
+assert names[-len(del_n2_gases):] == del_n2_gases
+extra = objects[-len(del_n2_gases):]
+common = objects[:-len(del_n2_gases)]
 batch_size = 24
 batches = [
     "[](std::vector<Species>& table) { table.insert(table.end(), {\n"
-    + ",\n".join(objects[i:i+batch_size]) + "\n}); }"
-    for i in range(0, len(objects), batch_size)
+    + ",\n".join(common[i:i+batch_size]) + "\n}); }"
+    for i in range(0, len(common), batch_size)
 ]
 Path("src/nasa_data.inc").write_text(
     "// Generated from data/thermo-subset.inp; NASA CEA revision "
     "2f79a647e85737742fb08a127da00d1ea1d069da.\n"
-    + f"constexpr std::size_t species_count = {len(objects)};\n"
+    + f"constexpr std::size_t species_count = {len(common)};\n"
     + "constexpr void (*append[])(std::vector<Species>&) = {\n"
-    + ",\n".join(batches) + "\n};\n", encoding="utf-8")
+    + ",\n".join(batches) + "\n};\n"
+    + "constexpr auto append_del_n2 = [](std::vector<Species>& table) { table.insert(table.end(), {\n"
+    + ",\n".join(extra) + "\n}); };\n", encoding="utf-8")
 
 
 # Some elements have no embedded condensate, or only a liquid record.

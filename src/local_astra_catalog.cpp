@@ -421,7 +421,7 @@ bool prepare_gas_exclusions(DosJob& job,const fs::path& file,std::optional<std::
             return use_nasa;
         }
     }
-    const auto& nasa=nasa_species();
+    const auto& nasa=dos_nasa_species(job);
     if(auto filtered=skip_missing_gases(job,nasa,nullptr,identities)) {
         // If every DEL was absent, the ordinary supplement can still
         // supply one of the gases. Defer warnings until it has been read.
@@ -1009,7 +1009,7 @@ void prepare_dos_products(DosJob& job,const std::vector<std::string>& requested)
     if(requested.empty() || job.astra_overlay_database)
         return apply_local_astra_catalog(job,local_astra_catalog_path());
     if(job.astra_user_database)return; // Closed user table validated after parsing.
-    const auto& builtin=nasa_species();
+    const auto& builtin=dos_nasa_species(job);
     // An existing manual NASA list must give the same answer when a BAS
     // file appears. Only a name outside NASA can opt an ideal MX list in.
     if(!job.mixtures.empty() && !has_nonideal_mx(job) &&
@@ -1052,7 +1052,7 @@ void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
     // FIX or incomplete coverage can still select NASA during loading.
     // Keep BAS-only gas names for DEL, without mixing thermodynamic data.
     if(identities.empty() || job.incomp_base || job.local_astra_catalog_source=="ASTRA.BAS")return;
-    const auto& builtin=nasa_species();
+    const auto& builtin=dos_nasa_species(job);
     if(job.ionized)for(const auto& entry:job.exclusions) {
         if(!entry.charge || entry.electron || entry.condensed)continue;
         const auto spelling=formula_spelling(entry.source_name.substr(entry.source_name.find('*')+1));

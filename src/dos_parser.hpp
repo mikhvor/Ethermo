@@ -161,6 +161,7 @@ struct DosJob {
 bool supports_dos_job_tail(const DosJob&);
 bool ordinary_dos_mode(const DosJob&);
 bool ordinary_or_fuel_equilibrium(const DosJob&);
+const std::vector<Species>& dos_nasa_species(const DosJob&);
 bool has_nonideal_mx(const DosJob&);
 bool direct_fuel_state(const DosJob&);
 bool direct_noion_fuel(const DosJob&);

@@ -6325,6 +6325,41 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert abs(obj["points"][0]["result"]["tp_result"]["temperature_K"] - 310.640096664) < 1e-5
     assert obj["points"][0]["parameter"] is None and obj["points"][0]["value"] is None
 
+    # Ordinary NASA jobs only gain N3 and HN3 when N2 is explicitly
+    # excluded. Use the same records for manual and automatic products.
+    for mode in ("<Noion>", "<Ion>"):
+        base = mode + "P=2,T=800,(100%N2H4)"
+        direct = parsed(job(base + ",DEL=N2;"), 0)
+        assert direct["thermodynamic_data"]["kind"] == "NASA9_pinned"
+        point = direct["points"][0]
+        names = point["candidates"]
+        assert {"N3", "HN3"} <= set(names) and "N2" not in names
+        assert any("N3 и HN3" in w and "DOSBox" in w for w in point["warnings"])
+        assert abs(point["result"]["properties"]["enthalpy_J"]/1000 - 1569.296) < .002
+        manual = parsed(job(base + ",DEL=N2;", "--candidates", ",".join(names)), 0)
+        assert manual["points"][0]["result"] == point["result"]
+        for excluded, remaining in (("N3", "HN3"), ("H1N3", "N3")):
+            limited = parsed(job(base + ",DEL=" + excluded + ",N02;"), 0)
+            products = set(limited["points"][0]["candidates"])
+            assert products & {"N2", "N3", "HN3"} == {remaining}
+            assert not any("пропущено" in w for w in limited["warnings"])
+        fixed = parsed(job(base + ",DEL=N2,FIX=H1N3-.1;"), 0)["points"][0]
+        assert next(a["amount_mol"] for a in fixed["result"]["species"] if a["name"]=="HN3") == .1
+        normal = parsed(job(base + ";"), 0)["points"][0]
+        assert "N2" in normal["candidates"] and not set(normal["candidates"]) & {"N3", "HN3"}
+        grid = parsed(job(mode + "V=.1,T=300,6000,6001,800,[N]=1,[H]=N0,N0=0,2,DEL=N2;"), 0)
+        assert len(grid["points"]) == 8
+        for i, p in enumerate(grid["points"]):
+            in_range = p["value"] <= 6000
+            assert ("N3" in p["candidates"]) == in_range
+            assert ("HN3" in p["candidates"]) == (i>=4 and in_range)
+            assert any("DEL=N2" in w and "NASA" in w for w in p.get("warnings", [])) == in_range
+        inverse = mode + "P=2,I=1573,(100%N2H4),DEL=N2;"
+        hint = parsed(job(inverse), 3)["points"][0]["temperature_hint"]
+        assert hint["range_K"] == [700, 1900] and hint["scope"] == "point"
+        solved = parsed(job(inverse, "--t-min", "700", "--t-max", "1900"), 0)["points"][0]
+        assert abs(solved["result"]["tp_result"]["temperature_K"]-801.48647)<.001
+
     # Original ASTRA FIX example, with automatic selection and default ions.
     original_fix = parsed(job("P=2,I=1573,(100%N2H4),FIX=N1H3-19.503;"), 0)
     assert original_fix["status"] == "complete" and original_fix["input"]["ionized"]
