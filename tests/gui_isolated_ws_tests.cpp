@@ -355,6 +355,23 @@ int wmain(int argc, wchar_t** argv) {
         require(report.find(L"\"status\":\"partial\"") != std::wstring::npos &&
                 report.find(L"\"shock_segment_search\"") != std::wstring::npos, "EXAMPLE8 diagnostics missing");
         require(read_text(search.window, 2217).find(L"\u043d\u0435\u043f\u043e\u043b\u043d\u044b\u0439") != std::wstring::npos, "partial status missing");
+        const auto shock=read_report_json(report);
+        const auto& local=shock.object.at("points").array.at(0).object;
+        const auto& behind=local.at("result").object.at("tp_result").object;
+        require(local.at("status").text=="partial" && !local.count("error") &&
+                std::abs(behind.at("temperature_K").number-14020.44)<.02 &&
+                std::abs(local.at("shock_velocity").object.at("velocity_residual_m_s").number)<.01 &&
+                !local.at("shock_segment_search").object.at("segments").array.empty(),
+                "GUI lost the verified WS state or the search diagnostics");
+        set_text(search.window,2210,L"<Noion<Incomp<NoSol>P=.1,T=500,1000,2000,[He]=1,[Ar]=1;\r\n"
+                                    L"He,200,6000,45,5,0,0,0,0,0,0;\r\nAr,200,6000,50,5,0,0,0,0,0,0;\r\nEND");
+        calculate(search.window);
+        const auto gases=read_report_json(read_text(search.window,2216));
+        const auto& states=gases.object.at("points").array;
+        require(states.size()==3 && states.at(1).object.at("status").text=="ok" &&
+                states.at(1).object.at("candidates").array.size()==2 &&
+                std::abs(states.at(1).object.at("result").object.at("properties").object.at("enthalpy_J").number-951977.86)<.1,
+                "GUI lost the gas-only NoSol supplement or changed the selected products");
         set_text(search.window, 2210, L"<Ion>V=.0583,U=0,[Zr]=1,[O]=2;");
         calculate(search.window);
         report = read_text(search.window, 2216);
