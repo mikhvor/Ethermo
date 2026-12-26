@@ -4878,6 +4878,22 @@ void check_multicomponent_saturation(const std::filesystem::path& path) {
                   std::abs(2*(n.at("Na2")+n.at("NaK"))/excess-1)<1e-8,"lost positive chloride metal excess");
         }
     }
+    // Chlorine in excess has no free carrier. A later feasible mixture
+    // must keep its own balance regardless of the previous failure.
+    for(const std::string axis:{"P=.1","V=1"}) {
+        const auto all=run("<Noion>"+axis+",T=500,1000,2000,4000,(N0%K1Cl),(N1%NaCl),(10%Ar),"
+                           "N0=45,55,N1=45,35,DEL=K,Na,Cl,Cl2;");
+        check(all.points.size()==8,"incomplete chloride excess series");
+        for(size_t i=0;i<4;++i) {
+            const auto& p=all.points[i];
+            check(!p.output && !p.skipped && p.error.find("Избыток Cl")!=std::string::npos &&
+                  p.error.find("8.8817842e-16")!=std::string::npos &&
+                  all.points[i+4].error.empty() && !all.points[i+4].skipped,
+                  "infeasible chloride balance was not isolated to its own mixture");
+        }
+        check(dos_json(all).find("Избыток Cl")!=std::string::npos &&
+              dos_report(all).find("Избыток Cl")!=std::string::npos,"chloride excess missing from reports");
+    }
     // Fixing the entire inert gas removes Ar from the free equations.
     // The remaining salt balance still needs all three free elements.
     for(const std::string mode:{"Noion","Ion"}) {

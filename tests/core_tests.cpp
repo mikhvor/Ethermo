@@ -117,6 +117,15 @@ static void forced_zero_tests() {
     const auto single=solve(req,data);
     near(amount(single,"AB"),1,1e-10,"stoichiometric gas lost");
     check(amount(single,"A2")==0 && single.max_kkt_residual<=1e-8,"forced gas must be zero");
+    // One ulp more B than A cannot be represented by AB and A2.
+    // The projected sign, not a tolerance on the full feed, decides.
+    auto excess=req;
+    excess.element_moles[1]=std::nextafter(1.,2.);
+    bool refused=false;
+    try {(void)solve(excess,data);} catch(const std::runtime_error& e) {
+        refused=std::string(e.what()).find("2.220446e-16")!=std::string::npos;
+    }
+    check(refused,"infeasible binary balance was treated as a forced zero");
     // A competing B phase invalidates the proof, even if all gases
     // are on the same side of the balance.
     for(const auto* phase:{"B2","B(c)"}) {

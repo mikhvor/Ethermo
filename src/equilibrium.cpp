@@ -1097,14 +1097,14 @@ std::optional<PairedPhase> paired_phase(const Model& model,const ElementVector& 
         !feed[*element_index("O")] || !exchange_halogen(feed)))return std::nullopt;
     const auto& active=model.active_elements;
     const auto project=[&](size_t row,double target,double scale,auto difference)->std::optional<PairedPhase> {
-        if(one_sided && target!=0)return std::nullopt;
+        if(mode==PairMode::one_sided && target!=0)return std::nullopt;
         // Use the ordinary projections only near stoichiometry. For a
         // prescribed compound we know which terms cancel in the vapor.
         const bool binary_excess=target!=0 && active.size()==2 && model.solids.size()==1 && !model.req.volume_m3;
         // In the mixed-gas retry, even a small prescribed amount
         // changes the free feed ratio. Keep this excess in the gas
         // equation when the salt itself cancels from the balance.
-        const double threshold=fixed_vapor ? 1e-3 :
+        const double threshold=fixed_vapor && !boundary ? 1e-3 :
             binary_excess ? 1e-8 : 8*std::numeric_limits<double>::epsilon();
         if(!molecule && std::abs(target)>threshold*scale)return std::nullopt;
         PairedPhase result{row,target,{},{}};
@@ -1134,6 +1134,34 @@ std::optional<PairedPhase> paired_phase(const Model& model,const ElementVector& 
             }
         }
         if(boundary && positive==negative)return std::nullopt;
+        if(boundary && target!=0) {
+            // The signed target contributes the opposite sign above.
+            // If all coefficients are zero or point the wrong way, no
+            // nonnegative combination can satisfy this elemental balance.
+            Species unit{};
+            unit.atoms[active[row]]=1;
+            const double weight=difference(unit);
+            if(weight==0)return std::nullopt;
+            const double excess=target/weight;
+            if(!std::isfinite(excess) || excess==0)return std::nullopt;
+            std::ostringstream error;
+            error.imbue(std::locale::classic());
+            error<<"Баланс элементов невозможен. "
+                 <<(excess>0 ? "Избыток " : "Недостаток ")<<element_symbols[active[row]]
+                 <<" относительно ";
+            bool first=true;
+            for(std::size_t k=0;k<active.size();++k)if(k!=row) {
+                unit.atoms={};
+                unit.atoms[active[k]]=1;
+                if(difference(unit)==0)continue;
+                if(!first)error<<" и ";
+                error<<element_symbols[active[k]];
+                first=false;
+            }
+            error<<" после пересчёта состава составляет "<<std::setprecision(8)<<std::abs(excess)
+                 <<" моль. Доступные вещества не могут компенсировать эту разность.";
+            throw std::runtime_error(error.str());
+        }
         return result;
     };
     const auto project_binary=[&](const BinaryPhase& positions)->std::optional<PairedPhase> {
