@@ -382,6 +382,31 @@ static void fixed_atomic_ion_tests() {
     for(double residual:r.element_residuals_mol)near(residual,0,1e-10,"anion element balance");
     check(r.max_kkt_residual<=1e-8,"anion equilibrium with neutral FIX");
   }
+  // The neutral dimer carries the excess Y. When Y- is available it
+  // carries nearly all the negative charge and the electron is a trace.
+  // Choose RT/V=P0 and zero Y potential so its dimer amount is exactly 2.
+  for(bool volume:{false,true})for(bool negative:{false,true}) {
+    const double y=std::exp(-45.),electron=negative?std::exp(-65.):1.;
+    const double pressure=(4.25+y)*standard_pressure;
+    const std::vector<Species> data{
+      {"X",{1},false,{},true,0,"synthetic"}, {"X+",{1},false,{},true,132,"synthetic",1},
+      {"Y",{0,1},false,{},true,45,"synthetic"}, {"Y2",{0,2},false,{},true,-std::log(2.),"synthetic"},
+      {"Y-",{0,1},false,{},true,-65,"synthetic",-1}, {"e-",{},false,{},true,0,"synthetic",-1}};
+    Request req{1000,volume?0.:pressure,{1.25,5+y-electron},{"X+","Y","Y2","e-"},true};
+    if(negative)req.candidates.push_back("Y-");
+    req.fixed_species={{"X",.25}};
+    if(volume)req.volume_m3=gas_constant*req.temperature_K/standard_pressure;
+    const auto r=solve(req,data);
+    near(amount(r,"X+"),1,1e-9,"residual cation after FIX");
+    near(amount(r,"Y")/y,1,1e-8,"neutral atom trace");
+    near(amount(r,"Y2"),2,1e-9,"neutral dimer");
+    near(amount(r,"e-")/electron,1,1e-8,"electron fraction after anion binding");
+    if(negative)near(amount(r,"Y-"),1-electron,1e-9,"anion limited by charge");
+    near(r.charge_residual_mol,0,1e-10,"neutral dimer charge");
+    near(r.pressure_Pa/pressure,1,1e-9,"neutral dimer pressure");
+    for(double residual:r.element_residuals_mol)near(residual,0,1e-10,"neutral dimer element balance");
+    check(r.max_kkt_residual<=1e-8,"neutral dimer equilibrium");
+  }
 }
 
 static void binary_condensed_tv_tests() {

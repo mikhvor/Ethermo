@@ -1034,6 +1034,36 @@ void check_anion_after_neutral_fix(const std::filesystem::path& path,bool volume
     }
 }
 
+void check_molecular_carriers_after_fix(const std::filesystem::path& path) {
+    // At 500 K the compensating charge is carried by electrons (N),
+    // electrons and molecular anions (O), or almost entirely by F-.
+    for(const bool volume:{false,true})for(const std::string element:{"N","O","F"}) {
+        const auto axis=volume?"V=1,":"P=.1,";
+        const auto parts=element=="F"?"(80%F),(20%Ar)":"(20%"+element+"),(80%Ar)";
+        auto job=parse_dos(std::string("<Ion>")+axis+"T=500,800,1200,1600,2000,"+parts+",FIX=Ar-.1;");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        const auto grid=execute_dos(job,{},nasa_species());
+        check(grid.points.size()==5,"molecular carrier temperature grid");
+        for(const auto& point:grid.points) {
+            const auto& s=direct_state(point);
+            check(amount(s,"Ar")==.1 && std::abs(s.charge_residual_mol)<1e-8 &&
+                  s.max_kkt_residual<=1e-8,"molecular carrier charge and KKT");
+            for(double v:s.element_residuals_mol)check(std::abs(v)<1e-8,"molecular carrier atoms");
+        }
+        const auto& s=direct_state(grid.points.front());
+        if(element=="N")
+            check(std::abs(amount(s,"N2")-7.13944)<1e-5 && std::abs(amount(s,"e-")-19.926)<1e-4,
+                  "N2 and free electrons at 500 K");
+        if(element=="O")
+            check(std::abs(amount(s,"O2-")-(volume?6.24923:6.24856))<1e-5 &&
+                  std::abs(amount(s,"O2-")+amount(s,"e-")-amount(s,"Ar+"))<1e-8,
+                  "molecular anion charge at 500 K");
+        if(element=="F")
+            check(std::abs(amount(s,"F2")-18.6011)<1e-4 && std::abs(amount(s,"F-")-4.90651)<1e-5 &&
+                  amount(s,"e-")>0 && amount(s,"e-")<1e-24,"charge-limited fluoride at 500 K");
+    }
+}
+
 void check_neutral_fix_sources(const std::filesystem::path& path) {
     for(bool volume:{false,true})for(bool overlay:{false,true}) {
         const auto prefix=std::string(overlay?"<Ion<Incomp>":"<Ion>")+(volume?"V=1,":"P=.1,");
@@ -6339,6 +6369,7 @@ void check_installed_series(const std::filesystem::path& path) {
         check_incomp_boundaries(path);
         check_incomp_mx_inverse(path);
         check_neutral_fix_sources(path);
+        check_molecular_carriers_after_fix(path);
         for(bool volume:{false,true})check_anion_after_neutral_fix(path,volume);
         check_silicate_balances(path);
         check_undiluted_silicates(path);

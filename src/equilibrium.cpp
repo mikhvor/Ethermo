@@ -1465,7 +1465,7 @@ void center_salt_seed(const Model& model,const HalideExchange& exchange,Vector& 
 // per element and as many electrons as positive charges. A second
 // pass can use neutral clusters when no free atom remains (e.g. Bi2).
 // All candidates remain in the subsequent equilibrium solve.
-enum class AtomicSeed { atoms, clusters, limit_anions };
+enum class AtomicSeed { atoms, clusters, limit_carriers };
 std::optional<Vector> atomic_ion_seed(const Model& model,AtomicSeed mode=AtomicSeed::atoms) {
     const auto& active=model.active_elements;
     const auto count=model.gases.size();
@@ -1504,7 +1504,7 @@ std::optional<Vector> atomic_ion_seed(const Model& model,AtomicSeed mode=AtomicS
     const double factor=model.req.volume_m3
         ? std::log(gas_constant)+std::log(model.req.temperature_K)-std::log(*model.req.volume_m3)-std::log(standard_pressure)
         : std::log(model.req.pressure_Pa)-std::log(standard_pressure)-std::log(total);
-    const double charge=-(model.gas_g[electron]+factor+std::log(ne));
+    double charge=-(model.gas_g[electron]+factor+std::log(ne));
     Vector potentials;
     for(size_t j=0;j<active.size();++j) {
         const auto i=atoms[j];
@@ -1513,22 +1513,44 @@ std::optional<Vector> atomic_ion_seed(const Model& model,AtomicSeed mode=AtomicS
         potentials.push_back((model.gas_g[i]+factor+std::log(model.req.element_moles[e]/size)-
                               model.gases[i]->charge*charge)/size);
     }
-    // When FIX forces one atom into its cation, another can favor its
-    // anion at the estimated electron potential. Bound the activity of
-    // each monatomic anion by the same inventory as its neutral atom.
-    if(mode==AtomicSeed::limit_anions) {
+    // A fixed atom can force a cation into the gas. At its electron
+    // potential, a neutral cluster or an anion can displace the neutral
+    // atom of another element. Bound each by its free atom inventory.
+    if(mode==AtomicSeed::limit_carriers) {
         bool limited=false;
-        for(size_t i=0;i<count;++i) {
-            checkpoint(model.req.budget);
-            const auto& gas=*model.gases[i];
-            if(gas.charge!=-1)continue;
-            for(size_t j=0;j<active.size();++j) {
-                const auto e=active[j];
-                if(gas.atoms[e]!=1 || model.gases[atoms[j]]->charge)continue;
-                const double bound=model.gas_g[i]+factor+std::log(model.req.element_moles[e])+charge;
-                if(bound<potentials[j]) { potentials[j]=bound;limited=true; }
+        const auto carriers=[&](int sign,const auto& visit) {
+            for(size_t i=0;i<count;++i) {
+                checkpoint(model.req.budget);
+                const auto& gas=*model.gases[i];
+                if(gas.charge!=sign)continue;
+                for(size_t j=0;j<active.size();++j) {
+                    const double size=gas.atoms[active[j]];
+                    if(size>0 && !model.gases[atoms[j]]->charge && i!=atoms[j])
+                        visit(i,j,size,model.req.element_moles[active[j]]);
+                }
             }
+        };
+        const auto bound=[&](size_t i,size_t j,double size,double available) {
+            const double upper=(model.gas_g[i]+factor+std::log(available)-std::log(size)-
+                                model.gases[i]->charge*charge)/size;
+            if(upper<potentials[j]) { potentials[j]=upper;limited=true; }
+        };
+        carriers(0,bound);
+        // Where anions could outnumber the estimated cations, keep the
+        // neutral carrier and limit the anion by the available charge.
+        // Set the common electron potential before bounding any anions.
+        double adjusted=charge;
+        carriers(-1,[&](size_t i,size_t j,double size,double available) {
+            if(available/size>ne)
+                adjusted=std::max(adjusted,size*potentials[j]-model.gas_g[i]-factor-std::log(ne));
+        });
+        if(adjusted>charge) {
+            for(size_t j=0;j<active.size();++j)
+                if(model.gases[atoms[j]]->charge)potentials[j]-=adjusted-charge;
+            charge=adjusted;
+            limited=true;
         }
+        carriers(-1,bound);
         if(!limited)return std::nullopt;
     }
     potentials.push_back(std::log(ng));
@@ -2947,7 +2969,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
        !fixed_positive_charge && !fixed_negative_charge &&
        std::all_of(model.gases.begin(),model.gases.end(),unary) &&
        std::all_of(model.solids.begin(),model.solids.end(),unary)) {
-        if(auto seed=atomic_ion_seed(model,AtomicSeed::limit_anions)) {
+        if(auto seed=atomic_ion_seed(model,AtomicSeed::limit_carriers)) {
             x=std::move(*seed);
             unsaturated_seed=true;
         }
