@@ -509,6 +509,35 @@ int wmain(int argc, wchar_t** argv) {
             require(std::abs(point.at("element_moles").object.at("He").number - (i == 0 ? 49.9675 : 124.919)) < .001,
                     "GUI lost the helium inventory of the current mixture");
         }
+        // Switching to an overlay can supply missing Ar. A closed table
+        // must still report the missing amount for this N row only.
+        for (bool supplement : {false, true}) {
+            const std::wstring header = supplement ? L"<Noion<Incomp>" : L"<Noion<Inbibl>";
+            const auto job = header + L"P=.1,T=1000,1500,(N0%Ar),(96.0052%He),N0=3.9948,0;\r\n"
+                                      L"He,300,6000,40,5,0,0,0,0,0,0;\r\nEND";
+            set_text(search.window, 2210, job.c_str());
+            calculate(search.window);
+            const auto doc = read_report_json(read_text(search.window, 2216));
+            const auto& points = doc.object.at("points").array;
+            require(points.size() == 4, "GUI lost a table composition after missing Ar");
+            for (size_t i = 0; i < points.size(); ++i) {
+                const auto& fields = points[i].object;
+                const auto& products = fields.at("candidates").array;
+                if (!supplement && i < 2) {
+                    const auto& error = fields.at("error").text;
+                    require(fields.at("status").text == "error" && !fields.count("result") &&
+                            error.find(i ? "1500 " : "1000 ") != std::string::npos &&
+                            error.find("Ar.") != std::string::npos && error.find(" 1 ") != std::string::npos &&
+                            error.find("NASA") == std::string::npos, "GUI lost private table diagnostics");
+                } else {
+                    require(fields.at("status").text == "ok" && fields.count("result") &&
+                            products.size() == (i < 2 ? 2 : 1), "GUI used the wrong table for an N row");
+                    bool argon = false;
+                    for (const auto& product : products) argon |= product.text == "Ar";
+                    require(argon == (i < 2), "GUI selected Ar for the wrong mixture");
+                }
+            }
+        }
         set_text(search.window, 2210, L"<Ion<\r\nIncomp<\r\nNoion>P=.1,T=5000,[He]=1,[Ar]=1;\r\n"
                                       L"He,200,6000,45,5,0,0,0,0,0,0;\r\n"
                                       L"Ar,200,6000,50,5,0,0,0,0,0,0;\r\nEND");
