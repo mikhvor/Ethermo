@@ -5,6 +5,32 @@
 #include <stdexcept>
 using namespace ethermo;
 void check(bool v,const char* m){if(!v)throw std::runtime_error(m);}
+void binary_carrier_test(const std::vector<Species>& data) {
+ IdealTPRequest tp;
+ tp.element_moles[*element_index("K")]=20;
+ tp.element_moles[*element_index("Na")]=10;
+ tp.element_moles[*element_index("Ar")]=.25;
+ tp.gas_species={"Ar","K","Na","K2","Na2","KNa"};
+ tp.condensed_groups={{"K(L)","Na(L)"}};
+ bool gas_only=false,liquid=false;
+ for(double t:{1100.,1200.,1300.})for(double pressure:{70000.,450000.,900000.}) {
+  tp.temperature_K=t;
+  tp.pressure_Pa=pressure;
+  const auto reference=solve_ideal_tp(tp,data);
+  const auto volume=reference.result.properties.ideal_gas_volume_m3;
+  const auto solved=solve_ideal_tv({t,volume,tp.element_moles,tp.gas_species,tp.condensed_groups},data);
+  const auto& state=solved.result;
+  check(std::abs(state.pressure_Pa/pressure-1)<1e-8 &&
+        std::abs(state.properties.ideal_gas_volume_m3/volume-1)<1e-10,"carrier volume or pressure mismatch");
+  check(state.max_kkt_residual<1e-8 && reference.phase_indices==solved.phase_indices &&
+        reference.result.amounts.size()==state.amounts.size(),"carrier equilibrium");
+  for(size_t i=0;i<state.amounts.size();++i)
+   check(std::abs(state.amounts[i].moles-reference.result.amounts[i].moles)<1e-8,"carrier composition");
+  gas_only|=state.amounts.back().moles==0;
+  liquid|=state.amounts.back().moles>0;
+ }
+ check(liquid && gas_only,"carrier test needs both phase sets");
+}
 void ion_volume_test(const std::vector<Species>& data) {
  IdealTPRequest tp;
  tp.temperature_K=1300;
@@ -202,6 +228,7 @@ int main(){try{
  saturated_solid_volume_test();
  molecular_volume_test();
  const auto& data=nasa_species();
+ binary_carrier_test(data);
  ion_volume_test(data);
  IdealTPRequest tp;tp.temperature_K=1300;tp.pressure_Pa=450000;
  tp.element_moles[*element_index("K")]=1;tp.element_moles[*element_index("Na")]=1;
