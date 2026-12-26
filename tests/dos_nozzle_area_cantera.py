@@ -175,3 +175,22 @@ for atomic_n in (.1, 7.):
                 near(section['velocity_m_s'], values[2])
                 near(section['mass_flux_kg_m2_s'], values[3])
 print('Fixed N: both nozzle models conserve atomic N and match Cantera/SciPy')
+
+# Independent gases can span more than one NASA polynomial. A loose
+# entropy solve can move the peak by almost a kelvin at high T0.
+inert, _, _ = nasa.load_species(['Ar', 'Ne', 'He'])
+for t0, keys in [(2000., ['Ar']), (4500., ['Ar', 'Ne']), (9000., ['He'])]:
+    gas = ct.Solution(name='inert', thermo='ideal-gas', species=[inert[k] for k in keys])
+    gas.TPX = t0, p0, {k: 1 for k in keys}
+    n_mol = 1000/gas.mean_molecular_weight
+    h0 = gas.enthalpy_mole/1000*n_mol
+    entropy = gas.entropy_mass
+    critical_pressure, _ = critical_state()
+    expected_t = state(critical_pressure)[0]
+    for model in ('', '<Frex'):
+        feed = ','.join(f'[{k}]=1' for k in keys)
+        throat, = success(f'<Noion{model}>P=.2,T={t0},PA=KP,{feed};')
+        assert throat['critical']
+        near(throat['exit_state']['pressure_Pa'], critical_pressure, 2e-5)
+        assert abs(throat['exit_state']['temperature_K']-expected_t) < .02
+print('Inert gases: equilibrium and Frex peaks match Cantera/SciPy across NASA fits')

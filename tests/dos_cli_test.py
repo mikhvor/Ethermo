@@ -4341,6 +4341,13 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     _, throat = fixed_nozzle(frex, "PA=KP,.02")
     assert throat[0] == reacting[0] and throat[1] == throat[2]
     assert math.isclose(throat[1]["NO"], reacting[1]["NO"], rel_tol=1e-5)
+    # The same independent gases must give the same throat without Tfr,
+    # including when the solver crosses several NASA fits.
+    for model in ("", "<Frex"):
+        for temperature, feed, expected in ((2000, "[Ar]=1", 1500.), (4500, "[Ar]=1,[Ne]=1", 3375.)):
+            source = f"<Noion{model}>P=.2,T={temperature},PA=KP,{feed};"
+            throat, = parsed(job(source), 0)["points"][0]["nozzle"]["sections"]
+            assert throat["critical"] and abs(throat["exit_state"]["temperature_K"]-expected) < .02
     # For argon the element balance (or a full FIX) determines the path.
     # A Tfr at the sonic point must not change the maximum or hide exits.
     for condition, expected in (("PA=KP,.02", 796.2143), ("FOTH=2", 684.4826), ("DOTH=1.5", 623.2707)):

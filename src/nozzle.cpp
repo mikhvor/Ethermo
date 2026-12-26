@@ -104,8 +104,9 @@ double nozzle_join_error(const Request& chamber,double exit_K,const std::vector<
 
 // Near the maximum mass flux, entropy rounding can dominate the change
 // between adjacent pressure probes. Independent gases keep the same
-// composition. Identical adjacent fits (e.g. He at 1000 K) also describe
-// one smooth polynomial across the requested temperature range.
+// composition even when the NASA fit changes. The entropy solver still
+// checks each fit boundary. Keep the single-polynomial restriction on
+// private data, where arbitrary jumps are possible.
 bool independent_gases(const Request& q,const std::vector<Species>& data,double minimum_K,double maximum_K){
  if(q.ionized)return false;
  std::array<bool,element_count> used{};
@@ -116,7 +117,8 @@ bool independent_gases(const Request& q,const std::vector<Species>& data,double 
   const Interval* first=nullptr;
   for(const auto& fit:row.intervals){
    if(fit.minimum_K>maximum_K || fit.maximum_K<minimum_K)continue;
-   if(first && (fit.coefficients!=first->coefficients || fit.origin!=first->origin))return false;
+   if(first && &data!=&nasa_species() &&
+      (fit.coefficients!=first->coefficients || fit.origin!=first->origin))return false;
    first=&fit;
   }
   if(!first)return false;
