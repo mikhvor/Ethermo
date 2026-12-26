@@ -20,6 +20,59 @@ def parsed(result, expected):
     return json.loads(result.stdout.decode("utf-8"))
 
 
+def check_segmented_nozzle_chamber(job):
+    # For P,I select the chamber on the temperature bands it can use.
+    # An unavailable liquid above the chamber does not invalidate a colder exit.
+    hp_na = "<Noion>P=.2,I=961.55,PA=KP,.15,.02,(90%Ar),(10%Na);"
+    point, = parsed(job(hp_na),3)["points"]
+    assert point["status"]=="partial" and not point.get("error")
+    assert any("Сопло P,I" in w and "на каждом участке" in w for w in point["warnings"])
+    chamber_hp = point["result"]
+    assert abs(chamber_hp["tp_result"]["temperature_K"]-1200)<.002
+    assert chamber_hp["requested_temperature_bracket_K"]==[1000,4000]
+    assert "Na(L)" in point["candidates"]
+    throat, hot, cold = point["nozzle"]["sections"]
+    for entry, t in zip((throat,hot,cold), (991.4704,1080.2721,821.2888)):
+        assert abs(entry["exit_state"]["temperature_K"]-t)<.003
+    assert any("начало конденсации Na(L)" in w for w in cold["warnings"])
+    hp_area = hp_na.replace("PA=KP,.15,.02","FOTH=2")
+    point, = parsed(job(hp_area,"--t-min","300","--t-max","4000"),3)["points"]
+    assert point["result"]["requested_temperature_bracket_K"]==[300,4000]
+    assert abs(point["nozzle"]["sections"][0]["exit_state"]["temperature_K"]-842.0483)<.003
+    hp_high = hp_area.replace("961.55","1586.38").replace("FOTH=2","DOTH=1.05,2")
+    point, = parsed(job(hp_high),3)["points"]
+    assert "Na(L)" not in point["candidates"]
+    warm, cold = point["nozzle"]["sections"]
+    assert abs(cold["exit_state"]["temperature_K"]-782.5472)<.003
+    assert any(a["name"]=="Na(L)" and a["amount_mol"]>1 for a in cold["exit_state"]["species"])
+    # The upper and lower bounds supplied for P,I still apply at their own stages.
+    point, = parsed(job(hp_high,"--t-min","1000","--t-max","2490"),3)["points"]
+    assert point["chamber"]["requested_temperature_bracket_K"]==[1000,2490]
+    assert [s["status"] for s in point["nozzle_condition_results"]]==["ok","error"]
+    valid, = point["nozzle"]["sections"]
+    assert abs(valid["exit_state"]["temperature_K"]-1386.9608)<.003
+    point, = parsed(job(hp_high,"--t-min","500","--t-max","2250"),3)["points"]
+    assert point["status"]=="error" and "Сопло P,I" in point["error"] and "Frex" not in point["error"]
+    assert not point.get("nozzle")
+    hp_graphite = "<Noion>P=.2,I=1299.907,PA=KP,.15,.02,(80%Ar),(20%C);"
+    point, = parsed(job(hp_graphite),3)["points"]
+    assert not point.get("error")
+    throat, hot, cold = point["nozzle"]["sections"]
+    assert abs(throat["exit_state"]["temperature_K"]-1776.868)<.004
+    assert abs(cold["exit_state"]["temperature_K"]-1251.381)<.004
+    hp_salt = "<Noion>P=.2,I=597.216,DOTH=1.05,2,(90%Ar),(10%NaCl);"
+    point, = parsed(job(hp_salt),3)["points"]
+    first, blocked = point["nozzle_condition_results"]
+    assert first["section_index"]==0 and "1074 К" in blocked["error"] and "NaCl(L)" in blocked["error"]
+
+    # A failed middle enthalpy must not affect another chamber or composition.
+    grid = "<Noion>P=.2,I=961.55,3500,1586.38,PA=.15,(90%Ar),(N0%Na),N0=10,0;"
+    points = parsed(job(grid),3)["points"]
+    assert [p["status"] for p in points]==["partial","error","partial","ok","error","ok"]
+    assert "Na(L)" in points[0]["candidates"] and "Na(L)" not in points[2]["candidates"]
+    assert points[5]["candidates"]==["Ar"]
+
+
 def check_frex_hydrogen_series():
     # The five chambers share one deadline. This also exercises automatic
     # selection of charged products on both sides of the freeze point.
@@ -4534,6 +4587,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         assert any("K2" in w and "1000 К" in w for w in cold["warnings"])
         assert not any("K2" in w and "1000 К" in w for w in warm["warnings"])
 
+    check_segmented_nozzle_chamber(job)
     ckp_boundary=parsed(job(ckp_source,"--candidates","Ar,Zr,O,O2,ZrO2,ZrO2(L)","--t-min","2900","--t-max","3600"),3)
     assert ckp_boundary["status"]=="failed" and ckp_boundary["points"][0]["error"]
     nozzle_text=job(nozzle_input,*nozzle_args,"--dos-output")

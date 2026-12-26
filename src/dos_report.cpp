@@ -1993,6 +1993,18 @@ static void record_frozen_pressure_errors(DosPoint& point,const std::vector<std:
     point.error="Frex. Для части давлений PA выход не найден до разрыва таблиц.";
 }
 
+// A failed temperature band can hide another chamber state. Preserve the
+// verified root and the exact diagnostic for each incomplete band.
+static HPResult nozzle_chamber_segments(DosPoint& point,bool frozen,const HPRequest& hp,
+        const std::vector<Species>& data,const FrozenSearch::Selection& select={}) {
+    FrozenSearch search{point.warnings};
+    if(!frozen)search.mode_label="Сопло";
+    const auto warnings=point.warnings.size();
+    auto result=search.chamber(hp,data,select);
+    if(!frozen && point.warnings.size()!=warnings)point.partial_nozzle=true;
+    return result;
+}
+
 // Keep the large nozzle-specific temporaries off execute_dos's stack frame.
 // This also keeps ordinary TP/HP calls within the default Windows stack.
 #if defined(_MSC_VER)
@@ -2001,7 +2013,7 @@ __declspec(noinline)
 __attribute__((noinline))
 #endif
 static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOptions& opts,bool cold_chamber,bool gas_traces,bool unchanged_gases,bool nosol_from_nasa,const std::vector<Species>& data,DosResult& result,
-    const ElementVector& point_elements,const ElementVector& free_elements,const std::vector<Species>& selection,bool automatic,
+    const ElementVector& point_elements,const ElementVector& free_elements,const std::vector<Species>& selection,bool automatic,bool split_chamber,
     bool has_tfr,bool has_throat,bool has_ratio,const std::vector<std::optional<double>>& requested_pressures,
     const CalculationBudget* active_budget,const std::function<void(std::vector<std::string>&)>& apply_exclusions) {
                 if(!point.output || !point.output->snapshot)throw std::runtime_error("Сопло: состояние камеры недоступно");
@@ -2016,6 +2028,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 const bool condensed_chamber=std::any_of(chamber.amounts.begin(),chamber.amounts.end(),[](const auto& a){return a.condensed && a.moles>0;});
                 const bool table_nozzle=astra_table_nozzle(job);
                 const bool nasa_path=&data==&nasa_species() && !table_nozzle && !job.frozen_nozzle && !has_tfr;
+                const bool nasa_hp_path=job.hp && nasa_path && automatic && (split_chamber || condensed_chamber);
                 // Keep the full set of possible condensates in a gas inlet.
                 // A zero amount there says nothing about a colder section.
                 const bool condensation_path=nasa_path && automatic && !condensed_chamber &&
@@ -2067,7 +2080,8 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                     });
                 bool segmented_pa=nasa_path && !has_ratio &&
                     (condensation_path || clipped_phase || (condensed_chamber &&
-                     ((has_throat && !inlet.fixed_species.empty()) ||
+                     (nasa_hp_path ||
+                      (has_throat && !inlet.fixed_species.empty()) ||
                       (automatic && point_elements[*element_index("Ar")]>0 &&
                        (active_phase("Na(L)") || active_phase("Mg(L)") || active_phase("Al2O3(L)"))))));
                 const bool nosol_retry=nosol_from_nasa && job.hp && !job.ionized && condensed_chamber &&
@@ -2084,7 +2098,8 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                     !opts.temperature_bounds_explicit && opts.t_min==DosOptions{}.t_min &&
                     opts.t_max==DosOptions{}.t_max && chamber.temperature_K>300;
                 const bool outlet_only=explicit_pa_outlet(job,opts) && (!condensed_chamber || condensed_outlet);
-                const double nozzle_maximum=(hot_chamber || outlet_only || condensed_outlet) ? chamber.temperature_K :
+                // P,I bounds constrain the chamber. Only cooler data can affect the path.
+                const double nozzle_maximum=(nasa_hp_path || hot_chamber || outlet_only || condensed_outlet) ? chamber.temperature_K :
                     job.astra_overlay_database ? std::min(opts.t_max,chamber.temperature_K) : opts.t_max;
                 if(hot_chamber)point.warnings.push_back("Сопло. Верхняя граница поиска поднята с 4000 К до температуры камеры "+
                                                         std::to_string(chamber.temperature_K)+" К.");
@@ -2127,7 +2142,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 }
             try {
                 std::string barrier;
-                if(automatic && !job.hp && !check_path && nozzle_minimum<chamber.temperature_K &&
+                if(automatic && (!job.hp || nasa_hp_path) && !check_path && nozzle_minimum<chamber.temperature_K &&
                    (nasa_path || (!condensed_areas && !segmented_pa))) {
                     try {check_candidates(nozzle_minimum,chamber.temperature_K);}
                     catch(const PartialCoverageError& error) {
@@ -2166,7 +2181,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                     // solve_areas checks the continuous part of the catalog
                     // connected to this chamber, including the fixed gases.
                     if(condensed_areas)return;
-                    if(automatic)check_candidates(lower_K,job.hp && !overlay_path ? opts.t_max : chamber.temperature_K);
+                    if(automatic)check_candidates(lower_K,job.hp && !overlay_path && !nasa_hp_path ? opts.t_max : chamber.temperature_K);
                     for(const auto& name:products) {
                         active_budget->checkpoint();
                         const auto& row=find_species(data,name);
@@ -5853,7 +5868,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
         selection_max=opts.t_max=result.options.t_max=bounds[1];
     }
     const bool segmented_chamber=job.hp && has_nozzle &&
-        ((job.frozen_nozzle && (automatic || opts.temperature_bounds_explicit) && &data==&nasa_species()) ||
+        ((&data==&nasa_species() && (automatic || (job.frozen_nozzle && opts.temperature_bounds_explicit))) ||
          (job.astra_overlay_database && automatic));
     std::optional<PartialCoverageError> shared_partial;
     std::vector<std::size_t> partial_indices;
@@ -6743,7 +6758,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 request.hp_request.allow_negligible_traces=allow_traces;
                 request.hp_request.allow_forced_zeros=allow_forced_zeros;
             }
-            std::unique_ptr<HPResult> frex_chamber;
+            std::unique_ptr<HPResult> interval_chamber;
             if(split_chamber) {
                 auto& hp=request.hp_request;
                 for(const auto& row:point_selection) {
@@ -6758,8 +6773,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     return names;
                 };
                 point.warnings.push_back(std::string(job.frozen_nozzle?"Frex":"Сопло")+" P,I. Вещества камеры подобраны отдельно на каждом участке температур и на границах смены фаз.");
-                frex_chamber=std::make_unique<HPResult>(FrozenSearch{point.warnings}.chamber(hp,point_data,select));
-                const double tc=frex_chamber->tp_result.temperature_K;
+                interval_chamber=std::make_unique<HPResult>(nozzle_chamber_segments(point,job.frozen_nozzle,hp,point_data,select));
+                const double tc=interval_chamber->tp_result.temperature_K;
                 point.candidates=request.tp.candidates=hp.candidates=select(tc,tc);
             }
             CommandOutput output;
@@ -7207,14 +7222,14 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 if(astra_root)checked.hp=[&](const HPRequest&,const std::vector<Species>&) {
                     return std::move(astra_root->hp.value());
                 };
-                else if(frex_chamber)checked.hp=[&](const HPRequest&,const std::vector<Species>&) {
-                    return std::move(*frex_chamber);
+                else if(interval_chamber)checked.hp=[&](const HPRequest&,const std::vector<Species>&) {
+                    return std::move(*interval_chamber);
                 };
                 else if(segmented_chamber)checked.hp=[&](const HPRequest& hp,const std::vector<Species>& d) {
                     try {return solvers.hp(hp,d);}
                     catch(const HPDataBoundary&) {
                         active_budget->checkpoint();
-                        return FrozenSearch{point.warnings}.chamber(hp,d);
+                        return nozzle_chamber_segments(point,job.frozen_nozzle,hp,d);
                     }
                 };
                 else if(job.tv)checked.tp=[&](const Request& r,const std::vector<Species>& d) {
@@ -7288,7 +7303,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     (nosol_from_nasa && (gas_nozzle || (automatic && job.frozen_nozzle)) &&
                      gas_only_feed(nasa_species(),point_elements,*active_budget));
                 execute_dos_nozzle(point,job,opts,cold_chamber,gas_nozzle,unchanged_gases,nosol_from_nasa,point_data,result,point_elements,free_elements,
-                                   point_selection,automatic,has_tfr,has_throat,has_ratio,nozzle_conditions,active_budget,apply_exclusions);
+                                   point_selection,automatic,split_chamber,has_tfr,has_throat,has_ratio,nozzle_conditions,active_budget,apply_exclusions);
             }
             external_budget.checkpoint();
             // The equilibrium nozzle reports its chamber and exit separately.
