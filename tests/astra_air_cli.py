@@ -1886,8 +1886,10 @@ def check_install(long_path=False):
         # A partial catalog can use slots reserved for control words in
         # the full layout. He is in such a slot here and must still match.
         inactive = invoke(manual_source.replace(";", ",DEL=He;"))
-        assert inactive["thermodynamic_data"]["local_astra_catalog_source"] == "ASTRA.BAS"
+        assert inactive["thermodynamic_data"]["local_astra_catalog_source"] == "data/astra-incomp.txt"
         assert inactive["excluded_species"] == [{"input": "He", "resolved": "He"}]
+        assert inactive["points"][0]["incomp_base"] == "ASTRA.BAS"
+        assert inactive["points"][0]["result"] == supplied["points"][0]["result"]
         bas.write_bytes(add_ions(data, dict(rows))[0])
         helium = invoke("<Ion>P=.1,T=3000,[He]=1,DEL=He;")
         assert helium["thermodynamic_data"]["local_astra_catalog_source"] == "ASTRA.BAS"
@@ -1989,6 +1991,33 @@ def check_install(long_path=False):
                             expected["incomp_base"] == "NASA9_pinned")
                 assert sum("DEL=Ar99" in w for w in mixed["warnings"]) == int("Ar99" in names)
         assert text.read_bytes() == original_text
+        bas.write_bytes(add_ions(data, dict(rows))[0])
+        # A DEL which does not name any text-only gas must still use all
+        # surviving rows. Noion already suppresses charged species.
+        for axis in ("P=.1", "V=1"):
+            header = f"<Noion>{axis},T=1000,1500,[He]=1,[Ar]=1,[Xe]=1,"
+            for excluded in ("", "Xe2", "Ar2,Xe2"):
+                inline_header = header.replace("<Noion>", "<Noion<Incomp>")
+                reference = invoke(inline_header + ("DEL="+excluded if excluded else "") +
+                                   ";\n" + original_text.decode("ascii"))
+                for ion in ("", "+1*Ar", "+2*Ar"):
+                    names = ",".join(s for s in (excluded, ion) if s)
+                    if not names:
+                        continue
+                    mixed = invoke(header + "DEL=" + names + ";")
+                    assert mixed["thermodynamic_data"]["local_astra_catalog_source"] == "data/astra-incomp.txt"
+                    assert len(mixed["points"]) == len(reference["points"]) == 2
+                    for point, expected in zip(mixed["points"], reference["points"]):
+                        assert point["incomp_base"] == expected["incomp_base"]
+                        assert point["candidates"] == expected["candidates"]
+                        same_state(point["result"], expected["result"])
+            for name in ("K2", "e-"):
+                forced = invoke(header + f"DEL=Ar2,{name};")
+                for point in forced["points"]:
+                    assert point["incomp_base"] == "NASA9_pinned"
+                    assert "Ar2" not in point["candidates"] and "He" in point["candidates"]
+        assert text.read_bytes() == original_text
+        bas.write_bytes(data)
         # At 250 K the ordinary BAS path extends the monatomic fits. A
         # mixed DEL must not route a composition without He through NASA.
         cold_he = he.replace("He,300,", "He,200,")

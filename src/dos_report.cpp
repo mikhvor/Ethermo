@@ -1261,6 +1261,11 @@ void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosR
                 }
             }
         }
+        // A neutral installed overlay never imports charged fits. Resolve
+        // a disabled ion against the selected directory without adding it.
+        if(job.installed_astra_overlay && !job.ionized && !job.incomp_base &&
+           (excluded.charge || excluded.electron))
+            catalog=!excluded.electron && inactive_del(job,excluded,true) ? &inactive : &nasa_species();
         const auto resolved=resolve_species(excluded,"DEL",*catalog,inactive_ion);
         if(resolved.empty())continue;
         if(std::find(result.excluded_species.begin(),result.excluded_species.end(),resolved)!=result.excluded_species.end())

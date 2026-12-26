@@ -858,8 +858,8 @@ bool ordinary_dos_conditions(const DosJob& job) {
                               !job.installed_astra_overlay && job.local_astra_catalog_source.empty();
     const bool installed_del=job.installed_astra_overlay && job.astra_overlay_database &&
         !job.ionized && !job.hp && !job.uv && !job.ps && !job.vs && job.fixed_species.empty() &&
-        std::all_of(job.exclusions.begin(),job.exclusions.end(),[](const auto& item){
-            return !item.charge && !item.condensed && !item.electron;
+        std::none_of(job.exclusions.begin(),job.exclusions.end(),[](const auto& item){
+            return item.condensed;
         });
     return ordinary_dos_mode(job) && (explicit_table || installed_del ||
         (job.exclusions.empty() && job.fixed_species.empty()));
