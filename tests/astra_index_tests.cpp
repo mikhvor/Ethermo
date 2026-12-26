@@ -162,6 +162,33 @@ void check_atomic_masses() {
     check(!atomic_mass_g_mol(element_count),"out-of-range mass");
 }
 
+// An installed He supplement applies only to its own N row. Other
+// compositions can use unmodified BAS, even if the overlay uses NASA.
+void check_mixed_sources(std::string bytes) {
+    record(bytes, 8, 220170000, 1020000); // CaCl2
+    record(bytes, 9, 220000000, 1000000); // Ca
+    record(bytes, 10, 217000000, 1000000); // Cl
+    auto rows=decode_astra_bas_index(bytes,{inputs({"Co","O","Ar"}),inputs({"Ca","Cl","Ar"})},false,false);
+    auto bas=std::make_shared<DosOverlayFallback>();
+    bas->rows=std::move(rows.species);
+    bas->index=std::make_shared<const AstraBasIndex>(std::move(rows.index));
+    for(const std::string axis:{"P=.1","V=1"}) {
+        auto job=parse_dos("<Noion<Incomp>"+axis+",T=2000,(N0%Co1O),(N1%He),(N2%CaCl2),(80%Ar),"
+                           "N0=20,0,0,N1=0,20,0,N2=0,0,20;\nHe,300,6000,45,5,0,0,0,0,0,1000;\nEND");
+        job.installed_astra_overlay=true;
+        job.local_astra_catalog_source="data/astra-incomp.txt";
+        job.composition_catalogs={DosPointCatalog::bas,DosPointCatalog::supplement,DosPointCatalog::bas};
+        job.overlay_fallback=bas;
+        const auto report=execute_dos(job,{},nasa_species());
+        check(report.points.size()==3,"lost an N row in a mixed catalog");
+        for(const auto& p:report.points) {
+            check(p.error.empty() && p.output,"mixed catalog applied a NASA restriction to an ASTRA.BAS point");
+            if(p.catalog==DosPointCatalog::bas)
+                for(const auto& w:p.warnings)check(w.find("NASA")==std::string::npos,"NASA salt warning on a BAS row");
+        }
+    }
+}
+
 void check_formulas(const std::string& bytes) {
     check(astra_formula_atoms("HF")==inputs({"Hf"}) && astra_formula_atoms("H1F")==formula_atoms("HF") &&
           astra_formula_atoms("HO2")==inputs({"Ho","Ho"}) && astra_formula_atoms("H1O2")==formula_atoms("HO2") &&
@@ -6772,6 +6799,7 @@ int main(int argc,char** argv) try {
     const auto bytes = fixture();
     check(!matches_astra_bas_index(bytes), "synthetic catalog passed the installed-file check");
     check_formulas(bytes);
+    check_mixed_sources(bytes);
     check_order(bytes);
     check_ions(bytes);
     check_damage(bytes);

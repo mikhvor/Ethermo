@@ -2486,6 +2486,13 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
             }
 }
 namespace {
+// An installed supplement may apply to only some compositions. Other
+// rows use an independent BAS or NASA catalog without the supplement.
+bool uses_incomp_base(const DosJob& job,const DosPoint& point) {
+    return job.astra_overlay_database && point.inventory_valid &&
+        (point.catalog==DosPoint::Catalog::common || point.catalog==DosPoint::Catalog::supplement);
+}
+
 class AstraIntervalGap : public std::runtime_error {
 public:
     using std::runtime_error::runtime_error;
@@ -5413,13 +5420,19 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
     const bool automatic_shock_ps=job.shock && job.shock_final_pressure_MPa && automatic;
     const bool allow_forced_zeros=automatic && !job.ionized && job.fixed_species.empty() && ordinary_or_fuel_equilibrium(job);
     // Mass data alone cannot supply products. Check the original database
-    // before DEL filtering, and only when this point really uses NASA.
-    const auto missing_nasa_elements=[&](const ElementVector& atoms,const std::vector<Species>& table) {
+    // before DEL filtering. Incomp can supply an element missing from
+    // NASA, so also check the rows selected for this temperature and feed.
+    const auto missing_nasa_elements=[&](const ElementVector& atoms,const std::vector<Species>& table,
+                                         bool supplemented=false) {
         std::vector<std::string_view> missing;
-        if(automatic && &table==&nasa_species()) {
-            for(std::size_t e=0;e<element_count;++e)
-                if(atoms[e]>0 && !nasa_contains_element(e))
-                    missing.push_back(element_symbols[e]);
+        if(automatic && (&table==&nasa_species() || supplemented)) {
+            for(std::size_t e=0;e<element_count;++e) {
+                if(atoms[e]<=0 || nasa_contains_element(e))continue;
+                if(supplemented && std::any_of(table.begin(),table.end(),[&](const Species& row){
+                    return row.atoms[e]>0;
+                }))continue;
+                missing.push_back(element_symbols[e]);
+            }
         }
         return missing;
     };
@@ -5685,8 +5698,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 if(fallback!=mx_nasa_points.end())
                     point.warnings.push_back("MX: "+fallback->second+" Для этой точки используется встроенная база NASA. Возможны отличия от DOSBox.");
             }
-            point.incomp_bas=incomp_bas &&
-                (point.catalog==DosPoint::Catalog::common || point.catalog==DosPoint::Catalog::supplement);
+            point.incomp_bas=incomp_bas && uses_incomp_base(job,point);
             const auto& point_elements=inventory.total;
             const auto& free_elements=inventory.free;
             const bool specified=inventory.specified();
@@ -5864,8 +5876,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             const bool alternate_nozzle=per_chamber && nasa_overlay && !point.incomp_bas;
             const auto& point_data=alternate_nozzle ? nozzle_fallback_data : nasa_liquids ? nasa_liquids->species :
                 use_nasa ? nasa_species() : local_ions.empty() ? data : local_ions;
-            const bool nasa_point=&point_data==&nasa_species() || nosol_from_nasa || nasa_liquids ||
-                (job.astra_overlay_database && !point.incomp_bas);
+            const bool nasa_incomp=uses_incomp_base(job,point) && !point.incomp_bas;
+            const bool nasa_point=&point_data==&nasa_species() || nosol_from_nasa || nasa_liquids || nasa_incomp;
             const auto contains=[&](const char* element){return point_elements[*element_index(element)]>0;};
             if(nasa_point && contains("Co") && contains("O"))
                 throw std::runtime_error("Для смесей кобальта с кислородом нужна ASTRA.BAS. Во встроенной базе NASA нет оксидов кобальта.");
@@ -5879,13 +5891,16 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             if(table_nozzle && !(job.hp && segmented_chamber))
                 validate_table_nozzle_data(point_data,point_elements,removed,job.hp?opts.t_min:t,job.hp?opts.t_max:t,
                                            active_budget,job.astra_overlay_database && automatic);
-            if(const auto missing=missing_nasa_elements(free_elements,point_data);!missing.empty()) {
+            const bool direct_supplement=nasa_incomp && !inverse_table && ordinary_or_fuel_equilibrium(job);
+            if(const auto missing=missing_nasa_elements(free_elements,point_data,direct_supplement);!missing.empty()) {
                 missing_products=true;
                 std::string element_list=missing.size()==1 ? "с элементом " : "с элементами ";
                 for(std::size_t e=0;e<missing.size();++e) {
                     if(e)element_list+=", ";
                     element_list+=missing[e];
                 }
+                if(direct_supplement)throw std::runtime_error("В NASA и в доступных строках дополнения Incomp нет веществ "+
+                    element_list+". Проверьте таблицы ASTRA.BAS для этой температуры или дополните Incomp.");
                 if(table_flow)throw std::runtime_error("В частной таблице нет веществ "+element_list+".");
                 if(direct_fuel_state(job))throw std::runtime_error("FUEL/OX: во встроенной базе NASA нет веществ "+element_list+
                     ". Проверьте таблицы ASTRA.BAS для этой температуры или задайте термоданные через Inbibl.");
@@ -8350,11 +8365,6 @@ struct CompositionSource {
     std::optional<std::string> sha256;
 };
 
-bool report_incomp_base(const DosJob& job,const DosPoint& point) {
-    return job.astra_overlay_database && point.inventory_valid &&
-        (point.catalog==DosPoint::Catalog::common || point.catalog==DosPoint::Catalog::supplement);
-}
-
 CompositionSource composition_source(const DosJob& job,const DosPoint& point) {
     switch(point.catalog) {
     case DosPoint::Catalog::supplement:
@@ -8618,7 +8628,7 @@ std::string dos_json(const DosResult& r) {
             write_fixed(p.fixed_species,true);
             o<<']';
         }
-        if(report_incomp_base(r.job,p))
+        if(uses_incomp_base(r.job,p))
             o<<",\"incomp_base\":"<<q(p.incomp_bas ? "ASTRA.BAS" : "NASA9_pinned");
         const auto write_ion_sources=[&] {
             o<<",\"species\":[";
@@ -8918,7 +8928,7 @@ std::string dos_report(const DosResult& r) {
             o<<"Термоданные точки — "<<(source.file.empty() ? source.kind : source.file)<<'\n';
             if(source.sha256)o<<"SHA-256 "<<source.file<<" = "<<*source.sha256<<'\n';
         }
-        if(report_incomp_base(r.job,p))
+        if(uses_incomp_base(r.job,p))
             o<<"Основа Incomp — "<<(p.incomp_bas ? "ASTRA.BAS" : "NASA9_pinned")<<'\n';
         write_astra_report(o, p.astra_intervals, std::nullopt, p.astra_overlays, source.file, true,p.incomp_bas);
         for(const auto& fixed:p.fixed_species)o<<"FIX "<<fixed.first<<" = "<<report_coordinate(fixed.second)<<" моль/кг\n";

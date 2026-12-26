@@ -110,6 +110,21 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert all(s in both["error"] for s in ("Ni", "Cu", "NASA", "ASTRA.BAS", "Inbibl"))
     mx_missing = parsed(job("<Noion>V=.01,T=1100,1200,1300,[Cu]=1,[Ni]=1,[Ar]=1,MX1=K*SiO2,K*FeO;"),3)
     assert len(mx_missing["points"]) == 3 and all(p["error"] == both["error"] for p in mx_missing["points"])
+    # NASA can lack some of the input elements while an Incomp supplement
+    # supplies others. Check each feed against the actual merged table.
+    for axis in ("P=.1", "V=1"):
+        for mode in ("Ion", "Noion"):
+            source = (f"<{mode}<Incomp>{axis},T=1000,(N0%Se),(80%Ar),N0=20,0;\n"
+                      "Ar,300,6000,45,5,0,0,0,0,0,1000;\nEND")
+            missing, valid = parsed(job(source), 3)["points"]
+            assert missing["status"] == "error" and valid["status"] == "ok"
+            assert all(s in missing["error"] for s in ("Incomp", "NASA", "Se"))
+            assert missing["error"] in job(source, "--dos-output").stdout.decode("utf8")
+        source = (f"<Noion<Incomp>{axis},T=1000,(N0%Se),(N1%Ni),(80%Ar),N0=20,0,20,N1=10,0,0;\n"
+                  "Se,300,6000,40,5,0,0,0,0,0,0;\nEND")
+        first, pure, last = parsed(job(source), 3)["points"]
+        assert "Ni" in first["error"] and "Se" not in first["error"]
+        assert pure["status"] == last["status"] == "ok" and "Se" in last["candidates"]
     selenium = '<Noion<Inbibl>P=.101325,T=1000,[Se]=1;\nSe,300,6000,40,5,0,0,0,0,0,0;\nENDEND'
     assert parsed(job(selenium),3)['points'][0]['status']=='ok'
     assert 'Атомные массы ASTRA.4/pc' in job(selenium,'--dos-output').stdout.decode('utf-8')
