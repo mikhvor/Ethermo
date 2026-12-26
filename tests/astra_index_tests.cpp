@@ -5988,6 +5988,12 @@ void check_shock_bas(const std::filesystem::path& path) {
               dos_json(series).find("mixed_pinned_nasa_astra_unverified")!=std::string::npos,
               "mixed Shock sources are missing from the report");
     }
+    const auto blocked=run("<Noion<Shock>P=.1,I=12000,V=2.5,WS=500,(98%Ar),(2%Al),DEL=Al;");
+    const auto& missed=blocked.points.at(0);
+    check(missed.catalog==Catalog::bas && !missed.error.empty() && missed.shock_segment_search &&
+          warned(missed,"NASA") && warned(missed,"Участок (") && warned(missed,"данными для Al") &&
+          warned(missed,"решения по энергии") &&
+          !warned(missed,"Partially covered species"),"failed retry reported the initial NASA scan instead of the segment failures");
     const auto oxygen=run(prefix+"WS=500,(98%Ar),(2%O2),DEL=O,O2;");
     check(matches(oxygen.points.at(0),1961.85),"Shock BAS oxygen exclusions changed");
     const auto argon=prefix+"WS=500,(100%Ar);";

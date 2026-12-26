@@ -7437,6 +7437,37 @@ static void suggest_temperature_ranges(DosResult& result,const DosJob& job,const
         result.warnings.push_back("Истекло время дополнительного поиска температур. Интервалы проверены не для всех точек.");
 }
 
+// A failed full-range selection can start a second, segmented search.
+// The reason the latter failed is more useful than the original list of
+// table boundaries. Keep the complete diagnostics of the BAS pass intact.
+static std::string shock_retry_failure(const DosPoint& point) {
+    if(!point.shock_segment_search)return point.error;
+    const auto& search=*point.shock_segment_search;
+    if(!search.stop_reason.empty())return "Поиск по участкам прерван. "+search.stop_reason;
+    std::size_t energy=0,velocity=0;
+    std::string reason;
+    for(std::size_t i=0;i<search.attempts.size();++i) {
+        const auto& attempt=search.attempts[i];
+        if(attempt.status==ShockSegmentStatus::sampled_unbracketed)++energy;
+        if(attempt.status==ShockSegmentStatus::velocity_unbracketed)++velocity;
+        if(attempt.status==ShockSegmentStatus::failed && reason.empty() && !attempt.error.empty()) {
+            if(search.plan && i<search.plan->segments.size()) {
+                const auto& segment=search.plan->segments[i];
+                reason="Участок ("+report_coordinate(segment.lower_K)+", "+report_coordinate(segment.upper_K)+") К. ";
+            }
+            reason+=attempt.error;
+        }
+    }
+    std::string message;
+    if(energy)message="Участков без решения по энергии на сетке давлений — "+std::to_string(energy)+".";
+    if(velocity) {
+        if(!message.empty())message+=' ';
+        message+="Участков, где пробы давления не охватили заданный перепад скорости, — "+std::to_string(velocity)+".";
+    }
+    if(!reason.empty())message+=(message.empty() ? "" : " ")+reason;
+    return message.empty() ? point.error : message;
+}
+
 // Both passes use a single installed snapshot and share the original
 // Shock deadline. Never combine fits from the two sources within a state.
 static DosResult execute_local_shock(const DosJob& input,const DosOptions& opts,
@@ -7502,7 +7533,7 @@ static DosResult execute_local_shock(const DosJob& input,const DosOptions& opts,
         auto& p=result.points.at(retry.index);
         if(shock_solution(p))continue;
         if(!shock_solution(retry)) {
-            p.warnings.push_back("Shock. Дополнительная проверка по NASA не дала решения. "+retry.error);
+            p.warnings.push_back("Shock. Дополнительная проверка по NASA не дала решения. "+shock_retry_failure(retry));
             continue;
         }
         retry.catalog=DosPoint::Catalog::nasa;
