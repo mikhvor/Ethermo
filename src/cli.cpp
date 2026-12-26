@@ -61,7 +61,21 @@ static int run_dos(const std::vector<std::string>& args) {
     auto result=ethermo::execute_dos(job,options,ethermo::nasa_species()); result.encoding=decoded.encoding;
     result.report_input_index=decoded.report_input_index;
     result.report_input_count=decoded.report_input_count;
-    std::cout << (output?ethermo::dos_report(result):ethermo::dos_json(result)) << '\n'; return result.status=="complete"?0:3;
+    auto text=output ? ethermo::dos_report(result) : ethermo::dos_json(result);
+#ifdef _WIN32
+    // stdout in text mode adds CR before every LF. A quoted DOS input
+    // may already contain CRLF. Preserve single CRs and empty lines.
+    if(output && text.find('\r')!=std::string::npos) {
+        size_t written=0;
+        for(size_t i=0;i<text.size();++i) {
+            if(text[i]=='\r' && i+1<text.size() && text[i+1]=='\n')continue;
+            text[written++]=text[i];
+        }
+        text.resize(written);
+    }
+#endif
+    std::cout << text << '\n';
+    return result.status=="complete"?0:3;
 }
 static int run(const std::vector<std::string>& args) {
     try {

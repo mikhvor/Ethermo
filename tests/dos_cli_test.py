@@ -627,6 +627,11 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     path.write_bytes(inbibl_crlf.encode('utf-8'))
     crlf=parsed(invoke(path),3)
     assert crlf['input']['source_text']==inbibl_crlf and crlf['points'][0]['result']==custom['points'][0]['result']
+    # Inspect the bytes before Python can normalize newlines. The input
+    # quoted in a Windows text report must still be a usable INP file.
+    printed=invoke(path,'--dos-output')
+    assert printed.returncode==3 and b'\r\r\n' not in printed.stdout
+    assert inbibl_crlf.encode('utf-8') in printed.stdout
     assert set(custom['points'][0]['candidates'])=={'H','H2'}
     manual=parsed(job(inbibl,'--candidates','H,H2'),3)
     assert manual['points'][0]['result']==custom['points'][0]['result']
