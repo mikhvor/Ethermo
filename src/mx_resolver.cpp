@@ -225,6 +225,12 @@ std::string mx_catalog_gap(const DosJob& job,const DosOptions& opts,const MXCata
     const bool inverse=job.hp || job.uv || job.ps || job.vs;
     std::vector<std::pair<double,double>> ranges;
     const bool empirical=inverse && has_nonideal_mx(job);
+    const auto in_feed=[&](const DosMixtureComponent& c) {
+        checkpoint();
+        return std::any_of(scope.free_feeds.begin(),scope.free_feeds.end(),[&](const auto& feed){
+            return dos_species_compatible(c.atoms,feed);
+        });
+    };
     if(inverse){
         ranges.emplace_back(empirical?std::max(1100.,opts.t_min):opts.t_min,empirical?std::min(1300.,opts.t_max):opts.t_max);
     } else if(direct_temperature) {
@@ -236,8 +242,7 @@ std::string mx_catalog_gap(const DosJob& job,const DosOptions& opts,const MXCata
         for(double t:job.axis=="T"?job.values:job.values2)ranges.emplace_back(t,t);
     } else ranges.emplace_back(job.temperature_K,job.temperature_K);
     for(const auto& group:job.mixtures)for(const auto& c:group.components) {
-        checkpoint();
-        if(std::none_of(scope.free_feeds.begin(),scope.free_feeds.end(),[&](const auto& feed){return dos_species_compatible(c.atoms,feed);}))continue;
+        if(!in_feed(c))continue;
         const auto formula=source_formula(c.source_name);
         if(excluded_component(job,c,budget) && !has_nonideal_mx(job))continue;
         const auto found=std::find_if(catalog.begin(),catalog.end(),[&](const Species& row){
@@ -248,8 +253,11 @@ std::string mx_catalog_gap(const DosJob& job,const DosOptions& opts,const MXCata
             checkpoint();
             if(!covers(*found,lo,budget) || !covers(*found,hi,budget))
                 return "В ASTRA.BAS нет данных для "+c.source_name+" при заданной температуре.";
-            if(!inverse && !scope.overlay && !job.astra_overlay_database && group.components.size()==1 &&
-               !has_nonideal_mx(job) && requires_absence(*found,lo))continue;
+            if(!inverse && !scope.overlay && !job.astra_overlay_database &&
+               !has_nonideal_mx(job) && requires_absence(*found,lo) &&
+               std::none_of(group.components.begin(),group.components.end(),[&](const auto& other) {
+                   return &other!=&c && in_feed(other) && !excluded_component(job,other,budget);
+               }))continue;
             std::string detail;
             if(bas_phase(*found,lo,hi,budget,&detail).empty())
                 return "Для "+c.source_name+" из ASTRA.BAS не удалось однозначно определить фазу"+detail+".";
@@ -407,13 +415,16 @@ ResolvedDosMixtures resolve_dos_mixtures(const DosJob& job,double t,const Elemen
                bas_phase(chosen,t,phase_maximum_K.value_or(t),budget).empty())
                 throw std::runtime_error("MX Incomp: по NASA не удалось однозначно определить фазу "+component.source_name+".");
             if(!resolved_names.insert(chosen.name).second)throw std::runtime_error("Duplicate resolved MX species: "+chosen.name);
-            if(job.mx_catalog && &data==&job.mx_catalog->species && !job.astra_overlay_database &&
-               !job.hp && !job.uv && !job.ps && !job.vs && group.components.size()==1 &&
-               !has_nonideal_mx(job) && requires_absence(chosen,t))
-                result.require_absent.push_back(chosen.name);
             resolved.species.push_back(chosen.name);
             result.source_to_catalog.emplace_back(component.source_name,chosen.name);
             result.pure_candidates.erase(std::remove_if(result.pure_candidates.begin(),result.pure_candidates.end(),[&](const std::string& n){checkpoint();return n==chosen.name;}),result.pure_candidates.end());
+        }
+        // A feed change, FIX or DEL can leave a pure phase in a group
+        // originally declared with multiple components.
+        if(resolved.species.size()==1 && job.mx_catalog && &data==&job.mx_catalog->species &&
+           !job.astra_overlay_database && !job.hp && !job.uv && !job.ps && !job.vs && !has_nonideal_mx(job)) {
+            const auto& only=find_species(data,resolved.species.front());
+            if(requires_absence(only,t))result.require_absent.push_back(only.name);
         }
         if(resolved.species.size()>1) {
             std::string kind;

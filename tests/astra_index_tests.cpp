@@ -5481,6 +5481,45 @@ void check_gap_hints(const std::filesystem::path& path) {
 
 // Compact reference values from DOSBox runs of the demonstration inputs.
 // Use the installed catalog only. Keep the executable, BAS and reports local.
+void check_remaining_alkali(const std::filesystem::path& path) {
+    const auto run=[&](const std::string& input) {
+        auto job=parse_dos(input);
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        return execute_dos(job,{},nasa_species());
+    };
+    for(const std::string metal:{"K","Na"}) {
+        const std::string other=metal=="K"?"Na":"K";
+        const std::string feed=std::string(",T=")+(metal=="K"?"2250":"2301")+
+            ",(50%Ar),(50%"+metal+"),(N0%"+other+"),N0=0,5,0,MX2=K*"+other+",K*"+metal;
+        for(const std::string mode:{"Ion","Noion"})for(const std::string axis:{"P=.1,50,.1","V=1,.01,1"}) {
+            const auto source="<"+mode+">"+axis+feed;
+            const auto series=run(source+";");
+            const auto excluded=run(source+",DEL=K*"+other+";");
+            check(series.points.size()==9 && excluded.points.size()==9,"missing rows in MX alkali series");
+            for(const auto* report:{&series,&excluded}) {
+                for(std::size_t i=0;i<9;++i) {
+                    const auto& p=report->points[i];
+                    if(i/3==1 && report==&series) {
+                        check(!p.error.empty() && !p.output,"two-component solution lost phase requirement");
+                    } else if(i%3==1) {
+                        check(!p.output && p.error.find("отсутствие конденсата")!=std::string::npos,
+                              "unidentified alkali condensate accepted at high pressure");
+                    } else {
+                        const auto& s=direct_state(p);
+                        check(amount(s,metal+"(c)")==0 && warned(p,"чистый конденсат") &&
+                              (i/3==1 || s.properties.enthalpy_J==direct_state(series.points[0]).properties.enthalpy_J),
+                              "inactive component affected pure-phase equilibrium");
+                    }
+                }
+            }
+        }
+    }
+    const auto fixed=run("<Noion>P=.1,T=2250,(3.90983%K),(2.298977%Na),(93.791193%Ar),FIX=Na-1,MX1=K*Na,K*K;");
+    const auto& p=fixed.points.at(0);
+    check(amount(direct_state(p),"Na")==1 && amount(direct_state(p),"K(c)")==0 &&
+          warned(p,"чистый конденсат"),"fully fixed Na still counted as a component of MX1");
+}
+
 void check_dos_examples(const std::filesystem::path& path) {
     const auto run=[&](const std::string& input) {
         auto job=parse_dos(input);
@@ -6455,6 +6494,7 @@ void check_installed_series(const std::filesystem::path& path) {
         check_halide_gas_traces(path);
         check_halide_vapor_exchange(path);
         check_mixed_halide_traces(path);
+        check_remaining_alkali(path);
         check_dos_examples(path);
         check_nasa_job_exclusions(path);
         check_zirconium_hint(path);
