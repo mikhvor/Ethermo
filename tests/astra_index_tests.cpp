@@ -6034,7 +6034,9 @@ void check_shock_bas(const std::filesystem::path& path) {
           "high temperature Shock must switch sources without retaining BAS metadata");
 }
 
-void check_installed(const std::filesystem::path& path) {
+// Keep large batches of DosJob/DosResult fixtures in separate stack
+// frames. The solver can itself perform nested catalog and range checks.
+void check_installed_catalog(const std::filesystem::path& path) {
     std::ifstream input(path,std::ios::binary);
     check(input.good(),"could not open ASTRA.BAS");
     const std::string bytes{std::istreambuf_iterator<char>(input),{}};
@@ -6123,6 +6125,9 @@ void check_installed(const std::filesystem::path& path) {
     check(positive==116 && negative==56 && solids==705,"incorrect phase or charge counts");
     // Adding an independent metal mixture must not change the validated
     // phase set of the H/N/O point in the same job.
+}
+
+void check_installed_series(const std::filesystem::path& path) {
     if(path.filename()=="ASTRA.BAS") {
         // A dormant Tfr must not switch ordinary jobs to NASA.
         for(const auto* input:{"<Noion>P=.1,T=1000,Tfr=800,[Se]=1;",
@@ -6337,6 +6342,9 @@ void check_installed(const std::filesystem::path& path) {
                   "mixed series changed H/N/O phase selection");
         }
     }
+}
+
+void check_installed_mx(const std::filesystem::path& path) {
     // Default bounds may be limited to the range with known liquid K
     // and Na. Explicit bounds, even if numerically identical, are binding.
     {
@@ -6724,6 +6732,12 @@ void check_installed(const std::filesystem::path& path) {
               std::abs(solution.at("Na(c)")-(hot?7.96433:9.79364))<.0003,
               "MX alkali solution or carbonate lost after pressure search");
     }
+}
+
+void check_installed(const std::filesystem::path& path) {
+    check_installed_catalog(path);
+    check_installed_series(path);
+    check_installed_mx(path);
     std::cout << "Indexed 2521 BAS species plus the pinned electron\n";
 }
 } // namespace
