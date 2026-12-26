@@ -80,20 +80,21 @@ bool padded_equilibrium_row(std::string_view report, std::size_t input_end, std:
     if ((line.size() != 77 && line.size() != 49) || line[8] != '\0') return false;
     constexpr std::string_view si_title="Характеристики равновесия - СИ";
     constexpr std::string_view te_title="Характеристики равновесия - техн";
+    constexpr std::string_view throat_title="Характеристики равновесия - СИ       (кp.ceчeниe)";
     // The SI heading for a nozzle carries a fixed mixed-script suffix.
     const auto si_heading=[&](std::string_view row) {
         const auto title=trim_report_line(row);
-        return title==si_title || title=="Характеристики равновесия - СИ       (кp.ceчeниe)" ||
+        return title==si_title || title==throat_title ||
                title=="Характеристики равновесия - СИ       (выx.ceчeниe)";
     };
     const auto number = [](std::string_view row, std::size_t at, std::size_t limit, std::string_view label,
-                           bool exponential_mu=false) {
+                           bool allow_exponent=false) {
         if (row.substr(at,label.size()) != label) return false;
         auto value = row.substr(at+label.size(),limit-at-label.size());
         while (!value.empty() && value.back() == ' ') value.remove_suffix(1);
         // Small pressures and viscosities in some DOS tables fill nine
         // characters in ASTRA.RES, e.g. 0.1235e-5 or 0.107e-14.
-        if (const auto e = value.find('e'); (label=="P=" || label=="Bm=" || (exponential_mu && label=="Mu=")) && e!=value.npos) {
+        if (const auto e = value.find('e'); (label=="P=" || label=="Bm=" || (allow_exponent && label=="Mu=")) && e!=value.npos) {
             return value.size()==9 && (e==6 || e==5) && value.substr(0,2)=="0." &&
                    value[2]!='0' && value.find_first_not_of("0123456789",2)==e &&
                    value[e+1]=='-' && value[e+2]!='0' &&
@@ -106,7 +107,12 @@ bool padded_equilibrium_row(std::string_view report, std::size_t input_end, std:
             // In the same nine columns ASTRA also prints -0.164e+8.
             const bool short_exponent=part.size()==2 && part[1]!='0' && exponent==5 &&
                 value.substr(0,2)=="0." && value[2]!='0' && value.find_first_not_of("0123456789",2)==exponent;
-            const bool transport_exponent=label=="Lt\"=" && short_exponent && part.front()=='+';
+            if(allow_exponent && label=="k\"=" && value.substr(0,2)=="0." &&
+               (exponent==4 || exponent==5) && value[2]!='0' && value.find_first_not_of("0123456789",2)==exponent &&
+               part.size()==3 && part.front()=='+' && part[1]!='0')
+                return part.find_first_not_of("0123456789",1)==part.npos;
+            const bool transport_exponent=label=="Lt\"=" && short_exponent &&
+                (part.front()=='+' || (allow_exponent && part.front()=='-'));
             if ((label != "Cp\"=" && !transport_exponent) || (part.size()!=3 && !short_exponent) || (part.front()!='+' && part.front()!='-') ||
                 part.find_first_not_of("0123456789",1)!=part.npos) return false;
             value = value.substr(0,exponent);
@@ -120,10 +126,23 @@ bool padded_equilibrium_row(std::string_view report, std::size_t input_end, std:
                number(row,6,21,"P=") && number(row,21,36,"T=") && number(row,36,51,"V=") &&
                number(row,51,66,"S=") && number(row,66,77,"I=");
     };
-    const auto transport_row=[&](std::string_view row,bool technical) {
-        return row.size()==77 && row.substr(0,5)=="     " && number(row,5,21,"k\"=") &&
-               number(row,21,35,"A=") && number(row,35,50,"Mu=",technical) &&
-               number(row,50,64,"Lt=") && number(row,64,77,"Lt\"=");
+    // The leading character of k" may be missing alongside that of U.
+    // Validate the surviving digits, padding and exponent in both passes.
+    const auto padded_ratio=[](std::string_view row) {
+        if(row.size()!=77 || row.substr(0,8)!="     k\"=" || row[8]!='\0')return false;
+        const auto dot=row.find_first_not_of("0123456789",9);
+        if(dot>12 || row[dot]!='.')return false;
+        const auto end=row.find_first_not_of("0123456789",dot+1);
+        if(end<=dot+1 || end>15)return false;
+        const bool scientific=end==13 && (dot==9 || (dot==10 && row[9]=='0')) &&
+            row[dot+1]!='0' && row.substr(13,2)=="e+" && row[15]!='0' && row.find_first_not_of("0123456789",15)==17;
+        return row.find_first_not_of(' ',scientific?17:end)==21;
+    };
+    const auto transport_row=[&](std::string_view row,bool technical,bool nozzle=false) {
+        return row.size()==77 && row.substr(0,5)=="     " &&
+               (row[8]=='\0' ? padded_ratio(row) : number(row,5,21,"k\"=",nozzle)) &&
+               number(row,21,35,"A=") && number(row,35,50,"Mu=",technical || nozzle) &&
+               number(row,50,64,"Lt=") && number(row,64,77,"Lt\"=",nozzle);
     };
     const auto gas_row=[&](std::string_view row) {
         return row.size()==81 && row.substr(0,5)=="     " && number(row,5,18,"MM=") &&
@@ -228,7 +247,9 @@ bool padded_equilibrium_row(std::string_view report, std::size_t input_end, std:
             return count;
         };
         const auto count=count_matches(matches);
-        if(count || trim_report_line(heading)!=si_title)return count==1;
+        if(count || technical)return count==1;
+        const auto title=trim_report_line(heading);
+        const bool nozzle=title!=si_title; // The SI heading was checked above.
 
         // Some SI tables with condensate print a slightly different V.
         // Use the independent gas fields only in the complete DOS layout.
@@ -244,13 +265,38 @@ bool padded_equilibrium_row(std::string_view report, std::size_t input_end, std:
             return view;
         };
         const auto transport=next_row(),gas=next_row(),fraction=next_row();
-        if(!transport_row(transport,false) || !gas_row(gas) ||
-           fraction.size()!=49 || fraction.substr(0,6)!="      " || !number(fraction,6,20,"Z=") ||
-           fraction.substr(20,17)!="Пл=0           " || !number(fraction,37,49,"Bm=") ||
-           trim_report_line(next_row())!="Содержание компонентов - мoль/кг")return false;
+        if(!transport_row(transport,false,nozzle) || !gas_row(gas) ||
+           fraction.size()!=(nozzle ? 79 : 49) || fraction.substr(0,6)!="      " ||
+           !number(fraction,6,20,"Z=") || fraction.substr(20,17)!="Пл=0           " ||
+           !number(fraction,37,nozzle ? 53 : 49,"Bm="))return false;
+        std::string_view flow;
+        if(nozzle) {
+            flow=next_row();
+            const bool throat=title==throat_title;
+            if(!number(fraction,53,68,"n=") || !number(fraction,68,79,"W=") ||
+               flow.size()!=(throat ? 80 : 65) || flow.substr(0,4)!="    " ||
+               !number(flow,4,18,"W/A=") || !number(flow,18,35,"F/F*=") ||
+               !number(flow,35,48,"F\"=") || !number(flow,48,throat ? 69 : 65,"Iудп=") ||
+               (throat && !number(flow,69,80,"B=")))return false;
+            // Each rounded exit must agree independently with both the
+            // printed Mach number and the gas volume. ASTRA prints at
+            // most seven decimal places for the specific area F".
+            double w{},a{},mach{},ratio{},area{};
+            if(!read(fraction.substr(70),w) || !read(transport.substr(23,12),a) ||
+               !read(flow.substr(8,10),mach) || !read(flow.substr(23,12),ratio) ||
+               !read(flow.substr(38,10),area) || w<=0 || a<=0 || mach<=0 || area<=0 ||
+               ratio<1 || (throat && ratio!=1))return false;
+            const auto agrees=[&](double x,double y,double product,double dy) {
+                const double dx=half_unit(x);
+                return std::abs(x*y-product)<=half_unit(product)+dx*y+dy*x+dx*dy;
+            };
+            if(!agrees(a,mach,w,half_unit(mach)) ||
+               !agrees(w,area,v,std::max(5e-8,half_unit(area))))return false;
+        }
+        if(trim_report_line(next_row())!="Содержание компонентов - мoль/кг")return false;
         // In this layout a numeric field occupies at most nine columns.
         // Padding up to the next label cannot supply extra digits.
-        for(auto row:{pressure,line.substr(21),transport,gas,fraction}) {
+        for(auto row:{pressure,line.substr(21),transport,gas,fraction,flow}) {
             for(auto at=row.find('=');at!=row.npos;at=row.find('=',at+1)) {
                 auto field=row.substr(at+1);
                 field=field.substr(0,field.find(' '));
@@ -275,23 +321,11 @@ bool padded_equilibrium_row(std::string_view report, std::size_t input_end, std:
             return candidate+half_unit(candidate)>=lo && candidate-half_unit(candidate)<=hi;
         })==1;
     }
-    // Only the leading character may be missing. Require surviving
-    // digits, intact exponent (when present) and every neighboring field.
-    const auto dot=line.find_first_not_of("0123456789",9);
-    if(line.substr(0,8)!="     k\"=" || dot<9 || dot>12 || line[dot]!='.')return false;
-    const auto end=line.find_first_not_of("0123456789",dot+1);
-    if(end<=dot+1 || end>15)return false;
     const auto energy = previous(), pressure = previous(), heading = previous();
     const auto title=trim_report_line(heading);
     const bool technical=title==te_title;
-    const bool scientific=end==13 && (dot==9 || (dot==10 && line[9]=='0')) &&
-        line[dot+1]!='0' && line.substr(13,2)=="e+" && line[15]!='0' && line.find_first_not_of("0123456789",15)==17;
-    // SI nozzle sections also use all nine columns for Mu (0.9169e-5).
-    // Only the two original section headings allow that form here.
     const bool nozzle_si=title!=si_title && si_heading(heading);
-    if(line.find_first_not_of(' ',scientific?17:end)!=21 ||
-       !number(line,21,35,"A=") || !number(line,35,50,"Mu=",technical || nozzle_si) ||
-       !number(line,50,64,"Lt=") || !number(line,64,77,"Lt\"="))return false;
+    if(!transport_row(line,technical,nozzle_si))return false;
     // A preceding NUL in U was already checked by validate_report_padding.
     if(!pressure_row(pressure) || !energy_tail(energy) ||
        (energy[8]!='\0' && !number(energy,6,21,"U=")))return false;
@@ -299,7 +333,7 @@ bool padded_equilibrium_row(std::string_view report, std::size_t input_end, std:
     // all five rows with a missing first character in k" (NUL + dd.ddd).
     return energy.substr(0,8) == "      U=" && energy.find("M=") == 21 &&
            pressure.substr(0,8) == "      P=" && pressure.find("T=") == 21 &&
-           (technical || si_heading(heading) || (dot==11 && end==15 && title=="Xapaктepиcтики paвновесия - СИ"));
+           (technical || si_heading(heading) || (line[11]=='.' && line[14]!=' ' && line[15]==' ' && title=="Xapaктepиcтики paвновесия - СИ"));
 }
 void validate_report_padding(std::string_view report, std::size_t input_end) {
     for (auto pos = report.find('\0'); pos != report.npos; pos = report.find('\0',pos+1)) {

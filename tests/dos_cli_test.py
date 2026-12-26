@@ -1759,13 +1759,41 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         '      P=0.0150083    T=555.043      V=12.3484      S=7.71198      I=4662.52  ',
         '      U=4477.18      M=40.159      Cp=0.89195      k=1.59836    Cp"=6.40544  ',
         '     k"=\x00.25448      A=467.233     Mu=0.9466e-5   Lt=0.0126418  Lt"=-0.018581'))
-    bad_frex = (si_frex.replace('0.9169e-5', '0.9169e-X'),
+    si_frex_small = si_frex.replace('\x00.198e+17', '\x000.21e+17').replace('-0.03036 ', '-0.497e-4')
+    bad_frex = (si_frex_small.replace('0.497e-4', '0.497e-X'),
+                si_frex.replace('0.9169e-5', '0.9169e-X'),
                 si_frex.replace('0.9169e-5', '0.9169e+5'),
                 si_frex.replace('0.9169e-5', '0.9169e- '),
                 si_frex.replace('Lt=', 'Xt='),
                 si_frex_fixed.replace('.25448', '      '),
                 si_frex_fixed.replace('0.9466', '0.9\x0066'),
                 si_frex_fixed.replace('выx.', 'выX.'))
+    # A nozzle exit can have a rounded V that puts I-PV outside the
+    # last printed digit of U. The gas and nozzle fields are complete.
+    si_vapor = '\r\n'.join((si_exit,
+        '      P=0.1          T=1156.81      V=3.62793      S=7.54833      I=4982.54  ',
+        '      U=\x00619.73      M=39.3194     Cp=0.906049     k=1.52939    Cp"=-0.21e+18',
+        '     k"=-0.75e+16    A=657.558     Mu=0.0000198   Lt=0.0264323  Lt"=0.000395 ',
+        '     MM=25.4328   Cp.г=0.892106   k.г=1.57475   MM.г=25.5364    R.г=325.6    ',
+        '      Z=0.0367856   Пл=0           Bm=0            n=1.27242      W=768.325  ',
+        '    W/A=1.16845   F/F*=1.02405     F"=0.0047219 Iудп=126.505  ',
+        '                  Содержание компонентов - мoль/кг             '))
+    si_both = si_vapor.replace('-0.75e+16', '\x000.75e+16')
+    si_throat = (si_vapor.replace('выx.', 'кp.').replace('1.02405', '1      ')
+                 .replace('126.505  ', '126.505      B=33.6997  '))
+    bad_vapor = tuple(si_vapor.replace(a, b) for a, b in (
+        ('0.75e+16', '0.75e+X6'), ('0.75e+16', '0.75e 16'),
+        ('619.73', '619.83'), ('V=3.62793', 'V=3.62893'), ('325.6', '325.8'),
+        ('0.0367856', '0.0377856'), (' n=', ' x='), ('W=', 'V='),
+        ('768.325', '768.825'), ('1.16845', '1.16945'), ('1.02405', '1.02X05'),
+        ('0.0047219', '0.0047229'), ('0.0047219', '0.004721 '), ('Iудп=', 'IудX='),
+        ('выx.', 'кp.'), ('мoль/кг', 'моль/кг'), ('Mu=', 'Xu='))) + (
+        si_vapor.replace('1.02405', '0.02405'),
+        si_both.replace('0.75e+16', '0.75e+X6'),
+        si_both.replace('619.73', '619.83'),
+        si_throat.replace('B=33.6997', 'B=33.X997'),
+        # Even when W times the area agrees, the liquid fraction must agree too.
+        si_vapor.replace('3.62793', '3.62693').replace('0.0047219', '0.0047206'))
     bad_si = (si_mineral.replace('\x0013352.3', '\x0013353.3'),
               si_mineral.replace(heading, 'Примечание'),
               si_mineral.replace('0.5729e-6', '0.5729e-X'),
@@ -1787,7 +1815,8 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
               te_z.replace('мoль/кг', 'моль/кг'))
     for echo, output, damaged_rows in (
         (source, si_mineral, bad_si),
-        (source, si_frex + '\r\n' + si_frex_fixed, bad_frex),
+        (source, '\r\n'.join((si_frex, si_frex_fixed, si_frex_small)), bad_frex),
+        (source, '\r\n'.join((si_vapor, si_throat, si_both)), bad_vapor),
         (source.replace('PrSI', 'PrTE'), '\r\n'.join((te_salt, te_cu_ni, te_si_ar, te_z)), bad_te),
     ):
         original = parsed(job(echo), 0)
