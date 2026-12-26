@@ -184,6 +184,11 @@ void check_condensed_outlets(HWND window) {
     require(std::abs(chamber.object.at("temperature_K").number-1200)<.01 && hp_exits.size()==3 &&
             std::abs(hp_exits.back().object.at("exit_state").object.at("temperature_K").number-821.289)<.01,
             "GUI lost a P,I chamber or its cooler exits across a phase table boundary");
+    const auto graphite=run(L"<Noion>P=.2,T=2000,PA=.15,.02,KP,(80%Ar),(20%C);");
+    const auto& with_throat=graphite.object.at("nozzle").object.at("sections").array;
+    require(with_throat.size()==3 &&
+            std::abs(with_throat.back().object.at("exit_state").object.at("temperature_K").number-1776.868)<.01,
+            "GUI lost PA outlets when the graphite throat was requested last");
 }
 
 void write_fixture(TestSandbox& sandbox, const std::filesystem::path& path, const std::string& bytes) {

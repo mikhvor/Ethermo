@@ -2081,7 +2081,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 bool segmented_pa=nasa_path && !has_ratio &&
                     (condensation_path || clipped_phase || (condensed_chamber &&
                      (nasa_hp_path ||
-                      (has_throat && !inlet.fixed_species.empty()) ||
+                      (has_throat && (!inlet.fixed_species.empty() || active_phase("C(gr)"))) ||
                       (automatic && point_elements[*element_index("Ar")]>0 &&
                        (active_phase("Na(L)") || active_phase("Mg(L)") || active_phase("Al2O3(L)"))))));
                 const bool nosol_retry=nosol_from_nasa && job.hp && !job.ionized && condensed_chamber &&

@@ -20,6 +20,28 @@ def parsed(result, expected):
     return json.loads(result.stdout.decode("utf-8"))
 
 
+def check_graphite_throat(job):
+    for gas,expected in (("Ar",1776.8675),("N2",1819.763)):
+        def solve(section):
+            source=f"<Noion>P=.2,T=2000,{section},(80%{gas}),(20%C);"
+            point,=parsed(job(source),3)["points"]
+            assert point["status"]=="partial" and not point.get("error")
+            return point["nozzle"]["sections"]
+        throat,warm,cold=solve("PA=KP,.15,.02")
+        ordered=solve("PA=.15,.02,KP")
+        assert ordered==[warm,cold,throat]
+        area,=solve("FOTH=KP")
+        assert throat["critical"] and not warm.get("critical") and not cold.get("critical")
+        assert abs(throat["exit_state"]["temperature_K"]-expected)<.003
+        assert throat["exit_state"]==area["exit_state"]
+        for section in (throat,warm,cold):
+            state=section["exit_state"]
+            assert any(row["name"]=="C(gr)" and row["amount_mol"]>0 for row in state["species"])
+        if gas=="Ar":
+            first,exit_state,again=solve("PA=KP,.02,KP")
+            assert first==again==throat and exit_state==cold
+
+
 def check_segmented_nozzle_chamber(job):
     # For P,I select the chamber on the temperature bands it can use.
     # An unavailable liquid above the chamber does not invalidate a colder exit.
@@ -4587,6 +4609,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         assert any("K2" in w and "1000 К" in w for w in cold["warnings"])
         assert not any("K2" in w and "1000 К" in w for w in warm["warnings"])
 
+    check_graphite_throat(job)
     check_segmented_nozzle_chamber(job)
     ckp_boundary=parsed(job(ckp_source,"--candidates","Ar,Zr,O,O2,ZrO2,ZrO2(L)","--t-min","2900","--t-max","3600"),3)
     assert ckp_boundary["status"]=="failed" and ckp_boundary["points"][0]["error"]
