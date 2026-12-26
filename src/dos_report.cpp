@@ -1,5 +1,6 @@
 #include "formula_spelling.hpp"
 #include "dos_report.hpp"
+#include "dos_coordinate.hpp"
 #include "trace_probes.hpp"
 #include "local_astra_catalog.hpp"
 #include "astra_bas.hpp"
@@ -1737,7 +1738,6 @@ static void validate_table_nozzle_data(const std::vector<Species>& data,const El
     }
 }
 
-static std::string report_coordinate(double value_in_units);
 
 // List only the selected fits that end at the automatic floor. Do not
 // extrapolate or claim that a lower outlet actually exists.
@@ -1846,15 +1846,6 @@ static std::vector<std::optional<double>> select_outlets(
         if(accepted.empty())throw std::runtime_error(invalid_outlet(ratio));
     }
     return accepted;
-}
-
-// Distinct inputs can be closer than twelve significant digits. Keep
-// them distinguishable when the displayed value is copied back to an INP.
-static std::string report_coordinate(double value_in_units) {
-    char buffer[64];
-    const auto value=std::to_chars(buffer,buffer+sizeof(buffer),value_in_units,std::chars_format::general);
-    if(value.ec!=std::errc{})throw std::runtime_error("Cannot format DOS coordinate");
-    return {buffer,value.ptr};
 }
 
 // Match the solver's numeric targets back to the original input. KP is
@@ -3012,7 +3003,7 @@ public:
                 else data.push_back(std::move(selected));
             } else if (!overlay_) {
                 if(omit_nickel && name=="Ni(c)")continue;
-                throw AstraIntervalGap(strict_source_ + ": temperature outside supplied intervals for " + name);
+                throw AstraIntervalGap(astra_interval_gap_message(strict_source_,rows_,group,temperature));
             } else if (group.original) {
                 const auto& ranges = group.original->intervals;
                 // missing_overlay_fit already verified the gas and ruled out

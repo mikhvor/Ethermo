@@ -2,6 +2,7 @@
 #include "astra_bas.hpp"
 #include "astra_thermo.hpp"
 #include "dos_parser.hpp"
+#include "dos_coordinate.hpp"
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -421,6 +422,26 @@ void validate_astra_properties(const Species& row, double temperature_K) {
         !std::isfinite(props.s_J_mol_K) || !std::isfinite(props.g_rt))
         throw std::runtime_error("Inbibl: invalid thermodynamic properties");
 }
+std::string astra_interval_gap_message(const std::string& source, const std::vector<Species>& records,
+                                       const AstraSpeciesRows& group, double temperature_K) {
+    // Source rows need not be sorted. A single min/max span would hide
+    // missing data between two fits. Bound the diagnostic to one on each side.
+    const Interval* below=nullptr;
+    const Interval* above=nullptr;
+    for (const auto i:group.rows) {
+        const auto& fit=records.at(i).intervals.at(0);
+        if (fit.maximum_K<temperature_K && (!below || fit.maximum_K>below->maximum_K)) below=&fit;
+        if (fit.minimum_K>temperature_K && (!above || fit.minimum_K<above->minimum_K)) above=&fit;
+    }
+    const auto range=[](const Interval& fit) {
+        return report_coordinate(fit.minimum_K)+"–"+report_coordinate(fit.maximum_K)+" К";
+    };
+    auto message=source+": temperature outside supplied intervals for "+group.name+
+                 ". При "+report_coordinate(temperature_K)+" К нет данных для "+group.name+".";
+    if (below && above) return message+" Ближайшие интервалы "+range(*below)+" и "+range(*above)+".";
+    if (below || above) return message+" Ближайший интервал "+range(below ? *below : *above)+".";
+    return message;
+}
 std::vector<AstraSpeciesRows> select_astra_records(const std::vector<Species>& records,
         double temperature_K, bool overlay, const std::function<void()>& checkpoint,
         const ElementVector* input_elements) {
@@ -432,7 +453,7 @@ std::vector<AstraSpeciesRows> select_astra_records(const std::vector<Species>& r
     for (const auto& group : groups) {
         if (group.active_row) validate_astra_properties(records[*group.active_row], temperature_K);
         else if (!overlay) {
-            throw std::runtime_error("Inbibl: temperature outside supplied intervals for " + records[group.rows.front()].name);
+            throw std::runtime_error(astra_interval_gap_message("Inbibl",records,group,temperature_K));
         }
     }
     return groups;

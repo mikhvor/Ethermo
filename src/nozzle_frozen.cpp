@@ -11,8 +11,7 @@
 #include <set>
 #include <stdexcept>
 #include <map>
-#include <iomanip>
-#include <sstream>
+#include "dos_coordinate.hpp"
 namespace ethermo {
 void frozen_tfr_exit_temperature_guard_for_test(double temperature,double tfr) {
  if(!std::isfinite(temperature)||!std::isfinite(tfr)||temperature<=0||tfr<=0 || temperature<tfr-1e-6*std::max(1.0,tfr))
@@ -90,13 +89,12 @@ std::string limit_frozen_cooling(const CoolingJoins& jumps,NozzleRequest& r,Froz
   const bool include=endpoint.negligible(hscale,sscale);
   if(include)allowed=std::move(endpoint);
   r.minimum_K=include ? t : std::nextafter(t,r.chamber.temperature_K);
-  std::ostringstream text;
-  text<<"Frex Incomp END. При "<<std::setprecision(15)<<t<<" К у "<<names<<" скачок ";
   constexpr double eps=std::numeric_limits<double>::epsilon();
-  text<<(across.h>eps*hscale ? (across.s>eps*sscale ? "энтальпии и энтропии" : "энтальпии") : "энтропии")
-      <<". Замороженный участок проверяется только "<<(include ? "до этой границы включительно." : "выше этой границы.");
-  search.warn(text.str());
-  return text.str();
+  const auto property=across.h>eps*hscale ? (across.s>eps*sscale ? "энтальпии и энтропии" : "энтальпии") : "энтропии";
+  const auto text="Frex Incomp END. При "+report_coordinate(t)+" К у "+names+" скачок "+property+
+                  ". Замороженный участок проверяется только "+(include ? "до этой границы включительно." : "выше этой границы.");
+  search.warn(text);
+  return text;
  }
  return {};
 }

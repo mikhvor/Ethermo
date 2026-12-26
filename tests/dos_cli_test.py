@@ -1834,6 +1834,17 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert pts[0]['status'] == 'ok' and pts[1]['status'] == 'error'
     assert 'outside' in pts[1]['error'] and 'result' not in pts[1]
     assert [row['active'] for row in pts[1]['astra_intervals']] == [False,False]
+    assert "При 4000 К нет данных для Be" in pts[1]['error']
+    missing_ranges="Ближайшие интервалы 298–3999 К и 4001–12000 К"
+    assert missing_ranges in pts[1]['error']
+    # Preserve the last digit, even when the rejected temperature is
+    # immediately adjacent to a valid endpoint. Source order is immaterial.
+    for value,detail in (("3999.0000000000005",missing_ranges),
+                         ("297","Ближайший интервал 298–3999 К"),
+                         ("12001","Ближайший интервал 4001–12000 К")):
+        denied=job(f"<Noion<Inbibl>P=.1,T={value},[Be]=1;"+''.join(reversed(split_ranges))+"ENDEND")
+        message=denied.stderr.decode("utf8")
+        assert denied.returncode==2 and f"При {value} К нет данных для Be" in message and detail in message
     assert pts[2]['status'] == 'ok' and pts[2]['candidates'] == ['Be']
     assert all(point['element_moles'] == {'Be': gap_series['input']['element_moles']['Be']} for point in pts)
     assert pts[2]['result'] == be_series('P=.101325,T=4001', split_ranges)['points'][0]['result']
@@ -1841,7 +1852,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert text_report.returncode == 3
     header, first, missing, resumed = re.split(r'Точка [1-3]\b', text_report.stdout.decode('utf-8'))
     assert 'Inbibl: Be,' not in header and first.count('Inbibl: Be,') == 2
-    assert missing.count('Inbibl: Be,') == 2 and 'outside' in missing
+    assert missing.count('Inbibl: Be,') == 2 and 'outside' in missing and missing_ranges in missing
     assert 'Точка пропущена' not in resumed and resumed.count('Inbibl: Be,') == 2
 
     # An artificial argon dimer has a gap between its two intervals at 1400 K.
