@@ -7,7 +7,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <iomanip>
 #include <limits>
+#include <sstream>
 #include <set>
 #include <stdexcept>
 namespace ethermo {
@@ -62,6 +64,23 @@ std::set<std::string> active_phases(const Result& state) {
  std::set<std::string> phases;
  for(const auto& a:state.amounts)if(a.condensed && a.moles>0)phases.insert(a.name);
  return phases;
+}
+
+// A verified change between two states limits this section alone. Report
+// the two observations without claiming an exact transition temperature.
+NozzlePhaseLimit phase_change(const std::string& mode,const Result& hot,const Result& cold) {
+ const auto describe=[](const Result& state) {
+  std::string names;
+  for(const auto& name:active_phases(state)) {
+   if(!names.empty())names+=", ";
+   names+=name;
+  }
+  std::ostringstream out;
+  out<<std::setprecision(12)<<state.temperature_K<<" К ("<<(names.empty() ? "нет конденсата" : names)<<")";
+  return out.str();
+ };
+ return NozzlePhaseLimit(mode+". На пути к сечению меняются активные фазы между "+
+                         describe(hot)+" и "+describe(cold)+".");
 }
 
 // Each shared NASA endpoint belongs to the upper polynomial. A miss in
@@ -156,7 +175,7 @@ std::optional<double> verify_pa_path(Request q,const Result& inlet,const Result&
  const auto check=[&](const Result& state) {
   verify_condensed_nozzle_equilibrium(state,q,data,q.budget);
   if(!allow_onset && active_phases(state)!=active)
-   throw std::runtime_error(std::string(mode)+". На пути от камеры до выхода меняются активные фазы.");
+   throw phase_change(mode,inlet,state);
  };
  const auto check_below=[&](const Result& upper) {
   q.temperature_K=std::nextafter(upper.temperature_K,0.);
@@ -348,7 +367,7 @@ void verify_condensed_section_path(Request inlet,NozzleResult& result,const std:
  const auto& exit=result.exit.tp_result;
  const auto active=active_phases(chamber);
  if(!active.empty() && active!=active_phases(exit))
-  throw std::runtime_error(std::string(mode)+". Не подтверждено сохранение конденсатов от камеры до сечения.");
+  throw phase_change(mode,chamber,exit);
  // The search can sample colder fits. Require continuous data and
  // verified equilibria on the path actually traversed by this section.
  const auto leg=[&](const Result& from,const Result& to) {
@@ -469,8 +488,10 @@ NozzleResult solve_nozzle_pure_condensed(const NozzleRequest& r,const std::vecto
  if(segments)if(const auto* edge=segments->edge_at(eq.temperature_K))eq.candidates=edge->candidates;
  const double exit_hscale=verify_condensed_nozzle_equilibrium(exit.tp_result,eq,data,budget);
  const auto active_chamber=active_phases(chamber),active_exit=active_phases(exit.tp_result);
- if(active_chamber!=active_exit && !(segments && segments->allow_condensation && active_chamber.empty()))
+ if(active_chamber!=active_exit && !(segments && segments->allow_condensation && active_chamber.empty())) {
+  if(segments)throw phase_change(segments->mode_label,chamber,exit.tp_result);
   throw std::runtime_error("Nozzle active condensed phases differ between chamber and exit");
+ }
  chamber.gas_only_condensed_volume_ignored=!active_chamber.empty();
  exit.tp_result.gas_only_condensed_volume_ignored=!active_exit.empty();
  if(exit.tp_result.temperature_K>=chamber.temperature_K)throw std::runtime_error("Nozzle exit is not cooler than chamber");

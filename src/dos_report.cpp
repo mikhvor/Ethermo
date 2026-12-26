@@ -2101,8 +2101,15 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 const bool saturated=(job.tv || job.uv || job.vs) && &data==&nasa_species() &&
                     !table_nozzle && inlet.fixed_species.empty() && (active_phase("Na(L)") || active_phase("K(L)")) &&
                     std::count_if(point_elements.begin(),point_elements.end(),[](double x){return x>0;})==1;
+                // Graphite can be present while a second condensate is
+                // inactive. Its table edge or the gas dimer's join at
+                // 1000 K must not hide a warmer pressure outlet.
+                const bool mixed_graphite=nasa_path && automatic && !has_ratio && active_phase("C(gr)") &&
+                    std::any_of(chamber.amounts.begin(),chamber.amounts.end(),[](const auto& a) {
+                        return (a.condensed && a.name!="C(gr)") || a.name=="Na2" || a.name=="K2";
+                    });
                 bool segmented_pa=nasa_path && !has_ratio &&
-                    (saturated || condensation_path || clipped_phase || (condensed_chamber &&
+                    (saturated || condensation_path || clipped_phase || mixed_graphite || (condensed_chamber &&
                      (nasa_inverse_path ||
                       (has_throat && (!inlet.fixed_species.empty() || active_phase("C(gr)"))) ||
                       (automatic && point_elements[*element_index("Ar")]>0 &&

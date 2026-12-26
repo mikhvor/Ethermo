@@ -125,6 +125,54 @@ def check_segmented_chambers(mode):
         assert failed["status"] == "error" and "nozzle" not in failed and "result" not in failed
 
 
+def check_graphite_alkali():
+    # The alkali liquid is inactive here. Its melting point is colder
+    # than all three outlets, but the path crosses the dimer's fit join.
+    for metal, cold in (("Na", 852.7278), ("K", 855.032)):
+        feed = f"(80%Ar),(10%{metal}),(10%C)"
+        for pressure, bounds in ((".1,.02,.01", ()), (".01,.02,.1", ("--t-min", "500", "--t-max", "2300"))):
+            point, = run("P=.2,T=2000", "PA=" + pressure, "", "partial", feed, bounds)
+            assert point["status"] == "partial" and not point.get("error")
+            assert any("Объём учитывает только газ" in w for w in point["warnings"])
+            assert any("расширен до 300 К" in w for w in point["warnings"]) == (not bounds)
+            parts = point["nozzle"]["sections"]
+            assert len(parts) == 3
+            chamber = point["result"]["properties"]
+            for part, requested in zip(parts, pressure.split(",")):
+                state = part["exit_state"]
+                assert state["pressure_Pa"] == float(requested) * 1e6
+                amounts = {a["name"]: a["amount_mol"] for a in state["species"]}
+                assert amounts["C(gr)"] > 8 and amounts[metal + "(L)"] == 0
+                props = state["properties"]
+                assert math.isclose(props["entropy_J_per_K"], chamber["entropy_J_per_K"], rel_tol=2e-8)
+                drop = chamber["enthalpy_J"] - props["enthalpy_J"]
+                assert math.isclose(2*drop, part["velocity_m_s"]**2, rel_tol=1e-8)
+                if requested == ".01":
+                    assert abs(state["temperature_K"] - cold) < .001
+                    assert any(metal + "2 при 1000 К" in w for w in part["warnings"])
+    volume, = run("V=2,T=2000", "PA=.1,.02,.01", "", "partial", "(80%Ar),(10%Na),(10%C)")
+    assert abs(volume["nozzle"]["sections"][2]["exit_state"]["temperature_K"] - 849.924) < .001
+
+
+def check_phase_change_in_list():
+    # A cold request without a verified phase path cannot discard the
+    # later warm pressures. Preserve the mapping across invalid requests too.
+    feed = "(80%Ar),(10%Mg),(10%C)"
+    point, = run("P=.2,T=2000", "PA=.02,.3,.1,-.01,.12", "", "partial", feed)
+    assert point["status"] == "partial" and "chamber" in point
+    entries = point["nozzle_condition_results"]
+    assert [entry["pressure_MPa"] for entry in entries] == [.02, .3, .1, -.01, .12]
+    assert [entry["status"] for entry in entries] == ["error", "error", "ok", "error", "ok"]
+    assert all(name in entries[0]["error"] for name in ("C(gr)", "Mg(L)", "2000", "1052"))
+    assert [entries[i]["section_index"] for i in (2, 4)] == [0, 1]
+    reference, = run("P=.2,T=2000", "PA=.1,.12", "", "partial", feed)
+    assert point["nozzle"]["sections"] == reference["nozzle"]["sections"]
+    failed, = run("P=.2,T=2000", "PA=.01,.02", "", "failed", feed)
+    assert failed["status"] == "error" and "nozzle" not in failed
+    assert all(r["status"] == "error" and "Mg(L)" in r["error"]
+               for r in failed["nozzle_condition_results"])
+
+
 def check_fixed_coverage(mode):
     # The free gases cover the range. Fixed O3 stops at 6000 K.
     for pair in ("V=2,U=4458.077471796159", "V=2,S=9.22379779393001",
@@ -190,6 +238,8 @@ def saturation(control, mode="", expected=None, feed="Na", volume=2, t=1000, ion
 
 with tempfile.TemporaryDirectory() as directory:
     path = Path(directory) / "nozzle.inp"
+    check_graphite_alkali()
+    check_phase_change_in_list()
     # Keep the volume warning even when only a cold search probe condenses.
     for args in ((), ("--t-min", "1000", "--t-max", "2300")):
         probe, = run("V=2,U=1471.8135282943854", "PA=.15", "<Frex", "complete",
