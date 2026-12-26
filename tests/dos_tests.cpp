@@ -3208,7 +3208,12 @@ int main() {
         }
         const auto example5_date=parse_dos("<INTE<PRTE<PRFULL<PRP> DATE = 20 декабря 1990, VAR = Light, v=0.0583,U=0,[Zr]=1,[O]=2;");
         check(example5_date.uv && example5_date.source.find("DATE = 20 декабря 1990")!=std::string::npos,"EXAMPLE5 DATE metadata and original input");
-        rejected("<Noion>DATEX=x,P=.1,T=3000,[H]=2;","unknown date keyword");
+        const auto extended_date=parse_dos("<Noion>DATEX=x,P=.1,T=3000,[H]=2;");
+        check(extended_date.temperature_K==3000 &&
+              std::any_of(extended_date.warnings.begin(),extended_date.warnings.end(),[](const auto& w){
+                  return w.find("DATEX прочитано как DATA")!=std::string::npos;
+              }),"DATEX did not warn about a nonstandard date label");
+        rejected("<Noion>DAX=x,P=.1,T=3000,[H]=2;","unknown date keyword");
 
         const auto selected = automatic_candidates({0,2,1,0}, 1000, 4000, true, data);
         check(std::find(selected.begin(),selected.end(),"H2O")!=selected.end(), "automatic water candidate");
