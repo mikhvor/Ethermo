@@ -134,7 +134,6 @@ FrozenNozzleResult solve_frozen_impl(NozzleRequest r,const std::vector<Species>&
     r.minimum_K<=0||r.minimum_K>=q.temperature_K||r.maximum_K<q.temperature_K||!std::isfinite(r.basis_kg)||r.basis_kg<=0)
   throw std::runtime_error("Invalid frozen nozzle request");
  const bool uphill=r.exit_pressure_Pa>q.pressure_Pa;
- const double high_temperature=uphill?r.maximum_K:q.temperature_K;
  const auto mass=element_basis_kg(q.element_moles);if(!mass||std::abs(*mass/r.basis_kg-1)>1e-9)throw std::runtime_error("Frozen nozzle mass basis mismatch");
  auto request=q;request.budget=budget;
  // At a verified throat use exactly the reported composition. Solving
@@ -156,6 +155,26 @@ FrozenNozzleResult solve_frozen_impl(NozzleRequest r,const std::vector<Species>&
    options.search->warn("Frex. Нижняя граница замороженного участка ограничена данными активных веществ до "+
                         std::to_string(r.minimum_K)+" К.");
  }
+ // PA above the critical pressure starts from the frozen throat
+ // and searches towards higher temperatures. Only species present at
+ // the throat constrain this branch, even for an explicitly bounded run.
+ const bool warm_path=uphill && condensed && options.search && &data==&nasa_species();
+ if(warm_path) {
+  std::string limiting_phase;
+  for(const auto& a:chamber.amounts)if(a.moles>0) {
+   budget->checkpoint();
+   const auto& fits=find_species(data,a.name).intervals;
+   if(!fits.empty() && fits.back().maximum_K<r.maximum_K) {
+    r.maximum_K=fits.back().maximum_K;
+    limiting_phase=a.name;
+   }
+  }
+  if(r.maximum_K<=q.temperature_K)throw std::runtime_error("Frozen NASA interval has a gap");
+  if(!limiting_phase.empty())options.search->warn("Frex. Для давления выше критического поиск от горла ограничен таблицей "+
+                                                 limiting_phase+" до "+std::to_string(r.maximum_K)+" К.");
+ }
+ const double high_temperature=uphill?r.maximum_K:q.temperature_K;
+ const double low_temperature=warm_path?q.temperature_K:r.minimum_K;
  const auto products=detail::flow_products(q.candidates,q.fixed_species,data);
  std::set<std::string> candidates(products.begin(),products.end()),seen;
  if(candidates.size()!=products.size())throw std::runtime_error("Duplicate chamber candidate");
@@ -188,9 +207,9 @@ FrozenNozzleResult solve_frozen_impl(NozzleRequest r,const std::vector<Species>&
    // endpoints inspect only the side inside the requested interval.
    const double boundary=v.minimum_K;
    if(i && boundary==ranges[i-1].maximum_K && boundary<=high_temperature &&
-      (boundary>r.minimum_K || (overlay && boundary==r.minimum_K))) {
+      (boundary>low_temperature || (overlay && boundary==low_temperature))) {
     const auto at=nasa_properties(sp,boundary);
-    const auto left=nasa_properties(sp,std::nextafter(boundary,r.minimum_K));
+    const auto left=nasa_properties(sp,std::nextafter(boundary,low_temperature));
     const auto right=nasa_properties(sp,std::nextafter(boundary,high_temperature));
     if(FrozenJoinError::discontinuous_fit(left,at,right)) {
      if(!overlay)throw std::runtime_error("Frozen NASA intervals are discontinuous");
@@ -199,7 +218,7 @@ FrozenNozzleResult solve_frozen_impl(NozzleRequest r,const std::vector<Species>&
     }
    }
   }
-  double covered=r.minimum_K;
+  double covered=low_temperature;
   for(const auto& v:ranges) {
    if(v.maximum_K<covered)continue;
    if(v.minimum_K>covered)break;

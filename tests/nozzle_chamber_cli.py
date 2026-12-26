@@ -154,6 +154,46 @@ def check_graphite_alkali():
     assert abs(volume["nozzle"]["sections"][2]["exit_state"]["temperature_K"] - 849.924) < .001
 
 
+def check_solid_alumina():
+    feed = "(90%Ar),(10%Al2O3)"
+    # The 1200 K fit boundary is colder than any of the requested sections.
+    # A numerical PA also has to work when no throat is requested.
+    for pair, throat, warm, cold in (("P=.2,T=2200", 1797.25, 2013.41, 1879.09),
+                                     ("V=2,T=2326", 1901.71, 2073.99, 1935.84)):
+        point, = run(pair, "PA=KP,.15,.12", "", "partial", feed)
+        numeric, = run(pair, "PA=.12,.15", "", "partial", feed)
+        parts = point["nozzle"]["sections"]
+        assert len(parts) == 3 and numeric["nozzle"]["sections"] == parts[2:0:-1]
+        for part, target in zip(parts, (throat, warm, cold)):
+            state = part["exit_state"]
+            assert abs(state["temperature_K"] - target) < .02
+            phases = [a["name"] for a in state["species"] if a["phase"] != "gas" and a["amount_mol"]]
+            assert phases == ["Al2O3(a)"]
+
+    # For p > p* the frozen temperature rises from the throat. The solid
+    # table ends before 4000 K but still covers this entire branch.
+    for request in ("PA=KP,.15,.02", "PA=.02,.15,KP"):
+        point, = run("P=.2,T=2200", request, "<Frex", "partial", feed)
+        assert any("Al2O3(a)" in w and "2327" in w for w in point["warnings"])
+        reference, = run("P=.2,T=2200", request, "<Frex", "partial", feed,
+                         ("--t-min", "1000", "--t-max", "2327"))
+        parts = point["nozzle"]["sections"]
+        assert len(parts) == 3 and parts == reference["nozzle"]["sections"]
+        throat = parts[0]["exit_state"]
+        assert abs(throat["temperature_K"] - 1797.235) < .02
+        initial = point["result"]["properties"]
+        frozen = {a["name"]: a["amount_mol"] for a in throat["species"]}
+        assert frozen["Al2O3(a)"] > 0
+        for part in parts[1:]:
+            state = part["exit_state"]
+            target = {150000: 2013.408, 20000: 1071.198}[state["pressure_Pa"]]
+            assert abs(state["temperature_K"] - target) < .02
+            assert {a["name"]: a["amount_mol"] for a in state["species"]} == frozen
+            assert math.isclose(initial["entropy_J_per_K"], state["entropy_J_per_K"], rel_tol=2e-8)
+            drop = initial["enthalpy_J"] - state["enthalpy_J"]
+            assert math.isclose(2*drop, part["velocity_m_s"]**2, rel_tol=1e-8)
+
+
 def check_phase_change_in_list():
     # A cold request without a verified phase path cannot discard the
     # later warm pressures. Preserve the mapping across invalid requests too.
@@ -239,6 +279,7 @@ def saturation(control, mode="", expected=None, feed="Na", volume=2, t=1000, ion
 with tempfile.TemporaryDirectory() as directory:
     path = Path(directory) / "nozzle.inp"
     check_graphite_alkali()
+    check_solid_alumina()
     check_phase_change_in_list()
     # Keep the volume warning even when only a cold search probe condenses.
     for args in ((), ("--t-min", "1000", "--t-max", "2300")):

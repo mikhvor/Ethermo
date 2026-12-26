@@ -2113,7 +2113,8 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                      (nasa_inverse_path ||
                       (has_throat && (!inlet.fixed_species.empty() || active_phase("C(gr)"))) ||
                       (automatic && point_elements[*element_index("Ar")]>0 &&
-                       (active_phase("Na(L)") || active_phase("Mg(L)") || active_phase("Al2O3(L)"))))));
+                       (active_phase("Na(L)") || active_phase("Mg(L)") ||
+                        active_phase("Al2O3(a)") || active_phase("Al2O3(L)"))))));
                 const bool nosol_retry=nosol_from_nasa && job.hp && !job.ionized && condensed_chamber &&
                                        !job.frozen_nozzle && !has_ratio && !table_nozzle;
                 const auto verify_retry=[&](const NozzleResult& section) {
