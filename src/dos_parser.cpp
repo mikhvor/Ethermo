@@ -1581,7 +1581,10 @@ DosJob Parser::parse(const AstraHeader* catalog) {
                 }
                 continue;
             }
-            if(abbreviation_of(key,"VARIANT")||abbreviation_of(key,"DATA")||key=="DATE") {
+            if(key.compare(0,3,"VAR")==0 || key.compare(0,3,"DAT")==0) {
+                const std::string label=key[0]=='V' ? "VARIANT" : "DATA";
+                if(!abbreviation_of(key,label) && key!="DATE")
+                    j.warnings.push_back("Нестандартное имя "+key+" прочитано как "+label+" по первым трём буквам.");
                 metadata();
                 continue;
             }

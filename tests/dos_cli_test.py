@@ -332,6 +332,13 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         assert p.returncode==2 and b".INP" in p.stderr and b"76" in p.stderr
         frame_path.write_bytes(frame(["<Noion>VAR=Гелий 1", "2,P=.1,T=300,[He]=1;"]).encode(encoding))
         assert len(parsed(invoke(frame_path),0)["points"])==1
+        tagged="<Noion>DatUm=май,P=.1,variable=Гелий,T=300,[He]=1;"
+        frame_path.write_bytes(frame([tagged]).encode(encoding))
+        labels=parsed(invoke(frame_path),0)
+        assert labels["points"]==parsed(job("<Noion>P=.1,T=300,[He]=1;"),0)["points"]
+        text=invoke(frame_path,"--dos-output").stdout.decode("utf8")
+        for pair in ("DATUM прочитано как DATA","VARIABLE прочитано как VARIANT"):
+            assert any(pair in w for w in labels["warnings"]) and pair in text
         intact = frame(["<Noion>P=.1,T=300,[He]=1;"])
         frame_path.write_bytes((intact+"\r\n"+split+"\r\n"+intact).encode(encoding))
         assert len(parsed(invoke(frame_path,"--dos-report-job","3"),0)["points"])==1

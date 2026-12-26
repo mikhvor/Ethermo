@@ -277,12 +277,20 @@ int main(){try{
  reject("<St\nep>P=.1,T=1000,500,2500,[Ar]=1;");
  reject("<Noion>P=.1,T=3E\r\n2,[He]=1;");
  reject("<Noion>P=.1,T=300,[He]=1,DATA=one\r\nVAR=two;");
- for(const std::string label:{"VAR","VARIANT","DATA","DATE"}) {
+ for(const std::string label:{"VA","DA","DAV","VAL"})reject("<Noion>"+label+"=q,P=.1,T=300,[He]=1;");
+ for(const std::string label:{"DATUM","DATAFILE","VARIATION","VARIABLE","VARX"}) {
+  const auto tagged=parse_dos("<Noion>"+label+"=до<Incomp>после,P=.1,T=300,[He]=1;");
+  check(tagged.elements==helium.elements && !tagged.astra_user_species &&
+        std::count_if(tagged.warnings.begin(),tagged.warnings.end(),[&](const auto& w){return w.find(label+" прочитано как ")!=std::string::npos;})==1,
+        "nonstandard metadata name changed the mixture or lost the warning");
+ }
+ for(const std::string label:{"VAR","VARI","VARIANT","DAT","DATA","DATE"}) {
   const auto prefix="<Noion>P=.1,"+label+"=Гелий";
   const auto source=prefix+"\t \r\n\t, T=300,[He]=1;";
   const auto job=parse_dos(source);
-  check(job.source==source && job.elements==helium.elements && job.temperature_K==300,
-        "indentation before a metadata separator");
+  check(job.source==source && job.elements==helium.elements && job.temperature_K==300 &&
+        std::none_of(job.warnings.begin(),job.warnings.end(),[](const auto& w){return w.find("Нестандартное имя")!=std::string::npos;}),
+        "misread a standard label or indentation before a metadata separator");
   reject(prefix+"\tстенд, T=300,[He]=1;");
   reject(prefix+"\r\n\tT=300,[He]=1;");
  }
