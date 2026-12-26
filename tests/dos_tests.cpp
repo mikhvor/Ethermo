@@ -4445,10 +4445,30 @@ int main() {
             check(invoked,"shock diagnostic cancellation test did not reach search");
             check(outcome.status=="partial" && outcome.points.size()==1 && outcome.points[0].shock_segment_search && outcome.points[0].shock_segment_search->attempts[0].pressure_trace,
                   "cancelled shock diagnostic trace lost");
-            check(outcome.points[0].error.find("Calculation cancelled")!=std::string::npos,
-                  "shock diagnostic cancellation reason missing");
+            check(outcome.points[0].error.find("Calculation cancelled")!=std::string::npos &&
+                  !outcome.points[0].shock_result && !outcome.points[0].shock_velocity_result,
+                  "shock diagnostic cancellation reason missing or cancelled root promoted");
             check(dos_json(outcome).find("\"pressure_trace\":{\"status\":\"cancelled\"")!=std::string::npos,
                   "cancelled shock diagnostic missing from JSON");
+        }
+        {
+            // Several local solutions must remain alternatives. No one
+            // segment may silently become the result of the entire point.
+            testing::ScopedShockSegmentOverride hook([] {
+                ShockSegmentSearch diagnostic;
+                diagnostic.plan.emplace();diagnostic.plan->segments.resize(2);
+                diagnostic.attempts.resize(2);
+                for(auto& attempt:diagnostic.attempts) {
+                    attempt.status=ShockSegmentStatus::found;
+                    attempt.result.emplace();
+                }
+                return diagnostic;
+            });
+            DosOptions opts;opts.shock_temperature_auto=true;
+            const auto outcome=execute_dos(parse_dos("<Noion<Shock>P=.1,I=600,V=2.5,WS=500,(98%Ar),(2%C);"),opts,data);
+            const auto& point=outcome.points.at(0);
+            check(outcome.status=="partial" && point.shock_segment_search && !point.shock_result &&
+                  !point.shock_velocity_result && !point.error.empty(),"ambiguous WS result promoted");
         }
         {
             // Cancellation after a completed search but before its outer

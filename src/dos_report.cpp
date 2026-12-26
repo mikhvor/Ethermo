@@ -6839,16 +6839,27 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 if(std::any_of(diagnostic.attempts.begin(),diagnostic.attempts.end(),[](const auto& a) {
                     return a.status==ShockSegmentStatus::found && a.result && a.result->state.used_condensate_only_probe;
                 })) point.warnings.push_back("WS: в промежуточных пробах без газа для поиска по энергии принят нулевой объём газа. В конечном состоянии есть газ.");
-                if(table_shock && job.ionized && job.astra_overlay_database && !diagnostic.interrupted) {
-                    const Result* solved=nullptr;
-                    for(const auto& attempt:diagnostic.attempts)if(attempt.result && attempt.status==ShockSegmentStatus::found) {
-                        if(solved){solved=nullptr;break;}
-                        solved=&attempt.result->state.tp_result;
-                    }
-                    if(solved)record_ion_overlay(point,data,solved->temperature_K,{},active_budget,
-                                                 user_snapshot.get(),solved);
-                }
+                // The search stores a root only after verifying its state and
+                // velocity. A later numerical failure cannot invalidate it.
+                // Keep all attempts, including the original coverage failure.
                 point.shock_segment_search=std::move(diagnostic);
+                const ShockSegmentAttempt* unique=nullptr;
+                for(const auto& attempt:point.shock_segment_search->attempts) {
+                    if(attempt.status!=ShockSegmentStatus::found || !attempt.result)continue;
+                    if(unique){unique=nullptr;break;}
+                    unique=&attempt;
+                }
+                if(unique) {
+                    const auto& solved=unique->result->state.tp_result;
+                    if(table_shock && job.ionized && job.astra_overlay_database)
+                        record_ion_overlay(point,data,solved.temperature_K,{},active_budget,user_snapshot.get(),&solved);
+                    active_budget->checkpoint();
+                    point.candidates=unique->candidates;
+                    point.shock_velocity_result=*unique->result;
+                    point.shock_result=std::move(point.shock_velocity_result->state);
+                    point.partial_shock=true;
+                    point.shock_segment_search->initial_error.swap(point.error);
+                }
             } catch(const CalculationCancelled& e) {
                 calculation_cancelled=true;
                 stop_reason=e.reason();
@@ -7638,6 +7649,7 @@ static void print_shock_pressure_trace(std::ostream& o,const ShockPressureTrace&
 std::string dos_shock_segments_json(const ShockSegmentSearch& s) {
     std::ostringstream o;o.imbue(std::locale::classic());o<<std::setprecision(17);
     o<<"{\"complete\":false,\"interrupted\":"<<(s.interrupted?"true":"false")<<",\"stop_reason\":"<<q(s.stop_reason);
+    if(!s.initial_error.empty())o<<",\"initial_error\":"<<q(s.initial_error);
     if(s.plan) {
         const auto& p=*s.plan;
         const auto names=[&](const std::vector<std::string>& values){o<<'[';for(size_t i=0;i<values.size();++i){if(i)o<<',';o<<q(values[i]);}o<<']';};
@@ -8595,6 +8607,7 @@ std::string dos_report(const DosResult& r) {
         if(p.shock_segment_search) {
             const auto& search=*p.shock_segment_search;
             o<<"ЧАСТИЧНЫЙ РЕЗУЛЬТАТ — ЛОКАЛЬНАЯ ДИАГНОСТИКА WS: точные границы, другие корни и область вне базы не проверены; полнота и единственность не подтверждены.\n";
+            if(p.shock_result)o<<"Проверено одно решение Shock WS. Температура "<<report_coordinate(p.shock_result->tp_result.temperature_K)<<" К.\n";
             if(search.interrupted)o<<"Поиск прерван: "<<search.stop_reason<<'\n';
             if(search.plan) {
                 o<<"Диапазон K: "<<search.plan->minimum_K<<" — "<<search.plan->maximum_K<<"; непроверенные границы: ";
@@ -8670,6 +8683,9 @@ std::string dos_report(const DosResult& r) {
                     }
                 }
             }
+            // The local section above already includes the state, velocities
+            // and composition in the requested units. Print it only once.
+            if(p.shock_result)continue;
         }
         if(!p.nozzle_condition_requests.empty()) {
             o<<"УСЛОВИЯ СОПЛА:\n";
@@ -8892,7 +8908,7 @@ std::string dos_report(const DosResult& r) {
             o<<"Внутренняя энергия за фронтом, "<<(technical?"ккал/кг":"Дж/кг")<<" = "<<(technical?shock.internal_energy_J_kg/4184:shock.internal_energy_J_kg)
              <<"\nНевязка ударной адиабаты, "<<(technical?"ккал/кг":"Дж/кг")<<" = "<<(technical?shock.hugoniot_residual_J_kg/4184:shock.hugoniot_residual_J_kg)
              <<'\n';
-            if(p.partial_shock)o<<"ЧАСТИЧНЫЙ РЕЗУЛЬТАТ Shock PS\n";
+            if(p.partial_shock)o<<(p.shock_velocity_result?"ЧАСТИЧНЫЙ РЕЗУЛЬТАТ Shock WS\n":"ЧАСТИЧНЫЙ РЕЗУЛЬТАТ Shock PS\n");
             print_shock_motion(shock);
             if(p.shock_velocity_result) {
                 const auto& velocity=*p.shock_velocity_result;

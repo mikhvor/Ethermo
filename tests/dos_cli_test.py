@@ -850,7 +850,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
                 "K*Ar,200,6000,-90,5,0,0,0,0,0,0;\nEND")
     limits = ("--t-min","300","--t-max","4000")
     bounded = parsed(job(phase_ws,*limits),3)
-    assert bounded["status"]=="partial" and bounded["points"][0]["status"]=="error"
+    assert bounded["status"]=="partial" and bounded["points"][0]["status"]=="partial"
     search = bounded["points"][0]["shock_segment_search"]
     assert search["range_K"]==[300,4000] and search["unchecked_boundaries_K"]==[300,1000,4000]
     local, = [s for s in search["segments"] if s["status"]=="found"]
@@ -897,7 +897,8 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     split = parsed(job(kink),3)["points"][0]
     upper, = [s for s in split["shock_segment_search"]["segments"] if s["status"]=="found"]
     assert abs(upper["result"]["tp_result"]["temperature_K"]-1743.31928)<.001
-    assert "NASA" not in split["error"]
+    assert split["status"]=="partial" and "error" not in split
+    assert "NASA" not in split["shock_segment_search"]["initial_error"]
     extra = kink.replace("Noion","Ion").replace("WS=500","PS=.3").replace(
         "[Ar]=1;","[Ar]=1,DEL=Ar2,He,+1*Ar;").replace("ENDEND","Ar2,300,6000,40,5,0,0,0,0,0,0;\nENDEND")
     private_del = parsed(job(extra),3)
@@ -4488,7 +4489,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
             auto_source = f"<Shock<Ion<PrFull{extra}>\nP=.1,I=600,V=2.5,WS=500,{feed};"
             auto_ws = parsed(job(auto_source), 3)
             point = auto_ws["points"][0]
-            assert auto_ws["status"] == "partial" and point["status"] == "error" and "result" not in point
+            assert auto_ws["status"] == "partial" and point["status"] == "partial" and "error" not in point
             assert any("33 пробы давления" in w for w in point["warnings"])
             search = point["shock_segment_search"]
             assert not search["complete"] and search["interrupted"] and "e-" in search["stop_reason"]
@@ -4500,6 +4501,8 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
             assert len(probes) == 33 and all(p["stage"] == "scan" for p in probes)
             assert {p["status"] for p in probes} == {"unbracketed", "ok"}
             assert root["status"] == "found" and root["range_K"] == [1000, 6000]
+            assert search["initial_error"] and point["result"] == root["result"]
+            assert point["candidates"] == root["candidates"] and point["shock_velocity"] == root["shock_velocity"]
             tp = root["result"]["tp_result"]
             assert tp["ionized"] and abs(tp["temperature_K"] - t_dos) < .3
             assert abs(tp["pressure_Pa"] - p_dos) < 30
@@ -4511,7 +4514,8 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     ws_miss = job(auto_source, "--dos-output")
     assert ws_miss.returncode == 3
     report = ws_miss.stdout.decode("utf-8")
-    assert "ЧАСТИЧНЫЙ РЕЗУЛЬТАТ" in report and "Локально: P" in report
+    assert "ЧАСТИЧНЫЙ РЕЗУЛЬТАТ" in report and report.count("Локально: P")==1
+    assert "Проверено одно решение Shock WS" in report and "ОШИБКА:" not in report
     assert "33 пробы давления" in report and "Между пробами поиск не проводился" in report
     # Expansion can be set aside at scan edges only after verifying the energy root.
     air = "<Shock<Noion<PrFull<InTE>P=.1,I=0,V=2.5,WS=500,(80%N2[500]),(20%O2[1000]);"
@@ -4546,7 +4550,8 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     point = doc["points"][0]
     assert doc["status"] == "partial" and any("Объём конденсата" in w for w in point["warnings"])
     found, = [s for s in point["shock_segment_search"]["segments"] if s["status"] == "found"]
-    assert not doc["candidates"] and not point["candidates"]
+    assert not doc["candidates"] and point["candidates"]==found["candidates"]
+    assert point["status"]=="partial" and point["result"]==found["result"]
     assert "C(gr)" in found["candidates"] and "C(gr)" not in found["omitted_condensed"]
     tp = found["result"]["tp_result"]
     assert tp["volume_model"] == "gas_only_condensed_volume_ignored"
@@ -4568,10 +4573,10 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         else:
             assert "моль/кг" in solid_line
         assert abs(float(solid_line.split("C(gr)=")[1]) - expected) < 1e-10
-    # A high-energy case needs a broader search; local roots remain diagnostics.
+    # The high-energy solution is visible alongside the entire local search.
     ws_high="<Shock>P=.01,I=.1,V=.085,WS=8000,(80%N2),(20%O2);"
     ws_local=parsed(job(ws_high),3)
-    assert ws_local["status"]=="partial" and ws_local["points"][0]["status"]=="error"
+    assert ws_local["status"]=="partial" and ws_local["points"][0]["status"]=="partial"
     analysis=ws_local["points"][0]["shock_segment_search"]
     assert analysis["complete"] is False and analysis["unchecked_boundaries_K"]
     roots=[segment for segment in analysis["segments"] if segment["status"]=="found"]

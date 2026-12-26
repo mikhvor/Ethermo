@@ -40,6 +40,7 @@ struct ShockSegmentSearch {
     bool interrupted{};
     std::string stop_reason;
     bool skipped_missing_elements{};
+    std::string initial_error; // Why the full-range solve required local searches.
 };
 
 // Diagnostic only. Never certifies a complete solution or stable phases.
