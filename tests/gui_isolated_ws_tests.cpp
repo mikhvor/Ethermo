@@ -5,6 +5,7 @@
 #include <shlobj.h>
 #include "json_test.hpp"
 #include "test_sandbox.hpp"
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -348,6 +349,44 @@ int wmain(int argc, wchar_t** argv) {
                     products.size()==1 && products[0].text=="Ar" &&
                     std::abs(tp.at("temperature_K").number-temperatures[i])<.05,
                     "GUI mixed up Shock conditions or automatic products");
+        }
+        // A bad pressure pair must not hide another target, another
+        // initial volume, or the next composition in the GUI report.
+        {
+            check(search.window,2222,false); // auto-range checkbox is for WS and V,U
+            set_text(search.window,2207,L"500"); // the first He/Ar outlet is below 1000 K
+            set_text(search.window,2208,L"4000");
+            set_text(search.window,2210,L"<Noion<Shock>P=.1,.3,I=600,V=2.5,3,PS=.2,PS=.4,"
+                                        L"(N0%He),(80%Ar),N0=20,0;");
+            calculate(search.window);
+            const auto series=read_report_json(read_text(search.window,2216));
+            const auto& points=series.object.at("points").array;
+            require(series.object.at("status").text=="partial" && points.size()==16,
+                    "incomplete GUI Shock PS grid");
+            for(size_t i=0;i<points.size();++i) {
+                const auto& pt=points[i].object;
+                const auto& axes=pt.at("parameters").object;
+                const auto& vars=pt.at("composition").object.at("variables").object;
+                const bool helium=i<8;
+                const double upstream=i%8<4 ? .1 : .3,downstream=i%2==0 ? .2 : .4;
+                require(axes.at("P").number==upstream && axes.at("PS").number==downstream &&
+                        axes.at("V").number==(i%4<2 ? 2.5 : 3.) && vars.at("N0").number==(helium ? 20 : 0),
+                        "GUI changed Shock PS grid coordinates");
+                if(downstream<=upstream) {
+                    require(pt.at("status").text=="error" && !pt.count("result") &&
+                            pt.at("error").text.find("PS")!=std::string::npos,"bad PS pair accepted in GUI");
+                    continue;
+                }
+                require(pt.count("result") && pt.at("status").text!="error","missing valid PS solution");
+                const auto& products=pt.at("candidates").array;
+                const auto& state=pt.at("result").object.at("tp_result").object;
+                require(products.size()==(helium ? 2u : 1u) &&
+                        std::any_of(products.begin(),products.end(),[](const auto& v){return v.text=="He";})==helium &&
+                        std::abs(state.at("pressure_Pa").number-downstream*1e6)<1e-5,
+                        "GUI reused another composition or target pressure");
+            }
+            set_text(search.window,2207,L"1000");
+            check(search.window,2222,true);
         }
         set_text(search.window, 2210, L"<Shock>P=.01,I=.1,V=.085,WS=8000,(80%N2),(20%O2);");
         calculate(search.window);
