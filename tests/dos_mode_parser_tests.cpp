@@ -463,7 +463,12 @@ int main(){try{
  check(area.nozzle_ratio_kind==DosNozzleRatioKind::area && area.nozzle_ratio_conditions.size()==4 && !area.nozzle_ratio_conditions[0] && *area.nozzle_ratio_conditions[1]==2 && *area.nozzle_ratio_conditions[2]==1 && !area.nozzle_ratio_conditions[3] && area.nozzle_conditions_MPa.empty(),"FOTH order and kind");
  auto diameter=parse_dos("<InTE>P=10,T=1000,DOTH=1.5,KP,[N]=2;");
  check(diameter.nozzle_ratio_kind==DosNozzleRatioKind::diameter && diameter.nozzle_ratio_conditions.size()==2 && *diameter.nozzle_ratio_conditions[0]==1.5 && !diameter.nozzle_ratio_conditions[1],"DOTH dimensionless in technical units");
- for(const auto* x:{"P=1,T=1000,FOTH=.99,[N]=2;","P=1,T=1000,DOTH=0,[N]=2;","P=1,T=1000,FOTH=1e999,[N]=2;","P=1,T=1000,FOTH=2,PA=.1,[N]=2;","P=1,T=1000,PA=.1,DOTH=2,[N]=2;","P=1,T=1000,FOTH=2,DOTH=2,[N]=2;","P=1,T=1000,FOTH=1,2,3,4,5,6,7,[N]=2;","<Shock>P=1,I=1,V=1,WS=2,DOTH=2,[N]=2;","P=1,T=1000,FOTH=2,FIX=K*N2-.1,[N]=2;","V=1,T=1000,DOTH=2,[N]=2;"})reject(x);
+ for(const auto* x:{"P=1,T=1000,FOTH=.99,[N]=2;","P=1,T=1000,DOTH=0,[N]=2;","P=1,T=1000,FOTH=1e999,[N]=2;","P=1,T=1000,FOTH=2,PA=.1,[N]=2;","P=1,T=1000,PA=.1,DOTH=2,[N]=2;","P=1,T=1000,FOTH=2,DOTH=2,[N]=2;","P=1,T=1000,FOTH=1,2,3,4,5,6,7,[N]=2;","<Shock>P=1,I=1,V=1,WS=2,DOTH=2,[N]=2;","P=1,T=1000,FOTH=2,FIX=K*N2-.1,[N]=2;","V=1,I=1000,DOTH=2,[N]=2;"})reject(x);
+ const auto volume_diameter=parse_dos("V=1,T=1000,DOTH=2,[N]=2;");
+ check(volume_diameter.tv && volume_diameter.volume_m3_kg==1 &&
+       volume_diameter.nozzle_ratio_kind==DosNozzleRatioKind::diameter &&
+       volume_diameter.nozzle_ratio_conditions.size()==1 && *volume_diameter.nozzle_ratio_conditions[0]==2,
+       "DOTH with a specified chamber volume");
  auto s=parse_dos("<Shock<Noion>V=.085,PS=50,[N]=2,I=.1,P=.01;");
  check(s.shock && s.shock_final_pressure_MPa && *s.shock_final_pressure_MPa==50 && s.hp && s.volume_m3_kg==.085 && s.axis.empty(),"shock parse");
  auto st=parse_dos("<InTE<Shock>I=1,P=2,V=.1,PS=4,(100%N2);");
