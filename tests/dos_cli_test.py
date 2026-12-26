@@ -4318,6 +4318,32 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert abs(ws_state["pressure_Pa"]/300000-1)<1e-5
     assert abs(ws_doc["input"]["shock_velocity_m_s"]/jump-1)<1e-12
     assert "scanned_pressure_range_Pa" in ws_doc["points"][0]["shock_velocity"]
+    # Free candidates and fixed gases participate in the same energy balance.
+    for target, temp in (("PS=.3", 1125.16402), ("WS=500", 1105.87672)):
+        start = f"<Noion<Shock>P=.1,I=600,V=2.5,{target},"
+        source = start + "(100%N2),FIX=N-.1;"
+        for text, args in ((source, ()), (source, ("--candidates", "N2")),
+                           (source.replace("<Shock", "<Shock<NoSol"), ())):
+            row = parsed(job(text, *args), 0)["points"][0]
+            assert row["candidates"] == ["N2"]
+            state = row["result"]["tp_result"]
+            assert abs(state["temperature_K"] - temp) < .001
+            n = {s["name"]: s["amount_mol"] for s in state["species"]}
+            assert n["N"] == .1 and abs((2*n["N2"] + .1)*14.0067 - 1000) < 1e-6
+            props = state["properties"]
+            work = .5*(state["pressure_Pa"]-1e5)*(2.5+props["ideal_gas_volume_m3"])
+            assert abs(props["enthalpy_J"] - 600000 - work) < .1
+            if target == "WS=500":
+                assert abs(row["result"]["particle_velocity_jump_m_s"] - 500) < .001
+        rows = parsed(job(start+"(N0%N2),(N1%Ar),N0=50,0,50,N1=50,100,50,FIX=N-.1;"), 3)["points"]
+        assert [p["status"] for p in rows] == ["ok", "error", "ok"]
+        assert "FIX" in rows[1]["error"]
+        assert rows[0]["result"]["tp_result"] == rows[2]["result"]["tp_result"]
+        table = source.replace("<Shock", "<Shock<Inbibl") + "\n" + (
+            "N,300,6000,45,5,0,0,0,0,0,0;N2,300,6000,45,6,0,0,0,0,0,0;ENDEND")
+        row = parsed(job(table), 3)["points"][0]
+        assert row["status"] == "ok" and row["candidates"] == ["N2"]
+        assert {s["name"]: s["amount_mol"] for s in row["result"]["tp_result"]["species"]}["N"] == .1
     # Third-position I stays independent of component enthalpies, even on a P,V grid.
     for condition,temperature in (("PS=.3",1563.66),("WS=500",1501.31)):
         for axes in ("P=.1,.15,V=2.5,3","V=2.5,3,P=.1,.15"):
@@ -7350,7 +7376,7 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         result=job(bad,*bounds)
         assert result.returncode==2 and liquid_name in result.stderr
     for conditions in ("<Noion<NoSol>P=.2,T=2000,PA=.1","<Noion<NoSol<Shock>P=.1,I=600,V=2.5,PS=.3"):
-        assert job(conditions+",[Ar]=1,FIX=Ar-1;").returncode==2
+        assert job(conditions+",[Ar]=1,FIX=K*Ar-1;").returncode==2
     empty=parsed(job("<Noion<NoSol>P=.2,T=2000,PA=.1,(50%Ar),(50%He),DEL=Ar,He;"),3)
     assert empty["status"]=="failed" and not empty["points"][0]["candidates"]
     ion=parsed(job("<Ion<NoSol>P=.1,T=3000,[Ar]=1;"),0)

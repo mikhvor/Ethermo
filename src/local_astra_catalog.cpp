@@ -639,7 +639,7 @@ static std::shared_ptr<const DosPhaseCatalog> phase_catalog(DosJob& trial,std::v
 std::vector<ElementVector> shock_bas_inventories(const DosJob& job) {
     if(!supports_shock_grid(job) || job.no_sol || job.astra_user_database || job.astra_overlay_database ||
        job.astra_user_species || job.installed_astra_overlay || job.ionized_bas_species || job.inverse_bas_species ||
-       job.nosol_catalog || job.mx_catalog || !job.mixtures.empty() || !job.fixed_species.empty())return {};
+       job.nosol_catalog || job.mx_catalog || !job.mixtures.empty() || !neutral_gas_fixes(job))return {};
     return bas_inventories(job);
 }
 

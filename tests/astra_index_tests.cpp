@@ -6295,6 +6295,15 @@ void check_shock_bas(const std::filesystem::path& path) {
     const auto prefix=std::string("<Noion<Shock>P=.1,I=600,V=2.5,");
     for(bool ws:{true,false}) {
         const auto condition=std::string(ws?"WS=500":"PS=.3");
+        for(const auto* mode:{"Noion","Ion"}) {
+            const auto fixed=run(std::string("<")+mode+"<Shock>P=.1,I=600,V=2.5,"+condition+",(100%N2),FIX=N-.1;");
+            const auto& post=fixed.points.at(0);
+            check(post.catalog==Catalog::bas && matches(post,ws?1105.599:1124.949) &&
+                  amount(post.shock_result->tp_result,"N")==.1 &&
+                  std::find(post.candidates.begin(),post.candidates.end(),"N")==post.candidates.end() &&
+                  std::abs(post.shock_result->hugoniot_residual_J_kg)<.1,
+                  "Shock lost FIX, the energy balance or the installed gas catalog");
+        }
         const auto al=run(prefix+condition+",(98%Ar),(2%Al),DEL=Al;");
         const auto& p=al.points.at(0);
         check(al.status=="partial" && p.catalog==Catalog::bas && al.job.local_astra_catalog_sha256 &&

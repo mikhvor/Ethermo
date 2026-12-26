@@ -183,6 +183,16 @@ void run(){
  auto solid=h;solid.name="H(s)";solid.condensed=true;auto phases=data;phases.push_back(solid);bad=r;bad.candidates.push_back(solid.name);reject([&]{solve_shock_ps(bad,phases);});
  bad.allow_condensed=true;bad.candidates={solid.name};reject([&]{solve_shock_ps(bad,phases);});
  auto forged=[&](double t){return solve(Request{t,p2,atom,{"H"},false},data);};
+ auto fixed=r;
+ fixed.fixed_species={{"H",mol}};
+ reject([&]{solve_shock_ps(fixed,data);}); // same species in the free list
+ fixed.candidates.clear();
+ const auto only=solve_shock_ps(fixed,data);
+ check(only.tp_result.amounts.size()==1 && only.tp_result.amounts[0].moles==mol &&
+       std::abs(only.tp_result.temperature_K-400)<1e-5,"fully specified shock");
+ fixed.fixed_species.front().second=std::nextafter(mol,0.);
+ // The elemental tolerance alone cannot detect this mismatch.
+ reject([&]{solve_shock_ps_with_evaluator(fixed,data,forged);});
  reject([&]{solve_shock_ps_with_evaluator(r,data,[&](double t){auto x=forged(t);x.properties.ideal_gas_volume_m3*=2;return x;});});
  reject([&]{solve_shock_ps_with_evaluator(r,data,[&](double t){auto x=forged(t);x.properties.enthalpy_J+=10000;return x;});});
  reject([&]{solve_shock_ps_with_evaluator(r,data,[&](double t){auto x=forged(t);x.properties.entropy_J_per_K+=10000;return x;});});

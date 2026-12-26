@@ -810,14 +810,45 @@ std::vector<std::string> automatic_ion_candidates(const ElementVector& atoms, do
     if(hi!=lo)validate_selected_ions(atoms,hi,names,data,catalog,true,explicitly_excluded,budget,fixed_species);
     return names;
 }
-std::vector<std::string> automatic_ws_gas_candidates(const ElementVector& atoms,double lo,double hi,bool ionized,const std::vector<Species>& data,const std::vector<std::string>& excluded,const CalculationBudget* budget,const std::vector<Species>& complete_catalog) {
+std::vector<std::string> automatic_ws_gas_candidates(const ElementVector& atoms,double lo,double hi,bool ionized,const std::vector<Species>& data,const std::vector<std::string>& excluded,const CalculationBudget* budget,const std::vector<Species>& complete_catalog,const std::vector<std::pair<std::string,double>>& fixed_species) {
     auto names=select_candidates(atoms,lo,hi,true,data,ionized,budget,true,&excluded);
     if(ionized) {
-        validate_automatic_neutral_coverage(atoms,names,complete_catalog,excluded,{},budget,true);
-        validate_ion_candidates(atoms,lo,names,data,true,excluded,budget);
-        if(hi!=lo)validate_ion_candidates(atoms,hi,names,data,true,excluded,budget);
+        validate_automatic_neutral_coverage(atoms,names,complete_catalog,excluded,fixed_species,budget,true);
+        validate_ion_candidates(atoms,lo,names,data,true,excluded,budget,fixed_species);
+        if(hi!=lo)validate_ion_candidates(atoms,hi,names,data,true,excluded,budget,fixed_species);
     }
     return names;
+}
+
+DosFixedInventory dos_fixed_inventory(const ElementVector& input,const std::vector<std::pair<std::string,double>>& fixed_species,const std::vector<Species>& data) {
+        DosFixedInventory inventory{input,input};
+        if(fixed_species.empty())return inventory;
+        ElementVector used{};
+        for(const auto& fixed:fixed_species) {
+            const auto& species=find_species(data,fixed.first);
+            for(size_t e=0;e<element_count;++e) {
+                const double amount=species.atoms[e]*fixed.second, sum=used[e]+amount;
+                if(!std::isfinite(amount)||!std::isfinite(sum) ||
+                   (species.atoms[e]>0 && fixed.second>0 && amount==0) ||
+                   (used[e]>0 && amount>0 && (sum==used[e]||sum==amount)))
+                    throw std::runtime_error("FIX element amount cannot be represented");
+                used[e]=sum;
+            }
+        }
+        for(size_t e=0;e<element_count;++e) {
+            auto& b=inventory.total[e];
+            if(!std::isfinite(b)||b<0)throw std::runtime_error("FIX exceeds input element balance");
+            // Converting mass percentages and summing FIX use different
+            // rounding paths. At exhaustion use the same total for candidate
+            // selection and for the solver's subtraction. Never snap to zero
+            // for a missing element, a zero FIX, or a difference in charge.
+            if(b>0 && used[e]>0 && std::nextafter(std::nextafter(b,used[e]),used[e])==used[e])
+                b=used[e];
+            if(used[e]>b)throw std::runtime_error("FIX exceeds input element balance");
+            inventory.free[e]=b-used[e];
+            if(used[e]>0 && inventory.free[e]==b)throw std::runtime_error("FIX element remainder cannot be represented");
+        }
+        return inventory;
 }
 
 bool dos_species_compatible(const ElementVector& species_atoms, const ElementVector& input_elements) {
@@ -974,7 +1005,7 @@ bool supports_astra_thermo_state(const DosJob& job) {
         return !job.installed_astra_overlay && job.temperature_K>0;
     const bool table_shock=job.shock && (job.astra_user_database || job.astra_overlay_database) &&
         !job.installed_astra_overlay && job.local_astra_catalog_source.empty() && job.hp &&
-        !job.no_sol && job.mixtures.empty() && job.fixed_species.empty() && supports_shock_grid(job);
+        !job.no_sol && job.mixtures.empty() && neutral_gas_fixes(job) && supports_shock_grid(job);
     const bool table_nozzle=astra_table_nozzle(job) && !job.no_sol && !job.tv && !job.uv && !job.ps && !job.vs &&
         job.mixtures.empty() && job.fixed_species.empty();
     const bool table_mx=ideal_table_mx(job);
@@ -1185,6 +1216,12 @@ bool valid_shock_target(const DosJob& job,double initial_MPa,double target) {
     return job.shock_final_pressure_MPa ? target*1e6>initial_MPa*1e6 && std::isfinite(target*1e6)
                                         : target>0 && std::isfinite(target);
 }
+bool neutral_gas_fixes(const DosJob& job) {
+    return std::all_of(job.fixed_species.begin(),job.fixed_species.end(),[](const auto& entry) {
+        return !entry.charge && !entry.electron && !entry.condensed;
+    });
+}
+
 bool supports_shock_grid(const DosJob& job) {
     if(!job.shock || !job.hp || job.tv || job.uv || job.ps || job.vs ||
        job.step || job.composition_points.size()>20 ||
@@ -2020,8 +2057,9 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     if(j.freeze_temperature_K && !j.frozen_nozzle)
         j.warnings.push_back("Tfr без Frex игнорируется.");
     if(j.shock || !nozzle_conditions.empty()) {
-        if(!j.fixed_species.empty() || !j.mixtures.empty())
-            fail("Shock and nozzle do not support FIX or MX");
+        if(!j.mixtures.empty())fail("Shock and nozzle do not support MX");
+        if(!neutral_gas_fixes(j))fail("В Shock и сопле через FIX можно задать только нейтральный газ.");
+        if(!j.shock && !j.fixed_species.empty())fail("Nozzle does not support FIX");
         if(!j.shock && !(pt||pi))fail("PA requires P,T or P,I");
     }
     if(!table_header && !j.ionized && has_charged_fix(j))fail("charged FIX requires Ion model");

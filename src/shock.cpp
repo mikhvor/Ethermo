@@ -1,6 +1,7 @@
 #include "shock.hpp"
 #include "command.hpp"
 #include "fixed_charge_check.hpp"
+#include "flow_fixed.hpp"
 #include "trace_probes.hpp"
 #include <algorithm>
 #include <chrono>
@@ -26,10 +27,10 @@ void validate_ranges(const Species& s,double lo,double hi) {
 }
 ShockResult solve_shock_ps_with_evaluator(const ShockRequest& r,const std::vector<Species>& data,const std::function<Result(double)>& evaluator){
  CalculationBudget local(CalculationBudget::Clock::now()+std::chrono::seconds(5));const auto* budget=r.budget?r.budget:&local;checkpoint(budget);
- if(!evaluator||!std::isfinite(r.initial_pressure_Pa)||r.initial_pressure_Pa<=0||!std::isfinite(r.final_pressure_Pa)||r.final_pressure_Pa<=r.initial_pressure_Pa||!std::isfinite(r.initial_volume_m3_kg)||r.initial_volume_m3_kg<=0||!std::isfinite(r.initial_enthalpy_J_kg)||!std::isfinite(r.minimum_K)||!std::isfinite(r.maximum_K)||r.minimum_K<=0||(r.check_boundary?r.maximum_K!=r.minimum_K:r.maximum_K<=r.minimum_K)||r.candidates.empty())throw std::runtime_error("Invalid shock input");
+ if(!evaluator||!std::isfinite(r.initial_pressure_Pa)||r.initial_pressure_Pa<=0||!std::isfinite(r.final_pressure_Pa)||r.final_pressure_Pa<=r.initial_pressure_Pa||!std::isfinite(r.initial_volume_m3_kg)||r.initial_volume_m3_kg<=0||!std::isfinite(r.initial_enthalpy_J_kg)||!std::isfinite(r.minimum_K)||!std::isfinite(r.maximum_K)||r.minimum_K<=0||(r.check_boundary?r.maximum_K!=r.minimum_K:r.maximum_K<=r.minimum_K)||(r.candidates.empty() && r.fixed_species.empty()))throw std::runtime_error("Invalid shock input");
  auto mass=element_basis_kg(r.element_moles);if(!mass||std::abs(*mass-1)>1e-9)throw std::runtime_error("Shock requires element inventory on a 1 kg basis");
  std::set<std::string> names;
- for(const auto& name:r.candidates){
+ for(const auto& name:detail::flow_products(r.candidates,r.fixed_species,data)){
   checkpoint(budget);
   if(!names.insert(name).second)throw std::runtime_error("Duplicate shock candidate");
   const auto& s=find_species(data,name);
@@ -44,6 +45,7 @@ ShockResult solve_shock_ps_with_evaluator(const ShockRequest& r,const std::vecto
  bool used_condensate_only_probe=false;
  auto probe=[&](double t){checkpoint(budget);auto v=[&](){try{auto value=evaluator(t);checkpoint(budget);return value;}catch(const CalculationCancelled&){throw;}catch(...){checkpoint(budget);throw;}}();
   if(v.temperature_K!=t||v.pressure_Pa!=r.final_pressure_Pa||v.ionized!=r.ionized||!std::isfinite(v.max_kkt_residual)||v.max_kkt_residual<0||v.max_kkt_residual>1e-8)throw std::runtime_error("Invalid shock equilibrium");
+  detail::verify_flow_fixed(r.fixed_species,v);
   double gas=0,pos=0,neg=0;
   bool condensate=false;
   ElementVector atoms{};
@@ -167,6 +169,6 @@ ShockResult solve_shock_ps_with_evaluator(const ShockRequest& r,const std::vecto
 }
 ShockResult solve_shock_ps(const ShockRequest& r,const std::vector<Species>& data){
  CalculationBudget local(CalculationBudget::Clock::now()+std::chrono::seconds(5));auto req=r;if(!req.budget)req.budget=&local;
- return solve_shock_ps_with_evaluator(req,data,[&](double t){Request q{t,req.final_pressure_Pa,req.element_moles,req.candidates,req.ionized};q.budget=req.budget;q.allow_negligible_traces=req.allow_negligible_traces;return solve(q,data);});
+ return solve_shock_ps_with_evaluator(req,data,[&](double t){Request q{t,req.final_pressure_Pa,req.element_moles,req.candidates,req.ionized};q.fixed_species=req.fixed_species;q.budget=req.budget;q.allow_negligible_traces=req.allow_negligible_traces;return solve(q,data);});
 }
 }

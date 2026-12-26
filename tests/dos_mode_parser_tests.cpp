@@ -440,7 +440,9 @@ int main(){try{
        "a bad PS pair blocked the valid ALPHA states");
  reject("<Noion<Shock<Step>P=.1,I=1,1,129,V=1,WS=1,FUEL=(H2[900]),OX=(O2[600]),ALPHA=.5,1;");
  reject("<Noion<Shock>P=.1,I=0,V=1,WS=1,FUEL=(H2),OX=(O2),ALPHA=1,(N0%Ar),N0=1;");
- reject("<Noion<Shock>P=.1,I=0,V=1,WS=1,FUEL=(H2),OX=(O2),ALPHA=1,FIX=H2-.1;");
+ (void)parse_dos("<Noion<Shock>P=.1,I=0,V=1,WS=1,FUEL=(H2),OX=(O2),ALPHA=1,FIX=H2-.1;");
+ reject("<Shock>P=.1,I=0,V=1,WS=1,[Ar]=1,FIX=+1*Ar-.1;");
+ reject("<Noion<Shock>P=.1,I=0,V=1,PS=1,[Na]=1,FIX=K*Na-.1;");
  const auto stepped_fuel=parse_dos("<Noion<Step>P=.2,T=2000,10,2100,PA=.1,FUEL=(H2),OX=(O2),ALPHA=1,2;");
  check(stepped_fuel.fuel_thermal_axis=="T" && stepped_fuel.fuel_thermal_values.size()==11,"fuel nozzle Step");
  check(!n.shock && n.nozzle_exit_pressures_MPa.size()==2 && n.nozzle_exit_pressures_MPa[1]==.05 && n.axis.empty(),"PA parse");
