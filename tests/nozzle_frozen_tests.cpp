@@ -46,9 +46,17 @@ void check_overlay_joins(NozzleRequest q,const Species& h) {
  }
  auto bad=n;
  bad.intervals[0].coefficients[7]=1e6;
- reject_join({h,bad});
+ reject_join({h,bad},"1600 К у N скачок энтальпии");
+ // The same discontinuity is outside the path to a warmer outlet.
+ auto warm=q;warm.exit_pressure_Pa=150000;
+ warnings.clear();
+ const auto valid=solve_nozzle_frozen_chamber(warm,{h,bad},opts);
+ check(std::abs(valid.exit.temperature_K-2000*std::pow(.75,.4))<1e-6,
+       "inaccessible cold interval changed a warm outlet");
+ check(warnings.size()==1 && warnings[0].find("1600 К у N скачок энтальпии")!=std::string::npos,
+       "missing discontinuity warning above a frozen limit");
  bad=n;bad.intervals[0].coefficients[8]=1e3;
- reject_join({h,bad});
+ reject_join({h,bad},"1600 К у N скачок энтропии");
  bad=n;bad.intervals[0].maximum_K=1599;
  reject_join({h,bad},"gap");
  bad=n;bad.intervals[0].maximum_K=1601;
@@ -64,7 +72,7 @@ void check_overlay_joins(NozzleRequest q,const Species& h) {
  q.chamber.element_moles[2]=1e-12;
  q.chamber.candidates.push_back("O");
  q.basis_kg=*element_basis_kg(q.chamber.element_moles);
- reject_join({h,n,o});
+ reject_join({h,n,o},"скачок энтропии");
 }
 
 int main(){try{

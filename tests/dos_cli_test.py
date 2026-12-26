@@ -1055,6 +1055,48 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         for detail in ("У He при 1800 К", "скачок энтальпии и энтропии"):
             assert detail in miss["error"], miss["error"]
         assert miss["error"] in job(source,"--dos-output").stdout.decode("utf8")
+    # The frozen composition may reach the requested section before
+    # encountering the discontinuity that stopped a colder trial.
+    warm=extrapolated+"\nHe,600,2200,45,5,0,0,0,0,0,0;\nEND"
+    for freeze in ("", "Tfr=1300,", "Tfr=1700,"):
+        for condition,temperature in (("FOTH=2",687.96),("DOTH=1.414214",687.96),("PA=.02",798.6)):
+            source=warm.replace("FOTH=2",freeze+condition)
+            for args in ((),("--t-min","300","--t-max","2400")):
+                point=parsed(job(source,*args),3)["points"][0]
+                assert point["status"]=="ok",point.get("error")
+                exit_state=point["nozzle"]["sections"][-1]["exit_state"]
+                assert abs(exit_state["temperature_K"]-temperature)<.1
+                assert sum("При 600 К у He скачок" in w for w in point["warnings"])==1
+        for request,expected in (("PA=.02,.009,.03","oeo"),("PA=KP,.009,KP,.02,.03","oeooo"),
+                                 ("PA=.25,0,.009,.02,.03","eseoo"),("FOTH=2,2.4,1.1","oeo"),
+                                 ("DOTH=1.414214,1.55,1.1","oeo")):
+            source=warm.replace("FOTH=2",freeze+request)
+            point=parsed(job(source),3)["points"][0]
+            assert point["status"]=="partial"
+            entries=point["nozzle_condition_results"]
+            assert "".join(r["status"][0] for r in entries)==expected
+            for entry in entries:
+                if entry["status"]=="ok":
+                    section=point["nozzle"]["sections"][entry["section_index"]]["exit_state"]
+                    assert section["temperature_K"]>=600
+                    if entry["kind"]=="pressure":
+                        assert abs(section["pressure_Pa"]-entry["pressure_MPa"]*1e6)<1e-6
+                if entry.get("pressure_MPa")==.009:
+                    assert "При 600 К у He" in entry["error"]
+            if request=="PA=.02,.009,.03":
+                text=job(source,"--dos-output").stdout.decode("utf8")
+                assert "PA=0.009 МПа — ошибка" in text and "PA=0.03 МПа — рассчитано" in text
+    # A hotter blocking join takes precedence over colder joins.
+    two=warm.replace("END","Ar,900,2200,40,5,0,0,0,0,0,0;\nEND")
+    missed=parsed(job(two),3)["points"][0]
+    assert missed["status"]=="error" and "nozzle" not in missed
+    assert any("При 900 К у Ar" in w for w in missed["warnings"])
+    upper=parsed(job(warm.replace("600,2200","300,600")),3)["points"][0]
+    assert upper["status"]=="ok" and any("только выше этой границы" in w for w in upper["warnings"])
+    for cold in (warm.replace("600,2200","690,2200"),warm.replace("FOTH=2","PA=.009,.008")):
+        missed=parsed(job(cold),3)["points"][0]
+        assert missed["status"]=="error" and "nozzle" not in missed
+        assert any("у He скачок" in w for w in missed["warnings"])
     # The automatic retry must stop at the same Incomp discontinuity
     # as a manual search starting at 300 K. All these exits are warmer.
     clipped = "<Noion<Incomp>P=.2,T=1200,{},[He]=1;\nHe,600,3000,45,5,0,0,0,0,0,0;\nEND"

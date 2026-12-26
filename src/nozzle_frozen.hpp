@@ -4,15 +4,32 @@
 #include "nozzle_throat.hpp"
 #include <optional>
 #include <functional>
+#include <map>
 namespace ethermo {
 // The frozen composition includes every phase present at the freeze point.
 // Only the gas contributes to volume. Extensive values use the request's mass basis.
 struct NozzleAreaGap;
+struct FrozenColdLimit : std::runtime_error { using std::runtime_error::runtime_error; };
+struct FrozenFitLimit final : FrozenColdLimit { using FrozenColdLimit::FrozenColdLimit; };
+using FrozenPressureErrors=std::map<double,std::string>;
 struct FrozenFlowOptions {
     bool condensed{}; // Pure condensed phases share the gas velocity.
     bool automatic_bounds{}; // Permit a colder retry within the original time limit.
     FrozenSearch* search{}; // DOS diagnostics, owned by a single point.
     std::vector<NozzleAreaGap>* area_gaps{}; // Opt in to independent DOS area targets.
+    FrozenPressureErrors* pressure_errors{}; // Pa, only requested pressure sections.
+
+    // Keep a discontinuity downstream of freezing local to the requested
+    // outlet. Never suppress a failed path to the throat, a numerical
+    // error, a cancellation, or a failed internal pressure probe.
+    template<class Append>
+    void append_pressure(double pressure_Pa,Append append) const {
+        try {append();}
+        catch(const FrozenFitLimit& e) {
+            if(!pressure_errors)throw;
+            pressure_errors->emplace(pressure_Pa,e.what());
+        }
+    }
 };
 // At an exact phase boundary the colder side need not include an
 // inactive condensate whose first data point is the chamber itself.

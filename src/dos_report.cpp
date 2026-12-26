@@ -1899,6 +1899,29 @@ static void record_area_gaps(DosPoint& point,const DosJob& job,const std::vector
     if(!any)throw std::runtime_error(gaps.front().cause);
 }
 
+// Match only final PA requests, never pressure probes used to find the
+// throat or Tfr. The shared Frex throat always precedes successful exits.
+static void record_frozen_pressure_errors(DosPoint& point,const std::vector<std::optional<double>>& requested,
+                                          const FrozenPressureErrors& errors,double chamber_Pa,
+                                          bool has_throat,std::size_t calculated) {
+    if(errors.empty())return;
+    point.nozzle_condition_requests=requested;
+    point.nozzle_section_indices.assign(requested.size(),std::nullopt);
+    point.nozzle_condition_errors.resize(requested.size());
+    std::size_t next=has_throat ? 1 : 0;
+    for(std::size_t i=0;i<requested.size();++i) {
+        const auto pressure=requested[i];
+        if(!pressure) {point.nozzle_section_indices[i]=0;continue;}
+        if(!valid_exit_pressure(*pressure,chamber_Pa))continue;
+        const auto error=errors.find(*pressure*1e6);
+        if(error==errors.end())point.nozzle_section_indices[i]=next++;
+        else point.nozzle_condition_errors[i]=error->second;
+    }
+    if(next!=calculated)throw std::runtime_error("Frex: inconsistent outlet count");
+    if(!next)throw std::runtime_error(errors.begin()->second);
+    point.error="Frex. Для части давлений PA выход не найден до разрыва таблиц.";
+}
+
 // Keep the large nozzle-specific temporaries off execute_dos's stack frame.
 // This also keeps ordinary TP/HP calls within the default Windows stack.
 #if defined(_MSC_VER)
@@ -2006,7 +2029,10 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                     check_candidates(nozzle_minimum,chamber.temperature_K);
                 const bool default_range=!opts.temperature_bounds_explicit && opts.t_min==DosOptions{}.t_min &&
                                          opts.t_max==DosOptions{}.t_max && (unchanged_gases || table_nozzle);
-                const FrozenFlowOptions frozen_options{condensed_chamber,default_range,&search};
+                FrozenPressureErrors pressure_errors;
+                FrozenFlowOptions frozen_options{condensed_chamber,default_range,&search};
+                if(job.frozen_nozzle && job.astra_overlay_database && !has_ratio && nozzle_conditions.size()>1)
+                    frozen_options.pressure_errors=&pressure_errors;
                 const auto check_lower_bound=[&](double lower_K) {
                     active_budget->checkpoint();
                     if(table_nozzle)
@@ -2315,8 +2341,10 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 if(!has_tfr && !(job.frozen_nozzle && has_throat))for(const auto& pressure:nozzle_conditions) {
                     active_budget->checkpoint();
                     if(job.frozen_nozzle) {
-                        auto frozen=solve_nozzle_frozen_chamber({inlet,*pressure*1e6,opts.t_min,nozzle_maximum,1.0,active_budget},data,frozen_options);
-                        sections.push_back({{},{},{},{},{},std::move(frozen)});
+                        frozen_options.append_pressure(*pressure*1e6,[&] {
+                            auto frozen=solve_nozzle_frozen_chamber({inlet,*pressure*1e6,opts.t_min,nozzle_maximum,1.0,active_budget},data,frozen_options);
+                            sections.push_back({{},{},{},{},{},std::move(frozen)});
+                        });
                     } else if(condensed_chamber && !pressure) {
                         if(!throat) {
                             const auto retained=std::count_if(result.points.begin(),result.points.end(),[](const DosPoint& p){return bool(p.nozzle_throat_trace);});
@@ -2451,6 +2479,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                         has_ratio ? "Frex для FOTH/DOTH. Поиск на замороженном участке расширен до 300 К и 0,1% давления камеры в пределах общего времени расчёта." :
                         "Frex для PA. Поиск на замороженном участке расширен до 300 К в пределах общего времени расчёта.");
                 }
+                record_frozen_pressure_errors(point,requested_pressures,pressure_errors,chamber.pressure_Pa,has_throat,sections.size());
                 record_area_gaps(point,job,area_gaps,manual_gaps,nozzle_maximum);
                 if(!sequential)point.nozzle_sections=std::move(sections);
                 if(invalid_condition) {
