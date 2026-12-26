@@ -224,13 +224,14 @@ def check_graphite_shock():
     assert proc.returncode == 3, (proc.returncode, proc.stderr, proc.stdout)
     doc = json.loads(proc.stdout)
     point = doc['points'][0]
-    assert doc['status'] == 'partial' and point['status'] == 'error' and 'result' not in point
+    assert doc['status'] == 'partial' and point['status'] == 'partial' and 'error' not in point
     search = point['shock_segment_search']
     assert not search['complete'] and search['unchecked_boundaries_K']
     segment, = [seg for seg in search['segments'] if seg['status'] == 'found']
     assert segment['range_K'][0] < t < segment['range_K'][1]
     assert set(segment['candidates']) == set(species) and not segment['omitted_condensed']
-    result = segment['result']
+    assert point['shock_velocity'] == segment['shock_velocity'] and point['result'] == segment['result']
+    result = point['result']
     state = result['tp_result']
     near(state['temperature_K'], t)
     near(state['pressure_Pa'], p)
