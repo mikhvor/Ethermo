@@ -150,11 +150,6 @@ std::string added_gas_name(std::string name) {
     }
     return name;
 }
-bool padded_index(const std::string& name) {
-    for(std::size_t i=1;i<name.size();++i)
-        if(name[i]=='0' && name[i-1]>='A' && name[i-1]<='Z')return true;
-    return false;
-}
 double number(const std::string& s) {
     if(s.empty())throw std::runtime_error("Inbibl: empty numeric field");
     double v{};const char* start=s.data();const char* end=start+s.size();
@@ -288,7 +283,7 @@ std::vector<AstraSpeciesRows> group_astra_records(const std::vector<Species>& re
             const auto& b=row.intervals.front();
             const bool same_range=a.minimum_K==b.minimum_K && a.maximum_K==b.maximum_K;
             if(prior.atoms!=row.atoms || prior.charge!=row.charge || prior.condensed!=row.condensed ||
-               (row.condensed && (padded_index(other) || padded_index(name) || same_range)))
+               (row.condensed && same_range))
                 throw std::runtime_error("Inbibl/Incomp: duplicate species with alternate spelling");
             if(warnings && !warned && same_range) {
                 warnings->push_back("Inbibl/Incomp: "+prior.name+" и "+row.name+
