@@ -4500,6 +4500,40 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert any("начало конденсации Na(L)" in w for w in cold["warnings"])
     assert phases(middle)=={"Na(L)"} and not phases(hottest)
 
+    # Only the incoming phase must have zero amount. At 210 MPa Na(L)
+    # is already active when K(L) enters the temperature interval.
+    dense = metals.replace("P=.2","P=210").replace(".19999,.19,.15","147")
+    point, = parsed(job(dense),3)["points"]
+    assert not point.get("error")
+    outlet, = point["nozzle"]["sections"]
+    assert abs(outlet["exit_state"]["temperature_K"]-2036.06647)<.003
+    dense_amounts = {a["name"]: a["amount_mol"] for a in outlet["exit_state"]["species"]}
+    assert abs(dense_amounts["Na(L)"]-.26986935)<1.e-6 and dense_amounts["K(L)"]==0
+    assert any("начало конденсации Na(L)" in w and "2208" in w for w in outlet["warnings"])
+    assert any("K(L)" in w and "сохранение" in w for w in point["warnings"])
+    wet_inlet = dense.replace("2301","2250").replace("147","180")
+    point, = parsed(job(wet_inlet),3)["points"]
+    assert not point.get("error")
+    assert any(a["name"]=="Na(L)" and a["amount_mol"]>0 for a in point["result"]["species"])
+    outlet, = point["nozzle"]["sections"]
+    assert abs(outlet["exit_state"]["temperature_K"]-2136.859)<.003
+    for requests, expected in (("161,218.5,229.977",[None,None,0]), ("229.977,218.5,161",[0,None,None])):
+        blocked = dense.replace("210","230").replace("147",requests)
+        point, = parsed(job(blocked),3)["points"]
+        assert [c.get("section_index") for c in point["nozzle_condition_results"]]==expected
+        assert "ненулевое" in point["error"] and "Na(L)" in point["error"] and "2300 К" in point["error"]
+        outlet, = point["nozzle"]["sections"]
+        assert 2300 < outlet["exit_state"]["temperature_K"] < 2301
+    # The K2 join is checked for its effect on the whole mixture with
+    # the original tolerance. Only Na2 uses a wider enthalpy bound.
+    for feed, inlet, temp in (("(90%Ar),(10%K)",2201,648.664), ("(90%Ar),(5%K),(5%Na)",2301,732.047)):
+        point, = parsed(job(f"<Noion>P=.2,T={inlet},DOTH=1.05,2,{feed};"),3)["points"]
+        assert not point.get("error")
+        warm, cold = point["nozzle"]["sections"]
+        assert abs(cold["exit_state"]["temperature_K"]-temp)<.003
+        assert any("K2" in w and "1000 К" in w for w in cold["warnings"])
+        assert not any("K2" in w and "1000 К" in w for w in warm["warnings"])
+
     ckp_boundary=parsed(job(ckp_source,"--candidates","Ar,Zr,O,O2,ZrO2,ZrO2(L)","--t-min","2900","--t-max","3600"),3)
     assert ckp_boundary["status"]=="failed" and ckp_boundary["points"][0]["error"]
     nozzle_text=job(nozzle_input,*nozzle_args,"--dos-output")

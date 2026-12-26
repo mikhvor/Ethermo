@@ -5,13 +5,13 @@ struct FrozenSearch;
 // Pure condensed phases; gas volume only. KKT residual is reported
 // by the equilibrium solvers and is not independently reconstructed here.
 double verify_condensed_nozzle_equilibrium(const Result&,const Request&,const std::vector<Species>&,const CalculationBudget*);
-// One checked table edge. Above it only the chamber gases are available.
-// A finite amount at the edge prevents extending the path to lower T.
+// A new condensate must have zero amount at its inclusive upper bound.
+// Previously available gases and condensates retain their equilibrium.
 struct NozzlePhaseEdge {
     Result state;
     std::vector<std::string> candidates;
     std::string phases;
-    bool active{};
+    bool new_phase_active{};
     double error_J{};
 };
 std::optional<NozzlePhaseEdge> nozzle_phase_edge(Request,const Result&,double,

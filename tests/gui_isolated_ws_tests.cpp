@@ -170,6 +170,14 @@ void check_condensed_outlets(HWND window) {
             high_p[1].object.at("error").text.find("2300")!=std::string::npos &&
             high_p[2].object.at("section_index").number==1,
             "GUI lost the warm sections at a finite phase jump");
+    const auto both=run(L"<Noion>P=210,T=2301,PA=147,(90%Ar),(5%K),(5%Na);");
+    const auto& outlet=both.object.at("nozzle").object.at("sections").array.at(0).object.at("exit_state");
+    require(std::abs(outlet.object.at("temperature_K").number-2036.066)<.01,
+            "GUI rejected an existing liquid at the upper edge of another table");
+    const auto mixed=run(L"<Noion>P=.2,T=2301,DOTH=2,(90%Ar),(5%K),(5%Na);");
+    const auto& mixed_exit=mixed.object.at("nozzle").object.at("sections").array.at(0);
+    require(std::abs(mixed_exit.object.at("exit_state").object.at("temperature_K").number-732.047)<.01,
+            "GUI rejected the checked alkali dimer join");
 }
 
 void write_fixture(TestSandbox& sandbox, const std::filesystem::path& path, const std::string& bytes) {

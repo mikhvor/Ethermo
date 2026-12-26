@@ -95,7 +95,7 @@ IdealTPResult local_tp(const IdealTPRequest& q,bool ionized,const std::vector<Sp
     }
 }
 }
-static void preflight(const PSRequest& request,const std::vector<Species>& data,std::set<double>* path_joins,bool check_na2=false) {
+static void preflight(const PSRequest& request,const std::vector<Species>& data,std::set<double>* path_joins,bool check_alkali_dimers=false) {
     auto check=[&]{if(request.budget)request.budget->checkpoint();};
     check();
     if(!std::isfinite(request.pressure_Pa)||request.pressure_Pa<=0 ||
@@ -130,8 +130,8 @@ static void preflight(const PSRequest& request,const std::vector<Species>& data,
             else validate_mx_ps_species_range(s,low,high);
         };
         // Defer only these original NASA joins to the mixture check.
-        // The Na2 exception requires a segmented equilibrium path.
-        const double edge=name=="C(gr)" ? 600. : check_na2 && name=="Na2" ? 1000. : 0.;
+        // The alkali dimer exceptions require a segmented equilibrium path.
+        const double edge=name=="C(gr)" ? 600. : check_alkali_dimers && (name=="Na2" || name=="K2") ? 1000. : 0.;
         if(path_joins && &data==&nasa_species() &&
            request.minimum_K<edge && request.maximum_K>=edge) {
             validate(request.minimum_K,std::nextafter(edge,0.));
@@ -178,9 +178,9 @@ static void preflight(const PSRequest& request,const std::vector<Species>& data,
 void preflight_pure_ps(const PSRequest& request,const std::vector<Species>& data) {
     preflight(request,data,nullptr);
 }
-std::vector<double> preflight_pa_path(const PSRequest& request,const std::vector<Species>& data,bool check_na2) {
+std::vector<double> preflight_pa_path(const PSRequest& request,const std::vector<Species>& data,bool check_alkali_dimers) {
     std::set<double> joins;
-    preflight(request,data,&joins,check_na2);
+    preflight(request,data,&joins,check_alkali_dimers);
     return {joins.begin(),joins.end()};
 }
 static PSResult solve_pure_ps_impl(const PSRequest& request,const std::vector<Species>& data,Recovery recovery,bool* alternate_used=nullptr,

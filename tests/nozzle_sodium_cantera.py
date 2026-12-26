@@ -1,4 +1,4 @@
-"""Cross-check Ar/Na and Ar/K/Na equilibrium nozzle sections with NASA9 vapor pressures.
+"""Cross-check Ar/Na, Ar/K and Ar/K/Na equilibrium nozzle sections with NASA9 vapor pressures.
 
 Usage: py -3.12 tests/nozzle_sodium_cantera.py <ethermo.exe>
 The thermochemical fits are shared. This calculation obtains the gas
@@ -24,9 +24,9 @@ p0 = 200000.
 argon = .9/.039948
 
 
-def equilibrium(t, p, mixed=False):
-    sodium = (.05 if mixed else .1)/.02298977
-    potassium = .05/.0390983 if mixed else 0.
+def equilibrium(t, p, k_mass=0.):
+    sodium = (.1-k_mass)/.02298977
+    potassium = k_mass/.0390983
 
     def g(name):
         fit = species[name].thermo
@@ -61,9 +61,13 @@ def equilibrium(t, p, mixed=False):
     else:
         raise AssertionError((t, p))
 
-    fractions = {"Na": y, "Na2": nn*y*y}
-    if mixed:
-        fractions.update({"K": x, "K2": kk*x*x, "KNa": kn*x*y})
+    fractions = {}
+    if sodium:
+        fractions.update({"Na": y, "Na2": nn*y*y})
+    if potassium:
+        fractions.update({"K": x, "K2": kk*x*x})
+    if sodium and potassium:
+        fractions["KNa"] = kn*x*y
     fractions["Ar"] = 1-sum(fractions.values())
     gas = argon/fractions["Ar"]
     amounts = {name: v*gas for name, v in fractions.items()}
@@ -81,12 +85,12 @@ def equilibrium(t, p, mixed=False):
     return h, s, gas*R*t/p, amounts
 
 
-def reference(inlet, mixed=False):
-    h0, s0, _, _ = equilibrium(inlet, p0, mixed)
+def reference(inlet, k_mass=0.):
+    h0, s0, _, _ = equilibrium(inlet, p0, k_mass)
 
     def state(t):
-        p = brentq(lambda p: equilibrium(t, p, mixed)[1]-s0, 10., p0*1.01, xtol=1.e-8)
-        h, s, v, amounts = equilibrium(t, p, mixed)
+        p = brentq(lambda p: equilibrium(t, p, k_mass)[1]-s0, 10., p0*1.01, xtol=1.e-8)
+        h, s, v, amounts = equilibrium(t, p, k_mass)
         w = math.sqrt(2*(h0-h))
         return p, w, w/v, amounts
 
@@ -115,18 +119,15 @@ def reference(inlet, mixed=False):
             sound(-.01), sound(.01))
 
 
-def check(inlet, mixed=False):
-    expected, low, high = reference(inlet, mixed)
-    feed = "(90%Ar),(5%K),(5%Na)" if mixed else "(90%Ar),(10%Na)"
+def check(inlet, k_mass=0.):
+    expected, low, high = reference(inlet, k_mass)
+    feed = {0.: "(90%Ar),(10%Na)", .1: "(90%Ar),(10%K)",
+            .05: "(90%Ar),(5%K),(5%Na)"}[k_mass]
     cases = {
         "PA=KP,.19,.15,.02": ("KP", 190000, 150000, 20000),
         "FOTH=KP,1.05,1.5,2": ("KP", 1.05, 1.5, 2.),
         "DOTH=KP,1.05,1.5,2": ("KP", 1.05**2, 1.5**2, 4.),
     }
-    if mixed:
-        cases = {"PA=KP,.19,.15": ("KP", 190000, 150000),
-                 "FOTH=KP,1.05": ("KP", 1.05),
-                 "DOTH=KP,1.05": ("KP", 1.05**2)}
     for request, keys in cases.items():
         with tempfile.TemporaryDirectory() as folder:
             source = Path(folder)/"sodium.inp"
@@ -142,7 +143,7 @@ def check(inlet, mixed=False):
             state = section["exit_state"]
             actual = {item["name"]: item["amount_mol"] for item in state["species"]}
             assert set(actual) == set(amounts)
-            assert abs(state["temperature_K"]-t) < (.006 if mixed else .003), (request, key, t, state["temperature_K"])
+            assert abs(state["temperature_K"]-t) < (.006 if k_mass else .003), (request, key, t, state["temperature_K"])
             assert math.isclose(state["pressure_Pa"], p, rel_tol=3.e-5)
             assert math.isclose(section["velocity_m_s"], w, rel_tol=3.e-5)
             assert math.isclose(section["mass_flux_kg_m2_s"], flux, rel_tol=1.e-6)
@@ -154,12 +155,41 @@ def check(inlet, mixed=False):
                 assert math.isclose(section["sound_speed_higher_pressure_m_s"], high, rel_tol=2.e-5)
                 assert low < w < high
             if t < 1000:
-                assert any("Na2" in text and "1000" in text for text in section["warnings"])
+                for name in ("K2", "Na2"):
+                    if name in amounts:
+                        assert any(name in text and "1000" in text for text in section["warnings"])
+
+
+def check_existing_liquid():
+    # The upper K(L) limit is crossed with a small but finite amount
+    # of Na(L). Verify the existing liquid by solving the full balances.
+    entropy = equilibrium(2301, 210.e6, .05)[1]
+    pressure = brentq(lambda p: equilibrium(2200, p, .05)[1]-entropy, 1.e6, 210.e6)
+    edge = equilibrium(2200, pressure, .05)[3]
+    assert edge["Na(L)"] > .01 and edge["K(L)"] < 1.e-10
+    t = brentq(lambda t: equilibrium(t, 147.e6, .05)[1]-entropy, 1900, 2200)
+    expected = equilibrium(t, 147.e6, .05)[3]
+    with tempfile.TemporaryDirectory() as folder:
+        source = Path(folder)/"both.inp"
+        source.write_text("<Noion>P=210,T=2301,PA=147,(90%Ar),(5%K),(5%Na);", encoding="ascii")
+        result = subprocess.run([nasa.exe, "--dos-file", source], capture_output=True, encoding="utf-8")
+    assert result.returncode == 3, result.stderr
+    point, = json.loads(result.stdout)["points"]
+    assert point["status"]=="partial" and not point.get("error"), point.get("error")
+    outlet, = point["nozzle"]["sections"]
+    state = outlet["exit_state"]
+    assert abs(state["temperature_K"]-t)<.003
+    actual = {item["name"]: item["amount_mol"] for item in state["species"]}
+    assert set(actual) == set(expected)
+    for name in expected:
+        assert abs(actual[name]-expected[name])<1.e-6, (name, actual[name], expected[name])
 
 
 if __name__ == "__main__":
     for inlet in (1000, 1010, 1020, 1030, 1050, 1100, 1200, 1220, 1300, 2301, 3500):
         check(inlet)
     for inlet in (2100, 2250, 2301):
-        check(inlet, mixed=True)
-    print("Ar/Na and Ar/K/Na equilibrium nozzles agree with analytic vapor balances and Cantera thermochemistry")
+        check(inlet, .05)
+    check(2201, .1)
+    check_existing_liquid()
+    print("Ar/Na, Ar/K and Ar/K/Na equilibrium nozzles agree with analytic vapor balances and Cantera thermochemistry")
