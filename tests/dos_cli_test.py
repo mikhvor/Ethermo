@@ -2046,6 +2046,17 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         assert one["points"][0]["result"]["tp_result"]["temperature_K"] == hint["temperature_K"]
     assert job(mx_series, "--dos-output").stdout.decode("utf-8").count("Проверенный интервал только для этой точки") == 2
 
+    # The covered fit alone is insufficient if its endpoint phases differ.
+    ion_mx = "<Ion>P=.1,I=3079.900658291854" + mx_feed
+    whole_fit = parsed(job(ion_mx, "--t-min", "1406", "--t-max", "2199"), 3)["points"][0]
+    assert "changes active phases" in whole_fit["error"] and "temperature_hint" not in whole_fit
+    narrowed = parsed(job(ion_mx), 3)["points"][0]["temperature_hint"]
+    lo, hi = narrowed["range_K"]
+    assert 1405 < lo < 1650 < hi < 2200 and hi-lo < 793
+    state = parsed(job(ion_mx, "--t-min", str(lo), "--t-max", str(hi)), 0)["points"][0]["result"]
+    assert state["tp_result"]["temperature_K"] == narrowed["temperature_K"]
+    assert abs(narrowed["temperature_K"] - 1650) < .001
+
     # NoSol with a gas-only mixture still needs a verified range for each
     # failed energy point. Keep the requested pressure and composition order.
     nosol_hint = "<Noion<NoSol>P=.2,.3,I=850,900,(50%Ar[850]),(50%He);"

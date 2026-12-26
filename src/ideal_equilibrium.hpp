@@ -8,6 +8,9 @@
 #include <string>
 #include <vector>
 namespace ethermo {
+// Verified equilibrium probes have different active phase sets. Recheck
+// smaller brackets independently without interpolating across the change.
+struct MXPhaseMismatch : std::runtime_error { using std::runtime_error::runtime_error; };
 struct MXActiveSetStall : PhaseRefinementError { using PhaseRefinementError::PhaseRefinementError; };
 // A trial gas or solution partition can underflow before convergence.
 struct MXPartitionUnderflow : std::runtime_error { using std::runtime_error::runtime_error; };

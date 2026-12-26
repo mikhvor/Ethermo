@@ -4080,14 +4080,26 @@ struct TemperatureChecks {
     // normal full-range failure until a complete rerun verifies a hint.
     std::map<Range,std::set<size_t>> mx_subranges;
     std::vector<Range> mx_trials;
+    void add_mx(size_t index,double lo,double hi) {
+        if(!(lo<hi) || (lo==DosOptions{}.t_min && hi==DosOptions{}.t_max))return;
+        const auto [it,inserted]=mx_subranges.try_emplace(Range{lo,hi});
+        if(inserted)mx_trials.push_back(it->first);
+        it->second.insert(index);
+    }
+    void refine_mx(size_t index,const DosOptions& opts) {
+        if(original) {
+            if(!mx_subranges.count({opts.t_min,opts.t_max}))return;
+        } else {
+            if(opts.temperature_bounds_explicit || opts.t_min!=DosOptions{}.t_min || opts.t_max!=DosOptions{}.t_max)return;
+            mx_temperature_misses.insert(index);
+        }
+        const double mid=opts.t_min+(opts.t_max-opts.t_min)*.5;
+        if(!(opts.t_min<mid && mid<opts.t_max))return;
+        add_mx(index,opts.t_min,mid);
+        add_mx(index,mid,opts.t_max);
+    }
     void collect_mx(size_t index,const std::vector<double>& boundaries,const DosOptions& opts) {
         if(opts.temperature_bounds_explicit || opts.t_min!=DosOptions{}.t_min || opts.t_max!=DosOptions{}.t_max)return;
-        const auto add=[&](double lo,double hi) {
-            if(!(lo<hi) || (lo==opts.t_min && hi==opts.t_max))return;
-            const auto [it,inserted]=mx_subranges.try_emplace(Range{lo,hi});
-            if(inserted)mx_trials.push_back(it->first);
-            it->second.insert(index);
-        };
         // Prefer whole kelvins. Fall back to the full open interval for
         // roots within a fraction of a kelvin of a table boundary.
         for(bool precise:{false,true}) {
@@ -4095,9 +4107,9 @@ struct TemperatureChecks {
             for(size_t n=0;n<=boundaries.size();++n) {
                 const double right=n<boundaries.size()?boundaries[n]:opts.t_max;
                 if(left<right && left>=opts.t_min && right<=opts.t_max) {
-                    if(precise)add(std::nextafter(left,right),std::nextafter(right,left));
-                    else add(left==opts.t_min?left:std::floor(left)+1,
-                             right==opts.t_max?right:std::ceil(right)-1);
+                    if(precise)add_mx(index,std::nextafter(left,right),std::nextafter(right,left));
+                    else add_mx(index,left==opts.t_min?left:std::floor(left)+1,
+                                right==opts.t_max?right:std::ceil(right)-1);
                 }
                 left=right;
             }
@@ -6827,6 +6839,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             } else point.error=e.what();
         } catch(const std::exception& e) {
             if(has_nozzle && (point.nozzle_condition_requests.empty() || point.nozzle_sections.empty()))point.output.reset();
+            if(has_mx && automatic && !empirical_mx && !user_astra && &data==&nasa_species() &&
+               dynamic_cast<const MXPhaseMismatch*>(&e))
+                checks.refine_mx(i,opts);
             if(has_mx && !checks.original &&
                (dynamic_cast<const InverseRootNotBracketed*>(&e) || dynamic_cast<const MXIncompleteSearch*>(&e)))
                 checks.mx_temperature_misses.insert(i);
@@ -7304,7 +7319,10 @@ static void suggest_temperature_ranges(DosResult& result,const DosJob& job,const
             }
         }
     }
-    std::vector<std::pair<double,double>> trials=checks.mx_trials;
+    // A verified change of active phases may enqueue two subintervals
+    // during an MX rerun. Process them breadth first on the same deadline.
+    std::vector<TemperatureChecks::Range> ordinary_trials;
+    auto& trials=ideal_mx ? checks.mx_trials : ordinary_trials;
     const auto alkali=nosol_equilibrium && job.nosol_catalog && result.job.local_astra_catalog_source=="ASTRA.BAS"
         ? std::optional{nosol_alkali_bounds(*job.nosol_catalog)} : std::nullopt;
     const bool nosol_nasa_ions=nosol_equilibrium && job.ionized && &data==&nasa_species() &&
@@ -7404,8 +7422,7 @@ static void suggest_temperature_ranges(DosResult& result,const DosJob& job,const
     if(result.job.inverse_bas_species)
         for(const auto& band:bands)
             if(band.first<minimum || band.second>maximum)trials.push_back(band);
-    const auto count=priority.size()+(hot_only ? 0 : trials.size());
-    for(size_t i=0;i<count;++i) {
+    for(size_t i=0;i<priority.size()+(hot_only ? 0 : trials.size());++i) {
         checks.priority_retry=i<priority.size();
         const auto [lo,hi]=checks.priority_retry ? priority[i] : trials[i-priority.size()];
         checks.segment_retry=i>=priority.size()+segment_begin && i<priority.size()+segment_end;

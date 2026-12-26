@@ -68,7 +68,7 @@ IonMXInverseResult solve_ion_mx_inverse(const IonMXInverseRequest& r,IonMXProper
  // need a separate phase-boundary treatment, not interpolation.
  const auto changed=[&] {
   if(property==IonMXProperty::entropy)throw PSPhaseMismatch("Ion MX inverse bracket changes active phases");
-  throw std::runtime_error("Ion MX inverse bracket changes active phases");
+  throw MXPhaseMismatch("Ion MX inverse bracket changes active phases");
  };
  if(a.active!=b.active)changed();
  const bool bm=std::abs(fb)<=tol*b.scale;
