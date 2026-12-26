@@ -1,5 +1,6 @@
 #pragma once
 #include "nozzle_condensed.hpp"
+#include "nozzle_saturation.hpp"
 #include <functional>
 
 namespace ethermo {
@@ -34,5 +35,10 @@ struct FrozenSearch {
     bool incomp_overlay{}; // Incomp END only, after the composition freezes.
     const char* mode_label{"Frex"};
     bool narrow_phase_brackets{}; // Refine P,S near phase changes before checking the selected path.
+    // P and T alone do not specify a saturated liquid/vapor split.
+    NozzleSaturation saturation{};
+    Result inlet_state(const Request& q,const std::vector<Species>& data) const {
+        return saturation.chamber ? *saturation.chamber : solve(q,data);
+    }
 };
 }

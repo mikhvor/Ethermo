@@ -44,7 +44,7 @@ NozzleThroatResult solve_nozzle_condensed_throat(const NozzleRequest& original,
     request.budget=original.budget?original.budget:(original.chamber.budget?original.chamber.budget:&local);
     request.chamber.budget=request.budget;
     request.budget->checkpoint();
-    const auto chamber=solve(request.chamber,data);
+    const auto chamber=segments ? segments->inlet_state(request.chamber,data) : solve(request.chamber,data);
     const auto active=phases(chamber);
     const bool phase_change=segments && segments->allow_condensation && active.empty();
     if (active.empty() && !phase_change) throw std::runtime_error("Condensed throat requires an active condensed phase");
@@ -76,7 +76,7 @@ NozzleThroatResult solve_nozzle_condensed_throat_strict(const NozzleRequest& ori
     request.budget=original.budget?original.budget:(original.chamber.budget?original.chamber.budget:&local);
     request.chamber.budget=request.budget;
     request.budget->checkpoint();
-    const auto chamber=solve(request.chamber,data);
+    const auto chamber=segments ? segments->inlet_state(request.chamber,data) : solve(request.chamber,data);
     const auto active=phases(chamber);
     const bool phase_change=segments && segments->allow_condensation && active.empty();
     if(active.empty() && !phase_change)throw std::runtime_error("Condensed throat requires an active condensed phase");

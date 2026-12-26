@@ -2005,13 +2005,6 @@ static HPResult nozzle_chamber_segments(DosPoint& point,bool frozen,const HPRequ
     return result;
 }
 
-// Keep the large nozzle-specific temporaries off execute_dos's stack frame.
-// This also keeps ordinary TP/HP calls within the default Windows stack.
-#if defined(_MSC_VER)
-__declspec(noinline)
-#elif defined(__GNUC__) || defined(__clang__)
-__attribute__((noinline))
-#endif
 static const Result* dos_chamber_state(const DosPoint& point) {
     if(point.uv_result)return &point.uv_result->tv_result;
     if(point.vs_result)return &point.vs_result->tv_result;
@@ -2024,6 +2017,13 @@ static const Result* dos_chamber_state(const DosPoint& point) {
     return nullptr;
 }
 
+// Keep the large nozzle-specific temporaries off execute_dos's stack frame.
+// This also keeps ordinary TP/HP calls within the default Windows stack.
+#if defined(_MSC_VER)
+__declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
+__attribute__((noinline))
+#endif
 static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOptions& opts,double chamber_volume,bool cold_chamber,bool gas_traces,bool unchanged_gases,bool nosol_from_nasa,const std::vector<Species>& data,DosResult& result,
     const ElementVector& point_elements,const ElementVector& free_elements,const std::vector<Species>& selection,bool automatic,bool split_chamber,
     bool has_tfr,bool has_throat,bool has_ratio,const std::vector<std::optional<double>>& requested_pressures,
@@ -2097,8 +2097,11 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                     std::any_of(chamber.amounts.begin(),chamber.amounts.end(),[&](const auto& a) {
                         return a.condensed && a.moles>0 && !thermo_interval_at(find_species(data,a.name),opts.t_min);
                     });
+                const bool saturated=(job.tv || job.uv || job.vs) && &data==&nasa_species() &&
+                    !table_nozzle && inlet.fixed_species.empty() && (active_phase("Na(L)") || active_phase("K(L)")) &&
+                    std::count_if(point_elements.begin(),point_elements.end(),[](double x){return x>0;})==1;
                 bool segmented_pa=nasa_path && !has_ratio &&
-                    (condensation_path || clipped_phase || (condensed_chamber &&
+                    (saturated || condensation_path || clipped_phase || (condensed_chamber &&
                      (nasa_hp_path ||
                       (has_throat && (!inlet.fixed_species.empty() || active_phase("C(gr)"))) ||
                       (automatic && point_elements[*element_index("Ar")]>0 &&
@@ -2129,6 +2132,11 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 if(segmented_pa)search.mode_label="PA";
                 search.narrow_phase_brackets=segmented_pa || condensed_areas;
                 search.allow_condensation=condensation_path;
+                if(saturated) {
+                    search.saturation.chamber=&chamber;
+                    point.partial_nozzle=true;
+                    search.warn("Сопло. В камере жидкость и насыщенный пар. Сохранены количества из расчёта по объёму. На равновесном участке проверяются баланс энтропии и состав фаз. Объём учитывает только газ.");
+                }
                 const bool overlay_path=job.astra_overlay_database &&
                     (automatic || gas_only_feed(selection,free_elements,*active_budget));
                 if(overlay_path && job.hp)
@@ -2268,6 +2276,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                         std::vector<std::string> trial_warnings;
                         FrozenSearch trial{trial_warnings};
                         trial.incomp_overlay=search.incomp_overlay;
+                        trial.saturation=search.saturation;
                         (void)calculate(request,FrozenFlowOptions{condensed_chamber,false,&trial,&gaps});
                     });
                     return answer;
@@ -2435,6 +2444,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                         std::vector<std::string> trial_warnings;
                         FrozenSearch trial{trial_warnings};
                         trial.mode_label=search.mode_label;
+                        trial.saturation=search.saturation;
                         trial.incomp_overlay=search.incomp_overlay;
                         trial.narrow_phase_brackets=search.narrow_phase_brackets;
                         trial.allow_condensation=search.allow_condensation;

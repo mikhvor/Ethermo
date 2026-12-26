@@ -140,7 +140,8 @@ void check_onset(const Result& cold,const Result& hot,const Evaluate& at_entropy
 // when two adjacent pressure samples would skip the entire colder band.
 std::optional<double> verify_pa_path(Request q,const Result& inlet,const Result& exit,const std::vector<Species>& data,
                                      const std::vector<double>& joins,const std::set<std::string>& active,
-                                     std::vector<std::string>* section_warnings=nullptr,const char* mode="PA",double maximum_K=0) {
+                                     std::vector<std::string>* section_warnings=nullptr,const char* mode="PA",double maximum_K=0,
+                                     const NozzleSaturation* saturation=nullptr) {
  const double target=inlet.properties.entropy_J_per_K;
  double previous=exit.pressure_Pa;
  std::optional<double> join_error_J;
@@ -160,15 +161,23 @@ std::optional<double> verify_pa_path(Request q,const Result& inlet,const Result&
  const auto check_below=[&](const Result& upper) {
   q.temperature_K=std::nextafter(upper.temperature_K,0.);
   q.pressure_Pa=upper.pressure_Pa;
-  const auto lower=solve(q,data);
+  // Along saturation a polynomial change can shift the pressure too.
+  // Compare both fits at the same gas volume and include the PV change.
+  Result lower;
+  if(saturation) {
+   auto tv=q;
+   tv.pressure_Pa=0;
+   tv.volume_m3=upper.properties.ideal_gas_volume_m3;
+   lower=solve(tv,data);
+   q.pressure_Pa=lower.pressure_Pa;
+  } else lower=solve(q,data);
   check(lower);
   if(allow_onset && active_phases(lower)!=active_phases(upper))
    throw NozzlePhaseLimit(std::string(mode)+". На стыке при "+std::to_string(upper.temperature_K)+" К меняются активные фазы.");
   const bool sodium=sodium_join && upper.temperature_K==1000;
   const bool potassium=potassium_join && upper.temperature_K==1000;
   if(!sodium && !potassium && (upper.temperature_K!=600 || &data!=&nasa_species() || !active_phases(upper).count("C(gr)")))return;
-  // Compare equilibrated mixtures at the same pressure, including any
-  // compositional change. Bound the effect on the velocity estimate too.
+  // Bound the effect of the thermodynamic jump on the velocity estimate.
   const auto& a=upper.properties;
   const auto& b=lower.properties;
   double n=0;
@@ -185,12 +194,21 @@ std::optional<double> verify_pa_path(Request q,const Result& inlet,const Result&
      ds>1e-8*std::max({n*gas_constant,std::abs(a.entropy_J_per_K),std::abs(b.entropy_J_per_K)}))
    throw NozzlePhaseLimit(std::string(mode)+". На стыке "+where+
                             " не подтверждена непрерывность энтальпии и энтропии смеси.");
-  join_error_J=join_error_J.value_or(0.)+dh+std::max(maximum_K,inlet.temperature_K)*ds;
+  const double pv_error=saturation ? std::abs(upper.pressure_Pa-lower.pressure_Pa)*a.ideal_gas_volume_m3 : 0.;
+  join_error_J=join_error_J.value_or(0.)+dh+std::max(maximum_K,inlet.temperature_K)*ds+pv_error;
   if(section_warnings) section_warnings->push_back(std::string(mode)+". По обе стороны стыка "+where+
                                            " проверены энтальпия и энтропия смеси.");
  };
  const auto at_entropy=[&](double t,double lo,double hi) {
   q.temperature_K=t;
+  if(saturation) {
+   auto state=saturation->at_temperature(q,t,data);
+   q.pressure_Pa=state.pressure_Pa;
+   if(!(q.pressure_Pa>lo && q.pressure_Pa<hi))
+    throw NozzlePhaseLimit("На линии насыщения не подтверждено снижение давления.");
+   check(state);
+   return state;
+  }
   for(int iteration=0;iteration<64;++iteration) {
    q.budget->checkpoint();
    q.pressure_Pa=lo+(hi-lo)/2;
@@ -338,7 +356,8 @@ void verify_condensed_section_path(Request inlet,NozzleResult& result,const std:
                  inlet.element_moles,detail::flow_products(inlet.candidates,inlet.fixed_species,data),inlet.ionized};
   path.budget=inlet.budget;
   const auto joins=preflight_pa_path(path,data,true);
-  return verify_pa_path(inlet,from,to,data,joins,active,&result.warnings,mode,chamber.temperature_K);
+  return verify_pa_path(inlet,from,to,data,joins,active,&result.warnings,mode,chamber.temperature_K,
+                        search.saturation.chamber ? &search.saturation : nullptr);
  };
  const auto hs=verify_condensed_nozzle_equilibrium(chamber,inlet,data,inlet.budget);
  std::optional<double> error;
@@ -384,7 +403,9 @@ NozzleResult solve_nozzle_pure_condensed(const NozzleRequest& r,const std::vecto
   throw std::runtime_error("Invalid nozzle pressure, temperature interval, or mass basis");
  auto mass=element_basis_kg(r.chamber.element_moles);
  if(!mass || std::abs(*mass/r.basis_kg-1)>1e-9)throw std::runtime_error("Nozzle basis does not match elemental mass");
- auto q=r.chamber;q.budget=budget;auto chamber=solve(q,data);const double chamber_hscale=verify_condensed_nozzle_equilibrium(chamber,q,data,budget);
+ auto q=r.chamber;q.budget=budget;
+ auto chamber=segments ? segments->inlet_state(q,data) : solve(q,data);
+ const double chamber_hscale=verify_condensed_nozzle_equilibrium(chamber,q,data,budget);
  PSRequest search{r.exit_pressure_Pa,chamber.properties.entropy_J_per_K,r.minimum_K,r.maximum_K,q.element_moles,q.candidates,q.ionized};search.budget=budget;
  search.fixed_species=q.fixed_species;
  const bool pa=r.exit_maximum_K && r.allow_local_ps_fallback && !segments;
@@ -418,7 +439,7 @@ NozzleResult solve_nozzle_pure_condensed(const NozzleRequest& r,const std::vecto
       *r.exit_maximum_K>q.temperature_K)throw std::runtime_error("Invalid condensed nozzle exit bounds");
    search.maximum_K=*r.exit_maximum_K;
   }
-  exit=segments->equilibrium(search,data);
+  exit=segments->saturation.chamber ? segments->saturation.at_pressure(search,data) : segments->equilibrium(search,data);
  }
  else if(search.fixed_species.empty())exit=solve_pure_ps(search,data);
  else {
