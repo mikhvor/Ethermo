@@ -355,6 +355,33 @@ static void fixed_atomic_ion_tests() {
     near(r.properties.ideal_gas_volume_m3/v,1,1e-9,"atomic ion volume");
     check(r.ionized && r.max_kkt_residual<=1e-8,"atomic ion phase stability");
   }
+  // FIX leaves X+ carrying ten atoms. At RT/V=P0 choose the remaining
+  // potentials for one Y- and nine electrons. Starting with neutral Y
+  // overestimates the octamer by more than fifty orders of magnitude.
+  for(bool volume:{false,true})for(bool solid:{false,true}) {
+    const double y=std::exp(-20.),pair=std::exp(-12.),cluster=std::exp(-40.);
+    const double pressure=(20.25+y+pair+cluster)*standard_pressure;
+    const std::vector<Species> data{
+      {"X",{1},false,{},true,0,"synthetic"}, {"X+",{1},false,{},true,132,"synthetic",1},
+      {"Y",{0,1},false,{},true,20,"synthetic"}, {"Y2",{0,2},false,{},true,12,"synthetic"},
+      {"Y8",{0,8},false,{},true,40,"synthetic"}, {"Y-",{0,1},false,{},true,std::log(9.)-18,"synthetic",-1},
+      {"e-",{},false,{},true,-18,"synthetic",-1}, {"Y(s)",{0,1},true,{},true,5,"synthetic"}};
+    Request req{1000,volume?0.:pressure,{10.25,1+y+2*pair+8*cluster},{"X+","Y","Y2","Y8","Y-","e-"},true};
+    if(solid)req.candidates.push_back("Y(s)");
+    req.fixed_species={{"X",.25}};
+    if(volume)req.volume_m3=gas_constant*req.temperature_K/standard_pressure;
+    const auto r=solve(req,data);
+    near(amount(r,"X"),.25,0,"prescribed neutral X");
+    near(amount(r,"X+"),10,1e-9,"remaining X in cation");
+    near(amount(r,"Y-"),1,1e-9,"anion inventory");
+    near(amount(r,"e-"),9,1e-9,"remaining electrons");
+    near(amount(r,"Y8")/cluster,1,1e-8,"neutral cluster activity");
+    if(solid)near(amount(r,"Y(s)"),0,1e-10,"unsaturated anion vapor");
+    near(r.charge_residual_mol,0,1e-10,"anion and electron charge balance");
+    near(r.pressure_Pa/pressure,1,1e-9,"anion pressure");
+    for(double residual:r.element_residuals_mol)near(residual,0,1e-10,"anion element balance");
+    check(r.max_kkt_residual<=1e-8,"anion equilibrium with neutral FIX");
+  }
 }
 
 static void binary_condensed_tv_tests() {

@@ -1465,7 +1465,8 @@ void center_salt_seed(const Model& model,const HalideExchange& exchange,Vector& 
 // per element and as many electrons as positive charges. A second
 // pass can use neutral clusters when no free atom remains (e.g. Bi2).
 // All candidates remain in the subsequent equilibrium solve.
-std::optional<Vector> atomic_ion_seed(const Model& model,bool clusters=false) {
+enum class AtomicSeed { atoms, clusters, limit_anions };
+std::optional<Vector> atomic_ion_seed(const Model& model,AtomicSeed mode=AtomicSeed::atoms) {
     const auto& active=model.active_elements;
     const auto count=model.gases.size();
     size_t electron=count;
@@ -1478,7 +1479,7 @@ std::optional<Vector> atomic_ion_seed(const Model& model,bool clusters=false) {
         for(size_t j=0;j<active.size();++j) {
             const auto e=active[j];
             const double size=gas.atoms[e];
-            if(size!=1 && !(clusters && !gas.charge && size>1))continue;
+            if(size!=1 && !(mode==AtomicSeed::clusters && !gas.charge && size>1))continue;
             ElementVector pure{};
             pure[e]=size;
             if(gas.atoms!=pure)continue;
@@ -1511,6 +1512,24 @@ std::optional<Vector> atomic_ion_seed(const Model& model,bool clusters=false) {
         const double size=model.gases[i]->atoms[e];
         potentials.push_back((model.gas_g[i]+factor+std::log(model.req.element_moles[e]/size)-
                               model.gases[i]->charge*charge)/size);
+    }
+    // When FIX forces one atom into its cation, another can favor its
+    // anion at the estimated electron potential. Bound the activity of
+    // each monatomic anion by the same inventory as its neutral atom.
+    if(mode==AtomicSeed::limit_anions) {
+        bool limited=false;
+        for(size_t i=0;i<count;++i) {
+            checkpoint(model.req.budget);
+            const auto& gas=*model.gases[i];
+            if(gas.charge!=-1)continue;
+            for(size_t j=0;j<active.size();++j) {
+                const auto e=active[j];
+                if(gas.atoms[e]!=1 || model.gases[atoms[j]]->charge)continue;
+                const double bound=model.gas_g[i]+factor+std::log(model.req.element_moles[e])+charge;
+                if(bound<potentials[j]) { potentials[j]=bound;limited=true; }
+            }
+        }
+        if(!limited)return std::nullopt;
     }
     potentials.push_back(std::log(ng));
     potentials.push_back(charge);
@@ -2846,7 +2865,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
             auto seed=retry==Retry::atomic_ion ? atomic_ion_seed(model) :
                 bounded_gas_seed(model,GasSeed::mixed_carrier);
             if(!seed && mixed_carrier && req.ionized)
-                seed=atomic_ion_seed(model,true);
+                seed=atomic_ion_seed(model,AtomicSeed::clusters);
             if(!seed)throw TPNumericalError("No compatible gas carrier after FIX or DEL");
             x=std::move(*seed);
             unsaturated_seed=true;
@@ -2921,6 +2940,17 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
     // the scale of the feed, even when the other gases are traces.
     if(m==1 && !req.ionized && model.solids.empty() && model.gases.size()>1 && fixed.empty()) {
         if(auto bounded=bounded_gas_seed(model))x=std::move(*bounded);
+    }
+    // This bound applies only to independent single-element vapors.
+    // Recheck every condensed phase for stability after the gas solve.
+    if(retry==Retry::none && req.ionized && m>=2 && singly_charged && fixed_gas_moles>0 &&
+       !fixed_positive_charge && !fixed_negative_charge &&
+       std::all_of(model.gases.begin(),model.gases.end(),unary) &&
+       std::all_of(model.solids.begin(),model.solids.end(),unary)) {
+        if(auto seed=atomic_ion_seed(model,AtomicSeed::limit_anions)) {
+            x=std::move(*seed);
+            unsaturated_seed=true;
+        }
     }
     const Vector initial_gas_guess = x;
     const bool single_gas_trace=m==1 && req.allow_negligible_traces && model.solids.empty();
@@ -3030,7 +3060,7 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
             if(req.ionized)x.back()-=.5*evaluate(model,{},x).residual.back();
         } else if(auto seed=bounded_gas_seed(model,GasSeed::mixed_carrier))x=std::move(*seed);
         else if(req.ionized) {
-            if(auto ions=atomic_ion_seed(model,true))x=std::move(*ions);
+            if(auto ions=atomic_ion_seed(model,AtomicSeed::clusters))x=std::move(*ions);
         }
     } else if(retry==Retry::phase_seed || balance_phases) {
         const auto mode=common_halogen && req.ionized && balance_phases ? detail::SeedMode::complete_basis :

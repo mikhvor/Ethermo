@@ -999,6 +999,41 @@ void check_high_temperature(const std::filesystem::path& path) {
     }
 }
 
+void check_anion_after_neutral_fix(const std::filesystem::path& path,bool volume) {
+    // All remaining argon must be Ar+. Selenium anions and electrons
+    // share its charge, even at the cold end of the inverse search.
+    const auto run=[&](const std::string& axis) {
+        auto job=parse_dos(std::string(volume?"<Ion>V=1,":"<Ion>P=.1,")+axis+",(20%Se),(80%Ar),FIX=Ar-.1;");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        return execute_dos(job,{},nasa_species());
+    };
+    const auto direct=run("T=1000,1200,1400,1500,1600");
+    check(direct.points.size()==5,"Se/Ar temperature grid");
+    for(const auto& point:direct.points) {
+        const auto& state=direct_state(point);
+        check(amount(state,"Ar")==.1 && amount(state,"Se-")>2.5 &&
+              std::abs(amount(state,"Ar+")-amount(state,"Se-")-amount(state,"e-"))<1e-8 &&
+              std::abs(state.charge_residual_mol)<1e-8 && state.max_kkt_residual<=1e-8,
+              "Se/Ar charge and equilibrium after neutral FIX");
+        for(double residual:state.element_residuals_mol)check(std::abs(residual)<1e-8,"Se/Ar elemental balance");
+    }
+    const auto& target=direct_state(direct.points.back());
+    const double energy=target.properties.enthalpy_J-(volume?target.pressure_Pa:0.); // V=1 m³/kg
+    for(bool entropy:{false,true}) {
+        std::ostringstream axis;
+        axis<<std::setprecision(17)<<(entropy?"S=":volume?"U=":"I=")
+            <<(entropy?target.properties.entropy_J_per_K:energy)/1000.;
+        const auto inverse=run(axis.str());
+        const auto& p=inverse.points.at(0);
+        check(p.error.empty() && !p.skipped,"Se/Ar failed to recover a fixed neutral gas state");
+        const auto& state=volume?(entropy?p.vs_result.value().tv_result:p.uv_result.value().tv_result):
+            entropy?p.ps_result.value().tp_result:
+            std::get<SingleSnapshot>(p.output.value().snapshot.value().result).hp_result.value().tp_result;
+        check(std::abs(state.temperature_K-1600)<.001 && amount(state,"Ar")==.1 &&
+              std::abs(state.charge_residual_mol)<1e-8,"Se/Ar inverse temperature or charge");
+    }
+}
+
 void check_neutral_fix_sources(const std::filesystem::path& path) {
     for(bool volume:{false,true})for(bool overlay:{false,true}) {
         const auto prefix=std::string(overlay?"<Ion<Incomp>":"<Ion>")+(volume?"V=1,":"P=.1,");
@@ -6304,6 +6339,7 @@ void check_installed_series(const std::filesystem::path& path) {
         check_incomp_boundaries(path);
         check_incomp_mx_inverse(path);
         check_neutral_fix_sources(path);
+        for(bool volume:{false,true})check_anion_after_neutral_fix(path,volume);
         check_silicate_balances(path);
         check_undiluted_silicates(path);
         check_alkali_vapor_remainders(path);
