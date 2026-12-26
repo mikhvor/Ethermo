@@ -395,9 +395,9 @@ bool prepare_gas_exclusions(DosJob& job,const fs::path& file,std::optional<std::
         if(spelling=="KRB" && detail::krb_del_misspelling(spelling,entry.atoms))
             formulas.push_back(astra_formula_atoms("K1Rb"));
     }
-    // A neutral DEL or a FIX can select NASA before we load any BAS
-    // products. Keep the requested ion names for feeds without their atoms.
-    if(job.ionized && (!formulas.empty() || !job.fixed_species.empty()))
+    // A constraint or incomplete coverage can select NASA before we
+    // load any BAS products. Keep only the requested BAS identities.
+    if(job.ionized)
         for(const auto& entry:job.exclusions)
             if(entry.charge && !entry.electron && !entry.condensed)formulas.push_back(entry.atoms);
     if(formulas.empty())return use_nasa;
@@ -1022,11 +1022,6 @@ void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
     const auto& builtin=nasa_species();
     if(job.ionized)for(const auto& entry:job.exclusions) {
         if(!entry.charge || entry.electron || entry.condensed)continue;
-        const auto missing=[&](const auto& atoms){return !dos_species_compatible(entry.atoms,atoms);};
-        if(job.composition_points.empty() ? !missing(job.elements) :
-           std::none_of(job.composition_points.begin(),job.composition_points.end(),[&](const auto& p){
-               return p.elements && missing(*p.elements);
-           }))continue;
         const auto spelling=formula_spelling(entry.source_name.substr(entry.source_name.find('*')+1));
         const auto matches=[&](const Species& row){return matches_ion(row,entry,spelling);};
         auto& inactive=job.inactive_bas_exclusions;

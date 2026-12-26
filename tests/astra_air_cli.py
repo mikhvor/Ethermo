@@ -1053,6 +1053,24 @@ def check_inactive_phases(invoke, bas, data, rows):
 
 def check_ion_bas_constraints(invoke, bas, data, rows):
     ionized, slots = add_ions(data, dict(rows))
+    # Only a verified BAS ion may be absent from an ordinary NASA fallback.
+    for coord in ("P=.1", "V=.1"):
+        start=f"<Ion>{coord},T=3000,9000,2000,(80%N2),(20%O2),DEL="
+        bas.write_bytes(data)
+        invoke(start+"+1*N1O2;", expected=2, error_source=b"+1*N1O2")
+        bas.write_bytes(ionized)
+        warning="DEL=+1*N1O2 пропущено при переходе на NASA"
+        series=invoke(start+"+1*N1O2,O3;")
+        assert [x["resolved"] for x in series["excluded_species"]]==["NO2+","O3"]
+        for i,point in enumerate(series["points"]):
+            assert point["status"]=="ok" and not {"O3","NO2+"}.intersection(point["candidates"]), point
+            assert any(warning in w for w in point.get("warnings", [])) == (i == 1)
+        assert len(series["points"])==3
+        assert warning in invoke(start+"+1*N1O2,O3;","--dos-output")
+        invoke(start+"+2*N1O2;",expected=2,error_source=b"+2*N1O2")
+        invoke(start+"+1*O2N;",expected=2,error_source=b"+1*O2N")
+        required=invoke(start.replace("DEL=","FIX=")+"+1*N1O2-.1;")
+        assert "FIX species is unavailable" in required["points"][1]["error"]
     # Noion must resolve the excluded ion by identity without loading it as
     # a candidate. The original, neutral-only directory requires NASA.
     neutral = "<Noion>P=.1,.2,T=1000,1500,(N0%He),(80%Ar),N0=20,50"

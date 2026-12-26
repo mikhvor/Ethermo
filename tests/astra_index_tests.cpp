@@ -5632,8 +5632,33 @@ void check_nasa_job_exclusions(const std::filesystem::path& path) {
     check(inputs.size()==2 && inputs[0].input_error.find("+1*Ni")!=std::string::npos &&
           inputs[1].input_error.empty() && inputs[1].excluded_species.empty() && inputs[1].fixed_species.size()==1,
           "segmented FIX search lost the feed-specific Ni+ check");
-    // K2 selects NASA for the entire job. Only the rows with nickel
-    // require a NASA counterpart to the ion verified in ASTRA.BAS.
+    // K2 selects NASA for the entire job. A verified, absent ion does
+    // not affect the other exclusions. NASA still has to cover the feed.
+    {
+        const std::string start="P=.1,T=3000,[N]=4,[O]=2,[K]=1,DEL=K2";
+        const auto control=run(start);
+        const auto actual=run(start+",+1*N1O2");
+        check(actual.excluded_species==std::vector<std::string>{"K2","NO2+"} &&
+              direct_state(actual.points.at(0)).properties.enthalpy_J==
+              direct_state(control.points.at(0)).properties.enthalpy_J &&
+              actual.missing_nasa_exclusions==std::vector<std::string>{"+1*N1O2"},
+              "BAS-only ion changed the NASA job or lost the warning");
+    }
+    {
+        const auto grid=run("P=.1,T=9000,[N]=4,[O]=N0,N0=2,0,DEL=+1*N1O2");
+        for(unsigned i=0;i<2;++i) {
+            (void)direct_state(grid.points.at(i));
+            check(warned(grid.points[i],"DEL=+1*N1O2 пропущено")==(!i),
+                  "BAS ion warning must be limited to affected mixtures");
+        }
+        const auto air=run("P=831.679,T=14665.1,(80%N2),(20%O2),"
+                           "DEL=N3,N1O2,N2O,N2O3,N2O4,N2O5,O3,-1*O2,+1*N1O2,-1*N1O2,-1*N1O3,+1*N2O");
+        const auto& hot=air.points.at(0);
+        check(hot.ion_catalog_kind=="NASA9_pinned" && warned(hot,"DEL=N3 пропущено") &&
+              warned(hot,"DEL=+1*N1O2 пропущено") &&
+              std::abs(amount(direct_state(hot),"N2")-12.02978)<.0001,
+              "hot air lost a valid DEL or the missing NASA ion diagnostic");
+    }
     for(const std::string axis:{"P=.1","V=1"}) {
         const auto prefix=axis+",T=2500,3000,[K]=1,[Ar]=1,";
         const auto reference=run(prefix+"DEL=K2");
@@ -5655,7 +5680,7 @@ void check_nasa_job_exclusions(const std::filesystem::path& path) {
                 }
                 const auto& failed=grid.points.at((reverse?0:2)+i);
                 check(!failed.output && !failed.skipped && failed.error.find("+1*Ni01")!=std::string::npos,
-                      "active missing Ni+ did not get a row error");
+                      "missing Ni products did not get a row error");
             }
         }
         const auto repeated=run(prefix+"DEL=K2,+1*Ni,+1*Ni01");

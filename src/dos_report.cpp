@@ -1105,6 +1105,18 @@ std::unique_ptr<DosJob> skip_missing_gases(const DosJob& job,const std::vector<S
 }
 
 namespace {
+bool any_compatible_feed(const DosJob& job,const ElementVector& atoms) {
+    if(job.composition_points.empty())return dos_species_compatible(atoms,job.elements);
+    return std::any_of(job.composition_points.begin(),job.composition_points.end(),[&](const auto& point){
+        return point.elements && dos_species_compatible(atoms,*point.elements);
+    });
+}
+
+bool nasa_contains_element(std::size_t e) {
+    const auto& builtin=nasa_species();
+    return std::any_of(builtin.begin(),builtin.end(),[e](const auto& row){return row.atoms[e]>0;});
+}
+
 bool nasa_with_bas_ions(const DosJob& job) {
     return job.ionized && !job.inactive_bas_exclusions.empty() && job.local_astra_catalog_source.empty() &&
            !job.astra_user_database && !job.astra_overlay_database && (ordinary_dos_mode(job) || direct_fuel_state(job));
@@ -1148,10 +1160,7 @@ void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosR
             if(std::string_view(operation)=="DEL" && !excluded.condensed && !excluded.charge &&
                detail::krb_del_misspelling(spelling,excluded.atoms)) {
                 const auto krb=astra_formula_atoms("K1Rb");
-                const bool present=job.composition_points.empty() ? dos_species_compatible(krb,job.elements) :
-                    std::any_of(job.composition_points.begin(),job.composition_points.end(),[&](const auto& point){
-                        return point.elements && dos_species_compatible(krb,*point.elements);
-                    });
+                const bool present=any_compatible_feed(job,krb);
                 const auto krb_row=[&](const Species& row){
                     checkpoint();
                     return !row.synthetic && !row.condensed && !row.charge && row.atoms==krb &&
@@ -1224,20 +1233,31 @@ void resolve_dos_species(const DosJob& job,const std::vector<Species>& data,DosR
         // identity in the common report, without requiring a NASA fit.
         const bool nasa=&data==&nasa_species() || (job.installed_astra_overlay && !job.incomp_base);
         const bool partial_base=absent && inactive_incomp && fallback && fallback->feed;
-        if((!absent || partial_base) && !absent_here && !excluded.condensed && !excluded.charge && !excluded.electron &&
-           (fallback || (nasa && (ordinary_dos_mode(job) || direct_fuel_state(job)) && (job.inverse_bas_species || !inactive.empty())))) {
+        const bool regular=ordinary_dos_mode(job) || direct_fuel_state(job);
+        const bool ion_switch=excluded.charge && job.ionized && regular && &data==&nasa_species() &&
+                              !job.astra_user_database && !job.astra_overlay_database;
+        if((!absent || partial_base || bas_ion) && !absent_here && !excluded.condensed && !excluded.electron &&
+           (!excluded.charge || ion_switch) &&
+           (fallback || (nasa && regular && (job.inverse_bas_species || !inactive.empty())))) {
+            // A different spelling of the same atoms and charge is not
+            // proof of absence. Leave ambiguous names to the resolver.
             const auto gas=[&](const Species& row) {
                 checkpoint();
-                return !row.synthetic && !row.condensed && !row.charge && row.atoms==excluded.atoms;
+                return !row.synthetic && !row.condensed && row.charge==excluded.charge && row.atoms==excluded.atoms;
             };
             if(partial_base)catalog=&data;
             const auto& original=partial_base ? inactive : fallback ? fallback->identities :
                 job.inverse_bas_species ? *job.inverse_bas_species : inactive;
             if(std::none_of(data.begin(),data.end(),gas) && std::any_of(original.begin(),original.end(),gas)) {
                 catalog=&original;
-                result.missing_nasa_exclusions.push_back(excluded.source_name);
-                result.warnings.push_back("DEL="+excluded.source_name+
-                    " пропущено при переходе на NASA. В этой базе нет такого газа.");
+                // The normal resolver below must still find this exact
+                // product, including formula order and charge, in BAS.
+                if(!bas_ion || any_compatible_feed(job,excluded.atoms)) {
+                    result.missing_nasa_exclusions.push_back(excluded.source_name);
+                    result.warnings.push_back("DEL="+excluded.source_name+(ion_switch ?
+                        " пропущено при переходе на NASA. В ASTRA.BAS ион известен, в NASA его нет." :
+                        " пропущено при переходе на NASA. В этой базе нет такого газа."));
+                }
             }
         }
         const auto resolved=resolve_species(excluded,"DEL",*catalog,inactive_ion);
@@ -1627,13 +1647,17 @@ DosPreparedPoint dos_prepare_point(const DosJob& job,const DosPointLayout& layou
                 throw std::runtime_error(job.shock_final_pressure_MPa ?
                     "Shock: давление PS должно превышать начальное P." : "Shock: значение WS должно быть положительным.");
         }
-        // A job-wide NASA switch retains BAS-only ions for DEL reporting.
-        // As with a point-wise switch, fail only feeds that need the ion.
+        // A skipped DEL does not provide missing thermodynamic data.
+        // Fail affected feeds before both regular and segmented searches.
         if(nasa_with_bas_ions(job))
             for(const auto& excluded:job.exclusions)
                 if(excluded.charge && !excluded.electron && dos_species_compatible(excluded.atoms,*p.elements) &&
-                   inactive_del(job,excluded,true))
-                    throw std::runtime_error("DEL species is unavailable: "+excluded.source_name);
+                   inactive_del(job,excluded,true)) {
+                    for(std::size_t e=0;e<element_count;++e)
+                        if(excluded.atoms[e]>0 && !nasa_contains_element(e))
+                            throw std::runtime_error("DEL="+excluded.source_name+
+                                ". В NASA нет веществ с элементом "+std::string(element_symbols[e])+".");
+                }
     } catch(const std::exception& e){p.error=e.what();}
     return p;
 }
@@ -5334,8 +5358,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
         std::vector<std::string_view> missing;
         if(automatic && &table==&nasa_species()) {
             for(std::size_t e=0;e<element_count;++e)
-                if(atoms[e]>0 &&
-                   std::none_of(table.begin(),table.end(),[e](const Species& row){return row.atoms[e]>0;}))
+                if(atoms[e]>0 && !nasa_contains_element(e))
                     missing.push_back(element_symbols[e]);
         }
         return missing;
@@ -7558,7 +7581,9 @@ static void suggest_temperature_ranges(DosResult& result,const DosJob& job,const
                         "При повторе с предложенными границами основа Incomp меняется с ASTRA.BAS на NASA. Строки дополнения сохраняют приоритет. Состав и свойства могут отличаться." :
                         "При повторе с предложенными границами вместо ASTRA.BAS используется NASA для всего задания. Состав и свойства могут отличаться.");
                     for(const auto& name:checked.missing_nasa_exclusions)
-                        original.warnings.push_back("При повторе с предложенными границами DEL="+name+" будет пропущено. В NASA нет такого газа.");
+                        original.warnings.push_back("При повторе с предложенными границами DEL="+name+
+                            (name.find_first_of("+-")==0 ?
+                             " будет пропущено. В NASA нет такого иона." : " будет пропущено. В NASA нет такого газа."));
                 }
                 if(volume_with_fixed_condensate(job) && lo==700 && hi==1900)
                     original.error+=" При округлении исходных данных решение может оказаться ниже 1000 К. Проверен диапазон 700–1900 К.";
