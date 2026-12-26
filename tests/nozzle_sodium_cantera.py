@@ -103,6 +103,6 @@ def check(inlet):
 
 
 if __name__ == "__main__":
-    for inlet in (1000, 1010, 1020):
+    for inlet in (1000, 1010, 1020, 1030):
         check(inlet)
     print("Ar/Na equilibrium nozzle agrees with analytic vapor balances and Cantera thermochemistry")

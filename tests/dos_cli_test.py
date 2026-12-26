@@ -4383,6 +4383,9 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     # of a search bracket, even though the entire selected path is liquid.
     warm_sections = condensed_area(sodium_pa.replace("1000","1020"),"Na(L)",765.556)
     assert abs(warm_sections[0]["exit_state"]["temperature_K"]-953.263) < .02
+    warm_sections = condensed_area(sodium_pa.replace("1000","1030"),"Na(L)",784.705)
+    assert abs(warm_sections[0]["exit_state"]["temperature_K"]-964.168) < .02
+    assert all(any("Na2 при 1000 К" in w for w in s["warnings"]) for s in warm_sections)
     assert "923 К" in job(mixed_pa,"--dos-output").stdout.decode("utf8")
     ckp_boundary=parsed(job(ckp_source,"--candidates","Ar,Zr,O,O2,ZrO2,ZrO2(L)","--t-min","2900","--t-max","3600"),3)
     assert ckp_boundary["status"]=="failed" and ckp_boundary["points"][0]["error"]

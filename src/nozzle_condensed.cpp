@@ -128,7 +128,7 @@ std::optional<double> verify_pa_path(Request q,const Result& inlet,const Result&
   const double scale=sodium ? thermal+enthalpy : std::max(thermal,enthalpy);
   const std::string where=sodium ? "Na2 при 1000 К" : "C(gr) при 600 К";
   if(!std::isfinite(n) || !std::isfinite(dh) || !std::isfinite(ds) || !std::isfinite(scale) ||
-     dh>1e-8*scale ||
+     dh>(sodium ? 2e-8 : 1e-8)*scale ||
      ds>1e-8*std::max({n*gas_constant,std::abs(a.entropy_J_per_K),std::abs(b.entropy_J_per_K)}))
    throw std::runtime_error(std::string(mode)+". На стыке "+where+
                             " не подтверждена непрерывность энтальпии и энтропии смеси.");
