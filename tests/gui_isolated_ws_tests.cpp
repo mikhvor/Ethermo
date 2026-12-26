@@ -633,6 +633,25 @@ int wmain(int argc, wchar_t** argv) {
         require(last_exit!=std::wstring::npos && report.find(L"\"status\":\"unattempted\"",outlets)==std::wstring::npos &&
                 read_text(search.window,2217).find(L"\u043d\u0435\u043f\u043e\u043b\u043d\u044b\u0439")!=std::wstring::npos,
                 "GUI lost a valid exit after a rejected or skipped PA");
+        // An Incomp discontinuity below two verified Frex exits must
+        // affect only the cold middle request. Use extended job labels.
+        {
+            set_text(search.window,2207,L"300");
+            set_text(search.window,2210,L"<Noion<Incomp<Frex>DATUM=X,VARX=1,P=.2,T=2000,"
+                                        L"PA=.02,.009,.03,[He]=1,[Ar]=1;\r\n"
+                                        L"He,600,2200,45,5,0,0,0,0,0,0;\r\nEND");
+            calculate(search.window);
+            report=read_text(search.window,2216);
+            const auto requests=report.find(L"\"nozzle_condition_results\":[");
+            const auto warm=report.find(L"\"section_index\":0",requests);
+            const auto cold=report.find(L"\"status\":\"error\"",warm);
+            const auto reason=report.find(L"600 \u041a \u0443 He",cold);
+            const auto last=report.find(L"\"section_index\":1",reason);
+            require(last!=std::wstring::npos && report.find(L"\"status\":\"partial\"")!=std::wstring::npos &&
+                    report.find(L"DATUM \u043f\u0440\u043e\u0447\u0438\u0442\u0430\u043d\u043e \u043a\u0430\u043a DATA")!=std::wstring::npos &&
+                    report.find(L"VARX \u043f\u0440\u043e\u0447\u0438\u0442\u0430\u043d\u043e \u043a\u0430\u043a VARIANT")!=std::wstring::npos,
+                    "GUI lost a Frex exit or an Incomp diagnostic with extended job labels");
+        }
         // Long request: verify the message loop stays responsive, cancellation,
         // repeated starts and edits do not publish stale output.
         set_text(search.window,2209,L"");
