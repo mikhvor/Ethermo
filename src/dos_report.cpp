@@ -5872,6 +5872,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
         astra_catalog->segmented_gases(data,selection_min,selection_max) : std::vector<std::string>{};
     const auto shock_gas_range=[&](const ElementVector& feed,const CalculationBudget& budget) {
         if(bounded_catalog_ws)return std::array<double,2>{opts.t_min,opts.t_max};
+        const std::string mode=job.shock_velocity_m_s ? "WS" : "PS";
         double lo=std::numeric_limits<double>::infinity(),hi=0;
         for(const auto& species:selection) {
             budget.checkpoint();
@@ -5883,7 +5884,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             for(const auto& interval:species.intervals) {
                 if(!std::isfinite(interval.minimum_K) || !std::isfinite(interval.maximum_K) ||
                    interval.minimum_K<=0 || interval.maximum_K<=interval.minimum_K)
-                    throw std::runtime_error("WS: неверный температурный интервал данных");
+                    throw std::runtime_error(mode+": неверный температурный интервал данных");
                 lo=(std::min)(lo,interval.minimum_K);hi=(std::max)(hi,interval.maximum_K);
             }
         }
@@ -5900,7 +5901,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             lo=(std::max)(lo,shock_limits->at(0));
             hi=(std::min)(hi,shock_limits->at(1));
         }
-        if(!std::isfinite(lo) || !(hi>lo))throw std::runtime_error("WS: нет температурного диапазона газовых данных");
+        if(!std::isfinite(lo) || !(hi>lo))throw std::runtime_error(mode+": нет температурного диапазона газовых данных");
         return std::array<double,2>{lo,hi};
     };
     const bool catalog_ws=(table_shock || job.shock_catalog) && ws_auto && !bounded_catalog_ws;

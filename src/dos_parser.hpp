@@ -179,6 +179,7 @@ struct DosFixedInventory {
     }
 };
 DosFixedInventory dos_fixed_inventory(const ElementVector& input,const std::vector<std::pair<std::string,double>>& fixed_species,const std::vector<Species>& data);
+DosFixedInventory dos_fixed_inventory(const ElementVector& input,const std::vector<DosFixed>& fixed_species);
 bool dos_species_compatible(const ElementVector& species_atoms, const ElementVector& input_elements);
 bool supports_dos_composition_grid(const DosJob&);
 bool supports_nozzle_grid(const DosJob&);

@@ -820,35 +820,48 @@ std::vector<std::string> automatic_ws_gas_candidates(const ElementVector& atoms,
     return names;
 }
 
-DosFixedInventory dos_fixed_inventory(const ElementVector& input,const std::vector<std::pair<std::string,double>>& fixed_species,const std::vector<Species>& data) {
-        DosFixedInventory inventory{input,input};
-        if(fixed_species.empty())return inventory;
-        ElementVector used{};
-        for(const auto& fixed:fixed_species) {
-            const auto& species=find_species(data,fixed.first);
-            for(size_t e=0;e<element_count;++e) {
-                const double amount=species.atoms[e]*fixed.second, sum=used[e]+amount;
-                if(!std::isfinite(amount)||!std::isfinite(sum) ||
-                   (species.atoms[e]>0 && fixed.second>0 && amount==0) ||
-                   (used[e]>0 && amount>0 && (sum==used[e]||sum==amount)))
-                    throw std::runtime_error("FIX element amount cannot be represented");
-                used[e]=sum;
-            }
-        }
+template<class Rows,class Entries>
+static DosFixedInventory subtract_fixed(const ElementVector& input,const Rows& fixed_species,Entries entries) {
+    DosFixedInventory inventory{input,input};
+    if(fixed_species.empty())return inventory;
+    ElementVector used{};
+    for(const auto& fixed:fixed_species) {
+        const auto [atoms,moles]=entries(fixed);
         for(size_t e=0;e<element_count;++e) {
-            auto& b=inventory.total[e];
-            if(!std::isfinite(b)||b<0)throw std::runtime_error("FIX exceeds input element balance");
-            // Converting mass percentages and summing FIX use different
-            // rounding paths. At exhaustion use the same total for candidate
-            // selection and for the solver's subtraction. Never snap to zero
-            // for a missing element, a zero FIX, or a difference in charge.
-            if(b>0 && used[e]>0 && std::nextafter(std::nextafter(b,used[e]),used[e])==used[e])
-                b=used[e];
-            if(used[e]>b)throw std::runtime_error("FIX exceeds input element balance");
-            inventory.free[e]=b-used[e];
-            if(used[e]>0 && inventory.free[e]==b)throw std::runtime_error("FIX element remainder cannot be represented");
+            const double amount=atoms[e]*moles, sum=used[e]+amount;
+            if(!std::isfinite(amount)||!std::isfinite(sum) ||
+               (atoms[e]>0 && moles>0 && amount==0) ||
+               (used[e]>0 && amount>0 && (sum==used[e]||sum==amount)))
+                throw std::runtime_error("FIX element amount cannot be represented");
+            used[e]=sum;
         }
-        return inventory;
+    }
+    for(size_t e=0;e<element_count;++e) {
+        auto& b=inventory.total[e];
+        if(!std::isfinite(b)||b<0)throw std::runtime_error("FIX exceeds input element balance");
+        // Converting mass percentages and summing FIX use different
+        // rounding paths. At exhaustion use the same total for candidate
+        // selection and for the solver's subtraction. Never snap to zero
+        // for a missing element, a zero FIX, or a difference in charge.
+        if(b>0 && used[e]>0 && std::nextafter(std::nextafter(b,used[e]),used[e])==used[e])
+            b=used[e];
+        if(used[e]>b)throw std::runtime_error("FIX exceeds input element balance");
+        inventory.free[e]=b-used[e];
+        if(used[e]>0 && inventory.free[e]==b)throw std::runtime_error("FIX element remainder cannot be represented");
+    }
+    return inventory;
+}
+
+DosFixedInventory dos_fixed_inventory(const ElementVector& input,const std::vector<std::pair<std::string,double>>& fixed_species,const std::vector<Species>& data) {
+    return subtract_fixed(input,fixed_species,[&](const auto& fixed) {
+        return std::pair<const ElementVector&,double>{find_species(data,fixed.first).atoms,fixed.second};
+    });
+}
+
+DosFixedInventory dos_fixed_inventory(const ElementVector& input,const std::vector<DosFixed>& fixed_species) {
+    return subtract_fixed(input,fixed_species,[](const DosFixed& fixed) {
+        return std::pair<const ElementVector&,double>{fixed.atoms,fixed.moles_per_kg};
+    });
 }
 
 bool dos_species_compatible(const ElementVector& species_atoms, const ElementVector& input_elements) {

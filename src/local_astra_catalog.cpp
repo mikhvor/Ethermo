@@ -170,9 +170,19 @@ std::vector<Species> select_bas_rows(DosJob& job,std::string_view bytes,
             return phase_or_electron(row) || std::none_of(inventories.begin(),inventories.end(),
                 [&](const auto& feed){return dos_species_compatible(row.atoms,feed);});
         });
+    // A completely prescribed neutral Shock composition has no free
+    // carriers. Keep the grouped fits even when no other row supplies a
+    // cation. Resolve the names and validate each row again in the solver.
+    const auto fixed_shock=[&] {
+        return job.shock && !job.fixed_species.empty() && neutral_gas_fixes(job) &&
+            std::any_of(inventories.begin(),inventories.end(),[&](const auto& feed) {
+                try {return dos_fixed_inventory(feed,job.fixed_species).specified();}
+                catch(const std::runtime_error&) {return false;}
+            });
+    };
     if(job.ionized && std::none_of(catalog.species.begin(),catalog.species.end(),
                                 [](const Species& row){return row.charge>0;}) &&
-       !phase_only && !overlay_has_cation() &&
+       !phase_only && !overlay_has_cation() && !fixed_shock() &&
        std::none_of(job.fixed_species.begin(),job.fixed_species.end(),[](const DosFixed& f){return f.charge!=0;})) {
         // In a neutral feed without any compatible cations all negative
         // carriers must be absent as well. DOS treats Ag this way even

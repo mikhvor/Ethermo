@@ -6445,6 +6445,23 @@ void check_shock_bas(const std::filesystem::path& path) {
                   std::abs(post.shock_result->hugoniot_residual_J_kg)<.1,
                   "Shock lost FIX, the energy balance or the installed gas catalog");
         }
+        // Ag has no compatible cation. With all atoms consumed by
+        // neutral FIX the result must not depend on a second row with Ar.
+        const auto ag=std::string("<Ion<Shock>P=.1,I=2700,V=2.5,")+condition+",";
+        const std::string fix=",FIX=Ag-9.270572791610503;";
+        for(const auto* feed:{"(100%Ag)","(N0%Ag),N0=100","(N0%Ag),(N1%Ar),N0=100,0,N1=0,100"}) {
+            const auto full=run(ag+feed+fix);
+            const auto& row=full.points.at(0);
+            check(row.catalog==Catalog::bas && matches(row,ws?1614.19242:2191.60074) &&
+                  !row.shock_result->tp_result.ionized && amount(row.shock_result->tp_result,"Ag")==9.270572791610503 &&
+                  std::abs(row.shock_result->hugoniot_residual_J_kg)<.001,
+                  "Shock lost the fully prescribed neutral composition without a cation");
+            if(full.points.size()>1)check(!full.points.at(1).error.empty() && !full.points.at(1).shock_result,
+                                         "excess Ag in a different row bypassed FIX validation");
+        }
+        const auto missing=run(ag+"(N0%Ar),(N1%Lu),N0=100,0,N1=0,100;");
+        check(missing.points.at(1).error.find(ws?"WS:":"PS:")!=std::string::npos,
+              "missing gas data diagnostic names the wrong Shock condition");
         const auto al=run(prefix+condition+",(98%Ar),(2%Al),DEL=Al;");
         const auto& p=al.points.at(0);
         check(al.status=="partial" && p.catalog==Catalog::bas && al.job.local_astra_catalog_sha256 &&
