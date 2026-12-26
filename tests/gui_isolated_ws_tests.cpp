@@ -93,6 +93,59 @@ Json read_report_json(const std::wstring& report) {
             "GUI report UTF-8 conversion failed");
     return parse(bytes);
 }
+// An unavailable phase can stop one expansion without invalidating the
+// warmer sections. Check the original request order in both output formats.
+void check_condensed_outlets(HWND window) {
+    set_text(window,2207,L"300");
+    set_text(window,2208,L"3500");
+    set_text(window,2209,L"");
+    const auto run=[&](const wchar_t* input) {
+        set_text(window,2210,input);
+        calculate(window);
+        const auto report=read_report_json(read_text(window,2216));
+        const auto& points=report.object.at("points").array;
+        require(points.size()==1 && points[0].object.at("status").text=="partial" &&
+                IsWindowEnabled(control(window,2214)), "GUI lost a partial nozzle report");
+        return points[0];
+    };
+    const auto mg=run(L"<Noion>P=.2,T=1000,PA=.02,.15,KP,.19,(90%Ar),(10%Mg);");
+    const auto& requests=mg.object.at("nozzle_condition_results").array;
+    const auto& sections=mg.object.at("nozzle").object.at("sections").array;
+    require(requests.size()==4 && sections.size()==2, "wrong PA section count at Mg boundary");
+    for(unsigned i=0;i<2;++i) {
+        const auto& error=requests[2*i].object.at("error").text;
+        const auto& exit=sections[i].object.at("exit_state").object;
+        require(error.find("923")!=std::string::npos && error.find("Mg(L)")!=std::string::npos &&
+                requests[2*i+1].object.at("section_index").number==i &&
+                std::abs(exit.at("pressure_Pa").number-(i?190000.:150000.))<1.e-6,
+                "GUI reassigned a section across the Mg phase boundary");
+    }
+    check(window,2215,false);
+    const auto text=read_text(window,2216);
+    require(text.find(L"PA=0.02")!=std::wstring::npos && text.find(L"Mg(cr)")!=std::wstring::npos &&
+            text.find(L"923 \u041a")!=std::wstring::npos && IsWindowEnabled(control(window,2214)),
+            "Mg boundary missing in the text report");
+    check(window,2215,true);
+    const auto restored=read_report_json(read_text(window,2216));
+    require(restored.object.at("points").array.at(0).object.at("nozzle").object.at("sections").array.size()==2,
+            "changing formats discarded the warmer PA sections");
+    const auto oxide=run(L"<Noion>P=.2,T=3000,FOTH=1.5,1.05,2,(70%Ar),(30%Al2O3);");
+    const auto& ratios=oxide.object.at("nozzle_condition_results").array;
+    require(ratios.size()==3 && ratios[0].object.at("error").text.find("2327")!=std::string::npos &&
+            ratios[1].object.at("section_index").number==0 &&
+            ratios[2].object.at("error").text.find("Al2O3(L)")!=std::string::npos,
+            "GUI lost the middle FOTH section or an oxide diagnostic");
+    const auto sodium=run(L"<Noion>P=.2,T=1000,DOTH=KP,1.05,1.5,2,(90%Ar),(10%Na);");
+    const auto& exits=sodium.object.at("nozzle").object.at("sections").array;
+    require(exits.size()==4 &&
+            std::abs(exits.back().object.at("exit_state").object.at("temperature_K").number-548.114)<.01,
+            "GUI lost the verified DOTH outlet");
+    const auto& warnings=exits.back().object.at("warnings").array;
+    require(std::any_of(warnings.begin(),warnings.end(),[](const auto& w) {
+        return w.text.find("Na2")!=std::string::npos && w.text.find("1000")!=std::string::npos;
+    }), "GUI omitted the verified Na2 join");
+}
+
 void write_fixture(TestSandbox& sandbox, const std::filesystem::path& path, const std::string& bytes) {
     sandbox.reserve_file(path);
     std::ofstream out(path, std::ios::binary);
@@ -737,6 +790,7 @@ int wmain(int argc, wchar_t** argv) {
                     report.find(L"VARX \u043f\u0440\u043e\u0447\u0438\u0442\u0430\u043d\u043e \u043a\u0430\u043a VARIANT")!=std::wstring::npos,
                     "GUI lost a Frex exit or an Incomp diagnostic with extended job labels");
         }
+        check_condensed_outlets(search.window);
         // Long request: verify the message loop stays responsive, cancellation,
         // repeated starts and edits do not publish stale output.
         set_text(search.window,2209,L"");
