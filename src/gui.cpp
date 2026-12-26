@@ -549,7 +549,10 @@ void calculate_state(HWND window) {
         if(!direct_temperature && !auto_range) {
             opts.t_min=field_number(window,state_min_id); opts.t_max=field_number(window,state_max_id);
             if(opts.t_min<=0 || opts.t_min>=opts.t_max) throw std::runtime_error("Неверные границы температуры");
-            opts.temperature_bounds_explicit=state_temperature_bounds_edited;
+            // An unchecked WS auto-range uses both visible limits, even
+            // when the user kept 1000..4000 K. Otherwise an installed
+            // catalog could be skipped until a limit was edited.
+            opts.temperature_bounds_explicit=state_temperature_bounds_edited || (job.shock && job.shock_velocity_m_s);
         }
         opts.shock_temperature_auto=auto_range && job.shock && bool(job.shock_velocity_m_s);
         opts.uv_temperature_auto=auto_range && job.uv && !job.shock;

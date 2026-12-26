@@ -148,6 +148,20 @@ void check_file_imports(HDESK desktop, HWND window, const std::filesystem::path&
             he_point.at("candidates").array.size() == 1 && he_point.at("candidates").array.at(0).text == "He",
             "file argument lost the CP866 text or automatic helium result");
 
+    // Unedited fields still bound WS when the automatic range is off.
+    // The Incomp condensate requires the same segmented search as the CLI.
+    set_text(window,2210,L"<Noion<Shock<Incomp>P=.1,I=600,V=2.5,WS=500,[Ar]=1;\r\n"
+                          L"K*Ar,200,6000,-90,5,0,0,0,0,0,0;\r\nEND");
+    require(send(control(window,2222),BM_GETCHECK,0,0)==BST_UNCHECKED,"unexpected automatic WS range");
+    calculate(window);
+    const auto bounded=read_report_json(read_text(window,2216));
+    const auto& wave=bounded.object.at("points").array.at(0).object;
+    require(wave.count("shock_segment_search") && wave.count("result"),"GUI skipped bounded WS search");
+    const auto& range=wave.at("shock_segment_search").object.at("range_K").array;
+    require(range.size()==2 && range[0].number==1000 && range[1].number==4000 &&
+            std::abs(wave.at("result").object.at("tp_result").object.at("temperature_K").number-2354.775)<.01,
+            "GUI did not use unedited WS search bounds");
+
     // The following file has a specified temperature. Settings left in the
     // search controls from a previous job must not prevent that file opening
     // and calculating normally.
