@@ -2026,6 +2026,26 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
             assert manual[0]["result"] == hot["result"]
             assert "Проверенный интервал" not in job(hint_series, *bounds, "--dos-output").stdout.decode("utf-8")
 
+    # A compatible condensed phase can change table inside the defaults.
+    # A successful local rerun must stay a point-scoped hint on NASA.
+    mx_feed = ",FUEL=(K1Na[-500]),OX=(O2Ar),ALPHA=.1,MX1=k*Na,k*K;"
+    mx_series = "<Noion>P=.1,I=2382.08,2597.13" + mx_feed
+    original = parsed(job(mx_series), 3)
+    bounded = parsed(job(mx_series, "--t-min", "1000", "--t-max", "4000"), 3)
+    assert len(original["points"]) == len(bounded["points"]) == 2
+    assert any("Использовано заданное I" in w for w in original["warnings"])
+    for p, fixed_bounds, h, expected in zip(original["points"], bounded["points"],
+                                              (2382.08,2597.13), (1100.061,1208.487)):
+        assert "temperature_hint" not in fixed_bounds and p["status"] == fixed_bounds["status"] == "error"
+        assert p["error"] == fixed_bounds["error"] and not p.get("result")
+        hint = p["temperature_hint"]
+        assert hint["scope"] == "point" and not hint["nasa_fallback"]
+        lo, hi = hint["range_K"]
+        assert 1023 < lo < hint["temperature_K"] < hi < 1243 and abs(hint["temperature_K"]-expected)<.01
+        one = parsed(job(f"<Noion>P=.1,I={h}" + mx_feed, "--t-min", str(lo), "--t-max", str(hi)), 0)
+        assert one["points"][0]["result"]["tp_result"]["temperature_K"] == hint["temperature_K"]
+    assert job(mx_series, "--dos-output").stdout.decode("utf-8").count("Проверенный интервал только для этой точки") == 2
+
     # NoSol with a gas-only mixture still needs a verified range for each
     # failed energy point. Keep the requested pressure and composition order.
     nosol_hint = "<Noion<NoSol>P=.2,.3,I=850,900,(50%Ar[850]),(50%He);"

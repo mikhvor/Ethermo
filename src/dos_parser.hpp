@@ -14,7 +14,11 @@ inline constexpr std::size_t dos_source_limit=1024*1024;
 struct AstraBasIndex;
 // Only the auto-selection case where a compatible species has data for
 // part, but not all, of a requested temperature range.
-struct PartialCoverageError : std::runtime_error { using std::runtime_error::runtime_error; };
+struct PartialCoverageError : std::runtime_error {
+    using std::runtime_error::runtime_error;
+    // Sorted, distinct fit boundaries from the actual candidate selection.
+    std::vector<double> interior_K;
+};
 // A required carrier is absent in this part of an ionized catalog.
 struct IonCoverageError : std::runtime_error { using std::runtime_error::runtime_error; };
 inline constexpr const char* automatic_hp_warning = "Automatic HP selection excludes gas species and condensed phases with no thermodynamic data in the temperature bracket; results depend on the available data.";

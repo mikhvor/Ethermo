@@ -4076,6 +4076,33 @@ struct TemperatureChecks {
     std::map<size_t,Range> preferred_uv;
     // A pressure or charge bracket failure is not a temperature miss.
     std::set<size_t> mx_temperature_misses;
+    // Only the affected feeds may use a narrower NASA interval. Keep the
+    // normal full-range failure until a complete rerun verifies a hint.
+    std::map<Range,std::set<size_t>> mx_subranges;
+    std::vector<Range> mx_trials;
+    void collect_mx(size_t index,const std::vector<double>& boundaries,const DosOptions& opts) {
+        if(opts.temperature_bounds_explicit || opts.t_min!=DosOptions{}.t_min || opts.t_max!=DosOptions{}.t_max)return;
+        const auto add=[&](double lo,double hi) {
+            if(!(lo<hi) || (lo==opts.t_min && hi==opts.t_max))return;
+            const auto [it,inserted]=mx_subranges.try_emplace(Range{lo,hi});
+            if(inserted)mx_trials.push_back(it->first);
+            it->second.insert(index);
+        };
+        // Prefer whole kelvins. Fall back to the full open interval for
+        // roots within a fraction of a kelvin of a table boundary.
+        for(bool precise:{false,true}) {
+            double left=opts.t_min;
+            for(size_t n=0;n<=boundaries.size();++n) {
+                const double right=n<boundaries.size()?boundaries[n]:opts.t_max;
+                if(left<right && left>=opts.t_min && right<=opts.t_max) {
+                    if(precise)add(std::nextafter(left,right),std::nextafter(right,left));
+                    else add(left==opts.t_min?left:std::floor(left)+1,
+                             right==opts.t_max?right:std::ceil(right)-1);
+                }
+                left=right;
+            }
+        }
+    }
     bool priority_retry{},segment_retry{};
     void collect(const SegmentExecution& search) {
         const DosOptions defaults;
@@ -4109,6 +4136,8 @@ struct TemperatureChecks {
     bool pending(const DosPoint& p,const DosOptions* trial=nullptr) const {
         if(p.skipped || p.temperature_hint || p.alternative_count() || p.error.empty())return false;
         if(trial) {
+            const auto mx=mx_subranges.find({trial->t_min,trial->t_max});
+            if(mx!=mx_subranges.end())return mx->second.count(p.index)!=0;
             const auto first=preferred_uv.find(p.index);
             const bool match=first!=preferred_uv.end() && first->second==Range{trial->t_min,trial->t_max};
             if(priority_retry)return match;
@@ -5297,8 +5326,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
     const bool segmented_chamber=job.hp && has_nozzle &&
         ((job.frozen_nozzle && (automatic || opts.temperature_bounds_explicit) && &data==&nasa_species()) ||
          (job.astra_overlay_database && automatic));
-    bool shared_partial=false;
-    std::string partial_reason;
+    std::optional<PartialCoverageError> shared_partial;
     std::vector<std::size_t> partial_indices;
     std::vector<std::size_t> uv_auto_indices;
     TemperatureChecks hot;
@@ -5335,7 +5363,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 result.warnings.push_back("MX: подбор веществ прерван до расчёта первой точки.");
             } catch(const PartialCoverageError& e) {
                 if(!(job.hp||job.uv||job.ps||job.vs))throw;
-                shared_partial=true;partial_reason=e.what();
+                shared_partial=e;
             }
         }
         if(mx_variable_gases.empty() && !mx_selection_stop && !ws_auto && !(shared_partial && segmented_chamber))
@@ -5744,7 +5772,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 }
             }
             bool split_chamber=shared_partial && segmented_chamber;
-            if(shared_partial && !split_chamber)throw PartialCoverageError(partial_reason);
+            if(shared_partial && !split_chamber)throw *shared_partial;
             const bool select_per_point=automatic && !automatic_shock_ps && !interval_selection && (!(job.hp||job.uv||job.ps||job.vs) || !job.fuel_points.empty() || !job.composition_points.empty());
             // A second composition may keep Ion enabled for the whole grid.
             // An electron alone cannot form a gas in a neutral pure phase.
@@ -6786,7 +6814,11 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             point.error=e.what();
         } catch(const PartialCoverageError& e) {
             ws_coverage_failure=ws_auto;
-            if(has_mx && !checks.original)checks.mx_temperature_misses.insert(i);
+            if(has_mx && !checks.original) {
+                checks.mx_temperature_misses.insert(i);
+                if(automatic && !empirical_mx && !user_astra && &data==&nasa_species())
+                    checks.collect_mx(i,e.interior_K,opts);
+            }
             if(has_nozzle && (point.nozzle_condition_requests.empty() || point.nozzle_sections.empty()))point.output.reset();
             if(phase_search || (automatic && (job.hp||job.uv||job.ps||job.vs))) {
                 point.error=(ws_auto || uv_auto || empirical_inverse)?e.what():"Неполное покрытие данных; подробности в предупреждениях.";
@@ -7175,6 +7207,10 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
         result.warnings.push_back("Сегментный поиск для сопла и ударной волны пока недоступен.");
     } else if(!partial_indices.empty()) {
         for(const auto& diagnostic:coverage_diagnostics)result.warnings.push_back(diagnostic);
+        if(!checks.mx_subranges.empty()) {
+            result.warnings.push_back("MX. Для части точек данные NASA не покрывают весь интервал. Подсказки относятся только к проверенным участкам.");
+            return result;
+        }
         using TPFunction=Result(*)(const Request&,const std::vector<Species>&);
         using HPFunction=HPResult(*)(const HPRequest&,const std::vector<Species>&);
         const auto tp=solvers.tp.target<TPFunction>();const auto hp=solvers.hp.target<HPFunction>();
@@ -7268,7 +7304,7 @@ static void suggest_temperature_ranges(DosResult& result,const DosJob& job,const
             }
         }
     }
-    std::vector<std::pair<double,double>> trials;
+    std::vector<std::pair<double,double>> trials=checks.mx_trials;
     const auto alkali=nosol_equilibrium && job.nosol_catalog && result.job.local_astra_catalog_source=="ASTRA.BAS"
         ? std::optional{nosol_alkali_bounds(*job.nosol_catalog)} : std::nullopt;
     const bool nosol_nasa_ions=nosol_equilibrium && job.ionized && &data==&nasa_species() &&
@@ -7399,8 +7435,10 @@ static void suggest_temperature_ranges(DosResult& result,const DosJob& job,const
                 const auto* state=solved_inverse_state(point);
                 if(!state)continue;
                 const double t=state->temperature_K;
-                if(!(t>=retry.t_min && t<=retry.t_max) || (t>=opts.t_min && t<=opts.t_max))continue;
+                const bool narrower=checks.mx_subranges.count({lo,hi})!=0;
+                if(!(t>=retry.t_min && t<=retry.t_max) || (!narrower && t>=opts.t_min && t<=opts.t_max))continue;
                 auto& original=result.points[point.index];
+                if(narrower)original.warnings.push_back("MX. Решение проверено на более узком участке NASA. Другие участки могут содержать решения.");
                 if(nosol_nasa_retry && original.catalog!=DosPoint::Catalog::nasa)continue;
                 const bool overlay_switch=result.job.astra_overlay_database && original.incomp_bas && !point.incomp_bas;
                 auto& hint=original.temperature_hint.emplace(DosPoint::TemperatureHint{lo,hi,t,fallback || overlay_switch,{}});

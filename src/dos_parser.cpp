@@ -631,8 +631,10 @@ static std::vector<std::string> select_candidates(const ElementVector& atoms, do
         if(boundaries.empty())append("none");
         bool first=true;for(double boundary:boundaries){checkpoint();if(!first)append(", ");append(number(boundary));first=false;}
         append(". Intervals include their endpoints; multiple phases may apply at a boundary. Data coverage does not guarantee convergence, physical validity or a root. Species outside a narrowed bracket are not assessed.");
-        if(truncated)throw PartialCoverageError(std::string(strict_gas_coverage?"Automatic WS":"Automatic HP/UV")+" cannot assess compatible species across the full bracket; complete data diagnostic exceeds 16384 bytes ("+std::to_string(partial.size())+" partially covered records). Narrow the bracket to inspect the data; no equilibrium was calculated.");
-        throw PartialCoverageError(message);
+        if(truncated)message=std::string(strict_gas_coverage?"Automatic WS":"Automatic HP/UV")+" cannot assess compatible species across the full bracket; complete data diagnostic exceeds 16384 bytes ("+std::to_string(partial.size())+" partially covered records). Narrow the bracket to inspect the data; no equilibrium was calculated.";
+        PartialCoverageError failure(message);
+        failure.interior_K.assign(boundaries.begin(),boundaries.end());
+        throw failure;
     }
     if(names.empty()) throw std::runtime_error("No compatible species with data across the temperature range");
     return names;
