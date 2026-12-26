@@ -4576,6 +4576,8 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     # The high-energy solution is visible alongside the entire local search.
     ws_high="<Shock>P=.01,I=.1,V=.085,WS=8000,(80%N2),(20%O2);"
     ws_local=parsed(job(ws_high),3)
+    assert ws_local["thermodynamic_data"]["kind"] == "NASA9_pinned"
+    assert any("нет ASTRA.BAS" in w and "NASA" in w for w in ws_local["warnings"])
     assert ws_local["status"]=="partial" and ws_local["points"][0]["status"]=="partial"
     analysis=ws_local["points"][0]["shock_segment_search"]
     assert analysis["complete"] is False and analysis["unchecked_boundaries_K"]

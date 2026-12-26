@@ -2990,6 +2990,7 @@ void validate_bas_snapshot(const DosJob& job, const std::vector<Species>& snapsh
     const bool incomp=job.incomp_base && &snapshot==&job.incomp_base->rows;
     const auto inventories=incomp ? incomp_bas_inventories(job) : job.mx_catalog ? mx_bas_inventories(job) :
         job.nosol_catalog ? nosol_bas_inventories(job) :
+        job.shock_catalog ? shock_bas_inventories(job) :
         job.inverse_bas_species ? inverse_bas_inventories(job) : ionized_bas_inventories(job);
     if (inventories.empty()) throw std::runtime_error("ASTRA.BAS: unsupported job for grouped catalog");
     const auto* index=incomp ? job.incomp_base->index.get() :
@@ -4272,9 +4273,21 @@ static void suggest_temperature_ranges(DosResult&,const DosJob&,const DosOptions
         const std::vector<Species>&,const CommandSolvers&,const std::shared_ptr<CancellationState>&,
         TemperatureChecks&,bool hot_only=false);
 
+// A locally verified root (including multiple alternatives) must survive
+// even if a different temperature band failed or could not be searched.
+static bool shock_solution(const DosPoint& p) {
+    if(p.shock_result || !p.shock_candidates.empty())return true;
+    if(!p.shock_segment_search)return false;
+    const auto& attempts=p.shock_segment_search->attempts;
+    return std::any_of(attempts.begin(),attempts.end(),[](const auto& a) {
+        return a.status==ShockSegmentStatus::found && a.result;
+    });
+}
+
 static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const std::vector<Species>& supplied_data,
         const CommandSolvers& solvers,std::shared_ptr<CancellationState> cancellation,TemperatureChecks& checks,
-        const NoSolSource* liquid_source=nullptr,std::optional<std::array<double,2>> shock_limits={}) {
+        const NoSolSource* liquid_source=nullptr,std::optional<std::array<double,2>> shock_limits={},
+        const DosResult* primary_shocks=nullptr) {
     const bool nosol_from_nasa=liquid_source && liquid_source->nasa;
     const bool nosol_from_bas=liquid_source && liquid_source->bas;
     CalculationBudget external_budget(checks.deadline, {}, cancellation);
@@ -4382,14 +4395,14 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
     // target of an ordinary private-table temperature search.
     const bool table_shock=job.shock && user_astra;
     // Explicit WS bounds restrict the temperature search, not automatic
-    // pressure and phase selection in an Incomp END overlay.
-    const bool bounded_overlay_ws=job.shock && job.shock_velocity_m_s && job.astra_overlay_database &&
+    // pressure and phase selection in an Incomp END overlay or BAS.
+    const bool bounded_catalog_ws=job.shock && job.shock_velocity_m_s && (job.astra_overlay_database || job.shock_catalog) &&
                                   opts.temperature_bounds_explicit && opts.candidates.empty();
     const bool table_nozzle=astra_table_nozzle(job);
     const bool table_flow=table_shock || table_nozzle;
     // Private Shock compiles one gas catalog. Positive ALPHA values keep
     // both reactants, whereas a single N row stores its atoms on the row.
-    const auto& flow_elements=table_shock && !job.composition_points.empty() && job.composition_points.front().elements
+    const auto& flow_elements=(table_shock || job.shock_catalog) && !job.composition_points.empty() && job.composition_points.front().elements
         ? *job.composition_points.front().elements : job.elements;
     const bool inverse_table=user_astra && !table_flow && (job.hp || job.uv || job.ps || job.vs);
     const bool inverse_overlay_mx=inverse_table && job.astra_overlay_database && !job.mixtures.empty();
@@ -4670,7 +4683,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                         if(row.condensed && dos_species_compatible(row.atoms,flow_elements) &&
                            !(overlay && table_nozzle && opts.candidates.empty()) &&
                            !(overlay && table_shock && opts.candidates.empty() &&
-                             (job.shock_final_pressure_MPa || opts.shock_temperature_auto || bounded_overlay_ws)))
+                             (job.shock_final_pressure_MPa || opts.shock_temperature_auto || bounded_catalog_ws)))
                             throw std::runtime_error(std::string(table_shock?"Shock":"Сопло")+
                                 (overlay ? ": Incomp END" : ": частная таблица")+
                                 " содержит совместимый конденсат "+row.name+".");
@@ -4991,7 +5004,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             });
         })));
     const bool interval_selection=(inverse_table && !inverse_overlay_mx) || nosol_segments;
-    const bool ws_auto=bounded_overlay_ws ||
+    const bool ws_auto=bounded_catalog_ws ||
                        (opts.shock_temperature_auto && job.shock && job.shock_velocity_m_s && opts.candidates.empty());
     if(opts.shock_temperature_auto && !ws_auto) throw std::runtime_error("Автодиапазон доступен только для WS с автоматическим подбором веществ");
     // User tables implement their own extended search with the original
@@ -5109,7 +5122,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
     // earlier failures must not receive another five seconds.
     if(uv_auto)checks.deadline=overall_deadline;
     const auto special_budget=(job.shock || has_nozzle || uv_auto)
-        ? std::make_unique<CalculationBudget>(overall_deadline, CalculationBudget::Now{}, cancellation) : nullptr;
+        ? std::make_unique<CalculationBudget>(job.shock ? (std::min)(overall_deadline,checks.deadline) : overall_deadline,
+                                              CalculationBudget::Now{}, cancellation) : nullptr;
     const CalculationBudget* selection_budget=mx_budget ? mx_budget.get() : special_budget ? special_budget.get() : &external_budget;
     const auto pure_ps_budget=(!has_mx && job.ps && job.fixed_species.empty())
         ? std::make_unique<CalculationBudget>((std::min)(checks.deadline,CalculationBudget::Clock::now()+std::chrono::seconds(5)), CalculationBudget::Now{}, cancellation) : nullptr;
@@ -5244,13 +5258,15 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
     const auto& selection=filter_catalog ? selection_data : data;
     const auto mx_variable_gases=inverse_overlay_mx ?
         astra_catalog->segmented_gases(data,selection_min,selection_max) : std::vector<std::string>{};
-    const auto ws_range=[&](const ElementVector& feed,const CalculationBudget& budget) {
-        if(bounded_overlay_ws)return std::array<double,2>{opts.t_min,opts.t_max};
+    const auto shock_gas_range=[&](const ElementVector& feed,const CalculationBudget& budget) {
+        if(bounded_catalog_ws)return std::array<double,2>{opts.t_min,opts.t_max};
         double lo=std::numeric_limits<double>::infinity(),hi=0;
         for(const auto& species:selection) {
             budget.checkpoint();
-            if(species.synthetic || species.condensed || (!job.ionized && species.charge!=0) ||
-               !dos_species_compatible(species.atoms,feed) ||
+            // The implicit ASTRA electron is valid up to 100000 K, but
+            // cannot by itself supply any of the feed elements.
+            if(species.synthetic || species.condensed || (job.shock_catalog && species.name=="e-") ||
+               (!job.ionized && species.charge!=0) || !dos_species_compatible(species.atoms,feed) ||
                std::find(removed.begin(),removed.end(),species.name)!=removed.end())continue;
             for(const auto& interval:species.intervals) {
                 if(!std::isfinite(interval.minimum_K) || !std::isfinite(interval.maximum_K) ||
@@ -5266,11 +5282,11 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
         if(!std::isfinite(lo) || !(hi>lo))throw std::runtime_error("WS: нет температурного диапазона газовых данных");
         return std::array<double,2>{lo,hi};
     };
-    if(table_shock && ws_auto && !bounded_overlay_ws) {
+    if((table_shock || job.shock_catalog) && ws_auto && !bounded_catalog_ws) {
         // A private table can lie entirely outside the default bracket.
         // Select, validate and solve over the same gas range. Partial
         // coverage is handled by the interval planner below.
-        const auto bounds=ws_range(flow_elements,*special_budget);
+        const auto bounds=shock_gas_range(flow_elements,*special_budget);
         selection_min=opts.t_min=result.options.t_min=bounds[0];
         selection_max=opts.t_max=result.options.t_max=bounds[1];
     }
@@ -5391,6 +5407,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
         prepare_segments();
     bool series_interrupted=false;
     for(size_t i=0;i<layout.count;++i) {
+        if(primary_shocks && shock_solution(primary_shocks->points.at(i)))continue;
         if(checks.original) {
             if(CalculationBudget::Clock::now()>=checks.deadline)break;
             if(!checks.pending(checks.original->points.at(i),&opts))continue;
@@ -5710,7 +5727,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 // Decide whether the whole known gas range is covered before
                 // attempting a direct calculation. A failed direct solve must
                 // never be reinterpreted as a reason to change phase sets.
-                const auto [lo,hi]=ws_range(free_elements,*active_budget);
+                const auto [lo,hi]=shock_gas_range(free_elements,*active_budget);
                 auto coverage=automatic_ws_gas_candidates(free_elements,lo,hi,job.ionized,selection,result.excluded_species,active_budget,data);
                 apply_exclusions(coverage);
                 // Even with complete gas coverage, an available condensed
@@ -5939,7 +5956,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 };
                 if(job.shock_velocity_m_s) {
                     request.allow_expansion_edges=ws_auto;
-                    request.refine_energy_edges=bounded_overlay_ws;
+                    request.refine_energy_edges=bounded_catalog_ws;
                     point.shock_pressure_trace=std::make_shared<ShockPressureTrace>();
                     auto velocity=solve_shock_velocity_auto_strict(request,*job.shock_velocity_m_s,data,*point.shock_pressure_trace);
                     verify_private(velocity.state);
@@ -5953,7 +5970,14 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     if(automatic_shock_ps) {
                         const bool extend=!opts.temperature_bounds_explicit && opts.t_min==DosOptions{}.t_min &&
                                           opts.t_max==DosOptions{}.t_max;
-                        auto scan=search_shock_ps(request,extend,removed,data,*active_budget,shock_limits);
+                        auto limits=shock_limits;
+                        if(extend && job.shock_catalog && job.ionized) {
+                            // Extend the default bracket only as far as the
+                            // gas data, independently of the electron fit.
+                            const auto gas_bounds=shock_gas_range(point_elements,*active_budget);
+                            limits=std::array<double,2>{(std::min)(opts.t_min,gas_bounds[0]),(std::max)(opts.t_max,gas_bounds[1])};
+                        }
+                        auto scan=search_shock_ps(request,extend,removed,data,*active_budget,limits);
                         point.warnings.insert(point.warnings.end(),scan.warnings.begin(),scan.warnings.end());
                         active_budget->checkpoint();
                         if(scan.roots.empty())throw std::runtime_error("Shock PS: решение по энергии в проверенных интервалах не найдено.");
@@ -6753,7 +6777,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
         } catch(const ShockFitDiscontinuity& e) {
             // Complete coverage can still conceal a jump between two
             // adjacent private fits. Never bisect WS across that jump.
-            ws_coverage_failure=ws_auto && table_shock;
+            ws_coverage_failure=ws_auto && (table_shock || job.shock_catalog);
             if(ws_coverage_failure)point.shock_pressure_trace.reset();
             point.error=e.what();
         } catch(const PartialCoverageError& e) {
@@ -6789,11 +6813,11 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             const auto& point_elements=*prepared.elements;
             const auto free_elements=inventory_for(point_elements).free;
             try {
-                const auto [lo,hi]=ws_range(free_elements,*active_budget);
+                const auto [lo,hi]=shock_gas_range(free_elements,*active_budget);
                 ShockRequest request{prepared.p*1e6,prepared.h*1000,prepared.v,0,lo,hi,point_elements,{},job.ionized,active_budget};
                 request.allow_condensed=true;
                 request.allow_expansion_edges=true;
-                request.refine_energy_edges=bounded_overlay_ws;
+                request.refine_energy_edges=bounded_catalog_ws;
                 request.require_complete_gases=table_shock;
                 request.allow_negligible_traces=automatic;
                 request.trace_probes=&shock_traces;
@@ -6827,7 +6851,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 }))point.warnings.push_back("WS: пропущены участки, где нет данных для части подходящих газов таблицы.");
                 if(std::any_of(diagnostic.attempts.begin(),diagnostic.attempts.end(),[](const auto& a) {
                     return a.status==ShockSegmentStatus::velocity_unbracketed;
-                })) point.warnings.push_back(bounded_overlay_ws ?
+                })) point.warnings.push_back(bounded_catalog_ws ?
                     "WS. На части температурных участков пробы давления не охватили заданный перепад скорости. Между пробами возможны другие решения." :
                     "WS: на части температурных участков 33 пробы давления не охватили заданный перепад скорости. Между пробами возможны другие решения.");
                 if(std::any_of(diagnostic.attempts.begin(),diagnostic.attempts.end(),[](const auto& a) {
@@ -6949,6 +6973,10 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
         result.warnings.push_back("Для расчёта ионизации используются ионы и электрон из таблицы задания. Неидеальность плазмы не учитывается.");
     else if(uses_ions && job.astra_overlay_database)
         result.warnings.push_back("Набор ионов ограничен доступными данными. Неидеальность плазмы не учитывается.");
+    else if(uses_ions && job.shock_catalog) {
+        result.implicit_astra_electron=true;
+        result.warnings.push_back("Shock. Для ионизации по ASTRA.BAS используется электрон ASTRA.4/pc. Неидеальность плазмы не учитывается.");
+    }
     else if(uses_ions && !ion_bas && !inverse_bas && !job.mx_catalog &&
             (!nosol_from_bas || !liquid_source->nasa_points.empty())) result.warnings.push_back("Ionized ideal-gas model uses a limited NASA9 ion catalog; missing ions and nonideal plasma effects are not included.");
     if(automatic && (automatic_shock_ps || interval_selection || !(job.hp||job.uv||job.ps||job.vs) || !job.fuel_points.empty() || !job.composition_points.empty()) && !result.points.empty()) {
@@ -6958,7 +6986,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
     // A gas-only selection cannot describe the candidates of WS segments.
     if(ws_auto && std::any_of(result.points.begin(),result.points.end(),[](const auto& p){return bool(p.shock_segment_search);})) {
         result.options.candidates.clear();
-        result.warnings.push_back(bounded_overlay_ws ?
+        result.warnings.push_back(bounded_catalog_ws ?
             "WS. Поиск ограничен заданным диапазоном температур. Точные границы участков не проверены." :
             "WS: локальный поиск по диапазону данных газов; точные границы и область вне базы не проверены.");
     }
@@ -7409,6 +7437,93 @@ static void suggest_temperature_ranges(DosResult& result,const DosJob& job,const
         result.warnings.push_back("Истекло время дополнительного поиска температур. Интервалы проверены не для всех точек.");
 }
 
+// Both passes use a single installed snapshot and share the original
+// Shock deadline. Never combine fits from the two sources within a state.
+static DosResult execute_local_shock(const DosJob& input,const DosOptions& opts,
+        const CommandSolvers& solvers,const std::shared_ptr<CancellationState>& cancellation) {
+    const auto& catalog=*input.shock_catalog;
+    TemperatureChecks checks;
+    checks.deadline=CalculationBudget::Clock::now()+std::chrono::seconds(input.shock_velocity_m_s?30:5);
+    CalculationBudget budget(checks.deadline,{},cancellation);
+    budget.checkpoint();
+    DosJob local=input;
+    local.local_astra_index=catalog.index;
+    validate_bas_snapshot(local,catalog.species);
+    local.local_astra_catalog_source="ASTRA.BAS";
+    local.local_astra_catalog_sha256=catalog.sha256;
+    local.inactive_bas_exclusions=catalog.inactive_exclusions;
+    local.warnings.insert(local.warnings.end(),catalog.warnings.begin(),catalog.warnings.end());
+    if(auto filtered=skip_missing_gases(local,nasa_species(),&budget,catalog.species))
+        local=std::move(*filtered);
+
+    // Re-resolve the original DEL list for NASA, including inactive gases.
+    const auto nasa_pass=[&](const DosResult* primary) {
+        DosJob nasa=input;
+        nasa.shock_catalog.reset();
+        return execute_dos_pass(nasa,opts,nasa_species(),solvers,cancellation,checks,nullptr,{},primary);
+    };
+    DosResult result;
+    try {
+        result=execute_dos_pass(local,opts,catalog.species,solvers,cancellation,checks);
+    } catch(const std::runtime_error& e) {
+        const auto initial=std::string("Shock. ASTRA.BAS недоступна для этих условий. ")+e.what();
+        try {
+            auto other=nasa_pass(nullptr);
+            other.warnings.push_back(initial+" Использована встроенная база NASA. Результаты могут отличаться от DOSBox.");
+            return other;
+        } catch(const std::runtime_error& retry) {
+            throw std::runtime_error(initial+" Повторный расчёт по NASA невозможен. "+retry.what());
+        }
+    }
+    for(auto& p:result.points)if(!p.skipped)p.catalog=DosPoint::Catalog::bas;
+    result.thermodynamic_data={local_bas_kind,std::nullopt,std::nullopt};
+    if(result.status=="complete")result.status="partial";
+    result.warnings.push_back("Shock. Использована установленная ASTRA.BAS. Полная эквивалентность DOSBox не подтверждена.");
+    result.warnings.push_back(bas_phase_warning(catalog.species,result));
+    if((cancellation && cancellation->cancelled()) || CalculationBudget::Clock::now()>=checks.deadline ||
+       std::all_of(result.points.begin(),result.points.end(),shock_solution))return result;
+
+    DosResult other;
+    try {other=nasa_pass(&result);}
+    catch(const CalculationCancelled& e) {
+        result.warnings.push_back(std::string("Shock. Проверка по NASA прервана. ")+e.what());
+        return result;
+    } catch(const std::runtime_error& e) {
+        result.warnings.push_back(std::string("Shock. Повторный расчёт по NASA невозможен. ")+e.what());
+        return result;
+    }
+    const std::string fallback="Shock. В ASTRA.BAS решение не найдено. Использована встроенная база NASA. Результаты могут отличаться от DOSBox.";
+    if(other.points.size()==result.points.size() && std::all_of(other.points.begin(),other.points.end(),shock_solution)) {
+        other.warnings.push_back(fallback);
+        return other;
+    }
+    bool mixed=false;
+    for(auto& retry:other.points) {
+        auto& p=result.points.at(retry.index);
+        if(shock_solution(p))continue;
+        if(!shock_solution(retry)) {
+            p.warnings.push_back("Shock. Дополнительная проверка по NASA не дала решения. "+retry.error);
+            continue;
+        }
+        retry.catalog=DosPoint::Catalog::nasa;
+        retry.warnings.push_back(fallback);
+        p=std::move(retry);
+        mixed=true;
+    }
+    if(mixed) {
+        result.status="partial";
+        result.options.candidates.clear();
+        result.thermodynamic_data=thermodynamic_data_provenance(nasa_species());
+        result.thermodynamic_data.kind=ion_bas_kind;
+        result.condensed_molar_mass_kg.insert(other.condensed_molar_mass_kg.begin(),other.condensed_molar_mass_kg.end());
+        for(const auto& message:other.warnings)
+            if(std::find(result.warnings.begin(),result.warnings.end(),message)==result.warnings.end())
+                result.warnings.push_back("В точках NASA. "+message);
+        if(local.ionized)result.warnings.push_back("Shock. В точках с NASA используется электрон NASA9.");
+    }
+    return result;
+}
+
 DosResult execute_dos(const DosJob& job,const DosOptions& requested,const std::vector<Species>& data,
         const CommandSolvers& solvers,std::shared_ptr<CancellationState> cancellation) {
     // Noion removes charged rows before Inbibl/Incomp validates the manual
@@ -7424,6 +7539,11 @@ DosResult execute_dos(const DosJob& job,const DosOptions& requested,const std::v
         if(names.empty())throw std::runtime_error("DEL excludes all available candidate species");
     }
     const auto& opts=filtered ? *filtered : requested;
+    if(job.shock_catalog) {
+        if(!job.shock || !opts.candidates.empty() || &data!=&nasa_species())
+            throw std::runtime_error("Shock: conflicting catalog or manual product list");
+        return execute_local_shock(job,opts,solvers,cancellation);
+    }
     TemperatureChecks checks;
     auto result=execute_dos_pass(job,opts,data,solvers,cancellation,checks);
     suggest_temperature_ranges(result,job,opts,data,solvers,cancellation,checks);
@@ -7618,14 +7738,14 @@ static const char* shock_segment_status(ShockSegmentStatus status) {
     }
     return "unknown";
 }
-static const char* shock_segment_description(ShockSegmentStatus status,bool bounded_overlay_ws) {
+static const char* shock_segment_description(ShockSegmentStatus status,bool bounded_catalog_ws) {
     switch(status) {
     case ShockSegmentStatus::found:return "найдено";
     case ShockSegmentStatus::sampled_unbracketed:
-        if(bounded_overlay_ws)return "для проверенных давлений не найден интервал решения по энергии";
+        if(bounded_catalog_ws)return "для проверенных давлений не найден интервал решения по энергии";
         return "на 33 пробах корень энергии не ограничен; между пробами не исследовано";
     case ShockSegmentStatus::velocity_unbracketed:
-        if(bounded_overlay_ws)return "не найдена пара давлений, охватывающая заданный перепад скорости. Между пробами возможны другие решения";
+        if(bounded_catalog_ws)return "не найдена пара давлений, охватывающая заданный перепад скорости. Между пробами возможны другие решения";
         return "на 33 пробах не найдена пара давлений, охватывающая заданный перепад скорости. Между пробами поиск не проводился";
     case ShockSegmentStatus::failed:return "ошибка";
     case ShockSegmentStatus::unsearched:return "не проверен";
@@ -8615,7 +8735,7 @@ std::string dos_report(const DosResult& r) {
                 for(size_t i=0;i<search.attempts.size();++i) {
                     const auto& a=search.attempts[i];const auto& segment=search.plan->segments[i];
                     o<<"Участок "<<i<<" ("<<segment.lower_K<<", "<<segment.upper_K<<") K: "
-                     <<shock_segment_description(a.status,r.options.temperature_bounds_explicit && r.job.astra_overlay_database)<<'\n';
+                     <<shock_segment_description(a.status,r.options.temperature_bounds_explicit && (r.job.astra_overlay_database || p.catalog==DosPoint::Catalog::bas))<<'\n';
                     if(a.expansion_edges)o<<"Пропущено состояний с расширением на краях сетки: "<<a.expansion_edges<<'\n';
                     o<<"Кандидаты: ";for(const auto& name:a.candidates)o<<name<<' ';o<<"\nНедоступны: ";for(const auto& name:a.unavailable)o<<name<<' ';o<<"\nИсключённые конденсаты: ";for(const auto& name:a.omitted_condensed)o<<name<<' ';o<<'\n';
                     if(!a.error.empty())o<<"Причина: "<<a.error<<'\n';

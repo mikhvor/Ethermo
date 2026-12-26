@@ -621,6 +621,34 @@ static std::shared_ptr<const DosPhaseCatalog> phase_catalog(DosJob& trial,std::v
     return catalog;
 }
 
+std::vector<ElementVector> shock_bas_inventories(const DosJob& job) {
+    if(!supports_shock_grid(job) || job.no_sol || job.astra_user_database || job.astra_overlay_database ||
+       job.astra_user_species || job.installed_astra_overlay || job.ionized_bas_species || job.inverse_bas_species ||
+       job.nosol_catalog || job.mx_catalog || !job.mixtures.empty() || !job.fixed_species.empty())return {};
+    return bas_inventories(job);
+}
+
+static void load_shock_catalog(DosJob& job,const fs::path& file) {
+    const auto feeds=shock_bas_inventories(job);
+    if(feeds.empty())return;
+    const auto fallback=[&](const std::string& reason) {
+        job.warnings.push_back("Shock. "+reason+" Используется встроенная база NASA. Результаты могут отличаться от DOSBox.");
+    };
+    try {
+        const auto path=dos_io_path(file.parent_path().parent_path()/"ASTRA.BAS");
+        if(!catalog_exists(path))return fallback("Рядом с программой нет ASTRA.BAS.");
+        const auto bytes=read_catalog(path);
+        DosJob trial=job;
+        trial.warnings.clear();
+        auto rows=load_bas_rows(trial,bytes,feeds,true);
+        if(rows.empty() || trial.ionized!=job.ionized)
+            return fallback("В ASTRA.BAS нет подходящего набора веществ для заданного режима.");
+        job.shock_catalog=phase_catalog(trial,std::move(rows),bytes);
+    } catch(const std::runtime_error& e) {
+        fallback(std::string("Не удалось загрузить данные ASTRA.BAS. ")+e.what());
+    }
+}
+
 static void load_nosol_catalog(DosJob& job,const fs::path& file,const std::vector<ElementVector>& feeds) {
     const auto fallback=[&](const std::string& reason) {
         job.warnings.push_back("NoSol K/Na: "+reason+" Используется встроенная база NASA. Возможны отличия от DOSBox.");
@@ -966,12 +994,13 @@ void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
     if(!file.empty() && job.astra_overlay_database && !job.installed_astra_overlay)
         return load_incomp_base(job,file);
     if (job.astra_user_database || job.astra_overlay_database || job.astra_user_species ||
-        job.ionized_bas_species || job.inverse_bas_species || job.mx_catalog || job.nosol_catalog) return;
+        job.ionized_bas_species || job.inverse_bas_species || job.mx_catalog || job.nosol_catalog || job.shock_catalog) return;
     if(job.no_sol) {
         const auto feeds=nosol_bas_inventories(job);
         if(!feeds.empty())return load_nosol_catalog(job,file,feeds);
     }
     if(file.empty())return;
+    if(job.shock && !job.no_sol)return load_shock_catalog(job,file);
     if(!job.mixtures.empty())return load_mx_catalog(job,file);
 
     const bool inverse=job.hp || job.uv || job.ps || job.vs;

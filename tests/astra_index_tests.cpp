@@ -5953,6 +5953,65 @@ void check_nosol_alkali(const std::filesystem::path& path) {
     }
 }
 
+void check_shock_bas(const std::filesystem::path& path) {
+    using Catalog=DosPoint::Catalog;
+    const auto run=[&](const std::string& text,DosOptions opts={}) {
+        auto job=parse_dos(text);
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        check(bool(job.shock_catalog),"automatic PS/WS did not select installed ASTRA.BAS");
+        opts.shock_temperature_auto=job.shock_velocity_m_s && !opts.temperature_bounds_explicit;
+        return execute_dos(job,opts,nasa_species());
+    };
+    const auto matches=[](const DosPoint& p,double temperature) {
+        return p.shock_result && p.error.empty() &&
+            std::abs(p.shock_result->tp_result.temperature_K-temperature)<.02;
+    };
+    const auto prefix=std::string("<Noion<Shock>P=.1,I=600,V=2.5,");
+    for(bool ws:{true,false}) {
+        const auto condition=std::string(ws?"WS=500":"PS=.3");
+        const auto al=run(prefix+condition+",(98%Ar),(2%Al),DEL=Al;");
+        const auto& p=al.points.at(0);
+        check(al.status=="partial" && p.catalog==Catalog::bas && al.job.local_astra_catalog_sha256 &&
+              al.excluded_species==std::vector<std::string>{"Al"} && matches(p,ws?2237.897:2153.5) &&
+              amount(p.shock_result->tp_result,"Al(c)")>0 &&
+              p.shock_result->tp_result.gas_only_condensed_volume_ignored,
+              "Shock DEL=Al must retain the BAS condensate");
+        const auto series=run("<Shock<Noion>P=.1,I=600,6000,12000,V=2.5,"+condition+",(80%N2),(20%O2);");
+        const auto& pts=series.points;
+        check(pts.size()==3 && pts[0].catalog==Catalog::bas && pts[1].catalog==Catalog::bas &&
+              pts[2].catalog==Catalog::nasa && warned(pts[2],"NASA") &&
+              matches(pts[0],ws?1162.097:1178.326) && matches(pts[1],ws?4379.299:4030.467) &&
+              matches(pts[2],ws?6629.0:6058.41),"Shock NASA fallback must be confined to the missing state");
+        const auto text=dos_report(series);
+        check(text.find("Термоданные точки — ASTRA.BAS")!=std::string::npos &&
+              text.find("Термоданные точки — NASA9_pinned")!=std::string::npos &&
+              dos_json(series).find("mixed_pinned_nasa_astra_unverified")!=std::string::npos,
+              "mixed Shock sources are missing from the report");
+    }
+    const auto oxygen=run(prefix+"WS=500,(98%Ar),(2%O2),DEL=O,O2;");
+    check(matches(oxygen.points.at(0),1961.85),"Shock BAS oxygen exclusions changed");
+    const auto argon=prefix+"WS=500,(100%Ar);";
+    DosOptions opts;
+    opts.temperature_bounds_explicit=true;
+    opts.t_min=2350;opts.t_max=2360;
+    check(matches(run(argon,opts).points.at(0),2354.778),"BAS WS did not refine a bounded pressure grid");
+    opts.t_min=2600;opts.t_max=2700;
+    const auto missing=run(argon,opts);
+    const auto& failed=missing.points.at(0);
+    check(!failed.shock_result && !failed.error.empty() && failed.catalog==Catalog::bas &&
+          failed.shock_pressure_trace && warned(failed,"NASA") && warned(failed,"unbracketed"),
+          "failed NASA retry lost the original bounded BAS diagnostics");
+    const auto ion=run("<Shock<Ion>P=.1,I=600,V=2.5,WS=500,(80%N2),(20%O2);");
+    check(ion.implicit_astra_electron && ion.options.t_max<100000 && ion.options.t_min>1 &&
+          matches(ion.points.at(0),1162.097) && dos_json(ion).find("NASA9 ion catalog")==std::string::npos,
+          "Shock BAS ion source or temperature limits came from the wrong table");
+    const auto high=run("<Shock<Ion>P=.01,I=.1,V=.085,WS=8000,(80%N2),(20%O2);");
+    check(matches(high.points.at(0),14020.44) && high.thermodynamic_data.kind=="NASA9_pinned" &&
+          !high.implicit_astra_electron && !high.job.local_astra_catalog_sha256 &&
+          dos_json(high).find("Использована встроенная база NASA")!=std::string::npos,
+          "high temperature Shock must switch sources without retaining BAS metadata");
+}
+
 void check_installed(const std::filesystem::path& path) {
     std::ifstream input(path,std::ios::binary);
     check(input.good(),"could not open ASTRA.BAS");
@@ -5963,6 +6022,7 @@ void check_installed(const std::filesystem::path& path) {
     check_isolated_transitions(path,bytes);
     check_nitrate_transitions(path);
     check_nosol_alkali(path);
+    check_shock_bas(path);
     {
         auto job=parse_dos("<Ion>P=.1,T=2500,[Xe]=1,[K]=1,FIX=-1*K-.001,DEL=Xe2;");
         apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");

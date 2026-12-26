@@ -67,7 +67,7 @@ struct DosOverlayFallback {
     std::optional<std::string> sha256;
     std::vector<bool> supported_compositions;
 };
-// Keep the original MX or NoSol rows separate until the requested
+// Keep the original MX, NoSol or Shock rows separate until the requested
 // temperatures are known. A fallback must not retain BAS provenance.
 struct DosPhaseCatalog {
     std::vector<Species> species, inactive_exclusions;
@@ -146,6 +146,7 @@ struct DosJob {
     std::shared_ptr<const AstraBasIndex> local_astra_index;
     std::shared_ptr<const DosMxCatalog> mx_catalog;
     std::shared_ptr<const DosPhaseCatalog> nosol_catalog;
+    std::shared_ptr<const DosPhaseCatalog> shock_catalog;
 };
 bool supports_dos_job_tail(const DosJob&);
 bool ordinary_dos_mode(const DosJob&);
