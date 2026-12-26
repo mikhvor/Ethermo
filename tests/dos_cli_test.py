@@ -7369,6 +7369,21 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
             message = bad.stderr.decode("utf-8")
             assert f"line 2, column {column}: Кириллическая буква «{letter}»" in message, message
             assert "KP латинскими буквами" in message, message
+    for body, token, issue in (
+            ("[Xe]=N0,[Ar]=N1", "N0", "Задайте значения для N0, N1."),
+            ("(n9%He),(N0%Ar),(n9%He)", "n9", "Задайте значения для N0, N9."),
+            ("[Ar]=n\r\n3", "n", "Задайте значения для N3."),
+            ("N4=20, N4=30, [He]=1, N2=50", "N4", "Укажите в составе или уберите из задания N2, N4."),
+            ("N7=50, [He]=n0, [Ar]=N8", "N7",
+             "Задайте значения для N0, N8. Укажите в составе или уберите из задания N7.")):
+        prefix = "VAR=Аргон, T=2000,   "
+        column = len(prefix) + body.index(token) + 1
+        for encoding in ("utf-8-sig", "cp866"):
+            path.write_bytes(("<Noion>P=.2,\r\n" + prefix + body + ";").encode(encoding))
+            bad = invoke(path)
+            assert bad.returncode == 2 and not bad.stdout, bad
+            message = bad.stderr.decode("utf-8")
+            assert f"line 2, column {column}: {issue}" in message, message
     cp866_error = "<Noion> VAR=Я,P=bad,T=300,[H]=2;"
     path.write_bytes(cp866_error.encode("cp866"))
     expected = f"line 1, column {cp866_error.index('bad') + 1}: expected decimal number".encode("ascii")

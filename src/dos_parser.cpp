@@ -1449,6 +1449,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
     ElementVector raw{}; std::vector<ElementVector> formulas; std::vector<double> alphas;
     std::vector<std::optional<double>> nozzle_conditions;
     std::array<std::optional<std::vector<double>>,10> variables{};
+    std::array<std::optional<size_t>,10> first_use{},first_assignment{};
     std::vector<std::pair<size_t,unsigned>> mole_variables;
     std::vector<size_t> exclusion_positions;
     std::map<std::string,unsigned> mx_component_groups;
@@ -1466,9 +1467,11 @@ DosJob Parser::parse(const AstraHeader* catalog) {
                 fail("Элемент "+label+" задан повторно. Оставьте одну запись. Для серии составов задайте переменную, например "+label+"=N0 и N0=1,2.");
             }
             if(peek()=='N' || peek()=='n') {
-                ++pos;
+                const auto start=pos++;
                 if(!digit(peek()))fail("expected N0 through N9 for element amount");
-                mole_variables.emplace_back(*k,static_cast<unsigned>(s[pos++]-'0'));
+                const auto column=static_cast<unsigned>(s[pos++]-'0');
+                if(!first_use[column])first_use[column]=start;
+                mole_variables.emplace_back(*k,column);
                 continue;
             }
             // In ASTRA a numeric list here overwrites a single elemental
@@ -1493,8 +1496,10 @@ DosJob Parser::parse(const AstraHeader* catalog) {
             ws(); std::optional<unsigned> variable;
             if(pos<s.size() && (s[pos]=='N'||s[pos]=='n')) {
                 const size_t saved=pos++;ws();
-                if(pos<s.size() && digit(s[pos]))variable=static_cast<unsigned>(s[pos++]-'0');
-                else pos=saved;
+                if(pos<s.size() && digit(s[pos])) {
+                    variable=static_cast<unsigned>(s[pos++]-'0');
+                    if(!first_use[*variable])first_use[*variable]=saved;
+                } else pos=saved;
             }
             double n=variable?0:number();
             if(n<0)fail("mass percentage cannot be negative");
@@ -1599,7 +1604,10 @@ DosJob Parser::parse(const AstraHeader* catalog) {
                 const auto index=static_cast<unsigned>(key[1]-'0');
                 // Repeated assignments extend the same column, including
                 // duplicate percentages. N columns are paired by row index.
-                if(!variables[index])variables[index].emplace();
+                if(!variables[index]) {
+                    first_assignment[index]=key_start;
+                    variables[index].emplace();
+                }
                 auto& values=*variables[index];
                 for(;;) {
                     if(values.size()>=20)fail("composition variable supports at most 20 values");
@@ -1969,13 +1977,30 @@ DosJob Parser::parse(const AstraHeader* catalog) {
                     fail("each zero portion requires a positive fixed portion of the same formula");
         }
     }
+    // A reference can precede its column. Point back to the earliest
+    // unmatched name after checking both mass and mole series.
+    size_t unmatched=std::string::npos;
+    std::string missing,unused;
+    for(size_t k=0;k<variables.size();++k) {
+        if(first_use[k].has_value()==first_assignment[k].has_value())continue;
+        const auto start=first_use[k] ? *first_use[k] : *first_assignment[k];
+        unmatched=(std::min)(unmatched,start);
+        auto& names=first_use[k] ? missing : unused;
+        names+=(names.empty()?"N":", N")+std::to_string(k);
+    }
+    if(unmatched!=std::string::npos) {
+        pos=unmatched;
+        std::string issue;
+        if(!missing.empty())issue="Задайте значения для "+missing+".";
+        if(!unused.empty()) {
+            if(!issue.empty())issue+=" ";
+            issue+="Укажите в составе или уберите из задания "+unused+".";
+        }
+        fail(issue);
+    }
     bool composition_series=false; size_t composition_count=0, longest_column=0;
     for(size_t k=0;k<variables.size();++k) {
-        const bool used=std::any_of(j.components.begin(),j.components.end(),[&](const DosComponent& c){return c.variable && *c.variable==k;}) ||
-            std::any_of(mole_variables.begin(),mole_variables.end(),[&](const auto& v){return v.second==k;});
-        if(used!=bool(variables[k]))fail((used?std::string("undefined composition variable N"):
-                                            std::string("unused composition variable N"))+std::to_string(k));
-        if(!used)continue;
+        if(!variables[k])continue;
         const auto size=variables[k]->size();
         composition_count=composition_series ? (std::min)(composition_count,size) : size;
         longest_column=(std::max)(longest_column,size);
