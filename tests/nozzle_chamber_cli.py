@@ -85,6 +85,37 @@ def check_pressures(point, status, pressures, rejected=()):
                 assert entry["status"] == "error" and entry["error"]
 
 
+def check_nosol_carbon_grid():
+    # An out-of-range carbon chamber cannot change the pressure or composition
+    # of another chamber. In the N grid the second feed is pure argon.
+    for mode in ("<NoSol", "<NoSol<Frex"):
+        for axis, feed in (("P=.2,.3", "(80%Ar),(20%C)"),
+                           ("V=1,2", "(80%Ar),(20%C)"),
+                           ("P=.2", "(80%Ar),(N0%C),N0=20,0"),
+                           ("V=1", "FUEL=(C),OX=(O2),ALPHA=.2,.25")):
+            def series(t):
+                return run(f"{axis},T={t}", "PA=.1", mode, "partial", feed)
+            reference = series("2000,1500")
+            for temps, index in (("6500,2000,1500", 0), ("2000,6500,1500", 1)):
+                points = series(temps)
+                assert len(points) == 6 and len(reference) == 4
+                valid = [p for i, p in enumerate(points) if i % 3 != index]
+                for actual, expected in zip(valid, reference):
+                    assert actual["status"] == expected["status"] != "error", actual
+                    assert actual["candidates"] == expected["candidates"]
+                    assert actual["result"] == expected["result"]
+                    assert actual["nozzle"]["sections"] == expected["nozzle"]["sections"]
+                for i in (index, index + 3):
+                    point = points[i]
+                    if "N0" in feed and i >= 3:
+                        assert point["status"] == "ok", point
+                        exit_state = point["nozzle"]["sections"][0]["exit_state"]
+                        assert abs(exit_state["temperature_K"] - 4926.66) < .01
+                    else:
+                        assert point["status"] == "error" and "nozzle" not in point
+                        assert "C(L)" in point["error"] and "6500" in point["error"]
+
+
 def check_segmented_chambers(mode):
     # Na(L) ends at 2300 K. Its absence above this boundary must not hide a
     # chamber at 2000 K or change either section relative to a shorter search.
@@ -377,6 +408,7 @@ def saturation(control, mode="", expected=None, feed="Na", volume=2, t=1000, ion
 
 with tempfile.TemporaryDirectory() as directory:
     path = Path(directory) / "nozzle.inp"
+    check_nosol_carbon_grid()
     check_graphite_alkali()
     check_vapor_inlet()
     check_solid_alumina()

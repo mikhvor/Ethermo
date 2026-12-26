@@ -5348,14 +5348,16 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             if(job.fuel_thermal_axis=="T")for(double t:job.fuel_thermal_values){minimum=(std::min)(minimum,t);maximum=(std::max)(maximum,t);}
             if(job.axis2=="T")for(double t:job.values2){minimum=(std::min)(minimum,t);maximum=(std::max)(maximum,t);}
         }
-        if(nozzle) {
-            minimum=(std::min)(minimum,opts.t_min);
-            maximum=(std::max)(maximum,opts.t_max);
+        const auto cover_nozzle=[&](double& lo,double& hi) {
+            if(!nozzle)return;
+            lo=std::min(lo,opts.t_min);
+            hi=std::max(hi,opts.t_max);
             if(job.frozen_nozzle && job.freeze_temperature_K && *job.freeze_temperature_K>0) {
-                minimum=(std::min)(minimum,*job.freeze_temperature_K);
-                maximum=(std::max)(maximum,*job.freeze_temperature_K);
+                lo=std::min(lo,*job.freeze_temperature_K);
+                hi=std::max(hi,*job.freeze_temperature_K);
             }
-        }
+        };
+        cover_nozzle(minimum,maximum);
         // make_nosol_data selects records by the presence of elements.
         // For an N series the inventory lives on each row, not on the job.
         // All positive ALPHAs combine the same two feeds. Use their
@@ -5491,7 +5493,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             // before selecting products, including when DEL removed C(L).
             double carbon_lo=minimum,carbon_hi=maximum;
             const auto carbon=*element_index("C");
-            if(builtin && !inverse && !nozzle && !job.shock &&
+            if(builtin && !inverse && !job.shock &&
                (minimum<nosol_carbon_minimum_K || maximum>nosol_carbon_maximum_K)) {
                 const auto grid=dos_point_layout(job);
                 double first=std::numeric_limits<double>::infinity(),last=0;
@@ -5506,7 +5508,10 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 if(first<=last) {
                     carbon_lo=first;
                     carbon_hi=last;
-                    if(!varying_elements)minimum=first;
+                    // Discard only invalid chamber temperatures. The entire
+                    // requested path, including Tfr, still needs a valid fit.
+                    cover_nozzle(carbon_lo,carbon_hi);
+                    if(!varying_elements)minimum=carbon_lo;
                 }
             }
             const auto snapshot=[&](const ElementVector& atoms) {
@@ -6173,7 +6178,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             }
             point.incomp_bas=incomp_bas && uses_incomp_base(job,point);
             const auto& point_elements=inventory.total;
-            if((nosol_from_nasa || nosol_from_bas) && !has_nozzle && !job.shock &&
+            if((nosol_from_nasa || nosol_from_bas) && !job.shock &&
                !job.hp && !job.uv && !job.ps && !job.vs && point_elements[*element_index("C")]>0 &&
                (t<nosol_carbon_minimum_K || t>nosol_carbon_maximum_K)) {
                 std::ostringstream message;
@@ -7421,7 +7426,12 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     if(!chamber)throw std::runtime_error("Сопло. Состояние камеры недоступно.");
                     point.candidates=select_chamber(chamber->temperature_K,chamber->temperature_K);
                 }
-                execute_dos_nozzle(point,job,opts,v,cold_chamber,gas_nozzle,unchanged_gases,nosol_from_nasa,point_data,result,point_elements,free_elements,
+                // A gas-only NoSol row uses the original NASA polynomials,
+                // including the checked join at 6000 K. Never restore phases
+                // for a feed that could have a liquid before DEL.
+                const bool original_gases=nosol_from_nasa && gas_nozzle && unchanged_gases;
+                const auto& nozzle_data=original_gases ? nasa_species() : point_data;
+                execute_dos_nozzle(point,job,opts,v,cold_chamber,gas_nozzle,unchanged_gases,nosol_from_nasa,nozzle_data,result,point_elements,free_elements,
                                    point_selection,automatic,split_chamber,has_tfr,has_throat,has_ratio,nozzle_conditions,active_budget,apply_exclusions);
             }
             external_budget.checkpoint();
