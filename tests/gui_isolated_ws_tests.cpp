@@ -230,6 +230,36 @@ void check_file_imports(HDESK desktop, HWND window, const std::filesystem::path&
     set_text(window, 2207, L"1000");
     set_text(window, 2208, L"4000");
 }
+// Entry errors must replace any prior result and leave the input editable.
+void check_input_corrections(HWND window) {
+    auto reject = [&](const std::wstring& line, const wchar_t* token, const wchar_t* advice) {
+        const auto job = L"<Noion>P=.2,\r\n" + line;
+        set_text(window,2210,job.c_str());
+        calculate(window);
+        const auto position = L"line 2, column " + std::to_wstring(line.find(token)+1) + L":";
+        for (const bool json : {false,true}) {
+            check(window,2215,json);
+            const auto report = read_text(window,2216);
+            require(report.find(position)!=std::wstring::npos && report.find(advice)!=std::wstring::npos,
+                    "GUI lost the diagnostic or its source column");
+            require(!IsWindowEnabled(control(window,2214)) && read_text(window,2210)==job &&
+                    IsWindowEnabled(control(window,2210)), "GUI allowed saving an old result or lost the input");
+        }
+    };
+    reject(L"VAR=\u0410\u0440,T=2000,PA=K\u0420,[Ar]=1;", L"\u0420", L"KP");
+    reject(L"VAR=\u0410\u0440,T=2000,[He]=N0,[Ar]=N1;", L"N0", L"N0, N1");
+    set_text(window,2210,L"<Noion>P=.2,\r\nVAR=\u0410\u0440,T=2000,[He]=N0,[Ar]=N1,N0=1,0,N1=0,1;");
+    calculate(window);
+    const auto doc = read_report_json(read_text(window,2216));
+    const auto& points = doc.object.at("points").array;
+    require(IsWindowEnabled(control(window,2214)) && points.size()==2, "GUI did not accept the corrected series");
+    for (size_t i=0;i<points.size();++i) {
+        const auto& fields = points[i].object;
+        const auto& products = fields.at("candidates").array;
+        require(fields.at("status").text=="ok" && products.size()==1 &&
+                products.front().text==(i==0 ? "He" : "Ar"), "GUI reused products after a composition change");
+    }
+}
 void check_added_h3(const std::wstring& report, const std::string& kind, unsigned expected_rows) {
     const bool active = kind != "omitted";
     const auto doc=read_report_json(report);
@@ -489,6 +519,7 @@ int wmain(int argc, wchar_t** argv) {
             require(rows.size() == 2 && rows[i].object.at("active").type == 't' &&
                     rows[1-i].object.at("active").type == 'f', "GUI used the wrong temperature interval");
         }
+        check_input_corrections(search.window);
         set_text(search.window, 2210, L"<Noion>P=.1,.2,T=1000,1500,(N0%He),(N1%Ar),N0=20,50,N1=80,50;");
         calculate(search.window);
         const auto mixture_grid = read_report_json(read_text(search.window, 2216));
