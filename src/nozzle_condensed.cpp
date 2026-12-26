@@ -283,7 +283,7 @@ std::optional<double> verify_pa_path(Request q,const Result& inlet,const Result&
  return join_error_J;
 }
 
-void check_enthalpy_drop(double delta,const PSResult& exit,double maximum_K,
+bool enthalpy_drop_resolved(double delta,const PSResult& exit,double maximum_K,
                          double chamber_hscale,double exit_hscale,std::optional<double> join_error_J) {
  // At fixed pressure dH = T dS along a smooth equilibrium branch. The P,S
  // stopping tolerance is scaled to total entropy, so it alone is insufficient
@@ -296,9 +296,20 @@ void check_enthalpy_drop(double delta,const PSResult& exit,double maximum_K,
  const double eps=std::numeric_limits<double>::epsilon();
  const double ds=std::abs(exit.entropy_residual_J_per_K)+128*eps*exit.entropy_scale_J_per_K;
  const double dh=8*maximum_K*ds+128*eps*(chamber_hscale+exit_hscale+std::abs(delta))+join_error_J.value_or(0.);
- if(!std::isfinite(ds)||!std::isfinite(dh)||dh/delta>1e-4)
+ return std::isfinite(ds) && std::isfinite(dh) && delta>0 && dh/delta<=1e-4;
+}
+
+void check_enthalpy_drop(double delta,const PSResult& exit,double maximum_K,
+                         double chamber_hscale,double exit_hscale,std::optional<double> join_error_J) {
+ if(!enthalpy_drop_resolved(delta,exit,maximum_K,chamber_hscale,exit_hscale,join_error_J))
   throw std::runtime_error("Nozzle enthalpy drop is too small for verified speed precision");
 }
+}
+
+static bool pure_alkali_vapor(const Request& q,const std::vector<Species>& data) {
+ return is_nasa_catalog(data) && q.fixed_species.empty() &&
+        (q.element_moles[*element_index("Na")]>0 || q.element_moles[*element_index("K")]>0) &&
+        std::count_if(q.element_moles.begin(),q.element_moles.end(),[](double x){return x>0;})==1;
 }
 
 std::optional<NozzlePhaseEdge> nozzle_phase_edge(Request warm,const Result& inlet,double edge,
@@ -308,6 +319,9 @@ std::optional<NozzlePhaseEdge> nozzle_phase_edge(Request warm,const Result& inle
  // Use the full warm equilibrium, including any previous condensate. Holding
  // this pressure fixes the comparison even if the full equilibrium jumps.
  warm.temperature_K=edge;
+ // The dry edge can supply the entropy for a pure vapor outlet
+ // immediately below it. A small drop needs a tighter entropy bound.
+ const double tolerance=pure_alkali_vapor(warm,data) ? 1e-14 : 1e-10;
  double low=0,high=inlet.pressure_Pa;
  for(int i=0;i<64;++i) {
   warm.budget->checkpoint();
@@ -316,7 +330,7 @@ std::optional<NozzlePhaseEdge> nozzle_phase_edge(Request warm,const Result& inle
   const auto hot=solve(warm,data);
   const double ds=hot.properties.entropy_J_per_K-entropy;
   if(!std::isfinite(ds))break;
-  if(std::abs(ds)>1e-10*std::max(1.,std::abs(entropy))) {
+  if(std::abs(ds)>tolerance*std::max(1.,std::abs(entropy))) {
    if(ds>0)low=warm.pressure_Pa;else high=warm.pressure_Pa;
    continue;
   }
@@ -359,6 +373,56 @@ std::optional<NozzlePhaseEdge> nozzle_phase_edge(Request warm,const Result& inle
  return {};
 }
 
+// Above the liquid table there is only gas. A checked, dry edge can
+// act as the inlet of the colder isentrope, without adding the liquid
+// to the actual high-temperature chamber.
+static const NozzlePhaseEdge* vapor_edge(const FrozenSearch& path,const Request& q,
+                                        const std::vector<Species>& data) {
+ if(!path.allow_condensation || path.cooling_edges.size()!=1 || !pure_alkali_vapor(q,data))return nullptr;
+ const auto& edge=path.cooling_edges.front();
+ if(edge.new_phase_active || (edge.phases!="Na(L)" && edge.phases!="K(L)"))
+  return nullptr;
+ return &edge;
+}
+
+// The normal P,S tolerance can consume the whole velocity error
+// allowance for a small pressure drop. Stay within the selected gas
+// interval and accept a correction only if equilibrium stays dry.
+static void refine_vapor_exit(Request& q,PSResult& exit,const std::vector<Species>& data) {
+ const auto& bounds=exit.temperature_bracket_K;
+ const auto dry=[](const Result& state) {
+  return std::none_of(state.amounts.begin(),state.amounts.end(),
+                      [](const auto& a){return a.condensed && (a.moles!=0 || a.trace);});
+ };
+ if(!dry(exit.tp_result))return;
+ for(unsigned step=0;step<4;++step) {
+  q.budget->checkpoint();
+  const double ds=exit.entropy_residual_J_per_K;
+  const double cp=exit.tp_result.properties.frozen_heat_capacity_J_per_K;
+  if(std::abs(ds)<=1e-14*exit.entropy_scale_J_per_K || !(cp>0))break;
+  // Frozen Cp is a slope estimate only. Recompute the full equilibrium.
+  auto trial=q;
+  trial.temperature_K=q.temperature_K-ds*q.temperature_K/cp;
+  if(!(trial.temperature_K>=bounds[0] && trial.temperature_K<=bounds[1]) ||
+     trial.temperature_K==q.temperature_K)break;
+  auto state=solve(trial,data);
+  if(!dry(state))break;
+  // Recheck the corrected state with the full set of candidates by V,T.
+  auto tv=trial;
+  tv.volume_m3=state.properties.ideal_gas_volume_m3;
+  tv.pressure_Pa=0;
+  state=solve(tv,data);
+  if(!(std::abs(state.pressure_Pa/q.pressure_Pa-1)<=1e-10))break;
+  state.pressure_Pa=q.pressure_Pa;
+  const double residual=state.properties.entropy_J_per_K-exit.target_entropy_J_per_K;
+  if(!(std::abs(residual)<std::abs(ds)) || !dry(state))break;
+  exit.tp_result=std::move(state);
+  exit.entropy_residual_J_per_K=residual;
+  ++exit.iterations;
+  q.temperature_K=trial.temperature_K;
+ }
+}
+
 void verify_condensed_section_path(Request inlet,NozzleResult& result,const std::vector<Species>& data,const char* mode,
                                     const FrozenSearch& search) {
  if(!inlet.budget)throw std::runtime_error("Missing condensed nozzle path budget");
@@ -375,8 +439,11 @@ void verify_condensed_section_path(Request inlet,NozzleResult& result,const std:
                  inlet.element_moles,detail::flow_products(inlet.candidates,inlet.fixed_species,data),inlet.ionized};
   path.budget=inlet.budget;
   const auto joins=preflight_pa_path(path,data,true);
+  auto saturation=search.saturation;
+  if(const auto* edge=vapor_edge(search,inlet,data);edge && &from==&edge->state)
+   saturation.chamber=&from;
   return verify_pa_path(inlet,from,to,data,joins,active,&result.warnings,mode,chamber.temperature_K,
-                        search.saturation.chamber ? &search.saturation : nullptr);
+                        saturation.chamber ? &saturation : nullptr);
  };
  const auto hs=verify_condensed_nozzle_equilibrium(chamber,inlet,data,inlet.budget);
  std::optional<double> error;
@@ -458,7 +525,16 @@ NozzleResult solve_nozzle_pure_condensed(const NozzleRequest& r,const std::vecto
       *r.exit_maximum_K>q.temperature_K)throw std::runtime_error("Invalid condensed nozzle exit bounds");
    search.maximum_K=*r.exit_maximum_K;
   }
-  exit=segments->saturation.chamber ? segments->saturation.at_pressure(search,data) : segments->equilibrium(search,data);
+  if(const auto* edge=vapor_edge(*segments,q,data);edge && search.pressure_Pa<=edge->state.pressure_Pa) {
+   const auto& start=edge->state;
+   search.candidates=edge->candidates;
+   search.entropy_J_per_K=start.properties.entropy_J_per_K;
+   search.maximum_K=std::min(search.maximum_K,start.temperature_K);
+   if(search.maximum_K<search.minimum_K)throw PSEntropyBelowRange("Сопло. Выход ниже границы поиска.");
+   exit=NozzleSaturation{&start}.at_pressure(search,data);
+   exit.target_entropy_J_per_K=chamber.properties.entropy_J_per_K;
+   exit.entropy_residual_J_per_K=exit.tp_result.properties.entropy_J_per_K-chamber.properties.entropy_J_per_K;
+  } else exit=segments->saturation.chamber ? segments->saturation.at_pressure(search,data) : segments->equilibrium(search,data);
  }
  else if(search.fixed_species.empty())exit=solve_pure_ps(search,data);
  else {
@@ -486,7 +562,13 @@ NozzleResult solve_nozzle_pure_condensed(const NozzleRequest& r,const std::vecto
 #endif
  auto eq=q;eq.temperature_K=exit.tp_result.temperature_K;eq.pressure_Pa=r.exit_pressure_Pa;
  if(segments)if(const auto* edge=segments->edge_at(eq.temperature_K))eq.candidates=edge->candidates;
- const double exit_hscale=verify_condensed_nozzle_equilibrium(exit.tp_result,eq,data,budget);
+ double exit_hscale=verify_condensed_nozzle_equilibrium(exit.tp_result,eq,data,budget);
+ if(segments && vapor_edge(*segments,q,data) && active_phases(exit.tp_result).empty() &&
+    !enthalpy_drop_resolved(chamber.properties.enthalpy_J-exit.tp_result.properties.enthalpy_J,
+                            exit,r.maximum_K,chamber_hscale,exit_hscale,{})) {
+  refine_vapor_exit(eq,exit,data);
+  exit_hscale=verify_condensed_nozzle_equilibrium(exit.tp_result,eq,data,budget);
+ }
  const auto active_chamber=active_phases(chamber),active_exit=active_phases(exit.tp_result);
  if(active_chamber!=active_exit && !(segments && segments->allow_condensation && active_chamber.empty())) {
   if(segments)throw phase_change(segments->mode_label,chamber,exit.tp_result);

@@ -161,7 +161,13 @@ def check_vapor_inlet():
         chamber = point["result"]
         def amounts(state):
             return {a["name"]: a["amount_mol"] for a in state["species"]}
-        assert amounts(chamber)[feed+"(L)"] == 0
+        liquid = feed + "(L)"
+        limit = 2300 if feed == "Na" else 2200
+        if t > limit:
+            assert liquid not in amounts(chamber)
+            assert any(f"{liquid} при {limit} К" in w and "равно нулю" in w for w in point["warnings"])
+        else:
+            assert amounts(chamber)[liquid] == 0
         start = chamber["properties"]
         parts = point["nozzle"]["sections"]
         assert len(parts) == len(expected)
@@ -180,7 +186,7 @@ def check_vapor_inlet():
             if ion == "Noion":
                 def atoms(state):
                     a = amounts(state)
-                    return a[feed]+2*a.get(feed+"2", 0)+a[feed+"(L)"]
+                    return a[feed]+2*a.get(feed+"2", 0)+a.get(liquid, 0)
                 assert math.isclose(atoms(state), atoms(chamber), rel_tol=1e-9)
         assert any("начало конденсации " + feed + "(L)" in w for w in warnings)
         return point["nozzle"], [amounts(part["exit_state"]) for part in parts]
@@ -192,6 +198,41 @@ def check_vapor_inlet():
     assert 0 < rows[0]["Na(L)"] < rows[1]["Na(L)"]
     _, rows = solve("DOTH=1.2,1.5,DEL=K2", [919.745, 863.341], feed="K", t=1500)
     assert all("K2" not in row and row["K(L)"] > 0 for row in rows)
+    # The first exit is above the liquid table, the second is dry
+    # inside it, and the last is on the saturation curve.
+    _, rows = solve("PA=.4118,.3,.02", [2300.9555, 2038.6018, 1002.0645], t=2301)
+    assert "Na(L)" not in rows[0] and rows[1]["Na(L)"] == 0
+    assert abs(rows[2]["Na(L)"] - 1.58417) < .00001
+    _, rows = solve("FOTH=1.5,2,3", [1201.2182, 1066.0159, 1003.2409], t=2301, ion="Ion")
+    assert rows[0]["Na(L)"] == rows[1]["Na(L)"] == 0 < rows[2]["Na(L)"]
+    _, rows = solve("DOTH=1.5,2", [862.6403, 808.9561], feed="K", t=2201)
+    assert 0 < rows[0]["K(L)"] < rows[1]["K(L)"]
+    # A narrow PA range applies to the exit only. The path still
+    # crosses the edge at 2300 K and the onset of condensation.
+    for low, high, status in ((1001, 1003, "partial"), (1003, 1200, "failed")):
+        point, = run("V=2,T=2301", "PA=.02", "", status, "(100%Na)",
+                     ("--t-min", str(low), "--t-max", str(high)))
+        if status == "partial":
+            section, = point["nozzle"]["sections"]
+            assert abs(section["exit_state"]["temperature_K"] - 1002.0645) < .001
+        else:
+            assert "nozzle" not in point and "Frex" not in point["error"]
+
+    # Resolve small enthalpy drops on both sides of the table edge.
+    # Reference temperatures come from direct P,T entropy matching.
+    for metal, edge, pressures, temperature, speed in (
+            ("Na", 2300, ".41163557,.41163,.4", 2299.988219821, 4.872644),
+            ("K", 2200, ".23289655,.23289,.225", 2199.976292086, 5.184832)):
+        point, = run(f"V=2,T={edge+.001}", "PA="+pressures, "", "partial", f"(100%{metal})")
+        assert not point.get("error")
+        warm, below, last = point["nozzle"]["sections"]
+        assert warm["exit_state"]["temperature_K"] > edge > last["exit_state"]["temperature_K"]
+        assert abs(below["exit_state"]["temperature_K"] - temperature) < 1e-6
+        assert abs(below["velocity_m_s"] - speed) < .00005
+        for part in (warm, below, last):
+            decrease = point["result"]["properties"]["enthalpy_J"] - part["exit_state"]["properties"]["enthalpy_J"]
+            assert math.isclose(2*decrease, part["velocity_m_s"]**2, rel_tol=1e-7)
+
     # Frex freezes the wet mixture either at the throat or at Tfr.
     _, rows = solve("PA=KP,.07", [1178.845, 970.850], "<Frex")
     assert rows[0] == rows[1] and rows[1]["Na(L)"] > 0
