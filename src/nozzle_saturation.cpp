@@ -1,5 +1,6 @@
 #include "nozzle_saturation.hpp"
 #include "nozzle_condensed.hpp"
+#include "nozzle_temperature.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -56,6 +57,7 @@ class SaturationCurve {
             throw NozzlePhaseLimit("Сопло. На пути к сечению не подтверждено сохранение жидкого калия.");
     }
 public:
+    bool vapor_inlet{};
     double floor_K{},ceiling_K{},entropy{},scale{};
 
     SaturationCurve(const Result* chamber,const Request& q,const std::vector<Species>& data)
@@ -80,7 +82,7 @@ public:
         for(const auto& item:chamber->amounts) {
             if(budget)budget->checkpoint();
             if(std::find(q.candidates.begin(),q.candidates.end(),item.name)==q.candidates.end() ||
-               item.solution_group || item.trace || !(item.moles>0))
+               item.solution_group || item.trace || !(item.moles>0 || (item.condensed && item.moles==0)))
                 throw std::runtime_error("Saturated nozzle requires the chamber phases and gases");
             const auto& row=find_species(data,item.name);
             if(row.condensed) {
@@ -88,6 +90,7 @@ public:
                    row.name!=std::string(element_symbols[element])+"(L)")
                     throw std::runtime_error("Saturated nozzle requires one pure liquid");
                 liquid=&row;
+                vapor_inlet=item.moles==0;
                 floor_K=row.intervals.front().minimum_K;
             } else {
                 if(row.charge<-1 || row.charge>1 || (row.charge && !q.ionized))
@@ -135,12 +138,46 @@ public:
         return {t,pressure,volume,vapor_entropy};
     }
 
+    // At fixed pressure the all-vapor entropy on the saturation
+    // curve is the upper end of the two-phase interval. A higher
+    // target must be sought on the superheated gas branch.
+    bool vapor(const Point& point) const {
+        return vapor_inlet && point.vapor_entropy_per_atom<=entropy/inventory;
+    }
+
+    std::vector<std::string> vapor_names() const {
+        std::vector<std::string> names;
+        for(const auto& gas:gases)names.push_back(gas.species->name);
+        return names;
+    }
+
+    // Reintroduce the liquid for the independent V,T solve. A gas-only
+    // entropy root is admissible only if the stable composition is dry.
+    Result verify_vapor(Request q,const Result& vapor_state,const std::vector<Species>& data) {
+        q.temperature_K=vapor_state.temperature_K;
+        q.pressure_Pa=0;
+        q.volume_m3=vapor_state.properties.ideal_gas_volume_m3;
+        auto state=solve(q,data);
+        const double target=vapor_state.pressure_Pa;
+        if(!std::isfinite(state.pressure_Pa) || std::abs(state.pressure_Pa/target-1)>1e-10 ||
+           !std::isfinite(state.properties.entropy_J_per_K) ||
+           std::abs(state.properties.entropy_J_per_K-entropy)>1e-10*scale ||
+           std::any_of(state.amounts.begin(),state.amounts.end(),[](const auto& a){return a.condensed && (a.moles!=0 || a.trace);}))
+            throw NozzlePhaseLimit("Сопло. Не удалось подтвердить газовую фазу до начала конденсации.");
+        q.volume_m3.reset();
+        q.pressure_Pa=state.pressure_Pa=target;
+        verify_condensed_nozzle_equilibrium(state,q,data,budget);
+        return state;
+    }
+
     Result verify(Request q,const Point& point,const std::vector<Species>& data,double target=0) {
         // A pressure bracket may extend below the selected section. Only
         // require a positive liquid amount on the actual expansion path.
         if(point.volume<=0 || point.vapor_entropy_per_atom<=entropy/inventory)
             throw NozzlePhaseLimit("Сопло. На изоэнтропе не подтверждено сосуществование жидкости и пара.");
-        check_liquid_path(point.temperature);
+        // For a dry inlet the path verifier localizes condensation
+        // and checks continuity on both sides of the onset.
+        if(!vapor_inlet)check_liquid_path(point.temperature);
         q.temperature_K=point.temperature;
         q.pressure_Pa=0;
         q.volume_m3=point.volume;
@@ -166,7 +203,23 @@ public:
 
 Result NozzleSaturation::at_temperature(const Request& inlet,double t,const std::vector<Species>& data) const {
     SaturationCurve curve(chamber,inlet,data);
-    return curve.verify(inlet,curve.probe(t),data);
+    const auto point=curve.probe(t);
+    if(!curve.vapor(point))return curve.verify(inlet,point,data);
+    // Below saturation pressure the fixed-T entropy increases as
+    // pressure decreases. The full V,T check follows the bisection.
+    auto gas=inlet;
+    gas.candidates=curve.vapor_names();
+    gas.temperature_K=t;
+    double lo=0,hi=std::min(chamber->pressure_Pa,point.pressure);
+    for(int i=0;i<64;++i) {
+        gas.pressure_Pa=lo+(hi-lo)/2;
+        if(gas.pressure_Pa==lo || gas.pressure_Pa==hi)break;
+        const auto trial=solve(gas,data);
+        const double ds=trial.properties.entropy_J_per_K-curve.entropy;
+        if(std::abs(ds)<1e-12*curve.scale)return curve.verify_vapor(inlet,trial,data);
+        if(ds>0)lo=gas.pressure_Pa;else hi=gas.pressure_Pa;
+    }
+    throw NozzlePhaseLimit("Сопло. Не подтверждено давление пара при заданной энтропии.");
 }
 
 PSResult NozzleSaturation::at_pressure(const PSRequest& request,const std::vector<Species>& data) const {
@@ -218,10 +271,26 @@ PSResult NozzleSaturation::at_pressure(const PSRequest& request,const std::vecto
         const auto& best=std::abs(a.pressure-target)<std::abs(b.pressure-target) ? a : b;
         if(std::abs(best.pressure/target-1)>1e-12)
             throw std::runtime_error("Unresolved saturation pressure inside a NASA interval");
+        if(curve.vapor(best))continue;
         if(root)throw NozzleTemperatureAmbiguity(target,root->temperature,best.temperature);
         root=best;
         result.temperature_bracket_K={a.temperature,b.temperature};
         result.iterations=iterations;
+    }
+    if(curve.vapor_inlet && !root) {
+        std::vector<std::string> warnings;
+        FrozenSearch gas{warnings};
+        gas.mode_label="Сопло";
+        gas.narrow_phase_brackets=true;
+        auto vapor=request;
+        vapor.minimum_K=low;
+        vapor.maximum_K=high;
+        vapor.candidates=curve.vapor_names();
+        result=gas.equilibrium(vapor,data);
+        if(!warnings.empty())throw NozzlePhaseLimit(warnings.front());
+        result.tp_result=curve.verify_vapor(q,result.tp_result,data);
+        result.entropy_residual_J_per_K=result.tp_result.properties.entropy_J_per_K-curve.entropy;
+        return result;
     }
     if(below)throw PSEntropyBelowRange("Сопло. Давление ниже границы участка насыщения.");
     if(!root)throw InverseRootNotBracketed("Сопло. Давление насыщения не найдено на непрерывных участках.");

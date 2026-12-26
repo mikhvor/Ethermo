@@ -10,8 +10,8 @@ exe = Path(sys.argv[1]).resolve()
 pairs = ("V=2,T=2000", "V=2,U=469.253", "P=.208137,S=4.71394", "V=2,S=4.71394")
 
 
-def run(pair, request, mode="", expected="complete", feed="[Ar]=1", args=()):
-    source = f"<Noion{mode}>{pair},{request},{feed};"
+def run(pair, request, mode="", expected="complete", feed="[Ar]=1", args=(), ion="Noion"):
+    source = f"<{ion}{mode}>{pair},{request},{feed};"
     path.write_text(source, encoding="utf-8")
     result = subprocess.run([exe, "--dos-file", path, *args], capture_output=True, cwd=path.parent)
     assert result.returncode in (0, 3), (source, result.stderr, result.stdout)
@@ -154,6 +154,64 @@ def check_graphite_alkali():
     assert abs(volume["nozzle"]["sections"][2]["exit_state"]["temperature_K"] - 849.924) < .001
 
 
+def check_vapor_inlet():
+    def solve(control, expected, mode="", feed="Na", t=1300, ion="Noion"):
+        point, = run(f"V=2,T={t}", control, mode, "partial", f"(100%{feed})", ion=ion)
+        assert not point.get("error"), point.get("error")
+        chamber = point["result"]
+        def amounts(state):
+            return {a["name"]: a["amount_mol"] for a in state["species"]}
+        assert amounts(chamber)[feed+"(L)"] == 0
+        start = chamber["properties"]
+        parts = point["nozzle"]["sections"]
+        assert len(parts) == len(expected)
+        warnings = list(point["warnings"])
+        for part, temperature in zip(parts, expected):
+            warnings.extend(part["warnings"])
+            state = part["exit_state"]
+            assert abs(state["temperature_K"] - temperature) < .02
+            props = state.get("properties", state)
+            assert math.isclose(start["entropy_J_per_K"], props["entropy_J_per_K"], rel_tol=2e-8)
+            drop = start["enthalpy_J"] - props["enthalpy_J"]
+            assert math.isclose(2*drop, part["velocity_m_s"]**2, rel_tol=1e-8)
+            gas = sum(a["amount_mol"] for a in state["species"] if a["phase"] == "gas")
+            assert math.isclose(gas * 8.314462618 * state["temperature_K"],
+                                state["pressure_Pa"] * props["ideal_gas_volume_m3"], rel_tol=1e-8)
+            if ion == "Noion":
+                def atoms(state):
+                    a = amounts(state)
+                    return a[feed]+2*a.get(feed+"2", 0)+a[feed+"(L)"]
+                assert math.isclose(atoms(state), atoms(chamber), rel_tol=1e-9)
+        assert any("начало конденсации " + feed + "(L)" in w for w in warnings)
+        return point["nozzle"], [amounts(part["exit_state"]) for part in parts]
+
+    for ion in ("Noion", "Ion"):
+        _, rows = solve("PA=.19,.1,.07", [1265.004, 1156.875, 1118.473], ion=ion)
+        assert rows[0]["Na(L)"] == 0 < rows[1]["Na(L)"] < rows[2]["Na(L)"]
+    _, rows = solve("FOTH=KP,1.5", [1178.845, 1068.825])
+    assert 0 < rows[0]["Na(L)"] < rows[1]["Na(L)"]
+    _, rows = solve("DOTH=1.2,1.5,DEL=K2", [919.745, 863.341], feed="K", t=1500)
+    assert all("K2" not in row and row["K(L)"] > 0 for row in rows)
+    # Frex freezes the wet mixture either at the throat or at Tfr.
+    _, rows = solve("PA=KP,.07", [1178.845, 970.850], "<Frex")
+    assert rows[0] == rows[1] and rows[1]["Na(L)"] > 0
+    nozzle, later = solve("FOTH=1.5,Tfr=1150", [1178.845, 788.270], "<Frex")
+    assert nozzle["freeze_temperature"]["temperature_K"] == 1150
+    assert later[1]["Na(L)"] > later[0]["Na(L)"] > 0
+    _, same = solve("PA=.07,Tfr=1150", [1039.093], "<Frex")
+    assert same[0] == later[1]
+
+    # The area scan probes below the condensation point even when only
+    # the last requested exit is wet. Report the crossing on that exit.
+    point, = run("V=2,T=2000", "FOTH=1.1,2,Tfr=300", "<Frex", "partial", "(100%K)")
+    onset = "начало конденсации K(L)"
+    assert not any(onset in w for w in point["warnings"])
+    throat, dry, wet = point["nozzle"]["sections"]
+    assert not any(onset in w for part in (throat, dry) for w in part["warnings"])
+    assert sum(onset in w for w in wet["warnings"]) == 1
+    assert abs(wet["exit_state"]["temperature_K"] - 874.417) < .02
+
+
 def check_solid_alumina():
     feed = "(90%Ar),(10%Al2O3)"
     # The 1200 K fit boundary is colder than any of the requested sections.
@@ -279,6 +337,7 @@ def saturation(control, mode="", expected=None, feed="Na", volume=2, t=1000, ion
 with tempfile.TemporaryDirectory() as directory:
     path = Path(directory) / "nozzle.inp"
     check_graphite_alkali()
+    check_vapor_inlet()
     check_solid_alumina()
     check_phase_change_in_list()
     # Keep the volume warning even when only a cold search probe condenses.

@@ -381,7 +381,10 @@ NozzleResult before_freezing(NozzleRequest q,const std::vector<Species>& data,Fr
  }
  q.maximum_K=std::min(q.maximum_K,q.chamber.temperature_K);
  auto result=solve_nozzle_pure_condensed(q,data,options.search);
- verify_saturated_path(q.chamber,result,data,options);
+ // Area searches also call this for discarded pressure probes. Keep
+ // path diagnostics on the section so only selected exits report them.
+ if(options.search && options.search->saturation.chamber)
+  verify_condensed_section_path(q.chamber,result,data,"Frex",*options.search);
  for(auto& text:result.warnings) {
   const std::string old="Freezing is not modeled.";
   if(const auto pos=text.find(old);pos!=std::string::npos)
@@ -397,6 +400,9 @@ void checked_freeze_state(const Result& state,const Request& q,const std::vector
   return;
  }
  verify_condensed_nozzle_equilibrium(state,q,data,q.budget);
+ // A pure vapor can reach Tfr on either side of the onset. The
+ // saturation path is verified before this freeze point is used.
+ if(options.search && options.search->saturation.chamber && options.search->allow_condensation)return;
  const auto phases=[](const Result& x) {
   std::set<std::string> active;
   for(const auto& a:x.amounts)if(a.condensed && a.moles>0)active.insert(a.name);

@@ -2142,6 +2142,18 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 if(segmented_pa)search.mode_label="PA";
                 search.narrow_phase_brackets=segmented_pa || condensed_areas;
                 search.allow_condensation=condensation_path;
+                const bool pure_vapor=(condensation_path || (check_path && !condensed_chamber && (has_throat || has_tfr))) &&
+                    !table_nozzle && inlet.fixed_species.empty() &&
+                    std::count_if(point_elements.begin(),point_elements.end(),[](double x){return x>0;})==1 &&
+                    std::any_of(chamber.amounts.begin(),chamber.amounts.end(),[](const auto& a) {
+                        return a.condensed && (a.name=="Na(L)" || a.name=="K(L)") && a.moles==0 && !a.trace;
+                    });
+                if(pure_vapor) {
+                    search.allow_condensation=true;
+                    search.saturation.chamber=&chamber;
+                    point.partial_nozzle=true;
+                    search.warn("Сопло. При расширении пара Na или K учитывается возможная конденсация. Объём учитывает только газ.");
+                }
                 if(saturated) {
                     search.saturation.chamber=&chamber;
                     point.partial_nozzle=true;
@@ -2208,7 +2220,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 const bool default_range=!opts.temperature_bounds_explicit && opts.t_min==DosOptions{}.t_min &&
                                          opts.t_max==DosOptions{}.t_max && (unchanged_gases || table_nozzle);
                 FrozenPressureErrors pressure_errors;
-                FrozenFlowOptions frozen_options{condensed_chamber,default_range,&search};
+                FrozenFlowOptions frozen_options{condensed_chamber || pure_vapor,default_range,&search};
                 if(job.frozen_nozzle && job.astra_overlay_database && !has_ratio && nozzle_conditions.size()>1)
                     frozen_options.pressure_errors=&pressure_errors;
                 const auto check_lower_bound=[&](double lower_K) {
@@ -2287,7 +2299,8 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                         FrozenSearch trial{trial_warnings};
                         trial.incomp_overlay=search.incomp_overlay;
                         trial.saturation=search.saturation;
-                        (void)calculate(request,FrozenFlowOptions{condensed_chamber,false,&trial,&gaps});
+                        trial.allow_condensation=pure_vapor;
+                        (void)calculate(request,FrozenFlowOptions{condensed_chamber || pure_vapor,false,&trial,&gaps});
                     });
                     return answer;
                 };
@@ -2366,7 +2379,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                     } else for(const auto& pressure:nozzle_conditions)if(pressure)
                         targets.push_back({FrozenThroatTargetKind::pressure_Pa,*pressure*1e6});
                     auto frozen=frozen_sections([&](const NozzleRequest& q,FrozenFlowOptions options) {
-                        if((!check_path && !overlay_path) || condensed_chamber || gas_only_feed(selection,free_elements,*active_budget))
+                        if((!check_path && !overlay_path) || condensed_chamber || pure_vapor || gas_only_feed(selection,free_elements,*active_budget))
                             return solve_nozzle_frozen_throat_sections(q,targets,data,options);
                         // The cold end of the pressure scan can condense even
                         // though the composition freezes before that point.
@@ -2761,9 +2774,9 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                     if((check_path || lowest<opts.t_min) && lowest<chamber.temperature_K)
                         check_candidates(lowest,cold_side ? std::nextafter(chamber.temperature_K,0.) : chamber.temperature_K);
                 }
-                if(job.frozen_nozzle && (!has_tfr || condensed_chamber)) {
+                if(job.frozen_nozzle && (!has_tfr || condensed_chamber || pure_vapor)) {
                     active_budget->checkpoint();
-                    if(condensed_chamber) {
+                    if(condensed_chamber || pure_vapor) {
                         point.partial_nozzle=true;
                         if(has_tfr) {
                             if(has_throat)point.warnings.push_back("Frex с Tfr. Горло оценено по равновесному расчёту. При замораживании до горла его энтальпия приближённо принята равной равновесной.");
