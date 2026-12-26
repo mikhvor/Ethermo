@@ -3046,6 +3046,15 @@ static Result solve_equilibrium(const Request& full_req,const std::vector<Specie
         x.push_back(0.1);
     } else if (model.solids.size() == 1 && !gas_first && !unsaturated_seed) {
         phases.push_back(0);
+        // A mixed carrier such as CN prevents the single-element vapor
+        // bound below. Start the active carbon trial at saturation and
+        // limit the other free gas by its remaining inventory after FIX.
+        // Leave the original gas-only restart and phase tests unchanged.
+        if(retry==Retry::none && !req.ionized && !req.volume_m3 && fixed_gas_moles>0 &&
+           m==2 && can_try_gas_only && model.solids.front()->atoms==pure_carbon &&
+           std::any_of(model.gases.begin(),model.gases.end(),[&](const auto* gas){return !unary(gas);})) {
+            if(auto seed=bounded_gas_seed(model,GasSeed::saturated_carbon))x=std::move(*seed);
+        }
         x.push_back(0.1);
         // The pure-phase saturation bound also applies to the free vapor
         // after subtracting a fixed amount from the element inventory.

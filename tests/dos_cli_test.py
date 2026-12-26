@@ -4320,9 +4320,9 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert "scanned_pressure_range_Pa" in ws_doc["points"][0]["shock_velocity"]
     # Keep neutral FIX independent of the point where free reactions stop.
     # O, NO and the other free species must still react up to that point.
-    def fixed_nozzle(start, outlet, freeze="", feed="(80%N2),(20%O2)", args=()):
+    def fixed_nozzle(start, outlet, freeze="", feed="(80%N2),(20%O2)", args=(), expected_code=0):
         source = f"{start},{outlet}{freeze},{feed},FIX=N-.1;"
-        point = parsed(job(source, *args), 0)["points"][0]
+        point = parsed(job(source, *args), expected_code)["points"][0]
         sections = point["nozzle"]["sections"]
         assert "N" not in point["candidates"]
         amounts = [{a["name"]: a["amount_mol"] for a in s["species"]}
@@ -4341,6 +4341,13 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     _, throat = fixed_nozzle(frex, "PA=KP,.02")
     assert throat[0] == reacting[0] and throat[1] == throat[2]
     assert math.isclose(throat[1]["NO"], reacting[1]["NO"], rel_tol=1e-5)
+    # CN couples the free vapor to graphite. The active phase must
+    # survive the throat scan, including when fixed N is a gas carrier.
+    point, carbon = fixed_nozzle(frex, "FOTH=2", feed="(80%N2),(20%C)", expected_code=3)
+    assert point["status"] == "partial" and len(carbon) == 3
+    assert all(16.65 < mix["C(gr)"] < 16.66 and mix["CN"] > 0 for mix in carbon)
+    assert carbon[-1] == carbon[1]
+    assert abs(point["nozzle"]["sections"][-1]["exit_state"]["temperature_K"]-1400.074) < .02
     # The same independent gases must give the same throat without Tfr,
     # including when the solver crosses several NASA fits.
     for model in ("", "<Frex"):
