@@ -266,12 +266,33 @@ void load_inactive_exclusions(DosJob& job,std::string_view bytes,const std::vect
 std::vector<Species> load_bas_rows(DosJob& job,std::string_view bytes,
         const std::vector<ElementVector>& inventories,bool grouped) {
     const bool noion=!job.ionized;
+    const auto warning_count=job.warnings.size();
     auto active=select_bas_rows(job,bytes,inventories,grouped);
     if(active.empty())return active;
-    // Keep an existing NASA-only constraint usable when its ion is missing
-    // from the installed catalog. Never mix a single missing ion into BAS.
+    // Keep a NASA-only constraint usable without mixing catalogs.
     for(const auto& fixed:job.fixed_species) {
-        if(!fixed.charge)continue;
+        if(!fixed.charge) {
+            if(!direct_fuel_state(job))continue;
+            // A FIX outside the feed is absent from the selected rows by construction.
+            if(std::none_of(inventories.begin(),inventories.end(),[&](const auto& feed){
+                return dos_species_compatible(fixed.atoms,feed);
+            }))continue;
+            const auto formula=fixed.condensed ? fixed.source_name.substr(fixed.source_name.find('*')+1)
+                                               : fixed.source_name;
+            const auto matches=[&](const Species& row){
+                return !row.synthetic && !row.charge && row.condensed==fixed.condensed &&
+                       row.atoms==fixed.atoms && dos_product_name_matches(row,formula);
+            };
+            if(std::any_of(active.begin(),active.end(),matches))continue;
+            const auto& nasa=dos_nasa_species(job);
+            if(std::none_of(nasa.begin(),nasa.end(),matches))continue;
+            // Discard the BAS-only diagnostics and any downgrade to Noion.
+            job.ionized=!noion;
+            job.warnings.resize(warning_count);
+            job.local_astra_index.reset();
+            job.warnings.push_back("В ASTRA.BAS нет записи "+fixed.source_name+" для FIX. Для всего задания используется встроенная база NASA.");
+            return {};
+        }
         if(std::none_of(active.begin(),active.end(),[](const Species& row){return row.charge>0;})) {
             job.local_astra_index.reset();
             job.warnings.push_back("В ASTRA.BAS нет положительных ионов для FIX в данной смеси. Для всего задания используется встроенная база NASA.");

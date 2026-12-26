@@ -5845,6 +5845,40 @@ void check_dos_examples(const std::filesystem::path& path) {
             check(std::abs(residual)<=1e-8,"EXAMPLE2 element balance");
     }
 
+    // BAS has the nitrate ion, but only NASA has the neutral NO3 gas.
+    for(const std::string mode:{"<Ion>","<Noion>"})for(const std::string axis:{"P=.1","V=1"}) {
+        const auto base=mode+axis+",T=2500,3500,FUEL=(H2),OX=(N1O2),ALPHA=1,FIX=";
+        const auto input=base+"N1O3-.1;";
+        const auto fuel=run(input);
+        const auto nasa=execute_dos(parse_dos(input),{},nasa_species());
+        check(fuel.job.local_astra_catalog_source.empty() && !fuel.job.local_astra_index &&
+              fuel.status=="complete" && fuel.points.size()==2 && nasa.points.size()==2 &&
+              std::any_of(fuel.warnings.begin(),fuel.warnings.end(),[](const auto& w){
+                  return w.find("FIX")!=std::string::npos && w.find("N1O3")!=std::string::npos &&
+                         w.find("NASA")!=std::string::npos;
+              }),"missing FUEL/OX neutral FIX did not select NASA with a warning");
+        for(size_t i=0;i<fuel.points.size();++i) {
+            const auto& p=fuel.points[i];
+            const auto& state=direct_state(p);
+            const auto& expected=direct_state(nasa.points[i]);
+            check(state.ionized==(mode=="<Ion>") && std::abs(amount(state,"NO3")-.1)<1e-12 &&
+                  p.candidates==nasa.points[i].candidates && p.astra_intervals.empty() &&
+                  state.properties.enthalpy_J==expected.properties.enthalpy_J &&
+                  state.pressure_Pa==expected.pressure_Pa,"FUEL/OX neutral FIX differs from NASA");
+        }
+        const auto available=run(base+"N1O2-.1;");
+        check(available.job.local_astra_catalog_source=="ASTRA.BAS" && available.points.size()==2,
+              "FUEL/OX neutral FIX available in both catalogs lost BAS");
+        for(const auto& p:available.points)
+            check(std::abs(amount(direct_state(p),"NO2")-.1)<1e-12,"FUEL/OX BAS lost neutral NO2 FIX");
+    }
+    // A different formula order, phase or a missing feed element cannot be fixed by switching catalogs.
+    for(const std::string name:{"O3N","K*N1O3","C1O2"}) {
+        auto job=parse_dos("<Ion>P=.1,T=2500,FUEL=(H2),OX=(N1O2),ALPHA=1,FIX="+name+"-.1;");
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        check(job.local_astra_catalog_source=="ASTRA.BAS","wrong FUEL/OX FIX identity selected NASA");
+    }
+
     // C3O2 is absent from the bundled NASA data. Never discard an active
     // exclusion or unfix the gas when resolving the ALPHA feed.
     for(const std::string mode:{"<Ion>","<Noion>"})for(const std::string axis:{"P=.1","V=1"}) {
@@ -5888,8 +5922,10 @@ void check_dos_examples(const std::filesystem::path& path) {
 
     // Check both ends of BAS coverage. Each ALPHA can return to
     // BAS after the point at which the whole feed needed NASA.
+    for(const std::string mode:{"V=1","P=.1"})
+    for(const std::string tail:{"1","1,DEL=O3",".75,FIX=H2-.1"})
     for(const std::string temp:{"250","9000"}) {
-        const auto input="<Noion>V=1,T=1000,"+temp+",1100,FUEL=(H2),OX=(O2),ALPHA=.5,1;";
+        const auto input="<Noion>"+mode+",T=1000,"+temp+",1100,FUEL=(H2),OX=(O2),ALPHA=.5,"+tail+";";
         const auto mixed=run(input);
         const auto nasa=execute_dos(parse_dos(input),{},nasa_species());
         check(mixed.job.local_astra_catalog_source=="ASTRA.BAS" && mixed.points.size()==6 &&

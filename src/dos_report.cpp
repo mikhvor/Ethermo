@@ -3217,7 +3217,7 @@ public:
         if(fuel_bas && automatic_source && !extend_atomic) {
             for(const auto& group:groups_) {
                 if(positions[group.rows.front()]==rows_.size() || group.active_row ||
-                   (omit_nickel && group.name=="Ni(c)"))continue;
+                   ((omit_nickel || extend_nickel) && group.name=="Ni(c)"))continue;
                 warnings.push_back("FUEL/OX: в ASTRA.BAS нет данных для "+group.name+
                     " при этой температуре. Для всей точки выбрана встроенная база NASA. Результаты могут отличаться от DOSBox.");
                 *automatic_source=DosPoint::Catalog::nasa;
@@ -5020,7 +5020,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
         include(job.fuel_thermal_axis,job.fuel_thermal_values);
     }
     const bool single_table_fix=user_astra && !astra_series && !inverse_table && !job.fixed_species.empty();
-    const bool fuel_bas=job.astra_user_database && job.local_astra_catalog_source=="ASTRA.BAS" && direct_noion_fuel(job);
+    const bool fuel_bas=job.astra_user_database && job.local_astra_catalog_source=="ASTRA.BAS" &&
+                        !job.ionized && direct_fuel_state(job);
     const bool allow_bas_switch=user_astra && opts.candidates.empty() && &supplied_data==&nasa_species() &&
         !inverse_table && !job.ionized && (ordinary_dos_mode(job) || fuel_bas || constrained_bas) &&
         (job.local_astra_catalog_source=="ASTRA.BAS" || job.overlay_fallback);
