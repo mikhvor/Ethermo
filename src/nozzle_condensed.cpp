@@ -300,7 +300,14 @@ std::optional<NozzlePhaseEdge> nozzle_phase_edge(Request warm,const Result& inle
    const auto& a=hot.properties;
    const auto& b=full.properties;
    const auto same=[](double x,double y){return std::abs(x-y)<=1e-9*std::max({1.,std::abs(x),std::abs(y)});};
+   // G can be close to zero through cancellation of H and T*S. Use the
+   // same energy scale as for its two terms in that case.
+   const double scale=std::max({1.,std::abs(a.enthalpy_J),std::abs(b.enthalpy_J),
+                                  std::abs(a.gibbs_energy_J),std::abs(b.gibbs_energy_J),
+                                  edge*std::abs(a.entropy_J_per_K),edge*std::abs(b.entropy_J_per_K)});
    if(!same(a.enthalpy_J,b.enthalpy_J) || !same(a.entropy_J_per_K,b.entropy_J_per_K) ||
+      !same(a.frozen_heat_capacity_J_per_K,b.frozen_heat_capacity_J_per_K) ||
+      !std::isfinite(scale) || !(std::abs(a.gibbs_energy_J-b.gibbs_energy_J)<=1e-9*scale) ||
       std::abs(a.ideal_gas_volume_m3/b.ideal_gas_volume_m3-1)>1e-9)return {};
    for(const auto& item:hot.amounts) {
     const auto match=std::find_if(full.amounts.begin(),full.amounts.end(),[&](const auto& a){return a.name==item.name;});

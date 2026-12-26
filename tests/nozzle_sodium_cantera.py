@@ -167,6 +167,27 @@ def check_existing_liquid():
     pressure = brentq(lambda p: equilibrium(2200, p, .05)[1]-entropy, 1.e6, 210.e6)
     edge = equilibrium(2200, pressure, .05)[3]
     assert edge["Na(L)"] > .01 and edge["K(L)"] < 1.e-10
+    # Compare both candidate sets at exactly the same T and P. The nozzle
+    # calculation below must keep Na(L) when allowing K(L) on the cold side.
+    with tempfile.TemporaryDirectory() as folder:
+        source = Path(folder)/"edge.inp"
+        source.write_text(f"<Noion>P={pressure/1.e6:.17g},T=2200,(90%Ar),(5%K),(5%Na);", encoding="ascii")
+        states = []
+        for phases in ("Na(L)", "Na(L),K(L)"):
+            result = subprocess.run([nasa.exe, "--dos-file", source, "--candidates",
+                                     "Ar,K,K2,KNa,Na,Na2,"+phases], capture_output=True, encoding="utf-8")
+            point, = json.loads(result.stdout)["points"]
+            assert point["status"] == "ok", point.get("error")
+            state = point["result"]
+            amounts = {a["name"]: a["amount_mol"] for a in state["species"]}
+            assert set(amounts) == set(edge)-({"K(L)"} if phases == "Na(L)" else set())
+            for name, value in amounts.items():
+                assert abs(value-edge[name]) < 1.e-6, (name, value, edge[name])
+            states.append(state["properties"])
+        warm, full = states
+        assert warm.keys() == full.keys()
+        for name, value in warm.items():
+            assert math.isclose(value, full[name], rel_tol=1.e-9, abs_tol=1.e-9), name
     t = brentq(lambda t: equilibrium(t, 147.e6, .05)[1]-entropy, 1900, 2200)
     expected = equilibrium(t, 147.e6, .05)[3]
     with tempfile.TemporaryDirectory() as folder:
