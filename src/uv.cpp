@@ -245,7 +245,14 @@ UVResult solve_uv_with_evaluator(const UVRequest& r,const std::vector<Species>& 
 UVResult solve_uv(const UVRequest& r,const std::vector<Species>& data) {
     return solve_uv_segment(r,data,InverseDomain::interval);
 }
-UVResult solve_uv_segment(const UVRequest& r,const std::vector<Species>& data,InverseDomain domain) {
+void UVVolumeProbes::report(UVResult& out) const {
+    if(std::any_of(out.tv_result.amounts.begin(),out.tv_result.amounts.end(),
+                   [](const Amount& a){return a.condensed && a.moles>0;}))
+        out.tv_result.gas_only_condensed_volume_ignored=true;
+    else if(condensed)
+        out.warnings.push_back("Condensed phase occurred in a UV search probe; its volume was neglected in that probe.");
+}
+UVResult solve_uv_segment(const UVRequest& r,const std::vector<Species>& data,InverseDomain domain,UVVolumeProbes* probes) {
     return solve_uv_impl(r,data,[&](double t) {
         Request q{t,0,r.element_moles,r.candidates,r.ionized,r.volume_m3};
         q.fixed_species=r.fixed_species;
@@ -253,7 +260,11 @@ UVResult solve_uv_segment(const UVRequest& r,const std::vector<Species>& data,In
         q.allow_negligible_traces=r.allow_negligible_traces;
         q.allow_forced_zeros=r.allow_forced_zeros;
         q.allow_fixed_condensate_volume=r.allow_fixed_condensate_volume;
-        return solve(q,data);
+        auto state=solve(q,data);
+        if(probes && !probes->condensed)
+            probes->condensed=std::any_of(state.amounts.begin(),state.amounts.end(),
+                                          [](const Amount& a){return a.condensed && a.moles>0;});
+        return state;
     },200,domain);
 }
 std::string json(const UVResult& r) {

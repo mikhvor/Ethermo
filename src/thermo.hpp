@@ -243,7 +243,13 @@ struct UVResult {
     std::vector<std::string> warnings;
 };
 UVResult solve_uv(const UVRequest& request,const std::vector<Species>& data);
-UVResult solve_uv_segment(const UVRequest&,const std::vector<Species>&,InverseDomain);
+// Share the gas-volume approximation across segments, including a verified
+// miss on a colder interval before the selected gas-only root.
+struct UVVolumeProbes {
+    bool condensed{};
+    void report(UVResult&) const;
+};
+UVResult solve_uv_segment(const UVRequest&,const std::vector<Species>&,InverseDomain,UVVolumeProbes* probes=nullptr);
 // Test seam for independently controlled TV results and iteration caps.
 UVResult solve_uv_with_evaluator(const UVRequest& request,const std::vector<Species>& data,
                                  const std::function<Result(double)>& evaluator,unsigned max_iterations);

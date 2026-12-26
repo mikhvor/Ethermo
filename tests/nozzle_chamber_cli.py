@@ -1,4 +1,4 @@
-"""Equivalent argon chambers and a saturated liquid with its own vapor."""
+"""Equivalent chambers, changes in phase coverage and a saturated liquid with its vapor."""
 import json
 import math
 from pathlib import Path
@@ -10,13 +10,14 @@ exe = Path(sys.argv[1]).resolve()
 pairs = ("V=2,T=2000", "V=2,U=469.253", "P=.208137,S=4.71394", "V=2,S=4.71394")
 
 
-def run(pair, request, mode="", expected="complete"):
-    source = f"<Noion{mode}>{pair},{request},[Ar]=1;"
+def run(pair, request, mode="", expected="complete", feed="[Ar]=1", args=()):
+    source = f"<Noion{mode}>{pair},{request},{feed};"
     path.write_text(source, encoding="utf-8")
-    result = subprocess.run([exe, "--dos-file", path], capture_output=True, cwd=path.parent)
-    assert result.returncode == (0 if expected == "complete" else 3), (source, result.stderr, result.stdout)
+    result = subprocess.run([exe, "--dos-file", path, *args], capture_output=True, cwd=path.parent)
+    assert result.returncode in (0, 3), (source, result.stderr, result.stdout)
     doc = json.loads(result.stdout)
-    assert doc["status"] == expected, (source, doc["status"])
+    assert doc["status"] in ((expected,) if isinstance(expected, str) else expected), (source, doc["status"])
+    assert result.returncode == (0 if doc["status"] == "complete" else 3), (source, doc["status"])
     return doc["points"]
 
 
@@ -84,8 +85,68 @@ def check_pressures(point, status, pressures, rejected=()):
                 assert entry["status"] == "error" and entry["error"]
 
 
-def saturation(control, mode="", expected=None, feed="Na", volume=2, t=1000, ion="Noion"):
-    source = f"<{ion}{mode}>V={volume},T={t},{control},(100%{feed});"
+def check_segmented_chambers(mode):
+    # Na(L) ends at 2300 K. Its absence above this boundary must not hide a
+    # chamber at 2000 K or change either section relative to a shorter search.
+    def solve(pair, status, bounds=()):
+        args = ("--t-min", str(bounds[0]), "--t-max", str(bounds[1])) if bounds else ()
+        point, = run(pair, "PA=.15,.12", mode, status, "(90%Ar),(10%Na)", args)
+        return point
+
+    success = "complete" if mode else "partial"
+    direct = solve("V=2,T=2000", success)["result"]
+    p = direct["pressure_Pa"]
+    s = direct["properties"]["entropy_J_per_K"] / 1000
+    u = (direct["properties"]["enthalpy_J"] - 2*p) / 1000
+    for pair in (f"V=2,U={u:.17g}", f"V=2,S={s:.17g}", f"P={p/1e6:.17g},S={s:.17g}"):
+        reference = solve(pair, success, (1000, 2300))
+        point = solve(pair, ("complete", "partial") if mode else "partial")
+        warnings = point["warnings"]
+        assert any("камер" in w and "участ" in w for w in warnings), (pair, mode, warnings)
+        if not mode or any("проверен не полностью" in w for w in warnings):
+            assert point["status"] == "partial"
+        state = point["result"]["tp_result" if pair.startswith("P=") else "tv_result"]
+        assert abs(state["temperature_K"] - 2000) < .001
+        assert math.isclose(state["pressure_Pa"], p, rel_tol=1e-6)
+        sections = point["nozzle"]["sections"]
+        baseline = reference["nozzle"]["sections"]
+        assert len(sections) == len(baseline) == 2
+        for section, ref, pa in zip(sections, baseline, (150000, 120000)):
+            assert section["exit_state"]["pressure_Pa"] == pa
+            assert abs(section["exit_state"]["temperature_K"] - ref["exit_state"]["temperature_K"]) < .001
+            assert math.isclose(section["velocity_m_s"], ref["velocity_m_s"], rel_tol=1e-6)
+        # Na2 changes fits at 1000 K even when all species cover the bounds.
+        across_join = solve(pair, ("complete", "partial"), (500, 2300))
+        joined = across_join["nozzle"]["sections"]
+        assert len(joined) == 2
+        for section, ref in zip(joined, baseline):
+            assert abs(section["exit_state"]["temperature_K"] - ref["exit_state"]["temperature_K"]) < .001
+        failed = solve(pair, "failed", (2100, 4000))
+        assert failed["status"] == "error" and "nozzle" not in failed and "result" not in failed
+
+
+def check_fixed_coverage(mode):
+    # The free gases cover the range. Fixed O3 stops at 6000 K.
+    for pair in ("V=2,U=4458.077471796159", "V=2,S=9.22379779393001",
+                 "P=.5034506154325522,S=9.22379779393001"):
+        point, = run(pair, "PA=.32", mode, "partial", "(100%O2),FIX=O3-.1",
+                     ("--t-min", "2500", "--t-max", "7000"))
+        assert point["status"] == "partial"
+        assert any("6000" in w and "7000" in w and "O3" in w for w in point["warnings"])
+        assert not any("относятся к выходу" in w for w in point["warnings"])
+        chamber = point["result"]["tp_result" if pair.startswith("P=") else "tv_result"]
+        section, = point["nozzle"]["sections"]
+        exit_state = section["exit_state"]
+        assert abs(chamber["temperature_K"] - 3500) < .001
+        assert abs(exit_state["temperature_K"] - (3160.3662 if mode else 3353.3553)) < .001
+        for state in (chamber, exit_state):
+            ozone, = [a for a in state["species"] if a["name"] == "O3"]
+            assert ozone["amount_mol"] == .1
+
+
+def saturation(control, mode="", expected=None, feed="Na", volume=2, t=1000, ion="Noion", pair=None):
+    entry = pair or f"V={volume},T={t}"
+    source = f"<{ion}{mode}>{entry},{control},(100%{feed});"
     path.write_text(source, encoding="utf-8")
     result = subprocess.run([exe, "--dos-file", path], capture_output=True, cwd=path.parent)
     assert result.returncode == 3, (source, result.stderr)
@@ -96,7 +157,8 @@ def saturation(control, mode="", expected=None, feed="Na", volume=2, t=1000, ion
         return point["error"]
     assert doc["status"] == point["status"] == "partial", (source, point.get("error"))
     assert any("насыщенный пар" in w for w in point["warnings"])
-    chamber = point["result"]
+    result = point["result"]
+    chamber = result.get("tv_result", result.get("tp_result", result))
     sections = point["nozzle"]["sections"]
     assert len(sections) == len(expected)
     def amounts(state):
@@ -128,6 +190,12 @@ def saturation(control, mode="", expected=None, feed="Na", volume=2, t=1000, ion
 
 with tempfile.TemporaryDirectory() as directory:
     path = Path(directory) / "nozzle.inp"
+    # Keep the volume warning even when only a cold search probe condenses.
+    for args in ((), ("--t-min", "1000", "--t-max", "2300")):
+        probe, = run("V=2,U=1471.8135282943854", "PA=.15", "<Frex", "complete",
+                     "(80%Ar),(20%Na)", args)
+        assert any("UV search probe" in w for w in probe["result"]["warnings"])
+
     # A P,T re-solve loses the liquid fraction at saturation. Compare
     # equilibrium, freezing at the throat, in the chamber and at Tfr.
     for ion in ("Ion", "Noion"):
@@ -137,6 +205,9 @@ with tempfile.TemporaryDirectory() as directory:
         assert frozen == throat
         tf, exit_state = saturation("Tfr=980,DOTH=1.5", "<Frex", [972.0257, 922.5842], ion=ion)
         assert exit_state == tf and exit_state != frozen
+    for pair in ("V=2,U=1452.542953444", "V=2,S=4.582155956162"):
+        saturation("FOTH=2", expected=[868.2183], pair=pair)
+        saturation("FOTH=2", "<Frex", [961.0627, 915.5900], pair=pair)
     saturation("PA=.015,.01,.003", expected=[978.7363, 947.6728, 866.2046])
     one, two = saturation("PA=.015,.01", "<Frex", [991.5692, 978.6956])
     assert one == two
@@ -155,6 +226,8 @@ with tempfile.TemporaryDirectory() as directory:
                 check_sections(pair, mode, freeze, condition)
 
     for mode in ("", "<Frex"):
+        check_segmented_chambers(mode)
+        check_fixed_coverage(mode)
         first, second = run("V=2,5,T=2000", "PA=.1", mode, "partial")
         assert [first["value"], second["value"]] == [2, 5]
         check_pressures(first, "ok", [100000])

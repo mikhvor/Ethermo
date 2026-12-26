@@ -99,8 +99,13 @@ State search(FrozenSearch& report,const Input& input,const std::vector<Species>&
         }
         check();
         if(selected) {
-            const auto& a=selected->tp_result;
-            const auto& b=root->tp_result;
+            const auto state=[](const State& result)->const Result& {
+                if constexpr(std::is_same_v<State,UVResult> || std::is_same_v<State,VSResult>)
+                    return result.tv_result;
+                else return result.tp_result;
+            };
+            const auto& a=state(*selected);
+            const auto& b=state(*root);
             if(b.temperature_K!=q.minimum_K || std::nextafter(b.temperature_K,0.)!=a.temperature_K ||
                active_species(a)!=active_species(b)) {
                 throw ambiguity(a.temperature_K,b.temperature_K);
@@ -116,7 +121,7 @@ State search(FrozenSearch& report,const Input& input,const std::vector<Species>&
         // A singular endpoint or a phase change can hide a root. The local
         // solver brackets only consecutive verified probes with the
         // same active phases. Keep the warning for the rest of the band.
-        if(!selected && input.fixed_species.empty())for(auto it=retry.rbegin();it!=retry.rend();++it) {
+        if(!changing_species && !selected && input.fixed_species.empty())for(auto it=retry.rbegin();it!=retry.rend();++it) {
             check();
             try {
                 auto recovered=solve_pure_ps_local(*it,data);
@@ -305,6 +310,27 @@ HPResult FrozenSearch::chamber(const HPRequest& request,const std::vector<Specie
         if(select)q.candidates=select(q.minimum_K,q.maximum_K);
         return solve_hp_segment(q,data,domain);
     },bool(select));
+}
+UVResult FrozenSearch::chamber(const UVRequest& request,const std::vector<Species>& data,const Selection& select) {
+    UVVolumeProbes probes;
+    auto result=search<UVResult>(*this,request,data,"V,U", [&](UVRequest q,InverseDomain domain) {
+        q.candidates=select(q.minimum_K,q.maximum_K);
+        return solve_uv_segment(q,data,domain,&probes);
+    },true);
+    probes.report(result);
+    return result;
+}
+VSResult FrozenSearch::chamber(const VSRequest& request,const std::vector<Species>& data,const Selection& select) {
+    return search<VSResult>(*this,request,data,"V,S", [&](VSRequest q,InverseDomain domain) {
+        q.candidates=select(q.minimum_K,q.maximum_K);
+        return solve_vs_segment(q,data,domain);
+    },true);
+}
+PSResult FrozenSearch::chamber(const PSRequest& request,const std::vector<Species>& data,const Selection& select) {
+    return search<PSResult>(*this,request,data,"P,S", [&](PSRequest q,InverseDomain domain) {
+        q.candidates=select(q.minimum_K,q.maximum_K);
+        return solve_fixed_nozzle_ps(q,data,domain);
+    },true);
 }
 PSResult FrozenSearch::equilibrium(const PSRequest& request,const std::vector<Species>& data) {
     auto path=request;

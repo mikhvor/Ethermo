@@ -1,6 +1,7 @@
 #pragma once
 #include "nozzle_condensed.hpp"
 #include "nozzle_saturation.hpp"
+#include "vs.hpp"
 #include <functional>
 
 namespace ethermo {
@@ -18,6 +19,9 @@ struct FrozenSearch {
     void warn(std::string message);
     using Selection=std::function<std::vector<std::string>(double,double)>;
     HPResult chamber(const HPRequest&,const std::vector<Species>&,const Selection& select={});
+    UVResult chamber(const UVRequest&,const std::vector<Species>&,const Selection&);
+    VSResult chamber(const VSRequest&,const std::vector<Species>&,const Selection&);
+    PSResult chamber(const PSRequest&,const std::vector<Species>&,const Selection&);
     PSResult equilibrium(const PSRequest&,const std::vector<Species>&);
     // A gas-only estimate is provisional until the equilibrium including
     // all compatible phases agrees on the path from the chamber.
