@@ -1,4 +1,7 @@
 #include "nozzle_area.hpp"
+#include "nozzle_condensed.hpp"
+#include "nozzle_condensed_throat.hpp"
+#include <map>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -118,15 +121,32 @@ NozzleAreaResult calculate(const NozzleRequest& req,const NozzleThroatResult& th
 }
 }
 NozzleAreaResult solve_nozzle_area_with_evaluator(const NozzleRequest& r,const NozzleThroatResult& t,double a,const std::function<NozzleResult(double)>& e){return calculate(r,t,a,e);}
-NozzleAreasResult solve_nozzle_areas(const NozzleRequest& original,const std::vector<double>& ratios,const std::vector<Species>& data,std::vector<NozzleAreaGap>* gaps){
+NozzleAreasResult solve_nozzle_areas(const NozzleRequest& original,const std::vector<double>& ratios,const std::vector<Species>& data,std::vector<NozzleAreaGap>* gaps,FrozenSearch* condensed){
  CalculationBudget local(CalculationBudget::Clock::now()+std::chrono::seconds(5));
  if(original.budget&&original.chamber.budget&&original.budget!=original.chamber.budget)throw std::runtime_error("Conflicting area budgets");
  auto r=original;r.budget=original.budget?original.budget:(original.chamber.budget?original.chamber.budget:&local);r.chamber.budget=r.budget;
  for(double ratio:ratios)if(!std::isfinite(ratio)||ratio<1)throw std::runtime_error("Invalid nozzle area ratio");
- auto throat=solve_nozzle_throat(r,data);
+ if(condensed)r.maximum_K=std::min(r.maximum_K,r.chamber.temperature_K);
+ auto throat=condensed ? solve_nozzle_condensed_throat(r,data,condensed) : solve_nozzle_throat(r,data);
+ if(condensed)verify_condensed_area_path(r.chamber,throat.state,data);
+ // Only verified pressure probes can be reused across ratios of the
+ // same chamber. A failure, bounds retry or new feed starts a new path.
+ std::map<double,NozzleResult> cache;
+ const auto evaluate=[&](double p) {
+  r.budget->checkpoint();
+  r.exit_pressure_Pa=p;
+  if(!condensed)return solve_nozzle(r,data);
+  const auto it=cache.find(p);
+  if(it!=cache.end())return it->second;
+  auto state=solve_nozzle_pure_condensed(r,data,condensed);
+  if(ratios.size()>1)cache.emplace(p,state);
+  return state;
+ };
  std::vector<NozzleAreaResult> sections;sections.reserve(ratios.size());
  solve_nozzle_targets(ratios,gaps,[&](double ratio){
-  sections.push_back(calculate(r,throat,ratio,[&](double p){r.exit_pressure_Pa=p;return solve_nozzle(r,data);}));
+  auto area=calculate(r,throat,ratio,evaluate);
+  if(condensed && ratio!=1)verify_condensed_area_path(r.chamber,area.state,data);
+  sections.push_back(std::move(area));
  });
  return {std::move(throat),std::move(sections)};
 }

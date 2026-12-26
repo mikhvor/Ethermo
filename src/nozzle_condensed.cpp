@@ -94,10 +94,15 @@ PSResult split_pa_exit(PSRequest q,const std::vector<Species>& data,
 // candidate. Sampling in T lets us check the exact join and both fits even
 // when two adjacent pressure samples would skip the entire colder band.
 std::optional<double> verify_pa_path(Request q,const Result& inlet,const Result& exit,const std::vector<Species>& data,
-                                     const std::vector<double>& joins,const std::set<std::string>& active) {
+                                     const std::vector<double>& joins,const std::set<std::string>& active,
+                                     std::vector<std::string>* area_warnings=nullptr) {
  const double target=inlet.properties.entropy_J_per_K;
  double previous=exit.pressure_Pa;
- std::optional<double> graphite_error_J;
+ std::optional<double> join_error_J;
+ const bool sodium_join=area_warnings && &data==&nasa_species() &&
+    std::find(joins.begin(),joins.end(),1000.)!=joins.end() &&
+    (std::find(q.candidates.begin(),q.candidates.end(),"Na2")!=q.candidates.end() ||
+     std::any_of(q.fixed_species.begin(),q.fixed_species.end(),[](const auto& item){return item.first=="Na2";}));
  const auto check=[&](const Result& state) {
   verify_condensed_nozzle_equilibrium(state,q,data,q.budget);
   if(active_phases(state)!=active)
@@ -108,7 +113,8 @@ std::optional<double> verify_pa_path(Request q,const Result& inlet,const Result&
   q.pressure_Pa=upper.pressure_Pa;
   const auto lower=solve(q,data);
   check(lower);
-  if(upper.temperature_K!=600 || &data!=&nasa_species() || !active.count("C(gr)"))return;
+  const bool sodium=sodium_join && upper.temperature_K==1000;
+  if(!sodium && (upper.temperature_K!=600 || &data!=&nasa_species() || !active.count("C(gr)")))return;
   // Compare equilibrated mixtures at the same pressure, including any
   // compositional change. Bound the effect on the velocity estimate too.
   const auto& a=upper.properties;
@@ -117,11 +123,18 @@ std::optional<double> verify_pa_path(Request q,const Result& inlet,const Result&
   for(const auto& row:upper.amounts)n+=row.moles;
   const double dh=std::abs(a.enthalpy_J-b.enthalpy_J);
   const double ds=std::abs(a.entropy_J_per_K-b.entropy_J_per_K);
-  if(!std::isfinite(n) || !std::isfinite(dh) || !std::isfinite(ds) ||
-     dh>1e-8*std::max({n*gas_constant*upper.temperature_K,std::abs(a.enthalpy_J),std::abs(b.enthalpy_J)}) ||
+  const double thermal=n*gas_constant*upper.temperature_K;
+  const double enthalpy=std::max(std::abs(a.enthalpy_J),std::abs(b.enthalpy_J));
+  const double scale=sodium ? thermal+enthalpy : std::max(thermal,enthalpy);
+  const std::string where=sodium ? "Na2 при 1000 К" : "C(gr) при 600 К";
+  if(!std::isfinite(n) || !std::isfinite(dh) || !std::isfinite(ds) || !std::isfinite(scale) ||
+     dh>1e-8*scale ||
      ds>1e-8*std::max({n*gas_constant,std::abs(a.entropy_J_per_K),std::abs(b.entropy_J_per_K)}))
-   throw std::runtime_error("PA. На стыке C(gr) при 600 К не подтверждена непрерывность энтальпии и энтропии смеси.");
-  graphite_error_J=dh+inlet.temperature_K*ds;
+   throw std::runtime_error((area_warnings ? "FOTH/DOTH. На стыке " : "PA. На стыке ")+where+
+                            " не подтверждена непрерывность энтальпии и энтропии смеси.");
+  join_error_J=join_error_J.value_or(0.)+dh+inlet.temperature_K*ds;
+  if(area_warnings)area_warnings->push_back("FOTH/DOTH. По обе стороны стыка "+where+
+                                           " проверены энтальпия и энтропия смеси.");
  };
  const auto sample=[&](double t,bool join) {
   q.temperature_K=t;
@@ -159,7 +172,8 @@ std::optional<double> verify_pa_path(Request q,const Result& inlet,const Result&
  // A chamber exactly at a join uses the upper fit. Its immediately
  // adjacent cooling state must also keep the same phases.
  const double below=std::nextafter(inlet.temperature_K,exit.temperature_K);
- for(const auto& name:q.candidates) {
+ if(sodium_join && inlet.temperature_K==1000)check_below(inlet);
+ else for(const auto& name:q.candidates) {
   q.budget->checkpoint();
   const auto& row=find_species(data,name);
   if(row.condensed && thermo_interval_at(row,inlet.temperature_K)!=thermo_interval_at(row,below)) {
@@ -167,9 +181,52 @@ std::optional<double> verify_pa_path(Request q,const Result& inlet,const Result&
    break;
   }
  }
- return graphite_error_J;
+ return join_error_J;
+}
+
+void check_enthalpy_drop(double delta,const PSResult& exit,double maximum_K,
+                         double chamber_hscale,double exit_hscale,std::optional<double> join_error_J) {
+ // At fixed pressure dH = T dS along a smooth equilibrium branch. The P,S
+ // stopping tolerance is scaled to total entropy, so it alone is insufficient
+ // for a small enthalpy drop. Bound its effect using the bracket temperature,
+ // an eightfold margin, and an additional floating-point roundoff allowance
+ // on the absolute enthalpy contributions and entropy scale. Fail closed if
+ // this estimate could exceed 1e-4 of the energy drop (~5e-5 in speed).
+ // The bound is conditional on a smooth branch; continuity between probes
+ // remains unverified and is explicitly reported in the result warnings.
+ const double eps=std::numeric_limits<double>::epsilon();
+ const double ds=std::abs(exit.entropy_residual_J_per_K)+128*eps*exit.entropy_scale_J_per_K;
+ const double dh=8*maximum_K*ds+128*eps*(chamber_hscale+exit_hscale+std::abs(delta))+join_error_J.value_or(0.);
+ if(!std::isfinite(ds)||!std::isfinite(dh)||dh/delta>1e-4)
+  throw std::runtime_error("Nozzle enthalpy drop is too small for verified speed precision");
 }
 }
+
+void verify_condensed_area_path(Request inlet,NozzleResult& result,const std::vector<Species>& data) {
+ if(!inlet.budget)throw std::runtime_error("Missing condensed nozzle path budget");
+ inlet.budget->checkpoint();
+ const auto& chamber=result.chamber;
+ const auto& exit=result.exit.tp_result;
+ const auto active=active_phases(chamber);
+ if(active.empty() || active!=active_phases(exit))
+  throw std::runtime_error("FOTH/DOTH. Не подтверждено сохранение конденсатов от камеры до сечения.");
+ // The search can sample colder fits. Require continuous data and
+ // verified equilibria on the path actually traversed by this section.
+ PSRequest path{exit.pressure_Pa,chamber.properties.entropy_J_per_K,exit.temperature_K,chamber.temperature_K,
+                inlet.element_moles,detail::flow_products(inlet.candidates,inlet.fixed_species,data),inlet.ionized};
+ path.budget=inlet.budget;
+ const auto joins=preflight_pa_path(path,data,true);
+ const auto error=verify_pa_path(inlet,chamber,exit,data,joins,active,&result.warnings);
+ if(error) {
+  const auto hs=verify_condensed_nozzle_equilibrium(chamber,inlet,data,inlet.budget);
+  inlet.temperature_K=exit.temperature_K;
+  inlet.pressure_Pa=exit.pressure_Pa;
+  const auto es=verify_condensed_nozzle_equilibrium(exit,inlet,data,inlet.budget);
+  check_enthalpy_drop(chamber.properties.enthalpy_J-exit.properties.enthalpy_J,
+                      result.exit,chamber.temperature_K,hs,es,error);
+ }
+}
+
 void verify_nosol_nozzle_path(const Request& inlet,const NozzleResult& result,const std::vector<Species>& data) {
  if(!inlet.budget)throw std::runtime_error("NoSol path verification requires the nozzle budget");
  inlet.budget->checkpoint();
@@ -254,19 +311,7 @@ NozzleResult solve_nozzle_pure_condensed(const NozzleRequest& r,const std::vecto
  }
  const double delta=chamber.properties.enthalpy_J-exit.tp_result.properties.enthalpy_J;
  if(!std::isfinite(delta)||delta<=0)throw std::runtime_error("Nozzle enthalpy drop is not positive");
- // At fixed pressure dH = T dS along a smooth equilibrium branch. The P,S
- // stopping tolerance is scaled to total entropy, so it alone is insufficient
- // for a small enthalpy drop. Bound its effect using the bracket temperature,
- // an eightfold margin, and an additional floating-point roundoff allowance
- // on the absolute enthalpy contributions and entropy scale. Fail closed if
- // this estimate could exceed 1e-4 of the energy drop (~5e-5 in speed).
- // The bound is conditional on a smooth branch; continuity between probes
- // remains unverified and is explicitly reported in the result warnings.
- const double eps=std::numeric_limits<double>::epsilon();
- const double ds=std::abs(exit.entropy_residual_J_per_K)+128*eps*exit.entropy_scale_J_per_K;
- const double dh=8*r.maximum_K*ds+128*eps*(chamber_hscale+exit_hscale+std::abs(delta))+graphite_error_J.value_or(0.);
- if(!std::isfinite(ds)||!std::isfinite(dh)||dh/delta>1e-4)
-  throw std::runtime_error("Nozzle enthalpy drop is too small for verified speed precision");
+ check_enthalpy_drop(delta,exit,r.maximum_K,chamber_hscale,exit_hscale,graphite_error_J);
  const double velocity=std::sqrt(2*delta/r.basis_kg), volume=exit.tp_result.properties.ideal_gas_volume_m3/r.basis_kg;
  const double area=volume/velocity, flux=1/area, vacuum=velocity+r.exit_pressure_Pa*area, isp=vacuum/9.80665;
  if(!std::isfinite(velocity)||velocity<=0||!std::isfinite(volume)||volume<=0||!std::isfinite(area)||area<=0||!std::isfinite(flux)||flux<=0||!std::isfinite(vacuum)||!std::isfinite(isp)||std::abs(r.basis_kg*velocity*velocity/(2*delta)-1)>1e-12)throw std::runtime_error("Nozzle flow properties are not representable");

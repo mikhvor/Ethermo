@@ -41,9 +41,12 @@ struct NozzleAreasResult {
     NozzleThroatResult throat;
     std::vector<NozzleAreaResult> sections;
 };
+struct FrozenSearch;
 // The throat is recomputed for the request, never supplied by the caller.
+// For a two-phase chamber, share the segmented P,S search and verify
+// the selected paths before exposing any area results.
 NozzleAreasResult solve_nozzle_areas(const NozzleRequest&, const std::vector<double>& area_ratios, const std::vector<Species>&,
-                                      std::vector<NozzleAreaGap>* gaps=nullptr);
+                                      std::vector<NozzleAreaGap>* gaps=nullptr,FrozenSearch* condensed=nullptr);
 // Test seam: evaluator must be the verified nozzle solver in production.
 NozzleAreaResult solve_nozzle_area_with_evaluator(const NozzleRequest&, const NozzleThroatResult&, double area_ratio, const std::function<NozzleResult(double)>&);
 }

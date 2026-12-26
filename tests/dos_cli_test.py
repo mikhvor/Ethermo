@@ -4273,10 +4273,82 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     critical,frozen_out=point["nozzle"]["sections"]
     assert critical["critical"] and frozen_out["model"]=="frozen"
     assert abs(frozen_out["exit_state"]["temperature_K"]-3489.7954)<.001
-    for rejected_source in (ckp_source.replace("PA=KP,.08","FOTH=2"),
-                            ckp_source.replace("PA=KP,.08","DOTH=2")):
-        rejected=parsed(job(rejected_source,*ckp_args),3)
-        assert rejected["status"]=="failed" and "конденсат" in rejected["points"][0]["error"]
+    def condensed_area(source, phase, expected, *args):
+        doc = parsed(job(source, *args), 3)
+        point, = doc["points"]
+        assert doc["status"] == point["status"] == "partial"
+        assert any("Объём учитывает только газ" in w for w in point["warnings"])
+        inlet = point["result"]["properties"]
+        sections = point["nozzle"]["sections"]
+        for section in sections:
+            state = section["exit_state"]
+            assert state["volume_model"] == "gas_only_condensed_volume_ignored"
+            species = state["species"]
+            assert any(a["name"] == phase and a["amount_mol"] > 0 for a in species)
+            gas = sum(a["amount_mol"] for a in species if a["phase"] == "gas")
+            props = state["properties"]
+            volume = gas*8.31446261815324*state["temperature_K"]/state["pressure_Pa"]
+            assert math.isclose(props["ideal_gas_volume_m3"], volume, rel_tol=1e-8)
+            assert abs(inlet["entropy_J_per_K"]-props["entropy_J_per_K"]) < 1e-3
+            assert abs(inlet["enthalpy_J"]-props["enthalpy_J"]-.5*section["velocity_m_s"]**2) < 1e-5
+            if "area_ratio" in section:
+                assert abs(section["area_ratio"]["relative_residual"]) < 2e-5
+        assert abs(sections[-1]["exit_state"]["temperature_K"]-expected) < .02
+        return sections
+
+    for outlet, temperature in (("FOTH=2",3423.133), ("DOTH=2",3372.285)):
+        condensed_area(ckp_source.replace("PA=KP,.08",outlet), "ZrO2(L)", temperature, *ckp_args)
+    area_carbon = "<Noion>P=.2,T=2000,FOTH=KP,1,1.5,2,(80%Ar),(20%C);"
+    sections = condensed_area(area_carbon, "C(gr)", 1281.567)
+    assert len(sections) == 4 and sections[0]["exit_state"] == sections[1]["exit_state"]
+    assert abs(sections[0]["mass_flux_kg_m2_s"]/sections[-1]["mass_flux_kg_m2_s"]-2) < 4e-5
+    cold_carbon = "<Noion>P=.2,T=2000,DOTH=KP,2,(99.99%Ar),(.01%C);"
+    sections = condensed_area(cold_carbon, "C(gr)", 404.621)
+    assert any("C(gr)" in w and "600" in w for w in sections[-1]["warnings"])
+    fixed_carbon = "<Noion>P=.2,T=2000,FOTH=KP,2,(80%N2),(20%C),FIX=N-.1;"
+    sections = condensed_area(fixed_carbon, "C(gr)", 1400.074)
+    assert all(any(a["name"] == "N" and a["amount_mol"] == .1 for a in row["exit_state"]["species"])
+               for row in sections)
+    # A solid not present at the exit cannot block the liquid path.
+    alumina = "<Noion>P=.2,T=3000,FOTH=KP,1.05,(70%Ar),(30%Al2O3);"
+    sections = condensed_area(alumina, "Al2O3(L)", 2597.57)
+    assert len(sections) == 2 and sections[0]["critical"]
+    for kind, expected in (("FOTH", 2597.57), ("DOTH", 2533.68)):
+        source = alumina.replace("FOTH=KP,1.05", kind+"=1.5,1.05,2")
+        point, = parsed(job(source), 3)["points"]
+        assert point["status"] == "partial"
+        conditions = point["nozzle_condition_results"]
+        assert [x["status"] for x in conditions] == ["error", "ok", "error"]
+        assert conditions[1]["section_index"] == 0
+        section, = point["nozzle"]["sections"]
+        assert abs(section["exit_state"]["temperature_K"]-expected) < .02
+        for issue in (conditions[0], conditions[2]):
+            assert all(x in issue["error"] for x in ("2327 К", "Al2O3(a)", "Al2O3(L)"))
+            assert "200–" not in issue["error"]
+        magnesium = f"<Noion>P=.2,T=1000,{kind}=KP,2,(90%Ar),(10%Mg);"
+        mg, = parsed(job(magnesium), 3)["points"]
+        assert mg["status"] == "error" and "nozzle" not in mg
+        assert all(x in mg["error"] for x in ("923 К", "Mg(cr)", "Mg(L)"))
+    # Na2 changes its fit, not the phases. Check both the chamber exactly
+    # at the join and the closest temperatures where cooling crosses it.
+    sodium = "<Noion>P=.2,T=1000,FOTH=KP,1.05,1.5,2,(90%Ar),(10%Na);"
+    for kind, reference in (("FOTH", (930.794, 896.700, 804.625, 740.872)),
+                            ("DOTH", (930.794, 879.871, 712.696, 548.391))):
+        source = sodium.replace("FOTH",kind)
+        sections = condensed_area(source, "Na(L)", 740.7575 if kind=="FOTH" else 548.1141)
+        assert len(sections) == len(reference)
+        for section, ref in zip(sections, reference):
+            assert abs(section["exit_state"]["temperature_K"]-ref) < .29
+            assert any("Na2 при 1000 К" in w for w in section["warnings"])
+    for temp, crosses in ((math.nextafter(1000.,0.), False), (math.nextafter(1000.,1100.), True)):
+        sections = condensed_area(sodium.replace("1000",str(temp)).replace("KP,1.05,1.5,",""), "Na(L)", 740.7575)
+        assert any("Na2 при 1000 К" in w for w in sections[0].get("warnings",())) == crosses
+    bounded, = parsed(job(sodium, "--t-min", "990", "--t-max", "1100"), 3)["points"]
+    assert bounded["status"] == "error" and "nozzle" not in bounded
+    assert not any("от 300 К" in w for w in bounded.get("warnings",()))
+    assert "Na2 при 1000 К" in job(sodium,"--dos-output").stdout.decode("utf8")
+    rendered = job(area_carbon, "--dos-output")
+    assert rendered.returncode == 3 and "Объём учитывает только газ" in rendered.stdout.decode("utf8")
     ckp_boundary=parsed(job(ckp_source,"--candidates","Ar,Zr,O,O2,ZrO2,ZrO2(L)","--t-min","2900","--t-max","3600"),3)
     assert ckp_boundary["status"]=="failed" and ckp_boundary["points"][0]["error"]
     nozzle_text=job(nozzle_input,*nozzle_args,"--dos-output")

@@ -62,7 +62,7 @@ State search(FrozenSearch& report,const Input& input,const std::vector<Species>&
     std::optional<State> selected;
     const auto ambiguity=[&](double a,double b) {
         std::ostringstream reason;
-        reason<<"Frex "<<property<<". Найдено несколько температур "
+        reason<<report.mode_label<<" "<<property<<". Найдено несколько температур "
               <<std::setprecision(17)<<std::min(a,b)<<" и "<<std::max(a,b)<<" К. Уточните границы.";
         return std::runtime_error(reason.str());
     };
@@ -86,7 +86,7 @@ State search(FrozenSearch& report,const Input& input,const std::vector<Species>&
             if(dynamic_cast<const MXPhaseIndeterminate*>(&failure))indeterminate=true;
             check();
             std::ostringstream text;
-            text<<"Frex "<<property<<". Участок "<<q.minimum_K<<"–"<<q.maximum_K
+            text<<report.mode_label<<" "<<property<<". Участок "<<q.minimum_K<<"–"<<q.maximum_K
                 <<" К проверен не полностью. "<<failure.what();
             if((dynamic_cast<const TPSingularError*>(&failure) || dynamic_cast<const PurePSAlternateFailure*>(&failure) ||
                 dynamic_cast<const PSPhaseMismatch*>(&failure)) && q.minimum_K<q.maximum_K)
@@ -109,7 +109,7 @@ State search(FrozenSearch& report,const Input& input,const std::vector<Species>&
     check();
     if constexpr(std::is_same_v<State,PSResult>) {
         if(!selected && all_above)
-            throw PSEntropyBelowRange("Frex P,S. Заданная энтропия ниже доступного диапазона.");
+            throw PSEntropyBelowRange(std::string(report.mode_label)+" P,S. Заданная энтропия ниже доступного диапазона.");
         // A singular endpoint or a phase change can hide a root. The local
         // solver brackets only consecutive verified probes with the
         // same active phases. Keep the warning for the rest of the band.
@@ -125,7 +125,7 @@ State search(FrozenSearch& report,const Input& input,const std::vector<Species>&
         }
     }
     if(!selected && indeterminate && report.allow_condensation)throw MXPhaseIndeterminate();
-    if(!selected)throw InverseRootNotBracketed(std::string("Frex ")+property+
+    if(!selected)throw InverseRootNotBracketed(std::string(report.mode_label)+" "+property+
         ". На проверенных участках не найдено решение в заданных границах.");
     if constexpr(std::is_same_v<State,HPResult>) {
         selected->requested_temperature_bracket_K=std::array<double,2>{input.minimum_K,input.maximum_K};

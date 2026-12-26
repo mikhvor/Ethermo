@@ -1823,7 +1823,7 @@ static std::vector<std::optional<double>> select_outlets(
 // Match the solver's numeric targets back to the original input. KP is
 // not a target. Frex also shares its implicit throat with every unit ratio.
 static void record_area_gaps(DosPoint& point,const DosJob& job,const std::vector<NozzleAreaGap>& gaps,
-                             const std::optional<std::vector<NozzleAreaGap>>& trial,double max_K) {
+                             const std::optional<std::vector<NozzleAreaGap>>& trial,double max_K,const std::string& phase_limit) {
     if(gaps.empty())return;
     const auto& requested=job.nozzle_ratio_conditions;
     const bool frozen=job.frozen_nozzle;
@@ -1852,6 +1852,7 @@ static void record_area_gaps(DosPoint& point,const DosJob& job,const std::vector
         auto& error=point.nozzle_condition_errors[i];
         error=issue->temperature_limited ? "Заданное отношение не достигнуто до нижней границы температуры." :
                                          "Заданное отношение не достигнуто в проверенном диапазоне давлений.";
+        if(!phase_limit.empty())error+=" "+phase_limit;
         if(issue->temperature_limited && trial && std::none_of(trial->begin(),trial->end(),matches)) {
             const auto hint="Для этого сечения проверен диапазон 200–"+report_coordinate(max_K)+" К. Задайте его вручную.";
             error+=" "+hint;
@@ -1859,7 +1860,50 @@ static void record_area_gaps(DosPoint& point,const DosJob& job,const std::vector
         }
     }
     point.error=kind+". Не все заданные сечения достижимы в пределах поиска.";
-    if(!any)throw std::runtime_error(gaps.front().cause);
+    if(!any)throw std::runtime_error(phase_limit.empty() ? gaps.front().cause : phase_limit+" "+gaps.front().cause);
+}
+
+// A colder solid/liquid transition cannot invalidate an outlet reached
+// entirely on the warm side. Check complete candidate sets, including
+// the two sides of a shared endpoint, never just the chamber products.
+static double condensed_area_floor(double low,double chamber,
+        const std::function<void(double,double)>& check,const std::vector<Species>& selection,
+        const ElementVector& feed,const std::vector<std::string>& excluded,
+        std::string& limit,const CalculationBudget& budget) {
+    try {check(low,chamber);return low;}
+    catch(const PartialCoverageError& error) {
+        const auto covered=[&](double t,double edge) {
+            if(t>=chamber)return false;
+            budget.checkpoint();
+            try {check(t,chamber);}
+            catch(const PartialCoverageError&) {return false;}
+            // Report the physical table edge even if the first usable
+            // temperature is its floating-point successor.
+            const double cold=std::nextafter(edge,0.),hot=std::nextafter(edge,chamber);
+            std::string phases;
+            for(const auto& row:selection) {
+                budget.checkpoint();
+                if(!row.condensed || row.synthetic || !dos_species_compatible(row.atoms,feed) ||
+                   std::find(excluded.begin(),excluded.end(),row.name)!=excluded.end())continue;
+                if(bool(thermo_interval_at(row,cold))==bool(thermo_interval_at(row,hot)))continue;
+                if(!phases.empty())phases+=", ";
+                phases+=row.name;
+            }
+            limit="При "+report_coordinate(edge)+" К меняется "+
+                  (phases.empty() ? "доступный набор веществ." : "набор доступных фаз ("+phases+").")+
+                  " Проверен только участок со стороны камеры.";
+            return true;
+        };
+        // At an inclusive upper limit a colder competing phase may
+        // still be present, so also try the next representable T.
+        if(covered(std::nextafter(low,chamber),low))return std::nextafter(low,chamber);
+        for(double edge:error.interior_K) {
+            if(covered(edge,edge))return edge;
+            const double above=std::nextafter(edge,chamber);
+            if(covered(above,edge))return above;
+        }
+        throw;
+    }
 }
 
 // Match only final PA requests, never pressure probes used to find the
@@ -1906,8 +1950,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 const auto& nozzle_conditions=has_ratio ? requested_pressures : accepted;
                 const auto& ratio_conditions=has_ratio ? accepted : job.nozzle_ratio_conditions;
                 const bool condensed_chamber=std::any_of(chamber.amounts.begin(),chamber.amounts.end(),[](const auto& a){return a.condensed && a.moles>0;});
-                if(condensed_chamber && has_ratio && !job.frozen_nozzle)
-                    throw std::runtime_error("Сопло с конденсатом в камере поддерживает FOTH или DOTH только с Frex");
+                const bool condensed_areas=condensed_chamber && has_ratio && !job.frozen_nozzle;
                 if(condensed_chamber && job.frozen_nozzle &&
                    std::none_of(chamber.amounts.begin(),chamber.amounts.end(),[](const auto& a){return !a.condensed && a.moles>0;}))
                     throw std::runtime_error("Frex не может рассчитать истечение, в камере нет газа");
@@ -1969,6 +2012,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 if(outlet_only)point.warnings.push_back("PA. Заданные границы температуры относятся к выходу. Путь до камеры проверяется отдельно.");
                 FrozenSearch search{point.warnings};
                 search.incomp_overlay=job.astra_overlay_database;
+                if(condensed_areas)search.mode_label="FOTH/DOTH";
                 const bool overlay_path=job.astra_overlay_database &&
                     (automatic || gas_only_feed(selection,free_elements,*active_budget));
                 if(overlay_path && job.hp)
@@ -2000,7 +2044,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                         validate_table_nozzle_data(data,free_elements,inlet.fixed_species,result.excluded_species,nozzle_minimum,upper,active_budget);
                 }
             try {
-                if(automatic && !job.hp && !check_path && nozzle_minimum<chamber.temperature_K)
+                if(automatic && !job.hp && !check_path && !condensed_areas && nozzle_minimum<chamber.temperature_K)
                     check_candidates(nozzle_minimum,chamber.temperature_K);
                 const bool default_range=!opts.temperature_bounds_explicit && opts.t_min==DosOptions{}.t_min &&
                                          opts.t_max==DosOptions{}.t_max && (unchanged_gases || table_nozzle);
@@ -2012,6 +2056,9 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                     active_budget->checkpoint();
                     if(table_nozzle)
                         validate_table_nozzle_data(data,free_elements,inlet.fixed_species,result.excluded_species,lower_K,nozzle_maximum,active_budget,overlay_path);
+                    // solve_areas checks the continuous part of the catalog
+                    // connected to this chamber, including the fixed gases.
+                    if(condensed_areas)return;
                     if(automatic)check_candidates(lower_K,job.hp && !overlay_path ? opts.t_max : chamber.temperature_K);
                     for(const auto& name:products) {
                         active_budget->checkpoint();
@@ -2040,6 +2087,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 std::vector<DosNozzleSection> sections;sections.reserve(accepted.size());
                 std::optional<NozzleThroatResult> throat;
                 std::vector<NozzleAreaGap> area_gaps;
+                std::string phase_limit;
                 std::optional<std::vector<NozzleAreaGap>> manual_gaps;
                 const auto temperature_limited=[&] {
                     return std::any_of(area_gaps.begin(),area_gaps.end(),[](const auto& gap){return gap.temperature_limited;});
@@ -2236,11 +2284,35 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                     std::vector<double> ratios;
                     for(const auto& ratio:ratio_conditions)if(ratio)
                         ratios.push_back(job.nozzle_ratio_kind==DosNozzleRatioKind::diameter?*ratio * *ratio:*ratio);
-                    const auto solve_areas=[&](double minimum_K,auto& gaps) {
+                    const auto solve_areas=[&](double minimum_K,auto& gaps,bool hint=false) {
+                        std::string limit;
+                        std::vector<std::string> trial_warnings;
+                        FrozenSearch trial{trial_warnings};
+                        trial.mode_label=search.mode_label;
+                        trial.incomp_overlay=search.incomp_overlay;
+                        auto& path=hint ? trial : search;
+                        if(condensed_areas && automatic && minimum_K<chamber.temperature_K) {
+                            minimum_K=condensed_area_floor(minimum_K,chamber.temperature_K,check_candidates,
+                                                          selection,free_elements,result.excluded_species,limit,*active_budget);
+                            if(!hint && !limit.empty()) {
+                                phase_limit=limit;
+                                search.warn("FOTH/DOTH. "+limit);
+                            }
+                        }
                         NozzleRequest request{inlet,0,minimum_K,nozzle_maximum,1.0,active_budget};
                         request.refine_temperature_edge=!default_range || minimum_K!=opts.t_min;
                         request.split_nasa_6000=split_nasa_6000;
-                        return solve_nozzle_areas(request,ratios,data,&gaps);
+                        try {
+                            return solve_nozzle_areas(request,ratios,data,&gaps,condensed_areas?&path:nullptr);
+                        } catch(const NozzleThroatScanMiss& error) {
+                            if(!limit.empty())throw std::runtime_error(limit+" Не удалось подтвердить горло до этой границы.");
+                            if(condensed_areas && default_range && minimum_K==opts.t_min)
+                                throw NozzleThroatTemperatureLimit(error.what());
+                            throw;
+                        } catch(const std::runtime_error& error) {
+                            if(limit.empty())throw;
+                            throw std::runtime_error(limit+" "+error.what());
+                        }
                     };
                     NozzleAreasResult areas;
                     try {
@@ -2249,7 +2321,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                         if(chamber.temperature_K<=nozzle_minimum)
                             throw NozzleThroatTemperatureLimit("The lower temperature bound must be below the chamber temperature");
                         areas=solve_areas(nozzle_minimum,area_gaps);
-                        if(temperature_limited() && default_range && !cold_chamber && chamber.temperature_K>300)
+                        if(temperature_limited() && phase_limit.empty() && default_range && !cold_chamber && chamber.temperature_K>300)
                             throw NozzleAreaTemperatureLimit("Заданное отношение не достигнуто до нижней границы температуры.");
                     } catch(const NozzleTemperatureLimit& original) {
                         active_budget->checkpoint();
@@ -2263,7 +2335,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                             try {
                                 check_lower_bound(200);
                                 std::vector<NozzleAreaGap> trial;
-                                (void)solve_areas(200,trial);
+                                (void)solve_areas(200,trial,true);
                                 if(!trial.empty())return;
                                 active_budget->checkpoint();
                             } catch(const std::runtime_error&) {
@@ -2293,7 +2365,11 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                             throw std::runtime_error(std::string(original.what())+". FOTH/DOTH: поиск от "+floor_label(lower_K)+" не завершён. "+retry.what());
                         }
                     }
-                    check_manual_range([&](auto& gaps){(void)solve_areas(200.,gaps);});
+                    if(phase_limit.empty())check_manual_range([&](auto& gaps){(void)solve_areas(200.,gaps,true);});
+                    if(condensed_areas) {
+                        point.partial_nozzle=true;
+                        search.warn("FOTH/DOTH. Частичный результат для равновесного сопла с конденсатом. Объём учитывает только газ. Фазы движутся вместе. От камеры до горла и выхода проверены активные фазы и балансы в отдельных точках. Между пробами равновесие не проверено.");
+                    }
                     throat=std::move(areas.throat);
                     std::size_t ratio_index=0,section_index=0;
                     for(const auto& ratio:ratio_conditions) {
@@ -2463,7 +2539,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                         "Frex для PA. Поиск на замороженном участке расширен до 300 К в пределах общего времени расчёта.");
                 }
                 record_frozen_pressure_errors(point,requested_pressures,pressure_errors,chamber.pressure_Pa,has_throat,sections.size());
-                record_area_gaps(point,job,area_gaps,manual_gaps,nozzle_maximum);
+                record_area_gaps(point,job,area_gaps,manual_gaps,nozzle_maximum,phase_limit);
                 if(!sequential)point.nozzle_sections=std::move(sections);
                 if(invalid_condition) {
                     if(!point.error.empty())point.error+=" ";

@@ -25,7 +25,7 @@ void preflight_pure_ps(const PSRequest&, const std::vector<Species>&);
 // Numeric PA with known inlet temperature. Check the entire path first and
 // return graphite joins that must be searched separately. The original
 // NASA 600 K join also requires H,S checks in the mixture on crossing.
-std::vector<double> preflight_pa_path(const PSRequest&,const std::vector<Species>&);
+std::vector<double> preflight_pa_path(const PSRequest&,const std::vector<Species>&,bool area=false);
 struct PurePSLocalProbe {
     double temperature_K{};
     bool successful{};
