@@ -88,6 +88,10 @@ IdealTPResult retry_ideal_tp(const IdealTPRequest&,const std::vector<Species>&,c
 IdealTPResult retry_ion_ideal_tp(const IdealTPRequest&,const std::vector<Species>&,const BinaryVolumeStart&);
 IdealTPResult retry_ideal_tp(const IdealTPRequest&,const std::vector<Species>&,const Result&);
 IdealTPResult retry_ion_ideal_tp(const IdealTPRequest&,const std::vector<Species>&,const Result&);
+// Use a checked TP state only as the initial guess. Recompute the gas
+// pressure, amounts and stability with the specified volume held fixed.
+IdealTPResult retry_ideal_tv(const IdealTPRequest&,const std::vector<Species>&,double,const Result&);
+IdealTPResult retry_ion_ideal_tv(const IdealTPRequest&,const std::vector<Species>&,double,const Result&);
 // A direct saturation calculation avoids inverting a pressure jump
 // or a numerically flat vapor-pressure curve above two solutions.
 IdealTPResult saturated_solution_tv(const IdealTPRequest&,const std::vector<Species>&,double volume);

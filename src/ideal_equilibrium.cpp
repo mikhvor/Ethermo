@@ -445,6 +445,10 @@ bool detail::stable_without_binary(const Result& state,std::size_t offset,
            state.amounts[offset].moles==0 && state.amounts[offset+1].moles==0 &&
            binary_phase_residual(state,offset,data,budget).has_value();
 }
+IdealTPResult detail::retry_ideal_tv(const IdealTPRequest& request,const std::vector<Species>& data,
+                                      double volume,const Result& seed) {
+ return solve_ideal_tp_once(request,data,Start::zero,nullptr,volume,&seed);
+}
 IdealTPResult detail::saturated_solution_tv(const IdealTPRequest& request,const std::vector<Species>& data,double volume) {
  return solve_ideal_tp_once(request,data,Start::saturation,nullptr,volume);
 }
@@ -457,15 +461,9 @@ IdealTPResult detail::retry_ideal_tp(const IdealTPRequest& request,const std::ve
  return solve_ideal_tp_once(request,data,Start::zero,nullptr,0,&pure);
 }
 static std::optional<IdealTPResult> try_molecular_start(const IdealTPRequest& request,const std::vector<Species>& data) {
- if(!detail::needs_molecular_seed(request,data))return {};
- try {
-  const auto seed=detail::neutral_mx_seed(request,data);
-  return detail::retry_ideal_tp(request,data,seed);
- } catch(const std::runtime_error&) {
-  // A failed seed does not supersede the original diagnostic.
-  if(request.budget)request.budget->checkpoint();
-  return {};
- }
+ return detail::molecular_mx_start(request,data,[&](const IdealTPRequest& q) {
+  return detail::retry_ideal_tp(q,data,detail::neutral_mx_seed(q,data));
+ },[&](const Result& seed){return detail::retry_ideal_tp(request,data,seed);});
 }
 IdealTPResult solve_ideal_tp(const IdealTPRequest& request,const std::vector<Species>& data) {
  try{return solve_ideal_tp_once(request,data,Start::zero);}

@@ -95,6 +95,30 @@ static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Spec
         (((active_count==2 || active_count==3) &&
           std::any_of(r.condensed_groups.begin(),r.condensed_groups.end(),[](const auto& g){return g.size()==2;})) ||
          (binary_only && retry && active_count>3));
+    const bool ternary_volume=!fixed && active_count==4 && solutions==1 && members==3 && r.condensed_groups.size()>=2;
+    const auto refine_ternary=[&](const Result& seed) {
+        auto state=ionized ? detail::retry_ion_ideal_tv(q,data,r.volume_m3,seed) :
+                             detail::retry_ideal_tv(q,data,r.volume_m3,seed);
+        const double volume=state.result.properties.ideal_gas_volume_m3;
+        return finish({std::log(state.result.pressure_Pa),std::log(volume)-std::log(r.volume_m3),std::move(state)});
+    };
+    // The first pressure inversion failed. A ternary solution and a
+    // pure condensate may leave almost no gas at the first pressure.
+    // Find a vapor-rich starting state on the same pressure grid, then
+    // solve again at fixed V. No pressure sample is a substitute for it.
+    if(retry && ternary_volume) {
+        q.pressure_Pa=standard_pressure;
+        for(unsigned i=0;i<16;++i,q.pressure_Pa*=.5) {
+            checkpoint();
+            try {
+                const auto seed=ionized ? solve_ion_ideal_tp(q,data) : solve_ideal_tp(q,data);
+                if(seed.result.properties.ideal_gas_volume_m3<r.volume_m3)continue;
+                return refine_ternary(seed.result);
+            } catch(const std::runtime_error&) {
+                checkpoint();
+            }
+        }
+    }
     if(paired_volume || binary_volume) {
         q.pressure_Pa=standard_pressure;
         try {
@@ -138,6 +162,13 @@ static IdealTPResult solve_volume(const IdealTVRequest& r,const std::vector<Spec
                     // verified endpoint or change the original diagnosis.
                     checkpoint();
                 }
+            }
+            if(ternary_volume) {
+                // Both endpoints are verified. Test the fixed-volume
+                // equations before giving up at adjacent log pressures.
+                for(const auto* edge:{&lo,&hi})try {
+                    return refine_ternary(edge->state.result);
+                } catch(const std::runtime_error&) {checkpoint();}
             }
             throw MXPressureResolutionError();
         }

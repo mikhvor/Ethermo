@@ -5538,7 +5538,7 @@ void check_oxide_mx(const std::filesystem::path& path) {
         const auto report=run(std::string(volume?"V=.1":"P=.1")+",T=600,850,1000,1200,1400,2400,3300,"+feed+pair);
         const auto text=dos_report(report),json=dos_json(report);
         check(report.status=="partial" && report.points.size()==7 &&
-              text.find("ЧАСТИЧНЫЙ РЕЗУЛЬТАТ. Фаза FeO")!=std::string::npos &&
+              text.find("ЧАСТИЧНЫЙ РЕЗУЛЬТАТ. Для фазы компонента MX")!=std::string::npos &&
               text.find("Fe.947O")!=std::string::npos && json.find("\"status\":\"partial\",\"result\":")!=std::string::npos,
               "unverified oxide group lost partial status");
         // DOS ASTRA, PrM, mol/kg. At 3300 K and fixed P the group disappears.
@@ -5573,6 +5573,56 @@ void check_oxide_mx(const std::filesystem::path& path) {
           "oxide exception accepted a different catalog, extra or excluded component");
     const auto inverse=prepare("P=.1,I=-2630,"+feed+"MX1=K*FeO,K*SiO2;");
     check(gap(inverse),"oxide exception entered inverse search");
+}
+
+void check_lime_solution(const std::filesystem::path& path) {
+    const std::string feed=",(50%SiO2),(30%Al2O3),(20%CaO),";
+    const auto run=[&](const std::string& input) {
+        auto job=parse_dos(input);
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        return execute_dos(job,{},nasa_species());
+    };
+    // Section 5.5 of INSTR.DOC, with the original MX1 component order.
+    const auto example=run("<PRP<LAST<1-5<10-10>Dat=15.08.90,var=ТЕСТ,P=.1,T=3000"+
+                           feed+"MX1=k*SiO2,k*Al2O3,k*CaO;");
+    check(example.job.mx_catalog && example.points.size()==1,"missing MX catalog for the manual example");
+    if(!example.job.mx_catalog->sha256)return;
+    const auto& state=direct_state(example.points.front());
+    check(example.points.front().partial_mx && !example.points.front().has_full_result() &&
+          std::abs(amount(state,"CaO(c)")-.0617597)<1e-5 && std::abs(amount(state,"CaSiO3(c)")-3.50461)<.00015 &&
+          dos_json(example).find("CaO включён")!=std::string::npos && dos_report(example).find("CaO включён")!=std::string::npos,
+          "ternary oxide solution or phase caveat missing");
+    for(const std::string mode:{"Ion","Noion"}) {
+        const auto near=run("<"+mode+">P=.1,T=3150,3172,3180,3200"+feed+"MX1=K*SiO2,K*Al2O3,K*CaO;");
+        check(near.points.size()==4 && near.points[0].partial_mx && near.points[1].partial_mx &&
+              near.points[2].has_full_result() && near.points[3].has_full_result(),
+              "ternary restart changed the CaO phase check");
+        const auto& cold=direct_state(near.points[0]);
+        check(std::abs(cold.pressure_Pa-1e5)<1e-8 && std::abs(amount(cold,"CaO(c)")-.0719157)<1e-5 &&
+              std::abs(amount(cold,"CaSiO3(c)")-3.49446)<.00015 && cold.max_kkt_residual<1e-9 &&
+              cold.properties.ideal_gas_volume_m3>0 && cold.properties.ideal_gas_volume_m3<1e-12 &&
+              direct_state(near.points[3]).properties.ideal_gas_volume_m3>.5,
+              "ternary restart must recompute the requested pressure including trace vapor");
+        const auto report=run("<"+mode+">V=.1,T=2200,2400,2600,2800,3000,3100,3200,3300"+
+                              feed+"MX2=K*CaO,K*Al2O3,K*SiO2;");
+        check(report.status=="partial" && report.points.size()==8 && !report.points[0].partial_mx &&
+              report.points[0].error.find("MX2")!=std::string::npos,"accepted solid alumina or stopped the series");
+        // DOS ASTRA, V = 0.1 m3/kg. Pure CaO is liquid at the last two temperatures.
+        const double pressure[]={197.3,1400.7,7435.3,31239.2,59416.9,108036,188201};
+        for(std::size_t i=1;i<report.points.size();++i) {
+            const auto& point=report.points[i];
+            const auto& s=direct_state(point);
+            const bool assumed=i<=5;
+            check(point.partial_mx==assumed && point.has_full_result()!=assumed &&
+                  std::any_of(point.warnings.begin(),point.warnings.end(),[](const auto& w) {
+                      return w.find("MX2")!=std::string::npos && w.find("CaO включён")!=std::string::npos;
+                  })==assumed && s.ionized==(mode=="Ion") && std::abs(s.pressure_Pa/pressure[i-1]-1)<.0002 &&
+                  std::abs(s.properties.ideal_gas_volume_m3-.1)<1e-11 &&
+                  std::abs(s.charge_residual_mol)<1e-9 && s.max_kkt_residual<1e-9 &&
+                  std::all_of(s.element_residuals_mol.begin(),s.element_residuals_mol.end(),
+                              [](double x){return std::abs(x)<1e-9;}),"ternary volume, phase or balance");
+        }
+    }
 }
 
 void check_unknown_mx_condensate(const std::filesystem::path& path) {
@@ -6585,6 +6635,7 @@ void check_installed_series(const std::filesystem::path& path) {
         check_mixed_halide_traces(path);
         check_remaining_alkali(path);
         check_oxide_mx(path);
+        check_lime_solution(path);
         check_unknown_mx_condensate(path);
         check_dos_examples(path);
         check_nasa_job_exclusions(path);

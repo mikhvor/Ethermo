@@ -7217,11 +7217,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                             return std::move(root.hp.value());
                         }};
                     output=execute_single_with_solvers(request,point_data,mx_solvers);
-                    if(resolved.assumed_oxide_group) {
+                    if(!resolved.phase_warning.empty()) {
                         point.partial_mx=true;
-                        point.warnings.push_back("MX"+std::to_string(*resolved.assumed_oxide_group)+
-                            ". Для SiO2 и FeO из оригинальной ASTRA.BAS принята указанная пользователем группа. "
-                            "NASA не подтверждает фазу FeO. У Fe.947O другой состав.");
+                        point.warnings.push_back(std::move(resolved.phase_warning));
                     }
                 }
             } else {
@@ -9798,7 +9796,7 @@ std::string dos_report(const DosResult& r) {
             if(selected.tfr_critical_detail)for(const auto& w:selected.tfr_critical_detail->warnings)o<<"ПРЕДУПРЕЖДЕНИЕ: "<<w<<'\n';
         }
         if(p.uv_result) {o<<"Целевая внутренняя энергия, Дж на базис 1 кг = "<<p.uv_result->target_internal_energy_J<<"\nНевязка внутренней энергии, Дж = "<<p.uv_result->internal_energy_residual_J<<'\n'; for(const auto& w:p.uv_result->warnings)o<<"ПРЕДУПРЕЖДЕНИЕ: "<<w<<'\n';}
-        if(p.partial_mx)o<<"ЧАСТИЧНЫЙ РЕЗУЛЬТАТ. Фаза FeO в растворе MX не подтверждена.\n";
+        if(p.partial_mx)o<<"ЧАСТИЧНЫЙ РЕЗУЛЬТАТ. Для фазы компонента MX использовано допущение.\n";
         if(p.partial_entropy)o<<"ЧАСТИЧНЫЙ РЕЗУЛЬТАТ. Убывающий участок энтропии Ni(c).\n";
         if(p.ps_result) {o<<"Целевая энтропия, Дж/(кг K) = "<<p.ps_result->target_entropy_J_per_K<<"\nНевязка энтропии, Дж/(кг K) = "<<p.ps_result->entropy_residual_J_per_K<<'\n';for(const auto& w:p.ps_result->warnings)o<<"ПРЕДУПРЕЖДЕНИЕ: "<<w<<'\n';}
         if(p.vs_result) {o<<"Целевая энтропия, Дж/(кг K) = "<<p.vs_result->target_entropy_J_per_K<<"\nНевязка энтропии, Дж/(кг K) = "<<p.vs_result->entropy_residual_J_per_K<<'\n';for(const auto& w:p.vs_result->warnings)o<<"ПРЕДУПРЕЖДЕНИЕ: "<<w<<'\n';}

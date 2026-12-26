@@ -713,6 +713,10 @@ static IdealTPResult solve_ion_ideal_tp_once(const IdealTPRequest& request,const
  }
  checkpoint();return out;
 }
+IdealTPResult detail::retry_ion_ideal_tv(const IdealTPRequest& request,const std::vector<Species>& data,
+                                      double volume,const Result& seed) {
+ return solve_ion_ideal_tp_once(request,data,nullptr,IonStart::initial,volume,&seed);
+}
 IdealTPResult detail::saturated_ion_solution_tv(const IdealTPRequest& request,const std::vector<Species>& data,double volume) {
  return solve_ion_ideal_tp_once(request,data,nullptr,IonStart::saturation,volume);
 }
@@ -777,14 +781,10 @@ static Result solution_start(IdealTPRequest free,const std::vector<Species>& dat
  return seed;
 }
 static std::optional<IdealTPResult> try_molecular_ion_start(const IdealTPRequest& request,const std::vector<Species>& data) {
- if(!detail::needs_molecular_seed(request,data))return {};
- try {
-  const auto state=solution_start(request,data,{},0,true);
-  return solve_ion_ideal_tp_once(request,data,nullptr,IonStart::atoms,0,&state);
- } catch(const std::runtime_error&) {
-  check(request.budget);
-  return {};
- }
+ return detail::molecular_mx_start(request,data,[&](const IdealTPRequest& q) {
+  const auto seed=solution_start(q,data,{},0,true);
+  return solve_ion_ideal_tp_once(q,data,nullptr,IonStart::atoms,0,&seed);
+ },[&](const Result& seed){return detail::retry_ion_ideal_tp(request,data,seed);});
 }
 IdealTPResult solve_ion_ideal_tp(const IdealTPRequest& request,const std::vector<Species>& data) {
  try{return solve_ion_ideal_tp_once(request,data,nullptr);}

@@ -7,6 +7,30 @@
 #include <limits>
 
 namespace ethermo::detail {
+// A nearly condensed ternary solution can give a singular starting
+// partition. A verified neighboring state supplies only a seed. Recheck
+// equilibrium at the requested pressure with the same phases and feed.
+template<class Solve,class Refine>
+std::optional<IdealTPResult> molecular_mx_start(const IdealTPRequest& request,
+        const std::vector<Species>& data,Solve solve,Refine refine) {
+ if(!needs_molecular_seed(request,data))return {};
+ const auto checkpoint=[&](){if(request.budget)request.budget->checkpoint();};
+ try {return solve(request);}
+ catch(const std::runtime_error&) {checkpoint();}
+ if(std::none_of(request.condensed_groups.begin(),request.condensed_groups.end(),
+                 [](const auto& group){return group.size()==3;}))return {};
+ for(double factor:{2.,.5}) {
+  auto probe=request;
+  probe.pressure_Pa*=factor;
+  if(!std::isfinite(probe.pressure_Pa) || probe.pressure_Pa<std::numeric_limits<double>::min())continue;
+  try {
+   const auto state=solve(probe);
+   return refine(state.result);
+  } catch(const std::runtime_error&) {checkpoint();}
+ }
+ return {};
+}
+
 // Both solution members are distinct monatomic species. Optional gas
 // carriers and prescribed ions have their own balance equations.
 template<class Kernel,class Phases>
@@ -260,7 +284,7 @@ std::optional<typename Kernel::KernelResult> refine_solution(
 // from a pure-phase solve as initial element potentials. Active phases,
 // stability and all amounts are recomputed with the original solution.
 template<class Kernel,class Phases>
-auto retry_from_pure(Kernel& kernel,const Phases& phases,std::vector<double> b,
+auto retry_from_pure(Kernel& kernel,Phases& phases,std::vector<double> b,
         const std::vector<const Species*>& ordered,const std::vector<size_t>& groups,
         const Result& pure,const Request& req,const std::vector<int>& elements,std::vector<int>& core,
         const FixedPhaseFeed* pinned_feed,const ElementVector* remaining=nullptr,bool molecular=false){
@@ -358,6 +382,12 @@ auto retry_from_pure(Kernel& kernel,const Phases& phases,std::vector<double> b,
   lambda[missing]=estimate;
  }
  if(!std::isfinite(kernel.norm(lambda)))fail();
+ if(req.volume_m3) {
+  unsigned iterations=0;
+  n[0]=pure.pressure_Pa * *req.volume_m3 / (gas_constant*req.temperature_K);
+  if(auto result=refine_solution(kernel,req,phases,b,n,lambda,scale,iterations))return *result;
+  fail();
+ }
  std::vector<size_t> active;
  for(size_t k=0;k<n.size();++k)if(n[k]>0){
   n[k]/=scale;

@@ -148,28 +148,30 @@ const DosExclusion* excluded_component(const DosJob& job,const DosMixtureCompone
     return nullptr;
 }
 
-// NASA's Fe.947O is not stoichiometric FeO. Only the original BAS pair
-// was checked against DOS ASTRA, and only for direct ideal solutions.
-// The other component still goes through the normal NASA phase check.
-bool user_oxide_pair(const DosJob& job,const DosMixture& group,const std::vector<Species>& catalog,
-                     const ElementVector& feed,const CalculationBudget* budget) {
-    if(group.components.size()!=2 || job.hp || job.uv || job.ps || job.vs || has_nonideal_mx(job) ||
+// Exceptions checked against DOS ASTRA for intact, explicitly given
+// oxide groups. Do not infer the phase of a pure compound from a group.
+bool oxide_group_allowed(const DosJob& job,const DosMixture& group,const std::vector<Species>& catalog,
+                         const ElementVector& feed,const std::string& name,double t,const CalculationBudget* budget) {
+    const bool iron=name=="FeO(c)" && group.components.size()==2;
+    const bool calcium=name=="CaO(c)" && group.components.size()==3;
+    if((!iron && !calcium) || job.hp || job.uv || job.ps || job.vs || has_nonideal_mx(job) ||
        job.astra_overlay_database || !job.mx_catalog || &catalog!=&job.mx_catalog->species ||
        job.mx_catalog->sha256!="681f7627879414639ce22877c412fc2dbab8df792b6c4619fad5b312a7fd5f28")return false;
-    bool silica=false,iron_oxide=false;
-    for(const auto& component:group.components) {
-        if(!dos_species_compatible(component.atoms,feed) || excluded_component(job,component,budget))return false;
-        const auto formula=source_formula(component.source_name);
-        for(const auto& row:catalog) {
+    // The caller already matched FeO or CaO. Verify every partner against
+    // both the original row and the free inventory for this composition.
+    const auto partner=[&](const std::string& id) {
+        const auto row=std::find_if(catalog.begin(),catalog.end(),[&](const Species& item) {
             if(budget)budget->checkpoint();
-            if((row.name=="SiO2(c)" || row.name=="FeO(c)") && mx_component_matches(row,component,formula)) {
-                if(row.name=="SiO2(c)")silica=true;
-                else iron_oxide=true;
-                break;
-            }
-        }
-    }
-    return silica && iron_oxide;
+            return item.name==id;
+        });
+        if(row==catalog.end() || !covers(*row,t,budget) || !dos_species_compatible(row->atoms,feed))return false;
+        const auto phase=bas_phase(*row,t,t,budget);
+        if(phase.empty() || (calcium && phase!="liquid"))return false;
+        return std::any_of(group.components.begin(),group.components.end(),[&](const auto& c) {
+            return mx_component_matches(*row,c,source_formula(c.source_name)) && !excluded_component(job,c,budget);
+        });
+    };
+    return partner("SiO2(c)") && (!calcium || partner("Al2O3(c)"));
 }
 }
 
@@ -308,10 +310,10 @@ std::string mx_catalog_gap(const DosJob& job,const DosOptions& opts,const MXCata
                    return &other!=&c && in_feed(other) && !excluded_component(job,other,budget) &&
                           !unknown_ideal_component(job,other,budget);
                }))continue;
-            if(found->name=="FeO(c)" && !scope.overlay && scope.free_feeds.size()==1 &&
-               user_oxide_pair(job,group,catalog,scope.free_feeds.front(),budget))continue;
             std::string detail;
-            if(bas_phase(*found,lo,hi,budget,&detail).empty())
+            if(bas_phase(*found,lo,hi,budget,&detail).empty() &&
+               (scope.overlay || scope.free_feeds.size()!=1 ||
+                !oxide_group_allowed(job,group,catalog,scope.free_feeds.front(),found->name,lo,budget)))
                 return "Для "+c.source_name+" из ASTRA.BAS не удалось однозначно определить фазу"+detail+".";
         }
     }
@@ -492,9 +494,14 @@ ResolvedDosMixtures resolve_dos_mixtures(const DosJob& job,double t,const Elemen
                 const bool lookup=job.astra_overlay_database || (job.mx_catalog && &data==&job.mx_catalog->species);
                 const std::string current=lookup ?
                     bas_phase(find_species(data,name),t,t,budget) : phase_kind(name,&data==&nasa_species());
-                if(current.empty() && name=="FeO(c)" && !allow_nonideal && !phase_maximum_K &&
-                   resolved.species.size()==2 && user_oxide_pair(job,group,data,active_elements,budget)) {
-                    result.assumed_oxide_group=group.id;
+                if((current.empty() || (name=="CaO(c)" && current=="solid")) && !allow_nonideal &&
+                   !phase_maximum_K && resolved.species.size()==group.components.size() &&
+                   oxide_group_allowed(job,group,data,active_elements,name,t,budget)) {
+                    result.phase_warning="MX"+std::to_string(group.id)+
+                        (name=="FeO(c)" ? ". Для SiO2 и FeO из оригинальной ASTRA.BAS принята указанная пользователем группа. "
+                            "NASA не подтверждает фазу FeO. У Fe.947O другой состав." :
+                            ". По заданию CaO включён в жидкий раствор с SiO2 и Al2O3. Свойства взяты из оригинальной ASTRA.BAS. "
+                            "При этой температуре NASA не подтверждает однозначно жидкую фазу чистого CaO.");
                     continue;
                 }
                 if(current.empty())throw std::runtime_error("MX component phase state is unknown: "+name);
