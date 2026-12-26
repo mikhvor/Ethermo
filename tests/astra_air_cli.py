@@ -1375,6 +1375,21 @@ def check_mx_carbon_join(invoke, bas, data, rows):
             same_state(point["result"], expected["result"])
             solution = [s["name"] for s in point["result"]["species"] if s.get("solution_group") == "MX2"]
             assert solution == ["C(gr)" if nasa else "C(c)"]
+        # A BAS-only name pins the manual list to BAS even if the
+        # automatic calculation could use NASA for one temperature.
+        manual = ("--candidates", ",".join(cold["candidates"]))
+        assert "C(c)" in cold["candidates"]
+        replay = invoke(job.format("1200,2000,1200"), *manual)
+        assert replay["thermodynamic_data"]["kind"] == "local_astra_bas_unverified"
+        first, gap, last = replay["points"]
+        assert gap["status"] == "error" and "result" not in gap and "ASTRA.BAS" in gap["error"]
+        for point in (first, last):
+            assert point["candidates"] == cold["candidates"]
+            same_state(point["result"], cold["result"])
+        builtin = invoke(job.format("1200"), "--candidates", ",".join(hot["candidates"]), expected=0)
+        assert builtin["thermodynamic_data"]["kind"] == "NASA9_pinned"
+        assert "C(gr)" in builtin["points"][0]["candidates"]
+        invoke(job.format("1200"), "--candidates", manual[1]+",C(gr)", expected=2, error_source=b"C(gr)")
 
     # Only the carbon condensate changes polynomial at 1200 K. The BAS
     # row below the join owns the endpoint, even for an active MX group.

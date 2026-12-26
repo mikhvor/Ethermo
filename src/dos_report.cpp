@@ -3222,7 +3222,7 @@ static void warn_candidate_traces(DosPoint& point) {
 }
 
 static MXCatalogScope mx_scope(const std::vector<ElementVector>& feeds,const std::vector<Species>& data,
-        const DosResult& constraints,const CalculationBudget& budget) {
+        const DosResult& constraints,const CalculationBudget& budget,const std::vector<std::string>& requested={}) {
     MXCatalogScope scope;
     for(const auto& feed:feeds) {
         budget.checkpoint();
@@ -3234,6 +3234,13 @@ static MXCatalogScope mx_scope(const std::vector<ElementVector>& feeds,const std
     }
     for(const auto& row:data) {
         budget.checkpoint();
+        if(!requested.empty() && std::find(requested.begin(),requested.end(),row.name)==requested.end() &&
+           std::none_of(constraints.fixed_species.begin(),constraints.fixed_species.end(),[&](const auto& item){
+               return item.first==row.name;
+           })) {
+            scope.inactive.insert(row.name);
+            continue;
+        }
         if(std::none_of(scope.free_feeds.begin(),scope.free_feeds.end(),[&](const auto& free){
             return bas_row_needed(row,free,constraints);
         }))scope.inactive.insert(row.name);
@@ -4484,17 +4491,19 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
     // absent neutral must not switch an otherwise valid BAS job to NASA.
     const auto filtered=skip_missing_gases(submitted,supplied_data,&external_budget);
     std::optional<DosJob> selected_mx;
-    std::map<size_t,std::string> mx_nasa_points;
+    std::map<size_t,std::string> mx_nasa_points, mx_manual_gaps;
     std::map<size_t,MXSearchRange> mx_point_limits;
     if(submitted.mx_catalog) {
         if(submitted.mixtures.empty() || submitted.astra_user_species || submitted.ionized_bas_species || submitted.inverse_bas_species ||
-           submitted.installed_astra_overlay || !opts.candidates.empty() || &supplied_data!=&nasa_species())
+           submitted.installed_astra_overlay || (!opts.candidates.empty() && has_nonideal_mx(submitted)) ||
+            &supplied_data!=&nasa_species())
             throw std::runtime_error("MX: conflicting catalog or manual product list");
         selected_mx=filtered ? *filtered : submitted;
         auto& selected=*selected_mx;
         const auto& catalog=*submitted.mx_catalog;
         selected.local_astra_index=catalog.index;
         validate_bas_snapshot(selected,catalog.species);
+        for(const auto& name:opts.candidates)(void)find_species(catalog.species,name);
         selected.local_astra_catalog_source="ASTRA.BAS";
         selected.inactive_bas_exclusions=catalog.inactive_exclusions;
         std::string reason;
@@ -4526,7 +4535,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     if(!point.elements || !point.error.empty())continue;
                     if(previous!=point.elements) {
                         previous=point.elements;
-                        scope=mx_scope({*previous},catalog.species,probe,external_budget);
+                        scope=mx_scope({*previous},catalog.species,probe,external_budget,opts.candidates);
                         gaps.clear();
                         feed_limit.reset();
                     }
@@ -4542,11 +4551,12 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     }
                     if(feed_limit)mx_point_limits.emplace(i,*feed_limit);
                     if(entry.first->second.empty())bas_available=true;
+                    else if(!opts.candidates.empty())mx_manual_gaps.emplace(i,entry.first->second);
                     else mx_nasa_points.emplace(i,entry.first->second);
                 }
                 if(!bas_available && !mx_nasa_points.empty())reason=mx_nasa_points.begin()->second;
             } else {
-                const auto scope=mx_scope(mx_bas_inventories(submitted),catalog.species,probe,external_budget);
+                const auto scope=mx_scope(mx_bas_inventories(submitted),catalog.species,probe,external_budget,opts.candidates);
                 reason=mx_catalog_gap(selected,opts,scope,&external_budget);
                 if(!reason.empty()) {
                     mx_limit=mx_alkali_search_limit(selected,opts,scope,&external_budget);
@@ -4559,6 +4569,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             selected.local_astra_catalog_sha256=catalog.sha256;
             selected.warnings.insert(selected.warnings.end(),catalog.warnings.begin(),catalog.warnings.end());
         } else {
+            if(!opts.candidates.empty())
+                throw std::runtime_error("MX: для указанного списка веществ требуется ASTRA.BAS. "+reason);
             // If all points use NASA, a single global explanation is valid
             // only when every point failed the same BAS coverage check.
             if(std::any_of(mx_nasa_points.begin(),mx_nasa_points.end(),
@@ -5696,6 +5708,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     point.warnings.insert(point.warnings.end(),warnings.begin(),warnings.end());
                 }
             }
+            if(const auto missing=mx_manual_gaps.find(i);missing!=mx_manual_gaps.end())
+                throw std::runtime_error("MX: для указанного списка веществ требуется ASTRA.BAS. "+missing->second);
             if(!mx_nasa_points.empty()) {
                 const auto fallback=mx_nasa_points.find(i);
                 if(job.mx_catalog)

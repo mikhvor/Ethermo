@@ -1005,6 +1005,23 @@ static void load_mixed_supplement(DosJob& job,const fs::path& file,std::optional
     if(!force_nasa)load_incomp_base(job,file,std::move(bytes));
 }
 
+void prepare_dos_products(DosJob& job,const std::vector<std::string>& requested) {
+    if(requested.empty() || job.astra_overlay_database)
+        return apply_local_astra_catalog(job,local_astra_catalog_path());
+    if(job.astra_user_database)return; // Closed user table validated after parsing.
+    const auto& builtin=nasa_species();
+    // An existing manual NASA list must give the same answer when a BAS
+    // file appears. Only a name outside NASA can opt an ideal MX list in.
+    if(!job.mixtures.empty() && !has_nonideal_mx(job) &&
+       std::any_of(requested.begin(),requested.end(),[&](const auto& name){
+           return std::none_of(builtin.begin(),builtin.end(),[&](const auto& row){return row.name==name;});
+       })) {
+        apply_local_astra_catalog(job,local_astra_catalog_path());
+        if(job.mx_catalog)return; // Validate all names against the same snapshot in execute_dos.
+    }
+    for(const auto& name:requested)(void)find_species(builtin,name);
+}
+
 void apply_local_astra_catalog(DosJob& job, const fs::path& file) {
     if(!file.empty() && job.astra_overlay_database && !job.installed_astra_overlay)
         return load_incomp_base(job,file);
