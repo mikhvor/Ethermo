@@ -1737,11 +1737,29 @@ static void validate_table_nozzle_data(const std::vector<Species>& data,const El
     }
 }
 
+static std::string report_coordinate(double value_in_units);
+
+// List only the selected fits that end at the automatic floor. Do not
+// extrapolate or claim that a lower outlet actually exists.
+static std::string nozzle_lower_coverage(const std::vector<Species>& data,
+                                         const std::vector<std::string>& names,double floor_K) {
+    std::string missing;
+    for(const auto& name:names) {
+        const auto& row=find_species(data,name);
+        if(thermo_interval_at(row,std::nextafter(floor_K,0.)))continue;
+        if(!missing.empty())missing+=", ";
+        missing+=name;
+    }
+    const auto floor=report_coordinate(floor_K)+" К";
+    return missing.empty() ? " Автоматический поиск ограничен снизу температурой "+floor+"." :
+        " Ниже "+floor+" нет продолжения таблиц для "+missing+". Экстраполяция не выполнялась.";
+}
+
 // Walk down from the chamber one fit at a time. Stop at the first
 // discontinuity, without using it to bracket a pressure or temperature.
 static double overlay_nozzle_floor(const std::vector<Species>& data,const ElementVector& feed,
     const std::vector<std::string>& excluded,double lo,double hi,const CalculationBudget* budget,
-    FrozenSearch& search) {
+    FrozenSearch& search,std::string& fit_limit) {
     std::set<double,std::greater<double>> edges{lo};
     for(const auto& row:data) {
         budget->checkpoint();
@@ -1762,9 +1780,15 @@ static double overlay_nozzle_floor(const std::vector<Species>& data,const Elemen
         try {validate_table_nozzle_data(data,feed,excluded,t,covered,budget,true);}
         catch(const CalculationCancelled&) {throw;}
         catch(const std::runtime_error& error) {
+            const std::string prefix=search.incomp_overlay ? "Incomp END. " : "Сопло. ";
+            if(const auto* jump=dynamic_cast<const PSFitDiscontinuity*>(&error)) {
+                const char* property=jump->enthalpy ? (jump->entropy ? "энтальпии и энтропии" : "энтальпии") : "энтропии";
+                fit_limit=prefix+"У "+jump->species+" при "+report_coordinate(jump->temperature_K)+
+                          " К скачок "+property+". Поиск через этот стык остановлен.";
+                if(covered==hi)throw std::runtime_error(fit_limit);
+            }
             if(covered==hi)throw;
-            search.warn(std::string(search.incomp_overlay ? "Incomp END. " : "Сопло. ")+"Равновесие ниже "+std::to_string(covered)+
-                        " К не проверено. "+error.what());
+            search.warn(prefix+"Равновесие ниже "+report_coordinate(covered)+" К не проверено. "+error.what());
             search.equilibrium_floor_K=covered;
             return covered;
         }
@@ -1956,6 +1980,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                     throw std::runtime_error("Сопло Incomp END. В камере образуется конденсат.");
                 const bool split_nasa_6000=!job.frozen_nozzle && !table_nozzle && !condensed_chamber &&
                     nozzle_nasa_6000_join(inlet,data,nozzle_minimum,nozzle_maximum);
+                std::string fit_limit;
                 if(hot_chamber && !table_nozzle && !condensed_chamber && !split_nasa_6000) {
                     // A join below the requested exit cannot invalidate the
                     // continuous, hotter part of the expansion. Restrict
@@ -1967,15 +1992,16 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                         if(!row.condensed)gases.push_back(row);
                     }
                     nozzle_minimum=overlay_nozzle_floor(gases,point_elements,{},nozzle_minimum,nozzle_maximum,
-                                                        active_budget,search);
+                                                        active_budget,search,fit_limit);
                 } else if(overlay_path && nozzle_minimum<nozzle_maximum) {
                     nozzle_minimum=overlay_nozzle_floor(data,point_elements,result.excluded_species,
-                                                        nozzle_minimum,nozzle_maximum,active_budget,search);
+                                                        nozzle_minimum,nozzle_maximum,active_budget,search,fit_limit);
                 } else if(table_nozzle && !job.hp) {
                     const double upper=job.frozen_nozzle && !has_tfr && !has_throat ? chamber.temperature_K : nozzle_maximum;
                     if(nozzle_minimum<=upper)
                         validate_table_nozzle_data(data,point_elements,result.excluded_species,nozzle_minimum,upper,active_budget);
                 }
+            try {
                 if(automatic && !job.hp && !check_path && nozzle_minimum<chamber.temperature_K)
                     check_candidates(nozzle_minimum,chamber.temperature_K);
                 const bool default_range=!opts.temperature_bounds_explicit && opts.t_min==DosOptions{}.t_min &&
@@ -2001,7 +2027,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 const auto retry_floor=[&] {
                     if(!overlay_path)return 300.;
                     return overlay_nozzle_floor(data,point_elements,result.excluded_species,
-                                                300.,nozzle_maximum,active_budget,search);
+                                                300.,nozzle_maximum,active_budget,search,fit_limit);
                 };
                 const auto floor_label=[](double minimum_K) {
                     std::ostringstream text;
@@ -2319,7 +2345,14 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                             if(automatic)check_candidates(300.,chamber.temperature_K);
                             request.minimum_K=300.;
                             search.warn("PA. Поиск выхода расширен до 300 К в пределах общего времени расчёта.");
-                            solve_section();
+                            try {solve_section();}
+                            catch(const InverseRootNotBracketed& e) {
+                                throw InverseRootNotBracketed(e.what()+nozzle_lower_coverage(data,inlet.candidates,request.minimum_K));
+                            }
+                            catch(const PurePSLocalBelowRange&) {
+                                search.warn("PA."+nozzle_lower_coverage(data,inlet.candidates,request.minimum_K));
+                                throw;
+                            }
                         };
                         if(carbon_retry && chamber.temperature_K<=request.minimum_K)retry();
                         else try {solve_section();}
@@ -2424,6 +2457,13 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                     if(!point.error.empty())point.error+=" ";
                     point.error+=invalid_outlet(has_ratio);
                 }
+            } catch(const NozzleTemperatureLimit& error) {
+                if(fit_limit.empty())throw;
+                throw NozzleTemperatureLimit(fit_limit+" "+error.what());
+            } catch(const PSEntropyBelowRange& error) {
+                if(fit_limit.empty())throw;
+                throw PSEntropyBelowRange(fit_limit+" "+error.what());
+            }
 }
 namespace {
 class AstraIntervalGap : public std::runtime_error {

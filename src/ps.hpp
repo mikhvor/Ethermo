@@ -3,6 +3,14 @@
 namespace ethermo {
 // Verified endpoint entropies increase and both exceed the requested entropy.
 struct PSEntropyBelowRange final : std::runtime_error { using std::runtime_error::runtime_error; };
+struct PSFitDiscontinuity final : std::runtime_error {
+    std::string species;
+    double temperature_K;
+    bool enthalpy,entropy;
+    PSFitDiscontinuity(const std::string& name,double t,bool h,bool s)
+        : std::runtime_error("P,S bracket crosses discontinuous thermodynamic data: "+name),
+          species(name),temperature_K(t),enthalpy(h),entropy(s) {}
+};
 struct PSRequest {
     double pressure_Pa{}, entropy_J_per_K{}, minimum_K{}, maximum_K{};
     ElementVector element_moles{};

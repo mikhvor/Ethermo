@@ -39,9 +39,9 @@ void ranges(const Species& s,double lo,double hi) {
                 const auto q=nasa_properties(side,t);
                 const double scale=std::max({gas_constant,std::abs(p.s_J_mol_K),std::abs(q.s_J_mol_K)});
                 const double hscale=std::max({gas_constant*t,std::abs(p.h_J_mol),std::abs(q.h_J_mol)});
-                if(!std::isfinite(scale)||!std::isfinite(hscale)||std::abs(p.s_J_mol_K-q.s_J_mol_K)>tolerance*scale||
-                   std::abs(p.h_J_mol-q.h_J_mol)>tolerance*hscale)
-                    throw std::runtime_error("P,S bracket crosses discontinuous thermodynamic data: "+s.name);
+                const bool jump_s=!std::isfinite(scale)||std::abs(p.s_J_mol_K-q.s_J_mol_K)>tolerance*scale;
+                const bool jump_h=!std::isfinite(hscale)||std::abs(p.h_J_mol-q.h_J_mol)>tolerance*hscale;
+                if(jump_h || jump_s)throw PSFitDiscontinuity(s.name,t,jump_h,jump_s);
             };
             if(lo<t)verify_side(v[i-1]);
             if(hi>t)verify_side(a);

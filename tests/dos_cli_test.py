@@ -1042,6 +1042,12 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     missed=parsed(job(broken),3)["points"][0]
     assert missed["status"]=="error" and "nozzle" not in missed
     assert any("discontinuous" in warning and "1800" in warning for warning in missed["warnings"])
+    for source in (broken, broken.replace(gas_inlet,extrapolated)):
+        miss=parsed(job(source),3)["points"][0]
+        assert miss["status"]=="error" and "nozzle" not in miss
+        for detail in ("У He при 1800 К", "скачок энтальпии и энтропии"):
+            assert detail in miss["error"], miss["error"]
+        assert miss["error"] in job(source,"--dos-output").stdout.decode("utf8")
     # The automatic retry must stop at the same Incomp discontinuity
     # as a manual search starting at 300 K. All these exits are warmer.
     clipped = "<Noion<Incomp>P=.2,T=1200,{},[He]=1;\nHe,600,3000,45,5,0,0,0,0,0,0;\nEND"
@@ -4952,8 +4958,13 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         if temp<1000:
             limited=parsed(job(src,"--t-min","1000","--t-max","4000"),3)["points"][0]
             assert "nozzle" not in limited and not any("расширен до 300 К" in w for w in limited.get("warnings",[]))
-    cold=parsed(job("<Noion>P=.1,T=1500,PA=.001,[Ar]=10,[C]=1;"),3)["points"][0]
+    graphite="<Noion>P=.1,T=1500,PA=.001,[Ar]=10,[C]=1;"
+    cold=parsed(job(graphite),3)["points"][0]
     assert "nozzle" not in cold and any("расширен до 300 К" in w for w in cold["warnings"])
+    assert "Ниже 300 К" in cold["error"] and "C(gr)" in cold["error"] and "C5" in cold["error"]
+    assert "Ar" not in cold["error"] and cold["error"] in job(graphite,"--dos-output").stdout.decode("utf8")
+    limited=parsed(job(graphite,"--t-min","400","--t-max","1800"),3)["points"][0]
+    assert limited["status"]=="error" and "Ниже 300 К" not in limited["error"]
 
     # EXAMPLE7 chamber: a singular full P,S bracket can be searched locally.
     local_source="<NoSol>P=4.5,I=-798.27,PA=4.4,(100%H23.874N14.925O24.48Cl1.277Al7.412C10.821);"
