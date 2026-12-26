@@ -5520,6 +5520,61 @@ void check_remaining_alkali(const std::filesystem::path& path) {
           warned(p,"чистый конденсат"),"fully fixed Na still counted as a component of MX1");
 }
 
+void check_oxide_mx(const std::filesystem::path& path) {
+    const std::string feed="[Si]=1,[O]=3,[Fe]=2,[Mn]=1,[Ni]=1,[Ar]=4,";
+    const std::string pair="MX1=K*SiO2,K*FeO,MX2=K*Mn,K*Fe,K*Ni;";
+    const auto prepare=[&](const std::string& input) {
+        auto job=parse_dos("<Noion>"+input);
+        apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+        return job;
+    };
+    const auto run=[&](const std::string& input) {
+        return execute_dos(prepare(input),{},nasa_species());
+    };
+    auto direct=prepare("P=.1,T=600,"+feed+pair);
+    check(bool(direct.mx_catalog),"oxide pair missing BAS catalog");
+    if(!direct.mx_catalog->sha256)return; // No file fingerprint on this platform.
+    for(const bool volume:{false,true}) {
+        const auto report=run(std::string(volume?"V=.1":"P=.1")+",T=600,850,1000,1200,1400,2400,3300,"+feed+pair);
+        const auto text=dos_report(report),json=dos_json(report);
+        check(report.status=="partial" && report.points.size()==7 &&
+              text.find("ЧАСТИЧНЫЙ РЕЗУЛЬТАТ. Фаза FeO")!=std::string::npos &&
+              text.find("Fe.947O")!=std::string::npos && json.find("\"status\":\"partial\",\"result\":")!=std::string::npos,
+              "unverified oxide group lost partial status");
+        // DOS ASTRA, PrM, mol/kg. At 3300 K and fixed P the group disappears.
+        const double expected[]={.000026,.0009864,.0036455,.0126074,volume?.0306739:.0306783,
+                                 volume?.473304:.856953,volume?2.04613:0.};
+        for(std::size_t i=0;i<report.points.size();++i) {
+            const auto& point=report.points[i];
+            const auto& state=direct_state(point);
+            check(point.partial_mx && !point.has_full_result() &&
+                  std::any_of(point.warnings.begin(),point.warnings.end(),[](const auto& w) {
+                      return w.find("MX1")!=std::string::npos && w.find("фазу FeO")!=std::string::npos;
+                  }) && std::abs(amount(state,"FeO(c)")-expected[i])<2e-7+1.5e-4*expected[i] &&
+                  std::all_of(state.element_residuals_mol.begin(),state.element_residuals_mol.end(),
+                              [](double r){return std::abs(r)<1e-9;}) && state.max_kkt_residual<1e-9,
+                  "oxide pair lost warning, equilibrium or balance");
+        }
+    }
+    const auto flipped=run("P=.1,T=600,1600,1996,1200,"+feed+"MX2=K*FeO,K*SiO2,MX1=K*Mn,K*Fe,K*Ni;");
+    check(flipped.points.size()==4 && flipped.points[0].partial_mx &&
+          flipped.points[1].error.find("MX1")!=std::string::npos && !flipped.points[1].partial_mx &&
+          !flipped.points[2].error.empty() && !flipped.points[2].partial_mx && flipped.points[3].partial_mx &&
+          dos_json(flipped).find("MX2. Для SiO2")!=std::string::npos,
+          "oxide pair bypassed other phase checks or blocked later states");
+    const auto gap=[](const DosJob& job) {
+        return mx_catalog_gap(job,{},{{job.elements},{}},nullptr,600.).find("Fe.947O")!=std::string::npos;
+    };
+    auto altered=std::make_shared<DosMxCatalog>(*direct.mx_catalog);
+    altered->sha256=std::string(64,'0');
+    direct.mx_catalog=altered;
+    check(gap(direct) && gap(prepare("P=.1,T=600,"+feed+"MX1=K*SiO2,K*FeO,K*Ar2;")) &&
+          gap(prepare("P=.1,T=600,"+feed+"DEL=K*SiO2,"+pair)),
+          "oxide exception accepted a different catalog, extra or excluded component");
+    const auto inverse=prepare("P=.1,I=-2630,"+feed+"MX1=K*FeO,K*SiO2;");
+    check(gap(inverse),"oxide exception entered inverse search");
+}
+
 void check_unknown_mx_condensate(const std::filesystem::path& path) {
     const auto run=[&](const std::string& input) {
         auto job=parse_dos(input);
@@ -6529,6 +6584,7 @@ void check_installed_series(const std::filesystem::path& path) {
         check_halide_vapor_exchange(path);
         check_mixed_halide_traces(path);
         check_remaining_alkali(path);
+        check_oxide_mx(path);
         check_unknown_mx_condensate(path);
         check_dos_examples(path);
         check_nasa_job_exclusions(path);
