@@ -6044,7 +6044,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 ordinary_or_fuel_equilibrium(job) && !job.hp && !job.uv && !job.ps && !job.vs;
             const bool constrained_overlay=point.incomp_bas && automatic && !inverse_table && !table_flow &&
                 (direct_table_fix || table_del);
-            if(neutral_nasa || constrained_overlay || (has_mx && !point_fixed.empty()) ||
+            const bool neutral_table=automatic && !job.ionized && !inverse_table && ordinary_or_fuel_equilibrium(job) &&
+                (uses_incomp_base(job,point) || (job.astra_user_database && job.local_astra_catalog_source.empty()));
+            if(neutral_nasa || neutral_table || constrained_overlay || (has_mx && !point_fixed.empty()) ||
                (constrained_bas && (direct_bas_constraints || inverse_bas || !local_ions.empty()))) {
                 const std::set<std::string> candidates(point.candidates.begin(),point.candidates.end());
                 std::array<bool,element_count> covered{};
@@ -6054,6 +6056,17 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     for(std::size_t e=0;e<covered.size();++e)if(row.atoms[e]>0)covered[e]=true;
                 }
                 for(std::size_t e=0;e<free_elements.size();++e)if(free_elements[e]>0 && !covered[e]) {
+                    if(neutral_table) {
+                        const char* source=!job.astra_overlay_database ? "В частной таблице" :
+                            point.incomp_bas ? "В Incomp с ASTRA.BAS" : "В Incomp с NASA";
+                        const char* constraints=point_fixed.empty() && job.exclusions.empty() ? "" : " после DEL или FIX";
+                        std::ostringstream message;
+                        message.imbue(std::locale::classic());
+                        message<<source<<" при "<<report_coordinate(t)<<" К"<<constraints
+                               <<" нет свободного вещества с элементом "<<element_symbols[e]
+                               <<". Остаток "<<std::setprecision(12)<<free_elements[e]<<" моль/кг.";
+                        throw std::runtime_error(message.str());
+                    }
                     if(neutral_nasa) {
                         std::ostringstream message;
                         message.imbue(std::locale::classic());

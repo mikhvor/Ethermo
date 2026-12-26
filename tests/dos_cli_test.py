@@ -125,6 +125,31 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         first, pure, last = parsed(job(source), 3)["points"]
         assert "Ni" in first["error"] and "Se" not in first["error"]
         assert pure["status"] == last["status"] == "ok" and "Se" in last["candidates"]
+    # A remaining element must have a free carrier. A closed table never
+    # borrows NASA products, even when the next N row can be solved.
+    for directive, end in (("Inbibl","END"), ("Incomp","ENDEND"), ("Incomp","END")):
+        for axis in ("P=.1","V=1"):
+            for extra in ("", "DEL=Ar,", "FIX=Ar-.1,"):
+                if not extra and directive=="Incomp" and end=="END":
+                    continue  # the base supplies Ar
+                rows = "He,300,6000,40,5,0,0,0,0,0,0;\n"
+                if extra:
+                    rows += "Ar,300,6000,40,5,0,0,0,0,0,0;\n"
+                source = (f"<Noion<{directive}>{axis},T=1000,1500,(N0%Ar),(96.0052%He),"
+                          f"{extra}N0=3.9948,0;\n{rows}{end}")
+                points = parsed(job(source), 3)["points"]
+                rendered = job(source, "--dos-output").stdout.decode("utf8")
+                for p in points[:2]:
+                    assert p["status"]=="error" and "result" not in p
+                    msg = p["error"]
+                    assert "с элементом Ar" in msg and f"{p['value']} К" in msg
+                    assert ("NASA" in msg) == (directive=="Incomp" and end=="END")
+                    amount = float(re.search(r"Остаток ([\d.e+-]+) моль/кг", msg)[1])
+                    assert amount == (.9 if extra.startswith("FIX") else 1.) and msg in rendered
+                if not extra.startswith("FIX"):
+                    assert [p["status"] for p in points[2:]] == ["ok","ok"]
+                else:
+                    assert all("FIX exceeds" in p["error"] for p in points[2:])
     selenium = '<Noion<Inbibl>P=.101325,T=1000,[Se]=1;\nSe,300,6000,40,5,0,0,0,0,0,0;\nENDEND'
     assert parsed(job(selenium),3)['points'][0]['status']=='ok'
     assert 'Атомные массы ASTRA.4/pc' in job(selenium,'--dos-output').stdout.decode('utf-8')
