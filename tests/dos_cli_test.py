@@ -763,9 +763,6 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
                 assert actual['points'] == control['points']
                 assert actual['thermodynamic_data'] == control['thermodynamic_data']
         for header in (f'<Noion<{mode}<NoSol>', f'<Noi<Nos<{mode}>'):
-            if marker == "END":
-                assert job(header + body).returncode == 2
-                continue
             path.write_bytes(catalog_echo(header, conditions, rows, marker, result_tail).encode('cp866'))
             echo = parsed(invoke(path, '--dos-report-input'), 3)
             for actual in (parsed(job(header + body), 3), echo,
@@ -788,6 +785,16 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         refused = job(private_header + 'P=.1,T=1000,' + feed + ';' + phases)
         assert refused.returncode == 2 and b'NoSol' in refused.stderr and b'Ar' in refused.stderr
     assert job(private_header + conditions + phases.replace('ENDEND','END')).returncode == 2
+    # Incomp END can add a condensate from the base even when the
+    # overlay only specifies gases. Inspect all feeds before applying DEL.
+    for feed in ('[C]=1,[Ar]=1', '(N0%C),(50%He),N0=0,50', '[C]=1,[He]=1,DEL=K*C',
+                 'FUEL=(C),OX=(O2),ALPHA=.25,1'):
+        rejected = job('<Noion<Incomp<NoSol>P=.1,T=1000,' + feed + ';\n' + rows[0] + '\nEND')
+        assert rejected.returncode == 2 and b'NoSol' in rejected.stderr and b'NASA' in rejected.stderr
+    # A user phase made only of absent elements cannot affect this mixture.
+    only_he = parsed(job(private_header + 'P=.1,T=1000,[He]=1;' + phases.replace('ENDEND','END')), 3)
+    assert [s['name'] for s in only_he['points'][0]['result']['species']] == ['He']
+    assert any("NoSol" in w and "газовые" in w for w in only_he["warnings"])
     assert job('<Noion<NoSol<Inbibl<Nos>' + conditions + phases).returncode == 2
 
     # In a private Shock job I fixes the upstream enthalpy, not the

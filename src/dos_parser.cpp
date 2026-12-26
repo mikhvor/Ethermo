@@ -2342,6 +2342,24 @@ static void check_overlay_spelling(const DosJob& job,const std::vector<Species>&
     }
 }
 
+// NoSol cannot affect a gas-only table. Check every original feed before
+// DEL, FIX and temperature filtering, including any base used by Incomp.
+void verify_dos_nosol_table(const DosJob& job,const std::vector<Species>& data,const std::string& source) {
+    const auto compatible=[&](const Species& row) {
+        if(!row.condensed)return false;
+        const auto matches=[&](const ElementVector& feed){return dos_species_compatible(row.atoms,feed);};
+        if(!job.composition_points.empty())
+            return std::any_of(job.composition_points.begin(),job.composition_points.end(),[&](const auto& p) {
+                return p.elements && matches(*p.elements);
+            });
+        if(!job.fuel_points.empty())
+            return std::any_of(job.fuel_points.begin(),job.fuel_points.end(),[&](const auto& p){return matches(p.elements);});
+        return matches(job.elements);
+    };
+    const auto phase=std::find_if(data.begin(),data.end(),compatible);
+    if(phase!=data.end())throw std::runtime_error("NoSol: "+source+" не подтверждена жидкая фаза для "+phase->name+".");
+}
+
 DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax,std::vector<size_t>* number_breaks) {
     return parse_dos(text,syntax,number_breaks,nullptr);
 }
@@ -2370,24 +2388,10 @@ DosJob parse_dos(const std::string& text,DosFormulaSyntax syntax,std::vector<siz
     if(!job.mixtures.empty() && !overlay)throw std::runtime_error("MX: для определения фаз нужна основная база. Используйте Incomp с END.");
     auto& data = block.species;
     if(header.nosol) {
-        // END can add condensates from the base. For ENDEND, inspect the
-        // entire private table before applying DEL, FIX or a temperature
-        // filter. NoSol is inert only when no feed can form a condensate.
-        if(overlay)throw std::runtime_error("NoSol: для дополнения Incomp END не подтверждены фазы основной базы.");
-        const auto compatible=[&](const Species& row) {
-            if(!row.condensed)return false;
-            const auto matches=[&](const ElementVector& feed){return dos_species_compatible(row.atoms,feed);};
-            if(!job.composition_points.empty())
-                return std::any_of(job.composition_points.begin(),job.composition_points.end(),[&](const auto& p) {
-                    return p.elements && matches(*p.elements);
-                });
-            if(!job.fuel_points.empty())
-                return std::any_of(job.fuel_points.begin(),job.fuel_points.end(),[&](const auto& p){return matches(p.elements);});
-            return matches(job.elements);
-        };
-        const auto phase=std::find_if(data.begin(),data.end(),compatible);
-        if(phase!=data.end())throw std::runtime_error("NoSol: в частной таблице не подтверждена жидкая фаза для "+phase->name+".");
-        job.warnings.push_back("NoSol: в частной таблице нет подходящих конденсатов. Использованы исходные газовые данные.");
+        if(!job.mixtures.empty())throw std::runtime_error("NoSol: режим несовместим с MX.");
+        verify_dos_nosol_table(job,data,overlay ? "в дополнении Incomp" : "в частной таблице");
+        job.nosol_gas_overlay=overlay;
+        if(!overlay)job.warnings.push_back("NoSol: в частной таблице нет подходящих конденсатов. Использованы исходные газовые данные.");
     }
     const auto charged=[](const Species& row){return row.charge!=0;};
     if(header.noion) {

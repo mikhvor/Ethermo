@@ -90,6 +90,7 @@ struct DosJob {
     bool shock{};
     bool shock_third_i{}; // Explicit initial enthalpy after P,V or V,P.
     bool no_sol{}; // Experimental liquid continuation for ASTRA NoSol.
+    bool nosol_gas_overlay{}; // Incomp END also requires a gas-only base for each feed.
     bool frozen_nozzle{}; // Frex: chamber for numeric PA; throat for KP/FOTH/DOTH.
     std::optional<double> freeze_temperature_K; // Tfr; 0 follows the default Frex behavior.
     std::optional<double> shock_final_pressure_MPa;
@@ -159,6 +160,7 @@ bool supports_constrained_bas(const DosJob&);
 bool ordinary_dos_temperature_state(const DosJob&);
 bool astra_table_nozzle(const DosJob&);
 bool supports_astra_thermo_state(const DosJob&);
+void verify_dos_nosol_table(const DosJob& job,const std::vector<Species>& data,const std::string& source);
 bool dos_species_compatible(const ElementVector& species_atoms, const ElementVector& input_elements);
 bool supports_dos_composition_grid(const DosJob&);
 bool supports_nozzle_grid(const DosJob&);

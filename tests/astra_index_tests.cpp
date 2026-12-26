@@ -6030,6 +6030,31 @@ void check_installed(const std::filesystem::path& path) {
     check_nosol_alkali(path);
     check_shock_bas(path);
     {
+        const auto run=[&](const std::string& feed,bool nosol) {
+            auto job=parse_dos(std::string(nosol?"<Noion<NoSol<Incomp>":"<Noion<Incomp>")+
+                "P=.1,T=500,1000,2000,"+feed+";\nHe,200,6000,45,5,0,0,0,0,0,0;\nEND");
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            check(bool(job.incomp_base),"missing BAS overlay for NoSol test");
+            return execute_dos(job,{},nasa_species());
+        };
+        const auto normal=run("[He]=1,[Ar]=1",false);
+        const auto gases=run("[He]=1,[Ar]=1",true);
+        check(gases.points.size()==3 && dos_report(gases).find("NoSol")!=std::string::npos,
+              "gas-only NoSol supplement lost conditions or warning");
+        for(size_t i=0;i<3;++i)
+            check(gases.points[i].incomp_bas && gases.points[i].candidates==normal.points[i].candidates &&
+                  direct_state(gases.points[i]).properties.enthalpy_J==direct_state(normal.points[i]).properties.enthalpy_J,
+                  "NoSol changed inert Incomp products or gas fits");
+        bool blocked=false;
+        try {(void)run("[He]=1,[Ni]=1",true);}
+        catch(const std::runtime_error& e) {
+            const std::string message=e.what();
+            blocked=message.find("NoSol")!=std::string::npos && message.find("ASTRA.BAS")!=std::string::npos &&
+                    message.find("Ni")!=std::string::npos;
+        }
+        check(blocked,"NoSol missed a condensate supplied only by the installed BAS");
+    }
+    {
         auto job=parse_dos("<Ion>P=.1,T=2500,[Xe]=1,[K]=1,FIX=-1*K-.001,DEL=Xe2;");
         apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
         const auto report=execute_dos(job,{},nasa_species());

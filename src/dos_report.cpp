@@ -4555,6 +4555,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                          [](const Species& s){return s.name=="e-" && s.charge==-1;});
         IncompFallbackNames fallback_names;
         const auto configure=[&](auto& catalog,const std::vector<Species>* base) {
+            if(job.nosol_gas_overlay)
+                verify_dos_nosol_table(job,base ? *base : supplied_data,base ? "в ASTRA.BAS" : "в NASA");
             catalog.emplace(*user_snapshot,overlay,job.ionized,job.installed_astra_overlay && opts.candidates.empty(),
                             external_budget,job.local_astra_catalog_source,job.local_astra_index.get(),
                             result.implicit_astra_electron,base,job.incomp_base ? &fallback_names : nullptr);
@@ -4632,6 +4634,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             else if(astra_series && !inverse_table)configure(nasa_overlay,nullptr);
         }
         if(!incomp_bas)configure(astra_catalog,nullptr);
+        if(job.nosol_gas_overlay)
+            result.warnings.push_back("NoSol. В дополнении Incomp и его основе нет подходящих конденсатов. Использованы исходные газовые данные.");
         std::set<std::string> single_complete_fix;
         if(table_del || single_table_fix) {
             auto identities=astra_catalog->identities();
