@@ -23,8 +23,13 @@ static void check_assignment_diagnostics(){
  const auto regular=parse_dos(base+"FU=(H2),OX=(O2),AL=1;");
  check(extended.elements==regular.elements && extended.warnings.size()==regular.warnings.size()+3,
        "two-letter fields did not preserve the feed or warn for each extension");
- expect(base+"FUN=(H2),FU=(H2),OX=(O2),ALPHA=1;","Повтор FUEL");
- expect(base+"FU=(H2),FUEL=(H2),OX=(O2),ALPHA=1;","Повтор FUEL");
+ const auto repeated=parse_dos(base+"FUN=(H2),FU=(H2),FUEL=(H2),OX=(O2),OX=(O2),ALPHA=1;");
+ check(repeated.elements==regular.elements && repeated.fuel_points.size()==1 &&
+       std::count_if(repeated.warnings.begin(),repeated.warnings.end(),[](const auto& w){return w.find("учтены один раз")!=std::string::npos;})==2,
+       "duplicate FUEL and OX should leave one mixture and one warning per component");
+ expect(base+"FUN=(H2),FU=(C1H4),OX=(O2),ALPHA=1;","Повтор FUEL");
+ expect(base+"FU=(H2),FUEL=(H2[0]),OX=(O2),ALPHA=1;","Повтор FUEL");
+ expect(base+"FU=(H2),OX=(O2[1]),OX=(O2[1$0]),ALPHA=1;","Повтор OX");
  const auto missing=parse_dos("<Noion<NoSol>P=.1,I=100,200,FUEL=(H2[400]),OX=(O2),ALPHA=1;");
  check(!missing.energy_series_override && !missing.fuel_points.at(0).energy_kJ_kg &&
        missing.fuel_thermal_axis=="I" && missing.fuel_thermal_values==std::vector<double>({100,200}) &&

@@ -6222,10 +6222,19 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
         bad = job(original_fu.replace("fu=", key + "="))
         assert bad.returncode == 2 and not bad.stdout and bad.stderr
     for pair in ("fu=(H2[0]),fuel=(H2[0])", "FUEL=(H2[0]),FU=(H2[0])", "FUE=(H2[0]),FU=(H2[0])"):
-        bad = job(f"<Prdom>p=2,i=0,ox=(O2[0]),{pair},alpha=1.2;")
-        assert bad.returncode == 2 and not bad.stdout and "Повтор FUEL" in bad.stderr.decode("utf-8")
-    bad = job(original_fu.replace("ox=", "ox=(O2[0]),OX="))
-    assert bad.returncode == 2 and not bad.stdout and "Повтор OX" in bad.stderr.decode("utf-8")
+        same = parsed(job(f"<Prdom>p=2,i=0,ox=(O2[0]),{pair},alpha=1.2;"),0)
+        assert same["points"]==fuel_job["points"] and any("Повтор FUEL" in w for w in same["warnings"])
+    same_ox = parsed(job(original_fu.replace("ox=", "ox=(O2[0]),OX=")),0)
+    assert same_ox["points"]==fuel_job["points"] and any("Повтор OX" in w for w in same_ox["warnings"])
+    repeated = "<Noion<InTE>P=1,T=2500,FU=(H2[-5$1]),FUEL=(h2[-5.0$1.0]),OX=(O2),OX=(o2),AL=.8,1.2;"
+    base=parsed(job(repeated.replace(",FUEL=(h2[-5.0$1.0])","").replace(",OX=(o2)","")),0)
+    assert parsed(job(repeated),0)["points"]==base["points"]
+    output=job(repeated,"--dos-output").stdout.decode("utf8")
+    assert "Повтор FUEL" in output and "Повтор OX" in output
+    for field,replacement in (("FUEL","C1H4[0]"),("FUEL","H2"),("FUEL","H2[1]"),
+                              ("OX","O2[0$0]"),("OX","H2O2[0]")):
+        bad=job(original_fu.replace("alpha=",f"{field}=({replacement}),alpha="))
+        assert bad.returncode==2 and not bad.stdout and "Повтор "+field in bad.stderr.decode("utf-8")
 
     def products(point):
         state=point["result"]

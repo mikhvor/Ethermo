@@ -1594,10 +1594,6 @@ DosJob Parser::parse(const AstraHeader* catalog) {
                 break;
             }
             if(key=="FUEL" || key=="OX") {
-                if(!keys.insert(key).second) {
-                    pos=key_start;
-                    fail("Повтор "+key+". Оставьте одну формулу топлива FUEL и одну формулу окислителя OX.");
-                }
                 expect('('); const std::string f=formula(); std::optional<double> energy,density;
                 if(take('[')) {
                     const double v=number(); const double converted=technical_units?v*4.184:v;
@@ -1611,8 +1607,21 @@ DosJob Parser::parse(const AstraHeader* catalog) {
                 }
                 expect(')'); ElementVector atoms{};
                 try {atoms=parse_formula(f,syntax);} catch(const std::exception& e){fail(e.what());}
-                DosFuelComponent component{f,atoms,energy,density};
-                if(key=="FUEL")j.fuel=std::make_shared<DosFuelComponent>(component);else j.oxidizer=std::make_shared<DosFuelComponent>(component);
+                auto& component=key=="FUEL" ? j.fuel : j.oxidizer;
+                if(!component) {
+                    component=std::make_shared<DosFuelComponent>(DosFuelComponent{f,atoms,energy,density});
+                } else {
+                    // Equal atom totals alone do not identify the input.
+                    // An omitted energy or density also differs from zero.
+                    if(upper(component->formula)!=upper(f) || component->atoms!=atoms ||
+                       component->energy_kJ_kg!=energy || component->density!=density) {
+                        pos=key_start;
+                        fail("Повтор "+key+" с другими данными. Оставьте одну запись для "+key+
+                             ". Проверьте формулу, энергию и плотность.");
+                    }
+                    if(keys.insert(key).second)
+                        j.warnings.push_back("Повтор "+key+". Одинаковые записи учтены один раз. Состав может отличаться от DOSBox.");
+                }
                 continue;
             }
             if(key=="ALPHA") {
