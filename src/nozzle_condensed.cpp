@@ -167,6 +167,11 @@ std::optional<double> verify_pa_path(Request q,const Result& inlet,const Result&
  return graphite_error_J;
 }
 }
+void verify_nosol_nozzle_path(const Request& inlet,const NozzleResult& result,const std::vector<Species>& data) {
+ if(!inlet.budget)throw std::runtime_error("NoSol path verification requires the nozzle budget");
+ inlet.budget->checkpoint();
+ verify_pa_path(inlet,result.chamber,result.exit.tp_result,data,{},active_phases(result.chamber));
+}
 NozzleResult solve_nozzle_pure_condensed(const NozzleRequest& r,const std::vector<Species>& data,FrozenSearch* segments) {
  CalculationBudget local(CalculationBudget::Clock::now()+std::chrono::seconds(5));
  const auto* budget=r.budget?r.budget:(r.chamber.budget?r.chamber.budget:&local);budget->checkpoint();
@@ -201,7 +206,13 @@ NozzleResult solve_nozzle_pure_condensed(const NozzleRequest& r,const std::vecto
  catch(const TPSingularError& singular) {
   if(!r.allow_local_ps_fallback)throw;
   if(r.local_ps_trace){auto& t=*r.local_ps_trace;std::size_t i=0;const char* s=singular.what();for(;i+1<t.full_error.size() && s[i];++i){const unsigned char c=static_cast<unsigned char>(s[i]);t.full_error[i]=(c>=32&&c<127)?static_cast<char>(c):'?';}t.full_error[i]=0;if(s[i])++t.truncated_strings;}
-  auto found=pa ? solve_pa_local(search,data,r.local_ps_trace,alternate) : solve_pure_ps_local(search,data,r.local_ps_trace);
+  const bool retry_nosol=r.nosol_tp_retry && !q.ionized && !segments;
+  // A small entropy error in a pressure probe shifts the apparent
+  // maximum of the mass flux. Tighten before comparing throat probes.
+  if(retry_nosol)search.refine_entropy=true;
+  auto found=(pa || retry_nosol) ? solve_pa_local(search,data,r.local_ps_trace,alternate) :
+                                   solve_pure_ps_local(search,data,r.local_ps_trace);
+  if(retry_nosol && alternate)*r.nosol_tp_retry=true;
   local_trace=NozzlePurePSLocalTrace{found.requested_temperature_K,found.local_temperature_K,std::move(found.probes)};
   exit=std::move(found.result);
  }

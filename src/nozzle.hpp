@@ -15,6 +15,9 @@ struct NozzleRequest {
     bool split_nasa_6000{}; // Equilibrium gas nozzle, with a verified join error.
     // Numeric PA with known inlet T. The path still reaches maximum_K.
     std::optional<double> exit_maximum_K;
+    // NoSol Noion P,I only. The caller collects retries across all throat
+    // probes and verifies the path to each selected section before output.
+    bool* nosol_tp_retry{};
 };
 bool nozzle_nasa_6000_join(const Request& chamber,const std::vector<Species>& data,
                           double minimum_K,double maximum_K);

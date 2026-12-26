@@ -5106,6 +5106,21 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     local_text=job(local_source,"--dos-output")
     assert local_text.returncode==0 and "Локальный P,S" in local_text.stdout.decode("utf-8") and "решатель:" in local_text.stdout.decode("utf-8")
 
+    # The Noion EXAMPLE7 outlet needs ordinary TP on the cold probes.
+    # This branch must preserve the phases, charge and element balances.
+    neutral=local_source.replace("<NoSol>","<NoSol<Noion>").replace("PA=4.4","PA=.03")
+    recovered=parsed(job(neutral),3)
+    point=recovered["points"][0]
+    assert recovered["status"]==point["status"]=="partial"
+    assert any("NoSol" in w and "P,T" in w and "singular" in w for w in point["warnings"])
+    section=point["nozzle"]["sections"][0]
+    probes=section["pure_ps_local"]["probes"]
+    assert any(p["solver"]=="ordinary_tp" and p["successful"] and p["primary_error"]=="singular" for p in probes)
+    state=section["exit_state"]
+    assert abs(state["temperature_K"]-2233.52)<.02 and state["max_kkt_residual"]<=1e-8
+    assert {a["name"] for a in state["species"] if a["phase"]!="gas" and a["amount_mol"]>0}=={"Al2O3(L)"}
+    assert abs(section["entropy_residual_J_per_K"])<1e-4
+
     # A pure condensed Na state has no gas volume; its true bulk volume is unknown.
     no_gas_source = "<Noion>P=.1,T=600,(100%Na);"
     condensed = parsed(job(no_gas_source), 0)

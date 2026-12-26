@@ -1977,6 +1977,14 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                     });
                 };
                 const bool liquid_carbon=nosol_from_nasa && active_phase("C(L)");
+                const bool nosol_retry=nosol_from_nasa && job.hp && !job.ionized && condensed_chamber &&
+                                       !job.frozen_nozzle && !has_ratio && !table_nozzle;
+                const auto verify_retry=[&](const NozzleResult& section) {
+                    verify_nosol_nozzle_path(inlet,section,data);
+                    if(!point.partial_nozzle)
+                        point.warnings.push_back("Частичный результат NoSol при P,I. После singular повторён расчёт P,T на тех же веществах. Балансы и фазы проверены в отдельных точках пути. Объём учитывает только газ. Возможны отличия от DOSBox.");
+                    point.partial_nozzle=true;
+                };
                 const bool condensed_outlet=condensed_chamber && numeric_pa_outlet(job) &&
                     (&data==&nasa_species() || liquid_carbon) && !table_nozzle;
                 const bool carbon_retry=condensed_outlet && (liquid_carbon || active_phase("C(gr)")) &&
@@ -2217,7 +2225,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                                 options.search->check_gas_path(gas,throat,data,select_interval,options.automatic_bounds,true,&sound);
                                 if(gas.chamber.temperature_K==chamber.temperature_K && options.search==&search) {
                                     checked_gas_path=true;
-                                    point.partial_frozen_nozzle=true;
+                                    point.partial_nozzle=true;
                                     search.warn("Частичный результат Frex. Равновесие с возможными конденсатами проверено в камере, в горле и в пробах давления между ними. Между пробами и после замораживания фазовое равновесие не проверено.");
                                 }
                             }
@@ -2231,7 +2239,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                             options.condensed=true;
                             auto result=solve_nozzle_frozen_throat_sections(q,targets,data,options);
                             if(options.search==&search) {
-                                point.partial_frozen_nozzle=true;
+                                point.partial_nozzle=true;
                                 search.warn("Частичный результат Frex. До замораживания возможно образование конденсата. Равновесие проверено по участкам. Объём рассчитан по газу, скорости фаз приняты одинаковыми. Между пробами возможны другие решения.");
                             }
                             return result;
@@ -2349,18 +2357,26 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                                 requested_pressures.end(),std::nullopt)-requested_pressures.begin();
                             if(retained<8)point.nozzle_throat_trace=trace;
                             else point.nozzle_throat_trace_omitted=true;
-                            throat=solve_nozzle_condensed_throat_strict({inlet,0,opts.t_min,nozzle_maximum,1.0,active_budget},data,*trace);
+                            NozzleRequest request{inlet,0,opts.t_min,nozzle_maximum,1.0,active_budget};
+                            bool retried=false;
+                            if(nosol_retry)request.nosol_tp_retry=&retried;
+                            throat=solve_nozzle_condensed_throat_strict(request,data,*trace);
+                            if(retried)verify_retry(throat->state);
                         }
                         sections.push_back({throat->state,throat->sound_speed_m_s,throat->search_pressure_bracket_Pa,throat->warnings});
                     } else if(condensed_chamber) {
                         NozzleRequest request{inlet,*pressure*1e6,opts.t_min,nozzle_maximum,1.0,active_budget};
                         request.allow_local_ps_fallback=true;
+                        bool retried=false;
+                        if(nosol_retry)request.nosol_tp_retry=&retried;
                         if(condensed_outlet)request.exit_maximum_K=outlet_only ?
                             std::min(opts.t_max,chamber.temperature_K) : chamber.temperature_K;
                         const auto solve_section=[&] {
-                            sections.push_back({solve_nozzle_pure_condensed(request,data),{},{},{}});
+                            auto state=solve_nozzle_pure_condensed(request,data);
+                            if(retried)verify_retry(state);
+                            sections.push_back({std::move(state),{},{},{}});
                             if(condensed_outlet && liquid_carbon) {
-                                point.partial_frozen_nozzle=true;
+                                point.partial_nozzle=true;
                                 search.warn("Частичный результат PA NoSol. Для C(L) принята постоянная теплоёмкость. Объём рассчитан только по газу. Возможны отличия от DOSBox.");
                             }
                         };
@@ -2460,7 +2476,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 if(job.frozen_nozzle && (!has_tfr || condensed_chamber)) {
                     active_budget->checkpoint();
                     if(condensed_chamber) {
-                        point.partial_frozen_nozzle=true;
+                        point.partial_nozzle=true;
                         if(has_tfr) {
                             if(has_throat)point.warnings.push_back("Frex с Tfr. Горло оценено по равновесному расчёту. При замораживании до горла его энтальпия приближённо принята равной равновесной.");
                             if(default_range)point.warnings.push_back("Frex с Tfr. Поиск выхода по участкам от 300 К в пределах общего времени расчёта.");
@@ -5674,7 +5690,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 point.shock_result.reset();
                 point.partial_shock=false;
                 point.partial_entropy=false;
-                point.partial_frozen_nozzle=false;
+                point.partial_nozzle=false;
                 if(automatic_shock_ps)point.shock_candidates.clear();
                 point.shock_velocity_result.reset();
                 point.empirical_mx_result.reset();
@@ -7263,7 +7279,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
     size_t success=0,partial=0;
     for(const auto& p:result.points) {
         if((!p.error.empty() && !p.nozzle_condition_requests.empty() && !p.nozzle_sections.empty()) ||
-           p.empirical_mx_result || p.condensate_tv || (p.partial_entropy && (p.ps_result || p.vs_result)) || (p.shock_result && p.partial_shock) || (p.output && p.partial_frozen_nozzle))++partial;
+           p.empirical_mx_result || p.condensate_tv || (p.partial_entropy && (p.ps_result || p.vs_result)) || (p.shock_result && p.partial_shock) || (p.output && p.partial_nozzle))++partial;
         else if(p.has_full_result())++success;
     }
     result.status=success==result.points.size()?"complete":(success||partial)?"partial":"failed";
@@ -8761,7 +8777,7 @@ std::string dos_json(const DosResult& r) {
         else if(p.condensate_tv) {
             o<<",\"status\":\"partial\",\"result\":";
             write_condensate_tv_json(o,*p.condensate_tv);
-        } else if(p.empirical_mx_result)o<<",\"status\":\"partial\",\"result\":"<<empirical_mx_json(*p.empirical_mx_result,r.job.mixtures.at(0).id);else if(p.shock_result)o<<",\"status\":"<<q(p.partial_shock?"partial":"ok")<<",\"result\":"<<dos_shock_json(*p.shock_result);else if(p.vs_result)o<<",\"status\":"<<q(p.partial_entropy?"partial":"ok")<<",\"result\":"<<json(*p.vs_result);else if(p.ps_result) {const auto& ps=*p.ps_result;o<<",\"status\":"<<q(p.partial_entropy?"partial":"ok")<<",\"result\":{\"tp_result\":"<<json(ps.tp_result)<<",\"target_entropy_J_per_K\":"<<ps.target_entropy_J_per_K<<",\"entropy_residual_J_per_K\":"<<ps.entropy_residual_J_per_K<<",\"entropy_scale_J_per_K\":"<<ps.entropy_scale_J_per_K<<",\"temperature_bracket_K\":["<<ps.temperature_bracket_K[0]<<','<<ps.temperature_bracket_K[1]<<"],\"iterations\":"<<ps.iterations<<",\"warnings\":[";for(size_t k=0;k<ps.warnings.size();++k){if(k)o<<',';o<<q(ps.warnings[k]);}o<<"]}";} else if(p.uv_result)o<<",\"status\":\"ok\",\"result\":"<<json(*p.uv_result);else if(p.output)o<<",\"status\":"<<q(p.partial_frozen_nozzle?"partial":"ok")<<",\"result\":"<<p.output->text;else o<<",\"status\":"<<q(p.skipped?"skipped":"error")<<",\"error\":"<<q(p.error);if(!p.nozzle_sections.empty())o<<",\"nozzle\":"<<dos_nozzle_json(p.nozzle_sections,p.freeze_temperature_info);
+        } else if(p.empirical_mx_result)o<<",\"status\":\"partial\",\"result\":"<<empirical_mx_json(*p.empirical_mx_result,r.job.mixtures.at(0).id);else if(p.shock_result)o<<",\"status\":"<<q(p.partial_shock?"partial":"ok")<<",\"result\":"<<dos_shock_json(*p.shock_result);else if(p.vs_result)o<<",\"status\":"<<q(p.partial_entropy?"partial":"ok")<<",\"result\":"<<json(*p.vs_result);else if(p.ps_result) {const auto& ps=*p.ps_result;o<<",\"status\":"<<q(p.partial_entropy?"partial":"ok")<<",\"result\":{\"tp_result\":"<<json(ps.tp_result)<<",\"target_entropy_J_per_K\":"<<ps.target_entropy_J_per_K<<",\"entropy_residual_J_per_K\":"<<ps.entropy_residual_J_per_K<<",\"entropy_scale_J_per_K\":"<<ps.entropy_scale_J_per_K<<",\"temperature_bracket_K\":["<<ps.temperature_bracket_K[0]<<','<<ps.temperature_bracket_K[1]<<"],\"iterations\":"<<ps.iterations<<",\"warnings\":[";for(size_t k=0;k<ps.warnings.size();++k){if(k)o<<',';o<<q(ps.warnings[k]);}o<<"]}";} else if(p.uv_result)o<<",\"status\":\"ok\",\"result\":"<<json(*p.uv_result);else if(p.output)o<<",\"status\":"<<q(p.partial_nozzle?"partial":"ok")<<",\"result\":"<<p.output->text;else o<<",\"status\":"<<q(p.skipped?"skipped":"error")<<",\"error\":"<<q(p.error);if(!p.nozzle_sections.empty())o<<",\"nozzle\":"<<dos_nozzle_json(p.nozzle_sections,p.freeze_temperature_info);
         if(!p.nozzle_condition_requests.empty())write_outlet_status(o,p,r.job);
         if(p.nozzle_throat_trace_condition)o<<",\"nozzle_throat_trace\":"<<throat_trace_json(p);if(p.nozzle_local_ps_failure)o<<",\"nozzle_local_ps_failure\":"<<local_ps_failure_json(p.nozzle_local_ps_failure);if(p.empirical_mx_inverse_trace)o<<",\"empirical_mx_inverse\":"<<empirical_inverse_trace_json(p);if(p.shock_pressure_trace)o<<",\"shock_pressure_trace\":"<<shock_pressure_trace_json(*p.shock_pressure_trace);if(p.shock_velocity_result)o<<",\"shock_velocity\":"<<dos_shock_velocity_json(*p.shock_velocity_result);if(p.shock_segment_search)o<<",\"shock_segment_search\":"<<dos_shock_segments_json(*p.shock_segment_search);o<<'}';}o<<"]}"; return o.str();
 }
