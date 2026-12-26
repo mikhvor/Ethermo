@@ -1,5 +1,6 @@
 #include "nozzle_frozen.hpp"
 #include "flow_fixed.hpp"
+#include "condensed_tp.hpp"
 #include "nozzle_condensed_throat.hpp"
 #include "nozzle_area.hpp"
 #include "nozzle_condensed.hpp"
@@ -606,6 +607,37 @@ void frozen_tfr_equilibrium_guard_for_test(double pressure,double verified_low,d
  if(pressure<verified_low*(1-32*std::numeric_limits<double>::epsilon()))throw std::runtime_error("Tfr pressure outside the verified trajectory range");
  if(exit_temperature<tfr)throw std::runtime_error("Tfr crossing outside the verified trajectory");
 }
+namespace {
+// Equal endpoint amounts alone cannot exclude reactions in between.
+// Once FIX is subtracted, independent free gas columns leave no degree
+// of freedom anywhere along the verified gas path.
+bool invariant_gas_path(const Request& q,const std::vector<Species>& data,const Result& chamber) {
+ const auto names=detail::flow_products(q.candidates,q.fixed_species,data);
+ if(q.ionized || names.empty() || chamber.amounts.size()!=names.size())return false;
+ std::vector<const Species*> free_gases;
+ for(const auto& name:names) {
+  q.budget->checkpoint();
+  const auto& row=find_species(data,name);
+  if(row.condensed || row.charge || row.synthetic)return false;
+  if(!detail::is_fixed_gas(q.fixed_species,name))free_gases.push_back(&row);
+  if(std::none_of(chamber.amounts.begin(),chamber.amounts.end(),
+     [&](const auto& a){return a.name==name && a.moles>0 && !a.trace;}))return false;
+ }
+ detail::verify_flow_fixed(q.fixed_species,chamber);
+ return free_gases.empty() || detail::independent_neutral_species(free_gases,q.element_moles);
+}
+
+bool same_gas_amounts(const Result& chamber,const std::vector<Amount>& amounts) {
+ if(chamber.amounts.size()!=amounts.size())return false;
+ for(const auto& a:chamber.amounts) {
+  const auto found=std::find_if(amounts.begin(),amounts.end(),[&](const auto& b){return b.name==a.name;});
+  if(found==amounts.end() || found->trace || found->condensed || found->charge || found->solution_group ||
+     !frozen_throat_amounts_match_for_test(a.moles,found->moles))return false;
+ }
+ return true;
+}
+} // namespace
+
 FrozenTfrCriticalResult solve_nozzle_frozen_tfr_critical(const NozzleRequest& original,double tfr,const std::vector<FrozenThroatTarget>& targets,const std::vector<Species>& data,FrozenFlowOptions options) {
  CalculationBudget local(CalculationBudget::Clock::now()+std::chrono::seconds(20));
  if(original.budget&&original.chamber.budget&&original.budget!=original.chamber.budget)throw std::runtime_error("Conflicting Tfr critical budgets");
@@ -707,6 +739,11 @@ FrozenTfrCriticalResult solve_nozzle_frozen_tfr_critical(const NozzleRequest& or
  auto flux=[](const FrozenTfrCriticalSection& s){return s.frozen?s.frozen->mass_flux_kg_m2_s:s.equilibrium->mass_flux_kg_m2_s;};
  auto equilibrium=original;
  equilibrium.budget=r.budget;equilibrium.chamber.budget=r.budget;
+ // A different fit elsewhere in the search interval must not make
+ // entropy rounding decide which side of the maximum contains Tfr.
+ const bool invariant=!options.condensed && out.freeze_point &&
+                      invariant_gas_path(r.chamber,data,out.freeze_point->chamber);
+ if(invariant)equilibrium.refine_entropy=true;
  auto critical=frozen_throat(equilibrium,data,options);
  const double equilibrium_temperature=critical.state.exit.tp_result.temperature_K;
  const double reference_h=critical.state.exit.tp_result.properties.enthalpy_J;
@@ -714,8 +751,17 @@ FrozenTfrCriticalResult solve_nozzle_frozen_tfr_critical(const NozzleRequest& or
  double pt=critical.state.exit.tp_result.pressure_Pa,jt=critical.state.mass_flux_kg_m2_s;
  out.search_pressure_bracket_Pa=critical.search_pressure_bracket_Pa;
  out.warnings.insert(out.warnings.end(),critical.warnings.begin(),critical.warnings.end());
- if(!chamber_frozen && tfr<t0 && std::abs(tfr-equilibrium_temperature)<=.002*equilibrium_temperature)
-  throw std::runtime_error("Tfr too close to the estimated equilibrium throat temperature");
+ const bool near_throat=!chamber_frozen && tfr<t0 &&
+                        std::abs(tfr-equilibrium_temperature)<=.002*equilibrium_temperature;
+ if(near_throat) {
+  const auto& inlet=critical.state.chamber;
+  if(!invariant ||
+     !same_gas_amounts(inlet,out.freeze_point->chamber.amounts) ||
+     !same_gas_amounts(inlet,out.freeze_point->state.amounts) ||
+     !same_gas_amounts(inlet,critical.state.exit.tp_result.amounts))
+   throw std::runtime_error("Tfr too close to the estimated equilibrium throat temperature. Не подтверждено постоянство состава по всему пути.");
+  out.warnings.push_back("Frex. Tfr вблизи горла. Балансы однозначно задают состав газа по всему пути. Сохранён проверенный максимум расхода.");
+ }
  struct Sample{double x;std::optional<FrozenTfrCriticalSection> state;double f;};
  auto scan=[&](double low,double high,const auto& sample_at,bool throat) {
   std::vector<Sample> samples;
@@ -742,7 +788,7 @@ FrozenTfrCriticalResult solve_nozzle_frozen_tfr_critical(const NozzleRequest& or
   }
   return samples;
  };
- if(!chamber_frozen && tfr<t0 && tfr>equilibrium_temperature) {
+ if(!near_throat && !chamber_frozen && tfr<t0 && tfr>equilibrium_temperature) {
   if(!out.freeze_point)throw std::runtime_error("Tfr point not found before equilibrium throat");
   const double pf=out.freeze_point->state.pressure_Pa;
   const double high=std::log(pf), low=std::log(low_ratio*p0);
@@ -809,6 +855,12 @@ FrozenTfrCriticalResult solve_nozzle_frozen_tfr_critical(const NozzleRequest& or
   const double selected=best.frozen?best.frozen->exit.pressure_Pa:best.equilibrium->exit.tp_result.pressure_Pa;best.requested_area_ratio=target.value;best.actual_area_ratio=actual;best.pressure_bracket_Pa=std::array<double,2>{std::min(p0*std::exp(l),selected),std::max(p0*std::exp(h),selected)};
   best.warnings.push_back("Only sampled pressures were examined; continuity, global uniqueness and supersonic flow are not established.");if(firstok!=samples.begin())best.warnings.push_back("Lower-pressure probes failed and are not physical boundaries.");out.sections.push_back(std::move(best));
  });
+ if(near_throat)for(const auto& section:out.sections) {
+  r.budget->checkpoint();
+  const auto& amounts=section.frozen ? section.frozen->exit.amounts : section.equilibrium->exit.tp_result.amounts;
+  if(!same_gas_amounts(out.throat.equilibrium->chamber,amounts))
+   throw std::runtime_error("Frex. При Tfr вблизи горла изменился состав на выходе.");
+ }
  return out;
 }
 

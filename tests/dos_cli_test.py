@@ -4341,6 +4341,21 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     _, throat = fixed_nozzle(frex, "PA=KP,.02")
     assert throat[0] == reacting[0] and throat[1] == throat[2]
     assert math.isclose(throat[1]["NO"], reacting[1]["NO"], rel_tol=1e-5)
+    # For argon the element balance (or a full FIX) determines the path.
+    # A Tfr at the sonic point must not change the maximum or hide exits.
+    for condition, expected in (("PA=KP,.02", 796.2143), ("FOTH=2", 684.4826), ("DOTH=1.5", 623.2707)):
+        for fix in ("", ",FIX=Ar-25.032542304996496"):
+            source = f"{frex},{condition},Tfr=1500,(100%Ar){fix};"
+            nozzle = parsed(job(source), 0)["points"][0]["nozzle"]
+            assert nozzle["freeze_temperature"]["temperature_K"] == 1500
+            critical, outlet = nozzle["sections"]
+            assert critical["critical"] and critical["sound_speed_m_s"] > 0
+            assert abs(critical["exit_state"]["temperature_K"]-1500) < .01
+            assert abs(outlet["exit_state"]["temperature_K"]-expected) < .001
+            for section in (critical, outlet):
+                amounts = section["exit_state"]["species"]
+                assert [s["name"] for s in amounts] == ["Ar"]
+                assert math.isclose(amounts[0]["amount_mol"], 25.032542304996496, rel_tol=1e-10)
     # A numeric exit without a throat must use the exact Tfr as well.
     point, early = fixed_nozzle(frex, "PA=.02", ",Tfr=1850")
     assert point["nozzle"]["freeze_temperature"]["temperature_K"] == 1850

@@ -14,6 +14,19 @@ int main(){try{
  const std::vector<FrozenThroatTarget> targets{{FrozenThroatTargetKind::pressure_Pa,50000},{FrozenThroatTargetKind::area_ratio,2}};
  const auto zero=solve_nozzle_frozen_tfr_critical(req,0,{{FrozenThroatTargetKind::area_ratio,1}},data);
  check(zero.sections.size()==1 && bool(zero.sections[0].equilibrium) && !zero.sections[0].frozen,"Tfr zero area one must return the equilibrium throat");
+ // With only atomic H the element balance fixes the entire path.
+ // Tfr just above or below the sonic point must preserve the same maximum.
+ for(double tfr:{1499.,1500.,1501.}) {
+  const auto x=solve_nozzle_frozen_tfr_critical(req,tfr,targets,data);
+  check(x.freeze_point && x.throat.equilibrium && x.sound_speed_m_s,"invariant throat not verified");
+  check(std::abs(x.throat.equilibrium->exit.tp_result.temperature_K-1500)<.01,"wrong sonic temperature");
+  check(std::abs(x.throat.equilibrium->mass_flux_kg_m2_s-zero.throat.equilibrium->mass_flux_kg_m2_s)<1e-6,
+        "freezing unchanged gas changed maximum flux");
+  check(x.sections.size()==2 && std::abs(*x.sections[1].actual_area_ratio-2)<1e-4,"missing outlet");
+  for(const auto& section:x.sections)
+   check(section.frozen && section.frozen->exit.amounts.size()==1 &&
+         std::abs(section.frozen->exit.amounts.front().moles-1)<1e-9,"composition changed after throat");
+ }
  auto truncated=req;truncated.minimum_K=1000;
  bool outside_rejected=false;try{(void)solve_nozzle_frozen_tfr_critical(truncated,1100,{{FrozenThroatTargetKind::pressure_Pa,42000}},data);}catch(const std::runtime_error& e){outside_rejected=std::string(e.what()).find("outside the verified trajectory range")!=std::string::npos;}
  check(outside_rejected,"pressure below reduced verified interval must not be classified equilibrium");
@@ -47,6 +60,11 @@ int main(){try{
   if(boundary==3400)check(std::abs(x.throat.frozen->exit.pressure_Pa-114879)<2000 && std::abs(x.throat.frozen->exit.temperature_K-3217.73)<70,"ASTRA frozen throat");
   if(boundary==3500){check(std::abs(x.sections[1].frozen->exit.pressure_Pa-18223.6)<500,"ASTRA frozen chamber FOTH");check(std::abs(x.sections[2].frozen->exit.pressure_Pa-5852.2)<300,"ASTRA frozen chamber DOTH");}
  }
+ const double reactive_throat=solve_nozzle_frozen_tfr_critical(real,0,{},original).throat.equilibrium->exit.tp_result.temperature_K;
+ bool ambiguous=false;
+ try{(void)solve_nozzle_frozen_tfr_critical(real,reactive_throat,{{FrozenThroatTargetKind::pressure_Pa,50000}},original);}
+ catch(const std::runtime_error& e){ambiguous=std::string(e.what()).find("Tfr too close")!=std::string::npos;}
+ check(ambiguous,"changing gas mixture accepted at coincident Tfr");
  auto near_chamber=solve_nozzle_frozen_tfr_critical(real,3499.9,{{FrozenThroatTargetKind::pressure_Pa,50000}},original);
  check(near_chamber.freeze_point&&near_chamber.sections[0].frozen,"near-chamber freeze missing");
  check(std::abs(near_chamber.freeze_point->state.pressure_Pa-199936.000869)<3,"near-chamber freeze pressure");

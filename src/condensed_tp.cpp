@@ -268,15 +268,20 @@ bool certify(const Request& req,const Matrix& atoms,const Vector& g,const Vector
 }
 } // namespace
 
-bool independent_condensates(const std::vector<const Species*>& phases,const ElementVector& inventory) {
+bool independent_neutral_species(const std::vector<const Species*>& phases,const ElementVector& inventory) {
     std::vector<int> active;
     for(size_t e=0;e<inventory.size();++e)if(inventory[e]>0)active.push_back(static_cast<int>(e));
     if(phases.empty() || phases.size()>active.size())return false;
     Matrix basis;
     Vector lambda(active.size());
     for(const auto* phase:phases)
-        if(!phase->condensed || phase->charge || !add_equation(column(*phase,active),0,basis,lambda))return false;
+        if(phase->charge || !add_equation(column(*phase,active),0,basis,lambda))return false;
     return true;
+}
+
+bool independent_condensates(const std::vector<const Species*>& phases,const ElementVector& inventory) {
+    return std::all_of(phases.begin(),phases.end(),[](auto* phase){return phase->condensed;}) &&
+           independent_neutral_species(phases,inventory);
 }
 
 std::vector<size_t> saturation_order(const Request& req,const std::vector<int>& coupled,

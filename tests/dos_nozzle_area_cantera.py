@@ -157,7 +157,9 @@ for atomic_n in (.1, 7.):
     entropy = gas.entropy_mass
     h0 = gas.enthalpy_mole/1000*n_mol
     critical_pressure, critical_flux = critical_state()
-    for model, freeze in (('', ''), ('<Frex', ''), ('<Frex', ',Tfr=1500'), ('<Frex', ',Tfr=1850')):
+    sonic_t = state(critical_pressure)[0]
+    for model, freeze in (('', ''), ('<Frex', ''), ('<Frex', ',Tfr=1500'), ('<Frex', ',Tfr=1850'),
+                          ('<Frex', f',Tfr={sonic_t:.6f}')):
         for target, ratio in (('FOTH=KP,2', 2.), ('DOTH=KP,1.5', 2.25), ('PA=KP,.02', None)):
             source = f'<Noion{model}>P=.2,T=2000,{target}{freeze},(100%N2),FIX=N-{atomic_n};'
             sections = success(source)

@@ -45,6 +45,10 @@ std::optional<Result> try_condensed_tp(const Request&,const std::vector<int>& ac
                                        PhaseCandidates gases,PhaseCandidates solids,
                                        unsigned max_iterations);
 
+// Full column rank of the neutral species' stoichiometries on the
+// elements present. The caller checks which phases may participate.
+bool independent_neutral_species(const std::vector<const Species*>&,const ElementVector& inventory);
+
 // Used by inverse solvers to reject nonunique distributions of pure phases.
 bool independent_condensates(const std::vector<const Species*>& phases,const ElementVector& inventory);
 
