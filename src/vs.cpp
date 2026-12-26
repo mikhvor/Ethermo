@@ -136,7 +136,9 @@ VSResult solve_vs_with_evaluator(const VSRequest& r,const std::vector<Species>& 
     bool am=std::abs(fa)<=tolerance*a.scale,bm=std::abs(fb)<=tolerance*b.scale;
     if(am&&bm)throw std::runtime_error("Ambiguous V,S bracket");
     if(am)return finish(std::move(a),0);if(bm)return finish(std::move(b),0);
-    if(!(fa<0&&fb>0))throw std::runtime_error("V,S entropy root is not bracketed by an increasing entropy curve");
+    if(!(fa<0&&fb>0))
+        throw InverseBracketError("V,S entropy root is not bracketed by an increasing entropy curve",
+                                  {lo,hi,a.result.properties.entropy_J_per_K,b.result.properties.entropy_J_per_K});
     for(unsigned i=1;i<=max_iterations;++i) {
         check(r.budget);const double mid=lo+(hi-lo)/2;if(mid==lo||mid==hi)throw std::runtime_error("V,S bracket exhausted without convergence");
         auto p=probe(mid);double f=p.result.properties.entropy_J_per_K-r.entropy_J_per_K;

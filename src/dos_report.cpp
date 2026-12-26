@@ -3491,6 +3491,41 @@ static SegmentAttempt solve_mx_segments(const DosJob& job,DosPoint& point,double
     throw std::runtime_error("MX по "+source+": найдено несколько решений. Уточните границы поиска температуры.");
 }
 
+// Report a jump only between adjacent temperatures verified independently
+// by the node probe and the solver on the open interval. A shorter bracket,
+// missing fit or failed equilibrium cannot be used to fill the gap.
+std::string astra_target_gap(const SegmentPointPlan& plan,const SegmentPointExecution& attempts,
+        const std::vector<const Species*>& required,const CalculationBudget* budget) {
+    const auto& input=plan.input;
+    const bool entropy=input.mode==SegmentMode::ps || input.mode==SegmentMode::vs;
+    const double target=entropy?input.target_entropy_J_per_K:input.target_energy_J;
+    for(std::size_t i=0;i<plan.segments.size();++i) {
+        if(budget)budget->checkpoint();
+        const auto& part=attempts.segments.at(i);
+        if(part.status!=SegmentAttemptStatus::failed || !part.unmatched_endpoints)continue;
+        const auto& ends=*part.unmatched_endpoints;
+        for(const auto j:{i,i+1}) {
+            const auto& node=attempts.boundaries.at(j);
+            if(node.status!=SegmentAttemptStatus::failed || !node.unmatched_property_SI)continue;
+            double t=plan.boundaries.at(j).temperature_K,a=*node.unmatched_property_SI;
+            double other=j==i?ends.lower_K:ends.upper_K,b=j==i?ends.lower_SI:ends.upper_SI;
+            if(other==t || std::nextafter(t,other)!=other || !std::isfinite(b) ||
+               !(std::min(a,b)<target && target<std::max(a,b)))continue;
+            if(!std::all_of(required.begin(),required.end(),[&](const Species* species) {
+                return thermo_interval_at(*species,t) && thermo_interval_at(*species,other);
+            }))continue;
+            if(t>other) {std::swap(t,other);std::swap(a,b);}
+            const std::string symbol=entropy?"S":input.mode==SegmentMode::uv?"U":"I";
+            const std::string unit=entropy?" кДж/(кг·К)":" кДж/кг";
+            return " Скачок "+symbol+" на стыке таблиц. При "+report_coordinate(t)+" К "+symbol+" = "+
+                   report_coordinate(a/1000)+unit+", при "+report_coordinate(other)+" К "+symbol+" = "+
+                   report_coordinate(b/1000)+unit+". Заданное значение "+report_coordinate(target/1000)+
+                   unit+" находится между ними.";
+        }
+    }
+    return {};
+}
+
 // The polynomials on opposite sides of an ASTRA join can have different H or
 // S. Reuse the verified searches on open intervals and their separate probes
 // at exact boundaries. Never interpolate a root through a jump.
@@ -3649,7 +3684,9 @@ std::unique_ptr<SegmentAttempt> solve_astra_segments(const SegmentPointInput& in
         // Show only checked values inside the common data range. An
         // automatic V,U retry replaces the values from the first pass.
         if(boundary_values)boundary_values->clear();
-        if(boundary_values && search.stop_reason==segment_search_finished && attempts.boundaries.size()>=plan.boundaries.size()) {
+        if(boundary_values && source=="ASTRA.BAS" && search.stop_reason==segment_search_finished) {
+            *boundary_values=astra_target_gap(plan,attempts,required,budget);
+        } else if(boundary_values && search.stop_reason==segment_search_finished && attempts.boundaries.size()>=plan.boundaries.size()) {
             const auto n=plan.boundaries.size();
             std::size_t first=n,last=n;
             for(std::size_t i=0;i<n;++i) {
@@ -6214,10 +6251,11 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 for(const auto& name:point.candidates)required.push_back(&find_species(data,name));
                 for(const auto& fixed:result.fixed_species)required.push_back(&find_species(data,fixed.first));
                 bool below_target=false;
+                std::string jump;
                 astra_root=solve_astra_segments(astra_inputs.at(i),opts.t_min,opts.t_max,data,inverse_budget,
-                                               "ASTRA.BAS",required,point,{},nullptr,uv_auto ? &below_target : nullptr);
+                                               "ASTRA.BAS",required,point,{},&jump,uv_auto ? &below_target : nullptr);
                 if(below_target)hot.preferred_uv.emplace(i,TemperatureChecks::Range{opts.t_max,6000});
-                if(!astra_root)throw std::runtime_error("ASTRA.BAS: на отдельных интервалах и их границах решение не подтверждено.");
+                if(!astra_root)throw std::runtime_error("ASTRA.BAS: на отдельных интервалах и их границах решение не подтверждено."+jump);
             }
             if(point.condensate_tv) {
                 if(electron_only) {

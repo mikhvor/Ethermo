@@ -216,7 +216,8 @@ UVResult solve_uv_with_evaluator(const UVRequest& r,const std::vector<Species>& 
     if(am&&bm)throw std::runtime_error("Ambiguous UV bracket: both endpoints match within tolerance");
     if(am)return finish(std::move(a),0);
     if(bm)return finish(std::move(b),0);
-    if((fa>0&&fb>0)||(fa<0&&fb<0))throw std::runtime_error("UV internal energy root is not bracketed");
+    if((fa>0&&fb>0)||(fa<0&&fb<0))
+        throw InverseBracketError("UV internal energy root is not bracketed",{lo,hi,a.energy,b.energy});
     for(unsigned i=1;i<=limit;++i) {
         checkpoint(r.budget);
         const double mid=lo+(hi-lo)/2;if(mid==lo||mid==hi)throw std::runtime_error("UV bracket exhausted without convergence");

@@ -437,6 +437,8 @@ SegmentExecution execute_segment_search(const std::vector<SegmentPointInput>& po
                       const auto error_length=std::strlen(e.what());if(error_length>limits.max_estimated_output_bytes/2)throw OutputLimit{};
                       add(bytes,2*error_length,limits.max_estimated_output_bytes);add(bytes,256,limits.max_estimated_output_bytes);
                       std::string reason;append_bounded(reason,e.what(),limits.max_estimated_output_bytes);append_skipped(reason,skipped,limits.max_estimated_output_bytes);add_string(bytes,reason,limits.max_estimated_output_bytes);
+                      if(const auto* miss=dynamic_cast<const InverseBracketError*>(&e))
+                          attempt.unmatched_endpoints=miss->endpoints;
                       attempt.reason=std::move(reason);attempt.status=SegmentAttemptStatus::failed;
                   }
             }

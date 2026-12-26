@@ -243,13 +243,41 @@ void two_roots_and_limits(){
  require(final.roots==2 && final.stop_reason.find("deadline")!=std::string::npos,"final cancellation lost completed roots or stop reason");
  limits={};limits.max_probes=1;const auto probes=execute_segment_search({p},500,1500,cat,limits);
  require(probes.probes==1 && probes.roots==0 && probes.stop_reason.find("Probe limit")!=std::string::npos,"probe cap lost");
- require(probes.points[0].segments[0].status==SegmentAttemptStatus::unverified,"probe cap treated as numerical failure");
+ require(probes.points[0].segments[0].status==SegmentAttemptStatus::unverified &&
+         !probes.points[0].segments[0].unmatched_endpoints,"unfinished probe used as bracket evidence");
  limits={};limits.max_estimated_output_bytes=1;bool rejected=false;
  try{(void)execute_segment_search({p},500,1500,cat,limits);}catch(const std::exception&){rejected=true;}
  require(rejected,"output limit ignored");
  CalculationBudget stop;stop.cancel();bool cancelled=false;
  try{(void)execute_segment_search({p},500,1500,cat,{},&stop);}catch(const CalculationCancelled& e){cancelled=e.reason()==CalculationCancelled::Reason::cancelled;}
  require(cancelled,"planning cancellation swallowed");
+}
+void unmatched_joins(){
+ auto cat=data();
+ auto& hot=cat.front().intervals.back();
+ hot.coefficients[7]=1000;
+ hot.coefficients[8]=2;
+ for(auto mode:{SegmentMode::hp,SegmentMode::uv,SegmentMode::ps,SegmentMode::vs}){
+  auto p=hp();p.mode=mode;
+  const bool volume=mode==SegmentMode::uv || mode==SegmentMode::vs;
+  const bool entropy=mode==SegmentMode::ps || mode==SegmentMode::vs;
+  if(volume){p.pressure_Pa=0;p.volume_m3=gas_constant*1000/standard_pressure;}
+  p.target_energy_J=gas_constant*(volume?2000:3000);
+  p.target_entropy_J_per_K=gas_constant*(2.5*std::log(1000.)+1);
+  const auto result=execute_segment_search({p},500,1500,cat);
+  const auto& point=result.points.at(0);
+  require(!result.roots && point.segments.size()==2,"jump created a spurious root");
+  const auto& left=point.segments[0].unmatched_endpoints;
+  const auto& right=point.segments[1].unmatched_endpoints;
+  require(left && right && left->upper_K==std::nextafter(1000.,500.) &&
+          right->lower_K==std::nextafter(1000.,1500.),"missing verified probes either side of join");
+  const double target=entropy?p.target_entropy_J_per_K:p.target_energy_J;
+  const double delta=gas_constant*(entropy?1:500);
+  require(std::abs(left->upper_SI-(target-delta))<1e-8 &&
+          std::abs(right->lower_SI-(target+delta))<1e-8,"wrong endpoint properties");
+  require(point.boundaries.at(1).unmatched_property_SI &&
+          std::abs(*point.boundaries.at(1).unmatched_property_SI-right->lower_SI)<1e-8,"wrong table at exact NASA join");
+ }
 }
 void uv_and_partial(){
  const std::vector<Species> cat{{"H",{0,1,0,0},false,{interval(500,1500)},false,0,"fixture"}};
@@ -548,4 +576,4 @@ void entropy_bracket_search(){
  require(limited.probes==2 && limited.stop_reason.find("Probe limit")!=std::string::npos,"partial search probe budget lost");
  require(limited.points[0].segments[0].status==SegmentAttemptStatus::unverified && limited.points[0].segments[0].reason.find("Skipped ")!=std::string::npos,"probe limit lost skipped diagnostics");
 }
-int main(){try{fixed_volume_phases();pure_phase_hp();pure_phase_ps();ionized_pure_phase();two_pure_condensates();two_roots_and_limits();uv_and_partial();ion_and_condensate();output_limits_preserve_invariants();partial_segments_and_missing_phase();zirconium_reference();ionized_uv_condensed_reference();fixed_and_excluded();exact_boundaries();entropy_modes();entropy_bracket_search();}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}return 0;}
+int main(){try{fixed_volume_phases();pure_phase_hp();pure_phase_ps();ionized_pure_phase();two_pure_condensates();two_roots_and_limits();unmatched_joins();uv_and_partial();ion_and_condensate();output_limits_preserve_invariants();partial_segments_and_missing_phase();zirconium_reference();ionized_uv_condensed_reference();fixed_and_excluded();exact_boundaries();entropy_modes();entropy_bracket_search();}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}return 0;}

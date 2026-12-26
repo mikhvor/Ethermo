@@ -2,7 +2,7 @@
 #include "thermo.hpp"
 namespace ethermo {
 // Verified endpoint entropies increase and both exceed the requested entropy.
-struct PSEntropyBelowRange final : std::runtime_error { using std::runtime_error::runtime_error; };
+struct PSEntropyBelowRange final : InverseBracketError { using InverseBracketError::InverseBracketError; };
 struct PSFitDiscontinuity final : std::runtime_error {
     std::string species;
     double temperature_K;

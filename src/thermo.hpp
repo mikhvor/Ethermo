@@ -36,8 +36,19 @@ struct TPSingularError : PhaseRefinementError { using PhaseRefinementError::Phas
 // the normal floating point range. Do not substitute zero for that species.
 struct GasFractionUnderflow : std::runtime_error { using std::runtime_error::runtime_error; };
 
+// Preserve the two verified values when a bracket misses its target.
+// A trimmed bracket can have different endpoints from the original one.
+struct InverseEndpointValues {
+    double lower_K,upper_K,lower_SI,upper_SI;
+};
+struct InverseBracketError : std::runtime_error {
+    using std::runtime_error::runtime_error;
+    std::optional<InverseEndpointValues> endpoints;
+    InverseBracketError(const char* message,InverseEndpointValues values)
+        : std::runtime_error(message),endpoints(values) {}
+};
 // Only a verified target miss permits trying another temperature segment.
-struct InverseRootNotBracketed : std::runtime_error { using std::runtime_error::runtime_error; };
+struct InverseRootNotBracketed : InverseBracketError { using InverseBracketError::InverseBracketError; };
 struct HPEnthalpyBelowRange final : InverseRootNotBracketed { using InverseRootNotBracketed::InverseRootNotBracketed; };
 enum class InverseDomain { interval, table_node };
 constexpr bool valid_inverse_domain(InverseDomain domain, double lo, double hi) {

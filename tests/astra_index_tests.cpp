@@ -507,6 +507,33 @@ void check_condensed_transitions(const std::filesystem::path& path,const std::st
     }
 }
 
+void check_inverse_table_gap(const std::filesystem::path& path) {
+    // Rounded DOSBox numbers at 3000 K fall between the two Br/Ar fits.
+    for(const auto& item:{"P=.1,I=7881.68","V=1,U=7491.26","P=.1,S=3.41944","V=1,S=3.2491"}) {
+        const auto run=[&](double lo,double hi) {
+            auto job=parse_dos(std::string("<Ion<InSI<PrSI>")+item+",(80%Br),(20%Ar),FIX=Ar-.1;");
+            apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+            DosOptions opts;
+            opts.t_min=lo;
+            opts.t_max=hi;
+            return execute_dos(job,opts,nasa_species());
+        };
+        const auto missing=run(2800,3200);
+        const auto& p=missing.points.at(0);
+        const auto target=std::string(item).substr(std::string(item).find(',')+1);
+        const auto message="Скачок "+target.substr(0,1)+" на стыке таблиц";
+        check(!p.error.empty() && !p.has_full_result() && p.temperature_candidates.empty() &&
+              p.error.find(message)!=std::string::npos && p.error.find("3000 К")!=std::string::npos &&
+              p.error.find("3000.0000000000005 К")!=std::string::npos &&
+              p.error.find(target.substr(2))!=std::string::npos &&
+              p.error.find(target.front()=='S'?"кДж/(кг·К)":"кДж/кг")!=std::string::npos &&
+              dos_json(missing).find(message)!=std::string::npos && dos_report(missing).find(message)!=std::string::npos,
+              "unreachable target at a BAS join lost its two verified values");
+        const auto cold=run(2800,3000);
+        check(!cold.points.at(0).error.empty() && cold.points.at(0).error.find("Скачок")==std::string::npos,
+              "BAS join warning used a temperature outside the search limits");
+    }
+}
 void check_nickel_entropy(const std::filesystem::path& path) {
     for(const auto* mode:{"<Noion>","<Ion>"})for(bool volume:{false,true}) {
         const auto run=[&](const std::string& axis,const DosOptions& opts) {
@@ -6264,6 +6291,7 @@ void check_installed_catalog(const std::filesystem::path& path) {
     check(matches_astra_bas_nitrate_fits(bytes),"unexpected N2H4O3(c) coefficients");
     check_isolated_transitions(path,bytes);
     check_condensed_transitions(path,bytes);
+    check_inverse_table_gap(path);
     check_nickel_entropy(path);
     check_nitrate_transitions(path);
     check_nosol_alkali(path);
