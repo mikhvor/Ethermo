@@ -7357,6 +7357,18 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
             message = bad.stderr.decode("utf-8")
             assert f"line 2, column {column}: Кириллическая буква «{letter}»" in message, message
             assert (f"латинскую «{latin}»" if latin else "латинские буквы") in message, message
+    for field, letter in (
+            ("PA=КР", "К"), ("PA=кр,.1", "к"), ("PA=.1,КP", "К"),
+            ("PA=KР,.1", "Р"), ("FOTH=2,K р", "р"), ("DOTH=КР,1.5", "К")):
+        line = "VAR=Аргон, T=2000," + field + ",[Ar]=1;"
+        column = line.index(letter, line.index(field)) + 1
+        for encoding in ("utf-8-sig", "cp866"):
+            path.write_bytes(("<Noion>P=.2,\r\n" + line).encode(encoding))
+            bad = invoke(path)
+            assert bad.returncode == 2 and not bad.stdout, bad
+            message = bad.stderr.decode("utf-8")
+            assert f"line 2, column {column}: Кириллическая буква «{letter}»" in message, message
+            assert "KP латинскими буквами" in message, message
     cp866_error = "<Noion> VAR=Я,P=bad,T=300,[H]=2;"
     path.write_bytes(cp866_error.encode("cp866"))
     expected = f"line 1, column {cp866_error.index('bad') + 1}: expected decimal number".encode("ascii")

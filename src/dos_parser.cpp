@@ -172,6 +172,21 @@ public:
         }
         if(result.empty()) fail("expected identifier"); return upper(result);
     }
+    // The nozzle examples in INSTR.DOC use Latin KP. The surrounding
+    // prose also contains Cyrillic КР, which DOS rejects even in a list.
+    void check_nozzle_kp() {
+        const auto start=pos;
+        const bool russian_k=s.compare(start,2,"К")==0 || s.compare(start,2,"к")==0;
+        if(!russian_k && (start==s.size() || (s[start]!='K' && s[start]!='k')))return;
+        const auto second=s.find_first_not_of(" \r\n\t",start+(russian_k?2:1));
+        if(second==s.npos)return;
+        const bool russian_p=s.compare(second,2,"Р")==0 || s.compare(second,2,"р")==0;
+        if(!russian_p && (!russian_k || (s[second]!='P' && s[second]!='p')))return;
+        const auto end=s.find_first_not_of(" \r\n\t",second+(russian_p?2:1));
+        if(end!=s.npos && s[end]!=',' && s[end]!=';')return;
+        pos=russian_k?start:second;
+        fail("Кириллическая буква «"+s.substr(pos,2)+"» в обозначении горла сопла. Введите KP латинскими буквами.");
+    }
     void note_number_breaks(size_t begin,size_t end) {
         if(number_breaks)
             for(size_t i=begin;i<end;++i)
@@ -1773,6 +1788,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
                     if(key=="DOTH")j.nozzle_ratio_kind=DosNozzleRatioKind::diameter;
                     const auto value=[&]() -> std::optional<double> {
                         const char c=peek();
+                        check_nozzle_kp();
                         if((c>='A'&&c<='Z')||(c>='a'&&c<='z')) {
                             if(name(true)!="KP")fail("nozzle condition requires a number or KP");
                             return std::nullopt;
@@ -1790,6 +1806,7 @@ DosJob Parser::parse(const AstraHeader* catalog) {
                         ws();if(pos>=s.size()||s[pos]!=',')break;
                         const size_t save=pos++;ws();const char c=peek();
                         bool next=digit(c)||c=='+'||c=='-'||c=='.';
+                        if(!next)check_nozzle_kp();
                         if(!next && (c=='K'||c=='k')) {
                             const size_t start=pos;const auto token=name(true);ws();
                             next=token=="KP" && (pos>=s.size() || s[pos]!='=');pos=start;
