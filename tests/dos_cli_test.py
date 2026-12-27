@@ -2171,6 +2171,25 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert missing.count('Inbibl: Be,') == 2 and 'outside' in missing and missing_ranges in missing
     assert 'Точка пропущена' not in resumed and resumed.count('Inbibl: Be,') == 2
 
+    # A missing fit at the start or in the middle must not poison the next
+    # temperature. The second composition has no hydrogen, even on failure.
+    for command in ("Inbibl", "Incomp"):
+        for axis in ("P=.1", "V=1"):
+            series = (f"<Noion<PrFull<{command}>{axis},T={{temps}},"
+                      "(N0%H2),(90%O2),N0=10,0,20;"
+                      "H2,300,6000,35,5,0,0,0,0,0,0;"
+                      "O2,300,6000,35,5,0,0,0,0,0,0;ENDEND")
+            points = parsed(job(series.format(temps="6500,3000,250,1000")), 3)["points"]
+            assert [p["status"] for p in points] == ["error", "ok", "error", "ok"] * 3
+            for offset, temp in ((0, 6500), (2, 250)):
+                for p, gas in zip(points[offset::4], ("H2", "O2", "H2")):
+                    assert "result" not in p and f"При {temp} К нет данных для {gas}." in p["error"]
+            for offset, temp in ((1, 3000), (3, 1000)):
+                reference = parsed(job(series.format(temps=temp)), 3)["points"]
+                assert [p["candidates"] for p in reference] == [["H2", "O2"], ["O2"], ["H2", "O2"]]
+                for p, ref in zip(points[offset::4], reference):
+                    assert p["candidates"] == ref["candidates"] and p["result"] == ref["result"]
+
     # An artificial argon dimer has a gap between its two intervals at 1400 K.
     # In the gap the known monomer also falls back to its base catalog entry.
     ar_rows = ('Ar,300,1200,40,5,0,0,0,0,0,0;'
