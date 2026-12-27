@@ -92,6 +92,18 @@ def check_nosol_carbon_grid():
         nosol, = run("P=.2,T=6500", request, "<NoSol")
         assert nosol["nozzle"]["sections"] == normal["nozzle"]["sections"]
 
+    # A join above a known chamber cannot obstruct expansion. The
+    # pressure and volume formulations must keep the same path.
+    for pair in ("P=.2,T=1500", "V=2,T=1500"):
+        for mode in ("", "<NoSol", "<Frex", "<NoSol<Frex"):
+            for request in ("PA=KP,.1", "FOTH=2", "DOTH=1.5"):
+                def path_to_exit(upper):
+                    point, = run(pair, request, mode, args=("--t-min", "300", "--t-max", upper))
+                    assert point["status"] == "ok" and point["nozzle"]["sections"]
+                    return point["nozzle"]["sections"]
+
+                assert path_to_exit("6000") == path_to_exit("1500")
+
     # An out-of-range carbon chamber cannot change the pressure or composition
     # of another chamber. In the N grid the second feed is pure argon.
     for mode in ("<NoSol", "<NoSol<Frex"):

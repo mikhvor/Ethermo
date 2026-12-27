@@ -2166,8 +2166,14 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                     !opts.temperature_bounds_explicit && opts.t_min==DosOptions{}.t_min &&
                     opts.t_max==DosOptions{}.t_max && chamber.temperature_K>300;
                 const bool outlet_only=explicit_pa_outlet(job,opts) && (!condensed_chamber || condensed_outlet);
-                // Inverse bounds constrain the chamber. Only cooler data can affect the path.
-                const double nozzle_maximum=(nasa_inverse_path || hot_chamber || outlet_only || condensed_outlet) ? chamber.temperature_K :
+                // A manual bracket can include a NASA gas join above the
+                // chamber. It cannot affect the cooling path or the throat.
+                // Keep the original bounds for determining the chamber itself.
+                const bool unused_hot_join=unchanged_gases && automatic && !table_nozzle &&
+                    chamber.temperature_K<6000 && opts.t_max>=6000 &&
+                    std::none_of(chamber.amounts.begin(),chamber.amounts.end(),[](const auto& a){return a.condensed;});
+                const double nozzle_maximum=(nasa_inverse_path || hot_chamber || outlet_only || condensed_outlet ||
+                                             unused_hot_join) ? chamber.temperature_K :
                     job.astra_overlay_database ? std::min(opts.t_max,chamber.temperature_K) : opts.t_max;
                 if(hot_chamber)point.warnings.push_back("Сопло. Верхняя граница поиска поднята с 4000 К до температуры камеры "+
                                                         std::to_string(chamber.temperature_K)+" К.");
