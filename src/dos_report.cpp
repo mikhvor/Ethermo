@@ -1152,6 +1152,16 @@ std::string unassigned_element(std::size_t e,double amount) {
     return text.str();
 }
 
+std::string remaining_after_fix(const ElementVector& atoms) {
+    std::string text;
+    for(std::size_t e=0;e<atoms.size();++e)if(atoms[e]>0) {
+        text+=text.empty() ? ". Остаток после FIX, моль/кг — " : ", ";
+        text+=element_symbols[e];
+        text+=" = "+report_coordinate(atoms[e]);
+    }
+    return text.empty() ? text : text+".";
+}
+
 bool any_compatible_feed(const DosJob& job,const ElementVector& atoms) {
     if(job.composition_points.empty())return dos_species_compatible(atoms,job.elements);
     return std::any_of(job.composition_points.begin(),job.composition_points.end(),[&](const auto& point){
@@ -4269,7 +4279,7 @@ void remove_table_fixed(std::vector<std::string>& names,const std::vector<std::p
     names.erase(std::remove_if(names.begin(),names.end(),[&](const auto& name){
         return std::any_of(fixed.begin(),fixed.end(),[&](const auto& item){return item.first==name;});
     }),names.end());
-    if(names.empty())throw std::runtime_error("FIX: no free candidate species remain");
+    if(names.empty())throw EmptyCandidateSet("FIX: no free candidate species remain");
 }
 
 DosSpeciesDataSource ion_fit_source(const Species& row,const Interval& fit,const char* source) {
@@ -6135,6 +6145,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                                   : automatic_candidates(selection_elements,selection_min,selection_max,false,selection,selection_budget);
                 apply_exclusions(result.options.candidates);
                 if(mx_fixed_cation)remove_table_fixed(result.options.candidates,result.fixed_species);
+            } catch(const EmptyCandidateSet& e) {
+                if(result.fixed_species.empty())throw;
+                throw std::runtime_error(e.what()+remaining_after_fix(selection_elements));
             } catch(const CalculationCancelled& e) {
                 if(!mx_budget)throw;
                 mx_selection_stop=e;
@@ -6144,7 +6157,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 shared_partial=e;
             }
         }
-        if(mx_variable_gases.empty() && !mx_selection_stop && !ws_auto && !(shared_partial && segmented_chamber))
+        if(mx_variable_gases.empty() && !mx_selection_stop && !ws_auto && !shared_partial && !result.options.candidates.empty())
             result.warnings.push_back("Вещества автоматически выбраны из доступной базы на весь температурный интервал поиска; совместимые виды без данных в этом интервале не учитываются.");
     } else if(automatic && (job.hp||job.uv||job.ps||job.vs) && (!job.fuel_points.empty() || !job.composition_points.empty())) {
         if(mx_variable_gases.empty() && !segmented_chamber)result.warnings.push_back("Вещества автоматически выбираются для каждой смеси на весь температурный интервал поиска.");
@@ -6238,6 +6251,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             if (user_astra) point.candidates = single_point_candidates;
         }
         std::optional<NoSolData> nasa_liquids;
+        DosFixedInventory inventory{};
         bool nasa_constraints_checked=false;
         bool calculation_cancelled=false,ws_coverage_failure=false,missing_products=false;
         detail::TraceProbes shock_traces;
@@ -6284,7 +6298,7 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             // never select the base for other compositions.
             if(incomp_bas && !job.fixed_species.empty() && job.composition_points.empty() && job.fuel_points.empty())
                 point.incomp_bas=true;
-            const auto inventory=inventory_for(*prepared.elements);
+            inventory=inventory_for(*prepared.elements);
             // Only report point data after checking the feed balance.
             point.inventory_valid=true;
             if(!astra_series)point.catalog=single_source;
@@ -7703,6 +7717,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 if(!ws_auto && !uv_auto && !empirical_inverse)partial_indices.push_back(i);
                 if(std::find(coverage_diagnostics.begin(),coverage_diagnostics.end(),e.what())==coverage_diagnostics.end())coverage_diagnostics.push_back(e.what());
             } else point.error=e.what();
+        } catch(const EmptyCandidateSet& e) {
+            point.error=e.what();
+            if(point.inventory_valid && !result.fixed_species.empty())point.error+=remaining_after_fix(inventory.free);
         } catch(const std::exception& e) {
             if(has_mx && automatic && !empirical_mx && !user_astra && &data==&nasa_species() &&
                dynamic_cast<const MXPhaseMismatch*>(&e))
@@ -7736,9 +7753,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                 }
             } else uv_auto_indices.push_back(i);
         }
-        if(ws_auto && ws_coverage_failure && !calculation_cancelled && !point.error.empty() && prepared.error.empty() && prepared.elements) {
+        if(ws_auto && ws_coverage_failure && !calculation_cancelled && !point.error.empty() && point.inventory_valid) {
             try {
-                const auto inventory=inventory_for(*prepared.elements);
                 const auto [lo,hi]=shock_gas_range(inventory.free,*active_budget);
                 ShockRequest request{prepared.p*1e6,prepared.h*1000,prepared.v,0,lo,hi,inventory.total,{},job.ionized && !inventory.specified(),active_budget};
                 request.fixed_species=result.fixed_species;

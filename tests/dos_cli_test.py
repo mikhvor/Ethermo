@@ -6960,8 +6960,34 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
     assert "Ar. Остаток 1 моль/кг" in bad["error"] and "result" not in bad
     assert good["status"]=="partial" and good["candidates"]==["C(gr)"]
     assert abs(good["result"]["tp_result"]["temperature_K"]-865.95)<.01
+    # Empty catalogs fail earlier than incomplete ones. Both must identify
+    # the remaining amount, including composition-specific failures.
+    for pair in ("P=.1,T=1000","V=1,T=1000","P=.2,T=2000,PA=.1","P=.1,I=2000","V=1,U=2000","P=.1,S=5","V=1,S=5"):
+        source=f"<Noion>{pair},(100%Ar),FIX=Ar-.1;"
+        response=job(source)
+        if "T=" in pair:
+            error=parsed(response,3)["points"][0]["error"]
+            assert error in job(source,"--dos-output").stdout.decode("utf8")
+        else:
+            assert response.returncode==2
+            error=response.stderr.decode("utf8")
+        remaining=float(re.search(r"Остаток после FIX, моль/кг — Ar = ([\d.e+-]+)\.",error)[1])
+        assert abs(remaining-(1000/39.948-.1))<1e-12
+    grid="<Noion>P=.1,T=1000,(N0%He),(N1%Ar),N0=100,96.0052,N1=0,3.9948,FIX=Ar-1;"
+    bad,good=parsed(job(grid),3)["points"]
+    assert "Элемент Ar" in bad["error"] and "Не хватает 1 моль/кг" in bad["error"]
+    assert good["status"]=="ok" and good["candidates"]==["He"]
     excessive=parsed(job("<Noion>P=.1,T=1000,(3.9948%Ar),(96.0052%He),FIX=Ar-1.000000000000001;"),3)
-    assert "FIX exceeds" in excessive["points"][0]["error"]
+    error=excessive["points"][0]["error"]
+    assert "FIX exceeds" in error and "Элемент Ar" in error
+    deficit=float(re.search(r"Не хватает ([\d.e+-]+) моль/кг",error)[1])
+    assert 0<deficit<2e-15
+    # Manual bounds cross the Mg melting point. There is no common
+    # product list even though the cold branch contains a local root.
+    local="<Noion>P=.1,I=685.56162268073012,(3.9948%Ar),(96.0052%Mg),FIX=Ar-1,DEL=Mg,Mg2;"
+    partial=parsed(job(local,"--t-min","850","--t-max","950"),3)
+    assert partial["segment_analysis"]["roots"]==1 and partial["candidates"]==[]
+    assert not any("выбраны из доступной базы на весь" in w for w in partial["warnings"])
     for axis in ("P=.1","V=1"):
         mixture="(20.1797%Ne),(79.8203%Mg),FIX=Ne-10"
         result=parsed(job(f"<Noion>{axis},T=1000,{mixture};"),0)["points"][0]["result"]

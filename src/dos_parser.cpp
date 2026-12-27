@@ -1,4 +1,5 @@
 #include "dos_parser.hpp"
+#include "dos_coordinate.hpp"
 #include "astra_thermo.hpp"
 #include "formula_spelling.hpp"
 #include <algorithm>
@@ -658,7 +659,7 @@ static std::vector<std::string> select_candidates(const ElementVector& atoms, do
     // must still check whether the free atoms form stable condensates.
     if(names.empty() && ws_fixed && !ws_fixed->empty())
         throw PartialCoverageError("Shock WS. Помимо газов FIX нет свободных газов на всём интервале. См. результаты проверки конденсатов по участкам.");
-    if(names.empty()) throw std::runtime_error("No compatible species with data across the temperature range");
+    if(names.empty()) throw EmptyCandidateSet("No compatible species with data across the temperature range");
     return names;
 }
 
@@ -852,7 +853,10 @@ static DosFixedInventory subtract_fixed(const ElementVector& input,const Rows& f
         // for a missing element, a zero FIX, or a difference in charge.
         if(b>0 && used[e]>0 && std::nextafter(std::nextafter(b,used[e]),used[e])==used[e])
             b=used[e];
-        if(used[e]>b)throw std::runtime_error("FIX exceeds input element balance");
+        if(used[e]>b)throw std::runtime_error("FIX exceeds input element balance. Элемент "+
+            std::string(element_symbols[e])+". Для FIX нужно "+report_coordinate(used[e])+
+            " моль/кг, в составе "+report_coordinate(b)+" моль/кг. Не хватает "+
+            report_coordinate(used[e]-b)+" моль/кг.");
         inventory.free[e]=b-used[e];
         if(used[e]>0 && inventory.free[e]==b)throw std::runtime_error("FIX element remainder cannot be represented");
     }
