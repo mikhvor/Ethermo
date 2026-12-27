@@ -768,6 +768,22 @@ with tempfile.TemporaryDirectory() as directory:
             assert vapor[0] == vapor[1] and atoms_only[0] == atoms_only[1]
     saturation("PA=.003", "<Frex", [454.3645], feed="K")
     saturation("PA=.003,DEL=K2", "<Frex", [491.0007], feed="K")
+    # For the same 999 K chamber the inverse targets depend on the
+    # retained gases. The default lower bound is above the chamber.
+    for suffix, u, s, throat, outlet in (
+            ("", 1882.306652124, 4.201272855188, 944.8142, 633.1087),
+            (",DEL=K2", 1792.370873831, 4.103610074517, 943.8851, 659.3969)):
+        for pair in (f"V=2,U={u}", f"V=2,S={s}"):
+            point, = run(pair, "FOTH=2", "<Frex", "partial", "(100%K)" + suffix,
+                         ("--t-min", "300", "--t-max", "4000"))
+            chamber = point["result"]["tv_result"]
+            first, second = point["nozzle"]["sections"]
+            for state, target in ((chamber, 999), (first["exit_state"], throat), (second["exit_state"], outlet)):
+                assert abs(state["temperature_K"] - target) < .001
+                gases = {a["name"] for a in state["species"] if a["phase"] == "gas"}
+                assert gases == ({"K"} if suffix else {"K", "K2"})
+            assert amounts(first["exit_state"]) == amounts(second["exit_state"])
+
     # The two NASA fits at 1000 K leave a narrow gap in saturation pressure.
     saturation("PA=.0195079984")
     # Both ends can contain liquid K while it vanishes in between.
