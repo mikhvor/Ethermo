@@ -2256,6 +2256,8 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 const bool split_nasa_6000=!job.frozen_nozzle && !table_nozzle && !condensed_chamber &&
                     nozzle_nasa_6000_join(inlet,data,nozzle_minimum,nozzle_maximum);
                 std::string fit_limit;
+                const bool default_range=!opts.temperature_bounds_explicit && opts.t_min==DosOptions{}.t_min &&
+                                         opts.t_max==DosOptions{}.t_max && (unchanged_gases || table_nozzle);
                 // The equilibrium path can stop above a gas fit jump. Include
                 // the automatic cold retry when Tfr is below the standard
                 // range or above the chamber. Frozen fits are checked separately.
@@ -2264,9 +2266,15 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                                             *job.freeze_temperature_K>chamber.temperature_K) &&
                     std::any_of(chamber.amounts.begin(),chamber.amounts.end(),
                                 [](const auto& a){return a.condensed;});
+                // The first throat scan can miss a peak just above 1000 K.
+                // For an active alkali dimer, check the cold retry interval
+                // before discarding the warm side of a gas fit jump. A fit
+                // limit triggers pressure refinement on the continuous side.
+                const bool cold_throat=default_range && has_throat && !has_tfr && nozzle_minimum==1000 &&
+                    std::any_of(products.begin(),products.end(),[](const auto& name) {return name=="Na2" || name=="K2";});
                 const bool frozen_gas_path=check_path && !condensed_chamber && !pure_vapor &&
                     (has_throat || (has_tfr && *job.freeze_temperature_K!=chamber.temperature_K)) &&
-                    (opts.temperature_bounds_explicit || cold_tfr) && nozzle_minimum<chamber.temperature_K;
+                    (opts.temperature_bounds_explicit || cold_tfr || cold_throat) && nozzle_minimum<chamber.temperature_K;
                 if((hot_chamber && !table_nozzle && !condensed_chamber && !split_nasa_6000) || frozen_gas_path) {
                     // A join below the requested exit cannot invalidate the
                     // continuous, hotter part of the expansion. Restrict
@@ -2278,7 +2286,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                         if(!row.condensed)gases.push_back(row);
                     }
                     const double cold_limit=overlay_nozzle_floor(gases,free_elements,inlet.fixed_species,{},
-                        frozen_gas_path && cold_tfr ? 300. : nozzle_minimum,
+                        frozen_gas_path && (cold_tfr || cold_throat) ? 300. : nozzle_minimum,
                         std::min(nozzle_maximum,chamber.temperature_K),active_budget,search,fit_limit);
                     nozzle_minimum=std::max(nozzle_minimum,cold_limit);
                     if(frozen_gas_path && search.equilibrium_floor_K)point.partial_nozzle=true;
@@ -2318,8 +2326,6 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                        std::set<std::string>(edge->candidates.begin(),edge->candidates.end()))
                         throw NozzlePhaseLimit("Сопло. На холодном участке меняется набор доступных веществ.");
                 };
-                const bool default_range=!opts.temperature_bounds_explicit && opts.t_min==DosOptions{}.t_min &&
-                                         opts.t_max==DosOptions{}.t_max && (unchanged_gases || table_nozzle);
                 FrozenPressureErrors pressure_errors;
                 FrozenFlowOptions frozen_options{condensed_chamber || pure_vapor,default_range,&search};
                 if(job.frozen_nozzle && job.astra_overlay_database && !has_ratio && nozzle_conditions.size()>1)

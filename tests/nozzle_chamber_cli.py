@@ -217,6 +217,54 @@ def check_near_throat_ratios():
             assert "слишком близко к горлу" in solve(near, "failed")["error"]
 
 
+def check_frex_warm_throat():
+    def amounts(state):
+        return {row["name"]: row["amount_mol"] for row in state["species"]}
+
+    # The coarse pressure scan misses a maximum just above the 1000 K
+    # gas join. Only the frozen outlets should cross that join.
+    for mixture, dimer, target, expected in (
+        ("(90%Ar),(10%Na)", "Na2", "FOTH=1.1,2", (1103.71, 883.13, 502.23)),
+        ("(90%Ar),(10%K)", "K2", "DOTH=1.5", (1088.43, 452.30)),
+        ("(90%Ar),(5%Na),(5%K)", "K2", "PA=KP,.02", (1095.16, 639.86)),
+    ):
+        def solve(temp, args=(), status="partial"):
+            point, = run(f"V=2,T={temp}", target, "<Frex", status, mixture, args)
+            return point
+
+        point = solve(1450)
+        assert any(dimer in w and "1000" in w for w in point["warnings"])
+        sections = point["nozzle"]["sections"]
+        reference = solve(1450, ("--t-min", "300", "--t-max", "2300"))["nozzle"]["sections"]
+        assert len(sections) == len(reference) == len(expected)
+        assert sections[0]["critical"] and sections[0]["sound_speed_m_s"] > 0
+        frozen = amounts(sections[0]["exit_state"])
+        assert frozen[dimer] > 0
+        for i, (section, ref, t) in enumerate(zip(sections, reference, expected)):
+            state = section["exit_state"]
+            assert abs(state["temperature_K"] - t) < .02
+            assert abs(state["temperature_K"] - ref["exit_state"]["temperature_K"]) < .001
+            if i:
+                assert section["model"] == "frozen" and amounts(state) == frozen
+        if "10%Na" in mixture:
+            chamber = point["result"]
+            pressure = chamber["pressure_Pa"]
+            props = chamber["properties"]
+            u = (props["enthalpy_J"] - 2*pressure) / 1000
+            s = props["entropy_J_per_K"] / 1000
+            for pair in (f"V=2,U={u:.17g}", f"V=2,S={s:.17g}", f"P={pressure/1e6:.17g},S={s:.17g}"):
+                inverse, = run(pair, target, "<Frex", "partial", mixture)
+                restored = inverse["nozzle"]["sections"]
+                assert len(restored) == len(sections)
+                for a, b in zip(restored, sections):
+                    assert abs(a["exit_state"]["temperature_K"] - b["exit_state"]["temperature_K"]) < .001
+            limited = solve(1450, ("--t-min", "1000", "--t-max", "4000"), "failed")
+            assert "нижней границы температуры" in limited["error"]
+        # The equilibrium path itself cannot be extended across the jump.
+        failed = solve(1100, status="failed")
+        assert "nozzle" not in failed and dimer in failed["error"] and "1000" in failed["error"]
+
+
 def check_frex_gas_bounds():
     # At 2000 K the chamber is gaseous. The Na2 join at 1000 K is
     # below the throat, and Na(L) ends above the chamber at 2300 K.
@@ -622,6 +670,7 @@ with tempfile.TemporaryDirectory() as directory:
     check_private_chamber_limits()
     check_near_throat_ratios()
     check_frex_gas_bounds()
+    check_frex_warm_throat()
     check_nosol_carbon_grid()
     check_graphite_alkali()
     check_vapor_inlet()
