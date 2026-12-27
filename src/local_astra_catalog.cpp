@@ -803,11 +803,11 @@ static void load_incomp_base(DosJob& job,const fs::path& file,std::optional<std:
         trial.warnings.clear();
         auto base=std::make_shared<DosOverlayFallback>();
         std::vector<Species> rows;
-        const bool nozzle=astra_table_nozzle(job);
+        const bool flow=astra_table_nozzle(job) || job.shock;
         const bool per_composition=job.composition_points.size()>1 && feeds.size()>1 &&
-            (nozzle || (!job.ionized && !job.hp && !job.uv && !job.ps && !job.vs));
+            (flow || (!job.ionized && !job.hp && !job.uv && !job.ps && !job.vs));
         try {rows=select_bas_rows(trial,bytes,feeds,true);}
-        catch(const std::runtime_error&) {if(feeds.size()<2 || (job.ionized && !nozzle))throw;}
+        catch(const std::runtime_error&) {if(feeds.size()<2 || (job.ionized && !flow))throw;}
         if(rows.empty() && per_composition) {
             // A partial BAS may cover some N rows. Keep this decision
             // independent of both the order of mixtures and the TXT rows.

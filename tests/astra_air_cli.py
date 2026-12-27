@@ -1324,6 +1324,31 @@ def check_overlay_chamber_compositions(invoke, bas, data, rows):
                 assert point[key] == scalar[key], (pair, key)
 
 
+def check_overlay_shock_compositions(invoke, bas, data, rows):
+    # Damage just one Xe fit. Verify that only the Xe composition uses
+    # NASA in the initial pressure probes and in any segmented WS search.
+    for mode in ("Noion", "Ion"):
+        damaged, slots = add_ions(data, dict(rows))
+        slot = slots["Xe+"] if mode == "Ion" else rows["Xe"][0][0]
+        struct.pack_into("<f", damaged, offset(slot, 3), math.nan)
+        bas.write_bytes(damaged)
+        for target, flags in (("PS=.3", ()), ("WS=500", ()),
+                              ("WS=500", ("--t-min", "1000", "--t-max", "5000"))):
+            def run(feed):
+                return invoke(f"<{mode}<Shock<Incomp>P=.1,I=600,V=2.5,{target},{feed};\n"
+                              "Ar2,200,6000,45,5,0,0,0,0,0,-20000;\nEND", *flags)["points"]
+
+            argon, = run("(100%Ar)")
+            xenon, = run("(99%Ar),(1%Xe)")
+            grid = run("(99%Ar),(N0%Xe),N0=0,1,0")
+            assert [p["incomp_base"] for p in grid] == ["ASTRA.BAS", "NASA9_pinned", "ASTRA.BAS"]
+            assert any("NASA" in w for w in grid[1]["warnings"])
+            for point, scalar in zip(grid, (argon, xenon, argon)):
+                assert point["status"] in ("ok", "partial") and point["result"]["tp_result"]
+                for key in ("status", "candidates", "result", "shock_segment_search", "thermodynamic_data"):
+                    assert point.get(key) == scalar.get(key), (mode, target, flags, key)
+
+
 def check_partial_bas_compositions(invoke, bas, data, rows):
     bas.write_bytes(add_ions(data, dict(rows))[0])
     mix = "(N0%Xe),(N1%Ar),N0=0,50,0,50,N1=0,50,0,50"
@@ -1651,6 +1676,7 @@ def check_install(long_path=False):
             check_inactive_phases(invoke, bas, data, rows)
             check_ion_bas_constraints(invoke, bas, data, rows)
             check_overlay_chamber_compositions(invoke, bas, data, rows)
+            check_overlay_shock_compositions(invoke, bas, data, rows)
             check_partial_bas_compositions(invoke, bas, data, rows)
             check_bas_grids(invoke, bas, data, rows)
         bas.write_bytes(data)

@@ -1802,6 +1802,49 @@ void check_incomp_tables(const std::filesystem::path& path={}) {
                   with_del.excluded_species==std::vector<std::string>{"N3","C(c)","O3"} &&
                   std::find(point.candidates.begin(),point.candidates.end(),"O3")==point.candidates.end(),
                   "Shock Incomp must filter inactive BAS exclusions but apply DEL=O3");
+
+            const std::string header="<Noion<Shock<Incomp>P=.1,I=600,V=2.5,"+condition+",";
+            const auto alias=run(header+"(N0%Xe),(98%Ar),N0=2,0,DEL=Xe2;"
+                                "\nXe02,800,9500,50,5,0,0,0,0,0,-20000;\nEND");
+            check(alias.excluded_species==std::vector<std::string>{"Xe2"} && alias.points.size()==2,
+                  "Xe02 and Xe2 must identify a single Shock exclusion");
+            for(const auto& row:alias.points)
+                check(row.shock_result && row.incomp_bas &&
+                      std::none_of(row.candidates.begin(),row.candidates.end(),[](const auto& name){
+                          return name=="Xe2" || name=="Xe02";
+                      }),"Shock could not apply DEL across an overlay alias");
+
+            const auto bounded=[&](const std::string& text,double upper) {
+                auto job=parse_dos(header+text);
+                apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+                DosOptions options;
+                options.t_min=1000;
+                options.t_max=upper;
+                options.temperature_bounds_explicit=true;
+                return execute_dos(job,options,nasa_species());
+            };
+            const auto metals=bounded("(99%Ar),(N0%Zn),(N1%Ni),N0=1,0,1,N1=0,1,0;"
+                                      "\nAr2,200,6000,45,5,0,0,0,0,0,-20000;\nEND",5000);
+            const auto& ni=metals.points.at(1);
+            check(!ni.incomp_bas && warned(ni,"NASA") && !ni.error.empty(),
+                  "unavailable Ni must be reported on its own row");
+            for(auto i:{0,2}) {
+                const auto& zn=metals.points.at(i);
+                check(zn.incomp_bas && zn.shock_result && zn.error.empty() &&
+                      std::abs(zn.shock_result->tp_result.temperature_K-(ws?2303.898:2191.818))<.01 &&
+                      amount(zn.shock_result->tp_result,"Zn")>0,
+                      "neighboring Ni row changed the Zn shock calculation");
+            }
+            // The BAS name for Xe2 remains in the report. NASA lacks that
+            // gas, and no segment planner should receive it as an exclusion.
+            const auto inert=bounded("(N0%He),(N1%Ar),(N2%Xe),N0=100,0,0,N1=0,98,100,N2=0,2,0,DEL=Xe2;"
+                                     "\nHe,200,10000,45,20,0,0,0,0,0,-30000;\nEND",9000);
+            const auto& xe=inert.points.at(1);
+            check(inert.points.at(0).incomp_bas && inert.points.at(0).shock_result &&
+                  !xe.incomp_bas && xe.shock_result && warned(xe,"DEL=Xe2") &&
+                  std::abs(xe.shock_result->tp_result.temperature_K-(ws?2381.630:2255.514))<.01 &&
+                  (!ws || xe.shock_segment_search) && inert.points.at(2).shock_result &&
+                  !warned(inert.points.at(2),"DEL=Xe2"),"invalid exclusion or catalog on Shock NASA fallback");
         }
     }
     for(const bool volume:{false,true}) {
