@@ -30,6 +30,10 @@ struct FrozenFlowOptions {
     template<class Append>
     void append_pressure(double pressure_Pa,Append append) const {
         try {append();}
+        catch(const SaturationPressureGap& e) {
+            if(!pressure_errors || e.pressure_Pa!=pressure_Pa)throw;
+            pressure_errors->emplace(pressure_Pa,e.what());
+        }
         catch(const FrozenFitLimit& e) {
             if(!pressure_errors)throw;
             pressure_errors->emplace(pressure_Pa,e.what());

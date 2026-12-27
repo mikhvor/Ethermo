@@ -659,6 +659,75 @@ def check_phase_change_in_list():
                for r in failed["nozzle_condition_results"])
 
 
+def check_saturation_gap():
+    # The upper Na2 fit starts at 1000 K. In the gap no root can be
+    # bracketed, even when both temperatures adjacent to the join are included.
+    for bounds in ((), ("--t-min", "800", "--t-max", "1100")):
+        def solve(values):
+            point, = run("V=2,T=1000", "PA="+values, "", "partial", "(100%Na)", bounds)
+            return point
+        reference = solve(".015,.01")["nozzle"]["sections"]
+        for pos in range(3):
+            values = [".015", ".01"]
+            values.insert(pos, ".0195079984")
+            point = solve(",".join(values))
+            entries = point["nozzle_condition_results"]
+            assert len(entries) == 3 and entries[pos]["status"] == "error"
+            error = entries[pos]["error"]
+            assert all(s in error for s in ("1000 К", "давление насыщения", "0.0195079984", "разрыв"))
+            assert [e["section_index"] for e in entries if e["status"] == "ok"] == [0, 1]
+            assert point["nozzle"]["sections"] == reference
+        mixed = solve(".0195079984,.02,.015,.01")
+        assert [e["status"] for e in mixed["nozzle_condition_results"]] == ["error", "error", "ok", "ok"]
+        assert mixed["nozzle"]["sections"] == reference
+
+    # Upstream of Tfr the same gap belongs to the equilibrium section.
+    # An out-of-range Tfr also keeps that part of the expansion in equilibrium.
+    for freeze in ("980", "1100", "300"):
+        for throat in ("", "KP,"):
+            prefix = f"Tfr={freeze},PA={throat}.015,"
+            reference, = run("V=2,T=1000", prefix + ".01", "<Frex", "partial", "(100%Na)")
+            actual, = run("V=2,T=1000", prefix + ".0195079984,.01", "<Frex", "partial", "(100%Na)")
+            assert actual["nozzle"]["sections"] == reference["nozzle"]["sections"]
+            entries = actual["nozzle_condition_results"]
+            assert "разрыв" in entries[1 + bool(throat)]["error"]
+            assert [e["section_index"] for e in entries if e["status"] == "ok"] == list(range(2 + bool(throat)))
+
+
+def check_frozen_liquid_limit():
+    # The frozen flow cannot replace K(L) with solid K below its table.
+    # Pressure failures must preserve both the mapping and the freeze point.
+    for suffix in ("", ",DEL=K2"):
+        def solve(values, status, freeze=""):
+            point, = run("V=2,T=1000", freeze + "PA=" + values, "<Frex", status, "(100%K)" + suffix)
+            return point
+        for freeze, kp in (("", ""), ("", "KP,"), ("Tfr=980,", "KP,")):
+            reference = solve(".003," + kp + ".01", "partial", freeze)
+            for pos in (0, 1, 2):
+                values = [".003", ".01"]
+                values.insert(pos, ".000001")
+                if kp:
+                    values.insert(1, "KP")
+                point = solve(",".join(values), "partial", freeze)
+                assert point["nozzle"]["sections"] == reference["nozzle"]["sections"]
+                entries = point["nozzle_condition_results"]
+                assert len(entries) == len(values)
+                for value, entry in zip(values, entries, strict=True):
+                    if value == ".000001":
+                        assert entry["status"] == "error" and "section_index" not in entry
+                        assert "K(L)" in entry["error"] and "336.86" in entry["error"]
+                    else:
+                        assert entry["status"] == "ok"
+                        assert entry["section_index"] == {"KP": 0, ".003": int(bool(kp)), ".01": 1 + bool(kp)}[value]
+        edge, = run("V=2,T=1000", "PA=.000001,.003", "<Frex", "partial", "(100%K)" + suffix,
+                    ("--t-min", "336.86", "--t-max", "1100"))
+        assert [e["status"] for e in edge["nozzle_condition_results"]] == ["error", "ok"]
+        assert "K(L)" in edge["nozzle_condition_results"][0]["error"]
+        failed = solve(".000001,.000002", "failed")
+        assert "nozzle" not in failed and "K(L)" in failed["error"]
+        assert [e["status"] for e in failed["nozzle_condition_results"]] == ["error", "error"]
+
+
 def check_fixed_coverage(mode):
     # The free gases cover the range. Fixed O3 stops at 6000 K.
     for pair in ("V=2,U=4458.077471796159", "V=2,S=9.22379779393001",
@@ -735,6 +804,8 @@ with tempfile.TemporaryDirectory() as directory:
     check_vapor_inlet()
     check_solid_alumina()
     check_phase_change_in_list()
+    check_frozen_liquid_limit()
+    check_saturation_gap()
     # Keep the volume warning even when only a cold search probe condenses.
     for args in ((), ("--t-min", "1000", "--t-max", "2300")):
         probe, = run("V=2,U=1471.8135282943854", "PA=.15", "<Frex", "complete",

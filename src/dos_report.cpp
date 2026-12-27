@@ -2101,7 +2101,7 @@ static void record_frozen_pressure_errors(DosPoint& point,const std::vector<std:
     }
     if(next!=calculated)throw std::runtime_error("Frex: inconsistent outlet count");
     if(!next)throw std::runtime_error(errors.begin()->second);
-    point.error="Frex. Для части давлений PA выход не найден до разрыва таблиц.";
+    point.error="Frex. Для части давлений PA выход не найден в пределах проверенных данных.";
 }
 
 // A failed temperature band can hide another chamber state. Preserve the
@@ -2385,7 +2385,7 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                 };
                 FrozenPressureErrors pressure_errors;
                 FrozenFlowOptions frozen_options{condensed_chamber || pure_vapor,default_range,&search};
-                if(job.frozen_nozzle && job.astra_overlay_database && !has_ratio && nozzle_conditions.size()>1)
+                if(job.frozen_nozzle && (job.astra_overlay_database || saturated) && !has_ratio && nozzle_conditions.size()>1)
                     frozen_options.pressure_errors=&pressure_errors;
                 const auto check_lower_bound=[&](double lower_K) {
                     active_budget->checkpoint();
@@ -2850,6 +2850,12 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                             continue;
                         } catch(const std::runtime_error& e) {
                             active_budget->checkpoint();
+                            const auto* gap=dynamic_cast<const SaturationPressureGap*>(&e);
+                            if(gap && pressure && gap->pressure_Pa==*pressure*1e6) {
+                                if(nozzle_conditions.size()==1)throw;
+                                record_pa_gap(point,requested_pressures,e.what());
+                                continue;
+                            }
                             if(phase_limit.empty() || !limited(e))throw;
                             const auto message=phase_limit+(pressure ? " До этой границы выход не подтверждён." :
                                                                      " До этой границы горло не подтверждено.");

@@ -141,6 +141,7 @@ FrozenNozzleResult solve_frozen_impl(NozzleRequest r,const std::vector<Species>&
  auto chamber=throat ? *throat : options.search ? options.search->inlet_state(request,data) : solve(request,data);
  if(chamber.ideal_solution_model||chamber.ionized!=q.ionized||chamber.temperature_K!=q.temperature_K||chamber.pressure_Pa!=q.pressure_Pa||
     !std::isfinite(chamber.max_kkt_residual)||chamber.max_kkt_residual<0||chamber.max_kkt_residual>1e-8)throw std::runtime_error("Frozen nozzle invalid equilibrium chamber");
+ std::string limiting_fit;
  // Only phases present at the freeze point continue downstream. If a
  // liquid fit starts above the automatic floor, search its covered part.
  if(((options.automatic_bounds && r.minimum_K==300) || (options.condensed && options.search)) && !uphill) {
@@ -148,7 +149,12 @@ FrozenNozzleResult solve_frozen_impl(NozzleRequest r,const std::vector<Species>&
   for(const auto& a:chamber.amounts)if(a.moles>0) {
    budget->checkpoint();
    const auto& fits=find_species(data,a.name).intervals;
-   if(!fits.empty())r.minimum_K=std::max(r.minimum_K,fits.front().minimum_K);
+   if(!fits.empty() && fits.front().minimum_K>=r.minimum_K) {
+    // A user limit exactly at the fit boundary has the same coverage
+    // as a colder bound clipped to the first available temperature.
+    r.minimum_K=fits.front().minimum_K;
+    if(options.search && options.search->saturation.chamber)limiting_fit=a.name;
+   }
   }
   if(r.minimum_K>=q.temperature_K)throw std::runtime_error("Frozen NASA interval has a gap");
   if(r.minimum_K>requested_minimum && options.search)
@@ -257,6 +263,9 @@ FrozenNozzleResult solve_frozen_impl(NozzleRequest r,const std::vector<Species>&
  auto lower=properties(lo,r.exit_pressure_Pa),upper=properties(hi,r.exit_pressure_Pa);
  if(!uphill && lower.s>initial.s) {
   if(!cold_limit.empty())throw FrozenFitLimit(cold_limit);
+  if(!limiting_fit.empty())
+   throw FrozenFitLimit("Frex. Выход не найден до нижней границы таблицы "+limiting_fit+
+                        " при "+report_coordinate(r.minimum_K)+" К. Продолжение замороженного состава ниже этой границы не проверено.");
   throw FrozenColdLimit("Frozen entropy root not bracketed");
  }
  if(lower.s>initial.s||upper.s<=initial.s)throw std::runtime_error("Frozen entropy root not bracketed");
@@ -597,7 +606,14 @@ FrozenTemperatureSections temperature_sections(const NozzleRequest& original,dou
    return result;
   }
   for(double p:pressures){
-   if(p>=(*result.pressure_bracket_Pa)[1]){auto e=evaluate(p);frozen_tfr_exit_temperature_guard_for_test(e.exit.tp_result.temperature_K,tfr);result.sections.push_back({std::move(e),{}});continue;}
+   if(p>=(*result.pressure_bracket_Pa)[1]) {
+    options.append_pressure(p,[&] {
+     auto e=evaluate(p);
+     frozen_tfr_exit_temperature_guard_for_test(e.exit.tp_result.temperature_K,tfr);
+     result.sections.push_back({std::move(e),{}});
+    });
+    continue;
+   }
    if(p>(*result.pressure_bracket_Pa)[0]||p==pf)throw std::runtime_error("Exit pressure lies inside unresolved freeze-point bracket");
    auto q=r;q.chamber.temperature_K=tfr;q.chamber.pressure_Pa=pf;q.exit_pressure_Pa=p;
    options.append_pressure(p,[&] {

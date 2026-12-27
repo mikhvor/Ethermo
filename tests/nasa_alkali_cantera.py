@@ -208,7 +208,63 @@ def run_chlorides():
                         assert abs(v-expected.get(name,0.))<1e-8,(axis,t,name,v,expected)
     print('KCl/NaCl: 40 TP/TV states match Cantera thermochemistry and independent vapor balances')
 
+def run_saturation_limits():
+    import math
+    species,_,_=load_species({'Na','Na2','Na(L)','K','K2','K(L)'})
+    def vapor(metal,temperature,dimer=True):
+        # Equality of chemical potentials gives each gas partial pressure
+        # directly from the liquid. Cantera uses kmol, Pa and J.
+        def g(name):
+            fit=species[name].thermo
+            return (fit.h(temperature)/temperature-fit.s(temperature))/ct.gas_constant
+        liquid=g(metal+'(L)')
+        names=[metal,metal+'2'] if dimer else [metal]
+        return {name:species[name].thermo.reference_pressure*math.exp(n*liquid-g(name))
+                for n,name in enumerate(names,1)}
+
+    with tempfile.TemporaryDirectory() as temp:
+        path=Path(temp)/'saturation.inp'
+        def run(source):
+            path.write_text(source,encoding='ascii')
+            result=subprocess.run([exe,'--dos-file',path],capture_output=True)
+            assert result.returncode==3,(source,result.stderr)
+            point,=json.loads(result.stdout)['points']
+            assert point['status']=='partial'
+            return point
+
+        low=sum(vapor('Na',math.nextafter(1000.,0.)).values())
+        high=sum(vapor('Na',1000.).values())
+        assert low<19507.9984<high
+        sodium=run('<Noion>V=2,T=1000,PA=.015,.0195079984,.01,(100%Na);')
+        assert [x['status'] for x in sodium['nozzle_condition_results']]==['ok','error','ok']
+        for section,p in zip(sodium['nozzle']['sections'],(15000.,10000.),strict=True):
+            pressure=sum(vapor('Na',section['exit_state']['temperature_K']).values())
+            assert math.isclose(pressure,p,rel_tol=1e-10)
+
+        for dimer in (False,True):
+            press=vapor('K',1000.,dimer)
+            gas={k:2*p/(ct.gas_constant*1000.) for k,p in press.items()}
+            liquid=1/39.0983-gas['K']-2*gas.get('K2',0)
+            assert liquid>0
+            def residual(t,p):
+                # The gas fractions and all condensed amounts are frozen.
+                change=0.
+                for name,n in {**gas,'K(L)':liquid}.items():
+                    fit=species[name].thermo
+                    change+=n*(fit.s(t)-fit.s(1000.))
+                return change-sum(gas.values())*ct.gas_constant*math.log(p/sum(press.values()))
+            floor=species['K(L)'].thermo.min_temp
+            assert residual(floor,1.)>0>residual(floor,3000.)
+            suffix='' if dimer else ',DEL=K2'
+            potassium=run(f'<Noion<Frex>V=2,T=1000,PA=.000001,.003,(100%K){suffix};')
+            assert [x['status'] for x in potassium['nozzle_condition_results']]==['error','ok']
+            outlet,=potassium['nozzle']['sections']
+            assert abs(residual(outlet['exit_state']['temperature_K'],3000.))<1e-6
+    print('Na/K: saturation pressure jump and frozen liquid limits match Cantera')
+
+
 if __name__=='__main__':
+    run_saturation_limits()
     run_chlorides()
     for t,ion,pressure in [(1300,False,0.1),(1010,False,0.1),(4000,True,0.1),(2500,True,0.01)]: run_case(t,ion,pressure)
     for symbol in ('Na','K'):

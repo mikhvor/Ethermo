@@ -4,9 +4,13 @@
 
 #include <algorithm>
 #include <cmath>
+#include <iomanip>
 #include <iterator>
+#include <locale>
+#include <sstream>
 #include <limits>
 #include <set>
+#include <utility>
 
 namespace ethermo {
 namespace {
@@ -247,7 +251,8 @@ PSResult NozzleSaturation::at_pressure(const PSRequest& request,const std::vecto
             if(fit.minimum_K>low && fit.minimum_K<=high)starts.insert(fit.minimum_K);
     }
     PSResult result{};
-    std::optional<Point> root;
+    std::optional<Point> root, previous_end;
+    std::optional<std::pair<Point,Point>> gap;
     bool below=true;
     for(auto it=starts.begin();it!=starts.end();++it) {
         const auto next=std::next(it);
@@ -255,6 +260,11 @@ PSResult NozzleSaturation::at_pressure(const PSRequest& request,const std::vecto
         auto a=curve.probe(*it);
         auto b=end==*it ? a : curve.probe(end);
         if(b.pressure<a.pressure)throw std::runtime_error("Nonmonotonic saturation pressure");
+        // Adjacent representable temperatures can straddle a pressure
+        // jump. Look for an actual root on every other fit before reporting it.
+        if(previous_end && previous_end->pressure<target && target<a.pressure)
+            gap=std::make_pair(*previous_end,a);
+        previous_end=b;
         if(target<a.pressure)continue;
         below=false;
         if(target>b.pressure)continue;
@@ -291,6 +301,15 @@ PSResult NozzleSaturation::at_pressure(const PSRequest& request,const std::vecto
         result.tp_result=curve.verify_vapor(q,result.tp_result,data);
         result.entropy_residual_J_per_K=result.tp_result.properties.entropy_J_per_K-curve.entropy;
         return result;
+    }
+    if(!root && gap) {
+        const auto& [left,right]=*gap;
+        std::ostringstream message;
+        message.imbue(std::locale::classic());
+        message<<std::setprecision(16)<<"Сопло. На стыке таблиц NASA при "<<right.temperature
+               <<" К давление насыщения меняется с "<<left.pressure/1e6<<" до "<<right.pressure/1e6
+               <<" МПа. Заданное давление "<<target/1e6<<" МПа попадает в разрыв.";
+        throw SaturationPressureGap(target,message.str());
     }
     if(below)throw PSEntropyBelowRange("Сопло. Давление ниже границы участка насыщения.");
     if(!root)throw InverseRootNotBracketed("Сопло. Давление насыщения не найдено на непрерывных участках.");
