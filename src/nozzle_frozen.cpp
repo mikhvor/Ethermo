@@ -534,7 +534,21 @@ FrozenTemperatureSections temperature_sections(const NozzleRequest& original,dou
   double hi{},lo{},flo{};
   Result low_state;
   bool bracketed=false;
-  auto trial=[&](double p){r.budget->checkpoint();auto q=chamber_request;q.temperature_K=tfr;q.pressure_Pa=p;auto v=solve(q,data);checked_freeze_state(v,q,data,options,&chamber);return v;};
+  // A probe at (Tfr, chamber pressure) need not lie on the expansion
+  // isentrope. Liquid in such a probe only contributes to its entropy.
+  const bool gas_path=locate_only && !options.condensed && options.search && options.search->allow_condensation;
+  bool liquid_probe=false;
+  auto trial=[&](double p) {
+   r.budget->checkpoint();
+   auto q=chamber_request;q.temperature_K=tfr;q.pressure_Pa=p;
+   auto v=solve(q,data);
+   if(gas_path && std::any_of(v.amounts.begin(),v.amounts.end(),
+                              [](const auto& a){return a.condensed && a.moles>0;})) {
+    verify_condensed_nozzle_equilibrium(v,q,data,r.budget);
+    liquid_probe=true;
+   } else checked_freeze_state(v,q,data,options,&chamber);
+   return v;
+  };
   if(saturated) {
    low_state=options.search->saturation.at_temperature(chamber_request,tfr,data);
    auto q=chamber_request;
@@ -546,14 +560,6 @@ FrozenTemperatureSections temperature_sections(const NozzleRequest& original,dou
     throw std::runtime_error("Frex. Не подтверждено насыщение при Tfr.");
    lo=hi=std::log(q.pressure_Pa);
    bracketed=q.pressure_Pa>=minp;
-   if(bracketed) {
-    NozzleResult path{};
-    path.chamber=chamber;
-    path.exit.tp_result=low_state;
-    path.exit.entropy_residual_J_per_K=flo;
-    path.exit.entropy_scale_J_per_K=std::max(1.,std::abs(chamber.properties.entropy_J_per_K));
-    verify_saturated_path(chamber_request,path,data,options);
-   }
   } else {
    auto hi_state=trial(p0);const double fhi=hi_state.properties.entropy_J_per_K-chamber.properties.entropy_J_per_K;
    if(!std::isfinite(fhi)||fhi>=0)throw std::runtime_error("Freeze temperature upper entropy sign unresolved");
@@ -565,8 +571,22 @@ FrozenTemperatureSections temperature_sections(const NozzleRequest& original,dou
   if(!saturated)for(unsigned i=0;i<60;++i){const double mid=(lo+hi)/2;auto v=trial(std::exp(mid));const double f=v.properties.entropy_J_per_K-chamber.properties.entropy_J_per_K;if(f>=0){lo=mid;low_state=std::move(v);flo=f;}else hi=mid;if(hi-lo<1e-12)break;}
   const double pf=low_state.pressure_Pa,scale=std::max(1.0,std::abs(chamber.properties.entropy_J_per_K));
   if(std::abs(flo)>1e-9*scale)throw std::runtime_error("Freeze entropy residual unresolved");
+  if(saturated || gas_path) {
+   if(gas_path) {
+    auto q=chamber_request;q.temperature_K=tfr;q.pressure_Pa=pf;
+    checked_freeze_state(low_state,q,data,options,&chamber);
+   }
+   NozzleResult path{};
+   path.chamber=chamber;
+   path.exit.tp_result=low_state;
+   path.exit.entropy_residual_J_per_K=flo;
+   path.exit.entropy_scale_J_per_K=scale;
+   verify_condensed_section_path(chamber_request,path,data,"Frex",*options.search);
+   for(const auto& warning:path.warnings)options.search->warn(warning);
+  }
   result.pressure_bracket_Pa=std::array<double,2>{std::min(std::exp(lo),pf),std::max(std::exp(hi),pf)};
   if(locate_only) {
+   if(liquid_probe)options.search->warn("Frex. В отдельных пробах давления при Tfr был конденсат. В точке замораживания подтверждено газовое состояние.");
    result.freeze_point=FreezeTemperaturePoint{std::move(chamber),std::move(low_state),flo};
    return result;
   }

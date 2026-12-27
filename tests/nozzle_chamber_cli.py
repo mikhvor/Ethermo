@@ -263,6 +263,24 @@ def check_frex_gas_bounds():
             assert abs(outlet["exit_state"]["temperature_K"] - single["exit_state"]["temperature_K"]) < .001
             assert abs(outlet["exit_state"]["pressure_Pa"] - 150000) < .001
 
+    # At (Tfr, P0) Na(L) is present, but that trial is off the isentrope.
+    # The gas at the actual freeze pressure must be retained downstream.
+    for request in ("PA=KP,.02", "FOTH=2", "DOTH=1.5"):
+        flow = solve("V=2,T=2200", request + ",Tfr=1050", expected="partial")
+        freeze = flow["nozzle"]["freeze_temperature"]
+        assert abs(freeze["pressure_Pa"] - 37878.635373) < .001
+        assert abs(freeze["entropy_residual_J_per_K"]) < 1e-6
+        outlet = flow["nozzle"]["sections"][-1]["exit_state"]
+        assert outlet["temperature_K"] < 1050
+        moles = {s["name"]: s["amount_mol"] for s in outlet["species"]}
+        assert abs(moles["Na"] - 4.196179164) < 1e-8
+        assert abs(moles["Na2"] - .0767908105) < 1e-8 and moles["Na(L)"] == 0
+        assert any("пробах давления при Tfr" in w for w in flow["warnings"])
+
+    # This mixture actually condenses during expansion before Tfr.
+    wet, = run("P=2,T=1800", "FOTH=1.1,Tfr=1200", "<Frex", "failed", "(90%Na),(10%Ar)")
+    assert "gas-only" in wet["error"] and "nozzle" not in wet
+
     # Equilibrium stops at the throat. The frozen outlet can be colder
     # when its separate checks pass, just as in an automatic search.
     cold = solve(vt, "DOTH=1.5", (500, 2300))["nozzle"]["sections"][-1]
