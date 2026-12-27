@@ -6578,6 +6578,47 @@ void check_nosol_alkali(const std::filesystem::path& path) {
                   std::abs(fixed.points.at(1).uv_result.value().tv_result.temperature_K-1557.59466)<.001,
                   "NoSol inverse FIX changed between NASA and BAS");
         }
+        // BAS contains K2+ but not neutral K2. A mandatory K2 must use
+        // NASA even when the other K/Na products have verified BAS fits.
+        for(const bool volume:{false,true}) {
+            const std::string start=std::string(ion?"<Ion<NoSol>":"<Noion<NoSol>")+(volume?"V=.1,":"P=.1,");
+            const auto calculate=[&](const std::string& axis,const DosOptions& opts) {
+                auto job=parse_dos(start+axis+",(N0%Na),(N1%K),N0=100,40,0,N1=0,60,100,FIX=K02-.1,DEL=Na2;");
+                apply_local_astra_catalog(job,path.parent_path()/"data"/"unused-index-test.txt");
+                check(!job.nosol_catalog && std::any_of(job.warnings.begin(),job.warnings.end(),[](const auto& w) {
+                    return w.find("NASA")!=std::string::npos && w.find("FIX")!=std::string::npos &&
+                           w.find("K02")!=std::string::npos;
+                }),"NoSol failed to report the NASA-only neutral FIX");
+                auto report=execute_dos(job,opts,nasa_species());
+                check(report.points.size()==3 && report.points[0].error.find("FIX")!=std::string::npos &&
+                      report.points[1].error.empty(),"NoSol NASA-only FIX leaked across compositions");
+                return report;
+            };
+            const auto direct=calculate("T=1500",{});
+            const auto& state=direct_state(direct.points[1]);
+            check(amount(state,"K2")==.1 && amount(direct_state(direct.points[2]),"K2")==.1,
+                  "NoSol lost the prescribed neutral K2");
+            for(const auto& item:state.amounts)check(item.name!="Na2","NoSol fallback lost DEL=Na2");
+            DosOptions opts;
+            opts.temperature_bounds_explicit=true;
+            opts.t_min=1000;
+            opts.t_max=1900;
+            for(const bool entropy:{false,true}) {
+                std::ostringstream axis;
+                axis<<std::setprecision(17);
+                if(entropy)axis<<"S="<<state.properties.entropy_J_per_K/1000;
+                else if(volume)axis<<"U="<<(state.properties.enthalpy_J-.1*state.pressure_Pa)/1000;
+                else axis<<"I="<<state.properties.enthalpy_J/1000;
+                const auto inverse=calculate(axis.str(),opts);
+                const auto& point=inverse.points[1];
+                const auto& recovered=volume ?
+                    (entropy ? point.vs_result.value().tv_result : point.uv_result.value().tv_result) :
+                    (entropy ? point.ps_result.value().tp_result :
+                     std::get<SingleSnapshot>(point.output.value().snapshot.value().result).hp_result.value().tp_result);
+                check(amount(recovered,"K2")==.1 && std::abs(recovered.temperature_K-1500)<.001,
+                      "NoSol inverse lost the NASA-only FIX or the temperature");
+            }
+        }
         // The BAS directory for pure K cannot determine which constraints
         // apply to a neighboring Na/Ar row in the NASA liquid snapshot.
         for(const std::string coord:{"V=1","P=.1"}) {

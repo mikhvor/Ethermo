@@ -278,6 +278,24 @@ void load_inactive_exclusions(DosJob& job,std::string_view bytes,const std::vect
     }
 }
 
+// The same atoms may describe a different phase, charge or isomer.
+// Only a matching name in NASA can justify replacing the BAS catalog.
+bool neutral_fix_needs_nasa(const DosFixed& fixed,const std::vector<Species>& active,
+                            const std::vector<Species>& nasa,const std::vector<ElementVector>& inventories) {
+    // A FIX outside the feed is absent from the selected rows by construction.
+    if(fixed.charge || std::none_of(inventories.begin(),inventories.end(),[&](const auto& feed){
+        return dos_species_compatible(fixed.atoms,feed);
+    }))return false;
+    const auto formula=fixed.condensed ? fixed.source_name.substr(fixed.source_name.find('*')+1)
+                                       : fixed.source_name;
+    const auto matches=[&](const Species& row){
+        return !row.synthetic && !row.charge && row.condensed==fixed.condensed &&
+               row.atoms==fixed.atoms && dos_product_name_matches(row,formula);
+    };
+    return std::none_of(active.begin(),active.end(),matches) &&
+           std::any_of(nasa.begin(),nasa.end(),matches);
+}
+
 std::vector<Species> load_bas_rows(DosJob& job,std::string_view bytes,
         const std::vector<ElementVector>& inventories,bool grouped) {
     const bool noion=!job.ionized;
@@ -287,20 +305,7 @@ std::vector<Species> load_bas_rows(DosJob& job,std::string_view bytes,
     // Keep a NASA-only constraint usable without mixing catalogs.
     for(const auto& fixed:job.fixed_species) {
         if(!fixed.charge) {
-            if(!direct_fuel_state(job))continue;
-            // A FIX outside the feed is absent from the selected rows by construction.
-            if(std::none_of(inventories.begin(),inventories.end(),[&](const auto& feed){
-                return dos_species_compatible(fixed.atoms,feed);
-            }))continue;
-            const auto formula=fixed.condensed ? fixed.source_name.substr(fixed.source_name.find('*')+1)
-                                               : fixed.source_name;
-            const auto matches=[&](const Species& row){
-                return !row.synthetic && !row.charge && row.condensed==fixed.condensed &&
-                       row.atoms==fixed.atoms && dos_product_name_matches(row,formula);
-            };
-            if(std::any_of(active.begin(),active.end(),matches))continue;
-            const auto& nasa=dos_nasa_species(job);
-            if(std::none_of(nasa.begin(),nasa.end(),matches))continue;
+            if(!direct_fuel_state(job) || !neutral_fix_needs_nasa(fixed,active,dos_nasa_species(job),inventories))continue;
             // Discard the BAS-only diagnostics and any downgrade to Noion.
             job.ionized=!noion;
             job.warnings.resize(warning_count);
@@ -740,6 +745,11 @@ static void load_nosol_catalog(DosJob& job,const fs::path& file,const std::vecto
         auto rows=load_bas_rows(trial,bytes,feeds,true);
         if(rows.empty() || trial.ionized!=job.ionized)
             return fallback("В ASTRA.BAS нет полного набора веществ для выбранного режима.");
+        // FIX is mandatory in every composition. A NASA-only gas such
+        // as K2 must be resolved before selecting the BAS liquid model.
+        for(const auto& fixed:job.fixed_species)
+            if(neutral_fix_needs_nasa(fixed,rows,nasa_species(),feeds))
+                return fallback("В ASTRA.BAS нет записи "+fixed.source_name+" для FIX.");
         for(const auto* metal:{"K","Na"}) {
             const auto e=*element_index(metal);
             if(std::none_of(feeds.begin(),feeds.end(),[&](const auto& feed){return feed[e]>0;}))continue;
