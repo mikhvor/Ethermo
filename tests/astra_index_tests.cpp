@@ -6588,6 +6588,13 @@ void check_shock_bas(const std::filesystem::path& path) {
                   std::abs(post.shock_result->hugoniot_residual_J_kg)<.1,
                   "Shock lost FIX, the energy balance or the installed gas catalog");
         }
+        const auto unassigned=run(prefix+condition+",(3.9948%Ar),(96.0052%He),FIX=Ar-.1;");
+        const auto& bad=unassigned.points.at(0);
+        check(!bad.shock_result && bad.catalog==Catalog::bas &&
+              bad.error.find("Ar. Остаток 0.9 моль/кг")!=std::string::npos &&
+              std::any_of(bad.warnings.begin(),bad.warnings.end(),[](const auto& text) {
+                  return text.find("NASA")!=std::string::npos && text.find("Ar. Остаток 0.9 моль/кг")!=std::string::npos;
+              }),"Shock lost the unassigned element in the BAS or NASA diagnostic");
         // Ag has no compatible cation. With all atoms consumed by
         // neutral FIX the result must not depend on a second row with Ar.
         const auto ag=std::string("<Ion<Shock>P=.1,I=2700,V=2.5,")+condition+",";

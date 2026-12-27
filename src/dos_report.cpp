@@ -1145,6 +1145,13 @@ std::unique_ptr<DosJob> skip_missing_gases(const DosJob& job,const std::vector<S
 }
 
 namespace {
+std::string unassigned_element(std::size_t e,double amount) {
+    std::ostringstream text;
+    text.imbue(std::locale::classic());
+    text<<element_symbols[e]<<". Остаток "<<std::setprecision(12)<<amount<<" моль/кг.";
+    return text.str();
+}
+
 bool any_compatible_feed(const DosJob& job,const ElementVector& atoms) {
     if(job.composition_points.empty())return dos_species_compatible(atoms,job.elements);
     return std::any_of(job.composition_points.begin(),job.composition_points.end(),[&](const auto& point){
@@ -6558,6 +6565,21 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     missing_chloride=true;
                 }
             }
+            if(job.shock && filter_catalog && !point_fixed.empty() && !specified) {
+                // PS and WS build different lists on each temperature interval.
+                // Only reject an element that has no free carrier anywhere
+                // in this catalog after DEL and FIX, including condensed phases.
+                for(std::size_t e=0;e<free_elements.size();++e) {
+                    if(free_elements[e]<=0)continue;
+                    const bool found=std::any_of(point_selection.begin(),point_selection.end(),[&](const Species& row){
+                        active_selection_budget->checkpoint();
+                        return row.atoms[e]>0 && !row.synthetic && (ionized || !row.charge) &&
+                            dos_species_compatible(row.atoms,free_elements);
+                    });
+                    if(!found)throw std::runtime_error("Shock. После DEL или FIX нет свободного вещества с элементом "+
+                                                       unassigned_element(e,free_elements[e]));
+                }
+            }
             if(ws_auto && !specified) {
                 // Decide whether the whole known gas range is covered before
                 // attempting a direct calculation. A failed direct solve must
@@ -6675,7 +6697,9 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
             const bool neutral_table=automatic && !job.ionized && !inverse_table && ordinary_or_fuel_equilibrium(job) &&
                 (uses_incomp_base(job,point) || (job.astra_user_database && job.local_astra_catalog_source.empty()));
             const bool fixed_nozzle=has_nozzle && !point_fixed.empty() && !split_chamber;
-            if(neutral_nasa || neutral_table || constrained_overlay || fixed_nozzle || (has_mx && !point_fixed.empty()) ||
+            const bool fixed_nasa_inverse=automatic && !point_fixed.empty() && is_nasa_catalog(point_data) &&
+                ordinary_or_fuel_equilibrium(job) && (job.hp || job.uv || job.ps || job.vs) && !interval_selection;
+            if(neutral_nasa || fixed_nasa_inverse || neutral_table || constrained_overlay || fixed_nozzle || (has_mx && !point_fixed.empty()) ||
                (constrained_bas && (direct_bas_constraints || inverse_bas || !local_ions.empty()))) {
                 const std::set<std::string> candidates(point.candidates.begin(),point.candidates.end());
                 std::array<bool,element_count> covered{};
@@ -6685,13 +6709,8 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                     for(std::size_t e=0;e<covered.size();++e)if(row.atoms[e]>0)covered[e]=true;
                 }
                 for(std::size_t e=0;e<free_elements.size();++e)if(free_elements[e]>0 && !covered[e]) {
-                    if(fixed_nozzle) {
-                        std::ostringstream message;
-                        message.imbue(std::locale::classic());
-                        message<<"Сопло. После FIX нет свободного вещества с элементом "<<element_symbols[e]
-                               <<". Остаток "<<std::setprecision(12)<<free_elements[e]<<" моль/кг.";
-                        throw std::runtime_error(message.str());
-                    }
+                    const auto detail=unassigned_element(e,free_elements[e]);
+                    if(fixed_nozzle)throw std::runtime_error("Сопло. После FIX нет свободного вещества с элементом "+detail);
                     if(neutral_table) {
                         const char* source=!job.astra_overlay_database ? "В частной таблице" :
                             point.incomp_bas ? "В Incomp с ASTRA.BAS" : "В Incomp с NASA";
@@ -6699,22 +6718,18 @@ static DosResult execute_dos_pass(const DosJob& submitted,DosOptions opts,const 
                         std::ostringstream message;
                         message.imbue(std::locale::classic());
                         message<<source<<" при "<<report_coordinate(t)<<" К"<<constraints
-                               <<" нет свободного вещества с элементом "<<element_symbols[e]
-                               <<". Остаток "<<std::setprecision(12)<<free_elements[e]<<" моль/кг.";
+                               <<" нет свободного вещества с элементом "<<detail;
                         throw std::runtime_error(message.str());
                     }
                     if(neutral_nasa) {
                         std::ostringstream message;
                         message.imbue(std::locale::classic());
                         message<<std::setprecision(12)<<"NASA: при "<<t
-                               <<" K с учётом заданных условий нет доступного нейтрального вещества с элементом "
-                               <<element_symbols[e]<<".";
+                               <<" K с учётом заданных условий нет доступного нейтрального вещества с элементом "<<detail;
                         throw std::runtime_error(message.str());
                     }
-                    if(has_mx)throw std::runtime_error("MX: после DEL или FIX нет свободного вещества с элементом "+
-                                                       std::string(element_symbols[e])+".");
-                    throw std::runtime_error("ASTRA.BAS: после DEL или FIX нет свободного вещества с элементом "+
-                                             std::string(element_symbols[e])+".");
+                    const char* source=has_mx ? "MX" : fixed_nasa_inverse ? "NASA" : "ASTRA.BAS";
+                    throw std::runtime_error(std::string(source)+": после DEL или FIX нет свободного вещества с элементом "+detail);
                 }
             }
             if(has_mx && specified) {

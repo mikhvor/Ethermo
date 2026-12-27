@@ -6901,6 +6901,23 @@ with tempfile.TemporaryDirectory(prefix="ethermo-dos-") as temp:
             # Do not silently drop a positive residual below the solver limit.
             bad=prefix+f"{energy}={u/1000:.17g},"+trace_feed.replace("Ar-1e-13","Ar-5e-14")
             assert parsed(job(bad,"--t-min","1000","--t-max","4000"),3)["points"][0]["status"]=="error"
+    # The unassigned amount is known before any thermodynamic solver runs.
+    for pair in ("P=.1,T=1000","V=1,T=1000","P=.1,I=2000","P=.1,S=5","V=1,U=2000","V=1,S=5"):
+        source=f"<Noion>{pair},(3.9948%Ar),(96.0052%He),FIX=Ar-.1;"
+        error=parsed(job(source),3)["points"][0]["error"]
+        assert "Ar. Остаток 0.9 моль/кг" in error, error
+    for target in ("PS=.3","WS=500"):
+        prefix=f"<Noion<Shock>P=.1,I=600,V=2.5,{target},"
+        source=prefix+"(N0%Ar),(N1%He),N0=7.9896,3.9948,N1=92.0104,96.0052,FIX=Ar-1;"
+        bad,good=parsed(job(source),3)["points"]
+        assert "Ar. Остаток 1 моль/кг" in bad["error"] and "result" not in bad
+        assert good["result"]["tp_result"]["element_residuals_mol"]["Ar"]==0
+        # The free Na can be assigned only below the Na(L) table ceiling.
+        limited=parsed(job(prefix+"(98%Ar),(2%Na),FIX=Na-.1,DEL=Na2;"),3)["points"][0]
+        state=limited["result"]["tp_result"]
+        values={a["name"]:a["amount_mol"] for a in state["species"]}
+        assert values["Na"]==.1 and abs(values["Na(L)"]-.76995216)<1e-7
+        assert abs(state["element_residuals_mol"]["Na"])<1e-10
     excessive=parsed(job("<Noion>P=.1,T=1000,(3.9948%Ar),(96.0052%He),FIX=Ar-1.000000000000001;"),3)
     assert "FIX exceeds" in excessive["points"][0]["error"]
     for axis in ("P=.1","V=1"):
