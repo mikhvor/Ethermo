@@ -196,6 +196,36 @@ def check_segmented_chambers(mode):
         assert failed["status"] == "error" and "nozzle" not in failed and "result" not in failed
 
 
+def check_frex_ion_fit_above_chamber():
+    # The upper NASA table for K2+ ends at 3000 K. Gas-only probes must
+    # retain this ion without requiring a fit all the way up to 4000 K.
+    def solve(pair, request, bounds=(), expected="partial"):
+        point, = run(pair, request, "<Frex", expected, "(90%Ar),(10%K)", bounds, "Ion")
+        return point
+
+    direct = "V=2,T=2000"
+    manual = ("--t-min", "1000", "--t-max", "3000")
+    for pair, request, target in ((direct, "PA=KP,.12", 1603.55),
+                                  ("V=2,U=697.99782596409409", "FOTH=1.1", 1207.40),
+                                  (direct, "DOTH=1.2", 906.44)):
+        point = solve(pair, request)
+        assert "K2+" in point["candidates"]
+        throat, outlet = point["nozzle"]["sections"]
+        assert abs(throat["exit_state"]["temperature_K"] - 1500.288) < .01
+        assert abs(outlet["exit_state"]["temperature_K"] - target) < .01
+        gas = amounts(throat["exit_state"])
+        assert gas["K2+"] > 0 and gas == amounts(outlet["exit_state"])
+        if target > 1000:
+            limited = solve(pair, request, manual, ("complete", "partial"))
+            for a, b in zip(limited["nozzle"]["sections"], (throat, outlet)):
+                assert abs(a["exit_state"]["temperature_K"] - b["exit_state"]["temperature_K"]) < .001
+
+    # A user-specified floor still bounds the frozen outlet. Crossing the
+    # K2+ limit on the way down from a hotter chamber is not covered.
+    assert "границ" in solve(direct, "DOTH=1.2", manual, "failed")["error"]
+    assert "K2+" in solve("V=2,T=3001", "FOTH=1.1", expected="failed")["error"]
+
+
 def check_near_throat_ratios():
     for mode, freeze in (("", ""), ("<Frex", ""), ("<Frex", ",Tfr=1700")):
         for kind, near in (("FOTH", "1.00001"), ("DOTH", "1.000001")):
@@ -217,10 +247,11 @@ def check_near_throat_ratios():
             assert "слишком близко к горлу" in solve(near, "failed")["error"]
 
 
-def check_frex_warm_throat():
-    def amounts(state):
-        return {row["name"]: row["amount_mol"] for row in state["species"]}
+def amounts(state):
+    return {row["name"]: row["amount_mol"] for row in state["species"]}
 
+
+def check_frex_warm_throat():
     # The coarse pressure scan misses a maximum just above the 1000 K
     # gas join. Only the frozen outlets should cross that join.
     for mixture, dimer, target, expected in (
@@ -671,6 +702,7 @@ with tempfile.TemporaryDirectory() as directory:
     check_near_throat_ratios()
     check_frex_gas_bounds()
     check_frex_warm_throat()
+    check_frex_ion_fit_above_chamber()
     check_nosol_carbon_grid()
     check_graphite_alkali()
     check_vapor_inlet()

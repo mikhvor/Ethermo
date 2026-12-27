@@ -2578,7 +2578,20 @@ static void execute_dos_nozzle(DosPoint& point,const DosJob& job,const DosOption
                         }),names.end());
                         // Resolve a near-saturation maximum accurately enough
                         // for the smaller pressure steps used in the phase check.
-                        if(check_path)gas.refine_entropy=true;
+                        if(check_path) {
+                            gas.refine_entropy=true;
+                            // The equilibrium path to the throat only cools.
+                            // The preliminary gas-only search no longer sees
+                            // the liquid that normally bounds this scan.
+                            for(const auto& name:names) {
+                                const auto& fits=find_species(data,name).intervals;
+                                if(!fits.empty() && fits.back().maximum_K<gas.maximum_K &&
+                                   fits.back().maximum_K>=gas.chamber.temperature_K) {
+                                    gas.maximum_K=gas.chamber.temperature_K;
+                                    break;
+                                }
+                            }
+                        }
                         const auto verify_gas=[&](const NozzleResult& throat,double& sound) {
                             gas.minimum_K=std::max(gas.minimum_K,options.search->equilibrium_floor_K);
                             const double lo=throat.exit.tp_result.temperature_K;
